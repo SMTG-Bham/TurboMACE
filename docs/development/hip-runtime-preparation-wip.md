@@ -1,9 +1,11 @@
-# HIP runtime preparation: local completion and GPU handoff
+# HIP runtime preparation: validation record
 
-Draft PR279 implements experimental #208/#220/#209 paths on merged main `87c2308`.
-All three issues remain open: local implementation, compiler and failure tests are
-complete for the current scope, but actual GPU accuracy, lifetime and performance
-qualification is still required. Defaults remain generic and eager.
+This record covers the local preparation of the experimental #208/#220/#209 paths
+and the subsequent ARCHER2 MI210 checks on 20 November 2026. Revisions and hardware
+are recorded with each set of results. The selected GPU checks do not establish
+support for every stream or schedule, or a general performance benefit; the remaining
+work is listed below. Defaults remain generic and eager. For current controls, see
+{doc}`../guide/hip-runtime-preparation`.
 
 ## Implemented scope
 

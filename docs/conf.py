@@ -103,3 +103,34 @@ html_context = {
 }
 
 mermaid_version = "11.4.1"
+
+
+def _public_api_source_targets(app, doctree):
+    """Keep viewcode backlinks valid for objects re-exported by turbomace.
+
+    The API uses the convenient top-level names, while a source module can also
+    document helpers under its defining name. Sphinx viewcode uses one module
+    prefix for all backlinks in that source page. Expose both anchor spellings
+    on the same API signature, without duplicating the object documentation.
+    """
+    from sphinx import addnodes
+
+    for signature in doctree.findall(addnodes.desc_signature):
+        if signature.get("module") != "turbomace":
+            continue
+        # Only autodoc API pages need the package; ordinary guide pages must
+        # work in the documentation-only environment without native modules.
+        import turbomace
+
+        fullname = signature.get("fullname", "")
+        obj = getattr(turbomace, fullname.partition(".")[0], None)
+        defining_module = getattr(obj, "__module__", None)
+        if defining_module and defining_module != "turbomace":
+            target = f"{defining_module}.{fullname}"
+            if target not in signature["ids"] and target not in doctree.ids:
+                signature["ids"].append(target)
+                doctree.ids[target] = signature
+
+
+def setup(app):
+    app.connect("doctree-read", _public_api_source_targets)

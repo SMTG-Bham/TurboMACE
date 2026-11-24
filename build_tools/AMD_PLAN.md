@@ -1,50 +1,56 @@
 # AMD engine development plan
 
-#218 candidate is a narrow synchronous HostEngine upload cache keyed by mapped owned host generation and dimensions. Publish readiness only after successful completion; geometry always uploads, and errors/release/path changes invalidate it. No resident implementation or kernel changes. Host contracts, four MI210 lifecycle cases, direct-copy tracing and strict124 pass. Minimal reversed-order warmed graph/ASE confirmation also passes; whole-call timing claims stay limited to the measured small synthetic fixture.
-MI210 validation scope and measured costs: [integrated qualification report](../bench/baselines/hip-resident-tiling-dispersion-2026-11/REPORT.md).
+This page records the HIP implementation boundary, remaining development work and acceptance
+criteria. For supported calls and examples, use the [AMD guide](../docs/guide/hip.md);
+for installation and ARCHER2 jobs, use the [build guide](README.md#amd-hip-development).
+[GitHub issues](https://github.com/SMTG-Bham/TurboMACE/issues) own the project backlog. Local worktree paths and old branch tips are not
+reproduction instructions.
 
+## Current implementation and evidence
 
-Local receiver-tiling candidate (#214/#228/#230): retain generic GView receiver/sender-subset operations and uniform-barrier block sender; expose explicit rows, keep/replay and eager/lazy lists only. Disable automatic rows, narrow keep, input recomputation, grow/regrow, regeneration/offload and tiled geometry/virials. Exact radial allocations remain full-graph; HIP-only upload publication is exception safe. Host mocks and offline SDK compilation are readiness checks, not MI210 acceptance; ARCHER ROCm 6.3 must rebuild the candidate compiled locally with SDK 7.16.
+HIP is an opt-in Linux backend with separate `_hip` bindings. Both feature precisions retain
+float64 geometry/outputs. MI210 (`gfx90a`, wave64, ROCm 6.3.4) has the scoped evidence below;
+Radeon/wave32 remains unqualified. Trained-model accuracy findings remain separate from
+synthetic correctness, workflow parity and performance.
 
-Isolated #215 candidate removes the host-array dispersion prohibition and reuses existing CPU _DispersionState contexts after synchronous HIP result readback. No native kernel/build changes: the selected CPU extension must provide host dispersion. Local compiled-host and dispatch checks do not establish combined MI210 acceptance. Later resident integration must reject configured dispersion before any resident compute/prepare work; never return uncorrected MACE silently.
+| Area | Implemented scope and retained evidence |
+| --- | --- |
+| Host inference and batching | Generic spline/exact `compute`, `compute_graph`, CPU-tensor staging and ASE; [controlled host-workflow gate](../bench/baselines/hip-host-workflows-2026-11/REPORT.md) |
+| Host spline preparation | Shared host BLAS/OpenMP preparation and dynamic-LibSci concurrency guard; [table comparison](../bench/baselines/hip-host-tables-2026-11/REPORT.md) and [cold multi-engine checks](../bench/baselines/hip-multigpu-2026-11/REPORT.md) |
+| Resident boundary | ROCm tensors, reusable outputs, caller streams and prepared/image graphs; [integrated qualification](../bench/baselines/hip-resident-tiling-dispersion-2026-11/REPORT.md) |
+| Memory controls | Explicit receiver rows, keep/replay and eager/lazy lists; [integrated qualification](../bench/baselines/hip-resident-tiling-dispersion-2026-11/REPORT.md). Checkpointing is opt-in with [measured replay/arena/total-memory tradeoffs](../bench/baselines/hip-checkpoint-2026-11/REPORT.md) |
+| Host D3/D4 | CPU correction after synchronous HIP output readback; requires host dispersion in the selected CPU extension; [integrated qualification](../bench/baselines/hip-resident-tiling-dispersion-2026-11/REPORT.md) |
+| Displacement workflows | Host-batched Vibrations/Phonons with ASE analysis; synthetic parity, restart and batching in the [workflow report](../bench/baselines/hip-host-workflows-2026-11/REPORT.md) |
+| Host topology reuse | Stable nonnegative versions reuse topology uploads; geometry stays live and errors/release/path changes invalidate readiness; [upload report](../bench/baselines/hip-host-uploads-2026-11/REPORT.md) |
+| Position autograd | First-order resident position VJP; [autograd qualification](../bench/baselines/hip-autograd-2026-11/REPORT.md). No Hessians, cell/charge gradients or weight training |
+| Multiple GPUs | Independent host inference batches; [two-MI210 qualification](../bench/baselines/hip-multigpu-2026-11/REPORT.md). No HIP MD, relaxation or domain decomposition |
 
-Start with one optional HIP/ROCm backend for AMD GPUs, with a complete generic
-single-device execution path before JIT compilation, graph replay and hardware
-tuning. Preserve the existing accuracy targets and reuse CUDA's mathematical
-structure, memory planning and portable fusions. Instinct and Radeon can share
-this engine, with capability checks and separately measured tuning choices.
-The first numerical qualification passed on ARCHER2's Instinct MI210 (`gfx90a`,
-wave64, ROCm 6.3.4) on 11 November 2026. This covers the synthetic-model host-array
-suite; Radeon/wave32 execution remains unqualified. The later
-[MI210 host-workflow comparison](../bench/baselines/hip-host-workflows-2026-11/REPORT.md)
-passes the 3% gate for its 124 graph/e2e/ASE and batch cases.
-
-The initial audit, dated 11 November 2026, used commit
-`980578b4800b752ef34a59fdb49df23fe32f2802`. Development now uses
-`7c91f9331afb17127d6d5f2dff08a5e85982205b`, after an isolated fast-forward of this
-worktree to current main. The refresh below supersedes the initial audit where
-CUDA has changed. Generic host-array HIP inference is now implemented, with
-compiler, numerical and performance qualification recorded as separate gates.
-The current qualification branch is `codex/amd-qualification` in
-`D:\TurboMACE\wt\amd-engine-plan`; its Git metadata is in
-`D:\TurboMACE\.git`. The main checkout and the original network checkout retain
-their existing source changes. Continue development in this worktree.
+The default engine uses generic kernels and eager execution. Optional generated node-add
+preparation and staged graph replay are experimental; the [runtime-preparation guide](../docs/guide/hip-runtime-preparation.md)
+and [development record](../docs/development/hip-runtime-preparation-wip.md) distinguish implemented
+resources and MI210 checks from pending accuracy, stream-lifetime and performance acceptance.
+Neither has an accepted speedup or Radeon qualification. Receiver tiling and checkpointing are off
+by default. Automatic tile selection, geometry/virial tiling, edge regeneration and host offload
+remain unavailable; exact radial weights retain full-graph storage. Resident dispersion is
+rejected rather than silently omitted. See the configuration reference for the precise exposed
+controls and current capability checks.
 
 ## Runtime target and Windows support
 
-Use Windows for authoring and propose Linux/ROCm as the first execution target.
+Linux/ROCm is the implemented execution target; Windows can be used for authoring.
 Native Windows support is separate work, not a prerequisite for writing the AMD
 backend. WSL uses the Linux route. CPU and HIP compilation and host checks have
 run in WSL; native MI210 execution was numerically qualified separately on ARCHER2.
 
-The current TurboMACE engines are not Windows-ready as packaged:
+The original portability audit identified the following packaging constraints. Line numbers in
+this table refer to the 11 November audit, not the current checkout:
 
 | Engine | Source evidence | Consequence |
 | --- | --- | --- |
 | CPU | `cpp/src/cpu/radial_host.hpp:15` includes `unistd.h`; `simd.hpp:17` uses GNU vector extensions; `blas.cpp:12` uses a GNU weak symbol. `CMakeLists.txt:29,87` supplies GNU compiler flags. | Native Windows needs portability and packaging work. This audit does not establish that a Clang/MinGW build is impossible. |
 | CUDA | `CMakeLists.txt:123` builds `turbomace_cuda` and links it into the CPU-containing `_core`; `cuda_engine_impl.cuh:44` includes the same radial host header. | NVIDIA's Windows toolkit support does not make this package Windows compatible. |
 | Metal | `CMakeLists.txt:197` rejects non-Apple systems. | Requires macOS. |
-| CI and wheels | `.github/workflows/ci.yml:11,66` and `wheels.yml:9` target Linux/macOS, with CUDA compilation in a Linux container. | No native Windows build/test coverage is defined. Existing CI jobs still have the execution caveats recorded in #481. |
+| CI and wheels | `.github/workflows/ci.yml:11,66` and `wheels.yml:9` target Linux/macOS, with CUDA compilation in a Linux container. | No native Windows build/test coverage is defined. See [#481](https://github.com/SMTG-Bham/TurboMACE/issues/481) for CI execution caveats. |
 
 AMD documents HIP support on Linux and Windows, with API-specific limitations on
 Windows. Choose and pin the SDK, compiler, OS and `gfx` targets when establishing
@@ -53,69 +59,136 @@ family name. The current compatibility matrix is the source for that choice.
 [HIP platform FAQ](https://rocm.docs.amd.com/projects/HIP/en/latest/faq.html),
 [ROCm compatibility matrix](https://rocm.docs.amd.com/en/latest/compatibility/compatibility-matrix.html).
 
-## Proposed engine boundary
+## Engine boundary
 
-1. **Keep the program and lowering shared.** `python/turbomace/lowering.py:44,89`
-   already accepts `engine_cls` and builds through `set_options`/`add_op` using
-   primitive maps and arrays. Reuse `.tmace`, the exporter, canonical lowering,
-   spherical harmonics, host spline preparation, convolution schedules and
-   symmetric-contraction forests. No AMD-specific model format is needed.
-2. **Add an isolated, opt-in build.** The implementation uses `TURBOMACE_HIP=OFF`, a
-   `turbomace_hip` native target under `cpp/src/hip/`, and a lazily imported `_hip`
-   binding with `HipEngine`/`HipEngineF32`. Discover ROCm only inside the enabled
-   CMake branch. Specify `CMAKE_HIP_ARCHITECTURES` for builds without hardware;
-   fail clearly if requested components are missing. Keep current CUDA/Metal
-   defaults and dependency sets unchanged. Ordinary CPU/CUDA installations must
-   neither install ROCm nor load its libraries.
-3. **Keep the native interface small.** Follow the plain C++ pimpl and
-   pointer/stream boundary in `cpp/include/turbomace/cuda_engine.hpp:1` and the
-   existing binding conventions in `cpp/bindings/module.cpp:35`. Provide explicit
-   capabilities, error translation, notices, workspace release and memory
-   reporting. Implement unsupported methods only when they work; reject requests
-   for unavailable tiling, graphs, halo, TF32 or dispersion rather than accepting
-   ignored options.
-4. **Resolve host symbols explicitly.** `Irreps`, `Params` and
-   `build_graph_host` currently live in `cpp/src/common/engine.cpp:20,31,78`.
-   Extract only the needed type-independent support into a small internal target
-   linked into both modules, with hidden visibility and deliberate ownership.
-   This extraction now lives in `cpp/src/common/graph.cpp`, moved unchanged out of
-   `engine.cpp` and linked privately into both modules. No CPU inference code is
-   linked into the HIP target. The HIP module also compiles the existing host BLAS
-   wrapper and the non-inline `RadialOp::prepare_tables` definition from
-   `cpp/src/cpu/radial_prepare.cpp`. That object uses the C++ host compiler's
-   OpenMP runtime, including libgomp on GNU builds. A table-only OpenMP macro
-   leaves shared inline HIP host definitions unchanged on GNU; do not compile
-   separate serial/parallel inline definitions into the same module.
-   Include the existing host BLAS wrapper and BLAS/OpenMP linkage: radial setup
-   calls out-of-line `blas::gemm_rows`/`gemm` (`radial_host.hpp:433,498`).
-   Do not rely on `_core` exporting C++ symbols to `_hip`. Preserve the separate
-   CPU ISA modules and verify the extraction on existing CPU/CUDA builds before
-   integrating it. Avoid a wholesale runtime abstraction of the CUDA engine.
-5. **Separate the backend from the tensor device.** The explicit public
-   selection is `device="hip"` / `"hip:<index>"`; existing `"cuda"` continues
-   to select the NVIDIA engine. Store native `backend`, normalized index and a
-   separate tensor-device mapping; expose `is_hip` and use GPU capabilities where
-   code currently really means either GPU. HIP tensors use PyTorch's `cuda:<i>`
-   namespace. Require a ROCm PyTorch build before accepting resident HIP tensors,
-   and reject mismatched runtime/pointers before native access. Native HIP
-   staging/upload/readback should let host-array execution work without ROCm
-   PyTorch; capability discovery must also be native.
-   [PyTorch HIP semantics](https://docs.pytorch.org/docs/stable/notes/hip.html).
-6. **Audit the whole dispatch path.** Update `model.py:174,218,626`,
-   `neighbors.py:83,432`, `ase.py:92`, `torchsim.py:116`, `_batching.py:41`,
-   `md/driver.py:432` and `relax/driver.py:407`. Gate `multi_gpu.py`,
-   `domain_decomposition/`, `dispersion.py` and LAMMPS until implemented.
-   A tensor's `is_cuda` flag must never select NVIDIA native helpers for AMD
-   memory. Add tests for missing extensions and incompatible PyTorch builds.
+1. **Shared program and lowering.** Reuse `.tmace`, the exporter, canonical native lowering,
+   spherical harmonics, host spline preparation and mathematical schedules. There is no
+   AMD-specific model format.
+2. **Isolated build.** `TURBOMACE_HIP=OFF` is the default. The native target and lazy `_hip`
+   extension discover/link ROCm only when enabled, require explicit architecture targets, and
+   expose versioned capabilities. Ordinary CPU/CUDA imports must not acquire HIP dependencies.
+3. **Explicit ownership.** Native buffers, streams, events and BLAS handles belong to their HIP
+   device. Validate metadata, allocation bounds, logical tensor storage and runtime identity
+   before pointer access. Unsupported controls must fail rather than silently doing nothing.
+4. **Shared host symbols with deliberate linkage.** Type-independent graph support lives in
+   `cpp/src/common/graph.cpp`; host BLAS and `radial_prepare.cpp` compile into the HIP target.
+   Do not depend on `_core` exporting C++ symbols. Preserve CPU ISA-module isolation and avoid
+   mismatched inline definitions across host OpenMP and HIP compilation.
+5. **Backend and tensor device are distinct.** `hip:N` is the explicit native selection.
+   ROCm PyTorch calls its devices `cuda:N`; after ROCm Torch is imported, the Python adapter
+   canonicalises those device names to HIP. Never route AMD pointers into NVIDIA `_core`
+   helpers. Host-array inference and native discovery must remain usable without ROCm Torch.
+6. **Capability checks across front ends.** Model, ASE, batching, displacement and multi-GPU
+   dispatch must agree on support. Gate torch-sim, MD, relaxation, domain communication, resident
+   dispersion and LAMMPS until their own implementations and acceptance are complete. The
+   [AMD guide](../docs/guide/hip.md) owns the public support matrix.
 
-Retain fp64 geometry, shifts, energies, forces and virials in both feature
-precisions. Retain float spline coefficients for fp32 and double for fp64.
-Start with strict fp32/fp64 GEMMs and no reduced-precision math policy.
+Keep strict fp32/fp64 GEMMs, fixed accumulation order and the existing warning/error contracts.
+The generated HIP view of canonical CUDA sources is checked by source anchors and a manifest;
+changes to shared source need CPU/CUDA regression checks as well as HIP validation.
+
+## Remaining development and exit conditions
+
+1. **Extend hardware and trained-model coverage.** Resolve the strict findings retained in the
+   [foundation-model investigation](../archive/reports/hip-foundation-2026-11.md), qualify
+   displacement convergence on trained weights, and execute the full matrix on a wave32 target.
+   Successful compilation is not an execution result.
+2. **Device graph and neighbour construction.** Preserve host graph order, packed image semantics,
+   cutoff rounding, changed-cell checks and cache invalidation. Prepared resident calls currently
+   have host-built topology; adding a device builder needs independent host/device edge parity.
+3. **Simulation front ends.** Add torch-sim, MD and relaxation through explicit capabilities,
+   reusing skin and batching rules. Require trajectory/relaxation correctness, changing-cell
+   coverage and whole-workflow timing before enabling them.
+4. **Runtime specialisation and replay.** Qualify the experimental generated node add, provider-keyed
+   persistent cache, bounded per-engine preparation reuse and staged graph replay. Extend to conv/symcon
+   only after generic/JIT and eager/replay comparisons, stream/lifetime/failure tests and target-specific
+   timing. Preserve generic recovery and diagnostic switches; local compiler/fault tests do not
+   establish GPU acceptance.
+5. **Further memory scaling.** Extend the qualified explicit tiling/checkpointing subset with
+   automatic policy, geometry tiling, regeneration or host offload only when individually
+   validated. Measure total-owned memory, library exclusions and recomputation cost; smaller
+   logical arenas alone are insufficient.
+6. **Additional integrations.** Domain exchange, resident dispersion and LAMMPS are separate
+   milestones. Independent-batch multi-GPU inference does not qualify them.
+
+Any temporary slower path needs a measured cost or an explicit measurement still required.
+Update the public backend/options documentation with each behaviour change. No default should
+claim hardware support until the corresponding accuracy and performance gates pass.
+
+## Validation before and after hardware is available
+
+### Checks that do not execute an AMD GPU
+
+- Reuse `tests/native/test_native_schedules.py` (arena, convolution schedules and
+  graph metadata) and `test_native_halo_schedule.py`. They need pytest and a C++
+  compiler, not a GPU or `_core`. Adapt the mocked allocation/resource/compiler
+  tests in `tests/native/` for HIP failure cleanup and code-generation contracts.
+- Test backend routing with fake runtime identities, tensor metadata and absent
+  modules. Test the lowering protocol and fusion inventory; do not duplicate the
+  exporter. Check error handling for unsupported features before raw pointer use.
+- Add an optional HIP host/device semantic check analogous to
+  `scripts/check_cuda_syntax.sh`. Stubs can detect syntax/type mistakes only.
+  Separately compile/link against real HIP/hipBLAS/hipCUB headers and libraries,
+  in both precisions, for pinned representative wave32/wave64 targets.
+- Export generated HIPRTC source for offline compilation, including spline and
+  materialised-weight conv and split DFS kernels. Record compiler diagnostics
+  and source/architecture keys. Test cache invalidation by source, precision,
+  target/features and compiler version. Compilation is not numerical validation.
+- Rebuild/test CPU and compile CUDA after shared-support changes. Run the CUDA
+  runtime regression suite on available NVIDIA hardware before merging changes
+  affecting that backend. Preserve generic-path race checks in that gate.
+
+### First AMD hardware acceptance
+
+Parameterize shared helpers and fixtures rather than copying the CUDA suite.
+Use every variant in `tests/support/model_cases.py`, all heads, both precisions,
+and exact/spline modes. Explicitly instantiate HIP in qualification: running the
+current `tests/qualification/` unchanged mostly tests CPU fixtures.
+Use the `hip` pytest marker and fixtures that check both native HIP availability
+and the tensor runtime identity. Keep NVIDIA tests guarded as NVIDIA tests even
+though ROCm PyTorch also exposes `torch.cuda`.
+
+| Check | Initial criterion |
+| --- | --- |
+| Exact fp64 against the independent oracle | Start from repository targets: 1e-10 eV/atom energy, 1e-9 eV/A forces, 1e-10 eV/A^3 stress; retain the existing qualification scaling for extreme synthetic outputs. |
+| fp64 against CPU | Existing magnitude-scaled 1e-9 relative gate; cross-backend bit identity is not required. |
+| fp32 against oracle | Existing scaled 2e-5 eV/atom, 2e-4 eV/A, 2e-5 eV/A^3 gates. |
+| Splines | Stored-coefficient error checks; qualification targets 1e-6 eV/atom, 1e-5 eV/A, 1e-6 eV/A^3 with the current strict test setup. Also record achieved error at default spline settings. |
+| Independent derivatives and physics | Q2 finite differences for forces/stress, Q3 smoothness/cutoffs, Q4 invariances, Q5 rejected inputs, Q6 dynamics. Chebyshev uses the FD-checked reference because its mace-torch derivative is incomplete. |
+| Repeatability and execution | Same-backend repeat determinism; batches versus singles; periodic/triclinic cells; isolated atoms/zero edges; empty-batch contract; optional outputs; stream ordering; changing topology/species/features; rejected rebuild recovery; OOM/resource cleanup. |
+| Each later optimisation | Planner on/off, JIT/generic in fresh processes, graphs/eager, tiled/untiled and checkpoint/keep/replay. Require bit identity where the existing algorithm promises it, otherwise the established numerical tolerance; no speculative tolerance widening. |
+
+Run the initial matrix on one identified supported GPU/OS/SDK combination, then a
+second wave/architecture family before claiming both Instinct and Radeon support.
+Use applicable AMD memory/error tooling and stress tests; host mocks do not prove
+absence of device races. Add real checkpoints after synthetic coverage, preserving
+the clean-room rule for oracle and competitor use.
+
+### Performance acceptance
+
+`bench/suite.py` and `bench.hip` support HIP host-array graph/e2e/ASE cases in both
+radial modes. Preserve native backend, driver, HIP compiler/runtime, BLAS,
+architecture, wave size and extension/build provenance. New resident or simulation
+benchmark paths need their own completed-work timing and memory contracts.
+
+Measure warm steady-state graph and end-to-end paths separately, with 30 or more
+event-timed calls plus synchronized wall times, repeats and spread. Report wall
+time, atom-steps/s and peak host/device memory. Torch allocator peaks do not cover
+native engine allocations; instrument native high-water
+allocations and distinguish process/device-wide measurements and library scratch.
+Profile separately with `TM_PROFILE=1`.
+
+Create the first AMD baseline only after correctness passes. Compare subsequent
+changes with `python -m bench.suite compare baseline.json candidate.json` on the
+same otherwise-idle hardware, program, precision, outputs, scope and build
+configuration. Justify regressions above 3%. A CUDA-versus-AMD comparison on
+different hardware is not the regression gate. Shared code also needs controlled
+CPU/CUDA regression evidence; no AMD speed claim is possible from compile checks.
 
 ## Initial CUDA optimisation audit
 
 This table records the original `980578b` audit. Line anchors refer to that
-revision; the current-base refresh below overrides changed mechanisms and
+revision; the dated baseline refresh below overrides changed mechanisms and
 thresholds. Paths are relative to `cpp/src/` unless prefixed otherwise.
 "Early" means part of the generic first milestone; "later" means a deliberate
 follow-up with its own numerical and performance acceptance.
@@ -193,15 +266,15 @@ requires separate operations. Test both sides of the cutoff with adversarial
 coordinates; compare stored and regenerated edges exactly.
 
 The original `980578b` sources had no inline PTX or asynchronous-copy pipeline.
-That finding no longer applies: current main has both, as detailed next.
+The later `7c91f93` audit found both, as detailed next.
 Integrated CUDA dispersion remains outside the first core-engine port milestone.
 
-## Current base refresh
+## 11 November baseline refresh
 
 The following findings are against `7c91f93` and take precedence over the initial
 inventory. Most host algorithms and the optional-module boundary remain useful.
 
-| Current CUDA mechanism | HIP treatment |
+| CUDA mechanism at `7c91f93` | HIP treatment planned at that revision |
 | --- | --- |
 | FP64 small-row GEMM uses inline PTX DMMA (`cuda_node_ops.cu:244,288`). Large fp32 GEMMs automatically select compensated three-product TF32 MMA, separate from opt-in `engine.tf32` (`:460,638,885`). | First port the existing conventional S/Dgemm+bias branch (`:1010`). An equivalent CUDA reference disables both `TM_LIN_SMALL` and `TM_LIN_TC`. `TM_JIT=0` does not disable AOT tensor-core code; exclude those definitions from HIP sources. AMD matrix-core arithmetic/layouts need later redesign and qualification. |
 | Linear kernels use real `cp.async` commit/wait pipelines and PTX conversions (`cuda_node_ops.cu:474,544,720`). | These are AMD-specific redesigns, not runtime API substitutions. The initial HIP BLAS path does not need them. |
@@ -213,224 +286,8 @@ inventory. Most host algorithms and the optional-module boundary remain useful.
 | Small-graph energy/ZBL/force/virial/neighbor fusions (`cuda_node_ops.cu:187`, `cuda_radial.cu:276`, `cuda_engine.cu:1596`). | Reuse algebra after generic correctness, then retune launch thresholds. |
 | Fused native MD halves and graph/residency integration (`cuda_md.cu`, `python/turbomace/md/_stepgraph.py`, `_cuda_io.py`, `_driver_graph.py`, `_graphed.py`). | Extend the later backend-routing audit to these modules. Never dispatch ROCm pointers into NVIDIA MD or I/O helpers; preserve explicit rounding/NaN rules when porting fused MD. |
 
-Current device graph construction defaults from 4096 edges and graph replay below
+At that revision, CUDA device graph construction defaulted from 4096 edges and graph replay below
 1280 atoms (`cuda_engine.cu:883,1628`), replacing the original thresholds.
 Neither is an AMD tuning default. There is still no cuBLASLt path or blanket
 fast-math flag, but the automatic compensated TF32 arithmetic needs its own
 qualification. Preserve the separately rounded neighbour cutoff operations.
-
-## Implementation order and exit conditions
-
-1. **Build and interface foundation.** Add the optional target/module,
-   explicit backend routing and capability errors. Add
-   host tests for routing, absent HIP libraries, resource cleanup, mask/index
-   arithmetic and layouts. Establish a pinned Linux ROCm compiler environment
-   usable without GPU execution. Exit: CPU-only import/build has no new ROCm
-   dependency; real HIP compilation/linking succeeds for explicit targets in
-   both precisions; existing shared-code checks pass. The initial source slice
-   now implements opt-in runtime discovery, resource ownership, BLAS wrappers,
-   logical-32 shuffles and native host-array bindings. A checked build-time
-   adaptation of this repository's generic CUDA sources supplies both HIP
-   precisions, excluding NVIDIA-only linear kernels and JIT/replay. Build logs
-   under `build/hip-foundation` distinguish local SDK checks from the native
-   ARCHER2 ROCm 6.3.4 build, which passed using direct GCC and explicit CPU LibSci
-   paths. The CPU `_core` has no HIP/MPI dependency in the corrected build.
-2. **First usable correctness milestone.** Implement all core op kinds in
-   eager, untiled execution: geometry/harmonics, embeddings, linear and element
-   linear, activation/add/gate/nl_gate, spline and exact radial, edge_sum/node_div,
-   ZBL, generic conv, generic DFS/per-block symcon, energy and force/virial assembly. Retain
-   arena reuse, cached graphs, portable fusions and first-writer rules. Provide
-   host `compute_graph` with native upload/readback staging, with per-atom energies
-   and optional outputs. The synthetic-model numerical suite passed on MI210
-   (`gfx90a`, wave64); other devices require their own execution qualification.
-   CPU tensors with Cartesian-shift graphs use native host staging; resident
-   tensors/streams/prepared-image graphs now have an experimental implementation awaiting hardware qualification. Host-built graphs
-   are the initial explicit graph-construction policy; host `compute`/ASE may use
-   that policy without pretending to provide GPU neighbour search. No silent
-   device-to-host fallback in resident calls. Exit: all hardware acceptance
-   checks below pass on a recorded AMD target. Without hardware this stage is
-   only implementation/compile ready, not validated.
-3. **Resident workflows.** Port neighbour construction, graph ownership/packed
-   images and device graph sorting. Add stream-safe integration to ASE,
-   torch-sim, MD and relax through capabilities. Reuse existing skin rules.
-   Exit: host/device graph agreement, geometry/cutoff checks, changing cells,
-   trajectory/relaxation tests and measured graph-versus-end-to-end costs.
-4. **Runtime specialisation and replay.** Add HIPRTC conv/symcon kernels,
-   including attention/exact materialised-weight variants, then HIP graphs.
-   Validate generated kernels against generic kernels and graph execution against
-   eager execution before enabling defaults. Retain explicit diagnostic switches.
-5. **Memory scaling and tuning.** Add checkpointing, receiver tiling, kept or
-   replayed values, lazy lists, geometry tiling and edge regeneration in that
-   order. Profile each change. Tune subgroup strategy, block size, channels per
-   thread, register use, LDS use, GEMMs and launch thresholds on actual targets.
-   Add multi-GPU/domain exchange, dispersion and LAMMPS as separate extensions.
-
-Any temporary slower path gets a `TODO(perf)` with its cost or an explicit
-measurement still needed. Every implemented backend option/fallback must update
-`README.md`, relevant `docs/guide/` pages, `docs/reference/configuration.md`,
-`docs/accuracy.md`, `docs/performance.md`, `docs/faq.md`, `bench/README.md`,
-`CHANGELOG.md`, the tracking GitHub issue and working instructions in the same change. Implemented
-options remain experimental until their hardware acceptance gates pass.
-
-## Validation before and after hardware is available
-
-### Checks that do not execute an AMD GPU
-
-- Reuse `tests/native/test_native_schedules.py` (arena, convolution schedules and
-  graph metadata) and `test_native_halo_schedule.py`. They need pytest and a C++
-  compiler, not a GPU or `_core`. Adapt the mocked allocation/resource/compiler
-  tests in `tests/native/` for HIP failure cleanup and code-generation contracts.
-- Test backend routing with fake runtime identities, tensor metadata and absent
-  modules. Test the lowering protocol and fusion inventory; do not duplicate the
-  exporter. Check error handling for unsupported features before raw pointer use.
-- Add an optional HIP host/device semantic check analogous to
-  `scripts/check_cuda_syntax.sh`. Stubs can detect syntax/type mistakes only.
-  Separately compile/link against real HIP/hipBLAS/hipCUB headers and libraries,
-  in both precisions, for pinned representative wave32/wave64 targets.
-- Export generated HIPRTC source for offline compilation, including spline and
-  materialised-weight conv and split DFS kernels. Record compiler diagnostics
-  and source/architecture keys. Test cache invalidation by source, precision,
-  target/features and compiler version. Compilation is not numerical validation.
-- Rebuild/test CPU and compile CUDA after shared-support changes. Run the CUDA
-  runtime regression suite on available NVIDIA hardware before merging changes
-  affecting that backend. Preserve generic-path race checks in that gate.
-
-### First AMD hardware acceptance
-
-Parameterize shared helpers and fixtures rather than copying the CUDA suite.
-Use all 24 variants in `tests/support/model_cases.py`, all heads, both precisions,
-and exact/spline modes. Explicitly instantiate HIP in qualification: running the
-current `tests/qualification/` unchanged mostly tests CPU fixtures.
-Add a `hip` pytest marker and a fixture that checks both native HIP availability
-and the tensor runtime identity. Keep NVIDIA tests guarded as NVIDIA tests even
-though ROCm PyTorch also exposes `torch.cuda`.
-
-| Check | Initial criterion |
-| --- | --- |
-| Exact fp64 against the independent oracle | Start from repository targets: 1e-10 eV/atom energy, 1e-9 eV/A forces, 1e-10 eV/A^3 stress; retain the existing qualification scaling for extreme synthetic outputs. |
-| fp64 against CPU | Existing magnitude-scaled 1e-9 relative gate; cross-backend bit identity is not required. |
-| fp32 against oracle | Existing scaled 2e-5 eV/atom, 2e-4 eV/A, 2e-5 eV/A^3 gates. |
-| Splines | Stored-coefficient error checks; qualification targets 1e-6 eV/atom, 1e-5 eV/A, 1e-6 eV/A^3 with the current strict test setup. Also record achieved error at default spline settings. |
-| Independent derivatives and physics | Q2 finite differences for forces/stress, Q3 smoothness/cutoffs, Q4 invariances, Q5 rejected inputs, Q6 dynamics. Chebyshev uses the FD-checked reference because its mace-torch derivative is incomplete. |
-| Repeatability and execution | Same-backend repeat determinism; batches versus singles; periodic/triclinic cells; isolated atoms/zero edges; empty-batch contract; optional outputs; stream ordering; changing topology/species/features; rejected rebuild recovery; OOM/resource cleanup. |
-| Each later optimisation | Planner on/off, JIT/generic in fresh processes, graphs/eager, tiled/untiled and checkpoint/keep/replay. Require bit identity where the existing algorithm promises it, otherwise the established numerical tolerance; no speculative tolerance widening. |
-
-Run the initial matrix on one identified supported GPU/OS/SDK combination, then a
-second wave/architecture family before claiming both Instinct and Radeon support.
-Use applicable AMD memory/error tooling and stress tests; host mocks do not prove
-absence of device races. Add real checkpoints after synthetic coverage, preserving
-the clean-room rule for oracle and competitor use.
-
-### Performance acceptance
-
-Adapt `bench/suite.py` to recognize HIP capabilities and record native backend,
-driver, HIP compiler/runtime, rocBLAS, architecture, wave size and extension/build
-hashes. Its current GPU-exact rejection at line 395 is stale relative to CUDA's
-exact implementation; replace that blanket restriction with capability checks.
-
-Measure warm steady-state graph and end-to-end paths separately, with 30 or more
-event-timed calls plus synchronized wall times, repeats and spread. Report wall
-time, atom-steps/s and peak host/device memory. Torch allocator peaks do not cover
-native engine allocations (`bench/suite.py:514`); instrument native high-water
-allocations and distinguish process/device-wide measurements and library scratch.
-Profile separately with `TM_PROFILE=1`.
-
-Create the first AMD baseline only after correctness passes. Compare subsequent
-changes with `python -m bench.suite compare baseline.json candidate.json` on the
-same otherwise-idle hardware, program, precision, outputs, scope and build
-configuration. Justify regressions above 3%. A CUDA-versus-AMD comparison on
-different hardware is not the regression gate. Shared code also needs controlled
-CPU/CUDA regression evidence; no AMD speed claim is possible from compile checks.
-
-## State of this worktree
-
-- Worktree and branch created from the recorded commit; checkout and Git objects
-  are local. The main checkout's pre-existing untracked `AGENTS.md` is preserved;
-  it matched `CLAUDE.md` at the original base (upstream later stopped tracking
-  that file). `/wt/` is ignored only through the local Git exclude file.
-- Repository/build/test audits and official HIP/ROCm/PyTorch documentation checks
-  completed. Each inventory states its source revision.
-- The initial plan's local Markdown links, LF/no-BOM formatting and whitespace checks passed.
-  Git metadata paths and the absence of shared-object alternates were checked.
-- Development discovered an existing WSL Linux host toolchain. An isolated
-  `.venv-hip-host` supports CPU builds and host tests without changing existing
-  environments. The CPU-only rebuild and 117 host/Python checks passed; two
-  real-extension checks skipped because `_hip` was absent. Host binding syntax
-  checks passed and `_core` has no HIP dependencies. Exact commands/results are
-  in `build/hip-foundation/`; the development guide records their scope. Follow-up
-  inference work adds a real isolated ROCm SDK, generated generic kernels, shared
-  host graph definitions, host-array bindings and hardware acceptance tests.
-- Existing CPU/CUDA/Metal numerical kernels are unchanged. On 11 November 2026,
-  native ARCHER2 MI210 (`gfx90a`, wave64) build and numerical qualification passed
-  with ROCm 6.3.4 (HIP compile/runtime 60342134), direct GCC 14 `g++`, Python
-  3.11.7, PyTorch 2.9.1+rocm6.3 and mace-torch 0.3.16. All 30 HIP tests passed
-  (66 unrelated tests deselected): 24 synthetic variants/all heads in fp64/fp32,
-  exact/spline modes, optional outputs/ASE, force/stress derivatives, deterministic
-  repeats/workspace release and empty/invalid graphs. Radeon/wave32 execution remains unqualified.
-- Initial graph-scope timings on the shared MI210 allocation passed accuracy and
-  bitwise-repeat checks for all four precision/radial cases of a 512-atom synthetic
-  residual model. [The performance page](../docs/performance.md#initial-mi210-measurements)
-  records wall time, throughput and memory scope. The later
-  [controlled host-workflow comparison](../bench/baselines/hip-host-workflows-2026-11/REPORT.md)
-  passes the 3% gate for 124 cases, independently of those initial shared-allocation timings.
-- ARCHER2 requires direct `g++` and explicit CPU LibSci include/library paths:
-  the Cray `CC` wrapper injected HIP/MPI into `_core` and broke import-order
-  initialization. The corrected `_core` has only CPU LibSci/libgomp/standard
-  dependencies. The isolated validation venv uses pandas 2.3.3 with NumPy 2.4.4.
-  See [the build recipe](README.md#archer2-mi210-validation).
-- Full local `gfx90a` compile/link/import and `gfx1100` compile/link passed with ROCm SDK package 10.1.0,
-  AMD Clang 24 and HIP 71626385. The combined native/host/Python checks passed
-  (205 passed, 29 skipped); discovery found zero AMD devices. No GPU inference
-  was executed. The local build and test logs are under `build/hip-foundation/`.
-- Benchmark dispatch/provenance checks passed separately (118 passed, one optional
-  oracle case skipped). Two later HIP output-validation cases skipped without a
-  device. CUDA 12.3 compiled both graph precisions for `sm_80`, and the shared CPU
-  graph helper passed linkage, ordering and rejected-rebuild checks.
-
-### Host finite-displacement vibrations (#235)
-
-Native HIP Vibrations uses host geometry, batched force submissions and ASE analysis. Synthetic
-constrained-water MI210 checks pass Hessians, squared frequencies, modes, constraints, rebatching
-and restart in both precisions/radial modes. The shared host-workflow archive records throughput
-and memory. Trained-model convergence and Radeon remain open; resident MD/relaxation stay gated.
-
-### Host supercell phonons (#236)
-
-Native HIP Phonons shares the host force workflow and retains the existing periodic-cell, constraint
-and embedding restrictions. Synthetic carbon-cell MI210 checks pass force constants, bands, DOS,
-acoustic correction, rebatching and restart in all four precision/radial modes. The shared benchmark
-records serial/batched throughput and host/device peaks for both displacement workflows. Trained-model
-convergence and Radeon remain open; resident MD/relaxation stay gated.
-
-### Host spline preparation qualification (#210)
-
-The [MI210 extraction report](../bench/baselines/hip-host-tables-2026-11/REPORT.md) records a fresh
-124-case warm 3% pass, native54, cold108/table36 and profile36 passes. All 18 cold first-call medians
-improve; NonLinear fp64 at 16 threads is 13.309124 -> 0.766104 s. The largest pre-validation peak
-host-RSS cost is +286.234 MiB / 11.687% for OMAT fp32 at 16 threads, alongside an 11.09x shorter
-first call; owned GPU peaks match. The measured host-memory tradeoff and phased cold ordering are
-explicit. Actual ARCHER table bytes are identical, without claiming universal cross-compiler identity.
-Runtime audits use the actual Torch-bundled GNU libgomp preload and recorded LibSci; Radeon remains open.
-
-### HIP interaction-layer checkpointing (#213)
-
-Two unchanged host-boundary production files and three tests follow accepted #210. Defaults remain
-`checkpointing=False`, `auto_checkpoint=0`. The [MI210 report](../bench/baselines/hip-checkpoint-2026-11/REPORT.md)
-records native24, default warm124, calibrated pressure4 and profile8 passes. Enabled replay costs
-10.881–13.104%; 36.066% arena savings yield 3.518–3.535% total-owned savings in exact mode or
-27.554–28.238% in spline mode. The measured opt-in memory/cost tradeoff is explicit. A 512 MiB
-runtime reserve and traced post-OOM rebuild bounds qualify typed allocation recovery; the retained
-near-zero-free-memory HSA abort remains outside Python recovery. Radeon and #202 findings stay open.
-
-### Experimental resident boundary (#207/#217/#234/#233)
-
-A shared native/Python implementation adds ROCm-aware dispatch, resident feature/geometry/output
-buffers, stream/event ordering and prepared topology/current image cells. Its versioned extension
-capabilities distinguish implementation from MI210 hardware qualification, recorded in the integrated report. Pointer
-allocation ranges and logical tensor extents, aliases, failed embedding lifetimes, cross-thread model
-entry and event failure cleanup have focused host tests. Existing host-only and CPU/CUDA/Metal paths
-retain their contracts; native device graph build, graph replay and autograd remain separate issues.
-
-Runtime preparation (#208/#220/#209) is experimental and opt-in (#279): generated node add and staged graph replay pass on an MI210 but are not faster than the generic path; see `docs/development/hip-runtime-preparation-wip.md`. Generic HIP defaults and qualification limits are unchanged. See the runtime-preparation WIP handoff in docs/development.
-
-Local implementation update (#208/#220/#209): optional compiler/module ownership, provider-keyed persistent cache, bounded per-engine preparation reuse, generated node add and staged graph replay are implemented for experimental validation. Defaults remain generic. Local compiler and fault tests are distinct from pending GPU numerical, stream-lifetime, cache/replay and performance acceptance; no Radeon execution is established.

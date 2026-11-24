@@ -8,7 +8,9 @@ Efficiency and speed are the top priority. Only correctness against the accuracy
 - **Benchmarks.** Every PR that touches the engine runs `bench/` and reports wall time, atoms·steps/s and peak memory. A regression of more than 3% must be justified.
 - **Profiling.** Profile before and after any non-trivial change (perf/Instruments/VTune on CPU; Nsight Systems/Compute on GPU).
 - **Competing designs.** Implement both behind a switch, benchmark them, and keep the winner per backend.
-- **Validation code stays off the default path.** That means the exact radial-MLP mode and the torch reference executor.
+- **Keep validation outside timed inference.** The torch reference executor and mace-torch oracle
+  are validation tools. Exact radial evaluation is also a supported runtime option and a
+  documented fallback when spline tables exceed their budget.
 
 Use `make dev` for the local Conda environment and `make test` for CPU validation.
 Run `make bench-smoke` to check the benchmarking pipeline, then `make bench-cpu`
@@ -46,8 +48,10 @@ minimal A/B case per environment switch. Parametrize only over values that
 select different code: not every model and precision for a check made on the
 host, and not every invalid value of one validation branch. A/B tests that need
 a fresh process run one subprocess per switch value and compute every model and
-precision inside it. Statistical tests keep a clear margin over several seeds. The `slow` marker includes extended dynamics qualification as well as
-tests needing foundation models; run those explicitly for full qualification. They find
+precision inside it. Statistical tests keep a clear margin over several seeds.
+
+The `slow` marker includes extended dynamics qualification as well as tests needing
+foundation models; run those explicitly for full qualification. They find
 the checkpoints through environment variables and skip with the variable to set when it is
 missing: `TM_OMAT_TMACE` (MACE-OMAT-0 medium `.tmace`, `tests.support.helpers.omat_checkpoint`),
 `TM_MACE_OFF_DIR` (MACE-OFF23 small and medium) and `TM_MPA0_MODEL` (MACE-MPA-0 medium).
@@ -59,9 +63,38 @@ evidence and limits for the MD/relaxation recordings are in
 `tests/fixtures/ensembles_golden/README.md`. Engine accuracy gates are separate
 and must not be weakened to accommodate a fixture portability problem.
 
-## 2. Clean-room provenance
+## 2. Documentation
+
+Keep documentation changes with the behaviour they describe. Use the public API and the current
+implementation/tests as the source of truth; historical benchmark reports describe their recorded
+revisions and do not establish current support.
+
+- Getting-started pages cover installation and a first complete calculation.
+- Task guides explain workflows, working examples, outputs and relevant limitations.
+- The configuration reference owns option names, defaults and environment variables; link to it
+  rather than repeating large option tables in guides.
+- Accuracy and performance pages explain validation and measurement. Retain detailed timing
+  history in `bench/baselines/<set>/` and link to it; do not prepend issue-status logs to user guides.
+- Keep `archive/` frozen. Do not edit generated benchmark tables or plots by hand: use
+  `python -m bench.report` and verify with `python -m bench.report --check`.
+
+Build the documentation in a Python 3.12 environment. The native extension and heavy optional
+dependencies are mocked for autodoc; a documentation build does not need a GPU or a model download:
+
+```bash
+python -m pip install -r docs/requirements.txt
+python -m sphinx -W --keep-going -b html docs docs/_build/html
+```
+
+Open `docs/_build/html/index.html` and check navigation, examples, tables and the changed pages.
+Use `{doc}` links between documentation pages. For files outside `docs/`, use repository URLs so
+the links also work on the published site; ordinary repository READMEs can use relative links.
+Keep existing page paths/anchors where practical when reorganising material. External links can
+be checked separately with `python -m sphinx -b linkcheck docs docs/_build/linkcheck`.
+
+## 3. Clean-room provenance
 TurboMACE is written only from:
-- the design notes kept in the repository (`CLAUDE.md`, `archive/PERF_NOTES-2026-10.md`) and the user documentation in `docs/` (usage and configuration, not a derivation of the model);
+- the retained design/performance notes (`archive/PERF_NOTES-2026-10.md`) and the user documentation in `docs/` (usage and configuration, not a derivation of the model);
 - the MACE and e3nn papers;
 - the public mace-torch and e3nn model APIs, which the exporter calls.
 
@@ -75,7 +108,7 @@ third-party notices. This exception applies to dispersion, not to MACE operators
 - use torch-sim's public `ModelInterface` and neighbour-list signatures;
 - benchmark other implementations as black boxes.
 
-## 3. Accuracy
+## 4. Accuracy
 **Exact mode vs mace-torch (fp64), absolute tolerances:**
 - Interaction energy within 1e-10 eV/atom.
 - Forces within 1e-9 eV/Å.

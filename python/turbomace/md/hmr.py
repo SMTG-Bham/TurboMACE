@@ -29,6 +29,8 @@ def repartition_masses(atoms, hydrogen_mass: float = 3.024, scale: float = 1.2):
     scale : float
         Bond cutoff as a multiple of the sum of the covalent radii (default 1.2).
 
+    Notes
+    -----
     Velocities are kept: when ``atoms`` has momenta (e.g. the result of an earlier run), the copy's momenta are the
     new masses times the old velocities, so the run starts from the same velocities (the kinetic energy changes with
     the masses).
@@ -38,7 +40,7 @@ def repartition_masses(atoms, hydrogen_mass: float = 3.024, scale: float = 1.2):
     ``MD(...).run`` and ``MD(..., domains=...)``, which take ``atoms.get_masses()``. Structures read out of core for ``domains=``
     (``turbomace.domain_decomposition.io.convert``, ``read_gro``, ``read_pdb``) take per-element masses by default
     or per-atom ones: pass ``masses=repartitioned.get_masses()`` (an array in file order, or a ``.npy`` path) to
-    ``read_gro``/``read_pdb``/``convert``. Repartitioning itself needs the structure in memory.
+    ``read_gro``, ``read_pdb`` or ``convert``. Repartitioning itself needs the structure in memory.
     """
     from ..constraints.hydrogens import hydrogen_bonds
 

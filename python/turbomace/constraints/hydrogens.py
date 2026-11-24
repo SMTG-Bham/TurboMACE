@@ -83,10 +83,15 @@ def hydrogen_bonds(atoms, scale: float = 1.2, return_lengths: bool = False, leng
         (:data:`XH_LENGTHS`, AMBER values: C 1.090, N 1.010, O 0.960, S 1.336 A) so that
         ``FixBondLengths(*hydrogen_bonds(atoms, return_lengths=True))`` needs no relaxed starting geometry. Default
         ``False``: the pairs only, and ``FixBondLengths`` keeps the starting lengths.
-    lengths, missing
-        With ``return_lengths``: per-element overrides of the table and the handling of elements without a length, as
-        in :func:`hydrogen_bond_lengths`. Lengths of single pairs: pass ``bondlengths=`` to ``FixBondLengths``.
+    lengths : mapping, optional
+        With ``return_lengths``: per-element overrides of the equilibrium-length table, as in
+        :func:`hydrogen_bond_lengths`. For individual pairs, pass ``bondlengths=`` to ``FixBondLengths``.
+    missing : {"error", "current"}
+        With ``return_lengths``: how to handle elements without a tabulated length (default ``"error"``).
+        See :func:`hydrogen_bond_lengths`.
 
+    Notes
+    -----
     Use the pairs as rigid bonds with ``FixBondLengths(hydrogen_bonds(atoms))`` (SHAKE/RATTLE in MD), typically
     together with :func:`turbomace.md.repartition_masses`, to run larger time steps.
     """

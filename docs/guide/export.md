@@ -2,7 +2,8 @@
 
 TurboMACE does not read mace-torch checkpoints at run time. You convert a model once into a `.tmace` file,
 an op program plus its weights, and load that file with {func}`turbomace.load`. Exporting needs torch and
-mace-torch; running the `.tmace` file needs neither.
+mace-torch. CPU host-array inference and the LAMMPS plugin do not need mace-torch or torch;
+tensor interfaces and the simulation drivers need torch. See {doc}`../getting-started/installation`.
 
 ## From the command line
 
@@ -22,6 +23,7 @@ wrote model.tmace: 87 ops, 140 tensors, elements [1, 6, 7, 8]
 | `-o`, `--output` | `.tmace` file to write (required) |
 | `--head NAME` | Head to export from a multihead model |
 | `--heads all` or `--heads A,B` | Several heads in one file, a head per structure (CPU; see below) |
+| `--total-charge`, `--total-spin` | Fix a joint embedding at export for runtimes without feature inputs, such as LAMMPS ({doc}`lammps`) |
 
 For a multihead model without `--head`, the head named `Default` (any case) is exported, or else the first
 head, with a warning naming the heads. A name that is not a head raises `ValueError`. Export one file per head
@@ -36,6 +38,9 @@ own head: the name in `atoms.info["head"]` (the key mace-torch reads), or the de
 without one: `--head` (`head=`), else `Default` (any case) if listed, else the first listed head.
 
 ```python
+import turbomace
+from turbomace.export import export_model
+
 program = export_model(model, heads="all")
 tm = turbomace.load(program)
 a.info["head"] = "pt_head"
@@ -45,12 +50,12 @@ res = tm.compute([a, b])         # a with pt_head, b with Default, in one engine
 
 Every structure gets the same bits as the single-head file of its head gives it in the same batch: the program
 computes every head's readout for every atom (a few small linears per head) and the energy op picks each atom's
-head. The batched drivers (`turbomace.md`, `turbomace.relax`, PIMD, vibrations) and the ASE calculator read
+head. The batched drivers (`MD`, `Relaxation`, PIMD, vibrations) and the ASE calculator read
 `atoms.info["head"]` the same way; the torch-sim model needs the head of every system as
 `state.system_extras["head"] = torch.tensor([...])` (program-head indices), which torch-sim keeps through the
 split and concatenation of its autobatchers; a state without a head raises `ValueError` rather than taking the
 default head. The low-level calls (`compute_graph`, `compute_torch`, `torch_op.energy`)
-take `features={"head": ...}`: one head name or index for every system, or one per system (an index counts in
+take `features={"head": ...}`: one head name or index shared by every system, or one per system (an index counts in
 `program.meta["program_heads"]`). A head the file does not hold raises `ValueError`.
 
 Such a file runs on the CPU only: loading it on CUDA, HIP or Metal raises `NotImplementedError`, and the
@@ -111,7 +116,7 @@ so export a copy if you still want to train it. You can pass the returned
 | Distance transforms | none, Agnesi, Soft |
 | Pair repulsion | ZBL. For `PolarMACE`, the default omits ZBL as in mace-torch through 0.3.17. Set `polar_pair_repulsion=True` for models trained with ACEsuit/mace#1799. See {doc}`polar`. |
 | Multihead models | one head per file, or several heads in one file with a head per structure (CPU, `heads=`) |
-| Charge and spin conditioning | per-system features (`embedding_specs`, e.g. total charge and spin) |
+| Charge and spin conditioning | per-system and per-atom features (`embedding_specs`, e.g. charge and spin; {doc}`compute`) |
 | Symmetric contraction | e3nn's `SymmetricContraction` |
 
 Anything else raises {class}`~turbomace.export.UnsupportedModelError` (a `ValueError`) naming the part, for
@@ -120,9 +125,9 @@ e3nn before export.
 
 ## Check an export
 
-TurboMACE is tested against mace-torch on many model variants ({doc}`../accuracy`), but it is good practice
-to compare your own model on a few of your structures. With `radial="exact"` the agreement is at rounding
-level in float64:
+TurboMACE is tested against mace-torch on many model variants ({doc}`../accuracy`), but support for an architecture does not qualify every trained checkpoint. Compare your own model
+on representative structures, using the same head and feature values. Start with fp64 and
+`radial="exact"`, then check the precision and spline settings you intend to use:
 
 ```python
 import numpy as np
@@ -138,15 +143,19 @@ atoms.calc = MACECalculator(model_paths="mace.model", device="cpu", default_dtyp
 e_ref, f_ref = atoms.get_potential_energy(), atoms.get_forces()
 
 atoms.calc = TurboMACECalculator("model.tmace", radial="exact")
-print(abs(atoms.get_potential_energy() - e_ref) / len(atoms))   # about 1e-15 eV/atom
-print(np.abs(atoms.get_forces() - f_ref).max())                 # about 1e-14 eV/A
+print(abs(atoms.get_potential_energy() - e_ref) / len(atoms))   # eV/atom
+print(np.abs(atoms.get_forces() - f_ref).max())                 # eV/Å
 ```
 
-With the default splined radial functions expect about 1e-10 eV/atom and 1e-7 eV/Å.
+Compare stress as well for cell relaxation or NPT. Measured errors, test tolerances and known
+exceptions are in {doc}`../accuracy`; they are not universal guarantees for new checkpoints.
 
 ## The `.tmace` file
 
 A `.tmace` file is a safetensors file whose metadata holds the op list and the model's metadata (elements,
-cutoff, heads). It has a format version: loading a file written by a newer TurboMACE than the one installed
-raises `ValueError`, so re-export or upgrade. `turbomace.Program.load(path)` reads a file without building an
+cutoff, heads). Its format version is separate from the package version: a reader that does not support
+the file's format version raises `ValueError`. Upgrade the reader or re-export with a compatible exporter. `turbomace.Program.load(path)` reads a file without building an
 engine. The LAMMPS plugin reads the same files ({doc}`lammps`).
+
+Device, feature precision and radial mode are chosen at load time; they are not baked into a single-head
+export. Backend restrictions still apply to model operations ({doc}`../reference/capabilities`).

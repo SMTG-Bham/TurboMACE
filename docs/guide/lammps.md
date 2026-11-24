@@ -12,7 +12,7 @@ pair_coeff   * * H O
 ```
 
 The pair style is a LAMMPS *plugin*: you build it against the LAMMPS you already have and load it
-with `plugin load`, without rebuilding LAMMPS.
+with `plugin load`, without rebuilding LAMMPS. There is no HIP device in this plugin.
 
 ## Build the plugin
 
@@ -30,7 +30,7 @@ You need:
 TURBOMACE_CUDA=ON pip install . -Cbuild-dir=build/release
 ls build/release/libturbomace_lammps.so
 
-# 2. LAMMPS headers (only the headers are needed), outside the repository
+# 2. Matching LAMMPS headers outside the repository; replace this tag with your release
 scripts/lammps/fetch_headers.sh stable_22Jul2025 ../lammps_src
 
 # 3. The plugin
@@ -41,6 +41,9 @@ cmake --build build/lammps            # writes build/lammps/turbomaceplugin.so
 
 On macOS the steps are the same with `libturbomace_lammps.dylib` in step 3; see
 [macOS and Metal](#macos-and-metal) for building LAMMPS itself there.
+
+Match the plugin's integer-size setting to LAMMPS too: `LAMMPS_SIZES` defaults to
+`LAMMPS_SMALLBIG`; pass `-DLAMMPS_SIZES=LAMMPS_BIGBIG` for a BIGBIG LAMMPS build.
 
 For CPU runs, build the library for your CPU: `-Ccmake.define.TURBOMACE_LAMMPS_MARCH=native` (or
 `x86-64-v4` on AVX-512 machines, `x86-64-v3` on AVX2 ones). On an Ice Lake Xeon a step with the portable default took 1.6-1.9 times
@@ -205,9 +208,9 @@ default these exchanges go through host memory. With an MPI that can send GPU me
 mpirun --mca pml ucx -np 4 lmp -in in.water -var ...     # with "pair_style turbomace ... gpu_aware yes"
 ```
 
-With OpenMPI, CUDA-aware transfers need the UCX transport (`--mca pml ucx`, or
-`OMPI_MCA_pml=ucx`); its default single-node transport crashes on GPU pointers even when OpenMPI
-reports CUDA support. The gain is a few percent on two GPUs in one node and grows with the number of
+On BlueBEAR's OpenMPI 5.0.3, CUDA-aware transfers need the UCX transport (`--mca pml ucx`,
+or `OMPI_MCA_pml=ucx`): its default single-node transport crashed on GPU pointers despite
+reporting CUDA support. Use the transport supported by your site's MPI build. The gain is a few percent on two GPUs in one node and grows with the number of
 ranks.
 
 ## KOKKOS
@@ -231,13 +234,16 @@ mpirun --mca pml ucx -np 4 lmp -k on g 4 -sf kk -pk kokkos newton on neigh half 
 ```
 
 The plugin must be loaded into the LAMMPS it was compiled against, and LAMMPS must use double
-precision KOKKOS (the default). `-pk kokkos gpu/aware on|off` controls GPU-aware exchanges here. In
+precision KOKKOS (the default). Keep `newton on neigh half` in the KOKKOS launch options:
+the pair style requests its own full list, while KOKKOS rejects global `neigh full` with Newton
+pair enabled. `-pk kokkos gpu/aware on|off` controls GPU-aware exchanges here. In
 practice `turbomace/kk` is about as fast as the plain plugin, because the engine dominates the step.
 
 ## Accuracy and limits
 
-LAMMPS results match `turbomace.compute` on the same configuration to rounding, on any number of
-ranks (in fp64, energies within 1e-10 eV/atom and forces within 1e-10 eV/Å). Not available yet:
+Tested LAMMPS configurations match `model.compute` to rounding across the recorded MPI-rank
+counts; fp64 checks reach 1e-10 eV/atom and 1e-10 eV/Å. This is measured scope, not an error bound
+for every model or decomposition. Not available yet:
 the Metal engine on more than one rank, per-atom virials on Metal and with KOKKOS, polar (long-range
 electrostatic) models on the CPU, on Metal, with KOKKOS or in open and slab boxes, D4 dispersion,
 and models with per-atom input features. For speed, see

@@ -115,7 +115,7 @@ class RelaxResult:
 
 @dataclass
 class RelaxStats:
-    """Counters of one :func:`relax` call (for benchmarks)."""
+    """Counters of one :meth:`Relaxation.run` call (for benchmarks)."""
 
     steps: int = 0
     rebuilds: int = 0
@@ -475,7 +475,9 @@ class Relaxation(_SimulationConfig):
     Parameters
     ----------
     model : TurboMACE or str or path-like
-        A loaded model or a ``.tmace`` path (loaded on the CPU).
+        A loaded CPU, CUDA or Metal model, or a ``.tmace`` path (loaded on the CPU for ordinary runs,
+        on this rank's CUDA device with ``domains``). Native HIP relaxation is not implemented;
+        an ASE optimiser can use the HIP ASE calculator for host-driven simulations.
     optimizer : turbomace.relax.Optimizer, optional
         ``FIRE(...)``, ``FIRE2(...)`` (``abc=True``: ABC-FIRE), ``LBFGS(...)`` (default ``LBFGS()``),
         ``BFGS(...)``, ``CellAwareBFGS(...)``, ``LBFGSLineSearch(...)``, ``BFGSLineSearch(...)``, ``MDMin(...)``,
@@ -513,10 +515,12 @@ class Relaxation(_SimulationConfig):
         docstring).
     domains : None, "auto", tuple or turbomace.domain_decomposition.Grid, optional
         Relax one fully periodic structure over the ranks of a ``torch.distributed`` job with
-        :mod:`turbomace.domain_decomposition` (one GPU per rank, the model loaded on it; every rank calls
-        ``relax`` with the same arguments), at a fixed or variable cell, with every optimiser: the optimiser's sums
-        run over all ranks (BFGS: its rows are gathered, within the dense-matrix budget), so the result is the
-        single-GPU one to rounding. ``structures`` may also be a
+        :mod:`turbomace.domain_decomposition` (one CUDA GPU per rank, the model loaded on it). Launch the job
+        first; every rank calls ``Relaxation(...).run(...)`` with the same arguments. All cell filters are
+        supported. The optimiser must be ``FIRE``, ``FIRE2``, ``LBFGS``, ``BFGS``, ``CellAwareBFGS``, ``MDMin``,
+        ``LBFGSLineSearch`` or ``BFGSLineSearch``; other optimisers raise ``NotImplementedError``.
+        Optimiser sums run over all ranks (dense BFGS rows are gathered within the dense-matrix budget),
+        so changing the domain layout can change floating-point rounding. ``structures`` may also be a
         :class:`turbomace.domain_decomposition.DistributedAtoms`.
     gather : bool or "auto", optional
         With ``domains``: gather the final structure on every rank (``"auto"``: up to 20 million atoms).
@@ -599,11 +603,13 @@ class Relaxation(_SimulationConfig):
             Structures to relax (not modified). Results come back in the same order; a single
             ``ase.Atoms`` gives a single result.
         fmax : float, optional
-            Convergence threshold in eV/Angstrom on the largest atomic force and, for a variable cell,
-            on the largest row of the cell force (default 0.01).
+            Convergence threshold in eV/Angstrom on the largest atomic-force norm and, for a variable cell,
+            the largest cell-force row norm (default 0.01). Cell forces use the filter's scaled coordinates,
+            not a stress threshold in GPa. ``StrainCell`` checks only cell forces.
         steps : int, optional
-            Maximum optimiser steps per structure (default 1500). A step is one evaluation, so the trial points of a
-            line search (``LBFGSLineSearch``, ``BFGSLineSearch``) count as steps. A structure that reaches the limit
+            Maximum optimiser steps per structure (default 1500). Each step is followed by an evaluation;
+            the initial evaluation is additional. Trial points of a line search (``LBFGSLineSearch``,
+            ``BFGSLineSearch``) count as steps. A structure that reaches the limit
             in the middle of a line search is moved back to the lowest point of that line it has evaluated and
             evaluated there once more (not counted), so it never ends at a rejected trial.
         return_stats : bool, optional

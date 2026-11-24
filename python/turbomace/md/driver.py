@@ -104,6 +104,7 @@ class MDResult:
         estimators for crystals (:class:`turbomace.md.HMA`).
     trajectory : numpy.ndarray or None
         Positions ``(frames, n, 3)`` every ``trajectory_interval`` steps, or ``None``.
+        Per-frame cells are not stored; this array alone cannot reconstruct an NPT trajectory.
     trajectory_steps : numpy.ndarray or None
         The step of every frame.
     domain : turbomace.domain_decomposition.DomainSystem or None
@@ -138,7 +139,7 @@ class MDResult:
 
 @dataclass
 class MDStats:
-    """Counters of one :func:`md` call (for benchmarks)."""
+    """Counters of one :meth:`MD.run` call (for benchmarks)."""
 
     steps: int = 0
     atom_steps: int = 0
@@ -333,7 +334,9 @@ class MD(_SimulationConfig):
     Parameters
     ----------
     model : TurboMACE or str or path-like
-        A loaded model or a ``.tmace`` path (loaded on the CPU).
+        A loaded CPU, CUDA or Metal model, or a ``.tmace`` path (loaded on the CPU for ordinary runs,
+        on this rank's CUDA device with ``domains``). Native HIP MD is not implemented;
+        an ASE integrator can use the HIP ASE calculator for host-driven simulations.
     ensemble : turbomace.md.Ensemble, optional
         The dynamics, built from the classes of :mod:`turbomace.md`: ``NVE()`` (velocity Verlet),
         ``NVT(thermostat)`` with ``Langevin(friction)`` (BAOAB; the default is ``NVT(Langevin(friction=0.01))``),
@@ -388,11 +391,13 @@ class MD(_SimulationConfig):
     domains : None, "auto", tuple or turbomace.domain_decomposition.Grid, optional
         Run one structure over the ranks of a ``torch.distributed`` job with
         :mod:`turbomace.domain_decomposition` (one GPU per rank, the model loaded on it): ``"auto"`` picks a grid
-        of domains, ``(px, py, pz)`` sets it. Every rank calls ``md`` with the same arguments. ``structures`` is
+        of domains, ``(px, py, pz)`` sets it. Launch the distributed job first; every rank calls
+        ``MD(...).run(...)`` with the same arguments. ``structures`` is
         one fully periodic ``ase.Atoms`` (the same on every rank) or a
         :class:`turbomace.domain_decomposition.DistributedAtoms` (each rank's part, for systems too large to
-        replicate). Integrators, logs and results are those of the single-GPU path, and with ``noise="hash"``
-        (the default here) the trajectory is the single-GPU one to rounding. See the MD guide (``docs/guide/md.md``).
+        replicate). ``MonteCarloBarostat`` is not supported. Logs and results follow the single-GPU API.
+        ``noise="hash"`` (the default here) makes the noise independent of rank count; reductions over
+        different domains can still change floating-point rounding. See the MD guide (``docs/guide/md.md``).
     gather : bool or "auto", optional
         With ``domains``: gather the final structure (and trajectory frames) on every rank (``True``), keep
         per-rank results only (``False``: ``result.atoms`` is ``None``, ``result.domain`` holds this rank's
@@ -501,8 +506,8 @@ class MD(_SimulationConfig):
     ):
         """Run dynamics on fresh inputs using this configuration.
 
-        Every call creates independent velocities, component state, random streams,
-        graphs and statistics. ASE inputs are never modified; distributed owned
+        Every call creates fresh component state, random streams, graphs and statistics;
+        supplied velocities are retained. ASE inputs are never modified; distributed owned
         buffers retain their existing in-place execution semantics.
         An explicit existing checkpoint directory resumes saved state. Reusing the object
         never resumes the preceding call implicitly.
@@ -510,7 +515,8 @@ class MD(_SimulationConfig):
         Parameters
         ----------
         structures : ase.Atoms or sequence of ase.Atoms
-            Structures to run (not modified), at fixed cells; periodic, partially periodic or not.
+            Structures to run (not modified); periodic, partially periodic or not for fixed-cell ensembles.
+            NPT changes the cell and requires full periodicity.
             Results come back in the same order; a single ``ase.Atoms`` gives a single result. Pass
             copies of one structure for independent replicas.
         temperature : float, Ramp, or a sequence of either, optional
@@ -536,8 +542,9 @@ class MD(_SimulationConfig):
             ``None``). Use ``noise="hash"``: the ``noise="torch"`` generator is seeded from ``seed`` in each call,
             so a continued call would draw the first call's noise again. Component state (Nose-Hoover chains,
             barostat momenta, Monte Carlo step sizes) starts again with each call. With ``noise="hash"`` and the
-            stateless thermostats (Langevin, Bussi, Berendsen, Andersen, GJF, VEC Langevin) two calls give the
-            trajectory of one: bit for bit on the CPU engine when the velocities pass through ``ase.Atoms`` unchanged, which stores
+            stateless thermostats in NVT (Langevin, Bussi, Berendsen, Andersen, GJF, VEC Langevin), at the same
+            numerical settings and batch layout, two calls give the trajectory of one up to rounding:
+            bit for bit on the CPU engine when the velocities pass through ``ase.Atoms`` unchanged, which stores
             momenta (mass times velocity; for most masses a velocity can change in the last bit, and the runs then
             agree to rounding). The logged pressure may differ in the last bit (its virial is summed over the second
             call's fresh neighbour list). Not with ``exchange`` or ``domains`` (which resume from ``checkpoint_dir``).
@@ -551,7 +558,7 @@ class MD(_SimulationConfig):
             Also return an :class:`MDStats`.
         checkpoint_dir, checkpoint_interval : optional
             With ``domains``: checkpoint every ``checkpoint_interval`` steps and at the end
-            (:func:`turbomace.domain_decomposition.checkpoint`, one file per rank, with ``ensemble.to_dict()`` and
+            (:func:`turbomace.domain_decomposition.checkpoint`, one part directory per rank, with ``ensemble.to_dict()`` and
             the components' per-system state and the temperature schedule in ``ensemble.json``). If
             ``checkpoint_dir`` already holds a checkpoint the run resumes from it (any number of ranks) and runs to
             ``steps`` in total, so the same call can be repeated in a chain of jobs (``ValueError`` if the saved or

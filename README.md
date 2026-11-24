@@ -15,11 +15,13 @@ pip install ".[ase,export]"      # builds the C++ engine; CUDA if nvcc is found,
 ```
 
 See the [installation guide](docs/getting-started/installation.md) for CUDA, Metal, Conda and cluster builds,
-and for the experimental AMD GPU (HIP) build.
+and for the experimental AMD GPU (HIP) build. The [capability matrix](docs/reference/capabilities.md)
+shows which workflows each backend supports.
 
 ## Quick example
 
-Convert a mace-torch model once, then load the `.tmace` file:
+Convert a trusted mace-torch checkpoint once, then load the `.tmace` file. The copper example below
+needs a checkpoint trained for copper; see the [quickstart](docs/getting-started/quickstart.md) for a complete workflow:
 
 ```bash
 turbomace-export mace.model -o model.tmace
@@ -33,7 +35,7 @@ from turbomace.ase import TurboMACECalculator
 from turbomace.md import NVT, Langevin, MD
 from turbomace.relax import Relaxation
 
-model = tm.load("model.tmace", device="cuda", precision="fp32")   # or device="cpu"
+model = tm.load("model.tmace", device="cpu")   # or device="cuda", precision="fp32"
 
 atoms = bulk("Cu", "fcc", a=3.6, cubic=True) * (3, 3, 3)
 res = model.compute(atoms)                     # energy, forces, stress
@@ -42,10 +44,14 @@ atoms.calc = TurboMACECalculator(model)        # or as an ASE calculator
 structures = [atoms.copy() for _ in range(64)]
 for i, s in enumerate(structures):
     s.rattle(0.05, seed=i)
-relaxed = Relaxation(model).run(structures, fmax=0.01)             # all 64 relaxed together
+relaxed = Relaxation(model).run(structures, fmax=0.01)             # relaxed in batches
 runs = MD(model, ensemble=NVT(Langevin(friction=0.01))).run(structures, temperature=300, steps=1000)
 print(relaxed[0].energy, runs[0].log["temperature"][-1])
 ```
+
+CPU and Metal host-array inference do not require PyTorch. Built-in MD/relaxation and displacement
+workflows, CUDA Python calls and resident tensor interfaces do; install the relevant extras from the
+[installation guide](docs/getting-started/installation.md).
 
 ## Features
 
@@ -63,17 +69,20 @@ print(relaxed[0].energy, runs[0].log["temperature"][-1])
 
 ## Status
 
-TurboMACE is tested against mace-torch as the reference: in float64 it agrees to about 1e-10 eV/atom and
-3e-7 eV/Å (exact radial mode: rounding level), in float32 to about 1e-7 eV/atom and 3e-6 eV/Å. Trained
-foundation models (MACE-MP-0, MACE-OMAT-0, MACE-OFF23) and synthetic models of every supported architecture
-are covered on CPU and CUDA; Metal is validated on synthetic models. Polar models with long-range
-electrostatics (MACE-POLAR-1-S and synthetic `PolarMACE` models) agree with mace-torch at rounding level in
-float64 with the exact radial MLP, on the CPU and CUDA, and run on Metal in fp32. See
-[accuracy and validation](docs/accuracy.md) for the details and known limits.
+TurboMACE compares energies, forces and stresses with mace-torch using model-, precision- and
+backend-specific criteria. The suite includes trained foundation checkpoints (MACE-MP-0,
+MACE-OMAT-0, MACE-OFF23), synthetic architectures, and polar models with long-range electrostatics
+(MACE-POLAR-1-S and synthetic `PolarMACE` models). Polar models run on CPU and CUDA, and on Metal
+in fp32 with host long-range operations. See [accuracy and validation](docs/accuracy.md) for
+measured errors, hardware coverage and known limits; an error measured for one model is not a
+guarantee for every calculation.
 
 The AMD HIP backend is experimental: it is qualified on one GPU type (MI210) with synthetic models, runs
 inference only (no MD or relaxation), and is not built by default. Its status is in the
-[FAQ](docs/faq.md) and the [HIP development guide](build_tools/README.md#amd-hip-development).
+[HIP user guide](docs/guide/hip.md) and the [HIP development guide](build_tools/README.md#amd-hip-development).
+
+Optional HIP runtime compilation and graph replay remain experimental. See
+[runtime preparation](docs/guide/hip-runtime-preparation.md) for controls and qualification limits.
 
 ## Performance
 
@@ -112,12 +121,10 @@ performance, the API reference and an FAQ. Build it locally with:
 
 ```bash
 pip install -r docs/requirements.txt
-make -C docs html            # docs/_build/html/index.html
+python -m sphinx -W --keep-going -b html docs docs/_build/html
 ```
 
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the development set-up, tests, benchmarks and rules, and
 [CHANGELOG.md](CHANGELOG.md) for changes.
-
-Experimental HIP runtime compilation and graph replay are opt-in development features; generic execution remains the default. Local compilation and failure tests do not qualify GPU accuracy or speed. See [runtime preparation](docs/guide/hip-runtime-preparation.md).

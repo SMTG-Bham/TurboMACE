@@ -1,118 +1,261 @@
 # FAQ and troubleshooting
 
-For repeated HIP host graphs, may fresh NumPy arrays share a version? Yes, when species/system/edge values and dimensions are unchanged; the version describes immutable topology values, not pointer identity. Change it when those values change. Positions and Cartesian shifts can change at the same version and are always uploaded. #218 passes MI210 correctness/direct-copy and strict124 checks; minimal reversed-order graph/ASE timing also passes. The report retains the initial control-path limitation and limits the timing claims to the measured small fixture.
+Start with the question closest to your symptom. Complete workflows live in the
+{doc}`guide/index`; option defaults and fallback messages live in
+{doc}`reference/configuration`.
+
+## Installation and devices
+
+### Can I run on AMD GPUs or native Windows?
+
+Experimental Linux HIP builds support AMD host-array inference, ASE, selected resident ROCm
+tensor paths, independent multi-GPU inference and host-batched vibrations/phonons. Qualification
+is specific to MI210; Radeon execution remains unqualified. Native HIP MD, relaxation, torch-sim and
+domain decomposition are unsupported. See {doc}`guide/hip` for the workflow matrix and current
+accuracy and memory limits.
+
+Native Windows engine builds are not qualified. Use a supported Linux environment (including
+WSL for applicable host workflows) or macOS; Windows authoring does not establish GPU support.
+See {doc}`getting-started/installation`.
+
+### Do I need PyTorch or mace-torch at run time?
+
+mace-torch is needed for export and reference comparisons. A converted `.tmace` file runs
+without it. PyTorch is still needed by CUDA Python workflows, resident tensor interfaces,
+the autograd op, built-in MD/relaxation/PIMD, and the `Vibrations`/`Phonons` workflows. Plain CPU,
+Metal host-array and HIP host-array inference do not need PyTorch. ASE is needed for ASE structures
+and workflows.
+
+### `ValueError` for `device="mps"`, or fp64 on a Mac GPU
+
+Select the model backend as `device="metal"` and `precision="fp32"`. Resident Torch tensors use
+Torch's `mps` device name and float32 geometry/outputs. The host-array Metal interface instead
+accepts float64 geometry and returns float64 arrays; this does not change its fp32 engine.
+See {doc}`guide/compute`.
+
+### `RuntimeError`: turbomace was built without CUDA support
+
+Rebuild with the CUDA toolkit available and `TURBOMACE_CUDA=ON`; installing a CUDA-enabled
+PyTorch wheel alone does not build TurboMACE's CUDA engine. Check the extension with:
+
+```bash
+python -c "import turbomace._core as c; print(c.has_cuda)"
+```
+
+See {doc}`getting-started/installation` for the compiler and library setup.
+
+### `import turbomace` fails with a missing `libnvrtc` or `libcuda`
+
+A CUDA build links the runtime compiler and driver libraries. Load the cluster's CUDA module
+and use a node with a GPU driver. For CPU-only use, build with `TURBOMACE_CUDA=OFF` rather than
+copying driver stubs into a production environment.
+
+### Exporting fails
+
+The exporter accepts supported `MACE`, `ScaleShiftMACE` and `PolarMACE` architectures and names
+unsupported blocks in its error. Loading and exporting a polar checkpoint also needs
+`graph_longrange` and a compatible mace-torch version; see {doc}`guide/polar`. Models converted to cuEquivariance must be converted back to e3nn first.
+With Torch 2.6 or later, some checkpoints need `TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1`;
+`turbomace-export` sets it. Only load checkpoints you trust. See {doc}`guide/export`.
+
+## Accuracy and outputs
+
+### fp64 or fp32?
+
+fp64 is the default on CPU, CUDA and HIP. fp32 can reduce compute and memory costs; the benefit
+and numerical error depend on hardware and model. Metal only supports fp32. Choose using the
+criteria in {doc}`accuracy`, especially for finite-displacement vibrations, tight relaxation
+thresholds and long dynamics. Published errors for one checkpoint are not universal guarantees.
+
+### Why are the radial functions splines?
+
+TurboMACE tabulates the radial network to avoid evaluating it separately for every edge.
+`spline_tol` (default `1e-7`) controls sampled stored-table error relative to each column's
+maximum. It is not an energy or force error bound.
+
+`radial="exact"` evaluates the network directly on CPU, CUDA, HIP and Metal. Use it as a numerical
+reference and for sensitive finite differences; it can cost more time and memory. See {doc}`accuracy` and {doc}`guide/vibrations`.
+
+### Are results bit-identical across machines?
+
+Repeatability is checked within one numerical environment. Compilers, instruction sets, BLAS
+libraries and GPU kernels can change floating-point rounding. Batch shape and tiling can also
+change reduction order. Use the appropriate accuracy criteria rather than expecting bitwise
+identity across backends or configurations; see {doc}`accuracy`.
 
 ### Can I differentiate resident ROCm energies?
 
 Use `turbomace.torch_op.energy` for first-order position gradients, including weighted batches.
-`compute_torch` itself returns detached outputs. Exported model weights are fixed; higher derivatives
-and gradients of shifts, cells or total charges are unsupported. Resident dispersion remains rejected.
+`compute_torch` returns detached outputs. Exported weights are fixed; higher derivatives and
+gradients of cells, Cartesian shifts or total charges are unsupported. Resident HIP dispersion
+is also unsupported. See {doc}`guide/interfaces` and {doc}`guide/hip`.
 
-HIP independent multi-GPU inference is qualified on MI210 (#246); explicit `hip:N` models use native per-device guards. HIP multi-GPU MD, relaxation and domain decomposition remain unsupported.
+### The torch op raises in `backward`
 
-On dynamic LibSci, HIP serializes cold batched spline MLP evaluation to avoid the concurrent host DGEMM fault reproduced with LibSci 25.09 on ARCHER2. Cached-table GPU execution stays parallel; changing stack size or selecting heap allocation did not resolve that reproduction. Other providers and static/unknown BLAS builds keep their existing path.
-MI210 validation scope and measured costs: [integrated qualification report](../bench/baselines/hip-resident-tiling-dispersion-2026-11/REPORT.md).
+Requests such as `create_graph=True` and autograd Hessians are rejected because the engine
+provides first derivatives only. Use {doc}`guide/vibrations` for finite-displacement Hessians
+and phonons.
 
+## Errors and warnings
 
-Can HIP receiver tiling reduce memory? The MI210-qualified HIP path (#214/#228/#230) exposes explicit receiver rows, keep/replay and eager/lazy lists. Automatic receiver sizing remains disabled. Exact radial weights, geometry and virials are still full-graph; replay may not recover their allocation failures. Host-array automatic keep retries a typed OOM once with replay, but forced keep does not silently change policy. See [compute](guide/compute.md).
+### I see a `TurboMACEWarning`
 
-Can HIP add D3/D4? MI210-qualified #215 enables an explicit host correction via `Dispersion(...)`. MACE inference stays on HIP, then host float64 D3/D4 adds to returned outputs. It requires compiled host dispersion; resident paths fail rather than silently copying or omitting the correction. D4 accepts only fully periodic or nonperiodic systems and keeps its dense host EEQ cost. See [dispersion](guide/dispersion.md).
+Read the message before deciding whether to continue. A fallback notice can explain slower
+execution; an accuracy notice means a sampled spline-table target was missed and does **not**
+guarantee the requested energy or force accuracy. Each distinct notice is emitted once per model
+and retained in `model.notices`. To stop on notices:
 
-## Choosing settings
+```python
+import warnings
+import turbomace as tm
 
-### Why does CUDA report that graph replay needs host synchronization?
+warnings.simplefilter("error", tm.TurboMACEWarning)
+```
 
-Lazy tile sender lists, per-tile receiver blocks and host-offload statistics under `TM_DEBUG` read
-metadata back during tiled gradient evaluation. CUDA forbids that synchronization inside a captured
-graph. TurboMACE runs these schedules directly and warns once, including when `TM_GRAPH=1`.
-The selected memory plan and numerical work are retained. Ordinary stored-list tiles and energy-only
-calls can still replay; `TM_GRAPH=0` explicitly selects direct execution without this warning.
+See {doc}`reference/configuration` for causes and remedies.
 
-### Can a CUDA counts-only graph switch geometry modes without rebuilding?
+### `ValueError: elements [...] are not supported by this model`
 
-Yes. With its cell list retained and topology unchanged, a graph from `prepare_graph_counts` can use the
-same version while `engine.tile_geometry` switches between `1` and `0`. Edges discarded after host-offload
-planning are materialised again when graph-sized geometry needs them. Changes to topology, species or system
-assignments still need a new version. See {doc}`guide/compute`.
+The structure or `elements=` contains an element outside `model.atomic_numbers`.
+`elements=` restricts the spline preparation set; it cannot add elements to a trained model.
+Pass integer atomic numbers, not element symbols or internal species indices.
 
-### Can I run on AMD GPUs or native Windows?
+### `RuntimeError` about coincident atoms or non-finite geometry
 
-`TURBOMACE_HIP=ON` builds experimental Linux HIP inference. `device="hip"` supports host arrays and
-the default ASE path, in fp64/fp32 with exact or spline radial evaluation. Its synthetic-model numerical
-suite passed on ARCHER2 MI210 (`gfx90a`, ROCm 6.3.4) on 11 November 2026. Radeon/wave32 execution
-remains unqualified. The [MI210 host-workflow comparison](../bench/baselines/hip-host-workflows-2026-11/REPORT.md)
-passes its 124-case 3% timing gate. GPU neighbour search, MD/relax, torch-sim,
-domain decomposition is explicitly rejected for now; independent multi-GPU inference is being qualified separately.
-HIP interaction-layer checkpointing is opt-in (`model.engine.checkpointing=True`, or
-`auto_checkpoint=-1` for memory-based selection); its default remains off. Its
-[MI210 report](../bench/baselines/hip-checkpoint-2026-11/REPORT.md) records replay cost, arena versus
-total-owned memory savings and calibrated pressure recovery separately from initial inference.
-Typed allocation failures can be handled by the caller; a ROCm/HSA process abort under extreme
-exhaustion cannot. Controlled checkpoint pressure tests retain a 512 MiB reserve and do not
-establish universal out-of-memory recovery.
-CPU/CUDA builds currently contain Unix/GNU assumptions and have no native Windows qualification;
-Metal requires macOS. Windows can be used for authoring and WSL for Linux host builds/tests, which does
-not qualify AMD execution. See {doc}`getting-started/installation`.
+Check positions, the cell and periodic images for coincident atoms, NaN or infinite values.
+Very small or large edge distances can also exceed the selected geometry precision. Resident
+GPU evaluation may report failures asynchronously; use the documented geometry-checking controls
+in {doc}`guide/compute` when validating custom graphs.
 
-HIP also supports host-batched Vibrations and Phonons with ASE analysis on the host. Its existing constraints,
-model-feature restrictions and failed-input isolation apply; native MD and relaxation remain unavailable.
+### `ValueError: model needs per-graph feature ...`
 
-The resident tensor/stream/prepared-graph cluster is experimental and awaiting GPU qualification.
-ROCm tensors use Torch `cuda:N` names while native model selection remains `hip:N`; initialize
-ROCm Torch before native model creation. Host-only HIP inference still needs no ROCm Torch build.
-Read the compute guide for allocator lifetimes, output aliases and the single-instance contract.
+A conditioned model needs a feature with no default. Supply the model's expected feature name
+and value on the structure, for example `atoms.info["total_charge"] = -1`. Low-level graph and
+tensor calls use explicit feature arrays. See {doc}`guide/compute`; do not substitute species
+indices for atomic numbers or assume every model uses the same spin convention.
+
+### `ValueError: radial=... was passed with an already loaded model`
+
+Configure `radial`, `spline_tol` and dispersion in `tm.load(...)`, then pass the loaded
+model to the calculator or interface. Conflicting options do not reconfigure an existing model.
+
+### `ValueError: ... no unambiguous TurboMACE equivalent`
+
+`constraints="auto"` encountered an ASE constraint that cannot be converted. Supply equivalent
+TurboMACE constraints explicitly. Use `constraints=[]` only when you intend to remove the
+structures' constraints. See {doc}`guide/constraints`.
+
+### `NotImplementedError` from `constraints`
+
+Check the combination, not only the constraint class. Position and bond constraints work with
+supported barostats and domain runs. Monte Carlo volume moves accept position constraints and
+atom-pair restraints, but reject `FixBondLengths`, `FixInternals` and `FixSymmetry`.
+Atom-pair `Hookean` and `ExternalForce` restraints contribute a virial and can run with NPT
+and variable-cell relaxation; point restraints and changing-cell distributed restraint runs remain unsupported.
+Some anisotropic barostats also reject `FixSymmetry`. Domain constraints gather the fields
+they need across ranks and have additional compatibility limits.
+The compatibility details are in {doc}`guide/constraints`.
+
+### A multi-node run stops at start-up: "client socket has timed out"
+
+The ranks of `MD(..., domains=...)` meet at a store that rank 0 hosts. When the first `import torch`/`turbomace` on a
+newly allocated node takes minutes (a slow shared file system), the others used to give up after torch.distributed's
+10 minutes. `init_from_slurm` now waits 30 minutes; raise it with `TM_DD_CONNECT_TIMEOUT` (seconds). Importing once on
+every node before the run (`srun python -c "import turbomace"`) also warms the file system's caches.
+
+### A structure comes back with `failed=True`
+
+Inspect the warning, completed steps, energy and logged output. MD can mark a structure failed
+when an atom moves more than 10 Å in one step; a time step that is too large is one
+possible cause. Drivers isolate certain per-structure failures, such as
+non-finite evaluation results or a structure that cannot fit after memory recovery, while allowing
+the rest of a batch to continue. Invalid global options and unsupported workflows still raise.
+Check the starting geometry and the relevant {doc}`relaxation <guide/relax>`,
+{doc}`MD <guide/md>` or {doc}`displacement <guide/vibrations>` result contract.
+
+## Performance and memory
+
+### Why is the first call slow?
+
+Initial calls prepare spline tables and, on CUDA and Metal, specialised kernels. Warm up the
+same workload before timing steady-state execution and measure cold setup separately.
+CUDA keeps compiled kernels under `TM_KERNEL_CACHE` (default `~/.cache/turbomace/kernels`).
+Set `OMP_NUM_THREADS` to the allocated host CPU count for parallel table preparation.
+See {doc}`performance`.
+
+### Steps became much slower after adding an element
+
+Element-pair radial tables can grow substantially with the number of present element pairs.
+When tables exceed the budget, the engine selects a supported fallback and emits a notice;
+Metal also supports exact radial evaluation. CPU shared-transform tables can avoid storing
+a full table for every pair. Inspect the notice and memory before raising
+`spline_mem_budget`. Relaxing `spline_tol` trades accuracy for table size and needs validation.
+A long `elements=` list can increase preparation cost. See {doc}`reference/configuration`.
 
 ### How does an AMD batch recover from running out of memory?
 
-`model.compute(structures, max_atoms=...)` splits HIP host batches in input order. By default it
-estimates a budget from native free GPU memory; a single structure runs alone even if larger than the
-budget. Native allocation failures release temporary workspace, group remaining structures by species
-and retry smaller chunks with only their own species tables. Results return in their original order.
-A single structure gets one retry after discarding unused species. A structure
-that still cannot fit raises `turbomace._hip.OutOfMemoryError`; other runtime errors are not retried.
-There is no receiver tiling yet, so reducing a batch cannot make an oversized individual structure fit.
+HIP host-array `compute(..., max_atoms=...)` can split and retry batches after typed native
+allocation failures. Explicit receiver tiling and checkpointing can reduce some allocations,
+but geometry, exact radial weights and other buffers can remain graph-sized. A ROCm/HSA process
+abort cannot be recovered as a Python allocation error. See {doc}`guide/hip` for retry scope,
+retention controls and measured limits.
 
-HIP spline tables are built on host OpenMP threads, including with a GNU C++
-compiler. Set `OMP_NUM_THREADS` to the reserved CPU count. A build with
-`TURBOMACE_OPENMP=OFF` remains serial; GPU kernel execution uses the same HIP path.
+### Why does CUDA report that graph replay needs host synchronization?
 
-The [MI210 report](../bench/baselines/hip-host-tables-2026-11/REPORT.md) records the cold setup and a passing warm
-3% gate; parallel setup uses more host memory, so reserve host memory as well as CPU cores for it. Speed figures for
-the MI210 are left out until they are measured again (#366).
+Some tiled schedules read metadata back to the host, which cannot happen inside CUDA graph
+capture. TurboMACE executes those schedules directly and warns once, even with `TM_GRAPH=1`.
+The memory plan is retained. `TM_GRAPH=0` explicitly requests direct execution without this
+warning. See {doc}`reference/configuration`.
 
-### fp64 or fp32?
+### Can a CUDA counts-only graph switch geometry modes without rebuilding?
 
-fp64 (the default) agrees with mace-torch to about 1e-10 eV/atom. fp32 is faster (1.3-2 times on GPUs; 1.5-1.8 times on
-the CPU for MACE-OMAT-0 medium on one Ice Lake socket, see {doc}`performance`) and agrees to
-about 1e-7 eV/atom and 3e-6 eV/Å, far below the model's own error; it is the usual choice for MD and
-relaxations on GPUs and works on the CPU too. Metal supports only fp32. See {doc}`accuracy`.
+Yes, with its cell list retained and topology unchanged. `engine.tile_geometry` can change
+between `1` and `0` at the same version; required edges are materialised again. A topology,
+species or system-mapping change still needs a new version. See {doc}`guide/compute`.
 
-### Why are the radial functions splines?
+### Can fresh arrays reuse the same graph version?
 
-Evaluating the radial network for every pair of atoms is a large part of the cost, so TurboMACE tabulates it
-once, to a relative accuracy of `spline_tol` (default `1e-7`). `radial="exact"` evaluates the network
-directly (CPU and CUDA): slower, but identical to mace-torch to rounding. Use it to check results, or for
-finite-difference second derivatives.
+A nonnegative version describes immutable topology values, not pointer identity. Change it
+when species, system assignments or edge topology change, and follow prepared-graph rules for
+image shifts. Positions and Cartesian shifts can change on the ordinary host graph path.
+Use `tm.next_graph_version()` for a new graph. See {doc}`guide/compute` and the HIP-specific
+lifetime rules in {doc}`guide/hip`.
+
+### How often is the neighbour list rebuilt?
+
+Skin-based front ends such as ASE and the simulation drivers reuse a list only while its
+displacement and cell-strain bounds remain valid. `skin=0` forces rebuilding. Direct
+`model.compute(atoms)` constructs its own graph; do not assume it retains an ASE calculator's
+skin cache. See {doc}`guide/interfaces` and {doc}`performance`.
+
+### How do I profile a run?
+
+On a POSIX shell, `TM_PROFILE=1 python script.py` enables operation timings. Profiling adds
+overhead, so measure ordinary wall time separately with matching hardware and settings.
+See {doc}`performance` for timing scopes, warmup and memory reporting.
+
+## Choosing a workflow
 
 ### `turbomace.relax` / `turbomace.md`, ASE or torch-sim?
 
-For many structures, or long runs, use `turbomace.relax` and `turbomace.md`: they batch structures on the
-device with one host synchronisation per step and are several times faster than torch-sim with the same
-engine ({doc}`performance`). Use the ASE calculator when you need an ASE workflow (phonons, NEB, ASE's own
-optimisers or MD), and the torch-sim model inside torch-sim pipelines. See {doc}`guide/interfaces`.
+Use `Relaxation` and `MD` for TurboMACE's built-in batch workflows. Use the ASE calculator
+for ASE optimisers, MD or NEB, and the torch-sim model for supported torch-sim workflows.
+For vibrations and phonons, the built-in displacement drivers batch the forces and use ASE
+for analysis. Choose based on backend support and required features; benchmark your workload
+before assuming a speedup. See {doc}`guide/index`.
 
 ### How do I use several GPUs?
 
-For many independent structures, {doc}`guide/multi-gpu` (one process). For one structure too large for a GPU,
-or one large MD run, {doc}`guide/large-systems` (one process per GPU).
+{doc}`guide/multi-gpu` distributes independent structures over devices in one process.
+{doc}`guide/large-systems` splits one structure over CUDA ranks, with one process per GPU.
+HIP supports independent inference batches only; it does not support distributed simulations.
 
 ### How many beads, and what timestep, for path-integral MD?
 
-The number of beads needed grows with `beta hbar omega_max`, the highest vibrational frequency over `kB T`. For
-O-H stretches at 300 K, 32 beads converge the kinetic energy to about 1%, and 6-8 beads are enough for heavy
-atoms or high temperatures. Converge the observable you need in both `beads` and `timestep`. The free
-ring-polymer step is exact, but the splitting still has resonances, so 0.25-0.5 fs is typical with hydrogens
-({doc}`guide/pimd`).
+The required bead count depends on temperature, vibrational frequencies and the observable.
+Converge the observable you need in both `beads` and `timestep`; an example's settings do not
+establish convergence for another system. The free ring-polymer step is exact, but the
+force/integrator splitting still needs a sufficiently small timestep. See {doc}`guide/pimd`.
 
 For runs dominated by neighbour rebuilds, `TM_PIMD_CENTROID=1` shares centroid candidate lists across beads.
 It is opt-in because the extra candidate pairs can slow force evaluation; compare the full run using
@@ -129,133 +272,28 @@ centroid correlation functions in fs. A free-energy profile along a CV of the ce
 (an umbrella window, metadynamics) is a centroid PMF. It is in general not the free energy of the same CV
 evaluated on the beads.
 
-## Errors and warnings
+### Can I reconstruct an NPT trajectory from `MDResult.trajectory`?
 
-### I see a `TurboMACEWarning`
+The in-memory trajectory stores positions and step numbers, not the changing cell at each frame.
+The domain `.tmtraj` format also omits per-frame cells. Neither is a complete NPT trajectory.
+Use an ASE dynamics workflow with a trajectory writer when you need cells, velocities and other
+frame metadata. See {doc}`guide/md` for the output and continuation contracts.
 
-TurboMACE took a slower path than usual (for example the spline tables exceed their memory budget, or the
-CUDA kernels could not be specialised for the model), or a spline table missed its accuracy target. Results
-are still correct. {doc}`reference/configuration` lists every case and how to turn the warning into an error;
-`model.notices` holds the messages.
+### Should I enable HIP runtime compilation or graph replay?
 
-### Steps became much slower after adding an element
+These are experimental opt-in paths; generic execution remains the default. A cache hit or a
+successful local build does not establish that an optional kernel ran or improves the workload.
+Use dispatch counters, numerical checks and matched timings as described in
+{doc}`guide/hip-runtime-preparation`.
 
-The spline tables of models whose radial functions depend on the element pair (MACE-OMAT-0, MACE-MPA-0) grow
-with the number of element pairs present. Past the memory budget the CPU and CUDA switch to the exact radial
-network, with a `TurboMACEWarning`. Raise the budget (`load(..., spline_mem_budget=4 << 30)`) or `spline_tol`.
-Passing a long `elements=` list makes it worse, not better.
+### How do I build the documentation?
 
-### `ValueError: elements [...] are not supported by this model`
-
-The structure (or `elements=`) contains an element the model was not trained on. `model.atomic_numbers` lists
-the supported ones.
-
-### `RuntimeError` about coincident atoms or non-finite geometry
-
-Two atoms, or an atom and a periodic image of an atom, are at the same position, or a position or the cell is
-NaN or infinite. Fix the structure; the model stays usable for the next call.
-
-### `ValueError: model needs per-graph feature ...`
-
-The model is conditioned on a feature such as total charge or spin, and it has no default. Set it on the
-structure, for example `atoms.info["total_charge"] = -1` and `atoms.info["total_spin"] = 2`.
-
-### `ValueError: radial=... was passed with an already loaded model`
-
-`radial` and `spline_tol` belong to the model. Set them in `turbomace.load(...)` and pass the loaded model to
-the calculator or torch-sim model without them.
-
-### `ValueError` for `device="mps"`, or fp64 on a Mac GPU
-
-The device name is `"metal"`, and Apple GPUs need `precision="fp32"`:
-`turbomace.load("model.tmace", device="metal", precision="fp32")`.
-
-### `NotImplementedError` from `constraints`
-
-Constraints do not combine with a barostat, with `domains=`, or (except `FixAtoms`, `FixCom` and
-`FixSymmetry`) with a variable-cell relaxation. If the error comes from constraints your ASE structures carry
-and you do not need, pass `constraints=[]`. See {doc}`guide/constraints`.
-
-### `ValueError: ... no unambiguous TurboMACE equivalent`
-
-`constraints="auto"` met an ASE constraint it cannot convert. Pass the constraints explicitly from
-`turbomace.constraints`, or `constraints=[]`.
-
-### A multi-node run stops at start-up: "client socket has timed out"
-
-The ranks of `MD(..., domains=...)` meet at a store that rank 0 hosts. When the first `import torch`/`turbomace` on a
-newly allocated node takes minutes (a slow shared file system), the others used to give up after torch.distributed's
-10 minutes. `init_from_slurm` now waits 30 minutes; raise it with `TM_DD_CONNECT_TIMEOUT` (seconds). Importing once on
-every node before the run (`srun python -c "import turbomace"`) also warms the file system's caches.
-
-### `RuntimeError`: turbomace was built without CUDA support
-
-The package was built without `nvcc`, or with `TURBOMACE_CUDA=OFF`. Rebuild on a machine with the CUDA
-toolkit ({doc}`getting-started/installation`). `python -c "import turbomace._core as c; print(c.has_cuda)"`
-shows what was built.
-
-### `import turbomace` fails with a missing `libnvrtc` or `libcuda`
-
-The CUDA build needs the CUDA runtime compiler and the driver library at import time. Load the CUDA module
-(on a cluster) and run on a node with a GPU driver.
-
-### The torch op raises in `backward`
-
-Only first derivatives are supported: remove `create_graph=True` and Hessian calls.
-
-### A structure comes back with `failed=True`
-
-In `relax` and `md` a structure stops early if its energy or forces become non-finite, if its cell volume
-leaves 1/3 to 3 times the starting one during a relaxation, if in MD an atom moves more than 10 Å in one
-step (see {doc}`guide/md`), or if it alone does not fit in GPU memory. A warning names the reason; the
-rest of the batch carries on. This usually means the starting geometry is unphysical for the model, or in
-MD that the time step is too large.
-
-### Exporting fails
-
-Only `MACE`, `ScaleShiftMACE` and `PolarMACE` models with the supported blocks can be exported; the error names
-the part that is not supported. Loading a `PolarMACE` checkpoint (and so exporting it) needs graph_longrange and
-a mace-torch whose `PolarMACE` runs with it, see {doc}`guide/polar`. Models converted to cuEquivariance must be converted back to e3nn first. With torch 2.6
-or later some checkpoints also need `TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1`, which `turbomace-export` sets for
-you. See {doc}`guide/export`.
-
-## Performance
-
-### Are results bit-identical across machines?
-
-Repeatability is checked within one numerical environment. Different compilers,
-instruction sets or math libraries can change the last floating-point bits.
-CPU planner/overwrite comparisons remain exact; historical trajectory recordings
-allow only documented FP64 roundoff while checking discrete results and current
-repeated runs exactly. See {doc}`accuracy`.
-
-### Why is the first call slow?
-
-The first call builds the spline tables and, on CUDA and Metal, compiles kernels specialised for the model
-(about a second and a half with an empty cache on CUDA, compiled in parallel). Later calls are fast. Warm up before timing. On CUDA the compiled kernels
-are kept on disk (`TM_KERNEL_CACHE`, default `~/.cache/turbomace/kernels`), so only the first process
-that runs a model on a GPU type pays for the compilation. The spline tables are built with OpenMP
-threads: check that `OMP_NUM_THREADS` (or your scheduler's CPU allocation) gives the process more than
-one core.
-
-### How often is the neighbour list rebuilt?
-
-The front ends build the list out to the cutoff plus `skin` (by default 1.0 Å for GPU calls of under 1024 atoms in
-`turbomace.md`, `turbomace.relax` and the ASE calculator, 0.5 Å otherwise) and reuse it while no pair can
-have entered the cutoff, also when the cell changes in NPT or a cell relaxation. If it is rebuilt every step,
-the skin is too small for how far atoms move per step; `skin=0` rebuilds every call on purpose.
-
-### How do I profile a run?
-
-`TM_PROFILE=1 python script.py` prints the time of each operation to standard error. See {doc}`performance`.
-
-## Building the documentation
+Use Python 3.12 and the documentation requirements; no native extension build is needed:
 
 ```bash
-pip install -r docs/requirements.txt
-make -C docs html            # output in docs/_build/html
+python -m pip install -r docs/requirements.txt
+python -m sphinx -W --keep-going -b html docs docs/_build/html
 ```
 
-The documentation builds without compiling TurboMACE: the compiled module is mocked.
-
-HIP runtime compilation and graph replay are experimental, opt-in and not GPU-qualified. Defaults remain generic. A local build or cache hit alone does not prove an optional kernel or graph ran; use actual dispatch counters during hardware validation. See [runtime preparation](guide/hip-runtime-preparation.md) for switches and unsupported combinations.
+Open `docs/_build/html/index.html`. The API pages use mocked optional dependencies, so a
+successful documentation build does not replace runtime tests.

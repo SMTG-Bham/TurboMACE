@@ -1,114 +1,19 @@
 # Accuracy and validation
 
-HIP topology-upload candidate #218 preserves the existing graph-version contract and synchronous host return. Focused native stand-ins check fresh equal-value host pointers, live positions/shifts, changed versions/counts/features/outputs, failure cleanup and release/path invalidation. Four real MI210 fp64/fp32×exact/spline lifecycle cases and the strict124 oracle/bitwise/default comparison also pass. Existing oracle tolerances remain unchanged; the minimal reversed-order graph/ASE confirmation also passes.
-
-Resident ROCm first-order autograd (#251) uses the existing hand-written force VJP. Qualification
-compares weighted batched gradients exactly with negative native forces and with central differences
-of independent public MACE float64 energies, across fp64/fp32 and exact/spline modes. This avoids
-treating fp32 energy quantization as a derivative; existing force accuracy gates remain unchanged.
-All four MI210 cases pass; see the [scoped report](../bench/baselines/hip-autograd-2026-11/REPORT.md).
-
-HIP multi-GPU inference qualification (#246, MI210-qualified) compares ordered per-system and per-atom outputs against one GPU across fp64/fp32, exact/spline and embedding models. Repeat results must remain exact for the same partition; cross-partition comparisons use the existing host-batch limits. MD stochastic seeds are outside this inference-only scope.
-
-Cold HIP spline tests dispatch both engines before computing a single-device reference. Dynamic LibSci batched table evaluation is serialized after a direct, private-buffer concurrent CBLAS reproduction faulted on ARCHER2 LibSci 25.09. Cold trained-model two-engine preparation passes with four effective GNU OpenMP threads per dispatch worker; this workaround changes no numerical tolerances.
-MI210 validation scope and measured costs: [integrated qualification report](../bench/baselines/hip-resident-tiling-dispersion-2026-11/REPORT.md).
-
-
-MI210 receiver-tiling qualification (#214/#228/#230) compares all model heads in fp64/fp32 exact/spline against the existing host path and oracle without relaxing tolerances, and checks eager/lazy fixed-shape keep/replay equality, skewed sender gathers, tail/empty tiles, species changes and optional outputs. Host fault injection checks partial exact-weight uploads and same-object retry; separate physical GPU recovery evidence covers one calibrated fp64/exact case. Radeon and the outstanding #202 accuracy findings remain unqualified.
-HIP host-dispersion #215 passes MI210 comparisons against independent HIP MACE plus CPU D3/D4 correction and combined CPU references. Checks cover both precisions/radial modes, energy/forces/virial/stress/per-atom outputs, ATM, charges, periodicity and cache/geometry changes. Existing oracle tolerances and #202 findings remain unchanged; Radeon remains unqualified.
-
 TurboMACE computes the same model as mace-torch. This page says how close the results are, what is checked,
 what the settings that trade accuracy for speed do, and which inputs are rejected with an error rather than
 answered with a number.
 
-The experimental HIP engine passed 30 native acceptance tests on ARCHER2's MI210 (`gfx90a`, wave64)
-on 11 November 2026. The run used ROCm 6.3.4 (HIP compile/runtime 60342134), Python 3.11.7,
-PyTorch 2.9.1+rocm6.3 and mace-torch 0.3.16. It covers all 24 synthetic model variants and their heads
-in fp64/fp32 with exact/spline radial evaluation, optional outputs and ASE, finite-difference
-force/stress checks, deterministic repeats/workspace release and empty/invalid graphs. The existing
-acceptance tolerances were unchanged. This run does not qualify trained foundation models on HIP,
-Radeon/wave32 execution or performance.
-
-The ROCm resident cluster (#207/#217/#234/#233) passes MI210 parity, features/outputs, prepared graph
-invalidation, stream/event ordering, delayed geometry errors and failure/release/teardown checks.
-Final integration adds four cross-feature cases and a strict 124-case default regression comparison.
-Warmed cached untiled submission is asynchronous in the measured scope; topology setup may block.
-These results do not qualify Radeon. Existing
-#202 trained-model tolerances/findings remain unchanged.
-
-HIP checkpoint controls (#213) pass 24 MI210 native tests, covering all synthetic variants/heads,
-both precisions/radial modes, optional outputs, exact repeats and release/recompute. Four calibrated
-pressure cases additionally pass typed off/forced-checkpoint OOM, same-allocation automatic success,
-exact same-model recovery and automatic decision refresh without resetting the property. Eight profile
-workers retain exact off/on output hashes. The
-[checkpoint report](../bench/baselines/hip-checkpoint-2026-11/REPORT.md) separates these gates from
-the unchanged default-off warm124 gate. A 512 MiB reserve bounds this qualification; the earlier
-zero-free-memory HSA process abort is retained and is outside Python typed-OOM recovery.
-
-Run `python scripts/hip/validate.py` to repeat the HIP acceptance suite. The script requires a working
-HIP extension, device and `mace.modules` import, so missing prerequisites cannot produce a passing
-result through skipped tests. Compiler and host-only checks remain separate from GPU correctness.
-
-HIP Vibrations qualification uses a synthetic constrained-water model on MI210 in all four
-precision/radial modes. Hessians, squared frequencies, modes, constraints, rebatching and restart
-pass the existing finite-displacement tolerances. This does not establish convergence of trained-model
-frequencies. Failed displacements remain isolated to their parent input; unexpected runtime errors propagate.
-
-HIP Phonons qualification uses a synthetic periodic carbon cell on MI210 in all four precision/radial
-modes. Force constants, band squared frequencies, DOS normalization, acoustic correction, rebatching,
-restart and failed-input isolation pass the existing finite-displacement tolerances. The supercell
-embedding restrictions remain unchanged; trained-model displacement convergence remains unqualified.
-
-HIP host batching has separate checks for chunked versus unchunked outputs, structure/atom order,
-graph-level features, optional outputs, empty batches and allocation-error recovery. After OOM,
-interleaved species groups and variable atom counts exercise restoration of system/atom order,
-including a previously completed prefix. Host stand-ins
-test retry control flow; native tests in `tests/backends/hip/test_hip_inference.py` are required to
-qualify actual GPU execution. Changing a batch may change floating-point summation order, so it uses
-the existing path tolerances; identical repeated batches retain the exact-output check.
-The [MI210 host-workflow archive](../bench/baselines/hip-host-workflows-2026-11/REPORT.md) records
-native tests and four real memory-pressure cases, covering fp64/fp32 and exact/spline evaluation.
-Each pressure case checks typed allocation failure, species-grouped retry, single-structure failure
-and recovery on the same model after external pressure is released. This does not qualify Radeon
-or alter the trained-model accuracy limits.
-
-The [trained-model investigation](../archive/reports/hip-foundation-2026-11.md) records 60 geometry/mode
-cases on the same MI210 environment. OFF23 small passes all 20 selected cases; MP-0 and OMAT medium
-pass fp64/exact but each fail seven spline/fp32 cases under the unchanged absolute limits below.
-Five representative failures reproduce the same recorded error maxima on the original main HIP build;
-four also exceed limits on CPU. The report retains every failure and the exact scope. #202 remains open.
-Run `scripts/hip/qualify_foundation.py` with a trusted checkpoint and its SHA256 to reproduce these checks;
-missing hardware and exact-radial fallback cannot produce a passing qualification.
-
-The GNU-host spline preparation checks compare all coefficient bytes and the
-stored-error/interval-cap diagnostics at one and four OpenMP threads, for double
-and float table storage. Moving preparation to the host C++ compiler preserves
-the existing accuracy gates; these native checks do not replace HIP numerical
-qualification after a compiler change.
-The 12 standalone original/new serial/OpenMP fixture comparisons were byte-identical;
-they do not establish identity across compilers for every model. A richer seeded residual
-fixture compiled with AMD Clang 24 and GNU 11 differed in 17,847 of 7,576,576 fp64
-coefficients (maximum absolute difference 1.83e-15), with identical grid metadata and
-reported sampled error. Residual, NonLinear and OMAT host-table hashes remain invariant
-across one, four and sixteen threads within each compiler. Cross-compiler coefficient
-and output differences are recorded explicitly; the existing oracle limits are unchanged.
-
-The integrated MI210 run additionally passes 54 native tests, 108 cold workers and 36 host-table
-probes. All tested ARCHER table metadata/coefficient bytes match old/new and 1/4/16 threads, with
-zero measured coefficient delta and bit-identical paired outputs/CPU exact outputs. This does not
-replace the separate compiler-rounding limitation above. See the
-[qualification report](../bench/baselines/hip-host-tables-2026-11/REPORT.md) for unchanged gates and scope.
-
 ## How close to mace-torch
 
 mace-torch in float64 is the reference. Backend qualification covers supported precisions and radial modes,
-with the HIP scope recorded above. The wider suite includes trained foundation models (MACE-MP-0 medium,
+with the HIP scope recorded below. The wider suite includes trained foundation models (MACE-MP-0 medium,
 MACE-OMAT-0 medium, MACE-OFF23 small and medium) and synthetic models covering every supported
 architecture (see {doc}`guide/export`). Energies,
 forces, stresses and per-atom energies are compared on periodic cells, triclinic cells shorter than the cutoff,
 and molecules.
 
-Earlier trained-model measurements (absolute; E per atom), not worst-case guarantees; the newer ARCHER2 exceptions are recorded above:
+Earlier trained-model measurements (absolute; E per atom), not worst-case guarantees; the newer ARCHER2 exceptions are recorded below:
 
 | Setting | Energy (eV/atom) | Forces (eV/Å) | Stress (eV/Å³) | Source of the difference |
 | --- | --- | --- | --- | --- |
@@ -117,7 +22,8 @@ Earlier trained-model measurements (absolute; E per atom), not worst-case guaran
 | fp32 (CPU, CUDA, Metal) | 1e-7 | 3e-6 | 1e-8 | float32 rounding through the network |
 | fp32 with `model.engine.tf32 = True` (CUDA) | 5e-4 | 3e-3 | 4e-5 | TF32 tensor cores round matrix inputs to 10 bits |
 
-The regression tests use these absolute tolerances. The unresolved ARCHER2 cases above exceed them; the limits remain unchanged:
+The trained-model regression checks use these absolute tolerances (`REAL_TOL` in `tests/parity/test_parity_mace_torch.py`).
+Synthetic-model and path comparisons have separate, sometimes magnitude-scaled limits. The unresolved ARCHER2 cases below exceed them; the limits remain unchanged:
 
 | Precision | Energy (eV/atom) | Forces (eV/Å) | Stress (eV/Å³) | Per-atom energy (eV) |
 | --- | --- | --- | --- | --- |
@@ -169,8 +75,8 @@ tolerances do not establish Hessian or phonon accuracy; finite differences need 
 | Setting | Default | Effect |
 | --- | --- | --- |
 | `precision` | `"fp64"` | `"fp32"` runs the network in float32. Positions, forces and energies are still assembled in float64 (except resident Metal tensors, which are float32). |
-| `radial` | `"spline"` | Splined radial functions. `"exact"` evaluates the radial network directly: slower, matches mace-torch to rounding (CPU and CUDA). |
-| `spline_tol` | `1e-7` | Target error of the radial tables, relative to each column's maximum. Smaller means larger tables. Force errors scale roughly with it (`1e-10` gives about 1e-10 eV/Å). |
+| `radial` | `"spline"` | Splined radial functions. `"exact"` evaluates the radial network directly on every backend, removing spline interpolation error; precision and model-specific limits remain. |
+| `spline_tol` | `1e-7` | Target error of the radial tables, relative to each column's maximum. Smaller means larger tables. It controls radial interpolation error, not a guaranteed total force or energy bound. |
 | `model.engine.tf32` | `False` | CUDA fp32 only: TF32 tensor cores for dense layers. |
 
 If the tables cannot meet `spline_tol` (for example because of float32 rounding), they are still used and a
@@ -387,6 +293,105 @@ molecule (plain P = 64: potential -2,081,265.3 +- 1.1, centroid-virial kinetic 3
   For liquid water, TI reweighting pays at P = 16 up to a few tens of molecules per walker. At P = 8, or for larger
   boxes, more beads cost less than the lost samples, as Ceriotti et al. (Proc. R. Soc. A 468, 2 (2012)) found.
 
+## HIP qualification and open findings
+
+Backend usage is in {doc}`guide/hip`; this section records the evidence and its limits.
+
+HIP topology-upload candidate #218 preserves the existing graph-version contract and synchronous host return. Focused native stand-ins check fresh equal-value host pointers, live positions/shifts, changed versions/counts/features/outputs, failure cleanup and release/path invalidation. Four real MI210 fp64/fp32×exact/spline lifecycle cases and the strict124 oracle/bitwise/default comparison also pass. Existing oracle tolerances remain unchanged; the minimal reversed-order graph/ASE confirmation also passes.
+
+Resident ROCm first-order autograd (#251) uses the existing hand-written force VJP. Qualification
+compares weighted batched gradients exactly with negative native forces and with central differences
+of independent public MACE float64 energies, across fp64/fp32 and exact/spline modes. This avoids
+treating fp32 energy quantization as a derivative; existing force accuracy gates remain unchanged.
+All four MI210 cases pass; see the [scoped report](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/hip-autograd-2026-11/REPORT.md).
+
+HIP multi-GPU inference qualification (#246, MI210-qualified) compares ordered per-system and per-atom outputs against one GPU across fp64/fp32, exact/spline and embedding models. Repeat results must remain exact for the same partition; cross-partition comparisons use the existing host-batch limits. MD stochastic seeds are outside this inference-only scope.
+
+Cold HIP spline tests dispatch both engines before computing a single-device reference. Dynamic LibSci batched table evaluation is serialized after a direct, private-buffer concurrent CBLAS reproduction faulted on ARCHER2 LibSci 25.09. Cold trained-model two-engine preparation passes with four effective GNU OpenMP threads per dispatch worker; this workaround changes no numerical tolerances.
+MI210 validation scope and measured costs: [integrated qualification report](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/hip-resident-tiling-dispersion-2026-11/REPORT.md).
+
+
+MI210 receiver-tiling qualification (#214/#228/#230) compares all model heads in fp64/fp32 exact/spline against the existing host path and oracle without relaxing tolerances, and checks eager/lazy fixed-shape keep/replay equality, skewed sender gathers, tail/empty tiles, species changes and optional outputs. Host fault injection checks partial exact-weight uploads and same-object retry; separate physical GPU recovery evidence covers one calibrated fp64/exact case. Radeon and the outstanding #202 accuracy findings remain unqualified.
+HIP host-dispersion #215 passes MI210 comparisons against independent HIP MACE plus CPU D3/D4 correction and combined CPU references. Checks cover both precisions/radial modes, energy/forces/virial/stress/per-atom outputs, ATM, charges, periodicity and cache/geometry changes. Existing oracle tolerances and #202 findings remain unchanged; Radeon remains unqualified.
+
+The experimental HIP engine passed 30 native acceptance tests on ARCHER2's MI210 (`gfx90a`, wave64)
+on 11 November 2026. The run used ROCm 6.3.4 (HIP compile/runtime 60342134), Python 3.11.7,
+PyTorch 2.9.1+rocm6.3 and mace-torch 0.3.16. It covers all 24 synthetic model variants and their heads
+in fp64/fp32 with exact/spline radial evaluation, optional outputs and ASE, finite-difference
+force/stress checks, deterministic repeats/workspace release and empty/invalid graphs. The existing
+acceptance tolerances were unchanged. This run does not qualify trained foundation models on HIP,
+Radeon/wave32 execution or performance.
+
+The ROCm resident cluster (#207/#217/#234/#233) passes MI210 parity, features/outputs, prepared graph
+invalidation, stream/event ordering, delayed geometry errors and failure/release/teardown checks.
+Final integration adds four cross-feature cases and a strict 124-case default regression comparison.
+Warmed cached untiled submission is asynchronous in the measured scope; topology setup may block.
+These results do not qualify Radeon. Existing
+#202 trained-model tolerances/findings remain unchanged.
+
+HIP checkpoint controls (#213) pass 24 MI210 native tests, covering all synthetic variants/heads,
+both precisions/radial modes, optional outputs, exact repeats and release/recompute. Four calibrated
+pressure cases additionally pass typed off/forced-checkpoint OOM, same-allocation automatic success,
+exact same-model recovery and automatic decision refresh without resetting the property. Eight profile
+workers retain exact off/on output hashes. The
+[checkpoint report](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/hip-checkpoint-2026-11/REPORT.md) separates these gates from
+the unchanged default-off warm124 gate. A 512 MiB reserve bounds this qualification; the earlier
+zero-free-memory HSA process abort is retained and is outside Python typed-OOM recovery.
+
+Run `python scripts/hip/validate.py` to repeat the HIP acceptance suite. The script requires a working
+HIP extension, device and `mace.modules` import, so missing prerequisites cannot produce a passing
+result through skipped tests. Compiler and host-only checks remain separate from GPU correctness.
+
+HIP Vibrations qualification uses a synthetic constrained-water model on MI210 in all four
+precision/radial modes. Hessians, squared frequencies, modes, constraints, rebatching and restart
+pass the existing finite-displacement tolerances. This does not establish convergence of trained-model
+frequencies. Failed displacements remain isolated to their parent input; unexpected runtime errors propagate.
+
+HIP Phonons qualification uses a synthetic periodic carbon cell on MI210 in all four precision/radial
+modes. Force constants, band squared frequencies, DOS normalization, acoustic correction, rebatching,
+restart and failed-input isolation pass the existing finite-displacement tolerances. The supercell
+embedding restrictions remain unchanged; trained-model displacement convergence remains unqualified.
+
+HIP host batching has separate checks for chunked versus unchunked outputs, structure/atom order,
+graph-level features, optional outputs, empty batches and allocation-error recovery. After OOM,
+interleaved species groups and variable atom counts exercise restoration of system/atom order,
+including a previously completed prefix. Host stand-ins
+test retry control flow; native tests in `tests/backends/hip/test_hip_inference.py` are required to
+qualify actual GPU execution. Changing a batch may change floating-point summation order, so it uses
+the existing path tolerances; identical repeated batches retain the exact-output check.
+The [MI210 host-workflow archive](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/hip-host-workflows-2026-11/REPORT.md) records
+native tests and four real memory-pressure cases, covering fp64/fp32 and exact/spline evaluation.
+Each pressure case checks typed allocation failure, species-grouped retry, single-structure failure
+and recovery on the same model after external pressure is released. This does not qualify Radeon
+or alter the trained-model accuracy limits.
+
+The [trained-model investigation](https://github.com/SMTG-Bham/TurboMACE/blob/main/archive/reports/hip-foundation-2026-11.md) records 60 geometry/mode
+cases on the same MI210 environment. OFF23 small passes all 20 selected cases; MP-0 and OMAT medium
+pass fp64/exact but each fail seven spline/fp32 cases under the unchanged absolute limits above.
+Five representative failures reproduce the same recorded error maxima on the original main HIP build;
+four also exceed limits on CPU. The report retains every failure and the exact scope. #202 remains open.
+Run `scripts/hip/qualify_foundation.py` with a trusted checkpoint and its SHA256 to reproduce these checks;
+missing hardware and exact-radial fallback cannot produce a passing qualification.
+
+The GNU-host spline preparation checks compare all coefficient bytes and the
+stored-error/interval-cap diagnostics at one and four OpenMP threads, for double
+and float table storage. Moving preparation to the host C++ compiler preserves
+the existing accuracy gates; these native checks do not replace HIP numerical
+qualification after a compiler change.
+The 12 standalone original/new serial/OpenMP fixture comparisons were byte-identical;
+they do not establish identity across compilers for every model. A richer seeded residual
+fixture compiled with AMD Clang 24 and GNU 11 differed in 17,847 of 7,576,576 fp64
+coefficients (maximum absolute difference 1.83e-15), with identical grid metadata and
+reported sampled error. Residual, NonLinear and OMAT host-table hashes remain invariant
+across one, four and sixteen threads within each compiler. Cross-compiler coefficient
+and output differences are recorded explicitly; the existing oracle limits are unchanged.
+
+The integrated MI210 run additionally passes 54 native tests, 108 cold workers and 36 host-table
+probes. All tested ARCHER table metadata/coefficient bytes match old/new and 1/4/16 threads, with
+zero measured coefficient delta and bit-identical paired outputs/CPU exact outputs. This does not
+replace the separate compiler-rounding limitation above. See the
+[qualification report](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/hip-host-tables-2026-11/REPORT.md) for unchanged gates and scope.
+
 ## Known limits
 
 - **Chebyshev radial basis.** mace-torch does not differentiate its Chebyshev basis, so its forces miss the
@@ -433,13 +438,13 @@ errors you can meet:
 | Invalid `device`, `radial` or `precision`; `device="mps"` (use `"metal"`); fp64 on Metal | `ValueError` |
 | An element the model was not trained on, in a structure or in `elements=` | `ValueError` |
 | Coincident atoms (also with a periodic image), non-finite positions or cell, a singular periodic cell (a partially periodic cell may be singular along its non-periodic directions, #490, except for D4 and polar k-space sums) | `RuntimeError` |
-| A charge/spin feature the model needs that is missing from `atoms.info` and has no default; non-finite or out-of-range feature values | `ValueError` |
+| A feature the model needs that is missing from `atoms.info` (per system) or `atoms.arrays` (per atom) and has no default; non-finite or out-of-range feature values | `ValueError` |
 | `radial=` or `spline_tol=` given to an adapter with an already loaded model that uses different values | `ValueError` |
 | Second derivatives (`create_graph=True`, Hessians) through the torch op | `RuntimeError` |
 | Tensors with the wrong dtype (`compute_torch`) | `TypeError` |
 | Tensors on the wrong device, or with the wrong shape or system count | `ValueError` |
 | Invalid `relax`/`md` settings (non-positive `fmax` or `timestep`, negative `steps`, an ensemble given as a string, ...) | `ValueError`, before the run starts |
-| A `.tmace` file written by a newer TurboMACE | `ValueError` |
+| A `.tmace` file with an unsupported format version | `ValueError` |
 | A polar model without `cells` and `pbc`, non-finite charge, spin or field; an open system under `pbc_handling="mixed_periodic"` or `"molecule_in_box"` (molecule in box) on CUDA; a periodic system under `"molecule_in_box"` | `ValueError` |
 | A polar model with an external field under `domains=` | `NotImplementedError` |
 | A polar model in `pair_style turbomace` on the CPU or Metal engine, with `turbomace/kk`, in a box not periodic in all three directions, or with per-atom virials | LAMMPS error |
@@ -450,7 +455,8 @@ themselves and retry with smaller batches. The next call chooses its memory plan
 offload, checkpointing) from the memory free at that call, as a freshly loaded model does, so once the
 memory is free again it gives a fresh model's results bit for bit and at its speed.
 
-The default CUDA tensor interface (`compute_torch`) is asynchronous and trusts the geometry it is given;
+The default CUDA and warmed resident ROCm tensor interfaces (`compute_torch`) can be asynchronous
+and require valid geometry from the caller;
 pass `check_geometry=True` for the checks above (see {doc}`guide/compute`). `compute`, `compute_graph`,
 the CPU and Metal always check.
 
@@ -460,4 +466,6 @@ the CPU and Metal always check.
 For simulations that depend on fine energy differences, compare a few structures with `radial="exact"` and
 fp64 against the setting you plan to use.
 
-Experimental HIP runtime compilation and graph replay (#208/#220/#209) have local compiler, ownership and failure-path tests only. GPU acceptance must verify actual optional dispatch, unchanged numerical limits, topology/output changes, stream lifetimes and recovery. Offline gfx90a/gfx1100 compilation does not establish MI210 or Radeon execution; see [runtime preparation](guide/hip-runtime-preparation.md).
+Experimental HIP runtime compilation and graph replay have separate smoke tests and acceptance gates.
+Offline gfx90a/gfx1100 compilation does not establish GPU execution or performance. See
+{doc}`guide/hip-runtime-preparation` for the current evidence and remaining limits.

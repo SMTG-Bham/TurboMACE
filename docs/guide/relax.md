@@ -2,7 +2,9 @@
 
 `turbomace.relax.Relaxation` relaxes many structures at once on the model's device: positions only, or
 positions and cell. It drives the engine directly, without ASE or torch-sim in the loop, and needs
-PyTorch. On a GPU, hundreds of small structures relax in about the time one takes.
+PyTorch. Batching shares engine calls across structures; the speedup depends on the structures,
+model and hardware. CPU, CUDA and Metal models are supported. Native HIP relaxation is not
+implemented; use the {doc}`ASE calculator <interfaces>` with an ASE optimiser for host-driven HIP runs.
 
 ```python
 import turbomace as tm
@@ -29,12 +31,11 @@ optimiser history and statistics. Reuse the configuration for independent inputs
 ```python
 relaxation = Relaxation(model, optimizer=LBFGS(), cell=ExpCell())
 first = relaxation.run(structures, fmax=0.01)
-second = relaxation.run(other_structures, fmax=0.005)
+second = relaxation.run(structures, fmax=0.005)
 ```
 
 Configuration attributes are read-only, model paths load lazily once, and calls sharing a native
-model must run sequentially. The module-level `relax()` function has been removed in this alpha
-API change. Returned result types and default algorithms are unchanged.
+model must run sequentially.
 
 The input structures are not modified. You get one {class}`~turbomace.relax.RelaxResult` per input,
 in input order (a single `ase.Atoms` gives a single result):
@@ -44,22 +45,37 @@ in input order (a single `ase.Atoms` gives a single result):
 | `atoms` | The relaxed structure, with a calculator holding the final energy, forces and (variable cell) stress |
 | `energy` | Final energy (eV); NaN if `failed` |
 | `converged` | Whether the force criterion was met |
-| `steps` | Evaluations used |
+| `steps` | Counted optimiser steps, including line-search trial evaluations; the initial evaluation is additional |
 | `failed` | Stopped early: non-finite energy or forces, the cell volume left 1/3 to 3 times its start, or the structure alone did not fit on the GPU. The input geometry is returned |
 
 Save the relaxed structures with ASE, for example `ase.io.write("relaxed.extxyz", [r.atoms for r in
 results])`.
 
+A result with `converged=False` and `failed=False` reached the step limit and still contains a
+usable final geometry. Inspect both flags before using it as an equilibrium structure.
+
 ## Main options
+
+Constructor options for `Relaxation(model, ...)`:
 
 | Argument | Default | Meaning |
 | --- | --- | --- |
 | `optimizer` | `LBFGS()` | The optimiser object (below) |
 | `cell` | `ExpCell()` | `NoCell()` keeps the cell fixed; the variable-cell filters are below |
-| `fmax` | `0.01` | Convergence threshold (eV/Å): the largest atomic force and, with a variable cell, the largest cell force |
-| `steps` | `1500` | Maximum evaluations per structure |
 | `constraints` | `"auto"` | Constraints from each structure's `atoms.constraints`, or your own ({doc}`constraints`) |
 | `skin` | `"auto"` | Verlet skin (Å) of the neighbour list: `"auto"` is 1.0 on a CUDA model when an engine call of the run has under 1024 atoms (few rebuilds; small GPU calls are not limited by their pairs) and 0.5 otherwise |
+
+Options for `relaxation.run(structures, ...)`:
+
+| Argument | Default | Meaning |
+| --- | --- | --- |
+| `fmax` | `0.01` | Convergence threshold (eV/Å) on the largest atomic-force norm and, with a variable cell, the largest cell-force row norm |
+| `steps` | `1500` | Maximum counted optimiser steps per structure |
+| `return_stats` | `False` | Return `(results, RelaxStats)` |
+
+The cell-force criterion uses the filter's scaled coordinates; it is not a stress tolerance in GPa.
+`StrainCell` checks only cell forces, since atomic fractional coordinates remain fixed. Forces
+removed by constraints do not count toward convergence.
 
 Batch controls (`max_atoms`, `max_systems`, `batching`, `refill`) are described under
 {ref}`relax-batching` below. Invalid values raise `ValueError` before anything runs.
@@ -86,7 +102,7 @@ is `E`.
 | Filter | Cell variable | Notes |
 | --- | --- | --- |
 | `NoCell()` | none | Positions only |
-| `ExpCell(pressure, mask, hydrostatic_strain, constant_volume)` | log-strain | The default; the same as ASE's `FrechetCellFilter` |
+| `ExpCell(pressure, mask, hydrostatic_strain, constant_volume)` | log-strain | The default; uses the Fréchet derivative of the matrix exponential |
 | `FrechetCell(..., cell_factor=None)` | log-strain | `ExpCell` with a scale for the cell rows |
 | `UnitCell(..., cell_factor=None)` | deformation gradient | Like ASE's `UnitCellFilter` |
 | `StrainCell(..., cell_factor=None)` | symmetric strain | Atoms keep their fractional coordinates; like ASE's `StrainFilter` |
@@ -110,10 +126,10 @@ and mostly match ASE's. The same object can be reused for several runs.
 | Optimiser | Good for |
 | --- | --- |
 | `LBFGS(maxstep=0.2, memory=20, alpha=70)` | The default: fast and robust for most structures |
-| `FIRE(...)`, `FIRE2(...)`, `FIRE2(abc=True)` (ABC-FIRE) | Rough starts and constrained systems; never takes uphill steps of a quasi-Newton method |
+| `FIRE(...)`, `FIRE2(...)`, `FIRE2(abc=True)` (ABC-FIRE) | Rough starts and constrained systems; damped dynamics, which can take uphill steps |
 | `BFGS(maxstep=0.2, alpha=70)` | Small structures (it stores a dense Hessian per structure) |
 | `CellAwareBFGS(..., bulk_modulus=145, poisson_ratio=0.3)` | Variable-cell BFGS with an elastic guess for the cell (bulk modulus in GPa) |
-| `LBFGSLineSearch(...)`, `BFGSLineSearch(...)` | When `LBFGS` oscillates; each step satisfies the strong Wolfe conditions |
+| `LBFGSLineSearch(...)`, `BFGSLineSearch(...)` | When `LBFGS` oscillates; line searches seek a step satisfying the strong Wolfe conditions |
 | `ConjugateGradient(...)` | Nonlinear conjugate gradients (Polak-Ribière+) with a line search |
 | `MDMin(dt=0.2, maxstep=0.2)` | Quick-min damped dynamics |
 | `GradientDescent(lr=0.01, cell_lr=0.1)` | A simple baseline |
@@ -140,7 +156,9 @@ and BFGS wrappers are minimum-energy comparators for `ConjugateGradient` and
 
 `maxstep` (Å) caps the largest atomic displacement of a step everywhere it appears. The arguments of
 each class, with units and references, are in the {doc}`API reference <../reference/api>`. A line
-search uses several evaluations per iteration, and `steps` counts evaluations.
+search uses several trial evaluations per iteration, each counted against `steps`. The initial
+evaluation is additional. If the step limit interrupts a line search, the driver restores its best
+evaluated point and evaluates it once more without increasing `result.steps`.
 
 `FIRE2` takes a half step back when an iteration goes uphill and evaluates the forces there before its
 MD step, as the MD step of Guénolé et al.'s Algorithm 2 uses the force at the corrected positions; such an
@@ -156,8 +174,8 @@ those sets and at most 4% fewer on the others.
 
 `PreconLBFGS` and `PreconFIRE` use the `Exp` preconditioner of Packwood et al. (*J. Chem. Phys.*
 144, 164109 (2016)), built from the neighbour graph. Plain optimisers need more steps as a cell
-gets longer, because long-wavelength modes are soft; the preconditioned ones need roughly the same
-number for any size.
+gets longer, because long-wavelength modes are soft; preconditioning can reduce that size dependence.
+The benefit depends on the geometry and potential.
 
 ```python
 from ase.build import fcc111
@@ -181,16 +199,16 @@ compact cells of a few dozen atoms the plain optimisers are as fast.
 
 Structures wait in a queue and are relaxed in batches that fit an atom budget, one engine call per
 step for the whole batch. When a structure converges, it is frozen and later replaced by a queued
-one. The results do not depend on how structures are batched: each structure follows the same
-trajectory alone or in any batch.
+one. Optimiser histories belong to each structure, but changing a batch can change floating-point
+rounding in the engine and cell algebra. GPMin's batched factorisations also depend on padding.
 
-Runs are reproducible: the same inputs on the same device and settings give the same results bit for bit,
-on CUDA too (the per-structure sums of the optimisers have a fixed order; see `TM_DET_SUM` in
-{doc}`../reference/configuration`). On CUDA a structure alone and in a batch agree to rounding rather than bit for
-bit (the engine and the cell algebra sum in an order that depends on the batch). `refill="auto"` decides when to
-refill from a cost model (`TM_REFILL_RULE`), not from measured times, so the batches repeat as well and so does
-every result on CUDA (before, a structure that never settles, such as one collapsing under the model, could end
-elsewhere from run to run); `TM_REFILL_RULE=timed` restores the measured rule.
+Repeated runs are deterministic for fixed inputs, build, device, precision, numerical settings and
+batch layout. Per-structure optimiser sums use a fixed order on CUDA too (see `TM_DET_SUM` in
+{doc}`../reference/configuration`). The automatic atom budget depends on free device memory, so set
+`max_atoms` and `max_systems` explicitly when reproducing a batch layout. `refill="auto"` uses a
+deterministic cost model (`TM_REFILL_RULE`); `TM_REFILL_RULE=timed` instead uses measured times and
+can choose different refill points. Different batches or devices need not produce bit-identical
+trajectories or step counts.
 
 | Argument | Default | Meaning |
 | --- | --- | --- |
@@ -199,7 +217,6 @@ elsewhere from run to run); `TM_REFILL_RULE=timed` restores the measured rule.
 | `batching` | `"auto"` | `"auto"` and `"batched"` batch what fits; `"serial"` relaxes one structure at a time |
 | `serial_atoms` | `None` | With `"auto"`, relax structures of at least this many atoms on their own |
 | `refill` | `"auto"` | When to replace finished structures: `"auto"` (when the time lost to finished structures that stay in the batch exceeds the modelled cost of a refill; deterministic), `"eager"` (at once), or a fraction `t` (when fewer than `t` of the batch's atoms are still live) |
-| `return_stats` | `False` | Also return a `RelaxStats` with steps, neighbour-list rebuilds, refills and wall time |
 
 The defaults are the right choice nearly always. `results, stats = relaxation.run(structures, return_stats=True)`
 shows what happened.
@@ -223,27 +240,32 @@ Constraints set on the structures with ASE (`FixAtoms`, `FixCartesian`, `FixedLi
 automatically, or you can pass TurboMACE's own constraint objects:
 
 ```python
-from turbomace.relax import FixAtoms, FixSymmetry
+from turbomace.constraints import FixAtoms, FixSymmetry
 
 bottom = [a.index for a in slab if a.tag >= 5]                  # fcc111 tags layers from the top: 5 and 6 are the bottom two
 r3 = Relaxation(model, cell=NoCell(), constraints=[FixAtoms(indices=bottom)]).run(slab)
 r4 = Relaxation(model, cell=ExpCell(), constraints=[FixSymmetry()]).run(bulk("Cu", cubic=True, a=3.7))  # keep the space group
 ```
 
-Fixed atoms do not count towards the force criterion. With a variable cell, only `FixAtoms`,
-`FixCom` and `FixSymmetry` are available. See {doc}`constraints`.
+Fixed atoms do not count towards the force criterion. A variable cell supports `FixAtoms`,
+`FixCom`, `FixSymmetry`, and the atom-pair restraints `Hookean` and `ExternalForce`. The pair
+restraints contribute to the virial but are not supported with a variable cell under `domains`.
+See {doc}`constraints` for all compatibility limits.
 
 ## One very large structure
 
-`Relaxation(model, domains="auto").run(atoms)` relaxes one large periodic structure over several GPUs, one
-process per GPU; see {doc}`large-systems`. For many structures over several GPUs, use
+`Relaxation(model, domains="auto").run(atoms)` relaxes one large periodic structure over the ranks
+of an already launched distributed job, one process per CUDA GPU; it does not launch processes.
+All cell filters are supported, but the optimiser must be `FIRE`, `FIRE2`, `LBFGS`, `BFGS`,
+`CellAwareBFGS`, `MDMin`, `LBFGSLineSearch` or `BFGSLineSearch`; see {doc}`large-systems`.
+For many structures over several GPUs, use
 `turbomace.MultiGPU` ({doc}`multi-gpu`).
 
 ## Using ASE optimisers instead
 
 ASE's optimisers work with {doc}`the ASE calculator <interfaces>`, for example when you need an
-optimiser or filter that `relax` does not have. They evaluate one structure at a time with Python
-overhead per step, so `relax` is much faster for many structures and on GPUs.
+optimiser or filter that `Relaxation` does not have. They evaluate one structure at a time;
+benchmark equivalent settings to assess the benefit of native batching for your workload.
 
 ## Adding potentials
 

@@ -37,7 +37,9 @@ C_CM_PER_FS = 2.99792458e-5  # speed of light, cm/fs
 
 
 def autocorrelation(series, max_lag: int):
-    """Time-origin averaged autocorrelation ``c[k] = <a(t) . a(t+k)>`` of ``series`` ``[frames, ...]`` for
+    """Return the time-origin averaged autocorrelation of a series.
+
+    Computes ``c[k] = <a(t) . a(t+k)>`` of ``series`` ``[frames, ...]`` for
     ``k = 0 .. max_lag``, averaged over the trailing components (FFT, zero-padded)."""
     a = np.asarray(series, dtype=np.float64)
     nf = a.shape[0]

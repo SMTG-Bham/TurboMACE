@@ -9,18 +9,28 @@ Install ASE and PyTorch (`pip install ".[ase]" torch`). As with {doc}`relax` and
 holds read-only settings and the model, and each `run()` creates independent results. Model paths load
 lazily once. Calls sharing a native model must execute sequentially.
 
+CPU, CUDA and Metal models are supported. HIP models also run through host batches, with a CPU-only
+PyTorch build sufficient: the HIP engine evaluates forces, while geometry and ASE analysis stay on
+the host. MI210 qualification covers synthetic molecular/periodic models in both precisions and
+radial modes, including rebatching and saved-force restart. Trained-model displacement convergence
+and Radeon execution require separate validation. Native HIP MD and relaxation remain unsupported.
+
+Constructor settings for the two workflows:
+
+| Option | `Vibrations` default | `Phonons` default | Meaning |
+| --- | --- | --- | --- |
+| `delta` | `0.01` | `0.01` | Positive displacement in Å |
+| `nfree` | `2` | not applicable | Molecular stencil: two or four points per free direction |
+| `method` | `"standard"` | `"Frederiksen"` | ASE force correction; either method is accepted |
+| `supercell` | not applicable | required | Three positive integer repeats along the cell vectors |
+| `max_atoms`, `max_batch` | `None` | `None` | Atom target and displaced-structure cap (see [batching](#batching-results-and-restart)) |
+
+Pass `indices` (vibrations only), `return_stats` and `checkpoint_dir` to `run()`, not the constructor.
+
 ## Molecular vibrations
 
 Start from an equilibrium geometry: the calculation does not relax its input. This example assumes
 `water-relaxed.xyz` contains a water molecule relaxed with the same model.
-
-`Vibrations` accepts a native HIP model loaded with `device="hip"` or `device="hip:N"`,
-using `precision="fp64"` or `"fp32"` and spline or exact radial evaluation. Geometry, neighbour
-construction and ASE analysis remain on the host; the HIP engine evaluates energies and forces
-on the AMD GPU. A CPU-only PyTorch build is sufficient for this host workflow. MI210 checks of a
-synthetic constrained-water model pass for Hessians, squared frequencies, modes, rebatching and
-saved-force restart in all four precision/radial modes. Trained-model displacement convergence and
-Radeon execution remain separate qualification. This support does not enable HIP MD or relaxation.
 
 ```python
 import turbomace as tm
@@ -53,7 +63,8 @@ Use `indices` to vibrate selected atoms while holding their environment fixed:
 adsorbate = Vibrations(model).run(slab, indices=[24, 25])
 ```
 
-With no explicit `indices`, atoms fixed by ASE `FixAtoms` constraints are excluded. `FixCartesian`,
+With no explicit `indices`, fully fixed atoms are excluded. Explicit `indices` cannot include those
+atoms and must be unique valid indices; the same selection applies to every input. `FixCartesian`,
 `FixedPlane` and `FixedLine` keep part of an atom free (#431): it is displaced only along its free directions (the
 unfixed axes, two directions in the plane, or the line; several constraints on one atom intersect), and it
 contributes one mode per free direction. The modes are those of the Hessian in the free directions, mass
@@ -68,12 +79,6 @@ finite cell's modes, rather than a wavevector-dependent phonon spectrum.
 Supply a relaxed input cell with periodicity in all three directions and an explicit positive
 supercell repeat. Diagonal repeats only, and no constraints: phonons are the periodic crystal's modes, with every
 atom free (as in ASE's `Phonons`).
-
-`Phonons` also accepts a native HIP model through host batches, with both feature precisions and
-radial modes. ASE performs the force-constant assembly, acoustic correction, bands and DOS analysis
-on the host. MI210 checks of a synthetic carbon cell pass for force constants, bands, DOS normalization,
-acoustic correction, rebatching and restart in all four precision/radial modes. The same cell, constraint
-and embedding restrictions apply as on the other backends; Radeon execution remains unqualified.
 
 ```python
 from ase.io import read
@@ -125,6 +130,17 @@ Molecular vibrations preserve supported graph-level charge/spin inputs. A phonon
 extensive total charge, N q, and the spin multiplicity of every cell's unpaired spins aligned, N (M - 1) + 1, for
 the joint embedding and for D4 (#431); a neutral, closed-shell cell (q = 0, M = 1) is unchanged. Per-atom model
 embeddings are not supported by this ASE-input workflow.
+
+## Choosing numerical settings
+
+Converge the displacement size against the spectrum and the quantity of interest. A small `delta`
+reduces finite-difference truncation error but amplifies force noise; four-point molecular differences
+do not remove that noise. Check the phonon supercell and DOS mesh independently.
+
+The loaded model retains its precision and radial settings. Force-accuracy tolerances do not establish
+Hessian accuracy: the default splines are not twice continuously differentiable. Compare selected
+calculations against fp64 `radial="exact"` on CPU or CUDA and sweep `delta` before using fine frequency
+differences or soft modes. Metal uses fp32 (its `radial="exact"` is float32 too). See {doc}`../accuracy`.
 
 ## ASE thermochemistry
 
@@ -241,6 +257,8 @@ results = calculation.run(structures, checkpoint_dir="phonon-checkpoint")
 `stats.batches` counts native `compute` submissions, and `stats.evaluations` counts the geometries
 submitted to them, including retried submissions. These are not counts of GPU kernels or of the
 engine's internal subdivisions and retries. `stats.wall` measures time in native force submissions.
+`stats.cached` counts force jobs reused from persistent checkpoints, and `stats.failed` counts
+failed force jobs rather than failed original structures.
 `max_batch` always refers to displaced structures,
 not the number of original inputs.
 
@@ -260,14 +278,3 @@ Persistent checkpoints require radial settings to remain as loaded. Directly cal
 `model.engine.set_options()` is unsupported for checkpointed calculations: the native engine does not
 expose those active settings for fingerprinting. To change radial mode or tolerance, load a new model
 with the requested settings and use a new checkpoint directory.
-
-## Choosing numerical settings
-
-Converge the displacement size against the spectrum and the quantity of interest. A small `delta`
-reduces finite-difference truncation error but amplifies force noise; four-point molecular differences
-do not remove that noise. Check the phonon supercell and DOS mesh independently.
-
-The loaded model retains its precision and radial settings. Force-accuracy tolerances do not establish
-Hessian accuracy: the default splines are not twice continuously differentiable. Compare selected
-calculations against fp64 `radial="exact"` on CPU or CUDA and sweep `delta` before using fine frequency
-differences or soft modes. Metal uses fp32 (its `radial="exact"` is float32 too). See {doc}`../accuracy`.

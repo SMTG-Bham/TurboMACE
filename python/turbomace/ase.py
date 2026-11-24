@@ -77,7 +77,7 @@ class TurboMACECalculator(Calculator):
     ----------
     model : TurboMACE or str or path-like
         A loaded :class:`~turbomace.model.TurboMACE`, or the path of a ``.tmace`` file that is
-        loaded on the CPU.
+        loaded on the CPU unless ``device`` is supplied. Load a model explicitly to choose its precision.
     dispersion : Dispersion, optional
         Correction to configure when loading a path; an already loaded model keeps its
         configuration. D4 reads total charge from ``atoms.info`` and invalidates cached
@@ -103,7 +103,7 @@ class TurboMACECalculator(Calculator):
         list on every call.
     neighbor_backend : str, optional
         ``"native"`` (C++ on the CPU), ``"vesin"`` or ``"cuda"`` (the GPU cell list, needs a
-        CUDA build and device). The default is ``"cuda"`` for a model on the GPU and ``"native"``
+        CUDA build and device). The default is ``"cuda"`` for a CUDA model and ``"native"``
         otherwise. See :func:`~turbomace.neighbors.build_graph`.
     **kwargs
         Passed to :class:`ase.calculators.calculator.Calculator` (for example ``atoms`` or
@@ -127,6 +127,8 @@ class TurboMACECalculator(Calculator):
     ------
     ValueError
         If ``radial`` or ``spline_tol`` conflicts with an already loaded model.
+    NotImplementedError
+        If a HIP model requests the NVIDIA-only ``neighbor_backend="cuda"``.
 
     Notes
     -----

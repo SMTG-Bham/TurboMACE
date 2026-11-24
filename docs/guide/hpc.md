@@ -3,6 +3,7 @@
 This page covers building TurboMACE on a cluster and running it in Slurm jobs: one GPU, several GPUs on one
 node, and many nodes. The examples use the scripts in `scripts/cluster/`, written for BlueBEAR (University of
 Birmingham, BEAR Apps 2024a); on another cluster, change the module names and the `#SBATCH` lines.
+These are NVIDIA CUDA examples. AMD HIP builds and supported workflows are described in {doc}`hip`.
 
 ## Environment and build
 
@@ -138,11 +139,12 @@ For a short edit-run loop, hold a GPU allocation and run steps inside it:
 ```bash
 sbatch --account=<project> --qos=<gpu-qos> --gres=gpu:1 --wrap "sleep 14400"
 squeue --me                                          # note the job id
-srun --jobid=<id> --overlap bash my_step.sh
+srun --jobid=<id> --overlap -n 1 bash my_step.sh
 scancel <id>                                         # when done
 ```
 
-`--overlap` lets several steps share the allocation. Cancel it when you finish.
+`--overlap` lets steps share the allocation. `-n 1` starts exactly one copy of the command;
+otherwise a multi-task allocation can launch duplicate benchmark processes. Cancel it when you finish.
 
 ## Other scripts in `scripts/cluster/`
 

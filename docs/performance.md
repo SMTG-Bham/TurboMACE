@@ -1,42 +1,54 @@
 # Performance
 
-This page gives typical speeds, the comparison with other codes, and how to choose settings for speed and memory.
-Every figure names the machine, model, structure and archived run it comes from; a figure measured on one machine,
-one model and one kind of structure is indicative for others.
+This page explains how to choose settings, measure completed work and interpret the retained
+benchmark evidence. Results apply to the named model, hardware, revision and timing scope;
+they are not a speed guarantee for other workloads.
+
+Use the [benchmark guide](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/README.md)
+for runnable matrices, controlled comparisons and report provenance. The
+[baseline index](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/README.md)
+owns the measurement history; {doc}`reference/configuration` owns option defaults.
+
+## What a timing includes
+
+| Scope | Work included |
+| --- | --- |
+| Prepared graph | Engine evaluation with topology prepared before timing |
+| Host-array / ASE | Geometry transfers, neighbour handling, inference and completed result readback |
+| Resident tensors | Device tensor input/output; include device completion, not only enqueue time |
+| MD / relaxation / PIMD | Full steps or workflow, including integration/optimisation, rebuilds and requested output |
+
+Match outputs, precision, radial mode, batching, skin, model and hardware before comparing.
+Keep cold model/table/kernel preparation separate from warmed throughput. Engine-owned capacity,
+Torch allocator peaks, device-wide usage and process RSS measure different memory scopes.
 
 ## AMD GPUs (HIP)
 
-The HIP engine runs on AMD GPUs and was qualified on an MI210 (`gfx90a`, ROCm 6.3.4, ARCHER2). It uses eager
-execution, host-built graphs, strict hipBLAS and GPU kernels adapted from the CUDA implementation; JIT and graph
-replay are disabled, receiver tiling and interaction-layer checkpointing are explicit and off by default
-(`model.engine.checkpointing=True`, or `auto_checkpoint=-1` for memory-based selection), and the convolution sender
-uses block barriers. Radeon (wave32) GPUs are not qualified.
+Use {doc}`guide/hip` for supported workflows and current limitations. MI210 (`gfx90a`, wave64,
+ROCm 6.3.4) has scoped synthetic numerical, host/resident workflow and performance qualification;
+Radeon/wave32 remains unqualified. Generic kernels and eager execution remain the defaults.
+Receiver tiling and checkpointing are explicit opt-ins. Trained-model accuracy investigations
+remain separate from synthetic parity and speed results.
 
-- **What was qualified on the MI210:** the synthetic-model numerical suite; host-array, resident-tensor, prepared-graph
-  and caller-stream inference; multi-GPU inference over independent structures (#246, one thread per device,
-  structures split by atom count); first-order `torch_op.energy`; host D3/D4 dispersion after host-array readback
-  (#215); receiver tiling with kept or replayed tile values (#214, #228, #230); host spline preparation on OpenMP
-  threads (set `OMP_NUM_THREADS` within the allocated CPU count; with a dynamic LibSci BLAS the cold table builds of
-  several engines are serialised); batched vibrations and phonons; automatic native-memory budgets for `compute`
-  batches (20% of free memory reserved; `max_atoms` sets a lower target).
-- **Reports:** the 3% gates, wall times, atom-steps/s, owned device peaks and host RSS of these changes are in their
-  reports under `bench/baselines/`: [controlled baseline](../bench/baselines/hip-mi210-controlled-2026-11/REPORT.md),
-  [host workflows](../bench/baselines/hip-host-workflows-2026-11/REPORT.md),
-  [host uploads](../bench/baselines/hip-host-uploads-2026-11/REPORT.md),
-  [autograd wrapper](../bench/baselines/hip-autograd-2026-11/REPORT.md),
-  [multi-GPU](../bench/baselines/hip-multigpu-2026-11/REPORT.md),
-  [table preparation](../bench/baselines/hip-host-tables-2026-11/REPORT.md),
-  [checkpointing](../bench/baselines/hip-checkpoint-2026-11/REPORT.md) and the
-  [integrated qualification](../bench/baselines/hip-resident-tiling-dispersion-2026-11/REPORT.md).
-- **Speed figures:** the MI210 cannot be reached from the cluster used for the other figures on this page, so its
-  speeds are left out until they are measured again on the present engine (#366).
+The [MI210 reports](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/README.md#focused-qualification-reports)
+retain the host-workflow, table, upload, resident/tiling/dispersion, autograd, checkpoint and
+multi-GPU measurements. Native owned memory excludes library/runtime allocations and Torch
+storage; compare each scope separately. HIP timing recipes are in the
+[benchmark guide](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/README.md#experimental-hip-measurements).
 
-| Precision / radial (MI210, synthetic 512-atom model, graph scope) | Median wall time (ms/call) | Atom-steps/s | Owned device peak (MiB) |
-| --- | ---: | ---: | ---: |
-| fp64 / spline | | | |
-| fp64 / exact | | | |
-| fp32 / spline | | | |
-| fp32 / exact | | | |
+### Initial MI210 measurements
+
+The [11 November record](https://github.com/SMTG-Bham/TurboMACE/tree/main/bench/baselines/hip-mi210-2026-11)
+contains four synthetic 512-atom graph cases from a shared allocation. It is historical evidence,
+not an idle-machine 3% gate. MI210 speeds are omitted here pending a rerun on the current engine
+([#366](https://github.com/SMTG-Bham/TurboMACE/issues/366)); later reports establish only their
+stated revisions and workloads.
+
+Optional HIP preparation deduplicates full-key code objects within an engine and can persist them
+on disk. Measure cold compiler/provider hashing, warm-cache startup, retained code memory and
+steady-state inference separately. Experimental graph replay stages geometry and outputs each call;
+any launch saving must outweigh those copies. Neither experiment has a GPU speed or 3% acceptance
+claim; see {doc}`guide/hip-runtime-preparation`.
 
 ## Typical speed
 
@@ -252,7 +264,8 @@ PCIe (ASU Phoenix), main 71bf968, 16 November 2026 (#367); the reports are in
 | 32 molecules, PLUMED restraint | 32 | 3.63 | 8.5e5 | 1.25 | 2.68 | 1.35 |
 
 - **Remaining syncs:** they come from neighbour-list rebuilds. Bead momenta have variance `m P kB T`, so beads move
-  about `sqrt(P)` times faster than atoms; this is why `pimd`'s default skin is 1.0 Å, twice that of `turbomace.md`.
+  about `sqrt(P)` times faster than atoms; this motivates `pimd`'s default 1.0 Å skin. MD uses
+  `skin="auto"`, which selects 1.0 Å for small GPU calls and 0.5 Å otherwise.
 - **Profiling:** `pimd(..., return_stats=True)` reports `host_syncs`, `chunks`, `replays` and per-stage times.
   The stage times sync the device at every stage, so use them to profile, not to time a run.
 - **A/B switches:** `TM_PIMD_GRAPH=0` and `TM_PIMD_SYNC=1` turn the graphs and chunks off; the trajectories are
@@ -265,12 +278,12 @@ PCIe (ASU Phoenix), main 71bf968, 16 November 2026 (#367); the reports are in
 
 ## Choosing settings for speed
 
-| Setting | Faster choice | Cost |
+| Setting | Choice to measure | Tradeoff |
 | --- | --- | --- |
-| `precision` | `"fp32"`: 1.3-2x on GPUs; on the CPU see "CPU engine" (summary) | errors of about 1e-7 eV/atom and 3e-6 eV/Å ({doc}`accuracy`) |
-| `radial` | `"spline"` (default) | `"exact"` on the CPU: the factor in "CPU engine" (exact against splines); on CUDA about 2x |
-| `model.engine.tf32 = True` | CUDA fp32: dense layers 10-15% faster | errors of about 1e-3 relative |
-| Batching | Give `relax`, `md` or `compute` many structures at once | none; small structures gain most |
+| `precision` | Compare `"fp32"` with `"fp64"` on the target backend; see the measured CPU/GPU tables | Feature precision changes rounding and memory. Validate your model and requested outputs against {doc}`accuracy`; Metal supports fp32 only |
+| `radial` | `"spline"` is the default; the CPU tables compare exact and spline evaluations | Tables use memory and introduce interpolation error. Exact evaluation avoids interpolation but retains model/precision rounding and can require more work or scratch |
+| `model.engine.tf32 = True` | Optional CUDA fp32 dense-GEMM mode; measure the complete call | Reduced mantissa precision changes error. This switch is separate from automatic compensated tensor-core paths; validate it on the target workload |
+| Batching | Give `Relaxation`, `MD` or `compute` many structures at once | Uses more memory; gains depend on system size, model and convergence/rebuild behaviour |
 | `skin` (`relax`, `md`, ASE, torch-sim) | the neighbour list is rebuilt only when needed. `relax`, `md` and the ASE calculator default to `"auto"`: 1.0 Å for GPU calls of under 1024 atoms, where the wider list costs little and removes most rebuilds (MD of 64-512 atoms 3-22% faster per step than with 0.5 Å), and 0.5 Å otherwise (larger calls, other devices, torch-sim) | `0` rebuilds every call |
 | Front end | `turbomace.relax` / `turbomace.md` | ASE drives one structure at a time with Python overhead per step |
 | Threads (CPU) | `OMP_NUM_THREADS` = physical cores of the job; the engine's graph build also uses them from 32768 atoms or edges (`TM_PARALLEL_GRAPH`). Several models in one process: give each its own count with `load(..., num_threads=n)` or `model.num_threads` (#314, {doc}`reference/configuration`). The BLAS library is kept at one thread inside engine calls whatever its own setting (OpenBLAS, MKL, BLIS, FlexiBLAS) | |
@@ -297,8 +310,9 @@ has them ({doc}`reference/configuration`).
 
 **Small and mid-size systems on CUDA** (under 1280 atoms) replay a captured CUDA graph automatically when the
 neighbour list is reused (MD and relaxation with a skin), which removes kernel launch overhead; batching many small
-structures is still much faster than calling them one by one. The internal neighbour graph is built on the GPU from
-about 60 atoms per call. Tiled gradient schedules that build sender lists or receiver sub-blocks during execution
+structures is still much faster than calling them one by one. The internal graph builder switches to the GPU from
+256 edges by default (`TM_DEVICE_GRAPH_EDGES`); this is separate from the host-array neighbour-search
+threshold. Tiled gradient schedules that build sender lists or receiver sub-blocks during execution
 require host synchronization and run directly, with a notice, even when `TM_GRAPH=1`; host-offload statistics under
 `TM_DEBUG` have the same restriction. Stored-list tiles, untiled receiver chunks and energy-only calls remain eligible
 for replay. `turbomace.md` on CUDA lets steps run ahead of the host and checks the neighbour-list skin once every few
@@ -315,7 +329,7 @@ A server with two processor sockets has two **NUMA nodes**: each socket has its 
 memory attached to the other socket more slowly than its own. Linux places each page of memory on the node of the
 thread that writes it first (**first touch**), unless `numactl` sets another policy.
 
-Measured on the present engine (main 30d33575; MACE-OMAT-0 medium, SrTiO3 at 1080, 10985 and 98415 atoms, energy,
+Measured at revision `30d33575` (MACE-OMAT-0 medium, SrTiO3 at 1080, 10985 and 98415 atoms, energy,
 forces and stress on a prebuilt graph, fp64 and fp32, an exclusive node with two Ice Lake 8360Y sockets of 36 cores,
 three interleaved rounds, job 61846961; tables in `bench/baselines/icelake-cpu-advice-2026-11-15/numa/`):
 
@@ -361,7 +375,7 @@ close in space are also close in the list of atoms: their indices are close. The
 near each other in memory, so the engine finds their data in the cache instead of fetching it from main memory.
 The order does not change the results beyond rounding.
 
-Measured on the present engine (main 30d33575; MACE-OMAT-0 medium, SrTiO3 at 10985 and 98415 atoms, fp32 and fp64,
+Measured at revision `30d33575` ( MACE-OMAT-0 medium, SrTiO3 at 10985 and 98415 atoms, fp32 and fp64,
 1 and 16 threads, one Ice Lake 8360Y socket, three rotated rounds, job 61847093; tables in
 `bench/baselines/icelake-cpu-advice-2026-11-15/order/`):
 
@@ -420,76 +434,108 @@ forces[perm] = res["forces"]  # forces in the original order of `atoms`
 On CUDA, `relax`, `md` and `compute` size their batches from the free device memory and halve the batch
 after an out-of-memory error, so most runs need no tuning. When a single structure is very large:
 
-- **fp32** halves the memory of the network values.
-- **Tiling** is automatic: when a system does not fit, interaction layers run over blocks of atoms.
-  MACE-OMAT-0 medium in fp32 runs 1.6 million atoms of SrTiO3 untiled (with automatic checkpointing) and 25.3 million tiled on one 80 GB
-  A100 (fp64: 0.85 million and 13.0 million; MPA-0 medium on water, fp32: 25.7 million; bisected to 3% over three consecutive calls, `bench/baselines/compete-2026-11`), at some cost in speed (2.8e5 atom-steps/s at 25.3 million atoms against 5e5 untiled). Tiles are as large as memory allows (up to 32k atoms), and from 2^20 atoms `compute()` keeps the
-  engine's buffers across neighbour-list rebuilds when the new list fits beside them. From the second tiled call the graph is built from the search's per-atom neighbour counts alone and every tile's edges are regenerated from its cell list (no pair arrays, no graph sort, the arena stays allocated; `TM_COUNTS_GRAPH`): 10.0 million atoms 29.4 -> 27.8 s per call, 4.0 million 11.2 -> 9.6 s. MACE-OMAT-0 medium fp32,
-  SrTiO3, A100-80, a new neighbour list every call: 2.0 million atoms 4.6 s per call (4.4e5 atom-steps/s), 4.0
-  million 9.8 s with 8k-atom tiles, 10.0 million 23-27 s (see below), 12.0 million 35.1 s with every tile kept;
-  untiled 400k atoms 0.87 s (4.7e5). Above about 2 million atoms the layers cannot keep their values on the device
-  and recompute their conv tile by tile in the backward pass, unless they keep the output of each conv's first
-  consumer in pinned host memory (`TM_TILE_HOST`; the copies run beside the computation and the results are
-  identical). That costs host memory: 16 KB per atom for OMAT-0 medium for every tile kept (153 GiB at 10 million
-  atoms for all of them). By default it uses at most a quarter of the host memory available to the process
-  (`TM_TILE_HOST_SHARE` sets another share, `TM_TILE_HOST_MB` a budget), keeps as many tiles as that holds, the layer with the
-  more expensive conv first (its replay costs 2.4 times the other layer's per kept byte on OMAT-0 medium), and is off below a quarter of the
-  tiles. 10.0 million
-  atoms in a job with 240 GB of host memory (`bench/baselines/cuda-tiled-host-keep-2026-11-16/`, measured before the device keep and the materialised edges described below, so as with `TM_REGEN_ONCE=0 TM_TILE_DEV_KEEP=0`): no host keep 27.2 s per call; the default budget (59 GiB, 39% of the
-  tiles) 24.5 s (4.08e5 atom-steps/s); half the available memory (`TM_TILE_HOST_SHARE=0.5`, 119 GiB, 78% of the tiles) 23.2 s; every tile (`TM_TILE_HOST=1`, 153 GiB) 22.9 s. The pinned buffer is allocated at once (`TM_HK_SYNC=0`: in the background while the first calls replay), so the first call keeps too; it is touched and registered in 128 MiB chunks beside the first call (`TM_HK_PROGRESSIVE`), so the call does not wait for it (10.0 million atoms with the default budget: first call 24.7-26.7 s, later calls 24.5 s). A job with
-  about 128 GB gets a budget under a quarter of the tiles and runs without it. Set `TM_TILE_HOST=0` to give no host
-  memory to it. Such a call also uses the device memory it would leave free (#105 round 2, on by default since the
-  capacity runs of `bench/baselines/cuda-tiled-defaults-2026-11-17/`, same results): it materialises the edges once
-  per call instead of regenerating them in every pass (`TM_REGEN_ONCE=0` turns that off), and keeps the tiles the
-  host-keep budget leaves to replay in device memory (`TM_TILE_DEV_KEEP=0` turns that off). Both leave room for the
-  next neighbour search and 3 GiB, and are off whenever the host offload is in use. 10.0 million atoms: 23.0 s per
-  call (4.35e5 atom-steps/s; 73 GiB of device memory) against 24.5 s (54 GiB) with both off, and 22.5 s (4.45e5) with
-  `TM_TILE_HOST_SHARE=0.5` as well (main `e140c456`, `bench/baselines/cuda-tiled-r2-2026-11-17/`). 12.0 million: 29.9
-  against 30.3 s; from 14 million atoms there is no room and nothing changes.
-- **Host offload** is automatic too: when no tile size fits, each tiled layer's input features wait in pinned
-  host memory during the layer's backward pass (`model.engine.host_offload`, identical results). MACE-OMAT-0
-  medium fp32 then needs about 3.3 KB of device memory per atom instead of 4.6, so one 80 GB A100 runs 25
-  million atoms of SrTiO3; it costs 2.5 KB of host memory per atom (64 GB at 25 million atoms) and about 1% of
-  speed at the same tile size (the copies from host memory run beside the computation). Near the limit the
-  first call may use smaller tiles than later ones: the tile size grows once the free memory at the end of a
-  call is known (24.1 million atoms: first call 90 s, later calls 85 s; 25.0 million 109 s and 90 s; 25.74 million 128 s and 123 s, three calls in a row: `compute()` returns torch's cache before staging a large call's inputs, since the last call's outputs left a forces-sized block of it reserved, #115). From the second call `compute()` builds the counts-only graph here too (#105 round 2, `TM_COUNTS_OFFLOAD=0` for the stored list): 25.4 million atoms fp32 91.7 -> 89.8 s per call (2.83e5 atom-steps/s), 13.0 million fp64 96.3 -> 95.2 s, three calls in a row (`bench/baselines/cuda-tiled-r2-2026-11-17/`). At the very limit that graph needs a little more device memory than the stored list: 25.74 million atoms run with it (127 s, then 121-122 s), and at 25.89 million the second call runs out of memory, is repeated with the stored list, and later calls keep to it (128 s, then 124-126 s; `bench/baselines/cuda-tiled-defaults-2026-11-17/`). In fp64 the limit is about 13.0 million atoms (6.4 KB of device memory per atom). `md` and `relax` take the same counts-only graph from 2^21 atoms (10 million atoms 29.0 s per MD step against 30.8 s with stored edges; 20 million atoms run, stored edges fail at 16 million; the skin list holds at most 2^31 edges, about 22 million atoms). On a shared node, ask the scheduler
-  for that much host memory.
-  An offload estimate can temporarily materialise the edges of a counts-only graph, even if the host-memory
-  guard later declines offload. A fully tiled regenerating plan frees those arrays and restores counts-only
-  state; later calls using the same graph materialise them again if their geometry plan needs stored edges.
-  `memory_report()["graph_counts_only"]` reports the current state, not how the graph was originally built.
-- **`model.engine.checkpointing = True`** recomputes each layer's internals during the backward pass:
-  about 1.3x less memory per atom, about 8% slower, identical results. With tiling turned off (`auto_tile = False`) a
-  call that would not fit checkpoints by itself (`model.engine.auto_checkpoint`, default automatic): MACE-OMAT-0
-  medium fp32 then needs about 54 KB per atom instead of 70.
-- **Spline tables** have a budget (by default 1/16 of GPU memory between 512 MiB and 4 GiB on CUDA, 4 GiB on
-  the CPU, 512 MiB on Metal; `load(..., spline_mem_budget=bytes)` changes it). Models whose radial functions
-  depend on the element pair (MACE-OMAT-0, MACE-MPA-0) need tables per pair of elements present, so many
-  elements in one structure grow them. On the CPU, models with `apply_cutoff=False`, a distance transform and no
-  element-pair inputs in the radial network switch to one table for all pairs (20-35x smaller, somewhat slower per
-  call) when the per-pair tables exceed the budget (`TM_XTABLE`, #491). Otherwise, over budget, every backend falls back to `radial="exact"` with a warning
-  (slower; on Metal the exact radial values and r derivatives take 16 bytes per edge per radial output column,
-  for every edge of the graph). On CUDA, tiled convolutions and density sums compute radial weights
-  per tile. Untiled consumers, including some layers of partially tiled attention models, still need weights
-  for every graph edge and can limit system size; the planner accounts for both. Raise `spline_tol` or the
-  budget, or use fewer distinct elements. Switching back to splines releases the per-view weights before
-  uploading the tables, while retaining the shared radial scratch.
-- `model.engine.memory_report()` lists device memory by category. On CUDA, `radial_exact_held` includes exact
-  weight-buffer capacities and shared scratch; `radial_exact_planned` reports the current plan's raw byte
-  requirement, with actual maximum tile edges and full-graph needs for untiled consumers. Held bytes can be
-  higher due to retained capacity and allocation headroom. These diagnostics overlap `op_workspaces` and
-  `radial_exact_scratch`, so do not add them to the category totals.
-- Beyond one GPU, use {doc}`guide/large-systems`.
+fp32 halves feature-buffer storage relative to fp64, but geometry, graph metadata, tables and
+library scratch do not necessarily halve. The figures below are scoped CUDA measurements.
 
-`torch.cuda.max_memory_allocated` does not see TurboMACE's memory, which is allocated outside torch's
-allocator; use `nvidia-smi` or `memory_report()`.
+### CUDA tiling and retained intermediates
+
+Tiling is automatic: when a system does not fit, interaction layers run over blocks of atoms.
+MACE-OMAT-0 medium in fp32 runs 1.6 million atoms of SrTiO3 untiled (with automatic checkpointing) and 25.3 million tiled on one 80 GB
+A100 (fp64: 0.85 million and 13.0 million; MPA-0 medium on water, fp32: 25.7 million; bisected to 3% over three consecutive calls, `bench/baselines/compete-2026-11`), at some cost in speed (2.8e5 atom-steps/s at 25.3 million atoms against 5e5 untiled).
+
+Tiles are as large as memory allows (up to 32k atoms), and from 2^20 atoms `compute()` keeps the
+engine's buffers across neighbour-list rebuilds when the new list fits beside them. From the second tiled call the graph is built from the search's per-atom neighbour counts alone and every tile's edges are regenerated from its cell list (no pair arrays, no graph sort, the arena stays allocated; `TM_COUNTS_GRAPH`): 10.0 million atoms 29.4 -> 27.8 s per call, 4.0 million 11.2 -> 9.6 s. MACE-OMAT-0 medium fp32,
+SrTiO3, A100-80, a new neighbour list every call: 2.0 million atoms 4.6 s per call (4.4e5 atom-steps/s), 4.0
+million 9.8 s with 8k-atom tiles, 10.0 million 23-27 s (see below), 12.0 million 35.1 s with every tile kept;
+untiled 400k atoms 0.87 s (4.7e5).
+
+Above about 2 million atoms the layers cannot keep their values on the device
+and recompute their conv tile by tile in the backward pass, unless they keep the output of each conv's first
+consumer in pinned host memory (`TM_TILE_HOST`; the copies run beside the computation and the results are
+identical). That costs host memory: 16 KB per atom for OMAT-0 medium for every tile kept (153 GiB at 10 million
+atoms for all of them). By default it uses at most a quarter of the host memory available to the process
+(`TM_TILE_HOST_SHARE` sets another share, `TM_TILE_HOST_MB` a budget), keeps as many tiles as that holds, the layer with the
+more expensive conv first (its replay costs 2.4 times the other layer's per kept byte on OMAT-0 medium), and is off below a quarter of the
+tiles.
+
+At 10.0 million atoms in a job with 240 GB of host memory (`bench/baselines/cuda-tiled-host-keep-2026-11-16/`, measured before the device keep and the materialised edges described below, so as with `TM_REGEN_ONCE=0 TM_TILE_DEV_KEEP=0`): no host keep 27.2 s per call; the default budget (59 GiB, 39% of the
+tiles) 24.5 s (4.08e5 atom-steps/s); half the available memory (`TM_TILE_HOST_SHARE=0.5`, 119 GiB, 78% of the tiles) 23.2 s; every tile (`TM_TILE_HOST=1`, 153 GiB) 22.9 s. The pinned buffer is allocated at once (`TM_HK_SYNC=0`: in the background while the first calls replay), so the first call keeps too; it is touched and registered in 128 MiB chunks beside the first call (`TM_HK_PROGRESSIVE`), so the call does not wait for it (10.0 million atoms with the default budget: first call 24.7-26.7 s, later calls 24.5 s). A job with
+about 128 GB gets a budget under a quarter of the tiles and runs without it. Set `TM_TILE_HOST=0` to give no host
+memory to it.
+
+Such a call also uses the device memory it would leave free (#105 round 2, on by default since the
+capacity runs of `bench/baselines/cuda-tiled-defaults-2026-11-17/`, same results): it materialises the edges once
+per call instead of regenerating them in every pass (`TM_REGEN_ONCE=0` turns that off), and keeps the tiles the
+host-keep budget leaves to replay in device memory (`TM_TILE_DEV_KEEP=0` turns that off). Both leave room for the
+next neighbour search and 3 GiB, and are off whenever the host offload is in use. 10.0 million atoms: 23.0 s per
+call (4.35e5 atom-steps/s; 73 GiB of device memory) against 24.5 s (54 GiB) with both off, and 22.5 s (4.45e5) with
+`TM_TILE_HOST_SHARE=0.5` as well (main `e140c456`, `bench/baselines/cuda-tiled-r2-2026-11-17/`). 12.0 million: 29.9
+against 30.3 s; from 14 million atoms there is no room and nothing changes.
+
+### CUDA host offload
+
+Host offload is automatic too: when no tile size fits, each tiled layer's input features wait in pinned
+host memory during the layer's backward pass (`model.engine.host_offload`, identical results). MACE-OMAT-0
+medium fp32 then needs about 3.3 KB of device memory per atom instead of 4.6, so one 80 GB A100 runs 25
+million atoms of SrTiO3; it costs 2.5 KB of host memory per atom (64 GB at 25 million atoms) and about 1% of
+speed at the same tile size (the copies from host memory run beside the computation).
+
+Near the limit the
+first call may use smaller tiles than later ones: the tile size grows once the free memory at the end of a
+call is known (24.1 million atoms: first call 90 s, later calls 85 s; 25.0 million 109 s and 90 s; 25.74 million 128 s and 123 s, three calls in a row: `compute()` returns torch's cache before staging a large call's inputs, since the last call's outputs left a forces-sized block of it reserved, #115). From the second call `compute()` builds the counts-only graph here too (#105 round 2, `TM_COUNTS_OFFLOAD=0` for the stored list): 25.4 million atoms fp32 91.7 -> 89.8 s per call (2.83e5 atom-steps/s), 13.0 million fp64 96.3 -> 95.2 s, three calls in a row (`bench/baselines/cuda-tiled-r2-2026-11-17/`). At the very limit that graph needs a little more device memory than the stored list: 25.74 million atoms run with it (127 s, then 121-122 s), and at 25.89 million the second call runs out of memory, is repeated with the stored list, and later calls keep to it (128 s, then 124-126 s; `bench/baselines/cuda-tiled-defaults-2026-11-17/`). In fp64 the limit is about 13.0 million atoms (6.4 KB of device memory per atom). `md` and `relax` take the same counts-only graph from 2^21 atoms (10 million atoms 29.0 s per MD step against 30.8 s with stored edges; 20 million atoms run, stored edges fail at 16 million; the skin list holds at most 2^31 edges, about 22 million atoms). On a shared node, ask the scheduler
+for that much host memory.
+
+An offload estimate can temporarily materialise the edges of a counts-only graph, even if the host-memory
+guard later declines offload. A fully tiled regenerating plan frees those arrays and restores counts-only
+state; later calls using the same graph materialise them again if their geometry plan needs stored edges.
+`memory_report()["graph_counts_only"]` reports the current state, not how the graph was originally built.
+
+### CUDA checkpointing
+
+`model.engine.checkpointing = True` recomputes each layer's internals during the backward pass
+with identical results. With tiling turned off (`auto_tile = False`), a call that would not fit can
+checkpoint automatically (`model.engine.auto_checkpoint`). In the recorded MACE-OMAT-0 medium
+fp32 case, this reduced memory from about 70 to 54 KB per atom at about 8% added runtime;
+these ratios depend on the model and workload.
+
+### Spline table budgets
+
+Spline tables have a budget (by default 1/16 of GPU memory between 512 MiB and 4 GiB on CUDA, 4 GiB on
+the CPU, 512 MiB on Metal; `load(..., spline_mem_budget=bytes)` changes it). Models whose radial functions
+depend on the element pair (MACE-OMAT-0, MACE-MPA-0) need tables per pair of elements present, so many
+elements in one structure grow them. On the CPU, models with `apply_cutoff=False`, a distance transform and no
+element-pair inputs in the radial network switch to one table for all pairs (20-35x smaller, somewhat slower per
+call) when the per-pair tables exceed the budget (`TM_XTABLE`, #491). Otherwise, over budget, every backend falls back to `radial="exact"` with a warning
+(slower; on Metal the exact radial values and r derivatives take 16 bytes per edge per radial output column,
+for every edge of the graph). On CUDA, tiled convolutions and density sums compute radial weights
+per tile. Untiled consumers, including some layers of partially tiled attention models, still need weights
+for every graph edge and can limit system size; the planner accounts for both. Raise `spline_tol` or the
+budget, or use fewer distinct elements. Switching back to splines releases the per-view weights before
+uploading the tables, while retaining the shared radial scratch.
+
+### Interpreting memory reports
+
+`model.engine.memory_report()` lists device memory by category. On CUDA, `radial_exact_held` includes exact
+weight-buffer capacities and shared scratch; `radial_exact_planned` reports the current plan's raw byte
+requirement, with actual maximum tile edges and full-graph needs for untiled consumers. Held bytes can be
+higher due to retained capacity and allocation headroom. These diagnostics overlap `op_workspaces` and
+`radial_exact_scratch`, so do not add them to the category totals.
+Beyond one GPU, use {doc}`guide/large-systems`.
+
+`torch.cuda.max_memory_allocated` omits TurboMACE's native allocations. `memory_report()` describes
+engine-owned buffers and retained capacities; `nvidia-smi` reports device/process usage with different
+scope. Neither is interchangeable with a Torch allocator peak. Record host RSS and library/workspace
+exclusions alongside the device measurements.
 
 ## Timing your own runs
 
 - Time steady-state calls (after a few warm-up calls), 30 or more of them.
-- CUDA work is asynchronous: synchronise (`torch.cuda.synchronize()`) before reading the clock, or use CUDA
-  events.
-- Compare like with like: the same outputs (energy, forces, stress), batch size, precision and device.
+- GPU work is asynchronous: synchronize before and after a wall-clock interval, or use events on the
+  actual execution stream and wait for completion. Include result readback for a host-facing call.
+- Compare the same outputs, batch size, precision, radial settings, model, device and timing scope.
+- Run on otherwise idle hardware with matching provenance. The suite's 3% gate compares medians;
+  repeated-round reports can be inconclusive when the rounds overlap. Rerun noisy cases before
+  concluding that a small difference is an improvement or regression.
 - `TM_PROFILE=1` prints the time of every operation to standard error (it disables CUDA graph replay, so
   total times are slightly higher).
 - On the CPU, `model.engine.set_profiling(True)` records the time of every call by op (forward and backward)
@@ -497,7 +543,8 @@ allocator; use `nvidia-smi` or `memory_report()`.
   gradient zeroing, dE/dvec, forces, virial); `model.engine.profile()` returns the sums since
   `reset_profile()`. The stages and ops tile the call, so they add up to the engine's call time; the
   difference to a call timed in Python is the Python front end. With profiling off nothing is timed.
-  A `TURBOMACE_PROFILE_CONV=ON` build also splits the convolution (see {doc}`reference/configuration`).
+  A `TURBOMACE_PROFILE_CONV=ON` build also splits the convolution and adds overhead, so exclude it
+  from throughput comparisons (see {doc}`reference/configuration`).
   `python -m bench.suite run` stores this record for three extra calls after the timed samples
   (`--profile-calls`).
 
@@ -516,5 +563,3 @@ scripts archived with each set under `bench/baselines/`; `python -m bench.report
 generated tables. `python -m bench.compare_serial` and `python -m bench.compare_batched` compare TurboMACE with
 mace-torch (and symmetrix-xl, if installed) on your own model; `bench/README.md` describes every tool and the archived
 result sets.
-
-Experimental HIP preparation deduplicates full-key code objects within an engine and optionally persists them on disk. Measure cold compiler/provider hashing, warm cache startup, retained code memory and steady-state inference separately. Experimental graph replay stages geometry and outputs on each call; reduced launch overhead must outweigh these copies. Neither experiment has a GPU speed or 3% regression acceptance claim yet; see [runtime preparation](guide/hip-runtime-preparation.md).

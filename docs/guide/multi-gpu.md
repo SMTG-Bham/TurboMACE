@@ -1,17 +1,13 @@
 # Several GPUs: batches of structures
 
-HIP cold spline preparation shares a lock around batched host MLP evaluations when `cblas_dgemm` resolves to a dynamic LibSci library. This covers both table-build OpenMP workers and independent engines; cached-table GPU execution remains parallel. Other BLAS providers and backends retain their existing preparation path. Static or unrecognized BLAS providers cannot be identified by this runtime check.
-
-HIP inference (#246, qualified on MI210) accepts explicit `devices=["hip:0", "hip:1"]`. Each model owns its native device; host-array dispatch needs no Torch device context. Keep all models on the same backend and potential. The CUDA MD/relaxation examples below do not apply to HIP; those operations still reject HIP models.
-
 {class}`turbomace.MultiGPU` spreads a batch of independent structures over the GPUs of one node. It holds one
-model per CUDA device, sends each structure to one device, runs the devices in parallel and returns the
+model per CUDA or HIP device, sends each structure to one device, runs the devices in parallel and returns the
 results in input order. Use it for high-throughput screening: many relaxations, many MD replicas, or large
 single-point batches.
 
 For one structure too large for a single GPU, see {doc}`large-systems` instead.
 
-## Use it
+## CUDA inference and simulations
 
 ```python
 from ase.build import bulk
@@ -22,7 +18,7 @@ from turbomace.relax import FIRE
 
 structures = [bulk("Cu", "fcc", a=3.6 + 0.01 * i, cubic=True) * (3, 3, 3) for i in range(32)]
 
-multi = MultiGPU.load("model.tmace", precision="fp32")      # every visible GPU
+multi = MultiGPU.load("model.tmace", devices=["cuda:0", "cuda:1"], precision="fp32")
 print(len(multi), "devices")
 
 res = multi.compute(structures)                               # same format as TurboMACE.compute
@@ -37,15 +33,32 @@ accept `multi` directly: `MD(multi, ensemble=NVE()).run(structures, steps=1000)`
 
 | Call | Accepts | Returns |
 | --- | --- | --- |
-| `MultiGPU.load(path, devices=None, **load_kwargs)` | a `.tmace` path or `Program`; `devices` such as `["cuda:0", "cuda:1"]` (default: every visible CUDA device); `precision`, `radial`, `spline_tol`, `dispersion`, ... as in {func}`turbomace.load` | a `MultiGPU` |
+| `MultiGPU.load(path, devices=None, **load_kwargs)` | a `.tmace` path or `Program`; `devices` such as `["cuda:0", "cuda:1"]` (default: every PyTorch-visible GPU, including ROCm); `precision`, `radial`, `spline_tol`, `dispersion`, ... as in {func}`turbomace.load` | a `MultiGPU` |
 | `MultiGPU(models)` | models of the same potential on distinct CUDA devices or distinct HIP devices | a `MultiGPU` |
 | `multi.compute(structures, forces=True, stress=True, node_energy=False, max_atoms=None)` | `ase.Atoms` or a list | the dictionary of {meth}`turbomace.TurboMACE.compute` |
-| `multi.relax(structures, **kwargs)` | the constructor and `run` arguments of {class}`turbomace.relax.Relaxation` except `model` | a list of `RelaxResult` |
-| `multi.md(structures, **kwargs)` | the constructor and `run` arguments of {class}`turbomace.md.MD` except `model` | a list of `MDResult` |
+| `multi.relax(structures, **kwargs)` | the constructor and `run` arguments of {class}`turbomace.relax.Relaxation` except `model` | a `RelaxResult` for one `Atoms`, otherwise a list |
+| `multi.md(structures, **kwargs)` | the constructor and `run` arguments of {class}`turbomace.md.MD` except `model` | an `MDResult` for one `Atoms`, otherwise a list |
 
 Per-structure arguments are split with the structures: a `temperature` list in `md`, and a list of
 constraint lists (one per structure) in both drivers. With `return_stats=True`, the statistics come back as a
-dictionary keyed by device. An MD `callback` runs in the devices' worker threads.
+dictionary keyed by device. Callbacks run in the devices' worker threads; synchronize shared callback state yourself.
+Replica-exchange groups stay together on one device.
+
+A single `Atoms` passed to `multi.compute` is evaluated by the first model. No operation splits
+one structure over the devices; use domain decomposition for that.
+
+## HIP inference
+
+```python
+multi = MultiGPU.load("model.tmace", devices=["hip:0", "hip:1"], precision="fp32")
+result = multi.compute(structures)
+```
+
+Explicit HIP device selection does not require PyTorch. Default device discovery does, and uses
+ROCm devices when that is the installed Torch build. HIP supports inference here; `multi.md`
+and `multi.relax` reject it. All models must use the same backend, potential, precision and
+settings; the wrapper checks backend and device uniqueness but does not compare model weights.
+See {doc}`hip` for qualification and the dynamic-LibSci cold-preparation serialization rule.
 
 ## How the work is split
 
@@ -61,13 +74,16 @@ and relaxed 1.99 times as fast as on one GPU.
 
 - Energies, forces and stresses agree with a single-GPU run to rounding (a different batch can change the
   summation order).
-- MD initial velocities follow each structure, so NVE trajectories match a single-GPU run.
+- MD initial velocities follow each structure. Deterministic dynamics agree to numerical tolerance;
+  small force rounding differences can grow along a trajectory.
 - Thermostat noise is drawn per batch by default, so Langevin and other stochastic trajectories differ from a
   single-GPU run, with the same statistics. Pass `noise="hash"` to `md` to make the noise depend only on the
-  seed, the atom and the step, and the trajectories independent of how the structures are split.
+  seed, the atom and the step, and the noise independent of how the structures are split. Floating-point path differences can
+  still change a long trajectory.
 
 ## Requirements
 
-- A CUDA build of TurboMACE and at least one visible GPU (`ValueError: no CUDA devices` otherwise).
+- A CUDA or HIP build and at least one matching visible GPU; empty discovery raises
+  `ValueError: no visible GPU devices`. Native simulations require CUDA.
 - One model per device; giving two models on the same device raises `ValueError`.
 - On a Slurm cluster, request the GPUs on one node (for example `--gres=gpu:2`); see {doc}`hpc`.

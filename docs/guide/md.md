@@ -2,8 +2,10 @@
 
 `turbomace.md.MD` runs molecular dynamics for one structure or many at once on the model's device:
 NVE, NVT with a choice of thermostats, and NPT with a choice of barostats. Like {doc}`relax`, it
-drives the engine directly and needs PyTorch. All structures in a batch advance together, one engine
-call per step, so independent replicas or different structures cost little more than one on a GPU.
+drives the engine directly and needs PyTorch. Structures in a batch advance together, sharing engine
+calls; the speedup depends on their sizes, the model and the hardware. CPU, CUDA and Metal models are
+supported. Native HIP MD is not implemented; use the {doc}`ASE calculator <interfaces>` with an ASE
+integrator for host-driven HIP simulations. For quantum nuclei, see {doc}`pimd`.
 
 ```python
 import turbomace as tm
@@ -14,9 +16,11 @@ model = tm.load("model.tmace", device="cpu")          # "cuda" for a GPU
 atoms = bulk("Cu", cubic=True) * (3, 3, 3)
 
 replicas = [atoms.copy() for _ in range(4)]           # four independent replicas
-results = MD(model, ensemble=NVT(Langevin(friction=0.01)), timestep=2.0, log_interval=50, seed=1).run(replicas, temperature=300, steps=500)
+simulation = MD(model, ensemble=NVT(Langevin(friction=0.01)),
+                timestep=2.0, log_interval=50, seed=1)
+results = simulation.run(replicas, temperature=300, steps=500)
 for r in results:
-    print(r.log["temperature"][-1], r.energy)
+    print(r.failed, r.steps, r.energy)
 ```
 
 `MD` stores reusable configuration. Ensemble, timestep, seed, constraints, logging intervals and
@@ -27,43 +31,58 @@ that call. Each call creates fresh dynamics, random streams, graphs and statisti
 ```python
 simulation = MD(model, ensemble=NVT(Langevin()), seed=1)
 first = simulation.run(replicas, temperature=300, steps=500)
-second = simulation.run(other_structures, temperature=600, steps=200)
+second = simulation.run(replicas, temperature=600, steps=200)
 ```
 
 Configuration attributes are read-only; construct another object to change settings. Native
 models retain workspaces, so calls sharing a model must run sequentially. Model paths load lazily
 once per configuration. An explicit existing checkpoint directory resumes saved state; merely
-reusing the configuration never resumes the preceding call. The module-level `md()` function has
-been removed in this alpha API change.
+reusing the configuration never resumes the preceding call.
 
 The inputs are not modified. You get one {class}`~turbomace.md.MDResult` per structure, in input
 order (one for a single `ase.Atoms`):
 
 | Attribute | Meaning |
 | --- | --- |
-| `atoms` | Final structure with velocities, and a calculator holding the final energy, forces and stress. Positions are not wrapped into the cell |
+| `atoms` | Final structure with velocities, and a calculator holding the final energy, forces and (fully periodic structures) potential stress. Positions are not wrapped into the cell; failures return the input geometry and velocities |
 | `log` | Structured array, one row per log step (below) |
 | `trajectory`, `trajectory_steps` | Positions `(frames, N, 3)` and their steps, if `trajectory_interval` is set |
-| `energy` | Final potential energy (eV) |
+| `energy` | Final potential energy (eV), NaN on failure |
 | `failed` | The structure blew up and was stopped (see [Failures](#failures)), or it alone did not fit on the GPU |
-| `steps` | Steps completed |
+| `steps` | Last completed step number, including `first_step` or a resumed checkpoint's steps |
 
 ## Main options
+
+Constructor options for `MD(model, ...)`:
 
 | Argument | Default | Meaning |
 | --- | --- | --- |
 | `ensemble` | `NVT(Langevin(friction=0.01))` | `NVE()`, `NVT(thermostat)`, `NPT(thermostat, barostat)` or `Contour(...)` |
-| `temperature` | `300` | Target temperature (K): one value, a `Ramp`, or one of either per structure (see [Temperature ramps](#temperature-ramps)) |
 | `timestep` | `1.0` | Time step (fs) |
-| `steps` | `1000` | Number of steps |
-| `first_step` | `0` | Steps an earlier call already ran: this call continues it (see [Continuing a run](#continuing-a-run)) |
 | `seed` | `0` | Seed of the initial velocities and the thermostat noise |
 | `log_interval` | `10` | Log every this many steps (and at the first and last) |
 | `trajectory_interval` | `0` | Keep positions every this many steps (`0`: none) |
-| `fix_com` | `True` | Remove the centre-of-mass motion; the temperature then counts `3N - 3` degrees of freedom |
+| `fix_com` | `True` | Remove centre-of-mass motion; without constraints the temperature counts `3N - 3` degrees of freedom. Constraints adjust this count ({doc}`constraints`) |
 | `constraints` | `"auto"` | Constraints from `atoms.constraints`, or your own ({doc}`constraints`) |
 | `skin` | `"auto"` | Verlet skin (Å) of the neighbour list: `"auto"` is 1.0 on a CUDA model when an engine call of the run has under 1024 atoms (few rebuilds; small GPU calls are not limited by their pairs) and 0.5 otherwise |
-| `exchange` | `None` | `ReplicaExchange(interval, groups)` of `run`: temperature replica exchange (see [Replica exchange](#replica-exchange)) |
+| `noise` | `"auto"` | `"torch"` for ordinary runs, `"hash"` with `domains`; see [Reproducibility and batching](#reproducibility-and-batching) |
+| `log_stress` | `False` | Include the kinetic-plus-virial stress tensor in the log, in GPa |
+| `hma` | `None` | `HMA(...)` adds crystal averaging estimators; see [HMA](#faster-averages-for-crystals-hma) |
+
+Options for `simulation.run(structures, ...)`:
+
+| Argument | Default | Meaning |
+| --- | --- | --- |
+| `temperature` | `300` | Target temperature (K): one value, a `Ramp`, or one of either per structure (see [Temperature ramps](#temperature-ramps)) |
+| `steps` | `1000` | Number of additional steps; a domain checkpoint resumes to this total step number |
+| `first_step` | `0` | Steps an earlier call already ran (see [Continuing a run](#continuing-a-run)) |
+| `structure_ids` | input indices | Stable IDs for initial velocities and counter-based noise when inputs are reordered |
+| `callback` | `None` | Function receiving an `MDFrame` at each log step, for the current batch |
+| `return_stats` | `False` | Return `(results, MDStats)` |
+| `exchange` | `None` | `ReplicaExchange(interval, groups)` (see [Replica exchange](#replica-exchange)) |
+
+Batch limits are constructor options described below. `checkpoint_dir`, `checkpoint_interval` and
+`trajectory_dir` are `run()` options available only with `domains`; see {doc}`large-systems`.
 
 Units follow ASE: Å, eV and amu, with velocities as `Atoms.get_velocities()` returns them.
 
@@ -147,6 +166,8 @@ how the structures are batched.
 `result.atoms` and the same `temperature`, and this call's steps are numbered `N + 1` to `N + steps`.
 
 ```python
+from turbomace.md import Ramp
+
 md = MD(model, ensemble=NVT(Langevin(friction=0.01)), timestep=1.0, noise="hash")
 ramp = Ramp(300, 1500, steps=20000)
 first = md.run(atoms, temperature=ramp, steps=10000)
@@ -163,9 +184,10 @@ second = md.run(first.atoms, temperature=ramp, steps=10000, first_step=10000)
 - Use `noise="hash"`. The `noise="torch"` generator (the single-device default) is seeded from `seed`
   for each call, so a continued call draws the first call's noise sequence again.
 - Component state starts again with each call: Nose-Hoover chain and barostat momenta and the Monte Carlo
-  barostat's step size. With `noise="hash"` and a thermostat that
+  barostat's step size. For NVT with `noise="hash"` and a thermostat that
   has no state (Langevin, Bussi, Berendsen, Andersen, GJF, VEC Langevin), two calls of `N` and `M`
-  steps give the trajectory of one call of `N + M` steps. On the CPU it is the same bit for bit when
+  steps at the same numerical settings and batch layout give the trajectory of one call of `N + M`
+  steps up to rounding. On the CPU it is the same bit for bit when
   the velocities come back from `result.atoms` unchanged. ASE stores momenta (mass times velocity), so
   for most masses a velocity can change in the last bit on the way, and the runs then agree to
   rounding. The logged pressure can differ in the last bit too: its virial is summed over the second
@@ -286,8 +308,9 @@ cold = [r.log["energy"][r.log["target_temperature"] == ladder[0]] for r in resul
 | `volume` | Å³ | Cell volume (NaN unless fully periodic) |
 | `conserved` | eV | Total energy plus the thermostat's and barostat's own energy: constant up to integration error for NVE, Nose-Hoover chains and MTK, a check of the time step |
 | `target_temperature` | K | The thermostat's target at this step: the `temperature` given, the [ramp](#temperature-ramps)'s value, or under [replica exchange](#replica-exchange) the temperature the structure holds |
+| `stress` (with `log_stress=True`) | GPa | Kinetic-plus-virial stress, shape `(3, 3)`; `-trace(stress) / 3` equals `pressure` |
 
-To write a trajectory file, keep frames and turn them into `ase.Atoms`:
+To write a fixed-cell trajectory file, keep frames and turn them into `ase.Atoms`:
 
 ```python
 from ase.io import write
@@ -301,9 +324,15 @@ for pos in r.trajectory:
 write("traj.extxyz", frames)
 ```
 
-For NPT runs the cell changes too; the final cell is `r.atoms.cell`. To watch a run as it goes, pass
-`callback=f`: it is called at every log step with an {class}`~turbomace.md.MDFrame` holding the
-step and the energies, temperatures and pressures of the structures in the current batch.
+The in-memory trajectory stores positions only, and domain `.tmtraj` files also omit per-frame cells.
+They cannot reconstruct a changing-cell NPT trajectory: `r.atoms.cell` is only the final cell.
+Use an ASE NPT integrator with an ASE trajectory writer if you need positions and cells at every frame.
+The calculator on `r.atoms` stores potential stress in ASE units (eV/Å³), whereas the log's stress
+includes the kinetic term and uses GPa.
+
+To watch a run as it goes, pass `callback=f`: it receives an {class}`~turbomace.md.MDFrame` at every
+log step with energies, temperatures and pressures for the current batch, indexed by `frame.indices`.
+The callback does not receive positions or cells.
 
 ## Faster averages for crystals (HMA)
 
@@ -371,32 +400,20 @@ constant target: `MD(..., hma=)` refuses `NVE`, `NPT`, a `Ramp`, constraints and
 `NotImplementedError`) and warns with `Berendsen`. The path-integral (centroid) variant and the variants for NpT and
 elastic constants are not implemented. The derivation is in the docstring of `turbomace.md.hma`.
 
-## Continuing a run
-
-`result.atoms` carries positions and velocities, so a run continues by passing the results back in:
-
-```python
-first = MD(model, ensemble=NVT(Langevin())).run(replicas, steps=500)
-second = MD(model, ensemble=NVT(Langevin()), seed=2).run([r.atoms for r in first], steps=500)
-```
-
-Give the continuation a new `seed`, or it repeats the thermostat noise of the first part. Extended
-variables of deterministic thermostats and barostats (Nose-Hoover chains, MTK) start again from
-zero. Runs of one large structure over several GPUs write and resume full checkpoints, including
-those variables; see {doc}`large-systems`.
-
 ## Reproducibility and batching
 
-Velocity Verlet does not depend on batching: a structure's NVE trajectory is the same alone or in
-any batch. Stochastic thermostats draw their noise per batch by default (`noise="torch"`), so a
-trajectory depends on which structures shared the batch (its statistics do not). With
-`noise="hash"` the noise comes from the seed, the atom and the step, so each structure's trajectory
-is the same in any batch, on any GPU, and over any number of GPUs.
+Each structure advances independently, but changing a batch can change floating-point reduction
+order in the engine. Stochastic thermostats also draw noise per batch by default (`noise="torch"`),
+so their trajectories depend on the batch layout. With `noise="hash"`, noise is keyed by the seed,
+structure ID, atom and step, independently of batching and rank count. Keep `structure_ids` stable
+when reordering inputs. Identical noise does not guarantee bit-identical trajectories across devices
+or batch layouts.
 
-The same run repeated on the same device gives the same trajectory bit for bit, on CUDA too: the
-per-structure sums (kinetic energy, centre-of-mass momentum, thermostat and barostat terms) are
-taken in a fixed order rather than with atomic additions (`TM_DET_SUM=0` restores those for
-comparisons).
+Repeated runs are deterministic for fixed inputs, build, device, precision, numerical settings and
+batch layout. Per-structure sums use a fixed order on CUDA too (`TM_DET_SUM=0` disables that ordering).
+The automatic atom budget depends on free device memory, so set `max_atoms` and `max_systems`
+explicitly when reproducing a batch layout. Changes in hardware, precision, thread count or domain
+decomposition can change rounding; see {doc}`../accuracy`.
 
 Structures are packed into batches under an atom budget (`max_atoms`; by default from free GPU
 memory on CUDA and 4096 atoms on the CPU) and `max_systems`. `return_stats=True` also returns an
@@ -520,8 +537,9 @@ r = MD(model, ensemble=NVT(Langevin()), constraints=[FixAtoms(indices=[0, 1])]).
 ## More GPUs and larger systems
 
 For many structures over several GPUs, use `turbomace.MultiGPU` ({doc}`multi-gpu`). For one
-structure too large for one GPU, `MD(model, domains="auto").run(atoms)` runs it over several GPUs with
-the same ensembles and logs; see {doc}`large-systems`.
+structure too large for one GPU, `MD(model, domains="auto").run(atoms)` runs it over the ranks of
+an already launched distributed CUDA job. Domain runs do not support `MonteCarloBarostat`, HMA or
+replica exchange; see {doc}`large-systems` for launch, checkpoint and output conventions.
 
 ## Fixed-composition swap Monte Carlo
 

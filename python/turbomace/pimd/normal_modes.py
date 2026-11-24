@@ -97,7 +97,10 @@ def expand_forces(T, f2, blocks=None):
 
 
 def frequencies(P: int) -> np.ndarray:
-    """``omega_k / omega_P = 2 sin(pi k/P)`` for ``k = 0 .. P-1``."""
+    """Return the ring-polymer mode frequencies relative to ``omega_P``.
+
+    ``omega_k / omega_P = 2 sin(pi k/P)`` for ``k = 0 .. P-1``.
+    """
     return 2.0 * np.sin(np.pi * np.arange(P) / P)
 
 

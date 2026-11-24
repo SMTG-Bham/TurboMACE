@@ -48,14 +48,17 @@ r = Relaxation(model, cell=NoCell(), constraints=[FixAtoms(indices=bottom)]).run
 | a list of constraints | The same constraints for every structure. Atom indices refer to each structure's own atoms. |
 | a list of lists | One list (or `None`) per structure, in input order. |
 
-The constraint classes live in {mod}`turbomace.constraints` and are also importable from `turbomace.md` and
-`turbomace.relax`. A constraint object is plain configuration: it is checked when you create it (repeated
+Import constraint classes from {mod}`turbomace.constraints`; the drivers also re-export most of them
+(`FixSymmetry` is not re-exported by `turbomace.md`). A constraint object is plain configuration: it is checked when you create it (repeated
 indices, zero vectors and negative spring constants raise `ValueError`), and checked against each structure
 (indices in range) when a run starts. Its `repr` is the constructor call, and `to_dict()` /
 `Constraint.from_dict()` round-trip it.
 
 Many structures with different constraint lists run together in one batch on the device, as unconstrained
 structures do.
+
+Support also depends on the cell filter, barostat and execution mode; check
+[unsupported combinations](#what-is-not-supported) when combining them.
 
 ## Available constraints
 
@@ -240,8 +243,9 @@ print(r.symmetry_kept, r.space_group_start, r.space_group_end)
 
 In MD the velocities are averaged over the group after every kick and thermostat stage, which is the
 mass-weighted projection when the atoms each operation maps onto each other have equal masses (checked:
-`ValueError` otherwise). The temperature counts `3n` less the rank of the group average, and with `fix_com`
-only the translations every rotation keeps (none with an inversion centre). With a barostat the cell's
+`ValueError` otherwise). The allowed degrees of freedom are the rank of the group-average projection;
+`3n` minus that rank is the number removed. With `fix_com`, the temperature count also subtracts the
+translations every rotation keeps (none with an inversion centre). With a barostat the cell's
 deformation is averaged over the group too, so the cell keeps its shape class (anisotropic barostats included).
 
 Results of runs with `FixSymmetry` carry `symmetry_kept` (whether the starting operations still map the final
@@ -288,7 +292,8 @@ relaxation), and bond lengths and internal coordinates hold as they are (SHAKE a
 The barostat sees the virial of the bond constraints' forces, so the pressure of rigid molecules is the one of
 the constrained system.
 
-Every constraint also works with `domains=` (one structure over many GPUs). Each constraint call gathers the
+At a fixed cell every constraint also works with `domains=` (one structure over many GPUs); changing-cell
+restrictions are listed below. Each constraint call gathers the
 whole structure's field on every rank (an `N x 3` all-reduce), so bonds may cross domain boundaries; the cost
 grows with the structure, not the number of constrained atoms. With a `DistributedAtoms` input, the structure the
 constraints bind to (numbers, masses, positions, cell) is gathered from the ranks once at the start (#430); the

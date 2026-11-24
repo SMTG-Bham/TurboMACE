@@ -270,7 +270,7 @@ class TurboMACE:
     is_cuda : bool
         Whether the model runs on a CUDA device.
     is_hip : bool
-        Whether the model runs on an AMD HIP device through host-array staging.
+        Whether the model runs on an AMD HIP device (host staging or resident ROCm tensors).
     radial : str
         Radial mode, ``"spline"`` or ``"exact"``.
     spline_tol : float
@@ -617,6 +617,8 @@ class TurboMACE:
             the atoms along a Morton curve within each species, so input in any order runs as fast as spatially
             ordered input (#109; ``TM_MORTON=0`` off). Results change at rounding level only.
 
+        Notes
+        -----
         On Metal the tensors are int32 on the CPU or on ``mps`` (read in place: unified memory); the engine sorts
         the graph on the host once, and later calls form the shifts from the image indices and ``cells`` on the GPU
         (resident MPS calls) or in float64 on the host. :meth:`prepare_graph_search` builds the graph with the GPU
@@ -897,17 +899,19 @@ class TurboMACE:
                       features=None, node_energy: bool = False, *, check_geometry: bool = False,
                       cells=None, pbc=None, atomic_numbers=None, total_charges=None, total_spins=None,
                       external_fields=None, out=None):
-        """Evaluate the model on torch tensors without copying (CPU or CUDA, the model's device).
+        """Evaluate tensor inputs on the model's supported host or device path.
 
-        Index tensors must be int32, float tensors float64 and contiguous; outputs
-        are freshly allocated torch tensors on the same device. On a Metal model, tensors on the
+        Explicit edge indices must be int32, real tensors float64 and all tensors contiguous;
+        outputs are freshly allocated unless a supported ``out`` tuple is provided. On a Metal model, tensors on the
         ``mps`` device are used in place (zero copy) and must be float32 (Apple GPUs have no
         float64); geometry, forces and the virial are then computed in float32 on the GPU, and the
-        outputs are float32 MPS tensors. CPU tensors (float64) go through unified memory. Tensor metadata
-        is checked without copying or synchronizing device data. CPU and Metal validate geometry
-        during evaluation. CUDA calls are asynchronous by default: pass ``check_geometry=True``
-        to synchronize and reject invalid geometry before returning. Callers must update
-        ``version`` when graph metadata changes.
+        outputs are float32 MPS tensors. CPU tensors (float64) go through unified memory. HIP CPU
+        tensors use host staging with explicit Cartesian shifts; resident ROCm tensors use the
+        caller's stream and float64 geometry/outputs.
+        CPU and Metal validate geometry during evaluation. CUDA and warmed resident ROCm calls can
+        be asynchronous: pass ``check_geometry=True`` to synchronize and reject invalid geometry
+        before returning. Topology preparation and feature validation may still synchronize.
+        Callers must update ``version`` when graph metadata changes.
 
         Parameters
         ----------
@@ -922,10 +926,11 @@ class TurboMACE:
         receiver : torch.Tensor
             Edge receiver atoms, int32, shape ``(E,)``.
         shifts : torch.Tensor
-            Cartesian edge shift vectors, float64, shape ``(E, 3)``, in Angstrom. On a CUDA or CPU model also
+            Cartesian edge shift vectors, float64, shape ``(E, 3)``, in Angstrom. On CPU, CUDA or resident ROCm also
             int32 integer image indices ``(E, 3)``: the shift is then ``shifts @ cells[system]`` of the
             receiver's system, formed inside the engine (12 instead of 24 bytes per edge, and no
-            per-step shift update when the cell changes); ``cells`` is then required.
+            per-step shift update when the cell changes); ``cells`` is then required. Metal accepts
+            integer image indices through :meth:`prepare_graph`, not as explicit ``shifts`` here.
         n_systems : int
             Number of systems; a host integer (not a tensor), nonnegative and positive if there
             are atoms.
@@ -938,22 +943,24 @@ class TurboMACE:
             Return the virial ``dE_dstrain`` (default ``True``).
         features : dict of str to array_like, optional
             Per-system or per-atom input features for models with a joint embedding (see
-            :func:`turbomace.embedding.joint_embedding`). Tensors are converted to numpy.
+            :func:`turbomace.embedding.joint_embedding`). Host paths convert tensors to NumPy;
+            resident ROCm features are evaluated on-device, with scalar validity checks that synchronize.
+            Mixed-head CPU programs also accept a ``head`` selector per system.
         node_energy : bool, optional
             Return per-atom energies (default ``False``).
         check_geometry : bool, keyword-only, optional
-            On CUDA, synchronize the evaluation and reject nonfinite positions or shifts, zero
+            On CUDA or resident ROCm, synchronize the evaluation and reject nonfinite positions or shifts, zero
             edge displacements and squared distances that underflow or overflow. Default ``False``
             preserves asynchronous execution and requires valid geometry from the caller.
             CPU and Metal always validate geometry, independently of this option.
         cells, pbc : array_like, optional
             Required with integer ``shifts`` or an engine-owned graph: ``cells`` as a contiguous float64
-            tensor ``(S, 3, 3)`` on the model's device (CUDA or CPU; on Metal float64 on the CPU or float32 on
+            tensor ``(S, 3, 3)`` on the model's device (CUDA, ROCm or CPU; on Metal float64 on the CPU or float32 on
             ``mps``). Required with dispersion:
             row-vector cells in Angstrom, shape ``(S, 3, 3)``, and boolean periodic flags ``(S, 3)`` or ``(3,)``. Host arrays avoid an extra
             device-to-host transfer. D4 requires all or no periodic directions per system. Metal and HIP models add the
             correction on the host in float64; with resident MPS tensors it is computed from the float32 positions
-            and added to the float32 outputs.
+            and added to the float32 outputs. HIP resident dispersion is unsupported and raises.
         atomic_numbers : array_like, optional
             Atomic numbers in input atom order. If omitted, reconstructed from the model's
             species table on graph rebuild. Explicit values must agree with that table.
@@ -969,13 +976,13 @@ class TurboMACE:
             (``forces`` and ``virial`` are ``None`` for outputs not asked for), returned in the result dict. The
             MD step graphs pass buffers that keep their addresses, together with the same ``positions`` and
             ``cells`` tensors every call: the engine's captured graph then uses them directly (no staging copies).
-            Experimental ROCm additionally accepts a fourth reusable ``node_energy`` buffer when requested;
-            it currently uses eager execution, not HIP graph capture.
+            Experimental ROCm additionally accepts a fourth reusable ``node_energy`` buffer when requested.
+            Its default execution is eager; optional HIP graph replay has separate eligibility controls.
 
         Returns
         -------
         dict of str to torch.Tensor
-            Float64 on CPU/CUDA and Metal's CPU-tensor path; float32 on resident MPS:
+            Float64 on CPU/CUDA/HIP and Metal's CPU-tensor path; float32 on resident MPS:
 
             ``"energy"``
                 Shape ``(n_systems,)``, eV.
@@ -1001,8 +1008,9 @@ class TurboMACE:
         ValueError
             If a tensor is on the wrong device, is not contiguous and strided, has unresolved
             negative or conjugate bits or the wrong shape; if ``n_systems`` is negative, too
-            large, or zero for a nonempty system; or if the atom or edge count exceeds the int32
-            range. Invalid embedding features also raise ``ValueError``.
+            large, or zero for a nonempty system; or if the atom or explicit-edge count exceeds the
+            int32 range. CUDA engine-owned counts-only graphs permit larger edge counts.
+            Invalid embedding features also raise ``ValueError``.
         RuntimeError
             If checked geometry is invalid. Positive distances whose squared norm underflows
             or whose consumed radius/inverse radius cannot be represented in the backend's
@@ -1926,8 +1934,9 @@ def load(path_or_program, device: str = "cpu", radial: str = "spline",
     device : str, optional
         ``"cpu"`` (default), ``"cuda"``, ``"cuda:<index>"`` or ``"metal"`` (Apple GPU; needs
         ``precision="fp32"``; NumPy arrays and CPU tensors are used directly through unified memory).
-        ``"hip"`` / ``"hip:<index>"`` selects experimental AMD inference with host-array
-        inputs and outputs. Resident GPU tensors are not supported.
+        ``"hip"`` / ``"hip:<index>"`` selects experimental AMD inference with host arrays,
+        CPU tensors or resident ROCm tensors. Resident calls need ROCm PyTorch and a compatible
+        HIP extension; unsupported capabilities raise explicitly.
     radial : str, optional
         ``"spline"`` (default) or ``"exact"``.
     spline_tol : float, optional

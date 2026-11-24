@@ -1,9 +1,11 @@
 # Optional HIP runtime preparation contracts
 
-Draft PR279 contains Linux preparation helpers and an experimental generated
-node-add forward kernel for #208/#220. The engine uses its existing generic kernels
-by default. Graph replay
-(#209), generated-model integration and Radeon/wave32 execution remain unqualified.
+Linux HIP builds include experimental runtime preparation and a generated node-add
+forward kernel for #208/#220, plus opt-in graph replay (#209). The engine uses generic
+kernels and eager execution by default. Selected MI210 dispatch, correctness and timing
+checks are recorded in {doc}`../development/hip-runtime-preparation-wip`; they do not
+establish a general performance improvement, complete stream/schedule coverage or
+Radeon/wave32 qualification. For ordinary AMD inference, start with {doc}`hip`.
 
 The representative engine path requires `TM_HIP_RTC_ADD=1` and an absolute
 `TM_HIP_RTC_LIBRARY` path. `TM_JIT=0` vetoes it. Optional `TM_HIP_RTC_CACHE` must be
@@ -42,7 +44,8 @@ ready in-memory entry. An earlier generic HIP error is checked outside optional
 recovery before preparation/launch; optional lookup failure cannot hide it.
 Actual GPU tests must observe positive launch counts as well as numerical parity;
 silently falling back cannot qualify this path. Default/opt-in timing and peak-memory
-gates remain pending on controlled hardware.
+gates must cover the intended workload; the recorded MI210 generated-add runs did not
+establish a speedup.
 
 `provider_snapshot` verifies the HIPRTC compile symbol belongs to the explicitly
 opened provider, resolves COMGR through that provider's loader scope, and identifies
@@ -86,14 +89,14 @@ Host tests use synthetic providers and injected faults; they do not establish GP
 correctness. The current standalone GPU smoke tests fp64/fp32 logical32 output,
 persistent cache reuse, parallel preparation, module ownership and fallback. Run it
 twice with the same executable/cache root, retaining full provider-file reports.
-MI210 results (20 November 2026) are in the development notes.
+MI210 results (20 November 2026) are in {doc}`../development/hip-runtime-preparation-wip`.
 No engine performance or issue-closure claim follows from this resource smoke.
 
 ## Experimental graph replay
 
-`TM_HIP_EXPERIMENTAL_GRAPH=1` opts into the unqualified replay candidate;
+`TM_HIP_EXPERIMENTAL_GRAPH=1` opts into the experimental replay path;
 `TM_GRAPH=0` vetoes it. Defaults remain eager. Eligibility requires untiled
-inference without halos, node inputs, profiling or enabled/prepared HIPRTC add.
+inference without halos, node inputs, per-atom virial outputs, profiling or enabled/prepared HIPRTC add.
 Other schedules execute eagerly, retaining their existing memory plan.
 
 Eligible calls stage geometry and requested outputs. The replay key includes the
@@ -111,8 +114,9 @@ positive captures/replays in hardware tests: setting the switch alone does not
 prove graph execution. Counter names do not imply timing or memory acceptance.
 
 Local fault and compiler checks cover preparation/update/cleanup failures, prior
-error preservation and call ordering. Actual GPU accuracy, cross-stream lifetime,
-capture compatibility and steady-state performance remain unqualified. Test
+error preservation and call ordering. Selected MI210 cases additionally check positive
+captures/replays and numerical agreement, but caller streams and unsupported schedules
+with replay enabled remain outside the recorded hardware coverage. Test
 changing geometry, topology, output requests and graph capacities, workspace
 release and caller streams, plus unsupported schedules and switch vetoes, before
 accepting #209.
@@ -127,3 +131,9 @@ performance qualification.
 
 References: [AMD HIPRTC programming guide](https://rocm.docs.amd.com/projects/HIP/en/docs-6.3.0/how-to/hip_rtc.html),
 [Linux loader information](https://www.man7.org/linux/man-pages/man3/dlinfo.3.html).
+
+```{toctree}
+:hidden:
+
+../development/hip-runtime-preparation-wip
+```

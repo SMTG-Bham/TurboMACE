@@ -1,9 +1,10 @@
 # Very large systems over many GPUs
 
-{mod}`turbomace.domain_decomposition` runs one periodic structure over many GPUs, one process per GPU. The
+{mod}`turbomace.domain_decomposition` runs one periodic structure over many NVIDIA CUDA GPUs, one process per GPU. The
 cell is split into a 3D grid of domains; each rank owns the atoms in its domain, holds copies (ghosts) of the
 atoms within one cutoff of it, and exchanges ghost features with its neighbouring domains at every
-interaction layer. No rank needs the whole structure, so the size is limited only by the total GPU memory.
+interaction layer. Distributed input avoids building the whole structure on each rank. Capacity also depends on halo
+size, graph and host memory, communication buffers and any requested gathering.
 
 Before reaching for it: one GPU already handles a lot. With MACE-OMAT-0 medium in fp32, an 80 GB A100
 evaluates 25.3 million atoms of SrTiO3 on its own (three consecutive calls; the engine tiles large systems automatically and, near
@@ -13,7 +14,7 @@ run faster. For many independent structures, use {doc}`multi-gpu`.
 
 ## Requirements
 
-- A CUDA build, one GPU per rank, and a `torch.distributed` job (NCCL). Start it with
+- A CUDA build (HIP and Metal are unsupported), one GPU per rank, and a `torch.distributed` job (NCCL). Start it with
   {func}`~turbomace.domain_decomposition.init_from_slurm` under `srun`, or under `torchrun`.
 - A structure periodic in all three directions.
 - Every domain must be at least one cutoff plus the skin thick along each split direction; too many ranks for
@@ -64,7 +65,7 @@ srun --export=ALL --nodes=2 --ntasks-per-node=4 --gres=gpu:4 python run_md.py
 (`--export=ALL` keeps the job's environment in the tasks where the site submits with `--export=NONE`; see {doc}`hpc`.)
 On one node, `torchrun --nproc-per-node=4 run_md.py` works too. {doc}`hpc` has complete job scripts.
 
-`md` with `domains=` takes the same ensembles, thermostats and barostats as on one GPU (except `Contour`),
+`MD` with `domains=` takes the same ensembles, thermostats and barostats as on one GPU (except `Contour`),
 and returns the same `MDResult`. The thermostat noise defaults to `noise="hash"` (drawn from the seed, the
 atom and the step), so the trajectory is the same as a one-GPU run with `noise="hash"`, to rounding, on any
 number of GPUs.
@@ -101,7 +102,7 @@ from turbomace.relax import FIRE, ExpCell, Relaxation
 r = Relaxation(model, optimizer=FIRE(), cell=ExpCell(), domains="auto").run(atoms, fmax=0.02)
 ```
 
-Every rank calls `relax` with the same arguments. The optimisers `FIRE`, `FIRE2`, `LBFGS`, `BFGS`,
+Every rank calls `Relaxation(..., domains=...).run(...)` with the same arguments. The optimisers `FIRE`, `FIRE2`, `LBFGS`, `BFGS`,
 `CellAwareBFGS`, `MDMin`, `LBFGSLineSearch` and `BFGSLineSearch` run over domains, with the cell filters
 `NoCell`, `ExpCell`, `FrechetCell`, `UnitCell` and `StrainCell` (every filter); other optimisers raise. The result is the one-GPU result to rounding. BFGS and its line-search
 variant gather a dense matrix, so they are limited to about 5,000 atoms; use FIRE or L-BFGS
@@ -195,9 +196,10 @@ r = MD(model, ensemble=NVT(Langevin(friction=0.01)), timestep=2.0, domains="auto
 
 ## Trajectories
 
-With `trajectory_dir` (or `gather=False`), each rank appends its atoms' ids and unwrapped positions to its own
-file, `rank<r>.tmtraj`, every `trajectory_interval` steps; a restart first cuts frames written after its
-checkpoint. To read them back for a system that fits in memory:
+With `trajectory_dir`, each rank appends its atoms' ids and unwrapped positions to its own
+file, `rank<r>.tmtraj`, every `trajectory_interval` steps. If `gather=False` and a trajectory
+interval is set, you must provide `trajectory_dir`. A restart first cuts frames written after
+its checkpoint. To read frames for a system that fits in host memory:
 
 ```python
 from turbomace.domain_decomposition.traj import read_frames
@@ -206,7 +208,10 @@ for step, positions, velocities in read_frames("traj"):   # rows ordered by atom
     print(step, positions.shape)
 ```
 
-`iter_rank_frames(path)` reads a single rank's file.
+`iter_rank_frames(path)` reads a single rank's file. The high-level `MD` writer stores float32
+positions and no velocities; the low-level writer can retain velocities and float64 positions.
+These trajectory files contain no cells, species or thermostat/barostat state. Keep checkpoint
+metadata for restart, and record changing cells separately if you need complete NPT frames.
 
 ## Load balance
 

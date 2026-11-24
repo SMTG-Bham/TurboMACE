@@ -584,11 +584,13 @@ def run_md(dom, steps: int, timestep: float = 1.0, ensemble=None, temperature: f
     together).
 
     ``ensemble``: ``turbomace.md.NVE()`` (velocity Verlet, the default) or ``turbomace.md.NVT(Langevin(friction))``
-    (BAOAB, ``friction`` in 1/fs); :class:`turbomace.md.MD` with ``domains=`` runs every ensemble and returns an
-    ``MDResult``. Units are ASE's (velocities in Angstrom per ASE time unit, ``timestep`` in fs). Atoms without
+    (BAOAB, ``friction`` in 1/fs); :class:`turbomace.md.MD` with ``domains=`` supports additional thermostats
+    and barostats and returns an ``MDResult``. ``MonteCarloBarostat`` is not supported over domains.
+    Units are ASE's (velocities in Angstrom per ASE time unit, ``timestep`` in fs). Atoms without
     velocities get Maxwell-Boltzmann ones at ``temperature`` (centre-of-mass motion removed). Velocities and Langevin
-    noise are drawn from each atom's id, the step and ``seed``, so a trajectory does not depend on the number of
-    ranks. Neighbour lists are rebuilt (with atom migration) when an atom has moved half the skin. Returns the
+    noise are drawn from each atom's id, the step and ``seed``, independently of rank count. Changing the
+    domain layout can still change floating-point rounding in the trajectory. Neighbour lists are rebuilt
+    (with atom migration) when an atom has moved half the skin. Returns the
     log rows ``(step, potential energy, kinetic energy, temperature)`` (the same on every rank; the temperature
     counts ``3 N`` degrees of freedom).
 

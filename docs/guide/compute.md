@@ -1,17 +1,5 @@
 # Energies, forces and stress
 
-HIP host-array calls reuse engine-owned species, system and edge-index uploads after a successful nonnegative graph generation. New host array addresses do not invalidate identical version/count metadata. Increment `version` when topology values change; negative versions rebuild every call. Positions and Cartesian shifts always upload, including shifts changed by a new cell. Binding shape/type checks still run. Errors, workspace release and resident/prepared entry invalidate upload readiness; the next host call restages topology. Feature updates and requested-output changes do not reuse geometry or outputs. The host call still waits for all transfers/evaluation before returning. #218 passes MI210 correctness/copy and default regression checks; minimal reversed-order whole-call confirmation also passes. See the [measurement report](../../bench/baselines/hip-host-uploads-2026-11/REPORT.md).
-MI210 validation scope and measured costs: [integrated qualification report](../../bench/baselines/hip-resident-tiling-dispersion-2026-11/REPORT.md).
-
-
-Qualified on MI210 (#214/#228/#230), HIP host-array engines expose `tile_rows=0` (untiled) or a positive receiver-row limit. `auto_tile` stays false and rejects true. `keep_tiles=-1` selects retained backward values from available memory, `0` replays them and `1` forces retention. `lazy_tile_lists=0` builds lists eagerly; `1` rebuilds each receiver tile on demand. Its automatic value `-1` is rejected. These controls require the arena planner (`TM_PLAN` enabled); the default remains untiled.
-
-`release_workspace()` refreshes automatic retention even when graph dimensions are unchanged. During synchronous host-array evaluation, a typed allocation failure under automatic retention retries once with replay, then restores the automatic setting; explicit keep/replay failures propagate. Other runtime errors are not retried. Extreme ROCm exhaustion may abort before a typed failure, as described for checkpointing below. Exact radial weights and derivatives, geometry and virials remain full-graph allocations: tiling cannot make every graph fit. A failed first exact-weight upload remains unpublished so the same engine can retry preparation. Resident calls propagate allocation failures after caller-stream cleanup; they do not use the host staging retry.
-
-`memory_report()` adds `tile_keep_mask`, `tile_layer_count`, `tile_lists_lazy`, `tile_kept_value_bytes`, `tile_keep_fallbacks` and `tile_keep_fallback_active`. Kept-value bytes are logical bytes overlapping `node_values`, not extra owned memory. Confirm both positive `tile_arena` and `tile_layer_count` when measuring tiling; some segments cannot be tiled. MI210 qualification is scoped in the integrated report; Radeon remains unqualified.
-
-On MI210 (#215), an explicit `dispersion=Dispersion(...)` uses the existing float64 host D3/D4 implementation after HIP host-array output readback. Host cells/PBC and charges are required as documented in [dispersion](dispersion.md); `compute` supplies them from ASE structures. CPU-tensor calls use this same host correction; resident requests remain rejected, with no implicit download or MACE-only result.
-
 This page covers loading a model and evaluating structures with it: one structure or a batch, on the
 CPU or a GPU, in double or single precision.
 
@@ -32,133 +20,23 @@ print(model.r_max, model.atomic_numbers)                         # cutoff (Å), 
 | --- | --- | --- |
 | `device` | `"cpu"` | `"cpu"`, `"cuda"`, `"cuda:N"`, `"metal"`, or experimental `"hip"` / `"hip:N"` |
 | `precision` | `"fp64"` | `"fp64"` or `"fp32"` (Metal: `"fp32"` only) |
-| `radial` | `"spline"` | `"spline"` (tables) or `"exact"` (the radial network itself; CPU, CUDA and HIP) |
+| `radial` | `"spline"` | `"spline"` (tables) or `"exact"` (the radial network itself; all backends) |
 | `spline_tol` | `1e-7` | Accuracy target of the spline tables, relative to each radial function's maximum |
 | `elements` | `None` | Atomic numbers to prepare for in advance (see below) |
 | `spline_mem_budget` | per device | Largest size of the spline tables in bytes |
 | `dispersion` | `None` | A {class}`turbomace.Dispersion` correction ({doc}`dispersion`) |
+| `num_threads` | `None` | CPU OpenMP threads per model; `None` or `0` uses `OMP_NUM_THREADS` |
 
 Invalid values raise `ValueError`; asking for a backend that is not in your build raises
 `RuntimeError`. All options are listed in {doc}`../reference/configuration`.
 
-Experimental AMD evaluation uses `device="hip"` / `"hip:N"` in a Linux HIP build. The host `compute`
-and `compute_graph` paths support energies, forces, stress/virial and per-atom energies in fp64/fp32,
-with exact or spline radial evaluation. They stage arrays into native HIP buffers; neighbour lists are
-built on the host. Default ASE evaluation uses this path. CPU tensors with Cartesian shifts can also
-use `compute_torch`. A rebuilt extension additionally exposes experimental resident tensors, prepared/image graphs and output reuse; these new paths await GPU qualification.
-Synthetic-model numerical qualification passed on ARCHER2 MI210 (`gfx90a`, ROCm 6.3.4).
-Controlled MI210 host-workflow/table comparisons pass their scoped 3% gates; Radeon/wave32
-remains unqualified. See {doc}`../accuracy` and {doc}`../performance`.
+See the {doc}`backend capability matrix <../reference/capabilities>` for model and workflow limits.
+For AMD installation, batching, memory controls and qualification, see {doc}`hip`.
 
 ### Experimental resident ROCm calls
 
-Asynchronous submission applies to a warmed cached graph with an unchanged
-nonnegative `version`, initialized workspaces and `check_geometry=False`. The
-default `version=-1` intentionally rebuilds topology on every call and may copy
-metadata to the host and synchronize; first use and changed topology may also
-block. Explicit checked geometry and feature value/category validation can
-synchronize. Output reuse avoids per-call output allocation. These distinctions
-do not imply a silent CPU inference fallback. Device positions and Cartesian
-shifts remain per-call inputs even when topology metadata is cached.
-
-The HIP adapter keeps full-graph exact radial weights and global lazy-list edge
-IDs on current main. CUDA's `TM_REX_VIEW` and `TM_TILE_LOCAL_IDS` switches cannot
-enable their separately unqualified HIP policies. HIP public atom/edge counts
-still fit int32; CUDA's newer counts-only/int64 graph support is unchanged.
-
-The resident cluster (#207/#217/#234/#233) is qualified on MI210. Warmed untiled cached calls can enqueue asynchronously; new/default-negative topology setup, feature value checks and explicit geometry checks may block. Tiled enqueue/list behavior is outside that asynchronous measurement scope.
-Loading the HIP backend imports an installed PyTorch first, so that both use one HIP runtime: with the
-native extension loaded first, a second runtime appears and whichever opens the device first leaves the
-other with no GPU (#457). If ROCm Torch is already imported, model construction initializes it first;
-host-only installations without PyTorch do not need it.
-Native selection stays `hip:N`; ROCm Torch calls the same device `cuda:N`. A Torch `cuda:N` model
-selection maps to HIP when the imported Torch build identifies ROCm. NVIDIA helpers never receive
-ROCm pointers. The native HIP runtime and Torch's compiled ROCm major/minor must agree.
-
-```python
-import torch
-import turbomace as tm
-
-torch.cuda.init()  # ROCm PyTorch build
-model = tm.load("model.tmace", device="hip:0", precision="fp64")
-# pos: float64 [N,3]; species/system/sender/receiver: int32, all on cuda:0.
-result = model.compute_torch(pos, species, system, sender, receiver, shifts,
-                             n_systems, version=version, check_geometry=True)
-```
-
-Inputs/outputs use contiguous strided tensors on the model's device, with resolved negative/conjugate
-bits and valid logical storage extents. Geometry and outputs are float64 in both feature precisions.
-`out=(energy, forces, virial)` reuses those outputs; an optional fourth `node_energy` tensor reuses that
-output too. With three entries, requested node energies are allocated separately. Disabled outputs
-must be `None`. Output buffers cannot overlap inputs, features or one another, and cannot require gradients.
-`compute_torch` returns detached engine outputs. For first-order position derivatives on resident
-ROCm tensors, use `turbomace.torch_op.energy(model, positions, species, system, sender, receiver,
-shifts, n_systems, version=version)` with `positions.requires_grad_(True)`. Its backward multiplies
-the saved negative forces by each system's incoming energy gradient, including weighted batches.
-Each forward owns its saved force tensor, so later evaluations and workspace release do not replace
-that VJP. Normal Torch stream dependencies still apply. Exported model weights are fixed;
-`create_graph=True`, higher derivatives and gradients of shifts, cells or total charges are unsupported
-(differentiable geometry/charge metadata is rejected). Resident dispersion remains unsupported.
-
-Host or resident feature values follow the existing embedding metadata. Resident features must be
-contiguous; graph and atom embeddings run in float64 on the ROCm device, with cached immutable weights.
-Finiteness/category checks read scalar validity on the caller stream and therefore synchronize that
-stream when features are present. They do not transfer feature arrays back to the host or synchronize
-unrelated device streams. Registering allocator ownership precedes every queued consumer, including
-feature-validation failures.
-
-Calls enqueue on `torch.cuda.current_stream()` for the model's device. Producer/consumer ordering
-outside the model is the caller's responsibility (`wait_stream`/events); successive calls on one model
-are event-ordered across streams. `check_geometry=False` permits asynchronous execution after any
-required graph rebuild; `model.engine.check_geometry()` is the explicit last-call synchronization/error
-boundary. `model.engine.synchronize()` waits without checking geometry. Graph rebuild currently reads
-indices back for the host sorter and synchronizes the caller stream; device graph construction is #250.
-
-Every host/resident model entry shares a fail-fast gate against concurrent threads. Internal nested
-calls are allowed; two independent model instances can execute independently. Direct `model.engine`
-controls must be externally serialized with all model calls. Caller-owned external stream handles must
-remain valid until completion. Release/destruction waits for queued engine work; host-array calls always
-finish all accesses to host memory before returning. Invalid metadata/ranges/aliases fail before native
-pointer access; typed HIP OOM and other native exceptions retain their existing meanings.
-
-`model.prepare_graph(species, system, sender, receiver, image_shifts, n_systems, version)` accepts
-resident int32 indices, copies the topology/image shifts into engine ownership, and permits later
-`sender=receiver=shifts=None` with the same version/counts and current float64 `cells` [S,3,3]. Input edge
-buffers may be freed after submission through Torch's stream-aware allocator. Integer shifts can also
-be supplied directly with current cells; cells use receiver-system row-vector convention.
-
-An explicit preparation always replaces topology, even for a reused version. For cached compute calls,
-species/system/edges and image indices are immutable until the caller changes `version` or prepares
-again; geometry/cells may change each call. Host, explicit-resident and prepared calls use separate
-native graph generations. Replacing an owned graph or changing counts/version invalidates prepared use.
-Missing/old extensions fail through capability gates rather than falling back to NVIDIA or host inference.
-
-HIP interaction-layer checkpointing is opt-in:
-
-```python
-model.engine.checkpointing = True   # recompute layer intermediates during backward
-# Or select it automatically when the untiled memory estimate does not fit:
-model.engine.checkpointing = False
-model.engine.auto_checkpoint = -1
-result = model.compute(atoms)
-print(model.engine.checkpoint_active)
-```
-
-The HIP defaults remain `checkpointing=False` and `auto_checkpoint=0`. Set the latter to `1`
-to force checkpointing for calls requesting forces or virials. Explicit checkpointing takes
-precedence; energy-only calls have no backward intermediates to replay. Replay requires
-the normal arena planner (`TM_PLAN=0` disables checkpoint replay). Automatic decisions
-are cached for an unchanged graph size; setting `auto_checkpoint` again or calling
-`release_workspace()` refreshes the decision after external memory use changes. This trades
-recomputation for a smaller live node arena, while graph and exact-radial buffers still need
-device memory. The [MI210 checkpoint report](../../bench/baselines/hip-checkpoint-2026-11/REPORT.md)
-records the replay cost and the memory saved on synthetic cases (not whole-device VRAM savings); the default-off
-warm 3% gate passes. MI210 speed figures are left out of these pages until they are measured again (#366).
-
-Checkpoint recovery applies when HIP returns a typed allocation failure. Extreme device-memory
-exhaustion can instead abort the ROCm/HSA process, which Python cannot catch or recover. The #213
-pressure qualification uses measured allocation traces and a 512 MiB free-memory reserve; it does
-not establish recovery at near-zero free memory or under arbitrary external allocation changes.
+ROCm tensor dtypes, graph ownership and stream ordering are described in
+{doc}`hip`. The host-array and resident routes have different synchronization contracts.
 
 ### Devices
 
@@ -182,7 +60,7 @@ disk (`TM_KERNEL_CACHE`, see {doc}`../reference/configuration`), so later proces
 ```python
 model = tm.load("model.tmace", device="metal", precision="fp32")
 ```
-Apple GPUs; fp32 and spline radials only. Shaders are compiled on the first call.
+Apple GPUs; fp32 with spline or exact radial evaluation. Shaders are compiled on the first call.
 :::
 ::::
 
@@ -191,9 +69,10 @@ A model stays on the device it was loaded on. To use several GPUs, see {doc}`mul
 ### Precision
 
 `precision="fp64"` (the default) evaluates the network in double precision; `"fp32"` in single
-precision, which is faster and needs about half the memory. In both, positions, forces and stress
-are returned as float64 and energies are summed in double precision. fp32 agrees with mace-torch to
-about 2e-5 eV/atom and 2e-4 eV/Å; see {doc}`../accuracy` for the measured tolerances.
+precision, which reduces feature-buffer memory. Host-array geometry and outputs are float64 on all
+backends, and CUDA/ROCm tensor geometry and outputs are float64 too. Resident Metal (`mps`)
+tensors use float32 geometry and outputs. See {doc}`../accuracy` for measured errors, validation
+tolerances and model-specific exceptions.
 
 Use fp64 for reference numbers, finite differences and very long NVE runs where energy drift
 matters; fp32 for screening, relaxation and thermostatted MD.
@@ -202,11 +81,11 @@ matters; fp32 for screening, relaxation and thermostatted MD.
 
 By default the radial networks are replaced by spline tables, built on the first call for the
 elements in the structure. `spline_tol` sets their accuracy (smaller values give larger tables).
-`radial="exact"` evaluates the networks themselves: slower, and useful as a reference. How much slower on the CPU
-is in {doc}`../performance` ("CPU engine", exact against splines); on CUDA about twice as long. After a call, `model.spline_error` reports the largest sampled error of the tables.
+`radial="exact"` evaluates the networks themselves and is useful as a reference. Its extra cost
+depends on the model and workload; see {doc}`../performance`. After a call, `model.spline_error` reports the largest sampled error of the tables.
 
 If the tables for the elements present would exceed `spline_mem_budget` (by default 4 GiB on the
-CPU, 1/16 of GPU memory between 512 MiB and 4 GiB on CUDA, 512 MiB on Metal), the engines fall
+CPU, 1/16 of GPU memory between 512 MiB and 4 GiB on CUDA/HIP, 512 MiB on Metal), the engines fall
 back to the exact radial functions and emit a `TurboMACEWarning`. This can
 happen with many elements in models whose radial functions depend on the element pair (for example
 MACE-OMAT-0).
@@ -307,10 +186,12 @@ split = np.cumsum([len(a) for a in structures])[:-1]
 forces_per_structure = np.split(res["forces"], split)
 ```
 
-On a GPU, batching small structures is the most effective way to use the device. On CUDA, a large
-batch is split into chunks of at most `max_atoms` atoms (by default chosen from the free GPU memory;
-a chunk that runs out of memory is retried at half the size). Results do not depend on the chunking
-beyond rounding.
+Batching small structures helps use a GPU efficiently. CUDA switches to GPU neighbour lists and
+`max_atoms` chunking from 128 effective atoms per call; atoms in a structure with a non-periodic
+axis count half towards that threshold. Smaller CUDA calls use one host-built graph. HIP chunks
+at every batch size with host neighbour lists ({doc}`hip`). The automatic budget uses free GPU
+memory and shrinks after allocation failures; a single structure is never split. CPU and Metal
+evaluate the batch in one call and ignore `max_atoms`. Results can differ with chunking at rounding level.
 
 ## Charge and spin
 
@@ -337,11 +218,19 @@ The rows travel with the atoms: copies, MD and relaxation batches, PIMD beads, t
 default on every atom, or raises `ValueError` naming `atoms.arrays` when there is none. `domains=` does not take
 per-atom features (their rows would have to move with the atoms between ranks).
 
+## Select a model head
+
+A CPU program exported with `heads=` can evaluate a different head for each structure in one batch.
+Set `atoms.info["head"]` to the exported head name; an omitted value uses the program's default.
+Single-head files ignore this key. See {doc}`export` for export options and tensor-level selectors.
+
 ## Your own neighbour lists
 
 If you build neighbour lists yourself, pass them as a {class}`turbomace.Graph` to `compute_graph`.
 Atoms are given as model element indices (`model.species_of(numbers)`), edges as sender and receiver
-atom indices plus the Cartesian shift of the periodic image.
+atom indices plus the Cartesian shift of the periodic image. Use a full directed list, including
+both directions of each neighbour pair. Each edge vector is
+`positions[receiver] - positions[sender] + shifts`; exclude zero-length self edges.
 
 ```python
 from turbomace.neighbors import build_graph
@@ -356,9 +245,11 @@ energy with respect to strain, in eV. If you call it repeatedly with the same ed
 set `g.version` to a value from `turbomace.next_graph_version()` and take a new value whenever the
 edges, species or system assignment change; the engine then reuses its graph preparation.
 
-`compute_torch` is the same for torch tensors on the model's device, without copies (CPU and CUDA
-tensors in float64, int32 indices; on Metal also float32 `mps` tensors). For gradients through
-PyTorch, see {doc}`interfaces`.
+`compute_torch` evaluates tensor inputs: contiguous float64 geometry and int32 indices on CPU,
+CUDA or resident ROCm, or float32 geometry on Metal's `mps` device. Metal also accepts CPU tensors;
+HIP CPU tensors use host staging. Outputs are newly allocated unless a supported `out=` tuple is
+provided. CUDA and warmed resident ROCm calls can be asynchronous; use `check_geometry=True`
+while validating your inputs. For PyTorch derivatives, see {doc}`interfaces`.
 
 The built-in neighbour list rejects coincident atoms (including coincident periodic images),
 non-finite positions and singular periodic cells with a `RuntimeError`; a partially periodic cell may be singular
@@ -426,16 +317,12 @@ The full list is in {doc}`../reference/configuration`.
 
 ## Very large structures
 
-On CUDA, a structure too large for the GPU is evaluated in tiles of atoms automatically, which allows
-millions of atoms on one GPU at some cost in speed. For structures larger than one GPU can hold, see
+On CUDA, automatic receiver tiling reduces workspace memory for large structures. Capacity still
+depends on the model, graph, precision and available host/device memory. For structures larger than one GPU can hold, see
 {doc}`large-systems`; for memory and speed trade-offs, see {doc}`../performance`.
-
-Runtime preparation (#208/#220/#209) is experimental (#279). The experimental generated CAdd forward candidate requires TM_HIP_RTC_ADD=1 and an absolute TM_HIP_RTC_LIBRARY; TM_JIT=0 vetoes it. Repeated identical preparations share a bounded per-engine code object even without disk, and transient allocation pressure remains retriable for all waiting callers. Defaults remain generic and graph replay is separate. See [preparation contracts](hip-runtime-preparation.md) for cache controls, and its development notes for the MI210 results.
 
 Tiled force and stress calls that build lazy sender lists or receiver sub-blocks during execution need
 host synchronization. They run directly instead of replaying a CUDA graph, including with `TM_GRAPH=1`,
 and issue one notice per model. Host-offload statistics under `TM_DEBUG` have the same restriction.
 The selected memory plan and numerical work are retained; stored-list tiles and energy-only calls remain
 eligible for replay.
-
-Experimental HIP graph replay is separately opt-in with `TM_HIP_EXPERIMENTAL_GRAPH=1`; `TM_GRAPH=0` vetoes it. Only eligible untiled calls without halos, node inputs, profiling or HIPRTC add attempt capture. Defaults and unsupported schedules remain eager. It passes on an MI210 but has not shown a speed-up; see [runtime preparation](hip-runtime-preparation.md).

@@ -1,16 +1,8 @@
 # Dispersion corrections (D3, D4)
-MI210 validation scope and measured costs: [integrated qualification report](../../bench/baselines/hip-resident-tiling-dispersion-2026-11/REPORT.md).
-
-
-On MI210 (#215), `load(program, device="hip", dispersion=Dispersion(model="d4", method="pbe"))` enables an explicit host correction alongside HIP host-array inference. `compute`, `compute_graph` and CPU-tensor `compute_torch` finish HIP output readback, then synchronously add float64 host energy, requested forces/virials and supported per-atom energies. No extra position download is needed because geometry already lives on the host; HIP staging/readback remains the ordinary host-array path. The correction is not included in a native HIP evaluation or executed on AMD kernels.
-
-The selected CPU extension must include `TURBOMACE_DISPERSION=ON`; otherwise construction fails. Charges, ATM, element/system context reuse, per-call cells/PBC and existing optional-output behavior are unchanged. D3 and D4 accept partial PBC (#428). ASE total charges follow each structure through host batching. Host D4 retains the dense EEQ memory/time limits. Resident tensor requests raise instead of copying to host or returning MACE-only outputs. This support does not enable HIP MD/relax, GPU graphs or torch-sim.
-
-MI210 combined HIP-plus-correction accuracy passes independent host correction and CPU combined references. Controlled cost and host/transfer profiles are recorded in the integrated qualification report. Radeon remains unqualified.
 
 TurboMACE can add a D3(BJ) or D4 dispersion correction to the energy, forces, stress and per-atom energies
-of a model, in the same call as MACE. You configure it once, when loading the model; every front end
-(`compute`, ASE, torch-sim, the torch op, `relax`, `md`, `MultiGPU`) then returns the corrected values.
+of a model, in the same call as MACE. Configure it once when loading the model; supported front ends
+then include the correction automatically. Backend restrictions are listed below.
 
 | | |
 | --- | --- |
@@ -18,6 +10,13 @@ of a model, in the same call as MACE. You configure it once, when loading the mo
 | Devices | CUDA (on the GPU); CPU, Metal and explicit HIP host-array correction on the host (float64, OpenMP; HIP MI210-qualified) |
 | Precision | The correction is always computed in float64, also for `precision="fp32"` models |
 | Build | Included by default (`TURBOMACE_DISPERSION=ON`); no extra package needed |
+
+| Model backend | Where dispersion runs | Supported interfaces |
+| --- | --- | --- |
+| CPU | Host, float64 | `compute`, graph/tensor calls, ASE, torch-sim, torch op, native MD and relaxation |
+| CUDA | CUDA device, float64 | Same interfaces as CPU, plus `MultiGPU` |
+| Metal | Host, float64; added to host float64 or MPS float32 outputs | Host and resident MPS calls, ASE, torch-sim, torch op, native MD and relaxation |
+| HIP | Host, float64, after HIP output readback | Host-array `compute`/`compute_graph`, CPU-tensor `compute_torch`, ASE and finite-displacement workflows; resident dispersion is not implemented |
 
 Only add a correction that the potential was not trained with. Choose the damping parameters for the
 reference method of the training data (for example `method="pbe"` for a model trained on PBE).
@@ -29,24 +28,24 @@ from ase.build import bulk
 
 import turbomace as tm
 
-model = tm.load("model.tmace", device="cuda",
+model = tm.load("model.tmace", device="cpu",
                 dispersion=tm.Dispersion(model="d3", method="pbe"))
 atoms = bulk("MgO", "rocksalt", a=4.21) * (2, 2, 2)
 res = model.compute(atoms, node_energy=True)
 print(res["energy"], res["forces"].shape, res["stress"])
 ```
 
-Use `device="cpu"` on a machine without a GPU. For D4:
+Use `device="cuda"` for a CUDA model. For D4:
 
 ```python
-model = tm.load("model.tmace", device="cuda", precision="fp32",
+model_d4 = tm.load("model.tmace", device="cpu", precision="fp32",
                 dispersion=tm.Dispersion(model="d4", method="pbe"))
 ```
 
 Compare with the uncorrected model to see the size of the correction:
 
 ```python
-plain = tm.load("model.tmace", device="cuda")
+plain = tm.load("model.tmace", device="cpu")
 print(res["energy"] - plain.compute(atoms)["energy"])    # the dispersion energy, eV
 ```
 
@@ -59,7 +58,7 @@ print(res["energy"] - plain.compute(atoms)["energy"])    # the dispersion energy
 | `model` | `"d3"` | `"d3"` (BJ damping) or `"d4"` |
 | `method` | none | Functional name from the bundled parameter tables (case-insensitive, e.g. `"pbe"`, `"r2scan"`, `"b3lyp"`). Required unless `parameters` is given; an unknown name raises `ValueError`. |
 | `atm` | `None` | Three-body ATM term. `None` means off for D3 and on for D4. |
-| `parameters` | none | Explicit damping parameters in atomic units instead of `method`/`atm`: `s6, s8, a1, a2, s9, alp` (D3) plus `ga, gc, wf` (D4). `a2` is in bohr; `s9` switches ATM. |
+| `parameters` | none | Complete mapping of damping parameters in atomic units instead of `method`/`atm`: exactly `s6, s8, a1, a2, s9, alp` (D3) plus `ga, gc, wf` (D4). `a2` is in bohr; `s9` switches ATM. |
 | `cutoff` | none | Override any of `cn`, `disp2`, `disp3` in Å (defaults: 40 bohr for D3 coordination numbers, 30 bohr for D4's, 60 bohr pair, 40 bohr ATM). |
 | `skin` | `0.5` | Å of extra range for reusing the dispersion neighbour list; `0` rebuilds every call. |
 | `charge` | `None` | D4 only: one total charge for every system. `None` reads it per structure (see below). |
@@ -105,7 +104,7 @@ search's limits, which `TM_NL_MAX_POINTS` raises) give
 
 D4's charge model (EEQ) is the exception: for any periodic cell it sums the Coulomb interaction with a 3D Ewald
 sum, as dftd4 (multicharge) does, so a slab's charges see its images across the vacuum. For a neutral,
-nonpolar slab they converge quickly with the vacuum length; keep 15-20 Å of vacuum for polar slabs. This differs
+nonpolar slab they may converge quickly with the vacuum length; converge that length explicitly for polar slabs. This differs
 from dftd4 4.2.0, which treats a partially periodic cell as fully periodic in every sum: with vacuum longer than
 the dispersion cutoffs (31.8 Å for the pair sum by default) the two agree (#428).
 
@@ -132,9 +131,22 @@ exactly the CPU model's. On `mps` tensors it is computed on the host from the fl
 `mps` tensors. The host correction runs on the CPU threads (`OMP_NUM_THREADS`), not overlapped with the GPU
 evaluation, and the host D4 limits below apply.
 
+## HIP
+
+Load a HIP model with `dispersion=tm.Dispersion(...)` to add the host correction after its output
+readback. Geometry already resides on the host, so this adds no position download. The selected
+CPU extension must include `TURBOMACE_DISPERSION=ON`; the correction does not execute on AMD
+kernels. Charges, partial periodicity, ATM and optional outputs follow the same host contracts.
+Resident tensor requests raise `NotImplementedError` instead of returning uncorrected outputs.
+Native HIP MD, relaxation and torch-sim remain unsupported; ASE can drive host simulations.
+
+The [MI210 qualification report](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/hip-resident-tiling-dispersion-2026-11/REPORT.md)
+records combined HIP-plus-correction accuracy and measured host/transfer costs. Radeon execution
+remains unqualified. Host D4 memory limits below apply to HIP and Metal too.
+
 ## Limits
 
-- **Metal:** MACE runs on the Apple GPU in float32 and the correction on the host in float64 (see below). It
+- **Metal:** MACE runs on the Apple GPU in float32 and the correction on the host in float64 (see above). It
   is not computed on the GPU.
 - **Large D4 systems on the CPU:** the CPU keeps the EEQ charge-model matrix in memory. Below 1024 atoms it
   solves it by dense LU (`8 (N+1)^2` bytes, `N^3` time); from 1024 atoms by MINRES on a packed symmetric

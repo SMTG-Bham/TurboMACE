@@ -2,7 +2,8 @@
 
 TurboMACE plugs into three Python ecosystems: an ASE calculator, a torch-sim model and a
 differentiable PyTorch op. All three use the same loaded model, so load it once with the device and
-precision you want ({doc}`compute`) and pass it in.
+precision you want ({doc}`compute`) and pass it in. Check {doc}`../reference/capabilities` for
+backend limits; the HIP backend supports ASE and autograd but rejects `TorchSimModel`.
 
 ## ASE calculator
 
@@ -29,7 +30,7 @@ phonons.
 | --- | --- | --- |
 | `model` | | A loaded `TurboMACE`, or a path to a `.tmace` file |
 | `skin` | `"auto"` | Verlet skin (Å) for reusing the neighbour list between calls: `"auto"` is 1.0 for a structure of under 1024 atoms on a CUDA model and 0.5 otherwise; `0` builds a fresh list every call |
-| `neighbor_backend` | `"cuda"` on a GPU model, else `"native"` | Neighbour-list builder: `"native"`, `"cuda"` or `"vesin"` |
+| `neighbor_backend` | `"cuda"` on a CUDA model, else `"native"` | Neighbour-list builder: `"native"`, `"cuda"` or `"vesin"` |
 | `device`, `radial`, `spline_tol`, `dispersion` | | Only when `model` is a path: how to load it |
 
 **Change detection.** `check_state` returns the same list of changed properties as ASE's `compare_atoms`
@@ -52,7 +53,7 @@ one evaluation.
 
 **Neighbour lists.** The list is built out to `r_max + skin` and reused while no atom pair can have
 entered the cutoff, also when the cell changes, so MD and cell relaxations rebuild it only now and
-then. The results are the same as with a fresh list. For single-point calculations on unrelated
+then. Results agree with a fresh list to rounding; extra zero-weight edges can change summation order. For single-point calculations on unrelated
 structures, `skin=0` avoids the small cost of the extra edges.
 
 An NPT run with ASE, for example:
@@ -88,7 +89,7 @@ from ase.build import bulk
 import turbomace as tm
 from turbomace.torchsim import TorchSimModel
 
-device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+device = torch.device("cuda" if torch.cuda.is_available() and torch.version.hip is None else "cpu")
 model = TorchSimModel(tm.load("model.tmace", device=device.type), skin=0.5)
 
 systems = [bulk("Cu", cubic=True) * (3, 3, 3) for _ in range(4)]      # four systems, one call per step
@@ -180,12 +181,18 @@ e.sum().backward()
 forces = -pos.grad                     # equals model.compute(atoms)["forces"]
 ```
 
-The tensors must be on the model's device and contiguous: positions and shifts float64 (float32 on
-`mps`), the index tensors int32. The shifts are fixed Cartesian vectors, so keep moves small or
-rebuild the graph when atoms move far.
+Inputs must be on the model's device. The op converts positions to contiguous float64 for
+CPU/CUDA/ROCm evaluation, or float32 on `mps`; returned energies and position gradients follow
+the input positions' dtype. Shifts must already have the engine's real dtype and indices must be
+contiguous int32. Shifts are fixed Cartesian vectors: rebuild the graph and shifts when necessary,
+and advance `version` whenever topology, species or system assignments change.
+
+For embedding models pass `features=`, or `total_charges=` / `total_spins=`. Polar models also
+need cells and periodic flags ({doc}`polar`). Resident ROCm stream and ownership rules are in {doc}`hip`.
 
 :::{warning}
 Only first derivatives with respect to positions are available. `create_graph=True`, Hessians and
-gradients with respect to the model weights raise `RuntimeError` or are not provided, so the op
-cannot be used for training. For stress, use `compute` or `compute_graph`.
+gradients through model weights are not provided, so the op cannot be used for training.
+Cells, shifts, total charges and external fields must be fixed inputs; tensors requesting
+those gradients raise `ValueError`. For stress, use `compute` or `compute_graph`.
 :::
