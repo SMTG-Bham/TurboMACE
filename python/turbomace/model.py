@@ -1440,7 +1440,7 @@ class TurboMACE:
             and periodic flags, and ``2u + eps (r_max + skin) < skin`` for the displacement ``u`` and strain
             ``eps`` since that list was built. This saves the list and the engine's graph build on the reused calls
             (MACE-MP-0 small, skin 0.5, 16 threads: 4-20% of a call for 2-40 atoms, 1-8% for 216-4096 atoms).
-            Pairs beyond ``r_max`` contribute zero, but the list's edges are in another order than a fresh list's,
+            Pairs beyond ``r_max`` contribute zero, but the list's edges can be in another order than a fresh list's,
             so results can differ from ``skin=0`` at rounding level (a 2-atom cell: 3.6e-15 eV in fp64). Calls on
             unrelated structures rebuild the wider list every time, which is slower than ``skin=0``.
 

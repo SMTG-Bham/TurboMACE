@@ -266,7 +266,7 @@ entered the cutoff (the rule of the ASE calculator: same atomic numbers and peri
 displacement plus the strain times `r_max + skin` below `skin`). The list and the engine's graph preparation are
 then skipped: with MACE-MP-0 small and a 0.5 Å skin, 4-20% of a call for 2-40 atoms and 1-8% for 216-4096
 atoms at 16 threads, less at one thread (#507). The results agree with `skin=0` to rounding, not bit for bit: pairs
-beyond `r_max` contribute zero, but the edges come in another order (a 2-atom cell differed by 3.6e-15 eV in fp64).
+beyond `r_max` contribute zero, but the edges can come in another order (a 2-atom cell differed by 3.6e-15 eV in fp64).
 Calls on unrelated structures rebuild the wider list every time, which is slower than `skin=0`. The option takes
 one structure (batches build a fresh list per call) and raises on GPU models; there the ASE calculator
 ({doc}`interfaces`) and `TorchSimModel` keep skin lists.
