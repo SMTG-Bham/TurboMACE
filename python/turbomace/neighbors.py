@@ -1376,9 +1376,9 @@ class SkinGraphBuilder:
         # when the cell changes) and shared by every graph of that list: per call they cost 60 ms at 8M
         # edges. Callers must not modify them.
         if "i32" not in ref:
-            ref["i32"], ref["j32"] = ref["i"].astype(np.int32), ref["j"].astype(np.int32)
+            ref["i32"], ref["j32"] = ref["i"].astype(np.int32, copy=False), ref["j"].astype(np.int32, copy=False)
         if ref.get("shift_cell") is None or not np.array_equal(ref["shift_cell"], cell):
-            ref["shifts"], ref["shift_cell"] = ref["S"] @ cell, cell.copy()
+            ref["shifts"], ref["shift_cell"] = ref["S"].astype(np.float64) @ cell, cell.copy()
         g = Graph(positions=pos, species=ref["species"], system=np.zeros(len(atoms), dtype=np.int32),
                   sender=ref["i32"], receiver=ref["j32"], shifts=ref["shifts"], n_systems=1,
                   version=self.version)
@@ -1391,8 +1391,9 @@ class SkinGraphBuilder:
         cell, pbc, pos = self._refresh(atoms)
         ref = self._ref
         if "S32" not in ref:
-            ref["i32"], ref["j32"] = ref["i"].astype(np.int32), ref["j"].astype(np.int32)
-            ref["S32"] = np.ascontiguousarray(np.rint(ref["S"]).astype(np.int32).reshape(-1, 3))
+            ref["i32"], ref["j32"] = ref["i"].astype(np.int32, copy=False), ref["j"].astype(np.int32, copy=False)
+            S = ref["S"] if ref["S"].dtype.kind in "iu" else np.rint(ref["S"])
+            ref["S32"] = np.ascontiguousarray(S.astype(np.int32, copy=False).reshape(-1, 3))
             ref["system"] = np.zeros(len(atoms), dtype=np.int32)
         ref["version"] = self.version
         return ref, cell, pbc, pos
@@ -1403,7 +1404,9 @@ class SkinGraphBuilder:
         pbc = np.asarray(atoms.pbc, dtype=bool)
         pos = np.asarray(atoms.positions, dtype=np.float64)
         if not self.reusable(atoms):
-            i, j, S = _single_nl(atoms, self.cutoff + self.skin, self.backend)
+            # the search's own int32 arrays and integer image shifts, without the int64/float64 copies (#168: 0.1 s
+            # of a rebuild at 8M edges); __call__ forms the float64 shifts once per list
+            i, j, S = _single_nl(atoms, self.cutoff + self.skin, self.backend, images=self.backend != "cuda")
             if not pbc.any():
                 cinv = None
             elif abs(np.linalg.det(cell)) > 1e-12 and np.isfinite(cell).all():
