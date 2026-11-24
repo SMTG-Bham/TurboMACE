@@ -676,12 +676,26 @@ def test_cpu_fused_sender_skin_pair_dependent(tmp_path, precision):
 # thinned one with a duplicated edge, moved atoms). residual, three_layers, agnesi_zbl (per-pair grids), hidden_l2_c16
 # (l = 2 features: the run-time pattern kernels): spline rows read by the kernel; att: materialised weights in place;
 # exact: blocked exact rows copied into the tile's scratch; hidden_l2 (8 channels: tiled in fp64, not a multiple of two
-# fp32 vectors), c12 (never two whole vectors) and lmax4 (an l = 4 output block): the per-edge path.
+# fp32 vectors), c12 (never two whole vectors) and lmax4 (an l = 4 output block): the per-edge path. c32: whole chunks of
+# two 64-byte vectors in fp32 too (#505; in fp64 also hidden_l2_c16, while hidden_l2 keeps 32-byte vectors there).
 TILE_CASES = [c for c in RECV_CASES if c[0] in ("residual", "hidden_l2", "att", "c12", "lmax4", "exact")] + [
-    ("hidden_l2_c16", dict(hidden="16x0e+16x1o+16x2e", max_ell=2), {})] + [
+    ("hidden_l2_c16", dict(hidden="16x0e+16x1o+16x2e", max_ell=2), {}),
+    ("c32", dict(hidden="32x0e+32x1o"), {})] + [
     (name, dict(VARIANTS[name]), {}) for name in ("three_layers", "agnesi_zbl")]
+
+
+def _avx512():
+    """The CPU runs the v4 module (the default "auto" module is then v4)."""
+    try:
+        with open("/proc/cpuinfo") as f:
+            flags = set(next(line for line in f if line.startswith("flags")).split())
+    except (OSError, StopIteration):
+        return False
+    return {"avx512f", "avx512bw", "avx512dq", "avx512vl"} <= flags
+
+
 TILE_SWITCHES = ("TM_CONV_TILE", "TM_CONV_TILE_EDGES", "TM_CONV_FWD", "TM_CONV_SIMD", "TM_SPLINE_PACK", "TM_REX_BLOCK",
-                 "TM_CONV_SKIP", "TM_DEBUG")
+                 "TM_CONV_SKIP", "TM_DEBUG", "TM_CONV_TILE_ZMM")
 
 
 @pytest.fixture(scope="module")
@@ -725,6 +739,7 @@ def test_cpu_conv_tile_bit_identical(tmp_path, tile_programs, precision, isa):
       every edge evaluated (TM_CONV_SKIP=0), each against TM_CONV_TILE=0 under the same switch.
     - The cases that keep the per-edge path (l = 4 output blocks, channel counts that are not two whole vectors) say so
       under TM_DEBUG, and the tiled paths ran.
+    - v4 module: the kernel on 64-byte vectors (TM_CONV_TILE_ZMM=1, #505) and on 32-byte vectors give the same bytes.
     - TM_CONV_TILE=2 (one term at a time) agrees to rounding."""
     run = lambda **kw: _run_tile(tmp_path, tile_programs, precision, dict(kw, TM_ISA=isa, TM_DEBUG="1"))  # noqa: E731
     same = lambda a, b: a.dtype == b.dtype and a.tobytes() == b.tobytes()  # noqa: E731
@@ -755,6 +770,13 @@ def test_cpu_conv_tile_bit_identical(tmp_path, tile_programs, precision, isa):
         if "TM_CONV_TILE_EDGES" not in extra:  # every weight source through scratch or in place
             assert "tiled" in log, (extra, log)
     ref, _ = run(OMP_NUM_THREADS="4", TM_CONV_TILE="0")
+    if isa == "auto":  # 64-byte vectors in the v4 module (#505; elsewhere the switch is ignored): the same bytes
+        for zmm in ("0", "1"):
+            got, log = run(OMP_NUM_THREADS="4", TM_CONV_TILE="1", TM_CONV_TILE_ZMM=zmm)
+            check(got, ref, f"TM_CONV_TILE_ZMM={zmm}")
+            assert "tiled, spline rows in the kernel" in log, (zmm, log)
+            # c32 (and in fp64 hidden_l2_c16) fill whole 64-byte chunks; a CPU without AVX-512 runs another module
+            assert ("(64-byte vectors)" in log) == (zmm == "1" and _avx512()), (zmm, log)
     fused, log = run(OMP_NUM_THREADS="4", TM_CONV_TILE="2")
     assert "tiled, spline rows in the kernel" in log, log
     _close(fused, ref, precision)
