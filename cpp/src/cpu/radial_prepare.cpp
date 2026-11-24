@@ -542,21 +542,38 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
     const uintptr_t page = uintptr_t(sysconf(_SC_PAGESIZE)), old_addr = reinterpret_cast<uintptr_t>(old_base);
     uintptr_t returned = (old_addr + page - 1) / page * page;  // the old pages below this address are returned
 #endif
+    // a group's copies in pieces of at most kPiece bytes (one segment can hold tens of MB), so all threads copy
+    constexpr size_t kPiece = size_t(1) << 20;
+    struct Piece {
+      size_t dst, src, n;
+      int64_t gs;  // the segment, whose stored-table error is copied with its first piece (else -1)
+    };
+    std::vector<Piece> pieces;
     for (size_t g0 = 0; g0 < kept.size();) {
       size_t g1 = g0 + 1;  // the group [g0, g1): at least one segment, at most about kGroup bytes of old rows
       const size_t start = size_t(old_seg0[size_t(kept[g0])]) * row_bytes;
       while (g1 < kept.size() && size_t(old_seg0[size_t(kept[g1])]) * row_bytes < start + kGroup) ++g1;
-      const int64_t n_group = int64_t(g1 - g0);
-#if defined(TURBOMACE_OPENMP) || defined(TM_RADIAL_TABLE_OPENMP)
-#pragma omp parallel for schedule(dynamic, 8) if (n_group > 8)
-#endif
-      for (int64_t q = 0; q < n_group; ++q) {
-        const int64_t gs = kept[g0 + size_t(q)];
+      pieces.clear();
+      for (size_t q = g0; q < g1; ++q) {
+        const int64_t gs = kept[q];
         const int64_t pi = gs / NS;
         const int sgi = int(gs % NS);
+        const size_t n = size_t(table_cache.entries[size_t(old_of[size_t(pi)])].nseg[size_t(sgi)]) * row_bytes;
+        const size_t d = size_t(pseg_start[size_t(pi * (NS + 1) + sgi)]) * row_bytes;
+        const size_t s = size_t(old_seg0[size_t(gs)]) * row_bytes;
+        for (size_t o = 0; o < n; o += kPiece) pieces.push_back({d + o, s + o, std::min(kPiece, n - o), o ? -1 : gs});
+      }
+      const int64_t n_pieces = int64_t(pieces.size());
+#if defined(TURBOMACE_OPENMP) || defined(TM_RADIAL_TABLE_OPENMP)
+#pragma omp parallel for schedule(dynamic, 1) if (n_pieces > 1)
+#endif
+      for (int64_t q = 0; q < n_pieces; ++q) {
+        const Piece& pc = pieces[size_t(q)];
+        std::memcpy(rows_base + pc.dst, old_base + pc.src, pc.n);
+        if (pc.gs < 0) continue;
+        const int64_t pi = pc.gs / NS;
+        const int sgi = int(pc.gs % NS);
         const auto& en = table_cache.entries[size_t(old_of[size_t(pi)])];
-        std::memcpy(rows_base + size_t(pseg_start[size_t(pi * (NS + 1) + sgi)]) * row_bytes,
-                    old_base + size_t(old_seg0[size_t(gs)]) * row_bytes, size_t(en.nseg[size_t(sgi)]) * row_bytes);
         std::memcpy(seg_sc.data() + slot_of(pi, sgi) * size_t(n_out), en.seg_sc.data() + size_t(sgi) * size_t(n_out),
                     size_t(n_out) * sizeof(double));
       }
