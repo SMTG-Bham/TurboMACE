@@ -700,8 +700,10 @@ struct CRadial : COp {
     uploaded = true;  // only after every upload that can throw: a failed upload leaves the next call to retry (#355)
   }
   void prepare(CudaEngineImpl& E) override {
+    // incremental (#295/#507): a larger element set reuses the host rows of the pairs it has (R.host.table stays on
+    // the host after the upload); the whole table is still laid out and uploaded again
     R.host.prepare_tables(E.n_elements, E.opt, E.present, E.spline_err, std::is_same_v<fp, float>,
-                          RadialOp::pair_grid_enabled());
+                          RadialOp::pair_grid_enabled(), true);
     if (std::string n = R.host.fallback_notice; !n.empty()) {  // the CPU's slowdown figure does not apply here
       if (const size_t at = n.find(RadialOp::kExactCostCpu), close = n.find(')', at);
           at != std::string::npos && close != std::string::npos) {

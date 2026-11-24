@@ -212,7 +212,7 @@ happen with many elements in models whose radial functions depend on the element
 MACE-OMAT-0).
 
 `elements=[...]` prepares the tables for more elements than the first structure has, so that a new
-element appearing later does not trigger a rebuild. It does not make anything faster. On the CPU, a
+element appearing later does not trigger a rebuild. It does not make anything faster. On the CPU and on CUDA, a
 structure with a new element no longer rebuilds the tables of the pairs it already has: only the
 new pairs are built, and the tables are bit-identical to a full rebuild (`TM_TABLE_INCR=0` rebuilds
 everything).
