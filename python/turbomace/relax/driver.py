@@ -36,7 +36,13 @@ equal from 8000, where one structure fills the budget; see ``PERF_NOTES.md``).
 
 **Neighbour lists** are TurboMACE's own (:func:`turbomace.neighbors.batched_neighbor_list`), built
 at ``r_max + skin`` and reused under the strain-aware rule of
-:func:`turbomace.neighbors.skin_bound`, so a changing cell does not force rebuilds.
+:func:`turbomace.neighbors.skin_bound`, so a changing cell does not force rebuilds. A refill rebuilds the
+whole batch's list. Splicing the kept structures' lists in and searching only the admitted ones was measured
+and not kept (#517): on the CPU (Ice Lake, 16 threads, MACE-OMAT-0 medium, 1024 structures of 1-16 atoms,
+batches of 32-256) the search a splice would skip was 0.5-1.4% of the run, and the results are not
+bit-identical to the rebuild (a kept list built at older positions has a different skin shell: 1e-14 eV,
+4e-15 eV/Angstrom), while splicing lists built at the same positions is. A refill step's evaluation took about
+twice a plain step's, and the whole-batch search was under 10% of that difference.
 """
 
 from __future__ import annotations
