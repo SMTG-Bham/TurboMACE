@@ -22,6 +22,17 @@ constexpr int kAlphaIterations = 30;
 using Mat = std::array<double, 9>;
 inline double at(const Mat& a, int i, int j) { return a[static_cast<std::size_t>(i + 3 * j)]; }
 
+// The EEQ Ewald sum takes the images of a periodic cell along all three of its vectors (as multicharge does), so
+// it needs a cell of non-zero volume, also for a slab or a wire (#490: an ASE slab cell [a, b, 0] made the charge
+// equations singular, a reported failure that did not name the cause).
+void check_volume(double volume) {
+  if (!(volume > 1e-12))
+    fail(ErrorCode::InvalidGeometry,
+         "D4's charge model (EEQ) sums the images of a periodic cell along all three cell vectors, as dftd4 does, so "
+         "it needs a cell of non-zero volume: give each non-periodic direction a vacuum vector (a slab or wire "
+         "with a zero or dependent cell vector is not supported by D4)");
+}
+
 // Fortran lattice (columns are vectors) from user cell rows.
 Mat lattice_from_cell(const std::array<double, 9>& cell) {
   Mat lattice{};
@@ -200,8 +211,9 @@ EwaldSetup upstream_ewald(const std::array<double, 9>& cell) {
   const Mat lattice = lattice_from_cell(cell);
   EwaldSetup setup;
   setup.mode = EwaldMode::Upstream;
-  setup.alpha = upstream_alpha(cell);
   setup.volume = std::fabs(mctc_det(lattice));
+  check_volume(setup.volume);
+  setup.alpha = upstream_alpha(cell);
   const int two[3] = {2, 2, 2};
   const int one[3] = {1, 1, 1};
   setup.dtrans = lattice_points(lattice, two, true);
@@ -235,6 +247,7 @@ EwaldSetup converged_ewald(const std::array<double, 9>& cell, double alpha, doub
   EwaldSetup setup;
   setup.mode = EwaldMode::Converged;
   setup.volume = std::fabs(mctc_det(lattice));
+  check_volume(setup.volume);
   setup.alpha = alpha > 0.0 ? alpha : kSqrtPi / std::cbrt(setup.volume);
   const double slowest = std::min(setup.alpha, gam_min);
   double rc = 1.0;

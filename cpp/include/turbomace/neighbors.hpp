@@ -32,7 +32,10 @@ using NlVec = std::vector<int32_t, NoInitAlloc<int32_t>>;
 // Full neighbour list of one system (row-vector cell [3,3]); pairs i -> j with
 // vec = pos[j] - pos[i] + shift @ cell, |vec| < cutoff. The edge order (and the error reported for a bad
 // input) does not depend on the number of threads. TM_NL_PAR=0 selects the earlier implementation (serial
-// setup and concatenation), which returns the same edges in the same order.
+// setup and concatenation), which returns the same edges in the same order. A periodic cell must be invertible,
+// except that a partially periodic one may be singular along its non-periodic directions (a zero c vector of a
+// slab, #490): the search then completes those rows with unit vectors orthogonal to the periodic ones; the shifts
+// along them are zero, so the edges do not depend on those rows.
 void neighbor_list(int64_t N, const double* pos, const double* cell, const bool* pbc,
                    double cutoff, NlVec& sender, NlVec& receiver, NlVec& shift);
 

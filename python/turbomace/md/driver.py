@@ -1711,11 +1711,12 @@ def _rejected_of(b, pos, cell, r_list):
     periodic image) or finds a pair (atoms closer than ``_CLOSE_DIST``, a distance the engines may refuse) is
     marked. The searches raise only for the first failing system of a batch, without naming it; alone, each
     structure answers for itself. Failure path only."""
-    from ..neighbors import batched_neighbor_list
+    from ..neighbors import _open_frames, batched_neighbor_list
 
     S, dev = b.S, pos.device
     cell_h = np.asarray(cell.detach().to("cpu").numpy(), dtype=np.float64).reshape(S, 3, 3)
     pbc_h = np.stack([np.asarray(it.pbc, dtype=bool) for it in b.items])
+    cell_h = _open_frames(cell_h, pbc_h)  # the frames the searches invert (#490: a slab's zero c vector)
     limit = _IMAGE_LIMIT.get(dev.type, _IMAGE_LIMIT_GPU)
     with np.errstate(all="ignore"):
         det = np.linalg.det(cell_h)
@@ -1792,14 +1793,18 @@ def _bad_of(b):
 
 def _broken_of(b):
     """Per system (after a thermostat or barostat raised, #493): a non-finite position, velocity, energy, force or
-    virial, or a periodic cell that is not finite or is singular (``|det| <= 1e-12``, the searches' test). The cells'
-    determinants are taken on the host (failure path only)."""
+    virial, or a periodic cell that is not finite or is singular (``|det| <= 1e-12``, the searches' test; a partially
+    periodic cell is judged by the frame the searches invert, #490). The cells' determinants are taken on the host
+    (failure path only)."""
+    from ..neighbors import _open_frames
+
     atom = ((~torch.isfinite(b.pos)) | (~torch.isfinite(b.vel)) | (~torch.isfinite(b.forces))).any(1)
     bad = (integ.system_sum(atom.to(b.pos.dtype), b.segments, b.S) > 0) | ~torch.isfinite(b.energy)
     if b.W is not None:
         bad = bad | (~torch.isfinite(b.W)).reshape(b.S, -1).any(1)
-    cell = np.asarray(b.cell.detach().to("cpu").numpy(), dtype=np.float64).reshape(b.S, 3, 3)
-    periodic = np.stack([np.asarray(it.pbc, dtype=bool) for it in b.items]).any(1)
+    pbc = np.stack([np.asarray(it.pbc, dtype=bool) for it in b.items])
+    cell = _open_frames(np.asarray(b.cell.detach().to("cpu").numpy(), dtype=np.float64).reshape(b.S, 3, 3), pbc)
+    periodic = pbc.any(1)
     with np.errstate(all="ignore"):
         degenerate = periodic & ~(np.isfinite(cell).all((1, 2)) & (np.abs(np.linalg.det(cell)) > 1e-12))
     return bad | torch.as_tensor(degenerate, device=bad.device)

@@ -93,7 +93,9 @@ class TorchSimModel(ModelInterface):
     ------
     ValueError
         If the device type differs from the model's device type, if ``skin`` is negative or not
-        finite, or if ``radial`` or ``spline_tol`` conflicts with an already loaded model.
+        finite, or if ``radial`` or ``spline_tol`` conflicts with an already loaded model. On a call, with
+        torch-sim's default neighbour list (``torchsim_nl``), for a structure periodic in some directions only whose
+        cell is singular (ASE's slab cell ``[a, b, 0]``): that list gave wrong pairs for it (#490).
     ImportError
         When the module is imported, if ``torch-sim-atomistic`` is not installed.
     """
@@ -201,10 +203,30 @@ class TorchSimModel(ModelInterface):
             rebuild = rebuild | pbc_changed
         return bool(rebuild)  # One device predicate synchronization on the reuse path.
 
+    @staticmethod
+    def _refuse_open_singular(cell, pbc):
+        """Raise ``ValueError`` for a partially periodic structure whose cell is singular (a slab's zero c vector, #490):
+        torch-sim's ``torchsim_nl`` gave wrong energies for such cells in our tests (and the right ones with a proper
+        vector), while TurboMACE's own searches accept them. Called on rebuilds with a periodic singular cell only
+        (skin reference mode ``cell_must_match``)."""
+        c = cell.detach().to("cpu", torch.float64).reshape(-1, 3, 3)
+        p = torch.as_tensor(pbc).detach().to("cpu").reshape(-1, 3).bool().expand(c.shape[0], 3)
+        singular = ~(torch.linalg.det(c).abs() > 1e-12)
+        open_ = p.any(1) & ~p.all(1) & singular & torch.isfinite(c).all((1, 2))
+        if bool(open_.any()):
+            raise ValueError(
+                f"system(s) {open_.nonzero().flatten().tolist()} are periodic in some directions only and their cell "
+                "is singular (a zero or dependent vector along a non-periodic direction, as in ASE's slab cells "
+                "[a, b, 0]): torch-sim's default neighbour list does not handle such cells. Give each non-periodic "
+                "direction a non-zero cell vector independent of the periodic ones, or pass a neighbor_list_fn "
+                "that handles such cells")
+
     def _rebuild(self, pos, cell, pbc, numbers, system):
         cutoff = torch.tensor(self.r_max + self.skin, dtype=pos.dtype)
-        mapping, sys_map, shifts_idx = self.nl_fn(pos, cell, pbc, cutoff, system)
         ref = skin_reference(pos, cell, pbc, system.clone())
+        if ref["mode"] == "cell_must_match" and self.nl_fn is torchsim_nl:
+            self._refuse_open_singular(cell, pbc)
+        mapping, sys_map, shifts_idx = self.nl_fn(pos, cell, pbc, cutoff, system)
         # torch-sim: dr = pos[m1] - pos[m0] + shift  ->  receiver = m1, sender = m0
         self._cache = {
             "n": pos.shape[0], "S": cell.shape[0], "numbers": numbers.clone(),

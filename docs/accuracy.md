@@ -432,7 +432,7 @@ errors you can meet:
 | --- | --- |
 | Invalid `device`, `radial` or `precision`; `device="mps"` (use `"metal"`); fp64 on Metal | `ValueError` |
 | An element the model was not trained on, in a structure or in `elements=` | `ValueError` |
-| Coincident atoms (also with a periodic image), non-finite positions or cell, a singular periodic cell | `RuntimeError` |
+| Coincident atoms (also with a periodic image), non-finite positions or cell, a singular periodic cell (a partially periodic cell may be singular along its non-periodic directions, #490, except for D4 and polar k-space sums) | `RuntimeError` |
 | A charge/spin feature the model needs that is missing from `atoms.info` and has no default; non-finite or out-of-range feature values | `ValueError` |
 | `radial=` or `spline_tol=` given to an adapter with an already loaded model that uses different values | `ValueError` |
 | Second derivatives (`create_graph=True`, Hessians) through the torch op | `RuntimeError` |

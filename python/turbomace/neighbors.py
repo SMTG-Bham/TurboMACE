@@ -202,9 +202,71 @@ def _check_cells(cell_np, N: int) -> None:
         raise RuntimeError("neighbour list: cell must contain only finite values")
 
 
+_DEPENDENT = "neighbour list: singular cell (the periodic cell vectors are linearly dependent)"
+
+
+def _open_frame(cell, pbc):
+    """The search frame of one partially periodic cell that is singular (#490): ``cell`` (3, 3) with every non-periodic
+    row replaced by a unit vector orthogonal to the periodic rows (a slab: the unit normal of its two periodic rows; a
+    wire: two unit vectors orthogonal to its periodic row and to each other), as the native search (``neighbors.cpp``
+    ``open_frame``) completes it. The searches use it only for the fractional coordinates of the wrap and the bins: the
+    image shifts along non-periodic directions are zero, so the edges are those of any invertible cell with the same
+    periodic rows. Raises ``RuntimeError`` when the cell is periodic in all three directions ("singular cell") or its
+    periodic rows are themselves dependent."""
+    rows = [[float(v) for v in r] for r in np.asarray(cell, dtype=np.float64).reshape(3, 3)]
+    act = [k for k in range(3) if pbc[k]]
+    if len(act) == 3:
+        raise RuntimeError("neighbour list: singular cell")
+
+    def cross(a, b):
+        return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+
+    def unit(a):
+        n = math.sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2])
+        return [v / n for v in a] if 0.0 < n < math.inf else None
+
+    if len(act) == 2:
+        comp = [unit(cross(rows[act[0]], rows[act[1]]))]
+    else:
+        a, comp = unit(rows[act[0]]), [None]
+        if a is not None:
+            t = [0.0, 0.0, 0.0]
+            t[min(range(3), key=lambda c: abs(a[c]))] = 1.0  # the axis least aligned with the periodic row
+            u = unit(cross(a, t))
+            comp = [u, None if u is None else unit(cross(a, u))]
+    if any(c is None for c in comp):
+        raise RuntimeError(_DEPENDENT)
+    for k, c in zip([k for k in range(3) if not pbc[k]], comp):
+        rows[k] = c
+    frame = np.array(rows)
+    with np.errstate(all="ignore"):
+        if not abs(np.linalg.det(frame)) > 1e-12:
+            raise RuntimeError(_DEPENDENT)
+    return frame
+
+
+def _open_frames(cell_h, pbc_h):
+    """Host cells ``(S, 3, 3)`` with every partially periodic one that the searches find singular replaced by its search
+    frame (:func:`_open_frame`), where it has one; ``cell_h`` itself when none is. For the MD driver's failure paths,
+    which judge a structure's cell as the searches do (#490)."""
+    pbc_h = np.asarray(pbc_h, dtype=bool).reshape(-1, 3)
+    with np.errstate(all="ignore"):
+        det = np.linalg.det(cell_h)
+    out = cell_h
+    for s in np.flatnonzero(np.isfinite(det) & ~(np.abs(det) > 1e-12) & pbc_h.any(1) & ~pbc_h.all(1)):
+        try:
+            f = _open_frame(cell_h[s], pbc_h[s])
+        except RuntimeError:
+            continue
+        out = cell_h.copy() if out is cell_h else out
+        out[s] = f
+    return out
+
+
 def _search_frames(cell_np, pbc_np, lin=None, per_system=False):
-    """``(frame, cinv)`` of the GPU searches: the cell itself where something is periodic (it must be invertible),
-    else the identity, and the inverse of that frame.
+    """``(frame, cinv)`` of the GPU searches: the cell itself where something is periodic (it must be invertible, but
+    for a partially periodic cell that is singular along its open directions: :func:`_open_frame`), else the identity,
+    and the inverse of that frame.
 
     The determinants and inverses are stacked LAPACK calls (the same per-matrix results as one call per system); ``lin``
     gives the caller's ``(det, cinv)`` of every cell instead (CUDA drivers, #118), ``per_system`` one call per system
@@ -221,8 +283,10 @@ def _search_frames(cell_np, pbc_np, lin=None, per_system=False):
                 if not np.isfinite(det):
                     raise RuntimeError("neighbour list: nonfinite cell determinant")
                 if not abs(det) > 1e-12:
-                    raise RuntimeError("neighbour list: singular cell")
-                cinv[s] = np.linalg.inv(cell_np[s])
+                    frame[s] = _open_frame(cell_np[s], pbc_np[s])
+                    cinv[s] = np.linalg.inv(frame[s])
+                else:
+                    cinv[s] = np.linalg.inv(cell_np[s])
             else:
                 frame[s], cinv[s] = np.eye(3), np.eye(3)
         per = per[:0]
@@ -239,10 +303,19 @@ def _search_frames(cell_np, pbc_np, lin=None, per_system=False):
         nonfinite = ~np.isfinite(det)
         bad = nonfinite | ~(np.abs(det) > 1e-12)
         if bad.any():
-            if nonfinite[int(np.argmax(bad))]:
-                raise RuntimeError("neighbour list: nonfinite cell determinant")
-            raise RuntimeError("neighbour list: singular cell")
-        cinv[per] = lin[1][per] if lin is not None else np.linalg.inv(cp)
+            # in system order: a nonfinite determinant or a singular cell periodic in all three directions raises; a
+            # partially periodic singular cell takes its open frame (#490)
+            idx = np.flatnonzero(per)
+            for k in np.flatnonzero(bad):
+                if nonfinite[k]:
+                    raise RuntimeError("neighbour list: nonfinite cell determinant")
+                frame[idx[k]] = _open_frame(cell_np[idx[k]], pbc_np[idx[k]])
+            good = idx[~bad]
+            if good.size:
+                cinv[good] = lin[1][good] if lin is not None and lin[1] is not None else np.linalg.inv(cp[~bad])
+            cinv[idx[bad]] = np.linalg.inv(frame[idx[bad]])
+        else:
+            cinv[per] = lin[1][per] if lin is not None else np.linalg.inv(cp)
     if not np.isfinite(cinv).all():
         raise RuntimeError("neighbour list: nonfinite inverse cell")
     return frame, cinv
@@ -1266,9 +1339,10 @@ class SkinGraphBuilder:
     skin``. The list is reused only while that holds (strictly); otherwise it is rebuilt.
 
     The list is also rebuilt when the number of atoms, the atomic numbers or the periodic flags
-    change, when ``skin <= 0``, and (always) when the cell is singular and any direction is
-    periodic, because the rule needs ``C0^-1``. Without periodic directions the cell is ignored and
-    the rule reduces to ``2 max|x - x0| < skin``.
+    change, when ``skin <= 0``, and when the cell is singular and any direction is periodic (a slab's
+    zero c vector, #490) and the cell changed, because the rule needs ``C0^-1``; while such a cell
+    stays exactly the same the rule is ``2 max|x - x0| < skin``. Without periodic directions the cell
+    is ignored and the rule reduces to ``2 max|x - x0| < skin``.
 
     Parameters
     ----------
@@ -1324,8 +1398,10 @@ class SkinGraphBuilder:
         pos = np.asarray(atoms.positions, dtype=np.float64)
         if ref["cinv"] is None:  # nothing periodic: the cell does not matter
             disp, eps = pos - ref["pos"], 0.0
-        elif ref["cinv"] is False:  # periodic with a singular cell: no bound available
-            return False
+        elif ref["cinv"] is False:  # periodic with a singular cell (#490: a slab's zero c): the cell must not change
+            if not np.array_equal(atoms.cell.array, ref["cell"]):
+                return False
+            disp, eps = pos - ref["pos"], 0.0
         else:
             cell = np.asarray(atoms.cell.array, dtype=np.float64)
             disp = pos - ref["frac"] @ cell

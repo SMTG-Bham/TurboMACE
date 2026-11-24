@@ -103,6 +103,11 @@ nonpolar slab they converge quickly with the vacuum length; keep 15-20 Å of vac
 from dftd4 4.2.0, which treats a partially periodic cell as fully periodic in every sum: with vacuum longer than
 the dispersion cutoffs (31.8 Å for the pair sum by default) the two agree (#428).
 
+A slab or wire may have a zero (or dependent) cell vector along its non-periodic directions, as ASE's
+`Atoms(pbc=[1, 1, 0], cell=[a, b, 0])` does: D3 gives the result of any vacuum vector. D4's Ewald sum needs those
+images, so it raises `RuntimeError` ("needs a cell of non-zero volume") for such a cell; give the vacuum a vector
+(#490).
+
 ## Graph and tensor interfaces
 
 The short-range MACE graph does not describe the whole geometry, so `compute_graph`, `compute_torch` and

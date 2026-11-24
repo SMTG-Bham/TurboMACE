@@ -225,6 +225,30 @@ def test_engine_matches_ase_with_turbomace_calculator(synthetic):
         assert abs(r.energy - ref.get_potential_energy()) < 1e-8
 
 
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_partial_pbc_singular_cells_run(synthetic, precision):
+    """#490: slabs and wires whose cell is singular along their open directions (ASE's ``[a, b, 0]``) run, in a batch
+    with a crystal, with trajectories bit for bit those of the same structures with the search's frame written out;
+    the pressure is NaN (not periodic in all three directions), as for any slab. Before, the neighbour search raised
+    and each such structure failed at step 0."""
+    from support.helpers import open_cell_cases, sample_structures
+    from turbomace import load
+
+    tm = load(synthetic, radial="exact", precision=precision)
+    cases = open_cell_cases()
+    runs = []
+    for which in (0, 1):
+        structures = [sample_structures()[0]] + [c[which].copy() for c in cases.values()]
+        md = MD(tm, ensemble=NVT(Langevin(0.02)), timestep=0.5, seed=3, noise="hash", log_interval=5)
+        runs.append(md.run(structures, temperature=300.0, steps=10))
+    for bad, frame in zip(*runs):
+        assert not bad.failed and bad.steps == 10
+        assert np.array_equal(bad.atoms.positions, frame.atoms.positions)
+        assert np.array_equal(bad.atoms.get_velocities(), frame.atoms.get_velocities())
+        assert bad.energy == frame.energy
+    assert all(np.isnan(r.log["pressure"]).all() for r in runs[0][1:])
+
+
 @pytest.mark.cuda
 @requires_cuda
 def test_cuda_matches_cpu_and_syncs_less_than_once_per_step(synthetic):

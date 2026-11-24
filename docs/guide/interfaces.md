@@ -105,6 +105,11 @@ The neighbour list is reused under the same rule as the ASE calculator, includin
 cell. Charge and spin, for models that use them, are read from the state's `charge` and `spin`.
 Stress is zero for systems that are not periodic in all three directions.
 
+A system periodic in some directions only whose cell is singular (ASE's slab cell `[a, b, 0]`, #490) raises
+`ValueError` with torch-sim's neighbour list (the default on the CPU and Metal), which returned wrong pairs for it (a 4.5% energy
+error on a test slab); give the non-periodic directions a cell vector, or pass a `neighbor_list_fn` that takes such
+cells. TurboMACE's own searches do (CUDA's default, and {func}`turbomace.neighbors.batched_neighbor_list`).
+
 ### Species-swap Monte Carlo
 
 For a mixture, torch-sim 0.5 can drive fixed-composition Metropolis swaps using TurboMACE energies.

@@ -99,6 +99,46 @@ def sample_structures(zs=(1, 6, 8), seed=0):
     return out
 
 
+def _open_slab(c):
+    rng = np.random.default_rng(1)
+    at = bulk("C", "diamond", a=3.57, cubic=True) * (2, 2, 1)
+    at.set_atomic_numbers(rng.choice((1, 6, 8), size=len(at)))
+    at.rattle(0.1, seed=3)
+    return Atoms(numbers=at.numbers, positions=at.positions + [3.1, -2.0, 1.0],
+                 cell=[[7.14, 0, 0], [0.9, 7.14, 0], c], pbc=(True, True, False))
+
+
+def _open_wire(axis, rest):
+    rng = np.random.default_rng(2)
+    pos = rng.uniform(-1.5, 1.5, size=(8, 3))
+    pos[:, axis] = np.arange(8) * 1.05 + rng.normal(scale=0.1, size=8) + 5.0
+    cell = np.zeros((3, 3))
+    cell[axis, axis] = 8.4
+    for k, v in zip([k for k in range(3) if k != axis], rest):
+        cell[k] = v
+    return Atoms(numbers=rng.choice((1, 6, 8), size=8), positions=pos, cell=cell, pbc=[k == axis for k in range(3)])
+
+
+def open_cell_cases():
+    """Partially periodic structures whose cell is singular along the open directions (#490), as
+    ``name -> (singular, frame, proper)``: the structure with the singular cell (ASE's slab cell ``[a, b, 0]``, a c
+    vector in the plane or of 1e-14 A, a wire with zero or partly zero open rows), the same structure with the frame
+    the searches complete such a cell with written out (the periodic rows are axis-aligned, so the completion is exact
+    and the lists agree bit for bit), and with an arbitrary proper vector (the same edges, in another order). Positions
+    are unwrapped along the periodic directions."""
+    return {
+        "slab_zero_c": (_open_slab([0, 0, 0]), _open_slab([0, 0, 1.0]), _open_slab([2.0, 1.5, 20.0])),
+        "slab_c_in_plane": (_open_slab([3.0, 0, 0]), _open_slab([0, 0, 1.0]), _open_slab([0, 0, 20.0])),
+        "slab_tiny_c": (_open_slab([0, 0, 1e-14]), _open_slab([0, 0, 1.0]), _open_slab([0, 0, 20.0])),
+        "wire_x": (_open_wire(0, ([0, 0, 0], [0, 0, 0])), _open_wire(0, ([0, 0, 1.0], [0, -1.0, 0])),
+                   _open_wire(0, ([0, 20.0, 0], [3.0, 0, 20.0]))),
+        "wire_z": (_open_wire(2, ([0, 0, 0], [0, 0, 0])), _open_wire(2, ([0, 1.0, 0], [-1.0, 0, 0])),
+                   _open_wire(2, ([20.0, 0, 0], [0, 20.0, 0]))),
+        "wire_z_b_only": (_open_wire(2, ([0, 0, 0], [0, 5.0, 0])), _open_wire(2, ([0, 1.0, 0], [-1.0, 0, 0])),
+                          _open_wire(2, ([20.0, 0, 0], [0, 20.0, 0]))),
+    }
+
+
 def mace_batch(model, atoms_list, head=None, features=None):
     """Construct the reference graph through the public MACE data API."""
     from mace import data as mdata
