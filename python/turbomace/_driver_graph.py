@@ -62,13 +62,17 @@ _RESERVE_QUANTUM = 256 << 20  # the reservation moves in these steps, so small c
 
 def optimizer_work_bytes(opt, rows, n_sys=1, dense_rows=0):
     """Device bytes a relaxation optimiser's state and step temporaries take on ``rows`` packed rows (#114), from its
-    state tags; measured at 2.16M atoms (one row vector = 24 bytes per row): L-BFGS with ``memory=20`` grows torch's
-    pool by about 400 row vectors over its first two steps (the graph-captured two-loop recursion keeps ~130 vectors of
-    temporaries besides the 2 x 20 history), FIRE by 8 and FIRE 2.0 by 6. Here: 6 + 4 per ``row`` tag + 10 m per
-    ``hist_row`` tag (L-BFGS: 414), and a dense Hessian (BFGS) three times over."""
+    state tags; measured at 2.16M atoms (one row vector = 24 bytes per row): the graph-captured L-BFGS step with
+    ``memory=20`` grew torch's pool by about 400 row vectors over its first two steps (~130 vectors of temporaries
+    besides the 2 x 20 history), FIRE by 8 and FIRE 2.0 by 6. Here: 6 + 4 per ``row`` tag + 10 m per ``hist_row`` tag,
+    and a dense Hessian (BFGS) three times over; an optimiser's ``work_vectors(rows)``, when it gives a number,
+    replaces the row-vector count (the lean L-BFGS step from 2^20 rows, #499)."""
     tags = list(opt.tags.values())
     m = int(getattr(opt, "m", 0) or getattr(opt, "memory", 0) or 0)
-    vecs = 6 + 4 * tags.count("row") + 10 * m * tags.count("hist_row")
+    own = getattr(opt, "work_vectors", None)
+    vecs = own(int(rows)) if own is not None else None
+    if vecs is None:
+        vecs = 6 + 4 * tags.count("row") + 10 * m * tags.count("hist_row")
     dense = 3 * n_sys * (3 * dense_rows) ** 2 * 8 if "dense" in tags else 0
     return vecs * 24 * int(rows) + dense
 

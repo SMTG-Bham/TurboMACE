@@ -67,7 +67,7 @@ def test_graphed_lbfgs_step_is_bit_identical():
         st_plain = {k: v.clone() for k, v in st_graph.items()}
         x = torch.rand((sum(counts), 3), generator=g, dtype=torch.float64).to(dev)
         live = torch.ones(len(counts), dtype=torch.bool, device=dev)
-        keys = ("s", "y", "rho", "gamma", "valid", "prev_x", "prev_g", "has_prev")
+        keys = ("s", "y", "rho", "gamma", "valid", "head", "prev_x", "prev_g", "has_prev")
         for _ in range(6):
             f = (torch.rand((sum(counts), 3), generator=g, dtype=torch.float64) - 0.5).to(dev) - 0.3 * x
             dr = opt.step(st_graph, lay, x, f, live)
@@ -77,6 +77,75 @@ def test_graphed_lbfgs_step_is_bit_identical():
             for k in keys:
                 assert torch.equal(st_graph[k], st_plain[k]), k
             x = x + dr
+
+
+def _lbfgs_shifted(lay, state, x, f, live, p):
+    """The L-BFGS step before #499 (history shifted newest first by torch.cat every step), kept as the reference
+    for the ring-buffer step."""
+    from turbomace.relax.optimizers import CURVATURE_EPS, cap_rows
+
+    hs, hy, hrho, hgamma, hvalid, prev_x, prev_g, has_prev = state
+    h0, maxstep = p
+    g = -f
+    s, y = x - prev_x, g - prev_g
+    sy, yy = lay.sdot(s, y), lay.sdot(y, y)
+    ok = live & has_prev & (sy > CURVATURE_EPS)
+    rho = torch.where(ok, 1.0 / torch.where(ok, sy, torch.ones_like(sy)), 0.0)
+    gam = torch.where(ok, sy / yy.clamp_min(1e-300), 0.0)
+    hs, hy = torch.cat([s[None], hs[:-1]]), torch.cat([y[None], hy[:-1]])
+    hrho, hgamma = torch.cat([rho[None], hrho[:-1]]), torch.cat([gam[None], hgamma[:-1]])
+    hvalid = torch.cat([ok[None], hvalid[:-1]])
+    m = hs.shape[0]
+    q = g.clone()
+    alphas = []
+    for j in range(m):
+        a = torch.where(hvalid[j], hrho[j] * lay.sdot(hs[j], q), 0.0)
+        alphas.append(a)
+        q = q - lay.rows(a) * hy[j]
+    gamma = torch.full_like(sy, h0)
+    for j in reversed(range(m)):
+        gamma = torch.where(hvalid[j], hgamma[j], gamma)
+    r = lay.rows(gamma) * q
+    for j in reversed(range(m)):
+        b = torch.where(hvalid[j], hrho[j] * lay.sdot(hy[j], r), 0.0)
+        r = r + lay.rows(alphas[j] - b) * hs[j]
+    dr = cap_rows(lay, -r, maxstep) * lay.rows(live)
+    lv = lay.rows(live)
+    return (hs, hy, hrho, hgamma, hvalid, torch.where(lv, x, prev_x), torch.where(lv, g, prev_g), has_prev | live,
+            dr)
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=[pytest.mark.cuda, pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="needs a CUDA device")])])
+@pytest.mark.parametrize("lean", ["0", "1"])
+def test_lbfgs_ring_matches_shifted_history(monkeypatch, device, lean):
+    """#499: the ring-buffer L-BFGS step (graphed, or in place with TM_LBFGS_LEAN=1) gives the same steps bit for bit
+    as the shifted history it replaced, through wrap-around, systems that stop and a merged batch whose systems'
+    rings start at different slots."""
+    from turbomace.relax.optimizers import LBFGS, Layout
+
+    monkeypatch.setenv("TM_LBFGS_LEAN", lean)
+    dev = torch.device(device)
+    g = torch.Generator().manual_seed(5)
+    counts = (3, 5, 4)
+    R, S = sum(counts), len(counts)
+    row_sys = torch.repeat_interleave(torch.arange(S), torch.tensor(counts)).to(dev)
+    lay = Layout(row_sys, S, row_sys, max(counts))
+    opt = LBFGS(memory=3)
+    like = torch.zeros(1, dtype=torch.float64, device=dev)
+    st = opt.new_state(R, S, max(counts), like)
+    st["head"] = torch.tensor([0, 2, 1], device=dev)  # as after a merge: each system's ring at its own slot
+    ref = (st["s"].clone(), st["y"].clone(), st["rho"].clone(), st["gamma"].clone(), st["valid"].clone(),
+           st["prev_x"].clone(), st["prev_g"].clone(), st["has_prev"].clone())
+    x = torch.rand((R, 3), generator=g, dtype=torch.float64).to(dev)
+    for i in range(9):
+        f = (torch.rand((R, 3), generator=g, dtype=torch.float64) - 0.5).to(dev) - 0.3 * x
+        live = torch.tensor([True, i < 6, i % 3 != 1], device=dev)
+        dr = opt.step(st, lay, x, f, live)
+        *ref, dr_ref = _lbfgs_shifted(lay, tuple(ref), x, f, live, (opt.h0, opt.maxstep))
+        assert torch.equal(dr, dr_ref), i
+        assert torch.equal(st["prev_x"], ref[5]) and torch.equal(st["prev_g"], ref[6])
+        x = x + dr
 
 
 def test_frechet_basis_matches_finite_difference():
