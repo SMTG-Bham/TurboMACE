@@ -17,7 +17,9 @@ from typing import Any, Dict, List
 
 import numpy as np
 
-FORMAT_VERSION = 1  # format version written by save(); the newest version load() accepts
+FORMAT_VERSION = 2  # the newest format version load() accepts
+# save() writes version 1 unless the program needs a newer reader: 2 for several heads in one program (#516), so
+# older readers refuse such a file with a clear message instead of failing on its energy op.
 
 # Irreps are lists of [mul, l, parity] triples.
 Irreps = List[List[int]]
@@ -210,7 +212,7 @@ class Program:
         from safetensors.numpy import save_file
 
         header = {
-            "format_version": FORMAT_VERSION,
+            "format_version": 2 if len(self.meta.get("program_heads") or ()) > 1 else 1,
             "meta": self.meta,
             "ops": [o.to_json() for o in self.ops],
         }

@@ -362,8 +362,8 @@ void* tm_load(const char* path, int fp32, int device, double tol, int64_t budget
       throw std::runtime_error("libturbomace_lammps was built without the Metal backend (macOS only)");
 #endif
     }
-    if (device < 0) {  // CPU (turbomace.model.default_spline_budget: 2 GiB; over it the exact radial MLP)
-      if (budget <= 0) budget = 2048 * MiB;
+    if (device < 0) {  // CPU (turbomace.model.default_spline_budget: 4 GiB, #491; over it the exact radial MLP)
+      if (budget <= 0) budget = 4096 * MiB;
       s->kind = fp32 ? kCpu32 : kCpu64;
       s->engine = fp32 ? tm_cpu_build_32(L, tol, budget) : tm_cpu_build_64(L, tol, budget);
       return s.release();

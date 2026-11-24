@@ -183,6 +183,27 @@ struct RadialOp : Op, RadialFn {
     int32_t start, n;
   };
   std::vector<PairSeg> pseg_rec;  // [n_el * n_el][nsp]
+  // One table in the transformed distance (#491; CPU only). With apply_cutoff=False and no element-pair inputs,
+  // R_st(r) = G(x_st(r)) cut(r): the MLP and its post-function G are the same for every pair, which enters only
+  // through the distance transform x_st. So one table of G over the x range of the present pairs serves every pair,
+  // and eval forms R = G cut and dR/dr = G' x' cut + G cut' per edge. It is 20-35x smaller than the per-pair tables
+  // but up to 20% slower per call (the transform per edge and consumer, worst for the one-column density sums, and no
+  // in-place rows for the conv; jobs 62789346, 62798888), so by default it replaces only the exact-MLP fallback of
+  // per-pair tables over the memory budget. Layout: the per-pair fields with
+  // one table (per_pair, table 0) in u = x - xt0, segments of pseg_len. The GPU backends keep the per-pair tables.
+  bool xtab = false;
+  double xt0 = 0;
+  std::string xtab_notice;  // the x-table replaced per-pair tables over the budget
+  // TM_XTABLE: unset = over the budget only, 1 = always where it applies, 0 = never. Read at every table build, so a
+  // test can compare both kinds of table in one process.
+  static int xtable_mode() {
+    const char* v = std::getenv("TM_XTABLE");
+    if (!v || !*v) return -1;
+    return std::string(v) == "0" ? 0 : 1;
+  }
+  bool xtable_eligible() const {
+    return !pair_dependent && transform != TRANSFORM_NONE && !apply_cutoff && !groups.empty();
+  }
   // What the last per-pair table build left behind (CPU, #295): one entry per table with its grid, errors, column
   // maxima and rows. A later build for a larger element set reuses the entries of the pairs it already has when
   // every input of their grids is unchanged (the stored column scale, tolerance, rmin, precision), so only the new
@@ -633,10 +654,33 @@ struct RadialOp : Op, RadialFn {
     const bool pack = std::is_same_v<real, double> && spline_pack_enabled();
     unpack_table();  // a rebuild for a larger element set reuses the rows of the double table
     pack_notice.clear();
-    prepare_tables(eng.n_elements, eng.opt, eng.present, eng.last_spline_error, std::is_same_v<real, float>,
-                   pair_grid_enabled(), true, pack);
+    xtab = false;
+    xtab_notice.clear();
+    // one table in the transformed distance where it serves every pair (#491): forced by TM_XTABLE=1, else in place
+    // of the exact MLP when the per-pair tables exceed the memory budget
+    const int xmode = eng.opt.spline && xtable_eligible() ? xtable_mode() : 0;
+    const bool forced = xmode == 1 && prepare_xtable(eng.n_elements, eng.opt, eng.present, eng.last_spline_error,
+                                                     std::is_same_v<real, float>, pack);
+    if (!forced) {
+      prepare_tables(eng.n_elements, eng.opt, eng.present, eng.last_spline_error, std::is_same_v<real, float>,
+                     pair_grid_enabled(), true, pack);
+      if (xmode == -1 && !use_spline && !fallback_notice.empty()) {  // over the budget
+        const std::string over = fallback_notice;
+        if (prepare_xtable(eng.n_elements, eng.opt, eng.present, eng.last_spline_error, std::is_same_v<real, float>,
+                           pack)) {
+          const size_t cut = over.find(": falling back");
+          xtab_notice = over.substr(0, cut) +
+                        ": using one table in the transformed distance for every element pair instead (TM_XTABLE, "
+                        "#491), smaller and slower per call than the per-pair tables, faster than the exact MLP.";
+        } else {
+          fallback_notice = over;
+          use_spline = false;
+        }
+      }
+    }
     if (pack && hi_float_used) build_packed();
     if (!fallback_notice.empty()) eng.notify(fallback_notice);
+    if (!xtab_notice.empty()) eng.notify(xtab_notice);
     if (!pack_notice.empty()) eng.notify(pack_notice);
     if (!accuracy_notice.empty()) eng.notify(accuracy_notice);
     if (!storage_notice.empty()) eng.notify(storage_notice);
@@ -662,6 +706,14 @@ struct RadialOp : Op, RadialFn {
   void prepare_tables(int n_elements, const Options& opt, const std::vector<int32_t>& present,
                       double& last_err, bool store_float = std::is_same_v<real, float>,
                       bool pair_grid = false, bool incremental = false, bool hi_float = false);
+  // The table of G in the transformed distance (#491, xtab). False, with nothing kept, when it does not apply (fewer
+  // than two distinct pair transforms), would exceed the memory budget, has a segment capped at 4096 intervals, or its
+  // check in r exceeds 1.5x the tolerance: the caller then keeps (or builds) the per-pair tables or the exact fallback.
+  bool prepare_xtable(int n_elements, const Options& opt, const std::vector<int32_t>& present, double& last_err,
+                      bool store_float, bool hi_float);
+  // G(x) and dG/dx of every column at n transformed distances (rows of out/dout, stride n_out): exact_rows without
+  // the transform, the cutoff and the zero past r_max, for models without element-pair inputs
+  void xg_rows(int64_t n, const double* xs, double* out, double* dout, RexBuf<double>& buf) const;
 
   // the row of table tab that holds r (r < cut_rmax), t = s - i in the interval's own variable (double), and 1 / h:
   // the steps of spline_eval below, for the conv's edge-tiled forward kernel (#316; spline_eval keeps its own copy,
@@ -699,6 +751,42 @@ struct RadialOp : Op, RadialFn {
       if (dout) std::fill(dout, dout + ncol, O(0));
       return;
     }
+    spline_at(tab, r, col0, ncol, out, dout);
+  }
+  // R and dR/dr of pair (s, t) at r from the table in the transformed distance (#491): G and dG/dx at x_st(r),
+  // then R = G cut and dR/dr = G' x' cut + G cut'
+  template <class O>
+  __attribute__((noinline)) void xspline_eval(int s, int t, double r, int64_t col0, int64_t ncol, O* out,
+                                              O* dout) const {
+    if (r >= cut_rmax) {
+      std::fill(out, out + ncol, O(0));
+      if (dout) std::fill(dout, dout + ncol, O(0));
+      return;
+    }
+    double x, dx, c, dc;
+    if (transform == TRANSFORM_AGNESI) {  // transformed() with two pow instead of four (u^q = u u^(q-1))
+      const double r0 = 0.5 * (radii[s] + radii[t]), u = r / r0;
+      const double a1 = std::pow(u, tq - 1), b1 = std::pow(u, tq - tp - 1);
+      const double A = ta * a1 * u, B = 1 + b1 * u, dA = ta * tq * a1 / r0, dB = (tq - tp) * b1 / r0;
+      const double f = A / B, df = (dA * B - A * dB) / (B * B);
+      x = 1 / (1 + f);
+      dx = -df * x * x;
+    } else {
+      transformed(r, s, t, x, dx);
+    }
+    poly_cutoff(r, cut_rmax, cut_p, c, dc);
+    spline_at(0, std::max(x - xt0, 0.0), col0, ncol, out, dout);
+    const O oc = O(c), odc = O(dc);
+    if (dout) {
+      const O a = O(dx * c);
+      for (int64_t k = 0; k < ncol; ++k) dout[k] = dout[k] * a + out[k] * odc;
+    }
+    for (int64_t k = 0; k < ncol; ++k) out[k] *= oc;
+  }
+  // the cubic of table tab at u (the table's variable: r, or x - xt0 for the transformed-distance table) and its
+  // derivative in u
+  template <class O>
+  inline void spline_at(int tab, double r, int64_t col0, int64_t ncol, O* out, O* dout) const {
     int sgi;
     double inv_h, s;
     int64_t base, nseg_i;
@@ -749,14 +837,16 @@ struct RadialOp : Op, RadialFn {
             real* dout) const override {
     const int s = g.species[g.sender[e]], t = g.species[g.receiver[e]];
     if (use_spline) {
+      if (xtab) return xspline_eval(s, t, g.r[e], col0, ncol, out, dout);
       spline_eval(pair_table[s * n_el + t], g.r[e], col0, ncol, out, dout);
       return;
     }
     eval_exact(g, e, s, t, col0, ncol, out, dout);
   }
   // the spline rows read in place by the conv's edge-tiled forward kernel (#316): the layouts spline_eval reads
+  // (none for the transformed-distance table, whose rows hold G, not R: the conv then evaluates through eval)
   int spline_layout(int64_t* n) const override {
-    if (!use_spline) return 0;
+    if (!use_spline || xtab) return 0;
     *n = n_out;
     if constexpr (std::is_same_v<real, double>)
       if (packed_stride) return 1;
@@ -764,7 +854,7 @@ struct RadialOp : Op, RadialFn {
   }
   const void* spline_row(const Graph& g, int64_t e, real* t) const override {
     const double r = g.r[e];
-    if (!use_spline || r >= cut_rmax) return nullptr;
+    if (!use_spline || xtab || r >= cut_rmax) return nullptr;
     const int s = g.species[g.sender[e]], u = g.species[g.receiver[e]];
     int64_t row;
     double ts, inv_h;
@@ -1242,7 +1332,9 @@ struct RadialOp : Op, RadialFn {
     out.assign(rs.size() * n_out, 0);
     dout.assign(rs.size() * n_out, 0);
     for (size_t i = 0; i < rs.size(); ++i) {
-      if (spline && use_spline)
+      if (spline && use_spline && xtab)
+        xspline_eval(s, t, rs[i], 0, n_out, &out[i * n_out], &dout[i * n_out]);
+      else if (spline && use_spline)
         spline_eval(pair_table[s * n_el + t], rs[i], 0, n_out, &out[i * n_out], &dout[i * n_out]);
       else
         exact(rs[i], s, t, &out[i * n_out], &dout[i * n_out]);

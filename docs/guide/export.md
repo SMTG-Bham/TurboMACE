@@ -21,10 +21,43 @@ wrote model.tmace: 87 ops, 140 tensors, elements [1, 6, 7, 8]
 | `model` | mace-torch model file (`.model`, saved with `torch.save`) |
 | `-o`, `--output` | `.tmace` file to write (required) |
 | `--head NAME` | Head to export from a multihead model |
+| `--heads all` or `--heads A,B` | Several heads in one file, a head per structure (CPU; see below) |
 
 For a multihead model without `--head`, the head named `Default` (any case) is exported, or else the first
 head, with a warning naming the heads. A name that is not a head raises `ValueError`. Export one file per head
-if you need several.
+if you need several on a GPU, or several heads in one file for the CPU (below).
+
+## Several heads in one file (mixed heads in a batch)
+
+`--heads all` (or a comma-separated list of head names; `heads="all"` or `heads=["A", "B"]` in
+`export_model`) writes one file holding every listed head's readout, energy offsets and scale/shift. The
+backbone is shared, so it is evaluated once per structure, and each structure of a call is evaluated with its
+own head: the name in `atoms.info["head"]` (the key mace-torch reads), or the default head for a structure
+without one: `--head` (`head=`), else `Default` (any case) if listed, else the first listed head.
+
+```python
+program = export_model(model, heads="all")
+tm = turbomace.load(program)
+a.info["head"] = "pt_head"
+b.info["head"] = "Default"
+res = tm.compute([a, b])         # a with pt_head, b with Default, in one engine call
+```
+
+Every structure gets the same bits as the single-head file of its head gives it in the same batch: the program
+computes every head's readout for every atom (a few small linears per head) and the energy op picks each atom's
+head. The batched drivers (`turbomace.md`, `turbomace.relax`, PIMD, vibrations) and the ASE calculator read
+`atoms.info["head"]` the same way; the torch-sim model needs the head of every system as
+`state.system_extras["head"] = torch.tensor([...])` (program-head indices), which torch-sim keeps through the
+split and concatenation of its autobatchers; a state without a head raises `ValueError` rather than taking the
+default head. The low-level calls (`compute_graph`, `compute_torch`, `torch_op.energy`)
+take `features={"head": ...}`: one head name or index for every system, or one per system (an index counts in
+`program.meta["program_heads"]`). A head the file does not hold raises `ValueError`.
+
+Such a file runs on the CPU only: loading it on CUDA, HIP or Metal raises `NotImplementedError`, and the
+LAMMPS pair style refuses it (it reads a per-structure input). `domains=` needs CUDA, so it does not take such a
+file either. It is written with format version 2, so older
+TurboMACE versions refuse it with a clear message; single-head files are unchanged. `PolarMACE` models export
+one head per file. A single-head file ignores `atoms.info["head"]`.
 
 :::{warning}
 The model file is read with `torch.load(..., weights_only=False)`, which can execute code stored in the file.
@@ -59,7 +92,7 @@ import torch
 from turbomace.export import export_model
 
 model = torch.load("mace.model", map_location="cpu", weights_only=False)
-program = export_model(model)              # head="NAME" for a multihead model
+program = export_model(model)              # head="NAME" for a multihead model, heads="all" for several
 program.save("model.tmace")
 print(program.meta["atomic_numbers"], program.meta["r_max"])
 ```
@@ -77,7 +110,7 @@ so export a copy if you still want to train it. You can pass the returned
 | Radial bases | Bessel, Gaussian, Chebyshev |
 | Distance transforms | none, Agnesi, Soft |
 | Pair repulsion | ZBL. For `PolarMACE`, the default omits ZBL as in mace-torch through 0.3.17. Set `polar_pair_repulsion=True` for models trained with ACEsuit/mace#1799. See {doc}`polar`. |
-| Multihead models | one head per file |
+| Multihead models | one head per file, or several heads in one file with a head per structure (CPU, `heads=`) |
 | Charge and spin conditioning | per-system features (`embedding_specs`, e.g. total charge and spin) |
 | Symmetric contraction | e3nn's `SymmetricContraction` |
 

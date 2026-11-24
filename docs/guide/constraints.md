@@ -69,8 +69,8 @@ structures do.
 | `FixBondLengths(pairs, bondlengths=None, tolerance=1e-10, maxiter=500)` | Rigid bonds (SHAKE/RATTLE in MD), for example rigid water. Lengths default to the starting ones. | 1 per pair | yes | yes |
 | `FixInternals(bonds=, angles_deg=, dihedrals_deg=, bondcombos=, ...)` | Fix bond lengths, angles, dihedrals and linear combinations of bond lengths, with ASE's argument layout. | 1 per coordinate | yes | yes |
 | `FixSymmetry(symprec=0.01, adjust_positions=True, adjust_cell=True, angle_tolerance=None, rotations=None, translations=None)` | Keep the space group of the starting structure (forces, steps, velocities and the cell are symmetrised). | `3n` less the rank of the group average | yes, also with a variable cell | yes, also with a barostat (equal masses within each orbit) |
-| `Hookean(a1, a2, k, rt=0.0)` | A spring pulling atom `a1` towards atom `a2` or a point `a2` (3 floats) when their distance exceeds `rt`; energy `k (d - rt)^2 / 2`. | none (adds energy) | yes | yes |
-| `ExternalForce(a1, a2, f_ext)` | A constant force `f_ext` pulling atoms `a1` and `a2` apart (negative pushes them together). | none (adds energy) | yes | yes |
+| `Hookean(a1, a2, k, rt=0.0)` | A spring pulling atom `a1` towards atom `a2` or a point `a2` (3 floats) when their distance exceeds `rt`; energy `k (d - rt)^2 / 2`. | none (adds energy) | yes; between two atoms also with a variable cell | yes; between two atoms also with a barostat |
+| `ExternalForce(a1, a2, f_ext)` | A constant force `f_ext` pulling atoms `a1` and `a2` apart (negative pushes them together). | none (adds energy) | yes, also with a variable cell | yes, also with a barostat |
 
 Units are Angstrom, eV and amu: spring constants in eV/Å², forces in eV/Å, `symprec` and distances in Å,
 angles in degrees. Directions are normalised for you. Distances between atoms use the minimum image of the
@@ -129,12 +129,27 @@ r = MD(model, ensemble=NVT(Bussi(tau=100)), timestep=4.0, constraints=[rigid]).r
 - `FixBondLengths` keeps each pair at its length in the starting structure, so start from a relaxed or
   representative geometry: from a thermal snapshot every X-H bond is frozen at a slightly different length. To
   impose chosen lengths instead, pass them: `FixBondLengths(pairs, bondlengths=[...])`.
+- Default equilibrium lengths: `FixBondLengths(*hydrogen_bonds(system, return_lengths=True))` freezes each bond at
+  a tabulated length, so the start need not be relaxed. The table (`turbomace.constraints.XH_LENGTHS`, by the element
+  of X) holds the AMBER force field's bond parameters (parm99/ff99SB; Cornell et al.,
+  J. Am. Chem. Soc. 117, 5179 (1995); Wang, Cieplak and Kollman, J. Comput. Chem. 21, 1049 (2000)): C-H (sp3,
+  `CT-HC`/`CT-H1`) 1.090 A, N-H 1.010 A, O-H (hydroxyl, `OH-HO`) 0.960 A, S-H (thiol, `SH-HS`) 1.336 A. One value
+  per element: an aromatic C-H (AMBER 1.080 A) and water's O-H (TIP3P 0.9572 A) take the sp3 and hydroxyl values.
+  These are force-field lengths, not the minima of the MACE model, so a relaxation first, or the starting
+  geometry's lengths (the default without `return_lengths`), give bonds that sit closer to the model's own.
+  `lengths={"O": 0.9572}` (element symbol or atomic number of X) overrides the table, and so does
+  `bondlengths=` of `FixBondLengths` for single pairs. An X without a tabulated length (B-H, Si-H, P-H, ...) raises
+  `ValueError`, unless you give its length or pass `missing="current"` (the pair's length in the structure).
+  `hydrogen_bond_lengths(atoms, pairs, lengths=None, missing="error")` gives the lengths of any pair list.
 - `repartition_masses(atoms, hydrogen_mass=3.024, scale=1.2)` returns a copy whose bonded hydrogens weigh
   `hydrogen_mass`, the difference taken from their heavy atom. It starts from the current masses (deuterium already
   set is respected), keeps the velocities of a structure that has them (for example the atoms of an earlier run's
   result), and raises if a heavy atom would end up lighter than its hydrogens. `MD(...).run` and `domains=` both
-  take the structure's masses; for `domains=` that means an in-memory `ase.Atoms`, since structures read out of core
-  (`turbomace.domain_decomposition.io.convert`, `read_gro`, `read_pdb`) get per-element masses.
+  take the structure's masses. A structure read out of core (`turbomace.domain_decomposition.io.convert`, `read_gro`,
+  `read_pdb`) gets per-element masses by default; to carry repartitioned ones, pass them per atom, in file order:
+  `read_gro("s.gro", masses=repartitioned.get_masses())` (an array, or the path of a `.npy` file, which is
+  memory-mapped), or `convert(source, "s.tmd", masses=array)`. Repartition a representative in-memory copy of the
+  structure (or compute the masses by your own pass over the bonds) since `repartition_masses` takes an `ase.Atoms`.
 - An explicit `constraints=` list replaces the default `"auto"`, so the structure's own ASE constraints (a
   `FixAtoms` on a slab, say) are dropped unless you add them:
   `constraints=[rigid, *constraints_from_ase(system)]` (`turbomace.constraints.constraints_from_ase`).
@@ -280,12 +295,30 @@ default `"auto"` finds no ASE constraints there, so pass them explicitly.
 
 | Combination | What to do instead |
 | --- | --- |
-| A variable-cell relaxation (`ExpCell`, `FrechetCell`, ...) with anything other than `FixAtoms`, `FixCom` or `FixSymmetry` | Use `cell=NoCell()`. |
+| A variable-cell relaxation (`ExpCell`, `FrechetCell`, ...) with `FixCartesian`, `FixedLine`, `FixedPlane`, `FixBondLengths`, `FixInternals` or a `Hookean` spring to a point | Use `cell=NoCell()`. Allowed: `FixAtoms`, `FixCom`, `FixSymmetry`, and `Hookean` between two atoms and `ExternalForce` (their virial joins the cell gradient). |
+| `FixBondLengths`, `FixInternals` or `FixSymmetry` with `MonteCarloBarostat` (`NotImplementedError`) | Use another barostat. |
+| A `Hookean` spring to a point with any barostat (`NotImplementedError`) | Spring two atoms instead: the point does not move with the cell, so the spring has no well-defined virial. |
+| `Hookean` between atoms or `ExternalForce` with a barostat or a variable cell under `domains=` (`NotImplementedError`) | Run on one device. |
 | `FixSymmetry` in MD with unequal masses on atoms its operations swap (`ValueError`) | Give those atoms equal masses, or lower the symmetry. |
 
-`Hookean` and `ExternalForce` forces are not in the virial, so they cannot be combined with a barostat or a
-variable-cell relaxation. Constraints with `MonteCarloBarostat` remain unsupported: its volume proposal and
-acceptance Jacobian assume unconstrained atoms. `FixSymmetry` also rejects anisotropic `LangevinPiston`,
+**Restraints in the virial (#514).** A spring between two atoms and `ExternalForce` depend on the atoms' separation
+`r`, so a homogeneous strain changes their energy: their virial `dE/d eps_ab = -f_a r_b` (`f` the force on the first
+atom) is added to the engine's, which is what the barostats read and what the variable-cell relaxation turns into
+its cell forces and stress. A spring to a point has no such virial (the point stays where it is while
+the cell changes, so the result would depend on the origin), hence the refusal.
+
+**`MonteCarloBarostat` with constraints.** The volume move scales every atom, with its cell, about the origin, so
+fixed atoms, components, lines, planes and the centre of mass keep their place in the reference frame of the cell
+(lines and planes scale with it) and no projection is needed. `N` in the acceptance rule
+`w = U' - U + P dV - (N + 1) kT ln(V'/V)` becomes the number of position degrees of freedom the constraints leave,
+over three: `(3 n - removed) / 3`, each free Cartesian coordinate scaling with `V^(1/3)` and each fixed one not at
+all. The restraints' energy is part of `U` and `U'`. Check: an ideal gas with three fixed atoms, an atom in a plane
+or on a line, a fixed component or a fixed centre of mass samples a Gamma distribution of shape
+`(3 n - removed) / 3 + 1`. Bond-length and internal-coordinate constraints are refused: the scaling would stretch
+the bonds, and the exact move for rigid molecules scales their centres of mass (molecular scaling, a separate
+piece of work). `FixSymmetry` is refused too (not tested with the move).
+
+`FixSymmetry` also rejects anisotropic `LangevinPiston`,
 `MaskedMTK` and masked `Melchionna`, whose per-axis state cannot be kept consistent by averaging the cell.
 Use `CRescale`, `BerendsenBarostat`, unmasked `MTK`/`Melchionna`, or an isotropic piston instead.
 

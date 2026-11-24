@@ -9,8 +9,8 @@ reads only the blocks overlapping its domain with :func:`turbomace.domain_decomp
     convert(read_gro("system.gro"), "system.tmd")          # once, one process
     atoms, _ = restart("system.tmd", grid, rank, device)   # every rank
 
-Readers yield chunks ``dict(numbers, positions[, velocities])`` (numpy; positions in Angstrom, velocities in
-ASE units) and expose ``cell``: :func:`read_gro` (GROMACS, elements from atom and residue names) and
+Readers yield chunks ``dict(numbers, positions[, velocities][, masses])`` (numpy; positions in Angstrom, velocities in
+ASE units, masses in amu per atom, default the standard masses of the elements) and expose ``cell``: :func:`read_gro` (GROMACS, elements from atom and residue names) and
 :func:`read_pdb` (elements from columns 77-78). Any callable returning such chunks works with :func:`convert`.
 Global atom ids are the input order. Positions are wrapped into the cell with integer image counters, so
 molecules stay whole in unwrapped coordinates.
@@ -37,6 +37,40 @@ class _Source:
 
     def __call__(self) -> Iterator[dict]:
         return self._open()
+
+
+def _atom_masses(masses):
+    """Per-atom masses as a float array: a ``.npy`` path is memory-mapped (nothing is read up front), an array
+    (``numpy.memmap`` included) is used as it is. Checked finite and positive when it is sliced."""
+    if isinstance(masses, (str, os.PathLike)):
+        arr = np.load(os.fspath(masses), mmap_mode="r")
+    else:
+        arr = np.asarray(masses)
+    if arr.ndim != 1 or not np.issubdtype(arr.dtype, np.number) or np.issubdtype(arr.dtype, np.complexfloating):
+        raise ValueError("per-atom masses must be a one-dimensional array of numbers (or the path of a .npy file)")
+    return arr
+
+
+def _with_masses(open_chunks: Callable[[], Iterator[dict]], masses) -> Callable[[], Iterator[dict]]:
+    """``open_chunks`` with each chunk given its slice of the per-atom ``masses`` (input order), as ``"masses"``."""
+    arr = _atom_masses(masses)
+
+    def chunks():
+        done = 0
+        for c in open_chunks():
+            m = len(c["numbers"])
+            if "masses" in c:
+                raise ValueError("the chunks already carry masses: give per-atom masses once")
+            if done + m > len(arr):
+                raise ValueError(f"per-atom masses: {len(arr)} values for more atoms than that")
+            c = dict(c)
+            c["masses"] = np.array(arr[done:done + m], dtype=np.float64)
+            done += m
+            yield c
+        if done != len(arr):
+            raise ValueError(f"per-atom masses: {len(arr)} values for {done} atoms")
+
+    return chunks
 
 
 # ---------------------------------------------------------------- fixed-width parsing
@@ -120,11 +154,14 @@ def _element_from_names(resname: str, atomname: str, elements: Optional[dict]) -
     raise ValueError(f"cannot tell the element of atom {atomname!r} in residue {resname!r}: pass elements=")
 
 
-def read_gro(path: str, chunk: int = 1 << 22, elements: Optional[dict] = None) -> _Source:
+def read_gro(path: str, chunk: int = 1 << 22, elements: Optional[dict] = None, masses=None) -> _Source:
     """A ``.gro`` file as a chunk source (positions nm -> A, velocities nm/ps -> ASE units).
 
     ``elements`` maps atom names, or ``(residue name, atom name)`` pairs, to element symbols where the name rules
-    (see :func:`_element_from_names`) do not apply."""
+    (see :func:`_element_from_names`) do not apply. ``masses`` gives one mass in amu per atom, in file order (an array,
+    a ``numpy.memmap`` or the path of a ``.npy`` file, which is memory-mapped), for example after hydrogen mass
+    repartitioning; the chunks then carry them and :func:`convert` stores them. Default: the standard atomic masses
+    of the elements."""
     from ase import units
     from ase.data import atomic_numbers
 
@@ -168,13 +205,15 @@ def read_gro(path: str, chunk: int = 1 << 22, elements: Optional[dict] = None) -
                     out["velocities"] = v * vscale
                 yield out
 
-    return _Source(cell, chunks)
+    return _Source(cell, chunks if masses is None else _with_masses(chunks, masses))
 
 
 # ---------------------------------------------------------------- PDB
 
-def read_pdb(path: str, chunk: int = 1 << 22) -> _Source:
-    """ATOM/HETATM records of a ``.pdb`` file as a chunk source (cell from CRYST1, elements from columns 77-78)."""
+def read_pdb(path: str, chunk: int = 1 << 22, masses=None) -> _Source:
+    """ATOM/HETATM records of a ``.pdb`` file as a chunk source (cell from CRYST1, elements from columns 77-78).
+
+    ``masses``: one mass in amu per atom, in file order, as for :func:`read_gro`."""
     from ase.data import atomic_numbers
     from ase.geometry import cellpar_to_cell
 
@@ -224,7 +263,7 @@ def read_pdb(path: str, chunk: int = 1 << 22) -> _Source:
         if lines:
             yield flush(lines)
 
-    return _Source(cell, chunks)
+    return _Source(cell, chunks if masses is None else _with_masses(chunks, masses))
 
 
 # ---------------------------------------------------------------- conversion
@@ -253,12 +292,20 @@ def convert(source, directory: str, per_block: int = 1 << 20, masses: Optional[d
     that is callable and returns chunks ``dict(numbers, positions[, velocities])``) as spatial blocks in
     ``directory``, readable by :func:`turbomace.domain_decomposition.restart` on any grid. Reads the source once
     (spooling the parsed arrays to a temporary binary file, about 34 bytes per atom, 58 with velocities) and holds
-    one chunk at a time; masses are the standard atomic masses unless ``masses`` maps element numbers to others.
-    Returns a summary (atoms, blocks, elements)."""
+    one chunk at a time. Masses (amu): the standard atomic masses by default; a ``masses`` dict maps element numbers
+    to other per-element masses; per-atom masses (for example after hydrogen mass repartitioning) come from a
+    ``"masses"`` entry of each chunk (``read_gro(..., masses=)``, ``read_pdb(..., masses=)``) or from ``masses`` given
+    here as an array of one value per atom in input order (or the path of a ``.npy`` file), 8 bytes per atom more
+    in the spool. They are stored with the blocks, so every rank restarts with them. Returns a summary (atoms,
+    blocks, elements)."""
     from ase.data import atomic_masses
 
     from .system import _write_part, write_meta
 
+    per_element = masses if isinstance(masses, dict) else None
+    if masses is not None and per_element is None:
+        src_cell, inner = source.cell, source
+        source = _Source(src_cell, _with_masses(inner, masses))
     cell = np.asarray(source.cell, dtype=np.float64)
     cinv = np.linalg.inv(cell)
     spacing = 1.0 / np.linalg.norm(cinv, axis=0)
@@ -275,14 +322,25 @@ def convert(source, directory: str, per_block: int = 1 << 20, masses: Optional[d
     os.makedirs(tmp)
     # pass 1 (the only read of the source): atom count, histogram on a 64^3 grid, elements, velocities, and a
     # binary spool of the parsed arrays that pass 2 reads back
-    spool = {k: open(os.path.join(tmp, f"spool_{k}"), "wb") for k in ("positions", "numbers", "velocities")}
+    spool = {k: open(os.path.join(tmp, f"spool_{k}"), "wb") for k in ("positions", "numbers", "velocities", "masses")}
     hist = np.zeros(_HIST ** 3, dtype=np.int64)
-    n_atoms, present, has_v = 0, set(), None
+    n_atoms, present, has_v, has_m = 0, set(), None, None
     for c in source():
         spool["positions"].write(np.ascontiguousarray(c["positions"], dtype=np.float64).tobytes())
         spool["numbers"].write(np.ascontiguousarray(c["numbers"], dtype=np.int16).tobytes())
         if "velocities" in c:
             spool["velocities"].write(np.ascontiguousarray(c["velocities"], dtype=np.float64).tobytes())
+        m_here = "masses" in c
+        if m_here and per_element:
+            raise ValueError("the chunks carry per-atom masses: do not also give per-element masses")
+        if m_here:
+            cm = np.ascontiguousarray(c["masses"], dtype=np.float64)
+            if cm.shape != (len(c["numbers"]),) or not np.all(np.isfinite(cm)) or np.any(cm <= 0):
+                raise ValueError("per-atom masses must be one positive, finite mass per atom")
+            spool["masses"].write(cm.tobytes())
+        if has_m is not None and m_here != has_m:
+            raise ValueError("masses are present in some chunks only")
+        has_m = m_here
         f, _ = wrapped(c["positions"])
         h = np.minimum((f * _HIST).astype(np.int64), _HIST - 1)
         hist += np.bincount((h[:, 0] * _HIST + h[:, 1]) * _HIST + h[:, 2], minlength=_HIST ** 3)
@@ -307,8 +365,10 @@ def convert(source, directory: str, per_block: int = 1 << 20, masses: Optional[d
     start = np.concatenate([[0], np.cumsum(hb)])
     fill = start[:-1].copy()
     mass_of = np.array(atomic_masses, dtype=np.float64)
-    if masses:
-        for z, m in masses.items():
+    if has_m and per_element:
+        raise ValueError("the chunks carry per-atom masses: do not also give per-element masses")
+    if per_element:
+        for z, m in per_element.items():
             mass_of[int(z)] = float(m)
     # pass 2: rows in block order (within a block, input order), through one file per field
     sp_pos = np.memmap(os.path.join(tmp, "spool_positions"), dtype=np.float64, mode="r", shape=(n_atoms, 3)) \
@@ -317,6 +377,8 @@ def convert(source, directory: str, per_block: int = 1 << 20, masses: Optional[d
         if n_atoms else np.zeros(0, dtype=np.int16)
     sp_vel = np.memmap(os.path.join(tmp, "spool_velocities"), dtype=np.float64, mode="r", shape=(n_atoms, 3)) \
         if has_v and n_atoms else None
+    sp_mass = np.memmap(os.path.join(tmp, "spool_masses"), dtype=np.float64, mode="r", shape=(n_atoms,)) \
+        if has_m and n_atoms else None
     step = 1 << 22
 
     def spooled():
@@ -324,6 +386,8 @@ def convert(source, directory: str, per_block: int = 1 << 20, masses: Optional[d
             c = {"positions": np.array(sp_pos[s0:s0 + step]), "numbers": np.array(sp_num[s0:s0 + step])}
             if sp_vel is not None:
                 c["velocities"] = np.array(sp_vel[s0:s0 + step])
+            if sp_mass is not None:
+                c["masses"] = np.array(sp_mass[s0:s0 + step])
             yield c
 
     base = 0
@@ -338,7 +402,7 @@ def convert(source, directory: str, per_block: int = 1 << 20, masses: Optional[d
         segs = np.split(np.arange(len(order)), cuts)
         ids = base + np.arange(len(pos), dtype=np.int64)
         rows = {"ids": ids, "positions": f @ cell, "image": img, "numbers": np.asarray(c["numbers"], dtype=np.int64)}
-        rows["masses"] = mass_of[rows["numbers"]]
+        rows["masses"] = np.asarray(c["masses"], dtype=np.float64) if has_m else mass_of[rows["numbers"]]
         if has_v:
             rows["velocities"] = np.asarray(c["velocities"], dtype=np.float64)
         for seg in segs:
@@ -358,7 +422,7 @@ def convert(source, directory: str, per_block: int = 1 << 20, masses: Optional[d
     for k in range(len(hb)):
         _write_part(os.path.join(directory, f"rank{k:06d}"),
                     {name: np.asarray(m[start[k]:start[k + 1]]) for name, m in maps.items()}, 0)
-    del maps, sp_pos, sp_num, sp_vel
+    del maps, sp_pos, sp_num, sp_vel, sp_mass
     shutil.rmtree(tmp, ignore_errors=True)
     write_meta(directory, cell, dims, 0, 0.0)
     return {"atoms": n_atoms, "blocks": tuple(int(x) for x in dims), "elements": sorted(int(z) for z in present)}
