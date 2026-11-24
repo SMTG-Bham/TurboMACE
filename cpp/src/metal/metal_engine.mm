@@ -75,8 +75,21 @@ MetalEngine::~MetalEngine() = default;
 
 std::string MetalEngine::device_name() const { return [[impl->dev name] UTF8String]; }
 
+// Subnormal parameters (subnormal.hpp, #505): as the CPU engine, every real-valued parameter subnormal in fp32 is set
+// to zero before the op is built (TM_FLUSH_SUBNORMAL=0 keeps them, with a notice); the polar ops, which run on the
+// host float64 engine, in fp64 as there.
 void MetalEngine::add_op(const std::string& kind, std::vector<int> in, int out, const Params& p) {
-  auto op = make_metal_op(kind, p);
+  Params q;
+  int64_t kept = 0;
+  bool flushed;
+  if (polar_metal_kind(kind)) {
+    flushed = flush_subnormal_params<double>(p, q, kept);
+    if (!flushed) note_subnormal_params<double>(impl->notices, impl->subnormal_params, kept);
+  } else {
+    flushed = flush_subnormal_params<float>(p, q, kept);
+    if (!flushed) note_subnormal_params<float>(impl->notices, impl->subnormal_params, kept);
+  }
+  auto op = make_metal_op(kind, flushed ? q : p);
   op->tag = kind;
   op->in = std::move(in);
   op->out = out;

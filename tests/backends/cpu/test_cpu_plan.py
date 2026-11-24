@@ -110,3 +110,79 @@ def test_arena_and_tables_are_64_byte_aligned():
     assert arenas, err
     for ln in arenas + tables:
         assert "mod 64 = 0" in ln, ln
+
+
+def test_cpu_rebuild_keeps_the_workspace_when_the_list_fits(monkeypatch):
+    """#505: the MD and relaxation drivers' rebuilds from 2^20 atoms on the CPU release the engine's workspace before
+    the next neighbour list only when the list (160 bytes per edge, estimated from the last graph, plus 1 GiB) would not
+    fit in the free host memory (MemAvailable capped by the cgroup limit), as on CUDA; a released arena is faulted in
+    again by the next call. No estimate releases; TM_NL_RELEASE=1 always releases; below 2^20 atoms nothing is."""
+    from turbomace import _driver_graph
+    from turbomace import model as tmodel
+
+    class Fake:
+        def __init__(self, edges):
+            self.edges, self.released = edges, 0
+
+        def memory_report(self):
+            return {"n_nodes": 1 << 21, "n_edges": self.edges}
+
+        def release_workspace(self):
+            self.released += 1
+
+    free = tmodel._host_free_bytes()
+    assert free is None or free > 0  # read from /proc on Linux
+    monkeypatch.delenv("TM_NL_RELEASE", raising=False)
+    monkeypatch.setattr(tmodel, "_host_free_bytes", lambda: 10 << 30)
+    small, huge = Fake(1000), Fake(10 ** 9)  # a 160 GB list cannot fit in 10 GB
+    for e in (small, huge):
+        tmodel._release_cpu_for_list(e, 1 << 21)
+    assert (small.released, huge.released) == (0, 1)
+    tmodel._release_cpu_for_list(huge, 1 << 10)  # small systems: never
+    assert huge.released == 1
+    monkeypatch.setattr(tmodel, "_host_free_bytes", lambda: None)  # no estimate: release
+    tmodel._release_cpu_for_list(small, 1 << 21)
+    assert small.released == 1
+    monkeypatch.setattr(tmodel, "_host_free_bytes", lambda: 10 << 30)
+    monkeypatch.setenv("TM_NL_RELEASE", "1")
+    tmodel._release_cpu_for_list(small, 1 << 21)
+    assert small.released == 2
+
+    class Model(tmodel.TurboMACE):  # the drivers' dispatch for a CPU model
+        def __init__(self, engine):
+            self.engine, self.is_cuda, self.is_metal, self.is_hip = engine, False, False, False
+
+    monkeypatch.delenv("TM_NL_RELEASE")
+    kept = Fake(1000)
+    _driver_graph._release_for_rebuild(Model(kept), 1 << 21)
+    assert kept.released == 0
+
+def test_cpu_arena_regrows_with_headroom():
+    """#505: an arena that a larger graph outgrows is reallocated with 1/32 headroom, so the next rebuilds of a
+    similar graph keep it (the drivers keep the workspace across rebuilds); a first allocation, and one after
+    release_workspace, is exact. Results do not depend on it (the same bits from a fresh engine)."""
+    from support.helpers import make_model, sample_structures
+    from turbomace import load
+    from turbomace.export.mace_export import export_model
+
+    prog = export_model(make_model())
+    small, large = sample_structures()[0], sample_structures()[0] * (2, 2, 2)
+    tm = load(prog, precision="fp64")
+    kw = dict(forces=True, stress=True)
+    tm.compute(small, **kw)
+    rep = tm.engine.memory_report()
+    assert rep["arena"] == rep["arena_used"]  # first allocation: exact
+    out = tm.compute(large, **kw)
+    rep = tm.engine.memory_report()
+    used = rep["arena_used"] // 8
+    assert rep["arena"] == 8 * (used + used // 32)
+    grown = rep["arena"]
+    tm.compute(small, **kw)
+    assert tm.engine.memory_report()["arena"] == grown  # kept
+    ref = load(prog, precision="fp64").compute(large, **kw)
+    for k in ("energy", "forces", "stress"):
+        assert np.array_equal(np.asarray(out[k]), np.asarray(ref[k])), k
+    tm.engine.release_workspace()
+    tm.compute(large, **kw)
+    rep = tm.engine.memory_report()
+    assert rep["arena"] == rep["arena_used"]  # after a release: exact

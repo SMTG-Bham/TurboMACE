@@ -139,4 +139,31 @@ int main() {
   // The arena uses exact growth and must reject byte-count overflow before releasing live storage.
   check_overflow_preserves_buffer<int>(maximum / sizeof(int) + 1, true);
   assert(allocations.empty());
+  // Error classes (#490): an allocation failure is OutOfMemory, a sticky error (the context is lost) ContextLost,
+  // anything else a plain RuntimeError; each clears the runtime's last error.
+  using turbomace::cuda_detail::ContextLost;
+  using turbomace::cuda_detail::OutOfMemory;
+  using turbomace::cuda_detail::RuntimeError;
+  assert(turbomace::cuda_detail::is_sticky(cudaErrorIllegalAddress));
+  assert(turbomace::cuda_detail::is_sticky(cudaErrorLaunchFailure));
+  assert(!turbomace::cuda_detail::is_sticky(cudaErrorInvalidValue));
+  assert(!turbomace::cuda_detail::is_sticky(cudaErrorMemoryAllocation));
+  assert(!turbomace::cuda_detail::is_sticky(cudaSuccess));
+  auto thrown = [](cudaError_t code) -> int {  // 0 RuntimeError, 1 OutOfMemory, 2 ContextLost
+    last_error = code;
+    try {
+      turbomace::cuda_detail::throw_cuda_error(code, "injected");
+    } catch (const OutOfMemory&) {
+      return 1;
+    } catch (const ContextLost&) {
+      return 2;
+    } catch (const RuntimeError&) {
+      return 0;
+    }
+    return -1;
+  };
+  assert(thrown(cudaErrorMemoryAllocation) == 1 && last_error == cudaSuccess);
+  assert(thrown(cudaErrorIllegalAddress) == 2 && last_error == cudaSuccess);
+  assert(thrown(cudaErrorLaunchFailure) == 2);
+  assert(thrown(cudaErrorInvalidValue) == 0 && last_error == cudaSuccess);
 }

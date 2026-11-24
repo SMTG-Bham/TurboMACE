@@ -1,8 +1,9 @@
-"""Pure-torch executor of a TurboMACE op program (validation only).
+"""Pure-torch executor of a TurboMACE op program (validation and the training path).
 
 It mirrors the engine's layouts (block-major features, per-op semantics) and
 uses autograd for forces/stress. It is the golden reference for the C++
-backends and must never be on a fast path.
+backends and must never be on a fast path. :mod:`turbomace.training` runs it
+with the weights as torch parameters (#516), for derivatives of any order.
 """
 
 from __future__ import annotations
@@ -38,7 +39,7 @@ def poly_cutoff(r: torch.Tensor, r_max, p: int) -> torch.Tensor:
 
 
 class ReferenceExecutor:
-    def __init__(self, program: Program, dtype=torch.float64, inputs=None, systems=None):
+    def __init__(self, program: Program, dtype=torch.float64, inputs=None, systems=None, tensors=None):
         self.p = program
         self.inputs = inputs or {}
         # per-system data of the long-range ops: cell [S,3,3] (strained), pbc [S,3], total_charge, total_spin,
@@ -48,6 +49,9 @@ class ReferenceExecutor:
         self.T = {k: torch.as_tensor(v) for k, v in program.tensors.items()}
         self.Tf = {k: (v.to(dtype) if v.is_floating_point() else v.long())
                    for k, v in self.T.items()}
+        # weights given as torch tensors (for example the parameters of turbomace.training, #516) replace the
+        # program's own: the energy is then differentiable with respect to them
+        self.Tf.update(tensors or {})
 
     def t(self, name):
         return self.Tf[name]

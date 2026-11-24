@@ -57,7 +57,7 @@ def test_energy_op_rejects_higher_derivatives(api):
     def total_energy(p):
         return _quadratic_energy(p).sum()
 
-    with pytest.raises(RuntimeError, match="only first-order derivatives"):
+    with pytest.raises(RuntimeError, match="only first-order derivatives.*training.TrainableProgram"):
         if api == "grad":
             torch.autograd.grad(total_energy(positions), positions, create_graph=True)
         else:
@@ -77,6 +77,25 @@ def test_energy_op_gradcheck(exact_model):
     args = (t(g.species, torch.int32), t(g.system, torch.int32), t(g.sender, torch.int32),
             t(g.receiver, torch.int32), t(g.shifts, torch.float64), g.n_systems)
     assert torch.autograd.gradcheck(lambda p: energy(tm, p, *args), (pos,), eps=1e-6, atol=1e-6)
+
+
+def test_energy_op_never_runs_the_training_path(exact_model, monkeypatch):
+    """The op's forward and backward are the engine's: the torch reference executor (the training path, #516) is
+    not reached."""
+    from turbomace.reference.executor import ReferenceExecutor
+
+    def trap(*args, **kwargs):
+        pytest.fail("torch_op.energy reached the reference executor")
+
+    monkeypatch.setattr(ReferenceExecutor, "__init__", trap)
+    tm = exact_model
+    g, _, _ = build_graph(sample_structures()[:1], tm.r_max, tm.species_of)
+    t = lambda a, dt: torch.as_tensor(np.ascontiguousarray(a), dtype=dt)  # noqa: E731
+    pos = t(g.positions, torch.float64).requires_grad_(True)
+    e = energy(tm, pos, t(g.species, torch.int32), t(g.system, torch.int32), t(g.sender, torch.int32),
+               t(g.receiver, torch.int32), t(g.shifts, torch.float64), g.n_systems)
+    e.sum().backward()
+    np.testing.assert_allclose(-pos.grad.numpy(), tm.compute_graph(g)["forces"], rtol=0, atol=1e-12)
 
 
 def test_energy_op_preserves_system_count_validation(exact_model):

@@ -1,0 +1,10 @@
+{
+  "title": "Host D3/D4 dispersion on the CPU, rerun on current code (#512)",
+  "commit": "c8d59921",
+  "date": "2026-11-24",
+  "jobs": {"dispersion": 62869999},
+  "dispersion": {
+    "rows": "dispersion/disp-62869999.jsonl",
+    "caption": "SrTiO3, energy, forces and virial, default cutoffs, `bench/dispersion_cpu.py`, 16 cores of socket 0 of an Ice Lake 8360Y node (bear-pg0104u04b) allocated exclusively to the job, branch `atm-scatter-512` at c8d59921 (main 43247949 and the ATM scatter-buffer change 44588d3f; job 62869999); the median of three rounds (a fresh process each) of the median of five warm calls of a persistent context. The MACE step is `model.compute` of MACE-OMAT-0 medium on the same structure (neighbour list included)."
+  }
+}
