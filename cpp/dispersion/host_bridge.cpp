@@ -25,13 +25,17 @@ inline void put(double* out, std::int64_t index, double value, bool accumulate) 
 }
 
 // The A/B switches of the host paths (#317), read when a context is created.
-//   TM_ATM_SIMD=0       the scalar ATM triangle loop instead of the vector kernel
+//   TM_ATM_SIMD=0       the scalar ATM triangle loop instead of the vector kernel (=1: the vector kernel of
+//                       #317 instead of that of #512)
 //   TM_C6_CACHE_MB=n    largest per-atom-pair C6 table of the vector ATM kernel in MiB (0: no table)
 //   TM_EEQ_MINRES=n     D4: MINRES on the packed charge-model matrix from n atoms (0: always the dense LU)
 vanderfast::HostOptions host_options() {
   vanderfast::HostOptions options;
   unsigned long long value = 0;
-  if (vanderfast::env::count("TM_ATM_SIMD", value)) options.atm_simd = value != 0;
+  if (vanderfast::env::count("TM_ATM_SIMD", value)) {
+    options.atm_simd = value != 0;
+    options.atm_kernel = value == 1 ? 1 : 2;
+  }
   if (vanderfast::env::count("TM_C6_CACHE_MB", value)) {
     const unsigned long long limit = std::numeric_limits<std::size_t>::max() >> 20;
     options.c6_cache_bytes = static_cast<std::size_t>(std::min(value, limit)) << 20;
@@ -109,6 +113,7 @@ struct HostDispersionContext::Impl {
   void record(const vanderfast::EvalInfo& info, const vanderfast::HostPathInfo& path) {
     last.clear();
     last["atm_simd"] = path.atm_simd ? 1.0 : 0.0;
+    last["atm_kernel"] = static_cast<double>(path.atm_kernel);
     last["c6_cache_bytes"] = static_cast<double>(path.c6_cache_bytes);
     last["atm_candidates"] = static_cast<double>(info.atm_candidates);
     last["atm_accepted"] = static_cast<double>(info.atm_accepted);
@@ -208,6 +213,7 @@ void host_dispersion_testing_cbrt(const double* x, double* out, std::size_t n) {
 std::map<std::string, double> host_dispersion_options() {
   const vanderfast::HostOptions options = host_options();
   return {{"atm_simd", options.atm_simd ? 1.0 : 0.0},
+          {"atm_kernel", options.atm_simd ? static_cast<double>(options.atm_kernel) : 0.0},
           {"c6_cache_bytes", static_cast<double>(options.c6_cache_bytes)},
           {"minres_atoms", static_cast<double>(options.minres_min_atoms)}};
 }

@@ -112,17 +112,23 @@ def test_atm_vector_kernel_and_c6_table_against_scalar_loop(monkeypatch, model, 
         old, old_info = run({"TM_ATM_SIMD": "0"})
         vector, vector_info = run({"TM_C6_CACHE_MB": "0"})
         both, both_info = run({})
+        k317, k317_info = run({"TM_ATM_SIMD": "1"})
         # the scalar loop is the path before #317 and takes no table
-        assert old_info["atm_simd"] == 0 and old_info["c6_cache_bytes"] == 0
+        assert old_info["atm_simd"] == 0 and old_info["c6_cache_bytes"] == 0 and old_info["atm_kernel"] == 0
         assert vector_info["atm_simd"] == 1 and vector_info["c6_cache_bytes"] == 0
         assert both_info["atm_simd"] == 1 and both_info["c6_cache_bytes"] == (24 if derivatives else 8) * n * n
+        # the vector kernel of #512 by default, that of #317 with TM_ATM_SIMD=1
+        assert vector_info["atm_kernel"] == both_info["atm_kernel"] == 2 and k317_info["atm_kernel"] == 1
         # the table holds the products the kernel forms without it: the same bits
         _same_bits(both, vector, keys)
         # the vector kernel sums the scalar loop's terms in another order
         _close(both, old, keys, rtol=1e-12, atol=1e-12)
+        # the #512 kernel sums those of #317 in the same order; this process's threads group them differently
+        # (test_atm_kernel_512_against_317_kernel compares the bits on one thread)
+        _close(both, k317, keys, rtol=1e-12, atol=1e-12)
         # the same triangles
         for name in ("atm_candidates", "atm_accepted", "atm_c6_skipped"):
-            assert old_info[name] == vector_info[name] == both_info[name], name
+            assert old_info[name] == vector_info[name] == both_info[name] == k317_info[name], name
         assert both_info["atm_accepted"] > 0
 
 
@@ -197,6 +203,32 @@ def test_atm_vector_kernel_is_deterministic_per_thread_count(model, tmp_path):
     _same_bits(runs["t3"], runs["t3b"], KEYS)
     for tag in ("t3", "t16"):
         _close(runs[tag], runs["t1"], KEYS, rtol=1e-12, atol=1e-12)
+        # the energy is summed per anchor, whichever thread takes it
+        _same_bits(runs[tag], runs["t1"], ("energy",))
+
+
+@pytest.mark.parametrize("model", ["d3", "d4"])
+def test_atm_kernel_512_against_317_kernel(model, tmp_path):
+    """The vector kernel of #512 (default) against that of #317 (TM_ATM_SIMD=1). On one thread it forms the
+    same terms and sums them in the same order: energies, virials and atomic energies keep their bits. Its
+    force sums add their products unfused; in the #317 kernel the compiler fused one of them into a fused
+    multiply-add, so with hardware FMA the forces differ at the last bits (about 1e-15 of the largest force;
+    builds without FMA keep every bit). On several threads it assigns the anchors by cost, which groups the
+    per-thread buffers differently: rounding-level differences, the energy (summed per anchor) excepted."""
+    numbers, positions, cell = _crystal(59, n=40, box=9.0)
+    geometry = tmp_path / "geometry.npz"
+    np.savez(geometry, numbers=numbers, positions=positions, cell=cell)
+    for threads in (1, 3):
+        env = {"OMP_NUM_THREADS": str(threads)}
+        new = _in_process(tmp_path, f"new{threads}", model, True, geometry, env)
+        old = _in_process(tmp_path, f"old{threads}", model, True, geometry, {**env, "TM_ATM_SIMD": "1"})
+        if threads == 1:
+            _same_bits(new, old, ("energy", "virial", "node_energy"))
+            scale = np.abs(old["forces"]).max()
+            np.testing.assert_allclose(new["forces"], old["forces"], rtol=0, atol=1e-14 * scale)
+        else:
+            _same_bits(new, old, ("energy",))
+            _close(new, old, KEYS, rtol=1e-12, atol=1e-12)
 
 
 # --------------------------------------------------------------------------- MINRES on the packed matrix
