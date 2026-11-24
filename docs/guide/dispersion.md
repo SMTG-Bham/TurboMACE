@@ -189,7 +189,9 @@ out for the processor:
 - a C6 table of at least 32 MiB (about 1200 atoms with forces) is prefetched ahead of the triangles that read it;
 - the anchors are shared between the threads by cost instead of round-robin (the first atoms own far more
   triangles than the last ones); the context keeps the assignment and reassigns only when the thread count or
-  an anchor's number of sites within the cutoff changes.
+  an anchor's number of sites within the cutoff changes. The per-thread scatter buffers also belong to the
+  context and only grow, so an evaluation allocates nothing for them after the first calls (they stay
+  allocated, at most `4 n + 4` doubles per thread, until the context is released).
 
 On one thread the energies, virials and atomic energies keep their bits; the forces keep them in builds
 without hardware FMA and differ by about `1e-15` of the largest force otherwise (the new kernel adds the
