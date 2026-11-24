@@ -1,0 +1,89 @@
+# Training: second derivatives and weight gradients
+
+The engines give energies and first derivatives (forces, stress), with the model weights fixed. Training a model,
+force matching and autograd Hessians need more: gradients with respect to the weights, and derivatives of the forces
+(`create_graph=True`). `turbomace.torch_op.energy` raises `RuntimeError` for those. `turbomace.training.TrainableProgram`
+provides them through a separate, much slower path: it evaluates the model's program with plain torch operations
+(the reference executor the engines are tested against), on the CPU in float64, with the weights as
+`torch.nn.Parameter`. The energy is differentiable to any order in the positions, the edge shifts and the weights.
+
+```python
+import torch
+import turbomace as tm
+from turbomace.neighbors import build_graph
+from turbomace.training import TrainableProgram
+
+program = tm.Program.load("model.tmace")
+net = TrainableProgram(program)            # trainable weights: net.parameters()
+opt = torch.optim.Adam(net.parameters(), lr=1e-4)
+
+model = tm.load(program)                   # only for its element map and cutoff
+g, _, _ = build_graph(structures, model.r_max, model.species_of)
+as_t = lambda x: torch.from_numpy(x)
+args = (as_t(g.positions), as_t(g.species), as_t(g.system), as_t(g.sender), as_t(g.receiver),
+        as_t(g.shifts), g.n_systems)
+
+for _ in range(100):
+    opt.zero_grad()
+    energies, forces = net.energy_forces(*args)            # forces keep their graph (create_graph=True)
+    loss = ((energies - e_ref) ** 2).mean() + ((forces - f_ref) ** 2).mean()
+    loss.backward()                                        # d(loss)/d(weights), through the forces
+    opt.step()
+
+tm.load(net.to_program()).compute(atoms)                   # the trained model on the fast engine
+net.to_program().save("trained.tmace")
+```
+
+`forward` takes the graph of {doc}`interfaces` (`torch_op.energy`): positions and shifts as float64 CPU tensors,
+the index tensors as any integer type, and `features=` for joint-embedding features and per-structure heads
+(`{"head": [...]}` for a program exported with several heads). It returns the per-system energies;
+`energy_forces` also returns the forces, differentiable in turn. For a Hessian, use `torch.autograd.functional.hessian`
+on `net(...)`. For a stress or virial loss, strain the positions and shifts yourself (`p + p @ eps`,
+`unit_shifts @ (cell + cell @ eps)` with a `(3, 3)` strain `eps` that requires gradients) and differentiate with
+respect to `eps`: the shifts may require gradients here.
+
+## What is trained
+
+The parameters are the program's weight tensors: the element embedding, the radial MLPs (weights, biases,
+LayerNorm and the pair inputs of the non-linear blocks), every linear and per-element linear map, the symmetric
+contraction weights, the attention edge MLP and the readouts. `net.weights` holds them, keyed by the program tensor
+name (`"linear_w#12"` is the key `"linear_w_12"`; `net.tensor_names` maps them back). To freeze some, set
+`requires_grad_(False)` on them.
+
+Fixed: the coupling coefficients of the convolution and of the symmetric contraction (constants of the
+architecture), everything stored as op attributes (scale and shift, radial basis frequencies, ZBL constants, covalent
+radii), the joint embedding's weights (charge and spin features are embedded in NumPy), and the reference energies
+`e0` unless `TrainableProgram(program, train_e0=True)` (mace-torch keeps its atomic energies fixed too).
+
+The program's tensors are a reparametrisation of the mace-torch weights the exporter read: e3nn's normalisation
+constants are folded into them and per-element maps are expanded. The model is the same function and the gradients
+are exact for it (checked against mace-torch's), but learning rates and weight decay do not carry over from a
+mace-torch training run one to one.
+
+## Accuracy and cost
+
+The training path evaluates the radial MLP exactly, as `load(..., radial="exact")` does: its energies and forces
+equal that engine's to rounding (1e-10 eV/atom, 1e-9 eV/A), and the default spline engine's to the spline tolerance.
+Weight gradients of energy and force losses and position Hessian-vector products agree with mace-torch's own
+autograd to 1e-7 relative (`tests/interfaces/test_training.py`).
+
+It is much slower than the engine and slower than mace-torch itself; use it for fine-tuning and for derivatives the
+engine does not give, not for inference. One training step (energies, forces with `create_graph=True`, a
+force + energy loss and `loss.backward()`) on a 64-atom cell, 16 threads of a shared Ice Lake node, float64; the
+mean of the medians of two runs of five calls each, with the fastest and slowest call in brackets:
+
+| Model | Engine energy + forces (spline) | Training path, energy + forces | Training path, training step | mace-torch, energy + forces | mace-torch, training step |
+| --- | --- | --- | --- | --- | --- |
+| 16x0e+16x1o, 4450 edges | 1.4 ms (1.41-1.62) | 0.08 s (0.08-0.32) | 0.28 s (0.20-0.49) | 0.05 s (0.05-0.35) | 0.23 s (0.15-0.50) |
+| 128x0e+128x1o, 5664 edges | 6.2 ms (5.9-6.7) | 0.67 s (0.62-0.90) | 1.6 s (1.46-1.96) | 0.45 s (0.40-0.75) | 1.3 s (1.17-1.78) |
+
+A training step costs about 1.2 times mace-torch's and 250 times the engine's energy and forces; peak memory
+(process) at 128 channels was 7.2 GB against mace-torch's 3.3 GB, because the convolution and the symmetric
+contraction keep their per-edge and per-atom products for the double backward.
+
+## Limits
+
+- CPU and float64 only: tensors on another device raise `ValueError`, other dtypes `TypeError`.
+- Polar models (long-range electrostatics) raise `NotImplementedError`; a model with a dispersion correction raises
+  `ValueError` (the correction is not part of the program; pass `model.program` to train the MACE part).
+- The training path does not change the engines: `torch_op.energy`, `compute` and the drivers are unchanged.

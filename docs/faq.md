@@ -201,7 +201,9 @@ The CUDA build needs the CUDA runtime compiler and the driver library at import 
 
 ### The torch op raises in `backward`
 
-Only first derivatives are supported: remove `create_graph=True` and Hessian calls.
+Only first derivatives are supported: remove `create_graph=True` and Hessian calls. For second derivatives or
+weight gradients (training, force matching), use `turbomace.training.TrainableProgram` ({doc}`guide/training`),
+which runs on the CPU and is much slower than the engine.
 
 ### A structure comes back with `failed=True`
 
