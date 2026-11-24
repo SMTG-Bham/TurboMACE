@@ -29,9 +29,21 @@ _OPS = {"embed", "radial", "zbl", "linear", "elem_linear", "conv", "edge_sum", "
 # weight roles that are constants of the architecture, not weights: the coupling coefficients of the convolution
 # and of the symmetric contraction (and their integer index tables)
 _FIXED_ROLES = {"conv": re.compile(r"cg_(idx|val)\d+"), "symcon": re.compile(r"(mono|uidx|uval)\d+")}
-# weights stored as op attributes: the density normalisation 1 / (a rho + b) of the non-linear interaction blocks
-# (mace-torch's trainable beta and alpha; the density blocks' constants 1 and 1 are trained as well)
+# weights stored as op attributes: the density normalisation 1 / (a rho + b) of the interaction blocks. The
+# non-linear blocks' (mace-torch's trainable beta and alpha) are always parameters; the density blocks' constants
+# 1 and 1 only with train_density_norm=True
 _ATTR_WEIGHTS = {"node_div": ("a", "b")}
+
+
+def _nonlinear_node_divs(program: Program) -> set:
+    """Indices of the ``node_div`` ops of NonLinear interaction blocks, from the program's structure.
+
+    The exporter emits ``gate(node_div(m1, rho) + res)`` for a NonLinear block (``a``, ``b`` are mace-torch's
+    ``beta``, ``alpha``), so its ``node_div`` output is read by an ``add`` op; a density block's ``node_div``
+    (constants ``a = b = 1``) feeds the linear or the product instead.
+    """
+    adds = {v for op in program.ops if op.op == "add" for v in op.inputs}
+    return {i for i, op in enumerate(program.ops) if op.op == "node_div" and op.output in adds}
 
 
 def _buffer_name(name: str) -> str:
@@ -50,6 +62,10 @@ class TrainableProgram(torch.nn.Module):
     train_e0 : bool, optional
         Whether the per-element reference energies ``e0`` are parameters (default ``False``: they are fixed, as
         mace-torch keeps its atomic energies fixed).
+    train_density_norm : bool, optional
+        Whether the constants ``a = b = 1`` of the density blocks' normalisation ``1 / (a rho + b)`` are parameters
+        (default ``False``: they are fixed, as in mace-torch, which does not train them). The non-linear blocks'
+        ``a`` and ``b`` (mace-torch's ``beta`` and ``alpha``) are always parameters.
 
     Attributes
     ----------
@@ -62,7 +78,8 @@ class TrainableProgram(torch.nn.Module):
         Parameter key -> program tensor name.
     attr_names : dict of str to tuple
         Parameter key -> ``(op index, attribute)`` for the weights stored as op attributes: ``a`` and ``b`` of each
-        ``node_div`` op (the density normalisation ``1 / (a rho + b)``; key ``"node_div_<index>_a"``).
+        non-linear block's ``node_div`` op, and of the density blocks' with ``train_density_norm=True`` (the
+        density normalisation ``1 / (a rho + b)``; key ``"node_div_<index>_a"``).
 
     Raises
     ------
@@ -80,10 +97,11 @@ class TrainableProgram(torch.nn.Module):
     constants), the other op attributes (scale and shift, radial basis frequencies, ZBL constants, covalent
     radii), the joint embedding's weights (evaluated in NumPy from the features) and, unless ``train_e0=True``,
     ``e0``. The density normalisation of the non-linear blocks (mace-torch's trainable ``alpha`` and ``beta``) is
-    trained; so are the constant ``a = b = 1`` of the density blocks, which mace-torch does not train.
+    trained; the constant ``a = b = 1`` of the density blocks, which mace-torch does not train, only with
+    ``train_density_norm=True``.
     """
 
-    def __init__(self, program, *, train_e0: bool = False):
+    def __init__(self, program, *, train_e0: bool = False, train_density_norm: bool = False):
         super().__init__()
         if not isinstance(program, Program):
             if getattr(program, "dispersion", None) is not None:
@@ -96,6 +114,7 @@ class TrainableProgram(torch.nn.Module):
                                       "supported)")
         self.program = program
         self.train_e0 = bool(train_e0)
+        self.train_density_norm = bool(train_density_norm)
         self.weights = torch.nn.ParameterDict()
         self.tensor_names: Dict[str, str] = {}
         trainable = set()
@@ -117,7 +136,10 @@ class TrainableProgram(torch.nn.Module):
             self.weights[key] = torch.nn.Parameter(torch.tensor(np.asarray(program.tensors[name]),
                                                                 dtype=torch.float64))
         self.attr_names: Dict[str, tuple] = {}
+        nonlinear = _nonlinear_node_divs(program)
         for index, op in enumerate(program.ops):
+            if op.op == "node_div" and index not in nonlinear and not self.train_density_norm:
+                continue
             for attr in _ATTR_WEIGHTS.get(op.op, ()):
                 key = f"{op.op}_{index}_{attr}"
                 if key in self.tensor_names:
