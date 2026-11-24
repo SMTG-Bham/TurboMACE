@@ -319,6 +319,10 @@ class TurboMACE:
             raise ValueError("precision must be 'fp64' or 'fp32'")
         self.is_hip = self.device.startswith("hip")
         self.is_cuda = self.device.startswith("cuda")
+        if program is not None and len(program.meta.get("program_heads") or ()) > 1 and self.device != "cpu":
+            raise NotImplementedError(
+                "a program with several heads (a head per structure, #516) runs on the CPU only; on "
+                f"{self.device} export one head per file (export_model(model, head=...))")
         if dispersion is not None:
             from .dispersion import Dispersion
             if not isinstance(dispersion, Dispersion):
@@ -385,6 +389,12 @@ class TurboMACE:
                                             spline=(radial == "spline"), spline_tol=spline_tol,
                                             spline_mem_budget=self.spline_mem_budget)
         self._hx_id = self.value_ids.get("hx")
+        # several heads in one program (#516): the program-head index of every system, one row per system that the
+        # engine gathers to the atoms; set again only when the rows change
+        from .embedding import program_heads
+
+        self._head_id = self.value_ids["head_index"] if program_heads(program) else None
+        self._head_cache = None
         # polar models: the total multipoles per atom (charges, dipoles) are read back after every call
         self._rho_id = None
         if self.is_polar:
@@ -513,11 +523,13 @@ class TurboMACE:
         return sp.astype(np.int32)
 
     def _set_features(self, system, n_systems, features):
-        """Evaluate the joint embedding (if any) and hand it to the engine."""
+        """Evaluate the joint embedding (if any) and hand it to the engine, with the heads of a multi-head program."""
+        if self._head_id is not None:
+            self._set_heads(int(n_systems), (features or {}).get("head"))
         if self._hx_id is None:
             return None
         feats = {k: (v.cpu().numpy() if hasattr(v, "cpu") else np.asarray(v))
-                 for k, v in (features or {}).items()}
+                 for k, v in (features or {}).items() if k != "head"}
         if self._hx_per_system:
             return self._set_system_features(int(n_systems), feats)
         from .embedding import joint_embedding
@@ -532,6 +544,17 @@ class TurboMACE:
             return t  # keep alive for the call
         self.engine.set_input(self._hx_id, _f64(hx))
         return None
+
+    def _set_heads(self, n_systems, value):
+        """Hand the engine the program-head index of every system (#516), when it changed since the last call."""
+        from .embedding import head_rows
+
+        rows = head_rows(self.program, n_systems, value)
+        key = rows.tobytes()
+        if self._head_cache != key:
+            self._head_cache = None  # the rows below replace the engine's; keep no stale key on failure
+            self.engine.set_input(self._head_id, rows.astype(np.float64), True)
+            self._head_cache = key
 
     def _set_system_features(self, n_systems, feats):
         """Per-system embedding rows (``graph_embedding``), cached by feature values; the engine gathers them."""

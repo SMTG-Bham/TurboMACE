@@ -166,8 +166,9 @@ class TurboMACECalculator(Calculator):
             ASE change names, plus ``"features"`` if the input features changed.
         """
         changes = super().check_state(atoms, tol=tol)
-        if self.atoms is not None and self.model.program.meta.get("embedding"):
-            features = features_from_atoms(self.model.program, [atoms])
+        meta = self.model.program.meta
+        if self.atoms is not None and (meta.get("embedding") or len(meta.get("program_heads") or ()) > 1):
+            features = features_from_atoms(self.model.program, [atoms])  # also atoms.info["head"] (#516)
             if (self._feature_state is None
                     or features.keys() != self._feature_state.keys()
                     or any(not np.array_equal(v, self._feature_state[k])
