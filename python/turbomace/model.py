@@ -319,7 +319,7 @@ class TurboMACE:
             raise ValueError("precision must be 'fp64' or 'fp32'")
         self.is_hip = self.device.startswith("hip")
         self.is_cuda = self.device.startswith("cuda")
-        if len(program.meta.get("program_heads") or ()) > 1 and self.device != "cpu":
+        if program is not None and len(program.meta.get("program_heads") or ()) > 1 and self.device != "cpu":
             raise NotImplementedError(
                 "a program with several heads (a head per structure, #516) runs on the CPU only; on "
                 f"{self.device} export one head per file (export_model(model, head=...))")
