@@ -998,7 +998,7 @@ bool RadialOp::prepare_xtable(int n_elements, const Options& opt, const std::vec
   int64_t rows_all = 0;
   for (int g = 0; g < NS; ++g) rows_all += nseg[size_t(g)];
   const int64_t bytes = rows_all * 4 * n_out * int64_t(store_float ? sizeof(float) : sizeof(real));
-  if (bytes > opt.spline_mem_budget) return false;  // the per-pair build reports the fallback
+  if (bytes > opt.spline_mem_budget) return false;  // the caller keeps the per-pair tables or their exact fallback
   // layout: the per-pair fields with one table
   n_el = n_elements;
   use_spline = true;

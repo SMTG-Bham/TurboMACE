@@ -188,8 +188,8 @@ struct RadialOp : Op, RadialFn {
   // through the distance transform x_st. So one table of G over the x range of the present pairs serves every pair,
   // and eval forms R = G cut and dR/dr = G' x' cut + G cut' per edge. It is 20-35x smaller than the per-pair tables
   // but up to 20% slower per call (the transform per edge and consumer, worst for the one-column density sums, and no
-  // in-place rows for the conv; job 62789346), so by default it replaces only the exact-MLP fallback of per-pair
-  // tables over the memory budget. Layout: the per-pair fields with
+  // in-place rows for the conv; jobs 62789346, 62798888), so by default it replaces only the exact-MLP fallback of
+  // per-pair tables over the memory budget. Layout: the per-pair fields with
   // one table (per_pair, table 0) in u = x - xt0, segments of pseg_len. The GPU backends keep the per-pair tables.
   bool xtab = false;
   double xt0 = 0;
@@ -707,8 +707,8 @@ struct RadialOp : Op, RadialFn {
                       double& last_err, bool store_float = std::is_same_v<real, float>,
                       bool pair_grid = false, bool incremental = false, bool hi_float = false);
   // The table of G in the transformed distance (#491, xtab). False, with nothing kept, when it does not apply (fewer
-  // than two distinct pair transforms), would exceed the memory budget, or misses spline_tol: the caller then builds
-  // the per-pair tables.
+  // than two distinct pair transforms), would exceed the memory budget, has a segment capped at 4096 intervals, or its
+  // check in r exceeds 1.5x the tolerance: the caller then keeps (or builds) the per-pair tables or the exact fallback.
   bool prepare_xtable(int n_elements, const Options& opt, const std::vector<int32_t>& present, double& last_err,
                       bool store_float, bool hi_float);
   // G(x) and dG/dx of every column at n transformed distances (rows of out/dout, stride n_out): exact_rows without
