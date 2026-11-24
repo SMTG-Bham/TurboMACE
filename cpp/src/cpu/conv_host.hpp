@@ -784,9 +784,9 @@ using TileZ = TileZT<real>;
 #endif
 // TM_CONV_TILE_ZMM (v4 module only): 1 the tiled forward on chunks of two 64-byte vectors, 0 two of the build's 32-byte
 // vectors. An op whose channel count is not a multiple of the 64-byte chunk (16 in fp64, 32 in fp32) keeps the 32-byte
-// kernel. Default 1 in fp64, 0 in fp32 (Ice Lake 8360Y, MACE-OMAT-0 medium SrTiO3 320/1080 atoms, job 62870593: in fp64
-// 2.6-5.0% faster per call at 1 and 16 threads; in fp32 0.7-1.8% faster at 16 threads, 0.4-0.6% slower at one; one
-// 64-byte vector per chunk, tried in job 62868784, was no faster than two)
+// kernel. Default 1 in fp64, 0 in fp32 (Ice Lake 8360Y, MACE-OMAT-0 medium SrTiO3, 1 and 16 threads: in fp64 2.6-5.7%
+// faster per call at 40-320 atoms, job 62875420, and 2.6-3.0% at 1080, job 62870593; in fp32 0.7-1.8% faster at 16
+// threads, 0.4-0.6% slower at one; one 64-byte vector per chunk, tried in job 62868784, was no faster than two)
 inline bool conv_tile_zmm() {
   static const bool v = env_int("TM_CONV_TILE_ZMM", sizeof(real) == 8 ? 1 : 0) != 0;
   return v;
