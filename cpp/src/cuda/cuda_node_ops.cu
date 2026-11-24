@@ -469,6 +469,42 @@ __global__ void __launch_bounds__(lsm::NT) k_lin_small(const __grid_constant__ l
     }
 }
 
+// ---------------------------------------------------------------- narrow linear (TM_LIN_NARROW, #502)
+// Linears with a multiplicity that is not a multiple of the 16-byte vector width (the readouts' 1x0e outputs: 128 -> 1
+// and 16 -> 1, cuBLAS's gemv / dot + reduce / k = 1 gemm launches before), small graphs: the segments and terms of
+// k_lin_small, L lanes per output element. Lane l sums k = l, l + L, ... of every term in term order, then an xor
+// tree (L = 32) adds the lanes; then the bias, then the accumulation. Outputs are numbered segment by segment
+// (s.cta0 is the segment's first output).
+template <int L>
+__global__ void __launch_bounds__(128) k_lin_narrow(const __grid_constant__ lsm::Args a, int64_t total) {
+  using namespace lsm;
+  const int64_t o = (int64_t(blockIdx.x) * blockDim.x + threadIdx.x) / L;
+  const int lane = int(threadIdx.x) % L;
+  if (o >= total) return;
+  int si = 0;
+  while (si + 1 < a.nseg && a.s[si + 1].cta0 <= o) ++si;
+  const Seg S = a.s[si];
+  const int64_t q = o - S.cta0;
+  const int r = int(q / S.cols), c = int(q % S.cols);
+  fp v = 0;
+  for (int ti = S.t0; ti < S.t0 + S.nt; ++ti) {
+    const Term T = a.t[ti];
+    const fp* xr = T.x + int64_t(r) * T.K;
+    if (!a.trans)
+      for (int k = lane; k < T.K; k += L) v = fma(xr[k], T.w[int64_t(k) * S.cols + c], v);
+    else
+      for (int k = lane; k < T.K; k += L) v = fma(xr[k], T.w[int64_t(c) * T.K + k], v);
+  }
+  if (L == 32) {
+#pragma unroll
+    for (int d = 16; d > 0; d >>= 1) v += __shfl_xor_sync(0xffffffffu, v, d);
+  }
+  if (lane) return;
+  if (S.bias) v += S.bias[c];
+  fp* yp = S.y + int64_t(r) * S.cols + c;
+  *yp = a.acc ? *yp + v : v;
+}
+
 // ---------------------------------------------------------------- tensor-core linear for large graphs (TM_LIN_TC)
 // The same segments/terms as k_lin_small (one launch per linear and pass, paths summed in registers) on the TF32
 // tensor cores with 3xTF32 error compensation: each fp32 operand is split x = hi + lo (hi = x rounded to TF32, lo =
@@ -887,15 +923,17 @@ struct CLinear : COp {
         b.upload(p.reals("b" + std::to_string(bo)));
         bias.push_back({int(bo), std::move(b)});
       }
-    // the small-row kernel needs every multiplicity a multiple of its 16-byte vector width
-    ls_ok = true;
+    // the small-row kernel needs every multiplicity a multiple of its 16-byte vector width (the narrow kernel not)
+    ls_ok = nw_ok = true;
     for (const Irreps* ir : {&ir_in, &ir_out})
       for (const auto& B : ir->b) ls_ok = ls_ok && B.mul % lsm::VW == 0;
     for (size_t b = 0; b < std::max(ir_in.b.size(), ir_out.b.size()); ++b) {  // paths per block within one launch
       int ni = 0, no = 0;
       for (const auto& pq : paths) ni += pq.first == int(b), no += pq.second == int(b);
-      ls_ok = ls_ok && ni <= lsm::MAXTERM && no <= lsm::MAXTERM;
+      nw_ok = nw_ok && ni <= lsm::MAXTERM && no <= lsm::MAXTERM;
     }
+    ls_ok = ls_ok && nw_ok;
+    nw_mode = int(env_int("TM_LIN_NARROW", -1));
     const char* v = std::getenv("TM_LIN_SMALL");
     ls_mode = v ? std::atoi(v) : -1;
     const char* vn = std::getenv("TM_LIN_SMALL_N");
@@ -935,8 +973,17 @@ struct CLinear : COp {
     if (!ls_ok || ls_mode == 0 || ((uintptr_t(x) | uintptr_t(y)) & 15)) return false;
     return ls_mode == 1 || E.g.N <= ls_max_n;
   }
+  // TM_LIN_NARROW (#502): linears the small-row kernel cannot take for their multiplicities (the readouts' 1x0e), on
+  // the graphs it would take: 0 off (cuBLAS), 1 any size, default up to TM_LIN_SMALL_N nodes
+  bool nw_ok = false;
+  int nw_mode = -1;
+  bool use_narrow(const CudaEngineImpl& E) const {
+    if (ls_ok || !nw_ok || nw_mode == 0 || ls_mode == 0) return false;
+    return nw_mode == 1 || E.g.N <= ls_max_n;
+  }
   // one segment per output block (forward) or input block (backward) and element range, its terms the paths into it
-  void run_small(CudaEngineImpl& E, bool bwd, const fp* x, fp* y, bool accumulate, bool tc = false) {
+  void run_small(CudaEngineImpl& E, bool bwd, const fp* x, fp* y, bool accumulate, bool tc = false,
+                 bool narrow = false) {
     const int64_t N = E.gv.N;
     std::vector<std::pair<int64_t, int64_t>> rng;  // node ranges and their element
     std::vector<int> rel;
@@ -974,7 +1021,20 @@ struct CLinear : COp {
     const int tm = 16 * rm / ks;
     const bool tc2 = tc && tc_chain == 1 && tc2_mode != 0 && (tc2_mode == 1 || E.g.N >= tc2_min_n);  // the 128 x 64 kernel
     int ncta = 0, nterm = 0;
+    int64_t nout = 0;  // narrow: outputs so far (a segment's first output in cta0)
+    int kmax = 0;
     auto flush = [&]() {
+      if (narrow && A.nseg && nout) {
+        if (kmax >= 32)
+          k_lin_narrow<32><<<unsigned((nout * 32 + 127) / 128), 128, 0, E.stream>>>(A, nout);
+        else
+          k_lin_narrow<1><<<unsigned((nout + 127) / 128), 128, 0, E.stream>>>(A, nout);
+        A.nseg = 0;
+        nout = 0;
+        nterm = 0;
+        kmax = 0;
+        return;
+      }
       if (A.nseg && ncta && tc && tc2) {
         CK(cudaFuncSetAttribute(k_lin_tc2<sizeof(fp) == 4>, cudaFuncAttributeMaxDynamicSharedMemorySize, lsm::T2_SMEM));  // (above 48 KB; per device)
         k_lin_tc2<sizeof(fp) == 4><<<unsigned(ncta), lsm::T2THREADS, lsm::T2_SMEM, E.stream>>>(A);
@@ -1017,9 +1077,10 @@ struct CLinear : COp {
         s.bias = bp;
         s.rows = int(rows);
         s.cols = By.mul;
-        s.cta0 = ncta;
+        s.cta0 = narrow ? int(nout) : ncta;
         s.t0 = nterm;
         s.nt = np;
+        nout += rows * By.mul;
         ncta += tc2 ? int((rows + lsm::T2M - 1) / lsm::T2M) * ((By.mul + lsm::T2N - 1) / lsm::T2N)
               : tc ? int((rows + lsm::TCM - 1) / lsm::TCM) * ((By.mul + lsm::TCN - 1) / lsm::TCN)
                    : int((rows + tm - 1) / tm) * ((By.mul + lsm::TN - 1) / lsm::TN);
@@ -1031,6 +1092,7 @@ struct CLinear : COp {
           t.x = x + N * Bx.off + a0 * d * Bx.mul;
           t.w = W[k].p + int64_t(rel[r]) * ir_in.b[size_t(bi)].mul * ir_out.b[size_t(bo)].mul;
           t.K = Bx.mul;
+          kmax = std::max(kmax, t.K);
         }
       }
     }
@@ -1050,6 +1112,10 @@ struct CLinear : COp {
     }
     if (N > 0 && use_small(E, x, y)) {
       run_small(E, false, x, y, false);
+      return;
+    }
+    if (N > 0 && use_narrow(E)) {
+      run_small(E, false, x, y, false, false, true);
       return;
     }
     // the first path into an output block overwrites it (beta 0); blocks no path writes are zeroed
@@ -1098,6 +1164,10 @@ struct CLinear : COp {
     }
     if (N > 0 && use_small(E, gy, gx)) {
       run_small(E, true, gy, gx, !ovw(0));
+      return;
+    }
+    if (N > 0 && use_narrow(E)) {
+      run_small(E, true, gy, gx, !ovw(0), false, true);
       return;
     }
     std::vector<char> first(ir_in.b.size(), ovw(0) ? 1 : 0);  // overwrite: the first path into a block sets it
