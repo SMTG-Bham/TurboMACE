@@ -1026,8 +1026,11 @@ template <class Impl> std::map<std::string, int64_t> CudaEngineT<Impl>::memory_r
   m["node_arena_used"] = E.arena_used * int64_t(sizeof(fp));
   for (size_t i = 0; i < E.values.size(); ++i) {
     const DValue& v = E.values[i];
-    const int64_t b = bytes(v.data) + bytes(v.grad);
+    // dE/dR in R's buffer (TM_ATT_ALIAS, #498); node values may share arena ranges by lifetime, which is not this
+    const bool shared = v.kind == Kind::Edge && v.grad.p && v.grad.p == v.data.p;
+    const int64_t b = bytes(v.data) + (shared ? 0 : bytes(v.grad));
     const int64_t owned = bytes(v.data.own) + bytes(v.grad.own);
+    if (shared) m["edge_values_aliased"] += bytes(v.grad);
     m[v.kind == Kind::Edge ? "edge_values" : "node_values"] += v.kind == Kind::Edge ? b : owned;
     if (b) m["value " + std::to_string(i) + " " + producer[i]] = b;
   }
@@ -1541,6 +1544,24 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
     throw std::invalid_argument("per-atom virials (set_atom_virial_output) are not available for polar models: the "
                                 "long-range strain terms belong to no atom");
   const int nYc = int(E.values[E.Y_id].cols);
+  // TM_ATT_ALIAS (default on, #498): an Att conv's dE/dR shares R's buffer when its receiver pass overwrites R in
+  // place (CConv::alias_ok), under the same conditions as the gradient overwrite below, and no other op reads R
+  // in its backward
+  std::vector<char> alias(E.values.size(), 0);
+  {
+    static const bool alias_on = env_on("TM_ATT_ALIAS");
+    static const bool ovw_on = env_on("TM_ATT_OVW");
+    if (alias_on && ovw_on && E.active_tile_rows == 0 && !E.checkpoint && !E.halo.on && !E.geo_tiled && !E.y_tiled) {
+      for (auto& op : E.ops)
+        if (const int w = conv_alias_input(E, *op); w >= 0) alias[size_t(w)] = 1;
+      for (auto& op : E.ops) {
+        std::vector<int> rd;
+        op->bwd_reads(rd);
+        for (int w : rd)
+          if (alias[size_t(w)] && conv_gw_full_input(*op) != w) alias[size_t(w)] = 0;
+      }
+    }
+  }
   for (size_t k = 0; k < E.values.size(); ++k) {
     DValue& v = E.values[k];
     if (v.kind != Kind::Edge) continue;
@@ -1552,7 +1573,14 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
       continue;
     }
     v.data.ensure(size_t(Ne * v.cols));
-    if (v.needs_grad) v.grad.ensure(size_t(Ne * v.cols));
+    const bool was_alias = v.grad.p && v.grad.p != v.grad.own.p;
+    if (alias[k]) {
+      v.grad.own = DBuf<fp>();
+      v.grad.view(v.data.p, size_t(Ne * v.cols));
+    } else if (v.needs_grad) {
+      v.grad.ensure(size_t(Ne * v.cols));
+    }
+    if (was_alias != bool(alias[k])) E.stale_graph();  // a captured graph holds the other gradient address
   }
   if (E.geo_tiled) {  // tiles carry their own sender lists and accumulate forces and virial (#30)
     g.receiver = DBuf<int32_t>();  // tiled kernels find an edge's receiver in row_ptr (#33)
