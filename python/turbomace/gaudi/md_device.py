@@ -134,6 +134,7 @@ def _run(model, atoms, steps, timestep, skin, log_interval, thermostat=None, tem
         raise ValueError("this model does not use the device geometry (#167): ZBL, density sums, pair radials or "
                          "TM_GAUDI_DGEO=0")
     rt, b = model.rt, model.buf
+    fast = model.resident_fast_replay
     dt = float(timestep) * units.fs
     model.species_of(atoms.numbers)  # unsupported elements raise here
     builder = SkinGraphBuilder(model.r_max, model.species_of, skin=skin)
@@ -172,7 +173,9 @@ def _run(model, atoms, steps, timestep, skin, log_interval, thermostat=None, tem
     def forces():
         model._dg_resident = True
         try:
-            node_e, _, _ = model._step(state["up"], state["sp"], True)  # forces stay on the card
+            # the same topology and no allocation since the last step: replay its plan without the dry host pass
+            res = model._replay_resident(state["up"], state["sp"]) if fast else None
+            node_e, _, _ = res if res is not None else model._step(state["up"], state["sp"], True)  # forces on card
         finally:
             model._dg_resident = False
         return float(np.asarray(node_e, np.float64).sum())

@@ -1294,3 +1294,28 @@ def test_md_nvt_on_card_samples_temperature(model, kind):
         from turbomace.md import Berendsen
 
         model.md_nvt(a, 1, Berendsen(), temperature_K=300)
+
+
+def test_md_resident_fast_replay_bitwise(model):
+    """md_nve/md_nvt replay an unchanged plan key without the dry host pass (#168, ``resident_fast_replay``): the
+    trajectories are bitwise those of the full replay path, across skin-list rebuilds."""
+    from ase.md.velocitydistribution import MaxwellBoltzmannDistribution, Stationary
+
+    from turbomace.md import Langevin
+
+    a = atoms_of("mp0_ops_108")[0]
+    MaxwellBoltzmannDistribution(a, temperature_K=1200, rng=np.random.default_rng(2))
+    Stationary(a)
+    out = []
+    try:
+        for fast in (True, False):
+            model.resident_fast_replay = fast
+            b, c = a.copy(), a.copy()
+            lb = model.md_nve(b, 40, timestep=2.0, skin=0.3, log_interval=10)
+            lc = model.md_nvt(c, 40, Langevin(0.02), 900, timestep=2.0, skin=0.3, log_interval=10)
+            out.append((b.positions, b.get_velocities(), lb, c.positions, lc))
+    finally:
+        model.resident_fast_replay = True
+    (p1, v1, l1, q1, m1), (p2, v2, l2, q2, m2) = out
+    assert np.array_equal(p1, p2) and np.array_equal(v1, v2) and l1 == l2
+    assert np.array_equal(q1, q2) and m1 == m2

@@ -1113,6 +1113,8 @@ class GaudiModel:
         self._plan_kept: Dict[tuple, list] = {}  # per plan key: buffers kept alive for it (Runtime.defer_free)
         self._blocks16: Dict[int, np.ndarray] = {}  # R1 block ranges per padded edge count (_upload)
         self._nchunks: Dict[int, np.ndarray] = {}  # node chunks per node count (_upload)
+        self._replay_last = None  # (upload tuple, plan key) of the last replayed device-resident step (#168)
+        self.resident_fast_replay = True  # md_nve/md_nvt replay an unchanged key without the dry pass (A/B switch)
         self._fusing: Dict[tuple, tuple] = {}  # per plan key: (thread, result) of a background fusion (_fuse)
         self.fuse_async = True  # fuse plan segments on a background thread (see _fuse)
         self._plan_pf: Dict[tuple, object] = {}  # keys not fused yet -> their recipe prefetch (Runtime.plan_prefetch)
@@ -2497,42 +2499,21 @@ class GaudiModel:
         if not (self.plans and self._halo is None and need_grad and 0 < up[2] < self.PLAN_MAX_EDGES):
             self._upload(*up)
             return self._evaluate(species, need_grad)
+        self._replay_last = None
         with rt.dry():
             self._upload(*up)
         key = self._plan_key(species, need_grad)
         hit = self._plans.get(key)
         if hit is not None:
-            plan_a, plan_b, snch, (e_op, e_bufs), (Fp, Vp), n_rep = hit
-            # host data of the key's node_div ops (rows, recorded buffers): a replay skips the forward that sets it,
-            # so it must be the recording call's, not the last call's that ran its forward (another graph)
-            self._nd = dict(self._plan_nd.get(key, self._nd))  # a copy: a later forward replaces this dict's entries
-            job = self._fusing.get(key)
-            if job is not None and not job[0].is_alive():  # fused in the background: swap the plans in
-                del self._fusing[key]
-                if job[1]:  # [(fused A or 0, fused B or 0)]; empty if the thread failed (the key stays unfused)
-                    fa, fb = job[1][0]
-                    for pl, f in ((plan_a, fa), (plan_b, fb)):
-                        if f:
-                            rt.plan_free(pl)  # the card is idle: every call ends with a sync
-                    plan_a, plan_b = fa or plan_a, fb or plan_b
-            self._plans[key] = (plan_a, plan_b, snch, (e_op, e_bufs), (Fp, Vp), n_rep + 1)
-            if (self.fuse_plans and key in self._plan_pf and n_rep + 1 >= self.FUSE_AFTER
-                    and (self.fuse_async or n_rep + 1 >= self.FUSE_WAIT_MAX or rt.prefetch_ready(self._plan_pf[key]))):
-                # a reused key: its segments become a few recipes (greedy runs that Synapse compiles; about
-                # 0.3 s once, so one-off shapes do not pay it). With a warm recipe cache the fused recipes were
-                # prefetched when the key was recorded. Fusing in place waits until they have landed (the key
-                # replays unfused meanwhile, so a slow file system delays the fusion instead of stalling a step);
-                # a background fusion starts at once and its thread waits for the reads itself, so runs of a few
-                # dozen calls also fuse when scratch is slow (#166)
-                del self._plan_pf[key]
-                self._fuse(key, plan_a, plan_b)
-                plan_a, plan_b = self._plans[key][:2]  # fused in place unless fuse_async (the old ones are freed)
+            plan_a, plan_b, snch, (e_op, e_bufs), (Fp, Vp) = self._plan_hit(key, hit)
             rt.replay(plan_a, skip_sync=True)
             with rt.dry():
                 self._late_arrays()
             if self.g.get("snch") == snch:
                 rt.replay(plan_b, skip_sync=True)
                 rt.sync()
+                if self._dg_resident:  # md_device's next step may replay this key without the dry pass (#168)
+                    self._replay_last = (up, key)
                 return self._energies(e_op, e_bufs, species), Fp, Vp
             rt.sync()  # another sender chunk count (rare): run this step on the normal path
             self._upload(*up)
@@ -2575,6 +2556,57 @@ class GaudiModel:
                     rt.plan_free(pl)
             rt.free_deferred(kept)  # _evaluate has synchronised the card
         return res
+
+    def _plan_hit(self, key, hit):
+        """Book a replay of plan key ``key`` (its entry ``hit``): restore its node_div host data, swap in segments
+        fused in the background, start the fusion once the key is reused. Returns (plan A, plan B, sender chunk
+        count, energy outputs, force/virial outputs)."""
+        rt = self.rt
+        plan_a, plan_b, snch, (e_op, e_bufs), (Fp, Vp), n_rep = hit
+        # host data of the key's node_div ops (rows, recorded buffers): a replay skips the forward that sets it,
+        # so it must be the recording call's, not the last call's that ran its forward (another graph)
+        self._nd = dict(self._plan_nd.get(key, self._nd))  # a copy: a later forward replaces this dict's entries
+        job = self._fusing.get(key)
+        if job is not None and not job[0].is_alive():  # fused in the background: swap the plans in
+            del self._fusing[key]
+            if job[1]:  # [(fused A or 0, fused B or 0)]; empty if the thread failed (the key stays unfused)
+                fa, fb = job[1][0]
+                for pl, f in ((plan_a, fa), (plan_b, fb)):
+                    if f:
+                        rt.plan_free(pl)  # the card is idle: every call ends with a sync
+                plan_a, plan_b = fa or plan_a, fb or plan_b
+        self._plans[key] = (plan_a, plan_b, snch, (e_op, e_bufs), (Fp, Vp), n_rep + 1)
+        if (self.fuse_plans and key in self._plan_pf and n_rep + 1 >= self.FUSE_AFTER
+                and (self.fuse_async or n_rep + 1 >= self.FUSE_WAIT_MAX or rt.prefetch_ready(self._plan_pf[key]))):
+            # a reused key: its segments become a few recipes (greedy runs that Synapse compiles; about
+            # 0.3 s once, so one-off shapes do not pay it). With a warm recipe cache the fused recipes were
+            # prefetched when the key was recorded. Fusing in place waits until they have landed (the key
+            # replays unfused meanwhile, so a slow file system delays the fusion instead of stalling a step);
+            # a background fusion starts at once and its thread waits for the reads itself, so runs of a few
+            # dozen calls also fuse when scratch is slow (#166)
+            del self._plan_pf[key]
+            self._fuse(key, plan_a, plan_b)
+            plan_a, plan_b = self._plans[key][:2]  # fused in place unless fuse_async (the old ones are freed)
+        return plan_a, plan_b, snch, (e_op, e_bufs), (Fp, Vp)
+
+    def _replay_resident(self, up: tuple, species: np.ndarray):
+        """md_device's force step without the dry host pass (#168): replay the plan key of the previous step again
+        when nothing that decides it changed: the same upload tuple (topology and reference), u resident on the
+        card, no allocation or free of this model's buffers since, no host terms. Returns _step's result, or None
+        (then the caller takes _step)."""
+        last = self._replay_last
+        if (last is None or last[0] is not up or not self._dg_resident or self.host_ops or self.edge_sums
+                or last[1][0] != self._alloc_gen()):
+            return None
+        key = last[1]
+        hit = self._plans.get(key)
+        if hit is None:
+            return None
+        plan_a, plan_b, _, (e_op, e_bufs), (Fp, Vp) = self._plan_hit(key, hit)
+        self.rt.replay(plan_a, skip_sync=True)
+        self.rt.replay(plan_b, skip_sync=True)
+        self.rt.sync()
+        return self._energies(e_op, e_bufs, species), Fp, Vp
 
     def _fuse(self, key, plan_a: int, plan_b: int) -> None:
         """Fuse a key's two segments (Runtime.plan_fuse_greedy). With ``fuse_async`` on a background thread, about
