@@ -1032,6 +1032,7 @@ class _BatchedRelaxRun:
                 self.fmax,
                 self.max_steps,
                 on_oom=lambda: self.release(b.n_atoms),
+                model=self.tm,
             )
         _flush(pending, self.structures, self.results, self.relax_cell, self.dev)
         return self.results
@@ -1115,7 +1116,7 @@ def _geometry(b: _Batch):
     return b.cellf.geometry(b.s, b.x_cell, b.ref_cell, b.cf, b.system)
 
 
-def _advance(b: _Batch, res, pos, cell, opt, lay, fmax, max_steps, on_oom=None):
+def _advance(b: _Batch, res, pos, cell, opt, lay, fmax, max_steps, on_oom=None, model=None):
     """Convergence bookkeeping and one optimiser step for every live structure."""
     S = len(b.counts)
     energy, forces = res["energy"], res["forces"]
@@ -1176,7 +1177,7 @@ def _advance(b: _Batch, res, pos, cell, opt, lay, fmax, max_steps, on_oom=None):
         live = live & ~back
     if opt.uses_context:  # geometry and objective (the same E or E + pV the line searches get as energy=)
         objective = b.cellf.objective(energy, vol if relax_cell else None)
-        kw["ctx"] = StepContext(pos, cell, b.pbc, b.system, b.n_atoms, objective)
+        kw["ctx"] = StepContext(pos, cell, b.pbc, b.system, b.n_atoms, objective, model)
     try:
         dx = opt.step(b.opt_state, lay, x_rows, f_rows, live, **kw)
     except RuntimeError as exc:

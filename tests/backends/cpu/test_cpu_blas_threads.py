@@ -190,3 +190,215 @@ def test_polar_results_do_not_depend_on_thread_count(tmp_path, precision, isa):
         assert runs[t].keys() == runs[1].keys()
         for k in runs[1]:
             assert runs[t][k].tobytes() == runs[1][k].tobytes(), (t, k)
+
+
+# ---- the host neighbour search and the host dispersion follow the model's num_threads (#505) ----
+
+
+def test_omp_threads_scope_sets_and_restores():
+    from turbomace import _core
+
+    before = _core.num_threads()
+    with _core.OmpThreads(3) as scope:
+        assert scope is not None and _core.num_threads() == 3
+        with _core.OmpThreads(2):
+            assert _core.num_threads() == 2
+        assert _core.num_threads() == 3
+    assert _core.num_threads() == before
+    with _core.OmpThreads(0):  # 0: the calling thread's count
+        assert _core.num_threads() == before
+    with pytest.raises(RuntimeError, match="boom"):
+        with _core.OmpThreads(3):
+            raise RuntimeError("boom")
+    assert _core.num_threads() == before
+
+
+def _threads_model(**kw):
+    from support.helpers import make_model
+    from turbomace import load
+    from turbomace.export.mace_export import export_model
+
+    return load(export_model(make_model()), radial="exact", **kw)
+
+
+def _record_threads(monkeypatch, tm):
+    """Wrap the native neighbour searches and the model's host dispersion call: each records the OpenMP count of
+    the calling thread at the moment it runs. Not timing-based, so not flaky."""
+    from turbomace import _core
+
+    seen = {"nl": [], "disp": []}
+    for name in ("neighbor_list", "neighbor_list_batch"):
+        real = getattr(_core, name)
+
+        def wrapper(*a, _real=real, **k):
+            seen["nl"].append(_core.num_threads())
+            return _real(*a, **k)
+
+        monkeypatch.setattr(_core, name, wrapper)
+    state = tm._dispersion_state
+    if state is not None:
+        real_add = state.add_host
+
+        def add_host(*a, **k):
+            seen["disp"].append(_core.num_threads())
+            return real_add(*a, **k)
+
+        monkeypatch.setattr(state, "add_host", add_host)
+    return seen
+
+
+@pytest.mark.parametrize("dispersion", [False, True])
+def test_search_and_dispersion_run_on_the_models_threads(monkeypatch, dispersion):
+    """compute() and the ASE calculator build the neighbour list, and add the host dispersion, on ``num_threads``
+    threads (3 here, while the process default is what the test configuration set), and put the count back."""
+    from support.helpers import sample_structures
+    from turbomace import _core
+    from turbomace.ase import TurboMACECalculator
+
+    kw = {}
+    if dispersion:
+        from turbomace.dispersion import Dispersion
+
+        if not getattr(_core, "has_host_dispersion", False):
+            pytest.skip("no host dispersion in this build")
+        kw["dispersion"] = Dispersion(model="d3", method="pbe", atm=True)
+    tm = _threads_model(num_threads=3, **kw)
+    default = _core.num_threads()
+    seen = _record_threads(monkeypatch, tm)
+    at = sample_structures()[0]
+    tm.compute([at, at.copy()])  # a batch: neighbor_list_batch
+    tm.compute(at)  # one structure: neighbor_list
+    calc = TurboMACECalculator(tm)
+    at.calc = calc
+    at.get_potential_energy()  # the skin list's first build
+    assert seen["nl"] and set(seen["nl"]) == {3}, seen
+    if dispersion:
+        assert len(seen["disp"]) == 3 and set(seen["disp"]) == {3}, seen
+    assert _core.num_threads() == default
+    tm.num_threads = 0  # 0: the calling thread's count again
+    seen["nl"].clear()
+    tm.compute(at)
+    assert seen["nl"] and set(seen["nl"]) == {default}, seen
+
+
+def test_neighbour_list_is_the_same_at_every_thread_count():
+    """The search cuts its work into fixed tasks and writes each task's edges at a fixed offset, so edges, their
+    order and the image indices are the same bits at any thread count (large enough to take every parallel stage:
+    512 atoms, 16384 candidate image points)."""
+    from ase.build import bulk
+    from turbomace import _core
+    from turbomace.neighbors import build_graph
+
+    at = bulk("C", "diamond", a=3.57, cubic=True) * (4, 4, 4)
+    at.rattle(0.05, seed=1)
+    small = bulk("C", "diamond", a=3.57, cubic=True)
+    small.rattle(0.02, seed=2)
+    species_of = lambda z: np.zeros(len(z), dtype=np.int32)  # noqa: E731
+
+    def graphs():
+        out = []
+        for atoms_list in ([at], [at, small, small], [small]):
+            for images in (True, False):
+                g, cells, pbcs = build_graph(atoms_list, 5.0, species_of, images=images)
+                out.append((g.sender, g.receiver, g.shifts, g.positions, np.stack(cells)))
+        return out
+
+    ref = graphs()
+    assert len(ref[0][0]) > 10000
+    for n in (1, 2, 3, 7):
+        with _core.OmpThreads(n):
+            got = graphs()
+        for a, b in zip(ref, got):
+            for x, y in zip(a, b):
+                assert x.dtype == y.dtype and x.tobytes() == y.tobytes(), n
+
+
+DISPERSION_THREADS = r"""
+import json, sys
+import numpy as np
+from ase.build import bulk
+from support.helpers import make_model
+from turbomace import _core, load
+from turbomace.dispersion import Dispersion
+from turbomace.export.mace_export import export_model
+
+kind, engine_threads = sys.argv[1], int(sys.argv[2])
+prog = export_model(make_model())
+at = bulk("C", "diamond", a=3.57, cubic=True) * (3, 3, 3)
+at.set_atomic_numbers(np.random.default_rng(3).choice((1, 6, 8), size=len(at)))
+at.rattle(0.05, seed=3)
+tm = load(prog, radial="exact", dispersion=Dispersion(model=kind, method="pbe", atm=True))
+if engine_threads >= 0:
+    tm.num_threads = engine_threads
+r = tm.compute([at])
+d = np.asarray
+print("@@" + json.dumps({"omp_after": _core.num_threads(),
+                         "e": r["energy"].tolist(), "f": d(r["forces"]).tolist(), "s": d(r["stress"]).tolist()}))
+"""
+
+
+@pytest.mark.parametrize("kind", ["d3", "d4"])
+def test_model_threads_give_the_dispersion_bits_of_that_omp_count(kind):
+    """What is guaranteed (#505). The D3/D4 sums add per-thread partial results in thread order (ATM term, EEQ
+    gradient), so a result depends on the thread count: a model set to n threads in a process started with
+    OMP_NUM_THREADS=1 gives the same bits (search, dispersion and engine) as the default model in a process
+    started with OMP_NUM_THREADS=n, and the calling thread's count is put back. Against another thread count the
+    total agrees to rounding only."""
+    from turbomace import _core
+
+    if not getattr(_core, "has_host_dispersion", False):
+        pytest.skip("no host dispersion in this build")
+    n = 4
+
+    def run(omp, engine_threads=-1):
+        env = python_env({"OMP_NUM_THREADS": str(omp)}, remove=("TM_PROFILE", "TM_NL_PAR") + BLAS_VARS)
+        out = run_python(DISPERSION_THREADS, kind, engine_threads, env=env, timeout=900)
+        return json.loads(out.stdout.split("@@", 1)[1])
+
+    ref, got, one = run(n), run(1, n), run(1)
+    assert got["omp_after"] == 1 and ref["omp_after"] == n
+    for key in ("e", "f", "s"):
+        assert np.array_equal(np.asarray(got[key]), np.asarray(ref[key])), key
+        np.testing.assert_allclose(np.asarray(one[key]), np.asarray(ref[key]), rtol=1e-9, atol=1e-10, err_msg=key)
+
+def test_drivers_run_their_searches_on_the_models_threads(monkeypatch):
+    """The relaxation preconditioner's searches (``StepContext.model``) and the MD close-contact check
+    (``_rejected_of``) also run on the model's ``num_threads`` (#505); without a model they keep the caller's count.
+    PIMD's centroid search and graph builds go through the same ``omp_threads(self.tm)`` scope."""
+    import types
+
+    import torch
+    from ase.build import bulk
+    from turbomace import _core
+    from turbomace.md.driver import _rejected_of
+    from turbomace.relax import Exp
+    from turbomace.relax.optimizers import StepContext
+
+    tm = _threads_model(num_threads=3)
+    default = _core.num_threads()
+    seen = _record_threads(monkeypatch, tm)
+    at = bulk("Ar", "fcc", a=5.3, cubic=True).repeat((2, 2, 2))
+    at.rattle(0.03, seed=1)
+    pos = torch.tensor(at.positions)
+    cell = torch.tensor(at.cell.array)[None]
+    pbc = torch.tensor(at.pbc)[None]
+    sysi = torch.zeros(len(at), dtype=torch.int64)
+
+    def build(model):
+        ctx = StepContext(pos, cell, pbc, sysi, len(at), torch.zeros(1), model)
+        pre = Exp()
+        pre._build(pre.new_state(ctx.n_atoms, 1, ctx.positions), ctx)
+
+    build(tm)
+    n_pre = len(seen["nl"])
+    assert n_pre >= 2 and set(seen["nl"]) == {3}, seen  # r_nn estimate and the graph
+    build(None)
+    assert set(seen["nl"][n_pre:]) == {default} and len(seen["nl"]) > n_pre
+    batch = types.SimpleNamespace(S=1, items=[at], offsets=[0, len(at)])
+    seen["nl"].clear()
+    assert _rejected_of(batch, pos, cell, 5.0, tm) == (None, None)
+    assert seen["nl"] and set(seen["nl"]) == {3}, seen
+    seen["nl"].clear()
+    _rejected_of(batch, pos, cell, 5.0)
+    assert set(seen["nl"]) == {default}
+    assert _core.num_threads() == default
