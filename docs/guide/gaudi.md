@@ -30,6 +30,13 @@ next and form each step's edge vectors and spline locations there from the atoms
 uploads only the displacements (`TM_GAUDI_DGEO=0`, or `model.device_geometry = False`, turns this off). Larger
 lists send only the edges inside r_max, compacted on the host.
 
+For these larger lists a rebuild stalls one step on the host. At 97,556 atoms (MP-0 medium, ASE velocity Verlet,
+0.5 Å skin, 8.4M listed edges, step 0.41 s) it costs 0.30–0.47 s extra (gaudi001, 24 November). That is the
+neighbour search (~0.2 s), the grouping in `graph_prep_edges` (~0.1 s) and the per-edge gathers into the stored
+order. The gathers move rows as opaque items and run on up to 8 threads from 2^20 rows (`take_rows`); with numpy's
+fancy indexing the `(E, 3)` image shifts alone took 0.36 s, and the stall was 0.70–0.99 s. Building the next list
+in the background, as the device-resident loops do, is still to do for this path (#168).
+
 `model.md_nve(atoms, steps, timestep=1.0, skin=0.5, log_interval=0)` runs velocity Verlet (NVE) with the
 displacements and velocities resident on the card. Each step does:
 - the kicks and drift as small kernels;

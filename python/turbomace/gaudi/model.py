@@ -50,6 +50,40 @@ def balanced_chunks(ptr: np.ndarray, n_chunks: int) -> np.ndarray:
     return b[np.concatenate(([True], b[1:] != b[:-1]))].astype(np.int32)
 
 
+GATHER_MIN_ROWS = 1 << 20  # take_rows splits gathers of at least this many rows over threads
+_gather_pool = None
+_gather_lock = threading.Lock()
+
+
+def take_rows(src, idx) -> np.ndarray:
+    """``src[idx]`` along axis 0, bitwise equal, for the host graph arrays of large skin lists (#168).
+
+    Rows move as opaque items (a void view), which is 5-10x faster than numpy's fancy indexing of (E, 3)
+    float64 rows, and from ``GATHER_MIN_ROWS`` rows the gather is split over up to 8 threads (``np.take``
+    releases the GIL). ``idx`` must hold valid row indices (``mode="clip"``; they come from the graph)."""
+    global _gather_pool
+    src = np.ascontiguousarray(src)
+    idx = np.asarray(idx)
+    n = len(idx)
+    out = np.empty((n,) + src.shape[1:], src.dtype)
+    if n == 0 or src.size == 0:
+        return out
+    v = np.dtype((np.void, src.dtype.itemsize * (src.size // len(src))))
+    s, d = src.reshape(len(src), -1).view(v).ravel(), out.reshape(n, -1).view(v).ravel()
+    k = min(8, len(os.sched_getaffinity(0))) if n >= GATHER_MIN_ROWS else 1
+    if k <= 1:
+        np.take(s, idx, out=d, mode="clip")
+        return out
+    with _gather_lock:
+        if _gather_pool is None:
+            from concurrent.futures import ThreadPoolExecutor
+
+            _gather_pool = ThreadPoolExecutor(8, thread_name_prefix="tm-gaudi-gather")
+    b = np.linspace(0, n, k + 1).astype(np.int64)
+    list(_gather_pool.map(lambda i: np.take(s, idx[b[i]:b[i + 1]], out=d[b[i]:b[i + 1]], mode="clip"), range(k)))
+    return out
+
+
 def _sorted_unique(a: np.ndarray, return_index: bool = False):
     """np.unique of an already sorted array (the element-sorted species of a graph), several times cheaper for
     small arrays; any other array goes to np.unique."""
@@ -1474,21 +1508,21 @@ class GaudiModel:
                 full = {"vec": np.empty((3, E), np.float32), "erow": np.empty(E, np.int32), "et": np.empty(E, np.float32),
                         "snd": np.empty(E, np.int32), "sedge": np.empty(E, np.int32), "rptr": np.empty(N + 1, np.int32),
                         "sptr": np.empty(N + 1, np.int32), "order": np.empty(E, np.int32)}
-                rcv, snd = inv[np.asarray(receiver)], inv[np.asarray(sender)]
+                rcv, snd = take_rows(inv, receiver), take_rows(inv, sender)
                 self.rt.graph_prep_edges(pos, rcv, snd, shifts, self.h, self.n_int, full)
                 topo = self._topo = {
                     "version": version, "N": N, "E": E, "species_in": sp_in.copy(), "perm": perm, "species": species,
                     "rcv": np.ascontiguousarray(rcv, np.int32), "snd": np.ascontiguousarray(snd, np.int32),
                     "order": full["order"], "rptr_f": full["rptr"], "sedge_f": full["sedge"], "sptr_f": full["sptr"],
                     "elem": np.ascontiguousarray(lsp, np.int32).copy(), "live": np.empty(E, np.int32)}
-                topo["rs"] = np.ascontiguousarray(topo["rcv"][topo["order"]])  # stored order
-                topo["ss"] = np.ascontiguousarray(topo["snd"][topo["order"]])
+                topo["rs"] = take_rows(topo["rcv"], topo["order"])  # stored order
+                topo["ss"] = take_rows(topo["snd"], topo["order"])
         if topo is not None:
             perm, species = topo["perm"], topo["species"]
             pos = np.ascontiguousarray(np.asarray(positions, np.float64)[perm])
             self._local_elements(species)
             if topo.get("shift_src") is not shifts:  # shifts in stored order (sequential reads)
-                topo["sh"] = np.ascontiguousarray(np.asarray(shifts, np.float64).reshape(-1, 3)[topo["order"]])
+                topo["sh"] = take_rows(np.asarray(shifts, np.float64).reshape(-1, 3), topo["order"])
                 topo["shift_src"] = shifts
                 topo.pop("dg", None)  # new image shifts (a changed cell): the card's reference vectors too
             if self.device_geometry and E < self.DGEO_MAX_EDGES:
@@ -1511,7 +1545,7 @@ class GaudiModel:
             return perm, species, (out, N, E, species, False)
         out = self._out_arrays(N, E, order=True)
         if E:
-            self.rt.graph_prep_edges(pos, inv[np.asarray(receiver)], inv[np.asarray(sender)], shifts,
+            self.rt.graph_prep_edges(pos, take_rows(inv, receiver), take_rows(inv, sender), shifts,
                                      self.h, self.n_int, out, elem=lsp if self._z_any else None)
         else:
             out["rptr"][:] = 0
