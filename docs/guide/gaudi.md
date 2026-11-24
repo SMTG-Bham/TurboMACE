@@ -182,7 +182,7 @@ with MultiHPU("model.tmace") as pool:           # every assigned card; or cards=
   | 64 × 864 atoms | 373 ms | 2.00× | 3.73× | 6.21× (60 ms) |
   | 16 × 864 | 92.8 ms | 1.91× | 3.46× | 4.87× |
   | 256 × 108 | 92.1 ms | 1.93× | 3.50× | 5.24× |
-  | 32 × 108 | 14.4 ms | 1.10× | 2.36× | 2.81× |
+  | 32 × 108 | 14.4 ms | 1.66–1.77× | 2.36× | 2.81× |
   | 24 mixed Cu cells (one-shot) | 232 ms | 1.82× | 3.36× | 5.24× |
   | 20-step relaxation, 24 mixed Cu | 1.72 s | 1.83× | 2.77× | 4.51× |
   | 20-step relaxation, 12 mixed Cu | 0.87 s | 1.57× | 2.75× | 2.89× |
@@ -192,8 +192,8 @@ with MultiHPU("model.tmace") as pool:           # every assigned card; or cards=
   same CPUs. Twice the work per card does not change this: 128 × 864 atoms (16 cells per card) take 201 ms on 4
   cards and 117 ms on 8 (1.71×), about 6.35× of one 19-core card's 373 ms per 64 cells. What is left is host work
   per card with half the cores, not the caller. The caller's serial work on 8 cards (pack, send, unpickling replies, reassembly) is 1.0 ms of a 6.9 ms
-  call for 32 × 108 and 1.7 ms of 31.6 ms for 32 × 864 (`build/gaudi/s1121/t_caller406.py`). The 2-card
-  32 × 108 figure is low; on 20 November it was 1.6–1.7×.
+  call for 32 × 108 and 1.7 ms of 31.6 ms for 32 × 864 (`build/gaudi/s1121/t_caller406.py`). The 2-card 32 × 108 figure is from a
+  rerun in two warm pools (8.1–8.7 ms); the node run's first pool, still compiling recipes, gave 13.0 ms.
 - **Scaling before #404** (gaudi003, all 8 cards and 152 CPUs, job 1762763, 17 November; medians of 8 calls,
   relaxations of 3; against one card with 19 cores). Batches of equal structures: 64 × 864 atoms 2.03× on 2 cards, 3.79× on 4,
   8.04× on 8 (478 → 60 ms); 16 × 864 2.30×, 4.23×, 6.26×; 256 × 108 2.28×, 3.93×, 5.68×; 32 × 108 1.74×, 2.37×,

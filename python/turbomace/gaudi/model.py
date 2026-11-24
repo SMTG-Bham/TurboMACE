@@ -60,20 +60,18 @@ def take_rows(src, idx) -> np.ndarray:
 
     Rows move as opaque items (a void view), which is 5-10x faster than numpy's fancy indexing of (E, 3)
     float64 rows, and from ``GATHER_MIN_ROWS`` rows the gather is split over up to 8 threads (``np.take``
-    releases the GIL). ``idx`` must hold valid row indices (``mode="clip"``; they come from the graph)."""
+    releases the GIL). Below that, on one CPU, or when an index lies outside ``[0, len(src))`` it is plain
+    ``src[idx]`` (faster for small gathers; raises ``IndexError`` as before for out-of-range edges)."""
     global _gather_pool
     src = np.ascontiguousarray(src)
     idx = np.asarray(idx)
     n = len(idx)
+    k = min(8, len(os.sched_getaffinity(0))) if n >= GATHER_MIN_ROWS else 1
+    if k <= 1 or src.size == 0 or idx.min() < 0 or idx.max() >= len(src):
+        return np.ascontiguousarray(src[idx])
     out = np.empty((n,) + src.shape[1:], src.dtype)
-    if n == 0 or src.size == 0:
-        return out
     v = np.dtype((np.void, src.dtype.itemsize * (src.size // len(src))))
     s, d = src.reshape(len(src), -1).view(v).ravel(), out.reshape(n, -1).view(v).ravel()
-    k = min(8, len(os.sched_getaffinity(0))) if n >= GATHER_MIN_ROWS else 1
-    if k <= 1:
-        np.take(s, idx, out=d, mode="clip")
-        return out
     with _gather_lock:
         if _gather_pool is None:
             from concurrent.futures import ThreadPoolExecutor
