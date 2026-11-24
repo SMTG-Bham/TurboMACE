@@ -130,7 +130,8 @@ def test_metal_polar_compute_and_mps_tensors(cases):
 
 def test_metal_polar_contracts(cases):
     """The polar input checks and the engine's errors reach Python on Metal, and the engine stays usable after an
-    error raised inside a polar op (molecule-in-box electrostatics under ``mixed_periodic``)."""
+    error raised inside a polar op (a periodic system under ``molecule_in_box``); an open molecule under it (the
+    molecule-in-box corrections of the CPU ops, #511) as on the CPU."""
     import copy
 
     from turbomace import load
@@ -146,13 +147,13 @@ def test_metal_polar_contracts(cases):
     p2 = copy.deepcopy(prog)
     for op in p2.ops:
         if op.op in ("lr_feat", "lr_energy"):
-            op.attrs["mode"] = "mixed_periodic"
+            op.attrs["mode"] = "molecule_in_box"
     met2, cpu2 = load(p2, device="metal", precision="fp32"), load(p2, precision="fp32")
+    with pytest.raises(ValueError, match="open systems only"):
+        met2.compute_graph(g, **kw)
     at_m, o_m = singles[1]
     g_m, kw_m = graph_inputs(o_m, [at_m])
-    with pytest.raises(ValueError, match="molecule-in-box"):
-        met2.compute_graph(g_m, **kw_m)
-    _against_cpu([at], cpu2.compute_graph(g, **kw), met2.compute_graph(g, **kw))
+    _against_cpu([at_m], cpu2.compute_graph(g_m, **kw_m), met2.compute_graph(g_m, **kw_m))
 
 
 def test_metal_polar_torchsim_mps(cases):

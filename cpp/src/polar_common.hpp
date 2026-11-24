@@ -29,9 +29,12 @@ constexpr double kY1 = 0.48860251190291992;  // sqrt(3 / (4 pi))
 // e3nn order (y, z, x) of the l = 1 components: component m is Cartesian axis perm(m)
 TM_HD int perm(int m) { return m == 0 ? 1 : (m == 1 ? 2 : 0); }
 
-// pbc_handling codes (lowering: auto 0, realspace 1, pbc 2, slab 3, mixed_periodic 4) and per-system modes
-enum Handling { H_AUTO = 0, H_REALSPACE = 1, H_PBC = 2, H_SLAB = 3, H_MIXED = 4 };
-enum SysMode { S_REAL = 0, S_K = 1, S_KSLAB = 2 };
+// pbc_handling codes (lowering: auto 0, realspace 1, pbc 2, slab 3, mixed_periodic 4, molecule_in_box 5) and
+// per-system modes (S_KMOL: k-space in mace-torch's box around an open system plus graph_longrange's molecule-in-box
+// corrections; the CPU engine only, #511)
+enum Handling { H_AUTO = 0, H_REALSPACE = 1, H_PBC = 2, H_SLAB = 3, H_MIXED = 4, H_MOL = 5 };
+enum SysMode { S_REAL = 0, S_K = 1, S_KSLAB = 2, S_KMOL = 3 };
+constexpr double kCubicMadelung = 2.837297;  // graph_longrange.utils.CUBIC_MADELUNG (checked at export)
 
 // A GTO basis of widths sigma_w and l <= l_max: f_{w,l}(k) = pref[w][l] k^l exp(-sigma_w^2 k^2 / 2), times
 // Y_lm(k) (integral normalisation) and the phase (-i)^l; pref includes graph_longrange's cl_scale.
@@ -118,19 +121,66 @@ TM_HD void pow_phase(double c1, double s1, double c2, double s2, double c3, doub
 }
 
 // ------------------------------------------------------------------------------------------- host only
-inline int system_mode(int handling, const bool* p) {
+// molecule_ok: the backend computes S_KMOL (the CPU engine); the others refuse it
+inline int system_mode(int handling, const bool* p, bool molecule_ok = false) {
   const bool any = p[0] || p[1] || p[2], slab = p[0] && p[1] && !p[2];
+  const auto molecule = [molecule_ok]() {
+    if (!molecule_ok)
+      throw std::invalid_argument("polar: molecule-in-box electrostatics (an open system under pbc_handling "
+                                  "'mixed_periodic' or 'molecule_in_box') run on the CPU engine only");
+    return int(S_KMOL);
+  };
   switch (handling) {
     case H_REALSPACE: return S_REAL;
     case H_PBC: return S_K;
     case H_SLAB: return S_KSLAB;
     case H_MIXED:
-      if (!any)
-        throw std::invalid_argument("polar: molecule-in-box electrostatics (pbc_handling 'mixed_periodic' with an "
-                                    "open system) are not supported");
+      if (!any) return molecule();
       return slab ? S_KSLAB : S_K;
+    case H_MOL:
+      if (any)
+        throw std::invalid_argument("polar: pbc_handling 'molecule_in_box' takes open systems only (no periodic "
+                                    "direction), as mace-torch's calculator");
+      return molecule();
     default: return !any ? S_REAL : (slab ? S_KSLAB : S_K);
   }
+}
+
+// graph_longrange's corrections of a molecule in a periodic box (MonopoleDipoleCorrectionBlock for the energy,
+// CorrectivePotentialBlock for the features): from the system's charge Qt, dipole D = sum (q r + p) and isotropic
+// quadrupole T = sum (q |r|^2 + 2 p.r), the potential and field at r of
+//   dE/dq = a Qt + b (4 pi D.r - 2 pi T - 2 pi Qt |r|^2),  dE/dp = 4 pi b (D - Qt r),
+// a = Madelung C' / V^e, b = C' / (3 V), C' = field constant / (4 pi). graph_longrange takes the box length as
+// V^0.3333 for the energy and V^0.333333 for the features (e); E = sum (q dE/dq + p.dE/dp) / 2.
+struct MolMoments {
+  double Qt = 0, D[3] = {0, 0, 0}, T = 0;
+};
+// moments of n atoms' multipoles q (row i at q + i * stride: [q, p_y, p_z, p_x] for ld = 1) at positions r(i)
+template <class R>
+MolMoments mol_moments(int64_t n, int ld, const double* q, int64_t stride, R&& r) {
+  MolMoments M;
+  for (int64_t i = 0; i < n; ++i) {
+    const double* x = r(i);
+    const double* qi = q + i * stride;
+    const double p[3] = {ld ? qi[3] : 0.0, ld ? qi[1] : 0.0, ld ? qi[2] : 0.0};
+    M.Qt += qi[0];
+    for (int k = 0; k < 3; ++k) M.D[k] += qi[0] * x[k] + p[k];
+    M.T += qi[0] * (x[0] * x[0] + x[1] * x[1] + x[2] * x[2]) + 2 * (p[0] * x[0] + p[1] * x[1] + p[2] * x[2]);
+  }
+  return M;
+}
+// the coefficients a, b of a box of volume vol
+inline void mol_coeffs(double C, double vol, double e, double& a, double& b) {
+  const double Cp = C / (4 * kPi);
+  a = kCubicMadelung * Cp / std::pow(vol, e);
+  b = Cp / (3 * vol);
+}
+// potential V and Cartesian field (dE/dp) at r: out = [V, x, y, z]
+inline void mol_field(const MolMoments& M, double a, double b, const double* r, double* out) {
+  const double r2 = r[0] * r[0] + r[1] * r[1] + r[2] * r[2];
+  const double Dr = M.D[0] * r[0] + M.D[1] * r[1] + M.D[2] * r[2];
+  out[0] = a * M.Qt + b * (4 * kPi * Dr - 2 * kPi * M.T - 2 * kPi * M.Qt * r2);
+  for (int k = 0; k < 3; ++k) out[1 + k] = 4 * kPi * b * (M.D[k] - M.Qt * r[k]);
 }
 
 // What kvectors found for one cell. Every k-vector is k = n1 b1 + n2 b2 + n3 b3, so e^{i k.r} is the product of

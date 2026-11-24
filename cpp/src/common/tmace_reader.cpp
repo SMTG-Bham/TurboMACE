@@ -846,7 +846,7 @@ Lowered lower_parsed(const J& prog, const TensorLookup& lookup, bool fuse) {
       B.flat_irreps("irreps_in", a.at("irreps_in"));
       if (k == "lr_feat") B.flat_irreps("irreps_out", a.at("irreps_out"));
       static const std::map<std::string, int64_t> kModes = {
-          {"auto", 0}, {"realspace", 1}, {"pbc", 2}, {"slab", 3}, {"mixed_periodic", 4}};
+          {"auto", 0}, {"realspace", 1}, {"pbc", 2}, {"slab", 3}, {"mixed_periodic", 4}, {"molecule_in_box", 5}};
       const auto mode = kModes.find(a.at("mode").s());
       if (mode == kModes.end()) throw std::runtime_error("tmace: unknown pbc_handling " + a.at("mode").s());
       B.i1("mode", mode->second);

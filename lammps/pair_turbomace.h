@@ -1,8 +1,11 @@
 /* LAMMPS pair style for TurboMACE (#40).
 
    pair_style turbomace model.tmace [precision fp32|fp64] [chunk N] [device cuda|metal|cpu|auto]
-              [gpu_aware yes|no|auto] [ghbuf yes|no|auto]
+              [gpu_aware yes|no|auto] [ghbuf yes|no|auto] [charge Q] [spin S]
    pair_coeff * * El1 El2 ...      (one element symbol per atom type)
+
+   charge and spin (the whole structure's total charge and spin multiplicity) are for polar models (#429), which
+   run on CUDA in a box periodic in all three directions, without an external field; the box is read every step.
 
    The .tmace file is read natively (libturbomace_lammps.so, no Python) onto the rank's GPU; each step runs the
    CUDA engine on the rank's owned and ghost atoms through the C table of turbomace/lammps_api.h. Before every

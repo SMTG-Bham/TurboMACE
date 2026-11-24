@@ -91,8 +91,24 @@ Each structure in a batch is evaluated as mace-torch evaluates it alone (`pbc_ha
 
 mace-torch decides per batch instead: one periodic structure sends every structure of the batch through
 k-space. TurboMACE's per-structure rule gives every structure the result it would have alone. Models exported
-with an explicit `pbc_handling` (`realspace`, `pbc`, `slab`, `mixed_periodic`) keep it. Molecule-in-box
-corrections (an open system under `mixed_periodic`) are not implemented and raise `ValueError`.
+with an explicit `pbc_handling` (`realspace`, `pbc`, `slab`, `mixed_periodic`, `molecule_in_box`) keep it; set it
+on the mace-torch model before exporting (`model.set_electrostatic_pbcs("mixed_periodic")`).
+
+**Molecule in a box** (#511). An open structure (no periodic flag) under `mixed_periodic` or `molecule_in_box` is
+evaluated as mace-torch evaluates it: a k-space sum in a periodic box plus
+graph_longrange's corrections for an isolated system in that box (Makov and Payne; Dabo et al.): the total charge
+(cubic Madelung constant), the total dipole and the isotropic quadrupole, in the energy and, as a potential and
+field at each atom, in the field features. The box is the one mace-torch builds for an open structure: along x, y
+and z, the extent of the atoms plus `2 r_max + 1` Angstrom. The cell given with the structure (`atoms.cell`,
+`cells=`) is not used, as in mace-torch's calculator. Forces are the derivatives at a fixed box, as in mace-torch;
+the box follows the atoms that span the extent, so in MD or a relaxation the energy is not exactly conserved
+when those atoms move. The strain derivative (`dE_dstrain`, mace-torch's virials) strains the box with the
+atoms; `compute` reports no stress for open structures. `molecule_in_box` refuses a structure with a periodic
+direction (`ValueError`), as mace-torch's calculator does. Only the CPU engine (and Metal, which runs the CPU's
+polar ops) computes this case; CUDA raises `ValueError`. mace-torch's torch-sim model takes the state's cell
+instead of the box, so for open systems under these handlings it differs from mace-torch's calculator and from
+TurboMACE. Under `pbc` and `slab`, an open structure still runs in k-space in the cell given with it (a zero cell
+raises), whereas mace-torch's calculator uses its box around the atoms there too; the two then differ.
 
 Both sums are quadratic in the number of atoms, as in mace-torch: the k-space cutoff is fixed by the model's
 Gaussian widths, so the number of k-vectors grows with the cell volume. Every k-vector is an integer combination
@@ -157,8 +173,9 @@ the same bits.
   sums take the CPU's time. Forces and the virial of a polar model are float64 host sums, also with
   `TM_GPU_FORCES=1`; `compute_torch` on MPS tensors copies the float32 inputs to the host and writes float32
   outputs back.
-- Not in `pair_style turbomace`. With `domains=` (CUDA, fully periodic) they run without an external field (#427;
-  see {doc}`large-systems`).
+- In `pair_style turbomace` on CUDA only, in a box periodic in all three directions, with the total charge and spin
+  as keywords and no external field (#448; {doc}`lammps`). With `domains=` (CUDA, fully periodic) they run without
+  an external field (#427; see {doc}`large-systems`).
 - Multipoles and field features beyond l = 1 are not supported (graph_longrange's real-space evaluator stops
   there too).
 
