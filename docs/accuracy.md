@@ -442,7 +442,7 @@ errors you can meet:
 | A `.tmace` file written by a newer TurboMACE | `ValueError` |
 | A polar model without `cells` and `pbc`, non-finite charge, spin or field; an open system under `pbc_handling="mixed_periodic"` or `"molecule_in_box"` (molecule in box) on CUDA; a periodic system under `"molecule_in_box"` | `ValueError` |
 | A polar model with an external field under `domains=` | `NotImplementedError` |
-| A polar model in `pair_style turbomace` | LAMMPS error |
+| A polar model in `pair_style turbomace` on the CPU or Metal engine, with `turbomace/kk`, in a box not periodic in all three directions, or with per-atom virials | LAMMPS error |
 
 After a geometry error the model stays usable. A CUDA out-of-memory error is raised as
 `torch.cuda.OutOfMemoryError` and also leaves the model usable; `compute`, `relax` and `md` catch it

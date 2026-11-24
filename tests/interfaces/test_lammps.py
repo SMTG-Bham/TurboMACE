@@ -223,9 +223,42 @@ run 0
         assert dp < max(1e-6, 1e-9 * np.abs(p_ref).max()), (n, dp, np.abs(p_ref).max())
 
 
+def test_lammps_polar_keywords_on_the_cpu(tmp_path, model_path):
+    """What the CPU plugin decides for polar models (#511): a polar model is refused with device cpu (the CPU engine
+    has no long-range sums over ranks), charge and spin are refused for a model that is not polar, and a spin
+    multiplicity below 1 is refused."""
+    PLUGIN, RUN, extra = lammps_variant("cpu")
+    from ase.io import write
+
+    path, order, atoms = _polar_case(tmp_path)
+    write(tmp_path / "plain.lmp", lammps_structure(), format="lammps-data", specorder=["H", "C", "O"], masses=True)
+
+    def run(data, model, keywords, elements):
+        script = f"""units metal
+atom_style atomic
+boundary p p p
+atom_modify map array
+read_data {data}
+plugin load {PLUGIN}
+pair_style turbomace {model} precision fp64 {extra} {keywords}
+pair_coeff * * {elements}
+run 0
+"""
+        rc, log = run_lammps(tmp_path, 1, script, RUN, check=False)
+        return rc, [l for l in log.splitlines() if "ERROR" in l], log
+
+    for data, model, keywords, elements, message in (
+            ("data.lmp", path, "charge 2.0", " ".join(order), "run on CUDA only"),
+            ("plain.lmp", model_path(), "charge 1.0", "H C O", "charge and spin apply to polar models"),
+            ("plain.lmp", model_path(), "spin 0.5", "H C O", "spin is a multiplicity, at least 1")):
+        rc, errors, log = run(data, model, keywords, elements)
+        assert rc != 0 and any(message in l for l in errors), (keywords, errors or log[-3000:])
+
+
 def test_lammps_polar_model_needs_cuda_and_a_periodic_box(tmp_path):
-    """Polar models run on the CUDA engine only (the CPU engine has no long-range sums over ranks) and in a box
-    periodic in all three directions (the real-space sums of open and slab boxes need every atom on every rank)."""
+    """Polar models run on the CUDA engine only (the CPU engine has no long-range sums over ranks; the CPU plugin's
+    refusal is test_lammps_polar_keywords_on_the_cpu) and in a box periodic in all three directions (the real-space
+    sums of open and slab boxes need every atom on every rank)."""
     PLUGIN, RUN, extra = lammps_variant("staged")
     from ase.io import write
 
@@ -251,9 +284,6 @@ run 0
     rc, log = run_lammps(tmp_path, 1, script("p p f", "box.lmp", extra), RUN, check=False)
     errors = [l for l in log.splitlines() if "ERROR" in l]
     assert rc != 0 and any("periodic in all three directions" in l for l in errors), errors or log[-3000:]
-    rc, log = run_lammps(tmp_path, 1, script("p p p", "data.lmp", "device cpu"), RUN, check=False)
-    errors = [l for l in log.splitlines() if "ERROR" in l]
-    assert rc != 0 and any("run on CUDA only" in l for l in errors), errors or log[-3000:]
 
 
 @pytest.mark.parametrize("ranks", [1, 2])
