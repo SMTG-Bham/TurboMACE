@@ -677,6 +677,22 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### Gaudi2: device-resident loops rebuild their skin lists on a thread (#168, step 2)
+
+- **What.** `md_nve`, `md_nvt` and `relax_fire` start preparing the next skin list (neighbour list, grouping,
+  device-geometry arrays: about 11.6 ms at 864 atoms) on a background thread once an atom has moved 0.6 of half the
+  skin, keep stepping on the current list, and swap the new one in when it is ready: u on the card becomes the
+  positions minus the new reference (waited for if the skin runs out first; rebuilt at once if the atoms have
+  already moved half the skin from the new reference). A build starts only after a resident replay, so the steps it
+  overlaps replay without the dry pass and read none of the model state it writes.
+  `model.resident_async_rebuild = False` turns it off; `model.last_resident_stats` counts rebuilds and swaps.
+- **Accuracy.** Against the synchronous rebuild over 200 steps (864 atoms, 300 K): 2e-7 Å
+  (`test_md_async_rebuild_follows_sync`); FIRE still takes the driver's steps (1.5e-7 Å).
+- **Speed** (gaudi005, MP-0 medium, 1 fs, in one process): `md_nve` 5.42 → 4.73 ms per step at 864 atoms
+  (1.33 → 1.25 at 108). With it, 864 atoms: NVE 4.81, Langevin 4.93, Bussi 5.09 ms per step against 7.18 ms
+  through `turbomace.md.MD`; `relax_fire` 4.90 against 8.15 ms through `Relaxation`. The card step alone is about
+  4.1 ms.
+
 ### Gaudi2: FIRE relaxation with the displacements on the card; MD replays without the dry pass (#168, step 4)
 
 - **`GaudiModel.relax_fire(atoms, fmax=0.01, steps=1500, optimizer=None, skin=0.5)`** (`gaudi/md_device.py`):

@@ -1308,6 +1308,7 @@ def test_md_resident_fast_replay_bitwise(model):
     Stationary(a)
     out = []
     try:
+        model.resident_async_rebuild = False  # (an asynchronous swap changes the list's reference: not bitwise)
         for fast in (True, False):
             model.resident_fast_replay = fast
             b, c = a.copy(), a.copy()
@@ -1315,7 +1316,7 @@ def test_md_resident_fast_replay_bitwise(model):
             lc = model.md_nvt(c, 40, Langevin(0.02), 900, timestep=2.0, skin=0.3, log_interval=10)
             out.append((b.positions, b.get_velocities(), lb, c.positions, lc))
     finally:
-        model.resident_fast_replay = True
+        model.resident_fast_replay = model.resident_async_rebuild = True
     (p1, v1, l1, q1, m1), (p2, v2, l2, q2, m2) = out
     assert np.array_equal(p1, p2) and np.array_equal(v1, v2) and l1 == l2
     assert np.array_equal(q1, q2) and m1 == m2
@@ -1336,7 +1337,32 @@ def test_relax_fire_on_card_matches_driver(model):
     ref = Relaxation(model, optimizer=FIRE(), cell=NoCell()).run(a.copy(), fmax=0.02, steps=500)
     assert r["converged"] and ref.converged and r["steps"] == ref.steps and r["rebuilds"] >= 1
     d, _ = find_mic(b.positions - ref.atoms.positions, b.cell, b.pbc)
-    assert np.abs(d).max() < 1e-6  # measured ~1e-14
+    assert np.abs(d).max() < 1e-6  # 1e-14 with synchronous rebuilds; asynchronous swaps (other references) 1.5e-7
     assert abs(r["energy"] - ref.energy) < 1e-6 * len(a) and r["fmax"] < 0.02
     with pytest.raises(TypeError, match="FIRE"):
         model.relax_fire(a.copy(), optimizer=LBFGS())
+
+
+def test_md_async_rebuild_follows_sync(model):
+    """The asynchronous skin-list rebuild of the device-resident loops (#168: the next list prepared on a thread from
+    0.6 of half the skin, swapped in when ready) follows the synchronous rebuild's trajectory to float32 rounding
+    (200 steps, 864 atoms, 300 K; measured 2e-7 A), and most lists are swapped in from the thread."""
+    from ase.geometry import find_mic
+    from ase.md.velocitydistribution import MaxwellBoltzmannDistribution, Stationary
+
+    a = atoms_of("mp0_864")[0]
+    MaxwellBoltzmannDistribution(a, temperature_K=300, rng=np.random.default_rng(1))
+    Stationary(a)
+    out, stats = [], []
+    try:
+        for asy in (True, False):
+            model.resident_async_rebuild = asy
+            b = a.copy()
+            model.md_nve(b, 200, timestep=1.0)
+            out.append(b)
+            stats.append(dict(model.last_resident_stats))
+    finally:
+        model.resident_async_rebuild = True
+    d, _ = find_mic(out[0].positions - out[1].positions, a.cell, a.pbc)
+    assert np.abs(d).max() < 1e-5 and np.abs(out[0].get_velocities() - out[1].get_velocities()).max() < 1e-5
+    assert stats[0]["async_swaps"] >= stats[0]["rebuilds"] // 2 > 0 and stats[1]["async_swaps"] == 0

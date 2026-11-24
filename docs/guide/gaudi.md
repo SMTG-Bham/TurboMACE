@@ -52,8 +52,13 @@ batches still go through `turbomace.md.MD`.
 
 `model.relax_fire(atoms, fmax=0.01, steps=1500, optimizer=None, skin=0.5)` relaxes one structure at fixed cell
 with `turbomace.relax.FIRE`, the displacements resident on the card. It takes the same steps as
-`Relaxation(model, optimizer=FIRE(), cell=NoCell())` (positions agree to 1e-14 Å) at 1.80 against 3.21 ms per
-step for 108 atoms and 5.33 against 7.54 ms for 864. It updates `atoms` and returns a dict (energy, forces, fmax,
+`Relaxation(model, optimizer=FIRE(), cell=NoCell())` (positions agree to 1.5e-7 Å) at 1.82 against 2.73 ms per
+step for 108 atoms and 4.90 against 8.15 ms for 864.
+
+The three device-resident loops prepare the next skin list on a background thread once an atom has moved 0.6 of
+half the skin and swap it in when it is ready, so a rebuild (about 12 ms at 864 atoms) no longer stalls a step:
+`md_nve` at 864 atoms takes 4.8 ms per step against a card step of about 4.1 ms (`model.resident_async_rebuild =
+False` rebuilds in line; `model.last_resident_stats` counts rebuilds and swaps). It updates `atoms` and returns a dict (energy, forces, fmax,
 steps, converged, rebuilds). Other optimisers, variable cells and batches still go through `turbomace.relax`.
 
 `device="hpu"` needs `precision="fp32"` and the default spline options (`radial="spline"`, default

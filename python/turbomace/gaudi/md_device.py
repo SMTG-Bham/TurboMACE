@@ -123,6 +123,8 @@ class _Resident:
     time), the displacements u on the card (``dU``, rows of 4 in the element-sorted order) and the force step
     through the device-geometry plan reading u in place."""
 
+    ASYNC_START = 0.6  # the asynchronous rebuild starts when an atom has moved this fraction of half the skin
+
     def __init__(self, model, atoms, skin: float, what: str):
         from ..neighbors import SkinGraphBuilder
 
@@ -141,22 +143,96 @@ class _Resident:
         self.builder = SkinGraphBuilder(model.r_max, model.species_of, skin=skin)
         self.dU = model.buf.get("dg_ures", 16 * self.N)
         self.perm = self.sp = self.up = self.x0 = None
-        self.rebuilds = 0
+        self.rebuilds = self.swaps = 0
+        self.async_rebuild = model.resident_async_rebuild
+        self.pending, self._pool = None, None
 
-    def rebuild(self, pos) -> None:
-        """A new skin list from float64 positions (a new version, so a new reference x0); u restarts from zero."""
+    def prepare(self, pos):
+        """Host part of a rebuild from float64 positions (input order): the skin list and its device-geometry
+        arrays, for :meth:`install`. Runs on a background thread for the asynchronous rebuild (``start``): between
+        rebuilds the resident steps replay their plan without reading what this writes (_replay_resident)."""
         model = self.model
         self.builder._ref = None  # always a new version: the reference x0 moves with the list
         g, _, _ = self.builder(_with_positions(self.atoms, pos))
-        model._dg_resident = False
         perm, sp, up = model._graph_edges_host(g.positions, g.species, g.sender, g.receiver, g.shifts,
                                                version=int(g.version))
-        dg = up[0]
-        if not dg.get("_dgeo"):
+        if not up[0].get("_dgeo"):
             raise ValueError("the skin list is too large for the device geometry (DGEO_MAX_EDGES)")
-        self.perm, self.sp, self.up, self.x0 = perm, sp, up, dg["x0"].copy()
-        self.rt.h2d(np.zeros((self.N, 4), np.float32), self.dU)
+        return perm, sp, up
+
+    def install(self, prepared, pos=None) -> float:
+        """Make a prepared list current. u on the card becomes ``pos`` (input order; default: the list's own
+        positions, u = 0) minus the new reference; returns the largest |u|. The atom order (by element, stable) is
+        the same for every list of one structure."""
+        perm, sp, up = prepared
+        if self.perm is not None and not np.array_equal(perm, self.perm):
+            raise RuntimeError("the element-sorted atom order changed between skin lists")
+        self.model._dg_resident = False
+        self.perm, self.sp, self.up, self.x0 = perm, sp, up, up[0]["x0"].copy()
         self.rebuilds += 1
+        if pos is None:
+            self.rt.h2d(np.zeros((self.N, 4), np.float32), self.dU)
+            return 0.0
+        u = np.asarray(pos, np.float64)[perm] - self.x0
+        self.rt.h2d(self.to_sorted_rows(u), self.dU)
+        return float(np.sqrt(np.einsum("ij,ij->i", u, u).max())) if self.N else 0.0
+
+    def rebuild(self, pos) -> None:
+        """A new skin list from float64 positions (a new version, so a new reference x0); u restarts from zero."""
+        self.install(self.prepare(pos))
+
+    def start(self, pos) -> None:
+        """Begin preparing the next list from ``pos`` on a background thread (asynchronous rebuild, #168)."""
+        from concurrent.futures import ThreadPoolExecutor
+
+        if self._pool is None:
+            self._pool = ThreadPoolExecutor(1, thread_name_prefix="tm-gaudi-rebuild")
+        self.pending = self._pool.submit(self.prepare, np.array(pos, np.float64))
+
+    def step_list(self, u_sorted: np.ndarray, skin: float):
+        """The skin check after a drift, with ``u_sorted`` the displacements just read back (element-sorted order):
+        returns the positions (input order) if a list was swapped in or rebuilt, else None. With the asynchronous
+        rebuild a new list is started once an atom has moved ``ASYNC_START`` of half the skin and swapped in when it
+        is ready (or waited for when the skin runs out); if the atoms have moved half the skin from the new list's
+        reference by then, it is rebuilt at once."""
+        umax = float(np.sqrt(np.einsum("ij,ij->i", u_sorted, u_sorted).max())) if self.N else 0.0
+        # start only after a resident replay of the current list: the steps that overlap the build then replay
+        # without the dry pass (_replay_resident), which reads none of the model state the build writes
+        if (self.async_rebuild and self.pending is None and 2.0 * umax >= self.ASYNC_START * skin
+                and self.model._replay_last is not None and self.model._replay_last[0] is self.up):
+            self.start(self.positions_from(u_sorted))
+        if self.pending is not None and (self.pending.done() or 2.0 * umax >= skin):
+            prepared, self.pending = self.pending.result(), None
+            pos = self.positions_from(u_sorted)
+            if 2.0 * self.install(prepared, pos) < skin:
+                self.swaps += 1
+                return pos
+            self.rebuild(pos)
+            return pos
+        if 2.0 * umax >= skin:
+            pos = self.positions_from(u_sorted)
+            self.rebuild(pos)
+            return pos
+        return None
+
+    def positions_from(self, u_sorted) -> np.ndarray:
+        pos = np.empty((self.N, 3))
+        pos[self.perm] = self.x0 + u_sorted
+        return pos
+
+    def to_sorted_rows(self, a_sorted) -> np.ndarray:
+        r = np.zeros((self.N, 4), np.float32)
+        r[:, :3] = a_sorted
+        return r
+
+    def close(self) -> None:
+        self.model.last_resident_stats = {"rebuilds": self.rebuilds - 1, "async_swaps": self.swaps}
+        if self.pending is not None:
+            self.pending.result()
+            self.pending = None
+        if self._pool is not None:
+            self._pool.shutdown(wait=True)
+            self._pool = None
 
     def to_sorted(self, a) -> np.ndarray:
         r = np.zeros((self.N, 4), np.float32)
@@ -243,29 +319,27 @@ def _run(model, atoms, steps, timestep, skin, log_interval, thermostat=None, tem
         args_kd = [F_addr, dIM, dV, dU]
     nd_k = rt.node(k_k, space, [_fbits(0.5 * dt), N], [t3, t4, t4], 2)
     ubuf, vbuf = np.empty((N, 4), np.float32), np.empty((N, 4), np.float32)
-    for step in range(1, steps + 1):
-        nstep = step0 + step
-        if kind == "langevin":
-            rt.h2d(to_sorted(noise.langevin(nstep)), dETA)
-        elif kind == "bussi":
-            rt.h2d(np.full(64, state["alpha"], np.float32), dA)
-            state["alpha"] = 1.0
-        rt.launch(nd_kd, args_kd)
-        uh = rt.d2h(dU, ubuf)[:, :3].astype(np.float64)
-        umax = float(np.sqrt(np.einsum("ij,ij->i", uh, uh).max()))
-        if 2.0 * umax >= skin:
-            pos, v = host_state()
-            rebuild(pos)
-            rt.h2d(to_sorted(v), dV)
-        epot = forces()
-        rt.launch(nd_k, [F_addr, dIM, dV])
-        if kind == "bussi":  # rescaled by the next step's first kernel (or by host_state)
-            vs = rt.d2h(dV, vbuf)[:, :3].astype(np.float64)
-            k = 0.5 * float((masses[R.perm][:, None] * vs * vs).sum())
-            state["alpha"] = noise.bussi_alpha(k, nstep)
-        if (log_interval and step % log_interval == 0) or step == steps:
-            _, v = host_state()
-            log.append((step, epot, 0.5 * float((masses[:, None] * v * v).sum())))
+    try:
+        for step in range(1, steps + 1):
+            nstep = step0 + step
+            if kind == "langevin":
+                rt.h2d(to_sorted(noise.langevin(nstep)), dETA)
+            elif kind == "bussi":
+                rt.h2d(np.full(64, state["alpha"], np.float32), dA)
+                state["alpha"] = 1.0
+            rt.launch(nd_kd, args_kd)
+            R.step_list(rt.d2h(dU, ubuf)[:, :3].astype(np.float64), skin)  # v stays: the atom order never changes
+            epot = forces()
+            rt.launch(nd_k, [F_addr, dIM, dV])
+            if kind == "bussi":  # rescaled by the next step's first kernel (or by host_state)
+                vs = rt.d2h(dV, vbuf)[:, :3].astype(np.float64)
+                k = 0.5 * float((masses[R.perm][:, None] * vs * vs).sum())
+                state["alpha"] = noise.bussi_alpha(k, nstep)
+            if (log_interval and step % log_interval == 0) or step == steps:
+                _, v = host_state()
+                log.append((step, epot, 0.5 * float((masses[:, None] * v * v).sum())))
+    finally:
+        R.close()
     if noise is not None:
         noise.close()
     pos, v = host_state()
@@ -314,46 +388,47 @@ def fire(model, atoms, fmax: float = 0.01, steps: int = 1500, optimizer=None, sk
     u, v = np.zeros((N, 3)), np.zeros((N, 3))  # element-sorted order, as on the card
     dt, a, n, fresh = float(opt.dt0), float(opt.astart), 0, True
     k, converged = 0, False
-    while True:
-        energy = R.forces()
-        f = rt.d2h(model.buf.get("F", 12 * N), fbuf).astype(np.float64)  # the force step's buffer (after it ran)
-        fa = float(np.sqrt(np.einsum("ij,ij->i", f, f).max())) if N else 0.0
-        if not (np.isfinite(energy) and np.isfinite(fa)):
-            break
-        if fa < fmax:
-            converged = True
-            break
-        if k >= steps:
-            break
-        if not fresh:  # turbomace.relax.optimizers.FIRE.step for one live system
-            if float((f * v).sum()) > 0:
-                fn = max(float(np.sqrt((f * f).sum())), 1e-300)
-                v = (1 - a) * v + (a * float(np.sqrt((v * v).sum())) / fn) * f
-                if n + 1 > opt.n_min:
-                    dt, a = min(dt * opt.finc, opt.dtmax), a * opt.fa
-                n += 1
-            else:
-                v[:] = 0.0
-                n, a, dt = 0, float(opt.astart), dt * opt.fdec
-        fresh = False
-        v = v + dt * f
-        dr = dt * v
-        dr *= min(opt.maxstep / max(float(np.sqrt((dr * dr).sum())), 1e-300), 1.0)
-        u += dr
-        k += 1
-        if 2.0 * float(np.sqrt(np.einsum("ij,ij->i", u, u).max())) >= skin:
-            pos, vin = np.empty((N, 3)), np.empty((N, 3))
-            pos[R.perm], vin[R.perm] = R.x0 + u, v
-            R.rebuild(pos)
-            u[:], v = 0.0, vin[R.perm]
-        else:
-            urow[:, :3] = u
-            rt.h2d(urow, R.dU)
+    try:
+        while True:
+            energy = R.forces()
+            f = rt.d2h(model.buf.get("F", 12 * N), fbuf).astype(np.float64)  # the force step's buffer (after it ran)
+            fa = float(np.sqrt(np.einsum("ij,ij->i", f, f).max())) if N else 0.0
+            if not (np.isfinite(energy) and np.isfinite(fa)):
+                break
+            if fa < fmax:
+                converged = True
+                break
+            if k >= steps:
+                break
+            if not fresh:  # turbomace.relax.optimizers.FIRE.step for one live system
+                if float((f * v).sum()) > 0:
+                    fn = max(float(np.sqrt((f * f).sum())), 1e-300)
+                    v = (1 - a) * v + (a * float(np.sqrt((v * v).sum())) / fn) * f
+                    if n + 1 > opt.n_min:
+                        dt, a = min(dt * opt.finc, opt.dtmax), a * opt.fa
+                    n += 1
+                else:
+                    v[:] = 0.0
+                    n, a, dt = 0, float(opt.astart), dt * opt.fdec
+            fresh = False
+            v = v + dt * f
+            dr = dt * v
+            dr *= min(opt.maxstep / max(float(np.sqrt((dr * dr).sum())), 1e-300), 1.0)
+            u += dr
+            k += 1
+            pos = R.step_list(u, skin)
+            if pos is None:
+                urow[:, :3] = u
+                rt.h2d(urow, R.dU)
+            else:  # a new list: u (already on the card) is relative to its reference; v stays (same atom order)
+                u = pos[R.perm] - R.x0
+    finally:
+        R.close()
     pos, forces = np.empty((N, 3)), np.empty((N, 3))
     pos[R.perm], forces[R.perm] = R.x0 + u, f
     atoms.positions = pos
     return {"energy": energy, "forces": forces, "fmax": fa, "steps": k, "converged": converged,
-            "rebuilds": R.rebuilds - 1}
+            "rebuilds": R.rebuilds - 1, "async_swaps": R.swaps}
 
 
 class _Noise:
