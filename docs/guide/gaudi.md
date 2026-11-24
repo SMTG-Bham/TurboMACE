@@ -288,6 +288,12 @@ res = DomainSystem(tm, own, Comm()).compute()      # energy (all ranks), forces 
     on a Synapse stream. The unique id goes through gloo (`build/gaudi/dd/hccl_smoke.py`).
     - **Measured** (two cards of gaudi004): data arrives intact at 33.7 GB/s from 16 MB up, and communicator
       setup is negligible.
+    - **Grouped two-way exchange** (gaudi001, 24 November, `build/gaudi/dd/hccl_group.py`): every rank posts a
+      send and a receive in each direction in one `hcclGroupStart`/`hcclGroupEnd`, in `Comm.exchange`'s direction
+      order. On 2 cards both directions go to the same peer, as in the periodic 1×1×2 grid, so each pair carries
+      two messages each way; HCCL matches them by posting order. Messages of 29 + 13 MB arrive intact in 1.27 ms
+      on 2 cards (32 GB/s per rank) and 0.92 ms on an 8-card ring (44.5 GB/s); 1 + 0.25 MB take 0.09 ms. Two
+      separate group rounds, one per direction, cost the same.
     - **What it would save.** One exchange of MP-0 medium's conv input (512 floats per atom) for 14k ghosts is
       29 MB, about 0.9 ms. Gathering and scattering the rows on the card and sending them through HCCL would
       remove most of the 0.26 s of staging, at most about 1.9× on 2 cards at 131k atoms. That is an upper
