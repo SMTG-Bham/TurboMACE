@@ -181,16 +181,17 @@ inline Vec3 edge_displacement(const double* x, Vec3 xi, const Edge& e, const dou
 constexpr long long kBruteForceLimit = 1LL << 22;
 
 // The image-site admission limit (#490), the rule of the neighbour search's (turbomace::nl_point_limit): 2^31 - 1,
-// or TM_NL_MAX_POINTS when that is a larger whole number (smaller or malformed values are ignored).
-long long image_site_limit() {
-  constexpr long long kDefault = (1LL << 31) - 1;
+// or 2^28 when the cell is thin for the cutoff (a direction needs more than one image on each side), or
+// TM_NL_MAX_POINTS when that is a larger whole number (smaller or malformed values are ignored).
+long long image_site_limit(bool thin) {
+  const long long base = thin ? (1LL << 28) : (1LL << 31) - 1;
   const char* v = std::getenv("TM_NL_MAX_POINTS");
   if (v != nullptr && v[0] != '\0') {
     char* end = nullptr;
     const long long x = std::strtoll(v, &end, 10);
-    if (end != v && *end == '\0' && x > kDefault) return x;
+    if (end != v && *end == '\0' && x > base) return x;
   }
-  return kDefault;
+  return base;
 }
 
 // Build the band-ordered graph. Returns the smallest r^2 among the edges.
@@ -216,7 +217,7 @@ double build_graph(const Lattice& lattice, const double* x, std::size_t n,
   // #490: the image sites (images x atoms) the builders visit are admitted before anything is allocated, with the
   // neighbour search's limit; the brute-force candidate count (sites x atoms) saturates instead of overflowing.
   long long sites = 0;
-  const long long sites_limit = image_site_limit();
+  const long long sites_limit = image_site_limit(range[0] > 1 || range[1] > 1 || range[2] > 1);
   if (__builtin_mul_overflow(images, static_cast<long long>(n), &sites) || sites > sites_limit) {
     char text[384];
     std::snprintf(text, sizeof text,

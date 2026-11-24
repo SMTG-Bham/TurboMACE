@@ -49,9 +49,14 @@ void neighbor_list_batch(int64_t nsys, const int64_t* atom_off, const double* po
 // Resource admission of the image enumeration (#490). The search takes every periodic image within the cutoff
 // (ceil(cutoff / plane spacing) on each side of each periodic direction) of every atom as a candidate point. Before
 // it allocates anything it raises std::runtime_error ("neighbour list: periodic image count exceeds ...") when the
-// image count does not fit int32 ("... integer range") or images x atoms exceeds nl_point_limit() ("... the
-// enumeration limit"; up to 40 bytes per point): kNlMaxPoints, or TM_NL_MAX_POINTS when that is larger (read at
-// every call; smaller values are ignored).
+// image count does not fit int32 ("... integer range") or images x atoms exceeds nl_point_limit(thin) ("... the
+// enumeration limit"; up to 40 bytes per point). A thin cell (a periodic direction needs more than one image on each
+// side: its plane spacing is below the cutoff) keeps nearly every enumerated point in the search box, so it is
+// admitted up to kNlMaxThinPoints (2^28, about 11 GB at 40 bytes); any other cell keeps only the points within the
+// cutoff of the box (its 27 x atoms enumeration is mostly discarded) and is admitted up to kNlMaxPoints, so a
+// bulk structure of up to 79.5 million atoms is searched. TM_NL_MAX_POINTS replaces either limit when it is larger
+// (read at every call; smaller values are ignored).
 constexpr int64_t kNlMaxPoints = (int64_t(1) << 31) - 1;
-int64_t nl_point_limit();
+constexpr int64_t kNlMaxThinPoints = int64_t(1) << 28;
+int64_t nl_point_limit(bool thin = false);
 }  // namespace turbomace

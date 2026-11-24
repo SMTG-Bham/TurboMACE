@@ -1699,11 +1699,12 @@ _IMAGE_LIMIT = {"cpu": 2**31 - 2}
 _IMAGE_LIMIT_GPU = 2**20
 
 
-def _cpu_point_limit() -> int:
-    """The CPU list's admission limit on image points per structure (images x atoms; ``_core.nl_point_limit``, #490)."""
+def _cpu_point_limit(thin: bool = False) -> int:
+    """The CPU list's admission limit on image points per structure (images x atoms; ``_core.nl_point_limit``, #490),
+    the lower one for a thin cell (a periodic direction needs more than one image on each side)."""
     from .. import _core
 
-    return int(_core.nl_point_limit()) if hasattr(_core, "nl_point_limit") else 2**31 - 1
+    return int(_core.nl_point_limit(thin)) if hasattr(_core, "nl_point_limit") else (2**28 if thin else 2**31 - 1)
 
 
 def _rejected_of(b, pos, cell, r_list):
@@ -1746,13 +1747,14 @@ def _rejected_of(b, pos, cell, r_list):
         n_at = np.diff(np.asarray(b.offsets, dtype=np.float64))
         with np.errstate(all="ignore"):
             images = np.where(pbc_h, 2.0 * np.ceil(reach) + 1.0, 1.0).prod(axis=1)
-        point_limit = _cpu_point_limit()
+            thin = (pbc_h & (np.ceil(reach) > 1)).any(1)
+        point_limit = np.where(thin, float(_cpu_point_limit(True)), float(_cpu_point_limit(False)))
         over = ok & (n_at > 0) & ((images > 2**31 - 1) | (images * n_at > point_limit))
         if over.any():
             j = int(np.argmax(over))
             return torch.as_tensor(over, device=dev), (
                 f"the cell collapsed: the list cutoff spans {images[j]:.3g} periodic images of {int(n_at[j])} atoms, "
-                f"more than the CPU search admits ({point_limit} image points)")
+                f"more than the CPU search admits ({int(point_limit[j])} image points)")
     bad = np.zeros(S, dtype=bool)
     reasons = []
     pbc = torch.as_tensor(pbc_h, device=dev)

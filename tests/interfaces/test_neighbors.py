@@ -115,19 +115,35 @@ def test_native_rejects_total_image_count_beyond_int32(monkeypatch):
 
 def test_native_refuses_huge_image_enumeration_before_allocating(monkeypatch):
     """#490: a valid thin cell (plane spacing 1e-3 A along c, cutoff 5 A) spans 3 x 3 x 10001 images; with 30000 atoms
-    that is 2.7e9 candidate points (108 GB at the earlier path's 40 bytes per point), above the 2^31 - 1 limit. The
-    search refuses it with a clear error before it allocates: had it tried, the earlier path's reservation would have
-    raised std::bad_alloc (or the job run out of memory) instead of this message."""
+    that is 2.7e9 candidate points (108 GB at the earlier path's 40 bytes per point), above even the 2^31 - 1 limit of
+    a bulk cell. The search refuses it with a clear error before it allocates: had it tried, the earlier path's
+    reservation would have raised std::bad_alloc (or the job run out of memory) instead of this message."""
     pos = np.zeros((30000, 3))
     pos[:, 0] = np.linspace(0.0, 9.0, 30000)
     msg = _search_error(monkeypatch, pos, np.diag([10.0, 10.0, 1e-3]), 5.0)
     assert msg.startswith("neighbour list: periodic image count exceeds the enumeration limit: the cutoff spans 90009 "
                           "periodic images (3 x 3 x 10001) of 30000 atoms, 2.7e+09 candidate points"), msg
-    assert msg.endswith(f"more than {2**31 - 1}; the cell is too thin or too skewed for this cutoff "
+    assert msg.endswith(f"more than {2**28}; the cell is too thin or too skewed for this cutoff "
                         "(TM_NL_MAX_POINTS raises the limit)"), msg
     # the same cell with fewer atoms is within the limit and searched as before
     i, j, S = _core.neighbor_list(pos[:2], np.diag([10.0, 10.0, 1e-3]), [True] * 3, 5.0)
     assert len(i) > 0 and 4990 < np.abs(S[:, 2]).max() <= 5000
+
+
+def test_native_thin_cell_limit_is_2_28(monkeypatch):
+    """#490: a thin cell keeps nearly every enumerated point (72 bytes each at the peak of the default path), so it is
+    admitted only up to 2^28 points: 3000 atoms in the 90009 images above are 2.7e8, below the bulk limit but
+    refused, before anything is allocated (about 19 GB had it been searched). TM_NL_MAX_POINTS above 2^28 raises it."""
+    monkeypatch.delenv("TM_NL_MAX_POINTS", raising=False)
+    pos = np.zeros((3000, 3))
+    pos[:, 0] = np.linspace(0.0, 9.0, 3000)
+    cell = np.diag([10.0, 10.0, 1e-3])
+    msg = _search_error(monkeypatch, pos, cell, 5.0)
+    assert ("of 3000 atoms, 2.7e+08 candidate points" in msg and msg.endswith(
+        f"more than {2**28}; the cell is too thin or too skewed for this cutoff (TM_NL_MAX_POINTS raises the limit)")), msg
+    monkeypatch.setenv("TM_NL_MAX_POINTS", str(2**28 + 1000))  # still below 2.7e8
+    with pytest.raises(RuntimeError, match=rf"more than {2**28 + 1000}; the cell is too thin"):
+        _core.neighbor_list(pos, cell, [True] * 3, 5.0)
 
 
 def test_gpu_bin_table_refuses_more_bin_offsets_than_int32(monkeypatch):
@@ -150,14 +166,18 @@ def test_gpu_bin_table_refuses_more_bin_offsets_than_int32(monkeypatch):
 
 
 def test_native_point_limit_only_rises(monkeypatch):
-    """TM_NL_MAX_POINTS raises the admission limit; a smaller or malformed value leaves the default."""
+    """TM_NL_MAX_POINTS raises the admission limit (2^31 - 1, or 2^28 for a thin cell); a smaller or malformed value
+    leaves the default."""
     monkeypatch.delenv("TM_NL_MAX_POINTS", raising=False)
-    assert _core.nl_point_limit() == 2**31 - 1
+    assert _core.nl_point_limit() == _core.nl_point_limit(False) == 2**31 - 1
+    assert _core.nl_point_limit(True) == 2**28
+    monkeypatch.setenv("TM_NL_MAX_POINTS", str(2**29))
+    assert (_core.nl_point_limit(False), _core.nl_point_limit(True)) == (2**31 - 1, 2**29)
     monkeypatch.setenv("TM_NL_MAX_POINTS", str(2**40))
-    assert _core.nl_point_limit() == 2**40
+    assert (_core.nl_point_limit(False), _core.nl_point_limit(True)) == (2**40, 2**40)
     for v in ("1000", "-5", "abc", "1e12", ""):
         monkeypatch.setenv("TM_NL_MAX_POINTS", v)
-        assert _core.nl_point_limit() == 2**31 - 1, v
+        assert (_core.nl_point_limit(False), _core.nl_point_limit(True)) == (2**31 - 1, 2**28), v
 
 
 def test_native_rejects_nonfinite_search_extent():

@@ -202,14 +202,14 @@ def test_host_large_cell_bins_agree_with_brute_force_cell():
 
 def test_host_refuses_huge_image_enumeration_before_allocating(monkeypatch):
     """#490: one atom in a 0.01 A cube with a 12 A pair cutoff (plus the default skin) is within 32000 images along
-    each direction but spans about 1e10 images, more image sites than the neighbour search's limit of 2^31 - 1: the
-    builder refuses it before it allocates (the binned builder's per-image lists alone were hundreds of GB)."""
+    each direction but spans about 1e10 images, more image sites than the neighbour search's limit for thin cells,
+    2^28: the builder refuses it before it allocates (the binned builder's per-image lists alone were hundreds of GB)."""
     monkeypatch.delenv("TM_NL_MAX_POINTS", raising=False)
     config = Dispersion(model="d3", method="pbe", atm=False, cutoff={"cn": 8, "disp2": 12})
     context = config.create_context(np.array([6], dtype=np.int32), device="cpu")
     with pytest.raises(RuntimeError, match=r"the cell is too thin for the dispersion cutoff: \d+ periodic images "
                                            r"\(\d+ x \d+ x \d+\) of 1 atoms make [0-9.e+]+ image sites, more than "
-                                           r"2147483647 \(TM_NL_MAX_POINTS raises the limit\)"):
+                                           r"268435456 \(TM_NL_MAX_POINTS raises the limit\)"):
         context.evaluate(np.zeros((1, 3)), np.eye(3) * 0.01, [True] * 3, True, True, False)
 
 

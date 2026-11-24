@@ -428,8 +428,9 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
     return std::make_tuple(own_array(std::move(s), {size_t(0)}), own_array(std::move(r), {size_t(0)}),
                            own_array(std::move(sh), {size_t(0), size_t(3)}));
   });
-  // the native search's image-point admission limit (#490, neighbors.hpp): images x atoms per system
-  m.def("nl_point_limit", &nl_point_limit);
+  // the native search's image-point admission limit (#490, neighbors.hpp): images x atoms per system, the lower one
+  // when thin (a periodic direction needs more than one image on each side)
+  m.def("nl_point_limit", &nl_point_limit, nb::arg("thin") = false);
   // Neighbour lists of a batch of systems (see neighbor_list_batch); used by
   // turbomace.neighbors.batched_neighbor_list on the CPU. Returns sender, receiver (atom indices of `pos`),
   // shifts [E, 3] and the edge offsets [S + 1] of the systems.

@@ -98,8 +98,9 @@ D3 and D4 handle molecules, slabs, wires and bulk. The pair, three-body and coor
 along the periodic directions, so a slab or wire has no images across its vacuum, whatever its length.
 
 The CPU terms list the periodic images within the largest cutoff. A cell too thin for it is refused before
-anything is allocated: more than 32000 images along a direction, or (#490) more than 2^31 - 1 image sites
-(images times atoms; the neighbour search's limit, which `TM_NL_MAX_POINTS` raises) give
+anything is allocated: more than 32000 images along a direction, or (#490) more than 2^28 image sites (images
+times atoms) when a direction needs more than one image on each side and 2^31 - 1 otherwise (the neighbour
+search's limits, which `TM_NL_MAX_POINTS` raises) give
 `RuntimeError: the cell is too thin for the dispersion cutoff`.
 
 D4's charge model (EEQ) is the exception: for any periodic cell it sums the Coulomb interaction with a 3D Ewald
