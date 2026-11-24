@@ -213,6 +213,53 @@ def test_atm_vector_kernel_is_deterministic_per_thread_count(model, tmp_path):
         _same_bits(runs[tag], runs["t1"], ("energy",))
 
 
+_REUSE_SCRIPT = """
+import sys, numpy as np
+from turbomace import Dispersion
+data = np.load(sys.argv[1])
+config = Dispersion(model=sys.argv[2], method="pbe", atm=True, cutoff={"cn": 9, "disp2": 14, "disp3": 9}, skin=0.0)
+pos = data["positions"]
+moved = pos + 0.03 * np.sin(np.arange(pos.size).reshape(pos.shape))
+# (positions, forces, virial, atomic energies): the flags alternate, so that a buffer left by a call that
+# wanted gradients meets one that does not, and the other way round
+calls = [(pos, 1, 1, 1), (pos, 0, 0, 1), (pos, 1, 1, 0), (pos, 0, 0, 0), (moved, 1, 1, 1), (pos, 1, 1, 1),
+         (moved, 0, 0, 1), (moved, 1, 1, 0)]
+reused = config.create_context(data["numbers"], device="cpu")
+res = {}
+for k, (x, a, b, c) in enumerate(calls):
+    args = (x, data["cell"], [True] * 3, bool(a), bool(b), bool(c))
+    fresh = config.create_context(data["numbers"], device="cpu").evaluate(*args)
+    for tag, out in (("reused", reused.evaluate(*args)), ("fresh", fresh)):
+        for key in out:
+            res[f"{tag}_{k}_{key}"] = np.asarray(out[key])
+np.savez(sys.argv[3], **res)
+"""
+
+
+@pytest.mark.parametrize("kernel", ["512", "317", "scalar"])
+@pytest.mark.parametrize("model", ["d3", "d4"])
+def test_atm_scatter_buffers_kept_by_the_context_give_the_bits_of_a_fresh_one(model, kernel, tmp_path):
+    """The per-thread scatter buffers of the ATM term live in the context (#512) and are reset on every call.
+    Calls that alternate with and without gradients and atomic energies, at other positions, on one context give
+    the bits of the same call on a fresh context, whatever the thread count (also more threads than atoms: some
+    threads own no anchor and their buffers must not add what an earlier call left)."""
+    from support.process_helpers import python_env, run_python
+    env_kernel = {"512": {}, "317": {"TM_ATM_SIMD": "1"}, "scalar": {"TM_ATM_SIMD": "0"}}[kernel]
+    for n, box in ((40, 9.0), (6, 6.0)):
+        numbers, positions, cell = _crystal(59, n=n, box=box)
+        geometry = tmp_path / f"geometry{n}.npz"
+        np.savez(geometry, numbers=numbers, positions=positions, cell=cell)
+        for threads in (1, 3, 16):
+            out = tmp_path / f"reuse{n}_{threads}.npz"
+            run_python(_REUSE_SCRIPT, geometry, model, out,
+                       env=python_env({"OMP_NUM_THREADS": str(threads), **env_kernel}), timeout=900)
+            got = np.load(out)
+            keys = sorted(k[len("reused_"):] for k in got.files if k.startswith("reused_"))
+            assert len(keys) >= 8 * 2
+            for key in keys:
+                np.testing.assert_array_equal(got["reused_" + key], got["fresh_" + key], err_msg=f"{n} {threads} {key}")
+
+
 @pytest.mark.parametrize("model", ["d3", "d4"])
 def test_atm_kernel_512_against_317_kernel(model, tmp_path):
     """The vector kernel of #512 (default) against that of #317 (TM_ATM_SIMD=1). On one thread it forms the

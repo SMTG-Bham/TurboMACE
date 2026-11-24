@@ -98,7 +98,8 @@ the saved negative forces by each system's incoming energy gradient, including w
 Each forward owns its saved force tensor, so later evaluations and workspace release do not replace
 that VJP. Normal Torch stream dependencies still apply. Exported model weights are fixed;
 `create_graph=True`, higher derivatives and gradients of shifts, cells or total charges are unsupported
-(differentiable geometry/charge metadata is rejected). Resident dispersion remains unsupported.
+(differentiable geometry/charge metadata is rejected; second derivatives and weight gradients come from the
+CPU training path, {doc}`training`). Resident dispersion remains unsupported.
 
 Host or resident feature values follow the existing embedding metadata. Resident features must be
 contiguous; graph and atom embeddings run in float64 on the ROCm device, with cached immutable weights.
