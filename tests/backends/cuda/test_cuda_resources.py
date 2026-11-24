@@ -238,9 +238,12 @@ print("generic kernels after NVRTC failures")
 def test_cuda_engine_sticky_kernel_fault(tmp_path):
     """A real sticky error: a call whose positions pointer is not device memory makes the geometry kernel fault
     (an illegal address), which loses the process's CUDA context. The engine reports it at the latest on its next
-    call, saying a new process is needed, and refuses every call after that."""
+    call, saying a new process is needed, and refuses every call after that. Opt-in (TM_TEST_GPU_FAULT=1): a real
+    kernel fault is logged by the driver (an Xid in the node's kernel log) and, under MPS, can affect other clients."""
 
     skip_unless_cuda()
+    if os.environ.get("TM_TEST_GPU_FAULT", "") != "1":
+        pytest.skip("a real GPU kernel fault: set TM_TEST_GPU_FAULT=1 to run it")
     script = r'''
 tm = load(program, device="cuda", precision=PRECISION)
 small_graph, _, _ = build_graph(structures, tm.r_max, tm.species_of)
