@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <exception>
@@ -70,8 +71,44 @@ void for_tasks(int64_t n, bool par, F&& body) {
     if (err[c]) std::rethrow_exception(err[c]);
 }
 
+// The image enumeration (#490): every periodic image within the cutoff is a candidate point, so a thin or skewed
+// cell with a large cutoff can ask for a huge (valid) enumeration. It is admitted only up to `limits.bulk` image
+// points (images x atoms), or `limits.thin` when a direction needs more than one image on each side (nearly every
+// point is then kept in the search box), checked in 64-bit integers before anything is allocated (no product can
+// wrap), and the image count itself must fit the int32 image index of the search. Both are a few integer operations
+// per call.
+struct PointLimits {
+  int64_t bulk, thin;  // nl_point_limit(false), nl_point_limit(true)
+};
+
+void check_images(int64_t N, const int* nrep, PointLimits limits, int64_t& nimg) {
+  constexpr int64_t kMaxImages = std::numeric_limits<int32_t>::max();
+  nimg = 1;
+  if (N == 0) return;  // nothing is enumerated (the callers return at once)
+  for (int k = 0; k < 3; ++k) {
+    const int64_t f = 2 * int64_t(nrep[k]) + 1;  // nrep < INT_MAX: no overflow in 64 bits
+    if (f > kMaxImages / nimg) throw std::runtime_error("neighbour list: periodic image count exceeds integer range");
+    nimg *= f;
+  }
+  const bool thin = nrep[0] > 1 || nrep[1] > 1 || nrep[2] > 1;
+  const int64_t limit = thin ? limits.thin : limits.bulk;
+  if (nimg > limit / N) {
+    const double pts = double(nimg) * double(N);
+    char buf[512];
+    std::snprintf(buf, sizeof buf,
+                  "neighbour list: periodic image count exceeds the enumeration limit: the cutoff spans %lld periodic "
+                  "images (%d x %d x %d) of %lld atoms, %.3g candidate points (up to %.3g GB), more than %lld; %s "
+                  "(TM_NL_MAX_POINTS raises the limit)",
+                  (long long)nimg, 2 * nrep[0] + 1, 2 * nrep[1] + 1, 2 * nrep[2] + 1, (long long)N, pts, pts * 40e-9,
+                  (long long)limit,
+                  thin ? "the cell is too thin or too skewed for this cutoff" : "the structure has too many atoms for one search");
+    throw std::runtime_error(buf);
+  }
+}
+
 // Input checks and periodic repeat counts shared by both paths (they throw in this order).
-void check_inputs(int64_t N, const double* cell, const bool* pbc, double cutoff, double* inv, int* nrep) {
+void check_inputs(int64_t N, const double* cell, const bool* pbc, double cutoff, PointLimits limit, double* inv, int* nrep,
+                  int64_t& nimg) {
   if (N < 0 || N > std::numeric_limits<int32_t>::max())
     throw std::runtime_error("neighbour list: atom count exceeds int32 index range");
   const double rc2 = cutoff * cutoff;
@@ -96,6 +133,7 @@ void check_inputs(int64_t N, const double* cell, const bool* pbc, double cutoff,
       nrep[k] = int(repeats);
     }
   }
+  check_images(N, nrep, limit, nimg);
 }
 
 // Wrap atoms [i0, i1) into the cell along periodic directions; remember the integer wrap.
@@ -185,10 +223,11 @@ void make_grid(int64_t N, const double* x, double cutoff, size_t npts, Grid& g) 
 
 // ------------------------------------------------------------------------------------------------ earlier path
 void neighbor_list_v0(int64_t N, const double* pos, const double* cell, const bool* pbc, double cutoff,
-                      NlVec& snd, NlVec& rcv, NlVec& shift) {
+                      NlVec& snd, NlVec& rcv, NlVec& shift, PointLimits limit) {
   double inv[9];
   int nrep[3];
-  check_inputs(N, cell, pbc, cutoff, inv, nrep);
+  int64_t nimg = 1;
+  check_inputs(N, cell, pbc, cutoff, limit, inv, nrep, nimg);
   const double rc2 = cutoff * cutoff;
   if (N == 0) return;
   std::vector<double> x(3 * N);
@@ -201,7 +240,7 @@ void neighbor_list_v0(int64_t N, const double* pos, const double* cell, const bo
     int32_t S[3];
   };
   std::vector<Pt> pts;
-  pts.reserve(size_t(2 * nrep[0] + 1) * size_t(2 * nrep[1] + 1) * size_t(2 * nrep[2] + 1) * size_t(N));
+  pts.reserve(size_t(nimg) * size_t(N));  // (checked: at most `limit` points)
   for (int a = -nrep[0]; a <= nrep[0]; ++a)
     for (int b = -nrep[1]; b <= nrep[1]; ++b)
       for (int c = -nrep[2]; c <= nrep[2]; ++c)
@@ -330,10 +369,11 @@ struct Hot {  // a candidate point in the sorted array
 };
 
 void neighbor_list_v1(int64_t N, const double* pos, const double* cell, const bool* pbc, double cutoff,
-                      NlVec& snd, NlVec& rcv, NlVec& shift, bool threads) {
+                      NlVec& snd, NlVec& rcv, NlVec& shift, bool threads, PointLimits limit) {
   double inv[9];
   int nrep[3];
-  check_inputs(N, cell, pbc, cutoff, inv, nrep);
+  int64_t nimg64 = 1;
+  check_inputs(N, cell, pbc, cutoff, limit, inv, nrep, nimg64);
   const double rc2 = cutoff * cutoff;
   if (N == 0) return;
   std::vector<double> x(3 * N);
@@ -345,9 +385,9 @@ void neighbor_list_v1(int64_t N, const double* pos, const double* cell, const bo
       wrap_atoms(N * c / ntask, N * (c + 1) / ntask, pos, cell, pbc, inv, x.data(), wrap.data());
     });
   }
-  // image table in the order of the old point loop: a, then b, then c
-  const size_t na = size_t(2 * nrep[0] + 1), nbr = size_t(2 * nrep[1] + 1), nc = size_t(2 * nrep[2] + 1);
-  const size_t nimg = na * nbr * nc;
+  // image table in the order of the old point loop: a, then b, then c (check_inputs bounded nimg by INT32_MAX, the
+  // int32 image index of Hot, and nimg N by the enumeration limit: neither product wraps)
+  const size_t nimg = size_t(nimg64);
   const size_t npts = nimg * size_t(N);
   {
     // the old path reserved every point (40 bytes each) here and failed the same way when that was too many
@@ -480,15 +520,27 @@ void neighbor_list_v1(int64_t N, const double* pos, const double* cell, const bo
 }
 }  // namespace
 
+int64_t nl_point_limit(bool thin) {
+  const int64_t base = thin ? kNlMaxThinPoints : kNlMaxPoints;
+  const char* v = std::getenv("TM_NL_MAX_POINTS");
+  if (v && *v) {
+    char* end = nullptr;
+    const long long x = std::strtoll(v, &end, 10);
+    if (end != v && *end == '\0' && x > base) return int64_t(x);
+  }
+  return base;
+}
+
 void neighbor_list(int64_t N, const double* pos, const double* cell, const bool* pbc,
                    double cutoff, NlVec& snd, NlVec& rcv, NlVec& shift) {
   snd.clear();
   rcv.clear();
   shift.clear();
+  const PointLimits limit{nl_point_limit(false), nl_point_limit(true)};
   if (par_path())
-    neighbor_list_v1(N, pos, cell, pbc, cutoff, snd, rcv, shift, true);
+    neighbor_list_v1(N, pos, cell, pbc, cutoff, snd, rcv, shift, true, limit);
   else
-    neighbor_list_v0(N, pos, cell, pbc, cutoff, snd, rcv, shift);
+    neighbor_list_v0(N, pos, cell, pbc, cutoff, snd, rcv, shift, limit);
 }
 
 void neighbor_list_batch(int64_t nsys, const int64_t* atom_off, const double* pos, const double* cells,
@@ -501,6 +553,7 @@ void neighbor_list_batch(int64_t nsys, const int64_t* atom_off, const double* po
   edge_off.assign(size_t(std::max<int64_t>(nsys, 0)) + 1, 0);
   if (nsys <= 0) return;
   const bool v1 = par_path();
+  const PointLimits limit{nl_point_limit(false), nl_point_limit(true)};
   std::vector<NlVec> s(nsys), r(nsys), sh(nsys);
   std::vector<std::exception_ptr> err(nsys);
   auto one = [&](int64_t k, bool threads) {
@@ -509,9 +562,9 @@ void neighbor_list_batch(int64_t nsys, const int64_t* atom_off, const double* po
     const bool p[3] = {pbc[3 * k] != 0, pbc[3 * k + 1] != 0, pbc[3 * k + 2] != 0};
     try {
       if (v1)
-        neighbor_list_v1(n, pos + 3 * atom_off[k], cells + 9 * k, p, cutoff, s[k], r[k], sh[k], threads);
+        neighbor_list_v1(n, pos + 3 * atom_off[k], cells + 9 * k, p, cutoff, s[k], r[k], sh[k], threads, limit);
       else
-        neighbor_list_v0(n, pos + 3 * atom_off[k], cells + 9 * k, p, cutoff, s[k], r[k], sh[k]);
+        neighbor_list_v0(n, pos + 3 * atom_off[k], cells + 9 * k, p, cutoff, s[k], r[k], sh[k], limit);
     } catch (...) {
       err[k] = std::current_exception();
     }
