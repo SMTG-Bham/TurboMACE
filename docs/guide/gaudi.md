@@ -228,19 +228,25 @@ res = DomainSystem(tm, own, Comm()).compute()      # energy (all ranks), forces 
   and 131,072 atoms on 2, 4 and 8. The worst cases over all runs are 6e-9 eV/atom, 2.5e-6 eV/Å and
   2e-9 eV/Å³ (gaudi003, MP-0 medium).
   - **Other cases** (gaudi004, 2 cards):
-    - a Cu/Ni alloy with 30% Ni, at 2,048 and 131,072 atoms: ≤4e-9 eV/atom and ≤2.3e-6 eV/Å;
+    - a Cu/Ni alloy with 30% Ni, at 2,048 and 131,072 atoms: ≤4e-9 eV/atom and ≤2.3e-6 eV/Å; on 8 cards
+      (gaudi001, 131,072 atoms) 2.3e-10 eV/atom, 5.3e-7 eV/Å and 3.8e-10 eV/Å³;
     - the exchange in column chunks (`halo_buffer_mb=0.05`): 2.2e-9 eV/atom and 2.5e-6 eV/Å;
     - models with host terms over the call's edges: density normalisation, and Agnesi radials with ZBL
       (`test_gaudi_domains.py`, synthetic 64-channel models against the same model on one card).
 - **Not supported.** `set_halo` refuses models with dispersion, because D3 would run over owned atoms and ghosts
   alike.
-- **Speed** (Cu fcc, energy, forces and stress per call, maximum over ranks; gaudi003, job 1762763):
+- **Speed** (Cu fcc, energy, forces and stress per call, maximum over ranks, steady calls; gaudi001, job 2348116,
+  24 November, `gaudi_dev` cb21adad; 1.05M atoms from gaudi003, job 1762763, 17 November):
 
   | Atoms | 1 card | 2 cards | 4 cards | 8 cards |
   |---|---|---|---|---|
-  | 131,072 | 0.69 s | 0.53 s (1.31×) | 0.35 s (1.97×) | 0.28 s (2.49×) |
-  | 442,368 | does not fit | | 1.09 s | 0.75 s |
+  | 131,072 | 0.69 s | 0.49 s (1.41×, 71%) | 0.33 s (2.07×, 52%) | 0.25 s (2.73×, 34%) |
+  | 442,368 | does not fit | | 0.94 s | 0.64 s (1.47× of 4 cards) |
   | 1,048,576 | does not fit | | | 1.68 s (6.2e5 atoms/s) |
+
+  Percentages are parallel efficiency against one card. On 17 November the same runs gave 0.53, 0.35 and 0.28 s at
+  131k atoms and 1.09 and 0.75 s at 442k. The efficiency is low mainly because the exchanges are staged through
+  host memory (below); on-card exchange through HCCL is #433.
 
   A domain also holds its ghosts. At 131k atoms on 8 cards that is 13k ghosts for 16k owned atoms; at 1M it is
   48k for 131k. So small structures on many cards gain less.
