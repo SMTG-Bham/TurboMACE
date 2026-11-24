@@ -180,6 +180,28 @@ def test_collapsed_cell_image_count_fails_alone(monkeypatch, sync):
     assert "the cell collapsed" in msg and "periodic image count exceeds integer range" in msg, msg
 
 
+def test_coincident_atoms_fail_alone_beside_an_open_singular_cell():
+    """#490: beside a slab whose c vector is zero (periodic along a and b only), a structure with coincident atoms fails
+    alone (the failure path judges the slab's cell by the search's frame); the slab runs to the end exactly as it does
+    alone."""
+    md = MD(LJModel(), ensemble=NVT(Langevin(0.02)), timestep=4.0, log_interval=5, seed=3, noise="hash")
+    ok, wild = _structures()
+    slab = ok.copy()
+    slab.pbc = (True, True, False)
+    cell = slab.cell.array.copy()
+    cell[2] = 0.0
+    slab.set_cell(cell, scale_atoms=False)
+    wild.set_velocities(ok.get_velocities())
+    wild.positions[5] = wild.positions[0]
+    with pytest.warns(UserWarning, match=r"structure\(s\) \[1\] blew up \(neighbour list: coincident atoms"):
+        res = md.run([slab, wild], temperature=40.0, steps=20, structure_ids=[0, 1])
+    assert res[1].failed and res[1].steps == 0
+    assert not res[0].failed and res[0].steps == 20
+    (alone,) = md.run([slab], temperature=40.0, steps=20, structure_ids=[0])
+    assert np.array_equal(res[0].atoms.positions, alone.atoms.positions)
+    assert np.array_equal(res[0].atoms.get_velocities(), alone.atoms.get_velocities())
+
+
 @pytest.mark.parametrize("image", [False, True])
 def test_coincident_atoms_fail_alone(image):
     """Two atoms on the same point (or on each other's periodic image) fail their structure, which the neighbour
