@@ -628,6 +628,8 @@ __global__ void k_rex_out(int64_t Ne, int w, int ncol, int64_t col, int64_t n_ou
   if (dWm) dWm[e * n_out + col + o] = dv;
 }
 
+#include "cuda_table_device.cuh"
+
 // ============================================================================ ops
 
 struct CRadial : COp {
@@ -700,8 +702,26 @@ struct CRadial : COp {
     uploaded = true;  // only after every upload that can throw: a failed upload leaves the next call to retry (#355)
   }
   void prepare(CudaEngineImpl& E) override {
-    R.host.prepare_tables(E.n_elements, E.opt, E.present, E.spline_err, std::is_same_v<fp, float>,
-                          RadialOp::pair_grid_enabled());
+    // fp64 planes (TM_SPLINE_PLANES, default on; W3): row q holds [n_out] (a, b) pairs, then [n_out] (c, d) pairs
+    static const bool planes_env = env_on("TM_SPLINE_PLANES");
+    const bool planes = std::is_same_v<fp, double> && planes_env;
+    // TM_TABLE_DEVICE=1 (#507): the tables built on the GPU, straight into the device layout (cuda_table_device.cuh;
+    // not bit-identical to the host build). Read at every preparation, so a test can build both in one process.
+    bool dev = false;
+    if (env_flag("TM_TABLE_DEVICE") && E.opt.spline) {
+      R.table = DBuf<fp>();  // the old table first
+      try {
+        dev = build_tables_device<fp>(E, R.host, E.spline_err, R.table, planes);
+      } catch (const cuda_detail::OutOfMemory&) {  // its scratch did not fit: the host build
+        R.table = DBuf<fp>();
+        if (env_flag("TM_DEBUG")) fprintf(stderr, "radial: device table build out of memory, building on the host\n");
+      }
+    }
+    // incremental (#295/#507): a larger element set reuses the host rows of the pairs it has (R.host.table stays on
+    // the host after the upload; a device build above empties it); the whole table is still laid out and uploaded again
+    if (!dev)
+      R.host.prepare_tables(E.n_elements, E.opt, E.present, E.spline_err, std::is_same_v<fp, float>,
+                            RadialOp::pair_grid_enabled(), true);
     if (std::string n = R.host.fallback_notice; !n.empty()) {  // the CPU's slowdown figure does not apply here
       if (const size_t at = n.find(RadialOp::kExactCostCpu), close = n.find(')', at);
           at != std::string::npos && close != std::string::npos) {
@@ -736,17 +756,14 @@ struct CRadial : COp {
     R.dVm = DBuf<fp>();
     R.lazy = false;
     R.v_stamp = -1;
-    {  // host rows are [4][n_out]; the device keeps [n_out][4] (one vector load per column; fp64: planes, below)
+    s.cstride = planes ? 2 : 4;
+    s.cdoff = planes ? 2 * R.host.n_out : 2;
+    if (!dev) {  // host rows are [4][n_out]; the device keeps [n_out][4] (one vector load per column; fp64: planes)
       const auto t_il0 = std::chrono::steady_clock::now();
       const int64_t no = R.host.n_out, rows = no ? int64_t(R.host.table.size()) / (4 * no) : 0;
-      // fp64 planes (TM_SPLINE_PLANES, default on; W3): row q holds [n_out] (a, b) pairs, then [n_out] (c, d) pairs
-      static const bool planes_env = env_on("TM_SPLINE_PLANES");
-      const bool planes = std::is_same_v<fp, double> && planes_env;
       auto dix = [no, planes](int64_t q, int64_t c, int k) -> size_t {
         return planes ? size_t(q * 4 * no + (k >> 1) * 2 * no + c * 2 + (k & 1)) : size_t((q * no + c) * 4 + k);
       };
-      s.cstride = planes ? 2 : 4;
-      s.cdoff = planes ? 2 * no : 2;
       // TM_TABLE_PAR=0 (A/B): the serial interleave into a zeroed vector plus the converting copy of
       // DBuf::upload(vector). Default: one uninitialised device-typed buffer filled by the rows in parallel
       // (MACE-OMAT-0 medium, three elements: 871 MB in fp32, three serial passes before).

@@ -13,6 +13,7 @@
 #include "turbomace/env.hpp"
 #include "turbomace/math/sph_harm_gen.hpp"
 #include "turbomace/parallel.hpp"
+#include "turbomace/subnormal.hpp"
 
 namespace turbomace {
 
@@ -32,47 +33,20 @@ Engine::Engine(int n_values, int n_elements_, int sh_lmax_, double r_max_)
   values[r_id].needs_grad = true;
 }
 
-// Subnormal parameters (#281, follow-up of #303). A model may carry weights whose magnitude is below the smallest
-// normal number of the engine's precision (MACE-MPA-0 medium: 1023 in fp64). Arithmetic that produces subnormal
-// results takes a slow microcode path on x86 (MACE-MPA-0 fp64: the msg1 forward ~12x slower). By default every
-// real-valued parameter with 0 < |x| < numeric_limits<real>::min() is set to zero before the op is built.
-// TM_FLUSH_SUBNORMAL=0 keeps the values as stored (A/B) and, when some of them stay subnormal in this precision
-// (fp32: those a float cast does not already make zero), records one notice with the count and the switch. CPU
-// engine only (the CUDA, HIP and Metal engines build their ops elsewhere and are unchanged).
+// Subnormal parameters (#281, follow-up of #303; subnormal.hpp): by default every real-valued parameter with
+// 0 < |x| < numeric_limits<real>::min() is set to zero before the op is built (MACE-MPA-0 medium fp64: the msg1
+// forward ~12x faster on x86). TM_FLUSH_SUBNORMAL=0 keeps the values as stored (A/B) and, when some of them stay
+// subnormal in this precision (fp32: those a float cast does not already make zero), records one notice with the
+// count and the switch. The CUDA, HIP and Metal engines do the same in their add_op.
 void Engine::add_op(const std::string& kind, std::vector<int> in, int out, const Params& p) {
-  const double tiny = double(std::numeric_limits<real>::min());
-  const bool flush = env_on_prefix("TM_FLUSH_SUBNORMAL");
-  bool below = false;
-  int64_t nsub = 0;
-  for (const auto& kv : p.F)
-    for (double x : kv.second)
-      if (x != 0 && std::abs(x) < tiny) {
-        below = true;
-        if (real(x) != real(0)) ++nsub;
-      }
+  Params q;
+  int64_t kept = 0;
   std::unique_ptr<Op> op;
-  if (below && flush) {
-    Params q = p;
-    for (auto& kv : q.F)
-      for (double& x : kv.second)
-        if (x != 0 && std::abs(x) < tiny) x = 0.0;
+  if (flush_subnormal_params<real>(p, q, kept)) {
     op = make_op(kind, std::move(in), out, q);
   } else {
     op = make_op(kind, std::move(in), out, p);
-    if (nsub > 0) {
-      subnormal_params_ += nsub;
-      static const char* kHead = "subnormal model parameters: ";
-      notices.erase(std::remove_if(notices.begin(), notices.end(),
-                                   [](const std::string& n) { return n.rfind(kHead, 0) == 0; }),
-                    notices.end());
-      char tbuf[32];
-      std::snprintf(tbuf, sizeof tbuf, "%.3g", tiny);
-      notify(std::string(kHead) + std::to_string(subnormal_params_) + " weight values of this model are subnormal in " +
-             (sizeof(real) == 4 ? "fp32" : "fp64") + " (0 < |x| < " + tbuf +
-             "); arithmetic on them can be many times slower on x86 CPUs. They are kept because TM_FLUSH_SUBNORMAL=0 "
-             "is set; unset it before loading the model to set them to zero (the default; a change far below "
-             "rounding level).");
-    }
+    note_subnormal_params<real>(notices, subnormal_params_, kept);
   }
   op->declare(*this);
   bool ng = false;
@@ -319,6 +293,24 @@ bool Engine::skip_ghosts() const {
 void Engine::build_graph(int64_t N, int64_t E, int64_t S, const int32_t* species,
                          const int32_t* system, const int32_t* sender,
                          const int32_t* receiver) {
+  // A rejected input (std::runtime_error, raised before anything changes) keeps the previous graph. Any other failure
+  // (std::bad_alloc in a resize) can come after some of its arrays were rewritten: the engine then holds no graph,
+  // so the next call rebuilds instead of reusing a mixed one under the previous version (#490).
+  try {
+    build_graph_checked(N, E, S, species, system, sender, receiver);
+  } catch (const std::runtime_error&) {
+    throw;
+  } catch (...) {
+    graph_version = -1;
+    owned = false;
+    outputs_ready = false;
+    throw;
+  }
+}
+
+void Engine::build_graph_checked(int64_t N, int64_t E, int64_t S, const int32_t* species,
+                                 const int32_t* system, const int32_t* sender,
+                                 const int32_t* receiver) {
   owned_rows = -1;
   bool split = skip_ghosts();
   for (int64_t i = 0; split && i < N; ++i) split = species[i] >= 0 && species[i] < n_elements;  // else: exact error
@@ -344,7 +336,10 @@ void Engine::prepare_graph(int64_t N, int64_t E, int64_t S, const int32_t* speci
   build_graph(N, E, S, species, system, sender, receiver);  // validates; a rejected build keeps the old graph
   outputs_ready = false;  // the node order changed
   split_built = skip_ghosts();
-  graph_version = nl_version;
+  // no graph until the image indices below are in place: a failed resize must not leave an owned graph without
+  // them under this version (#490)
+  graph_version = -1;
+  owned = false;
   halo.mapped_version = -2;
   int32_t lo = 0, hi = 0;
   for (int64_t k = 0; k < 3 * E; ++k) {
@@ -372,6 +367,7 @@ void Engine::prepare_graph(int64_t N, int64_t E, int64_t S, const int32_t* speci
     for (int64_t e = 0; e < E; ++e)
       for (int k = 0; k < 3; ++k) ish32[size_t(3 * e + k)] = image_shifts[3 * edge_perm[size_t(e)] + k];
   }
+  graph_version = nl_version;
   owned = true;
 }
 
@@ -514,8 +510,12 @@ void Engine::plan(int64_t N, int64_t E, bool backward) {
   constexpr int64_t kAlign = 64 / int64_t(sizeof(real));  // 64-byte aligned views
   const int64_t used = detail::place_lifetimes(bufs, kAlign);
   if (int64_t(arena.size()) < used) {
+    // A kept arena that is too small (a rebuilt graph with a few more edges: the MD and relaxation drivers keep the
+    // workspace across rebuilds when the next list fits, #505) grows with 1/32 headroom, so the rebuilds after it keep
+    // it instead of faulting a new arena in; a first allocation (or one after release_workspace) is exact.
+    const int64_t want = arena.empty() ? used : used + used / 32;
     decltype(arena)().swap(arena);
-    arena.resize(size_t(used));
+    arena.resize(size_t(want));
   }
   for (auto& v : values) {
     v.data.release();

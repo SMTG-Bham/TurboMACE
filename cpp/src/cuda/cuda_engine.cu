@@ -652,9 +652,15 @@ template <class Impl> CudaEngineT<Impl>::~CudaEngineT() {
   if (previous >= 0) cudaSetDevice(previous);
 }
 
+// Subnormal parameters (subnormal.hpp, #505): as the CPU engine, every real-valued parameter subnormal in this
+// engine's precision is set to zero before the op is built (TM_FLUSH_SUBNORMAL=0 keeps them, with a notice).
 template <class Impl> void CudaEngineT<Impl>::add_op(const std::string& kind, std::vector<int> in, int out, const Params& p) {
   CK(cudaSetDevice(impl->device));
-  auto op = make_cuda_op(kind, p);
+  Params q;
+  int64_t kept = 0;
+  const bool flushed = flush_subnormal_params<TM_REAL>(p, q, kept);
+  if (!flushed) note_subnormal_params<TM_REAL>(impl->notices, impl->subnormal_params, kept);
+  auto op = make_cuda_op(kind, flushed ? q : p);
   op->tag = kind;
   op->in = std::move(in);
   op->out = out;
@@ -718,8 +724,12 @@ template <class Impl> void CudaEngineT<Impl>::prepare() {
     }
     prepare_ops(E);
     CK(cudaDeviceSynchronize());
-  } catch (const cuda_detail::RuntimeError&) {
-    E.poisoned = true;
+  } catch (const cuda_detail::ContextLost&) {  // (prepared stays false: the next call prepares again)
+    E.fail(E.stream, true);
+  } catch (const cuda_detail::RuntimeError&) {  // out of memory too (was: unusable, #490)
+    E.fail(E.stream);
+  } catch (...) {
+    E.abort_compute(E.stream);
     throw;
   }
 }
@@ -1088,10 +1098,10 @@ template <class Impl> void CudaEngineT<Impl>::check_geometry() const {
     CK(cudaSetDevice(E.device));
     CK(cudaMemcpyAsync(&error, E.geometry_error.p, sizeof(error), cudaMemcpyDeviceToHost, E.stream));
     CK(cudaStreamSynchronize(E.stream));
+  } catch (const cuda_detail::ContextLost&) {
+    E.fail(E.stream, true);
   } catch (const cuda_detail::RuntimeError&) {
-    E.poisoned = true;
-    E.abort_compute(E.stream);
-    throw;
+    E.fail(E.stream);
   }
   if (error & 1) throw std::runtime_error("geometry: nonfinite position, shift, displacement or squared distance");
   if (error & 2) throw std::runtime_error("geometry: coincident atoms on an edge");
@@ -1112,7 +1122,7 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
     ~OrderPos() { e.order_pos = nullptr; }
   } order_guard{E};
   if (positions) E.order_pos = reinterpret_cast<const double*>(positions);
-  E.require_usable();
+  E.require_usable(!E.graph_only);  // (prepare_graph may run before set_halo is repaired)
   const cudaStream_t user = reinterpret_cast<cudaStream_t>(stream);
   E.outputs_ready = false;
   struct Ready {  // add_output values can be read after a call that evaluated the model and returned normally
@@ -2231,15 +2241,13 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
     // buffers that did grow are kept for reuse.
     E.abort_compute(user);
     throw;
+  } catch (const cuda_detail::ContextLost&) {  // a sticky error: only a new process recovers (#490)
+    E.fail(user, true);
   } catch (const cuda_detail::RuntimeError&) {
-    E.poisoned = true;
-    E.abort_compute(user);
-    throw;
-  } catch (const std::bad_alloc&) {
-    E.poisoned = true;
-    E.abort_compute(user);
-    throw;
-  } catch (...) {
+    // any other CUDA or cuBLAS failure: the same rollback (fail), and the engine stays usable unless CUDA still fails
+    // after it (#490)
+    E.fail(user);
+  } catch (...) {  // a host exception (std::bad_alloc, a rejected input, ...): the same rollback
     E.abort_compute(user);
     throw;
   }

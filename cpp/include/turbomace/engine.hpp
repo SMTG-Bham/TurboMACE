@@ -408,6 +408,8 @@ class Engine {
  private:
   void build_graph(int64_t N, int64_t E, int64_t S, const int32_t* species,
                    const int32_t* system, const int32_t* sender, const int32_t* receiver);
+  void build_graph_checked(int64_t N, int64_t E, int64_t S, const int32_t* species,
+                           const int32_t* system, const int32_t* sender, const int32_t* receiver);
   void compute_impl(int64_t N, int64_t E, int64_t S, const double* positions, const int32_t* species,
                     const int32_t* system, const int32_t* sender, const int32_t* receiver, const double* shifts,
                     const int32_t* images, int64_t nl_version, bool need_forces, bool need_virial,

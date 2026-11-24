@@ -114,10 +114,13 @@ struct MPolarOp : MOp {
 
 namespace metal_impl {
 
+bool polar_metal_kind(const std::string& kind) {
+  return kind == "fukui" || kind == "dot_uvu" || kind == "scale_uvu" || kind == "node_mlp" || kind == "lr_feat" ||
+         kind == "lr_energy";
+}
+
 std::unique_ptr<MOp> make_polar_metal_op(const std::string& kind, const Params& p) {
-  if (kind != "fukui" && kind != "dot_uvu" && kind != "scale_uvu" && kind != "node_mlp" && kind != "lr_feat" &&
-      kind != "lr_energy")
-    return nullptr;
+  if (!polar_metal_kind(kind)) return nullptr;
   auto op = make_polar_op(kind, p);
   if (!op) fail("polar op '" + kind + "' is not available");
   return std::make_unique<MPolarOp>(std::move(op));

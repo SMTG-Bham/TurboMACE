@@ -98,7 +98,8 @@ the saved negative forces by each system's incoming energy gradient, including w
 Each forward owns its saved force tensor, so later evaluations and workspace release do not replace
 that VJP. Normal Torch stream dependencies still apply. Exported model weights are fixed;
 `create_graph=True`, higher derivatives and gradients of shifts, cells or total charges are unsupported
-(differentiable geometry/charge metadata is rejected). Resident dispersion remains unsupported.
+(differentiable geometry/charge metadata is rejected; second derivatives and weight gradients come from the
+CPU training path, {doc}`training`). Resident dispersion remains unsupported.
 
 Host or resident feature values follow the existing embedding metadata. Resident features must be
 contiguous; graph and atom embeddings run in float64 on the ROCm device, with cached immutable weights.
@@ -212,11 +213,11 @@ happen with many elements in models whose radial functions depend on the element
 MACE-OMAT-0).
 
 `elements=[...]` prepares the tables for more elements than the first structure has, so that a new
-element appearing later does not trigger a rebuild. It does not make anything faster. On the CPU, a
+element appearing later does not trigger a rebuild. It does not make anything faster. On the CPU and on CUDA, a
 structure with a new element no longer rebuilds the tables of the pairs it already has: only the
 new pairs are built, and the tables are bit-identical to a full rebuild (`TM_TABLE_INCR=0` rebuilds
 everything).
-While the old tables are copied into the new ones, both are in memory, and `spline_mem_budget` is checked against the new tables alone, so the transient peak can be up to twice the budget (`TM_TABLE_INCR=0` avoids the second copy).
+On the CPU the old rows are copied into the new tables in the order they are stored, and on Linux the memory of the old rows already copied (or not kept) goes back to the system as the copy proceeds, so the peak of such a call is about the larger of the old and the new tables plus 64 MB, not their sum (`spline_mem_budget` is checked against the new tables; `TM_TABLE_RELEASE=0` keeps the old rows until the copy ends, as before #507; on other systems both are held during the copy). On CUDA the host peak of such a call is set by the host copy of the device layout, as before.
 
 ## Compute one structure
 
@@ -379,6 +380,8 @@ counts no machine can hold, not a memory budget: below them a search can still n
 has (2^31 points are 86 GB on the earlier path). The GPU searches (CUDA, Metal) scan bins around each
 atom instead of listing image points; they refuse more than 2^20 images along a direction and, since #490, more
 than 2^31 - 1 bin offsets per atom (`... integer range`).
+
+On CUDA, two slow tests (	ests/backends/cuda/test_cuda_int64_edges.py, 80 GB GPU) cover the int64 indexing: more than 2^31 edges (3.24M atoms with a 10 A cutoff), and more than 2^31 flat node-feature elements (4.41M atoms with 64-channel l <= 3 features, 2.26e9 elements in the widest array) in fp32 with spline and exact radial functions and in fp64 with splines, forward and backward, all matching a small-cell reference to rounding.
 
 ### Metal prepared graphs and the GPU neighbour search
 
