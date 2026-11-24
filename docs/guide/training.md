@@ -38,9 +38,18 @@ net.to_program().save("trained.tmace")
 the index tensors as any integer type, and `features=` for joint-embedding features and per-structure heads
 (`{"head": [...]}` for a program exported with several heads). It returns the per-system energies;
 `energy_forces` also returns the forces, differentiable in turn. For a Hessian, use `torch.autograd.functional.hessian`
-on `net(...)`. For a stress or virial loss, strain the positions and shifts yourself (`p + p @ eps`,
-`unit_shifts @ (cell + cell @ eps)` with a `(3, 3)` strain `eps` that requires gradients) and differentiate with
-respect to `eps`: the shifts may require gradients here.
+on `net(...)`. For a stress or virial loss, strain the positions and the (Cartesian) shifts with a strain per
+structure that requires gradients and differentiate with respect to it; the shifts may require gradients here.
+The result is the engine's `dE_dstrain` (the stress times the cell volume):
+
+```python
+pos, species, system, sender, receiver, shifts, n = args
+eps = torch.zeros(n, 3, 3, dtype=torch.float64, requires_grad=True)
+b = system.long()
+energies = net(pos + torch.einsum("ni,nij->nj", pos, eps[b]), species, system, sender, receiver,
+               shifts + torch.einsum("ei,eij->ej", shifts, eps[b[sender.long()]]), n)
+de_dstrain, = torch.autograd.grad(energies.sum(), eps, create_graph=True)   # (n, 3, 3)
+```
 
 ## What is trained
 
@@ -54,6 +63,11 @@ Fixed: the coupling coefficients of the convolution and of the symmetric contrac
 architecture), everything stored as op attributes (scale and shift, radial basis frequencies, ZBL constants, covalent
 radii), the joint embedding's weights (charge and spin features are embedded in NumPy), and the reference energies
 `e0` unless `TrainableProgram(program, train_e0=True)` (mace-torch keeps its atomic energies fixed too).
+
+The density normalisation `1 / (a rho + b)` is kept as attributes of the `node_div` ops; their `a` and `b` are
+parameters (`net.attr_names`), because the non-linear interaction blocks train them in mace-torch (`beta`, `alpha`).
+The density blocks use the same op with the constants `a = b = 1`, which mace-torch does not train; freeze them with
+`requires_grad_(False)` to stay within mace-torch's model.
 
 The program's tensors are a reparametrisation of the mace-torch weights the exporter read: e3nn's normalisation
 constants are folded into them and per-element maps are expanded. The model is the same function and the gradients
@@ -77,9 +91,10 @@ mean of the medians of two runs of five calls each, with the fastest and slowest
 | 16x0e+16x1o, 4450 edges | 1.4 ms (1.41-1.62) | 0.08 s (0.08-0.32) | 0.28 s (0.20-0.49) | 0.05 s (0.05-0.35) | 0.23 s (0.15-0.50) |
 | 128x0e+128x1o, 5664 edges | 6.2 ms (5.9-6.7) | 0.67 s (0.62-0.90) | 1.6 s (1.46-1.96) | 0.45 s (0.40-0.75) | 1.3 s (1.17-1.78) |
 
-A training step costs about 1.2 times mace-torch's and 250 times the engine's energy and forces; peak memory
-(process) at 128 channels was 7.2 GB against mace-torch's 3.3 GB, because the convolution and the symmetric
-contraction keep their per-edge and per-atom products for the double backward.
+A training step costs about 1.2 times mace-torch's and 250 times the engine's energy and forces. At 128 channels a
+training step raised the process's peak memory by 5.8 GB over its state after loading, against 2.5 GB for
+mace-torch's step, because the convolution and the symmetric contraction keep their per-edge and per-atom products
+for the double backward.
 
 ## Limits
 

@@ -61,6 +61,15 @@ def test_matches_exact_engine_and_trained_weights_round_trip(name):
     tp = TrainableProgram(program)
     e, f = tp.energy_forces(*args, features=features)
     _close(ref["energy"], ref["forces"], e, f, n_atoms)
+    # strain derivatives through differentiable positions and shifts (the docs' stress recipe)
+    pos, species, system, sender, receiver, shifts, n_systems = args
+    eps = torch.zeros(n_systems, 3, 3, dtype=torch.float64, requires_grad=True)
+    batch = system.long()
+    strained = (pos + torch.einsum("ni,nij->nj", pos, eps[batch]), species, system, sender, receiver,
+                shifts + torch.einsum("ei,eij->ej", shifts, eps[batch[sender.long()]]), n_systems)
+    de_deps, = torch.autograd.grad(tp(*strained, features=features).sum(), eps)
+    scale = max(1.0, np.abs(ref["dE_dstrain"]).max())
+    assert np.abs(de_deps.numpy() - ref["dE_dstrain"]).max() < 1e-9 * scale
 
     opt = torch.optim.Adam(tp.parameters(), lr=1e-3)
     loss = 1e-2 * (e ** 2).sum() + (f ** 2).sum()
@@ -81,6 +90,37 @@ def test_matches_exact_engine_and_trained_weights_round_trip(name):
     assert changed == moving
     for key, (index, attr) in tp.attr_names.items():  # weights kept as op attributes are written back too
         assert trained.ops[index].attrs[attr] == float(tp.weights[key]) != program.ops[index].attrs[attr]
+
+
+def test_every_exported_weight_a_mace_parameter_moves_is_a_parameter():
+    """For every architecture variant (and a program with several heads), moving all mace-torch parameters moves only
+    program tensors and op attributes that are parameters of the module, apart from the joint embedding's weights
+    (fixed by design: evaluated in NumPy). Guards the "trained" list against exporter changes."""
+    problems = []
+    cases = [(name, kw, {}) for name, kw in VARIANTS.items()]
+    cases.append(("mixed_heads", VARIANTS["bias_readout_multihead"], dict(heads="all")))
+    for name, kw, export_kw in cases:
+        moved = []
+        for sign in (1.0, -1.0):
+            m = make_model(**kw)
+            gen = torch.Generator().manual_seed(11)
+            with torch.no_grad():
+                for p in m.parameters():
+                    if p.requires_grad:
+                        p.add_(sign * 1e-3 * torch.randn(p.shape, generator=gen, dtype=p.dtype))
+            moved.append(export_model(m, **export_kw))
+        tp = TrainableProgram(moved[0])
+        attrs = set(tp.attr_names.values())
+        for i, (a, b) in enumerate(zip(moved[0].ops, moved[1].ops)):
+            for k in a.attrs:
+                if (i, k) not in attrs and a.attrs[k] != b.attrs[k]:
+                    problems.append(f"{name}: attribute {k} of {a.op} op {i}")
+        names = set(tp.tensor_names.values())
+        for k, v in moved[0].tensors.items():
+            if k not in names and not k.startswith("emb_") and not np.array_equal(v, moved[1].tensors[k]):
+                problems.append(f"{name}: tensor {k}")
+        assert moved[0].meta == moved[1].meta or kw.get("embedding"), name
+    assert not problems, problems
 
 
 def _mace_graph(model, structures):
