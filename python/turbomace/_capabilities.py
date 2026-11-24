@@ -137,6 +137,15 @@ FEATURES = (
     # ---- frontends and workflows
     dict(id="ase", group="frontends", label="ASE calculator, `compute(atoms)`", cells=dict(
         cpu=_c("yes"), cuda=_c("yes"), hip=_c("yes", "host neighbour lists"), metal=_c("yes"))),
+    dict(id="atom_virial", group="frontends",
+         label="Per-atom virials: `compute(atom_virial=True)`, ASE `stresses`, torch-sim `per_atom_stresses` (#477)",
+         cells=dict(
+             cpu=_c("partial", "polar models and dispersion corrections raise `ValueError`"),
+             cuda=_c("partial", "as on the CPU"),
+             hip=_c("no", "`NotImplementedError`",
+                    _src(_M, "per-atom virials are not implemented on the HIP and Metal backends")),
+             metal=_c("no", "`NotImplementedError`; the ASE calculator does not list `stresses`",
+                      ("probe", "atom_virial_rejected")))),
     dict(id="md_relax", group="frontends", label="Batched MD and relaxation", cells=dict(
         cpu=_c("yes"), cuda=_c("yes", "state on the GPU"),
         hip=_c("no", "`NotImplementedError`; use the ASE calculator", _HIP_SIM),

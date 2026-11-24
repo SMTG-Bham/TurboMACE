@@ -243,11 +243,21 @@ in the input" in {doc}`../performance`.
 | `forces` | `forces=True` (default) | `(N, 3)` | eV/Å |
 | `stress` | `stress=True` (default) | `(3, 3)` | eV/Å³ |
 | `node_energy` | `node_energy=True` | `(N,)` | eV |
+| `atom_virial` | `atom_virial=True` | `(N, 3, 3)` | eV |
 | `charges`, `dipoles`, `dipole` | polar models ({doc}`polar`) | `(N,)`, `(N, 3)`, `(3,)` | e, e Å, e Å |
 
 The stress is zero for a structure that is not periodic in all three directions. Its sign follows
 ASE: positive stress means the cell wants to shrink. `model.compute(atoms, forces=False,
 stress=False)` returns the energy alone.
+
+**Per-atom virials.** `atom_virial=True` (also in `compute_graph` and `compute_torch`) returns each atom's share
+of `dE/dstrain`: every bond's symmetrised `vec ⊗ dE/dvec` goes half to each of its two atoms (the convention of
+LAMMPS `compute stress/atom` and of mace-torch's atomic stresses, times the volume). The atoms of a structure sum to
+its `stress` times the cell volume when it is periodic in all three directions; for other structures they are
+still returned and sum to `dE/dstrain`. Divided by the volume they are ASE's per-atom stresses
+(`atoms.get_stresses()` with the ASE calculator, {doc}`interfaces`). They are computed only when asked for and leave
+the other outputs unchanged. CPU and CUDA models only: polar models (the long-range strain terms belong to no atom)
+and models with a dispersion correction raise `ValueError`, Metal and HIP models `NotImplementedError`.
 
 ## Compute a batch
 
@@ -260,8 +270,8 @@ print(res["forces"].shape)           # (8 + 27 + 64) * 4 atoms, 3
 ```
 
 A list (or any iterable) of structures is evaluated as one batch: `energy` has shape `(S,)`,
-`stress` `(S, 3, 3)` (and a polar model's `dipole` `(S, 3)`), and `forces` and `node_energy` (and `charges`,
-`dipoles`) are concatenated over the atoms in input order. To split them per structure:
+`stress` `(S, 3, 3)` (and a polar model's `dipole` `(S, 3)`), and `forces`, `node_energy` and `atom_virial`
+(and `charges`, `dipoles`) are concatenated over the atoms in input order. To split them per structure:
 
 ```python
 import numpy as np

@@ -86,6 +86,12 @@ class TorchSimModel(ModelInterface):
         host), ``"vesin"`` or ``"cuda"`` (the GPU cell list; CUDA models only); see
         :func:`~turbomace.neighbors.torchsim_neighbor_list`. The default, as in the ASE calculator, is
         ``"cuda"`` on a CUDA model and ``"native"`` otherwise. Not together with ``neighbor_list_fn``.
+    per_atom_energies : bool, optional
+        Also return per-atom energies as ``"energies"`` (default ``False``; #477). torch-sim's name, as in its pair
+        potential models.
+    per_atom_stresses : bool, optional
+        Also return per-atom stresses as ``"stresses"`` (default ``False``; #477; torch-sim's name). CPU and CUDA
+        models without polar terms or dispersion: others raise here.
 
     Attributes
     ----------
@@ -98,14 +104,19 @@ class TorchSimModel(ModelInterface):
         Model cutoff in Angstrom.
     nl_fn : callable
         The neighbour list function in use.
+    per_atom_energies, per_atom_stresses : bool
+        The options of the same names.
 
     Raises
     ------
     ValueError
         If the device type differs from the model's device type, if ``skin`` is not ``"auto"`` or a
         finite non-negative number, if a load option conflicts with an already loaded model, if
-        ``neighbor_backend`` is unknown (or ``"cuda"`` on another device), or if both
-        ``neighbor_backend`` and ``neighbor_list_fn`` are given.
+        ``neighbor_backend`` is unknown (or ``"cuda"`` on another device), if both
+        ``neighbor_backend`` and ``neighbor_list_fn`` are given, or if ``per_atom_stresses`` is asked of a polar
+        model or one with a dispersion correction.
+    NotImplementedError
+        If ``per_atom_stresses`` is asked of a Metal model.
     TypeError
         If ``model`` is not a TurboMACE model or a path (``SumModel``, ``Electrostatics`` and ``MultiGPU`` run in
         ``MD`` and ``Relaxation``, not in this adapter).
@@ -118,7 +129,8 @@ class TorchSimModel(ModelInterface):
                  compute_stress: bool = True, skin="auto", radial: Optional[str] = None,
                  spline_tol: Optional[float] = None, neighbor_list_fn=None, dispersion=None,
                  neighbor_backend: Optional[str] = None, precision: Optional[str] = None, elements=None,
-                 spline_mem_budget: Optional[int] = None, num_threads: Optional[int] = None):
+                 spline_mem_budget: Optional[int] = None, num_threads: Optional[int] = None,
+                 per_atom_energies: bool = False, per_atom_stresses: bool = False):
         super().__init__()
         if (getattr(model, "is_hip", False)
                 or (device is not None and (str(device) == "hip" or str(device).startswith("hip:")))):
@@ -142,6 +154,11 @@ class TorchSimModel(ModelInterface):
         self._dtype = dtype
         self._compute_forces = compute_forces
         self._compute_stress = compute_stress
+        self.per_atom_energies = bool(per_atom_energies)
+        self.per_atom_stresses = bool(per_atom_stresses)
+        if self.per_atom_stresses:
+            self.tm._check_atom_virial()  # Metal, polar models and dispersion raise here, not at the first step
+        self._polar = bool(getattr(self.tm, "is_polar", False))
         self._memory_scales_with = "n_atoms_x_density"
         check_skin(skin)
         self._auto_skin = isinstance(skin, str)  # "auto": resolved from the atoms of each call
@@ -287,6 +304,18 @@ class TorchSimModel(ModelInterface):
                 Shape ``(S, 3, 3)``, eV/Angstrom^3 (only if ``compute_stress``). Zero for a system
                 that is not periodic in all three directions (per system, also in a batch of mixed
                 periodicity).
+            ``"energies"``
+                Shape ``(N,)``, eV (only if ``per_atom_energies``): per-atom energies, summing to ``"energy"``
+                per system.
+            ``"stresses"``
+                Shape ``(N, 3, 3)``, eV/Angstrom^3 (only if ``per_atom_stresses``): each atom's virial share
+                (:meth:`~turbomace.model.TurboMACE.compute`'s ``"atom_virial"``) divided by its system's cell
+                volume, so the atoms of a system sum to its ``"stress"`` (ASE's per-atom stress). Zero where
+                ``"stress"`` is.
+            ``"charges"``, ``"dipoles"``, ``"dipole"``
+                Polar models only, on every call (the engine reads them back anyway): atomic charges ``(N,)`` in e,
+                atomic dipoles ``(N, 3)`` and the total dipole ``sum_i (q_i r_i + p_i)`` of each system ``(S, 3)``
+                in e Angstrom, as :meth:`~turbomace.model.TurboMACE.compute` returns them.
 
         Raises
         ------
@@ -348,14 +377,16 @@ class TorchSimModel(ModelInterface):
                 c["dev_system32"], c["dev_sender"], c["dev_receiver"],
                 shifts.to(device=self._device, dtype=torch.float32), int(cell.shape[0]), c["version"],
                 forces=self._compute_forces, virial=self._compute_stress,
-                features=self._features(state), **dispersion_inputs)  # host float64 cell and pbc
+                features=self._features(state), node_energy=self.per_atom_energies,
+                atom_virial=self.per_atom_stresses, **dispersion_inputs)  # host float64 cell and pbc
             cell = cell.to(device=self._device, dtype=torch.float32)
         else:
             res = self.tm.compute_torch(pos, c["species"], c["system32"],
                                         c["sender"], c["receiver"], shifts,
                                         int(cell.shape[0]), c["version"],
                                         forces=self._compute_forces, virial=self._compute_stress,
-                                        features=self._features(state), **dispersion_inputs)
+                                        features=self._features(state), node_energy=self.per_atom_energies,
+                                        atom_virial=self.per_atom_stresses, **dispersion_inputs)
         out = {"energy": res["energy"].to(self._dtype)}
         if self._compute_forces:
             out["forces"] = res["forces"].to(self._dtype)
@@ -368,4 +399,19 @@ class TorchSimModel(ModelInterface):
             if not c["periodic"]:
                 st = torch.where(c["periodic_rows"].view(-1, 1, 1), st, torch.zeros_like(st))
             out["stress"] = st.to(self._dtype)
+        if self.per_atom_energies:  # (#477)
+            out["energies"] = res["node_energy"].to(self._dtype)
+        if self.per_atom_stresses:  # (#477) each atom's virial share over its system's volume, as the stress above
+            vol = torch.linalg.det(cell).abs().clamp_min(1e-12)
+            sa = res["atom_virial"] / vol[system].view(-1, 1, 1)
+            if not c["periodic"]:
+                rows = c["periodic_rows"]
+                rows = rows if rows.numel() == 1 else rows[system]
+                sa = torch.where(rows.view(-1, 1, 1), sa, torch.zeros_like(sa))
+            out["stresses"] = sa.to(self._dtype)
+        if self._polar:  # (#477) the polar outputs the engine call has read back already, named as compute() names them
+            for k in ("charges", "dipoles", "dipole"):
+                v = res.get(k)
+                if v is not None:
+                    out[k] = v.to(self._dtype)
         return out

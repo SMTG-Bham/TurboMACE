@@ -158,6 +158,17 @@ def probe_multigpu_rejects_model(models, backend, program, atoms):
         MultiGPU([tm])
 
 
+def probe_atom_virial_rejected(models, backend, program, atoms):
+    tm = _model(models, backend)
+    if backend == "cpu":
+        pytest.skip("CPU models return per-atom virials")
+    with pytest.raises(NotImplementedError, match="HIP and Metal"):
+        tm.compute(atoms, atom_virial=True)
+    from turbomace.ase import TurboMACECalculator
+
+    assert "stresses" not in TurboMACECalculator(tm).implemented_properties
+
+
 PROBES = {name[len("probe_"):]: fn for name, fn in globals().items() if name.startswith("probe_")}
 STATIC_PROBES = set()  # probes that read the source, whatever the backend
 
