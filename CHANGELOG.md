@@ -677,6 +677,31 @@ Finished work, newest first. Open work is in `TODO.md`; design notes are in `CLA
 Dates are 2026. Measurements quoted here are from the issue's own runs; the detailed
 notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 
+### Gaudi2: Langevin and Bussi thermostats in the device-resident MD loop (#168, step 3)
+
+- **What.** `GaudiModel.md_nvt(atoms, steps, thermostat, temperature_K, timestep=1.0, skin=0.5, log_interval=0,
+  seed=0, fix_com=True, step0=0)` (`gaudi/md_device.py`) runs `turbomace.md.Langevin` (BAOAB: kick, half drift,
+  Ornstein-Uhlenbeck step and half drift in one kernel) or `turbomace.md.Bussi` (the rescaling folded into the next
+  step's kick kernel) with u and v resident on the card, as `md_nve`. Other thermostats raise `TypeError`.
+- **Noise.** `turbomace.md`'s counter-based noise (`noise="hash"`), drawn on the host in numpy int64 (the same
+  integers as the torch hash; the torch form cost 0.5-2 ms per step on the node's 18 threads) for 32 steps at a time,
+  the next block on a background thread. Langevin uploads 16 bytes per atom per step; Bussi reads v back for the
+  kinetic energy and uploads one factor. With `fix_com` the noise's centre-of-mass part is removed before the upload.
+- **Accuracy.** Against `MD(model, NVT(...), noise="hash")` with the same model and seed over 40 steps at 2 fs
+  across skin-list rebuilds (108 atoms, 1000 K start, 600 K target): positions within 1.3e-7 Å (Langevin) and
+  1.5e-7 Å (Bussi), velocities within 8e-8; another seed differs by 1e-2 Å and more. Both hold 300 K within 4% over
+  600 steps (`test_md_nvt_on_card_*`).
+- **Speed** (gaudi005, MP-0 medium, 1 fs, medians of 4 × 100 steps in one process): 108 atoms NVE 1.46, Langevin
+  1.53, Bussi 1.60 ms/step, against 2.61 ms for `turbomace.md.MD` with Langevin on the card; 864 atoms 5.40 / 5.54 /
+  5.67 against 6.72 ms.
+
+### Gaudi2: launch plans keyed on the model's own allocations (#179)
+
+- Plan keys held the runtime-wide allocation generation, so another model's allocation or free (a second model for
+  multiple time stepping, `compute_pipelined`'s twin, a larger call elsewhere) dropped every plan of this one. Each
+  `Buffers` now counts its allocations and frees, and `GaudiModel._alloc_gen` sums them with the model's new pinned
+  arrays (`test_other_models_allocations_keep_plans`).
+
 ### ASE calculator: cheaper state check when nothing changed (#167)
 
 - **What.** `TurboMACECalculator.check_state` first tests whether the structure is bitwise equal to the last one

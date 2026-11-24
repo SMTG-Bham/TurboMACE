@@ -1239,3 +1239,58 @@ def test_other_models_allocations_keep_plans():
     r = a.compute(small)
     assert r["energy"] == ref["energy"] and np.array_equal(r["forces"], ref["forces"])
 
+
+
+def _mic_max(a, b):
+    from ase.geometry import find_mic
+
+    d, _ = find_mic(a.positions - b.positions, a.cell, a.pbc)
+    return float(np.abs(d).max())
+
+
+@pytest.mark.parametrize("kind", ["langevin", "bussi"])
+def test_md_nvt_on_card_matches_driver(model, kind):
+    """GaudiModel.md_nvt (#168): Langevin (BAOAB) and Bussi with the state on the card follow turbomace.md's MD with
+    the same model, thermostat, seed and counter-based noise step for step (40 steps at 2 fs across skin-list
+    rebuilds, 1000 K start, 600 K target)."""
+    from ase.md.velocitydistribution import MaxwellBoltzmannDistribution, Stationary
+
+    from turbomace.md import MD, NVT, Bussi, Langevin
+
+    th = Langevin(friction=0.02) if kind == "langevin" else Bussi(tau=20.0)
+    a = atoms_of("mp0_ops_108")[0]
+    MaxwellBoltzmannDistribution(a, temperature_K=1000, rng=np.random.default_rng(3))
+    Stationary(a)
+    b = a.copy()
+    log = model.md_nvt(a, 40, th, temperature_K=600, timestep=2.0, skin=0.3, log_interval=10, seed=5)
+    res = MD(model, ensemble=NVT(th), timestep=2.0, seed=5, noise="hash", skin=0.3).run(b, steps=40, temperature=600)
+    ref = res.atoms
+    assert _mic_max(a, ref) < 2e-5  # measured 1.3e-7 (Langevin), 1.5e-7 (Bussi); another seed: 1e-2 and more
+    assert np.abs(a.get_velocities() - ref.get_velocities()).max() < 2e-5
+    assert len(log) == 4 and abs(log[-1][2] - ref.get_kinetic_energy()) < 1e-4 * len(a)
+    assert abs(np.sum(a.get_masses()[:, None] * a.get_velocities(), 0)).max() < 1e-4  # fix_com
+
+
+@pytest.mark.parametrize("kind", ["langevin", "bussi"])
+def test_md_nvt_on_card_samples_temperature(model, kind):
+    """Both thermostats hold the target: the mean kinetic temperature over 600 steps (108 atoms, 400 K start, 300 K
+    target, after 200 steps of equilibration) is within 4 % of 300 K, and the conserved-quantity-free run stays
+    finite."""
+    from ase import units
+    from ase.md.velocitydistribution import MaxwellBoltzmannDistribution, Stationary
+
+    from turbomace.md import Bussi, Langevin
+
+    th = Langevin(friction=0.05) if kind == "langevin" else Bussi(tau=50.0)
+    a = atoms_of("mp0_ops_108")[0]
+    MaxwellBoltzmannDistribution(a, temperature_K=400, rng=np.random.default_rng(4))
+    Stationary(a)
+    model.md_nvt(a, 200, th, temperature_K=300, timestep=2.0, seed=1)
+    log = model.md_nvt(a, 600, th, temperature_K=300, timestep=2.0, seed=1, step0=200, log_interval=2)
+    dof = 3 * len(a) - 3
+    T = np.array([2 * ek / (dof * units.kB) for _, _, ek in log])
+    assert np.isfinite(T).all() and abs(T.mean() / 300.0 - 1) < 0.04, T.mean()
+    with pytest.raises(TypeError, match="Langevin and Bussi"):
+        from turbomace.md import Berendsen
+
+        model.md_nvt(a, 1, Berendsen(), temperature_K=300)

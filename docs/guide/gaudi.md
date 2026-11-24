@@ -42,6 +42,14 @@ geometry (above) and no dispersion or charge/spin features, and raises `ValueErr
 wrap the model as usual (`TorchSimModel(model)`) and keep the state on `device="cpu"`; a 20-step torch-sim NVE
 run follows the CPU engine's to 1e-5 Å.
 
+`model.md_nvt(atoms, steps, thermostat, temperature_K, timestep=1.0, skin=0.5, log_interval=0, seed=0,
+fix_com=True, step0=0)` does the same with `turbomace.md.Langevin` (BAOAB) or `turbomace.md.Bussi`. Its random numbers
+are `turbomace.md`'s counter-based ones (`noise="hash"`), so it follows `MD(model, NVT(thermostat), seed=seed,
+noise="hash")` step for step (1.5e-7 Å over 40 steps across rebuilds); `step0` continues a run with the numbers an
+unbroken one would draw. Per step it costs 0.1–0.3 ms more than `md_nve` (108 atoms 1.53 / 1.60 ms, 864 atoms 5.54 /
+5.67 ms for Langevin / Bussi, against 2.6 and 6.7 ms through `turbomace.md.MD`). Other thermostats, barostats and
+batches still go through `turbomace.md.MD`.
+
 `device="hpu"` needs `precision="fp32"` and the default spline options (`radial="spline"`, default
 `spline_tol`); it raises `ValueError` otherwise, and `NotImplementedError` at load for programs it cannot
 run yet, with the reason.

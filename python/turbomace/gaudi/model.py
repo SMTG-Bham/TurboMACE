@@ -1734,6 +1734,14 @@ class GaudiModel:
 
         return nve(self, atoms, steps, timestep, skin, log_interval)
 
+    def md_nvt(self, atoms, steps: int, thermostat, temperature_K: float, timestep: float = 1.0, skin: float = 0.5,
+               log_interval: int = 0, seed: int = 0, fix_com: bool = True, step0: int = 0):
+        """:meth:`md_nve` with ``turbomace.md.Langevin`` (BAOAB) or ``turbomace.md.Bussi`` at ``temperature_K``, the
+        noise that of ``turbomace.md.MD(..., noise="hash")`` (#168): see :func:`turbomace.gaudi.md_device.nvt`."""
+        from .md_device import nvt
+
+        return nvt(self, atoms, steps, thermostat, temperature_K, timestep, skin, log_interval, seed, fix_com, step0)
+
     def _dgeo_kernels(self):
         if self._k_dg is None:
             self._k_dg = (self.rt.kernel(gen_geom.generate_dvec_rows()[0]),
