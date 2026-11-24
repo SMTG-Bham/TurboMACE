@@ -908,6 +908,9 @@ r.ratio, r.error              # k_H / k_D
   density on the surface within 0.05% (unweighted, the constrained runs would give 0.2% more). For a proton transfer
   along it (a double well in `r_OH - r_HN` added, bound, P = 16, 300 K) it gives 2.95 +- 0.06 against
   3.29 +- 0.47 from two `rpmd_rate(cv=...)` calculations (prefactor 1.40); PI-FEP's error is eight times smaller.
+  `examples/pimd/malonaldehyde_kie.py` runs malonaldehyde's intramolecular proton transfer with a trained model:
+  with MACE-OFF23 small at 300 K, 4.79 +- 0.23 at P = 16 and 5.64 +- 0.13 at P = 32 (classical 1.39), not yet
+  converged in P.
 
 ### Instanton rates
 
