@@ -652,9 +652,15 @@ template <class Impl> CudaEngineT<Impl>::~CudaEngineT() {
   if (previous >= 0) cudaSetDevice(previous);
 }
 
+// Subnormal parameters (subnormal.hpp, #505): as the CPU engine, every real-valued parameter subnormal in this
+// engine's precision is set to zero before the op is built (TM_FLUSH_SUBNORMAL=0 keeps them, with a notice).
 template <class Impl> void CudaEngineT<Impl>::add_op(const std::string& kind, std::vector<int> in, int out, const Params& p) {
   CK(cudaSetDevice(impl->device));
-  auto op = make_cuda_op(kind, p);
+  Params q;
+  int64_t kept = 0;
+  const bool flushed = flush_subnormal_params<TM_REAL>(p, q, kept);
+  if (!flushed) note_subnormal_params<TM_REAL>(impl->notices, impl->subnormal_params, kept);
+  auto op = make_cuda_op(kind, flushed ? q : p);
   op->tag = kind;
   op->in = std::move(in);
   op->out = out;
