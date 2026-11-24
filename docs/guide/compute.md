@@ -216,7 +216,9 @@ MACE-OMAT-0).
 element appearing later does not trigger a rebuild. It does not make anything faster. On the CPU and on CUDA, a
 structure with a new element no longer rebuilds the tables of the pairs it already has: only the
 new pairs are built, and the tables are bit-identical to a full rebuild (`TM_TABLE_INCR=0` rebuilds
-everything).
+everything). This is the host build: on CUDA the tables are built on the GPU by default (#507; fast enough to build
+all of them again, at rounding-level differences from the host build's values), and `TM_TABLE_DEVICE=0` selects the
+host build with the reuse.
 On the CPU the old rows are copied into the new tables in the order they are stored, and on Linux the memory of the old rows already copied (or not kept) goes back to the system as the copy proceeds, so the peak of such a call is about the larger of the old and the new tables plus 64 MB, not their sum (`spline_mem_budget` is checked against the new tables; `TM_TABLE_RELEASE=0` keeps the old rows until the copy ends, as before #507; on other systems both are held during the copy). On CUDA the host peak of such a call is set by the host copy of the device layout, as before.
 
 ## Compute one structure

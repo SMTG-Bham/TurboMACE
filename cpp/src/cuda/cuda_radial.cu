@@ -705,10 +705,11 @@ struct CRadial : COp {
     // fp64 planes (TM_SPLINE_PLANES, default on; W3): row q holds [n_out] (a, b) pairs, then [n_out] (c, d) pairs
     static const bool planes_env = env_on("TM_SPLINE_PLANES");
     const bool planes = std::is_same_v<fp, double> && planes_env;
-    // TM_TABLE_DEVICE=1 (#507): the tables built on the GPU, straight into the device layout (cuda_table_device.cuh;
-    // not bit-identical to the host build). Read at every preparation, so a test can build both in one process.
+    // The tables are built on the GPU by default, straight into the device layout (#507; cuda_table_device.cuh; not
+    // bit-identical to the host build). TM_TABLE_DEVICE=0: the host build (A/B and fallback). Read at every
+    // preparation, so a test can build both in one process.
     bool dev = false;
-    if (env_flag("TM_TABLE_DEVICE") && E.opt.spline) {
+    if (env_on("TM_TABLE_DEVICE") && E.opt.spline) {
       R.table = DBuf<fp>();  // the old table first
       try {
         dev = build_tables_device<fp>(E, R.host, E.spline_err, R.table, planes);
