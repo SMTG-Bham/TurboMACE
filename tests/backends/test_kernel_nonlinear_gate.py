@@ -116,9 +116,11 @@ for p in ("fp64", "fp32"):
         at.set_atomic_numbers(rng.choice((1, 6, 8), size=len(at)))
         at.rattle(0.08, seed=5)
         tm = load(prog, precision=p)
+        e_only = tm.compute([at], forces=False, stress=False)["energy"]  # a plan without a backward pass
         res = tm.compute([at])
         eng = tm.engine
         out[p] = {k: np.asarray(res[k]).tolist() for k in ("energy", "forces", "stress")}
+        out[p]["energy_only"] = np.asarray(e_only).tolist()
     else:
         tm = TurboMACE(prog, device="cpu", precision=p)
         _, dom = _graphs(_cell(), tm.r_max, tm.species_of)
@@ -126,10 +128,14 @@ for p in ("fp64", "fp32"):
         eng.set_halo(dom["off"], dom["send_rows"], dom["off"], dom["recv_rows"], 7,
                      lambda reverse, cols, send, recv: recv.__setitem__(slice(None), send))
         N = dom["N"]
+        args = (dom["pos"], dom["species"], np.zeros(N, dtype=np.int32), dom["sender"], dom["receiver"], dom["shifts"],
+                1, 1)
+        e0, ne0 = np.zeros(1), np.zeros(N)
+        eng.compute(*args, False, False, e0, np.zeros((N, 3)), np.zeros((1, 3, 3)), ne0)  # no backward pass
         e, f, v, ne = np.zeros(1), np.zeros((N, 3)), np.zeros((1, 3, 3)), np.zeros(N)
-        eng.compute(dom["pos"], dom["species"], np.zeros(N, dtype=np.int32), dom["sender"], dom["receiver"],
-                    dom["shifts"], 1, 1, True, True, e, f, v, ne)
-        out[p] = {"energy": e.tolist(), "forces": f.tolist(), "stress": v.tolist(), "node_energy": ne.tolist()}
+        eng.compute(*args, True, True, e, f, v, ne)
+        out[p] = {"energy": e.tolist(), "forces": f.tolist(), "stress": v.tolist(), "node_energy": ne.tolist(),
+                  "energy_only": e0.tolist(), "node_energy_only": ne0.tolist()}
     mem = eng.memory_report()
     out[p + "_gate_bytes"] = sorted(b for k, b in mem.items() if k.startswith("value ") and k.endswith(" nl_gate"))
 out["isa"] = _isa.name
@@ -161,7 +167,9 @@ def test_cpu_gate_in_linear_load_same_bits(isa, name, mode):
     """With the gate applied while linear_2 loads its rows (default) the results are the same bits as with the stored
     gate output (TM_NL_GATE_LOAD=0), fp64 and fp32, at 4 threads (and 1 and 16 on one case), per ISA module (base with TM_LIN_KERNEL=1:
     the fusion needs the packed kernel, which base runs only on request), periodic and with a domain halo (ghost
-    rows skipped after the first layer); and the fused gate outputs have a gradient buffer but no data buffer."""
+    rows skipped after the first layer), with and without a backward pass (without one, only the fused reader keeps
+    the gate's inputs live in the planned arena); and the fused gate outputs have a gradient buffer but no data
+    buffer."""
     extra = {"TM_ISA": isa}
     if isa == "base":
         extra["TM_LIN_KERNEL"] = "1"

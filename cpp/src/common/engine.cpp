@@ -387,6 +387,7 @@ void Engine::link_fusions() {
     op->unfuse_input();
     op->out_unstored = false;
   }
+  fused_reader_.assign(ops.size(), -1);
   const size_t nv = values.size();
   std::vector<int> prod(nv, -1), writers(nv, 0), readers(nv, 0);
   std::vector<char> pinned(nv, 0);
@@ -415,7 +416,10 @@ void Engine::link_fusions() {
     if (v < 0 || size_t(v) >= nv || pinned[size_t(v)] || readers[size_t(v)] != 1 || writers[size_t(v)] != 1) continue;
     const int p = prod[size_t(v)];
     if (p < 0 || size_t(p) >= i || values[size_t(v)].provider) continue;
-    if (c.fuse_input(*ops[size_t(p)])) ops[size_t(p)]->out_unstored = true;
+    if (c.fuse_input(*ops[size_t(p)])) {
+      ops[size_t(p)]->out_unstored = true;
+      fused_reader_[size_t(p)] = int(i);
+    }
   }
 }
 
@@ -465,6 +469,10 @@ void Engine::plan(int64_t N, int64_t E, bool backward) {
   }
   for (int i = 0; i < K; ++i) {
     for (int k : ops[size_t(i)]->in) de[size_t(k)] = std::max(de[size_t(k)], int64_t(i));
+    // an op whose output its reader computes while loading it (link_fusions): its inputs are read in that reader's
+    // forward pass too, so they stay live until then (without a backward pass nothing else would keep them)
+    if (size_t(i) < fused_reader_.size() && fused_reader_[size_t(i)] >= 0)
+      for (int k : ops[size_t(i)]->in) de[size_t(k)] = std::max(de[size_t(k)], int64_t(fused_reader_[size_t(i)]));
     if (bwd && runs_bwd[size_t(i)]) {
       std::vector<int> r;
       ops[size_t(i)]->bwd_reads(r);
