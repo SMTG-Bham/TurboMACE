@@ -1205,6 +1205,8 @@ void rex_register(CudaRadial& R, int64_t c0, int64_t c1);
 // cuda_conv.cu: the edge-weight input of a conv whose receiver pass writes every column of its gradient
 // (CConv::gw_full, the Att block), else -1
 int conv_gw_full_input(const COp& op);
+// the edge value whose gradient may share its data buffer this call (TM_ATT_ALIAS, #498), or -1
+int conv_alias_input(CudaEngineImpl& E, const COp& op);
 // cuda_conv.cu, per-edge spline locations (TM_CONV_LOC): on (env); bytes of the buffer for edges (0: not used by
 // this model); size it for this call before the plan (graph-sized untiled, tile-sized with tile rows)
 bool conv_loc_env();
