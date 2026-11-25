@@ -1,0 +1,34 @@
+Diagnostic and candidate changes measured in this set (#497), not kept. Applied to main 7436da74.
+
+TM_ND_BOUND=1 (diagnostic, wrong results): node_div does nothing in forward and backward and its fused edge_sum is
+skipped, i.e. the upper bound of folding node_div and edge_sum into their neighbours.
+TM_LIN_ELEM_N=<nodes> (candidate): a separate node limit for per-element linears (the plain density block's skip
+elem_linear), so fp64 graphs above 512 nodes run them in one k_lin_small (DMMA) launch instead of one cuBLAS call
+per element and path.
+
+--- a/cpp/src/cuda/cuda_radial.cu
++++ b/cpp/src/cuda/cuda_radial.cu
+@@ struct CNodeDiv : COp {
++  static bool bound_mode() { static const bool on = env_flag("TM_ND_BOUND"); return on; }  // DIAGNOSTIC
+   void forward(CudaEngineImpl& E) override {
+-    if (E.gv.N == 0) return;
++    if (E.gv.N == 0 || bound_mode()) return;
+@@   void backward(CudaEngineImpl& E) override {
+     DValue& Rho = E.val(in[1]);
+     if (E.gv.N == 0) return;
++    if (bound_mode()) {
++      if (CEdgeSum* es = fused_edge_sum(E)) es->bwd_done = true;
++      return;
++    }
+--- a/cpp/src/cuda/cuda_node_ops.cu
++++ b/cpp/src/cuda/cuda_node_ops.cu
+@@   CLinear(const Params& p, bool elem) : per_elem(elem) {
+     ls_max_n = vn ? int64_t(std::atoll(vn)) : int64_t(sizeof(fp) == 4 ? 1280 : 512);
++    const char* ve = std::getenv("TM_LIN_ELEM_N");
++    ls_elem_max_n = ve ? int64_t(std::atoll(ve)) : ls_max_n;
+@@
+   int64_t ls_max_n = 1280;
++  int64_t ls_elem_max_n = 1280;  // the same limit for per-element linears (TM_LIN_ELEM_N, #497)
+@@   bool use_small(const CudaEngineImpl& E, const void* x, const void* y) const {
+-    return ls_mode == 1 || E.g.N <= ls_max_n;
++    return ls_mode == 1 || E.g.N <= (per_elem ? ls_elem_max_n : ls_max_n);
