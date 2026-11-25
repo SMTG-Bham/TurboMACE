@@ -40,8 +40,9 @@ inline kernel_cache::Key nvrtc_cache_key(const std::string& source, const char* 
                                 header ? 1 : 0, opt.v, NvrtcOptions::n);
 }
 
-// Process-wide counters of the cubin cache (read by tests through _core._kernel_cache_stats).
-enum KernelCacheCounter { kc_hits, kc_compiles, kc_stores, kc_reloads, kc_count };
+// Process-wide counters of the cubin cache (read by tests through _core._kernel_cache_stats); kc_helpers: NVRTC
+// helper processes started (cuda_nvrtc_helper.hpp).
+enum KernelCacheCounter { kc_hits, kc_compiles, kc_stores, kc_reloads, kc_helpers, kc_count };
 inline std::atomic<long>& kernel_cache_counter(int i) {
   static std::atomic<long> c[kc_count];
   return c[i];

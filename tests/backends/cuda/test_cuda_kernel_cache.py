@@ -3,12 +3,14 @@ results to a cold compile, corrupt or unloadable entries are recompiled and over
 disables it, and different sources, architectures or options never share an entry."""
 
 import hashlib
+import json
 import os
 import re
 import struct
 import subprocess
 import sys
 import textwrap
+import time
 
 import numpy as np
 import pytest
@@ -251,3 +253,119 @@ def test_multi_node_kernels_are_compiled_late_and_agree(tmp_path):
     assert np.array_equal(ref, first) and np.array_equal(first, last)
     assert _entries(ref_dir) == _entries(new_dir)
     assert "multi-node kernels adopted" in err
+
+
+_EXIT_WORKER = textwrap.dedent("""
+    import json, sys, numpy as np
+    sys.path.insert(0, {tests!r})
+    from support.helpers import make_model, sample_structures
+    from turbomace import load
+    from turbomace.export.mace_export import export_model
+    import turbomace._core as core
+    import torch
+    torch.manual_seed(0)
+    tm = load(export_model(make_model()), device="cuda", precision="fp32")
+    outs = []
+    for _ in range(int(sys.argv[2])):
+        r = tm.compute(sample_structures())
+        outs.append(np.concatenate([np.ravel(np.asarray(r[k])) for k in ("energy", "forces", "stress")]))
+    np.save(sys.argv[1], np.stack(outs))
+    print("STATS " + json.dumps(dict(core._kernel_cache_stats())), flush=True)
+""")
+
+
+def _exit_worker(tmp_path, name, cache, calls, **env):
+    """A fresh process that makes `calls` calls large enough for the multi-node kernels (TM_SYMCON_ATOMS_N=1) and
+    exits at once: its results, kernel-cache counters and standard error."""
+    script = tmp_path / "exit_worker.py"
+    script.write_text(_EXIT_WORKER.format(tests=os.path.join(os.path.dirname(__file__), "..", "..")))
+    e = dict(os.environ, TM_KERNEL_CACHE=str(cache), TM_SYMCON_ATOMS_N="1", **env)
+    p = subprocess.run([sys.executable, str(script), str(tmp_path / f"{name}.npy"), str(calls)], env=e,
+                       capture_output=True, text=True, timeout=900)  # (a helper must not hold the output pipes)
+    assert p.returncode == 0, p.stderr
+    stats = json.loads(re.search(r"^STATS (.*)$", p.stdout, re.M).group(1))
+    return np.load(tmp_path / f"{name}.npy"), stats, p.stderr
+
+
+def _settled(cache, want, timeout=300):
+    """Wait until the cache holds the entries `want` and no job or temporary file (a helper finishing)."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        names = os.listdir(cache) if os.path.isdir(cache) else []
+        if set(want) <= set(_entries(cache)) and not [p for p in names if ".tmp." in p or p.startswith("nvrtc-job.")]:
+            return
+        time.sleep(0.5)
+    raise AssertionError(f"cache did not settle: {sorted(os.listdir(cache))}")
+
+
+def test_helper_process_compiles_the_background_programs(tmp_path):
+    """The multi-node kernels a second large call asks for are compiled by turbomace-nvrtc-helper (TM_NVRTC_HELPER,
+    #507), not by the process, which exits without waiting for them: the helper fills the cache with the entries the
+    in-process path (TM_NVRTC_HELPER=0) writes, and the next process compiles nothing and takes the multi-node kernels
+    from the cache at its first call. Same bits throughout."""
+    ref_dir, new_dir = tmp_path / "ref", tmp_path / "new"
+    ref, s, _ = _exit_worker(tmp_path, "ref", ref_dir, 2, TM_NVRTC_HELPER="0")
+    assert s["helpers"] == 0
+    new, s, _ = _exit_worker(tmp_path, "new", new_dir, 2)
+    assert s["helpers"] >= 1  # (one per symmetric-contraction op)
+    assert np.array_equal(new, ref)
+    _settled(new_dir, _entries(ref_dir))
+    assert _entries(new_dir) == _entries(ref_dir)
+    nxt, s, err = _exit_worker(tmp_path, "next", new_dir, 1, TM_PROFILE="1")
+    assert s["compiles"] == 0 and s["helpers"] == 0
+    assert "multi-node kernels adopted" in err
+    assert np.array_equal(nxt[0], ref[0])
+
+
+@pytest.mark.parametrize("env", [{"TM_NVRTC_HELPER": "/nonexistent/turbomace-nvrtc-helper"},
+                                 {"OMPI_COMM_WORLD_SIZE": "2"}], ids=["missing", "mpi"])
+def test_without_the_helper_the_process_compiles_them(tmp_path, env):
+    """A helper that cannot start, or several MPI ranks: the process compiles the programs itself (and waits for them
+    at exit), as before; the next process finds them all."""
+    cache = tmp_path / "kc"
+    first, s, _ = _exit_worker(tmp_path, "first", cache, 2, **env)
+    assert s["helpers"] == 0
+    assert not [p for p in os.listdir(cache) if p.startswith("nvrtc-job.")]
+    nxt, s, err = _exit_worker(tmp_path, "next", cache, 1, TM_NVRTC_HELPER="0", TM_PROFILE="1")
+    assert s["compiles"] == 0 and "multi-node kernels adopted" in err
+    assert np.array_equal(nxt[0], first[0])
+
+
+def _job_file(directory, nvrtc, programs, threads=2):
+    """The job file cuda_nvrtc_helper.hpp writes (encode): magic, cache directory, libnvrtc, threads, programs."""
+    def s(v):
+        v = v.encode() if isinstance(v, str) else v
+        return struct.pack("<Q", len(v)) + v
+    out = b"TMNVJOB1" + s(directory) + s(nvrtc) + struct.pack("<QQ", threads, len(programs))
+    for name, src, arch, key in programs:
+        out += s(name) + s(src) + s(arch) + struct.pack("<Q", 0) + s("") + s("") + bytes.fromhex(key)
+    return out
+
+
+def test_helper_executable(tmp_path):
+    """turbomace-nvrtc-helper (installed beside _core) on its own: a job compiles into a valid cache entry, a program
+    whose key does not match its inputs is refused, the job file is deleted, a bad job fails cleanly."""
+    exe = os.path.join(os.path.dirname(core.__file__), "turbomace-nvrtc-helper")
+    assert os.access(exe, os.X_OK)
+    nvrtc = [ln.split()[-1] for ln in open("/proc/self/maps") if os.path.basename(ln.split()[-1]).startswith("libnvrtc.so")]
+    assert nvrtc
+    cache = tmp_path / "kc"
+    src = 'extern "C" __global__ void k(float* x) { x[threadIdx.x] *= 2.0f; }'
+    arch = "--gpu-architecture=sm_80"
+    good = core._kernel_cache_key(src, "k.cu", arch, "", "")
+    job = tmp_path / "job"
+    job.write_bytes(_job_file(str(cache), nvrtc[0], [("k.cu", src, arch, good), ("k2.cu", src, arch, "00" * 32)]))
+    p = subprocess.run([exe, str(job)], capture_output=True, text=True, timeout=300)
+    assert p.returncode == 1 and "key mismatch" in p.stderr, p.stderr
+    assert not job.exists()
+    assert _entries(cache) == [good + ".cubin"] and not [n for n in os.listdir(cache) if ".tmp." in n]
+    data = (cache / (good + ".cubin")).read_bytes()
+    magic, fmt, _, size, key, sha = HEADER.unpack_from(data)
+    assert magic == b"TMKCUBN\0" and key.hex() == good and size == len(data) - HEADER.size > 0
+    assert hashlib.sha256(data[HEADER.size:]).digest() == sha
+    job.write_bytes(_job_file(str(cache), nvrtc[0], [("k.cu", src, arch, good)]))  # on disk already
+    assert subprocess.run([exe, str(job)], timeout=300).returncode == 0
+    assert (cache / (good + ".cubin")).read_bytes() == data
+    job.write_bytes(b"not a job")
+    assert subprocess.run([exe, str(job)], capture_output=True, timeout=60).returncode == 2 and not job.exists()
+    assert subprocess.run([exe], capture_output=True, timeout=60).returncode == 2
