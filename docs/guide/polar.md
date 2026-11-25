@@ -124,7 +124,9 @@ model = tm.load("polar_pbc.tmace", polar_open_cell="given")  # the given cell, a
 This was TurboMACE's behaviour up to #511 (a zero cell raises there). It is also what mace-torch's torch-sim model
 does, and gives the energy of the structure made periodic in that cell when the cell leaves no atom within
 `r_max` of another's periodic image. The choice is stored in the program (`model.program`, the long-range ops'
-`open_cell` attribute), so models built from it keep it; `polar_open_cell="box"` sets the default back. It has no
+`open_cell` attribute), so models built from it keep it, and a file saved from it loads with it
+(`tm.load("polar_pbc.tmace", polar_open_cell="given").program.save("polar_pbc_given.tmace")`, for example for the
+i-PI driver, which loads files without options); `polar_open_cell="box"` sets the default back. It has no
 effect under `auto`, `realspace` (open structures in real space), `mixed_periodic` and `molecule_in_box` (always
 mace-torch's box). Only the CPU engine (and Metal) builds the box: on CUDA an open structure under `pbc` or `slab`
 now raises `ValueError` unless the model is loaded with `polar_open_cell="given"`, which gives the CUDA results of
