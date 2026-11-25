@@ -33,9 +33,9 @@ class SwapMonteCarlo:
     """
 
     def __init__(self, model, *, seed=0, max_atoms=None):
-        from ..model import as_model
+        from ..model import resolve_potential
 
-        self.model = model if hasattr(model, "compute") else as_model(model)
+        self.model = resolve_potential(model, "SwapMonteCarlo", needs=("compute",))
         self.seed = operator.index(seed)
         if self.seed < 0:
             raise ValueError("seed must be nonnegative")

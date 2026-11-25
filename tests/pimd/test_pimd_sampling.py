@@ -379,17 +379,18 @@ def test_argument_checks_for_masses_temperatures_and_options(tmp_path):
 
 
 def test_constraints_raise_and_input_momenta_warn():
-    """Path-integral runs refuse ASE constraints, naming the structure and the constraint, and warn that input
-    momenta are not used (#97)."""
-    from ase.constraints import FixAtoms
+    """Path-integral runs refuse ASE constraints other than FixAtoms and FixCartesian (#527), naming the structure
+    and the constraint, and warn that input momenta are not used (#97)."""
+    from ase.constraints import FixBondLengths
 
     from turbomace import TurboMACEWarning
 
     at = Atoms("H2", positions=[[0, 0, 0], [0.7, 0, 0]])
-    fixed = at.copy()
-    fixed.set_constraint(FixAtoms([0]))
-    with pytest.raises(NotImplementedError, match="structure 1 has ASE constraints \\(FixAtoms\\).*set_constraint"):
-        pimd([at, fixed], HarmonicTrap(1.0), beads=2, steps=1)
+    bonded = at.copy()
+    bonded.set_constraint(FixBondLengths([(0, 1)]))
+    with pytest.raises(NotImplementedError,
+                       match="structure 1 has ASE constraints \\(FixBondLengths\\).*set_constraint"):
+        pimd([at, bonded], HarmonicTrap(1.0), beads=2, steps=1)
     moving = at.copy()
     moving.set_momenta([[0.1, 0, 0], [0, 0, 0]])
     with pytest.warns(TurboMACEWarning, match="ignores the input momenta"):

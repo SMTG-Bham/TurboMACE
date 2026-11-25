@@ -30,13 +30,61 @@ def test_invalid_skin_is_rejected(models):
         TorchSimModel(tm, skin=float("nan"))
 
 
-@pytest.mark.parametrize("skin", [-0.1, float("inf"), "-1"])
-def test_skin_is_converted_to_float_then_checked(models, skin):
-    """The torch-sim skin is ``float(skin)`` checked by ``neighbors.check_skin``: numeric strings convert first."""
+@pytest.mark.parametrize("skin, message", [(-0.1, "finite and non-negative"), (float("inf"), "finite and non-negative"),
+                                           ("-1", "'auto' or a finite"), ("0.25", "'auto' or a finite")])
+def test_skin_is_checked_as_given(models, skin, message):
+    """The torch-sim skin goes to ``neighbors.check_skin`` unconverted, as in the ASE calculator (#476)."""
     _, tm = models
-    with pytest.raises(ValueError, match="skin must be finite and non-negative"):
+    with pytest.raises(ValueError, match=message):
         TorchSimModel(tm, skin=skin)
-    assert TorchSimModel(tm, skin="0.25").skin == 0.25
+
+
+def test_auto_skin_is_the_default_and_follows_the_call_size(models, monkeypatch):
+    """``skin="auto"`` (the default) is resolved from the atoms of each call; a change of skin rebuilds (#476)."""
+    import turbomace.torchsim as ts
+
+    _, tm = models
+    model = TorchSimModel(tm)
+    assert model._auto_skin and model.skin == 0.5  # CPU: the large-call skin at any size
+    assert TorchSimModel(tm, skin=0.3).skin == 0.3
+    state = torch_sim.io.atoms_to_state(sample_structures(zs=(1, 6, 8))[:2], device=torch.device("cpu"),
+                                       dtype=torch.float64)
+    model(state)
+    version = model._cache["version"]
+    model(state)
+    assert model._cache["version"] == version  # reused at the same skin
+    # a resolver that sees a different size class: the stored list is dropped and rebuilt at the new skin
+    monkeypatch.setattr(ts, "resolve_skin", lambda skin, n, cuda: 0.7)
+    out = model(state)
+    assert model.skin == 0.7 and model._cache["version"] != version
+    expected = TorchSimModel(tm, skin=0)(state)
+    for name in ("energy", "forces", "stress"):
+        torch.testing.assert_close(out[name], expected[name], atol=1e-10, rtol=0)
+
+
+@pytest.mark.parametrize("backend", ["native", "vesin"])
+def test_neighbor_backend_matches_torchsim_list(models, backend):
+    """``neighbor_backend`` selects the list by the ASE calculator's names, with the same results (#476)."""
+    _, tm = models
+    atoms = sample_structures(zs=(1, 6, 8))[:2]
+    state = torch_sim.io.atoms_to_state(atoms, device=torch.device("cpu"), dtype=torch.float64)
+    ours = TorchSimModel(tm, neighbor_backend=backend, skin=0.4)
+    assert ours.nl_fn.__name__ == f"{backend}_neighbor_list"
+    reference = TorchSimModel(tm, skin=0.4, neighbor_list_fn=torch_sim.neighbors.torchsim_nl)  # torch-sim's own list
+    expected, actual = reference(state), ours(state)
+    for name in ("energy", "forces", "stress"):
+        torch.testing.assert_close(actual[name], expected[name], atol=1e-10, rtol=0)
+    assert ours._cache["sender"].numel() == reference._cache["sender"].numel()
+
+
+def test_neighbor_backend_is_checked(models):
+    _, tm = models
+    with pytest.raises(ValueError, match="neighbor_backend must be one of"):
+        TorchSimModel(tm, neighbor_backend="nativ")
+    with pytest.raises(ValueError, match="not both"):
+        TorchSimModel(tm, neighbor_backend="native", neighbor_list_fn=lambda *a: None)
+    with pytest.raises(ValueError, match="needs a CUDA model"):
+        TorchSimModel(tm, neighbor_backend="cuda")
 
 
 def test_matches_mace_torchsim_with_skin(models):
@@ -202,12 +250,15 @@ def test_cell_written_without_bumping_the_version_counter_still_rebuilds(models)
 
 
 def test_singular_cell_with_periodic_directions_rebuilds_on_cell_changes(models):
+    """A slab whose open direction has a zero cell vector: vesin's list searches it; the default C++ list rejects a
+    singular cell with periodic directions, as ``compute()`` and the ASE calculator's default do."""
     _, tm = models
     atoms = Atoms("H2", positions=[[0, 0, 0], [1.0, 0, 0]], cell=[[6, 0, 0], [0, 6, 0], [0, 0, 0]],
                   pbc=[True, True, False])
     state = torch_sim.io.atoms_to_state(atoms, device=torch.device("cpu"), dtype=torch.float64)
-    # TurboMACE's search: torch-sim's default list is refused for such cells (#490)
-    cached = TorchSimModel(tm, skin=0.5, neighbor_list_fn=_turbomace_nl)
+    with pytest.raises(RuntimeError, match="singular cell"):
+        TorchSimModel(tm, skin=0.5)(state)
+    cached = TorchSimModel(tm, skin=0.5, neighbor_backend="vesin")
     cached(state)
     assert cached._cache["mode"] == "cell_must_match"
     version = cached._cache["version"]
@@ -265,6 +316,119 @@ def test_polar_missing_external_field_is_zero_and_single_field_broadcasts(polar_
     direct = polar_model.compute(_water(field))
     out = TorchSimModel(polar_model)(_polar_state([_water(field)], field))  # shape (3,), one system
     np.testing.assert_allclose(out["energy"].numpy(), [direct["energy"]], rtol=0, atol=1e-10)
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_polar_outputs_match_compute(polar_model, precision):
+    """A polar model's charges, atomic dipoles and total dipole are in the output dict on every call, as ``compute``
+    returns them; ``per_atom_energies`` adds the per-atom energies; per-atom stresses are refused (#477)."""
+    tm = polar_model if precision == "fp64" else load(polar_model.program, radial="exact", precision="fp32")
+    fields = [[.1, .05, 0.], [0., 0., .2]]
+    atoms = [_water(f) for f in fields]
+    atoms[1].positions += [0.3, -0.2, 0.1]
+    direct = tm.compute(atoms, node_energy=True)
+    out = TorchSimModel(tm, per_atom_energies=True)(_polar_state(atoms, fields))
+    tol = 1e-10 if precision == "fp64" else 1e-5
+    for k in ("charges", "dipoles", "dipole", "node_energy"):
+        got = out["energies" if k == "node_energy" else k]
+        assert got.dtype == torch.float64
+        np.testing.assert_allclose(got.numpy(), direct[k], rtol=0, atol=tol, err_msg=k)
+    assert out["dipole"].shape == (2, 3) and out["dipoles"].shape == (6, 3) and out["charges"].shape == (6,)
+    plain = TorchSimModel(tm)(_polar_state(atoms, fields))
+    assert "energies" not in plain and "charges" in plain
+    with pytest.raises(ValueError, match="not available for polar models"):
+        TorchSimModel(tm, per_atom_stresses=True)
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_per_atom_energies_and_stresses(models, precision):
+    """``per_atom_energies`` and ``per_atom_stresses`` (#477, torch-sim's names): ``"energies"`` sum to ``"energy"``
+    and equal ``compute``'s ``node_energy``; ``"stresses"`` sum to ``"stress"`` and equal ``compute``'s
+    ``atom_virial`` over the volume; the other outputs are bit-identical to a model without them."""
+    model, _ = models
+    tm = load(export_model(model), radial="exact", precision=precision)
+    ats = sample_structures(zs=(1, 6, 8))[:2]  # periodic: torch-sim's SimState takes one pbc for the batch
+    counts = [len(a) for a in ats]
+    sys_of = torch.as_tensor(np.repeat(np.arange(len(ats)), counts))
+    state = torch_sim.io.atoms_to_state(ats, device=torch.device("cpu"), dtype=torch.float64)
+    plain = TorchSimModel(tm, skin=0.5)(state)
+    ours = TorchSimModel(tm, skin=0.5, per_atom_energies=True, per_atom_stresses=True)
+    out = ours(state)
+    assert set(plain) == {"energy", "forces", "stress"}
+    for k in ("energy", "forces", "stress"):
+        assert torch.equal(out[k], plain[k]), k
+    assert out["energies"].shape == (sum(counts),) and out["stresses"].shape == (sum(counts), 3, 3)
+    tol = 1e-10 if precision == "fp64" else 1e-5
+    e_sum = torch.zeros(len(ats), dtype=torch.float64).index_add_(0, sys_of, out["energies"])
+    np.testing.assert_allclose(e_sum.numpy(), out["energy"].numpy(), rtol=0, atol=tol)
+    s_sum = torch.zeros((len(ats), 3, 3), dtype=torch.float64).index_add_(0, sys_of, out["stresses"])
+    scale = max(1e-3, float(out["stress"].abs().max()))
+    np.testing.assert_allclose(s_sum.numpy(), out["stress"].numpy(), rtol=0, atol=1e-11 * scale)
+    ref = tm.compute(ats, node_energy=True, atom_virial=True)
+    np.testing.assert_allclose(out["energies"].numpy(), ref["node_energy"], rtol=0, atol=tol)
+    vol = np.array([a.get_volume() for a in ats])
+    np.testing.assert_allclose(out["stresses"].numpy(), ref["atom_virial"] / vol[sys_of.numpy()][:, None, None],
+                               rtol=0, atol=(1e-12 if precision == "fp64" else 1e-5) * scale)
+    if precision == "fp64":
+        from torch_sim.models.interface import validate_model_outputs
+
+        validate_model_outputs(ours, torch.device("cpu"), torch.float64)
+
+
+def test_per_atom_stresses_are_zero_where_the_stress_is(models):
+    """In a batch of mixed periodicity, the atoms of a system without stress get zero per-atom stresses (#477)."""
+    from types import SimpleNamespace
+
+    _, tm = models
+    ats = sample_structures(zs=(1, 6, 8))  # a crystal, a small triclinic cell and an open molecule
+    state = SimpleNamespace(
+        positions=torch.tensor(np.concatenate([a.positions for a in ats])),
+        row_vector_cell=torch.tensor(np.stack([a.cell.array for a in ats])),
+        pbc=torch.tensor(np.stack([a.pbc for a in ats])),
+        atomic_numbers=torch.tensor(np.concatenate([a.numbers for a in ats])),
+        system_idx=torch.tensor(np.repeat(np.arange(len(ats)), [len(a) for a in ats])))
+    out = TorchSimModel(tm, skin=0.5, per_atom_stresses=True)(state)
+    n0, n1 = len(ats[0]), len(ats[0]) + len(ats[1])
+    assert not out["stresses"][n1:].any() and not out["stress"][2].any()
+    assert out["stresses"][:n1].abs().max() > 1e-6
+    for s, (lo, hi) in enumerate(((0, n0), (n0, n1))):
+        torch.testing.assert_close(out["stresses"][lo:hi].sum(0), out["stress"][s], rtol=0, atol=1e-13)
+
+
+def test_polar_outputs_are_passed_through_without_the_oracle(models, monkeypatch):
+    """Needs no graph_longrange: an engine call that returns polar outputs (a stand-in for a polar model) has them in
+    the output dict, cast to ``dtype``; a polar model refuses per-atom stresses (#477)."""
+    model, _ = models
+    tm = load(export_model(model), radial="exact")
+    real = tm.compute_torch
+    extra = {}
+
+    def stand_in(*args, **kwargs):
+        tm.is_polar = False  # the stand-in has no polar ops: evaluate it as an ordinary model
+        try:
+            res = real(*args, **{k: v for k, v in kwargs.items()
+                                 if k not in ("cells", "pbc", "total_charges", "total_spins", "external_fields")})
+        finally:
+            tm.is_polar = True
+        n, s = res["forces"].shape[0], res["energy"].shape[0]
+        extra.update(charges=torch.linspace(-1, 1, n, dtype=torch.float64),
+                     dipoles=torch.arange(3 * n, dtype=torch.float64).reshape(n, 3) / 7,
+                     dipole=torch.arange(3 * s, dtype=torch.float64).reshape(s, 3) / 3)
+        return {**res, **extra}
+
+    monkeypatch.setattr(tm, "compute_torch", stand_in)
+    monkeypatch.setattr(tm, "is_polar", True)
+    state = torch_sim.io.atoms_to_state(sample_structures()[:2], device=torch.device("cpu"), dtype=torch.float64)
+    state.spin = torch.ones(2, dtype=torch.float64)
+    out = TorchSimModel(tm, per_atom_energies=True)(state)
+    for k in ("charges", "dipoles", "dipole"):
+        assert torch.equal(out[k], extra[k]), k
+    assert "energies" in out
+    out32 = TorchSimModel(tm, dtype=torch.float32)(state)
+    for k in ("charges", "dipoles", "dipole"):
+        assert out32[k].dtype == torch.float32 and torch.equal(out32[k], extra[k].float()), k
+    with pytest.raises(ValueError, match="not available for polar models"):
+        TorchSimModel(tm, per_atom_stresses=True)
 
 
 def test_polar_branch_forwards_state_external_field_without_the_oracle(models):
@@ -398,7 +562,7 @@ def test_swap_monte_carlo_energies_follow_the_accepted_configurations(models):
 def test_mixed_periodicity_batch_gets_per_system_stress(models):
     """A batch of periodic and open systems gets stress per system, as compute() (DR4): a system has stress if it is
     periodic in all three directions. torch-sim's SimState requires one pbc for the whole batch, so the
-    (S, 3) flags come in a duck-typed state; torch-sim's own neighbour list takes them."""
+    (S, 3) flags come in a duck-typed state; the neighbour list takes them."""
     from types import SimpleNamespace
 
     from ase.build import bulk, molecule
@@ -444,7 +608,7 @@ def _turbomace_nl(pos, cell, pbc, cutoff, system):
 
 
 def test_partial_pbc_singular_cell(models):
-    """#490: torch-sim's default neighbour list gave wrong energies for a slab with a singular cell (ASE's
+    """#490: torch-sim's ``torchsim_nl`` (the default before #476) gave wrong energies for a slab with a singular cell (ASE's
     ``[a, b, 0]``), so the adapter refuses it, naming the system; a zero cell of an open molecule is fine. With
     TurboMACE's own search the slab gives compute()'s energies."""
     from support.helpers import open_cell_cases, sample_structures
@@ -452,13 +616,56 @@ def test_partial_pbc_singular_cell(models):
     _, tm = models
     cases = open_cell_cases()
     ats = [sample_structures()[0], cases["slab_zero_c"][0], cases["wire_z"][0]]
+    from torch_sim.neighbors import torchsim_nl
+
     with pytest.raises(ValueError, match=r"system\(s\) \[1, 2\] are periodic in some directions only"):
-        TorchSimModel(tm, skin=0.5)(_duck_state(ats))
+        TorchSimModel(tm, skin=0.5, neighbor_list_fn=torchsim_nl)(_duck_state(ats))
     mol = Atoms("H2O", positions=[[0, 0, 0], [0.96, 0, 0], [-0.24, 0.93, 0]])  # zero cell, not periodic
-    out = TorchSimModel(tm, skin=0.5)(_duck_state([ats[0], mol]))
+    out = TorchSimModel(tm, skin=0.5, neighbor_list_fn=torchsim_nl)(_duck_state([ats[0], mol]))
     np.testing.assert_allclose(out["energy"].numpy(), tm.compute([ats[0], mol])["energy"], rtol=0, atol=1e-10)
     out = TorchSimModel(tm, skin=0.5, neighbor_list_fn=_turbomace_nl)(_duck_state(ats))
     ref = tm.compute(ats)
     np.testing.assert_allclose(out["energy"].numpy(), ref["energy"], rtol=0, atol=1e-10)
     np.testing.assert_allclose(out["forces"].numpy(), ref["forces"], rtol=0, atol=1e-10)
     assert not out["stress"][1:].any()
+
+
+@pytest.mark.parametrize("cubic", [False, True])
+def test_default_host_list_keeps_the_images_of_partially_periodic_systems(models, cubic):
+    """The default list on the CPU gives ASE's edges and shifts for slabs and wires, with atoms outside the cell,
+    whether the pbc flags come per system or once for the batch. torch-sim 0.5's ``torchsim_nl``, the default
+    before, falls back (without vesin's torch module or a working nvalchemiops) to a list that drops every periodic
+    image of a system that is not periodic in all three directions."""
+    from ase.build import bulk
+    from ase.neighborlist import neighbor_list
+
+    _, tm = models
+    nl_fn = TorchSimModel(tm).nl_fn
+    assert nl_fn.__name__ == "native_neighbor_list"
+    cutoff = 5.0
+    rng = np.random.default_rng(7)
+
+    def crystal(pbc):
+        a = bulk("Si", "diamond", a=5.5, cubic=cubic)
+        a.pbc = pbc
+        a.positions += rng.normal(scale=0.1, size=a.positions.shape) + [6.1, -3.7, 9.2]  # off the lattice, outside
+        return a
+
+    mixed = [crystal(pbc) for pbc in ([1, 1, 1], [1, 1, 0], [1, 0, 1], [0, 1, 0], [0, 0, 1], [0, 0, 0])]
+    slabs = [crystal([1, 1, 0]) for _ in range(3)]
+    # pbc per system, and once for the whole batch
+    for ats, pbc in ((mixed, torch.tensor(np.stack([a.pbc for a in mixed]))),
+                     (slabs, torch.tensor([True, True, False]))):
+        offsets = np.cumsum([0] + [len(a) for a in ats])
+        mapping, systems, shifts = nl_fn(torch.tensor(np.concatenate([a.positions for a in ats])),
+                                         torch.tensor(np.stack([a.cell.array for a in ats])), pbc,
+                                         torch.tensor(cutoff, dtype=torch.float64),
+                                         torch.tensor(np.repeat(np.arange(len(ats)), [len(a) for a in ats])))
+        for s, a in enumerate(ats):
+            sel = systems == s
+            # torch-sim's dr = pos[mapping[1]] - pos[mapping[0]] + shifts @ cell is ASE's D for (i, j, S)
+            got = sorted(zip((mapping[0][sel] - offsets[s]).tolist(), (mapping[1][sel] - offsets[s]).tolist(),
+                             map(tuple, shifts[sel].tolist())))
+            i, j, S = neighbor_list("ijS", a, cutoff)
+            assert got == sorted(zip(i.tolist(), j.tolist(), map(tuple, S.tolist()))), a.pbc
+            assert len(got) > 0

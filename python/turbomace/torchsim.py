@@ -1,7 +1,7 @@
 """torch-sim ModelInterface backed by the TurboMACE engine.
 
 Neighbour lists are built at ``r_max + skin`` (on the GPU by
-:func:`turbomace.neighbors.cuda_neighbor_list`, on the CPU by torch-sim's ``torchsim_nl``)
+:func:`turbomace.neighbors.cuda_neighbor_list`, on the host by TurboMACE's C++ list, as in the ASE calculator)
 and reused while atoms remain within the Verlet skin, also under a changing cell (the
 strain-aware bound of :func:`turbomace.neighbors.skin_bound`). A change of the PBC flags
 rebuilds the list. Edges beyond ``r_max`` contribute exactly zero, so reuse is exact.
@@ -20,8 +20,8 @@ import torch
 
 from ._graph_version import next_graph_version
 from .embedding import system_value
-from .model import TurboMACE, as_model
-from .neighbors import check_skin, skin_bound, skin_reference
+from .model import resolve_potential
+from .neighbors import check_skin, resolve_skin, skin_bound, skin_reference, torchsim_neighbor_list
 from .polar import KEYS as POLAR_KEYS
 
 try:
@@ -51,11 +51,12 @@ class TorchSimModel(ModelInterface):
     ----------
     model : TurboMACE or str or path-like
         A loaded :class:`~turbomace.model.TurboMACE`, or the path of a ``.tmace`` file that is
-        loaded with ``radial``, ``spline_tol`` and ``device``.
+        loaded with ``device`` and the load options below.
     device : torch.device, optional
         Device of the torch-sim state. For a model given as a path it is also the device the
-        model is loaded on; for a loaded model it is not applied and, if omitted, the model's
-        device is used. Defaults to the model's device.
+        model is loaded on (``"mps"``: the Metal device, in float32 unless ``precision`` says
+        otherwise); a loaded model must be on it (``"cuda"`` matches any CUDA device). Defaults to
+        the model's device.
     dtype : torch.dtype, optional
         Floating dtype of the returned energy, forces and stress (default ``torch.float64``).
         The calculation itself is always float64.
@@ -65,61 +66,84 @@ class TorchSimModel(ModelInterface):
     compute_stress : bool, optional
         Return the stress (default ``True``). Can be changed later through the property of the
         same name.
-    skin : float, optional
-        Verlet skin in Angstrom added to ``r_max`` when building the neighbour list (default
-        ``0.5``). ``0`` disables reuse.
-    radial : str, optional
-        ``"spline"`` or ``"exact"``, as for :func:`~turbomace.model.as_model`.
-    spline_tol : float, optional
-        Spline tolerance, as for :func:`~turbomace.model.as_model`.
+    skin : float or "auto", optional
+        Verlet skin in Angstrom added to ``r_max`` when building the neighbour list. ``0`` disables
+        reuse. The default ``"auto"`` takes the skin from the atoms of each call, as the ASE
+        calculator and the drivers do (:func:`~turbomace.neighbors.resolve_skin`: 1.0 on a CUDA model
+        under 1024 atoms, else 0.5); a call whose skin differs from the last one rebuilds the list.
+    radial, spline_tol, precision, dispersion, elements, spline_mem_budget, num_threads : optional
+        The other options of :func:`turbomace.load`, by the rule of
+        :func:`~turbomace.model.as_model` (#474): they configure a model loaded from a path, and for
+        a loaded model a value that differs from its configuration raises ``ValueError``.
     neighbor_list_fn : callable, optional
         Neighbour list function with the signature of ``torch_sim.neighbors.torchsim_nl``:
         ``fn(positions, cell, pbc, cutoff, system_idx) -> (mapping, system_mapping,
-        shifts_idx)``. Defaults to :func:`turbomace.neighbors.cuda_neighbor_list` on CUDA models
-        and to ``torchsim_nl`` on the CPU.
+        shifts_idx)``. Defaults to the list of ``neighbor_backend``'s default. torch-sim's
+        ``torchsim_nl`` can be passed here, but in torch-sim 0.5 its pure-torch fallback (used without
+        vesin's torch module or a working nvalchemiops) leaves out every periodic image of a system that is
+        periodic in some directions only, such as a slab.
+    neighbor_backend : str, optional
+        Select the neighbour list by the ASE calculator's names instead: ``"native"`` (C++ on the
+        host), ``"vesin"`` or ``"cuda"`` (the GPU cell list; CUDA models only); see
+        :func:`~turbomace.neighbors.torchsim_neighbor_list`. The default, as in the ASE calculator, is
+        ``"cuda"`` on a CUDA model and ``"native"`` otherwise. Not together with ``neighbor_list_fn``.
+    per_atom_energies : bool, optional
+        Also return per-atom energies as ``"energies"`` (default ``False``; #477). torch-sim's name, as in its pair
+        potential models.
+    per_atom_stresses : bool, optional
+        Also return per-atom stresses as ``"stresses"`` (default ``False``; #477; torch-sim's name). CPU and CUDA
+        models without polar terms or dispersion: others raise here.
 
     Attributes
     ----------
     tm : TurboMACE
         The wrapped model.
     skin : float
-        Verlet skin in Angstrom.
+        Verlet skin in Angstrom (with ``"auto"``: that of the last call, the device's small-call
+        value before the first).
     r_max : float
         Model cutoff in Angstrom.
     nl_fn : callable
         The neighbour list function in use.
+    per_atom_energies, per_atom_stresses : bool
+        The options of the same names.
 
     Raises
     ------
     ValueError
-        If the device type differs from the model's device type, if ``skin`` is negative or not
-        finite, or if ``radial`` or ``spline_tol`` conflicts with an already loaded model. On a call, with
-        torch-sim's default neighbour list (``torchsim_nl``), for a structure periodic in some directions only whose
-        cell is singular (ASE's slab cell ``[a, b, 0]``): that list gave wrong pairs for it (#490).
+        If the device type differs from the model's device type, if ``skin`` is not ``"auto"`` or a
+        finite non-negative number, if a load option conflicts with an already loaded model, if
+        ``neighbor_backend`` is unknown (or ``"cuda"`` on another device), if both
+        ``neighbor_backend`` and ``neighbor_list_fn`` are given, or if ``per_atom_stresses`` is asked of a polar
+        model or one with a dispersion correction. On a call, with torch-sim's ``torchsim_nl`` passed as
+        ``neighbor_list_fn``, for a structure periodic in some directions only whose cell is singular (ASE's slab cell
+        ``[a, b, 0]``): that list gave wrong pairs for it (#490).
+    NotImplementedError
+        If ``per_atom_stresses`` is asked of a Metal model.
+    TypeError
+        If ``model`` is not a TurboMACE model or a path (``SumModel``, ``Electrostatics`` and ``MultiGPU`` run in
+        ``MD`` and ``Relaxation``, not in this adapter).
     ImportError
         When the module is imported, if ``torch-sim-atomistic`` is not installed.
     """
 
     def __init__(self, model, device: Optional[torch.device] = None,
                  dtype: torch.dtype = torch.float64, compute_forces: bool = True,
-                 compute_stress: bool = True, skin: float = 0.5, radial: Optional[str] = None,
-                 spline_tol: Optional[float] = None, neighbor_list_fn=None, dispersion=None):
+                 compute_stress: bool = True, skin="auto", radial: Optional[str] = None,
+                 spline_tol: Optional[float] = None, neighbor_list_fn=None, dispersion=None,
+                 neighbor_backend: Optional[str] = None, precision: Optional[str] = None, elements=None,
+                 spline_mem_budget: Optional[int] = None, num_threads: Optional[int] = None,
+                 per_atom_energies: bool = False, per_atom_stresses: bool = False):
         super().__init__()
         if (getattr(model, "is_hip", False)
                 or (device is not None and (str(device) == "hip" or str(device).startswith("hip:")))):
             raise NotImplementedError("the HIP backend does not support TorchSimModel yet; use compute or "
                                       "the ASE calculator with host arrays")
-        if (device is not None and torch.device(device).type == "mps"
-                and not isinstance(model, TurboMACE)):
-            # Apple GPU: the model is loaded for Metal in float32 (the GPU has no float64)
-            from .model import load
-            model = load(model, device="metal", precision="fp32",
-                         radial="spline" if radial is None else radial,
-                         spline_tol=1e-7 if spline_tol is None else spline_tol,
-                         dispersion=dispersion)
-        self.tm = as_model(model, radial=radial, spline_tol=spline_tol,
-                           device=None if device is None or isinstance(model, TurboMACE)
-                           else str(torch.device(device)), dispersion=dispersion)
+        # one rule for paths and loaded models (#474); "mps" loads a path for Metal, in float32 by default
+        self.tm = resolve_potential(model, "TorchSimModel", radial=radial, spline_tol=spline_tol,
+                                    device=None if device is None else str(torch.device(device)),
+                                    dispersion=dispersion, precision=precision, elements=elements,
+                                    spline_mem_budget=spline_mem_budget, num_threads=num_threads)
         if getattr(self.tm, "is_hip", False):
             raise NotImplementedError("the HIP backend does not support TorchSimModel yet; use compute or "
                                       "the ASE calculator with host arrays")
@@ -133,13 +157,25 @@ class TorchSimModel(ModelInterface):
         self._dtype = dtype
         self._compute_forces = compute_forces
         self._compute_stress = compute_stress
+        self.per_atom_energies = bool(per_atom_energies)
+        self.per_atom_stresses = bool(per_atom_stresses)
+        if self.per_atom_stresses:
+            self.tm._check_atom_virial()  # Metal, polar models and dispersion raise here, not at the first step
+        self._polar = bool(getattr(self.tm, "is_polar", False))
         self._memory_scales_with = "n_atoms_x_density"
-        self.skin = check_skin(float(skin))  # a number ("auto" is not accepted here)
+        check_skin(skin)
+        self._auto_skin = isinstance(skin, str)  # "auto": resolved from the atoms of each call
+        self.skin = resolve_skin(skin, 0, self._device.type == "cuda")
         self.r_max = self.tm.r_max
-        if neighbor_list_fn is None and self._device.type == "cuda":
-            from .neighbors import cuda_neighbor_list
-            neighbor_list_fn = cuda_neighbor_list
-        self.nl_fn = neighbor_list_fn or torchsim_nl
+        if neighbor_backend is not None:
+            if neighbor_list_fn is not None:
+                raise ValueError("give neighbor_backend or neighbor_list_fn, not both")
+            if neighbor_backend == "cuda" and self._device.type != "cuda":
+                raise ValueError(f"neighbor_backend='cuda' needs a CUDA model, not {self._device.type}")
+            neighbor_list_fn = torchsim_neighbor_list(neighbor_backend)
+        if neighbor_list_fn is None:  # the ASE calculator's default backend
+            neighbor_list_fn = torchsim_neighbor_list("cuda" if self._device.type == "cuda" else "native")
+        self.nl_fn = neighbor_list_fn
         self._cache = None
 
     # ------------------------------------------------------------ properties
@@ -217,7 +253,7 @@ class TorchSimModel(ModelInterface):
             raise ValueError(
                 f"system(s) {open_.nonzero().flatten().tolist()} are periodic in some directions only and their cell "
                 "is singular (a zero or dependent vector along a non-periodic direction, as in ASE's slab cells "
-                "[a, b, 0]): torch-sim's default neighbour list does not handle such cells. Give each non-periodic "
+                "[a, b, 0]): torch-sim's torchsim_nl does not handle such cells. Give each non-periodic "
                 "direction a non-zero cell vector independent of the periodic ones, or pass a neighbor_list_fn "
                 "that handles such cells")
 
@@ -311,12 +347,28 @@ class TorchSimModel(ModelInterface):
                 Shape ``(S, 3, 3)``, eV/Angstrom^3 (only if ``compute_stress``). Zero for a system
                 that is not periodic in all three directions (per system, also in a batch of mixed
                 periodicity).
+            ``"energies"``
+                Shape ``(N,)``, eV (only if ``per_atom_energies``): per-atom energies, summing to ``"energy"``
+                per system.
+            ``"stresses"``
+                Shape ``(N, 3, 3)``, eV/Angstrom^3 (only if ``per_atom_stresses``): each atom's virial share
+                (:meth:`~turbomace.model.TurboMACE.compute`'s ``"atom_virial"``) divided by its system's cell
+                volume, so the atoms of a system sum to its ``"stress"`` (ASE's per-atom stress). Zero where
+                ``"stress"`` is.
+            ``"charges"``, ``"dipoles"``, ``"dipole"``
+                Polar models only, on every call (the engine reads them back anyway): atomic charges ``(N,)`` in e,
+                atomic dipoles ``(N, 3)`` and the total dipole ``sum_i (q_i r_i + p_i)`` of each system ``(S, 3)``
+                in e Angstrom, as :meth:`~turbomace.model.TurboMACE.compute` returns them.
 
         Raises
         ------
         ValueError
             If the state contains an element the model does not support, the model needs an
             input feature that is missing, or a model with several heads gets a state without a head.
+        RuntimeError
+            From the default neighbour lists, if a system periodic in some direction has a singular cell
+            (a slab with a zero vector along its open direction), as in ``compute()``;
+            ``neighbor_backend="vesin"`` searches such a system.
         """
         mps = self._device.type == "mps"
         # On mps the neighbour list, the Verlet-skin test and the cell shifts are handled on the host in
@@ -329,6 +381,10 @@ class TorchSimModel(ModelInterface):
         pbc = host(torch.as_tensor(state.pbc, dtype=torch.bool))
         numbers = host(state.atomic_numbers)
         system = host(state.system_idx).to(torch.int64)
+        if self._auto_skin:  # the skin for this call's size; a different one drops the stored list
+            skin = resolve_skin("auto", pos.shape[0], self._device.type == "cuda")
+            if skin != self.skin:
+                self.skin, self._cache = skin, None
         if self._needs_rebuild(pos, cell, pbc, numbers, system):
             self._rebuild(pos, cell, pbc, numbers, system)
         c = self._cache
@@ -364,14 +420,16 @@ class TorchSimModel(ModelInterface):
                 c["dev_system32"], c["dev_sender"], c["dev_receiver"],
                 shifts.to(device=self._device, dtype=torch.float32), int(cell.shape[0]), c["version"],
                 forces=self._compute_forces, virial=self._compute_stress,
-                features=self._features(state), **dispersion_inputs)  # host float64 cell and pbc
+                features=self._features(state), node_energy=self.per_atom_energies,
+                atom_virial=self.per_atom_stresses, **dispersion_inputs)  # host float64 cell and pbc
             cell = cell.to(device=self._device, dtype=torch.float32)
         else:
             res = self.tm.compute_torch(pos, c["species"], c["system32"],
                                         c["sender"], c["receiver"], shifts,
                                         int(cell.shape[0]), c["version"],
                                         forces=self._compute_forces, virial=self._compute_stress,
-                                        features=self._features(state), **dispersion_inputs)
+                                        features=self._features(state), node_energy=self.per_atom_energies,
+                                        atom_virial=self.per_atom_stresses, **dispersion_inputs)
         out = {"energy": res["energy"].to(self._dtype)}
         if self._compute_forces:
             out["forces"] = res["forces"].to(self._dtype)
@@ -384,4 +442,19 @@ class TorchSimModel(ModelInterface):
             if not c["periodic"]:
                 st = torch.where(c["periodic_rows"].view(-1, 1, 1), st, torch.zeros_like(st))
             out["stress"] = st.to(self._dtype)
+        if self.per_atom_energies:  # (#477)
+            out["energies"] = res["node_energy"].to(self._dtype)
+        if self.per_atom_stresses:  # (#477) each atom's virial share over its system's volume, as the stress above
+            vol = torch.linalg.det(cell).abs().clamp_min(1e-12)
+            sa = res["atom_virial"] / vol[system].view(-1, 1, 1)
+            if not c["periodic"]:
+                rows = c["periodic_rows"]
+                rows = rows if rows.numel() == 1 else rows[system]
+                sa = torch.where(rows.view(-1, 1, 1), sa, torch.zeros_like(sa))
+            out["stresses"] = sa.to(self._dtype)
+        if self._polar:  # (#477) the polar outputs the engine call has read back already, named as compute() names them
+            for k in ("charges", "dipoles", "dipole"):
+                v = res.get(k)
+                if v is not None:
+                    out[k] = v.to(self._dtype)
         return out

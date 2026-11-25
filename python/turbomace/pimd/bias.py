@@ -143,7 +143,8 @@ class DistanceRestraint(CentroidBias):
         at = np.ascontiguousarray(np.broadcast_to(self.at, (total,))[idx])
         self._at = torch.as_tensor(at, dtype=torch.float64, device=state.device)
 
-    def evaluate(self, step, state, checkpoint=False, centroids=None):
+    def _vectors(self, state):
+        """The centroid vectors ``qbar_j - qbar_i`` of every walker ``[W, 3]`` (minimum images with ``pbc``)."""
         import torch
 
         off = torch.as_tensor(state.offsets[:-1], dtype=torch.int64, device=state.device)
@@ -156,6 +157,24 @@ class DistanceRestraint(CentroidBias):
             mic = torch.einsum("wi,wij->wj", torch.round(frac), state.cells)
             per = torch.as_tensor(state.pbc, device=state.device)[:, None]
             d = torch.where(per, d - mic, d)
+        return d
+
+    def distances(self, state):
+        """The restrained centroid distance of every walker ``[W]`` (Angstrom)."""
+        import torch
+
+        return torch.linalg.vector_norm(self._vectors(state), dim=-1)
+
+    def centres(self):
+        """Every walker's centre ``at`` ``[W]`` (after :meth:`setup`)."""
+        return self._at
+
+    def evaluate(self, step, state, checkpoint=False, centroids=None):
+        import torch
+
+        off = torch.as_tensor(state.offsets[:-1], dtype=torch.int64, device=state.device)
+        c = state.centroid()
+        d = self._vectors(state)
         r = torch.linalg.vector_norm(d, dim=-1)
         x = r - self._at
         energy = 0.5 * self.kappa * x * x

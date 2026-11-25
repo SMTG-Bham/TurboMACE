@@ -42,7 +42,7 @@ HIP spline-table construction uses the C++ host compiler's OpenMP runtime when
 `TURBOMACE_OPENMP=ON` and OpenMP is found, including GNU hosts. `OMP_NUM_THREADS`
 sets its thread count; one thread or an OpenMP-disabled build keeps construction serial.
 Numerical qualification is scoped in {doc}`../accuracy`, including the unresolved trained-model findings.
-The [MI210 host-workflow comparison](../../bench/baselines/hip-host-workflows-2026-11/REPORT.md)
+The [MI210 host-workflow comparison](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/hip-host-workflows-2026-11/REPORT.md)
 passes its 124-case 3% gate on `gfx90a`/ROCm 6.3.4. Radeon/wave32 execution remains unqualified.
 
 HIP Vibrations and Phonons accept native HIP models through the host force workflow. Their `max_atoms` and
@@ -51,14 +51,16 @@ build. Existing constraint and model-feature restrictions apply. See {doc}`../gu
 
 ## Per call
 
-`model.compute(atoms, forces=True, stress=True, node_energy=False, max_atoms=None)`, and the graph-level
-`compute_graph(..., forces=True, virial=True, node_energy=False, features=None)` and
-`compute_torch(..., forces=True, virial=True, node_energy=False, features=None, check_geometry=False)`:
+`model.compute(atoms, forces=True, stress=True, node_energy=False, max_atoms=None, atom_virial=False)`, and the
+graph-level `compute_graph(..., forces=True, virial=True, node_energy=False, features=None, *, ..., atom_virial=False)`
+and `compute_torch(..., forces=True, virial=True, node_energy=False, features=None, *, check_geometry=False, ...,
+atom_virial=False)`:
 
 | Option | Effect |
 | --- | --- |
 | `forces`, `stress` / `virial` | Skip forces or stress to make the call cheaper. |
 | `node_energy` | Also return per-atom energies, in input atom order. |
+| `atom_virial` | Also return per-atom virials `(N, 3, 3)` in eV, in input atom order, summing to `dE/dstrain` per system (CPU and CUDA; not for polar models or with dispersion; not with `compute_torch(out=...)`). |
 | `max_atoms` | CUDA/HIP `compute`: atoms per engine call (default estimated from free GPU memory; reduced after an out-of-memory error). HIP applies it at every batch size; CUDA uses it from 128 atoms (the atoms of structures with a non-periodic axis count half; smaller calls take the host neighbour list and one engine call). A larger single structure is evaluated alone. |
 | `features` | Per-system features (total charge, spin) for models that use them; `compute` reads them from `atoms.info`. |
 | `check_geometry` | CUDA `compute_torch`: synchronise and raise geometry errors (default asynchronous and trusting). |
@@ -218,7 +220,7 @@ warnings.simplefilter("ignore", turbomace.TurboMACEWarning)
   requires the selected CPU extension to have host dispersion compiled, and adds the correction after HIP output
   readback. `TM_PROFILE=1` reports its host stages; `TM_EEQ_MAX_BYTES` also limits host D4 for a HIP model. No
   resident correction or silent fallback is provided.
-- Qualification on the MI210: [integrated report](../../bench/baselines/hip-resident-tiling-dispersion-2026-11/REPORT.md).
+- Qualification on the MI210: [integrated report](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/hip-resident-tiling-dispersion-2026-11/REPORT.md).
 
 ## Environment variables
 
