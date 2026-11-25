@@ -169,7 +169,8 @@ LrGeom& geometry(Engine& eng, const Graph& g, double kc, int mode) {
     bool p[3] = {false, false, false};
     if (D.pbc)
       for (int i = 0; i < 3; ++i) p[i] = D.pbc[3 * s + i] != 0;
-    Y.mode = polar::system_mode(mode, p, true);
+    bool in_box = false;
+    Y.mode = polar::system_mode(mode, p, true, &in_box);
     const int64_t a = G.ptr[size_t(s)], b = G.ptr[size_t(s + 1)];
     double bary[3] = {0, 0, 0};
     for (int64_t i = a; i < b; ++i)
@@ -179,9 +180,10 @@ LrGeom& geometry(Engine& eng, const Graph& g, double kc, int mode) {
     if (Y.mode == 0 || b == a) continue;
     double box[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
     const double* cell = D.cells ? D.cells + 9 * s : nullptr;
-    if (Y.mode == polar::S_KMOL) {
-      // an open system: mace-torch's box (its get_neighborhood, the cell its AtomicData carries), the atoms' extent
-      // along x, y, z plus 2 r_max + 1; the given cell is not used (#511)
+    if (in_box) {
+      // an open system (molecule in a box, or under 'pbc' / 'slab' by default): mace-torch's box (its
+      // get_neighborhood, the cell its AtomicData carries), the atoms' extent along x, y, z plus 2 r_max + 1; the
+      // given cell is not used (#511). Forces are at a fixed box; a strain strains it with the atoms.
       for (int c = 0; c < 3; ++c) {
         double lo = eng.pos[size_t(3 * G.nodes[size_t(a)] + c)], hi = lo;
         for (int64_t i = a; i < b; ++i) {

@@ -385,9 +385,12 @@ class ReferenceExecutor:
             cols.append(torch.stack(row, -1))
         return torch.stack(cols, 1)
 
-    def _kvectors(self, s, kc):
-        cell0 = self.systems["cell"][s].detach().numpy()
+    def _kvectors(self, s, kc, a):
         c = self.systems["cell"][s]
+        box = self.systems.get("box", [None] * (s + 1))[s]
+        if box is not None and a["mode"] in ("pbc", "slab") and a.get("open_cell", "box") == "box":
+            c = box  # an open system: mace-torch's box around its atoms (#511)
+        cell0 = c.detach().numpy()
         rcell0 = 2 * np.pi * np.linalg.inv(cell0.T)
         nmax = np.ceil(kc / np.einsum("ij,ij->i", rcell0, cell0 / np.linalg.norm(cell0, axis=1, keepdims=True)))
         n1, n2, n3 = (int(x) for x in nmax)
@@ -456,7 +459,7 @@ class ReferenceExecutor:
                     if a["field_si"]:
                         f = f + self._si_feat(a, q, K, lf, ld)
                 else:
-                    k, k2, vol = self._kvectors(s, a["kspace_cutoff"])
+                    k, k2, vol = self._kvectors(s, a["kspace_cutoff"], a)
                     Bd = self._basis(a["density_basis"], ld, k, k2)[:, 0, :]  # [K, nd]
                     Bf = self._basis(a["feature_basis"], lf, k, k2)  # [K, K_w, nf]
                     ph = torch.exp(-1j * (ps @ k.T))  # [n, K]
@@ -528,7 +531,7 @@ class ReferenceExecutor:
                 if a["energy_si"]:
                     e = e + 0.5 * (si * q * q).sum(1)
             else:
-                k, k2, vol = self._kvectors(s, a["kspace_cutoff"])
+                k, k2, vol = self._kvectors(s, a["kspace_cutoff"], a)
                 Bd = self._basis(a["density_basis"], ld, k, k2)[:, 0, :]  # [K, nd]
                 ph = torch.exp(-1j * (ps @ k.T))  # [n, K]
                 rho = (((q + 0j).T @ ph).T * Bd).sum(1)  # [K]
@@ -590,6 +593,15 @@ def compute(program: Program, positions, species, edge_index, shifts_unit, cell,
         "field": (np.zeros((S, 3)) if external_field is None
                   else np.asarray(external_field, dtype=np.float64).reshape(S, 3)),
     }
+    # #511: mace-torch's box around an open system (extent + 2 r_max + 1 along x, y, z), which its k-space sum takes
+    # under pbc_handling "pbc" / "slab" by default: fixed for the forces, strained with the atoms
+    b_np, pos_np, r_max = batch.numpy(), np.asarray(positions, dtype=np.float64).reshape(-1, 3), program.meta["r_max"]
+    ex.systems["box"] = [None] * S
+    for s in range(S):
+        if not ex.systems["pbc"][s].any() and (b_np == s).any():
+            ps = pos_np[b_np == s]
+            b0 = torch.diag(torch.as_tensor(ps.max(0) - ps.min(0) + 2 * float(r_max) + 1, dtype=torch.float64))
+            ex.systems["box"][s] = b0 + b0 @ sym[s]
     E = ex.energy(p, torch.as_tensor(species, dtype=torch.long), ei, shifts, batch, n_systems)
     gpos, geps = torch.autograd.grad(E.sum(), [pos, eps])
     vol = torch.abs(torch.linalg.det(cell))

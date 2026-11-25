@@ -333,6 +333,14 @@ class TurboMACE:
     num_threads : int, optional
         CPU models: OpenMP threads of this model's engine calls (default ``None``: ``OMP_NUM_THREADS``); see
         :attr:`num_threads`.
+    polar_open_cell : str, optional
+        Polar models exported with ``pbc_handling`` ``"pbc"`` or ``"slab"``: the periodic cell of the k-space sum of
+        an open structure (no periodic flag). ``"box"`` is mace-torch's box around the atoms (their extent plus
+        ``2 r_max + 1`` along x, y and z), as mace-torch's calculator uses; ``"given"`` is the cell given with the
+        structure (TurboMACE before #511; mace-torch's torch-sim model uses the state's cell too). ``None`` (default)
+        keeps the program's choice, ``"box"`` unless it was saved with another. Only the CPU engine (and Metal,
+        which runs the CPU's polar ops) builds the box: on CUDA such a structure raises ``ValueError`` unless
+        ``"given"``. Stored in :attr:`program` (the long-range ops' ``open_cell`` attribute).
 
     Attributes
     ----------
@@ -378,8 +386,9 @@ class TurboMACE:
     def __init__(self, program: Program, device: str = "cpu", radial: str = "spline",
                  spline_tol: float = 1e-7, elements: Optional[Sequence[int]] = None,
                  precision: str = "fp64", dispersion=None, spline_mem_budget: Optional[int] = None,
-                 num_threads: Optional[int] = None):
+                 num_threads: Optional[int] = None, polar_open_cell: Optional[str] = None):
         from ._hip_backend import canonical_device
+        from .polar import is_polar, with_open_cell
 
         self.device = canonical_device(str(device))
         if self.device not in ("cpu", "metal") and re.fullmatch(r"(?:cuda|hip)(?::[0-9]+)?", self.device) is None:
@@ -426,6 +435,8 @@ class TurboMACE:
         self.radial = radial
         self.spline_tol = float(spline_tol)
         self._warned: set = set()
+        if polar_open_cell is not None:  # #511: kept in the program, so copies of the model (MultiGPU, files) keep it
+            program = with_open_cell(program, polar_open_cell)
         self.program = program
         self.meta = program.meta
         self.r_max = float(self.meta["r_max"])
@@ -454,8 +465,6 @@ class TurboMACE:
                 spline_mem_budget < 0:
             raise ValueError("spline_mem_budget must be a non-negative number of bytes or None")
         self.spline_mem_budget = int(spline_mem_budget)
-        from .polar import is_polar
-
         self.is_polar = is_polar(program)
         self.engine, self.value_ids = lower(program, engine_cls=engine_cls,
                                             spline=(radial == "spline"), spline_tol=spline_tol,
@@ -1987,7 +1996,8 @@ def as_model(model, radial: Optional[str] = None, spline_tol: Optional[float] = 
 
 def load(path_or_program, device: str = "cpu", radial: str = "spline",
          spline_tol: float = 1e-7, elements=None, precision: str = "fp64", dispersion=None,
-         spline_mem_budget: Optional[int] = None, num_threads: Optional[int] = None) -> TurboMACE:
+         spline_mem_budget: Optional[int] = None, num_threads: Optional[int] = None,
+         polar_open_cell: Optional[str] = None) -> TurboMACE:
     """Load a ``.tmace`` file or a program into a :class:`TurboMACE`.
 
     Parameters
@@ -2017,6 +2027,10 @@ def load(path_or_program, device: str = "cpu", radial: str = "spline",
     num_threads : int, optional
         CPU models: OpenMP threads of this model's engine calls (default ``None``: ``OMP_NUM_THREADS``); see
         :attr:`TurboMACE.num_threads`.
+    polar_open_cell : str, optional
+        Polar models under ``pbc_handling`` ``"pbc"`` or ``"slab"``: the cell of an open structure's k-space sum,
+        ``"box"`` (mace-torch's box around the atoms, the default) or ``"given"`` (the structure's cell, as before
+        #511); ``None`` keeps the program's choice. See :class:`TurboMACE`.
 
     Returns
     -------
@@ -2038,4 +2052,4 @@ def load(path_or_program, device: str = "cpu", radial: str = "spline",
         str(path_or_program))
     return TurboMACE(prog, device=device, radial=radial, spline_tol=spline_tol, precision=precision,
                      elements=elements, dispersion=dispersion, spline_mem_budget=spline_mem_budget,
-                     num_threads=num_threads)
+                     num_threads=num_threads, polar_open_cell=polar_open_cell)

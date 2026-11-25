@@ -64,8 +64,10 @@ FEATURES = (
         cpu=_c("yes"), cuda=_c("yes"), hip=_c("yes"),
         metal=_c("yes", "also the fallback, with a warning, when the spline tables exceed `spline_mem_budget`"))),
     dict(id="polar", group="model", label="Polar models (long-range electrostatics)", cells=dict(
-        cpu=_c("yes", "also a molecule in a box (`mixed_periodic`, `molecule_in_box`, #511)"),
-        cuda=_c("yes", "tiled up to the long-range stage; a molecule in a box raises `ValueError`"),
+        cpu=_c("yes", "also mace-torch's box around an open structure (`mixed_periodic`, `molecule_in_box`, "
+                      "and `pbc`, `slab` by default, #511)"),
+        cuda=_c("yes", "tiled up to the long-range stage; an open structure in mace-torch's box raises "
+                       "`ValueError` (under `pbc`, `slab` use `polar_open_cell='given'`)"),
         hip=_c("no", "not in the HIP build; loading a polar model raises `ValueError` naming the first polar op (#355)",
                _src("build_tools/hip_transpile.py", "polar (long-range) models are not supported by the HIP backend")),
         metal=_c("yes", "the six polar ops run on the host in fp64, synchronising the GPU before each"))),

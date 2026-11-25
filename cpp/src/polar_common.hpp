@@ -29,7 +29,8 @@ constexpr double kY1 = 0.48860251190291992;  // sqrt(3 / (4 pi))
 // e3nn order (y, z, x) of the l = 1 components: component m is Cartesian axis perm(m)
 TM_HD int perm(int m) { return m == 0 ? 1 : (m == 1 ? 2 : 0); }
 
-// pbc_handling codes (lowering: auto 0, realspace 1, pbc 2, slab 3, mixed_periodic 4, molecule_in_box 5) and
+// pbc_handling codes (lowering: auto 0, realspace 1, pbc 2, slab 3, mixed_periodic 4, molecule_in_box 5; plus the
+// flag H_OPEN_BOX below) and
 // per-system modes (S_KMOL: k-space in mace-torch's box around an open system plus graph_longrange's molecule-in-box
 // corrections; the CPU engine only, #511)
 enum Handling { H_AUTO = 0, H_REALSPACE = 1, H_PBC = 2, H_SLAB = 3, H_MIXED = 4, H_MOL = 5 };
@@ -121,27 +122,44 @@ TM_HD void pow_phase(double c1, double s1, double c2, double s2, double c3, doub
 }
 
 // ------------------------------------------------------------------------------------------- host only
-// molecule_ok: the backend computes S_KMOL (the CPU engine); the others refuse it
-inline int system_mode(int handling, const bool* p, bool molecule_ok = false) {
+// Flag of a handling code (LrParams::mode; the .tmace reader sets it from the lr ops' "open_cell" attribute, which
+// load(..., polar_open_cell=) sets): an open system (no periodic flag) under 'pbc' or 'slab' runs in k-space in
+// mace-torch's box around its atoms, as mace-torch's calculator does (the default, #511). Without it
+// (polar_open_cell='given') it runs in the cell given with it, as TurboMACE did before.
+constexpr int H_OPEN_BOX = 8;
+
+// The per-system mode of handling code `handling` for periodic flags p. *box (if given) is set when the system's
+// k-space sum takes mace-torch's box around its atoms instead of its cell (S_KMOL, and an open system under 'pbc' or
+// 'slab' with H_OPEN_BOX). box_ok: the backend builds that box (the CPU engine); the others refuse those systems.
+inline int system_mode(int handling, const bool* p, bool box_ok = false, bool* box = nullptr) {
   const bool any = p[0] || p[1] || p[2], slab = p[0] && p[1] && !p[2];
-  const auto molecule = [molecule_ok]() {
-    if (!molecule_ok)
-      throw std::invalid_argument("polar: molecule-in-box electrostatics (an open system under pbc_handling "
-                                  "'mixed_periodic' or 'molecule_in_box') run on the CPU engine only");
-    return int(S_KMOL);
+  if (box) *box = false;
+  const auto in_box = [box_ok, box](int m) {
+    if (!box_ok) {
+      if (m == S_KMOL)
+        throw std::invalid_argument("polar: molecule-in-box electrostatics (an open system under pbc_handling "
+                                    "'mixed_periodic' or 'molecule_in_box') run on the CPU engine only");
+      throw std::invalid_argument(
+          "polar: an open system (no periodic direction) under pbc_handling 'pbc' or 'slab' runs in mace-torch's box "
+          "around its atoms by default (#511), which only the CPU engine builds; load the model with "
+          "polar_open_cell='given' to use the cell given with the structure instead (TurboMACE's behaviour before)");
+    }
+    if (box) *box = true;
+    return m;
   };
-  switch (handling) {
+  const bool open_box = !any && (handling & H_OPEN_BOX) != 0;
+  switch (handling & ~H_OPEN_BOX) {
     case H_REALSPACE: return S_REAL;
-    case H_PBC: return S_K;
-    case H_SLAB: return S_KSLAB;
+    case H_PBC: return open_box ? in_box(S_K) : int(S_K);
+    case H_SLAB: return open_box ? in_box(S_KSLAB) : int(S_KSLAB);
     case H_MIXED:
-      if (!any) return molecule();
+      if (!any) return in_box(S_KMOL);
       return slab ? S_KSLAB : S_K;
     case H_MOL:
       if (any)
         throw std::invalid_argument("polar: pbc_handling 'molecule_in_box' takes open systems only (no periodic "
                                     "direction), as mace-torch's calculator");
-      return molecule();
+      return in_box(S_KMOL);
     default: return !any ? S_REAL : (slab ? S_KSLAB : S_K);
   }
 }
@@ -307,7 +325,7 @@ GtoBasis read_gto_basis(const P& p, const std::string& pre, int lmax, int max_wi
 }
 
 struct LrParams {
-  int ld = 0, lf = 0, mode = 0;  // multipole and field l_max; pbc_handling (Handling)
+  int ld = 0, lf = 0, mode = 0;  // multipole and field l_max; pbc_handling (Handling, with the flag H_OPEN_BOX)
   double kc = 0, C = 0, sigma_d = 0;
   GtoBasis dens, feat;
   bool field_si = false, energy_si = true;

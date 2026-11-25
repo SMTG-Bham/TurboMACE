@@ -36,6 +36,39 @@ def is_polar(program) -> bool:
     return "polar" in getattr(program, "meta", {})
 
 
+OPEN_CELLS = ("box", "given")
+
+
+def open_cell(program) -> str:
+    """The cell of an open structure under ``pbc_handling`` ``"pbc"`` or ``"slab"`` in a polar program: ``"box"``
+    (mace-torch's box around the atoms; also for programs that do not say) or ``"given"`` (#511)."""
+    for op in program.ops:
+        if op.op in ("lr_feat", "lr_energy"):
+            return str(op.attrs.get("open_cell", "box"))
+    return "box"
+
+
+def with_open_cell(program, value: str):
+    """``program`` with the long-range ops' ``open_cell`` set to ``value`` (``"box"`` or ``"given"``, #511): a shallow
+    copy (meta and tensors shared) when it changes anything, else ``program`` itself.
+
+    Under ``pbc_handling`` ``"pbc"`` and ``"slab"`` an open structure (no periodic flag) runs its k-space sum in
+    mace-torch's box around the atoms (``"box"``: their extent plus ``2 r_max + 1`` along x, y and z, as mace-torch's
+    calculator does) or in the cell given with it (``"given"``: TurboMACE before #511). Other handlings ignore it.
+    """
+    import copy
+    from dataclasses import replace
+
+    if value not in OPEN_CELLS:
+        raise ValueError(f"polar_open_cell must be one of {OPEN_CELLS} or None, got {value!r}")
+    if not is_polar(program) or open_cell(program) == value:
+        return program
+    out = copy.copy(program)
+    out.ops = [replace(op, attrs={**op.attrs, "open_cell": value}) if op.op in ("lr_feat", "lr_energy") else op
+               for op in program.ops]
+    return out
+
+
 def inputs_from_atoms(atoms_list) -> Dict[str, np.ndarray]:
     """Total charge, spin multiplicity and external field of each structure, from ``atoms.info``.
 

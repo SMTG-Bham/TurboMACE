@@ -621,6 +621,179 @@ def test_cuda_refuses_molecule_in_box(mib_cases):
         load(prog, radial="exact", device="cuda").compute_graph(g, **kw)
 
 
+# ------------------------------------------------------------------ an open structure under pbc / slab (#511)
+@pytest.fixture(scope="module")
+def open_box_cases():
+    """Per (config, pbc_handling "pbc" / "slab"): the model, its program, [(atoms, oracle)] for the open molecule in a
+    12 A cell, the sample molecule with an isolated atom 20 A away (40 A cell) and a crystal, and the molecule's
+    periodic twin in its 12 A cell (no atom within r_max of another's image: the oracle of polar_open_cell="given")."""
+    if _SKIP:
+        pytest.skip(_SKIP)
+    import torch
+
+    from turbomace._testing import make_polar_model
+    from turbomace.export.mace_export import export_model
+
+    torch.set_default_dtype(torch.float64)
+    out = {}
+    for name in MIB_CONFIGS:
+        for mode in ("pbc", "slab"):
+            model = make_polar_model(pbc_handling=mode, **CONFIGS[name])
+            prog = export_model(model)
+            mol = _mib_molecule()
+            sample, crystal = with_inputs(structures())[1], with_inputs(structures())[0]
+            ats = [(at, _mib_oracle(model, [at])) for at in (mol, sample, crystal)]
+            twin = mol.copy()
+            twin.info.update(mol.info)
+            twin.pbc = True
+            out[name, mode] = (model, prog, ats, (twin, oracle(model, [twin])))
+    return out
+
+
+@needs_oracle
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+@pytest.mark.parametrize("mode", ["pbc", "slab"])
+@pytest.mark.parametrize("name", MIB_CONFIGS)
+def test_cpu_open_structure_pbc_slab_against_mace(open_box_cases, name, mode, precision):
+    """An open structure under pbc_handling pbc / slab runs in mace-torch's box around its atoms by default, as
+    mace-torch's calculator does (#511): energies, forces, the strain derivative (mace-torch's virials), charges and
+    dipoles against mace-torch with the structure's own cell (12 or 40 A), the same bits with a zero cell, compute()
+    with the native neighbour list and a zero cell; a batch gives each system what it gets alone. polar_open_cell=
+    "given" (the behaviour before) gives mace-torch's energy of the periodic twin in the given cell instead."""
+    from turbomace import load
+
+    model, prog, ats, (_, o_twin) = open_box_cases[name, mode]
+    tm = load(prog, radial="exact", precision=precision)
+    fp64 = precision == "fp64"
+    tol = (1e-10, 1e-9, 1e-10) if fp64 else FP32_CONTRACT
+    # charges_only / slab puts the charged molecule's charges at up to 9 e and forces at 6e3 eV/A for an energy of
+    # 10 eV in the box: ill-conditioned in fp32 (mace-torch's own float32 evaluation is 2.9e-4 eV/atom, 99 eV/A and
+    # 8e-3 e from its float64 one; TurboMACE fp32 2.1e-4, 62 and 5e-3; job 62887589). Its fp64 case pins it.
+    singles, ill = [], not fp64 and (name, mode) == ("charges_only", "slab")
+    ats = ats[1:] if ill else ats
+    for at, o in ats:
+        g, kw = graph_inputs(o, [at])
+        kw["cells"] = at.cell.array[None]  # not mace-torch's box (graph_inputs' cells): the structure's own cell
+        res = tm.compute_graph(g, node_energy=True, **kw)
+        _check(at, o, res, *tol, rel=True)
+        _check_multipoles_alone(tm, g, kw, o, res, precision)
+        assert abs(res["node_energy"].sum() - res["energy"][0]) < 1e-9 * max(1.0, abs(res["energy"][0]))
+        dv = np.abs(res["dE_dstrain"][0] + o["virials"][0]).max()
+        assert dv <= (1e-9 if fp64 else 1e-4) * max(1.0, float(np.abs(o["virials"]).max())), (at.pbc, dv)
+        if not any(at.pbc):
+            zero = tm.compute_graph(g, node_energy=True, **dict(kw, cells=np.zeros((1, 3, 3))))
+            for k in ("energy", "forces", "dE_dstrain", "charges", "dipoles"):
+                assert np.array_equal(zero[k], res[k]), k
+            z = at.copy()
+            z.info.update(at.info)
+            z.set_cell(np.zeros((3, 3)))
+            nat = tm.compute(z)  # native neighbour list (another edge order), a zero cell (ASE's molecule())
+            _check(at, o, {"energy": [float(nat["energy"])], "forces": nat["forces"]}, *tol, rel=True)
+        singles.append(res)
+    batch_ats = [at for at, _ in ats]
+    o_b = oracle(model, batch_ats)
+    g, kw = graph_inputs(o_b, batch_ats)
+    kw["cells"] = np.stack([at.cell.array for at in batch_ats])
+    res = tm.compute_graph(g, **kw)
+    rel = 1e-11 if fp64 else 1e-5
+    for s, (at, r) in enumerate(zip(batch_ats, singles)):
+        assert abs(res["energy"][s] - r["energy"][0]) <= rel * max(len(at), abs(r["energy"][0])), s
+    _check_multipoles_batch(res, singles, batch_ats, precision)
+    # the given cell: the periodic twin's energy and forces in that cell; the crystal unchanged, bit for bit
+    given = load(prog, radial="exact", precision=precision, polar_open_cell="given")
+    (mol, o_mol), _, (crystal, _) = open_box_cases[name, mode][2]
+    r_g = given.compute(mol)
+    _check(mol, o_twin, {"energy": [float(r_g["energy"])], "forces": r_g["forces"]}, *tol, rel=True)
+    assert abs(float(r_g["energy"]) - float(o_mol["energy"][0])) > 0.1  # the two choices differ here
+    assert np.array_equal(given.compute(crystal)["energy"], tm.compute(crystal)["energy"])
+
+
+@needs_oracle
+@pytest.mark.parametrize("mode", ["pbc", "slab"])
+def test_open_structure_box_finite_differences_and_reference(open_box_cases, mode):
+    """In mace-torch's box (#511): forces of an atom inside the extent along every axis against central differences
+    of the energy (the box is fixed for the forces, as in mace-torch), and the reference executor against
+    mace-torch."""
+    from turbomace import load
+    from turbomace.reference.executor import compute as ref_compute
+
+    _, prog, ats, _ = open_box_cases["dipoles", mode]
+    tm = load(prog, radial="exact")
+    at, o = ats[0]
+    ref = tm.compute(at)
+    for k in range(3):
+        errs = []
+        for h in (1e-4, 1e-5, 1e-6):  # a charged molecule in a tight box (1e3 eV): steep, smaller steps than above
+            p, m = at.copy(), at.copy()
+            p.info.update(at.info)
+            m.info.update(at.info)
+            p.positions[0, k] += h
+            m.positions[0, k] -= h
+            fd = -(float(tm.compute(p, forces=False)["energy"]) - float(tm.compute(m, forces=False)["energy"])) / (2 * h)
+            errs.append(abs(fd - ref["forces"][0, k]) / max(1.0, abs(fd)))
+        assert min(errs) < 1e-7, (k, errs)
+    b = o["batch"]
+    r = ref_compute(prog, b["positions"].detach().numpy(), b["node_attrs"].argmax(-1).numpy(), b["edge_index"].numpy(),
+                    b["unit_shifts"].numpy(), at.cell.array[None], b["batch"].numpy(), 1, pbc=np.array([at.pbc]),
+                    total_charge=[at.info["total_charge"]], total_spin=[at.info["total_spin"]],
+                    external_field=[at.info["external_field"]])
+    _check(at, o, r, 1e-10, 1e-9, 1e-10, rel=True)
+    dv = np.abs(r["stress"][0] * abs(np.linalg.det(at.cell.array)) + o["virials"][0]).max()
+    assert dv <= 1e-9 * max(1.0, float(np.abs(o["virials"]).max())), dv
+
+
+@needs_oracle
+def test_polar_open_cell_option(open_box_cases):
+    """load(polar_open_cell=) is checked, kept in the program (so a saved file or a model built from it keeps it) and
+    ignored by non-polar programs; None keeps the program's choice."""
+    from turbomace import load
+    from turbomace._testing import make_model
+    from turbomace.export.mace_export import export_model
+    from turbomace.polar import open_cell
+
+    _, prog, ats, _ = open_box_cases["dipoles", "pbc"]
+    assert open_cell(prog) == "box"
+    with pytest.raises(ValueError, match="polar_open_cell"):
+        load(prog, radial="exact", polar_open_cell="cell")
+    given = load(prog, radial="exact", polar_open_cell="given")
+    assert open_cell(given.program) == "given" and open_cell(prog) == "box"  # a copy: the caller's program unchanged
+    at = ats[0][0]
+    again = load(given.program, radial="exact")
+    assert np.array_equal(again.compute(at)["energy"], given.compute(at)["energy"])
+    back = load(given.program, radial="exact", polar_open_cell="box")
+    assert np.array_equal(back.compute(at)["energy"], load(prog, radial="exact").compute(at)["energy"])
+    plain = export_model(make_model())
+    assert load(plain, radial="exact", polar_open_cell="given").program is plain
+
+
+@needs_oracle
+@pytest.mark.cuda
+def test_cuda_open_structure_pbc_slab(open_box_cases):
+    """CUDA does not build mace-torch's box: an open structure under pbc / slab raises (also when the same call is
+    repeated: no geometry is cached from the refused call) and a periodic one runs; with polar_open_cell="given" it
+    runs in the given cell as before #511, as the CPU engine does with that option."""
+    from turbomace import load
+
+    skip_unless_cuda()
+    for mode in ("pbc", "slab"):
+        _, prog, ats, _ = open_box_cases["dipoles", mode]
+        (mol, o_mol), _, (crystal, o_c) = ats
+        gpu = load(prog, radial="exact", device="cuda")
+        g, kw = graph_inputs(o_mol, [mol])
+        kw["cells"] = mol.cell.array[None]
+        for _ in range(2):
+            with pytest.raises(ValueError, match="polar_open_cell='given'"):
+                gpu.compute_graph(g, **kw)
+        r = gpu.compute(crystal)
+        assert abs(float(r["energy"]) - float(o_c["energy"][0])) <= 1e-9 * max(1.0, abs(float(o_c["energy"][0])))
+        gpu_g = load(prog, radial="exact", device="cuda", polar_open_cell="given")
+        cpu_g = load(prog, radial="exact", polar_open_cell="given")
+        r_g, r_c = gpu_g.compute_graph(g, **kw), cpu_g.compute_graph(g, **kw)
+        for k in ("energy", "forces", "charges", "dipoles"):
+            scale = max(1.0, float(np.abs(r_c[k]).max()))
+            assert np.abs(r_g[k] - r_c[k]).max() <= 1e-9 * scale, k
+
+
 POLAR1S = os.environ.get("TM_POLAR1S_MODEL", os.path.expanduser("~/.cache/mace/MACE-POLAR-1-S.model"))
 
 

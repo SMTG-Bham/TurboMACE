@@ -107,8 +107,32 @@ atoms; `compute` reports no stress for open structures. `molecule_in_box` refuse
 direction (`ValueError`), as mace-torch's calculator does. Only the CPU engine (and Metal, which runs the CPU's
 polar ops) computes this case; CUDA raises `ValueError`. mace-torch's torch-sim model takes the state's cell
 instead of the box, so for open systems under these handlings it differs from mace-torch's calculator and from
-TurboMACE. Under `pbc` and `slab`, an open structure still runs in k-space in the cell given with it (a zero cell
-raises), whereas mace-torch's calculator uses its box around the atoms there too; the two then differ.
+TurboMACE.
+
+**An open structure under `pbc` or `slab`** (#511). mace-torch's calculator runs these handlings in k-space for
+every structure, an open one too, and for an open one it takes the same box around the atoms instead of the given
+cell (without the molecule-in-box corrections; `slab` adds its dipole correction along z in that box). TurboMACE
+does the same by default: the given cell, even a zero one, is not used, forces are at a fixed box and the strain
+derivative strains the box with the atoms, as for a molecule in a box. Structures with a periodic direction use
+their own cell under every handling, as in mace-torch. The cell given with an open structure is used instead with
+`polar_open_cell="given"`:
+
+```python
+model = tm.load("polar_pbc.tmace", polar_open_cell="given")  # the given cell, as before #511
+```
+
+This was TurboMACE's behaviour up to #511 (a zero cell raises there). It is also what mace-torch's torch-sim model
+does, and gives the energy of the structure made periodic in that cell when the cell leaves no atom within
+`r_max` of another's periodic image. The choice is stored in the program (`model.program`, the long-range ops'
+`open_cell` attribute), so models built from it keep it; `polar_open_cell="box"` sets the default back. It has no
+effect under `auto`, `realspace` (open structures in real space), `mixed_periodic` and `molecule_in_box` (always
+mace-torch's box). Only the CPU engine (and Metal) builds the box: on CUDA an open structure under `pbc` or `slab`
+now raises `ValueError` unless the model is loaded with `polar_open_cell="given"`, which gives the CUDA results of
+before. The two can differ a lot: a synthetic test model gave a charged six-atom molecule in a 12 A cell 12.12 eV
+with the given cell and 1125.6 eV in mace-torch's box (about 11 A here, close to its periodic images) under `pbc`,
+7.62 and 7.14 eV under `slab`. Under `slab` mace-torch's
+result for a charged open structure also depends on where the atoms are (the dipole correction takes z from the
+origin), and TurboMACE reproduces it.
 
 Both sums are quadratic in the number of atoms, as in mace-torch: the k-space cutoff is fixed by the model's
 Gaussian widths, so the number of k-vectors grows with the cell volume. Every k-vector is an integer combination

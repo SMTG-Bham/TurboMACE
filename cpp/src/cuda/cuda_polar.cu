@@ -1306,7 +1306,7 @@ LrGeomC& geometry_host(CudaEngineImpl& E, double kc, int handling) {
   const bool same = G.epoch == E.graph_epoch && G.kc == kc && G.handling == handling && G.cells == in.cells &&
                     G.pbc == in.pbc && int64_t(G.mode.size()) == S;
   if (!same) {
-    G.epoch = E.graph_epoch;
+    G.epoch = -1;  // set when rebuilt: a system refused below (system_mode, kvectors) must not leave a valid cache
     G.kc = kc;
     G.handling = handling;
     G.cells = in.cells;
@@ -1357,6 +1357,7 @@ LrGeomC& geometry_host(CudaEngineImpl& E, double kc, int handling) {
     G.dnk.upload(G.nk);
     G.dnm.upload(G.nm);
     G.dt0.upload(G.t0);
+    G.epoch = E.graph_epoch;
   }
   upload_cached(in.field, 0.0, 3 * S, G.h_field, G.field);
   G.bary.ensure(size_t(std::max<int64_t>(3 * S, 1)));

@@ -1,5 +1,27 @@
 # Changelog
 
+Unreleased (#511), behaviour change: a polar model exported with `pbc_handling` `"pbc"` or `"slab"` now runs an
+open structure (no periodic flag) in mace-torch's box around its atoms (their extent plus `2 r_max + 1` along x, y
+and z, a zero or any other given cell ignored), as mace-torch's calculator does, instead of in the cell given with
+it. The old behaviour is `load(..., polar_open_cell="given")`, which is also mace-torch's torch-sim model's (it
+takes the state's cell). Measured against mace-torch (synthetic model, a charged six-atom molecule in a 12 A cell,
+job 62886150): `pbc` 12.12 eV before, 1125.6 eV now and in mace-torch; `slab` 7.62 -> 7.14 eV; a zero cell raised
+and now gives mace-torch's energy. Nothing else changes: `auto` and `realspace` (open structures in real space),
+`mixed_periodic` and `molecule_in_box` (already in mace-torch's box), and every structure with a periodic
+direction (its own cell, as in mace-torch) take the same code path as before. The choice is stored in the program (the
+long-range ops' `open_cell` attribute; files written before mean `"box"`), so `model.program`, files saved from it
+and `MultiGPU.load(..., polar_open_cell=...)` keep it. The CPU engine builds the box (forces at a fixed box, the
+strain derivative straining it with the atoms, as for a molecule in a box) and Metal runs the CPU's polar ops; the
+reference executor builds it too. CUDA does not: an open structure under `pbc` or `slab` on CUDA, which ran in
+the given cell before, now raises `ValueError` naming `polar_open_cell="given"`, which gives the CUDA results of
+before. The CUDA polar geometry cache is no longer marked valid when a system is refused, so repeating a refused
+call raises again. LAMMPS is unaffected (polar models need a fully periodic box there). Tests in
+`tests/parity/test_polar.py`: `test_cpu_open_structure_pbc_slab_against_mace` (three synthetic configurations,
+both handlings, fp64 and fp32: energies, forces, mace-torch's virials, charges and dipoles with the structure's own
+cell and a zero cell, `compute()`, a batch; `"given"` against mace-torch's periodic twin in the given cell),
+`test_open_structure_box_finite_differences_and_reference`, `test_polar_open_cell_option` and
+`test_cuda_open_structure_pbc_slab`.
+
 Unreleased (#511): a polar model's refusal of a slab or wire whose cell spans no volume along its non-periodic
 directions (ASE's slab cell `[a, b, 0]`) now says what to do. The k-space sum still needs a cell of non-zero volume
 and TurboMACE still makes up no vacuum length for it (without a 2D Ewald sum the energy depends on that length;
