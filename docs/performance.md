@@ -80,8 +80,10 @@ empty kernel cache; the NVRTC programs are compiled in parallel from the start o
 table build, `TM_NVRTC_THREADS`), once per process. Warm up before timing anything. On CUDA the compiled kernels
 are cached on disk (`TM_KERNEL_CACHE`), which takes the compile off the first call of every later process (0.17 s
 instead of 1.5 s at 40 atoms; 12 s before the programs were compiled in parallel). The multi-node kernels used
-from 8192 atoms are compiled in the background after the first large call, so a process that makes several large
-calls waits for that compile (about 9 s) when it exits. On CUDA the spline tables are built on the GPU by default (#507; `TM_TABLE_DEVICE=0` builds them on the host
+from 8192 atoms are compiled in the background from the second large call, in a helper process
+(`TM_NVRTC_HELPER`, #507) that writes them to the kernel cache, so a process that makes several large calls no longer
+waits for that compile when it exits (40,000 atoms, two calls, empty cache: exit 9.5 -> 0.57 s in fp32, 8.2 ->
+0.60 s in fp64; the helper finishes about 7-8.5 s later and the next process compiles nothing). On CUDA the spline tables are built on the GPU by default (#507; `TM_TABLE_DEVICE=0` builds them on the host
 instead, for A/B and as a fallback; the tables equal the host build's to rounding, not bit for bit): the warm first
 call at 40 atoms takes 0.17 s in fp32 and 0.12 s in fp64 (0.67 and 0.71 s with the host build) and at 40,000 atoms
 0.33 and 0.36 s (0.82 and 0.94 s), cold kernel cache 1.5 and 1.9 s at 40 atoms (1.8 and 2.1 s; then bound by the

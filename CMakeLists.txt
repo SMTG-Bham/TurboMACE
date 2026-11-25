@@ -153,6 +153,18 @@ if(TM_WITH_CUDA)
   endif()
   target_compile_definitions(_core PRIVATE TURBOMACE_CUDA)
   target_link_libraries(_core PRIVATE turbomace_cuda)
+  # NVRTC helper process (#507, cuda_nvrtc_helper.hpp): compiles the background NVRTC programs into the kernel cache,
+  # so a process need not wait for them at exit. Host code only; it loads the caller's libnvrtc with dlopen and
+  # links no CUDA library. Installed beside _core and libturbomace_lammps, where the engine looks for it.
+  if(NOT WIN32)
+    find_package(Threads REQUIRED)
+    add_executable(turbomace-nvrtc-helper cpp/src/cuda/nvrtc_helper_main.cpp)
+    target_include_directories(turbomace-nvrtc-helper PRIVATE cpp/src/cuda cpp/include ${CUDAToolkit_INCLUDE_DIRS})
+    target_compile_options(turbomace-nvrtc-helper PRIVATE -O2 -Wall)
+    target_link_libraries(turbomace-nvrtc-helper PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
+    add_dependencies(_core turbomace-nvrtc-helper)
+    install(TARGETS turbomace-nvrtc-helper RUNTIME DESTINATION turbomace)
+  endif()
   message(STATUS "turbomace: CUDA backend enabled (${CMAKE_CUDA_ARCHITECTURES})")
 endif()
 

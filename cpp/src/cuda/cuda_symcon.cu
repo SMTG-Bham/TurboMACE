@@ -1,6 +1,7 @@
 // CUDA engine, symmetric contraction: generic per-block and depth-first walk kernels and the NVRTC-specialised
 // ones (gen_src; see cuda_engine_impl.cuh).
 
+#include "cuda_nvrtc_helper.hpp"  // (before cuda_engine_impl.cuh: the HIP generic transform drops it)
 #include "cuda_engine_impl.cuh"
 
 namespace turbomace {
@@ -235,6 +236,8 @@ struct CSymcon : COp {
   bool multi_on_disk = false;
   int multi_calls = 0;
   int multi_state = 0;
+  // the helper process compiling the multi-node set (TM_NVRTC_HELPER, cuda_nvrtc_helper.hpp), while it runs
+  std::shared_ptr<cuda_detail::nvrtc_helper::Run> multi_helper;
   ~CSymcon() override { cuda_detail::NvrtcPrefetch::get().drop(this); }
   // depth-first walk of the union monomial forest (#23): NVRTC code generation and the generic walk kernels.
   // TM_SYMCON_DFS=0 restores the per-block kernels with every stored monomial live (A/B).
@@ -721,14 +724,35 @@ struct CSymcon : COp {
     }
     const auto& keys = multi_keys;
     // a process that makes one large call (a script computing a single structure) does not start the compile; the
-    // second large call does (a compile still running when the process exits has to be waited for)
+    // second large call does (without the helper, a compile still running when the process exits has to be waited for)
     if (multi_state == 0 && !multi_on_disk && ++multi_calls < 2) return;
-    if (multi_state == 0) {  // (only now, after the first preparation: they would compete with the table build; a program
-                             // already on disk is not queued: it is read below)
+    auto compile_here = [&] {  // on this process's background threads (a program already on disk is not queued)
       for (size_t j = 0; j < multi_srcs.size(); ++j)
         pf.submit(this, multi_srcs[j], "symcon.cu", arch, nullptr, "symcon.cu", 1, &keys[j]);
       pf.flush();
+    };
+    if (multi_state == 0) {  // (only now, after the first preparation: they would compete with the table build)
+      if (!multi_on_disk) {  // in a helper process (TM_NVRTC_HELPER), so this one can exit without waiting for them
+        std::vector<cuda_detail::nvrtc_helper::Program> progs(multi_srcs.size());
+        for (size_t j = 0; j < multi_srcs.size(); ++j) {
+          progs[j].name = "symcon.cu";
+          progs[j].source = multi_srcs[j];
+          progs[j].architecture = arch;
+          progs[j].key = keys[j];
+        }
+        multi_helper = cuda_detail::nvrtc_helper::start(progs);
+      }
+      if (!multi_helper) compile_here();
       multi_state = 1;
+    }
+    if (multi_helper) {
+      const int h = multi_helper->poll();  // (a read of a pipe: no file system access while the helper runs)
+      if (h == 0) return;  // still compiling: the one-node kernels run
+      multi_helper.reset();
+      if (h < 0) {  // the helper failed: compile the missing programs here, in the background, as without it
+        compile_here();
+        return;
+      }
     }
     for (const auto& k : keys)
       if (pf.busy(this, k)) return;  // still compiling: the one-node kernels run

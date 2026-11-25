@@ -27,7 +27,8 @@ std::map<std::string, long> cuda_kernel_cache_stats() {
   return {{"hits", kernel_cache_counter(kc_hits).load()},
           {"compiles", kernel_cache_counter(kc_compiles).load()},
           {"stores", kernel_cache_counter(kc_stores).load()},
-          {"reloads", kernel_cache_counter(kc_reloads).load()}};
+          {"reloads", kernel_cache_counter(kc_reloads).load()},
+          {"helpers", kernel_cache_counter(kc_helpers).load()}};
 }
 
 }  // namespace turbomace
