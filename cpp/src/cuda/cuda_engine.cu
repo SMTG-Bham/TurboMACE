@@ -437,19 +437,19 @@ __device__ __forceinline__ void sys_virial_part_body(int64_t vb, int chunks, con
     for (int k = 0; k < 9; ++k) part[vb * 9 + k] = W[k];
 }
 // k_sys_virial_fin's sums for every system, by one block (the same order, so the same bits)
-__device__ void sys_virial_fin_all(int64_t S, int chunks, const double* __restrict__ part, double* virial) {
+__device__ void sys_virial_fin_all(int64_t S, int chunks, const volatile double* part, double* virial) {
   for (int64_t i = threadIdx.x; i < 9 * S; i += blockDim.x) {
     const int64_t s = i / 9;
     const int a = int(i % 9) / 3, b = int(i % 9) % 3;
     double wab = 0, wba = 0;
-    const double* q = part + s * chunks * 9;
+    const volatile double* q = part + s * chunks * 9;  // (other blocks' partials: volatile, past every cache)
     int c = 0;
     for (; c + 8 <= chunks; c += 8) {  // (eight loads in flight, then the additions in chunk order)
       double x[8], y[8];
 #pragma unroll
       for (int u = 0; u < 8; ++u) {
-        x[u] = __ldcg(&q[(c + u) * 9 + 3 * a + b]);
-        y[u] = __ldcg(&q[(c + u) * 9 + 3 * b + a]);
+        x[u] = q[(c + u) * 9 + 3 * a + b];
+        y[u] = q[(c + u) * 9 + 3 * b + a];
       }
 #pragma unroll
       for (int u = 0; u < 8; ++u) {
@@ -458,8 +458,8 @@ __device__ void sys_virial_fin_all(int64_t S, int chunks, const double* __restri
       }
     }
     for (; c < chunks; ++c) {
-      wab += __ldcg(&q[c * 9 + 3 * a + b]);
-      wba += __ldcg(&q[c * 9 + 3 * b + a]);
+      wab += q[c * 9 + 3 * a + b];
+      wba += q[c * 9 + 3 * b + a];
     }
     virial[9 * s + 3 * a + b] = 0.5 * (wab + wba);
   }
