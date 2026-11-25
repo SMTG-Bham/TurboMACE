@@ -256,7 +256,7 @@ def test_multi_node_kernels_are_compiled_late_and_agree(tmp_path):
 
 
 _EXIT_WORKER = textwrap.dedent("""
-    import json, sys, numpy as np
+    import json, sys, time, numpy as np
     sys.path.insert(0, {tests!r})
     from support.helpers import make_model, sample_structures
     from turbomace import load
@@ -266,7 +266,9 @@ _EXIT_WORKER = textwrap.dedent("""
     torch.manual_seed(0)
     tm = load(export_model(make_model()), device="cuda", precision="fp32")
     outs = []
-    for _ in range(int(sys.argv[2])):
+    for i in range(int(sys.argv[2])):
+        if i:
+            time.sleep(float(sys.argv[3]))
         r = tm.compute(sample_structures())
         outs.append(np.concatenate([np.ravel(np.asarray(r[k])) for k in ("energy", "forces", "stress")]))
     np.save(sys.argv[1], np.stack(outs))
@@ -274,13 +276,14 @@ _EXIT_WORKER = textwrap.dedent("""
 """)
 
 
-def _exit_worker(tmp_path, name, cache, calls, **env):
-    """A fresh process that makes `calls` calls large enough for the multi-node kernels (TM_SYMCON_ATOMS_N=1) and
-    exits at once: its results, kernel-cache counters and standard error."""
+def _exit_worker(tmp_path, name, cache, calls, sleep=0.0, **env):
+    """A fresh process that makes `calls` calls large enough for the multi-node kernels (TM_SYMCON_ATOMS_N=1), `sleep`
+    seconds apart, and exits at once: its results, kernel-cache counters and standard error."""
     script = tmp_path / "exit_worker.py"
     script.write_text(_EXIT_WORKER.format(tests=os.path.join(os.path.dirname(__file__), "..", "..")))
     e = dict(os.environ, TM_KERNEL_CACHE=str(cache), TM_SYMCON_ATOMS_N="1", **env)
-    p = subprocess.run([sys.executable, str(script), str(tmp_path / f"{name}.npy"), str(calls)], env=e,
+    p = subprocess.run([sys.executable, str(script), str(tmp_path / f"{name}.npy"), str(calls), str(sleep)],
+                       env=e,
                        capture_output=True, text=True, timeout=900)  # (a helper must not hold the output pipes)
     assert p.returncode == 0, p.stderr
     stats = json.loads(re.search(r"^STATS (.*)$", p.stdout, re.M).group(1))
@@ -317,14 +320,16 @@ def test_helper_process_compiles_the_background_programs(tmp_path):
     assert np.array_equal(nxt[0], ref[0])
 
 
-@pytest.mark.parametrize("env", [{"TM_NVRTC_HELPER": "/nonexistent/turbomace-nvrtc-helper"},
-                                 {"OMPI_COMM_WORLD_SIZE": "2"}], ids=["missing", "mpi"])
-def test_without_the_helper_the_process_compiles_them(tmp_path, env):
-    """A helper that cannot start, or several MPI ranks: the process compiles the programs itself (and waits for them
-    at exit), as before; the next process finds them all."""
+@pytest.mark.parametrize("env,helpers", [({"TM_NVRTC_HELPER": "/nonexistent/turbomace-nvrtc-helper"}, 0),
+                                         ({"OMPI_COMM_WORLD_SIZE": "2"}, 0),
+                                         ({"TM_NVRTC_HELPER": "/bin/false"}, 1)], ids=["missing", "mpi", "fails"])
+def test_without_the_helper_the_process_compiles_them(tmp_path, env, helpers):
+    """A helper that cannot start, several MPI ranks, or a helper that starts and exits without the cubins (seen by
+    the third call): the process compiles the programs itself (and waits for them at exit), as before; no job file is
+    left, and the next process finds them all."""
     cache = tmp_path / "kc"
-    first, s, _ = _exit_worker(tmp_path, "first", cache, 2, **env)
-    assert s["helpers"] == 0
+    first, s, _ = _exit_worker(tmp_path, "first", cache, 3, 0.5, **env)
+    assert (s["helpers"] >= 1) if helpers else (s["helpers"] == 0)
     assert not [p for p in os.listdir(cache) if p.startswith("nvrtc-job.")]
     nxt, s, err = _exit_worker(tmp_path, "next", cache, 1, TM_NVRTC_HELPER="0", TM_PROFILE="1")
     assert s["compiles"] == 0 and "multi-node kernels adopted" in err

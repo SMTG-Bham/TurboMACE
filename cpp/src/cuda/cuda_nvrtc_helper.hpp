@@ -169,11 +169,12 @@ inline std::string executable() {
 // One running helper process.
 class Run {
  public:
-  Run(pid_t pid, int fd, std::vector<kernel_cache::Key> keys, std::string dir)
-      : pid_(pid), fd_(fd), keys_(std::move(keys)), dir_(std::move(dir)) {}
+  Run(pid_t pid, int fd, std::vector<kernel_cache::Key> keys, std::string dir, std::string job)
+      : pid_(pid), fd_(fd), keys_(std::move(keys)), dir_(std::move(dir)), job_(std::move(job)) {}
   ~Run() {
     if (fd_ >= 0) ::close(fd_);
-    if (pid_ > 0) ::waitpid(pid_, nullptr, WNOHANG);  // (an unfinished helper keeps running; the OS reaps it later)
+    // (an unfinished helper keeps running, and needs its job file; the OS reaps it later)
+    if (pid_ > 0 && ::waitpid(pid_, nullptr, WNOHANG) == pid_) ::unlink(job_.c_str());
   }
   Run(const Run&) = delete;
   Run& operator=(const Run&) = delete;
@@ -190,6 +191,7 @@ class Run {
     int status = 0;
     const bool reaped = ::waitpid(pid_, &status, 0) == pid_;
     pid_ = -1;
+    ::unlink(job_.c_str());  // (the helper deletes it once read; not when it died before reading it)
     bool all = true;
     for (const auto& k : keys_) all = all && kernel_cache::exists(k);
     state_ = all ? 1 : -1;
@@ -207,7 +209,7 @@ class Run {
   int fd_;
   int state_ = 0;
   std::vector<kernel_cache::Key> keys_;
-  std::string dir_;
+  std::string dir_, job_;
 };
 
 // Start a helper for `programs` (the ones already on disk are left out), or nullptr when the helper is off or cannot
@@ -317,7 +319,7 @@ inline std::shared_ptr<Run> start(const std::vector<Program>& programs) {
     fprintf(stderr, "turbomace: nvrtc helper %d started: %zu programs into %s\n", int(pid), job.programs.size(),
             dir.c_str());
   prof_mark("nvrtc helper started " + std::to_string(job.programs.size()));
-  auto run = std::make_shared<Run>(pid, p[0], std::move(keys), dir);
+  auto run = std::make_shared<Run>(pid, p[0], std::move(keys), dir, path);
   running[sig] = run;
   return run;
 }
