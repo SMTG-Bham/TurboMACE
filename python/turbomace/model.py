@@ -452,6 +452,9 @@ class TurboMACE:
         if self.is_cuda:
             import functools
 
+            from ._cuda_alloc import allocator_from_env
+
+            allocator_from_env()  # TM_CUDA_ALLOCATOR (#501)
             cls = {"fp64": "CudaEngine", "fp32": "CudaEngineF32"}[precision]
             engine_cls = functools.partial(getattr(_core, cls), device=idx)
         elif self.is_hip:

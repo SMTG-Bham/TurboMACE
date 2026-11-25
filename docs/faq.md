@@ -194,10 +194,13 @@ The package was built without `nvcc`, or with `TURBOMACE_CUDA=OFF`. Rebuild on a
 toolkit ({doc}`getting-started/installation`). `python -c "import turbomace._core as c; print(c.has_cuda)"`
 shows what was built.
 
-### `import turbomace` fails with a missing `libnvrtc` or `libcuda`
+### `import turbomace` fails with a missing `libcuda`, or `libnvrtc could not be loaded`
 
-The CUDA build needs the CUDA runtime compiler and the driver library at import time. Load the CUDA module
-(on a cluster) and run on a node with a GPU driver.
+The CUDA build needs the driver library at import time: run on a node with a GPU driver (on a cluster, load the
+CUDA module). The CUDA runtime compiler, `libnvrtc`, is loaded when the first model-specialised kernel is compiled;
+without it the engine runs its generic kernels, several times slower, and prints `libnvrtc could not be loaded`.
+Load the CUDA module, or point `TM_NVRTC_LIBRARY` at the library (for example the one in PyTorch's
+`nvidia/cuda_nvrtc/lib`).
 
 ### The torch op raises in `backward`
 

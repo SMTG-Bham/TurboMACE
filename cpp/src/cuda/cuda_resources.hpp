@@ -3,6 +3,8 @@
 #include <cuda.h>
 #include <nvrtc.h>
 
+#include "cuda_nvrtc.hpp"
+
 namespace turbomace::cuda_detail {
 
 // NVRTC can be interrupted by host allocations (for logs, generated source or cubins).
@@ -11,7 +13,9 @@ struct NvrtcProgram {
   NvrtcProgram() = default;
   NvrtcProgram(const NvrtcProgram&) = delete;
   NvrtcProgram& operator=(const NvrtcProgram&) = delete;
-  ~NvrtcProgram() { if (handle) nvrtcDestroyProgram(&handle); }
+  ~NvrtcProgram() {
+    if (const NvrtcApi* api = handle ? nvrtc_api() : nullptr) api->destroy(&handle);
+  }
   operator nvrtcProgram() const { return handle; }
 };
 

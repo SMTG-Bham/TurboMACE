@@ -34,6 +34,9 @@ nvrtcResult nvrtcDestroyProgram(nvrtcProgram* p) {
 
 int main() {
   using namespace turbomace::cuda_detail;
+  NvrtcApi api;  // the entry points the engine would load with dlopen (cuda_nvrtc.hpp)
+  api.destroy = nvrtcDestroyProgram;
+  nvrtc_api_override() = &api;
   try {
     NvrtcProgram program;
     program.handle = &program_token;
