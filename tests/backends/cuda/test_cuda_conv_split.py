@@ -86,3 +86,45 @@ def test_conv_split_fp32_matches_one_kernel(tmp_path):
     _cuda()
     ref = _run(tmp_path, "fp32", {"TM_CONV_SPLIT": "0"})
     _close(_run(tmp_path, "fp32", {"TM_CONV_SPLIT": "1"}), ref, "fp32")
+
+
+WIDE_SCRIPT = r'''
+import sys
+import numpy as np
+from support.helpers import make_model, sample_structures
+from turbomace import load
+from turbomace.export.mace_export import export_model
+from turbomace.neighbors import build_graph
+
+out = {}
+for name, hidden in (("scalar64", "64x0e"), ("vector64", "64x0e+64x1o")):
+    tm = load(export_model(make_model(hidden=hidden, seed=3)), device="cuda", precision="fp64")
+    g, _, _ = build_graph(sample_structures(), tm.r_max, tm.species_of)
+    for k, v in tm.compute_graph(g, node_energy=True).items():
+        out[f"{name}/{k}"] = v
+np.savez(sys.argv[1], **out)
+'''
+
+
+def _run_wide(tmp_path, env_extra):
+    tag = "_".join(f"{k}{v}" for k, v in sorted(env_extra.items())) or "default"
+    path = tmp_path / f"wide_{tag}.npz"
+    env = python_env()
+    for k in list(env):
+        if k.startswith(("TM_CONV_SPLIT", "TM_RECV_CPT", "TM_RECV_NARROW")):
+            env.pop(k)
+    env.update(env_extra)
+    run_python(WIDE_SCRIPT, path, "fp64", cwd=ROOT, env=env, timeout=1800)
+    return dict(np.load(path))
+
+
+def test_receiver_channels_per_conv_input(tmp_path):
+    """The fp64 receiver takes one channel per thread only for convs whose input has l >= 1 components (#501
+    follow-up): a 64-channel scalar model keeps two per thread in every layer, an l = 1 model one in its second layer.
+    The default, the earlier rule (TM_RECV_NARROW_L0=1: one channel per thread for every conv) and the previous kernels
+    (TM_CONV_SPLIT=0) agree to rounding."""
+    _cuda()
+    ref = _run_wide(tmp_path, {"TM_CONV_SPLIT": "0"})
+    _close(_run_wide(tmp_path, {}), ref, "fp64")
+    _close(_run_wide(tmp_path, {"TM_RECV_NARROW_L0": "1"}), ref, "fp64")
+    _close(_run_wide(tmp_path, {"TM_RECV_CPT": "1"}), ref, "fp64")
