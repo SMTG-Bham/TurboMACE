@@ -271,6 +271,50 @@ def test_host_offload_is_bit_identical():
     assert not e.host_offload_active  # untiled: nothing to offload
 
 
+_CHUNKED_CHILD = r"""
+import sys
+import numpy as np
+sys.path.insert(0, "tests")
+from support.helpers import make_model, sample_structures
+from support.model_cases import VARIANTS
+from turbomace import load
+from turbomace.export.mace_export import export_model
+from turbomace.neighbors import build_graph
+
+out = {}
+for precision in ("fp64", "fp32"):
+    tm = load(export_model(make_model(**VARIANTS["three_layers"])), device="cuda", precision=precision)
+    g, _, _ = build_graph(sample_structures() * 3, tm.r_max, tm.species_of)
+    e = tm.engine
+    e.host_offload = 1
+    for rows in (7, 40):
+        e.tile_rows = rows
+        for c in range(2):
+            res = tm.compute_graph(g, node_energy=True)
+            assert e.host_offload_active and e.memory_report()["host_offload_pinned"] > 0
+            for k, v in res.items():
+                out[f"{precision}/{rows}/{c}/{k}"] = np.asarray(v)
+np.savez(sys.argv[1], **out)
+"""
+
+
+def test_host_offload_chunked_registration_is_bit_identical(tmp_path):
+    """TM_H_CHUNKED (default on, #499/#500): the host offload's pinned buffer is registered chunk by chunk beside the
+    call, its copies split at the chunk boundaries (64 KB chunks here, so every copy spans several). The same bits as
+    one registration before the call (TM_H_CHUNKED=0)."""
+    skip_unless_cuda()
+    from support.process_helpers import ROOT, python_env, run_python
+
+    res = {}
+    for tag, env in (("one", {"TM_H_CHUNKED": "0"}), ("chunked", {"TM_H_CHUNKED": "1", "TM_H_CHUNK_KB": "64"})):
+        path = tmp_path / f"{tag}.npz"
+        run_python(_CHUNKED_CHILD, path, cwd=ROOT, env=python_env(env), timeout=900)
+        res[tag] = dict(np.load(path))
+    assert res["one"].keys() == res["chunked"].keys()
+    for k in res["one"]:
+        assert np.array_equal(res["one"][k], res["chunked"][k]), k
+
+
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_host_offload_prefetch_is_bit_identical(precision, monkeypatch):
     """The host offload's prefetch (TM_H_PREFETCH, default on) prepares tile t+1's sender lists and edges in a second
