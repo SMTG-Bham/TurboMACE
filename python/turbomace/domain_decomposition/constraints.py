@@ -131,4 +131,9 @@ def domain_constraints(constraints, at_in, driver, variable_cell=False):
             if isinstance(c, (cons_mod.Hookean, cons_mod.ExternalForce)):  # their virial is added on one device (#514)
                 raise NotImplementedError(f"{type(c).__name__} with a variable cell and domains= is not implemented "
                                           "(its virial is added on one device only)")
+            if driver == "relax" and c.cell_frame == "cartesian":  # the single-device driver's Cartesian step (#514)
+                raise NotImplementedError(f"{type(c).__name__} in a variable-cell relaxation with domains= is not "
+                                          "implemented (the constraint acts on the Cartesian step after the atoms "
+                                          "move with the cell, on one device only); FixAtoms, FixCom and FixSymmetry "
+                                          "work there")
     return bound, bool(bound)

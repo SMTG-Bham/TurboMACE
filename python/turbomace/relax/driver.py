@@ -64,6 +64,7 @@ from .._segsum import Segments
 from .._simulation import BatchGeometry, _SimulationConfig, state_device
 from .._stress import voigt6
 from ..neighbors import AUTO_SKIN_ATOMS, call_atoms, check_skin, resolve_skin, skin_bound
+from .cell import inv33
 from .filters import ExpCell, as_cell_filter
 from .optimizers import BFGS, LBFGS, Layout, Optimizer, StepContext
 
@@ -531,11 +532,14 @@ class Relaxation(_SimulationConfig):
         ``"auto"`` (default) converts each structure's ``atoms.constraints`` (``ValueError`` for one without an
         equivalent), ``None`` or ``[]`` uses none, a list applies to every structure and a list of lists (one per
         structure) gives each its own. Forces are projected before the convergence test (a fixed atom's force does
-        not count) and every step is moved back onto the constraints. With a variable cell only ``FixAtoms``,
-        ``FixCom`` and ``FixSymmetry`` (which also symmetrises the cell) are implemented, acting in the reference
-        frame of the cell, and the atom-pair restraints ``Hookean`` (between two atoms) and ``ExternalForce``, whose
-        virial joins the cell gradient (#514; not with ``domains``). With ``domains``, constraint fields are gathered
-        on every rank.
+        not count) and every step is moved back onto the constraints. With a variable cell every constraint works as
+        in ASE's cell filters (#514): each step first moves the atoms with the cell, then the constraints act on the
+        rest of the step in Cartesian coordinates (``FixAtoms``, ``FixCom`` and ``FixSymmetry``, which also
+        symmetrises the cell, hold in the reference frame of the cell), and the cell force comes from the stress
+        alone, without a constraint or restraint term (``TM_RELAX_RESTRAINT_VIRIAL=1`` adds the virial of
+        ``Hookean`` between two atoms and of ``ExternalForce``, as from #559 until #514). ``StrainCell`` refuses
+        ``FixBondLengths`` and ``FixInternals``; with ``domains`` and a variable cell only ``FixAtoms``, ``FixCom``
+        and ``FixSymmetry`` are implemented. With ``domains``, constraint fields are gathered on every rank.
     """
 
     def __init__(
@@ -683,6 +687,14 @@ class Relaxation(_SimulationConfig):
             "relax",
             variable_cell=cell.variable_cell,
         )
+        if cell.variable_cell and not cell.relax_positions:
+            for i, cons in enumerate(bound):
+                for c, _ in cons:
+                    if isinstance(c, (cons_mod.FixBondLengths, cons_mod.FixInternals)):
+                        raise NotImplementedError(
+                            f"structure {i}: {type(c).__name__} with {type(cell).__name__} is not implemented: the "
+                            "atoms follow the cell, so the strain stretches the constraint (ASE's StrainFilter never "
+                            "applies position constraints); use UnitCell(), ExpCell() or FrechetCell()")
         items = []
         for i, at in enumerate(structures):
             pbc = np.asarray(at.pbc, dtype=bool).reshape(3)
@@ -825,6 +837,8 @@ class _BatchedRelaxRun:
         opt = self.optimizer.fresh()
         reserve = EngineReserve(self.tm, self.dev)
         self.relax_cell = self.cellf.variable_cell
+        # the atom-pair restraints' virial in the cell gradient: off by default, as ASE's cell filters (#514)
+        restraint_virial = os.environ.get("TM_RELAX_RESTRAINT_VIRIAL", "") == "1"
         self.queue = deque(self.items)
         fast = os.environ.get("TM_REFILL_FAST", "") != "0"  # cheaper refills (A/B)
         pending: list = (
@@ -1033,6 +1047,7 @@ class _BatchedRelaxRun:
                 self.max_steps,
                 on_oom=lambda: self.release(b.n_atoms),
                 model=self.tm,
+                restraint_virial=restraint_virial,
             )
         _flush(pending, self.structures, self.results, self.relax_cell, self.dev)
         return self.results
@@ -1116,7 +1131,7 @@ def _geometry(b: _Batch):
     return b.cellf.geometry(b.s, b.x_cell, b.ref_cell, b.cf, b.system)
 
 
-def _advance(b: _Batch, res, pos, cell, opt, lay, fmax, max_steps, on_oom=None, model=None):
+def _advance(b: _Batch, res, pos, cell, opt, lay, fmax, max_steps, on_oom=None, model=None, restraint_virial=False):
     """Convergence bookkeeping and one optimiser step for every live structure."""
     S = len(b.counts)
     energy, forces = res["energy"], res["forces"]
@@ -1124,11 +1139,14 @@ def _advance(b: _Batch, res, pos, cell, opt, lay, fmax, max_steps, on_oom=None, 
     w_strain = res["dE_dstrain"] if b.relax_cell else None
     if cons is not None:  # restraint forces and energies, then the forces projected onto the constraints
         energy, forces = energy.clone(), forces.clone()
-        if b.relax_cell and cons.has_restraint_virial:  # atom-pair restraints: their virial joins the engine's (#514)
-            w_strain = w_strain.clone()
-            cons.forces(b, pos, forces, energy, virial=w_strain, cell=cell)
-        else:
+        if not b.relax_cell:
             cons.forces(b, pos, forces, energy)
+        elif restraint_virial and cons.has_restraint_virial:
+            # TM_RELAX_RESTRAINT_VIRIAL=1: the atom-pair restraints' virial joins the engine's (#559)
+            w_strain = w_strain.clone()
+            cons.forces(b, pos, forces, energy, virial=w_strain, cell=cell, bond_virial=False)
+        else:  # ASE's cell filters (#514): the forces at the current cell; the cell force is the stress alone
+            cons.forces(b, pos, forces, energy, cell=cell)
     fa = forces.new_zeros(S).scatter_reduce(0, b.system, torch.linalg.vector_norm(forces, dim=-1),
                                             "amax", include_self=True)
     relax_cell = b.relax_cell
@@ -1195,14 +1213,36 @@ def _advance(b: _Batch, res, pos, cell, opt, lay, fmax, max_steps, on_oom=None, 
         dx[:n] = 0.0  # fractional coordinates fixed (their force rows are zero already)
     s_old = b.s
     s_new = s_old + dx[:n]
-    if cons is not None:  # the step back onto the constraints (SHAKE for bonds, projections, symmetrisation)
-        cons.adjust_positions(b, s_old, s_new)
+    # a variable cell with constraints that act in Cartesian coordinates: after the cell's step (#514)
+    cartesian = cons is not None and relax_cell and cons.cartesian_steps and b.cellf.relax_positions
+    if cons is not None and not cartesian:  # the step back onto the constraints (SHAKE for bonds, projections,
+        cons.adjust_positions(b, s_old, s_new)  # symmetrisation); with a variable cell in its reference frame
     if relax_cell:
         dxc = dx[n:].view(-1, 3, 3)
         if cons is not None and cons.has_cell:
             dxc = cons.cell(b, dxc)
         b.x_cell, runaway = b.cellf.advance(b.x_cell, dxc, b.cf, live)
+        if cartesian:
+            s_new = _constrain_cartesian(b, cons, s_old, s_new)
         s_new = torch.where(runaway[b.system].unsqueeze(-1), s_old, s_new)
         b.failed = b.failed | runaway
         b.done = b.done | runaway
     b.s = s_new
+
+
+def _constrain_cartesian(b: _Batch, cons, s_old, s_new):
+    """The step of a variable cell back onto constraints that act in Cartesian coordinates, as ASE's cell filters
+    (``UnitCellFilter``, ``FrechetCellFilter``) do it (#514): ``set_cell(..., scale_atoms=True)`` moves every atom
+    with the new cell, to ``x_old = F s_old``, then ``set_positions(F s_new)`` applies the constraints to the rest of
+    the step, from ``x_old`` at the new cell. ``b.x_cell`` is the new cell variable; returns the reference-frame
+    positions with the Cartesian correction mapped back, ``s_new + F^-1 (x - F s_new)``. Costs one deformation
+    gradient and its inverse per system, three ``N x 3`` products and two ``N x 3`` buffers per step, only for
+    batches with such constraints."""
+    f_def = b.cellf.deformation(b.x_cell, b.cf)
+    cell = b.ref_cell @ f_def.transpose(-1, -2)
+    f_atoms = f_def[b.system]
+    x_old = torch.einsum("nj,nij->ni", s_old, f_atoms)
+    x_trial = torch.einsum("nj,nij->ni", s_new, f_atoms)
+    x_new = x_trial.clone()
+    cons.adjust_positions(b, x_old, x_new, cell=cell)
+    return s_new + torch.einsum("nj,nij->ni", x_new - x_trial, inv33(f_def)[b.system])

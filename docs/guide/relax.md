@@ -230,8 +230,10 @@ r3 = Relaxation(model, cell=NoCell(), constraints=[FixAtoms(indices=bottom)]).ru
 r4 = Relaxation(model, cell=ExpCell(), constraints=[FixSymmetry()]).run(bulk("Cu", cubic=True, a=3.7))  # keep the space group
 ```
 
-Fixed atoms do not count towards the force criterion. With a variable cell, only `FixAtoms`,
-`FixCom` and `FixSymmetry` are available. See {doc}`constraints`.
+Fixed atoms do not count towards the force criterion. With a variable cell every constraint works as in ASE's cell
+filters: the atoms move with the cell, the constraints act on the rest of each step, and the cell force comes from
+the stress alone (#514; `FixBondLengths` and `FixInternals` not with `StrainCell`). See {doc}`constraints`, "With a
+variable cell".
 
 ## One very large structure
 

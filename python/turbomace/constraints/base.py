@@ -103,7 +103,12 @@ class Constraint:
     position in the sequence of projections), and the capability flags
 
     * ``in_md`` / ``in_relax``: usable in :class:`turbomace.md.MD` / :class:`turbomace.relax.Relaxation`;
-    * ``variable_cell``: usable in a variable-cell relaxation (it then acts in the reference frame of the cell);
+    * ``variable_cell``: usable in a variable-cell relaxation (every constraint is: #514);
+    * ``cell_frame``: how its position correction behaves under a changing cell. ``"cartesian"`` (default): it acts
+      on the Cartesian step after the atoms have moved with the cell, as in ASE's cell filters (#514), so a
+      variable-cell relaxation applies it there. ``"reference"``: it commutes with moving every atom with the cell
+      (fixed atoms, the centre of mass, the symmetrised step), so it can act on the reference-frame step directly,
+      which gives the same result without the change of frame;
     * ``anchors``: the structure's centre of mass is not free (fixed atoms, lines, a spring to a point, ...), so
       ``md(..., fix_com=True)`` does not remove its centre-of-mass motion or count those 3 degrees of freedom.
 
@@ -115,7 +120,8 @@ class Constraint:
     order = 50
     in_md = True
     in_relax = True
-    variable_cell = False
+    variable_cell = True
+    cell_frame = "cartesian"
     fixes_com = False
 
     def __init_subclass__(cls, **kw):

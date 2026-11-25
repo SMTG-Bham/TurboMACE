@@ -2029,7 +2029,7 @@ def check_npt_constraints(ensemble, bound, domains=False):
             if domains and isinstance(c, (Hookean, ExternalForce)):
                 raise NotImplementedError(f"{type(c).__name__} with a barostat and domains= is not implemented (its "
                                           "virial is added on one device only)")
-            if isinstance(c, Hookean) and not c.variable_cell:
+            if isinstance(c, Hookean) and c.to_point:
                 raise NotImplementedError("Hookean to a point with a barostat is not implemented: the point does not "
                                           "move with the cell, so its virial depends on the origin; spring two atoms "
                                           "instead")
