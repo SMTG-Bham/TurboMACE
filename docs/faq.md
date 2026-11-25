@@ -236,9 +236,9 @@ repeated runs exactly. See {doc}`accuracy`.
 The first call builds the spline tables and, on CUDA and Metal, compiles kernels specialised for the model
 (about a second and a half with an empty cache on CUDA, compiled in parallel). Later calls are fast. Warm up before timing. On CUDA the compiled kernels
 are kept on disk (`TM_KERNEL_CACHE`, default `~/.cache/turbomace/kernels`), so only the first process
-that runs a model on a GPU type pays for the compilation. The spline tables are built with OpenMP
-threads: check that `OMP_NUM_THREADS` (or your scheduler's CPU allocation) gives the process more than
-one core.
+that runs a model on a GPU type pays for the compilation. On CUDA the spline tables are built on the GPU (a fraction of a second); on the CPU and with
+`TM_TABLE_DEVICE=0` they are built with OpenMP threads: check that `OMP_NUM_THREADS` (or your scheduler's CPU
+allocation) gives the process more than one core.
 
 ### How often is the neighbour list rebuilt?
 

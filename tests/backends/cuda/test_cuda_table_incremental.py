@@ -1,4 +1,4 @@
-"""Spline tables of a growing element set on CUDA (#507): the host build reuses the rows of the pairs it has, as on the
+"""Spline tables of a growing element set on CUDA (#507; run with TM_TABLE_DEVICE=0, the host build): the host build reuses the rows of the pairs it has, as on the
 CPU (#295, tests/backends/cpu/test_cpu_table_incremental.py), and must give the tables (TM_TABLE_HASH: the host table
 bytes, the pair index and the grids, with the stored-table error) and the results of the full rebuild
 (TM_TABLE_INCR=0) bit for bit.
@@ -44,7 +44,8 @@ STAGES = [(1, 6), (1, 6, 8), (1, 6, 7, 8), (1, 6, 7, 8, 9)]
 
 def run(variant, precision, env):
     code = CHILD % {"tests": str(ROOT / "tests"), "variant": variant, "precision": precision, "stages": STAGES}
-    p = run_python(code, env=python_env(dict(env, TM_TABLE_HASH="1", TM_PROFILE="1")))
+    # TM_TABLE_DEVICE=0: this is about the host build (the GPU build is the default and does not reuse rows)
+    p = run_python(code, env=python_env(dict(env, TM_TABLE_HASH="1", TM_PROFILE="1", TM_TABLE_DEVICE="0")))
     line = [ln for ln in p.stdout.splitlines() if ln.startswith("RESULT")][0]
     hashes = re.findall(r"TABLE_HASH (\w+) rows (\d+) tables (\d+) err (\S+)", p.stderr)
     reused = [int(m) for m in re.findall(r"\((\d+) reused,", p.stderr)]
