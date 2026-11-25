@@ -1,0 +1,80 @@
+mark 4281991.947 compute: begin
+mark 4281992.173 compute: graph built
+cuda TOTAL                 0.000 ms  (device sum; host graph build 0.000 ms)
+cuda host: graph 214.082 choose 0.000 tiles 0.000 plan 0.000 ms
+mark 4281992.258 compute: begin
+mark 4281992.269 compute: graph built
+mark 4281992.269 compute: prepare ops begin
+mark 4281992.269 spline tables begin
+mark 4281993.218 spline tables end
+spline tables: 6 pair(s) (0 reused, 0 segments redone), 8478 intervals, 1794 columns: colmax 26.5 ms, search 750.9 ms, fill 170.4 ms (MLP 877.4 thread-ms)
+spline tables: device layout + upload 153.7 ms (232 MB)
+mark 4281993.382 nvrtc begin receiver kernel 36941
+mark 4281993.383 nvrtc end receiver kernel 36941 cache hit
+nvrtc receiver kernel        0.737 ms  cache hit (36941 bytes of source)
+mark 4281993.390 nvrtc begin symcon.cu 26082
+mark 4281993.391 nvrtc begin symcon.cu 50057
+mark 4281993.392 nvrtc end symcon.cu 26082 cache hit
+nvrtc symcon.cu              1.607 ms  cache hit (26082 bytes of source)
+mark 4281993.393 nvrtc end symcon.cu 50057 cache hit
+nvrtc symcon.cu              2.273 ms  cache hit (50057 bytes of source)
+mark 4281993.394 nvrtc begin receiver kernel 86320
+mark 4281993.395 nvrtc end receiver kernel 86320 cache hit
+nvrtc receiver kernel        1.061 ms  cache hit (86320 bytes of source)
+mark 4281993.397 nvrtc begin symcon.cu 8228
+mark 4281993.397 nvrtc begin symcon.cu 17017
+mark 4281993.398 nvrtc end symcon.cu 8228 cache hit
+nvrtc symcon.cu              0.698 ms  cache hit (8228 bytes of source)
+mark 4281993.398 nvrtc end symcon.cu 17017 cache hit
+nvrtc symcon.cu              0.931 ms  cache hit (17017 bytes of source)
+mark 4281993.398 compute: prepare ops end
+mark 4281993.405 nvrtc begin symcon.cu 189448
+mark 4281993.406 nvrtc end symcon.cu 189448 cache hit
+nvrtc symcon.cu              1.888 ms  cache hit (189448 bytes of source)
+mark 4281993.408 nvrtc begin symcon.cu 385715
+mark 4281993.411 nvrtc end symcon.cu 385715 cache hit
+nvrtc symcon.cu              3.208 ms  cache hit (385715 bytes of source)
+mark 4281993.412 symcon: multi-node kernels adopted
+mark 4281993.414 nvrtc begin symcon.cu 58624
+mark 4281993.415 nvrtc end symcon.cu 58624 cache hit
+nvrtc symcon.cu              0.608 ms  cache hit (58624 bytes of source)
+mark 4281993.415 nvrtc begin symcon.cu 129569
+mark 4281993.417 nvrtc end symcon.cu 129569 cache hit
+nvrtc symcon.cu              1.163 ms  cache hit (129569 bytes of source)
+mark 4281993.417 symcon: multi-node kernels adopted
+cuda geom                         0.549 ms
+cuda fwd embed                   16.436 ms
+cuda fwd radial                   0.002 ms
+cuda fwd linear                  33.188 ms
+cuda TOTAL                50.175 ms  (device sum; host graph build 2230.756 ms)
+cuda host: graph 0.002 choose 1709.481 tiles 0.026 plan 506.290 ms
+Traceback (most recent call last):
+  File "<dev>/prof.py", line 173, in <module>
+    main()
+  File "<dev>/prof.py", line 127, in main
+    t0 = time.perf_counter(); call(False); torch.cuda.synchronize(); out["first_call_s"] = time.perf_counter() - t0
+                              ^^^^^^^^^^^
+  File "<dev>/prof.py", line 126, in call
+    return tm.compute(at, forces=True, stress=True, max_atoms=N)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<worktree>/python/turbomace/_hip_backend.py", line 65, in call
+    return method(model, *args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<worktree>/python/turbomace/model.py", line 1478, in compute
+    return self._compute_cuda(atoms_list, forces, stress, node_energy, single, max_atoms)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<worktree>/python/turbomace/model.py", line 1602, in _compute_cuda
+    parts.append(self._compute_chunk_cuda(atoms_list[start:stop], forces, stress, node_energy))
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<worktree>/python/turbomace/model.py", line 1626, in _compute_chunk_cuda
+    return self._compute_chunk_cuda_once(atoms_list, forces, stress, node_energy)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<worktree>/python/turbomace/model.py", line 1740, in _compute_chunk_cuda_once
+    res = self.compute_torch(pos, species_t, system32, None, None, None, S, version, forces=forces, virial=stress,
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<worktree>/python/turbomace/_hip_backend.py", line 65, in call
+    return method(model, *args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<worktree>/python/turbomace/model.py", line 1136, in compute_torch
+    self.engine.compute_ptr(*args)
+RuntimeError: CUDA error: invalid argument at <worktree>/cpp/src/cuda/cuda_offload.cu:443
