@@ -1,0 +1,49 @@
+diff --git a/cpp/src/cuda/cuda_engine.cu b/cpp/src/cuda/cuda_engine.cu
+index a35cbf8c..d32c438e 100644
+--- a/cpp/src/cuda/cuda_engine.cu
++++ b/cpp/src/cuda/cuda_engine.cu
+@@ -2146,7 +2146,15 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
+   const int64_t io[5] = {sio ? int64_t(positions) : 0, sio ? int64_t(energy) : 0, sio ? int64_t(forces) : 0,
+                          sio ? int64_t(virial) : 0, sio ? int64_t(uintptr_t(E.image_cells)) : 0};
+   const bool replay = E.gexec && same(E.gkey) && inputs_same && std::equal(io, io + 5, E.gio);
+-  if (!replay && !same(E.gwarm)) {  // first call for this key: run directly (warms cuBLAS etc.)
++  // TM_GRAPH_FIRST=1 (#503): a new graph version (a rebuilt list: a new version and edge count, every other part of
++  // the key as the executable graph's) captures on its first call and updates the graph in place, instead of
++  // running directly once and capturing on the second call; the run that warms cuBLAS has been made for the shape.
++  static const bool first_capture = env_flag("TM_GRAPH_FIRST");
++  // (a new list marks the graph stale, gkey = -1, and keeps the executable for an in-place update: compare with the
++  // key it was last captured with)
++  const bool same_shape = E.gexec && E.gcap[0] == key[0] && E.gcap[2] == key[2] &&
++                          std::equal(key + 4, key + 9, E.gcap + 4);
++  if (!replay && !same(E.gwarm) && !(first_capture && same_shape)) {  // first call for this key: run directly
+     pipeline(positions, shifts, uintptr_t(E.image_cells), energy, forces, virial, node_energy);
+     CK(cudaGetLastError());
+     std::copy(key, key + 9, E.gwarm);
+@@ -2208,6 +2216,7 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
+     if (!updated) CK(cudaGraphInstantiate(&E.gexec, gr.handle, 0));
+     if (env_flag("TM_DEBUG")) fprintf(stderr, "cuda graph: %s (update result %d)\n", updated ? "updated in place" : "instantiated", why);
+     std::copy(key, key + 9, E.gkey);
++    std::copy(key, key + 9, E.gcap);
+     std::copy(io, io + 5, E.gio);
+     std::copy(key, key + 9, E.gwarm);
+     // what the executable graph now reads (set after it is instantiated or updated in place, whichever path
+diff --git a/cpp/src/cuda/cuda_engine_impl.cuh b/cpp/src/cuda/cuda_engine_impl.cuh
+index 04a2bf83..fff3a29f 100644
+--- a/cpp/src/cuda/cuda_engine_impl.cuh
++++ b/cpp/src/cuda/cuda_engine_impl.cuh
+@@ -307,6 +307,7 @@ struct CudaEngineImpl {
+   cudaEvent_t ev_in = nullptr, ev_out = nullptr;
+   int64_t gkey[9] = {-1, -1, -1, -1, -1, -1, -1, -1, -1};
+   int64_t gwarm[9] = {-1, -1, -1, -1, -1, -1, -1, -1, -1};
++  int64_t gcap[9] = {-1, -1, -1, -1, -1, -1, -1, -1, -1};  // the key of the executable's last capture (TM_GRAPH_FIRST)
+   bool static_io = false;  // CudaEngine::set_static_io
+   int64_t gio[5] = {0, 0, 0, 0, 0};  // the position, energy, force, virial and cell addresses the captured graph uses (static IO)
+   DBuf<double> st_pos, st_shift, st_en, st_fo, st_vi, st_ne;
+@@ -315,6 +316,7 @@ struct CudaEngineImpl {
+     gexec = nullptr;
+     for (auto& k : gkey) k = -1;
+     for (auto& k : gwarm) k = -1;
++    for (auto& k : gcap) k = -1;
+   }
+   // TM_GRAPH_UPDATE=0: destroy and re-instantiate the executable graph whenever it goes stale, instead of
+   // keeping it for cudaGraphExecUpdate (#23, readout: a new neighbour-list version usually keeps the graph's
