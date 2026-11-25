@@ -37,7 +37,8 @@ class StepGraph:
         # the state a step reads and a chunk may undo (positions, velocities, forces, energy, virial; with a barostat
         # the cell and volume, #503; the components' float64 state, #503) lives in one buffer, so a snapshot is one
         # copy; the batch keeps views of it. Components' state of other dtypes has a ring of its own.
-        nW = 9 * S if b.W is not None else 0
+        # a periodic batch always gets the virial buffer: MonteCarloBarostat asks for the virial at log steps only (#503)
+        nW = 9 * S if (b.W is not None or b.any_periodic) else 0
         self.var_cell = bool(stepper.varies_cell)
         shapes = [(N, 3), (N, 3), (N, 3), (S,)] + ([(S, 3, 3)] if nW else [])
         if self.var_cell:
@@ -278,10 +279,10 @@ class StepGraph:
         if b.forces is not self.Fs:
             self.Fs.copy_(b.forces)
             self.Es.copy_(b.energy)
-            if self.Ws is not None:
+            if self.Ws is not None and b.W is not None:  # (no virial between the log steps of MonteCarloBarostat)
                 self.Ws.copy_(b.W)
             b.forces, b.energy = self.Fs, self.Es
-            if self.Ws is not None:
+            if self.Ws is not None and b.W is not None:
                 b.W = self.Ws
         self._bind_state(b)
         if b.nl is not None and b.nl["version"] != self.nl_version:

@@ -886,8 +886,12 @@ class _BatchedMDRun:
         self.stateful = any(
             tag != "step" for c in self.cfg["ensemble"].components for tag in c.state_tags.values()
         )
-        # components that evaluate trial geometries inside a step (MonteCarloBarostat, #117): one sync per step
+        # components that evaluate trial geometries inside a step (MonteCarloBarostat, #117): one sync per step,
+        # or (#503) speculative chunks that end before each of their move steps, which run alone
         self.evaluates = any(getattr(c, "evaluates", False) for c in self.cfg["ensemble"].components)
+        self.movers = [c for c in self.cfg["ensemble"].components if getattr(c, "evaluates", False)]
+        if not self.movers or not all(hasattr(c, "next_move") for c in self.movers) or env_off("TM_MD_MC_CHUNKS"):
+            self.movers = None
         self.traj_every = self.cfg["traj_interval"]
         sync_max = _sync_interval(self.sync_kind)
         # CUDA: ask for the virial of periodic systems on every step, not only on log steps, so the engine's captured
@@ -985,7 +989,8 @@ class _BatchedMDRun:
         # rebuild or met a non-finite value, the state before step j comes back and step j is taken again as a single
         # step (the rebuild or the drop of a non-finite structure happens there), so trajectories are those of one
         # sync per step bit for bit. k is planned from the margin left to the skin (_plan_chunk).
-        speculate = sync_max > 1 and self.cfg["skin"] > 0 and b.constraints is None and not self.evaluates
+        speculate = (sync_max > 1 and self.cfg["skin"] > 0 and b.constraints is None
+                     and (not self.evaluates or self.movers is not None))
         single = True   # the next step syncs on its own (the first step, and a step that undid a chunk)
         plan_k = 1      # chunk length planned at the last sync
         last_sync = (b.step, 0.0, b.step)  # (step, bound) at the last sync, and the last rebuild step
@@ -1005,13 +1010,17 @@ class _BatchedMDRun:
         replay_to = 0
         while b.step < steps:
             k = 1
-            if speculate and not single and b.step >= replay_to:
+            # a step with a Monte-Carlo move (#503) is taken alone and eagerly (it evaluates trial geometries)
+            move = self.movers is not None and any(c.moves_at(b.step + 1) for c in self.movers)
+            if speculate and not single and b.step >= replay_to and not move:
                 k = min(plan_k, sync_max, steps - b.step)
                 k = min(k, kcap)
                 if self.cfg["callback"] is not None:  # callbacks sync anyway: end chunks there, on verified steps
                     k = min(k, log_every - b.step % log_every)
+                if self.movers is not None:  # end the chunk before the next move
+                    k = min(k, min(c.next_move(b.step + 1) for c in self.movers) - b.step - 1)
             single = False
-            if k == 1 and sg_on and graph_single:
+            if k == 1 and sg_on and graph_single and not move:
                 # one step on the captured graphs, the sync before its evaluation as in the eager single step below,
                 # but with the whole integrator half in a graph launch; a rebuild (the step's skin bound is out) is
                 # done right here from the positions the graph just produced (no undo, no second integrator half)
