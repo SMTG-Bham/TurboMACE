@@ -552,10 +552,20 @@ struct CConv : COp {
     static const int env = int(env_int("TM_RECV_CPT", 0));
     return env;
   }
-  // the auto rule chose one channel per thread where two were possible (the case recv_wide undoes)
+  // the auto rule chose one channel per thread where two were possible (the case recv_wide undoes). Only for convs
+  // whose input has l >= 1 components (TM_RECV_NARROW_L0=1: every conv, the rule before): the register pressure one
+  // channel per thread relieves comes from them, and a conv on scalar features alone runs faster with two (MP-0a/b
+  // small, 128x0e, fp64 102k atoms: 205.7 -> 190.2 and 223.3 -> 207.2 ms per call; MP-0 medium's l = 1 layer keeps
+  // one, 432.9 -> 387.4 ms; bench/baselines/cuda-split-l0-2026-11-25)
   bool recv_narrowed(bool wm) const {
+    static const bool l0_too = env_flag("TM_RECV_NARROW_L0");
     return recv_cpt_env() <= 0 && !recv_wide[wm ? 1 : 0] && pick_cpt(2) == 2 && split_env() == 2 &&
-           std::is_same_v<fp, double>;
+           std::is_same_v<fp, double> && (l0_too || input_has_l());
+  }
+  bool input_has_l() const {
+    for (const auto& B : host.ir_in.b)
+      if (B.l > 0) return true;
+    return false;
   }
   int recv_cpt(bool wm) const {
     if (recv_cpt_env() > 0) return pick_cpt(recv_cpt_env());
