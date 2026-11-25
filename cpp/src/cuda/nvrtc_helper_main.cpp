@@ -109,6 +109,18 @@ int main(int argc, char** argv) {
     fprintf(stderr, "turbomace-nvrtc-helper: cannot load %s: %s\n", job.nvrtc.c_str(), lib ? "symbols" : dlerror());
     return 3;
   }
+  // the shared compile code reaches NVRTC through nvrtc_api() (cuda_nvrtc.hpp, #501): this library, the parent's
+  static NvrtcApi loaded;
+  loaded.version = api.version;
+  loaded.create = api.create;
+  loaded.destroy = api.destroy;
+  loaded.compile = api.compile;
+  loaded.log_size = api.log_size;
+  loaded.log = api.log;
+  loaded.cubin_size = api.cubin_size;
+  loaded.cubin = api.cubin;
+  loaded.provider = job.nvrtc;
+  nvrtc_api_override() = &loaded;
   setenv("TM_KERNEL_CACHE", job.directory.c_str(), 1);  // kernel_cache::directory() of the starting process
   std::atomic<size_t> next{0};
   std::atomic<int> failed{0};
