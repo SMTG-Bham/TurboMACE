@@ -130,10 +130,11 @@ The neighbour list is reused under the same rule as the ASE calculator, includin
 cell. Charge and spin, for models that use them, are read from the state's `charge` and `spin`.
 Stress is zero for systems that are not periodic in all three directions.
 
-A system periodic in some directions only whose cell is singular (ASE's slab cell `[a, b, 0]`, #490) raises
-`ValueError` when torch-sim's `torchsim_nl` is passed as `neighbor_list_fn`, since it returned wrong pairs for it (a 4.5%
-energy error on a test slab). The default lists raise `RuntimeError` for such a cell, as `compute()` does; give the
-non-periodic directions a cell vector, or use `neighbor_backend="vesin"`, which searches it.
+A system periodic in some directions only whose cell is singular (ASE's slab cell `[a, b, 0]`, #490) is searched
+by the default lists, as in `compute()`. With torch-sim's `torchsim_nl` passed as `neighbor_list_fn` it raises
+`ValueError`, since that list returned wrong pairs for it (a 4.5% energy error on a test slab); give the
+non-periodic directions a cell vector there. A fully periodic system with a singular cell raises `RuntimeError`
+with the default lists.
 
 The output dictionary holds:
 

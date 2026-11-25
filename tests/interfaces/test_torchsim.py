@@ -250,15 +250,13 @@ def test_cell_written_without_bumping_the_version_counter_still_rebuilds(models)
 
 
 def test_singular_cell_with_periodic_directions_rebuilds_on_cell_changes(models):
-    """A slab whose open direction has a zero cell vector: vesin's list searches it; the default C++ list rejects a
-    singular cell with periodic directions, as ``compute()`` and the ASE calculator's default do."""
+    """A slab whose open direction has a zero cell vector: the default C++ list searches it (#490), and the list is
+    reused or rebuilt as the cell changes."""
     _, tm = models
     atoms = Atoms("H2", positions=[[0, 0, 0], [1.0, 0, 0]], cell=[[6, 0, 0], [0, 6, 0], [0, 0, 0]],
                   pbc=[True, True, False])
     state = torch_sim.io.atoms_to_state(atoms, device=torch.device("cpu"), dtype=torch.float64)
-    with pytest.raises(RuntimeError, match="singular cell"):
-        TorchSimModel(tm, skin=0.5)(state)
-    cached = TorchSimModel(tm, skin=0.5, neighbor_backend="vesin")
+    cached = TorchSimModel(tm, skin=0.5)
     cached(state)
     assert cached._cache["mode"] == "cell_must_match"
     version = cached._cache["version"]

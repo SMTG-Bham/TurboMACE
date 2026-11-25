@@ -366,9 +366,8 @@ class TorchSimModel(ModelInterface):
             If the state contains an element the model does not support, the model needs an
             input feature that is missing, or a model with several heads gets a state without a head.
         RuntimeError
-            From the default neighbour lists, if a system periodic in some direction has a singular cell
-            (a slab with a zero vector along its open direction), as in ``compute()``;
-            ``neighbor_backend="vesin"`` searches such a system.
+            From the default neighbour lists, if a system periodic in all three directions has a singular cell, as
+            in ``compute()``. A slab or wire with a zero vector along an open direction is searched (#490).
         """
         mps = self._device.type == "mps"
         # On mps the neighbour list, the Verlet-skin test and the cell shifts are handled on the host in
