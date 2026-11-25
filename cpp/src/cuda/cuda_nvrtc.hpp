@@ -3,10 +3,13 @@
 // here, loaded with dlopen on first use. Without the library the JIT kernels are not compiled and the engine runs its
 // generic kernels (as with TM_JIT=0), with one notice on standard error.
 //
-// TM_NVRTC_LIBRARY: the library to load instead (a path, or a name the loader searches); "0" or "none": none (tests
-// and A/B of the fallback). Default: libnvrtc.so.<CUDA major> (an already loaded copy, e.g. PyTorch's, is reused by
-// its soname), then libnvrtc.so.
+// TM_NVRTC_LIBRARY: the library to load instead (a path, or a name the loader searches; its own entry points); "0" or
+// "none": none (tests and A/B of the fallback). Default: libnvrtc.so.<CUDA major> (an already loaded copy, e.g.
+// PyTorch's, is reused by its soname), then libnvrtc.so, loaded into the global scope and bound as a link would be.
 
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE  // RTLD_DEFAULT
+#endif
 #include <dlfcn.h>
 #include <nvrtc.h>
 
@@ -61,15 +64,23 @@ inline const NvrtcApi* nvrtc_api() {
   static const NvrtcApi* const loaded = []() -> const NvrtcApi* {  // (a magic static: loaded once, thread-safe)
     if (const NvrtcApi* o = nvrtc_api_override()) return o;      // (as given: a test stubs only what it calls)
     std::string why;
+    const char* env = std::getenv("TM_NVRTC_LIBRARY");
+    const bool named = env && *env;  // a library the user named: its own entry points, nothing else
     for (const std::string& name : nvrtc_library_candidates()) {
-      void* h = dlopen(name.c_str(), RTLD_NOW | RTLD_LOCAL);
+      // The default library is loaded as linking it did (#490's fault injection and other LD_PRELOAD interposers
+      // still see the calls): global scope, entry points looked up there first, then in the library itself.
+      void* h = dlopen(name.c_str(), RTLD_NOW | (named ? RTLD_LOCAL : RTLD_GLOBAL));
       if (!h) {
         const char* e = dlerror();
         why = e ? e : name;
         continue;
       }
       NvrtcApi a;
-#define TM_NVRTC_BIND(field, symbol) a.field = reinterpret_cast<decltype(a.field)>(dlsym(h, #symbol))
+#define TM_NVRTC_BIND(field, symbol)                                                              \
+  {                                                                                               \
+    void* f_ = named ? nullptr : dlsym(RTLD_DEFAULT, #symbol);                                    \
+    a.field = reinterpret_cast<decltype(a.field)>(f_ ? f_ : dlsym(h, #symbol));                  \
+  }
       TM_NVRTC_BIND(version, nvrtcVersion);
       TM_NVRTC_BIND(create, nvrtcCreateProgram);
       TM_NVRTC_BIND(destroy, nvrtcDestroyProgram);
@@ -88,8 +99,7 @@ inline const NvrtcApi* nvrtc_api() {
       api = a;
       return &api;
     }
-    const char* v = std::getenv("TM_NVRTC_LIBRARY");
-    if (!(v && (std::string(v) == "0" || std::string(v) == "none")))
+    if (!(named && (std::string(env) == "0" || std::string(env) == "none")))
       fprintf(stderr, "turbomace: libnvrtc could not be loaded (%s): the CUDA engine uses its generic kernels "
                       "(set TM_NVRTC_LIBRARY to the library's path to use the JIT kernels)\n",
               why.empty() ? "no candidate" : why.c_str());
