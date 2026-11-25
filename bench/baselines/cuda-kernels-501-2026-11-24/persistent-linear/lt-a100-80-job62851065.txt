@@ -1,0 +1,23 @@
+== lt (A100-80)
+M 1630000  K 128  N 128  SMs 108
+ref (k_lin_tc2 scheme)         median 2.179 ms  min 2.178 ms  (73.5 TFLOP/s of 3xTF32 MMA work)
+  ref (k_lin_tc2 scheme)       max error vs fp64 4.34e-07
+pers PF=1 minb=1 (255 regs, 1 CTA/SM) median 2.032 ms  min 2.008 ms  (78.9 TFLOP/s of 3xTF32 MMA work)
+  pers PF=1 minb=1 (255 regs, 1 CTA/SM) max error vs fp64 4.63e-07
+pers PF=1 minb=2 (128 regs, 2 CTA/SM) median 2.572 ms  min 2.558 ms  (62.3 TFLOP/s of 3xTF32 MMA work)
+  pers PF=1 minb=2 (128 regs, 2 CTA/SM) max error vs fp64 4.63e-07
+pers PF=0 minb=2 (128 regs, 2 CTA/SM) median 2.152 ms  min 2.135 ms  (74.4 TFLOP/s of 3xTF32 MMA work)
+  pers PF=0 minb=2 (128 regs, 2 CTA/SM) max error vs fp64 4.63e-07
+pers PF=0 minb=1 (220 regs, 1 CTA/SM) median 1.973 ms  min 1.954 ms  (81.2 TFLOP/s of 3xTF32 MMA work)
+  pers PF=0 minb=1 (220 regs, 1 CTA/SM) max error vs fp64 4.63e-07
+M 102400  K 128  N 128  SMs 108
+ref (k_lin_tc2 scheme)         median 0.150 ms  min 0.148 ms  (67.3 TFLOP/s of 3xTF32 MMA work)
+  ref (k_lin_tc2 scheme)       max error vs fp64 4.17e-07
+pers PF=1 minb=1 (255 regs, 1 CTA/SM) median 0.147 ms  min 0.145 ms  (68.3 TFLOP/s of 3xTF32 MMA work)
+  pers PF=1 minb=1 (255 regs, 1 CTA/SM) max error vs fp64 4.45e-07
+pers PF=1 minb=2 (128 regs, 2 CTA/SM) median 0.176 ms  min 0.174 ms  (57.2 TFLOP/s of 3xTF32 MMA work)
+  pers PF=1 minb=2 (128 regs, 2 CTA/SM) max error vs fp64 4.45e-07
+pers PF=0 minb=2 (128 regs, 2 CTA/SM) median 0.153 ms  min 0.151 ms  (66.0 TFLOP/s of 3xTF32 MMA work)
+  pers PF=0 minb=2 (128 regs, 2 CTA/SM) max error vs fp64 4.45e-07
+pers PF=0 minb=1 (220 regs, 1 CTA/SM) median 0.147 ms  min 0.145 ms  (68.3 TFLOP/s of 3xTF32 MMA work)
+  pers PF=0 minb=1 (220 regs, 1 CTA/SM) max error vs fp64 4.45e-07

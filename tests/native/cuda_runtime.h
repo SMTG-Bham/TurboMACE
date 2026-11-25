@@ -10,3 +10,4 @@ cudaError_t cudaGetLastError();
 cudaError_t cudaMalloc(void**, size_t);
 cudaError_t cudaFree(void*);
 cudaError_t cudaMemcpy(void*, const void*, size_t, cudaMemcpyKind);
+cudaError_t cudaDeviceSynchronize();

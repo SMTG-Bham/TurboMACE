@@ -241,5 +241,11 @@ std::string cuda_kernel_cache_key(const std::string& source, const std::string& 
 std::map<std::string, long> cuda_kernel_cache_stats();
 // Wait for NVRTC compiles running on background threads and drop the queued ones (call before the process exits).
 void cuda_nvrtc_drain();
+// The device allocator of every engine's buffers (#501): alloc(bytes) returns a device pointer or nullptr when it cannot
+// allocate, free(pointer) gives a block back (called after the device has finished with it). Both null: cudaMalloc and
+// cudaFree (the default). Blocks already held go back to the allocator they came from.
+void cuda_set_device_allocator(void* (*alloc)(size_t), void (*free)(void*));
+// The name of the libnvrtc the JIT kernels use, or "" when none could be loaded (TM_NVRTC_LIBRARY, #501).
+std::string cuda_nvrtc_library();
 
 }  // namespace turbomace

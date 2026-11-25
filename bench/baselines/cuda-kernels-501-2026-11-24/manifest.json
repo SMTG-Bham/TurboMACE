@@ -1,0 +1,7 @@
+{
+  "issue": 501,
+  "hardware": "A100-SXM4-80GB (Ice Lake node); harness also A100-SXM4-40GB",
+  "code": {"branch": "cuda-kernels-501", "base": "e96bb84b"},
+  "jobs": {"62872372": "job-profiles.sh", "62872373": "job-conv.sh", "62851065": "persistent-linear (A100-80)", "62857219": "persistent-linear (A100-40)"},
+  "files": {"raw/kp-*.json": "kernel tables, tcall.py KPROF=1", "raw/conv-runs-62872373.jsonl": "one record per conv run", "persistent-linear/": "lt.cu and its output"}
+}
