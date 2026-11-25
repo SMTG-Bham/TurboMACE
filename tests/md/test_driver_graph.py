@@ -65,3 +65,37 @@ def test_prepare_failure_keeps_edges_for_retry(monkeypatch):
     assert edges == (None, None, None) and kwargs["cells"] is cell
     assert len(calls) == 2 and calls[0][-1] == calls[1][-1] == 5
     assert not original.keys() & nl.keys()
+
+
+def test_rebuild_releases_after_an_out_of_memory_rebuild(monkeypatch):
+    """#499: once an engine call right after a skin rebuild ran out of memory, later rebuilds of batches that large
+    release the workspace before the search instead of keeping it by the list-size rule (TM_REBUILD_LEARN=0: the
+    rule alone)."""
+    import turbomace._driver_graph as dg
+    import turbomace.model as model
+    from turbomace.model import _CUDA_RELEASE_CACHE_ATOMS, TurboMACE
+
+    class Engine:
+        released = 0
+
+        def release_workspace(self):
+            self.released += 1
+
+    tm = object.__new__(TurboMACE)
+    tm.is_cuda, tm.is_metal, tm.device, tm.engine = True, False, "cuda", Engine()
+    kept = []
+    monkeypatch.setattr(model, "_release_for_list", lambda engine, n, dev, per_atom=0: kept.append(n))
+    n = _CUDA_RELEASE_CACHE_ATOMS * 4
+    dg._release_for_rebuild(tm, n, 300)
+    assert kept == [n] and tm.engine.released == 0
+    dg.note_rebuild_oom(tm, n)
+    dg.note_rebuild_oom(tm, _CUDA_RELEASE_CACHE_ATOMS - 1)  # small batches never learn
+    assert tm._rebuild_release_atoms == n
+    dg._release_for_rebuild(tm, n, 300)
+    dg._release_for_rebuild(tm, n + 1, 300)
+    assert tm.engine.released == 2 and kept == [n]
+    dg._release_for_rebuild(tm, n - 1, 300)  # a smaller batch: the list-size rule
+    assert kept == [n, n - 1]
+    monkeypatch.setenv("TM_REBUILD_LEARN", "0")
+    dg._release_for_rebuild(tm, n, 300)
+    assert kept == [n, n - 1, n] and tm.engine.released == 2
