@@ -33,6 +33,7 @@ import torch
 from .._batching import (_atom_budget, _element_groups, _halved_budget,
                          _is_cuda_oom, _set_present_elements, _structure_list, _validate_batch_limits)
 from .._driver_graph import EngineReserve
+from .._env import env_off
 from .._evaluation import make_evaluator
 from .._segsum import Segments
 from .._threads import omp_threads
@@ -302,7 +303,10 @@ class _Batch(MDState):
 
     def set_cell(self, cell, volume):
         self.cell.copy_(cell)
-        self.volume = volume
+        if self.static_cell:  # the volume is a step graph's static buffer (#503)
+            self.volume.copy_(volume)
+        else:
+            self.volume = volume
 
     def trial_energy(self, pos, cell):
         return self._trial(self, pos, cell)  # set by the driver (_BatchedMDRun.run_batch)
@@ -988,7 +992,10 @@ class _BatchedMDRun:
         # chunk length limited by the device memory its snapshots need (large systems: 16M atoms had 1 GiB free)
         kcap = _snapshot_cap(b, sync_max, self.res_steps if self.reserve.active(b.n_atoms) else 0) if speculate else 1
         graph_single = _graph_single_on()
-        sg, sg_on = None, (speculate and _step_graph_on(self.kind) and not self.varies_cell and not self.stateful
+        # #503: a moving cell (TM_MD_GRAPH_NPT) and components with state (TM_MD_GRAPH_STATE) on the step graphs too
+        sg, sg_on = None, (speculate and _step_graph_on(self.kind)
+                           and (not self.varies_cell or not env_off("TM_MD_GRAPH_NPT"))
+                           and (not self.stateful or not env_off("TM_MD_GRAPH_STATE"))
                            and all(c.graph_safe for c in self.cfg["ensemble"].components))
         sg_on = sg_on and kcap > 1
         # #382: an atom faster than _RUNAWAY_STEP per step, read with the skin check at each sync (vmax). A chunk whose
@@ -1067,7 +1074,7 @@ class _BatchedMDRun:
                 b.bad = None
             if k == 1:  # one step, one sync
                 rng_before_step = b.gen.get_state()
-                eval_before_step = (b.energy, b.forces, b.W, b.volume) if self.varies_cell else None
+                eval_before_step = (b.energy, b.forces, b.W, b.volume.clone()) if self.varies_cell else None
                 b.x0.copy_(b.pos)
                 _keep_lo(b)
                 b.v0.copy_(b.vel)

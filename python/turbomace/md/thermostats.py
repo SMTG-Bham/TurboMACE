@@ -201,6 +201,7 @@ class NoseHooverChain(Thermostat):
     stages = (Stage.PRE_STEP, Stage.POST_STEP)
     params = ("tau", "chain_length", "n_respa", "n_yoshida")
     state_tags = {"xi": "sys", "p_xi": "sys"}
+    graph_safe = True  # the chain state is carried in the step graphs' ring (#503)
 
     def __init__(self, tau: float = 100.0, chain_length: int = 3, n_respa: int = 1, n_yoshida: int = 3):
         self.tau = positive("tau", tau)

@@ -399,6 +399,56 @@ def test_cuda_step_graph_is_bit_identical(synthetic, monkeypatch, name, noise):
 
 @pytest.mark.cuda
 @requires_cuda
+@pytest.mark.parametrize("name", ["crescale", "crescale_hash", "berendsen", "piston", "nhc", "nhc_crescale"])
+def test_cuda_step_graph_npt_and_state_bit_identical(synthetic, monkeypatch, name):
+    """#503: step graphs with the cell, volume and components' state as static buffers (snapshotted in the chunk's
+    ring) give the eager trajectory bit for bit: NpT with CRescale (fused pre half, the batch generator's noise, and
+    hash noise on the torch kernels), the Berendsen barostat, the Langevin piston (state, a pre-step cell move),
+    and Nose-Hoover chains (state at two stages). TM_MD_GRAPH_NPT=0 / TM_MD_GRAPH_STATE=0 keep the eager steps (the
+    reference)."""
+    from support.helpers import sample_structures
+    from turbomace import load
+    from turbomace.md import BerendsenBarostat, LangevinPiston, NoseHooverChain
+
+    structures = [a for a in sample_structures() if a.pbc.all()]
+    import turbomace.md.driver as drv
+
+    tm = load(synthetic, device="cuda", precision="fp64")
+    monkeypatch.setattr(drv, "_plan_chunk", lambda last, step, bound, vmax, cfg:
+                        ((step, bound, step if bound == 0.0 else last[2]), 1 << 20))
+    ens = {"crescale": NPT(Langevin(0.05), CRescale(pressure=0.1, compressibility=0.3, tau=50)),
+           "crescale_hash": NPT(Langevin(0.05), CRescale(pressure=0.1, compressibility=0.3, tau=50)),
+           "berendsen": NPT(Bussi(50.0), BerendsenBarostat(pressure=0.1, compressibility=0.3, tau=50)),
+           "piston": NPT(Langevin(0.05), LangevinPiston(pressure=0.1, compressibility=0.3, tau=100)),
+           "nhc": NVT(NoseHooverChain(tau=30)),
+           "nhc_crescale": NPT(NoseHooverChain(tau=30), CRescale(pressure=0.1, compressibility=0.3, tau=50))}[name]
+    kw = dict(ensemble=ens, timestep=1.0, steps=60, temperature=600, skin=0.3, log_interval=6,
+              trajectory_interval=10, seed=4, noise="hash" if name.endswith("hash") else "torch", return_stats=True)
+    monkeypatch.setenv("TM_MD_SYNC", "16")
+    off = {"TM_MD_GRAPH_NPT": "0", "TM_MD_GRAPH_STATE": "0"}
+    runs = {}
+    for key, env in (("off", off), ("on", {}), ("nofused", {"TM_MD_FUSED": "0"}),
+                     ("nosingle", {"TM_MD_GRAPH_SINGLE": "0"})):
+        for k_ in list(off) + ["TM_MD_FUSED", "TM_MD_GRAPH_SINGLE"]:
+            monkeypatch.delenv(k_, raising=False)
+        for k_, v_ in env.items():
+            monkeypatch.setenv(k_, v_)
+        runs[key] = MD._run_with_options(structures, tm, **kw)
+    a, sa = runs["off"]
+    assert sa.graph_chunks == 0
+    for key in ("on", "nofused", "nosingle"):
+        b, sb = runs[key]
+        assert sb.graph_chunks > 0, key
+        assert sa.steps == sb.steps and sa.rebuilds == sb.rebuilds
+        for x, y in zip(a, b):
+            assert np.array_equal(x.atoms.positions, y.atoms.positions), key
+            assert np.array_equal(x.atoms.get_velocities(), y.atoms.get_velocities()), key
+            assert np.array_equal(x.atoms.cell.array, y.atoms.cell.array), key
+            assert x.log.tobytes() == y.log.tobytes() and np.array_equal(x.trajectory, y.trajectory), key
+
+
+@pytest.mark.cuda
+@requires_cuda
 def test_cuda_md_counts_only_graph_matches_stored_edges(synthetic, monkeypatch):
     """MD rebuilds with a counts-only graph (``TM_MD_REGEN=1``, W1: no edge arrays, the engine regenerates each tile's
     edges from the search's cell list) follow the trajectory of the stored-edge list (``TM_MD_REGEN=0``) at a fixed
