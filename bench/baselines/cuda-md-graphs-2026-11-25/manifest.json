@@ -1,0 +1,50 @@
+{
+ "set": "cuda-md-graphs-2026-11-25",
+ "issue": 503,
+ "hardware": "one A100-SXM4-80GB (BlueBEAR Ice Lake GPU node)",
+ "model": "MACE-OMAT-0 medium",
+ "files": {
+  "md-62891252.jsonl": {
+   "kind": "mdsmall.py records",
+   "job": 62891252,
+   "torch": "2.7.1",
+   "content": "step graphs off/on, 6 ensembles at 135 and 1080 atoms"
+  },
+  "first-62891252.jsonl": {
+   "kind": "relax256.py records",
+   "job": 62891252,
+   "torch": "2.7.1",
+   "content": "TM_GRAPH_FIRST 0/1, default and 1024-atom batches"
+  },
+  "prof-62891252.jsonl": {
+   "kind": "refillprof.py records",
+   "job": 62891252,
+   "torch": "2.7.1",
+   "content": "engine calls after a rebuild with and without TM_GRAPH_FIRST"
+  },
+  "prof-62881551.jsonl": {
+   "kind": "refillprof.py records",
+   "job": 62881551,
+   "torch": "2.15 (venv)",
+   "content": "refill window pieces, FIRE and L-BFGS"
+  },
+  "sweep-62874742.jsonl": {
+   "kind": "relax256.py records",
+   "job": 62874742,
+   "torch": "2.15 (venv)",
+   "content": "TM_REFILL_COST sweep"
+  },
+  "gbound-62874742.jsonl": {
+   "kind": "gbound.py records",
+   "job": 62874742,
+   "torch": "2.15 (venv)",
+   "content": "randn launch and graph-launch bounds"
+  },
+  "mem-62874742.json": {
+   "kind": "bench.memory_breakdown output",
+   "job": 62874742,
+   "torch": "2.15 (venv)",
+   "content": "engine memory per atom, SrTiO3 1080-20480 atoms"
+  }
+ }
+}
