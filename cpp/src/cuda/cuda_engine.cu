@@ -436,15 +436,54 @@ __device__ __forceinline__ void sys_virial_part_body(int64_t vb, int chunks, con
   if (threadIdx.x == 0)
     for (int k = 0; k < 9; ++k) part[vb * 9 + k] = W[k];
 }
+// k_sys_virial_fin's sums for every system, by one block (the same order, so the same bits)
+__device__ void sys_virial_fin_all(int64_t S, int chunks, const volatile double* part, double* virial) {
+  for (int64_t i = threadIdx.x; i < 9 * S; i += blockDim.x) {
+    const int64_t s = i / 9;
+    const int a = int(i % 9) / 3, b = int(i % 9) % 3;
+    double wab = 0, wba = 0;
+    const volatile double* q = part + s * chunks * 9;  // (other blocks' partials: volatile, past every cache)
+    int c = 0;
+    for (; c + 8 <= chunks; c += 8) {  // (eight loads in flight, then the additions in chunk order)
+      double x[8], y[8];
+#pragma unroll
+      for (int u = 0; u < 8; ++u) {
+        x[u] = q[(c + u) * 9 + 3 * a + b];
+        y[u] = q[(c + u) * 9 + 3 * b + a];
+      }
+#pragma unroll
+      for (int u = 0; u < 8; ++u) {
+        wab += x[u];
+        wba += y[u];
+      }
+    }
+    for (; c < chunks; ++c) {
+      wab += q[c * 9 + 3 * a + b];
+      wba += q[c * 9 + 3 * b + a];
+    }
+    virial[9 * s + 3 * a + b] = 0.5 * (wab + wba);
+  }
+}
+// fin (TM_TAIL_FOLD, #502): the virial block that finishes last (a counter the kernel resets for the next call) also
+// sums the partials into the virial, instead of a k_sys_virial_fin launch
 __global__ void k_forces_virial_small(int64_t N, int nfb, const int64_t* __restrict__ row_ptr,
                                       const int64_t* __restrict__ send_ptr, const int32_t* __restrict__ send_edges,
                                       const int64_t* __restrict__ node_perm, const double* __restrict__ gvec,
                                       double* forces, const int64_t* __restrict__ vptr,
                                       const int32_t* __restrict__ vedges, const double* __restrict__ vec, int chunks,
-                                      double* part) {
+                                      double* part, int64_t S = 0, unsigned* fin = nullptr, double* virial = nullptr) {
   extern __shared__ double sh[];
   if (int(blockIdx.x) >= nfb) {
     sys_virial_part_body(int64_t(blockIdx.x) - nfb, chunks, vptr, vedges, vec, gvec, part, sh);
+    if (!fin) return;
+    __shared__ bool last;
+    __threadfence();  // this block's partials before its count
+    if (threadIdx.x == 0) last = atomicAdd(fin, 1u) == unsigned(gridDim.x) - unsigned(nfb) - 1;
+    __syncthreads();
+    if (!last) return;
+    __threadfence();
+    sys_virial_fin_all(S, chunks, part, virial);
+    if (threadIdx.x == 0) *fin = 0;
     return;
   }
   const int lane = threadIdx.x & 31;
@@ -519,21 +558,45 @@ __global__ void k_node_cols(int64_t N, int64_t nc, int64_t c0, int64_t n, NodeCo
   const int64_t j = i / n, c = i - j * n;
   dst[perm[j] * nc + c0 + c] = double(src[m.base[c] + j * m.stride[c]]);
 }
-// zero many buffers with one launch (gradient buffers are cleared at the start of every backward pass)
+// zero many buffers with one launch (gradient buffers are cleared at the start of every backward pass). TM_TAIL_FOLD
+// (#502): a region may be set to another value (the energy gradient's seed of 1, k_fill before), and the launch at
+// the start of the backward pass may carry the per-system energies (k_sys_energy's blocks as its last grid row: the
+// same sums, so the same bits; it then needs blockDim 256 and 256 doubles of shared memory).
 struct ZeroRegion {
   fp* p;
   int64_t n;
+  fp v;
+};
+struct SysEnergyArgs {
+  const int64_t* ptr;
+  const int32_t* nodes;
+  const double* node_e;
+  double* energy;
+  int64_t S;
 };
 struct ZeroArgs {
   ZeroRegion r[48];
   int nr;
+  SysEnergyArgs se;
 };
 __global__ void k_zero_multi(ZeroArgs a) {
   const int ri = blockIdx.y;
+  if (ri == a.nr && a.se.S) {
+    extern __shared__ double sh[];
+    for (int64_t s = blockIdx.x; s < a.se.S; s += gridDim.x) {
+      double v[1] = {0};
+      for (int64_t q = a.se.ptr[s] + threadIdx.x; q < a.se.ptr[s + 1]; q += blockDim.x) v[0] += a.se.node_e[a.se.nodes[q]];
+      block_reduce<1>(v, sh);
+      if (threadIdx.x == 0) a.se.energy[s] = v[0];
+      __syncthreads();  // (sh is reused by the next system)
+    }
+    return;
+  }
   if (ri >= a.nr) return;
   fp* p = a.r[ri].p;
   const int64_t n = a.r[ri].n;
-  for (int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x; i < n; i += int64_t(gridDim.x) * blockDim.x) p[i] = 0;
+  const fp v = a.r[ri].v;
+  for (int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x; i < n; i += int64_t(gridDim.x) * blockDim.x) p[i] = v;
 }
 
 __global__ void k_fill(int64_t n, fp v, fp* y) {
@@ -1499,6 +1562,7 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
     }
     host_mark(2);
     conv_loc_prepare(E, Ne, E.active_tile_rows > 0);  // per-edge spline locations (TM_CONV_LOC), before the arena
+    zbl_dv_prepare(E, N, Ne, E.active_tile_rows > 0);
     E.plan(N, grads, E.active_tile_rows);   // node values: arena offsets by lifetime (#22)
     if (E.gh_active && !E.gh_edge.p) {
       try {
@@ -1731,7 +1795,10 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
   const double* node_e = E.final_node_energy.p;
   if (const int64_t na = E.active_tile_rows && !E.tiles.empty() ? E.tiles.back().n1 : N; na < N)  // skipped ghosts carry no energy (#40)
     CK(cudaMemsetAsync(E.final_node_energy.p + na, 0, sizeof(double) * size_t(N - na), E.stream));
-  if (S)
+  // TM_TAIL_FOLD (#502): with a backward pass the energies are summed by its first zeroing launch (below)
+  static const bool tail_fold = env_on("TM_TAIL_FOLD");
+  const bool fold_e = tail_fold && S && (need_forces || need_virial);
+  if (S && !fold_e)
     k_sys_energy<<<unsigned(S), 256, 256 * sizeof(double), E.stream>>>(g.sys_node_ptr.p, g.sys_nodes.p,
                                                                        node_e, (double*)en_p);
   if (ne_p && N)
@@ -1740,26 +1807,40 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
   prof.end();
   if (!need_forces && !need_virial) return;
   prof.begin("bwd init");
+  bool seed_folded = false;
 
   // ------------------------------------------------ backward
   // Gradients in their own buffers (edge values) and the seeded energy gradient are zeroed here; planned
   // node gradients are zeroed just before the backward of their first writer (E.zero_before).
-  auto zero = [&](const std::vector<std::pair<fp*, int64_t>>& regions) {
+  // fill: regions set to 1 (the energy gradient's seed), se: the per-system energies (TM_TAIL_FOLD), first launch only
+  auto zero = [&](const std::vector<std::pair<fp*, int64_t>>& regions, const std::vector<std::pair<fp*, int64_t>>* fill = nullptr,
+                  SysEnergyArgs se = {}) {
     ZeroArgs za{};
-    int64_t max_n = 0;
+    za.se = se;
+    int64_t max_n = se.S;
     auto flush = [&] {
-      if (!za.nr) return;
+      if (!za.nr && !za.se.S) return;
       const unsigned gx = unsigned(std::min<int64_t>((max_n + 255) / 256, 1024));
-      k_zero_multi<<<dim3(std::max(gx, 1u), unsigned(za.nr)), 256, 0, E.stream>>>(za);
+      const unsigned gy = unsigned(za.nr + (za.se.S ? 1 : 0));
+      k_zero_multi<<<dim3(std::max(gx, 1u), gy), 256, za.se.S ? 256 * sizeof(double) : 0, E.stream>>>(za);
       za.nr = 0;
+      za.se = {};
       max_n = 0;
     };
-    for (const auto& [p, n] : regions) {
-      if (!n) continue;
+    auto add = [&](fp* p, int64_t n, fp v) {
+      if (!n) return;
       if (za.nr == 48) flush();
-      za.r[za.nr++] = {p, n};
+      za.r[za.nr++] = {p, n, v};
       max_n = std::max(max_n, n);
+    };
+    for (const auto& [p, n] : regions) {
+      bool filled = false;  // (a region the seed covers is set once, to 1)
+      if (fill)
+        for (const auto& [fp_, fn] : *fill) filled = filled || (fp_ == p && fn == n);
+      if (!filled) add(p, n, fp(0));
     }
+    if (fill)
+      for (const auto& [p, n] : *fill) add(p, n, fp(1));
     flush();
   };
   {
@@ -1772,7 +1853,13 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
     for (auto& v : E.values)
       if (v.needs_grad && v.grad.p && v.grad.p == v.grad.own.p && !v.grad_overwrite)
         regions.push_back({v.grad.p, v.kind == Kind::Edge ? Ne * v.cols : N * v.width()});
-    zero(regions);
+    // the energy gradient's seed with the zeroing (TM_TAIL_FOLD; not with long-range ops, halos or energy tiles)
+    seed_folded = fold_e && N && !E.energy_tiled && !E.halo.on && !E.lr && E.values[E.E_id].needs_grad &&
+                  E.values[E.E_id].grad.p;
+    std::vector<std::pair<fp*, int64_t>> fill;
+    if (seed_folded) fill.push_back({E.values[E.E_id].grad.p, N});
+    zero(regions, seed_folded ? &fill : nullptr,
+         fold_e ? SysEnergyArgs{g.sys_node_ptr.p, g.sys_nodes.p, node_e, (double*)en_p, S} : SysEnergyArgs{});
   }
   if (!E.values[E.E_id].needs_grad) {
     if (fo_p && N) CK(cudaMemsetAsync((void*)fo_p, 0, 3 * N * sizeof(double), E.stream));
@@ -1781,7 +1868,7 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
     return;
   }
   if (E.lr) lr_backward_begin(E);
-  if (N && !E.energy_tiled) {
+  if (N && !E.energy_tiled && !seed_folded) {
     if (E.halo.on)  // ghosts carry no energy (#38)
       k_fill_owned<<<nblocks(N, 256), 256, 0, E.stream>>>(N, 1.0, E.values[E.E_id].grad.p, E.halo.ghost.p);
     else
@@ -2061,10 +2148,19 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
     const int chunks = int(std::max<int64_t>(1, std::min<int64_t>(64, (Ne / std::max<int64_t>(S, 1)) / 256)));
     if (vir) E.vir_part.ensure(size_t(S) * chunks * 9);
     const int nfb = int((N + 3) / 4);
+    static const bool tail_fold = env_on("TM_TAIL_FOLD");  // (#502; =0: the k_sys_virial_fin launch, A/B, same bits)
+    unsigned* fin = nullptr;
+    if (vir && tail_fold) {
+      if (!E.tail_fin.p) {
+        E.tail_fin.ensure(1);
+        CK(cudaMemsetAsync(E.tail_fin.p, 0, sizeof(unsigned), E.stream));
+      }
+      fin = E.tail_fin.p;
+    }
     k_forces_virial_small<<<unsigned(nfb + (vir ? S * chunks : 0)), 128, 9 * 128 * sizeof(double), E.stream>>>(
         N, nfb, g.row_ptr.p, g.send_ptr.p, g.send_edges32.p, g.node_perm.p, E.g_vec.p, (double*)fo_p,
-        g.sys_edge_ptr.p, g.sys_edges.p, g.vec.p, chunks, E.vir_part.p);
-    if (vir) k_sys_virial_fin<<<unsigned(S), 32, 0, E.stream>>>(chunks, E.vir_part.p, (double*)vi_p, nullptr);
+        g.sys_edge_ptr.p, g.sys_edges.p, g.vec.p, chunks, E.vir_part.p, S, fin, (double*)vi_p);
+    if (vir && !fin) k_sys_virial_fin<<<unsigned(S), 32, 0, E.stream>>>(chunks, E.vir_part.p, (double*)vi_p, nullptr);
   } else {
   if (need_forces && fo_p && N)
     k_forces<<<nblocks(3 * N, 64), 64, 0, E.stream>>>(N, g.row_ptr.p, g.send_ptr.p, g.send_edges32.p,

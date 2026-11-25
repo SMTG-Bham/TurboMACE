@@ -147,6 +147,15 @@ _HOST_EXTENT_MAX_ATOMS = 16384  # the host pass is O(N); the device read it repl
 # 256 C60 (15360 atoms) 1.12 -> 1.13: one block no longer beats torch's parallel reductions there, so it is used for
 # the sizes of the one-block search.
 _KERNEL_EXTENT_MAX_ATOMS = 4096
+# #502: above 4096 atoms ``nl_extent`` runs a multi-block kernel (TM_NL_EXTENT_MB, default on), which serves any size
+_KERNEL_EXTENT_MB_MAX_ATOMS = 1 << 30
+
+
+def _kernel_extent_max(core) -> int:
+    """Largest search that reads its extent with ``_core.nl_extent`` (TM_NL_EXTENT_MB=0: the one-block limit)."""
+    if getattr(core, "nl_extent_mb", False) and os.environ.get("TM_NL_EXTENT_MB", "") != "0":
+        return _KERNEL_EXTENT_MB_MAX_ATOMS
+    return _KERNEL_EXTENT_MAX_ATOMS
 
 
 def _extent_exact(cinv, pbc_np) -> bool:
@@ -444,7 +453,7 @@ def _cuda_nl_search(pos, cell_np, pbc_np, cutoff: float, sysidx, self_interactio
                 ext = _host_extent(host_extent, cinv, pbc_np, N, S) if host_extent is not None else None
                 if ext is not None:  # the caller's host positions give the same values without the device (#104)
                     fmin_h, fmax_h, used = ext
-                elif (N <= _KERNEL_EXTENT_MAX_ATOMS and hasattr(_core, "nl_extent") and _extent_exact(cinv, pbc_np)
+                elif (N <= _kernel_extent_max(_core) and hasattr(_core, "nl_extent") and _extent_exact(cinv, pbc_np)
                       and os.environ.get("TM_NL_EXTENT_KERNEL", "") != "0"):
                     # positions that live on the device (the drivers' rebuilds): one kernel and one read instead of
                     # the torch chain below, with its values where each coordinate is a single product (#104)

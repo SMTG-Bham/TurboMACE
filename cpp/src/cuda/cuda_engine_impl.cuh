@@ -302,6 +302,7 @@ struct CudaEngineImpl {
   cudaStream_t stream = nullptr;
   cublasHandle_t blas = nullptr;
   DBuf<double> g_vec, vir_part, final_node_energy;
+  DBuf<unsigned> tail_fin;  // the last-block counter of k_forces_virial_small (TM_TAIL_FOLD, #502)
   DBuf<int> geometry_error;  // reset and written on the compute stream; checked only on request
   DBuf<fp> scratch;
   int Y_id = 0, r_id = 1, E_id = 2;
@@ -660,6 +661,7 @@ struct CudaEngineImpl {
   DBuf<fp> tile_gr;
   // per-edge spline locations of the NVRTC conv passes (TM_CONV_LOC, cuda_conv.cu): row index and (t, 1/h) pairs of
   // the current view's edges; graph-sized untiled, tile-sized tiled (conv_loc_prepare)
+  DBuf<double> zbl_dv;  // ZBL dV/dr per edge from the forward, read by its backward (TM_ZBL_DV, #502)
   DBuf<int32_t> loc_q;
   DBuf<fp> loc_t;
   int64_t loc_held() const { return int64_t(loc_q.n * sizeof(int32_t) + loc_t.n * sizeof(fp)); }
@@ -1209,6 +1211,7 @@ bool conv_loc_env();
 bool conv_ghskip_env();  // TM_CONV_GHSKIP: no per-edge dE/dH rows past the cutoff (default on)
 int64_t conv_loc_bytes(const CudaEngineImpl& E, int64_t edges);
 void conv_loc_prepare(CudaEngineImpl& E, int64_t Ne, bool tiled);
+void zbl_dv_prepare(CudaEngineImpl& E, int64_t N, int64_t Ne, bool tiled);  // (TM_ZBL_DV, cuda_radial.cu)
 
 }  // namespace TM_NS
 

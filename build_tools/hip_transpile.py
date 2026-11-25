@@ -100,9 +100,10 @@ def adapt(name: str, source: str) -> str:
         source = source[:a] + linear + source[b:]
         for backward in (False, True):
             x, y, acc = ("gy", "gx", "!ovw(0)") if backward else ("x", "y", "false")
-            for path, extra in (("tc", ", true"), ("small", "")):
+            for path, extra in (("tc", ", true"), ("small", ""), ("narrow", ", false, true")):
+                call = f"use_{path}(E)" if path == "narrow" else f"use_{path}(E, {x}, {y})"
                 source = once(source,
-                    f"    if (N > 0 && use_{path}(E, {x}, {y})) {{\n"
+                    f"    if (N > 0 && {call}) {{\n"
                     f"      run_small(E, {'true' if backward else 'false'}, {x}, {y}, {acc}{extra});\n"
                     "      return;\n    }\n", "")
     if name == "cuda_engine.cu":

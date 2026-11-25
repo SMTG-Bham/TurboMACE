@@ -1,0 +1,36 @@
+Time (%),Total Time (ns),Instances,Avg (ns),Med (ns),Min (ns),Max (ns),StdDev (ns),Name
+16.3,5941969,50,118839.4,118895.0,117663,120127,571.6,conv_recv_gh_jit
+12.8,4685655,100,46856.6,46639.0,25568,69216,20934.1,conv_fwd_jit
+10.7,3924389,250,15697.6,14240.0,12480,24160,4226.4,"void turbomace::f32::<unnamed>::k_lin_small<(int)2, (int)2, (int)4>(turbomace::f32::<unnamed>::lsm::Args)"
+9.2,3345346,100,33453.5,33056.0,9280,58912,24235.4,symcon_bwd_jit
+7.9,2888895,50,57777.9,57888.0,56320,59968,720.6,conv_recv_jit
+5.8,2121278,250,8485.1,8000.0,7040,11456,1463.7,"void turbomace::f32::<unnamed>::k_lin_small<(int)4, (int)2, (int)4>(turbomace::f32::<unnamed>::lsm::Args)"
+4.5,1649890,100,16498.9,16303.5,15744,17472,532.5,symcon_fwd_jit
+4.3,1587653,300,5292.2,5488.0,3839,6080,683.1,"void turbomace::f32::<unnamed>::k_lin_small<(int)4, (int)2, (int)2>(turbomace::f32::<unnamed>::lsm::Args)"
+4.1,1487275,50,29745.5,29759.0,29023,30496,355.8,"void turbomace::f32::<unnamed>::k_conv_gh_sum<(int)4>(long, int, int, const int *, const long *, const int *, const int *, const float *, const long *, const int *, const int *, float *)"
+3.8,1399549,50,27991.0,28000.0,27775,28320,122.0,"void turbomace::f32::<unnamed>::k_lin_small<(int)1, (int)2, (int)4>(turbomace::f32::<unnamed>::lsm::Args)"
+2.5,931583,200,4657.9,4608.0,4575,4928,83.7,"turbomace::f32::<unnamed>::k_conv_loc(long, turbomace::cuda_detail::DeviceSpline<float, (int)32>, const long *, const int *, const int *, const int *, const double *, int *, float2 *)"
+2.3,840565,100,8405.7,8400.0,8160,8704,134.4,"void turbomace::f32::<unnamed>::k_node_div_es_v<(int)4>(long, turbomace::f32::<unnamed>::NdBlocks, float, float, float *, const float *, float *, turbomace::cuda_detail::DeviceSpline<float, (int)32>, turbomace::f32::<unnamed>::NdEdgeSum)"
+2.2,821202,400,2053.0,1808.0,1567,3616,611.4,turbomace::f32::<unnamed>::k_zero_multi(turbomace::f32::<unnamed>::ZeroArgs)
+2.2,812193,100,8121.9,8016.0,6432,10080,1619.4,"void turbomace::f32::<unnamed>::k_node_div_bwd_v<(int)4, (bool)1>(long, turbomace::f32::<unnamed>::NdBlocks, float, float, const float *, const float *, const float *, float *, float *, bool, turbomace::cuda_detail::DeviceSpline<float, (int)32>, turbomace::f32::<unnamed>::NdEdgeSum)"
+2.1,781054,100,7810.5,7792.0,7232,8480,454.3,"turbomace::f32::<unnamed>::k_zbl_blk(long, turbomace::f32::<unnamed>::ZblParams, const long *, const int *, const int *, const int *, const double *, const float *, float *, float *)"
+1.0,349758,50,6995.2,7008.0,6880,7041,52.6,"turbomace::f32::<unnamed>::k_sys_virial_fin(int, const double *, double *, const double *)"
+0.9,336190,50,6723.8,6736.0,6528,6976,105.6,"turbomace::f32::<unnamed>::k_forces_virial_small(long, int, const long *, const long *, const int *, const long *, const double *, double *, const long *, const int *, const double *, int, double *)"
+0.9,320386,50,6407.7,6400.0,6175,6881,167.9,"turbomace::f32::<unnamed>::k_geom(long, long, const double *, const double *, const int *, const double *, const int *, const unsigned char *, const signed char *, const int *, const long *, const int *, const int *, const int *, double *, double *, float *, int, int, int *, int)"
+0.9,317182,50,6343.6,6336.0,6112,6849,119.7,"turbomace::f32::<unnamed>::k_dvec(long, const double *, const double *, const float *, const float *, double *, int, int, int)"
+0.7,261119,100,2611.2,2608.0,2079,3169,528.3,"void gemmk1_kernel<int, float, (int)256, (int)5, (bool)1, (bool)0, (bool)0, (bool)0, cublasGemvTensorStridedBatched<const float>, cublasGemvTensorStridedBatched<const float>, cublasGemvTensorStridedBatched<float>, float, (int)0>(cublasGemmk1Params<T2, T9, T10, T11, T12, biasType<T11::value_type, T12>::type>)"
+0.5,178497,50,3569.9,3567.5,3456,3712,78.6,"turbomace::f32::<unnamed>::k_sys_energy(const long *, const int *, const double *, double *)"
+0.5,175263,100,1752.6,1744.0,1664,1856,75.8,"turbomace::f32::<unnamed>::k_axpy(long, float, const float *, float *)"
+0.5,165856,50,3317.1,3296.0,3264,3456,58.8,"turbomace::f32::<unnamed>::k_energy_fwd(long, turbomace::f32::<unnamed>::EnergyFwdArgs, double, double, const double *, const int *, float *, double *)"
+0.4,146366,50,2927.3,2912.0,2880,3136,52.2,"void dot_kernel<float, (int)128, (int)0, cublasDotParams<cublasGemvTensorStridedBatched<const float>, cublasGemvTensorStridedBatched<float>>>(T4)"
+0.4,144253,50,2885.1,2880.0,2847,3071,48.5,"std::enable_if<!T7, void>::type internal::gemvx::kernel<int, int, float, float, float, float, (bool)0, (bool)1, (bool)1, (bool)0, (int)7, (bool)0, cublasGemvParamsEx<int, cublasGemvTensorStridedBatched<const float>, cublasGemvTensorStridedBatched<const float>, cublasGemvTensorStridedBatched<float>, float>>(T13)"
+0.4,143645,50,2872.9,2880.0,2847,2881,13.5,"turbomace::f32::<unnamed>::k_energy_bwd(long, turbomace::f32::<unnamed>::EnergyBwdArgs, const float *)"
+0.4,128510,50,2570.2,2528.5,2528,2752,69.1,"void reduce_1Block_kernel<float, (int)128, (int)7, cublasGemvTensorStridedBatched<float>, cublasGemvTensorStridedBatched<const float>, cublasGemvTensorStridedBatched<float>>(const T1 *, T1, T4, int, const T1 *, T1, T5, T6, cublasPointerMode_t, cublasLtEpilogue_t, cublasGemvTensorStridedBatched<const biasType<T6::value_type, T1>::type>)"
+0.3,116029,50,2320.6,2304.0,2271,2495,64.0,"turbomace::f32::<unnamed>::k_embed(long, long, const int *, const float *, float *)"
+0.3,108192,50,2163.8,2176.0,2143,2208,17.0,"turbomace::f32::<unnamed>::k_act_bwd(long, int, float, const float *, const float *, float *)"
+0.3,102659,50,2053.2,2159.5,1823,2241,188.3,"turbomace::f32::<unnamed>::k_cvt(long, const double *, float *)"
+0.3,96605,50,1932.1,1920.0,1919,1953,15.7,"turbomace::f32::<unnamed>::k_act(long, int, float, const float *, float *)"
+0.3,93598,50,1872.0,1871.5,1856,1889,16.1,"turbomace::f32::<unnamed>::k_add(long, const float *, const float *, float *)"
+0.2,79224,50,1584.5,1599.0,1567,1600,16.1,"turbomace::f32::<unnamed>::k_node_scatter(long, const long *, const double *, double *)"
+0.2,69079,50,1381.6,1376.0,1344,1409,17.7,"turbomace::f32::<unnamed>::k_fill(long, float, float *)"
+

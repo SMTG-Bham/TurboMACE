@@ -270,7 +270,7 @@ def test_opt_in_runtime_add_keeps_generic_backward_and_fallback(tmp_path, transl
     assert "std::make_shared<hip_detail::rtc::AddContext>(E.device)" in add
     forward, backward = add.split("  void backward(")
     assert "rtc_add->launch(E.gv.N" in forward and "k_add<<<" in forward
-    assert "rtc_add->launch" not in backward and "k_axpy<<<" in backward
+    assert "rtc_add->launch" not in backward and "k_axpy_ow<<<" in backward
     assert "rtc_add_launches" in (tmp_path / "hip_engine.hip").read_text()
 
 

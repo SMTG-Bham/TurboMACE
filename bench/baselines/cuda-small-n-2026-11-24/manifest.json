@@ -1,0 +1,17 @@
+{
+  "issue": 502,
+  "date": "2026-11-24",
+  "hardware": "NVIDIA A100-SXM4-80GB, BlueBEAR (Ice Lake host, 8 cores)",
+  "model": "MACE-OMAT-0 medium (.tmace, spline radial functions)",
+  "base": "main e96bb84b",
+  "jobs": {
+    "bundle A/B": [62873208, 62873209, 62873210],
+    "GPU-list threshold": [62873207, 62877948],
+    "kernel profiles": [62854037, 62878478],
+    "launch floor, nl profile, extent": [62856780],
+    "graph build syncs": [62856835],
+    "stages": [62856558]
+  },
+  "scripts": ["ab.sh", "meas.py", "common.py", "prof.py", "nlprof.py", "nlbench.py", "graphsync.py", "launch_floor.cu"],
+  "raw": "raw/"
+}
