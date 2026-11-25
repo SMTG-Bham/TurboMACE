@@ -184,6 +184,15 @@ struct Op {
   virtual bool may_overwrite(int /*q*/) const { return false; }
   std::vector<char> overwrite;
   bool ovw(int q) const { return q < int(overwrite.size()) && overwrite[size_t(q)]; }
+  // Operand fusion (#507): the engine offers this op the producer of its input 0 when nothing else reads that value
+  // (no other op, no backward pass reads its data, not an engine output, no halo exchange). An op that accepts
+  // returns true and from then on computes that input itself where it loads it; the producer's forward then stores
+  // nothing (out_unstored) and the planner gives the value no data buffer (its gradient is unchanged) and keeps the
+  // producer's inputs live until the reader's forward pass. The engine calls unfuse_input on every op before it
+  // offers the pairs again (after add_op / add_output).
+  virtual bool fuse_input(Op& /*producer*/) { return false; }
+  virtual void unfuse_input() {}
+  bool out_unstored = false;
 };
 
 std::unique_ptr<Op> make_op(const std::string& kind, std::vector<int> in, int out,
@@ -428,7 +437,10 @@ class Engine {
   } plan_;
   std::vector<real, AlignedAlloc<real, true>> arena;  // 64-byte aligned, uninitialised (TM_ALIGN)
   void plan(int64_t N, int64_t E, bool backward);
-  bool owned = false;                 // the cached graph came from prepare_graph and keeps its image indices
+  bool fusions_linked_ = false;  // link_fusions ran for the current ops and outputs
+  std::vector<int> fused_reader_;  // per op: the op that computes its output while loading it, or -1
+  void link_fusions();           // offer each op its input's producer (Op::fuse_input, #507)
+  bool owned = false;                // the cached graph came from prepare_graph and keeps its image indices
   std::vector<uint8_t> ishp;          // packed images (all in [-1, 1]): (n0+1)*9 + (n1+1)*3 + (n2+1), internal order
   std::vector<int8_t> ish8;           // [E,3] internal order
   std::vector<int32_t> ish32;         // [E,3] internal order

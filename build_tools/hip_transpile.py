@@ -187,6 +187,11 @@ def adapt(name: str, source: str) -> str:
         # linear region removed from cuda_node_ops.cu: the exact radial MLP's
         # GEMMs take hipBLAS, the path TM_REX_TC=0 selects on CUDA.
         source = once(source, "    if (!tc_gemm(E, m, n, k, A, B, C, ldc)) E.gemm(", "    E.gemm(")
+        # The GPU table build (cuda_table_device.cuh, #507) is CUDA only (cuBLAS DGEMMs and device kernels): HIP
+        # always builds the tables on the host.
+        source = once(source, '#include "cuda_table_device.cuh"\n\n', "")
+        source = region(source, "    // The tables are built on the GPU by default",
+                        "    // incremental (#295/#507)", "    const bool dev = false;  // the GPU table build is CUDA only\n")
     if name == "cuda_engine_impl.cuh":
         # No HIP definition exists; without the declaration a remaining call fails to compile.
         source = once(source,

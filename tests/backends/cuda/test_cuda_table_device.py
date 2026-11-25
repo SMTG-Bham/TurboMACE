@@ -1,9 +1,9 @@
-"""Spline tables built on the GPU (#507, ``TM_TABLE_DEVICE=1``, ``cuda_table_device.cuh``).
+"""Spline tables built on the GPU (#507, the default; ``TM_TABLE_DEVICE=0`` for the host build,``cuda_table_device.cuh``).
 
 The device build runs the host build's algorithm (column scale, level-synchronous interval search, 5/8-3/4-7/8 steps,
 fill, stored-table error, budget and notices) with the radial MLP on cuBLAS and device kernels. Its values differ from
 the host build at rounding level (another summation order, device exp/sin/tanh), so the two are compared within the
-spline tolerance, not bit for bit; the host build stays the default. Over the memory budget both fall back to the
+spline tolerance, not bit for bit; the device build is the default and ``TM_TABLE_DEVICE=0`` the host build. Over the memory budget both fall back to the
 exact MLP, which is the same code: there the results are bit-identical.
 """
 
@@ -21,10 +21,10 @@ def rel(a, b):
 
 
 def _run(prog, o, precision, device_tables, monkeypatch, **kw):
-    if device_tables:
-        monkeypatch.setenv("TM_TABLE_DEVICE", "1")
-    else:
+    if device_tables:  # the default: unset
         monkeypatch.delenv("TM_TABLE_DEVICE", raising=False)
+    else:
+        monkeypatch.setenv("TM_TABLE_DEVICE", "0")
     tm = load(prog, device="cuda", precision=precision, **kw)
     r = engine_on_oracle_graph(tm, o)  # the tables are built in this first call
     monkeypatch.delenv("TM_TABLE_DEVICE", raising=False)
@@ -37,10 +37,11 @@ def _run(prog, o, precision, device_tables, monkeypatch, **kw):
 def test_device_tables_agree_with_host_tables(name, precision, variant_cases, monkeypatch, capfd):
     tol = {"fp64": 1e-6, "fp32": 1e-5}[precision]
     for prog, o in variant_cases(name):
-        host, a = _run(prog, o, precision, False, monkeypatch)
-        capfd.readouterr()
         monkeypatch.setenv("TM_DEBUG", "1")
-        dev, b = _run(prog, o, precision, True, monkeypatch)
+        capfd.readouterr()
+        host, a = _run(prog, o, precision, False, monkeypatch)
+        assert "radial (device build)" not in capfd.readouterr().err  # TM_TABLE_DEVICE=0: the host build
+        dev, b = _run(prog, o, precision, True, monkeypatch)  # TM_TABLE_DEVICE unset: the default
         monkeypatch.delenv("TM_DEBUG")
         assert "radial (device build)" in capfd.readouterr().err  # the device build ran
         print(f"table-device {name} {precision}: " +
@@ -78,10 +79,10 @@ def test_device_tables_at_load_and_when_an_element_is_added(name, precision, mon
     prog = export_model(make_model(**dict(VARIANTS[name])))
     tol = {"fp64": 1e-6, "fp32": 1e-5}[precision]
     def env(device_tables):  # read at every preparation: set for the device engine's calls only
-        if device_tables:
-            monkeypatch.setenv("TM_TABLE_DEVICE", "1")
-        else:
+        if device_tables:  # the default: unset
             monkeypatch.delenv("TM_TABLE_DEVICE", raising=False)
+        else:
+            monkeypatch.setenv("TM_TABLE_DEVICE", "0")
 
     tms = {}
     for device_tables in (False, True):
