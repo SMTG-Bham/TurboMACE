@@ -389,6 +389,7 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
 #endif
 #ifdef TURBOMACE_CUDA
   m.attr("has_cuda") = true;
+  m.attr("nl_extent_mb") = true;  // nl_extent takes any number of atoms (multi-block above 4096, #502)
 #else
   m.attr("has_cuda") = false;
 #endif

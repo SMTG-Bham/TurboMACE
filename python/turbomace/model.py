@@ -37,6 +37,10 @@ from .program import Program
 # 1.76, so the lists cross near 90-130 atoms depending on the density (the host list of #311 costs about half of what
 # it did when the threshold was set).
 _CUDA_NL_MIN_ATOMS = 128
+# #502 (bench/baselines/cuda-small-n-2026-11-24): with MACE-OMAT-0 medium the GPU list is now faster from about 3000
+# expected edges of a periodic cell (Si 64 1.10 against 1.20 ms, SrTiO3 40 1.15 against 1.19 fp32), but with a small
+# model (the bench's 16x0e+16x1o, Si-like 64-atom cell) it is 19% slower there: the crossover depends on the model's cost,
+# so a threshold by expected edges alone was tried and not kept (nl-edges.tried.patch) and the rule stays by atoms.
 # With a non-periodic axis (molecules, clusters, slabs) the GPU search has no cached preparation (its bins follow the
 # extent of the atoms) and the host list has fewer pairs per atom to find: the host list wins up to 135 atoms (cluster
 # 1.39 against 1.58 ms, 90-atom slab 1.27 against 1.57) and the GPU list from 320 (cluster 1.99 against 2.06, slab

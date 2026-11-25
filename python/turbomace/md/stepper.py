@@ -40,6 +40,7 @@ class MDState:
     com_mask = None     # per system: 1.0 where remove_com_velocity acts (None: everywhere)
     pos_lo = None       # float32 state (Metal, #391): what ``pos`` lacks of the positions (see compensated_drift)
     pos_ver = -1        # ``pos._version`` after the last compensated drift
+    static_cell = False  # ``volume`` is a buffer written in place (a CUDA step graph's, #503): set_cell copies into it
 
     @property
     def segments(self):

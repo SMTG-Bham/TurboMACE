@@ -1,0 +1,155 @@
+=== 90: 90 atoms, 1.370 ms per call (unprofiled)
+         99043 function calls (98043 primitive calls) in 0.309 seconds
+
+   Ordered by: internal time
+   List reduced from 158 to 18 due to restriction <18>
+
+   ncalls  tottime  percall  cumtime  percall filename:lineno(function)
+      200    0.086    0.000    0.086    0.000 {function Stream.synchronize at 0x14a0025123e0}
+      200    0.059    0.000    0.067    0.000 <branch>/python/turbomace/model.py:892(compute_torch)
+      200    0.027    0.000    0.032    0.000 <branch>/python/turbomace/model.py:591(prepare_graph)
+      200    0.013    0.000    0.013    0.000 {method 'cpu' of 'torch._C.TensorBase' objects}
+     2800    0.012    0.000    0.012    0.000 {built-in method torch.empty}
+      200    0.011    0.000    0.046    0.000 <branch>/python/turbomace/neighbors.py:303(_cuda_nl_search)
+      200    0.010    0.000    0.287    0.001 <branch>/python/turbomace/model.py:1668(_compute_chunk_cuda_once)
+      400    0.007    0.000    0.007    0.000 {method 'copy_' of 'torch._C.TensorBase' objects}
+      200    0.004    0.000    0.302    0.002 <branch>/python/turbomace/model.py:1605(_compute_cuda)
+     1400    0.004    0.000    0.004    0.000 {method 'reduce' of 'numpy.ufunc' objects}
+     1201    0.003    0.000    0.007    0.000 <modules>/PyTorch/2.7.1-foss-2024a-CUDA-12.6.0/lib/python3.12/site-packages/torch/cuda/_utils.py:9(_get_device_index)
+      200    0.003    0.000    0.010    0.000 <branch>/python/turbomace/model.py:1786(_finish)
+     1801    0.003    0.000    0.005    0.000 <frozen os>:680(__getitem__)
+     1000    0.003    0.000    0.013    0.000 <modules>/PyTorch/2.7.1-foss-2024a-CUDA-12.6.0/lib/python3.12/site-packages/torch/cuda/__init__.py:1056(current_stream)
+      200    0.003    0.000    0.005    0.000 <branch>/python/turbomace/model.py:505(species_of)
+      200    0.002    0.000    0.004    0.000 <modules>/SciPy-bundle/2024.05-gfbf-2024a/lib/python3.12/site-packages/numpy/linalg/linalg.py:2126(det)
+      200    0.002    0.000    0.011    0.000 <branch>/python/turbomace/_cuda_io.py:64(stage)
+    13208    0.002    0.000    0.002    0.000 {built-in method builtins.isinstance}
+
+
+
+         99043 function calls (98043 primitive calls) in 0.309 seconds
+
+   Ordered by: cumulative time
+   List reduced from 158 to 31 due to restriction <'neighbors.py|model.py'>
+   List reduced from 31 to 14 due to restriction <14>
+
+   ncalls  tottime  percall  cumtime  percall filename:lineno(function)
+      200    0.001    0.000    0.308    0.002 <branch>/python/turbomace/model.py:1425(compute)
+      200    0.004    0.000    0.302    0.002 <branch>/python/turbomace/model.py:1605(_compute_cuda)
+      200    0.001    0.000    0.288    0.001 <branch>/python/turbomace/model.py:1641(_compute_chunk_cuda)
+      200    0.010    0.000    0.287    0.001 <branch>/python/turbomace/model.py:1668(_compute_chunk_cuda_once)
+      200    0.059    0.000    0.067    0.000 <branch>/python/turbomace/model.py:892(compute_torch)
+      200    0.001    0.000    0.049    0.000 <branch>/python/turbomace/neighbors.py:926(batched_neighbor_list)
+      200    0.002    0.000    0.048    0.000 <branch>/python/turbomace/neighbors.py:286(_cuda_nl_core)
+      200    0.011    0.000    0.046    0.000 <branch>/python/turbomace/neighbors.py:303(_cuda_nl_search)
+      200    0.027    0.000    0.032    0.000 <branch>/python/turbomace/model.py:591(prepare_graph)
+      200    0.003    0.000    0.010    0.000 <branch>/python/turbomace/model.py:1786(_finish)
+      200    0.003    0.000    0.005    0.000 <branch>/python/turbomace/model.py:505(species_of)
+      200    0.001    0.000    0.004    0.000 <branch>/python/turbomace/model.py:55(_cuda_gpu_list)
+      200    0.001    0.000    0.002    0.000 <branch>/python/turbomace/neighbors.py:206(_check_cells)
+      200    0.000    0.000    0.001    0.000 <branch>/python/turbomace/model.py:60(<genexpr>)
+
+
+
+=== clu90: 90 atoms, 1.282 ms per call (unprofiled)
+         118243 function calls (117043 primitive calls) in 0.310 seconds
+
+   Ordered by: internal time
+   List reduced from 181 to 18 due to restriction <18>
+
+   ncalls  tottime  percall  cumtime  percall filename:lineno(function)
+      200    0.061    0.000    0.061    0.000 {function Stream.synchronize at 0x14a0025123e0}
+      200    0.054    0.000    0.063    0.000 <branch>/python/turbomace/model.py:892(compute_torch)
+      200    0.023    0.000    0.028    0.000 <branch>/python/turbomace/model.py:591(prepare_graph)
+      200    0.014    0.000    0.079    0.000 <branch>/python/turbomace/neighbors.py:303(_cuda_nl_search)
+     2800    0.012    0.000    0.012    0.000 {built-in method torch.empty}
+      200    0.011    0.000    0.290    0.001 <branch>/python/turbomace/model.py:1668(_compute_chunk_cuda_once)
+     3600    0.009    0.000    0.009    0.000 {method 'reduce' of 'numpy.ufunc' objects}
+      200    0.008    0.000    0.008    0.000 {method 'cpu' of 'torch._C.TensorBase' objects}
+      400    0.007    0.000    0.007    0.000 {method 'copy_' of 'torch._C.TensorBase' objects}
+      400    0.006    0.000    0.006    0.000 {method 'to' of 'torch._C.TensorBase' objects}
+      200    0.004    0.000    0.304    0.002 <branch>/python/turbomace/model.py:1605(_compute_cuda)
+     1201    0.004    0.000    0.007    0.000 <modules>/PyTorch/2.7.1-foss-2024a-CUDA-12.6.0/lib/python3.12/site-packages/torch/cuda/_utils.py:9(_get_device_index)
+      200    0.004    0.000    0.007    0.000 <branch>/python/turbomace/neighbors.py:114(_nl_table)
+     2201    0.003    0.000    0.006    0.000 <frozen os>:680(__getitem__)
+      200    0.003    0.000    0.007    0.000 <branch>/python/turbomace/neighbors.py:214(_search_frames)
+     1000    0.003    0.000    0.014    0.000 <modules>/PyTorch/2.7.1-foss-2024a-CUDA-12.6.0/lib/python3.12/site-packages/torch/cuda/__init__.py:1056(current_stream)
+      200    0.003    0.000    0.005    0.000 <branch>/python/turbomace/model.py:505(species_of)
+      200    0.002    0.000    0.004    0.000 <modules>/SciPy-bundle/2024.05-gfbf-2024a/lib/python3.12/site-packages/numpy/linalg/linalg.py:2126(det)
+
+
+
+         118243 function calls (117043 primitive calls) in 0.310 seconds
+
+   Ordered by: cumulative time
+   List reduced from 181 to 35 due to restriction <'neighbors.py|model.py'>
+   List reduced from 35 to 14 due to restriction <14>
+
+   ncalls  tottime  percall  cumtime  percall filename:lineno(function)
+      200    0.001    0.000    0.309    0.002 <branch>/python/turbomace/model.py:1425(compute)
+      200    0.004    0.000    0.304    0.002 <branch>/python/turbomace/model.py:1605(_compute_cuda)
+      200    0.001    0.000    0.291    0.001 <branch>/python/turbomace/model.py:1641(_compute_chunk_cuda)
+      200    0.011    0.000    0.290    0.001 <branch>/python/turbomace/model.py:1668(_compute_chunk_cuda_once)
+      200    0.001    0.000    0.082    0.000 <branch>/python/turbomace/neighbors.py:926(batched_neighbor_list)
+      200    0.002    0.000    0.081    0.000 <branch>/python/turbomace/neighbors.py:286(_cuda_nl_core)
+      200    0.014    0.000    0.079    0.000 <branch>/python/turbomace/neighbors.py:303(_cuda_nl_search)
+      200    0.054    0.000    0.063    0.000 <branch>/python/turbomace/model.py:892(compute_torch)
+      200    0.023    0.000    0.028    0.000 <branch>/python/turbomace/model.py:591(prepare_graph)
+      200    0.002    0.000    0.013    0.000 <branch>/python/turbomace/neighbors.py:167(_host_extent)
+      200    0.002    0.000    0.008    0.000 <branch>/python/turbomace/model.py:1786(_finish)
+      200    0.003    0.000    0.007    0.000 <branch>/python/turbomace/neighbors.py:214(_search_frames)
+      200    0.004    0.000    0.007    0.000 <branch>/python/turbomace/neighbors.py:114(_nl_table)
+      200    0.003    0.000    0.005    0.000 <branch>/python/turbomace/model.py:505(species_of)
+
+
+
+  return method(model, *args, **kwargs)
+=== c60: 60 atoms, 1.248 ms per call (unprofiled)
+         118243 function calls (117043 primitive calls) in 0.299 seconds
+
+   Ordered by: internal time
+   List reduced from 181 to 18 due to restriction <18>
+
+   ncalls  tottime  percall  cumtime  percall filename:lineno(function)
+      200    0.054    0.000    0.063    0.000 <branch>/python/turbomace/model.py:892(compute_torch)
+      200    0.049    0.000    0.049    0.000 {function Stream.synchronize at 0x14a0025123e0}
+      200    0.023    0.000    0.028    0.000 <branch>/python/turbomace/model.py:591(prepare_graph)
+      200    0.014    0.000    0.080    0.000 <branch>/python/turbomace/neighbors.py:303(_cuda_nl_search)
+     2800    0.012    0.000    0.012    0.000 {built-in method torch.empty}
+      200    0.011    0.000    0.279    0.001 <branch>/python/turbomace/model.py:1668(_compute_chunk_cuda_once)
+     3600    0.009    0.000    0.009    0.000 {method 'reduce' of 'numpy.ufunc' objects}
+      200    0.008    0.000    0.008    0.000 {method 'cpu' of 'torch._C.TensorBase' objects}
+      400    0.007    0.000    0.007    0.000 {method 'copy_' of 'torch._C.TensorBase' objects}
+      400    0.006    0.000    0.006    0.000 {method 'to' of 'torch._C.TensorBase' objects}
+      200    0.004    0.000    0.293    0.001 <branch>/python/turbomace/model.py:1605(_compute_cuda)
+     1201    0.004    0.000    0.007    0.000 <modules>/PyTorch/2.7.1-foss-2024a-CUDA-12.6.0/lib/python3.12/site-packages/torch/cuda/_utils.py:9(_get_device_index)
+      200    0.004    0.000    0.007    0.000 <branch>/python/turbomace/neighbors.py:114(_nl_table)
+     2201    0.003    0.000    0.006    0.000 <frozen os>:680(__getitem__)
+      200    0.003    0.000    0.007    0.000 <branch>/python/turbomace/neighbors.py:214(_search_frames)
+     1000    0.003    0.000    0.013    0.000 <modules>/PyTorch/2.7.1-foss-2024a-CUDA-12.6.0/lib/python3.12/site-packages/torch/cuda/__init__.py:1056(current_stream)
+      200    0.003    0.000    0.005    0.000 <branch>/python/turbomace/model.py:505(species_of)
+      200    0.003    0.000    0.004    0.000 <modules>/SciPy-bundle/2024.05-gfbf-2024a/lib/python3.12/site-packages/numpy/linalg/linalg.py:2126(det)
+
+
+
+         118243 function calls (117043 primitive calls) in 0.299 seconds
+
+   Ordered by: cumulative time
+   List reduced from 181 to 35 due to restriction <'neighbors.py|model.py'>
+   List reduced from 35 to 14 due to restriction <14>
+
+   ncalls  tottime  percall  cumtime  percall filename:lineno(function)
+      200    0.001    0.000    0.298    0.001 <branch>/python/turbomace/model.py:1425(compute)
+      200    0.004    0.000    0.293    0.001 <branch>/python/turbomace/model.py:1605(_compute_cuda)
+      200    0.001    0.000    0.279    0.001 <branch>/python/turbomace/model.py:1641(_compute_chunk_cuda)
+      200    0.011    0.000    0.279    0.001 <branch>/python/turbomace/model.py:1668(_compute_chunk_cuda_once)
+      200    0.001    0.000    0.083    0.000 <branch>/python/turbomace/neighbors.py:926(batched_neighbor_list)
+      200    0.002    0.000    0.082    0.000 <branch>/python/turbomace/neighbors.py:286(_cuda_nl_core)
+      200    0.014    0.000    0.080    0.000 <branch>/python/turbomace/neighbors.py:303(_cuda_nl_search)
+NLB {"batch": "16 x 40-atom cluster", "atoms": 640, "systems": 16, "torch_ms": 0.7331929635256529, "kernel_ms": 0.411727000027895, "change_pct": -43.84466020404061, "edges_equal": true}
+NLB {"batch": "64 x C60", "atoms": 3840, "systems": 64, "torch_ms": 0.9989201789721847, "kernel_ms": 0.7577373879030347, "change_pct": -24.14435068448706, "edges_equal": true}
+NLB {"batch": "256 x C60", "atoms": 15360, "systems": 256, "torch_ms": 1.112706563435495, "kernel_ms": 0.7917007431387901, "change_pct": -28.8490992005651, "edges_equal": true}
+NLB {"batch": "1080-atom cluster", "atoms": 1080, "systems": 1, "torch_ms": 0.6946380250155926, "kernel_ms": 0.4219053080305457, "change_pct": -39.262566568958675, "edges_equal": true}
+NLB {"batch": "8 x 320-atom slab", "atoms": 2560, "systems": 8, "torch_ms": 0.9456200757995248, "kernel_ms": 0.6638400722295046, "change_pct": -29.798437108240783, "edges_equal": true}
+NLB {"batch": "1024 x C60", "atoms": 61440, "systems": 1024, "torch_ms": 2.33995842281729, "kernel_ms": 1.974369934760034, "change_pct": -15.623717263193527, "edges_equal": true}
+NLB {"batch": "16 x 1080-atom cluster", "atoms": 17280, "systems": 16, "torch_ms": 1.4434824464842677, "kernel_ms": 0.9403357282280922, "change_pct": -34.85644868641353, "edges_equal": true}
+NLB {"batch": "64 x 1080-atom cluster", "atoms": 69120, "systems": 64, "torch_ms": 3.263274277560413, "kernel_ms": 2.535330899991095, "change_pct": -22.307146615745708, "edges_equal": true}
