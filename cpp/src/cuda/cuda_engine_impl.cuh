@@ -472,6 +472,8 @@ struct CudaEngineImpl {
     return e && *e ? std::max(0, std::min(2, std::atoi(e))) : 1;
   }();
   bool choose_regen_once(int64_t N, int64_t Ne, bool grads, int64_t rows);
+  bool regen_once_fits(int64_t N, int64_t Ne, bool grads, int64_t rows, double room, bool debug);
+  bool regen_once_possible(int64_t Ne, bool grads, int64_t rows) const;
   bool regen_want = false;  // this call: regenerate if the plan is fully tiled
   bool regen_active = false;
   int64_t cells_version = -1;
@@ -774,7 +776,7 @@ struct CudaEngineImpl {
   // set while the forward pass runs a tiled layer's ops tile by tile (not replays): exact radial views then compute
   // the weights only, without dW/dr, which only the backward passes read (TM_REX_VALUES, #113)
   bool rex_values = false;
-  int64_t keep_key[5] = {-1, -1, -1, -1, -1};
+  int64_t keep_key[6] = {-1, -1, -1, -1, -1, -1};  // N, Ne, grads, rows, checkpoint, regen wanted (TM_KEEP_REGEN)
   uint32_t keep_chosen = 0;
   std::vector<fp*> keep_glob;  // per value: its graph-sized kept copy
   uint32_t choose_keep(int64_t N, int64_t Ne, bool grads, int64_t rows);
