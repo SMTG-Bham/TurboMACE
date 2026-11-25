@@ -666,11 +666,13 @@ def test_cpu_open_structure_pbc_slab_against_mace(open_box_cases, name, mode, pr
     tm = load(prog, radial="exact", precision=precision)
     fp64 = precision == "fp64"
     tol = (1e-10, 1e-9, 1e-10) if fp64 else FP32_CONTRACT
-    # charges_only / slab puts the charged molecule's charges at up to 9 e and forces at 6e3 eV/A for an energy of
-    # 10 eV in the box: ill-conditioned in fp32 (mace-torch's own float32 evaluation is 2.9e-4 eV/atom, 99 eV/A and
-    # 8e-3 e from its float64 one; TurboMACE fp32 2.1e-4, 62 and 5e-3; job 62887589). Its fp64 case pins it.
+    # charges_only / slab is ill-conditioned in fp32 for two of the structures; its fp64 case pins them. The charged
+    # molecule in the box (charges up to 9 e, forces 6e3 eV/A, energy 10 eV): mace-torch's own float32 evaluation is
+    # 2.9e-4 eV/atom, 99 eV/A and 8e-3 e from its float64 one, TurboMACE fp32 2.1e-4, 62 and 5e-3 (job 62887589).
+    # The crystal (periodic, not changed by #511; the slab correction of a charged 3D cell: 7.4e4 eV, forces 4.6e7
+    # eV/A): mace-torch 2.5 eV/atom and 4e4 eV/A, TurboMACE 0.27 and 4.5e3 (job 62893511).
     singles, ill = [], not fp64 and (name, mode) == ("charges_only", "slab")
-    ats = ats[1:] if ill else ats
+    ats = ats[1:2] if ill else ats
     for at, o in ats:
         g, kw = graph_inputs(o, [at])
         kw["cells"] = at.cell.array[None]  # not mace-torch's box (graph_inputs' cells): the structure's own cell
