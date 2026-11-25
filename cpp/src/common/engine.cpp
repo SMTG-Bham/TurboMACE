@@ -56,6 +56,7 @@ void Engine::add_op(const std::string& kind, std::vector<int> in, int out, const
   ops.push_back(std::move(op));
   prepared = false;
   plan_.N = -1;  // replan
+  fusions_linked_ = false;
 }
 
 void Engine::add_output(int id) {
@@ -63,6 +64,7 @@ void Engine::add_output(int id) {
   if (std::find(out_values.begin(), out_values.end(), id) != out_values.end()) return;
   out_values.push_back(id);
   plan_.N = -1;  // replan
+  fusions_linked_ = false;
 }
 
 void Engine::node_output(int id, double* out, const std::vector<int>& cols) const {
@@ -371,9 +373,56 @@ void Engine::prepare_graph(int64_t N, int64_t E, int64_t S, const int32_t* speci
   owned = true;
 }
 
+// Operand fusion (#507): a value written by one op and read by one other op alone, as that op's input 0, whose data
+// nothing else needs (no backward pass reads it, not an engine output, not exchanged by a halo, not a well-known
+// value) is offered to its reader, which may compute it while it loads it (Op::fuse_input). Its producer then stores
+// nothing and the planned arena has no data buffer for it. Decided from the ops and outputs alone, once per change.
+void Engine::link_fusions() {
+  fusions_linked_ = true;
+  for (auto& op : ops) {
+    op->unfuse_input();
+    op->out_unstored = false;
+  }
+  fused_reader_.assign(ops.size(), -1);
+  const size_t nv = values.size();
+  std::vector<int> prod(nv, -1), writers(nv, 0), readers(nv, 0);
+  std::vector<char> pinned(nv, 0);
+  auto pin = [&](int v) {
+    if (v >= 0 && size_t(v) < nv) pinned[size_t(v)] = 1;
+  };
+  for (size_t i = 0; i < ops.size(); ++i) {
+    const Op& op = *ops[i];
+    if (op.out >= 0 && size_t(op.out) < nv) {
+      ++writers[size_t(op.out)];
+      prod[size_t(op.out)] = int(i);
+    }
+    for (int k : op.in)
+      if (k >= 0 && size_t(k) < nv) ++readers[size_t(k)];
+    std::vector<int> r;
+    op.bwd_reads(r);
+    for (int k : r) pin(k);
+    for (int k : halo_values(i, true)) pin(k);
+  }
+  for (int v : out_values) pin(v);
+  for (int v : {Y_id, R_id, r_id, E_id}) pin(v);
+  for (size_t i = 0; i < ops.size(); ++i) {
+    Op& c = *ops[i];
+    if (c.in.empty()) continue;
+    const int v = c.in[0];
+    if (v < 0 || size_t(v) >= nv || pinned[size_t(v)] || readers[size_t(v)] != 1 || writers[size_t(v)] != 1) continue;
+    const int p = prod[size_t(v)];
+    if (p < 0 || size_t(p) >= i || values[size_t(v)].provider) continue;
+    if (c.fuse_input(*ops[size_t(p)])) {
+      ops[size_t(p)]->out_unstored = true;
+      fused_reader_[size_t(p)] = int(i);
+    }
+  }
+}
+
 // Lifetime-planned arena (#23, F8). Every value's data and gradient gets an interval of times in which it must
 // keep its contents; buffers whose intervals intersect get disjoint arena ranges (first fit, largest first).
 void Engine::plan(int64_t N, int64_t E, bool backward) {
+  if (!fusions_linked_) link_fusions();
   static const bool enabled = env_on("TM_PLAN");
   auto rows = [&](const Value& v) -> int64_t {
     if (v.provider) return 0;
@@ -416,6 +465,10 @@ void Engine::plan(int64_t N, int64_t E, bool backward) {
   }
   for (int i = 0; i < K; ++i) {
     for (int k : ops[size_t(i)]->in) de[size_t(k)] = std::max(de[size_t(k)], int64_t(i));
+    // an op whose output its reader computes while loading it (link_fusions): its inputs are read in that reader's
+    // forward pass too, so they stay live until then (without a backward pass nothing else would keep them)
+    if (size_t(i) < fused_reader_.size() && fused_reader_[size_t(i)] >= 0)
+      for (int k : ops[size_t(i)]->in) de[size_t(k)] = std::max(de[size_t(k)], int64_t(fused_reader_[size_t(i)]));
     if (bwd && runs_bwd[size_t(i)]) {
       std::vector<int> r;
       ops[size_t(i)]->bwd_reads(r);
@@ -501,10 +554,13 @@ void Engine::plan(int64_t N, int64_t E, bool backward) {
     bool grad;
   };
   std::vector<B> bufs;
+  std::vector<char> unstored(nv, 0);  // computed by their reader while it loads them (link_fusions): no data buffer
+  for (const auto& op : ops)
+    if (op->out_unstored && op->out >= 0) unstored[size_t(op->out)] = 1;
   for (size_t v = 0; v < nv; ++v) {
     const int64_t n = rows(values[v]);
     if (n <= 0) continue;
-    bufs.push_back({n, ds[v], de[v], -1, int(v), false});
+    if (!unstored[v]) bufs.push_back({n, ds[v], de[v], -1, int(v), false});
     if (bwd && values[v].needs_grad) bufs.push_back({n, gs[v], ge[v], -1, int(v), true});
   }
   constexpr int64_t kAlign = 64 / int64_t(sizeof(real));  // 64-byte aligned views

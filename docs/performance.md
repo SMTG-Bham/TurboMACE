@@ -75,18 +75,20 @@ The three A100 80 GB rows come from the same-hardware competitor matrix (9 Novem
 
 **First call.** Loading a model builds the spline tables and, on CUDA, compiles kernels specialised for the
 model. For MACE-OMAT-0 medium this takes about 0.5 s on 16 CPU cores (SrTiO3, 40 atoms, one Ice Lake socket;
-the "First call" table of "CPU engine" below) and about 1.4 s on CUDA (fp32, A100,
+the "First call" table of "CPU engine" below) and about 1.5 s on CUDA (fp32, A100,
 empty kernel cache; the NVRTC programs are compiled in parallel from the start of the first call, beside the
 table build, `TM_NVRTC_THREADS`), once per process. Warm up before timing anything. On CUDA the compiled kernels
-are cached on disk (`TM_KERNEL_CACHE`), which takes the compile off the first call of every later process (0.6 s
-instead of 1.4 s at 40 atoms; 12 s before the programs were compiled in parallel). The multi-node kernels used
+are cached on disk (`TM_KERNEL_CACHE`), which takes the compile off the first call of every later process (0.17 s
+instead of 1.5 s at 40 atoms; 12 s before the programs were compiled in parallel). The multi-node kernels used
 from 8192 atoms are compiled in the background after the first large call, so a process that makes several large
-calls waits for that compile (about 9 s) when it exits. `TM_TABLE_DEVICE=1` builds the spline tables on the GPU
-instead (#507; opt-in, tables equal to the host build's to rounding, not bit for bit): the warm first call at 40
-atoms drops to 0.17 s in fp32 and 0.12 s in fp64 (from 0.67 and 0.69 s on an A100-SXM4 node with 16 Ice Lake
-cores; cold cache 1.6 and 1.9 s, then bound by the longest NVRTC program). The
-table build runs on OpenMP threads; with one core (for example a job that leaves `OMP_NUM_THREADS=1`) it
-takes about 6 s for MACE-OMAT-0 medium with three elements (same table).
+calls waits for that compile (about 9 s) when it exits. On CUDA the spline tables are built on the GPU by default (#507; `TM_TABLE_DEVICE=0` builds them on the host
+instead, for A/B and as a fallback; the tables equal the host build's to rounding, not bit for bit): the warm first
+call at 40 atoms takes 0.17 s in fp32 and 0.12 s in fp64 (0.67 and 0.71 s with the host build) and at 40,000 atoms
+0.33 and 0.36 s (0.82 and 0.94 s), cold kernel cache 1.5 and 1.9 s at 40 atoms (1.8 and 2.1 s; then bound by the
+longest NVRTC program); medians of 3 fresh processes, MACE-OMAT-0 medium, SrTiO3, A100-SXM4 node with 16 Ice Lake
+cores, job 62886405. The table build no longer depends on the number of CPU cores. The host build runs on OpenMP
+threads; with one core (for example a job that leaves `OMP_NUM_THREADS=1`) it takes about 6 s for MACE-OMAT-0 medium
+with three elements (same table). The memory report is unchanged to 1% (`device_used` 780 MB with the device build, 786 MB with the host build, at 40 atoms).
 
 **Host-array calls at 40-1080 atoms.** `compute(atoms)` and the ASE calculator add the neighbour list, host transfers and the Python layer to the engine call. MACE-OMAT-0 medium on an A100-80, fp32, per call (engine call alone in brackets): 135 atoms `compute` 1.50 ms and ASE 0.95 ms (0.68), 320 atoms 1.94 and 1.36 ms (1.07), 1080 atoms 3.66 and 3.07 ms (2.73); fp64 1080 atoms 5.75 and 5.21 ms (4.73). An ASE optimiser or MD step (a move, then `get_potential_energy()` and `get_forces()`) adds ASE's own change detection: 1.31 ms at 135 atoms. Under 1024 atoms the calculator's list reaches 1.0 A past the cutoff (`skin="auto"`), which costs 1-2% of such a call and saves most rebuilds of a run: ASE Langevin MD at 600 K takes 1.39 ms per step at 64 atoms (1.55 with `skin=0.5`), 1.76 at 135 (1.94) and 2.33 at 320 (2.48). Transfers are packed into one copy each way (`TM_PACKED_IO`), the GPU list of `compute()` is one block for up to 4096 atoms (`TM_NL_FUSE_SMALL`) and the ASE calculator keeps its skin list in the engine, so a step stages only positions and cell. An unchanged and a slightly moved structure cost the same in the ASE calculator (the list is reused); `skin=0` rebuilds the list every call (2.19 ms at 135 atoms). `compute()` builds the list on the GPU from 128 atoms per call; the atoms of a structure with a non-periodic axis (a molecule, a cluster, a slab) count half, so such structures alone switch at 256 atoms, because the host list is faster for them for longer: a 135-atom SrTiO3 cluster takes 1.26 ms and a 320-atom one 1.88 ms. `turbomace.md` avoids the host layer altogether. The records are in `bench/baselines/cuda-md-skin-2026-11-16/` (fp32 cells, ASE MD) and `bench/baselines/cuda-host-calls-2026-11-16/` (fp64, structures without a periodic axis).
 
