@@ -468,7 +468,7 @@ class LBFGS(Optimizer):
     def work_vectors(self, rows):
         """Row vectors of device memory the state and a step take (:func:`turbomace._driver_graph.
         optimizer_work_bytes`), or ``None`` for the generic estimate: the lean step (#499) keeps the 2 m history
-        vectors, prev_x and prev_g, and about 8 vectors of temporaries at its peak."""
+        vectors, prev_x and prev_g, and up to 16 vectors of temporaries and step inputs at its peak."""
         return 2 * self.m + 2 + _LBFGS_LEAN_TEMPS if _lbfgs_lean(rows) else None
 
 
@@ -477,7 +477,7 @@ class LBFGS(Optimizer):
 # of history (6.75 GB at 2.16M atoms), and at this size the step's ~400 launches are a few ms against seconds of
 # engine time. TM_LBFGS_LEAN=0: never (the graphed path at every size), =1: at every size (tests).
 _LBFGS_LEAN_ROWS = 1 << 20
-_LBFGS_LEAN_TEMPS = 8
+_LBFGS_LEAN_TEMPS = 16  # measured at 2.16M rows: peak 58.5 row vectors with the 42 of state (job 62856706)
 
 
 def _lbfgs_lean(rows):
