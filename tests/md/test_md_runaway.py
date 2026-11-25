@@ -232,8 +232,14 @@ def test_cell_refused_by_the_model_fails_alone(kind):
     for a in ats:
         a.info.update(total_charge=0.0, total_spin=1.0)
     md = MD(tm, ensemble=NVT(Langevin(0.02)), timestep=0.5, log_interval=2, seed=3, noise="hash")
-    with pytest.warns(UserWarning, match=r"structure\(s\) \[1\] blew up \(a cell singular along its non-periodic"):
+    with pytest.warns(UserWarning, match=r"structure\(s\) \[1\] blew up \(a cell singular along its non-periodic") as rec:
         res = md.run(ats, temperature=300.0, steps=6, structure_ids=[0, 1])
+    # the warning says what to do, and for polar models quotes the engine's message, which says it too (#511)
+    msg = " ".join(str(w.message) for w in rec if "blew up" in str(w.message))
+    assert "give each non-periodic direction a cell vector with vacuum" in msg, msg
+    assert "atoms.center(vacuum=10.0, axis=2)" in msg, msg
+    if kind == "polar":
+        assert "has a singular cell (periodic along x, y only; the cell spans no volume along z)" in msg, msg
     assert res[1].failed and res[1].steps == 0
     assert not res[0].failed and res[0].steps == 6
     (alone,) = md.run(ats[:1], temperature=300.0, steps=6, structure_ids=[0])

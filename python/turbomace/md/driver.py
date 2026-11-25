@@ -1725,8 +1725,9 @@ def _cell_refused_of(b, cell):
         return None, None
     return (torch.as_tensor(bad, device=cell.device),
             "a cell singular along its non-periodic directions, which the neighbour searches take but this model's "
-            "sums over images along all three cell vectors (polar k-space, D4 charges) do not: give the vacuum a "
-            "cell vector")
+            "sums over images along all three cell vectors (polar k-space, D4 charges) do not: give each non-periodic "
+            "direction a cell vector with vacuum beyond the atoms (in ASE, for example atoms.center(vacuum=10.0, "
+            "axis=2) for a slab periodic along x and y)")
 
 
 def _cpu_point_limit(thin: bool = False) -> int:
