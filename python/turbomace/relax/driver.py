@@ -1116,8 +1116,38 @@ def _geometry(b: _Batch):
     return b.cellf.geometry(b.s, b.x_cell, b.ref_cell, b.cf, b.system)
 
 
+# the batch fields _advance_once replaces (it never writes into them): what a retry restores (#499)
+_ADVANCE_FIELDS = ("s", "x_cell", "steps", "done", "converged", "failed", "retreated", "energy", "forces", "node_e",
+                   "stress")
+
+
 def _advance(b: _Batch, res, pos, cell, opt, lay, fmax, max_steps, on_oom=None, model=None):
-    """Convergence bookkeeping and one optimiser step for every live structure."""
+    """Convergence bookkeeping and one optimiser step for every live structure.
+
+    ``on_oom``: when anything in the step runs out of device memory (the optimiser step, the cell algebra, the
+    constraints; a large engine holds what the neighbour-list rebuild left free), the batch fields and the
+    optimiser state go back to what they were, ``on_oom()`` gives the engine's workspace back, and the whole step
+    is taken again (#499; before, only the optimiser step was repeated). The batch fields are replaced, not written
+    into, and the optimisers that write their state in place (the history rings of L-BFGS and the line searches)
+    write the same values to the same slots when the step is repeated from the restored state."""
+    if on_oom is None:
+        return _advance_once(b, res, pos, cell, opt, lay, fmax, max_steps, model)
+    fields = {k: getattr(b, k) for k in _ADVANCE_FIELDS}
+    state = dict(b.opt_state)
+    try:
+        return _advance_once(b, res, pos, cell, opt, lay, fmax, max_steps, model)
+    except RuntimeError as exc:
+        if not _is_cuda_oom("cuda", exc) or not on_oom():
+            raise
+    for k, v in fields.items():
+        setattr(b, k, v)
+    b.opt_state.clear()
+    b.opt_state.update(state)
+    return _advance_once(b, res, pos, cell, opt, lay, fmax, max_steps, model)
+
+
+def _advance_once(b: _Batch, res, pos, cell, opt, lay, fmax, max_steps, model=None):
+    """One attempt of :func:`_advance`."""
     S = len(b.counts)
     energy, forces = res["energy"], res["forces"]
     cons = b.cons
@@ -1178,14 +1208,7 @@ def _advance(b: _Batch, res, pos, cell, opt, lay, fmax, max_steps, on_oom=None, 
     if opt.uses_context:  # geometry and objective (the same E or E + pV the line searches get as energy=)
         objective = b.cellf.objective(energy, vol if relax_cell else None)
         kw["ctx"] = StepContext(pos, cell, b.pbc, b.system, b.n_atoms, objective, model)
-    try:
-        dx = opt.step(b.opt_state, lay, x_rows, f_rows, live, **kw)
-    except RuntimeError as exc:
-        # a large engine holds what the neighbour-list rebuild (empty_cache) left free; give its workspace back once
-        # and take the (pure: the state is updated after it returns) step again
-        if on_oom is None or not _is_cuda_oom("cuda", exc) or not on_oom():
-            raise
-        dx = opt.step(b.opt_state, lay, x_rows, f_rows, live, **kw)
+    dx = opt.step(b.opt_state, lay, x_rows, f_rows, live, **kw)
     b.steps = b.steps + live.to(torch.int64)
     if dx_back is not None:
         dx = dx + dx_back

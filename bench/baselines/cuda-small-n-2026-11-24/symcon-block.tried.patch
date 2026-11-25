@@ -1,0 +1,39 @@
+diff --git a/cpp/src/cuda/cuda_symcon.cu b/cpp/src/cuda/cuda_symcon.cu
+index 6b745b74..9ca416c6 100644
+--- a/cpp/src/cuda/cuda_symcon.cu
++++ b/cpp/src/cuda/cuda_symcon.cu
+@@ -886,8 +886,9 @@ struct CSymcon : COp {
+       for (auto& c_ : cfs) args.push_back(&c_);
+       const bool rr = !part_fwd_r.empty() && Nn >= sym_min_n;
+       const long long thr = (rr ? (Nn + sym_r - 1) / sym_r : Nn) * Ci;
++      const unsigned bs = small_block(Nn);
+       for (CUfunction f : rr ? part_fwd_r : part_fwd)
+-        if (cuLaunchKernel(f, unsigned((thr + 127) / 128), 1, 1, 128, 1, 1, 0, E.stream, args.data(), nullptr) != CUDA_SUCCESS)
++        if (cuLaunchKernel(f, unsigned((thr + bs - 1) / bs), 1, 1, bs, 1, 1, 0, E.stream, args.data(), nullptr) != CUDA_SUCCESS)
+           throw cuda_detail::RuntimeError("NVRTC symcon forward launch failed");
+       return;
+     }
+@@ -902,6 +903,12 @@ struct CSymcon : COp {
+                                                               E.val(in[0]).data.p, E.val(out).data.p);
+   }
+   bool use_walk() const { return dfs && walk_ok && !jit_fwd; }
++  // TM_SYMCON_BLOCK (#502): threads per block of the NVRTC kernels on graphs of at most TM_SYMCON_BLOCK_N nodes (a
++  // thread per (node, channel): 128-thread blocks leave SMs idle at 64 atoms); 128 elsewhere and by default
++  static unsigned small_block(long long n) {
++    static const long long bs = env_int("TM_SYMCON_BLOCK", 128), bn = env_int("TM_SYMCON_BLOCK_N", 512);
++    return n <= bn && (bs == 32 || bs == 64 || bs == 128 || bs == 256) ? unsigned(bs) : 128u;
++  }
+   void backward(CudaEngineImpl& E) override {
+     if (E.gv.N == 0 || !E.val(in[0]).needs_grad) return;
+     if (jit_bwd) {
+@@ -917,8 +924,9 @@ struct CSymcon : COp {
+       args.push_back(&ovw_i);
+       const bool rr = !part_bwd_r.empty() && Nn >= sym_min_n;
+       const long long thr = (rr ? (Nn + sym_rb - 1) / sym_rb : Nn) * Ci;
++      const unsigned bs = small_block(Nn);
+       for (CUfunction f : rr ? part_bwd_r : part_bwd)
+-        if (cuLaunchKernel(f, unsigned((thr + 127) / 128), 1, 1, 128, 1, 1, 0, E.stream, args.data(), nullptr) != CUDA_SUCCESS)
++        if (cuLaunchKernel(f, unsigned((thr + bs - 1) / bs), 1, 1, bs, 1, 1, 0, E.stream, args.data(), nullptr) != CUDA_SUCCESS)
+           throw cuda_detail::RuntimeError("NVRTC symcon backward launch failed");
+       return;
+     }

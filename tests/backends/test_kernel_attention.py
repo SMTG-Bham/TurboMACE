@@ -129,6 +129,57 @@ def test_att_conv_weight_gradient_overwrite_cuda(tmp_path, precision, jit):
     _same_bits(a, b, precision)
 
 
+_ALIAS_SCRIPT = r"""
+import sys, numpy as np
+sys.path.insert(0, {tests!r})
+from support.helpers import make_model, sample_structures
+from support.model_cases import VARIANTS
+from turbomace import load
+from turbomace.export.mace_export import export_model
+from turbomace.neighbors import build_graph
+prog = export_model(make_model(**VARIANTS["att_mixed"]))
+tm = load(prog, device="cuda", precision={precision!r})
+g, _, _ = build_graph(sample_structures(), tm.r_max, tm.species_of)
+out = {{}}
+for i in range(2):  # the second call reuses the buffers (and may replay a captured graph)
+    r = tm.compute_graph(g)
+    for k in ("energy", "forces", "dE_dstrain"):
+        out[f"{{i}}/{{k}}"] = r[k]
+m = tm.engine.memory_report()
+out["aliased"] = np.array(m.get("edge_values_aliased", 0))
+out["edge_values"] = np.array(m["edge_values"])
+np.savez({out!r}, **out)
+"""
+
+
+@pytest.mark.cuda
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_att_conv_weight_gradient_shares_the_weights_buffer_cuda(tmp_path, precision):
+    """TM_ATT_ALIAS=1 (#498, opt-in): the Att conv's dE/dR is written over R itself (the receiver pass reads each weight
+    before it writes its gradient, the per-edge dE/dH sender sums never read R), so the edge MLP's two [E, K]
+    layers share one buffer each: the same bits as separate buffers (TM_ATT_ALIAS=0) and as the zeroed, added
+    gradient (TM_ATT_OVW=0, which also turns the alias off), with and without graph replay; off by default."""
+    skip_unless_cuda()
+    tests = str(Path(__file__).resolve().parents[1])
+    runs = {}
+    for tag, extra in (("alias", {"TM_ATT_ALIAS": "1"}), ("noalias", {}), ("noovw", {"TM_ATT_ALIAS": "1", "TM_ATT_OVW": "0"}),
+                       ("nograph", {"TM_ATT_ALIAS": "1", "TM_GRAPH": "0"})):
+        out = tmp_path / f"alias_{precision}_{tag}.npz"
+        env = python_env(dict(extra, TM_ATT_PAIR="0"),
+                         remove=("TM_PROFILE", "TM_ATT_MLP", "TM_ATT_OVW", "TM_ATT_ALIAS", "TM_CONV_GHBUF", "TM_GRAPH"))
+        run_python(_ALIAS_SCRIPT.format(tests=tests, precision=precision, out=str(out)), env=env)
+        runs[tag] = dict(np.load(out))
+    assert int(runs["alias"]["aliased"]) > 0 and int(runs["nograph"]["aliased"]) > 0
+    assert int(runs["noalias"]["aliased"]) == 0 and int(runs["noovw"]["aliased"]) == 0
+    # (buffers keep their grown capacity, so the saving is at least the aliased gradients' sizes)
+    saved = int(runs["noalias"]["edge_values"]) - int(runs["alias"]["edge_values"])
+    assert saved >= int(runs["alias"]["aliased"]), (saved, int(runs["alias"]["aliased"]))
+    for tag in ("noalias", "noovw", "nograph"):
+        for i in ("0", "1"):
+            for k in ("energy", "forces", "dE_dstrain"):
+                assert np.array_equal(runs["alias"][f"{i}/{k}"], runs[tag][f"{i}/{k}"]), (tag, i, k)
+
+
 _THREAD_SCRIPT = r"""
 import sys, numpy as np
 from ase.build import bulk
