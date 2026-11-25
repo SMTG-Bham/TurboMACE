@@ -401,6 +401,11 @@ class PlumedBias(CentroidBias):
         if self.pending is not None:
             raise RuntimeError(f"PLUMED step {self.pending} was evaluated but not committed")
         cent = state.centroid().detach().cpu().numpy() if centroids is None else centroids
+        if any(ctx.cell is not None for ctx in self.contexts):  # a barostat moves the cells (#65)
+            cells = state.cells.detach().cpu().numpy()
+            for w, ctx in enumerate(self.contexts):
+                if ctx.cell is not None:
+                    ctx.cell[...] = cells[w]
         energy = np.zeros(state.W)
         forces = np.zeros((state.A, 3))
         strain = np.zeros((state.W, 3, 3))

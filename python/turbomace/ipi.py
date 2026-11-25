@@ -37,7 +37,7 @@ class ClientStats:
 
 
 def serve(model, atoms, unixsocket=None, host: str = "localhost", port=None, timeout=None, log=None,
-          virial=None) -> ClientStats:
+          virial=None, stress=None) -> ClientStats:
     """Answer an i-PI server's force requests with ``model`` until it sends EXIT.
 
     Parameters
@@ -54,8 +54,10 @@ def serve(model, atoms, unixsocket=None, host: str = "localhost", port=None, tim
     log : file, optional
         ASE's socket log.
     virial : bool, optional
-        Return the virial from the model's stress (default: when ``atoms`` is periodic). i-PI needs it for constant
-        pressure and for its pressure estimators.
+        The older name of ``stress``, kept as an alias; a value that differs from ``stress`` raises ``ValueError``.
+    stress : bool, optional
+        Compute the stress and send i-PI the virial derived from it (default: when ``atoms`` is periodic), the
+        name ``compute(stress=)`` uses (#477). i-PI needs it for constant pressure and for its pressure estimators.
 
     Returns
     -------
@@ -64,14 +66,19 @@ def serve(model, atoms, unixsocket=None, host: str = "localhost", port=None, tim
     from ase.calculators.socketio import SocketClient
 
     from .ase import TurboMACECalculator
-    from .model import as_model
+    from .model import resolve_potential
 
     if (unixsocket is None) == (port is None):
         raise ValueError("give either unixsocket or port")
-    tm = model if hasattr(model, "compute_torch") else as_model(model)
+    if stress is not None and virial is not None and bool(stress) != bool(virial):
+        raise ValueError(f"stress={stress!r} and virial={virial!r} disagree: virial is the older name of stress, "
+                         "give one of them")
+    if stress is None:
+        stress = virial
+    tm = resolve_potential(model, "turbomace.ipi.serve")  # the ASE calculator's potentials
     a = atoms.copy()
     a.calc = TurboMACECalculator(tm)
-    use_stress = bool(a.pbc.all()) if virial is None else bool(virial)
+    use_stress = bool(a.pbc.all()) if stress is None else bool(stress)
     client = SocketClient(host=host, port=port, unixsocket=unixsocket, timeout=timeout, log=log)
     n, t0 = 0, None
     try:

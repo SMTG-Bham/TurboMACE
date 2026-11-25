@@ -23,7 +23,7 @@ from pathlib import Path
 
 import numpy as np
 
-__all__ = ["SCHEMA", "VERSION", "latest", "load", "save", "truncate_outputs"]
+__all__ = ["SCHEMA", "VERSION", "latest", "load", "read_meta", "save", "truncate_outputs"]
 
 SCHEMA = "turbomace.pimd.checkpoint"
 VERSION = 1
@@ -103,8 +103,8 @@ def latest(directory):
     return path
 
 
-def load(path):
-    """``(arrays, meta)`` of a checkpoint directory, after checking its schema and version."""
+def read_meta(path) -> dict:
+    """``meta.json`` of a checkpoint directory, after checking its schema and version (no arrays are read)."""
     path = Path(path)
     with open(path / "meta.json") as f:
         meta = json.load(f)
@@ -112,6 +112,13 @@ def load(path):
         raise ValueError(f"{path} is not a path-integral checkpoint (schema {meta.get('schema')!r})")
     if int(meta.get("version", 0)) > VERSION:
         raise ValueError(f"{path} has checkpoint version {meta['version']}; this TurboMACE reads up to {VERSION}")
+    return meta
+
+
+def load(path):
+    """``(arrays, meta)`` of a checkpoint directory, after checking its schema and version."""
+    path = Path(path)
+    meta = read_meta(path)
     arrays = {p.stem: np.load(p, allow_pickle=False) for p in path.glob("*.npy")}
     return arrays, meta
 

@@ -1,4 +1,4 @@
-"""Statistical agreement with i-PI for the same potential (#59).
+"""Statistical agreement with i-PI for the same potential (#59, NPT #65).
 
 i-PI is a black-box reference: we write its documented XML input, run its ``i-pi`` executable and serve its force
 requests with ASE's socket client and an ASE calculator of the same potential. Set ``TM_IPI`` to the ``i-pi``
@@ -17,7 +17,8 @@ import pytest
 from ase import Atoms
 
 from support.pimd_helpers import HarmonicTrap, trap_calculator
-from turbomace.pimd import PILE, mean_and_error, pimd
+from support.relax_helpers import LJCalculator, LJModel, thermal_argon
+from turbomace.pimd import PILE, CentroidBarostat, mean_and_error, pimd
 
 pytestmark = pytest.mark.slow
 IPI = os.environ.get("TM_IPI")
@@ -50,18 +51,57 @@ _INPUT = """<simulation verbosity='low'>
 """
 
 
-def run_ipi(tmp_path, atoms, calc, beads, temperature, timestep, steps, tau, stride, seed=31415, clients=None):
+_NPT_INPUT = """<simulation verbosity='low'>
+  <output prefix='sim'>
+    <properties stride='{stride}' filename='out'> [ step, potential{{electronvolt}}, volume{{angstrom3}},
+      pressure_cv{{gigapascal}} ] </properties>
+  </output>
+  <total_steps>{steps}</total_steps>
+  <prng><seed>{seed}</seed></prng>
+  <ffsocket name='tm' mode='unix' pbc='true'><address>{address}</address></ffsocket>
+  <system>
+    <initialize nbeads='{beads}'>
+      <file mode='xyz' units='angstrom'> init.xyz </file>
+      <velocities mode='thermal' units='kelvin'> {temperature} </velocities>
+    </initialize>
+    <forces><force forcefield='tm'/></forces>
+    <ensemble>
+      <temperature units='kelvin'> {temperature} </temperature>
+      <pressure units='gigapascal'> {pressure} </pressure>
+    </ensemble>
+    <motion mode='dynamics'>
+      <fixcom> False </fixcom>
+      <dynamics mode='npt'>
+        <barostat mode='isotropic'>
+          <tau units='femtosecond'> {tau_p} </tau>
+          <thermostat mode='langevin'><tau units='femtosecond'> {tau} </tau></thermostat>
+        </barostat>
+        <timestep units='femtosecond'> {timestep} </timestep>
+        <thermostat mode='pile_l'><tau units='femtosecond'> {tau} </tau><pile_lambda> 1.0 </pile_lambda></thermostat>
+      </dynamics>
+    </motion>
+  </system>
+</simulation>
+"""
+
+
+def run_ipi(tmp_path, atoms, calc, beads, temperature, timestep, steps, tau, stride, seed=31415, clients=None,
+            pressure=None, tau_p=None):
     """Run i-PI on ``atoms`` with forces from ``calc``, or from ``clients`` ``turbomace-ipi`` processes for the model
-    ``calc`` (a path) instead; ``(potential, kinetic_cv)`` series (eV)."""
+    ``calc`` (a path) instead; ``(potential, kinetic_cv)`` series (eV). With ``pressure`` (GPa), an isotropic NPT run
+    (i-PI's Bussi-Zykova-Parrinello barostat with time constant ``tau_p`` fs) in ``atoms``' cubic cell instead:
+    ``(potential, volume, pressure_cv)`` series (eV, A^3, GPa)."""
     from ase.calculators.socketio import SocketClient
 
     address = f"tm_pimd_{os.getpid()}_{beads}"
-    lines = [str(len(atoms)), "# CELL(abcABC): 50.0 50.0 50.0 90.0 90.0 90.0 positions{angstrom} cell{angstrom}"]
+    box = "50.0 50.0 50.0" if pressure is None else " ".join(f"{x:.12f}" for x in atoms.cell.lengths())
+    lines = [str(len(atoms)), f"# CELL(abcABC): {box} 90.0 90.0 90.0 positions{{angstrom}} cell{{angstrom}}"]
     lines += [f"{s} {x:.12f} {y:.12f} {z:.12f}" for s, (x, y, z) in zip(atoms.get_chemical_symbols(), atoms.positions)]
     (tmp_path / "init.xyz").write_text("\n".join(lines) + "\n")
-    (tmp_path / "input.xml").write_text(_INPUT.format(stride=stride, steps=steps, seed=seed, address=address,
-                                                       beads=beads, temperature=temperature, timestep=timestep,
-                                                       tau=tau))
+    template = _INPUT if pressure is None else _NPT_INPUT
+    (tmp_path / "input.xml").write_text(template.format(stride=stride, steps=steps, seed=seed, address=address,
+                                                        beads=beads, temperature=temperature, timestep=timestep,
+                                                        tau=tau, pressure=pressure, tau_p=tau_p))
     sock = Path(f"/tmp/ipi_{address}")
     if sock.exists():
         sock.unlink()
@@ -90,12 +130,14 @@ def run_ipi(tmp_path, atoms, calc, beads, temperature, timestep, steps, tau, str
             else:
                 client_atoms = atoms.copy()
                 client_atoms.calc = calc
-                SocketClient(unixsocket=address).run(client_atoms)
+                SocketClient(unixsocket=address).run(client_atoms, use_stress=pressure is not None)  # virial
                 proc.wait(timeout=1200)
         finally:
             if proc.poll() is None:
                 proc.kill()
     data = np.loadtxt(tmp_path / "sim.out")
+    if pressure is not None:
+        return data[:, 1], data[:, 2], data[:, 3]
     return data[:, 1], data[:, 2]
 
 
@@ -153,3 +195,22 @@ def test_water_agrees_with_ipi(tmp_path):
                log_interval=5, seed=3)
     agree(np.mean([r.log["potential"] for r in res], axis=0), v_ipi, 400, 0.01)
     agree(np.mean([r.log["kinetic_cv"] for r in res], axis=0), k_ipi, 400, 0.01)
+
+
+@needs_ipi
+def test_npt_argon_agrees_with_ipi(tmp_path):
+    """LJ argon (32 atoms, 60 K, 0.2 GPa) at P = 4 (#65): ``CentroidBarostat`` (stochastic cell rescaling of the
+    centroids) and i-PI's Bussi-Zykova-Parrinello path-integral barostat sample the same isothermal-isobaric
+    ensemble, so the mean volume, potential and centroid-virial pressure agree."""
+    T, P, dt, tau, p0 = 60.0, 4, 4.0, 100.0, 0.2
+    ipi_steps, steps, walkers, stride = 40000, 10000, 8, 5
+    atoms = thermal_argon((2, 2, 2), T, seed=0)
+    v_ipi, vol_ipi, p_ipi = run_ipi(tmp_path, atoms, LJCalculator(), P, T, dt, ipi_steps, tau, stride=stride,
+                                    pressure=p0, tau_p=400.0)
+    res = pimd([thermal_argon((2, 2, 2), T, seed=i) for i in range(walkers)], LJModel(), beads=P, temperature=T,
+               timestep=dt, steps=steps, thermostat=PILE(tau), log_interval=stride, seed=4,
+               barostat=CentroidBarostat(pressure=p0, compressibility=0.3, tau=400.0))
+    discard = 400  # 10 ps of equilibration in each series
+    agree(np.concatenate([r.log["volume"][discard:] for r in res]), vol_ipi[discard:], 0, 0.002)
+    agree(np.concatenate([r.log["potential"][discard:] for r in res]), v_ipi[discard:], 0, 0.002)
+    agree(np.concatenate([r.log["pressure_cv"][discard:] for r in res]), p_ipi[discard:], 0, 0.0)

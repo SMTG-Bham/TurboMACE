@@ -27,7 +27,7 @@ Hardware evidence for CUDA and HIP is recorded in the qualification reports, not
 | Exact radial MLP | **yes** | **yes** | **yes** | **yes**: also the fallback, with a warning, when the spline tables exceed `spline_mem_budget` |
 | Polar models (long-range electrostatics) | **yes**: also mace-torch's box around an open structure (`mixed_periodic`, `molecule_in_box`, and `pbc`, `slab` by default, #511) | **yes**: tiled up to the long-range stage; an open structure in mace-torch's box raises `ValueError` (under `pbc`, `slab` use `polar_open_cell='given'`) | **no**: not in the HIP build; loading a polar model raises `ValueError` naming the first polar op (#355) | **yes**: the six polar ops run on the host in fp64, synchronising the GPU before each |
 | Sum of independent potentials (compute, MD, relaxation) | **yes** | **yes**: single device | **no**: CPU and CUDA only | **no**: CPU and CUDA only |
-| Fixed-charge Ewald, PME and DSF potentials | **yes** | **yes**: single device | **no**: CPU and CUDA only | **no**: CPU and CUDA only |
+| Fixed-charge Ewald, PME and DSF potentials (compute, MD, relaxation) | **yes** | **yes**: single device | **no**: CPU and CUDA only | **no**: CPU and CUDA only |
 | D3(BJ) / D4 dispersion | **yes**: host, fp64 | **yes**: on the GPU | **partial**: host fp64 correction on host-array and CPU-tensor calls; resident tensors raise | **yes**: host fp64 correction, also for `mps` tensors |
 | Models outside the exporter's set: harmonics above l = 6, classes other than MACE, ScaleShiftMACE and PolarMACE, polar multipoles above l = 1, splined GTO integrals | **no**: the exporter raises | **no**: the exporter raises | **no**: the exporter raises | **no**: the exporter raises |
 | Joint embeddings (charge, spin) | **yes**: per-atom features from `atoms.arrays` (#431) | **yes**: per-atom features from `atoms.arrays` (#431), not with `domains=` | **yes** | **yes**: per-atom rows |
@@ -52,6 +52,7 @@ Hardware evidence for CUDA and HIP is recorded in the qualification reports, not
 | Feature | CPU | CUDA | HIP (experimental) | Metal |
 | --- | --- | --- | --- | --- |
 | ASE calculator, `compute(atoms)` | **yes** | **yes** | **yes**: host neighbour lists | **yes** |
+| Per-atom virials: `compute(atom_virial=True)`, ASE `stresses`, torch-sim `per_atom_stresses` (#477) | **partial**: polar models and dispersion corrections raise `ValueError` | **partial**: as on the CPU | **no**: `NotImplementedError` | **no**: `NotImplementedError`; the ASE calculator does not list `stresses` |
 | Batched MD and relaxation | **yes** | **yes**: state on the GPU | **no**: `NotImplementedError`; use the ASE calculator | **yes**: float32 `mps` state from 1024 atoms per call (MD), 6144 (relaxation) and 192 (BFGS); float64 host state below that, for polar models and for the components without an `mps` path (`TM_METAL_STATE`) |
 | Path-integral MD | **yes** | **yes** | **no**: `NotImplementedError`: not qualified on AMD (#269) | **yes**: state on the host; polar models rejected on every backend |
 | Vibrations and phonons | **yes** | **yes** | **yes**: host-batched forces | **yes** |

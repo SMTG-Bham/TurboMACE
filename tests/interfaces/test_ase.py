@@ -25,6 +25,48 @@ def test_ase_calculator_matches_mace():
                                    rtol=0, atol=1e-10)
 
 
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_ase_per_atom_stresses(precision):
+    """``"stresses"`` (#477): ASE's per-atom stress, Voigt ``(N, 6)``, ``compute``'s per-atom virials over the cell
+    volume, summing to ``get_stress()`` (the convention of ASE's Lennard-Jones calculator) and equal to mace-torch's
+    ``stresses``; asking for them leaves the other results unchanged; an open structure has none."""
+    from ase.calculators.calculator import PropertyNotImplementedError
+    from ase.stress import full_3x3_to_voigt_6_stress
+
+    model = make_model()
+    tm = load(export_model(model), radial="exact", precision=precision)
+    tol = 1e-12 if precision == "fp64" else 1e-5
+    at = sample_structures()[0].copy()
+    at.calc = TurboMACECalculator(tm)
+    assert "stresses" in at.calc.implemented_properties
+    s = at.get_stresses()
+    assert s.shape == (len(at), 6)
+    stress = at.get_stress()
+    scale = max(1e-3, float(np.abs(stress).max()))
+    np.testing.assert_allclose(s.sum(0), stress, rtol=0, atol=1e-11 * scale)
+    ref = tm.compute(at, atom_virial=True)
+    np.testing.assert_allclose(s, full_3x3_to_voigt_6_stress(ref["atom_virial"]) / at.get_volume(), rtol=0,
+                               atol=tol * scale)
+    plain = at.copy()
+    plain.calc = TurboMACECalculator(tm)
+    np.testing.assert_array_equal(plain.get_forces(), at.get_forces())
+    np.testing.assert_array_equal(plain.get_stress(), stress)
+    assert plain.get_potential_energy() == at.get_potential_energy()
+    if precision == "fp64":
+        from mace.calculators import MACECalculator
+
+        import torch  # noqa: F401  (mace-torch's calculator needs it imported)
+
+        theirs = at.copy()
+        theirs.calc = MACECalculator(models=[model], device="cpu", default_dtype="float64",
+                                     compute_atomic_stresses=True)
+        np.testing.assert_allclose(s, theirs.get_stresses(), rtol=0, atol=1e-10 * scale)
+    open_ = sample_structures()[2].copy()
+    open_.calc = TurboMACECalculator(tm)
+    with pytest.raises(PropertyNotImplementedError):
+        open_.get_stresses()
+
+
 @pytest.fixture(scope="module")
 def embedded_tm():
     return load(export_model(make_model(embedding=True)), radial="exact")
@@ -78,6 +120,36 @@ def test_ase_removed_feature_reverts_to_default(embedded_tm):
     expected = embedded_tm.compute(atoms)["energy"]
     assert abs(expected - before) > 1e-8
     assert atoms.get_potential_energy() == pytest.approx(expected, abs=1e-12)
+
+
+def test_ase_reads_features_once_per_calculation(embedded_tm, monkeypatch):
+    """A step that moves the atoms reads the features from ``atoms.info`` twice (the calculation, then the check of
+    the cached result), not four times; features changed together with the positions are still used (#522)."""
+    import turbomace.ase as tase
+    import turbomace.embedding as emb
+
+    atoms = sample_structures()[2]
+    atoms.info["total_charge"] = 1.0
+    atoms.calc = TurboMACECalculator(embedded_tm)
+    atoms.get_forces()
+    reads = []
+    real = emb.features_from_atoms
+
+    def counted(*args):
+        reads.append(1)
+        return real(*args)
+
+    monkeypatch.setattr(emb, "features_from_atoms", counted)
+    monkeypatch.setattr(tase, "features_from_atoms", counted)
+    atoms.positions[0, 0] += 0.01
+    atoms.info["total_charge"] = -1.0
+    forces = atoms.get_forces()
+    energy = atoms.get_potential_energy()
+    assert len(reads) == 2
+    monkeypatch.undo()
+    fresh = embedded_tm.compute(atoms)
+    assert energy == pytest.approx(fresh["energy"], abs=1e-12)
+    np.testing.assert_allclose(forces, fresh["forces"], rtol=0, atol=1e-12)
 
 
 def test_ase_snapshot_refreshed_in_place_equals_a_copy(monkeypatch):
