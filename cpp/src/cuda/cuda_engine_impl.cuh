@@ -62,6 +62,24 @@
 #endif
 
 namespace turbomace {
+// Shares of the room near the capacity limit that the tile growth may use: estimated on the first call
+// (TM_TILE_GROW_SHARE), measured at the end of a call on the next (TM_TILE_REGROW_SHARE). 0.9 each (#500; 0.5 before:
+// 25.44M atoms fp32 then ran 4k-row tiles where 8k fit, 89.6 instead of 84.6 s per call; the capacity is unchanged).
+inline double tile_grow_share() {
+  static const double v = [] {
+    const char* e = std::getenv("TM_TILE_GROW_SHARE");
+    return e && *e ? std::atof(e) : 0.9;
+  }();
+  return v;
+}
+inline double tile_regrow_share() {
+  static const double v = [] {
+    const char* e = std::getenv("TM_TILE_REGROW_SHARE");
+    return e && *e ? std::atof(e) : 0.9;
+  }();
+  return v;
+}
+
 namespace TM_NS {
 using fp = TM_REAL;  // feature / activation type of this build (geometry and outputs stay float64)
 
