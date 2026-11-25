@@ -3,7 +3,8 @@
 import numpy as np
 
 from ._batching import _dispersion_charges, _dispersion_inputs, _polar_inputs
-from ._driver_graph import build_graph, graph_inputs
+from ._driver_graph import build_graph, graph_inputs, note_rebuild_oom
+from ._memory import _is_oom
 from .embedding import driver_features, select_features
 
 
@@ -41,7 +42,8 @@ class BatchedEvaluator:
     def evaluate(self, batch, positions, cell, *, rebuild, virial, cache=None, out=None,
                  reserve=None, reserve_bytes=0, forces=True, node_energy=False):
         tm = self.model
-        if rebuild or batch.nl is None:
+        rebuilt = rebuild or batch.nl is None
+        if rebuilt:
             batch.nl = None
             batch.nl = build_graph(
                 tm,
@@ -67,17 +69,22 @@ class BatchedEvaluator:
             kw["node_energy"] = True
         if reserve is not None:
             reserve.update(batch, batch.n_atoms, reserve_bytes)
-        return tm.compute_torch(
-            positions.contiguous(),
-            batch.species,
-            batch.system32,
-            *edges,
-            len(batch.counts),
-            graph["version"],
-            forces=forces,  # False: energy only (MonteCarloBarostat trials, #117)
-            virial=virial,
-            **kw,
-        )
+        try:
+            return tm.compute_torch(
+                positions.contiguous(),
+                batch.species,
+                batch.system32,
+                *edges,
+                len(batch.counts),
+                graph["version"],
+                forces=forces,  # False: energy only (MonteCarloBarostat trials, #117)
+                virial=virial,
+                **kw,
+            )
+        except RuntimeError as exc:
+            if rebuilt and _is_oom(exc):  # the caller backs off as before; later rebuilds release first (#499)
+                note_rebuild_oom(tm, batch.n_atoms)
+            raise
 
 
 class DistributedEvaluator:
