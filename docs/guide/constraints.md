@@ -306,23 +306,38 @@ the constrained enthalpy, and the relaxation stops at a cell where the model's o
 For the same reason FixCartesian, FixedLine and FixedPlane make the path matter under shear (where an atom ends up
 depends on how the cell got there), and the line-search optimisers (`LBFGSLineSearch`, `BFGSLineSearch`), which
 assume an exact gradient, are not verified with these constraints under a variable cell.
-A restraint strong enough to hold the structure against its cell can make such a relaxation run away: in an 8-atom
-argon cell with a stretched spring between two atoms, ASE's `LBFGS` and `BFGS` with `FrechetCellFilter` grew the
-volume 3 and 1500 times in 2000 steps, and TurboMACE stops the structure as failed at its volume guard.
+Such a relaxation can run away where the restraints matter for the cell. Measured on an 8-atom Lennard-Jones argon
+cell with a stretched spring between two atoms and a pulling force on two others (`k = 0.5`, `rt = 3`,
+`f_ext = 0.02`): ASE's `LBFGS` and `BFGS` with `FrechetCellFilter` grew the volume 3 and 1500 times in 2000 steps
+without converging, and TurboMACE's `LBFGS`, `FIRE` and `BFGS` with `ExpCell` stopped it as failed at the volume
+guard.
 `TM_RELAX_RESTRAINT_VIRIAL=1` adds the virial of the atom-pair restraints (`Hookean` between atoms and
 `ExternalForce`) to the cell gradient again, as from #559 until this change: the relaxation then minimises the
 enthalpy including the restraint energy (that argon cell converges in 16 L-BFGS steps; a spring to a point has no
 such virial and adds nothing).
 
-Checked against ASE 3.29 with the TurboMACE ASE calculator on the same model (`tests/constraints/test_constraints.py`):
-with each constraint, steepest descent and BFGS take ASE's steps to rounding (2e-15 Angstrom with `UnitCell`, 5e-13
-with `FrechetCell` over the steps compared), and BFGS on Lennard-Jones argon reaches ASE's end points in the same
-number of steps. Two differences from ASE remain, both as at a fixed cell. `FixBondLengths` and `FixInternals` use unit
-weights in a relaxation, where ASE weights them by the masses, so they take ASE's steps only for equal masses (the end
-point does not depend on the weights). ASE's `FixInternals` also removes the whole structure's rigid translations
-and rotations from the forces, which TurboMACE's does not (in a periodic structure at a given cell a rotation is not a
-symmetry); without that projection ASE takes TurboMACE's steps to 5e-11 Angstrom, with it the first step already
-differs by 4e-3 Angstrom, and the two can end at different structures.
+Checked against ASE 3.29 with the TurboMACE ASE calculator on the same synthetic MACE model, one constraint type at a
+time on a 16-atom periodic structure with equal masses (`tests/constraints/test_constraints.py`): steepest descent
+takes ASE's steps for every constraint except `FixInternals` (6 steps, 2e-15 Angstrom with `UnitCell` and 5e-13 with
+`FrechetCell`, whose `logm`/`expm` round trip adds rounding), and so does BFGS with `UnitCell` (20 steps, 6e-13
+Angstrom). BFGS on Lennard-Jones argon reaches ASE's end points with both filters, in the same number of steps and
+4e-11 Angstrom apart, except `FrechetCell` with `FixedPlane`, which stopped one step before ASE (6e-5 Angstrom
+apart, within the threshold). Differences from ASE that remain, all as at a fixed cell:
+
+- `FixBondLengths`, `FixInternals` and the position steps of `FixCom` use unit weights in a relaxation, where ASE
+  weights them by the masses (and shifts the atoms uniformly for `FixCom`), so they take ASE's steps only for equal
+  masses; the constrained minimum does not depend on the weights.
+- ASE's `FixInternals` also removes the whole structure's rigid translations and rotations from the forces, which
+  TurboMACE's does not (in a periodic structure at a given cell a rotation is not a symmetry). Without that
+  projection ASE takes TurboMACE's steps to 5e-11 Angstrom; with it the first step already differs by 4e-3 Angstrom
+  (reasoned, not measured: the two may then end at different structures).
+- ASE applies several constraints on one structure in one pass, TurboMACE alternates the projections until they
+  agree (only combinations that share atoms differ), and ASE takes the minimum image of the anchor of a `Hookean`
+  spring to a point, TurboMACE the plain difference.
+
+`FixSymmetry` together with a Cartesian-step constraint is symmetrised in Cartesian coordinates with the starting
+structure's operations, which is exact while the cell's deformation keeps the symmetry (the default
+`adjust_cell=True` symmetrises it).
 
 `StrainCell` moves only the cell (the atoms keep their fractional coordinates, as ASE's `StrainFilter`, which never
 applies position constraints). Fixed atoms, components, lines, planes and the centre of mass hold trivially there,

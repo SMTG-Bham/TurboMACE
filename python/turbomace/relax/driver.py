@@ -1235,9 +1235,10 @@ def _constrain_cartesian(b: _Batch, cons, s_old, s_new):
     (``UnitCellFilter``, ``FrechetCellFilter``) do it (#514): ``set_cell(..., scale_atoms=True)`` moves every atom
     with the new cell, to ``x_old = F s_old``, then ``set_positions(F s_new)`` applies the constraints to the rest of
     the step, from ``x_old`` at the new cell. ``b.x_cell`` is the new cell variable; returns the reference-frame
-    positions with the Cartesian correction mapped back, ``s_new + F^-1 (x - F s_new)``. Costs one deformation
-    gradient and its inverse per system, three ``N x 3`` products and two ``N x 3`` buffers per step, only for
-    batches with such constraints."""
+    positions with the Cartesian correction mapped back, ``s_new + F^-1 (x - F s_new)``. Costs a deformation gradient
+    and its inverse per system, two ``N x 3 x 3`` gathers, three ``N x 3`` products and a few ``N x 3`` temporaries per
+    step, only for batches with such constraints (Lennard-Jones argon, ExpCell, FIRE, 16 Ice Lake threads: 5.65
+    against 5.03 ms per step at 256 atoms, 11.85 against 11.02 at 2048, with FixCartesian instead of FixAtoms)."""
     f_def = b.cellf.deformation(b.x_cell, b.cf)
     cell = b.ref_cell @ f_def.transpose(-1, -2)
     f_atoms = f_def[b.system]

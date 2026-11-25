@@ -508,6 +508,7 @@ def _variable_cell_cases(at, cut=1.7, k=1.0, rt=1.0, k_point=2.0, offset=(0.3, -
     """Name -> (TurboMACE constraints, a function returning ASE's equivalents)."""
     from ase.constraints import ExternalForce as AseExternalForce
     from ase.constraints import FixCartesian as AseFixCartesian
+    from ase.constraints import FixCom as AseFixCom
     from ase.constraints import FixedLine as AseFixedLine
     from ase.constraints import FixInternals as AseFixInternals
     from ase.constraints import Hookean as AseHookean
@@ -518,6 +519,7 @@ def _variable_cell_cases(at, cut=1.7, k=1.0, rt=1.0, k_point=2.0, offset=(0.3, -
     point = at.positions[a] + np.asarray(offset)
     return {
         "FixAtoms": ([FixAtoms([a, e])], lambda: [AseFixAtoms([a, e])]),
+        "FixCom": ([FixCom()], lambda: [AseFixCom()]),
         "FixCartesian": ([FixCartesian([a, e], (True, False, True))],
                          lambda: [AseFixCartesian([a, e], (True, False, True))]),
         "FixedLine": ([FixedLine([a, e], (1, 1, 0))], lambda: [AseFixedLine([a, e], (1, 1, 0))]),
@@ -582,6 +584,8 @@ def _check_holds(name, cons, frames):
         if name == "FixAtoms":
             assert np.abs(np.linalg.solve(cell.T, p[list(c.indices)].T).T
                           - np.linalg.solve(c0.T, p0[list(c.indices)].T).T).max() < 1e-12
+        elif name == "FixCom":  # equal masses: the centre of the positions, in fractional coordinates
+            assert np.abs(np.linalg.solve(cell.T, p.mean(0)) - np.linalg.solve(c0.T, p0.mean(0))).max() < 1e-12
         elif name == "FixCartesian":
             assert np.abs((p - y)[list(c.indices)][:, list(c.mask)]).max() < 1e-12
         elif name == "FixedLine":
@@ -602,7 +606,7 @@ def _check_holds(name, cons, frames):
     assert np.abs(frames[-1][1] - c0).max() > 1e-4  # the cell moved
 
 
-VC_CASES = ["FixAtoms", "FixCartesian", "FixedLine", "FixedPlane", "FixBondLengths", "FixInternals", "Hookean-point",
+VC_CASES = ["FixAtoms", "FixCom", "FixCartesian", "FixedLine", "FixedPlane", "FixBondLengths", "FixInternals", "Hookean-point",
             "pair-restraints"]
 
 
@@ -660,8 +664,9 @@ def test_variable_cell_constraints_bfgs_follows_ase(name, mace):
 @pytest.mark.parametrize("cell_cls", [UnitCell, FrechetCell])
 def test_variable_cell_constrained_minima_match_ase(cell_cls):
     """#514: LJ argon (32 atoms, all of the same mass) relaxed to fmax 1e-4 with BFGS and each constraint reaches ASE's
-    end point (BFGS with UnitCellFilter / FrechetCellFilter): the same step counts give 1e-11 Angstrom (one case ends
-    a step earlier, within the threshold: 6e-5 Angstrom). FixInternals is left out (ASE's rigid-body projection)."""
+    end point (BFGS with UnitCellFilter / FrechetCellFilter): with the same step counts 4e-11 Angstrom apart (measured;
+    FrechetCell with FixedPlane ended one step earlier than ASE, within the threshold: 6e-5 Angstrom). FixInternals
+    is checked alone (ASE's differs by its rigid-body projection): it converges with its coordinates held."""
     import ase.filters
     from ase.optimize import BFGS as AseBFGS
 
@@ -672,7 +677,17 @@ def test_variable_cell_constrained_minima_match_ase(cell_cls):
     ase_filter = getattr(ase.filters, {UnitCell: "UnitCellFilter", FrechetCell: "FrechetCellFilter"}[cell_cls])
     cases = _variable_cell_cases(at, cut=4.2, k=0.2, rt=3.0, k_point=0.5, offset=(0.4, -0.3, 0.2), f_ext=0.01)
     for name, (cons, ase_cons) in cases.items():
-        if name == "FixInternals":
+        if name == "FixInternals":  # TurboMACE alone: converged, the coordinates held, the cell relaxed
+            from turbomace.constraints import internal_coordinate
+
+            r = Relaxation(LJModel(), optimizer=BFGS(), cell=cell_cls(), constraints=cons).run(at.copy(), fmax=1e-4, steps=3000)
+            assert r.converged, name
+            c = cons[0]
+            for kind, items in (("bond", c.bonds), ("angle", c.angles_deg), ("dihedral", c.dihedrals_deg)):
+                for _, idx in items:
+                    diff = internal_coordinate(r.atoms, kind, idx) - internal_coordinate(at, kind, idx)
+                    assert abs((diff + 180) % 360 - 180) < 1e-7, (kind, idx, diff)
+            assert np.abs(r.atoms.cell.array - at.cell.array).max() > 1e-3
             continue
         ref = at.copy()
         ref.set_constraint(ase_cons())
@@ -697,6 +712,32 @@ def test_variable_cell_cartesian_step_only_where_needed():
         bc = BatchConstraints.build(bound, np.array([0]), 1, torch.device("cpu"), torch.ones(len(at)),
                                     torch.as_tensor(at.get_masses()))
         assert bc.cartesian_steps is cartesian, cons
+
+
+def test_variable_cell_constraints_batch_like_single_runs():
+    """#514: structures of different sizes with different constraints (Cartesian-step ones, fixed atoms only, none)
+    relaxed together with UnitCell and refills give their single runs: each system's step uses its own deformation
+    gradient and cell. Not bit for bit: the Cartesian step is taken for the whole batch once one structure needs it, so
+    a FixAtoms-only structure goes through the change of frame there."""
+    rng = np.random.default_rng(3)
+    structures, cons = [], []
+    for i, (reps, c) in enumerate([((1, 1, 1), [FixedLine([0], (1, 1, 0))]), ((2, 1, 1), [FixBondLengths([(0, 1)])]),
+                                   ((1, 1, 2), [FixAtoms([0])]), ((2, 2, 1), [FixCartesian([1], (True, False, False))]),
+                                   ((1, 2, 1), None)]):
+        at = bulk("Ar", "fcc", a=5.3, cubic=True) * reps
+        at.rattle(0.08, seed=i)
+        at.set_cell(at.cell @ (np.eye(3) + 0.02 * rng.normal(size=(3, 3))), scale_atoms=True)
+        structures.append(at)
+        cons.append(c)
+    alone = [Relaxation(LJModel(), optimizer=LBFGS(), cell=UnitCell(), constraints=c or []).run(a.copy(), fmax=1e-4)
+             for a, c in zip(structures, cons)]
+    res, st = Relaxation(LJModel(), optimizer=LBFGS(), cell=UnitCell(), constraints=cons, max_atoms=24,
+                         refill="eager").run([a.copy() for a in structures], fmax=1e-4, return_stats=True)
+    assert st.refills >= 1
+    for a, b in zip(alone, res):
+        assert a.converged and b.converged and a.steps == b.steps
+        assert np.abs(a.atoms.positions - b.atoms.positions).max() < 1e-9
+        assert np.abs(a.atoms.cell.array - b.atoms.cell.array).max() < 1e-9
 
 
 # ---------------------------------------------------------------- FixSymmetry
