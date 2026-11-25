@@ -540,8 +540,9 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
     barostat : CentroidBarostat, optional
         Isotropic constant pressure by stochastic cell rescaling of the centroids (#65,
         :mod:`turbomace.pimd.barostat`): the cells change, the log gets the pressure, stress and ``volume``
-        (:data:`LOG_NPT_DTYPE`) and the frames their cells. Fully periodic walkers only; not with fixed atoms,
-        ``freeze_centroid``, ``constrain_centroid``, a bias or ``contraction``.
+        (:data:`LOG_NPT_DTYPE`) and the frames their cells. With a ``bias``, the barostat's pressure adds the bias's
+        ``dB/dstrain`` once (the logged ``pressure_cv`` stays the model's). Fully periodic walkers only; not with
+        fixed atoms, ``freeze_centroid``, ``constrain_centroid`` or ``contraction``.
     exchange : ReplicaExchange, optional
         Replica exchange between walkers of one structure (#526, :mod:`turbomace.pimd.exchange`): a temperature
         ladder (walkers at different temperatures, no bias), or umbrella windows (one temperature, a
@@ -616,7 +617,8 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
         ``"trotter"`` or ``"eco"``, ``"eco"`` without a positive finite ``omega_max``, ``omega_max`` with
         ``"trotter"``, ``kinetic_cv_tensors`` without ``trajectory_interval``, ``log_stress`` with fixed atoms,
         ``freeze_centroid`` or ``constrain_centroid``, or a barostat with an isolated walker, fixed atoms,
-        ``freeze_centroid``, ``constrain_centroid``, a bias or ``contraction``, or replica exchange between
+        ``freeze_centroid``, ``constrain_centroid`` or ``contraction`` (or a bias that returns no ``dB/dstrain``),
+        or replica exchange between
         walkers that differ in atoms, masses or cell, with repeated temperatures (or windows at different
         temperatures), with a bias other than a ``DistanceRestraint``, or with the features it refuses, or
         ``FixCom`` on a single atom, with fixed atoms, a barostat, ``freeze_centroid`` or ``constrain_centroid``,
@@ -718,7 +720,7 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
         if getattr(tm, "is_metal", False):  # its graph search keeps the cell it was built with
             raise NotImplementedError("a barostat is not supported with Metal models yet")
         refused = [name for name, v in (("fixed atoms", fixed), ("freeze_centroid", freeze_centroid),
-                                        ("constrain_centroid", constrain_centroid), ("a bias", bias),
+                                        ("constrain_centroid", constrain_centroid),
                                         ("contraction", contraction)) if v is not None]
         if refused:
             raise ValueError(f"a barostat is not supported with {', '.join(refused)}")
@@ -790,7 +792,9 @@ class _StepGraphs:
     momenta, the force buffers, the thermostat heat and the device step counter, which sets the noise), and replayed
     every later step: the same kernels on the same memory, so the same bits, for one launch. The first call of each
     half step runs directly and is captured for the next; a new set of tensors (walkers dropped, a restart) captures
-    again. ``TM_PIMD_GRAPH=0`` runs everything directly (A/B)."""
+    again. ``extra`` are tensors the half step also writes in place without taking them as arguments (a barostat's
+    cells, #65): they are part of the key, and the warm-up before a capture restores them, since it runs the step on
+    copies of the arguments only. ``TM_PIMD_GRAPH=0`` runs everything directly (A/B)."""
 
     def __init__(self, device):
         import os
@@ -803,19 +807,19 @@ class _StepGraphs:
     def clear(self):
         self.entries = {}
 
-    def run(self, name, fn, tensors):
+    def run(self, name, fn, tensors, extra=()):
         if not self.enabled:
             fn(*tensors)
             return
-        key = tuple(t.data_ptr() for t in tensors)
+        key = tuple(t.data_ptr() for t in tensors + tuple(extra))
         entry = self.entries.get(name)
         if entry is not None and entry[0] == key:
             entry[1].replay()
             return
         fn(*tensors)  # this step runs directly; the graph serves the next ones
-        self.entries[name] = (key, self._capture(name, fn, tensors))
+        self.entries[name] = (key, self._capture(name, fn, tensors, extra))
 
-    def _capture(self, name, fn, tensors):
+    def _capture(self, name, fn, tensors, extra=()):
         import torch
 
         from .._graphed import capture
@@ -826,7 +830,10 @@ class _StepGraphs:
         warm = None
         if name not in self.warm:  # lazy per-stream state (cuBLAS workspaces) on copies, not the run's tensors
             def warm():
+                kept = [t.clone() for t in extra]
                 fn(*[t.clone() for t in tensors])
+                for t, k in zip(extra, kept):
+                    t.copy_(k)
                 self.warm.add(name)
         return capture(lambda: fn(*tensors), self.side, self.pool, warm=warm)
 
@@ -954,6 +961,9 @@ class _Run:
         self.E = self.forces.energy.view(self.P, st.W)  # the adapter's buffers, rewritten by every force call
         self.F = self.forces.forces.view(self.P, st.A, 3)
         self.Fb = torch.zeros((st.A, 3), dtype=torch.float64, device=st.device)  # bias force on each centroid
+        # dB/dstrain of each walker's bias, which the barostat's pressure adds once (#65)
+        self.Sb = (torch.zeros((st.W, 3, 3), dtype=torch.float64, device=st.device)
+                   if self.baro is not None and self.bias is not None else None)
         self.fmask = None if self.freeze is None else torch.as_tensor(
             np.concatenate([self.freeze[int(i)] for i in st.walker_ids]).astype(np.float64), device=st.device)
         self.free = self.qfix = None  # fixed atoms (#527): 1 for free coordinates, and the fixed ones' positions
@@ -1030,6 +1040,7 @@ class _Run:
                                if keep else np.zeros(0, dtype=np.int64), dtype=torch.int64, device=st.device)
         heat, E, F, Fb, B = self.heat[widx], self.E[:, widx], self.F[:, aidx], self.Fb[aidx], self.B[widx]
         Wv = None if self.Wv is None else self.Wv[:, widx]
+        Sb = None if self.Sb is None else self.Sb[widx]
         if self.bias is not None:
             self.bias.drop(bad_walkers)
         self.state = st.select(keep)
@@ -1042,6 +1053,8 @@ class _Run:
             self.B = B
             if Wv is not None:
                 self.Wv.copy_(Wv)
+            if Sb is not None:
+                self.Sb.copy_(Sb)
 
     # ------------------------------------------------------------------ the half steps (captured on CUDA)
     def _o_fn(self, p, heat, counter):
@@ -1113,14 +1126,16 @@ class _Run:
 
     def _rescale_cells(self, q, n_t):
         """The barostat's step (#65, :mod:`turbomace.pimd.barostat`): ``d eps`` of every walker from its
-        centroid-virial pressure at the configuration of the last force call (still the current one), then the cell
-        and the centroids (every bead of an atom by the same vector) scaled by ``exp(d eps / 3)``."""
+        centroid-virial pressure at the configuration of the last force call (still the current one), with a bias's
+        ``dB/dstrain`` added once, then the cell and the centroids (every bead of an atom by the same vector) scaled by
+        ``exp(d eps / 3)``."""
         import torch
 
         st = self.state
         volume = st.cells.det().abs()  # every walker is periodic: no host mask inside a captured graph
         k = st.walker_sum(kinetic_cv_tensors(st, self.F)).diagonal(dim1=1, dim2=2).sum(1)
-        p_cv = (2.0 * k - self.Wv.mean(0).diagonal(dim1=1, dim2=2).sum(1)) / (3.0 * volume)
+        w = self.Wv.mean(0) if self.Sb is None else self.Wv.mean(0) + self.Sb
+        p_cv = (2.0 * k - w.diagonal(dim1=1, dim2=2).sum(1)) / (3.0 * volume)
         xi = normals_tagged(self.wkeys, counter_tag(self.seedtag, n_t), BAROSTAT)[:, 0]
         mu = torch.exp(self.baro.deps(p_cv, volume, st.kt(), self.dt, xi) / 3.0)
         q.add_(((mu[st.walker] - 1.0)[:, None] * q.mean(0))[None])
@@ -1201,14 +1216,18 @@ class _Run:
         st = self.state
         return (st.q, st.p, self.F, self.Fb, self.heat_atom, self.n_t)
 
+    def _written(self):
+        """What the half steps write besides their arguments: a barostat's cells and the force adapter's copy."""
+        return () if self.baro is None else (self.state.cells, self.forces.cells)
+
     def _pre(self):
         t0 = self._tick()
-        self.graphs.run("pre", self._pre_fn, self._tensors())
+        self.graphs.run("pre", self._pre_fn, self._tensors(), self._written())
         self._tock("propagation", t0)
 
     def _post(self):
         t0 = self._tick()
-        self.graphs.run("post", self._post_fn, self._tensors())
+        self.graphs.run("post", self._post_fn, self._tensors(), self._written())
         self._tock("propagation", t0)
 
     @property
@@ -1225,9 +1244,13 @@ class _Run:
         if self.bias is None:
             return
         t0 = self._tick()
-        B, Fb, _ = self.bias.evaluate(step, self.state, checkpoint, centroids=centroids)
+        B, Fb, Sb = self.bias.evaluate(step, self.state, checkpoint, centroids=centroids)
         self.B = B
         self.Fb.copy_(Fb)
+        if self.Sb is not None:
+            if Sb is None:
+                raise ValueError(f"{type(self.bias).__name__} returned no dB/dstrain, which a barostat needs")
+            self.Sb.copy_(Sb)
         self._tock("bias", t0)
 
     def _bias_commit(self, step):
@@ -1361,6 +1384,8 @@ class _Run:
                               alive=np.array([i not in failed for i in self.all_ids]))
             self.B = torch.as_tensor(arrays["bias_energy"], device=dev)  # the bootstrap's forces are discarded
             self.Fb.copy_(torch.as_tensor(arrays["bias_forces"], device=dev))
+            if self.Sb is not None:
+                self.Sb.copy_(torch.as_tensor(arrays["bias_strain"], device=dev))
         self.forces.rebuild(st, wrap=False)
         self.plan = {"s": st.step, "b": 0.0, "reb": st.step, "iv": 0, "g": 0.0}
         if self.stats is not None:
@@ -1504,6 +1529,8 @@ class _Run:
                   "bias_energy": self.B, "bias_forces": self.Fb}
         if self.virial:
             arrays["strain"] = self.Wv  # the barostat's next step needs the last configuration's (#65)
+        if self.Sb is not None:
+            arrays["bias_strain"] = self.Sb
         arrays = {k: v.detach().cpu().numpy() for k, v in arrays.items()}
         if self.exchange is not None:
             arrays["ex_counts"] = np.array([[self.ex_attempts[int(w)], self.ex_accepted[int(w)]]

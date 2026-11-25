@@ -32,7 +32,12 @@ and step. The step uses the forces and strain derivative of the configuration it
 :class:`turbomace.md.CRescale`, they are not recomputed after it (the next force call, after the free ring-polymer
 step, is at the new cell).
 
-Isotropic, unbiased and fully periodic only, on the CPU and CUDA (not Metal models). The extended quantity
+**A centroid bias** ``B(qbar)`` enters the density once, as ``exp(-beta B)`` (it is ``P B`` in ``H_P + P B``, sampled
+at ``exp(-beta (H_P + P B)/P)``). At fixed fractional centroids ``d B / d eps = (1/3) tr(dB/dstrain)``, so the
+barostat's pressure is ``P_cv - tr(dB/dstrain)/(3 V)``, with the ``dB/dstrain`` every bias returns (PLUMED's virial).
+The logged ``pressure_cv`` stays the model's.
+
+Isotropic and fully periodic only, on the CPU and CUDA (not Metal models). The extended quantity
 ``conserved`` does not include the barostat's exchange of energy, so it is not conserved under the barostat.
 """
 

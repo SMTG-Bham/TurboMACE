@@ -556,7 +556,12 @@ res.log["volume"], res.log["pressure_cv"], res.trajectory_cells
   cells (`trajectory_cells`, and `read_trajectory`'s `cells`); `atoms` has the final cell. The model's strain
   derivative is evaluated at every step. The neighbour lists keep integer images and are rebuilt when the strain
   since the last rebuild uses up the skin.
-- **Not with:** Metal models, isolated walkers, fixed atoms, `freeze_centroid`, `constrain_centroid`, biases, `Contraction`,
+- **With a bias:** a centroid bias `B` (a `DistanceRestraint` or `PlumedBias`) enters the sampled density once, as
+  `exp(-beta B)` (it is `P B` in `H_P + P B`), so the barostat's pressure adds its strain derivative once:
+  `P_cv - tr(dB/dstrain) / (3 V)`, from the `dB/dstrain` the bias returns (PLUMED's virial; PLUMED gets the current
+  cell at every step). The logged `pressure_cv` stays the model's. A custom `CentroidBias` must return
+  `dB/dstrain`. The checkpoint keeps the bias's last strain derivative.
+- **Not with:** Metal models, isolated walkers, fixed atoms, `freeze_centroid`, `constrain_centroid`, `Contraction`,
   Takahashi-Imada reweighting, or the RPMD and isotope drivers (they refuse it). Anisotropic cells are not
   supported. `conserved` does not include the barostat's exchange of energy, so it is not conserved under the
   barostat.
@@ -568,7 +573,12 @@ res.log["volume"], res.log["pressure_cv"], res.trajectory_cells
   have final logged potentials equal to fresh evaluations of their final beads in their final cells; restarts and
   runs extended from a
   checkpoint continue bit for bit (without neighbour lists; to rounding with them, as above); speculative chunks
-  give the single-step bits.
+  give the single-step bits. With two atoms of an ideal gas held together by a `DistanceRestraint`, the volume has
+  the shape-`N` gamma distribution (mean `N kB T / P0`; without the bias's virial it would be `(N+1) kB T / P0`), and
+  biased runs restart bit for bit. Against i-PI's Bussi-Zykova-Parrinello path-integral barostat on the same LJ
+  argon crystal (32 atoms, 60 K, 0.2 GPa, P = 4): volume 1221.1 +- 1.5 against 1222.3 +- 0.3 A^3, potential
+  -1.5057 +- 0.0010 against -1.5044 +- 0.0014 eV, `pressure_cv` 0.2017 +- 0.0024 against 0.2004 +- 0.0005 GPa.
+  CUDA runs follow the CPU engine, with and without a bias.
 
 ### Kinetic-energy tensors
 
@@ -1159,7 +1169,7 @@ print(np.diag(pmf.overlap, 1))                      # neighbour overlap; below ~
 
 `turbomace-ipi` (or `python -m turbomace.ipi`, or `turbomace.ipi.serve` from Python) answers an i-PI server's force
 requests with a TurboMACE model, through ASE's implementation of i-PI's socket protocol. That gives i-PI's features
-that `turbomace.pimd` lacks (NPT barostats, PIGLET and other GLE thermostats, PIGS, replica exchange):
+that `turbomace.pimd` lacks (anisotropic and flexible-cell barostats, PIGLET and other GLE thermostats, PIGS):
 
 ```bash
 i-pi input.xml &                                    # <ffsocket mode='unix'><address>driver</address></ffsocket>
@@ -1255,5 +1265,5 @@ The tests check the following (see {doc}`../accuracy`):
 - **Metal:** bead energies, forces and strain derivatives of a crystal, a molecule and a lone atom match the CPU
   engine within the spline targets (1e-6 eV/atom, 1e-5 eV/A), in one call or one call per system, with per-bead
   or centroid lists; a 20-step run follows the CPU trajectory and restarts exactly (`tests/pimd/test_pimd_metal.py`).
-- **i-PI:** statistical agreement for the same potential (harmonic trap, and a water molecule with MACE-OFF23
-  small); i-PI is used as a black-box reference.
+- **i-PI:** statistical agreement for the same potential (harmonic trap, a water molecule with MACE-OFF23
+  small, and constant pressure on an LJ crystal); i-PI is used as a black-box reference.

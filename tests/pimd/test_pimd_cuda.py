@@ -246,9 +246,11 @@ def test_cuda_pile_g_follows_the_cpu_engine(synthetic):
         np.testing.assert_allclose(b.log["conserved"], a.log["conserved"], rtol=1e-9)
 
 
-def test_cuda_barostat_follows_the_cpu_engine(synthetic):
+@pytest.mark.parametrize("biased", [False, True])
+def test_cuda_barostat_follows_the_cpu_engine(synthetic, biased):
     """Constant-pressure runs (#65) on CUDA, with the barostat's step inside the captured half steps and the cell
-    changing under the neighbour lists, follow the CPU run."""
+    changing under the neighbour lists, follow the CPU run; with a centroid restraint, the step reads the bias's
+    strain derivative."""
     from turbomace import load
     from turbomace._testing import bulk_structures
     from turbomace.pimd import CentroidBarostat
@@ -256,6 +258,9 @@ def test_cuda_barostat_follows_the_cpu_engine(synthetic):
     crystal = bulk_structures(16, 1, (1, 6, 8), seed=2)[0]
     kw = dict(beads=4, temperature=300.0, timestep=0.25, steps=40, seed=1, log_interval=5, init="free",
               thermostat=PILE(tau=50.0), barostat=CentroidBarostat(pressure=1.0, compressibility=0.5, tau=100.0))
+    if biased:
+        r01 = crystal.get_distance(0, 1, mic=True)
+        kw["bias"] = DistanceRestraint(0, 1, r01 + 0.3, 5.0, pbc=True)
     cpu = pimd(crystal.copy(), load(synthetic), **kw)
     gpu = pimd(crystal.copy(), load(synthetic, device="cuda"), **kw)
     np.testing.assert_allclose(gpu.log["volume"], cpu.log["volume"], rtol=1e-9)

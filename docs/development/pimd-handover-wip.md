@@ -20,7 +20,7 @@ This note lists what still needs other hardware or a decision. Delete it once th
 | #530 | PILE-G | `a42de200` / `3ba89e44` |
 | #531 | deconvolution of Langevin broadening in spectra | `766724e2` / `4f46c7ea` |
 | #536 | kinetic isotope effects by PI-FEP: unbound, bound, along a collective variable; malonaldehyde example | `caa6441e` `a1548825` `9a7870b3` / `81df75a3` `f1bae3c1` `6ea7b6f0` |
-| #65 | isotropic constant-pressure PIMD (`CentroidBarostat`) | `2ece0176` / `a6694487` |
+| #65 | isotropic constant-pressure PIMD (`CentroidBarostat`); biased NPT and the i-PI comparison added at the merge into `main` | `2ece0176` / `a6694487` |
 | #535 | part 1 of 3: `quantum_excess_free_energy` from the classical limit | `ae19e6b6` / `ef0b9f3c` |
 | #526 | replica exchange: temperature ladders (internal modes rescaled) and umbrella windows | `09b5afd0` / `ef0b9f3c` |
 | #143 | ring-polymer instanton rates | `6307064a` / `ef0b9f3c` |
@@ -32,10 +32,9 @@ array of fixed Trotter, Eco, frozen-centroid and LJ cases and comparing them (35
 
 ## Needs a GPU or a bigger machine
 
-- **CUDA tests never run.** `tests/pimd/test_pimd_cuda.py` gained tests for the kinetic tensors, fixed atoms, pressure,
-  PILE-G, the barostat, replica exchange and `FixCom`; all were skipped here. Run
-  `pytest -m cuda tests/pimd/test_pimd_cuda.py` on an NVIDIA machine first. The barostat and `FixCom` act inside the
-  captured CUDA-graph half steps.
+- **CUDA tests:** run on 25 November 2026 when `ls_dev` was merged into `main` (RTX 4080 SUPER, CUDA 13.3): all 15
+  in `tests/pimd/test_pimd_cuda.py` pass. They found one bug, now fixed: the warm-up before the first capture of a
+  half step ran the barostat on the real cells, so CUDA runs rescaled twice in that step.
 - **Malonaldehyde KIE convergence (#536).** `examples/pimd/malonaldehyde_kie.py` with MACE-OFF23 small at 300 K gave
   `k_H / k_D` 4.79 +- 0.23 at P = 16 and 5.64 +- 0.13 at P = 32 (classical 1.39), so it is not converged. Run
   `--beads 64` and `--beads 96`, ideally with more replicas, and update the example's docstring, the guide and the

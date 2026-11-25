@@ -8,6 +8,9 @@ Checks that hold exactly:
 * **Any potential.** ``<P_cv> = P0`` (the centroid-virial pressure is the generalised force on the volume, and
   ``int dV d/dV [exp(-beta P0 V) Z(V)] = 0``).
 * **One bead.** The same ensemble as :class:`turbomace.md.CRescale` on the same potential.
+* **A restrained pair.** A centroid restraint holding two of the ideal gas's atoms together leaves
+  ``Z(V) ~ V^(N-1)``: mean ``N kB T/P0``. Without the bias's ``dB/dstrain`` in the barostat's pressure it would be
+  ``(N+1) kB T/P0``.
 """
 
 import numpy as np
@@ -40,6 +43,13 @@ def argon(n=8):
     return [thermal_argon((2, 2, 2), T_AR, seed=i) for i in range(n)]
 
 
+def ideal_gas(n_atoms, n_walkers, v0, seed=0):
+    rng = np.random.default_rng(seed)
+    box = v0 ** (1 / 3)
+    return [Atoms("H" * n_atoms, positions=rng.uniform(0, box, (n_atoms, 3)), cell=np.eye(3) * box, pbc=True)
+            for _ in range(n_walkers)]
+
+
 def test_ideal_gas_volume_is_gamma_distributed():
     """Free hydrogens (P = 2, 300 K): the volume's mean and variance are the gamma distribution's within errors, and
     the internal modes keep the free ring polymer's spread while the box breathes."""
@@ -47,9 +57,7 @@ def test_ideal_gas_volume_is_gamma_distributed():
     kt = units.kB * T
     v0 = 500.0
     p0 = (N + 1) * kt / v0  # eV/A^3: the mean volume is v0
-    rng = np.random.default_rng(0)
-    box = v0 ** (1 / 3)
-    gas = [Atoms("H" * N, positions=rng.uniform(0, box, (N, 3)), cell=np.eye(3) * box, pbc=True) for _ in range(W)]
+    gas = ideal_gas(N, W, v0)
     res = pimd(gas, HarmonicTrap(0.0), beads=P, temperature=T, timestep=0.5, steps=10000, seed=2, init="free",
                thermostat=PILE(tau=50.0), log_interval=10, trajectory_interval=50,
                barostat=CentroidBarostat(pressure=p0 / units.GPa, compressibility=units.GPa / p0, tau=500.0))
@@ -63,6 +71,80 @@ def test_ideal_gas_volume_is_gamma_distributed():
     internal = np.sum(1.0 / (beta * 1.008 * wk ** 2))  # <u^2> per Cartesian component
     rg2 = np.concatenate([r.rgyr[10:] ** 2 for r in res])
     assert np.mean(rg2) == pytest.approx(3 * internal, rel=0.03)
+
+
+def test_restrained_pair_adds_its_virial_once():
+    """The ideal gas with two atoms' centroids held at 1 A by a ``DistanceRestraint`` (minimum image): the pair has
+    one free position, so the volume is gamma-distributed with shape ``N``, mean ``N kB T/P0`` and variance
+    ``N (kB T/P0)^2``; leaving the bias's ``dB/dstrain`` out of the barostat's pressure would give the free gas's
+    ``(N+1)/N`` times larger mean."""
+    T, N, W, P = 300.0, 8, 48, 2
+    kt = units.kB * T
+    v0 = 500.0
+    p0 = N * kt / v0
+    res = pimd(ideal_gas(N, W, v0, seed=1), HarmonicTrap(0.0), beads=P, temperature=T, timestep=0.5, steps=10000,
+               seed=3, init="free", thermostat=PILE(tau=50.0), log_interval=10,
+               bias=DistanceRestraint(0, 1, 1.0, 20.0, pbc=True),
+               barostat=CentroidBarostat(pressure=p0 / units.GPa, compressibility=units.GPa / p0, tau=500.0))
+    skip = 100
+    mean, err = walker_mean([r.log["volume"] for r in res], skip)
+    assert abs(mean - v0) < 4 * err and 4 * err < v0 / N, (mean, err)
+    var, verr = walker_mean([(r.log["volume"] - v0) ** 2 for r in res], skip)
+    assert abs(var - N * (kt / p0) ** 2) < 4 * verr, (var, verr)
+    bias = np.concatenate([r.log["bias"][skip:] for r in res])
+    assert np.mean(bias) == pytest.approx(0.5 * kt, rel=0.1)  # one restrained degree of freedom
+
+
+def test_biased_restarts_are_bit_for_bit(tmp_path, monkeypatch):
+    """With a bias and a barostat, a crashed run restarts bit for bit (the bias's strain derivative is
+    checkpointed), and speculative chunks give the single-step bits with rebuilt lists (an undone chunk evaluates the
+    bias again at its start)."""
+    trap = dict(beads=4, temperature=300.0, timestep=0.5, seed=5, thermostat=PILE(tau=20.0), log_interval=5,
+                init="free", bias=DistanceRestraint(0, 2, 0.5, 2.0, pbc=True),
+                barostat=CentroidBarostat(pressure=0.5, compressibility=1.0, tau=100.0))
+    model = HarmonicTrap(1.0, centre=(3.0, 3.0, 3.0))
+    ref = pimd(trapped(2), model, steps=60, **trap)
+    d = tmp_path / "crash"
+    with pytest.raises(Crash):
+        pimd(trapped(2), crash_after(HarmonicTrap(1.0, centre=(3.0, 3.0, 3.0)), 45), steps=60, checkpoint_dir=d,
+             checkpoint_interval=20, **trap)
+    again = pimd(trapped(2), model, steps=60, checkpoint_dir=d, **trap)
+    for a, b in zip(ref, again):
+        np.testing.assert_array_equal(b.beads, a.beads)
+        np.testing.assert_array_equal(b.log, a.log)
+    assert np.ptp(ref[0].log["volume"]) > 0
+    kw = dict(beads=4, temperature=T_AR, timestep=4.0, seed=5, thermostat=PILE(tau=100.0), log_interval=5, skin=0.3,
+              bias=DistanceRestraint(0, 1, 3.9, 1.0, pbc=True), steps=60, return_stats=True,
+              barostat=CentroidBarostat(pressure=0.5, compressibility=0.3, tau=200.0))
+    monkeypatch.setenv("TM_PIMD_SYNC", "1")
+    single, _ = pimd(argon(2), LJModel(), **kw)
+    monkeypatch.setenv("TM_PIMD_SYNC", "16")
+    chunked, stats = pimd(argon(2), LJModel(), **kw)
+    assert stats.chunks > 0 and stats.replays > 0
+    for a, b in zip(single, chunked):
+        np.testing.assert_array_equal(b.beads, a.beads)
+        np.testing.assert_array_equal(b.log, a.log)
+
+
+def test_plumed_bias_follows_the_device_restraint(tmp_path):
+    """PLUMED's RESTRAINT on a DISTANCE under the barostat gives the trajectory of the same ``DistanceRestraint``:
+    PLUMED's virial enters the barostat's pressure with the right sign, and PLUMED sees the cell as it changes."""
+    plumed = pytest.importorskip("plumed")  # noqa: F841
+    from turbomace.pimd import PlumedBias
+    from turbomace.pimd.plumed import plumed_kernel
+
+    if plumed_kernel() is None:
+        pytest.skip("needs PLUMED's kernel (PLUMED_KERNEL)")
+    inp = tmp_path / "plumed.dat"
+    inp.write_text("UNITS LENGTH=A ENERGY=eV TIME=fs\nd: DISTANCE ATOMS=1,3\nRESTRAINT ARG=d AT=0.5 KAPPA=2.0\n")
+    trap = dict(beads=4, temperature=300.0, timestep=0.5, steps=40, seed=5, thermostat=PILE(tau=20.0), log_interval=5,
+                init="free", barostat=CentroidBarostat(pressure=0.5, compressibility=1.0, tau=100.0))
+    model = HarmonicTrap(1.0, centre=(3.0, 3.0, 3.0))
+    dev = pimd(trapped(1)[0], model, bias=DistanceRestraint(0, 2, 0.5, 2.0, pbc=True), **trap)
+    plu = pimd(trapped(1)[0], model, bias=PlumedBias(inp), **trap)
+    assert np.ptp(dev.log["volume"]) > 0
+    for name in ("volume", "bias", "potential", "pressure_cv"):
+        np.testing.assert_allclose(plu.log[name], dev.log[name], rtol=1e-9, atol=1e-12)
 
 
 BARO_AR = dict(pressure=0.2, compressibility=0.3, tau=400.0)
@@ -172,8 +254,8 @@ def test_restarts_chunks_frames_and_splittings(tmp_path, monkeypatch):
 
 def test_configuration_and_refusals():
     """A configuration from before the barostat reads as none; the barostat is refused with isolated walkers, fixed
-    atoms, frozen or constrained centroids, a bias or contraction, by Takahashi-Imada reweighting and by the RPMD and
-    isotope drivers."""
+    atoms, frozen or constrained centroids or contraction, by Takahashi-Imada reweighting and by the RPMD and isotope
+    drivers."""
     plain = pimd(argon(1)[0], LJModel(), beads=2, temperature=T_AR, steps=2).config
     legacy = {k: v for k, v in plain.items() if k != "barostat"}
     assert PIMDConfig.from_dict(legacy).barostat is None and plain["barostat"] is None
@@ -186,8 +268,7 @@ def test_configuration_and_refusals():
     fixed.set_constraint(FixAtoms([0]))
     cases = [(dict(), fixed), (dict(freeze_centroid=[np.eye(32, 3, dtype=bool)]), None),
              (dict(constrain_centroid=(DistanceCV([(0, 1)]), 3.7)), None),
-             (dict(bias=DistanceRestraint(0, 1, 3.7, 1.0)), None), (dict(contraction=Contraction(LJModel(), beads=1)),
-                                                                     None)]
+             (dict(contraction=Contraction(LJModel(), beads=1)), None)]
     for extra, structure in cases:
         with pytest.raises(ValueError, match="barostat"):
             pimd(structure if structure is not None else argon(1)[0], LJModel(), **dict(short, **extra))
