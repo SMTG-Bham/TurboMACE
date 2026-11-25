@@ -1,0 +1,245 @@
+bear-pg0102u04a.bear.cluster
+NVIDIA A100-SXM4-80GB
+d498db7d tests: per-system virials of many-system tiled batches #500
+<worktree>/.venv-cluster/lib/python3.12/site-packages/e3nn/o3/_wigner.py:10: UserWarning: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.
+  _Jd, _W3j_flat, _W3j_indices = torch.load(os.path.join(os.path.dirname(__file__), 'constants.pt'))
+cuequivariance or cuequivariance_torch is not available. Cuequivariance acceleration will be disabled.
+saved <dev>/omat.tmace ['default']
+[18:21:39] test
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+4 passed, 40 deselected, 59 warnings in 13.12s
+[18:21:53] room
+room[tiles]: free 75.977 + held 0.000 = 75.977 GiB (node 0.000 geo 0.000 offload 0.000 lists 0.000 graph 0.000 base 0.000 gh-sub 0.000 reserve -0.000)
+room[tiles] not held (MiB): op-ws 0.0 regen 0.0 cell-list 0.0 graph-rest 33.7 outputs/scratch 0.0 node-own 0.0 staging 0.0
+tiles: 32768 rows need 12.72 GiB of 64.58 GiB (free 75.98, held 0.00)
+room[lazy]: free 75.977 + held 0.000 = 75.977 GiB (node 0.000 geo 0.000 offload 0.000 lists 0.000 graph 0.000 base 0.000 gh-sub 0.000 reserve -0.000)
+room[lazy] not held (MiB): op-ws 0.0 regen 0.0 cell-list 0.0 graph-rest 33.7 outputs/scratch 0.0 node-own 0.0 staging 0.0
+room[keep]: free 75.977 + held 0.000 = 75.977 GiB (node 0.000 geo 0.000 offload 0.000 lists 0.000 graph 0.000 base 0.000 gh-sub 0.000 reserve -0.000)
+room[keep] not held (MiB): op-ws 0.0 regen 0.0 cell-list 0.0 graph-rest 33.7 outputs/scratch 0.0 node-own 0.0 staging 0.0
+room[geo]: free 75.977 + held 0.000 = 75.977 GiB (node 0.000 geo 0.000 offload 0.000 lists 0.000 graph 0.000 base 0.000 gh-sub 0.000 reserve -0.000)
+room[geo] not held (MiB): op-ws 0.0 regen 0.0 cell-list 0.0 graph-rest 33.7 outputs/scratch 0.0 node-own 0.0 staging 0.0
+room[hostkeep]: free 75.977 + held 0.000 = 75.977 GiB (node 0.000 geo 0.000 offload 0.000 lists 0.000 graph 0.000 base 0.000 gh-sub 0.000 reserve -0.000)
+room[hostkeep] not held (MiB): op-ws 0.0 regen 0.0 cell-list 0.0 graph-rest 33.7 outputs/scratch 0.0 node-own 0.0 staging 0.0
+room[ghbuf]: free 75.633 + held 0.341 = 75.975 GiB (node 0.000 geo 0.000 offload 0.000 lists 0.341 graph 0.000 base 0.000 gh-sub 0.000 reserve -0.000)
+room[ghbuf] not held (MiB): op-ws 0.0 regen 0.0 cell-list 0.0 graph-rest 33.7 outputs/scratch 0.0 node-own 0.0 staging 0.0
+CALL 1: 6.230 s, free after 14.315 GiB, E -8.0558978499e+06 F 7.2557651923e+05
+room[lazy]: free 14.028 + held 61.916 = 75.944 GiB (node 58.450 geo 3.014 offload 0.000 lists 0.341 graph 0.000 base 0.000 gh-sub 0.111 reserve -0.000)
+room[lazy] not held (MiB): op-ws 0.0 regen 0.0 cell-list 0.0 graph-rest 33.7 outputs/scratch 9.6 node-own 0.0 staging 0.0
+CALL 2: 4.106 s, free after 14.315 GiB, E -8.0558267153e+06 F 7.2917357423e+05
+room[tiles]: free 14.028 + held 61.916 = 75.944 GiB (node 58.450 geo 3.014 offload 0.000 lists 0.341 graph 0.000 base 0.000 gh-sub 0.111 reserve -0.000)
+room[tiles] not held (MiB): op-ws 0.0 regen 0.0 cell-list 0.0 graph-rest 33.7 outputs/scratch 9.6 node-own 0.0 staging 0.0
+tiles: 32768 rows need 12.72 GiB of 64.55 GiB (free 14.03, held 61.92)
+room[lazy]: free 14.028 + held 61.916 = 75.944 GiB (node 58.450 geo 3.014 offload 0.000 lists 0.341 graph 0.000 base 0.000 gh-sub 0.111 reserve -0.000)
+room[lazy] not held (MiB): op-ws 0.0 regen 0.0 cell-list 0.0 graph-rest 33.7 outputs/scratch 9.6 node-own 0.0 staging 0.0
+room[keep]: free 14.028 + held 61.916 = 75.944 GiB (node 58.450 geo 3.014 offload 0.000 lists 0.341 graph 0.000 base 0.000 gh-sub 0.111 reserve -0.000)
+room[keep] not held (MiB): op-ws 0.0 regen 0.0 cell-list 0.0 graph-rest 33.7 outputs/scratch 9.6 node-own 0.0 staging 0.0
+room[geo]: free 14.028 + held 61.916 = 75.944 GiB (node 58.450 geo 3.014 offload 0.000 lists 0.341 graph 0.000 base 0.000 gh-sub 0.111 reserve -0.000)
+room[geo] not held (MiB): op-ws 0.0 regen 0.0 cell-list 0.0 graph-rest 33.7 outputs/scratch 9.6 node-own 0.0 staging 0.0
+room[hostkeep]: free 14.028 + held 61.916 = 75.944 GiB (node 58.450 geo 3.014 offload 0.000 lists 0.341 graph 0.000 base 0.000 gh-sub 0.111 reserve -0.000)
+room[hostkeep] not held (MiB): op-ws 0.0 regen 0.0 cell-list 0.0 graph-rest 33.7 outputs/scratch 9.6 node-own 0.0 staging 0.0
+room[ghbuf]: free 14.028 + held 61.916 = 75.944 GiB (node 58.450 geo 3.014 offload 0.000 lists 0.341 graph 0.000 base 0.000 gh-sub 0.111 reserve -0.000)
+room[ghbuf] not held (MiB): op-ws 0.0 regen 0.0 cell-list 0.0 graph-rest 33.7 outputs/scratch 9.6 node-own 0.0 staging 0.0
+CALL 3: 4.110 s, free after 14.315 GiB, E -8.0557578100e+06 F 7.3259671409e+05
+  diff conv_gh_room: 77798.0 -> 77767.1 MiB
+room[tiles]: free 70.645 + held 0.000 = 70.645 GiB (node 0.000 geo 0.000 offload 0.000 lists 0.000 graph 0.000 base 0.000 gh-sub 0.000 reserve -0.000)
+room[tiles] not held (MiB): op-ws 0.0 regen 0.0 cell-list 512.8 graph-rest 300.5 outputs/scratch 0.0 node-own 0.0 staging 0.0
+tiles: 32768 rows need 46.36 GiB of 60.05 GiB (free 70.65, held 0.00)
+room[lazy] not held (MiB): op-ws 0.0 regen 0.0 cell-list 512.8 graph-rest 300.5 outputs/scratch 0.0 node-own 0.0 staging 0.0
+room[keep] not held (MiB): op-ws 0.0 regen 0.0 cell-list 512.8 graph-rest 300.5 outputs/scratch 0.0 node-own 0.0 staging 0.0
+room[geo] not held (MiB): op-ws 0.0 regen 0.0 cell-list 512.8 graph-rest 300.5 outputs/scratch 0.0 node-own 0.0 staging 0.0
+room[hostkeep] not held (MiB): op-ws 0.0 regen 0.0 cell-list 512.8 graph-rest 300.5 outputs/scratch 0.0 node-own 0.0 staging 0.0
+room[device keep] not held (MiB): op-ws 0.0 regen 0.0 cell-list 512.8 graph-rest 300.5 outputs/scratch 0.0 node-own 0.0 staging 0.0
+room[ghbuf] not held (MiB): op-ws 0.0 regen 0.0 cell-list 512.8 graph-rest 300.5 outputs/scratch 0.0 node-own 0.0 staging 0.0
+CALL 1: 27.706 s, free after 5.174 GiB, E -7.9839509762e+07 F 7.1969708467e+06
+room[tiles]: free 5.098 + held 71.682 = 76.781 GiB (node 58.559 geo 6.281 offload 0.000 lists 3.289 graph 3.554 base 0.000 gh-sub 0.000 reserve -0.000)
+room[tiles] not held (MiB): op-ws 0.0 regen 0.0 cell-list 512.8 graph-rest 300.5 outputs/scratch 78.7 node-own 0.0 staging 0.0
+tiles: 32768 rows need 46.36 GiB of 65.26 GiB (free 5.10, held 71.68)
+room[lazy] not held (MiB): op-ws 0.0 regen 0.0 cell-list 512.8 graph-rest 300.5 outputs/scratch 78.7 node-own 0.0 staging 0.0
+room[keep] not held (MiB): op-ws 0.0 regen 0.0 cell-list 512.8 graph-rest 300.5 outputs/scratch 78.7 node-own 0.0 staging 0.0
+room[hostkeep] not held (MiB): op-ws 0.0 regen 0.0 cell-list 512.8 graph-rest 300.5 outputs/scratch 78.7 node-own 0.0 staging 0.0
+room[regen once] not held (MiB): op-ws 0.0 regen 0.0 cell-list 512.8 graph-rest 300.5 outputs/scratch 78.7 node-own 0.0 staging 0.0
+room[device keep] not held (MiB): op-ws 0.0 regen 80.0 cell-list 512.8 graph-rest 300.5 outputs/scratch 78.7 node-own 0.0 staging 0.0
+room[ghbuf] not held (MiB): op-ws 0.0 regen 80.0 cell-list 512.8 graph-rest 300.5 outputs/scratch 78.7 node-own 0.0 staging 0.0
+CALL 2: 23.441 s, free after 6.274 GiB, E -7.9838802488e+07 F 7.2326376650e+06
+  diff cell_list: 512.8 -> 592.8 MiB
+  diff conv_gh_room: 72340.2 -> 74904.4 MiB
+  diff device_used: 75854.1 -> 74728.1 MiB
+  diff node_forces: 708.2 -> 2.3 MiB
+  diff tile_device_keep: 12733.6 -> 15373.6 MiB
+  diff tile_lists: 3367.5 -> 53.8 MiB
+room[tiles]: free 6.272 + held 70.424 = 76.696 GiB (node 61.137 geo 5.591 offload 0.000 lists 0.141 graph 3.554 base 0.000 gh-sub 0.000 reserve -0.000)
+room[tiles] not held (MiB): op-ws 0.0 regen 80.0 cell-list 512.8 graph-rest 300.5 outputs/scratch 78.7 node-own 0.0 staging 0.0
+tiles: 32768 rows need 46.36 GiB of 65.19 GiB (free 6.27, held 70.42)
+room[lazy] not held (MiB): op-ws 0.0 regen 80.0 cell-list 512.8 graph-rest 300.5 outputs/scratch 78.7 node-own 0.0 staging 0.0
+room[keep] not held (MiB): op-ws 0.0 regen 80.0 cell-list 512.8 graph-rest 300.5 outputs/scratch 78.7 node-own 0.0 staging 0.0
+room[hostkeep] not held (MiB): op-ws 0.0 regen 80.0 cell-list 512.8 graph-rest 300.5 outputs/scratch 78.7 node-own 0.0 staging 0.0
+room[regen once] not held (MiB): op-ws 0.0 regen 80.0 cell-list 512.8 graph-rest 300.5 outputs/scratch 78.7 node-own 0.0 staging 0.0
+room[device keep] not held (MiB): op-ws 0.0 regen 80.0 cell-list 512.8 graph-rest 300.5 outputs/scratch 78.7 node-own 0.0 staging 0.0
+room[ghbuf] not held (MiB): op-ws 0.0 regen 80.0 cell-list 512.8 graph-rest 300.5 outputs/scratch 78.7 node-own 0.0 staging 0.0
+CALL 3: 22.848 s, free after 6.272 GiB, E -7.9838095130e+07 F 7.2682731895e+06
+  diff conv_gh_room: 74904.4 -> 74896.8 MiB
+  diff device_used: 74728.1 -> 74730.1 MiB
+[18:23:48] tp10
+cuda host: graph 80.380 choose 0.000 tiles 0.000 plan 0.000 ms
+cuda host: graph 0.002 choose 633.733 tiles 77.167 plan 665.495 ms
+compute stages: setup 200 ms, release 3 ms, neighbour list 578 ms, prepare graph 121 ms, cell list, cache 8 ms, engine 25775 ms, results 55 ms
+cuda host: graph 12.137 choose 0.000 tiles 0.000 plan 0.000 ms
+cuda host: graph 0.004 choose 274.819 tiles 1.815 plan 460.033 ms
+compute stages: setup 153 ms, release 0 ms, neighbour list 187 ms, prepare graph 17 ms, cell list, cache 1 ms, engine 22945 ms, results 55 ms
+cuda host: graph 12.133 choose 0.000 tiles 0.000 plan 0.000 ms
+cuda host: graph 0.005 choose 274.581 tiles 0.061 plan 0.049 ms
+compute stages: setup 154 ms, release 0 ms, neighbour list 187 ms, prepare graph 17 ms, cell list, cache 1 ms, engine 22463 ms, results 56 ms
+cuda host: graph 12.076 choose 0.000 tiles 0.000 plan 0.000 ms
+cuda host: graph 0.004 choose 274.433 tiles 0.062 plan 0.049 ms
+compute stages: setup 154 ms, release 0 ms, neighbour list 187 ms, prepare graph 17 ms, cell list, cache 1 ms, engine 22440 ms, results 55 ms
+cuda host: graph 12.090 choose 0.000 tiles 0.000 plan 0.000 ms
+cuda host: graph 0.004 choose 274.496 tiles 0.063 plan 0.049 ms
+compute stages: setup 154 ms, release 1 ms, neighbour list 187 ms, prepare graph 17 ms, cell list, cache 1 ms, engine 22429 ms, results 56 ms
+cuda host: graph 12.081 choose 0.000 tiles 0.000 plan 0.000 ms
+cuda host: graph 0.005 choose 274.356 tiles 0.065 plan 0.053 ms
+compute stages: setup 154 ms, release 0 ms, neighbour list 187 ms, prepare graph 17 ms, cell list, cache 1 ms, engine 22440 ms, results 55 ms
+LG_JSON {"tag": "10000000-fp32", "atoms": 10001880, "prec": "fp32", "morton": false, "first_call_s": 26.808463755995035, "energy_last": -79836689.78366226, "fabs_sum_last": 7338329.200574016, "ncalls": 5, "calls_s": [23.969, 23.489, 23.466, 23.454, 23.465], "call_s_med": 23.466385822743177, "call_s_min": 23.454072340857238, "atom_steps_per_s": 426221.5781991604, "mem": {"cell_list": 621627860, "conv_gh_edge": 5771362304, "conv_gh_room": 78535022826, "conv_gh_sub": 0, "conv_spline_loc": 49315840,
+[18:26:33] kp10
+LG_JSON {"tag": "10000000-fp32-kp", "atoms": 10001880, "prec": "fp32", "morton": false, "first_call_s": 26.54708812991157, "energy_last": -79838095.12961163, "fabs_sum_last": 7268273.189487372, "ncalls": 2, "calls_s": [23.38, 23.392], "call_s_med": 23.386072794441134, "call_s_min": 23.379721110221, "atom_steps_per_s": 427685.3188611234, "mem": {"cell_list": 621627860, "conv_gh_edge": 5771362304, "conv_gh_room": 78535022826, "conv_gh_sub": 0, "conv_spline_loc": 49315840, "device_total": 850948259
+KP 10000000-fp32-kp: span 22742 ms, busy 22682 ms, idle 60 ms; main stream 7 busy 22663 ms over 43769 items
+KP gaps (all streams): {"<10us": [34284, 39.83950390625], "10-50us": [427, 5.797138671875], "50-200us": [11, 1.1206396484375], "0.2-1ms": [8, 3.0959052734375], "1-10ms": [0, 0.0], ">10ms": [1, 10.439451171875]}
+KP gaps (main stream): {"<10us": [43123, 54.542142578125], "10-50us": [624, 9.7632353515625], "50-200us": [12, 1.290494140625], "0.2-1ms": [8, 3.0959052734375], "1-10ms": [0, 0.0], ">10ms": [1, 10.439451171875]}
+KP streams: {"7": [43769, 22663.344520507813], "13": [786, 4089.9257509765625]}
+[18:28:55] first call r1 TM_COUNTS_GRAPH=
+cuda host: graph 80.510 choose 0.000 tiles 0.000 plan 0.000 ms
+cuda host: graph 0.002 choose 635.362 tiles 77.164 plan 651.368 ms
+compute stages: setup 199 ms, release 3 ms, neighbour list 576 ms, prepare graph 121 ms, cell list, cache 8 ms, engine 25821 ms, results 57 ms
+cuda host: graph 12.144 choose 0.000 tiles 0.000 plan 0.000 ms
+cuda host: graph 0.005 choose 274.898 tiles 1.818 plan 460.210 ms
+compute stages: setup 158 ms, release 0 ms, neighbour list 187 ms, prepare graph 17 ms, cell list, cache 1 ms, engine 22963 ms, results 57 ms
+cuda host: graph 12.159 choose 0.000 tiles 0.000 plan 0.000 ms
+cuda host: graph 0.004 choose 274.536 tiles 0.060 plan 0.049 ms
+compute stages: setup 158 ms, release 0 ms, neighbour list 187 ms, prepare graph 17 ms, cell list, cache 1 ms, engine 22476 ms, results 58 ms
+LG_JSON {"tag": "10000000-fp32-cg", "atoms": 10001880, "prec": "fp32", "morton": false, "first_call_s": 26.854816883802414, "energy_last": -79838802.48764542, "fabs_sum_last": 7232637.665048582, "ncalls": 2, "calls_s": [24.0, 23.515], "call_s_med": 23.757511745439842, "call_s_min": 23.51472305832430
+[18:30:29] first call r1 TM_COUNTS_GRAPH=1
+cuda host: graph 28.688 choose 0.000 tiles 0.000 plan 0.000 ms
+cuda host: graph 0.001 choose 907.120 tiles 0.085 plan 4.847 ms
+compute stages: setup 197 ms, release 4 ms, neighbour list 230 ms, prepare graph 43 ms, cell list, cache 1 ms, engine 25362 ms, results 55 ms
+cuda host: graph 12.108 choose 0.000 tiles 0.000 plan 0.000 ms
+cuda host: graph 0.005 choose 274.231 tiles 0.061 plan 0.050 ms
+compute stages: setup 154 ms, release 0 ms, neighbour list 187 ms, prepare graph 17 ms, cell list, cache 1 ms, engine 22415 ms, results 55 ms
+cuda host: graph 12.096 choose 0.000 tiles 0.000 plan 0.000 ms
+cuda host: graph 0.004 choose 274.440 tiles 0.059 plan 0.052 ms
+compute stages: setup 154 ms, release 0 ms, neighbour list 187 ms, prepare graph 17 ms, cell list, cache 1 ms, engine 22430 ms, results 55 ms
+LG_JSON {"tag": "10000000-fp32-cg1", "atoms": 10001880, "prec": "fp32", "morton": false, "first_call_s": 25.960220532957464, "energy_last": -79838802.48764542, "fabs_sum_last": 7232637.665048582, "ncalls": 2, "calls_s": [23.439, 23.454], "call_s_med": 23.44635544740595, "call_s_min": 23.438796871807
+[18:32:02] first call r2 TM_COUNTS_GRAPH=
+cuda host: graph 80.580 choose 0.000 tiles 0.000 plan 0.000 ms
+cuda host: graph 0.002 choose 636.781 tiles 77.232 plan 652.443 ms
+compute stages: setup 223 ms, release 3 ms, neighbour list 565 ms, prepare graph 121 ms, cell list, cache 8 ms, engine 25666 ms, results 56 ms
+cuda host: graph 12.147 choose 0.000 tiles 0.000 plan 0.000 ms
+cuda host: graph 0.004 choose 274.817 tiles 1.779 plan 462.487 ms
+compute stages: setup 154 ms, release 0 ms, neighbour list 187 ms, prepare graph 17 ms, cell list, cache 1 ms, engine 22950 ms, results 56 ms
+cuda host: graph 12.153 choose 0.000 tiles 0.000 plan 0.000 ms
+cuda host: graph 0.005 choose 274.402 tiles 0.071 plan 0.053 ms
+compute stages: setup 156 ms, release 0 ms, neighbour list 187 ms, prepare graph 17 ms, cell list, cache 1 ms, engine 22508 ms, results 57 ms
+LG_JSON {"tag": "10000000-fp32-cg", "atoms": 10001880, "prec": "fp32", "morton": false, "first_call_s": 26.709904335904866, "energy_last": -79838802.48764542, "fabs_sum_last": 7232637.665048582, "ncalls": 2, "calls_s": [23.977, 23.539], "call_s_med": 23.758017022628337, "call_s_min": 23.539013138040
+[18:33:36] first call r2 TM_COUNTS_GRAPH=1
+cuda host: graph 28.426 choose 0.000 tiles 0.000 plan 0.000 ms
+cuda host: graph 0.001 choose 887.813 tiles 0.089 plan 6.226 ms
+compute stages: setup 208 ms, release 3 ms, neighbour list 232 ms, prepare graph 43 ms, cell list, cache 1 ms, engine 25504 ms, results 57 ms
+cuda host: graph 12.129 choose 0.000 tiles 0.000 plan 0.000 ms
+cuda host: graph 0.004 choose 274.458 tiles 0.058 plan 0.050 ms
+compute stages: setup 160 ms, release 0 ms, neighbour list 187 ms, prepare graph 17 ms, cell list, cache 1 ms, engine 22514 ms, results 58 ms
+cuda host: graph 12.510 choose 0.000 tiles 0.000 plan 0.000 ms
+cuda host: graph 0.005 choose 274.793 tiles 0.066 plan 0.051 ms
+compute stages: setup 164 ms, release 0 ms, neighbour list 187 ms, prepare graph 18 ms, cell list, cache 1 ms, engine 22525 ms, results 58 ms
+LG_JSON {"tag": "10000000-fp32-cg1", "atoms": 10001880, "prec": "fp32", "morton": false, "first_call_s": 26.119383393786848, "energy_last": -79838802.48764542, "fabs_sum_last": 7232637.665048582, "ncalls": 2, "calls_s": [23.557, 23.571], "call_s_med": 23.56399247306399, "call_s_min": 23.556838118005
+[18:35:10] first call r3 TM_COUNTS_GRAPH=
+cuda host: graph 80.874 choose 0.000 tiles 0.000 plan 0.000 ms
+cuda host: graph 0.002 choose 641.814 tiles 77.179 plan 664.170 ms
+compute stages: setup 209 ms, release 3 ms, neighbour list 579 ms, prepare graph 121 ms, cell list, cache 8 ms, engine 25681 ms, results 59 ms
+cuda host: graph 12.540 choose 0.000 tiles 0.000 plan 0.000 ms
+cuda host: graph 0.005 choose 276.128 tiles 1.778 plan 461.991 ms
+compute stages: setup 163 ms, release 0 ms, neighbour list 187 ms, prepare graph 18 ms, cell list, cache 1 ms, engine 22890 ms, results 58 ms
+cuda host: graph 12.134 choose 0.000 tiles 0.000 plan 0.000 ms
+cuda host: graph 0.004 choose 274.424 tiles 0.056 plan 0.049 ms
+compute stages: setup 161 ms, release 0 ms, neighbour list 187 ms, prepare graph 17 ms, cell list, cache 1 ms, engine 22406 ms, results 59 ms
+LG_JSON {"tag": "10000000-fp32-cg", "atoms": 10001880, "prec": "fp32", "morton": false, "first_call_s": 26.73151592584327, "energy_last": -79838802.48764542, "fabs_sum_last": 7232637.665048582, "ncalls": 2, "calls_s": [23.935, 23.45], "call_s_med": 23.69261157279834, "call_s_min": 23.450273126829416
+[18:36:43] first call r3 TM_COUNTS_GRAPH=1
+cuda host: graph 29.653 choose 0.000 tiles 0.000 plan 0.000 ms
+cuda host: graph 0.002 choose 963.824 tiles 0.087 plan 5.575 ms
+compute stages: setup 212 ms, release 3 ms, neighbour list 227 ms, prepare graph 44 ms, cell list, cache 1 ms, engine 26233 ms, results 59 ms
+cuda host: graph 12.149 choose 0.000 tiles 0.000 plan 0.000 ms
+cuda host: graph 0.005 choose 274.265 tiles 0.059 plan 0.049 ms
+compute stages: setup 154 ms, release 0 ms, neighbour list 187 ms, prepare graph 17 ms, cell list, cache 1 ms, engine 22442 ms, results 56 ms
+cuda host: graph 12.140 choose 0.000 tiles 0.000 plan 0.000 ms
+cuda host: graph 0.005 choose 274.439 tiles 0.068 plan 0.051 ms
+compute stages: setup 153 ms, release 0 ms, neighbour list 187 ms, prepare graph 17 ms, cell list, cache 1 ms, engine 22484 ms, results 56 ms
+LG_JSON {"tag": "10000000-fp32-cg1", "atoms": 10001880, "prec": "fp32", "morton": false, "first_call_s": 26.848160403314978, "energy_last": -79838802.48764542, "fabs_sum_last": 7232637.665048582, "ncalls": 2, "calls_s": [23.467, 23.508], "call_s_med": 23.48750016419217, "call_s_min": 23.467216776218
+[18:38:18] kp25
+LG_JSON {"tag": "25300000-fp32-kp", "atoms": 25442240, "prec": "fp32", "morton": false, "first_call_s": 95.35754958819598, "energy_last": -203091397.93923247, "fabs_sum_last": 18311464.47180583, "ncalls": 1, "calls_s": [89.172], "call_s_med": 89.17226001992822, "call_s_min": 89.17226001992822, "atom_steps_per_s": 285315.63509004, "mem": {"cell_list": 1458286192, "conv_gh_edge": 0, "conv_gh_room": 
+KP 25300000-fp32-kp: span 89240 ms, busy 87239 ms, idle 2001 ms; main stream 7 busy 85695 ms over 1105985 items
+KP gaps (all streams): {"<10us": [959472, 1211.3205791015625], "10-50us": [12440, 168.2741513671875], "50-200us": [36, 4.2423212890625], "0.2-1ms": [19, 9.2306396484375], "1-10ms": [19, 28.6668271484375], ">10ms": [4, 579.067431640625]}
+KP gaps (main stream): {"<10us": [1093459, 1369.5063017578125], "10-50us": [12445, 168.349927734375], "50-200us": [33, 3.900763671875], "0.2-1ms": [19, 9.319220703125], "1-10ms": [22, 31.8727666015625], ">10ms": [6, 1961.668484375]}
+KP streams: {"7": [1105985, 85695.00697558594], "13": [12426, 11156.311728515626]}
+KP idle-before    1310.5 ms   25297 x  turbomace::k_regen_warp
+KP idle-before     690.3 ms   99432 x  [gpu_memset] Memset (Device)
+KP idle-before     169.6 ms   12424 x  k_runs
+KP idle-before     134.3 ms   24848 x  turbomace::k_tile_rcv
+KP idle-before     130.7 ms  118029 x  k_lin_tc2<true>
+KP idle-before     124.6 ms  111821 x  [gpu_memcpy] Memcpy DtoD (Device -> Device)
+KP idle-before     103.3 ms   37273 x  cub::CUB_200500_800_NS::DeviceScanKernel<cub::CUB_200500_800_NS::DeviceScanPolic
+KP idle-before     100.3 ms   12436 x  [gpu_memcpy] Memcpy DtoH (Device -> Pageable)
+KP idle-before      58.1 ms   37273 x  cub::CUB_200500_800_NS::DeviceScanInitKernel<cub::CUB_200500_800_NS::ScanTileSta
+KP idle-before      53.2 ms   49702 x  cub::CUB_200500_800_NS::DeviceRadixSortOnesweepKernel<cub::CUB_200500_800_NS::De
+KP idle-before      52.8 ms   48917 x  turbomace::k_hc_count
+KP idle-before      41.8 ms   37273 x  k_zero_multi
+KP idle-before      41.7 ms   37272 x  k_conv_loc
+KP idle-before      41.2 ms   37272 x  k_edge_sum
+KP idle-before      28.6 ms   24848 x  k_geom_tile
+KP idle-before      28.2 ms   24848 x  conv_fwd_jit
+KP idle-before      28.1 ms   24848 x  k_sph_edges
+KP idle-before      27.6 ms   24848 x  k_node_div_v<4>
+KP idle-before      22.0 ms   12424 x  turbomace::k_hc_mark
+KP idle-before      21.6 ms   12427 x  cub::CUB_200500_800_NS::DeviceRadixSortHistogramKernel<cub::CUB_200500_800_NS::D
+[18:44:39] near limit 24100000
+tiles: 32768 rows need 107.34 GiB of 50.74 GiB (free 59.70, held 0.00)
+tiles: 16384 rows need 106.31 GiB of 50.74 GiB (free 59.70, held 0.00)
+tiles: 8192 rows need 105.80 GiB of 50.74 GiB (free 59.70, held 0.00)
+tiles: 4096 rows need 105.54 GiB of 50.74 GiB (free 59.70, held 0.00)
+tiles: 2048 rows need 105.41 GiB of 50.74 GiB (free 59.70, held 0.00)
+tiles: 1024 rows need 105.34 GiB of 50.74 GiB (free 59.70, held 0.00)
+tiles: 32768 rows (host offload) need 71.57 GiB of 63.86 GiB (free 59.70, held 0.00)
+tiles: 16384 rows (host offload) need 70.45 GiB of 63.86 GiB (free 59.70, held 0.00)
+tiles: 8192 rows (host offload) need 69.89 GiB of 63.86 GiB (free 59.70, held 0.00)
+tiles: 4096 rows (host offload) need 69.61 GiB of 63.86 GiB (free 59.70, held 0.00)
+tiles: 2048 rows (host offload) need 69.47 GiB of 63.86 GiB (free 59.70, held 0.00)
+tiles: 1024 rows (host offload) need 69.40 GiB of 63.86 GiB (free 59.70, held 0.00)
+tiles: near the limit; 1024 rows grown to 32768 (slack 2.36 GiB)
+compute stages: setup 422 ms, release 17 ms, neighbour list 1324 ms, prepare graph 286 ms, cell list, cache 18 ms, engine 79844 ms, results 135 ms
+tiles: regrown from measured free memory to 32768 rows (slack 1.22 GiB)
+compute stages: setup 372 ms, release 34 ms, neighbour list 473 ms, prepare graph 86 ms, cell list, cache 1 ms, engine 74202 ms, results 135 ms
+compute stages: setup 375 ms, release 35 ms, neighbour list 461 ms, prepare graph 85 ms, cell list, cache 1 ms, engine 74339 ms, results 135 ms
+LG_JSON {"tag": "24100000-fp32", "atoms": 24134045, "prec": "fp32", "morton": false, "first_call_s": 82.22132957726717, "energy_last": -192647095.1328467, "fabs_sum_last": 17455078.774838362, "ncalls": 2, "calls_s": [76.774, 76.9], "call_s_med": 76.83690363750793, "call_s_min": 76.77353581180796, "atom_steps_per_s": 314094.4501597403, "mem": {"cell_list": 1437231460, "conv_gh_edge": 0, "conv_gh_ro
+[18:49:33] near limit 25000000
+tiles: 32768 rows need 111.12 GiB of 50.17 GiB (free 59.02, held 0.00)
+tiles: 16384 rows need 110.09 GiB of 50.17 GiB (free 59.02, held 0.00)
+tiles: 8192 rows need 109.58 GiB of 50.17 GiB (free 59.02, held 0.00)
+tiles: 4096 rows need 109.32 GiB of 50.17 GiB (free 59.02, held 0.00)
+tiles: 2048 rows need 109.19 GiB of 50.17 GiB (free 59.02, held 0.00)
+tiles: 1024 rows need 109.13 GiB of 50.17 GiB (free 59.02, held 0.00)
+tiles: 32768 rows (host offload) need 74.07 GiB of 63.76 GiB (free 59.02, held 0.00)
+tiles: 16384 rows (host offload) need 72.94 GiB of 63.76 GiB (free 59.02, held 0.00)
+tiles: 8192 rows (host offload) need 72.38 GiB of 63.76 GiB (free 59.02, held 0.00)
+tiles: 4096 rows (host offload) need 72.10 GiB of 63.76 GiB (free 59.02, held 0.00)
+tiles: 2048 rows (host offload) need 71.96 GiB of 63.76 GiB (free 59.02, held 0.00)
+tiles: 1024 rows (host offload) need 71.89 GiB of 63.76 GiB (free 59.02, held 0.00)
+tiles: near the limit; 1024 rows grown to 16384 (slack 1.06 GiB)
+compute stages: setup 435 ms, release 3 ms, neighbour list 1360 ms, prepare graph 296 ms, cell list, cache 18 ms, engine 84380 ms, results 141 ms
+tiles: regrown from measured free memory to 16384 rows (slack 0.42 GiB)
+compute stages: setup 396 ms, release 38 ms, neighbour list 487 ms, prepare graph 89 ms, cell list, cache 1 ms, engine 78266 ms, results 141 ms
+compute stages: setup 398 ms, release 36 ms, neighbour list 483 ms, prepare graph 89 ms, cell list, cache 1 ms, engine 78303 ms, results 143 ms
+LG_JSON {"tag": "25000000-fp32", "atoms": 25001055, "prec": "fp32", "morton": false, "first_call_s": 86.796912424732, "energy_last": -199567901.7288096, "fabs_sum_last": 18080368.871710755, "ncalls": 2, "calls_s": [80.953, 80.986], "call_s_med": 80.96957608452067, "call_s_min": 80.95303153991699, "atom_steps_per_s": 308770.97558103147, "mem": {"cell_list": 1455885856, "conv_gh_edge": 0, "conv_gh_r
+[18:54:36] copy blocks 4
+LG_JSON {"tag": "25300000-fp32", "atoms": 25442240, "prec": "fp32", "morton": false, "first_call_s": 94.39970484701917, "energy_last": -203091397.93923247, "fabs_sum_last": 18311464.47180583, "ncalls": 1, "calls_s": [88.535], "call_s_med": 88.53526699496433, "call_s_min": 88.53526699496433, "atom_st
+[18:58:27] copy blocks 16
+LG_JSON {"tag": "25300000-fp32", "atoms": 25442240, "prec": "fp32", "morton": false, "first_call_s": 94.94474709499627, "energy_last": -203091397.93923247, "fabs_sum_last": 18311464.47180583, "ncalls": 1, "calls_s": [89.437], "call_s_med": 89.43676848197356, "call_s_min": 89.43676848197356, "atom_st
+[19:02:26] copy blocks 48
+LG_JSON {"tag": "25300000-fp32", "atoms": 25442240, "prec": "fp32", "morton": false, "first_call_s": 98.18846983183175, "energy_last": -203091397.93923247, "fabs_sum_last": 18311464.47180583, "ncalls": 1, "calls_s": [92.779], "call_s_med": 92.77903425507247, "call_s_min": 92.77903425507247, "atom_st
+[19:06:32] done

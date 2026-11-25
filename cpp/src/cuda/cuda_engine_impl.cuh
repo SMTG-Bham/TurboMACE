@@ -62,6 +62,24 @@
 #endif
 
 namespace turbomace {
+// Shares of the room near the capacity limit that the tile growth may use: estimated on the first call
+// (TM_TILE_GROW_SHARE), measured at the end of a call on the next (TM_TILE_REGROW_SHARE). 0.9 each (#500; 0.5 before:
+// 25.44M atoms fp32 then ran 4k-row tiles where 8k fit, 89.6 instead of 84.6 s per call; the capacity is unchanged).
+inline double tile_grow_share() {
+  static const double v = [] {
+    const char* e = std::getenv("TM_TILE_GROW_SHARE");
+    return e && *e ? std::atof(e) : 0.9;
+  }();
+  return v;
+}
+inline double tile_regrow_share() {
+  static const double v = [] {
+    const char* e = std::getenv("TM_TILE_REGROW_SHARE");
+    return e && *e ? std::atof(e) : 0.9;
+  }();
+  return v;
+}
+
 namespace TM_NS {
 using fp = TM_REAL;  // feature / activation type of this build (geometry and outputs stay float64)
 
@@ -911,6 +929,16 @@ struct CudaEngineImpl {
   bool h_host_reg = false;           // made by posix_memalign + cudaHostRegister (hk_pinned_alloc), not cudaHostAlloc
   fp* h_host_dev = nullptr;          // its address on the device
   size_t h_host_n = 0;
+  // TM_H_CHUNKED (default on, #499/#500; 0: one allocation and registration before the call, as before): h_host is
+  // zero-filled and registered (mapped) chunk by chunk on h_prog beside the call, as the host keep's progressive
+  // preparation; each device-to-host copy waits for its chunks (h_wait), the backward's row copies for all of it
+  std::thread h_prog;
+  std::atomic<size_t> h_ready{0};  // bytes from h_host registered (all of it once h_prog failed or finished)
+  std::atomic<bool> h_prog_stop{false}, h_prog_failed{false};
+  bool h_chunked = false;
+  double h_touch_s = 0, h_reg_s = 0, h_wait_s = 0;  // TM_DEBUG
+  std::vector<std::pair<void*, size_t>> h_regs;   // registered chunks (written by h_prog, read after it is joined)
+  void h_wait(size_t end_bytes);                  // until [0, end_bytes) of h_host is registered
   DBuf<int32_t> h_slot, h_owner, h_stamp, h_miss, h_midx, h_free, h_fidx, h_flist, h_csp, h_csnd, h_cnt, h_head;
   DBuf<int32_t> h_mrow;             // the current assignment's misses (rows), k-th miss -> slot h_flist[k]
   DBuf<unsigned long long> h_stat;  // rows fetched in the current block (TM_DEBUG)

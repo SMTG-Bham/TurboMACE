@@ -1,0 +1,36 @@
+bear-pg0102u04a.bear.cluster
+NVIDIA A100-SXM4-80GB
+d498db7d tests: per-system virials of many-system tiled batches #500
+ M cpp/src/cuda/cuda_engine.cu
+ M cpp/src/cuda/cuda_engine_impl.cuh
+ M cpp/src/cuda/cuda_offload.cu
+ M cpp/src/cuda/cuda_plan.cu
+?? bench/baselines/cuda-tiled-500-2026-11-24/
+[07:19:54] 24.1M first call r1 TM_H_CHUNKED=
+cuda host: graph 0.002 choose 2043.871 tiles 0.030 plan 4149.954 ms
+compute stages: setup 446 ms, release 10 ms, neighbour list 1324 ms, prepare graph 299 ms, cell list, cache 18 ms, engine 80297 ms, results 144 ms
+cuda host: graph 0.004 choose 1234.824 tiles 0.022 plan 549.291 ms
+compute stages: setup 389 ms, release 40 ms, neighbour list 471 ms, prepare graph 86 ms, cell list, cache 1 ms, engine 73421 ms, results 142 ms
+LG_JSON {"tag": "24100000-fp32", "atoms": 24134045, "prec": "fp32", "morton": false, "first_call_s": 82.70045571681112, "energy_last": -192648798.86884752, "fabs_sum_last": 17369435.035840727, "ncalls": 1, "calls_s": [76.036], "call_s_med": 76.03635979816318, "call_s_min": 76.03635979816318, "atom_s
+[07:23:16] 24.1M first call r1 TM_H_CHUNKED=1
+cuda host: graph 0.002 choose 1712.155 tiles 0.024 plan 506.991 ms
+compute stages: setup 437 ms, release 1 ms, neighbour list 1313 ms, prepare graph 286 ms, cell list, cache 19 ms, engine 77715 ms, results 138 ms
+cuda host: graph 0.004 choose 1231.274 tiles 0.022 plan 527.108 ms
+compute stages: setup 382 ms, release 66 ms, neighbour list 465 ms, prepare graph 86 ms, cell list, cache 1 ms, engine 73547 ms, results 138 ms
+LG_JSON {"tag": "24100000-fp32", "atoms": 24134045, "prec": "fp32", "morton": false, "first_call_s": 80.04451116919518, "energy_last": -192648798.86884752, "fabs_sum_last": 17369435.035840727, "ncalls": 1, "calls_s": [76.167], "call_s_med": 76.1670638830401, "call_s_min": 76.1670638830401, "atom_ste
+[07:26:35] 24.1M first call r2 TM_H_CHUNKED=
+cuda host: graph 0.002 choose 1714.354 tiles 0.025 plan 4148.520 ms
+compute stages: setup 435 ms, release 1 ms, neighbour list 1316 ms, prepare graph 286 ms, cell list, cache 18 ms, engine 79936 ms, results 140 ms
+cuda host: graph 0.004 choose 1234.731 tiles 0.023 plan 547.592 ms
+compute stages: setup 388 ms, release 41 ms, neighbour list 463 ms, prepare graph 86 ms, cell list, cache 1 ms, engine 73508 ms, results 140 ms
+LG_JSON {"tag": "24100000-fp32", "atoms": 24134045, "prec": "fp32", "morton": false, "first_call_s": 82.27040276583284, "energy_last": -192648798.86884752, "fabs_sum_last": 17369435.035840727, "ncalls": 1, "calls_s": [76.115], "call_s_med": 76.11549826804549, "call_s_min": 76.11549826804549, "atom_s
+[07:29:56] 24.1M first call r2 TM_H_CHUNKED=1
+cuda host: graph 0.002 choose 1707.753 tiles 0.025 plan 508.448 ms
+compute stages: setup 434 ms, release 1 ms, neighbour list 1319 ms, prepare graph 286 ms, cell list, cache 18 ms, engine 77771 ms, results 135 ms
+cuda host: graph 0.004 choose 1423.481 tiles 0.022 plan 538.981 ms
+compute stages: setup 377 ms, release 41 ms, neighbour list 464 ms, prepare graph 89 ms, cell list, cache 1 ms, engine 73551 ms, results 135 ms
+LG_JSON {"tag": "24100000-fp32", "atoms": 24134045, "prec": "fp32", "morton": false, "first_call_s": 80.09478926984593, "energy_last": -192648798.86884752, "fabs_sum_last": 17369435.035840727, "ncalls": 1, "calls_s": [76.128], "call_s_med": 76.12801951169968, "call_s_min": 76.12801951169968, "atom_s
+[07:33:13] offload tests TM_H_CHUNKED=1 (forced offload, small)
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+9 passed, 35 deselected, 176 warnings in 33.63s
+[07:33:49] done

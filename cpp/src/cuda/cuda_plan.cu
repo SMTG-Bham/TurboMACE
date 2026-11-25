@@ -899,13 +899,20 @@ int64_t CudaEngineImpl::room_held(const char* who, size_t free_b, bool graph_arr
                                 bytes(g.ish32)
                           : 0;
   const int64_t sub = gh_sub_held();
+  // buffers a call allocates after the choices and keeps (#500/#501: the ~0.1 GiB call 2 saw less than call 1): the
+  // per-tile regenerated edges and their sort scratch (80 MiB at 10M atoms fp32 with 32k-row tiles) and the per-atom
+  // outputs and scratch (final node energies, virial partials, per-atom virials; 9.6 MiB at 1M fp64)
+  const int64_t later = bytes(rg_key) + bytes(rg_key2) + bytes(rg_val) + bytes(rg_val2) + bytes(rg_snd) + bytes(rg_sh) +
+                        bytes(rg_seg) + bytes(rg_tmp) + bytes(tile_snd) + bytes(tile_sh) + bytes(tile_snd1) +
+                        bytes(tile_sh1) + bytes(final_node_energy) + bytes(vir_part) + bytes(scratch) + bytes(atom_w);
   // minus what the caller keeps beside the engine (engine.reserve_external, #114): every chooser sees that much less
-  const int64_t sum = node + geo + off + lists + graph + base + sub - reserve_ext;
-  if (who && env_flag("TM_DEBUG"))
-    fprintf(stderr, "room[%s]: free %.3f + held %.3f = %.3f GiB (node %.3f geo %.3f offload %.3f lists %.3f graph %.3f base %.3f gh-sub %.3f reserve -%.3f)\n",
+  const int64_t sum = node + geo + off + lists + graph + base + sub + later - reserve_ext;
+  if (who && env_flag("TM_DEBUG")) {
+    fprintf(stderr, "room[%s]: free %.3f + held %.3f = %.3f GiB (node %.3f geo %.3f offload %.3f lists %.3f graph %.3f base %.3f gh-sub %.3f later %.3f reserve -%.3f)\n",
             who, free_b / 1073741824.0, sum / 1073741824.0, (double(free_b) + double(sum)) / 1073741824.0,
             node / 1073741824.0, geo / 1073741824.0, off / 1073741824.0, lists / 1073741824.0, graph / 1073741824.0,
-            base / 1073741824.0, sub / 1073741824.0, reserve_ext / 1073741824.0);
+            base / 1073741824.0, sub / 1073741824.0, later / 1073741824.0, reserve_ext / 1073741824.0);
+  }
   return sum;
 }
 
@@ -936,12 +943,13 @@ int64_t CudaEngineImpl::choose_tile_rows(int64_t N, int64_t Ne, bool grads) {
   if (key[0] == N && same_ne && key[2] == int64_t(grads) && key[3] == int64_t(checkpoint)) {
     h_offload = h_chosen;
     if (!chosen_fallback || regrown || last_free_after < 0 || !regrow_tiles) return chosen;
-    // A call with these tiles has run: grow them while the extra estimated need stays within half of what
-    // was actually free at its end above a reserve (the absolute estimate is conservative by a few GiB at 12M
-    // atoms, the difference between tile sizes is not).
+    // A call with these tiles has run: grow them while the extra estimated need stays within a share (0.9,
+    // TM_TILE_REGROW_SHARE; half before #500) of what was actually free at its end above a reserve (the absolute estimate
+    // is conservative by a few GiB at 12M atoms, the difference between tile sizes is not).
     regrown = true;
     // measured, not estimated: a 1 GiB reserve is enough here (the estimate-based fallback keeps 2 GiB)
-    const double slack = 0.5 * std::max(0.0, double(last_free_after) - double(reserve_ext) - double(int64_t(1) << 30));
+    const double slack = tile_regrow_share() *
+                         std::max(0.0, double(last_free_after) - double(reserve_ext) - double(int64_t(1) << 30));
     const uint32_t keep0 = tile_keep;
     tile_keep = 0;
     const double base = double(need_at(chosen));
@@ -1025,7 +1033,7 @@ int64_t CudaEngineImpl::choose_tile_rows(int64_t N, int64_t Ne, bool grads) {
       chosen_fallback = true;
       // A system near the capacity limit. The estimate is conservative and small tiles are slow (12.3M atoms: 1k
       // rows 76 s, 16k rows 56 s per call), so grow the tiles while the extra need over the chosen size stays within
-      // half of what is left above a 1 GiB reserve (2 GiB before the W2 close-out: at 24.1M atoms the estimate was 0.3 GiB
+      // a share (0.9, TM_TILE_GROW_SHARE; half before #500) of what is left above a 1 GiB reserve (2 GiB before the W2 close-out: at 24.1M atoms the estimate was 0.3 GiB
       // off the measured free memory, and the 2 GiB kept the first call at 16k rows, 105 s against 87 s; also when a size fitted the margin with the offload: 22M atoms
       // fitted 8k rows under it, and 32k rows ran with 3 GiB to spare).
       const int64_t from = chosen;
@@ -1035,7 +1043,7 @@ int64_t CudaEngineImpl::choose_tile_rows(int64_t N, int64_t Ne, bool grads) {
         const char* v = std::getenv("TM_TILE_RESERVE_GB");
         return v && *v ? std::atof(v) : 1.0;
       }();
-      const double slack = 0.5 * std::max(0.0, raw - base - reserve_gib * 1073741824.0);
+      const double slack = tile_grow_share() * std::max(0.0, raw - base - reserve_gib * 1073741824.0);
       for (int64_t rows = int64_t(1) << 15; rows > from; rows >>= 1)
         if (rows < N && double(need_at(rows)) - base <= slack) {
           chosen = rows;
