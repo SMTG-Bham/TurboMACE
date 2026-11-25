@@ -107,8 +107,34 @@ atoms; `compute` reports no stress for open structures. `molecule_in_box` refuse
 direction (`ValueError`), as mace-torch's calculator does. Only the CPU engine (and Metal, which runs the CPU's
 polar ops) computes this case; CUDA raises `ValueError`. mace-torch's torch-sim model takes the state's cell
 instead of the box, so for open systems under these handlings it differs from mace-torch's calculator and from
-TurboMACE. Under `pbc` and `slab`, an open structure still runs in k-space in the cell given with it (a zero cell
-raises), whereas mace-torch's calculator uses its box around the atoms there too; the two then differ.
+TurboMACE.
+
+**An open structure under `pbc` or `slab`** (#511). mace-torch's calculator runs these handlings in k-space for
+every structure, an open one too, and for an open one it takes the same box around the atoms instead of the given
+cell (without the molecule-in-box corrections; `slab` adds its dipole correction along z in that box). TurboMACE
+does the same by default: the given cell, even a zero one, is not used, forces are at a fixed box and the strain
+derivative strains the box with the atoms, as for a molecule in a box. Structures with a periodic direction use
+their own cell under every handling, as in mace-torch. The cell given with an open structure is used instead with
+`polar_open_cell="given"`:
+
+```python
+model = tm.load("polar_pbc.tmace", polar_open_cell="given")  # the given cell, as before #511
+```
+
+This was TurboMACE's behaviour up to #511 (a zero cell raises there). It is also what mace-torch's torch-sim model
+does, and gives the energy of the structure made periodic in that cell when the cell leaves no atom within
+`r_max` of another's periodic image. The choice is stored in the program (`model.program`, the long-range ops'
+`open_cell` attribute), so models built from it keep it, and a file saved from it loads with it
+(`tm.load("polar_pbc.tmace", polar_open_cell="given").program.save("polar_pbc_given.tmace")`, for example for the
+i-PI driver, which loads files without options); `polar_open_cell="box"` sets the default back. It has no
+effect under `auto`, `realspace` (open structures in real space), `mixed_periodic` and `molecule_in_box` (always
+mace-torch's box). Only the CPU engine (and Metal) builds the box: on CUDA an open structure under `pbc` or `slab`
+now raises `ValueError` unless the model is loaded with `polar_open_cell="given"`, which gives the CUDA results of
+before. The two can differ a lot: a synthetic test model gave a charged six-atom molecule in a 12 A cell 12.12 eV
+with the given cell and 1125.6 eV in mace-torch's box (about 11 A here, close to its periodic images) under `pbc`,
+7.62 and 7.14 eV under `slab`. Under `slab` mace-torch's
+result for a charged open structure also depends on where the atoms are (the dipole correction takes z from the
+origin), and TurboMACE reproduces it.
 
 Both sums are quadratic in the number of atoms, as in mace-torch: the k-space cutoff is fixed by the model's
 Gaussian widths, so the number of k-vectors grows with the cell volume. Every k-vector is an integer combination
@@ -124,6 +150,21 @@ The k-vectors are found by scanning the integer triplets `0 <= n1 < m1`, `|n2| <
 stored (all backends, #490): `RuntimeError: polar: system s needs too many k-vectors` when one `m_a` reaches 2^30
 or when the triplets number more than 2^31 - 1 (a 1e4 A cube at a cutoff of 1.25 A^-1, for example, about
 1.6e10 k-vectors).
+
+**A slab or wire whose cell spans no volume** along its non-periodic directions (ASE's slab cell `[a, b, 0]`, a
+wire with zero `b` and `c`) is refused by every handling that sends it to k-space (`auto` included): the sum takes
+images along all three cell vectors. The `RuntimeError` says what to do (#511):
+
+```text
+polar: system 0 has a singular cell (periodic along x, y only; the cell spans no volume along z): the k-space sum of
+a polar model needs a cell of non-zero volume, so give each non-periodic direction a cell vector with vacuum beyond
+the atoms, e.g. in ASE atoms.center(vacuum=10.0, axis=2); the energy depends on that vacuum length (no 2D Ewald sum)
+```
+
+TurboMACE does not pick that length itself, because the energy depends on it. mace-torch's calculator does: it
+puts the length of its box around the atoms (their extent plus `2 r_max + 1`) in place of such a zero vector, so
+it returns an energy where TurboMACE raises. The CPU and CUDA engines give the same message; in {doc}`md` such a
+structure fails alone and its warning gives the same advice.
 
 ## Outputs
 
