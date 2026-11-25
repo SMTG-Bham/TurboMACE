@@ -59,6 +59,12 @@ class CRescale(Barostat):
     mps_state = True
     params = ("pressure", "compressibility", "tau", "anisotropic")
 
+    @property
+    def graph_safe(self):
+        """Isotropic: pure device work, captured in the MD step graphs (#503); anisotropic takes ``torch.linalg.inv``,
+        which reads its status on the host."""
+        return not self.anisotropic
+
     def __init__(self, pressure: float = 0.0, compressibility: float = 0.45, tau: float = 1000.0,
                  anisotropic: bool = False):
         self.pressure = finite("pressure", pressure)
@@ -142,6 +148,11 @@ class BerendsenBarostat(Barostat):
     mps_state = True
     params = ("pressure", "compressibility", "tau", "mode")
     MODES = ("isotropic", "orthorhombic", "anisotropic")
+
+    @property
+    def graph_safe(self):
+        """Isotropic: pure device work (#503); the other modes take ``torch.linalg.det``."""
+        return self.mode == "isotropic"
 
     def __init__(self, pressure: float = 0.0, compressibility: float = 0.45, tau: float = 1000.0,
                  mode: str = "isotropic"):
@@ -229,6 +240,12 @@ class LangevinPiston(Barostat):
     stages = (Stage.AFTER_KICK, Stage.POST_STEP)
     params = ("pressure", "compressibility", "tau", "friction", "anisotropic")
     state_tags = {"mass": "sys", "vel": "sys"}  # piston mass Q and velocity dX/dt, (S, 1) or (S, 3) per system
+
+    @property
+    def graph_safe(self):
+        """Isotropic: pure device work, its state in the step graphs' ring (#503); anisotropic takes
+        ``torch.linalg.inv``."""
+        return not self.anisotropic
 
     def __init__(self, pressure: float = 0.0, compressibility: float = 0.45, tau: float = 1000.0,
                  friction: float = 0.005, anisotropic: bool = False):
