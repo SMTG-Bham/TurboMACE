@@ -85,6 +85,26 @@ def test_infrared_line_from_centroid_dipole():
     assert abs(wn[np.argmax(ir)] - wn0) < 60
 
 
+def test_dropping_one_walker_preserves_surviving_dipoles():
+    from ase import Atoms
+    from support.pimd_helpers import NaNLater
+
+    class PolarTrap(NaNLater):
+        is_polar = True
+
+        def compute_torch(self, positions, *args, **kwargs):
+            out = super().compute_torch(positions, *args, **kwargs)
+            out["charges"] = torch.ones_like(positions[:, 0])
+            out["dipoles"] = positions.new_full(positions.shape, 0.75)
+            return out
+
+    h = Atoms("H", positions=[[0.1, 0.2, 0.3]])
+    he = Atoms("He", positions=[[0.3, 0.2, 0.1]])
+    good, bad = pimd([h, he], PolarTrap(after=1), 2, steps=3, timestep=0.1, trajectory_interval=1)
+    assert bad.failed and not good.failed
+    np.testing.assert_allclose(good.centroid_dipole, good.trajectory[:, 0] + 0.75, atol=1e-14, rtol=0)
+
+
 def test_contracted_polar_correction_dipole_and_energy_gradient(polar_model):
     """The polar part on P'=1 contributes its centroid dipole and the transpose-contracted force (#137)."""
     from support.pimd_helpers import HarmonicTrap

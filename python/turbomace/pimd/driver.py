@@ -1154,6 +1154,10 @@ class _Run:
             self.gle.aux = aux
         if keep:
             self._setup()
+            if self.forces.polar:
+                # A new adapter has empty multipole buffers, including every level of a contraction.
+                # This step may write a surviving walker's dipole before its next force evaluation.
+                self._evaluate(False)
             self.E.copy_(E)
             self.F.copy_(F)
             self.Fb.copy_(Fb)
