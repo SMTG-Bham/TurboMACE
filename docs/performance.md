@@ -233,6 +233,17 @@ split, the ghost-row counts and the transport probes are in the set's `README.md
 
 ## Path-integral MD
 
+With MACE-POLAR-1-S and two periodic water molecules on one CPU thread in fp64, the
+four-bead run took 35.3 ms/step and the 32-bead run took 221.9 ms/step. The explicit
+long-range feature and energy operators (`lr_feat`, `lr_energy`, forward and backward)
+together used 0.083 and 0.370 ms per force call, respectively, or 0.26% and 0.18% of
+the profiled engine time. Learned charge and multipole prediction also uses other
+operators. The small periodic cell limits the reciprocal-space work in this example.
+To reproduce, run `python -m bench.pimd` with the exported checkpoint,
+`--device cpu --precision fp64 --molecules 2 --beads 4 32 --skin 1 --warmup 3 --steps 12
+--repeat 3 --profile-engine` and set OMP, MKL and OpenBLAS thread counts to one.
+The step times include driver setup amortized over each 12-step run.
+
 `turbomace.pimd.pimd` ({doc}`guide/pimd`) evaluates every bead of every walker in one engine call per step, so
 its force cost is that of classical MD on `P x N` atoms. On CUDA the work around the force call costs little:
 - **Half steps:** the half steps before and after the force call (normal-mode products, thermostat noise, kicks,

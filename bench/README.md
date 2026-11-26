@@ -81,7 +81,10 @@ baselines deliberately.
 `bench/pimd.py` times `turbomace.pimd.pimd` on liquid-density water boxes with `P` beads, against classical
 `turbomace.md` on `P` replicas of the same box (best of `--repeat` runs, without `return_stats`), and reports the
 host syncs and per-stage times of a separate `return_stats` run. `--plumed` adds a PLUMED restraint per walker,
-`--skin` sets the Verlet skin. Memory comes in three figures:
+`--skin` sets the Verlet skin. `--log-stress` includes the strain derivative.
+On CPU, `--profile-engine` adds the native operator timings to `engine_profile`
+in a separate diagnostics pass. Divide each operator's accumulated milliseconds
+by `engine_profile.calls` to obtain its time per bead batch. Memory comes in three figures:
 - `engine_device_bytes`: the CUDA engine's planned buffers, from `memory_report()`;
 - `peak_torch_bytes`: torch's allocator, which holds the ring-polymer state, the CUDA graphs and the neighbour list
   but not the engine;
