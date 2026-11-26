@@ -83,3 +83,31 @@ def test_infrared_line_from_centroid_dipole():
     wn, ir = corr.infrared_spectrum()
     assert ir[0] == 0
     assert abs(wn[np.argmax(ir)] - wn0) < 60
+
+
+def test_contracted_polar_correction_dipole_and_energy_gradient(polar_model):
+    """The polar part on P'=1 contributes its centroid dipole and the transpose-contracted force (#137)."""
+    from support.pimd_helpers import HarmonicTrap
+    from turbomace.pimd.forces import ContractedForces
+
+    a = molecule("H2O")
+    a.set_cell(np.eye(3) * 7.)
+    a.center()
+    a.pbc = True
+    a.info.update(total_charge=1., total_spin=2.)
+    state = state_from([a], 4)
+    state.q += torch.from_numpy(np.random.default_rng(35).normal(scale=.04, size=state.q.shape))
+    base = HarmonicTrap(0.7)
+    rpc = ContractedForces(base, polar_model, state, 1, full_inputs=bead_inputs(polar_model, [a]))
+    at = a.copy()
+    at.positions = state.centroid().numpy()
+    one = polar_model.compute(at, forces=True, stress=False)
+    _, f, _ = rpc(state)
+    f0 = f[0, 1, 0].item()
+    np.testing.assert_allclose(rpc.centroid_dipole(state)[0], np.asarray(one["dipole"]).reshape(3), atol=2e-9)
+    h = 1e-5
+    state.q[0, 1, 0] += h
+    plus = rpc(state)[0].sum().item()
+    state.q[0, 1, 0] -= 2 * h
+    minus = rpc(state)[0].sum().item()
+    assert -(plus - minus) / (2 * h) == pytest.approx(f0, abs=2e-7)
