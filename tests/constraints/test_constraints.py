@@ -393,21 +393,27 @@ def test_pair_restraint_virial_is_the_strain_derivative_of_the_restraint_energy(
     assert float(e[0]) > 0 and torch.equal(w, torch.zeros(1, 3, 3))
 
 
-@pytest.mark.parametrize("switch", ["", "0"], ids=["default", "TM_RELAX_RESTRAINT_VIRIAL=0"])
-def test_relax_variable_cell_with_pair_restraints_is_stationary_in_the_total_enthalpy(switch, monkeypatch):
+@pytest.mark.parametrize("switch, cartesian", [("", False), ("0", False), ("", True)],
+                         ids=["default", "TM_RELAX_RESTRAINT_VIRIAL=0", "default-with-FixCartesian"])
+def test_relax_variable_cell_with_pair_restraints_is_stationary_in_the_total_enthalpy(switch, cartesian, monkeypatch):
     """#514: with ``ExpCell`` an atom-pair Hookean spring and an ExternalForce add their virial to the cell gradient
     by default (#559). At the converged structure the derivative of E_LJ + E_restraints along an isotropic scaling
     (computed here with ASE and by hand, independently of the virial code) vanishes; without their virial it would be
     off by their trace. With ``TM_RELAX_RESTRAINT_VIRIAL=0`` the cell force is the stress alone, as in ASE's cell
-    filters: then the derivative of E_LJ alone vanishes, and the total one is off by that trace."""
+    filters: then the derivative of E_LJ alone vanishes, and the total one is off by that trace. With a FixCartesian
+    atom too (the Cartesian step after the cell's, with the virial in the cell gradient) the total one vanishes: the
+    isotropic scaling moves the fixed atom affinely, as the constraint allows under a changing cell."""
     monkeypatch.setenv("TM_RELAX_RESTRAINT_VIRIAL", switch)
     at = argon(seed=1)
     at.positions += np.random.default_rng(2).normal(0, 0.1, at.positions.shape)
     d = at.get_distances(0, range(1, len(at)), mic=True)
     j = 1 + int(np.argmin(d))
     k, rt, f_ext = 0.5, 3.0, 0.02
-    r = Relaxation(LJModel(), cell=ExpCell(), constraints=[Hookean(0, j, k=k, rt=rt), ExternalForce(2, 3, f_ext)]).run(
-        at, fmax=1e-4, steps=4000)
+    cons = [Hookean(0, j, k=k, rt=rt), ExternalForce(2, 3, f_ext)]
+    if cartesian:
+        fixed = next(i for i in range(len(at)) if i not in (0, j, 2, 3))
+        cons.append(FixCartesian([fixed], (False, False, True)))
+    r = Relaxation(LJModel(), cell=ExpCell(), constraints=cons).run(at, fmax=1e-4, steps=4000)
     assert r.converged
 
     def total(eps, restraints=True):
