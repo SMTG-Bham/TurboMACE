@@ -256,6 +256,20 @@ NPT and fixed-atom relaxation. The test constructs only the bond-distance rows i
 
 ## Path-integral MD
 
+An eight-step fixed-cell MACE-OFF23 small run of periodic H₂O at 300 K compared P = 32 i-PI 3.3.1
+frames with TurboMACE on identical coordinates. At steps 4 and 8, the pressure agreed within
+0.0003 GPa after replacing i-PI’s instantaneous centroid kinetic energy by its thermal mean.
+All six components of one hydrogen’s kinetic tensor agreed within 0.004 meV. Its TD isotope
+log weight and direct substitution weight at a mass ratio of 1.1 agreed within 0.1%. With oxygen
+fixed, all 32 oxygen beads remained stationary and the hydrogen tensor and isotope checks passed
+again. This checks the estimators independently of equilibration. Reproduce with
+`tests/pimd/test_pimd_ipi.py -k estimators_on_ipi_paths`, setting `TM_IPI` and `TM_PIMD_MODEL`.
+
+A separate trained-model checkpoint check used the Cu(100)/H example, MACE-MP-0 medium in CPU fp64,
+a 2×2 four-layer slab (17 atoms, eight fixed), P = 2, 300 K and 40 steps of 0.25 fs. Restarting at
+step 20 reproduced the uninterrupted final coordinates and logged kinetic energies bit for bit.
+The fixed atoms’ bead spread was zero.
+
 The opt-in shared centroid neighbour search (`TM_PIMD_CENTROID=1`, #138) preserves the ordinary Verlet-skin
 coverage by adding twice the maximum bead spread to the centroid search radius. Tests compare CPU/CUDA fp64
 and fp32 energies, forces and strain derivatives with per-bead searches on mixed periodic/isolated walkers,

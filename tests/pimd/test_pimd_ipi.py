@@ -86,7 +86,7 @@ _NPT_INPUT = """<simulation verbosity='low'>
 
 
 def run_ipi(tmp_path, atoms, calc, beads, temperature, timestep, steps, tau, stride, seed=31415, clients=None,
-            pressure=None, tau_p=None):
+            pressure=None, tau_p=None, properties=None, bead_positions=False, fixed_atoms=()):
     """Run i-PI on ``atoms`` with forces from ``calc``, or from ``clients`` ``turbomace-ipi`` processes for the model
     ``calc`` (a path) instead; ``(potential, kinetic_cv)`` series (eV). With ``pressure`` (GPa), an isotropic NPT run
     (i-PI's Bussi-Zykova-Parrinello barostat with time constant ``tau_p`` fs) in ``atoms``' cubic cell instead:
@@ -94,14 +94,24 @@ def run_ipi(tmp_path, atoms, calc, beads, temperature, timestep, steps, tau, str
     from ase.calculators.socketio import SocketClient
 
     address = f"tm_pimd_{os.getpid()}_{beads}"
-    box = "50.0 50.0 50.0" if pressure is None else " ".join(f"{x:.12f}" for x in atoms.cell.lengths())
+    box = "50.0 50.0 50.0" if not atoms.pbc.all() else " ".join(f"{x:.12f}" for x in atoms.cell.lengths())
     lines = [str(len(atoms)), f"# CELL(abcABC): {box} 90.0 90.0 90.0 positions{{angstrom}} cell{{angstrom}}"]
     lines += [f"{s} {x:.12f} {y:.12f} {z:.12f}" for s, (x, y, z) in zip(atoms.get_chemical_symbols(), atoms.positions)]
     (tmp_path / "init.xyz").write_text("\n".join(lines) + "\n")
     template = _INPUT if pressure is None else _NPT_INPUT
-    (tmp_path / "input.xml").write_text(template.format(stride=stride, steps=steps, seed=seed, address=address,
-                                                        beads=beads, temperature=temperature, timestep=timestep,
-                                                        tau=tau, pressure=pressure, tau_p=tau_p))
+    import xml.etree.ElementTree as ET
+
+    xml = ET.fromstring(template.format(stride=stride, steps=steps, seed=seed, address=address,
+                                        beads=beads, temperature=temperature, timestep=timestep, tau=tau,
+                                        pressure=pressure, tau_p=tau_p))
+    if properties:
+        xml.find("output/properties").text = "[" + ", ".join(properties) + "]"
+    if bead_positions:
+        ET.SubElement(xml.find("output"), "trajectory", filename="positions", stride=str(stride),
+                      format="xyz").text = "positions{angstrom}"
+    if fixed_atoms:
+        ET.SubElement(xml.find("system/motion"), "fixatoms").text = str(list(fixed_atoms))
+    ET.ElementTree(xml).write(tmp_path / "input.xml")
     sock = Path(f"/tmp/ipi_{address}")
     if sock.exists():
         sock.unlink()
@@ -130,12 +140,14 @@ def run_ipi(tmp_path, atoms, calc, beads, temperature, timestep, steps, tau, str
             else:
                 client_atoms = atoms.copy()
                 client_atoms.calc = calc
-                SocketClient(unixsocket=address).run(client_atoms, use_stress=pressure is not None)  # virial
+                SocketClient(unixsocket=address).run(client_atoms, use_stress=bool(atoms.pbc.all()))  # virial
                 proc.wait(timeout=1200)
         finally:
             if proc.poll() is None:
                 proc.kill()
     data = np.loadtxt(tmp_path / "sim.out")
+    if properties:
+        return np.atleast_2d(data)
     if pressure is not None:
         return data[:, 1], data[:, 2], data[:, 3]
     return data[:, 1], data[:, 2]
@@ -214,3 +226,61 @@ def test_npt_argon_agrees_with_ipi(tmp_path):
     agree(np.concatenate([r.log["volume"][discard:] for r in res]), vol_ipi[discard:], 0, 0.002)
     agree(np.concatenate([r.log["potential"][discard:] for r in res]), v_ipi[discard:], 0, 0.002)
     agree(np.concatenate([r.log["pressure_cv"][discard:] for r in res]), p_ipi[discard:], 0, 0.0)
+
+
+@needs_ipi
+@pytest.mark.skipif(not os.environ.get("TM_PIMD_MODEL"), reason="set TM_PIMD_MODEL to a water .tmace model")
+@pytest.mark.parametrize("fix_oxygen", [False, True])
+def test_water_estimators_on_ipi_paths(tmp_path, fix_oxygen):
+    """Compare the instantaneous estimators on identical noncollapsed P=32 water paths (#524, #525, #528)."""
+    from ase.build import molecule
+    from ase.constraints import FixAtoms
+    from ase.io import read
+
+    import turbomace
+    from turbomace import units
+    from turbomace.ase import TurboMACECalculator
+    from turbomace.pimd.isotopes import _td_delta_v_atoms
+
+    model = turbomace.load(os.environ["TM_PIMD_MODEL"], device="cpu")
+    atoms = molecule("H2O")
+    atoms.set_cell(np.eye(3) * 6.5)
+    atoms.center()
+    atoms.pbc = True
+    beads, T = 32, 300.
+    alpha, atom = 1.1, 1
+    properties = ["step", "pressure_cv{gigapascal}", "kinetic_tens{electronvolt}(atom=1)",
+                  "isotope_tdfep(alpha=1.1;atom=1)", "isotope_zetatd(alpha=1.1;atom=1)",
+                  "kinetic_md{electronvolt}(nm=0)"]
+    data = run_ipi(tmp_path, atoms, TurboMACECalculator(model), beads, T, .25, 8, 10., stride=4,
+                   properties=properties, bead_positions=True, fixed_atoms=[0] if fix_oxygen else [])
+    files = sorted(tmp_path.glob("sim.positions_*.xyz"), key=lambda p: int(p.stem.rsplit("_", 1)[1]))
+    paths = np.stack([[a.positions for a in read(p, ":", format="xyz")] for p in files], axis=1)
+    assert paths.shape == (len(data), beads, len(atoms), 3)
+    if fix_oxygen:
+        np.testing.assert_allclose(paths[:, :, 0] - paths[0, 0, 0], 0., atol=1e-12)
+        atoms.positions[0] = paths[0, 0, 0]  # i-PI XYZ output precision
+        atoms.set_constraint(FixAtoms(indices=[0]))
+    # Ignore the collapsed initial condition; compare pressure, the six kinetic tensor entries of H,
+    # and the log and exponential weights of that same site's thermodynamic isotope perturbation.
+    assert paths[-1].std(axis=0).max() > .01
+    for q, row in zip(paths[1:], data[1:]):
+        r = pimd(atoms, model, initial_beads=[q], steps=0, beads=beads, temperature=T, log_stress=not fix_oxygen,
+                 kinetic_cv_tensors=True, trajectory_interval=1)
+        tensor = r.kinetic_cv_tensors[0, atom]
+        # i-PI retains the instantaneous centroid kinetic energy in pressure_cv.
+        # Integrating out the centroid momenta gives the ideal term in TurboMACE.
+        centroid_kinetic = row[-1] / beads
+        thermal = 1.5 * len(atoms) * units.kB * T
+        ipi_pressure = row[1] + 2 * (thermal - centroid_kinetic) / (3 * atoms.get_volume() * units.GPa)
+        if not fix_oxygen:
+            np.testing.assert_allclose(r.log["pressure_cv"][0], ipi_pressure, atol=3e-4)
+        np.testing.assert_allclose(tensor[[0, 1, 2, 0, 0, 1], [0, 1, 2, 1, 2, 2]], row[2:8], atol=4e-6)
+        # i-PI uses its own atomic masses/constants and writes coordinates to text.
+        m0 = atoms.get_masses()
+        m1 = m0.copy()
+        m1[atom] *= alpha
+        h = _td_delta_v_atoms(q[None], m0, m1, T, r.config)[0, atom] / (units.kB * T)
+        np.testing.assert_allclose(h, row[8], rtol=.001)
+        # i-PI's direct ratio includes the internal modes' mass normalization.
+        np.testing.assert_allclose(alpha ** (1.5 * (beads - 1)) * np.exp(-h), row[-2], rtol=.001)

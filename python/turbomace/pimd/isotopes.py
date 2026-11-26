@@ -445,6 +445,14 @@ def bead_energies(model, atoms, beads, max_atoms=None, chunk: int = 256):
     return out
 
 
+def _td_delta_v_atoms(q, m0, m1, temperature, config):
+    """Per-frame per-atom change in the spring action divided by beta, at fixed bead coordinates."""
+    beads = q.shape[1]
+    omega2 = _mode_frequencies(config, beads, temperature) ** 2
+    modes = np.einsum("sk,fsia->fkia", transform(beads), q)
+    return 0.5 * (m1 - m0) / beads * np.einsum("k,fki->fi", omega2, (modes * modes).sum(-1))
+
+
 def isotope_fep(atoms, model, masses, beads: int, temperature: float = 300.0, replicas: int = 1,
                 steps: int = 20000, discard: float = 1000.0, trajectory_interval: int = 10, initial_masses=None,
                 init: str = "free", run_dir=None, per_atom: bool = False, method: str = "sc",
@@ -508,18 +516,13 @@ def isotope_fep(atoms, model, masses, beads: int, temperature: float = 300.0, re
     beta = 1.0 / (units.kB * temperature)
     max_atoms = pimd_kwargs.get("max_atoms")
     dvs, dv_atoms = [], []  # per replica: [F]; [F, changed]
-    if method == "td":
-        omega2 = _mode_frequencies(results[0].config, int(beads), temperature) ** 2  # [P]
-        C = transform(int(beads))
-        scale = (m1 / m0 - 1.0) / int(beads)  # [n]
     for r in results:
         q = r.trajectory[r.trajectory_steps * timestep >= discard]  # [F, P, n, 3]
         if method == "td":  # each atom's spring energy, in normal modes (Trotter or Eco)
-            Q = np.einsum("sk,fsia->fkia", C, q)
-            u = 0.5 * m0[None, :] * np.einsum("k,fki->fi", omega2, (Q * Q).sum(-1))  # [F, n]
-            dvs.append(u @ scale)
+            dv = _td_delta_v_atoms(q, m0, m1, temperature, r.config)
+            dvs.append(dv.sum(1))
             if per_atom:
-                dv_atoms.append(u[:, changed] * scale[changed])
+                dv_atoms.append(dv[:, changed])
             continue
         qc = q.mean(1, keepdims=True)
         e0 = bead_energies(model, atoms, q, max_atoms).mean(1)
