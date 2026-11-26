@@ -1281,3 +1281,22 @@ The tests check the following (see {doc}`../accuracy`):
   or centroid lists; a 20-step run follows the CPU trajectory and restarts exactly (`tests/pimd/test_pimd_metal.py`).
 - **i-PI:** statistical agreement for the same potential (harmonic trap, a water molecule with MACE-OFF23
   small, and constant pressure on an LJ crystal); i-PI is used as a black-box reference.
+
+### Ground-state tunnelling splitting
+
+```python
+from turbomace.pimd.splitting import instanton_splitting
+
+first = instanton_splitting(left_minimum, right_minimum, model, beads=64, temperature=75)
+refined = instanton_splitting(left_minimum, right_minimum, model, beads=128, temperature=50,
+                              initial_path=first.path)
+print(refined.splitting, refined.action)  # splitting in eV, action / hbar
+```
+
+The end beads stay at the two stationary, symmetry-equivalent minima. Lower the temperature parameter to extend
+the imaginary-time interval, and raise the bead count to converge the discretization. The fluctuation determinant
+removes the time-shift mode of the optimized crossing. For one hydrogen in the quartic well
+$V(x)=0.5[(x/0.5)^2-1]^2$ (eV and Å), the 160-bead, 50 K result is 72.35 μeV, versus 65.63 μeV for the two lowest
+levels of an independent one-dimensional Schrödinger calculation. The result is for a single path and two wells.
+Free molecular rotation and fragment modes are outside this splitting estimator.
+[Richardson and Althorpe (2011)](https://doi.org/10.1063/1.3530589)

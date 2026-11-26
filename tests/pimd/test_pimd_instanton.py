@@ -108,3 +108,36 @@ def test_bound_double_well():
     omega = np.sqrt(8 * model.v0 / model.b ** 2 / 1.008)  # the well's curvature along x
     tst = omega / (2 * np.pi) * np.exp(-beta * model.v0) * units.fs
     assert b.k > 5 * tst
+
+
+def test_open_instanton_splitting_converges_towards_the_ground_doublet():
+    from scipy.linalg import eigh_tridiagonal
+    from turbomace.pimd.splitting import instanton_splitting
+
+    left = Atoms("H", positions=[[-0.5, 0., 0.]])
+    right = Atoms("H", positions=[[0.5, 0., 0.]])
+    potential = DoubleWell(v0=0.5)
+    a = instanton_splitting(left, right, potential, 96, 75.)
+    b = instanton_splitting(left, right, potential, 160, 50., initial_path=a.path)
+    # Independent finite-difference time-independent Schrödinger equation, grid spacing 0.002 Å.
+    x = np.linspace(-1.2, 1.2, 1201)
+    t = units.hbar**2 / (2 * left.get_masses()[0] * (x[1]-x[0])**2)
+    v = potential.v0 * ((x/potential.b)**2 - 1.)**2
+    levels = eigh_tridiagonal(2*t + v, np.full(len(x)-1, -t), select="i", select_range=(0,1),
+                              eigvals_only=True)
+    assert b.splitting == pytest.approx(a.splitting, rel=0.01)
+    assert b.splitting == pytest.approx(levels[1]-levels[0], rel=0.13)
+    assert b.action > 10
+    np.testing.assert_array_equal(b.path[[0,-1]], [left.positions, right.positions])
+
+
+def test_splitting_rejects_nonstationary_ends_and_unresolved_time_shift():
+    from turbomace.pimd.splitting import instanton_splitting
+
+    left = Atoms("H", positions=[[-.5, 0., 0.]])
+    right = Atoms("H", positions=[[.48, 0., 0.]])
+    with pytest.raises(ValueError, match="stationary"):
+        instanton_splitting(left, right, DoubleWell(), 16, 70.)
+    right.positions[0, 0] = .5
+    with pytest.raises(ValueError, match="shift mode"):
+        instanton_splitting(left, right, DoubleWell(), 16, 2000.)
