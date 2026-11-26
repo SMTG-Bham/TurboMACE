@@ -992,8 +992,9 @@ class _Run:
         self.Wv = None  # its last value, dE/dstrain [P, W, 3, 3] (a buffer of the run's own, set in _setup)
         self.cell_frames = {i: [] for i in [int(w) for w in state.walker_ids]}
         self.exchange = exchange  # (interval, kind, [[walker ids in group order], ...]) or None (#526)
-        self.ex_attempts = {int(w): 0 for w in state.walker_ids}
-        self.ex_accepted = {int(w): 0 for w in state.walker_ids}
+        if exchange is not None:
+            self.ex_row = {int(w): i for i, w in enumerate(state.walker_ids)}
+            self.ex_counts = torch.zeros((state.W, 2), dtype=torch.int64, device=state.device)
         self.constraint = constraint  # (cv, walker id -> value), or None
         self.contraction = contraction  # (full model, P2) of a contracted run (#137), or None
         self.callback = callback
@@ -1507,8 +1508,11 @@ class _Run:
         if self.virial and "strain" in arrays:
             self.Wv.copy_(torch.as_tensor(arrays["strain"], device=dev))
         if self.exchange is not None and "ex_counts" in arrays:
-            for w, (na, nk) in zip(st.walker_ids, arrays["ex_counts"]):
-                self.ex_attempts[int(w)], self.ex_accepted[int(w)] = int(na), int(nk)
+            rows = [self.ex_row[int(w)] for w in st.walker_ids]
+            self.ex_counts[rows] = torch.as_tensor(arrays["ex_counts"], device=dev)
+            for wid in failed:
+                if f"failed_ex_counts_{wid}" in arrays:
+                    self.ex_counts[self.ex_row[wid]] = torch.as_tensor(arrays[f"failed_ex_counts_{wid}"], device=dev)
         self.B = torch.zeros(st.W, dtype=torch.float64, device=dev)
         ckpt.truncate_outputs({str(self.dir / k): v for k, v in meta.get("outputs", {}).items()})
         for p in self._traj_files():  # frames written after the checkpoint, in files it did not know (#102)
@@ -1689,8 +1693,10 @@ class _Run:
             arrays["bias_strain"] = self.Sb
         arrays = {k: v.detach().cpu().numpy() for k, v in arrays.items()}
         if self.exchange is not None:
-            arrays["ex_counts"] = np.array([[self.ex_attempts[int(w)], self.ex_accepted[int(w)]]
-                                            for w in st.walker_ids], dtype=np.int64)
+            counts = self.ex_counts.cpu().numpy()
+            arrays["ex_counts"] = counts[[self.ex_row[int(w)] for w in st.walker_ids]]
+            for wid in self.failed:
+                arrays[f"failed_ex_counts_{wid}"] = counts[self.ex_row[wid]]
         arrays.update(numbers=st.numbers, pbc=st.pbc, walker_ids=st.walker_ids, offsets=st.offsets)
         for wid, (_, qf, pf) in self.failed.items():  # a failed walker's last paths survive a restart (#96)
             if qf is not None:
@@ -1843,19 +1849,14 @@ class _Run:
             self.F.copy_(F0[:, aperm])
             if W0 is not None:
                 self.Wv.copy_(W0[:, wperm])
-        accept = (torch.isfinite(delta) & (u < torch.exp(torch.clamp(delta, max=0.0)))).tolist()
-        self.syncs += 1
-        keep_atoms = np.zeros(st.A, dtype=bool)  # atoms whose walker takes the swap
-        keep_walkers = np.zeros(st.W, dtype=bool)
-        for (_, a, b, wid), ok in zip(pairs, accept):
-            self.ex_attempts[wid] += 1
-            self.ex_accepted[wid] += int(ok)
-            if ok:
-                for w in (a, b):
-                    keep_atoms[st.offsets[w]:st.offsets[w + 1]] = True
-                    keep_walkers[w] = True
-        ka = torch.as_tensor(keep_atoms, device=dev)
-        kw = torch.as_tensor(keep_walkers, device=dev)
+        accept = torch.isfinite(delta) & (u < torch.exp(torch.clamp(delta, max=0.0)))
+        rows = torch.as_tensor([self.ex_row[wid] for _, _, _, wid in pairs], device=dev)
+        self.ex_counts[rows, 0] += 1
+        self.ex_counts[rows, 1] += accept
+        kw = torch.zeros(st.W, dtype=torch.bool, device=dev)
+        kw[wa] = accept
+        kw[wb] = accept
+        ka = kw[st.walker]
         st.q.copy_(torch.where(ka[None, :, None], st.q, q0))
         st.p.copy_(torch.where(ka[None, :, None], p_new, p0))
         self.E.copy_(torch.where(kw[None, :], self.E, E0))
@@ -2009,6 +2010,7 @@ class _Run:
         potential = self.E.mean(0) if self.sc is None else self.sc.potential(self.E)
         e = potential.detach().cpu().numpy()
         cells_now = st.cells.detach().cpu().numpy()
+        counts = self.ex_counts.tolist() if self.exchange is not None else None
         out = []
         for i, at in enumerate(self.items):
             wid = self.all_ids[i]
@@ -2053,7 +2055,7 @@ class _Run:
                 kinetic_cv_atoms=fr["kinetic_cv_atoms"], centroid_momenta=fr["centroid_momenta"],
                 centroid_forces=fr["centroid_forces"], kinetic_cv_tensors=fr.get("kinetic_cv_tensors"),
                 trajectory_cells=fr.get("cells"), centroid_dipole=fr.get("centroid_dipole"),
-                exchanges=None if self.exchange is None else (self.ex_attempts[wid], self.ex_accepted[wid]),
+                exchanges=None if counts is None else tuple(counts[i]),
                 steps=int(step), failed=failed, config=self.config.to_dict(), structure_id=wid))
         return out
 

@@ -5,6 +5,7 @@ python -m bench.pimd_adiabatic_cost
 """
 
 import argparse
+import time
 
 import numpy as np
 from scipy.linalg import solve_discrete_lyapunov
@@ -47,6 +48,45 @@ def variance_error(springs, physical, omega, dt, scheme, splitting):
     return max(errors)
 
 
+def water_cost(model_path, correction_path, molecules, beads, steps):
+    """Single-thread CPU wall rates for the batched forces and the single-centroid production driver."""
+    from bench.pimd import water_box
+    from turbomace import load
+    from turbomace.composition import SumModel
+    from turbomace.md import MD, NVE
+    from turbomace.pimd.forces import BeadForces
+    from turbomace.pimd.state import RingPolymerState
+
+    baseline = load(model_path, device="cpu", precision="fp64")
+    corrected = SumModel(baseline, load(correction_path, device="cpu", precision="fp64"))
+    water = water_box(molecules)
+    md = MD(corrected, ensemble=NVE(), timestep=0.25)
+    rates = []
+    for p in beads:
+        # Use the force stage only as a lower bound for on-the-fly production.
+        state = RingPolymerState.build([water.positions], [water.numbers], [water.get_masses()],
+                                       np.array([water.cell.array]), [True], np.array([0]),
+                                       np.array([100.]), p, "cpu")
+        adapter = BeadForces(baseline, state)
+        adapter(state, rebuild=True)
+        times = []
+        for _ in range(3):
+            start = time.perf_counter()
+            for _ in range(steps):
+                adapter(state)
+            times.append((time.perf_counter() - start) / steps)
+        rates.append(min(times))
+    md.run(water, temperature=100, steps=steps)
+    times = []
+    for _ in range(3):
+        start = time.perf_counter()
+        result = md.run(water, temperature=100, steps=steps)
+        if result.failed:
+            raise RuntimeError("water centroid timing failed")
+        times.append((time.perf_counter() - start) / steps)
+    return rates, min(times)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--temperature", type=float, default=100)
@@ -56,7 +96,13 @@ def main():
     p.add_argument("--omega", type=float, nargs="+", default=[10000, 20000, 40000], help="adiabatic wavenumbers")
     p.add_argument("--dt", type=float, nargs="+", default=[.01, .025, .05, .1, .25])
     p.add_argument("--springs", choices=["eco", "trotter"], default="eco")
+    p.add_argument("--water-model", help="MACE water .tmace for an optional CPU force timing")
+    p.add_argument("--correction", help="trained .tmace correction for the matched centroid timing")
+    p.add_argument("--molecules", type=int, default=32)
+    p.add_argument("--timing-steps", type=int, default=8)
     args = p.parse_args()
+    if bool(args.water_model) != bool(args.correction) or min(args.molecules, args.timing_steps) < 1:
+        p.error("the water timing needs both models and positive molecule and step counts")
     if min(args.beads) < 2 or not all(np.isfinite(x) and x > 0 for x in
                                       (args.temperature, args.elevated, args.stretch, *args.omega, *args.dt)):
         p.error("need at least two beads and positive temperatures, frequencies and timesteps")
@@ -79,6 +125,17 @@ def main():
                           for splitting in ("obabo", "bcocb") for scheme in ("exact", "cayley")]
                 print(f"{P} {omega:g} {dt:g} {1000 / dt:.0f} {P * 1000 / dt:.0f} {shift:.5g} "
                       + " ".join(f"{100 * e:.4g}" for e in errors))
+
+    if args.water_model:
+        rates, centroid = water_cost(args.water_model, args.correction, args.molecules,
+                                    args.beads, args.timing_steps)
+        for beads, seconds in zip(args.beads, rates):
+            print(f"P={beads} bead forces {seconds*1000:.3f} ms/batch; "
+                  f"learned centroid NVE {centroid*1000:.3f} ms/step")
+            for dt in args.dt:
+                gain = 1000 * (seconds / dt - centroid / 0.25)
+                print(f"dt={dt:g} fs: upfront training budget {gain:.1f} s per ps of production "
+                      "at equal projected wall time")
 
 
 if __name__ == "__main__":

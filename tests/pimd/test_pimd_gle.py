@@ -120,3 +120,28 @@ def test_md_gle_restores_auxiliary_momenta_heat_and_fit(tmp_path):
                                       full.atoms.info["turbomace_gle"]["bath"][name])
     with pytest.raises(ValueError, match="matching saved bath"):
         md(2 * b.A[0]).run(read(path), first_step=4, steps=5, **opts)
+
+
+def test_md_coloured_gle_stationary_harmonic_variances():
+    from scipy.linalg import solve_continuous_lyapunov
+
+    from turbomace.md import GLE, MD, NVT
+
+    temperature, k = 300.0, 1.5
+    A = np.array([[0.1, 0.2], [-0.1, 0.2]])
+    C = temperature * np.array([[1.0, 0.65], [0.65, 2.0]])
+    atoms = Atoms("H" * 32, positions=np.random.default_rng(1).normal(0, 0.1, (32, 3)))
+    # In (sqrt(k)*q, p/sqrt(m), auxiliary) coordinates, the two physical
+    # diagonal variances are twice the potential and kinetic energy per axis.
+    omega = units.fs * np.sqrt(k / atoms.get_masses()[0])
+    drift = np.zeros((3, 3))
+    drift[0, 1], drift[1, 0], drift[1:, 1:] = -omega, omega, A
+    diffusion = np.zeros_like(drift)
+    diffusion[1:, 1:] = (A @ C + C @ A.T) * units.kB
+    exact = np.diag(solve_continuous_lyapunov(drift, diffusion))[:2]
+    driver = MD(HarmonicTrap(k), ensemble=NVT(GLE(A, C, temperature)), timestep=0.5,
+                fix_com=False, seed=47, log_interval=4)
+    result = driver.run(atoms, steps=640, temperature=temperature)
+    sample = result.log[result.log["step"] >= 240]
+    variances = 2 * np.array([sample[key].mean() for key in ("energy", "kinetic")]) / (3 * len(atoms))
+    np.testing.assert_allclose(variances, exact, rtol=0.09)

@@ -114,7 +114,7 @@ def main(argv=None):
     stats = serve(model, read(args.structure), unixsocket=args.unix, host=args.host, port=args.port,
                   timeout=args.timeout)
     rate = stats.requests / stats.seconds if stats.seconds else 0.0
-    print(f"turbomace-ipi: {stats.requests} requests in {stats.seconds:.1f} s ({rate:.1f} per second)")
+    print(f"turbomace-ipi: {stats.requests} requests in {stats.seconds:.6f} s ({rate:.1f} per second)")
 
 
 if __name__ == "__main__":

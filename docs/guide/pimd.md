@@ -163,6 +163,26 @@ four and one D3 beads respectively (95% intervals). The corresponding potentials
 paired uncertainty. The largest RMS change among the three intermolecular RDFs was 0.0063. The example `examples/pimd/dispersion_contraction.py` accepts
 `--model`, `--device` and `--steps`.
 
+A fixed-path comparison measures the direct change in forces and estimators at identical
+coordinates. Three new 32-water paths used 40 classical preparation steps and eight base-model
+PIMD steps, starting with coincident beads. Their final RMS bead spreads were 0.094–0.099 Å.
+The table gives per-path ranges relative to all 32 D3 beads.
+
+| D3 beads | Potential change (meV/molecule) | Centroid-virial kinetic change (meV/molecule) | Force component RMS change (meV/Å) |
+|---:|---:|---:|---:|
+| 8 | +0.067 to +0.081 | +0.111 to +0.157 | 3.13–3.98 |
+| 16 | +0.036 to +0.039 | +0.069 to +0.072 | 2.45–2.71 |
+
+Sixteen beads reduce all three discrepancies on each path. Establishing the equilibrium
+energy and RDF differences requires trajectories sampled separately with each Hamiltonian.
+The following command reproduces the fixed-path screen with CPU fp32 MACE-OFF23 small.
+
+```bash
+OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 python -m bench.pimd contraction \
+  --device cpu --fixed-paths --cases 8 16 --walkers 3 --steps 8 --box-equilibration 40 \
+  --max-atoms 384 --output fixed-paths.json
+```
+
 ### Shared centroid neighbour lists
 
 Set `TM_PIMD_CENTROID=1` before starting a run to search for candidate pairs once per walker and replicate
@@ -492,6 +512,13 @@ The model's strain derivative is then evaluated at every step: about 1% more tim
 forces are left out of `kinetic_cv`. With `Contraction` the contracted difference's strain derivative is included.
 Fixed atoms, `freeze_centroid` and `constrain_centroid` are refused with it, and a restart refuses to change it.
 
+On an RTX 4080 SUPER, 16 waters at 16 beads with MACE-OFF23 small in fp32 took a median
+1.24 ms/step with stress disabled and 1.29 ms/step with strain evaluated every step. A fixed-cell
+prototype that evaluated strain only on the logging steps took 1.32 ms/step. These were six interleaved
+80-step runs per mode with a 0.25 fs timestep and a log every eight steps. The timings support keeping
+the single force schedule on this workload. Use `python -m bench.pimd` with `--log-interval 8`
+and toggle `--log-stress` to measure the logging cost on other systems.
+
 Checked: for a periodic Einstein crystal whose spring constant depends on the volume (`k(V) = k0 (V0/V)^gamma`),
 the mean pressure at P = 8 and 300 K matches `-dF/dV` of the exact finite-P free energy within its standard error
 of 0.5%, with Trotter and with Eco springs, far from the classical value. At P = 1 the first logged stress is the
@@ -544,6 +571,19 @@ ladder[0].exchanges            # (attempts, accepted) with the next temperature 
   same MBAR centroid PMF with and without exchange; without a thermostat `conserved` stays continuous across swaps;
   restarts, runs extended from a checkpoint and speculative chunks repeat the run bit for bit. A two-temperature,
   four-bead harmonic ladder also agrees with i-PI `remd` in potential and centroid-virial kinetic energy.
+- **Precision at matched force cost.** On a double well with an orientational barrier, 15 distance windows
+  at 300 K exchanged every 10 steps. Across 72 independent four-bead ladders, each method used 1,801 batched
+  force calls per run. The MBAR barrier (outer minimum to central bin) was 0.20311 ± 0.00255 eV with ordinary
+  windows and 0.20259 ± 0.00210 eV with exchange. The independent equilibrium integral was 0.20004 ± 0.00038 eV
+  in the 48-ladder confirmation. The standard-error ratio was 0.88 on the first 24 ladders and 0.79 on the
+  next 48 (paired-bootstrap 95% interval 0.63–1.01 for the confirmation). The pooled ratio was 0.82 at equal
+  force cost, or an estimated 0.84 at equal wall time on one CPU thread. With only eight windows the
+  gated model gave a ratio of 1.06, and the simpler radial double well gave 1.17. Check precision for the
+  observable and window spacing of interest. Reproduce the independent batches with
+  `python -m bench.pimd_exchange --gated --n-windows 15` and the same command with `--groups 48 --seed 3626`.
+- Pair decisions, walker masks and acceptance counters remain on the device between checkpoints and results.
+  On an RTX 4080 SUPER, a fixed-atom umbrella ladder reproduced the swaps, bead coordinates and momenta bit
+  for bit across direct execution, CUDA graph replay with speculative chunks, and checkpoint continuation.
 
 ### Constant pressure
 
@@ -720,13 +760,14 @@ r.delta_f, r.error, r.quantum_excess
 - **Estimator** (Ceriotti and Markland 2013): every frame's beads of the changed atoms are scaled about their
   centroid by `sqrt(m0/m1)`, which keeps the spring energy, and
   `F(m1) - F(m0) = -(3/2) kB T sum ln(m1/m0) - kB T ln <exp(-beta dV)>` with `dV` the bead-averaged change of
-  the potential. Each frame costs two energy evaluations of all beads (frames every `trajectory_interval` steps
+  the potential. For a nontrivial substitution at multiple beads, each frame costs two energy evaluations of all beads (frames every `trajectory_interval` steps
   after `discard`; the run keeps its beads, `beads_in_trajectory=True`).
 - **When to use it:** small mass changes (H -> D of a few atoms). The exponential average's variance grows with the
   mass ratio and the number of changed atoms; compare with `isotope_free_energy`, or chain smaller changes. At
   `P = 1` it is the classical value exactly.
-- **Site by site:** `per_atom=True` also substitutes every changed atom on its own (one more evaluation of the beads
-  per atom and frame): `r.delta_f_atoms` holds each site's `F(D) - F(H)`, and `r.delta_v_atoms` the per-replica
+- **Site by site:** `per_atom=True` also substitutes each changed atom on its own. For a single changed atom the
+  joint and site estimates use the same evaluation. For multiple changed atoms, each site costs one extra scaled
+  path per frame. `r.delta_f_atoms` holds each site's `F(D) - F(H)`, and `r.delta_v_atoms` the per-replica
   series for errors of site averages. One run then gives every site of a liquid or a molecule, which is what
   fractionation needs (`examples/pimd/water_fractionation.py`).
 - **Thermodynamic estimator** (`method="td"`, #528; Ceriotti and Markland 2013): at fixed bead positions the
@@ -758,11 +799,42 @@ r.delta_f, r.error, r.quantum_excess
   The force-squared correction can contribute even for one bead. A harmonic test integrates the measured
   per-mode weights and compares the result to the analytic finite-P fourth-order partition functions.
   [Cheng and Ceriotti (2014), Appendix B](https://arxiv.org/abs/1412.1308)
+- **Comparing estimator costs.** `method="both"` evaluates both estimators on the same configurations.
+  With fourth-order reweighting, they share the force squares at the original coordinates. Each
+  estimate's `bead_evaluations` counts the bead geometries it would require on its own.
+  The paired result's `bead_evaluations` counts actual work once, `shared_bead_evaluations` counts
+  the overlap, and `analysis_seconds` measures combined analysis wall time after sampling.
+- **Independent water comparison.** The water fractionation example accepts `--mass-ti-points N`
+  to integrate the mass of one hydrogen independently in each phase. Its single-site comparison
+  uses that same atom for both perturbation estimators and the primitive mass integration. It also
+  reports a pooled estimate from all hydrogen-site substitution weights in each phase. The mass integration
+  uses independent seeds and its sampling error excludes uncertainty from the number of integration nodes.
 - **Starting paths:** both isotope drivers default to `init="free"`, which draws the internal modes of the free ring
   polymer. In a dense system with an ML potential a light atom's bead can land on another atom and the walker blows
   up in a few steps (seen for liquid water with MACE-OFF23 small at P = 32); pass `init="classical"` there and leave
   the thermostat to spread the beads during `discard`.
 - **Restarts:** `run_dir`, as for `isotope_free_energy`.
+
+The following single-site results are $1000\ln\alpha$ for one gas molecule and a four-water
+periodic cell at 298.15 K (MACE-OFF23 small, RTX 4080 SUPER, fp32). Errors are one sampling
+standard error. At four beads both estimates differ from independent mass integration by less
+than 1.5 combined standard errors. At 32 beads the TD weights for the pooled sites gave only
+6.1 effective frames in the gas and 5.9 in the liquid out of 108 each, before autocorrelation.
+The large uncertainty limits the 32-bead comparison.
+
+| Beads | Scaled-coordinate FEP | Thermodynamic FEP | Mass integration |
+| ---: | ---: | ---: | ---: |
+| 4 | 96 ± 67 | 240 ± 92 | 199 ± 27 |
+| 32 | −254 ± 169 | 2255 ± 1022 | 96 ± 77 |
+
+Reproduce from the repository root using these short runs.
+
+```bash
+python examples/pimd/water_fractionation.py --device cuda --precision fp32 --method both \
+  --mass-ti-points 4 --molecules 4 --replicas 4 --gas-replicas 4 --beads 4 --steps 2400 --interval 12 --equilibration 480
+python examples/pimd/water_fractionation.py --device cuda --precision fp32 --method both \
+  --mass-ti-points 3 --molecules 4 --replicas 2 --gas-replicas 2 --beads 32 --steps 1024 --interval 16 --equilibration 240
+```
 
 ## RPMD and TRPMD
 
@@ -968,6 +1040,73 @@ Use the time interval over which both coefficients have reached a plateau. The r
 is the paired standard error of the transmission ratio alone. `heavy_effective_samples` measures
 the overlap among the barrier paths used for shooting.
 
+#### Reweighting umbrella windows with MBAR
+
+For a bound reactant, the same H/D calculation can use ordinary umbrella windows. Record the
+target mass of the transferring proton alongside the light-isotope trajectories. For malonaldehyde
+the atom order below follows `examples/pimd/malonaldehyde_kie.py`.
+
+```python
+from turbomace.pimd import UmbrellaWindows, umbrella, umbrella_isotope_effect
+
+windows = UmbrellaWindows.proton_transfer(0, 2, 1, np.linspace(-1.2, 0.3, 16),
+                                          kappa=6., run_dir="malon-H", stride=10)
+target = molecule.get_masses()
+target[2] = 2.01410178
+umbrella(molecule, model, windows, beads=64, temperature=300., steps=steps,
+         isotope_masses=target, checkpoint_interval=500)
+# Analysis can run in another process, without PLUMED or the force model.
+edges = np.arange(-1.225, 0.326, 0.05)  # zero is at the centre of a bin
+result = umbrella_isotope_effect("malon-H", bins=edges, barrier=0., discard=500.)
+print(result.ratio, result.error, result.barrier_shift)
+print(result.bootstrap_disconnected, result.bootstrap_draws)
+```
+
+Each saved frame contains the centroid CV, the change in bead-averaged potential when the
+internal coordinates are scaled by $\sqrt{m_0/m_1}$, and both square-root flux metrics.
+The trajectory interval must be a multiple of the PLUMED PRINT stride. The sampler checks
+the saved CVs against the corresponding COLVAR rows, including after restart. Each call
+with `isotope_masses` replaces `isotope_windows.npz` with the complete set of re-evaluated
+frames. A COLVAR-only trajectory lacks the bead coordinates needed to reconstruct the weights.
+
+MBAR removes the light-isotope harmonic umbrella bias. Multiplying its weights by
+$\exp(-\beta\Delta V)$ gives the heavy distribution, including for a sampled contracted potential.
+The two PMFs are in eV relative to the dividing bin. The bound-reactant rate uses the probability
+in the basin between the outer bin edge and the dividing coordinate, the density in the dividing bin,
+and its weighted mean flux metric. `reactant_side="right"` selects the opposite basin.
+For a single bead the PMFs coincide and only the flux factor contributes to the KIE.
+
+Check `overlap` between neighbouring windows and `heavy_effective_samples` in every populated bin.
+Repeat with narrower dividing bins and a larger reactant range. Circular block bootstraps preserve
+correlations within each window and resample windows together when they exchange. An uncertainty is
+NaN if its observable is missing in a bootstrap draw. If a resample loses the bridge between
+windows, the result retains the full-data estimates and reports NaN for the profile and rate
+uncertainties. `bootstrap_disconnected` counts those resamples out of `bootstrap_draws`.
+A disconnected full dataset still raises an error. `last_time` records the last analysed frame in fs.
+
+The malonaldehyde example samples the full range from the reactant wall to the dividing surface.
+This short 300 K MACE-OFF23 small run starts two independent walkers at each of five umbrella
+centres between −1.2 and 0 Å. It writes their trajectories and checkpoints to `malon-64`.
+
+```bash
+python examples/pimd/malonaldehyde_kie.py --method umbrella --run-dir malon-64 --beads 64 \
+  --device cpu --points 5 --replicas 2 --steps 12 --timestep 0.1 --stride 2 --discard 0.4 \
+  --kappa 1.5 --basin-bins 4 --bootstrap 8 --max-atoms 1024 --checkpoint-interval 4
+```
+
+Increasing `--steps` to 16 with the same directory preserved every earlier frame. Changing
+to `--beads 96 --run-dir malon-96` starts a separate ensemble. At both bead counts the initial
+1.2 fs produced five retained frames per walker, with all eight bootstrap draws connected.
+Extending to 1.6 fs at 64 beads shifted the estimated H/D rate ratio from 2.90 to 3.17.
+Equilibrated trajectories and independent replicas are still needed to establish convergence.
+
+For a two-bead radial double well at 300 K, seven umbrella centres with four independent walkers
+each gave a light-to-heavy transition-state rate ratio of 1.998 ± 0.099. Separate constrained
+light and heavy trajectories gave 1.800 ± 0.041 for the same dividing surface and reactant basin.
+Direct quadrature gave 1.830. With one walker per centre, changing the sampling length shifted the
+result by more than its within-run error. Independent walkers therefore give an additional check
+on the uncertainty from reweighting rare configurations.
+
 ### Instanton rates
 
 Below the crossover temperature `instanton_rate` gives the ring-polymer instanton rate (#143; Richardson and
@@ -1020,8 +1159,17 @@ the imaginary-time interval, and raise the bead count to converge the discretiza
 removes the time-shift mode of the optimized crossing. For one hydrogen in the quartic well
 $V(x)=0.5[(x/0.5)^2-1]^2$ (eV and Å), the 160-bead, 50 K result is 72.35 μeV, versus 65.63 μeV for the two lowest
 levels of an independent one-dimensional Schrödinger calculation. The result is for a single path and two wells.
-Free molecular rotation and fragment modes are outside this splitting estimator.
 [Richardson and Althorpe (2011)](https://doi.org/10.1063/1.3530589)
+
+For an isolated, freely rotating molecule, pass `rigid_rotor=True` to project onto the rotational ground
+state ($J=0$). The left well fixes the laboratory frame. The optimizer aligns the right well to the last
+interior bead, and the fluctuation prefactor integrates over the endpoint orientation. Use identical atom
+labelling at both wells. A 96-bead radial dimer gives 0.884324 meV against 0.884326 meV for the equivalent
+one-dimensional problem at the same discretization. A four-atom pyramidal inversion gives the same splitting
+when the wells are exchanged and independently reoriented. Linear molecules require a collinear path, since
+a bent path has an additional continuous family of equivalent orientations. Dissociating fragments and
+rotationally excited states require different boundary conditions.
+[Lawrence, Dušek and Richardson (2023)](https://doi.org/10.1063/5.0155579)
 
 ## Restartable drivers
 

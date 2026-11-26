@@ -170,3 +170,99 @@ def test_hydrostatic_relaxation_agrees_with_harmonic_volume_minimum(tmp_path):
     assert not limited.converged and len(limited.volumes) == 2
     with pytest.raises(ValueError, match="bracket"):
         relax_sscha_volume(ref, model, [800., 900.], **opts)
+
+
+def test_quantum_fluctuations_restore_the_symmetric_soft_mode():
+    """A two-site periodic cell has two classical distortions and one quantum density maximum."""
+    import torch
+    from scipy.linalg import eigh_tridiagonal
+
+    from turbomace.pimd.crystal import HarmonicCrystal
+
+    minimum, quartic, temperature = 0.18, 4.0, 40.0
+
+    class SoftMode(PairCrystal):
+        def compute_torch(self, positions, species, system, sender, receiver, shifts, n_systems,
+                          version=-1, forces=True, virial=False, **kw):
+            r = positions.reshape(n_systems, 2, 3)
+            d = r[:, 1] - r[:, 0] - r.new_tensor([1., 0., 0.])
+            d -= 10 * (d / 10).round()
+            x = d[:, 0]
+            energy = quartic * (x.square() - minimum**2).square() + 0.5 * d[:, 1:].square().sum(1)
+            grad = d.clone()
+            grad[:, 0] = 4 * quartic * x * (x.square() - minimum**2)
+            return dict(energy=energy, forces=torch.stack((grad, -grad), dim=1).reshape(-1, 3))
+
+    kt = temperature * units.kB
+    # P_cl(x) is proportional to exp(-V/kT). The bare harmonic reference at x=0 is unstable.
+    assert np.exp(quartic * minimum**4 / kt) > 3
+    assert -4 * quartic * minimum**2 < 0
+
+    # Independent thermal density from grid diagonalisation of the relative-coordinate Hamiltonian.
+    # The two transverse harmonic coordinates factor out. Boundaries at ±2 Å are in the forbidden tails.
+    grid = np.linspace(-2., 2., 1001)
+    hopping = units.hbar**2 / (2 * (2 / 3) * (grid[1] - grid[0])**2)
+    energy, states = eigh_tridiagonal(2 * hopping + quartic * (grid**2 - minimum**2)**2,
+                                      np.full(len(grid) - 1, -hopping), select="i", select_range=(0, 16))
+    weights = np.exp(-(energy - energy[0]) / kt)
+    assert weights[-1] < 1e-12
+    density = states**2 @ weights
+    assert grid[np.argmax(density)] == 0
+    assert density.max() > 1.3 * density[np.argmin(abs(grid - minimum))]
+
+    for displacement in (-minimum, minimum):
+        atoms = crystal().atoms.copy()
+        atoms.positions[1, 0] += displacement
+        well_hessian = np.diag([8 * quartic * minimum**2, 1., 1.])
+        ref = HarmonicCrystal(atoms, np.kron([[1., -1.], [-1., 1.]], well_hessian), energy=0.)
+        result = sscha(ref, SoftMode(), temperature, population=2048, iterations=20, seed=3,
+                       mixing=0.55, curvature_tol=0.004, centroid_tol=0.001)
+        assert result.converged
+        centroid = result.auxiliary.atoms.positions
+        assert abs(centroid[1, 0] - centroid[0, 0] - 1.) < 0.015
+        assert result.auxiliary.omega2[3:].min() > 0
+
+
+def test_full_cell_relaxation_recovers_an_elastic_crystals_metric(tmp_path):
+    import torch
+    from turbomace.pimd.crystal import HarmonicCrystal
+    from turbomace.sscha import relax_sscha_cell
+
+    class ElasticShape(PairCrystal):
+        is_polar = True
+
+        def compute_torch(self, positions, species, system, sender, receiver, shifts, n_systems,
+                          version=-1, forces=True, virial=True, **kw):
+            cells = kw["cells"].to(positions)
+            shape = cells / 10.
+            strain = (shape @ shape.transpose(1, 2) - torch.eye(3)) / 2
+            # E_el = V0 C ||strain||² / 2, V0=1000 Å³, C=.1 eV/Å³.
+            xyz = positions.reshape(n_systems, 2, 3)
+            relative = xyz[:, 1] - xyz[:, 0] - .1 * cells[:, 0]
+            energy = 50. * strain.square().sum((1, 2)) + .5 * relative.square().sum(1)
+            out = dict(energy=energy, forces=torch.stack((relative, -relative), dim=1).reshape(-1, 3),
+                       charges=torch.zeros_like(positions[:, 0]), dipoles=torch.zeros_like(positions))
+            if virial:
+                out["dE_dstrain"] = (100. * shape.transpose(1, 2) @ strain @ shape
+                                     + relative[:, :, None] * relative[:, None, :])
+            return out
+
+    ref = crystal()
+    distorted = ref.atoms.copy()
+    distorted.set_cell([[10.3, .4, -.2], [0., 9.8, .3], [0., 0., 10.1]], scale_atoms=True)
+    model = ElasticShape()
+    # At the cubic cell the target pressure balances the free COM term exactly.
+    p = units.kB * 300. / (1000. * units.GPa)
+    start = distorted.cell.array / 10.
+    elastic_energy = 50. * np.sum(((start @ start.T - np.eye(3)) / 2)**2)
+    ref = HarmonicCrystal(distorted, ref.hessian, elastic_energy)
+    opts = dict(pressure=p, elastic_scale=.1 / units.GPa, stress_tol=.0001, population=8)
+    limited = relax_sscha_cell(ref, model, max_steps=2, run_dir=tmp_path, **opts)
+    assert not limited.converged
+    run = relax_sscha_cell(ref, model, run_dir=tmp_path, **opts)
+    assert run.converged
+    final = run.cells[-1]
+    np.testing.assert_allclose(final @ final.T, np.eye(3) * 100., atol=.001)
+    np.testing.assert_allclose(run.stresses[-1], -np.eye(3) * p, atol=.0001)
+    fresh = relax_sscha_cell(ref, model, **opts)
+    np.testing.assert_array_equal(run.cells, fresh.cells)

@@ -325,9 +325,29 @@ relaxed = relax_sscha_volume(ref, model, [0.95 * volume, 1.05 * volume], tempera
 print(relaxed.converged, relaxed.volumes[-1], relaxed.pressures[-1])
 ```
 
+To relax the cell shape as well as the volume, call
+`relax_sscha_cell(ref, model, temperature=300, pressure=0.1, elastic_scale=100, run_dir="sscha-cell")`
+from the same module. The six independent strain components respond to the difference between the
+sampled stress and the target hydrostatic stress. `elastic_scale` is a stiffness estimate in GPa.
+Each trial reoptimizes the internal centroids and force constants. An enthalpy rise larger than
+the sampling uncertainty reduces the strain step. Inspect `converged`, the accepted `cells` (Å),
+`stresses` and `stress_errors` (GPa). The elastic-crystal regression starts from a sheared,
+unequally stretched cell and recovers its independently known cubic metric.
+
 For the periodic two-atom quartic bond in the tests at 300 K (relative potential
 $|d|^2/2+d_x^4$ in eV with $d$ in Å), 1,400 stochastic configurations per population, seed 3,
 gave $-1.10097 \pm 0.00018$ eV per cell in six iterations. An independent short eight-bead integration
 gave $-1.10069 \pm 0.00082$ eV (three classical nodes, four mass nodes, four replicas, 350 steps
 of 0.7 fs, 35 fs discarded, seed 5). The test also checks the Gaussian variational value against a scalar
 solution for the optimum quartic force constant. These uncertainties describe sampling in this finite model.
+
+A two-site periodic soft-mode example tests quantum restoration of a symmetric structure at 40 K.
+For the relative displacement $x$ (Å) the potential is $4(x^2-0.18^2)^2$ eV, with harmonic transverse
+displacements and reduced mass 2/3 amu. The classical position density at either distorted minimum is
+3.38 times its value at the centre. A harmonic expansion about the centre gives an imaginary frequency
+(curvature −0.5184 eV/Å²). Independent grid diagonalization instead gives a single quantum density
+maximum at the centre, with 1.35 times the density at either classical minimum. Starting SSCHA
+in each distorted well, 2,048 configurations per population gave final relative centroid offsets
+of −0.0040 and +0.0041 Å, both with stable auxiliary phonons. The test compares the shape of the
+finite-cell distribution as well as the centroids, since averaging two equally occupied distorted
+wells would also give zero displacement. Run `tests/vibrations/test_sscha.py -k symmetric_soft_mode`.

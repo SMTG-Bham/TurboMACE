@@ -284,3 +284,87 @@ def test_water_estimators_on_ipi_paths(tmp_path, fix_oxygen):
         np.testing.assert_allclose(h, row[8], rtol=.001)
         # i-PI's direct ratio includes the internal modes' mass normalization.
         np.testing.assert_allclose(alpha ** (1.5 * (beads - 1)) * np.exp(-h), row[-2], rtol=.001)
+
+
+@needs_ipi
+@pytest.mark.skipif(not os.environ.get("TM_PIMD_MODEL"), reason="set TM_PIMD_MODEL to a water .tmace model")
+def test_periodic_water_pressure_in_independent_ensembles(tmp_path):
+    """Short 32-bead fixed-volume pressure comparison for four periodic waters at 1 g/cm³ (#524)."""
+    from ase.build import molecule
+
+    import turbomace
+    from turbomace import units
+    from turbomace.ase import TurboMACECalculator
+
+    model = turbomace.load(os.environ["TM_PIMD_MODEL"], device="cpu")
+    water = molecule("H2O")
+    length = (4 * water.get_masses().sum() / .602214076)**(1/3)
+    centres = np.array([[0, 0, 0], [0, .5, .5], [.5, 0, .5], [.5, .5, 0]]) + .25
+    atoms = Atoms(cell=[length] * 3, pbc=True)
+    for i, centre in enumerate(centres):
+        copy = water.copy()
+        copy.positions -= copy.positions[0]
+        copy.rotate(109.5 * i, [1., 1., 0.])
+        copy.translate(length * centre)
+        atoms += copy
+    steps, beads, stride, T = 384, 32, 2, 300.
+    ipi = run_ipi(tmp_path, atoms, TurboMACECalculator(model), beads, T, .4, steps, 10., stride, seed=24678,
+                  properties=["step", "pressure_cv{gigapascal}", "kinetic_md{electronvolt}(nm=0)"])
+    # Integrate out the i-PI centroid momentum, matching the fixed-cell estimator in TurboMACE.
+    ideal = 1.5 * len(atoms) * units.kB * T
+    pressure = ipi[:, 1] + 2 * (ideal - ipi[:, 2] / beads) / (3 * atoms.get_volume() * units.GPa)
+    result = pimd(atoms, model, steps=steps, beads=beads, temperature=T, timestep=.4, thermostat=PILE(10.),
+                  log_interval=stride, init="classical", log_stress=True, seed=1243)
+    agree(result.log["pressure_cv"], pressure, discard=steps // (3 * stride), rel=0.)
+
+
+@needs_ipi
+@pytest.mark.skipif(not os.environ.get("TM_PIMD_MODEL"), reason="set TM_PIMD_MODEL to a water .tmace model")
+def test_water_tensor_in_independent_ensembles(tmp_path):
+    """Independent finite-P water ensembles, compared in the rotating H-O-H frame (#525)."""
+    from ase.build import molecule
+    from ase.io import read
+
+    import turbomace
+    from turbomace.ase import TurboMACECalculator
+    from turbomace.pimd.estimators import bond_frame
+
+    model = turbomace.load(os.environ["TM_PIMD_MODEL"], device="cpu")
+    atoms = molecule("H2O")
+    steps, beads, stride = 1200, 4, 4
+    data = run_ipi(tmp_path, atoms, TurboMACECalculator(model), beads, 300., .4, steps, 10., stride,
+                   seed=31415, properties=["step", "kinetic_tens{electronvolt}(atom=1)"], bead_positions=True)
+    paths = sorted(tmp_path.glob("sim.positions_*.xyz"))
+    assert len(paths) == beads
+    centroid = np.mean([[a.positions for a in read(path, ":", format="xyz")] for path in paths], axis=0)
+    # The i-PI output order is xx, yy, zz, xy, xz, yz. Keep the same atom order as the centroid.
+    row, col = [0, 1, 2, 0, 0, 1], [0, 1, 2, 1, 2, 2]
+    tensor = np.zeros((len(data), len(atoms), 3, 3))
+    tensor[:, 1, row, col] = tensor[:, 1, col, row] = data[:, 1:]
+    reference = bond_frame(tensor, centroid, atom=1, bonded=0, plane=2)
+    result = pimd(atoms, model, beads=beads, temperature=300., timestep=.4, steps=steps, thermostat=PILE(10.),
+                  trajectory_interval=stride, kinetic_cv_tensors=True, seed=215)
+    actual = bond_frame(result.kinetic_cv_tensors, result.trajectory, atom=1, bonded=0, plane=2)
+    for i, j in zip(row, col):
+        agree(actual[:, i, j], reference[:, i, j], discard=steps // (4 * stride), rel=0.)
+
+
+@needs_ipi
+def test_fixed_atoms_in_independent_ensembles(tmp_path):
+    """The mobile H in a fixed H + mobile H harmonic system agrees with i-PI fixatoms (#527)."""
+    from ase.constraints import FixAtoms
+
+    atoms = Atoms("H2", positions=[[0.3, 0., 0.], [0., 0., 0.]])
+    k, steps, beads, stride = 2.0, 6400, 4, 4
+    reference = run_ipi(tmp_path, atoms, trap_calculator(k), beads, 300., .5, steps, 12., stride,
+                        seed=2701, properties=["step", "potential{electronvolt}", "kinetic_tens{electronvolt}(atom=1)"],
+                        fixed_atoms=[0])
+    atoms.set_constraint(FixAtoms(indices=[0]))
+    result = pimd(atoms, HarmonicTrap(k), beads=beads, steps=steps, timestep=.5, temperature=300.,
+                  thermostat=PILE(12.), log_interval=stride, trajectory_interval=stride, init="free",
+                  kinetic_cv_tensors=True, seed=413)
+    discard = steps // (4 * stride)
+    site_energy = 0.5 * k * np.sum(atoms.positions[0]**2)
+    agree(result.log["potential"] - site_energy, reference[:, 1] - site_energy, discard, 0.)
+    mobile_kinetic = result.kinetic_cv_tensors[:, 1].trace(axis1=1, axis2=2)
+    agree(mobile_kinetic, reference[:, 2:5].sum(axis=1), discard, 0.)

@@ -104,3 +104,34 @@ def test_gibbs_workflow_resumes_per_volume_and_reweights_pressure(tmp_path):
     cooked = integrate_gibbs(g.volumes, g.helmholtz, g.helmholtz_errors, 300., .04)
     assert resumed.free_energy == cooked.free_energy
     assert resumed.mean_volume < g.mean_volume
+
+
+def test_two_phase_gibbs_comparison_uses_each_cell_size_and_volume_grid():
+    from scipy.special import erf
+    from turbomace.pimd.crystal import compare_crystal_phases, integrate_gibbs
+
+    kt, p = units.kB * 300., .25
+    # F+pV is constant for A and quadratic for B, so both finite-domain integrals are analytic.
+    va = np.array([30., 35.])
+    a = integrate_gibbs(va, -1. - p * units.GPa * va, [.02, .03], 300., p)
+    vb = np.linspace(60., 80., 42)
+    width, centre = 2., 70.
+    fb = -2.1 + .5 * kt * ((vb - centre) / width)**2 - p * units.GPa * vb
+    b = integrate_gibbs(vb, fb, np.full_like(vb, .04), 300., p)
+    diff = compare_crystal_phases(a, b, molecules_a=2, molecules_b=4)
+    zb = np.sqrt(2 * np.pi) * width * erf(10. / (np.sqrt(2.) * width))
+    expected = (-2.1 - kt * np.log(zb)) / 4 - (-1. - kt * np.log(5.)) / 2
+    assert diff.delta_g == pytest.approx(expected, abs=1e-9)
+    assert diff.error == pytest.approx(np.hypot(a.error / 2, b.error / 4))
+    np.testing.assert_allclose(diff.endpoint_density_ratios[0], 1.)
+    assert np.max(diff.endpoint_density_ratios[1]) < 4e-6
+    assert diff.coarsening_shifts[0] is None
+    # Even-sized grids retain the upper limit on coarsening.
+    keep = list(range(0, 42, 2)) + [41]
+    coarse = integrate_gibbs(vb[keep], fb[keep], np.zeros(len(keep)), 300., p)
+    assert diff.coarsening_shifts[1] == pytest.approx((coarse.free_energy - b.free_energy) / 4)
+    with pytest.raises(ValueError, match="molecules_b"):
+        compare_crystal_phases(a, b, molecules_a=2, molecules_b=0)
+    with pytest.raises(ValueError, match="share temperature, pressure"):
+        compare_crystal_phases(a, integrate_gibbs(vb, fb, np.zeros_like(fb), 300., .1),
+                               molecules_a=2, molecules_b=4)

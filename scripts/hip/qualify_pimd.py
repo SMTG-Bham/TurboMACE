@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 import os
 from pathlib import Path
 import sys
+import tempfile
 import time
 
 import qualify_foundation as qualification
@@ -25,8 +26,15 @@ def reference_frames(cpu):
     settings = dict(beads=4, steps=4, timestep=.1, temperature=300., seed=269, init="free",
                     structure_ids=[11, 23], log_interval=2, trajectory_interval=2, beads_in_trajectory=True)
     results = pimd(structures, cpu, **settings)
-    if any(result.failed for result in results):
-        raise RuntimeError("CPU reference PIMD walker failed")
+    with tempfile.TemporaryDirectory() as directory:
+        pimd(structures, cpu, **dict(settings, steps=2), checkpoint_dir=directory)
+        resumed, stats = pimd(structures, cpu, **settings, checkpoint_dir=directory, return_stats=True)
+    if stats.restarted_from != 2 or any(r.failed or r.steps != 4 for r in [*results, *resumed]):
+        raise RuntimeError("CPU reference did not complete the checkpoint comparison")
+    for direct, continued in zip(results, resumed, strict=True):
+        for name in ("structure_id", "trajectory_steps", "trajectory", "beads", "bead_momenta",
+                     "centroid_forces", "kinetic_cv_atoms", "log"):
+            np.testing.assert_array_equal(getattr(continued, name), getattr(direct, name), err_msg=name)
     frames = {}
     for walker, result in enumerate(results):
         np.testing.assert_array_equal(result.trajectory_steps, [0, 2, 4])
@@ -115,7 +123,7 @@ def qualify_mode(model, frames, reference, observables, settings, precision, rep
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model", required=True, type=Path, help="local .tmace program supporting H and O")
-    parser.add_argument("--device", required=True, help="hip or hip:<index>")
+    parser.add_argument("--device", required=True, help="hip, hip:<index>, or cpu to qualify only the reference")
     parser.add_argument("--output", type=Path, required=True, help="new report directory")
     parser.add_argument("--repeats", type=int, default=3)
     args = parser.parse_args(argv)
@@ -132,17 +140,22 @@ def main(argv=None):
                   scope="Host-batched evaluation of frozen CPU PIMD frames",
                   native_hip_pimd_qualified=False, modes=[], status="running")
     try:
-        hip, index = qualification.preflight(args.device)
         from turbomace import load
 
-        report.update(qualification.provenance(hip, index))
+        cpu_only = args.device == "cpu"
+        if cpu_only:
+            report["scope"] = "CPU PIMD reference and checkpoint continuation"
+        else:
+            hip, index = qualification.preflight(args.device)
+            report.update(qualification.provenance(hip, index))
         report["model"] = dict(path=str(args.model.resolve()), sha256=qualification.sha256(args.model))
         cpu = load(args.model, device="cpu", precision="fp64", radial="exact", elements=[1, 8])
         frames, reference, observables, settings = reference_frames(cpu)
         report["pimd"] = settings
+        report["cpu_checkpoint"] = dict(split_step=2, final_step=4, identical=True)
         report["frames"] = [qualification.geometry_record(f"step-{step}-bead-{bead}-walker-{walker}", at)
                             for (step, bead, walker), at in frames.items()]
-        for precision in ("fp64", "fp32"):
+        for precision in (() if cpu_only else ("fp64", "fp32")):
             mode = dict(precision=precision, radial="exact", status="running")
             report["modes"].append(mode)
             qualification.write_report(path, report)

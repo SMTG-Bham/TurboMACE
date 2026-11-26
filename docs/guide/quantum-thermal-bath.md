@@ -79,3 +79,70 @@ and the paired errors. Each bath takes 16,384 half-femtosecond steps. The first 
 ```bash
 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 python -m bench.qtb_anharmonic
 ```
+
+An independent check uses the native `pimd` driver with this same pair potential, PILE, a Cayley free-ring
+step and BCOCB splitting. The distance distribution uses the physical positions of both atoms on each
+bead. The following comparison used eight PIMD walkers, 3,008 steps of 0.5 fs and a half-run discard.
+The longer adaptive-bath run used 48 pairs, a 512-step segment, cutoff 2,200 cm⁻¹ and friction 0.010 fs⁻¹.
+
+| Method | High kinetic (meV) | Low kinetic (meV) | Potential (meV) | P(r < 0.3 Å) |
+| --- | ---: | ---: | ---: | ---: |
+| PILE, 64 beads | 42.62 ± 0.36 | 21.69 ± 0.12 | 64.01 ± 0.51 | 0.532 ± 0.006 |
+| PILE, 128 beads | 43.38 ± 0.18 | 21.88 ± 0.27 | 64.93 ± 0.41 | 0.526 ± 0.006 |
+| QTB | 35.28 ± 0.26 | 30.06 ± 0.25 | 64.29 ± 0.43 | 0.463 ± 0.004 |
+| Adaptive QTB | 41.87 ± 0.41 | 23.00 ± 0.50 | 63.96 ± 0.77 | 0.554 ± 0.007 |
+
+The 128-bead kinetic and potential energies agree with the converged primitive trace above within
+one standard error. Feedback removes much of the mode-to-mode kinetic energy transfer, but it also
+raises the probability of short separations above the reference. Treat the remaining structural
+bias and mode-energy errors as limitations for this coupled potential. A second run (seed 83,
+cutoff 3,000 cm⁻¹ and rate 0.3) gives 43.49 ± 0.39 and 22.38 ± 0.46 meV for the two kinetic
+energies and 64.23 ± 0.74 meV for the potential, all within two standard errors of the quantum
+values. Its probability of a separation below 0.3 Å remains high at 0.565 ± 0.008. Agreement of
+the energies alone can therefore hide a bias in the distribution.
+
+```bash
+OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 python -m bench.qtb_anharmonic \
+  --pimd-beads 64 128 --pimd-steps 3008 --steps 65536 --seed 31 \
+  --friction .01 --segment 512 --cutoff 2200 --rate .2 --memory .7
+```
+
+The benchmark's optional `--position-correction` tests a prediction from the harmonic
+response at finite friction. It adjusts the random-force spectrum until an oscillator
+at each active frequency bin has the target position variance. The calculation uses
+the actual staggered timestep and finite noise filter. Summing its discrete impulse
+response by a two-dimensional Lyapunov equation gives the finite-step counterpart of
+equation 10 in the supplementary information of Mauger et al. The correction uses
+only the temperature, friction, timestep and filter. The coupled pair and its PIMD
+reference enter after the spectrum has been fixed.
+[Mauger et al. (2021), supplementary information](https://doi.org/10.1021/acs.jpclett.1c01722.s001)
+
+With the seed-83 settings above this correction moved P(r < 0.3 Å) from 0.565 ± 0.008
+to 0.554 ± 0.008. At 0.5 Å it moved the probability from 0.912 ± 0.003 to
+0.906 ± 0.003, against the quantum value 0.926. The potential was 65.56 ± 0.80 meV.
+Correcting the finite-friction harmonic response leaves significant anharmonic
+structural errors in this test, so the option is confined to the benchmark.
+
+The `--harmonic-control` option repeats each trajectory with the interaction switched off,
+using the same initial state and random stream. The uncoupled quantum probability
+$P(r < 0.3\,\text{Å})$ is 0.52316 from the Maxwell distribution of two independent
+harmonic positions. Coupling the oscillators raises it by only 0.00138 in the diagonalization.
+The JSON reports the error in the uncoupled observable and the error in the change induced by
+coupling, each with a standard error across independent replica pairs.
+
+| Bath | Error in uncoupled probability | Error in coupling-induced change |
+|---|---:|---:|
+| QTB | +0.0199 ± 0.0060 | −0.0690 ± 0.0067 |
+| Adaptive QTB | +0.0382 ± 0.0094 | −0.0496 ± 0.0096 |
+| Position-corrected adaptive QTB | +0.0288 ± 0.0094 | −0.0467 ± 0.0098 |
+
+These 16,384-step trajectories discarded the first 16 adaptation blocks. The two errors
+have opposite signs, so the coupled probability alone can appear accurate at this run length.
+The longer trajectories above also show sensitivity to adaptation time. The paired errors
+describe replica sampling at the specified duration and exclude equilibration bias.
+
+```bash
+OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 python -m bench.qtb_anharmonic \
+  --steps 16384 --replicas 48 --seed 83 --friction .01 --segment 512 --cutoff 3000 \
+  --rate .3 --memory .7 --harmonic-control --position-correction
+```

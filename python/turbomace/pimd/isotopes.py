@@ -35,6 +35,7 @@ chain several small changes).
 from __future__ import annotations
 
 from dataclasses import dataclass
+from time import perf_counter
 from typing import Optional
 
 import numpy as np
@@ -44,7 +45,7 @@ from .state import check_mass_elements, resolve_masses
 from .normal_modes import transform
 from .statistics import mean_and_error
 
-__all__ = ["IsotopeFEP", "IsotopeTI", "QuantumExcess", "isotope_fep", "isotope_free_energy", "mass_path",
+__all__ = ["IsotopeFEP", "IsotopeFEPComparison", "IsotopeTI", "QuantumExcess", "isotope_fep", "isotope_free_energy", "mass_path",
            "quantum_excess_free_energy"]
 
 
@@ -270,6 +271,12 @@ class IsotopeFEP:
     ti_reference : list of numpy.ndarray or None
         For reweight="ti", the sampling-mass TI force-squared correction per retained frame in eV.
         In this case delta_v and delta_v_atoms include the change in that correction on substitution.
+    analysis_seconds, bead_evaluations : float, int
+        Wall time spent on the estimator after sampling and number of full-bead geometries evaluated
+        by the analysis. In a paired estimate each method includes its shareable original-path work,
+        so it can be compared with the cost of running that method alone. A batched model call can
+        evaluate many geometries. A contracted correction,
+        when present, adds work on its reduced bead set.
     """
 
     delta_f: float
@@ -285,6 +292,8 @@ class IsotopeFEP:
     method: str = "sc"
     temperature: Optional[float] = None
     ti_reference: Optional[list] = None  # sampling-mass TI potential per frame, eV (#528)
+    analysis_seconds: float = 0.0
+    bead_evaluations: int = 0
 
     @property
     def quantum_excess(self) -> float:
@@ -312,6 +321,12 @@ class IsotopeFEP:
                _normalised_weights(self.ti_reference, 1 / kt)[1])
         return free, _log_ratio_error(weights, ref, kt)
 
+    def site_effective_samples(self, sites):
+        """Kish count of retained frames from the pooled site's numerator weights (before autocorrelation)."""
+        _, weights = self._group(sites)
+        w = np.concatenate(weights)
+        return float(w.sum() ** 2 / (w @ w))
+
     def _group(self, sites):
         if self.delta_v_atoms is None:
             raise ValueError("site analysis needs the per-atom perturbations of isotope_fep(..., per_atom=True)")
@@ -335,6 +350,33 @@ class IsotopeFEP:
             for sample, w in zip(total, normalised):
                 sample += part * w
         return float(free), total
+
+
+@dataclass
+class IsotopeFEPComparison:
+    """Scaled-coordinate and thermodynamic estimates on the same saved paths.
+
+    analysis_seconds is the measured wall time for both analyses after sampling. Each method's
+    bead_evaluations includes the original-path geometries it needs. shared_bead_evaluations
+    counts geometries used by both methods, and bead_evaluations counts the actual total once.
+    """
+
+    sc: IsotopeFEP
+    td: IsotopeFEP
+    shared_bead_evaluations: int = 0
+    analysis_seconds: float = 0.0
+
+    @property
+    def bead_evaluations(self) -> int:
+        """Full-bead geometries evaluated in the combined analysis."""
+        return self.sc.bead_evaluations + self.td.bead_evaluations - self.shared_bead_evaluations
+
+    def site_difference(self, sites):
+        """TD minus SC site substitution energy and paired, correlation-aware standard error (eV)."""
+        td, wtd = self.td._group(sites)
+        sc, wsc = self.sc._group(sites)
+        # The same sampled-mass TI denominator appears in both log ratios and cancels.
+        return td - sc, _log_ratio_error(wtd, wsc, units.kB * self.td.temperature)
 
 
 def _normalised_weights(series, beta):
@@ -532,15 +574,15 @@ def _td_delta_v_atoms(q, m0, m1, temperature, config):
 def isotope_fep(atoms, model, masses, beads: int, temperature: float = 300.0, replicas: int = 1,
                 steps: int = 20000, discard: float = 1000.0, trajectory_interval: int = 10, initial_masses=None,
                 init: str = "free", run_dir=None, per_atom: bool = False, method: str = "sc", reweight=None,
-                **pimd_kwargs) -> IsotopeFEP:
+                **pimd_kwargs) -> IsotopeFEP | IsotopeFEPComparison:
     """Isotope substitution free energy ``F(m1) - F(m0)`` of ``atoms`` by free-energy perturbation from one
     run at ``m0`` (see the module docstring).
 
     Parameters are those of :func:`isotope_free_energy` without ``points``: ``replicas`` independent walkers at
     ``m0``; every ``trajectory_interval`` steps after ``discard`` (fs) a frame's beads are scaled and evaluated.
     ``run_dir`` checkpoints the sampling under ``run_dir/sampling`` and resumes it (#144 conventions).
-    ``per_atom=True`` also substitutes every changed atom on its own (one more evaluation of the beads per changed
-    atom and frame) and fills ``delta_f_atoms``; :meth:`IsotopeFEP.fractionation` then compares two sites.
+    With ``per_atom=True``, the estimator substitutes each changed atom individually and records
+    its free energy in ``delta_f_atoms``. Use :meth:`IsotopeFEP.fractionation` to compare two sites.
 
     ``method="td"`` uses the thermodynamic perturbation instead (#528; Ceriotti and Markland, J. Chem. Phys. 138,
     014112 (2013)): at fixed bead positions the mass enters only through the spring energy, linear in it for Trotter
@@ -551,6 +593,11 @@ def isotope_fep(atoms, model, masses, beads: int, temperature: float = 300.0, re
     With reweight="ti", both methods target the fourth-order Takahashi–Imada partition function
     (Cheng and Ceriotti 2014, Appendix B). The mass-dependent force-squared potential is evaluated on
     original and, for SC, scaled paths. The sample is reweighted at its original masses as well.
+    A single substituted atom shares the joint and per-site SC evaluation. With ``method="both"``,
+    the two estimators share the original-path TI force squares on each walker's retained bead frames
+    and return an :class:`IsotopeFEPComparison`. Its ``site_difference`` includes the covariance
+    of the estimators when calculating the uncertainty. Each estimate reports its analysis time and
+    extra bead evaluations independently of sampling.
     """
     import inspect
 
@@ -574,8 +621,8 @@ def isotope_fep(atoms, model, masses, beads: int, temperature: float = 300.0, re
     _refuse_com(atoms, "isotope_fep")
     if int(replicas) < 1:
         raise ValueError("replicas must be positive")
-    if method not in ("sc", "td"):
-        raise ValueError(f"method must be 'sc' (scaled coordinates) or 'td' (thermodynamic), got {method!r}")
+    if method not in ("sc", "td", "both"):
+        raise ValueError(f"method must be 'sc' (scaled coordinates), 'td' (thermodynamic), or 'both', got {method!r}")
     timestep = float(pimd_kwargs.get("timestep", inspect.signature(pimd).parameters["timestep"].default))
     _check_frames(steps, timestep, trajectory_interval, discard)
     try:
@@ -598,53 +645,102 @@ def isotope_fep(atoms, model, masses, beads: int, temperature: float = 300.0, re
                    beads_in_trajectory=True, init=init, checkpoint_dir=stage("sampling"), **pimd_kwargs)
     if any(r.failed for r in results):
         raise RuntimeError("a walker stopped on a non-finite energy or force")
-    ratio = np.sqrt(m0 / m1)
+    options = dict(atoms=atoms, model=model, results=results, m0=m0, m1=m1, beads=beads, temperature=temperature,
+                   timestep=timestep, discard=discard, per_atom=per_atom, reweight=reweight,
+                   max_atoms=pimd_kwargs.get("max_atoms"), contraction=pimd_kwargs.get("contraction"))
+    return _estimate_fep(method, **options)
+
+
+def _estimate_fep(method, *, atoms, model, results, m0, m1, beads, temperature, timestep, discard, per_atom,
+                  reweight, max_atoms, contraction):
+    start = perf_counter()
+    use_sc, use_td = method != "td", method != "sc"
     changed = np.flatnonzero(m1 != m0)
     beta = 1.0 / (units.kB * temperature)
-    if reweight or method == "sc":
-        evaluate = _bead_evaluator(model, atoms, beads, pimd_kwargs.get("max_atoms"), pimd_kwargs.get("contraction"))
-    dvs, dv_atoms, refs = [], [], []  # per replica: [frames], [frames, changed], [frames]
     ti_scale = (beta * units.hbar / int(beads)) ** 2 / 24
+    needs_reference = reweight is not None or (use_sc and changed.size > 0 and beads > 1)
+    if needs_reference:
+        evaluate = _bead_evaluator(model, atoms, beads, max_atoms, contraction)
+    reference_seconds = perf_counter() - start if needs_reference else 0.
+    reference_beads = scaled_beads = 0
+    sc_seconds = td_seconds = 0.
+    sc_samples, td_samples, refs = [], [], []
+    ratio = np.sqrt(m0 / m1)
     for r in results:
         q = r.trajectory[r.trajectory_steps * timestep >= discard]
         if not len(q):
             raise ValueError("no saved bead frames remain after discard")
-        if reweight or method == "sc":
+        base = f2 = ref = None
+        if needs_reference:
+            tick = perf_counter()
             energies, f2 = evaluate(q, force_square=bool(reweight))
             base = energies.mean(1)
-        if reweight:
-            ref = ti_scale * (f2 / m0).sum(1)
-            refs.append(ref)
-        if method == "td":
+            if reweight:
+                ref = ti_scale * (f2 / m0).sum(1)
+                refs.append(ref)
+            reference_beads += len(q) * beads
+            reference_seconds += perf_counter() - tick
+        if use_td:
+            tick = perf_counter()
             dv = _td_delta_v_atoms(q, m0, m1, temperature, r.config)
             if reweight:
                 dv += ti_scale * f2 * (1 / m1 - 1 / m0)
-            dvs.append(dv.sum(1))
+            td_samples.append((dv.sum(1), dv[:, changed] if per_atom else None))
+            td_seconds += perf_counter() - tick
+        if use_sc:
+            tick = perf_counter()
+            qc = q.mean(1, keepdims=True)
+
+            def scaled_perturbation(sites):
+                nonlocal scaled_beads
+                difference = np.zeros(len(q))
+                if not len(sites):
+                    return difference
+                scaled_f2 = f2
+                if beads > 1:
+                    scaled = q.copy()
+                    centre = qc[:, :, sites]
+                    scaled[:, :, sites] = centre + ratio[sites, None] * (q[:, :, sites] - centre)
+                    energy, scaled_f2 = evaluate(scaled, force_square=bool(reweight))
+                    scaled_beads += len(q) * beads
+                    difference = energy.mean(1) - base
+                if reweight:
+                    target = m0.copy()
+                    target[sites] = m1[sites]
+                    difference += ti_scale * (scaled_f2 / target).sum(1) - ref
+                return difference
+
+            joint = scaled_perturbation(changed)
+            sites = None
             if per_atom:
-                dv_atoms.append(dv[:, changed])
-            continue
-        qc = q.mean(1, keepdims=True)
+                sites = np.empty((len(q), len(changed)))
+                for col, atom in enumerate(changed):
+                    sites[:, col] = joint if len(changed) == 1 else scaled_perturbation([atom])
+            sc_samples.append((joint, sites))
+            sc_seconds += perf_counter() - tick
 
-        def scaled_perturbation(scaled_q, mass):
-            e1, f2_scaled = evaluate(scaled_q, force_square=bool(reweight))
-            difference = e1.mean(1) - base
-            if reweight:
-                difference += ti_scale * (f2_scaled / mass).sum(1) - ref
-            return difference
+    settings = dict(atoms=atoms, m0=m0, m1=m1, changed=changed, beads=beads, temperature=temperature,
+                    beta=beta, per_atom=per_atom, results=results, refs=refs if reweight else None)
+    if use_sc:
+        sc = _fep_result("sc", sc_samples, reference_seconds + sc_seconds, reference_beads + scaled_beads, **settings)
+    if use_td:
+        td = _fep_result("td", td_samples, (reference_seconds if reweight else 0.) + td_seconds,
+                         reference_beads if reweight else 0, **settings)
+    if method == "both":
+        return IsotopeFEPComparison(sc, td, td.bead_evaluations, perf_counter() - start)
+    result = sc if use_sc else td
+    result.analysis_seconds = perf_counter() - start
+    return result
 
-        dvs.append(scaled_perturbation(qc + ratio[None, None, :, None] * (q - qc), m1))
-        if per_atom:
-            cols = []
-            for i in changed:
-                qi = q.copy()
-                qi[:, :, i] = qc[:, :, i] + ratio[i] * (q[:, :, i] - qc[:, :, i])
-                mass = m0.copy()
-                mass[i] = m1[i]
-                cols.append(scaled_perturbation(qi, mass))
-            dv_atoms.append(np.stack(cols, axis=1) if cols else np.empty((len(q), 0)))
+
+def _fep_result(method, samples, analysis_seconds, bead_evaluations, *, atoms, m0, m1, changed, beads,
+                temperature, beta, per_atom, results, refs):
+    start = perf_counter()
+    dvs = [v for v, _ in samples]
+    dv_atoms = [site for _, site in samples] if per_atom else None
 
     def perturb(series):
-        if not reweight:
+        if refs is None:
             return exponential_average(series, beta)
         # Divide out the TI partition factor at the sampling masses. Fluctuations
         # of this denominator are correlated with those of the numerator.
@@ -665,4 +761,5 @@ def isotope_fep(atoms, model, masses, beads: int, temperature: float = 300.0, re
     return IsotopeFEP(delta_f=float(prefactor.sum()) + excess, error=error, delta_f_classical=classical, delta_v=dvs,
                       m0=m0, m1=m1, results=results, delta_f_atoms=f_atoms, error_atoms=e_atoms,
                       delta_v_atoms=dv_atoms if per_atom else None, method=method, temperature=temperature,
-                      ti_reference=refs if reweight else None)
+                      ti_reference=refs, analysis_seconds=analysis_seconds + (perf_counter() - start),
+                      bead_evaluations=bead_evaluations)

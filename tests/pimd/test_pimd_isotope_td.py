@@ -79,6 +79,79 @@ def test_one_bead_is_classical():
     assert fep.error == 0.0
 
 
+@pytest.mark.parametrize("reweight", [None, "ti"])
+def test_paired_estimators_share_paths_and_propagate_site_covariance(reweight):
+    from turbomace.pimd.statistics import mean_and_error
+
+    model = HarmonicTrap({1: 1., 3: 3.})
+    kw = dict(beads=4, replicas=2, steps=70, discard=2., trajectory_interval=2, timestep=.25, seed=3,
+              per_atom=True, reweight=reweight)
+    comp = isotope_fep(two_sites(), model, [M1, M1], method="both", **kw)
+    assert comp.sc.results is comp.td.results
+    n = sum(map(len, comp.sc.delta_v))
+    # Full SC run: original, both substituted together, and one perturbation for each site.
+    assert comp.sc.bead_evaluations == 4 * kw["beads"] * n
+    assert comp.td.bead_evaluations == (0 if reweight is None else kw["beads"] * n)
+    assert comp.shared_bead_evaluations == comp.td.bead_evaluations
+    assert comp.bead_evaluations == comp.sc.bead_evaluations
+    assert comp.sc.analysis_seconds > 0 and comp.td.analysis_seconds > 0
+
+    kt = units.kB * 300
+    groups = [0, 1]
+    numerators = []
+    for estimate in (comp.td, comp.sc):
+        # Identical classical prefactors for these two sites. Build the site average directly.
+        weights = np.exp(-np.stack(estimate.delta_v_atoms) / kt).mean(axis=2)
+        if reweight:
+            weights *= np.exp(-np.stack(estimate.ti_reference) / kt)
+        numerators.append(weights / weights.mean())
+        assert estimate.site_effective_samples(groups) == pytest.approx(weights.sum()**2 / (weights**2).sum())
+    influence = kt * (numerators[0] - numerators[1])
+    diff, err = comp.site_difference(groups)
+    assert diff == pytest.approx(comp.td.site_substitution(groups)[0] - comp.sc.site_substitution(groups)[0])
+    assert err == pytest.approx(np.linalg.norm([mean_and_error(row)[1] for row in influence]) / kw["replicas"])
+
+
+@pytest.mark.parametrize("beads,masses,reweight,expected_sc,expected_td", [
+    (4, [M1, MH], "ti", 2, 1),       # original and one substituted path; both estimators use the original
+    (4, [M1, M1], "ti", 4, 1),       # joint substitution differs from the two individual substitutions
+    (4, [M1, MH], None, 2, 0),       # no model evaluations for ordinary TD
+    (1, [M1, M1], "ti", 1, 1),       # one bead has no displacement to scale
+    (4, [MH, MH], None, 0, 0),       # identity substitution
+])
+def test_paired_cost_matches_evaluated_geometries_and_standalone_results(
+        monkeypatch, tmp_path, beads, masses, reweight, expected_sc, expected_td):
+    from turbomace.pimd import isotopes
+
+    recorded = []
+    original = isotopes._bead_observables
+
+    def count(model, atoms, max_atoms, correction, paths, **kwargs):
+        recorded.append(paths.shape[0] * paths.shape[1])
+        return original(model, atoms, max_atoms, correction, paths, **kwargs)
+
+    monkeypatch.setattr(isotopes, "_bead_observables", count)
+    opts = dict(beads=beads, steps=20, discard=1., trajectory_interval=2, timestep=.25,
+                replicas=2, per_atom=True, reweight=reweight, seed=81, run_dir=tmp_path)
+    atoms, model = two_sites(), HarmonicTrap({1: 1., 3: 3.})
+    comp = isotope_fep(atoms, model, masses, method="both", **opts)
+    samples = sum(map(len, comp.sc.delta_v)) * beads
+    assert sum(recorded) == comp.bead_evaluations == expected_sc * samples
+    assert comp.shared_bead_evaluations == expected_td * samples
+    assert comp.analysis_seconds > 0.
+    for estimate, factor in ((comp.sc, expected_sc), (comp.td, expected_td)):
+        recorded.clear()
+        single = isotope_fep(atoms, model, masses, method=estimate.method, **opts)
+        assert sum(recorded) == single.bead_evaluations == estimate.bead_evaluations == factor * samples
+        for key in ("delta_f", "error", "delta_f_atoms", "error_atoms", "delta_v", "delta_v_atoms"):
+            np.testing.assert_array_equal(getattr(estimate, key), getattr(single, key))
+        if reweight:
+            np.testing.assert_array_equal(estimate.ti_reference, single.ti_reference)
+        if masses == [M1, MH]:
+            for joint, site in zip(estimate.delta_v, estimate.delta_v_atoms):
+                np.testing.assert_array_equal(site[:, 0], joint)
+
+
 @pytest.mark.parametrize("method, m1", [("sc", MD), ("td", M1)])
 def test_direct_fractionation_between_two_sites(method, m1):
     """The fractionation between the soft and the stiff site, ``F(heavy at the soft site) - F(heavy at the stiff

@@ -7,6 +7,60 @@ import pytest
 from bench import suite
 
 
+def test_pimd_precision_scales_production_time_and_pools_independent_walkers():
+    import numpy as np
+
+    from bench.pimd_ipi import precision_report
+    from turbomace.pimd.statistics import mean_and_error
+
+    steps = np.arange(0, 11, 2)
+    x = np.array([50, 40, 1, 2, 3, 4]) * .002
+    # Two atoms per walker. Mask the initial rows and convert eV to meV/atom.
+    series = [x, 2*x]
+    sem = np.hypot(mean_and_error([1, 2, 3, 4])[1], mean_and_error([2, 4, 6, 8])[1]) / 2
+    result = precision_report(series, steps, 2, 2, sem/2, wall=12, active=10, total_steps=10)
+    assert result["mean_meV_per_atom"] == pytest.approx(3.75)
+    assert result["sem_meV_per_atom"] == pytest.approx(sem)
+    assert result["samples_per_walker"] == 4
+    assert result["projected_wall_s"] == pytest.approx(4 + 4*8)
+
+
+@pytest.mark.parametrize("clients,override,expected_device,ratio", [
+    (["cpu:1"], [], "cpu", "2.00x"),
+    (["cpu:1", "cuda:1"], [], "cuda", "4.00x"),
+    (["cpu:1", "cuda:1"], ["--pimd-device", "cpu"], "cpu", "2.00x"),
+    (["cpu:1"], ["--pimd-device", "cuda"], "cuda", None),
+])
+def test_ipi_speed_ratio_uses_the_same_device(clients, override, expected_device, ratio, monkeypatch, capsys):
+    import sys
+
+    import torch
+    import turbomace
+    from bench import pimd_ipi
+
+    def ipi(*args, **kwargs):
+        device = args[6]
+        return dict(device=device, forces="socket", clients=1, bead_evaluations_per_s=10 if device == "cpu" else 5)
+
+    def native(model, atoms, beads, steps, walkers, repeat, warmup, device, **kwargs):
+        assert device == expected_device
+        return dict(device=device, forces="native", walkers=walkers, bead_evaluations_per_s=20)
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "get_device_name", lambda: "test GPU")
+    monkeypatch.setattr(turbomace._core, "has_cuda", True)
+    monkeypatch.setattr(turbomace, "load", lambda *args, **kwargs: None)
+    monkeypatch.setattr(pimd_ipi, "run_ipi", ipi)
+    monkeypatch.setattr(pimd_ipi, "run_pimd", native)
+    pimd_ipi.main(["--model", "test", "--ipi", sys.executable, "--system", "molecule",
+                   "--clients", *clients, "--walkers", "1", *override])
+    line = capsys.readouterr().out.splitlines()[-1]
+    if ratio is None:
+        assert "i-PI rate" not in line
+    else:
+        assert f"{ratio} the best i-PI rate on {expected_device}" in line
+
+
 @pytest.mark.parametrize("platform,maxrss,expected", [("linux", 1536, 1536 * 1024), ("darwin", 1536, 1536)])
 def test_peak_rss_is_bytes_on_linux_and_macos(monkeypatch, platform, maxrss, expected):
     resource = pytest.importorskip("resource")

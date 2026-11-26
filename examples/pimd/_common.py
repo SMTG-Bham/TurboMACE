@@ -63,17 +63,48 @@ def water_box(model, n, temperature=298.15, seed=0, equilibration=4000):
         [box], steps=equilibration, temperature=temperature)[0].atoms
 
 
-def water_rdf(frames, a, b, length, edges):
-    """Intermolecular g(r) in a cubic water box (O,H,H order), comparing atoms on the same bead."""
+def prepared_water(atoms):
+    """Put the atoms of a periodic H2O structure in O,H,H order for intermolecular RDFs."""
+    import numpy as np
+    from ase.geometry import get_distances
+
+    if not atoms.pbc.all() or atoms.cell.rank != 3 or atoms.get_volume() <= 0:
+        raise ValueError("the prepared structure needs a fully periodic three-dimensional cell")
+    oxygen = np.flatnonzero(atoms.numbers == 8)
+    hydrogen = np.flatnonzero(atoms.numbers == 1)
+    if len(oxygen) < 2 or 2 * len(oxygen) != len(hydrogen) or len(atoms) != 3 * len(oxygen):
+        raise ValueError("the prepared structure needs at least two water molecules and only H and O")
+    _, distances = get_distances(atoms.positions[hydrogen], atoms.positions[oxygen], atoms.cell, atoms.pbc)
+    owner = distances.argmin(axis=1)
+    if np.any(distances.min(axis=1) > 1.35) or np.any(np.bincount(owner, minlength=len(oxygen)) != 2):
+        raise ValueError("each oxygen needs two hydrogens whose closest oxygen is within 1.35 Angstrom")
+    order = [[o, *hydrogen[owner == i]] for i, o in enumerate(oxygen)]
+    return atoms[np.ravel(order)]
+
+
+def water_rdf_radius(cell):
+    """Largest spherical RDF cutoff contained in the centred fractional cell (half its shortest height)."""
     import numpy as np
 
+    return 0.5 / np.max(np.linalg.norm(np.linalg.inv(cell), axis=0))
+
+
+def water_rdf(frames, a, b, length, edges):
+    """Intermolecular g(r) (O,H,H order), for a cubic side length or a full periodic cell matrix."""
+    import numpy as np
+
+    cell = np.eye(3) * length if np.isscalar(length) else np.asarray(length)
+    inverse = np.linalg.inv(cell)
+    if edges[-1] > water_rdf_radius(cell) * (1 + 1e-12):
+        raise ValueError("RDF radius exceeds half the shortest periodic cell height")
     slices = frames.reshape(-1, frames.shape[-2], 3)
     i, j = np.where(a[:, None] // 3 != b[None, :] // 3)
     counts = np.zeros(len(edges) - 1, dtype=np.int64)
     for start in range(0, len(slices), 16):
         x = slices[start:start + 16]
-        delta = x[:, a[i]] - x[:, b[j]]
-        delta -= length * np.round(delta / length)
+        frac = (x[:, a[i]] - x[:, b[j]]) @ inverse
+        # Every lattice image within the RDF cutoff lies inside this centred cell.
+        delta = (frac - np.rint(frac)) @ cell
         counts += np.histogram(np.linalg.norm(delta, axis=-1), edges)[0]
     shell = 4 * np.pi / 3 * np.diff(edges ** 3)
-    return counts * (length ** 3 / (len(slices) * len(i))) / shell
+    return counts * (abs(np.linalg.det(cell)) / (len(slices) * len(i))) / shell

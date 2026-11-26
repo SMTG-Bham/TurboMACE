@@ -1,5 +1,11 @@
 # Reproducible benchmarks
 
+## PIMD exchange, quantum baths and centroid spectra
+
+- `python -m bench.pimd_exchange --gated --n-windows 15` compares the MBAR barrier uncertainty at equal force work, with independent initial ring polymers and a finite-bead reference. The [PIMD guide](../docs/guide/pimd.md) gives the independent confirmation run.
+- `python -m bench.qtb_anharmonic --help` lists sampling and finite-friction controls for comparing the two bath variants against PIMD. The [bath guide](../docs/guide/quantum-thermal-bath.md) gives the parameters and uncertainties.
+- `python -m bench.pimd_adiabatic_anharmonic` compares the two-bead anharmonic spectra with quadrature. The [centroid-potential guide](../docs/guide/pimd-coarse-graining.md) gives the water force and corrected-dynamics timing command.
+
 ## Domain decomposition over many GPUs (#120)
 
 `bench/domain/`: `dd.py` (MD rate of one structure over the ranks, one engine memory mode per series: `--mode
@@ -111,6 +117,16 @@ TM_IPI=$PWD/.conda/ref/bin/i-pi python -m bench.pimd_ipi --model ~/.cache/mace/M
     --system box --molecules 32 --beads 32 --steps 400 --clients cuda:1 cuda:4 cpu:4 --walkers 1 8 \
     --output bench/results/pimd-ipi-box.json
 ```
+
+Add `--target-sem-mev 1 --sample-interval 4 --discard-steps 100` to compare the wall time
+needed for a 1 meV/atom standard error in centroid-virial kinetic energy. Both drivers then log
+on the same step grid. The report estimates autocorrelation within each walker and combines the
+independent walker means. It scales production time with the squared ratio of measured to target
+error, counting setup and the requested discard once. The active time is measured from the first
+log row in TurboMACE and estimated from the longest-serving i-PI client. Interpret the projection
+only for a stationary observable with enough independent samples.
+Use `--pimd-device cpu` or `--pimd-device cuda` to select the native driver explicitly. A CPU-only
+i-PI client list defaults to native CPU. The throughput summary compares runs on the same device.
 
 `bench/pimd_dispersion.py` times the same `pimd` run with the model alone, with D3(BJ) and with D4, and reports the
 share of a step spent in the dispersion correction (#137: whether ring-polymer contraction of the dispersion

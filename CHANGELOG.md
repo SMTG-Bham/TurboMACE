@@ -2,6 +2,30 @@
 
 Unreleased (#511): `TorchSimModel` takes `polar_open_cell`, default `"given"`: a polar model exported with `pbc_handling` `"pbc"` or `"slab"` runs an open structure in the state's cell under torch-sim, as mace-torch's torch-sim model does and as TurboMACE's torch-sim adapter did before #511, also on CUDA (where the box raises). `compute` and the ASE calculator keep mace-torch's box, like mace-torch's calculator. A model given as a path is loaded with the choice; a loaded model with another choice is not changed, the adapter wraps a model built from its program with the same settings (a second engine). `"box"` keeps the box, `None` the model's own choice. Other models are unaffected.
 
+Unreleased (#528). Paired fourth-order isotope estimators share the force calculation on the
+original bead paths. A single-site scaled-coordinate substitution also reuses the joint result.
+The comparison reports the combined evaluation count and the work shared between the estimators.
+The water fractionation example can compare both estimates for one hydrogen per phase with
+independent mass integration using `--mass-ti-points`.
+
+Unreleased (#536). Saved-window isotope rates and profiles remain available when a bootstrap
+resample loses window overlap. Results count disconnected draws and flag the affected uncertainties.
+The malonaldehyde example can sample and resume umbrella windows spanning the reactant basin and
+dividing surface. Short MACE-OFF23 runs exercised this workflow at 64 and 96 beads.
+
+Unreleased (PIMD, #47). `isotope_fep(method="both")` evaluates scaled-coordinate and thermodynamic
+estimators on shared paths and reports their paired uncertainty and evaluation costs. Crystal Gibbs
+grids can be compared per molecule across polymorphs. Water and ice bead sweeps support prepared
+periodic structures, checkpoint continuation and two Trotter reference counts. The i-PI benchmark
+reports projected wall time to a target kinetic-energy uncertainty.
+
+Unreleased (PIMD, #47). Polar TRPMD retains correct centroid correlations when saving full beads.
+Molecular instanton splittings support free rotation at $J=0$. Replica exchange keeps its acceptance
+decisions on the device. Saved umbrella windows support heavy-isotope MBAR reweighting and QTST rate
+ratios. SSCHA relaxes cell shape and volume. The updated [issue inventory](docs/development/pimd-handover-wip.md)
+records independent i-PI and crystal estimator checks, the quantum-bath structural bias, and the
+water cost assessment for adiabatic centroid spectra.
+
 Unreleased (#120): the Sulis multi-GPU benchmarks reach 30 A100s over 10 nodes (jobs 2297407-13, 24-26 Nov; records, manifest and notes in `bench/baselines/sulis-dd-2026-11`, tables in `docs/performance.md`). Strong scaling: 6.66M atoms 98.7% on 30 GPUs, 2.03M atoms 93.5% against 12, 345k atoms 45.9% (11-17 ms of halo per step stays exposed between nodes whatever the count). Weak scaling levels off at 85-92% from 12 GPUs. Capacity: 270M atoms on 30 GPUs with host offload and the counts-only graph (9.0M per GPU), 180M tiled. Runs of one structure agree in potential energy on every count from 1 to 30 GPUs to 3.0e-9 eV/atom (`check_energies.py`). The dip of the untiled series at 2 GPUs is the halo overlap's interior/boundary tile cut, which costs 13.6 ms per step on 2 GPUs and nothing on 3 (job 2297806). `bench/domain/dd.py --grid` sets the domain grid; new job scripts `capacity_multi.slurm`, `overlap_ab.slurm`, `grid_ab.slurm` and `offload_speed.slurm`; `plot_scale30.py` and `plot_nodes.py` draw the figures from the records through `dd_records.py`.
 
 Unreleased (#47): equilibrium PIMD adds the Suzuki–Chin action, fitted PIGLET thermostats, fourth-order isotope estimators and generated PLUMED window exchange. Independent walkers can be dispatched across CUDA devices. Polar trajectories, centroid force-matching data, paired RPMD transmission coefficients and instanton splittings extend the dynamics workflows. Fixed-cell crystal calculations add harmonically mapped estimators, anharmonic and quantum free energies, isotropic Gibbs integration and SSCHA. Classical MD gains fitted GLE, QTB and adaptive QTB thermostats. The [issue inventory](docs/development/pimd-handover-wip.md) records the CPU and i-PI checks and outstanding hardware and sampling requirements.

@@ -70,7 +70,7 @@ def engine_device_bytes(model):
 
 
 def run_case(model, n_mol, beads, steps, device, plumed, warmup, skin=0.5, repeat=3, used0=None, log_stress=False,
-             profile_engine=False):
+             profile_engine=False, log_interval=1 << 30):
     """Wall time per step (best of ``repeat`` runs without ``return_stats``, whose per-stage syncs would slow the
     run), the same atoms as classical MD, and the per-stage times of a separate ``return_stats`` run."""
     import torch
@@ -90,7 +90,7 @@ def run_case(model, n_mol, beads, steps, device, plumed, warmup, skin=0.5, repea
         return PlumedBias([p])
 
     kw = dict(beads=beads, temperature=300.0, timestep=0.25, thermostat=PILE(tau=100.0),
-              log_interval=1 << 30, skin=skin, log_stress=log_stress)  # logs only the first and the last step
+              log_interval=log_interval, skin=skin, log_stress=log_stress)
     if device.startswith("cuda"):
         torch.cuda.reset_peak_memory_stats()
     pimd(box, model, steps=warmup, bias=bias(), **kw)  # warm-up: kernel compilation, spline tables, graphs
@@ -166,6 +166,7 @@ def main(argv=None):
     p.add_argument("--steps", type=int, default=200)
     p.add_argument("--warmup", type=int, default=20)
     p.add_argument("--log-stress", action="store_true", help="measure the per-step strain derivative and pressure")
+    p.add_argument("--log-interval", type=int, default=1 << 30, help="steps between log rows (default: first and last)")
     p.add_argument("--profile-engine", action="store_true", help="collect CPU engine stage and operator times in the diagnostics pass")
     p.add_argument("--plumed", action="store_true")
     p.add_argument("--skin", type=float, default=0.5)
@@ -174,6 +175,8 @@ def main(argv=None):
                    help="Per-bead searches (default), or opt-in shared centroid candidates (#138)")
     p.add_argument("--output")
     args = p.parse_args(argv)
+    if args.log_interval < 1:
+        p.error("--log-interval must be positive")
     if args.profile_engine and args.device != "cpu":
         p.error("--profile-engine uses the CPU operator profiler")
     os.environ.setdefault("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", "1")
@@ -188,14 +191,15 @@ def main(argv=None):
         used0 = int(total - free)  # before the model: the baseline of device_used_since_start_bytes
     model = turbomace.load(args.model, device=args.device, precision=args.precision)
     meta = {"model": args.model, "device": args.device, "precision": args.precision,
-            "neighbor_list": args.neighbor_list, "log_stress": args.log_stress,
+            "neighbor_list": args.neighbor_list, "log_stress": args.log_stress, "log_interval": args.log_interval,
             "gpu": torch.cuda.get_device_name() if args.device.startswith("cuda") else None,
             "turbomace": turbomace.__version__, "torch": torch.__version__}
     rows = []
     for n in args.molecules:
         for P in args.beads:
             r = run_case(model, n, P, args.steps, args.device, args.plumed, args.warmup, args.skin, args.repeat,
-                         used0, log_stress=args.log_stress, profile_engine=args.profile_engine)
+                         used0, log_stress=args.log_stress, profile_engine=args.profile_engine,
+                         log_interval=args.log_interval)
             rows.append(r)
             print(json.dumps(r))
     if args.output:
