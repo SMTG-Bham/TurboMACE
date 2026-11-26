@@ -43,6 +43,8 @@ pimd
 crystal-free-energy
 pimd-coarse-graining
 piglet
+suzuki-chin
+quantum-thermal-bath
 vibrations
 constraints
 dispersion

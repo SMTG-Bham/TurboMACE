@@ -58,6 +58,7 @@ print(relaxed[0].energy, runs[0].log["temperature"][-1])
 | Vibrations | [Molecular vibrations and periodic phonons](docs/guide/vibrations.md): native batched displacement forces, ASE analysis, bands and DOS, and inputs for ASE thermochemistry |
 | Extras | D3(BJ) and D4 dispersion (CUDA on the GPU; CPU, Metal and HIP on the host in float64), long-range electrostatics of polar models (charges, spin, external field), charge and spin conditioned models, multihead models |
 | Scale | Batches over several GPUs (`MultiGPU`, CUDA and HIP inference); one structure over many GPUs with domain decomposition (CUDA); 25 million atoms on one 80 GB GPU (MACE-OMAT-0 medium, fp32) |
+| Nuclear quantum methods | [PIMD guide](docs/guide/pimd.md), [crystal free energies](docs/guide/crystal-free-energy.md) and [issue-by-issue qualification](docs/development/pimd-handover-wip.md) |
 | Capability matrix | [Which feature works on which backend](docs/reference/capabilities.md) (precisions, radial modes, polar, dispersion, MD/relaxation/PIMD, LAMMPS, torch-sim, MultiGPU, domain decomposition), checked by a test |
 | Models | mace-torch `MACE`, `ScaleShiftMACE` and `PolarMACE`, including MACE-MP-0, MACE-OMAT-0, MACE-MPA-0, MACE-OFF23 and MACE-POLAR-1 |
 

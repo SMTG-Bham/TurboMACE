@@ -5,7 +5,8 @@ effects) to MD with any TurboMACE model. Each atom becomes a ring polymer of `P`
 Sampling the ring polymers at temperature `T` gives the quantum canonical ensemble of the nuclei, exact as `P`
 grows. Every bead of every structure is one system of the engine's batched force call, so the model's batching,
 tiling and GPU memory management carry over unchanged. Many walkers (independent structures, replicas or
-umbrella windows) run together on one device.
+umbrella windows) run together on one device. Independent walkers and windows can also run across CUDA devices
+with {doc}`multi-gpu`. The {doc}`issue inventory <../development/pimd-handover-wip>` records verification by method.
 
 ```python
 import turbomace as tm
@@ -26,7 +27,7 @@ Every walker returns a {class}`~turbomace.pimd.PIMDResult`, in input order (one 
 | Attribute | Meaning |
 | --- | --- |
 | `atoms` | The input structure at the final centroid positions, with the masses used and the centroid momenta; `atoms.calc` is `None` (see Conventions). A failed walker returns its input geometry |
-| `energy` | Final potential energy estimator `(1/P) sum_s V(q_s)` (eV; the log's `potential`), NaN if `failed` |
+| `energy` | Final potential energy estimator in eV, also logged as `potential`. The mean uses even beads for Suzuki–Chin and all beads otherwise. A failed walker returns NaN |
 | `beads`, `bead_momenta` | Final bead positions and momenta `(P, N, 3)`; the paths are continuous, never wrapped bead by bead. For a failed walker, the positions at which the model returned the non-finite value |
 | `log` | One row per log step (below); with a checkpoint directory, the whole run across restarts |
 | `trajectory`, `trajectory_steps` | Centroids `(frames, N, 3)`, or every bead `(frames, P, N, 3)` with `beads_in_trajectory=True`; `None` without frames, like the per-frame arrays below. With a checkpoint directory, the whole run's frames across restarts, read from disk |
@@ -35,6 +36,7 @@ Every walker returns a {class}`~turbomace.pimd.PIMDResult`, in input order (one 
 | `exchanges` | With replica exchange: `(attempts, accepted)` of the swaps with the next walker up the group, across restarts. `None` otherwise |
 | `trajectory_cells` | With a barostat: the cell `(frames, 3, 3)` at the trajectory frames; `atoms` then has the final cell. `None` otherwise |
 | `kinetic_cv_tensors` | With `kinetic_cv_tensors=True`: the centroid-virial kinetic-energy tensor of every atom `(frames, N, 3, 3)` (eV, symmetric), at the trajectory frames; its trace is `kinetic_cv_atoms` (below, "Kinetic-energy tensors"). `None` otherwise |
+| `centroid_dipole` | For polar models, bead-averaged total dipole in e Å at each trajectory frame on the continuous polarization branch |
 | `centroid_momenta` | Centroid momenta `(frames, N, 3)` (ASE units) at the trajectory frames; the centroid velocity is `centroid_momenta / mass` |
 | `centroid_forces` | Bead average of the potential's forces `(frames, N, 3)` (eV/Å, no bias) at the trajectory frames |
 | `steps`, `failed` | Steps completed; whether a non-finite energy or force, or a runaway force above 1e4 eV/A, stopped this walker (the others continue) |
@@ -49,12 +51,12 @@ Every walker returns a {class}`~turbomace.pimd.PIMDResult`, in input order (one 
 | `temperature` | `300` | Physical temperature (K), one value or one per walker |
 | `timestep` | `0.5` | Time step (fs) |
 | `steps` | `1000` | Total steps (a restart continues up to this step) |
-| `thermostat` | `PILE(tau=100)` | PILE-L with a centroid relaxation time `tau` (fs), `PILE(tau, centroid="global")` for PILE-G (below), or `None` for constant `H_P` |
+| `thermostat` | `PILE(tau=100)` | PILE-L with a centroid relaxation time `tau` (fs), `PILE(tau, centroid="global")` for PILE-G (below), a fitted {doc}`PIGLET thermostat <piglet>` for static sampling, or `None` for constant `H_P` |
 | `masses` | `None` | Isotope masses: `{"H": 2.014}` (by symbol or atomic number; every element must occur in some walker), one array per walker (one array for a single `Atoms`), or `None` for `atoms.get_masses()` |
 | `free_ring` | `"exact"` | The free ring-polymer step: `"exact"` or `"cayley"` (below) |
 | `splitting` | `"obabo"` | The order of a step: `"obabo"` or `"bcocb"` (below; with `"cayley"`, the choice for timesteps above 0.25 fs) |
 | `contraction` | `None` | Evaluate a smooth correction on fewer beads with `Contraction(full, beads=P2)` (below) |
-| `path_integral`, `omega_max` | `"trotter"`, `None` | The ring-polymer springs: Trotter, or `"eco"` with the highest vibrational wavenumber `omega_max` (cm^-1) to fit up to (below, "Economised path integrals") |
+| `path_integral`, `omega_max` | `"trotter"`, `None` | The ring-polymer springs: Trotter, or `"eco"` with the highest vibrational wavenumber `omega_max` (cm^-1) to fit up to (below, "Economised path integrals"). Use `"suzuki-chin"` and an even bead count for the {doc}`fourth-order action <suzuki-chin>` |
 | `init` | `"classical"` | `"classical"` starts every bead at the input positions; `"free"` draws the internal modes from the free ring polymer |
 | `initial_beads` | `None` | One `(P, N, 3)` array of bead positions per walker to start from (replaces `init`); the momenta are drawn fresh at `P T`. Used by `rpmd` |
 | `freeze_centroid` | `None` | One boolean `(N, 3)` mask per walker: those centroid coordinates stay fixed (their centroid momentum is removed); for dividing surfaces and centroid free-energy profiles |
@@ -64,6 +66,7 @@ Every walker returns a {class}`~turbomace.pimd.PIMDResult`, in input order (one 
 | `beads_in_trajectory` | `False` | Keep every bead in the frames instead of the centroids |
 | `kinetic_cv_tensors` | `False` | Also keep every atom's centroid-virial kinetic-energy tensor in the frames (needs `trajectory_interval`) |
 | `log_stress` | `False` | Also log the centroid-virial pressure and stress tensor of fully periodic walkers (GPa; below, "Pressure and stress") |
+| `hma` | `None` | Collect harmonically mapped energy and heat-capacity estimates for a fixed-cell crystal. See {doc}`crystal-free-energy` |
 | `barostat` | `None` | `CentroidBarostat(pressure, compressibility, tau)`: isotropic constant pressure (below, "Constant pressure") |
 | `exchange` | `None` | `ReplicaExchange(interval, groups)`: swaps between walkers on a temperature ladder or between umbrella windows (below, "Replica exchange") |
 | `checkpoint_dir`, `checkpoint_interval`, `keep` | `None`, `0`, `1` | Checkpoints, per-walker logs and frame files (below) |
@@ -260,7 +263,7 @@ Changing the neighbour strategy can change floating-point summation order; it do
 `pimd` and its drivers follow `turbomace.md.MD` where both have the same thing to say (#95):
 
 - **Ids:** `structure_ids`, as in `md` and `MultiGPU.md`.
-- **Method selection:** `pimd` takes `thermostat=PILE(...)` or `None` (constant `H_P`), and a restart refuses a
+- **Method selection:** `pimd` takes `thermostat=PILE(...)`, a {doc}`fitted PIGLET thermostat <piglet>` or `None` (constant `H_P`), and a restart refuses a
   different one through the thermostat's record in the configuration. PILE acts on the normal modes, not on atom
   velocities, so it is not one of `md`'s `Ensemble`/`Thermostat` components. `rpmd` chooses its dynamics with a
   string, `method="rpmd"` or `"trpmd"`, like `md`'s `noise="auto"`.
@@ -684,8 +687,7 @@ print(ti.quantum_excess)               # the nuclear quantum part
 
 `quantum_excess_free_energy` gives the nuclear quantum part of the free energy, `F_quantum - F_classical`, at the
 structure's masses (or `masses=`), by mass thermodynamic integration from the classical limit (#535). It is the
-quantum step of a crystal free energy (harmonic reference, classical anharmonic integration, then this), and the
-classical free energy comes from elsewhere:
+quantum step of the {doc}`crystal free-energy workflow <crystal-free-energy>`. To compute just this contribution, use
 
 ```python
 from turbomace.pimd import quantum_excess_free_energy
@@ -701,8 +703,8 @@ r.delta_f, r.error             # F_q - F_cl (eV)
   nodes avoid it. Every (node, replica) is a walker of one batched run; `run_dir` resumes it.
 - **Checked:** for trapped hydrogens (P = 8) the excess matches the exact finite-P value at the hydrogen and the
   deuterium mass; one bead gives exactly zero; a fixed atom adds nothing.
-- **Not yet:** the classical anharmonic integration from a harmonic reference (Frenkel-Ladd) and a crystal free-
-  energy workflow chaining the three steps, nor constant pressure for the mass integration (a barostat is refused).
+- The mass integration uses a fixed cell. For isotropic constant pressure, integrate the resulting Helmholtz
+  free energies over a volume grid with `crystal_gibbs_free_energy`.
 
 ### Free-energy perturbation
 
@@ -1235,8 +1237,8 @@ print(np.diag(pmf.overlap, 1))                      # neighbour overlap; below ~
 ## Driving i-PI with TurboMACE forces
 
 `turbomace-ipi` (or `python -m turbomace.ipi`, or `turbomace.ipi.serve` from Python) answers an i-PI server's force
-requests with a TurboMACE model, through ASE's implementation of i-PI's socket protocol. That gives i-PI's features
-that `turbomace.pimd` lacks (anisotropic and flexible-cell barostats, PIGLET and other GLE thermostats, PIGS):
+requests with a TurboMACE model, through ASE's implementation of i-PI's socket protocol. This route also provides
+i-PI methods such as anisotropic and flexible-cell barostats and PIGS.
 
 ```bash
 i-pi input.xml &                                    # <ffsocket mode='unix'><address>driver</address></ffsocket>

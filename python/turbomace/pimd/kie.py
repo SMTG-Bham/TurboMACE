@@ -126,7 +126,7 @@ def kinetic_isotope_effect(atoms, model, masses, beads: int, x_reactant: float, 
     ----------
     atoms : ase.Atoms
         The system, isolated.
-    model : TurboMACE or path
+    model : TurboMACE, str or os.PathLike
         The potential.
     masses : dict or array_like
         The target masses ``m1``, as :func:`turbomace.pimd.isotope_fep` takes them (``{"H": 2.01410178}``).

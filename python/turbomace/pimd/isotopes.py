@@ -144,7 +144,7 @@ def isotope_free_energy(atoms, model, masses, beads: int, temperature: float = 3
     ----------
     atoms : ase.Atoms
         The system (isolated or fully periodic, fixed cell).
-    model : TurboMACE or path
+    model : TurboMACE, str or os.PathLike
         The potential.
     masses : dict or array
         Target masses ``m1``, as in :func:`~turbomace.pimd.pimd` (``{"H": 2.01410178}`` or one mass per atom).
@@ -166,7 +166,7 @@ def isotope_free_energy(atoms, model, masses, beads: int, temperature: float = 3
         ``m0`` (default: ``atoms.get_masses()``).
     init : str
         Initial bead positions, as in :func:`~turbomace.pimd.pimd` (default ``"free"``).
-    run_dir : path, optional
+    run_dir : str or os.PathLike, optional
         Checkpoint the batched run under ``run_dir/sampling`` (#144); called again with the same arguments, the
         run resumes and gives the uninterrupted result. ``run_dir/driver.json`` refuses other arguments
         (``discard`` may change). Pass ``checkpoint_interval`` for checkpoints within the run.

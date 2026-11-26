@@ -2,74 +2,71 @@
 orphan: true
 ---
 
-# Path-integral work on `ls_dev`: state and handover (November 2026)
+# PIMD issue inventory
 
-The RPMD/PIMD issues of the November 2026 survey were worked on `ls_dev` on a CPU-only workstation (WSL2, the GPU
-driver hung, 20 logical CPUs, 8 GB). Every item below has tests and a CHANGELOG entry that states what is not done.
-This note lists what still needs other hardware or a decision. Delete it once the follow-up is done.
+GitHub listed **21 open issues and 30 closed issues** on 26 November 2026. This inventory includes the nuclear quantum dynamics tracker, its methods in classical MD and vibrations, and the dedicated PIMD backend and benchmark issues. The statuses are those recorded on GitHub. The checks below describe the local implementation.
 
-## Done on `ls_dev` (code, tests, guide, CHANGELOG)
+## Open issues
 
-| Issue | What | Commits (code / docs) |
-| --- | --- | --- |
-| #373 | Eco springs: fit, `pimd(path_integral="eco")`, water example, timestep series | `6fdbe569` `b77d8d6b` `d3fe10ff` `88d8360e` `7f349962` |
-| #525 | per-atom centroid-virial kinetic-energy tensors, `bond_frame` | `1c2001d5` / `975efd98` |
-| #527 | fixed atoms (`FixAtoms`, `FixCartesian`), slab example; `FixCom` | `ac91a57e` `40bee96c` `d712d7c2` `738bdd1b` / `63f24a7c` `87620057` |
-| #524 | centroid-virial pressure and stress (`log_stress`) | `0afd9372` / `ac0638ad` |
-| #528 | items 1-2: thermodynamic isotope FEP (`method="td"`), site fractionation | `8f4d313a` `f6f074a4` / `0dff5ef2` |
-| #530 | PILE-G | `a42de200` / `3ba89e44` |
-| #531 | deconvolution of Langevin broadening in spectra | `766724e2` / `4f46c7ea` |
-| #536 | kinetic isotope effects by PI-FEP: unbound, bound, along a collective variable; malonaldehyde example | `caa6441e` `a1548825` `9a7870b3` / `81df75a3` `f1bae3c1` `6ea7b6f0` |
-| #65 | isotropic constant-pressure PIMD (`CentroidBarostat`); biased NPT and the i-PI comparison added at the merge into `main` | `2ece0176` / `a6694487` |
-| #535 | part 1 of 3: `quantum_excess_free_energy` from the classical limit | `ae19e6b6` / `ef0b9f3c` |
-| #526 | replica exchange: temperature ladders (internal modes rescaled) and umbrella windows | `09b5afd0` / `ef0b9f3c` |
-| #143 | ring-polymer instanton rates | `6307064a` / `ef0b9f3c` |
+| Issue | Method | Implementation and evidence | Outstanding work or qualification |
+| --- | --- | --- | --- |
+| [#47](https://github.com/SMTG-Bham/TurboMACE/issues/47) | Nuclear quantum dynamics tracker | The guide covers native PIMD, PLUMED, umbrella sampling, metadynamics, rates and free energies. | Follow the method-specific qualifications below. |
+| [#67](https://github.com/SMTG-Bham/TurboMACE/issues/67) | CUDA execution and multiple GPUs | Independent walkers and umbrella windows can use MultiGPU. CPU-backed dispatch checks exercise walker identity, RNG, bias and restart. The single-device implementation already supports CUDA graphs and speculative steps. | Run the two-device CUDA regression and measure scaling, peak memory and time to matched statistical error. |
+| [#135](https://github.com/SMTG-Bham/TurboMACE/issues/135) | PIGLET and single-bead GLE | Static PIGLET and single-bead MD GLE load fitted matrices and restore auxiliary momenta. The published six-bead fit reproduces harmonic position variance and kinetic energy to 0.27% over five tested frequencies. | Compare six-bead PIGLET and 64-bead PILE on equilibrated MACE-OFF23 liquid water. |
+| [#137](https://github.com/SMTG-Bham/TurboMACE/issues/137) | Ring-polymer contraction | Dispersion and polar corrections run on contracted paths. A polar finite-difference check verifies the expanded force against the energy gradient and checks the dipole. | For 32-bead water the archived D3 run found a kinetic bias of 0.246 ± 0.024 meV per molecule at four contracted beads. Test higher contracted counts and RDFs before choosing a production setting. |
+| [#140](https://github.com/SMTG-Bham/TurboMACE/issues/140) | Polar bead forces, charges and dipoles | CPU engine tests compare isolated and periodic beads with individual evaluations, including charge, spin, fields and microbatching. Short NVE and restarts exercise continuous trajectory dipoles and the relative IR spectrum. | A 32-bead two-water CPU profile took 221.9 ms/step. Qualify polar dynamics and scaling in larger cells on accelerators. |
+| [#143](https://github.com/SMTG-Bham/TurboMACE/issues/143) | Instanton rates and tunnelling splittings | Eckart rate tests cover the crossover and bead convergence. The rate driver supports continuation, rigid rotors and fragment normalization. The two-well quartic splitting gives 72.35 µeV versus 65.63 µeV by grid diagonalization. | Free-molecule rotation in the splitting calculation and larger molecular comparisons remain open. |
+| [#269](https://github.com/SMTG-Bham/TurboMACE/issues/269) | AMD/HIP PIMD | The HIP qualification runner builds CPU reference paths and compares reordered and microbatched bead forces, energies and derived estimators. Its CPU reference checks have run. | Run the host-batch comparison on physical AMD hardware. Resident PIMD still requires GPU neighbour lists (#253), MD support (#256), and end-to-end AMD dynamics and restart checks. |
+| [#373](https://github.com/SMTG-Bham/TurboMACE/issues/373) | Economised path integrals | Eco water sweeps now separate setup and step costs and report per-observable sampling efficiency and RDF uncertainty. A short trained-model run exercised all three output paths for Trotter, Eco and the reference. | Converge the reference, bead counts and cutoff on trained water or ice at multiple temperatures. Measure GPU memory and cost at matched accuracy. |
+| [#524](https://github.com/SMTG-Bham/TurboMACE/issues/524) | Centroid-virial pressure and stress | Pressure on two 32-bead water paths matches i-PI to 0.0003 GPa after accounting for its instantaneous centroid momentum. A four-water, four-bead CPU step took 4.81 ms without strain and 4.89 ms with it. | Obtain independently sampled liquid-water means and per-backend accelerator timings. |
+| [#525](https://github.com/SMTG-Bham/TurboMACE/issues/525) | Per-atom kinetic-energy tensor | The existing tensor, trace and bond-frame tests now have an i-PI comparison. All six hydrogen tensor components on the same periodic 32-bead water paths agree within 0.004 meV. | The direct estimator comparison is reproducible. An independently sampled water ensemble would also test sampling error. |
+| [#526](https://github.com/SMTG-Bham/TurboMACE/issues/526) | Replica exchange | Temperature and window exchange now cover generated PLUMED proton-transfer restraints, distinct spring constants, compatible fixed coordinates and contracted paths. Tests cover accepted COLVAR output, shared centroid constraints, isotropic pressure work and restarts. A short harmonic ladder agrees with i-PI remd. | Qualify acceleration and GPU replay on representative ladders. Arbitrary PLUMED input and cross-device exchange have no implementation. |
+| [#527](https://github.com/SMTG-Bham/TurboMACE/issues/527) | Fixed atoms, Cartesian components and centroid COM | A 40-step, two-bead MACE-MP-0 Cu(100)/H slab held all eight fixed atoms exactly. Restart at step 20 reproduced final beads and kinetic energies. Fixed-oxygen water also has a same-path i-PI comparison. | A production slab or constrained-liquid observable still requires equilibrated trajectories. |
+| [#528](https://github.com/SMTG-Bham/TurboMACE/issues/528) | Isotope free energies, fractionation and exchange | TD and scaled-coordinate FEP now have normalized fourth-order reweighting and grouped-site ratios. Fixed-path TD and direct mass weights agree with i-PI to 0.1% for a mass ratio of 1.1. | Converge water H/D fractionation and estimator cost. The tracker parked spring-only swaps after acceptance fell from 0.10 to 0.03 to zero at 8, 16 and 32 beads. |
+| [#529](https://github.com/SMTG-Bham/TurboMACE/issues/529) | Suzuki–Chin fourth-order path integrals | An even-bead fixed-cell sampler batches the force finite differences. Harmonic cubature checks fourth-order convergence, and the equilibrium harmonic statistics agree with i-PI. | Measure the cost for converged water energies and structure across Suzuki–Chin, Trotter, TI, Eco and PIGLET. |
+| [#532](https://github.com/SMTG-Bham/TurboMACE/issues/532) | Adaptive quantum thermal bath | MD provides QTB and adaptive QTB with restartable spectral feedback. Harmonic mode checks span 20 and 2500 K. One-thread timings for 512 steps of 32 waters were 6.13 s for Langevin, 5.90 s for QTB and 6.12 s for adaptive QTB. | Quantify anharmonic zero-point leakage and its reduction using a converged PIMD reference, including liquid-water RDFs. |
+| [#533](https://github.com/SMTG-Bham/TurboMACE/issues/533) | Harmonically mapped crystal estimators | Harmonic tests give zero estimator variance and a quartic heat capacity agrees with a numerical energy derivative. In the four-atom argon check the mapped total and kinetic energy variances fell by factors of 205 and 31. | Variance reductions depend on the crystal, temperature and reference. The small argon run reports paired uncertainties in the crystal guide. |
+| [#534](https://github.com/SMTG-Bham/TurboMACE/issues/534) | Te-PIGS centroid potentials | The exporter writes centroid force corrections for force matching. A separate low-variance estimator labels the conditional force at a specified bead. An end-to-end two-water smoke check fitted a one-epoch MACE correction, exported it and ran an NVE spectrum. | Train and validate a production correction on independent water data, compare spectra with TRPMD, and quantify transfer across state points. |
+| [#535](https://github.com/SMTG-Bham/TurboMACE/issues/535) | Crystal Helmholtz and Gibbs free energies | A harmonic reference, classical anharmonic integration and mass integration form a restartable fixed-volume workflow. Isotropic pressure uses an integral over a finite grid of such volumes. Harmonic and quartic checks use independent references. | Compare benzene polymorphs with a trained model, converging volume grid, beads, quadrature and sampling. |
+| [#536](https://github.com/SMTG-Bham/TurboMACE/issues/536) | Kinetic isotope effects | PI-FEP now supports paired RPMD shooting from saved dividing-surface paths, the mass metric and a transmission-ratio uncertainty. A restart check exercises the full calculation. | For malonaldehyde the existing H/D ratios are 4.79 ± 0.23 at 16 beads and 5.64 ± 0.13 at 32. The 64- and 96-bead calculations and transmission plateaux require production sampling. |
+| [#537](https://github.com/SMTG-Bham/TurboMACE/issues/537) | SSCHA crystal vibrations | Fixed-cell SSCHA optimizes centroids and force constants, reweights populations and reports sampling uncertainty. A small anharmonic crystal gave −1.10097 ± 0.00018 eV versus −1.10069 ± 0.00082 eV by independent thermodynamic integration. | Variable-cell relaxation, free-energy Hessian phonons and a trained-model structural transition remain outstanding. |
+| [#539](https://github.com/SMTG-Bham/TurboMACE/issues/539) | Adiabatic elevated-temperature centroid spectra | The harmonic study tests timestep stability and counts bead evaluations per ps. At the published internal frequency the stable 0.05 fs setting costs five times the reference TRPMD setting. Smaller frequencies improve cost but change the approximation. | The issue calls for a cost gate before implementing the production integrator. The water spectrum and the bias at lower internal frequencies remain unqualified. |
 
-Runs without any new option are unchanged bit for bit; this was checked after each feature by saving every output
-array of fixed Trotter, Eco, frozen-centroid and LJ cases and comparing them (352 arrays, none differed). The last full
-`pytest tests/pimd` before the final two features gave 267 passed and 42 skipped; the files of those two features
-(`test_pimd_fix_com.py`, `test_pimd_kie.py`, `test_pimd_rates.py`, `test_pimd_cv.py`) passed afterwards.
+The water comparisons for #524, #525, #527 and #528 use identical, noncollapsed i-PI configurations from one water molecule in a periodic cell, with oxygen either mobile or fixed. This checks instantaneous estimator formulas independently of the sampler. Long liquid-water trajectories are needed for independent ensemble means. The short Cu/H and Eco runs check execution, constraints, restart and reporting. They do not estimate converged production observables.
 
-## Needs a GPU or a bigger machine
+Methods, units and reproducible checks are in the [PIMD guide](../guide/pimd.md), [accuracy results](../accuracy.md), [crystal free-energy guide](../guide/crystal-free-energy.md) and [vibrations guide](../guide/vibrations.md). The [HIP qualification procedure](../guide/hip-runtime-preparation.md) records the AMD prerequisites.
 
-- **CUDA tests:** run on 25 November 2026 when `ls_dev` was merged into `main` (RTX 4080 SUPER, CUDA 13.3): all 15
-  in `tests/pimd/test_pimd_cuda.py` pass. They found one bug, now fixed: the warm-up before the first capture of a
-  half step ran the barostat on the real cells, so CUDA runs rescaled twice in that step.
-- **Malonaldehyde KIE convergence (#536).** `examples/pimd/malonaldehyde_kie.py` with MACE-OFF23 small at 300 K gave
-  `k_H / k_D` 4.79 +- 0.23 at P = 16 and 5.64 +- 0.13 at P = 32 (classical 1.39), so it is not converged. Run
-  `--beads 64` and `--beads 96`, ideally with more replicas, and update the example's docstring, the guide and the
-  CHANGELOG with the converged value. A P = 64 run on the CPU takes about 45 minutes and did not survive here.
-- **i-PI comparisons** (#524 pressure for water, #527 fixed atoms) and per-backend GPU costs are not done.
-- **#137** (contraction): only the GPU water run is left. **#67, #269**: need other hardware.
+## Closed issues
 
-## Needs a decision
-
-- **#535 part 2, classical thermodynamic integration.** The issue asks for a harmonic-reference Component in
-  `turbomace.md` that mixes `V_lambda = (1 - lambda) V_harm + lambda V`. This is not done. An alternative inside
-  `turbomace.pimd`: at P = 1, with the new `FixCom`, Frenkel and Ladd's original route adds Einstein springs to the
-  full potential, `U(lambda) = V + lambda sum k/2 |r_i - r_i0|^2`. That route never scales the model, so the springs
-  could be a centroid bias with one `lambda` per walker. It needs the fixed-centre-of-mass correction and a
-  perturbative end point at large `lambda`. Choose one before part 3 (the `crystal_free_energy` workflow and
-  benzene polymorphs).
-- **#536, optional transmission coefficients.** The heavy isotope's dividing-surface ensemble is the light one's
-  barrier-node paths with the internal modes scaled by `sqrt(m0/m1)`, weighted by `exp(-beta dV)`. Shooting from
-  those configurations with heavy masses would give `kappa_m1` without a second sampling run. This is not implemented.
-
-## Parked, with reasons
-
-- **#528 item 3 (spring-only exchange moves):** the measured acceptance was 0.10, 0.03 and 0.00 at P = 8, 16 and 32,
-  so the moves are not worth adding.
-- **#140 (polar models in PIMD):** needs `graph_longrange` and mace-torch 0.3.17 for polar test models.
-- **#529, #135, #533:** large, or need inputs from the issue authors. **#532, #534, #539:** research-scale.
-
-## Issue comments not yet posted
-
-Progress comments were posted for the earlier items (#373, #525, #527 fixed atoms, #524, #528, #530, #531, #536
-unbound, #65). The later work has no issue comment yet: #535 part 1, #526, #143, #536 (bound reactants, `cv=` and the
-example) and #527 `FixCom`. The CHANGELOG entries hold the details for those comments.
-
-## Environment notes for this workstation
-
-The WSL GPU driver hung in `dxgkio_enum_adapters3`: anything that loads `libcuda` (`nvidia-smi`, `torch.cuda`
-probes, conda's CUDA virtual package) blocked unkillably. The CPU environment `.conda/dev` was built with
-`CONDA_OVERRIDE_CUDA=""`, and examples were run with `--device cpu` so that they never probe CUDA.
+| Issue | GitHub title |
+| --- | --- |
+| [#58](https://github.com/SMTG-Bham/TurboMACE/issues/58) | PIMD stage 0: units, ring-polymer state and bead force adapter |
+| [#59](https://github.com/SMTG-Bham/TurboMACE/issues/59) | PIMD stage 1: normal-mode PILE-L, isotope masses, estimators and checkpoints |
+| [#60](https://github.com/SMTG-Bham/TurboMACE/issues/60) | PIMD stage 2: PLUMED centroid bias adapter |
+| [#61](https://github.com/SMTG-Bham/TurboMACE/issues/61) | PIMD stage 2: batched umbrella windows and WHAM/MBAR centroid PMF |
+| [#62](https://github.com/SMTG-Bham/TurboMACE/issues/62) | PIMD stage 3: restricted well-tempered metadynamics with coordinated restart |
+| [#63](https://github.com/SMTG-Bham/TurboMACE/issues/63) | PIMD stage 4: RPMD and TRPMD |
+| [#64](https://github.com/SMTG-Bham/TurboMACE/issues/64) | PIMD stage 4: isotope free energies by mass thermodynamic integration |
+| [#65](https://github.com/SMTG-Bham/TurboMACE/issues/65) | PIMD stage 4: isotropic path-integral NPT |
+| [#66](https://github.com/SMTG-Bham/TurboMACE/issues/66) | PIMD stage 4: RPMD rate constants and ring-polymer instanton rates |
+| [#95](https://github.com/SMTG-Bham/TurboMACE/issues/95) | PIMD: align pimd's arguments and results with turbomace.md before stage 4 |
+| [#96](https://github.com/SMTG-Bham/TurboMACE/issues/96) | PIMD: restart after a failed walker breaks per-walker biases and loses the walker's state |
+| [#97](https://github.com/SMTG-Bham/TurboMACE/issues/97) | PIMD: pimd silently ignores ASE constraints and input momenta |
+| [#98](https://github.com/SMTG-Bham/TurboMACE/issues/98) | PIMD: argument checks for masses, temperature, max_atoms, checkpoint options, restraints and windows |
+| [#99](https://github.com/SMTG-Bham/TurboMACE/issues/99) | PIMD umbrella: resume and analyse from the run directory alone |
+| [#100](https://github.com/SMTG-Bham/TurboMACE/issues/100) | PIMD: PlumedBias default log files collide when inputs share a directory |
+| [#101](https://github.com/SMTG-Bham/TurboMACE/issues/101) | PIMD: trim turbomace.pimd's top-level namespace to the user API |
+| [#102](https://github.com/SMTG-Bham/TurboMACE/issues/102) | PIMD output: trajectories across restarts and on disk, a callback, replica averages |
+| [#136](https://github.com/SMTG-Bham/TurboMACE/issues/136) | PIMD: Takahashi-Imada reweighted estimators for faster convergence in P |
+| [#138](https://github.com/SMTG-Bham/TurboMACE/issues/138) | PIMD: one centroid-based neighbour list shared by all beads |
+| [#139](https://github.com/SMTG-Bham/TurboMACE/issues/139) | PIMD: Cayley-modified free ring-polymer step for larger timesteps |
+| [#141](https://github.com/SMTG-Bham/TurboMACE/issues/141) | PIMD: TRPMD vibrational spectra (power and infrared) |
+| [#142](https://github.com/SMTG-Bham/TurboMACE/issues/142) | PIMD isotopes: free-energy perturbation estimator, TI restarts and a molecular example |
+| [#144](https://github.com/SMTG-Bham/TurboMACE/issues/144) | PIMD: checkpoints and restarts for rpmd, rpmd_rate, isotope_free_energy and freeze_centroid |
+| [#145](https://github.com/SMTG-Bham/TurboMACE/issues/145) | PIMD: i-PI socket client backed by TurboMACE |
+| [#146](https://github.com/SMTG-Bham/TurboMACE/issues/146) | PIMD: liquid-water qualification |
+| [#147](https://github.com/SMTG-Bham/TurboMACE/issues/147) | PIMD: merge main into pimd and open the pull request |
+| [#367](https://github.com/SMTG-Bham/TurboMACE/issues/367) | A100: rerun the polar and path-integral MD benchmarks and archive them |
+| [#368](https://github.com/SMTG-Bham/TurboMACE/issues/368) | PIMD water: rerun the throughput and i-PI comparison and archive them |
+| [#530](https://github.com/SMTG-Bham/TurboMACE/issues/530) | PIMD: PILE-G, global stochastic rescaling of the centroid |
+| [#531](https://github.com/SMTG-Bham/TurboMACE/issues/531) | PIMD spectra: deconvolution of thermostat broadening |

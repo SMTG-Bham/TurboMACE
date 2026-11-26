@@ -116,6 +116,11 @@ atoms or high temperatures. Converge the observable you need in both `beads` and
 ring-polymer step is exact, but the splitting still has resonances, so 0.25-0.5 fs is typical with hydrogens
 ({doc}`guide/pimd`).
 
+For equilibrium sampling with fewer beads, the {doc}`Suzuki–Chin action <guide/suzuki-chin>` uses additional
+force evaluations, and {doc}`PIGLET <guide/piglet>` uses a fit for the temperature, frequencies and bead count.
+The {doc}`issue inventory <development/pimd-handover-wip>` identifies the published harmonic checks and
+outstanding liquid-water comparisons for each method.
+
 For runs dominated by neighbour rebuilds, `TM_PIMD_CENTROID=1` shares centroid candidate lists across beads.
 It is opt-in because the extra candidate pairs can slow force evaluation; compare the full run using
 `bench.pimd --neighbor-list bead` and `--neighbor-list centroid`.

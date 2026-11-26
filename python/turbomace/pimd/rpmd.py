@@ -248,7 +248,7 @@ def rpmd(atoms, model, beads: int, temperature: float = 300.0, trajectories: int
     ----------
     atoms : ase.Atoms
         The system (isolated or fully periodic, fixed cell).
-    model : TurboMACE or path
+    model : TurboMACE, str or os.PathLike
         The potential.
     beads : int
         ``P``.
@@ -275,7 +275,7 @@ def rpmd(atoms, model, beads: int, temperature: float = 300.0, trajectories: int
     seed : int
         Seed of the equilibration; the dynamics uses a seed hashed from it
         (:func:`turbomace.pimd.noise.stage_seed`).
-    run_dir : path, optional
+    run_dir : str or os.PathLike, optional
         Checkpoint the two stages under ``run_dir/equilibration`` and ``run_dir/dynamics`` (#144). Called again
         with the same arguments, ``rpmd`` restores a finished stage, resumes an unfinished one and gives the
         uninterrupted result; ``run_dir/driver.json`` refuses other arguments (``max_lag`` and ``select`` may

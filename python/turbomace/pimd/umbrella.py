@@ -99,7 +99,7 @@ class UmbrellaWindows:
         Restraint centre of every window (CV units).
     kappa : float or sequence of float
         Force constant(s), eV per CV unit squared.
-    run_dir : path
+    run_dir : str or os.PathLike
         Directory of the windows (made absolute).
     cv : str
         Name of the restrained CV column in the COLVAR files.

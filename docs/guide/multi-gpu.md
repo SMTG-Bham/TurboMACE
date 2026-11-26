@@ -47,6 +47,15 @@ Per-structure arguments are split with the structures: a `temperature` list in `
 constraint lists (one per structure) in both drivers. With `return_stats=True`, the statistics come back as a
 dictionary keyed by device. An MD `callback` runs in the devices' worker threads.
 
+## Path-integral walkers
+
+Pass a CUDA `MultiGPU` model to `pimd(structures, multi, beads=16, ...)` or call
+`multi.pimd(structures, beads=16, ...)`. Each independent walker, including its beads, bias and checkpoint,
+stays on one device. Results follow input order. `return_stats=True` returns statistics keyed by device.
+The same dispatch accepts independent umbrella windows. Replica exchange across devices requires a separate
+implementation. The dispatch and restart have CPU-backed regression coverage. A two-device CUDA test is
+available for hardware qualification.
+
 ## How the work is split
 
 The largest structures are assigned first, each to the device with the fewest atoms so far. Every device

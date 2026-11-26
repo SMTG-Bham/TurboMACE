@@ -546,7 +546,7 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
         supported (#527).
         Input momenta are ignored (with a :class:`~turbomace.TurboMACEWarning`): the bead momenta are drawn at
         ``P T`` from ``seed``, since classical momenta do not give the internal modes.
-    model : TurboMACE or path
+    model : TurboMACE, str or os.PathLike
         The potential (a ``.tmace`` path is loaded on the CPU).
     beads : int
         ``P``, the same for every walker (1 is classical dynamics).
@@ -630,7 +630,7 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
         :func:`~turbomace.pimd.umbrella`. Exchange supports contraction and identical fixed coordinates within a
         group, including identical centroid constraints. An isotropic barostat swaps the cell with the path and
         includes the pressure-volume work in temperature exchange.
-    checkpoint_dir : path, optional
+    checkpoint_dir : str or os.PathLike, optional
         Write checkpoints and per-walker logs here; if it holds a checkpoint the run resumes from it.
     checkpoint_interval : int
         Checkpoint every this many steps (and at the end); needs ``checkpoint_dir``.

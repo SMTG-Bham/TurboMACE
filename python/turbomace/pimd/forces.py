@@ -55,7 +55,7 @@ class BeadForces:
 
     Parameters
     ----------
-    model : TurboMACE or path
+    model : TurboMACE, str or os.PathLike
         A loaded model or a ``.tmace`` path (loaded on the CPU), or a duck-typed stand-in with ``compute_torch``.
     state : RingPolymerState
         The run's state (its layout, species, cells and periodicity; positions are read at each call).
@@ -388,7 +388,7 @@ class Contraction:
 
     Parameters
     ----------
-    full : TurboMACE or path
+    full : TurboMACE, str or os.PathLike
         The model whose difference from ``model`` is contracted, on the same device.
     beads : int
         ``P2``, between 1 and the run's ``P``.

@@ -284,14 +284,14 @@ class PlumedBias(CentroidBias):
 
     Parameters
     ----------
-    inputs : sequence of path
+    inputs : sequence of str or os.PathLike
         One PLUMED input file per walker (absolute paths written inside; see the module docstring). A single path
         is used only for a single walker.
-    logs : sequence of path, optional
+    logs : sequence of str or os.PathLike, optional
         PLUMED log files. The default is the input's path with the suffix ``.log`` (``plumed.dat`` ->
         ``plumed.log``, ``w0.dat`` -> ``w0.log``; an input ending in ``.log`` gets ``.log`` appended), so inputs that
         share a directory get distinct logs.
-    kernel : path, optional
+    kernel : str or os.PathLike, optional
         The PLUMED kernel library (default :func:`plumed_kernel`).
     """
 

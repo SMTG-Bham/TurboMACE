@@ -111,7 +111,7 @@ def rpmd_rate(atoms, model, atom=None, axis=None, x_reactant: float = None, x_ba
     ----------
     atoms : ase.Atoms
         The system (isolated); the coordinate of ``atom`` along ``axis`` is replaced by each node's value.
-    model : TurboMACE or path
+    model : TurboMACE, str or os.PathLike
         The potential.
     atom, axis : int
         The reaction coordinate: Cartesian component ``axis`` (0, 1, 2) of atom ``atom``'s centroid. Leave both
@@ -141,7 +141,7 @@ def rpmd_rate(atoms, model, atom=None, axis=None, x_reactant: float = None, x_ba
         (:func:`turbomace.pimd.noise.stage_seed`).
     reactant : str
         ``"unbound"`` (scattering along the coordinate) or ``"bound"`` (a well; see the module docstring).
-    run_dir : path, optional
+    run_dir : str or os.PathLike, optional
         Checkpoint the three stages under ``run_dir/profile``, ``run_dir/surface`` and ``run_dir/shooting``
         (#144). Called again with the same arguments, ``rpmd_rate`` restores finished stages, resumes an
         unfinished one and gives the uninterrupted result; ``run_dir/driver.json`` refuses other arguments
