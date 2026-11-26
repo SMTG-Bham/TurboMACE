@@ -40,6 +40,8 @@ lammps
 relax
 md
 pimd
+crystal-free-energy
+pimd-coarse-graining
 vibrations
 constraints
 dispersion

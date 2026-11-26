@@ -57,6 +57,14 @@ class CentroidBias:
         copies together with its own checks in one transfer."""
         raise NotImplementedError
 
+    def evaluate_with_model(self, step, state, energy, forces, checkpoint=False, centroids=None):
+        """Evaluate after the model, with its physical energies [P,W] and forces [P,A,3] available.
+
+        Ordinary centroid biases need only the positions. A one-bead mixed Hamiltonian can reuse the model
+        evaluation here to form an energy and force difference.
+        """
+        return self.evaluate(step, state, checkpoint, centroids=centroids)
+
     def commit(self, step: int) -> None:
         pass
 

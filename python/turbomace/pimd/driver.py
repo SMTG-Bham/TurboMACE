@@ -1246,7 +1246,7 @@ class _Run:
         if self.bias is None:
             return
         t0 = self._tick()
-        B, Fb, Sb = self.bias.evaluate(step, self.state, checkpoint, centroids=centroids)
+        B, Fb, Sb = self.bias.evaluate_with_model(step, self.state, self.E, self.F, checkpoint, centroids=centroids)
         self.B = B
         self.Fb.copy_(Fb)
         if self.Sb is not None:
