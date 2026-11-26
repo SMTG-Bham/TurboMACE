@@ -90,3 +90,25 @@ def test_invalid_spectral_parameters():
         QTB(segment=5)
     with pytest.raises(ValueError, match="Nyquist"):
         bath_state(QTB(cutoff=10000), 300, timestep=5.)
+
+
+def test_anharmonic_benchmark_quantum_reference(monkeypatch):
+    """The uncoupled limit has exact oscillator energies and a Maxwell distribution of pair distances."""
+    from scipy.stats import maxwell
+    from bench import qtb_anharmonic as bench
+
+    monkeypatch.setattr(bench, "COUPLING", 0.)
+    thermal = 1 / np.tanh(bench.QUANTA / (2 * units.kB * bench.TEMPERATURE))
+    kinetic = 0.25 * bench.QUANTA * thermal
+    scale = np.sqrt(0.5 * (bench.LENGTHS**2 * thermal).sum())
+    expected = np.r_[kinetic, kinetic.sum(), maxwell.cdf(bench.RADII, scale=scale)]
+    ref = bench.quantum_reference(basis=10)
+    np.testing.assert_allclose(ref[:3], expected[:3], rtol=5e-14)
+    np.testing.assert_allclose(ref[3:], expected[3:], atol=3e-5)
+
+    monkeypatch.setattr(bench, "COUPLING", 0.08)
+    exact = bench.quantum_reference(basis=10)
+    coarse = bench.quantum_reference(basis=10, beads=64)
+    fine = bench.quantum_reference(basis=10, beads=128)
+    # The symmetric primitive trace approaches the exact trace with second-order error.
+    np.testing.assert_array_less(abs(fine - exact), 0.32 * abs(coarse - exact))

@@ -4,15 +4,15 @@ import math
 
 import numpy as np
 import torch
-from ase import units
 
+from .. import units
 from .._validation import count, number
 from . import integrators as integ
 from .component import Stage, Thermostat
 
-# Angular frequency per cm^-1 (rad/fs), and hbar (eV fs), using ASE's constants.
-_WAVENUMBER = 2 * math.pi * units._c * 1e-13
-_HBAR_FS = units._hbar * units.J * 1e15
+# Exact SI speed of light (m/s) gives rad/fs per cm^-1. hbar is in eV fs.
+_WAVENUMBER = 2 * math.pi * 299_792_458 * 1e-13
+_HBAR_FS = units.hbar / units.fs
 
 
 class BathState(dict):
@@ -153,7 +153,7 @@ class AdaptiveQTB(QTB):
         data = super().init_state(st)
         shape = (len(st.mass), self.segment // 2 + 1)
         return BathState(data, velocity=torch.zeros_like(data["noise"]), coupling=st.vel.new_ones(shape),
-                    cross=st.vel.new_zeros(shape), power=st.vel.new_zeros(shape),
+                         cross=st.vel.new_zeros(shape), power=st.vel.new_zeros(shape),
                          residual=st.vel.new_full(shape, float("nan")))
 
     def _adapt(self, st):

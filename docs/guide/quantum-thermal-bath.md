@@ -51,3 +51,31 @@ python -m bench.suite qtb-water --model /path/to/MACE-OFF23_small.tmace --device
 A one-thread CPU timing on the 32-water, fp64 MACE-OFF23 small case used 512 steps at 0.25 fs, a 256-step
 noise block and logging every 16 steps. Langevin took 6.13 s, QTB 5.90 s and adaptive QTB 6.12 s.
 This short timing covers two adaptive updates. Converged water observables require longer sampling.
+
+## Zero-point leakage in a resonant oscillator pair
+
+Two unit-mass atoms in anharmonically coupled traps exchange energy between vibrations at 700 and 1400 cm⁻¹.
+At 80 K the higher-frequency mode should retain roughly twice the kinetic energy of the lower one.
+Diagonalizing the coupled Hamiltonian with 12 and 16 oscillator levels per coordinate gave the same energies
+to 0.001 meV. A primitive ring-polymer thermal trace at 64, 128 and 256 beads converged toward this result.
+At 256 beads all three energies lay within 0.06 meV of the diagonalization result.
+
+| Method | High-mode kinetic (meV) | Low-mode kinetic (meV) | Potential (meV) | Probability of pair separation below 0.3 Å |
+|---|---:|---:|---:|---:|
+| Quantum reference | 43.36 | 21.87 | 65.09 | 0.525 |
+| QTB, 0.002 fs⁻¹ | 32.28 ± 0.96 | 31.95 ± 1.07 | 63.71 ± 1.92 | 0.446 ± 0.014 |
+| Adaptive QTB, 0.002 fs⁻¹ | 32.62 ± 1.42 | 29.90 ± 1.15 | 62.22 ± 2.52 | 0.475 ± 0.017 |
+| QTB, 0.010 fs⁻¹ | 35.58 ± 0.52 | 29.11 ± 0.47 | 62.09 ± 0.86 | 0.483 ± 0.007 |
+| Adaptive QTB, 0.010 fs⁻¹ | 39.51 ± 0.72 | 26.33 ± 0.62 | 63.81 ± 1.13 | 0.513 ± 0.010 |
+
+Energies are per Cartesian direction. Uncertainties are one standard error across 48 independent atom pairs.
+At 0.010 fs⁻¹ adaptive feedback increased the high-mode kinetic energy by 3.93 ± 0.51 meV and decreased the
+low-mode kinetic energy by 2.77 ± 0.40 meV in paired runs. Leakage remains at both friction settings.
+The near-quantum total potential at weak friction coexists with substantial errors in the individual modes.
+
+Run the comparison below to reproduce the energies, four points on the pair-distance cumulative distribution
+and the paired errors. Each bath takes 16,384 half-femtosecond steps. The first half is discarded.
+
+```bash
+OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 python -m bench.qtb_anharmonic
+```
