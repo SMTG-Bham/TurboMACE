@@ -340,7 +340,9 @@ def rpmd(atoms, model, beads: int, temperature: float = 300.0, trajectories: int
     if any(r.failed for r in runs):
         raise RuntimeError("a trajectory stopped on a non-finite energy or force")
 
-    x = np.stack([r.trajectory[:, idx] for r in runs])  # [R, frames, n, 3]
+    # The saved full-bead trajectory has an extra axis before the atom index.
+    x = np.stack([(r.trajectory.mean(axis=1) if r.trajectory.ndim == 4 else r.trajectory)[:, idx]
+                  for r in runs])  # [R, frames, n, 3]
     v = np.stack([r.centroid_momenta[:, idx] for r in runs]) / masses[None, None, :, None] * units.fs  # A/fs
     x = x - x.mean(axis=(0, 1), keepdims=True)
     cx = np.array([autocorrelation(a, lag) for a in x])
