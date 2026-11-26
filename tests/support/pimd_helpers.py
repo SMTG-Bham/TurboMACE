@@ -255,3 +255,31 @@ class RunawayLater(HarmonicTrap):
             he = (species == 2)[:, None]
             out["forces"] = torch.where(he, torch.full_like(out["forces"], 1e6), out["forces"])
         return out
+
+
+class PairDoubleWell(HarmonicTrap):
+    """``V0 ((r - r0)^2 / w^2 - 1)^2`` of the distance ``r`` between the first two atoms of every system: minima at
+    ``r0 +- w``, a barrier ``V0`` at ``r0``."""
+
+    def __init__(self, v0=0.15, r0=1.5, w=0.5):
+        super().__init__(1.0)
+        self.v0, self.r0, self.w = v0, r0, w
+
+    def compute_torch(self, positions, species, system, sender, receiver, shifts, n_systems, version=-1,
+                      forces=True, virial=True, **kw):
+        self.calls += 1
+        n = len(system)
+        first = torch.full((n_systems,), n, dtype=torch.long, device=positions.device).scatter_reduce(
+            0, system.long(), torch.arange(n, device=positions.device), reduce="amin")
+        d = positions[first + 1] - positions[first]
+        r = torch.linalg.vector_norm(d, dim=1)
+        x = (r - self.r0) ** 2 / self.w ** 2 - 1.0
+        de = 4.0 * self.v0 * x * (r - self.r0) / self.w ** 2  # dV/dr
+        f1 = -(de / r)[:, None] * d
+        f = torch.zeros_like(positions)
+        f.index_add_(0, first + 1, f1)
+        f.index_add_(0, first, -f1)
+        out = {"energy": self.v0 * x * x, "forces": f}
+        if virial:
+            out["dE_dstrain"] = d[:, :, None] * (-f1)[:, None, :]
+        return out

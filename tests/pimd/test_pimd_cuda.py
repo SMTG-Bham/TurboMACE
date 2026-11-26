@@ -283,6 +283,35 @@ def test_cuda_replica_exchange_follows_the_cpu_engine(synthetic):
         np.testing.assert_allclose(b.beads, a.beads, rtol=0, atol=1e-7)
 
 
+def test_cuda_exchange_graph_replay_and_restart(synthetic, tmp_path, monkeypatch):
+    from ase.constraints import FixAtoms
+    from turbomace import load
+    from turbomace.pimd import ReplicaExchange
+
+    atoms = _walkers()[1]
+    atoms.set_constraint(FixAtoms(indices=[0]))
+    model = load(synthetic, device="cuda")
+    walkers = [atoms.copy() for _ in range(3)]
+    opts = dict(beads=4, temperature=300., timestep=0.2, steps=32, seed=71, log_interval=4,
+                trajectory_interval=4, bias=DistanceRestraint(0, 1, [1.2, 1.3, 1.4], [1., 2., 3.]),
+                exchange=ReplicaExchange(interval=6))
+    monkeypatch.setenv("TM_PIMD_GRAPH", "0")
+    monkeypatch.setenv("TM_PIMD_SYNC", "1")
+    direct = pimd(walkers, model, **opts)
+    monkeypatch.setenv("TM_PIMD_GRAPH", "1")
+    monkeypatch.setenv("TM_PIMD_SYNC", "8")
+    captured, stats = pimd(walkers, model, return_stats=True, **opts)
+    pimd(walkers, model, checkpoint_dir=tmp_path, **dict(opts, steps=16))
+    restart = pimd(walkers, model, checkpoint_dir=tmp_path, **opts)
+    assert stats.chunks > 0
+    assert sum(r.exchanges[1] for r in direct) > 0
+    for ordinary, graphed, resumed in zip(direct, captured, restart):
+        for r in (graphed, resumed):
+            assert r.exchanges == ordinary.exchanges
+            np.testing.assert_array_equal(r.beads, ordinary.beads)
+            np.testing.assert_array_equal(r.bead_momenta, ordinary.bead_momenta)
+
+
 def test_cuda_fix_com_follows_the_cpu_engine(synthetic):
     """A fixed centroid centre of mass (FixCom, #527) on CUDA, with PILE-G in the captured half steps: the centre of
     mass stays put and the run follows the CPU run."""

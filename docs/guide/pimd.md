@@ -544,6 +544,19 @@ ladder[0].exchanges            # (attempts, accepted) with the next temperature 
   same MBAR centroid PMF with and without exchange; without a thermostat `conserved` stays continuous across swaps;
   restarts, runs extended from a checkpoint and speculative chunks repeat the run bit for bit. A two-temperature,
   four-bead harmonic ladder also agrees with i-PI `remd` in potential and centroid-virial kinetic energy.
+- **Precision at matched force cost.** On a double well with an orientational barrier, 15 distance windows
+  at 300 K exchanged every 10 steps. Across 72 independent four-bead ladders, each method used 1,801 batched
+  force calls per run. The MBAR barrier (outer minimum to central bin) was 0.20311 ± 0.00255 eV with ordinary
+  windows and 0.20259 ± 0.00210 eV with exchange. The independent equilibrium integral was 0.20004 ± 0.00038 eV
+  in the 48-ladder confirmation. The standard-error ratio was 0.88 on the first 24 ladders and 0.79 on the
+  next 48 (paired-bootstrap 95% interval 0.63–1.01 for the confirmation). The pooled ratio was 0.82 at equal
+  force cost, or an estimated 0.84 at equal wall time on one CPU thread. With only eight windows the
+  gated model gave a ratio of 1.06, and the simpler radial double well gave 1.17. Check precision for the
+  observable and window spacing of interest. Reproduce the independent batches with
+  `python -m bench.pimd_exchange --gated --n-windows 15` and the same command with `--groups 48 --seed 3626`.
+- Pair decisions, walker masks and acceptance counters remain on the device between checkpoints and results.
+  On an RTX 4080 SUPER, a fixed-atom umbrella ladder reproduced the swaps, bead coordinates and momenta bit
+  for bit across direct execution, CUDA graph replay with speculative chunks, and checkpoint continuation.
 
 ### Constant pressure
 
