@@ -258,9 +258,9 @@ class Hookean(Constraint):
     It adds a force and energy (included in the reported potential energy) and removes no degree of freedom. A spring
     between two atoms also adds its virial ``-r (x) f`` to the one a barostat reads, so it works with barostats
     (#514). A spring to a point does not: the point is fixed in space while the cell changes, so its virial depends
-    on the origin; it is refused with a barostat. Both forms work in a variable-cell relaxation, which follows ASE's
-    cell filters: the spring adds its force on the atoms and nothing to the cell force (``TM_RELAX_RESTRAINT_VIRIAL=1``
-    adds the virial of the atom-pair form).
+    on the origin; it is refused with a barostat. Both forms work in a variable-cell relaxation: the spring adds its
+    force on the atoms, and the atom-pair form also its virial to the cell force (#559), which ASE's cell filters
+    leave out (``TM_RELAX_RESTRAINT_VIRIAL=0`` does the same).
     """
 
     params = ("a1", "a2", "k", "rt")
@@ -361,9 +361,9 @@ class ExternalForce(Constraint):
     """A constant force ``f_ext`` (eV/Angstrom) pulling atoms ``a1`` and ``a2`` apart along the line between them
     (``f_ext < 0`` pushes them together): the potential energy changes by ``-f_ext d`` with ``d`` their distance
     (minimum image in periodic directions, from the starting structure). Removes no degree of freedom. Its virial
-    ``-f_ext d u (x) u`` (``u`` the unit vector from ``a1`` to ``a2``) is added to the one a barostat reads (#514);
-    a variable-cell relaxation leaves it out of the cell force as ASE's cell filters do (``TM_RELAX_RESTRAINT_VIRIAL=1``
-    adds it)."""
+    ``-f_ext d u (x) u`` (``u`` the unit vector from ``a1`` to ``a2``) is added to the one a barostat or a
+    variable-cell relaxation reads (#514, #559); ASE's cell filters leave it out of the cell force
+    (``TM_RELAX_RESTRAINT_VIRIAL=0`` does the same)."""
 
     params = ("a1", "a2", "f_ext")
     order = 0

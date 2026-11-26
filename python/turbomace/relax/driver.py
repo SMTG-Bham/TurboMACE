@@ -535,9 +535,10 @@ class Relaxation(_SimulationConfig):
         not count) and every step is moved back onto the constraints. With a variable cell every constraint works as
         in ASE's cell filters (#514): each step first moves the atoms with the cell, then the constraints act on the
         rest of the step in Cartesian coordinates (``FixAtoms``, ``FixCom`` and ``FixSymmetry``, which also
-        symmetrises the cell, hold in the reference frame of the cell), and the cell force comes from the stress
-        alone, without a constraint or restraint term (``TM_RELAX_RESTRAINT_VIRIAL=1`` adds the virial of
-        ``Hookean`` between two atoms and of ``ExternalForce``, as from #559 until #514). ``StrainCell`` refuses
+        symmetrises the cell, hold in the reference frame of the cell). The cell force has no constraint term, as in
+        ASE, but unlike ASE it includes the virial of the atom-pair restraints (``Hookean`` between two atoms and
+        ``ExternalForce``, #559), whose energy is part of the one minimised; ``TM_RELAX_RESTRAINT_VIRIAL=0`` leaves
+        it out, as ASE's cell filters do. ``StrainCell`` refuses
         ``FixBondLengths`` and ``FixInternals``; with ``domains`` and a variable cell only ``FixAtoms``, ``FixCom``
         and ``FixSymmetry`` are implemented. With ``domains``, constraint fields are gathered on every rank.
     """
@@ -837,8 +838,8 @@ class _BatchedRelaxRun:
         opt = self.optimizer.fresh()
         reserve = EngineReserve(self.tm, self.dev)
         self.relax_cell = self.cellf.variable_cell
-        # the atom-pair restraints' virial in the cell gradient: off by default, as ASE's cell filters (#514)
-        restraint_virial = os.environ.get("TM_RELAX_RESTRAINT_VIRIAL", "") == "1"
+        # the atom-pair restraints' virial in the cell gradient (#559); =0 leaves it out, as ASE's cell filters (#514)
+        restraint_virial = os.environ.get("TM_RELAX_RESTRAINT_VIRIAL", "") != "0"
         self.queue = deque(self.items)
         fast = os.environ.get("TM_REFILL_FAST", "") != "0"  # cheaper refills (A/B)
         pending: list = (
@@ -1142,10 +1143,11 @@ def _advance(b: _Batch, res, pos, cell, opt, lay, fmax, max_steps, on_oom=None, 
         if not b.relax_cell:
             cons.forces(b, pos, forces, energy)
         elif restraint_virial and cons.has_restraint_virial:
-            # TM_RELAX_RESTRAINT_VIRIAL=1: the atom-pair restraints' virial joins the engine's (#559)
+            # the atom-pair restraints' virial joins the engine's (#559; TM_RELAX_RESTRAINT_VIRIAL=0 leaves it out)
             w_strain = w_strain.clone()
             cons.forces(b, pos, forces, energy, virial=w_strain, cell=cell, bond_virial=False)
-        else:  # ASE's cell filters (#514): the forces at the current cell; the cell force is the stress alone
+        else:  # as ASE's cell filters (#514): the forces at the current cell; no constraint or restraint term in the
+            # cell force
             cons.forces(b, pos, forces, energy, cell=cell)
     fa = forces.new_zeros(S).scatter_reduce(0, b.system, torch.linalg.vector_norm(forces, dim=-1),
                                             "amax", include_self=True)

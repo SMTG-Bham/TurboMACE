@@ -393,12 +393,12 @@ def test_pair_restraint_virial_is_the_strain_derivative_of_the_restraint_energy(
     assert float(e[0]) > 0 and torch.equal(w, torch.zeros(1, 3, 3))
 
 
-@pytest.mark.parametrize("switch", ["1", ""], ids=["TM_RELAX_RESTRAINT_VIRIAL=1", "default"])
+@pytest.mark.parametrize("switch", ["", "0"], ids=["default", "TM_RELAX_RESTRAINT_VIRIAL=0"])
 def test_relax_variable_cell_with_pair_restraints_is_stationary_in_the_total_enthalpy(switch, monkeypatch):
-    """#514: with ``ExpCell`` and ``TM_RELAX_RESTRAINT_VIRIAL=1`` an atom-pair Hookean spring and an ExternalForce add
-    their virial to the cell gradient (#559). At the converged structure the derivative of E_LJ + E_restraints along
-    an isotropic scaling (computed here with ASE and by hand, independently of the virial code) vanishes; without
-    their virial it would be off by their trace. By default the cell force is the stress alone, as in ASE's cell
+    """#514: with ``ExpCell`` an atom-pair Hookean spring and an ExternalForce add their virial to the cell gradient
+    by default (#559). At the converged structure the derivative of E_LJ + E_restraints along an isotropic scaling
+    (computed here with ASE and by hand, independently of the virial code) vanishes; without their virial it would be
+    off by their trace. With ``TM_RELAX_RESTRAINT_VIRIAL=0`` the cell force is the stress alone, as in ASE's cell
     filters: then the derivative of E_LJ alone vanishes, and the total one is off by that trace."""
     monkeypatch.setenv("TM_RELAX_RESTRAINT_VIRIAL", switch)
     at = argon(seed=1)
@@ -425,7 +425,7 @@ def test_relax_variable_cell_with_pair_restraints_is_stationary_in_the_total_ent
     d0 = r.atoms.get_distance(0, j, mic=True)
     missed = k * max(d0 - rt, 0.0) * d0 - f_ext * r.atoms.get_distance(2, 3, mic=True)  # trace of the restraints' virial
     assert abs(missed) > 0.05  # the restraints matter
-    if switch:
+    if switch != "0":
         assert abs(dh) < 0.02, (dh, missed)
     else:
         assert abs(d_lj) < 0.02 and abs(dh - missed) < 0.02, (d_lj, dh, missed)
@@ -621,6 +621,7 @@ def test_variable_cell_constraints_take_ase_cell_filter_steps(name, filters, mac
     iterations' tolerances); with it the first step already differs by 4e-3 Angstrom."""
     import ase.filters
 
+    monkeypatch.setenv("TM_RELAX_RESTRAINT_VIRIAL", "0")  # ASE's cell filters leave the restraints' virial out
     tm, calc = mace
     cell_cls, ase_filter = filters
     at = hco_crystal()
@@ -641,12 +642,13 @@ def test_variable_cell_constraints_take_ase_cell_filter_steps(name, filters, mac
 
 
 @pytest.mark.parametrize("name", ["FixCartesian", "FixedLine", "FixBondLengths", "Hookean-point", "pair-restraints"])
-def test_variable_cell_constraints_bfgs_follows_ase(name, mace):
+def test_variable_cell_constraints_bfgs_follows_ase(name, mace, monkeypatch):
     """#514: TurboMACE's BFGS with UnitCell and ASE's BFGS with UnitCellFilter (TurboMACE ASE calculator, same model)
     take the same steps with each constraint (measured to 2e-13 Angstrom over 20 steps)."""
     from ase.filters import UnitCellFilter
     from ase.optimize import BFGS as AseBFGS
 
+    monkeypatch.setenv("TM_RELAX_RESTRAINT_VIRIAL", "0")  # ASE's cell filters leave the restraints' virial out
     tm, calc = mace
     at = hco_crystal()
     cons, ase_cons = _variable_cell_cases(at)[name]
@@ -662,14 +664,16 @@ def test_variable_cell_constraints_bfgs_follows_ase(name, mace):
 
 
 @pytest.mark.parametrize("cell_cls", [UnitCell, FrechetCell])
-def test_variable_cell_constrained_minima_match_ase(cell_cls):
+def test_variable_cell_constrained_minima_match_ase(cell_cls, monkeypatch):
     """#514: LJ argon (32 atoms, all of the same mass) relaxed to fmax 1e-4 with BFGS and each constraint reaches ASE's
     end point (BFGS with UnitCellFilter / FrechetCellFilter): with the same step counts 4e-11 Angstrom apart (measured;
     FrechetCell with FixedPlane ended one step earlier than ASE, within the threshold: 6e-5 Angstrom). FixInternals
-    is checked alone (ASE's differs by its rigid-body projection): it converges with its coordinates held."""
+    is checked alone (ASE's differs by its rigid-body projection): it converges with its coordinates held. The
+    restraints with ``TM_RELAX_RESTRAINT_VIRIAL=0``, as ASE leaves their virial out of the cell force."""
     import ase.filters
     from ase.optimize import BFGS as AseBFGS
 
+    monkeypatch.setenv("TM_RELAX_RESTRAINT_VIRIAL", "0")
     rng = np.random.default_rng(7)
     at = bulk("Ar", "fcc", a=5.3, cubic=True) * (2, 2, 2)
     at.rattle(0.08, seed=7)

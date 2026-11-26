@@ -297,27 +297,27 @@ current cell, as at a fixed cell. What each constraint means under a changing ce
 | `FixedLine`, `FixedPlane` | The direction (or the normal) stays the same Cartesian vector, while the line (or plane) moves with the atom's scaled position: the atom rides the strain, then moves along the line or in the plane. |
 | `FixBondLengths`, `FixInternals` | The scaling stretches the bonds; the constraint then restores the lengths, angles and dihedrals in Cartesian coordinates (SHAKE from the scaled positions, at the new cell's minimum images). They hold at every step. |
 | `Hookean` to a point | The point stays where it is in Cartesian coordinates; the spring adds its force on the atom. |
-| `Hookean` between atoms, `ExternalForce` | Their forces act on the atoms as at a fixed cell. |
+| `Hookean` between atoms, `ExternalForce` | Their forces act on the atoms as at a fixed cell, and their virial enters the cell force (below). |
 
-**The cell force has no constraint term.** As in ASE, the cell force comes from the engine's stress (and the
-pressure) only: no constraint or restraint contributes to it, not even the virial of a spring or a pulling force,
-whose energy is part of the reported one. So the cell rows of a constrained relaxation are not the exact gradient of
-the constrained enthalpy, and the relaxation stops at a cell where the model's own stress balances the pressure.
-For the same reason FixCartesian, FixedLine and FixedPlane make the path matter under shear (where an atom ends up
-depends on how the cell got there), and the line-search optimisers (`LBFGSLineSearch`, `BFGSLineSearch`), which
-assume an exact gradient, are not verified with these constraints under a variable cell.
-Such a relaxation can run away where the restraints matter for the cell. Measured on an 8-atom Lennard-Jones argon
-cell with a stretched spring between two atoms and a pulling force on two others (`k = 0.5`, `rt = 3`,
-`f_ext = 0.02`): ASE's `LBFGS` and `BFGS` with `FrechetCellFilter` grew the volume 3 and 1500 times in 2000 steps
-without converging, and TurboMACE's `LBFGS`, `FIRE` and `BFGS` with `ExpCell` stopped it as failed at the volume
-guard.
-`TM_RELAX_RESTRAINT_VIRIAL=1` adds the virial of the atom-pair restraints (`Hookean` between atoms and
-`ExternalForce`) to the cell gradient again, as from #559 until this change: the relaxation then minimises the
-enthalpy including the restraint energy (that argon cell converges in 16 L-BFGS steps; a spring to a point has no
-such virial and adds nothing).
+**The cell force: the restraints' virial, no constraint term.** As in ASE, no constraint contributes to the cell
+force: it comes from the engine's stress and the pressure. For FixCartesian, FixedLine and FixedPlane this makes the
+path matter under shear (where an atom ends up depends on how the cell got there), and the line-search optimisers
+(`LBFGSLineSearch`, `BFGSLineSearch`), which assume an exact gradient, are not verified with these constraints under
+a variable cell.
+
+Unlike ASE, the virial of the atom-pair restraints (`Hookean` between atoms and `ExternalForce`, see "Restraints in
+the virial" below) is part of the cell force (#559). Their energy is part of the one being minimised, so the
+relaxation minimises the enthalpy including it. A spring to a point has no such virial and adds nothing.
+ASE's cell filters leave this virial out, and then a relaxation can run away where the restraints matter for the cell.
+Measured on an 8-atom Lennard-Jones argon cell with a stretched spring between two atoms and a pulling force on two
+others (`k = 0.5`, `rt = 3`, `f_ext = 0.02`): ASE's `LBFGS` and `BFGS` with `FrechetCellFilter` grew the volume 3
+and 1500 times in 2000 steps without converging. TurboMACE converges in 16 L-BFGS steps with `ExpCell`.
+`TM_RELAX_RESTRAINT_VIRIAL=0` leaves the virial out, as ASE does, for comparisons with ASE: then TurboMACE's
+`LBFGS`, `FIRE` and `BFGS` stop that argon cell as failed at the volume guard.
 
 Checked against ASE 3.29 with the TurboMACE ASE calculator on the same synthetic MACE model, one constraint type at a
-time on a 16-atom periodic structure with equal masses (`tests/constraints/test_constraints.py`): steepest descent
+time on a 16-atom periodic structure with equal masses (`tests/constraints/test_constraints.py`; the restraints with
+`TM_RELAX_RESTRAINT_VIRIAL=0`): steepest descent
 takes ASE's steps for every constraint except `FixInternals` (6 steps, 2e-15 Angstrom with `UnitCell` and 5e-13 with
 `FrechetCell`, whose `logm`/`expm` round trip adds rounding), and so does BFGS with `UnitCell` (20 steps, 6e-13
 Angstrom). BFGS on Lennard-Jones argon reaches ASE's end points with both filters, in the same number of steps and
@@ -373,8 +373,9 @@ default `"auto"` finds no ASE constraints there, so pass them explicitly.
 
 **Restraints in the virial (#514).** A spring between two atoms and `ExternalForce` depend on the atoms' separation
 `r`, so a homogeneous strain changes their energy: their virial `dE/d eps_ab = -f_a r_b` (`f` the force on the first
-atom) is added to the engine's, which is what the barostats read. A variable-cell relaxation leaves it out of its
-cell forces by default, as ASE does (see "With a variable cell"; `TM_RELAX_RESTRAINT_VIRIAL=1` adds it). A spring to
+atom) is added to the engine's, which is what the barostats read and what the variable-cell relaxation turns into
+its cell forces and stress (ASE's cell filters leave it out; `TM_RELAX_RESTRAINT_VIRIAL=0` does too, see "With a
+variable cell"). A spring to
 a point has no such virial (the point stays where it is while the cell changes, so the result would depend on the
 origin), hence its refusal with a barostat.
 
