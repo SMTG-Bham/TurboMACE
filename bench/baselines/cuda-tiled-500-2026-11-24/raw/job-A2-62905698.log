@@ -1,0 +1,35 @@
+bear-pg0102u03a.bear.cluster
+NVIDIA A100-SXM4-80GB
+d498db7d tests: per-system virials of many-system tiled batches #500
+ M cpp/src/cuda/cuda_engine.cu
+ M cpp/src/cuda/cuda_engine_impl.cuh
+ M cpp/src/cuda/cuda_offload.cu
+ M cpp/src/cuda/cuda_plan.cu
+?? bench/baselines/cuda-tiled-500-2026-11-24/
+[06:52:56] 24.1M first call r1 TM_H_CHUNKED=
+cuda host: graph 0.001 choose 2061.812 tiles 0.029 plan 4435.062 ms
+compute stages: setup 421 ms, release 17 ms, neighbour list 1326 ms, prepare graph 298 ms, cell list, cache 18 ms, engine 81655 ms, results 135 ms
+cuda host: graph 0.005 choose 1236.188 tiles 0.022 plan 549.571 ms
+compute stages: setup 369 ms, release 37 ms, neighbour list 472 ms, prepare graph 85 ms, cell list, cache 1 ms, engine 74683 ms, results 133 ms
+LG_JSON {"tag": "24100000-fp32", "atoms": 24134045, "prec": "fp32", "morton": false, "first_call_s": 84.07905983366072, "energy_last": -192648798.86884752, "fabs_sum_last": 17369435.035840727, "ncalls": 1, "calls_s": [77.247], "call_s_med": 77.24664847832173, "call_s_min": 77.24664847832173, "atom_s
+[06:56:28] 24.1M first call r1 TM_H_CHUNKED=1
+cuda host: graph 0.002 choose 1709.481 tiles 0.026 plan 506.290 ms
+[06:57:16] 24.1M first call r2 TM_H_CHUNKED=
+cuda host: graph 0.002 choose 1724.786 tiles 0.028 plan 4211.508 ms
+compute stages: setup 454 ms, release 1 ms, neighbour list 1314 ms, prepare graph 287 ms, cell list, cache 18 ms, engine 81070 ms, results 140 ms
+cuda host: graph 0.005 choose 1235.351 tiles 0.024 plan 549.344 ms
+compute stages: setup 474 ms, release 37 ms, neighbour list 460 ms, prepare graph 86 ms, cell list, cache 1 ms, engine 74524 ms, results 142 ms
+LG_JSON {"tag": "24100000-fp32", "atoms": 24134045, "prec": "fp32", "morton": false, "first_call_s": 83.42176737915725, "energy_last": -192648798.86884752, "fabs_sum_last": 17369435.035840727, "ncalls": 1, "calls_s": [77.217], "call_s_med": 77.21657767519355, "call_s_min": 77.21657767519355, "atom_s
+[07:00:38] 24.1M first call r2 TM_H_CHUNKED=1
+cuda host: graph 0.001 choose 1732.601 tiles 0.029 plan 510.903 ms
+[07:01:25] 25.44M regrow: 
+tiles: near the limit; 1024 rows grown to 4096 (slack 0.40 GiB)
+tiles: regrown from measured free memory to 4096 rows (slack 0.14 GiB)
+LG_JSON {"tag": "25300000-fp32", "atoms": 25442240, "prec": "fp32", "morton": false, "first_call_s": 96.77975117135793, "energy_last": -203087801.5813951, "fabs_sum_last": 18492232.30925094, "ncalls": 3, "calls_s": [89.641, 89.571, 89.674], "call_s_med": 89.64119072258472, "call_s_min": 89.570803075
+[07:08:16] 25.44M regrow: TM_TILE_GROW_SHARE=0.9 TM_TILE_REGROW_SHARE=0.9 TM_TILE_REGROW_REPEAT=1
+tiles: near the limit; 1024 rows grown to 8192 (slack 0.71 GiB)
+tiles: regrown from measured free memory to 8192 rows (slack 0.01 GiB)
+tiles: regrown from measured free memory to 8192 rows (slack 0.00 GiB)
+tiles: regrown from measured free memory to 8192 rows (slack 0.00 GiB)
+LG_JSON {"tag": "25300000-fp32", "atoms": 25442240, "prec": "fp32", "morton": false, "first_call_s": 91.10389673989266, "energy_last": -203087801.5814021, "fabs_sum_last": 18492232.30956398, "ncalls": 3, "calls_s": [84.384, 84.554, 84.767], "call_s_med": 84.55356686841697, "call_s_min": 84.384166115
+[07:14:45] done

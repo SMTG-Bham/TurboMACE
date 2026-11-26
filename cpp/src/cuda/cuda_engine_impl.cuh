@@ -62,6 +62,24 @@
 #endif
 
 namespace turbomace {
+// Shares of the room near the capacity limit that the tile growth may use: estimated on the first call
+// (TM_TILE_GROW_SHARE), measured at the end of a call on the next (TM_TILE_REGROW_SHARE). 0.9 each (#500; 0.5 before:
+// 25.44M atoms fp32 then ran 4k-row tiles where 8k fit, 89.6 instead of 84.6 s per call; the capacity is unchanged).
+inline double tile_grow_share() {
+  static const double v = [] {
+    const char* e = std::getenv("TM_TILE_GROW_SHARE");
+    return e && *e ? std::atof(e) : 0.9;
+  }();
+  return v;
+}
+inline double tile_regrow_share() {
+  static const double v = [] {
+    const char* e = std::getenv("TM_TILE_REGROW_SHARE");
+    return e && *e ? std::atof(e) : 0.9;
+  }();
+  return v;
+}
+
 namespace TM_NS {
 using fp = TM_REAL;  // feature / activation type of this build (geometry and outputs stay float64)
 
@@ -302,6 +320,7 @@ struct CudaEngineImpl {
   cudaStream_t stream = nullptr;
   cublasHandle_t blas = nullptr;
   DBuf<double> g_vec, vir_part, final_node_energy;
+  DBuf<unsigned> tail_fin;  // the last-block counter of k_forces_virial_small (TM_TAIL_FOLD, #502)
   DBuf<int> geometry_error;  // reset and written on the compute stream; checked only on request
   DBuf<fp> scratch;
   int Y_id = 0, r_id = 1, E_id = 2;
@@ -453,6 +472,8 @@ struct CudaEngineImpl {
     return e && *e ? std::max(0, std::min(2, std::atoi(e))) : 1;
   }();
   bool choose_regen_once(int64_t N, int64_t Ne, bool grads, int64_t rows);
+  bool regen_once_fits(int64_t N, int64_t Ne, bool grads, int64_t rows, double room, bool debug);
+  bool regen_once_possible(int64_t Ne, bool grads, int64_t rows) const;
   bool regen_want = false;  // this call: regenerate if the plan is fully tiled
   bool regen_active = false;
   int64_t cells_version = -1;
@@ -660,6 +681,7 @@ struct CudaEngineImpl {
   DBuf<fp> tile_gr;
   // per-edge spline locations of the NVRTC conv passes (TM_CONV_LOC, cuda_conv.cu): row index and (t, 1/h) pairs of
   // the current view's edges; graph-sized untiled, tile-sized tiled (conv_loc_prepare)
+  DBuf<double> zbl_dv;  // ZBL dV/dr per edge from the forward, read by its backward (TM_ZBL_DV, #502)
   DBuf<int32_t> loc_q;
   DBuf<fp> loc_t;
   int64_t loc_held() const { return int64_t(loc_q.n * sizeof(int32_t) + loc_t.n * sizeof(fp)); }
@@ -754,7 +776,7 @@ struct CudaEngineImpl {
   // set while the forward pass runs a tiled layer's ops tile by tile (not replays): exact radial views then compute
   // the weights only, without dW/dr, which only the backward passes read (TM_REX_VALUES, #113)
   bool rex_values = false;
-  int64_t keep_key[5] = {-1, -1, -1, -1, -1};
+  int64_t keep_key[6] = {-1, -1, -1, -1, -1, -1};  // N, Ne, grads, rows, checkpoint, regen wanted (TM_KEEP_REGEN)
   uint32_t keep_chosen = 0;
   std::vector<fp*> keep_glob;  // per value: its graph-sized kept copy
   uint32_t choose_keep(int64_t N, int64_t Ne, bool grads, int64_t rows);
@@ -909,6 +931,16 @@ struct CudaEngineImpl {
   bool h_host_reg = false;           // made by posix_memalign + cudaHostRegister (hk_pinned_alloc), not cudaHostAlloc
   fp* h_host_dev = nullptr;          // its address on the device
   size_t h_host_n = 0;
+  // TM_H_CHUNKED (default on, #499/#500; 0: one allocation and registration before the call, as before): h_host is
+  // zero-filled and registered (mapped) chunk by chunk on h_prog beside the call, as the host keep's progressive
+  // preparation; each device-to-host copy waits for its chunks (h_wait), the backward's row copies for all of it
+  std::thread h_prog;
+  std::atomic<size_t> h_ready{0};  // bytes from h_host registered (all of it once h_prog failed or finished)
+  std::atomic<bool> h_prog_stop{false}, h_prog_failed{false};
+  bool h_chunked = false;
+  double h_touch_s = 0, h_reg_s = 0, h_wait_s = 0;  // TM_DEBUG
+  std::vector<std::pair<void*, size_t>> h_regs;   // registered chunks (written by h_prog, read after it is joined)
+  void h_wait(size_t end_bytes);                  // until [0, end_bytes) of h_host is registered
   DBuf<int32_t> h_slot, h_owner, h_stamp, h_miss, h_midx, h_free, h_fidx, h_flist, h_csp, h_csnd, h_cnt, h_head;
   DBuf<int32_t> h_mrow;             // the current assignment's misses (rows), k-th miss -> slot h_flist[k]
   DBuf<unsigned long long> h_stat;  // rows fetched in the current block (TM_DEBUG)
@@ -1203,12 +1235,15 @@ void rex_register(CudaRadial& R, int64_t c0, int64_t c1);
 // cuda_conv.cu: the edge-weight input of a conv whose receiver pass writes every column of its gradient
 // (CConv::gw_full, the Att block), else -1
 int conv_gw_full_input(const COp& op);
+// the edge value whose gradient may share its data buffer this call (TM_ATT_ALIAS, #498), or -1
+int conv_alias_input(CudaEngineImpl& E, const COp& op);
 // cuda_conv.cu, per-edge spline locations (TM_CONV_LOC): on (env); bytes of the buffer for edges (0: not used by
 // this model); size it for this call before the plan (graph-sized untiled, tile-sized with tile rows)
 bool conv_loc_env();
 bool conv_ghskip_env();  // TM_CONV_GHSKIP: no per-edge dE/dH rows past the cutoff (default on)
 int64_t conv_loc_bytes(const CudaEngineImpl& E, int64_t edges);
 void conv_loc_prepare(CudaEngineImpl& E, int64_t Ne, bool tiled);
+void zbl_dv_prepare(CudaEngineImpl& E, int64_t N, int64_t Ne, bool tiled);  // (TM_ZBL_DV, cuda_radial.cu)
 
 }  // namespace TM_NS
 

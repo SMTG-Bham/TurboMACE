@@ -208,6 +208,8 @@ def _positions(x):
 def check_hma(hma, ensemble, ramps, bound, domains):
     """Refuse the runs the estimators do not apply to (see the module docstring)."""
     from .ensembles import NVT
+    from .gle import GLE
+    from .qtb import QTB
 
     if not isinstance(hma, HMA):
         raise TypeError("hma must be a turbomace.md.HMA or None")
@@ -216,6 +218,14 @@ def check_hma(hma, ensemble, ramps, bound, domains):
     if not isinstance(ensemble, NVT) or ensemble.varies_cell:
         raise ValueError(f"hma needs a fixed-cell NVT ensemble (the canonical distribution at the target "
                          f"temperature), not {ensemble!r}")
+    bath = ensemble.thermostat
+    if isinstance(bath, QTB):
+        raise ValueError("hma requires a canonical thermostat; QTB samples frequency-dependent quantum energies")
+    if isinstance(bath, GLE):
+        # An invariant physical Boltzmann density factors the physical momentum from the auxiliaries.
+        physical = np.asarray(bath.C)[0]
+        if not (np.isclose(physical[0], bath.temperature) and np.allclose(physical[1:], 0.0)):
+            raise ValueError("hma requires a canonical GLE with C[0,0] = T and uncoupled equilibrium momenta")
     if type(ensemble.thermostat).__name__ == "Berendsen":
         import warnings
 

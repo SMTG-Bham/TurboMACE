@@ -552,10 +552,20 @@ struct CConv : COp {
     static const int env = int(env_int("TM_RECV_CPT", 0));
     return env;
   }
-  // the auto rule chose one channel per thread where two were possible (the case recv_wide undoes)
+  // the auto rule chose one channel per thread where two were possible (the case recv_wide undoes). Only for convs
+  // whose input has l >= 1 components (TM_RECV_NARROW_L0=1: every conv, the rule before): the register pressure one
+  // channel per thread relieves comes from them, and a conv on scalar features alone runs faster with two (MP-0a/b
+  // small, 128x0e, fp64 102k atoms: 205.7 -> 190.2 and 223.3 -> 207.2 ms per call; MP-0 medium's l = 1 layer keeps
+  // one, 432.9 -> 387.4 ms; bench/baselines/cuda-split-l0-2026-11-25)
   bool recv_narrowed(bool wm) const {
+    static const bool l0_too = env_flag("TM_RECV_NARROW_L0");
     return recv_cpt_env() <= 0 && !recv_wide[wm ? 1 : 0] && pick_cpt(2) == 2 && split_env() == 2 &&
-           std::is_same_v<fp, double>;
+           std::is_same_v<fp, double> && (l0_too || input_has_l());
+  }
+  bool input_has_l() const {
+    for (const auto& B : host.ir_in.b)
+      if (B.l > 0) return true;
+    return false;
   }
   int recv_cpt(bool wm) const {
     if (recv_cpt_env() > 0) return pick_cpt(recv_cpt_env());
@@ -1104,12 +1114,12 @@ using turbomace::cuda_detail::csr_row;
   std::vector<CUfunction> gk[2][3];       // their kernels, [wm][pass]
   bool split_auto[2][3] = {};             // auto mode: split this pass ([wm][pass])
   // split kernels for this pass and call?
-  bool split_on(CudaEngineImpl& E, char pass) const {
+  bool split_on(CudaEngineImpl& E, char pass, int64_t rows = -1) const {  // rows: the view's (default E.gv.N)
     const int m = split_env(), p = pass_index(pass);
     if (m == 0 || !split_built(pass)) return false;
     if (m == 1) return true;
     static const int64_t min_rows = [] { const char* v = std::getenv("TM_CONV_SPLIT_MIN"); return v ? std::atoll(v) : int64_t(4096); }();
-    return split_auto[spline_w(E) ? 0 : 1][p] && E.gv.N >= min_rows;
+    return split_auto[spline_w(E) ? 0 : 1][p] && (rows < 0 ? E.gv.N : rows) >= min_rows;
   }
   // the NVRTC program of the conv passes for materialised (wm) or spline weights (sets `grp`, the path groups)
   std::string jit_src(CudaEngineImpl& E, bool wm) {
@@ -1396,6 +1406,33 @@ using turbomace::cuda_detail::csr_row;
   }
   CUfunction k_fwd(CudaEngineImpl& E) const { return spline_w(E) ? jit_fwd : jit_fwd_wm; }
   CUfunction k_recv(CudaEngineImpl& E) const { return spline_w(E) ? jit_recv : jit_recv_wm; }
+  // the receiver pass writes per-edge dE/dH rows that the sender sums add up (TM_CONV_GHBUF): one receiver kernel,
+  // the planner's buffer, no fused reverse-edge pass; rows: the view's receiver count
+  bool gh_path(CudaEngineImpl& E, const DValue& Hv, bool fz, int64_t rows) const {
+    const CUfunction kgh = spline_w(E) ? jit_recv_gh : jit_recv_gh_wm;
+    return E.gh_active && kgh && Hv.needs_grad && !fz && k_recv(E) && !split_on(E, 'r', rows);
+  }
+  // TM_ATT_ALIAS (#498): dE/dR may share R's buffer (one [E, K] buffer less, ~10 KB per edge in fp64) when this conv
+  // is R's only reader and writes every element of dE/dR (gw_full), and nothing reads R after its receiver pass:
+  // materialised weights with no sender pass (H needs no gradient) or on the per-edge dE/dH path, whose sender
+  // sums never read R, for the whole untiled graph.
+  // Each R element is read by the receiver thread that then writes its gradient (a thread-exclusive column).
+  // compute() calls this after the tiling, chunk and dE/dH buffer choices; backward() re-checks the path.
+  bool alias_ok(CudaEngineImpl& E) const {
+    const DValue& Wv = E.val(in[2]);
+    if (!gw_full || Wv.provider || !Wv.needs_grad || spline_w(E)) return false;
+    const DValue& Hv = E.val(in[0]);
+    if (!Hv.needs_grad) return true;  // no sender pass at all (e.g. a first layer on the species embedding)
+    if (!gh_path(E, Hv, false, E.g.N)) return false;
+    if (E.row_ptr_h.size() != size_t(E.g.N + 1)) return false;
+    int64_t ne = 0;  // the largest block of receiver rows the pass runs (as backward() forms them)
+    if (!E.chunks.empty())
+      for (const auto& ch : E.chunks)
+        ne = std::max(ne, E.row_ptr_h[size_t(ch.n1)] - E.row_ptr_h[size_t(ch.n0)]);
+    else
+      ne = E.row_ptr_h[size_t(E.g.N)] - E.row_ptr_h[0];
+    return E.gh_edge.n >= size_t(ne) * size_t(c.in_dim);
+  }
   CUfunction k_send(CudaEngineImpl& E) const { return spline_w(E) ? jit_send : jit_send_wm; }
   // the kernels of a pass for this call: the split group kernels (TM_CONV_SPLIT) or the one kernel f
   std::vector<CUfunction> pass_kernels(CudaEngineImpl& E, char pass, CUfunction f) const {
@@ -1550,7 +1587,7 @@ using turbomace::cuda_detail::csr_row;
       int64_t sb = 0;  // added to the ids in se (lazy tile lists: tile-local ids, #112)
     };
     std::vector<GhBlock> ghb;
-    bool gh = E.gh_active && kgh && Hv.needs_grad && !fz && k_recv(E) && !split_on(E, 'r');
+    bool gh = gh_path(E, Hv, fz, E.gv.N);
     if (gh) {
       const bool whole = E.gv.n0 == 0 && E.gv.N == E.g.N;
       const bool rp = E.row_ptr_h.size() == size_t(E.g.N + 1);
@@ -1581,6 +1618,11 @@ using turbomace::cuda_detail::csr_row;
         if (ne < 0 || E.gh_edge.n < size_t(ne) * size_t(c.in_dim)) gh = false;  // (sized for other blocks: as before)
       }
     }
+    // dE/dR in R's own buffer (TM_ATT_ALIAS, #498): compute() aliased them because alias_ok predicted this path; the
+    // sender kernels would read weights the receiver pass has overwritten
+    if (const DValue& Wv = E.val(in[2]); Wv.grad.p && Wv.grad.p == Wv.data.p && Hv.needs_grad && !gh)
+      throw std::logic_error("conv: dE/dR shares R's buffer (TM_ATT_ALIAS) but this call's receiver pass cannot take "
+                             "the per-edge dE/dH path; set TM_ATT_ALIAS=0 and report this");
     const auto loc = loc_run(E, hi.snd, hi.sp);  // (TM_CONV_LOC) for the receiver and sender passes
     // TM_CONV_GHSKIP (default on): with the location buffer, no dE/dH rows for edges past the cutoff (skin lists)
     const bool ghskip = gh && loc.first && conv_ghskip_env();
@@ -1760,6 +1802,11 @@ using turbomace::cuda_detail::csr_row;
 int conv_gw_full_input(const COp& op) {
   const auto* cv = dynamic_cast<const CConv*>(&op);
   return cv && cv->gw_full ? cv->in[2] : -1;
+}
+
+int conv_alias_input(CudaEngineImpl& E, const COp& op) {
+  const auto* cv = dynamic_cast<const CConv*>(&op);
+  return cv && cv->alias_ok(E) ? cv->in[2] : -1;
 }
 
 bool conv_loc_env() {

@@ -1,6 +1,7 @@
 // Batched CUDA cell list (see turbomace/cuda_neighbors.hpp).
 #include <cuda_runtime.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <stdexcept>
@@ -8,6 +9,7 @@
 
 #include "turbomace/cuda_neighbors.hpp"
 #include "cuda_buffer.hpp"
+#include "turbomace/env.hpp"
 
 namespace turbomace {
 namespace {
@@ -151,6 +153,7 @@ __global__ void __launch_bounds__(kSmallBlock)
 // system has no atom), [6 S, 7 S) the counts, [7 S] non-zero when a coordinate is not finite. Minima and maxima do
 // not depend on the order of the atoms, so the compare-and-swap loops give the same values as any reduction.
 constexpr int64_t kExtentN = int64_t(1) << 18;
+constexpr int64_t kExtentMbMin = 4096;  // the multi-block kernel above this many atoms (TM_NL_EXTENT_MB)
 
 __device__ __forceinline__ void atomic_min_f64(unsigned long long* p, double v) {
   unsigned long long old = *p;
@@ -189,6 +192,69 @@ __global__ void __launch_bounds__(kSmallBlock)
       }
       atomic_min_f64(out + 3 * s + k, f);
       atomic_max_f64(out + 3 * S + 3 * s + k, f);
+    }
+  }
+}
+
+// Multi-block extent (TM_NL_EXTENT_MB, #502): the one-block kernel above stops paying between 3840 and 15360 atoms.
+// An init kernel writes the identities, then every warp reduces its 32 atoms in registers when they belong to one
+// system (atoms are grouped by system) and its lane 0 does the atomics; mixed warps take the per-atom atomics.
+// Minima, maxima, counts and the flag do not depend on the order, so the values are those of the one-block kernel.
+__global__ void k_nl_extent_init(int64_t S, unsigned long long* __restrict__ out) {
+  for (int64_t k = int64_t(blockIdx.x) * blockDim.x + threadIdx.x; k < 7 * S + 1; k += int64_t(gridDim.x) * blockDim.x)
+    out[k] = k < 3 * S ? 0x7FF0000000000000ull : k < 6 * S ? 0xFFF0000000000000ull : 0ull;
+}
+__global__ void __launch_bounds__(256)
+    k_nl_extent_mb(int64_t N, const double* __restrict__ pos, const int64_t* __restrict__ sys,
+                   const double* __restrict__ cinv, int64_t S, unsigned long long* __restrict__ out) {
+  const unsigned full = 0xffffffffu;
+  const int lane = threadIdx.x & 31;
+  const int64_t stride = int64_t(gridDim.x) * blockDim.x;
+  for (int64_t b = int64_t(blockIdx.x) * blockDim.x + (threadIdx.x & ~31); b < N; b += stride) {
+    const int64_t i = b + lane;
+    const bool ok = i < N;
+    const int64_t s = ok ? sys[i] : -1;
+    double lo[3], hi[3];
+    bool bad = false;
+    for (int k = 0; k < 3; ++k) {
+      lo[k] = __longlong_as_double(0x7FF0000000000000ll);
+      hi[k] = __longlong_as_double(static_cast<long long>(0xFFF0000000000000ull));
+    }
+    if (ok) {
+      const double* __restrict__ c = cinv + 9 * s;
+      const double p0 = pos[3 * i], p1 = pos[3 * i + 1], p2 = pos[3 * i + 2];
+      for (int k = 0; k < 3; ++k) {
+        const double f = p0 * c[k] + p1 * c[3 + k] + p2 * c[6 + k];
+        if (!isfinite(f)) bad = true;
+        else lo[k] = hi[k] = f;
+      }
+    }
+    const int64_t s0 = __shfl_sync(full, s, 0);  // (lane 0 has an atom: b < N)
+    if (__all_sync(full, !ok || s == s0)) {
+      const int cnt = __popc(__ballot_sync(full, ok));
+      const bool any_bad = __any_sync(full, bad);
+#pragma unroll
+      for (int o = 16; o > 0; o >>= 1)
+        for (int k = 0; k < 3; ++k) {
+          const double l = __shfl_xor_sync(full, lo[k], o), h = __shfl_xor_sync(full, hi[k], o);
+          lo[k] = l < lo[k] ? l : lo[k];
+          hi[k] = h > hi[k] ? h : hi[k];
+        }
+      if (lane == 0) {
+        atomicAdd(out + 6 * S + s0, static_cast<unsigned long long>(cnt));
+        if (any_bad) atomicOr(out + 7 * S, 1ull);
+        for (int k = 0; k < 3; ++k) {
+          atomic_min_f64(out + 3 * s0 + k, lo[k]);
+          atomic_max_f64(out + 3 * S + 3 * s0 + k, hi[k]);
+        }
+      }
+    } else if (ok) {
+      atomicAdd(out + 6 * S + s, 1ull);
+      if (bad) atomicOr(out + 7 * S, 1ull);
+      for (int k = 0; k < 3; ++k) {
+        atomic_min_f64(out + 3 * s + k, lo[k]);
+        atomic_max_f64(out + 3 * S + 3 * s + k, hi[k]);
+      }
     }
   }
 }
@@ -401,6 +467,20 @@ void cuda_nl_prep_small(int64_t n_atoms, uintptr_t pos, uintptr_t system, uintpt
 
 void cuda_nl_extent(int64_t n_atoms, uintptr_t pos, uintptr_t system, uintptr_t cinv, int64_t n_systems,
                     uintptr_t out, uintptr_t stream) {
+  static const bool mb = env_on("TM_NL_EXTENT_MB");
+  if (mb && n_atoms > kExtentMbMin && n_systems > 0) {  // (#502; TM_NL_EXTENT_MB=0: one block up to 2^18 atoms)
+    const auto st = reinterpret_cast<cudaStream_t>(stream);
+    k_nl_extent_init<<<unsigned(std::min<int64_t>((7 * n_systems + 256) / 256, 1024)), 256, 0, st>>>(
+        n_systems, ptr<unsigned long long>(out));
+    int dev = 0, sms = 0;
+    if (cudaGetDevice(&dev) != cudaSuccess || cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev) != cudaSuccess)
+      sms = 108;
+    k_nl_extent_mb<<<unsigned(std::min<int64_t>((n_atoms + 255) / 256, int64_t(4) * sms)), 256, 0, st>>>(
+        n_atoms, ptr<const double>(pos), ptr<const int64_t>(system), ptr<const double>(cinv), n_systems,
+        ptr<unsigned long long>(out));
+    check_launch("extent");
+    return;
+  }
   if (n_atoms <= 0 || n_atoms > kExtentN || n_systems <= 0)
     throw std::runtime_error("neighbour list: the extent kernel needs 1..262144 atoms and at least one system");
   k_nl_extent<<<1, kSmallBlock, 0, reinterpret_cast<cudaStream_t>(stream)>>>(

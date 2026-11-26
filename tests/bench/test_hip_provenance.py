@@ -89,7 +89,7 @@ def test_hip_worker_uses_synchronous_host_boundary_and_native_memory(monkeypatch
             return {"energy": np.zeros(len(atoms)), "forces": np.zeros((sum(map(len, atoms)), 3)),
                     "stress": np.zeros((len(atoms), 3, 3))}
 
-        def _compute_built(self, atoms, graph, cells, pbcs, *args):
+        def _compute_built(self, atoms, graph, cells, pbcs, *args, features=None):
             return {"energy": 0., "forces": np.zeros_like(graph.positions), "stress": np.zeros((3, 3))}
 
     hip = SimpleNamespace(has_inference=True, HipEngine=HostModel, HipEngineF32=HostModel,
@@ -113,7 +113,7 @@ def test_hip_worker_uses_synchronous_host_boundary_and_native_memory(monkeypatch
     monkeypatch.setattr(torch, "set_num_interop_threads", lambda threads: None)
     if scope == "ase":
         # Keep the calculator contract under test without requiring isinstance(HostModel, TurboMACE).
-        monkeypatch.setattr("turbomace.ase.as_model", lambda model, **kwargs: model)
+        monkeypatch.setattr("turbomace.ase.resolve_potential", lambda model, frontend, **kwargs: model)
         HostModel.is_hip, HostModel.is_cuda, HostModel.is_metal = True, False, False
     case = {**suite.DEFAULTS, "device": "hip", "scope": scope, "warmup": 1, "samples": 1, "iterations": 1}
     result = suite._worker(case)

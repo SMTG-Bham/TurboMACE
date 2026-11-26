@@ -1,0 +1,114 @@
+"""Quantum thermal bath spectrum, oscillator energies, adaptation and continuation (#532)."""
+
+import numpy as np
+import pytest
+import torch
+from ase import Atoms, units
+from ase.io import read, write
+
+from support.pimd_helpers import HarmonicTrap
+from turbomace.md import AdaptiveQTB, MD, NVT, QTB, ensemble_from_dict
+from turbomace.md.stepper import MDState
+
+
+def bath_state(bath, temperature, atoms=1, timestep=0.5):
+    state = MDState()
+    state.timestep, state.dt = timestep, timestep * units.fs
+    state.kt = torch.tensor([temperature * units.kB], dtype=torch.float64)
+    state.keys = torch.arange(atoms)
+    state.system = torch.zeros(atoms, dtype=torch.long)
+    state.mass = torch.ones(atoms, dtype=torch.float64)
+    state.inv_mass = state.mass
+    state.vel = torch.zeros((atoms, 3), dtype=torch.float64)
+    state.n_per_atom = torch.full_like(state.keys, atoms)
+    state.S, state.seed, state.fix_com = 1, 17, False
+    state.cstate = bath.init_state(state)
+    state.comp_state = [state.cstate]
+    return state
+
+
+@pytest.mark.parametrize("bath_type, temperature", [(QTB, 20.), (QTB, 2500.), (AdaptiveQTB, 20.)])
+def test_harmonic_mode_energy(bath_type, temperature):
+    """Three frequencies spanning the phonon band, independently replicated and weakly damped."""
+    bath = bath_type(friction=0.006, segment=256, cutoff=4200)
+    n = 36
+    st = bath_state(bath, temperature, atoms=n)
+    omega = np.array([900., 1700., 3000.]) * 2*np.pi * units._c * 1e-13  # rad/fs
+    k = torch.tensor((omega / units.fs)**2)
+    expected = 0.5 * omega * units._hbar * units.J * 1e15
+    expected /= np.tanh(expected / (units.kB * temperature))
+    x = torch.zeros_like(st.vel)
+    energies = []
+    for st.nstep in range(1, 3073):
+        st.vel -= (0.5 * st.dt) * k * x
+        x += (0.5 * st.dt) * st.vel
+        bath.apply(st, None)
+        x += (0.5 * st.dt) * st.vel
+        st.vel -= (0.5 * st.dt) * k * x
+        if st.nstep > 1200 and st.nstep % 16 == 0:
+            energies.append(0.5 * (st.vel.square() + k*x.square()).numpy())
+    means = np.mean(energies, axis=0)
+    np.testing.assert_array_less(abs(means.mean(0) - expected), 4*means.std(0)/np.sqrt(n) + 0.03 * expected)
+
+
+def test_fdt_update_scales_noise_by_frequency():
+    bath = AdaptiveQTB(friction=0.05, cutoff=15000, segment=32, memory=0, rate=0.1)
+    st = bath_state(bath, 300.)
+    t = torch.arange(bath.segment, dtype=torch.float64)
+    modes = torch.stack([torch.cos(2*np.pi*k*t/bath.segment) for k in (1, 3, 6)])
+    st.cstate["velocity"][0] = modes
+    # R/sqrt(m) is respectively twice, once, and half gamma * v * sqrt(m).
+    st.cstate["noise"][0] = (bath.friction * np.sqrt(st.timestep/(2*bath.friction))
+                             * modes * modes.new_tensor([2., 1., 0.5])[:, None])
+    bath._adapt(st)
+    ratio = st.cstate["coupling"][0, [1, 3, 6]].numpy()
+    np.testing.assert_allclose(ratio, np.exp(bath.rate * np.array([1/3, 0, -1/3])), atol=1e-14)
+    assert 0 < bath.deviation(st)[0] <= 1
+
+
+@pytest.mark.parametrize("bath", [QTB(segment=16), AdaptiveQTB(segment=16)])
+def test_single_device_restart_and_batch_independence(tmp_path, bath):
+    atoms = Atoms("HHe", positions=[[.14, .07, .23], [.78, -.02, -.15]])
+    md = MD(HarmonicTrap(2.0), ensemble=NVT(bath), timestep=0.4, seed=11, log_interval=2, fix_com=False)
+    assert ensemble_from_dict(md.ensemble.to_dict()) == md.ensemble
+    whole = md.run([atoms, atoms.copy()], steps=37, temperature=[200, 300], structure_ids=[8, 20])[1]
+    first = md.run(atoms, steps=19, temperature=300, structure_ids=[20])
+    target = tmp_path / "qtb.traj"
+    write(target, first.atoms)
+    resumed = md.run(read(target), first_step=19, steps=18, temperature=300, structure_ids=[20])
+    np.testing.assert_array_equal(whole.atoms.positions, resumed.atoms.positions)
+    np.testing.assert_array_equal(whole.atoms.get_momenta(), resumed.atoms.get_momenta())
+    if bath.adaptive:
+        assert np.isfinite(resumed.log["qtb_fdt"]).all() and resumed.log["qtb_fdt"][-1] > 0
+        np.testing.assert_array_equal(resumed.log["qtb_fdt"], whole.log["qtb_fdt"][whole.log["step"] > 19])
+    with pytest.raises(ValueError, match="matching saved bath"):
+        md.run(read(target), first_step=18, steps=1, temperature=300, structure_ids=[20])
+
+
+def test_invalid_spectral_parameters():
+    with pytest.raises(ValueError, match="even"):
+        QTB(segment=5)
+    with pytest.raises(ValueError, match="Nyquist"):
+        bath_state(QTB(cutoff=10000), 300, timestep=5.)
+
+
+def test_anharmonic_benchmark_quantum_reference(monkeypatch):
+    """The uncoupled limit has exact oscillator energies and a Maxwell distribution of pair distances."""
+    from scipy.stats import maxwell
+    from bench import qtb_anharmonic as bench
+
+    monkeypatch.setattr(bench, "COUPLING", 0.)
+    thermal = 1 / np.tanh(bench.QUANTA / (2 * units.kB * bench.TEMPERATURE))
+    kinetic = 0.25 * bench.QUANTA * thermal
+    scale = np.sqrt(0.5 * (bench.LENGTHS**2 * thermal).sum())
+    expected = np.r_[kinetic, kinetic.sum(), maxwell.cdf(bench.RADII, scale=scale)]
+    ref = bench.quantum_reference(basis=10)
+    np.testing.assert_allclose(ref[:3], expected[:3], rtol=5e-14)
+    np.testing.assert_allclose(ref[3:], expected[3:], atol=3e-5)
+
+    monkeypatch.setattr(bench, "COUPLING", 0.08)
+    exact = bench.quantum_reference(basis=10)
+    coarse = bench.quantum_reference(basis=10, beads=64)
+    fine = bench.quantum_reference(basis=10, beads=128)
+    # The symmetric primitive trace approaches the exact trace with second-order error.
+    np.testing.assert_array_less(abs(fine - exact), 0.32 * abs(coarse - exact))

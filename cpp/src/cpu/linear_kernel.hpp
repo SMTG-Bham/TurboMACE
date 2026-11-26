@@ -155,13 +155,24 @@ inline void tail(int mr, const Src* s, int ns, int64_t r0, int64_t g, int64_t nj
   ((mr == R + 1 ? tile_rows<R + 1>(s, ns, r0, g, nj, bias, C, ldc, acc) : void()), ...);
 }
 
+constexpr int64_t kMC = 4 * kMR;       // rows per block of gemm
+constexpr int64_t kMCWide = 16 * kMR;  // rows per block when the packed weights exceed kWideBytes
+constexpr int64_t kWideBytes = int64_t(1) << 20;
+
 // C[0..m)[0..n) of one block from ns sources (bias: pack_bias row or null; acc: add to C instead of storing).
-// Rows are taken in blocks of kMC so that the A rows of a block stay in L1 across the panels.
+// Rows are taken in blocks of kMC so that the A rows of a block stay in L1 across the panels. Every panel of the
+// packed weights is read once per block of rows, so weights larger than L2 (the attention edge MLP's 256 x 1280
+// output layer and its transpose, 2.6 MB in fp64) are streamed from L3 once per kMC rows; above kWideBytes the blocks
+// are kMCWide rows (#505: single-core Ice Lake, fp64 v4, 1760 x 256 x 1280 63 -> 71 GFLOP/s, 1760 x 1280 x 256 65 ->
+// 75, against OpenBLAS's 70-71; 24-row blocks stay faster for weights up to 512 KB). Only the order in which tiles
+// are visited changes: every output element takes the same operations, so the bits are the same.
 inline void gemm(const Src* s, int ns, int64_t m, int64_t n, const real* bias, real* C, int64_t ldc, bool acc) {
-  constexpr int64_t kMC = 4 * kMR;
   const int64_t np = n_panels(n);
-  for (int64_t m0 = 0; m0 < m; m0 += kMC) {
-    const int64_t m1 = std::min(m, m0 + kMC);
+  int64_t wbytes = 0;
+  for (int q = 0; q < ns; ++q) wbytes += s[q].K * np * kPW * int64_t(sizeof(real));
+  const int64_t mc = wbytes > kWideBytes ? kMCWide : kMC;
+  for (int64_t m0 = 0; m0 < m; m0 += mc) {
+    const int64_t m1 = std::min(m, m0 + mc);
     for (int64_t g = 0; g < np; ++g) {
       const int64_t nj = std::min<int64_t>(kPW, n - g * kPW);
       int64_t r = m0;

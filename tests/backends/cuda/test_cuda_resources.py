@@ -16,7 +16,7 @@ import sys
 
 import pytest
 
-from support.process_helpers import run_native_test
+from support.process_helpers import DL_LIBS, run_native_test
 from support.devices import skip_unless_cuda
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -24,7 +24,7 @@ ROOT = Path(__file__).resolve().parents[3]
 
 def test_nvrtc_and_module_cleanup_on_exception(tmp_path):
     run_native_test(tmp_path, "cuda_resources_test.cpp", flags=("-Wall", "-Wextra", "-Werror"),
-                    includes=("tests/native", "cpp/src/cuda"))
+                    includes=("tests/native", "cpp/src/cuda"), libs=DL_LIBS)
 
 
 # One-shot failures, armed by the test through an environment variable that the interposer clears when it fires:

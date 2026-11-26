@@ -1,0 +1,268 @@
+"""Fixed-cell Helmholtz free energy of a crystal by harmonic-to-model and quantum mass integration (#535)."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import numpy as np
+
+from .. import units
+from .._validation import count, finite, positive
+from .bias import CentroidBias, original_walkers
+from .config import array_digest
+from .isotopes import QuantumExcess, gauss_legendre, quantum_excess_free_energy
+from .noise import stage_seed
+from .rpmd import _stages
+from .statistics import _pooled, mean_and_error
+
+
+class HarmonicCrystal:
+    """A harmonic reference about relaxed sites in one fully periodic simulation cell.
+
+    `hessian` is the full Cartesian matrix in eV/Å² in atom-major xyz order and `energy` the
+    potential at the sites (eV). The three translations must be zero modes. Small acoustic-sum-rule
+    residuals are projected out, and all remaining mass-weighted eigenvalues must be positive.
+    """
+
+    def __init__(self, atoms, hessian, energy):
+        from ase.constraints import FixCom
+
+        if not atoms.pbc.all() or atoms.cell.rank != 3 or len(atoms) < 2:
+            raise ValueError("the harmonic crystal needs at least two atoms in a fully periodic cell")
+        if any(type(c) is not FixCom for c in atoms.constraints):
+            raise ValueError("the harmonic crystal supports only a fixed centroid centre of mass")
+        self.atoms = atoms.copy()
+        self.energy = finite("reference energy", energy)
+        masses = np.asarray(atoms.get_masses(), dtype=float)
+        if not np.isfinite(atoms.positions).all() or not np.isfinite(masses).all() or np.any(masses <= 0):
+            raise ValueError("reference positions must be finite and masses positive and finite")
+        n = 3 * len(atoms)
+        H = np.asarray(hessian, dtype=float)
+        if H.shape != (n, n) or not np.isfinite(H).all() or not np.allclose(H, H.T, rtol=1e-8, atol=1e-12):
+            raise ValueError(f"hessian must be a finite symmetric ({n}, {n}) matrix")
+        self.sqrt_mass = np.repeat(np.sqrt(masses), 3)
+        dyn = (0.5 * (H + H.T) / self.sqrt_mass[:, None]) / self.sqrt_mass
+        translations = self.sqrt_mass[:, None] * np.tile(np.eye(3), (len(atoms), 1))
+        basis = np.linalg.qr(translations, mode="complete")[0]
+        if np.linalg.norm(dyn @ basis[:, :3]) > 1e-6 * np.linalg.norm(dyn):
+            raise ValueError("hessian must have three zero-frequency translations")
+        internal = basis[:, 3:]
+        w2, modes = np.linalg.eigh(internal.T @ dyn @ internal)
+        if w2[0] <= n * np.finfo(float).eps * abs(w2).max():
+            raise ValueError("the harmonic crystal has an unstable or extra zero-frequency mode")
+        self.omega2 = np.concatenate([np.zeros(3), w2])
+        self.modes = np.column_stack((basis[:, :3], internal @ modes))
+        cart = self.sqrt_mass[:, None] * self.modes[:, 3:]
+        self.hessian = (cart * w2) @ cart.T
+
+    @classmethod
+    def from_vibrations(cls, result):
+        """Construct from an all-atom `turbomace.vibrations.Vibrations` result for the same supercell."""
+        return cls(result.atoms, result.to_ase().get_hessian_2d(), result.energy)
+
+    def classical_free_energy(self, temperature):
+        """Classical reference in eV for one labelled crystal basin, including free translation in the cell."""
+        kt = units.kB * positive("temperature", temperature)
+        harmonic = kt * np.log(units.hbar * np.sqrt(self.omega2[3:]) / kt).sum()
+        wavelength = np.sqrt(2 * np.pi * units.hbar**2 / (self.atoms.get_masses().sum() * kt))
+        return float(self.energy + harmonic - kt * np.log(self.atoms.get_volume() / wavelength**3))
+
+
+class _HarmonicMix(CentroidBias):
+    """Add (1-lambda)(V_ref - V_model) and its force to a one-bead walker."""
+
+    on_device = True
+
+    def __init__(self, reference, lambdas):
+        self.ref = reference
+        self.lambdas = lambdas
+
+    def describe(self):
+        return dict(type="harmonic_mix", lambdas=self.lambdas.tolist(), energy=self.ref.energy,
+                    reference=array_digest(self.ref.hessian, self.ref.atoms.positions))
+
+    def setup(self, state, timestep_fs, restart=False, alive=None):
+        import torch
+
+        if state.P != 1:
+            raise ValueError("classical harmonic integration needs one bead")
+        _, idx = original_walkers(len(self.lambdas), state, alive, "lambdas")
+        self.scale = torch.as_tensor(1.0 - self.lambdas[idx], device=state.device)
+        self.sites = torch.as_tensor(self.ref.atoms.positions.ravel(), device=state.device)
+        self.K = torch.as_tensor(self.ref.hessian, device=state.device)
+
+    def drop(self, walkers):
+        keep = np.setdiff1d(np.arange(len(self.scale)), walkers)
+        self.scale = self.scale[keep.tolist()]
+
+    def evaluate_with_model(self, step, state, energy, forces, checkpoint=False, centroids=None):
+        d = state.q[0].reshape(state.W, -1) - self.sites
+        grad = d @ self.K
+        delta = self.ref.energy + 0.5 * (d * grad).sum(1) - energy[0]
+        force = -self.scale[:, None] * (grad + forces[0].reshape(state.W, -1))
+        return self.scale * delta, force.reshape(state.A, 3), None
+
+
+@dataclass
+class CrystalFreeEnergy:
+    """Total Helmholtz free energy, sampling error and contributions in eV per simulation cell.
+
+    `integrand` and `integrand_error` are means of V_model - V_ref and sampling errors at `lambdas`.
+    The classical walkers also retain every sampled difference as `-log["bias"] / (1 - lambda)`.
+    """
+
+    free_energy: float
+    error: float
+    harmonic: float
+    anharmonic: float
+    anharmonic_error: float
+    lambdas: np.ndarray
+    weights: np.ndarray
+    integrand: np.ndarray
+    integrand_error: np.ndarray
+    classical_results: list
+    quantum: QuantumExcess
+
+
+def crystal_free_energy(reference, model, beads, temperature=300.0, *, points=4, mass_points=6, replicas=1,
+                        steps=20000, discard=1000.0, sample_interval=10, timestep=0.5, seed=0, run_dir=None,
+                        checkpoint_interval=0, max_atoms=None, thermostat=None):
+    """Classical harmonic reference + classical anharmonic TI + quantum mass TI at a fixed cell.
+
+    `reference` is a HarmonicCrystal for this model and relaxed geometry. Each quadrature node and replica
+    runs as a walker of a batch. The classical walkers sample the linearly mixed potential at fixed COM.
+    Free translation is restored in the harmonic reference. The quantum excess of a translationally invariant
+    potential is independent of the centroid COM and is sampled with a free centroid. The stages use independent
+    noise streams and resume under `run_dir`. Times are in fs. The default thermostat is PILE-L.
+
+    The result describes one labelled, localized crystal basin in the supplied cell. Symmetry, permutation and
+    disorder multiplicities depend on the chosen physical phase. Converge timestep, quadrature orders, bead
+    count, cell size and sampling independently when comparing polymorphs.
+    """
+    from ase.constraints import FixCom
+    from .driver import pimd
+    from .thermostats import PILE
+
+    if not isinstance(reference, HarmonicCrystal):
+        raise TypeError("reference must be a HarmonicCrystal")
+    points, mass_points = count("points", points), count("mass_points", mass_points)
+    replicas, beads = count("replicas", replicas), count("beads", beads)
+    steps, cadence = count("steps", steps), count("sample_interval", sample_interval)
+    temperature, timestep = positive("temperature", temperature), positive("timestep", timestep)
+    discard = finite("discard", discard)
+    if discard < 0 or discard > (steps // cadence) * cadence * timestep or steps < cadence:
+        raise ValueError("discard and sample_interval must leave production samples")
+    bath = PILE() if thermostat is None else thermostat
+    atoms = reference.atoms.copy()
+    atoms.set_constraint(FixCom())
+    lam, weights = gauss_legendre(points)
+    mix = _HarmonicMix(reference, np.repeat(lam, replicas))
+    options = dict(steps=steps, timestep=timestep, thermostat=bath, max_atoms=max_atoms,
+                   checkpoint_interval=checkpoint_interval)
+    stage = _stages(run_dir, "crystal_free_energy", dict(atoms=atoms, mix=mix.describe(), beads=beads,
+                    mass_points=mass_points, replicas=replicas, temperature=temperature, cadence=cadence,
+                    seed=seed, **options))
+    results = pimd([atoms.copy() for _ in mix.lambdas], model, beads=1, temperature=temperature, seed=seed,
+                   bias=mix, log_interval=cadence, checkpoint_dir=stage("classical"), **options)
+    integrand, errors = [], []
+    for i, node in enumerate(lam):
+        series = []
+        for r in results[i * replicas:(i + 1) * replicas]:
+            if r.failed:
+                raise RuntimeError("a classical integration walker stopped with non-finite energy or force")
+            rows = r.log[r.log["time"] >= discard]
+            series.append(mean_and_error(-rows["bias"] / (1.0 - node)))
+        mean, err = _pooled(series)
+        integrand.append(mean)
+        errors.append(err)
+    anharmonic = float(weights @ integrand)
+    anh_error = float(np.linalg.norm(weights * errors))
+    atoms.set_constraint()
+    quantum = quantum_excess_free_energy(atoms, model, beads, temperature=temperature, points=mass_points,
+                                         replicas=replicas, discard=discard, trajectory_interval=cadence,
+                                         seed=stage_seed(seed, 1), run_dir=stage("quantum"), **options)
+    harmonic = reference.classical_free_energy(temperature)
+    return CrystalFreeEnergy(harmonic + anharmonic + quantum.delta_f, float(np.hypot(anh_error, quantum.error)),
+                             harmonic, anharmonic, anh_error, lam, weights, np.array(integrand), np.array(errors),
+                             results, quantum)
+
+
+@dataclass
+class CrystalGibbsEnergy:
+    """Isotropic Gibbs free energy (eV) on a finite volume grid, sampling error and normalized volume weights."""
+
+    free_energy: float
+    error: float
+    mean_volume: float
+    volumes: np.ndarray
+    volume_weights: np.ndarray
+    helmholtz: np.ndarray
+    helmholtz_errors: np.ndarray
+    reference_volume: float
+    results: list | None = None
+
+
+def integrate_gibbs(volumes, helmholtz, errors, temperature, pressure, *, reference_volume=1.0):
+    """Integrate a fixed-shape Helmholtz free-energy grid to an isotropic Gibbs free energy.
+
+    Composite trapezoidal quadrature approximates the dimensionless partition integral over the supplied
+    bounds, with measure dV/reference_volume and integrand exp[-(F(V)+pV)/kT]. Volumes are in Å³, Helmholtz
+    energies and their independent standard errors in eV per cell, temperature in K, pressure in GPa.
+    The returned volume weights are the derivative of G with respect to the tabulated Helmholtz energies.
+    """
+    V = np.asarray(volumes, dtype=float)
+    F, se = np.asarray(helmholtz, dtype=float), np.asarray(errors, dtype=float)
+    if V.ndim != 1 or len(V) < 2 or not np.isfinite(V).all() or (V <= 0).any() or (np.diff(V) <= 0).any():
+        raise ValueError("volumes must be a strictly increasing grid of at least two finite positive values")
+    if F.shape != V.shape or se.shape != V.shape or not np.isfinite([F, se]).all() or (se < 0).any():
+        raise ValueError("supply one finite Helmholtz energy and nonnegative error per volume")
+    kt = units.kB * positive("temperature", temperature)
+    pressure = finite("pressure", pressure)
+    v0 = positive("reference_volume", reference_volume)
+    spacing = np.diff(V)
+    weights = (np.r_[spacing, 0.] + np.r_[0., spacing]) * 0.5
+    enthalpy = F + pressure * units.GPa * V
+    minimum = enthalpy.min()
+    terms = weights * np.exp(-(enthalpy - minimum) / kt)
+    probability = terms / terms.sum()
+    gibbs = minimum - kt * (np.log(terms.sum()) - np.log(v0))
+    return CrystalGibbsEnergy(float(gibbs), float(np.linalg.norm(probability * se)),
+                             float(probability @ V), V.copy(), probability, F.copy(), se.copy(), v0)
+
+
+def crystal_gibbs_free_energy(references, model, beads, temperature, pressure, *,
+                              reference_volume=1.0, run_dir=None, seed=0, **options):
+    """Run fixed-cell crystal_free_energy independently at each volume, then integrate the volume distribution.
+
+    Supply HarmonicCrystal references in increasing volume order. Relax the internal coordinates in the same
+    phase and calculate the Hessian separately at each cell; their shapes, atoms and masses must match.
+    Use the same volume convention for all phases. Each volume has its own restartable directory and independent
+    random sequence. Increase the bounds and refine the spacing until the finite-grid free energy converges.
+    `options` are the fixed-volume driver's sampling controls. The result includes each fixed-volume calculation.
+    """
+    refs = list(references)
+    if len(refs) < 2 or any(not isinstance(r, HarmonicCrystal) for r in refs):
+        raise ValueError("supply at least two HarmonicCrystal references for the volume integration")
+    volumes = np.array([r.atoms.get_volume() for r in refs])
+    # Validate the thermodynamic state and quadrature grid before sampling.
+    integrate_gibbs(volumes, np.zeros_like(volumes), np.zeros_like(volumes), temperature, pressure,
+                    reference_volume=reference_volume)
+    atoms = refs[0].atoms
+    shape = atoms.cell.array / np.cbrt(volumes[0])
+    for ref, v in zip(refs[1:], volumes[1:]):
+        if not (np.array_equal(atoms.numbers, ref.atoms.numbers)
+                and np.array_equal(atoms.get_masses(), ref.atoms.get_masses())
+                and np.allclose(ref.atoms.cell.array / np.cbrt(v), shape, rtol=1e-8, atol=1e-10)):
+            raise ValueError("volume references must have the same cell shape, atoms and masses")
+    stage = _stages(run_dir, "crystal_gibbs_free_energy",
+                    dict(volumes=volumes, geometries=[array_digest(r.atoms.positions, r.hessian) for r in refs],
+                         beads=beads, temperature=temperature, seed=seed, **options))
+    results = [
+        crystal_free_energy(ref, model, beads, temperature, seed=stage_seed(seed, i+1),
+                            run_dir=stage(f"volume-{i:04d}"), **options)
+        for i, ref in enumerate(refs)
+    ]
+    out = integrate_gibbs(volumes, [r.free_energy for r in results], [r.error for r in results],
+                          temperature, pressure, reference_volume=reference_volume)
+    out.results = results
+    return out

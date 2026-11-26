@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from pathlib import Path
 
 import numpy as np
@@ -38,6 +39,62 @@ PRINT ARG=pt,umbrella.bias STRIDE={STRIDE} FILE={DIR}/COLVAR
 _WINDOWS_FILE = "windows.json"
 
 
+def _proton_template(donor, hydrogen, acceptor):
+    return (PROTON_TRANSFER_TEMPLATE.replace("{DONOR}", str(donor)).replace("{HYDROGEN}", str(hydrogen))
+            .replace("{ACCEPTOR}", str(acceptor)))
+
+
+class _PlumedWindowBias(PlumedBias):
+    """The generated stateless proton-transfer restraint, with analytic cross-window energies."""
+
+    def __init__(self, windows, indices=None):
+        from .cv import DistanceCV
+
+        match = re.search(r"^dh: DISTANCE ATOMS=([1-9]\d*),([1-9]\d*) NOPBC\nah: DISTANCE ATOMS=([1-9]\d*),",
+                          windows.template, re.MULTILINE)
+        if not match or windows.cv != "pt" or windows.template != _proton_template(*match.groups()):
+            raise ValueError("replica exchange requires the generated UmbrellaWindows.proton_transfer restraint")
+        d, h, a = (int(i) - 1 for i in match.groups())
+        self.cv = DistanceCV([(d, h), (a, h)], [1, -1])
+        self._windows = windows
+        self._indices = np.arange(len(windows)) if indices is None else np.asarray(indices)
+        self.at, self.kappa = windows.centres[self._indices], windows.kappa[self._indices]
+        paths = windows.inputs
+        super().__init__([paths[i] for i in self._indices])
+
+    def subset(self, indices):
+        """Fresh CV and PLUMED contexts for the windows assigned to one device."""
+        return _PlumedWindowBias(self._windows, self._indices[indices])
+
+    def setup(self, state, timestep_fs, restart=False, alive=None):
+        import torch
+
+        if min(state.counts()) <= max(self.cv.atoms()):
+            raise ValueError("a walker has fewer atoms than the proton-transfer restraint requires")
+        idx = self._walkers(state, alive)
+        self._at = torch.as_tensor(self.at[idx], device=state.device)
+        self._kappa = torch.as_tensor(self.kappa[idx], device=state.device)
+        super().setup(state, timestep_fs, restart, alive)
+
+    def window_terms(self, state):
+        import torch
+
+        base = torch.as_tensor(state.offsets[:-1], device=state.device)
+        value, _ = self.cv.torch_terms(state.centroid(), base)
+        return value, self._at, self._kappa
+
+    def discard_evaluation(self, step):
+        """Replace this step's calcNoUpdate with one at the accepted coordinates before its single update."""
+        if self.pending != step:
+            raise RuntimeError(f"expected a provisional PLUMED evaluation at step {step}, found {self.pending}")
+        self.pending = None
+
+    def drop(self, walkers):
+        keep = np.setdiff1d(np.arange(len(self._at)), walkers).tolist()
+        self._at, self._kappa = self._at[keep], self._kappa[keep]
+        super().drop(walkers)
+
+
 class UmbrellaWindows:
     """Window inputs under ``run_dir`` (``window_000/plumed.dat`` and so on, plus ``windows.json``).
 
@@ -49,7 +106,7 @@ class UmbrellaWindows:
         Restraint centre of every window (CV units).
     kappa : float or sequence of float
         Force constant(s), eV per CV unit squared.
-    run_dir : path
+    run_dir : str or os.PathLike
         Directory of the windows (made absolute).
     cv : str
         Name of the restrained CV column in the COLVAR files.
@@ -79,8 +136,7 @@ class UmbrellaWindows:
     @classmethod
     def proton_transfer(cls, donor: int, hydrogen: int, acceptor: int, centres, kappa, run_dir, stride: int = 10):
         """Windows on ``d(donor-H) - d(acceptor-H)`` (0-based atom indices) of an isolated molecule."""
-        t = PROTON_TRANSFER_TEMPLATE.replace("{DONOR}", str(donor + 1)).replace("{HYDROGEN}", str(hydrogen + 1)) \
-            .replace("{ACCEPTOR}", str(acceptor + 1))
+        t = _proton_template(donor + 1, hydrogen + 1, acceptor + 1)
         return cls(t, centres, kappa, run_dir, cv="pt", stride=stride)
 
     def __len__(self):
@@ -188,10 +244,11 @@ def umbrella(structures, model, windows: UmbrellaWindows, beads: int, temperatur
         raise ValueError("umbrella windows share one physical temperature")
     ck = windows.run_dir / "checkpoint" if checkpoint_dir is None else checkpoint_dir
     timestep = kwargs.get("timestep", inspect.signature(pimd).parameters["timestep"].default)
+    bias = _PlumedWindowBias(windows) if kwargs.get("exchange") is not None else PlumedBias(windows.inputs)
     windows._record_run({"temperature": float(temperature), "beads": int(beads), "timestep": float(timestep),
                          "checkpoint_dir": str(Path(ck).absolute())})
     return pimd(list(structures), model, beads=beads, temperature=temperature, steps=steps,
-                bias=PlumedBias(windows.inputs), checkpoint_dir=ck, checkpoint_interval=checkpoint_interval, **kwargs)
+                bias=bias, checkpoint_dir=ck, checkpoint_interval=checkpoint_interval, **kwargs)
 
 
 def umbrella_pmf(windows, temperature=None, method: str = "mbar", bins=50, discard: float = 0.0,

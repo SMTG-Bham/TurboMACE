@@ -76,3 +76,27 @@ def test_chunked_checkpoint_restart(monkeypatch, tmp_path):
 def test_sync_interval_must_be_positive(monkeypatch):
     with pytest.raises(ValueError, match="TM_PIMD_SYNC"):
         run(monkeypatch, 0, Atoms("H2", positions=[[0, 0, 0], [0.7, 0, 0]]), HarmonicTrap(1.0), beads=2, steps=2)
+
+
+def test_chunks_with_stress_fixed_atoms_and_pile_g(monkeypatch):
+    """Speculative chunks give the single-step run bit for bit with the centroid-virial stress (#524), fixed atoms
+    (#527) and PILE-G (#530), whose per-step work is on the device."""
+    from ase.constraints import FixAtoms
+
+    from support.pimd_helpers import VolumeEinstein
+
+    g = (np.arange(2) + 0.25) * 2.5
+    sites = np.stack(np.meshgrid(g, g, g, indexing="ij"), -1).reshape(-1, 3)
+    crystal = Atoms("H8", positions=sites, cell=np.eye(3) * 5.0, pbc=True)
+    fixed = Atoms("H4", positions=0.3 * np.arange(4)[:, None] * np.ones(3))
+    fixed.set_constraint(FixAtoms([2, 3]))
+    cases = [([crystal, crystal], VolumeEinstein(1.0, 1.5, sites, crystal.cell.array), dict(log_stress=True)),
+             ([fixed, fixed], HarmonicTrap(1.0), {}),
+             ([fixed, fixed], HarmonicTrap(1.0), dict(thermostat=PILE(tau=10.0, centroid="global")))]
+    for walkers, model, extra in cases:
+        kw = dict(dict(beads=4, temperature=300.0, timestep=0.5, steps=60, seed=3, log_interval=5,
+                       trajectory_interval=5, init="free", thermostat=PILE(tau=20.0)), **extra)
+        one, _ = run(monkeypatch, 1, [w.copy() for w in walkers], model, **kw)
+        many, st = run(monkeypatch, 16, [w.copy() for w in walkers], model, **kw)
+        same(one, many)
+        assert st.chunks > 0

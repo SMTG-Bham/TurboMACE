@@ -47,6 +47,18 @@ Per-structure arguments are split with the structures: a `temperature` list in `
 constraint lists (one per structure) in both drivers. With `return_stats=True`, the statistics come back as a
 dictionary keyed by device. An MD `callback` runs in the devices' worker threads.
 
+## Path-integral walkers
+
+Pass a CUDA `MultiGPU` model to `pimd(structures, multi, beads=16, ...)` or call
+`multi.pimd(structures, beads=16, ...)`. Each independent walker, including its beads, bias and checkpoint,
+stays on one device. Results follow input order. `return_stats=True` returns statistics keyed by device.
+Independent temperature ladders and umbrella exchange groups can occupy different devices. Put each ladder
+or sampling group in `ReplicaExchange(groups=[...])` using indices into the original call. A group and all its
+beads stay on one device. The scheduler balances the total bead-atoms of these indivisible groups. Generated
+PLUMED windows keep their original COLVAR paths, and checkpoints verify the group layout before restarting.
+CPU-backed dispatch tests cover swap decisions, trajectories and PLUMED output. A two-device CUDA test is
+available for hardware qualification.
+
 ## How the work is split
 
 The largest structures are assigned first, each to the device with the fewest atoms so far. Every device

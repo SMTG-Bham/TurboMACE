@@ -20,15 +20,6 @@ def repartition_masses(atoms, hydrogen_mass: float = 3.024, scale: float = 1.2):
     """A copy of ``atoms`` whose hydrogens weigh ``hydrogen_mass`` (amu), the difference taken from the heavy atom each
     is bonded to (:func:`turbomace.constraints.hydrogen_bonds`), so the total mass is unchanged.
 
-    Parameters
-    ----------
-    atoms : ase.Atoms
-        The structure; its current masses (``atoms.get_masses()``, e.g. deuterium already set) are the starting point.
-    hydrogen_mass : float
-        Mass of every bonded hydrogen after repartitioning (default 3.024 amu, three times the standard mass).
-    scale : float
-        Bond cutoff as a multiple of the sum of the covalent radii (default 1.2).
-
     Velocities are kept: when ``atoms`` has momenta (e.g. the result of an earlier run), the copy's momenta are the
     new masses times the old velocities, so the run starts from the same velocities (the kinetic energy changes with
     the masses).
@@ -39,6 +30,15 @@ def repartition_masses(atoms, hydrogen_mass: float = 3.024, scale: float = 1.2):
     (``turbomace.domain_decomposition.io.convert``, ``read_gro``, ``read_pdb``) take per-element masses by default
     or per-atom ones: pass ``masses=repartitioned.get_masses()`` (an array in file order, or a ``.npy`` path) to
     ``read_gro``/``read_pdb``/``convert``. Repartitioning itself needs the structure in memory.
+
+    Parameters
+    ----------
+    atoms : ase.Atoms
+        The structure; its current masses (``atoms.get_masses()``, e.g. deuterium already set) are the starting point.
+    hydrogen_mass : float
+        Mass of every bonded hydrogen after repartitioning (default 3.024 amu, three times the standard mass).
+    scale : float
+        Bond cutoff as a multiple of the sum of the covalent radii (default 1.2).
     """
     from ..constraints.hydrogens import hydrogen_bonds
 

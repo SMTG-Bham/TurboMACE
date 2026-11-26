@@ -37,8 +37,8 @@ def load_model(args):
     return turbomace.load(args.model, device=device, precision=args.precision)
 
 
-def water_box(model, n, temperature=298.15, seed=0):
-    """``n`` randomly oriented water molecules at 1 g/cm^3 (O-O at least 2.6 A apart), relaxed by 2 ps of classical
+def water_box(model, n, temperature=298.15, seed=0, equilibration=4000):
+    """``n`` randomly oriented water molecules at 1 g/cm^3 (O-O at least 2.6 A apart), relaxed by default with 2 ps of classical
     Langevin MD with ``model``."""
     import numpy as np
     from ase import Atoms
@@ -60,7 +60,7 @@ def water_box(model, n, temperature=298.15, seed=0):
         pos.append(w.positions @ np.linalg.qr(rng.normal(size=(3, 3)))[0].T + c)
     box = Atoms(numbers=np.tile(w.numbers, n), positions=np.concatenate(pos), cell=[L] * 3, pbc=True)
     return MD(model, ensemble=NVT(Langevin(friction=0.02)), timestep=0.5, seed=seed).run(
-        [box], steps=4000, temperature=temperature)[0].atoms
+        [box], steps=equilibration, temperature=temperature)[0].atoms
 
 
 def water_rdf(frames, a, b, length, edges):

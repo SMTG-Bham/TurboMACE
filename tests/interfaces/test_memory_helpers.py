@@ -73,7 +73,7 @@ def _cuda_stand_in(monkeypatch, limit):
     calls, log = [], []
     monkeypatch.setattr(torch.cuda, "empty_cache", lambda: log.append("cache"))
 
-    def chunk(atoms_list, forces, stress, node_energy):
+    def chunk(atoms_list, forces, stress, node_energy, atom_virial=False):
         calls.append([a.info["i"] for a in atoms_list])
         if sum(len(a) for a in atoms_list) > limit:
             raise torch.cuda.OutOfMemoryError("CUDA out of memory. Tried to allocate 2.00 GiB")

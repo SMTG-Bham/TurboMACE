@@ -268,16 +268,6 @@ def test_force_only_retry_after_oom():
         BeadForces(tiny, state, max_atoms=10_000)(state)
 
 
-def test_polar_models_and_partial_pbc_are_rejected():
-    from ase.build import molecule
-
-    trap = HarmonicTrap(1.0)
-    trap.is_polar = True
-    state = state_from([molecule("H2O")], P=2)
-    with pytest.raises(NotImplementedError, match="polar"):
-        BeadForces(trap, state)
-
-
 def test_hip_models_are_rejected():
     """A HIP model raises instead of falling through to the CPU-tensor path, unqualified (#355, #269)."""
     from ase.build import molecule
@@ -319,7 +309,11 @@ def test_top_level_namespace_is_the_user_api():
         "PlumedBias", "UmbrellaWindows", "umbrella", "umbrella_pmf", "PMF", "free_energy_profile", "read_colvar",
         "mean_and_error", "statistical_inefficiency", "subsample", "isotope_free_energy", "IsotopeTI", "isotope_fep",
         "IsotopeFEP", "rpmd", "RPMDCorrelation", "rpmd_rate", "RPMDRate", "PIMDFrame", "read_trajectory",
-        "replica_mean", "CartesianCV", "DistanceCV", "spectrum"}
+        "replica_mean", "CartesianCV", "DistanceCV", "spectrum", "kinetic_isotope_effect", "KineticIsotopeEffect",
+        "CentroidBarostat", "quantum_excess_free_energy", "QuantumExcess",
+        "ReplicaExchange", "instanton_rate", "InstantonRate", "instanton_splitting", "InstantonSplitting",
+        "PIGLET", "HMA", "HarmonicEstimates", "HarmonicCrystal", "CrystalFreeEnergy", "CrystalGibbsEnergy",
+        "crystal_free_energy", "crystal_gibbs_free_energy", "IsotopeTransmission"}
     assert all(hasattr(tp, name) for name in tp.__all__)
     for name in ("BeadForces", "RingPolymerState", "transform", "PIMDConfig", "mbar", "wham", "FIELDS", "mass_path",
                  "autocorrelation", "latest_checkpoint", "PROTON_TRANSFER_TEMPLATE", "thermostat_from_dict",
@@ -363,3 +357,52 @@ def test_ipi_client_arguments():
             serve(object(), atoms, **kw)
     with pytest.raises(SystemExit):
         main(["--help"])
+
+
+def test_ipi_stress_is_the_name_and_virial_its_alias(monkeypatch):
+    """``serve(stress=)`` is ``compute``'s name for the option; ``virial=`` stays as an alias, and the two may not
+    disagree (#477)."""
+    import ase.calculators.socketio as socketio
+    from ase import Atoms
+
+    from support.helpers import make_model
+    from turbomace import load
+    from turbomace.export.mace_export import export_model
+    from turbomace.ipi import serve
+
+    seen = []
+
+    class Client:
+        def __init__(self, **kw):
+            pass
+
+        def irun(self, atoms, use_stress):
+            seen.append(use_stress)
+            return iter(())
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(socketio, "SocketClient", Client)
+    tm = load(export_model(make_model()), radial="exact")
+    box = Atoms("H2", positions=[[0, 0, 0], [0.7, 0, 0]], cell=[5, 5, 5], pbc=True)
+    for kw, expected in (({}, True), ({"stress": False}, False), ({"virial": False}, False),
+                         ({"stress": True, "virial": True}, True)):
+        serve(tm, box, unixsocket="x", **kw)
+        assert seen[-1] is expected, kw
+    serve(tm, Atoms("H2", positions=[[0, 0, 0], [0.7, 0, 0]]), unixsocket="x")
+    assert seen[-1] is False  # not periodic
+    with pytest.raises(ValueError, match="disagree"):
+        serve(tm, box, unixsocket="x", stress=True, virial=False)
+
+
+def test_pimd_auto_skin_is_the_default_skin():
+    """``pimd(skin="auto")`` takes the same type as every other front end and gives the bead-aware 1.0 (#476)."""
+    from turbomace.pimd import pimd
+
+    auto = pimd(argon_cluster(), LJModel(), beads=2, steps=3, timestep=1.0, log_interval=1, skin="auto")
+    default = pimd(argon_cluster(), LJModel(), beads=2, steps=3, timestep=1.0, log_interval=1)
+    assert auto.config["skin"] == default.config["skin"] == 1.0
+    np.testing.assert_array_equal(auto.beads, default.beads)
+    with pytest.raises(ValueError, match="'auto' or a finite"):
+        pimd(argon_cluster(), LJModel(), beads=2, steps=1, skin="wide")

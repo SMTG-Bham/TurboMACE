@@ -849,7 +849,13 @@ Lowered lower_parsed(const J& prog, const TensorLookup& lookup, bool fuse) {
           {"auto", 0}, {"realspace", 1}, {"pbc", 2}, {"slab", 3}, {"mixed_periodic", 4}, {"molecule_in_box", 5}};
       const auto mode = kModes.find(a.at("mode").s());
       if (mode == kModes.end()) throw std::runtime_error("tmace: unknown pbc_handling " + a.at("mode").s());
-      B.i1("mode", mode->second);
+      // the cell of an open system under 'pbc' / 'slab' (#511): "box" (mace-torch's box around the atoms; also when
+      // the attribute is missing, as in files written before) or "given" (the structure's cell): flag 8 of the code
+      // (polar::H_OPEN_BOX)
+      const std::string open_cell = a.has("open_cell") ? a.at("open_cell").s() : std::string("box");
+      if (open_cell != "box" && open_cell != "given")
+        throw std::runtime_error("tmace: polar open_cell must be 'box' or 'given', not " + open_cell);
+      B.i1("mode", mode->second | (open_cell == "box" ? 8 : 0));
       B.i1("multipoles_l", a.at("multipoles_l").i());
       B.i1("field_l", a.at("field_l").i());
       for (const char* key : {"kspace_cutoff", "field_constant", "density_width", "rs_feat_offset",

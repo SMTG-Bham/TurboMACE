@@ -31,6 +31,7 @@
 #define TM_KERNEL_CACHE_POSIX 1
 #endif
 
+#include "cuda_nvrtc.hpp"
 #include "turbomace/env.hpp"
 
 namespace turbomace::cuda_detail::kernel_cache {
@@ -157,7 +158,7 @@ inline Key make_key(const std::string& source, const char* name, const char* con
   const uint32_t fmt = kFormat;
   h.field(&fmt, sizeof fmt);
   int major = 0, minor = 0;
-  nvrtcVersion(&major, &minor);
+  if (const cuda_detail::NvrtcApi* api = cuda_detail::nvrtc_api()) api->version(&major, &minor);
   const int32_t ver[2] = {major, minor};
   h.field(ver, sizeof ver);
   h.field(name);

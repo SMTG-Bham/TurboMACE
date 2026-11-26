@@ -59,6 +59,7 @@ geometry and the objective (``step(..., ctx=)``), for methods that need the atom
 from __future__ import annotations
 
 import copy
+import os
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -433,7 +434,7 @@ class LBFGS(Optimizer):
 
     mps_state = True
     tags = {"s": "hist_row", "y": "hist_row", "rho": "hist_sys", "gamma": "hist_sys",
-            "valid": "hist_sys", "prev_x": "row", "prev_g": "row", "has_prev": "sys"}
+            "valid": "hist_sys", "head": "sys", "prev_x": "row", "prev_g": "row", "has_prev": "sys"}
     params = ("maxstep", "memory", "alpha")
 
     def __init__(self, maxstep=0.2, memory=20, alpha=70.0):
@@ -447,16 +448,43 @@ class LBFGS(Optimizer):
         return {"s": z((self.m, n_rows, 3)), "y": z((self.m, n_rows, 3)), "rho": z((self.m, n_sys)),
                 "gamma": z((self.m, n_sys)),
                 "valid": torch.zeros((self.m, n_sys), dtype=torch.bool, device=like.device),
+                "head": torch.zeros(n_sys, dtype=torch.int64, device=like.device),
                 "prev_x": z((n_rows, 3)), "prev_g": z((n_rows, 3)),
                 "has_prev": torch.zeros(n_sys, dtype=torch.bool, device=like.device)}
 
     def step(self, st, lay, x, f, live):
-        # history slots are kept newest first (slot 0 is the pair added by this step), so the step is the same
-        # computation every time and can replay as a CUDA graph (W4; before, a rotating head picked the slots)
-        keys = ("s", "y", "rho", "gamma", "valid", "prev_x", "prev_g", "has_prev")
-        out = _layout_call(_lbfgs_core, lay, tuple(st[k] for k in keys), x, f, live, (self.h0, self.maxstep))
+        # the history is a ring per system (slot head - 1 newest); every step writes its pair into the oldest slot,
+        # so the step is the same computation every time and can replay as a CUDA graph (W4). Large batches
+        # (_lbfgs_lean) write the ring in place and run directly: no graph copies of the history (#499)
+        keys = ("s", "y", "rho", "gamma", "valid", "head", "prev_x", "prev_g", "has_prev")
+        state = tuple(st[k] for k in keys)
+        if _lbfgs_lean(x.shape[0]):
+            out = _lbfgs_core_inplace(lay, state, x, f, live, (self.h0, self.maxstep))
+        else:
+            out = _layout_call(_lbfgs_core, lay, state, x, f, live, (self.h0, self.maxstep))
         st.update(zip(keys, out[:-1]))
         return out[-1]
+
+    def work_vectors(self, rows):
+        """Row vectors of device memory the state and a step take (:func:`turbomace._driver_graph.
+        optimizer_work_bytes`), or ``None`` for the generic estimate: the lean step (#499) keeps the 2 m history
+        vectors, prev_x and prev_g, and up to 16 vectors of temporaries and step inputs at its peak."""
+        return 2 * self.m + 2 + _LBFGS_LEAN_TEMPS if _lbfgs_lean(rows) else None
+
+
+# L-BFGS steps on this many rows or more write the history ring in place and run without a CUDA graph (#499): the
+# graph's static copies of the history, its outputs and their clones were ~130 row vectors per step beside the 2 m
+# of history (6.75 GB at 2.16M atoms), and at this size the step's ~400 launches are a few ms against seconds of
+# engine time. TM_LBFGS_LEAN=0: never (the graphed path at every size), =1: at every size (tests).
+_LBFGS_LEAN_ROWS = 1 << 20
+_LBFGS_LEAN_TEMPS = 16  # measured at 2.16M rows: peak 58.5 row vectors with the 42 of state (job 62856706)
+
+
+def _lbfgs_lean(rows):
+    v = os.environ.get("TM_LBFGS_LEAN", "").strip()
+    if v in ("0", "1"):
+        return v == "1"
+    return rows >= _LBFGS_LEAN_ROWS
 
 
 def _layout_call(core, lay, *args):
@@ -485,14 +513,14 @@ def _padded_call(core, lay, state, x, f, live, p):
     R, S = x.shape[0], lay.n_sys
     Rb, Sb = bucket(R, ROW_STEPS), bucket(S + 1, SYS_STEPS)
     row_sys = torch.cat([lay.row_sys, lay.row_sys.new_full((Rb - R,), Sb - 1)])
-    hs, hy, hrho, hgamma, hvalid, prev_x, prev_g, has_prev = state
+    hs, hy, hrho, hgamma, hvalid, head, prev_x, prev_g, has_prev = state
     st = (pad0(hs, Rb, dim=1), pad0(hy, Rb, dim=1), pad0(hrho, Sb, dim=1), pad0(hgamma, Sb, dim=1),
-          pad0(hvalid, Sb, dim=1), pad0(prev_x, Rb), pad0(prev_g, Rb), pad0(has_prev, Sb))
+          pad0(hvalid, Sb, dim=1), pad0(head, Sb), pad0(prev_x, Rb), pad0(prev_g, Rb), pad0(has_prev, Sb))
     out = _graphed_core(core, row_sys, Sb, lay.padded_plan(R, Rb, Sb), st, pad0(x, Rb), pad0(f, Rb), pad0(live, Sb),
                         p)
-    hs, hy, hrho, hgamma, hvalid, prev_x, prev_g, has_prev, dr = out
-    return (hs[:, :R], hy[:, :R], hrho[:, :S], hgamma[:, :S], hvalid[:, :S], prev_x[:R], prev_g[:R], has_prev[:S],
-            dr[:R])
+    hs, hy, hrho, hgamma, hvalid, head, prev_x, prev_g, has_prev, dr = out
+    return (hs[:, :R], hy[:, :R], hrho[:, :S], hgamma[:, :S], hvalid[:, :S], head[:S], prev_x[:R], prev_g[:R],
+            has_prev[:S], dr[:R])
 
 
 def _flat(args):
@@ -518,50 +546,67 @@ def _graphed_core(core, row_sys, n_sys, *args):
     return _graphed_flat(core, row_sys, n_sys, shape, *_flat(args))
 
 
-def _lbfgs_core(lay, state, x, f, live, p):
-    """One L-BFGS step (pure; history newest first): the new state and the step."""
-    hs, hy, hrho, hgamma, hvalid, prev_x, prev_g, has_prev = state
+def _lbfgs_ring(lay, state, x, f, live, p, inplace):
+    """One L-BFGS step on per-system history rings: the new state and the step. The step's pair goes into each
+    system's oldest slot (``head``) and the two-loop recursion (:func:`_two_loop`) reads the slots newest first, the
+    same sums in the same order as the shifted history before #499, so the same bits. ``inplace``: the ring is
+    written in place (the write is the same on a retry of the same step, so a retry after running out of memory
+    stays correct); otherwise the state is copied first and the function is pure (graph replay)."""
+    hs, hy, hrho, hgamma, hvalid, head, prev_x, prev_g, has_prev = state
     h0, maxstep = p
+    m = hs.shape[0]
     g = -f
     s, y = x - prev_x, g - prev_g
     sy, yy = lay.sdot(s, y), lay.sdot(y, y)
     ok = live & has_prev & (sy > CURVATURE_EPS)
     rho = torch.where(ok, 1.0 / torch.where(ok, sy, torch.ones_like(sy)), 0.0)
     gam = torch.where(ok, sy / yy.clamp_min(1e-300), 0.0)
-    hs = torch.cat([s[None], hs[:-1]])
-    hy = torch.cat([y[None], hy[:-1]])
-    hrho = torch.cat([rho[None], hrho[:-1]])
-    hgamma = torch.cat([gam[None], hgamma[:-1]])
-    hvalid = torch.cat([ok[None], hvalid[:-1]])
-    m = hs.shape[0]
-    q = g.clone()
-    alphas = []
-    for j in range(m):  # newest first
-        a = torch.where(hvalid[j], hrho[j] * lay.sdot(hs[j], q), 0.0)
-        alphas.append(a)
-        q = q - lay.rows(a) * hy[j]
+    if not inplace:
+        hs, hy, hrho, hgamma, hvalid = (t.clone() for t in (hs, hy, hrho, hgamma, hvalid))
+    rows = torch.arange(x.shape[0], device=x.device)
+    sysi = torch.arange(head.shape[0], device=x.device)
+    kr = head[lay.row_sys]
+    hs[kr, rows] = s
+    hy[kr, rows] = y
+    del s, y, kr
+    hrho[head, sysi] = rho
+    hgamma[head, sysi] = gam
+    hvalid[head, sysi] = ok
+    head = (head + 1) % m
     gamma = torch.full_like(sy, h0)
-    for j in reversed(range(m)):  # oldest to newest: the newest valid pair wins
-        gamma = torch.where(hvalid[j], hgamma[j], gamma)
-    r = lay.rows(gamma) * q
-    for j in reversed(range(m)):
-        b = torch.where(hvalid[j], hrho[j] * lay.sdot(hy[j], r), 0.0)
-        r = r + lay.rows(alphas[j] - b) * hs[j]
+    for i in reversed(range(m)):  # oldest to newest: the newest valid pair wins
+        j = (head - 1 - i) % m
+        gamma = torch.where(hvalid[j, sysi], hgamma[j, sysi], gamma)
+    r = _two_loop(lay, hs, hy, hrho, hvalid, head, g, lambda q: lay.rows(gamma) * q, lean=inplace)
     dr = cap_rows(lay, -r, maxstep) * lay.rows(live)
+    del r
     lv = lay.rows(live)
     prev_x = torch.where(lv, x, prev_x)
     prev_g = torch.where(lv, g, prev_g)
     has_prev = has_prev | live
-    return hs, hy, hrho, hgamma, hvalid, prev_x, prev_g, has_prev, dr
+    return hs, hy, hrho, hgamma, hvalid, head, prev_x, prev_g, has_prev, dr
 
 
-def _two_loop(lay, s, y, rho, valid, head, g, h0):
+def _lbfgs_core(lay, state, x, f, live, p):
+    """One pure L-BFGS step (:func:`_lbfgs_ring` on a copy of the history; replayed as a CUDA graph)."""
+    return _lbfgs_ring(lay, state, x, f, live, p, False)
+
+
+def _lbfgs_core_inplace(lay, state, x, f, live, p):
+    """One L-BFGS step writing the history in place, run directly (large batches, :func:`_lbfgs_lean`)."""
+    return _lbfgs_ring(lay, state, x, f, live, p, True)
+
+
+def _two_loop(lay, s, y, rho, valid, head, g, h0, lean=False):
     """``H g`` by the L-BFGS two-loop recursion (Nocedal and Wright, Algorithm 7.4) over per-system ring buffers:
     ``s``, ``y`` ``[m, R, 3]`` and ``rho``, ``valid`` ``[m, S]`` hold the pairs of every system, its newest in slot
     ``head - 1`` (mod ``m``); invalid slots are skipped. ``h0(q)`` applies the initial inverse Hessian.
 
-    Used by :class:`~turbomace.relax.LBFGSLineSearch` and :class:`~turbomace.relax.PreconLBFGS`; :func:`_lbfgs_core`
-    (shifted history, graph-captured) and GPMin keep their own recursions."""
+    ``lean``: the second loop gathers each slot's rows again instead of keeping the first loop's gathers (2 m row
+    vectors of temporaries fewer; the same values, so the same bits).
+
+    Used by :class:`LBFGS`, :class:`~turbomace.relax.LBFGSLineSearch` and :class:`~turbomace.relax.PreconLBFGS`;
+    GPMin keeps its own recursion."""
     m = s.shape[0]
     rows = torch.arange(g.shape[0], device=g.device)
     sysi = torch.arange(head.shape[0], device=g.device)
@@ -574,9 +619,13 @@ def _two_loop(lay, s, y, rho, valid, head, g, h0):
         vj, rj = valid[j, sysi], rho[j, sysi]
         aj = torch.where(vj, rj * lay.sdot(sj, q), torch.zeros_like(rj))
         q = q - lay.rows(aj) * yj
-        slots.append((sj, yj, vj, rj, aj))
+        slots.append((None, None, jr, vj, rj, aj) if lean else (sj, yj, jr, vj, rj, aj))
+        del sj, yj
     r = h0(q)
-    for sj, yj, vj, rj, aj in reversed(slots):  # oldest first
+    del q
+    for sj, yj, jr, vj, rj, aj in reversed(slots):  # oldest first
+        if sj is None:
+            sj, yj = s[jr, rows], y[jr, rows]
         b = torch.where(vj, rj * lay.sdot(yj, r), torch.zeros_like(rj))
         r = r + lay.rows(aj - b) * sj
     return r

@@ -16,8 +16,9 @@
 namespace turbomace {
 TM_PREC_BEGIN
 
-static int check(int64_t m, int64_t n, int ns, bool with_bias, bool acc, std::mt19937& rng) {
-  const int64_t Ks[3] = {37, 128, 1};
+// k0 > 0: the first source has k0 inputs (weights above lin::kWideBytes take the wide row blocks)
+static int check(int64_t m, int64_t n, int ns, bool with_bias, bool acc, std::mt19937& rng, int64_t k0 = 0) {
+  const int64_t Ks[3] = {k0 > 0 ? k0 : 37, 128, 1};
   std::uniform_real_distribution<double> uni(-1.0, 1.0);
   auto fill = [&](std::vector<real>& v) {
     for (auto& a : v) a = real(uni(rng));
@@ -86,7 +87,7 @@ static int check(int64_t m, int64_t n, int ns, bool with_bias, bool acc, std::mt
   for (int64_t r = 0; r <= m; ++r) each.push_back(r);
   if (split(each)) ++bad;
   for (int64_t c = 1; c < m; ++c)
-    if (split({0, c, m})) ++bad;
+    if ((k0 == 0 || c % 7 == 1) && split({0, c, m})) ++bad;
   if (bad)
     std::printf("m %lld, n %lld, %d sources, bias %d, acc %d: %d wrong values\n", (long long)m, (long long)n, ns,
                 int(with_bias), int(acc), bad);
@@ -108,6 +109,14 @@ static int run() {
           ++shapes;
           bad += check(m, n, ns, bf & 1, bf & 2, rng);
         }
+  // weights above kWideBytes (1280 x 131 in fp64, 1280 x 259 in fp32; as the edge MLP's 256 x 1280 layer and its
+  // transpose): blocks of kMCWide rows, the same sums
+  for (int64_t m : {int64_t(7), lin::kMCWide + 5})
+    for (int ns = 1; ns <= 2; ++ns)
+      for (int bf = 0; bf < 4; ++bf) {
+        ++shapes;
+        bad += check(m, int64_t(1024 / sizeof(real)) + 3, ns, bf & 1, bf & 2, rng, 1280);
+      }
   std::printf("%d shapes, %d failures (%d-byte reals, %d lanes, %d x %d-vector tile)\n", shapes, bad,
               int(sizeof(real)), lin::kW, lin::kMR, lin::kNV);
   return bad ? 1 : 0;

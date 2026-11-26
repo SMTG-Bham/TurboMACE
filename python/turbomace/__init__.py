@@ -20,11 +20,14 @@ TurboMACEWarning
     Warning category for slower fallbacks and unmet spline-accuracy targets.
 next_graph_version
     Process-wide source of neighbour-graph versions, for code that builds graphs itself and reuses them.
+set_cuda_allocator
+    Allocate the CUDA engines' device buffers with ``cudaMalloc`` (default) or PyTorch's caching allocator.
 """
 
 import atexit as _atexit
 import sys as _sys
 
+from ._cuda_alloc import set_cuda_allocator
 from ._graph_version import next_graph_version
 from ._warn import TurboMACEWarning
 from .dispersion import Dispersion
@@ -44,6 +47,7 @@ def _drain_nvrtc():
 _atexit.register(_drain_nvrtc)
 
 __all__ = ["Dispersion", "Graph", "MultiGPU", "Program", "TurboMACE", "TurboMACEWarning", "load", "next_graph_version",
+           "set_cuda_allocator",
            "SumModel", "Electrostatics", "Vibrations", "VibrationResult", "VibrationStats", "Phonons", "PhononResult", "PhononStats"]
 __version__ = "0.1.0"
 

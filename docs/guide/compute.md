@@ -1,7 +1,7 @@
 # Energies, forces and stress
 
-HIP host-array calls reuse engine-owned species, system and edge-index uploads after a successful nonnegative graph generation. New host array addresses do not invalidate identical version/count metadata. Increment `version` when topology values change; negative versions rebuild every call. Positions and Cartesian shifts always upload, including shifts changed by a new cell. Binding shape/type checks still run. Errors, workspace release and resident/prepared entry invalidate upload readiness; the next host call restages topology. Feature updates and requested-output changes do not reuse geometry or outputs. The host call still waits for all transfers/evaluation before returning. #218 passes MI210 correctness/copy and default regression checks; minimal reversed-order whole-call confirmation also passes. See the [measurement report](../../bench/baselines/hip-host-uploads-2026-11/REPORT.md).
-MI210 validation scope and measured costs: [integrated qualification report](../../bench/baselines/hip-resident-tiling-dispersion-2026-11/REPORT.md).
+HIP host-array calls reuse engine-owned species, system and edge-index uploads after a successful nonnegative graph generation. New host array addresses do not invalidate identical version/count metadata. Increment `version` when topology values change; negative versions rebuild every call. Positions and Cartesian shifts always upload, including shifts changed by a new cell. Binding shape/type checks still run. Errors, workspace release and resident/prepared entry invalidate upload readiness; the next host call restages topology. Feature updates and requested-output changes do not reuse geometry or outputs. The host call still waits for all transfers/evaluation before returning. #218 passes MI210 correctness/copy and default regression checks; minimal reversed-order whole-call confirmation also passes. See the [measurement report](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/hip-host-uploads-2026-11/REPORT.md).
+MI210 validation scope and measured costs: [integrated qualification report](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/hip-resident-tiling-dispersion-2026-11/REPORT.md).
 
 
 Qualified on MI210 (#214/#228/#230), HIP host-array engines expose `tile_rows=0` (untiled) or a positive receiver-row limit. `auto_tile` stays false and rejects true. `keep_tiles=-1` selects retained backward values from available memory, `0` replays them and `1` forces retention. `lazy_tile_lists=0` builds lists eagerly; `1` rebuilds each receiver tile on demand. Its automatic value `-1` is rejected. These controls require the arena planner (`TM_PLAN` enabled); the default remains untiled.
@@ -152,7 +152,7 @@ the normal arena planner (`TM_PLAN=0` disables checkpoint replay). Automatic dec
 are cached for an unchanged graph size; setting `auto_checkpoint` again or calling
 `release_workspace()` refreshes the decision after external memory use changes. This trades
 recomputation for a smaller live node arena, while graph and exact-radial buffers still need
-device memory. The [MI210 checkpoint report](../../bench/baselines/hip-checkpoint-2026-11/REPORT.md)
+device memory. The [MI210 checkpoint report](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/hip-checkpoint-2026-11/REPORT.md)
 records the replay cost and the memory saved on synthetic cases (not whole-device VRAM savings); the default-off
 warm 3% gate passes. MI210 speed figures are left out of these pages until they are measured again (#366).
 
@@ -216,7 +216,9 @@ MACE-OMAT-0).
 element appearing later does not trigger a rebuild. It does not make anything faster. On the CPU and on CUDA, a
 structure with a new element no longer rebuilds the tables of the pairs it already has: only the
 new pairs are built, and the tables are bit-identical to a full rebuild (`TM_TABLE_INCR=0` rebuilds
-everything).
+everything). This is the host build: on CUDA the tables are built on the GPU by default (#507; fast enough to build
+all of them again, at rounding-level differences from the host build's values), and `TM_TABLE_DEVICE=0` selects the
+host build with the reuse.
 On the CPU the old rows are copied into the new tables in the order they are stored, and on Linux the memory of the old rows already copied (or not kept) goes back to the system as the copy proceeds, so the peak of such a call is about the larger of the old and the new tables plus 64 MB, not their sum (`spline_mem_budget` is checked against the new tables; `TM_TABLE_RELEASE=0` keeps the old rows until the copy ends, as before #507; on other systems both are held during the copy). On CUDA the host peak of such a call is set by the host copy of the device layout, as before.
 
 ## Compute one structure
@@ -259,11 +261,21 @@ it ({doc}`interfaces`).
 | `forces` | `forces=True` (default) | `(N, 3)` | eV/Å |
 | `stress` | `stress=True` (default) | `(3, 3)` | eV/Å³ |
 | `node_energy` | `node_energy=True` | `(N,)` | eV |
+| `atom_virial` | `atom_virial=True` | `(N, 3, 3)` | eV |
 | `charges`, `dipoles`, `dipole` | polar models ({doc}`polar`) | `(N,)`, `(N, 3)`, `(3,)` | e, e Å, e Å |
 
 The stress is zero for a structure that is not periodic in all three directions. Its sign follows
 ASE: positive stress means the cell wants to shrink. `model.compute(atoms, forces=False,
 stress=False)` returns the energy alone.
+
+**Per-atom virials.** `atom_virial=True` (also in `compute_graph` and `compute_torch`) returns each atom's share
+of `dE/dstrain`: every bond's symmetrised `vec ⊗ dE/dvec` goes half to each of its two atoms (the convention of
+LAMMPS `compute stress/atom` and of mace-torch's atomic stresses, times the volume). The atoms of a structure sum to
+its `stress` times the cell volume when it is periodic in all three directions; for other structures they are
+still returned and sum to `dE/dstrain`. Divided by the volume they are ASE's per-atom stresses
+(`atoms.get_stresses()` with the ASE calculator, {doc}`interfaces`). They are computed only when asked for and leave
+the other outputs unchanged. CPU and CUDA models only: polar models (the long-range strain terms belong to no atom)
+and models with a dispersion correction raise `ValueError`, Metal and HIP models `NotImplementedError`.
 
 ### Reusing the neighbour list between calls
 
@@ -298,8 +310,8 @@ print(res["forces"].shape)           # (8 + 27 + 64) * 4 atoms, 3
 ```
 
 A list (or any iterable) of structures is evaluated as one batch: `energy` has shape `(S,)`,
-`stress` `(S, 3, 3)` (and a polar model's `dipole` `(S, 3)`), and `forces` and `node_energy` (and `charges`,
-`dipoles`) are concatenated over the atoms in input order. To split them per structure:
+`stress` `(S, 3, 3)` (and a polar model's `dipole` `(S, 3)`), and `forces`, `node_energy` and `atom_virial`
+(and `charges`, `dipoles`) are concatenated over the atoms in input order. To split them per structure:
 
 ```python
 import numpy as np
