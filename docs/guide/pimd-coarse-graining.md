@@ -57,3 +57,35 @@ primitive weights `[1, 0, ...]` on held-out samples at that bead position. Harmo
 weights from equation 6 give a constant label at fixed bead position. This estimator
 trains a single-replica PMF. The centroid export above uses the force conjugate to the
 centroid coordinate. [Kapil (2026)](https://arxiv.org/html/2610.32652)
+
+## Cost of generating the centroid force on the fly
+
+`python -m bench.pimd_adiabatic_cost` evaluates the harmonic test for the adiabatic
+scheme proposed in issue #539. It propagates each mode's two-by-two position and
+momentum covariance to the exact steady state of the *discrete* integrator. Its
+reference includes both the physical harmonic curvature and the rescaled spring;
+the fictitious mass and friction use the chosen separation frequency Ω. This test
+covers the normal-mode splitting error without sampling or force timing.
+[Zeng and Manolopoulos, Appendix A](https://arxiv.org/html/2607.06414)
+
+For a 3600 cm⁻¹ stretch, 32 Eco beads, T = 100 K and Tₑ = 600 K, the following are the
+largest internal-mode position variance errors across the beads' normal modes. Each
+step counts one production force batch with all 32 beads. Startup, training and
+equilibration are excluded.
+
+| Ω (cm⁻¹) | dt (fs) | OBABO exact | BCOCB Cayley | Batches/ps | Bead evaluations/ps |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 40,000 | 0.01 | 1.68% | 0.033% | 100,000 | 3,200,000 |
+| 40,000 | 0.05 | 70.4% | 0.82% | 20,000 | 640,000 |
+| 40,000 | 0.10 | unstable | unstable | 10,000 | 320,000 |
+| 20,000 | 0.10 | 70.4% | 0.82% | 10,000 | 320,000 |
+| 10,000 | 0.25 | 182% | 1.29% | 4,000 | 128,000 |
+
+At the paper's Ω the 0.05 fs BCOCB step still costs five times the bead evaluations
+of 32-bead TRPMD at 0.25 fs. Production on a trained centroid potential at 0.25 fs
+takes 4,000 baseline and 4,000 correction evaluations/ps, shared across no beads.
+The one-time PIMD training and fitting costs and the cost per batched call determine
+the wall-time crossover. At smaller Ω the harmonic centroid decouples identically,
+so this test cannot establish adiabatic separation for anharmonic water. An
+anharmonic, matched-accuracy spectrum and timing comparison remain necessary
+before adding a production driver.
