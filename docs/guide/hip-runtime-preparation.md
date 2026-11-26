@@ -137,6 +137,9 @@ python scripts/hip/qualify_pimd.py --model MACE-OFF23_small.tmace --device hip:0
 ```
 
 CPU PIMD samples two short four-bead trajectories, one isolated and one periodic.
+It repeats the run from a midpoint checkpoint and requires identical bead paths,
+momenta, logs and per-atom kinetic energies. Use `--device cpu` to run this
+reference check on a machine without an AMD GPU.
 The runner checks each native HIP energy and force against the same bead evaluated
 alone in CPU fp64. It also compares mean potential, centroid force and per-atom
 centroid-virial kinetic energy with the CPU trajectory. It reverses bead and walker

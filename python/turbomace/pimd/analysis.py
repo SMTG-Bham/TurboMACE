@@ -95,6 +95,10 @@ def mbar(u_kn, N_k, tol: float = 1e-10, max_iter: int = 200):
     def objective(f):
         return np.sum(_logsumexp((logN + f)[:, None] - uk, axis=0)) - np.dot(Nk, f)
 
+    if len(keep) == 1:
+        # One sampled window fixes its own gauge; the remaining states only need reweighting.
+        logd = logN[0] - uk[0]
+        return -_logsumexp(-u - logd, axis=1), -logd
     f = np.zeros(len(keep))
     for _ in range(10):  # self-consistent warm start
         _, logd = parts(f)

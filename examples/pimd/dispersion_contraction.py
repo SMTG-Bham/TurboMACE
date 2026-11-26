@@ -5,6 +5,7 @@
 The default is four walkers of 1 ps each, discarding the first quarter. Output includes the potential and
 centroid-virial kinetic energy per molecule and intermolecular, bead-resolved O-O, O-H and H-H RDFs for each
 walker. Corresponding walkers use the same starting box and noise stream in each run.
+Use --fixed-paths to evaluate paired force and estimator differences on new short base-model paths.
 """
 
 import json
@@ -19,6 +20,42 @@ else:
     from _common import load_model, parser, water_box, water_rdf
 
 
+def screen_path(run, base, full, cases, molecules, max_atoms=None):
+    """Compare each contraction with full D3 on the same continuous final bead coordinates."""
+    import torch
+    from turbomace.pimd.config import array_digest
+    from turbomace.pimd.estimators import kinetic_cv_atoms
+    from turbomace.pimd.forces import path_forces
+    from turbomace.pimd.state import RingPolymerState
+
+    atoms, path = run.atoms, run.beads
+    temperature = run.config["temperature"][run.config["structure_ids"].index(run.structure_id)]
+    st = RingPolymerState.build([atoms.positions], [atoms.numbers], [atoms.get_masses()], [atoms.cell.array],
+                                [atoms.pbc.all()], [run.structure_id], [temperature], len(path),
+                                torch.device(base.device) if base.is_cuda else torch.device("cpu"))
+    st.q.copy_(torch.as_tensor(path, device=st.device))
+    spread = float((st.q - st.centroid()).square().sum(-1).mean().sqrt())
+    if not np.isfinite(spread) or spread <= 1e-10:
+        raise ValueError("the contraction screen needs a finite, noncollapsed path")
+    reference = path_forces(full, st, [atoms], max_atoms=max_atoms)
+    energy, force, _ = reference(st, rebuild=True)
+    e_ref, f_ref = energy.mean(), force.clone()
+    k_ref = kinetic_cv_atoms(st, f_ref).sum()
+    del reference, energy, force
+    differences = {}
+    for p2 in cases:
+        adapter = path_forces(base, st, [atoms], (full, p2), max_atoms=max_atoms)
+        energy, force, _ = adapter(st, rebuild=True)
+        differences[str(p2)] = dict(
+            potential_meV_per_molecule=float(energy.mean() - e_ref) * 1000 / molecules,
+            kinetic_cv_meV_per_molecule=float(kinetic_cv_atoms(st, force).sum() - k_ref) * 1000 / molecules,
+            force_component_rms_eV_per_A=float((force - f_ref).square().mean().sqrt()),
+        )
+        del adapter, energy, force
+    return dict(walker=run.structure_id, path_sha256=array_digest(path), rms_bead_spread_A=spread,
+                contracted_minus_full=differences)
+
+
 def main(argv=None):
     import torch
     from turbomace import Dispersion, load
@@ -26,38 +63,69 @@ def main(argv=None):
     from turbomace.pimd.forces import Contraction
 
     p = parser(__doc__, steps=4000)
-    p.set_defaults(precision="fp32")
+    p.set_defaults(precision="fp32", steps=None)
     p.add_argument("--walkers", type=int, default=4)
     p.add_argument("--walker-batch", type=int, help="maximum concurrent walkers (default: all)")
     p.add_argument("--output", type=Path, help="write timings and per-walker observables as JSON")
+    p.add_argument("--fixed-paths", action="store_true",
+                   help="screen contraction on each walker's final base-model path (default 8 steps, cases 8 and 16)")
+    p.add_argument("--box-equilibration", type=int, help="classical preparation steps (default 4000, or 40 for fixed paths)")
+    p.add_argument("--max-atoms", type=int, help="maximum atoms per bead force microbatch")
     p.add_argument("--cases", nargs="+", choices=["base", "full", *map(str, range(1, 33))],
-                   default=["base", "full", "4", "1"], help="short-range base, full D3 or number of D3 beads")
+                   help="short-range base, full D3 or number of D3 beads")
     args = p.parse_args(argv)
-    batch = args.walkers if args.walker_batch is None else args.walker_batch
-    if min(args.steps, args.walkers, batch) < 1:
-        p.error("--steps, --walkers and --walker-batch must be positive")
+    if args.steps is None:
+        args.steps = 8 if args.fixed_paths else 4000
+    if args.box_equilibration is None:
+        args.box_equilibration = 40 if args.fixed_paths else 4000
+    if args.cases is None:
+        args.cases = ["8", "16"] if args.fixed_paths else ["base", "full", "4", "1"]
+    if args.fixed_paths and any(not c.isdigit() for c in args.cases):
+        p.error("the fixed-path screen uses numeric --cases and always includes the full reference")
+    batch = args.walker_batch if args.walker_batch is not None else (1 if args.fixed_paths else args.walkers)
+    if min(args.steps, args.walkers, batch, args.box_equilibration) < 1 or (
+            args.max_atoms is not None and args.max_atoms < 1):
+        p.error("step counts, walker counts and atom budgets must be positive")
 
     base = load_model(args)
     full = load(base.program, device=base.device, precision=base.precision,
                 dispersion=Dispersion(model="d3", method="pbe", skin=2.0))
-    box = water_box(base, 32, 300.0)
+    box = water_box(base, 32, 300.0, equilibration=args.box_equilibration)
+    box.set_momenta(None)
+    dt, beads, seed = 0.25, 32, 7
+    kw = dict(beads=beads, temperature=300.0, timestep=dt, thermostat=PILE(tau=100.0),
+              init="classical", seed=seed, max_atoms=args.max_atoms)
+    report = dict(model="synthetic" if args.synthetic else Path(args.model).name, device=str(base.device),
+                  gpu=torch.cuda.get_device_name(base.device) if base.is_cuda else None, precision=base.precision,
+                  beads=beads, molecules=32, walkers=args.walkers, steps=args.steps, timestep_fs=dt,
+                  temperature_K=300, seed=seed, walker_batch=min(batch, args.walkers),
+                  dispersion="D3(BJ), PBE, skin 2.0 Å", box_equilibration=args.box_equilibration, max_atoms=args.max_atoms)
+    if not args.synthetic:
+        from hashlib import sha256
+        report["model_sha256"] = sha256(Path(args.model).read_bytes()).hexdigest()
+    if args.fixed_paths:
+        report.update(mode="fixed-paths", path_source="base, classical initialization", samples=[])
+        counts = [int(case) for case in dict.fromkeys(args.cases)]
+        for first in range(0, args.walkers, batch):
+            ids = list(range(first, min(first + batch, args.walkers)))
+            results = pimd([box] * len(ids), base, steps=args.steps, structure_ids=ids, **kw)
+            for r in results:
+                if r.failed or r.steps != args.steps:
+                    raise RuntimeError(f"screen walker {r.structure_id} stopped at step {r.steps}")
+                report["samples"].append(screen_path(r, base, full, counts, 32, args.max_atoms))
+        contents = json.dumps(report, indent=1, allow_nan=False)
+        if args.output:
+            args.output.parent.mkdir(parents=True, exist_ok=True)
+            args.output.write_text(contents + "\n")
+        print(contents)
+        return
     length = box.cell.lengths()[0]
     edges = np.linspace(0, length / 2, 51)
     oxygen, hydrogen = np.flatnonzero(box.numbers == 8), np.flatnonzero(box.numbers == 1)
     pairs = {"OO": (oxygen, oxygen), "OH": (oxygen, hydrogen), "HH": (hydrogen, hydrogen)}
-    dt, beads, seed = 0.25, 32, 7
     discard = args.steps * dt / 4
     stride = min(80, args.steps)  # one saved bead frame per 20 fs in production
-    kw = dict(beads=beads, temperature=300.0, timestep=dt, thermostat=PILE(tau=100.0),
-              init="classical", seed=seed)
-    report = dict(model="synthetic" if args.synthetic else Path(args.model).name, device=str(base.device),
-                  gpu=torch.cuda.get_device_name(base.device) if base.is_cuda else None, precision=base.precision,
-                  beads=beads, molecules=32, walkers=args.walkers, steps=args.steps, timestep_fs=dt,
-                  temperature_K=300, seed=seed, walker_batch=min(batch, args.walkers), discard_fs=discard, trajectory_interval=stride,
-                  dispersion="D3(BJ), PBE, skin 2.0 Å", rdf_edges_A=edges.tolist(), runs={})
-    if not args.synthetic:
-        from hashlib import sha256
-        report["model_sha256"] = sha256(Path(args.model).read_bytes()).hexdigest()
+    report.update(discard_fs=discard, trajectory_interval=stride, rdf_edges_A=edges.tolist(), runs={})
     for case in dict.fromkeys(args.cases):
         label = {"1": "centroid", "4": "four"}.get(case, case)
         model = full if case == "full" else base

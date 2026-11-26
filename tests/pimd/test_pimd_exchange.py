@@ -11,7 +11,7 @@ import pytest
 import torch
 from ase import Atoms
 
-from support.pimd_helpers import Crash, HarmonicTrap, crash_after
+from support.pimd_helpers import Crash, HarmonicTrap, PairDoubleWell, crash_after
 from turbomace import units
 from turbomace.pimd import (PILE, CentroidBarostat, DistanceRestraint, ReplicaExchange, mean_and_error, pimd,
                             rpmd)
@@ -72,33 +72,6 @@ def test_ladder_with_eco_springs():
         exact = exact_potential(P, T, eco_fit(P, reduced_cutoff(4000.0, T)).ratios)
         assert abs(mean - exact) < 4 * err, (T, mean, exact, err)
     assert sum(r.exchanges[1] for r in res) > 0.5 * sum(r.exchanges[0] for r in res)
-
-
-class PairDoubleWell(HarmonicTrap):
-    """``V0 ((r - r0)^2 / w^2 - 1)^2`` of the distance ``r`` between the first two atoms of every system: minima at
-    ``r0 +- w``, a barrier ``V0`` at ``r0``."""
-
-    def __init__(self, v0=0.15, r0=1.5, w=0.5):
-        super().__init__(1.0)
-        self.v0, self.r0, self.w = v0, r0, w
-
-    def compute_torch(self, positions, species, system, sender, receiver, shifts, n_systems, version=-1,
-                      forces=True, virial=True, **kw):
-        n = len(system)
-        first = torch.full((n_systems,), n, dtype=torch.long, device=positions.device).scatter_reduce(
-            0, system.long(), torch.arange(n, device=positions.device), reduce="amin")
-        d = positions[first + 1] - positions[first]
-        r = torch.linalg.vector_norm(d, dim=1)
-        x = (r - self.r0) ** 2 / self.w ** 2 - 1.0
-        de = 4.0 * self.v0 * x * (r - self.r0) / self.w ** 2  # dV/dr
-        f1 = -(de / r)[:, None] * d
-        f = torch.zeros_like(positions)
-        f.index_add_(0, first + 1, f1)
-        f.index_add_(0, first, -f1)
-        out = {"energy": self.v0 * x * x, "forces": f}
-        if virial:
-            out["dE_dstrain"] = d[:, :, None] * (-f1)[:, None, :]
-        return out
 
 
 def test_umbrella_windows_with_exchange_give_the_same_pmf():
@@ -401,3 +374,17 @@ def test_npt_ladder_ideal_gas_volumes():
             means = samples.mean(axis=1)
             se = np.std(means, ddof=1) / np.sqrt(pairs)
             assert abs(means.mean() - exact) < 4 * se, (t, means.mean(), exact, se)
+
+
+def test_failed_ladder_keeps_exchange_counts_after_restart(tmp_path):
+    from support.pimd_helpers import NaNLater
+
+    atoms = [Atoms(z, positions=[[.1, 0., 0.]]) for z in ("H", "H", "He", "He")]
+    opts = dict(beads=2, temperature=[290, 300]*2, structure_ids=[3, 101, 17, 4],
+                timestep=.1, steps=12, seed=21, checkpoint_interval=4,
+                exchange=ReplicaExchange(interval=1, groups=[[0, 1], [2, 3]]))
+    first = pimd(atoms, NaNLater(after=10), checkpoint_dir=tmp_path, **opts)
+    assert [r.failed for r in first] == [False, False, True, True]
+    assert first[2].exchanges[0] > 0
+    resumed = pimd(atoms, NaNLater(after=10), checkpoint_dir=tmp_path, **opts)
+    assert [r.exchanges for r in resumed] == [r.exchanges for r in first]

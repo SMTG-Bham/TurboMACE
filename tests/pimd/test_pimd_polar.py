@@ -85,6 +85,39 @@ def test_infrared_line_from_centroid_dipole():
     assert abs(wn[np.argmax(ir)] - wn0) < 60
 
 
+def test_polar_trpmd_infrared_from_independent_bead_dipoles(polar_model, tmp_path):
+    from turbomace.pimd import rpmd
+    from turbomace.pimd.rpmd import C_CM_PER_FS, spectrum
+
+    atoms = molecule("H2O")
+    options = dict(beads=4, method="trpmd", steps=12, equilibration=3, trajectories=2,
+                   timestep=0.05, sample_interval=2, beads_in_trajectory=True, seed=19)
+    corr = rpmd(atoms, polar_model, run_dir=tmp_path, **options)
+    dipoles = []
+    for run in corr.runs:
+        frames = run.trajectory
+        systems = []
+        for positions in frames.reshape(-1, len(atoms), 3):
+            bead = atoms.copy()
+            bead.positions = positions
+            systems.append(bead)
+        individual = polar_model.compute(systems, forces=False, stress=False)["dipole"]
+        dipoles.append(np.asarray(individual).reshape(len(frames), options["beads"], 3).mean(axis=1))
+        np.testing.assert_allclose(run.centroid_dipole, dipoles[-1], atol=2e-9, rtol=0)
+    centered = np.stack(dipoles) - np.mean(dipoles, axis=(0, 1))
+    centroids = np.stack([r.trajectory.mean(axis=1) for r in corr.runs])
+    centroids -= centroids.mean(axis=(0, 1), keepdims=True)
+    np.testing.assert_allclose(corr.position[0], np.mean(centroids**2), rtol=1e-12)
+    n = centered.shape[1]
+    acf = [np.mean(centered[:, :n-lag] * centered[:, lag:]) for lag in range(len(corr.times))]
+    wn, expected = spectrum(corr.times, acf)
+    actual_wn, actual = corr.infrared_spectrum()
+    np.testing.assert_array_equal(actual_wn, wn)
+    np.testing.assert_allclose(actual, expected * (2 * np.pi * C_CM_PER_FS * wn)**2, atol=1e-12)
+    restarted = rpmd(atoms, polar_model, run_dir=tmp_path, **options)
+    np.testing.assert_array_equal(restarted.infrared_spectrum()[1], actual)
+
+
 def test_dropping_one_walker_preserves_surviving_dipoles():
     from ase import Atoms
     from support.pimd_helpers import NaNLater

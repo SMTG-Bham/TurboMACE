@@ -7,7 +7,7 @@ This script measures both on the same system, model, precision and machine, in o
 * **i-PI:** the ``i-pi`` executable (a black box; ``--ipi`` or ``TM_IPI``) runs NVT PIMD (PILE-L) for ``--steps``
   steps from its documented XML input, served by ``N`` ``turbomace-ipi`` clients on the GPU or the CPU (``--clients``,
   e.g. ``cuda:1 cuda:4 cpu:4``). The rate is the clients' total requests over the longest client's time from its first
-  request (``turbomace.ipi.serve``'s ``ClientStats``, printed to 0.1 s: run at least tens of seconds), so model
+  request (``turbomace.ipi.serve``'s ``ClientStats``), so model
   loading is not counted. CPU clients share the job's
   cores (``OMP_NUM_THREADS`` = cores / clients); GPU clients get one thread each.
 * **turbomace.pimd:** the same system with ``W`` walkers (``--walkers``), best of ``--repeat`` runs of ``--steps``
@@ -16,6 +16,11 @@ This script measures both on the same system, model, precision and machine, in o
 Systems: ``--system molecule`` (one water molecule, open boundaries) or ``--system box`` (``--molecules`` waters at
 1 g/cm^3 in a periodic cube, ``bench.pimd.water_box``: on a grid, not equilibrated; the rate, not the physics, is
 measured).
+
+With `--target-sem-mev`, both drivers log centroid-virial kinetic energy on the same step grid. The report
+combines independent walkers after the requested discard. It extrapolates the production portion of the run
+at the measured variance and sampling efficiency, adding setup and equilibration once. Use equilibrated,
+representative runs to interpret the projection.
 
     TM_IPI=$PWD/.conda/ref/bin/i-pi python -m bench.pimd_ipi --model ~/.cache/mace/MACE-OFF23_small.tmace \\
         --system box --molecules 32 --beads 32 --steps 400 --clients cuda:1 cuda:4 cpu:4 --walkers 1 8 --output ipi.json
@@ -81,8 +86,29 @@ def system(kind: str, molecules: int):
     return water_box(molecules)
 
 
+def precision_report(series, steps, atoms, discard, target, wall, active, total_steps):
+    """Precision of mean K_cv in meV/atom. Walkers are independent and have the same sampling grid."""
+    from turbomace.pimd.statistics import mean_and_error
+
+    keep = np.asarray(steps) > discard
+    if keep.sum() < 2:
+        raise ValueError("target SEM needs at least two logged steps after discard")
+    stats = [mean_and_error(np.asarray(values)[keep] * (1000.0 / atoms)) for values in series]
+    means, errors, inefficiencies = np.asarray(stats).T
+    if not np.isfinite(stats).all():
+        raise ValueError("nonfinite kinetic-energy precision estimate")
+    sem = float(np.linalg.norm(errors) / len(stats))
+    production = active * (1 - discard / total_steps)
+    fixed = wall - production
+    return dict(observable="kinetic_cv", mean_meV_per_atom=float(means.mean()), sem_meV_per_atom=sem,
+                effective_samples_per_walker=(keep.sum() / inefficiencies).tolist(),
+                samples_per_walker=int(keep.sum()), discard_steps=discard, target_sem_meV_per_atom=target,
+                measured_wall_s=wall, setup_and_discard_s=fixed,
+                projected_wall_s=fixed + production * (sem / target)**2)
+
+
 def run_ipi(ipi, model_path, atoms, beads, steps, clients, device, precision, workdir, temperature=300.0,
-            timestep=0.25, tau=100.0):
+            timestep=0.25, tau=100.0, *, target=None, discard=0, interval=1):
     """One i-PI run served by ``clients`` ``turbomace-ipi`` processes on ``device``; the clients' request counts
     and times, and i-PI's wall time."""
     from ase.io import write
@@ -95,7 +121,8 @@ def run_ipi(ipi, model_path, atoms, beads, steps, clients, device, precision, wo
              "cell{{angstrom}}".format(*cell)]
     lines += [f"{s} {x:.12f} {y:.12f} {z:.12f}" for s, (x, y, z) in zip(atoms.get_chemical_symbols(), atoms.positions)]
     (workdir / "init.xyz").write_text("\n".join(lines) + "\n")
-    (workdir / "input.xml").write_text(_INPUT.format(stride=max(1, steps // 10), steps=steps, address=address,
+    stride = max(1, steps // 10) if target is None else interval
+    (workdir / "input.xml").write_text(_INPUT.format(stride=stride, steps=steps, address=address,
                                                      pbc="true" if periodic else "false", beads=beads,
                                                      temperature=temperature, timestep=timestep, tau=tau))
     write(workdir / "species.xyz", atoms)
@@ -158,38 +185,65 @@ def run_ipi(ipi, model_path, atoms, beads, steps, clients, device, precision, wo
                 proc.wait()
             sock.unlink(missing_ok=True)
     if max(seconds) <= 0:
-        raise ValueError("client times rounded to zero at 0.1 s precision; increase --steps")
+        raise ValueError("no i-PI client recorded a positive service time")
     total = sum(requests)
     expected = beads * (steps + 1)
-    return {"forces": f"i-PI + {clients} turbomace-ipi client(s) on {device}", "clients": clients, "device": device,
+    row = {"forces": f"i-PI + {clients} turbomace-ipi client(s) on {device}", "clients": clients, "device": device,
             "omp_threads_per_client": threads, "requests": total, "expected_requests": expected,
             "client_requests": requests, "client_seconds": seconds, "ipi_wall_s": wall,
             "bead_evaluations_per_s": total / max(seconds)}
+    if target is not None:
+        step, _, kinetic = np.loadtxt(workdir / "sim.out", ndmin=2).T
+        if not np.array_equal(step, np.arange(0, steps + 1, interval)):
+            raise ValueError("i-PI property output does not cover the requested sampling grid")
+        row["precision"] = precision_report([kinetic], step, len(atoms), discard, target, wall, max(seconds), steps)
+    return row
 
 
-def run_pimd(model, atoms, beads, steps, walkers, repeat, warmup, device):
+def run_pimd(model, atoms, beads, steps, walkers, repeat, warmup, device, *, target=None, discard=0, interval=1,
+             load_seconds=0.0):
     import torch
 
     from turbomace.pimd import PILE, pimd
 
     kw = dict(beads=beads, temperature=300.0, timestep=0.25, thermostat=PILE(tau=100.0), init="classical",
-              log_interval=1 << 30)
+              log_interval=1 << 30 if target is None else interval)
     batch = [atoms] * walkers
+    started = time.perf_counter()
     pimd(batch, model, steps=warmup, **kw)
+    if device.startswith("cuda"):
+        torch.cuda.synchronize()
+    setup = load_seconds + (time.perf_counter() - started)
     walls = []
+    active = []
     for _ in range(repeat):
         if device.startswith("cuda"):
             torch.cuda.synchronize()
         t0 = time.perf_counter()
-        results = pimd(batch, model, steps=steps, **kw)
+        first_log = []
+
+        def mark_start(frame):
+            if frame.step == 0:
+                first_log.append(time.perf_counter())
+
+        results = pimd(batch, model, steps=steps, callback=mark_start if target is not None else None, **kw)
         if any(r.failed or r.steps != steps for r in results):
             raise RuntimeError("a PIMD walker stopped before the benchmark finished")
         if device.startswith("cuda"):
             torch.cuda.synchronize()
-        walls.append(time.perf_counter() - t0)
+        end = time.perf_counter()
+        walls.append(end - t0)
+        if first_log:
+            active.append(end - first_log[0])
     wall = min(walls)
-    return {"forces": f"turbomace.pimd on {device}, {walkers} walker(s)", "walkers": walkers, "device": device,
+    row = {"forces": f"turbomace.pimd on {device}, {walkers} walker(s)", "walkers": walkers, "device": device,
             "walls_s": walls, "bead_evaluations_per_s": walkers * beads * steps / wall}
+    if target is not None:
+        # PIMD also logs a final off-stride row. Use the same uniform grid as i-PI.
+        logs = [r.log[r.log["step"] % interval == 0] for r in results]
+        row["precision"] = precision_report([log["kinetic_cv"] for log in logs], logs[0]["step"],
+                                            len(atoms), discard, target, setup + wall, active[np.argmin(walls)], steps)
+    return row
 
 
 def main(argv=None):
@@ -205,11 +259,28 @@ def main(argv=None):
     p.add_argument("--clients", nargs="*", default=["cuda:1", "cuda:4", "cpu:4"],
                    help="i-PI client sets as device:count")
     p.add_argument("--walkers", type=int, nargs="*", default=[1, 8])
+    p.add_argument("--pimd-device", choices=["cpu", "cuda"],
+                   help="TurboMACE device (default: CPU for a CPU-only client list, otherwise CUDA if available)")
     p.add_argument("--repeat", type=int, default=3)
     p.add_argument("--warmup", type=int, default=20)
+    p.add_argument("--target-sem-mev", type=float, help="project wall time to this K_cv standard error in meV/atom")
+    p.add_argument("--discard-steps", type=int, default=0, help="exclude steps through this step from the estimate")
+    p.add_argument("--sample-interval", type=int, default=1, help="log K_cv every N steps for the precision estimate")
     p.add_argument("--workdir", default=None, help="keep i-PI's inputs and logs here (default: a temporary dir)")
     p.add_argument("--output")
     args = p.parse_args(argv)
+    if args.repeat < 1:
+        p.error("--repeat must be positive")
+    if args.target_sem_mev is not None:
+        lengths = ([args.steps] if args.clients else []) + ([args.pimd_steps] if args.walkers else [])
+        if not np.isfinite(args.target_sem_mev) or args.target_sem_mev <= 0:
+            p.error("target SEM must be finite and positive")
+        if args.discard_steps < 0 or args.sample_interval < 1:
+            p.error("discard must be nonnegative and sample interval positive")
+        discarded = args.discard_steps // args.sample_interval
+        if any(n // args.sample_interval - discarded < 2 for n in lengths):
+            p.error("target SEM requires at least two logged samples after discard")
+    sampling = dict(target=args.target_sem_mev, discard=args.discard_steps, interval=args.sample_interval)
     if args.clients:
         executable = shutil.which(args.ipi) if args.ipi else None
         if executable is None:
@@ -228,18 +299,27 @@ def main(argv=None):
             "timestep_fs": 0.25, "thermostat": "PILE-L, centroid tau 100 fs", "ipi": args.ipi,
             "gpu": torch.cuda.get_device_name() if torch.cuda.is_available() else None,
             "cores": _cores(), "turbomace": turbomace.__version__, "torch": torch.__version__}
+    if args.target_sem_mev is not None:
+        meta.update(sample_interval_steps=args.sample_interval, discard_steps=args.discard_steps,
+                    target_sem_meV_per_atom=args.target_sem_mev)
     rows = []
     for spec in args.clients:
         device, n = spec.split(":")
         r = run_ipi(args.ipi, Path(args.model).expanduser(), atoms, args.beads, args.steps, int(n), device,
-                    args.precision, root / f"ipi_{device}_{n}")
+                    args.precision, root / f"ipi_{device}_{n}", **sampling)
         rows.append(r)
         print(json.dumps(r), flush=True)
     if args.walkers:
-        device = "cuda" if torch.cuda.is_available() and turbomace._core.has_cuda else "cpu"
+        client_devices = {r["device"] for r in rows}
+        prefer_cuda = client_devices != {"cpu"} and torch.cuda.is_available() and turbomace._core.has_cuda
+        device = args.pimd_device or ("cuda" if prefer_cuda else "cpu")
+        meta["pimd_device"] = device
+        started = time.perf_counter()
         model = turbomace.load(str(Path(args.model).expanduser()), device=device, precision=args.precision)
+        load_seconds = time.perf_counter() - started
         for w in args.walkers:
-            r = run_pimd(model, atoms, args.beads, args.pimd_steps, w, args.repeat, args.warmup, device)
+            r = run_pimd(model, atoms, args.beads, args.pimd_steps, w, args.repeat, args.warmup, device,
+                         load_seconds=load_seconds, **sampling)
             rows.append(r)
             print(json.dumps(r), flush=True)
     if tmp is not None:
@@ -247,10 +327,16 @@ def main(argv=None):
     if args.output:
         Path(args.output).parent.mkdir(parents=True, exist_ok=True)
         Path(args.output).write_text(json.dumps({"meta": meta, "rows": rows}, indent=1) + "\n")
-    best_ipi = max((r["bead_evaluations_per_s"] for r in rows if "clients" in r), default=None)
+    best_ipi = {}
     for r in rows:
-        ratio = f" ({r['bead_evaluations_per_s'] / best_ipi:.0f}x the best i-PI rate)" if best_ipi and \
-            "walkers" in r else ""
+        if "clients" in r:
+            device = r["device"]
+            best_ipi[device] = max(best_ipi.get(device, 0), r["bead_evaluations_per_s"])
+    for r in rows:
+        matched = best_ipi.get(r["device"])
+        ratio = ""
+        if "walkers" in r and matched:
+            ratio = f" ({r['bead_evaluations_per_s'] / matched:.2f}x the best i-PI rate on {r['device']})"
         print(f"{r['forces']}: {r['bead_evaluations_per_s']:.0f} bead evaluations/s{ratio}")
 
 

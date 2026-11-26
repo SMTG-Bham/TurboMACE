@@ -301,3 +301,71 @@ def relax_sscha_volume(reference, model, volume_bounds, temperature=300., *, pre
             high = volume
         volume = high if step == 0 else 0.5 * (low + high)
     return SSCHAVolumeRelaxation(result, converged, np.array(volumes), np.array(pressures), np.array(errors))
+
+
+@dataclass
+class SSCHACellRelaxation:
+    """Last accepted SSCHA state, convergence, and accepted cells (Å) and stress tensors (GPa)."""
+
+    result: SSCHAResult
+    converged: bool
+    cells: np.ndarray
+    stresses: np.ndarray
+    stress_errors: np.ndarray
+
+
+def relax_sscha_cell(reference, model, temperature=300., *, pressure=0., stress_tol=0.02,
+                     elastic_scale=100., max_strain=0.03, max_steps=30, run_dir=None, **sscha_options):
+    """Relax all six cell strains against hydrostatic pressure by descending F+pV.
+
+    Pressure, stress_tol and elastic_scale are in GPa. elastic_scale sets the initial stiffness
+    estimate. max_strain bounds the absolute principal log strain in one trial; an uphill enthalpy
+    change larger than twice its sampling error halves the proposed strain. Each trial reoptimizes
+    the internal degrees of freedom. max_steps bounds the number of sampled cells, including retries.
+    Convergence requires every residual stress component plus twice its standard error to meet stress_tol.
+    """
+    if not isinstance(reference, HarmonicCrystal):
+        raise TypeError("reference must be a HarmonicCrystal")
+    pressure = finite("pressure", pressure)
+    stress_tol, elastic_scale = positive("stress_tol", stress_tol), positive("elastic_scale", elastic_scale)
+    max_strain, max_steps = positive("max_strain", max_strain), count("max_steps", max_steps)
+    if "stress" in sscha_options:
+        raise ValueError("relax_sscha_cell requests stress at every cell")
+    tm = resolve_potential(model, "relax_sscha_cell", needs=(("compute_torch", "engine"),))
+    root = None
+    if run_dir is not None:
+        root = driver_record(run_dir, "relax_sscha_cell", dict(geometry=geometry_key(reference.atoms),
+                             hessian=reference.hessian, model=model_identity(tm), temperature=temperature,
+                             pressure=pressure, stress_tol=stress_tol, elastic_scale=elastic_scale,
+                             max_strain=max_strain, options=sscha_options))
+    cells, stresses, errors = [], [], []
+    trial = reference
+    accepted = None
+    converged = False
+    damping = 1.
+    for iteration in range(max_steps):
+        subdir = root / f"cell-{iteration}" if root else None
+        result = sscha(trial, tm, temperature, run_dir=subdir, stress=True, **sscha_options)
+        enthalpy = result.free_energy + pressure * units.GPa * trial.atoms.get_volume()
+        if accepted is None or (result.converged and
+                                enthalpy <= best_enthalpy + 2 * (accepted.error + result.error)):
+            accepted, best_enthalpy = result, enthalpy
+            cells.append(trial.atoms.cell.array.copy())
+            stresses.append(result.stress / units.GPa)
+            errors.append(result.stress_error / units.GPa)
+            residual = stresses[-1] + pressure * np.eye(3)
+            converged = result.converged and np.max(np.abs(residual) + 2 * errors[-1]) <= stress_tol
+            if converged or not result.converged or np.all(np.abs(residual) <= 2 * errors[-1]):
+                break
+            values, axes = np.linalg.eigh(-residual / elastic_scale)
+            values *= min(1., max_strain / np.max(np.abs(values)))
+        else:
+            damping *= 0.5
+        if iteration + 1 < max_steps:
+            origin = accepted.auxiliary
+            at = origin.atoms.copy()
+            strain = (axes * np.exp(damping * values)) @ axes.T
+            at.set_cell(at.cell.array @ strain, scale_atoms=True)
+            energy = _evaluate(tm, at, at.positions[None], at.get_masses(), sscha_options.get("max_atoms"))[0][0]
+            trial = HarmonicCrystal(at, origin.hessian, energy)
+    return SSCHACellRelaxation(accepted, converged, np.array(cells), np.array(stresses), np.array(errors))

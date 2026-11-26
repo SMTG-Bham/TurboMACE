@@ -8,6 +8,11 @@ For a harmonic potential the residual vanishes for every path. At a given physic
 temperature classical trajectories on that harmonic potential therefore sample the
 exact centroid distribution. [Musil et al. (2022)](https://arxiv.org/abs/2208.06205)
 
+The harmonic regression in `tests/pimd/test_pimd_coarse_graining.py` exports
+eight-bead labels at 600 K, fits a spring correction to the force column and runs
+classical Langevin MD on the sum at 300 K. It checks the centroid mean-square
+displacement per axis against $k_B T/k$ using 24 independent trajectories.
+
 From the repository root, sample independent training and validation water trajectories
 with the same baseline model, isotope masses, density and sampling temperature.
 
@@ -118,3 +123,53 @@ finite step size its frequency is `2 asin(ω dt/2)/dt` under velocity Verlet.
 For the 3600 cm⁻¹ stretch the predicted frequency shifts are +0.0069, +0.1725
 and +0.6901 cm⁻¹ at 0.01, 0.05 and 0.10 fs respectively. Internal-mode
 instability at 0.10 fs still rules out that step at Ω = 40,000 cm⁻¹.
+
+### Anharmonic bias and the water cost decision
+
+`python -m bench.pimd_adiabatic_anharmonic` uses two Trotter beads and a bounded asymmetric
+stretch $V(q)/(k_BT)=q^2/2+q^3/6+0.04q^4$. Its harmonic wavenumber is 3,600 cm⁻¹ and $q$ is
+in units of the harmonic thermal width at 100 K. With one internal coordinate, quadrature gives
+the centroid mean force in both the 600 K Te-PIGS ensemble and the modified on-the-fly ensemble.
+Independent thermal initial states then give a spectral check without fitting a potential.
+The reported quantity is the mean of each trajectory's velocity-power first moment over
+1,000–6,500 cm⁻¹, using a Hann window on 200 fs and 256 replicas.
+
+| Hamiltonian / dynamics | Timestep (fs) | Band moment (cm⁻¹) |
+| --- | ---: | ---: |
+| Exact two-bead Te-PIGS centroid PMF | 0.025 | 5,018 |
+| Exact two-bead modified centroid PMF | 0.025 | 3,827 |
+| On the fly, Ω = 40,000 cm⁻¹ | 0.01 | 3,852 |
+| On the fly, Ω = 20,000 cm⁻¹ | 0.01 | 3,881 |
+| On the fly, Ω = 10,000 cm⁻¹ | 0.01 | 3,915 |
+| On the fly, Ω = 10,000 cm⁻¹ | 0.05 | 3,896 |
+| On the fly, Ω = 10,000 cm⁻¹ | 0.25 | Unstable |
+
+The modified centroid PMF shifts the band by −1,191 ± 11 cm⁻¹ relative to the exactly integrated
+Te-PIGS PMF in this model. At 0.01 fs, reducing Ω from 40,000 to 10,000 cm⁻¹ changes the measured
+band moment by another 62 cm⁻¹. This two-bead example isolates the approximation and the effect of
+frequency separation. The shift is specific to this anharmonic potential.
+
+A separate cost check used 32 waters and 32 beads on one CPU thread in fp64. With MACE-OFF23 small,
+the baseline force batch on a fixed geometry and cached neighbours took 373 ms. The classical NVE
+step on the baseline plus a trained two-interaction MACE correction took 18.6 ms. Timings were the
+best of three warm eight-step measurements. At the stable 0.05 fs harmonic setting the on-the-fly
+**forces alone** project to 7,462 wall seconds per ps of spectrum, versus 74 seconds for corrected
+MD at 0.25 fs. This allows 7,387 seconds of one-time training-data generation and fitting per ps
+of planned production before the two costs cross. Even if 0.25 fs were usable on the fly, the
+corresponding allowance would be 1,418 seconds per ps.
+
+The timing fit used `16x0e + 16x1o`, cutoff 4.5 Å, one epoch, and nine training and nine independent
+validation frames from two-water eight-bead runs. Its held-out force error was 260 meV/Å. These
+timings measure the cost of the two architectures, and the size and training budget of a
+spectroscopically accurate correction may differ. To evaluate another correction or machine:
+
+```bash
+OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 python -m bench.pimd_adiabatic_cost \
+  --water-model MACE-OFF23_small.tmace --correction water-correction.tmace --beads 32 \
+  --molecules 32 --omega 40000 --dt 0.05 0.25 --timing-steps 8
+```
+
+For this CPU water workload the repeated force cost and the observed bias at lower separation
+favour stopping at the issue's cost assessment. Reopening the production integrator would require
+a target spectrum length and accuracy at which the measured training cost or force batching
+changes the comparison.

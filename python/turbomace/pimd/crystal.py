@@ -200,6 +200,8 @@ class CrystalGibbsEnergy:
     helmholtz_errors: np.ndarray
     reference_volume: float
     results: list | None = None
+    temperature: float | None = None
+    pressure: float | None = None
 
 
 def integrate_gibbs(volumes, helmholtz, errors, temperature, pressure, *, reference_volume=1.0):
@@ -216,7 +218,8 @@ def integrate_gibbs(volumes, helmholtz, errors, temperature, pressure, *, refere
         raise ValueError("volumes must be a strictly increasing grid of at least two finite positive values")
     if F.shape != V.shape or se.shape != V.shape or not np.isfinite([F, se]).all() or (se < 0).any():
         raise ValueError("supply one finite Helmholtz energy and nonnegative error per volume")
-    kt = units.kB * positive("temperature", temperature)
+    temperature = positive("temperature", temperature)
+    kt = units.kB * temperature
     pressure = finite("pressure", pressure)
     v0 = positive("reference_volume", reference_volume)
     spacing = np.diff(V)
@@ -227,7 +230,55 @@ def integrate_gibbs(volumes, helmholtz, errors, temperature, pressure, *, refere
     probability = terms / terms.sum()
     gibbs = minimum - kt * (np.log(terms.sum()) - np.log(v0))
     return CrystalGibbsEnergy(float(gibbs), float(np.linalg.norm(probability * se)),
-                             float(probability @ V), V.copy(), probability, F.copy(), se.copy(), v0)
+                             float(probability @ V), V.copy(), probability, F.copy(), se.copy(), v0,
+                             temperature=temperature, pressure=pressure)
+
+
+@dataclass
+class CrystalPhaseDifference:
+    """Gibbs difference B minus A and independent sampling error, both in eV per molecule.
+
+    For each phase, endpoint_density_ratios contains the density at the two volume limits relative to
+    its sampled maximum. coarsening_shifts gives the change in G per molecule when keeping every
+    second volume and both limits. A two-volume grid has no coarser estimate.
+    """
+
+    delta_g: float
+    error: float
+    endpoint_density_ratios: np.ndarray
+    coarsening_shifts: tuple[float | None, float | None]
+
+
+def compare_crystal_phases(phase_a, phase_b, *, molecules_a, molecules_b):
+    """Compare independent Gibbs grids for two phases at the same temperature, pressure and reference measure.
+
+    Pass results from crystal_gibbs_free_energy or integrate_gibbs. Use the same molecular composition
+    and energy origin in each phase, with the molecule counts of their respective simulation cells.
+    The volume diagnostics assess the supplied grids; the reported sampling error excludes grid errors.
+    """
+    counts = count("molecules_a", molecules_a), count("molecules_b", molecules_b)
+    phases = phase_a, phase_b
+    if any(not isinstance(p, CrystalGibbsEnergy) or p.temperature is None or p.pressure is None for p in phases):
+        raise ValueError("both phases need Gibbs grids with temperature and pressure")
+    if (phase_a.temperature, phase_a.pressure, phase_a.reference_volume) != (
+            phase_b.temperature, phase_b.pressure, phase_b.reference_volume):
+        raise ValueError("phases must share temperature, pressure and reference_volume")
+
+    endpoints, shifts = [], []
+    for phase, n in zip(phases, counts):
+        v = phase.volumes
+        enthalpy = phase.helmholtz + phase.pressure * units.GPa * v
+        endpoints.append(np.exp((enthalpy.min() - enthalpy[[0, -1]]) / (units.kB * phase.temperature)))
+        shift = None
+        if len(v) > 2:
+            keep = np.r_[np.arange(0, len(v) - 1, 2), len(v) - 1]
+            coarse = integrate_gibbs(v[keep], phase.helmholtz[keep], phase.helmholtz_errors[keep],
+                                     phase.temperature, phase.pressure, reference_volume=phase.reference_volume)
+            shift = (coarse.free_energy - phase.free_energy) / n
+        shifts.append(shift)
+    delta = phase_b.free_energy / counts[1] - phase_a.free_energy / counts[0]
+    error = np.hypot(phase_a.error / counts[0], phase_b.error / counts[1])
+    return CrystalPhaseDifference(delta, float(error), np.array(endpoints), tuple(shifts))
 
 
 def crystal_gibbs_free_energy(references, model, beads, temperature, pressure, *,
