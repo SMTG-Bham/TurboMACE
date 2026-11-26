@@ -760,13 +760,14 @@ r.delta_f, r.error, r.quantum_excess
 - **Estimator** (Ceriotti and Markland 2013): every frame's beads of the changed atoms are scaled about their
   centroid by `sqrt(m0/m1)`, which keeps the spring energy, and
   `F(m1) - F(m0) = -(3/2) kB T sum ln(m1/m0) - kB T ln <exp(-beta dV)>` with `dV` the bead-averaged change of
-  the potential. Each frame costs two energy evaluations of all beads (frames every `trajectory_interval` steps
+  the potential. For a nontrivial substitution at multiple beads, each frame costs two energy evaluations of all beads (frames every `trajectory_interval` steps
   after `discard`; the run keeps its beads, `beads_in_trajectory=True`).
 - **When to use it:** small mass changes (H -> D of a few atoms). The exponential average's variance grows with the
   mass ratio and the number of changed atoms; compare with `isotope_free_energy`, or chain smaller changes. At
   `P = 1` it is the classical value exactly.
-- **Site by site:** `per_atom=True` also substitutes every changed atom on its own (one more evaluation of the beads
-  per atom and frame): `r.delta_f_atoms` holds each site's `F(D) - F(H)`, and `r.delta_v_atoms` the per-replica
+- **Site by site:** `per_atom=True` also substitutes each changed atom on its own. For a single changed atom the
+  joint and site estimates use the same evaluation. For multiple changed atoms, each site costs one extra scaled
+  path per frame. `r.delta_f_atoms` holds each site's `F(D) - F(H)`, and `r.delta_v_atoms` the per-replica
   series for errors of site averages. One run then gives every site of a liquid or a molecule, which is what
   fractionation needs (`examples/pimd/water_fractionation.py`).
 - **Thermodynamic estimator** (`method="td"`, #528; Ceriotti and Markland 2013): at fixed bead positions the
@@ -798,6 +799,11 @@ r.delta_f, r.error, r.quantum_excess
   The force-squared correction can contribute even for one bead. A harmonic test integrates the measured
   per-mode weights and compares the result to the analytic finite-P fourth-order partition functions.
   [Cheng and Ceriotti (2014), Appendix B](https://arxiv.org/abs/1412.1308)
+- **Comparing estimator costs.** `method="both"` evaluates both estimators on the same configurations.
+  With fourth-order reweighting, they share the force squares at the original coordinates. Each
+  estimate's `bead_evaluations` counts the bead geometries it would require on its own.
+  The paired result's `bead_evaluations` counts actual work once, `shared_bead_evaluations` counts
+  the overlap, and `analysis_seconds` measures combined analysis wall time after sampling.
 - **Starting paths:** both isotope drivers default to `init="free"`, which draws the internal modes of the free ring
   polymer. In a dense system with an ML potential a light atom's bead can land on another atom and the walker blows
   up in a few steps (seen for liquid water with MACE-OFF23 small at P = 32); pass `init="classical"` there and leave
