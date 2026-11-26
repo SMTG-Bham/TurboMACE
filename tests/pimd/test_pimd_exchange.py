@@ -184,3 +184,119 @@ def test_refusals():
         ReplicaExchange(groups=[[0]])
     with pytest.raises(ValueError, match="exchange"):
         rpmd(h[0], HarmonicTrap(K), beads=2, exchange=ReplicaExchange())
+
+
+def test_fixed_contracted_ladder(tmp_path):
+    """Pinned coordinates and the contracted centroid force survive accepted and rejected proposals and restart."""
+    from ase.constraints import FixCartesian
+    from turbomace.pimd.forces import Contraction
+
+    atoms = hydrogens(3)
+    for i, at in enumerate(atoms):
+        at.positions[1:, 1] += i * 0.03
+        at.set_constraint(FixCartesian(0, mask=(True, False, True)))
+    kw = dict(beads=4, temperature=[240, 300, 340], timestep=0.2, seed=10, init="free",
+              exchange=ReplicaExchange(interval=1), log_interval=1, trajectory_interval=1,
+              beads_in_trajectory=True, contraction=Contraction(HarmonicTrap(3), 1))
+
+    def run(n, ck=None):
+        return pimd(atoms, HarmonicTrap(1), steps=n, checkpoint_dir=ck, checkpoint_interval=4 if ck else 0, **kw)
+
+    ref = run(12)
+    assert sum(r.exchanges[1] for r in ref) > 0
+    run(8, tmp_path)
+    for a, b in zip(ref, run(12, tmp_path)):
+        np.testing.assert_array_equal(a.beads, b.beads)
+        np.testing.assert_array_equal(a.log, b.log)
+        np.testing.assert_array_equal(a.trajectory[:, :, 0, ::2], 0.0)
+        cent = a.trajectory.mean(1)
+        e = 0.5 * (a.trajectory ** 2).sum((-1, -2)).mean(1) + (cent ** 2).sum((-1, -2))
+        np.testing.assert_allclose(a.log["potential"], e, rtol=2e-14)
+        np.testing.assert_allclose(a.centroid_forces, -3 * cent, atol=2e-14)
+    atoms[0].positions[0, 0] += 0.5
+    with pytest.raises(ValueError, match="fixed coordinate"):
+        run(1)
+    atoms[0].set_constraint(FixCartesian(0, mask=(True, True, False)))
+    with pytest.raises(ValueError, match="fixed coordinate"):
+        run(1)
+
+
+def test_exchange_rejects_different_hamiltonians():
+    from turbomace.pimd.forces import Contraction
+    from types import SimpleNamespace
+
+    h = hydrogens(2)
+    kw = dict(beads=2, temperature=[240, 300], exchange=ReplicaExchange(interval=1), steps=2)
+    polar = HarmonicTrap(1)
+    polar.is_polar = True
+    h[0].info["external_field"] = [1.0, 0.0, 0.0]
+    with pytest.raises(ValueError, match="identical model inputs"):
+        pimd(h, polar, **kw)
+    with pytest.raises(ValueError, match="identical model inputs"):
+        pimd(h, HarmonicTrap(1), contraction=Contraction(polar, 1), **kw)
+    dispersion = HarmonicTrap(1)
+    dispersion.dispersion = SimpleNamespace(charges_from_atoms=lambda ats: np.array([a.info["charge"] for a in ats]))
+    h[0].info["charge"], h[1].info["charge"] = 0, 1
+    with pytest.raises(ValueError, match="identical model inputs"):
+        pimd(h, dispersion, **kw)
+
+
+def test_ipi_remd_harmonic(tmp_path):
+    """i-PI's remd changes ensemble labels. Collect each temperature's V and K_cv in chronological order."""
+    import os
+    import subprocess
+    from pathlib import Path
+    from ase.units import Bohr, Hartree
+
+    exe = os.environ.get("TM_IPI")
+    if not exe or not Path(exe).is_file():
+        pytest.skip("set TM_IPI to the i-PI executable")
+    temperatures = (240, 270)
+    steps, n, k = 800, 12, 2
+    atoms = hydrogens(1, n)[0]
+    atoms.positions *= 0.01
+    (tmp_path / "in.xyz").write_text(
+        f"{n}\n# CELL(abcABC): 50 50 50 90 90 90 positions{{angstrom}} cell{{angstrom}}\n"
+        + "".join(f"H {x:.5f} {y:.5f} {z:.5f}\n" for x, y, z in atoms.positions))
+    systems = []
+    for t in temperatures:
+        systems.append(f"""<system prefix="s{t}"><initialize nbeads="4"><file mode="xyz" units="angstrom">in.xyz</file>
+          <velocities mode="thermal" units="kelvin">{t}</velocities></initialize>
+          <forces><force forcefield="trap"/></forces><ensemble><temperature units="kelvin">{t}</temperature></ensemble>
+          <motion mode="dynamics"><fixcom>False</fixcom><dynamics mode="nvt"><timestep units="femtosecond">0.3</timestep>
+          <thermostat mode="pile_l"><tau units="femtosecond">10</tau></thermostat></dynamics></motion></system>""")
+    xml = f"""<simulation verbosity="low"><output prefix="sim"><properties stride="4" filename="out">
+      [step, ensemble_temperature{{kelvin}}, potential{{electronvolt}}, kinetic_cv{{electronvolt}}]
+      </properties></output><total_steps>{steps}</total_steps><prng><seed>213</seed></prng>
+      <ffdirect name="trap"><pes>harmonic</pes><parameters>{{ k1: {k * Bohr**2 / Hartree} }}</parameters></ffdirect>
+      {''.join(systems)}<smotion mode="remd"><remd><stride>3</stride></remd></smotion></simulation>"""
+    (tmp_path / "in.xml").write_text(xml)
+    proc = subprocess.run([str(Path(exe).resolve()), "in.xml"], cwd=tmp_path, capture_output=True, text=True,
+                          timeout=60)
+    assert proc.returncode == 0, proc.stderr
+    refs = [np.loadtxt(p)[50:] for p in sorted(tmp_path.glob("*.out"))]
+    assert len(refs) == 2 and all(len(np.unique(a[:, 1].round())) == 2 for a in refs)
+    merged = np.concatenate(refs)
+    runs = pimd([atoms.copy(), atoms.copy()], HarmonicTrap(k), beads=4, temperature=temperatures, steps=steps,
+                timestep=0.3, log_interval=4, thermostat=PILE(tau=10), seed=42, exchange=ReplicaExchange(3))
+    assert runs[0].exchanges[1] > 0
+    for t, run in zip(temperatures, runs):
+        row = merged[np.isclose(merged[:, 1], t)]
+        row = row[np.argsort(row[:, 0])]
+        assert len(np.unique(row[:, 0])) == len(row) == len(refs[0])
+        for j, field in enumerate(("potential", "kinetic_cv"), 2):
+            ref, err, _ = mean_and_error(row[:, j])
+            v, se, _ = mean_and_error(run.log[field][50:])
+            assert abs(v - ref) < 4 * np.hypot(se, err), (t, field, v, se, ref, err)
+
+
+def test_each_window_uses_its_own_force_constant(monkeypatch):
+    """The same proposed swap has opposite decisions for these two choices of stiffness."""
+    from turbomace.pimd import exchange
+
+    monkeypatch.setattr(exchange, "uniforms", lambda keys, *unused: torch.full_like(keys, 0.5, dtype=torch.float64))
+    atoms = [Atoms("H2", positions=[[0, 0, 0], [r, 0, 0]]) for r in [0.2, 0.3]]
+    for kappa, accepted in [(1.0, 0), ([10, 1], 1)]:
+        r = pimd(atoms, HarmonicTrap(1), beads=1, steps=1, temperature=300, timestep=1e-4,
+                 bias=DistanceRestraint(0, 1, [1.0, 2.0], kappa), exchange=ReplicaExchange(1))
+        assert r[0].exchanges == (1, accepted)

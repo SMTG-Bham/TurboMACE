@@ -26,8 +26,8 @@ paths: one force call per attempt, whose forces the accepted walkers keep. Bead 
 **Umbrella windows.** Walkers at one temperature with a :class:`~turbomace.pimd.DistanceRestraint` of one centre per
 walker (Sugita, Kitao and Okamoto, J. Chem. Phys. 113, 6042 (2000)): the potential and springs are the same in every
 window, so a plain swap needs only the restraints, ``D = -beta [B_a(x_b) + B_b(x_a) - B_a(x_a) - B_b(x_b)]`` with
-``B_w(x) = kappa/2 (r(x) - at_w)^2`` of the centroid distance, and no force call; the bias is evaluated again for
-the swapped paths.
+``B_w(x) = kappa_w/2 (r(x) - at_w)^2`` of the centroid distance or the generated PLUMED proton-transfer coordinate.
+The selected paths are evaluated with their own bias before recording a frame or committing a PLUMED update.
 
 The thermostat's heat absorbs each swap's jump of ``H_P`` (plus ``P B``), so ``conserved`` stays continuous.
 """

@@ -65,6 +65,7 @@ def run(pool, structures, beads, options):
         bias._validate(temperatures=temps)  # detect files shared across devices before creating any contexts
     elif type(bias) is DistanceRestraint:
         centres = np.broadcast_to(bias.at, (n,))
+        stiffness = np.broadcast_to(bias.kappa, (n,)) if np.ndim(bias.kappa) else None
     elif bias is not None:
         raise ValueError("MultiGPU.pimd supports DistanceRestraint or PlumedBias, one context per walker")
     constraint = options.get("constrain_centroid")
@@ -84,7 +85,8 @@ def run(pool, structures, beads, options):
         if root is not None:
             kw["checkpoint_dir"] = root / str(model.device).replace(":", "_")
         if type(bias) is DistanceRestraint:
-            kw["bias"] = DistanceRestraint(bias.i, bias.j, centres[idx], bias.kappa, bias.pbc)
+            kappa = bias.kappa if stiffness is None else stiffness[idx]
+            kw["bias"] = DistanceRestraint(bias.i, bias.j, centres[idx], kappa, bias.pbc)
         elif type(bias) is PlumedBias:
             kw["bias"] = PlumedBias([bias.inputs[i] for i in idx], logs=[bias.logs[i] for i in idx],
                                     kernel=bias.kernel_path)

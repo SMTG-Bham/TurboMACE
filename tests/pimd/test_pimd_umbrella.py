@@ -188,3 +188,34 @@ def test_umbrella_windows_run_restart_and_reconstruct(tmp_path):
     curv = np.polyfit(pmf.grid[ok], pmf.free_energy[ok], 2)[0]
     # pt = 2 x_H for a fixed frame; x_H has stiffness 1 eV/A^2 (heavy atoms nearly fixed): F(pt) ~ 0.125 pt^2
     assert curv == pytest.approx(0.125, rel=0.35)
+
+
+@pytest.mark.skipif(not _has_plumed(), reason="needs PLUMED's binding and kernel (PLUMED_KERNEL)")
+def test_exchanged_plumed_records_accepted_geometry(tmp_path):
+    """Each of two unequal restraints prints the accepted path exactly once, including across extension."""
+    from turbomace.pimd import ReplicaExchange
+    from turbomace.pimd.analysis import read_colvar
+
+    dirs = [tmp_path / "whole", tmp_path / "extend"]
+    centres, stiffness = [-0.7, 0.7], [2.0, 5.0]
+    windows = [UmbrellaWindows.proton_transfer(0, 1, 2, centres, stiffness, d, stride=1) for d in dirs]
+    mol = [Atoms("OHO", positions=[[-1.2, 0, 0], [x, 0, 0], [1.2, 0, 0]]) for x in [0.35, -0.35]]
+    opts = dict(beads=4, temperature=260, timestep=0.1, log_interval=1, trajectory_interval=1,
+                checkpoint_interval=3, exchange=ReplicaExchange(interval=1))
+    whole = umbrella(mol, HarmonicTrap(1), windows[0], steps=8, **opts)
+    umbrella(mol, HarmonicTrap(1), windows[1], steps=3, **opts)
+    extended = umbrella(mol, HarmonicTrap(1), UmbrellaWindows.load(dirs[1]), steps=8, **opts)
+    assert whole[0].exchanges == extended[0].exchanges == (4, 1)
+    for i, (a, b) in enumerate(zip(whole, extended)):
+        np.testing.assert_array_equal(a.trajectory, b.trajectory)
+        np.testing.assert_array_equal(a.log, b.log)
+        for w in windows:
+            col = read_colvar(w.colvar(i))
+            q = a.trajectory
+            cv = np.linalg.norm(q[:, 1] - q[:, 0], axis=1) - np.linalg.norm(q[:, 1] - q[:, 2], axis=1)
+            np.testing.assert_allclose(col["time"], a.trajectory_steps * opts["timestep"], atol=1e-6)
+            np.testing.assert_allclose(col["pt"], cv, atol=6e-7)
+            np.testing.assert_allclose(col["umbrella.bias"], 0.5 * stiffness[i] * (cv - centres[i])**2, atol=6e-7)
+    altered = UmbrellaWindows(windows[0].template + "# custom input\n", centres, stiffness, tmp_path / "custom")
+    with pytest.raises(ValueError, match="generated"):
+        umbrella(mol, HarmonicTrap(1), altered, steps=1, **opts)

@@ -521,18 +521,23 @@ ladder[0].exchanges            # (attempts, accepted) with the next temperature 
   the moved paths, `D = (beta_i/P)(V(q_a) - V(q_a')) + (beta_j/P)(V(q_b) - V(q_b'))`: one force call per attempt,
   whose forces the accepted walkers keep. Momenta are scaled by `sqrt(T_new/T_old)`. With it the same ladder
   accepts 82-90% of swaps at both P = 8 and P = 32.
-- **Umbrella windows** (one temperature, a `DistanceRestraint` with one centre per walker): the potential and springs
-  are the same in every window, so a plain swap is decided by the restraints alone,
-  `D = -beta [B_a(x_b) + B_b(x_a) - B_a(x_a) - B_b(x_b)]`, with no force call.
+- **Umbrella windows.** Each window can have its own centre and stiffness. For a native `DistanceRestraint` or
+  generated `UmbrellaWindows.proton_transfer`, the cross energies give
+  `D = -beta [B_a(x_b) + B_b(x_a) - B_a(x_a) - B_b(x_b)]`. Pass `exchange=ReplicaExchange(interval=...)` to
+  `umbrella` to exchange its generated PLUMED windows. Each COLVAR records the accepted coordinates once per PRINT
+  interval, including after a restart, so `umbrella_pmf` can use the window directories directly.
 - **Bookkeeping:** each swap's jump of `H_P` (plus `P B`) goes into the thermostat's heat, so `conserved` stays
   continuous. An exchange step is a single step of its own (speculative chunks end before it), and the neighbour
   lists are rebuilt after it.
-- **Not with:** a barostat, fixed atoms, `freeze_centroid`, `constrain_centroid`, `Contraction`, a bias other
-  than `DistanceRestraint` (PLUMED umbrella windows), or the RPMD and isotope drivers.
+- **Compatibility.** Every member of a group must share its physical model inputs, including charge, spin, field,
+  head, and atom embeddings. Fixed atoms and Cartesian components must have identical masks and reference positions.
+  Ring-polymer contraction evaluates the selected paths at both bead counts after a proposal. Exchange currently
+  requires fixed cells and free centroids and supports the restraint types above.
 - **Checked:** on a harmonic ladder (P = 8 and 32, two groups of four temperatures) every temperature's potential
   and `kinetic_cv` are its exact finite-P values, also with Eco springs; eight windows across a double well give the
   same MBAR centroid PMF with and without exchange; without a thermostat `conserved` stays continuous across swaps;
-  restarts, runs extended from a checkpoint and speculative chunks repeat the run bit for bit.
+  restarts, runs extended from a checkpoint and speculative chunks repeat the run bit for bit. A two-temperature,
+  four-bead harmonic ladder also agrees with i-PI `remd` in potential and centroid-virial kinetic energy.
 
 ### Constant pressure
 
