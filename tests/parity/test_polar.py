@@ -769,8 +769,8 @@ def test_polar_open_cell_option(open_box_cases):
 
 
 def _open_state(mol, device="cpu"):
-    """A torch-sim state of the open molecule with its charge and multiplicity (no external field: the state has
-    none), and the same molecule for compute()."""
+    """A torch-sim state of the open molecule with its charge and multiplicity, and the same molecule for compute().
+    A torch-sim state carries no external field, so the molecule's field is set to zero for compute()."""
     import inspect
 
     import torch
@@ -778,7 +778,7 @@ def _open_state(mol, device="cpu"):
 
     at = mol.copy()
     at.info.update(total_charge=mol.info["total_charge"], total_spin=mol.info["total_spin"],
-                   charge=mol.info["total_charge"], spin=mol.info["total_spin"])
+                   charge=mol.info["total_charge"], spin=mol.info["total_spin"], external_field=[0.0, 0.0, 0.0])
     kw = {}
     if "system_extras_map" in inspect.signature(ts.io.atoms_to_state).parameters:
         kw["system_extras_map"] = {"charge": "charge", "spin": "spin"}
