@@ -15,7 +15,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import torch
-from scipy.linalg import eigh
+from scipy.linalg import eigh, solve_discrete_lyapunov
 from scipy.signal import fftconvolve
 from scipy.special import eval_hermite, factorial, roots_hermite
 
@@ -113,6 +113,61 @@ def potential_force(q, length):
     return potential, force / length
 
 
+def correct_position_spectrum(theta, friction, dt):
+    """Undo harmonic broadening of the position variance at the bath's active FFT bins.
+
+    Discrete-time version of Mauger et al. (2021), SI Eq. 10. In (omega0*q, v)
+    coordinates with unit mass the exact target variance is theta(omega0).
+    Integrate the harmonic response to the actual finite impulse response noise filter.
+    This diagnostic uses no information about the anharmonic potential or its reference.
+    """
+    segment = 2 * (len(theta) - 1)
+    bins = np.flatnonzero(theta[1:] > 0) + 1
+    phases = 2 * np.pi * bins / segment  # oscillator frequency times the MD step
+    if not len(bins) or phases[-1] >= 2:
+        raise ValueError("harmonic correction requires active oscillator bins within the stable Verlet range")
+    gd = friction * dt
+    response = []
+    for phase in phases:
+        drift = np.array([[1., phase / 2], [0., 1.]])
+        kick = np.array([[1., 0.], [-phase / 2, 1.]])
+        bath = np.diag([1., (1 - gd / 2) / (1 + gd / 2)])
+        step = kick @ drift @ bath @ drift @ kick
+        impulse = (kick @ drift)[:, 1] * np.sqrt(2 * gd) / (1 + gd / 2)
+        # The impulse response is g_t = (step^t @ impulse)[0]. Its lag-k
+        # autocorrelation is impulse.T @ gram @ step^k @ impulse. Convolution
+        # with the filter below therefore gives the exact discrete stationary
+        # variance even for a resonance much narrower than one frequency bin.
+        gram = solve_discrete_lyapunov(step.T, np.diag([1., 0.]))
+        projected = impulse @ gram
+        state = impulse
+        kernel = np.empty(segment)
+        for lag in range(segment):
+            kernel[lag] = projected @ state
+            state = step @ state
+        kernel[1:] *= 2
+        response.append(kernel)
+    response = np.asarray(response)
+    amplitude = np.sqrt(theta)
+    for _ in range(100):
+        taps = np.roll(np.fft.irfft(amplitude), segment // 2)
+        measured = response @ fftconvolve(taps, taps[::-1])[segment - 1:]
+        ratio = theta[bins] / measured
+        if np.max(abs(ratio - 1)) < 1e-7:
+            return amplitude**2
+        amplitude[bins] *= ratio**0.4
+    raise RuntimeError("position-spectrum correction did not converge at all active bins")
+
+
+class PositionCorrectedAdaptiveQTB(AdaptiveQTB):
+    """Benchmark the predicted positional correction with the same production feedback."""
+
+    def _spectrum(self, st):
+        original = super()._spectrum(st)
+        curves = [correct_position_spectrum(row, self.friction, st.timestep) for row in original.cpu().numpy()]
+        return original.new_tensor(np.stack(curves))
+
+
 class ResonantPair:
     """Analytic CPU potential for the public PIMD bead force adapter."""
 
@@ -203,6 +258,8 @@ def main():
     parser.add_argument("--rate", type=float, default=0.09)
     parser.add_argument("--memory", type=float, default=0.8)
     parser.add_argument("--seed", type=int, default=17)
+    parser.add_argument("--position-correction", action="store_true",
+                        help="also test harmonic finite-friction compensation of the random force")
     parser.add_argument("--pimd-beads", type=int, nargs="+", help="also sample reference paths with native PILE")
     parser.add_argument("--pimd-replicas", type=int, default=8)
     parser.add_argument("--pimd-steps", type=int, default=2048)
@@ -227,7 +284,11 @@ def main():
     for friction in args.friction:
         common = dict(friction=friction, cutoff=args.cutoff, segment=args.segment)
         values = {}
-        for bath in [QTB(**common), AdaptiveQTB(**common, rate=args.rate, memory=args.memory)]:
+        feedback = dict(rate=args.rate, memory=args.memory)
+        baths = [QTB(**common), AdaptiveQTB(**common, **feedback)]
+        if args.position_correction:
+            baths.append(PositionCorrectedAdaptiveQTB(**common, **feedback))
+        for bath in baths:
             values[type(bath).__name__] = sample(bath, args.replicas, args.steps, seed=args.seed)
         values["paired_adaptive_minus_qtb"] = values["AdaptiveQTB"] - values["QTB"]
         result["baths"][str(friction)] = {name: summarize(v) for name, v in values.items()}

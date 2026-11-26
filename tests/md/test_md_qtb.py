@@ -127,3 +127,26 @@ def test_resonant_pimd_reference_uses_same_potential_and_bead_distances():
     assert np.isfinite(values).all()
     assert np.all((values[:, 3:] >= 0) & (values[:, 3:] <= 1))
     assert np.all(np.diff(values[:, 3:], axis=1) >= 0)
+
+
+def test_finite_friction_position_correction_against_harmonic_impulse_response():
+    from bench.qtb_anharmonic import correct_position_spectrum
+
+    segment, dt, gamma = 128, 0.5, 0.03
+    theta = np.maximum(0.01, np.arange(segment // 2 + 1) * 0.003)
+    theta[15:] = 0.
+    corrected = correct_position_spectrum(theta, gamma, dt)
+    impulse = np.roll(np.fft.irfft(np.sqrt(corrected)), segment // 2)
+    # Drive the actual staggered update with one impulse of filtered unit white noise.
+    # The sum of the squared response is its stationary thermal position variance.
+    phase = 2 * np.pi * np.arange(1, 15) / segment
+    gd = gamma * dt
+    q, v, variance = np.zeros_like(phase), np.zeros_like(phase), np.zeros_like(phase)
+    for noise in np.pad(impulse, (0, 8192)):
+        v -= phase * q / 2
+        q += phase * v / 2
+        v = ((1 - gd / 2) * v + np.sqrt(2 * gd) * noise) / (1 + gd / 2)
+        q += phase * v / 2
+        v -= phase * q / 2
+        variance += q**2
+    np.testing.assert_allclose(variance, theta[1:15], rtol=2e-7)

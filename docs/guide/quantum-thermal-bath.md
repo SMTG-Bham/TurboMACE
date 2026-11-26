@@ -106,3 +106,19 @@ OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 python -m bench.qtb_a
   --pimd-beads 64 128 --pimd-steps 3008 --steps 65536 --seed 31 \
   --friction .01 --segment 512 --cutoff 2200 --rate .2 --memory .7
 ```
+
+The benchmark's optional `--position-correction` tests a prediction from the harmonic
+response at finite friction. It adjusts the random-force spectrum until an oscillator
+at each active frequency bin has the target position variance. The calculation uses
+the actual staggered timestep and finite noise filter. Summing its discrete impulse
+response by a two-dimensional Lyapunov equation gives the finite-step counterpart of
+equation 10 in the supplementary information of Mauger et al. The correction uses
+only the temperature, friction, timestep and filter. The coupled pair and its PIMD
+reference enter after the spectrum has been fixed.
+[Mauger et al. (2021), supplementary information](https://doi.org/10.1021/acs.jpclett.1c01722.s001)
+
+With the seed-83 settings above this correction moved P(r < 0.3 Å) from 0.565 ± 0.008
+to 0.554 ± 0.008. At 0.5 Å it moved the probability from 0.912 ± 0.003 to
+0.906 ± 0.003, against the quantum value 0.926. The potential was 65.56 ± 0.80 meV.
+Correcting the finite-friction harmonic response leaves significant anharmonic
+structural errors in this test, so the option is confined to the benchmark.
