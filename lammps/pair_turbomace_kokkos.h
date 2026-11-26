@@ -33,10 +33,11 @@ class PairTurboMACEKokkos : public PairTurboMACE {
   void compute(int, int) override;
   void init_style() override;
   void build_edges(int64_t N);  // public: nvcc's device lambdas need a public enclosing function
+  bool refresh_species(int64_t N);
 
  protected:
   DAT::ttransform_kkacc_1d k_eatom;
-  Kokkos::View<int *, DeviceType> d_species_of_type, d_species, d_sender, d_receiver;
+  Kokkos::View<int *, DeviceType> d_species_of_type, d_active_of_type, d_species, d_sender, d_receiver;
   Kokkos::View<double *, DeviceType> d_frc, d_ne;
   int64_t n_edges = 0;
 };
