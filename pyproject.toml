@@ -7,7 +7,30 @@ name = "turbomace"
 version = "0.1.0"
 description = "Fast standalone inference for MACE interatomic potentials on CPU, CUDA, Metal, and experimental AMD HIP"
 readme = "README.md"
-license = { text = "MIT AND LGPL-3.0-or-later AND Apache-2.0" }
+license = "MIT AND LGPL-3.0-or-later AND Apache-2.0"
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md", "cpp/dispersion/LICENSE", "cpp/dispersion/THIRD_PARTY_NOTICES.md"]
+authors = [
+    { name = "Oskar Soulas" },
+    { name = "Louie Slocombe", email = "l.slocombe@bham.ac.uk" },
+    { name = "George Smith" },
+    { name = "David O. Scanlon" },
+]
+keywords = ["MACE", "interatomic potentials", "machine learning", "molecular dynamics", "CUDA", "Metal", "ASE", "LAMMPS"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Science/Research",
+    "Operating System :: POSIX :: Linux",
+    "Operating System :: MacOS",
+    "Programming Language :: C++",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Environment :: GPU :: NVIDIA CUDA",
+    "Topic :: Scientific/Engineering :: Chemistry",
+    "Topic :: Scientific/Engineering :: Physics",
+]
 requires-python = ">=3.10"
 dependencies = ["numpy>=2", "safetensors>=0.4"]
 
