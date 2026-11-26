@@ -265,6 +265,10 @@ fixed, all 32 oxygen beads remained stationary and the hydrogen tensor and isoto
 again. This checks the estimators independently of equilibration. Reproduce with
 `tests/pimd/test_pimd_ipi.py -k estimators_on_ipi_paths`, setting `TM_IPI` and `TM_PIMD_MODEL`.
 
+With four water molecules and four beads (MACE-OFF23 small, CPU fp64, one thread), `bench.pimd` measured
+4.81 ms/step without stress and 4.89 ms/step with `--log-stress`, best of three 32-step runs after four
+warm-up steps. This short run checks the cost measurement on CPU. GPU cost remains unmeasured.
+
 A separate trained-model checkpoint check used the Cu(100)/H example, MACE-MP-0 medium in CPU fp64,
 a 2×2 four-layer slab (17 atoms, eight fixed), P = 2, 300 K and 40 steps of 0.25 fs. Restarting at
 step 20 reproduced the uninterrupted final coordinates and logged kinetic energies bit for bit.

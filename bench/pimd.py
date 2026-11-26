@@ -69,7 +69,7 @@ def engine_device_bytes(model):
     return int(sum(rep.get(k, 0) for k in _ENGINE_DEVICE_KEYS))
 
 
-def run_case(model, n_mol, beads, steps, device, plumed, warmup, skin=0.5, repeat=3, used0=None):
+def run_case(model, n_mol, beads, steps, device, plumed, warmup, skin=0.5, repeat=3, used0=None, log_stress=False):
     """Wall time per step (best of ``repeat`` runs without ``return_stats``, whose per-stage syncs would slow the
     run), the same atoms as classical MD, and the per-stage times of a separate ``return_stats`` run."""
     import torch
@@ -89,7 +89,7 @@ def run_case(model, n_mol, beads, steps, device, plumed, warmup, skin=0.5, repea
         return PlumedBias([p])
 
     kw = dict(beads=beads, temperature=300.0, timestep=0.25, thermostat=PILE(tau=100.0),
-              log_interval=1 << 30, skin=skin)  # logs only the first and the last step
+              log_interval=1 << 30, skin=skin, log_stress=log_stress)  # logs only the first and the last step
     if device.startswith("cuda"):
         torch.cuda.reset_peak_memory_stats()
     pimd(box, model, steps=warmup, bias=bias(), **kw)  # warm-up: kernel compilation, spline tables, graphs
@@ -150,6 +150,7 @@ def main(argv=None):
     p.add_argument("--beads", type=int, nargs="+", default=[8, 32])
     p.add_argument("--steps", type=int, default=200)
     p.add_argument("--warmup", type=int, default=20)
+    p.add_argument("--log-stress", action="store_true", help="measure the per-step strain derivative and pressure")
     p.add_argument("--plumed", action="store_true")
     p.add_argument("--skin", type=float, default=0.5)
     p.add_argument("--repeat", type=int, default=3)
@@ -169,14 +170,14 @@ def main(argv=None):
         used0 = int(total - free)  # before the model: the baseline of device_used_since_start_bytes
     model = turbomace.load(args.model, device=args.device, precision=args.precision)
     meta = {"model": args.model, "device": args.device, "precision": args.precision,
-            "neighbor_list": args.neighbor_list,
+            "neighbor_list": args.neighbor_list, "log_stress": args.log_stress,
             "gpu": torch.cuda.get_device_name() if args.device.startswith("cuda") else None,
             "turbomace": turbomace.__version__, "torch": torch.__version__}
     rows = []
     for n in args.molecules:
         for P in args.beads:
             r = run_case(model, n, P, args.steps, args.device, args.plumed, args.warmup, args.skin, args.repeat,
-                         used0)
+                         used0, log_stress=args.log_stress)
             rows.append(r)
             print(json.dumps(r))
     if args.output:
