@@ -102,6 +102,7 @@ def test_anharmonic_benchmark_quantum_reference(monkeypatch):
     kinetic = 0.25 * bench.QUANTA * thermal
     scale = np.sqrt(0.5 * (bench.LENGTHS**2 * thermal).sum())
     expected = np.r_[kinetic, kinetic.sum(), maxwell.cdf(bench.RADII, scale=scale)]
+    np.testing.assert_allclose(bench.harmonic_reference(), expected, rtol=1e-14)
     ref = bench.quantum_reference(basis=10)
     np.testing.assert_allclose(ref[:3], expected[:3], rtol=5e-14)
     np.testing.assert_allclose(ref[3:], expected[3:], atol=3e-5)
@@ -127,6 +128,20 @@ def test_resonant_pimd_reference_uses_same_potential_and_bead_distances():
     assert np.isfinite(values).all()
     assert np.all((values[:, 3:] >= 0) & (values[:, 3:] <= 1))
     assert np.all(np.diff(values[:, 3:], axis=1) >= 0)
+
+
+def test_harmonic_bath_control_pairs_noise_and_removes_only_the_interaction():
+    from bench import qtb_anharmonic as bench
+
+    bath = AdaptiveQTB(friction=.01, cutoff=3000., segment=32)
+    coupled = bench.sample(bath, 3, 128, seed=17)
+    control = bench.sample(bath, 3, 128, seed=17, coupling=0.)
+    np.testing.assert_array_equal(control, bench.sample(bath, 3, 128, seed=17, coupling=0.))
+    assert not np.allclose(coupled[:, :3], control[:, :3])
+    q = torch.ones(1, 2, 3, dtype=torch.float64)
+    length = torch.tensor(bench.LENGTHS)[None, :, None]
+    _, f = bench.potential_force(q, length, coupling=0.)
+    np.testing.assert_allclose(f * length, -q * torch.tensor(bench.QUANTA)[None, :, None])
 
 
 def test_finite_friction_position_correction_against_harmonic_impulse_response():

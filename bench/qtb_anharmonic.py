@@ -17,7 +17,7 @@ import numpy as np
 import torch
 from scipy.linalg import eigh, solve_discrete_lyapunov
 from scipy.signal import fftconvolve
-from scipy.special import eval_hermite, factorial, roots_hermite
+from scipy.special import eval_hermite, factorial, gammainc, roots_hermite
 
 from turbomace import units
 from turbomace.md import AdaptiveQTB, QTB
@@ -104,12 +104,20 @@ def quantum_reference(basis=16, beads=None):
     return np.r_[energies, pair_cdf(vectors, weight, basis)]
 
 
-def potential_force(q, length):
+def harmonic_reference():
+    """Uncoupled oscillator energies and exact Maxwell distribution of the separation."""
+    width = 0.5 / np.tanh(QUANTA / (2 * units.kB * TEMPERATURE))
+    kinetic = 0.5 * QUANTA * width
+    variance = LENGTHS**2 @ width
+    return np.r_[kinetic, kinetic.sum(), gammainc(1.5, RADII**2 / (2 * variance))]
+
+
+def potential_force(q, length, coupling=COUPLING):
     """Energy per Cartesian direction and physical forces for the same pair in both drivers."""
     high, low = QUANTA
-    delta = q[:, 0] - COUPLING * q[:, 1].square()
+    delta = q[:, 0] - coupling * q[:, 1].square()
     potential = 0.5 * high * delta.square() + 0.5 * low * q[:, 1].square()
-    force = torch.stack([-high * delta, 2 * high * COUPLING * q[:, 1] * delta - low * q[:, 1]], dim=1)
+    force = torch.stack([-high * delta, 2 * high * coupling * q[:, 1] * delta - low * q[:, 1]], dim=1)
     return potential, force / length
 
 
@@ -211,7 +219,7 @@ def sample_pimd(beads, replicas, steps, seed):
     return np.array(rows)
 
 
-def sample(bath, replicas, steps, seed):
+def sample(bath, replicas, steps, seed, *, coupling=COUPLING):
     """Independent atom pairs under the MD mid-step component, with tensorized analytic force kicks."""
     st = MDState()
     st.timestep = 0.5
@@ -228,7 +236,7 @@ def sample(bath, replicas, steps, seed):
     st.vel = velocities.reshape(-1, 3)
     st.cstate = bath.init_state(st)
     length = torch.tensor(LENGTHS)[None, :, None]
-    _, f = potential_force(positions / length, length)
+    _, f = potential_force(positions / length, length, coupling)
     obs = np.zeros((replicas, len(FIELDS)))
     frames = 0
     for st.nstep in range(1, steps + 1):
@@ -237,7 +245,7 @@ def sample(bath, replicas, steps, seed):
         bath.apply(st, None)
         positions.add_(velocities, alpha=0.5 * st.dt)
         q = positions / length
-        potential, f = potential_force(q, length)
+        potential, f = potential_force(q, length, coupling)
         velocities.add_(f, alpha=0.5 * st.dt)
         if st.nstep > steps // 2 and st.nstep % 16 == 0:
             obs[:, :2] += 0.5 * velocities.square().mean(-1).numpy()
@@ -260,6 +268,8 @@ def main():
     parser.add_argument("--seed", type=int, default=17)
     parser.add_argument("--position-correction", action="store_true",
                         help="also test harmonic finite-friction compensation of the random force")
+    parser.add_argument("--harmonic-control", action="store_true",
+                        help="repeat with uncoupled oscillators and the same noise to isolate the coupling response")
     parser.add_argument("--pimd-beads", type=int, nargs="+", help="also sample reference paths with native PILE")
     parser.add_argument("--pimd-replicas", type=int, default=8)
     parser.add_argument("--pimd-steps", type=int, default=2048)
@@ -276,6 +286,12 @@ def main():
     def summarize(rows):
         return dict(mean=rows.mean(axis=0).tolist(), se=(rows.std(axis=0, ddof=1) / np.sqrt(len(rows))).tolist())
 
+    if args.harmonic_control:
+        harmonic = harmonic_reference()
+        quantum_shift = reference["16"] - harmonic
+        result["harmonic_reference"] = harmonic.tolist()
+        result["quantum_coupling_shift"] = quantum_shift.tolist()
+
     if args.pimd_beads:
         result["pimd_steps"] = args.pimd_steps
         result["pimd_replicas"] = args.pimd_replicas
@@ -289,7 +305,13 @@ def main():
         if args.position_correction:
             baths.append(PositionCorrectedAdaptiveQTB(**common, **feedback))
         for bath in baths:
-            values[type(bath).__name__] = sample(bath, args.replicas, args.steps, seed=args.seed)
+            name = type(bath).__name__
+            rows = sample(bath, args.replicas, args.steps, seed=args.seed)
+            values[name] = rows
+            if args.harmonic_control:
+                control = sample(bath, args.replicas, args.steps, seed=args.seed, coupling=0.)
+                values[name + "_harmonic_error"] = control - harmonic
+                values[name + "_coupling_shift_error"] = rows - control - quantum_shift
         values["paired_adaptive_minus_qtb"] = values["AdaptiveQTB"] - values["QTB"]
         result["baths"][str(friction)] = {name: summarize(v) for name, v in values.items()}
     print(json.dumps(result, indent=2))

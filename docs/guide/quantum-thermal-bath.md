@@ -122,3 +122,27 @@ to 0.554 ± 0.008. At 0.5 Å it moved the probability from 0.912 ± 0.003 to
 0.906 ± 0.003, against the quantum value 0.926. The potential was 65.56 ± 0.80 meV.
 Correcting the finite-friction harmonic response leaves significant anharmonic
 structural errors in this test, so the option is confined to the benchmark.
+
+The `--harmonic-control` option repeats each trajectory with the interaction switched off,
+using the same initial state and random stream. The uncoupled quantum probability
+$P(r < 0.3\,\text{Å})$ is 0.52316 from the Maxwell distribution of two independent
+harmonic positions. Coupling the oscillators raises it by only 0.00138 in the diagonalization.
+The JSON reports the error in the uncoupled observable and the error in the change induced by
+coupling, each with a standard error across independent replica pairs.
+
+| Bath | Error in uncoupled probability | Error in coupling-induced change |
+|---|---:|---:|
+| QTB | +0.0199 ± 0.0060 | −0.0690 ± 0.0067 |
+| Adaptive QTB | +0.0382 ± 0.0094 | −0.0496 ± 0.0096 |
+| Position-corrected adaptive QTB | +0.0288 ± 0.0094 | −0.0467 ± 0.0098 |
+
+These 16,384-step trajectories discarded the first 16 adaptation blocks. The two errors
+have opposite signs, so the coupled probability alone can appear accurate at this run length.
+The longer trajectories above also show sensitivity to adaptation time. The paired errors
+describe replica sampling at the specified duration and exclude equilibration bias.
+
+```bash
+OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 python -m bench.qtb_anharmonic \
+  --steps 16384 --replicas 48 --seed 83 --friction .01 --segment 512 --cutoff 3000 \
+  --rate .3 --memory .7 --harmonic-control --position-correction
+```
