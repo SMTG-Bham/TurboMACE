@@ -581,8 +581,8 @@ def isotope_fep(atoms, model, masses, beads: int, temperature: float = 300.0, re
     Parameters are those of :func:`isotope_free_energy` without ``points``: ``replicas`` independent walkers at
     ``m0``; every ``trajectory_interval`` steps after ``discard`` (fs) a frame's beads are scaled and evaluated.
     ``run_dir`` checkpoints the sampling under ``run_dir/sampling`` and resumes it (#144 conventions).
-    ``per_atom=True`` also substitutes every changed atom on its own and fills ``delta_f_atoms`;
-    :meth:`IsotopeFEP.fractionation` then compares two sites.
+    With ``per_atom=True``, the estimator substitutes each changed atom individually and records
+    its free energy in ``delta_f_atoms``. Use :meth:`IsotopeFEP.fractionation` to compare two sites.
 
     ``method="td"`` uses the thermodynamic perturbation instead (#528; Ceriotti and Markland, J. Chem. Phys. 138,
     014112 (2013)): at fixed bead positions the mass enters only through the spring energy, linear in it for Trotter

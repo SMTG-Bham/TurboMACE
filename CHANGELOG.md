@@ -3,6 +3,8 @@
 Unreleased (#528). Paired fourth-order isotope estimators share the force calculation on the
 original bead paths. A single-site scaled-coordinate substitution also reuses the joint result.
 The comparison reports the combined evaluation count and the work shared between the estimators.
+The water fractionation example can compare both estimates for one hydrogen per phase with
+independent mass integration using `--mass-ti-points`.
 
 Unreleased (#536). Saved-window isotope rates and profiles remain available when a bootstrap
 resample loses window overlap. Results count disconnected draws and flag the affected uncertainties.
