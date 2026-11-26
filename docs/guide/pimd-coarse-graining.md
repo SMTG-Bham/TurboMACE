@@ -107,3 +107,14 @@ the wall-time crossover. At smaller Ω the harmonic centroid decouples identical
 so this test cannot establish adiabatic separation for anharmonic water. An
 anharmonic, matched-accuracy spectrum and timing comparison remain necessary
 before adding a production driver.
+
+
+With `--beads 8 16 32 --omega 40000 --dt .01 .05 .1`, the maximum BCOCB
+Cayley variance errors at 0.05 fs are 0.794%, 0.823% and 0.822% for 8, 16
+and 32 beads. Each is relative to that bead count's modified Hamiltonian.
+The harmonic centroid autocorrelation has amplitude `kBT/(m ω²)` and time
+dependence `cos(ωt)`, independent of Ω and the internal-mode masses. At
+finite step size its frequency is `2 asin(ω dt/2)/dt` under velocity Verlet.
+For the 3600 cm⁻¹ stretch the predicted frequency shifts are +0.0069, +0.1725
+and +0.6901 cm⁻¹ at 0.01, 0.05 and 0.10 fs respectively. Internal-mode
+instability at 0.10 fs still rules out that step at Ω = 40,000 cm⁻¹.

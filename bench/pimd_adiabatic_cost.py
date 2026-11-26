@@ -51,26 +51,34 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--temperature", type=float, default=100)
     p.add_argument("--elevated", type=float, default=600)
-    p.add_argument("--beads", type=int, default=32)
+    p.add_argument("--beads", type=int, nargs="+", default=[32])
     p.add_argument("--stretch", type=float, default=3600, help="harmonic wavenumber (cm^-1)")
     p.add_argument("--omega", type=float, nargs="+", default=[10000, 20000, 40000], help="adiabatic wavenumbers")
     p.add_argument("--dt", type=float, nargs="+", default=[.01, .025, .05, .1, .25])
     p.add_argument("--springs", choices=["eco", "trotter"], default="eco")
     args = p.parse_args()
-    if args.beads < 2 or min(args.temperature, args.elevated, args.stretch, *args.omega, *args.dt) <= 0:
+    if min(args.beads) < 2 or not all(np.isfinite(x) and x > 0 for x in
+                                      (args.temperature, args.elevated, args.stretch, *args.omega, *args.dt)):
         p.error("need at least two beads and positive temperatures, frequencies and timesteps")
-    P = args.beads
-    ratios = (eco_fit(P, reduced_cutoff(args.stretch, args.elevated)).ratios
-              if args.springs == "eco" else frequencies(P))
-    wp = P * units.kB * args.elevated / units.hbar * units.fs
-    springs = ratios[1:] * wp * np.sqrt(args.temperature / args.elevated)
     conversion = 2 * np.pi * C_CM_PER_FS
-    print("Omega_cm-1 dt_fs batched_calls/ps bead_evals/ps obabo_exact_% obabo_cayley_% bcocb_exact_% bcocb_cayley_%")
-    for omega in args.omega:
-        for dt in args.dt:
-            errors = [variance_error(springs, conversion * args.stretch, conversion * omega, dt, scheme, splitting)
-                      for splitting in ("obabo", "bcocb") for scheme in ("exact", "cayley")]
-            print(f"{omega:g} {dt:g} {1000 / dt:.0f} {P * 1000 / dt:.0f} " + " ".join(f"{100 * e:.4g}" for e in errors))
+    physical = conversion * args.stretch
+    print("P Omega_cm-1 dt_fs batched_calls/ps bead_evals/ps centroid_shift_cm-1 "
+          "obabo_exact_% obabo_cayley_% bcocb_exact_% bcocb_cayley_%")
+    for P in args.beads:
+        ratios = (eco_fit(P, reduced_cutoff(args.stretch, args.elevated)).ratios
+                  if args.springs == "eco" else frequencies(P))
+        wp = P * units.kB * args.elevated / units.hbar * units.fs
+        springs = ratios[1:] * wp * np.sqrt(args.temperature / args.elevated)
+        for omega in args.omega:
+            for dt in args.dt:
+                # The unthermostatted centroid is velocity Verlet on the physical potential.
+                # Its position ACF at n steps is C(0) cos(n theta), cos(theta) = 1 - (omega dt)^2/2.
+                x = physical * dt / 2
+                shift = (2 * np.arcsin(x) / (dt * conversion) - args.stretch) if x < 1 else np.inf
+                errors = [variance_error(springs, physical, conversion * omega, dt, scheme, splitting)
+                          for splitting in ("obabo", "bcocb") for scheme in ("exact", "cayley")]
+                print(f"{P} {omega:g} {dt:g} {1000 / dt:.0f} {P * 1000 / dt:.0f} {shift:.5g} "
+                      + " ".join(f"{100 * e:.4g}" for e in errors))
 
 
 if __name__ == "__main__":
