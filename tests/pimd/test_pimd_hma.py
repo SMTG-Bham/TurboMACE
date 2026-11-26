@@ -73,3 +73,15 @@ def test_refuses_incompatible_sampling_early():
         pimd(ref.atoms, PairCrystal(), 2, hma=HMA(ref), masses=[1., 1.])
     with pytest.raises(ValueError, match="frames"):
         pimd(ref.atoms, PairCrystal(), 2, hma=HMA(ref), steps=1)
+
+
+def test_offline_hma_rejects_piglet():
+    from turbomace.pimd import PIGLET
+
+    ref, tm = crystal(), PairCrystal()
+    A = np.ones((2, 1, 1)) * 0.1
+    C = np.ones_like(A) * 700.
+    result = pimd(ref.atoms, tm, 2, steps=2, thermostat=PIGLET(A, C, 300.),
+                  trajectory_interval=1, beads_in_trajectory=True)
+    with pytest.raises(ValueError, match="canonical thermostat"):
+        HMA(ref).analyze(result, tm)

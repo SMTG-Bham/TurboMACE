@@ -89,6 +89,18 @@ def run(structures, temperature=300.0, steps=400, hma=HMA(), ids=None, **kw):
     return MD(model, hma=hma, **opts).run(list(structures), temperature=temperature, steps=steps, structure_ids=ids)
 
 
+def test_hma_requires_a_canonical_bath():
+    from turbomace.md import AdaptiveQTB, GLE, QTB
+
+    A = np.eye(2) * 0.1
+    for bath in (QTB(), AdaptiveQTB(), GLE(A, np.diag([400., 300.]), 300.),
+                 GLE(A, [[300., 1.], [1., 300.]], 300.)):
+        with pytest.raises(ValueError, match="canonical"):
+            run([crystal(n=2)], ensemble=NVT(bath), steps=1)
+    result = run([crystal(n=2)], ensemble=NVT(GLE(A, np.diag([300., 400.]), 300.)), steps=1)
+    assert np.isfinite(result[0].log["energy_hma"]).all()
+
+
 @pytest.mark.parametrize("temperature", [30.0, 300.0])
 @pytest.mark.parametrize("fix_com", [True, False])
 def test_hma_is_exact_for_a_harmonic_crystal(temperature, fix_com):

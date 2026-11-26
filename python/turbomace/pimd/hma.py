@@ -71,10 +71,11 @@ class HMA:
             raise ValueError("HMA supports only free atoms or FixCom")
 
     def _check_ensemble(self, config):
-        if (config.get("path_integral", "trotter") != "trotter" or config.get("thermostat") is None
+        bath = config.get("thermostat")
+        if (config.get("path_integral", "trotter") != "trotter" or bath is None or bath.get("type") == "PIGLET"
                 or any(config.get(k) is not None for k in ("bias", "barostat", "freeze_centroid",
                                                             "constrain_centroid", "contraction", "fixed"))):
-            raise ValueError("HMA needs unbiased fixed-cell Trotter sampling with a thermostat and full-bead forces")
+            raise ValueError("HMA needs unbiased fixed-cell Trotter sampling with a canonical thermostat and full-bead forces")
 
     def analyze(self, result, model, *, max_atoms=None):
         """Evaluate the estimators from one walker's continuous, unwrapped bead frames at its sampled temperature."""
