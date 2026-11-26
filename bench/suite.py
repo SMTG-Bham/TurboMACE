@@ -1090,6 +1090,12 @@ def main(argv=None):
                              help="fail when a CPU case ran with unset pinning, oversubscribed threads or on a busy node")
             sub.add_argument("--profile-calls", type=int, default=3,
                              help="CPU engine calls with the per-op time record on, after the timed samples (0: none)")
+    if __package__:
+        from . import qtb_water
+    else:
+        import qtb_water
+
+    qtb_water.add_arguments(commands.add_parser("qtb-water", help="time quantum thermal baths and compare water observables"))
     compare = commands.add_parser("compare")
     compare.add_argument("baseline")
     compare.add_argument("candidate")
@@ -1111,6 +1117,9 @@ def main(argv=None):
         _write_json(args.output, result)
         return 1 if result["status"] == "error" else 0
     try:
+        if args.command == "qtb-water":
+            qtb_water.run(args)
+            return 0
         if args.command == "compare":
             result = compare_reports(json.loads(Path(args.baseline).read_text()),
                                      json.loads(Path(args.candidate).read_text()), args.threshold,

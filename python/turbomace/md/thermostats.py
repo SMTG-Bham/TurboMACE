@@ -31,9 +31,10 @@ from . import _chain
 from . import integrators as integ
 from .._validation import count
 from .component import Stage, Thermostat, positive
+from .qtb import AdaptiveQTB, QTB
 from .schedule import check_positive
 
-__all__ = ["Andersen", "Berendsen", "Bussi", "GJF", "Langevin", "NoseHooverChain", "Thermostat", "VECLangevin"]
+__all__ = ["AdaptiveQTB", "QTB", "Andersen", "Berendsen", "Bussi", "GJF", "Langevin", "NoseHooverChain", "Thermostat", "VECLangevin"]
 
 
 class Langevin(Thermostat):

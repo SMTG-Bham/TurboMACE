@@ -46,6 +46,7 @@ from .stepper import MDState, MDStepper
 from .schedule import KtSchedule, resolve as resolve_schedule, target_at, warn_unfollowed
 from ._stepgraph import StepGraph
 from .thermostats import Langevin
+from .qtb import AdaptiveQTB, BathState, QTB
 
 LOG_DTYPE = np.dtype([("step", np.int64), ("energy", np.float64), ("kinetic", np.float64),
                       ("temperature", np.float64), ("pressure", np.float64), ("volume", np.float64),
@@ -55,21 +56,19 @@ LOG_DTYPE = np.dtype([("step", np.int64), ("energy", np.float64), ("kinetic", np
 LOG_STRESS_DTYPE = np.dtype(LOG_DTYPE.descr + [("stress", np.float64, (3, 3))])
 
 
-def _log_array(rows, stress, hma=False):
-    """The structured log of ``rows`` (step then the logged values, with ``stress`` nine more, then with ``hma`` the
-    three HMA fields)."""
+def _log_array(rows, stress, hma=False, qtb=False):
+    """Restore the stress tensor and optional estimator columns in the structured log."""
+    dtype = LOG_STRESS_DTYPE if stress else LOG_DTYPE
     if hma:
         from .hma import HMA_FIELDS
 
-        dtype = np.dtype((LOG_STRESS_DTYPE if stress else LOG_DTYPE).descr + list(HMA_FIELDS))
-        if stress:
-            return np.array([tuple(r[:8]) + (np.reshape(np.asarray(r[8:17], dtype=np.float64), (3, 3)),)
-                             + tuple(r[17:20]) for r in rows], dtype=dtype)
-        return np.array([tuple(r) for r in rows], dtype=dtype)
-    if not stress:
-        return np.array([tuple(r) for r in rows], dtype=LOG_DTYPE)
-    return np.array([tuple(r[:8]) + (np.reshape(np.asarray(r[8:17], dtype=np.float64), (3, 3)),) for r in rows],
-                    dtype=LOG_STRESS_DTYPE)
+        dtype = np.dtype(dtype.descr + list(HMA_FIELDS))
+    if qtb:
+        dtype = np.dtype(dtype.descr + [("qtb_fdt", np.float64)])
+    if stress:
+        return np.array([tuple(r[:8]) + (np.reshape(np.asarray(r[8:17], dtype=np.float64), (3, 3)),)
+                         + tuple(r[17:]) for r in rows], dtype=dtype)
+    return np.array([tuple(r) for r in rows], dtype=dtype)
 
 
 @dataclass
@@ -102,7 +101,8 @@ class MDResult:
         ``stress`` (3x3, GPa: ``(W - sum m v v^T)/V`` with ``W = dE/dstrain``, the bond constraints' virial included
         under a barostat; ``-trace/3`` is ``pressure``; NaN where the pressure is). With ``MD(model, hma=HMA(...))``
         also ``energy_hma`` (eV), ``pressure_hma`` (GPa) and ``hma_fdr`` (eV), the harmonically mapped averaging
-        estimators for crystals (:class:`turbomace.md.HMA`).
+        estimators for crystals (:class:`turbomace.md.HMA`). With :class:`turbomace.md.AdaptiveQTB`,
+        ``qtb_fdt`` is the RMS fluctuation-dissipation residual of the latest completed noise segment.
     trajectory : numpy.ndarray or None
         Positions ``(frames, n, 3)`` every ``trajectory_interval`` steps, or ``None``.
     trajectory_steps : numpy.ndarray or None
@@ -539,7 +539,8 @@ class MD(_SimulationConfig):
             the target temperature of step ``first_step``. A ramp continued this way needs its ``steps`` (not
             ``None``). Use ``noise="hash"``: the ``noise="torch"`` generator is seeded from ``seed`` in each call,
             so a continued call would draw the first call's noise again. Component state (Nose-Hoover chains,
-            barostat momenta, Monte Carlo step sizes) starts again with each call. With ``noise="hash"`` and the
+            barostat momenta, Monte Carlo step sizes) starts again with each call. QTB and AdaptiveQTB
+            retain their bath state in the endpoint atoms and resume it with ``first_step``. With ``noise="hash"`` and the
             stateless thermostats (Langevin, Bussi, Berendsen, Andersen, GJF, VEC Langevin) two calls give the
             trajectory of one: bit for bit on the CPU engine when the velocities pass through ``ase.Atoms`` unchanged, which stores
             momenta (mass times velocity; for most masses a velocity can change in the last bit, and the runs then
@@ -644,6 +645,12 @@ class MD(_SimulationConfig):
 
         from .. import constraints as cons_mod
 
+        if isinstance(ensemble.thermostat, QTB):
+            if len(ensemble.components) != 1 or exchange is not None:
+                raise ValueError("QTB supports constant-temperature NVT without replica exchange")
+            if noise == "torch":
+                raise ValueError("QTB requires counter-based noise; use noise='auto' or 'hash'")
+            noise = "hash"
         if domains is not None and self.hma is not None:
             raise NotImplementedError("hma with domains= is not implemented (single device and MultiGPU only)")
         if domains is not None:
@@ -745,6 +752,8 @@ class MD(_SimulationConfig):
                     hma_ref=hma_refs[i],
                 )
             )
+            if first_step and isinstance(ensemble.thermostat, QTB):
+                ensemble.thermostat.restore(items[-1], at, timestep, seed, fix_com)
         rex = None
         if exchange is not None:  # replica exchange (#362): groups in one batch, the exchanger in the ensemble
             from . import exchange as rex_mod
@@ -1430,6 +1439,9 @@ class _BatchedMDRun:
             row = torch.cat([row, stress.reshape(b.S, 9)], 1)
         if self.cfg.get("hma") is not None:
             row = torch.cat([row, self.cfg["hma"].columns(b, self.cfg["kB"], self.cfg["GPa"])], 1)
+        bath = self.cfg["ensemble"].thermostat
+        if isinstance(bath, AdaptiveQTB):
+            row = torch.cat([row, bath.deviation(b)[:, None]], 1)
         if b.pos_lo is not None:  # float32 state (Metal): the energy columns are summed in float64 on the host
             ke = 0.5 * b.mass * (b.vel * b.vel).sum(1)
             atoms = ke[None] if b.node_energy is None else torch.stack([ke, b.node_energy])
@@ -1514,7 +1526,12 @@ class _BatchedMDRun:
             if stress is not None:
                 props["stress"] = stress
             at.calc = SinglePointCalculator(at, **props)
-        log = _log_array(it.log, self.cfg["log_stress"], self.cfg.get("hma") is not None)
+        bath = self.cfg["ensemble"].thermostat
+        if isinstance(bath, QTB) and not failed:
+            at.info["turbomace_qtb"] = bath.restart_record(it, self.cfg["timestep"], self.cfg["seed"],
+                                                        self.cfg["fix_com"])
+        log = _log_array(it.log, self.cfg["log_stress"], self.cfg.get("hma") is not None,
+                         isinstance(bath, AdaptiveQTB))
         traj = np.stack(it.frames) if it.frames else None
         self.results[it.index] = MDResult(
             at,
@@ -1693,7 +1710,8 @@ def _host_row(b, row, atoms, ext, kB):
 
 
 def _clone_state(comp_state):
-    return [{k: v.clone() for k, v in st.items()} for st in comp_state]
+    return [BathState(st) if isinstance(st, BathState) else {k: v.clone() for k, v in st.items()}
+            for st in comp_state]
 
 
 class _Runaway(RuntimeError):
