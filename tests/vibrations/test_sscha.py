@@ -68,3 +68,62 @@ def test_requested_crystal_symmetry_projects_the_update(monkeypatch):
     np.testing.assert_allclose(r.auxiliary.atoms.positions[:, 1], ref.atoms.positions[:, 1], atol=5e-14)
     operation = np.kron(np.eye(2), reflection)
     np.testing.assert_allclose(operation @ r.auxiliary.hessian @ operation.T, r.auxiliary.hessian, atol=5e-14)
+
+
+@pytest.mark.parametrize("gruneisen", [0., 1.2])
+def test_stress_matches_free_translation_and_quantum_free_energy_strain(gruneisen, tmp_path, monkeypatch):
+    import torch
+    from turbomace.pimd.crystal import HarmonicCrystal
+
+    ref = crystal()
+    at = ref.atoms.copy()
+    cell = np.array([[10., 2., 0.], [0., 10., 0.], [0., 0., 10.]])
+    at.set_cell(cell, scale_atoms=True)
+    temperature = 100.
+    kt = units.kB * temperature
+
+    def parameters(c):
+        rest = 0.1 * c[0]
+        k = (np.linalg.det(c) / 1000.)**(-gruneisen)
+        site_energy = 0.2 * (rest @ rest)
+        return rest, k, site_energy
+
+    class Lattice(PairCrystal):
+        def compute_torch(self, positions, species, system, sender, receiver, shifts, n_systems,
+                          version=-1, forces=True, virial=True, **kw):
+            rest, k, energy = parameters(cell)
+            q = positions.reshape(n_systems, 2, 3)
+            d = q[:, 1] - q[:, 0] - q.new_tensor(rest)
+            vibration = 0.5 * k * d.square().sum(1)
+            out = dict(energy=energy + vibration, forces=torch.stack((k*d, -k*d), dim=1).reshape(-1, 3))
+            if virial:
+                # Affine derivative of E0(cell) + k(V)|r1-r0-rest(cell)|²/2.
+                out["dE_dstrain"] = (q.new_tensor(.4 * np.outer(rest, rest)) + k * d[:, :, None] * d[:, None, :]
+                                     - gruneisen * vibration[:, None, None] * torch.eye(3))
+            return out
+
+    def free_energy(c):
+        _, k, energy = parameters(c)
+        x = units.hbar * np.sqrt(1.5 * k) / kt
+        return energy + 3 * kt * (0.5 * x + np.log(-np.expm1(-x))) - kt * np.log(np.linalg.det(c))
+
+    rest, _, E0 = parameters(cell)
+    harmonic = HarmonicCrystal(at, ref.hessian, E0)
+    tm = Lattice()
+    opts = dict(temperature=temperature, population=512, seed=3, run_dir=tmp_path)
+    assert sscha(harmonic, tm, **opts).stress is None  # an earlier energy-only cache can be upgraded
+    result = sscha(harmonic, tm, stress=True, **opts)
+    h = 1e-5
+    target = np.zeros((3, 3))
+    for i, j in np.ndindex(3, 3):
+        strain = np.zeros((3, 3))
+        strain[i, j] = h
+        target[i, j] = (free_energy(cell @ (np.eye(3) + strain)) - free_energy(cell @ (np.eye(3) - strain))) / (
+            2 * h * at.get_volume())
+    assert np.all(abs(result.stress - target) < 4 * result.stress_error + 1e-13)
+    if gruneisen == 0.:
+        expected = (0.4 * np.outer(rest, rest) - kt * np.eye(3)) / at.get_volume()
+        np.testing.assert_allclose(result.stress, expected, atol=2e-17, rtol=0)
+        assert np.max(result.stress_error) < 1e-17
+    monkeypatch.setattr(tm, "compute_torch", lambda *a, **kw: pytest.fail("recomputed the cached stress"))
+    np.testing.assert_array_equal(sscha(harmonic, tm, stress=True, **opts).stress, result.stress)

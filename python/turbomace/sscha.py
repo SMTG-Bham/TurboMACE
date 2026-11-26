@@ -26,7 +26,8 @@ class SSCHAResult:
     `centroid_residual` (Å) is the largest proposed atomic Newton displacement and `curvature_residual`
     the relative Frobenius norm of the curvature update. `effective_samples` gives the Kish effective
     population at each iteration. `auxiliary` stores the final centroids in `atoms`, the force constants
-    in eV/Å², and squared frequencies in internal units. These are the auxiliary phonons.
+    in eV/Å², and squared frequencies in internal units. These are the auxiliary phonons. If requested,
+    `stress` and `stress_error` are symmetric Cartesian tensors in eV/Å³ using tension-positive ASE stress.
     """
 
     free_energy: float
@@ -37,6 +38,8 @@ class SSCHAResult:
     effective_samples: np.ndarray
     centroid_residual: float
     curvature_residual: float
+    stress: np.ndarray | None = None
+    stress_error: np.ndarray | None = None
 
 
 def _thermal(D, kt):
@@ -77,7 +80,7 @@ def _symmetries(ref, B, symprec):
 
 def sscha(reference, model, temperature=300., *, population=128, iterations=20, mixing=0.4,
           centroid_tol=1e-3, curvature_tol=0.02, reuse_fraction=0.6, symprec=None,
-          seed=0, run_dir=None, max_atoms=None):
+          seed=0, run_dir=None, max_atoms=None, stress=False):
     """Optimize the quantum Gaussian distribution at fixed cell by damped self-consistency.
 
     `reference` is a HarmonicCrystal. Each fresh population is a batch of `population` independent
@@ -92,6 +95,9 @@ def sscha(reference, model, temperature=300., *, population=128, iterations=20, 
 
     The size of the cell fixes the phonon wavevectors. The centre-of-mass translation contributes its
     analytic free-particle partition function in the same labelled-basin convention as crystal_free_energy.
+    With `stress=True`, the model must provide a strain derivative. The tensor differentiates the
+    variational free energy while the fractional centroids and the Cartesian trial force constants
+    stay fixed. At a stationary trial this is the derivative of the optimized free energy.
     """
     if not isinstance(reference, HarmonicCrystal):
         raise TypeError("reference must be a HarmonicCrystal")
@@ -100,6 +106,8 @@ def sscha(reference, model, temperature=300., *, population=128, iterations=20, 
     population, iterations = count("population", population), count("iterations", iterations)
     if population < 2:
         raise ValueError("population must be at least two to estimate an error")
+    if not isinstance(stress, (bool, np.bool_)):
+        raise TypeError("stress must be a boolean")
     if isinstance(seed, (bool, np.bool_)) or not isinstance(seed, (int, np.integer)) or seed < 0:
         raise ValueError("seed must be a nonnegative integer")
     mixing, reuse_fraction = positive("mixing", mixing), positive("reuse_fraction", reuse_fraction)
@@ -127,7 +135,7 @@ def sscha(reference, model, temperature=300., *, population=128, iterations=20, 
                              centroid_tol=centroid_tol, curvature_tol=curvature_tol, seed=seed, symprec=symprec,
                              max_atoms=max_atoms))
 
-    def draw(stream, U, variance):
+    def draw(stream, U, variance, need_stress=False):
         rng = np.random.Generator(np.random.Philox(np.random.SeedSequence([seed, stream])))
         normal = rng.standard_normal((population, len(y)))
         z = y + (normal * np.sqrt(variance)) @ U.T
@@ -136,27 +144,42 @@ def sscha(reference, model, temperature=300., *, population=128, iterations=20, 
             with np.load(path, allow_pickle=False) as saved:
                 if not np.array_equal(saved["coordinates"], z):
                     raise ValueError(f"SSCHA population in {path} differs from the trial distribution")
-                return z, saved["energy"], saved["forces"], (normal**2).sum(1)
+                if not need_stress or "stress" in saved:
+                    tensors = saved["stress"] if need_stress else None
+                    return z, saved["energy"], saved["forces"], (normal**2).sum(1), tensors
         X = (x0 + z @ cart).reshape(population, -1, 3)
-        energy, forces = _evaluate(tm, ref.atoms, X, m, max_atoms)
+        out = _evaluate(tm, ref.atoms, X, m, max_atoms, strain=need_stress)
+        energy, forces = out[:2]
         force = forces.reshape(population, -1) @ cart.T
         if not np.isfinite(energy).all() or not np.isfinite(force).all():
             raise ValueError("non-finite SSCHA population energy or force")
+        tensors = None
+        arrays = dict(coordinates=z, energy=energy, forces=force)
+        if need_stress:
+            # The model's affine derivative moves every atom with the cell. Hold its thermal
+            # displacement in Cartesian coordinates instead. Free COM translation adds -kT I.
+            u_cart = ((z - y) @ cart).reshape(X.shape)
+            strain_energy = out[2] + np.einsum("pia,pib->pab", forces, u_cart)
+            symmetric = 0.5 * (strain_energy + strain_energy.transpose(0, 2, 1))
+            tensors = (symmetric - kt * np.eye(3)) / ref.atoms.get_volume()
+            if not np.isfinite(tensors).all():
+                raise ValueError("non-finite SSCHA population stress")
+            arrays["stress"] = tensors
         if path is not None:
-            _atomic_write(path, lambda stream: np.savez(stream, coordinates=z, energy=energy, forces=force))
-        return z, energy, force, (normal**2).sum(1)
+            _atomic_write(path, lambda stream: np.savez(stream, **arrays))
+        return z, energy, force, (normal**2).sum(1), tensors
 
     samples = None
     history = []
     for it in range(iterations):
         w2, U, var, vibrational = _thermal(D, kt)
         if samples is not None:
-            z, energy, force, old_norm = samples
+            z, energy, force, old_norm, _ = samples
             norm = (((z - y) @ U)**2 / var).sum(1)
             weights, ess = _weights(0.5 * (old_norm - norm))
         if samples is None or ess < reuse_fraction * population:
             samples = draw(2 * it, U, var)
-            z, energy, force, _ = samples
+            z, energy, force, _, _ = samples
             weights, ess = np.full(population, 1.0 / population), float(population)
         history.append(ess)
         u = z - y
@@ -181,8 +204,8 @@ def sscha(reference, model, temperature=300., *, population=128, iterations=20, 
         y += damping * dy
         D += damping * change
 
-    if it:  # selection and tuning reused the optimization data; estimate the final value on fresh configurations
-        z, energy, _, _ = draw(2 * it + 1, U, var)
+    # Even first-iteration convergence uses the sampled residuals to decide whether to accept the trial.
+    z, energy, _, _, tensors = draw(2 * it + 1, U, var, need_stress=stress)
     u = z - y
     residual = energy - 0.5 * (u * (u @ D)).sum(1)
     free_energy = float(translation + vibrational + residual.mean())
@@ -196,4 +219,6 @@ def sscha(reference, model, temperature=300., *, population=128, iterations=20, 
     else:
         site_energy = ref.energy
     auxiliary = HarmonicCrystal(at, basis @ D @ basis.T, site_energy)
-    return SSCHAResult(free_energy, error, auxiliary, converged, it + 1, np.asarray(history), centre_res, curve_res)
+    return SSCHAResult(free_energy, error, auxiliary, converged, it + 1, np.asarray(history), centre_res, curve_res,
+                       tensors.mean(0) if stress else None,
+                       tensors.std(0, ddof=1) / np.sqrt(population) if stress else None)

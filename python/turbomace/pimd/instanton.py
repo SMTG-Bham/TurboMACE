@@ -83,8 +83,8 @@ class InstantonRate:
     iterations: int
 
 
-def _evaluate(tm, atoms, X, masses, max_atoms=None):
-    """Energies ``[S]`` (eV) and forces ``[S, n, 3]`` of the geometries ``X`` ``[S, n, 3]`` in one batched call."""
+def _evaluate(tm, atoms, X, masses, max_atoms=None, *, strain=False):
+    """Batched energies [S] (eV), forces [S, n, 3] and, if requested, affine strain derivatives [S, 3, 3] (eV)."""
     import torch
 
     from .forces import BeadForces, bead_inputs
@@ -97,9 +97,10 @@ def _evaluate(tm, atoms, X, masses, max_atoms=None):
                                 np.repeat(atoms.cell.array[None], S, 0), [bool(atoms.pbc.all())] * S, np.arange(S),
                                 np.full(S, 300.0), 1, dev)
     st.q.copy_(torch.as_tensor(X.reshape(1, S * n, 3), device=dev))
-    E, F, _ = BeadForces(tm, st, max_atoms=max_atoms,
-                         **bead_inputs(tm, [atoms] * S))(st, rebuild=True)
-    return E[0].detach().cpu().numpy().copy(), F[0].detach().cpu().numpy().reshape(S, n, 3).copy()
+    E, F, W = BeadForces(tm, st, max_atoms=max_atoms,
+                         **bead_inputs(tm, [atoms] * S))(st, rebuild=True, virial=strain)
+    result = E[0].detach().cpu().numpy().copy(), F[0].detach().cpu().numpy().reshape(S, n, 3).copy()
+    return (*result, W[0].detach().cpu().numpy().copy()) if strain else result
 
 
 def bead_hessians(model, atoms, beads, step: float = 1e-3, masses=None, max_atoms=None):
@@ -174,7 +175,7 @@ def instanton_rate(ts, model, beads: int, temperature: float, reactant="unbound"
     ----------
     ts : ase.Atoms
         The (classical) transition state, a first-order saddle point of the potential.
-    model : TurboMACE or path
+    model : TurboMACE, str or os.PathLike
         The potential.
     beads : int
         ``N``; converge the rate in it (more beads at lower temperatures).

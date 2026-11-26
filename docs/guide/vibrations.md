@@ -300,8 +300,16 @@ structure using ASE and spglib. A run directory caches completed populations. Re
 
 The result includes the variational free energy and auxiliary frequencies of the finite cell. The optimized trial's
 sampling error comes from an independent final population. Check convergence in population size, relaxation tolerances
-and supercell size. The variational approximation has a separate error. Free-energy Hessian phonons and variable-cell
-stress require further derivatives. [Monacelli et al. (2021)](https://arxiv.org/abs/2103.03973)
+and supercell size. The variational approximation has a separate error. Computing the free-energy Hessian requires
+further derivatives. [Monacelli et al. (2021)](https://arxiv.org/abs/2103.03973)
+
+With `stress=True`, `r.stress` and `r.stress_error` give the symmetric tension-positive stress and its componentwise
+standard errors in eV/Å³. The hydrostatic pressure is `-r.stress.trace() / 3`. The model supplies its affine
+energy derivative $W$ on the final Gaussian population. Holding the Cartesian displacements $u_i$ fixed during
+strain gives $V\\sigma=\\langle W+\\mathrm{sym}\\sum_i F_i\\otimes u_i\\rangle-k_BT I$. The last term is the freely
+translating centre of mass included in this finite cell's partition function. At a converged variational minimum,
+this tensor differentiates the optimized free energy. The call evaluates stress at the supplied cell.
+[Monacelli et al. (2018)](https://doi.org/10.1103/PhysRevB.98.024106)
 
 For the periodic two-atom quartic bond in the tests at 300 K (relative potential
 $|d|^2/2+d_x^4$ in eV with $d$ in Å), 1,400 stochastic configurations per population, seed 3,
