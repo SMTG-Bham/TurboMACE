@@ -1,5 +1,17 @@
 # Changelog
 
+Unreleased (#557). Regression checks prompted by Symmetrix-XL 0.2.0's fixes, all passing without engine changes:
+parity with mace-torch for non-SiLU readout gates (tanh, sigmoid), `use_last_readout_only=True`, a
+`NonLinearBiasReadoutBlock` model (biases kept) and a multihead model with per-layer correlation `[3, 2]` with a
+head chosen at export or at load; spline tables of `apply_cutoff=False` models (density blocks too) vanishing at
+`r_max` in both precisions; the ASE calculator reused on structures with fewer atoms; frames without edges on the
+CPU and CUDA in both precisions and radial modes; CUDA run-to-run determinism of a density-normalised model untiled
+and with two tile sizes; skin pairs past `r_max` contributing nothing on CUDA (NonLinear, attention and density
+models); and a cell change inside the CUDA skin path's reuse window. `make_model` takes `gate` and
+`use_last_readout_only`. Tests: `tests/parity/test_regressions_557.py`,
+`tests/backends/cuda/test_cuda_regressions_557.py`. Still open: MACE-MP-0b2-large parity (a real checkpoint), Metal
+and HIP edge-free frames and skin pairs.
+
 Unreleased (#549). A multi-head model keeps every head in one `.tmace`, and a head is chosen at load.
 `turbomace-export` and `export_model` without `--head`/`head=` now write every head into one file (as `--heads all`;
 `--head NAME` still writes one head; `PolarMACE` keeps one head per file). `turbomace.load(path, head=...)` (a name
