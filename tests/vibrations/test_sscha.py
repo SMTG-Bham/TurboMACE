@@ -221,3 +221,48 @@ def test_quantum_fluctuations_restore_the_symmetric_soft_mode():
         centroid = result.auxiliary.atoms.positions
         assert abs(centroid[1, 0] - centroid[0, 0] - 1.) < 0.015
         assert result.auxiliary.omega2[3:].min() > 0
+
+
+def test_full_cell_relaxation_recovers_an_elastic_crystals_metric(tmp_path):
+    import torch
+    from turbomace.pimd.crystal import HarmonicCrystal
+    from turbomace.sscha import relax_sscha_cell
+
+    class ElasticShape(PairCrystal):
+        is_polar = True
+
+        def compute_torch(self, positions, species, system, sender, receiver, shifts, n_systems,
+                          version=-1, forces=True, virial=True, **kw):
+            cells = kw["cells"].to(positions)
+            shape = cells / 10.
+            strain = (shape @ shape.transpose(1, 2) - torch.eye(3)) / 2
+            # E_el = V0 C ||strain||² / 2, V0=1000 Å³, C=.1 eV/Å³.
+            xyz = positions.reshape(n_systems, 2, 3)
+            relative = xyz[:, 1] - xyz[:, 0] - .1 * cells[:, 0]
+            energy = 50. * strain.square().sum((1, 2)) + .5 * relative.square().sum(1)
+            out = dict(energy=energy, forces=torch.stack((relative, -relative), dim=1).reshape(-1, 3),
+                       charges=torch.zeros_like(positions[:, 0]), dipoles=torch.zeros_like(positions))
+            if virial:
+                out["dE_dstrain"] = (100. * shape.transpose(1, 2) @ strain @ shape
+                                     + relative[:, :, None] * relative[:, None, :])
+            return out
+
+    ref = crystal()
+    distorted = ref.atoms.copy()
+    distorted.set_cell([[10.3, .4, -.2], [0., 9.8, .3], [0., 0., 10.1]], scale_atoms=True)
+    model = ElasticShape()
+    # At the cubic cell the target pressure balances the free COM term exactly.
+    p = units.kB * 300. / (1000. * units.GPa)
+    start = distorted.cell.array / 10.
+    elastic_energy = 50. * np.sum(((start @ start.T - np.eye(3)) / 2)**2)
+    ref = HarmonicCrystal(distorted, ref.hessian, elastic_energy)
+    opts = dict(pressure=p, elastic_scale=.1 / units.GPa, stress_tol=.0001, population=8)
+    limited = relax_sscha_cell(ref, model, max_steps=2, run_dir=tmp_path, **opts)
+    assert not limited.converged
+    run = relax_sscha_cell(ref, model, run_dir=tmp_path, **opts)
+    assert run.converged
+    final = run.cells[-1]
+    np.testing.assert_allclose(final @ final.T, np.eye(3) * 100., atol=.001)
+    np.testing.assert_allclose(run.stresses[-1], -np.eye(3) * p, atol=.0001)
+    fresh = relax_sscha_cell(ref, model, **opts)
+    np.testing.assert_array_equal(run.cells, fresh.cells)

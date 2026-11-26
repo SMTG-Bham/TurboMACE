@@ -325,6 +325,15 @@ relaxed = relax_sscha_volume(ref, model, [0.95 * volume, 1.05 * volume], tempera
 print(relaxed.converged, relaxed.volumes[-1], relaxed.pressures[-1])
 ```
 
+To relax the cell shape as well as the volume, call
+`relax_sscha_cell(ref, model, temperature=300, pressure=0.1, elastic_scale=100, run_dir="sscha-cell")`
+from the same module. The six independent strain components respond to the difference between the
+sampled stress and the target hydrostatic stress. `elastic_scale` is a stiffness estimate in GPa.
+Each trial reoptimizes the internal centroids and force constants. An enthalpy rise larger than
+the sampling uncertainty reduces the strain step. Inspect `converged`, the accepted `cells` (Å),
+`stresses` and `stress_errors` (GPa). The elastic-crystal regression starts from a sheared,
+unequally stretched cell and recovers its independently known cubic metric.
+
 For the periodic two-atom quartic bond in the tests at 300 K (relative potential
 $|d|^2/2+d_x^4$ in eV with $d$ in Å), 1,400 stochastic configurations per population, seed 3,
 gave $-1.10097 \pm 0.00018$ eV per cell in six iterations. An independent short eight-bead integration
