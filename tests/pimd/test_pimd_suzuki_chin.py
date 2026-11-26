@@ -130,3 +130,18 @@ def test_harmonic_i_pi_sc(tmp_path):
         v, se, _ = mean_and_error(run.log[field][50:])
         ref, err, _ = mean_and_error(ipi[:, j])
         assert abs(v - ref) < 4 * np.hypot(se, err), (field, v, se, ref, err)
+
+
+def test_displacement_scan_cartesian_reference():
+    from bench.pimd_sc_displacement import action_gradient
+
+    atoms = Atoms("HHe", positions=[[.12, -.02, .03], [-.3, .4, .13]])
+    state = state_from([atoms], 4, 280.)
+    state.q[3] *= 1.1
+    before = state.q.clone()
+    k = 1.3
+    actual = action_gradient(HarmonicTrap(k), state, 1e-4)
+    c = (units.hbar / (3 * state.P * state.kt()[0])) ** 2
+    exact = -(4 * k / 3 + 2 * c * k ** 2 / state.masses[:, None]) * before[1::2]
+    torch.testing.assert_close(actual, exact, atol=2e-11, rtol=0)
+    torch.testing.assert_close(state.q, before, atol=0, rtol=0)

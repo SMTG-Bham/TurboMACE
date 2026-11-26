@@ -13,6 +13,19 @@ check finite-difference accuracy, especially for fp32 potentials. The ordinary f
 beads. A second call batches the two displaced copies of each of the $P/2$ odd beads. Both calls honour
 `max_atoms`. The scheme and displacement are part of the restart configuration.
 
+Check the fp32 odd-bead forces on a small, fixed water path from the repository root.
+
+```bash
+python -m bench.pimd_sc_displacement --model /path/to/off23-small.tmace --seed 37
+```
+
+The reference differentiates the fp64 effective potential along each Cartesian coordinate. It uses two
+displacement lengths and reports the change on halving the length. On two four-bead paths for a periodic
+water dimer at 300 K (MACE-OFF23 small, CPU, seeds 37 and 83), displacements of 0.0003 and 0.001 Å both
+met a maximum component error target of 1 meV/Å. At 0.001 Å the largest error was 0.290 meV/Å. The fp64
+references changed by at most 0.007 meV/Å on halving their displacement. The RDF and energy convergence
+tests below use independently sampled paths.
+
 | Output | Suzuki–Chin estimator |
 | --- | --- |
 | `potential`, `PIMDResult.energy` | Potential operator, mean physical potential on even beads |
@@ -33,6 +46,8 @@ python examples/pimd/eco_water.py --model /path/to/off23-small.tmace --suzuki-ch
 ```
 
 This sweep reports energies and wall time for Suzuki–Chin, Eco and Trotter at equal bead counts. The Trotter
-rows also include TI-reweighted energies. The high-bead Trotter run provides the reference. Compare errors
+rows also include TI-reweighted energies and the effective sample fraction for each walker. Pass two bead
+counts to `--reference` to compare independent Trotter runs. The larger count supplies the reference for
+the sweep. Compare errors
 and elapsed time at the accuracy required for the observable of interest. The 32-molecule production
 comparison remains outstanding.
