@@ -768,6 +768,74 @@ def test_polar_open_cell_option(open_box_cases):
     assert load(plain, radial="exact", polar_open_cell="given").program is plain
 
 
+def _open_state(mol, device="cpu"):
+    """A torch-sim state of the open molecule with its charge and multiplicity, and the same molecule for compute().
+    A torch-sim state carries no external field, so the molecule's field is set to zero for compute()."""
+    import inspect
+
+    import torch
+    import torch_sim as ts
+
+    at = mol.copy()
+    at.info.update(total_charge=mol.info["total_charge"], total_spin=mol.info["total_spin"],
+                   charge=mol.info["total_charge"], spin=mol.info["total_spin"], external_field=[0.0, 0.0, 0.0])
+    kw = {}
+    if "system_extras_map" in inspect.signature(ts.io.atoms_to_state).parameters:
+        kw["system_extras_map"] = {"charge": "charge", "spin": "spin"}
+    state = ts.io.atoms_to_state([at], device=torch.device(device), dtype=torch.float64, **kw)
+    assert state.charge.tolist() == [1.0] and state.spin.tolist() == [2.0]
+    return state, at
+
+
+@needs_oracle
+@pytest.mark.parametrize("mode", ["pbc", "slab"])
+def test_torchsim_open_cell_defaults_to_given(open_box_cases, mode, tmp_path):
+    """TorchSimModel's polar_open_cell defaults to "given" (#511): an open structure under pbc / slab runs in the
+    state's cell, as mace-torch's torch-sim model and as load(polar_open_cell="given"). A loaded model with the box
+    is not changed (the adapter wraps a model built from its program); "box" and None keep the loaded model."""
+    import torch
+
+    pytest.importorskip("torch_sim")
+    pytest.importorskip("mace.calculators.mace_torchsim")
+    from mace.calculators.mace_torchsim import MaceTorchSimModel
+
+    from turbomace import load
+    from turbomace._testing import make_model
+    from turbomace.export.mace_export import export_model
+    from turbomace.polar import open_cell
+    from turbomace.torchsim import TorchSimModel
+
+    model, prog, ats, _ = open_box_cases["dipoles", mode]
+    state, at = _open_state(ats[0][0])
+    boxed = load(prog, radial="exact")
+    ts_model = TorchSimModel(boxed)
+    assert ts_model.tm is not boxed and open_cell(ts_model.tm.program) == "given"
+    assert open_cell(boxed.program) == "box"  # the caller's model unchanged
+    out = ts_model(state)
+    want = load(prog, radial="exact", polar_open_cell="given").compute(at)
+    scale = max(1.0, abs(float(want["energy"])))
+    assert abs(float(out["energy"][0]) - float(want["energy"])) <= 1e-10 * scale
+    assert float((out["forces"] - torch.as_tensor(want["forces"])).abs().max()) <= 1e-9 * max(1.0, float(abs(want["forces"]).max()))
+    ref = MaceTorchSimModel(model, device=out["energy"].device)(state)  # mace-torch's torch-sim model: the state's cell
+    for k in ("energy", "forces"):
+        s = max(1.0, float(ref[k].abs().max()))
+        assert float((out[k] - ref[k].to(out[k].dtype)).abs().max()) <= 1e-9 * s, k
+    box = boxed.compute(at)
+    assert abs(float(box["energy"]) - float(want["energy"])) > 0.1  # the two choices differ here
+    for value in ("box", None):
+        kept = TorchSimModel(boxed, polar_open_cell=value)
+        assert kept.tm is boxed
+        assert abs(float(kept(state)["energy"][0]) - float(box["energy"])) <= 1e-10 * max(1.0, abs(float(box["energy"])))
+    with pytest.raises(ValueError, match="polar_open_cell"):
+        TorchSimModel(boxed, polar_open_cell="cell")
+    path = tmp_path / "polar.tmace"
+    prog.save(str(path))
+    assert open_cell(TorchSimModel(str(path), radial="exact").tm.program) == "given"  # loaded with the choice
+    assert open_cell(TorchSimModel(str(path), radial="exact", polar_open_cell=None).tm.program) == "box"
+    plain = load(export_model(make_model()), radial="exact")
+    assert TorchSimModel(plain).tm is plain  # not polar: nothing to change
+
+
 @needs_oracle
 @pytest.mark.cuda
 def test_cuda_open_structure_pbc_slab(open_box_cases):
@@ -794,6 +862,14 @@ def test_cuda_open_structure_pbc_slab(open_box_cases):
         for k in ("energy", "forces", "charges", "dipoles"):
             scale = max(1.0, float(np.abs(r_c[k]).max()))
             assert np.abs(r_g[k] - r_c[k]).max() <= 1e-9 * scale, k
+        try:  # TorchSimModel defaults to the given cell, so a model loaded with the box runs there too
+            from turbomace.torchsim import TorchSimModel
+        except ImportError:
+            continue
+        state, at = _open_state(mol, device="cuda")
+        out = TorchSimModel(gpu)(state)
+        want = cpu_g.compute(at)
+        assert abs(float(out["energy"][0]) - float(want["energy"])) <= 1e-9 * max(1.0, abs(float(want["energy"])))
 
 
 POLAR1S = os.environ.get("TM_POLAR1S_MODEL", os.path.expanduser("~/.cache/mace/MACE-POLAR-1-S.model"))

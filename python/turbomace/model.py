@@ -343,7 +343,8 @@ class TurboMACE:
         Polar models exported with ``pbc_handling`` ``"pbc"`` or ``"slab"``: the periodic cell of the k-space sum of
         an open structure (no periodic flag). ``"box"`` is mace-torch's box around the atoms (their extent plus
         ``2 r_max + 1`` along x, y and z), as mace-torch's calculator uses; ``"given"`` is the cell given with the
-        structure (TurboMACE before #511; mace-torch's torch-sim model uses the state's cell too). ``None`` (default)
+        structure (TurboMACE before #511; mace-torch's torch-sim model uses the state's cell too, and so does
+        :class:`~turbomace.torchsim.TorchSimModel` by default). ``None`` (default)
         keeps the program's choice, ``"box"`` unless it was saved with another. Only the CPU engine (and Metal,
         which runs the CPU's polar ops) builds the box: on CUDA such a structure raises ``ValueError`` unless
         ``"given"``. Stored in :attr:`program` (the long-range ops' ``open_cell`` attribute).
@@ -2140,7 +2141,8 @@ def _same_device(requested, have: str) -> bool:
 
 def as_model(model, radial: Optional[str] = None, spline_tol: Optional[float] = None,
              device: Optional[str] = None, dispersion=None, precision: Optional[str] = None, elements=None,
-             spline_mem_budget: Optional[int] = None, num_threads: Optional[int] = None) -> TurboMACE:
+             spline_mem_budget: Optional[int] = None, num_threads: Optional[int] = None,
+             polar_open_cell: Optional[str] = None) -> TurboMACE:
     """Return a ``TurboMACE`` for an adapter argument that is either a loaded model or a path.
 
     Every option of :func:`load` configures a model loaded from a path (the defaults are those of :func:`load`, except
@@ -2169,6 +2171,9 @@ def as_model(model, radial: Optional[str] = None, spline_tol: Optional[float] = 
         Spline-table memory budget in bytes.
     num_threads : int, optional
         OpenMP threads of a CPU model's engine calls.
+    polar_open_cell : str, optional
+        ``"box"`` or ``"given"`` (#511); for a loaded model, compared with its choice where it applies (a polar
+        model exported with ``pbc_handling`` ``"pbc"`` or ``"slab"``).
 
     Returns
     -------
@@ -2200,6 +2205,12 @@ def as_model(model, radial: Optional[str] = None, spline_tol: Optional[float] = 
         if elements is not None:
             raise ValueError(f"elements={elements!r} was passed with an already loaded model; it prepares a model "
                              "while loading: set it when calling turbomace.load()")
+        if polar_open_cell is not None:
+            from .polar import open_cell, open_cell_applies
+
+            if open_cell_applies(model.program) and open_cell(model.program) != polar_open_cell:
+                raise ValueError(f"polar_open_cell={polar_open_cell!r} was passed with an already loaded model that "
+                                 f"uses {open_cell(model.program)!r}; set it when calling turbomace.load()")
         return model
     if not isinstance(model, (Program, str, os.PathLike)):
         raise _not_a_potential(model, "as_model")
@@ -2207,7 +2218,8 @@ def as_model(model, radial: Optional[str] = None, spline_tol: Optional[float] = 
     return load(model, device=device, radial="spline" if radial is None else radial,
                 spline_tol=1e-7 if spline_tol is None else spline_tol,
                 precision=default_precision(device) if precision is None else precision, dispersion=dispersion,
-                elements=elements, spline_mem_budget=spline_mem_budget, num_threads=num_threads)
+                elements=elements, spline_mem_budget=spline_mem_budget, num_threads=num_threads,
+                polar_open_cell=polar_open_cell)
 
 
 def load(path_or_program, device: str = "cpu", radial: str = "spline",

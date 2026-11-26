@@ -48,6 +48,12 @@ def open_cell(program) -> str:
     return "box"
 
 
+def open_cell_applies(program) -> bool:
+    """Whether ``polar_open_cell`` changes anything for ``program``: a polar program exported with ``pbc_handling``
+    ``"pbc"`` or ``"slab"`` (#511)."""
+    return any(op.op in ("lr_feat", "lr_energy") and op.attrs.get("mode") in ("pbc", "slab") for op in program.ops)
+
+
 def with_open_cell(program, value: str):
     """``program`` with the long-range ops' ``open_cell`` set to ``value`` (``"box"`` or ``"given"``, #511): a shallow
     copy (meta and tensors shared) when it changes anything, else ``program`` itself.

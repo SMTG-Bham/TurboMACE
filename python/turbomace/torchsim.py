@@ -20,9 +20,10 @@ import torch
 
 from ._graph_version import next_graph_version
 from .embedding import system_value
-from .model import resolve_potential
+from .model import TurboMACE, resolve_potential
 from .neighbors import check_skin, resolve_skin, skin_bound, skin_reference, torchsim_neighbor_list
 from .polar import KEYS as POLAR_KEYS
+from .polar import OPEN_CELLS, open_cell, open_cell_applies
 
 try:
     from torch_sim.models.interface import ModelInterface
@@ -31,6 +32,16 @@ try:
 except ImportError as exc:  # pragma: no cover
     raise ImportError("turbomace.torchsim needs torch-sim-atomistic") from exc
 
+
+def _with_open_cell(tm: TurboMACE, value: Optional[str]) -> TurboMACE:
+    """``tm``, or a model built from its program with ``polar_open_cell=value`` and ``tm``'s settings when that
+    changes anything (a polar program with ``pbc_handling`` ``"pbc"`` or ``"slab"`` and another choice, #511). The
+    given model is not changed. ``elements`` only prepares the engine in advance, so it is not needed here."""
+    if value is None or not open_cell_applies(tm.program) or open_cell(tm.program) == value:
+        return tm
+    return TurboMACE(tm.program, device=tm.device, radial=tm.radial, spline_tol=tm.spline_tol,
+                     precision=tm.precision, dispersion=tm.dispersion, spline_mem_budget=tm.spline_mem_budget,
+                     num_threads=tm.num_threads or None, polar_open_cell=value)
 
 
 class TorchSimModel(ModelInterface):
@@ -93,11 +104,19 @@ class TorchSimModel(ModelInterface):
     per_atom_stresses : bool, optional
         Also return per-atom stresses as ``"stresses"`` (default ``False``; #477; torch-sim's name). CPU and CUDA
         models without polar terms or dispersion: others raise here.
+    polar_open_cell : str, optional
+        Polar models exported with ``pbc_handling`` ``"pbc"`` or ``"slab"``: the cell of the k-space sum of an open
+        structure (no periodic flag), as for :func:`~turbomace.model.load`. ``"given"`` (default) uses the state's
+        cell, as mace-torch's torch-sim model does (and runs on CUDA); ``"box"`` is mace-torch's box around the
+        atoms, as mace-torch's ASE calculator and TurboMACE's ``compute`` and ASE calculator use by default (CPU
+        and Metal only); ``None`` keeps the model's own choice. A model given as a path is loaded with it. A loaded
+        model whose choice differs is not changed: the adapter wraps a new model built from its program with the
+        same settings (a second engine, with its own memory on the device). Other models ignore it.
 
     Attributes
     ----------
     tm : TurboMACE
-        The wrapped model.
+        The wrapped model (the one given, or a model built from its program when ``polar_open_cell`` differs).
     skin : float
         Verlet skin in Angstrom (with ``"auto"``: that of the last call, the device's small-call
         value before the first).
@@ -115,7 +134,8 @@ class TorchSimModel(ModelInterface):
         finite non-negative number, if a load option conflicts with an already loaded model, if
         ``neighbor_backend`` is unknown (or ``"cuda"`` on another device), if both
         ``neighbor_backend`` and ``neighbor_list_fn`` are given, or if ``per_atom_stresses`` is asked of a polar
-        model or one with a dispersion correction. On a call, with torch-sim's ``torchsim_nl`` passed as
+        model or one with a dispersion correction, or if ``polar_open_cell`` is not ``"given"``, ``"box"`` or
+        ``None``. On a call, with torch-sim's ``torchsim_nl`` passed as
         ``neighbor_list_fn``, for a structure periodic in some directions only whose cell is singular (ASE's slab cell
         ``[a, b, 0]``): that list gave wrong pairs for it (#490).
     NotImplementedError
@@ -133,17 +153,22 @@ class TorchSimModel(ModelInterface):
                  spline_tol: Optional[float] = None, neighbor_list_fn=None, dispersion=None,
                  neighbor_backend: Optional[str] = None, precision: Optional[str] = None, elements=None,
                  spline_mem_budget: Optional[int] = None, num_threads: Optional[int] = None,
-                 per_atom_energies: bool = False, per_atom_stresses: bool = False):
+                 per_atom_energies: bool = False, per_atom_stresses: bool = False,
+                 polar_open_cell: Optional[str] = "given"):
         super().__init__()
+        if polar_open_cell is not None and polar_open_cell not in OPEN_CELLS:
+            raise ValueError(f"polar_open_cell must be one of {OPEN_CELLS} or None, got {polar_open_cell!r}")
         if (getattr(model, "is_hip", False)
                 or (device is not None and (str(device) == "hip" or str(device).startswith("hip:")))):
             raise NotImplementedError("the HIP backend does not support TorchSimModel yet; use compute or "
                                       "the ASE calculator with host arrays")
-        # one rule for paths and loaded models (#474); "mps" loads a path for Metal, in float32 by default
-        self.tm = resolve_potential(model, "TorchSimModel", radial=radial, spline_tol=spline_tol,
-                                    device=None if device is None else str(torch.device(device)),
-                                    dispersion=dispersion, precision=precision, elements=elements,
-                                    spline_mem_budget=spline_mem_budget, num_threads=num_threads)
+        # one rule for paths and loaded models (#474); "mps" loads a path for Metal, in float32 by default. A path
+        # is loaded with polar_open_cell; a loaded model with another choice is wrapped as a copy (#511)
+        self.tm = _with_open_cell(resolve_potential(
+            model, "TorchSimModel", radial=radial, spline_tol=spline_tol,
+            device=None if device is None else str(torch.device(device)), dispersion=dispersion, precision=precision,
+            elements=elements, spline_mem_budget=spline_mem_budget, num_threads=num_threads,
+            polar_open_cell=None if isinstance(model, TurboMACE) else polar_open_cell), polar_open_cell)
         if getattr(self.tm, "is_hip", False):
             raise NotImplementedError("the HIP backend does not support TorchSimModel yet; use compute or "
                                       "the ASE calculator with host arrays")
