@@ -131,3 +131,49 @@ def test_contracted_polar_correction_dipole_and_energy_gradient(polar_model):
     state.q[0, 1, 0] -= 2 * h
     minus = rpc(state)[0].sum().item()
     assert -(plus - minus) / (2 * h) == pytest.approx(f0, abs=2e-7)
+
+
+def test_suzuki_chin_polar_action_and_even_bead_dipole(polar_model, tmp_path):
+    from turbomace import units
+
+    water = molecule("H2O")
+    water.set_cell(np.eye(3) * 7)
+    water.pbc = True
+    water.info.update(total_charge=1., total_spin=2., external_field=[.01, 0., 0.])
+    beads = 4
+    q = water.positions + np.random.default_rng(174).normal(scale=.03, size=(beads, len(water), 3))
+    paths = []
+    for xyz in q:
+        atoms = water.copy()
+        atoms.positions = xyz
+        paths.append(atoms)
+    c = (units.hbar / (3 * beads * units.kB * 300.)) ** 2
+
+    def action_and_dipoles():
+        values = polar_model.compute(paths, forces=True, stress=False)
+        potentials = values["energy"]
+        forces = values["forces"].reshape(q.shape)
+        action = (2 * potentials[::2].sum() + 4 * potentials[1::2].sum()) / 3
+        action += c * (forces[1::2] ** 2 / water.get_masses()[None, :, None]).sum()
+        positions = np.stack([atoms.positions for atoms in paths])
+        dipoles = values["dipoles"].reshape(q.shape) + values["charges"].reshape(beads, -1, 1) * positions
+        return action, dipoles.sum(1)
+
+    # Moving all beads along the same coordinate differentiates the summed effective potential.
+    _, dipoles = action_and_dipoles()
+    h = 8e-5
+    actions = []
+    for sign in (1, -1):
+        for atoms, xyz in zip(paths, q):
+            atoms.positions = xyz.copy()
+            atoms.positions[1, 0] += sign * h
+        actions.append(action_and_dipoles()[0])
+    opts = dict(beads=beads, initial_beads=[q], temperature=300., timestep=.02, path_integral="suzuki-chin",
+                fd_epsilon=2e-5, trajectory_interval=1, log_interval=1, max_atoms=len(water))
+    whole = pimd(water, polar_model, steps=3, **opts)
+    assert not whole.failed
+    np.testing.assert_allclose(whole.centroid_dipole[0], dipoles[::2].mean(0), rtol=0., atol=2e-9)
+    assert whole.centroid_forces[0, 1, 0] == pytest.approx((actions[1] - actions[0]) / (2 * h * beads), abs=3e-7)
+    pimd(water, polar_model, steps=1, checkpoint_dir=tmp_path, **opts)
+    resumed = pimd(water, polar_model, steps=3, checkpoint_dir=tmp_path, **opts)
+    np.testing.assert_array_equal(resumed.centroid_dipole, whole.centroid_dipole)

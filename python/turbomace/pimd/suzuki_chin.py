@@ -14,14 +14,11 @@ class SuzukiChinForces:
     bead's largest atomic displacement is epsilon in either direction, independently per walker.
     """
 
-    polar = False
-
     def __init__(self, model, state, epsilon, skin, **options):
         import torch
 
-        if getattr(model, "is_polar", False):
-            raise ValueError("Suzuki-Chin sampling with polar models is not qualified")
         self.main = BeadForces(model, state, skin=skin, **options)
+        self.polar = self.main.polar
         self.energy, self.forces = self.main.energy, self.main.forces
         self.epsilon = epsilon
         self.coefficient = (units.hbar / (3 * state.P * state.kt())) ** 2  # 1/(9 omega_P²), per walker
@@ -88,6 +85,10 @@ class SuzukiChinForces:
         force[1::2].mul_(4 / 3).sub_(
             (displaced[::2] - displaced[1::2]) * (c[state.walker, None] * per_atom / self.epsilon))
         return energy, force, None
+
+    def centroid_dipole(self, state):
+        """The physical dipole is a position operator on the even beads of the alpha=0 action."""
+        return self.main.centroid_dipole(state, slice(None, None, 2))
 
     def mass_correction(self, state, tensor=False):
         """Per-atom explicit mass derivative of the force-squared action, as energy or energy tensor."""

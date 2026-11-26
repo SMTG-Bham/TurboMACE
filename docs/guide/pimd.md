@@ -36,7 +36,7 @@ Every walker returns a {class}`~turbomace.pimd.PIMDResult`, in input order (one 
 | `exchanges` | With replica exchange: `(attempts, accepted)` of the swaps with the next walker up the group, across restarts. `None` otherwise |
 | `trajectory_cells` | With a barostat: the cell `(frames, 3, 3)` at the trajectory frames; `atoms` then has the final cell. `None` otherwise |
 | `kinetic_cv_tensors` | With `kinetic_cv_tensors=True`: the centroid-virial kinetic-energy tensor of every atom `(frames, N, 3, 3)` (eV, symmetric), at the trajectory frames; its trace is `kinetic_cv_atoms` (below, "Kinetic-energy tensors"). `None` otherwise |
-| `centroid_dipole` | For polar models, bead-averaged total dipole in e Å at each trajectory frame on the continuous polarization branch |
+| `centroid_dipole` | For polar models, bead-averaged total dipole in e Å at each trajectory frame on the continuous polarization branch. Suzuki–Chin uses the even beads |
 | `centroid_momenta` | Centroid momenta `(frames, N, 3)` (ASE units) at the trajectory frames; the centroid velocity is `centroid_momenta / mass` |
 | `centroid_forces` | Bead average of the potential's forces `(frames, N, 3)` (eV/Å, no bias) at the trajectory frames |
 | `steps`, `failed` | Steps completed; whether a non-finite energy or force, or a runaway force above 1e4 eV/A, stopped this walker (the others continue) |

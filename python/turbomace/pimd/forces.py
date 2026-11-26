@@ -363,9 +363,9 @@ class BeadForces:
                 None if W is None else W.view(self.P, self.W, 3, 3))
 
 
-    def centroid_dipole(self, state):
-        """Mean of the bead total dipoles in e Angstrom on the continuous path's polarization branch."""
-        moments = (self.bead_dipoles + self.bead_charges[..., None] * state.q).mean(0)
+    def centroid_dipole(self, state, beads=slice(None)):
+        """Mean of the selected bead total dipoles in e Angstrom on the continuous path's polarization branch."""
+        moments = (self.bead_dipoles[beads] + self.bead_charges[beads, :, None] * state.q[beads]).mean(0)
         # Separate reductions give the same ordering for a walker alone or beside other walkers.
         import torch
 

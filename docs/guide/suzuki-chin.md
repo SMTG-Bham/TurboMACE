@@ -20,6 +20,7 @@ beads. A second call batches the two displaced copies of each of the $P/2$ odd b
 | `kinetic_op` | Operator kinetic energy, from the physical even-bead forces and the full ring centroid |
 | `kinetic_cv`, `kinetic_prim` | Thermodynamic kinetic energy, in centroid-virial and primitive forms, including the explicit mass derivative of the force-squared term |
 | `kinetic_cv_atoms`, `kinetic_cv_tensors` | Per-atom and tensor forms of the centroid-virial mass derivative |
+| `centroid_dipole` | For polar models, mean physical dipole on the even beads of the continuous path |
 | `centroid_forces` | Bead mean of the effective action forces |
 | `energy` in the log | `potential + kinetic_cv` |
 | `conserved` | Extended ring-polymer Hamiltonian including the force-squared term and thermostat heat |
