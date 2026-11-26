@@ -47,7 +47,7 @@ def _proton_template(donor, hydrogen, acceptor):
 class _PlumedWindowBias(PlumedBias):
     """The generated stateless proton-transfer restraint, with analytic cross-window energies."""
 
-    def __init__(self, windows):
+    def __init__(self, windows, indices=None):
         from .cv import DistanceCV
 
         match = re.search(r"^dh: DISTANCE ATOMS=([1-9]\d*),([1-9]\d*) NOPBC\nah: DISTANCE ATOMS=([1-9]\d*),",
@@ -56,8 +56,15 @@ class _PlumedWindowBias(PlumedBias):
             raise ValueError("replica exchange requires the generated UmbrellaWindows.proton_transfer restraint")
         d, h, a = (int(i) - 1 for i in match.groups())
         self.cv = DistanceCV([(d, h), (a, h)], [1, -1])
-        self.at, self.kappa = windows.centres.copy(), windows.kappa.copy()
-        super().__init__(windows.inputs)
+        self._windows = windows
+        self._indices = np.arange(len(windows)) if indices is None else np.asarray(indices)
+        self.at, self.kappa = windows.centres[self._indices], windows.kappa[self._indices]
+        paths = windows.inputs
+        super().__init__([paths[i] for i in self._indices])
+
+    def subset(self, indices):
+        """Fresh CV and PLUMED contexts for the windows assigned to one device."""
+        return _PlumedWindowBias(self._windows, self._indices[indices])
 
     def setup(self, state, timestep_fs, restart=False, alive=None):
         import torch

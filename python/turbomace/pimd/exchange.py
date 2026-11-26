@@ -68,6 +68,7 @@ class ReplicaExchange(Params):
             if any(len(g) < 2 for g in groups) or len({i for g in groups for i in g}) != sum(len(g) for g in groups):
                 raise ValueError("groups must hold at least two walkers each and no walker twice")
         self.groups = groups
+        self._group_ids = None  # global group ordinals for RNG on a device holding a subset of the call
 
 
 def uniforms(keys, attempt: int, seed: int):

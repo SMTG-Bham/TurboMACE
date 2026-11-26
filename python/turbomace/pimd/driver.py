@@ -346,7 +346,7 @@ def _exchange_plan(exchange, items, mlist, temps, ids, bias, models, fixed, baro
     if not isinstance(exchange, ReplicaExchange):
         raise TypeError(f"exchange must be a turbomace.pimd.ReplicaExchange or None, got {exchange!r}")
     W = len(items)
-    groups = exchange.groups or [list(range(W))]
+    groups = exchange.groups if exchange._group_ids is not None else (exchange.groups or [list(range(W))])
     if any(not 0 <= i < W for g in groups for i in g):
         raise ValueError(f"exchange groups must index the {W} structures")
     window = bias is not None
@@ -391,6 +391,8 @@ def _exchange_plan(exchange, items, mlist, temps, ids, bias, models, fixed, baro
             order = sorted(g, key=lambda i: temps[i])
         out.append([int(ids[i]) for i in order])
     record = {"interval": exchange.interval, "kind": "window" if window else "temperature", "groups": out}
+    if exchange._group_ids is not None and exchange._group_ids != list(range(len(out))):
+        record["group_ids"] = exchange._group_ids  # the RNG ordinals must also match on restart
     if any(inputs):
         record["model_inputs"] = inputs
     if "frozen centroid positions" in surfaces:
@@ -1787,7 +1789,8 @@ class _Run:
         attempt = n // interval
         where = {int(w): i for i, w in enumerate(st.walker_ids)}
         pairs = []  # (key, lower walker position, upper walker position, lower walker id)
-        for g, ids in enumerate(groups):
+        group_ids = self.config.exchange.get("group_ids", range(len(groups)))
+        for g, ids in zip(group_ids, groups):
             alive = [w for w in ids if w in where]
             for m in range((attempt - 1) % 2, len(alive) - 1, 2):
                 pairs.append(((g << 32) + m, where[alive[m]], where[alive[m + 1]], alive[m]))

@@ -24,10 +24,14 @@ import numpy as np
 __all__ = ["MultiGPU", "split_by_work"]
 
 
-def split_by_work(work: Sequence[float], n: int) -> list[list[int]]:
+def split_by_work(work: Sequence[float], n: int, units=None) -> list[list[int]]:
     """Indices of ``work`` in ``n`` groups of similar total (largest first to the lightest group).
 
-    Each group keeps input order, so a device sees its structures in the order they were given."""
+    Each group keeps input order. Optional units are indivisible lists of structure indices, such as replica
+    exchange groups. The checkpoint layout and execution use the same partition."""
+    if units is not None:
+        shares = split_by_work([sum(float(work[i]) for i in unit) for unit in units], n)
+        return [sorted(i for q in share for i in units[q]) for share in shares]
     groups: list[list[int]] = [[] for _ in range(n)]
     heap = [(0.0, d) for d in range(n)]
     for i in sorted(range(len(work)), key=lambda k: (-float(work[k]), k)):
@@ -81,11 +85,7 @@ class MultiGPU:
     def _run(self, fn, items: list, work: Sequence[float], units=None):
         """``fn(model, sub_items, indices)`` on every device's share, in parallel; per-device results. ``units``
         (lists of indices, e.g. MD replica groups) are kept on one device."""
-        if units is None:
-            groups = split_by_work(work, len(self.models))
-        else:
-            shares = split_by_work([sum(float(work[i]) for i in u) for u in units], len(self.models))
-            groups = [sorted(i for q in share for i in units[q]) for share in shares]
+        groups = split_by_work(work, len(self.models), units)
 
         def task(d):
             model = self.models[d]
@@ -221,7 +221,7 @@ class MultiGPU:
 
         Takes the options of :func:`turbomace.pimd.pimd`. Walker IDs, temperatures, isotope masses, distance
         restraints and PLUMED inputs follow each structure. Callbacks run in each device's thread with global
-        indices. Checkpoints live under ``checkpoint_dir/cuda_N`` and record the device assignment for restart.
+        indices. Independent exchange groups stay intact on their assigned devices. Checkpoints live under ``checkpoint_dir/cuda_N`` and record the device assignment for restart.
         """
         from .pimd.parallel import run
 
