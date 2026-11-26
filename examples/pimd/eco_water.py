@@ -17,9 +17,10 @@ walkers:
 * the process RSS high-water mark (includes earlier cases), and on CUDA the Torch allocator peak and engine
   memory report. Reference and sweep use independent random streams for the uncertainty of the difference.
 
-Results go to ``--out`` (JSON) and to the screen. The paper (Zeng and Manolopoulos 2026) reports, for ice at 100 K,
-Eco at 48 beads closer than Trotter at 128 and RDFs at graphical accuracy with about half the beads; run
-``--temperature 100`` for a quantum-sensitive low-temperature case (it needs a larger ``--reference``).
+With ``--out``, the JSON is updated after each completed case. Repeat the command to resume, optionally adding
+bead counts. Add ``--checkpoint-interval N`` to recover an interrupted trajectory at its last checkpoint.
+Two counts, such as ``--reference 64 128``, also report the difference between the reference runs. Supply a
+prepared periodic water or ice structure with ``--structure`` to skip the random liquid preparation.
 
     python examples/pimd/eco_water.py --beads 6 --reference 64 --timestep 0.1 --piglet-xml fit.xml
     python examples/pimd/eco_water.py --suzuki-chin --out build/water_sc.json  # include Suzuki-Chin and TI
@@ -35,170 +36,254 @@ import time
 
 import numpy as np
 import torch
+from ase import Atoms
+from ase.io import read
+from filelock import FileLock
 
-from _common import load_model, parser, water_box, water_rdf
+from _common import load_model, parser, prepared_water, water_box, water_rdf, water_rdf_radius
 from turbomace.pimd import PIGLET, PILE, mean_and_error, pimd
-
-p = parser(__doc__.splitlines()[0], steps=0)
-p.add_argument("--molecules", type=int, default=32)
-p.add_argument("--equil-steps", type=int, default=4000, help="classical water preparation at 0.5 fs/step")
-p.add_argument("--walkers", type=int, default=8)
-p.add_argument("--ps", type=float, default=5.0, help="length of each walker's run (ps)")
-p.add_argument("--timestep", type=float, default=0.25, help="fs")
-p.add_argument("--temperature", type=float, default=300.0, help="K")
-p.add_argument("--beads", type=int, nargs="+", default=[8, 16, 32, 64], help="bead counts of the sweep")
-p.add_argument("--reference", type=int, default=128, help="beads of the Trotter reference")
-p.add_argument("--omega-max", type=float, default=4000.0, help="Eco's cutoff wavenumber (cm^-1)")
-p.add_argument("--suzuki-chin", action="store_true", help="also sample Suzuki-Chin and report TI-reweighted Trotter energies")
-p.add_argument("--piglet-xml", type=Path, help="also run the GLE4MD PIGLET fit at its matching bead count in --beads")
-p.add_argument("--fd-epsilon", type=float, default=0.001, help="Suzuki-Chin finite displacement in Angstrom")
-p.add_argument("--out", default=None, help="JSON file for the results")
-args = p.parse_args()
-if args.suzuki_chin and any(n % 2 for n in args.beads):
-    p.error("Suzuki-Chin sampling needs even bead counts")
-if args.molecules < 2 or args.walkers < 1 or args.equil_steps < 0 or args.ps <= 0 or args.timestep <= 0:
-    p.error("need at least two molecules, one walker, nonnegative equilibration, and positive time")
-T, dt = args.temperature, args.timestep
-piglet = piglet_record = None
-if args.piglet_xml:
-    from io import BytesIO
-    from xml.etree.ElementTree import ParseError
-
-    try:
-        fit_xml = args.piglet_xml.read_bytes()
-        piglet = PIGLET.from_xml(BytesIO(fit_xml), temperature=T)
-    except (OSError, ValueError, ParseError) as error:
-        p.error(f"invalid PIGLET XML: {error}")
-    P = len(piglet.A)
-    if P < 2 or P not in args.beads:
-        p.error(f"the PIGLET fit has {P} modes; include its multi-bead count in --beads")
-    # Published multi-bead PIGLET fits use a thermal centroid. This verifies a
-    # standalone thermostat XML, even when it contains no ensemble temperature.
-    centroid_T = piglet.C[0, 0, 0] / P
-    if not np.isclose(centroid_T, T, rtol=1e-6, atol=0):
-        p.error(f"the fit's centroid covariance gives {centroid_T:g} K, requested {T:g} K")
-    piglet_record = dict(source=str(args.piglet_xml), sha256=hashlib.sha256(fit_xml).hexdigest(),
-                         beads=P, temperature_K=piglet.temperature, auxiliaries=piglet.A.shape[-1] - 1)
-model = load_model(args)
-box = water_box(model, args.molecules, T, equilibration=args.equil_steps)
-box.set_momenta(None)
-L = box.cell.lengths()[0]
-O, H = np.flatnonzero(box.numbers == 8), np.flatnonzero(box.numbers == 1)
-edges = np.linspace(0.0, L / 2, 201)
-nmol = len(O)
-steps = args.steps or int(round(args.ps * 1000 / dt))
-if steps < 4:
-    p.error("the production run must include at least four steps")
-every = max(1, min(int(round(20.0 / dt)), steps // 4))  # a frame every 20 fs (four in a short run)
-discard = min(1000.0, 0.5 * steps * dt)  # fs
+from turbomace.pimd.config import model_identity
+from turbomace.pimd.estimators import takahashi_imada
+from turbomace.pimd.noise import stage_seed
+from turbomace.pimd.statistics import effective_sample_fraction
 
 
-def walker_mean(values):
-    stats = [mean_and_error(v) for v in values]
-    return float(np.mean([s[0] for s in stats])), float(np.sqrt(np.sum([s[1] ** 2 for s in stats])) / len(stats))
+def main():
+    p = parser(__doc__.splitlines()[0], steps=0)
+    p.add_argument("--structure", type=Path, help="prepared periodic water or ice (any ASE-readable format)")
+    p.add_argument("--molecules", type=int, default=32)
+    p.add_argument("--equil-steps", type=int, default=4000, help="classical water preparation at 0.5 fs/step")
+    p.add_argument("--walkers", type=int, default=8)
+    p.add_argument("--ps", type=float, default=5.0, help="length of each walker's run (ps)")
+    p.add_argument("--timestep", type=float, default=0.25, help="fs")
+    p.add_argument("--temperature", type=float, default=300.0, help="K")
+    p.add_argument("--beads", type=int, nargs="+", default=[8, 16, 32, 64], help="bead counts of the sweep")
+    p.add_argument("--reference", type=int, nargs="+", default=[128], help="one or two independent Trotter reference counts")
+    p.add_argument("--checkpoint-interval", type=int, default=0, help="save active trajectories every N steps (requires --out)")
+    p.add_argument("--omega-max", type=float, default=4000.0, help="Eco's cutoff wavenumber (cm^-1)")
+    p.add_argument("--suzuki-chin", action="store_true", help="also sample Suzuki-Chin and report TI-reweighted Trotter energies")
+    p.add_argument("--piglet-xml", type=Path, help="also run the GLE4MD PIGLET fit at its matching bead count in --beads")
+    p.add_argument("--fd-epsilon", type=float, default=0.001, help="Suzuki-Chin finite displacement in Angstrom")
+    p.add_argument("--out", type=Path, help="save completed cases to this JSON, resuming if it already exists")
+    args = p.parse_args()
+    if args.suzuki_chin and any(n % 2 for n in args.beads):
+        p.error("Suzuki-Chin sampling needs even bead counts")
+    if args.molecules < 2 or args.walkers < 1 or args.equil_steps < 0 or args.ps <= 0 or args.timestep <= 0:
+        p.error("need at least two molecules, one walker, nonnegative equilibration, and positive time")
+    if (len(args.reference) not in (1, 2) or len(set(args.reference)) != len(args.reference)
+            or min(args.reference + args.beads) < 1):
+        p.error("use positive bead counts and one or two distinct reference counts")
+    if args.checkpoint_interval < 0 or (args.checkpoint_interval and not args.out):
+        p.error("--checkpoint-interval must be nonnegative and requires --out")
+    if args.out:
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        with FileLock(str(args.out) + ".lock", timeout=0):
+            sweep(args, p)
+    else:
+        sweep(args, p)
 
 
-def run(beads, scheme, seed):
-    extra = {"path_integral": "trotter" if scheme == "piglet" else scheme}
-    thermostat = piglet if scheme == "piglet" else PILE(tau=100.0)
-    if scheme == "eco":
-        extra["omega_max"] = args.omega_max
-    elif scheme == "suzuki-chin":
-        extra["fd_epsilon"] = args.fd_epsilon
-    if model.is_cuda:
-        torch.cuda.synchronize(model.device)
-        torch.cuda.reset_peak_memory_stats(model.device)
-    setup_end = None
+def sweep(args, p):
+    T, dt = args.temperature, args.timestep
+    piglet = piglet_record = None
+    if args.piglet_xml:
+        from io import BytesIO
+        from xml.etree.ElementTree import ParseError
 
-    def started(frame):
-        nonlocal setup_end
-        if frame.step == 0:
-            setup_end = time.perf_counter()
+        try:
+            fit_xml = args.piglet_xml.read_bytes()
+            piglet = PIGLET.from_xml(BytesIO(fit_xml), temperature=T)
+        except (OSError, ValueError, ParseError) as error:
+            p.error(f"invalid PIGLET XML: {error}")
+        P = len(piglet.A)
+        if P < 2 or P not in args.beads:
+            p.error(f"the PIGLET fit has {P} modes; include its multi-bead count in --beads")
+        # Published multi-bead PIGLET fits use a thermal centroid. This verifies a
+        # standalone thermostat XML, even when it contains no ensemble temperature.
+        centroid_T = piglet.C[0, 0, 0] / P
+        if not np.isclose(centroid_T, T, rtol=1e-6, atol=0):
+            p.error(f"the fit's centroid covariance gives {centroid_T:g} K, requested {T:g} K")
+        piglet_record = dict(source=str(args.piglet_xml), sha256=hashlib.sha256(fit_xml).hexdigest(),
+                             beads=P, temperature_K=piglet.temperature, auxiliaries=piglet.A.shape[-1] - 1)
+    model = load_model(args)
+    steps = args.steps or int(round(args.ps * 1000 / dt))
+    if steps < 4:
+        p.error("the production run must include at least four steps")
+    every = max(1, min(int(round(20.0 / dt)), steps // 4))  # a frame every 20 fs (four in a short run)
+    discard = min(1000.0, 0.5 * steps * dt)  # fs
 
-    t0 = time.perf_counter()
-    res = pimd([box] * args.walkers, model, beads=beads, temperature=T, timestep=dt, steps=steps,
-               thermostat=thermostat, init="classical", trajectory_interval=every, beads_in_trajectory=True,
-               log_interval=every, callback=started, seed=seed, **extra)
-    if model.is_cuda:
-        torch.cuda.synchronize(model.device)
-    wall = time.perf_counter() - t0
-    if any(r.failed or r.steps != steps for r in res):
-        raise RuntimeError(f"{scheme} at P={beads} stopped before step {steps}")
-    rows = res[0].log["time"] >= discard
-    keep = res[0].trajectory_steps * dt >= discard
-    setup = setup_end - t0
-    out = {"beads": beads, "scheme": scheme, "seed": seed, "wall_s": wall, "setup_s": setup,
-           "propagation_s": wall - setup, "ms_per_step": 1000 * (wall - setup) / steps,
-           "torch_peak_bytes": torch.cuda.max_memory_allocated(model.device) if model.is_cuda else None}
-    try:
-        import resource
+    settings = dict(model=model_identity(model), temperature=T, steps=steps, timestep=dt,
+                    hardware=torch.cuda.get_device_name(model.device) if model.is_cuda else platform.machine(),
+                    reference=sorted(args.reference), walkers=args.walkers, suzuki_chin=args.suzuki_chin,
+                    fd_epsilon=args.fd_epsilon, omega_max=args.omega_max,
+                    piglet_sha256=None if piglet is None else piglet_record["sha256"],
+                    structure_sha256=hashlib.sha256(args.structure.read_bytes()).hexdigest() if args.structure else None,
+                    generated_molecules=None if args.structure else args.molecules,
+                    equil_steps=0 if args.structure else args.equil_steps, checkpoint_interval=args.checkpoint_interval)
+    previous = json.loads(args.out.read_text()) if args.out and args.out.exists() else None
+    if previous is not None and previous.get("settings") != settings:
+        old = previous.get("settings", {})
+        changed = ", ".join(key for key in settings if settings[key] != old.get(key))
+        p.error(f"saved sweep has different settings ({changed}) or an older format; use a new --out")
+    if args.structure:
+        box = prepared_water(read(args.structure))
+    elif previous is not None:
+        box = Atoms(**previous["generated_box"])
+    else:
+        box = water_box(model, args.molecules, T, equilibration=args.equil_steps)
+    box.set_momenta(None)
+    O, H = np.flatnonzero(box.numbers == 8), np.flatnonzero(box.numbers == 1)
+    edges = np.linspace(0.0, water_rdf_radius(box.cell), 201)
+    nmol = len(O)
 
-        rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-        out["process_peak_rss_bytes"] = int(rss if platform.system() == "Darwin" else rss * 1024)
-    except ImportError:
-        out["process_peak_rss_bytes"] = None
-    if model.is_cuda:
-        out["engine_memory"] = dict(model.engine.memory_report())
-    for name in ("potential", "kinetic_cv"):
-        stats = [mean_and_error(1000 * r.log[name][rows] / nmol) for r in res]
-        mean = np.mean([v[0] for v in stats])
-        sem = np.linalg.norm([v[1] for v in stats]) / len(stats)
-        out[name] = (mean, sem)  # meV per molecule
-        # Equal-length, equally weighted independent walkers: effective count of the pooled mean.
-        inefficiency = np.mean([v[2] for v in stats])
-        out[name + "_effective_frames_per_s"] = np.count_nonzero(rows) * len(stats) / (inefficiency * wall)
-        out[name + "_sem_squared_times_seconds"] = sem**2 * wall
+    def walker_mean(values):
+        stats = [mean_and_error(v) for v in values]
+        return float(np.mean([s[0] for s in stats])), float(np.sqrt(np.sum([s[1] ** 2 for s in stats])) / len(stats))
+
+    def run(beads, scheme, role):
+        case_id = ("reference", "trotter", "eco", "suzuki-chin", "piglet").index(role)
+        seed = stage_seed(11, 8 * beads + case_id)
+        checkpoint = None
+        if args.checkpoint_interval:
+            checkpoint = args.out.with_name(args.out.name + ".checkpoints") / f"{role}-{beads}"
+        resumed = checkpoint is not None and (checkpoint / "latest").is_file()
+        extra = {"path_integral": "trotter" if scheme == "piglet" else scheme}
+        thermostat = piglet if scheme == "piglet" else PILE(tau=100.0)
+        if scheme == "eco":
+            extra["omega_max"] = args.omega_max
+        elif scheme == "suzuki-chin":
+            extra["fd_epsilon"] = args.fd_epsilon
+        if model.is_cuda:
+            torch.cuda.synchronize(model.device)
+            torch.cuda.reset_peak_memory_stats(model.device)
+        setup_end = None
+
+        def started(frame):
+            nonlocal setup_end
+            if frame.step == 0:
+                setup_end = time.perf_counter()
+
+        t0 = time.perf_counter()
+        res = pimd([box] * args.walkers, model, beads=beads, temperature=T, timestep=dt, steps=steps,
+                   thermostat=thermostat, init="classical", trajectory_interval=every, beads_in_trajectory=True,
+                   log_interval=every, callback=started, seed=seed, checkpoint_dir=checkpoint,
+                   checkpoint_interval=args.checkpoint_interval, **extra)
+        if model.is_cuda:
+            torch.cuda.synchronize(model.device)
+        wall = time.perf_counter() - t0
+        if any(r.failed or r.steps != steps for r in res):
+            raise RuntimeError(f"{scheme} at P={beads} stopped before step {steps}")
+        rows = res[0].log["time"] >= discard
+        keep = res[0].trajectory_steps * dt >= discard
+        setup = None if resumed else setup_end - t0
+        out = {"beads": beads, "scheme": scheme, "seed": seed, "wall_s": None if resumed else wall, "setup_s": setup,
+               "resumed_trajectory": resumed,
+               "propagation_s": None if resumed else wall - setup,
+               "ms_per_step": None if resumed else 1000 * (wall - setup) / steps,
+               "torch_peak_bytes": torch.cuda.max_memory_allocated(model.device) if model.is_cuda else None}
+        try:
+            import resource
+
+            rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+            out["process_peak_rss_bytes"] = int(rss if platform.system() == "Darwin" else rss * 1024)
+        except ImportError:
+            out["process_peak_rss_bytes"] = None
+        if model.is_cuda:
+            out["engine_memory"] = dict(model.engine.memory_report())
+        for name in ("potential", "kinetic_cv"):
+            stats = [mean_and_error(1000 * r.log[name][rows] / nmol) for r in res]
+            mean = np.mean([v[0] for v in stats])
+            sem = np.linalg.norm([v[1] for v in stats]) / len(stats)
+            out[name] = (mean, sem)  # meV per molecule
+            # Equal-length, equally weighted independent walkers: effective count of the pooled mean.
+            inefficiency = np.mean([v[2] for v in stats])
+            frames = np.count_nonzero(rows) * len(stats) / inefficiency
+            out[name + "_effective_frames_per_s"] = None if resumed else frames / wall
+            out[name + "_sem_squared_times_seconds"] = None if resumed else sem**2 * wall
+            if args.suzuki_chin and scheme == "trotter":
+                estimates = [r.mean(name, discard=discard, reweight="ti") for r in res]
+                out[name + "_ti"] = (1000 * np.mean([m for m, _, _ in estimates]) / nmol,
+                                     1000 * np.linalg.norm([e for _, e, _ in estimates]) / (nmol * len(res)))
         if args.suzuki_chin and scheme == "trotter":
-            estimates = [r.mean(name, discard=discard, reweight="ti") for r in res]
-            out[name + "_ti"] = (1000 * np.mean([m for m, _, _ in estimates]) / nmol,
-                                 1000 * np.linalg.norm([e for _, e, _ in estimates]) / (nmol * len(res)))
-    for el, idx in (("H", H), ("O", O)):
-        out[f"rgyr_{el}"] = walker_mean([r.rgyr[keep][:, idx].mean(1) for r in res])
-    stride = 2 if scheme == "suzuki-chin" else 1  # SC position operators use even beads
-    if scheme == "piglet":
-        out["fit"] = piglet_record
-    if scheme == "suzuki-chin":
-        out["fd_epsilon"] = args.fd_epsilon
-    out["rdf"], out["rdf_sem"] = {}, {}
-    for label, a, b in (("OH", O, H), ("HH", H, H)):
-        g = np.stack([water_rdf(r.trajectory[keep, ::stride], a, b, L, edges) for r in res])
-        out["rdf"][label] = g.mean(0).tolist()
-        out["rdf_sem"][label] = (g.std(0, ddof=1) / np.sqrt(len(g))).tolist() if len(g) > 1 else None
-    if scheme == "eco":
-        (table,) = res[0].config["frequencies"]
-        out["eco"] = {k: table[k] for k in ("x_max", "rms", "rms_trotter", "iterations", "stop")}
-    return out
+            out["ti_effective_sample_fraction_by_walker"] = [
+                effective_sample_fraction(takahashi_imada(r.log[rows], "potential", T)[1]) for r in res]
+        for el, idx in (("H", H), ("O", O)):
+            out[f"rgyr_{el}"] = walker_mean([r.rgyr[keep][:, idx].mean(1) for r in res])
+        stride = 2 if scheme == "suzuki-chin" else 1  # SC position operators use even beads
+        if scheme == "piglet":
+            out["fit"] = piglet_record
+        if scheme == "suzuki-chin":
+            out["fd_epsilon"] = args.fd_epsilon
+        out["rdf"], out["rdf_sem"] = {}, {}
+        for label, a, b in (("OH", O, H), ("HH", H, H)):
+            g = np.stack([water_rdf(r.trajectory[keep, ::stride], a, b, box.cell.array, edges) for r in res])
+            out["rdf"][label] = g.mean(0).tolist()
+            out["rdf_sem"][label] = (g.std(0, ddof=1) / np.sqrt(len(g))).tolist() if len(g) > 1 else None
+        if scheme == "eco":
+            (table,) = res[0].config["frequencies"]
+            out["eco"] = {k: table[k] for k in ("x_max", "rms", "rms_trotter", "iterations", "stop")}
+        return out
 
+    results = previous
+    if results is None:
+        results = {"settings": settings, "model": "synthetic" if args.synthetic else args.model,
+                   "precision": args.precision, "T": T, "timestep_fs": dt, "molecules": nmol,
+                   "walkers": args.walkers, "ps": steps * dt / 1000, "omega_max": args.omega_max,
+                   "device": str(model.device), "equilibration_steps": settings["equil_steps"], "discard_fs": discard,
+                   "model_sha256": None if args.synthetic else hashlib.sha256(Path(args.model).read_bytes()).hexdigest(),
+                   "r": (0.5 * (edges[1:] + edges[:-1])).tolist(), "runs": []}
+        if not args.structure:
+            results["generated_box"] = dict(numbers=box.numbers.tolist(), positions=box.positions.tolist(),
+                                            cell=box.cell.tolist(), pbc=True, masses=box.get_masses().tolist())
 
-results = {"model": args.model if not args.synthetic else "synthetic", "precision": args.precision, "T": T,
-           "timestep_fs": dt, "molecules": nmol, "walkers": args.walkers, "ps": steps * dt / 1000, "omega_max": args.omega_max,
-           "device": str(model.device), "equilibration_steps": args.equil_steps, "discard_fs": discard,
-           "model_sha256": None if args.synthetic else hashlib.sha256(Path(args.model).read_bytes()).hexdigest(),
-           "r": (0.5 * (edges[1:] + edges[:-1])).tolist(), "runs": []}
-ref = run(args.reference, "trotter", seed=11)
-results["reference"] = ref
-for beads in args.beads:
-    schemes = ["trotter", "eco"]
-    if args.suzuki_chin:
-        schemes.append("suzuki-chin")
-    if piglet is not None and beads == len(piglet.A):
-        schemes.append("piglet")
-    for scheme in schemes:
-        r = run(beads, scheme, seed=12 + len(results["runs"]))
+    def save():
+        if args.out:
+            temporary = args.out.with_suffix(args.out.suffix + ".tmp")
+            temporary.write_text(json.dumps(results))
+            temporary.replace(args.out)
+
+    def compare(r, ref):
         for name in ("potential", "kinetic_cv"):
             r[f"{name}_minus_reference"] = (r[name][0] - ref[name][0], float(np.hypot(r[name][1], ref[name][1])))
-        rdf_errors = []
         for k in ("OH", "HH"):
             g, g0 = np.array(r["rdf"][k]), np.array(ref["rdf"][k])
             error = float(np.abs(g - g0).max() / g0.max()) if g0.max() > 0 else None
             r[f"rdf_{k}_error"] = error
-            rdf_errors.append("n/a" if error is None else f"{error:.3f}")
-        results["runs"].append(r)
-        fit = f", fit rms {r['eco']['rms']:.1e} ({r['eco']['stop']})" if scheme == "eco" else ""
-        print(f"P={beads:4d} {scheme:7s}: V-Vref {r['potential_minus_reference'][0]:+7.2f} +- "
-              f"{r['potential_minus_reference'][1]:.2f}, K-Kref {r['kinetic_cv_minus_reference'][0]:+7.2f} +- "
-              f"{r['kinetic_cv_minus_reference'][1]:.2f} meV/molecule; RDF error O-H {rdf_errors[0]}, "
-              f"H-H {rdf_errors[1]}; {r['ms_per_step']:.1f} ms/step{fit}", flush=True)
-if args.out:
-    with open(args.out, "w") as f:
-        json.dump(results, f)
+
+    if previous is None:
+        save()
+    if "reference" not in results:
+        results["reference"] = run(max(args.reference), "trotter", "reference")
+        save()
+    ref = results["reference"]
+    if len(args.reference) == 2 and "reference_check" not in results:
+        check = run(min(args.reference), "trotter", "reference")
+        compare(check, ref)
+        results["reference_check"] = check
+        save()
+    done = {(row["scheme"], row["beads"]) for row in results["runs"]}
+    for beads in dict.fromkeys(args.beads):
+        schemes = ["trotter", "eco"]
+        if args.suzuki_chin:
+            schemes.append("suzuki-chin")
+        if piglet is not None and beads == len(piglet.A):
+            schemes.append("piglet")
+        for scheme in schemes:
+            if (scheme, beads) in done:
+                continue
+            r = run(beads, scheme, scheme)
+            compare(r, ref)
+            results["runs"].append(r)
+            save()
+            errors = (r["rdf_OH_error"], r["rdf_HH_error"])
+            rdf_errors = ["n/a" if error is None else f"{error:.3f}" for error in errors]
+            fit = f", fit rms {r['eco']['rms']:.1e} ({r['eco']['stop']})" if scheme == "eco" else ""
+            timing = "resumed" if r["resumed_trajectory"] else f"{r['ms_per_step']:.1f} ms/step"
+            print(f"P={beads:4d} {scheme:7s}: V-Vref {r['potential_minus_reference'][0]:+7.2f} +- "
+                  f"{r['potential_minus_reference'][1]:.2f}, K-Kref {r['kinetic_cv_minus_reference'][0]:+7.2f} +- "
+                  f"{r['kinetic_cv_minus_reference'][1]:.2f} meV/molecule; RDF error O-H {rdf_errors[0]}, "
+                  f"H-H {rdf_errors[1]}; {timing}{fit}", flush=True)
+
+
+if __name__ == "__main__":
+    main()

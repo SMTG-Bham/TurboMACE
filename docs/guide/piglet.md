@@ -91,3 +91,10 @@ sampling errors, RDFs and the time per effective energy sample. The PIGLET
 bead spread is a diagnostic of internal correlations. A six-step CPU run
 exercised the comparison. Converged liquid-water statistics require longer
 trajectories and independent walkers.
+
+For a prepared periodic structure, including ice, pass `--structure ice.traj`. The sweep assigns each
+hydrogen to its nearest oxygen in the periodic cell and excludes intramolecular RDF pairs. In a skewed
+cell it bins distances up to half the shortest cell height. With `--out`, rerunning the command skips
+completed cases. Add `--checkpoint-interval 1000` to resume the current case as well. Its observables
+use the full saved trajectory. Its timing fields are left empty because the duration of the interrupted
+process is unknown.
