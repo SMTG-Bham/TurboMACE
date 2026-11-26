@@ -67,6 +67,34 @@ def test_weighted_replica_force_zero_harmonic_variance():
         replica_mean_force(q, -k*q, [mass], temperature, np.zeros(P))
 
 
+def test_corrected_classical_md_samples_harmonic_centroid_distribution(tmp_path):
+    from turbomace.composition import SumModel
+    from turbomace.md import MD, Langevin, NVT
+
+    k, temperature = 1.4, 300.
+    model = Trap(k)
+    atom = Atoms("H", positions=[[0.4, -0.2, 0.1]])
+    sampling = pimd(atom, model, beads=8, temperature=600., init="free", steps=20, trajectory_interval=2)
+    path = tmp_path / "train.xyz"
+    export_centroid_forces(path, sampling, model)
+    frames = read(path, index=":")
+    q = np.concatenate([f.positions for f in frames]).ravel()
+    labels = np.concatenate([f.arrays["REF_forces"] for f in frames]).ravel()
+    correction = Trap(-(q @ labels) / (q @ q))
+    corrected = SumModel(model, correction)
+
+    runs = MD(corrected, ensemble=NVT(Langevin(friction=0.08)), fix_com=False, timestep=1.,
+              trajectory_interval=5, noise="hash", seed=420).run(
+                  [atom.copy() for _ in range(24)], temperature=temperature, steps=500)
+    assert all(not r.failed for r in runs)
+    # Independent walker estimates. The trap is centred at zero on each Cartesian axis.
+    second = np.array([np.mean(r.trajectory[r.trajectory_steps >= 100]**2) for r in runs])
+    target = units.kB * temperature / k
+    se = second.std(ddof=1) / np.sqrt(len(second))
+    assert se < 0.05 * target
+    assert abs(second.mean() - target) < 4 * se
+
+
 def test_force_variance_conditional_on_one_bead():
     # Integrate the linear estimators exactly under the harmonic conditional Gaussian.
     P, T, mass, k = 8, 260, 1.2, 4.

@@ -8,6 +8,11 @@ For a harmonic potential the residual vanishes for every path. At a given physic
 temperature classical trajectories on that harmonic potential therefore sample the
 exact centroid distribution. [Musil et al. (2022)](https://arxiv.org/abs/2208.06205)
 
+The harmonic regression in `tests/pimd/test_pimd_coarse_graining.py` exports
+eight-bead labels at 600 K, fits a spring correction to the force column and runs
+classical Langevin MD on the sum at 300 K. It checks the centroid mean-square
+displacement per axis against $k_B T/k$ using 24 independent trajectories.
+
 From the repository root, sample independent training and validation water trajectories
 with the same baseline model, isotope masses, density and sampling temperature.
 
