@@ -54,3 +54,16 @@ displaced beads. Vary `epsilon` to check the central finite difference, particul
 Choose equilibrated frames from a single crystal basin with consistent unwrapped sites. Diffusion, structural
 transitions and strong anharmonicity degrade the reference and can increase the variance.
 [Moustafa and Schultz (2024)](https://arxiv.org/abs/2408.11214)
+
+In a four-atom fcc argon cell (5.3 Å, 20 K, four beads, fixed centre of mass), the shifted-force
+Lennard-Jones model (`tests.support.mtk_helpers.FastLJ`, default parameters) gave the following one-cell energies.
+The reference Hessian used central force differences of 0.001 Å. Six replicas ran 1,400 steps of 2 fs with
+`PILE(tau=80)`, `init="free"`, seed 137, a frame every 15 steps and the first 1,000 fs discarded.
+
+| Observable | Centroid virial (eV) | Harmonic mapping (eV) | Variance ratio, centroid virial / mapped |
+| --- | ---: | ---: | ---: |
+| Total energy | −0.12291 ± 0.00052 | −0.122994 ± 0.000033 | 205 |
+| Kinetic energy | 0.01449 ± 0.00019 | 0.014111 ± 0.000032 | 31 |
+
+The paired changes in the two means were −0.000081 ± 0.000505 eV and −0.000384 ± 0.000165 eV.
+Errors combine the replicas' autocorrelation-adjusted standard errors.
