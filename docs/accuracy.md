@@ -265,6 +265,14 @@ fixed, all 32 oxygen beads remained stationary and the hydrogen tensor and isoto
 again. This checks the estimators independently of equilibration. Reproduce with
 `tests/pimd/test_pimd_ipi.py -k estimators_on_ipi_paths`, setting `TM_IPI` and `TM_PIMD_MODEL`.
 
+Independent TurboMACE and i-PI 3.3.1 runs of one isolated MACE-OFF23 small water molecule
+also compared the hydrogen kinetic tensor in the rotating H–O–H frame. Each run used four beads at
+300 K for 1,200 steps of 0.4 fs, discarding the first 120 fs. In meV, the three diagonal means
+were 42.97 ± 2.46, 21.47 ± 1.48 and 12.25 ± 0.75 in TurboMACE and
+47.83 ± 2.57, 23.82 ± 1.48 and 12.77 ± 0.60 in i-PI. All six components agreed within 1.5
+combined standard errors, accounting for autocorrelation separately in each run.
+Reproduce with `tests/pimd/test_pimd_ipi.py -k water_tensor_in_independent` and the same environment variables.
+
 With four water molecules and four beads (MACE-OFF23 small, CPU fp64, one thread), `bench.pimd` measured
 4.81 ms/step without stress and 4.89 ms/step with `--log-stress`, best of three 32-step runs after four
 warm-up steps. This short run checks the cost measurement on CPU. GPU cost remains unmeasured.

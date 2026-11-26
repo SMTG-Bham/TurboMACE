@@ -284,3 +284,34 @@ def test_water_estimators_on_ipi_paths(tmp_path, fix_oxygen):
         np.testing.assert_allclose(h, row[8], rtol=.001)
         # i-PI's direct ratio includes the internal modes' mass normalization.
         np.testing.assert_allclose(alpha ** (1.5 * (beads - 1)) * np.exp(-h), row[-2], rtol=.001)
+
+
+@needs_ipi
+@pytest.mark.skipif(not os.environ.get("TM_PIMD_MODEL"), reason="set TM_PIMD_MODEL to a water .tmace model")
+def test_water_tensor_in_independent_ensembles(tmp_path):
+    """Independent finite-P water ensembles, compared in the rotating H-O-H frame (#525)."""
+    from ase.build import molecule
+    from ase.io import read
+
+    import turbomace
+    from turbomace.ase import TurboMACECalculator
+    from turbomace.pimd.estimators import bond_frame
+
+    model = turbomace.load(os.environ["TM_PIMD_MODEL"], device="cpu")
+    atoms = molecule("H2O")
+    steps, beads, stride = 1200, 4, 4
+    data = run_ipi(tmp_path, atoms, TurboMACECalculator(model), beads, 300., .4, steps, 10., stride,
+                   seed=31415, properties=["step", "kinetic_tens{electronvolt}(atom=1)"], bead_positions=True)
+    paths = sorted(tmp_path.glob("sim.positions_*.xyz"))
+    assert len(paths) == beads
+    centroid = np.mean([[a.positions for a in read(path, ":", format="xyz")] for path in paths], axis=0)
+    # The i-PI output order is xx, yy, zz, xy, xz, yz. Keep the same atom order as the centroid.
+    row, col = [0, 1, 2, 0, 0, 1], [0, 1, 2, 1, 2, 2]
+    tensor = np.zeros((len(data), len(atoms), 3, 3))
+    tensor[:, 1, row, col] = tensor[:, 1, col, row] = data[:, 1:]
+    reference = bond_frame(tensor, centroid, atom=1, bonded=0, plane=2)
+    result = pimd(atoms, model, beads=beads, temperature=300., timestep=.4, steps=steps, thermostat=PILE(10.),
+                  trajectory_interval=stride, kinetic_cv_tensors=True, seed=215)
+    actual = bond_frame(result.kinetic_cv_tensors, result.trajectory, atom=1, bonded=0, plane=2)
+    for i, j in zip(row, col):
+        agree(actual[:, i, j], reference[:, i, j], discard=steps // (4 * stride), rel=0.)
