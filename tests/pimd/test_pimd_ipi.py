@@ -288,6 +288,38 @@ def test_water_estimators_on_ipi_paths(tmp_path, fix_oxygen):
 
 @needs_ipi
 @pytest.mark.skipif(not os.environ.get("TM_PIMD_MODEL"), reason="set TM_PIMD_MODEL to a water .tmace model")
+def test_periodic_water_pressure_in_independent_ensembles(tmp_path):
+    """Short 32-bead fixed-volume pressure comparison for four periodic waters at 1 g/cm³ (#524)."""
+    from ase.build import molecule
+
+    import turbomace
+    from turbomace import units
+    from turbomace.ase import TurboMACECalculator
+
+    model = turbomace.load(os.environ["TM_PIMD_MODEL"], device="cpu")
+    water = molecule("H2O")
+    length = (4 * water.get_masses().sum() / .602214076)**(1/3)
+    centres = np.array([[0, 0, 0], [0, .5, .5], [.5, 0, .5], [.5, .5, 0]]) + .25
+    atoms = Atoms(cell=[length] * 3, pbc=True)
+    for i, centre in enumerate(centres):
+        copy = water.copy()
+        copy.positions -= copy.positions[0]
+        copy.rotate(109.5 * i, [1., 1., 0.])
+        copy.translate(length * centre)
+        atoms += copy
+    steps, beads, stride, T = 384, 32, 2, 300.
+    ipi = run_ipi(tmp_path, atoms, TurboMACECalculator(model), beads, T, .4, steps, 10., stride, seed=24678,
+                  properties=["step", "pressure_cv{gigapascal}", "kinetic_md{electronvolt}(nm=0)"])
+    # Integrate out the i-PI centroid momentum, matching the fixed-cell estimator in TurboMACE.
+    ideal = 1.5 * len(atoms) * units.kB * T
+    pressure = ipi[:, 1] + 2 * (ideal - ipi[:, 2] / beads) / (3 * atoms.get_volume() * units.GPa)
+    result = pimd(atoms, model, steps=steps, beads=beads, temperature=T, timestep=.4, thermostat=PILE(10.),
+                  log_interval=stride, init="classical", log_stress=True, seed=1243)
+    agree(result.log["pressure_cv"], pressure, discard=steps // (3 * stride), rel=0.)
+
+
+@needs_ipi
+@pytest.mark.skipif(not os.environ.get("TM_PIMD_MODEL"), reason="set TM_PIMD_MODEL to a water .tmace model")
 def test_water_tensor_in_independent_ensembles(tmp_path):
     """Independent finite-P water ensembles, compared in the rotating H-O-H frame (#525)."""
     from ase.build import molecule

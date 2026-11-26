@@ -512,6 +512,13 @@ The model's strain derivative is then evaluated at every step: about 1% more tim
 forces are left out of `kinetic_cv`. With `Contraction` the contracted difference's strain derivative is included.
 Fixed atoms, `freeze_centroid` and `constrain_centroid` are refused with it, and a restart refuses to change it.
 
+On an RTX 4080 SUPER, 16 waters at 16 beads with MACE-OFF23 small in fp32 took a median
+1.24 ms/step with stress disabled and 1.29 ms/step with strain evaluated every step. A fixed-cell
+prototype that evaluated strain only on the logging steps took 1.32 ms/step. These were six interleaved
+80-step runs per mode with a 0.25 fs timestep and a log every eight steps. The timings support keeping
+the single force schedule on this workload. Use `python -m bench.pimd` with `--log-interval 8`
+and toggle `--log-stress` to measure the logging cost on other systems.
+
 Checked: for a periodic Einstein crystal whose spring constant depends on the volume (`k(V) = k0 (V0/V)^gamma`),
 the mean pressure at P = 8 and 300 K matches `-dF/dV` of the exact finite-P free energy within its standard error
 of 0.5%, with Trotter and with Eco springs, far from the classical value. At P = 1 the first logged stress is the

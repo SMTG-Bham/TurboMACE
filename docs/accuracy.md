@@ -275,7 +275,15 @@ Reproduce with `tests/pimd/test_pimd_ipi.py -k water_tensor_in_independent` and 
 
 With four water molecules and four beads (MACE-OFF23 small, CPU fp64, one thread), `bench.pimd` measured
 4.81 ms/step without stress and 4.89 ms/step with `--log-stress`, best of three 32-step runs after four
-warm-up steps. This short run checks the cost measurement on CPU. GPU cost remains unmeasured.
+warm-up steps. On an RTX 4080 SUPER, 16 waters and 16 beads took 1.24 ms/step without stress and
+1.29 ms/step with stress in fp32. The PIMD guide gives the timing protocol.
+
+For four periodic waters at 1 g/cm³ and 300 K, independent 32-bead trajectories gave a pressure
+of −1.291 ± 0.154 GPa with TurboMACE and −1.037 ± 0.203 GPa with i-PI. The comparison integrates
+out i-PI's centroid momentum. Each trajectory used 384 steps of 0.4 fs and discarded the first
+51.2 fs. The means differ by one combined standard error. The small cell and short trajectories
+limit conclusions about bulk water. Reproduce with
+`tests/pimd/test_pimd_ipi.py -k periodic_water_pressure_in_independent`.
 
 A separate trained-model checkpoint check used the Cu(100)/H example, MACE-MP-0 medium in CPU fp64,
 a 2×2 four-layer slab (17 atoms, eight fixed), P = 2, 300 K and 40 steps of 0.25 fs. Restarting at
