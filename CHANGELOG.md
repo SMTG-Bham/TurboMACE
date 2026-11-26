@@ -36,7 +36,8 @@ or an index) reduces the program to the shared backbone and that head's readouts
 on any device, with the bits of the single-head export of that head (CPU and CUDA, fp64 and fp32).
 `turbomace.embedding.available_heads(path)` and `model.available_heads` list the heads, `model.head` is the default
 head, and the ASE calculator, the torch-sim model and the drivers take `head=` with the other load options. A GPU load
-of a multi-head file without `head=` raises and names the heads (`MultiGPU.load(path, head=...)` passes it on). The
+of a multi-head file without `head=` takes the file's default head for every structure, with a `TurboMACEWarning`
+naming the heads (`MultiGPU.load(path, head=...)` passes `head` on). The
 LAMMPS `head` keyword is not done yet, and `pair_style turbomace` refuses a multi-head file: for LAMMPS, export a
 multihead model with `--head NAME`.
 

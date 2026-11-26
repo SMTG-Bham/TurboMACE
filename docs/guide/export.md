@@ -58,7 +58,8 @@ take `features={"head": ...}`: one head name or index for every system, or one p
 `program.meta["program_heads"]`). A head the file does not hold raises `ValueError`.
 
 Evaluating several heads per batch runs on the CPU only: loading such a file on CUDA, HIP or Metal without
-`head=` raises `NotImplementedError` (with `head=` it runs as a single-head model), and the LAMMPS pair style
+`head=` takes its default head for every structure, with a `TurboMACEWarning` (with `head=` it runs as that
+single-head model and does not warn), and the LAMMPS pair style
 refuses it (it reads a per-structure input; it has no `head` keyword yet), so export with `--head NAME` for LAMMPS. `domains=` needs CUDA, so it does not take such a
 file either. It is written with format version 2, so older
 TurboMACE versions refuse it with a clear message; single-head files are unchanged. `PolarMACE` models export

@@ -184,6 +184,7 @@ the messages so far.
 | all | The spline tables miss `spline_tol` (for example because of float32 rounding) | The tables are used; the message gives the error reached. |
 | CPU, D4 | More than 10,000 atoms | Warning about the charge model's `N^2` matrix ({doc}`../guide/dispersion`). |
 | CPU, polar | The k-space phase tables of a call exceed `TM_LR_MB` | The phases are recomputed in every pass (slower; {doc}`../guide/polar`). |
+| CUDA, Metal, HIP | A multi-head file (every head in one program, the default export since #549) loaded without `head=` | The file's default head alone (`select_head`), for every structure: `atoms.info["head"]` is ignored, as by a single-head file. Warned once at load; `load(..., head=...)` chooses the head and does not warn. |
 
 The CPU convolution records no notice for its channel count: every count runs the same kernels, and a count
 without a compile-time constant (all but 16, 32, 64, 96, 128 and 192) only loses that constant, a few percent

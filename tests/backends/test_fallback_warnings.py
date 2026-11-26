@@ -488,3 +488,18 @@ def test_halo_ghost_receiver_turns_overwrite_off_with_a_notice(variant_cases):
     assert not any("ghost row" in n for n in notices(dom))
     got = notices(bad)
     assert sum("ghost row of the domain halo receives edges" in n for n in got) == 1, got
+
+
+@pytest.mark.cuda
+def test_multi_head_file_on_a_gpu_takes_its_default_head_and_warns():
+    """A multi-head program (the default export of a multihead model, #549) loaded on CUDA without ``head=`` runs its
+    default head with a warning; with ``head=`` it does not warn."""
+    skip_unless_cuda()
+    model = make_model(heads=["a", "b"])
+    prog = export_model(model)
+    with pytest.warns(TurboMACEWarning, match="default head 'a'"):
+        tm = load(prog, device="cuda")
+    assert tm.available_heads == ["a"]
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", TurboMACEWarning)
+        assert load(prog, device="cuda", head="b").available_heads == ["b"]

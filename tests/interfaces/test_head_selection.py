@@ -124,9 +124,14 @@ def test_gpu_loads_one_head_of_a_multi_head_file():
         pytest.skip("no CUDA device")
     model = make_model(**CASES["bias3"])
     multi = export_model(model)
-    with pytest.raises(NotImplementedError, match="head=..."):
-        load(multi, device="cuda")
+    from turbomace import TurboMACEWarning
+
     structures = _structures()
+    with pytest.warns(TurboMACEWarning, match="default head 'a'"):
+        fallback = load(multi, device="cuda")
+    assert fallback.available_heads == ["a"]
+    _same(fallback.compute(structures, node_energy=True),
+          load(export_model(model, head="a"), device="cuda").compute(structures, node_energy=True))
     for h in CASES["bias3"]["heads"]:
         for precision in ("fp64", "fp32"):
             single = load(export_model(model, head=h), device="cuda", precision=precision)

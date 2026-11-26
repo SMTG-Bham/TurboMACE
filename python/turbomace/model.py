@@ -409,9 +409,14 @@ class TurboMACE:
         self.is_hip = self.device.startswith("hip")
         self.is_cuda = self.device.startswith("cuda")
         if program is not None and len(program.meta.get("program_heads") or ()) > 1 and self.device != "cpu":
-            raise NotImplementedError(
-                "a program with several heads (a head per structure, #516) runs on the CPU only; on "
-                f"{self.device} choose one with load(..., head=...) (#549), one of {program.meta['program_heads']}")
+            # a head per structure (#516) runs on the CPU only: elsewhere the file's default head alone (#549)
+            from .embedding import select_head
+
+            heads = program.meta["program_heads"]
+            program = select_head(program, program.meta["head"])
+            warnings.warn(f"this multi-head program evaluates one head per structure on the CPU only; on {self.device} "
+                          f"its default head {program.meta['head']!r} of {heads} is used for every structure "
+                          "(choose one with load(..., head=...), #549)", TurboMACEWarning, stacklevel=3)
         if dispersion is not None:
             from .dispersion import Dispersion
             if not isinstance(dispersion, Dispersion):
