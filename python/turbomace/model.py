@@ -337,7 +337,8 @@ class TurboMACE:
         Polar models exported with ``pbc_handling`` ``"pbc"`` or ``"slab"``: the periodic cell of the k-space sum of
         an open structure (no periodic flag). ``"box"`` is mace-torch's box around the atoms (their extent plus
         ``2 r_max + 1`` along x, y and z), as mace-torch's calculator uses; ``"given"`` is the cell given with the
-        structure (TurboMACE before #511; mace-torch's torch-sim model uses the state's cell too). ``None`` (default)
+        structure (TurboMACE before #511; mace-torch's torch-sim model uses the state's cell too, and so does
+        :class:`~turbomace.torchsim.TorchSimModel` by default). ``None`` (default)
         keeps the program's choice, ``"box"`` unless it was saved with another. Only the CPU engine (and Metal,
         which runs the CPU's polar ops) builds the box: on CUDA such a structure raises ``ValueError`` unless
         ``"given"``. Stored in :attr:`program` (the long-range ops' ``open_cell`` attribute).
@@ -1949,7 +1950,7 @@ def _atoms_sequence(atoms_list):
 
 
 def as_model(model, radial: Optional[str] = None, spline_tol: Optional[float] = None,
-             device: Optional[str] = None, dispersion=None) -> TurboMACE:
+             device: Optional[str] = None, dispersion=None, polar_open_cell: Optional[str] = None) -> TurboMACE:
     """Return a ``TurboMACE`` for an adapter argument that is either a loaded model or a path.
 
     ``radial``, ``spline_tol``, ``device`` and ``dispersion`` configure a model loaded from a path (the
@@ -1969,6 +1970,8 @@ def as_model(model, radial: Optional[str] = None, spline_tol: Optional[float] = 
         Device of a model loaded from a path.
     dispersion : Dispersion, optional
         Dispersion correction of a model loaded from a path.
+    polar_open_cell : str, optional
+        ``polar_open_cell`` of a model loaded from a path (:func:`load`); not applied to a loaded model.
 
     Returns
     -------
@@ -1991,7 +1994,8 @@ def as_model(model, radial: Optional[str] = None, spline_tol: Optional[float] = 
         return model
     return load(model, device="cpu" if device is None else device,
                 radial="spline" if radial is None else radial,
-                spline_tol=1e-7 if spline_tol is None else spline_tol, dispersion=dispersion)
+                spline_tol=1e-7 if spline_tol is None else spline_tol, dispersion=dispersion,
+                polar_open_cell=polar_open_cell)
 
 
 def load(path_or_program, device: str = "cpu", radial: str = "spline",

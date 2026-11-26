@@ -109,6 +109,7 @@ torch-sim-atomistic 0.5; torch-sim's own API can change between releases.
 | `compute_forces`, `compute_stress` | `True` | What to return; can be changed later as attributes |
 | `skin` | `0.5` | Verlet skin (Å); `0` rebuilds the neighbour list every call |
 | `neighbor_list_fn` | GPU cell list on CUDA, torch-sim's on the CPU | A neighbour-list function with torch-sim's signature |
+| `polar_open_cell` | `"given"` | Polar models exported with `pbc_handling` `"pbc"` or `"slab"`: an open structure's k-space sum in the state's cell (`"given"`, as mace-torch's torch-sim model), in mace-torch's box around the atoms (`"box"`, as `compute` and the ASE calculator by default; not on CUDA), or `None` for the model's own choice. A loaded model with another choice is not changed: the adapter wraps a copy built from its program ({doc}`polar`) |
 
 The neighbour list is reused under the same rule as the ASE calculator, including under a changing
 cell. Charge and spin, for models that use them, are read from the state's `charge` and `spin`.
