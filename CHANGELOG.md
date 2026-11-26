@@ -1,5 +1,21 @@
 # Changelog
 
+Unreleased (#549). A multi-head model keeps every head in one `.tmace`, and a head is chosen at load.
+`turbomace-export` and `export_model` without `--head`/`head=` now write every head into one file (as `--heads all`;
+`--head NAME` still writes one head; `PolarMACE` keeps one head per file). `turbomace.load(path, head=...)` (a name
+or an index) reduces the program to the shared backbone and that head's readouts (`turbomace.embedding.select_head`),
+on any device, with the bits of the single-head export of that head (CPU and CUDA, fp64 and fp32).
+`turbomace.embedding.available_heads(path)` and `model.available_heads` list the heads, `model.head` is the default
+head, and the ASE calculator, the torch-sim model and the drivers take `head=` with the other load options. A GPU load
+of a multi-head file without `head=` raises and names the heads. The LAMMPS `head` keyword is not done yet.
+
+Unreleased (#474). The drivers take the same load options as the ASE calculator and the torch-sim model. `MD`,
+`Relaxation`, `pimd`, `turbomace.ipi.serve` and `SwapMonteCarlo` accept `device`, `precision`, `radial`,
+`spline_tol`, `dispersion`, `elements`, `spline_mem_budget` and `num_threads` for a model given as a `.tmace` path
+(before, a path always loaded on the CPU in fp64). With a loaded model an option that differs from its configuration
+raises `ValueError`, and with a `SumModel`, `Electrostatics` or `MultiGPU` any load option raises instead of being
+ignored. `turbomace.model.LOAD_OPTIONS` names the set.
+
 Unreleased (#552). Cells with an open axis have a stress. `compute`, the ASE calculator, the torch-sim
 model and `Electrostatics` return `virial / V_cell` for any cell whose vectors span a positive volume: vacuum-padded
 slabs, wires and molecules in a box as well as periodic crystals (before: zero unless periodic in all three

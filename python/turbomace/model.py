@@ -411,7 +411,7 @@ class TurboMACE:
         if program is not None and len(program.meta.get("program_heads") or ()) > 1 and self.device != "cpu":
             raise NotImplementedError(
                 "a program with several heads (a head per structure, #516) runs on the CPU only; on "
-                f"{self.device} export one head per file (export_model(model, head=...))")
+                f"{self.device} choose one with load(..., head=...) (#549), one of {program.meta['program_heads']}")
         if dispersion is not None:
             from .dispersion import Dispersion
             if not isinstance(dispersion, Dispersion):
@@ -483,9 +483,14 @@ class TurboMACE:
         self._hx_id = self.value_ids.get("hx")
         # several heads in one program (#516): the program-head index of every system, one row per system that the
         # engine gathers to the atoms; set again only when the rows change
-        from .embedding import program_heads
+        from .embedding import available_heads, program_heads
 
         self._head_id = self.value_ids["head_index"] if program_heads(program) else None
+        #: The heads this model evaluates (#549): every head of a multi-head program (each structure picks one), else
+        #: the one head it was exported or loaded with.
+        self.available_heads = available_heads(program)
+        #: The default head (of structures that name none).
+        self.head = self.meta.get("head", self.available_heads[0])
         self._head_cache = None
         # polar models: the total multipoles per atom (charges, dipoles) are read back after every call
         self._rho_id = None
@@ -2082,6 +2087,17 @@ def _all_of(need):
     return (need,) if isinstance(need, str) else tuple(need)
 
 
+#: The options of :func:`load` that every front end taking a model path accepts and passes to :func:`as_model` (#474).
+LOAD_OPTIONS = ("device", "precision", "radial", "spline_tol", "dispersion", "elements", "spline_mem_budget",
+                "num_threads", "head")
+
+
+def load_options(options) -> dict:
+    """The load options a front end was given (#474): the entries of ``options`` named in :data:`LOAD_OPTIONS` that are
+    not ``None``."""
+    return {k: options[k] for k in LOAD_OPTIONS if options.get(k) is not None}
+
+
 def resolve_potential(model, frontend: str, needs=(), **load_options):
     """The potential a front end runs, by one rule for every front end (#475).
 
@@ -2100,7 +2116,8 @@ def resolve_potential(model, frontend: str, needs=(), **load_options):
         Alternatives that make another object a potential this front end runs: an attribute name, or a tuple of names
         the object must all have (default: none, only TurboMACE models and paths).
     **load_options
-        Passed to :func:`as_model`.
+        Passed to :func:`as_model`. With another potential (``needs``) any option that is not ``None`` raises
+        ``ValueError``: it could only configure a TurboMACE model.
 
     Returns
     -------
@@ -2112,10 +2129,17 @@ def resolve_potential(model, frontend: str, needs=(), **load_options):
     TypeError
         If ``model`` is neither a path, a program, a TurboMACE model nor (with ``needs``) a potential this front end
         runs. The message names the front end and the accepted types.
+    ValueError
+        If a load option conflicts with a loaded model (:func:`as_model`) or is given with another potential.
     """
     if isinstance(model, (TurboMACE, Program, str, os.PathLike)):
         return as_model(model, **load_options)
     if any(all(hasattr(model, name) for name in _all_of(need)) for need in needs):
+        given = sorted(k for k, v in load_options.items() if v is not None)
+        if given:
+            kind = type(model).__name__
+            raise ValueError(f"{frontend}: {', '.join(given)} configure a TurboMACE model loaded from a path; a {kind} "
+                             "was given, so set them when building it (#474)")
         return model
     raise _not_a_potential(model, frontend, needs)
 
@@ -2145,7 +2169,7 @@ def _same_device(requested, have: str) -> bool:
 def as_model(model, radial: Optional[str] = None, spline_tol: Optional[float] = None,
              device: Optional[str] = None, dispersion=None, precision: Optional[str] = None, elements=None,
              spline_mem_budget: Optional[int] = None, num_threads: Optional[int] = None,
-             polar_open_cell: Optional[str] = None) -> TurboMACE:
+             polar_open_cell: Optional[str] = None, head=None) -> TurboMACE:
     """Return a ``TurboMACE`` for an adapter argument that is either a loaded model or a path.
 
     Every option of :func:`load` configures a model loaded from a path (the defaults are those of :func:`load`, except
@@ -2177,6 +2201,9 @@ def as_model(model, radial: Optional[str] = None, spline_tol: Optional[float] = 
     polar_open_cell : str, optional
         ``"box"`` or ``"given"`` (#511); for a loaded model, compared with its choice where it applies (a polar
         model exported with ``pbc_handling`` ``"pbc"`` or ``"slab"``).
+    head : str or int, optional
+        Head of a multi-head file to evaluate (#549, :func:`load`). A loaded model matches only if it evaluates
+        exactly that head.
 
     Returns
     -------
@@ -2214,6 +2241,9 @@ def as_model(model, radial: Optional[str] = None, spline_tol: Optional[float] = 
             if open_cell_applies(model.program) and open_cell(model.program) != polar_open_cell:
                 raise ValueError(f"polar_open_cell={polar_open_cell!r} was passed with an already loaded model that "
                                  f"uses {open_cell(model.program)!r}; set it when calling turbomace.load()")
+        if head is not None and model.available_heads != [head]:
+            raise ValueError(f"head={head!r} was passed with an already loaded model that evaluates "
+                             f"{model.available_heads}; set it when calling turbomace.load()")
         return model
     if not isinstance(model, (Program, str, os.PathLike)):
         raise _not_a_potential(model, "as_model")
@@ -2222,13 +2252,13 @@ def as_model(model, radial: Optional[str] = None, spline_tol: Optional[float] = 
                 spline_tol=1e-7 if spline_tol is None else spline_tol,
                 precision=default_precision(device) if precision is None else precision, dispersion=dispersion,
                 elements=elements, spline_mem_budget=spline_mem_budget, num_threads=num_threads,
-                polar_open_cell=polar_open_cell)
+                polar_open_cell=polar_open_cell, head=head)
 
 
 def load(path_or_program, device: str = "cpu", radial: str = "spline",
          spline_tol: float = 1e-7, elements=None, precision: str = "fp64", dispersion=None,
          spline_mem_budget: Optional[int] = None, num_threads: Optional[int] = None,
-         polar_open_cell: Optional[str] = None) -> TurboMACE:
+         polar_open_cell: Optional[str] = None, head=None) -> TurboMACE:
     """Load a ``.tmace`` file or a program into a :class:`TurboMACE`.
 
     Parameters
@@ -2262,6 +2292,12 @@ def load(path_or_program, device: str = "cpu", radial: str = "spline",
         Polar models under ``pbc_handling`` ``"pbc"`` or ``"slab"``: the cell of an open structure's k-space sum,
         ``"box"`` (mace-torch's box around the atoms, the default) or ``"given"`` (the structure's cell, as before
         #511); ``None`` keeps the program's choice. See :class:`TurboMACE`.
+    head : str or int, optional
+        Evaluate this head of a multi-head file (#549; a name or an index into
+        :func:`~turbomace.embedding.available_heads`): the model keeps the shared backbone and that head's readouts
+        only (:func:`~turbomace.embedding.select_head`), on any device. ``None`` (default) keeps every head of the file:
+        each structure then picks its head (``atoms.info["head"]``, CPU only, #516), and a GPU model needs ``head``.
+        For a single-head file ``head`` must name its head.
 
     Returns
     -------
@@ -2281,6 +2317,10 @@ def load(path_or_program, device: str = "cpu", radial: str = "spline",
     """
     prog = path_or_program if isinstance(path_or_program, Program) else Program.load(
         str(path_or_program))
+    if head is not None:
+        from .embedding import select_head
+
+        prog = select_head(prog, head)
     return TurboMACE(prog, device=device, radial=radial, spline_tol=spline_tol, precision=precision,
                      elements=elements, dispersion=dispersion, spline_mem_budget=spline_mem_budget,
                      num_threads=num_threads, polar_open_cell=polar_open_cell)

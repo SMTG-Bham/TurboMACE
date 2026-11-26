@@ -36,6 +36,11 @@ Configuration attributes are read-only, model paths load lazily once, and calls 
 model must run sequentially. The module-level `relax()` function has been removed in this alpha
 API change. Returned result types and default algorithms are unchanged.
 
+A model given as a `.tmace` path takes the options of `turbomace.load` as keywords of the configuration: `device`,
+`precision`, `radial`, `spline_tol`, `dispersion`, `elements`, `spline_mem_budget`, `num_threads` and `head` (#474, #549; CPU
+fp64 by default, fp32 on Metal). With a loaded model they must match its configuration or `ValueError` is raised,
+and with a `SumModel`, `Electrostatics` or `MultiGPU` any of them raises (configure the models inside instead). For example `Relaxation("model.tmace", device="cuda", precision="fp32")`.
+
 The input structures are not modified. You get one {class}`~turbomace.relax.RelaxResult` per input,
 in input order (a single `ase.Atoms` gives a single result):
 

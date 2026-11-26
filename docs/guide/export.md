@@ -20,12 +20,16 @@ wrote model.tmace: 87 ops, 140 tensors, elements [1, 6, 7, 8]
 | --- | --- |
 | `model` | mace-torch model file (`.model`, saved with `torch.save`) |
 | `-o`, `--output` | `.tmace` file to write (required) |
-| `--head NAME` | Head to export from a multihead model |
+| `--head NAME` | Head to export from a multihead model, alone in its file |
 | `--heads all` or `--heads A,B` | Several heads in one file, a head per structure (CPU; see below) |
 
-For a multihead model without `--head`, the head named `Default` (any case) is exported, or else the first
-head, with a warning naming the heads. A name that is not a head raises `ValueError`. Export one file per head
-if you need several on a GPU, or several heads in one file for the CPU (below).
+For a multihead model without `--head`, every head goes into one file (#549, as `--heads all`), with the head
+named `Default` (any case), or else the first, as its default head. Choose a head when loading:
+`turbomace.load("mh.tmace", head="omat")` keeps the shared backbone and that head's readouts only, on any
+device, with the same results as a file exported with `--head omat`. `turbomace.embedding.available_heads(path)`
+and `model.available_heads` list the heads; the ASE calculator, the torch-sim model and the drivers take the same
+`head=` option for a path. `--head NAME` still writes a single-head file. A name that is not a head raises
+`ValueError`. A `PolarMACE` model exports one head per file (the default head, with a warning, without `--head`).
 
 ## Several heads in one file (mixed heads in a batch)
 
@@ -53,8 +57,9 @@ default head. The low-level calls (`compute_graph`, `compute_torch`, `torch_op.e
 take `features={"head": ...}`: one head name or index for every system, or one per system (an index counts in
 `program.meta["program_heads"]`). A head the file does not hold raises `ValueError`.
 
-Such a file runs on the CPU only: loading it on CUDA, HIP or Metal raises `NotImplementedError`, and the
-LAMMPS pair style refuses it (it reads a per-structure input). `domains=` needs CUDA, so it does not take such a
+Evaluating several heads per batch runs on the CPU only: loading such a file on CUDA, HIP or Metal without
+`head=` raises `NotImplementedError` (with `head=` it runs as a single-head model), and the LAMMPS pair style
+refuses it (it reads a per-structure input). `domains=` needs CUDA, so it does not take such a
 file either. It is written with format version 2, so older
 TurboMACE versions refuse it with a clear message; single-head files are unchanged. `PolarMACE` models export
 one head per file. A single-head file ignores `atoms.info["head"]`.

@@ -40,7 +40,7 @@ strain terms belong to no atom), models with a dispersion correction and Metal a
 | `model` | | A loaded `TurboMACE`, or a path to a `.tmace` file (a `SumModel`, `Electrostatics` term or `MultiGPU` raises `TypeError`: those run in `MD` and `Relaxation`) |
 | `skin` | `"auto"` | Verlet skin (Å) for reusing the neighbour list between calls: `"auto"` is 1.0 for a structure of under 1024 atoms on a CUDA model and 0.5 otherwise; `0` builds a fresh list every call |
 | `neighbor_backend` | `"cuda"` on a GPU model, else `"native"` | Neighbour-list builder: `"native"`, `"cuda"` or `"vesin"` (another name raises `ValueError`) |
-| `device`, `precision`, `radial`, `spline_tol`, `dispersion`, `elements`, `spline_mem_budget`, `num_threads` | as `tm.load` | The options of `tm.load`: how to load a path |
+| `device`, `precision`, `radial`, `spline_tol`, `dispersion`, `elements`, `spline_mem_budget`, `num_threads`, `head` | as `tm.load` | The options of `tm.load`: how to load a path (`head`: one head of a multi-head file, #549) |
 | `restart`, `ignore_bad_restart_file`, `label`, `atoms`, `directory` | | ASE's own; any other keyword raises `TypeError` |
 
 **Change detection.** `check_state` returns the same list of changed properties as ASE's `compare_atoms`
@@ -118,7 +118,7 @@ torch-sim-atomistic 0.5; torch-sim's own API can change between releases.
 | --- | --- | --- |
 | `model` | | A loaded `TurboMACE`, or a `.tmace` path (loaded on `device`); other potentials raise `TypeError`, as in the ASE calculator |
 | `device` | the model's device | torch device of the state; must match the model's device (`mps` for a Metal model, loaded in fp32 from a path) |
-| `precision`, `radial`, `spline_tol`, `dispersion`, `elements`, `spline_mem_budget`, `num_threads` | as `tm.load` | How to load a path; for a loaded model, a different value raises `ValueError` |
+| `precision`, `radial`, `spline_tol`, `dispersion`, `elements`, `spline_mem_budget`, `num_threads`, `head` | as `tm.load` | How to load a path; for a loaded model, a different value raises `ValueError` |
 | `dtype` | `torch.float64` | dtype of the returned tensors; must be `torch.float32` on `mps` |
 | `compute_forces`, `compute_stress` | `True` | What to return; can be changed later as attributes |
 | `skin` | `"auto"` | Verlet skin (Å), as for the ASE calculator: `"auto"` is 1.0 for a call of under 1024 atoms on a CUDA model and 0.5 otherwise; `0` rebuilds the neighbour list every call |

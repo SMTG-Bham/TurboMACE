@@ -82,8 +82,8 @@ class TorchSimModel(ModelInterface):
         reuse. The default ``"auto"`` takes the skin from the atoms of each call, as the ASE
         calculator and the drivers do (:func:`~turbomace.neighbors.resolve_skin`: 1.0 on a CUDA model
         under 1024 atoms, else 0.5); a call whose skin differs from the last one rebuilds the list.
-    radial, spline_tol, precision, dispersion, elements, spline_mem_budget, num_threads : optional
-        The other options of :func:`turbomace.load`, by the rule of
+    radial, spline_tol, precision, dispersion, elements, spline_mem_budget, num_threads, head : optional
+        The other options of :func:`turbomace.load` (``head``, #549: one head of a multi-head file), by the rule of
         :func:`~turbomace.model.as_model` (#474): they configure a model loaded from a path, and for
         a loaded model a value that differs from its configuration raises ``ValueError``.
     neighbor_list_fn : callable, optional
@@ -154,7 +154,7 @@ class TorchSimModel(ModelInterface):
                  neighbor_backend: Optional[str] = None, precision: Optional[str] = None, elements=None,
                  spline_mem_budget: Optional[int] = None, num_threads: Optional[int] = None,
                  per_atom_energies: bool = False, per_atom_stresses: bool = False,
-                 polar_open_cell: Optional[str] = "given"):
+                 polar_open_cell: Optional[str] = "given", head=None):
         super().__init__()
         if polar_open_cell is not None and polar_open_cell not in OPEN_CELLS:
             raise ValueError(f"polar_open_cell must be one of {OPEN_CELLS} or None, got {polar_open_cell!r}")
@@ -167,7 +167,7 @@ class TorchSimModel(ModelInterface):
         self.tm = _with_open_cell(resolve_potential(
             model, "TorchSimModel", radial=radial, spline_tol=spline_tol,
             device=None if device is None else str(torch.device(device)), dispersion=dispersion, precision=precision,
-            elements=elements, spline_mem_budget=spline_mem_budget, num_threads=num_threads,
+            elements=elements, spline_mem_budget=spline_mem_budget, num_threads=num_threads, head=head,
             polar_open_cell=None if isinstance(model, TurboMACE) else polar_open_cell), polar_open_cell)
         if getattr(self.tm, "is_hip", False):
             raise NotImplementedError("the HIP backend does not support TorchSimModel yet; use compute or "

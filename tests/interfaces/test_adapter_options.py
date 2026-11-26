@@ -116,3 +116,64 @@ def test_torchsim_load_options(program, path):
     assert TorchSimModel(path, precision="fp32").tm.precision == "fp32"
     with pytest.raises(ValueError, match="precision='fp32'"):
         TorchSimModel(load(program), precision="fp32")
+
+
+def test_drivers_take_the_load_options(program, path):
+    """MD, Relaxation, pimd, ipi.serve and SwapMonteCarlo load a path with every option of ``load`` and check a loaded
+    model against them, by the adapters' rule (#474)."""
+    from turbomace.md import MD
+    from turbomace.md.swap import SwapMonteCarlo
+    from turbomace.relax import Relaxation
+
+    for cls in (MD, Relaxation):
+        tm = cls(path, precision="fp32", radial="exact", num_threads=2)._resolve_model()
+        assert (tm.precision, tm.radial, tm.num_threads) == ("fp32", "exact", 2), cls
+        assert cls(path)._resolve_model().precision == "fp64"
+        with pytest.raises(ValueError, match="precision='fp32'"):
+            cls(load(program), precision="fp32")
+    swap = SwapMonteCarlo(path, precision="fp32")
+    assert swap.model.precision == "fp32"
+    with pytest.raises(ValueError, match="radial='exact'"):
+        SwapMonteCarlo(load(program), radial="exact")
+
+
+def test_drivers_refuse_load_options_for_other_potentials(program):
+    """A composite potential is built from loaded models: load options given with one raise instead of being
+    ignored (#474)."""
+    from turbomace.composition import SumModel
+    from turbomace.md import MD
+    from turbomace.relax import Relaxation
+
+    tm = load(program)
+    combined = SumModel(tm, tm)
+    for cls in (MD, Relaxation):
+        with pytest.raises(ValueError, match="precision configure a TurboMACE model loaded from a path"):
+            cls(combined, precision="fp32")
+        assert cls(combined)._resolve_model() is combined
+
+
+def test_pimd_and_ipi_pass_the_load_options(program, path, monkeypatch):
+    """``pimd`` and ``ipi.serve`` hand their load options to ``resolve_potential`` (checked without running them)."""
+    import turbomace.model as model_mod
+    from turbomace import ipi
+    from turbomace.pimd import driver
+
+    seen = []
+
+    class Stop(Exception):
+        pass
+
+    def fake(model, frontend, needs=(), **opts):
+        seen.append((frontend, opts))
+        raise Stop
+
+    monkeypatch.setattr(model_mod, "resolve_potential", fake)
+    monkeypatch.setattr(driver, "resolve_potential", fake, raising=False)
+    from ase.build import molecule
+
+    with pytest.raises(Stop):
+        driver.pimd(molecule("H2O"), path, beads=2, steps=1, precision="fp32", radial="exact")
+    with pytest.raises(Stop):
+        ipi.serve(path, molecule("H2O"), port=1, precision="fp32", num_threads=3)
+    assert seen[0][1]["precision"] == "fp32" and seen[0][1]["radial"] == "exact"
+    assert seen[1][1]["precision"] == "fp32" and seen[1][1]["num_threads"] == 3

@@ -17,7 +17,8 @@ def main(argv=None):
     argv : list of str, optional
         Command line arguments (default: ``sys.argv[1:]``). They are the positional ``model``
         (mace-torch ``.model`` file), the required ``-o``/``--output`` (``.tmace`` file to
-        write), the optional ``--head`` (head to export for multihead models), ``--heads`` (``all`` or a
+        write), the optional ``--head`` (head to export alone from a multihead model; without it and ``--heads``
+        every head goes into one file, #549), ``--heads`` (``all`` or a
         comma-separated list: several heads in one program, each structure evaluated with its own, #516; ``--head``
         is then the default head) and ``--total-charge`` /
         ``--total-spin``, which fix a joint embedding's per-system features
@@ -39,7 +40,9 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("model", help="mace-torch .model file")
     ap.add_argument("-o", "--output", required=True, help="output .tmace file")
-    ap.add_argument("--head", default=None, help="head to export (multihead models)")
+    ap.add_argument("--head", default=None,
+                    help="head to export alone (multihead models; default: every head in one file, chosen at load "
+                         "with turbomace.load(..., head=))")
     ap.add_argument("--heads", default=None,
                     help="several heads in one program (CPU): all, or names separated by commas; each structure "
                          "is evaluated with the head in its atoms.info['head'], --head (or Default) otherwise")

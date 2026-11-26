@@ -28,8 +28,12 @@ def _device():
     return torch.device("cuda", torch.cuda.current_device())
 
 
-def _model(model, dev, precision="fp64"):
+def _model(model, dev, precision="fp64", **load_options):
     if hasattr(model, "compute_torch"):
+        if load_options:  # a loaded model takes no other configuration (#474)
+            from ..model import as_model
+
+            model = as_model(model, **load_options)
         if not getattr(model, "is_cuda", False):
             raise ValueError(
                 "domains= needs the model on this rank's GPU (load(..., device='cuda:<local rank>'))"
@@ -37,7 +41,7 @@ def _model(model, dev, precision="fp64"):
         return model
     from ..model import load
 
-    return load(str(model), device=str(dev), precision=precision)
+    return load(str(model), device=str(dev), precision=precision or "fp64", **load_options)
 
 
 def _grid(domains, cell, P, cutoff):

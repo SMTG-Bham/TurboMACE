@@ -36,6 +36,11 @@ once per configuration. An explicit existing checkpoint directory resumes saved 
 reusing the configuration never resumes the preceding call. The module-level `md()` function has
 been removed in this alpha API change.
 
+A model given as a `.tmace` path takes the options of `turbomace.load` as keywords of the configuration: `device`,
+`precision`, `radial`, `spline_tol`, `dispersion`, `elements`, `spline_mem_budget`, `num_threads` and `head` (#474, #549; CPU
+fp64 by default, fp32 on Metal). With a loaded model they must match its configuration or `ValueError` is raised,
+and with a `SumModel`, `Electrostatics` or `MultiGPU` any of them raises (configure the models inside instead). For example `MD("model.tmace", device="cuda", precision="fp32")`.
+
 The inputs are not modified. You get one {class}`~turbomace.md.MDResult` per structure, in input
 order (one for a single `ase.Atoms`):
 

@@ -537,7 +537,9 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
          return_stats: bool = False, initial_beads=None, freeze_centroid=None,
          callback: Optional[Callable[[PIMDFrame], None]] = None, constrain_centroid=None, splitting: str = "obabo",
          contraction=None, path_integral: str = "trotter", omega_max=None, kinetic_cv_tensors: bool = False,
-         log_stress: bool = False, barostat=None, exchange=None, fd_epsilon=None, hma=None):
+         log_stress: bool = False, barostat=None, exchange=None, fd_epsilon=None, hma=None, device=None,
+         precision=None, radial=None, spline_tol=None, dispersion=None, elements=None, spline_mem_budget=None,
+         num_threads=None, head=None):
     """Path-integral MD of one structure or many, each a ring polymer of ``beads`` beads.
 
     Parameters
@@ -549,7 +551,7 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
         Input momenta are ignored (with a :class:`~turbomace.TurboMACEWarning`): the bead momenta are drawn at
         ``P T`` from ``seed``, since classical momenta do not give the internal modes.
     model : TurboMACE, str or os.PathLike
-        The potential (a ``.tmace`` path is loaded on the CPU).
+        The potential (a ``.tmace`` path is loaded with the load options below: CPU fp64 by default).
     beads : int
         ``P``, the same for every walker (1 is classical dynamics).
     temperature : float or sequence of float
@@ -679,6 +681,11 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
         ``Z^(1/2)``, ``Z = sum_i |grad_i xi|^2 / m_i``, relative to the surface (see
         :mod:`turbomace.pimd.cv`; :func:`~turbomace.pimd.rpmd_rate` reweights by it). Isolated structures only, not
         with ``freeze_centroid``; the configuration records ``cv`` and ``at``, so a restart refuses other ones.
+    device, precision, radial, spline_tol, dispersion, elements, spline_mem_budget, num_threads, head : optional
+        Options of :func:`turbomace.load` for a model given as a path (#474; ``head`` picks one head of a multi-head
+        file, #549; ``precision`` defaults to ``"fp32"``
+        on Metal, ``"fp64"`` elsewhere). With a loaded model an option that differs from its configuration raises
+        ``ValueError``, and with another potential any option does.
 
     Returns
     -------
@@ -751,7 +758,9 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
     if bias is not None and not isinstance(bias, CentroidBias):
         raise TypeError(f"bias must be a turbomace.pimd CentroidBias, got {bias!r}")
     skin = PIMD_AUTO_SKIN if isinstance(check_skin(skin), str) else skin
-    tm = resolve_potential(model, "pimd", needs=(("compute_torch", "engine"),))
+    tm = resolve_potential(model, "pimd", needs=(("compute_torch", "engine"),), device=device, precision=precision,
+                           radial=radial, spline_tol=spline_tol, dispersion=dispersion, elements=elements, spline_mem_budget=spline_mem_budget,
+                           num_threads=num_threads, head=head)
     dev = torch.device(tm.device) if tm.is_cuda else torch.device("cpu")
     W = len(items)
     temps = _temperatures(temperature, W)

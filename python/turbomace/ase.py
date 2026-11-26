@@ -82,8 +82,9 @@ class TurboMACECalculator(Calculator):
     model : TurboMACE or str or path-like
         A loaded :class:`~turbomace.model.TurboMACE`, or the path of a ``.tmace`` file that is
         loaded with the options below (on the CPU by default).
-    radial, spline_tol, device, precision, dispersion, elements, spline_mem_budget, num_threads : optional
-        The options of :func:`turbomace.load`, by one rule for every front end
+    radial, spline_tol, device, precision, dispersion, elements, spline_mem_budget, num_threads, head : optional
+        The options of :func:`turbomace.load` (``head``, #549: one head of a multi-head file), by one rule for every
+        front end
         (:func:`~turbomace.model.as_model`, #474): they configure a model loaded from a path
         (``precision`` defaults to ``"fp32"`` on ``device="metal"``, else ``"fp64"``), and for a
         loaded model a value that differs from its configuration raises ``ValueError``
@@ -147,7 +148,7 @@ class TurboMACECalculator(Calculator):
     def __init__(self, model, radial: Optional[str] = None, spline_tol: Optional[float] = None,
                  skin="auto", neighbor_backend: Optional[str] = None,
                  dispersion=None, device: Optional[str] = None, precision: Optional[str] = None, elements=None,
-                 spline_mem_budget: Optional[int] = None, num_threads: Optional[int] = None, **kwargs):
+                 spline_mem_budget: Optional[int] = None, num_threads: Optional[int] = None, head=None, **kwargs):
         unknown = sorted(set(kwargs) - _ASE_KEYWORDS)
         if unknown:
             raise TypeError(f"TurboMACECalculator got unexpected keyword argument(s) {', '.join(map(repr, unknown))} "
@@ -155,7 +156,7 @@ class TurboMACECalculator(Calculator):
         super().__init__(**kwargs)
         self.model = resolve_potential(model, "TurboMACECalculator", radial=radial, spline_tol=spline_tol,
                                        dispersion=dispersion, device=device, precision=precision, elements=elements,
-                                       spline_mem_budget=spline_mem_budget, num_threads=num_threads)
+                                       spline_mem_budget=spline_mem_budget, num_threads=num_threads, head=head)
         props = list(type(self).implemented_properties)
         try:  # per-atom stresses: CPU and CUDA models without polar terms or dispersion (#477)
             self.model._check_atom_virial()

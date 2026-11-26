@@ -338,7 +338,7 @@ class MD(_SimulationConfig):
     Parameters
     ----------
     model : TurboMACE or str or path-like
-        A loaded model or a ``.tmace`` path (loaded on the CPU).
+        A loaded model or a ``.tmace`` path (loaded with the load options below: CPU fp64 by default).
     ensemble : turbomace.md.Ensemble, optional
         The dynamics, built from the classes of :mod:`turbomace.md`: ``NVE()`` (velocity Verlet),
         ``NVT(thermostat)`` with ``Langevin(friction)`` (BAOAB; the default is ``NVT(Langevin(friction=0.01))``),
@@ -409,6 +409,11 @@ class MD(_SimulationConfig):
         With ``domains``: balance the domains by work
         (:meth:`turbomace.domain_decomposition.DomainSystem.rebalance`) at the start and whenever the measured
         imbalance passes this threshold at a neighbour-list rebuild (e.g. 1.1).
+    device, precision, radial, spline_tol, dispersion, elements, spline_mem_budget, num_threads, head : optional
+        Options of :func:`turbomace.load` for a model given as a path (#474; ``head`` picks one head of a multi-head
+        file, #549; ``precision`` defaults to ``"fp32"``
+        on Metal, ``"fp64"`` elsewhere). With a loaded model an option that differs from its configuration raises
+        ``ValueError``, and with another potential (``SumModel``, ``Electrostatics``, ``MultiGPU``) any option does.
     """
 
     def __init__(
@@ -432,6 +437,15 @@ class MD(_SimulationConfig):
         constraints="auto",
         log_stress=False,
         hma=None,
+        device=None,
+        precision=None,
+        radial=None,
+        spline_tol=None,
+        dispersion=None,
+        elements=None,
+        spline_mem_budget=None,
+        num_threads=None,
+        head=None,
     ):
         ensemble = as_ensemble(ensemble)
         if hma is not None:
@@ -471,6 +485,15 @@ class MD(_SimulationConfig):
             constraints=constraints,
             log_stress=bool(log_stress),
             hma=hma,
+            device=device,
+            precision=precision,
+            radial=radial,
+            spline_tol=spline_tol,
+            dispersion=dispersion,
+            elements=elements,
+            spline_mem_budget=spline_mem_budget,
+            num_threads=num_threads,
+            head=head,
         )
         self._configure(model, options)
 
