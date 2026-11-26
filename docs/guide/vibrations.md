@@ -311,6 +311,20 @@ translating centre of mass included in this finite cell's partition function. At
 this tensor differentiates the optimized free energy. The call evaluates stress at the supplied cell.
 [Monacelli et al. (2018)](https://doi.org/10.1103/PhysRevB.98.024106)
 
+To relax the volume along a fixed cell shape, bracket the equilibrium volume in Å³ on a stable branch.
+Each trial volume reoptimizes the internal centroids and force constants. A converged result satisfies the
+requested pressure tolerance including two standard errors. Inspect `pressures` and `pressure_errors`
+in GPa. Increase the population if the uncertainty obscures the sign of the pressure difference.
+
+```python
+from turbomace.sscha import relax_sscha_volume
+
+volume = ref.atoms.get_volume()
+relaxed = relax_sscha_volume(ref, model, [0.95 * volume, 1.05 * volume], temperature=300,
+                             pressure=0.1, pressure_tol=0.02, run_dir="sscha-volume")
+print(relaxed.converged, relaxed.volumes[-1], relaxed.pressures[-1])
+```
+
 For the periodic two-atom quartic bond in the tests at 300 K (relative potential
 $|d|^2/2+d_x^4$ in eV with $d$ in Å), 1,400 stochastic configurations per population, seed 3,
 gave $-1.10097 \pm 0.00018$ eV per cell in six iterations. An independent short eight-bead integration

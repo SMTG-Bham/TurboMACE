@@ -127,3 +127,46 @@ def test_stress_matches_free_translation_and_quantum_free_energy_strain(gruneise
         assert np.max(result.stress_error) < 1e-17
     monkeypatch.setattr(tm, "compute_torch", lambda *a, **kw: pytest.fail("recomputed the cached stress"))
     np.testing.assert_array_equal(sscha(harmonic, tm, stress=True, **opts).stress, result.stress)
+
+
+def test_hydrostatic_relaxation_agrees_with_harmonic_volume_minimum(tmp_path):
+    import torch
+    from turbomace.sscha import relax_sscha_volume
+
+    ref, v0, modulus = crystal(), 1000., 0.05
+
+    class ElasticPair(PairCrystal):
+        # Polar-style system inputs supply each population member's cell to this analytic fixture.
+        is_polar = True
+
+        def compute_torch(self, positions, species, system, sender, receiver, shifts, n_systems,
+                          version=-1, forces=True, virial=True, **kw):
+            cells = kw["cells"].to(positions)
+            volumes = cells.det().abs()
+            q = positions.reshape(n_systems, 2, 3)
+            d = q[:, 1] - q[:, 0] - 0.1 * cells[:, 0]
+            derivative = modulus * (volumes - v0) / v0
+            out = dict(energy=0.5 * d.square().sum(1) + 0.5 * (volumes - v0) * derivative,
+                       forces=torch.stack((d, -d), dim=1).reshape(-1, 3), charges=torch.zeros_like(positions[:, 0]),
+                       dipoles=torch.zeros_like(positions))
+            if virial:
+                out["dE_dstrain"] = d[:, :, None] * d[:, None, :] + (derivative * volumes)[:, None, None] * torch.eye(3)
+            return out
+
+    # F(V) = B(V-V0)^2/(2 V0) - kT log V + constant (volume-independent internal frequencies).
+    pressure, temperature = 0.12, 300.
+    opts = dict(pressure=pressure, pressure_tol=0.0001, temperature=temperature, population=8)
+    model = ElasticPair()
+    run = relax_sscha_volume(ref, model, [920., 1060.], run_dir=tmp_path, **opts)
+    assert run.converged
+    expected = brentq(lambda V: modulus*(V-v0)/v0 - temperature*units.kB/V + pressure*units.GPa, 920., 1060.)
+    assert run.volumes[-1] == pytest.approx(expected, abs=0.015)
+    assert abs(run.pressures[-1] - pressure) < opts["pressure_tol"]
+    final_cell = run.result.auxiliary.atoms.cell.array
+    np.testing.assert_allclose(final_cell / np.cbrt(np.linalg.det(final_cell)), np.eye(3), atol=1e-14)
+    replay = relax_sscha_volume(ref, model, [920., 1060.], run_dir=tmp_path, **opts)
+    np.testing.assert_array_equal(replay.pressures, run.pressures)
+    limited = relax_sscha_volume(ref, model, [920., 1060.], max_steps=2, **opts)
+    assert not limited.converged and len(limited.volumes) == 2
+    with pytest.raises(ValueError, match="bracket"):
+        relax_sscha_volume(ref, model, [800., 900.], **opts)

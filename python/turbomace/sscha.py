@@ -12,7 +12,7 @@ import numpy as np
 
 from . import units
 from ._displacement_store import _atomic_write, geometry_key, model_identity
-from ._validation import count, positive
+from ._validation import count, finite, positive
 from .model import resolve_potential
 from .pimd.checkpoint import driver_record
 from .pimd.crystal import HarmonicCrystal
@@ -28,6 +28,7 @@ class SSCHAResult:
     population at each iteration. `auxiliary` stores the final centroids in `atoms`, the force constants
     in eV/Å², and squared frequencies in internal units. These are the auxiliary phonons. If requested,
     `stress` and `stress_error` are symmetric Cartesian tensors in eV/Å³ using tension-positive ASE stress.
+    `pressure_error` (GPa) uses the trace of each sample and includes correlations between diagonal elements.
     """
 
     free_energy: float
@@ -40,6 +41,7 @@ class SSCHAResult:
     curvature_residual: float
     stress: np.ndarray | None = None
     stress_error: np.ndarray | None = None
+    pressure_error: float | None = None
 
 
 def _thermal(D, kt):
@@ -221,4 +223,81 @@ def sscha(reference, model, temperature=300., *, population=128, iterations=20, 
     auxiliary = HarmonicCrystal(at, basis @ D @ basis.T, site_energy)
     return SSCHAResult(free_energy, error, auxiliary, converged, it + 1, np.asarray(history), centre_res, curve_res,
                        tensors.mean(0) if stress else None,
-                       tensors.std(0, ddof=1) / np.sqrt(population) if stress else None)
+                       tensors.std(0, ddof=1) / np.sqrt(population) if stress else None,
+                       float(tensors.trace(axis1=1, axis2=2).std(ddof=1) / (3 * units.GPa * np.sqrt(population)))
+                       if stress else None)
+
+
+@dataclass
+class SSCHAVolumeRelaxation:
+    """Last sampled SSCHA state and the sequence of volumes (Å³), pressures and errors (GPa)."""
+
+    result: SSCHAResult
+    converged: bool
+    volumes: np.ndarray
+    pressures: np.ndarray
+    pressure_errors: np.ndarray
+
+
+def relax_sscha_volume(reference, model, volume_bounds, temperature=300., *, pressure=0., pressure_tol=0.02,
+                       max_steps=20, run_dir=None, **sscha_options):
+    """Find the equilibrium volume minimizing F(V) + pV at fixed cell shape using bounded bisection.
+
+    Give the two absolute volume bounds in Å³ and the target pressure and tolerance in GPa. The input
+    shape and fractional sites initialize each trial. Each trial reoptimizes the centroids and internal
+    force constants using sscha_options. The bounds must bracket the target in a mechanically stable
+    crystal basin where pressure decreases with volume. max_steps limits the number of volumes sampled.
+
+    Convergence requires a converged internal trial and a residual pressure plus two sampling standard
+    errors within pressure_tol. A statistically unresolved sign or an unconverged internal solution
+    stops the search and returns converged=False. The complete pressure history is included.
+    """
+    if not isinstance(reference, HarmonicCrystal):
+        raise TypeError("reference must be a HarmonicCrystal")
+    bounds = np.asarray(volume_bounds, dtype=float)
+    if bounds.shape != (2,) or not np.isfinite(bounds).all() or not 0 < bounds[0] < bounds[1]:
+        raise ValueError("volume_bounds must be two increasing positive finite volumes in Å³")
+    pressure = finite("pressure", pressure)
+    pressure_tol = positive("pressure_tol", pressure_tol)
+    max_steps = count("max_steps", max_steps)
+    if max_steps < 2:
+        raise ValueError("max_steps must allow both volume bounds")
+    if "stress" in sscha_options:
+        raise ValueError("relax_sscha_volume requests stress at each trial volume")
+    tm = resolve_potential(model, "relax_sscha_volume", needs=(("compute_torch", "engine"),))
+    root = None
+    if run_dir is not None:
+        root = driver_record(run_dir, "relax_sscha_volume", dict(geometry=geometry_key(reference.atoms),
+                             hessian=reference.hessian, model=model_identity(tm), temperature=temperature,
+                             pressure=pressure, volume_bounds=bounds))
+    volumes, pressures, errors = [], [], []
+    low, high = bounds
+    volume = low
+    converged = False
+    for step in range(max_steps):
+        at = reference.atoms.copy()
+        at.set_cell(reference.atoms.cell * np.cbrt(volume / reference.atoms.get_volume()), scale_atoms=True)
+        subdir = root / f"volume-{float(volume).hex()}" if root else None
+        site_energy = _evaluate(tm, at, at.positions[None], at.get_masses(), sscha_options.get("max_atoms"))[0][0]
+        ref = HarmonicCrystal(at, reference.hessian, site_energy)
+        result = sscha(ref, tm, temperature, run_dir=subdir, stress=True, **sscha_options)
+        internal = -float(result.stress.trace()) / (3 * units.GPa)
+        residual = internal - pressure
+        volumes.append(volume)
+        pressures.append(internal)
+        errors.append(result.pressure_error)
+        if not result.converged:
+            break
+        if abs(residual) + 2 * result.pressure_error <= pressure_tol:
+            converged = True
+            break
+        if abs(residual) <= 2 * result.pressure_error:
+            break
+        if (step == 0 and residual < 0) or (step == 1 and residual > 0):
+            raise ValueError("volume bounds must bracket the target on a stable decreasing pressure branch")
+        if residual > 0:
+            low = volume
+        else:
+            high = volume
+        volume = high if step == 0 else 0.5 * (low + high)
+    return SSCHAVolumeRelaxation(result, converged, np.array(volumes), np.array(pressures), np.array(errors))
