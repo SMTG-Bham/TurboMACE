@@ -78,6 +78,8 @@ def test_one_window_from_plumed_restart(tmp_path, beads):
         h = trajectory[:, :, 1]
         exact = .2 * (atoms.get_masses()[1] / 2.014 - 1) * np.mean(np.sum((h-h.mean(1)[:,None])**2, axis=2), axis=1)
         np.testing.assert_allclose(a["frames"][0, :, 1], exact, atol=2e-15)
+        np.testing.assert_array_equal(a["m1"], [atoms.get_masses()[0], 2.014, atoms.get_masses()[2]])
+        assert int(a["completed_step"]) == 40
         x = a["frames"][0, :, 0]
         barrier = np.median(x)
     result = umbrella_isotope_effect(windows.run_dir, [x.min()-.01, x.max()+.01], barrier=barrier, n_bootstrap=3)
@@ -87,6 +89,21 @@ def test_one_window_from_plumed_restart(tmp_path, beads):
     assert 1 < result.prefactor < 2**.5
     assert result.last_time == 10.0
     assert 0 < result.heavy_effective_samples[0] <= n
+
+    if beads == 1:
+        # An extension that did not calculate isotope weights, or an interrupted
+        # replacement calculation, must never silently serve the earlier archive.
+        plain = {key: val for key, val in opts.items() if key != "isotope_masses"}
+        umbrella(atoms, model, windows, steps=48, beads_in_trajectory=True, trajectory_interval=2, **plain)
+        with pytest.raises(ValueError, match="stale or incomplete"):
+            umbrella_isotope_effect(windows, [-1., 1.], barrier=0)
+        from turbomace.pimd import CartesianCV
+        with pytest.raises(ValueError, match="differs from the restrained"):
+            umbrella(atoms, model, windows, steps=48, isotope_cv=CartesianCV(1, 0), **opts)
+        with pytest.raises(ValueError, match="pending isotope masses"):
+            umbrella_isotope_effect(windows, [-1., 1.], barrier=0)
+        umbrella(atoms, model, windows, steps=48, **opts)
+        assert umbrella_isotope_effect(windows, [-1., 1.], barrier=barrier, n_bootstrap=0).last_time == 12.
 
 
 def test_guard_mass_perturbation_inputs(tmp_path):

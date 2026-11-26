@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from dataclasses import dataclass
 from functools import partial
@@ -17,6 +18,24 @@ from .statistics import statistical_inefficiency
 from .umbrella import UmbrellaWindows
 
 _ARCHIVE = "isotope_windows.npz"
+_PENDING = "isotope_windows.pending"
+
+
+def _begin_update(windows, steps, isotope):
+    """Mark the previous snapshot stale before an extension or a replacement isotope calculation."""
+    archive = windows.run_dir / _ARCHIVE
+    if isotope is None:
+        if not archive.exists():
+            return
+        with np.load(archive, allow_pickle=False) as saved:
+            if steps <= int(saved["completed_step"]):
+                return
+        reason = "sampling extended without isotope_masses"
+    else:
+        cv, _, target, _ = isotope
+        reason = f"pending isotope masses {target.tolist()} on {cv!r}"
+    (windows.run_dir / _PENDING).write_text(f"through step {steps}: {reason}")
+
 
 
 def _prepare_isotopes(windows, structures, model, beads, masses, cv, options):
@@ -116,8 +135,10 @@ def _save_isotopes(windows, results, cv, m0, m1, evaluate, temperature, timestep
     try:
         with tmp:
             np.savez(tmp, frames=frames, times=times, temperature=temperature, centres=windows.centres,
-                     kappa=windows.kappa, m0=m0, m1=m1, exchange=bool(results[0].config.get("exchange")))
+                     kappa=windows.kappa, m0=m0, m1=m1, cv=json.dumps(cv.to_dict()), completed_step=results[0].steps,
+                     exchange=bool(results[0].config.get("exchange")))
         os.replace(tmp.name, path)
+        (windows.run_dir / _PENDING).unlink(missing_ok=True)
     finally:
         Path(tmp.name).unlink(missing_ok=True)
 
@@ -192,7 +213,9 @@ def umbrella_isotope_effect(windows, bins, barrier, *, reactant_side="left", dis
     Converge the outer edge and bin width. ``discard`` is an equilibration time in fs.
 
     A circular block bootstrap resamples the paired quantities within each window and solves MBAR anew
-    for every draw. With exchanges, all windows resample the same time blocks. Empty bins give NaN;
+    for every draw. With exchanges, all windows resample the same time blocks. If sampling is extended
+    without isotope weights or the weight calculation is interrupted, rerun ``umbrella`` with the same
+    full-bead settings and the desired ``isotope_masses`` to refresh the snapshot. Empty bins give NaN;
     check the overlap, effective samples and bootstrap uncertainties before interpreting a rate.
     """
     windows = windows if isinstance(windows, UmbrellaWindows) else UmbrellaWindows.load(windows)
@@ -203,6 +226,10 @@ def umbrella_isotope_effect(windows, bins, barrier, *, reactant_side="left", dis
         raise ValueError("barrier must lie inside the bin edges and reactant_side must be 'left' or 'right'")
     discard = number("discard", discard, positive=False, minimum=0)
     n_bootstrap = number("n_bootstrap", n_bootstrap, positive=False, minimum=0, integer=True)
+    pending = windows.run_dir / _PENDING
+    if pending.exists():
+        raise ValueError(f"stale or incomplete isotope weights ({pending.read_text()}); resume umbrella with "
+                         "isotope_masses to refresh the saved windows")
     path = windows.run_dir / _ARCHIVE
     if not path.exists():
         raise ValueError(f"{path} is missing; run umbrella with isotope_masses and saved bead frames")

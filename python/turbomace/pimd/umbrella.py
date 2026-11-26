@@ -241,6 +241,7 @@ def umbrella(structures, model, windows: UmbrellaWindows, beads: int, temperatur
     from ase import Atoms
 
     from .driver import pimd
+    from .umbrella_isotopes import _begin_update
 
     windows.write()
     W = len(windows)
@@ -250,6 +251,7 @@ def umbrella(structures, model, windows: UmbrellaWindows, beads: int, temperatur
         raise ValueError(f"{len(structures)} structures for {W} windows")
     if np.ndim(temperature) != 0:
         raise ValueError("umbrella windows share one physical temperature")
+    isotope = None
     if isotope_masses is not None:
         from .umbrella_isotopes import _prepare_isotopes
 
@@ -261,6 +263,7 @@ def umbrella(structures, model, windows: UmbrellaWindows, beads: int, temperatur
     bias = _PlumedWindowBias(windows) if kwargs.get("exchange") is not None else PlumedBias(windows.inputs)
     windows._record_run({"temperature": float(temperature), "beads": int(beads), "timestep": float(timestep),
                          "checkpoint_dir": str(Path(ck).absolute())})
+    _begin_update(windows, steps, isotope)
     out = pimd(list(structures), model, beads=beads, temperature=temperature, steps=steps,
                bias=bias, checkpoint_dir=ck, checkpoint_interval=checkpoint_interval, **kwargs)
     if isotope_masses is not None:
