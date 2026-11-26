@@ -3,6 +3,7 @@
 from dataclasses import replace
 from functools import wraps
 from inspect import signature
+from pathlib import Path
 
 import numpy as np
 
@@ -38,7 +39,22 @@ def run(pool, structures, beads, options):
     n = len(items)
     if n == 0:
         raise ValueError("pimd needs at least one structure")
+    ids = np.arange(n) if options.get("structure_ids") is None else np.asarray(options["structure_ids"], dtype=np.int64)
+    if ids.shape != (n,) or len(set(ids.tolist())) != n:
+        raise ValueError("structure_ids must be distinct, one per walker")
+    work = [beads * len(a) for a in items]
+    root = options.get("checkpoint_dir")
+    if root is not None:
+        layout = split_by_work(work, len(pool.models))
+        active = {str(m.device): ids[group].tolist() for m, group in zip(pool.models, layout) if group}
+        # Older single-device pool runs used the same flat checkpoint layout as pimd(model).
+        legacy_flat = (Path(root) / "latest").exists()
+        if legacy_flat and len(active) > 1:
+            raise ValueError("this checkpoint has a single-device layout; resume it on one device")
+        root = driver_record(root, "MultiGPU.pimd", active)
     if len(pool.models) == 1 or n == 1:
+        if root is not None and not legacy_flat:
+            options = dict(options, checkpoint_dir=root / str(pool.models[0].device).replace(":", "_"))
         result = pimd(items[0] if single else items, pool.models[0], beads, **options)
         if options.get("return_stats"):
             result, stats = result
@@ -50,9 +66,6 @@ def run(pool, structures, beads, options):
     temps = _temperatures(options.get("temperature", 300.), n)
     masses = _per_structure_masses(options.get("masses"), items, single)
     per_walker = dict(temperature=temps, masses=[resolve_masses(a, m) for a, m in zip(items, masses)])
-    ids = np.arange(n) if options.get("structure_ids") is None else np.asarray(options["structure_ids"], dtype=np.int64)
-    if ids.shape != (n,) or len(set(ids.tolist())) != n:
-        raise ValueError("structure_ids must be distinct, one per walker")
     per_walker["structure_ids"] = ids
     for name in ("freeze_centroid", "initial_beads"):
         if options.get(name) is not None:
@@ -72,13 +85,6 @@ def run(pool, structures, beads, options):
     if constraint is not None:
         cv, at = constraint
         targets = np.broadcast_to(at, (n,))
-    work = [beads * len(a) for a in items]
-    root = options.get("checkpoint_dir")
-    if root is not None:
-        layout = split_by_work(work, len(pool.models))
-        root = driver_record(root, "MultiGPU.pimd", {
-            str(m.device): ids[group].tolist() for m, group in zip(pool.models, layout) if group})
-
     def on_device(model, subset, idx):
         kw = dict(options)
         kw.update({name: [values[i] for i in idx] for name, values in per_walker.items()})

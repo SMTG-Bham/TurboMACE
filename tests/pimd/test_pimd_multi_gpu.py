@@ -40,3 +40,31 @@ def test_walker_dispatch_preserves_identity_and_restart(monkeypatch, tmp_path):
     opts["structure_ids"] = ids[::-1]
     with pytest.raises(ValueError, match="other"):
         pool.pimd(items, beads=4, steps=6, checkpoint_dir=tmp_path, bias=restraint(), **opts)
+
+
+def test_single_device_checkpoint_layout_and_legacy_restart(monkeypatch, tmp_path):
+    models = [HarmonicTrap(2.), HarmonicTrap(2.)]
+    for i, model in enumerate(models):
+        model.device = f"cuda:{i}"
+    monkeypatch.setattr(torch.cuda, "device", lambda device: nullcontext())
+    pair = MultiGPU(models)
+    single = MultiGPU(models[:1])
+    atoms = Atoms("H", positions=[[0.2, 0.1, -0.1]])
+    walkers = [atoms, atoms.copy()]
+    opts = dict(beads=2, timestep=0.1)
+
+    for first, second, folder in ((single, pair, "one"), (pair, single, "two")):
+        root = tmp_path / folder
+        first.pimd(walkers, steps=2, checkpoint_dir=root, **opts)
+        assert (root / "cuda_0" / "latest").exists()
+        with pytest.raises(ValueError, match="other"):
+            second.pimd(walkers, steps=3, checkpoint_dir=root, **opts)
+        if folder == "two":
+            with pytest.raises(ValueError, match="other"):
+                pair.pimd(atoms, steps=3, checkpoint_dir=root, **opts)
+    flat = tmp_path / "legacy"
+    pimd(walkers, models[0], steps=2, checkpoint_dir=flat, **opts)
+    with pytest.raises(ValueError, match="single-device"):
+        pair.pimd(walkers, steps=3, checkpoint_dir=flat, **opts)
+    resume, stats = single.pimd(walkers, steps=3, return_stats=True, checkpoint_dir=flat, **opts)
+    assert len(resume) == 2 and stats["cuda:0"].restarted_from == 2
