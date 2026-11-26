@@ -977,18 +977,41 @@ r.k, r.crossover, r.path          # A/fs here (per unit reactant density); 1/fs 
   Richardson, J. Chem. Phys. 144, 114106 (2016):
   `k Z_r = (1/(beta_N hbar)) sqrt(B_N / (2 pi beta_N hbar^2)) prod'_k 1/(beta_N hbar |eta_k|) exp(-beta_N U_N)`,
   in mass-weighted coordinates, the prime leaving out the instanton's zero mode.
-- **Reactant:** `"bound"` (the ring collapsed at the reactant minimum, harmonic in `U_N`), or `"unbound"` (a single
-  atom free along the reaction direction, per unit length, as `rpmd_rate` reports such rates). Translations along
-  which the potential is invariant are projected out of both and cancel; rotational zero modes (free molecules) are
-  refused.
+- A bound reactant uses a harmonic partition at its minimum. Set `rigid_rotor=True` for an isolated freely
+  rotating molecule. The instanton's and the reactant's external translations and rotations are projected from
+  the Hessians and integrated using the mass and principal moments of the entire bead path at $\beta/N$.
+- For two isolated reactants use `reactant="fragments", fragments=[[...], [...]]`. Each index list specifies
+  one molecule in a stationary, well-separated reactant geometry. Its independent centre of mass and
+  rotational partition are included. Two fragments give Å³/fs, with labelled orientations for one reaction channel.
+  `reactant="unbound"` retains the single-atom scattering convention in Å/fs.
+  [Richardson (2018)](https://doi.org/10.1080/0144235X.2018.1472353)
 - **Crossover:** at or above `T_c = hbar omega_b / (2 pi kB)` the ring collapses and the rate is refused. Converge the
   rate in `beads` (more at lower temperatures).
 - **Checked:** on the Eckart barrier the rate converges in the bead number (64 against 128 within 2%) and is 0.91
   (H, 200 K), 0.88 (H, 150 K), 0.94 (D, 150 K) and 0.91 (D, 100 K) of the exact quantum rate, far above classical
   transition-state theory; the finite-difference Hessians match the analytic curvature; a bound double well's rate
   converges and exceeds the harmonic transition-state rate several-fold.
-- **Not yet:** tunnelling splittings, rotational zero modes, unbound reactants of several atoms (relative motion of
-  fragments), and bead-number continuation.
+- Pass `initial_path=r.path` to continue a cyclic instanton to another temperature or bead count. The previous
+  path is interpolated periodically in imaginary time.
+
+### Ground-state tunnelling splitting
+
+```python
+from turbomace.pimd.splitting import instanton_splitting
+
+first = instanton_splitting(left_minimum, right_minimum, model, beads=64, temperature=75)
+refined = instanton_splitting(left_minimum, right_minimum, model, beads=128, temperature=50,
+                              initial_path=first.path)
+print(refined.splitting, refined.action)  # splitting in eV, action / hbar
+```
+
+The end beads stay at the two stationary, symmetry-equivalent minima. Lower the temperature parameter to extend
+the imaginary-time interval, and raise the bead count to converge the discretization. The fluctuation determinant
+removes the time-shift mode of the optimized crossing. For one hydrogen in the quartic well
+$V(x)=0.5[(x/0.5)^2-1]^2$ (eV and Å), the 160-bead, 50 K result is 72.35 μeV, versus 65.63 μeV for the two lowest
+levels of an independent one-dimensional Schrödinger calculation. The result is for a single path and two wells.
+Free molecular rotation and fragment modes are outside this splitting estimator.
+[Richardson and Althorpe (2011)](https://doi.org/10.1063/1.3530589)
 
 ## Restartable drivers
 
@@ -1303,22 +1326,3 @@ The tests check the following (see {doc}`../accuracy`):
   or centroid lists; a 20-step run follows the CPU trajectory and restarts exactly (`tests/pimd/test_pimd_metal.py`).
 - **i-PI:** statistical agreement for the same potential (harmonic trap, a water molecule with MACE-OFF23
   small, and constant pressure on an LJ crystal); i-PI is used as a black-box reference.
-
-### Ground-state tunnelling splitting
-
-```python
-from turbomace.pimd.splitting import instanton_splitting
-
-first = instanton_splitting(left_minimum, right_minimum, model, beads=64, temperature=75)
-refined = instanton_splitting(left_minimum, right_minimum, model, beads=128, temperature=50,
-                              initial_path=first.path)
-print(refined.splitting, refined.action)  # splitting in eV, action / hbar
-```
-
-The end beads stay at the two stationary, symmetry-equivalent minima. Lower the temperature parameter to extend
-the imaginary-time interval, and raise the bead count to converge the discretization. The fluctuation determinant
-removes the time-shift mode of the optimized crossing. For one hydrogen in the quartic well
-$V(x)=0.5[(x/0.5)^2-1]^2$ (eV and Å), the 160-bead, 50 K result is 72.35 μeV, versus 65.63 μeV for the two lowest
-levels of an independent one-dimensional Schrödinger calculation. The result is for a single path and two wells.
-Free molecular rotation and fragment modes are outside this splitting estimator.
-[Richardson and Althorpe (2011)](https://doi.org/10.1063/1.3530589)

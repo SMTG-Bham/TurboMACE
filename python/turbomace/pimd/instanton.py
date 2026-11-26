@@ -25,8 +25,8 @@ of the beads along the orbit (found as the eigenvector closest to the orbit's ta
   unit length.
 
 Global translations along which the potential is invariant are zero modes of both: they are projected out of both
-Hessians, and their integrals (the same in both) cancel. Rotational zero modes are not handled (a free molecule is
-refused). Hessians of the potential are finite differences of the forces, bead by bead (``2 f`` displaced
+Hessians, and their integrals (the same in both) cancel. For isolated gas-phase reactions an optional rigid-rotor
+partition restores the rotational integrals of the instanton and each reactant. Hessians of the potential are finite differences of the forces, bead by bead (``2 f`` displaced
 geometries per bead, all in one batched call). The saddle point is found by Newton steps in the Hessian's eigenbasis
 from a ring spread along the transition state's unstable mode, with the zero mode left out of the step and a trust
 radius: eigenvector following, uphill along the lowest mode and downhill along every other, which converges to
@@ -159,17 +159,14 @@ def _projected_eigh(H, T):
     """Eigenvalues and vectors of ``H`` on the complement of the columns of ``T`` (removed)."""
     if T.shape[1] == 0:
         return np.linalg.eigh(H)
-    P = np.eye(len(H)) - T @ T.T
-    lam, vec = np.linalg.eigh(P @ H @ P)
-    overlap = np.abs(T.T @ vec).sum(0)
-    keep = np.argsort(overlap)[:len(H) - T.shape[1]]
-    keep = np.sort(keep)
-    return lam[keep], vec[:, keep]
+    complement = np.linalg.qr(T, mode="complete")[0][:, T.shape[1]:]
+    lam, vec = np.linalg.eigh(complement.T @ H @ complement)
+    return lam, complement @ vec
 
 
 def instanton_rate(ts, model, beads: int, temperature: float, reactant="unbound", reactant_atoms=None,
                    masses=None, spread: float = 0.3, step: float = 1e-3, tol: float = 1e-8, max_iter: int = 200,
-                   trust: float = 0.05, max_atoms=None) -> InstantonRate:
+                   trust: float = 0.05, max_atoms=None, *, rigid_rotor=False, fragments=None, initial_path=None) -> InstantonRate:
     """The ring-polymer instanton rate of ``N = beads`` beads at ``temperature`` (K) below the crossover (module
     docstring).
 
@@ -185,7 +182,15 @@ def instanton_rate(ts, model, beads: int, temperature: float, reactant="unbound"
         K, below the crossover temperature.
     reactant : str
         ``"unbound"`` (a single atom free along the reaction direction; rate per unit length, A/fs) or ``"bound"``
-        (``reactant_atoms`` is the reactant minimum; rate in 1/fs).
+        (``reactant_atoms`` is the reactant minimum; rate in 1/fs). For isolated gas-phase association, use
+        ``"fragments"`` with a list of disjoint atom-index lists for the separated reactants. The rate is in
+        Å^(3(K-1))/fs for K fragments (Å³/fs for a bimolecular reaction).
+    rigid_rotor : bool
+        Treat the isolated bound reactant and the instanton as freely translating, rigidly rotating systems.
+        Enabled automatically for ``reactant="fragments"``. Rotational partition functions count labelled
+        orientations, for a single reaction channel. Apply reaction-specific symmetry multiplicities separately.
+    initial_path : array, optional
+        A previously converged cyclic path, resampled in imaginary time to the requested bead count.
     reactant_atoms : ase.Atoms, optional
         The reactant geometry: the minimum of a bound reactant, or a geometry in the asymptotic region of an unbound
         one (its energy is the reactant's).
@@ -200,36 +205,55 @@ def instanton_rate(ts, model, beads: int, temperature: float, reactant="unbound"
     ------
     ValueError
         Above the crossover temperature, for a ``ts`` that is not a first-order saddle point, an unconverged
-        search, a bound reactant that is not a minimum, an unbound reactant of more than one atom, or rotational
-        zero modes.
+        search, a bound reactant that is not a minimum, an invalid fragment partition or unresolved zero modes.
     """
     from ..model import resolve_potential
     from .state import resolve_masses
+    from .rigid_partition import check_external, external_modes, fragment_indices
+    from .._validation import count, positive
 
     tm = resolve_potential(model, "instanton_rate", needs=(("compute_torch", "engine"),))
-    N = int(beads)
+    N = count("beads", beads)
     if N < 2:
         raise ValueError("an instanton needs at least 2 beads")
-    if reactant not in ("bound", "unbound"):
-        raise ValueError(f"reactant must be 'bound' or 'unbound', got {reactant!r}")
+    if reactant not in ("bound", "unbound", "fragments"):
+        raise ValueError("reactant must be bound, unbound, or fragments")
     if reactant_atoms is None:
         raise ValueError("instanton_rate needs reactant_atoms (the reactant geometry)")
     if reactant == "unbound" and len(ts) != 1:
         raise ValueError("an unbound reactant is supported for a single atom free along the reaction direction")
+    if not (np.array_equal(ts.numbers, reactant_atoms.numbers) and np.array_equal(ts.pbc, reactant_atoms.pbc)
+            and np.array_equal(ts.cell.array, reactant_atoms.cell.array)):
+        raise ValueError("reactant and transition state must have matching atoms, periodicity and cell")
+    if ts.constraints or reactant_atoms.constraints:
+        raise ValueError("instanton rates need unconstrained Cartesian structures")
+    if fragments is not None and reactant != "fragments":
+        raise ValueError("fragments requires reactant='fragments'")
+    if not isinstance(rigid_rotor, (bool, np.bool_)):
+        raise TypeError("rigid_rotor must be boolean")
+    gas = rigid_rotor or reactant == "fragments"
+    if gas and (ts.pbc.any() or reactant == "unbound"):
+        raise ValueError("rigid rotations need an isolated bound molecule or gas-phase fragments")
+    whole = [np.arange(len(ts))]
+    reactants = fragment_indices(fragments, len(ts)) if reactant == "fragments" else whole
     m = resolve_masses(ts, masses)
     mvec = np.repeat(m, 3)
     n, f = len(ts), 3 * len(ts)
-    T = float(temperature)
+    T = positive("temperature", temperature)
     beta = 1.0 / (units.kB * T)
     hb = units.hbar
     bN = beta / N
     k_spring = 1.0 / (bN * hb) ** 2
 
     # the transition state: its unstable mode and the crossover temperature
-    Hts, Ets, _ = bead_hessians(tm, ts, ts.positions[None], step, m, max_atoms)
-    Tts = _translations(Hts[0], mvec, 1, 1e-6)
+    Hts, Ets, Fts = bead_hessians(tm, ts, ts.positions[None], step, m, max_atoms)
+    if gas:
+        Tts, _ = external_modes(ts.positions[None], m, whole, bN)
+        check_external(Hts[0], mvec, Tts, Fts, "the transition state")
+    else:
+        Tts = _translations(Hts[0], mvec, 1, 1e-6)
     lam, vec = _projected_eigh(Hts[0] / np.sqrt(np.outer(mvec, mvec)), Tts)
-    if (lam < -1e-8 * np.abs(lam).max()).sum() != 1:
+    if not len(lam) or (lam < -1e-8 * np.abs(lam).max()).sum() != 1:
         raise ValueError("ts must be a first-order saddle point of the potential (one negative curvature)")
     wb = np.sqrt(-lam[0])
     crossover = hb * wb / (2 * np.pi * units.kB)
@@ -243,6 +267,13 @@ def instanton_rate(ts, model, beads: int, temperature: float, reactant="unbound"
     # Newton search for the saddle point of U_N, in mass-weighted coordinates
     phase = np.cos(2 * np.pi * np.arange(N) / N)
     x = ts.positions[None] + spread * phase[:, None, None] * unstable.reshape(n, 3)[None]
+    if initial_path is not None:
+        path = np.asarray(initial_path, dtype=float)
+        if path.ndim != 3 or path.shape[1:] != (n, 3) or len(path) < 2 or not np.isfinite(path).all():
+            raise ValueError("initial_path needs finite bead positions [beads, atoms, 3]")
+        phase = np.arange(N) / N
+        old = np.arange(len(path)) / len(path)
+        x = np.stack([np.interp(phase, old, v, period=1.) for v in path.reshape(len(path), f).T], axis=1)
     y = (x.reshape(N, f) * np.sqrt(mvec)).reshape(-1)
     it, converged = 0, False
     for it in range(1, int(max_iter) + 1):
@@ -250,6 +281,8 @@ def instanton_rate(ts, model, beads: int, temperature: float, reactant="unbound"
         yb = y.reshape(N, f)
         g = (k_spring * (2 * yb - np.roll(yb, 1, 0) - np.roll(yb, -1, 0)) - F.reshape(N, f) / np.sqrt(mvec))
         g = g.reshape(-1)
+        if gas:
+            trans, log_external = external_modes((yb / np.sqrt(mvec)).reshape(N, n, 3), m, whole, bN)
         lam, vec = _projected_eigh(_ring_hessian(Hb, mvec, N, k_spring), trans)
         tau = (np.roll(yb, -1, 0) - np.roll(yb, 1, 0)).reshape(-1)
         zero = int(np.argmax(np.abs(vec.T @ (tau / max(np.linalg.norm(tau), 1e-300)))))
@@ -286,8 +319,20 @@ def instanton_rate(ts, model, beads: int, temperature: float, reactant="unbound"
 
     # the reactant in the same discretization
     xr = np.asarray(reactant_atoms.positions, dtype=np.float64)
-    Hr, Er, _ = bead_hessians(tm, reactant_atoms, xr[None], step, m, max_atoms)
-    if reactant == "bound":
+    Hr, Er, Fr = bead_hessians(tm, reactant_atoms, xr[None], step, m, max_atoms)
+    if gas:
+        rigid, _ = external_modes(xr[None], m, reactants, bN)
+        check_external(Hr[0], mvec, rigid, Fr, "the reactant fragments")
+        if reactant == "fragments":
+            labels = np.empty(n, dtype=int)
+            for j, group in enumerate(reactants):
+                labels[group] = j
+            coupling = Hr[0].reshape(n, 3, n, 3).transpose(0, 2, 1, 3)[labels[:, None] != labels[None, :]]
+            if np.max(np.abs(coupling)) > 1e-5 * max(1., np.max(np.abs(Hr))):
+                raise ValueError("reactant fragments must be separated with negligible interfragment force constants")
+        Tr, log_external_ref = external_modes(np.broadcast_to(xr, (N, n, 3)), m, reactants, bN)
+        log_kz += log_external - log_external_ref
+    elif reactant == "bound":
         Tr = _translations(Hr[0], mvec, N, 1e-6)
         if Tr.shape[1] != trans.shape[1]:
             raise ValueError("the reactant and the transition state have different translational symmetry")
@@ -303,7 +348,7 @@ def instanton_rate(ts, model, beads: int, temperature: float, reactant="unbound"
     extra = (np.abs(lam) < 1e-9 * np.abs(lam).max()).sum() - 1
     if extra > 0:
         raise ValueError("the instanton has zero modes besides translations and its own (rotations are not "
-                         "supported)")
+                         "supported without rigid_rotor=True)")
     log_k = float(log_kz - log_zr + np.log(units.fs))
     return InstantonRate(k=float(np.exp(log_k)), log_k=log_k, crossover=float(crossover),
                          path=(yb / np.sqrt(mvec)).reshape(N, n, 3), action=float(bN * (U - N * Er[0])), B=B,
