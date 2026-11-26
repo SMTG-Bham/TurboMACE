@@ -194,7 +194,7 @@ def test_cuda_compute_small_calls_use_host_neighbour_list(monkeypatch, variant_c
     assert sum(len(a) for a in structures) < 128
     calls = []
     real = type(gpu)._compute_cuda
-    monkeypatch.setattr(type(gpu), "_compute_cuda", lambda self, *a: calls.append(1) or real(self, *a))
+    monkeypatch.setattr(type(gpu), "_compute_cuda", lambda self, *a, **k: calls.append(1) or real(self, *a, **k))
     gpu.compute(structures)
     assert not calls
     gpu.compute(structures * 3)  # 162 atoms, 108 counted

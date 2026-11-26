@@ -70,9 +70,10 @@ def test_ipi_client_takes_turbomace_models_only(tm, kind):
         serve(potential(kind, tm), atoms, unixsocket="tm-test-not-opened")
 
 
-@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("kind", [k for k in KINDS if k != "MultiGPU"])
 def test_pimd_needs_the_engine_interface(tm, kind):
-    """Path-integral runs call the engine itself, which an Electrostatics term does not have."""
+    """Path-integral runs call the engine itself, which an Electrostatics term does not have. (A MultiGPU pool is
+    accepted: pimd hands it to MultiGPU.pimd, which runs the walkers on its devices, #67.)"""
     from turbomace.pimd import pimd
 
     with pytest.raises(TypeError, match="pimd takes .*'compute_torch' and 'engine'"):

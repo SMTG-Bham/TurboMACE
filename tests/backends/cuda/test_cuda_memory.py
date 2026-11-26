@@ -244,7 +244,7 @@ def test_counts_graph_after_offload_falls_back_to_stored_edges(monkeypatch):
     def model_with(fail):
         calls = []
 
-        def once(atoms_list, forces, stress, node_energy):
+        def once(atoms_list, forces, stress, node_energy, atom_virial=False):
             calls.append(TurboMACE._counts_graph(model, 1 << 21, True))
             if len(calls) <= len(fail):
                 raise fail[len(calls) - 1]
