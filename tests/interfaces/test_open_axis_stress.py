@@ -136,3 +136,26 @@ def test_open_axis_must_be_a_cartesian_axis():
     cell[2, 0] = 1.0  # tilted open vector
     with pytest.raises(ValueError, match="Cartesian axis z"):
         ExpCell(mask=[1, 1, 0, 0, 0, 1]).check_structure(0, [True, True, False], cell)
+
+
+def test_dsf_electrostatics_slab_stress_is_the_strain_derivative():
+    """Fixed-charge DSF electrostatics on a slab: the stress over the cell volume matches finite differences."""
+    from turbomace.electrostatics import Electrostatics
+
+    atoms = _slab()
+    q = np.random.default_rng(0).normal(size=len(atoms))
+    atoms.set_initial_charges(q - q.mean())
+    el = Electrostatics("dsf", cutoff=8.0, alpha=0.2)
+    stress = el.compute(atoms)["stress"]
+    assert np.abs(stress).max() > 1e-3
+    vol, h = atoms.get_volume(), 1e-5
+    for i, j in ((0, 0), (1, 1), (2, 2), (0, 1), (0, 2)):
+        def energy(eps):
+            f = np.eye(3)
+            f[i, j] += eps / 2
+            f[j, i] += eps / 2
+            a = atoms.copy()
+            a.set_cell(atoms.cell.array @ f.T, scale_atoms=True)
+            return el.compute(a, forces=False, stress=False)["energy"]
+
+        assert abs((energy(h) - energy(-h)) / (2 * h) / vol - stress[i, j]) < 1e-9, (i, j)
