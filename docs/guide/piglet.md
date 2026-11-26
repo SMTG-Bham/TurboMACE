@@ -61,8 +61,7 @@ fit (eight auxiliaries, ħω/kT up to 20, centroid OPT(H) over four decades up t
 | 2,000 | 0.999810 | 0.999736 |
 | 3,600 | 1.002640 | 1.002506 |
 
-These are harmonic results for this fit. The six-bead water comparison with a
-64-bead PILE trajectory under MACE-OFF23 still requires production sampling.
+These are harmonic results for this fit.
 [Original parameter library](https://github.com/lab-cosmo/gle4md/tree/gh-pages/library/piglet)
 
 Single-device NVT with GLE saves the auxiliary momenta and accumulated heat in
@@ -70,3 +69,25 @@ Single-device NVT with GLE saves the auxiliary momenta and accumulated heat in
 also be saved and read back with an ASE `.traj` file. Continue with
 `md.run(result.atoms, first_step=result.steps, steps=additional_steps, temperature=300)`
 using the same fit, seed, structure ID and physical settings.
+
+## Water comparison
+
+From the repository root, the following runs six-bead PIGLET, Trotter, Eco and
+Suzuki–Chin against a 64-bead Trotter/PILE reference on the same liquid-water
+box. It also gives the Takahashi–Imada reweighted estimates from Trotter.
+Supply the GLE4MD i-PI XML fitted for six beads and 300 K.
+
+```sh
+python examples/pimd/eco_water.py --piglet-xml water-6beads.xml --temperature 300 \
+  --beads 6 --reference 64 --suzuki-chin --timestep 0.1 --out water-comparison.json
+```
+
+The benchmark checks the bead count and physical temperature against the fit's
+mode count and thermal centroid covariance. It also checks the ensemble
+temperature if the XML declares one in kelvin. The PIGLET result includes the
+XML's SHA-256, bead count, temperature and auxiliary dimension. Compare the
+mean potential and centroid-virial kinetic energies, their differences with
+sampling errors, RDFs and the time per effective energy sample. The PIGLET
+bead spread is a diagnostic of internal correlations. A six-step CPU run
+exercised the comparison. Converged liquid-water statistics require longer
+trajectories and independent walkers.

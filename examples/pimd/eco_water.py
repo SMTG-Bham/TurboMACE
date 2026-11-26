@@ -21,6 +21,7 @@ Results go to ``--out`` (JSON) and to the screen. The paper (Zeng and Manolopoul
 Eco at 48 beads closer than Trotter at 128 and RDFs at graphical accuracy with about half the beads; run
 ``--temperature 100`` for a quantum-sensitive low-temperature case (it needs a larger ``--reference``).
 
+    python examples/pimd/eco_water.py --beads 6 --reference 64 --timestep 0.1 --piglet-xml fit.xml
     python examples/pimd/eco_water.py --suzuki-chin --out build/water_sc.json  # include Suzuki-Chin and TI
     python examples/pimd/eco_water.py --out build/eco_water.json           # hours on an A100 (fp64)
     python examples/pimd/eco_water.py --synthetic --molecules 4 --ps 0.05 --walkers 1 --beads 4 --reference 8
@@ -36,7 +37,7 @@ import numpy as np
 import torch
 
 from _common import load_model, parser, water_box, water_rdf
-from turbomace.pimd import PILE, mean_and_error, pimd
+from turbomace.pimd import PIGLET, PILE, mean_and_error, pimd
 
 p = parser(__doc__.splitlines()[0], steps=0)
 p.add_argument("--molecules", type=int, default=32)
@@ -49,6 +50,7 @@ p.add_argument("--beads", type=int, nargs="+", default=[8, 16, 32, 64], help="be
 p.add_argument("--reference", type=int, default=128, help="beads of the Trotter reference")
 p.add_argument("--omega-max", type=float, default=4000.0, help="Eco's cutoff wavenumber (cm^-1)")
 p.add_argument("--suzuki-chin", action="store_true", help="also sample Suzuki-Chin and report TI-reweighted Trotter energies")
+p.add_argument("--piglet-xml", type=Path, help="also run the GLE4MD PIGLET fit at its matching bead count in --beads")
 p.add_argument("--fd-epsilon", type=float, default=0.001, help="Suzuki-Chin finite displacement in Angstrom")
 p.add_argument("--out", default=None, help="JSON file for the results")
 args = p.parse_args()
@@ -56,9 +58,30 @@ if args.suzuki_chin and any(n % 2 for n in args.beads):
     p.error("Suzuki-Chin sampling needs even bead counts")
 if args.molecules < 2 or args.walkers < 1 or args.equil_steps < 0 or args.ps <= 0 or args.timestep <= 0:
     p.error("need at least two molecules, one walker, nonnegative equilibration, and positive time")
-model = load_model(args)
 T, dt = args.temperature, args.timestep
+piglet = piglet_record = None
+if args.piglet_xml:
+    from io import BytesIO
+    from xml.etree.ElementTree import ParseError
+
+    try:
+        fit_xml = args.piglet_xml.read_bytes()
+        piglet = PIGLET.from_xml(BytesIO(fit_xml), temperature=T)
+    except (OSError, ValueError, ParseError) as error:
+        p.error(f"invalid PIGLET XML: {error}")
+    P = len(piglet.A)
+    if P < 2 or P not in args.beads:
+        p.error(f"the PIGLET fit has {P} modes; include its multi-bead count in --beads")
+    # Published multi-bead PIGLET fits use a thermal centroid. This verifies a
+    # standalone thermostat XML, even when it contains no ensemble temperature.
+    centroid_T = piglet.C[0, 0, 0] / P
+    if not np.isclose(centroid_T, T, rtol=1e-6, atol=0):
+        p.error(f"the fit's centroid covariance gives {centroid_T:g} K, requested {T:g} K")
+    piglet_record = dict(source=str(args.piglet_xml), sha256=hashlib.sha256(fit_xml).hexdigest(),
+                         beads=P, temperature_K=piglet.temperature, auxiliaries=piglet.A.shape[-1] - 1)
+model = load_model(args)
 box = water_box(model, args.molecules, T, equilibration=args.equil_steps)
+box.set_momenta(None)
 L = box.cell.lengths()[0]
 O, H = np.flatnonzero(box.numbers == 8), np.flatnonzero(box.numbers == 1)
 edges = np.linspace(0.0, L / 2, 201)
@@ -76,7 +99,8 @@ def walker_mean(values):
 
 
 def run(beads, scheme, seed):
-    extra = {"path_integral": scheme}
+    extra = {"path_integral": "trotter" if scheme == "piglet" else scheme}
+    thermostat = piglet if scheme == "piglet" else PILE(tau=100.0)
     if scheme == "eco":
         extra["omega_max"] = args.omega_max
     elif scheme == "suzuki-chin":
@@ -93,7 +117,7 @@ def run(beads, scheme, seed):
 
     t0 = time.perf_counter()
     res = pimd([box] * args.walkers, model, beads=beads, temperature=T, timestep=dt, steps=steps,
-               thermostat=PILE(tau=100.0), init="classical", trajectory_interval=every, beads_in_trajectory=True,
+               thermostat=thermostat, init="classical", trajectory_interval=every, beads_in_trajectory=True,
                log_interval=every, callback=started, seed=seed, **extra)
     if model.is_cuda:
         torch.cuda.synchronize(model.device)
@@ -131,6 +155,8 @@ def run(beads, scheme, seed):
     for el, idx in (("H", H), ("O", O)):
         out[f"rgyr_{el}"] = walker_mean([r.rgyr[keep][:, idx].mean(1) for r in res])
     stride = 2 if scheme == "suzuki-chin" else 1  # SC position operators use even beads
+    if scheme == "piglet":
+        out["fit"] = piglet_record
     if scheme == "suzuki-chin":
         out["fd_epsilon"] = args.fd_epsilon
     out["rdf"], out["rdf_sem"] = {}, {}
@@ -152,19 +178,27 @@ results = {"model": args.model if not args.synthetic else "synthetic", "precisio
 ref = run(args.reference, "trotter", seed=11)
 results["reference"] = ref
 for beads in args.beads:
-    for scheme in (("trotter", "eco", "suzuki-chin") if args.suzuki_chin else ("trotter", "eco")):
+    schemes = ["trotter", "eco"]
+    if args.suzuki_chin:
+        schemes.append("suzuki-chin")
+    if piglet is not None and beads == len(piglet.A):
+        schemes.append("piglet")
+    for scheme in schemes:
         r = run(beads, scheme, seed=12 + len(results["runs"]))
         for name in ("potential", "kinetic_cv"):
             r[f"{name}_minus_reference"] = (r[name][0] - ref[name][0], float(np.hypot(r[name][1], ref[name][1])))
+        rdf_errors = []
         for k in ("OH", "HH"):
             g, g0 = np.array(r["rdf"][k]), np.array(ref["rdf"][k])
-            r[f"rdf_{k}_error"] = float(np.abs(g - g0).max() / g0.max())
+            error = float(np.abs(g - g0).max() / g0.max()) if g0.max() > 0 else None
+            r[f"rdf_{k}_error"] = error
+            rdf_errors.append("n/a" if error is None else f"{error:.3f}")
         results["runs"].append(r)
         fit = f", fit rms {r['eco']['rms']:.1e} ({r['eco']['stop']})" if scheme == "eco" else ""
         print(f"P={beads:4d} {scheme:7s}: V-Vref {r['potential_minus_reference'][0]:+7.2f} +- "
               f"{r['potential_minus_reference'][1]:.2f}, K-Kref {r['kinetic_cv_minus_reference'][0]:+7.2f} +- "
-              f"{r['kinetic_cv_minus_reference'][1]:.2f} meV/molecule; RDF error O-H {r['rdf_OH_error']:.3f}, "
-              f"H-H {r['rdf_HH_error']:.3f}; {r['ms_per_step']:.1f} ms/step{fit}", flush=True)
+              f"{r['kinetic_cv_minus_reference'][1]:.2f} meV/molecule; RDF error O-H {rdf_errors[0]}, "
+              f"H-H {rdf_errors[1]}; {r['ms_per_step']:.1f} ms/step{fit}", flush=True)
 if args.out:
     with open(args.out, "w") as f:
         json.dump(results, f)

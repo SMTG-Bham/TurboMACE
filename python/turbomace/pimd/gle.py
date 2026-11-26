@@ -69,11 +69,14 @@ class PIGLET:
         baths = [node for node in root.iter("thermostat") if node.get("mode") in ("gle", "nm_gle", "piglet")]
         if len(baths) != 1:
             raise ValueError("expected one gle, nm_gle or piglet thermostat in the XML")
-        if temperature is None:
-            temp = root.find(".//ensemble/temperature")
-            if temp is None or temp.get("units") != "kelvin":
-                raise ValueError("supply the physical temperature in kelvin for these GLE matrices")
-            temperature = float(temp.text)
+        temp = root.find(".//ensemble/temperature")
+        if temp is not None and temp.get("units") == "kelvin":
+            declared = float(temp.text)
+            if temperature is not None and not np.isclose(temperature, declared, rtol=1e-8, atol=0):
+                raise ValueError(f"GLE XML ensemble temperature is {declared:g} K, requested {temperature:g} K")
+            temperature = declared
+        elif temperature is None:
+            raise ValueError("supply the physical temperature in kelvin for these GLE matrices")
         matrices = []
         for name in ("A", "C"):
             node = baths[0].find(name)

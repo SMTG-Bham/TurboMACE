@@ -55,6 +55,10 @@ def test_gle_exact_ou_covariance_and_serialisation():
     parsed = PIGLET.from_xml(xml, temperature=300)
     np.testing.assert_array_equal(parsed.A, [[[0.002]]])
     np.testing.assert_array_equal(parsed.C, [[[300]]])
+    full = "<simulation><ensemble><temperature units='kelvin'>300</temperature></ensemble>" + xml.getvalue() + "</simulation>"
+    assert PIGLET.from_xml(StringIO(full)).temperature == 300
+    with pytest.raises(ValueError, match="ensemble temperature"):
+        PIGLET.from_xml(StringIO(full), temperature=275)
 
 
 def test_pile_limit_and_extended_heat():
