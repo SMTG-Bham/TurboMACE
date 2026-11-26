@@ -1054,6 +1054,13 @@ centres from −0.03 to +0.03 Å at both 64 and 96 beads. Eight 0.1 fs steps pro
 per window at each bead count. These near-barrier runs check evaluation and file handling.
 A converged malonaldehyde KIE needs equilibrated sampling across the reactant basin and barrier.
 
+For a two-bead radial double well at 300 K, seven umbrella centres with four independent walkers
+each gave a light-to-heavy transition-state rate ratio of 1.998 ± 0.099. Separate constrained
+light and heavy trajectories gave 1.800 ± 0.041 for the same dividing surface and reactant basin.
+Direct quadrature gave 1.830. With one walker per centre, changing the sampling length shifted the
+result by more than its within-run error. Independent walkers therefore give an additional check
+on the uncertainty from reweighting rare configurations.
+
 ### Instanton rates
 
 Below the crossover temperature `instanton_rate` gives the ring-polymer instanton rate (#143; Richardson and

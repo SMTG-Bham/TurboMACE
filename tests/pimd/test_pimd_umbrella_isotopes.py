@@ -1,12 +1,15 @@
 """Saved-window PI-FEP/UM (#536), against finite-bead integration and a resumed PLUMED run."""
 
+from pathlib import Path
+
 import numpy as np
 import pytest
 from ase import Atoms
 
-from support.pimd_helpers import HarmonicTrap
+from support.pimd_helpers import HarmonicTrap, PairDoubleWell
 from turbomace import units
-from turbomace.pimd import PILE, UmbrellaWindows, umbrella, umbrella_isotope_effect
+from turbomace.pimd import DistanceCV, PILE, UmbrellaWindows, rpmd_rate, umbrella, umbrella_isotope_effect
+from turbomace.pimd.plumed import plumed_kernel
 
 
 def test_two_bead_double_well_against_quadrature(tmp_path):
@@ -53,9 +56,6 @@ def test_two_bead_double_well_against_quadrature(tmp_path):
 
 @pytest.mark.parametrize("beads", [1, 4])
 def test_one_window_from_plumed_restart(tmp_path, beads):
-    from pathlib import Path
-    from turbomace.pimd.plumed import plumed_kernel
-
     pytest.importorskip("plumed")
     if not plumed_kernel() or not Path(plumed_kernel()).is_file():
         pytest.skip("needs PLUMED kernel")
@@ -104,6 +104,60 @@ def test_one_window_from_plumed_restart(tmp_path, beads):
             umbrella_isotope_effect(windows, [-1., 1.], barrier=0)
         umbrella(atoms, model, windows, steps=48, **opts)
         assert umbrella_isotope_effect(windows, [-1., 1.], barrier=barrier, n_bootstrap=0).last_time == 12.
+
+
+@pytest.mark.slow
+def test_saved_windows_against_independent_bound_rates(tmp_path):
+    """H/D in a two-bead radial double well. Compare mass-perturbed PLUMED windows with separately sampled
+    constrained QTST profiles, using the same dividing distance and reactant integral for both methods."""
+    pytest.importorskip("plumed")
+    if not plumed_kernel() or not Path(plumed_kernel()).is_file():
+        pytest.skip("needs PLUMED kernel")
+    cv = DistanceCV([(0, 1)])
+    atoms = Atoms("OH", positions=[[0., 0., 0.], [1., 0., 0.]])
+    model = PairDoubleWell(v0=.08, r0=1.5, w=.45)
+    # Four independent walkers per centre reduce sensitivity to rare isotope weights.
+    centres = np.tile(np.linspace(.92, 1.76, 7), 4)
+    template = """UNITS LENGTH=A ENERGY=eV TIME=fs
+r: DISTANCE ATOMS=1,2 NOPBC
+b: RESTRAINT ARG=r AT={AT} KAPPA={KAPPA}
+PRINT ARG=r,b.bias STRIDE={STRIDE} FILE={DIR}/COLVAR
+"""
+    windows = UmbrellaWindows(template, centres, 3., tmp_path, cv="r", stride=4)
+    structures = [Atoms("OH", positions=[[0., 0., 0.], [c, 0., 0.]]) for c in centres]
+    common = dict(beads=2, temperature=300., timestep=.25, thermostat=PILE(tau=8.))
+    umbrella(structures, model, windows, steps=1200, seed=45, isotope_masses={"H": 2.014}, isotope_cv=cv, **common)
+    # The surface bin is centred on 1.5 A. Retain the identical lower basin edge for the reference.
+    edges = np.linspace(.775, 1.875, 23)
+    saved = umbrella_isotope_effect(windows, edges, barrier=1.5, discard=80., n_bootstrap=24, seed=20)
+    reference = dict(cv=cv, x_reactant=edges[0], x_barrier=1.5, reactant="bound", points=21, replicas=12,
+                     sampling_steps=900, discard=60., shooting=4, shooting_steps=2, **common)
+    light = rpmd_rate(atoms, model, seed=51, **reference)
+    heavy = rpmd_rate(atoms, model, masses={"H": 2.014}, seed=52, **reference)
+    ratio = light.k_qtst / heavy.k_qtst
+    error = ratio * np.hypot(light.k_qtst_error / light.k_qtst, heavy.k_qtst_error / heavy.k_qtst)
+    assert np.hypot(saved.error, error) < .10 * ratio
+    assert abs(saved.ratio - ratio) < 4 * np.hypot(saved.error, error)
+    # Absolute reference for each isotope. At fixed relative centroid distance r, the two bead
+    # vectors are r ± d. Integrate d_parallel with Gauss-Hermite and d_perpendicular² with
+    # Gauss-Laguerre in the free spring Gaussian, then include the radial measure r².
+    r = np.linspace(edges[0], 1.5, 301)
+    z, wz = np.polynomial.hermite.hermgauss(40)
+    t, wt = np.polynomial.laguerre.laggauss(40)
+    kt = units.kB * common["temperature"]
+    exact = []
+    for mh, measured in ((atoms.get_masses()[1], light), (2.014, heavy)):
+        mu = 1 / (1/mh + 1/atoms.get_masses()[0])
+        scale = units.hbar / np.sqrt(8 * mu * kt)
+        v = 0.
+        for sign in (-1, 1):
+            bead = np.sqrt((r[:, None, None] + sign * scale * z[None, :, None])**2 + scale**2 * t[None, None, :])
+            v += .5 * model.v0 * (((bead - model.r0) / model.w)**2 - 1)**2
+        density = r**2 * np.einsum("rzt,t,z->r", np.exp(-v / kt), wt, wz)
+        k = np.sqrt(kt / (2*np.pi*mu)) * units.fs * density[-1] / np.trapezoid(density, r)
+        exact.append(k)
+        assert abs(k - measured.k_qtst) < 4 * measured.k_qtst_error
+    assert abs(saved.ratio - exact[0]/exact[1]) < 4 * saved.error
 
 
 def test_guard_mass_perturbation_inputs(tmp_path):
