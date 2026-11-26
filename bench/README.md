@@ -1,5 +1,11 @@
 # Reproducible benchmarks
 
+## PIMD exchange, quantum baths and centroid spectra
+
+- `python -m bench.pimd_exchange --gated --n-windows 15` compares the MBAR barrier uncertainty at equal force work, with independent initial ring polymers and a finite-bead reference. The [PIMD guide](../docs/guide/pimd.md) gives the independent confirmation run.
+- `python -m bench.qtb_anharmonic --help` lists sampling and finite-friction controls for comparing the two bath variants against PIMD. The [bath guide](../docs/guide/quantum-thermal-bath.md) gives the parameters and uncertainties.
+- `python -m bench.pimd_adiabatic_anharmonic` compares the two-bead anharmonic spectra with quadrature. The [centroid-potential guide](../docs/guide/pimd-coarse-graining.md) gives the water force and corrected-dynamics timing command.
+
 ## Domain decomposition over many GPUs (#120)
 
 `bench/domain/`: `dd.py` (MD rate of one structure over the ranks, one engine memory mode per series: `--mode
