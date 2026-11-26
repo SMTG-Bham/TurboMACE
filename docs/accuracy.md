@@ -282,6 +282,14 @@ a 2×2 four-layer slab (17 atoms, eight fixed), P = 2, 300 K and 40 steps of 0.2
 step 20 reproduced the uninterrupted final coordinates and logged kinetic energies bit for bit.
 The fixed atoms’ bead spread was zero.
 
+Independent constrained sampling also agrees with i-PI's `fixatoms` for two hydrogens
+in a 2 eV/Å² harmonic trap, one fixed and one mobile. The four-bead runs at 300 K
+retained 2.4 ps after 0.8 ps of equilibration. For the mobile atom, TurboMACE and i-PI
+gave potential energies of 63.95 ± 2.46 and 65.48 ± 2.28 meV, and centroid-virial
+kinetic energies of 66.93 ± 0.79 and 66.69 ± 0.92 meV. Each uncertainty accounts
+for serial correlation. Reproduce with `TM_IPI` set and
+`tests/pimd/test_pimd_ipi.py -k fixed_atoms_in_independent`.
+
 The opt-in shared centroid neighbour search (`TM_PIMD_CENTROID=1`, #138) preserves the ordinary Verlet-skin
 coverage by adding twice the maximum bead spread to the centroid search radius. Tests compare CPU/CUDA fp64
 and fp32 energies, forces and strain derivatives with per-bead searches on mixed periodic/isolated walkers,

@@ -315,3 +315,24 @@ def test_water_tensor_in_independent_ensembles(tmp_path):
     actual = bond_frame(result.kinetic_cv_tensors, result.trajectory, atom=1, bonded=0, plane=2)
     for i, j in zip(row, col):
         agree(actual[:, i, j], reference[:, i, j], discard=steps // (4 * stride), rel=0.)
+
+
+@needs_ipi
+def test_fixed_atoms_in_independent_ensembles(tmp_path):
+    """The mobile H in a fixed H + mobile H harmonic system agrees with i-PI fixatoms (#527)."""
+    from ase.constraints import FixAtoms
+
+    atoms = Atoms("H2", positions=[[0.3, 0., 0.], [0., 0., 0.]])
+    k, steps, beads, stride = 2.0, 6400, 4, 4
+    reference = run_ipi(tmp_path, atoms, trap_calculator(k), beads, 300., .5, steps, 12., stride,
+                        seed=2701, properties=["step", "potential{electronvolt}", "kinetic_tens{electronvolt}(atom=1)"],
+                        fixed_atoms=[0])
+    atoms.set_constraint(FixAtoms(indices=[0]))
+    result = pimd(atoms, HarmonicTrap(k), beads=beads, steps=steps, timestep=.5, temperature=300.,
+                  thermostat=PILE(12.), log_interval=stride, trajectory_interval=stride, init="free",
+                  kinetic_cv_tensors=True, seed=413)
+    discard = steps // (4 * stride)
+    site_energy = 0.5 * k * np.sum(atoms.positions[0]**2)
+    agree(result.log["potential"] - site_energy, reference[:, 1] - site_energy, discard, 0.)
+    mobile_kinetic = result.kinetic_cv_tensors[:, 1].trace(axis1=1, axis2=2)
+    agree(mobile_kinetic, reference[:, 2:5].sum(axis=1), discard, 0.)
