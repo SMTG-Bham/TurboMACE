@@ -313,7 +313,7 @@ def test_top_level_namespace_is_the_user_api():
         "CentroidBarostat", "quantum_excess_free_energy", "QuantumExcess",
         "ReplicaExchange", "instanton_rate", "InstantonRate", "instanton_splitting", "InstantonSplitting",
         "PIGLET", "HMA", "HarmonicEstimates", "HarmonicCrystal", "CrystalFreeEnergy", "CrystalGibbsEnergy",
-        "crystal_free_energy", "crystal_gibbs_free_energy", "IsotopeTransmission"}
+        "crystal_free_energy", "crystal_gibbs_free_energy", "IsotopeTransmission", "UmbrellaIsotopeEffect", "umbrella_isotope_effect"}
     assert all(hasattr(tp, name) for name in tp.__all__)
     for name in ("BeadForces", "RingPolymerState", "transform", "PIMDConfig", "mbar", "wham", "FIELDS", "mass_path",
                  "autocorrelation", "latest_checkpoint", "PROTON_TRANSFER_TEMPLATE", "thermostat_from_dict",

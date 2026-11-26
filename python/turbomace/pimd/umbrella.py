@@ -48,14 +48,7 @@ class _PlumedWindowBias(PlumedBias):
     """The generated stateless proton-transfer restraint, with analytic cross-window energies."""
 
     def __init__(self, windows, indices=None):
-        from .cv import DistanceCV
-
-        match = re.search(r"^dh: DISTANCE ATOMS=([1-9]\d*),([1-9]\d*) NOPBC\nah: DISTANCE ATOMS=([1-9]\d*),",
-                          windows.template, re.MULTILINE)
-        if not match or windows.cv != "pt" or windows.template != _proton_template(*match.groups()):
-            raise ValueError("replica exchange requires the generated UmbrellaWindows.proton_transfer restraint")
-        d, h, a = (int(i) - 1 for i in match.groups())
-        self.cv = DistanceCV([(d, h), (a, h)], [1, -1])
+        self.cv = windows._proton_transfer_cv()
         self._windows = windows
         self._indices = np.arange(len(windows)) if indices is None else np.asarray(indices)
         self.at, self.kappa = windows.centres[self._indices], windows.kappa[self._indices]
@@ -139,6 +132,16 @@ class UmbrellaWindows:
         t = _proton_template(donor + 1, hydrogen + 1, acceptor + 1)
         return cls(t, centres, kappa, run_dir, cv="pt", stride=stride)
 
+    def _proton_transfer_cv(self):
+        from .cv import DistanceCV
+
+        match = re.search(r"^dh: DISTANCE ATOMS=([1-9]\d*),([1-9]\d*) NOPBC\nah: DISTANCE ATOMS=([1-9]\d*),",
+                          self.template, re.MULTILINE)
+        if not match or self.cv != "pt" or self.template != _proton_template(*match.groups()):
+            raise ValueError("expected the generated UmbrellaWindows.proton_transfer restraint")
+        d, h, a = (int(i) - 1 for i in match.groups())
+        return DistanceCV([(d, h), (a, h)], [1, -1])
+
     def __len__(self):
         return len(self.centres)
 
@@ -220,14 +223,19 @@ class UmbrellaWindows:
 
 
 def umbrella(structures, model, windows: UmbrellaWindows, beads: int, temperature: float = 300.0, steps: int = 10000,
-             checkpoint_interval: int = 1000, checkpoint_dir=None, **kwargs):
+             checkpoint_interval: int = 1000, checkpoint_dir=None, *, isotope_masses=None, isotope_cv=None, **kwargs):
     """Run every window as a walker of one batched path-integral run.
 
     ``structures``: one ``ase.Atoms`` (used for every window) or one per window. The run checkpoints under
     ``checkpoint_dir`` (default ``<run_dir>/checkpoint``) and resumes from it when called again, also with
     ``UmbrellaWindows.load(run_dir)``; other keyword arguments go to :func:`turbomace.pimd.pimd`. The first call
     records the temperature, beads, timestep and checkpoint directory in ``windows.json``, and a later call with
-    other values raises. Returns the per-window results."""
+    other values raises. Returns the per-window results.
+
+    With ``isotope_masses`` (target masses as for ``isotope_fep``), retain full bead frames and save the
+    scaled-coordinate mass perturbations and centroid flux metrics for ``umbrella_isotope_effect``.
+    The frame interval defaults to the COLVAR stride. For a custom template pass the corresponding
+    ``CartesianCV`` or ``DistanceCV`` as ``isotope_cv``; the generated proton-transfer CV is inferred."""
     import inspect
 
     from ase import Atoms
@@ -242,13 +250,25 @@ def umbrella(structures, model, windows: UmbrellaWindows, beads: int, temperatur
         raise ValueError(f"{len(structures)} structures for {W} windows")
     if np.ndim(temperature) != 0:
         raise ValueError("umbrella windows share one physical temperature")
+    if isotope_masses is not None:
+        from .umbrella_isotopes import _prepare_isotopes
+
+        isotope = _prepare_isotopes(windows, structures, model, beads, isotope_masses, isotope_cv, kwargs)
+    elif isotope_cv is not None:
+        raise ValueError("isotope_cv requires isotope_masses")
     ck = windows.run_dir / "checkpoint" if checkpoint_dir is None else checkpoint_dir
     timestep = kwargs.get("timestep", inspect.signature(pimd).parameters["timestep"].default)
     bias = _PlumedWindowBias(windows) if kwargs.get("exchange") is not None else PlumedBias(windows.inputs)
     windows._record_run({"temperature": float(temperature), "beads": int(beads), "timestep": float(timestep),
                          "checkpoint_dir": str(Path(ck).absolute())})
-    return pimd(list(structures), model, beads=beads, temperature=temperature, steps=steps,
-                bias=bias, checkpoint_dir=ck, checkpoint_interval=checkpoint_interval, **kwargs)
+    out = pimd(list(structures), model, beads=beads, temperature=temperature, steps=steps,
+               bias=bias, checkpoint_dir=ck, checkpoint_interval=checkpoint_interval, **kwargs)
+    if isotope_masses is not None:
+        from .umbrella_isotopes import _save_isotopes
+
+        results = out[0] if kwargs.get("return_stats") else out
+        _save_isotopes(windows, results, *isotope, temperature=float(temperature), timestep=float(timestep))
+    return out
 
 
 def umbrella_pmf(windows, temperature=None, method: str = "mbar", bins=50, discard: float = 0.0,

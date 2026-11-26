@@ -968,6 +968,52 @@ Use the time interval over which both coefficients have reached a plateau. The r
 is the paired standard error of the transmission ratio alone. `heavy_effective_samples` measures
 the overlap among the barrier paths used for shooting.
 
+#### Reweighting umbrella windows with MBAR
+
+For a bound reactant, the same H/D calculation can use ordinary umbrella windows. Record the
+target mass of the transferring proton alongside the light-isotope trajectories. For malonaldehyde
+the atom order below follows `examples/pimd/malonaldehyde_kie.py`.
+
+```python
+from turbomace.pimd import UmbrellaWindows, umbrella, umbrella_isotope_effect
+
+windows = UmbrellaWindows.proton_transfer(0, 2, 1, np.linspace(-1.2, 0.3, 16),
+                                          kappa=6., run_dir="malon-H", stride=10)
+target = molecule.get_masses()
+target[2] = 2.01410178
+umbrella(molecule, model, windows, beads=64, temperature=300., steps=steps,
+         isotope_masses=target, checkpoint_interval=500)
+# Analysis can run in another process, without PLUMED or the force model.
+edges = np.arange(-1.225, 0.326, 0.05)  # zero is at the centre of a bin
+result = umbrella_isotope_effect("malon-H", bins=edges, barrier=0., discard=500.)
+print(result.ratio, result.error, result.barrier_shift)
+```
+
+Each saved frame contains the centroid CV, the change in bead-averaged potential when the
+internal coordinates are scaled by $\sqrt{m_0/m_1}$, and both square-root flux metrics.
+The trajectory interval must be a multiple of the PLUMED PRINT stride. The sampler checks
+the saved CVs against the corresponding COLVAR rows, including after restart. Each call
+with `isotope_masses` replaces `isotope_windows.npz` with the complete set of re-evaluated
+frames. A COLVAR-only trajectory lacks the bead coordinates needed to reconstruct the weights.
+
+MBAR removes the light-isotope harmonic umbrella bias. Multiplying its weights by
+$\exp(-\beta\Delta V)$ gives the heavy distribution, including for a sampled contracted potential.
+The two PMFs are in eV relative to the dividing bin. The bound-reactant rate uses the probability
+in the basin between the outer bin edge and the dividing coordinate, the density in the dividing bin,
+and its weighted mean flux metric. `reactant_side="right"` selects the opposite basin.
+For a single bead the PMFs coincide and only the flux factor contributes to the KIE.
+
+Check `overlap` between neighbouring windows and `heavy_effective_samples` in every populated bin.
+Repeat with narrower dividing bins and a larger reactant range. Circular block bootstraps preserve
+correlations within each window and resample windows together when they exchange. An uncertainty is
+NaN if its observable is missing in a bootstrap draw. `last_time` records the last analysed frame in fs.
+
+Independent numerical integration of a two-bead double well checks both MBAR profiles and
+their rate ratio. A 300 K CPU check on MACE-OFF23 small ran malonaldehyde with three umbrella
+centres from −0.03 to +0.03 Å at both 64 and 96 beads. Eight 0.1 fs steps produced five frames
+per window at each bead count. These near-barrier runs check evaluation and file handling.
+A converged malonaldehyde KIE needs equilibrated sampling across the reactant basin and barrier.
+
 ### Instanton rates
 
 Below the crossover temperature `instanton_rate` gives the ring-polymer instanton rate (#143; Richardson and
