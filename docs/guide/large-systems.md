@@ -237,18 +237,18 @@ log = run_md(system, steps=1000, timestep=2.0, ensemble=NVT(Langevin(friction=0.
 
 ## Speed and capacity
 
-Results agree with one GPU to rounding (checked on up to eight ranks; on 1, 2, 3 and 9 GPUs the potential energy of
-345k atoms agrees to 2e-10). On two A100 80 GB GPUs with MACE-OMAT-0 medium in fp32, 10 million atoms of SrTiO3
-take 17 s per step and the largest tested system, 31 million atoms, 69 s.
+Results agree with one GPU to rounding (checked on up to eight ranks; on Sulis, runs of one structure agree in potential
+energy on every count from 1 to 30 GPUs to 3e-9 eV per atom). On two A100 80 GB GPUs with MACE-OMAT-0 medium in fp32, 10
+million atoms of SrTiO3 take 17 s per step and the largest tested system, 31 million atoms, 69 s.
 
 On Sulis (three A100 40 GB per node over PCIe, InfiniBand between nodes; {doc}`../performance` has the tables):
 
-- **Strong scaling** to 9 GPUs over 3 nodes: 97% at 6.66M atoms, 77% at 345k (38k atoms per GPU, where the halo
-  transfer between nodes is larger than the work that can hide it). Keep at least a few hundred thousand atoms per
-  GPU when the domains span nodes.
-- **Weak scaling** at 1M atoms per GPU: 91-96% to 9 GPUs.
+- **Strong scaling** to 30 GPUs over 10 nodes: 98.7% at 6.66M atoms (222k atoms per GPU), 93.5% at 2.03M against
+  12 GPUs, but 46% at 345k atoms (11.5k per GPU, where 11-17 ms per step of halo transfer between nodes stays
+  exposed whatever the count). Keep at least a few hundred thousand atoms per GPU when the domains span nodes.
+- **Weak scaling** at 1M atoms per GPU: 91-96% to 9 GPUs, 87-95% from 12 to 30 GPUs.
 - **Capacity** per 40 GB GPU: 6.8M atoms tiled, 8.6M with host offload, 10.5M with host offload and the counts-only
-  graph; per GPU it stays within a few % of that up to 9 GPUs. The engine turns tiling, host offload and the
+  graph; with more GPUs about 9M per GPU (270M atoms on 30 GPUs). The engine turns tiling, host offload and the
   counts-only graph on by itself when a rank's atoms need them; host offload takes pinned host memory (about
   2.5 KB per atom) shared between the ranks of a node (`TM_HOST_RANKS`).
 
