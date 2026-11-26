@@ -39,6 +39,7 @@ from .bias import CentroidBias, DistanceRestraint
 from .exchange import ReplicaExchange
 from .forces import BeadForces, ContractedForces, Contraction, bead_inputs
 from .hma import HMA, HarmonicEstimates
+from .parallel import dispatch_pimd
 from .noise import (BAROSTAT, INIT_MOMENTA, INIT_POSITIONS, THERMOSTAT, counter_tag, hashed_keys, mode_keys,
                     normals, normals_tagged, seed_tag)
 from .normal_modes import (FREE_RING_SCHEMES, free_ring_coefficients, free_ring_step, from_modes, to_modes,
@@ -468,6 +469,7 @@ def _place_on_surface(state, cons, masses):
     state.q.copy_(torch.as_tensor(q, device=state.device))
 
 
+@dispatch_pimd
 def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5, steps: int = 1000,
          thermostat=_DEFAULT_THERMOSTAT, masses=None, seed: int = 0, init: str = "classical", skin: float = 1.0,
          free_ring: str = "exact",

@@ -215,3 +215,14 @@ class MultiGPU:
         from .md import MD
 
         return MD._run_with_options(structures, self, **kwargs)
+
+    def pimd(self, structures, beads: int, **kwargs):
+        """Path-integral dynamics of independent walkers, balanced by bead-atoms across CUDA devices.
+
+        Takes the options of :func:`turbomace.pimd.pimd`. Walker IDs, temperatures, isotope masses, distance
+        restraints and PLUMED inputs follow each structure. Callbacks run in each device's thread with global
+        indices. Checkpoints live under ``checkpoint_dir/cuda_N`` and record the device assignment for restart.
+        """
+        from .pimd.parallel import run
+
+        return run(self, structures, beads, kwargs)

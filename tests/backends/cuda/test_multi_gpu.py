@@ -89,3 +89,21 @@ def test_multigpu_relax_and_nve_match_one_device():
     got = multi.md(atoms, ensemble=NVE(), temperature=temps, steps=5, seed=3)
     for a, b in zip(ref, got):  # same initial velocities per structure (structure_ids), NVE: no noise
         assert np.allclose(a.atoms.positions, b.atoms.positions, rtol=0, atol=1e-8)
+
+
+def test_pimd_whole_walkers_on_two_cuda_devices():
+    from turbomace.multi_gpu import MultiGPU
+    from turbomace.pimd import pimd
+
+    _need_two_gpus()
+    from support.helpers import make_model
+    from turbomace.export.mace_export import export_model
+
+    pool = MultiGPU.load(export_model(make_model()), devices=["cuda:0", "cuda:1"], precision="fp64")
+    items = _structures()[:3]
+    options = dict(beads=2, steps=3, seed=17, trajectory_interval=1, structure_ids=[21, 7, 90])
+    single = pimd(items, pool.models[0], **options)
+    split = pimd(items, pool, **options)
+    for a, b in zip(single, split):
+        assert b.structure_id == a.structure_id
+        np.testing.assert_allclose(b.trajectory, a.trajectory, rtol=0, atol=1e-10)

@@ -90,6 +90,15 @@ Each bead has its own electrostatic sum. Its atomic charges and dipoles are avai
 At trajectory frames, `result.centroid_dipole` gives the bead average of the total dipole in e Å, evaluated
 on continuous bead coordinates. For a charged system the chosen origin matters.
 
+### Walkers on several CUDA devices
+
+Pass a `turbomace.MultiGPU` pool to `pimd` or `umbrella`, or call `pool.pimd(structures, beads=32, ...)`.
+Whole independent walkers and their PLUMED inputs are assigned to devices by bead-atom count. Structure IDs
+keep their noise streams. Checkpoints live under `checkpoint_dir/cuda_N`, and a restart checks the original
+assignment. A callback receives global walker indices from the worker threads. With `return_stats=True`
+the second return value maps each device to its counters and timings. Replica exchange across a split, and
+custom shared bias objects, require a single-device run. Two-GPU throughput is awaiting hardware qualification.
+
 ### Metal models
 
 A model loaded with `device="metal", precision="fp32"` evaluates the bead forces in float32 on the Apple GPU,
