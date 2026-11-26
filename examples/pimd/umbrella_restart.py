@@ -60,5 +60,6 @@ if args.isotope:
     isotope = umbrella_isotope_effect(args.run_dir, bins=np.linspace(-0.9375, 0.9375, 26), barrier=0.,
                                       discard=0.1 * args.steps * 0.25)
     print(f"H/D centroid QTST rate ratio {isotope.ratio:.3f} +/- {isotope.error:.3f}")
+    print(f"Bootstrap draws with disconnected windows: {isotope.bootstrap_disconnected}/{isotope.bootstrap_draws}")
     print(f"Heavy minus light activation free energy {1e3 * isotope.barrier_shift:.3f} meV")
     print("Heavy-isotope effective samples per bin", np.round(isotope.heavy_effective_samples, 1))

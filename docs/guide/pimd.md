@@ -1027,6 +1027,7 @@ umbrella(molecule, model, windows, beads=64, temperature=300., steps=steps,
 edges = np.arange(-1.225, 0.326, 0.05)  # zero is at the centre of a bin
 result = umbrella_isotope_effect("malon-H", bins=edges, barrier=0., discard=500.)
 print(result.ratio, result.error, result.barrier_shift)
+print(result.bootstrap_disconnected, result.bootstrap_draws)
 ```
 
 Each saved frame contains the centroid CV, the change in bead-averaged potential when the
@@ -1046,7 +1047,10 @@ For a single bead the PMFs coincide and only the flux factor contributes to the 
 Check `overlap` between neighbouring windows and `heavy_effective_samples` in every populated bin.
 Repeat with narrower dividing bins and a larger reactant range. Circular block bootstraps preserve
 correlations within each window and resample windows together when they exchange. An uncertainty is
-NaN if its observable is missing in a bootstrap draw. `last_time` records the last analysed frame in fs.
+NaN if its observable is missing in a bootstrap draw. If a resample loses the bridge between
+windows, the result retains the full-data estimates and reports NaN for the profile and rate
+uncertainties. `bootstrap_disconnected` counts those resamples out of `bootstrap_draws`.
+A disconnected full dataset still raises an error. `last_time` records the last analysed frame in fs.
 
 Independent numerical integration of a two-bead double well checks both MBAR profiles and
 their rate ratio. A 300 K CPU check on MACE-OFF23 small ran malonaldehyde with three umbrella

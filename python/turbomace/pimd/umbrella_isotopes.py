@@ -151,6 +151,8 @@ class UmbrellaIsotopeEffect:
     reactant basin. ``prefactor`` is the ratio of the surface averages of the square-root mass metric.
     ``heavy_effective_samples`` is the Kish count of unbiased, heavy-isotope weights in each bin, before
     autocorrelation adjustment. ``block_lengths`` gives the resampling block length in frames for every window.
+    ``bootstrap_disconnected`` counts the draws out of ``bootstrap_draws`` that lost window overlap.
+    Any such draw leaves the global profile and rate uncertainties undefined (NaN).
     """
 
     grid: np.ndarray
@@ -168,16 +170,19 @@ class UmbrellaIsotopeEffect:
     m0: np.ndarray
     m1: np.ndarray
     last_time: float
+    bootstrap_draws: int = 0
+    bootstrap_disconnected: int = 0
 
 
 def _profiles(frames, bias, kt, edges, barrier, left):
+    """Fit both isotopes on these frames, returning None if the windows lack a shared normalization."""
     x, dv, z0, z1 = frames.reshape(-1, 4).T
     counts = np.full(len(frames), frames.shape[1])
     reduced = bias(x) / kt
     f, logw = mbar(reduced, counts)
     overlap = overlap_matrix(reduced, counts, f)
     if len(_overlap_groups(overlap)) > 1:
-        raise ValueError("isotope umbrella windows do not overlap; relative PMFs are undetermined")
+        return None
     # Bin convention follows numpy.histogram, including the right edge of the final bin.
     bins = np.searchsorted(edges, x, side="right") - 1
     bins[x == edges[-1]] = len(edges) - 2
@@ -243,7 +248,10 @@ def umbrella_isotope_effect(windows, bins, barrier, *, reactant_side="left", dis
     if not frames.shape[1]:
         raise ValueError("no saved isotope frames remain after discard")
     args = (bias, kt, edges, barrier, reactant_side == "left")
-    pmfs, ratio, shift, prefactor, overlap, ess = _profiles(frames, *args)
+    fit = _profiles(frames, *args)
+    if fit is None:
+        raise ValueError("isotope umbrella windows do not overlap; relative PMFs are undetermined")
+    pmfs, ratio, shift, prefactor, overlap, ess = fit
     if not np.isfinite(ratio) or ratio <= 0:
         raise ValueError("the dividing bin and the reactant basin need finite positive sampling and flux")
     lengths = np.array([int(np.ceil(max(statistical_inefficiency(row) for row in w.T))) for w in frames])
@@ -251,18 +259,24 @@ def umbrella_isotope_effect(windows, bins, barrier, *, reactant_side="left", dis
         lengths[:] = lengths.max()
     n = frames.shape[1]
     rng = np.random.default_rng(seed)
-    draws = []
-    for _ in range(n_bootstrap):
+    draws = np.full((n_bootstrap, 2 * len(ess) + 1), np.nan)
+    disconnected = 0
+    for draw in draws:
         indices = []
         for length in lengths[:1] if exchange else lengths:
             starts = rng.integers(0, n, size=(n + length - 1) // length)
             indices.append(((starts[:, None] + np.arange(length)) % n).ravel()[:n])
         sample = frames[np.arange(len(frames))[:, None], np.asarray(indices)]
-        boot, k, *_ = _profiles(sample, *args)
-        draws.append(np.r_[boot[0], boot[1], k])
-    # Missing surface samples leave the affected bootstrap draw unidentified. Report uncertainty only
-    # for bins and rates supported in every draw, to make sparse sampling visible.
+        fit = _profiles(sample, *args)
+        if fit is None:
+            disconnected += 1
+            continue
+        boot, k, *_ = fit
+        draw[:] = np.r_[boot[0], boot[1], k]
+    # Every draw must support the reported quantity. A disconnected draw invalidates all errors;
+    # a missing non-surface bin can leave the other uncertainties identifiable.
     errors = np.std(draws, axis=0, ddof=1) if len(draws) >= 2 else np.full(2 * len(ess) + 1, np.nan)
     return UmbrellaIsotopeEffect((edges[:-1] + edges[1:]) / 2, *pmfs, errors[:len(ess)], errors[len(ess):-1],
                                  float(ratio), float(errors[-1]), float(shift), float(prefactor), overlap, ess,
-                                 lengths, m0, m1, float(times[-1]))
+                                 lengths, m0, m1, float(times[-1]), bootstrap_draws=n_bootstrap,
+                                 bootstrap_disconnected=disconnected)

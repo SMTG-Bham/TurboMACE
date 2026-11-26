@@ -52,6 +52,32 @@ def test_two_bead_double_well_against_quadrature(tmp_path):
     assert r.prefactor == pytest.approx(np.sqrt(m1/m0))
     assert r.prefactor * np.exp(r.barrier_shift / kt) == pytest.approx(r.ratio)
     assert np.all(np.diag(r.overlap, 1) > .03)
+    assert (r.bootstrap_draws, r.bootstrap_disconnected) == (8, 0)
+
+
+def test_bootstrap_draws_losing_overlap_preserve_full_data_estimate(tmp_path):
+    # The two windows share just the first frame at x=0. Exchange resamples them together,
+    # so dropping that frame from a draw leaves the two groups entirely disconnected.
+    windows = UmbrellaWindows.proton_transfer(0, 1, 2, [-1., 1.], 2., tmp_path)
+    windows.write()
+    x = np.repeat(np.array([[-1.], [1.]]), 8, axis=1)
+    x[:, 0] = 0.
+    frames = np.stack((x, np.zeros_like(x), np.ones_like(x), np.ones_like(x)), axis=-1)
+    np.savez(tmp_path / "isotope_windows.npz", times=np.arange(8), frames=frames, centres=windows.centres,
+             kappa=windows.kappa, temperature=300., exchange=True, m0=[1.], m1=[1.])
+    edges = [-1.1, -.5, .5, 1.1]
+    point = umbrella_isotope_effect(tmp_path, edges, barrier=0., n_bootstrap=0)
+    result = umbrella_isotope_effect(tmp_path, edges, barrier=0., n_bootstrap=12, seed=33)
+    assert (point.bootstrap_draws, point.bootstrap_disconnected) == (0, 0)
+    assert (result.bootstrap_draws, result.bootstrap_disconnected) == (12, 5)
+    assert result.ratio == point.ratio == 1.
+    for key in ("light_pmf", "heavy_pmf", "overlap", "heavy_effective_samples"):
+        np.testing.assert_array_equal(getattr(result, key), getattr(point, key))
+    assert np.isnan(result.error)
+    assert np.isnan(result.light_error).all() and np.isnan(result.heavy_error).all()
+    # Without that bridging frame in the original data, even the point estimate is unidentified.
+    with pytest.raises(ValueError, match="windows do not overlap"):
+        umbrella_isotope_effect(tmp_path, edges, barrier=0., discard=1., n_bootstrap=0)
 
 
 @pytest.mark.parametrize("beads", [1, 4])

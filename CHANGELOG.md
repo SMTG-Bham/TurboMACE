@@ -1,5 +1,8 @@
 # Changelog
 
+Unreleased (#536). Saved-window isotope rates and profiles remain available when a bootstrap
+resample loses window overlap. Results count disconnected draws and flag the affected uncertainties.
+
 Unreleased (PIMD, #47). `isotope_fep(method="both")` evaluates scaled-coordinate and thermodynamic
 estimators on shared paths and reports their paired uncertainty and evaluation costs. Crystal Gibbs
 grids can be compared per molecule across polymorphs. Water and ice bead sweeps support prepared
