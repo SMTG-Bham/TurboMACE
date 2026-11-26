@@ -29,7 +29,7 @@ _FIXED = ("beads", "temperature", "timestep", "thermostat", "seed", "noise", "st
           "free_ring", "splitting",  # the free ring-polymer step and the order of a step's parts (#139)
           "constrain_centroid",  # the centroid's collective-variable constraint (#66)
           "contraction",  # ring-polymer contraction of a correction: P2 and the full model (#137)
-          "path_integral", "omega_max",  # the spring frequencies: Trotter or Eco and its cutoff (#373)
+          "path_integral", "omega_max", "fd_epsilon",  # the spring frequencies: Trotter or Eco and its cutoff (#373)
           "kinetic_cv_tensors",  # the frame files' kinetic-energy tensors (#525)
           "fixed",  # digest of the fixed coordinates (FixAtoms, FixCartesian; #527)
           "log_stress",  # the model's strain derivative at every step (#524)
@@ -115,6 +115,7 @@ class PIMDConfig:
     contraction: Optional[dict] = None
     path_integral: str = "trotter"
     omega_max: Optional[float] = None
+    fd_epsilon: Optional[float] = None
     frequencies: Optional[list] = None
     kinetic_cv_tensors: bool = False
     fixed: Optional[str] = None

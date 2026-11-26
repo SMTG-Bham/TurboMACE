@@ -473,6 +473,8 @@ def isotope_fep(atoms, model, masses, beads: int, temperature: float = 300.0, re
                 "barostat", "exchange"):
         if key in pimd_kwargs:
             raise ValueError(f"isotope_fep does not accept {key!r}")
+    if pimd_kwargs.get("path_integral") == "suzuki-chin":
+        raise ValueError("isotope_fep does not include the Suzuki-Chin force-squared perturbation")
     _refuse_com(atoms, "isotope_fep")
     if int(replicas) < 1:
         raise ValueError("replicas must be positive")

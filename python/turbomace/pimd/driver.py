@@ -43,6 +43,7 @@ from .noise import (BAROSTAT, INIT_MOMENTA, INIT_POSITIONS, THERMOSTAT, counter_
 from .normal_modes import (FREE_RING_SCHEMES, free_ring_coefficients, free_ring_step, from_modes, to_modes,
                            transform)
 from .state import RingPolymerState, resolve_masses
+from .suzuki_chin import SuzukiChinForces
 from .thermostats import PILE, check_thermostat, mode_frequencies
 
 __all__ = ["LOG_DTYPE", "LOG_NPT_DTYPE", "LOG_STRESS_DTYPE", "PIMDFrame", "PIMDResult", "PIMDStats", "pimd", "read_log",
@@ -54,6 +55,7 @@ TI_MIN_SAMPLE_FRACTION = 0.1
 LOG_DTYPE = np.dtype([("step", "i8"), ("time", "f8")] + [(f, "f8") for f in FIELDS])
 #: The log of a run with ``log_stress=True``: :data:`LOG_DTYPE` and the pressure and stress fields (#524).
 LOG_STRESS_DTYPE = np.dtype(LOG_DTYPE.descr + [(f, "f8") for f in STRESS_LOG_FIELDS])
+LOG_SC_DTYPE = np.dtype(LOG_DTYPE.descr + [("potential_td", "f8"), ("kinetic_op", "f8")])
 #: The log of a run with a barostat: :data:`LOG_STRESS_DTYPE` and the volume (A^3, #65).
 LOG_NPT_DTYPE = np.dtype(LOG_STRESS_DTYPE.descr + [("volume", "f8")])
 _DEFAULT_THERMOSTAT = PILE(tau=100.0)
@@ -280,7 +282,7 @@ def _validate(beads, steps, timestep, log_interval, trajectory_interval, checkpo
         raise ValueError("kinetic_cv_tensors are kept at the trajectory frames: they need trajectory_interval")
 
 
-PATH_INTEGRALS = ("trotter", "eco")
+PATH_INTEGRALS = ("trotter", "eco", "suzuki-chin")
 
 
 def _path_integral(path_integral, omega_max):
@@ -289,7 +291,7 @@ def _path_integral(path_integral, omega_max):
 
     if path_integral not in PATH_INTEGRALS:
         raise ValueError(f"path_integral must be one of {', '.join(map(repr, PATH_INTEGRALS))}, got {path_integral!r}")
-    if path_integral == "trotter":
+    if path_integral != "eco":
         if omega_max is not None:
             raise ValueError("omega_max applies to path_integral='eco' only")
         return None
@@ -470,7 +472,7 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
          return_stats: bool = False, initial_beads=None, freeze_centroid=None,
          callback: Optional[Callable[[PIMDFrame], None]] = None, constrain_centroid=None, splitting: str = "obabo",
          contraction=None, path_integral: str = "trotter", omega_max=None, kinetic_cv_tensors: bool = False,
-         log_stress: bool = False, barostat=None, exchange=None):
+         log_stress: bool = False, barostat=None, exchange=None, fd_epsilon=None):
     """Path-integral MD of one structure or many, each a ring polymer of ``beads`` beads.
 
     Parameters
@@ -520,6 +522,12 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
         harmonic radius of gyration up to ``omega_max`` (:mod:`turbomace.pimd.eco`), with the same normal modes and
         estimators. One fit per walker temperature; the configuration records the tables and a restart reuses them.
         The Takahashi-Imada reweighting (``PIMDResult.mean(..., reweight="ti")``) is Trotter's only.
+        ``"suzuki-chin"`` samples the fourth-order Suzuki–Chin action (even bead count, fixed cell). It uses
+        the ordinary free-ring springs and two displaced force evaluations on each odd bead. See
+        :mod:`turbomace.pimd.suzuki_chin`.
+    fd_epsilon : float, optional
+        Maximum atomic displacement (Angstrom) in each Suzuki–Chin central force difference. Defaults to
+        0.001 Angstrom. Check sensitivity to this displacement for the model and precision in use.
     omega_max : float, optional
         The highest physical vibrational wavenumber (cm^-1) Eco fits up to; required with ``path_integral="eco"``,
         not accepted otherwise. Take it at or above the highest frequency of the system (about 4000 for O-H
@@ -618,7 +626,7 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
         ``checkpoint_interval`` or ``keep`` without ``checkpoint_dir``, a checkpoint beyond ``steps`` or written
         with a different configuration, repeated ``structure_ids``, malformed ``initial_beads``,
         ``freeze_centroid`` or ``constrain_centroid``, or both of the last two, a ``path_integral`` other than
-        ``"trotter"`` or ``"eco"``, ``"eco"`` without a positive finite ``omega_max``, ``omega_max`` with
+        ``"trotter"``, ``"eco"`` or ``"suzuki-chin"``, ``"eco"`` without a positive finite ``omega_max``, ``omega_max`` with
         ``"trotter"``, ``kinetic_cv_tensors`` without ``trajectory_interval``, ``log_stress`` with fixed atoms,
         ``freeze_centroid`` or ``constrain_centroid``, or a barostat with an isolated walker, fixed atoms,
         ``freeze_centroid``, ``constrain_centroid`` or ``contraction`` (or a bias that returns no ``dB/dstrain``),
@@ -647,6 +655,19 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
               max_atoms, checkpoint_dir, beads_in_trajectory, return_stats, free_ring, kinetic_cv_tensors, log_stress)
     omega_max = _path_integral(path_integral, omega_max)
     fixed_list, com_list = _check_inputs(items)
+    if path_integral == "suzuki-chin":
+        from .._validation import number
+
+        if beads % 2:
+            raise ValueError("Suzuki-Chin path integrals need an even bead count")
+        fd_epsilon = number("fd_epsilon", 0.001 if fd_epsilon is None else fd_epsilon)
+        if (log_stress or barostat is not None or contraction is not None or exchange is not None
+                or fixed_list is not None or com_list is not None or freeze_centroid is not None
+                or constrain_centroid is not None or bias is not None):
+            raise ValueError("Suzuki-Chin sampling supports unbiased, unconstrained fixed-cell runs with "
+                             "full-bead forces, without stress logging or replica exchange")
+    elif fd_epsilon is not None:
+        raise ValueError("fd_epsilon applies to path_integral='suzuki-chin' only")
     thermostat = check_thermostat(thermostat)
     if bias is not None and not isinstance(bias, CentroidBias):
         raise TypeError(f"bias must be a turbomace.pimd CentroidBias, got {bias!r}")
@@ -772,7 +793,8 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
         constrain_centroid=None if cons is None else
         {"cv": cons[0].to_dict(), "at": array_digest(np.array([cons[1][int(i)] for i in ids]))},
         contraction=None if contraction is None else contraction.describe(tm, full_tm, items),
-        path_integral=str(path_integral), omega_max=omega_max, kinetic_cv_tensors=bool(kinetic_cv_tensors),
+        path_integral=str(path_integral), omega_max=omega_max, fd_epsilon=fd_epsilon,
+        kinetic_cv_tensors=bool(kinetic_cv_tensors),
         fixed=None if fixed is None else array_digest(*[fixed[int(i)] for i in ids]), log_stress=bool(log_stress),
         barostat=None if barostat is None else barostat.to_dict(),
         exchange=None if exchange is None else {"interval": exchange.interval, "kind": ex_plan[0],
@@ -881,6 +903,8 @@ class _Run:
         self.baro = barostat  # CentroidBarostat or None (#65)
         self.virial = bool(config.log_stress) or barostat is not None  # the strain derivative at every step (#524)
         self.log_dtype = LOG_NPT_DTYPE if barostat is not None else LOG_STRESS_DTYPE if self.virial else LOG_DTYPE
+        if config.path_integral == "suzuki-chin":
+            self.log_dtype = LOG_SC_DTYPE
         self.Wv = None  # its last value, dE/dstrain [P, W, 3, 3] (a buffer of the run's own, set in _setup)
         self.cell_frames = {i: [] for i in [int(w) for w in state.walker_ids]}
         self.exchange = exchange  # (interval, kind, [[walker ids in group order], ...]) or None (#526)
@@ -929,7 +953,7 @@ class _Run:
         from .eco import EcoSprings
 
         cfg = self.config
-        if cfg.path_integral == "trotter":
+        if cfg.path_integral != "eco":
             return None
         springs = EcoSprings(self.P, cfg.omega_max)
         path = None if self.dir is None else ckpt.latest(self.dir)
@@ -950,7 +974,11 @@ class _Run:
         options = dict(skin=self.skin, max_atoms=self.max_atoms)
         items = [self.items[i] for i in indices]
         base_inputs = bead_inputs(self.tm, items)
-        if self.contraction is None:
+        self.sc = None
+        if self.config.path_integral == "suzuki-chin":
+            self.sc = SuzukiChinForces(self.tm, st, self.config.fd_epsilon, **options, **base_inputs)
+            self.forces = self.sc
+        elif self.contraction is None:
             self.forces = BeadForces(self.tm, st, **options, **base_inputs, fixed_cell=self.baro is None)
         else:
             full, count = self.contraction
@@ -1043,6 +1071,7 @@ class _Run:
         heat, E, F, Fb, B = self.heat[widx], self.E[:, widx], self.F[:, aidx], self.Fb[aidx], self.B[widx]
         Wv = None if self.Wv is None else self.Wv[:, widx]
         Sb = None if self.Sb is None else self.Sb[widx]
+        sc_odd = None if self.sc is None else self.sc.odd_force[:, aidx]
         if self.bias is not None:
             self.bias.drop(bad_walkers)
         self.state = st.select(keep)
@@ -1053,6 +1082,8 @@ class _Run:
             self.F.copy_(F)
             self.Fb.copy_(Fb)
             self.B = B
+            if sc_odd is not None:
+                self.sc.odd_force.copy_(sc_odd)
             if Wv is not None:
                 self.Wv.copy_(Wv)
             if Sb is not None:
@@ -1370,6 +1401,8 @@ class _Run:
         self.heat_atom = torch.as_tensor(arrays["heat_atom"], device=dev)
         self.E.copy_(torch.as_tensor(arrays["energy"], device=dev))
         self.F.copy_(torch.as_tensor(arrays["forces"], device=dev))
+        if self.sc is not None:
+            self.sc.odd_force.copy_(torch.as_tensor(arrays["sc_odd_force"], device=dev))
         if self.virial and "strain" in arrays:
             self.Wv.copy_(torch.as_tensor(arrays["strain"], device=dev))
         if self.exchange is not None and "ex_counts" in arrays:
@@ -1416,13 +1449,21 @@ class _Run:
                              springs=self.spring_terms, free=self.free, com=self.com_w,
                              stress=self._pressure_tensor() if self.virial else None,
                              volume=None if self.baro is None else self.state.cells.det().abs())
+            if self.sc is not None:
+                self.sc.log_estimators(self.state, est, self.E, self.F)
             out.append((n, "log", est) + ((self.state.centroid(),) if self.callback is not None else ()))
         if cfg.trajectory_interval and n % cfg.trajectory_interval == 0:
             st = self.state
             x = st.q.clone() if cfg.beads_in_trajectory else st.centroid()
-            out.append((n, "frame", x, radius_of_gyration(st, self.free),
-                        kinetic_cv_atoms(st, self.F, self.free, self.com_w), st.centroid(st.p), st.centroid(self.F))
-                       + ((kinetic_cv_tensors(st, self.F, self.free, self.com_w),) if cfg.kinetic_cv_tensors else ())
+            kinetic = kinetic_cv_atoms(st, self.F, self.free, self.com_w)
+            tensors = kinetic_cv_tensors(st, self.F, self.free, self.com_w) if cfg.kinetic_cv_tensors else None
+            if self.sc is not None:
+                kinetic = kinetic + self.sc.mass_correction(st)
+                if tensors is not None:
+                    tensors = tensors + self.sc.mass_correction(st, tensor=True)
+            out.append((n, "frame", x, radius_of_gyration(st, self.free), kinetic, st.centroid(st.p),
+                        st.centroid(self.F))
+                       + ((tensors,) if tensors is not None else ())
                        + ((self.forces.centroid_dipole(st),) if self.forces.polar else ())
                        + ((st.cells.clone(),) if self.baro is not None else ()))
         return out
@@ -1535,6 +1576,8 @@ class _Run:
                   "temperature": st.temperature, "energy": self.E, "forces": self.F, "heat": self.heat,
                   "heat_base": self.heat_atom_base, "heat_atom": self.heat_atom,
                   "bias_energy": self.B, "bias_forces": self.Fb}
+        if self.sc is not None:
+            arrays["sc_odd_force"] = self.sc.odd_force
         if self.virial:
             arrays["strain"] = self.Wv  # the barostat's next step needs the last configuration's (#65)
         if self.Sb is not None:
@@ -1844,7 +1887,8 @@ class _Run:
         st = self.state
         q = st.q.detach().cpu().numpy()
         p = st.p.detach().cpu().numpy()
-        e = self.E.mean(0).detach().cpu().numpy()
+        potential = self.E.mean(0) if self.sc is None else self.sc.potential(self.E)
+        e = potential.detach().cpu().numpy()
         cells_now = st.cells.detach().cpu().numpy()
         out = []
         for i, at in enumerate(self.items):
@@ -1911,6 +1955,8 @@ def read_log(checkpoint_dir, structure_id) -> np.ndarray:
     lines = path.read_text().splitlines()
     header = next((ln[1:].split() for ln in lines if ln.startswith("#")), list(LOG_DTYPE.names))
     dtype = LOG_NPT_DTYPE if "volume" in header else LOG_STRESS_DTYPE if STRESS_LOG_FIELDS[0] in header else LOG_DTYPE
+    if "potential_td" in header:
+        dtype = LOG_SC_DTYPE
     col = {name: k for k, name in enumerate(header)}
     rows = [ln.split() for ln in lines if ln and not ln.startswith("#")]
     out = np.zeros(len(rows), dtype=dtype)

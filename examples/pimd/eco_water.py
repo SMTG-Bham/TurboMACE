@@ -18,6 +18,7 @@ Results go to ``--out`` (JSON) and to the screen. The paper (Zeng and Manolopoul
 Eco at 48 beads closer than Trotter at 128 and RDFs at graphical accuracy with about half the beads; run
 ``--temperature 100`` for a quantum-sensitive low-temperature case (it needs a larger ``--reference``).
 
+    python examples/pimd/eco_water.py --suzuki-chin --out build/water_sc.json  # include Suzuki-Chin and TI
     python examples/pimd/eco_water.py --out build/eco_water.json           # hours on an A100 (fp64)
     python examples/pimd/eco_water.py --synthetic --molecules 4 --ps 0.05 --walkers 1 --beads 4 --reference 8
 """
@@ -39,8 +40,12 @@ p.add_argument("--temperature", type=float, default=300.0, help="K")
 p.add_argument("--beads", type=int, nargs="+", default=[8, 16, 32, 64], help="bead counts of the sweep")
 p.add_argument("--reference", type=int, default=128, help="beads of the Trotter reference")
 p.add_argument("--omega-max", type=float, default=4000.0, help="Eco's cutoff wavenumber (cm^-1)")
+p.add_argument("--suzuki-chin", action="store_true", help="also sample Suzuki-Chin and report TI-reweighted Trotter energies")
+p.add_argument("--fd-epsilon", type=float, default=0.001, help="Suzuki-Chin finite displacement in Angstrom")
 p.add_argument("--out", default=None, help="JSON file for the results")
 args = p.parse_args()
+if args.suzuki_chin and any(n % 2 for n in args.beads):
+    p.error("Suzuki-Chin sampling needs even bead counts")
 model = load_model(args)
 T, dt = args.temperature, args.timestep
 box = water_box(model, args.molecules, T)
@@ -59,21 +64,34 @@ def walker_mean(res, values):
 
 
 def run(beads, scheme):
-    extra = {} if scheme == "trotter" else {"path_integral": "eco", "omega_max": args.omega_max}
+    extra = {"path_integral": scheme}
+    if scheme == "eco":
+        extra["omega_max"] = args.omega_max
+    elif scheme == "suzuki-chin":
+        extra["fd_epsilon"] = args.fd_epsilon
     t0 = time.time()
     res = pimd([box] * args.walkers, model, beads=beads, temperature=T, timestep=dt, steps=steps,
                thermostat=PILE(tau=100.0), init="classical", trajectory_interval=every, beads_in_trajectory=True,
                log_interval=every, seed=11, **extra)
     wall = time.time() - t0
+    if any(r.failed or r.steps != steps for r in res):
+        raise RuntimeError(f"{scheme} at P={beads} stopped before step {steps}")
     rows = res[0].log["time"] >= discard
     keep = res[0].trajectory_steps * dt >= discard
     out = {"beads": beads, "scheme": scheme, "wall_s": wall, "ms_per_step": 1000 * wall / steps}
     for name in ("potential", "kinetic_cv"):
         m, e = walker_mean(res, [r.log[name][rows] for r in res])
         out[name] = (1000 * m / nmol, 1000 * e / nmol)  # meV per molecule
+        if args.suzuki_chin and scheme == "trotter":
+            estimates = [r.mean(name, discard=discard, reweight="ti") for r in res]
+            out[name + "_ti"] = (1000 * np.mean([m for m, _, _ in estimates]) / nmol,
+                                 1000 * np.linalg.norm([e for _, e, _ in estimates]) / (nmol * len(res)))
     for el, idx in (("H", H), ("O", O)):
         out[f"rgyr_{el}"] = walker_mean(res, [r.rgyr[keep][:, idx].mean(1) for r in res])
     frames = np.concatenate([r.trajectory[keep] for r in res])
+    if scheme == "suzuki-chin":
+        out["fd_epsilon"] = args.fd_epsilon
+        frames = frames[:, ::2]  # position operators use even beads
     out["rdf"] = {"OH": water_rdf(frames, O, H, L, edges).tolist(), "HH": water_rdf(frames, H, H, L, edges).tolist()}
     if scheme == "eco":
         (table,) = res[0].config["frequencies"]
@@ -87,7 +105,7 @@ results = {"model": args.model if not args.synthetic else "synthetic", "precisio
 ref = run(args.reference, "trotter")
 results["reference"] = ref
 for beads in args.beads:
-    for scheme in ("trotter", "eco"):
+    for scheme in (("trotter", "eco", "suzuki-chin") if args.suzuki_chin else ("trotter", "eco")):
         r = run(beads, scheme)
         for name in ("potential", "kinetic_cv"):
             r[f"{name}_minus_reference"] = (r[name][0] - ref[name][0], float(np.hypot(r[name][1], ref[name][1])))

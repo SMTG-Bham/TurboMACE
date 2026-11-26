@@ -224,8 +224,7 @@ def check_trotter(driver: str, pimd_kwargs):
     """Refuse Eco springs in a dynamics driver (#373): the paper validates Eco for static sampling (and
     elevated-temperature centroid dynamics), not for RPMD, TRPMD or their rates."""
     if pimd_kwargs.get("path_integral", "trotter") != "trotter" or pimd_kwargs.get("omega_max") is not None:
-        raise ValueError(f"{driver} runs Trotter springs only: RPMD and TRPMD with Eco springs "
-                         "(path_integral='eco') are not validated")
+        raise ValueError(f"{driver} runs Trotter springs only: RPMD and TRPMD require the Trotter action")
 
 
 def _stages(run_dir, driver, args):
