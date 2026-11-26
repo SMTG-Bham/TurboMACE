@@ -27,6 +27,7 @@ from .bias import CentroidBias, DistanceRestraint
 from .cv import CartesianCV, DistanceCV
 from .exchange import ReplicaExchange
 from .driver import LOG_DTYPE, PIMDFrame, PIMDResult, PIMDStats, pimd, read_log, read_trajectory
+from .gle import PIGLET
 from .instanton import InstantonRate, instanton_rate
 from .isotopes import IsotopeFEP, IsotopeTI, QuantumExcess, isotope_fep, isotope_free_energy, quantum_excess_free_energy
 from .kie import KineticIsotopeEffect, kinetic_isotope_effect
@@ -38,7 +39,7 @@ from .thermostats import PILE
 from .umbrella import UmbrellaWindows, umbrella, umbrella_pmf
 
 __all__ = ["CartesianCV", "CentroidBarostat", "CentroidBias", "DistanceCV", "DistanceRestraint", "InstantonRate",
-           "IsotopeFEP", "IsotopeTI", "KineticIsotopeEffect", "LOG_DTYPE", "PILE", "PIMDFrame", "PIMDResult",
+           "IsotopeFEP", "IsotopeTI", "KineticIsotopeEffect", "LOG_DTYPE", "PIGLET", "PILE", "PIMDFrame", "PIMDResult",
            "PIMDStats", "PMF", "PlumedBias", "QuantumExcess", "RPMDCorrelation", "RPMDRate", "ReplicaExchange",
            "UmbrellaWindows", "free_energy_profile", "instanton_rate", "isotope_fep", "isotope_free_energy",
            "kinetic_isotope_effect", "mean_and_error", "pimd", "quantum_excess_free_energy", "read_colvar", "read_log",

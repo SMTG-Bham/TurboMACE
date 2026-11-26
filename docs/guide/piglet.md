@@ -9,8 +9,7 @@ C in kelvin already includes the factor of P. The direct constructor takes
 momenta per Cartesian component. [GLE4MD parameter generator](https://gle4md.org/matrix.html)
 
 ```python
-from turbomace.pimd import pimd
-from turbomace.pimd.gle import PIGLET
+from turbomace.pimd import PIGLET, pimd
 
 thermostat = PIGLET.from_xml("water-6beads.xml", temperature=300)
 result = pimd(atoms, model, beads=6, temperature=300, thermostat=thermostat,
@@ -35,8 +34,7 @@ At one bead use a **single-bead quantum thermostat** fit for the desired tempera
 and frequency range. The same exact GLE propagator is available in classical MD:
 
 ```python
-from turbomace.md import MD, NVT
-from turbomace.md.gle import GLE
+from turbomace.md import GLE, MD, NVT
 
 bath = GLE.from_xml("quantum-bath.xml", temperature=300)
 md = MD(model, ensemble=NVT(bath), timestep=0.1)
