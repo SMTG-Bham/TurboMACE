@@ -57,6 +57,13 @@ LOG_DTYPE = np.dtype([("step", np.int64), ("energy", np.float64), ("kinetic", np
 LOG_STRESS_DTYPE = np.dtype(LOG_DTYPE.descr + [("stress", np.float64, (3, 3))])
 
 
+def _is_committee(model):
+    """Whether the run's potential is a :class:`turbomace.committee.Committee` (its log has ``force_dev``, #547)."""
+    from ..committee import Committee
+
+    return isinstance(model, Committee)
+
+
 def _log_array(rows, stress, hma=False, qtb=False, force_dev=False):
     """Restore the stress tensor and optional estimator columns in the structured log."""
     dtype = LOG_STRESS_DTYPE if stress else LOG_DTYPE
@@ -821,7 +828,7 @@ class MD(_SimulationConfig):
             hash_noise=noise == "hash",
             log_stress=self.log_stress,
             hma=self.hma,
-            force_dev=type(tm).__name__ == "Committee",  # (#547)
+            force_dev=_is_committee(tm),  # (#547)
         )
         stats = MDStats()
         results: list = [None] * len(items)
