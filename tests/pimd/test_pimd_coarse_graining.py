@@ -20,6 +20,9 @@ class Trap(HarmonicTrap):
 def test_harmonic_centroid_export(tmp_path, keep_beads):
     model = Trap(0.7, centre=(0.1, 0.2, -0.1))
     walkers = [Atoms("H", positions=[[0.6, 0, 0]]), Atoms("H2", positions=[[0, 0, 0], [2, 0, 0]], masses=[1, 2])]
+    for at in walkers:
+        at.info.update(total_charge=1, external_field=[0., 0., .12], REF_energy=-10.)
+        at.new_array("local_feature", 0.5 + np.arange(len(at)))
     results = pimd(walkers, model, beads=4, temperature=[400, 500], trajectory_interval=1, steps=4, timestep=0.2,
                    beads_in_trajectory=keep_beads, init="free", structure_ids=[10, 3])
     path = tmp_path / "labels.xyz"
@@ -32,6 +35,10 @@ def test_harmonic_centroid_export(tmp_path, keep_beads):
             np.testing.assert_allclose(sample.arrays["centroid_forces"], -0.7 * (q - model.centre.numpy()), atol=6e-9)
             np.testing.assert_allclose(sample.arrays["REF_forces"], 0, atol=1e-14)
             np.testing.assert_array_equal(sample.get_masses(), r.atoms.get_masses())
+            np.testing.assert_array_equal(sample.arrays["local_feature"], 0.5 + np.arange(len(sample)))
+            np.testing.assert_allclose(sample.info["external_field"], [0., 0., .12])
+            assert sample.info["total_charge"] == 1
+            assert "momenta" not in sample.arrays and "REF_energy" not in sample.info
             assert sample.info["step"] == i + 2 and sample.info["walker"] == r.structure_id
     if keep_beads:
         labels = replica_force_series(results[0], model, np.ones(4))
@@ -58,3 +65,21 @@ def test_weighted_replica_force_zero_harmonic_variance():
     np.testing.assert_allclose(avg, (-k * q).mean(1))
     with pytest.raises(ValueError, match="starting with 1"):
         replica_mean_force(q, -k*q, [mass], temperature, np.zeros(P))
+
+
+def test_force_variance_conditional_on_one_bead():
+    # Integrate the linear estimators exactly under the harmonic conditional Gaussian.
+    P, T, mass, k = 8, 260, 1.2, 4.
+    spring = mass * (P * T * units.kB / units.hbar)**2
+    eye = np.eye(P)
+    h = k * eye + spring * (2 * eye - np.roll(eye, 1, 0) - np.roll(eye, -1, 0))
+    cov = P * T * units.kB * np.linalg.inv(h[1:, 1:])
+    directions = np.linalg.cholesky(cov).T * np.sqrt(P - 1)
+    q = np.zeros((2 * (P - 1), P, 1, 3))
+    q[:, 1:, 0, 0] = np.vstack([directions, -directions])
+    a = np.arccosh(1 + k / (2 * spring))
+    optimal = np.cosh((P / 2 - np.arange(P)) * a) / np.cosh(P / 2 * a)
+    variances = [replica_mean_force(q, -k * q, [mass], T, w)[:, 0, 0].var()
+                 for w in (eye[0], np.ones(P), optimal)]
+    np.testing.assert_allclose(variances, [0.02744555, 0.05420418, 0.], atol=1e-8)
+    assert variances[-1] < 1e-27

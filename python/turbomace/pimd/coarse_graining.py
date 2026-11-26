@@ -54,7 +54,6 @@ def export_centroid_forces(path, results, model, *, discard=0.0, chunk=32):
     preserves an existing file. Supply the original baseline, including any additive
     correction sampled in the run. Select equilibrated, representative data.
     """
-    from ase import Atoms
     from ase.io import write
 
     from .driver import PIMDResult
@@ -76,6 +75,10 @@ def export_centroid_forces(path, results, model, *, discard=0.0, chunk=32):
                 if r.config.get("path_integral", "trotter") not in ("trotter", "eco"):
                     raise ValueError("centroid force export needs bead-averaged physical forces (Trotter or Eco)")
                 cfg = r.config
+                if cfg.get("fixed") is not None:
+                    raise ValueError("centroid force export requires mobile bead coordinates")
+                if cfg.get("contraction") is not None:
+                    raise ValueError("centroid force export requires full bead forces without contraction")
                 index = cfg["structure_ids"].index(r.structure_id)
                 temperature = cfg["temperature"][index]
                 indices = np.flatnonzero(r.trajectory_steps * cfg["timestep"] >= discard)
@@ -95,12 +98,18 @@ def export_centroid_forces(path, results, model, *, discard=0.0, chunk=32):
                         residual = label - force
                         if not np.isfinite(residual).all():
                             raise ValueError(f"non-finite training force at step {r.trajectory_steps[j]}")
-                        sample = Atoms(numbers=frame.numbers, positions=frame.positions, cell=frame.cell,
-                                       pbc=frame.pbc, masses=frame.get_masses())
-                        sample.info.update(step=int(r.trajectory_steps[j]), walker=int(r.structure_id),
+                        # A saved result carries the original graph and atom features, including polar
+                        # conditions. Keep them on the training frame. Remove final-step momenta and
+                        # pre-existing targets that do not describe this geometry or residual model.
+                        for key in ("momenta", "forces", "energy", "energies", "free_energy", "stress",
+                                    "stresses", "REF_forces", "REF_energy", "REF_stress", "REF_virials"):
+                            frame.info.pop(key, None)
+                            frame.arrays.pop(key, None)
+                        frame.set_constraint()
+                        frame.info.update(step=int(r.trajectory_steps[j]), walker=int(r.structure_id),
                                            temperature_K=float(temperature), beads=cfg["beads"])
-                        sample.arrays.update(centroid_forces=label, REF_forces=residual)
-                        write(stream, sample, format="extxyz")
+                        frame.arrays.update(centroid_forces=label, REF_forces=residual)
+                        write(stream, frame, format="extxyz", write_results=False)
                         count += 1
             if not count:
                 raise ValueError("no trajectory frames remain after discard")

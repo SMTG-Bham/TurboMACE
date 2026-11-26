@@ -20,7 +20,12 @@ For existing runs use `export_centroid_forces(path, results, baseline, discard=1
 from `turbomace.pimd.coarse_graining`. Times are in fs. Export works with centroid or
 full-bead trajectories. Extended XYZ stores each frame's cell, periodicity, elements,
 masses, walker ID, step, temperature and bead count. The force columns are
-`centroid_forces` and `REF_forces` in eV/Å. Use `REF_forces` for a correction model.
+`centroid_forces` and `REF_forces` in eV/Å. The exporter preserves graph and
+atom features such as charge, spin, applied electric field and local embeddings.
+Use `REF_forces` for a correction conditioned on these same features. Centroid
+bias forces are excluded from the labels. A bias changes the sampling weights
+across centroid positions. Fixed bead coordinates and contracted forces are
+unsupported for this export.
 The examples use neutral, elemental water. Split by independent trajectory to keep
 temporally adjacent frames together.
 
@@ -39,7 +44,12 @@ python examples/pimd/water_spectra.py
 The production script equilibrates classical MD on the sum at the physical temperature,
 then computes the hydrogen velocity spectrum in NVE. Compare independent trajectories,
 the O–H stretch band and resolution at matched correlation time. Experimental IR intensities
-require a dipole correlation, whereas this example produces a velocity spectrum. Check
+require a dipole correlation. For a band-position comparison, liquid water has
+a broad IR stretching band near 3400 cm⁻¹. Compare its location with the computed
+power spectrum and use a dipole spectrum for intensity comparisons.
+[Liquid-water infrared spectroscopy](https://www.mdpi.com/1422-0067/26/11/5187)
+
+Check
 convergence in bead count and sampling temperature. Validate a correction anew for changes
 in composition, isotope masses, pressure or density. Compare centroid distributions at the
 fitting temperature as a static check. Bead radial distributions and the centroid-virial kinetic
@@ -57,6 +67,14 @@ primitive weights `[1, 0, ...]` on held-out samples at that bead position. Harmo
 weights from equation 6 give a constant label at fixed bead position. This estimator
 trains a single-replica PMF. The centroid export above uses the force conjugate to the
 centroid coordinate. [Kapil (2026)](https://arxiv.org/html/2610.32652)
+
+For an eight-bead harmonic oscillator at 260 K with mass 1.2 amu and force
+constant 4 eV/Å², the exact force-label variance conditional on one replica
+is 0.02745 (eV/Å)² with primitive weights and 0.05420 (eV/Å)² with equal
+weights (the bead-averaged force). The harmonic weights give zero variance
+to roundoff. These numbers use the Gaussian distribution of the remaining
+seven beads at a fixed replica coordinate. At a fixed *centroid* coordinate
+the bead-averaged force already has zero conditional variance for this oscillator.
 
 ## Cost of generating the centroid force on the fly
 
