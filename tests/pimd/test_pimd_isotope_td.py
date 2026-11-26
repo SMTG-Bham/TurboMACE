@@ -79,6 +79,37 @@ def test_one_bead_is_classical():
     assert fep.error == 0.0
 
 
+@pytest.mark.parametrize("reweight", [None, "ti"])
+def test_paired_estimators_share_paths_and_propagate_site_covariance(reweight):
+    from turbomace.pimd.statistics import mean_and_error
+
+    model = HarmonicTrap({1: 1., 3: 3.})
+    kw = dict(beads=4, replicas=2, steps=70, discard=2., trajectory_interval=2, timestep=.25, seed=3,
+              per_atom=True, reweight=reweight)
+    comp = isotope_fep(two_sites(), model, [M1, M1], method="both", **kw)
+    assert comp.sc.results is comp.td.results
+    n = sum(map(len, comp.sc.delta_v))
+    # Full SC run: original, both substituted together, and one perturbation for each site.
+    assert comp.sc.bead_evaluations == 4 * kw["beads"] * n
+    assert comp.td.bead_evaluations == (0 if reweight is None else kw["beads"] * n)
+    assert comp.sc.analysis_seconds > 0 and comp.td.analysis_seconds > 0
+
+    kt = units.kB * 300
+    groups = [0, 1]
+    numerators = []
+    for estimate in (comp.td, comp.sc):
+        # Identical classical prefactors for these two sites. Build the site average directly.
+        weights = np.exp(-np.stack(estimate.delta_v_atoms) / kt).mean(axis=2)
+        if reweight:
+            weights *= np.exp(-np.stack(estimate.ti_reference) / kt)
+        numerators.append(weights / weights.mean())
+        assert estimate.site_effective_samples(groups) == pytest.approx(weights.sum()**2 / (weights**2).sum())
+    influence = kt * (numerators[0] - numerators[1])
+    diff, err = comp.site_difference(groups)
+    assert diff == pytest.approx(comp.td.site_substitution(groups)[0] - comp.sc.site_substitution(groups)[0])
+    assert err == pytest.approx(np.linalg.norm([mean_and_error(row)[1] for row in influence]) / kw["replicas"])
+
+
 @pytest.mark.parametrize("method, m1", [("sc", MD), ("td", M1)])
 def test_direct_fractionation_between_two_sites(method, m1):
     """The fractionation between the soft and the stiff site, ``F(heavy at the soft site) - F(heavy at the stiff
