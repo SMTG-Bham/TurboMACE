@@ -259,6 +259,8 @@ def main(argv=None):
     p.add_argument("--clients", nargs="*", default=["cuda:1", "cuda:4", "cpu:4"],
                    help="i-PI client sets as device:count")
     p.add_argument("--walkers", type=int, nargs="*", default=[1, 8])
+    p.add_argument("--pimd-device", choices=["cpu", "cuda"],
+                   help="TurboMACE device (default: CPU for a CPU-only client list, otherwise CUDA if available)")
     p.add_argument("--repeat", type=int, default=3)
     p.add_argument("--warmup", type=int, default=20)
     p.add_argument("--target-sem-mev", type=float, help="project wall time to this K_cv standard error in meV/atom")
@@ -308,7 +310,10 @@ def main(argv=None):
         rows.append(r)
         print(json.dumps(r), flush=True)
     if args.walkers:
-        device = "cuda" if torch.cuda.is_available() and turbomace._core.has_cuda else "cpu"
+        client_devices = {r["device"] for r in rows}
+        prefer_cuda = client_devices != {"cpu"} and torch.cuda.is_available() and turbomace._core.has_cuda
+        device = args.pimd_device or ("cuda" if prefer_cuda else "cpu")
+        meta["pimd_device"] = device
         started = time.perf_counter()
         model = turbomace.load(str(Path(args.model).expanduser()), device=device, precision=args.precision)
         load_seconds = time.perf_counter() - started
@@ -322,10 +327,16 @@ def main(argv=None):
     if args.output:
         Path(args.output).parent.mkdir(parents=True, exist_ok=True)
         Path(args.output).write_text(json.dumps({"meta": meta, "rows": rows}, indent=1) + "\n")
-    best_ipi = max((r["bead_evaluations_per_s"] for r in rows if "clients" in r), default=None)
+    best_ipi = {}
     for r in rows:
-        ratio = f" ({r['bead_evaluations_per_s'] / best_ipi:.0f}x the best i-PI rate)" if best_ipi and \
-            "walkers" in r else ""
+        if "clients" in r:
+            device = r["device"]
+            best_ipi[device] = max(best_ipi.get(device, 0), r["bead_evaluations_per_s"])
+    for r in rows:
+        matched = best_ipi.get(r["device"])
+        ratio = ""
+        if "walkers" in r and matched:
+            ratio = f" ({r['bead_evaluations_per_s'] / matched:.2f}x the best i-PI rate on {r['device']})"
         print(f"{r['forces']}: {r['bead_evaluations_per_s']:.0f} bead evaluations/s{ratio}")
 
 

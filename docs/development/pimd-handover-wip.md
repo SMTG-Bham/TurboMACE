@@ -40,8 +40,8 @@ The initial backlog integration passed 211 CPU tests in 42.92 seconds with one c
 
 The ten-issue follow-up passed 100 integrated CPU tests, including independently sampled i-PI comparisons and the PLUMED umbrella workflow. A physical RTX 4080 SUPER passed three additional checks covering tiled bead-force parity, CPU/CUDA exchange parity, and fixed-atom window exchange across CUDA graph replay and checkpoint restart. The HTML documentation built with Sphinx warnings treated as errors. The open hardware and production comparisons are listed by issue above.
 
-The subsequent twelve-issue follow-up passed 124 targeted CPU tests across the main regression run,
-the isotope and PLUMED suite, and the two independent i-PI checks for periodic-water pressure
+The subsequent twelve-issue follow-up passed 128 targeted CPU tests across the main regression run,
+the isotope and PLUMED suite, benchmark device-selection tests, and the two independent i-PI checks for periodic-water pressure
 and the harmonic Suzuki–Chin sampler. Short single-GPU runs exercised the kinetic-energy error
 projection and measured the fixed-cell pressure cost on an RTX 4080 SUPER.
 

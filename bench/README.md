@@ -125,6 +125,8 @@ independent walker means. It scales production time with the squared ratio of me
 error, counting setup and the requested discard once. The active time is measured from the first
 log row in TurboMACE and estimated from the longest-serving i-PI client. Interpret the projection
 only for a stationary observable with enough independent samples.
+Use `--pimd-device cpu` or `--pimd-device cuda` to select the native driver explicitly. A CPU-only
+i-PI client list defaults to native CPU. The throughput summary compares runs on the same device.
 
 `bench/pimd_dispersion.py` times the same `pimd` run with the model alone, with D3(BJ) and with D4, and reports the
 share of a step spent in the dispersion correction (#137: whether ring-polymer contraction of the dispersion
