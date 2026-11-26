@@ -7,6 +7,24 @@ import pytest
 from bench import suite
 
 
+def test_pimd_precision_scales_production_time_and_pools_independent_walkers():
+    import numpy as np
+
+    from bench.pimd_ipi import precision_report
+    from turbomace.pimd.statistics import mean_and_error
+
+    steps = np.arange(0, 11, 2)
+    x = np.array([50, 40, 1, 2, 3, 4]) * .002
+    # Two atoms per walker. Mask the initial rows and convert eV to meV/atom.
+    series = [x, 2*x]
+    sem = np.hypot(mean_and_error([1, 2, 3, 4])[1], mean_and_error([2, 4, 6, 8])[1]) / 2
+    result = precision_report(series, steps, 2, 2, sem/2, wall=12, active=10, total_steps=10)
+    assert result["mean_meV_per_atom"] == pytest.approx(3.75)
+    assert result["sem_meV_per_atom"] == pytest.approx(sem)
+    assert result["samples_per_walker"] == 4
+    assert result["projected_wall_s"] == pytest.approx(4 + 4*8)
+
+
 @pytest.mark.parametrize("platform,maxrss,expected", [("linux", 1536, 1536 * 1024), ("darwin", 1536, 1536)])
 def test_peak_rss_is_bytes_on_linux_and_macos(monkeypatch, platform, maxrss, expected):
     resource = pytest.importorskip("resource")

@@ -118,6 +118,14 @@ TM_IPI=$PWD/.conda/ref/bin/i-pi python -m bench.pimd_ipi --model ~/.cache/mace/M
     --output bench/results/pimd-ipi-box.json
 ```
 
+Add `--target-sem-mev 1 --sample-interval 4 --discard-steps 100` to compare the wall time
+needed for a 1 meV/atom standard error in centroid-virial kinetic energy. Both drivers then log
+on the same step grid. The report estimates autocorrelation within each walker and combines the
+independent walker means. It scales production time with the squared ratio of measured to target
+error, counting setup and the requested discard once. The active time is measured from the first
+log row in TurboMACE and estimated from the longest-serving i-PI client. Interpret the projection
+only for a stationary observable with enough independent samples.
+
 `bench/pimd_dispersion.py` times the same `pimd` run with the model alone, with D3(BJ) and with D4, and reports the
 share of a step spent in the dispersion correction (#137: whether ring-polymer contraction of the dispersion
 would pay). Systems: `water:N` (waters on a grid) and `benzene:K`, a columnar benzene crystal of `(2K)^3` molecules:
