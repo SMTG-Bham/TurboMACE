@@ -134,6 +134,10 @@ noise σh³ᐟ²(ξ/2 + η/(2√3)). At nonzero friction ASE 3.29 scales these c
 by (1 − γh/4) and (1 − γh/2), respectively. The zero-temperature position
 difference (ASE minus TurboMACE) is −γh³(F/m − γv)/8 on the first step.
 
+For approximate nuclear quantum statistics with single-bead NVT dynamics, use a
+{doc}`fitted GLE thermostat <piglet>` or the {doc}`QTB and adaptive QTB thermostats <quantum-thermal-bath>`.
+The bath guide gives the frequency range, restart requirements and a mode-resolved check for zero-point leakage.
+
 ## Initial velocities
 
 Structures that carry momenta (for example from ASE's `MaxwellBoltzmannDistribution`, or the result

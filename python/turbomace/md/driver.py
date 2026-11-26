@@ -33,6 +33,7 @@ import torch
 from .._batching import (_atom_budget, _element_groups, _halved_budget,
                          _is_cuda_oom, _set_present_elements, _structure_list, _validate_batch_limits)
 from .._driver_graph import EngineReserve
+from .._env import env_off
 from .._evaluation import make_evaluator
 from .._segsum import Segments
 from .._threads import omp_threads
@@ -45,6 +46,8 @@ from .stepper import MDState, MDStepper
 from .schedule import KtSchedule, resolve as resolve_schedule, target_at, warn_unfollowed
 from ._stepgraph import StepGraph
 from .thermostats import Langevin
+from .qtb import AdaptiveQTB, BathState, QTB
+from .component import RestartableBath
 
 LOG_DTYPE = np.dtype([("step", np.int64), ("energy", np.float64), ("kinetic", np.float64),
                       ("temperature", np.float64), ("pressure", np.float64), ("volume", np.float64),
@@ -54,21 +57,19 @@ LOG_DTYPE = np.dtype([("step", np.int64), ("energy", np.float64), ("kinetic", np
 LOG_STRESS_DTYPE = np.dtype(LOG_DTYPE.descr + [("stress", np.float64, (3, 3))])
 
 
-def _log_array(rows, stress, hma=False):
-    """The structured log of ``rows`` (step then the logged values, with ``stress`` nine more, then with ``hma`` the
-    three HMA fields)."""
+def _log_array(rows, stress, hma=False, qtb=False):
+    """Restore the stress tensor and optional estimator columns in the structured log."""
+    dtype = LOG_STRESS_DTYPE if stress else LOG_DTYPE
     if hma:
         from .hma import HMA_FIELDS
 
-        dtype = np.dtype((LOG_STRESS_DTYPE if stress else LOG_DTYPE).descr + list(HMA_FIELDS))
-        if stress:
-            return np.array([tuple(r[:8]) + (np.reshape(np.asarray(r[8:17], dtype=np.float64), (3, 3)),)
-                             + tuple(r[17:20]) for r in rows], dtype=dtype)
-        return np.array([tuple(r) for r in rows], dtype=dtype)
-    if not stress:
-        return np.array([tuple(r) for r in rows], dtype=LOG_DTYPE)
-    return np.array([tuple(r[:8]) + (np.reshape(np.asarray(r[8:17], dtype=np.float64), (3, 3)),) for r in rows],
-                    dtype=LOG_STRESS_DTYPE)
+        dtype = np.dtype(dtype.descr + list(HMA_FIELDS))
+    if qtb:
+        dtype = np.dtype(dtype.descr + [("qtb_fdt", np.float64)])
+    if stress:
+        return np.array([tuple(r[:8]) + (np.reshape(np.asarray(r[8:17], dtype=np.float64), (3, 3)),)
+                         + tuple(r[17:]) for r in rows], dtype=dtype)
+    return np.array([tuple(r) for r in rows], dtype=dtype)
 
 
 @dataclass
@@ -101,7 +102,8 @@ class MDResult:
         ``stress`` (3x3, GPa: ``(W - sum m v v^T)/V`` with ``W = dE/dstrain``, the bond constraints' virial included
         under a barostat; ``-trace/3`` is ``pressure``; NaN where the pressure is). With ``MD(model, hma=HMA(...))``
         also ``energy_hma`` (eV), ``pressure_hma`` (GPa) and ``hma_fdr`` (eV), the harmonically mapped averaging
-        estimators for crystals (:class:`turbomace.md.HMA`).
+        estimators for crystals (:class:`turbomace.md.HMA`). With :class:`turbomace.md.AdaptiveQTB`,
+        ``qtb_fdt`` is the RMS fluctuation-dissipation residual of the latest completed noise segment.
     trajectory : numpy.ndarray or None
         Positions ``(frames, n, 3)`` every ``trajectory_interval`` steps, or ``None``.
     trajectory_steps : numpy.ndarray or None
@@ -302,7 +304,10 @@ class _Batch(MDState):
 
     def set_cell(self, cell, volume):
         self.cell.copy_(cell)
-        self.volume = volume
+        if self.static_cell:  # the volume is a step graph's static buffer (#503)
+            self.volume.copy_(volume)
+        else:
+            self.volume = volume
 
     def trial_energy(self, pos, cell):
         return self._trial(self, pos, cell)  # set by the driver (_BatchedMDRun.run_batch)
@@ -535,7 +540,8 @@ class MD(_SimulationConfig):
             the target temperature of step ``first_step``. A ramp continued this way needs its ``steps`` (not
             ``None``). Use ``noise="hash"``: the ``noise="torch"`` generator is seeded from ``seed`` in each call,
             so a continued call would draw the first call's noise again. Component state (Nose-Hoover chains,
-            barostat momenta, Monte Carlo step sizes) starts again with each call. With ``noise="hash"`` and the
+            barostat momenta, Monte Carlo step sizes) starts again with each call. Single-device NVT with GLE, QTB or
+            AdaptiveQTB retains the bath state in the endpoint atoms when using counter-based noise. With ``noise="hash"`` and the
             stateless thermostats (Langevin, Bussi, Berendsen, Andersen, GJF, VEC Langevin) two calls give the
             trajectory of one: bit for bit on the CPU engine when the velocities pass through ``ase.Atoms`` unchanged, which stores
             momenta (mass times velocity; for most masses a velocity can change in the last bit, and the runs then
@@ -640,6 +646,17 @@ class MD(_SimulationConfig):
 
         from .. import constraints as cons_mod
 
+        if isinstance(ensemble.thermostat, QTB):
+            if len(ensemble.components) != 1 or exchange is not None:
+                raise ValueError("QTB supports constant-temperature NVT without replica exchange")
+            if noise == "torch":
+                raise ValueError("QTB requires counter-based noise; use noise='auto' or 'hash'")
+            noise = "hash"
+        elif isinstance(ensemble.thermostat, RestartableBath):
+            if first_step and (len(ensemble.components) != 1 or noise == "torch"):
+                raise ValueError("continued GLE needs single-device NVT and counter-based noise")
+            if noise == "auto":
+                noise = "hash"
         if domains is not None and self.hma is not None:
             raise NotImplementedError("hma with domains= is not implemented (single device and MultiGPU only)")
         if domains is not None:
@@ -741,6 +758,8 @@ class MD(_SimulationConfig):
                     hma_ref=hma_refs[i],
                 )
             )
+            if first_step and isinstance(ensemble.thermostat, RestartableBath):
+                ensemble.thermostat.restore(items[-1], at, timestep, seed, fix_com)
         rex = None
         if exchange is not None:  # replica exchange (#362): groups in one batch, the exchanger in the ensemble
             from . import exchange as rex_mod
@@ -882,8 +901,12 @@ class _BatchedMDRun:
         self.stateful = any(
             tag != "step" for c in self.cfg["ensemble"].components for tag in c.state_tags.values()
         )
-        # components that evaluate trial geometries inside a step (MonteCarloBarostat, #117): one sync per step
+        # components that evaluate trial geometries inside a step (MonteCarloBarostat, #117): one sync per step,
+        # or (#503) speculative chunks that end before each of their move steps, which run alone
         self.evaluates = any(getattr(c, "evaluates", False) for c in self.cfg["ensemble"].components)
+        self.movers = [c for c in self.cfg["ensemble"].components if getattr(c, "evaluates", False)]
+        if not self.movers or not all(hasattr(c, "next_move") for c in self.movers) or env_off("TM_MD_MC_CHUNKS"):
+            self.movers = None
         self.traj_every = self.cfg["traj_interval"]
         sync_max = _sync_interval(self.sync_kind)
         # CUDA: ask for the virial of periodic systems on every step, not only on log steps, so the engine's captured
@@ -981,14 +1004,18 @@ class _BatchedMDRun:
         # rebuild or met a non-finite value, the state before step j comes back and step j is taken again as a single
         # step (the rebuild or the drop of a non-finite structure happens there), so trajectories are those of one
         # sync per step bit for bit. k is planned from the margin left to the skin (_plan_chunk).
-        speculate = sync_max > 1 and self.cfg["skin"] > 0 and b.constraints is None and not self.evaluates
+        speculate = (sync_max > 1 and self.cfg["skin"] > 0 and b.constraints is None
+                     and (not self.evaluates or self.movers is not None))
         single = True   # the next step syncs on its own (the first step, and a step that undid a chunk)
         plan_k = 1      # chunk length planned at the last sync
         last_sync = (b.step, 0.0, b.step)  # (step, bound) at the last sync, and the last rebuild step
         # chunk length limited by the device memory its snapshots need (large systems: 16M atoms had 1 GiB free)
         kcap = _snapshot_cap(b, sync_max, self.res_steps if self.reserve.active(b.n_atoms) else 0) if speculate else 1
         graph_single = _graph_single_on()
-        sg, sg_on = None, (speculate and _step_graph_on(self.kind) and not self.varies_cell and not self.stateful
+        # #503: a moving cell (TM_MD_GRAPH_NPT) and components with state (TM_MD_GRAPH_STATE) on the step graphs too
+        sg, sg_on = None, (speculate and _step_graph_on(self.kind)
+                           and (not self.varies_cell or not env_off("TM_MD_GRAPH_NPT"))
+                           and (not self.stateful or not env_off("TM_MD_GRAPH_STATE"))
                            and all(c.graph_safe for c in self.cfg["ensemble"].components))
         sg_on = sg_on and kcap > 1
         # #382: an atom faster than _RUNAWAY_STEP per step, read with the skin check at each sync (vmax). A chunk whose
@@ -998,13 +1025,17 @@ class _BatchedMDRun:
         replay_to = 0
         while b.step < steps:
             k = 1
-            if speculate and not single and b.step >= replay_to:
+            # a step with a Monte-Carlo move (#503) is taken alone and eagerly (it evaluates trial geometries)
+            move = self.movers is not None and any(c.moves_at(b.step + 1) for c in self.movers)
+            if speculate and not single and b.step >= replay_to and not move:
                 k = min(plan_k, sync_max, steps - b.step)
                 k = min(k, kcap)
                 if self.cfg["callback"] is not None:  # callbacks sync anyway: end chunks there, on verified steps
                     k = min(k, log_every - b.step % log_every)
+                if self.movers is not None:  # end the chunk before the next move
+                    k = min(k, min(c.next_move(b.step + 1) for c in self.movers) - b.step - 1)
             single = False
-            if k == 1 and sg_on and graph_single:
+            if k == 1 and sg_on and graph_single and not move:
                 # one step on the captured graphs, the sync before its evaluation as in the eager single step below,
                 # but with the whole integrator half in a graph launch; a rebuild (the step's skin bound is out) is
                 # done right here from the positions the graph just produced (no undo, no second integrator half)
@@ -1067,7 +1098,7 @@ class _BatchedMDRun:
                 b.bad = None
             if k == 1:  # one step, one sync
                 rng_before_step = b.gen.get_state()
-                eval_before_step = (b.energy, b.forces, b.W, b.volume) if self.varies_cell else None
+                eval_before_step = (b.energy, b.forces, b.W, b.volume.clone()) if self.varies_cell else None
                 b.x0.copy_(b.pos)
                 _keep_lo(b)
                 b.v0.copy_(b.vel)
@@ -1414,6 +1445,9 @@ class _BatchedMDRun:
             row = torch.cat([row, stress.reshape(b.S, 9)], 1)
         if self.cfg.get("hma") is not None:
             row = torch.cat([row, self.cfg["hma"].columns(b, self.cfg["kB"], self.cfg["GPa"])], 1)
+        bath = self.cfg["ensemble"].thermostat
+        if isinstance(bath, AdaptiveQTB):
+            row = torch.cat([row, bath.deviation(b)[:, None]], 1)
         if b.pos_lo is not None:  # float32 state (Metal): the energy columns are summed in float64 on the host
             ke = 0.5 * b.mass * (b.vel * b.vel).sum(1)
             atoms = ke[None] if b.node_energy is None else torch.stack([ke, b.node_energy])
@@ -1498,7 +1532,14 @@ class _BatchedMDRun:
             if stress is not None:
                 props["stress"] = stress
             at.calc = SinglePointCalculator(at, **props)
-        log = _log_array(it.log, self.cfg["log_stress"], self.cfg.get("hma") is not None)
+        bath = self.cfg["ensemble"].thermostat
+        if isinstance(bath, RestartableBath):
+            at.info.pop(bath.restart_key, None)
+            if not failed and self.cfg["hash_noise"] and len(self.cfg["ensemble"].components) == 1:
+                at.info[bath.restart_key] = bath.restart_record(it, self.cfg["timestep"], self.cfg["seed"],
+                                                               self.cfg["fix_com"])
+        log = _log_array(it.log, self.cfg["log_stress"], self.cfg.get("hma") is not None,
+                         isinstance(bath, AdaptiveQTB))
         traj = np.stack(it.frames) if it.frames else None
         self.results[it.index] = MDResult(
             at,
@@ -1677,7 +1718,8 @@ def _host_row(b, row, atoms, ext, kB):
 
 
 def _clone_state(comp_state):
-    return [{k: v.clone() for k, v in st.items()} for st in comp_state]
+    return [BathState(st) if isinstance(st, BathState) else {k: v.clone() for k, v in st.items()}
+            for st in comp_state]
 
 
 class _Runaway(RuntimeError):

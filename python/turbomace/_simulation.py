@@ -51,14 +51,15 @@ class _SimulationConfig:
         if self._resolved_model is None:
             model = self.model
             if not hasattr(model, "compute_torch") and not hasattr(model, "_batched_evaluator"):
-                if self.domains is not None:
+                if self.domains is not None and isinstance(model, (str, os.PathLike)):
                     from .domain_decomposition.execution import _device, _model
 
                     model = _model(model, _device() if device is None else device)
                 else:
-                    from .model import as_model
+                    from .model import resolve_potential
 
-                    model = as_model(model)
+                    model = resolve_potential(model, type(self).__name__,
+                                              needs=("compute_torch", "_batched_evaluator"))
             if getattr(model, "is_hip", False) and not self._hip_host_compute:
                 raise NotImplementedError("HIP MD/relaxation drivers are not implemented; use the ASE "
                                           "calculator for host-driven simulations")

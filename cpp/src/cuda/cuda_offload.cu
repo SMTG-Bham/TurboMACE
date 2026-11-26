@@ -265,7 +265,36 @@ namespace {
 void* hk_pinned_alloc(size_t bytes, int device, unsigned flags = cudaHostRegisterDefault);
 }  // namespace
 
+// chunk of the progressive registration of the offload's host buffer (TM_H_CHUNKED; as the host keep: a registration
+// stalls kernel launches meanwhile). TM_H_CHUNK_KB: another size (tests: many chunks on a small buffer)
+static size_t h_chunk_bytes() {
+  static const size_t v = [] {
+    const char* e = std::getenv("TM_H_CHUNK_KB");
+    const long long kb = e && *e ? std::atoll(e) : 0;
+    return kb > 0 ? ((size_t(kb) << 10) + 4095) / 4096 * 4096 : size_t(128) << 20;
+  }();
+  return v;
+}
+
 void CudaEngineImpl::h_release_pinned() {
+  if (h_prog.joinable()) {
+    h_prog_stop = true;
+    h_prog.join();
+  }
+  if (h_chunked) {
+    if (env_flag("TM_DEBUG"))
+      fprintf(stderr, "host offload: chunks touched in %.2f s, registered in %.2f s; copies waited %.2f s\n", h_touch_s,
+              h_reg_s, h_wait_s);
+    for (const auto& r : h_regs) cudaHostUnregister(r.first);
+    (void)cudaGetLastError();
+    h_regs.clear();
+    std::free(h_host);
+    h_chunked = false;
+    h_ready = 0;
+    h_host = nullptr;
+    h_host_reg = false;
+    return;
+  }
   if (h_host_reg) {
     cudaHostUnregister(h_host);
     std::free(h_host);
@@ -312,6 +341,57 @@ bool CudaEngineImpl::h_ensure_host(int64_t bytes) {
   // the first call with cudaHostAlloc; TM_H_ALLOC=1 keeps cudaHostAlloc (A/B)
   static const bool old_alloc = env_flag("TM_H_ALLOC");
   const size_t abytes = std::max<size_t>(size_t(bytes), 16);
+  static const bool chunked = env_on("TM_H_CHUNKED");  // (default on, #499/#500; 0: one allocation before the call)
+  int host_ptr_ok = 0;  // kernels may read registered memory at its host address (no per-chunk device pointers)
+  if (chunked) (void)cudaDeviceGetAttribute(&host_ptr_ok, cudaDevAttrCanUseHostPointerForRegisteredMem, device);
+  if (chunked && !old_alloc && host_ptr_ok && abytes > 2 * h_chunk_bytes() && posix_memalign(&p, size_t(2) << 20, abytes) == 0) {
+#ifdef MADV_HUGEPAGE
+    madvise(p, abytes, MADV_HUGEPAGE);
+#endif
+    h_host = h_host_dev = static_cast<fp*>(p);
+    h_host_n = n;
+    h_host_reg = true;
+    h_chunked = true;
+    h_regs.clear();
+    h_ready = 0;
+    h_prog_stop = h_prog_failed = false;
+    h_touch_s = h_reg_s = h_wait_s = 0;
+    const int dev = device;
+    h_prog = std::thread([this, p, abytes, dev] {
+      (void)cudaSetDevice(dev);
+      using clk = std::chrono::steady_clock;
+      const unsigned hw = std::max(1u, std::thread::hardware_concurrency());
+      const size_t nt = std::max<size_t>(1, std::min<size_t>(16, hw > 1 ? hw - 1 : 1));
+      for (size_t off = 0; off < abytes && !h_prog_stop.load();) {
+        const size_t m = std::min(h_chunk_bytes(), abytes - off);
+        char* const c = static_cast<char*>(p) + off;
+        const auto t0 = clk::now();
+        const size_t step = (m / nt + 4095) / 4096 * 4096;
+        std::vector<std::thread> th;
+        for (size_t k = 0; k < nt; ++k)
+          th.emplace_back([=] {
+            const size_t a = std::min(m, k * step), b = std::min(m, a + step);
+            if (b > a) std::memset(c + a, 0, b - a);
+          });
+        for (auto& t : th) t.join();
+        const auto t1 = clk::now();
+        h_touch_s += std::chrono::duration<double>(t1 - t0).count();
+        if (cudaHostRegister(c, m, cudaHostRegisterMapped) != cudaSuccess) {
+          (void)cudaGetLastError();
+          h_prog_failed = true;
+          break;
+        }
+        h_reg_s += std::chrono::duration<double>(clk::now() - t1).count();
+        h_regs.emplace_back(c, m);
+        off += m;
+        h_ready.store(off);
+      }
+      h_ready.store(abytes);
+    });
+    stale_graph();
+    return true;
+  }
+  p = nullptr;
   bool reg = false;
   if (!old_alloc) {
     p = hk_pinned_alloc(abytes, device, cudaHostRegisterMapped);
@@ -369,9 +449,31 @@ void CudaEngineImpl::h_copy(size_t k) {
   }
   CK(cudaEventRecord(h_ev[2 * k], stream));
   CK(cudaStreamWaitEvent(h_stream, h_ev[2 * k], 0));
-  CK(cudaMemcpyAsync(h_host + h.host_off, data_fwd[size_t(h.v)],
-                     size_t(g.N * values[size_t(h.v)].width()) * sizeof(fp), cudaMemcpyDeviceToHost, h_stream));
+  const size_t bytes = size_t(g.N * values[size_t(h.v)].width()) * sizeof(fp);
+  if (!h_chunked) {
+    CK(cudaMemcpyAsync(h_host + h.host_off, data_fwd[size_t(h.v)], bytes, cudaMemcpyDeviceToHost, h_stream));
+  } else {  // one copy per registered chunk (a copy may not span two registrations), each once its chunk is ready
+    const size_t off0 = size_t(h.host_off) * sizeof(fp);
+    char* const dst = reinterpret_cast<char*>(h_host + h.host_off);
+    const char* const src = reinterpret_cast<const char*>(data_fwd[size_t(h.v)]);
+    for (size_t done = 0; done < bytes;) {
+      const size_t m = std::min(bytes - done, h_chunk_bytes() - (off0 + done) % h_chunk_bytes());
+      h_wait(off0 + done + m);
+      CK(cudaMemcpyAsync(dst + done, src + done, m, cudaMemcpyDeviceToHost, h_stream));
+      done += m;
+    }
+  }
   CK(cudaEventRecord(h_ev[2 * k + 1], h_stream));
+}
+
+void CudaEngineImpl::h_wait(size_t end_bytes) {
+  if (!h_chunked) return;
+  if (h_ready.load() < end_bytes) {
+    const auto t0 = std::chrono::steady_clock::now();
+    while (h_ready.load() < end_bytes) std::this_thread::sleep_for(std::chrono::microseconds(50));
+    h_wait_s += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+  }
+  if (h_prog_failed.load()) throw cuda_detail::OutOfMemory("host offload: registering the pinned host buffer failed");
 }
 
 void CudaEngineImpl::h_store(int op) {
@@ -390,6 +492,7 @@ void CudaEngineImpl::h_store_value(int v) {
 }
 
 void CudaEngineImpl::h_begin(int /*k*/) {
+  h_wait(h_host_n * sizeof(fp));  // (k_hc_copy reads the host buffer from here on)
   CK(cudaMemsetAsync(h_slot.p, 0xff, size_t(g.N) * sizeof(int32_t), stream));
   CK(cudaMemsetAsync(h_owner.p, 0xff, size_t(h_cap + 1) * sizeof(int32_t), stream));
   CK(cudaMemsetAsync(h_stamp.p, 0xff, size_t(h_cap + 1) * sizeof(int32_t), stream));

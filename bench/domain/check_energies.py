@@ -6,8 +6,8 @@ potential energy at every log step, and its Langevin noise is hashed from atom i
 follow the same trajectory on any number of ranks, in any memory mode, up to summation order. Runs are grouped by
 atom count (one SrTiO3 supercell each); each run's energy at every step it shares with the reference (the 1-GPU run
 of that structure, else its smallest GPU count) may differ by at most ``--tol`` eV per atom. On the Sulis set
-(sulis-dd-2026-11, MACE-OMAT-0 medium fp32, 40 MD steps) the largest difference over 1-9 GPUs and every mode is
-2.9e-9 eV/atom (rounding); a halo or exchange error moves boundary atoms and shows as a far larger difference.
+(sulis-dd-2026-11, MACE-OMAT-0 medium fp32, 40 MD steps) the largest difference over 1-30 GPUs and every mode is
+3.0e-9 eV/atom (rounding); a halo or exchange error moves boundary atoms and shows as a far larger difference.
 
 ``--require 1,3,6,9``: also fail unless some structure has passing runs on every one of those GPU counts.
 Exit status 1 when a check fails."""

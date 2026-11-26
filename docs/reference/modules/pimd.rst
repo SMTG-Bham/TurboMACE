@@ -14,25 +14,34 @@ Not part of the top-level namespace (#101); import them from their submodules.
 
 .. autosummary::
 
-   turbomace.pimd.state.RingPolymerState
-   turbomace.pimd.state.resolve_masses
-   turbomace.pimd.forces.BeadForces
-   turbomace.pimd.normal_modes.transform
-   turbomace.pimd.normal_modes.frequencies
-   turbomace.pimd.normal_modes.free_ring_coefficients
-   turbomace.pimd.normal_modes.free_ring_step
-   turbomace.pimd.thermostats.thermostat_from_dict
-   turbomace.pimd.config.PIMDConfig
-   turbomace.pimd.checkpoint.latest
-   turbomace.pimd.estimators.FIELDS
-   turbomace.pimd.analysis.mbar
-   turbomace.pimd.analysis.wham
-   turbomace.pimd.analysis.overlap_matrix
-   turbomace.pimd.analysis.harmonic_bias
-   turbomace.pimd.umbrella.PROTON_TRANSFER_TEMPLATE
-   turbomace.pimd.isotopes.mass_path
-   turbomace.pimd.rpmd.autocorrelation
-   turbomace.pimd.noise.stage_seed
+   state.RingPolymerState
+   state.resolve_masses
+   forces.BeadForces
+   normal_modes.transform
+   normal_modes.frequencies
+   normal_modes.free_ring_coefficients
+   normal_modes.free_ring_step
+   eco.eco_fit
+   eco.EcoFit
+   eco.reduced_cutoff
+   thermostats.thermostat_from_dict
+   barostat.barostat_from_dict
+   instanton.bead_hessians
+   config.PIMDConfig
+   checkpoint.latest
+   estimators.FIELDS
+   estimators.kinetic_cv_tensors
+   estimators.bond_frame
+   analysis.mbar
+   analysis.wham
+   analysis.overlap_matrix
+   analysis.harmonic_bias
+   umbrella.PROTON_TRANSFER_TEMPLATE
+   isotopes.mass_path
+   rpmd.autocorrelation
+   rpmd.langevin_kernel
+   rpmd.deconvolve
+   noise.stage_seed
 
 turbomace.units
 ---------------

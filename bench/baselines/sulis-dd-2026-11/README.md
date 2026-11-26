@@ -1,14 +1,18 @@
-<!-- Copied from the run notes (build/sulis/dd/REPORT.md) when the set was archived, 20 Nov 2026. The records are in records.jsonl; manifest.json lists the jobs and builds. -->
+<!-- Copied from the run notes (build/sulis/dd/REPORT.md) when the set was archived, 20 Nov 2026, and again with the 12-30 GPU runs, 26 Nov 2026. The records are in records.jsonl; manifest.json lists the jobs and builds. Figure names refer to bench/domain/figs, drawn by plot_scale30.py, plot_nodes.py, plot_fixed_modes.py and plot_fixed.py. -->
 
 # #120 domain-decomposition scaling on Sulis (A100-PCIe 40 GB, 3 per node, InfiniBand 100 Gb/s)
 
 **Setup**
 - Model and system: MACE-OMAT-0 medium fp32, SrTiO3, NVT Langevin, 2 fs, skin 0.5 Å.
 - Rate: measured from step 10 to the last log, with rebuilds included.
-- Runs: a first pass on 15–16 Nov 2026 (jobs 2285732–2285763, each case its own job, the engine
+- Runs: a first pass on 15–16 Nov 2026 (jobs 2285732–2285763, account su002-smtg, each case its own job, the engine
   choosing its own memory settings), follow-ups on 16–17 Nov (hang fix, NCCL transports, halo overlap, ghost rows,
   capacity), and on 18–19 Nov the scaling and capacity again in **fixed memory modes**, with host offload and the
-  counts-only graph under a halo. The 18–19 Nov sections come first below; the first pass follows them.
+  counts-only graph under a halo; the 6- and 9-GPU scaling points were rerun on 23 Nov (jobs 2295043/4). On 24–26 Nov
+  the same series ran on 12 to 30 GPUs (4 to 10 nodes; jobs 2297407–13), the capacity search on 1 to 30 GPUs (jobs
+  2297418–24) and an overlap test on one node (job 2297806). su002-smtg's SulisGPU hours ran out on 23 Nov, so those
+  ran on the low-priority pool (account su002-gpulowpri, partition gpulowpri; same nodes, same priority tier, so the
+  timings are comparable). The 18–26 Nov sections come first below; the first pass follows them.
 - NCCL transport: `NET/IB` on mlx5_0, with GPU Direct RDMA disabled.
 
 **Caveat: 40 GB GPUs over PCIe, no NVLink.** Compare these with #120's 40 GB rows, not its 80 GB 29k row:
@@ -25,23 +29,31 @@ Our 1- and 2-GPU rates are 8–12% slower than those in absolute terms. The 1→
 | 345k | 95% | 94% |
 | 2.0M | 92% | 91% |
 
-Each case of the first pass ran once; the 18–19 Nov runs repeat the 1–3 GPU cases three times.
+Each case of the first pass ran once; the 18–19 Nov runs repeat the 1–3 GPU cases three times, and the 23–26 Nov
+runs every case on 6 to 30 GPUs three times.
 
-## Status, 20 Nov
+## Status, 26 Nov
 
 | | Result |
 |---|---|
-| Strong scaling, 6.66M atoms (tiled) | 99.5% at 2 GPUs, 99.7% at 3, **97.4% at 9** |
-| Strong scaling, 345k atoms (untiled) | 91.9% at 2 GPUs, 94.9% at 3, 77.1% at 9 |
-| Weak scaling, 1M atoms/GPU (tiled-keep) | 94.4% at 2 GPUs, 93.4% at 3, 91.3% at 9 |
-| Weak scaling, 170k atoms/GPU (untiled) | 91.4% at 2 GPUs, 94.5% at 3 |
-| Capacity per 40 GB A100 | 6.84M atoms tiled; 8.64M with host offload; **10.5M** with offload and the counts-only graph (1 GPU); 9.56M per GPU on 3 |
-| Capacity per GPU with more GPUs | tiled and offload 96–99% of 1 GPU up to 9 GPUs (3 nodes) |
-| Energies across GPU counts | 345k atoms on 1, 2, 3, 9 GPUs agree to 2e-10 (1.5e-9 eV/atom); repeats bit-identical |
-| Missing | every 6-GPU scaling point and weak 170k at 9 GPUs (start-up failures, reruns 2295043/4 queued for 22 Nov) |
+| Strong scaling, 6.66M atoms (tiled) | 99.7% at 3 GPUs, 97.5% at 9, 95.6% at 12, **98.7% at 30** (10 nodes, 222k atoms/GPU; 29.6× one GPU) |
+| Strong scaling, 2.03M atoms (tiled) | 93.5% at 30 GPUs against 12 (no run below 12 GPUs) |
+| Strong scaling, 345k atoms (untiled) | 94.9% at 3 GPUs, 76.9% at 9, 70.7% at 12, 52.2% at 24 (14.4k atoms/GPU), 45.9% at 30 (13.8×) |
+| Weak scaling, 1M atoms/GPU (tiled-keep) | 93.4% at 3 GPUs, 91.6% at 9, 87.3–90.5% from 12 to 30 (87.3% at 30, 30.1M atoms) |
+| Weak scaling, 1M atoms/GPU (tiled, recompute) | 91.2–95.0% from 12 to 30 GPUs (92.0% at 30) |
+| Weak scaling, 170k atoms/GPU (untiled) | 94.5% at 3 GPUs, 87.9% at 9, 84.9–88.1% from 12 to 30 (85.9% at 30) |
+| Against #120's targets | strong ≥90% at 170k atoms/GPU: met (6.66M at 222k/GPU, 98.7%); strong ≥70% at 15k/GPU: **not met** (345k at 14.4k/GPU, 52.2%); weak ≥95%: **not met** (85–92% from 12 GPUs) |
+| Across nodes | the halo is hidden inside a node (under 0.4% of the step at 345k and 170k/GPU) but not over InfiniBand: at 345k about 15 ms per step stays exposed at every count from 6 to 30 GPUs, 10% of the step at 6 and 30% at 30; 6–9% at 170k/GPU, up to 7% for the tiled series |
+| 2-GPU dip (170k weak, 345k strong) | explained: cutting each rank's rows into interior and boundary tiles costs 13.6 ms per step at 2 GPUs and nothing at 3, so the overlap gains nothing at 2 (job 2297806) |
+| Bumps from 12 GPUs on | grids that cut an axis in 2 (12, 18, 24, 30 GPUs) run slower and expose more halo than 15, 21 and 27; grid-shape test 2307082 queued |
+| Capacity per 40 GB A100 | 6.84M atoms tiled; 8.64M with host offload; **10.5M** with offload and the counts-only graph (1 GPU) |
+| Capacity with more GPUs | **270M atoms on 30 GPUs** with offload and the counts-only graph (9.0M/GPU), 180M tiled (6.0M/GPU), 12.0M untiled; 82–88% of 30 × one GPU |
+| Energies across GPU counts | the same structure on 1 to 30 GPUs agrees to 3e-9 eV/atom (345k and 2.03M, 1–30 GPUs; 6.66M, 6–30); every repeat bit-identical; `check_energies.py --require 1,3,...,30` passes |
 
-Figures: `figs/scaling_fixed.png` (strong and weak), `figs/capacity_fixed.png`, `figs/gap.png` (where the gap to ideal
-goes at 3 GPUs). The code is on `sulis-dev` (pushed 18 Nov): halo overlap `f69c932`–`0fddb1c` (formerly one commit,
+Figures: `figs/scale30.png` (efficiency and exposed halo, strong and weak, 1–30 GPUs), `figs/speedup30.png` (the same
+as speed-up on log-log axes), `figs/capacity30.png`, `figs/overlap_ab.png` (the one-node overlap test); for 1–9 GPUs
+`figs/scaling_fixed.png`, `figs/nodes.png` (one node against two and three), `figs/capacity_fixed.png` and
+`figs/gap.png` (where the gap to ideal goes at 3 GPUs). `plot_scale30.py` draws the 1–30 GPU figures from the logs. The code is on `sulis-dev` (pushed 18 Nov): halo overlap `f69c932`–`0fddb1c` (formerly one commit,
 63998ed), host offload with a halo `e9779b7`–`3f2ad90`, counts-only graph for domains `d041a8d`–`b270bf9`.
 
 ## Fixed memory modes (18 Nov)
@@ -74,70 +86,176 @@ switching.
 Recomputing per tile is 83% of the 31%; rebuilding edges per tile 3–5%. tiled-keep fits up to 1.25M atoms on one
 GPU (fails at 1.31M, job 2293544); the 9-GPU weak run, ~1.2M rows per GPU with ghosts, fitted.
 
-## Scaling in fixed modes (jobs 2292630/1, 2292731/2, 2292633; 18 Nov)
+## Scaling in fixed modes (jobs 2292630/1, 2292731/2, 2295043/4; 18–23 Nov)
 
-Build `hx-site-w` (halo overlap), `TM_HALO_OVERLAP=1`, copy-engine P2P inside a node, 40 MD steps (30 timed). 1–3 GPUs:
-means of 3 repeats (spread under 2%); 9 GPUs: one run. Efficiency for weak scaling is per-GPU throughput against 1 GPU.
+Build `hx-site-w` (halo overlap), `TM_HALO_OVERLAP=1`, copy-engine P2P inside a node, 40 MD steps (30 timed). Every
+point is the mean of 3 repeats: 1–3 GPUs from 2292630/1 and 2292731/2 (spread under 2%), 6 and 9 GPUs from 2295043/4
+(23 Nov, spread under 0.6%). The single 9-GPU run of 18 Nov (2292633) agrees with the 9-GPU means within 0.3%.
+Efficiency for weak scaling is per-GPU throughput against 1 GPU.
 
 **Strong scaling**
 
-| Atoms | Mode | 1 GPU | 2 GPUs | 3 GPUs | 9 GPUs (3 nodes) |
-|---|---|---|---|---|---|
-| 344,605 | untiled | 753.4 ms | 409.8 ms (91.9%) | 264.6 ms (94.9%) | 108.6 ms (77.1%) |
-| 6,655,000 | tiled | 23,958 ms | 12,040 ms (99.5%) | 8,006 ms (99.7%) | 2,733 ms (97.4%) |
+| Atoms | Mode | 1 GPU | 2 GPUs | 3 GPUs | 6 GPUs (2 nodes) | 9 GPUs (3 nodes) |
+|---|---|---|---|---|---|---|
+| 344,605 | untiled | 753.4 ms | 409.8 ms (91.9%) | 264.6 ms (94.9%) | 149.5 ms (84.0%) | 108.9 ms (76.9%) |
+| 6,655,000 | tiled | 23,958 ms | 12,040 ms (99.5%) | 8,006 ms (99.7%) | 4,063 ms (98.3%) | 2,730 ms (97.5%) |
 
 **Weak scaling**
 
-| Series | Mode | 1 GPU | 2 GPUs | 3 GPUs | 9 GPUs |
-|---|---|---|---|---|---|
-| 170k atoms/GPU | untiled | 355.6 ms | 409.3 ms (91.4%) | 397.6 ms (94.5%) | rerun queued |
-| 1M atoms/GPU | tiled-keep | 2,661 ms | 2,929 ms (94.4%) | 2,884 ms (93.4%) | 2,941 ms (91.3%) |
-| 1M atoms/GPU | tiled (job 2293307/2293317/8) | 3,434 ms | — | 3,532 ms (98.5%) | 3,616 ms (95.8%); 6 GPUs 3,653 ms (95.6%) |
+| Series | Mode | 1 GPU | 2 GPUs | 3 GPUs | 6 GPUs (2 nodes) | 9 GPUs (3 nodes) |
+|---|---|---|---|---|---|---|
+| 170k atoms/GPU | untiled | 355.6 ms | 409.3 ms (91.4%) | 397.6 ms (94.5%) | 413.5 ms (89.8%) | 412.5 ms (87.9%) |
+| 1M atoms/GPU | tiled-keep | 2,661 ms | 2,929 ms (94.4%) | 2,884 ms (93.4%) | 2,942 ms (92.0%) | 2,932 ms (91.6%) |
+| 1M atoms/GPU | tiled (job 2293307/2293317/8, one run each) | 3,434 ms | — | 3,532 ms (98.5%) | 3,653 ms (95.6%) | 3,616 ms (95.8%) |
+
+At 9 GPUs: 3.17M atom-steps/s at 345k, 2.44M at 6.66M, 3.65M weak 170k, 3.02M weak 1M (tiled-keep). Peak memory of
+rank 0 at 6/9 GPUs: 0.29/0.21 GiB (345k), 3.82/2.72 (6.66M), 0.73/0.72 (170k/GPU), 3.38/3.35 (1M/GPU).
 
 - The fixed modes removed the superlinear points: strong scaling is now at or below ideal everywhere.
-- The 6.66M strong series stays above 97% to 9 GPUs: the halo is a small part of its step.
-- **345k on 9 GPUs (77%):** the step is 108.6 ms against an ideal 83.7 ms. 14.5 ms of the 24.9 ms gap is forward
-  halo left exposed (`TM_HALO_TIME`, every rank 13–15 ms; the backward return is fully hidden). Each rank holds
-  38k atoms in a 160 × 53 × 53 Å column (1x3x3) with a 6.5 Å halo on four sides, so ghosts are 52% of its owned atoms;
-  the transfer takes ~43 ms per step across InfiniBand (~4 GB/s both ways), more than the interior rows' forward work
-  can cover. The other ~10 ms are per-step costs that do not shrink with the domain (the integrator, all-reduces,
-  rebuilds and ghost updates: ~6 ms in the first pass's split). On 3 GPUs (one node, 115k atoms per GPU, 23% ghosts)
-  the exposed halo is 0.3–0.8 ms and the efficiency 94.9%; 6.66M on 9 GPUs leaves 54–124 ms of a 2,733 ms step
-  exposed. 38k atoms per GPU at 77% is above the target of 70% at 15k atoms per GPU.
+- The 6.66M strong series stays above 97% to 9 GPUs (98.3% at 6): the halo is a small part of its step.
+- **345k on 6 and 9 GPUs (84%, 77%):** the step is 149.5 ms against an ideal 125.6 ms on 6 GPUs and 108.9 ms against
+  83.7 ms on 9. Forward halo left exposed (`TM_HALO_TIME`, rank means; the backward return is fully hidden) is 15.2 ms
+  of the 24.0 ms gap on 6 GPUs (every rank 13.8–15.9 ms) and 14.6 ms of the 25.2 ms gap on 9 (13.7–15.0 ms). On 9
+  GPUs each rank holds 38k atoms in a 160 × 53 × 53 Å column (1x3x3) with a 6.5 Å halo on four sides, so ghosts are
+  52% of its owned atoms; the transfer takes ~43 ms per step across InfiniBand (~4 GB/s both ways), more than the
+  interior rows' forward work can cover. The other 9–11 ms are per-step costs that do not shrink with the domain (the
+  integrator, all-reduces, rebuilds and ghost updates: ~6 ms in the first pass's split). On 3 GPUs (one node, 115k
+  atoms per GPU, 23% ghosts) the exposed halo is 0.3–0.8 ms and the efficiency 94.9%. 38k atoms per GPU at 77% is
+  above the target of 70% at 15k atoms per GPU.
 - **The two weak 1M series** run the same system in two modes. tiled-keep is what the engine chooses by itself at
   this size (layer outputs kept for the backward pass); recompute is what the largest systems need (it fits ~6.8M
-  atoms per GPU against ~1.25M). Recompute scales better (95.8% at 9 GPUs against 91.3%) only because its step is
+  atoms per GPU against ~1.25M). Recompute scales better (95.8% at 9 GPUs against 91.6%) only because its step is
   ~30% longer, so the same halo and per-step costs are a smaller share of it. tiled-keep is faster at every GPU
-  count: 2,661 against 3,434 ms on 1 GPU, 2,941 against 3,616 ms on 9 (3.0M against 2.45M atom-steps/s). Efficiency
+  count: 2,661 against 3,434 ms on 1 GPU, 2,932 against 3,616 ms on 9 (3.02M against 2.45M atom-steps/s). Efficiency
   alone rewards a slower baseline, so both are reported.
-- **Weak 170k dips at 2 GPUs** (91.4%, against 94.5% at 3) in all three repeats (404–415 ms against 397–399 ms). The
-  halo is fully hidden at both (0.01–0.04 ms per step exposed), and without the overlap the first pass ran 2 GPUs at
-  the same 408 ms, so the extra ~35 ms per step (against ~22 ms at 3 GPUs) is not the exchange. Profile (job
-  2295797): the overlap runs each rank's owned rows as an interior and a boundary tile, and that cut costs ~9 ms per
-  step at this size (2 GPUs in the same order without the overlap: 404.1 -> 413.0 ms; one GPU in tiles of the 2-GPU
-  interior size: 356.1 -> 367.5 ms), about half the 18.2 ms exchange it hides. On 3 GPUs the exchange is 24-34 ms
-  per rank and the cut ~1 ms (416.2 -> 417.4 ms), so the overlap gains ~19 ms. The rest of the 2-GPU gap is each
-  rank's engine: 378.8 ms against 367 ms for its 172k owned atoms at the 1-GPU rate (ghost rows in the first
-  layer).
+- **Weak 170k across nodes (89.8% at 6 GPUs, 87.9% at 9):** inside a node the halo is hidden (0.01 ms per step
+  exposed at 2–3 GPUs); across nodes 23.9 ms (6 GPUs) and 30.7 ms (9) per step are exposed (rank means; slowest rank
+  26.2 and 32.9 ms). Against the 1-GPU step scaled to each run's atoms per GPU (371.5 and 362.7 ms), the step is
+  42.0 ms over on 6 GPUs and 49.8 ms on 9: the exposed halo plus 18–19 ms, close to the 22 ms excess at 3 GPUs on one
+  node (397.6 against 375.6 ms; the overlap test below splits the one-node costs). Crossing nodes adds the exchange
+  and nothing else measurable.
+- **The tiled series across nodes** (6.66M strong, 1M weak) wait 2–5% of the step on the halo at 6 and 9 GPUs
+  (`figs/nodes.png` (b); 6.66M: 81–168 ms per rank on 6 GPUs, 39–142 ms on 9), but the waits include time spent on
+  slower neighbours: on 6 GPUs the 6.66M step is only 70 ms over ideal (4,063 against 3,993 ms) while its ranks wait
+  108 ms on average, so their own work (3,955 ms) is 1% under ideal and the spread of waits between ranks is mostly
+  imbalance, not exchange.
+- **Weak 170k dips at 2 GPUs** (91.4%, against 94.5% at 3) in all three repeats (404–415 ms against 397–399 ms), and
+  345k strong the same way (91.9% against 94.9%). The halo is fully hidden at both (0.01–0.04 ms per step exposed),
+  yet the step is no shorter than with the overlap off. The overlap test below (job 2297806) explains it: cutting each
+  rank's owned rows into an interior and a boundary tile, which the overlap needs, costs 13.6 ms per step at 2 GPUs and
+  nothing at 3, so at 2 GPUs it uses up the 18 ms exchange it hides.
 
 **Failures:** 2292632 (6 GPUs, 2 nodes): every case failed at start-up, torch.distributed's 10-minute rendezvous
 timeout ("client socket has timed out ... trying to connect to (gpu008, 32635)"), until the 45-minute limit.
-2292633 (9 GPUs): weak 170k failed the same way, the other cases ran. `scale_rerun.slurm` (19 Nov) warms every rank
-up before the first case, keeps each case's full log and retries a failed case once: jobs 2295043/4, expected 22 Nov.
+2292633 (9 GPUs): weak 170k failed the same way, the other cases ran. `slurm/scale.slurm` (19 Nov) warms every rank
+up before the first case, keeps each case's full log and retries a failed case once. Its jobs 2295043/4 (23 Nov) had
+no rendezvous timeouts (imports took 13 s on both 6-GPU nodes; 72, 42 and 2 s on the three 9-GPU nodes). One case
+failed and passed on its retry: 6 GPUs, 6.66M, repeat 1, where an NCCL connection to a peer on rank 0's own node
+(gpu014) was reset at the case's first all-reduce, 5 s in (cause not found). `slurm/scale.slurm` exits 0 whatever its
+cases return, so the per-case `rc` lines in its log, not the job state, are the record.
 
 **Energies across GPU counts.** `dd.py` records the potential energy at each log step; the noise is hashed from atom
 ids, so the trajectories match up to rounding. Strong 345k, potential energy (eV):
 
-| Step | 1 GPU | 2 GPUs | 3 GPUs | 9 GPUs | Largest difference |
-|---|---|---|---|---|---|
-| 10 | −2,744,914.962303 | .962247 | .962087 | .961783 | 5.2e-4 (1.9e-10 relative) |
-| 40 | −2,742,093.624318 | .624282 | .624236 | .624328 | 9.2e-5 |
+| Step | 1 GPU | 2 GPUs | 3 GPUs | 6 GPUs | 9 GPUs | Largest difference |
+|---|---|---|---|---|---|---|
+| 10 | −2,744,914.962303 | .962247 | .962087 | .962053 | .961783 | 5.2e-4 (1.9e-10 relative) |
+| 40 | −2,742,093.624318 | .624282 | .624236 | .624140 | .624328 | 1.9e-4 (6.9e-11 relative) |
 
-The three repeats of every case are bit-identical, across jobs and nodes. The GPU counts differ by summation order
-only, with no drift over 40 steps. Checked over every record with
-`python bench/domain/check_energies.py bench/baselines/sulis-dd-2026-11/records.jsonl --require 1,3,6,9`
-(limit 1e-8 eV/atom): 2,026,120 atoms on 1, 3, 6 and 9 GPUs agree to 5.8e-10 eV/atom, every structure and mode to
-2.9e-9.
+The three repeats of every case are bit-identical, across jobs and nodes, and the 9-GPU reruns reproduce the energies
+of the 18 Nov 9-GPU run (2292633) bit for bit (345k, 6.66M, 1M). The GPU counts differ by summation order only, with
+no drift over 40 steps.
+
+To 30 GPUs (2297407–13), the largest difference from the reference at any logged step (10, 20, 30, 40):
+
+| Structure | GPU counts | Reference | Largest difference | Per atom | Relative |
+|---|---|---|---|---|---|
+| 345k atoms | 1–30 (12 counts) | 1 GPU | 1.05e-3 eV (18 GPUs; 2.1e-4 to 7.0e-4 at 12–30 otherwise) | 3.0e-9 eV | 3.8e-10 |
+| 2.03M atoms | 1–30 (12 counts; tiled, offload and untiled runs of that supercell) | 1 GPU, tiled (2293307) | 1.42e-3 eV (24 GPUs) | 7.0e-10 eV | 8.8e-11 |
+| 6.66M atoms | 6–30 | 6 GPUs | 2.85e-3 eV | 4.3e-10 eV | 5.4e-11 |
+
+The differences do not grow with the GPU count, and all three repeats are bit-identical at every count in all six
+series (strong and weak). The 6.66M reference is 6 GPUs because the 18 Nov 1–3 GPU runs did not record energies.
+`bench/domain/check_energies.py` on the records with `--require 1,3,6,9,12,15,18,21,24,27,30` passes (345k and
+2.03M cover every count).
+
+## Scaling to 30 GPUs (jobs 2297407–13, 24–26 Nov)
+
+`slurm/scale.slurm` as for 6 and 9 GPUs (build `hx-site-w`, overlap on, copy-engine P2P, 40 steps with 30 timed, 3
+repeats interleaved), one job per GPU count on 4 to 10 nodes, low-priority pool. Two series are new: 2.03M strong
+(tiled) and 1M/GPU weak in recompute (`tiled`) mode in the same build. Repeats agree within 2%, except 345k at 18
+GPUs (69.2–72.5 ms, 4.7%) and 21 GPUs (58.3–60.2 ms, 3.4%). Grids are `choose_grid`'s (the most cube-like domains).
+
+**Strong scaling** (ms per step, efficiency against 1 GPU; 2.03M against 12 GPUs)
+
+| Atoms | 12 GPUs | 15 | 18 | 21 | 24 | 27 | 30 GPUs (10 nodes) |
+|---|---|---|---|---|---|---|---|
+| grid | 2x2x3 | 1x3x5 | 2x3x3 | 1x3x7 | 2x3x4 | 3x3x3 | 2x3x5 |
+| 344,605 (untiled) | 88.8 (70.7%) | 71.4 (70.3%) | 70.8 (59.1%) | 59.1 (60.7%) | 60.1 (52.2%) | 54.8 (50.9%) | 54.7 (45.9%) |
+| 2,026,120 (tiled) | 617.7 (100%) | 491.7 (100.5%) | 414.9 (99.2%) | 368.5 (95.8%) | 323.2 (95.6%) | 290.5 (94.5%) | 264.2 (93.5%) |
+| 6,655,000 (tiled) | 2,088 (95.6%) | 1,608 (99.3%) | 1,349 (98.6%) | 1,159 (98.4%) | 1,008 (99.0%)¹ | 900.7 (98.5%) | 809.1 (98.7%) |
+
+**Weak scaling** (per-GPU throughput against 1 GPU)
+
+| Series | 12 GPUs | 15 | 18 | 21 | 24 | 27 | 30 GPUs |
+|---|---|---|---|---|---|---|---|
+| 170k atoms/GPU, untiled | 424.4 (86.4%) | 420.6 (88.1%) | 424.0 (87.3%) | 424.5 (85.8%) | 428.3 (84.9%) | 419.6 (87.4%) | 434.1 (85.9%) |
+| 1M atoms/GPU, tiled-keep | 3,076 (88.9%) | 3,027 (89.7%) | 3,040 (89.3%) | 2,994 (90.5%) | 3,093 (88.7%) | 3,035 (89.2%) | 3,141 (87.3%) |
+| 1M atoms/GPU, tiled² | 3,842 (91.9%) | 3,769 (93.0%) | 3,805 (92.0%) | 3,682 (95.0%) | 3,882 (91.2%) | 3,800 (91.9%) | 3,846 (92.0%) |
+
+¹ Two runs: the third ran (rank 22 logged 1,007.1 ms) but rank 0's output was lost when the job ended (srun gave up
+its output 60 s into the job's shutdown). ² Against the 1-GPU recompute run of the host-offload jobs (2293307,
+`ho-site` build, one run); 12–30 GPUs are `hx-site-w`.
+
+At 30 GPUs: 8.23M atom-steps/s at 6.66M, 7.67M at 2.03M, 6.30M at 345k, 11.87M weak 170k, 9.60M weak 1M (tiled-keep),
+7.84M weak 1M (tiled). Peak memory of rank 0: 1.00, 0.36, 0.11, 0.76, 3.43 and 3.51 GiB.
+
+- **6.66M scales to 98.7% on 30 GPUs** (29.6× one GPU, 809 ms per step against an ideal 799). It is better from 15
+  GPUs on than at 12 (95.6%), where its exposed halo is 102 ms per step (4.9%) against 2–16 ms (0.2–1.2%) from 15 on.
+- **2.03M** holds 99–100% of its 12-GPU rate to 18 GPUs and 93.5–95.8% from 21, as its exposed halo rises from under
+  0.3% of the step (12–18 GPUs) to 3–5% (21–30; 67k atoms per GPU at 30).
+- **345k stops scaling at about 25 GPUs.** 11–17 ms of halo per step stays exposed at every count from 6 to 30 GPUs
+  (15.2 ms at 12, 16.5 ms at 30) while the ideal step falls to 25.1 ms at 30, so the halo is 30% of the 54.7 ms step
+  at 30 and 27 and 30 GPUs run at the same speed. At 24 GPUs (14.4k atoms per GPU) the efficiency is 52.2%, against
+  #120's target of 70% at 15k atoms per GPU.
+- **Weak scaling levels off at 85–92%** from 12 to 30 GPUs (#120's target is 95%). The exposed halo is 6–9% of the
+  step at 170k/GPU and 4–6% at 1M/GPU (tiled-keep). The weak systems are cubes of unit cells, so the atoms per GPU
+  vary by up to ±4% (975k–1,013k for "1M"); the efficiency is per-GPU throughput, which corrects for most of it.
+- **The bumps follow the grid.** The counts whose grid cuts an axis in 2 (12, 18, 24, 30) are slower than their
+  neighbours (15, 21, 27): at 345k, 18 GPUs is barely faster than 15 (70.8 against 71.4 ms) and 24 is slower than 21
+  (60.1 against 59.1 ms); at 1M/GPU, 21 GPUs (1x3x7) is the best point and 30 (2x3x5) the worst. Those grids expose
+  more halo (345k: 15.2–17.4 ms per step, against 10.7–14.5 ms on the others) although their ranks hold fewer ghosts
+  per owned atom (345k: 0.92 at 24 GPUs against 1.02 at 21). Possibly the same cause as the 2-GPU dip below: with 2
+  domains along an axis, a rank's two faces on it border the same rank. Load imbalance adds to some points (slowest
+  rank's own work up to 1.15× the mean, 170k/GPU at 24 GPUs, the lowest point of that series). Job 2307082
+  (`slurm/grid_ab.slurm`, queued) runs 12 and 18 GPUs on 2x2x3 / 1x3x4 / 1x2x6 and 2x3x3 / 1x3x6 / 1x2x9 (`dd.py --grid`).
+- Figures: `figs/scale30.png`, `figs/speedup30.png`.
+
+**Failures:** none. All 126 cases returned 0 on the first try. The warm-up took up to 375 s to import from GPFS on a
+fresh node (gpu001, 30 GPUs) without a rendezvous timeout.
+
+## Overlap at 2 and 3 GPUs (job 2297806, one node, 24 Nov)
+
+`slurm/overlap_ab.slurm`: gpu018 only, `hx-site-w`, 40 steps, 3 repeats interleaved, no `--prof`. `TM_HALO_OVERLAP` 1 (on), 0
+(off: one tile of the owned rows) and 2 (interior and boundary tiles, no overlap: the cost of the cut alone). ms per
+step, mean of 3 (range):
+
+| | 170k/GPU, 2 GPUs | 170k/GPU, 3 GPUs | 345k, 2 GPUs | 345k, 3 GPUs |
+|---|---|---|---|---|
+| overlap off | 405.5 (404.4–406.2), 91.3% | 412.5 (412.4–412.7), 90.2% | 405.9 (405.6–406.3), 92.1% | 276.7 (276.5–277.0), 90.1% |
+| tiles cut, no overlap | 419.1 (416.2–424.3) | 411.0 (410.9–411.2) | — | — |
+| overlap on | 406.4 (405.8–407.6), 91.1% | 394.9 (394.4–395.3), 94.2% | 402.9 (402.6–403.4), 92.8% | 263.0 (262.8–263.3), 94.8% |
+| halo exposed, overlap off / on | 18.4 / 0.01 ms | 25.2 / 0.01 ms | 18.2 / 0.01 ms | 19.0 / 0.4 ms |
+
+- **With the overlap off, efficiency falls from 2 to 3 GPUs** as it should (91.3% to 90.2% at 170k/GPU): 3 GPUs
+  exchange more per rank (25 against 18 ms per step).
+- **The overlap gains nothing at 2 GPUs** (406.4 against 405.5 ms at 170k/GPU; 3.0 ms at 345k) **and 17.7 ms at 3**
+  (13.7 ms at 345k), which turns the falling trend into the 2-GPU dip.
+- **The cut is the cost.** Cutting the owned rows into interior and boundary tiles without overlapping costs 13.6 ms
+  per step at 2 GPUs and nothing at 3 (−1.5 ms). At 2 GPUs that uses up most of the 18 ms exchange the overlap hides.
+  Why the cut costs that much only at 2 GPUs (1x1x2: both faces border the same rank) is not known yet. Choosing the
+  overlap per graph, or a cheaper cut, would recover it (#120).
+- Figure: `figs/overlap_ab.png`.
 
 ## Where the remaining gap goes (job 2292645, 3 GPUs on one node)
 
@@ -170,7 +288,8 @@ of tiled and offload runs with the overlap off are equal at every logged step on
 | 9 | 3,616 ms | 3,898 ms (+7.8%) | 3,773 ms | 3,868 ms (+2.5%) |
 
 Strong 2.0M: offload +1.2% on 1 GPU, +8.9% on 6, +14.7% on 9. Across nodes most of the cost is the halo overlap that
-offload turns off; the offload itself costs 2–2.5%.
+offload turns off; the offload itself costs 2–2.5%. These are single runs in the `ho-site` build. The same cases on
+12, 18, 24 and 30 GPUs, 2 repeats each, are queued (`slurm/offload_speed.slurm`, jobs 2307103–6).
 
 ## Counts-only graph for domains (`d041a8d`–`b270bf9`; jobs 2293464, 2293577, 2293596)
 
@@ -209,6 +328,33 @@ between the last size that fitted and the first that failed (in brackets). Every
 - The counts-only graph matters most with offload: tiled alone gains 3% (the arena, not the list, limits it), with
   offload the list is the largest remaining use of memory.
 - These replace the 17 Nov table below, which mixed the engine's automatic choices (1 GPU untiled checkpointed).
+
+## Capacity to 30 GPUs (jobs 2297418–24, 23–26 Nov)
+
+`slurm/capacity_multi.slurm`, the same search (set-up and 2 MD steps per probe, bracket within 15%) on every rank of a job,
+build `cg-site`, where tiled modes use the counts-only graph by default (its 1- and 3-GPU results match the 19 Nov
+counts-only rows); overlap and host keep off. Largest system that ran (first size that failed), million atoms:
+
+| GPUs | untiled | tiled | tiled + offload | per GPU: untiled / tiled / offload |
+|---|---|---|---|---|
+| 1 | 0.49 (0.55) | 6.84 (7.60) | 10.24 (11.24) | 0.49 / 6.84 / 10.24 |
+| 3 | 1.37 (1.50) | 20.10 (22.46) | 30.14 (32.70) | 0.46 / 6.70 / 10.05 |
+| 6 (2 nodes) | 2.66 (2.96) | 40.60 (44.99) | 55.45 (60.84) | 0.44 / 6.77 / 9.24 |
+| 9 (3 nodes) | 3.65 (4.15) | 60.84 (67.41) | 83.89 (90.96) | 0.41 / 6.76 / 9.32 |
+| 12 (4 nodes) | 4.85 (5.46) | 71.74 (80.97) | 107.42 (116.97) | 0.40 / 5.98 / 8.95 |
+| 18 (6 nodes) | 7.21 (8.22) | 120.69 (135.00) | 165.38 (181.32) | 0.40 / 6.70 / 9.19 |
+| 24 (8 nodes) | 9.53 (10.73) | 144.67 (162.31) | 218.07 (235.23) | 0.40 / 6.03 / 9.09 |
+| 30 (10 nodes) | 12.03 (13.43) | 179.69 (201.77) | **270.05** (292.06) | 0.40 / 5.99 / 9.00 |
+
+- **270M atoms on 30 GPUs** with offload (88% of 30 × one GPU), 180M tiled (88%), 12.0M untiled (82%). One MD step
+  at those sizes took 34.3 s, 22.9 s and 1.2 s.
+- **Per GPU it stays roughly flat** from 6 GPUs on: untiled 0.40–0.44M, offload 9.0–9.3M (10.0–10.2M on one node).
+- **The tiled dip to ~6.0M per GPU at 12, 24 and 30 GPUs is the search's step, not a limit:** at 12 GPUs it fitted
+  5.98M and failed 6.75M per GPU and tried nothing between, while 18 GPUs fitted 6.70M. Likewise untiled on 1 GPU
+  (487k here, 519k on 19 Nov: 47³ cells was not tried this time). `figs/capacity30.png` (b) draws each bracket.
+- **auto** (the engine's own choices) never fitted more than offload.
+- Every failure was CUDA out of memory: some ranks ran out, and `cap_dd.py` killed the others ("killed" in the
+  probes).
 
 
 ## First pass (15–16 Nov, automatic modes): strong scaling (acceptance: ≥90% at 170k atoms/GPU, ≥70% at 15k/GPU)
@@ -425,9 +571,16 @@ engine choosing tiles when a call does not fit. Every failure was a CUDA out-of-
   which the domain path did not then; since 18 Nov it does (fixed-mode table above).
 
 ## Not covered
-- **6 GPUs in fixed modes, and weak 170k at 9 GPUs:** reruns 2295043/4 (expected 22 Nov).
-- **Repeats at 6 and 9 GPUs:** one run each.
-- **Counts-only capacity at 6 and 9 GPUs**, and its speed across nodes.
+- **Offload speed above 9 GPUs**, and repeats of the 1–9 GPU offload and recompute runs (one run each): jobs
+  2307103–6 queued for 12–30 GPUs.
+- **Whether the grid shape causes the bumps** from 12 GPUs on: job 2307082 queued.
+- **Why the interior/boundary cut costs 13.6 ms per step at 2 GPUs** and nothing at 3; no per-graph choice of the
+  overlap yet.
+- **#120's targets** of 70% strong scaling at 15k atoms per GPU (52.2% at 14.4k) and 95% weak scaling (85–92%): the
+  exposed halo across nodes is what is left (fewer bytes, below).
+- **The NCCL connection reset** in 2295043 (6 GPUs, 6.66M, repeat 1): seen once, passed on the retry, not explained.
+- **Counts-only speed across nodes** (its capacity to 30 GPUs is in the table above; speed only on 1 and 3 GPUs).
+- **Scaling beyond 30 GPUs** (10 nodes); the low-priority pool allows 10 nodes per user.
 - **Balancing:** no `rebalance`. The edge imbalance is at most 1.024.
 - **Overlap at 29k atoms on 9 GPUs**, where the halo was a third of the step.
 - **Capacity with neighbour-list rebuilds** (the probes run 2 steps without a forced rebuild), and the plain

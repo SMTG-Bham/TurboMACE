@@ -57,6 +57,14 @@ class CentroidBias:
         copies together with its own checks in one transfer."""
         raise NotImplementedError
 
+    def evaluate_with_model(self, step, state, energy, forces, checkpoint=False, centroids=None):
+        """Evaluate after the model, with its physical energies [P,W] and forces [P,A,3] available.
+
+        Ordinary centroid biases need only the positions. A one-bead mixed Hamiltonian can reuse the model
+        evaluation here to form an energy and force difference.
+        """
+        return self.evaluate(step, state, checkpoint, centroids=centroids)
+
     def commit(self, step: int) -> None:
         pass
 
@@ -103,14 +111,14 @@ class DistanceRestraint(CentroidBias):
         Atom indices within each walker.
     at : float or sequence of float
         Centre (Angstrom), one or one per walker (umbrella windows without PLUMED).
-    kappa : float
-        Force constant (eV/Angstrom^2).
+    kappa : float or sequence of float
+        Force constant (eV/Angstrom^2), one or one per walker.
     pbc : bool
         Use the minimum image in periodic walkers (default ``False``: the plain distance of the continuous
         centroids, like PLUMED's ``NOPBC``).
     """
 
-    def __init__(self, i: int, j: int, at, kappa: float, pbc: bool = False):
+    def __init__(self, i: int, j: int, at, kappa, pbc: bool = False):
         import numbers
 
         from .._validation import positive
@@ -124,7 +132,13 @@ class DistanceRestraint(CentroidBias):
         self.at = np.atleast_1d(np.asarray(at, dtype=np.float64))
         if self.at.ndim != 1 or not (np.isfinite(self.at).all() and (self.at > 0).all()):
             raise ValueError(f"at must be positive and finite distances (Angstrom), one or one per walker, got {at!r}")
-        self.kappa = positive("kappa", kappa)
+        if np.ndim(kappa) == 0:
+            self.kappa = positive("kappa", kappa)
+        else:
+            k = np.asarray(kappa, dtype=np.float64)
+            if k.ndim != 1 or not k.size or not np.all(np.isfinite(k) & (k > 0)):
+                raise ValueError("kappa must be positive finite force constants, one or one per walker")
+            self.kappa = k.tolist()
         self.pbc = bool(pbc)
         self._at = None
 
@@ -142,8 +156,12 @@ class DistanceRestraint(CentroidBias):
         total, idx = original_walkers(len(self.at), state, alive, "at")
         at = np.ascontiguousarray(np.broadcast_to(self.at, (total,))[idx])
         self._at = torch.as_tensor(at, dtype=torch.float64, device=state.device)
+        kvals = np.atleast_1d(self.kappa)
+        total, idx = original_walkers(len(kvals), state, alive, "kappa")
+        self._kappa = torch.as_tensor(np.broadcast_to(kvals, (total,))[idx].copy(), device=state.device)
 
-    def evaluate(self, step, state, checkpoint=False, centroids=None):
+    def _vectors(self, state):
+        """The centroid vectors ``qbar_j - qbar_i`` of every walker ``[W, 3]`` (minimum images with ``pbc``)."""
         import torch
 
         off = torch.as_tensor(state.offsets[:-1], dtype=torch.int64, device=state.device)
@@ -156,10 +174,31 @@ class DistanceRestraint(CentroidBias):
             mic = torch.einsum("wi,wij->wj", torch.round(frac), state.cells)
             per = torch.as_tensor(state.pbc, device=state.device)[:, None]
             d = torch.where(per, d - mic, d)
+        return d
+
+    def distances(self, state):
+        """The restrained centroid distance of every walker ``[W]`` (Angstrom)."""
+        import torch
+
+        return torch.linalg.vector_norm(self._vectors(state), dim=-1)
+
+    def centres(self):
+        """Every walker's centre ``at`` ``[W]`` (after :meth:`setup`)."""
+        return self._at
+
+    def window_terms(self, state):
+        return self.distances(state), self._at, self._kappa
+
+    def evaluate(self, step, state, checkpoint=False, centroids=None):
+        import torch
+
+        off = torch.as_tensor(state.offsets[:-1], dtype=torch.int64, device=state.device)
+        c = state.centroid()
+        d = self._vectors(state)
         r = torch.linalg.vector_norm(d, dim=-1)
         x = r - self._at
-        energy = 0.5 * self.kappa * x * x
-        g = (self.kappa * x / r)[:, None] * d  # dB/d(qbar_j)
+        energy = 0.5 * self._kappa * x * x
+        g = (self._kappa * x / r)[:, None] * d  # dB/d(qbar_j)
         forces = torch.zeros_like(c)
         forces.index_add_(0, off + self.j, -g)
         forces.index_add_(0, off + self.i, g)
@@ -168,4 +207,4 @@ class DistanceRestraint(CentroidBias):
 
     def drop(self, walkers):
         keep = np.setdiff1d(np.arange(len(self._at)), np.asarray(walkers, dtype=np.int64))
-        self._at = self._at[keep.tolist()]
+        self._at, self._kappa = self._at[keep.tolist()], self._kappa[keep.tolist()]

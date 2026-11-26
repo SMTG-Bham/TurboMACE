@@ -1,0 +1,239 @@
+mark 3146186.950 compute: begin
+mark 3146186.988 compute: graph built
+cuda TOTAL                 0.000 ms  (device sum; host graph build 0.000 ms)
+cuda host: graph 28.688 choose 0.000 tiles 0.000 plan 0.000 ms
+mark 3146186.990 compute: begin
+mark 3146186.999 compute: graph built
+mark 3146186.999 compute: prepare ops begin
+mark 3146186.999 spline tables begin
+mark 3146187.563 spline tables end
+spline tables: 6 pair(s) (0 reused, 0 segments redone), 8478 intervals, 1794 columns: colmax 28.6 ms, search 436.5 ms, fill 98.1 ms (MLP 1005.6 thread-ms)
+spline tables: device layout + upload 32.7 ms (232 MB)
+mark 3146187.599 nvrtc begin receiver kernel 36941
+mark 3146187.600 nvrtc end receiver kernel 36941 cache hit
+nvrtc receiver kernel        0.665 ms  cache hit (36941 bytes of source)
+mark 3146187.607 nvrtc begin symcon.cu 26082
+mark 3146187.607 nvrtc begin symcon.cu 50057
+mark 3146187.607 nvrtc end symcon.cu 26082 cache hit
+nvrtc symcon.cu              0.655 ms  cache hit (26082 bytes of source)
+mark 3146187.608 nvrtc end symcon.cu 50057 cache hit
+nvrtc symcon.cu              0.944 ms  cache hit (50057 bytes of source)
+mark 3146187.609 nvrtc begin receiver kernel 86320
+mark 3146187.610 nvrtc end receiver kernel 86320 cache hit
+nvrtc receiver kernel        1.024 ms  cache hit (86320 bytes of source)
+mark 3146187.612 nvrtc begin symcon.cu 8228
+mark 3146187.612 nvrtc begin symcon.cu 17017
+mark 3146187.612 nvrtc end symcon.cu 8228 cache hit
+nvrtc symcon.cu              0.353 ms  cache hit (8228 bytes of source)
+mark 3146187.612 nvrtc end symcon.cu 17017 cache hit
+nvrtc symcon.cu              0.503 ms  cache hit (17017 bytes of source)
+mark 3146187.613 compute: prepare ops end
+mark 3146187.619 nvrtc begin symcon.cu 189448
+mark 3146187.621 nvrtc end symcon.cu 189448 cache hit
+nvrtc symcon.cu              1.855 ms  cache hit (189448 bytes of source)
+mark 3146187.623 nvrtc begin symcon.cu 385715
+mark 3146187.626 nvrtc end symcon.cu 385715 cache hit
+nvrtc symcon.cu              3.163 ms  cache hit (385715 bytes of source)
+mark 3146187.626 symcon: multi-node kernels adopted
+mark 3146187.628 nvrtc begin symcon.cu 58624
+mark 3146187.629 nvrtc end symcon.cu 58624 cache hit
+nvrtc symcon.cu              0.577 ms  cache hit (58624 bytes of source)
+mark 3146187.629 nvrtc begin symcon.cu 129569
+mark 3146187.630 nvrtc end symcon.cu 129569 cache hit
+nvrtc symcon.cu              1.133 ms  cache hit (129569 bytes of source)
+mark 3146187.631 symcon: multi-node kernels adopted
+cuda geom                         3.472 ms
+cuda fwd embed                   11.545 ms
+cuda fwd radial                   0.002 ms
+cuda fwd linear                  13.586 ms
+cuda tile fwd geometry+sph      196.211 ms  (612 x)
+cuda tile fwd copy in/out        41.616 ms  (1224 x)
+cuda tile fwd conv@0           1182.456 ms  (306 x)
+cuda tile fwd edge_sum@0         16.343 ms  (306 x)
+cuda tile fwd linear@0          590.054 ms  (1224 x)
+cuda tile fwd node_div@0         94.990 ms  (306 x)
+cuda tile fwd elem_linear@0     254.096 ms  (612 x)
+cuda tile fwd symcon@0          185.851 ms  (306 x)
+cuda tile fwd conv@1           3148.999 ms  (306 x)
+cuda tile fwd edge_sum@1         16.231 ms  (306 x)
+cuda tile fwd zbl@1              80.899 ms  (306 x)
+cuda tile fwd linear@1          574.790 ms  (1224 x)
+cuda tile fwd node_div@1         94.217 ms  (306 x)
+cuda tile fwd symcon@1           68.235 ms  (306 x)
+cuda tile fwd add@1              10.784 ms  (306 x)
+cuda tile fwd act@1               2.658 ms  (306 x)
+cuda tile fwd energy@1            3.149 ms  (306 x)
+cuda sys_energy                  16.784 ms
+cuda bwd init                     0.124 ms
+cuda tile bwd zero block         17.452 ms  (2 x)
+cuda tile bwd geometry+sph      246.675 ms  (612 x)
+cuda tile bwd copy in/zero       42.335 ms  (612 x)
+cuda tile replay edge_sum@1      17.182 ms  (306 x)
+cuda tile replay node_div@1      95.205 ms  (306 x)
+cuda tile bwd energy@1            5.207 ms  (306 x)
+cuda tile bwd linear@1          598.802 ms  (1224 x)
+cuda tile bwd act@1               5.424 ms  (306 x)
+cuda tile bwd add@1              22.388 ms  (306 x)
+cuda tile bwd symcon@1          119.565 ms  (306 x)
+cuda tile bwd node_div@1        147.466 ms  (306 x)
+cuda tile bwd zbl@1              81.862 ms  (306 x)
+cuda tile bwd edge_sum@1         17.496 ms  (306 x)
+cuda tile bwd conv@1           7521.896 ms  (306 x)
+cuda   conv recv pass          8844.466 ms  (612 x)
+cuda   conv send pass           999.200 ms  (612 x)
+cuda tile bwd copy out+forces   572.927 ms  (612 x)
+cuda tile replay conv@1         490.173 ms  (49 x)
+cuda tile replay linear@1        84.537 ms  (49 x)
+cuda replay embed                 6.365 ms
+cuda replay linear               13.842 ms
+cuda tile replay conv@0        1142.584 ms  (306 x)
+cuda tile replay edge_sum@0      15.831 ms  (306 x)
+cuda tile replay linear@0       225.983 ms  (306 x)
+cuda tile replay node_div@0      94.908 ms  (306 x)
+cuda tile replay elem_linear@0   225.880 ms  (306 x)
+cuda tile bwd linear@0          379.118 ms  (1224 x)
+cuda tile bwd elem_linear@0     249.604 ms  (612 x)
+cuda tile bwd symcon@0          334.374 ms  (306 x)
+cuda tile bwd node_div@0        143.819 ms  (306 x)
+cuda tile bwd edge_sum@0         17.767 ms  (306 x)
+cuda tile bwd conv@0           2327.180 ms  (306 x)
+cuda bwd radial                   0.003 ms
+cuda bwd final                    0.009 ms
+cuda TOTAL              31715.057 ms  (device sum; host graph build 917.788 ms)
+cuda host: graph 0.001 choose 907.120 tiles 0.085 plan 4.847 ms
+<worktree>/python/turbomace/_hip_backend.py:65: TurboMACEWarning: radial spline stored-table sampled error 1.37e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.
+  return method(model, *args, **kwargs)
+compute stages: setup 197 ms, release 4 ms, neighbour list 230 ms, prepare graph 43 ms, cell list, cache 1 ms, engine 25362 ms, results 55 ms
+mark 3146213.362 compute: begin
+mark 3146213.374 compute: graph built
+cuda TOTAL                 0.000 ms  (device sum; host graph build 0.000 ms)
+cuda host: graph 12.108 choose 0.000 tiles 0.000 plan 0.000 ms
+mark 3146213.376 compute: begin
+mark 3146213.376 compute: graph built
+cuda geom                         0.190 ms
+cuda fwd embed                    6.319 ms
+cuda fwd radial                   0.003 ms
+cuda fwd linear                  13.624 ms
+cuda tile fwd geometry+sph      198.310 ms  (612 x)
+cuda tile fwd copy in/out        41.364 ms  (1224 x)
+cuda tile fwd conv@0           1188.239 ms  (306 x)
+cuda tile fwd edge_sum@0         16.230 ms  (306 x)
+cuda tile fwd linear@0          366.029 ms  (1224 x)
+cuda tile fwd node_div@0         94.933 ms  (306 x)
+cuda tile fwd elem_linear@0     254.946 ms  (612 x)
+cuda tile fwd symcon@0          185.827 ms  (306 x)
+cuda tile fwd conv@1           3226.169 ms  (306 x)
+cuda tile fwd edge_sum@1         16.165 ms  (306 x)
+cuda tile fwd zbl@1              83.081 ms  (306 x)
+cuda tile fwd linear@1          577.480 ms  (1224 x)
+cuda tile fwd node_div@1         94.164 ms  (306 x)
+cuda tile fwd symcon@1           68.866 ms  (306 x)
+cuda tile fwd add@1              10.746 ms  (306 x)
+cuda tile fwd act@1               2.690 ms  (306 x)
+cuda tile fwd energy@1            2.857 ms  (306 x)
+cuda sys_energy                  10.597 ms
+cuda bwd init                     0.129 ms
+cuda tile bwd zero block         17.799 ms  (2 x)
+cuda tile bwd geometry+sph      247.159 ms  (612 x)
+cuda tile bwd copy in/zero       42.418 ms  (612 x)
+cuda tile replay edge_sum@1      17.186 ms  (306 x)
+cuda tile replay node_div@1      95.210 ms  (306 x)
+cuda tile bwd energy@1            5.214 ms  (306 x)
+cuda tile bwd linear@1          598.302 ms  (1224 x)
+cuda tile bwd act@1               5.362 ms  (306 x)
+cuda tile bwd add@1              22.396 ms  (306 x)
+cuda tile bwd symcon@1          119.669 ms  (306 x)
+cuda tile bwd node_div@1        147.480 ms  (306 x)
+cuda tile bwd zbl@1              82.072 ms  (306 x)
+cuda tile bwd edge_sum@1         17.550 ms  (306 x)
+cuda tile bwd conv@1           7536.833 ms  (306 x)
+cuda   conv recv pass          8863.084 ms  (612 x)
+cuda   conv send pass           999.438 ms  (612 x)
+cuda tile bwd copy out+forces   573.238 ms  (612 x)
+cuda tile replay conv@1         500.351 ms  (50 x)
+cuda tile replay linear@1        86.245 ms  (50 x)
+cuda replay embed                 6.352 ms
+cuda replay linear               13.767 ms
+cuda tile replay conv@0        1144.816 ms  (306 x)
+cuda tile replay edge_sum@0      15.750 ms  (306 x)
+cuda tile replay linear@0       226.456 ms  (306 x)
+cuda tile replay node_div@0      94.907 ms  (306 x)
+cuda tile replay elem_linear@0   226.260 ms  (306 x)
+cuda tile bwd linear@0          379.622 ms  (1224 x)
+cuda tile bwd elem_linear@0     250.103 ms  (612 x)
+cuda tile bwd symcon@0          335.444 ms  (306 x)
+cuda tile bwd node_div@0        143.816 ms  (306 x)
+cuda tile bwd edge_sum@0         17.678 ms  (306 x)
+cuda tile bwd conv@0           2331.069 ms  (306 x)
+cuda bwd radial                   0.002 ms
+cuda bwd final                    0.005 ms
+cuda TOTAL              31622.594 ms  (device sum; host graph build 274.348 ms)
+cuda host: graph 0.005 choose 274.231 tiles 0.061 plan 0.050 ms
+compute stages: setup 154 ms, release 0 ms, neighbour list 187 ms, prepare graph 17 ms, cell list, cache 1 ms, engine 22415 ms, results 55 ms
+mark 3146236.872 compute: begin
+mark 3146236.884 compute: graph built
+cuda TOTAL                 0.000 ms  (device sum; host graph build 0.000 ms)
+cuda host: graph 12.096 choose 0.000 tiles 0.000 plan 0.000 ms
+mark 3146236.886 compute: begin
+mark 3146236.886 compute: graph built
+cuda geom                         0.191 ms
+cuda fwd embed                    6.317 ms
+cuda fwd radial                   0.002 ms
+cuda fwd linear                  13.624 ms
+cuda tile fwd geometry+sph      198.568 ms  (612 x)
+cuda tile fwd copy in/out        41.382 ms  (1224 x)
+cuda tile fwd conv@0           1188.044 ms  (306 x)
+cuda tile fwd edge_sum@0         16.153 ms  (306 x)
+cuda tile fwd linear@0          366.345 ms  (1224 x)
+cuda tile fwd node_div@0         94.780 ms  (306 x)
+cuda tile fwd elem_linear@0     255.037 ms  (612 x)
+cuda tile fwd symcon@0          185.780 ms  (306 x)
+cuda tile fwd conv@1           3228.505 ms  (306 x)
+cuda tile fwd edge_sum@1         16.089 ms  (306 x)
+cuda tile fwd zbl@1              83.243 ms  (306 x)
+cuda tile fwd linear@1          578.161 ms  (1224 x)
+cuda tile fwd node_div@1         94.314 ms  (306 x)
+cuda tile fwd symcon@1           68.729 ms  (306 x)
+cuda tile fwd add@1              10.643 ms  (306 x)
+cuda tile fwd act@1               2.614 ms  (306 x)
+cuda tile fwd energy@1            2.778 ms  (306 x)
+cuda sys_energy                  10.589 ms
+cuda bwd init                     0.129 ms
+cuda tile bwd zero block         17.751 ms  (2 x)
+cuda tile bwd geometry+sph      247.258 ms  (612 x)
+cuda tile bwd copy in/zero       42.369 ms  (612 x)
+cuda tile replay edge_sum@1      17.182 ms  (306 x)
+cuda tile replay node_div@1      95.189 ms  (306 x)
+cuda tile bwd energy@1            5.236 ms  (306 x)
+cuda tile bwd linear@1          598.708 ms  (1224 x)
+cuda tile bwd act@1               5.364 ms  (306 x)
+cuda tile bwd add@1              22.397 ms  (306 x)
+cuda tile bwd symcon@1          119.648 ms  (306 x)
+cuda tile bwd node_div@1        147.499 ms  (306 x)
+cuda tile bwd zbl@1              82.122 ms  (306 x)
+cuda tile bwd edge_sum@1         17.531 ms  (306 x)
+cuda tile bwd conv@1           7542.056 ms  (306 x)
+cuda   conv recv pass          8872.018 ms  (612 x)
+cuda   conv send pass           999.753 ms  (612 x)
+cuda tile bwd copy out+forces   573.620 ms  (612 x)
+cuda tile replay conv@1         500.556 ms  (50 x)
+cuda tile replay linear@1        86.277 ms  (50 x)
+cuda replay embed                 6.353 ms
+cuda replay linear               13.779 ms
+cuda tile replay conv@0        1145.048 ms  (306 x)
+cuda tile replay edge_sum@0      15.853 ms  (306 x)
+cuda tile replay linear@0       226.620 ms  (306 x)
+cuda tile replay node_div@0      94.952 ms  (306 x)
+cuda tile replay elem_linear@0   226.505 ms  (306 x)
+cuda tile bwd linear@0          380.048 ms  (1224 x)
+cuda tile bwd elem_linear@0     250.271 ms  (612 x)
+cuda tile bwd symcon@0          335.390 ms  (306 x)
+cuda tile bwd node_div@0        143.804 ms  (306 x)
+cuda tile bwd edge_sum@0         17.783 ms  (306 x)
+cuda tile bwd conv@0           2335.116 ms  (306 x)
+cuda bwd radial                   0.003 ms
+cuda bwd final                    0.005 ms
+cuda TOTAL              31646.539 ms  (device sum; host graph build 274.556 ms)
+cuda host: graph 0.004 choose 274.440 tiles 0.059 plan 0.052 ms
+compute stages: setup 154 ms, release 0 ms, neighbour list 187 ms, prepare graph 17 ms, cell list, cache 1 ms, engine 22430 ms, results 55 ms
+LG_JSON {"tag": "10000000-fp32-cg1", "atoms": 10001880, "prec": "fp32", "morton": false, "first_call_s": 25.960220532957464, "energy_last": -79838802.48764542, "fabs_sum_last": 7232637.665048582, "ncalls": 2, "calls_s": [23.439, 23.454], "call_s_med": 23.44635544740595, "call_s_min": 23.438796871807426, "atom_steps_per_s": 426585.7020907096, "mem": {"cell_list": 621627860, "conv_gh_edge": 5771362304, "conv_gh_room": 78535491818, "conv_gh_sub": 0, "conv_spline_loc": 49315840, "device_total": 85094825984, "device_used": 78571962368, "edge_geometry": 0, "edge_values": 0, "graph": 3368133016, "graph_counts_only": 0, "graph_edges_kept": 0, "graph_replay_staging": 0, "graph_shifts": 763268446, "halo_cb_us": 0, "halo_gap_bwd_us": 0, "halo_gap_fwd_us": 0, "halo_overlap_bwd": 0, "halo_overlap_fwd": 0, "halo_rounds": 0, "host_offload_cache": 0, "host_offload_pinned": 0, "long_range": 0, "n_edges": 740139088, "n_nodes": 10001880, "node_arena_used": 47922548224, "node_forces": 2359384, "node_values": 47922548224, "op_workspaces": 0, "outputs": 82515508, "radial_exact_held": 0, "radial_exact_planned": 0, "radial_exact_scratch": 0, "regen_active": 0, "tile_arena": 1241907200, "tile_device_keep": 16332619776, "tile_device_keep_tiles": 59, "tile_edges": 529793024, "tile_host_keep_pinned": 52944371712, "tile_host_keep_tiles": 197, "tile_lists": 56360968, "tile_rows_active": 32768, "value 14 elem_linear": 10241925120, "value 15 linear": 40967700480, "value 23 linear": 80015040, "value 3 embed": 5120962560, "value 6 linear": 5120962560}}

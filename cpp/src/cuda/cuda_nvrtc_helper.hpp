@@ -226,8 +226,9 @@ inline std::shared_ptr<Run> start(const std::vector<Program>& programs) {
     return nullptr;
   };
   if (::access(exe.c_str(), X_OK) != 0) return fail("nvrtc helper not used (not found):");
-  Dl_info ni;
-  if (!dladdr(reinterpret_cast<const void*>(&nvrtcVersion), &ni) || !ni.dli_fname || !std::strchr(ni.dli_fname, '/'))
+  Dl_info ni;  // the libnvrtc this process loaded (cuda_nvrtc.hpp, #501: dlopen, not linked), for the helper to load too
+  const NvrtcApi* nv = nvrtc_api();
+  if (!nv || !dladdr(reinterpret_cast<const void*>(nv->version), &ni) || !ni.dli_fname || !std::strchr(ni.dli_fname, '/'))
     return fail("nvrtc helper not used (libnvrtc not located):");
   if (!kernel_cache::make_dirs(dir)) return fail("nvrtc helper not used (cannot create the cache directory):");
 

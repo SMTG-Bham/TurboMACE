@@ -6,12 +6,12 @@ Resident ROCm first-order autograd (#251) uses the existing hand-written force V
 compares weighted batched gradients exactly with negative native forces and with central differences
 of independent public MACE float64 energies, across fp64/fp32 and exact/spline modes. This avoids
 treating fp32 energy quantization as a derivative; existing force accuracy gates remain unchanged.
-All four MI210 cases pass; see the [scoped report](../bench/baselines/hip-autograd-2026-11/REPORT.md).
+All four MI210 cases pass; see the [scoped report](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/hip-autograd-2026-11/REPORT.md).
 
 HIP multi-GPU inference qualification (#246, MI210-qualified) compares ordered per-system and per-atom outputs against one GPU across fp64/fp32, exact/spline and embedding models. Repeat results must remain exact for the same partition; cross-partition comparisons use the existing host-batch limits. MD stochastic seeds are outside this inference-only scope.
 
 Cold HIP spline tests dispatch both engines before computing a single-device reference. Dynamic LibSci batched table evaluation is serialized after a direct, private-buffer concurrent CBLAS reproduction faulted on ARCHER2 LibSci 25.09. Cold trained-model two-engine preparation passes with four effective GNU OpenMP threads per dispatch worker; this workaround changes no numerical tolerances.
-MI210 validation scope and measured costs: [integrated qualification report](../bench/baselines/hip-resident-tiling-dispersion-2026-11/REPORT.md).
+MI210 validation scope and measured costs: [integrated qualification report](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/hip-resident-tiling-dispersion-2026-11/REPORT.md).
 
 
 MI210 receiver-tiling qualification (#214/#228/#230) compares all model heads in fp64/fp32 exact/spline against the existing host path and oracle without relaxing tolerances, and checks eager/lazy fixed-shape keep/replay equality, skewed sender gathers, tail/empty tiles, species changes and optional outputs. Host fault injection checks partial exact-weight uploads and same-object retry; separate physical GPU recovery evidence covers one calibrated fp64/exact case. Radeon and the outstanding #202 accuracy findings remain unqualified.
@@ -41,7 +41,7 @@ both precisions/radial modes, optional outputs, exact repeats and release/recomp
 pressure cases additionally pass typed off/forced-checkpoint OOM, same-allocation automatic success,
 exact same-model recovery and automatic decision refresh without resetting the property. Eight profile
 workers retain exact off/on output hashes. The
-[checkpoint report](../bench/baselines/hip-checkpoint-2026-11/REPORT.md) separates these gates from
+[checkpoint report](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/hip-checkpoint-2026-11/REPORT.md) separates these gates from
 the unchanged default-off warm124 gate. A 512 MiB reserve bounds this qualification; the earlier
 zero-free-memory HSA process abort is retained and is outside Python typed-OOM recovery.
 
@@ -66,13 +66,13 @@ including a previously completed prefix. Host stand-ins
 test retry control flow; native tests in `tests/backends/hip/test_hip_inference.py` are required to
 qualify actual GPU execution. Changing a batch may change floating-point summation order, so it uses
 the existing path tolerances; identical repeated batches retain the exact-output check.
-The [MI210 host-workflow archive](../bench/baselines/hip-host-workflows-2026-11/REPORT.md) records
+The [MI210 host-workflow archive](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/hip-host-workflows-2026-11/REPORT.md) records
 native tests and four real memory-pressure cases, covering fp64/fp32 and exact/spline evaluation.
 Each pressure case checks typed allocation failure, species-grouped retry, single-structure failure
 and recovery on the same model after external pressure is released. This does not qualify Radeon
 or alter the trained-model accuracy limits.
 
-The [trained-model investigation](../archive/reports/hip-foundation-2026-11.md) records 60 geometry/mode
+The [trained-model investigation](https://github.com/SMTG-Bham/TurboMACE/blob/main/archive/reports/hip-foundation-2026-11.md) records 60 geometry/mode
 cases on the same MI210 environment. OFF23 small passes all 20 selected cases; MP-0 and OMAT medium
 pass fp64/exact but each fail seven spline/fp32 cases under the unchanged absolute limits below.
 Five representative failures reproduce the same recorded error maxima on the original main HIP build;
@@ -97,7 +97,7 @@ The integrated MI210 run additionally passes 54 native tests, 108 cold workers a
 probes. All tested ARCHER table metadata/coefficient bytes match old/new and 1/4/16 threads, with
 zero measured coefficient delta and bit-identical paired outputs/CPU exact outputs. This does not
 replace the separate compiler-rounding limitation above. See the
-[qualification report](../bench/baselines/hip-host-tables-2026-11/REPORT.md) for unchanged gates and scope.
+[qualification report](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/hip-host-tables-2026-11/REPORT.md) for unchanged gates and scope.
 
 ## How close to mace-torch
 
@@ -255,6 +255,24 @@ On the RTX 4080 SUPER, two ranks sharing the GPU reproduced single-device constr
 NPT and fixed-atom relaxation. The test constructs only the bond-distance rows it uses.
 
 ## Path-integral MD
+
+An eight-step fixed-cell MACE-OFF23 small run of periodic H₂O at 300 K compared P = 32 i-PI 3.3.1
+frames with TurboMACE on identical coordinates. At steps 4 and 8, the pressure agreed within
+0.0003 GPa after replacing i-PI’s instantaneous centroid kinetic energy by its thermal mean.
+All six components of one hydrogen’s kinetic tensor agreed within 0.004 meV. Its TD isotope
+log weight and direct substitution weight at a mass ratio of 1.1 agreed within 0.1%. With oxygen
+fixed, all 32 oxygen beads remained stationary and the hydrogen tensor and isotope checks passed
+again. This checks the estimators independently of equilibration. Reproduce with
+`tests/pimd/test_pimd_ipi.py -k estimators_on_ipi_paths`, setting `TM_IPI` and `TM_PIMD_MODEL`.
+
+With four water molecules and four beads (MACE-OFF23 small, CPU fp64, one thread), `bench.pimd` measured
+4.81 ms/step without stress and 4.89 ms/step with `--log-stress`, best of three 32-step runs after four
+warm-up steps. This short run checks the cost measurement on CPU. GPU cost remains unmeasured.
+
+A separate trained-model checkpoint check used the Cu(100)/H example, MACE-MP-0 medium in CPU fp64,
+a 2×2 four-layer slab (17 atoms, eight fixed), P = 2, 300 K and 40 steps of 0.25 fs. Restarting at
+step 20 reproduced the uninterrupted final coordinates and logged kinetic energies bit for bit.
+The fixed atoms’ bead spread was zero.
 
 The opt-in shared centroid neighbour search (`TM_PIMD_CENTROID=1`, #138) preserves the ordinary Verlet-skin
 coverage by adding twice the maximum bead spread to the centroid search radius. Tests compare CPU/CUDA fp64

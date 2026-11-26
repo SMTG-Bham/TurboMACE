@@ -1,12 +1,12 @@
 {
   "title": "Domain decomposition over many GPUs on Sulis (#120): scaling, halo overlap, host offload, counts-only graph, capacity",
-  "dates": "2026-11-15 to 2026-11-19",
+  "dates": "2026-11-15 to 2026-11-26",
   "read_by": "hand, into docs/performance.md (multi-GPU section) and docs/guide/large-systems.md; not by bench.report",
   "hardware": {
-    "cluster": "Sulis (Warwick tier-2 HPC), partitions gpu and gpu-devel",
+    "cluster": "Sulis (Warwick tier-2 HPC), partitions gpu and gpu-devel (account su002-smtg) to 23 Nov, then gpulowpri (su002-gpulowpri: the same nodes and priority tier) once su002-smtg's GPU hours ran out",
     "gpu": "3 x NVIDIA A100-PCIE-40GB per node, no NVLink (pairs SYS in nvidia-smi topo)",
     "network": "InfiniBand 100 Gb/s (mlx5_0), NCCL NET/IB with GPU Direct RDMA disabled",
-    "nodes": "1 to 3 per job (3, 6 or 9 GPUs at 3 per node)"
+    "nodes": "1 to 10 per job (3 to 30 GPUs at 3 per node)"
   },
   "software": {
     "cuda": "module CUDA/12.6.0",
@@ -42,7 +42,11 @@
     "2293464, 2293465": "counts-only graph: A100 tests and speed; capacity tiled and offload, 1 and 3 GPUs",
     "2293544": "tiled-keep fit check (largest system on one GPU) and its 1/3 GPU speed",
     "2293597": "untiled and untiled-offload capacity, 1 and 3 GPUs",
-    "2295797": "weak 170k untiled on 1-3 GPUs: step split with the overlap off (0) and the order without it (2); one GPU cut into the 2-GPU interior tile (bench/domain/slurm/w170k_prof.slurm)"
+    "2295797": "weak 170k untiled on 1-3 GPUs: step split with the overlap off (0) and the order without it (2); one GPU cut into the 2-GPU interior tile (bench/domain/slurm/w170k_prof.slurm)",
+    "2295043, 2295044": "fixed-mode scaling on 6 and 9 GPUs, 3 repeats (bench/domain/slurm/scale.slurm, hx-site-w); they replace 2292632/3; per-case logs",
+    "2297407-2297413": "fixed-mode scaling on 12, 15, 18, 21, 24, 27 and 30 GPUs (4-10 nodes), 3 repeats: weak 170k untiled, weak 1M tiled-keep, weak 1M tiled (recompute), strong 345k untiled, strong 2.03M tiled, strong 6.66M tiled (scale.slurm, hx-site-w, gpulowpri); per-case logs. 2297411's third 6.66M run lost rank 0's output at the job's end (no DD record, one HALO line)",
+    "2297418-2297424": "capacity search on 1+3, 6, 9, 12, 18, 24 and 30 GPUs: untiled, tiled, offload, auto (bench/domain/slurm/capacity_multi.slurm, cg-site, so the counts-only graph); per-case logs",
+    "2297806": "halo overlap off / on / interior-boundary tiles without overlap (TM_HALO_OVERLAP 0, 1, 2), weak 170k and strong 345k on 1-3 GPUs of one node, 3 repeats (bench/domain/slurm/overlap_ab.slurm, hx-site-w)"
   },
-  "status": "single runs at 6 and 9 GPUs, three repeats at 1-3 GPUs (spread under 2%) for the fixed-mode series; the 6-GPU fixed-mode points are missing until 2295043/4 run"
+  "status": "fixed-mode scaling: three repeats at every count from 1 to 30 GPUs (spread under 2% except 345k at 18 and 21 GPUs, 4.7% and 3.4%); host offload speed: single runs to 9 GPUs. Queued: grid shape at 12 and 18 GPUs (2307082, grid_ab.slurm), offload against tiled on 12-30 GPUs (2307103-6, offload_speed.slurm)"
 }

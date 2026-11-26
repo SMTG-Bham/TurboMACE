@@ -1,0 +1,88 @@
+radial grid 7-7: 1 1 1 1 1 1 1 1 160 160 112 80 80 56 48 40 40 40 40 32 24 20 20 20 16 14 12 12 10 8 8 10 10 10 8 8 7 7 7 7 6 6 6 6 7 7 7 7 7 6 6 6 6 6 7 7 6 6 5 5 5 5 5 5 5 5 5 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 5 5 5 5 5 5 6 7 7 7 7 7 8 8 7 7 7 5
+radial grid 7-21: 1 1 1 1 1 1 1 1 12 12 14 24 56 192 128 64 64 48 40 40 32 40 32 28 24 20 20 20 20 20 20 20 20 14 12 10 10 10 10 10 8 8 7 7 7 6 6 6 6 6 6 7 7 7 7 7 7 7 7 7 7 7 6 6 6 6 6 6 6 6 5 5 5 4 5 5 5 5 5 5 5 5 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 5 5 5 5 5 5 7 7 6 7 7 6 8 8 7 7 7 5
+radial grid 7-37: 1 1 1 1 1 1 1 1 8 10 10 10 12 24 48 160 160 56 56 48 40 32 32 24 32 32 24 24 20 16 16 16 16 16 14 16 16 14 12 10 10 10 8 8 8 8 7 7 7 6 6 6 6 6 6 6 7 7 7 7 6 7 7 6 6 6 6 6 6 6 6 6 5 5 5 5 5 4 5 5 5 5 5 5 5 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 5 5 5 5 5 5 7 7 6 7 7 6 8 8 7 7 7 5
+radial grid 21-21: 1 1 1 1 1 1 1 1 5 5 6 7 7 7 8 10 14 32 56 128 80 40 40 40 32 32 24 24 20 24 24 20 20 16 14 14 12 14 14 12 12 12 12 12 12 12 10 8 7 7 7 7 6 6 6 6 6 6 6 6 6 6 6 6 6 6 6 6 6 6 6 6 6 5 6 6 6 6 6 5 5 5 5 5 5 5 5 5 5 5 5 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 5 5 5 5 5 5 7 7 6 7 7 6 8 8 7 7 6 5
+radial grid 21-37: 1 1 1 1 1 1 1 1 4 4 5 5 6 6 6 7 7 10 14 28 32 112 80 40 40 40 32 28 24 20 20 16 20 20 20 14 14 14 12 12 10 12 12 12 10 10 10 10 10 10 10 8 8 7 7 7 6 6 6 6 6 6 6 6 6 5 5 6 6 6 6 6 6 6 6 6 6 6 6 6 6 6 6 6 6 5 5 5 5 5 5 5 5 5 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 5 5 5 5 5 6 7 6 7 7 6 8 8 7 7 6 5
+radial grid 37-37: 1 1 1 1 1 1 1 1 4 4 4 4 4 5 5 6 6 6 7 8 14 28 28 96 80 32 32 32 32 24 24 20 20 16 14 14 20 20 14 14 12 12 10 10 10 10 10 10 10 10 10 8 10 10 8 8 8 7 7 6 6 6 6 6 6 6 6 6 6 5 5 5 6 6 5 6 6 6 6 6 6 6 6 6 6 6 6 6 5 5 5 5 5 5 5 5 5 4 4 4 4 4 4 4 5 5 4 4 4 4 4 5 5 5 5 5 6 6 6 7 7 6 8 8 6 7 6 5
+radial: 6 pair tables x 1413 intervals (mean, per-pair grids) x 1794 cols, err 1.37e-07, 232.1 MB
+radial: table base 0x15154afd7040 (mod 64 = 0), row stride 57408 bytes
+conv: NVRTC kernels ready (36941 bytes of source)
+conv regs: fwd_jit            72 registers,     0 local bytes
+conv regs: recv_jit          100 registers,     0 local bytes
+conv regs: send_jit           48 registers,     0 local bytes
+conv regs: recv_gh_jit        95 registers,     0 local bytes
+conv: n_ins 4 Q 16 nT 16 groups 16 C 128 in_dim 128 out_dim 2048 threads 128 | smem fwd 2816 send 3072 recv 9248 | blocks/SM fwd 12 send 9 recv 7
+symcon: NVRTC kernels ready (depth-first; 507 walk nodes, 410 pairs, 1 part(s); registers/local bytes of the first fwd 56/0, bwd 64/0)
+conv: NVRTC kernels ready (86320 bytes of source)
+conv regs: fwd_jit           126 registers,     0 local bytes
+conv regs: recv_jit          168 registers,     0 local bytes
+conv regs: send_jit          139 registers,     0 local bytes
+conv regs: recv_gh_jit       254 registers,     0 local bytes
+conv: n_ins 10 Q 86 nT 76 groups 40 C 128 in_dim 512 out_dim 5120 threads 128 | smem fwd 7520 send 9600 recv 9248 | blocks/SM fwd 12 send 9 recv 7
+symcon: NVRTC kernels ready (depth-first; 165 walk nodes, 94 pairs, 1 part(s); registers/local bytes of the first fwd 34/0, bwd 64/0)
+room[tiles]: free 58.229 + held 0.000 = 58.229 GiB (node 0.000 geo 0.000 offload 0.000 lists 0.000 graph 0.000 base 0.000 gh-sub 0.000 later 0.000 reserve -0.000)
+tiles: 32768 rows need 115.65 GiB of 49.49 GiB (free 58.23, held 0.00)
+tiles: 16384 rows need 114.62 GiB of 49.49 GiB (free 58.23, held 0.00)
+tiles: 8192 rows need 114.10 GiB of 49.49 GiB (free 58.23, held 0.00)
+tiles: 4096 rows need 113.84 GiB of 49.49 GiB (free 58.23, held 0.00)
+tiles: 2048 rows need 113.72 GiB of 49.49 GiB (free 58.23, held 0.00)
+tiles: 1024 rows need 113.65 GiB of 49.49 GiB (free 58.23, held 0.00)
+host offload: tiles of 32768 rows have at most 210758 senders
+host offload: tiles of 1024 rows have at most 10384 senders
+host offload: tiles of 2048 rows have at most 18218 senders
+host offload: tiles of 4096 rows have at most 32951 senders
+host offload: tiles of 8192 rows have at most 60173 senders
+host offload: tiles of 16384 rows have at most 111333 senders
+tiles: 32768 rows (host offload) need 77.04 GiB of 63.65 GiB (free 58.23, held 0.00)
+tiles: 16384 rows (host offload) need 75.92 GiB of 63.65 GiB (free 58.23, held 0.00)
+tiles: 8192 rows (host offload) need 75.36 GiB of 63.65 GiB (free 58.23, held 0.00)
+tiles: 4096 rows (host offload) need 75.08 GiB of 63.65 GiB (free 58.23, held 0.00)
+tiles: 2048 rows (host offload) need 74.94 GiB of 63.65 GiB (free 58.23, held 0.00)
+tiles: 1024 rows (host offload) need 74.87 GiB of 63.65 GiB (free 58.23, held 0.00)
+tiles: near the limit; 1024 rows grown to 1024 (slack 0.00 GiB)
+room[lazy]: free 58.132 + held 0.097 = 58.229 GiB (node 0.000 geo 0.000 offload 0.097 lists 0.000 graph 0.000 base 0.000 gh-sub 0.000 later 0.000 reserve -0.000)
+tile lists: plan with kept lists needs 84.38 GiB of 56.23 GiB -> built per tile
+regen: want 1 (mode -1 lazy 1 counts_only 0 built 0 cells_version 1 version 1 shifts 1 cells 1)
+room[keep]: free 58.132 + held 0.097 = 58.229 GiB (node 0.000 geo 0.000 offload 0.097 lists 0.000 graph 0.000 base 0.000 gh-sub 0.000 later 0.000 reserve -0.000)
+tile keep: keeping every layer needs 662.62 GiB of 55.23 GiB (free + held 58.23) -> mask 0
+choices: tile_rows 1024 offload 1 checkpoint 0 lazy 1 keep 0 geo_off 0 hkeep 0 gh 0 chunk 0 rows 88064
+tile seg 3-12: 7(conv,2048) 8(linear,2048) *9(edge_sum,1) 10(node_div,2048) 11(elem_linear,2048) 12(symcon,512) 13(linear,512) | replay conv edge_sum linear node_div elem_linear
+tile seg 13-24: 2(energy,1) 5(zbl,1) 16(conv,5120) 17(linear,2048) *18(edge_sum,1) 19(node_div,2048) 20(symcon,128) 21(linear,128) 22(add,128) *24(linear,16) 25(act,16) 26(linear,1) | replay conv edge_sum linear node_div
+arena: 3.01 KB/atom total (placement order 1), peak 3.01 KB/atom at t=4 of 50: 9.keep(edge_sum,0.00 KB,[4,48]) 6.data(linear,0.50 KB,[3,13]) 14.data(elem_linear,0.50 KB,[4,25]) 15.data(linear,2.00 KB,[4,25]) 23.data(linear,0.00 KB,[4,25])
+Traceback (most recent call last):
+  File "<worktree>/python/turbomace/model.py", line 1136, in compute_torch
+    self.engine.compute_ptr(*args)
+RuntimeError: CUDA error from cudaMalloc: out of memory
+
+The above exception was the direct cause of the following exception:
+
+Traceback (most recent call last):
+  File "<dev>/prof.py", line 173, in <module>
+    main()
+  File "<dev>/prof.py", line 127, in main
+    t0 = time.perf_counter(); call(False); torch.cuda.synchronize(); out["first_call_s"] = time.perf_counter() - t0
+                              ^^^^^^^^^^^
+  File "<dev>/prof.py", line 126, in call
+    return tm.compute(at, forces=True, stress=True, max_atoms=N)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<worktree>/python/turbomace/_hip_backend.py", line 65, in call
+    return method(model, *args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<worktree>/python/turbomace/model.py", line 1478, in compute
+    return self._compute_cuda(atoms_list, forces, stress, node_energy, single, max_atoms)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<worktree>/python/turbomace/model.py", line 1602, in _compute_cuda
+    parts.append(self._compute_chunk_cuda(atoms_list[start:stop], forces, stress, node_energy))
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<worktree>/python/turbomace/model.py", line 1626, in _compute_chunk_cuda
+    return self._compute_chunk_cuda_once(atoms_list, forces, stress, node_energy)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<worktree>/python/turbomace/model.py", line 1740, in _compute_chunk_cuda_once
+    res = self.compute_torch(pos, species_t, system32, None, None, None, S, version, forces=forces, virial=stress,
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<worktree>/python/turbomace/_hip_backend.py", line 65, in call
+    return method(model, *args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<worktree>/python/turbomace/model.py", line 1141, in compute_torch
+    raise torch.cuda.OutOfMemoryError(f"CUDA out of memory in the TurboMACE engine ({exc})") from exc
+torch.OutOfMemoryError: CUDA out of memory in the TurboMACE engine (CUDA error from cudaMalloc: out of memory)

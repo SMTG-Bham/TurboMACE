@@ -1,5 +1,7 @@
 # FAQ and troubleshooting
 
+## AMD GPUs (HIP)
+
 For repeated HIP host graphs, may fresh NumPy arrays share a version? Yes, when species/system/edge values and dimensions are unchanged; the version describes immutable topology values, not pointer identity. Change it when those values change. Positions and Cartesian shifts can change at the same version and are always uploaded. #218 passes MI210 correctness/direct-copy and strict124 checks; minimal reversed-order graph/ASE timing also passes. The report retains the initial control-path limitation and limits the timing claims to the measured small fixture.
 
 ### Can I differentiate resident ROCm energies?
@@ -11,7 +13,7 @@ and gradients of shifts, cells or total charges are unsupported. Resident disper
 HIP independent multi-GPU inference is qualified on MI210 (#246); explicit `hip:N` models use native per-device guards. HIP multi-GPU MD, relaxation and domain decomposition remain unsupported.
 
 On dynamic LibSci, HIP serializes cold batched spline MLP evaluation to avoid the concurrent host DGEMM fault reproduced with LibSci 25.09 on ARCHER2. Cached-table GPU execution stays parallel; changing stack size or selecting heap allocation did not resolve that reproduction. Other providers and static/unknown BLAS builds keep their existing path.
-MI210 validation scope and measured costs: [integrated qualification report](../bench/baselines/hip-resident-tiling-dispersion-2026-11/REPORT.md).
+MI210 validation scope and measured costs: [integrated qualification report](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/hip-resident-tiling-dispersion-2026-11/REPORT.md).
 
 
 Can HIP receiver tiling reduce memory? The MI210-qualified HIP path (#214/#228/#230) exposes explicit receiver rows, keep/replay and eager/lazy lists. Automatic receiver sizing remains disabled. Exact radial weights, geometry and virials are still full-graph; replay may not recover their allocation failures. Host-array automatic keep retries a typed OOM once with replay, but forced keep does not silently change policy. See [compute](guide/compute.md).
@@ -40,12 +42,12 @@ assignments still need a new version. See {doc}`guide/compute`.
 `TURBOMACE_HIP=ON` builds experimental Linux HIP inference. `device="hip"` supports host arrays and
 the default ASE path, in fp64/fp32 with exact or spline radial evaluation. Its synthetic-model numerical
 suite passed on ARCHER2 MI210 (`gfx90a`, ROCm 6.3.4) on 11 November 2026. Radeon/wave32 execution
-remains unqualified. The [MI210 host-workflow comparison](../bench/baselines/hip-host-workflows-2026-11/REPORT.md)
+remains unqualified. The [MI210 host-workflow comparison](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/hip-host-workflows-2026-11/REPORT.md)
 passes its 124-case 3% timing gate. GPU neighbour search, MD/relax, torch-sim,
 domain decomposition is explicitly rejected for now; independent multi-GPU inference is being qualified separately.
 HIP interaction-layer checkpointing is opt-in (`model.engine.checkpointing=True`, or
 `auto_checkpoint=-1` for memory-based selection); its default remains off. Its
-[MI210 report](../bench/baselines/hip-checkpoint-2026-11/REPORT.md) records replay cost, arena versus
+[MI210 report](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/hip-checkpoint-2026-11/REPORT.md) records replay cost, arena versus
 total-owned memory savings and calibrated pressure recovery separately from initial inference.
 Typed allocation failures can be handled by the caller; a ROCm/HSA process abort under extreme
 exhaustion cannot. Controlled checkpoint pressure tests retain a 512 MiB reserve and do not
@@ -76,7 +78,7 @@ HIP spline tables are built on host OpenMP threads, including with a GNU C++
 compiler. Set `OMP_NUM_THREADS` to the reserved CPU count. A build with
 `TURBOMACE_OPENMP=OFF` remains serial; GPU kernel execution uses the same HIP path.
 
-The [MI210 report](../bench/baselines/hip-host-tables-2026-11/REPORT.md) records the cold setup and a passing warm
+The [MI210 report](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/hip-host-tables-2026-11/REPORT.md) records the cold setup and a passing warm
 3% gate; parallel setup uses more host memory, so reserve host memory as well as CPU cores for it. Speed figures for
 the MI210 are left out until they are measured again (#366).
 
@@ -113,6 +115,11 @@ O-H stretches at 300 K, 32 beads converge the kinetic energy to about 1%, and 6-
 atoms or high temperatures. Converge the observable you need in both `beads` and `timestep`. The free
 ring-polymer step is exact, but the splitting still has resonances, so 0.25-0.5 fs is typical with hydrogens
 ({doc}`guide/pimd`).
+
+For equilibrium sampling with fewer beads, the {doc}`Suzuki–Chin action <guide/suzuki-chin>` uses additional
+force evaluations, and {doc}`PIGLET <guide/piglet>` uses a fit for the temperature, frequencies and bead count.
+The {doc}`issue inventory <development/pimd-handover-wip>` identifies the published harmonic checks and
+outstanding liquid-water comparisons for each method.
 
 For runs dominated by neighbour rebuilds, `TM_PIMD_CENTROID=1` shares centroid candidate lists across beads.
 It is opt-in because the extra candidate pairs can slow force evaluation; compare the full run using
@@ -194,10 +201,13 @@ The package was built without `nvcc`, or with `TURBOMACE_CUDA=OFF`. Rebuild on a
 toolkit ({doc}`getting-started/installation`). `python -c "import turbomace._core as c; print(c.has_cuda)"`
 shows what was built.
 
-### `import turbomace` fails with a missing `libnvrtc` or `libcuda`
+### `import turbomace` fails with a missing `libcuda`, or `libnvrtc could not be loaded`
 
-The CUDA build needs the CUDA runtime compiler and the driver library at import time. Load the CUDA module
-(on a cluster) and run on a node with a GPU driver.
+The CUDA build needs the driver library at import time: run on a node with a GPU driver (on a cluster, load the
+CUDA module). The CUDA runtime compiler, `libnvrtc`, is loaded when the first model-specialised kernel is compiled;
+without it the engine runs its generic kernels, several times slower, and prints `libnvrtc could not be loaded`.
+Load the CUDA module, or point `TM_NVRTC_LIBRARY` at the library (for example the one in PyTorch's
+`nvidia/cuda_nvrtc/lib`).
 
 ### The torch op raises in `backward`
 

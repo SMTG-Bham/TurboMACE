@@ -1,0 +1,93 @@
+# Static sampling with fitted GLE and PIGLET thermostats
+
+Choose the fit in the GLE4MD generator for the intended temperature, bead count and
+frequency range. Export the **i-PI XML** thermostat section. The matrix units and
+ordering in that format determine the Ornstein–Uhlenbeck step in each real normal
+mode. A is the drift and C is the covariance of the mass-scaled extended momenta.
+C in kelvin already includes the factor of P. The direct constructor takes
+`A[P,d,d]` in fs⁻¹ and `C[P,d,d]` in kelvin for one physical and d−1 auxiliary
+momenta per Cartesian component. [GLE4MD parameter generator](https://gle4md.org/matrix.html)
+
+```python
+from turbomace.pimd import PIGLET, pimd
+
+thermostat = PIGLET.from_xml("water-6beads.xml", temperature=300)
+result = pimd(atoms, model, beads=6, temperature=300, thermostat=thermostat,
+              steps=10000, timestep=0.1, checkpoint_dir="water-piglet",
+              checkpoint_interval=1000)
+```
+
+With a full i-PI input, the reader can take the fit temperature from the ensemble
+temperature in kelvin. Verify that the file was generated for that temperature.
+A checkpoint saves all auxiliary momenta and the fit; a changed fit is rejected.
+The conserved-energy diagnostic includes the auxiliary kinetic energies and the
+heat exchanged by the entire thermostat. The logged instantaneous temperature
+measures physical momenta and can differ from the nominal bath temperature.
+
+PIGLET fits target static position averages and the centroid-virial kinetic energy
+with fewer beads. Check your observable against increasing bead counts or an
+ordinary PILE reference. Multi-bead correlations used by isotope estimators
+and dynamical correlation functions require separate sampling. RPMD and TRPMD
+require canonically prepared paths. [Ceriotti and Manolopoulos (2012)](https://doi.org/10.1103/PhysRevLett.109.100604)
+
+At one bead use a **single-bead quantum thermostat** fit for the desired temperature
+and frequency range. The same exact GLE propagator is available in classical MD:
+
+```python
+from turbomace.md import GLE, MD, NVT
+
+bath = GLE.from_xml("quantum-bath.xml", temperature=300)
+md = MD(model, ensemble=NVT(bath), timestep=0.1)
+result, = md.run([atoms], steps=10000, temperature=300)
+```
+
+For this single-bead fit, the physical momenta give the kinetic-energy estimate.
+Check for zero-point energy leakage in anharmonic systems. The P=1 centroid-virial
+formula yields classical equipartition. [Ceriotti et al. (2009)](https://doi.org/10.1103/PhysRevLett.103.030603)
+
+## Harmonic qualification
+
+`python -m bench.pimd_gle_harmonic water-6beads.xml --temperature 300` computes
+the stationary covariance of the full discrete OBABO step, including all auxiliaries,
+using the same GLE propagator as the sampler. For the 300 K, six-bead GLE4MD PIGLET
+fit (eight auxiliaries, ħω/kT up to 20, centroid OPT(H) over four decades up to
+4000 cm⁻¹) at 0.1 fs the ratios to the exact quantum values are:
+
+| Harmonic oscillator (cm⁻¹) | Position variance / exact | Centroid-virial kinetic energy / exact |
+| ---: | ---: | ---: |
+| 100 | 1.000009 | 1.000008 |
+| 500 | 1.000045 | 1.000029 |
+| 1,000 | 1.000193 | 1.000157 |
+| 2,000 | 0.999810 | 0.999736 |
+| 3,600 | 1.002640 | 1.002506 |
+
+These are harmonic results for this fit.
+[Original parameter library](https://github.com/lab-cosmo/gle4md/tree/gh-pages/library/piglet)
+
+Single-device NVT with GLE saves the auxiliary momenta and accumulated heat in
+`result.atoms` when using the default noise or `noise="hash"`. The endpoint can
+also be saved and read back with an ASE `.traj` file. Continue with
+`md.run(result.atoms, first_step=result.steps, steps=additional_steps, temperature=300)`
+using the same fit, seed, structure ID and physical settings.
+
+## Water comparison
+
+From the repository root, the following runs six-bead PIGLET, Trotter, Eco and
+Suzuki–Chin against a 64-bead Trotter/PILE reference on the same liquid-water
+box. It also gives the Takahashi–Imada reweighted estimates from Trotter.
+Supply the GLE4MD i-PI XML fitted for six beads and 300 K.
+
+```sh
+python examples/pimd/eco_water.py --piglet-xml water-6beads.xml --temperature 300 \
+  --beads 6 --reference 64 --suzuki-chin --timestep 0.1 --out water-comparison.json
+```
+
+The benchmark checks the bead count and physical temperature against the fit's
+mode count and thermal centroid covariance. It also checks the ensemble
+temperature if the XML declares one in kelvin. The PIGLET result includes the
+XML's SHA-256, bead count, temperature and auxiliary dimension. Compare the
+mean potential and centroid-virial kinetic energies, their differences with
+sampling errors, RDFs and the time per effective energy sample. The PIGLET
+bead spread is a diagnostic of internal correlations. A six-step CPU run
+exercised the comparison. Converged liquid-water statistics require longer
+trajectories and independent walkers.

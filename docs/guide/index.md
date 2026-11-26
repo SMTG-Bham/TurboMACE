@@ -40,6 +40,11 @@ lammps
 relax
 md
 pimd
+crystal-free-energy
+pimd-coarse-graining
+piglet
+suzuki-chin
+quantum-thermal-bath
 vibrations
 constraints
 dispersion
@@ -48,4 +53,5 @@ multi-gpu
 large-systems
 hpc
 export
+hip-runtime-preparation
 ```

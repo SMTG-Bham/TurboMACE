@@ -3,12 +3,14 @@
 ## Domain decomposition over many GPUs (#120)
 
 `bench/domain/`: `dd.py` (MD rate of one structure over the ranks, one engine memory mode per series: `--mode
-untiled|tiled|tiled-keep|offload`), `cap_dd.py` (largest system per mode, a search over fresh processes),
+untiled|tiled|tiled-keep|offload`; `--grid PxxPyxPz` overrides the domain grid), `cap_dd.py` (largest system per mode, a search over fresh processes),
 `halo_rows.py`, `nccl_probe.py`, `collect.py` (result lines to JSON records), `check_energies.py` (runs of one
 structure must agree in energy on every GPU count, default 1e-8 eV/atom; `--require 1,3,6,9`; exit 1 otherwise; test
 `tests/bench/test_domain_energies.py`) and the Slurm scripts of the Sulis runs in
 `slurm/` (set `TM_ROOT`, `TM_SITES`, `TM_OMAT_TMACE`, pass `--account`, and create `build/domain/logs` first). The
-results are in `baselines/sulis-dd-2026-11`.
+results are in `baselines/sulis-dd-2026-11`; `plot_scale30.py` (scaling, halo, speed-up, capacity and the
+overlap test on 1-30 GPUs), `plot_nodes.py` (one node against two and three) and `plot_fixed_modes.py` draw them
+into `bench/domain/figs/` (`plot_scale30.py` and `plot_nodes.py` read the records through `dd_records.py`).
 
 ## PIMD neighbour strategy (#138)
 
@@ -81,7 +83,10 @@ baselines deliberately.
 `bench/pimd.py` times `turbomace.pimd.pimd` on liquid-density water boxes with `P` beads, against classical
 `turbomace.md` on `P` replicas of the same box (best of `--repeat` runs, without `return_stats`), and reports the
 host syncs and per-stage times of a separate `return_stats` run. `--plumed` adds a PLUMED restraint per walker,
-`--skin` sets the Verlet skin. Memory comes in three figures:
+`--skin` sets the Verlet skin. `--log-stress` includes the strain derivative.
+On CPU, `--profile-engine` adds the native operator timings to `engine_profile`
+in a separate diagnostics pass. Divide each operator's accumulated milliseconds
+by `engine_profile.calls` to obtain its time per bead batch. Memory comes in three figures:
 - `engine_device_bytes`: the CUDA engine's planned buffers, from `memory_report()`;
 - `peak_torch_bytes`: torch's allocator, which holds the ring-polymer state, the CUDA graphs and the neighbour list
   but not the engine;

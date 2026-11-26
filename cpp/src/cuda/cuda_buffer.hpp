@@ -68,24 +68,47 @@ inline void check_buffer_cuda(cudaError_t result, const char* operation) {
     throw_cuda_error(result, std::string("CUDA error from ") + operation + ": " + cudaGetErrorString(result));
 }
 
+// The process-wide allocator of the engines' device buffers (#501): cudaMalloc/cudaFree unless set, e.g. to PyTorch's
+// caching allocator (turbomace.set_cuda_allocator), so the engine and torch share one pool. alloc returns nullptr when
+// it cannot allocate (reported as out of memory). A buffer frees its block with the free function that was set when it
+// was allocated, so the allocator can change between calls; it synchronizes the device first, as cudaFree does, so
+// the block can be handed out again at once.
+struct DeviceAllocator {
+  void* (*alloc)(size_t bytes) = nullptr;
+  void (*free)(void* p) = nullptr;
+};
+inline DeviceAllocator& device_allocator() {
+  static DeviceAllocator a;
+  return a;
+}
+
 template <class T>
 struct DeviceBuffer {
   T* p = nullptr;
   size_t n = 0;
+  void (*ext_free)(void*) = nullptr;  // the block came from device_allocator(): its free function (else cudaFree)
   DeviceBuffer() = default;
   DeviceBuffer(const DeviceBuffer&) = delete;
   DeviceBuffer& operator=(const DeviceBuffer&) = delete;
-  DeviceBuffer(DeviceBuffer&& other) noexcept : p(other.p), n(other.n) {
+  DeviceBuffer(DeviceBuffer&& other) noexcept : p(other.p), n(other.n), ext_free(other.ext_free) {
     other.p = nullptr;
     other.n = 0;
+    other.ext_free = nullptr;
   }
   DeviceBuffer& operator=(DeviceBuffer&& other) noexcept {
     std::swap(p, other.p);
     std::swap(n, other.n);
+    std::swap(ext_free, other.ext_free);
     return *this;
   }
   ~DeviceBuffer() {
-    if (p) cudaFree(p);
+    if (!p) return;
+    if (ext_free) {
+      cudaDeviceSynchronize();
+      ext_free(p);
+    } else {
+      cudaFree(p);
+    }
   }
   void ensure(size_t m) {  // grow-only
     if (m <= n) return;
@@ -98,26 +121,45 @@ struct DeviceBuffer {
     // Release before allocating to keep growth from requiring both buffers in VRAM. The buffer gives
     // up the pointer first: if cudaFree fails the buffer is already empty, so the destructor cannot
     // free the same pointer a second time.
-    T* old = std::exchange(p, nullptr);
-    n = 0;
-    if (old) check_buffer_cuda(cudaFree(old), "cudaFree");
+    give_back();
     // Failed allocation must leave an empty buffer, including on a smaller retry.
-    void* allocation = nullptr;
-    check_buffer_cuda(cudaMalloc(&allocation, cap * sizeof(T)), "cudaMalloc");
-    p = static_cast<T*>(allocation);
+    p = static_cast<T*>(take(cap * sizeof(T)));
     n = cap;
   }
   void ensure_exact(size_t m) {  // grow-only like ensure, but to exactly m elements (no 25% headroom)
     if (m <= n) return;
     if (m > std::numeric_limits<size_t>::max() / sizeof(T))
       throw std::overflow_error("CUDA buffer allocation size exceeds size_t");
+    give_back();
+    p = static_cast<T*>(take(m * sizeof(T)));
+    n = m;
+  }
+  // Free the block (the buffer gives up the pointer first: if the free fails, the destructor cannot free it again).
+  void give_back() {
     T* old = std::exchange(p, nullptr);
     n = 0;
-    if (old) check_buffer_cuda(cudaFree(old), "cudaFree");
+    void (*f)(void*) = std::exchange(ext_free, nullptr);
+    if (!old) return;
+    if (f) {
+      check_buffer_cuda(cudaDeviceSynchronize(), "cudaDeviceSynchronize");
+      f(old);
+    } else {
+      check_buffer_cuda(cudaFree(old), "cudaFree");
+    }
+  }
+  void* take(size_t bytes) {
+    const DeviceAllocator a = device_allocator();
+    if (a.alloc && a.free) {
+      void* q = a.alloc(bytes);
+      if (!q)
+        throw OutOfMemory("CUDA error from the device allocator: out of memory allocating " + std::to_string(bytes) +
+                          " bytes");
+      ext_free = a.free;
+      return q;
+    }
     void* allocation = nullptr;
-    check_buffer_cuda(cudaMalloc(&allocation, m * sizeof(T)), "cudaMalloc");
-    p = static_cast<T*>(allocation);
-    n = m;
+    check_buffer_cuda(cudaMalloc(&allocation, bytes), "cudaMalloc");
+    return allocation;
   }
   void upload(const T* src, size_t m) {
     ensure(m);

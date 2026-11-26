@@ -61,6 +61,9 @@ class MonteCarloBarostat(Barostat):
     params = ("pressure", "interval", "max_dv", "adapt")
     needs_virial = False
     evaluates = True  # asks the driver for energies at trial geometries (state.trial_energy)
+    # speculative chunks and step graphs end before every move step (the driver's chunk cap, #503): inside them
+    # apply() has nothing to do
+    graph_safe = True
     state_tags = {"dlnv": "sys", "tries": "sys", "accepted": "sys", "window_tries": "sys", "window_accepted": "sys"}
 
     def __init__(self, pressure: float = 0.0, interval: int = 25, max_dv: float = 0.01, adapt: bool = True):
@@ -77,7 +80,17 @@ class MonteCarloBarostat(Barostat):
         return {"dlnv": torch.full((st.S,), self.max_dv, dtype=f64, device=dev), "tries": z.clone(),
                 "accepted": z.clone(), "window_tries": z.clone(), "window_accepted": z.clone()}
 
+    def moves_at(self, nstep: int) -> bool:
+        """Whether step ``nstep`` makes a volume move (the driver takes those steps alone, #503)."""
+        return nstep % self.interval == 0
+
+    def next_move(self, nstep: int) -> int:
+        """The first step from ``nstep`` on that makes a volume move."""
+        return -(-nstep // self.interval) * self.interval
+
     def apply(self, st, stage):
+        if torch.is_tensor(st.nstep):  # a captured step graph: the driver never puts a move step in one
+            return
         if int(st.nstep) % self.interval:
             return
         cs, f64 = st.cstate, torch.float64

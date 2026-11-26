@@ -172,7 +172,9 @@ structure fails alone and its warning gives the same advice.
 
 Energies, forces, stress and per-atom energies, as for any model. Per-atom energies include the electrostatic
 terms (half of each atom's multipoles times its potential, its local electron energy and its dipole in the
-field), so they sum to the total energy; mace-torch's `node_energy` leaves those terms out.
+field), so they sum to the total energy; mace-torch's `node_energy` leaves those terms out. Polar models have no
+per-atom virials: the long-range strain terms belong to no atom, so `atom_virial=True` raises `ValueError` and the
+ASE calculator does not list `stresses` (as LAMMPS `compute stress/atom` refuses them).
 
 Polar models also return the multipoles the electrostatics used (the sums over the two spin channels after the
 last field step), with every evaluation:
@@ -186,8 +188,8 @@ last field step), with every evaluation:
 `dipole` is each structure's `sum_i (q_i r_i + p_i)` with the positions as given (not wrapped into the cell), as
 mace-torch computes it, so for a charged structure it depends on the origin. Charge-only models (multipoles
 l = 0) return zero atomic dipoles. `compute`, `compute_graph` and `compute_torch` (device tensors on CUDA) return
-all three; the ASE calculator stores `charges` and `dipole`, so `atoms.get_charges()` and
-`atoms.get_dipole_moment()` work:
+all three, and so does the torch-sim model in its output dict on every call (#477); the ASE calculator stores
+`charges` and `dipole`, so `atoms.get_charges()` and `atoms.get_dipole_moment()` work:
 
 ```python
 res = model.compute(ion)

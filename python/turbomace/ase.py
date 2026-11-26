@@ -13,9 +13,12 @@ from ase.calculators.calculator import Calculator, all_changes, equal
 from ase.stress import full_3x3_to_voigt_6_stress
 
 from .embedding import features_from_atoms
-from .model import as_model
+from .model import resolve_potential
 from ._threads import omp_threads
-from .neighbors import SkinGraphBuilder
+from .neighbors import SkinGraphBuilder, check_neighbor_backend
+
+#: The keywords of ASE's ``Calculator.__init__`` the calculator passes on; any other raises ``TypeError`` (#474).
+_ASE_KEYWORDS = frozenset(("restart", "ignore_bad_restart_file", "label", "atoms", "directory"))
 
 
 def _refresh_atoms(target, atoms) -> bool:
@@ -77,20 +80,14 @@ class TurboMACECalculator(Calculator):
     ----------
     model : TurboMACE or str or path-like
         A loaded :class:`~turbomace.model.TurboMACE`, or the path of a ``.tmace`` file that is
-        loaded on the CPU.
-    dispersion : Dispersion, optional
-        Correction to configure when loading a path; an already loaded model keeps its
-        configuration. D4 reads total charge from ``atoms.info`` and invalidates cached
-        results when it changes.
-    device : str, optional
-        Device used when loading a path (dispersion runs on ``"cpu"``, ``"cuda"`` and ``"hip"``
-        models, and on Metal models loaded with ``turbomace.load(..., precision="fp32")``).
-    radial : str, optional
-        Radial evaluation, ``"spline"`` or ``"exact"``. Only used when ``model`` is a path
-        (default ``"spline"``). For a loaded model, a value that differs from the one it was
-        loaded with raises ``ValueError``.
-    spline_tol : float, optional
-        Spline tolerance, with the same rules as ``radial`` (default ``1e-7`` for a path).
+        loaded with the options below (on the CPU by default).
+    radial, spline_tol, device, precision, dispersion, elements, spline_mem_budget, num_threads : optional
+        The options of :func:`turbomace.load`, by one rule for every front end
+        (:func:`~turbomace.model.as_model`, #474): they configure a model loaded from a path
+        (``precision`` defaults to ``"fp32"`` on ``device="metal"``, else ``"fp64"``), and for a
+        loaded model a value that differs from its configuration raises ``ValueError``
+        (``device="cuda"`` matches any CUDA device). D4 dispersion reads the total charge from
+        ``atoms.info`` and invalidates cached results when it changes.
     skin : float or "auto", optional
         Verlet skin in Angstrom. The default ``"auto"`` is 1.0 for a structure of under 1024
         atoms on a CUDA model and 0.5 otherwise (larger structures, other devices): a small GPU
@@ -103,11 +100,12 @@ class TurboMACECalculator(Calculator):
         list on every call.
     neighbor_backend : str, optional
         ``"native"`` (C++ on the CPU), ``"vesin"`` or ``"cuda"`` (the GPU cell list, needs a
-        CUDA build and device). The default is ``"cuda"`` for a model on the GPU and ``"native"``
-        otherwise. See :func:`~turbomace.neighbors.build_graph`.
+        CUDA build and device); another name raises ``ValueError``. The default is ``"cuda"`` for a
+        model on the GPU and ``"native"`` otherwise. See :func:`~turbomace.neighbors.build_graph`.
     **kwargs
-        Passed to :class:`ase.calculators.calculator.Calculator` (for example ``atoms`` or
-        ``label``).
+        Passed to :class:`ase.calculators.calculator.Calculator`: ``restart``,
+        ``ignore_bad_restart_file``, ``label``, ``atoms`` and ``directory``. Any other keyword
+        (a misspelt option, say) raises ``TypeError`` instead of being stored in ``parameters``.
 
     Attributes
     ----------
@@ -118,15 +116,22 @@ class TurboMACECalculator(Calculator):
         ``"forces"`` has shape ``(N, 3)`` in eV/Angstrom, ``"energies"`` (per-atom energies, shape
         ``(N,)``, eV) is stored only when requested, and ``"stress"`` (Voigt, shape ``(6,)``,
         eV/Angstrom^3) is stored only when requested and all periodic boundary conditions are
-        enabled. Polar models also store ``"charges"`` (atomic charges, shape ``(N,)``, e) and
-        ``"dipole"`` (the total dipole ``sum_i (q_i r_i + p_i)``, shape ``(3,)``, e Angstrom) on every
-        evaluation, so ``atoms.get_charges()`` and ``atoms.get_dipole_moment()`` work; other models do
-        not list these properties.
+        enabled. ``"stresses"`` (per-atom stresses, Voigt, shape ``(N, 6)``, eV/Angstrom^3) is stored only when
+        requested on a structure periodic in all three directions (#477): ASE's convention (that of its
+        Lennard-Jones calculator and of mace-torch's), each atom's virial share divided by the cell volume, so the
+        atoms sum to ``"stress"`` (``atoms.get_stresses().sum(0) == atoms.get_stress()``). Polar models, models with
+        a dispersion correction and Metal and HIP models do not list it. Polar models also store ``"charges"``
+        (atomic charges, shape ``(N,)``, e) and ``"dipole"`` (the total dipole ``sum_i (q_i r_i + p_i)``, shape
+        ``(3,)``, e Angstrom) on every evaluation, so ``atoms.get_charges()`` and ``atoms.get_dipole_moment()``
+        work; other models do not list these properties.
 
     Raises
     ------
     ValueError
-        If ``radial`` or ``spline_tol`` conflicts with an already loaded model.
+        If a load option conflicts with an already loaded model.
+    TypeError
+        If a keyword is neither an option above nor one of ASE's, or if ``model`` is not a TurboMACE model or a path (``SumModel``, ``Electrostatics`` and ``MultiGPU`` run in
+        ``MD`` and ``Relaxation``, not in this calculator).
 
     Notes
     -----
@@ -136,18 +141,32 @@ class TurboMACECalculator(Calculator):
     treated the same way.
     """
 
-    implemented_properties = ["energy", "free_energy", "forces", "stress", "energies"]
+    implemented_properties = ["energy", "free_energy", "forces", "stress", "energies", "stresses"]
 
     def __init__(self, model, radial: Optional[str] = None, spline_tol: Optional[float] = None,
                  skin="auto", neighbor_backend: Optional[str] = None,
-                 dispersion=None, device: Optional[str] = None, **kwargs):
+                 dispersion=None, device: Optional[str] = None, precision: Optional[str] = None, elements=None,
+                 spline_mem_budget: Optional[int] = None, num_threads: Optional[int] = None, **kwargs):
+        unknown = sorted(set(kwargs) - _ASE_KEYWORDS)
+        if unknown:
+            raise TypeError(f"TurboMACECalculator got unexpected keyword argument(s) {', '.join(map(repr, unknown))} "
+                            f"(ASE's own are {', '.join(sorted(_ASE_KEYWORDS))})")
         super().__init__(**kwargs)
-        self.model = as_model(model, radial=radial, spline_tol=spline_tol,
-                              dispersion=dispersion, device=device)
+        self.model = resolve_potential(model, "TurboMACECalculator", radial=radial, spline_tol=spline_tol,
+                                       dispersion=dispersion, device=device, precision=precision, elements=elements,
+                                       spline_mem_budget=spline_mem_budget, num_threads=num_threads)
+        props = list(type(self).implemented_properties)
+        try:  # per-atom stresses: CPU and CUDA models without polar terms or dispersion (#477)
+            self.model._check_atom_virial()
+        except (AttributeError, ValueError, NotImplementedError):  # AttributeError: a stand-in without the check
+            props.remove("stresses")
         if getattr(self.model, "is_polar", False):
-            self.implemented_properties = [*type(self).implemented_properties, "charges", "dipole"]
+            props += ["charges", "dipole"]
+        if props != type(self).implemented_properties:
+            self.implemented_properties = props
         if neighbor_backend is None:
             neighbor_backend = "cuda" if str(self.model.device).startswith("cuda") else "native"
+        check_neighbor_backend(neighbor_backend)
         if getattr(self.model, "is_hip", False) and neighbor_backend == "cuda":
             raise NotImplementedError("HIP models use host neighbour lists; neighbor_backend='cuda' "
                                       "selects the NVIDIA implementation")
@@ -204,7 +223,9 @@ class TurboMACECalculator(Calculator):
         """Return the list of changes that require a new calculation.
 
         Extends ASE's check with the model's per-system input features: ``"features"`` is added
-        if they differ from those used in the last calculation.
+        if they differ from those used in the last calculation (and likewise ``"polar_inputs"`` and
+        ``"dispersion_charge"``). These are read from ``atoms.info`` only when ASE's own check finds no
+        change: any change already means a new calculation, so the list then holds ASE's changes alone.
 
         Parameters
         ----------
@@ -219,6 +240,8 @@ class TurboMACECalculator(Calculator):
             ASE change names, plus ``"features"`` if the input features changed.
         """
         changes = self._geometry_changes(atoms, tol)
+        if changes:  # a new calculation anyway: skip reading the inputs from atoms.info (#522)
+            return changes
         meta = self.model.program.meta
         if self.atoms is not None and (meta.get("embedding") or len(meta.get("program_heads") or ()) > 1):
             features = features_from_atoms(self.model.program, [atoms])  # also atoms.info["head"] (#516)
@@ -251,7 +274,8 @@ class TurboMACECalculator(Calculator):
             Requested properties. The stress is always computed together with the forces when all
             periodic boundary conditions are enabled, so that ASE caches it and a later
             ``get_stress()`` (for example from a barostat) does not trigger a second evaluation;
-            ``"energies"`` returns per-atom energies.
+            ``"energies"`` returns per-atom energies and ``"stresses"`` per-atom stresses (only on a structure
+            periodic in all three directions).
         system_changes : list of str, optional
             Changes since the last calculation, as given by ASE.
         """
@@ -264,29 +288,36 @@ class TurboMACECalculator(Calculator):
             self._directory_seen = self._directory
         want_stress = bool(np.all(self.atoms.pbc))
         want_energies = "energies" in properties
+        want_stresses = want_stress and "stresses" in properties  # per-atom stresses (#477)
+        # the features are read from atoms.info once per calculation: for the engine and as the state compared by
+        # check_state (#522; features_from_atoms returns new arrays, never views of atoms.info or atoms.arrays)
+        features = features_from_atoms(self.model.program, [self.atoms])
         res = None
-        if self.model.is_cuda and self.neighbors.skin > 0:
+        if self.model.is_cuda and self.neighbors.skin > 0 and not want_stresses:
             ref, cell, pbc, pos = self.neighbors.topology(self.atoms)
-            res = self.model._compute_skin_cuda(self.atoms, ref, cell, pbc, pos, want_stress, want_energies)
+            res = self.model._compute_skin_cuda(self.atoms, ref, cell, pbc, pos, want_stress, want_energies,
+                                                features=features)
         if res is None:
             with omp_threads(self.model):  # the model's num_threads (#505)
                 g, cells, pbcs = self.neighbors(self.atoms)
-            res = self.model._compute_built([self.atoms], g, cells, pbcs, True, want_stress,
-                                            want_energies, True)
+            res = self.model._compute_built([self.atoms], g, cells, pbcs, True, want_stress, want_energies, True,
+                                            features=features, **({"atom_virial": True} if want_stresses else {}))
         self.results["energy"] = self.results["free_energy"] = float(res["energy"])
         self.results["forces"] = res["forces"]
         if want_energies:
             self.results["energies"] = res["node_energy"]
         if want_stress:
             self.results["stress"] = full_3x3_to_voigt_6_stress(res["stress"])
+        if want_stresses:  # ASE's per-atom stress: the atom's virial share over the cell volume, summing to "stress"
+            vol = abs(np.linalg.det(self.atoms.cell.array))
+            w = res["atom_virial"] / vol if vol > 1e-10 else np.zeros_like(res["atom_virial"])  # as compute's stress
+            self.results["stresses"] = full_3x3_to_voigt_6_stress(w)
         if "charges" in res:  # polar models
             self.results["charges"] = res["charges"]
             self.results["dipole"] = res["dipole"]
         # ASE's atom comparison omits atoms.info, whose values can also be
         # mutated in place. Keep independent copies of the effective inputs.
-        self._feature_state = {
-            k: v.copy() for k, v in features_from_atoms(self.model.program, [self.atoms]).items()
-        }
+        self._feature_state = {k: v.copy() for k, v in features.items()}
         correction = self.model.dispersion
         if correction is not None and correction.model == "d4":
             self._dispersion_charge_state = correction.charges_from_atoms([self.atoms]).copy()

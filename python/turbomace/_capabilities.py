@@ -75,7 +75,7 @@ FEATURES = (
         cpu=_c("yes"), cuda=_c("yes", "single device"),
         hip=_c("no", "CPU and CUDA only", _src("python/turbomace/composition.py", "SumModel supports CPU and CUDA")),
         metal=_c("no", "CPU and CUDA only", _src("python/turbomace/composition.py", "SumModel supports CPU and CUDA")))),
-    dict(id="fixed_charges", group="model", label="Fixed-charge Ewald, PME and DSF potentials", cells=dict(
+    dict(id="fixed_charges", group="model", label="Fixed-charge Ewald, PME and DSF potentials (compute, MD, relaxation)", cells=dict(
         cpu=_c("yes"), cuda=_c("yes", "single device"),
         hip=_c("no", "CPU and CUDA only", _src("python/turbomace/electrostatics.py", "Electrostatics supports CPU and CUDA")),
         metal=_c("no", "CPU and CUDA only", _src("python/turbomace/electrostatics.py", "Electrostatics supports CPU and CUDA")))),
@@ -146,6 +146,15 @@ FEATURES = (
     # ---- frontends and workflows
     dict(id="ase", group="frontends", label="ASE calculator, `compute(atoms)`", cells=dict(
         cpu=_c("yes"), cuda=_c("yes"), hip=_c("yes", "host neighbour lists"), metal=_c("yes"))),
+    dict(id="atom_virial", group="frontends",
+         label="Per-atom virials: `compute(atom_virial=True)`, ASE `stresses`, torch-sim `per_atom_stresses` (#477)",
+         cells=dict(
+             cpu=_c("partial", "polar models and dispersion corrections raise `ValueError`"),
+             cuda=_c("partial", "as on the CPU"),
+             hip=_c("no", "`NotImplementedError`",
+                    _src(_M, "per-atom virials are not implemented on the HIP and Metal backends")),
+             metal=_c("no", "`NotImplementedError`; the ASE calculator does not list `stresses`",
+                      ("probe", "atom_virial_rejected")))),
     dict(id="md_relax", group="frontends", label="Batched MD and relaxation", cells=dict(
         cpu=_c("yes"), cuda=_c("yes", "state on the GPU"),
         hip=_c("no", "`NotImplementedError`; use the ASE calculator", _HIP_SIM),
@@ -154,7 +163,7 @@ FEATURES = (
         cpu=_c("yes"), cuda=_c("yes"),
         hip=_c("no", "`NotImplementedError`: not qualified on AMD (#269)",
                _src("python/turbomace/pimd/forces.py", "path-integral runs do not support HIP models yet")),
-        metal=_c("yes", "state on the host; polar models rejected on every backend"))),
+        metal=_c("yes", "state on the host"))),
     dict(id="vibrations", group="frontends", label="Vibrations and phonons", cells=dict(
         cpu=_c("yes"), cuda=_c("yes"), hip=_c("yes", "host-batched forces"), metal=_c("yes"))),
     dict(id="vibrations_constraints", group="frontends",

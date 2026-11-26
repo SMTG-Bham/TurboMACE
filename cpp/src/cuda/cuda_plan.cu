@@ -899,13 +899,20 @@ int64_t CudaEngineImpl::room_held(const char* who, size_t free_b, bool graph_arr
                                 bytes(g.ish32)
                           : 0;
   const int64_t sub = gh_sub_held();
+  // buffers a call allocates after the choices and keeps (#500/#501: the ~0.1 GiB call 2 saw less than call 1): the
+  // per-tile regenerated edges and their sort scratch (80 MiB at 10M atoms fp32 with 32k-row tiles) and the per-atom
+  // outputs and scratch (final node energies, virial partials, per-atom virials; 9.6 MiB at 1M fp64)
+  const int64_t later = bytes(rg_key) + bytes(rg_key2) + bytes(rg_val) + bytes(rg_val2) + bytes(rg_snd) + bytes(rg_sh) +
+                        bytes(rg_seg) + bytes(rg_tmp) + bytes(tile_snd) + bytes(tile_sh) + bytes(tile_snd1) +
+                        bytes(tile_sh1) + bytes(final_node_energy) + bytes(vir_part) + bytes(scratch) + bytes(atom_w);
   // minus what the caller keeps beside the engine (engine.reserve_external, #114): every chooser sees that much less
-  const int64_t sum = node + geo + off + lists + graph + base + sub - reserve_ext;
-  if (who && env_flag("TM_DEBUG"))
-    fprintf(stderr, "room[%s]: free %.3f + held %.3f = %.3f GiB (node %.3f geo %.3f offload %.3f lists %.3f graph %.3f base %.3f gh-sub %.3f reserve -%.3f)\n",
+  const int64_t sum = node + geo + off + lists + graph + base + sub + later - reserve_ext;
+  if (who && env_flag("TM_DEBUG")) {
+    fprintf(stderr, "room[%s]: free %.3f + held %.3f = %.3f GiB (node %.3f geo %.3f offload %.3f lists %.3f graph %.3f base %.3f gh-sub %.3f later %.3f reserve -%.3f)\n",
             who, free_b / 1073741824.0, sum / 1073741824.0, (double(free_b) + double(sum)) / 1073741824.0,
             node / 1073741824.0, geo / 1073741824.0, off / 1073741824.0, lists / 1073741824.0, graph / 1073741824.0,
-            base / 1073741824.0, sub / 1073741824.0, reserve_ext / 1073741824.0);
+            base / 1073741824.0, sub / 1073741824.0, later / 1073741824.0, reserve_ext / 1073741824.0);
+  }
   return sum;
 }
 
@@ -936,12 +943,13 @@ int64_t CudaEngineImpl::choose_tile_rows(int64_t N, int64_t Ne, bool grads) {
   if (key[0] == N && same_ne && key[2] == int64_t(grads) && key[3] == int64_t(checkpoint)) {
     h_offload = h_chosen;
     if (!chosen_fallback || regrown || last_free_after < 0 || !regrow_tiles) return chosen;
-    // A call with these tiles has run: grow them while the extra estimated need stays within half of what
-    // was actually free at its end above a reserve (the absolute estimate is conservative by a few GiB at 12M
-    // atoms, the difference between tile sizes is not).
+    // A call with these tiles has run: grow them while the extra estimated need stays within a share (0.9,
+    // TM_TILE_REGROW_SHARE; half before #500) of what was actually free at its end above a reserve (the absolute estimate
+    // is conservative by a few GiB at 12M atoms, the difference between tile sizes is not).
     regrown = true;
     // measured, not estimated: a 1 GiB reserve is enough here (the estimate-based fallback keeps 2 GiB)
-    const double slack = 0.5 * std::max(0.0, double(last_free_after) - double(reserve_ext) - double(int64_t(1) << 30));
+    const double slack = tile_regrow_share() *
+                         std::max(0.0, double(last_free_after) - double(reserve_ext) - double(int64_t(1) << 30));
     const uint32_t keep0 = tile_keep;
     tile_keep = 0;
     const double base = double(need_at(chosen));
@@ -1025,7 +1033,7 @@ int64_t CudaEngineImpl::choose_tile_rows(int64_t N, int64_t Ne, bool grads) {
       chosen_fallback = true;
       // A system near the capacity limit. The estimate is conservative and small tiles are slow (12.3M atoms: 1k
       // rows 76 s, 16k rows 56 s per call), so grow the tiles while the extra need over the chosen size stays within
-      // half of what is left above a 1 GiB reserve (2 GiB before the W2 close-out: at 24.1M atoms the estimate was 0.3 GiB
+      // a share (0.9, TM_TILE_GROW_SHARE; half before #500) of what is left above a 1 GiB reserve (2 GiB before the W2 close-out: at 24.1M atoms the estimate was 0.3 GiB
       // off the measured free memory, and the 2 GiB kept the first call at 16k rows, 105 s against 87 s; also when a size fitted the margin with the offload: 22M atoms
       // fitted 8k rows under it, and 32k rows ran with 3 GiB to spare).
       const int64_t from = chosen;
@@ -1035,7 +1043,7 @@ int64_t CudaEngineImpl::choose_tile_rows(int64_t N, int64_t Ne, bool grads) {
         const char* v = std::getenv("TM_TILE_RESERVE_GB");
         return v && *v ? std::atof(v) : 1.0;
       }();
-      const double slack = 0.5 * std::max(0.0, raw - base - reserve_gib * 1073741824.0);
+      const double slack = tile_grow_share() * std::max(0.0, raw - base - reserve_gib * 1073741824.0);
       for (int64_t rows = int64_t(1) << 15; rows > from; rows >>= 1)
         if (rows < N && double(need_at(rows)) - base <= slack) {
           chosen = rows;
@@ -1247,17 +1255,13 @@ int64_t CudaEngineImpl::tiled_need(int64_t N, int64_t Ne, bool grads, int64_t ro
 // neighbour search (model._COUNTS_SEARCH_BYTES_PER_ATOM, 300 bytes per atom, so compute() keeps the workspace beside
 // it) and a 3 GiB reserve fit in free device memory plus what the engine holds. Never with the host offload, a domain
 // halo or a graph of 2^31 edges or more (#112: those are tested with regenerated tiles only).
-bool CudaEngineImpl::choose_regen_once(int64_t N, int64_t Ne, bool grads, int64_t rows) {
-  if (regen_once_mode == 0 || !rows || !grads) return false;
-  if (regen_once_mode == 2) return true;
-  if (h_offload || halo.on) return false;  // (memory is short there; not tested with them)
-  if (Ne >= (int64_t(1) << 31)) return false;  // (#112: beyond the int32 edge range the tiles regenerate their edges)
-  size_t free_b = 0, total_b = 0;
-  CK(cudaMemGetInfo(&free_b, &total_b));
-  const int64_t held = room_held("regen once", free_b);
+// Whether the edges of a counts-only graph fit materialised beside the plan with the current tile_keep (the estimate
+// of choose_regen_once, also used by choose_keep under TM_KEEP_REGEN): the plan, the edges (5 bytes each), the next
+// call's counts-only search (300 bytes per atom) and a 3 GiB reserve within room = free + held, and the conv's
+// per-edge dE/dH rows of the largest tile beside them under choose_ghbuf's 15% margin.
+bool CudaEngineImpl::regen_once_fits(int64_t N, int64_t Ne, bool grads, int64_t rows, double room, bool debug) {
   const double plan_need = double(tiled_need(N, Ne, grads, rows));
   const double edges = 5.0 * double(Ne) * 1.04;
-  const double room = double(int64_t(free_b) + held);
   const double need = plan_need + edges + 300.0 * double(N) + 3.0 * 1073741824.0;
   // the conv's per-edge dE/dH rows of a whole tile (choose_ghbuf, decided later under its 15% margin) must still fit
   // beside the materialised edges: the gH buffer in receiver blocks, or none, is slower than the regeneration saves
@@ -1268,12 +1272,28 @@ bool CudaEngineImpl::choose_regen_once(int64_t N, int64_t Ne, bool grads, int64_
   const double gh = gh_mode != 0 && gh_cols > 0 ? double(max_e) * double(gh_cols) * sizeof(fp) : 0.0;
   const bool gh_ok = gh == 0 || plan_need + gh <= 0.85 * (room - edges);
   const bool on = need <= room && gh_ok;
-  if (env_flag("TM_DEBUG"))
+  if (debug)
     fprintf(stderr, "regen once: plan %.2f + edges %.2f + next search %.2f + 3 GiB = %.2f GiB of %.2f GiB; whole-tile gh "
             "rows %.2f GiB fit beside %d -> %s\n",
             plan_need / 1073741824.0, edges / 1073741824.0, 300.0 * double(N) / 1073741824.0, need / 1073741824.0,
             room / 1073741824.0, gh / 1073741824.0, int(gh_ok), on ? "materialise" : "regenerate per pass");
   return on;
+}
+
+// regenerate once is possible at all this call (its mode, a tiled call with gradients, no host offload or halo, int32
+// edge ids; #112: beyond them the tiles regenerate their edges)
+bool CudaEngineImpl::regen_once_possible(int64_t Ne, bool grads, int64_t rows) const {
+  return regen_once_mode != 0 && rows && grads && !h_offload && !halo.on && Ne < (int64_t(1) << 31);
+}
+
+bool CudaEngineImpl::choose_regen_once(int64_t N, int64_t Ne, bool grads, int64_t rows) {
+  if (regen_once_mode == 0 || !rows || !grads) return false;
+  if (regen_once_mode == 2) return true;
+  if (!regen_once_possible(Ne, grads, rows)) return false;  // (memory is short with the offload or a halo)
+  size_t free_b = 0, total_b = 0;
+  CK(cudaMemGetInfo(&free_b, &total_b));
+  const int64_t held = room_held("regen once", free_b);
+  return regen_once_fits(N, Ne, grads, rows, double(int64_t(free_b) + held), env_flag("TM_DEBUG"));
 }
 
 // Device keep (TM_TILE_DEV_KEEP, on by default; #105 round 2): the bytes of device memory the host keep's left-over
@@ -1356,7 +1376,7 @@ uint32_t CudaEngineImpl::choose_keep(int64_t N, int64_t Ne, bool grads, int64_t 
   if (!grads || !rows) return 0;
   if (keep_mode >= 0) return keep_mode == 1 ? ~0u : 0u;
   if (keep_key[0] == N && keep_key[1] == Ne && keep_key[2] == int64_t(grads) && keep_key[3] == rows &&
-      keep_key[4] == int64_t(checkpoint))
+      keep_key[4] == int64_t(checkpoint) && keep_key[5] == int64_t(regen_want && g.counts_only))
     return keep_chosen;
   auto bytes = [](const auto& b) { return int64_t(b.n * sizeof(*b.p)); };
   const DValue& Yv = values[size_t(Y_id)];
@@ -1367,29 +1387,41 @@ uint32_t CudaEngineImpl::choose_keep(int64_t N, int64_t Ne, bool grads, int64_t 
   // of 3 GiB or 5% instead of 15%, which made 5.18M atoms replay a layer that fitted (#39)
   const double total_room = double(int64_t(free_b) + held);
   const double avail = total_room - std::max(3.0 * 1073741824.0, 0.05 * total_room);
-  // every layer if that fits, else the most layers that fit (least memory among equals), else none
+  // every layer if that fits, else the most layers that fit (least memory among equals), else none.
+  // TM_KEEP_REGEN (#499 follow-up): when this call would regenerate a counts-only graph's edges in every pass, a mask
+  // that still leaves room to materialise them once (regen_once_fits, the estimate choose_regen_once applies after
+  // the host keep) wins over one with more kept layers that does not: at 2.16M atoms keeping both layers (62 GiB)
+  // pushed out the edges and the whole-tile gH rows, and the regeneration cost more than replaying layer 0 from the
+  // host keep saved (L-BFGS 4.90 -> 5.30 s per evaluation, #499).
+  static const bool keep_regen = env_on("TM_KEEP_REGEN");
+  const bool weigh_regen = keep_regen && regen_want && g.counts_only && regen_once_mode == 1 &&
+                           regen_once_possible(Ne, grads, rows);
   tile_keep = 0;
   tiled_need(N, Ne, grads, rows);  // segment count
   const int nseg = std::min<int>(int(tsegs.size()), 16);
   keep_chosen = 0;
   int best_bits = 0;
   double best_need = 0;
+  bool best_regen = weigh_regen && regen_once_fits(N, Ne, grads, rows, total_room, false);  // (mask 0)
   for (uint32_t m = 1; m < (1u << nseg); ++m) {
     const int bits = __builtin_popcount(m);
-    if (bits < best_bits) continue;
+    if (!weigh_regen && bits < best_bits) continue;
     tile_keep = m;
     const double need = double(tiled_need(N, Ne, grads, rows));
-    if (need <= avail && (bits > best_bits || need < best_need)) {
+    if (need > avail) continue;
+    const bool regen = weigh_regen && regen_once_fits(N, Ne, grads, rows, total_room, false);
+    if ((regen && !best_regen) || (regen == best_regen && (bits > best_bits || (bits == best_bits && need < best_need)))) {
       keep_chosen = m;
       best_bits = bits;
       best_need = need;
+      best_regen = regen;
     }
   }
   if (env_flag("TM_DEBUG")) {
     tile_keep = ~0u;
-    fprintf(stderr, "tile keep: keeping every layer needs %.2f GiB of %.2f GiB (free + held %.2f) -> mask %u\n",
+    fprintf(stderr, "tile keep: keeping every layer needs %.2f GiB of %.2f GiB (free + held %.2f) -> mask %u%s\n",
             double(tiled_need(N, Ne, grads, rows)) / 1073741824.0, avail / 1073741824.0, total_room / 1073741824.0,
-            keep_chosen);
+            keep_chosen, weigh_regen ? (best_regen ? " (regenerate-once fits)" : " (regenerate per pass)") : "");
   }
   tile_keep = 0;
   keep_key[0] = N;
@@ -1397,6 +1429,7 @@ uint32_t CudaEngineImpl::choose_keep(int64_t N, int64_t Ne, bool grads, int64_t 
   keep_key[2] = int64_t(grads);
   keep_key[3] = rows;
   keep_key[4] = int64_t(checkpoint);
+  keep_key[5] = int64_t(regen_want && g.counts_only);
   return keep_chosen;
 }
 

@@ -61,7 +61,11 @@ def openmp_flags(compiler, tmp_path):
     return None
 
 
-def run_native_test(tmp_path, source, *, flags=(), includes=(), sources=(), timeout=10, openmp=False):
+# libraries a native test of code that calls dlopen links (cuda_nvrtc.hpp; glibc before 2.34 keeps dlopen in libdl)
+DL_LIBS = ("-ldl",) if sys.platform.startswith("linux") else ()
+
+
+def run_native_test(tmp_path, source, *, flags=(), includes=(), sources=(), timeout=10, openmp=False, libs=()):
     """Compile and run one standalone native test without requiring a CUDA toolkit. ``openmp=True`` adds the
     platform's OpenMP flags and skips (never silently passes) when the compiler has none."""
     compiler = shutil.which(os.environ.get("CXX", "c++"))
@@ -76,7 +80,7 @@ def run_native_test(tmp_path, source, *, flags=(), includes=(), sources=(), time
     source = TESTS / "native" / source
     executable = tmp_path / source.stem
     command = [compiler, "-std=c++20", *flags, *(f"-I{ROOT / path}" for path in includes),
-               str(source), *(str(ROOT / path) for path in sources), "-o", str(executable)]
+               str(source), *(str(ROOT / path) for path in sources), "-o", str(executable), *libs]
     for command, limit in ((command, 60), ([str(executable)], timeout)):
         result = subprocess.run(command, capture_output=True, text=True, timeout=limit)
         assert result.returncode == 0, result.stdout + result.stderr
