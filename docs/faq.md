@@ -179,8 +179,8 @@ The device name is `"metal"`, and Apple GPUs need `precision="fp32"`:
 
 ### `NotImplementedError` from `constraints`
 
-Constraints do not combine with a barostat, with `domains=`, or (except `FixAtoms`, `FixCom` and
-`FixSymmetry`) with a variable-cell relaxation. If the error comes from constraints your ASE structures carry
+Some constraints do not combine with some barostats, with `domains=` or with `StrainCell` (bond and internal
+coordinate constraints); the table "What is not supported" lists them. If the error comes from constraints your ASE structures carry
 and you do not need, pass `constraints=[]`. See {doc}`guide/constraints`.
 
 ### `ValueError: ... no unambiguous TurboMACE equivalent`

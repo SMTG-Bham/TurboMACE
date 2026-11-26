@@ -18,12 +18,12 @@ class FixAtoms(Constraint):
     their positions do not change. Removes 3 degrees of freedom per atom.
 
     With a variable cell (``relax``) a fixed atom keeps its position in the reference frame of the cell, so it moves
-    affinely with the cell.
+    affinely with the cell (as in ASE's cell filters).
     """
 
     params = ("indices",)
     order = 90  # last: other projections cannot move a fixed atom again
-    variable_cell = True
+    cell_frame = "reference"
 
     def __init__(self, indices=None, mask=None):
         if (indices is None) == (mask is None):
@@ -66,7 +66,10 @@ class _PackedFixAtoms(_Packed):
 
 class FixCartesian(Constraint):
     """Fix Cartesian components of the atoms ``indices``: ``mask`` (3 booleans, ``True`` = fixed; default all three)
-    applies to every listed atom. Removes one degree of freedom per fixed component."""
+    applies to every listed atom. Removes one degree of freedom per fixed component.
+
+    With a variable cell (``relax``, #514) the atoms first move with the cell and the fixed components then do not
+    change in the rest of the step (ASE's cell filters): a fixed component still follows the strain."""
 
     params = ("indices", "mask")
     order = 40
@@ -111,7 +114,10 @@ class _PackedComponents(_Packed):
 
 class FixedLine(Constraint):
     """Keep the atoms ``indices`` on lines through their positions along ``direction`` (a 3-vector, normalised).
-    Removes 2 degrees of freedom per atom."""
+    Removes 2 degrees of freedom per atom.
+
+    With a variable cell (``relax``, #514) the atoms first move with the cell, then along ``direction`` (a fixed
+    Cartesian vector): the line rides the strain with its atom (ASE's cell filters)."""
 
     params = ("indices", "direction")
     order = 30
@@ -154,7 +160,10 @@ class _PackedLine(_Packed):
 
 class FixedPlane(Constraint):
     """Keep the atoms ``indices`` in planes through their positions with normal ``direction`` (a 3-vector,
-    normalised). Removes 1 degree of freedom per atom."""
+    normalised). Removes 1 degree of freedom per atom.
+
+    With a variable cell (``relax``, #514) the atoms first move with the cell, then within the plane of normal
+    ``direction`` (a fixed Cartesian vector): the plane rides the strain with its atom (ASE's cell filters)."""
 
     params = ("indices", "direction")
     order = 30
@@ -203,7 +212,7 @@ class FixCom(Constraint):
     """
 
     order = 10
-    variable_cell = True
+    cell_frame = "reference"
     fixes_com = True
 
     def removed_dof(self, data):
@@ -247,18 +256,20 @@ class Hookean(Constraint):
         Threshold distance in Angstrom (default 0: a spring of zero rest length).
 
     It adds a force and energy (included in the reported potential energy) and removes no degree of freedom. A spring
-    between two atoms also adds its virial ``-r (x) f`` to the one a barostat or a variable-cell relaxation reads, so
-    it works with both (#514). A spring to a point does not: the point is fixed in space while the cell changes, so
-    its virial depends on the origin; it works at a fixed cell only (and with ``MonteCarloBarostat`` it is refused too).
+    between two atoms also adds its virial ``-r (x) f`` to the one a barostat reads, so it works with barostats
+    (#514). A spring to a point does not: the point is fixed in space while the cell changes, so its virial depends
+    on the origin; it is refused with a barostat. Both forms work in a variable-cell relaxation: the spring adds its
+    force on the atoms, and the atom-pair form also its virial to the cell force (#559), which ASE's cell filters
+    leave out (``TM_RELAX_RESTRAINT_VIRIAL=0`` does the same).
     """
 
     params = ("a1", "a2", "k", "rt")
     order = 0
 
     @property
-    def variable_cell(self):
-        """Usable with a variable cell, a barostat: the atom-pair form only."""
-        return isinstance(self.a2, int)
+    def to_point(self):
+        """Whether ``a2`` is a point (the spring then has no virial: refused with a barostat)."""
+        return not isinstance(self.a2, int)
 
     def __init__(self, a1, a2, k, rt=0.0):
         self.a1 = _index("a1", a1)
@@ -320,7 +331,7 @@ class _PackedHookean(_Packed):
         f = -(k * stretch / d.clamp_min(1e-300))[:, None] * r  # on the first atom (-dE/dr)
         return e, f
 
-    restraint_virial = True  # for the atom pairs (a spring to a point has no virial: see Hookean.virial_ok)
+    restraint_virial = True  # for the atom pairs (a spring to a point has no virial: see Hookean.to_point)
 
     def add_forces(self, ctx, pos, forces, energy, virial=None):
         if len(self.pair):
@@ -351,11 +362,11 @@ class ExternalForce(Constraint):
     (``f_ext < 0`` pushes them together): the potential energy changes by ``-f_ext d`` with ``d`` their distance
     (minimum image in periodic directions, from the starting structure). Removes no degree of freedom. Its virial
     ``-f_ext d u (x) u`` (``u`` the unit vector from ``a1`` to ``a2``) is added to the one a barostat or a
-    variable-cell relaxation reads (#514)."""
+    variable-cell relaxation reads (#514, #559); ASE's cell filters leave it out of the cell force
+    (``TM_RELAX_RESTRAINT_VIRIAL=0`` does the same)."""
 
     params = ("a1", "a2", "f_ext")
     order = 0
-    variable_cell = True
 
     def __init__(self, a1, a2, f_ext):
         self.a1, self.a2 = _index("a1", a1), _index("a2", a2)

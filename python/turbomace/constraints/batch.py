@@ -39,8 +39,13 @@ class BatchConstraints:
         for c, data, off, _ in groups.get(FixAtoms, []):
             free[torch.as_tensor(data["idx"] + off, dtype=torch.int64, device=device)] = 0.0
         self.w_bonds = w * free
-        self.packed = [cls.pack(entries, self) for cls, entries in sorted(groups.items(), key=lambda kv: kv[0].order)]
+        ordered = sorted(groups.items(), key=lambda kv: kv[0].order)
+        self.packed = [cls.pack(entries, self) for cls, entries in ordered]
         self.proj = [p for p in self.packed if p.projects]
+        # a variable-cell relaxation moves the atoms with the cell and then applies these in Cartesian coordinates
+        # (ASE's cell filters, #514); without them the reference-frame step gives the same result
+        self.cartesian_steps = any(p.projects and cls.cell_frame == "cartesian" for (cls, _), p in zip(ordered,
+                                                                                                         self.packed))
         self.has_cell = FixSymmetry in groups
         self.has_restraint_virial = any(p.restraint_virial for p in self.packed)
         self._bound, self._offsets = bound, offsets
@@ -83,20 +88,21 @@ class BatchConstraints:
         warnings.warn("constraints: the alternating projections of several constraints did not converge "
                       f"({self.ALTERNATE_MAX} rounds); are they compatible?", RuntimeWarning, stacklevel=3)
 
-    def forces(self, batch, pos, forces, energy, virial=None, cell=None):
+    def forces(self, batch, pos, forces, energy, virial=None, cell=None, bond_virial=True):
         """Add the restraint forces and energies, then project the forces (in place): ``f <- P(w f) / w``.
 
         ``virial``: a per-system ``(S, 3, 3)`` ``dE/dstrain`` to which the virial of the bond constraints' forces is
-        added (in place), ``-sum_i x_i f_c,i`` over the atoms of bonded clusters with each cluster made whole, so a
-        barostat sees the pressure of the constrained system (as GROMACS adds the constraint virial), and the virial
-        ``-r (x) f`` of the atom-pair restraints (:class:`Hookean`, :class:`ExternalForce`; #514). ``cell``: the
-        current cells, when ``batch.cell`` is not them (a variable-cell relaxation keeps the reference cells there)."""
+        added (in place; not with ``bond_virial=False``), ``-sum_i x_i f_c,i`` over the atoms of bonded clusters with
+        each cluster made whole, so a barostat sees the pressure of the constrained system (as GROMACS adds the
+        constraint virial), and the virial ``-r (x) f`` of the atom-pair restraints (:class:`Hookean`,
+        :class:`ExternalForce`; #514). ``cell``: the current cells, when ``batch.cell`` is not them (a variable-cell
+        relaxation keeps the reference cells there)."""
         ctx = self._ctx(batch, cell)
         for p in self.packed:
             p.add_forces(ctx, pos, forces, energy, virial)
         if not self.proj:
             return
-        if virial is not None and self.has_bonds:
+        if virial is not None and bond_virial and self.has_bonds:
             # the bond-type constraints' own forces (projected alone: other constraints' corrections are not
             # internal forces and would make the virial depend on the origin)
             b = forces * self.w[:, None]
@@ -167,9 +173,9 @@ class BatchConstraints:
         ctx = self._ctx(batch)
         self._alternate(lambda: [p.project(ctx, u, pos) for p in self.proj], u)
 
-    def adjust_positions(self, batch, x_old, x_new):
-        """Move ``x_new`` back onto the constraints (in place), from ``x_old``."""
-        ctx = self._ctx(batch)
+    def adjust_positions(self, batch, x_old, x_new, cell=None):
+        """Move ``x_new`` back onto the constraints (in place), from ``x_old``; ``cell`` as in :meth:`forces`."""
+        ctx = self._ctx(batch, cell)
         if not self.proj:
             return
         delta = x_new - x_old  # alternate on the displacement (its scale sets the tolerance)
@@ -300,7 +306,7 @@ def bind_all(per_struct, structures, driver, variable_cell=False):
                 raise NotImplementedError(f"{type(c).__name__} is implemented for relax only, not md")
             if driver == "relax" and not c.in_relax:
                 raise NotImplementedError(f"{type(c).__name__} is implemented for md only, not relax")
-            if variable_cell and not c.variable_cell:
+            if variable_cell and not c.variable_cell:  # (every class can: #514; kept for future ones)
                 raise NotImplementedError(f"{type(c).__name__} with a variable cell is not implemented; use "
                                           "cell=NoCell() (structure {i})".replace("{i}", str(i)))
             try:

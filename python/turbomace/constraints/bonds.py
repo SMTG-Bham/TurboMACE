@@ -23,7 +23,9 @@ class FixBondLengths(Constraint):
     correction divided by the drift time; after each kick (and each thermostat step) the velocity components along the
     bonds are removed (``r_ij . v_ij = 0``). In a relaxation the forces are projected the same way (unit weights) and
     the step is followed by SHAKE. Atoms fixed by :class:`FixAtoms` take part with zero inverse mass. Removes one
-    degree of freedom per pair (the pairs must be independent constraints).
+    degree of freedom per pair (the pairs must be independent constraints). With a variable cell (``relax``, #514,
+    not :class:`~turbomace.relax.StrainCell`) the atoms first move with the cell, which stretches the bonds, and SHAKE
+    then restores the lengths in Cartesian coordinates at the new cell (ASE's cell filters).
 
     Parameters
     ----------

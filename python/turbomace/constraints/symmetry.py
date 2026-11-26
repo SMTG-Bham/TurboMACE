@@ -246,7 +246,7 @@ class FixSymmetry(Constraint):
     _optional = ("angle_tolerance", "rotations", "translations")  # left out of repr and to_dict when not set
     order = 60
     in_md = True
-    variable_cell = True
+    cell_frame = "reference"
 
     def __init__(self, symprec=0.01, adjust_positions=True, adjust_cell=True, angle_tolerance=None, rotations=None,
                  translations=None):

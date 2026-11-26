@@ -21,8 +21,9 @@ from support.constraint_helpers import bond_errors
 from support.relax_helpers import LJCalculator, LJModel, cluster13
 from turbomace.constraints import BatchConstraints, Constraint, constraints_from_ase, find_symmetry
 from turbomace.md import NPT, NVE, NVT, Bussi, CRescale, Langevin, MD
-from turbomace.relax import (LBFGS, ExpCell, ExternalForce, FixAtoms, FixBondLengths, FixCartesian, FixCom,
-                             FixedLine, FixedPlane, FixSymmetry, Hookean, NoCell, Relaxation)
+from turbomace.relax import (BFGS, LBFGS, ExpCell, ExternalForce, FixAtoms, FixBondLengths, FixCartesian, FixCom,
+                             FixedLine, FixedPlane, FixInternals, FixSymmetry, FrechetCell, GradientDescent, Hookean,
+                             NoCell, Relaxation, StrainCell, UnitCell)
 
 torch.set_default_dtype(torch.float64)
 
@@ -330,11 +331,22 @@ def test_relax_variable_cell_with_fixed_atoms_and_rejections():
     s0 = at.positions[:2] @ np.linalg.inv(at.cell.array)
     s1 = r.atoms.positions[:2] @ np.linalg.inv(r.atoms.cell.array)
     assert np.abs(s1 - s0).max() < 1e-10
-    for c in (FixBondLengths([(0, 1)]), FixedLine([0], (1, 0, 0)), Hookean(0, [1.0, 2.0, 3.0], 1.0)):
-        with pytest.raises(NotImplementedError, match="variable cell"):
-            Relaxation(LJModel(), cell=ExpCell(), constraints=[c]).run(at)
+    # #514: every constraint runs with a variable cell, except bonds and internals with StrainCell (the atoms follow
+    # the cell there, as with ASE's StrainFilter, so the strain would stretch them)
+    for c in (FixBondLengths([(0, 1)]), FixInternals(angles_deg=[(None, (0, 1, 2))])):
+        with pytest.raises(NotImplementedError, match="StrainCell"):
+            Relaxation(LJModel(), cell=StrainCell(), constraints=[c]).run(at)
+    r = Relaxation(LJModel(), cell=StrainCell(), constraints=[FixedLine([0], (1, 0, 0)), Hookean(0, [1.0, 2.0, 3.0], 1.0)]).run(at, fmax=1e-4)
+    assert r.converged and np.allclose(r.atoms.get_scaled_positions(), at.get_scaled_positions(), atol=1e-12)
     with pytest.raises(ValueError, match="distributed"):
         Relaxation(LJModel(), constraints=[FixAtoms([0])], domains="auto").run(at)
+    from turbomace.domain_decomposition.constraints import domain_constraints
+
+    for c in (FixBondLengths([(0, 1)]), FixedLine([0], (1, 0, 0)), FixCartesian([0])):  # the Cartesian step: one device
+        with pytest.raises(NotImplementedError, match="domains="):
+            domain_constraints([c], at, "relax", variable_cell=True)
+    assert domain_constraints([FixAtoms([0]), FixCom()], at, "relax", variable_cell=True)[1]
+    assert domain_constraints([FixedLine([0], (1, 0, 0))], at, "relax", variable_cell=False)[1]
 
 
 def _pair_restraint_case():
@@ -372,37 +384,57 @@ def test_pair_restraint_virial_is_the_strain_derivative_of_the_restraint_energy(
             fd = (energy(d) - energy(-d)) / (2 * h)
             assert abs(fd - float(w[0, a, b])) < 1e-8, (a, b, fd, float(w[0, a, b]))
     assert torch.abs(w).max() > 1e-3
-    with pytest.raises(NotImplementedError, match="variable cell"):  # a spring to a point has no virial
-        bind_all([[Hookean(0, [1.0, 1.0, 1.0], 1.0)]], [at], "md", variable_cell=True)
+    # a spring to a point binds with a variable cell (#514: ASE's cell filters give it no cell term) and has no virial
+    bound = bind_all([[Hookean(0, [1.0, 1.0, 1.0], 1.0)]], [at], "md", variable_cell=True)
+    bc = BatchConstraints.build(bound, np.array([0]), 1, torch.device("cpu"), torch.ones(4), torch.as_tensor(at.get_masses()))
+    w = torch.zeros(1, 3, 3)
+    e = torch.zeros(1)
+    bc.forces(batch, pos, torch.zeros(4, 3), e, virial=w)
+    assert float(e[0]) > 0 and torch.equal(w, torch.zeros(1, 3, 3))
 
 
-def test_relax_variable_cell_with_pair_restraints_is_stationary_in_the_total_enthalpy():
-    """#514: with ``ExpCell`` an atom-pair Hookean spring and an ExternalForce add their virial to the cell gradient. At
-    the converged structure the derivative of E_LJ + E_restraints along an isotropic scaling (computed here with ASE
-    and by hand, independently of the virial code) vanishes; without their virial it would be off by their trace."""
+@pytest.mark.parametrize("switch, cartesian", [("", False), ("0", False), ("", True)],
+                         ids=["default", "TM_RELAX_RESTRAINT_VIRIAL=0", "default-with-FixCartesian"])
+def test_relax_variable_cell_with_pair_restraints_is_stationary_in_the_total_enthalpy(switch, cartesian, monkeypatch):
+    """#514: with ``ExpCell`` an atom-pair Hookean spring and an ExternalForce add their virial to the cell gradient
+    by default (#559). At the converged structure the derivative of E_LJ + E_restraints along an isotropic scaling
+    (computed here with ASE and by hand, independently of the virial code) vanishes; without their virial it would be
+    off by their trace. With ``TM_RELAX_RESTRAINT_VIRIAL=0`` the cell force is the stress alone, as in ASE's cell
+    filters: then the derivative of E_LJ alone vanishes, and the total one is off by that trace. With a FixCartesian
+    atom too (the Cartesian step after the cell's, with the virial in the cell gradient) the total one vanishes: the
+    isotropic scaling moves the fixed atom affinely, as the constraint allows under a changing cell."""
+    monkeypatch.setenv("TM_RELAX_RESTRAINT_VIRIAL", switch)
     at = argon(seed=1)
     at.positions += np.random.default_rng(2).normal(0, 0.1, at.positions.shape)
     d = at.get_distances(0, range(1, len(at)), mic=True)
     j = 1 + int(np.argmin(d))
     k, rt, f_ext = 0.5, 3.0, 0.02
-    r = Relaxation(LJModel(), cell=ExpCell(), constraints=[Hookean(0, j, k=k, rt=rt), ExternalForce(2, 3, f_ext)]).run(
-        at, fmax=1e-4, steps=4000)
+    cons = [Hookean(0, j, k=k, rt=rt), ExternalForce(2, 3, f_ext)]
+    if cartesian:
+        fixed = next(i for i in range(len(at)) if i not in (0, j, 2, 3))
+        cons.append(FixCartesian([fixed], (False, False, True)))
+    r = Relaxation(LJModel(), cell=ExpCell(), constraints=cons).run(at, fmax=1e-4, steps=4000)
     assert r.converged
 
-    def total(eps):
+    def total(eps, restraints=True):
         a = r.atoms.copy()
         a.set_cell(r.atoms.cell.array * np.exp(eps), scale_atoms=True)
         a.calc = LJCalculator()
         stretch = max(a.get_distance(0, j, mic=True) - rt, 0.0)
         # the spring's virial at this structure, trace over three: what the engine's own virial would miss
-        return a.get_potential_energy() + 0.5 * k * stretch ** 2 - f_ext * a.get_distance(2, 3, mic=True)
+        e_r = 0.5 * k * stretch ** 2 - f_ext * a.get_distance(2, 3, mic=True)
+        return a.get_potential_energy() + (e_r if restraints else 0.0)
 
     h = 1e-5
     dh = (total(h) - total(-h)) / (2 * h)
+    d_lj = (total(h, False) - total(-h, False)) / (2 * h)
     d0 = r.atoms.get_distance(0, j, mic=True)
     missed = k * max(d0 - rt, 0.0) * d0 - f_ext * r.atoms.get_distance(2, 3, mic=True)  # trace of the restraints' virial
     assert abs(missed) > 0.05  # the restraints matter
-    assert abs(dh) < 0.02, (dh, missed)
+    if switch != "0":
+        assert abs(dh) < 0.02, (dh, missed)
+    else:
+        assert abs(d_lj) < 0.02 and abs(dh - missed) < 0.02, (d_lj, dh, missed)
 
 
 def test_md_barostat_pressure_includes_the_pair_restraint_virial():
@@ -433,6 +465,289 @@ def test_relax_fix_com_and_restraints():
     # a spring between atoms 0 and 1 and a pulling force on 2-3: at the minimum every projected force vanishes
     r = Relaxation(LJModel(), cell=NoCell(), constraints=[Hookean(0, 1, k=1.0, rt=3.0), ExternalForce(2, 3, 0.002)]).run(at, fmax=1e-5, steps=3000)
     assert r.converged
+
+
+# ---------------------------------------------------------------- variable cell: ASE's cell filters step for step (#514)
+# ASE (3.29) UnitCellFilter / FrechetCellFilter: each step set_cell(..., scale_atoms=True), then set_positions with the
+# constraints acting on the rest of the step from the scaled positions; the cell force is the stress alone.
+
+@pytest.fixture(scope="module")
+def mace():
+    """A synthetic MACE model (H, C, O) on the CPU, and the TurboMACE ASE calculator on the same engine."""
+    from support.helpers import make_model
+    from turbomace import load
+    from turbomace.ase import TurboMACECalculator
+    from turbomace.export.mace_export import export_model
+
+    tm = load(export_model(make_model(seed=3, zs=(1, 6, 8), r_max=4.5, num_interactions=2)), radial="exact")
+    return tm, TurboMACECalculator(tm)
+
+
+def hco_crystal():
+    """16 H/C/O atoms on a rattled, sheared diamond lattice, all of mass 12: ASE weights bond and internal-coordinate
+    constraints by the masses, a relaxation by ones, which agree for equal masses."""
+    from support.helpers import sample_structures
+
+    at = sample_structures()[0].copy()
+    at.set_masses(np.full(len(at), 12.0))
+    return at
+
+
+def _chain(at, length, cut=1.7):
+    """Atom indices linked by bonds shorter than ``cut`` that do not cross the cell boundary (the minimum images, so
+    ASE's FixInternals without ``mic`` and ExternalForce, which take plain differences, see the same vectors)."""
+    d = np.linalg.norm(at.positions[:, None] - at.positions[None], axis=-1)
+    nb = [np.flatnonzero((d[i] < cut) & (d[i] > 0)) for i in range(len(at))]
+
+    def grow(path):
+        if len(path) == length:
+            return path
+        for j in nb[path[-1]]:
+            if int(j) not in path and (p := grow(path + [int(j)])):
+                return p
+        return None
+
+    return next(p for i in range(len(at)) if (p := grow([i])))
+
+
+def _variable_cell_cases(at, cut=1.7, k=1.0, rt=1.0, k_point=2.0, offset=(0.3, -0.2, 0.1), f_ext=0.1):
+    """Name -> (TurboMACE constraints, a function returning ASE's equivalents)."""
+    from ase.constraints import ExternalForce as AseExternalForce
+    from ase.constraints import FixCartesian as AseFixCartesian
+    from ase.constraints import FixCom as AseFixCom
+    from ase.constraints import FixedLine as AseFixedLine
+    from ase.constraints import FixInternals as AseFixInternals
+    from ase.constraints import Hookean as AseHookean
+
+    a, b, c, d = _chain(at, 4, cut)
+    rest = [i for i in range(len(at)) if i not in (a, b, c, d)]
+    e, f = (rest[i] for i in _chain(at[rest], 2, cut))
+    point = at.positions[a] + np.asarray(offset)
+    return {
+        "FixAtoms": ([FixAtoms([a, e])], lambda: [AseFixAtoms([a, e])]),
+        "FixCom": ([FixCom()], lambda: [AseFixCom()]),
+        "FixCartesian": ([FixCartesian([a, e], (True, False, True))],
+                         lambda: [AseFixCartesian([a, e], (True, False, True))]),
+        "FixedLine": ([FixedLine([a, e], (1, 1, 0))], lambda: [AseFixedLine([a, e], (1, 1, 0))]),
+        "FixedPlane": ([FixedPlane([a, e], (0, 1, 1))], lambda: [AseFixedPlane([a, e], (0, 1, 1))]),
+        "FixBondLengths": ([FixBondLengths([(a, b), (c, d)])], lambda: [AseFixBondLengths([(a, b), (c, d)])]),
+        "FixInternals": ([FixInternals(bonds=[(None, (a, b))], angles_deg=[(None, (a, b, c))],
+                                       dihedrals_deg=[(None, (a, b, c, d))])],
+                         lambda: [AseFixInternals(bonds=[[None, [a, b]]], angles_deg=[[None, [a, b, c]]],
+                                                  dihedrals_deg=[[None, [a, b, c, d]]])]),
+        "Hookean-point": ([Hookean(a, point, k=k_point)], lambda: [AseHookean(a, point, k=k_point, rt=0.0)]),
+        "pair-restraints": ([Hookean(a, b, k=k, rt=rt), ExternalForce(e, f, f_ext)],
+                            lambda: [AseHookean(a, b, k=k, rt=rt), AseExternalForce(e, f, f_ext)]),
+    }
+
+
+def _ase_without_rigid_body_projection(monkeypatch):
+    """ASE's FixInternals also removes the whole structure's rigid translations and rotations from the forces (its
+    adjust_forces); TurboMACE's does not (they are not symmetries of a periodic structure at a given cell). This
+    makes ASE's projection the plain one onto the constraints' Jacobians, to show that it is the only difference."""
+    from ase.constraints import FixInternals as AseFixInternals
+
+    def adjust_forces(self, atoms, forces):
+        self.initialize(atoms)
+        for c in self.constraints:
+            c.setup_jacobian(atoms.positions)
+        q, _ = np.linalg.qr(np.column_stack([c.jacobian.ravel() for c in self.constraints]))
+        forces -= (q @ (q.T @ forces.ravel())).reshape(-1, 3)
+
+    monkeypatch.setattr(AseFixInternals, "adjust_forces", adjust_forces)
+
+
+def _ase_steepest_descent(filt, steps, lr, cell_lr, maxstep):
+    """GradientDescent's update on an ASE filter: x <- x + rate f, the longest row capped at maxstep; the frames."""
+    a, n = filt.atoms, len(filt.atoms)
+    frames = [(a.positions.copy(), a.cell.array.copy())]
+    for _ in range(steps):
+        f = filt.get_forces()
+        dx = np.vstack([lr * f[:n], cell_lr * f[n:]])
+        dx *= min(1.0, maxstep / np.linalg.norm(dx, axis=1).max())
+        filt.set_positions(filt.get_positions() + dx)
+        frames.append((a.positions.copy(), a.cell.array.copy()))
+    return frames
+
+
+def _frames(model, at, cons, cell, opt, ks):
+    """TurboMACE's geometry after ``k`` steps for every ``k`` in ``ks`` (each a fresh deterministic run)."""
+    out = []
+    for k in ks:
+        r = Relaxation(model, optimizer=opt, cell=cell, constraints=cons).run(at.copy(), fmax=1e-12, steps=k)
+        assert r.steps == k and not r.failed
+        out.append((r.atoms.positions.copy(), r.atoms.cell.array.copy()))
+    return out
+
+
+def _check_holds(name, cons, frames):
+    """What each constraint keeps from one frame to the next under ASE's rule: the step after the atoms moved with
+    the new cell (``y``, the previous positions scaled by C_new C_old^-1) respects the constraint."""
+    c = cons[0]
+    p0, c0 = frames[0]
+    for (p_old, c_old), (p, cell) in zip(frames, frames[1:]):
+        y = p_old @ np.linalg.solve(c_old, cell)
+        if name == "FixAtoms":
+            assert np.abs(np.linalg.solve(cell.T, p[list(c.indices)].T).T
+                          - np.linalg.solve(c0.T, p0[list(c.indices)].T).T).max() < 1e-12
+        elif name == "FixCom":  # equal masses: the centre of the positions, in fractional coordinates
+            assert np.abs(np.linalg.solve(cell.T, p.mean(0)) - np.linalg.solve(c0.T, p0.mean(0))).max() < 1e-12
+        elif name == "FixCartesian":
+            assert np.abs((p - y)[list(c.indices)][:, list(c.mask)]).max() < 1e-12
+        elif name == "FixedLine":
+            assert np.abs(np.cross(p - y, c.direction)[list(c.indices)]).max() < 1e-12
+        elif name == "FixedPlane":
+            assert np.abs(((p - y) @ np.asarray(c.direction))[list(c.indices)]).max() < 1e-12
+        elif name == "FixBondLengths":
+            for i, j in c.pairs:
+                assert abs(np.linalg.norm(p[i] - p[j]) - np.linalg.norm(p0[i] - p0[j])) < 1e-9
+        elif name == "FixInternals":
+            from turbomace.constraints import internal_coordinate
+
+            now, start = Atoms(positions=p, cell=cell, pbc=True), Atoms(positions=p0, cell=c0, pbc=True)
+            for kind, items in (("bond", c.bonds), ("angle", c.angles_deg), ("dihedral", c.dihedrals_deg)):
+                for _, idx in items:
+                    diff = internal_coordinate(now, kind, idx) - internal_coordinate(start, kind, idx)
+                    assert abs((diff + 180) % 360 - 180) < 1e-7, (kind, idx, diff)
+    assert np.abs(frames[-1][1] - c0).max() > 1e-4  # the cell moved
+
+
+VC_CASES = ["FixAtoms", "FixCom", "FixCartesian", "FixedLine", "FixedPlane", "FixBondLengths", "FixInternals", "Hookean-point",
+            "pair-restraints"]
+
+
+@pytest.mark.parametrize("filters", [(UnitCell, "UnitCellFilter"), (FrechetCell, "FrechetCellFilter")],
+                         ids=["UnitCell", "FrechetCell"])
+@pytest.mark.parametrize("name", VC_CASES)
+def test_variable_cell_constraints_take_ase_cell_filter_steps(name, filters, mace, monkeypatch):
+    """#514: steepest descent (``GradientDescent``, the same update written on ASE's filter) with each constraint, a
+    synthetic MACE model and its ASE calculator: every frame is ASE's to rounding (measured 2e-15 Angstrom with
+    UnitCell, 5e-13 with FrechetCell, whose logm/expm round trip adds rounding), and each constraint holds at every
+    step in ASE's sense. FixInternals matches once ASE's extra rigid-body projection is taken out (5e-11: the two
+    iterations' tolerances); with it the first step already differs by 4e-3 Angstrom."""
+    import ase.filters
+
+    monkeypatch.setenv("TM_RELAX_RESTRAINT_VIRIAL", "0")  # ASE's cell filters leave the restraints' virial out
+    tm, calc = mace
+    cell_cls, ase_filter = filters
+    at = hco_crystal()
+    cons, ase_cons = _variable_cell_cases(at)[name]
+    if name == "FixInternals":
+        _ase_without_rigid_body_projection(monkeypatch)
+    ref = at.copy()
+    ref.set_constraint(ase_cons())
+    ref.calc = calc
+    lr, cell_lr, maxstep, k = 0.02, 0.1, 0.05, 5
+    want = _ase_steepest_descent(getattr(ase.filters, ase_filter)(ref), k, lr, cell_lr, maxstep)
+    got = [(at.positions, at.cell.array)] + _frames(tm, at, cons, cell_cls(), GradientDescent(lr, cell_lr, maxstep),
+                                                    range(1, k + 1))
+    tol = 1e-9 if name == "FixInternals" else 1e-11
+    for (p, c), (pw, cw) in zip(got, want):
+        assert np.abs(p - pw).max() < tol and np.abs(c - cw).max() < tol, (np.abs(p - pw).max(), np.abs(c - cw).max())
+    _check_holds(name, cons, got)
+
+
+@pytest.mark.parametrize("name", ["FixCartesian", "FixedLine", "FixBondLengths", "Hookean-point", "pair-restraints"])
+def test_variable_cell_constraints_bfgs_follows_ase(name, mace, monkeypatch):
+    """#514: TurboMACE's BFGS with UnitCell and ASE's BFGS with UnitCellFilter (TurboMACE ASE calculator, same model)
+    take the same steps with each constraint (measured to 2e-13 Angstrom over 20 steps)."""
+    from ase.filters import UnitCellFilter
+    from ase.optimize import BFGS as AseBFGS
+
+    monkeypatch.setenv("TM_RELAX_RESTRAINT_VIRIAL", "0")  # ASE's cell filters leave the restraints' virial out
+    tm, calc = mace
+    at = hco_crystal()
+    cons, ase_cons = _variable_cell_cases(at)[name]
+    ref = at.copy()
+    ref.set_constraint(ase_cons())
+    ref.calc = calc
+    want = []
+    opt = AseBFGS(UnitCellFilter(ref), logfile=None)
+    opt.attach(lambda: want.append((ref.positions.copy(), ref.cell.array.copy())))
+    opt.run(fmax=1e-12, steps=10)
+    for k, (p, c) in zip((3, 10), _frames(tm, at, cons, UnitCell(), BFGS(), (3, 10))):
+        assert np.abs(p - want[k][0]).max() < 1e-10 and np.abs(c - want[k][1]).max() < 1e-10
+
+
+@pytest.mark.parametrize("cell_cls", [UnitCell, FrechetCell])
+def test_variable_cell_constrained_minima_match_ase(cell_cls, monkeypatch):
+    """#514: LJ argon (32 atoms, all of the same mass) relaxed to fmax 1e-4 with BFGS and each constraint reaches ASE's
+    end point (BFGS with UnitCellFilter / FrechetCellFilter): with the same step counts 4e-11 Angstrom apart (measured;
+    FrechetCell with FixedPlane ended one step earlier than ASE, within the threshold: 6e-5 Angstrom). FixInternals
+    is checked alone (ASE's differs by its rigid-body projection): it converges with its coordinates held. The
+    restraints with ``TM_RELAX_RESTRAINT_VIRIAL=0``, as ASE leaves their virial out of the cell force."""
+    import ase.filters
+    from ase.optimize import BFGS as AseBFGS
+
+    monkeypatch.setenv("TM_RELAX_RESTRAINT_VIRIAL", "0")
+    rng = np.random.default_rng(7)
+    at = bulk("Ar", "fcc", a=5.3, cubic=True) * (2, 2, 2)
+    at.rattle(0.08, seed=7)
+    at.set_cell(at.cell @ (np.eye(3) + 0.02 * rng.normal(size=(3, 3))), scale_atoms=True)
+    ase_filter = getattr(ase.filters, {UnitCell: "UnitCellFilter", FrechetCell: "FrechetCellFilter"}[cell_cls])
+    cases = _variable_cell_cases(at, cut=4.2, k=0.2, rt=3.0, k_point=0.5, offset=(0.4, -0.3, 0.2), f_ext=0.01)
+    for name, (cons, ase_cons) in cases.items():
+        if name == "FixInternals":  # TurboMACE alone: converged, the coordinates held, the cell relaxed
+            from turbomace.constraints import internal_coordinate
+
+            r = Relaxation(LJModel(), optimizer=BFGS(), cell=cell_cls(), constraints=cons).run(at.copy(), fmax=1e-4, steps=3000)
+            assert r.converged, name
+            c = cons[0]
+            for kind, items in (("bond", c.bonds), ("angle", c.angles_deg), ("dihedral", c.dihedrals_deg)):
+                for _, idx in items:
+                    diff = internal_coordinate(r.atoms, kind, idx) - internal_coordinate(at, kind, idx)
+                    assert abs((diff + 180) % 360 - 180) < 1e-7, (kind, idx, diff)
+            assert np.abs(r.atoms.cell.array - at.cell.array).max() > 1e-3
+            continue
+        ref = at.copy()
+        ref.set_constraint(ase_cons())
+        ref.calc = LJCalculator()
+        assert AseBFGS(ase_filter(ref), logfile=None).run(fmax=1e-4, steps=3000), name
+        r = Relaxation(LJModel(), optimizer=BFGS(), cell=cell_cls(), constraints=cons).run(at.copy(), fmax=1e-4, steps=3000)
+        assert r.converged, name
+        assert abs(r.energy - ref.get_potential_energy()) / len(at) < 1e-8, name
+        assert np.abs(r.atoms.positions - ref.positions).max() < 5e-4, name
+        assert np.abs(r.atoms.cell.array - ref.cell.array).max() < 5e-4, name
+
+
+def test_variable_cell_cartesian_step_only_where_needed():
+    """#514: fixed atoms, the centre of mass, the symmetrised step and the restraints keep the reference-frame step of
+    a variable cell (the results from before #514, bit for bit); the other constraints take the Cartesian one."""
+    at = simple_cubic()
+    for cons, cartesian in (([FixAtoms([0]), FixCom(), FixSymmetry()], False), ([Hookean(0, 1, 1.0), ExternalForce(0, 1, 0.1)], False),
+                            ([FixAtoms([0]), FixedLine([1], (1, 0, 0))], True), ([FixCartesian([1])], True),
+                            ([FixedPlane([1], (0, 0, 1))], True), ([FixBondLengths([(0, 1)])], True),
+                            ([FixInternals(bonds=[(None, (0, 1))])], True)):
+        bound = [[(c, c.bind(at)) for c in cons]]
+        bc = BatchConstraints.build(bound, np.array([0]), 1, torch.device("cpu"), torch.ones(len(at)),
+                                    torch.as_tensor(at.get_masses()))
+        assert bc.cartesian_steps is cartesian, cons
+
+
+def test_variable_cell_constraints_batch_like_single_runs():
+    """#514: structures of different sizes with different constraints (Cartesian-step ones, fixed atoms only, none)
+    relaxed together with UnitCell and refills give their single runs: each system's step uses its own deformation
+    gradient and cell. Not bit for bit: the Cartesian step is taken for the whole batch once one structure needs it, so
+    a FixAtoms-only structure goes through the change of frame there."""
+    rng = np.random.default_rng(3)
+    structures, cons = [], []
+    for i, (reps, c) in enumerate([((1, 1, 1), [FixedLine([0], (1, 1, 0))]), ((2, 1, 1), [FixBondLengths([(0, 1)])]),
+                                   ((1, 1, 2), [FixAtoms([0])]), ((2, 2, 1), [FixCartesian([1], (True, False, False))]),
+                                   ((1, 2, 1), None)]):
+        at = bulk("Ar", "fcc", a=5.3, cubic=True) * reps
+        at.rattle(0.08, seed=i)
+        at.set_cell(at.cell @ (np.eye(3) + 0.02 * rng.normal(size=(3, 3))), scale_atoms=True)
+        structures.append(at)
+        cons.append(c)
+    alone = [Relaxation(LJModel(), optimizer=LBFGS(), cell=UnitCell(), constraints=c or []).run(a.copy(), fmax=1e-4)
+             for a, c in zip(structures, cons)]
+    res, st = Relaxation(LJModel(), optimizer=LBFGS(), cell=UnitCell(), constraints=cons, max_atoms=24,
+                         refill="eager").run([a.copy() for a in structures], fmax=1e-4, return_stats=True)
+    assert st.refills >= 1
+    for a, b in zip(alone, res):
+        assert a.converged and b.converged and a.steps == b.steps
+        assert np.abs(a.atoms.positions - b.atoms.positions).max() < 1e-9
+        assert np.abs(a.atoms.cell.array - b.atoms.cell.array).max() < 1e-9
 
 
 # ---------------------------------------------------------------- FixSymmetry
