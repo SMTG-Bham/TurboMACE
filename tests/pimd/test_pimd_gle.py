@@ -90,3 +90,29 @@ def test_md_single_bead_gle_white_noise_limit_and_heat():
     b = bath(1, 300)
     result = run(GLE(b.A[0], b.C[0], 300))
     np.testing.assert_allclose(result.log["conserved"], result.log["conserved"][0], atol=1e-13)
+
+
+def test_md_gle_restores_auxiliary_momenta_heat_and_fit(tmp_path):
+    from ase.io import read, write
+    from turbomace.md import GLE, MD, NVT
+
+    atom = Atoms("HHe", positions=[[.2, 0, 0], [-.1, .4, 0.]])
+    b = bath(1, 300)
+    def md(drift):
+        return MD(HarmonicTrap(.7), ensemble=NVT(GLE(drift, b.C[0], 300)), timestep=.2,
+                  log_interval=1, seed=4, fix_com=False)
+    driver = md(b.A[0])
+    opts = dict(temperature=300, structure_ids=[6])
+    full = driver.run(atom, steps=9, **opts)
+    first = driver.run(atom, steps=4, **opts)
+    path = tmp_path / "bath.traj"
+    write(path, first.atoms)
+    resumed = driver.run(read(path), first_step=4, steps=5, **opts)
+    np.testing.assert_array_equal(resumed.atoms.positions, full.atoms.positions)
+    np.testing.assert_array_equal(resumed.atoms.get_momenta(), full.atoms.get_momenta())
+    np.testing.assert_array_equal(resumed.log["conserved"], full.log["conserved"][-5:])
+    for name in ("aux", "heat"):
+        np.testing.assert_array_equal(resumed.atoms.info["turbomace_gle"]["bath"][name],
+                                      full.atoms.info["turbomace_gle"]["bath"][name])
+    with pytest.raises(ValueError, match="matching saved bath"):
+        md(2 * b.A[0]).run(read(path), first_step=4, steps=5, **opts)

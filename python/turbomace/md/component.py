@@ -123,6 +123,43 @@ class Thermostat(Component):
     kind = "thermostat"
 
 
+class RestartableBath:
+    """A single-device, counter-driven NVT bath with per-walker state in ASE endpoint atoms."""
+
+    def restart_record(self, item, timestep, seed, fix_com):
+        return dict(thermostat=self.to_dict(), timestep=timestep, seed=seed, structure_id=item.sid,
+                    step=item.steps_done, kt=item.kt, fix_com=bool(fix_com), numbers=item.numbers.copy(),
+                    masses=item.masses.copy(), positions=item.positions.copy(),
+                    velocities=item.velocities.copy(), bath=item.comp_state[0])
+
+    def restore(self, item, atoms, timestep, seed, fix_com):
+        import numpy as np
+
+        record = atoms.info.get(self.restart_key)
+        name = type(self).__name__
+        if (not isinstance(record, dict) or record.get("thermostat") != self.to_dict()
+                or (record.get("step"), record.get("timestep"), record.get("seed"), record.get("structure_id"),
+                    record.get("kt")) != (item.steps_done, timestep, seed, item.sid, item.kt)
+                or record.get("fix_com") != bool(fix_com) or not np.array_equal(record.get("positions"), item.positions)
+                or not np.array_equal(record.get("numbers"), item.numbers)
+                or not np.array_equal(record.get("masses"), item.masses)):
+            raise ValueError(f"{name} continuation needs matching saved bath, step, timestep, seed, structure id, "
+                             "masses and temperature in the input atoms")
+        data = record.get("bath")
+        if not isinstance(data, dict) or set(data) != set(self.state_tags):
+            raise ValueError(f"incomplete {name} checkpoint state")
+        for field in self.state_tags:
+            shape = self.restart_shape(field, len(atoms))
+            if np.shape(data[field]) != shape or not np.isfinite(data[field]).all():
+                raise ValueError(f"{name} checkpoint {field} must be finite with shape {shape}")
+        velocity = np.asarray(record.get("velocities"))
+        if velocity.shape != (len(atoms), 3) or not np.array_equal(atoms.get_momenta(), velocity * item.masses[:, None]):
+            raise ValueError(f"{name} continuation needs the saved endpoint momenta")
+        # ASE stores m*v. Retain v itself to avoid a roundoff on restart.
+        item.velocities = velocity.copy()
+        item.comp_state = [data]
+
+
 class Barostat(Component):
     """Base of barostats: control the pressure by changing the cell (``state.set_cell``)."""
 

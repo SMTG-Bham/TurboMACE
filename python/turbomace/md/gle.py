@@ -5,10 +5,10 @@ import torch
 
 from ..pimd.gle import PIGLET, _factor
 from . import integrators as integ
-from .component import Stage, Thermostat
+from .component import RestartableBath, Stage, Thermostat
 
 
-class GLE(Thermostat):
+class GLE(RestartableBath, Thermostat):
     """Single-bead GLE applied at the middle of velocity Verlet (BAOAB).
 
     A (fs⁻¹) and C (kelvin) are square matrices for the scaled velocity and its
@@ -19,6 +19,7 @@ class GLE(Thermostat):
     params = ("A", "C", "temperature")
     stages = (Stage.MID,)
     state_tags = {"aux": "atom", "heat": "atom"}
+    restart_key = "turbomace_gle"
 
     def __init__(self, A, C, temperature):
         self.fit = PIGLET(np.asarray(A)[None], np.asarray(C)[None], temperature)
@@ -33,6 +34,9 @@ class GLE(Thermostat):
         if len(fit.A) != 1:
             raise ValueError("classical MD requires a single-bead GLE fit")
         return cls(fit.A[0], fit.C[0], fit.temperature)
+
+    def restart_shape(self, field, atoms):
+        return (atoms, 3, len(self.A) - 1) if field == "aux" else (atoms,)
 
     def _draw(self, st, n, step, initialise=False):
         shape = (len(st.mass), 3, n)

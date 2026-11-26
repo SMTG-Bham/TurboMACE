@@ -64,3 +64,9 @@ fit (eight auxiliaries, ħω/kT up to 20, centroid OPT(H) over four decades up t
 These are harmonic results for this fit. The six-bead water comparison with a
 64-bead PILE trajectory under MACE-OFF23 still requires production sampling.
 [Original parameter library](https://github.com/lab-cosmo/gle4md/tree/gh-pages/library/piglet)
+
+Single-device NVT with GLE saves the auxiliary momenta and accumulated heat in
+`result.atoms` when using the default noise or `noise="hash"`. The endpoint can
+also be saved and read back with an ASE `.traj` file. Continue with
+`md.run(result.atoms, first_step=result.steps, steps=additional_steps, temperature=300)`
+using the same fit, seed, structure ID and physical settings.

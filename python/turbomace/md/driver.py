@@ -47,6 +47,7 @@ from .schedule import KtSchedule, resolve as resolve_schedule, target_at, warn_u
 from ._stepgraph import StepGraph
 from .thermostats import Langevin
 from .qtb import AdaptiveQTB, BathState, QTB
+from .component import RestartableBath
 
 LOG_DTYPE = np.dtype([("step", np.int64), ("energy", np.float64), ("kinetic", np.float64),
                       ("temperature", np.float64), ("pressure", np.float64), ("volume", np.float64),
@@ -539,8 +540,8 @@ class MD(_SimulationConfig):
             the target temperature of step ``first_step``. A ramp continued this way needs its ``steps`` (not
             ``None``). Use ``noise="hash"``: the ``noise="torch"`` generator is seeded from ``seed`` in each call,
             so a continued call would draw the first call's noise again. Component state (Nose-Hoover chains,
-            barostat momenta, Monte Carlo step sizes) starts again with each call. QTB and AdaptiveQTB
-            retain their bath state in the endpoint atoms and resume it with ``first_step``. With ``noise="hash"`` and the
+            barostat momenta, Monte Carlo step sizes) starts again with each call. Single-device NVT with GLE, QTB or
+            AdaptiveQTB retains the bath state in the endpoint atoms when using counter-based noise. With ``noise="hash"`` and the
             stateless thermostats (Langevin, Bussi, Berendsen, Andersen, GJF, VEC Langevin) two calls give the
             trajectory of one: bit for bit on the CPU engine when the velocities pass through ``ase.Atoms`` unchanged, which stores
             momenta (mass times velocity; for most masses a velocity can change in the last bit, and the runs then
@@ -651,6 +652,11 @@ class MD(_SimulationConfig):
             if noise == "torch":
                 raise ValueError("QTB requires counter-based noise; use noise='auto' or 'hash'")
             noise = "hash"
+        elif isinstance(ensemble.thermostat, RestartableBath):
+            if first_step and (len(ensemble.components) != 1 or noise == "torch"):
+                raise ValueError("continued GLE needs single-device NVT and counter-based noise")
+            if noise == "auto":
+                noise = "hash"
         if domains is not None and self.hma is not None:
             raise NotImplementedError("hma with domains= is not implemented (single device and MultiGPU only)")
         if domains is not None:
@@ -752,7 +758,7 @@ class MD(_SimulationConfig):
                     hma_ref=hma_refs[i],
                 )
             )
-            if first_step and isinstance(ensemble.thermostat, QTB):
+            if first_step and isinstance(ensemble.thermostat, RestartableBath):
                 ensemble.thermostat.restore(items[-1], at, timestep, seed, fix_com)
         rex = None
         if exchange is not None:  # replica exchange (#362): groups in one batch, the exchanger in the ensemble
@@ -1527,9 +1533,11 @@ class _BatchedMDRun:
                 props["stress"] = stress
             at.calc = SinglePointCalculator(at, **props)
         bath = self.cfg["ensemble"].thermostat
-        if isinstance(bath, QTB) and not failed:
-            at.info["turbomace_qtb"] = bath.restart_record(it, self.cfg["timestep"], self.cfg["seed"],
-                                                        self.cfg["fix_com"])
+        if isinstance(bath, RestartableBath):
+            at.info.pop(bath.restart_key, None)
+            if not failed and self.cfg["hash_noise"] and len(self.cfg["ensemble"].components) == 1:
+                at.info[bath.restart_key] = bath.restart_record(it, self.cfg["timestep"], self.cfg["seed"],
+                                                               self.cfg["fix_com"])
         log = _log_array(it.log, self.cfg["log_stress"], self.cfg.get("hma") is not None,
                          isinstance(bath, AdaptiveQTB))
         traj = np.stack(it.frames) if it.frames else None

@@ -2,13 +2,12 @@
 
 import math
 
-import numpy as np
 import torch
 
 from .. import units
 from .._validation import count, number
 from . import integrators as integ
-from .component import Stage, Thermostat
+from .component import RestartableBath, Stage, Thermostat
 
 # Exact SI speed of light (m/s) gives rad/fs per cm^-1. hbar is in eV fs.
 _WAVENUMBER = 2 * math.pi * 299_792_458 * 1e-13
@@ -22,7 +21,7 @@ class BathState(dict):
     """
 
 
-class QTB(Thermostat):
+class QTB(RestartableBath, Thermostat):
     """Quantum thermal bath with scalar friction (fs^-1) and a noise cutoff (cm^-1).
 
     ``segment`` is the even number of MD steps per noise block. Its frequency spacing is
@@ -34,6 +33,7 @@ class QTB(Thermostat):
     params = ("friction", "cutoff", "segment")
     state_tags = {"noise": "atom"}
     adaptive = False
+    restart_key = "turbomace_qtb"
 
     def __init__(self, friction=0.002, cutoff=5000.0, segment=256):
         self.friction = number("friction", friction)
@@ -99,37 +99,10 @@ class QTB(Thermostat):
             if slot == self.segment - 1:
                 self._adapt(st)
 
-    def restart_record(self, item, timestep, seed, fix_com):
-        """Counter keys and saved spectral state of one single-device walker (also ASE trajectory serializable)."""
-        return dict(thermostat=self.to_dict(), timestep=timestep, seed=seed, structure_id=item.sid,
-                    step=item.steps_done, kt=item.kt, fix_com=bool(fix_com), numbers=item.numbers.copy(),
-                    masses=item.masses.copy(), positions=item.positions.copy(),
-                    velocities=item.velocities.copy(), bath=item.comp_state[0])
-
-    def restore(self, item, atoms, timestep, seed, fix_com):
-        record = atoms.info.get("turbomace_qtb")
-        if (not isinstance(record, dict) or record.get("thermostat") != self.to_dict()
-                or (record.get("step"), record.get("timestep"), record.get("seed"), record.get("structure_id"),
-                    record.get("kt")) != (item.steps_done, timestep, seed, item.sid, item.kt)
-                or record.get("fix_com") != bool(fix_com) or not np.array_equal(record.get("positions"), item.positions)
-                or not np.array_equal(record.get("numbers"), item.numbers)
-                or not np.array_equal(record.get("masses"), item.masses)):
-            raise ValueError("QTB continuation needs matching saved bath, step, timestep, seed, structure id, "
-                             "masses and temperature in the input atoms")
-        data = record.get("bath")
-        if not isinstance(data, dict) or set(data) != set(self.state_tags):
-            raise ValueError("incomplete QTB checkpoint state")
-        for name in self.state_tags:
-            shape = ((len(atoms), 3, self.segment) if name in ("noise", "velocity") else
-                     (len(atoms), self.segment // 2 + 1))
-            if np.shape(data[name]) != shape:
-                raise ValueError(f"QTB checkpoint {name} must have shape {shape}")
-        velocity = np.asarray(record["velocities"])
-        if not np.array_equal(atoms.get_momenta(), velocity * item.masses[:, None]):
-            raise ValueError("QTB continuation needs the saved endpoint momenta")
-        # ASE round-trips momenta through m*v. Restore the unrounded velocity as well.
-        item.velocities = velocity.copy()
-        item.comp_state = [data]
+    def restart_shape(self, field, atoms):
+        if field in ("noise", "velocity"):
+            return atoms, 3, self.segment
+        return atoms, self.segment // 2 + 1
 
 
 class AdaptiveQTB(QTB):
