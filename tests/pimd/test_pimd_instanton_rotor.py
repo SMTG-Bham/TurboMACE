@@ -85,3 +85,73 @@ def test_bound_rotor_rate_and_periodic_path_continuation():
     well.positions += shift
     moved = instanton_rate(ts, tm, 32, T, **options)
     assert moved.k == pytest.approx(a.k, rel=1e-8)
+
+
+def test_freely_rotating_diatomic_splitting_agrees_with_radial_dynamics():
+    """At J=0 the dimer's reduced radial wavefunction obeys the one-dimensional Schrödinger equation."""
+    from pimd.test_pimd_instanton import DoubleWell
+    from turbomace.pimd import instanton_splitting
+
+    radius = 2.0
+    left, right = dimer(radius-0.5), dimer(radius+0.5)
+    right.rotate(113, [0.3, 0.6, 0.1])
+    right.translate([4., -2., 3.2])
+    radial = RadialBarrier(radius, bound=True)
+    rotor = instanton_splitting(left, right, radial, 96, 50., rigid_rotor=True, step=1e-4)
+    # Both wells lie far from the radial boundary. Their reduced mass is that of the 1D atom.
+    atom = hydrogen()
+    atom.positions[0, 0] = -0.5
+    other = atom.copy()
+    other.positions[0, 0] = 0.5
+    line = instanton_splitting(atom, other, DoubleWell(), 96, 50., step=1e-4)
+    assert rotor.action == pytest.approx(line.action, rel=1e-6)
+    assert rotor.splitting == pytest.approx(line.splitting, rel=2e-4)
+    continued = instanton_splitting(left, right, radial, 96, 50., rigid_rotor=True,
+                                     initial_path=rotor.path, step=1e-4)
+    assert continued.splitting == pytest.approx(rotor.splitting, rel=1e-6)
+    duplicate = left.copy()
+    duplicate.rotate(74., [0., 1., 0.])
+    with pytest.raises(ValueError, match="coincide after"):
+        instanton_splitting(left, duplicate, radial, 12, 50., rigid_rotor=True, step=1e-4)
+
+
+class InvertingPyramid(StubModel):
+    """Three stiff base bonds and three apex bonds, with equivalent minima above and below the base."""
+    r_max = 0.1
+
+    def __init__(self, well):
+        super().__init__()
+        self.a, self.b = np.triu_indices(4, k=1)
+        bonds = well.positions[self.a] - well.positions[self.b]
+        self.length_squared = torch.from_numpy(np.sum(bonds**2, axis=1))
+        self.stiffness = torch.from_numpy(np.where(self.b == 3, 0.7, 8.0))
+
+    def compute_torch(self, positions, species, system, sender, receiver, shifts, n_systems, version=-1, **kwargs):
+        xyz = positions.reshape(n_systems, 4, 3)
+        bonds = xyz[:, self.a] - xyz[:, self.b]
+        extension = (bonds*bonds).sum(-1) - self.length_squared
+        energy = (0.5 * self.stiffness * extension**2).sum(1)
+        pair_forces = -(2 * self.stiffness * extension)[:, :, None] * bonds
+        f = torch.zeros_like(xyz)
+        for k, (a, b) in enumerate(zip(self.a, self.b)):
+            f[:, a] += pair_forces[:, k]
+            f[:, b] -= pair_forces[:, k]
+        return dict(energy=energy, forces=f.reshape(-1, 3))
+
+
+def test_nonlinear_free_molecule_splitting_is_independent_of_end_orientation():
+    from turbomace.pimd import instanton_splitting
+
+    left = Atoms("C3H", positions=[[1, 0, 0], [-.5, np.sqrt(.75), 0],
+                                   [-.5, -np.sqrt(.75), 0], [0, 0, .65]])
+    right = left.copy()
+    right.positions[:, 2] *= -1
+    model = InvertingPyramid(left)
+    options = dict(beads=48, temperature=45., rigid_rotor=True, step=1e-4)
+    first = instanton_splitting(left, right, model, **options)
+    right.rotate(68, [0.2, 0.7, 0.4])
+    right.translate([3, -0.5, 1.2])
+    second = instanton_splitting(right, left, model, **options)
+    assert np.isfinite(first.log_splitting)
+    assert first.action == pytest.approx(second.action, rel=1e-6)
+    assert first.splitting == pytest.approx(second.splitting, rel=1e-5)

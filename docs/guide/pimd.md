@@ -1066,8 +1066,17 @@ the imaginary-time interval, and raise the bead count to converge the discretiza
 removes the time-shift mode of the optimized crossing. For one hydrogen in the quartic well
 $V(x)=0.5[(x/0.5)^2-1]^2$ (eV and Å), the 160-bead, 50 K result is 72.35 μeV, versus 65.63 μeV for the two lowest
 levels of an independent one-dimensional Schrödinger calculation. The result is for a single path and two wells.
-Free molecular rotation and fragment modes are outside this splitting estimator.
 [Richardson and Althorpe (2011)](https://doi.org/10.1063/1.3530589)
+
+For an isolated, freely rotating molecule, pass `rigid_rotor=True` to project onto the rotational ground
+state ($J=0$). The left well fixes the laboratory frame. The optimizer aligns the right well to the last
+interior bead, and the fluctuation prefactor integrates over the endpoint orientation. Use identical atom
+labelling at both wells. A 96-bead radial dimer gives 0.884324 meV against 0.884326 meV for the equivalent
+one-dimensional problem at the same discretization. A four-atom pyramidal inversion gives the same splitting
+when the wells are exchanged and independently reoriented. Linear molecules require a collinear path, since
+a bent path has an additional continuous family of equivalent orientations. Dissociating fragments and
+rotationally excited states require different boundary conditions.
+[Lawrence, Dušek and Richardson (2023)](https://doi.org/10.1063/5.0155579)
 
 ## Restartable drivers
 
