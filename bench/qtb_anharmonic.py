@@ -11,6 +11,7 @@ per Cartesian direction. The pair-distance distribution uses all three direction
 
 import argparse
 import json
+from types import SimpleNamespace
 
 import numpy as np
 import torch
@@ -103,6 +104,58 @@ def quantum_reference(basis=16, beads=None):
     return np.r_[energies, pair_cdf(vectors, weight, basis)]
 
 
+def potential_force(q, length):
+    """Energy per Cartesian direction and physical forces for the same pair in both drivers."""
+    high, low = QUANTA
+    delta = q[:, 0] - COUPLING * q[:, 1].square()
+    potential = 0.5 * high * delta.square() + 0.5 * low * q[:, 1].square()
+    force = torch.stack([-high * delta, 2 * high * COUPLING * q[:, 1] * delta - low * q[:, 1]], dim=1)
+    return potential, force / length
+
+
+class ResonantPair:
+    """Analytic CPU potential for the public PIMD bead force adapter."""
+
+    device, precision, r_max = "cpu", "fp64", 0.1
+    is_cuda = is_metal = False
+
+    def __init__(self):
+        self.engine = SimpleNamespace(set_present_elements=lambda elements: None)
+
+    def species_of(self, numbers):
+        return np.asarray(numbers, dtype=np.int32)
+
+    def compute_torch(self, positions, species, system, sender, receiver, shifts, n_systems,
+                      version=-1, forces=True, virial=False, **kwargs):
+        length = positions.new_tensor(LENGTHS)[None, :, None]
+        q = positions.reshape(n_systems, 2, 3) / length
+        energy, force = potential_force(q, length)
+        return dict(energy=energy.sum(1), forces=force.reshape(-1, 3))
+
+
+def sample_pimd(beads, replicas, steps, seed):
+    """Independent PILE walkers. Kinetic energy is centroid-virial and the distance uses each bead."""
+    from ase import Atoms
+    from turbomace.pimd import PILE, pimd
+
+    molecule = Atoms("H2", positions=[[.01, 0., 0.], [-.01, 0., 0.]], masses=[1., 1.])
+    runs = pimd([molecule.copy() for _ in range(replicas)], ResonantPair(), temperature=TEMPERATURE,
+                beads=beads, steps=steps, timestep=0.5, init="free", seed=seed, thermostat=PILE(tau=10),
+                splitting="bcocb", free_ring="cayley", log_interval=16,
+                trajectory_interval=16, beads_in_trajectory=True)
+    rows = []
+    for run in runs:
+        if run.failed or run.steps != steps:
+            raise RuntimeError("PIMD reference trajectory stopped before its final step")
+        keep = run.trajectory_steps > steps // 2
+        potential = run.log["potential"][run.log["step"] > steps // 2].mean() / 3
+        kinetic = run.kinetic_cv_atoms[keep].mean(axis=0) / 3
+        paths = run.trajectory[keep]
+        distance = np.linalg.norm(paths[:, :, 0] - paths[:, :, 1], axis=-1)
+        rows.append(np.r_[kinetic, potential, (distance[..., None] < RADII).mean(axis=(0, 1))])
+    return np.array(rows)
+
+
 def sample(bath, replicas, steps, seed):
     """Independent atom pairs under the MD mid-step component, with tensorized analytic force kicks."""
     st = MDState()
@@ -120,13 +173,7 @@ def sample(bath, replicas, steps, seed):
     st.vel = velocities.reshape(-1, 3)
     st.cstate = bath.init_state(st)
     length = torch.tensor(LENGTHS)[None, :, None]
-    high, low = QUANTA
-
-    def force(q):
-        a = q[:, 0] - COUPLING * q[:, 1].square()
-        return torch.stack([-high * a, 2 * high * COUPLING * q[:, 1] * a - low * q[:, 1]], dim=1) / length
-
-    f = force(positions / length)
+    _, f = potential_force(positions / length, length)
     obs = np.zeros((replicas, len(FIELDS)))
     frames = 0
     for st.nstep in range(1, steps + 1):
@@ -135,10 +182,9 @@ def sample(bath, replicas, steps, seed):
         bath.apply(st, None)
         positions.add_(velocities, alpha=0.5 * st.dt)
         q = positions / length
-        f = force(q)
+        potential, f = potential_force(q, length)
         velocities.add_(f, alpha=0.5 * st.dt)
         if st.nstep > steps // 2 and st.nstep % 16 == 0:
-            potential = 0.5 * high * (q[:, 0] - COUPLING * q[:, 1].square()).square() + 0.5 * low * q[:, 1].square()
             obs[:, :2] += 0.5 * velocities.square().mean(-1).numpy()
             obs[:, 2] += potential.mean(-1).numpy()
             distance = torch.linalg.vector_norm(positions[:, 0] - positions[:, 1], dim=1).numpy()
@@ -151,22 +197,40 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--steps", type=int, default=16384)
     parser.add_argument("--replicas", type=int, default=48)
+    parser.add_argument("--segment", type=int, default=256)
+    parser.add_argument("--cutoff", type=float, default=3500.)
+    parser.add_argument("--friction", type=float, nargs="+", default=[0.002, 0.01])
+    parser.add_argument("--rate", type=float, default=0.09)
+    parser.add_argument("--memory", type=float, default=0.8)
+    parser.add_argument("--seed", type=int, default=17)
+    parser.add_argument("--pimd-beads", type=int, nargs="+", help="also sample reference paths with native PILE")
+    parser.add_argument("--pimd-replicas", type=int, default=8)
+    parser.add_argument("--pimd-steps", type=int, default=2048)
     args = parser.parse_args()
     if args.steps < 32 or args.replicas < 2:
         parser.error("use at least 32 steps and two replicas to estimate uncertainty")
+    if args.pimd_beads and (args.pimd_steps < 32 or args.pimd_replicas < 2):
+        parser.error("PIMD needs two replicas and at least 32 steps")
     reference = {str(n): quantum_reference(n).tolist() for n in (12, 16)}
     primitive = {str(p): quantum_reference(16, beads=p).tolist() for p in (64, 128, 256)}
     result = dict(fields=FIELDS, steps=args.steps, replicas=args.replicas, temperature_K=TEMPERATURE,
-                  exact_by_basis=reference, primitive_by_beads=primitive, baths={})
-    for friction in (0.002, 0.01):
-        common = dict(friction=friction, cutoff=3500, segment=256)
+                  exact_by_basis=reference, primitive_by_beads=primitive, baths={}, seed=args.seed,
+                  segment=args.segment, cutoff_cm1=args.cutoff, rate=args.rate, memory=args.memory)
+    def summarize(rows):
+        return dict(mean=rows.mean(axis=0).tolist(), se=(rows.std(axis=0, ddof=1) / np.sqrt(len(rows))).tolist())
+
+    if args.pimd_beads:
+        result["pimd_steps"] = args.pimd_steps
+        result["pimd_replicas"] = args.pimd_replicas
+        result["pimd"] = {str(p): summarize(sample_pimd(p, args.pimd_replicas, args.pimd_steps, args.seed))
+                          for p in args.pimd_beads}
+    for friction in args.friction:
+        common = dict(friction=friction, cutoff=args.cutoff, segment=args.segment)
         values = {}
-        for bath in [QTB(**common), AdaptiveQTB(**common, rate=0.09, memory=0.8)]:
-            values[type(bath).__name__] = sample(bath, args.replicas, args.steps, seed=17)
+        for bath in [QTB(**common), AdaptiveQTB(**common, rate=args.rate, memory=args.memory)]:
+            values[type(bath).__name__] = sample(bath, args.replicas, args.steps, seed=args.seed)
         values["paired_adaptive_minus_qtb"] = values["AdaptiveQTB"] - values["QTB"]
-        result["baths"][str(friction)] = {
-            name: dict(mean=v.mean(axis=0).tolist(), se=(v.std(axis=0, ddof=1) / np.sqrt(len(v))).tolist())
-            for name, v in values.items()}
+        result["baths"][str(friction)] = {name: summarize(v) for name, v in values.items()}
     print(json.dumps(result, indent=2))
 
 

@@ -112,3 +112,18 @@ def test_anharmonic_benchmark_quantum_reference(monkeypatch):
     fine = bench.quantum_reference(basis=10, beads=128)
     # The symmetric primitive trace approaches the exact trace with second-order error.
     np.testing.assert_array_less(abs(fine - exact), 0.32 * abs(coarse - exact))
+
+
+def test_resonant_pimd_reference_uses_same_potential_and_bead_distances():
+    from bench import qtb_anharmonic as bench
+
+    pos = torch.tensor([[.13, -.12, .024], [.08, .05, -.04]], dtype=torch.float64, requires_grad=True)
+    length = pos.new_tensor(bench.LENGTHS)[None, :, None]
+    energy, force = bench.potential_force(pos.reshape(1, 2, 3) / length, length)
+    np.testing.assert_allclose(torch.autograd.grad(energy.sum(), pos)[0].numpy(),
+                               -force.detach().numpy().reshape(2, 3), rtol=1e-12)
+    values = bench.sample_pimd(beads=4, replicas=3, steps=64, seed=17)
+    assert values.shape == (3, len(bench.FIELDS))
+    assert np.isfinite(values).all()
+    assert np.all((values[:, 3:] >= 0) & (values[:, 3:] <= 1))
+    assert np.all(np.diff(values[:, 3:], axis=1) >= 0)
