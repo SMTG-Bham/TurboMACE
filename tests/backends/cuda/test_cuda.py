@@ -151,7 +151,8 @@ def test_cuda_compute_matches_host_graph(variant_cases):
             assert got[k].shape == expected[k].shape, k
             tol = 1e-9 * max(1.0, np.abs(expected[k]).max())
             assert np.abs(got[k] - expected[k]).max() < tol, (max_atoms, k)
-    assert not np.any(got["stress"][[i for i, a in enumerate(structures) if not a.pbc.all()]])
+    # a stress only where the cell spans a volume (open structures too, #552)
+    assert not np.any(got["stress"][[i for i, a in enumerate(structures) if abs(np.linalg.det(a.cell.array)) < 1e-10]])
     one = gpu.compute(structures[0], node_energy=True)
     assert np.ndim(one["energy"]) == 0 and one["stress"].shape == (3, 3)
     assert abs(one["energy"] - expected["energy"][0]) < 1e-9 * max(1.0, abs(expected["energy"][0]))
