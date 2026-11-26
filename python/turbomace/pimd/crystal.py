@@ -185,3 +185,84 @@ def crystal_free_energy(reference, model, beads, temperature=300.0, *, points=4,
     return CrystalFreeEnergy(harmonic + anharmonic + quantum.delta_f, float(np.hypot(anh_error, quantum.error)),
                              harmonic, anharmonic, anh_error, lam, weights, np.array(integrand), np.array(errors),
                              results, quantum)
+
+
+@dataclass
+class CrystalGibbsEnergy:
+    """Isotropic Gibbs free energy (eV) on a finite volume grid, sampling error and normalized volume weights."""
+
+    free_energy: float
+    error: float
+    mean_volume: float
+    volumes: np.ndarray
+    volume_weights: np.ndarray
+    helmholtz: np.ndarray
+    helmholtz_errors: np.ndarray
+    reference_volume: float
+    results: list | None = None
+
+
+def integrate_gibbs(volumes, helmholtz, errors, temperature, pressure, *, reference_volume=1.0):
+    """Integrate a fixed-shape Helmholtz free-energy grid to an isotropic Gibbs free energy.
+
+    Composite trapezoidal quadrature approximates the dimensionless partition integral over the supplied
+    bounds, with measure dV/reference_volume and integrand exp[-(F(V)+pV)/kT]. Volumes are in Å³, Helmholtz
+    energies and their independent standard errors in eV per cell, temperature in K, pressure in GPa.
+    The returned volume weights are the derivative of G with respect to the tabulated Helmholtz energies.
+    """
+    V = np.asarray(volumes, dtype=float)
+    F, se = np.asarray(helmholtz, dtype=float), np.asarray(errors, dtype=float)
+    if V.ndim != 1 or len(V) < 2 or not np.isfinite(V).all() or (V <= 0).any() or (np.diff(V) <= 0).any():
+        raise ValueError("volumes must be a strictly increasing grid of at least two finite positive values")
+    if F.shape != V.shape or se.shape != V.shape or not np.isfinite([F, se]).all() or (se < 0).any():
+        raise ValueError("supply one finite Helmholtz energy and nonnegative error per volume")
+    kt = units.kB * positive("temperature", temperature)
+    pressure = finite("pressure", pressure)
+    v0 = positive("reference_volume", reference_volume)
+    spacing = np.diff(V)
+    weights = (np.r_[spacing, 0.] + np.r_[0., spacing]) * 0.5
+    enthalpy = F + pressure * units.GPa * V
+    minimum = enthalpy.min()
+    terms = weights * np.exp(-(enthalpy - minimum) / kt)
+    probability = terms / terms.sum()
+    gibbs = minimum - kt * (np.log(terms.sum()) - np.log(v0))
+    return CrystalGibbsEnergy(float(gibbs), float(np.linalg.norm(probability * se)),
+                             float(probability @ V), V.copy(), probability, F.copy(), se.copy(), v0)
+
+
+def crystal_gibbs_free_energy(references, model, beads, temperature, pressure, *,
+                              reference_volume=1.0, run_dir=None, seed=0, **options):
+    """Run fixed-cell crystal_free_energy independently at each volume, then integrate the volume distribution.
+
+    Supply HarmonicCrystal references in increasing volume order. Relax the internal coordinates in the same
+    phase and calculate the Hessian separately at each cell; their shapes, atoms and masses must match.
+    Use the same volume convention for all phases. Each volume has its own restartable directory and independent
+    random sequence. Increase the bounds and refine the spacing until the finite-grid free energy converges.
+    `options` are the fixed-volume driver's sampling controls. The result includes each fixed-volume calculation.
+    """
+    refs = list(references)
+    if len(refs) < 2 or any(not isinstance(r, HarmonicCrystal) for r in refs):
+        raise ValueError("supply at least two HarmonicCrystal references for the volume integration")
+    volumes = np.array([r.atoms.get_volume() for r in refs])
+    # Validate the thermodynamic state and quadrature grid before sampling.
+    integrate_gibbs(volumes, np.zeros_like(volumes), np.zeros_like(volumes), temperature, pressure,
+                    reference_volume=reference_volume)
+    atoms = refs[0].atoms
+    shape = atoms.cell.array / np.cbrt(volumes[0])
+    for ref, v in zip(refs[1:], volumes[1:]):
+        if not (np.array_equal(atoms.numbers, ref.atoms.numbers)
+                and np.array_equal(atoms.get_masses(), ref.atoms.get_masses())
+                and np.allclose(ref.atoms.cell.array / np.cbrt(v), shape, rtol=1e-8, atol=1e-10)):
+            raise ValueError("volume references must have the same cell shape, atoms and masses")
+    stage = _stages(run_dir, "crystal_gibbs_free_energy",
+                    dict(volumes=volumes, geometries=[array_digest(r.atoms.positions, r.hessian) for r in refs],
+                         beads=beads, temperature=temperature, seed=seed, **options))
+    results = [
+        crystal_free_energy(ref, model, beads, temperature, seed=stage_seed(seed, i+1),
+                            run_dir=stage(f"volume-{i:04d}"), **options)
+        for i, ref in enumerate(refs)
+    ]
+    out = integrate_gibbs(volumes, [r.free_energy for r in results], [r.error for r in results],
+                          temperature, pressure, reference_volume=reference_volume)
+    out.results = results
+    return out

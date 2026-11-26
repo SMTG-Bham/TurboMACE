@@ -1,4 +1,4 @@
-# Fixed-cell crystal free energies
+# Crystal free energies
 
 Use a relaxed periodic supercell, its potential energy and the full Cartesian Hessian in atom-major order. The reference
 checks the three rigid translations and the stability of every internal mode. The Hessian costs dense storage
@@ -67,3 +67,25 @@ The reference Hessian used central force differences of 0.001 Å. Six replicas r
 
 The paired changes in the two means were −0.000081 ± 0.000505 eV and −0.000384 ± 0.000165 eV.
 Errors combine the replicas' autocorrelation-adjusted standard errors.
+
+## Isotropic Gibbs free energy from a volume grid
+
+Prepare a series of cells with the same shape, composition and phase. Relax the internal coordinates separately at
+each volume and compute each cell's own Hessian and site energy. Supply references in increasing volume order.
+
+```python
+from turbomace.pimd.crystal import crystal_gibbs_free_energy, integrate_gibbs
+
+g = crystal_gibbs_free_energy(references, model, beads=16, temperature=300, pressure=0.1,
+                              run_dir="phase-I-volumes", reference_volume=1.0)
+print(g.free_energy, g.error, g.mean_volume)  # eV, eV, Å³
+other = integrate_gibbs(g.volumes, g.helmholtz, g.helmholtz_errors, 300, pressure=0.2)
+```
+
+Pressure is in GPa. The driver integrates $\exp[-(F(V)+pV)/(k_B T)]\,dV/V_0$ with the trapezoidal rule
+between the smallest and largest supplied volumes. The reference measure $V_0$ is in Å³ and must be the same
+when comparing phases. Each volume has independent quadrature walkers and checkpoints. `volume_weights` sums to
+one and gives the sensitivities of the result to the tabulated energies. The propagated error includes the independent
+sampling errors. Check that the integrand decays at both ends, extend the range and refine the grid to quantify
+truncation and quadrature errors. Temperature must match the fixed-volume sampling. Pressure can be changed using
+the same sampled grid. This isotropic treatment keeps the supercell shape fixed.

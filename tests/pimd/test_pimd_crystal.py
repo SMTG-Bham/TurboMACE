@@ -64,3 +64,43 @@ def test_harmonic_quantum_crystal_at_finite_p():
     assert result.anharmonic == pytest.approx(0., abs=2e-15)
     assert abs(result.quantum.delta_f - exact_excess) < 4 * result.quantum.error
     assert result.quantum.error < 0.12 * exact_excess
+
+
+def test_gibbs_grid_exact_pressure_conversion_reference_measure_and_errors():
+    from turbomace.pimd.crystal import integrate_gibbs
+
+    kt, p = units.kB * 300., 1.23
+    volumes = [50., 51., 54., 57.]
+    # Choosing F = offset - pV leaves a uniform density on the finite integration interval.
+    F = -5.e4 - np.array(volumes) * p * units.GPa
+    se = np.array([0.1, 0.2, 0.05, 0.11])
+    r = integrate_gibbs(volumes, F, se, 300., p, reference_volume=2.)
+    assert r.free_energy == pytest.approx(-5.e4 - kt*np.log(7./2), abs=1e-10)
+    assert r.mean_volume == pytest.approx(53.5)
+    np.testing.assert_allclose(r.volume_weights, np.array([.5, 2., 3., 1.5])/7)
+    assert r.error == pytest.approx(np.linalg.norm(r.volume_weights*se))
+    with pytest.raises(ValueError, match="increasing"):
+        integrate_gibbs(volumes[::-1], F, se, 300., p)
+
+
+def test_gibbs_workflow_resumes_per_volume_and_reweights_pressure(tmp_path):
+    from turbomace.pimd.crystal import crystal_gibbs_free_energy, integrate_gibbs
+
+    ref = crystal()
+    refs = []
+    for side in [9., 10., 11.]:
+        at = ref.atoms.copy()
+        at.set_cell([side]*3)
+        refs.append(HarmonicCrystal(at, ref.hessian, ref.energy))
+    kw = dict(beads=1, temperature=300., points=1, mass_points=1, steps=8, discard=1., sample_interval=2,
+              run_dir=tmp_path)
+    g = crystal_gibbs_free_energy(refs, PairCrystal(), pressure=0., **kw)
+    assert len(g.results) == 3
+    np.testing.assert_allclose(g.helmholtz, [r.classical_free_energy(300.) for r in refs], atol=1e-12)
+    # Each local free translational partition is proportional to V. Its linear V density integrates exactly.
+    const = refs[0].classical_free_energy(300.) + units.kB*300.*np.log(g.volumes[0])
+    assert g.free_energy == pytest.approx(const - units.kB*300.*np.log(0.5*(g.volumes[-1]**2-g.volumes[0]**2)))
+    resumed = crystal_gibbs_free_energy(refs, PairCrystal(), pressure=.04, **kw)
+    cooked = integrate_gibbs(g.volumes, g.helmholtz, g.helmholtz_errors, 300., .04)
+    assert resumed.free_energy == cooked.free_energy
+    assert resumed.mean_volume < g.mean_volume
