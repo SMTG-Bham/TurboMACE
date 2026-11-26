@@ -266,3 +266,19 @@ def test_transfer_kie_matches_two_rpmd_rate_calculations():
     ratio = h.k_qtst / d.k_qtst
     err = ratio * np.hypot(h.k_qtst_error / h.k_qtst, d.k_qtst_error / d.k_qtst)
     assert abs(r.ratio - ratio) < 4 * np.hypot(err, r.error), (r.ratio, ratio, err, r.error)
+
+
+def test_paired_rpmd_shooting_uses_the_barrier_frames_and_restarts(tmp_path):
+    args = dict(beads=4, x_reactant=-4 * A, x_barrier=0., atom=0, axis=0, temperature=400.,
+                replicas=12, steps=7, discard=0., trajectory_interval=3, timestep=.05, seed=9, shooting_steps=4)
+    a = hydrogen()
+    equal = kinetic_isotope_effect(a, Eckart(), a.get_masses(), run_dir=tmp_path, **args)
+    np.testing.assert_array_equal(equal.transmission.light, equal.transmission.heavy)
+    np.testing.assert_allclose(equal.rpmd_ratio, 1., rtol=0, atol=2e-14)
+    np.testing.assert_allclose(equal.transmission.ratio_error, 0., atol=1e-14)
+    assert equal.transmission.heavy_effective_samples == pytest.approx(args["replicas"])
+    again = kinetic_isotope_effect(a, Eckart(), a.get_masses(), run_dir=tmp_path, **args)
+    np.testing.assert_array_equal(again.rpmd_ratio, equal.rpmd_ratio)
+    heavier = kinetic_isotope_effect(a, Eckart(), {"H": MD}, **args)
+    assert 1 <= heavier.transmission.heavy_effective_samples <= args["replicas"]
+    np.testing.assert_allclose(heavier.transmission.ratio, 1., atol=1e-14)  # before any recrossing

@@ -56,6 +56,8 @@ def relaxed(model, xi=None, fmax=0.005):
 
 def main():
     p = parser(__doc__.splitlines()[0], steps=4000)
+    p.add_argument("--shooting-steps", type=int, default=None,
+                   help="optional paired RPMD shots per barrier replica, in timesteps")
     p.add_argument("--beads", type=int, default=32)
     p.add_argument("--temperature", type=float, default=300.0)
     p.add_argument("--timestep", type=float, default=0.25, help="fs")
@@ -84,7 +86,7 @@ def main():
     print(f"P = {args.beads}, {args.temperature} K, {args.points} nodes x {args.replicas} replicas, {args.steps} "
           f"steps of {args.timestep} fs on {model.device}")
     t0 = time.perf_counter()
-    r = kinetic_isotope_effect(reactant, model, m1, run_dir=args.run_dir, **kw)
+    r = kinetic_isotope_effect(reactant, model, m1, run_dir=args.run_dir, shooting_steps=args.shooting_steps, **kw)
     wall = time.perf_counter() - t0
     kt = units.kB * args.temperature
     print(f"wall time {wall:.0f} s")
@@ -93,6 +95,10 @@ def main():
     print(f"centroid free-energy barrier of H: {1e3 * -r.profile.min():.0f} meV ({-r.profile.min() / kt:.1f} kB T); "
           f"F_D - F_H at the reactant minimum relative to the barrier: "
           f"{1e3 * r.delta_f_profile[np.argmin(r.profile)]:.0f} meV")
+    if r.transmission is not None:
+        tr = r.transmission
+        print(f"At {tr.times[-1]:g} fs: kappa_H={tr.light[-1]:.3f}, kappa_D={tr.heavy[-1]:.3f}, "
+              f"RPMD KIE={r.rpmd_ratio[-1]:.2f}, effective heavy samples={tr.heavy_effective_samples:.1f}")
     print("   xi (A)   F_H - F_H(barrier) (meV)   (F_D - F_H) - its barrier value (meV)")
     for x, g, d in zip(r.nodes, r.profile, r.delta_f_profile):
         print(f"  {x:7.3f}   {1e3 * g:10.1f}                {1e3 * d:10.1f}")

@@ -734,7 +734,20 @@ r.delta_f, r.error, r.quantum_excess
   of Cheng and Ceriotti (J. Chem. Phys. 141, 244112 (2014)). The value is `delta_f_atoms[a] - delta_f_atoms[b]`;
   the error accounts for the correlation of the two exponential averages over the same frames. The heavy isotope's
   fractionation factor between `b` and `a` is `exp(value / (kB T))`. Checked against the exact value for two
-  trapped sites of different stiffness.
+  trapped sites of different stiffness. Each argument may also be a group of interchangeable sites.
+  A group's substitution partition ratio is the mean of its site ratios. `r.site_substitution(indices)`
+  returns the corresponding free energy and its correlated error. The water example uses one group per phase.
+- **Fourth-order direct isotope estimators (#528).** Set `reweight="ti"` with either `method="td"` or
+  `method="sc"` on an unconstrained, full-bead Trotter run. The Takahashi–Imada potential contributes
+  the bead-mean of the squared forces divided by the corresponding isotope masses, multiplied by
+  `(beta hbar/P)^2/24`. Each estimate is a ratio of exponential averages, including the reference
+  weight at the sampling mass. Both weights enter the correlated error. TD needs one force evaluation
+  per saved bead and reuses it for all target masses and sites. SC evaluates the forces at the
+  reference and every scaled geometry, including interactions with unchanged atoms. Inspect the
+  spread of `r.ti_reference` and repeat with more beads or replicas when a few frames dominate.
+  The force-squared correction can contribute even for one bead. A harmonic test integrates the measured
+  per-mode weights and compares the result to the analytic finite-P fourth-order partition functions.
+  [Cheng and Ceriotti (2014), Appendix B](https://arxiv.org/abs/1412.1308)
 - **Starting paths:** both isotope drivers default to `init="free"`, which draws the internal modes of the free ring
   polymer. In a dense system with an ML potential a light atom's bead can land on another atom and the walker blows
   up in a few steps (seen for liquid water with MACE-OFF23 small at P = 32); pass `init="classical"` there and leave
@@ -935,6 +948,15 @@ r.ratio, r.error              # k_H / k_D
   `examples/pimd/malonaldehyde_kie.py` runs malonaldehyde's intramolecular proton transfer with a trained model:
   with MACE-OFF23 small at 300 K, 4.79 +- 0.23 at P = 16 and 5.64 +- 0.13 at P = 32 (classical 1.39), not yet
   converged in P.
+
+Pass `shooting_steps` to estimate both RPMD transmission coefficients from the light-isotope barrier
+ensemble. Each independent replica supplies its last retained path. The heavy shot starts on the
+mass-scaled path with weight `exp(-beta dV)`; both ensembles include the original constrained-surface
+metric when needed. Paired Maxwell momentum draws reduce the noise of the isotope ratio.
+Read `result.transmission.light`, `.heavy` and `result.rpmd_ratio` against `result.transmission.times`.
+Use the time interval over which both coefficients have reached a plateau. The reported `ratio_error`
+is the paired standard error of the transmission ratio alone. `heavy_effective_samples` measures
+the overlap among the barrier paths used for shooting.
 
 ### Instanton rates
 

@@ -54,6 +54,18 @@ __all__ = ["KineticIsotopeEffect", "kinetic_isotope_effect"]
 
 
 @dataclass
+class IsotopeTransmission:
+    """Flux-side transmission coefficients and the uncertainty of their paired ratio over shooting time."""
+
+    times: np.ndarray
+    light: np.ndarray
+    heavy: np.ndarray
+    ratio: np.ndarray
+    ratio_error: np.ndarray
+    heavy_effective_samples: float
+
+
+@dataclass
 class KineticIsotopeEffect:
     """Result of :func:`kinetic_isotope_effect` (energies in eV).
 
@@ -92,13 +104,19 @@ class KineticIsotopeEffect:
     nodes: object = None
     profile: object = None
     delta_f_profile: object = None
+    transmission: IsotopeTransmission | None = None
+
+    @property
+    def rpmd_ratio(self):
+        """Time-dependent RPMD KIE; read it where the transmission coefficients have reached a plateau."""
+        return None if self.transmission is None else self.ratio * self.transmission.ratio
 
 
 def kinetic_isotope_effect(atoms, model, masses, beads: int, x_reactant: float, x_barrier: float, atom: int = None,
                            axis: int = None, temperature: float = 300.0, replicas: int = 8, steps: int = 10000,
                            discard: float = 500.0, trajectory_interval: int = 10, initial_masses=None,
                            init: str = "classical", seed: int = 0, run_dir=None, reactant: str = "unbound",
-                           points: int = 12, cv=None,
+                           points: int = 12, cv=None, shooting_steps=None,
                            **pimd_kwargs) -> KineticIsotopeEffect:
     """The kinetic isotope effect ``k(m0) / k(m1)`` of the centroid quantum transition-state rate along
     ``xi = q_c[atom, axis]`` (or ``cv``) for a reactant unbound or bound along ``xi`` (module docstring), from one
@@ -127,6 +145,11 @@ def kinetic_isotope_effect(atoms, model, masses, beads: int, x_reactant: float, 
         The run's length (steps), the equilibration left out (fs) and the frame interval (steps).
     initial_masses : dict or array_like, optional
         ``m0`` (default: the structure's masses).
+    shooting_steps : int, optional
+        With Trotter springs, launch one paired unthermostatted trajectory per isotope and independent
+        barrier replica from its last retained frame. The heavy starting paths carry PI-FEP weights.
+        ``transmission`` contains both coefficients versus time and the paired sampling error of their ratio.
+        ``rpmd_ratio`` multiplies that ratio by the QTST KIE. Use enough replicas for positive flux and overlap.
     init, seed, run_dir :
         As for :func:`turbomace.pimd.isotope_fep`; ``run_dir`` checkpoints the sampling under
         ``run_dir/sampling`` and resumes it.
@@ -198,6 +221,17 @@ def kinetic_isotope_effect(atoms, model, masses, beads: int, x_reactant: float, 
     timestep = float(pimd_kwargs.get("timestep", inspect.signature(pimd).parameters["timestep"].default))
     if int(replicas) < 1 or int(trajectory_interval) < 1 or not 0 <= discard < steps * timestep:
         raise ValueError("replicas and trajectory_interval must be positive and 0 <= discard < steps * timestep (fs)")
+    if shooting_steps is not None:
+        from .._validation import count
+        from .rpmd import check_trotter
+        from .gle import PIGLET
+
+        shooting_steps = count("shooting_steps", shooting_steps)
+        check_trotter("isotope transmission coefficients", pimd_kwargs)
+        if isinstance(pimd_kwargs.get("thermostat"), PIGLET):
+            raise ValueError("RPMD shooting needs a canonical dividing-surface ensemble")
+        if int(replicas) < 2:
+            raise ValueError("shooting needs at least two independent dividing-surface replicas")
     temperature = float(temperature)
     for m in (masses, initial_masses):
         if isinstance(m, dict):
@@ -244,8 +278,16 @@ def kinetic_isotope_effect(atoms, model, masses, beads: int, x_reactant: float, 
         qc = q.mean(1, keepdims=True)
         e0 = bead_energies(model, atoms, q, max_atoms).mean(1)
         dvs.append(bead_energies(model, atoms, qc + ratio[None, None, :, None] * (q - qc), max_atoms).mean(1) - e0)
+    transmission = None
+    if shooting_steps is not None:
+        surface_cv = general if general is not None else CartesianCV(atom, axis)
+        transmission = _shoot_isotopes(model, walkers[-R:], results[-R:], [v[-1] for v in dvs[-R:]],
+                                       surface_cv, x_barrier, np.sign(x_barrier - x_reactant), m0, m1,
+                                       temperature, beads, timestep, shooting_steps, seed, stage, pimd_kwargs)
     if general is not None:
-        return _general(general, results, dvs, nodes, R, m0, m1, beta, timestep, discard, reactant, seed)
+        result = _general(general, results, dvs, nodes, R, m0, m1, beta, timestep, discard, reactant, seed)
+        result.transmission = transmission
+        return result
     prefactor = float(np.sqrt(m1[atom] / m0[atom]))
     if reactant == "unbound":
         f_r, e_r = exponential_average(dvs[:R], beta)
@@ -253,7 +295,7 @@ def kinetic_isotope_effect(atoms, model, masses, beads: int, x_reactant: float, 
         kie = prefactor * float(np.exp(-beta * (f_r - f_b)))
         return KineticIsotopeEffect(ratio=kie, error=kie * beta * float(np.hypot(e_r, e_b)), delta_f_reactant=f_r,
                                     delta_f_reactant_error=e_r, delta_f_barrier=f_b, delta_f_barrier_error=e_b,
-                                    prefactor=prefactor, m0=m0, m1=m1, results=results)
+                                    prefactor=prefactor, m0=m0, m1=m1, results=results, transmission=transmission)
     # bound: the light profile from the mean centroid force, the heavy one shifted by dF at every node
     forces = [[float(np.mean(r.centroid_forces[r.trajectory_steps * timestep >= discard, atom, axis]))
                for r in results[j * R:(j + 1) * R]] for j in range(len(nodes))]
@@ -275,7 +317,50 @@ def kinetic_isotope_effect(atoms, model, masses, beads: int, x_reactant: float, 
     return KineticIsotopeEffect(ratio=float(kie), error=float(np.std(boot, ddof=1)), delta_f_reactant=f_r,
                                 delta_f_reactant_error=e_r, delta_f_barrier=f_b, delta_f_barrier_error=e_b,
                                 prefactor=prefactor, m0=m0, m1=m1, results=results, nodes=nodes, profile=g0,
-                                delta_f_profile=df - df[-1])
+                                delta_f_profile=df - df[-1], transmission=transmission)
+
+
+def _shoot_isotopes(model, atoms, surface, dv, cv, barrier, sign, m0, m1, temperature, beads, timestep,
+                   steps, seed, stage, options):
+    from .driver import pimd
+    from .noise import stage_seed
+
+    # Use the last *saved* paths, whose potential perturbations were evaluated above.
+    q = np.stack([r.trajectory[-1] for r in surface])
+    centre = q.mean(1, keepdims=True)
+    scaled = centre + np.sqrt(m0 / m1)[None, None, :, None] * (q - centre)
+    log_w = -np.asarray(dv) / (units.kB * temperature)
+    reweight = np.exp(log_w - log_w.max())
+    # RATTLE sampled delta(xi-barrier) sqrt(Z_light). Both ensembles originate in that same measure.
+    blue_moon = cv.metric(centre[:, 0], m0) ** -0.5
+    opts = dict(options, timestep=timestep, thermostat=None, steps=steps, trajectory_interval=1,
+                log_interval=steps, seed=stage_seed(seed, 3), beads=beads, temperature=temperature)
+    coefficients, influences = [], []
+    for name, paths, masses, weights in (("light", q, m0, blue_moon), ("heavy", scaled, m1, blue_moon * reweight)):
+        runs = pimd(atoms, model, initial_beads=paths, masses=[masses] * len(surface),
+                    checkpoint_dir=stage("shooting_" + name), **opts)
+        if any(r.failed for r in runs):
+            raise RuntimeError(f"a {name} isotope shooting trajectory stopped on a non-finite energy or force")
+        gradients = cv.gradient(np.stack([r.trajectory[0] for r in runs]))
+        velocities = np.stack([r.centroid_momenta[0] for r in runs]) / masses[:, None]
+        flux = weights * sign * np.einsum("ria,ria->r", gradients, velocities)
+        positive = np.maximum(flux, 0)
+        if positive.sum() <= 0:
+            raise ValueError(f"no positive {name} isotope flux in the shooting sample; use more replicas")
+        product = sign * (np.stack([cv.value(r.trajectory[1:]) for r in runs]) - barrier) > 0
+        samples = flux[:, None] * product
+        kappa = samples.sum(0) / positive.sum()
+        coefficients.append(kappa)
+        influences.append((samples - kappa * positive[:, None]) / positive.mean())
+    light, heavy = coefficients
+    valid = heavy != 0
+    ratio = np.divide(light, heavy, out=np.full(steps, np.nan), where=valid)
+    influence = influences[0] - ratio * influences[1]
+    se = np.divide(influence.std(axis=0, ddof=1), np.abs(heavy) * np.sqrt(len(surface)),
+                   out=np.full(steps, np.nan), where=valid)
+    heavy_weights = blue_moon * reweight
+    ess = float(heavy_weights.sum() ** 2 / (heavy_weights @ heavy_weights))
+    return IsotopeTransmission(timestep * np.arange(1, steps + 1), light, heavy, ratio, se, ess)
 
 
 def _general(cv, results, dvs, nodes, R, m0, m1, beta, timestep, discard, reactant, seed):
