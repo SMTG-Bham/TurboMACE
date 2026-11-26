@@ -14,6 +14,11 @@ source scripts/cluster/env.sh          # module load CUDA, CMake, OpenBLAS, PyTo
 bash scripts/cluster/build.sh          # venv .venv-cluster + mace-torch, torch-sim, ase; CPU + CUDA build
 ```
 
+For CPU speed, build with GCC 14.3 or newer where the cluster offers it (4-11% faster than GCC 13.3, the BEAR Apps
+2024a default, with rounding-level differences in the AVX2 and AVX-512 modules; {doc}`../performance`, "Choosing
+settings for speed"). Set `CXX` to it before the first build, in a fresh build directory, and load the same
+compiler module in the jobs too: the extension then needs its newer `libstdc++`.
+
 `build.sh` creates the environment in `.venv-cluster` (or `$TURBOMACE_VENV`) with `--system-site-packages`,
 installs the Python dependencies, builds the CPU and CUDA backends for `$TURBOMACE_CUDA_ARCH` (default
 `80;90`: A100 and H100) and prints whether CUDA was built. Run it on a node where the modules (and `nvcc`)

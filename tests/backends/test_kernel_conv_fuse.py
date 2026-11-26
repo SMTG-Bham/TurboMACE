@@ -529,7 +529,7 @@ def test_cpu_conv_fwd_blocks_bit_identical(tmp_path, recv_programs, precision):
     energies, forces and virials are bit-identical. The ISA module of the process, four threads; l = 2 hidden
     features (output components with 4 and 5 pairs), max_ell=4 (a hub with 9 pairs, split), channel counts with a
     scalar tail, materialised weights and the exact radial path."""
-    env = {"OMP_NUM_THREADS": "4"}
+    env = {"OMP_NUM_THREADS": "4", "TM_CONV_TILE": "1"}  # the order-keeping kernels (the v3/v4 default is 2, #506)
     ref = _run_recv(tmp_path, recv_programs, precision, dict(env, TM_CONV_FWD="0"))
     got = _run_recv(tmp_path, recv_programs, precision, env)
     assert ref.keys() == got.keys()
@@ -684,6 +684,19 @@ TILE_CASES = [c for c in RECV_CASES if c[0] in ("residual", "hidden_l2", "att", 
     (name, dict(VARIANTS[name]), {}) for name in ("three_layers", "agnesi_zbl")]
 
 
+def _module_of(isa):
+    """The CPU module ``TM_ISA=isa`` runs on this CPU (an unsupported one falls back to base)."""
+    try:
+        with open("/proc/cpuinfo") as f:
+            flags = set(next(line for line in f if line.startswith("flags")).split())
+    except (OSError, StopIteration):
+        return "base"
+    supported = [m for m in ("v4", "v3") if ISA_CPU[m] <= flags and (m != "v4" or ISA_CPU["v3"] <= flags)]
+    if isa == "auto":
+        return supported[0] if supported else "base"
+    return isa if isa == "base" or isa in supported else "base"
+
+
 def _avx512():
     """The CPU runs the v4 module (the default "auto" module is then v4)."""
     try:
@@ -728,8 +741,8 @@ def _run_tile(tmp_path, cases, precision, env_extra):
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_cpu_conv_tile_bit_identical(tmp_path, tile_programs, precision, isa):
     """TM_CONV_TILE (#316): the edge-tiled forward kernel with the per-edge path's sums (TM_CONV_TILE=1) gives energy,
-    forces, virial and per-atom energies byte for byte equal to the per-edge path (TM_CONV_TILE=0), and so does the
-    build's default.
+    forces, virial and per-atom energies byte for byte equal to the per-edge path (TM_CONV_TILE=0). The build's default
+    is that kernel in the base module and TM_CONV_TILE=2 in the v3 and v4 modules (#506), byte for byte.
     - Each ISA module (an unsupported one falls back to base; =1 forces the kernel in base, whose fp64 default is off),
       both precisions, 1, 4 and 16 threads, on a domain halo, a periodic list, a thinned list and moved atoms.
     - Spline rows read by the kernel (fp64 packed table, fp32 table), materialised attention weights in place, blocked
@@ -759,7 +772,10 @@ def test_cpu_conv_tile_bit_identical(tmp_path, tile_programs, precision, isa):
                      "per-edge path: channels not a multiple of two vectors"):
             assert path in log, (path, log)
         default, _ = run(OMP_NUM_THREADS=threads)
-        check(default, ref, f"default t{threads}")
+        if _module_of(isa) == "base":
+            check(default, ref, f"default t{threads}")
+        else:  # one term at a time by default (#506)
+            check(default, run(OMP_NUM_THREADS=threads, TM_CONV_TILE="2")[0], f"default t{threads}")
     extras = [dict(TM_CONV_TILE_EDGES="3"), dict(TM_REX_BLOCK="0"), dict(TM_CONV_SKIP="0")]
     if precision == "fp64":
         extras.append(dict(TM_SPLINE_PACK="0"))

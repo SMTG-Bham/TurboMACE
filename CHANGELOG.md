@@ -7,6 +7,15 @@ spin-resolved multipoles to the end of the call (`add_output`). Against mace-tor
 tolerances of the other polar outputs on CPU and CUDA (`tests/parity/test_polar.py` with the polar oracle). The other
 #511 items (GPU timing and tiling, l > 1, MACE-POLAR-1-M/L) are open.
 
+Unreleased (#506). Maintainer decisions on the measured CPU options. (1) The convolution's tiled forward kernel adds
+one term at a time (`TM_CONV_TILE=2`) by default in the v3 and v4 x86-64 builds: 0.1-1.4% faster per call than the
+order-keeping kernel (`TM_CONV_TILE=1`, #316, Ice Lake 8360Y); energies, forces and stresses change at rounding level
+against earlier builds (`TM_CONV_TILE=1` restores them; the base and arm64 builds keep `1`). (2) GCC 14.3 or newer is
+the recommended compiler for CPU builds: 4-11% faster per call than GCC 13.3 (#313; `v3`/`v4` differ at rounding
+level, `base` is bit-identical); `docs/performance.md` and the HPC guide say so. (3) The trial switch
+`TM_CONV_SKIP_EMPTY` (#293) stays out: it was never merged. (4) The fourth fp64 module with 512-bit vectors (#315) is
+not done: it needs an AVX-512 machine to build and qualify.
+
 Unreleased (#547). `turbomace.Committee` evaluates several models on the same structures: `compute` returns the
 mean, each member's values (`*_comm`) and the population variance (`*_var`) of the energy, forces, stress and per-atom
 energies, and the per-atom force deviation `force_dev`, on one neighbour graph built at the largest cutoff (CPU and
