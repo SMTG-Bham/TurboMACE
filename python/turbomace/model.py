@@ -27,6 +27,7 @@ from ._env import env_is, env_set, env_str
 from ._graph_version import next_graph_version
 from ._memory import _is_oom
 from ._threads import omp_threads
+from ._stress import stress_volume
 from ._hip_backend import serialized as _hip_serialized
 from .lowering import _f64, lower
 from .program import Program
@@ -408,9 +409,14 @@ class TurboMACE:
         self.is_hip = self.device.startswith("hip")
         self.is_cuda = self.device.startswith("cuda")
         if program is not None and len(program.meta.get("program_heads") or ()) > 1 and self.device != "cpu":
-            raise NotImplementedError(
-                "a program with several heads (a head per structure, #516) runs on the CPU only; on "
-                f"{self.device} export one head per file (export_model(model, head=...))")
+            # a head per structure (#516) runs on the CPU only: elsewhere the file's default head alone (#549)
+            from .embedding import select_head
+
+            heads = program.meta["program_heads"]
+            program = select_head(program, program.meta["head"])
+            warnings.warn(f"this multi-head program evaluates one head per structure on the CPU only; on {self.device} "
+                          f"its default head {program.meta['head']!r} of {heads} is used for every structure "
+                          "(choose one with load(..., head=...), #549)", TurboMACEWarning, stacklevel=3)
         if dispersion is not None:
             from .dispersion import Dispersion
             if not isinstance(dispersion, Dispersion):
@@ -482,16 +488,26 @@ class TurboMACE:
         self._hx_id = self.value_ids.get("hx")
         # several heads in one program (#516): the program-head index of every system, one row per system that the
         # engine gathers to the atoms; set again only when the rows change
-        from .embedding import program_heads
+        from .embedding import available_heads, program_heads
 
         self._head_id = self.value_ids["head_index"] if program_heads(program) else None
+        #: The heads this model evaluates (#549): every head of a multi-head program (each structure picks one), else
+        #: the one head it was exported or loaded with.
+        self.available_heads = available_heads(program)
+        #: The default head (of structures that name none).
+        self.head = self.meta.get("head", self.available_heads[0])
         self._head_cache = None
         # polar models: the total multipoles per atom (charges, dipoles) are read back after every call
-        self._rho_id = None
+        self._rho_id = self._spin_id = None
         if self.is_polar:
             self._rho_id = self.value_ids[self.meta["polar"]["rho"]]
             self.engine.add_output(self._rho_id)
             self._rho_dipoles = self.engine.value_width(self._rho_id) >= 4
+            # the spin-resolved multipoles (two channels of [q, p_y, p_z, p_x]), for spins and spin_charge_density (#511)
+            self._spin_id = self.value_ids.get(self.meta["polar"].get("charges", ""))
+            if self._spin_id is not None:
+                self.engine.add_output(self._spin_id)
+                self._spin_width = int(self.engine.value_width(self._spin_id))
         # joint embedding with per-system features only: the engine gathers one row per system to the atoms, and
         # the last rows are reused while the features do not change (#23; TM_EMB_SYSTEM=0: per-atom rows, A/B)
         from .embedding import per_system
@@ -1090,6 +1106,10 @@ class TurboMACE:
                 Polar models only: atomic charges ``(N,)`` in e, atomic dipoles ``(N, 3)`` and the total
                 dipole ``sum_i (q_i r_i + p_i)`` of each system ``(n_systems, 3)`` in e Angstrom, with the
                 positions as given (mace-torch's ``charges``, ``density_coefficients`` and ``dipole``).
+            ``"spins"``, ``"spin_charge_density"``
+                Polar models only (#511): the atomic spin (up minus down charge, ``(N,)``, e) and each spin
+                channel's multipoles ``(N, 2, w)`` (``[q, p_y, p_z, p_x]`` per channel), mace-torch's ``spins`` and
+                ``spin_charge_density``.
 
         Raises
         ------
@@ -1329,6 +1349,7 @@ class TurboMACE:
             q, p = torch.from_numpy(q), torch.from_numpy(p)
             out = {"charges": q, "dipoles": p, "dipole": torch.from_numpy(
                 _system_sums(torch.addcmul(p, q[:, None], pos).numpy(), sys_.numpy(), S))}
+            out.update({k: torch.from_numpy(v) for k, v in self._spin_outputs(N).items()})
             if positions.device.type == "mps":
                 out = {k: v.to(device=positions.device, dtype=positions.dtype) for k, v in out.items()}
             return out
@@ -1343,7 +1364,12 @@ class TurboMACE:
             p = torch.zeros((N, 3), **f64)
         moments = torch.addcmul(p, q[:, None], positions)
         self.engine.system_sums_ptr(moments.data_ptr(), 3, D.data_ptr(), stream)  # deterministic, unlike index_add_
-        return {"charges": q, "dipoles": p, "dipole": D}
+        out = {"charges": q, "dipoles": p, "dipole": D}
+        if self._spin_id is not None:  # (#511)
+            scd = torch.empty((N, 2, self._spin_width // 2), **f64)
+            self.engine.node_output_ptr(self._spin_id, scd.data_ptr(), stream, list(range(self._spin_width)))
+            out.update(spins=scd[:, 0, 0] - scd[:, 1, 0], spin_charge_density=scd)
+        return out
 
     def _polar_multipoles(self, N):
         """CPU engines: charges ``(N,)`` and Cartesian atomic dipoles ``(N, 3)`` of the last call (NumPy)."""
@@ -1353,6 +1379,16 @@ class TurboMACE:
         if self._rho_dipoles:
             self.engine.node_output(self._rho_id, p, _DIPOLE_COLS)
         return q, p
+
+    def _spin_outputs(self, N):
+        """CPU engines: ``spins`` ``(N,)`` (up minus down charge) and ``spin_charge_density`` ``(N, 2, w)`` (each spin
+        channel's multipoles ``[q, p_y, p_z, p_x]``, mace-torch's layout) of the last call (#511); empty without them."""
+        if self._spin_id is None:
+            return {}
+        scd = np.empty((N, self._spin_width))
+        self.engine.node_output(self._spin_id, scd, list(range(self._spin_width)))
+        scd = scd.reshape(N, 2, self._spin_width // 2)
+        return {"spins": scd[:, 0, 0] - scd[:, 1, 0], "spin_charge_density": scd}
 
     def _check_atom_virial(self):
         """Raise unless this model can return per-atom virials (``atom_virial=True``, #477)."""
@@ -1431,8 +1467,9 @@ class TurboMACE:
             ``"atom_virial"``
                 Shape ``(N, 3, 3)``, eV (only if ``atom_virial``): each atom's share of ``"dE_dstrain"``, as in
                 :meth:`compute_torch`.
-            ``"charges"``, ``"dipoles"``, ``"dipole"``
-                Polar models: atomic charges, atomic dipoles and total dipoles, as in :meth:`compute_torch`.
+            ``"charges"``, ``"dipoles"``, ``"dipole"``, ``"spins"``, ``"spin_charge_density"``
+                Polar models: atomic charges, atomic dipoles, total dipoles and the spin outputs (#511), as in
+                :meth:`compute_torch`.
 
         Raises
         ------
@@ -1528,7 +1565,8 @@ class TurboMACE:
         if self.is_polar:
             q, p = self._polar_multipoles(N)
             out.update(charges=q, dipoles=p,
-                       dipole=_system_sums(q[:, None] * _f64(g.positions).reshape(-1, 3) + p, g.system, S))
+                       dipole=_system_sums(q[:, None] * _f64(g.positions).reshape(-1, 3) + p, g.system, S),
+                       **self._spin_outputs(N))
         return out
 
     def _io(self):
@@ -1655,8 +1693,10 @@ class TurboMACE:
                 ``forces``).
             ``"stress"``
                 Shape ``(B, 3, 3)`` (``(3, 3)`` for a single structure), eV/Angstrom^3 (only if
-                ``stress``). Zero for a structure that is not periodic in all three directions
-                or whose cell volume is below ``1e-10`` Angstrom^3.
+                ``stress``): the virial over the cell volume for any cell whose vectors span a positive
+                volume, including vacuum-padded slabs, wires and molecules in a box (components along an open
+                axis are virial terms; mace-torch divides by another volume there, #552). Zero when the cell
+                volume is below ``1e-10`` Angstrom^3, and for polar models not periodic in all three directions.
             ``"node_energy"``
                 Shape ``(N,)``, eV (only if ``node_energy``).
             ``"atom_virial"``
@@ -1670,6 +1710,10 @@ class TurboMACE:
                 Polar models only: atomic charges ``(N,)`` in e, atomic dipoles ``(N, 3)`` and the total dipole
                 ``sum_i (q_i r_i + p_i)`` of each structure ``(B, 3)`` (``(3,)`` for a single structure) in
                 e Angstrom, from the positions as given.
+            ``"spins"``, ``"spin_charge_density"``
+                Polar models only (#511): the atomic spin ``(N,)`` (up minus down charge, e) and each spin channel's
+                multipoles ``(N, 2, w)`` (``[q, p_y, p_z, p_x]`` per channel; mace-torch's ``spins`` and
+                ``spin_charge_density``).
 
         Polar models read ``total_charge`` (or ``charge``), ``total_spin`` (or ``spin``, the multiplicity) and
         ``external_field`` from ``atoms.info`` (see :mod:`turbomace.polar`).
@@ -1812,7 +1856,7 @@ class TurboMACE:
             # system permutation. Empty structures own an empty slice.
             offsets = np.zeros(len(original_atoms) + 1, dtype=np.int64)
             np.cumsum([len(atoms) for atoms in original_atoms], out=offsets[1:])
-            for key in ("forces", "node_energy", "charges", "dipoles"):  # per atom (charges, dipoles: polar models)
+            for key in ("forces", "node_energy", "charges", "dipoles", "spins", "spin_charge_density"):  # per atom
                 if key not in result:
                     continue
                 grouped, restored, cursor = result[key], np.empty_like(result[key]), 0
@@ -2018,11 +2062,11 @@ class TurboMACE:
         if stress:
             st = np.zeros((len(cells), 3, 3))
             for s, (cell, pbc) in enumerate(zip(cells, pbcs)):
-                vol = abs(np.linalg.det(cell))
-                if np.all(pbc) and vol > 1e-10:
+                vol = stress_volume(cell, pbc, self.is_polar)  # any cell with a positive volume (#552)
+                if vol:
                     st[s] = res["dE_dstrain"][s] / vol
             out["stress"] = st
-        for k in ("charges", "dipoles", "dipole", "atom_virial"):  # polar models; atom_virial when asked (#477)
+        for k in ("charges", "dipoles", "dipole", "spins", "spin_charge_density", "atom_virial"):  # polar; #477
             if k in res:
                 out[k] = res[k]
         if single:
@@ -2079,6 +2123,17 @@ def _all_of(need):
     return (need,) if isinstance(need, str) else tuple(need)
 
 
+#: The options of :func:`load` that every front end taking a model path accepts and passes to :func:`as_model` (#474).
+LOAD_OPTIONS = ("device", "precision", "radial", "spline_tol", "dispersion", "elements", "spline_mem_budget",
+                "num_threads", "head")
+
+
+def load_options(options) -> dict:
+    """The load options a front end was given (#474): the entries of ``options`` named in :data:`LOAD_OPTIONS` that are
+    not ``None``."""
+    return {k: options[k] for k in LOAD_OPTIONS if options.get(k) is not None}
+
+
 def resolve_potential(model, frontend: str, needs=(), **load_options):
     """The potential a front end runs, by one rule for every front end (#475).
 
@@ -2097,7 +2152,8 @@ def resolve_potential(model, frontend: str, needs=(), **load_options):
         Alternatives that make another object a potential this front end runs: an attribute name, or a tuple of names
         the object must all have (default: none, only TurboMACE models and paths).
     **load_options
-        Passed to :func:`as_model`.
+        Passed to :func:`as_model`. With another potential (``needs``) any option that is not ``None`` raises
+        ``ValueError``: it could only configure a TurboMACE model.
 
     Returns
     -------
@@ -2109,10 +2165,17 @@ def resolve_potential(model, frontend: str, needs=(), **load_options):
     TypeError
         If ``model`` is neither a path, a program, a TurboMACE model nor (with ``needs``) a potential this front end
         runs. The message names the front end and the accepted types.
+    ValueError
+        If a load option conflicts with a loaded model (:func:`as_model`) or is given with another potential.
     """
     if isinstance(model, (TurboMACE, Program, str, os.PathLike)):
         return as_model(model, **load_options)
     if any(all(hasattr(model, name) for name in _all_of(need)) for need in needs):
+        given = sorted(k for k, v in load_options.items() if v is not None)
+        if given:
+            kind = type(model).__name__
+            raise ValueError(f"{frontend}: {', '.join(given)} configure a TurboMACE model loaded from a path; a {kind} "
+                             "was given, so set them when building it (#474)")
         return model
     raise _not_a_potential(model, frontend, needs)
 
@@ -2142,7 +2205,7 @@ def _same_device(requested, have: str) -> bool:
 def as_model(model, radial: Optional[str] = None, spline_tol: Optional[float] = None,
              device: Optional[str] = None, dispersion=None, precision: Optional[str] = None, elements=None,
              spline_mem_budget: Optional[int] = None, num_threads: Optional[int] = None,
-             polar_open_cell: Optional[str] = None) -> TurboMACE:
+             polar_open_cell: Optional[str] = None, head=None) -> TurboMACE:
     """Return a ``TurboMACE`` for an adapter argument that is either a loaded model or a path.
 
     Every option of :func:`load` configures a model loaded from a path (the defaults are those of :func:`load`, except
@@ -2174,6 +2237,9 @@ def as_model(model, radial: Optional[str] = None, spline_tol: Optional[float] = 
     polar_open_cell : str, optional
         ``"box"`` or ``"given"`` (#511); for a loaded model, compared with its choice where it applies (a polar
         model exported with ``pbc_handling`` ``"pbc"`` or ``"slab"``).
+    head : str or int, optional
+        Head of a multi-head file to evaluate (#549, :func:`load`). A loaded model matches only if it evaluates
+        exactly that head.
 
     Returns
     -------
@@ -2211,6 +2277,9 @@ def as_model(model, radial: Optional[str] = None, spline_tol: Optional[float] = 
             if open_cell_applies(model.program) and open_cell(model.program) != polar_open_cell:
                 raise ValueError(f"polar_open_cell={polar_open_cell!r} was passed with an already loaded model that "
                                  f"uses {open_cell(model.program)!r}; set it when calling turbomace.load()")
+        if head is not None and model.available_heads != [head]:
+            raise ValueError(f"head={head!r} was passed with an already loaded model that evaluates "
+                             f"{model.available_heads}; set it when calling turbomace.load()")
         return model
     if not isinstance(model, (Program, str, os.PathLike)):
         raise _not_a_potential(model, "as_model")
@@ -2219,13 +2288,13 @@ def as_model(model, radial: Optional[str] = None, spline_tol: Optional[float] = 
                 spline_tol=1e-7 if spline_tol is None else spline_tol,
                 precision=default_precision(device) if precision is None else precision, dispersion=dispersion,
                 elements=elements, spline_mem_budget=spline_mem_budget, num_threads=num_threads,
-                polar_open_cell=polar_open_cell)
+                polar_open_cell=polar_open_cell, head=head)
 
 
 def load(path_or_program, device: str = "cpu", radial: str = "spline",
          spline_tol: float = 1e-7, elements=None, precision: str = "fp64", dispersion=None,
          spline_mem_budget: Optional[int] = None, num_threads: Optional[int] = None,
-         polar_open_cell: Optional[str] = None) -> TurboMACE:
+         polar_open_cell: Optional[str] = None, head=None) -> TurboMACE:
     """Load a ``.tmace`` file or a program into a :class:`TurboMACE`.
 
     Parameters
@@ -2259,6 +2328,12 @@ def load(path_or_program, device: str = "cpu", radial: str = "spline",
         Polar models under ``pbc_handling`` ``"pbc"`` or ``"slab"``: the cell of an open structure's k-space sum,
         ``"box"`` (mace-torch's box around the atoms, the default) or ``"given"`` (the structure's cell, as before
         #511); ``None`` keeps the program's choice. See :class:`TurboMACE`.
+    head : str or int, optional
+        Evaluate this head of a multi-head file (#549; a name or an index into
+        :func:`~turbomace.embedding.available_heads`): the model keeps the shared backbone and that head's readouts
+        only (:func:`~turbomace.embedding.select_head`), on any device. ``None`` (default) keeps every head of the file:
+        each structure then picks its head (``atoms.info["head"]``, CPU only, #516), and a GPU model needs ``head``.
+        For a single-head file ``head`` must name its head.
 
     Returns
     -------
@@ -2278,6 +2353,10 @@ def load(path_or_program, device: str = "cpu", radial: str = "spline",
     """
     prog = path_or_program if isinstance(path_or_program, Program) else Program.load(
         str(path_or_program))
+    if head is not None:
+        from .embedding import select_head
+
+        prog = select_head(prog, head)
     return TurboMACE(prog, device=device, radial=radial, spline_tol=spline_tol, precision=precision,
                      elements=elements, dispersion=dispersion, spline_mem_budget=spline_mem_budget,
                      num_threads=num_threads, polar_open_cell=polar_open_cell)

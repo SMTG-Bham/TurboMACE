@@ -36,9 +36,12 @@ def make_model(
     num_bessel=6,
     avg_num_neighbors=7.3,
     radial_MLP=(16, 16),
+    gate="silu",
+    use_last_readout_only=False,
 ):
     """A seeded synthetic mace-torch ``ScaleShiftMACE`` (``MACE`` with ``scale_shift=False``), every parameter
-    randomised. ``mlp`` is the readout ``MLP_irreps``; ``radial_MLP`` the hidden widths of the radial network."""
+    randomised. ``mlp`` is the readout ``MLP_irreps``; ``radial_MLP`` the hidden widths of the radial network;
+    ``gate`` names the non-linear readout's activation (``torch.nn.functional``, default ``"silu"``)."""
     import numpy as np
     import torch
     from e3nn import o3
@@ -65,7 +68,7 @@ def make_model(
         avg_num_neighbors=avg_num_neighbors,
         atomic_numbers=list(zs),
         correlation=correlation,
-        gate=torch.nn.functional.silu,
+        gate=getattr(torch.nn.functional, gate),
         pair_repulsion=pair_repulsion,
         distance_transform=distance_transform,
         apply_cutoff=apply_cutoff,
@@ -77,6 +80,7 @@ def make_model(
         radial_type=radial_type,
         embedding_specs=EMBEDDING_SPECS if embedding else None,
         use_embedding_readout=embedding,
+        **({"use_last_readout_only": True} if use_last_readout_only else {}),
     )
     if scale_shift:
         sc = [1.3 + 0.1 * i for i in range(n_heads)] if heads else 1.3

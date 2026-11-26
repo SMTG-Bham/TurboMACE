@@ -379,6 +379,7 @@ def test_per_atom_stresses_are_zero_where_the_stress_is(models):
 
     _, tm = models
     ats = sample_structures(zs=(1, 6, 8))  # a crystal, a small triclinic cell and an open molecule
+    ats[2].cell = np.zeros((3, 3))  # without a cell volume the molecule has no stress (#552)
     state = SimpleNamespace(
         positions=torch.tensor(np.concatenate([a.positions for a in ats])),
         row_vector_cell=torch.tensor(np.stack([a.cell.array for a in ats])),
@@ -558,8 +559,8 @@ def test_swap_monte_carlo_energies_follow_the_accepted_configurations(models):
 
 
 def test_mixed_periodicity_batch_gets_per_system_stress(models):
-    """A batch of periodic and open systems gets stress per system, as compute() (DR4): a system has stress if it is
-    periodic in all three directions. torch-sim's SimState requires one pbc for the whole batch, so the
+    """A batch of periodic and open systems gets stress per system, as compute() (DR4): the virial over the cell volume
+    for every cell with a positive volume, the slab and the boxed molecule too (#552). torch-sim's SimState requires one pbc for the whole batch, so the
     (S, 3) flags come in a duck-typed state; the neighbour list takes them."""
     from types import SimpleNamespace
 
@@ -581,8 +582,7 @@ def test_mixed_periodicity_batch_gets_per_system_stress(models):
     ref = tm.compute(ats)
     np.testing.assert_allclose(out["energy"].numpy(), ref["energy"], rtol=0, atol=1e-10)
     np.testing.assert_allclose(out["stress"].numpy(), ref["stress"], rtol=0, atol=1e-10)
-    assert np.abs(out["stress"][[0, 3]].numpy()).max() > 1e-4  # the periodic systems really have stress
-    assert not out["stress"][[1, 2]].any()
+    assert np.abs(out["stress"].numpy()).reshape(4, 9).max(1).min() > 1e-6  # every system really has stress
 
 
 def _duck_state(ats):

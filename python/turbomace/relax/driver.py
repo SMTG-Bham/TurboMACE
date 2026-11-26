@@ -476,7 +476,7 @@ class Relaxation(_SimulationConfig):
     Parameters
     ----------
     model : TurboMACE or str or path-like
-        A loaded model or a ``.tmace`` path (loaded on the CPU).
+        A loaded model or a ``.tmace`` path (loaded with the load options below: CPU fp64 by default).
     optimizer : turbomace.relax.Optimizer, optional
         ``FIRE(...)``, ``FIRE2(...)`` (``abc=True``: ABC-FIRE), ``LBFGS(...)`` (default ``LBFGS()``),
         ``BFGS(...)``, ``CellAwareBFGS(...)``, ``LBFGSLineSearch(...)``, ``BFGSLineSearch(...)``, ``MDMin(...)``,
@@ -541,6 +541,11 @@ class Relaxation(_SimulationConfig):
         it out, as ASE's cell filters do. ``StrainCell`` refuses
         ``FixBondLengths`` and ``FixInternals``; with ``domains`` and a variable cell only ``FixAtoms``, ``FixCom``
         and ``FixSymmetry`` are implemented. With ``domains``, constraint fields are gathered on every rank.
+    device, precision, radial, spline_tol, dispersion, elements, spline_mem_budget, num_threads, head : optional
+        Options of :func:`turbomace.load` for a model given as a path (#474; ``head`` picks one head of a multi-head
+        file, #549; ``precision`` defaults to ``"fp32"``
+        on Metal, ``"fp64"`` elsewhere). With a loaded model an option that differs from its configuration raises
+        ``ValueError``, and with another potential (``SumModel``, ``Electrostatics``, ``MultiGPU``) any option does.
     """
 
     def __init__(
@@ -559,7 +564,16 @@ class Relaxation(_SimulationConfig):
         gather="auto",
         halo_buffer_mb=256.0,
         balance=None,
-        constraints="auto"
+        constraints="auto",
+        device=None,
+        precision=None,
+        radial=None,
+        spline_tol=None,
+        dispersion=None,
+        elements=None,
+        spline_mem_budget=None,
+        num_threads=None,
+        head=None,
     ):
         optimizer = _as_optimizer(optimizer)
         cell = as_cell_filter(cell)
@@ -586,6 +600,15 @@ class Relaxation(_SimulationConfig):
             halo_buffer_mb=halo_buffer_mb,
             balance=balance,
             constraints=constraints,
+            device=device,
+            precision=precision,
+            radial=radial,
+            spline_tol=spline_tol,
+            dispersion=dispersion,
+            elements=elements,
+            spline_mem_budget=spline_mem_budget,
+            num_threads=num_threads,
+            head=head,
         )
         self._configure(model, options)
 
@@ -681,7 +704,7 @@ class Relaxation(_SimulationConfig):
         from .. import constraints as cons_mod
 
         for i, at in enumerate(structures):
-            cell.check_structure(i, np.asarray(at.pbc, dtype=bool).reshape(3))
+            cell.check_structure(i, np.asarray(at.pbc, dtype=bool).reshape(3), at.cell.array)
         bound = cons_mod.bind_all(
             cons_mod.per_structure(constraints, structures),
             structures,

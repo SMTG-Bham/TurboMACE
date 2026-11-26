@@ -48,6 +48,7 @@ Every walker returns a {class}`~turbomace.pimd.PIMDResult`, in input order (one 
 | Argument | Default | Meaning |
 | --- | --- | --- |
 | `beads` | (required) | `P`, the same for all walkers of a call; `1` is classical dynamics |
+| `device`, `precision`, `radial`, `spline_tol`, `dispersion`, `elements`, `spline_mem_budget`, `num_threads`, `head` | `None` | Options of `turbomace.load` for a model given as a `.tmace` path (CPU fp64 by default, fp32 on Metal); with a loaded model they must match it (`ValueError`), and with another potential any of them raises (#474) |
 | `temperature` | `300` | Physical temperature (K), one value or one per walker |
 | `timestep` | `0.5` | Time step (fs) |
 | `steps` | `1000` | Total steps (a restart continues up to this step) |
@@ -1396,6 +1397,9 @@ turbomace-ipi --model model.tmace --structure init.xyz --unix driver --device cp
 - `--structure` gives the species in i-PI's atom order (any ASE-readable file); positions and cell come with each
   request. The virial is returned for periodic structures (`serve(..., stress=)` overrides it, as in `compute`;
   `virial=` is the older name and still accepted).
+- `serve(model, ...)` takes the load options of `turbomace.load` (`device`, `precision`, `radial`, `spline_tol`,
+  `dispersion`, `elements`, `spline_mem_budget`, `num_threads`, `head`) for a model given as a path, by the ASE calculator's
+  rule (#474); `turbomace-ipi` has `--device` and `--precision`.
 - **Speed:** each request is one bead, so the batching of `turbomace.pimd` is lost, and i-PI's server loop, not the
   force call, limits the rate. Water molecule, P = 32, MACE-OFF23 small fp64, PILE-L at 300 K and 0.25 fs, 400 steps
   (`python -m bench.pimd_ipi --system molecule`; A100 80 GB PCIe, main 71bf968, 16 November 2026,

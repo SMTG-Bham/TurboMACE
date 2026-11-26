@@ -1,5 +1,76 @@
 # Changelog
 
+Unreleased (#511). Polar models return mace-torch's spin outputs: `spins` (each atom's up minus down charge) and
+`spin_charge_density` (each spin channel's multipoles, `(N, 2, w)` with `[q, p_y, p_z, p_x]` per channel), from
+`compute`, `compute_graph`, `compute_torch` (device tensors on CUDA) and the torch-sim model. The engines keep the
+spin-resolved multipoles to the end of the call (`add_output`). Against mace-torch 0.3.17 within the multipole
+tolerances of the other polar outputs on CPU and CUDA (`tests/parity/test_polar.py` with the polar oracle). The other
+#511 items (GPU timing and tiling, l > 1, MACE-POLAR-1-M/L) are open.
+
+Unreleased (#506). Maintainer decisions on the measured CPU options. (1) The convolution's tiled forward kernel adds
+one term at a time (`TM_CONV_TILE=2`) by default in the v3 and v4 x86-64 builds: 0.1-1.4% faster per call than the
+order-keeping kernel (`TM_CONV_TILE=1`, #316, Ice Lake 8360Y); energies, forces and stresses change at rounding level
+against earlier builds (`TM_CONV_TILE=1` restores them; the base and arm64 builds keep `1`). (2) GCC 14.3 or newer is
+the recommended compiler for CPU builds: 4-11% faster per call than GCC 13.3 (#313; `v3`/`v4` differ at rounding
+level, `base` is bit-identical); `docs/performance.md` and the HPC guide say so. (3) The trial switch
+`TM_CONV_SKIP_EMPTY` (#293) stays out: it was never merged. (4) The fourth fp64 module with 512-bit vectors (#315) is
+not done: it needs an AVX-512 machine to build and qualify.
+
+Unreleased (#547). `turbomace.Committee` evaluates several models on the same structures: `compute` returns the
+mean, each member's values (`*_comm`) and the population variance (`*_var`) of the energy, forces, stress and per-atom
+energies, and the per-atom force deviation `force_dev`, on one neighbour graph built at the largest cutoff (CPU and
+CUDA; equal to separate calls to rounding). `turbomace.committee.CommitteeCalculator` is its ASE calculator. `MD` and
+`Relaxation` run on the mean; MD logs `force_dev` (the largest per-atom force deviation per structure), and
+`max_force_dev` stops a structure above that threshold as failed. The drivers' composite evaluator
+(`composition._SumEvaluator`) now builds its per-term views in `_slots`, shared with the committee's. Tests:
+`tests/interfaces/test_committee.py`. Not covered: Metal members, polar members, a warning when the threshold stops a
+structure at its first step.
+
+Unreleased (#557). Regression checks prompted by Symmetrix-XL 0.2.0's fixes, all passing without engine changes:
+parity with mace-torch for non-SiLU readout gates (tanh, sigmoid), `use_last_readout_only=True`, a
+`NonLinearBiasReadoutBlock` model (biases kept) and a multihead model with per-layer correlation `[3, 2]` with a
+head chosen at export or at load; spline tables of `apply_cutoff=False` models (density blocks too) vanishing at
+`r_max` in both precisions; the ASE calculator reused on structures with fewer atoms; frames without edges on the
+CPU and CUDA in both precisions and radial modes; CUDA run-to-run determinism of a density-normalised model untiled
+and with two tile sizes; skin pairs past `r_max` contributing nothing on CUDA (NonLinear, attention and density
+models); and a cell change inside the CUDA skin path's reuse window. `make_model` takes `gate` and
+`use_last_readout_only`. Tests: `tests/parity/test_regressions_557.py`,
+`tests/backends/cuda/test_cuda_regressions_557.py`. Still open: MACE-MP-0b2-large parity (a real checkpoint), Metal
+and HIP edge-free frames and skin pairs.
+
+Unreleased (#549). A multi-head model keeps every head in one `.tmace`, and a head is chosen at load.
+`turbomace-export` and `export_model` without `--head`/`head=` now write every head into one file (as `--heads all`;
+`--head NAME` still writes one head; `PolarMACE` keeps one head per file). `turbomace.load(path, head=...)` (a name
+or an index) reduces the program to the shared backbone and that head's readouts (`turbomace.embedding.select_head`),
+on any device, with the bits of the single-head export of that head (CPU and CUDA, fp64 and fp32).
+`turbomace.embedding.available_heads(path)` and `model.available_heads` list the heads, `model.head` is the default
+head, and the ASE calculator, the torch-sim model and the drivers take `head=` with the other load options. A GPU load
+of a multi-head file without `head=` takes the file's default head for every structure, with a `TurboMACEWarning`
+naming the heads (`MultiGPU.load(path, head=...)` passes `head` on). The
+LAMMPS `head` keyword is not done yet, and `pair_style turbomace` refuses a multi-head file: for LAMMPS, export a
+multihead model with `--head NAME`.
+
+Unreleased (#474). The drivers take the same load options as the ASE calculator and the torch-sim model. `MD`,
+`Relaxation`, `pimd`, `turbomace.ipi.serve` and `SwapMonteCarlo` accept `device`, `precision`, `radial`,
+`spline_tol`, `dispersion`, `elements`, `spline_mem_budget` and `num_threads` for a model given as a `.tmace` path
+(before, a path always loaded on the CPU in fp64). With a loaded model an option that differs from its configuration
+raises `ValueError`, and with a `SumModel`, `Electrostatics` or `MultiGPU` any load option raises instead of being
+ignored. `turbomace.model.LOAD_OPTIONS` names the set.
+
+Unreleased (#552). Cells with an open axis have a stress. `compute`, the ASE calculator, the torch-sim
+model and `Electrostatics` return `virial / V_cell` for any cell whose vectors span a positive volume: vacuum-padded
+slabs, wires and molecules in a box as well as periodic crystals (before: zero unless periodic in all three
+directions). The value does not change under a rigid shift and matches finite differences of the energy under
+strain; it differs from mace-torch's, which divides by the volume its neighbour search extends along open axes.
+Polar models keep a stress for fully periodic structures only. The relax cell filters accept a slab or a wire when
+the `mask` fixes every strain component involving an open axis (at zero pressure, without `hydrostatic_strain` or
+`constant_volume`, the open axis along its Cartesian axis), so a slab can relax its in-plane cell. MD barostats still
+need fully periodic structures.
+
+Unreleased (#480). A top-level MIT `LICENSE`, a `CITATION.cff` and complete package metadata (SPDX
+licence expression, licence files in the wheel, authors, keywords, classifiers). The README states how the
+engine was developed independently of symmetrix and the other reference code.
+
 Unreleased (#511): `TorchSimModel` takes `polar_open_cell`, default `"given"`: a polar model exported with `pbc_handling` `"pbc"` or `"slab"` runs an open structure in the state's cell under torch-sim, as mace-torch's torch-sim model does and as TurboMACE's torch-sim adapter did before #511, also on CUDA (where the box raises). `compute` and the ASE calculator keep mace-torch's box, like mace-torch's calculator. A model given as a path is loaded with the choice; a loaded model with another choice is not changed, the adapter wraps a model built from its program with the same settings (a second engine). `"box"` keeps the box, `None` the model's own choice. Other models are unaffected.
 
 Unreleased (#514): variable-cell relaxations (`ExpCell`, `FrechetCell`, `UnitCell`) take every constraint and follow ASE's cell filters (`UnitCellFilter`, `FrechetCellFilter`, ASE 3.29) step for step. Each step first moves every atom with the cell (ASE's `set_cell(..., scale_atoms=True)`), then the constraints act on the rest of the step in Cartesian coordinates from those scaled positions, at the new cell (ASE's `set_positions`); no constraint contributes to the cell force, as in ASE. `FixCartesian`, `FixedLine`, `FixedPlane`, `FixBondLengths`, `FixInternals` and `Hookean` to a point were refused with a variable cell and now run: fixed components, line directions and plane normals stay the same Cartesian vectors while the atom rides the strain, bonds and internal coordinates are restored by SHAKE after the scaling, a point anchor stays put in Cartesian coordinates. `FixAtoms`, `FixCom` and `FixSymmetry` commute with the scaling and keep the reference-frame step, bit-identical to before when no other constraint in the batch needs the Cartesian step (8 relaxations with LBFGS, FIRE and BFGS and every filter compared bit for bit). One deliberate difference from ASE: the virial of `Hookean` between two atoms and of `ExternalForce` stays in the cell force (#559; bit-identical to before), because their energy is part of the one minimised. ASE's cell filters leave it out, and then a relaxation can run away where the restraints matter for the cell: an 8-atom argon cell with a stretched spring and a pulling force diverged in ASE (LBFGS and BFGS with `FrechetCellFilter`) and fails at TurboMACE's volume guard without the virial (LBFGS, FIRE, BFGS), while with it it converges in 16 L-BFGS steps. New switch `TM_RELAX_RESTRAINT_VIRIAL=0` leaves it out, as ASE does, for comparisons. The MD barostats keep the restraint and bond-constraint virials and already constrain after scaling the same way. Refused: `FixBondLengths` and `FixInternals` with `StrainCell` (the atoms follow the cell there, as with ASE's `StrainFilter`, which never applies position constraints), and the Cartesian-step constraints in a variable-cell relaxation with `domains=`. Checked against ASE with the TurboMACE ASE calculator on a synthetic MACE model, one constraint type at a time with equal masses (the restraints with `TM_RELAX_RESTRAINT_VIRIAL=0`): steepest-descent frames agree to 2e-15 Angstrom (`UnitCell`) and 5e-13 (`FrechetCell`) and BFGS frames (`UnitCell`, 20 steps) to 6e-13 for every constraint but `FixInternals`, and BFGS on Lennard-Jones argon reaches ASE's end points (same step counts, 4e-11 Angstrom; one case a step earlier, 6e-5). Differences that remain, as at a fixed cell: unit weights instead of masses for bonds, internal coordinates and `FixCom`'s steps (ASE's steps for equal masses), and ASE's `FixInternals` also projects the whole structure's rigid translations and rotations out of the forces (without that projection its steps agree to 5e-11 Angstrom; with it they differ from the first step). Cost of the Cartesian step, only for batches with such constraints: a deformation gradient and its inverse per system, two `N x 3 x 3` gathers and a few `N x 3` temporaries; Lennard-Jones argon with `ExpCell`/`FrechetCell` and FIRE, Ice Lake 8360Y, 16 threads, five interleaved rounds: 5.65 against 5.03 ms per step with `FixCartesian` instead of `FixAtoms` on the same atoms at 256 atoms (spread under 0.05 ms), 11.85 against 11.02 at 2048 atoms; with a MACE model the step is dominated by the model.

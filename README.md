@@ -116,6 +116,18 @@ pip install -r docs/requirements.txt
 make -C docs html            # docs/_build/html/index.html
 ```
 
+## Provenance and citation
+
+TurboMACE is an independent implementation. Its operators, kernels and drivers were written from the MACE and
+e3nn papers, the method papers cited in the code and the public mace-torch and e3nn model APIs, which the
+exporter calls. mace-torch is the numerical oracle in the tests. No code was read or copied from symmetrix,
+torch-sim internals, cuEquivariance or openEquivariance; those projects were used only as black boxes for
+comparison. The rules are in [CONTRIBUTING.md](CONTRIBUTING.md) (section 2). The D3/D4 dispersion code was
+migrated from Vanderfast and keeps its own licences ([THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)).
+
+TurboMACE is MIT licensed ([LICENSE](LICENSE)). To cite it, use [CITATION.cff](CITATION.cff), and cite the MACE
+papers for the models you run.
+
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the development set-up, tests, benchmarks and rules, and

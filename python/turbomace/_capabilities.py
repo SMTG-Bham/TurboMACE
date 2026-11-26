@@ -97,8 +97,9 @@ FEATURES = (
     dict(id="mixed_heads", group="model", label="Mixed heads in one batch (a head per structure)", cells=dict(
         cpu=_c("yes", "programs exported with `heads=`; the head from `atoms.info['head']`, torch-sim's `state.system_extras['head']` "
                       "(#516)"),
-        **{b: _c("no", "`NotImplementedError` on loading a program with several heads; export one head per file",
-                 _src(_M, "a program with several heads (a head per structure, #516) runs on the CPU only"))
+        **{b: _c("no", "a program with several heads runs its default head for every structure, with a warning; "
+                      "`load(..., head=...)` chooses one (#549)",
+                 _src(_M, "evaluates one head per structure on the CPU only"))
            for b in ("cuda", "hip", "metal")})),
     dict(id="blocks", group="model", label="NonLinear (fused `nl_gate`) and attention blocks, ZBL", cells=dict(
         cpu=_c("yes"), cuda=_c("yes"), hip=_c("yes"), metal=_c("yes"))),

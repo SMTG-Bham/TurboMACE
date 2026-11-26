@@ -124,9 +124,10 @@ class Exporter:
     model : torch.nn.Module
         A mace-torch ``MACE``, ``ScaleShiftMACE`` or ``PolarMACE`` model.
     head : str, optional
-        Head to export for a multihead model. If omitted, the head named ``"Default"``
-        (case-insensitive) is used if present, else the first head, with a warning. Ignored
-        for single-head models.
+        Head to export for a multihead model: a single-head program. If omitted (and ``heads`` too), every head is
+        exported into one program (#549; ``heads="all"``) with the head named ``"Default"`` (case-insensitive), else
+        the first, as its default head; a ``PolarMACE`` exports that head alone, with a warning. Ignored for
+        single-head models.
     polar_pair_repulsion : bool, optional
         For a ``PolarMACE`` trained with ``pair_repulsion=True``: whether the energy includes the ZBL pair
         repulsion, scaled with the interaction energy as in ``ScaleShiftMACE``. The default, ``False``, matches
@@ -180,6 +181,8 @@ class Exporter:
         self.n_el = len(model.atomic_numbers)
         heads_all = list(getattr(model, "heads", ["Default"]) or ["Default"])
         chosen = None  # the heads of a multi-head program (#516)
+        if heads is None and head is None and len(heads_all) > 1 and cls != "PolarMACE":
+            heads = "all"  # #549: a multi-head model exports every head unless one is named
         if heads is not None:
             chosen = list(heads_all) if isinstance(heads, str) and heads == "all" else \
                 [heads] if isinstance(heads, str) else list(heads)
@@ -1076,9 +1079,10 @@ def export_model(model, head: Optional[str] = None, polar_pair_repulsion: Option
         A ``MACE``, ``ScaleShiftMACE`` or ``PolarMACE`` model. It is converted to float64, set to eval mode
         and its parameters are frozen in place.
     head : str, optional
-        Head to export for a multihead model. Defaults to the head named ``"Default"`` if
-        there is one, otherwise the first head (a warning is logged). With ``heads``: the default head of
-        structures that name none.
+        Head to export for a multihead model, as a single-head program. Without ``head`` and ``heads`` every head
+        goes into one program (#549), with the head named ``"Default"`` if there is one, otherwise the first, as
+        the default head (``PolarMACE``: that head alone, with a warning); choose a head on the GPU with
+        ``turbomace.load(..., head=)``. With ``heads``: the default head of structures that name none.
     polar_pair_repulsion : bool, optional
         ``PolarMACE`` trained with ``pair_repulsion=True`` only: ``False`` (the default) leaves the ZBL pair
         repulsion out of the energy, matching mace-torch through 0.3.17 (ACEsuit/mace#1776). ``True`` includes
@@ -1086,7 +1090,8 @@ def export_model(model, head: Optional[str] = None, polar_pair_repulsion: Option
     heads : str or sequence of str, optional
         ``"all"`` or a list of head names: one program in which every structure of a batch is evaluated with its
         own head (``atoms.info["head"]``), each giving the same bits as the single-head export of that head on
-        the CPU (#516). CPU only. See :class:`Exporter`.
+        the CPU (#516). Per-structure heads run on the CPU; ``turbomace.load(..., head=)`` reduces the program to
+        one head on any device (#549). See :class:`Exporter`.
 
     Returns
     -------

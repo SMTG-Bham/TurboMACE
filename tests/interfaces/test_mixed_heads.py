@@ -222,11 +222,17 @@ def test_ase_calculator_recomputes_when_the_head_changes(case):
 
 
 @pytest.mark.parametrize("device", ["cuda", "cuda:0", "hip", "metal"])
-def test_gpu_backends_refuse_a_multi_head_program(device):
-    """CUDA, HIP and Metal have no per-atom head selection: loading raises before any backend is touched."""
+def test_gpu_backends_take_the_default_head_of_a_multi_head_program(device):
+    """CUDA, HIP and Metal have no per-atom head selection: loading a multi-head program warns and reduces it to its
+    default head before any backend is touched (#549; without that device here the load then fails)."""
+    from turbomace import TurboMACEWarning
+
     program = export_model(make_model(heads=["a", "b"]), heads="all")
-    with pytest.raises(NotImplementedError, match="runs on the CPU only"):
-        load(program, device=device, precision="fp32")
+    with pytest.warns(TurboMACEWarning, match="evaluates one head per structure on the CPU only"):
+        try:
+            load(program, device=device, precision="fp32")
+        except Exception:  # the backend itself is not available on every machine
+            pass
 
 
 def test_md_with_mixed_heads_follows_each_heads_trajectory():

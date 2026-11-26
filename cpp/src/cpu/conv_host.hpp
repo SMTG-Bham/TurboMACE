@@ -665,7 +665,7 @@ inline FwdFn fwd_block_fn(int nh, int np) {
 // TM_CONV_TILE: 0 the per-edge fwd_block path (#288); 1 the tiled kernel with the per-edge path's sums: an output
 // row with 2 or 3 pairs adds their sum, formed first (as fwd_block and the loops before it), every other row adds
 // one term at a time, so results are bit-identical; 2 the tiled kernel adding one term at a time everywhere
-// (rounding-level, opt-in). Unset: the build's default (kConvTileDefault). TM_CONV_TILE_EDGES=n: edges per tile
+// (rounding-level against 0 and 1). Unset: the build's default (kConvTileDefault). TM_CONV_TILE_EDGES=n: edges per tile
 // (default 8 in fp64, 16 in fp32; 1-64; any value gives the same bits).
 #if defined(__GNUC__) && !defined(__clang__) && !defined(__CUDACC__)
 #define TM_CONV_TILE_UNROLL _Pragma("GCC unroll 64")
@@ -673,7 +673,10 @@ inline FwdFn fwd_block_fn(int nh, int np) {
 #define TM_CONV_TILE_UNROLL
 #endif
 #if defined(__x86_64__) && defined(__AVX2__) && defined(__FMA__)
-constexpr int kConvTileDefault = 1;  // v3 and v4 builds
+// v3 and v4 builds: one term at a time (#316, #506), 0.1-1.4% faster per call than the order-keeping kernel (1)
+// in the same job (Ice Lake 8360Y, MACE-OMAT-0 medium, conv forward at 1080 atoms 12.2 -> 11.7 ms fp64,
+// 6.2 -> 6.0 ms fp32); results differ from TM_CONV_TILE=0/1 at rounding level
+constexpr int kConvTileDefault = 2;
 #elif defined(__x86_64__)
 // base build (a 32-byte vector is two SSE registers): on in fp32 (3.7-4.1% faster per call, job 61814599); in fp64
 // since tile_f2d converts the packed rows with cvtps2pd (#505; before 6-7% slower, so off) 1.0-2.6% faster per call

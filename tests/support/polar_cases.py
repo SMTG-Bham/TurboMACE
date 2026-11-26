@@ -100,6 +100,8 @@ def oracle(model, atoms_list):
         "charges": out["charges"].detach().numpy(),
         "density_coefficients": out["density_coefficients"].detach().numpy(),  # [q, p_y, p_z, p_x] per atom
         "dipole": out["dipole"].detach().numpy(),
+        "spins": out["spins"].detach().numpy(),
+        "spin_charge_density": out["spin_charge_density"].detach().numpy(),  # (N, 2, [q, p_y, p_z, p_x])
         "batch": b,
     }
 
@@ -142,7 +144,9 @@ def check_multipoles(o, res, tol):
     dc = o["density_coefficients"]
     p = dc[:, [3, 1, 2]] if dc.shape[1] == 4 else np.zeros((len(dc), 3))  # [q, p_y, p_z, p_x]
     assert res["dipoles"].shape == p.shape
-    for k, ref in (("charges", o["charges"]), ("dipoles", p), ("dipole", o["dipole"])):
+    for k, ref in (("charges", o["charges"]), ("dipoles", p), ("dipole", o["dipole"]), ("spins", o["spins"]),
+                   ("spin_charge_density", o["spin_charge_density"])):  # spins: #511
+        assert np.shape(res[k]) == np.shape(ref), k
         scale = max(1.0, float(np.abs(ref).max()))
         assert float(np.abs(res[k] - ref).max()) <= tol * scale, (k, float(np.abs(res[k] - ref).max()), scale)
 
@@ -154,7 +158,7 @@ def check_multipoles_alone(tm, g, kw, o, res, precision):
     check_multipoles(o, res, 1e-10 if precision == "fp64" else 5e-5)
     assert res["dipole"].shape == (1, 3)
     e_only = tm.compute_graph(g, forces=False, virial=False, **kw)
-    for k in ("charges", "dipoles", "dipole"):
+    for k in ("charges", "dipoles", "dipole", "spins", "spin_charge_density"):
         assert np.array_equal(e_only[k], res[k]), k
 
 
@@ -164,5 +168,6 @@ def check_multipoles_batch(res, single, ats, precision):
     rel = 1e-11 if precision == "fp64" else 1e-4  # fp32: the batch sorts the atoms of all systems together
     for s, r in enumerate(single):
         for k, got in (("charges", res["charges"][sys_of == s]), ("dipoles", res["dipoles"][sys_of == s]),
-                       ("dipole", res["dipole"][s:s + 1])):
+                       ("dipole", res["dipole"][s:s + 1]), ("spins", res["spins"][sys_of == s]),
+                       ("spin_charge_density", res["spin_charge_density"][sys_of == s])):
             assert np.abs(got - r[k]).max() <= rel * max(1.0, float(np.abs(r[k]).max())), (s, k)

@@ -37,13 +37,15 @@ class ClientStats:
 
 
 def serve(model, atoms, unixsocket=None, host: str = "localhost", port=None, timeout=None, log=None,
-          virial=None, stress=None) -> ClientStats:
+          virial=None, stress=None, device=None, precision=None, radial=None, spline_tol=None, dispersion=None,
+          elements=None, spline_mem_budget=None, num_threads=None, head=None) -> ClientStats:
     """Answer an i-PI server's force requests with ``model`` until it sends EXIT.
 
     Parameters
     ----------
     model : TurboMACE or path
-        The potential (a loaded model, or a ``.tmace`` path loaded on the CPU).
+        The potential (a loaded model, or a ``.tmace`` path loaded with the load options below: CPU fp64 by
+        default).
     atoms : ase.Atoms
         The species in i-PI's atom order; positions and cell are replaced by each request's.
     unixsocket : str, optional
@@ -58,6 +60,11 @@ def serve(model, atoms, unixsocket=None, host: str = "localhost", port=None, tim
     stress : bool, optional
         Compute the stress and send i-PI the virial derived from it (default: when ``atoms`` is periodic), the
         name ``compute(stress=)`` uses (#477). i-PI needs it for constant pressure and for its pressure estimators.
+    device, precision, radial, spline_tol, dispersion, elements, spline_mem_budget, num_threads, head : optional
+        Options of :func:`turbomace.load` for a model given as a path (#474; ``head`` picks one head of a multi-head
+        file, #549; ``precision`` defaults to ``"fp32"``
+        on Metal, ``"fp64"`` elsewhere). With a loaded model an option that differs from its configuration raises
+        ``ValueError``, and with another potential any option does (the ASE calculator's rule).
 
     Returns
     -------
@@ -75,7 +82,9 @@ def serve(model, atoms, unixsocket=None, host: str = "localhost", port=None, tim
                          "give one of them")
     if stress is None:
         stress = virial
-    tm = resolve_potential(model, "turbomace.ipi.serve")  # the ASE calculator's potentials
+    tm = resolve_potential(model, "turbomace.ipi.serve", device=device, precision=precision, radial=radial,
+                           spline_tol=spline_tol, dispersion=dispersion, elements=elements,
+                           spline_mem_budget=spline_mem_budget, num_threads=num_threads, head=head)  # the ASE calculator's
     a = atoms.copy()
     a.calc = TurboMACECalculator(tm)
     use_stress = bool(a.pbc.all()) if stress is None else bool(stress)

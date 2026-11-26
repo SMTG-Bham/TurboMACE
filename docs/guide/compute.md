@@ -247,8 +247,7 @@ cell=[a, b, 0])`, or otherwise dependent on the periodic ones. When such a cell 
 fractional coordinates only; no periodic image is taken along those directions, so the edges, energies and forces
 are those of the same structure with any proper vacuum vector (#490). A cell that is invertible is used as it is,
 bit for bit as before. The periodic vectors themselves must be independent, and a singular cell periodic in all
-three directions still raises. The stress stays zero for such structures (it is defined for cells periodic in all
-three directions only). Paths that sum images along all three cell vectors still need a cell of non-zero volume
+three directions still raises. The stress stays zero for such structures (a singular cell has no volume). Paths that sum images along all three cell vectors still need a cell of non-zero volume
 and raise a `RuntimeError` for a singular one: D4's charge model (`D4 ... needs a cell of non-zero volume`,
 {doc}`dispersion`) and the k-space sums of polar models (`polar: system ... has a singular cell`, {doc}`polar`);
 in a batched `md()` run only those structures fail.
@@ -264,15 +263,22 @@ it ({doc}`interfaces`).
 | `atom_virial` | `atom_virial=True` | `(N, 3, 3)` | eV |
 | `charges`, `dipoles`, `dipole` | polar models ({doc}`polar`) | `(N,)`, `(N, 3)`, `(3,)` | e, e Å, e Å |
 
-The stress is zero for a structure that is not periodic in all three directions. Its sign follows
-ASE: positive stress means the cell wants to shrink. `model.compute(atoms, forces=False,
+The stress is the virial (`dE/dstrain`) over the cell volume for any cell whose three vectors span a positive volume:
+fully periodic structures, and also vacuum-padded slabs, wires and molecules in a box (#552). The virial is a sum over
+edge vectors, so the stress does not change when the atoms are shifted rigidly. Along an open axis its components
+are virial terms rather than a pressure the structure could hold; the in-plane components of a slab are what an
+in-plane cell relaxation, a surface stress or a lattice-mismatch strain needs. mace-torch divides by the volume its
+neighbour search extends along open axes instead, which moves with the atoms, so the two differ by the ratio of the
+volumes on such cells. The stress is zero for a cell with a volume below `1e-10` Å³, and polar models report it only
+for structures periodic in all three directions ({doc}`polar`). Its sign follows ASE: positive stress means the cell
+wants to shrink. `model.compute(atoms, forces=False,
 stress=False)` returns the energy alone.
 
 **Per-atom virials.** `atom_virial=True` (also in `compute_graph` and `compute_torch`) returns each atom's share
 of `dE/dstrain`: every bond's symmetrised `vec ⊗ dE/dvec` goes half to each of its two atoms (the convention of
 LAMMPS `compute stress/atom` and of mace-torch's atomic stresses, times the volume). The atoms of a structure sum to
-its `stress` times the cell volume when it is periodic in all three directions; for other structures they are
-still returned and sum to `dE/dstrain`. Divided by the volume they are ASE's per-atom stresses
+its `stress` times the cell volume whenever the stress is reported; for a singular cell they are still returned and
+sum to `dE/dstrain`. Divided by the volume they are ASE's per-atom stresses
 (`atoms.get_stresses()` with the ASE calculator, {doc}`interfaces`). They are computed only when asked for and leave
 the other outputs unchanged. CPU and CUDA models only: polar models (the long-range strain terms belong to no atom)
 and models with a dispersion correction raise `ValueError`, Metal and HIP models `NotImplementedError`.
@@ -324,6 +330,31 @@ On a GPU, batching small structures is the most effective way to use the device.
 batch is split into chunks of at most `max_atoms` atoms (by default chosen from the free GPU memory;
 a chunk that runs out of memory is retried at half the size). Results do not depend on the chunking
 beyond rounding.
+
+## A committee of models
+
+`turbomace.Committee` evaluates several models on the same structures (#547), for example a fine-tuned committee
+whose spread estimates the uncertainty:
+
+```python
+from turbomace import Committee
+from turbomace.committee import CommitteeCalculator
+
+committee = Committee(["m0.tmace", "m1.tmace", "m2.tmace"], device="cuda", precision="fp32")
+res = committee.compute(atoms)
+res["energy"], res["energy_comm"], res["energy_var"]   # mean, one value per member, population variance
+res["force_dev"]                                      # per atom: sqrt(sum over x, y, z of the force variance)
+atoms.calc = CommitteeCalculator(committee)            # ASE: the means, plus *_comm and *_var in calc.results
+```
+
+`compute` returns the mean under the usual keys, the members' values under `<key>_comm` (members on the first axis)
+and the population variances (`ddof=0`) under `<key>_var`, for `energy`, `forces`, `stress` and `node_energy`. The
+members run back to back on one neighbour graph, built at the largest cutoff (each member drops the edges beyond its
+own), and the results equal separate calls to rounding. All members must be on one CPU or CUDA device; polar models
+are not supported. `MD` and `Relaxation` run on the mean, and MD logs `force_dev`, the largest per-atom force deviation
+of every structure. `Committee(..., max_force_dev=x)` stops a structure in MD or a relaxation once that deviation
+exceeds `x` eV/Å: it finishes as failed, at its last step below the threshold (an out-of-distribution guard for
+active learning).
 
 ## Charge and spin
 

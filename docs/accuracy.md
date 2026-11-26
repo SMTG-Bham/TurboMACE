@@ -439,6 +439,12 @@ molecule (plain P = 64: potential -2,081,265.3 +- 1.1, centroid-virial kinetic 3
   `radial="exact"` or a displacement sweep. The {doc}`vibration and phonon classes <guide/vibrations>`
   retain the loaded model's precision and radial settings. ASE analysis does not remove force errors;
   smaller displacements can amplify them. Converge supercell size and DOS sampling separately.
+- **Stress of cells with an open axis differs from mace-torch's** (#552). For a slab, wire or molecule in a box
+  with a cell of positive volume, TurboMACE reports the virial over that cell's volume, which does not change
+  under a rigid shift of the atoms. mace-torch divides by the volume its neighbour search extends along open
+  axes, which follows the atoms, so the two differ by the ratio of the volumes. Energies, forces and virials
+  (`dE/dstrain`) agree; `tests/interfaces/test_open_axis_stress.py` checks the stress against finite
+  differences of the energy under strain.
 - **Models that are discontinuous at the cutoff.** Some architectures (non-linear and attention blocks) can
   already jump at the cutoff in mace-torch; TurboMACE reproduces the model, jumps included.
 - **Open-boundary polar models with l = 1 multipoles are not exactly rotationally invariant** (#386). For
