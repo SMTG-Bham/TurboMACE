@@ -1,0 +1,59 @@
+# Centroid force matching for water
+
+A Te-PIGS fit learns a force correction at an elevated sampling temperature. At each
+centroid geometry the target is the average physical force over the beads minus the
+baseline potential's force evaluated at the centroid. These instantaneous targets
+fluctuate around the gradient of the centroid free energy, with a minus sign.
+For a harmonic potential the residual vanishes for every path. At a given physical
+temperature classical trajectories on that harmonic potential therefore sample the
+exact centroid distribution. [Musil et al. (2022)](https://arxiv.org/abs/2208.06205)
+
+From the repository root, sample independent training and validation water trajectories
+with the same baseline model, isotope masses, density and sampling temperature.
+
+```sh
+python examples/pimd/tepigs_water.py --seed 17 --labels train.xyz
+python examples/pimd/tepigs_water.py --seed 81 --labels valid.xyz
+```
+
+For existing runs use `export_centroid_forces(path, results, baseline, discard=1000)`
+from `turbomace.pimd.coarse_graining`. Times are in fs. Export works with centroid or
+full-bead trajectories. Extended XYZ stores each frame's cell, periodicity, elements,
+masses, walker ID, step, temperature and bead count. The force columns are
+`centroid_forces` and `REF_forces` in eV/Å. Use `REF_forces` for a correction model.
+The examples use neutral, elemental water. Split by independent trajectory to keep
+temporally adjacent frames together.
+
+A force-only mace-torch fit can then be exported and added to the same physical model.
+Choose the network size, training length and force tolerance using the validation trajectory.
+
+```sh
+mace_run_train --name=water-correction --train_file=train.xyz --valid_file=valid.xyz \
+  --loss=forces_only --forces_key=REF_forces --E0s='{1:0.0,8:0.0}' \
+  --model=MACE --hidden_irreps='32x0e + 32x1o' --r_max=4.5
+turbomace-export water-correction.model -o water-correction.tmace
+python examples/pimd/tepigs_water.py --correction water-correction.tmace
+python examples/pimd/water_spectra.py
+```
+
+The production script equilibrates classical MD on the sum at the physical temperature,
+then computes the hydrogen velocity spectrum in NVE. Compare independent trajectories,
+the O–H stretch band and resolution at matched correlation time. Experimental IR intensities
+require a dipole correlation, whereas this example produces a velocity spectrum. Check
+convergence in bead count and sampling temperature. Validate a correction anew for changes
+in composition, isotope masses, pressure or density. Compare centroid distributions at the
+fitting temperature as a static check. Bead radial distributions and the centroid-virial kinetic
+energy require information about internal modes. Absolute thermodynamic quantities also
+require additional free-energy or entropy information. [Shen et al. (2026)](https://arxiv.org/abs/2602.18821)
+
+The separate `replica_mean_force(q, f, masses, temperature, weights, replica=0)` in the
+same module implements the scaled-gradient estimator for the conditional mean force at
+one selected **bead position** of a Trotter path. Use continuous bead positions and the
+unbiased physical forces on every bead. For a saved full-bead trajectory,
+`replica_force_series(result, model, weights, replica=0)` evaluates these forces and
+returns one force label per frame. The first weight (on the selected bead) is one.
+Fit the remaining weights on independent samples, then evaluate their variance against
+primitive weights `[1, 0, ...]` on held-out samples at that bead position. Harmonic
+weights from equation 6 give a constant label at fixed bead position. This estimator
+trains a single-replica PMF. The centroid export above uses the force conjugate to the
+centroid coordinate. [Kapil (2026)](https://arxiv.org/html/2610.32652)
