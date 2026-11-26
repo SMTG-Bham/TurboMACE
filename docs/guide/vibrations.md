@@ -271,3 +271,41 @@ The loaded model retains its precision and radial settings. Force-accuracy toler
 Hessian accuracy: the default splines are not twice continuously differentiable. Compare selected
 calculations against fp64 `radial="exact"` on CPU or CUDA and sweep `delta` before using fine frequency
 differences or soft modes. Metal uses fp32 (its `radial="exact"` is float32 too). See {doc}`../accuracy`.
+
+## Finite-temperature auxiliary phonons with SSCHA
+
+For a localized crystal, the stochastic self-consistent harmonic approximation optimizes a quantum Gaussian trial
+density at fixed cell. Supply an all-atom harmonic reference with three free translations and stable internal modes.
+
+```python
+from turbomace import Vibrations
+from turbomace.pimd.crystal import HarmonicCrystal
+from turbomace.sscha import sscha
+from turbomace import units
+
+ref = HarmonicCrystal.from_vibrations(Vibrations(model).run(relaxed_supercell))
+r = sscha(ref, model, temperature=300, population=256, iterations=20,
+          seed=2026, run_dir="sscha-phase-I")
+print(r.converged, r.centroid_residual, r.curvature_residual)
+print(r.free_energy, r.error)                        # eV per cell
+mode_energies = units.hbar * r.auxiliary.omega2**0.5  # eV
+centroids = r.auxiliary.atoms.positions              # Å
+```
+
+Each fresh population evaluates energies and forces in a batch. Gaussian likelihood ratios reuse those evaluations
+while their effective sample size exceeds the requested fraction. The trial update enforces a positive dynamical
+matrix and the acoustic sum rule. Supply `symprec` in Å to enforce the isotope-preserving space group of the starting
+structure using ASE and spglib. A run directory caches completed populations. Repeating the call or increasing
+`iterations` replays them.
+
+The result includes the variational free energy and auxiliary frequencies of the finite cell. The optimized trial's
+sampling error comes from an independent final population. Check convergence in population size, relaxation tolerances
+and supercell size. The variational approximation has a separate error. Free-energy Hessian phonons and variable-cell
+stress require further derivatives. [Monacelli et al. (2021)](https://arxiv.org/abs/2103.03973)
+
+For the periodic two-atom quartic bond in the tests at 300 K (relative potential
+$|d|^2/2+d_x^4$ in eV with $d$ in Å), 1,400 stochastic configurations per population, seed 3,
+gave $-1.10097 \pm 0.00018$ eV per cell in six iterations. An independent short eight-bead integration
+gave $-1.10069 \pm 0.00082$ eV (three classical nodes, four mass nodes, four replicas, 350 steps
+of 0.7 fs, 35 fs discarded, seed 5). The test also checks the Gaussian variational value against a scalar
+solution for the optimum quartic force constant. These uncertainties describe sampling in this finite model.

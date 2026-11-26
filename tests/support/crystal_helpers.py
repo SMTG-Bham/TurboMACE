@@ -18,6 +18,9 @@ class PairCrystal(StubModel):
         self.quartic = quartic
         self.offset = offset
 
+    def checkpoint_fingerprint(self):
+        return dict(quartic=self.quartic, offset=self.offset)
+
     def compute_torch(self, positions, species, system, sender, receiver, shifts, n_systems, version=-1,
                       forces=True, virial=True, **kw):
         q = positions.view(n_systems, 2, 3)
