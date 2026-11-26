@@ -1,0 +1,173 @@
+#!/usr/bin/env python3
+"""Qualify the HIP host-batch force route on bead paths saved by CPU PIMD (#269)."""
+from __future__ import annotations
+
+import argparse
+from datetime import datetime, timezone
+import os
+from pathlib import Path
+import sys
+import time
+
+import qualify_foundation as qualification
+
+
+def reference_frames(cpu):
+    """Trajectory frames in bead-major, walker-minor order, matching the shared driver."""
+    import numpy as np
+    from ase.build import molecule
+    from turbomace.pimd import pimd
+
+    structures = [molecule("H2O"), molecule("H2O2")]
+    structures[1].set_cell([[5, 0, 0], [.2, 5, 0], [.1, .2, 5]])
+    structures[1].center()
+    structures[1].pbc = True
+    settings = dict(beads=4, steps=4, timestep=.1, temperature=300., seed=269, init="free",
+                    structure_ids=[11, 23], log_interval=2, trajectory_interval=2, beads_in_trajectory=True)
+    results = pimd(structures, cpu, **settings)
+    if any(result.failed for result in results):
+        raise RuntimeError("CPU reference PIMD walker failed")
+    frames = {}
+    for walker, result in enumerate(results):
+        np.testing.assert_array_equal(result.trajectory_steps, [0, 2, 4])
+        for frame, step in enumerate(result.trajectory_steps):
+            for bead, positions in enumerate(result.trajectory[frame]):
+                at = structures[walker].copy()
+                at.positions = positions
+                frames[int(step), bead, walker] = at
+    frames = dict(sorted(frames.items()))
+    single = {key: cpu.compute(at, stress=False) for key, at in frames.items()}
+    observables = {}
+    for walker, result in enumerate(results):
+        for frame, step in enumerate(result.trajectory_steps):
+            row, = result.log[result.log["step"] == step]
+            observables[int(step), walker] = (row["potential"], result.centroid_forces[frame],
+                                               result.kinetic_cv_atoms[frame])
+    if any(not np.isfinite(values["forces"]).all() for values in single.values()):
+        raise RuntimeError("nonfinite CPU reference")
+    return frames, single, observables, settings
+
+
+def check_batch(model, frames, reference, observables, settings, *, max_atoms, precision):
+    import numpy as np
+    from turbomace import units
+
+    keys = list(frames)
+    atoms = list(frames.values())
+    limits = qualification.LIMITS[precision, "exact"]
+    maxima = {}
+
+    def check(name, actual, expected, limit):
+        np.testing.assert_allclose(actual, expected, atol=limit, rtol=0, equal_nan=False, err_msg=name)
+        error = np.max(np.abs(np.asarray(actual) - expected))
+        maxima[name] = max(maxima.get(name, 0.), float(error))
+
+    value = model.compute(atoms, stress=False, max_atoms=max_atoms)
+    counts = [len(at) for at in atoms]
+    if value["energy"].shape != (len(keys),) or value["forces"].shape != (sum(counts), 3):
+        raise AssertionError("invalid output shape for packed bead batch")
+    block_forces = np.split(value["forces"], np.cumsum(counts)[:-1])
+    calculated = {}
+    for idx, (key, n) in enumerate(zip(keys, counts)):
+        energy, forces = value["energy"][idx], block_forces[idx]
+        check("energy_eV_per_atom", energy / n, reference[key]["energy"] / n, limits["E"])
+        check("forces_eV_per_angstrom", forces, reference[key]["forces"], limits["F"])
+        calculated[key] = energy, forces
+    for (step, walker), (pot, centroid_force, kinetic) in observables.items():
+        path = [(step, bead, walker) for bead in range(settings["beads"])]
+        q = np.array([frames[key].positions for key in path])
+        energy = np.array([calculated[key][0] for key in path])
+        forces = np.array([calculated[key][1] for key in path])
+        delta = q - q.mean(0)
+        k = 1.5 * units.kB * settings["temperature"] - .5 * (delta * forces).sum(-1).mean(0)
+        n = q.shape[1]
+        check("mean_potential_eV_per_atom", energy.mean() / n, pot / n, limits["E"])
+        check("centroid_force_eV_per_angstrom", forces.mean(0), centroid_force, limits["F"])
+        # Propagate the per-component force tolerance through the centroid virial.
+        k_limit = .5 * np.abs(delta).sum(-1).mean(0).max() * limits["F"] + 1e-14
+        check("centroid_virial_eV", k, kinetic, k_limit)
+    return maxima, value
+
+
+def qualify_mode(model, frames, reference, observables, settings, precision, repeats):
+    import numpy as np
+
+    atoms = list(frames.values())
+    total_atoms = sum(map(len, atoms))
+    full, first = check_batch(model, frames, reference, observables, settings, max_atoms=total_atoms,
+                              precision=precision)
+    reverse, _ = check_batch(model, dict(reversed(frames.items())), reference, observables, settings,
+                             max_atoms=max(map(len, atoms)), precision=precision)
+    # Public compute returns host arrays, so wall time includes completed inference and transfer.
+    seconds = 0.
+    for _ in range(repeats):
+        start = time.perf_counter()
+        actual = model.compute(atoms, stress=False, max_atoms=total_atoms)
+        seconds += time.perf_counter() - start
+        for field in ("energy", "forces"):
+            if not np.array_equal(first[field], actual[field]):
+                raise AssertionError(f"repeated {field} changed on identical input")
+    return dict(full_batch_max_errors=full, reversed_chunked_max_errors=reverse,
+                identical_repeats=repeats, wall_seconds=seconds,
+                bead_atom_force_evaluations_per_second=repeats * total_atoms / seconds)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--model", required=True, type=Path, help="local .tmace program supporting H and O")
+    parser.add_argument("--device", required=True, help="hip or hip:<index>")
+    parser.add_argument("--output", type=Path, required=True, help="new report directory")
+    parser.add_argument("--repeats", type=int, default=3)
+    args = parser.parse_args(argv)
+    if args.repeats < 1:
+        parser.error("--repeats must be positive")
+    try:
+        args.output.mkdir(parents=True, exist_ok=False)
+    except FileExistsError:
+        parser.error("--output must name a new directory")
+    for name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
+        os.environ.setdefault(name, "1")
+    path = args.output / "qualification.json"
+    report = dict(schema_version=1, started=datetime.now(timezone.utc).isoformat(),
+                  scope="Host-batched evaluation of frozen CPU PIMD frames",
+                  native_hip_pimd_qualified=False, modes=[], status="running")
+    try:
+        hip, index = qualification.preflight(args.device)
+        from turbomace import load
+
+        report.update(qualification.provenance(hip, index))
+        report["model"] = dict(path=str(args.model.resolve()), sha256=qualification.sha256(args.model))
+        cpu = load(args.model, device="cpu", precision="fp64", radial="exact", elements=[1, 8])
+        frames, reference, observables, settings = reference_frames(cpu)
+        report["pimd"] = settings
+        report["frames"] = [qualification.geometry_record(f"step-{step}-bead-{bead}-walker-{walker}", at)
+                            for (step, bead, walker), at in frames.items()]
+        for precision in ("fp64", "fp32"):
+            mode = dict(precision=precision, radial="exact", status="running")
+            report["modes"].append(mode)
+            qualification.write_report(path, report)
+            model = None
+            try:
+                hip.reset_peak_memory_stats(index)
+                model = load(args.model, device=args.device, precision=precision, radial="exact", elements=[1, 8])
+                engine = hip.HipEngine if precision == "fp64" else hip.HipEngineF32
+                if not model.is_hip or type(model.engine) is not engine:
+                    raise RuntimeError("qualification requires the requested native HIP engine")
+                mode.update(qualify_mode(model, frames, reference, observables, settings, precision, args.repeats))
+                mode["native_device_memory"] = hip.memory_stats(index)
+                mode["status"] = "passed"
+            except Exception as error:
+                mode.update(status="failed", error=f"{type(error).__name__}: {error}")
+            finally:
+                del model
+        report["status"] = "passed" if all(mode["status"] == "passed" for mode in report["modes"]) else "failed"
+    except Exception as error:
+        report.update(status="failed", error=f"{type(error).__name__}: {error}")
+    report["finished"] = datetime.now(timezone.utc).isoformat()
+    qualification.write_report(path, report)
+    print(f"{report['status'].upper()}: {path}", flush=True)
+    return 0 if report["status"] == "passed" else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
