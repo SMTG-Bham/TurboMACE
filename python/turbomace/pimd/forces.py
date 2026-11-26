@@ -400,6 +400,10 @@ class Contraction:
         self.full = full
         self.beads = int(beads)
 
+    def to_dict(self):
+        """Stage-manifest arguments. The sampling checkpoint also verifies the full program and its inputs."""
+        return {"type": "Contraction", "beads": self.beads}
+
     def describe(self, base, full, structures) -> dict:
         """Record both sides of the correction for checkpoint validation."""
         from .._batching import _dispersion_charges
@@ -511,3 +515,34 @@ class ContractedForces:
         if virial:  # the contraction is linear in the bead positions, so it commutes with a strain (#524)
             strain.add_((w_full - w_fast).sum(0, keepdim=True) / self.P2)
         return energy, forces, strain
+
+
+def resolve_contraction(model, setting, beads):
+    """Resolve a contraction on the same device with the base model's path-loading defaults."""
+    from ..model import load
+
+    if setting is None:
+        return None
+    if not isinstance(setting, Contraction):
+        raise TypeError(f"contraction must be a turbomace.pimd.forces.Contraction, got {setting!r}")
+    if setting.beads > beads:
+        raise ValueError(f"contraction beads ({setting.beads}) must not exceed beads ({beads})")
+    full = setting.full
+    if not hasattr(full, "compute_torch"):
+        full = load(full, device=model.device, precision=getattr(model, "precision", "fp64"),
+                    radial=getattr(model, "radial", "spline"), spline_tol=getattr(model, "spline_tol", 1e-7))
+    if str(full.device) != str(model.device):
+        raise ValueError("the contraction's full model must be on the run's device")
+    return full, setting.beads
+
+
+def path_forces(model, state, structures, correction=None, *, skin=1.0, max_atoms=None, fixed_cell=True):
+    """The same Trotter/Eco force and energy adapter for integration and scaled-path estimators."""
+    if correction is not None:
+        full, count = correction
+        if count < state.P and full is not model:
+            return ContractedForces(model, full, state, count, skin=skin, max_atoms=max_atoms,
+                                    base_inputs=bead_inputs(model, structures), full_inputs=bead_inputs(full, structures))
+        model = full
+    return BeadForces(model, state, skin=skin, max_atoms=max_atoms, fixed_cell=fixed_cell,
+                      **bead_inputs(model, structures))

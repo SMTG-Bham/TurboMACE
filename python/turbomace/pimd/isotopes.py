@@ -60,6 +60,13 @@ def _classical(atoms, m0, m1, temperature):
     return -0.5 * (3 - fixed[0].sum(1)) * kt * np.log(m1 / m0)
 
 
+def _check_frames(steps, timestep, trajectory_interval, discard):
+    if trajectory_interval < 1 or not 0 <= discard < steps * timestep:
+        raise ValueError("need trajectory_interval >= 1 and 0 <= discard < steps * timestep (fs)")
+    if (steps // trajectory_interval) * trajectory_interval * timestep < discard:
+        raise ValueError("no saved bead frames remain after discard")
+
+
 def _refuse_com(atoms, name):
     """The isotope drivers' estimators and classical parts count every atom's centre-of-mass motion: not with
     ``FixCom`` (#527)."""
@@ -190,8 +197,7 @@ def isotope_free_energy(atoms, model, masses, beads: int, temperature: float = 3
     if int(points) < 1 or int(replicas) < 1:
         raise ValueError("points and replicas must be positive")
     timestep = float(pimd_kwargs.get("timestep", inspect.signature(pimd).parameters["timestep"].default))
-    if trajectory_interval < 1 or discard < 0 or discard >= steps * timestep:
-        raise ValueError("need trajectory_interval >= 1 and 0 <= discard < steps * timestep (fs)")
+    _check_frames(steps, timestep, trajectory_interval, discard)
     try:
         temperature = float(temperature)
     except TypeError:
@@ -423,8 +429,7 @@ def quantum_excess_free_energy(atoms, model, beads: int, temperature: float = 30
     if int(points) < 1 or int(replicas) < 1:
         raise ValueError("points and replicas must be positive")
     timestep = float(pimd_kwargs.get("timestep", inspect.signature(pimd).parameters["timestep"].default))
-    if trajectory_interval < 1 or discard < 0 or discard >= steps * timestep:
-        raise ValueError("need trajectory_interval >= 1 and 0 <= discard < steps * timestep (fs)")
+    _check_frames(steps, timestep, trajectory_interval, discard)
     try:
         temperature = float(temperature)
     except TypeError:
@@ -464,21 +469,38 @@ def quantum_excess_free_energy(atoms, model, beads: int, temperature: float = 30
                          weights=wts, integrand=integrand, integrand_error=error, masses=path, m=m, results=results)
 
 
-def bead_energies(model, atoms, beads, max_atoms=None, chunk: int = 256):
-    """Potential energy of every bead of every frame: ``beads [F, P, n, 3]`` -> ``[F, P]`` (eV), with
-    :class:`~turbomace.pimd.forces.BeadForces` (frames are walkers, ``chunk`` at a time)."""
-    return _bead_observables(model, atoms, beads, max_atoms, chunk, force_square=False)[0]
+def bead_energies(model, atoms, beads, max_atoms=None, chunk: int = 256, *, contraction=None):
+    """Energy of each bead of each frame ([F, P, n, 3] to [F, P], in eV).
+
+    With contraction, a bead includes the mean correction on the contracted path,
+    matching the potential used by the sampler. Frames are evaluated in batches of chunk.
+    """
+    evaluate = _bead_evaluator(model, atoms, np.shape(beads)[1], max_atoms, contraction)
+    return evaluate(beads, chunk=chunk)[0]
 
 
-def _bead_observables(model, atoms, beads, max_atoms, chunk=256, *, force_square):
+def _bead_evaluator(model, atoms, beads, max_atoms, contraction):
+    """Load both sides of the sampled Hamiltonian once across all perturbations."""
+    from functools import partial
+
+    from ..model import resolve_potential
+    from ..multi_gpu import MultiGPU
+    from .forces import resolve_contraction
+
+    # Pool models are replicas of the same potential. Re-evaluate stored frames on its first device.
+    model = model.models[0] if isinstance(model, MultiGPU) else model
+    tm = resolve_potential(model, "bead_energies", needs=(("compute_torch", "engine"),))
+    correction = resolve_contraction(tm, contraction, beads)
+    return partial(_bead_observables, tm, atoms, max_atoms, correction)
+
+
+def _bead_observables(tm, atoms, max_atoms, correction, beads, chunk=256, *, force_square=False):
     """Per-bead energies and optionally the bead-averaged squared force per atom and frame."""
     import torch
 
-    from ..model import resolve_potential
-    from .forces import BeadForces, bead_inputs
+    from .forces import path_forces
     from .state import RingPolymerState
 
-    tm = resolve_potential(model, "bead_energies", needs=(("compute_torch", "engine"),))
     dev = torch.device(tm.device) if tm.is_cuda else torch.device("cpu")
     beads = np.asarray(beads, dtype=np.float64)
     F, P, n = beads.shape[:3]
@@ -491,8 +513,8 @@ def _bead_observables(model, atoms, beads, max_atoms, chunk=256, *, force_square
                                     np.repeat(atoms.cell.array[None], W, 0), [bool(atoms.pbc.all())] * W,
                                     np.arange(W), np.full(W, 300.0), P, dev)
         st.q.copy_(torch.as_tensor(beads[f0:f1].transpose(1, 0, 2, 3).reshape(P, W * n, 3), device=dev))
-        energy, force, _ = BeadForces(tm, st, max_atoms=max_atoms,
-                                      **bead_inputs(tm, [atoms] * W))(st, rebuild=True)
+        adapter = path_forces(tm, st, [atoms] * W, correction, max_atoms=max_atoms)
+        energy, force, _ = adapter(st, rebuild=True)
         out[f0:f1] = energy.detach().cpu().numpy().T
         if force_square:
             f2[f0:f1] = force.square().sum(-1).mean(0).reshape(W, n).detach().cpu().numpy()
@@ -555,8 +577,7 @@ def isotope_fep(atoms, model, masses, beads: int, temperature: float = 300.0, re
     if method not in ("sc", "td"):
         raise ValueError(f"method must be 'sc' (scaled coordinates) or 'td' (thermodynamic), got {method!r}")
     timestep = float(pimd_kwargs.get("timestep", inspect.signature(pimd).parameters["timestep"].default))
-    if trajectory_interval < 1 or discard < 0 or discard >= steps * timestep:
-        raise ValueError("need trajectory_interval >= 1 and 0 <= discard < steps * timestep (fs)")
+    _check_frames(steps, timestep, trajectory_interval, discard)
     try:
         temperature = float(temperature)
     except TypeError:
@@ -580,7 +601,8 @@ def isotope_fep(atoms, model, masses, beads: int, temperature: float = 300.0, re
     ratio = np.sqrt(m0 / m1)
     changed = np.flatnonzero(m1 != m0)
     beta = 1.0 / (units.kB * temperature)
-    max_atoms = pimd_kwargs.get("max_atoms")
+    if reweight or method == "sc":
+        evaluate = _bead_evaluator(model, atoms, beads, pimd_kwargs.get("max_atoms"), pimd_kwargs.get("contraction"))
     dvs, dv_atoms, refs = [], [], []  # per replica: [frames], [frames, changed], [frames]
     ti_scale = (beta * units.hbar / int(beads)) ** 2 / 24
     for r in results:
@@ -588,7 +610,7 @@ def isotope_fep(atoms, model, masses, beads: int, temperature: float = 300.0, re
         if not len(q):
             raise ValueError("no saved bead frames remain after discard")
         if reweight or method == "sc":
-            energies, f2 = _bead_observables(model, atoms, q, max_atoms, force_square=bool(reweight))
+            energies, f2 = evaluate(q, force_square=bool(reweight))
             base = energies.mean(1)
         if reweight:
             ref = ti_scale * (f2 / m0).sum(1)
@@ -604,7 +626,7 @@ def isotope_fep(atoms, model, masses, beads: int, temperature: float = 300.0, re
         qc = q.mean(1, keepdims=True)
 
         def scaled_perturbation(scaled_q, mass):
-            e1, f2_scaled = _bead_observables(model, atoms, scaled_q, max_atoms, force_square=bool(reweight))
+            e1, f2_scaled = evaluate(scaled_q, force_square=bool(reweight))
             difference = e1.mean(1) - base
             if reweight:
                 difference += ti_scale * (f2_scaled / mass).sum(1) - ref

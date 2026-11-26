@@ -37,7 +37,7 @@ from .estimators import FIELDS, STRESS_LOG_FIELDS, estimators, kinetic_cv_atoms,
 from .barostat import CentroidBarostat
 from .bias import CentroidBias, DistanceRestraint
 from .exchange import ReplicaExchange
-from .forces import BeadForces, ContractedForces, Contraction, bead_inputs
+from .forces import bead_inputs, path_forces, resolve_contraction
 from .hma import HMA, HarmonicEstimates
 from .parallel import dispatch_pimd
 from .noise import (BAROSTAT, INIT_MOMENTA, INIT_POSITIONS, THERMOSTAT, counter_tag, hashed_keys, mode_keys,
@@ -715,7 +715,7 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
     """
     import torch
 
-    from ..model import load, resolve_potential
+    from ..model import resolve_potential
 
     items, single = _structure_list(structures)
     if not items:
@@ -841,17 +841,8 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
                              "degree of freedom is not along the Cartesian centroid coordinates")
         cons = _constraint(constrain_centroid, freeze_centroid, items, ids)
         _place_on_surface(state, cons, mlist)
-    full_tm = None
-    if contraction is not None:
-        if not isinstance(contraction, Contraction):
-            raise TypeError(f"contraction must be a turbomace.pimd.forces.Contraction, got {contraction!r}")
-        if contraction.beads > beads:
-            raise ValueError(f"contraction beads ({contraction.beads}) must not exceed beads ({int(beads)})")
-        full_tm = (contraction.full if hasattr(contraction.full, "compute_torch")
-                   else load(contraction.full, device=tm.device, precision=getattr(tm, "precision", "fp64"),
-                             radial=getattr(tm, "radial", "spline"), spline_tol=getattr(tm, "spline_tol", 1e-7)))
-        if str(full_tm.device) != str(tm.device):
-            raise ValueError("the contraction's full model must be on the run's device")
+    correction = resolve_contraction(tm, contraction, beads)
+    full_tm = None if correction is None else correction[0]
     ex_plan = None
     if exchange is not None:
         surfaces = _centroid_surfaces(state, mlist, freeze, cons, fix_com)
@@ -891,7 +882,7 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
                checkpoint_dir=checkpoint_dir, keep=int(keep), stats=PIMDStats() if return_stats else None, bias=bias,
                freeze=freeze, callback=callback, constraint=cons, fixed=fixed, fix_com=fix_com, barostat=barostat,
                exchange=None if exchange is None else (exchange.interval, ex_plan["kind"], ex_plan["groups"]),
-               contraction=None if contraction is None else (full_tm, contraction.beads))
+               contraction=correction)
     try:
         results = run.execute()
     finally:
@@ -1064,21 +1055,12 @@ class _Run:
         indices = [self.all_ids.index(int(i)) for i in st.walker_ids]
         options = dict(skin=self.skin, max_atoms=self.max_atoms)
         items = [self.items[i] for i in indices]
-        base_inputs = bead_inputs(self.tm, items)
         self.sc = None
         if self.config.path_integral == "suzuki-chin":
-            self.sc = SuzukiChinForces(self.tm, st, self.config.fd_epsilon, **options, **base_inputs)
+            self.sc = SuzukiChinForces(self.tm, st, self.config.fd_epsilon, **options, **bead_inputs(self.tm, items))
             self.forces = self.sc
-        elif self.contraction is None:
-            self.forces = BeadForces(self.tm, st, **options, **base_inputs, fixed_cell=self.baro is None)
         else:
-            full, count = self.contraction
-            full_inputs = bead_inputs(full, items)
-            if count == st.P or full is self.tm:
-                self.forces = BeadForces(full, st, **options, **full_inputs)
-            else:
-                self.forces = ContractedForces(self.tm, full, st, count, **options,
-                                               base_inputs=base_inputs, full_inputs=full_inputs)
+            self.forces = path_forces(self.tm, st, items, self.contraction, **options, fixed_cell=self.baro is None)
         self.E = self.forces.energy.view(self.P, st.W)  # the adapter's buffers, rewritten by every force call
         self.F = self.forces.forces.view(self.P, st.A, 3)
         self.Fb = torch.zeros((st.A, 3), dtype=torch.float64, device=st.device)  # bias force on each centroid

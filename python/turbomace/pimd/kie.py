@@ -184,7 +184,8 @@ def kinetic_isotope_effect(atoms, model, masses, beads: int, x_reactant: float, 
 
     from .cv import CartesianCV, CentroidCV
     from .driver import pimd
-    from .isotopes import bead_energies, exponential_average
+    from .gle import require_canonical
+    from .isotopes import _bead_evaluator, _check_frames, exponential_average
     from .rates import _set_coordinate
     from .rpmd import _stages
     from .state import check_mass_elements, resolve_masses
@@ -193,6 +194,9 @@ def kinetic_isotope_effect(atoms, model, masses, beads: int, x_reactant: float, 
                 "beads_in_trajectory", "masses", "barostat", "exchange"):
         if key in pimd_kwargs:
             raise ValueError(f"kinetic_isotope_effect does not accept {key!r}")
+    require_canonical(pimd_kwargs.get("thermostat"), "kinetic_isotope_effect")
+    if pimd_kwargs.get("path_integral") == "suzuki-chin":
+        raise ValueError("kinetic_isotope_effect does not include the Suzuki-Chin force-squared perturbation")
     if atoms.pbc.any():
         raise ValueError("kinetic_isotope_effect needs an isolated structure")
     if atoms.constraints:
@@ -219,17 +223,15 @@ def kinetic_isotope_effect(atoms, model, masses, beads: int, x_reactant: float, 
     if reactant == "bound" and int(points) < 3:
         raise ValueError("a bound reactant needs at least 3 points")
     timestep = float(pimd_kwargs.get("timestep", inspect.signature(pimd).parameters["timestep"].default))
-    if int(replicas) < 1 or int(trajectory_interval) < 1 or not 0 <= discard < steps * timestep:
-        raise ValueError("replicas and trajectory_interval must be positive and 0 <= discard < steps * timestep (fs)")
+    if int(replicas) < 1:
+        raise ValueError("replicas must be positive")
+    _check_frames(steps, timestep, trajectory_interval, discard)
     if shooting_steps is not None:
         from .._validation import count
         from .rpmd import check_trotter
-        from .gle import PIGLET
 
         shooting_steps = count("shooting_steps", shooting_steps)
         check_trotter("isotope transmission coefficients", pimd_kwargs)
-        if isinstance(pimd_kwargs.get("thermostat"), PIGLET):
-            raise ValueError("RPMD shooting needs a canonical dividing-surface ensemble")
         if int(replicas) < 2:
             raise ValueError("shooting needs at least two independent dividing-surface replicas")
     temperature = float(temperature)
@@ -271,13 +273,15 @@ def kinetic_isotope_effect(atoms, model, masses, beads: int, x_reactant: float, 
         raise RuntimeError("a walker stopped on a non-finite energy or force")
     ratio = np.sqrt(m0 / m1)
     beta = 1.0 / (units.kB * temperature)
-    max_atoms = pimd_kwargs.get("max_atoms")
+    evaluate = _bead_evaluator(model, atoms, beads, pimd_kwargs.get("max_atoms"), pimd_kwargs.get("contraction"))
     dvs = []
     for r in results:
         q = r.trajectory[r.trajectory_steps * timestep >= discard]  # [F, P, n, 3]
+        if not len(q):
+            raise ValueError("no saved bead frames remain after discard")
         qc = q.mean(1, keepdims=True)
-        e0 = bead_energies(model, atoms, q, max_atoms).mean(1)
-        dvs.append(bead_energies(model, atoms, qc + ratio[None, None, :, None] * (q - qc), max_atoms).mean(1) - e0)
+        e0 = evaluate(q)[0].mean(1)
+        dvs.append(evaluate(qc + ratio[None, None, :, None] * (q - qc))[0].mean(1) - e0)
     transmission = None
     if shooting_steps is not None:
         surface_cv = general if general is not None else CartesianCV(atom, axis)
