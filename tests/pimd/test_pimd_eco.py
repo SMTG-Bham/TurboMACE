@@ -350,7 +350,7 @@ def test_configuration_and_legacy_checkpoints():
 
 def test_argument_checks():
     h = hydrogens(1, 2)[0]
-    for kw, match in (({"path_integral": "suzuki-chin"}, "path_integral"),
+    for kw, match in (({"path_integral": "unknown"}, "path_integral"),
                       ({"path_integral": "eco"}, "omega_max"),
                       ({"omega_max": 4000.0}, "omega_max"),
                       ({"path_integral": "eco", "omega_max": 0.0}, "omega_max"),
