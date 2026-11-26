@@ -128,6 +128,24 @@ void PairTurboMACE::settings(int narg, char **arg)
     }
   }
   load_model();
+  remap_species();
+}
+
+// A re-issued pair_style keeps the pair_coeff but loads a model whose element order may differ: the species of each
+// type follow its element (#553).
+void PairTurboMACE::remap_species()
+{
+  last_rows = -1;  // the new model has seen no graph
+  for (size_t t = 1; t < z_of_type.size(); ++t) {
+    if (z_of_type[t] < 0) continue;  // NULL type
+    int sp = -1;
+    for (size_t k = 0; k < model_z.size(); ++k)
+      if (model_z[k] == z_of_type[t]) sp = int(k);
+    if (sp < 0)
+      error->all(FLERR, "pair_style turbomace: element {} (type {}) of the earlier pair_coeff is not in model {}; "
+                        "issue pair_coeff again", kElements[z_of_type[t]], t, model_path);
+    species_of_type[t] = sp;
+  }
 }
 
 // Read the model natively on this rank's GPU (local rank modulo the visible GPUs; TM_LAMMPS_DEVICE overrides), on
@@ -137,7 +155,7 @@ void PairTurboMACE::load_model()
 {
   api = turbomace_lammps_api();
   if (!api || api->version != TM_LAMMPS_API_VERSION)
-    error->one(FLERR, "pair_style turbomace: libturbomace_lammps has C table version {}, this plugin needs {}",
+    error->all(FLERR, "pair_style turbomace: libturbomace_lammps has C table version {}, this plugin needs {}",
                api ? api->version : -1, TM_LAMMPS_API_VERSION);
   MPI_Comm local;
   MPI_Comm_split_type(world, MPI_COMM_TYPE_SHARED, comm->me, MPI_INFO_NULL, &local);
@@ -145,7 +163,17 @@ void PairTurboMACE::load_model()
   MPI_Comm_rank(local, &local_rank);
   MPI_Comm_free(&local);
   const int ngpu = device_kind == "cuda" || device_kind == "auto" ? api->cuda_devices() : 0;
-  if (device_kind == "cuda" && ngpu == 0) error->one(FLERR, "pair_style turbomace: no CUDA device (device cuda)");
+  // Failures every rank reports alike end the run with error->all; error->one would abort the MPI job (fatal to a
+  // library caller such as Python, and the other ranks would wait). A failure that may be rank-local (a device that
+  // is missing on one node, a file one rank cannot read) is agreed on first, so every rank reaches error->all (#553).
+  auto agree = [&](bool failed, const std::string &msg) {
+    int bad = failed ? 1 : 0, any = 0;
+    MPI_Allreduce(&bad, &any, 1, MPI_INT, MPI_MAX, world);
+    if (any)
+      error->all(FLERR, "{}", failed ? msg : std::string("pair_style turbomace: the model could not be set up on "
+                                                           "another rank"));
+  };
+  agree(device_kind == "cuda" && ngpu == 0, "pair_style turbomace: no CUDA device (device cuda)");
   // Metal: one rank (the engine has no halo exchange) and fp32 (Apple GPUs have no float64). auto takes it only
   // then, and otherwise runs on the CPU.
   const int nmetal = ngpu == 0 && (device_kind == "metal" || device_kind == "auto") ? api->metal_devices() : 0;
@@ -177,18 +205,18 @@ void PairTurboMACE::load_model()
   if (api && state) api->destroy(state);
   char err[1024] = {0};
   state = api->load(model_path.c_str(), precision == "fp32", device, 0.0, 0, err, sizeof(err));
-  if (!state) error->one(FLERR, "pair_style turbomace: loading {} failed: {}", model_path, err);
+  agree(!state, fmt::format("pair_style turbomace: loading {} failed: {}", model_path, err));
   // per-edge dE/dH rows for the conv sender pass (CUDA): auto uses them when they fit (TM_CONV_GHBUF sets the
   // engine's initial value), no saves their memory (2 KiB per edge in fp32 on MACE-OMAT-0 medium) at about 15%
   // of the speed, yes forces them
   if (ghbuf_opt != "auto") {
-    if (api->set_option(state, "conv_ghbuf", ghbuf_opt == "yes" ? 1 : 0, err, sizeof(err)) != 0)
-      error->one(FLERR, "pair_style turbomace: ghbuf {}: {}", ghbuf_opt, err);
+    agree(api->set_option(state, "conv_ghbuf", ghbuf_opt == "yes" ? 1 : 0, err, sizeof(err)) != 0,
+          fmt::format("pair_style turbomace: ghbuf {}: {}", ghbuf_opt, err));
   }
   tm_model_info info{};
   api->info(state, &info);
   if (info.node_inputs)
-    error->one(FLERR, "pair_style turbomace: {} needs per-atom input features, which LAMMPS does not provide; for a "
+    error->all(FLERR, "pair_style turbomace: {} needs per-atom input features, which LAMMPS does not provide; for a "
                "total charge and spin, fix them at export (turbomace-export --total-charge Q --total-spin S, or "
                "turbomace.embedding.fix_features)", model_path);
   long_range = info.long_range != 0;
@@ -233,7 +261,10 @@ void PairTurboMACE::coeff(int narg, char **arg)
     error->all(FLERR, "pair_style turbomace takes pair_coeff * * El1 El2 ...");
   z_of_type.assign(n + 1, -1);
   species_of_type.assign(n + 1, -1);
+  int mapped = 0;
   for (int t = 1; t <= n; ++t) {
+    // NULL: pair_style hybrid gives this type to another style; it has no edges and no energy here (#553)
+    if (std::strcmp(arg[1 + t], "NULL") == 0) continue;
     const int z = atomic_number(arg[1 + t]);
     if (z < 0) error->all(FLERR, "pair_coeff: unknown element {}", arg[1 + t]);
     int sp = -1;
@@ -242,13 +273,18 @@ void PairTurboMACE::coeff(int narg, char **arg)
     if (sp < 0) error->all(FLERR, "pair_coeff: element {} is not in the TurboMACE model", arg[1 + t]);
     z_of_type[t] = z;
     species_of_type[t] = sp;
+    ++mapped;
   }
+  if (!mapped) error->all(FLERR, "pair_coeff: every atom type is NULL");
   for (int i = 1; i <= n; ++i)
-    for (int j = i; j <= n; ++j) setflag[i][j] = 1;
+    for (int j = i; j <= n; ++j) setflag[i][j] = species_of_type[i] >= 0 && species_of_type[j] >= 0 ? 1 : 0;
 }
 
 void PairTurboMACE::init_style()
 {
+  if (std::strcmp(update->unit_style, "metal") != 0)
+    error->all(FLERR, "pair_style turbomace needs units metal (energies in eV, forces in eV/A; units {} would label "
+                      "them wrongly)", update->unit_style);
   if (force->newton_pair == 0) error->all(FLERR, "pair_style turbomace requires newton pair on");
   if (atom->tag_enable == 0) error->all(FLERR, "pair_style turbomace requires atom IDs");
   neighbor->add_request(this, NeighConst::REQ_FULL);
@@ -274,10 +310,21 @@ void PairTurboMACE::compute(int eflag, int vflag)
   for (int64_t i = 0; i < N; ++i)
     for (int k = 0; k < 3; ++k) pos[size_t(3 * i + k)] = x[i][k];
   // the graph changes only when LAMMPS rebuilds its lists (or the atom count changes): the skin pairs stay
-  // in the graph (zero beyond the cutoff), so positions alone change between rebuilds
-  if (neighbor->ago == 0 || N != last_rows) {
-    species.resize(size_t(N));
-    for (int64_t i = 0; i < N; ++i) species[size_t(i)] = species_of_type[type[i]];
+  // in the graph (zero beyond the cutoff), so positions alone change between rebuilds. The types may change
+  // without one (fix sgcmc sets them and forward-communicates them from post_force, #553): they are compared on
+  // every call, and a change refreshes the species and the version but not the halo. NULL types (pair_style
+  // hybrid) have no edges; they take species 0 and are left out of the energies.
+  const bool rebuild = neighbor->ago == 0 || N != last_rows;
+  bool changed = rebuild;
+  species.resize(size_t(N));
+  for (int64_t i = 0; i < N; ++i) {
+    const int s = std::max(species_of_type[type[i]], 0);
+    if (species[size_t(i)] != s) {
+      species[size_t(i)] = s;
+      changed = true;
+    }
+  }
+  if (rebuild) {
     sender.clear();
     receiver.clear();
     const int inum = list->inum;
@@ -285,15 +332,18 @@ void PairTurboMACE::compute(int eflag, int vflag)
     int **firstneigh = list->firstneigh;
     for (int ii = 0; ii < inum; ++ii) {
       const int i = ilist[ii];
+      if (species_of_type[type[i]] < 0) continue;
       for (int jj = 0; jj < numneigh[i]; ++jj) {
-        sender.push_back(firstneigh[i][jj] & NEIGHMASK);
+        const int j = firstneigh[i][jj] & NEIGHMASK;
+        if (species_of_type[type[j]] < 0) continue;
+        sender.push_back(j);
         receiver.push_back(i);
       }
     }
     build_halo();
-    ++version;
     last_rows = N;
   }
+  if (changed) ++version;
   node_e.resize(size_t(std::max(nlocal, 1)));
   frc.resize(size_t(N) * 3);
   char err[1024] = {0};
@@ -322,9 +372,11 @@ void PairTurboMACE::compute(int eflag, int vflag)
   for (int64_t i = 0; i < N; ++i)
     for (int k = 0; k < 3; ++k) f[i][k] += frc[size_t(3 * i + k)];  // ghosts too: newton pair sums them back
   if (eflag_global)
-    for (int i = 0; i < nlocal; ++i) eng_vdwl += node_e[size_t(i)];
+    for (int i = 0; i < nlocal; ++i)
+      if (species_of_type[type[i]] >= 0) eng_vdwl += node_e[size_t(i)];
   if (eflag_atom)
-    for (int i = 0; i < nlocal; ++i) eatom[i] += node_e[size_t(i)];
+    for (int i = 0; i < nlocal; ++i)
+      if (species_of_type[type[i]] >= 0) eatom[i] += node_e[size_t(i)];
   if (vflag_atom)  // each edge's half at its sender and its receiver, ghosts too: newton pair sums them back (#429)
     for (int64_t i = 0; i < N; ++i)
       for (int k = 0; k < 6; ++k) vatom[i][k] -= avir[size_t(6 * i + k)];

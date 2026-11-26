@@ -2,7 +2,9 @@
 
    pair_style turbomace model.tmace [precision fp32|fp64] [chunk N] [device cuda|metal|cpu|auto]
               [gpu_aware yes|no|auto] [ghbuf yes|no|auto] [charge Q] [spin S]
-   pair_coeff * * El1 El2 ...      (one element symbol per atom type)
+   pair_coeff * * El1 El2 ...      (one element symbol per atom type; NULL for a type another style of pair_style
+                                    hybrid handles: it has no edges and no energy here)
+   Needs units metal.
 
    charge and spin (the whole structure's total charge and spin multiplicity) are for polar models (#429), which
    run on CUDA in a box periodic in all three directions, without an external field; the box is read every step.
@@ -52,6 +54,7 @@ class PairTurboMACE : public Pair {
  protected:
   void allocate();
   void load_model();
+  void remap_species();
   int64_t chunk_width() const;
 
   std::string model_path, precision = "fp32", device_kind = "auto", gpu_aware_opt = "no", ghbuf_opt = "auto";
