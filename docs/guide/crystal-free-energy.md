@@ -103,3 +103,25 @@ one and gives the sensitivities of the result to the tabulated energies. The pro
 sampling errors. Check that the integrand decays at both ends, extend the range and refine the grid to quantify
 truncation and quadrature errors. Temperature must match the fixed-volume sampling. Pressure can be changed using
 the same sampled grid. This isotropic treatment keeps the supercell shape fixed.
+
+For a polymorph comparison, sample both volume grids using independent seeds and the same
+model, temperature, pressure and reference measure. Supply the number of molecules in each cell.
+
+```python
+from turbomace.pimd.crystal import compare_crystal_phases
+
+g_ii = crystal_gibbs_free_energy(references_ii, model, beads=16, temperature=300, pressure=0.1,
+                                 run_dir="phase-II-volumes", reference_volume=1.0, seed=218)
+change = compare_crystal_phases(g, g_ii, molecules_a=4, molecules_b=2)
+print(change.delta_g, change.error)  # phase II minus phase I, eV per molecule
+print(change.endpoint_density_ratios, change.coarsening_shifts)
+```
+
+The two rows of `endpoint_density_ratios` give each phase's Boltzmann density at the lower and
+upper volume limits relative to its maximum on that grid. Extend the range if the density
+is appreciable there. `coarsening_shifts` gives the change in each phase's Gibbs energy
+per molecule when dropping alternate interior volumes while retaining both limits. Refine
+the grid and compare again to establish quadrature convergence. The reported sampling error
+combines the two independent phase errors after normalization. When cells contain different
+numbers of molecules, finite-size and reference-measure terms per molecule can also differ.
+Check convergence with supercell size.
