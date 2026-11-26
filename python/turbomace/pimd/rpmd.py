@@ -205,6 +205,20 @@ class RPMDCorrelation:
     starts: list
     runs: list
 
+    def infrared_spectrum(self, window: str = "hann", padding: int = 4):
+        """Relative IR absorption from the centroid total dipole, averaged over trajectories (#140).
+
+        Returns wavenumbers (cm^-1) and omega^2 times the Kubo dipole spectrum per Cartesian axis.
+        Volume, temperature and electromagnetic prefactors for absolute absorption are omitted.
+        """
+        if not self.runs or any(run.centroid_dipole is None for run in self.runs):
+            raise ValueError("an infrared spectrum needs trajectories from a polar model")
+        dipoles = np.stack([run.centroid_dipole for run in self.runs])
+        dipoles -= dipoles.mean(axis=(0, 1))
+        acf = np.mean([autocorrelation(d, len(self.times) - 1) for d in dipoles], axis=0)
+        wn, intensity = spectrum(self.times, acf, window=window, padding=padding)
+        return wn, (2 * np.pi * C_CM_PER_FS * wn) ** 2 * intensity
+
 
 def check_trotter(driver: str, pimd_kwargs):
     """Refuse Eco springs in a dynamics driver (#373): the paper validates Eco for static sampling (and

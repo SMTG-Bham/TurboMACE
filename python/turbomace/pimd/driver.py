@@ -28,9 +28,8 @@ from typing import Callable, List, Optional
 import numpy as np
 
 from .. import units
-from .._batching import _dispersion_charges, _structure_list
+from .._batching import _structure_list
 from .._simulation import sync_interval
-from ..embedding import driver_features, select_features
 from ..neighbors import check_skin
 from . import checkpoint as ckpt
 from .config import PIMDConfig, array_digest, model_identity
@@ -38,7 +37,7 @@ from .estimators import FIELDS, STRESS_LOG_FIELDS, estimators, kinetic_cv_atoms,
 from .barostat import CentroidBarostat
 from .bias import CentroidBias, DistanceRestraint
 from .exchange import ReplicaExchange
-from .forces import BeadForces, ContractedForces, Contraction
+from .forces import BeadForces, ContractedForces, Contraction, bead_inputs
 from .noise import (BAROSTAT, INIT_MOMENTA, INIT_POSITIONS, THERMOSTAT, counter_tag, hashed_keys, mode_keys,
                     normals, normals_tagged, seed_tag)
 from .normal_modes import (FREE_RING_SCHEMES, free_ring_coefficients, free_ring_step, from_modes, to_modes,
@@ -68,6 +67,7 @@ _TRAJ_SHAPE = "shape.json"
 _TRAJ_FIELDS = (("steps", "<i8"), ("positions", "<f8"), ("rgyr", "<f8"), ("kinetic_cv_atoms", "<f8"),
                 ("centroid_momenta", "<f8"), ("centroid_forces", "<f8"))
 _TRAJ_TENSORS = ("kinetic_cv_tensors", "<f8")  # with kinetic_cv_tensors=True only (#525)
+_TRAJ_DIPOLE = ("centroid_dipole", "<f8")
 _TRAJ_CELLS = ("cells", "<f8")  # with a barostat only (#65)
 
 
@@ -111,6 +111,9 @@ class PIMDResult:
         Per-atom centroid-virial kinetic-energy tensors ``[frames, n, 3, 3]`` (eV, symmetric) at the trajectory
         frames, with ``kinetic_cv_tensors=True`` (``None`` otherwise): their traces are ``kinetic_cv_atoms``.
         :func:`~turbomace.pimd.estimators.bond_frame` turns them into a frame that moves with a bond (#525).
+    centroid_dipole : numpy.ndarray or None
+        For polar models, the bead-averaged total dipole at each frame, shape ``[frames, 3]`` in e Angstrom.
+        The charge-position term uses continuous bead positions, including across periodic image changes.
     trajectory_cells : numpy.ndarray or None
         With a barostat, the cell ``[frames, 3, 3]`` at the trajectory frames (``None`` otherwise); ``atoms`` then
         has the final cell (#65).
@@ -146,6 +149,7 @@ class PIMDResult:
     kinetic_cv_tensors: Optional[np.ndarray] = None
     trajectory_cells: Optional[np.ndarray] = None
     exchanges: Optional[tuple] = None
+    centroid_dipole: Optional[np.ndarray] = None
 
     def mean(self, name: str, discard: float = 0.0, reweight: Optional[str] = None,
              temperature: Optional[float] = None):
@@ -630,8 +634,7 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
         ``kinetic_cv_tensors`` or ``log_stress`` that is not a boolean, or a ``constrain_centroid`` variable that is
         not a :class:`~turbomace.pimd.CartesianCV` or :class:`~turbomace.pimd.DistanceCV`.
     NotImplementedError
-        For a structure with ASE constraints other than ``FixAtoms``, ``FixCartesian`` and ``FixCom``, or a polar
-        model.
+        For a structure with unsupported ASE constraints, or a HIP model.
     """
     import torch
 
@@ -749,13 +752,18 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
                              radial=getattr(tm, "radial", "spline"), spline_tol=getattr(tm, "spline_tol", 1e-7)))
         if str(full_tm.device) != str(tm.device):
             raise ValueError("the contraction's full model must be on the run's device")
+    model_record = model_identity(tm)
+    if getattr(tm, "is_polar", False):
+        from ..polar import inputs_from_atoms
+
+        model_record["polar_inputs"] = {k: array_digest(v) for k, v in inputs_from_atoms(items).items()}
     config = PIMDConfig(
         beads=int(beads), temperature=temps.tolist(), timestep=float(timestep),
         thermostat=None if thermostat is None else thermostat.to_dict(), seed=int(seed),
         structure_ids=[int(i) for i in ids], numbers=array_digest(state.numbers),
         masses=array_digest(np.concatenate(mlist)),
         cells=array_digest(np.array([at.cell.array for at in items])), pbc=pbc, n_atoms=[len(at) for at in items],
-        model=model_identity(tm), init=init, skin=float(skin), steps=int(steps), log_interval=int(log_interval),
+        model=model_record, init=init, skin=float(skin), steps=int(steps), log_interval=int(log_interval),
         trajectory_interval=int(trajectory_interval), beads_in_trajectory=bool(beads_in_trajectory),
         checkpoint_interval=int(checkpoint_interval), bias=None if bias is None else bias.describe(),
         free_ring=str(free_ring), splitting=str(splitting),
@@ -890,12 +898,6 @@ class _Run:
         self.dt = config.timestep * units.fs
         self.h = 0.5 * self.dt
         self.C = torch.as_tensor(transform(self.P), device=state.device)
-        self.charges = _dispersion_charges(tm, items)
-        self.features = driver_features(tm, items)  # joint-embedding charge/spin per structure (#355)
-        if contraction is not None:
-            full, _ = contraction
-            self.full_charges = _dispersion_charges(full, items)
-            self.full_features = driver_features(full, items)
         self.all_ids = [int(i) for i in state.walker_ids]
         self.failed = {}  # walker id -> (steps completed, q [P, n, 3], p)
         self.logs = {i: [] for i in self.all_ids}
@@ -903,6 +905,7 @@ class _Run:
         self.rg_frames = {i: [] for i in self.all_ids}
         self.kcv_frames = {i: [] for i in self.all_ids}
         self.pc_frames = {i: [] for i in self.all_ids}
+        self.dipole_frames = {}
         self.fc_frames = {i: [] for i in self.all_ids}
         self.kct_frames = {i: [] for i in self.all_ids}
         self.frame_steps = {i: [] for i in self.all_ids}
@@ -945,14 +948,13 @@ class _Run:
         st = self.state
         indices = [self.all_ids.index(int(i)) for i in st.walker_ids]
         options = dict(skin=self.skin, max_atoms=self.max_atoms)
-        base_inputs = dict(charges=None if self.charges is None else [self.charges[i] for i in indices],
-                           features=select_features(self.features, indices))
+        items = [self.items[i] for i in indices]
+        base_inputs = bead_inputs(self.tm, items)
         if self.contraction is None:
             self.forces = BeadForces(self.tm, st, **options, **base_inputs, fixed_cell=self.baro is None)
         else:
             full, count = self.contraction
-            full_inputs = dict(charges=None if self.full_charges is None else [self.full_charges[i] for i in indices],
-                               features=select_features(self.full_features, indices))
+            full_inputs = bead_inputs(full, items)
             if count == st.P or full is self.tm:
                 self.forces = BeadForces(full, st, **options, **full_inputs)
             else:
@@ -1421,6 +1423,7 @@ class _Run:
             out.append((n, "frame", x, radius_of_gyration(st, self.free),
                         kinetic_cv_atoms(st, self.F, self.free, self.com_w), st.centroid(st.p), st.centroid(self.F))
                        + ((kinetic_cv_tensors(st, self.F, self.free, self.com_w),) if cfg.kinetic_cv_tensors else ())
+                       + ((self.forces.centroid_dipole(st),) if self.forces.polar else ())
                        + ((st.cells.clone(),) if self.baro is not None else ()))
         return out
 
@@ -1462,12 +1465,14 @@ class _Run:
             else:
                 x, rg, kcv, pc, fc, *extra = (d.cpu().numpy() for d in data)
                 kct = extra[:1] if self.config.kinetic_cv_tensors else []
+                dipole = extra[len(kct)] if self.forces.polar else None
                 cells = extra[-1] if self.baro is not None else None
                 for w in range(st.W):
                     a0, a1 = st.offsets[w], st.offsets[w + 1]
                     wid = int(st.walker_ids[w])
                     frame = (x[:, a0:a1] if self.config.beads_in_trajectory else x[a0:a1], rg[a0:a1], kcv[a0:a1],
                              pc[a0:a1], fc[a0:a1]) + tuple(t[a0:a1] for t in kct) \
+                        + ((dipole[w],) if dipole is not None else ()) \
                         + ((cells[w],) if cells is not None else ())
                     if self.dir is not None:  # on disk, not in memory (#102)
                         self._append_frame(wid, n, *frame)
@@ -1479,6 +1484,8 @@ class _Run:
                     self.fc_frames[wid].append(frame[4])
                     if kct:
                         self.kct_frames[wid].append(frame[5])
+                    if dipole is not None:
+                        self.dipole_frames.setdefault(wid, []).append(dipole[w])
                     if cells is not None:
                         self.cell_frames[wid].append(frame[-1])
                     self.frame_steps[wid].append(n)
@@ -1496,6 +1503,7 @@ class _Run:
             (d / _TRAJ_SHAPE).write_text(json.dumps({"atoms": int(fields[1].shape[0]), "beads":
                                                      self.P if self.config.beads_in_trajectory else None}))
         names = _TRAJ_FIELDS + ((_TRAJ_TENSORS,) if self.config.kinetic_cv_tensors else ()) \
+            + ((_TRAJ_DIPOLE,) if self.forces.polar else ()) \
             + ((_TRAJ_CELLS,) if self.baro is not None else ())
         for (name, dtype), value in zip(names, (np.int64(n),) + fields):
             with open(d / f"{name}.bin", "ab") as f:
@@ -1699,6 +1707,8 @@ class _Run:
         if W0 is not None:
             self.Wv.copy_(torch.where(kw[None, :, None, None], self.Wv, W0))
         self.forces.rebuild(st)  # the lists of the walkers' new (or restored) paths
+        if self.forces.polar:
+            self._evaluate(False)  # the multipoles at the accepted coordinates of every walker
         if self.bias is not None:
             self._bias_eval(n, False)
         self.heat_atom_base = self.heat_atom_base + (h_old - self._hamiltonian())  # conserved stays continuous
@@ -1867,6 +1877,8 @@ class _Run:
                       "centroid_forces": np.array(self.fc_frames[wid])}
                 if self.kct_frames[wid]:
                     fr["kinetic_cv_tensors"] = np.array(self.kct_frames[wid])
+                if wid in self.dipole_frames:
+                    fr["centroid_dipole"] = np.array(self.dipole_frames[wid])
                 if self.cell_frames[wid]:
                     fr["cells"] = np.array(self.cell_frames[wid])
             fr = fr or dict.fromkeys(("positions", "steps", "rgyr", "kinetic_cv_atoms", "centroid_momenta",
@@ -1877,7 +1889,7 @@ class _Run:
                 trajectory=fr["positions"], trajectory_steps=fr["steps"], rgyr=fr["rgyr"],
                 kinetic_cv_atoms=fr["kinetic_cv_atoms"], centroid_momenta=fr["centroid_momenta"],
                 centroid_forces=fr["centroid_forces"], kinetic_cv_tensors=fr.get("kinetic_cv_tensors"),
-                trajectory_cells=fr.get("cells"),
+                trajectory_cells=fr.get("cells"), centroid_dipole=fr.get("centroid_dipole"),
                 exchanges=None if self.exchange is None else (self.ex_attempts[wid], self.ex_accepted[wid]),
                 steps=int(step), failed=failed, config=self.config.to_dict(), structure_id=wid))
         return out
@@ -1914,6 +1926,7 @@ def read_trajectory(checkpoint_dir, structure_id, mmap: bool = False):
     ``[frames, P, n, 3]`` with ``beads_in_trajectory``), ``rgyr [frames, n]``, ``kinetic_cv_atoms [frames, n]``,
     ``centroid_momenta [frames, n, 3]`` and ``centroid_forces [frames, n, 3]``, and ``kinetic_cv_tensors
     [frames, n, 3, 3]`` if the run kept them (#525), and ``cells [frames, 3, 3]`` for a run with a barostat (#65).
+    For polar models ``centroid_dipole [frames, 3]`` is in e Angstrom.
     With ``mmap``, read-only memory maps instead, for trajectories
     larger than memory (each map holds a file descriptor)."""
     d = Path(checkpoint_dir) / f"walker_{int(structure_id)}" / _TRAJ_DIR
@@ -1922,8 +1935,9 @@ def read_trajectory(checkpoint_dir, structure_id, mmap: bool = False):
     shape = json.loads((d / _TRAJ_SHAPE).read_text())
     n, P = shape["atoms"], shape["beads"]
     per = {"steps": (), "positions": (n, 3) if P is None else (P, n, 3), "rgyr": (n,), "kinetic_cv_atoms": (n,),
-           "centroid_momenta": (n, 3), "centroid_forces": (n, 3), "kinetic_cv_tensors": (n, 3, 3), "cells": (3, 3)}
-    fields = _TRAJ_FIELDS + tuple(f for f in (_TRAJ_TENSORS, _TRAJ_CELLS) if (d / f"{f[0]}.bin").exists())
+           "centroid_momenta": (n, 3), "centroid_forces": (n, 3), "kinetic_cv_tensors": (n, 3, 3), "cells": (3, 3),
+           "centroid_dipole": (3,)}
+    fields = _TRAJ_FIELDS + tuple(f for f in (_TRAJ_TENSORS, _TRAJ_CELLS, _TRAJ_DIPOLE) if (d / f"{f[0]}.bin").exists())
     frames = (d / "steps.bin").stat().st_size // 8
     if mmap:
         return {name: np.memmap(d / f"{name}.bin", dtype=dtype, mode="r", shape=(frames,) + per[name])

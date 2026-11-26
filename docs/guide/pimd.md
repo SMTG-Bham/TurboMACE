@@ -82,10 +82,13 @@ raises `NotImplementedError`
 (remove it with `atoms.set_constraint()`). Input momenta are ignored, with a `TurboMACEWarning` when any structure carries
 non-zero momenta: the bead momenta are drawn at `P T` from the seed, because classical momenta say nothing about
 the internal modes. Continue a path-integral run from its `checkpoint_dir` instead. Models may run on
-the CPU, CUDA or Metal (below); polar models (long-range electrostatics) are not supported, and a HIP model
+the CPU, CUDA or Metal (below). A HIP model
 raises `NotImplementedError` until path-integral runs are qualified on AMD (#269). Dispersion-corrected
 models (D3, D4 with `atoms.info["total_charge"]`) work where the backend supports dispersion: every bead gets its
-walker's cell, periodicity and charge.
+walker's cell, periodicity and charge. Polar models also receive the walker’s spin multiplicity and external field.
+Each bead has its own electrostatic sum. Its atomic charges and dipoles are available on `BeadForces`.
+At trajectory frames, `result.centroid_dipole` gives the bead average of the total dipole in e Å, evaluated
+on continuous bead coordinates. For a charged system the chosen origin matters.
 
 ### Metal models
 
@@ -97,7 +100,7 @@ biases and checkpoints work as on the CPU, and Metal runs are deterministic: a r
 trajectory bit for bit. Over 20 steps of a crystal and a molecule (P = 4), Metal beads stay within 3e-9 Å and the
 potential within 2e-7 eV of the CPU fp64 run. Limits:
 
-- the Metal model's own limits apply: fp32 and spline radial functions only, no polar models, and dispersion as
+- the Metal model's own limits apply: fp32 and spline radial functions only, and dispersion as
   {doc}`dispersion` documents it;
 - an out-of-memory error is not retried with smaller microbatches (only CUDA does that): set `max_atoms` for
   calls that do not fit;
@@ -804,7 +807,9 @@ nu, power = spectrum(c.times, c.velocity, temperature=300)   # cm^-1; (A/fs)^2 x
   keeps part of the broadening.
 - **Dense systems:** pass `rpmd(..., init="classical")` (see "Isotope free energies": free ring-polymer starting
   paths can put a light atom's bead onto another atom).
-- **Not yet:** infrared spectra, which need the centroid dipole of a polar model (#140).
+- **Infrared spectra with a polar model.** `corr.infrared_spectrum()` on an RPMD or TRPMD result
+  gives wavenumbers and the relative absorption line shape from its centroid dipoles. The power spectrum above
+  uses velocities and weights modes differently.
 
 ## RPMD rate constants
 

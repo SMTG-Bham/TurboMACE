@@ -268,16 +268,6 @@ def test_force_only_retry_after_oom():
         BeadForces(tiny, state, max_atoms=10_000)(state)
 
 
-def test_polar_models_and_partial_pbc_are_rejected():
-    from ase.build import molecule
-
-    trap = HarmonicTrap(1.0)
-    trap.is_polar = True
-    state = state_from([molecule("H2O")], P=2)
-    with pytest.raises(NotImplementedError, match="polar"):
-        BeadForces(trap, state)
-
-
 def test_hip_models_are_rejected():
     """A HIP model raises instead of falling through to the CPU-tensor path, unqualified (#355, #269)."""
     from ase.build import molecule

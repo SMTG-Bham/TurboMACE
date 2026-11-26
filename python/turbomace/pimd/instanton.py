@@ -87,8 +87,7 @@ def _evaluate(tm, atoms, X, masses, max_atoms=None):
     """Energies ``[S]`` (eV) and forces ``[S, n, 3]`` of the geometries ``X`` ``[S, n, 3]`` in one batched call."""
     import torch
 
-    from ..embedding import driver_features, select_features
-    from .forces import BeadForces
+    from .forces import BeadForces, bead_inputs
     from .state import RingPolymerState
 
     X = np.asarray(X, dtype=np.float64)
@@ -99,7 +98,7 @@ def _evaluate(tm, atoms, X, masses, max_atoms=None):
                                 np.full(S, 300.0), 1, dev)
     st.q.copy_(torch.as_tensor(X.reshape(1, S * n, 3), device=dev))
     E, F, _ = BeadForces(tm, st, max_atoms=max_atoms,
-                         features=select_features(driver_features(tm, [atoms] * S), list(range(S))))(st, rebuild=True)
+                         **bead_inputs(tm, [atoms] * S))(st, rebuild=True)
     return E[0].detach().cpu().numpy().copy(), F[0].detach().cpu().numpy().reshape(S, n, 3).copy()
 
 

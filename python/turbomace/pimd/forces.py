@@ -39,6 +39,17 @@ from .normal_modes import contract, contraction, expand_forces
 __all__ = ["BeadForces", "ContractedForces", "Contraction"]
 
 
+def bead_inputs(model, structures):
+    """Model inputs for a bead adapter, in walker order (including charge, spin, field and embeddings)."""
+    from ..embedding import driver_features, select_features
+    from ..polar import system_inputs
+
+    kw = system_inputs(structures, dispersion=getattr(model, "dispersion", None),
+                       polar=getattr(model, "is_polar", False))
+    return dict(charges=kw.get("total_charges"), spins=kw.get("total_spins"), fields=kw.get("external_fields"),
+                features=select_features(driver_features(model, structures), slice(None)))
+
+
 class BeadForces:
     """Force adapter of a path-integral run.
 
@@ -54,7 +65,10 @@ class BeadForces:
         Atoms per microbatch (default: all bead systems in one call; the engine tiles large calls itself and an
         out-of-memory error halves the microbatch).
     charges : sequence of float, optional
-        Total charge of every walker, for a dispersion-corrected (D4) model.
+        Total charge of every walker for D4 or polar electrostatics.
+    spins, fields : array_like, optional
+        Spin multiplicities and external fields for polar models, one row per walker. A call also fills
+        ``bead_charges [P,A]`` and ``bead_dipoles [P,A,3]`` (atomic dipoles, e Angstrom).
     features : dict of str to array_like, optional
         Joint-embedding features (e.g. ``total_charge``, ``total_spin``) with one row per walker, or one row per
         atom of the walkers (state order) for a per-atom feature (#431)
@@ -67,14 +81,12 @@ class BeadForces:
     """
 
     def __init__(self, model, state, skin: float = 1.0, max_atoms=None, charges=None, features=None,
-                 fixed_cell: bool = True):
+                 fixed_cell: bool = True, spins=None, fields=None):
         import torch
 
         from ..model import resolve_potential
 
         tm = resolve_potential(model, "BeadForces", needs=(("compute_torch", "engine"),))
-        if getattr(tm, "is_polar", False):
-            raise NotImplementedError("path-integral runs do not support polar (long-range electrostatic) models")
         if getattr(tm, "is_hip", False):
             # Without this a HIP model fell through to the CPU-tensor path below, unqualified (#355).
             raise NotImplementedError("path-integral runs do not support HIP models yet (not qualified on AMD, #269); "
@@ -104,7 +116,19 @@ class BeadForces:
         self.pbc = torch.as_tensor(np.repeat(np.tile(state.pbc, P)[:, None], 3, axis=1), device=dev)
         self.walker_pbc = torch.as_tensor(state.pbc, device=dev)
         self.sys_rows = np.concatenate([[0], np.cumsum(np.tile(state.counts(), P))])
-        self.charges = None if charges is None else np.tile(np.asarray(charges, dtype=np.float64), P)
+        self.polar = bool(getattr(tm, "is_polar", False))
+        self.system_inputs = {}
+        if self.polar:
+            from ..polar import check_inputs
+
+            vals = check_inputs(W, charges, spins, fields)
+            self.system_inputs = dict(total_charges=np.tile(vals["total_charge"], P),
+                                      total_spins=np.tile(vals["total_spin"], P),
+                                      external_fields=np.tile(vals["external_field"], (P, 1)))
+            self.bead_charges = torch.empty_like(state.q[..., 0], memory_format=torch.contiguous_format)
+            self.bead_dipoles = torch.empty_like(state.q)
+        elif charges is not None:
+            self.system_inputs["total_charges"] = np.tile(np.asarray(charges, dtype=np.float64), P)
         # system s = p W + w is bead p of walker w: tiling the walker rows over the beads gives each bead its walker's;
         # a per-atom feature (#431) has one row per atom of the walkers (state order), and row p A + a is bead p's
         from ..embedding import per_atom_names
@@ -282,9 +306,9 @@ class BeadForces:
         n = s1 - s0
         edges, kw = graph_inputs(self.tm, p["graph"], p["species"], p["system32"], p["cells"], n,
                                  own=len(self.parts) == 1)
-        if getattr(self.tm, "dispersion", None) is not None:
-            kw.update(cells=p["cells"], pbc=p["pbc"],
-                      total_charges=None if self.charges is None else self.charges[s0:s1])
+        if self.polar or getattr(self.tm, "dispersion", None) is not None:
+            kw.update(cells=p["cells"], pbc=p["pbc"])
+            kw.update({k: v[s0:s1] for k, v in self.system_inputs.items()})
         if self.features:
             kw["features"] = {k: v[r0:r1] if k in self.per_atom else v[s0:s1] for k, v in self.features.items()}
         res = self.tm.compute_torch(x[r0:r1].contiguous(), p["species"], p["system32"], *edges, n,
@@ -327,6 +351,9 @@ class BeadForces:
                 self.retries += 1
                 continue
             (s0, s1), (r0, r1) = p["s"], p["r"]
+            if self.polar:
+                self.bead_charges.view(-1)[r0:r1] = res["charges"]
+                self.bead_dipoles.view(-1, 3)[r0:r1] = res["dipoles"]
             energy[s0:s1] = res["energy"]
             forces[r0:r1] = res["forces"]
             if virial:
@@ -334,6 +361,15 @@ class BeadForces:
             i += 1
         return (energy.view(self.P, self.W), forces.view(self.P, self.A, 3),
                 None if W is None else W.view(self.P, self.W, 3, 3))
+
+
+    def centroid_dipole(self, state):
+        """Mean of the bead total dipoles in e Angstrom on the continuous path's polarization branch."""
+        moments = (self.bead_dipoles + self.bead_charges[..., None] * state.q).mean(0)
+        # Separate reductions give the same ordering for a walker alone or beside other walkers.
+        import torch
+
+        return torch.stack([moments[a:b].sum(0) for a, b in zip(state.offsets[:-1], state.offsets[1:])])
 
 
 class Contraction:
@@ -375,6 +411,10 @@ class Contraction:
             inputs = select_features(driver_features(model, structures), slice(None)) or {}
             if inputs:
                 record[role + "_features"] = {k: array_digest(v) for k, v in inputs.items()}
+            if getattr(model, "is_polar", False):
+                from ..polar import inputs_from_atoms
+
+                record[role + "_polar"] = {k: array_digest(v) for k, v in inputs_from_atoms(structures).items()}
             disp = getattr(model, "dispersion", None)
             if disp is not None:
                 charges = _dispersion_charges(model, structures)
@@ -421,6 +461,7 @@ class ContractedForces:
                                        image=None if state.image is None else state.image.clone())
         self.full = BeadForces(full, self.st2, **options, **(full_inputs or {}))
         self.fast = BeadForces(_twin(self.main.tm), self.st2, **options, **(base_inputs or {}))
+        self.polar = self.main.polar or self.full.polar
         self.energy, self.forces = self.main.energy, self.main.forces  # the driver's views (rewritten each call)
 
     @property
@@ -434,6 +475,11 @@ class ContractedForces:
     @property
     def n_parts(self):
         return self.main.n_parts + self.full.n_parts + self.fast.n_parts
+
+    def centroid_dipole(self, state):
+        """Dipole consistent with the split potential: base on P beads, plus full minus base on P2."""
+        dipole = self.main.centroid_dipole(state) - self.fast.centroid_dipole(self.st2) if self.main.polar else 0
+        return dipole + self.full.centroid_dipole(self.st2) if self.full.polar else dipole
 
     def _follow(self, state):
         self.st2.q.copy_(contract(self.T, state.q, self.blocks))

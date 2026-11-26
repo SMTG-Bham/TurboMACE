@@ -163,7 +163,7 @@ FEATURES = (
         cpu=_c("yes"), cuda=_c("yes"),
         hip=_c("no", "`NotImplementedError`: not qualified on AMD (#269)",
                _src("python/turbomace/pimd/forces.py", "path-integral runs do not support HIP models yet")),
-        metal=_c("yes", "state on the host; polar models rejected on every backend"))),
+        metal=_c("yes", "state on the host"))),
     dict(id="vibrations", group="frontends", label="Vibrations and phonons", cells=dict(
         cpu=_c("yes"), cuda=_c("yes"), hip=_c("yes", "host-batched forces"), metal=_c("yes"))),
     dict(id="vibrations_constraints", group="frontends",
