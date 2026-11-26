@@ -29,6 +29,12 @@ window, so a plain swap needs only the restraints, ``D = -beta [B_a(x_b) + B_b(x
 ``B_w(x) = kappa_w/2 (r(x) - at_w)^2`` of the centroid distance or the generated PLUMED proton-transfer coordinate.
 The selected paths are evaluated with their own bias before recording a frame or committing a PLUMED update.
 
+**Isotropic pressure.** The volume moves with its path at the shared external pressure ``p0``. On a temperature
+ladder the log acceptance gains ``(beta_a - beta_b) * p0 * (V_a - V_b)``. The two fractional-centroid volume
+Jacobians cancel when entire configurations of equal atom count swap. At a common temperature the pressure terms
+cancel as well. Frozen components or constrained collective variables require a shared surface within each group.
+Internal-mode scaling preserves the centroid and the momentum rescaling preserves its tangent plane.
+
 The thermostat's heat absorbs each swap's jump of ``H_P`` (plus ``P B``), so ``conserved`` stays continuous.
 """
 

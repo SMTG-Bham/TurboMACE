@@ -323,16 +323,28 @@ def _exchange_inputs(models, at):
     return record
 
 
-def _exchange_plan(exchange, items, mlist, temps, ids, bias, refused, models, fixed):
-    """``(kind, groups)`` of ``pimd``'s replica exchange (#526): ``"temperature"`` or ``"window"``, and every group's
-    structure ids in ladder order (by temperature, or by window centre)."""
+def _centroid_surfaces(state, mlist, freeze, constraint, fix_com):
+    """Masks and target values the two incoming centroids and their tangent momenta must share."""
+    surfaces = {}
+    if freeze is not None or fix_com is not None:
+        qc = np.split(state.centroid().cpu().numpy(), state.offsets[1:-1])
+        if freeze is not None:
+            masks = [freeze[int(w)] for w in state.walker_ids]
+            surfaces["frozen centroid mask"] = masks
+            surfaces["frozen centroid positions"] = [q[m] for q, m in zip(qc, masks)]
+        if fix_com is not None:
+            surfaces["centroid centre of mass"] = [np.average(q, axis=0, weights=m) for q, m in zip(qc, mlist)]
+    if constraint is not None:
+        surfaces["centroid constraint target"] = [constraint[1][int(w)] for w in state.walker_ids]
+    return surfaces
+
+
+def _exchange_plan(exchange, items, mlist, temps, ids, bias, models, fixed, barostat, surfaces):
+    """Record the groups in ladder order and the physical inputs that exchange must preserve."""
     from .umbrella import _PlumedWindowBias
 
     if not isinstance(exchange, ReplicaExchange):
         raise TypeError(f"exchange must be a turbomace.pimd.ReplicaExchange or None, got {exchange!r}")
-    bad = [name for name, v in refused.items() if v is not None]
-    if bad:
-        raise ValueError(f"replica exchange is not supported with {', '.join(bad)}")
     W = len(items)
     groups = exchange.groups or [list(range(W))]
     if any(not 0 <= i < W for g in groups for i in g):
@@ -344,14 +356,20 @@ def _exchange_plan(exchange, items, mlist, temps, ids, bias, refused, models, fi
         raise ValueError("replica exchange groups need at least two walkers")
     inputs = [_exchange_inputs(models, at) for at in items]
     centres = np.broadcast_to(bias.at, (W,)) if window else None
+    cells = np.array([at.cell.array for at in items])
+    if barostat is not None:  # the volume moves, while the normalized cell shape is fixed
+        cells = cells / np.cbrt(np.abs(np.linalg.det(cells)))[:, None, None]
     out = []
     for g in groups:
         ref = items[g[0]]
         for i in g[1:]:
             a = items[i]
             if (len(a) != len(ref) or not np.array_equal(a.numbers, ref.numbers)
-                    or not np.array_equal(mlist[i], mlist[g[0]]) or not np.array_equal(a.cell.array, ref.cell.array)
-                    or not np.array_equal(a.pbc, ref.pbc)):
+                    or not np.array_equal(mlist[i], mlist[g[0]]) or not np.array_equal(a.pbc, ref.pbc)):
+                raise ValueError("replica exchange needs walkers with the same atoms, masses and cell in a group")
+            if barostat is not None and not np.allclose(cells[i], cells[g[0]], rtol=1e-12, atol=1e-12):
+                raise ValueError("replica exchange with an isotropic barostat needs the same normalized cell shape")
+            if barostat is None and not np.array_equal(cells[i], cells[g[0]]):
                 raise ValueError("replica exchange needs walkers with the same atoms, masses and cell in a group")
             if inputs[i] != inputs[g[0]]:
                 raise ValueError("replica exchange needs identical model inputs (charge, spin, field, head and "
@@ -359,6 +377,9 @@ def _exchange_plan(exchange, items, mlist, temps, ids, bias, refused, models, fi
             if fixed is not None and (not np.array_equal(fixed[i], fixed[g[0]])
                                       or not np.array_equal(a.positions[fixed[i]], ref.positions[fixed[g[0]]])):
                 raise ValueError("replica exchange needs identical fixed coordinate masks and positions in a group")
+            for name, values in surfaces.items():
+                if not np.allclose(values[i], values[g[0]], rtol=0, atol=1e-12):
+                    raise ValueError(f"replica exchange needs the same {name} within each group")
         t = temps[list(g)]
         if window:
             if not np.all(t == t[0]):
@@ -372,6 +393,8 @@ def _exchange_plan(exchange, items, mlist, temps, ids, bias, refused, models, fi
     record = {"interval": exchange.interval, "kind": "window" if window else "temperature", "groups": out}
     if any(inputs):
         record["model_inputs"] = inputs
+    if "frozen centroid positions" in surfaces:
+        record["frozen_centroid_positions"] = array_digest(*surfaces["frozen centroid positions"])
     if fixed is not None:
         record["fixed_positions"] = array_digest(*[at.positions[mask] for at, mask in zip(items, fixed)])
     return record
@@ -605,7 +628,8 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
         :class:`~turbomace.pimd.bias.DistanceRestraint` with one centre per walker). Every ``interval`` steps
         neighbours swap their paths. Generated PLUMED proton-transfer windows support this through
         :func:`~turbomace.pimd.umbrella`. Exchange supports contraction and identical fixed coordinates within a
-        group. Barostats and frozen or constrained centroids require separate runs.
+        group, including identical centroid constraints. An isotropic barostat swaps the cell with the path and
+        includes the pressure-volume work in temperature exchange.
     checkpoint_dir : path, optional
         Write checkpoints and per-walker logs here; if it holds a checkpoint the run resumes from it.
     checkpoint_interval : int
@@ -830,10 +854,9 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
             raise ValueError("the contraction's full model must be on the run's device")
     ex_plan = None
     if exchange is not None:
-        ex_plan = _exchange_plan(exchange, items, mlist, temps, ids, bias,
-                                 dict(barostat=barostat, freeze_centroid=freeze_centroid,
-                                      constrain_centroid=constrain_centroid),
-                                 (("base", tm), ("full", full_tm)), fixed_list)
+        surfaces = _centroid_surfaces(state, mlist, freeze, cons, fix_com)
+        ex_plan = _exchange_plan(exchange, items, mlist, temps, ids, bias, (("base", tm), ("full", full_tm)),
+                                 fixed_list, barostat, surfaces)
     model_record = model_identity(tm)
     if getattr(tm, "is_polar", False):
         from ..polar import inputs_from_atoms
@@ -1804,6 +1827,7 @@ class _Run:
         h_old = self._hamiltonian()
         q0, p0, E0, F0 = st.q.clone(), st.p.clone(), self.E.clone(), self.F.clone()
         W0 = None if self.Wv is None else self.Wv.clone()
+        cells0 = st.cells.clone() if self.baro is not None else None
         kt = st.kt_atom()
         beta = 1.0 / st.kt()
         if kind == "temperature":  # move each path onto its new temperature, then evaluate it there
@@ -1814,9 +1838,15 @@ class _Run:
             st.q.copy_(from_modes(self.C, Q[:, aperm] * scale[..., None], self.blocks))
             p_new = p0[:, aperm] * torch.sqrt(kt / kt[aperm])[None, :, None]
             self._hold(st.q, p_new)
+            if cells0 is not None:
+                st.cells.copy_(cells0[wperm])
+                self.forces.set_cells(st.cells)
             self._evaluate(True)
             v0, v1 = E0.sum(0), self.E.sum(0)
             delta = beta[wa] / self.P * (v0[wa] - v1[wa]) + beta[wb] / self.P * (v0[wb] - v1[wb])
+            if cells0 is not None:
+                pv = (self.baro.pressure * units.GPa) * cells0.det().abs()
+                delta = delta + (beta[wa] - beta[wb]) * (pv[wa] - pv[wb])
         else:  # umbrella windows: the restraints alone decide
             r, at, k = self.bias.window_terms(st)
             cross = 0.5 * (k[wa] * (r[wb] - at[wa]) ** 2 + k[wb] * (r[wa] - at[wb]) ** 2)
@@ -1847,6 +1877,9 @@ class _Run:
         self.F.copy_(torch.where(ka[None, :, None], self.F, F0))
         if W0 is not None:
             self.Wv.copy_(torch.where(kw[None, :, None, None], self.Wv, W0))
+        if cells0 is not None:
+            st.cells.copy_(torch.where(kw[:, None, None], cells0[wperm], cells0))
+            self.forces.set_cells(st.cells)
         self.forces.rebuild(st)  # the lists of the walkers' new (or restored) paths
         if self.forces.polar or self.contraction is not None:
             self._evaluate(False)  # reconstruct multipoles and all contraction levels on the selected paths

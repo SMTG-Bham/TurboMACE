@@ -219,8 +219,7 @@ ASE's `FixCom` in `atoms.constraints` fixes the walker's centroid centre of mass
 momentum is removed, `m_i/M` of it from every bead of atom `i`. Every bead of an atom gets the same shift, so the
 internal modes, and with them the centre of mass's own ring-polymer spread, are untouched. In the thermostat step
 the removal comes before the step's heat is counted, so `conserved` stays exact. Only the centroid is fixed: it stays
-at its input centre of mass to rounding (with replica exchange a walker takes over its partner's path, and with it
-that path's centre of mass).
+at its input centre of mass to rounding. Walkers exchanging paths must share the same fixed centre of mass.
 
 The estimators then describe the motion relative to the centre of mass. `kinetic_cv` and `kinetic_prim` lose the
 centre of mass's `(3/2) kB T`, and each atom's `kinetic_cv_atoms` its mass share `(3/2) kB T m_i/M` (and its
@@ -531,8 +530,12 @@ ladder[0].exchanges            # (attempts, accepted) with the next temperature 
   lists are rebuilt after it.
 - **Compatibility.** Every member of a group must share its physical model inputs, including charge, spin, field,
   head, and atom embeddings. Fixed atoms and Cartesian components must have identical masks and reference positions.
-  Ring-polymer contraction evaluates the selected paths at both bead counts after a proposal. Exchange currently
-  requires fixed cells and free centroids and supports the restraint types above.
+  Frozen centroid masks and coordinates must match, as must the targets for a centroid CV constraint.
+  Ring-polymer contraction evaluates the selected paths at both bead counts after a proposal.
+- **Isotropic pressure.** An isotropic barostat exchanges the whole cell with the path. Replicas must share the
+  same normalized cell shape. On a temperature ladder the log acceptance gains
+  `(beta_a - beta_b) p0 (V_a - V_b)`, with volumes in Å³ and pressure in eV/Å³. At a shared temperature this term
+  vanishes for umbrella windows.
 - **Checked:** on a harmonic ladder (P = 8 and 32, two groups of four temperatures) every temperature's potential
   and `kinetic_cv` are its exact finite-P values, also with Eco springs; eight windows across a double well give the
   same MBAR centroid PMF with and without exchange; without a thermostat `conserved` stays continuous across swaps;

@@ -175,6 +175,7 @@ def test_refusals():
         pimd(h, HarmonicTrap(K), beads=2, steps=1, temperature=[300.0, 330.0], exchange=ReplicaExchange(),
              bias=DistanceRestraint(0, 1, [0.5, 0.6], 1.0))
     periodic = [Atoms("H2", positions=[[1, 1, 1], [1.5, 1, 1]], cell=np.eye(3) * 6, pbc=True) for _ in range(2)]
+    periodic[0].cell[0, 0] += 1  # isotropic pressure cannot change the shape of a walker's cell
     with pytest.raises(ValueError, match="barostat"):
         pimd(periodic, HarmonicTrap(K), beads=2, steps=1, temperature=[300.0, 330.0], exchange=ReplicaExchange(),
              barostat=CentroidBarostat())
@@ -234,6 +235,11 @@ def test_exchange_rejects_different_hamiltonians():
         pimd(h, polar, **kw)
     with pytest.raises(ValueError, match="identical model inputs"):
         pimd(h, HarmonicTrap(1), contraction=Contraction(polar, 1), **kw)
+    multi = HarmonicTrap(1)
+    multi.program = SimpleNamespace(meta={"head": "a", "program_heads": ["a", "b"]})
+    h[0].info["head"] = "b"
+    with pytest.raises(ValueError, match="identical model inputs"):
+        pimd(h, multi, **kw)
     dispersion = HarmonicTrap(1)
     dispersion.dispersion = SimpleNamespace(charges_from_atoms=lambda ats: np.array([a.info["charge"] for a in ats]))
     h[0].info["charge"], h[1].info["charge"] = 0, 1
@@ -300,3 +306,98 @@ def test_each_window_uses_its_own_force_constant(monkeypatch):
         r = pimd(atoms, HarmonicTrap(1), beads=1, steps=1, temperature=300, timestep=1e-4,
                  bias=DistanceRestraint(0, 1, [1.0, 2.0], kappa), exchange=ReplicaExchange(1))
         assert r[0].exchanges == (1, accepted)
+
+
+@pytest.mark.parametrize("freeze", [True, False])
+def test_exchange_stays_on_shared_centroid_surface(freeze):
+    from turbomace.pimd.cv import DistanceCV
+
+    atoms = hydrogens(2, 2)
+    atoms[1].positions[1] *= -1
+    kw = dict(beads=4, temperature=[240, 255], timestep=0.2, seed=2, steps=16, log_interval=1,
+              init="free", trajectory_interval=1, exchange=ReplicaExchange(interval=1))
+    masks = [np.array([[True, False, True], [False, False, False]]) for _ in atoms]
+    cv = DistanceCV([(0, 1)])
+    opt = dict(freeze_centroid=masks) if freeze else dict(constrain_centroid=(cv, [0.6, 0.6]))
+    out = pimd(atoms, HarmonicTrap(1), **kw, **opt)
+    assert out[0].exchanges[1] > 0
+    for a in out:
+        if freeze:
+            np.testing.assert_allclose(a.trajectory[:, 0, ::2], 0.0, atol=1e-12)
+            np.testing.assert_allclose(a.centroid_momenta[:, 0, ::2], 0.0, atol=1e-12)
+        else:
+            np.testing.assert_allclose(cv.value(a.trajectory), 0.6, atol=1e-11)
+            np.testing.assert_allclose((a.centroid_momenta * cv.gradient(a.trajectory)).sum((-1, -2)), 0, atol=1e-12)
+    if freeze:
+        atoms[1].positions[0, 0] = 0.1
+    else:
+        opt["constrain_centroid"] = (cv, [0.6, 0.8])
+    with pytest.raises(ValueError, match="same .*centroid"):
+        pimd(atoms, HarmonicTrap(1), **kw, **opt)
+
+
+@pytest.mark.parametrize("swap", [False, True])
+def test_npt_exchange_uses_pv_and_moves_the_cell(swap, tmp_path):
+    """An ideal gas has no potential-energy difference; only P0*(V_b-V_a) decides these proposals."""
+    atoms = [Atoms("H2", positions=[[1, 1, 1], [2, 1, 1]], cell=np.eye(3) * edge, pbc=True)
+             for edge in ([5, 3] if swap else [3, 5])]
+    kw = dict(beads=4, temperature=[200, 450], timestep=0.1, seed=2, log_interval=1,
+              init="free", trajectory_interval=1, barostat=CentroidBarostat(pressure=1, compressibility=0.02))
+    ctrl = pimd(atoms, HarmonicTrap(0), steps=1, **kw)
+    ex = ReplicaExchange(interval=1)
+    actual = pimd(atoms, HarmonicTrap(0), steps=1, exchange=ex, **kw)
+    assert actual[0].exchanges == (1, int(swap))
+    for a, source in zip(actual, ctrl[::-1] if swap else ctrl):
+        np.testing.assert_array_equal(a.trajectory_cells[-1], source.trajectory_cells[-1])
+        np.testing.assert_allclose(a.trajectory[-1], source.trajectory[-1], atol=1e-12)
+        assert a.log["volume"][-1] == pytest.approx(np.linalg.det(a.trajectory_cells[-1]))
+    full = pimd(atoms, HarmonicTrap(0), steps=10, exchange=ex, **kw)
+    pimd(atoms, HarmonicTrap(0), steps=4, exchange=ex, checkpoint_dir=tmp_path, **kw)
+    resumed = pimd(atoms, HarmonicTrap(0), steps=10, exchange=ex, checkpoint_dir=tmp_path, **kw)
+    for r, f in zip(resumed, full):
+        np.testing.assert_array_equal(r.beads, f.beads)
+        np.testing.assert_array_equal(r.trajectory_cells, f.trajectory_cells)
+        np.testing.assert_array_equal(r.log, f.log)
+
+
+def test_npt_umbrella_carries_the_cell_for_minimum_images():
+    """A restraint across a box boundary uses the incoming cell for the accepted window's force and virial."""
+    atoms = [Atoms("H2", positions=[[0.2, 0, 0], [edge - r + 0.2, 0, 0]], cell=np.eye(3) * edge, pbc=True)
+             for edge, r in [(5.0, 1.5), (3.0, 0.5)]]
+    kw = dict(beads=2, temperature=250, timestep=0.05, seed=11, log_interval=1, trajectory_interval=1,
+              barostat=CentroidBarostat(pressure=0.5, compressibility=0.03))
+    centres, k = [0.5, 1.5], [3, 6]
+    ctrl = pimd(atoms, HarmonicTrap(0), steps=1, bias=DistanceRestraint(0, 1, centres, k, pbc=True), **kw)
+    res = pimd(atoms, HarmonicTrap(0), steps=3, bias=DistanceRestraint(0, 1, centres, k, pbc=True),
+               exchange=ReplicaExchange(1), **kw)
+    assert res[0].exchanges == (2, 1)
+    for i, r in enumerate(res):
+        np.testing.assert_array_equal(r.trajectory_cells[1], ctrl[1 - i].trajectory_cells[-1])
+        d = r.trajectory[:, 1] - r.trajectory[:, 0]
+        frac = np.einsum("fi,fij->fj", d, np.linalg.inv(r.trajectory_cells))
+        d -= np.einsum("fi,fij->fj", np.rint(frac), r.trajectory_cells)
+        bias = 0.5 * k[i] * (np.linalg.norm(d, axis=1) - centres[i]) ** 2
+        np.testing.assert_allclose(r.log["bias"], bias, atol=2e-14)
+
+
+def test_npt_ladder_ideal_gas_volumes():
+    """At each temperature a finite ideal gas has V ~ Gamma(N+1, kBT/p0); groups are independent replicates."""
+    rng = np.random.default_rng(52)
+    n, pairs, p0 = 3, 16, 0.1
+    temps = [240, 360] * pairs
+    atoms = []
+    for t in temps:
+        edge = rng.gamma(n + 1, units.kB * t / (p0 * units.GPa)) ** (1 / 3)
+        atoms.append(Atoms("H" * n, positions=rng.random((n, 3)) * edge, cell=np.eye(3) * edge, pbc=True))
+    groups = [[i, i + 1] for i in range(0, len(atoms), 2)]
+    run = pimd(atoms, HarmonicTrap(0), beads=2, temperature=temps, steps=600, timestep=0.4, log_interval=2,
+               exchange=ReplicaExchange(2, groups), barostat=CentroidBarostat(p0, compressibility=1 / p0, tau=10),
+               init="free", seed=64)
+    assert 0 < sum(r.exchanges[1] for r in run) < sum(r.exchanges[0] for r in run)
+    for i, t in enumerate(temps[:2]):
+        scale = units.kB * t / (p0 * units.GPa)
+        vol = np.stack([r.log["volume"] for r in run[i::2]])
+        for samples, exact in [(vol, (n + 1) * scale), ((vol - (n + 1) * scale) ** 2, (n + 1) * scale ** 2)]:
+            means = samples.mean(axis=1)
+            se = np.std(means, ddof=1) / np.sqrt(pairs)
+            assert abs(means.mean() - exact) < 4 * se, (t, means.mean(), exact, se)
