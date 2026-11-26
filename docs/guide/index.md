@@ -42,6 +42,7 @@ md
 pimd
 crystal-free-energy
 pimd-coarse-graining
+piglet
 vibrations
 constraints
 dispersion

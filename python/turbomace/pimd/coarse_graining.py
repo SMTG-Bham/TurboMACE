@@ -71,6 +71,8 @@ def export_centroid_forces(path, results, model, *, discard=0.0, chunk=32):
             for r in ([results] if isinstance(results, PIMDResult) else results):
                 if r.failed or r.trajectory is None or r.centroid_forces is None:
                     raise ValueError("export needs successful PIMD walkers with trajectory frames")
+                if (r.config.get("thermostat") or {}).get("type") == "PIGLET":
+                    raise ValueError("centroid force matching needs canonically sampled paths")
                 if r.config.get("path_integral", "trotter") not in ("trotter", "eco"):
                     raise ValueError("centroid force export needs bead-averaged physical forces (Trotter or Eco)")
                 cfg = r.config
@@ -119,6 +121,8 @@ def replica_force_series(result, model, weights, *, replica=0):
     cfg = result.config
     if result.failed or result.trajectory is None or result.trajectory.ndim != 4:
         raise ValueError("replica_force_series needs a successful run with beads_in_trajectory=True")
+    if (cfg.get("thermostat") or {}).get("type") == "PIGLET":
+        raise ValueError("single-replica labels need canonically sampled paths")
     if cfg.get("path_integral", "trotter") != "trotter" or any(cfg.get(k) is not None for k in (
             "bias", "fixed", "fix_com", "contraction", "freeze_centroid", "constrain_centroid")):
         raise ValueError("single-replica labels need unconstrained, unbiased, full-bead Trotter sampling")

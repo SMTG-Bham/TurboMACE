@@ -299,6 +299,9 @@ def rpmd(atoms, model, beads: int, temperature: float = 300.0, trajectories: int
                 "barostat", "exchange"):
         if key in pimd_kwargs:
             raise ValueError(f"rpmd does not accept {key!r}")
+    from .gle import require_canonical
+
+    require_canonical(prep_thermostat, "rpmd")
     check_trotter("rpmd", pimd_kwargs)
     if method not in ("rpmd", "trpmd"):
         raise ValueError(f"method must be 'rpmd' or 'trpmd', got {method!r}")

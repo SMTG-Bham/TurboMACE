@@ -46,6 +46,7 @@ from .normal_modes import (FREE_RING_SCHEMES, free_ring_coefficients, free_ring_
                            transform)
 from .state import RingPolymerState, resolve_masses
 from .suzuki_chin import SuzukiChinForces
+from .gle import ModeGLE, PIGLET
 from .thermostats import PILE, check_thermostat, mode_frequencies
 
 __all__ = ["LOG_DTYPE", "LOG_NPT_DTYPE", "LOG_STRESS_DTYPE", "PIMDFrame", "PIMDResult", "PIMDStats", "pimd", "read_log",
@@ -176,6 +177,8 @@ class PIMDResult:
             return mean_and_error(rows[name])
         if reweight != "ti":
             raise ValueError(f"reweight is None or 'ti', not {reweight!r}")
+        if (self.config.get("thermostat") or {}).get("type") == "PIGLET":
+            raise ValueError("Takahashi-Imada reweighting needs canonical path sampling")
         scheme = self.config.get("path_integral", "trotter")
         if scheme != "trotter":
             raise ValueError(f"Takahashi-Imada reweighting is derived for the Trotter path integral; this run used "
@@ -499,7 +502,7 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
         fs.
     steps : int
         Total steps; a restart continues up to this step.
-    thermostat : PILE or None
+    thermostat : PILE, PIGLET or None
         PILE-L (default ``PILE(tau=100)``, tau in fs) or ``None`` for constant ``H_P``.
     masses : None, dict or sequence of arrays
         ``None``: ``atoms.get_masses()`` (honours ``atoms.set_masses``); ``{symbol or Z: amu}``: isotope masses by
@@ -646,7 +649,7 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
         ``FixCom`` on a single atom, with fixed atoms, a barostat, ``freeze_centroid`` or ``constrain_centroid``,
         or on some walkers of a replica exchange only.
     TypeError
-        For a ``thermostat`` that is not :class:`PILE` or ``None``, a ``bias`` that is not a
+        For an unsupported ``thermostat``, a ``bias`` that is not a
         :class:`~turbomace.pimd.bias.CentroidBias`, a ``barostat`` that is not a
         :class:`~turbomace.pimd.CentroidBarostat`, a ``beads_in_trajectory``, ``return_stats``,
         ``kinetic_cv_tensors`` or ``log_stress`` that is not a boolean, or a ``constrain_centroid`` variable that is
@@ -694,6 +697,13 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
     dev = torch.device(tm.device) if tm.is_cuda else torch.device("cpu")
     W = len(items)
     temps = _temperatures(temperature, W)
+    if isinstance(thermostat, PIGLET):
+        if thermostat.A.shape[0] != beads or not np.all(temps == thermostat.temperature):
+            raise ValueError("PIGLET fit must match the number of beads and physical temperature of every walker")
+        if (path_integral != "trotter" or fixed_list is not None or com_list is not None or freeze_centroid is not None
+                or constrain_centroid is not None or barostat is not None or exchange is not None or bias is not None
+                or hma is not None or contraction is not None):
+            raise ValueError("PIGLET fits apply to unconstrained, unbiased fixed-cell Trotter static sampling")
     ids = np.arange(W) if structure_ids is None else np.asarray(structure_ids, dtype=np.int64)
     pbc = []
     for i, at in enumerate(items):
@@ -1048,8 +1058,13 @@ class _Run:
         self.coeff_half = free_ring_coefficients(self.omega, st.masses, 0.5 * self.dt, self.config.free_ring) \
             if self.bcocb else None
         self.keys = hashed_keys(mode_keys(_atom_ids(st), st.local, self.P, st.device))
-        self.ocoeff = None if self.thermostat is None else self.thermostat.coefficients(
-            self.omega, st.masses, st.kt_atom(), self.P, self.dt if self.bcocb else 0.5 * self.dt)
+        delta = self.dt if self.bcocb else 0.5 * self.dt
+        self.gle = None
+        self.ocoeff = None
+        if isinstance(self.thermostat, PIGLET):
+            self.gle = ModeGLE(self.thermostat, st, delta / units.fs)
+        elif self.thermostat is not None:
+            self.ocoeff = self.thermostat.coefficients(self.omega, st.masses, st.kt_atom(), self.P, delta)
         self.half_inv_mass = 0.5 / st.masses
         self.gterms = None  # PILE-G (#530)
         if self.thermostat is not None and self.thermostat.rescales:
@@ -1098,16 +1113,21 @@ class _Run:
         Wv = None if self.Wv is None else self.Wv[:, widx]
         Sb = None if self.Sb is None else self.Sb[widx]
         sc_odd = None if self.sc is None else self.sc.odd_force[:, aidx]
+        aux = None if self.gle is None else self.gle.aux[:, aidx]
         if self.bias is not None:
             self.bias.drop(bad_walkers)
         self.state = st.select(keep)
         self.heat = heat
+        if not keep and self.gle is not None:
+            self.gle.aux = aux
         if keep:
             self._setup()
             self.E.copy_(E)
             self.F.copy_(F)
             self.Fb.copy_(Fb)
             self.B = B
+            if aux is not None:
+                self.gle.aux.copy_(aux)
             if sc_odd is not None:
                 self.sc.odd_force.copy_(sc_odd)
             if Wv is not None:
@@ -1117,12 +1137,17 @@ class _Run:
 
     # ------------------------------------------------------------------ the half steps (captured on CUDA)
     def _o_fn(self, p, heat, counter):
-        c, sigma = self.ocoeff
         Pm = to_modes(self.C, p, self.blocks)
         heat.addcmul_((Pm * Pm).sum(-1).sum(0), self.half_inv_mass)  # kinetic energy before ...
         tag = counter_tag(self.seedtag, counter)
         xi = normals_tagged(self.keys, tag, THERMOSTAT)
-        Pm.mul_(c).addcmul_(xi, sigma)
+        if self.gle is None:
+            c, sigma = self.ocoeff
+            Pm.mul_(c).addcmul_(xi, sigma)
+        else:
+            heat.add_(self.gle.aux_kinetic())
+            Pm = self.gle.apply(Pm, xi, self.keys, tag)
+            heat.sub_(self.gle.aux_kinetic())
         if self.gterms is not None:
             self._rescale_centroid(Pm, xi)
         if self.free is not None:
@@ -1159,7 +1184,7 @@ class _Run:
             self._hold(q, p)
             if mg is not None:
                 self._cv_shake(q, p, mg)
-            if self.ocoeff is not None:
+            if self.thermostat is not None:
                 self._o_fn(p, heat, 2 * n_t)
             if self.fmask is not None:
                 p.sub_(self.fmask * p.mean(0))
@@ -1169,7 +1194,7 @@ class _Run:
             if mg is not None:
                 self._cv_shake(q, p, mg)
             return
-        if self.ocoeff is not None:
+        if self.thermostat is not None:
             self._o_fn(p, heat, 2 * n_t)
         p.add_(F, alpha=self.h)
         if self.bias is not None:
@@ -1240,7 +1265,7 @@ class _Run:
         if self.free is not None:
             p.mul_(self.free)  # before the O step counts the kinetic energy
         self._no_com(p)
-        if self.ocoeff is not None:
+        if self.thermostat is not None:
             self._o_fn(p, heat, 2 * n_t + 1)
         if self.fmask is not None:
             p.sub_(self.fmask * p.mean(0))
@@ -1277,6 +1302,8 @@ class _Run:
 
     def _written(self):
         """What the half steps write besides their arguments: a barostat's cells and the force adapter's copy."""
+        if self.gle is not None:
+            return (self.gle.aux,)
         return () if self.baro is None else (self.state.cells, self.forces.cells)
 
     def _pre(self):
@@ -1372,8 +1399,11 @@ class _Run:
             sd[0] = 0.0
             Q.addcmul_(xi, sd[..., None])
             st.q.copy_(from_modes(self.C, Q, self.blocks))
-        Pm = normals(self.keys, self.config.seed, INIT_MOMENTA, 0, hashed=True) * \
-            torch.sqrt(m * self.P * kt)[None, :, None]
+        xi = normals(self.keys, self.config.seed, INIT_MOMENTA, 0, hashed=True)
+        if self.gle is None:
+            Pm = xi * torch.sqrt(m * self.P * kt)[None, :, None]
+        else:
+            Pm = self.gle.initialise(xi, self.keys, counter_tag(self.seedtag, self.n_t - 1))
         st.p.copy_(from_modes(self.C, Pm, self.blocks))
         self._hold(st.q, st.p)
         self._no_com(st.p)
@@ -1423,6 +1453,8 @@ class _Run:
         for wid, step in failed.items():  # their last paths, if the checkpoint has them (#96)
             self.failed[wid] = (step, arrays.get(f"failed_q_{wid}"), arrays.get(f"failed_p_{wid}"))
         self._setup()
+        if self.gle is not None:
+            self.gle.aux.copy_(torch.as_tensor(arrays["gle_aux"], device=dev))
         self.heat_atom_base = torch.as_tensor(arrays["heat_base"], device=dev)
         self.heat_atom = torch.as_tensor(arrays["heat_atom"], device=dev)
         self.E.copy_(torch.as_tensor(arrays["energy"], device=dev))
@@ -1477,6 +1509,8 @@ class _Run:
                              volume=None if self.baro is None else self.state.cells.det().abs())
             if self.sc is not None:
                 self.sc.log_estimators(self.state, est, self.E, self.F)
+            if self.gle is not None:
+                est["conserved"] += self.state.walker_sum(self.gle.aux_kinetic())
             out.append((n, "log", est) + ((self.state.centroid(),) if self.callback is not None else ()))
         if cfg.trajectory_interval and n % cfg.trajectory_interval == 0:
             st = self.state
@@ -1602,6 +1636,8 @@ class _Run:
                   "temperature": st.temperature, "energy": self.E, "forces": self.F, "heat": self.heat,
                   "heat_base": self.heat_atom_base, "heat_atom": self.heat_atom,
                   "bias_energy": self.B, "bias_forces": self.Fb}
+        if self.gle is not None:
+            arrays["gle_aux"] = self.gle.aux
         if self.sc is not None:
             arrays["sc_odd_force"] = self.sc.odd_force
         if self.virial:
@@ -1822,7 +1858,8 @@ class _Run:
     def _snapshot_tensors(self):
         """What a chunk undoes: positions, momenta, heat and, with a barostat, the cells."""
         st = self.state
-        return (st.q, st.p, self.heat_atom) + ((st.cells,) if self.baro is not None else ())
+        return ((st.q, st.p, self.heat_atom) + ((st.cells,) if self.baro is not None else ())
+                + ((self.gle.aux,) if self.gle is not None else ()))
 
     def _chunk(self, k):
         """``k`` steps with one host sync (see the class docstring)."""

@@ -96,14 +96,20 @@ def thermostat_from_dict(d):
         return None
     d = dict(d)
     name = d.pop("type", None)
+    if name == "PIGLET":
+        from .gle import PIGLET
+
+        return PIGLET(**d)
     if name != "PILE":
         raise ValueError(f"unknown path-integral thermostat {name!r}")
     return PILE(**d)
 
 
 def check_thermostat(thermostat):
-    if thermostat is not None and not isinstance(thermostat, PILE):
-        raise TypeError(f"thermostat must be a turbomace.pimd.PILE or None, got {thermostat!r}")
+    from .gle import PIGLET
+
+    if thermostat is not None and not isinstance(thermostat, (PILE, PIGLET)):
+        raise TypeError(f"thermostat must be PILE, PIGLET or None, got {thermostat!r}")
     return thermostat
 
 

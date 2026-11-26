@@ -183,6 +183,9 @@ def isotope_free_energy(atoms, model, masses, beads: int, temperature: float = 3
     for key in ("bias", "checkpoint_dir", "structure_ids", "structures", "barostat", "exchange"):
         if key in pimd_kwargs:
             raise ValueError(f"isotope_free_energy does not accept {key!r}")
+    from .gle import require_canonical
+
+    require_canonical(pimd_kwargs.get("thermostat"), "isotope_free_energy")
     _refuse_com(atoms, "isotope_free_energy")
     if int(points) < 1 or int(replicas) < 1:
         raise ValueError("points and replicas must be positive")
@@ -373,6 +376,9 @@ def quantum_excess_free_energy(atoms, model, beads: int, temperature: float = 30
     for key in ("bias", "checkpoint_dir", "structure_ids", "structures", "barostat", "initial_masses", "exchange"):
         if key in pimd_kwargs:
             raise ValueError(f"quantum_excess_free_energy does not accept {key!r}")
+    from .gle import require_canonical
+
+    require_canonical(pimd_kwargs.get("thermostat"), "quantum_excess_free_energy")
     _refuse_com(atoms, "quantum_excess_free_energy")
     if int(points) < 1 or int(replicas) < 1:
         raise ValueError("points and replicas must be positive")
@@ -483,6 +489,9 @@ def isotope_fep(atoms, model, masses, beads: int, temperature: float = 300.0, re
             raise ValueError(f"isotope_fep does not accept {key!r}")
     if pimd_kwargs.get("path_integral") == "suzuki-chin":
         raise ValueError("isotope_fep does not include the Suzuki-Chin force-squared perturbation")
+    from .gle import require_canonical
+
+    require_canonical(pimd_kwargs.get("thermostat"), "isotope_fep")
     _refuse_com(atoms, "isotope_fep")
     if int(replicas) < 1:
         raise ValueError("replicas must be positive")

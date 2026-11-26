@@ -169,6 +169,9 @@ def rpmd_rate(atoms, model, atom=None, axis=None, x_reactant: float = None, x_ba
             raise ValueError(f"rpmd_rate does not accept {key!r}")
     from .rpmd import check_trotter
 
+    from .gle import require_canonical
+
+    require_canonical(thermostat, "rpmd_rate")
     check_trotter("rpmd_rate", pimd_kwargs)
     if atoms.constraints:
         raise ValueError("rpmd_rate does not support fixed atoms or other constraints (atoms.constraints); remove them "
