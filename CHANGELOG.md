@@ -1,5 +1,11 @@
 # Changelog
 
+Unreleased (PIMD, #47). `isotope_fep(method="both")` evaluates scaled-coordinate and thermodynamic
+estimators on shared paths and reports their paired uncertainty and evaluation costs. Crystal Gibbs
+grids can be compared per molecule across polymorphs. Water and ice bead sweeps support prepared
+periodic structures, checkpoint continuation and two Trotter reference counts. The i-PI benchmark
+reports projected wall time to a target kinetic-energy uncertainty.
+
 Unreleased (PIMD, #47). Polar TRPMD retains correct centroid correlations when saving full beads.
 Molecular instanton splittings support free rotation at $J=0$. Replica exchange keeps its acceptance
 decisions on the device. Saved umbrella windows support heavy-isotope MBAR reweighting and QTST rate
