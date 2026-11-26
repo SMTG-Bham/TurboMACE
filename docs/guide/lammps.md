@@ -3,7 +3,9 @@
 `pair_style turbomace` runs a TurboMACE model inside [LAMMPS](https://www.lammps.org), on NVIDIA
 GPUs (one GPU per MPI rank), on CPUs, or on the Apple GPU of a Mac (Metal, one MPI rank). LAMMPS does what it always does (domain decomposition,
 neighbour lists, integration, fixes, output); the pair style evaluates each rank's atoms with the
-TurboMACE engine. It reads `.tmace` files directly and does not need Python at run time.
+TurboMACE engine. It reads `.tmace` files directly and does not need Python at run time. It takes single-head files
+only: export a multihead model with `turbomace-export --head NAME` (without it every head goes into one file, #549,
+which the pair style refuses).
 
 ```text
 plugin       load /path/to/turbomaceplugin.so
