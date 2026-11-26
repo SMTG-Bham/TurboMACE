@@ -184,11 +184,13 @@ last field step), with every evaluation:
 | `charges` | `(N,)` | e | `charges` |
 | `dipoles` | `(N, 3)`, Cartesian | e Angstrom | `density_coefficients[:, [3, 1, 2]]` (stored as `[q, p_y, p_z, p_x]`) |
 | `dipole` | `(S, 3)` (`(3,)` for one structure in `compute`) | e Angstrom | `dipole` |
+| `spins` | `(N,)` | e | `spins` (up minus down charge, #511) |
+| `spin_charge_density` | `(N, 2, w)`: the two spin channels, each `[q, p_y, p_z, p_x]` (`w = 1` for charge-only models) | e, e Angstrom | `spin_charge_density` |
 
 `dipole` is each structure's `sum_i (q_i r_i + p_i)` with the positions as given (not wrapped into the cell), as
 mace-torch computes it, so for a charged structure it depends on the origin. Charge-only models (multipoles
 l = 0) return zero atomic dipoles. `compute`, `compute_graph` and `compute_torch` (device tensors on CUDA) return
-all three, and so does the torch-sim model in its output dict on every call (#477); the ASE calculator stores
+all of them, and so does the torch-sim model in its output dict on every call (#477); the ASE calculator stores
 `charges` and `dipole`, so `atoms.get_charges()` and `atoms.get_dipole_moment()` work:
 
 ```python

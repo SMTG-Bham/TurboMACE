@@ -493,11 +493,16 @@ class TurboMACE:
         self.head = self.meta.get("head", self.available_heads[0])
         self._head_cache = None
         # polar models: the total multipoles per atom (charges, dipoles) are read back after every call
-        self._rho_id = None
+        self._rho_id = self._spin_id = None
         if self.is_polar:
             self._rho_id = self.value_ids[self.meta["polar"]["rho"]]
             self.engine.add_output(self._rho_id)
             self._rho_dipoles = self.engine.value_width(self._rho_id) >= 4
+            # the spin-resolved multipoles (two channels of [q, p_y, p_z, p_x]), for spins and spin_charge_density (#511)
+            self._spin_id = self.value_ids.get(self.meta["polar"].get("charges", ""))
+            if self._spin_id is not None:
+                self.engine.add_output(self._spin_id)
+                self._spin_width = int(self.engine.value_width(self._spin_id))
         # joint embedding with per-system features only: the engine gathers one row per system to the atoms, and
         # the last rows are reused while the features do not change (#23; TM_EMB_SYSTEM=0: per-atom rows, A/B)
         from .embedding import per_system
@@ -1096,6 +1101,10 @@ class TurboMACE:
                 Polar models only: atomic charges ``(N,)`` in e, atomic dipoles ``(N, 3)`` and the total
                 dipole ``sum_i (q_i r_i + p_i)`` of each system ``(n_systems, 3)`` in e Angstrom, with the
                 positions as given (mace-torch's ``charges``, ``density_coefficients`` and ``dipole``).
+            ``"spins"``, ``"spin_charge_density"``
+                Polar models only (#511): the atomic spin (up minus down charge, ``(N,)``, e) and each spin
+                channel's multipoles ``(N, 2, w)`` (``[q, p_y, p_z, p_x]`` per channel), mace-torch's ``spins`` and
+                ``spin_charge_density``.
 
         Raises
         ------
@@ -1335,6 +1344,7 @@ class TurboMACE:
             q, p = torch.from_numpy(q), torch.from_numpy(p)
             out = {"charges": q, "dipoles": p, "dipole": torch.from_numpy(
                 _system_sums(torch.addcmul(p, q[:, None], pos).numpy(), sys_.numpy(), S))}
+            out.update({k: torch.from_numpy(v) for k, v in self._spin_outputs(N).items()})
             if positions.device.type == "mps":
                 out = {k: v.to(device=positions.device, dtype=positions.dtype) for k, v in out.items()}
             return out
@@ -1349,7 +1359,12 @@ class TurboMACE:
             p = torch.zeros((N, 3), **f64)
         moments = torch.addcmul(p, q[:, None], positions)
         self.engine.system_sums_ptr(moments.data_ptr(), 3, D.data_ptr(), stream)  # deterministic, unlike index_add_
-        return {"charges": q, "dipoles": p, "dipole": D}
+        out = {"charges": q, "dipoles": p, "dipole": D}
+        if self._spin_id is not None:  # (#511)
+            scd = torch.empty((N, 2, self._spin_width // 2), **f64)
+            self.engine.node_output_ptr(self._spin_id, scd.data_ptr(), stream, list(range(self._spin_width)))
+            out.update(spins=scd[:, 0, 0] - scd[:, 1, 0], spin_charge_density=scd)
+        return out
 
     def _polar_multipoles(self, N):
         """CPU engines: charges ``(N,)`` and Cartesian atomic dipoles ``(N, 3)`` of the last call (NumPy)."""
@@ -1359,6 +1374,16 @@ class TurboMACE:
         if self._rho_dipoles:
             self.engine.node_output(self._rho_id, p, _DIPOLE_COLS)
         return q, p
+
+    def _spin_outputs(self, N):
+        """CPU engines: ``spins`` ``(N,)`` (up minus down charge) and ``spin_charge_density`` ``(N, 2, w)`` (each spin
+        channel's multipoles ``[q, p_y, p_z, p_x]``, mace-torch's layout) of the last call (#511); empty without them."""
+        if self._spin_id is None:
+            return {}
+        scd = np.empty((N, self._spin_width))
+        self.engine.node_output(self._spin_id, scd, list(range(self._spin_width)))
+        scd = scd.reshape(N, 2, self._spin_width // 2)
+        return {"spins": scd[:, 0, 0] - scd[:, 1, 0], "spin_charge_density": scd}
 
     def _check_atom_virial(self):
         """Raise unless this model can return per-atom virials (``atom_virial=True``, #477)."""
@@ -1437,8 +1462,9 @@ class TurboMACE:
             ``"atom_virial"``
                 Shape ``(N, 3, 3)``, eV (only if ``atom_virial``): each atom's share of ``"dE_dstrain"``, as in
                 :meth:`compute_torch`.
-            ``"charges"``, ``"dipoles"``, ``"dipole"``
-                Polar models: atomic charges, atomic dipoles and total dipoles, as in :meth:`compute_torch`.
+            ``"charges"``, ``"dipoles"``, ``"dipole"``, ``"spins"``, ``"spin_charge_density"``
+                Polar models: atomic charges, atomic dipoles, total dipoles and the spin outputs (#511), as in
+                :meth:`compute_torch`.
 
         Raises
         ------
@@ -1534,7 +1560,8 @@ class TurboMACE:
         if self.is_polar:
             q, p = self._polar_multipoles(N)
             out.update(charges=q, dipoles=p,
-                       dipole=_system_sums(q[:, None] * _f64(g.positions).reshape(-1, 3) + p, g.system, S))
+                       dipole=_system_sums(q[:, None] * _f64(g.positions).reshape(-1, 3) + p, g.system, S),
+                       **self._spin_outputs(N))
         return out
 
     def _io(self):
@@ -1678,6 +1705,10 @@ class TurboMACE:
                 Polar models only: atomic charges ``(N,)`` in e, atomic dipoles ``(N, 3)`` and the total dipole
                 ``sum_i (q_i r_i + p_i)`` of each structure ``(B, 3)`` (``(3,)`` for a single structure) in
                 e Angstrom, from the positions as given.
+            ``"spins"``, ``"spin_charge_density"``
+                Polar models only (#511): the atomic spin ``(N,)`` (up minus down charge, e) and each spin channel's
+                multipoles ``(N, 2, w)`` (``[q, p_y, p_z, p_x]`` per channel; mace-torch's ``spins`` and
+                ``spin_charge_density``).
 
         Polar models read ``total_charge`` (or ``charge``), ``total_spin`` (or ``spin``, the multiplicity) and
         ``external_field`` from ``atoms.info`` (see :mod:`turbomace.polar`).
@@ -1820,7 +1851,7 @@ class TurboMACE:
             # system permutation. Empty structures own an empty slice.
             offsets = np.zeros(len(original_atoms) + 1, dtype=np.int64)
             np.cumsum([len(atoms) for atoms in original_atoms], out=offsets[1:])
-            for key in ("forces", "node_energy", "charges", "dipoles"):  # per atom (charges, dipoles: polar models)
+            for key in ("forces", "node_energy", "charges", "dipoles", "spins", "spin_charge_density"):  # per atom
                 if key not in result:
                     continue
                 grouped, restored, cursor = result[key], np.empty_like(result[key]), 0
@@ -2030,7 +2061,7 @@ class TurboMACE:
                 if vol:
                     st[s] = res["dE_dstrain"][s] / vol
             out["stress"] = st
-        for k in ("charges", "dipoles", "dipole", "atom_virial"):  # polar models; atom_virial when asked (#477)
+        for k in ("charges", "dipoles", "dipole", "spins", "spin_charge_density", "atom_virial"):  # polar; #477
             if k in res:
                 out[k] = res[k]
         if single:

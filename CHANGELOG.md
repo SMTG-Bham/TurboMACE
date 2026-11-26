@@ -1,5 +1,12 @@
 # Changelog
 
+Unreleased (#511). Polar models return mace-torch's spin outputs: `spins` (each atom's up minus down charge) and
+`spin_charge_density` (each spin channel's multipoles, `(N, 2, w)` with `[q, p_y, p_z, p_x]` per channel), from
+`compute`, `compute_graph`, `compute_torch` (device tensors on CUDA) and the torch-sim model. The engines keep the
+spin-resolved multipoles to the end of the call (`add_output`). Against mace-torch 0.3.17 within the multipole
+tolerances of the other polar outputs on CPU and CUDA (`tests/parity/test_polar.py` with the polar oracle). The other
+#511 items (GPU timing and tiling, l > 1, MACE-POLAR-1-M/L) are open.
+
 Unreleased (#547). `turbomace.Committee` evaluates several models on the same structures: `compute` returns the
 mean, each member's values (`*_comm`) and the population variance (`*_var`) of the energy, forces, stress and per-atom
 energies, and the per-atom force deviation `force_dev`, on one neighbour graph built at the largest cutoff (CPU and
@@ -29,7 +36,9 @@ or an index) reduces the program to the shared backbone and that head's readouts
 on any device, with the bits of the single-head export of that head (CPU and CUDA, fp64 and fp32).
 `turbomace.embedding.available_heads(path)` and `model.available_heads` list the heads, `model.head` is the default
 head, and the ASE calculator, the torch-sim model and the drivers take `head=` with the other load options. A GPU load
-of a multi-head file without `head=` raises and names the heads. The LAMMPS `head` keyword is not done yet.
+of a multi-head file without `head=` raises and names the heads (`MultiGPU.load(path, head=...)` passes it on). The
+LAMMPS `head` keyword is not done yet, and `pair_style turbomace` refuses a multi-head file: for LAMMPS, export a
+multihead model with `--head NAME`.
 
 Unreleased (#474). The drivers take the same load options as the ASE calculator and the torch-sim model. `MD`,
 `Relaxation`, `pimd`, `turbomace.ipi.serve` and `SwapMonteCarlo` accept `device`, `precision`, `radial`,

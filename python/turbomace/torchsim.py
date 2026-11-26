@@ -386,10 +386,10 @@ class TorchSimModel(ModelInterface):
                 (:meth:`~turbomace.model.TurboMACE.compute`'s ``"atom_virial"``) divided by its system's cell
                 volume, so the atoms of a system sum to its ``"stress"`` (ASE's per-atom stress). Zero where
                 ``"stress"`` is.
-            ``"charges"``, ``"dipoles"``, ``"dipole"``
+            ``"charges"``, ``"dipoles"``, ``"dipole"``, ``"spins"``, ``"spin_charge_density"``
                 Polar models only, on every call (the engine reads them back anyway): atomic charges ``(N,)`` in e,
-                atomic dipoles ``(N, 3)`` and the total dipole ``sum_i (q_i r_i + p_i)`` of each system ``(S, 3)``
-                in e Angstrom, as :meth:`~turbomace.model.TurboMACE.compute` returns them.
+                atomic dipoles ``(N, 3)``, the total dipole ``sum_i (q_i r_i + p_i)`` of each system ``(S, 3)``
+                in e Angstrom and the spin outputs (#511), as :meth:`~turbomace.model.TurboMACE.compute` returns them.
 
         Raises
         ------
@@ -484,7 +484,7 @@ class TorchSimModel(ModelInterface):
                 sa = torch.where(rows.view(-1, 1, 1), sa, torch.zeros_like(sa))
             out["stresses"] = sa.to(self._dtype)
         if self._polar:  # (#477) the polar outputs the engine call has read back already, named as compute() names them
-            for k in ("charges", "dipoles", "dipole"):
+            for k in ("charges", "dipoles", "dipole", "spins", "spin_charge_density"):
                 v = res.get(k)
                 if v is not None:
                     out[k] = v.to(self._dtype)
