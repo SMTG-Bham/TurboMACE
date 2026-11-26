@@ -85,3 +85,79 @@ def test_offline_hma_rejects_piglet():
                   trajectory_interval=1, beads_in_trajectory=True)
     with pytest.raises(ValueError, match="canonical thermostat"):
         HMA(ref).analyze(result, tm)
+
+
+def test_finite_bead_quartic_pair_matches_centroid_virial():
+    """Sample the four-bead relative oscillator directly from its finite-P Boltzmann distribution."""
+    from turbomace.pimd.normal_modes import transform
+
+    ref, model = crystal(), PairCrystal(quartic=1.)
+    beads, temperature = 4, 300.
+    kT = units.kB * temperature
+    reduced_mass = 1 / (1 / ref.atoms.get_masses()).sum()
+    nu = frequencies(beads) * beads * kT / units.hbar
+    sigma = np.sqrt(beads * kT / (1. + reduced_mass * nu**2))
+    rng = np.random.default_rng(402)
+    modes = rng.normal(size=(10000, beads, 3)) * sigma[None, :, None]
+    d = transform(beads) @ modes
+    accept = rng.random(len(d)) < np.exp(-model.quartic * (d[..., 0]**4).mean(1) / kT)
+    d = d[accept][:2000]
+    assert len(d) == 2000
+    result = pimd(ref.atoms, model, beads, steps=1, temperature=temperature, trajectory_interval=1,
+                  beads_in_trajectory=True)
+    result.trajectory = ref.atoms.positions + np.stack((-2*d/3, d/3), axis=2)
+    result.trajectory_steps = np.arange(len(d))
+    mapped = HMA(ref, chunk=64).analyze(result, model)
+    grad = d.copy()
+    grad[..., 0] += 4 * model.quartic * d[..., 0]**3
+    kinetic = 3*kT + .5*((d - d.mean(1, keepdims=True))*grad).sum(2).mean(1)
+    energy = kinetic + ref.energy + (.5*(d*d).sum(2) + model.quartic*d[..., 0]**4).mean(1)
+    for ordinary, estimate in [(energy, mapped.energy_hma), (kinetic, mapped.kinetic_hma)]:
+        delta = estimate - ordinary
+        stderr = delta.std(ddof=1) / np.sqrt(len(delta))
+        variance_ratio = ordinary.var() / estimate.var()
+        print(f"mapped - CV {delta.mean():.6f} +- {stderr:.6f} eV, variance ratio {variance_ratio:.1f}")
+        assert abs(delta.mean()) < 4 * stderr
+        assert variance_ratio > 2.
+
+
+@pytest.mark.slow
+def test_argon_mapped_and_centroid_virial_means():
+    from ase.build import bulk
+
+    from support.mtk_helpers import FastLJ
+    from turbomace.pimd import PILE, mean_and_error
+    from turbomace.pimd.crystal import HarmonicCrystal
+    from turbomace.pimd.instanton import bead_hessians
+
+    atoms = bulk("Ar", "fcc", a=5.3, cubic=True)
+    atoms.set_constraint(FixCom())
+    model = FastLJ()
+    hessian, energy, _ = bead_hessians(model, atoms, atoms.positions[None])
+    reference = HarmonicCrystal(atoms, hessian[0], energy[0])
+    replicas = pimd([atoms.copy() for _ in range(12)], model, beads=4, temperature=20., steps=2000,
+                    timestep=2., log_interval=10, trajectory_interval=10, init="free", seed=1420,
+                    thermostat=PILE(80.), hma=HMA(reference, discard=1200.))
+    for field, attr in [("total", "energy_hma"), ("kinetic", "kinetic_hma")]:
+        differences, ordinary_all, mapped_all = [], [], []
+        for r in replicas:
+            mapped = getattr(r.hma, attr)
+            log = r.log[np.isin(r.log["step"], r.hma.steps)]
+            ordinary = log["kinetic_cv"] + (log["potential"] if field == "total" else 0.)
+            differences.append(ordinary - mapped)
+            ordinary_all.extend(ordinary)
+            mapped_all.extend(mapped)
+        diff = np.array(differences)
+        # Compare both between-replica scatter and within-replica autocorrelation estimates.
+        means = diff.mean(axis=1)
+        stderr = max(means.std(ddof=1) / np.sqrt(len(means)),
+                     np.linalg.norm([mean_and_error(series)[1] for series in diff]) / len(means))
+        variance_ratio = np.var(ordinary_all) / np.var(mapped_all)
+        print(f"argon {field}: CV - mapped {means.mean():.6f} +- {stderr:.6f} eV, variance ratio {variance_ratio:.1f}")
+        assert abs(means.mean()) < 4 * stderr
+        assert variance_ratio > 2.
+        half = diff.shape[1] // 2
+        drift = diff[:, -half:].mean(axis=1) - diff[:, :half].mean(axis=1)
+        drift_error = drift.std(ddof=1) / np.sqrt(len(drift))
+        print(f"change between production halves {drift.mean():.6f} +- {drift_error:.6f} eV")
+        assert abs(drift.mean()) < 4 * drift_error

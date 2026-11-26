@@ -68,6 +68,20 @@ The reference Hessian used central force differences of 0.001 Å. Six replicas r
 The paired changes in the two means were −0.000081 ± 0.000505 eV and −0.000384 ± 0.000165 eV.
 Errors combine the replicas' autocorrelation-adjusted standard errors.
 
+A second run at the same state point used 12 new replicas, seed 1420, 4 ps per replica and a
+1.2 ps equilibration. On the retained frames, the centroid-virial minus mapped energy was
+0.082 ± 0.349 meV per cell for total energy and 0.155 ± 0.110 meV for kinetic energy.
+The corresponding variance reductions were 207 and 40. The quoted error is the larger of
+the between-replica and autocorrelation-based standard errors. Comparing the first and
+second halves of production changed the paired total and kinetic differences by
+1.106 ± 0.855 meV and 0.116 ± 0.312 meV, respectively.
+
+For a four-bead anharmonic bond oscillator at 300 K, exact rejection sampling of its harmonic
+ring-polymer distribution supplied 2,000 independent configurations of the quartic system.
+Mapped minus centroid-virial energies were −0.184 ± 0.894 meV (total) and
+0.330 ± 0.247 meV (kinetic), with variance reductions of 111 and 15. Both checks are
+reproducible with `python -m pytest -q -s tests/pimd/test_pimd_hma.py`.
+
 ## Isotropic Gibbs free energy from a volume grid
 
 Prepare a series of cells with the same shape, composition and phase. Relax the internal coordinates separately at
