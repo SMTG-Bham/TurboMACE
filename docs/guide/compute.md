@@ -331,6 +331,31 @@ batch is split into chunks of at most `max_atoms` atoms (by default chosen from 
 a chunk that runs out of memory is retried at half the size). Results do not depend on the chunking
 beyond rounding.
 
+## A committee of models
+
+`turbomace.Committee` evaluates several models on the same structures (#547), for example a fine-tuned committee
+whose spread estimates the uncertainty:
+
+```python
+from turbomace import Committee
+from turbomace.committee import CommitteeCalculator
+
+committee = Committee(["m0.tmace", "m1.tmace", "m2.tmace"], device="cuda", precision="fp32")
+res = committee.compute(atoms)
+res["energy"], res["energy_comm"], res["energy_var"]   # mean, one value per member, population variance
+res["force_dev"]                                      # per atom: sqrt(sum over x, y, z of the force variance)
+atoms.calc = CommitteeCalculator(committee)            # ASE: the means, plus *_comm and *_var in calc.results
+```
+
+`compute` returns the mean under the usual keys, the members' values under `<key>_comm` (members on the first axis)
+and the population variances (`ddof=0`) under `<key>_var`, for `energy`, `forces`, `stress` and `node_energy`. The
+members run back to back on one neighbour graph, built at the largest cutoff (each member drops the edges beyond its
+own), and the results equal separate calls to rounding. All members must be on one CPU or CUDA device; polar models
+are not supported. `MD` and `Relaxation` run on the mean, and MD logs `force_dev`, the largest per-atom force deviation
+of every structure. `Committee(..., max_force_dev=x)` stops a structure in MD or a relaxation once that deviation
+exceeds `x` eV/Å: it finishes as failed, at its last step below the threshold (an out-of-distribution guard for
+active learning).
+
 ## Charge and spin
 
 Some models take the total charge and spin of each system as inputs. Set them in `atoms.info`:

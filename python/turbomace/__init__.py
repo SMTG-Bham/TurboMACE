@@ -48,7 +48,7 @@ _atexit.register(_drain_nvrtc)
 
 __all__ = ["Dispersion", "Graph", "MultiGPU", "Program", "TurboMACE", "TurboMACEWarning", "load", "next_graph_version",
            "set_cuda_allocator",
-           "SumModel", "Electrostatics", "Vibrations", "VibrationResult", "VibrationStats", "Phonons", "PhononResult", "PhononStats"]
+           "SumModel", "Committee", "Electrostatics", "Vibrations", "VibrationResult", "VibrationStats", "Phonons", "PhononResult", "PhononStats"]
 __version__ = "0.1.0"
 
 
@@ -60,6 +60,9 @@ def __getattr__(name):
     if name == "SumModel":
         from .composition import SumModel
         return SumModel
+    if name == "Committee":
+        from .committee import Committee
+        return Committee
     if name in ("Vibrations", "VibrationResult", "VibrationStats"):
         from . import vibrations
         return getattr(vibrations, name)

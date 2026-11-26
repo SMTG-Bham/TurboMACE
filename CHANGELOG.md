@@ -1,5 +1,15 @@
 # Changelog
 
+Unreleased (#547). `turbomace.Committee` evaluates several models on the same structures: `compute` returns the
+mean, each member's values (`*_comm`) and the population variance (`*_var`) of the energy, forces, stress and per-atom
+energies, and the per-atom force deviation `force_dev`, on one neighbour graph built at the largest cutoff (CPU and
+CUDA; equal to separate calls to rounding). `turbomace.committee.CommitteeCalculator` is its ASE calculator. `MD` and
+`Relaxation` run on the mean; MD logs `force_dev` (the largest per-atom force deviation per structure), and
+`max_force_dev` stops a structure above that threshold as failed. The drivers' composite evaluator
+(`composition._SumEvaluator`) now builds its per-term views in `_slots`, shared with the committee's. Tests:
+`tests/interfaces/test_committee.py`. Not covered: Metal members, polar members, a warning when the threshold stops a
+structure at its first step.
+
 Unreleased (#557). Regression checks prompted by Symmetrix-XL 0.2.0's fixes, all passing without engine changes:
 parity with mace-torch for non-SiLU readout gates (tanh, sigmoid), `use_last_readout_only=True`, a
 `NonLinearBiasReadoutBlock` model (biases kept) and a multihead model with per-layer correlation `[3, 2]` with a

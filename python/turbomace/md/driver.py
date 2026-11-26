@@ -57,7 +57,7 @@ LOG_DTYPE = np.dtype([("step", np.int64), ("energy", np.float64), ("kinetic", np
 LOG_STRESS_DTYPE = np.dtype(LOG_DTYPE.descr + [("stress", np.float64, (3, 3))])
 
 
-def _log_array(rows, stress, hma=False, qtb=False):
+def _log_array(rows, stress, hma=False, qtb=False, force_dev=False):
     """Restore the stress tensor and optional estimator columns in the structured log."""
     dtype = LOG_STRESS_DTYPE if stress else LOG_DTYPE
     if hma:
@@ -66,6 +66,8 @@ def _log_array(rows, stress, hma=False, qtb=False):
         dtype = np.dtype(dtype.descr + list(HMA_FIELDS))
     if qtb:
         dtype = np.dtype(dtype.descr + [("qtb_fdt", np.float64)])
+    if force_dev:  # a Committee (#547): the largest per-atom force deviation of the members
+        dtype = np.dtype(dtype.descr + [("force_dev", np.float64)])
     if stress:
         return np.array([tuple(r[:8]) + (np.reshape(np.asarray(r[8:17], dtype=np.float64), (3, 3)),)
                          + tuple(r[17:]) for r in rows], dtype=dtype)
@@ -103,7 +105,9 @@ class MDResult:
         under a barostat; ``-trace/3`` is ``pressure``; NaN where the pressure is). With ``MD(model, hma=HMA(...))``
         also ``energy_hma`` (eV), ``pressure_hma`` (GPa) and ``hma_fdr`` (eV), the harmonically mapped averaging
         estimators for crystals (:class:`turbomace.md.HMA`). With :class:`turbomace.md.AdaptiveQTB`,
-        ``qtb_fdt`` is the RMS fluctuation-dissipation residual of the latest completed noise segment.
+        ``qtb_fdt`` is the RMS fluctuation-dissipation residual of the latest completed noise segment. With a
+        :class:`turbomace.committee.Committee` as the model, ``force_dev`` (eV/Angstrom) is the largest per-atom
+        deviation of the members' forces (#547).
     trajectory : numpy.ndarray or None
         Positions ``(frames, n, 3)`` every ``trajectory_interval`` steps, or ``None``.
     trajectory_steps : numpy.ndarray or None
@@ -817,6 +821,7 @@ class MD(_SimulationConfig):
             hash_noise=noise == "hash",
             log_stress=self.log_stress,
             hma=self.hma,
+            force_dev=type(tm).__name__ == "Committee",  # (#547)
         )
         stats = MDStats()
         results: list = [None] * len(items)
@@ -1471,6 +1476,8 @@ class _BatchedMDRun:
         bath = self.cfg["ensemble"].thermostat
         if isinstance(bath, AdaptiveQTB):
             row = torch.cat([row, bath.deviation(b)[:, None]], 1)
+        if self.cfg.get("force_dev"):  # a Committee (#547): kept on the batch by its evaluator at the last evaluation
+            row = torch.cat([row, b.force_dev.to(row.dtype)[:, None]], 1)
         if b.pos_lo is not None:  # float32 state (Metal): the energy columns are summed in float64 on the host
             ke = 0.5 * b.mass * (b.vel * b.vel).sum(1)
             atoms = ke[None] if b.node_energy is None else torch.stack([ke, b.node_energy])
@@ -1562,7 +1569,7 @@ class _BatchedMDRun:
                 at.info[bath.restart_key] = bath.restart_record(it, self.cfg["timestep"], self.cfg["seed"],
                                                                self.cfg["fix_com"])
         log = _log_array(it.log, self.cfg["log_stress"], self.cfg.get("hma") is not None,
-                         isinstance(bath, AdaptiveQTB))
+                         isinstance(bath, AdaptiveQTB), self.cfg.get("force_dev", False))
         traj = np.stack(it.frames) if it.frames else None
         self.results[it.index] = MDResult(
             at,
