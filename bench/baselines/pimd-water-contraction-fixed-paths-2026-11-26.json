@@ -1,0 +1,73 @@
+{
+ "model": "MACE-OFF23_small.tmace",
+ "device": "cpu",
+ "gpu": null,
+ "precision": "fp32",
+ "beads": 32,
+ "molecules": 32,
+ "walkers": 3,
+ "steps": 8,
+ "timestep_fs": 0.25,
+ "temperature_K": 300,
+ "seed": 7,
+ "walker_batch": 1,
+ "dispersion": "D3(BJ), PBE, skin 2.0 \u00c5",
+ "box_equilibration": 40,
+ "max_atoms": 384,
+ "model_sha256": "4324e5ee1631e99d58033e92e2fe34493f50d5198d8d415ba647c6cd11ebe820",
+ "mode": "fixed-paths",
+ "path_source": "base, classical initialization",
+ "samples": [
+  {
+   "walker": 0,
+   "path_sha256": "32d728162b3f9e8e3cec762fb795e9d2dfccf844ab11f45269c0c4a471f4f940",
+   "rms_bead_spread_A": 0.0980957213649902,
+   "contracted_minus_full": {
+    "8": {
+     "potential_meV_per_molecule": 0.08111052738968283,
+     "kinetic_cv_meV_per_molecule": 0.15653947832700021,
+     "force_component_rms_eV_per_A": 0.003981253355808393
+    },
+    "16": {
+     "potential_meV_per_molecule": 0.036967707728763344,
+     "kinetic_cv_meV_per_molecule": 0.07061886789044847,
+     "force_component_rms_eV_per_A": 0.0026400021925150805
+    }
+   }
+  },
+  {
+   "walker": 1,
+   "path_sha256": "f13015adc8e1be88aa914c47f09b2cabfd52a7b53758f347e0a56c699a947c06",
+   "rms_bead_spread_A": 0.09853432173675236,
+   "contracted_minus_full": {
+    "8": {
+     "potential_meV_per_molecule": 0.06678425552308909,
+     "kinetic_cv_meV_per_molecule": 0.1105233449594234,
+     "force_component_rms_eV_per_A": 0.0037653842479479973
+    },
+    "16": {
+     "potential_meV_per_molecule": 0.039363879750453634,
+     "kinetic_cv_meV_per_molecule": 0.07225713991831917,
+     "force_component_rms_eV_per_A": 0.0027133147234998413
+    }
+   }
+  },
+  {
+   "walker": 2,
+   "path_sha256": "f9098c72ea19e7294c8f91b97e58a5d4836351bc2bbe715baaea26c0f0b389d6",
+   "rms_bead_spread_A": 0.09423574723543701,
+   "contracted_minus_full": {
+    "8": {
+     "potential_meV_per_molecule": 0.0686374373799481,
+     "kinetic_cv_meV_per_molecule": 0.12001185058874153,
+     "force_component_rms_eV_per_A": 0.003132784765434646
+    },
+    "16": {
+     "potential_meV_per_molecule": 0.0363456342711288,
+     "kinetic_cv_meV_per_molecule": 0.06858953659011346,
+     "force_component_rms_eV_per_A": 0.002452353105767943
+    }
+   }
+  }
+ ]
+}

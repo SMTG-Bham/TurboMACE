@@ -163,6 +163,26 @@ four and one D3 beads respectively (95% intervals). The corresponding potentials
 paired uncertainty. The largest RMS change among the three intermolecular RDFs was 0.0063. The example `examples/pimd/dispersion_contraction.py` accepts
 `--model`, `--device` and `--steps`.
 
+A fixed-path comparison measures the direct change in forces and estimators at identical
+coordinates. Three new 32-water paths used 40 classical preparation steps and eight base-model
+PIMD steps, starting with coincident beads. Their final RMS bead spreads were 0.094–0.099 Å.
+The table gives per-path ranges relative to all 32 D3 beads.
+
+| D3 beads | Potential change (meV/molecule) | Centroid-virial kinetic change (meV/molecule) | Force component RMS change (meV/Å) |
+|---:|---:|---:|---:|
+| 8 | +0.067 to +0.081 | +0.111 to +0.157 | 3.13–3.98 |
+| 16 | +0.036 to +0.039 | +0.069 to +0.072 | 2.45–2.71 |
+
+Sixteen beads reduce all three discrepancies on each path. Establishing the equilibrium
+energy and RDF differences requires trajectories sampled separately with each Hamiltonian.
+The following command reproduces the fixed-path screen with CPU fp32 MACE-OFF23 small.
+
+```bash
+OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 python -m bench.pimd contraction \
+  --device cpu --fixed-paths --cases 8 16 --walkers 3 --steps 8 --box-equilibration 40 \
+  --max-atoms 384 --output fixed-paths.json
+```
+
 ### Shared centroid neighbour lists
 
 Set `TM_PIMD_CENTROID=1` before starting a run to search for candidate pairs once per walker and replicate

@@ -120,6 +120,23 @@ def test_contraction_to_all_beads_reproduces_the_full_model():
     assert out[0].config["contraction"]["beads"] == 8
 
 
+def test_fixed_path_screen_matches_analytic_centroid_contraction():
+    from examples.pimd.dispersion_contraction import screen_path
+
+    base, full = HarmonicTrap(K1), HarmonicTrap(K1 + K2)
+    run, = pimd(_hydrogens(1, 2), base, beads=4, steps=3, init="free", structure_ids=[17])
+    record = screen_path(run, base, full, [1, 4], molecules=2)
+    d = run.beads - run.beads.mean(axis=0)
+    # Both changes are -k2/2 times the discarded mean squared displacement, per molecule.
+    expected = -0.5 * K2 * np.square(d).sum(axis=(1, 2)).mean() * 1000 / 2
+    results = record["contracted_minus_full"]
+    assert results["1"]["potential_meV_per_molecule"] == pytest.approx(expected)
+    assert results["1"]["kinetic_cv_meV_per_molecule"] == pytest.approx(expected)
+    assert results["1"]["force_component_rms_eV_per_A"] == pytest.approx(K2 * np.sqrt(np.square(d).mean()))
+    np.testing.assert_allclose(list(results["4"].values()), 0., atol=1e-12)
+    assert record["walker"] == 17 and record["rms_bead_spread_A"] > 0
+
+
 @pytest.mark.parametrize("P2", [1, 2, 3])
 def test_contracted_run_conserves_its_hamiltonian(P2):
     """Without a thermostat ``H_P`` (the log's ``conserved``, with the contracted potential) drifts no more than in
