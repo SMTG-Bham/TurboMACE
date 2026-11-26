@@ -1084,11 +1084,21 @@ windows, the result retains the full-data estimates and reports NaN for the prof
 uncertainties. `bootstrap_disconnected` counts those resamples out of `bootstrap_draws`.
 A disconnected full dataset still raises an error. `last_time` records the last analysed frame in fs.
 
-Independent numerical integration of a two-bead double well checks both MBAR profiles and
-their rate ratio. A 300 K CPU check on MACE-OFF23 small ran malonaldehyde with three umbrella
-centres from −0.03 to +0.03 Å at both 64 and 96 beads. Eight 0.1 fs steps produced five frames
-per window at each bead count. These near-barrier runs check evaluation and file handling.
-A converged malonaldehyde KIE needs equilibrated sampling across the reactant basin and barrier.
+The malonaldehyde example samples the full range from the reactant wall to the dividing surface.
+This short 300 K MACE-OFF23 small run starts two independent walkers at each of five umbrella
+centres between −1.2 and 0 Å. It writes their trajectories and checkpoints to `malon-64`.
+
+```bash
+python examples/pimd/malonaldehyde_kie.py --method umbrella --run-dir malon-64 --beads 64 \
+  --device cpu --points 5 --replicas 2 --steps 12 --timestep 0.1 --stride 2 --discard 0.4 \
+  --kappa 1.5 --basin-bins 4 --bootstrap 8 --max-atoms 1024 --checkpoint-interval 4
+```
+
+Increasing `--steps` to 16 with the same directory preserved every earlier frame. Changing
+to `--beads 96 --run-dir malon-96` starts a separate ensemble. At both bead counts the initial
+1.2 fs produced five retained frames per walker, with all eight bootstrap draws connected.
+Extending to 1.6 fs at 64 beads shifted the estimated H/D rate ratio from 2.90 to 3.17.
+Equilibrated trajectories and independent replicas are still needed to establish convergence.
 
 For a two-bead radial double well at 300 K, seven umbrella centres with four independent walkers
 each gave a light-to-heavy transition-state rate ratio of 1.998 ± 0.099. Separate constrained

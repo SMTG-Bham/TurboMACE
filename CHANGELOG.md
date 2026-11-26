@@ -6,6 +6,8 @@ The comparison reports the combined evaluation count and the work shared between
 
 Unreleased (#536). Saved-window isotope rates and profiles remain available when a bootstrap
 resample loses window overlap. Results count disconnected draws and flag the affected uncertainties.
+The malonaldehyde example can sample and resume umbrella windows spanning the reactant basin and
+dividing surface. Short MACE-OFF23 runs exercised this workflow at 64 and 96 beads.
 
 Unreleased (PIMD, #47). `isotope_fep(method="both")` evaluates scaled-coordinate and thermodynamic
 estimators on shared paths and reports their paired uncertainty and evaluation costs. Crystal Gibbs
