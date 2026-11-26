@@ -38,6 +38,7 @@ from .barostat import CentroidBarostat
 from .bias import CentroidBias, DistanceRestraint
 from .exchange import ReplicaExchange
 from .forces import BeadForces, ContractedForces, Contraction, bead_inputs
+from .hma import HMA, HarmonicEstimates
 from .noise import (BAROSTAT, INIT_MOMENTA, INIT_POSITIONS, THERMOSTAT, counter_tag, hashed_keys, mode_keys,
                     normals, normals_tagged, seed_tag)
 from .normal_modes import (FREE_RING_SCHEMES, free_ring_coefficients, free_ring_step, from_modes, to_modes,
@@ -119,6 +120,8 @@ class PIMDResult:
     trajectory_cells : numpy.ndarray or None
         With a barostat, the cell ``[frames, 3, 3]`` at the trajectory frames (``None`` otherwise); ``atoms`` then
         has the final cell (#65).
+    hma : HarmonicEstimates or None
+        Harmonic-mapping estimates on the production frames when requested.
     exchanges : tuple of int or None
         With replica exchange, ``(attempts, accepted)`` of the swaps between this walker and the next one up its
         group (by temperature or window centre; ``(0, 0)`` for the last), across restarts (#526).
@@ -152,6 +155,7 @@ class PIMDResult:
     trajectory_cells: Optional[np.ndarray] = None
     exchanges: Optional[tuple] = None
     centroid_dipole: Optional[np.ndarray] = None
+    hma: Optional[HarmonicEstimates] = None
 
     def mean(self, name: str, discard: float = 0.0, reweight: Optional[str] = None,
              temperature: Optional[float] = None):
@@ -472,7 +476,7 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
          return_stats: bool = False, initial_beads=None, freeze_centroid=None,
          callback: Optional[Callable[[PIMDFrame], None]] = None, constrain_centroid=None, splitting: str = "obabo",
          contraction=None, path_integral: str = "trotter", omega_max=None, kinetic_cv_tensors: bool = False,
-         log_stress: bool = False, barostat=None, exchange=None, fd_epsilon=None):
+         log_stress: bool = False, barostat=None, exchange=None, fd_epsilon=None, hma=None):
     """Path-integral MD of one structure or many, each a ring polymer of ``beads`` beads.
 
     Parameters
@@ -544,6 +548,10 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
     kinetic_cv_tensors : bool
         Also keep each atom's centroid-virial kinetic-energy tensor at the trajectory frames
         (``PIMDResult.kinetic_cv_tensors``, #525); needs ``trajectory_interval``.
+    hma : turbomace.pimd.hma.HMA, optional
+        Harmonic mapping for a fixed-cell crystal. Keep all beads at the trajectory interval (the log interval
+        by default) and evaluate mapped energy, kinetic energy and heat capacity on the production frames.
+        The estimates are available as ``result.hma``.
     log_stress : bool
         Also log the centroid-virial pressure and stress tensor (GPa) of fully periodic walkers (``pressure_cv``,
         ``stress_cv_xx`` ... ``stress_cv_xy``, in :data:`LOG_STRESS_DTYPE`; NaN for isolated walkers, #524). The
@@ -653,6 +661,14 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
         raise ValueError("no structures")
     _validate(beads, steps, timestep, log_interval, trajectory_interval, checkpoint_interval, keep, init, seed,
               max_atoms, checkpoint_dir, beads_in_trajectory, return_stats, free_ring, kinetic_cv_tensors, log_stress)
+    if hma is not None:
+        if not isinstance(hma, HMA):
+            raise TypeError("hma must be a turbomace.pimd.hma.HMA")
+        trajectory_interval = trajectory_interval or log_interval
+        last_frame = (steps // trajectory_interval) * trajectory_interval
+        if not last_frame or hma.discard > last_frame * timestep:
+            raise ValueError("no HMA production frames remain after discard")
+        beads_in_trajectory = True
     omega_max = _path_integral(path_integral, omega_max)
     fixed_list, com_list = _check_inputs(items)
     if path_integral == "suzuki-chin":
@@ -800,6 +816,10 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
         exchange=None if exchange is None else {"interval": exchange.interval, "kind": ex_plan[0],
                                                 "groups": ex_plan[1]},
         fix_com=None if fix_com is None else [int(ids[i]) for i, c in enumerate(com_list) if c])
+    if hma is not None:
+        hma._check_ensemble(config.to_dict())
+        for at, m in zip(items, mlist):
+            hma._check_structure(at, m)
     run = _Run(tm, state, config, thermostat, items, mlist, skin=float(skin), max_atoms=max_atoms,
                checkpoint_dir=checkpoint_dir, keep=int(keep), stats=PIMDStats() if return_stats else None, bias=bias,
                freeze=freeze, callback=callback, constraint=cons, fixed=fixed, fix_com=fix_com, barostat=barostat,
@@ -810,6 +830,10 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
     finally:
         if bias is not None:
             bias.close()
+    if hma is not None:
+        for result in results:
+            if not result.failed:
+                result.hma = hma.analyze(result, tm, max_atoms=max_atoms)
     out = results[0] if single else results
     return (out, run.stats) if return_stats else out
 

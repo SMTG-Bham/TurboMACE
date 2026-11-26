@@ -29,3 +29,28 @@ error combines their sampling errors. Check the bead count, quadrature nodes, sa
 supercell and the physical model when comparing polymorphs. The result is the Helmholtz free energy at the input
 volume. A Gibbs free energy also requires treating the cell's volume distribution or its free-energy dependence on
 volume. [Kapil and Engel (2022)](https://doi.org/10.1073/pnas.2111769119)
+
+## Mapped energy and heat capacity
+
+```python
+from turbomace.pimd import pimd
+from turbomace.pimd.hma import HMA
+
+r = pimd(relaxed_supercell, model, beads=16, temperature=300, steps=5000,
+         trajectory_interval=20, hma=HMA(reference, discard=500.0))
+print(r.hma.energy_hma.mean(), r.hma.kinetic_hma.mean())  # eV per cell
+print(r.hma.heat_capacity_hma)                            # eV/K per cell
+```
+
+The driver saves continuous bead positions and evaluates the estimators after sampling. To reuse a full-bead
+trajectory, call `HMA(reference, discard=...).analyze(result, model)`. The harmonic map follows the Gaussian
+width of each joint lattice and ring-polymer normal mode as temperature or mass changes. For a harmonic potential
+the residual vanishes, giving the finite-bead energy, kinetic energy and heat capacity on every frame. The estimator
+includes the free centre of mass when it is mobile. With `FixCom` it reports the internal result.
+
+Heat capacity uses the variance of the mapped energy and the mean of `capacity_derivative`. The latter requires the
+directional derivative of the physical forces. At each frame the model evaluates the original beads and two sets of
+displaced beads. Vary `epsilon` to check the central finite difference, particularly with a single-precision model.
+Choose equilibrated frames from a single crystal basin with consistent unwrapped sites. Diffusion, structural
+transitions and strong anharmonicity degrade the reference and can increase the variance.
+[Moustafa and Schultz (2024)](https://arxiv.org/abs/2408.11214)
