@@ -19,7 +19,10 @@
 # CASES is "gpus:reps:steps:tag:mode ...", run REPEATS times, interleaved (all cases once, then again):
 #   sbatch --chdir=$TM_ROOT --nodes=2 --job-name=tm_rerun_g6 --time=01:30:00 \
 #     --export=ALL,REPEATS=3,CASES="6:59:40:w170k:untiled 6:106:40:w1M:tiled-keep 6:41:40:s345k:untiled 6:110:40:s6M:tiled" \
-#     bench/domain/scale_rerun.slurm
+#     bench/domain/slurm/scale.slurm
+# 12-30 GPUs (jobs 2297407-13, 24-26 Nov, --partition=gpulowpri): one job per count, --nodes=4 to 10, with two more
+# series, e.g. at 12 GPUs CASES="12:74:40:w170k:untiled 12:134:40:w1M:tiled-keep 12:134:40:w1M-tiled:tiled
+# 12:41:40:s345k:untiled 12:74:40:s2M:tiled 12:110:40:s6M:tiled".
 set -o pipefail
 ROOT=${TM_ROOT:-$PWD}  # the TurboMACE checkout
 cd "$ROOT"

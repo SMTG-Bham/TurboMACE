@@ -1,9 +1,11 @@
 """plot_fixed_modes.py -- #120 Sulis scaling and capacity in fixed engine memory modes (18-19 Nov 2026).
 
-Data: the DD and CAPSEARCH lines of jobs 2292630/1, 2292731/2, 2292633 (fixed-mode scaling, hx-site-w build, halo
-overlap + copy-engine P2P), 2293307 and 2293317/8 (host offload, ho-site), 2293308, 2293465 (counts-only, cg-site),
-2293597 (untiled). Means over the repeats where there are several. Weak-scaling efficiency is per-GPU throughput
-(atoms / step time / GPUs) relative to 1 GPU. Writes figs/scaling_fixed.{png,pdf} and figs/capacity_fixed.{png,pdf}."""
+Data: the DD and CAPSEARCH lines of jobs 2292630/1, 2292731/2 (fixed-mode scaling, 1-3 GPUs, hx-site-w build, halo
+overlap + copy-engine P2P), 2295043/4 (the same cases on 6 and 9 GPUs, 23 Nov; they replace the single 9-GPU run of
+2292633, which they match within 0.3%), 2293307 and 2293317/8 (host offload, ho-site), 2293308, 2293465 (counts-only,
+cg-site), 2293597 (untiled). Means over the repeats where there are several. Weak-scaling efficiency is
+per-GPU throughput (atoms / step time / GPUs) relative to 1 GPU. Writes figs/scaling_fixed.{png,pdf} and
+figs/capacity_fixed.{png,pdf}."""
 import os
 
 import matplotlib
@@ -22,19 +24,22 @@ def mean(*x):
 # strong scaling: atoms, {gpus: ms per step}
 strong = {
     "345k atoms, untiled": (dict(color=orange, marker="o"), {
-        1: mean(751.52, 753.28, 755.4), 2: mean(406.09, 413.51, 409.66), 3: mean(264.43, 264.22, 265.04), 9: 108.62}),
+        1: mean(751.52, 753.28, 755.4), 2: mean(406.09, 413.51, 409.66), 3: mean(264.43, 264.22, 265.04),
+        6: mean(149.54, 149.42, 149.63), 9: mean(108.5, 109.12, 108.95)}),
     "6.66M atoms, tiled (recompute)": (dict(color=blue, marker="s"), {
         1: mean(23953.69, 23957.72, 23961.61), 2: mean(12041.59, 12038.68, 12038.55),
-        3: mean(8005.49, 8010.64, 8002.47), 9: 2733.34}),
+        3: mean(8005.49, 8010.64, 8002.46), 6: mean(4068.43, 4064.9, 4056.11), 9: mean(2734.64, 2726.45, 2728.65)}),
 }
 # weak scaling: {gpus: (atoms, ms per step)}
 weak = {
     "170k atoms/GPU, untiled": (dict(color=orange, marker="o"), {
         1: (163840, mean(352.15, 359.39, 355.33)), 2: (344605, mean(408.02, 415.31, 404.45)),
-        3: (519115, mean(396.79, 397.38, 398.51))}),
+        3: (519115, mean(396.79, 397.38, 398.51)), 6: (1026895, mean(413.5, 413.41, 413.67)),
+        9: (1503815, mean(412.25, 412.88, 412.3))}),
     "1M atoms/GPU, tiled-keep (engine default)": (dict(color=blue, marker="s"), {
         1: (975560, mean(2655.94, 2655.0, 2672.7)), 2: (2026120, mean(2923.46, 2924.49, 2937.99)),
-        3: (2963520, mean(2879.33, 2876.73, 2897.33)), 9: (8857805, 2941.17)}),
+        3: (2963520, mean(2879.33, 2876.73, 2897.33)), 6: (5955080, mean(2939.86, 2943.54, 2943.44)),
+        9: (8857805, mean(2930.07, 2932.86, 2934.12))}),
     "1M atoms/GPU, recompute (capacity mode)": (dict(color=green, marker="D"), {
         1: (975560, 3434.04), 3: (2963520, 3531.92), 6: (5955080, 3653.44), 9: (8857805, 3616.31)}),
     "1M atoms/GPU, host offload (no overlap)": (dict(color=purple, marker="^"), {
@@ -43,12 +48,16 @@ weak = {
 
 G = [1, 2, 3, 6, 9]
 fig, (ax, bx) = plt.subplots(1, 2, figsize=(10.4, 4.1))
+for a in (ax, bx):  # 6 and 9 GPUs span 2 and 3 nodes; 1-3 GPUs share one node
+    a.axvspan(4.5, 10, color="#f1f0ed", zorder=0, lw=0)
+ax.text(4.7, 9.5, "across nodes (IB)", fontsize=8, color="#6b6a66", va="top")
+bx.text(4.7, 101.6, "across nodes (IB)", fontsize=8, color="#6b6a66", va="top")
 ax.plot([1, 9], [1, 9], "k--", lw=1, label="ideal")
 for lab, (st, d) in strong.items():
     g = sorted(d)
     s = [d[1] / d[k] for k in g]
     ax.plot(g, s, lw=1.6, ms=6, label=lab, **st)
-    ax.annotate(f"{100 * s[-1] / g[-1]:.0f}%", (g[-1], s[-1]), xytext=(6, -3), textcoords="offset points", fontsize=9,
+    ax.annotate(f"{100 * s[-1] / g[-1]:.1f}%", (g[-1], s[-1]), xytext=(6, -3), textcoords="offset points", fontsize=9,
                 color=st["color"])
 ax.set(xlabel="GPUs (3 per node)", ylabel="speed-up $t_1/t_N$", xticks=G, xlim=(0.5, 10), ylim=(0.5, 9.8))
 ax.set_title("(a) strong scaling", loc="left", fontsize=10)
