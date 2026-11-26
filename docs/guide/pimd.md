@@ -804,11 +804,37 @@ r.delta_f, r.error, r.quantum_excess
   estimate's `bead_evaluations` counts the bead geometries it would require on its own.
   The paired result's `bead_evaluations` counts actual work once, `shared_bead_evaluations` counts
   the overlap, and `analysis_seconds` measures combined analysis wall time after sampling.
+- **Independent water comparison.** The water fractionation example accepts `--mass-ti-points N`
+  to integrate the mass of one hydrogen independently in each phase. Its single-site comparison
+  uses that same atom for both perturbation estimators and the primitive mass integration. It also
+  reports a pooled estimate from all hydrogen-site substitution weights in each phase. The mass integration
+  uses independent seeds and its sampling error excludes uncertainty from the number of integration nodes.
 - **Starting paths:** both isotope drivers default to `init="free"`, which draws the internal modes of the free ring
   polymer. In a dense system with an ML potential a light atom's bead can land on another atom and the walker blows
   up in a few steps (seen for liquid water with MACE-OFF23 small at P = 32); pass `init="classical"` there and leave
   the thermostat to spread the beads during `discard`.
 - **Restarts:** `run_dir`, as for `isotope_free_energy`.
+
+The following single-site results are $1000\ln\alpha$ for one gas molecule and a four-water
+periodic cell at 298.15 K (MACE-OFF23 small, RTX 4080 SUPER, fp32). Errors are one sampling
+standard error. At four beads both estimates differ from independent mass integration by less
+than 1.5 combined standard errors. At 32 beads the TD weights for the pooled sites gave only
+6.1 effective frames in the gas and 5.9 in the liquid out of 108 each, before autocorrelation.
+The large uncertainty limits the 32-bead comparison.
+
+| Beads | Scaled-coordinate FEP | Thermodynamic FEP | Mass integration |
+| ---: | ---: | ---: | ---: |
+| 4 | 96 ± 67 | 240 ± 92 | 199 ± 27 |
+| 32 | −254 ± 169 | 2255 ± 1022 | 96 ± 77 |
+
+Reproduce from the repository root using these short runs.
+
+```bash
+python examples/pimd/water_fractionation.py --device cuda --precision fp32 --method both \
+  --mass-ti-points 4 --molecules 4 --replicas 4 --gas-replicas 4 --beads 4 --steps 2400 --interval 12 --equilibration 480
+python examples/pimd/water_fractionation.py --device cuda --precision fp32 --method both \
+  --mass-ti-points 3 --molecules 4 --replicas 2 --gas-replicas 2 --beads 32 --steps 1024 --interval 16 --equilibration 240
+```
 
 ## RPMD and TRPMD
 
