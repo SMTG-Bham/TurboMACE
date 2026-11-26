@@ -15,6 +15,7 @@ from ase.stress import full_3x3_to_voigt_6_stress
 from .embedding import features_from_atoms
 from .model import resolve_potential
 from ._threads import omp_threads
+from ._stress import stress_volume
 from .neighbors import SkinGraphBuilder, check_neighbor_backend
 
 #: The keywords of ASE's ``Calculator.__init__`` the calculator passes on; any other raises ``TypeError`` (#474).
@@ -115,9 +116,9 @@ class TurboMACECalculator(Calculator):
         ASE results after a calculation. ``"energy"`` and ``"free_energy"`` are floats in eV,
         ``"forces"`` has shape ``(N, 3)`` in eV/Angstrom, ``"energies"`` (per-atom energies, shape
         ``(N,)``, eV) is stored only when requested, and ``"stress"`` (Voigt, shape ``(6,)``,
-        eV/Angstrom^3) is stored only when requested and all periodic boundary conditions are
-        enabled. ``"stresses"`` (per-atom stresses, Voigt, shape ``(N, 6)``, eV/Angstrom^3) is stored only when
-        requested on a structure periodic in all three directions (#477): ASE's convention (that of its
+        eV/Angstrom^3) is stored only when requested and the cell spans a positive volume (#552: also slabs,
+        wires and molecules in a box; polar models only when periodic in all three directions). ``"stresses"`` (per-atom stresses, Voigt, shape ``(N, 6)``, eV/Angstrom^3) is stored only when
+        requested when ``"stress"`` is (#477): ASE's convention (that of its
         Lennard-Jones calculator and of mace-torch's), each atom's virial share divided by the cell volume, so the
         atoms sum to ``"stress"`` (``atoms.get_stresses().sum(0) == atoms.get_stress()``). Polar models, models with
         a dispersion correction and Metal and HIP models do not list it. Polar models also store ``"charges"``
@@ -135,10 +136,10 @@ class TurboMACECalculator(Calculator):
 
     Notes
     -----
-    Stress is evaluated together with the forces whenever all periodic boundary conditions are
-    enabled. For a non-periodic system the stress is not computed, so asking for it makes ASE raise its
-    usual error for a missing property. Systems that are periodic only along some axes are
-    treated the same way.
+    Stress is evaluated together with the forces whenever the cell spans a positive volume: the virial over
+    the cell volume, for fully periodic structures and also for vacuum-padded slabs, wires and molecules in a
+    box (#552). Without such a cell (or for a polar model that is not periodic in all three directions) the
+    stress is not computed, so asking for it makes ASE raise its usual error for a missing property.
     """
 
     implemented_properties = ["energy", "free_energy", "forces", "stress", "energies", "stresses"]
@@ -271,11 +272,11 @@ class TurboMACECalculator(Calculator):
         atoms : ase.Atoms, optional
             Structure to evaluate.
         properties : sequence of str, optional
-            Requested properties. The stress is always computed together with the forces when all
-            periodic boundary conditions are enabled, so that ASE caches it and a later
+            Requested properties. The stress is always computed together with the forces when the cell spans a
+            positive volume (#552), so that ASE caches it and a later
             ``get_stress()`` (for example from a barostat) does not trigger a second evaluation;
-            ``"energies"`` returns per-atom energies and ``"stresses"`` per-atom stresses (only on a structure
-            periodic in all three directions).
+            ``"energies"`` returns per-atom energies and ``"stresses"`` per-atom stresses (only when the stress is
+            computed).
         system_changes : list of str, optional
             Changes since the last calculation, as given by ASE.
         """
@@ -286,7 +287,7 @@ class TurboMACECalculator(Calculator):
         if getattr(self, "_directory_seen", None) != self._directory:
             os.makedirs(self._directory, exist_ok=True)
             self._directory_seen = self._directory
-        want_stress = bool(np.all(self.atoms.pbc))
+        want_stress = stress_volume(self.atoms.cell.array, self.atoms.pbc, self.model.is_polar) > 0  # (#552)
         want_energies = "energies" in properties
         want_stresses = want_stress and "stresses" in properties  # per-atom stresses (#477)
         # the features are read from atoms.info once per calculation: for the engine and as the state compared by

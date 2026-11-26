@@ -1,5 +1,15 @@
 # Changelog
 
+Unreleased (#552). Cells with an open axis have a stress. `compute`, the ASE calculator, the torch-sim
+model and `Electrostatics` return `virial / V_cell` for any cell whose vectors span a positive volume: vacuum-padded
+slabs, wires and molecules in a box as well as periodic crystals (before: zero unless periodic in all three
+directions). The value does not change under a rigid shift and matches finite differences of the energy under
+strain; it differs from mace-torch's, which divides by the volume its neighbour search extends along open axes.
+Polar models keep a stress for fully periodic structures only. The relax cell filters accept a slab or a wire when
+the `mask` fixes every strain component involving an open axis (at zero pressure, without `hydrostatic_strain` or
+`constant_volume`, the open axis along its Cartesian axis), so a slab can relax its in-plane cell. MD barostats still
+need fully periodic structures.
+
 Unreleased (#480). A top-level MIT `LICENSE`, a `CITATION.cff` and complete package metadata (SPDX
 licence expression, licence files in the wheel, authors, keywords, classifiers). The README states how the
 engine was developed independently of symmetrix and the other reference code.

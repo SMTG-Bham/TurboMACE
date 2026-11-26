@@ -264,6 +264,11 @@ class TorchSimModel(ModelInterface):
             rebuild = rebuild | pbc_changed
         return bool(rebuild)  # One device predicate synchronization on the reuse path.
 
+    def _stress_rows(self, c, vol):
+        """Per system (or one value for the batch): whether it has a stress (#552, ``_stress.stress_volume``)."""
+        rows = vol > 1e-10
+        return rows & c["periodic_rows"] if self._polar else rows
+
     @staticmethod
     def _refuse_open_singular(cell, pbc):
         """Raise ``ValueError`` for a partially periodic structure whose cell is singular (a slab's zero c vector, #490):
@@ -369,9 +374,10 @@ class TorchSimModel(ModelInterface):
             ``"forces"``
                 Shape ``(N, 3)``, eV/Angstrom (only if ``compute_forces``).
             ``"stress"``
-                Shape ``(S, 3, 3)``, eV/Angstrom^3 (only if ``compute_stress``). Zero for a system
-                that is not periodic in all three directions (per system, also in a batch of mixed
-                periodicity).
+                Shape ``(S, 3, 3)``, eV/Angstrom^3 (only if ``compute_stress``): the virial over the cell volume
+                for any cell spanning a positive volume, slabs and molecules in a box included (#552). Zero for a
+                singular cell, and for a polar model's system that is not periodic in all three directions (per
+                system, also in a batch of mixed periodicity).
             ``"energies"``
                 Shape ``(N,)``, eV (only if ``per_atom_energies``): per-atom energies, summing to ``"energy"``
                 per system.
@@ -458,13 +464,14 @@ class TorchSimModel(ModelInterface):
         if self._compute_forces:
             out["forces"] = res["forces"].to(self._dtype)
         if self._compute_stress:
-            # per system: stress for a system periodic along all three axes, zero for the others (also within a
-            # mixed batch). A fully periodic batch (the only kind torch-sim's SimState makes) takes no mask: the
+            # per system: the virial over the cell volume for any cell with a positive volume (#552), zero for a
+            # singular cell; polar models only for systems periodic along all three axes (also within a mixed
+            # batch). A fully periodic batch (the only kind torch-sim's SimState makes) takes no mask: the
             # per-step device ops stay those of the batch-wide rule.
             vol = torch.linalg.det(cell).abs()
             st = res["dE_dstrain"] / vol.clamp_min(1e-12).view(-1, 1, 1)
             if not c["periodic"]:
-                st = torch.where(c["periodic_rows"].view(-1, 1, 1), st, torch.zeros_like(st))
+                st = torch.where(self._stress_rows(c, vol).view(-1, 1, 1), st, torch.zeros_like(st))
             out["stress"] = st.to(self._dtype)
         if self.per_atom_energies:  # (#477)
             out["energies"] = res["node_energy"].to(self._dtype)
@@ -472,7 +479,7 @@ class TorchSimModel(ModelInterface):
             vol = torch.linalg.det(cell).abs().clamp_min(1e-12)
             sa = res["atom_virial"] / vol[system].view(-1, 1, 1)
             if not c["periodic"]:
-                rows = c["periodic_rows"]
+                rows = self._stress_rows(c, vol)
                 rows = rows if rows.numel() == 1 else rows[system]
                 sa = torch.where(rows.view(-1, 1, 1), sa, torch.zeros_like(sa))
             out["stresses"] = sa.to(self._dtype)

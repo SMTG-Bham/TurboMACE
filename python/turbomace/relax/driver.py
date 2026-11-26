@@ -681,7 +681,7 @@ class Relaxation(_SimulationConfig):
         from .. import constraints as cons_mod
 
         for i, at in enumerate(structures):
-            cell.check_structure(i, np.asarray(at.pbc, dtype=bool).reshape(3))
+            cell.check_structure(i, np.asarray(at.pbc, dtype=bool).reshape(3), at.cell.array)
         bound = cons_mod.bind_all(
             cons_mod.per_structure(constraints, structures),
             structures,

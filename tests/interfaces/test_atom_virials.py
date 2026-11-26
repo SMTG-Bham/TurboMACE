@@ -220,13 +220,9 @@ def test_graph_and_torch_atom_virials_agree_and_sum_per_system(models, precision
     # compute's own graph (integer image shifts): the same edges, so rounding apart
     np.testing.assert_allclose(out["atom_virial"], W, rtol=0, atol=(1e-12 if precision == "fp64" else 1e-5) * scale)
     vol = np.array([abs(np.linalg.det(a.cell.array)) for a in ats])
-    periodic = [bool(np.all(a.pbc)) for a in ats]
     sums = _per_system(out["atom_virial"], counts)
-    for s in range(len(ats)):
-        if periodic[s]:
-            np.testing.assert_allclose(sums[s], out["stress"][s] * vol[s], rtol=0, atol=1e-9 * scale)
-        else:
-            assert not out["stress"][s].any()  # no stress, but the atoms still carry their dE/dstrain shares
+    for s in range(len(ats)):  # every cell here has a volume, open ones too (#552): the atoms sum to the stress
+        np.testing.assert_allclose(sums[s], out["stress"][s] * vol[s], rtol=0, atol=1e-9 * scale)
     with pytest.raises(ValueError, match="out="):
         tm.compute_torch(t(g.positions, torch.float64), t(g.species, torch.int32), t(g.system, torch.int32),
                          t(g.sender, torch.int32), t(g.receiver, torch.int32),

@@ -27,6 +27,7 @@ from ._env import env_is, env_set, env_str
 from ._graph_version import next_graph_version
 from ._memory import _is_oom
 from ._threads import omp_threads
+from ._stress import stress_volume
 from ._hip_backend import serialized as _hip_serialized
 from .lowering import _f64, lower
 from .program import Program
@@ -1655,8 +1656,10 @@ class TurboMACE:
                 ``forces``).
             ``"stress"``
                 Shape ``(B, 3, 3)`` (``(3, 3)`` for a single structure), eV/Angstrom^3 (only if
-                ``stress``). Zero for a structure that is not periodic in all three directions
-                or whose cell volume is below ``1e-10`` Angstrom^3.
+                ``stress``): the virial over the cell volume for any cell whose vectors span a positive
+                volume, including vacuum-padded slabs, wires and molecules in a box (components along an open
+                axis are virial terms; mace-torch divides by another volume there, #552). Zero when the cell
+                volume is below ``1e-10`` Angstrom^3, and for polar models not periodic in all three directions.
             ``"node_energy"``
                 Shape ``(N,)``, eV (only if ``node_energy``).
             ``"atom_virial"``
@@ -2018,8 +2021,8 @@ class TurboMACE:
         if stress:
             st = np.zeros((len(cells), 3, 3))
             for s, (cell, pbc) in enumerate(zip(cells, pbcs)):
-                vol = abs(np.linalg.det(cell))
-                if np.all(pbc) and vol > 1e-10:
+                vol = stress_volume(cell, pbc, self.is_polar)  # any cell with a positive volume (#552)
+                if vol:
                     st[s] = res["dE_dstrain"][s] / vol
             out["stress"] = st
         for k in ("charges", "dipoles", "dipole", "atom_virial"):  # polar models; atom_virial when asked (#477)

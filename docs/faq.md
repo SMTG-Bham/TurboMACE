@@ -103,6 +103,13 @@ device with one host synchronisation per step and are several times faster than 
 engine ({doc}`performance`). Use the ASE calculator when you need an ASE workflow (phonons, NEB, ASE's own
 optimisers or MD), and the torch-sim model inside torch-sim pipelines. See {doc}`guide/interfaces`.
 
+### Why does a slab have a stress, and why does it differ from mace-torch's?
+
+Any cell whose vectors span a positive volume gets `virial / V_cell` (#552), so a vacuum-padded slab can relax its
+in-plane cell (`ExpCell(mask=[1, 1, 0, 0, 0, 1])`, {doc}`guide/relax`). mace-torch divides the same virial by the
+volume its neighbour search extends along the open axes, which depends on where the atoms are, so its value differs
+by the ratio of the two volumes. Components along an open axis are virial terms, not a pressure the slab could hold.
+
 ### How do I use several GPUs?
 
 For many independent structures, {doc}`guide/multi-gpu` (one process). For one structure too large for a GPU,

@@ -61,7 +61,10 @@ def test_ase_per_atom_stresses(precision):
         theirs.calc = MACECalculator(models=[model], device="cpu", default_dtype="float64",
                                      compute_atomic_stresses=True)
         np.testing.assert_allclose(s, theirs.get_stresses(), rtol=0, atol=1e-10 * scale)
-    open_ = sample_structures()[2].copy()
+    open_ = sample_structures()[2].copy()  # a molecule in a 40 A box: stress over the box volume (#552)
+    open_.calc = TurboMACECalculator(tm)
+    np.testing.assert_allclose(open_.get_stresses().sum(0), open_.get_stress(), rtol=0, atol=1e-14)
+    open_.cell = np.zeros((3, 3))  # no cell: no stress
     open_.calc = TurboMACECalculator(tm)
     with pytest.raises(PropertyNotImplementedError):
         open_.get_stresses()
@@ -218,7 +221,7 @@ def test_ase_snapshot_refreshed_in_place_equals_a_copy(monkeypatch):
 def test_ase_partial_pbc_singular_cell(precision):
     """#490: the ASE calculator takes a slab or wire whose cell is singular along its open directions (ASE's
     ``Atoms(pbc=[1, 1, 0], cell=[a, b, 0])``), through its skin list too: the results are bit for bit those of the same
-    structure with the search's frame written out. The stress is not available, as for any slab."""
+    structure with the search's frame written out. The stress is not available: the singular cell has no volume (#552)."""
     from ase.calculators.calculator import PropertyNotImplementedError
 
     from support.helpers import open_cell_cases
@@ -231,8 +234,9 @@ def test_ase_partial_pbc_singular_cell(precision):
             first = (at.get_potential_energy(), at.get_forces())
             at.positions[0] += 0.05  # within the skin: the list is reused
             out.append(first + (at.get_potential_energy(), at.get_forces()))
-            with pytest.raises(PropertyNotImplementedError):
-                at.get_stress()
+            if abs(np.linalg.det(at.cell.array)) < 1e-10:
+                with pytest.raises(PropertyNotImplementedError):
+                    at.get_stress()
         for a, b in zip(*out):
             assert np.array_equal(a, b), name
 

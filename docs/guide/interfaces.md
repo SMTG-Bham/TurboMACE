@@ -57,10 +57,11 @@ unless you pass `precision` (fp32 on `device="metal"`). With an already loaded m
 that differs from its configuration raises `ValueError` (`device="cuda"` matches any CUDA device;
 `elements` only prepares a model while loading). The torch-sim model follows the same rule.
 
-**Stress.** Stress is computed only for structures periodic in all three directions; for others,
-asking for it raises ASE's usual "property not implemented" error. When the structure is fully
-periodic, the stress is computed together with the forces, so a barostat that asks for both costs
-one evaluation.
+**Stress.** Stress is computed for any structure whose cell spans a positive volume: fully periodic
+structures and also vacuum-padded slabs, wires and molecules in a box (the virial over the cell volume, as
+`compute` returns it, {doc}`compute`). Without such a cell, or for a polar model that is not periodic in all three
+directions, asking for it raises ASE's usual "property not implemented" error. When it is computed, it comes
+together with the forces, so a barostat that asks for both costs one evaluation.
 
 **Neighbour lists.** The list is built out to `r_max + skin` and reused while no atom pair can have
 entered the cutoff, also when the cell changes, so MD and cell relaxations rebuild it only now and
@@ -129,7 +130,9 @@ torch-sim-atomistic 0.5; torch-sim's own API can change between releases.
 
 The neighbour list is reused under the same rule as the ASE calculator, including under a changing
 cell. Charge and spin, for models that use them, are read from the state's `charge` and `spin`.
-Stress is zero for systems that are not periodic in all three directions.
+Stress is the virial over the cell volume for any cell with a positive volume (slabs and molecules in a box too,
+{doc}`compute`); it is zero for a singular cell and, for polar models, for systems not periodic in all three
+directions.
 
 A system periodic in some directions only whose cell is singular (ASE's slab cell `[a, b, 0]`, #490) is searched
 by the default lists, as in `compute()`. With torch-sim's `torchsim_nl` passed as `neighbor_list_fn` it raises

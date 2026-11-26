@@ -79,9 +79,16 @@ shape = Relaxation(model, cell=ExpCell(hydrostatic_strain=True)).run(structures)
 inplane = Relaxation(model, cell=ExpCell(mask=[1, 1, 0, 0, 0, 1])).run(structures)   # only xx, yy and xy change
 ```
 
-Use `NoCell()` for molecules, clusters and slabs (no stress is computed). A variable cell needs a
-structure periodic in all three directions and minimises the enthalpy `E + pV`; the reported energy
-is `E`.
+Use `NoCell()` for molecules and clusters. A variable cell minimises the enthalpy `E + pV` of a structure periodic in
+all three directions; the reported energy is `E`. A slab or a wire (periodic along some axes only) can relax its
+periodic cell vectors (#552): each open axis must be the Cartesian axis of the same index (the cell row along it and
+the periodic rows normal to it, as ASE builds slabs), the `mask` must fix every strain component involving an open
+axis, the pressure must be zero and neither `hydrostatic_strain` nor `constant_volume` may be set; anything else
+raises `ValueError`. For a slab normal to z:
+
+```python
+slabs = Relaxation(model, cell=ExpCell(mask=[1, 1, 0, 0, 0, 1])).run([slab])   # xx, yy and xy relax, z stays
+```
 
 | Filter | Cell variable | Notes |
 | --- | --- | --- |
