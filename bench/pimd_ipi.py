@@ -194,6 +194,8 @@ def run_ipi(ipi, model_path, atoms, beads, steps, clients, device, precision, wo
             "bead_evaluations_per_s": total / max(seconds)}
     if target is not None:
         step, _, kinetic = np.loadtxt(workdir / "sim.out", ndmin=2).T
+        if not np.array_equal(step, np.arange(0, steps + 1, interval)):
+            raise ValueError("i-PI property output does not cover the requested sampling grid")
         row["precision"] = precision_report([kinetic], step, len(atoms), discard, target, wall, max(seconds), steps)
     return row
 
@@ -295,6 +297,9 @@ def main(argv=None):
             "timestep_fs": 0.25, "thermostat": "PILE-L, centroid tau 100 fs", "ipi": args.ipi,
             "gpu": torch.cuda.get_device_name() if torch.cuda.is_available() else None,
             "cores": _cores(), "turbomace": turbomace.__version__, "torch": torch.__version__}
+    if args.target_sem_mev is not None:
+        meta.update(sample_interval_steps=args.sample_interval, discard_steps=args.discard_steps,
+                    target_sem_meV_per_atom=args.target_sem_mev)
     rows = []
     for spec in args.clients:
         device, n = spec.split(":")
