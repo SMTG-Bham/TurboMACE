@@ -23,6 +23,7 @@
 // #512 rescheduled the vector ATM kernel (shorter dependency chains, record scatter, C6-table prefetch,
 // anchors by cost; see atm_term_simd); HostOptions::atm_kernel = 1 keeps that of #317.
 #include "vanderfast/host_context.hpp"
+#include "../core/d2_data.hpp"
 
 #include <algorithm>
 #include <array>
@@ -149,6 +150,9 @@ struct Model {
   std::vector<PairConst> pair;    // [S * S]
   double s6 = 0, s8 = 0, s9 = 0, alp_eff = 0, alp3 = 0;
   double cn_cutoff2 = 0, disp2_cutoff2 = 0, disp3_cutoff2 = 0, c6_floor = 0;
+  // pair damping (#550): 0 rational (BJ), 1 zero, 2 DFT-D2; zero damping exponents and the D2 steepness
+  int damping = 0;
+  double alpha6 = 0, alpha8 = 0, steep = 0;
 };
 
 // ------------------------------------------------------------------ neighbours
@@ -519,6 +523,22 @@ void contract(const Model& m, const std::vector<int>& species, const std::vector
   }
 }
 
+// The pair dispersion factor of the zero and D2 dampings (#550): the sum over the damped terms in place of
+// s6 / (r^6 + r0^6) + s8 kappa / (r^8 + r0^8), with ``g`` = (1 / r) d(edisp)/dr.
+inline double damped_pair(const Model& m, const PairConst& pc, double r2, double& g) {
+  const double r = std::sqrt(r2);
+  double t6, g6, t8 = 0.0, g8 = 0.0;
+  if (m.damping == 1) {
+    math::zero_damped_term(r, r2, pc.r0_6, m.alpha6, false, t6, g6);
+    if (m.s8 != 0.0) math::zero_damped_term(r, r2, pc.r0_8, m.alpha8, true, t8, g8);
+    g = m.s6 * g6 + m.s8 * pc.kappa * g8;
+    return m.s6 * t6 + m.s8 * pc.kappa * t8;
+  }
+  math::d2_damped_term(r, r2, pc.r0_6, m.steep, t6, g6);
+  g = m.s6 * g6;
+  return m.s6 * t6;
+}
+
 // Pair term, owner rows (cuda pair_items_kernel). ``du``/``dq`` may be empty.
 void pair_term(const Model& m, const Graph& graph, const double* x, const double* cell,
                const std::vector<int>& species, const std::vector<double>& w, const std::vector<double>& u,
@@ -548,15 +568,26 @@ void pair_term(const Model& m, const Graph& graph, const double* x, const double
       const double* wj = w.data() + static_cast<std::size_t>(j) * kPad;
       const std::size_t off = ubase + static_cast<std::size_t>(sj) * kPad;
       const double c6 = dot(u.data() + off, wj, nref_j);
-      const double r4 = r2 * r2;
-      const double t6 = 1.0 / (r4 * r2 + pc.r0_6);
-      const double t8 = 1.0 / (r4 * r4 + pc.r0_8);
-      const double edisp = m.s6 * t6 + m.s8 * pc.kappa * t8;
+      double edisp, galt = 0.0;
+      if (m.damping == 0) {
+        const double r4 = r2 * r2;
+        const double t6 = 1.0 / (r4 * r2 + pc.r0_6);
+        const double t8 = 1.0 / (r4 * r4 + pc.r0_8);
+        edisp = m.s6 * t6 + m.s8 * pc.kappa * t8;
+      } else {
+        edisp = damped_pair(m, pc, r2, galt);
+      }
       energy += -0.5 * c6 * edisp;
       if (derivatives) {
-        const double d6 = -6.0 * r4 * t6 * t6;
-        const double d8 = -8.0 * r4 * r2 * t8 * t8;
-        const double gdisp = m.s6 * d6 + m.s8 * pc.kappa * d8;
+        double gdisp = galt;
+        if (m.damping == 0) {
+          const double r4 = r2 * r2;
+          const double t6 = 1.0 / (r4 * r2 + pc.r0_6);
+          const double t8 = 1.0 / (r4 * r4 + pc.r0_8);
+          const double d6 = -6.0 * r4 * t6 * t6;
+          const double d8 = -8.0 * r4 * r2 * t8 * t8;
+          gdisp = m.s6 * d6 + m.s8 * pc.kappa * d8;
+        }
         const double scale = -0.5 * c6 * gdisp;
         const Vec3 de{scale * d.x, scale * d.y, scale * d.z};
         vir.add_outer(d, de);
@@ -2170,12 +2201,21 @@ struct D3HostContext::Impl {
                                                 std::to_string(reference->max_z()) + ")");
       }
     }
+    if (parameters.damping == D3Parameters::kD2) {
+      for (std::int32_t z : numbers) {
+        if (z > d2::kMaxZ) {
+          fail(ErrorCode::UnsupportedElement, "DFT-D2 supports the elements H to Xe: atomic number " +
+                                                  std::to_string(z) + " has no parameters");
+        }
+      }
+    }
     species = species_indices(numbers, unique);
     build_model();
   }
 
   void build_model() {
-    D3SpeciesTables tables = make_d3_species(*reference, unique);
+    D3SpeciesTables tables = parameters.damping == D3Parameters::kD2 ? make_d2_species(unique)
+                                                                     : make_d3_species(*reference, unique);
     m.S = static_cast<int>(unique.size());
     m.nref = std::move(tables.nref);
     m.cnref = std::move(tables.cnref);
@@ -2191,6 +2231,10 @@ struct D3HostContext::Impl {
     m.disp2_cutoff2 = parameters.cutoffs.disp2 * parameters.cutoffs.disp2;
     m.disp3_cutoff2 = parameters.cutoffs.disp3 * parameters.cutoffs.disp3;
     m.c6_floor = DBL_EPSILON;
+    m.damping = parameters.damping;
+    m.alpha6 = parameters.alp;
+    m.alpha8 = parameters.alp + 2.0;
+    m.steep = parameters.d;
   }
 
   HostResult run(const Geometry& geometry, unsigned properties) {
@@ -2211,7 +2255,9 @@ struct D3HostContext::Impl {
       return result;
     }
     const std::array<double, kViews> radius{
-        parameters.cutoffs.cn + skin, parameters.pair_active() ? parameters.cutoffs.disp2 + skin : 0.0,
+        // DFT-D2 has no coordination numbers: an empty first view
+        parameters.damping == D3Parameters::kD2 ? 0.0 : parameters.cutoffs.cn + skin,
+        parameters.pair_active() ? parameters.cutoffs.disp2 + skin : 0.0,
         parameters.atm_active() ? parameters.cutoffs.disp3 + skin : 0.0};
     StageTimer timer("d3", n);
     neighbors.ensure(geometry, lattice, radius, skin, result.info, stats);
