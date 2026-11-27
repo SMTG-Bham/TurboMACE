@@ -97,9 +97,10 @@ shifts, n_systems, version=version)` with `positions.requires_grad_(True)`. Its 
 the saved negative forces by each system's incoming energy gradient, including weighted batches.
 Each forward owns its saved force tensor, so later evaluations and workspace release do not replace
 that VJP. Normal Torch stream dependencies still apply. Exported model weights are fixed;
-`create_graph=True`, higher derivatives and gradients of shifts, cells or total charges are unsupported
-(differentiable geometry/charge metadata is rejected; second derivatives and weight gradients come from the
-CPU training path, {doc}`training`). Resident dispersion remains unsupported.
+higher derivatives and gradients of shifts, cells or total charges are unsupported (differentiable
+geometry/charge metadata is rejected). `create_graph=True` and Hessians are served by the slow training path for a
+CPU float64 model loaded with `radial="exact"` and raise `RuntimeError` otherwise; weight gradients come from the
+training path ({doc}`training`). Resident dispersion remains unsupported.
 
 Host or resident feature values follow the existing embedding metadata. Resident features must be
 contiguous; graph and atom embeddings run in float64 on the ROCm device, with cached immutable weights.
