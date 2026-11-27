@@ -2,6 +2,7 @@
 import importlib.util
 import json
 from pathlib import Path
+import sys
 from types import SimpleNamespace
 
 import numpy as np
@@ -35,8 +36,9 @@ def test_nonfinite_results_cannot_pass(bad):
 
 
 def test_missing_hardware_is_failure(monkeypatch):
-    fake = SimpleNamespace(has_inference=True, HipEngine=lambda: None, device_count=lambda: 0)
-    monkeypatch.setattr(runner.importlib, "import_module", lambda name: fake)
+    fake = SimpleNamespace(device_count=lambda: 0)
+    # The same Torch-first loader as inference must run before the native device is opened.
+    monkeypatch.setitem(sys.modules, "turbomace._hip_backend", SimpleNamespace(load_backend=lambda: fake))
     with pytest.raises(RuntimeError, match="unavailable"):
         runner.preflight("hip:0")
     with pytest.raises(ValueError, match="requires device hip"):

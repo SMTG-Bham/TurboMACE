@@ -1,12 +1,24 @@
 """CPU-only checks of the acceptance decision made from pytest's hardware report."""
 from pathlib import Path
 from runpy import run_path
+import sys
+from types import SimpleNamespace
 from xml.etree import ElementTree as ET
 
 import pytest
 
 SCRIPT = Path(__file__).resolve().parents[3] / "scripts/hip/validate.py"
-qualification_results = run_path(str(SCRIPT))["qualification_results"]
+runner = run_path(str(SCRIPT))
+qualification_results = runner["qualification_results"]
+
+
+def test_hardware_gate_uses_shared_loader_before_opening_the_device(tmp_path, monkeypatch):
+    fake = SimpleNamespace(device_count=lambda: 0)
+    monkeypatch.setitem(sys.modules, "turbomace._hip_backend", SimpleNamespace(load_backend=lambda: fake))
+    monkeypatch.setattr(sys, "argv", [str(SCRIPT), "--output", str(tmp_path)])
+    with pytest.raises(RuntimeError, match="no AMD device"):
+        runner["main"]()
+    assert not list(tmp_path.iterdir())
 
 
 @pytest.mark.parametrize("last", ["passed", "skipped", "missing"])

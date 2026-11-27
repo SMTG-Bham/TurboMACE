@@ -63,9 +63,9 @@ def preflight(device):
     match = re.fullmatch(r"hip(?::([0-9]+))?", device)
     if not match:
         raise ValueError("qualification requires device hip or hip:<index>")
-    hip = importlib.import_module("turbomace._hip")
-    if not hip.has_inference or not callable(getattr(hip, "HipEngine", None)):
-        raise RuntimeError("the installed HIP extension has no inference engine")
+    from turbomace._hip_backend import load_backend
+
+    hip = load_backend()  # share ROCm PyTorch's runtime before the native device query (#457)
     index = int(match[1] or 0)
     if index >= hip.device_count():
         raise RuntimeError(f"AMD GPU {index} is unavailable; run inside a GPU allocation")

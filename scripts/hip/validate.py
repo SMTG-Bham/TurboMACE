@@ -42,10 +42,11 @@ def main() -> int:
     for variable in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
         os.environ.setdefault(variable, "1")
     os.environ.setdefault("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", "1")
-    from turbomace import _hip
-    if not _hip.has_inference or not callable(getattr(_hip, "HipEngine", None)):
-        raise RuntimeError("rebuild TurboMACE with HIP inference enabled")
-    if _hip.device_count() < 1:
+    from turbomace._hip_backend import load_backend
+
+    hip = load_backend()  # share ROCm PyTorch's runtime before the native device query (#457)
+    count = hip.device_count()
+    if count < 1:
         raise RuntimeError("no AMD device is visible; run inside a GPU allocation")
     # These are the export API and independent numerical oracle, not an inference
     # fallback. Require them up front instead of accepting a skipped test matrix.
@@ -55,8 +56,8 @@ def main() -> int:
     record = {
         "started": datetime.now(timezone.utc).isoformat(),
         "python": sys.version, "platform": platform.platform(),
-        "build": _hip.build_info(), "runtime_version": _hip.runtime_version(),
-        "devices": [_hip.device_info(i) for i in range(_hip.device_count())],
+        "build": hip.build_info(), "runtime_version": hip.runtime_version(),
+        "devices": [hip.device_info(i) for i in range(count)],
         "git_head": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
         "git_status": subprocess.check_output(["git", "status", "--short"], text=True),
     }
