@@ -38,6 +38,10 @@ offset rebuild savings, so compare full-step time before enabling the option. Se
 Run `python -m pytest -q tests/qualification/test_torchsim_skin.py -m cuda` to check NPT and variable-cell
 relaxation with forced autobatching. Set `TM_TORCHSIM_QUAL_STEPS` to extend the six-step CUDA cases. On CPU
 the same tests check the cached forces and configurational pressure against a freshly built graph at every step.
+`TM_TORCHSIM_QUAL_MODEL=<trained water .tmace>` adds the same check with a trained model on water boxes of 27, 27
+(strained) and 64 molecules, regrouped by the autobatchers (default 200 steps). On an A100-PCIE-40GB with
+MACE-OFF23 small (fp64, exact radial), both the bundled-model and the trained-model cases passed at 1000 NPT and
+cell-filter steps (#492).
 
 For HIP topology-upload #218, the initial measured pair and strict124 pass. The minimal candidate-before-baseline warmed graph/ASE confirmation also passes; compare the merged #271 source against the exact changed HostEngine on one otherwise idle MI210. Record small/medium graph, full compute and ASE timing; profile neighbor construction, validation, graph work, H2D, inference and readback separately. Count copies and report device-owned/Torch/host memory scopes; verify version/geometry/features/output/error/path transitions. Keep raw reports ignored, and retain only changes with measured whole-call benefit and the unchanged 3% gate.
 

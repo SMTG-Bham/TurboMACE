@@ -410,6 +410,7 @@ Set these before starting Python (they are read once per process).
 | `TM_FASTMATH=0` | Metal: compile the specialised kernels without fast math (strict rounding, slower). |
 | `TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1` | Needed to load some mace-torch checkpoints with torch 2.6 or later; `turbomace-export` sets it. |
 | `PLUMED_KERNEL=path` | `turbomace.pimd.PlumedBias`: the PLUMED kernel library (`libplumedKernel.so`) the Python binding loads; default `<sys.prefix>/lib/libplumedKernel.so`. `build_tools/install_plumed.sh` builds PLUMED 2.10.2 into `.conda/plumed`. |
+| `TM_TORCHSIM_QUAL_MODEL=path`, `TM_TORCHSIM_QUAL_STEPS=n` | Tests only: a trained water `.tmace` for the torch-sim autobatching qualification on CUDA, and its number of steps (`tests/qualification/test_torchsim_skin.py`, #492). |
 | `TM_IPI=path`, `TM_PIMD_MODEL=path` | Tests only: the `i-pi` executable of a reference environment, and a `.tmace` model, for statistical and fixed-configuration comparisons with i-PI (water estimators, Suzuki–Chin and replica exchange in `tests/pimd/`). |
 
 Flags such as `TM_PROFILE` and `TM_DEBUG` are on for any value except empty or `0`.
