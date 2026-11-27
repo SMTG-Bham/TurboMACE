@@ -2,6 +2,15 @@
 
 Unreleased updates:
 
+- Adaptive QTB can resume before the first noise segment has completed (#532). Instanton rates,
+  splittings and bead Hessians reject partially periodic structures and singular periodic cells (#143).
+- A trainable reference model can run its first prediction in PyTorch inference mode and then compute
+  gradients (#516). Domain rebalancing accepts an exact halo fit and preserves the previous partition
+  if a cut array is missing or contains invalid coordinates (#515).
+- Capacity probes check energy, forces and stress on every requested call. A timeout, crash or invalid
+  result leaves the capacity inconclusive and records the last successful size (#495).
+- HIP qualification reports identify logical device zero and can require its architecture and feature
+  settings before starting the inference suite (#206).
 - Torch-sim now rebuilds its cached graph after in-place changes to atomic numbers or system membership.
   Live NPT and Fréchet cell-filter checks compare pressure across batch changes against fresh neighbour lists (#492).
 - MACELES calibration accounts for wide Gaussian charges. The reference executor returns per-atom total and
