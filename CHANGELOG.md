@@ -4,18 +4,17 @@ Unreleased (#511). The CUDA engine builds mace-torch's box around an open struct
 corrections, as the CPU engine: `pbc_handling="mixed_periodic"` / `"molecule_in_box"` with an open structure, and an
 open structure under `pbc` / `slab` without `polar_open_cell="given"`, no longer raise on CUDA. The box is the atoms'
 extent plus `2 r_max + 1` along x, y, z, so its k-vectors follow the positions: such a call reads the extent back (3
-numbers per system, one stream synchronisation), rebuilds the k-vectors and runs without a CUDA graph; calls with
-periodic structures only are unchanged (no extra launch, same bits). Refused under a domain decomposition. New
-kernels: the system moments of the energy and feature corrections, their backward sums and the box extent. Tests: `tests/parity/test_polar.py` (CUDA against the CPU engine, moved atoms, batches). The fp32 spin
-tolerance of the shared polar checks is 4 x the charge tolerance (the spins are differences of two channels; 5.8e-5
-measured on the A100). New opt-in `TM_LR_GSUM=1` (CUDA polar models): the backward sums over atoms of `lr_feat`
-with a thread per k-vector (the default kernel takes 64 of 119 ms at 8000 atoms, 4.7 times the forward projection with
-the same products); rounding-level differences, A100 NaCl, 8000 atoms 119 to 68 ms (fp32), 124 to 72 ms (fp64), 4096 atoms
-37 to 24 ms, 1728 atoms 11 to 10 ms. Measured and not kept: `F + 4` instead of `2F` products in the per-atom sums
-(1-3% of a call at 8000 atoms), phase forces of `lr_energy` in the forward pass (at most 2%); the cost of the charge,
-dipole and spin read-back: OUTPUTS_AB_PLACEHOLDER. Profile marks of the long-range sums (`TM_PROFILE=1`) and
-`bench/polar_outputs.py`.
-
+numbers per system, one stream synchronisation), rebuilds the k-vectors and runs without a CUDA graph (0.005-0.15 ms
+more than the same cluster in a given cell equal to that box, 64 to 1728 atoms, A100); calls with periodic structures
+only are unchanged (no extra launch, same bits). Refused under a domain decomposition. New kernels: the system moments
+of the energy and feature corrections, their backward sums and the box extent. Tests: `tests/parity/test_polar.py`
+(CUDA against the CPU engine in fp64 and fp32, moved atoms, batches; MACE-POLAR-1-S, -M and -L against mace-torch, the
+slow tests, with `TM_POLAR1{S,M,L}_MODEL`). The fp32 spin tolerance of the shared polar checks is 4 x the charge
+tolerance (the spins are differences of two channels; 5.8e-5 measured on the A100). Measured on the A100 with
+MACE-POLAR-1-S and not changed: the long-range ops are 16% of an 8000-atom call (143 ms), the charge, dipole and spin
+read-back is within 0.3% of a call, and a thread-per-k-vector rewrite of the backward k-space sums, `F + 4` products
+per channel and the energy op's phase forces in its forward pass would gain nothing or at most 3.5% (details in the
+polar guide). Profile marks of the long-range sums (`TM_PROFILE=1`) and `bench/polar_outputs.py`. No new `TM_*` switch.
 Unreleased (#516). Second derivatives and training on a GPU. `torch_op.energy` with `create_graph=True` (and Hessians) is evaluated by the training path (`turbomace.training.TrainableProgram`, pure torch, slow) for a CPU float64 model loaded with `radial="exact"` (no dispersion, no polar ops); first derivatives still come from the engine, and every other model keeps the `RuntimeError`, which now says why. `TrainableProgram` and the reference executor run on CUDA tensors (`net.to("cuda", torch.float32)` or float64), checked against the CPU float64 module on an A100 (`tests/backends/cuda/test_cuda_training.py`: energies, forces, weight gradients, Hessian-vector products). A training step on the A100 costs 1.0 to 1.6 times mace-torch's (128 channels, 64 to 256 atoms) and is about 18 times faster than on 16 CPU threads. No `TM_*` switches; the engines and the default paths are unchanged. The native weight-adjoint kernels are not done (design options on the issue).
 
 Unreleased (#511). Polar models return mace-torch's spin outputs: `spins` (each atom's up minus down charge) and

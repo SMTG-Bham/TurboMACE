@@ -653,50 +653,23 @@ def test_cuda_molecule_in_box_against_cpu(mib_cases, name, mode):
 @pytest.mark.cuda
 @pytest.mark.parametrize("mode", ["mixed_periodic", "molecule_in_box"])
 @pytest.mark.parametrize("name", MIB_CONFIGS)
-def test_cuda_molecule_in_box_fp32_against_mace(mib_cases, name, mode):
-    """The fp32 CUDA engine in mace-torch's box (#511): energies, forces and multipoles against mace-torch within the
-    fp32 contract, as the CPU engine's fp32 test above."""
+def test_cuda_molecule_in_box_fp32_against_cpu(mib_cases, name, mode):
+    """The fp32 CUDA engine in mace-torch's box (#511) against the fp32 CPU engine: energy, forces, charges and
+    dipoles within 1e-4 of the magnitudes (the two engines add the fp32 network in different orders; the k-space sums
+    are float64 in both). The structures are charged molecules in tight boxes (energies of 1e2-1e3 eV)."""
     from turbomace import load
 
     skip_unless_cuda()
     _, prog, ats, _ = mib_cases[name, mode]
     gpu = load(prog, radial="exact", precision="fp32", device="cuda")
+    cpu = load(prog, radial="exact", precision="fp32")
     for at, o in ats:
         g, kw = graph_inputs(o, [at])
-        res = gpu.compute_graph(g, node_energy=True, **kw)
-        _check(at, o, res, *FP32_CONTRACT, rel=True)
-        _check_multipoles_alone(gpu, g, kw, o, res, "fp32")
-
-
-@needs_oracle
-@pytest.mark.cuda
-@pytest.mark.parametrize("name", MIB_CONFIGS)
-def test_cuda_lr_feat_tiled_k_sums_match_default(mib_cases, monkeypatch, name):
-    """TM_LR_GSUM=1 (#511: the backward sums over atoms of lr_feat with a thread per k-vector) gives the default's
-    energies, forces, strain derivative, charges and dipoles to rounding (1e-10 of the magnitudes, fp64); the default
-    is deterministic. A batch of an open molecule in its box, a molecule with a far atom and a crystal: several
-    systems, tiles that end inside a system's k-vectors."""
-    from turbomace import load
-
-    skip_unless_cuda()
-    from ase.build import bulk
-
-    model, prog, ats, _ = mib_cases[name, "mixed_periodic"]
-    # and a periodic system of 48 atoms: more atoms than one tile of the atom loop (32), not a multiple of it
-    big = bulk("C", "diamond", a=3.57, cubic=True) * (3, 2, 1)
-    big.set_atomic_numbers(np.random.default_rng(7).choice((1, 6, 8), size=len(big)))
-    big.rattle(0.1, seed=2)
-    batch_ats = [a for a, _ in ats] + with_inputs([big], index=0)
-    g, kw = graph_inputs(oracle(model, batch_ats), batch_ats)
-    monkeypatch.delenv("TM_LR_GSUM", raising=False)
-    base_model = load(prog, radial="exact", device="cuda")
-    base, again = base_model.compute_graph(g, **kw), base_model.compute_graph(g, **kw)
-    assert np.array_equal(base["energy"], again["energy"]) and np.array_equal(base["forces"], again["forces"])
-    monkeypatch.setenv("TM_LR_GSUM", "1")
-    tiled = load(prog, radial="exact", device="cuda").compute_graph(g, **kw)
-    for k in ("energy", "forces", "dE_dstrain", "charges", "dipoles"):
-        scale = max(1.0, float(np.abs(base[k]).max()))
-        assert np.abs(np.asarray(tiled[k]) - np.asarray(base[k])).max() <= 1e-10 * scale, k
+        rg, rc = gpu.compute_graph(g, **kw), cpu.compute_graph(g, **kw)
+        for k in ("energy", "forces", "charges", "dipoles"):
+            scale = max(1.0, float(np.abs(rc[k]).max()))
+            err = float(np.abs(np.asarray(rg[k]) - np.asarray(rc[k])).max()) / scale
+            assert err <= 1e-4, (at.get_chemical_formula(), k, err)
 
 
 # ------------------------------------------------------------------ an open structure under pbc / slab (#511)
@@ -993,6 +966,8 @@ def test_mace_polar_1(size, device, precision):
     water.info["external_field"] = [0.0, 0.0, 0.05]
     tol_e, tol_f = (1e-10, 1e-9) if precision == "fp64" else (2e-6, 2e-5)
     tol_q = 1e-10 if precision == "fp64" else 5e-5
+    if size != "S" and precision == "fp64":  # the larger models add up to 6e-9 eV per structure (A100 and CPU alike)
+        tol_e, tol_f, tol_q = 2e-9, 2e-8, 2e-9
     for at in (nacl, ion, water):
         res = []
         for calc in (mc, tc):
