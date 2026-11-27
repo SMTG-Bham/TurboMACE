@@ -483,12 +483,12 @@ errors you can meet:
 | Coincident atoms (also with a periodic image), non-finite positions or cell, a singular periodic cell (a partially periodic cell may be singular along its non-periodic directions, #490, except for D4 and polar k-space sums) | `RuntimeError` |
 | A charge/spin feature the model needs that is missing from `atoms.info` and has no default; non-finite or out-of-range feature values | `ValueError` |
 | `radial=` or `spline_tol=` given to an adapter with an already loaded model that uses different values | `ValueError` |
-| Second derivatives (`create_graph=True`, Hessians) through the torch op (use `turbomace.training`) | `RuntimeError` |
+| Second derivatives (`create_graph=True`, Hessians) through the torch op of a model that is not CPU float64 `radial="exact"` (use `turbomace.training`) | `RuntimeError` |
 | Tensors with the wrong dtype (`compute_torch`) | `TypeError` |
 | Tensors on the wrong device, or with the wrong shape or system count | `ValueError` |
 | Invalid `relax`/`md` settings (non-positive `fmax` or `timestep`, negative `steps`, an ensemble given as a string, ...) | `ValueError`, before the run starts |
 | A `.tmace` file written by a newer TurboMACE | `ValueError` |
-| A polar model without `cells` and `pbc`, non-finite charge, spin or field; an open system under `pbc_handling="mixed_periodic"` or `"molecule_in_box"` (molecule in box), or under `"pbc"` or `"slab"` without `polar_open_cell="given"` (mace-torch's box, #511), on CUDA; a periodic system under `"molecule_in_box"` | `ValueError` |
+| A polar model without `cells` and `pbc`, non-finite charge, spin or field; a periodic system under `pbc_handling="molecule_in_box"` | `ValueError` |
 | A polar model with an external field under `domains=` | `NotImplementedError` |
 | A polar model in `pair_style turbomace` on the CPU or Metal engine, with `turbomace/kk`, in a box not periodic in all three directions, or with per-atom virials | LAMMPS error |
 

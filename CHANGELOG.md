@@ -10,6 +10,30 @@ anisotropic `LangevinPiston` and masked `Melchionna` stay refused. (3) New `TM_D
 `domains=`, constraints exchange only the rows of the atoms they touch instead of the whole `N x 3` field; the default
 path is unchanged. `Constraint.touched` names those atoms. Benchmarks `bench/domain/constraints_dd.py` and
 `allreduce_rows.py`. The other #514 items are recorded in the issue.
+Unreleased (#511). The CUDA engine builds mace-torch's box around an open structure and runs the molecule-in-box
+corrections, as the CPU engine: `pbc_handling="mixed_periodic"` / `"molecule_in_box"` with an open structure, and an
+open structure under `pbc` / `slab` without `polar_open_cell="given"`, no longer raise on CUDA. The box is the atoms'
+extent plus `2 r_max + 1` along x, y, z, so its k-vectors follow the positions: such a call reads the extent back (3
+numbers per system, one stream synchronisation), rebuilds the k-vectors and runs without a CUDA graph (0.005-0.15 ms
+more than the same cluster in a given cell equal to that box, 64 to 1728 atoms, A100); calls with periodic structures
+only are unchanged (no extra launch, same bits). Refused under a domain decomposition. New kernels: the system moments
+of the energy and feature corrections, their backward sums and the box extent. Tests: `tests/parity/test_polar.py`
+(CUDA against the CPU engine in fp64 and fp32, moved atoms, batches; MACE-POLAR-1-S, -M and -L against mace-torch, the
+slow tests, with `TM_POLAR1{S,M,L}_MODEL`). The fp32 spin tolerance of the shared polar checks is 4 x the charge
+tolerance (the spins are differences of two channels; 5.8e-5 measured on the A100). Measured on the A100 with
+MACE-POLAR-1-S and not changed: the long-range ops are 16% of an 8000-atom call (143 ms), the charge, dipole and spin
+read-back is within 0.3% of a call, and a thread-per-k-vector rewrite of the backward k-space sums, `F + 4` products
+per channel and the energy op's phase forces in its forward pass would gain nothing or at most 3.5% (details in the
+polar guide). Profile marks of the long-range sums (`TM_PROFILE=1`) and `bench/polar_outputs.py`. No new `TM_*` switch.
+
+Unreleased (#550). Dispersion: DFT-D2 and the D3 zero damping. `Dispersion(model="d2", method="pbe")` is DFT-D2 (Grimme 2006: fixed C6 and R0 per element H to Xe, Fermi damping, no coordination numbers or ATM) and `Dispersion(model="d3", method="pbe", damping="zero")` is D3 with zero damping (Grimme 2010; the ATM term is the same as with BJ), with explicit `parameters=` for both (`s6, d` and `s6, s8, rs6, rs8, s9, alp`) and small functional tables typed from the papers (D2: pbe, blyp, bp86, tpss, b3lyp, b97-d; zero: those and pbe0, revpbe). They run where D3(BJ) runs (CPU, CUDA and the host correction of Metal and HIP) and return energies, forces, the strain derivative and per-atom energies; checked on the CPU against the papers' formulas, finite differences and undamped runs of the same code, and on CUDA against the host. No reference implementation was installed, so nothing is checked against simple-dftd3; the D3M dampings (`zerom`, `bjm`) need their tables and that reference and are not implemented. The default D3(BJ) results are bit-identical (pinned by `tests/fixtures/dispersion/bj_bits_cpu.json`); no `TM_*` switches.
+
+Unreleased (#507): CUDA builds every non-empty graph on the device (`TM_DEVICE_GRAPH_EDGES` defaults to 1; was 256).
+A call that rebuilds a graph of 64-250 edges takes 0.385-0.40 ms instead of 0.41-0.43 ms (A100, synthetic model, 2-8
+atoms, fp32 and fp64, two rounds; from 12 atoms and 410 edges the device build was already the default). Energies and
+forces are bit-identical to the host build (`TM_DEVICE_GRAPH_EDGES=1099511627776` gives the old behaviour).
+
+Unreleased (#516). Second derivatives and training on a GPU. `torch_op.energy` with `create_graph=True` (and Hessians) is evaluated by the training path (`turbomace.training.TrainableProgram`, pure torch, slow) for a CPU float64 model loaded with `radial="exact"` (no dispersion, no polar ops); first derivatives still come from the engine, and every other model keeps the `RuntimeError`, which now says why. `TrainableProgram` and the reference executor run on CUDA tensors (`net.to("cuda", torch.float32)` or float64), checked against the CPU float64 module on an A100 (`tests/backends/cuda/test_cuda_training.py`: energies, forces, weight gradients, Hessian-vector products). A training step on the A100 costs 1.0 to 1.6 times mace-torch's (128 channels, 64 to 256 atoms) and is about 18 times faster than on 16 CPU threads. No `TM_*` switches; the engines and the default paths are unchanged. The native weight-adjoint kernels are not done (design options on the issue).
 
 Unreleased (#511). Polar models return mace-torch's spin outputs: `spins` (each atom's up minus down charge) and
 `spin_charge_density` (each spin channel's multipoles, `(N, 2, w)` with `[q, p_y, p_z, p_x]` per channel), from

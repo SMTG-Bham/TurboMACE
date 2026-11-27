@@ -699,6 +699,7 @@ template <class Impl> CudaEngineT<Impl>::CudaEngineT(int n_values, int n_element
   E.sh_lmax = sh_lmax;
   E.n_elements = n_elements;
   E.r_max = r_max;
+  E.r_max_d = r_max;
   E.values.resize(size_t(n_values));
   E.values[0].kind = Kind::Edge;
   E.values[0].cols = int64_t(sh_lmax + 1) * (sh_lmax + 1);
@@ -1242,10 +1243,12 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
   // scratch kept between builds the device build is faster from about 60 atoms, 1080 atoms fp32 compute() 6.9 -> 5.8
   // ms; #118: since prepare_graph lost its own synchronisation the device build is 0.13 ms at any small size against
   // 0.22-0.30 ms on the host: an MD step 2% faster at 40-64 atoms and 7% at 5 (8 atoms: even), compute() 3-4% at 40-64);
-  // smaller ones, and any graph the device check rejects (for the host path's exact error), on the host
+  // #507: from 1 edge (was 256): at 64-250 edges a rebuilding call is 0.39 against 0.41-0.43 ms with the device build
+  // (A100, same bits); only an empty list and any graph the device check rejects (for the host path's exact error)
+  // go to the host
   static const int64_t device_graph_edges = [] {
     const char* v = std::getenv("TM_DEVICE_GRAPH_EDGES");
-    return v ? std::atoll(v) : int64_t(1) << 8;
+    return v ? std::atoll(v) : int64_t(1);
   }();
   bool built = false;
   const bool counts_build = rebuild && E.counts_in;  // prepare_graph_counts: no edge arrays at all
@@ -2228,14 +2231,6 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
   // node inputs (the joint embedding) are staged like the positions, so their models replay graphs too (#23;
   // TM_INPUT_GRAPH=0: no graphs with node inputs, as before, A/B)
   static const bool input_graphs = env_on_prefix("TM_INPUT_GRAPH");
-  const bool graph_eligible =
-      graphs_on && (E.inputs.empty() || input_graphs) && !prof.on && N > 0 && !E.atom_vir_out;
-  // Lazy sender lists and per-tile receiver blocks read list sizes back to the host during backward.
-  // Host-offload debug statistics do the same. Stream capture forbids those synchronizations, even when
-  // TM_GRAPH=1; preserve the memory plan and execute these schedules directly. Stored lists, untiled
-  // receiver chunks and energy-only calls can still replay.
-  const bool host_sync_schedule = E.active_tile_rows > 0 && (need_forces || need_virial) &&
-      (E.lazy_lists || (E.gh_active && E.gh_chunk > 0) || (!E.h_list.empty() && env_flag("TM_DEBUG")));
   if (E.lr) {  // a polar model: a change of its per-system inputs is a new graph key; host geometry outside any capture
     const auto& in = E.sysin;
     auto& seen = E.lr_seen;
@@ -2244,8 +2239,17 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
       seen = in;
       ++E.lr_epoch;
     }
-    lr_prepare(E);
+    lr_prepare(E, (const double*)positions);
   }
+  // (a system in mace-torch's box around an open structure has k-vectors that follow the positions: never a graph)
+  const bool graph_eligible = graphs_on && (E.inputs.empty() || input_graphs) && !prof.on && N > 0 &&
+                              !E.atom_vir_out && !(E.lr && lr_boxed(E));
+  // Lazy sender lists and per-tile receiver blocks read list sizes back to the host during backward.
+  // Host-offload debug statistics do the same. Stream capture forbids those synchronizations, even when
+  // TM_GRAPH=1; preserve the memory plan and execute these schedules directly. Stored lists, untiled
+  // receiver chunks and energy-only calls can still replay.
+  const bool host_sync_schedule = E.active_tile_rows > 0 && (need_forces || need_virial) &&
+      (E.lazy_lists || (E.gh_active && E.gh_chunk > 0) || (!E.h_list.empty() && env_flag("TM_DEBUG")));
   if (graph_eligible && host_sync_schedule) {
     E.notify("CUDA graph replay is unavailable for this tiled schedule because it needs host synchronization "
              "(lazy tile lists, per-tile receiver blocks or host-offload debug statistics); "
