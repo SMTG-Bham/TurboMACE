@@ -56,8 +56,11 @@ class ReferenceExecutor:
         self.dtype = dtype
         self.dev = torch.device(device) if device is not None else torch.device("cpu")
         if consts is None:
-            T = {k: torch.as_tensor(v).to(self.dev) for k, v in program.tensors.items()}
-            consts = (T, {k: (v.to(dtype) if v.is_floating_point() else v.long()) for k, v in T.items()})
+            # A validation pass can populate this cache under inference_mode. Backward on a later
+            # training pass needs to save ordinary tensors, including these fixed coupling coefficients.
+            with torch.inference_mode(False):
+                T = {k: torch.as_tensor(v).to(self.dev) for k, v in program.tensors.items()}
+                consts = (T, {k: (v.to(dtype) if v.is_floating_point() else v.long()) for k, v in T.items()})
         self.consts = consts
         self.T, self.Tf = consts[0], dict(consts[1])
         # weights given as torch tensors (for example the parameters of turbomace.training, #516) replace the

@@ -92,6 +92,29 @@ def test_matches_exact_engine_and_trained_weights_round_trip(name):
         assert trained.ops[index].attrs[attr] == float(tp.weights[key]) != program.ops[index].attrs[attr]
 
 
+def test_training_after_first_forward_in_inference_mode():
+    program = export_model(make_model(hidden="3x0e+3x1o", max_ell=1, correlation=2, radial_MLP=(4,)))
+    _, _, args = _graph(program, sample_structures()[2:])
+    cached = TrainableProgram(program)
+    fresh = TrainableProgram(program)
+    with torch.inference_mode():
+        predicted = cached(*args)
+
+    def energy_forces_and_gradients(module):
+        energy, forces = module.energy_forces(*args)
+        (energy.sum() + forces.square().sum()).backward()
+        return energy, forces, [p.grad for p in module.parameters()]
+
+    energy, forces, gradients = energy_forces_and_gradients(cached)
+    expected_energy, expected_forces, expected_gradients = energy_forces_and_gradients(fresh)
+    torch.testing.assert_close(predicted, expected_energy)
+    torch.testing.assert_close(energy, expected_energy)
+    torch.testing.assert_close(forces, expected_forces)
+    for grad, expected in zip(gradients, expected_gradients):
+        assert grad is not None
+        torch.testing.assert_close(grad, expected)
+
+
 def test_every_exported_weight_a_mace_parameter_moves_is_a_parameter():
     """For every architecture variant (and a program with several heads), moving all mace-torch parameters moves only
     program tensors and op attributes that are parameters of the module, apart from the joint embedding's weights
