@@ -567,6 +567,8 @@ void fuse_nl_gate(Lowered& L) {
   ops = std::move(kept);
 }
 
+Lowered read(const std::string& path) { return read(path, nullptr); }
+
 Lowered read(const std::string& path, const char* head) {
   std::ifstream in(path, std::ios::binary);
   if (!in) throw std::runtime_error("tmace: cannot open " + path);

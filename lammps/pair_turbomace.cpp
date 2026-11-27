@@ -212,7 +212,7 @@ void PairTurboMACE::load_model()
 #endif
   if (api && state) api->destroy(state);
   char err[1024] = {0};
-  state = api->load(model_path.c_str(), model_head.c_str(), precision == "fp32", device, 0.0, 0, err, sizeof(err));
+  state = api->load_head(model_path.c_str(), model_head.c_str(), precision == "fp32", device, 0.0, 0, err, sizeof(err));
   agree(!state, fmt::format("pair_style turbomace: loading {} failed: {}", model_path, err));
   // per-edge dE/dH rows for the conv sender pass (CUDA): auto uses them when they fit (TM_CONV_GHBUF sets the
   // engine's initial value), no saves their memory (2 KiB per edge in fp32 on MACE-OMAT-0 medium) at about 15%
