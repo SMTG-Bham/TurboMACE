@@ -123,6 +123,17 @@ of integrated force work plus endpoint energy change, including the source model
 CPU and CUDA exercise exact and spline fp64, and Metal exercises spline fp32 when available.
 Set `TM_QUAL_DIR` to a different directory for each run to retain its JSON and Markdown reports.
 
+On 27 November 2026 the CPU fp64 runs on `1d010914` covered 67 separations each for a dimer and a
+four-atom environment. The directed edge counts matched mace-torch at every separation. The table gives the
+largest absolute differences over both scans. Checkpoint identifiers are SHA-256 prefixes.
+
+| Trained checkpoint | Radial mode | Energy (eV/atom) | Force component (eV/Å) |
+| --- | --- | ---: | ---: |
+| MACE-MP-0 small (`2ddb079cee0e`) | exact | 6.00e-15 | 8.53e-14 |
+| MACE-MP-0 small | spline | 1.02e-9 | 3.63e-7 |
+| MACE-OFF23 small (`165cce4cfec5`) | exact | 2.27e-13 | 2.84e-14 |
+| MACE-OFF23 small | spline | 2.03e-10 | 8.46e-7 |
+
 Earlier trained-model measurements (absolute; E per atom), not worst-case guarantees; the newer ARCHER2 exceptions are recorded above:
 
 | Setting | Energy (eV/atom) | Forces (eV/Å) | Stress (eV/Å³) | Source of the difference |
