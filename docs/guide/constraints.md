@@ -366,7 +366,8 @@ default `"auto"` finds no ASE constraints there, so pass them explicitly.
 | --- | --- |
 | `FixBondLengths` or `FixInternals` with `StrainCell` (`NotImplementedError`) | Use `UnitCell`, `ExpCell` or `FrechetCell`, which relax the atoms too. |
 | A variable-cell relaxation under `domains=` with `FixCartesian`, `FixedLine`, `FixedPlane`, `FixBondLengths` or `FixInternals` (`NotImplementedError`) | Run on one device; `FixAtoms`, `FixCom` and `FixSymmetry` work there. |
-| `FixBondLengths`, `FixInternals` or `FixSymmetry` with `MonteCarloBarostat` (`NotImplementedError`) | Use another barostat. |
+| `FixSymmetry`, or `FixBondLengths` / `FixInternals` together with `FixAtoms`, `FixCartesian`, `FixedLine`, `FixedPlane` or `FixCom`, with `MonteCarloBarostat` (`NotImplementedError`) | Use another barostat. |
+| `FixSymmetry` with anisotropic `LangevinPiston` or masked `Melchionna` (`NotImplementedError`), or with `MaskedMTK` whose mask the space group does not leave invariant (`ValueError`) | Use `CRescale`, `BerendsenBarostat`, `MTK`, a `MaskedMTK` mask the group maps onto itself, or an isotropic barostat. |
 | A `Hookean` spring to a point with any barostat (`NotImplementedError`) | Spring two atoms instead: the point does not move with the cell, so the spring has no well-defined virial. |
 | `Hookean` or `ExternalForce` with a barostat or a variable cell under `domains=` (`NotImplementedError`) | Run on one device. |
 | `FixSymmetry` in MD with unequal masses on atoms its operations swap (`ValueError`) | Give those atoms equal masses, or lower the symmetry. |
@@ -386,13 +387,25 @@ fixed atoms, components, lines, planes and the centre of mass keep their place i
 over three: `(3 n - removed) / 3`, each free Cartesian coordinate scaling with `V^(1/3)` and each fixed one not at
 all. The restraints' energy is part of `U` and `U'`. Check: an ideal gas with three fixed atoms, an atom in a plane
 or on a line, a fixed component or a fixed centre of mass samples a Gamma distribution of shape
-`(3 n - removed) / 3 + 1`. Bond-length and internal-coordinate constraints are refused: the scaling would stretch
-the bonds, and the exact move for rigid molecules scales their centres of mass (molecular scaling, a separate
-piece of work). `FixSymmetry` is refused too (not tested with the move).
+`(3 n - removed) / 3 + 1`. With bond-length and internal-coordinate constraints (rigid water, X-H bonds) the move
+is molecular (#514): it scales the centre of mass of every bonded cluster, made whole along its bonds, and carries
+the cluster's atoms rigidly with it, so the bonds keep their lengths exactly, and `N` is the number of scaled
+centres, the clusters plus the atoms in none. Check: an ideal gas of rigid dimers (alone or with free atoms)
+samples a Gamma distribution of shape `clusters + free atoms + 1`. These constraints combine with atom-pair
+restraints but not with fixed atoms, lines, planes or `FixCom` (a fixed atom inside a moving cluster has no
+meaning), and not with `domains=`. `FixSymmetry` is refused (not tested with the move). The time-stepping barostats
+(`CRescale`, `Berendsen`, MTK, ...) still scale the atoms and add the constraint virial; scaling their rigid
+molecules by centre of mass instead is not implemented (it needs a decision on the argument or default, see #514).
 
-`FixSymmetry` also rejects anisotropic `LangevinPiston`,
-`MaskedMTK` and masked `Melchionna`, whose per-axis state cannot be kept consistent by averaging the cell.
-Use `CRescale`, `BerendsenBarostat`, unmasked `MTK`/`Melchionna`, or an isotropic piston instead.
+**`FixSymmetry` with a masked barostat.** `FixSymmetry` averages the cell deformation over the space group after
+every barostat move. `MaskedMTK` works with it when the group maps every fluctuating cell axis onto a fluctuating one
+(up to sign): the strain subspace of the mask is then invariant, the averaged deformation is the barostat's own and
+its momenta stay symmetric (for example `mask=(False, False, True)` with a 4-fold axis along `z`, or
+`(True, True, False)` where the axis exchanges `x` and `y`; `(True, False, False)` there raises `ValueError`).
+Anisotropic `LangevinPiston` (per-length noise whose average over the group changes its variance, so the sampled
+ensemble is unclear) and masked `Melchionna` (its mask is in the triangular frame of the cell, whose strain is not
+symmetric) stay refused. Use `CRescale`, `BerendsenBarostat`, `MTK`, an isotropic barostat or `Melchionna` without
+a mask instead.
 
 When several constraint types act on the same atoms (a bond whose atom also sits in a fixed plane), the
 projections are applied in turn until they agree; incompatible constraints that never agree produce a
