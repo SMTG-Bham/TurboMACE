@@ -52,7 +52,9 @@ Failed Metal device enumeration or a failed smoke test on a visible device gives
 supercell with a model you give it (`--cells 4` is 320 atoms; use MACE-OMAT-0 medium for numbers comparable with
 {doc}`../performance`); it downloads nothing. Add `--reference MODEL.model` to compare the timed outputs with
 the corresponding trusted local mace-torch checkpoint (requires the `export` and `ase` extras). The reference
-runs once on the CPU in fp64 with the same structure and model head. The report gives the absolute energy error
+runs once on the CPU in fp64 with the same structure and model head. For a multihead file, `--head NAME`
+selects the head for both evaluators. The JSON report records the timed head. The benchmark checks the
+dimensions and finiteness of its final energy, forces and virial before reporting. The report gives the absolute energy error
 per atom, maximum force and stress component errors, and the limits for the timed precision. A failed parity
 check exits with status 1. Use `--json` for machine-readable results.
 

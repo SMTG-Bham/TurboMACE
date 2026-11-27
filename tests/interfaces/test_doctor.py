@@ -131,7 +131,7 @@ def test_bench_auto_selects_a_visible_compatible_metal_device(monkeypatch, names
     monkeypatch.setattr(_core, "has_metal", True)
     monkeypatch.setattr(_core, "metal_devices", lambda: names, raising=False)
 
-    def observe_load(path, device, precision):
+    def observe_load(path, device, precision, head):
         assert device == expected
         raise FileNotFoundError(path)
 
@@ -194,6 +194,20 @@ def test_bench_takes_a_tmace_file_and_the_srtio3_case_is_fixed(tmp_path):
     assert r.returncode != 0 and "export" in (r.stdout + r.stderr)
 
 
+@pytest.mark.parametrize("output,bad_shape", [("forces", (1, 3)), ("energy", (2,)), ("dE_dstrain", (1, 1, 3))])
+def test_bench_detects_malformed_or_nonfinite_results(output, bad_shape):
+    import numpy as np
+    from turbomace_doctor.cli import _check_bench_result
+
+    result = {"forces": np.zeros((5, 3)), "energy": np.zeros(1), "dE_dstrain": np.zeros((1, 3, 3))}
+    _check_bench_result(result, 5)
+    with pytest.raises(SystemExit, match=f"{output} has shape"):
+        _check_bench_result(dict(result, **{output: np.zeros(bad_shape)}), 5)
+    result[output].flat[0] = np.nan
+    with pytest.raises(SystemExit, match=f"{output} contains a nonfinite"):
+        _check_bench_result(result, 5)
+
+
 def test_bench_runs_on_a_model_with_sr_ti_o(tmp_path):
     """A model that covers Sr, Ti and O is timed; the synthetic model of the tests is exported with those elements."""
     try:
@@ -209,15 +223,15 @@ def test_bench_runs_on_a_model_with_sr_ti_o(tmp_path):
         checkpoint = tmp_path / "sto.model"
         model = make_model(zs=(8, 22, 38), heads=["first", "second"], hidden="4x0e+4x1o", max_ell=1)
         torch.save(model, checkpoint)
-        export_model(model, head="second").save(str(path))
+        export_model(model).save(str(path))
     finally:
         torch.set_default_dtype(old)
     args = ("bench", str(path), "--cells", "1", "--device", "cpu", "--precision", "fp64", "--repeats", "1",
-            "--reference", str(checkpoint), "--json")
+            "--head", "second", "--reference", str(checkpoint), "--json")
     r = _run(*args)
     assert r.returncode == 0, r.stdout + r.stderr
     out = json.loads(r.stdout)
-    assert out["parity"]["ok"] and out["parity"]["head"] == "second", out["parity"]
+    assert out["parity"]["ok"] and out["head"] == out["parity"]["head"] == "second", out["parity"]
     assert out["atoms"] == 5 and out["edges"] > 0 and out["engine_ms"] > 0 and out["device"] == "cpu"
     # Same architecture and head but different energy offsets must fail with a parseable JSON report.
     model.atomic_energies_fn.atomic_energies.add_(5.0)
