@@ -362,8 +362,12 @@ void PairTurboMACE::compute(int eflag, int vflag)
   if (vflag_atom) avir.resize(size_t(N) * 6);
   tm_halo_spec halo{int64_t(peer_rank.size()), peer_rank.data(), send_off.data(), send_rows.data(),
                     recv_off.data(), recv_rows.data()};
+  // A rank with no edges (no owned atoms, or only ghosts) has empty vectors, whose data() may be null: the engine
+  // reads a null edge list as "not given", so hand it a valid pointer (#553)
+  static const int32_t none_edge = 0;
+  const int32_t *snd = sender.empty() ? &none_edge : sender.data(), *rcv = receiver.empty() ? &none_edge : receiver.data();
   const int rc = api->compute(state, gpu_aware ? TM_DEVICE_EXCHANGE : 0, nlocal, nghost, int64_t(sender.size()), pos.data(), species.data(),
-                              sender.data(), receiver.data(), &halo, version, chunk_width(),
+                              snd, rcv, &halo, version, chunk_width(),
                               &exchange_trampoline, this,
                               node_e.data(), frc.data(), vflag_global ? vir : nullptr,
                               vflag_atom ? avir.data() : nullptr, err, sizeof(err));
