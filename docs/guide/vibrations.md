@@ -114,8 +114,8 @@ versions, including ASE 3.23. On an ASE version that provides the option, set
 for interpolation away from the supercell's commensurate wavevectors; use matching settings in reference
 comparisons. Requesting it on an older ASE version raises `NotImplementedError` before force evaluation.
 
-This workflow does not use Phonopy or space-group reduction. Non-diagonal supercells, Born-charge
-corrections, domain decomposition and automatic structure relaxation are not included.
+This workflow does not use Phonopy or space-group reduction. Non-diagonal supercells,
+domain decomposition and automatic structure relaxation are not included.
 Both calculation classes take a `MultiGPU` model: each batch of displaced structures is split over its devices,
 with `max_atoms` per device (#431). Under several ASE MPI ranks (`ase.parallel.world`), rank `r` evaluates
 displacements `r, r + size, ...` and every rank gathers all the forces, so each returns the full result;
@@ -125,6 +125,39 @@ Molecular vibrations preserve supported graph-level charge/spin inputs. A phonon
 extensive total charge, N q, and the spin multiplicity of every cell's unpaired spins aligned, N (M - 1) + 1, for
 the joint embedding and for D4 (#431); a neutral, closed-shell cell (q = 0, M = 1) is unchanged. Per-atom model
 embeddings are not supported by this ASE-input workflow.
+
+### Directional Γ limit and LO–TO splitting
+
+For a neutral 3D insulator, `gamma_limit` adds the macroscopic electric-field contribution to
+the analytic Γ dynamical matrix. Start with short-range force constants or force constants
+whose Γ sum represents the short-circuit (zero macroscopic field) limit. Applying the correction
+to a Γ matrix that already includes this directional contribution counts it twice.
+
+```python
+# becs and epsilon_inf describe the same equilibrium crystal, in its Cartesian frame.
+q_cart = [1.0, 0.0, 0.0]
+energies, modes = result.gamma_limit(q_cart, becs=becs, dielectric=epsilon_inf, modes=True)
+# A direction given by fractional reciprocal coordinates [h, k, l]:
+q_cart = [1, 1, 0] @ crystal.cell.reciprocal()
+energies_110 = result.gamma_limit(q_cart, becs=becs, dielectric=epsilon_inf)
+```
+
+Supply `becs[i, a, b]` in elementary charges, with electric-field axis `a`, displacement axis `b`
+and the input cell's atom order. The components must each sum to zero over atoms within
+$10^{-5}$ e so a uniform translation carries no effective charge. Supply a symmetric positive-definite,
+dimensionless clamped-ion *relative permittivity* $\epsilon_\infty$. A cell polarisability in
+e Å²/V requires conversion to relative permittivity. For a thermodynamically consistent clamped-ion
+response in these units, $\epsilon_\infty = I + (4\pi C/\Omega)\alpha$, where
+$C=e^2/(4\pi\epsilon_0)\simeq14.3996$ eV Å and $\Omega$ is the input-cell volume in Å³.
+The field and dipole derivative conventions for PolarMACE are described in {doc}`polar`.
+
+At Γ all the real-space force-constant blocks add with unit phase. The calculation takes the
+symmetric part of this sum and adds $4\pi C\,v v^T/(\Omega\,q^T\epsilon_\infty q)$ before
+mass weighting, where $v_{ib}=\sum_a q_a Z^*_{iab}$. Changing the length or sign of the
+Cartesian direction gives the same spectrum. Energies are in eV, with negative values for
+unstable modes. The optional Cartesian displacements obey $\sum_i m_i |u_i|^2=1$.
+Each call computes a single directional Γ limit. Band and DOS calculations continue to use the
+stored force constants at their requested wavevectors. [Gonze and Lee (1997)](https://doi.org/10.1103/PhysRevB.55.10355)
 
 ## ASE thermochemistry
 

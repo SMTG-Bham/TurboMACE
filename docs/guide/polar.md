@@ -237,6 +237,9 @@ through the field input is not done):
 The ASE calculator returns `calc.get_property("becs", atoms)` and `calc.get_property("polarizability", atoms)`
 (computed only when asked for). `VibrationResult.get_ir_intensities(becs)` gives the infrared intensities of the modes
 from the BECs, `|sum_{i,b} Z*[i, a, b] u_n[i, b]|^2` for the normal-mode displacements `u_n` (km/mol, or e^2/amu).
+For LO–TO splitting in a neutral crystal, supply the BECs and a clamped-ion relative permittivity to
+`PhononResult.gamma_limit`. The required short-circuit force constants and tensor units are described in
+{doc}`vibrations`.
 
 Conventions. (1) PolarMACE is not variational in the field (mace-torch documents this for its
 `get_polarizability`), so the force response `dF/dE` (the BECs, the issue's primary definition: the force on an atom
