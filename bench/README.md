@@ -760,9 +760,13 @@ only runs the first `--slow-count` structures; speedups compare seconds per stru
 - **`sweep_md`** (MgO supercells of 8-1728 atoms, `--large` for 4096-13824): seconds per structure per 1000 steps and
   atom-steps/s for `turbomace`, `turbomace-torchsim`, `mace-torchsim`, `turbomace-ase` and `mace-ase`, plus
   `turbomace` variants: `--max-atoms`, `--log-interval`, `--skin` and `--serial` (one structure at a time).
-- **`diagnose_md_thermostat`**: mean temperature per structure and pooled, per composition, centre-of-mass energy and
-  net force, for Bussi and Langevin over several `tau`, time steps, run lengths and supercells. It tells a thermostat
-  error from structures that are still releasing energy.
+- `diagnose_md_thermostat` reports temperatures, centre-of-mass energy and net force for Bussi and Langevin.
+  It bins each walker's kinetic energy by the deciles of its canonical distribution using the degrees of freedom
+  for that run. It also reports autocorrelation-adjusted kinetic and potential energy samples per wall second
+  over the second half of each run. This estimate uses equally spaced frames and requires at least two
+  from each walker. For a short CPU check, use
+  `python -m bench.diagnose_md_thermostat --device cpu --count 4 --case 'no fix_com' --max-steps 30 --output smoke.json`.
+  Use a longer equilibrated run to assess the distribution.
 - `sbatch --account=<project> --export=ALL,TM_ENV=<python env> scripts/cluster/md_gpu.slurm` runs the MD tests and both scripts
   on an A100 at fp64 and fp32 (`TM_ENV`: an environment with torch, ase, mace-torch, torch-sim and TurboMACE).
 

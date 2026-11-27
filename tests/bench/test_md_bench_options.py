@@ -23,14 +23,34 @@ def test_ensemble_diagnostic_uses_each_cases_kinetic_dof(fix_com):
     temperature = 300.
     quantiles = (np.arange(20) + .5) / 20
     k = units.kB * temperature * gammaincinv(dof / 2, quantiles)
-    log = np.rec.fromarrays([np.arange(20, 40), k, np.ones_like(k), 2*k/(dof*units.kB)],
+    log = np.rec.fromarrays([5*np.arange(20, 40), k, np.ones_like(k), 2*k/(dof*units.kB)],
                             names="step,kinetic,energy,temperature")
     run = SimpleNamespace(atoms=atoms, failed=False, log=log)
-    report = analyse("analytic fixture", [atoms], [run], 39, temperature, fix_com, wall=4.)
+    report = analyse("analytic fixture", [atoms], [run], 195, temperature, fix_com, wall=4.)
     assert report["kinetic_decile_counts"] == [2]*10
     assert report["pooled_temperature_K"] == pytest.approx(log.temperature.mean())
     assert report["effective_samples_per_s"]["potential"] == 5.
     assert 0 < report["effective_samples_per_s"]["kinetic"] < 5.
+
+
+@pytest.mark.parametrize("steps,retained,regular,rate", [(2, 1, 0, None), (11, 2, 1, None),
+                                                          (17, 3, 2, 1.), (1000, 101, 101, 50.5)])
+def test_thermostat_ess_uses_regular_second_half_frames(steps, retained, regular, rate):
+    import numpy as np
+    from ase import Atoms
+    from ase.calculators.singlepoint import SinglePointCalculator
+    from bench.diagnose_md_thermostat import analyse
+
+    atoms = Atoms("H2")
+    atoms.calc = SinglePointCalculator(atoms, forces=np.zeros((2, 3)))
+    grid = np.unique(np.r_[np.arange(0, steps + 1, 5), steps])
+    values = np.ones(len(grid))
+    log = np.rec.fromarrays([grid, values, values, values], names="step,kinetic,energy,temperature")
+    result = SimpleNamespace(atoms=atoms, failed=False, log=log)
+    row = analyse("logging cadence", [atoms], [result], steps, 300., False, wall=2.)
+    assert row["frames"] == retained and row["regular_frames"] == regular
+    assert row["effective_samples_per_s"] == dict(kinetic=rate, potential=rate)
+    assert row["effective_samples"]["kinetic"] == (None if rate is None else regular)
 
 
 @pytest.mark.parametrize("name,integrator,extra", [

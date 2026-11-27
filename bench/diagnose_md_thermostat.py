@@ -7,7 +7,10 @@ several thermostat settings and reports, for the second half of each run:
   with the standard error over structures;
 * ``T_pooled``: total kinetic energy over total degrees of freedom (dominated by the larger cells);
 * occupancy of the ten canonical kinetic-energy deciles and effective samples per wall second
-  for potential and kinetic energy, with statistical inefficiency estimated per trajectory;
+  for potential and kinetic energy. The deciles and temperatures include every logged frame
+  at or after the halfway point. Autocorrelations use only the regular five-step grid, excluding
+  an off-grid final frame. Effective counts and rates are null when any retained trajectory
+  has fewer than two regularly spaced observations;
 * ``T`` per composition, to see whether one material runs hot;
 * the centre-of-mass kinetic energy left at the end (as a fraction of the kinetic energy) and the
   largest net force on a structure: forces that do not sum to zero feed centre-of-mass motion, which
@@ -24,6 +27,9 @@ import argparse
 import os
 import sys
 import time
+
+
+LOG_INTERVAL = 5
 
 
 def build_parser():
@@ -53,17 +59,20 @@ def energy_statistics(logs, dofs, temperature, wall):
     percentiles = np.concatenate([gammainc(dof / 2, log["kinetic"] / (units.kB * temperature))
                                   for log, dof in zip(logs, dofs)])
     counts, _ = np.histogram(percentiles, bins=np.linspace(0., 1., 11))
-    effective = {name: sum(len(log) / statistical_inefficiency(log[field]) for log in logs)
+    regular = [log[log["step"] % LOG_INTERVAL == 0] for log in logs]
+    enough = all(len(log) >= 2 and np.all(np.diff(log["step"]) == LOG_INTERVAL) for log in regular)
+    effective = {name: sum(len(log) / statistical_inefficiency(log[field]) for log in regular) if enough else None
                  for name, field in (("potential", "energy"), ("kinetic", "kinetic"))}
-    return dict(frames=len(percentiles), kinetic_decile_counts=counts.tolist(), effective_samples=effective,
-                effective_samples_per_s={name: count / wall for name, count in effective.items()})
+    rates = {name: None if count is None else count / wall for name, count in effective.items()}
+    return dict(frames=len(percentiles), regular_frames=sum(map(len, regular)), log_interval=LOG_INTERVAL,
+                kinetic_decile_counts=counts.tolist(), effective_samples=effective, effective_samples_per_s=rates)
 
 
 def analyse(label, structures, res, steps, T0, fix_com, wall):
     import numpy as np
     from ase import units
 
-    half = steps // 2
+    half = (steps + 1) // 2  # first integer step at or after the exact midpoint
     t_struct, k_sum, dof_sum, groups, com_frac, fnet = [], 0.0, 0.0, {}, [], []
     logs, dofs = [], []
     for a, r in zip(structures, res):
@@ -145,7 +154,7 @@ def main(argv=None):
             label += f" (capped at {steps} steps)"
         kw = {"seed": args.seed, **extra}
         start = time.perf_counter()
-        res = MD(tm, ensemble=ens, timestep=dt, log_interval=5, **kw).run(structs, temperature=args.temperature, steps=steps)
+        res = MD(tm, ensemble=ens, timestep=dt, log_interval=LOG_INTERVAL, **kw).run(structs, temperature=args.temperature, steps=steps)
         wall = time.perf_counter() - start
         row = analyse(label, structs, res, steps, args.temperature, kw.get("fix_com", True), wall)
         rows.append(dict(row, timestep_fs=dt, seed=kw["seed"]))
