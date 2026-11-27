@@ -48,7 +48,11 @@ evaluates a small bundled model on each: the CPU in float64 against a stored mac
 and precisions against the CPU float64 result. It exits with 1 if a check fails; a missing GPU on a CUDA build is a
 warning, a GPU that gives a wrong answer is a failure. `turbomace bench MODEL.tmace` times the engine on a SrTiO3
 supercell with a model you give it (`--cells 4` is 320 atoms; use MACE-OMAT-0 medium for numbers comparable with
-{doc}`../performance`); it downloads nothing.
+{doc}`../performance`); it downloads nothing. Add `--reference MODEL.model` to compare the timed outputs with
+the corresponding trusted local mace-torch checkpoint (requires the `export` and `ase` extras). The reference
+runs once on the CPU in fp64 with the same structure and model head. The report gives the absolute energy error
+per atom, maximum force and stress component errors, and the limits for the timed precision. A failed parity
+check exits with status 1. Use `--json` for machine-readable results.
 
 The older one-liner still works:
 

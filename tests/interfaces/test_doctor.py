@@ -147,10 +147,23 @@ def test_bench_runs_on_a_model_with_sr_ti_o(tmp_path):
     torch.set_default_dtype(torch.float64)
     try:
         path = tmp_path / "sto.tmace"
-        export_model(make_model(zs=(8, 22, 38))).save(str(path))
+        checkpoint = tmp_path / "sto.model"
+        model = make_model(zs=(8, 22, 38), heads=["first", "second"], hidden="4x0e+4x1o", max_ell=1)
+        torch.save(model, checkpoint)
+        export_model(model, head="second").save(str(path))
     finally:
         torch.set_default_dtype(old)
-    r = _run("bench", str(path), "--cells", "2", "--device", "cpu", "--precision", "fp64", "--repeats", "2", "--json")
+    args = ("bench", str(path), "--cells", "1", "--device", "cpu", "--precision", "fp64", "--repeats", "1",
+            "--reference", str(checkpoint), "--json")
+    r = _run(*args)
     assert r.returncode == 0, r.stdout + r.stderr
     out = json.loads(r.stdout)
-    assert out["atoms"] == 40 and out["edges"] > 0 and out["engine_ms"] > 0 and out["device"] == "cpu"
+    assert out["parity"]["ok"] and out["parity"]["head"] == "second", out["parity"]
+    assert out["atoms"] == 5 and out["edges"] > 0 and out["engine_ms"] > 0 and out["device"] == "cpu"
+    # Same architecture and head but different energy offsets must fail with a parseable JSON report.
+    model.atomic_energies_fn.atomic_energies.add_(5.0)
+    torch.save(model, checkpoint)
+    r = _run(*args)
+    assert r.returncode == 1, r.stdout + r.stderr
+    parity = json.loads(r.stdout)["parity"]
+    assert not parity["ok"] and parity["errors"]["energy_eV_per_atom"] == pytest.approx(5.0)
