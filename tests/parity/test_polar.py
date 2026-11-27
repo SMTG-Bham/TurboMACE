@@ -955,20 +955,23 @@ def test_cuda_open_structure_pbc_slab(open_box_cases):
         assert abs(float(out["energy"][0]) - float(want["energy"])) <= 1e-9 * max(1.0, abs(float(want["energy"])))
 
 
-POLAR1S = os.environ.get("TM_POLAR1S_MODEL", os.path.expanduser("~/.cache/mace/MACE-POLAR-1-S.model"))
+POLAR1 = {s: os.environ.get(f"TM_POLAR1{s}_MODEL", os.path.expanduser(f"~/.cache/mace/MACE-POLAR-1-{s}.model"))
+          for s in ("S", "M", "L")}
 
 
 @pytest.mark.slow
+@pytest.mark.parametrize("size", ["S", "M", "L"])
 @pytest.mark.parametrize("device,precision", [("cpu", "fp64"), ("cpu", "fp32"),
                                               pytest.param("cuda", "fp64", marks=pytest.mark.cuda),
                                               pytest.param("cuda", "fp32", marks=pytest.mark.cuda)])
-def test_mace_polar_1_s(device, precision):
-    """MACE-POLAR-1-S on NaCl, a cation and water in a field against mace-torch's calculator (exact radial MLP):
-    energies, forces, stress, atomic charges and total dipoles."""
+def test_mace_polar_1(size, device, precision):
+    """MACE-POLAR-1-S, -M and -L on NaCl, a cation and water in a field against mace-torch's calculator (exact radial
+    MLP): energies, forces, stress, atomic charges and total dipoles (#511: M and L as S)."""
     if _SKIP:
         pytest.skip(_SKIP)
+    POLAR1S = POLAR1[size]
     if not os.path.exists(POLAR1S):
-        pytest.skip("set TM_POLAR1S_MODEL to the MACE-POLAR-1-S checkpoint")
+        pytest.skip(f"set TM_POLAR1{size}_MODEL to the MACE-POLAR-1-{size} checkpoint")
     if device == "cuda":
         skip_unless_cuda()
     from ase.build import molecule

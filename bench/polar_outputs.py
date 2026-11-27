@@ -26,7 +26,7 @@ def nacl(n_atoms):
     return a
 
 
-def make(precision, hidden, pbc_handling="auto", open_cell=None):
+def make(precision, hidden, pbc_handling="auto", open_cell=None, checkpoint=None):
     import torch
 
     from turbomace import load
@@ -34,6 +34,11 @@ def make(precision, hidden, pbc_handling="auto", open_cell=None):
     from turbomace.export.mace_export import export_model
 
     torch.set_default_dtype(torch.float64)
+    if checkpoint:  # a released MACE-POLAR-1 model through mace-torch's loader
+        from mace.calculators import MACECalculator
+
+        mc = MACECalculator(model_paths=checkpoint, device="cpu", default_dtype="float64", model_type="PolarMACE")
+        return load(export_model(mc.models[0]), radial="exact", device="cuda", precision=precision)
     model = make_polar_model(zs=(11, 17), hidden=hidden, r_max=5.0, widths=(1.2, 2.5, 3.5, 4.5),
                              pbc_handling=pbc_handling)
     return load(export_model(model), radial="exact", device="cuda", precision=precision, polar_open_cell=open_cell)
@@ -63,6 +68,7 @@ def main():
     p.add_argument("--atoms", type=int, nargs="*", default=[64])
     p.add_argument("--precision", nargs="*", default=["fp64"])
     p.add_argument("--hidden", default="64x0e+64x1o")
+    p.add_argument("--checkpoint", help="a MACE-POLAR-1 .model file instead of the synthetic model (not for `box`)")
     p.add_argument("--repeat", type=int, default=60)
     a = p.parse_args()
     os.environ.setdefault("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", "1")
@@ -78,6 +84,10 @@ def main():
             for n in a.atoms:
                 at = cluster(n)
                 res = {}
+                same = {name: tm.compute(at) for name, tm in models.items()}  # the same positions: the box is the cell
+                print(f"{prec} {len(at)} atoms: box against the equal given cell at the same positions: energy "
+                      f"{abs(float(same['box']['energy']) - float(same['given']['energy'])):.2e} eV, forces "
+                      f"{np.abs(same['box']['forces'] - same['given']['forces']).max():.2e} eV/A", flush=True)
                 for name, tm in models.items():
                     for i in range(8):
                         at.positions[0, 0] += 1e-4
@@ -98,7 +108,7 @@ def main():
                       f"energy difference {abs(float(res['box']['energy']) - float(res['given']['energy'])):.2e} eV", flush=True)
         return
     for prec in a.precision:
-        tm = make(prec, a.hidden)
+        tm = make(prec, a.hidden, checkpoint=a.checkpoint)
         for n in a.atoms:
             at = nacl(n)
             for i in range(8):  # warm up (graph capture, first calls)
