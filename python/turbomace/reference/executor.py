@@ -50,6 +50,8 @@ class ReferenceExecutor:
         # per-system data of the long-range ops: cell [S,3,3] (strained), pbc [S,3], total_charge, total_spin,
         # external_field [S,3]
         self.systems = systems or {}
+        #: Outputs of ops besides the energy (``latent_charges``, ``les_energy`` of a MACELES program, #544)
+        self.aux: Dict[str, torch.Tensor] = {}
         self.dtype = dtype
         self.dev = torch.device(device) if device is not None else torch.device("cpu")
         if consts is None:
@@ -312,6 +314,70 @@ class ReferenceExecutor:
         node_e = (self.t(op.params["e0"])[species] + op.attrs["scale"] * tot + op.attrs["shift"]
                   + uns)
         return torch.zeros(n_systems, dtype=tot.dtype, device=self.dev).index_add(0, batch, node_e)
+
+    # ------------------------------------------------------------------ latent Ewald summation (MACELES, #544)
+    def op_lr_les(self, op, V, batch, n_systems, **kw):
+        """Latent Ewald summation of the per-atom charges ``q`` (Cheng, npj Comput. Mater. 11, 80 (2025)).
+
+        Each charge is a Gaussian of width ``sigma`` (a point charge smoothed by ``exp(-sigma^2 k^2 / 2)``)::
+
+            periodic: E = (1 / 2V) sum_{0 < |k| <= 2 pi / dl} (4 pi C / k^2) exp(-sigma^2 k^2 / 2) |S(k)|^2
+                          - C sum_i q_i^2 / (sqrt(2 pi) sigma),         S(k) = sum_i q_i exp(i k . r_i)
+            open:     E = C sum_{i < j} q_i q_j erf(r_ij / (sqrt(2) sigma)) / r_ij
+
+        ``C`` is the Coulomb constant (eV Angstrom). The charges are not shifted to a zero mean; the ``k = 0``
+        term is dropped. The energy is split over the atoms as ``q_i phi_i / 2`` of the smooth potential ``phi``
+        (minus the self term), which adds up to ``E`` in every system. Fully periodic and fully open systems
+        only: mace-torch treats a partially periodic structure as periodic in all three directions.
+
+        Returns the per-atom energies ``[N]``; the charges and the per-system energies are kept in ``self.aux``.
+        """
+        a = op.attrs
+        q_all = V[op.inputs[0]][0].reshape(-1)
+        pos = V["pos"]
+        N = pos.shape[0]
+        C, sigma, dl = float(a["coulomb"]), float(a["sigma"]), float(a["dl"])
+        out = torch.zeros(N, dtype=pos.dtype, device=pos.device)
+        b_np = np.asarray(batch.cpu() if hasattr(batch, "cpu") else batch)
+        pbc = np.asarray(self.systems["pbc"], dtype=bool).reshape(n_systems, 3)
+        for s in range(n_systems):
+            idx = torch.as_tensor(np.nonzero(b_np == s)[0], device=pos.device)
+            if len(idx) == 0:
+                continue
+            ps, q = pos[idx], q_all[idx]
+            if pbc[s].all():
+                cell = self.systems["cell"][s].to(pos.dtype)
+                vol = torch.abs(torch.linalg.det(cell))
+                recip = 2.0 * np.pi * torch.linalg.inv(cell).T  # rows b_i, a_i . b_j = 2 pi delta_ij
+                kmax = 2.0 * np.pi / dl
+                length = torch.linalg.norm(cell.detach(), dim=1).cpu().numpy()
+                m = np.floor(kmax * length / (2.0 * np.pi)).astype(int) + 1  # |n_i| <= kmax |a_i| / 2 pi
+                n = torch.as_tensor(np.stack(np.meshgrid(*[np.arange(-k, k + 1) for k in m], indexing="ij"),
+                                             -1).reshape(-1, 3), dtype=pos.dtype, device=pos.device)
+                n = n[(n != 0).any(1)]
+                k = n @ recip
+                k2 = (k * k).sum(1)
+                keep = k2 <= kmax * kmax * (1.0 + 1e-12)
+                k, k2 = k[keep], k2[keep]
+                ph = torch.exp(1j * (ps @ k.T))  # [n, K]
+                S = (q.to(ph.dtype)[:, None] * ph).sum(0)  # [K]
+                w = 4.0 * np.pi * C / k2 * torch.exp(-0.5 * sigma * sigma * k2)
+                phi = (ph.conj() * (w * S)[None, :]).real.sum(1) / vol  # [n]: the smooth potential at the atoms
+                e = 0.5 * q * phi - C * q * q / (np.sqrt(2.0 * np.pi) * sigma)
+            elif not pbc[s].any():
+                d = ps[:, None, :] - ps[None, :, :]
+                eye = torch.eye(len(idx), dtype=torch.bool, device=pos.device)
+                r = torch.linalg.norm(torch.where(eye[..., None], torch.ones_like(d), d), dim=-1)
+                pair = C * torch.erf(r / (np.sqrt(2.0) * sigma)) / r
+                pair = torch.where(eye, torch.zeros_like(pair), pair)
+                e = 0.5 * q * (pair @ q)
+            else:
+                raise ValueError("MACELES: slabs and other partially periodic systems are not supported (fully "
+                                 "periodic or fully open structures only, #544)")
+            out = out.index_put((idx,), e)
+        self.aux["latent_charges"] = q_all
+        self.aux["les_energy"] = torch.zeros(n_systems, dtype=pos.dtype, device=pos.device).index_add(0, batch, out)
+        return out
 
     # ------------------------------------------------------------------ polar (long-range) ops
     def op_fukui(self, op, V, batch, n_systems, **kw):
@@ -614,5 +680,46 @@ def compute(program: Program, positions, species, edge_index, shifts_unit, cell,
     gpos, geps = torch.autograd.grad(E.sum(), [pos, eps])
     vol = torch.abs(torch.linalg.det(cell))
     stress = geps / vol.reshape(-1, 1, 1)
-    return {"energy": E.detach().numpy(), "forces": (-gpos).numpy(),
-            "stress": stress.detach().numpy()}
+    out = {"energy": E.detach().numpy(), "forces": (-gpos).numpy(), "stress": stress.detach().numpy()}
+    if "latent_charges" in ex.aux:  # a MACELES program (#544)
+        out["latent_charges"] = ex.aux["latent_charges"].detach().numpy()
+        out["les_energy"] = ex.aux["les_energy"].detach().numpy()
+    return out
+
+
+def compute_atoms(program: Program, atoms_list, compute_stress=True, **kwargs):
+    """:func:`compute` for ASE structures: neighbour lists within the program's ``r_max`` (ASE's), species from the
+    program's element table, cells and periodic flags from the structures. Slow; for checks and for models the
+    engines do not run yet (MACELES, #544). Extra keyword arguments (``features``, ``total_charge`` ...) go to
+    :func:`compute`.
+
+    Returns
+    -------
+    dict
+        ``energy`` ``(S,)``, ``forces`` ``(N, 3)``, ``stress`` ``(S, 3, 3)``, and for a MACELES program
+        ``latent_charges`` ``(N,)`` and ``les_energy`` ``(S,)``.
+    """
+    from ase.neighborlist import neighbor_list
+
+    atoms_list = list(atoms_list)
+    z2idx = {int(z): i for i, z in enumerate(program.meta["atomic_numbers"])}
+    positions, species, batch, cells, pbc = [], [], [], [], []
+    snd, rcv, unit = [], [], []
+    offset = 0
+    for s, atoms in enumerate(atoms_list):
+        try:
+            species.extend(z2idx[int(z)] for z in atoms.numbers)
+        except KeyError as exc:
+            raise ValueError(f"element {exc.args[0]} is not in the model's element table") from None
+        i, j, S = neighbor_list("ijS", atoms, float(program.meta["r_max"]))
+        snd.append(i + offset)
+        rcv.append(j + offset)
+        unit.append(S)
+        positions.append(atoms.positions)
+        batch.extend([s] * len(atoms))
+        cells.append(np.asarray(atoms.cell.array, dtype=np.float64))
+        pbc.append(np.asarray(atoms.pbc, dtype=bool))
+        offset += len(atoms)
+    return compute(program, np.concatenate(positions), np.asarray(species), np.stack([np.concatenate(snd),
+                   np.concatenate(rcv)]), np.concatenate(unit).astype(np.float64), np.stack(cells),
+                   np.asarray(batch), len(atoms_list), compute_stress=compute_stress, pbc=np.stack(pbc), **kwargs)

@@ -1,12 +1,12 @@
 """Pure-torch reference executor of a TurboMACE op program, for validation and the training path.
 
-:class:`ReferenceExecutor` and :func:`compute` evaluate a :class:`~turbomace.program.Program` op by op with
+:class:`ReferenceExecutor`, :func:`compute` and :func:`compute_atoms` evaluate a :class:`~turbomace.program.Program` op by op with
 torch autograd, in the engine's layouts. They are the golden reference the C++ backends are tested against,
 are slow, and must never be on a fast path. :class:`turbomace.training.TrainableProgram` runs the executor with
 the weights as torch parameters (#516). torch is imported only when one of these names is first used.
 """
 
-__all__ = ["ReferenceExecutor", "compute"]
+__all__ = ["ReferenceExecutor", "compute", "compute_atoms"]
 
 
 def __getattr__(name):

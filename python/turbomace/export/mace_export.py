@@ -23,7 +23,7 @@ from ..program import Irreps, Program, block_offsets, irreps_dim
 
 log = logging.getLogger(__name__)
 
-SUPPORTED_MODELS = ("MACE", "ScaleShiftMACE", "PolarMACE")
+SUPPORTED_MODELS = ("MACE", "ScaleShiftMACE", "PolarMACE", "MACELES")
 RESIDUAL_BLOCKS = (
     "RealAgnosticResidualInteractionBlock",
     "RealAgnosticDensityResidualInteractionBlock",
@@ -122,12 +122,13 @@ class Exporter:
     Parameters
     ----------
     model : torch.nn.Module
-        A mace-torch ``MACE``, ``ScaleShiftMACE`` or ``PolarMACE`` model.
+        A mace-torch ``MACE``, ``ScaleShiftMACE``, ``MACELES`` (monopole latent charges, #544) or ``PolarMACE``
+        model.
     head : str, optional
         Head to export for a multihead model: a single-head program. If omitted (and ``heads`` too), every head is
         exported into one program (#549; ``heads="all"``) with the head named ``"Default"`` (case-insensitive), else
-        the first, as its default head; a ``PolarMACE`` exports that head alone, with a warning. Ignored for
-        single-head models.
+        the first, as its default head; a ``PolarMACE`` or ``MACELES`` exports that head alone, with a warning.
+        Ignored for single-head models.
     polar_pair_repulsion : bool, optional
         For a ``PolarMACE`` trained with ``pair_repulsion=True``: whether the energy includes the ZBL pair
         repulsion, scaled with the interaction energy as in ``ScaleShiftMACE``. The default, ``False``, matches
@@ -137,7 +138,7 @@ class Exporter:
         Several heads in one program (#516): ``"all"`` or a list of head names. Each structure of a call is then
         evaluated with its own head (``atoms.info["head"]``, or ``features={"head": ...}``), and ``head`` (default
         as above, without the warning) is the head of structures that name none. With one head this is the
-        ordinary single-head export. CPU only; not for ``PolarMACE``.
+        ordinary single-head export. CPU only; not for ``PolarMACE`` or ``MACELES``.
 
     Attributes
     ----------
@@ -155,8 +156,9 @@ class Exporter:
     Raises
     ------
     UnsupportedModelError
-        If the model class is not ``MACE``, ``ScaleShiftMACE`` or ``PolarMACE``, or several heads are asked of a
-        ``PolarMACE``.
+        If the model class is not ``MACE``, ``ScaleShiftMACE``, ``MACELES`` or ``PolarMACE``, a ``MACELES`` uses
+        latent dipoles, quadrupoles, induced charges or dipoles, Born charges or another option of ``les`` than
+        monopole charges, or several heads are asked of a ``PolarMACE`` or ``MACELES``.
     ValueError
         If ``head`` or one of ``heads`` is not one of the model's heads, ``head`` is not one of ``heads``, or
         ``polar_pair_repulsion`` is given for a model class other than ``PolarMACE``.
@@ -181,7 +183,7 @@ class Exporter:
         self.n_el = len(model.atomic_numbers)
         heads_all = list(getattr(model, "heads", ["Default"]) or ["Default"])
         chosen = None  # the heads of a multi-head program (#516)
-        if heads is None and head is None and len(heads_all) > 1 and cls != "PolarMACE":
+        if heads is None and head is None and len(heads_all) > 1 and cls not in ("PolarMACE", "MACELES"):
             heads = "all"  # #549: a multi-head model exports every head unless one is named
         if heads is not None:
             chosen = list(heads_all) if isinstance(heads, str) and heads == "all" else \
@@ -206,8 +208,8 @@ class Exporter:
                 head = pool[0]
         if head not in heads_all:
             raise ValueError(f"head {head!r} not in {heads_all}")
-        if chosen is not None and len(chosen) > 1 and cls == "PolarMACE":
-            raise UnsupportedModelError("several heads in one program are not supported for PolarMACE; "
+        if chosen is not None and len(chosen) > 1 and cls in ("PolarMACE", "MACELES"):
+            raise UnsupportedModelError(f"several heads in one program are not supported for {cls}; "
                                         "export one head per file")
         self.heads = heads_all
         self.head = head
@@ -547,7 +549,7 @@ class Exporter:
         # mace stores E0 as [n_el] or [n_heads, n_el] (it uses atleast_2d(.).T)
         e0_all = np.atleast_2d(_np(m.atomic_energies_fn.atomic_energies)).T
         s_all = t_all = None
-        if self.cls in ("ScaleShiftMACE", "PolarMACE"):
+        if self.cls in ("ScaleShiftMACE", "PolarMACE", "MACELES"):
             s_all = np.atleast_1d(_np(m.scale_shift.scale))
             t_all = np.atleast_1d(_np(m.scale_shift.shift))
 
@@ -744,12 +746,17 @@ class Exporter:
             for i, ro in enumerate(m.readouts):
                 fh, f_irreps = feats[-1] if len(m.readouts) == 1 else feats[i]
                 energy_terms.append(self.emit_readout(ro, fh, f_irreps, f"e{i}"))
+            if self.cls == "MACELES":  # the latent charges and their Ewald energy, outside scale and shift (#544)
+                from .les import LesExporter
+
+                unscaled += LesExporter(self).emit(feats)
 
         if not multi:
             P.add_op("energy", energy_terms + unscaled, "E",
                      {"scale": scale, "shift": shift, "n_scaled": len(energy_terms)},
                      {"e0": P.add_tensor("e0", e0)})
         polar_meta = P.meta.get("polar")
+        les_meta = P.meta.get("les")
         P.meta = {
             "model_class": self.cls,
             "atomic_numbers": Z,
@@ -762,6 +769,8 @@ class Exporter:
         }
         if multi:  # heads selectable per structure (#516); "head" is the default head
             P.meta["program_heads"] = [self.heads[hi] for hi in self.program_heads]
+        if les_meta is not None:
+            P.meta["les"] = les_meta
         if polar_meta is not None:
             P.meta["polar"] = polar_meta
             if hasattr(m, "pair_repulsion"):  # #384: which of the two conventions the program follows

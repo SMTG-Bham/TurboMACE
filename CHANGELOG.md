@@ -1,5 +1,16 @@
 # Changelog
 
+Unreleased (#544): mace-torch `MACELES` (latent Ewald summation, monopole latent charges) models export, and a slow
+pure-torch evaluation runs them: `export_model(maceles)` emits the latent-charge readouts (`les_output_scale` times the
+sum over layers) and one `lr_les` op; `turbomace.reference.compute_atoms` returns energy, forces, stress, `latent_charges`
+and `les_energy`, equal to mace-torch's on periodic and open structures (batched too) to 1e-9 or better in float64.
+The long-range formula (Gaussian-smeared charges: a reciprocal sum over `|k| <= 2 pi / dl` for a periodic cell, a direct
+erf sum for an open one) was written from the paper and fitted to the `les` package as a black-box oracle; its Coulomb
+constant is measured on the installed `les` at export, and `tests/fixtures/les/kernel.json` pins the oracle's energies
+and derivatives. Dipoles, quadrupoles, induced charges and dipoles, Born charges, other `les` options and slabs are
+refused by name. The engines, drivers, ASE calculator, torch-sim and LAMMPS do not run MACELES yet: `load` raises
+`NotImplementedError` (decision needed, see #544). Nothing changes for other models; no new `TM_*` switch.
+
 Unreleased (#550): the D3M dampings of Smith et al. (2016), `Dispersion(model="d3", damping="zerom" | "bjm")`.
 `"zerom"` is D3M(0), the zero damping with the argument `r / (s_r,n R0) + beta R0` (a new `bet` parameter, kernels in
 C++ and CUDA); `"bjm"` is the rational damping with the D3M(BJ) parameters (the existing kernel, a new table). Both

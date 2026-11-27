@@ -482,6 +482,10 @@ class TurboMACE:
             raise ValueError("spline_mem_budget must be a non-negative number of bytes or None")
         self.spline_mem_budget = int(spline_mem_budget)
         self.is_polar = is_polar(program)
+        if any(op.op == "lr_les" for op in program.ops):
+            raise NotImplementedError(
+                "MACELES programs run on the reference executor only (turbomace.reference.compute_atoms; CPU, "
+                "float64, slow): the native engines have no latent Ewald op yet (#544)")
         self.engine, self.value_ids = lower(program, engine_cls=engine_cls,
                                             spline=(radial == "spline"), spline_tol=spline_tol,
                                             spline_mem_budget=self.spline_mem_budget)
