@@ -104,8 +104,11 @@ and z, the extent of the atoms plus `2 r_max + 1` Angstrom. The cell given with 
 the box follows the atoms that span the extent, so in MD or a relaxation the energy is not exactly conserved
 when those atoms move. The strain derivative (`dE_dstrain`, mace-torch's virials) strains the box with the
 atoms; `compute` reports no stress for open structures. `molecule_in_box` refuses a structure with a periodic
-direction (`ValueError`), as mace-torch's calculator does. Only the CPU engine (and Metal, which runs the CPU's
-polar ops) computes this case; CUDA raises `ValueError`. mace-torch's torch-sim model takes the state's cell
+direction (`ValueError`), as mace-torch's calculator does. The CPU engine, Metal (which runs the CPU's polar ops)
+and CUDA compute this case. On CUDA the box (and with it the k-vectors) follows the positions, so every such call
+reads the atoms' extent back to the host (3 numbers per system, one stream synchronisation), rebuilds the k-vectors and
+runs without a CUDA graph; calls with only periodic structures are unchanged. A domain decomposition (several
+LAMMPS ranks) refuses it. mace-torch's torch-sim model takes the state's cell
 instead of the box, so for open systems under these handlings it differs from mace-torch's calculator and from
 TurboMACE.
 
@@ -130,9 +133,8 @@ or `None` keeps the box). It gives the energy of the structure made periodic in 
 (`tm.load("polar_pbc.tmace", polar_open_cell="given").program.save("polar_pbc_given.tmace")`, for example for the
 i-PI driver, which loads files without options); `polar_open_cell="box"` sets the default back. It has no
 effect under `auto`, `realspace` (open structures in real space), `mixed_periodic` and `molecule_in_box` (always
-mace-torch's box). Only the CPU engine (and Metal) builds the box: on CUDA an open structure under `pbc` or `slab`
-now raises `ValueError` unless the model is loaded with `polar_open_cell="given"` (or run through `TorchSimModel`,
-which uses the given cell by default), which gives the CUDA results of before. The two can differ a lot: a synthetic test model gave a charged six-atom molecule in a 12 A cell 12.12 eV
+mace-torch's box). The CPU, Metal and CUDA engines build the box (CUDA: #511, as for the molecule in a box above);
+`polar_open_cell="given"` (or `TorchSimModel`, which uses the given cell by default) runs the given cell instead. The two can differ a lot: a synthetic test model gave a charged six-atom molecule in a 12 A cell 12.12 eV
 with the given cell and 1125.6 eV in mace-torch's box (about 11 A here, close to its periodic images) under `pbc`,
 7.62 and 7.14 eV under `slab`. Under `slab` mace-torch's
 result for a charged open structure also depends on where the atoms are (the dipole correction takes z from the
@@ -146,6 +148,22 @@ products instead of a sine and cosine. On the CPU the phase table of every (atom
 call up to `TM_LR_MB` (default a quarter of the physical memory); beyond it the phases are recomputed in every
 pass, with a warning. On CUDA the phases are formed inside each k-space sum. The sums run in float64 in both
 precisions, so they cost relatively more on GPUs with slow float64 (consumer cards) than on an A100 or H100.
+
+Timing on an A100 (MACE-POLAR-1-S, a rattled NaCl cell, fp32, `TM_PROFILE=1` per-op times and
+`bench/polar_outputs.py`, #511): at 8000 atoms a call takes 143 ms, of which the two long-range ops are 22 ms (16%):
+`lr_feat` forward 5.5 ms and backward 14.2 ms, `lr_energy` 1.4 and 1.3 ms. The per-(k-vector, atom) kernels in them
+are 21 ms in all (15%): the feature sums 3.2 ms, the backward sums over atoms `gA`, `gB` 6.1 ms, the per-atom backward
+sums 7.6 ms, the structure factors 2.2 ms, the energy op's sum 0.65 ms and phase forces 1.2 ms. The convolutions and
+linear layers are the rest; at 1728 atoms the long-range ops are 1.9 of a 31 ms call (6%), at 64 atoms 0.6 of 4.6 ms. Three rewrites of these sums were tried and not kept, since the long-range part is so
+small for the released models: writing `A_k`, `B_k` as `F + 4` instead of `2F` products per channel (`fr Re(w e^{ik.r})`
+for the l = 0 columns, `fi Im(w e^{ik.r})` for l = 1) gave 1-3% of a call on a synthetic four-width model, where the
+long-range ops are 91% of a call, and would give at most 3.5% here (and is not bit-identical); a thread per k-vector
+with the gradient columns in shared memory for `gA`, `gB` halved the call of that synthetic model (8000 atoms 119 to
+68 ms) and changed MACE-POLAR-1-S by +0.4% to +3% (143.4 to 143.9 ms, 30.8 to 31.8 ms at 1728 atoms); the energy op's
+phase forces in its forward pass would save at most the 1.2 ms of its backward sum. The charge, dipole and spin
+read-back does not show up end to end: with it and with it replaced by zeros (the engine still holds the outputs in
+both arms), MACE-POLAR-1-S differs by +0.02 to +0.28% of a call (64 to 1728 atoms, both precisions, median of 40
+interleaved calls, at most 0.045 ms).
 
 The k-vectors are found by scanning the integer triplets `0 <= n1 < m1`, `|n2| < m2`, `|n3| < m3`, with
 `m_a = ceil(k-space cutoff x |a_a| / 2 pi)`. A very large, thin or skewed cell is refused before any k-vector is
@@ -211,7 +229,11 @@ the same bits.
   automatically when the untiled plan does not fit) cover each layer's conv and the ops before the long-range stage;
   the long-range stage itself (`fukui`, `lr_feat`, `lr_energy`, `node_mlp`, `dot_uvu`, `scale_uvu`) runs on the
   whole system after the tiles. The edge geometry and harmonics can be computed per tile (`tile_geometry`), as for
-  other models (#445). Layer checkpointing works too (#427).
+  other models (#445). Layer checkpointing works too (#427). Tiling the long-range stage itself is not done and
+  needs a design choice (#511): its k-space sums are reductions over all atoms of a system (`S_k`, `gA`, `gB`) followed
+  by per-atom sums, and its real-space sums are all pairs of a system. Its own arrays are per atom, not per edge
+  (a few MB at 8000 atoms), so memory is not what limits it. A box around an open structure (`mixed_periodic`, `molecule_in_box`, `pbc` / `slab` without `polar_open_cell="given"`) runs without a
+  CUDA graph (its k-vectors follow the positions).
 - On Metal the six polar ops (`fukui`, `lr_feat`, `lr_energy`, `node_mlp`, `dot_uvu`, `scale_uvu`) run on the host
   CPU in float64, inside the Metal engine (Apple GPUs have no float64; the other engines compute these in float64
   too). The backbone stays on the GPU, but each polar op waits for the GPU work before it, in the forward and the
