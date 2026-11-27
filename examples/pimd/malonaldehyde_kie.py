@@ -115,7 +115,8 @@ def main():
     p.add_argument("--timestep", type=float, default=0.25, help="fs")
     p.add_argument("--points", type=int, default=13, help="grid nodes from the reactant's wall to the barrier")
     p.add_argument("--replicas", type=int, default=4, help="walkers per node")
-    p.add_argument("--x-reactant", type=float, default=-1.2, help="the grid's end inside the reactant's wall (A)")
+    p.add_argument("--x-reactant", type=float, help="the grid's end inside the reactant's wall (A), default "
+                   "-1.2 for sampling or the lowest recorded window centre for saved analysis")
     p.add_argument("--run-dir", default=None, help="checkpoint directory (resumes the sampling)")
     p.add_argument("--seed", type=int, default=1)
     p.add_argument("--max-atoms", type=int, help="atom budget per force microbatch")
@@ -132,6 +133,16 @@ def main():
         p.error("umbrella workflows require --run-dir for the saved windows")
     if args.method != "constrained" and args.shooting_steps is not None:
         p.error("--shooting-steps requires the constrained method")
+    if args.method == "saved-umbrella":
+        from turbomace.pimd import UmbrellaWindows
+
+        if args.discard is None:
+            p.error("supply --discard in fs to select equilibrated saved frames")
+        windows = UmbrellaWindows.load(args.run_dir)
+        if args.x_reactant is None:
+            args.x_reactant = windows.centres.min()
+    elif args.x_reactant is None:
+        args.x_reactant = -1.2
     if args.method != "constrained" and (not np.isfinite(args.x_reactant) or args.x_reactant >= 0):
         p.error("the bound reactant for the umbrella windows needs a finite negative --x-reactant")
     if args.method != "constrained" and args.bootstrap < 0:
@@ -139,11 +150,7 @@ def main():
     if args.points < 2 or args.replicas < 1 or args.basin_bins < 1 or args.stride < 1:
         p.error("use at least two nodes and positive replicas, bins and stride")
     if args.method == "saved-umbrella":
-        from turbomace.pimd import UmbrellaWindows
-
-        if args.discard is None:
-            p.error("supply --discard in fs to select equilibrated saved frames")
-        report_windows(args, UmbrellaWindows.load(args.run_dir), args.discard)
+        report_windows(args, windows, args.discard)
         return
     if args.method == "constrained" and args.until is not None:
         p.error("--until selects frames in an umbrella analysis")

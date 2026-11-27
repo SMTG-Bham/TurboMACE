@@ -101,11 +101,17 @@ def test_saved_window_analysis_uses_only_requested_times(tmp_path, monkeypatch, 
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "examples/pimd"))
     import malonaldehyde_kie
 
-    monkeypatch.setattr(sys, "argv", ["malonaldehyde_kie", "--method", "saved-umbrella", "--run-dir", str(tmp_path),
-                                      "--discard", "1", "--until", "5.6", "--bootstrap", "0", "--basin-bins", "2"])
+    argv = ["malonaldehyde_kie", "--method", "saved-umbrella", "--run-dir", str(tmp_path),
+            "--discard", "1", "--until", "5.6", "--bootstrap", "0", "--basin-bins", "2"]
+    monkeypatch.setattr(sys, "argv", argv)
     monkeypatch.setattr(malonaldehyde_kie, "load_model", lambda _: pytest.fail("loaded a model for saved windows"))
     malonaldehyde_kie.main()
-    assert "Analysed through 5 fs" in capsys.readouterr().out
+    report = capsys.readouterr().out
+    assert "Analysed through 5 fs" in report
+    assert "Dividing bin spans -0.12 to 0.12 A" in report  # archived reactant limit -0.6 A
+    monkeypatch.setattr(sys, "argv", argv + ["--x-reactant", "-1.2"])
+    malonaldehyde_kie.main()
+    assert "Dividing bin spans -0.24 to 0.24 A" in capsys.readouterr().out
     np.savez(path, times=times[1:6], frames=frames[:, 1:6], **archive)
     trimmed = umbrella_isotope_effect(windows, **options)
     for key in ("ratio", "error", "heavy_pmf", "heavy_effective_samples", "block_lengths"):
