@@ -1,5 +1,26 @@
 # Changelog
 
+Unreleased updates:
+
+- The LAMMPS pair styles accept `head NAME` for multihead files and use the file's default when omitted.
+  Rebuild the plugin with the v10 C library. The native reader retains its existing one-argument entry point (#549).
+- ASE's `FieldContributionCalculator` adds a PolarMACE model's field-induced energy, forces and fully periodic
+  stress to a zero-field potential (#545). The installed `turbomace bench --reference` command checks the timed
+  outputs against a local mace-torch checkpoint (#556).
+- Builds with dispersion disabled retain their provenance marker. HIP wheels record compiler, ROCm version and
+  GPU targets, and a CPU-only installation reports a missing HIP extension before initializing ROCm PyTorch
+  (#204, #205, #556).
+- PIMD sampling uncertainties now apply the finite-series lag weight once. Reanalyse saved energy series before
+  comparing uncertainties with older reports. Water examples compare matched-walker contraction errors,
+  energy accuracy against two reference bead counts, and Te-PIGS/TRPMD spectra on the same time grid
+  (#135, #137, #373, #529, #534).
+- MD and relaxation benchmark timings exclude reference-engine warm-up. The drivers honor the head and species
+  of an exported model. `bench.repeat_stats` summarizes independent archived runs (#496, #549).
+- The qualification tools cover MH-1 head selection, crowded and dimer cutoff scans, and phonon convergence
+  against exact-radial finite differences (#486, #487, #488). Metal-specific tests cover convolution compilation
+  failure and torch-sim's MPS validator (#510). The Intel feasibility notes include a repeatable CUDA source
+  inventory (#126).
+
 Unreleased (#544): mace-torch `MACELES` (latent Ewald summation, monopole latent charges) models export, and a slow
 pure-torch evaluation runs them: `export_model(maceles)` emits the latent-charge readouts (`les_output_scale` times the
 sum over layers) and one `lr_les` op; `turbomace.reference.compute_atoms` returns energy, forces, stress, `latent_charges`
