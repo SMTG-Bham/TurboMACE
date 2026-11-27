@@ -2,6 +2,18 @@
 
 Unreleased updates:
 
+- PIMD checkpoints verify the dispersion correction and each walker's model inputs before appending restart
+  output (#137). Harmonic mapped averaging matches polar inputs by walker ID (#533). Kinetic tensor
+  projections use shortest periodic images in skew cells (#525).
+- MACELES export handles legacy unscaled charge readouts and matches the trained MACELES-OFF checkpoint
+  on open and periodic water (#544). Alchemical scans support pair-conditioned nonlinear MACE
+  interactions (#546). Metatrain checkpoint export supports standard ZBL pair repulsion (#548).
+- Doctor probes the HIP runtime and its visible devices (#556). The wheel check requires a completed
+  CPU parity test (#482). Controlled benchmarks require measured environment checks (#483), and capacity
+  searches advance when consecutive requests round to the same supercell (#495).
+- A native fixture qualifies reuse of MD and relaxation objects across batch changes (#484). The
+  PolarMACE field-response guide and tests describe how the supplied periodic images affect dipole
+  and response values (#545).
 - The CPU qualification now covers all six trained MH-1 heads against their separate exports, MP-0 small
   on displaced Si, and MP-0 and OFF23 small across bond cutoffs (#486, #488, #549). Displacement sweeps
   on Si and dry ice quantify the fp32 force-constant errors at small displacements (#487).
