@@ -27,6 +27,29 @@ def test_compare_serial_reports_speedup_and_throughput(tmp_path, capsys):
     assert json.loads(out.read_text())["baseline"] == "mace:cpu:fp64"
 
 
+def test_batched_comparison_without_its_reference(tmp_path, capsys, monkeypatch):
+    from bench import compare_batched
+
+    run = compare_batched.make_runner
+
+    def fail_baseline(spec, *args, **kwargs):
+        if spec["tool"] == "mace-serial":
+            raise RuntimeError("baseline unavailable")
+        return run(spec, *args, **kwargs)
+
+    monkeypatch.setattr(compare_batched, "make_runner", fail_baseline)
+    out = tmp_path / "batched.json"
+    compare_batched.main(["--model", "synthetic:small", "--tools", "mace-serial,turbomace-batch",
+                          "--baseline", "mace-serial", "--sizes", "8", "--batches", "1", "--steps", "1",
+                          "--warmup", "0", "--device", "cpu", "--output", str(out)])
+    failed, measured = json.loads(out.read_text())["results"]
+    assert "failed" in failed["status"]
+    assert measured["status"] == "ok" and measured["atom_steps_per_s"] > 0
+    assert measured["agreement_reference"] is None
+    assert {"max_abs_force", "max_abs_energy_per_atom", "speedup_vs_baseline"}.isdisjoint(measured)
+    assert "unavailable" in capsys.readouterr().out.split("Agreement with mace-serial@cpu")[1]
+
+
 def test_compare_batched_sweeps_cell_and_batch_sizes(tmp_path, capsys):
     pytest.importorskip("torch_sim")
     from bench import compare_batched

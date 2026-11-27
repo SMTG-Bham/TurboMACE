@@ -178,11 +178,12 @@ def main(argv=None):
                 print(f"  {tool:<20s} {row.get('median_s', float('nan')) * 1e3:10.1f} ms/call  {row['status']}",
                       flush=True)
             base = next((r for r in group if r["tool"] == baseline and r["status"] == "ok"), None)
-            ref = outputs.get(baseline) or next(iter(outputs.values()), None)
+            ref = outputs[baseline] if base is not None else None
             for r in group:
+                r["agreement_reference"] = None
                 if base is not None and r["status"] == "ok":
                     r["speedup_vs_baseline"] = base["median_s"] / r["median_s"]
-                if ref is not None and r["tool"] in outputs:
+                    r["agreement_reference"] = baseline
                     r["max_abs_force"] = float(np.max(np.abs(outputs[r["tool"]]["forces"] - ref["forces"])))
                     r["max_abs_energy_per_atom"] = float(
                         np.max(np.abs(outputs[r["tool"]]["energy"] - ref["energy"])) / n)
@@ -201,10 +202,10 @@ def main(argv=None):
         print("\nThroughput (atom-steps/s; energy + forces + stress)")
         print(cc.pivot(rows, label, lambda r: r["tool"], lambda r: cell(r, lambda q: f"{q['atom_steps_per_s']:,.0f}"),
                        "atoms x batch"))
-    if any("max_abs_force" in r for r in rows):
-        print(f"\nAgreement with {baseline}: max |dF| (eV/A) on the unperturbed batch")
-        print(cc.pivot([r for r in rows if "max_abs_force" in r], label, lambda r: r["tool"],
-                       lambda r: f"{r['max_abs_force']:.1e}", "atoms x batch"))
+    if rows:
+        print(f"\nAgreement with {baseline or args.baseline}: max |dF| (eV/A) on the unperturbed batch")
+        print(cc.pivot(rows, label, lambda r: r["tool"],
+                       lambda r: f"{r['max_abs_force']:.1e}" if "max_abs_force" in r else "unavailable", "atoms x batch"))
     print(f"\nbaseline: {baseline}; median of {args.steps} calls after {args.warmup} warm-up calls; "
           "tools are labelled name@device[-fp32]")
     if args.plot and ok:
@@ -215,7 +216,7 @@ def main(argv=None):
             cc.maybe_plot(args.plot, ok, lambda r: r["batch"], lambda r: f"{r['tool']} ({r['atoms']} atoms)",
                           lambda r: r.get("speedup_vs_baseline"), f"speedup over {baseline} (x)",
                           "speedup vs batch size")
-    payload = {"benchmark": "compare_batched", "model": args.model, "baseline": baseline,
+    payload = {"benchmark": "compare_batched", "model": args.model, "baseline": baseline, "requested_baseline": args.baseline,
                "tools": [x["label"] for x in specs], "steps": args.steps,
                "environment": cc.environment(), "results": rows}
     if args.output:
