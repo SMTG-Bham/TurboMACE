@@ -862,7 +862,7 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
         model=model_record, dispersion=dispersion_identity(tm), walker_inputs=walker_inputs if any(walker_inputs) else None,
         init=init, skin=float(skin), steps=int(steps), log_interval=int(log_interval),
         trajectory_interval=int(trajectory_interval), beads_in_trajectory=bool(beads_in_trajectory),
-        checkpoint_interval=int(checkpoint_interval), bias=None if bias is None else bias.describe(),
+        checkpoint_interval=int(checkpoint_interval), bias=None if bias is None else bias.describe_run(items),
         free_ring=str(free_ring), splitting=str(splitting),
         initial_beads=None if initial_beads is None else array_digest(*q0),
         freeze_centroid=None if freeze is None else array_digest(*[freeze[int(i)] for i in ids]),

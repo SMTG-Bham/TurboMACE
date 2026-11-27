@@ -119,6 +119,72 @@ def test_distance_restraint_minimum_image():
                                                                   rel=1e-12)
 
 
+def test_skew_restraint_rescales_and_survives_walker_drop(monkeypatch):
+    from itertools import product
+
+    cell = np.array([[3., 0., 0.], [25.5, 1., 0.], [0., .2, 5.]])
+    skew = Atoms("H2", scaled_positions=[[0., 0., 0.], [.45, .45, 0.]], cell=cell, pbc=True)
+    isolated = Atoms("H3", positions=[[0., 0., 0.], [2., 0., 0.], [4., 0., 0.]])
+    state = state_from([isolated, skew], P=2)
+    restraint = DistanceRestraint(0, 1, at=[1.5, 1.], kappa=[4., 3.], pbc=True)
+    restraint.setup(state, .5)
+    state.cells[1] *= 1.4
+    state.q[:, 3:] *= 1.4
+    # Independent exhaustive search in the original lattice: the shortest vector lies four cells away.
+    shifts = np.array(list(product(range(-6, 7), repeat=3)))
+    vectors = 1.4 * (skew.positions[1] + shifts @ cell)
+    d = vectors[np.linalg.norm(vectors, axis=1).argmin()]
+    r = np.linalg.norm(d)
+    grad = 3. * (r - 1.) * d / r
+
+    def no_host(*args, **kw):
+        raise AssertionError("restraint evaluation transferred or extracted host data")
+
+    def check(state, row):
+        with monkeypatch.context() as patch:
+            for method in ("cpu", "numpy", "item", "tolist", "__bool__"):
+                patch.setattr(torch.Tensor, method, no_host)
+            patch.setattr(torch, "as_tensor", no_host)
+            value, _, _ = restraint.window_terms(state)
+            energy, forces, strain = restraint.evaluate(0, state)
+        assert float(value[row]) == pytest.approx(r)
+        assert float(energy[row]) == pytest.approx(1.5 * (r - 1.)**2)
+        np.testing.assert_allclose(forces[-2:], [grad, -grad], atol=1e-13)
+        np.testing.assert_allclose(strain[row], np.outer(d, grad), atol=1e-13)
+
+    check(state, 1)
+    restraint.drop([0])
+    check(state.select([1]), 0)
+
+
+@pytest.mark.parametrize("skew,periodic_bias", [(True, True), (False, True), (True, False)])
+def test_restart_preserves_the_minimum_image_convention(tmp_path, skew, periodic_bias):
+    import json
+    from turbomace.pimd import checkpoint
+
+    cell = np.array([[3., 0., 0.], [2.5 if skew else 0., 1., 0.], [0., 0., 5.]])
+    atoms = Atoms("H2", scaled_positions=[[0., 0., 0.], [.45, .45, 0.]], cell=cell, pbc=True)
+    bias = DistanceRestraint(0, 1, at=.7, kappa=1., pbc=periodic_bias)
+    options = dict(beads=2, timestep=.1, log_interval=1, checkpoint_dir=tmp_path, bias=bias)
+    pimd(atoms, HarmonicTrap(0.), steps=1, **options)
+    path = checkpoint.latest(tmp_path) / "meta.json"
+    meta = json.loads(path.read_text())
+    old = meta["config"]["bias"].pop("minimum_image", None)
+    assert (old is not None) == (skew and periodic_bias)
+    path.write_text(json.dumps(meta))
+    if skew and periodic_bias:
+        with (tmp_path / "walker_0" / "log.csv").open("ab") as stream:
+            stream.write(b"interrupted output\n")
+        with pytest.raises(ValueError, match="different bias"):
+            pimd(atoms, HarmonicTrap(0.), steps=2, **options)
+        assert (tmp_path / "walker_0" / "log.csv").read_bytes().endswith(b"interrupted output\n")
+        assert checkpoint.latest(tmp_path) == path.parent
+    else:
+        continued = pimd(atoms, HarmonicTrap(0.), steps=2, **options)
+        direct = pimd(atoms, HarmonicTrap(0.), steps=2, **dict(options, checkpoint_dir=None))
+        np.testing.assert_array_equal(continued.beads, direct.beads)
+
+
 def test_centroid_restraint_samples_exp_minus_beta_b_with_beads():
     """At P = 4 the restraint keeps the classical width (a bead force divided by P would widen it four-fold)."""
     T, kappa, at, P = 300.0, 5.0, 2.0, 4

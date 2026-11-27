@@ -1265,7 +1265,12 @@ A free-energy profile along a CV of the centroids is a **centroid PMF**. For a n
 general from the profile of the same CV measured bead by bead.
 
 `DistanceRestraint(i, j, at, kappa)` is a harmonic restraint on one centroid distance (0-based atoms; one `at`
-per walker gives umbrella windows) evaluated on the device. `PlumedBias` drives PLUMED:
+per walker gives umbrella windows) evaluated on the device. With `pbc=True`, it uses the shortest periodic
+centroid separation in each walker's current cell for both the bias and exchange acceptance. For skewed cells,
+setup reduces the lattice basis once. Isotropic barostat moves preserve that basis, and exchange partners
+have the same cell shape. A skew-cell run with this restraint needs a new checkpoint directory if its
+previous trajectory used the older fractional-rounding convention. Orthogonal-cell runs resume normally.
+`PlumedBias` drives PLUMED:
 
 ```python
 from turbomace.pimd import PlumedBias
