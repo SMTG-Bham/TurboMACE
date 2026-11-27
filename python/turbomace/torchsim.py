@@ -315,8 +315,9 @@ class TorchSimModel(ModelInterface):
             if v is None:
                 raise ValueError(
                     f"this model has several heads {program_heads(self.tm.program)}: set the head of every system "
-                    "as state.system_extras['head'] = torch.tensor([program-head index per system]) (kept through "
-                    "torch-sim's split and concatenation; a plain state.head attribute is not)")
+                    "as state.system_extras['head'] = torch.tensor([program-head index per system]) (torch-sim 0.6 "
+                    "or later; kept through torch-sim's split and concatenation), or as a plain state.head attribute "
+                    "(torch-sim 0.5, which has no per-system extras; dropped by its split and concatenation)")
             out["head"] = v
         for f in (spec or {}).get("features", ()):
             name = f["name"]

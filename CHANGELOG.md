@@ -2,6 +2,10 @@
 
 Unreleased updates:
 
+- A torch-sim state gives each system its head as `state.system_extras["head"]` with torch-sim 0.6 or later.
+  torch-sim 0.5 (the CI pin) has no per-system extras, so there the head is a plain `state.head`, which its
+  autobatchers drop. The error message and the export guide say so, and the tests that need extras skip on
+  torch-sim 0.5 (#516).
 - `turbomace version` and `turbomace doctor` find the compiled extension and the source tree of an editable
   install in either search order. scikit-build-core keeps both package directories in a set, so about half
   of all `PYTHONHASHSEED` values reported a missing `_core` and no build provenance (#556).
