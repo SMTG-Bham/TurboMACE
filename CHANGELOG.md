@@ -2,6 +2,9 @@
 
 Unreleased updates:
 
+- On CUDA, a path-integral run that drops a failed walker after its half steps were captured as CUDA graphs
+  now continues with the other walkers. It used to stop with a PyTorch allocator assertion
+  (`use_count > 0`), because the new graphs were captured into the memory pool of the destroyed ones (#67).
 - Instanton rates and splittings verify isotope masses and effective model inputs at both endpoints (#143).
   GLE noise remains stable for deterministic and weakly damped modes (#135). Native PIMD umbrella
   restraints use shortest periodic distances in skewed cells (#526).

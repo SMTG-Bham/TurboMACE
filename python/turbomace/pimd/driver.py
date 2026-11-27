@@ -918,7 +918,11 @@ class _StepGraphs:
         self.side = self.pool = None
 
     def clear(self):
+        # Destroying every graph leaves the pool with no users, and torch refuses a new capture into a pool whose
+        # last graph is gone while its blocks are still cached (``use_count > 0`` assert). Capture the next graphs
+        # into a fresh pool, as the MD step graphs do on a rebuild (#67).
         self.entries = {}
+        self.pool = None
 
     def run(self, name, fn, tensors, extra=()):
         if not self.enabled:
@@ -939,6 +943,7 @@ class _StepGraphs:
 
         if self.side is None:
             self.side = torch.cuda.Stream(tensors[0].device)
+        if self.pool is None:
             self.pool = torch.cuda.graph_pool_handle()
         warm = None
         if name not in self.warm:  # lazy per-stream state (cuBLAS workspaces) on copies, not the run's tensors
