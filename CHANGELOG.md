@@ -2,6 +2,15 @@
 
 Unreleased updates:
 
+- Instanton rates and splittings verify isotope masses and effective model inputs at both endpoints (#143).
+  GLE noise remains stable for deterministic and weakly damped modes (#135). Native PIMD umbrella
+  restraints use shortest periodic distances in skewed cells (#526).
+- FourierD3 rejects a coordination cutoff too small to yield a continuous result (#551). Phonon results
+  can compute the directional zone-centre frequencies and modes from Born charges and clamped-ion
+  permittivity (#545).
+- A100 comparison jobs can run independent benchmark repetitions and preserve the output of interrupted
+  repeat sets (#496). HIP qualification replaces stale results at the start of preflight and records setup
+  failures in the run report (#199, #206).
 - PIMD checkpoints verify the dispersion correction and each walker's model inputs before appending restart
   output (#137). Harmonic mapped averaging matches polar inputs by walker ID (#533). Kinetic tensor
   projections use shortest periodic images in skew cells (#525).
