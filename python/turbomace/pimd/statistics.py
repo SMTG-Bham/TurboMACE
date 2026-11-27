@@ -13,7 +13,8 @@ import numpy as np
 __all__ = ["effective_sample_fraction", "mean_and_error", "reweighted_mean", "statistical_inefficiency", "subsample"]
 
 
-def _autocorrelation(x):
+def _weighted_autocorrelation(x):
+    """Lag sums divided by the zero-lag sum, including the finite-series weight (1 - t/N)."""
     x = np.asarray(x, dtype=np.float64) - np.mean(x)
     n = len(x)
     f = np.fft.rfft(x, 2 * n)
@@ -27,12 +28,12 @@ def statistical_inefficiency(x, mintime: int = 3) -> float:
     n = len(x)
     if n < 2 or np.var(x) == 0:
         return 1.0
-    c = _autocorrelation(x)
+    c = _weighted_autocorrelation(x)
     g = 1.0
     for t in range(1, n):
         if c[t] <= 0 and t > mintime:
             break
-        g += 2.0 * c[t] * (1.0 - t / n)
+        g += 2.0 * c[t]
     return max(1.0, g)
 
 
