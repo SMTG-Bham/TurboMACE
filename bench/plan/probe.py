@@ -145,12 +145,34 @@ def make_calc(a):
     raise SystemExit(f"unknown package {a.package}")
 
 
+def _stress_shape(at, package):
+    if package.startswith("tm"):
+        return (3, 3)
+    if at.pbc.all() and not os.environ.get("PROBE_NOSTRESS"):
+        return (6,)  # ASE get_stress() returns Voigt components
+    return None
+
+
 def evaluate(calc, at, package):
     if package.startswith("tm"):
         return calc.compute(at, forces=True, stress=True, max_atoms=len(at))
     at.calc = calc
     return dict(energy=at.get_potential_energy(), forces=at.get_forces(),
-                stress=at.get_stress() if (at.pbc.all() and not os.environ.get('PROBE_NOSTRESS')) else None)
+                stress=at.get_stress() if _stress_shape(at, package) is not None else None)
+
+
+def _validate_result(result, n_atoms, stress_shape, call):
+    shapes = {"energy": (), "forces": (n_atoms, 3)}
+    if stress_shape is not None:
+        shapes["stress"] = stress_shape
+    for name, shape in shapes.items():
+        if result.get(name) is None:
+            raise ValueError(f"missing {name} at call {call}")
+        values = np.asarray(result[name])
+        if values.shape != shape:
+            raise ValueError(f"{name} shape {values.shape} at call {call}, expected {shape}")
+        if values.dtype.kind not in "fiu" or not np.isfinite(values).all():
+            raise ValueError(f"{name} must contain finite real numbers at call {call}")
 
 
 def versions():
@@ -177,6 +199,8 @@ def main():
     ap.add_argument("--sx-kw", default="", help="JSON of extra Symmetrix() keyword arguments")
     ap.add_argument("--dump", default="", help="save E/F/S of the first call to this npz (fidelity)")
     a = ap.parse_args()
+    if a.calls < 1:
+        ap.error("--calls must be at least one")
     out = dict(package=a.package, atoms_requested=a.atoms, precision=a.precision, model=a.model,
                affinity_cores=len(os.sched_getaffinity(0)), versions=versions())
     t_start = time.perf_counter()
@@ -187,10 +211,12 @@ def main():
         watch = DeviceWatch() if not notorch else DriverWatch()
         at = perovskite(a.atoms, rattle=float(os.environ.get("PROBE_RATTLE", 0.02))) if a.structure == "srtio3" else water(a.atoms)
         out["atoms"] = len(at)
+        stress_shape = _stress_shape(at, a.package)
+        out["outputs"] = "efs" if stress_shape is not None else "ef"
         t0 = time.perf_counter()
         calc, scope = make_calc(a)
         out["scope"], out["load_s"] = scope, time.perf_counter() - t0
-        times = []
+        times = out["call_s"] = []
         rng = np.random.default_rng(0)
         for i in range(a.calls):
             if i:
@@ -199,9 +225,9 @@ def main():
             r = evaluate(calc, at, a.package)
             if not notorch:
                 torch.cuda.synchronize()
-            times.append(time.perf_counter() - t0)
-            if not np.all(np.isfinite(np.asarray(r["forces"]))):
-                raise RuntimeError(f"non-finite forces at call {i}")
+            elapsed = time.perf_counter() - t0
+            _validate_result(r, len(at), stress_shape, i + 1)
+            times.append(elapsed)
             if i == 0 and a.dump:
                 np.savez(a.dump, E=r["energy"], F=r["forces"], S=r["stress"])
             if i == 0:
@@ -212,7 +238,6 @@ def main():
                                                 if isinstance(v, (int, float))}
                     except Exception as e:  # noqa: BLE001
                         out["memory_report_error"] = repr(e)
-        out["call_s"] = times
         if a.package.startswith("sx"):
             try:
                 out["sx_plan"] = str(getattr(calc, "execution_plan", ""))[:1500]
@@ -225,8 +250,12 @@ def main():
         out["status"] = "ok"
     except BaseException as e:  # noqa: BLE001
         msg = repr(e)
+        # cudaMalloc can surface earlier kernel failures, and Kokkos names the memory space in
+        # other diagnostics. Only an explicit allocation failure counts as a capacity limit.
         low = msg.lower()
-        oom = any(k in low for k in ("out of memory", "outofmemory", "cudamalloc", "memoryerror", "bad_alloc", "failed to allocate", "memory space"))
+        oom = isinstance(e, MemoryError) or any(k in low for k in (
+            "out of memory", "outofmemory", "cuda_error_out_of_memory", "cudaerrormemoryallocation",
+            "bad_alloc", "failed to allocate"))
         out["status"] = "oom" if oom else "failed"
         out["reason"] = msg[:400] + (" ... " + msg[-350:] if len(msg) > 750 else msg[400:])
     out["wall_s"] = time.perf_counter() - t_start

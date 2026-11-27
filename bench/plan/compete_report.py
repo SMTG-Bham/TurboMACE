@@ -93,7 +93,7 @@ def batching(R, prec):
 
 
 def capacity():
-    print("\n### Capacity: largest system completing 3 jittered E+F+S calls (bisection, e2e scope), bytes per atom from the largest ok probe\n")
+    print("\n### Capacity: largest system completing all requested jittered E+F+S calls (bisection, e2e scope), bytes per atom from the largest ok probe\n")
     print("| row | package | precision | max atoms | ms/call at max | peak device MB | bytes/atom (device peak / atoms) |")
     print("|---|---|---|---|---|---|---|")
     allr = []
@@ -102,9 +102,16 @@ def capacity():
     keys = sorted({(r["row"], r["package"], r["precision"]) for r in allr})
     for k in keys:
         rs = [r for r in allr if (r["row"], r["package"], r["precision"]) == k]
-        summ = [r for r in rs if r.get("provenance", {}).get("summary")]
+        summary = rs[-1] if rs[-1].get("provenance", {}).get("summary") else None
         oks = [r for r in rs if r["status"] == "ok" and not r.get("provenance", {}).get("summary")]
-        mx = summ[-1]["metric"]["max_atoms"] if summ else (max(r["atoms"] for r in oks) if oks else 0)
+        mx = summary["metric"]["max_atoms"] if summary and summary["status"] == "ok" else None
+        if mx is None:
+            label = "inconclusive" if summary else "no summary"
+            last_ok = summary["metric"].get("last_ok_atoms") if summary else None
+            if last_ok:
+                label += f" (last pass {last_ok:,})"
+            print(f"| {k[0]} | {k[1]} | {k[2]} | {label} | | | |")
+            continue
         last = max((r for r in oks if r["atoms"] == mx), key=lambda r: r["atoms"], default=None)
         ms = last["metric"].get("ms_per_call") if last else None
         pm = last["metric"].get("peak_mem_mb") if last else None
