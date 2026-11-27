@@ -8,9 +8,12 @@ Unreleased updates:
   gradients (#516). Domain rebalancing accepts an exact halo fit and preserves the previous partition
   if a cut array is missing or contains invalid coordinates (#515).
 - Capacity probes check energy, forces and stress on every requested call. A timeout, crash or invalid
-  result leaves the capacity inconclusive and records the last successful size (#495).
+  result leaves the capacity inconclusive and records the last successful size. Use `--md-steps 100`
+  to measure capacity along a continuous velocity-Verlet trajectory (#495). Batched comparisons mark
+  agreement unavailable when the selected baseline fails and retain other tools' throughput (#496).
 - HIP qualification reports identify logical device zero and can require its architecture and feature
-  settings before starting the inference suite (#206).
+  settings before starting the inference suite (#206). The foundation-model checker verifies the shape
+  of each oracle and backend output before comparing its values (#202).
 - Torch-sim now rebuilds its cached graph after in-place changes to atomic numbers or system membership.
   Live NPT and Fréchet cell-filter checks compare pressure across batch changes against fresh neighbour lists (#492).
 - MACELES calibration accounts for wide Gaussian charges. The reference executor returns per-atom total and
@@ -20,7 +23,9 @@ Unreleased updates:
 - The CLI and Python exporter convert metatrain MACE training checkpoints for supported scalar-energy models,
   including their fitted energy scale and per-element composition baselines (#548).
 - Saved isotope umbrella windows support time-bounded analysis. Water fractionation reuses the prepared liquid
-  and resumes from individual phase and estimator checkpoints (#528, #536).
+  and resumes from individual phase and estimator checkpoints. Saved bead-energy evaluation rejects invalid
+  chunk sizes and partially periodic structures (#528, #536). Harmonic crystal references require a finite,
+  nonsingular periodic cell (#535).
 - The thermostat diagnostic reports canonical kinetic-energy deciles and effective sampling rates for kinetic
   and potential energy. Its pooled temperature accounts for the centre-of-mass constraint (#489).
 - Metal wheel diagnostics use visible devices. The AMD validation and foundation-model runners select the
