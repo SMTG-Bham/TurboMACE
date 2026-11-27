@@ -7,6 +7,21 @@ import pytest
 from bench import suite
 
 
+@pytest.mark.parametrize("field,shape", [("signed_band_eV2", (3, 6)), ("force_constants", (2, 6, 6))])
+def test_phonon_sweep_compares_matching_arrays(tmp_path, field, shape):
+    import numpy as np
+    from bench.phonon_sweep import errors
+
+    candidate, reference = tmp_path / "candidate.npz", tmp_path / "reference.npz"
+    array = np.ones(shape)
+    np.savez(reference, **{field: array})
+    np.savez(candidate, **{field: array[:1]})
+    with pytest.raises(ValueError, match=f"{field}: candidate shape"):
+        errors(candidate, reference)
+    np.savez(candidate, **{field: array + 2})
+    assert errors(candidate, reference)[field] == {"max_abs": 2., "rms": 2.}
+
+
 def test_pimd_precision_scales_production_time_and_pools_independent_walkers():
     import numpy as np
 

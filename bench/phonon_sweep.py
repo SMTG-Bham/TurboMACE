@@ -80,7 +80,10 @@ def errors(candidate, reference):
     with np.load(candidate) as value, np.load(reference) as target:
         result = {}
         for key in target.files:
-            diff = value[key] - target[key]
+            observed, expected = value[key], target[key]
+            if observed.shape != expected.shape:
+                raise ValueError(f"{key}: candidate shape {observed.shape} differs from reference {expected.shape}")
+            diff = observed - expected
             result[key] = dict(max_abs=float(np.max(np.abs(diff))), rms=float(np.sqrt(np.mean(diff**2))))
         return result
 
