@@ -2094,13 +2094,19 @@ def check_npt_constraints(ensemble, bound, domains=False):
     from .montecarlo import MonteCarloBarostat
 
     if any(isinstance(c, MonteCarloBarostat) for c in ensemble.components):
+        from ..constraints import FixAtoms, FixCartesian, FixCom, FixedLine, FixedPlane
+
         for cons in bound:
+            kinds = {type(c) for c, _ in cons}
+            if kinds & {FixBondLengths, FixInternals} and kinds & {FixAtoms, FixCartesian, FixCom, FixedLine,
+                                                                    FixedPlane}:
+                raise NotImplementedError(
+                    "bond or internal-coordinate constraints with fixed atoms, lines, planes or FixCom and "
+                    "MonteCarloBarostat are not implemented: the volume move scales the centres of the bonded "
+                    "clusters, which a fixed atom inside a cluster would contradict; use another barostat")
+            if domains and kinds & {FixBondLengths, FixInternals}:
+                raise NotImplementedError("bond constraints with MonteCarloBarostat and domains= are not implemented")
             for c, _ in cons:
-                if isinstance(c, (FixBondLengths, FixInternals)):
-                    raise NotImplementedError(
-                        f"{type(c).__name__} with MonteCarloBarostat is not implemented: scaling every atom stretches "
-                        "the bonds, and the exact volume move of rigid molecules scales their centres of mass "
-                        "(molecular scaling, not available); use another barostat")
                 if isinstance(c, FixSymmetry):
                     raise NotImplementedError("FixSymmetry with MonteCarloBarostat is not implemented (not tested with "
                                               "the volume move); use another barostat")
@@ -2116,8 +2122,9 @@ def check_npt_constraints(ensemble, bound, domains=False):
     kinds = {type(c) for cons in bound for c, _ in cons}
     if FixSymmetry in kinds:
         for comp in ensemble.components:
-            if (isinstance(comp, LangevinPiston) and comp.anisotropic) or isinstance(comp, MaskedMTK) or \
+            if (isinstance(comp, LangevinPiston) and comp.anisotropic) or \
                     (isinstance(comp, Melchionna) and comp.mask is not None):
                 raise NotImplementedError(f"FixSymmetry with {comp!r} is not implemented: its per-axis state would "
-                                          "break the symmetry; use CRescale, BerendsenBarostat, MTK, an isotropic "
-                                          "barostat or Melchionna without a mask")
+                                          "break the symmetry; use CRescale, BerendsenBarostat, MTK, MaskedMTK with "
+                                          "a mask the space group leaves invariant, an isotropic barostat or "
+                                          "Melchionna without a mask")

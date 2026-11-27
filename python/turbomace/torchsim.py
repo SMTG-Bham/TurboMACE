@@ -108,8 +108,8 @@ class TorchSimModel(ModelInterface):
         Polar models exported with ``pbc_handling`` ``"pbc"`` or ``"slab"``: the cell of the k-space sum of an open
         structure (no periodic flag), as for :func:`~turbomace.model.load`. ``"given"`` (default) uses the state's
         cell, as mace-torch's torch-sim model does (and runs on CUDA); ``"box"`` is mace-torch's box around the
-        atoms, as mace-torch's ASE calculator and TurboMACE's ``compute`` and ASE calculator use by default (CPU
-        and Metal only); ``None`` keeps the model's own choice. A model given as a path is loaded with it. A loaded
+        atoms, as mace-torch's ASE calculator and TurboMACE's ``compute`` and ASE calculator use by default (also
+        on CUDA from #511, where it reads the atoms' extent back and runs without a CUDA graph); ``None`` keeps the model's own choice. A model given as a path is loaded with it. A loaded
         model whose choice differs is not changed: the adapter wraps a new model built from its program with the
         same settings (a second engine, with its own memory on the device). Other models ignore it.
 

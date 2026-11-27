@@ -1,6 +1,31 @@
 # Changelog
 
 Unreleased (#551). `turbomace.FourierD3`: reciprocal-space DFT-D3(BJ) for fully periodic cells after Valeeva et al. (arXiv:2607.15103): the C6 reference tensor is decomposed into a low-rank sum of atom-centred factors, and the dispersion lattice sum is evaluated by smooth particle mesh Ewald (or explicit reciprocal vectors) with no real-space cutoff; the coordination numbers use the paper's smooth counting function with a 6 A cutoff, so it is a modified model that matches neither finite-cutoff D3 nor ATM. Energy, forces and stress (torch autograd, CPU or CUDA, float64) converge to an independent real-space lattice sum with the mesh and agree with finite differences; the native D3 reference tables are exposed to Python (`_d3_reference_tables`). Not yet an option of `load(..., dispersion=)`. Measured: no crossover with the native real-space D3 below about 10^5 atoms (A100: 24 ms at 4,000 atoms to 410 ms at 108,000, of which the NumPy graph build is most; real-space D3 1 to 26 ms at a 15 A cutoff); see `docs/guide/dispersion.md`. No `TM_*` switches; D3(BJ) and D4 results are unchanged.
+Unreleased (#514). (1) `MonteCarloBarostat` runs with `FixBondLengths` and `FixInternals` (rigid water, X-H bonds): the
+volume move scales the centre of mass of each bonded cluster and carries its atoms rigidly, so the bonds keep their
+lengths, and `N` in the acceptance rule counts the clusters plus the free atoms (an ideal gas of rigid dimers samples
+the Gamma law of that shape, `tests/md/test_md_montecarlo.py`); not with fixed atoms, lines, planes or `FixCom` in
+the same run, and not with `domains=`. Other barostats and runs without bonds are unchanged. (2) `MaskedMTK` works with
+`FixSymmetry` when the space group maps every fluctuating cell axis onto a fluctuating one (otherwise `ValueError`);
+anisotropic `LangevinPiston` and masked `Melchionna` stay refused. (3) New `TM_DD_CONS_SPARSE=1` (off by default): with
+`domains=`, constraints exchange only the rows of the atoms they touch instead of the whole `N x 3` field; the default
+path is unchanged. `Constraint.touched` names those atoms. Benchmarks `bench/domain/constraints_dd.py` and
+`allreduce_rows.py`. The other #514 items are recorded in the issue.
+Unreleased (#511). The CUDA engine builds mace-torch's box around an open structure and runs the molecule-in-box
+corrections, as the CPU engine: `pbc_handling="mixed_periodic"` / `"molecule_in_box"` with an open structure, and an
+open structure under `pbc` / `slab` without `polar_open_cell="given"`, no longer raise on CUDA. The box is the atoms'
+extent plus `2 r_max + 1` along x, y, z, so its k-vectors follow the positions: such a call reads the extent back (3
+numbers per system, one stream synchronisation), rebuilds the k-vectors and runs without a CUDA graph (0.005-0.15 ms
+more than the same cluster in a given cell equal to that box, 64 to 1728 atoms, A100); calls with periodic structures
+only are unchanged (no extra launch, same bits). Refused under a domain decomposition. New kernels: the system moments
+of the energy and feature corrections, their backward sums and the box extent. Tests: `tests/parity/test_polar.py`
+(CUDA against the CPU engine in fp64 and fp32, moved atoms, batches; MACE-POLAR-1-S, -M and -L against mace-torch, the
+slow tests, with `TM_POLAR1{S,M,L}_MODEL`). The fp32 spin tolerance of the shared polar checks is 4 x the charge
+tolerance (the spins are differences of two channels; 5.8e-5 measured on the A100). Measured on the A100 with
+MACE-POLAR-1-S and not changed: the long-range ops are 16% of an 8000-atom call (143 ms), the charge, dipole and spin
+read-back is within 0.3% of a call, and a thread-per-k-vector rewrite of the backward k-space sums, `F + 4` products
+per channel and the energy op's phase forces in its forward pass would gain nothing or at most 3.5% (details in the
+polar guide). Profile marks of the long-range sums (`TM_PROFILE=1`) and `bench/polar_outputs.py`. No new `TM_*` switch.
 
 Unreleased (#550). Dispersion: DFT-D2 and the D3 zero damping. `Dispersion(model="d2", method="pbe")` is DFT-D2 (Grimme 2006: fixed C6 and R0 per element H to Xe, Fermi damping, no coordination numbers or ATM) and `Dispersion(model="d3", method="pbe", damping="zero")` is D3 with zero damping (Grimme 2010; the ATM term is the same as with BJ), with explicit `parameters=` for both (`s6, d` and `s6, s8, rs6, rs8, s9, alp`) and small functional tables typed from the papers (D2: pbe, blyp, bp86, tpss, b3lyp, b97-d; zero: those and pbe0, revpbe). They run where D3(BJ) runs (CPU, CUDA and the host correction of Metal and HIP) and return energies, forces, the strain derivative and per-atom energies; checked on the CPU against the papers' formulas, finite differences and undamped runs of the same code, and on CUDA against the host. No reference implementation was installed, so nothing is checked against simple-dftd3; the D3M dampings (`zerom`, `bjm`) need their tables and that reference and are not implemented. The default D3(BJ) results are bit-identical (pinned by `tests/fixtures/dispersion/bj_bits_cpu.json`); no `TM_*` switches.
 

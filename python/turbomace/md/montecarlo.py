@@ -23,8 +23,12 @@ With position constraints (fixed atoms, components, lines, planes, the centre of
 restraints the move scales every atom about the origin, so the constrained atoms keep their place in the reference
 frame of the cell (the lines and planes scale with it); the restraints' energy is part of ``U'`` and ``U``, and ``N``
 in the rule becomes the position degrees of freedom the constraints leave over three. Bond-length and internal
-coordinate constraints are refused: scaling the atoms stretches the bonds, and the exact move for rigid molecules
-scales their centres of mass (a separate piece of work). ``FixSymmetry`` is refused too (not tested with the move).
+coordinate constraints (rigid molecules: SHAKE water, X-H bonds) make the move scale the centre of mass of every
+bonded cluster, made whole along its bonds, and carry its atoms rigidly with it (molecular scaling, Frenkel and Smit
+Sec. 5.4 for molecules), so the bonds keep their lengths and ``N`` in the rule is the number of scaled centres, the
+clusters plus the atoms in none (#514). They combine with atom-pair restraints but not with the position
+constraints (fixed atoms, lines, planes, the centre of mass: a fixed atom inside a moving cluster has no meaning).
+``FixSymmetry`` is refused (not tested with the move).
 
 Unlike the other barostats it needs no virial, so the force evaluations of the dynamics run without it; each move
 costs one energy-only evaluation (the forward pass) plus, when accepted, one full evaluation.
@@ -101,14 +105,20 @@ class MonteCarloBarostat(Barostat):
             u = torch.rand((st.S, 2), dtype=f64, device=st.vel.device, generator=st.gen)
         dln = cs["dlnv"] * (2.0 * u[:, 0] - 1.0)
         scale = torch.exp(dln / 3.0)
-        pos_t = st.pos * scale[st.system][:, None]
+        rigid = st.constraints is not None and st.constraints.has_bonds
+        if rigid:  # bonded clusters move as rigid bodies: their centres of mass scale (#514)
+            pos_t = st.constraints.scale_molecules(st, st.pos, st.mass, scale)
+        else:
+            pos_t = st.pos * scale[st.system][:, None]
         cell_t = st.cell * scale[:, None, None]
         vol_t = st.volume * torch.exp(dln)
         e_t = st.trial_energy(pos_t, cell_t)
         # N of the acceptance rule: the atoms per system, or with position constraints and restraints the position
         # degrees of freedom they leave over three (each free Cartesian coordinate scales with V^(1/3), a fixed atom,
         # line or plane coordinate stays at its place in the reference frame of the cell: #514)
+        # (with bonded clusters: the scaled centres, the clusters plus the atoms in none)
         n = st.cached("mc_n_atoms", lambda: st.sum(torch.ones_like(st.mass)) if st.constraints is None
+                      else st.constraints.scaled_centres(st).to(st.mass.dtype) if rigid
                       else st.constraints.configuration_dof().to(st.mass.dtype) / 3.0)
         w = e_t - st.energy + self.pressure * units.GPa * (vol_t - st.volume) - (n + 1.0) * st.kt * dln
         acc = u[:, 1] < torch.exp(torch.clamp(-w / st.kt, max=0.0))

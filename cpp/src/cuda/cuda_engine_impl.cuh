@@ -275,6 +275,7 @@ struct CudaEngineImpl {
   int device = 0;
   int sh_lmax = 0, n_elements = 0;
   fp r_max = 0;
+  double r_max_d = 0;  // the cutoff as given (mace-torch's box around an open system, #511)
   Options opt;
   std::vector<int32_t> present;
   double spline_err = 0;
@@ -1211,7 +1212,8 @@ std::unique_ptr<COp> make_cuda_symcon_op(const std::string& kind, const Params& 
 std::unique_ptr<COp> make_cuda_polar_op(const std::string& kind, const Params& p);   // cuda_polar.cu
 // cuda_polar.cu: positions of the call in internal order (forward), zeroed position / strain gradients (backward),
 // bytes of the shared long-range geometry
-void lr_prepare(CudaEngineImpl& E);
+void lr_prepare(CudaEngineImpl& E, const double* pos);  // pos: positions in input order (device)
+bool lr_boxed(const CudaEngineImpl& E);                 // a system runs in mace-torch's box: no graph (#511)
 void lr_begin(CudaEngineImpl& E, const double* pos);
 void lr_backward_begin(CudaEngineImpl& E);
 size_t lr_geom_bytes(const CudaEngineImpl& E);

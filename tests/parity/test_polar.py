@@ -609,16 +609,67 @@ def test_molecule_in_box_finite_differences(mib_cases):
 
 @needs_oracle
 @pytest.mark.cuda
-def test_cuda_refuses_molecule_in_box(mib_cases):
-    """The CUDA engine does not compute the molecule-in-box corrections: it raises (the CPU engine does)."""
+@pytest.mark.parametrize("mode", ["mixed_periodic", "molecule_in_box"])
+@pytest.mark.parametrize("name", MIB_CONFIGS)
+def test_cuda_molecule_in_box_against_cpu(mib_cases, name, mode):
+    """The CUDA engine builds mace-torch's box around an open molecule and runs the molecule-in-box corrections
+    (#511), as the CPU engine: energy, forces, the strain derivative, charges and dipoles against the CPU engine
+    (fp64, relative to the magnitudes: the engines sum in different orders), the box following the atoms when they
+    move or are stretched between calls (a stale k-vector set would show; repeated calls of one structure agree to
+    the bit), and a batch of an open molecule, a molecule with a far atom and (mixed_periodic) a crystal."""
     from turbomace import load
 
     skip_unless_cuda()
-    _, prog, ats, _ = mib_cases["dipoles", "mixed_periodic"]
+    model, prog, ats, twin = mib_cases[name, mode]
+    cpu = load(prog, radial="exact")
+    gpu = load(prog, radial="exact", device="cuda")
+
+    def close(a, b, what):
+        for k in ("energy", "forces", "dE_dstrain", "charges", "dipoles"):
+            if k in a and k in b:
+                scale = max(1.0, float(np.abs(b[k]).max()))
+                assert np.abs(np.asarray(a[k]) - np.asarray(b[k])).max() <= 1e-9 * scale, (what, k)
+
+    for i, (at, o) in enumerate(ats):
+        g, kw = graph_inputs(o, [at])
+        close(gpu.compute_graph(g, **kw), cpu.compute_graph(g, **kw), f"structure {i}")
     at, o = ats[0]
-    g, kw = graph_inputs(o, [at])
-    with pytest.raises(ValueError, match="molecule-in-box"):
-        load(prog, radial="exact", device="cuda").compute_graph(g, **kw)
+    for rep in range(2):  # the same structure again: no stale geometry, same bits
+        g, kw = graph_inputs(o, [at])
+        r1, r2 = gpu.compute_graph(g, **kw), gpu.compute_graph(g, **kw)
+        assert np.array_equal(r1["energy"], r2["energy"]) and np.array_equal(r1["forces"], r2["forces"])
+    for scale in (1.3, 0.85, 1.3, 1.0):  # the box (atoms' extent) changes with the positions
+        s = at.copy()
+        s.info.update(at.info)
+        s.positions = s.positions.mean(0) + (s.positions - s.positions.mean(0)) * scale
+        rg, rc = gpu.compute(s), cpu.compute(s)
+        close(rg, rc, f"stretched x{scale}")
+    batch_ats = [a for a, _ in ats]
+    g, kw = graph_inputs(oracle(model, batch_ats), batch_ats)
+    close(gpu.compute_graph(g, **kw), cpu.compute_graph(g, **kw), "batch")
+
+
+@needs_oracle
+@pytest.mark.cuda
+@pytest.mark.parametrize("mode", ["mixed_periodic", "molecule_in_box"])
+@pytest.mark.parametrize("name", MIB_CONFIGS)
+def test_cuda_molecule_in_box_fp32_against_cpu(mib_cases, name, mode):
+    """The fp32 CUDA engine in mace-torch's box (#511) against the fp32 CPU engine: energy, forces, charges and
+    dipoles within 1e-4 of the magnitudes (the two engines add the fp32 network in different orders; the k-space sums
+    are float64 in both). The structures are charged molecules in tight boxes (energies of 1e2-1e3 eV)."""
+    from turbomace import load
+
+    skip_unless_cuda()
+    _, prog, ats, _ = mib_cases[name, mode]
+    gpu = load(prog, radial="exact", precision="fp32", device="cuda")
+    cpu = load(prog, radial="exact", precision="fp32")
+    for at, o in ats:
+        g, kw = graph_inputs(o, [at])
+        rg, rc = gpu.compute_graph(g, **kw), cpu.compute_graph(g, **kw)
+        for k in ("energy", "forces", "charges", "dipoles"):
+            scale = max(1.0, float(np.abs(rc[k]).max()))
+            err = float(np.abs(np.asarray(rg[k]) - np.asarray(rc[k])).max()) / scale
+            assert err <= 1e-4, (at.get_chemical_formula(), k, err)
 
 
 # ------------------------------------------------------------------ an open structure under pbc / slab (#511)
@@ -839,9 +890,10 @@ def test_torchsim_open_cell_defaults_to_given(open_box_cases, mode, tmp_path):
 @needs_oracle
 @pytest.mark.cuda
 def test_cuda_open_structure_pbc_slab(open_box_cases):
-    """CUDA does not build mace-torch's box: an open structure under pbc / slab raises (also when the same call is
-    repeated: no geometry is cached from the refused call) and a periodic one runs; with polar_open_cell="given" it
-    runs in the given cell as before #511, as the CPU engine does with that option."""
+    """CUDA builds mace-torch's box around an open structure under pbc / slab (#511), as the CPU engine: energy,
+    forces, strain derivative, charges and dipoles against the CPU engine with the structure's own cell, with a zero
+    cell (the cell is not used) and over repeated calls; a periodic structure is unchanged; with
+    polar_open_cell="given" it runs in the given cell, as the CPU engine does with that option."""
     from turbomace import load
 
     skip_unless_cuda()
@@ -849,11 +901,15 @@ def test_cuda_open_structure_pbc_slab(open_box_cases):
         _, prog, ats, _ = open_box_cases["dipoles", mode]
         (mol, o_mol), _, (crystal, o_c) = ats
         gpu = load(prog, radial="exact", device="cuda")
+        cpu_box = load(prog, radial="exact")
         g, kw = graph_inputs(o_mol, [mol])
         kw["cells"] = mol.cell.array[None]
-        for _ in range(2):
-            with pytest.raises(ValueError, match="polar_open_cell='given'"):
-                gpu.compute_graph(g, **kw)
+        want = cpu_box.compute_graph(g, **kw)
+        for kw_i in (kw, dict(kw, cells=np.zeros((1, 3, 3))), kw):
+            got = gpu.compute_graph(g, **kw_i)
+            for k in ("energy", "forces", "dE_dstrain", "charges", "dipoles"):
+                scale = max(1.0, float(np.abs(want[k]).max()))
+                assert np.abs(np.asarray(got[k]) - np.asarray(want[k])).max() <= 1e-9 * scale, (mode, k)
         r = gpu.compute(crystal)
         assert abs(float(r["energy"]) - float(o_c["energy"][0])) <= 1e-9 * max(1.0, abs(float(o_c["energy"][0])))
         gpu_g = load(prog, radial="exact", device="cuda", polar_open_cell="given")
@@ -872,20 +928,23 @@ def test_cuda_open_structure_pbc_slab(open_box_cases):
         assert abs(float(out["energy"][0]) - float(want["energy"])) <= 1e-9 * max(1.0, abs(float(want["energy"])))
 
 
-POLAR1S = os.environ.get("TM_POLAR1S_MODEL", os.path.expanduser("~/.cache/mace/MACE-POLAR-1-S.model"))
+POLAR1 = {s: os.environ.get(f"TM_POLAR1{s}_MODEL", os.path.expanduser(f"~/.cache/mace/MACE-POLAR-1-{s}.model"))
+          for s in ("S", "M", "L")}
 
 
 @pytest.mark.slow
+@pytest.mark.parametrize("size", ["S", "M", "L"])
 @pytest.mark.parametrize("device,precision", [("cpu", "fp64"), ("cpu", "fp32"),
                                               pytest.param("cuda", "fp64", marks=pytest.mark.cuda),
                                               pytest.param("cuda", "fp32", marks=pytest.mark.cuda)])
-def test_mace_polar_1_s(device, precision):
-    """MACE-POLAR-1-S on NaCl, a cation and water in a field against mace-torch's calculator (exact radial MLP):
-    energies, forces, stress, atomic charges and total dipoles."""
+def test_mace_polar_1(size, device, precision):
+    """MACE-POLAR-1-S, -M and -L on NaCl, a cation and water in a field against mace-torch's calculator (exact radial
+    MLP): energies, forces, stress, atomic charges and total dipoles (#511: M and L as S)."""
     if _SKIP:
         pytest.skip(_SKIP)
+    POLAR1S = POLAR1[size]
     if not os.path.exists(POLAR1S):
-        pytest.skip("set TM_POLAR1S_MODEL to the MACE-POLAR-1-S checkpoint")
+        pytest.skip(f"set TM_POLAR1{size}_MODEL to the MACE-POLAR-1-{size} checkpoint")
     if device == "cuda":
         skip_unless_cuda()
     from ase.build import molecule
@@ -907,6 +966,8 @@ def test_mace_polar_1_s(device, precision):
     water.info["external_field"] = [0.0, 0.0, 0.05]
     tol_e, tol_f = (1e-10, 1e-9) if precision == "fp64" else (2e-6, 2e-5)
     tol_q = 1e-10 if precision == "fp64" else 5e-5
+    if size != "S" and precision == "fp64":  # the larger models add up to 6e-9 eV per structure (A100 and CPU alike)
+        tol_e, tol_f, tol_q = 2e-9, 2e-8, 2e-9
     for at in (nacl, ion, water):
         res = []
         for calc in (mc, tc):
