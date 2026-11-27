@@ -31,6 +31,13 @@ and `model.available_heads` list the heads; the ASE calculator, the torch-sim mo
 `head=` option for a path. `--head NAME` still writes a single-head file. A name that is not a head raises
 `ValueError`. A `PolarMACE` model exports one head per file (the default head, with a warning, without `--head`).
 
+On the trained MACE-MH-1 checkpoint, selecting each of its six heads from a shared file gave bit-identical
+CPU energy, atomic energies, forces and stress to exporting that head separately on a periodic water molecule.
+For every head, energy, forces and stress also passed the CPU fp64 exact-radial tolerances against mace-torch.
+Set `TM_MH1_MODEL` to the checkpoint path and run
+`tests/interfaces/test_head_selection.py::test_trained_mh1_heads_match_single_exports_and_mace` with pytest.
+To check one head, also set `TM_QUAL_HEAD` to its name.
+
 ## Metatrain training checkpoints
 
 Install `metatrain[mace]` in the conversion environment (tested with 2026.4.1). The converter supports

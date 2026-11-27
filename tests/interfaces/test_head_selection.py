@@ -105,12 +105,15 @@ def test_trained_mh1_heads_match_single_exports_and_mace(tmp_path):
     from support.helpers import mace_oracle
 
     source = torch.load(checkpoint, map_location="cpu", weights_only=False).double().eval()
+    heads = list(source.heads)
+    selected = os.environ.get("TM_QUAL_HEAD")
+    if selected and selected not in heads:
+        pytest.fail(f"TM_QUAL_HEAD={selected!r} is not among the checkpoint heads {heads}")
     path = str(tmp_path / "mh1.tmace")
     export_model(source).save(path)
-    heads = list(source.heads)
     assert len(heads) > 1 and available_heads(path) == heads
     atoms = Atoms("OH2", positions=[[2, 2, 2], [2.95, 2.08, 2], [1.76, 2.9, 2.12]], cell=[8, 8, 8], pbc=True)
-    for head in heads:
+    for head in [selected] if selected else heads:
         result = load(path, head=head, radial="exact").compute([atoms], node_energy=True)
         single = load(export_model(source, head=head), radial="exact").compute([atoms], node_energy=True)
         _same(result, single)
