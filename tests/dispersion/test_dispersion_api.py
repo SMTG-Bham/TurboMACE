@@ -24,7 +24,7 @@ def test_pinned_method_resolution_and_cutoff_units():
 
 
 @pytest.mark.parametrize("kwargs,match", [
-    ({"model": "d2", "method": "pbe"}, "model"),
+    ({"model": "d5", "method": "pbe"}, "model"),
     ({}, "method"),
     ({"method": "not-a-functional"}, "unknown"),
     ({"method": "pbe", "atm": 1}, "atm"),

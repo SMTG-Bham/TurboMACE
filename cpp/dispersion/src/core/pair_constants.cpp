@@ -2,6 +2,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <stdexcept>
+
+#include "d2_data.hpp"
 
 namespace vanderfast {
 
@@ -24,11 +27,23 @@ std::vector<PairConstants> make_d3_pair_constants(const ReferenceData& reference
       PairConstants value{};
       value.rc_cn = reference.rcov(zi) + reference.rcov(zj);
       value.kappa = 3 * reference.r4r2(zi) * reference.r4r2(zj);
-      const double r0 = parameters.a1 * std::sqrt(value.kappa) + parameters.a2;
-      const double r0_2 = r0 * r0;
-      value.r0_6 = r0_2 * r0_2 * r0_2;
-      value.r0_8 = value.r0_6 * r0_2;
       value.r0_atm = D3Parameters::kRs9 * reference.rvdw(zi, zj);
+      if (parameters.damping == D3Parameters::kZero) {
+        // zero damping: the radii s_r,n R0_ab of the exponent (R0_ab is the reference van der Waals radius)
+        value.r0_6 = parameters.rs6 * reference.rvdw(zi, zj);
+        value.r0_8 = parameters.rs8 * reference.rvdw(zi, zj);
+      } else if (parameters.damping == D3Parameters::kD2) {
+        value.rc_cn = 0.0;
+        value.kappa = 0.0;
+        value.r0_6 = (d2::kElements[zi].r0 + d2::kElements[zj].r0) / d2::kBohrAngstrom;
+        value.r0_8 = 0.0;
+        value.r0_atm = 0.0;
+      } else {
+        const double r0 = parameters.a1 * std::sqrt(value.kappa) + parameters.a2;
+        const double r0_2 = r0 * r0;
+        value.r0_6 = r0_2 * r0_2 * r0_2;
+        value.r0_8 = value.r0_6 * r0_2;
+      }
       pair[s * n + t] = value;
       pair[t * n + s] = value;
     }
@@ -57,6 +72,23 @@ std::vector<PairConstants> make_d4_pair_constants(const D4SpeciesTables& t, cons
     }
   }
   return pair;
+}
+
+D3SpeciesTables make_d2_species(const std::vector<int>& species_z) {
+  constexpr int P = D3SpeciesTables::kPad;
+  const std::size_t n = species_z.size();
+  D3SpeciesTables t;
+  t.nref.assign(n, 1);
+  t.cnref.assign(n * P, 0.0);
+  t.maxmask.assign(n, 1u);
+  t.c6ref.assign(n * n * P * P, 0.0);
+  for (std::size_t s = 0; s < n; ++s) {
+    for (std::size_t u = 0; u < n; ++u) {
+      const double c6 = std::sqrt(d2::kElements[species_z[s]].c6 * d2::kElements[species_z[u]].c6);
+      t.c6ref[(s * n + u) * P * P] = d2::c6_atomic(c6);
+    }
+  }
+  return t;
 }
 
 D3SpeciesTables make_d3_species(const ReferenceData& reference, const std::vector<int>& species_z) {
