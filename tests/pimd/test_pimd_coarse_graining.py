@@ -16,6 +16,28 @@ class Trap(HarmonicTrap):
         return {"forces": np.concatenate([-self.k0 * (a.positions - self.centre.numpy()) for a in frames])}
 
 
+def test_export_rejects_broadcast_forces_and_preserves_previous_data(tmp_path):
+    from types import SimpleNamespace
+
+    atoms = Atoms("H2", positions=[[0., 0., 0.], [1., 0., 0.]])
+    r = SimpleNamespace(failed=False, atoms=atoms, structure_id=0, trajectory_steps=np.arange(2),
+                        trajectory=np.stack([atoms.positions] * 2), trajectory_cells=None,
+                        centroid_forces=np.zeros((2, 2, 3)),
+                        config=dict(structure_ids=[0], temperature=[300.], beads=1, timestep=1.))
+    path = tmp_path / "labels.xyz"
+    export_centroid_forces(path, [r], Trap(1.))
+    original = path.read_bytes()
+    # One valid chunk is already in the temporary file when the second is incomplete.
+    chunks = iter([np.zeros((2, 3)), np.ones((1, 3))])
+    with pytest.raises(ValueError, match="baseline forces have shape"):
+        export_centroid_forces(path, [r], SimpleNamespace(compute=lambda *a, **kw: {"forces": next(chunks)}), chunk=1)
+    assert path.read_bytes() == original
+    r.centroid_forces = np.zeros((2, 1, 3))
+    with pytest.raises(ValueError, match="centroid forces have shape"):
+        export_centroid_forces(path, [r], Trap(1.))
+    assert path.read_bytes() == original
+
+
 def test_tepigs_and_trpmd_spectra_use_the_same_sample_window(monkeypatch):
     from pathlib import Path
     from types import SimpleNamespace

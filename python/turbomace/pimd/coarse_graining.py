@@ -81,6 +81,11 @@ def export_centroid_forces(path, results, model, *, discard=0.0, chunk=32):
                     raise ValueError("centroid force export requires full bead forces without contraction")
                 index = cfg["structure_ids"].index(r.structure_id)
                 temperature = cfg["temperature"][index]
+                n_atoms = len(r.atoms)
+                labels = np.asarray(r.centroid_forces)
+                expected = (len(r.trajectory), n_atoms, 3)
+                if labels.shape != expected:
+                    raise ValueError(f"centroid forces have shape {labels.shape}, expected {expected}")
                 indices = np.flatnonzero(r.trajectory_steps * cfg["timestep"] >= discard)
                 for i in range(0, len(indices), chunk):
                     batch = indices[i:i + chunk]
@@ -92,9 +97,12 @@ def export_centroid_forces(path, results, model, *, discard=0.0, chunk=32):
                         if r.trajectory_cells is not None:
                             frame.set_cell(r.trajectory_cells[j])
                         frames.append(frame)
-                    baseline = tm.compute(frames, forces=True, stress=False)["forces"].reshape(len(frames), -1, 3)
-                    for j, frame, force in zip(batch, frames, baseline):
-                        label = r.centroid_forces[j]
+                    baseline = np.asarray(tm.compute(frames, forces=True, stress=False)["forces"])
+                    expected = (len(frames) * n_atoms, 3)
+                    if baseline.shape != expected:
+                        raise ValueError(f"baseline forces have shape {baseline.shape}, expected {expected}")
+                    for j, frame, force in zip(batch, frames, baseline.reshape(len(frames), n_atoms, 3)):
+                        label = labels[j]
                         residual = label - force
                         if not np.isfinite(residual).all():
                             raise ValueError(f"non-finite training force at step {r.trajectory_steps[j]}")
