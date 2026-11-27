@@ -88,6 +88,65 @@ available): zero damping has `pbe`, `pbe0`, `b3lyp`, `blyp`, `bp86`, `tpss`, `re
 (`zerom`, `bjm`) need their parameter tables and a reference to check the `beta` convention against, and are not
 implemented. These variants run wherever the D3(BJ) correction runs (CUDA, and CPU, Metal and HIP host-array on the
 host); the default D3(BJ) results are unchanged bit for bit.
+## FourierD3: reciprocal-space D3 for large periodic cells
+
+`turbomace.FourierD3` is the method of Valeeva et al., arXiv:2607.15103 (2026), for fully periodic cells: the C6
+reference tensor is decomposed once into a low-rank sum of products of atom-centred factors, so the BJ-damped
+dispersion lattice sum of each rank and element pair is evaluated in reciprocal space (smooth particle mesh Ewald,
+`summation="mesh"`, or the explicit reciprocal vectors up to `k_cut`, `summation="direct"`, the paper's converged
+reference), with no real-space cutoff on the dispersion sum. Only the coordination numbers keep a short cutoff
+(`cn_cutoff`, 6 Å).
+
+```python
+from ase.build import bulk
+from turbomace import FourierD3
+
+atoms = bulk("Cu", "fcc", a=3.61, cubic=True) * (10, 10, 10)
+d3 = FourierD3("pbe", device="cuda")                  # or "cpu"; mesh 64^3 chosen from the atom count
+res = d3.compute(atoms)                               # energy (eV), forces (eV/A), stress (eV/A^3)
+print(d3.info)                                        # mesh, B-spline order, rank, rank_error, cn_edges
+```
+
+It is a separate class, not yet an option of `load(..., dispersion=)`. It is **a modified model**: it reproduces
+neither the finite-cutoff D3 numbers of `Dispersion` nor ATM (there is no three-body term), because the coordination
+counting function is the paper's smooth one (it vanishes at `cn_cutoff` instead of tending to a constant) and the
+dispersion sum is not truncated. Structures that are not fully periodic with a nonsingular cell raise `ValueError`;
+there is no fallback to real-space D3. Options: `mesh` (an integer or three; default the paper's Table 1 by atom
+count: 16, 32, 64, 128 for up to 200, 2000, 20000 and more atoms), `order` (even B-spline order, default 6),
+`rank_tol` (largest relative error of the reference C6, default 1e-4: rank 2 for Cu, below 10 for ordinary element
+sets) with `max_rank`, `cn_cutoff` and `k_cut`. The computation is float64 torch (`torch.fft`) on the CPU or CUDA,
+with forces and the strain derivative from autograd; per-atom energies are not available.
+
+Checked in `tests/dispersion/test_fourier_d3.py`: the Fourier transform of the potential against quadrature; the
+paper's stated 0.0025 (0.0020 per bohr for the derivative) maximum difference of its counting function from the
+standard one; the decomposition error; the direct sum against an independent real-space lattice sum with a
+continuum tail and the exact (not decomposed) C6 (relative 3e-6); the mesh energy, forces and stress converging
+to the direct sum (energy error 1e-6 eV at mesh 12, 4e-11 eV at 32 for a 6-atom triclinic cell); forces and
+stress against finite differences; and CUDA against the CPU.
+
+Cost, fcc Cu with 5% rattle, PBE, energy + forces + stress, median of three calls. Real-space D3(BJ) is the native
+`Dispersion` with its neighbour list reused across the calls (as in a molecular-dynamics step), at a 15 Å pair
+cutoff (`cutoff={"disp2": 15}`) and at the default 60 bohr (31.7 Å); FourierD3 builds its 6 Å graph in each call
+(column "graph"; the paper excludes that cost because an MLFF already has the list).
+
+| Device | Atoms | FourierD3 | of which graph | Real-space D3, 15 Å | Real-space D3, 31.7 Å |
+| --- | --- | --- | --- | --- | --- |
+| A100, fp64 | 4,000 | 24 ms | 22 ms | 1.1 ms | 2.9 ms |
+| A100, fp64 | 13,500 | 73 ms | 51 ms | 4.2 ms | 9.5 ms |
+| A100, fp64 | 32,000 | 146 ms | 112 ms | 7.4 ms | 21 ms |
+| A100, fp64 | 62,500 | 262 ms | 202 ms | 15 ms | not run |
+| A100, fp64 | 108,000 | 410 ms | 354 ms | 26 ms | not run |
+| 16 Ice Lake threads (shared) | 864 | 76 ms | 39 ms | 13 ms | 25 ms |
+| 16 Ice Lake threads (shared) | 4,000 | 248 ms | 16 ms | 54 ms | 107 ms |
+| 16 Ice Lake threads (shared) | 13,500 | 569 ms | 50 ms | 176 ms | 351 ms |
+
+**No crossover below about 10^5 atoms.** TurboMACE's native real-space D3 is faster than this torch implementation
+over 10^3 to 10^5 atoms on both devices: with the graph build excluded, FourierD3 on the A100 takes 33 ms at 32,000
+atoms against 21 ms (31.7 Å), and about 56 ms at 108,000 atoms against about 70 ms extrapolated from the cubic
+growth of the real-space cost, so the two meet near 10^5 atoms; with the graph build included FourierD3 stays
+slower. Its cost grows linearly, real-space D3 with the cube of the cutoff, so it pays off for denser cutoffs than
+31.7 Å, for much larger cells, or for a faster implementation (the graph build is NumPy, and the structure factors are
+unfused torch operations). Energies agree between CPU and CUDA to rounding.
 ## Total charge for D4
 
 D4's charge model needs each system's total charge. With `charge=None`:

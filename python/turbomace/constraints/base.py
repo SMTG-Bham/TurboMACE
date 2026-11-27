@@ -152,6 +152,19 @@ class Constraint:
         ``(len(idx), k, 3)`` (each ``(k, 3)`` block spans the directions removed from that atom), or ``None``."""
         return None
 
+    def touched(self, data):
+        """The atoms (indices into the structure) whose positions, velocities or forces this constraint reads or
+        changes, as an integer array; ``None`` when it reads every atom (:class:`FixCom`, :class:`FixSymmetry`). The
+        sparse ``domains=`` path (#514) exchanges only the rows of these atoms. The default reads the bound data's
+        ``idx`` (atom constraints), ``pair`` / ``pairs`` (bonds, pair restraints) or ``point_atom`` entries."""
+        found = False
+        out = []
+        for key in ("idx", "pair", "pairs", "point_atom"):
+            if key in data:
+                found = True
+                out.append(np.asarray(data[key], dtype=np.int64).reshape(-1))
+        return np.concatenate(out) if found else None
+
     def bond_rows(self, data):
         """Rows coupling two atoms, as ``(pairs, vec)``: the row of ``pairs[j] = (a, b)`` is ``vec[j]`` on atom a and
         ``-vec[j]`` on atom b. ``None`` if the constraint has none. Used to count overlapping constraints once."""

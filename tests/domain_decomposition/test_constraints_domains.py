@@ -78,6 +78,28 @@ def _worker(rank, size, port, model_path, out_dir):
     _, _, dev = init_from_slurm("gloo")
     tm = load(model_path, device=dev, precision="fp64")
     save = {}
+    # what the constraint calls see: whether a bonded pair has its atoms on two ranks, whether atoms changed rank
+    # during the run, and whether the sparse exchange was in use
+    import torch
+    from turbomace.domain_decomposition.constraints import DomainConstraints
+
+    seen = dict(cross=0, migrated=0, sparse=0, owner=None)
+    adjust = DomainConstraints.adjust_positions
+    bonds = np.asarray(_constraints(_structure())[1].pairs)
+
+    def spy(self, batch, x_old, x_new):
+        owner = torch.zeros(self.n, dtype=torch.int64, device=x_new.device)
+        owner[self.da.ids] = rank + 1
+        self.comm.allreduce(owner)
+        pairs = torch.as_tensor(bonds, device=x_new.device)
+        seen["cross"] = max(seen["cross"], int((owner[pairs[:, 0]] != owner[pairs[:, 1]]).sum()))
+        if seen["owner"] is not None:
+            seen["migrated"] = max(seen["migrated"], int((owner != seen["owner"]).sum()))
+        seen["owner"] = owner
+        seen["sparse"] = int(self.cidx is not None)
+        return adjust(self, batch, x_old, x_new)
+
+    DomainConstraints.adjust_positions = spy
     for case, ens in _cases().items():
         at = _structure()
         r = MD(
@@ -107,13 +129,19 @@ def _worker(rank, size, port, model_path, out_dir):
         constraints=_constraints(at)[:1],
     ).run(at, steps=20, fmax=0.01)
     save["relax_x"] = r.atoms.positions
+    save.update(cross=seen["cross"], migrated=seen["migrated"], sparse=seen["sparse"])
     if rank == 0:
         np.savez(os.path.join(out_dir, "cons.npz"), **save)
     dist.destroy_process_group()
 
 
-def test_constraints_over_domains_match_one_gpu(tmp_path):
+@pytest.mark.parametrize("sparse", [False, True], ids=["gathered", "sparse"])
+def test_constraints_over_domains_match_one_gpu(tmp_path, monkeypatch, sparse):
+    """``sparse``: ``TM_DD_CONS_SPARSE=1``, only the constrained atoms' rows are exchanged (#514). The structure has a
+    bonded pair split over two ranks and atoms that change rank during the run, so the sparse exchange follows both."""
     import torch
+
+    monkeypatch.setenv("TM_DD_CONS_SPARSE", "1" if sparse else "0")
     import torch.multiprocessing as mp
 
     skip_unless_cuda("needs a CUDA build and a GPU")
@@ -133,6 +161,9 @@ def test_constraints_over_domains_match_one_gpu(tmp_path):
         start_method="spawn",
     )
     got = np.load(tmp_path / "cons.npz")
+    assert int(got["cross"]) > 0, "no bonded pair is split over two ranks: the test would not exercise the exchange"
+    assert int(got["migrated"]) > 0, "no atom changed rank during the run"
+    assert int(got["sparse"]) == int(sparse)
     tm = load(path, device="cuda:0", precision="fp64")
     for case, ens in _cases().items():
         at = _structure()

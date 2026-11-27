@@ -11,6 +11,18 @@ Metal was not run: no Mac here). C table version 9 (`set_polar` takes the field)
 the periodic pressure equal `turbomace.compute` for each box and field (`tests/interfaces/test_lammps.py`). Per-atom
 virials of polar models and more than one rank on CPU, Metal, open and slab boxes stay refused; KOKKOS has no polar
 models. No new `TM_*` switches; the paths of models without long-range ops are unchanged.
+Unreleased (#551). `turbomace.FourierD3`: reciprocal-space DFT-D3(BJ) for fully periodic cells after Valeeva et al. (arXiv:2607.15103): the C6 reference tensor is decomposed into a low-rank sum of atom-centred factors, and the dispersion lattice sum is evaluated by smooth particle mesh Ewald (or explicit reciprocal vectors) with no real-space cutoff; the coordination numbers use the paper's smooth counting function with a 6 A cutoff, so it is a modified model that matches neither finite-cutoff D3 nor ATM. Energy, forces and stress (torch autograd, CPU or CUDA, float64) converge to an independent real-space lattice sum with the mesh and agree with finite differences; the native D3 reference tables are exposed to Python (`_d3_reference_tables`). Not yet an option of `load(..., dispersion=)`. Measured: no crossover with the native real-space D3 below about 10^5 atoms (A100: 24 ms at 4,000 atoms to 410 ms at 108,000, of which the NumPy graph build is most; real-space D3 1 to 26 ms at a 15 A cutoff); see `docs/guide/dispersion.md`. No `TM_*` switches; D3(BJ) and D4 results are unchanged.
+
+Unreleased (#514). (1) `MonteCarloBarostat` runs with `FixBondLengths` and `FixInternals` (rigid water, X-H bonds): the
+volume move scales the centre of mass of each bonded cluster and carries its atoms rigidly, so the bonds keep their
+lengths, and `N` in the acceptance rule counts the clusters plus the free atoms (an ideal gas of rigid dimers samples
+the Gamma law of that shape, `tests/md/test_md_montecarlo.py`); not with fixed atoms, lines, planes or `FixCom` in
+the same run, and not with `domains=`. Other barostats and runs without bonds are unchanged. (2) `MaskedMTK` works with
+`FixSymmetry` when the space group maps every fluctuating cell axis onto a fluctuating one (otherwise `ValueError`);
+anisotropic `LangevinPiston` and masked `Melchionna` stay refused. (3) New `TM_DD_CONS_SPARSE=1` (off by default): with
+`domains=`, constraints exchange only the rows of the atoms they touch instead of the whole `N x 3` field; the default
+path is unchanged. `Constraint.touched` names those atoms. Benchmarks `bench/domain/constraints_dd.py` and
+`allreduce_rows.py`. The other #514 items are recorded in the issue.
 Unreleased (#511). The CUDA engine builds mace-torch's box around an open structure and runs the molecule-in-box
 corrections, as the CPU engine: `pbc_handling="mixed_periodic"` / `"molecule_in_box"` with an open structure, and an
 open structure under `pbc` / `slab` without `polar_open_cell="given"`, no longer raise on CUDA. The box is the atoms'

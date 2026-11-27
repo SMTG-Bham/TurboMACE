@@ -148,25 +148,64 @@ class BatchConstraints:
         g = (2.0 / (h * dt)) * self.mass[:, None] * (x - x_free)
         return self._bond_virial(batch, x, g)
 
-    def _bond_virial(self, batch, pos, f_c):
-        """``-sum_i x_i f_c,i`` per system over the bonded atoms, positions made whole along each cluster's tree."""
-        atoms, levels = self._bond_tree
+    def _whole(self, batch, pos):
+        """``pos`` with every bonded cluster made whole: the minimum image of each bond, root outwards."""
         x = pos.clone()
         cell = batch.cell
         inv = torch.linalg.inv(cell)
         system = batch.system
-        for child, parent in levels:  # minimum image of each bond, root outwards
+        for child, parent in self._bond_tree[1]:
             d = pos[child] - pos[parent]
             sc = system[child]
             frac = torch.einsum("ni,nij->nj", d, inv[sc])
             d = d - torch.einsum("ni,nij->nj", torch.round(frac), cell[sc])
             x[child] = x[parent] + d
+        return x
+
+    def _molecules(self, batch):
+        """``(atoms, index, K, system, count)``: the bonded clusters' atoms, each atom's cluster number, the number of
+        clusters, their systems and the number of scaling centres per system (clusters plus the atoms in none)."""
+        if getattr(self, "_mol", None) is None:
+            atoms, _, roots = self._bond_tree
+            uniq, index = torch.unique(roots, return_inverse=True)
+            n_all = torch.zeros(self.S, dtype=torch.float64, device=self.device).index_add_(
+                0, batch.system, torch.ones(len(batch.system), dtype=torch.float64, device=self.device))
+            in_cl = torch.zeros(self.S, dtype=torch.float64, device=self.device).index_add_(
+                0, batch.system[atoms], torch.ones(len(atoms), dtype=torch.float64, device=self.device))
+            k_sys = torch.zeros(self.S, dtype=torch.float64, device=self.device).index_add_(
+                0, batch.system[uniq], torch.ones(len(uniq), dtype=torch.float64, device=self.device))
+            self._mol = (atoms, index, len(uniq), batch.system[uniq], n_all - in_cl + k_sys)
+        return self._mol
+
+    def scaled_centres(self, batch):
+        """Per system ``(S,)`` the number of centres a volume move scales with :meth:`scale_molecules`: the bonded
+        clusters (each as one rigid body) plus the atoms in no cluster."""
+        return self._molecules(batch)[4]
+
+    def scale_molecules(self, batch, pos, mass, scale):
+        """``pos`` after a volume move of linear factor ``scale`` ``(S,)`` that scales the centre of mass of every
+        bonded cluster (made whole along its bonds) and moves its atoms rigidly with it, so bond lengths and internal
+        coordinates are unchanged; atoms in no cluster scale about the origin (#514: the exact move for rigid
+        molecules, Frenkel and Smit Sec. 5.4 for molecular systems)."""
+        atoms, index, k, msys, _ = self._molecules(batch)
+        out = pos * scale[batch.system][:, None]
+        x = self._whole(batch, pos)[atoms]
+        m = mass[atoms]
+        com = torch.zeros((k, 3), dtype=pos.dtype, device=pos.device).index_add_(0, index, m[:, None] * x)
+        com = com / torch.zeros(k, dtype=pos.dtype, device=pos.device).index_add_(0, index, m)[:, None]
+        out[atoms] = x + ((scale[msys] - 1.0)[:, None] * com)[index]
+        return out
+
+    def _bond_virial(self, batch, pos, f_c):
+        """``-sum_i x_i f_c,i`` per system over the bonded atoms, positions made whole along each cluster's tree."""
+        atoms = self._bond_tree[0]
+        x = self._whole(batch, pos)
         xb, fb = x[atoms], f_c[atoms]
         outer = xb[:, :, None] * fb[:, None, :]
         full = torch.zeros((len(pos), 3, 3), dtype=pos.dtype, device=pos.device)
         full[atoms] = outer
         return -(batch.sum(full) if hasattr(batch, "sum") else torch.zeros((self.S, 3, 3), dtype=pos.dtype,
-                                                                            device=pos.device).index_add_(0, system, full))
+                                                                            device=pos.device).index_add_(0, batch.system, full))
 
     def project(self, batch, u, pos):
         """Project a displacement-like field ``u`` (velocities, steps) in place."""
@@ -188,6 +227,15 @@ class BatchConstraints:
 
         self._alternate(apply, delta, floor=1.0)
         x_new.copy_(x_old + delta)
+
+    def axes_invariant(self, e, mask):
+        """Per system ``(S,)`` bool: whether the symmetry operations of :class:`FixSymmetry` map each selected cell axis
+        (``mask``, rows of the unit vectors ``e`` ``(S, 3, 3)``) onto a selected one; all true without symmetry."""
+        ok = torch.ones(e.shape[0], dtype=torch.bool, device=e.device)
+        for p in self.packed:
+            if hasattr(p, "axes_invariant"):
+                ok &= p.axes_invariant(None, e, mask)
+        return ok
 
     def cell(self, batch, g):
         """Symmetrise a per-system cell gradient, step or deformation ``(S, 3, 3)`` (identity without
@@ -228,11 +276,12 @@ def _bond_tree(bound, offsets, device, internal=()):
                 adj.setdefault(b, []).append(a)
     if not adj:
         return None
-    seen, levels = set(), []
+    seen, levels, root_of = set(), [], {}
     for root in sorted(adj):
         if root in seen:
             continue
         seen.add(root)
+        root_of[root] = root
         frontier, depth = [root], 0
         while frontier:
             nxt = []
@@ -240,6 +289,7 @@ def _bond_tree(bound, offsets, device, internal=()):
                 for c in adj[p]:
                     if c not in seen:
                         seen.add(c)
+                        root_of[c] = root
                         nxt.append((c, p))
             if nxt:
                 if len(levels) <= depth:
@@ -249,7 +299,8 @@ def _bond_tree(bound, offsets, device, internal=()):
             frontier = [c for c, _ in nxt]
             depth += 1
     t = lambda v: torch.as_tensor(v, dtype=torch.int64, device=device)  # noqa: E731
-    return t(sorted(seen)), [(t(c), t(p)) for c, p in levels]
+    atoms = sorted(seen)
+    return t(atoms), [(t(c), t(p)) for c, p in levels], t([root_of[a] for a in atoms])
 
 
 # ---------------------------------------------------------------- the constraints argument
