@@ -114,6 +114,14 @@ def run_doctor(smoke: bool = True, timeout: float = 180.0) -> Dict[str, Any]:
         check("cuda build", SKIP, "this installation has no CUDA backend")
     if ext["has_metal"]:
         check("metal build", OK, "built with Metal")
+        metal = _probe(["metal"], timeout)
+        report["metal"] = metal
+        if "error" in metal:
+            check("metal device", FAIL, metal["error"])
+        elif metal["devices"]:
+            check("metal device", OK, ", ".join(metal["devices"]))
+        else:
+            check("metal device", WARN, "no Metal device visible")
     check("hip", SKIP if not ext["hip_module"] else OK,
           "experimental HIP module present" if ext["hip_module"] else "no HIP module (opt-in build)")
 
@@ -138,7 +146,7 @@ def run_doctor(smoke: bool = True, timeout: float = 180.0) -> Dict[str, Any]:
                 targets = [("cpu", "fp32")]
                 if ext["has_cuda"]:
                     targets += [("cuda", "fp64"), ("cuda", "fp32")]
-                if ext["has_metal"]:
+                if report.get("metal", {}).get("devices"):
                     targets += [("metal", "fp32")]
                 for dev, prec in targets:
                     r = _probe(["smoke", dev, prec], timeout)
@@ -245,7 +253,12 @@ def run_bench(model: str, cells: int, device: str, precision: str, repeats: int,
     if device == "auto":
         from turbomace import _core
 
-        device = "cuda" if _core.has_cuda and info.gpus()["devices"] else "metal" if _core.has_metal else "cpu"
+        if _core.has_cuda and info.gpus()["devices"]:
+            device = "cuda"
+        elif _core.has_metal and precision == "fp32" and _core.metal_devices():
+            device = "metal"
+        else:
+            device = "cpu"
     if model.endswith(".model"):
         raise SystemExit("turbomace bench takes a .tmace file; export the mace-torch checkpoint first: "
                          "turbomace-export MODEL.model -o MODEL.tmace")

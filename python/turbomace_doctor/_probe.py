@@ -2,6 +2,7 @@
 a hang or a missing driver in one backend is reported and does not stop the others.
 
     python -m turbomace_doctor._probe ext
+    python -m turbomace_doctor._probe metal
     python -m turbomace_doctor._probe smoke DEVICE PRECISION     (DEVICE: cpu, cuda, metal)
 
 Each prints one JSON object on the last line of standard output."""
@@ -99,6 +100,10 @@ def main(argv) -> int:
     try:
         if argv[0] == "ext":
             out = ext()
+        elif argv[0] == "metal":
+            from turbomace import _core
+
+            out = {"devices": _core.metal_devices()}
         elif argv[0] == "smoke":
             out = smoke(argv[1], argv[2])
         else:

@@ -4,6 +4,7 @@ installation looks like."""
 
 import json
 import os
+from pathlib import Path
 import re
 import subprocess
 import sys
@@ -79,6 +80,64 @@ def test_doctor_checks_the_cuda_backend_when_a_device_is_visible():
     assert status["cuda build"] == "ok" and status["cuda device"] == "ok", status
     assert status["smoke cuda fp64"] == "ok" and status["smoke cuda fp32"] == "ok", status
     assert any("kernel cache" in c["detail"] for c in rep["checks"] if c["name"] == "nvrtc")
+
+
+@pytest.mark.parametrize("discovery,smoke,device_status,smoke_status", [
+    ({"devices": []}, None, "warn", None),
+    ({"error": "device enumeration failed"}, None, "fail", None),
+    ({"devices": ["Apple GPU"]}, {"error": "shader compile failed"}, "ok", "fail"),
+    ({"devices": ["Apple GPU"]}, None, "ok", "ok"),
+])
+def test_doctor_distinguishes_headless_metal_from_runtime_failure(monkeypatch, discovery, smoke,
+                                                                  device_status, smoke_status):
+    from turbomace_doctor import cli
+
+    reference = json.loads((Path(cli.DATA) / "doctor.json").read_text())
+    good = dict(status="ran", energy=reference["energy"], forces=reference["forces"],
+                first_call_s=.1, second_call_s=.01, repeatable=True)
+
+    def probe(args, timeout):
+        if args == ["ext"]:
+            return dict(version="test", cpu_module="_core", cpu_isa="base", cpu_modules_built=["_core"],
+                        blas={}, num_threads=1, has_host_dispersion=True, has_cuda=False, has_metal=True, hip_module=False)
+        if args == ["metal"]:
+            return discovery
+        if args[:2] == ["smoke", "metal"]:
+            assert discovery.get("devices")
+            return smoke or good
+        assert args[:2] == ["smoke", "cpu"]
+        return good
+
+    monkeypatch.setattr(cli, "_probe", probe)
+    monkeypatch.setattr(info, "provenance", lambda: dict(installed=True, package_dir="wheel", build={}))
+    monkeypatch.setattr(info, "gpus", lambda: {"devices": []})
+    report = cli.run_doctor()
+    assert report["metal"] == discovery
+    statuses = {c["name"]: c["status"] for c in report["checks"]}
+    assert statuses["metal device"] == device_status
+    assert statuses.get("smoke metal fp32") == smoke_status
+    assert report["ok"] == ("fail" not in (device_status, smoke_status))
+    assert statuses["smoke cpu fp32"] == "ok"
+
+
+@pytest.mark.parametrize("names,precision,expected", [([], "fp32", "cpu"), (["Apple GPU"], "fp32", "metal"),
+                                                     (["Apple GPU"], "fp64", "cpu")])
+def test_bench_auto_selects_a_visible_compatible_metal_device(monkeypatch, names, precision, expected):
+    import turbomace
+    from turbomace import _core
+    from turbomace_doctor.cli import run_bench
+
+    monkeypatch.setattr(_core, "has_cuda", False)
+    monkeypatch.setattr(_core, "has_metal", True)
+    monkeypatch.setattr(_core, "metal_devices", lambda: names, raising=False)
+
+    def observe_load(path, device, precision):
+        assert device == expected
+        raise FileNotFoundError(path)
+
+    monkeypatch.setattr(turbomace, "load", observe_load)
+    with pytest.raises(FileNotFoundError, match="no-model.tmace"):
+        run_bench("no-model.tmace", 1, "auto", precision, 1)
 
 
 def test_doctor_without_smoke_tests_loads_no_model():
