@@ -37,8 +37,17 @@ def case():
 
 def _oracle(model, atoms, fractions):
     # mace-torch builds its own neighbour list on individually expanded atoms; remove cross-state edges (Eq. 4).
-    nodes = [(i, state, z) for i, original in enumerate(atoms.numbers)
-             for state, z in ([(1, 1), (2, 6)] if original == 1 else [(0, original)])]
+    mixed_sites = np.flatnonzero(atoms.numbers == 1).tolist()
+    independent = np.ndim(fractions) == 2
+    # Explicit assignments for the two interacting sites in the fixture, in H/C order.
+    states = [(1, 1), (1, 6), (6, 1), (6, 6)] if independent else [(1, 1), (6, 6)]
+    nodes = []
+    for atom, z in enumerate(atoms.numbers):
+        if z == 1:
+            site = mixed_sites.index(atom)
+            nodes.extend((atom, state, assignment[site]) for state, assignment in enumerate(states, start=1))
+        else:
+            nodes.append((atom, 0, z))
     parent, state, numbers = map(list, zip(*nodes))
     expanded = Atoms(numbers=numbers, positions=atoms.positions[parent], cell=atoms.cell, pbc=True)
     data = mace_batch(model, [expanded]).to_dict()
@@ -55,7 +64,8 @@ def _oracle(model, atoms, fractions):
     data["cell"] = torch.tensor(atoms.cell.array) @ deformation
     data["shifts"] = data["unit_shifts"] @ data["cell"]
     fractions = torch.tensor(fractions, requires_grad=True)
-    weights = torch.cat((torch.ones(1), fractions))
+    joint_weights = torch.outer(fractions[0], fractions[1]).flatten() if independent else fractions
+    weights = torch.cat((torch.ones(1), joint_weights))
     # Apply Eq. 6 on the unpooled two-body messages of the actual mace-torch interactions.
     edge_weights = torch.where(alpha[keep] == 0, weights[beta[keep]], 1.0)
     with ExitStack() as stack:
@@ -113,6 +123,44 @@ def test_interior_matches_mace_and_finite_differences(case):
         np.testing.assert_allclose(dE, expected, rtol=1e-6, atol=1e-8)
 
 
+def test_independent_site_fractions_match_mace_and_reuse_graph(case, monkeypatch):
+    atoms, model, program, _ = case
+    scan = AlchemicalReference(program, atoms, reference_element="H", candidates=["H", "C"])
+
+    def reject_rebuild(*args, **kwargs):
+        pytest.fail("fraction update rebuilt the graph")
+
+    monkeypatch.setattr("turbomace.reference.alchemical.build_graph", reject_rebuild)
+    fractions = np.array([[0.35, 0.65], [0.8, 0.2]])
+    result = scan.compute(fractions)
+    for key, expected in _oracle(model, atoms, fractions).items():
+        np.testing.assert_allclose(result[key], expected, rtol=1e-9, atol=1e-10)
+    monkeypatch.setattr(scan, "_state_graph", reject_rebuild)
+    for first in (0, 1):
+        for second in (0, 1):
+            pure = atoms.copy()
+            pure.numbers[atoms.numbers == 1] = np.array([1, 6])[[first, second]]
+            expected = mace_oracle(model, [pure])
+            endpoint = scan.compute(np.eye(2)[[first, second]])
+            for key in ("energy", "forces", "stress"):
+                pure_value = expected[key] if key == "forces" else expected[key][0]
+                np.testing.assert_allclose(endpoint[key], pure_value, rtol=1e-10, atol=1e-10)
+    for site in range(2):
+        h = 1e-5
+        delta = np.zeros_like(fractions)
+        delta[site] = [-h, h]
+        fd = (scan.compute(fractions + delta)["energy"] - scan.compute(fractions - delta)["energy"]) / (2 * h)
+        np.testing.assert_allclose(fd, np.diff(result["dE_dlambda"][site])[0], rtol=1e-6, atol=1e-8)
+
+
+def test_independent_site_state_limit(case):
+    atoms, _, program, _ = case
+    scan = AlchemicalReference(program, atoms, reference_element="H", candidates=["H", "C"], max_joint_states=3)
+    with pytest.raises(ValueError, match="exceeding max_joint_states=3"):
+        scan.compute([[0.5, 0.5], [0.5, 0.5]])
+    assert np.isfinite(scan.compute([0.5, 0.5])["energy"])
+
+
 def test_isolated_site_without_cell(case):
     _, _, program, _ = case
     atom = Atoms("H")
@@ -120,6 +168,10 @@ def test_isolated_site_without_cell(case):
         prepared = AlchemicalReference(program, atom, reference_element=1, candidates=[1, 6])
         pure = [prepared.compute(fractions)["energy"] for fractions in ([1.0, 0.0], [0.0, 1.0])]
         result = prepared.compute([0.3, 0.7])
+        per_site = prepared.compute([[0.3, 0.7]])
+    for key in ("energy", "forces", "stress"):
+        np.testing.assert_allclose(per_site[key], result[key])
+    np.testing.assert_allclose(per_site["dE_dlambda"], result["dE_dlambda"][None, :])
     np.testing.assert_allclose(result["energy"], np.dot([0.3, 0.7], pure))
     np.testing.assert_allclose(result["dE_dlambda"], pure)
     np.testing.assert_array_equal(result["forces"], np.zeros((1, 3)))
@@ -155,7 +207,8 @@ def test_agnesi_interior_matches_mace(case):
 
 def test_refuses_unsupported_programs_and_bad_fractions(case):
     atoms, _, program, prepared = case
-    for fractions in ([1], [np.nan, 0.5], [0.1, 0.6], [-0.1, 1.1], [[0.3, 0.7]]):
+    for fractions in ([1], [np.nan, 0.5], [0.1, 0.6], [-0.1, 1.1], [[0.3, 0.7]],
+                      [[0.5, 0.4], [0.6, 0.5]], [[0.5, 0.5], [1.1, -0.1]]):
         with pytest.raises(ValueError, match="fractions"):
             prepared.compute(fractions)
     for z, candidates in (("H", ["C", "C"]), ("C", ["H", "C"]), ("H", ["H", "Sr"])):

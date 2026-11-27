@@ -334,8 +334,8 @@ beyond rounding.
 
 ## Scan continuous composition on the CPU
 
-`AlchemicalReference` evaluates one structure with a shared mixture of candidate elements at every site of a
-chosen element. It uses the frozen weights of a single-head, two-interaction MACE or ScaleShiftMACE program.
+`AlchemicalReference` evaluates one structure with shared or site-specific fractions of candidate elements at the sites
+of a chosen element. It uses the frozen weights of a single-head, two-interaction MACE or ScaleShiftMACE program.
 
 ```python
 from turbomace.program import Program
@@ -348,17 +348,27 @@ mixture = scan.compute([0.7, 0.3])
 dE_dx = mixture["dE_dlambda"][1] - mixture["dE_dlambda"][0]  # Sr(1-x)Ba(x), in eV
 ```
 
-The constructor copies the geometry and prepares its graph. Each `compute` call accepts one nonnegative fraction
-per candidate in the order given, summing to one. The returned `energy` is in eV, `forces` has one row per
+For two Sr sites, a matrix sets their compositions independently. Rows follow the original atom order.
+For example, `scan.compute([[1.0, 0.0], [0.25, 0.75]])` leaves the first Sr site pure and assigns
+75% Ba to the second. Each row sums to one. `dE_dlambda` has the same shape as the input.
+
+The constructor copies the geometry and prepares its neighbour list. The returned `energy` is in eV, `forces` has one row per
 physical atom in eV/Å, and `stress` is a 3 × 3 tensor in eV/Å³ (zero for cells with no volume).
-`dE_dlambda` contains the partial derivative with respect to each shared fraction, before imposing the
+`dE_dlambda` contains the partial derivative with respect to each input fraction, before imposing the
 sum constraint. Prepare a new instance after changing the positions or cell.
 
-The graph gives each candidate a copy of every mixed site. Copies in the same compositional state interact,
-and all interact with the ordinary atoms. Fractions weight messages from copies to ordinary atoms and weight
-the final atomic energies. The calculation runs in float64 using the CPU reference executor and supports
-Agnesi distance transforms. Site-specific fractions, density-normalised interactions, ZBL, attention, auxiliary
-embeddings and long-range models are outside its current scope.
+Each compositional state gets a copy of every mixed site. Copies in the same state interact with each
+other and with the ordinary atoms. The state fraction weights messages from copies to ordinary atoms and
+the energies of the mixed copies. A vector gives one state per candidate, with all mixed sites changing
+species together. For a matrix, each assignment of candidates to sites is a joint state whose fraction
+is the product of the corresponding row entries. Even equal rows therefore describe independently
+occupied sites. The first matrix evaluation prepares the expanded graph and later fraction updates reuse it.
+With K candidates and M mixed sites, the matrix form requires K<sup>M</sup> states. It defaults to a limit
+of 256. Set `max_joint_states` on the constructor to choose a limit that fits the available memory.
+
+The calculation runs in float64 using the CPU reference executor and supports Agnesi distance transforms.
+Density-normalised interactions, ZBL, attention, auxiliary embeddings and long-range models are outside its
+current scope.
 [Nam, Peng and Gómez-Bombarelli, equations 4–7 and 14](https://arxiv.org/html/2404.10746v3).
 
 ## A committee of models

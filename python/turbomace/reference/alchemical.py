@@ -1,6 +1,9 @@
 """Training-free alchemical interpolation on a fixed structure (Nam et al., arXiv:2404.10746)."""
 
 import operator
+from functools import cached_property
+from itertools import product
+from typing import NamedTuple
 
 import numpy as np
 import torch
@@ -41,16 +44,31 @@ def _atomic_number(element):
     return operator.index(element)
 
 
+class _StateGraph(NamedTuple):
+    parent: torch.Tensor
+    species: torch.Tensor
+    node_state: torch.Tensor
+    edges: torch.Tensor
+    shifts: torch.Tensor
+    edge_state: torch.Tensor
+    batch: torch.Tensor
+
+
 class AlchemicalReference:
     """Prepare one ASE structure for CPU fp64 composition scans with an exported MACE program.
 
     All atoms of ``reference_element`` share ``candidates``, an ordered sequence of element symbols or atomic
     numbers. The physical geometry is copied at construction. Reuse :meth:`compute` for new fractions.
+    Independent per-site fractions expand to one joint state per assignment of candidates to sites.
+    ``max_joint_states`` bounds this expansion before allocation.
     """
 
     @torch.inference_mode(False)
-    def __init__(self, program, atoms, *, reference_element, candidates):
+    def __init__(self, program, atoms, *, reference_element, candidates, max_joint_states=256):
         _check_program(program)
+        self._max_joint_states = operator.index(max_joint_states)
+        if self._max_joint_states < 1:
+            raise ValueError("max_joint_states must be positive")
         target = _atomic_number(reference_element)
         if isinstance(candidates, str):
             raise ValueError("pass candidates as a sequence of elements")
@@ -71,55 +89,84 @@ class AlchemicalReference:
         self._volume = stress_volume(cells[0], pbcs[0])
         self._n_states = len(candidates)
 
-        sender, receiver = np.asarray(graph.sender), np.asarray(graph.receiver)
-        ordinary, sites = np.flatnonzero(~mixed), np.flatnonzero(mixed)
-        self._parent = torch.tensor(np.r_[ordinary, np.tile(sites, len(candidates))])
-        self._species = torch.tensor([ztable[z] for z in atoms.numbers[ordinary]]
-                                     + [ztable[z] for z in candidates for _ in sites])
-        self._node_state = torch.tensor(np.r_[np.zeros(len(ordinary), dtype=int),
-                                              np.repeat(np.arange(1, len(candidates) + 1), len(sites))])
-        # Equation 4: non-alchemical nodes are shared. Every other edge belongs to one compositional state.
-        lookup = np.empty(len(atoms), dtype=int)
-        lookup[ordinary] = np.arange(len(ordinary))
-        shared = ~mixed[sender] & ~mixed[receiver]
-        physical_edges = np.flatnonzero(~shared)
-        edges = [np.stack((lookup[sender[shared]], lookup[receiver[shared]]))]
-        shifts = [np.asarray(graph.shifts)[shared]]
-        weight_state = [np.zeros(np.count_nonzero(shared), dtype=int)]
-        for state in range(len(candidates)):
-            lookup[sites] = len(ordinary) + state * len(sites) + np.arange(len(sites))
-            edges.append(np.stack((lookup[sender[physical_edges]], lookup[receiver[physical_edges]])))
-            shifts.append(np.asarray(graph.shifts)[physical_edges])
-            # Equation 5: only an alchemical sender at an ordinary receiver carries a fractional weight.
-            weight_state.append(np.where(~mixed[receiver[physical_edges]], state + 1, 0))
-        self._edges = torch.tensor(np.concatenate(edges, axis=1), dtype=torch.long)
-        self._shifts = torch.tensor(np.concatenate(shifts), dtype=torch.float64) @ self._cell
-        self._edge_state = torch.tensor(np.concatenate(weight_state))
-        self._batch = torch.zeros(len(self._parent), dtype=torch.long)
+        self._sender, self._receiver = np.asarray(graph.sender), np.asarray(graph.receiver)
+        self._images = np.asarray(graph.shifts)
+        self._ordinary, self._sites = np.flatnonzero(~mixed), np.flatnonzero(mixed)
+        self._ordinary_species = np.array([ztable[z] for z in atoms.numbers[self._ordinary]], dtype=int)
+        self._candidate_species = np.array([ztable[z] for z in candidates])
+        self._mixed = mixed
         self._program = program
         self._consts = ReferenceExecutor(program).consts
+        choices = np.broadcast_to(np.arange(len(candidates))[:, None], (len(candidates), len(self._sites)))
+        self._shared_graph = self._state_graph(choices)
+
+    def _state_graph(self, choices):
+        """Expand the physical edges for each compositional state (one row of candidate indices)."""
+        ordinary, sites = self._ordinary, self._sites
+        sender, receiver = self._sender, self._receiver
+        parent = torch.tensor(np.r_[ordinary, np.tile(sites, len(choices))])
+        species = torch.tensor(np.r_[self._ordinary_species, self._candidate_species[choices].ravel()])
+        node_state = torch.tensor(np.r_[np.zeros(len(ordinary), dtype=int),
+                                        np.repeat(np.arange(1, len(choices) + 1), len(sites))])
+        # Equation 4: ordinary nodes and ordinary--ordinary edges are shared across states.
+        lookup = np.empty(len(self._mixed), dtype=int)
+        lookup[ordinary] = np.arange(len(ordinary))
+        shared = ~self._mixed[sender] & ~self._mixed[receiver]
+        edges = [np.stack((lookup[sender[shared]], lookup[receiver[shared]]))]
+        shifts = [self._images[shared]]
+        weight_state = [np.zeros(np.count_nonzero(shared), dtype=int)]
+        src, dst = sender[~shared], receiver[~shared]
+        other_shifts = self._images[~shared]
+        sends_to_ordinary = ~self._mixed[dst]
+        for state in range(len(choices)):
+            lookup[sites] = len(ordinary) + state * len(sites) + np.arange(len(sites))
+            edges.append(np.stack((lookup[src], lookup[dst])))
+            shifts.append(other_shifts)
+            # Equation 5: only an alchemical sender at an ordinary receiver carries a fractional weight.
+            weight_state.append(np.where(sends_to_ordinary, state + 1, 0))
+        return _StateGraph(parent, species, node_state, torch.tensor(np.concatenate(edges, axis=1)),
+                           torch.tensor(np.concatenate(shifts), dtype=torch.float64) @ self._cell,
+                           torch.tensor(np.concatenate(weight_state)), torch.zeros_like(parent))
+
+    @cached_property
+    def _independent_states(self):
+        count = self._n_states ** len(self._sites)
+        if count > self._max_joint_states:
+            raise ValueError(f"site-specific fractions require {self._n_states}**{len(self._sites)} joint states, exceeding "
+                             f"max_joint_states={self._max_joint_states}")
+        choices = np.array(list(product(range(self._n_states), repeat=len(self._sites))))
+        graph = self._shared_graph if len(self._sites) == 1 else self._state_graph(choices)
+        return torch.tensor(choices), graph
 
     def compute(self, fractions):
         """Return energy (eV), forces on physical atoms (eV/Å), stress (eV/Å³), and ``dE_dlambda`` (eV).
 
-        Fractions are in candidate order and must sum to one. The partial derivatives are unprojected.
-        A fraction transfer of dx from candidate i to j has derivative dE_dlambda[j] - dE_dlambda[i].
+        A vector gives the shared fractions. A matrix assigns one row to each mixed site in ASE atom order.
+        Each row is in candidate order and sums to one. Derivatives have the same shape as the input and
+        are unprojected. Within each row, transferring fraction from i to j gives derivative g[j] - g[i].
         """
         values = np.asarray(fractions, dtype=np.float64)
-        if (values.shape != (self._n_states,) or not np.isfinite(values).all() or np.any(values < 0)
-                or not np.isclose(values.sum(), 1.0, rtol=0, atol=1e-12)):
-            raise ValueError("fractions must contain one finite nonnegative value per candidate and sum to one")
+        if values.shape not in ((self._n_states,), (len(self._sites), self._n_states)):
+            raise ValueError("fractions must have one value per candidate or one such row per mixed site")
+        if (not np.isfinite(values).all() or np.any(values < 0)
+                or not np.allclose(values.sum(axis=-1), 1.0, rtol=0, atol=1e-12)):
+            raise ValueError("fractions must be finite, nonnegative and sum to one in each row")
         with torch.inference_mode(False), torch.enable_grad():
             fractions = torch.tensor(values, dtype=torch.float64, requires_grad=True)
-            weights = torch.cat((fractions.new_ones(1), fractions))
+            graph = self._shared_graph
+            state_fractions = fractions
+            if fractions.ndim == 2:
+                choices, graph = self._independent_states
+                state_fractions = fractions[torch.arange(len(self._sites)), choices].prod(dim=1)
+            weights = torch.cat((fractions.new_ones(1), state_fractions))
             positions = self._positions.clone().requires_grad_(True)
             strain = positions.new_zeros((3, 3), requires_grad=True)
             sym = (strain + strain.T) * 0.5
             ex = _WeightedMessages(self._program, consts=self._consts, node_energy=True)
-            ex.edge_weights = weights[self._edge_state]
-            ex.energy((positions + positions @ sym)[self._parent], self._species, self._edges,
-                      self._shifts + self._shifts @ sym, self._batch, 1)
-            energy = ex.aux["node_energy"] @ weights[self._node_state]
+            ex.edge_weights = weights[graph.edge_state]
+            ex.energy((positions + positions @ sym)[graph.parent], graph.species, graph.edges,
+                      graph.shifts + graph.shifts @ sym, graph.batch, 1)
+            energy = ex.aux["node_energy"] @ weights[graph.node_state]
             grad_pos, grad_strain, grad_lambda = torch.autograd.grad(energy, (positions, strain, fractions))
         stress = grad_strain.numpy() / self._volume if self._volume else np.zeros((3, 3))
         return {"energy": energy.item(), "forces": -grad_pos.numpy(), "stress": stress,
