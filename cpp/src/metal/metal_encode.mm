@@ -612,8 +612,10 @@ struct MConv : MOp {
       jit_tried = true;
       if (env_on("TM_JIT")) {
         try {
-          jit = E.compile(metal_src::gen_conv_src(host, int(E.val(E.Y_id).cols), env_flag("TM_FUSE")), "specialised convolution",
-                          env_on("TM_FASTMATH"));
+          auto src = metal_src::gen_conv_src(host, int(E.val(E.Y_id).cols), env_flag("TM_FUSE"));
+          // Exercise the real compiler error and generic fallback once at model preparation (#510).
+          if (env_flag("TM_TEST_METAL_CONV_COMPILE_FAILURE")) src += "\n#error forced convolution compile failure\n";
+          jit = E.compile(src, "specialised convolution", env_on("TM_FASTMATH"));
         } catch (const std::exception& ex) {
           fprintf(stderr, "turbomace: %s\n", ex.what());
           E.notify("a convolution layer could not use the model-specialised Metal kernels (see the message on "
