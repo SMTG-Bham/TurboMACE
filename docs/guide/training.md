@@ -2,9 +2,11 @@
 
 The engines give energies and first derivatives (forces, stress), with the model weights fixed. Training a model,
 force matching and autograd Hessians need more: gradients with respect to the weights, and derivatives of the forces
-(`create_graph=True`). `turbomace.torch_op.energy` raises `RuntimeError` for those. `turbomace.training.TrainableProgram`
-provides them through a separate, much slower path: it evaluates the model's program with plain torch operations
-(the reference executor the engines are tested against), on the CPU in float64, with the weights as
+(`create_graph=True`). `turbomace.torch_op.energy` gives second derivatives in the positions (through this path) for a
+CPU float64 model loaded with `radial="exact"` and raises `RuntimeError` for any other model.
+`turbomace.training.TrainableProgram` provides them, and weight gradients, through a separate, much slower path: it
+evaluates the model's program with plain torch operations (the reference executor the engines are tested against), on
+the CPU or a CUDA device, in float64 or float32, with the weights as
 `torch.nn.Parameter`. The energy is differentiable to any order in the positions, the edge shifts and the weights.
 
 ```python
@@ -98,9 +100,34 @@ training step raised the process's peak memory by 5.8 GB over its state after lo
 mace-torch's step, because the convolution and the symmetric contraction keep their per-edge and per-atom products
 for the double backward.
 
+## On a GPU
+
+Move the module with `net.to("cuda", torch.float32)` (or `torch.float64`) and give `forward` tensors on that device and
+of that dtype (the index tensors on the device, any integer type). Nothing else changes: the same pure-torch executor
+runs on the CUDA tensors. The gain is limited because the path is built of unfused torch kernels (elementwise
+products, `index_add`, gathers). Training step as above on an A100 80 GB (CUDA 12.6, torch 2.7.1), median of five
+calls. `tests/backends/cuda/test_cuda_training.py` checks energies, forces, weight gradients and Hessian-vector
+products against the CPU float64 module, to 1e-9 in float64 and 3e-3 in float32.
+
+| Model, atoms | Dtype | Training path, training step | mace-torch, training step | Peak GPU memory, ours / mace-torch |
+| --- | --- | --- | --- | --- |
+| 16 channels, 64 atoms (4450 edges) | fp64 | 77 ms | 78 ms | 0.5 / 0.2 GiB |
+| 16 channels, 64 atoms | fp32 | 73 ms | 75 ms | 0.3 / 0.1 GiB |
+| 128 channels, 64 atoms (5664 edges) | fp64 | 91 ms | 82 ms | 4.7 / 1.6 GiB |
+| 128 channels, 64 atoms | fp32 | 76 ms | 80 ms | 2.4 / 0.8 GiB |
+| 128 channels, 256 atoms (22784 edges) | fp64 | 233 ms | 142 ms | 18.7 / 5.9 GiB |
+| 128 channels, 256 atoms | fp32 | 147 ms | 110 ms | 9.4 / 3.0 GiB |
+
+A step costs 1.0 to 1.6 times mace-torch's and about three times its memory. The small cases are limited by kernel
+launches (the Python calls take longer than the GPU work). The 128-channel, 64-atom step is about 18 times faster than
+on 16 CPU threads (1.6 s). A faster step needs native weight-adjoint kernels (design options on #516).
+
 ## Limits
 
-- CPU and float64 only: tensors on another device raise `ValueError`, other dtypes `TypeError`.
+- CPU and CUDA only (HIP and Metal are untested): tensors on another device than the weights raise `ValueError`,
+  other dtypes than the weights' `TypeError`. `to_program()` writes float64 tensors whatever the dtype trained.
 - Polar models (long-range electrostatics) raise `NotImplementedError`; a model with a dispersion correction raises
   `ValueError` (the correction is not part of the program; pass `model.program` to train the MACE part).
-- The training path does not change the engines: `torch_op.energy`, `compute` and the drivers are unchanged.
+- The engines are unchanged: `compute` and the drivers never use this path. `torch_op.energy` uses it only to build a
+  derivative graph (`create_graph=True`, Hessians), for a CPU float64 `radial="exact"` model without dispersion or
+  polar ops, and only for the derivatives with respect to the positions; first derivatives still come from the engine.

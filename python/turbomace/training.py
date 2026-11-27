@@ -6,8 +6,9 @@ The energy is differentiable to any order with respect to positions, shifts and 
 ``create_graph=True``, Hessians and force-matching losses work, and :meth:`TrainableProgram.to_program` writes
 the trained weights back into a program that :func:`turbomace.load` turns into a fast engine.
 
-It runs on the CPU in float64, evaluates the radial MLP exactly (no splines) and is much slower than the engine:
-it is for training and fine-tuning, not for inference. :func:`turbomace.torch_op.energy` stays first-order.
+It runs on the CPU or on CUDA tensors (``net.to("cuda", torch.float32)``, float64 or float32), evaluates the radial
+MLP exactly (no splines) and is much slower than the engine: it is for training and fine-tuning, not for inference.
+:func:`turbomace.torch_op.energy` takes its second derivatives from it for CPU float64 ``radial="exact"`` models.
 """
 
 from __future__ import annotations

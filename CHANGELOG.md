@@ -1,5 +1,6 @@
 # Changelog
 
+Unreleased (#516). Second derivatives and training on a GPU. `torch_op.energy` with `create_graph=True` (and Hessians) is evaluated by the training path (`turbomace.training.TrainableProgram`, pure torch, slow) for a CPU float64 model loaded with `radial="exact"` (no dispersion, no polar ops); first derivatives still come from the engine, and every other model keeps the `RuntimeError`, which now says why. `TrainableProgram` and the reference executor run on CUDA tensors (`net.to("cuda", torch.float32)` or float64), checked against the CPU float64 module on an A100 (`tests/backends/cuda/test_cuda_training.py`: energies, forces, weight gradients, Hessian-vector products). A training step on the A100 costs 1.0 to 1.6 times mace-torch's (128 channels, 64 to 256 atoms) and is about 18 times faster than on 16 CPU threads. No `TM_*` switches; the engines and the default paths are unchanged. The native weight-adjoint kernels are not done (design options on the issue).
 Unreleased (#511). Polar models return mace-torch's spin outputs: `spins` (each atom's up minus down charge) and
 `spin_charge_density` (each spin channel's multipoles, `(N, 2, w)` with `[q, p_y, p_z, p_x]` per channel), from
 `compute`, `compute_graph`, `compute_torch` (device tensors on CUDA) and the torch-sim model. The engines keep the
