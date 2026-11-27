@@ -6,6 +6,7 @@ device-buffer metadata, not GPU execution or inference. The production function
 is extracted, not copied.
 """
 import importlib.util
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -173,7 +174,7 @@ def production_function(backend, tmp_path):
 
 
 def run_harness(tmp_path, feature_type, function):
-    compiler = shutil.which('c++')
+    compiler = shutil.which(os.environ.get('CXX', 'c++'))  # the environment's compiler: a system c++ may predate C++20
     if compiler is None:
         pytest.skip('a host C++ compiler is required')
     source = tmp_path/'exact_upload.cpp'

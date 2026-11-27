@@ -3,6 +3,7 @@
 No HIP runtime or numerical BLAS is involved; cold numerical concurrency is
 covered by the two-device inference test and trained-model hardware runs.
 """
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -15,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 @pytest.mark.parametrize("provider", ["libsci_gnu_mp", "libscipy_openblas", "static"])
 def test_hip_table_provider_detection(tmp_path, provider):
-    compiler = shutil.which("g++")
+    compiler = shutil.which(os.environ.get("CXX", "g++"))  # a system g++ may predate C++20
     if sys.platform != "linux" or compiler is None:
         pytest.skip("requires Linux and g++ for ELF provider resolution")
     # Only the symbol address is used. A prototype suffices without BLAS headers.
