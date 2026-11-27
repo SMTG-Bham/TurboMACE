@@ -387,6 +387,9 @@ write_dump all custom final.dump id type x y z fx fy fz modify sort id format fl
 _HEAD = "units metal\natom_style atomic\nboundary p p p\natom_modify map array\n"
 
 
+NEIGH = "neigh_modify one 20000 page 2000000\n"  # D3 has a 12 A cutoff: long neighbour lists
+
+
 def _energy_rows(out):
     """The (step, pe) rows of every thermo table in a log."""
     rows = []  # a run prints its last step twice (the setup row and the end-of-run row)
@@ -569,13 +572,13 @@ def test_lammps_hybrid_overlay_on_several_ranks(tmp_path, model_path, partner, r
     else:
         style, alone = "dispersion/d3 bj pbe 12.0 10.0", "pair_coeff * * H C O\n"
         overlay = "pair_coeff * * dispersion/d3 H C O\n"
-    rc, log = run_lammps(tmp_path, 1, _HEAD + f"read_data data.lmp\npair_style {style}\n{alone}run 0\n", RUN, check=False)
+    rc, log = run_lammps(tmp_path, 1, _HEAD + NEIGH + f"read_data data.lmp\npair_style {style}\n{alone}run 0\n", RUN, check=False)
     if rc != 0 and "Unrecognized pair style" in log:
         pytest.skip(f"this LAMMPS has no pair style {style.split()[0]}")
-    e_p, f_p = _hybrid_run(tmp_path, 1, f"pair_style {style}\n{alone}", RUN, PLUGIN, tag="p")
+    e_p, f_p = _hybrid_run(tmp_path, 1, f"pair_style {style}\n{alone}", RUN, PLUGIN, tag="p", more=NEIGH)
     e, f = _hybrid_run(tmp_path, ranks, f"""pair_style hybrid/overlay turbomace {model} precision fp64 {extra} {style}
 pair_coeff * * turbomace H C O
-{overlay}""", RUN, PLUGIN, tag="ov")
+{overlay}""", RUN, PLUGIN, tag="ov", more=NEIGH)
     e_ref = float(np.sum(ref["energy"])) + e_p
     f_ref = np.asarray(ref["forces"]) + f_p
     assert abs(e - e_ref) / len(atoms) < 1e-9, (e, e_ref)
