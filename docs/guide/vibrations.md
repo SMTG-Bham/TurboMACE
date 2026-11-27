@@ -114,8 +114,8 @@ versions, including ASE 3.23. On an ASE version that provides the option, set
 for interpolation away from the supercell's commensurate wavevectors; use matching settings in reference
 comparisons. Requesting it on an older ASE version raises `NotImplementedError` before force evaluation.
 
-This workflow does not use Phonopy or space-group reduction. Non-diagonal supercells, Born-charge
-corrections, domain decomposition and automatic structure relaxation are not included.
+This workflow does not use Phonopy or space-group reduction. Non-diagonal supercells,
+domain decomposition and automatic structure relaxation are not included.
 Both calculation classes take a `MultiGPU` model: each batch of displaced structures is split over its devices,
 with `max_atoms` per device (#431). Under several ASE MPI ranks (`ase.parallel.world`), rank `r` evaluates
 displacements `r, r + size, ...` and every rank gathers all the forces, so each returns the full result;
@@ -125,6 +125,39 @@ Molecular vibrations preserve supported graph-level charge/spin inputs. A phonon
 extensive total charge, N q, and the spin multiplicity of every cell's unpaired spins aligned, N (M - 1) + 1, for
 the joint embedding and for D4 (#431); a neutral, closed-shell cell (q = 0, M = 1) is unchanged. Per-atom model
 embeddings are not supported by this ASE-input workflow.
+
+### Directional Γ limit and LO–TO splitting
+
+For a neutral 3D insulator, `gamma_limit` adds the macroscopic electric-field contribution to
+the analytic Γ dynamical matrix. Start with short-range force constants or force constants
+whose Γ sum represents the short-circuit (zero macroscopic field) limit. Applying the correction
+to a Γ matrix that already includes this directional contribution counts it twice.
+
+```python
+# becs and epsilon_inf describe the same equilibrium crystal, in its Cartesian frame.
+q_cart = [1.0, 0.0, 0.0]
+energies, modes = result.gamma_limit(q_cart, becs=becs, dielectric=epsilon_inf, modes=True)
+# A direction given by fractional reciprocal coordinates [h, k, l]:
+q_cart = [1, 1, 0] @ crystal.cell.reciprocal()
+energies_110 = result.gamma_limit(q_cart, becs=becs, dielectric=epsilon_inf)
+```
+
+Supply `becs[i, a, b]` in elementary charges, with electric-field axis `a`, displacement axis `b`
+and the input cell's atom order. The components must each sum to zero over atoms within
+$10^{-5}$ e so a uniform translation carries no effective charge. Supply a symmetric positive-definite,
+dimensionless clamped-ion *relative permittivity* $\epsilon_\infty$. A cell polarisability in
+e Å²/V requires conversion to relative permittivity. For a thermodynamically consistent clamped-ion
+response in these units, $\epsilon_\infty = I + (4\pi C/\Omega)\alpha$, where
+$C=e^2/(4\pi\epsilon_0)\simeq14.3996$ eV Å and $\Omega$ is the input-cell volume in Å³.
+The field and dipole derivative conventions for PolarMACE are described in {doc}`polar`.
+
+At Γ all the real-space force-constant blocks add with unit phase. The calculation takes the
+symmetric part of this sum and adds $4\pi C\,v v^T/(\Omega\,q^T\epsilon_\infty q)$ before
+mass weighting, where $v_{ib}=\sum_a q_a Z^*_{iab}$. Changing the length or sign of the
+Cartesian direction gives the same spectrum. Energies are in eV, with negative values for
+unstable modes. The optional Cartesian displacements obey $\sum_i m_i |u_i|^2=1$.
+Each call computes a single directional Γ limit. Band and DOS calculations continue to use the
+stored force constants at their requested wavevectors. [Gonze and Lee (1997)](https://doi.org/10.1103/PhysRevB.55.10355)
 
 ## ASE thermochemistry
 
@@ -272,10 +305,97 @@ Hessian accuracy: the default splines are not twice continuously differentiable.
 calculations against fp64 `radial="exact"` on CPU or CUDA and sweep `delta` before using fine frequency
 differences or soft modes. Metal uses fp32 (its `radial="exact"` is float32 too). See {doc}`../accuracy`.
 
-## Finite-temperature auxiliary phonons with SSCHA
+From the source checkout, compare a trained checkpoint's native displacement batches and serial ASE
+phonons on the same relaxed crystal. Both use Frederiksen forces, three symmetrizations and the
+acoustic sum rule. The fp64 exact-radial reference defaults to CPU. Set `--reference-device cuda`
+to calculate it on CUDA.
+
+```sh
+python -m bench.phonon_sweep --model model.tmace --structure relaxed.extxyz --supercell 2 2 2 \
+    --delta 0.02 0.01 0.005 0.002 --device cpu --precision fp32 --samples 3 --out phonon-sweep.json
+```
+
+The report gives maximum and RMS differences in the corrected force constants (eV/Å²)
+and signed squared band energies (eV²) at three recorded q-points. The same-displacement
+comparison isolates changes in the force evaluation. Comparing all rows to the smallest fp64
+exact displacement also reveals finite-difference drift within the reference itself. Converge
+that reference before using it to set a tolerance. The sampled radial table error and backend
+notices are included for each series.
+
+Each frontend runs in its own process. Wall times include force evaluation, cache I/O,
+force-constant assembly and band analysis. The first displacement includes first-use costs.
+The report records the worker's peak host RSS across all displacements and the CUDA PyTorch
+allocator peak where applicable. Total device-memory peaks require a separate measurement.
+
+### Trained-checkpoint CPU displacement sweep
+
+Two small crystals were relaxed with their respective fp64 exact models. Diamond Si used MACE-MP-0
+small and a 2 × 2 × 2 primitive supercell (16 atoms). Cubic CO₂ used MACE-OFF23 small and one
+12-atom primitive cell, which resolves only Γ. Si's lattice constant and CO₂'s lattice constant
+and oxygen coordinate were varied within their crystal symmetries until the pressure and atomic
+forces vanished. After writing and reading the inputs below, the maximum atomic force was
+8.1 × 10⁻⁹ eV/Å for Si and 7.7 × 10⁻⁷ eV/Å for CO₂. The maximum absolute stress component
+was below 3.3 × 10⁻⁹ eV/Å³ for both.
+
+Each table entry is a maximum absolute force-constant difference in eV/Å². **fp32 error** compares
+native fp32 spline with native fp64 exact at the same displacement. **fp64 drift** compares native
+fp64 exact with its 0.00005 Å result. Halving that reference step again changed the force constants
+by at most 2.93 × 10⁻⁸ eV/Å² for Si and 3.08 × 10⁻⁷ eV/Å² for CO₂.
+
+| Displacement (Å) | Si fp32 error | Si fp64 drift | CO₂ fp32 error | CO₂ fp64 drift |
+| ---: | ---: | ---: | ---: | ---: |
+| 0.02 | 2.48e-5 | 6.21e-3 | 8.03e-5 | 6.58e-2 |
+| 0.01 | 9.68e-5 | 1.56e-3 | — | — |
+| 0.005 | 9.01e-5 | 3.89e-4 | 3.27e-4 | 4.10e-3 |
+| 0.002 | 1.95e-4 | 6.22e-5 | 1.00e-3 | 6.56e-4 |
+| 0.001 | 3.84e-4 | 1.55e-5 | — | — |
+| 0.0002 | 2.49e-3 | 5.84e-7 | 6.68e-3 | 6.15e-6 |
+| 0.00005 | 6.20e-3 | 0 | 4.97e-2 | 0 |
+
+Across the sampled steps, fp32 spline came closest to the finest fp64 force constants at 0.002 Å
+for both crystals. At 0.002 and 0.00005 Å, the maximum same-step errors in signed squared band
+energies were 7.46e-8 and 1.56e-6 eV² for Si, and 5.47e-7 and 3.02e-5 eV² for CO₂. At the smallest
+Si step, switching to fp32 exact gave a force-constant error of 1.01e-2 eV/Å², while fp64 spline
+gave 4.60e-5 eV/Å². The small-step error therefore persists with fp32 even when the radial network
+is evaluated directly. The sampled fp32 table errors were 9.22e-8 for MP-0 and 1.10e-7 for OFF23.
+OFF23 reported coefficient rounding above the requested 1e-7 tolerance and continued using its spline.
+These finite-cell checks leave supercell convergence and Metal precision to separate measurements.
+
+Native and serial ASE fp32 spline gave identical corrected force constants and signed squared band
+energies at every sampled step. On one i7-14700KF thread with ASE 3.29.0, the median wall times
+after the first run were 20.6 ms native and 19.7 ms ASE for Si, and 40.9 ms native and 48.5 ms ASE
+for CO₂ (two runs per displacement). Process peak RSS was 366 and 386 MiB for Si, and 298 and
+323 MiB for CO₂, in the same frontend order.
+
+To reproduce the inputs with ASE, export `2023-12-10-mace-128-L0_energy_epoch-249.model` and
+`MACE-OFF23_small.model` as `mp0s.tmace` and `off23s.tmace`. The source checkpoint SHA-256
+prefixes are `2ddb079cee0e131e` and `165cce4cfec5a34b`, respectively.
+
+```python
+from ase.build import bulk
+from ase.io import write
+from ase.spacegroup import crystal
+
+write("Si.xyz", bulk("Si", "diamond", a=5.464663757524269))
+a, u = 5.878499863956378, 0.11446243473689471
+write("CO2.xyz", crystal(["C", "O"], [(0, 0, 0), (u, u, u)], spacegroup=205,
+                         cellpar=[a, a, a, 90, 90, 90]))
+```
+
+```sh
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
+python -m bench.phonon_sweep --model mp0s.tmace --structure Si.xyz --supercell 2 2 2 \
+    --delta .02 .01 .005 .002 .001 .0002 .00005 --max-batch 4 --samples 2 --out Si.json
+python -m bench.phonon_sweep --model off23s.tmace --structure CO2.xyz --supercell 1 1 1 \
+    --delta .02 .005 .002 .0002 .00005 --max-batch 4 --samples 2 --out CO2.json
+```
+
+## Auxiliary phonons with SSCHA
 
 For a localized crystal, the stochastic self-consistent harmonic approximation optimizes a quantum Gaussian trial
 density at fixed cell. Supply an all-atom harmonic reference with three free translations and stable internal modes.
+At `temperature=0` the trial samples the harmonic ground-state position distribution. Its internal modes
+contribute their zero-point energies and the free centre of mass contributes zero energy and pressure.
 
 ```python
 from turbomace import Vibrations

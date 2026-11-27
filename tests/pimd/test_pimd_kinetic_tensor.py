@@ -120,6 +120,32 @@ def test_bond_frame_recovers_the_principal_components():
         bond_frame(t[:, :, :2], x, 0, 1)
 
 
+@pytest.mark.parametrize("changing", [False, True])
+def test_bond_frame_uses_shortest_images_in_skew_cells(changing):
+    from itertools import product
+
+    cells = np.array([[[3., 0, 0], [2.5, 1., 0], [0, .2, 5.]],
+                      [[3., 0, .1], [2.6, .9, 0], [0, .3, 4.8]]])
+    if not changing:
+        cells[1] = cells[0]
+    frac = np.array([[0., 0., 0.], [.45, .45, 0.], [.40, .48, .17]])
+    x = frac @ cells
+    shifts = np.array(list(product(range(-2, 3), repeat=3)))
+    D = np.diag([1., 4., 8.])
+    t = np.tile(D, (len(x), len(frac), 1, 1))
+    expected = []
+    for frame, lattice in zip(x, cells):
+        candidates = frame[1:, None, :] + shifts @ lattice
+        bond, plane = candidates[np.arange(2), np.linalg.norm(candidates, axis=2).argmin(1)]
+        along = bond / np.linalg.norm(bond)
+        across = plane - (along @ plane) * along
+        across /= np.linalg.norm(across)
+        rotation = np.stack([along, across, np.cross(along, across)])
+        expected.append(rotation @ D @ rotation.T)
+    got = bond_frame(t, x, 0, 1, plane=2, cell=cells if changing else cells[0])
+    np.testing.assert_allclose(got, expected, atol=1e-13)
+
+
 def test_disk_frames_and_restarts(tmp_path):
     """Frames kept on disk equal those kept in memory, also across a crash and restart (bit for bit) and through
     ``read_trajectory`` with memory maps; a restart that switches the tensors off is refused."""

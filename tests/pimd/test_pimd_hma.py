@@ -11,6 +11,54 @@ from turbomace.pimd.hma import HMA
 from turbomace.pimd.normal_modes import frequencies
 
 
+class PolarPair(PairCrystal):
+    """Harmonic pair with a known energy offset for each choice of charge, spin and field."""
+
+    is_polar = True
+
+    def compute_torch(self, positions, *args, **kwargs):
+        out = super().compute_torch(positions, *args, **kwargs)
+        shift = kwargs["total_charges"] + .5 * kwargs["total_spins"] + kwargs["external_fields"][:, 0]
+        out["energy"] += positions.new_tensor(shift)
+        out.update(charges=positions.new_zeros(len(positions)), dipoles=positions.new_zeros(positions.shape))
+        return out
+
+
+def test_mapped_polar_walkers_use_their_sampled_charge_spin_and_field():
+    ref, tm = crystal(), PolarPair()
+    walkers = [ref.atoms.copy(), ref.atoms.copy()]
+    for i, atoms in enumerate(walkers):
+        atoms.info.update(total_charge=float(i), total_spin=1. + i, external_field=[.2 * i, 0., 0.])
+    hma = HMA(ref)
+    left, right = pimd(walkers, tm, 2, steps=2, log_interval=1, hma=hma, structure_ids=[9, 4])
+    np.testing.assert_allclose(right.hma.energy_hma - left.hma.energy_hma, 1.7, atol=1e-12, rtol=0)
+    repeated = hma.analyze(right, tm)
+    np.testing.assert_array_equal(repeated.energy_hma, right.hma.energy_hma)
+    for key in ("total_charge", "total_spin", "external_field"):
+        original = right.atoms.info[key]
+        right.atoms.info[key] = left.atoms.info[key]
+        with pytest.raises(ValueError, match="inputs differ.*walker 4"):
+            hma.analyze(right, tm)
+        right.atoms.info[key] = original
+    # Version 1 saved polar inputs only as a digest of each whole input array.
+    right.config["version"] = 1
+    del right.config["dispersion"], right.config["walker_inputs"]
+    with pytest.raises(ValueError, match="legacy batch record"):
+        hma.analyze(right, tm)
+
+
+def test_legacy_shared_polar_inputs_and_endpoint_energy():
+    ref, tm = crystal(), PolarPair()
+    left, _ = pimd([ref.atoms] * 2, tm, 2, steps=1, trajectory_interval=1, beads_in_trajectory=True)
+    hma = HMA(ref)
+    original = hma.analyze(left, tm)
+    left.config["version"] = 1
+    del left.config["dispersion"], left.config["walker_inputs"]
+    np.testing.assert_array_equal(hma.analyze(left, tm).energy_hma, original.energy_hma)
+    with pytest.raises(ValueError, match="sampled endpoint energy"):
+        hma.analyze(left, PolarPair(offset=0.))
+
+
 @pytest.mark.parametrize("beads,fix_com", [(1, False), (4, True), (5, False)])
 def test_harmonic_crystal_has_zero_fluctuations(beads, fix_com):
     ref = crystal()

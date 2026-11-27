@@ -29,7 +29,7 @@
 extern "C" {
 #endif
 
-#define TM_LAMMPS_API_VERSION 9
+#define TM_LAMMPS_API_VERSION 10
 
 /* compute() flags */
 #define TM_DEVICE_INPUTS 1   /* x, species, sender, receiver are device pointers (else host) */
@@ -112,6 +112,9 @@ typedef struct tm_lammps_api {
      Call it before every compute whose box changed. Returns 0, or nonzero with a message in err. */
   int (*set_polar)(void* state, const double* cell, const int* pbc, double total_charge, double total_spin,
                    const double* field, tm_allreduce_fn allreduce, void* user, int first, char* err, int errlen);
+  /* v10: load one named head, or the file's default for NULL or "". The original load slot retains its ABI. */
+  void* (*load_head)(const char* path, const char* head, int fp32, int device, double spline_tol,
+                     int64_t spline_budget, char* err, int errlen);
 } tm_lammps_api;
 
 const tm_lammps_api* turbomace_lammps_api(void);

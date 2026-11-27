@@ -109,7 +109,7 @@ def airss_set(directory, count, seed):
 def model_factory(args):
     """``(make, elements)``: ``make()`` returns a new TurboMACE engine for the model, so every tool gets
     its own (one tool's out-of-memory probing cannot leave state behind for the next). The model is
-    exported once. ``elements`` are the model's atomic numbers (None for a ``.tmace`` file)."""
+    exported or read once. ``elements`` are the model's atomic numbers."""
     import turbomace
     from bench.compare_common import load_mace_model
 
@@ -118,7 +118,8 @@ def model_factory(args):
     if budget is None and dev == "cuda":
         budget = 4096  # MB: the 512 MB engine default is too small for many-element sets on pair-radial models
     if args.model.endswith(".tmace"):
-        program, elements = args.model, None
+        program = turbomace.Program.load(args.model)
+        elements = list(program.meta["atomic_numbers"])
     else:
         from turbomace.export.mace_export import export_model
 
@@ -130,7 +131,7 @@ def model_factory(args):
         program = export_model(mace, head=head)
 
     def make():
-        tm = turbomace.load(program, device=dev, precision=args.precision)
+        tm = turbomace.load(program, device=dev, precision=args.precision, head=args.head)
         if budget is not None:
             tm.engine.set_options(True, tm.spline_tol, int(budget * (1 << 20)))
         return tm
@@ -178,9 +179,11 @@ def run_torchsim(structures, tm, opt, cell, args):
     import torch
     import torch_sim as ts
     from turbomace.torchsim import TorchSimModel
+    from bench.compare_common import warmup_torchsim
 
     model = TorchSimModel(tm)
     init = {"cell_filter": ts.CellFilter.frechet} if cell else {}
+    warmup_torchsim(model, structures)
     t = time.perf_counter()
     state = ts.optimize(structures, model, optimizer=getattr(ts.Optimizer, TS_OPTIMIZERS[opt]),
                         max_steps=args.steps, init_kwargs=init,
@@ -201,7 +204,7 @@ def main(argv=None):
     import numpy as np
     import torch
 
-    from bench.compare_common import environment, table, write_json
+    from bench.compare_common import environment, table, warmup_structures, write_json
 
     if args.threads:
         torch.set_num_threads(args.threads)
@@ -216,6 +219,8 @@ def main(argv=None):
     n_atoms = sum(len(a) for a in structures)
     print(f"{len(structures)} structures, {n_atoms} atoms, device {args.device}, {args.precision}")
     tools = args.tools.split(",")
+    if "turbomace" in tools:
+        tm.compute(warmup_structures(structures))  # prepare before the first timed relaxation
     cells = {"variable": [True], "fixed": [False], "both": [True, False]}[args.cell]
     budgets = [int(x) for x in args.max_atoms.split(",")] if args.max_atoms else [None]
     refills = [r if r in ("auto", "eager") else float(r) for r in args.refill.split(",")]
@@ -223,6 +228,7 @@ def main(argv=None):
     for cell in cells:
         for opt in args.optimizers.split(","):
             ref = None
+            reference_wall = None
             if "torchsim" in tools and opt in TS_OPTIMIZERS:
                 try:
                     atoms, wall, extra = run_torchsim(structures, make_model(), opt, cell, args)
@@ -235,9 +241,10 @@ def main(argv=None):
                     gc.collect()
                     torch.cuda.empty_cache()
                 if atoms is not None:
+                    reference_wall = wall
                     ref = check(atoms, tm, args.fmax, cell)
                     rows.append({"tool": "torchsim", "optimizer": opt, "cell": "variable" if cell else "fixed",
-                             "refill": "-", "max_atoms": "-", "wall_s": round(wall, 2),
+                             "refill": "-", "max_atoms": "-", "wall_s": wall,
                                  "structures_per_s": round(len(structures) / wall, 2),
                                  "converged": sum(bool(r and r["conv"]) for r in ref), **extra})
             if "turbomace" not in tools:
@@ -247,7 +254,7 @@ def main(argv=None):
                     atoms, wall, extra = run_turbomace(structures, tm, opt, cell, refill, budget, args)
                     ours = check(atoms, tm, args.fmax, cell)
                     row = {"tool": "turbomace", "optimizer": opt, "cell": "variable" if cell else "fixed",
-                           "refill": refill, "wall_s": round(wall, 2),
+                           "refill": refill, "wall_s": wall,
                            "structures_per_s": round(len(structures) / wall, 2),
                            "converged": sum(bool(r and r["conv"]) for r in ours), **extra}
                     if ref is not None:
@@ -258,8 +265,7 @@ def main(argv=None):
                                    dE_max=float(de.max()) if len(de) else None,
                                    other_minimum=int((de > 1e-3).sum()),
                                    dcell_max=float(dl.max()) if len(dl) else None,
-                                   speedup_vs_torchsim=round(rows[-1]["wall_s"] / wall, 2)
-                                   if rows and rows[-1]["tool"] == "torchsim" else None)
+                                   speedup_vs_torchsim=round(reference_wall / wall, 2))
                     rows.append(row)
                     print(table([row], list(row)))
     cols = ["tool", "optimizer", "cell", "refill", "max_atoms", "wall_s", "structures_per_s", "converged",

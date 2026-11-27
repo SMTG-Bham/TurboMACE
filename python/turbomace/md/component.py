@@ -128,6 +128,10 @@ class Thermostat(Component):
 class RestartableBath:
     """A single-device, counter-driven NVT bath with per-walker state in ASE endpoint atoms."""
 
+    def restart_field_pending(self, field, step):
+        """Whether every entry is an unmeasured NaN at this endpoint."""
+        return False
+
     def restart_record(self, item, timestep, seed, fix_com):
         return dict(thermostat=self.to_dict(), timestep=timestep, seed=seed, structure_id=item.sid,
                     step=item.steps_done, kt=item.kt, fix_com=bool(fix_com), numbers=item.numbers.copy(),
@@ -152,8 +156,11 @@ class RestartableBath:
             raise ValueError(f"incomplete {name} checkpoint state")
         for field in self.state_tags:
             shape = self.restart_shape(field, len(atoms))
-            if np.shape(data[field]) != shape or not np.isfinite(data[field]).all():
-                raise ValueError(f"{name} checkpoint {field} must be finite with shape {shape}")
+            pending = self.restart_field_pending(field, item.steps_done)
+            check = np.isnan if pending else np.isfinite
+            if np.shape(data[field]) != shape or not check(data[field]).all():
+                expected = "all NaN" if pending else "finite"
+                raise ValueError(f"{name} checkpoint {field} must be {expected} with shape {shape}")
         velocity = np.asarray(record.get("velocities"))
         if velocity.shape != (len(atoms), 3) or not np.array_equal(atoms.get_momenta(), velocity * item.masses[:, None]):
             raise ValueError(f"{name} continuation needs the saved endpoint momenta")

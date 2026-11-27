@@ -41,7 +41,8 @@ from typing import Optional
 import numpy as np
 
 from .. import units
-from .state import check_mass_elements, resolve_masses
+from .._validation import count
+from .state import check_mass_elements, resolve_masses, resolve_pbc
 from .normal_modes import transform
 from .statistics import mean_and_error
 
@@ -218,7 +219,8 @@ def isotope_free_energy(atoms, model, masses, beads: int, temperature: float = 3
     stage = _stages(run_dir, "isotope_free_energy", dict(atoms=atoms, masses=masses, beads=beads,
                                                          temperature=temperature, points=points, replicas=replicas,
                                                          steps=steps, trajectory_interval=trajectory_interval,
-                                                         initial_masses=initial_masses, init=init, **pimd_kwargs))
+                                                         initial_masses=initial_masses, init=init, **pimd_kwargs),
+                    mutable=("checkpoint_interval",))
     results = pimd(walkers, model, beads=beads, temperature=temperature, steps=steps, masses=walker_masses,
                    trajectory_interval=trajectory_interval, init=init, checkpoint_dir=stage("sampling"),
                    **pimd_kwargs)
@@ -326,6 +328,38 @@ class IsotopeFEP:
         _, weights = self._group(sites)
         w = np.concatenate(weights)
         return float(w.sum() ** 2 / (w @ w))
+
+    def swap_acceptance(self):
+        """Mean Metropolis acceptance from m0 to m1 and its correlation-aware standard error.
+
+        Exchange the masses of two atoms of the same element. SC scales both internal paths about
+        their centroids; TD keeps the paths fixed. The average uses the perturbations already evaluated
+        on the equilibrium frames at m0. With fourth-order reweighting it uses the sampling-mass TI
+        weights too. The reverse direction requires equilibrium frames at m1.
+        """
+        from .statistics import _pooled
+
+        changed = np.flatnonzero(self.m0 != self.m1)
+        if len(changed) != 2 or not np.array_equal(self.m0[changed], self.m1[changed][::-1]):
+            raise ValueError("swap_acceptance requires the exchange of two distinct isotope masses")
+        run = self.results[0]
+        if run.atoms.numbers[changed[0]] != run.atoms.numbers[changed[1]]:
+            raise ValueError("the two isotope swap sites must have the same element")
+        if any(run.config.get(key) is not None for key in ("freeze_centroid", "constrain_centroid")):
+            raise ValueError("swap_acceptance requires unconstrained centroids")
+        kt = units.kB * self.temperature
+        # Integrate out the momenta and include the proposal's Jacobian. The residual mass
+        # prefactor cancels for sites with equal numbers of free Cartesian components.
+        prefactor = self.delta_f_classical if run.atoms.constraints else 0.
+        if self.method == "td":
+            prefactor *= run.config["beads"]
+        accept = [np.exp(-np.maximum(dv + prefactor, 0.) / kt) for dv in self.delta_v]
+        if self.ti_reference is None:
+            return _pooled([mean_and_error(a) for a in accept])
+        _, weights = _normalised_weights(self.ti_reference, 1 / kt)
+        mean = np.mean([np.mean(w * a) for w, a in zip(weights, accept)])
+        _, error = _pooled([mean_and_error(w * (a - mean)) for w, a in zip(weights, accept)])
+        return float(mean), error
 
     def _group(self, sites):
         if self.delta_v_atoms is None:
@@ -543,16 +577,18 @@ def _bead_observables(tm, atoms, max_atoms, correction, beads, chunk=256, *, for
     from .forces import path_forces
     from .state import RingPolymerState
 
+    chunk = count("chunk", chunk)
+    periodic = resolve_pbc(atoms)
     dev = torch.device(tm.device) if tm.is_cuda else torch.device("cpu")
     beads = np.asarray(beads, dtype=np.float64)
     F, P, n = beads.shape[:3]
     out = np.zeros((F, P))
     f2 = np.empty((F, n)) if force_square else None
-    for f0 in range(0, F, int(chunk)):
-        f1 = min(F, f0 + int(chunk))
+    for f0 in range(0, F, chunk):
+        f1 = min(F, f0 + chunk)
         W = f1 - f0
         st = RingPolymerState.build([atoms.positions] * W, [atoms.numbers] * W, [atoms.get_masses()] * W,
-                                    np.repeat(atoms.cell.array[None], W, 0), [bool(atoms.pbc.all())] * W,
+                                    np.repeat(atoms.cell.array[None], W, 0), [periodic] * W,
                                     np.arange(W), np.full(W, 300.0), P, dev)
         st.q.copy_(torch.as_tensor(beads[f0:f1].transpose(1, 0, 2, 3).reshape(P, W * n, 3), device=dev))
         adapter = path_forces(tm, st, [atoms] * W, correction, max_atoms=max_atoms)
@@ -639,7 +675,8 @@ def isotope_fep(atoms, model, masses, beads: int, temperature: float = 300.0, re
     stage = _stages(run_dir, "isotope_fep", dict(atoms=atoms, masses=masses, beads=beads, temperature=temperature,
                                                  replicas=replicas, steps=steps,
                                                  trajectory_interval=trajectory_interval,
-                                                 initial_masses=initial_masses, init=init, **pimd_kwargs))
+                                                 initial_masses=initial_masses, init=init, **pimd_kwargs),
+                    mutable=("checkpoint_interval",))
     results = pimd([atoms.copy() for _ in range(int(replicas))], model, beads=beads, temperature=temperature,
                    steps=steps, masses=[m0] * int(replicas), trajectory_interval=trajectory_interval,
                    beads_in_trajectory=True, init=init, checkpoint_dir=stage("sampling"), **pimd_kwargs)

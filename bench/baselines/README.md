@@ -25,6 +25,18 @@ A directory per set of comparison runs (`bench/compare_*.py`, `bench/sweep_*.py`
 `manifest.json` that gives every file its kind, Slurm job, commit and hardware. `python -m bench.report --set <dir>`
 turns a set into the tables and plots of `docs/performance.md` and the README summary; nothing is copied by hand.
 
+For independent repeats of one MD or relaxation comparison, keep each raw driver output as a separate
+file in the manifest. Run the following from the repository root, substituting that set and its filenames.
+
+```bash
+python -m bench.repeat_stats bench/baselines/SET run1.json run2.json run3.json --metric wall_s
+```
+
+The table gives the median, minimum and maximum for each matching tool and workload. The command checks the
+manifest revision and hardware, driver arguments (including precision and seed), recorded environment and row
+settings, including the resolved batch budget. A failed repeat leaves that row's statistics empty and gives
+exit status 1. Use `--json` for the matched configuration and the individual errors.
+
 | Set | Content | Hardware | Status |
 |---|---|---|---|
 | `cuda-md-graphs-2026-11-25/` | `turbomace.md` step graphs with a moving cell, component state and Monte-Carlo chunks (6 ensembles at 135 and 1080 atoms, off vs on), the relaxation refill window, the refill-cost sweep, capture on the first call after a rebuild (`TM_GRAPH_FIRST`, not kept), launch bounds and the engine memory per atom (#503) | one A100-SXM4-80GB | jobs 62874742, 62881551 and 62891252 with the archived scripts; the source of the #503 entry of `CHANGELOG.md` (`README.md` there has the tables) |

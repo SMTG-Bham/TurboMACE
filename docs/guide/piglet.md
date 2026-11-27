@@ -20,6 +20,10 @@ result = pimd(atoms, model, beads=6, temperature=300, thermostat=thermostat,
 With a full i-PI input, the reader can take the fit temperature from the ensemble
 temperature in kelvin. Verify that the file was generated for that temperature.
 A checkpoint saves all auxiliary momenta and the fit; a changed fit is rejected.
+For nearly deterministic modes, the propagator integrates the continuous noise
+covariance over the timestep. This preserves weak fluctuations when subtracting two
+stationary covariances would lose precision. A mode with zero diffusion receives
+an exactly deterministic update.
 The conserved-energy diagnostic includes the auxiliary kinetic energies and the
 heat exchanged by the entire thermostat. The logged instantaneous temperature
 measures physical momenta and can differ from the nominal bath temperature.

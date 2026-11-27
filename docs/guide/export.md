@@ -18,7 +18,7 @@ wrote model.tmace: 87 ops, 140 tensors, elements [1, 6, 7, 8]
 
 | Argument | Meaning |
 | --- | --- |
-| `model` | mace-torch model file (`.model`, saved with `torch.save`) |
+| `model` | mace-torch model file (`.model`, saved with `torch.save`) or metatrain MACE training checkpoint (`.ckpt`) |
 | `-o`, `--output` | `.tmace` file to write (required) |
 | `--head NAME` | Head to export from a multihead model, alone in its file |
 | `--heads all` or `--heads A,B` | Several heads in one file, a head per structure (CPU; see below) |
@@ -30,6 +30,33 @@ device, with the same results as a file exported with `--head omat`. `turbomace.
 and `model.available_heads` list the heads; the ASE calculator, the torch-sim model and the drivers take the same
 `head=` option for a path. `--head NAME` still writes a single-head file. A name that is not a head raises
 `ValueError`. A `PolarMACE` model exports one head per file (the default head, with a warning, without `--head`).
+
+On the trained MACE-MH-1 checkpoint, selecting each of its six heads from a shared file gave bit-identical
+CPU energy, atomic energies, forces and stress to exporting that head separately on a periodic water molecule.
+For every head, energy, forces and stress also passed the CPU fp64 exact-radial tolerances against mace-torch.
+Set `TM_MH1_MODEL` to the checkpoint path and run
+`tests/interfaces/test_head_selection.py::test_trained_mh1_heads_match_single_exports_and_mace` with pytest.
+To check one head, also set `TM_QUAL_HEAD` to its name.
+
+## Metatrain training checkpoints
+
+Install `metatrain[mace]` in the conversion environment (tested with 2026.4.1). The converter supports
+`experimental.mace` checkpoints with one scalar system energy in eV, coordinates
+in angstrom, a uniform energy scale and per-element composition baselines.
+For a pretrained `MACE` or `ScaleShiftMACE` backbone, the converter takes the
+readout that metatrain assigned to energy, including a selected readout of a
+multihead backbone. The resulting program exposes the single `energy` head and
+includes the checkpoint’s scale and baselines. Standard MACE ZBL pair repulsion
+is included in the scaled interaction energy for both scratch and pretrained
+backbones. Other pair terms and embedding readouts need additional support.
+For a scripted metatomic archive, use its original training checkpoint.
+
+```bash
+turbomace-export model.ckpt -o model.tmace
+```
+
+In Python, `from turbomace.export import export_model_file` and
+`export_model_file("model.ckpt").save("model.tmace")` run the same conversion.
 
 ## Several heads in one file (mixed heads in a batch)
 
@@ -59,8 +86,8 @@ take `features={"head": ...}`: one head name or index for every system, or one p
 
 Evaluating several heads per batch runs on the CPU only: loading such a file on CUDA, HIP or Metal without
 `head=` takes its default head for every structure, with a `TurboMACEWarning` (with `head=` it runs as that
-single-head model and does not warn), and the LAMMPS pair style
-refuses it (it reads a per-structure input; it has no `head` keyword yet), so export with `--head NAME` for LAMMPS. `domains=` needs CUDA, so it does not take such a
+single-head model and does not warn). The LAMMPS pair styles take one head per run
+with `head NAME`, defaulting to the head recorded in the file. `domains=` needs CUDA, so it does not take such a
 file either. It is written with format version 2, so older
 TurboMACE versions refuse it with a clear message; single-head files are unchanged. `PolarMACE` models export
 one head per file. A single-head file ignores `atoms.info["head"]`.

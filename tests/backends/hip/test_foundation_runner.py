@@ -2,6 +2,7 @@
 import importlib.util
 import json
 from pathlib import Path
+import sys
 from types import SimpleNamespace
 
 import numpy as np
@@ -18,6 +19,7 @@ def test_absolute_trained_gates_ignore_atomic_offsets():
     reference = dict(energy=np.array([-100000.]), forces=np.ones((2, 3)), node_energy=np.array([-50000., -50000.]),
                      stress=np.zeros((1, 3, 3)))
     actual = {key: value.copy() for key, value in reference.items()}
+    actual.update(energy=actual["energy"][0], stress=actual["stress"][0])
     actual["energy"] += 2e-6
     actual["forces"][0, 0] += 2e-9
     errors = runner.absolute_errors(reference, actual, 2, True)
@@ -29,14 +31,28 @@ def test_absolute_trained_gates_ignore_atomic_offsets():
 
 @pytest.mark.parametrize("bad", [float("nan"), float("inf")])
 def test_nonfinite_results_cannot_pass(bad):
-    reference = dict(energy=0., forces=np.zeros((1, 3)), node_energy=np.zeros(1))
+    reference = dict(energy=np.zeros(1), forces=np.zeros((1, 3)), node_energy=np.zeros(1))
     with pytest.raises(ValueError, match="non-finite"):
         runner.absolute_errors(reference, dict(reference, energy=bad), 1, False)
 
 
+@pytest.mark.parametrize("source,field,shape", [
+    ("HIP", "forces", (6,)), ("oracle", "forces", (3, 2)),
+    ("HIP", "stress", (9,)), ("oracle", "stress", (3, 3)),
+    ("HIP", "energy", (1,)), ("oracle", "node_energy", (2, 1)),
+])
+def test_qualification_checks_output_layout(source, field, shape):
+    ref = dict(energy=np.zeros(1), forces=np.zeros((2, 3)), node_energy=np.zeros(2), stress=np.zeros((1, 3, 3)))
+    actual = dict(ref, energy=ref["energy"][0], stress=ref["stress"][0])
+    (actual if source == "HIP" else ref)[field] = np.zeros(shape)
+    with pytest.raises(ValueError, match=f"{source} {field} shape"):
+        runner.absolute_errors(ref, actual, 2, True)
+
+
 def test_missing_hardware_is_failure(monkeypatch):
-    fake = SimpleNamespace(has_inference=True, HipEngine=lambda: None, device_count=lambda: 0)
-    monkeypatch.setattr(runner.importlib, "import_module", lambda name: fake)
+    fake = SimpleNamespace(device_count=lambda: 0)
+    # The same Torch-first loader as inference must run before the native device is opened.
+    monkeypatch.setitem(sys.modules, "turbomace._hip_backend", SimpleNamespace(load_backend=lambda: fake))
     with pytest.raises(RuntimeError, match="unavailable"):
         runner.preflight("hip:0")
     with pytest.raises(ValueError, match="requires device hip"):

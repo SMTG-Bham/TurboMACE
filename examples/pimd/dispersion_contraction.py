@@ -6,6 +6,7 @@ The default is four walkers of 1 ps each, discarding the first quarter. Output i
 centroid-virial kinetic energy per molecule and intermolecular, bead-resolved O-O, O-H and H-H RDFs for each
 walker. Corresponding walkers use the same starting box and noise stream in each run.
 Use --fixed-paths to evaluate paired force and estimator differences on new short base-model paths.
+Use --summarize water.json to compute paired differences and speedups from an existing equilibrium report.
 """
 
 import json
@@ -56,14 +57,49 @@ def screen_path(run, base, full, cases, molecules, max_atoms=None):
                 contracted_minus_full=differences)
 
 
-def main(argv=None):
-    import torch
-    from turbomace import Dispersion, load
-    from turbomace.pimd import PILE, pimd
-    from turbomace.pimd.forces import Contraction
+def paired_comparisons(runs):
+    """Compare mean energies and each RDF bin with full D3 using independent walker pairs.
 
+    Older reports stored walkers in increasing ID order without recording the ID.
+    A single walker gives a mean difference and an unknown between-walker standard error.
+    """
+    def by_walker(run):
+        samples = run["samples"]
+        indexed = {sample.get("walker", i): sample for i, sample in enumerate(samples)}
+        if not samples or len(indexed) != len(samples):
+            raise ValueError("each run needs nonempty samples with unique walker IDs")
+        return indexed
+
+    def difference(values):
+        values = np.asarray(values, dtype=float)
+        sem = values.std(axis=0, ddof=1) / np.sqrt(len(values)) if len(values) > 1 else None
+        return dict(mean=values.mean(axis=0).tolist(), sem=None if sem is None else sem.tolist())
+
+    reference = by_walker(runs["full"])
+    comparisons = {}
+    for label, run in runs.items():
+        if label == "full":
+            continue
+        candidate = by_walker(run)
+        if candidate.keys() != reference.keys():
+            raise ValueError(f"{label} and full D3 need the same walkers")
+        pairs = [(sample, reference[i]) for i, sample in candidate.items()]
+        summary = dict(walkers=len(pairs), speedup=runs["full"]["ms_per_step"] / run["ms_per_step"])
+        for key in ("potential_meV_per_molecule", "kinetic_cv_meV_per_molecule"):
+            summary[key] = difference([sample[key] - ref[key] for sample, ref in pairs])
+        summary["rdf"] = {
+            key: difference([np.subtract(sample["rdf"][key], ref["rdf"][key]) for sample, ref in pairs])
+            for key in next(iter(reference.values()))["rdf"]
+        }
+        comparisons[label] = summary
+    return comparisons
+
+
+def main(argv=None):
     p = parser(__doc__, steps=4000)
     p.set_defaults(precision="fp32", steps=None)
+    p.add_argument("--summarize", type=Path,
+                   help="print paired comparisons from an existing equilibrium JSON report and exit")
     p.add_argument("--walkers", type=int, default=4)
     p.add_argument("--walker-batch", type=int, help="maximum concurrent walkers (default: all)")
     p.add_argument("--output", type=Path, help="write timings and per-walker observables as JSON")
@@ -74,6 +110,12 @@ def main(argv=None):
     p.add_argument("--cases", nargs="+", choices=["base", "full", *map(str, range(1, 33))],
                    help="short-range base, full D3 or number of D3 beads")
     args = p.parse_args(argv)
+    if args.summarize:
+        report = json.loads(args.summarize.read_text())
+        if "full" not in report.get("runs", {}):
+            p.error("--summarize needs an equilibrium report containing the full D3 reference")
+        print(json.dumps(paired_comparisons(report["runs"]), indent=1, allow_nan=False))
+        return
     if args.steps is None:
         args.steps = 8 if args.fixed_paths else 4000
     if args.box_equilibration is None:
@@ -86,6 +128,11 @@ def main(argv=None):
     if min(args.steps, args.walkers, batch, args.box_equilibration) < 1 or (
             args.max_atoms is not None and args.max_atoms < 1):
         p.error("step counts, walker counts and atom budgets must be positive")
+
+    import torch
+    from turbomace import Dispersion, load
+    from turbomace.pimd import PILE, pimd
+    from turbomace.pimd.forces import Contraction
 
     base = load_model(args)
     full = load(base.program, device=base.device, precision=base.precision,
@@ -149,11 +196,13 @@ def main(argv=None):
                 raise RuntimeError(f"{label} stopped at step {r.steps}")
             frames = r.trajectory[r.trajectory_steps * dt >= discard]
             log = r.log[r.log["time"] >= discard]
-            samples.append(dict(kinetic_cv_meV_per_molecule=float(log["kinetic_cv"].mean() * 1000 / 32),
+            samples.append(dict(walker=r.structure_id, kinetic_cv_meV_per_molecule=float(log["kinetic_cv"].mean() * 1000 / 32),
                                 potential_meV_per_molecule=float(log["potential"].mean() * 1000 / 32),
                                 frames=len(frames),
                                 rdf={k: water_rdf(frames, a, b, length, edges).tolist() for k, (a, b) in pairs.items()}))
         report["runs"][label] = dict(ms_per_step=ms, samples=samples)
+        if "full" in report["runs"]:
+            report["case_minus_full"] = paired_comparisons(report["runs"])
         kinetic = np.mean([s["kinetic_cv_meV_per_molecule"] for s in samples])
         potential = np.mean([s["potential_meV_per_molecule"] for s in samples])
         print(f"{label} took {ms:.2f} ms/step for {args.walkers} walkers, "

@@ -227,14 +227,14 @@ def check_trotter(driver: str, pimd_kwargs):
         raise ValueError(f"{driver} runs Trotter springs only: RPMD and TRPMD require the Trotter action")
 
 
-def _stages(run_dir, driver, args):
+def _stages(run_dir, driver, args, *, mutable=()):
     """``stage(name)``: the checkpoint directory of a stage under ``run_dir`` (``None`` without one), after
     recording or checking the driver's arguments (#144)."""
     if run_dir is None:
         return lambda name: None
     from .checkpoint import driver_record
 
-    root = driver_record(run_dir, driver, args)
+    root = driver_record(run_dir, driver, args, mutable=mutable)
     return lambda name: root / name
 
 

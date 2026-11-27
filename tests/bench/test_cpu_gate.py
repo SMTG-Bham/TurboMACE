@@ -95,6 +95,29 @@ def test_uncontrolled_environment_is_reported_and_can_make_a_case_incomparable()
     assert strict["status"] == "incomparable" and warning in strict["comparisons"][0]["reason"]
 
 
+@pytest.mark.parametrize("check", [None, {"checked": False, "controlled": True},
+                                        {"checked": True, "controlled": False}])
+def test_controlled_comparison_requires_positive_observations(check):
+    base, cand = report(CASE, [1.0] * 3), report(CASE, [1.0] * 3)
+    cand["results"][0]["environment_check"] = check
+    assert suite.compare_reports(base, cand)["status"] == "pass"
+    result = suite.compare_reports(base, cand, require_controlled=True)
+    assert result["status"] == "incomparable"
+    assert "not verified" in result["comparisons"][0]["reason"]
+
+
+def test_strict_suite_run_fails_when_control_is_unobserved(tmp_path, monkeypatch):
+    row = worker_row(1.0)
+    del row["environment_check"]
+    monkeypatch.setattr(suite, "worker_env", lambda case: {})
+    monkeypatch.setattr(suite, "run_worker", lambda *args: row)
+    config = {"name": "test", "cases": [CASE]}
+    for strict, code in ((False, 0), (True, 1)):
+        output = tmp_path / f"results-{strict}.json"
+        assert suite.run_suite(config, output, require_controlled=strict) == code
+        assert json.loads(output.read_text())["controlled"] is False
+
+
 @pytest.mark.parametrize("threads,affinity,node,env,foreign,expected", [
     (16, 36, 72, {"OMP_PROC_BIND": "close", "OMP_PLACES": "cores"}, {"a": 0.1}, []),
     (16, 36, 72, {}, {"a": 0.0}, ["OMP_PROC_BIND", "OMP_PLACES"]),
@@ -167,6 +190,18 @@ def test_aggregate_merges_environment_warnings_of_all_rounds():
     rows = [worker_row(1.0), worker_row(1.0, warnings=["node busy"]), worker_row(1.0)]
     check = cpu_gate.aggregate_rounds(rows)["environment_check"]
     assert not check["controlled"] and check["warnings"] == ["node busy"]
+
+
+def test_aggregate_requires_an_environment_observation_in_each_round():
+    rows = [worker_row(1.0), worker_row(1.0), worker_row(1.0)]
+    del rows[1]["environment_check"]
+    row = cpu_gate.aggregate_rounds(rows)
+    assert not row["environment_check"]["checked"]
+    assert not row["environment_check"]["controlled"]
+    assert row["environment_check"]["rounds_checked"] == 2
+    base, cand = report(CASE, [1.0] * 3), report(CASE, [1.0] * 3)
+    cand["results"][0].update(row)
+    assert suite.compare_reports(base, cand, require_controlled=True)["status"] == "incomparable"
 
 
 def test_build_order_alternates_by_round_and_by_case():

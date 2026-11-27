@@ -23,7 +23,9 @@ python examples/pimd/tepigs_water.py --seed 81 --labels valid.xyz
 
 For existing runs use `export_centroid_forces(path, results, baseline, discard=1000)`
 from `turbomace.pimd.coarse_graining`. Times are in fs. Export works with centroid or
-full-bead trajectories. Extended XYZ stores each frame's cell, periodicity, elements,
+full-bead trajectories. Saved centroid forces have shape `(frames, atoms, 3)`. The baseline returns one
+three-component force per atom across each chunk of frames. A shape error leaves the previous dataset intact.
+Extended XYZ stores each frame's cell, periodicity, elements,
 masses, walker ID, step, temperature and bead count. The force columns are
 `centroid_forces` and `REF_forces` in eV/Å. The exporter preserves graph and
 atom features such as charge, spin, applied electric field and local embeddings.
@@ -42,13 +44,17 @@ mace_run_train --name=water-correction --train_file=train.xyz --valid_file=valid
   --loss=forces_only --forces_key=REF_forces --E0s='{1:0.0,8:0.0}' \
   --model=MACE --hidden_irreps='32x0e + 32x1o' --r_max=4.5
 turbomace-export water-correction.model -o water-correction.tmace
-python examples/pimd/tepigs_water.py --correction water-correction.tmace
-python examples/pimd/water_spectra.py
+python examples/pimd/tepigs_water.py --correction water-correction.tmace \
+  --compare-trpmd --beads 32 --trajectories 4 --spectrum water-comparison.txt
 ```
 
 The production script equilibrates classical MD on the sum at the physical temperature,
-then computes the hydrogen velocity spectrum in NVE. Compare independent trajectories,
-the O–H stretch band and resolution at matched correlation time. Experimental IR intensities
+then computes the hydrogen velocity spectrum in NVE. With `--compare-trpmd`, independent
+TRPMD replicas equilibrate on the physical model in the same initial box. The output gives
+both H velocity spectra on the same frequency grid, using identical position differences,
+correlation times and windowing. Multiple replicas add pointwise standard errors across
+trajectories. Each method also reports its O–H band maximum and intensity-weighted mean
+from 2800 to 4200 cm⁻¹. Experimental IR intensities
 require a dipole correlation. For a band-position comparison, liquid water has
 a broad IR stretching band near 3400 cm⁻¹. Compare its location with the computed
 power spectrum and use a dipole spectrum for intensity comparisons.

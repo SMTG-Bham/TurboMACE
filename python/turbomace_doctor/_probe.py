@@ -2,7 +2,9 @@
 a hang or a missing driver in one backend is reported and does not stop the others.
 
     python -m turbomace_doctor._probe ext
-    python -m turbomace_doctor._probe smoke DEVICE PRECISION     (DEVICE: cpu, cuda, metal)
+    python -m turbomace_doctor._probe metal
+    python -m turbomace_doctor._probe hip
+    python -m turbomace_doctor._probe smoke DEVICE PRECISION     (DEVICE: cpu, cuda, metal, hip:0)
 
 Each prints one JSON object on the last line of standard output."""
 
@@ -69,6 +71,22 @@ class _Atoms:
         return len(self.numbers)
 
 
+def _output_array(result, key, shape):
+    """Return a finite, real array with exactly the expected shape."""
+    import numpy as np
+
+    if key not in result:
+        raise ValueError(f"evaluation omitted {key}")
+    values = np.asarray(result[key])
+    if values.shape != shape:
+        raise ValueError(f"{key} has shape {values.shape}, expected {shape}")
+    if values.dtype.kind not in "iuf":
+        raise ValueError(f"{key} must contain real numbers")
+    if not np.isfinite(values).all():
+        raise ValueError(f"{key} contains a nonfinite value")
+    return values
+
+
 def smoke(device: str, precision: str) -> dict:
     import numpy as np
 
@@ -89,16 +107,26 @@ def smoke(device: str, precision: str) -> dict:
     t1 = time.perf_counter()
     res2 = tm.compute_graph(g, forces=True, virial=False)  # a second call: the warm one
     t2 = time.perf_counter()
-    e = float(np.sum(res["energy"]))
-    f = np.asarray(res["forces"], dtype=np.float64).reshape(-1, 3)
-    return {"status": "ran", "energy": e, "forces": f.tolist(), "first_call_s": t1 - t0, "second_call_s": t2 - t1,
-            "repeatable": bool(np.array_equal(np.asarray(res2["forces"]), np.asarray(res["forces"])))}
+    e, f = _output_array(res, "energy", (1,)), _output_array(res, "forces", (len(at), 3))
+    e2, f2 = _output_array(res2, "energy", (1,)), _output_array(res2, "forces", (len(at), 3))
+    return {"status": "ran", "energy": float(e[0]), "forces": f.tolist(), "first_call_s": t1 - t0,
+            "second_call_s": t2 - t1, "repeatable": bool(np.array_equal(e, e2) and np.array_equal(f, f2))}
 
 
 def main(argv) -> int:
     try:
         if argv[0] == "ext":
             out = ext()
+        elif argv[0] == "metal":
+            from turbomace import _core
+
+            out = {"devices": _core.metal_devices()}
+        elif argv[0] == "hip":
+            from turbomace._hip_backend import load_backend
+
+            backend = load_backend()  # use the same Torch-first runtime loading order as inference
+            out = {"runtime_version": backend.runtime_version(),
+                   "devices": [backend.device_info(i) for i in range(backend.device_count())]}
         elif argv[0] == "smoke":
             out = smoke(argv[1], argv[2])
         else:

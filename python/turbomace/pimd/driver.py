@@ -32,19 +32,19 @@ from .._batching import _structure_list
 from .._simulation import sync_interval
 from ..neighbors import check_skin
 from . import checkpoint as ckpt
-from .config import PIMDConfig, array_digest, model_identity
+from .config import PIMDConfig, array_digest, dispersion_identity, model_identity
 from .estimators import FIELDS, STRESS_LOG_FIELDS, estimators, kinetic_cv_atoms, kinetic_cv_tensors, radius_of_gyration
 from .barostat import CentroidBarostat
 from .bias import CentroidBias, DistanceRestraint
 from .exchange import ReplicaExchange
-from .forces import bead_inputs, path_forces, resolve_contraction
+from .forces import bead_input_identity, bead_inputs, path_forces, resolve_contraction
 from .hma import HMA, HarmonicEstimates
 from .parallel import dispatch_pimd
 from .noise import (BAROSTAT, INIT_MOMENTA, INIT_POSITIONS, THERMOSTAT, counter_tag, hashed_keys, mode_keys,
                     normals, normals_tagged, seed_tag)
 from .normal_modes import (FREE_RING_SCHEMES, free_ring_coefficients, free_ring_step, from_modes, to_modes,
                            transform)
-from .state import RingPolymerState, resolve_masses
+from .state import RingPolymerState, resolve_masses, resolve_pbc
 from .suzuki_chin import SuzukiChinForces
 from .gle import ModeGLE, PIGLET
 from .thermostats import PILE, check_thermostat, mode_frequencies
@@ -314,12 +314,7 @@ def _exchange_inputs(models, at):
     for role, model in models:
         if model is None:
             continue
-        inputs = bead_inputs(model, [at])
-        features = inputs.pop("features") or {}
-        for key, value in inputs.items():
-            if value is not None:
-                record[f"{role}.{key}"] = array_digest(value)
-        record.update({f"{role}.feature.{key}": array_digest(value) for key, value in features.items()})
+        record.update({f"{role}.{key}": digest for key, digest in bead_input_identity(model, at).items()})
     return record
 
 
@@ -772,14 +767,7 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
                 or hma is not None or contraction is not None):
             raise ValueError("PIGLET fits apply to unconstrained, unbiased fixed-cell Trotter static sampling")
     ids = np.arange(W) if structure_ids is None else np.asarray(structure_ids, dtype=np.int64)
-    pbc = []
-    for i, at in enumerate(items):
-        if at.pbc.any() and not at.pbc.all():
-            raise ValueError(f"structure {i} is periodic along some directions only; path-integral runs support "
-                             "isolated or fully periodic structures")
-        if at.pbc.all() and abs(np.linalg.det(at.cell.array)) < 1e-12:
-            raise ValueError(f"structure {i} is periodic with a singular cell")
-        pbc.append(bool(at.pbc.all()))
+    pbc = [resolve_pbc(at, f"structure {i}") for i, at in enumerate(items)]
     mlist = [resolve_masses(at, m) for at, m in zip(items, _per_structure_masses(masses, items, single))]
     state = RingPolymerState.build([at.positions for at in items], [at.numbers for at in items], mlist,
                                    np.array([at.cell.array for at in items]), pbc, ids, temps, int(beads), dev)
@@ -864,15 +852,17 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
         from ..polar import inputs_from_atoms
 
         model_record["polar_inputs"] = {k: array_digest(v) for k, v in inputs_from_atoms(items).items()}
+    walker_inputs = [bead_input_identity(tm, at) for at in items]
     config = PIMDConfig(
         beads=int(beads), temperature=temps.tolist(), timestep=float(timestep),
         thermostat=None if thermostat is None else thermostat.to_dict(), seed=int(seed),
         structure_ids=[int(i) for i in ids], numbers=array_digest(state.numbers),
         masses=array_digest(np.concatenate(mlist)),
         cells=array_digest(np.array([at.cell.array for at in items])), pbc=pbc, n_atoms=[len(at) for at in items],
-        model=model_record, init=init, skin=float(skin), steps=int(steps), log_interval=int(log_interval),
+        model=model_record, dispersion=dispersion_identity(tm), walker_inputs=walker_inputs if any(walker_inputs) else None,
+        init=init, skin=float(skin), steps=int(steps), log_interval=int(log_interval),
         trajectory_interval=int(trajectory_interval), beads_in_trajectory=bool(beads_in_trajectory),
-        checkpoint_interval=int(checkpoint_interval), bias=None if bias is None else bias.describe(),
+        checkpoint_interval=int(checkpoint_interval), bias=None if bias is None else bias.describe_run(items),
         free_ring=str(free_ring), splitting=str(splitting),
         initial_beads=None if initial_beads is None else array_digest(*q0),
         freeze_centroid=None if freeze is None else array_digest(*[freeze[int(i)] for i in ids]),
@@ -1483,6 +1473,10 @@ class _Run:
         arrays, meta = ckpt.load(path)
         saved = PIMDConfig.from_dict(meta["config"])
         bad = saved.mismatches(self.config)
+        if saved.version < 2:
+            # Contracted runs already recorded both potentials and their inputs in "contraction".
+            # Other old records have only endpoint evaluations as evidence of these two fields.
+            bad = [field for field in bad if field not in ("dispersion", "walker_inputs")]
         if bad:
             raise ValueError(f"the checkpoint in {path.parent} was written with a different {', '.join(bad)}; "
                              "use a new checkpoint_dir for a different run")
@@ -1506,6 +1500,18 @@ class _Run:
         for wid, step in failed.items():  # their last paths, if the checkpoint has them (#96)
             self.failed[wid] = (step, arrays.get(f"failed_q_{wid}"), arrays.get(f"failed_p_{wid}"))
         self._setup()
+        if saved.version < 2 and saved.contraction is None:
+            self.forces.rebuild(st, wrap=False)
+            old = (arrays["energy"], arrays["forces"])
+            fresh = self.forces(st, virial=self.virial)
+            if self.virial and "strain" in arrays:
+                old += (arrays["strain"],)
+            # Compare absolute differences: an arbitrary energy offset must not hide a changed correction.
+            atol = 1e-5 if getattr(self.tm, "precision", "fp64") == "fp32" else 1e-9
+            if any(not np.allclose(got.detach().cpu().numpy(), expected, atol=atol, rtol=0)
+                   for expected, got in zip(old, fresh)):
+                raise ValueError("legacy checkpoint model or walker inputs differ at the saved bead positions; "
+                                 "use a new checkpoint_dir for a different run")
         if self.gle is not None:
             self.gle.aux.copy_(torch.as_tensor(arrays["gle_aux"], device=dev))
         self.heat_atom_base = torch.as_tensor(arrays["heat_base"], device=dev)

@@ -25,6 +25,28 @@ def _factor(cov):
     return (vec * np.sqrt(np.maximum(values, 0))[:, None, :]) @ vec.swapaxes(-2, -1)
 
 
+def _integrated_noise(a, c, dt):
+    """Integrate exp(-At) (AC + CAᵀ) exp(-Aᵀt) over the step without subtracting covariances."""
+    from scipy.linalg import expm
+
+    ac = a @ c
+    diffusion = ac + ac.T
+    if not diffusion.any():
+        return np.zeros_like(c)
+    # Van Loan's block exponential gives Q(h) = block_12 @ exp(-Ah)ᵀ. The lower block exp(Aᵀh)
+    # grows for strong damping, so take a bounded substep and compose the stable OU transition.
+    halvings = int(np.ceil(np.log2(max(1., dt * np.linalg.norm(a, ord=1)))))
+    h = np.ldexp(dt, -halvings)
+    block = expm(h * np.block([[-a, diffusion], [np.zeros_like(a), a.T]]))
+    n = len(a)
+    drift = block[:n, :n]
+    q = block[:n, n:] @ drift.T
+    for _ in range(halvings):
+        q = q + drift @ q @ drift.T
+        drift = drift @ drift
+    return q
+
+
 class PIGLET:
     """Fitted GLE with a drift A (fs⁻¹) and mass-scaled momentum covariance C (kelvin).
 
@@ -106,8 +128,14 @@ class PIGLET:
             raise ValueError("GLE timestep must be positive and finite")
         drift = np.stack([expm(-a * delta_fs) for a in self.A])
         cov = self.C * units.kB
-        noise = _factor(cov - drift @ cov @ drift.swapaxes(-2, -1))
-        return drift, noise
+        q = cov - drift @ cov @ drift.swapaxes(-2, -1)
+        # Keep the stationary-covariance formula for well-resolved steps. Any nearly deterministic
+        # direction can lose its noise under that subtraction, even with strong damping in other modes.
+        weakest = np.linalg.eigvalsh((q + q.swapaxes(-2, -1)) * .5)[:, 0]
+        unresolved = weakest <= np.sqrt(np.finfo(float).eps) * np.max(abs(cov), axis=(1, 2))
+        for i in np.flatnonzero(unresolved):
+            q[i] = units.kB * _integrated_noise(self.A[i], self.C[i], delta_fs)
+        return drift, _factor(q)
 
 
 class ModeGLE:

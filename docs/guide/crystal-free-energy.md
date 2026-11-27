@@ -48,6 +48,12 @@ width of each joint lattice and ring-polymer normal mode as temperature or mass 
 the residual vanishes, giving the finite-bead energy, kinetic energy and heat capacity on every frame. The estimator
 includes the free centre of mass when it is mobile. With `FixCom` it reports the internal result.
 
+For a polar potential, keep the sampled walker's charge, spin multiplicity and external field on its returned
+`Atoms` object. HMA checks these inputs by structure ID, together with the model's dispersion correction and
+any head or embedding features. Version-1 results stored polar inputs for the whole batch. HMA can verify an
+individual legacy walker when the batch shared those inputs, and checks its final mean bead energy against
+the supplied model before analyzing the trajectory.
+
 Heat capacity uses the variance of the mapped energy and the mean of `capacity_derivative`. The latter requires the
 directional derivative of the physical forces. At each frame the model evaluates the original beads and two sets of
 displaced beads. Vary `epsilon` to check the central finite difference, particularly with a single-precision model.

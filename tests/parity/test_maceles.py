@@ -6,13 +6,17 @@ from ``les`` and checked here without it) still run. ``les`` is used as a black 
 """
 
 import json
+import math
+import os
 
 import numpy as np
 import pytest
 import torch
+from ase import Atoms
 
 from support.helpers import mace_batch, sample_structures
 
+from turbomace.export.les import coulomb_constant
 from turbomace.export.mace_export import UnsupportedModelError, export_model
 from turbomace.program import Op, Program
 from turbomace.reference.executor import ReferenceExecutor, compute_atoms
@@ -24,11 +28,16 @@ FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "les" / "kernel.jso
 
 def oracle_skip():
     """None when the MACELES oracle runs, else the reason to skip."""
+    from importlib.metadata import version
+    from packaging.version import Version
+
     try:
         import les  # noqa: F401
         from mace.modules.extensions import MACELES  # noqa: F401
     except ImportError as exc:
         return f"MACELES oracle unavailable ({exc}); put les and mace-torch >= 0.3.17 on the path"
+    if Version(version("mace-torch")) < Version("0.3.17"):
+        return "MACELES oracle requires mace-torch >= 0.3.17 for its latent-charge output scale"
     return None
 
 
@@ -38,9 +47,9 @@ needs_oracle = pytest.mark.skipif(oracle_skip() is not None, reason=oracle_skip(
 # ---------------------------------------------------------------------------------------------------- kernel rows
 
 
-def _kernel(row, strain=None):
-    """The reference executor's lr_les op on one system: per-atom energies, with autograd on ``pos`` and ``strain``."""
-    q = torch.tensor(row["q"], dtype=torch.float64)
+def _kernel(row):
+    """Evaluate per-atom energies and differentiate their sum in positions, strain and latent charges."""
+    q = torch.tensor(row["q"], dtype=torch.float64, requires_grad=True)
     pos = torch.tensor(row["positions"], dtype=torch.float64).requires_grad_(True)
     cell = torch.tensor(row["cell"], dtype=torch.float64)
     eps = torch.zeros(3, 3, dtype=torch.float64, requires_grad=True)
@@ -52,20 +61,85 @@ def _kernel(row, strain=None):
     op = Op("lr_les", ["q"], "e", dict(sigma=row["sigma"], dl=row["dl"], coulomb=row["coulomb"]), {})
     per_atom = ex.op_lr_les(op, {"q": [q.reshape(-1, 1, 1)], "pos": p}, torch.zeros(len(q), dtype=torch.long), 1)
     energy = per_atom.sum()
-    gpos, geps = torch.autograd.grad(energy, [pos, eps])
-    return per_atom.detach().numpy(), float(energy), gpos.numpy(), geps.numpy(), ex.aux
+    gpos, geps, gq = torch.autograd.grad(energy, [pos, eps, q])
+    return per_atom.detach().numpy(), float(energy.detach()), gpos.numpy(), geps.numpy(), gq.numpy(), ex.aux
 
 
 ROWS = json.loads(FIXTURE.read_text())["rows"] if FIXTURE.is_file() else []
 
 
+@pytest.mark.parametrize("width", [1.0, 40.0])
+def test_coulomb_calibration_handles_wide_gaussians(width):
+    class GaussianPair:
+        sigma = width
+
+        def __call__(self, *, positions, **kwargs):
+            distance = torch.linalg.vector_norm(positions[0] - positions[1])
+            smoothing = torch.erf(distance / (math.sqrt(2) * self.sigma))
+            return {"E_lr": 14.4 * smoothing / distance}
+
+    assert coulomb_constant(GaussianPair()) == pytest.approx(14.4, rel=1e-14)
+
+
 @pytest.mark.parametrize("row", ROWS, ids=[r["name"] for r in ROWS])
 def test_kernel_matches_pinned_les_energies(row):
-    per_atom, energy, gpos, geps, aux = _kernel(row)
+    per_atom, energy, gpos, geps, gq, aux = _kernel(row)
     assert energy == pytest.approx(row["energy"], rel=1e-11, abs=1e-11)
     np.testing.assert_allclose(gpos, row["grad_positions"], rtol=1e-9, atol=1e-10)
     np.testing.assert_allclose(geps, row["grad_strain"], rtol=1e-9, atol=1e-9)
-    assert float(aux["les_energy"][0]) == pytest.approx(energy, rel=1e-13)
+    np.testing.assert_allclose(0.5 * np.asarray(row["q"]) * gq, per_atom, rtol=1e-12, atol=1e-12)
+    assert float(aux["les_energy"][0].detach()) == pytest.approx(energy, rel=1e-13)
+
+
+def test_periodic_blocks_bound_saved_phases_and_preserve_derivatives(monkeypatch):
+    from turbomace.reference import executor
+
+    row = next(r for r in ROWS if r["name"] == "periodic_triclinic")
+    original = _kernel(row)
+    budget = len(row["q"]) * 13
+    monkeypatch.setattr(executor, "_LES_PHASE_ELEMENTS", budget)
+    sizes = []
+    block = executor._les_potential_block
+
+    def record(positions, charges, vectors, weights):
+        sizes.append(len(positions) * len(vectors))
+        return block(positions, charges, vectors, weights)
+
+    def pack(tensor):
+        assert not tensor.is_complex(), "an atom-by-wavevector phase table survived the forward pass"
+        return tensor
+
+    monkeypatch.setattr(executor, "_les_potential_block", record)
+    with torch.autograd.graph.saved_tensors_hooks(pack, lambda tensor: tensor):
+        blocked = _kernel(row)
+    assert len(sizes) > 2 and max(sizes) <= budget
+    for got, want in zip(blocked[:5], original[:5]):
+        np.testing.assert_allclose(got, want, rtol=1e-12, atol=1e-12)
+
+
+def test_reference_per_atom_energies_in_a_mixed_batch():
+    # One readout per species supplies known charges, independently of the optional MACELES model package.
+    program = Program(
+        meta={"r_max": 2.0, "sh_lmax": 0, "atomic_numbers": [1, 8]},
+        ops=[Op("embed", [], "q", {"irreps_out": [[1, 0, 1]]}, {"table": "q"}),
+             Op("lr_les", ["q"], "long_range", {"sigma": 1.0, "dl": 2.0, "coulomb": 14.4}, {}),
+             Op("energy", ["long_range"], "E", {"scale": 2.0, "shift": 0.3, "n_scaled": 0}, {"e0": "e0"})],
+        tensors={"q": np.array([[0.4], [-0.6]]), "e0": np.array([1.0, 2.0])},
+    )
+    pair = Atoms("HO", positions=[[0, 0, 0], [1, 0, 0]])
+    crystal = Atoms("OHH", positions=[[0, 0, 0], [1.3, 0, 0], [0.2, 1.7, 0.5]], cell=[4, 5, 6], pbc=True)
+    default = compute_atoms(program, [pair, crystal])
+    assert "node_energy" not in default and "les_node_energy" not in default
+    result = compute_atoms(program, [pair, crystal], node_energy=True)
+    per_atom, long_range = result["node_energy"], result["les_node_energy"]
+    np.testing.assert_allclose(per_atom - long_range, [1.3, 2.3, 2.3, 1.3, 1.3], atol=1e-14)
+    half_pair = 0.5 * 14.4 * 0.4 * -0.6 * math.erf(1 / math.sqrt(2))
+    np.testing.assert_allclose(long_range[:2], [half_pair, half_pair], atol=1e-14)
+    for split, total in ((per_atom, "energy"), (long_range, "les_energy")):
+        np.testing.assert_allclose([split[:2].sum(), split[2:].sum()], default[total], atol=1e-14)
+    permutation = [2, 0, 1]
+    reordered = compute_atoms(program, [crystal[permutation]], node_energy=True)
+    np.testing.assert_allclose(reordered["les_node_energy"], long_range[2:][permutation], atol=1e-14)
 
 
 # ---------------------------------------------------------------------------------------------------- the model
@@ -105,7 +179,8 @@ def test_matches_mace_torch(name, args):
     model = _model(les_arguments=args)
     atoms = sample_structures()[STRUCTURES[name]]
     ref = _oracle(model, [atoms])
-    res = compute_atoms(export_model(model), [atoms])
+    res = compute_atoms(export_model(model), [atoms], node_energy=True)
+    np.testing.assert_allclose(res["node_energy"] - res["les_node_energy"], ref["node_energy"], rtol=1e-10, atol=1e-10)
     np.testing.assert_allclose(res["latent_charges"], ref["latent_charges"], rtol=1e-10, atol=1e-12)
     np.testing.assert_allclose(res["les_energy"], ref["les_energy"], rtol=1e-10, atol=1e-10)
     np.testing.assert_allclose(res["energy"], ref["energy"], rtol=1e-11, atol=1e-10)
@@ -116,7 +191,8 @@ def test_matches_mace_torch(name, args):
 
 
 @needs_oracle
-def test_batch_of_periodic_and_open_structures():
+def test_batch_of_periodic_and_open_structures(monkeypatch):
+    monkeypatch.setattr("turbomace.reference.executor._LES_PHASE_ELEMENTS", 32)
     model = _model()
     atoms = sample_structures()
     ref = _oracle(model, atoms)
@@ -125,6 +201,54 @@ def test_batch_of_periodic_and_open_structures():
     np.testing.assert_allclose(res["forces"], ref["forces"], rtol=1e-9, atol=1e-9)
     np.testing.assert_allclose(res["latent_charges"], ref["latent_charges"], rtol=1e-10, atol=1e-12)
     np.testing.assert_allclose(res["stress"][:2], ref["stress"][:2], rtol=1e-8, atol=1e-9)
+
+
+@needs_oracle
+def test_legacy_unscaled_charge_readouts():
+    model = _model(les_arguments={"output_scale": 1.0})
+    del model.les_output_scale
+    structures = [sample_structures()[0]]
+    program = export_model(model)
+    assert program.meta["les"]["output_scale"] == 1.0
+    expected = _oracle(model, structures)
+    result = compute_atoms(program, structures)
+    for key in ("energy", "forces", "stress", "latent_charges", "les_energy"):
+        np.testing.assert_allclose(result[key], expected[key], rtol=0, atol=1e-9, err_msg=key)
+
+
+@needs_oracle
+@pytest.mark.slow
+def test_trained_maceles_off():
+    from ase.build import molecule
+
+    path = os.environ.get("TM_MACELES_OFF_MODEL")
+    if not path:
+        pytest.skip("set TM_MACELES_OFF_MODEL to the released MACELES-OFF small converted checkpoint")
+
+    original_dtype = torch.get_default_dtype()
+    torch.set_default_dtype(torch.float64)
+    try:
+        model = torch.load(path, map_location="cpu", weights_only=False).double().eval()
+        water = molecule("H2O")
+        box = water + water.copy()
+        box.positions[3:] += [2.2, 2.1, 2.2]
+        box.set_cell([[4.2, 0, 0], [0.17, 4.4, 0], [0.49, 0.2, 4.3]])
+        box.pbc = True
+        structures = [water, box]
+        expected = _oracle(model, structures)
+        result = compute_atoms(export_model(model), structures, node_energy=True)
+    finally:
+        torch.set_default_dtype(original_dtype)
+
+    for key, tol in (("energy", 1e-9), ("forces", 1e-9), ("latent_charges", 1e-10), ("les_energy", 1e-10)):
+        np.testing.assert_allclose(result[key], expected[key], rtol=0, atol=tol, err_msg=key)
+    np.testing.assert_allclose(result["stress"][1], expected["stress"][1], rtol=0, atol=1e-9)
+    np.testing.assert_allclose(result["node_energy"] - result["les_node_energy"], expected["node_energy"],
+                               rtol=0, atol=1e-9)
+    for per_atom, total in (("node_energy", "energy"), ("les_node_energy", "les_energy")):
+        split = np.split(result[per_atom], [len(water)])
+        np.testing.assert_allclose([a.sum() for a in split], result[total], rtol=0, atol=1e-9)
+    assert np.all(np.abs(expected["les_energy"]) > 1e-3)
 
 
 @needs_oracle

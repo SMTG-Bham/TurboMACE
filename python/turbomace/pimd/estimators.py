@@ -123,20 +123,32 @@ def bond_frame(tensors, positions, atom: int, bonded: int, plane=None, cell=None
         raise ValueError(f"tensors must be [frames, n, 3, 3] and positions [frames, n, 3], got {t.shape} and "
                          f"{x.shape}")
 
-    def vector(j):
-        d = x[:, j] - x[:, atom]
-        if cell is not None:
-            c = np.broadcast_to(np.asarray(cell, dtype=np.float64), (len(d), 3, 3))
-            f = np.einsum("fa,fab->fb", d, np.linalg.inv(c))
-            d = np.einsum("fa,fab->fb", f - np.round(f), c)
-        return d
+    sites = [bonded] if plane is None else [bonded, plane]
+    vectors = x[:, sites] - x[:, atom, None, :]
+    if cell is not None:
+        from ase.geometry import find_mic, minkowski_reduce
 
-    e1 = vector(bonded)
+        c = np.asarray(cell, dtype=np.float64)
+
+        def minimum_image(v, lattice):
+            if not np.isfinite(lattice).all() or np.linalg.matrix_rank(lattice) < 3:
+                raise ValueError("bond_frame requires a finite nonsingular periodic cell")
+            reduced, _ = minkowski_reduce(lattice)
+            return find_mic(v, reduced, pbc=True)[0]
+
+        if c.shape == (3, 3):
+            vectors = minimum_image(vectors.reshape(-1, 3), c).reshape(vectors.shape)
+        else:
+            cells = np.broadcast_to(c, (len(x), 3, 3))
+            for i, lattice in enumerate(cells):
+                vectors[i] = minimum_image(vectors[i], lattice)
+
+    e1 = vectors[:, 0]
     e1 = e1 / np.linalg.norm(e1, axis=1, keepdims=True)
     if plane is None:  # any perpendicular: the lab axis least aligned with the bond, made orthogonal to it
         u = np.eye(3)[np.argmin(np.abs(e1), axis=1)]
     else:
-        u = vector(plane)
+        u = vectors[:, 1]
     e2 = u - (u * e1).sum(1, keepdims=True) * e1
     e2 = e2 / np.linalg.norm(e2, axis=1, keepdims=True)
     R = np.stack([e1, e2, np.cross(e1, e2)], axis=1)  # rows are the frame's axes

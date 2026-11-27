@@ -68,8 +68,10 @@ void materialize(Lowered& lowered);
 void fuse_nl_gate(Lowered& lowered);
 
 // Read and lower a .tmace file. Throws std::runtime_error on a malformed file, a newer format version or an
-// op kind this reader does not know.
+// op kind this reader does not know. A non-null head selects one set of readouts before lowering;
+// an empty string selects the file's default. With nullptr the complete program is preserved.
 Lowered read(const std::string& path);
+Lowered read(const std::string& path, const char* head);
 
 template <class Engine>
 void add_ops(Engine& e, const Lowered& L) {

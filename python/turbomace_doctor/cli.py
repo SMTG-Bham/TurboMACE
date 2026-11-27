@@ -7,6 +7,7 @@ they work when ``import turbomace`` fails. The probes that load the extension ea
 from __future__ import annotations
 
 import argparse
+from contextlib import redirect_stdout
 import json
 import os
 import subprocess
@@ -43,19 +44,71 @@ def _tolerances(precision: str):
     return (1e-6, 1e-5) if precision == "fp64" else (2e-4, 2e-3)  # energy (relative), forces (relative to the largest)
 
 
-def _compare(res: Dict[str, Any], ref_e: float, ref_f, precision: str):
-    import numpy as np  # numpy is a hard dependency of turbomace
+def _compare(res, reference, natoms, precision):
+    import numpy as np
+    from ._probe import _output_array
 
     te, tf = _tolerances(precision)
-    f = np.asarray(res["forces"], dtype=np.float64)
-    rf = np.asarray(ref_f, dtype=np.float64)
-    de = abs(res["energy"] - ref_e) / max(1.0, abs(ref_e))
+    e = float(_output_array(res, "energy", ()))
+    ref_e = float(_output_array(reference, "energy", ()))
+    f = _output_array(res, "forces", (natoms, 3)).astype(np.float64, copy=False)
+    rf = _output_array(reference, "forces", (natoms, 3)).astype(np.float64, copy=False)
+    de = abs(e - ref_e) / max(1.0, abs(ref_e))
     df = float(np.abs(f - rf).max()) / max(1.0, float(np.abs(rf).max()))
     return de, df, de <= te and df <= tf
 
 
-def run_doctor(smoke: bool = True, timeout: float = 180.0) -> Dict[str, Any]:
+def _run_smoke_tests(report, check, timeout, require_smoke):
+    try:
+        with open(os.path.join(DATA, "doctor.json"), encoding="utf-8") as stream:
+            reference = json.load(stream)
+        natoms = len(reference["numbers"])
+        if not natoms:
+            raise ValueError("the smoke-test structure has no atoms")
+    except FileNotFoundError:
+        check("smoke", FAIL if require_smoke else SKIP, "the bundled doctor.json reference is missing")
+        return
+    except (OSError, KeyError, TypeError, ValueError) as exc:
+        check("smoke", FAIL, f"cannot read the bundled doctor.json reference: {exc}")
+        return
+
+    targets = [("cpu", "fp64"), ("cpu", "fp32")]
+    if report["extension"]["has_cuda"]:
+        targets += [("cuda", "fp64"), ("cuda", "fp32")]
+    if report.get("metal", {}).get("devices"):
+        targets.append(("metal", "fp32"))
+    if report.get("hip", {}).get("devices"):
+        targets += [("hip:0", "fp64"), ("hip:0", "fp32")]
+
+    against = "the stored mace-torch result"
+    for device, precision in targets:
+        name = f"smoke {device} {precision}"
+        result = _probe(["smoke", device, precision], timeout)
+        report["smoke"].append(dict(device=device, precision=precision, **result))
+        if result.get("status") != "ran":
+            headless = device == "cuda" and not report["gpus"]["devices"]
+            check(name, WARN if headless else FAIL, result.get("error") or result.get("detail") or "did not run")
+            continue
+        try:
+            de, df, good = _compare(result, reference, natoms, precision)
+            detail = (f"against {against}: relative energy error {de:.1e}, force error {df:.1e}; "
+                      f"first call {result['first_call_s']:.2f} s, second {result['second_call_s'] * 1e3:.1f} ms")
+        except (KeyError, TypeError, ValueError, OverflowError) as exc:
+            detail = f"invalid smoke-test result: {exc}"
+            report["smoke"][-1] = {"device": device, "precision": precision, "error": detail}
+            check(name, FAIL, detail)
+            continue
+        if not result.get("repeatable"):
+            detail += "; two calls gave different outputs"
+        check(name, OK if good else FAIL, detail)
+        if (device, precision) == ("cpu", "fp64") and good:
+            reference, against = result, "the CPU fp64 result"
+
+
+def run_doctor(smoke: bool = True, timeout: float = 180.0, *, require_smoke: bool = False) -> Dict[str, Any]:
     """Collect everything and return the report (``ok`` false if any check failed)."""
+    if require_smoke and not smoke:
+        raise ValueError("require_smoke requires smoke=True")
     checks: List[Dict[str, str]] = []
 
     def check(name: str, status: str, detail: str = "") -> None:
@@ -113,45 +166,30 @@ def run_doctor(smoke: bool = True, timeout: float = 180.0) -> Dict[str, Any]:
         check("cuda build", SKIP, "this installation has no CUDA backend")
     if ext["has_metal"]:
         check("metal build", OK, "built with Metal")
-    check("hip", SKIP if not ext["hip_module"] else OK,
-          "experimental HIP module present" if ext["hip_module"] else "no HIP module (opt-in build)")
-
-    smokes: List[Dict[str, Any]] = []
-    report["smoke"] = smokes
-    if smoke:
-        ref_path = os.path.join(DATA, "doctor.json")
-        if not os.path.exists(ref_path):
-            check("smoke", SKIP, "the smoke-test model is not in this installation")
+        metal = _probe(["metal"], timeout)
+        report["metal"] = metal
+        if "error" in metal:
+            check("metal device", FAIL, metal["error"])
+        elif metal["devices"]:
+            check("metal device", OK, ", ".join(metal["devices"]))
         else:
-            with open(ref_path) as f:
-                case = json.load(f)
-            cpu64 = _probe(["smoke", "cpu", "fp64"], timeout)
-            smokes.append(dict(device="cpu", precision="fp64", **cpu64))
-            if cpu64.get("status") != "ran":
-                check("smoke cpu fp64", FAIL, cpu64.get("error", cpu64.get("detail", "did not run")))
-            else:
-                de, df, good = _compare(cpu64, case["energy"], case["forces"], "fp64")
-                check("smoke cpu fp64", OK if good else FAIL,
-                      f"against the stored mace-torch result: energy {de:.1e} (relative), forces {df:.1e}; "
-                      f"first call {cpu64['first_call_s']:.2f} s, second {cpu64['second_call_s'] * 1e3:.1f} ms")
-                targets = [("cpu", "fp32")]
-                if ext["has_cuda"]:
-                    targets += [("cuda", "fp64"), ("cuda", "fp32")]
-                if ext["has_metal"]:
-                    targets += [("metal", "fp32")]
-                for dev, prec in targets:
-                    r = _probe(["smoke", dev, prec], timeout)
-                    smokes.append(dict(device=dev, precision=prec, **r))
-                    name = f"smoke {dev} {prec}"
-                    if r.get("status") != "ran":
-                        no_device = dev == "cuda" and not gpu["devices"]
-                        check(name, WARN if no_device else FAIL, r.get("error", r.get("detail", "did not run")))
-                        continue
-                    de, df, good = _compare(r, cpu64["energy"], cpu64["forces"], prec)
-                    check(name, OK if good else FAIL,
-                          f"against the CPU fp64 result: energy {de:.1e}, forces {df:.1e}; first call "
-                          f"{r['first_call_s']:.2f} s, second {r['second_call_s'] * 1e3:.1f} ms"
-                          + ("" if r.get("repeatable") else "; two calls gave different forces"))
+            check("metal device", WARN, "no Metal device visible")
+    if ext["hip_module"]:
+        hip = _probe(["hip"], timeout)
+        report["hip"] = hip
+        if "error" in hip:
+            check("hip", FAIL, hip["error"])
+        else:
+            devices = ", ".join(f"hip:{d['index']} {d['name']} ({d['architecture']}, wave{d['wave_size']})"
+                                for d in hip["devices"])
+            check("hip", OK if devices else WARN,
+                  f"HIP runtime {hip['runtime_version']}; " + (devices or "no AMD device visible"))
+    else:
+        check("hip", SKIP, "no HIP module (opt-in build)")
+
+    report["smoke"] = []
+    if smoke:
+        _run_smoke_tests(report, check, timeout, require_smoke)
     report["checks"] = checks
     report["ok"] = not any(c["status"] == FAIL for c in checks)
     return report
@@ -198,7 +236,53 @@ def _srtio3(n: int):
     return np.array(nums), pos, np.eye(3) * a * n
 
 
-def run_bench(model: str, cells: int, device: str, precision: str, repeats: int) -> Dict[str, Any]:
+def _check_bench_result(result, natoms):
+    """Validate the single periodic system before calculating parity errors or reporting timings."""
+    from ._probe import _output_array
+
+    try:
+        for key, expected in (("energy", (1,)), ("forces", (natoms, 3)), ("dE_dstrain", (1, 3, 3))):
+            _output_array(result, key, expected)
+    except (TypeError, ValueError) as exc:
+        raise SystemExit(f"benchmark {exc}") from exc
+
+
+def _bench_parity(checkpoint, atoms, tm, result, precision):
+    """Check the timed outputs against the matching checkpoint, once and outside the timed regions."""
+    import numpy as np
+
+    # Some optional dependencies print their startup banners to stdout, including during model loading.
+    with redirect_stdout(sys.stderr):
+        try:
+            import torch
+            from ase import Atoms
+            from mace.calculators import MACECalculator
+        except ImportError as exc:
+            raise SystemExit(f"--reference requires the TurboMACE export and ase extras ({exc})") from exc
+        reference = torch.load(checkpoint, map_location="cpu", weights_only=False)
+        head = tm.head
+        heads = list(getattr(reference, "heads", None) or ["Default"])
+        if head not in heads:
+            raise SystemExit(f"the benchmark model uses head {head!r}, but the reference has {heads}")
+        at = Atoms(numbers=atoms.numbers, positions=atoms.positions, cell=atoms.cell.array, pbc=atoms.pbc)
+        at.calc = MACECalculator(models=reference.double().eval(), device="cpu", default_dtype="float64", head=head,
+                                 model_type="PolarMACE" if tm.is_polar else "MACE")
+        energy = at.get_potential_energy()
+        forces = at.get_forces()
+        stress = at.get_stress(voigt=False)
+    errors = {
+        "energy_eV_per_atom": abs(float(np.sum(result["energy"]) - energy)) / len(at),
+        "max_force_eV_per_A": float(np.abs(result["forces"] - forces).max()),
+        "max_stress_eV_per_A3": float(np.abs(result["dE_dstrain"][0] / at.get_volume() - stress).max()),
+    }
+    # The precision-specific SrTiO3 fidelity gates of bench/plan/common.py.
+    limits = dict(zip(errors, (1e-6, 1e-6, 1e-6) if precision == "fp64" else (1e-3, 5e-3, 5e-4)))
+    return {"checkpoint": checkpoint, "device": "cpu", "precision": "fp64", "head": head,
+            "errors": errors, "limits": limits, "ok": all(err <= limits[k] for k, err in errors.items())}
+
+
+def run_bench(model: str, cells: int, device: str, precision: str, repeats: int,
+              reference: Optional[str] = None, head: Optional[str] = None) -> Dict[str, Any]:
     import numpy as np
 
     from turbomace import load
@@ -209,32 +293,44 @@ def run_bench(model: str, cells: int, device: str, precision: str, repeats: int)
     if device == "auto":
         from turbomace import _core
 
-        device = "cuda" if _core.has_cuda and info.gpus()["devices"] else "metal" if _core.has_metal else "cpu"
+        if _core.has_cuda and info.gpus()["devices"]:
+            device = "cuda"
+        elif _core.has_metal and precision == "fp32" and _core.metal_devices():
+            device = "metal"
+        else:
+            device = "cpu"
     if model.endswith(".model"):
         raise SystemExit("turbomace bench takes a .tmace file; export the mace-torch checkpoint first: "
                          "turbomace-export MODEL.model -o MODEL.tmace")
-    tm = load(model, device=device, precision=precision)
+    if reference is not None and not os.path.isfile(reference):
+        raise SystemExit(f"--reference requires a local mace-torch checkpoint file: {reference}")
+    tm = load(model, device=device, precision=precision, head=head)
     nums, pos, cell = _srtio3(cells)
     at = _Atoms(nums, pos, cell, [True] * 3)
     try:
-        g, _c, _p = build_graph([at], tm.r_max, tm.species_of)
+        g, graph_cells, graph_pbc = build_graph([at], tm.r_max, tm.species_of)
     except Exception as e:  # noqa: BLE001
         raise SystemExit(f"the model does not cover Sr, Ti and O: {e}")
-    tm.compute_graph(g, forces=True, virial=True)  # warm up: spline tables, kernels
+    tm.compute_graph(g, forces=True, virial=True, cells=graph_cells, pbc=graph_pbc)  # warm up: spline tables, kernels
     times = []
     for _ in range(max(1, repeats)):
         t = time.perf_counter()
-        res = tm.compute_graph(g, forces=True, virial=True)
+        res = tm.compute_graph(g, forces=True, virial=True, cells=graph_cells, pbc=graph_pbc)
         times.append(time.perf_counter() - t)
+    _check_bench_result(res, len(at))
     t_nl = []
     for _ in range(max(1, repeats)):
         t = time.perf_counter()
         build_graph([at], tm.r_max, tm.species_of)
         t_nl.append(time.perf_counter() - t)
-    return {"case": f"SrTiO3 {cells}x{cells}x{cells}", "atoms": len(at), "edges": int(g.sender.size), "device": device,
-            "precision": precision, "engine_ms": 1e3 * float(np.median(times)), "engine_ms_min": 1e3 * min(times),
-            "neighbour_list_ms": 1e3 * float(np.median(t_nl)), "energy": float(np.sum(res["energy"])),
-            "repeats": len(times)}
+    report = {
+        "case": f"SrTiO3 {cells}x{cells}x{cells}", "atoms": len(at), "edges": int(g.sender.size), "device": device,
+        "precision": precision, "head": tm.head, "engine_ms": 1e3 * float(np.median(times)), "engine_ms_min": 1e3 * min(times),
+        "neighbour_list_ms": 1e3 * float(np.median(t_nl)), "energy": float(np.sum(res["energy"])), "repeats": len(times),
+    }
+    if reference is not None:
+        report["parity"] = _bench_parity(reference, at, tm, res, precision)
+    return report
 
 
 # ---------------------------------------------------------------------------------------------------- main
@@ -245,7 +341,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     v.add_argument("--json", action="store_true", help="machine-readable output")
     d = sub.add_parser("doctor", help="check the installation: backends, devices, runtimes and a parity smoke test")
     d.add_argument("--json", action="store_true", help="machine-readable output, for bug reports")
-    d.add_argument("--no-smoke", action="store_true", help="skip the smoke tests (do not load the extension)")
+    smoke = d.add_mutually_exclusive_group()
+    smoke.add_argument("--no-smoke", action="store_true", help="probe available runtimes and devices without loading a model")
+    smoke.add_argument("--require-smoke", action="store_true", help="fail if the bundled parity test is missing")
     d.add_argument("--timeout", type=float, default=180.0, help="seconds allowed to each probe (default 180)")
     b = sub.add_parser("bench", help="time the engine on a SrTiO3 supercell with a model you provide")
     b.add_argument("model", help="a .tmace file (MACE-OMAT-0 medium for comparable numbers)")
@@ -253,6 +351,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     b.add_argument("--device", default="auto", choices=["auto", "cpu", "cuda", "metal"])
     b.add_argument("--precision", default="fp32", choices=["fp32", "fp64"])
     b.add_argument("--repeats", type=int, default=10)
+    b.add_argument("--head", help="evaluate this named head of the exported model")
+    b.add_argument("--reference", metavar="CHECKPOINT", help="check energy, forces and stress against the trusted local "
+                   "mace-torch checkpoint used to export MODEL, in fp64 on CPU")
     b.add_argument("--json", action="store_true")
     a = p.parse_args(argv)
     if a.cmd == "version":
@@ -260,17 +361,22 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(json.dumps(prov, indent=2) if a.json else info.describe(prov))
         return 0 if prov.get("installed") else 1
     if a.cmd == "doctor":
-        rep = run_doctor(smoke=not a.no_smoke, timeout=a.timeout)
+        rep = run_doctor(smoke=not a.no_smoke, timeout=a.timeout, require_smoke=a.require_smoke)
         print(json.dumps(rep, indent=2) if a.json else format_report(rep))
         return 0 if rep["ok"] else 1
-    res = run_bench(a.model, a.cells, a.device, a.precision, a.repeats)
+    res = run_bench(a.model, a.cells, a.device, a.precision, a.repeats, a.reference, a.head)
     if a.json:
         print(json.dumps(res, indent=2))
     else:
         print(f"{res['case']}: {res['atoms']} atoms, {res['edges']} edges, {res['device']} {res['precision']}: "
               f"engine {res['engine_ms']:.2f} ms per call (best {res['engine_ms_min']:.2f}), neighbour list "
               f"{res['neighbour_list_ms']:.2f} ms, median of {res['repeats']}")
-    return 0
+        if "parity" in res:
+            check = res["parity"]
+            print(f"mace-torch CPU fp64 parity {'passed' if check['ok'] else 'FAILED'} (head {check['head']})")
+            for name, error in check["errors"].items():
+                print(f"  {name}: {error:.3g} (limit {check['limits'][name]:.3g})")
+    return 0 if "parity" not in res or res["parity"]["ok"] else 1
 
 
 if __name__ == "__main__":

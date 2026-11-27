@@ -332,6 +332,62 @@ batch is split into chunks of at most `max_atoms` atoms (by default chosen from 
 a chunk that runs out of memory is retried at half the size). Results do not depend on the chunking
 beyond rounding.
 
+## Scan continuous composition on the CPU
+
+`AlchemicalReference` evaluates one structure with shared or site-specific fractions of candidate elements at the sites
+of a chosen element. It uses the frozen weights of a single-head, two-interaction MACE or ScaleShiftMACE program.
+
+```python
+from turbomace.program import Program
+from turbomace.reference import AlchemicalReference
+
+scan = AlchemicalReference(Program.load("model.tmace"), atoms,
+                           reference_element="Sr", candidates=["Sr", "Ba"])
+pure = scan.compute([1.0, 0.0])
+mixture = scan.compute([0.7, 0.3])
+dE_dx = mixture["dE_dlambda"][1] - mixture["dE_dlambda"][0]  # Sr(1-x)Ba(x), in eV
+```
+
+For two Sr sites, a matrix sets their compositions independently. Rows follow the original atom order.
+For example, `scan.compute([[1.0, 0.0], [0.25, 0.75]])` leaves the first Sr site pure and assigns
+75% Ba to the second. Each row sums to one. `dE_dlambda` has the same shape as the input.
+
+The constructor copies the geometry and prepares its neighbour list. The returned `energy` is in eV, `forces` has one row per
+physical atom in eV/Å, and `stress` is a 3 × 3 tensor in eV/Å³ (zero for cells with no volume).
+`dE_dlambda` contains the partial derivative with respect to each input fraction, before imposing the
+sum constraint. Prepare a new instance after changing the positions or cell.
+
+Each compositional state gets a copy of every mixed site. Copies in the same state interact with each
+other and with the ordinary atoms. The state fraction weights messages from copies to ordinary atoms and
+the energies of the mixed copies. A vector gives one state per candidate, with all mixed sites changing
+species together. For a matrix, each assignment of candidates to sites is a joint state whose fraction
+is the product of the corresponding row entries. Even equal rows therefore describe independently
+occupied sites. The first matrix evaluation prepares the expanded graph and later fraction updates reuse it.
+With K candidates and M mixed sites, the matrix form requires K<sup>M</sup> states. It defaults to a limit
+of 256. Set `max_joint_states` on the constructor to choose a limit that fits the available memory.
+
+The calculation runs in float64 using the CPU reference executor and supports Agnesi distance transforms.
+For MACE's `RealAgnosticDensityInteractionBlock` and `RealAgnosticDensityResidualInteractionBlock`,
+the same edge fraction weights both the message and the learned edge density. Each receiver divides its
+summed message by one plus its summed weighted density. `RealAgnosticResidualNonLinearInteractionBlock`
+also uses the sender and receiver species in its radial networks. Its denominator is
+`alpha + beta * summed_weighted_density`, with the checkpoint's learned coefficients. The residual
+and gate operate on the resulting node features. For models with ZBL pair repulsion, the two
+directed halves of a physical pair together contribute its repulsive energy weighted by the state's
+fraction. Ordinary–ordinary pairs retain their full weight. Attention, auxiliary embeddings and
+long-range models are outside the current scope.
+[Nam, Peng and Gómez-Bombarelli, equations 4–7 and 14](https://arxiv.org/html/2404.10746v3).
+
+On a five-atom SrTiO₃ cell (3.905 Å cubic lattice, positions rattled by 0.02 Å, seed 0), the fp64
+CPU reference reproduced both pure Sr and Ba endpoints of MACE-OMAT-0 medium within 1.5e-14 eV,
+9e-15 eV/Å and 3e-16 eV/Å³ of mace-torch. At 35% Ba, the energy, physical forces and stress
+agreed with independently weighted mace-torch interactions and pure-state ZBL contributions within
+8e-15 eV, 4e-15 eV/Å and 9e-16 eV/Å³. The derivative for transferring Sr fraction to Ba was
+0.443187741 eV, within 1e-9 eV of central differences with a fraction step of 1e-5.
+To reproduce, set `TM_OMAT_MODEL` to the released raw checkpoint and run
+`pytest tests/parity/test_alchemical.py -k trained_omat`. Set `TM_OMAT_TMACE` to reuse its existing
+export. [MACE-OMAT-0 checkpoint release](https://github.com/ACEsuit/mace-foundations/releases/tag/mace_omat_0)
+
 ## A committee of models
 
 `turbomace.Committee` evaluates several models on the same structures (#547), for example a fine-tuned committee

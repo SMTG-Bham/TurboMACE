@@ -35,6 +35,10 @@ offset rebuild savings, so compare full-step time before enabling the option. Se
 
 ## Backend qualification notes
 
+Run `python -m pytest -q tests/qualification/test_torchsim_skin.py -m cuda` to check NPT and variable-cell
+relaxation with forced autobatching. Set `TM_TORCHSIM_QUAL_STEPS` to extend the six-step CUDA cases. On CPU
+the same tests check the cached forces and configurational pressure against a freshly built graph at every step.
+
 For HIP topology-upload #218, the initial measured pair and strict124 pass. The minimal candidate-before-baseline warmed graph/ASE confirmation also passes; compare the merged #271 source against the exact changed HostEngine on one otherwise idle MI210. Record small/medium graph, full compute and ASE timing; profile neighbor construction, validation, graph work, H2D, inference and readback separately. Count copies and report device-owned/Torch/host memory scopes; verify version/geometry/features/output/error/path transitions. Keep raw reports ignored, and retain only changes with measured whole-call benefit and the unchanged 3% gate.
 
 For resident ROCm autograd (#251), measure energy/force forward and forward-plus-backward separately,
@@ -588,15 +592,16 @@ change that touches the arena, time the small cases over many fresh processes wi
 the #283 baseline (`baselines/icelake-cpu-controlled-2026-11/manifest.json`) was recorded before #297 and still lists
 the 40-atom cases.
 
-**Environment checks.** Every CPU worker records `environment_check` (and the report a `controlled` flag): threads
+**Environment checks.** Linux CPU workers record `environment_check` (and the report a `controlled` flag): threads
 above 1 with `OMP_PROC_BIND` unset or false, or `OMP_PLACES` unset; more threads than allowed CPUs; no
 restriction to part of the node (no `numactl`/`taskset`) for a case that needs less than half of it; and other
 processes using more than half a core, measured from the node's `/proc/stat` busy time minus the worker's own CPU
 time, over 0.5 s before the timed calls and over the timed calls themselves. (The 1-minute load average is recorded
-but does not decide: it still holds the previous case's threads when cases run back to back.) These are flags, not
-failures: `bench.suite run --require-controlled` fails the run, and `compare --require-controlled`,
-`REQUIRE_CONTROLLED=1` or `cpu_gate.py --require-controlled` make such a case incomparable. A report from a shared
-node is therefore recognisable as one.
+but does not decide: it still holds the previous case's threads when cases run back to back.) A controlled
+report needs successful pinning and load checks for every measured case, including every interleaved round.
+`bench.suite run --require-controlled` fails when that evidence is missing or a check reports a problem.
+`compare --require-controlled`, `REQUIRE_CONTROLLED=1` and `cpu_gate.py --require-controlled` make such cases
+incomparable. Ordinary comparisons remain available for historical reports and platforms without these checks.
 
 `TM_BENCH_ENGINE_ROOT` (the checkout whose git revision and build provenance are recorded) is how one harness
 measures two builds so that their reports carry the same runner hash; `TM_BENCH_VALIDATE=repeat` skips the accuracy
@@ -699,17 +704,60 @@ python -m bench.compare_serial --model my.model --sizes 64,216,512,1000,2000 \
 mace-torch through torch-sim's `MaceTorchSimModel` (the baseline: speedups are multiples of batched mace-torch;
 `--baseline mace-serial` gives multiples of serial mace-torch), compared with `turbomace-torchsim`,
 TurboMACE's native batched `compute([atoms, ...])` (`turbomace-batch`) and serial loops of both.
+Each successful comparison records the largest energy difference per atom, force-component difference
+in eV/Å and stress-component difference in eV/Å³ over the unperturbed batch. Each output must contain
+one energy and stress tensor per cell and one three-component force per atom.
 
 ```bash
 python -m bench.compare_batched --sizes 8,64,216 --batches 1,2,4,8,16,32
 python -m bench.compare_batched --device gpu --sizes 64 --batches 1,8,64,256 --metric atom-steps --plot bench/results/batched.png
 ```
 
+To measure capacity over 100 consecutive NVE steps with a configured cluster package, run
+
+```bash
+python -m bench.plan.capacity --package tm --md-steps 100 --out C1-md-tm.jsonl
+```
+
+Each fresh probe draws Maxwell–Boltzmann momenta at 300 K with seed 0, evaluates the initial forces,
+and takes 100 velocity-Verlet steps of 0.5 fs in the fixed cell. It checks energy, forces and stress
+at the initial configuration and every new position. A passing probe therefore has 101 evaluations.
+`md_steps_completed` counts full integration steps. `failed_step` is zero for the initial evaluation
+and one-based during integration. Failures outside the trajectory have no step number. The MD
+atom-steps/s measurement includes integration and validation after the initial evaluation.
+`ms_per_call` measures the final E/F/S evaluation. Use bounds from the same workload when resuming
+with `--known-ok` or `--known-bad`. The default capacity workload remains three jittered calls.
+As the search grows, it advances the requested size even when two requests map to the same supercell.
+If the search reaches `--max-atoms` before finding an allocation failure, the largest measured size is a
+lower bound on capacity.
+
 The simulation benchmarks use `MD(model, ...).run(structures, ...)` and
 `Relaxation(model, ...).run(structures, ...)`; their CLI options are unchanged. Configuration settings belong
 in the constructor, while temperature, steps, relaxation tolerance and result/statistics controls belong in
 `run()`. Reusing a configuration starts independent dynamics or optimiser history. Refactor qualification
 reports are under `bench/baselines/simulation-objects-2026-11/`.
+
+For a small correctness check on Apple Silicon, run both native backends with the bundled model:
+
+```sh
+OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 python -m pytest -q \
+    tests/test_simulation_objects.py -k native_simulation_object_reuse -o junit_family=xunit1 \
+    --junitxml=bench/baselines/simulation-objects-2026-11/macos-native-reuse.xml
+```
+
+The two CPU cases use fp64 and the two Metal cases use fp32 for force evaluation. At this small
+batch size the default Metal driver keeps its integration or optimiser state on the host.
+Each reused driver runs a different-sized structure before evaluating a three-step, nine-atom batch.
+The check compares final energies, forces and positions with a fresh driver, re-evaluates the final
+structures with fp64 CPU forces,
+and checks MD trajectories and per-run counters. The XML records the backend, precision, host,
+PyTorch version and counters. A full macOS result has four passing cases. A build without Metal
+skips the two Metal cases. Timing comparisons continue to use the archived benchmark workloads above.
+
+The MD and relaxation comparison drivers warm each measured engine before starting its clock. Torch-sim runs an
+untimed force evaluation on the same adapter and synchronises CUDA. ASE evaluates forces on the same calculator
+and clears its cached properties, so the first timed configuration is evaluated again. Warm-up covers every
+element in the timed set. Earlier archived driver timings can include cold reference engines (#496).
 
 **Relaxation** (`bench/compare_relax.py`): `turbomace.relax` against torch-sim's `optimize` driving `TorchSimModel`, using
 torch-sim's public API only. Both use the same model, optimiser (FIRE, L-BFGS and BFGS; torch-sim has no FIRE 2.0 or
@@ -755,11 +803,24 @@ only runs the first `--slow-count` structures; speedups compare seconds per stru
 - **`sweep_md`** (MgO supercells of 8-1728 atoms, `--large` for 4096-13824): seconds per structure per 1000 steps and
   atom-steps/s for `turbomace`, `turbomace-torchsim`, `mace-torchsim`, `turbomace-ase` and `mace-ase`, plus
   `turbomace` variants: `--max-atoms`, `--log-interval`, `--skin` and `--serial` (one structure at a time).
-- **`diagnose_md_thermostat`**: mean temperature per structure and pooled, per composition, centre-of-mass energy and
-  net force, for Bussi and Langevin over several `tau`, time steps, run lengths and supercells. It tells a thermostat
-  error from structures that are still releasing energy.
+- `diagnose_md_thermostat` reports temperatures, centre-of-mass energy and net force for Bussi and Langevin.
+  It bins each walker's kinetic energy by the deciles of its canonical distribution using the degrees of freedom
+  for that run. It also reports autocorrelation-adjusted kinetic and potential energy samples per wall second
+  over the second half of each run. This estimate uses equally spaced frames and requires at least two
+  from each walker. For a short CPU check, use
+  `python -m bench.diagnose_md_thermostat --device cpu --count 4 --case 'no fix_com' --max-steps 30 --output smoke.json`.
+  Use a longer equilibrated run to assess the distribution.
 - `sbatch --account=<project> --export=ALL,TM_ENV=<python env> scripts/cluster/md_gpu.slurm` runs the MD tests and both scripts
   on an A100 at fp64 and fp32 (`TM_ENV`: an environment with torch, ase, mace-torch, torch-sim and TurboMACE).
+
+For repeated A100 comparisons, set `TM_BENCH_REPEATS` in the Slurm export for
+`md_gpu.slurm`, `relax_gpu.slurm` or `relax_sweep.slurm`. For example, submit
+`sbatch --account=<project> --export=ALL,TM_ENV=<python env>,TM_BENCH_REPEATS=3 scripts/cluster/md_gpu.slurm`
+on an idle allocation with enough wall time for three runs. Setup and enabled tests run once. Each repeat
+starts a fresh driver process. A single run keeps its usual filename. Multiple runs create
+`bench/results/<workload>-<job-id>/<workload>-<job-id>-r1.json`, `-r2.json` and so on.
+A new submission with the same workload and job ID stops if that directory already exists.
+Archive the raw files and their manifest, then use `python -m bench.repeat_stats` for their median and spread.
 
 **Publishing results** (`bench/report.py`): archive the JSONs of a set of runs with a `manifest.json` in
 `bench/baselines/<set>/` (see `bench/baselines/README.md`), then `python -m bench.report --set <dir>` regenerates
@@ -786,7 +847,8 @@ Notes for reading the numbers:
   and the GPU speedups are TurboMACE-on-Metal over mace-torch-on-CPU. Of the symmetrix builds, only Symmetrix-XL built from
   source on macOS has a Metal backend (`symmetrix:gpu`; keep it in its own virtual environment with TurboMACE built into
   it, as in `bench/baselines/m1max-2026-11-17/`).
-* symmetrix needs its Python package and `symmetrix_extract_mace` (the script extracts and caches the JSON model). Its
+* symmetrix needs its Python package and `symmetrix_extract_mace`. The comparison caches each successful JSON
+  export by checkpoint contents, requested elements, extractor contents and package versions. Its
   fast kernels are compiled at run time with `$CXX`; Apple clang cannot compile them, so a Homebrew `g++` is used
   when `CXX` is unset. Set `--threads` to match across tools.
 * The TurboMACE tools each get their own engine so that one tool's systems do not evict another's cached neighbour

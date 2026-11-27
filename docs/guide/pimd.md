@@ -161,8 +161,10 @@ with four contracted beads and 12.5 ms with one. The separately averaged potenti
 the reported sampling uncertainties. A paired RTX 4080 SUPER comparison on four 1 ps walkers resolved
 increases of 0.246 ± 0.024 and 0.308 ± 0.063 meV per molecule in centroid-virial kinetic energy with
 four and one D3 beads respectively (95% intervals). The corresponding potentials agreed within the
-paired uncertainty. The largest RMS change among the three intermolecular RDFs was 0.0063. The example `examples/pimd/dispersion_contraction.py` accepts
-`--model`, `--device` and `--steps`.
+paired uncertainty. The largest RMS change among the three intermolecular RDFs was 0.0063.
+Run `python -m bench.pimd contraction --summarize bench/baselines/pimd-rtx4080s-2026-11-20/water-contraction.json`
+to calculate the speedups and the paired mean and standard error for each energy and RDF bin from the archived
+walkers. New equilibrium runs that include the `full` case save these comparisons under `case_minus_full`.
 
 A fixed-path comparison measures the direct change in forces and estimators at identical
 coordinates. Three new 32-water paths used 40 classical preparation steps and eight base-model
@@ -789,6 +791,23 @@ r.delta_f, r.error, r.quantum_excess
   trapped sites of different stiffness. Each argument may also be a group of interchangeable sites.
   A group's substitution partition ratio is the mean of its site ratios. `r.site_substitution(indices)`
   returns the corresponding free energy and its correlated error. The water example uses one group per phase.
+- **Isotope exchange acceptance (#528).** To estimate how often a proposed exchange would succeed,
+  pass two assignments that swap the masses of two atoms of the same element to
+  `isotope_fep(..., initial_masses=m0, masses=m1, method="both")`. Both `r.sc.swap_acceptance()` and
+  `r.td.swap_acceptance()` return the mean Metropolis acceptance and its correlation-aware error on
+  the saved equilibrium paths at `m0`. TD keeps bead coordinates fixed. SC rescales each isotope's
+  internal path about its centroid by the square root of its old-to-new mass ratio. This preserves
+  its spring action and requires evaluating the displaced paths' potential energy. For two free sites
+  the combined coordinate Jacobian is one. With `reweight="ti"` the average includes the
+  sampling-mass fourth-order weights. Use equilibrium paths sampled with the mass assignments reversed
+  to measure the reverse probability. These diagnostics analyze saved frames without attempting moves during MD.
+
+  A 300 K harmonic check used 2,048 independent draws per assignment at 16 beads and two sites with
+  stiffnesses 1 and 4 eV/Å². With masses of 1 and 2 amu, TD accepted a heavy isotope moving from the
+  soft site to the stiff site with probability 0.0402 ± 0.0037 and the reverse with 0.0172 ± 0.0024.
+  SC gave 0.9992 ± 0.0002 and 0.4275 ± 0.0039. For forward and reverse acceptances `a` and `b`,
+  detailed balance gives the equilibrium heavy occupation at the stiff site as `a / (a + b)`.
+  The SC estimate was 0.700 versus the exact finite-bead harmonic value 0.6997.
 - **Fourth-order direct isotope estimators (#528).** Set `reweight="ti"` with either `method="td"` or
   `method="sc"` on an unconstrained, full-bead Trotter run. The Takahashi–Imada potential contributes
   the bead-mean of the squared forces divided by the corresponding isotope masses, multiplied by
@@ -836,6 +855,12 @@ python examples/pimd/water_fractionation.py --device cuda --precision fp32 --met
 python examples/pimd/water_fractionation.py --device cuda --precision fp32 --method both \
   --mass-ti-points 3 --molecules 4 --replicas 2 --gas-replicas 2 --beads 32 --steps 1024 --interval 16 --equilibration 240
 ```
+
+For production, add `--run-dir fractionation-P32 --checkpoint-interval 500` and repeat the
+same command after an interruption. The directory holds the prepared liquid geometry, separate
+gas and liquid checkpoints for FEP and mass integration, and each completed phase's FEP estimates
+in `gas-fep.npz` or `liquid-fep.npz`. The archives include the Kish effective frame counts and
+free-energy uncertainties. Use a separate directory for each bead count and sampling length.
 
 ## RPMD and TRPMD
 
@@ -1143,6 +1168,9 @@ r.k, r.crossover, r.path          # A/fs here (per unit reactant density); 1/fs 
   converges and exceeds the harmonic transition-state rate several-fold.
 - Pass `initial_path=r.path` to continue a cyclic instanton to another temperature or bead count. The previous
   path is interpolated periodically in imaginary time.
+- For both rates and splittings, use isolated structures or a nonsingular cell periodic in all three directions.
+  The structures must use the same resolved masses and model inputs, such as charge, spin, external field,
+  head and embedding features. A single `masses` argument can set the masses for both structures.
 
 ### Ground-state tunnelling splitting
 
@@ -1206,6 +1234,11 @@ from the newest checkpoint and continues to `steps`. Pass a larger `steps` to ex
   barostat). A barostat run's checkpoint keeps its cells and the last strain derivative. The run length and
   output intervals may change. An Eco run continues on the frequency tables saved in its checkpoint; it does not
   fit them again.
+- New checkpoints also record the resolved dispersion correction and the input supplied to the potential for each
+  walker, including D4 charge, polar charge, spin and field, head selection and embedding features. Version 1
+  recorded both models and their inputs for contracted runs. For other version-1 runs, restart checks the energy
+  and forces of every surviving bead and any saved strain derivative at the checkpoint geometry before appending
+  output. This checks agreement at the saved geometry only. Resume a legacy run with its original model settings.
 - **Crash safety:** checkpoints are written atomically. A step directory is complete before `latest` points to
   it, so a crash leaves the previous checkpoint in force.
 - **Frames on disk:** with `trajectory_interval`, each walker's frames (positions, radii of gyration, per-atom
@@ -1232,7 +1265,12 @@ A free-energy profile along a CV of the centroids is a **centroid PMF**. For a n
 general from the profile of the same CV measured bead by bead.
 
 `DistanceRestraint(i, j, at, kappa)` is a harmonic restraint on one centroid distance (0-based atoms; one `at`
-per walker gives umbrella windows) evaluated on the device. `PlumedBias` drives PLUMED:
+per walker gives umbrella windows) evaluated on the device. With `pbc=True`, it uses the shortest periodic
+centroid separation in each walker's current cell for both the bias and exchange acceptance. For skewed cells,
+setup reduces the lattice basis once. Isotropic barostat moves preserve that basis, and exchange partners
+have the same cell shape. A skew-cell run with this restraint needs a new checkpoint directory if its
+previous trajectory used the older fractional-rounding convention. Orthogonal-cell runs resume normally.
+`PlumedBias` drives PLUMED:
 
 ```python
 from turbomace.pimd import PlumedBias

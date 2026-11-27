@@ -183,6 +183,24 @@ def test_mesh_converges_to_the_direct_sum():
     assert errors[-1, 2] < 1e-4 * np.abs(reference["stress"]).max()
 
 
+def test_mesh_spreading_keeps_at_most_one_rank_vector_per_atom_and_site():
+    atoms = _atoms()  # four elements, with overlapping stencils and repeated hydrogen sites
+    model = FourierD3(parameters=PBE, mesh=(8, 9, 10), order=6)
+    sites_per_atom = model.order ** 3
+    spread_rows = len(atoms) * sites_per_atom
+    saved_sizes = []
+
+    def record(tensor):
+        if tensor.is_floating_point() and (tensor.shape[:1] == (spread_rows,)
+                                           or tensor.shape[:2] == (len(atoms), sites_per_atom)):
+            saved_sizes.append(tensor.numel())
+        return tensor
+
+    with torch.autograd.graph.saved_tensors_hooks(record, lambda tensor: tensor):
+        model.compute(atoms, forces=True, stress=True)
+    assert max(saved_sizes, default=0) <= spread_rows * model.info["rank"]
+
+
 # ------------------------------------------------------------------------------------- finite differences
 @pytest.mark.parametrize("kwargs", [dict(summation="direct", k_cut=K_REF), dict(mesh=24, order=6)],
                          ids=["direct", "mesh"])
@@ -218,6 +236,74 @@ def test_forces_and_stress_match_finite_differences(kwargs):
 
 
 # ------------------------------------------------------------------------------------- configuration and refusals
+def test_mesh_spacing_configuration():
+    model = FourierD3(parameters=PBE, mesh_spacing=1.65)
+    cell = np.array([[6.1, 0, 0], [4.1, 5.3, 0], [1, 3.5, 8.2]])
+    assert model._mesh_for(6, cell) == (4, 5, 6)
+    assert model._mesh_for(6, 0.5 * cell) == (4, 4, 4)
+    for options in (dict(mesh=8, mesh_spacing=1), dict(summation="direct", mesh_spacing=1),
+                    dict(mesh_spacing=0), dict(mesh_spacing=np.nan)):
+        with pytest.raises(ValueError, match="mesh_spacing"):
+            FourierD3(parameters=PBE, **options)
+
+
+def test_mesh_spacing_matches_an_explicit_mesh():
+    atoms = _atoms()
+    atoms.set_cell([[6.1, 0, 0], [4.1, 5.3, 0], [1, 3.5, 8.2]], scale_atoms=True)
+    model = FourierD3(parameters=PBE, mesh_spacing=1.65)
+    resolved = model.compute(atoms)
+    assert model.info["mesh"] == (4, 5, 6)
+    fixed = FourierD3(parameters=PBE, mesh=(4, 5, 6)).compute(atoms)
+    for quantity in ("energy", "forces", "stress"):
+        np.testing.assert_array_equal(resolved[quantity], fixed[quantity])
+
+
+def test_coordination_skin_matches_fresh_graph_through_motion_and_strain():
+    atoms = Atoms("OHN", positions=[[0, 0, 0], [5.9375, 0, 0], [4., .5, 0]], cell=[8., 7., 6.], pbc=True)
+    options = dict(parameters=PBE, cn_cutoff=2., mesh=(8, 8, 8))
+    cached, fresh = FourierD3(**options, skin=.5), FourierD3(**options)
+
+    def compare(rebuild):
+        a, b = cached.compute(atoms), fresh.compute(atoms)
+        assert cached.info["cn_rebuilt"] == rebuild
+        for key in ("energy", "forces", "stress"):
+            np.testing.assert_allclose(a[key], b[key], rtol=1e-11, atol=1e-12)
+
+    compare(True)
+    atoms.positions[1, 0] = 6.  # the periodic O-H distance is exactly the cutoff
+    compare(False)
+    atoms.positions[1, 0] += .0625
+    compare(False)
+    atoms.set_cell([[8., .04, 0], [0., 7., 0], [0., 0., 6.]], scale_atoms=True)
+    compare(False)
+    atoms.positions[1, 0] += .5
+    compare(True)
+    atoms.numbers[2] = 9
+    compare(True)
+
+
+def test_coordination_cutoff_must_exceed_scaled_oxygen_pair_radius():
+    tables = _decompose((8,), 1e-4, 0)[0]
+    pair_radius = 2 * float(np.asarray(tables["rcov"])[0]) * BOHR
+    atoms = Atoms("O2", positions=[[0, 0, 0], [1.4, 0, 0]], cell=[5., 6., 7.], pbc=True)
+    for cutoff in (1.4, pair_radius):
+        model = FourierD3(parameters=PBE, cn_cutoff=cutoff, mesh=8)
+        with pytest.raises(ValueError, match="cn_cutoff=.*must exceed the largest D3-scaled pair radius"):
+            model.compute(atoms)
+
+    # Retain both directed edges across the cutoff as if they were stored in a skin.
+    cutoff = pair_radius + 0.1
+    model = FourierD3(parameters=PBE, cn_cutoff=cutoff)
+    graph = (torch.tensor([0, 1]), torch.tensor([1, 0]), torch.zeros((2, 3), dtype=torch.float64))
+    for r in (cutoff - 1e-5, cutoff, cutoff + 1e-5):
+        pos = torch.tensor([[0., 0., 0.], [r, 0., 0.]], dtype=torch.float64, requires_grad=True)
+        cn = model.coordination_numbers(pos, torch.zeros((3, 3), dtype=pos.dtype),
+                                        torch.zeros(2, dtype=torch.long), graph, tables)
+        grad, = torch.autograd.grad(cn.sum(), pos)
+        torch.testing.assert_close(cn, torch.zeros_like(cn), rtol=0, atol=1e-12)
+        torch.testing.assert_close(grad, torch.zeros_like(grad), rtol=0, atol=1e-12)
+
+
 def test_refusals_options_and_diagnostics():
     atoms = _atoms()
     model = FourierD3(method="pbe", mesh=16)
@@ -238,7 +324,5 @@ def test_refusals_options_and_diagnostics():
                 dict(method="pbe", cn_cutoff=0), dict(method="pbe", device="mps"), dict(method="pbe", k_cut=-1.0)):
         with pytest.raises(ValueError):
             FourierD3(**bad)
-    assert FourierD3(method="pbe")._mesh_for(100) == (16,) * 3
-    assert FourierD3(method="pbe")._mesh_for(1000) == (32,) * 3
-    assert FourierD3(method="pbe")._mesh_for(10000) == (64,) * 3
-    assert FourierD3(method="pbe")._mesh_for(50000) == (128,) * 3
+    for count, size in ((100, 16), (1000, 32), (10000, 64), (50000, 128)):
+        assert FourierD3(method="pbe")._mesh_for(count, atoms.cell.array) == (size,) * 3

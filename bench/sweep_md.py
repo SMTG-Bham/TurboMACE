@@ -72,7 +72,7 @@ def main(argv=None):
     import numpy as np
     import torch
 
-    from bench.compare_common import environment, load_mace_model, table, write_json
+    from bench.compare_common import environment, load_mace_model, table, warmup_ase, warmup_torchsim, write_json
     from bench.md_common import ase_dynamics, torchsim_md_options, turbomace_ensemble
     from bench.compare_relax import model_factory
     from bench.sweep_relax import structures_of
@@ -102,6 +102,7 @@ def main(argv=None):
         import torch_sim as ts
 
         kw = torchsim_md_options(args.ensemble, args.timestep, args.friction, args.tau)
+        warmup_torchsim(model, structs)
         t = time.perf_counter()
         ts.integrate(structs, model, n_steps=args.steps, temperature=args.temperature,
                      autobatcher=dev == "cuda", **kw)
@@ -111,6 +112,7 @@ def main(argv=None):
     def ase_loop(structs, calc):
         from ase.md.velocitydistribution import MaxwellBoltzmannDistribution
 
+        warmup_ase(calc, structs)
         t = time.perf_counter()
         for i, a in enumerate(structs):
             b = a.copy()
@@ -124,7 +126,7 @@ def main(argv=None):
 
     def add(base, tool, wall, count, **extra):
         per = wall / count * 1000 / args.steps
-        rows.append({**base, "tool": tool, "count": count, "s_per_structure_1000": per, "wall_s": round(wall, 2),
+        rows.append({**base, "tool": tool, "count": count, "s_per_structure_1000": per, "wall_s": wall,
                      "atom_steps_per_s": round(base["atoms"] * count * args.steps / wall), **extra})
 
     def run_other(tool, fn, base, count):
@@ -143,10 +145,7 @@ def main(argv=None):
 
     for size in sizes:
         count = max(1, min(args.max_count, args.total_atoms // size))
-        structs = structures_of(size, count, args.seed)
-        if elements and not {8, 12} <= set(elements):  # e.g. a synthetic model: its own elements on MgO sites
-            for a in structs:
-                a.numbers = np.where(a.numbers == 12, elements[0], elements[1 % len(elements)])
+        structs = structures_of(size, count, args.seed, elements)
         n = len(structs[0])
         base = {"atoms": n}
         print(f"\n== {n} atoms x {count} structures")

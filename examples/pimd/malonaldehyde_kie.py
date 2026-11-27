@@ -28,12 +28,14 @@ resume from the window checkpoints. Use separate directories for each bead count
 
     python examples/pimd/malonaldehyde_kie.py --method umbrella --beads 64 --run-dir malon-64
     python examples/pimd/malonaldehyde_kie.py --method umbrella --beads 96 --run-dir malon-96
+    python examples/pimd/malonaldehyde_kie.py --method saved-umbrella --run-dir malon-64 --discard 500 --until 1200
 
 Vary the basin limit and bin width and check the neighbouring windows' overlap, heavy effective sample
 counts and stability over independent replicas and increasing sampling times.
 """
 
 import time
+from bisect import bisect_left
 
 import numpy as np
 
@@ -67,7 +69,7 @@ def relaxed(model, xi=None, fmax=0.005):
 
 
 def umbrella_rate(args, model, target_masses, barrier, discard):
-    from turbomace.pimd import PILE, UmbrellaWindows, umbrella, umbrella_isotope_effect
+    from turbomace.pimd import PILE, UmbrellaWindows, umbrella
 
     # Distinct walker IDs give each replica its own noise stream. Keep replicas of each centre together.
     nodes = np.linspace(args.x_reactant, 0., args.points)
@@ -78,10 +80,16 @@ def umbrella_rate(args, model, target_masses, barrier, discard):
     umbrella(structures, model, windows, beads=args.beads, temperature=args.temperature, steps=args.steps,
              timestep=args.timestep, thermostat=PILE(tau=50.), init="classical", seed=args.seed,
              isotope_masses=target_masses, checkpoint_interval=args.checkpoint_interval, max_atoms=args.max_atoms)
+    report_windows(args, windows, discard)
+
+
+def report_windows(args, windows, discard):
+    from turbomace.pimd import umbrella_isotope_effect
+
     # The basin extends from x_reactant through the left half of the dividing bin.
     width = -args.x_reactant / (args.basin_bins + .5)
     edges = width * (np.arange(-args.basin_bins, 2) - .5)
-    result = umbrella_isotope_effect(windows, edges, barrier=0., discard=discard, n_bootstrap=args.bootstrap,
+    result = umbrella_isotope_effect(windows, edges, barrier=0., discard=discard, until=args.until, n_bootstrap=args.bootstrap,
                                      seed=args.seed)
     print(f"Umbrella k_QTST(H)/k_QTST(D) = {result.ratio:.3f} +/- {result.error:.3f}, "
           f"flux ratio {result.prefactor:.3f}, activation shift {1000 * result.barrier_shift:.2f} meV")
@@ -89,8 +97,10 @@ def umbrella_rate(args, model, target_masses, barrier, discard):
           f"Dividing bin spans {-width/2:g} to {width/2:g} A.")
     print(f"Disconnected bootstrap draws: {result.bootstrap_disconnected}/{result.bootstrap_draws}")
     # Sum each walker's overlap probabilities over all replicas of the neighbouring centre.
-    overlap = result.overlap.reshape(args.points, args.replicas, args.points, args.replicas).sum(-1).mean(1)
-    print("Adjacent-centre overlap (increasing xi):", np.round(overlap.diagonal(1), 3))
+    centres = np.unique(windows.centres)
+    overlap = [result.overlap[np.ix_(windows.centres == a, windows.centres == b)].sum(1).mean()
+               for a, b in zip(centres[:-1], centres[1:])]
+    print("Adjacent-centre overlap (increasing xi):", np.round(overlap, 3))
     print("   xi (A)   F_H (meV)   F_D (meV)   heavy effective samples")
     for x, h, d, ess in zip(result.grid, result.light_pmf, result.heavy_pmf, result.heavy_effective_samples):
         print(f"  {x:7.3f}   {1000*h:9.2f}   {1000*d:9.2f}   {ess:8.1f}")
@@ -98,7 +108,7 @@ def umbrella_rate(args, model, target_masses, barrier, discard):
 
 def main():
     p = parser(__doc__.splitlines()[0], steps=4000)
-    p.add_argument("--method", choices=["constrained", "umbrella"], default="constrained")
+    p.add_argument("--method", choices=["constrained", "umbrella", "saved-umbrella"], default="constrained")
     p.add_argument("--shooting-steps", type=int, default=None,
                    help="optional paired RPMD shots per barrier replica, in timesteps")
     p.add_argument("--beads", type=int, default=32)
@@ -106,7 +116,8 @@ def main():
     p.add_argument("--timestep", type=float, default=0.25, help="fs")
     p.add_argument("--points", type=int, default=13, help="grid nodes from the reactant's wall to the barrier")
     p.add_argument("--replicas", type=int, default=4, help="walkers per node")
-    p.add_argument("--x-reactant", type=float, default=-1.2, help="the grid's end inside the reactant's wall (A)")
+    p.add_argument("--x-reactant", type=float, help="the grid's end inside the reactant's wall (A), default "
+                   "-1.2 for sampling or the lowest recorded window centre for saved analysis")
     p.add_argument("--run-dir", default=None, help="checkpoint directory (resumes the sampling)")
     p.add_argument("--seed", type=int, default=1)
     p.add_argument("--max-atoms", type=int, help="atom budget per force microbatch")
@@ -116,21 +127,46 @@ def main():
     umb.add_argument("--kappa", type=float, default=6., help="window spring constant (eV/A^2)")
     umb.add_argument("--basin-bins", type=int, default=24, help="number of full bins before the dividing bin")
     umb.add_argument("--bootstrap", type=int, default=100, help="paired block bootstrap draws")
+    umb.add_argument("--until", type=float, help="last time to include in the umbrella analysis (fs)")
     umb.add_argument("--checkpoint-interval", type=int, default=500, help="steps between window checkpoints")
     args = p.parse_args()
-    if args.method == "umbrella" and args.run_dir is None:
-        p.error("umbrella sampling requires --run-dir to save window trajectories and checkpoints")
-    if args.method == "umbrella" and args.shooting_steps is not None:
+    if args.method != "constrained" and args.run_dir is None:
+        p.error("umbrella workflows require --run-dir for the saved windows")
+    if args.method != "constrained" and args.shooting_steps is not None:
         p.error("--shooting-steps requires the constrained method")
-    if args.method == "umbrella" and (not np.isfinite(args.x_reactant) or args.x_reactant >= 0):
+    if args.method == "saved-umbrella":
+        from turbomace.pimd import UmbrellaWindows
+
+        if args.discard is None:
+            p.error("supply --discard in fs to select equilibrated saved frames")
+        windows = UmbrellaWindows.load(args.run_dir)
+        if args.x_reactant is None:
+            args.x_reactant = windows.centres.min()
+    elif args.x_reactant is None:
+        args.x_reactant = -1.2
+    if args.method != "constrained" and (not np.isfinite(args.x_reactant) or args.x_reactant >= 0):
         p.error("the bound reactant for the umbrella windows needs a finite negative --x-reactant")
-    if args.method == "umbrella" and args.bootstrap < 0:
+    if args.method != "constrained" and args.bootstrap < 0:
         p.error("--bootstrap must be nonnegative")
     if args.points < 2 or args.replicas < 1 or args.basin_bins < 1 or args.stride < 1:
         p.error("use at least two nodes and positive replicas, bins and stride")
+    if args.method == "saved-umbrella":
+        report_windows(args, windows, args.discard)
+        return
+    if args.method == "constrained" and args.until is not None:
+        p.error("--until selects frames in an umbrella analysis")
+    if not np.isfinite(args.timestep) or args.timestep <= 0:
+        p.error("--timestep must be finite and positive")
     discard = min(500., .25 * args.steps * args.timestep) if args.discard is None else args.discard
     if not 0 <= discard <= (args.steps // args.stride) * args.stride * args.timestep:
         p.error("--discard must leave at least one saved frame")
+    if args.until is not None:
+        if not np.isfinite(args.until) or args.until < discard:
+            p.error("--until must be finite and at least --discard")
+        saved_steps = range(0, args.steps + 1, args.stride)
+        first = bisect_left(saved_steps, discard, key=lambda step: step * args.timestep)
+        if saved_steps[first] * args.timestep > args.until:
+            p.error("no saved umbrella frames in the requested time range")
 
     from turbomace import units
     from turbomace.pimd import PILE, DistanceCV, kinetic_isotope_effect

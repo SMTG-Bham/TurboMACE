@@ -120,6 +120,27 @@ def test_contraction_to_all_beads_reproduces_the_full_model():
     assert out[0].config["contraction"]["beads"] == 8
 
 
+def test_equilibrium_report_pairs_walkers_for_uncertainty():
+    from examples.pimd.dispersion_contraction import paired_comparisons
+
+    def sample(value, **identity):
+        return dict(potential_meV_per_molecule=value, kinetic_cv_meV_per_molecule=2 * value,
+                    rdf={"OO": [0.0, value]}, **identity)
+
+    runs = dict(full=dict(ms_per_step=6, samples=[sample(10), sample(30)]),
+                four=dict(ms_per_step=2, samples=[sample(35, walker=1), sample(11, walker=0)]))
+    result = paired_comparisons(runs)["four"]
+    assert result["speedup"] == 3
+    assert result["potential_meV_per_molecule"] == dict(mean=3.0, sem=pytest.approx(2.0))
+    np.testing.assert_allclose(result["rdf"]["OO"]["sem"], [0., 2.])
+    runs["four"]["samples"].pop()
+    with pytest.raises(ValueError, match="same walkers"):
+        paired_comparisons(runs)
+    runs["full"]["samples"].pop(0)
+    runs["full"]["samples"][0]["walker"] = 1
+    assert paired_comparisons(runs)["four"]["kinetic_cv_meV_per_molecule"] == dict(mean=10.0, sem=None)
+
+
 def test_fixed_path_screen_matches_analytic_centroid_contraction():
     from examples.pimd.dispersion_contraction import screen_path
 

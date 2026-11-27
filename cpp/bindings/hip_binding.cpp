@@ -2,8 +2,13 @@
 #include <nanobind/stl/string.h>
 
 #include "turbomace/hip_runtime.hpp"
+#include "turbomace_build_info.h"
 #include "../src/hip/hip_errors.hpp"
 #include "../src/hip/hip_memory.hpp"
+
+// Read by turbomace version even when the host cannot load the ROCm libraries.
+extern "C" __attribute__((visibility("default"), used)) const char tm_hip_build_info_marker[] =
+    "TURBOMACE_BUILD_INFO_BEGIN" TM_BUILD_INFO_JSON "TURBOMACE_BUILD_INFO_END";
 
 namespace nb = nanobind;
 namespace hip = turbomace::hip_backend;

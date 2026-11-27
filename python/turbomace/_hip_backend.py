@@ -19,7 +19,8 @@ def _import_torch_first():
     if "torch" in sys.modules:
         return
     try:
-        if find_spec("torch") is not None:
+        # A CPU-only wheel has no native HIP module. Report its absence without loading PyTorch.
+        if find_spec("turbomace._hip") is not None and find_spec("torch") is not None:
             import_module("torch")
     except Exception:  # noqa: BLE001 - optional; host-array HIP inference does not need Torch
         pass
@@ -75,7 +76,7 @@ def initialize_loaded_torch():
     Do not import Torch for host-array users or require a ROCm Torch installation.
     """
     torch = sys.modules.get("torch")
-    if torch is not None and getattr(torch.version, "hip", None):
+    if torch is not None and getattr(torch.version, "hip", None) and find_spec("turbomace._hip") is not None:
         torch.cuda.init()
 
 

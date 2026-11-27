@@ -45,10 +45,23 @@ options (CUDA toolkit and architectures, Metal, HIP, OpenMP, dispersion, the CPU
 against). It works when `import turbomace` fails, and warns when the extension files disagree with each other or with
 the Python sources (a stale build). `turbomace doctor` also loads the extension, in a subprocess per backend, and
 evaluates a small bundled model on each: the CPU in float64 against a stored mace-torch result, and the other backends
-and precisions against the CPU float64 result. It exits with 1 if a check fails; a missing GPU on a CUDA build is a
-warning, a GPU that gives a wrong answer is a failure. `turbomace bench MODEL.tmace` times the engine on a SrTiO3
+and precisions against the CPU float64 result. With HIP installed, the report includes the native runtime
+version and every visible AMD device's logical index, name and gfx architecture. Doctor tests `hip:0` in
+fp64 and fp32. An accelerator build with no visible device reports a warning. A broken HIP runtime,
+failed Metal or HIP device enumeration, or a failed smoke test on a visible device gives exit status 1.
+`--no-smoke` still probes the installed runtimes and devices. The wheel installation test runs
+`turbomace doctor --require-smoke` so that missing bundled test data fails the build. Both evaluations
+of the bundled model must return a finite energy per structure and three finite force components per atom.
+`turbomace bench --device auto` selects Metal when a device is visible and the requested precision is fp32.
+`turbomace bench MODEL.tmace` times the engine on a SrTiO3
 supercell with a model you give it (`--cells 4` is 320 atoms; use MACE-OMAT-0 medium for numbers comparable with
-{doc}`../performance`); it downloads nothing.
+{doc}`../performance`); it downloads nothing. Add `--reference MODEL.model` to compare the timed outputs with
+the corresponding trusted local mace-torch checkpoint (requires the `export` and `ase` extras). The reference
+runs once on the CPU in fp64 with the same structure and model head. For a multihead file, `--head NAME`
+selects the head for both evaluators. The JSON report records the timed head. The benchmark checks the
+dimensions and finiteness of its final energy, forces and virial before reporting. The report gives the absolute energy error
+per atom, maximum force and stress component errors, and the limits for the timed precision. A failed parity
+check exits with status 1. Use `--json` for machine-readable results.
 
 The older one-liner still works:
 
@@ -82,7 +95,8 @@ second or two; later calls are fast. See {doc}`../faq`.
 
 `TURBOMACE_HIP=ON` builds an experimental, separate `turbomace._hip` extension on Linux with an AMD
 HIP-Clang toolchain, hipBLAS and hipCUB. Set explicit `CMAKE_HIP_ARCHITECTURES` values; the build does not choose
-a GPU target automatically. The default is `OFF`, and ordinary builds do not discover or link ROCm.
+a GPU target automatically. After installation, `turbomace version --json` reads the HIP compiler, HIP package
+version and compiled gfx targets from the installed binaries, including on machines with no AMD device. The default is `OFF`, and ordinary builds do not discover or link ROCm.
 
 The experimental engine implements generic host-array inference in fp64/fp32 with spline/exact radial
 evaluation. Its synthetic-model numerical suite passed on ARCHER2 MI210 (`gfx90a`, wave64, ROCm 6.3.4)
