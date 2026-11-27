@@ -332,6 +332,35 @@ batch is split into chunks of at most `max_atoms` atoms (by default chosen from 
 a chunk that runs out of memory is retried at half the size). Results do not depend on the chunking
 beyond rounding.
 
+## Scan continuous composition on the CPU
+
+`AlchemicalReference` evaluates one structure with a shared mixture of candidate elements at every site of a
+chosen element. It uses the frozen weights of a single-head, two-interaction MACE or ScaleShiftMACE program.
+
+```python
+from turbomace.program import Program
+from turbomace.reference import AlchemicalReference
+
+scan = AlchemicalReference(Program.load("model.tmace"), atoms,
+                           reference_element="Sr", candidates=["Sr", "Ba"])
+pure = scan.compute([1.0, 0.0])
+mixture = scan.compute([0.7, 0.3])
+dE_dx = mixture["dE_dlambda"][1] - mixture["dE_dlambda"][0]  # Sr(1-x)Ba(x), in eV
+```
+
+The constructor copies the geometry and prepares its graph. Each `compute` call accepts one nonnegative fraction
+per candidate in the order given, summing to one. The returned `energy` is in eV, `forces` has one row per
+physical atom in eV/Å, and `stress` is a 3 × 3 tensor in eV/Å³ (zero for cells with no volume).
+`dE_dlambda` contains the partial derivative with respect to each shared fraction, before imposing the
+sum constraint. Prepare a new instance after changing the positions or cell.
+
+The graph gives each candidate a copy of every mixed site. Copies in the same compositional state interact,
+and all interact with the ordinary atoms. Fractions weight messages from copies to ordinary atoms and weight
+the final atomic energies. The calculation runs in float64 using the CPU reference executor and supports
+Agnesi distance transforms. Site-specific fractions, density-normalised interactions, ZBL, attention, auxiliary
+embeddings and long-range models are outside its current scope.
+[Nam, Peng and Gómez-Bombarelli, equations 4–7 and 14](https://arxiv.org/html/2404.10746v3).
+
 ## A committee of models
 
 `turbomace.Committee` evaluates several models on the same structures (#547), for example a fine-tuned committee
