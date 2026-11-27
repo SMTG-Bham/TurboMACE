@@ -361,7 +361,11 @@ the rows of the atoms the constraints touch (`C x 3` instead of `N x 3`; bonds s
 change rank are handled the same way, because the rows travel by atom id). It applies when no constraint reads every
 atom (not with `FixCom` or `FixSymmetry`), and it is not bit-identical in general (the tolerance of the velocity
 projection is relative to the field's root mean square over all rows), so it stays off by default; in the
-two-rank tests it gave the same trajectory as the gathered exchange to the last bit. With `DistributedAtoms` input, the structure the
+two-rank tests it gave the same trajectory as the gathered exchange to the last bit. It does not make runs faster:
+on two A100 with NCCL one `N x 3` float64 all-reduce takes 0.12 ms at 3000 atoms and 0.42 ms at a million, and
+with 8 constrained atoms in 31929 the step took 73.4 ms sparse against 73.7 ms gathered; the time of a constraint
+call is the bond solver's own fixed cost (about 5 ms per call with SHAKE/RATTLE), not the exchange
+(`bench/domain/constraints_dd.py`, `allreduce_rows.py`, #514). With `DistributedAtoms` input, the structure the
 constraints bind to (numbers, masses, positions, cell) is gathered from the ranks once at the start (#430); the
 default `"auto"` finds no ASE constraints there, so pass them explicitly.
 

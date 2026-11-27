@@ -1631,7 +1631,7 @@ class TurboMACE:
     @_hip_serialized
     def compute(self, atoms_list, forces: bool = True, stress: bool = True,
                 node_energy: bool = False, max_atoms: Optional[int] = None, skin: float = 0.0,
-                atom_virial: bool = False):
+                atom_virial: bool = False, response: bool = False):
         """Evaluate energies, forces and stresses of one or several ``ase.Atoms``.
 
         A neighbour list within ``r_max`` is built for every structure (honouring its cell and
@@ -1679,12 +1679,22 @@ class TurboMACE:
         atom_virial : bool, optional
             Also return per-atom virials (default ``False``; CPU and CUDA models without polar terms or dispersion,
             #477).
+        response : bool, optional
+            Polar models only (default ``False``, #545): also return the field response, by central finite
+            differences in the external field (six extra evaluations of the batch): ``"becs"``, ``"polarizability"``
+            and ``"polarization"`` (see :mod:`turbomace.response` for definitions, units and the polarisation branch).
 
         Returns
         -------
         dict of str to numpy.ndarray or float
             For a single ``Atoms`` object the batch axis is dropped from ``"energy"`` and
             ``"stress"``. For a list or tuple of ``B`` structures with ``N`` atoms in total:
+
+            ``"becs"``, ``"polarizability"``, ``"polarization"``
+                Only with ``response=True``: Born effective charges ``(N, 3, 3)``, ``Z[i, a, b] = dF_{i,b}/dE_a``
+                (e), polarisability ``(B, 3, 3)`` (``(3, 3)`` for a single structure), ``dmu_a/dE_b``
+                (e Angstrom^2/V) and the polarisation ``(B, 3)`` (e/Angstrom^2; ``nan`` unless periodic in all
+                three directions).
 
             ``"energy"``
                 Shape ``(B,)`` (scalar for a single structure), eV.
@@ -1735,6 +1745,12 @@ class TurboMACE:
         from .neighbors import build_graph
 
         atoms_list, single = _atoms_sequence(atoms_list)
+        if response:
+            from .response import compute_with_response
+
+            return compute_with_response(self, atoms_list, single, forces=forces, stress=stress,
+                                         node_energy=node_energy, max_atoms=max_atoms, skin=skin,
+                                         atom_virial=atom_virial)
         if atom_virial:
             self._check_atom_virial()  # before any neighbour list is built
         if skin:

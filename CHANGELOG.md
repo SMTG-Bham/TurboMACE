@@ -9,6 +9,7 @@ driver, BLAS, OpenMP threads, dispersion, the NVRTC library and kernel-cache dir
 (a bundled seeded model, CPU float64 against a stored mace-torch result, the other backends against it), exit code 1 on a
 failed check. `turbomace bench MODEL.tmace` times the engine on a SrTiO3 supercell. CUDA wheels, PyPI publishing and a
 GPU-wheel installer are not part of this (open on the issue). No `TM_*` switches; the engines are unchanged.
+Unreleased (#545). Field response of polar models (part A; MACEField models, part B, are not done). `compute(atoms, response=True)` returns Born effective charges `becs` `(N, 3, 3)` (`dF_{i,b}/dE_a`), `polarizability` (`dmu_a/dE_b`) and `polarization` (`mu/V`, periodic cells, unwrapped positions) by central finite differences in the external field (six more evaluations; step 1e-3 V/A in fp64, 1e-2 in fp32); the ASE calculator returns `becs` and `polarizability`; `VibrationResult.get_ir_intensities(becs)` gives IR intensities. Against mace-torch's autograd through `external_field` to 1e-6 of the magnitudes (synthetic fp64 models, step 2e-5), the BEC sum rule holds to rounding. No `TM_*` switch, no change to the engines. The polarisation branch convention and the non-variational difference between `dF/dE` and `dmu/dr` are in the polar guide.
 
 Unreleased (#554): polar models in LAMMPS `pair_style turbomace` on the CPU and Metal, in open and slab boxes, and with an
 external field. New keyword `efield EX EY EZ` (V/Angstrom, as `compute` takes it) for polar models. The box's boundary
