@@ -88,6 +88,48 @@ void TM_SFX(tm_cpu_report)(void* engine, const TmLammpsCpu& s) {
   std::fwrite(line.data(), 1, line.size(), stderr);
 }
 
+// A polar (long-range) model on one rank (#554): the ghosts are folded onto their owners, so the engine runs an
+// ordinary structure of the owned atoms (cell, pbc, charge, spin and field as compute(atoms) takes them) and the
+// long-range sums need no halo. Forces on the ghost rows are zero; the virial is the engine's dE/dstrain.
+void TM_SFX(tm_cpu_run_polar)(void* engine, TmLammpsCpu& s, int64_t nlocal, int64_t nghost, int64_t E,
+                              const double* x, const int32_t* species, const int32_t* sender,
+                              const int32_t* receiver, const tm_halo_spec* halo, int64_t version,
+                              const double* cell, const double* pbc, double charge, double spin,
+                              const double* field, double* node_energy, double* forces, double* virial) {
+  auto& e = *static_cast<TmCpuEngine*>(engine);
+  const int64_t N = nlocal + nghost;
+  if (N <= 0) return;
+  if (version != s.version || N != s.n_rows || E != s.n_edges) {  // a new neighbour list or atoms
+    s.version = -1;
+    tm_fold_graph(halo, s.send_off, s.recv_off, s.n_self, s.n_peers, nlocal, nghost, E, sender, receiver,
+                  "CPU engine with a polar model", s.fold_owner, s.fold_sender, s.fold_system, s.fold_shifts);
+    s.fold_shifts_prev.clear();
+    s.version = version;
+    s.n_rows = N;
+    s.n_edges = E;
+    ++s.fold_version;
+  }
+  tm_fold_shifts(s.fold_sender, E, x, sender, s.fold_shifts);
+  if (s.fold_shifts != s.fold_shifts_prev) {  // the box moved the images: the engine takes new shifts
+    s.fold_shifts_prev = s.fold_shifts;
+    ++s.fold_version;
+  }
+  std::fill(forces + 3 * nlocal, forces + 3 * N, 0.0);
+  if (nlocal == 0) {
+    if (virial) std::fill(virial, virial + 9, 0.0);
+    return;
+  }
+  e.set_system_inputs(1, cell, pbc, &charge, &spin, field);
+  double energy = 0.0, vir[9] = {0};
+  s.node_e.resize(size_t(nlocal));
+  static const int32_t none = 0;
+  e.compute(nlocal, E, 1, x, species, s.fold_system.data(), E ? s.fold_sender.data() : &none,
+            E ? receiver : &none, s.fold_shifts.data(), s.fold_version, true, virial != nullptr, &energy, forces, vir,
+            s.node_e.data());
+  std::copy(s.node_e.begin(), s.node_e.begin() + nlocal, node_energy);
+  if (virial) std::copy(vir, vir + 9, virial);
+}
+
 // Host arrays throughout; the engine's own halo buffers go to the exchange directly (no staging).
 void TM_SFX(tm_cpu_run)(void* engine, TmLammpsCpu& s, int64_t nlocal, int64_t nghost, int64_t E, const double* x,
                         const int32_t* species, const int32_t* sender, const int32_t* receiver,

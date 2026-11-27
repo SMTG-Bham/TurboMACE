@@ -140,9 +140,11 @@ run 0
         assert np.abs(-s.sum(0) / atoms.get_volume() - p).max() < 1e-9 * max(1.0, np.abs(p).max()), n
 
 
-def _polar_case(tmp_path):
-    """A polar model (fp64 export), a periodic polar crystal with its charge and spin (no field), its LAMMPS data
-    file, and the structure as LAMMPS reads it back (rotated to LAMMPS's cell, positions as written)."""
+def _polar_case(tmp_path, kind="crystal"):
+    """A polar model (fp64 export), a polar structure with its charge and spin (no field), its LAMMPS data file, and
+    the structure as LAMMPS reads it back (rotated to LAMMPS's cell, positions as written). kind: "crystal" (fully
+    periodic, 64 atoms), "slab" (periodic in x and y, 32 atoms, vacuum along z) or "molecule" (open, 4 atoms in a
+    box with vacuum)."""
     import torch
     from ase.data import atomic_numbers
     from ase.io import read, write
@@ -161,15 +163,27 @@ def _polar_case(tmp_path):
         pytest.skip(f"polar model unavailable ({exc})")
     from support.polar_cases import structures, with_inputs
 
-    base = with_inputs(structures())[3]
-    atoms = base * (2, 2, 2)
+    cases = with_inputs(structures())
+    if kind == "crystal":
+        base = cases[3]
+        atoms, pbc = base * (2, 2, 2), (True, True, True)
+    elif kind == "slab":
+        base = cases[2]
+        atoms, pbc = base * (2, 2, 1), (True, True, False)
+        atoms.pbc = pbc
+        atoms.center(vacuum=5.0, axis=2)  # the rattled atoms stay inside LAMMPS's fixed z boundaries
+    else:
+        base = cases[1]
+        atoms, pbc = base.copy(), (False, False, False)
+        atoms.set_cell([0.0, 0.0, 0.0])
+        atoms.center(vacuum=8.0)
     path = str(tmp_path / "polar.tmace")
     program.save(path)
     order = sorted(set(atoms.get_chemical_symbols()), key=lambda s: atomic_numbers[s])
     write(tmp_path / "data.lmp", atoms, format="lammps-data", specorder=order, masses=True)
     seen = read(tmp_path / "data.lmp", format="lammps-data", atom_style="atomic",
                 Z_of_type={i + 1: atomic_numbers[s] for i, s in enumerate(order)})
-    seen.pbc = True
+    seen.pbc = pbc
     seen.info.update(total_charge=base.info["total_charge"], total_spin=base.info["total_spin"],
                      external_field=[0.0, 0.0, 0.0])
     return path, order, seen
@@ -224,9 +238,8 @@ run 0
 
 
 def test_lammps_polar_keywords_on_the_cpu(tmp_path, model_path):
-    """What the CPU plugin decides for polar models (#511): a polar model is refused with device cpu (the CPU engine
-    has no long-range sums over ranks), charge and spin are refused for a model that is not polar, and a spin
-    multiplicity below 1 is refused."""
+    """What the plugin decides for the polar keywords (#511, #554): charge, spin and efield are refused for a model
+    that is not polar, a spin multiplicity below 1 is refused, and efield needs three values."""
     PLUGIN, RUN, extra = lammps_variant("cpu")
     from ase.io import write
 
@@ -248,42 +261,98 @@ run 0
         return rc, [l for l in log.splitlines() if "ERROR" in l], log
 
     for data, model, keywords, elements, message in (
-            ("data.lmp", path, "charge 2.0", " ".join(order), "run on CUDA only"),
-            ("plain.lmp", model_path(), "charge 1.0", "H C O", "charge and spin apply to polar models"),
+            ("plain.lmp", model_path(), "charge 1.0", "H C O", "apply to polar models"),
+            ("plain.lmp", model_path(), "efield 0 0 0.1", "H C O", "apply to polar models"),
+            ("data.lmp", path, "efield 0 0.1", " ".join(order), "efield needs three values"),
+            ("data.lmp", path, "spin 0.5", " ".join(order), "spin is a multiplicity, at least 1"),
             ("plain.lmp", model_path(), "spin 0.5", "H C O", "spin is a multiplicity, at least 1")):
         rc, errors, log = run(data, model, keywords, elements)
         assert rc != 0 and any(message in l for l in errors), (keywords, errors or log[-3000:])
 
 
-def test_lammps_polar_model_needs_cuda_and_a_periodic_box(tmp_path):
-    """Polar models run on the CUDA engine only (the CPU engine has no long-range sums over ranks; the CPU plugin's
-    refusal is test_lammps_polar_keywords_on_the_cpu) and in a box periodic in all three directions (the real-space
-    sums of open and slab boxes need every atom on every rank)."""
-    PLUGIN, RUN, extra = lammps_variant("staged")
-    from ase.io import write
+_BOUNDARY = {"crystal": "p p p", "slab": "p p f", "molecule": "f f f"}
 
-    path, order, atoms = _polar_case(tmp_path)
-    box = atoms.copy()  # an orthorhombic box with vacuum, so LAMMPS takes it with a non-periodic boundary
-    box.pbc = False
-    box.set_cell([0.0, 0.0, 0.0])
-    box.center(vacuum=8.0)
-    write(tmp_path / "box.lmp", box, format="lammps-data", specorder=order, masses=True)
 
-    def script(boundary, data, more):
-        return f"""units metal
+@pytest.mark.parametrize("field", [None, (0.02, -0.01, 0.03)], ids=["nofield", "field"])
+@pytest.mark.parametrize("kind", ["crystal", "slab", "molecule"])
+@pytest.mark.parametrize("variant", ["plain", "cpu"])
+def test_lammps_polar_boxes_and_field_match_turbomace(tmp_path, variant, kind, field):
+    """#554: a polar model in pair_style turbomace in a periodic, slab (p p f) and open (f f f) box, with and without
+    an `efield` keyword (V/Angstrom), on the CUDA and the CPU engine: total and per-atom energies and forces equal
+    turbomace.compute on the same structure (its pbc from the boundary, the charge, spin and field as atoms.info), and
+    the fully periodic pressure too. Open and slab boxes and the CPU engine run on one rank; the periodic box on
+    CUDA also on two."""
+    PLUGIN, RUN, extra = lammps_variant(variant)
+    from support.lammps_helpers import BAR
+    from turbomace import load
+
+    path, order, atoms = _polar_case(tmp_path, kind)
+    q, spin = atoms.info["total_charge"], atoms.info["total_spin"]
+    atoms.info["external_field"] = list(field or (0.0, 0.0, 0.0))
+    tm = load(path, device=reference_device(variant), precision="fp64")
+    ref = tm.compute(atoms)
+    if field:
+        still = atoms.copy()
+        still.info["external_field"] = [0.0, 0.0, 0.0]
+        assert abs(tm.compute(still)["energy"] - ref["energy"]) > 1e-6  # the keyword matters
+    E, F, S = float(np.sum(ref["energy"])), np.asarray(ref["forces"]), np.asarray(ref["stress"]).reshape(3, 3)
+    p_ref = -np.array([S[0, 0], S[1, 1], S[2, 2], S[0, 1], S[0, 2], S[1, 2]]) * BAR
+    keywords = f"charge {q} spin {spin}" + (f" efield {field[0]} {field[1]} {field[2]}" if field else "")
+    for n in (1, 2) if kind == "crystal" and variant == "plain" else (1,):
+        out = run_lammps(tmp_path, n, f"""units metal
 atom_style atomic
-boundary {boundary}
+boundary {_BOUNDARY[kind]}
 atom_modify map array
-read_data {data}
+read_data data.lmp
 plugin load {PLUGIN}
-pair_style turbomace {path} precision fp64 charge 2.0 {more}
+pair_style turbomace {path} precision fp64 {keywords} {extra}
 pair_coeff * * {' '.join(order)}
+compute vir all pressure NULL virial
+compute pe all pe/atom
+compute pesum all reduce sum c_pe
+thermo_style custom step pe c_vir[1] c_vir[2] c_vir[3] c_vir[4] c_vir[5] c_vir[6] c_pesum
+thermo_modify format float %.15g
+dump d all custom 1 f.dump id fx fy fz
+dump_modify d sort id format float %.15g
 run 0
-"""
+""", RUN)
+        vals = [float(v) for v in thermo_row(out, "Step")]
+        fl = np.loadtxt(tmp_path / "f.dump", skiprows=9)
+        fl = fl[np.argsort(fl[:, 0]), 1:4]
+        se, sf = max(1.0, abs(E) / len(atoms)), max(1.0, np.abs(F).max())
+        assert abs(vals[1] - E) / len(atoms) < 1e-10 * se, (n, vals[1], E)
+        assert abs(vals[8] - E) / len(atoms) < 1e-10 * se, (n, "per-atom energies", vals[8], E)
+        assert np.abs(fl - F).max() < 1e-9 * sf, (n, np.abs(fl - F).max(), sf)
+        if kind == "crystal":
+            dp = np.abs(np.array(vals[2:8]) - p_ref).max()
+            assert dp < max(1e-6, 1e-9 * np.abs(p_ref).max()), (n, dp, np.abs(p_ref).max())
 
-    rc, log = run_lammps(tmp_path, 1, script("p p f", "box.lmp", extra), RUN, check=False)
+
+@pytest.mark.parametrize("case", ["cpu_two_ranks", "slab_two_ranks", "no_per_atom_virials"])
+def test_lammps_polar_refusals(tmp_path, case):
+    """#554: what stays refused. The CPU engine runs a polar model on one rank, an open or slab box too on CUDA (their
+    long-range sums need every atom on the rank), and a polar model has no per-atom virials."""
+    variant = "cpu" if case != "slab_two_ranks" else "staged"
+    PLUGIN, RUN, extra = lammps_variant(variant)
+    kind = "slab" if case == "slab_two_ranks" else "crystal"
+    path, order, atoms = _polar_case(tmp_path, kind)
+    ranks = 1 if case == "no_per_atom_virials" else 2
+    more = ("compute s all stress/atom NULL virial\ndump d all custom 1 s.dump id c_s[1]\n"
+            if case == "no_per_atom_virials" else "")
+    script = f"""units metal
+atom_style atomic
+boundary {_BOUNDARY[kind]}
+atom_modify map array
+read_data data.lmp
+plugin load {PLUGIN}
+pair_style turbomace {path} precision fp64 charge 0.0 spin 1.0 {extra}
+pair_coeff * * {' '.join(order)}
+{more}run 0
+"""
+    rc, log = run_lammps(tmp_path, ranks, script, RUN, check=False)
     errors = [l for l in log.splitlines() if "ERROR" in l]
-    assert rc != 0 and any("periodic in all three directions" in l for l in errors), errors or log[-3000:]
+    message = "per-atom virials are not available for polar models" if case == "no_per_atom_virials" else "run on one MPI rank"
+    assert rc != 0 and any(message in l for l in errors), errors or log[-3000:]
 
 
 @pytest.mark.parametrize("ranks", [1, 2])

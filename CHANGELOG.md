@@ -1,5 +1,15 @@
 # Changelog
 
+Unreleased (#554): polar models in LAMMPS `pair_style turbomace` on the CPU and Metal, in open and slab boxes, and with an
+external field. New keyword `efield EX EY EZ` (V/Angstrom, as `compute` takes it) for polar models. The box's boundary
+flags go to the model as `pbc`: `boundary f f f` and `p p f` run on one rank on CUDA and the CPU (more ranks raise).
+The CPU engine runs a polar model on one rank with the ghosts folded onto their owners, so it sees the periodic
+structure `compute(atoms)` sees (`tm_fold_graph`, shared with the Metal path, which now takes polar models the same way;
+Metal was not run: no Mac here). C table version 9 (`set_polar` takes the field). Energies, per-atom energies, forces and
+the periodic pressure equal `turbomace.compute` for each box and field (`tests/interfaces/test_lammps.py`). Per-atom
+virials of polar models and more than one rank on CPU, Metal, open and slab boxes stay refused; KOKKOS has no polar
+models. No new `TM_*` switches; the paths of models without long-range ops are unchanged.
+
 Unreleased (#550). Dispersion: DFT-D2 and the D3 zero damping. `Dispersion(model="d2", method="pbe")` is DFT-D2 (Grimme 2006: fixed C6 and R0 per element H to Xe, Fermi damping, no coordination numbers or ATM) and `Dispersion(model="d3", method="pbe", damping="zero")` is D3 with zero damping (Grimme 2010; the ATM term is the same as with BJ), with explicit `parameters=` for both (`s6, d` and `s6, s8, rs6, rs8, s9, alp`) and small functional tables typed from the papers (D2: pbe, blyp, bp86, tpss, b3lyp, b97-d; zero: those and pbe0, revpbe). They run where D3(BJ) runs (CPU, CUDA and the host correction of Metal and HIP) and return energies, forces, the strain derivative and per-atom energies; checked on the CPU against the papers' formulas, finite differences and undamped runs of the same code, and on CUDA against the host. No reference implementation was installed, so nothing is checked against simple-dftd3; the D3M dampings (`zerom`, `bjm`) need their tables and that reference and are not implemented. The default D3(BJ) results are bit-identical (pinned by `tests/fixtures/dispersion/bj_bits_cpu.json`); no `TM_*` switches.
 
 Unreleased (#507): CUDA builds every non-empty graph on the device (`TM_DEVICE_GRAPH_EDGES` defaults to 1; was 256).

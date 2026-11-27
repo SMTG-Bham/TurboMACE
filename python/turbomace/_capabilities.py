@@ -214,12 +214,13 @@ FEATURES = (
                                                     "the HIP backend does not support TorchSimModel yet")),
         metal=_c("yes", "`mps` tensors in fp32; the neighbour list is built on the host"))),
     dict(id="lammps", group="frontends", label="LAMMPS `pair_style turbomace`", cells=dict(
-        cpu=_c("yes", "polar models need CUDA"),
-        cuda=_c("yes", "also KOKKOS; polar models with `pair_style turbomace` in a box periodic in all three "
-                       "directions, with `charge` and `spin` keywords and no field (#429)"),
+        cpu=_c("yes", "polar models on one rank, with `charge`, `spin` and `efield` keywords (#554)"),
+        cuda=_c("yes", "also KOKKOS; polar models with `pair_style turbomace` with `charge`, `spin` and `efield` "
+                       "keywords: fully periodic boxes on any number of ranks (#429), open and slab boxes on one "
+                       "rank (#554)"),
         hip=_c("no", "`device` takes cuda, metal, cpu or auto",
                _src("lammps/pair_turbomace.cpp", "device must be cuda, metal, cpu or auto")),
-        metal=_c("partial", "one MPI rank, fp32; polar models need CUDA"))),
+        metal=_c("partial", "one MPI rank, fp32; polar models as on the CPU (#554; not run on a Mac in the tests)"))),
     dict(id="lammps_inputs", group="frontends",
          label="LAMMPS with per-atom virials, dispersion or per-atom input features", cells=dict(
              cpu=_c("partial", "per-atom virials (`compute stress/atom`) work; per-atom input features raise (fix a "

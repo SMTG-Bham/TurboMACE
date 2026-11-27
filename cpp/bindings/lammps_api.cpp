@@ -73,7 +73,7 @@ struct State {
   bool node_inputs = false;
   // polar models (#429, set_polar): the structure's inputs and the all-reduce over the ranks
   bool long_range = false, polar_set = false, polar_first = false;
-  double cell[9] = {0}, pbc[3] = {1, 1, 1}, total_charge = 0.0, total_spin = 1.0;
+  double cell[9] = {0}, pbc[3] = {1, 1, 1}, total_charge = 0.0, total_spin = 1.0, field[3] = {0, 0, 0};
   tm_allreduce_fn allreduce = nullptr;
   void* allreduce_user = nullptr;
 #ifdef TURBOMACE_CUDA
@@ -220,8 +220,7 @@ void run(State& s, int flags, int64_t nlocal, int64_t nghost, int64_t E, const d
   }
   if (s.long_range) {  // a polar model (#429): the structure's inputs, and its long-range sums over the ranks
     if (!s.polar_set) throw std::invalid_argument("a polar model needs set_polar (cell, charge, spin) before compute");
-    const double field[3] = {0.0, 0.0, 0.0};
-    e.set_system_inputs(1, s.cell, s.pbc, &s.total_charge, &s.total_spin, field);
+    e.set_system_inputs(1, s.cell, s.pbc, &s.total_charge, &s.total_spin, s.field);
     e.set_halo_allreduce(  // after set_halo, which resets it; the engine has synchronised its stream
         [&s, dex](uintptr_t p, int64_t n) {
           if (dex) {  // a GPU-aware MPI sums the device buffer in place
@@ -267,45 +266,23 @@ void run_metal(State& s, int flags, int64_t nlocal, int64_t nghost, int64_t E, c
   if (N <= 0) return;
   if (version != s.version || N != s.n_rows || E != s.n_edges) {  // a new neighbour list, halo or atoms
     s.version = -1;  // until the fold below is complete
-    tm_take_halo(halo, s.send_off, s.recv_off, s.n_self, s.n_peers);
-    if (s.n_self != s.n_peers)
-      throw std::runtime_error("the Metal engine runs on one MPI rank: this rank has ghost atoms owned by other "
-                               "ranks (run LAMMPS on a single rank, or use device cpu or cuda)");
-    s.owner.assign(size_t(N), -1);
-    std::iota(s.owner.begin(), s.owner.begin() + nlocal, 0);
-    const int64_t ns = s.send_off[size_t(s.n_self)];  // image peers: send and ghost rows pair up in order
-    for (int64_t k = 0; k < ns; ++k) {
-      const int32_t own = halo->send_rows[k], g = halo->recv_rows[k];
-      if (own < 0 || own >= nlocal || g < nlocal || g >= N)
-        throw std::runtime_error("halo rows out of range (image peers send owned rows to ghost rows)");
-      s.owner[size_t(g)] = own;
-    }
-    s.m_sender.resize(size_t(E));
-    for (int64_t k = 0; k < E; ++k) {
-      const int32_t snd = sender[k], rcv = receiver[k];
-      if (snd < 0 || snd >= N || rcv < 0 || rcv >= nlocal)
-        throw std::runtime_error("edge rows out of range (senders are rows, receivers owned rows)");
-      const int32_t own = s.owner[size_t(snd)];
-      if (own < 0)
-        throw std::runtime_error("ghost row " + std::to_string(snd) + " is a neighbour but not in the halo");
-      s.m_sender[size_t(k)] = own;
-    }
-    s.m_system.assign(size_t(std::max<int64_t>(nlocal, 1)), 0);
-    s.m_shifts.resize(size_t(std::max<int64_t>(E, 1)) * 3);
+    tm_fold_graph(halo, s.send_off, s.recv_off, s.n_self, s.n_peers, nlocal, nghost, E, sender, receiver,
+                  "Metal engine", s.owner, s.m_sender, s.m_system, s.m_shifts);
     s.version = version;
     s.n_rows = N;
     s.n_edges = E;
   }
-  for (int64_t k = 0; k < E; ++k) {
-    const int64_t g = sender[k], own = s.m_sender[size_t(k)];
-    for (int c = 0; c < 3; ++c) s.m_shifts[size_t(3 * k + c)] = g == own ? 0.0 : x[3 * own + c] - x[3 * g + c];
-  }
+  tm_fold_shifts(s.m_sender, E, x, sender, s.m_shifts);
   std::fill(forces + 3 * nlocal, forces + 3 * N, 0.0);
   if (nlocal == 0) {
     if (virial) std::fill(virial, virial + 9, 0.0);
     return;
   }
   double energy = 0.0;
+  if (s.long_range) {  // a polar model (#554): the folded structure's cell, pbc, charge, spin and field
+    if (!s.polar_set) throw std::invalid_argument("a polar model needs set_polar (cell, charge, spin) before compute");
+    e.set_system_inputs(1, s.cell, s.pbc, &s.total_charge, &s.total_spin, s.field);
+  }
   e.compute(nlocal, E, 1, x, species, s.m_system.data(), s.m_sender.data(), receiver, s.m_shifts.data(), version,
             true, virial != nullptr, &energy, forces, virial, node_energy);
 }
@@ -338,11 +315,8 @@ void* tm_load(const char* path, int fp32, int device, double tol, int64_t budget
     if (tol <= 0) tol = 1e-7;
     const int64_t MiB = int64_t(1) << 20;
     const turbomace::tmace::Lowered L = turbomace::tmace::read(path);
-    // polar models (#429): the CUDA engine all-reduces the long-range sums over the ranks; the CPU and Metal engines
-    // do not run them with a halo
-    if (L.long_range && device < 0)
-      throw std::invalid_argument("polar (long-range electrostatic) models run on CUDA only in pair_style turbomace "
-                                  "(device cuda)");
+    // polar models: the CUDA engine all-reduces the long-range sums over the ranks (#429); the CPU and Metal engines
+    // run them on one rank with the ghosts folded onto their owners (#554)
     auto s = std::make_unique<State>();
     s->device = device;
     s->atomic_numbers = L.atomic_numbers;
@@ -440,6 +414,14 @@ int tm_compute(void* state, int flags, int64_t nlocal, int64_t nghost, int64_t E
       case kCpu32:
         if (flags & (TM_DEVICE_INPUTS | TM_DEVICE_OUTPUTS | TM_DEVICE_EXCHANGE))
           throw std::invalid_argument("device pointers need a CUDA engine (this model was loaded on the CPU)");
+        if (s.long_range) {  // a polar model (#554): one rank, the ghosts folded onto their owners
+          if (!s.polar_set) throw std::invalid_argument("a polar model needs set_polar (cell, charge, spin) before compute");
+          if (av9) throw std::invalid_argument("per-atom virials are not available for polar models");
+          (s.kind == kCpu64 ? tm_cpu_run_polar_64 : tm_cpu_run_polar_32)(
+              s.engine, s.cpu, nlocal, nghost, E, x, species, sender, receiver, halo, version, s.cell, s.pbc,
+              s.total_charge, s.total_spin, s.field, node_energy, forces, virial);
+          break;
+        }
         (s.kind == kCpu64 ? tm_cpu_run_64 : tm_cpu_run_32)(s.engine, s.cpu, nlocal, nghost, E, x, species, sender,
                                                            receiver, halo, version, chunk, exchange, user,
                                                            node_energy, forces, virial, av9);
@@ -491,20 +473,23 @@ void tm_info(void* state, tm_model_info* out) {
 }
 
 int tm_set_polar(void* state, const double* cell, const int* pbc, double total_charge, double total_spin,
-                 tm_allreduce_fn allreduce, void* user, int first, char* err, int errlen) {
+                 const double* field, tm_allreduce_fn allreduce, void* user, int first, char* err, int errlen) {
   auto& s = *static_cast<State*>(state);
   try {
     if (!s.long_range) throw std::invalid_argument("set_polar: not a polar model");
     if (!cell || !pbc || !allreduce) throw std::invalid_argument("set_polar needs the cell, pbc and allreduce");
-    if (!(pbc[0] && pbc[1] && pbc[2]))
-      throw std::invalid_argument("polar models need a box periodic in all three directions in pair_style turbomace: "
-                                  "the long-range sums of open and slab boxes need every atom on every rank");
+    if (!field) throw std::invalid_argument("set_polar needs the external field (3 values, V/Angstrom)");
+    for (int k = 0; k < 3; ++k)
+      if (!std::isfinite(field[k])) throw std::invalid_argument("set_polar: the electric field must be finite");
     if (!std::isfinite(total_charge) || !std::isfinite(total_spin) || total_spin < 1.0)
       throw std::invalid_argument("set_polar: the total charge must be finite and the spin multiplicity at least 1");
     for (int k = 0; k < 9; ++k)
       if (!std::isfinite(cell[k])) throw std::invalid_argument("set_polar: the cell must be finite");
     std::copy(cell, cell + 9, s.cell);
-    for (int k = 0; k < 3; ++k) s.pbc[k] = 1.0;
+    for (int k = 0; k < 3; ++k) {
+      s.pbc[k] = pbc[k] ? 1.0 : 0.0;
+      s.field[k] = field[k];
+    }
     s.total_charge = total_charge;
     s.total_spin = total_spin;
     s.allreduce = allreduce;
