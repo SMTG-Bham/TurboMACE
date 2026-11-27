@@ -48,6 +48,17 @@ python examples/pimd/eco_water.py --model /path/to/off23-small.tmace --suzuki-ch
 This sweep reports energies and wall time for Suzuki–Chin, Eco and Trotter at equal bead counts. The Trotter
 rows also include TI-reweighted energies and the effective sample fraction for each walker. Pass two bead
 counts to `--reference` to compare independent Trotter runs. The larger count supplies the reference for
-the sweep. Compare errors
-and elapsed time at the accuracy required for the observable of interest. The 32-molecule production
-comparison remains outstanding.
+the sweep. To compare costs at a specified energy tolerance, analyze the saved JSON:
+
+```bash
+python examples/pimd/eco_water.py --assess build/water_sc.json --energy-tolerance 1
+```
+
+The tolerance is in meV per molecule. An energy passes when its absolute difference from the
+high-bead reference plus two combined standard errors fits within that tolerance. The report
+names the shortest measured run for which both energies pass, provided a second independent
+reference count also passes. Unknown uncertainty precludes a pass. A resumed trajectory has
+unknown elapsed time. Trotter and its TI reweighting share one simulation timing, which excludes
+offline analysis. Inspect the recorded TI weight fractions and the independently estimated RDFs
+alongside this energy screen. Two standard errors are an approximate uncertainty margin.
+The 32-molecule production comparison remains outstanding.

@@ -80,3 +80,30 @@ def test_resume_sweep_after_partial_case(tmp_path, monkeypatch):
     with pytest.raises(SystemExit):
         eco_water.main()
     assert json.loads(report.read_text()) == resumed
+
+
+def test_assess_cost_at_matched_energy_tolerance(tmp_path, monkeypatch, capsys):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "examples/pimd"))
+    import eco_water
+
+    def case(scheme, beads, wall, potential, kinetic):
+        return dict(scheme=scheme, beads=beads, wall_s=wall, potential=[potential, 0.1], kinetic_cv=[kinetic, 0.1])
+
+    reference = case("trotter", 64, 10., -100., 25.)
+    trotter = case("trotter", 8, 3., -96., 26.)
+    trotter.update(potential_ti=[-100.3, .12], kinetic_cv_ti=[25.1, .09])
+    report = dict(reference=reference, reference_check=case("trotter", 32, 8., -99.5, 24.8),
+                  runs=[trotter, case("eco", 8, None, -100.1, 25.1),
+                        case("piglet", 6, 1., -99.1, 25.7), case("suzuki-chin", 8, 4., -100.2, 24.7)])
+    path = tmp_path / "sweep.json"
+    path.write_text(json.dumps(report))
+    monkeypatch.setattr(sys, "argv", ["eco_water", "--assess", str(path), "--energy-tolerance", "1"])
+    monkeypatch.setattr(eco_water, "load_model", lambda *_: pytest.fail("assessment ran a simulation"))
+    eco_water.main()
+    result = json.loads(capsys.readouterr().out)
+    assert result["fastest_measured"] == dict(scheme="trotter-ti", beads=8, wall_s=3.)
+    assert [row["within_tolerance"] for row in result["candidates"]] == [False, True, True, False, True]
+    report["reference_check"]["potential"][1] = np.nan
+    assert eco_water.assess_energies(report, 1.)["fastest_measured"] is None
+    del report["reference_check"]
+    assert eco_water.assess_energies(report, 1.)["fastest_measured"] is None
