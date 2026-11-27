@@ -253,7 +253,9 @@ cell's dipole also depends on the origin. (3) The acoustic sum rule `sum_i Z*_i 
 rounding of the differences for a neutral periodic cell (the forces sum to zero at every field). (4) The synthetic
 test models have steep responses (BECs of 1e5 e); the comparison with mace-torch uses a step of `2e-5` V/Angstrom
 (agreement to 1e-6 of the magnitudes, against mace-torch's autograd through `external_field`: the double backward of
-the forces for the BECs and the derivative of the dipole for `alpha`).
+the forces for the BECs and the derivative of the dipole for `alpha`). (5) The response runs on every backend that runs
+the polar model. On CUDA in fp64 the BECs, polarisability, polarisation and `FieldContributionCalculator` follow the CPU
+engine to the rounding of the differences (`tests/backends/cuda/test_cuda_polar_response.py`).
 
 ## Limits
 
