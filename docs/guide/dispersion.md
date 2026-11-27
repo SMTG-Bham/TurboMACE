@@ -129,6 +129,9 @@ Use `mesh_spacing` in Å to select a mesh for each cell. For example, `FourierD3
 the length of each lattice vector, divides it by 0.6 Å and rounds up, with at least four points per axis.
 This works for triclinic cells. `d3.info["mesh"]` reports the dimensions for the last structure. The stress uses
 these dimensions throughout the strain derivative. An explicit `mesh` keeps the same dimensions as the cell changes.
+Each atom deposits coefficients only into its own element’s mesh. For `N` atoms, spline order `p` and
+decomposition rank `R`, the temporary array of weighted coefficients holds `N × p³ × R` float64 values.
+The FFT grid still has one set of `R` channels per element.
 
 For repeated evaluations, `FourierD3("pbe", skin=0.5)` keeps an extra 0.5 Å of coordination neighbours.
 The list can be reused across displacements and cell strains while the skin covers the motion.

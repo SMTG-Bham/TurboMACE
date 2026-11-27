@@ -313,8 +313,6 @@ class FourierD3:
         volume = torch.linalg.det(deformed).abs()
         inv_cell = torch.linalg.inv(deformed)
         frac = (pos / _BOHR) @ torch.linalg.inv(cell_b)  # fractional coordinates are fixed under strain
-        onehot = torch.nn.functional.one_hot(numbers_index, s).to(dtype)  # [N, S]
-        charges = (onehot[:, :, None] * coefficient[:, None, :]).reshape(len(pos), -1)  # [N, S * R] (X-major)
         rank = len(lam)
         e_rec = pos.new_zeros(())
         if self.summation == "mesh":
@@ -327,8 +325,10 @@ class FourierD3:
             sites = ((idx[0][:, :, None, None] * mesh[1] + idx[1][:, None, :, None]) * mesh[2]
                      + idx[2][:, None, None, :]).flatten(1)  # [N, order^3]
             wt = (w[:, 0, :, None, None] * w[:, 1, None, :, None] * w[:, 2, None, None, :]).flatten(1)
-            grid = torch.zeros(math.prod(mesh), s * rank, dtype=dtype, device=dev)
-            grid = grid.index_add(0, sites.flatten(), (wt[:, :, None] * charges[:, None, :]).flatten(0, 1))
+            # Each atom contributes only to its own element at a mesh site.
+            sites.mul_(s).add_(numbers_index[:, None])
+            grid = coefficient.new_zeros((math.prod(mesh) * s, rank))
+            grid.index_add_(0, sites.flatten(), (wt[:, :, None] * coefficient[:, None, :]).flatten(0, 1))
             grid = grid.reshape(*mesh, s, rank).permute(3, 4, 0, 1, 2)  # [S, R, K0, K1, K2]
             f = torch.fft.fftn(grid, dim=(-3, -2, -1))
             axes = [torch.fft.fftfreq(n, d=1.0 / n, device=dev, dtype=dtype) for n in mesh]
@@ -342,6 +342,8 @@ class FourierD3:
                     e_rec = e_rec - 0.5 / volume * (lam_t[:, None, None, None] * cross * (phi[x, y] * b)).sum()
             self.info["k_vectors"] = int(math.prod(mesh))
         else:
+            onehot = torch.nn.functional.one_hot(numbers_index, s).to(dtype)
+            charges = (onehot[:, :, None] * coefficient[:, None, :]).reshape(len(pos), s * rank)
             kc = self.k_cut * _BOHR
             norms = torch.linalg.vector_norm(deformed.detach(), dim=1)  # |a_i|: |h_i| <= |k| |a_i| / (2 pi)
             nmax = [int(math.floor(kc * float(norms[a]) / (2 * math.pi))) for a in range(3)]

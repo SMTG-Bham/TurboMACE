@@ -183,6 +183,24 @@ def test_mesh_converges_to_the_direct_sum():
     assert errors[-1, 2] < 1e-4 * np.abs(reference["stress"]).max()
 
 
+def test_mesh_spreading_keeps_at_most_one_rank_vector_per_atom_and_site():
+    atoms = _atoms()  # four elements, with overlapping stencils and repeated hydrogen sites
+    model = FourierD3(parameters=PBE, mesh=(8, 9, 10), order=6)
+    sites_per_atom = model.order ** 3
+    spread_rows = len(atoms) * sites_per_atom
+    saved_sizes = []
+
+    def record(tensor):
+        if tensor.is_floating_point() and (tensor.shape[:1] == (spread_rows,)
+                                           or tensor.shape[:2] == (len(atoms), sites_per_atom)):
+            saved_sizes.append(tensor.numel())
+        return tensor
+
+    with torch.autograd.graph.saved_tensors_hooks(record, lambda tensor: tensor):
+        model.compute(atoms, forces=True, stress=True)
+    assert max(saved_sizes, default=0) <= spread_rows * model.info["rank"]
+
+
 # ------------------------------------------------------------------------------------- finite differences
 @pytest.mark.parametrize("kwargs", [dict(summation="direct", k_cut=K_REF), dict(mesh=24, order=6)],
                          ids=["direct", "mesh"])
