@@ -64,6 +64,10 @@ def run_series(args, device, precision, radial, frontend, directory):
                 start = time.perf_counter()
                 arrays = calculate(atoms, model, delta, args.supercell, args.max_batch, frontend, Path(scratch))
                 times.append(time.perf_counter() - start)
+                if radial == "spline":
+                    for notice in model.notices:
+                        if "falling back to the exact radial MLP" in notice:
+                            raise RuntimeError(f"{frontend} spline sweep at delta={delta} Å used exact radial: {notice}")
         np.savez(directory / f"{index}.npz", **arrays)
         rows.append(dict(delta_A=delta, wall_seconds=times, spline_error=model.spline_error))
     return dict(device=device, precision=precision, radial=radial, frontend=frontend, rows=rows,
