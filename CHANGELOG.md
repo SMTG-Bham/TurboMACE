@@ -2,6 +2,9 @@
 
 Unreleased updates:
 
+- The shared CUDA-graph cache of the batched drivers (`turbomace._graphed`) captures into a fresh memory pool
+  when a device has no cached graph left. Evictions made for another device of a `MultiGPU` run could
+  otherwise lead to the same PyTorch allocator assertion as the PIMD step graphs (#67).
 - `torch_op.energy` builds second derivatives (`create_graph=True`, Hessians) for CUDA float64 models loaded with
   `radial="exact"`, running the training path on the model's GPU. Before, only CPU models could (#516).
 - `bench/pimd_multi_gpu.py` times path-integral walkers on one CUDA device against a `MultiGPU` pool. On two

@@ -87,7 +87,7 @@ class _Graphed:
             out = self.fn(*args)
             self._capture(key, args, tensors[0].device)
             return out
-        graph, static, out = entry
+        graph, static, out, _ = entry
         for s, a in zip(static, args):
             if isinstance(s, torch.Tensor):
                 s.copy_(a)
@@ -101,14 +101,19 @@ class _Graphed:
         warm = side is None
         if warm:
             side = self.sides[side_key] = torch.cuda.Stream(device)
+        with self.lock:
+            live = any(e[3] == device for e in self.cache.values())
         pool = self.pools.get(device)
-        if pool is None:
+        if pool is None or not live:
+            # The cache is shared by every device: evictions for another device can destroy this device's last
+            # graph, and torch refuses a capture into a pool with no live graph while its blocks are still cached
+            # (``use_count > 0``). A device without a cached graph starts a fresh pool (#67).
             pool = self.pools[device] = torch.cuda.graph_pool_handle()
         result = []
         # once per stream, a warm-up call: lazy per-stream state such as cuBLAS workspaces
         graph = capture(lambda: result.append(self.fn(*static)), side, pool,
                         warm=(lambda: self.fn(*static)) if warm else None)
-        entry = (graph, static, result[0])
+        entry = (graph, static, result[0], device)
         with self.lock:
             self.cache[key] = entry
             while len(self.cache) > self.max_entries:
