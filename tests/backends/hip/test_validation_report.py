@@ -13,13 +13,52 @@ runner = run_path(str(SCRIPT))
 qualification_results = runner["qualification_results"]
 
 
-def test_hardware_gate_uses_shared_loader_before_opening_the_device(tmp_path, monkeypatch):
-    fake = SimpleNamespace(device_count=lambda: 0)
-    monkeypatch.setitem(sys.modules, "turbomace._hip_backend", SimpleNamespace(load_backend=lambda: fake))
+@pytest.mark.parametrize("failure,diagnostic", [
+    ("loader", "runtime unavailable"), ("device", "no AMD device"), ("dependency", "missing oracle"),
+])
+def test_preflight_failure_replaces_previous_qualification(tmp_path, monkeypatch, failure, diagnostic):
+    report = tmp_path / "environment.json"
+    report.write_text('{"status":"passed","exit_code":0}')
+    write_test_results(tmp_path / "pytest.xml")
+    (tmp_path / "pytest.log").write_text("previous tests passed")
+    devices = [] if failure == "device" else [{"index": 0, "architecture": "gfx90a"}]
+
+    def load():
+        assert json.loads(report.read_text())["status"] == "running"
+        assert not (tmp_path / "pytest.xml").exists() and not (tmp_path / "pytest.log").exists()
+        if failure == "loader":
+            raise RuntimeError("runtime unavailable")
+        return SimpleNamespace(device_count=lambda: len(devices), device_info=devices.__getitem__,
+                               build_info=lambda: {}, runtime_version=lambda: 60342134)
+
+    def dependency(name):
+        assert failure == "dependency"
+        raise ImportError("missing oracle")
+
+    monkeypatch.setitem(sys.modules, "turbomace._hip_backend", SimpleNamespace(load_backend=load))
+    monkeypatch.setattr(runner["importlib"], "import_module", dependency)
     monkeypatch.setattr(sys, "argv", [str(SCRIPT), "--output", str(tmp_path)])
-    with pytest.raises(RuntimeError, match="no AMD device"):
-        runner["main"]()
-    assert not list(tmp_path.iterdir())
+    assert runner["main"]() == 1
+    record = json.loads(report.read_text())
+    assert record["status"] == "failed" and record["exit_code"] == 1 and record["finished"]
+    assert diagnostic in record["report_error"] and "pytest_exit_code" not in record
+    assert "counts" not in record and not (tmp_path / "pytest.xml").exists()
+    if failure != "loader":
+        assert record["devices"] == devices and record["runtime_version"] == 60342134
+    if failure == "dependency":
+        assert record["qualification_device"] == devices[0]
+
+
+def test_second_validation_cannot_replace_an_active_attempt(tmp_path, monkeypatch):
+    import fcntl
+
+    report = tmp_path / "environment.json"
+    report.write_text('{"status":"running","started":"first attempt"}')
+    monkeypatch.setattr(sys, "argv", [str(SCRIPT), "--output", str(tmp_path)])
+    with (tmp_path / ".validation.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        assert runner["main"]() == 1
+    assert json.loads(report.read_text())["started"] == "first attempt"
 
 
 def write_test_results(path, last="passed"):

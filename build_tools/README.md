@@ -451,5 +451,8 @@ The test job records results under `build/hip-validation/<job-id>`. The validato
 beside the log and records outcome counts in `environment.json`. It requires the all-variants numerical
 comparison to pass in fp32 and fp64 with both exact and spline radial evaluation. Skips for optional capabilities,
 such as a second GPU, remain visible in the report.
+Reusing an output directory starts a new attempt and clears its previous pytest log and XML. The JSON records
+`running` before preflight and ends in `passed` or `failed`, including when a required runtime, device or oracle
+is missing. Concurrent jobs need separate output directories.
 It uses a shared development allocation; timing acceptance requires a separate
 exclusive idle allocation and the same-hardware 3% gate after numerical success.
