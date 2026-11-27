@@ -152,6 +152,7 @@ class FourierD3:
         Explicit ``s6, s8, a1, a2`` (atomic units; ``a2`` in bohr) instead of ``method``.
     cn_cutoff : float, optional
         Real-space cutoff of the coordination numbers in Angstrom (default 6, the paper's value).
+        It must exceed the sum of the D3-scaled covalent radii for each element pair in the structure.
     summation : {"mesh", "direct"}, optional
         Smooth particle mesh Ewald (default) or the explicit sum over the reciprocal vectors up to ``k_cut``.
     mesh : int or sequence of int, optional
@@ -255,6 +256,12 @@ class FourierD3:
 
     def coordination_numbers(self, pos, strain, numbers_index, graph, tables):
         """The modified coordination numbers (the paper's Eq. 18) of every atom; positions in Angstrom."""
+        # Near r_cut the steepness diverges. The logistic argument tends to -infinity
+        # only if r_cut is strictly beyond the scaled pair radius, including self-images.
+        minimum_cutoff = 2.0 * float(np.max(tables["rcov"])) * _BOHR
+        if self.cn_cutoff <= minimum_cutoff:
+            raise ValueError(f"cn_cutoff={self.cn_cutoff:.16g} Å must exceed the largest D3-scaled pair radius "
+                             f"({minimum_cutoff:.16g} Å) for smooth coordination numbers")
         sender, receiver, shifts = graph
         dtype, dev = pos.dtype, pos.device
         dr = (pos[receiver] - pos[sender]) + shifts

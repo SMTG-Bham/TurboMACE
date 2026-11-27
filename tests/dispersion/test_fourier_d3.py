@@ -259,7 +259,7 @@ def test_mesh_spacing_matches_an_explicit_mesh():
 
 
 def test_coordination_skin_matches_fresh_graph_through_motion_and_strain():
-    atoms = Atoms("OHC", positions=[[0, 0, 0], [5.9375, 0, 0], [4., .5, 0]], cell=[8., 7., 6.], pbc=True)
+    atoms = Atoms("OHN", positions=[[0, 0, 0], [5.9375, 0, 0], [4., .5, 0]], cell=[8., 7., 6.], pbc=True)
     options = dict(parameters=PBE, cn_cutoff=2., mesh=(8, 8, 8))
     cached, fresh = FourierD3(**options, skin=.5), FourierD3(**options)
 
@@ -278,8 +278,30 @@ def test_coordination_skin_matches_fresh_graph_through_motion_and_strain():
     compare(False)
     atoms.positions[1, 0] += .5
     compare(True)
-    atoms.numbers[2] = 7
+    atoms.numbers[2] = 9
     compare(True)
+
+
+def test_coordination_cutoff_must_exceed_scaled_oxygen_pair_radius():
+    tables = _decompose((8,), 1e-4, 0)[0]
+    pair_radius = 2 * float(np.asarray(tables["rcov"])[0]) * BOHR
+    atoms = Atoms("O2", positions=[[0, 0, 0], [1.4, 0, 0]], cell=[5., 6., 7.], pbc=True)
+    for cutoff in (1.4, pair_radius):
+        model = FourierD3(parameters=PBE, cn_cutoff=cutoff, mesh=8)
+        with pytest.raises(ValueError, match="cn_cutoff=.*must exceed the largest D3-scaled pair radius"):
+            model.compute(atoms)
+
+    # Retain both directed edges across the cutoff as if they were stored in a skin.
+    cutoff = pair_radius + 0.1
+    model = FourierD3(parameters=PBE, cn_cutoff=cutoff)
+    graph = (torch.tensor([0, 1]), torch.tensor([1, 0]), torch.zeros((2, 3), dtype=torch.float64))
+    for r in (cutoff - 1e-5, cutoff, cutoff + 1e-5):
+        pos = torch.tensor([[0., 0., 0.], [r, 0., 0.]], dtype=torch.float64, requires_grad=True)
+        cn = model.coordination_numbers(pos, torch.zeros((3, 3), dtype=pos.dtype),
+                                        torch.zeros(2, dtype=torch.long), graph, tables)
+        grad, = torch.autograd.grad(cn.sum(), pos)
+        torch.testing.assert_close(cn, torch.zeros_like(cn), rtol=0, atol=1e-12)
+        torch.testing.assert_close(grad, torch.zeros_like(grad), rtol=0, atol=1e-12)
 
 
 def test_refusals_options_and_diagnostics():

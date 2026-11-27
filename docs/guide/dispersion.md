@@ -125,6 +125,10 @@ count: 16, 32, 64, 128 for up to 200, 2000, 20000 and more atoms), `order` (even
 sets) with `max_rank`, `cn_cutoff` and `k_cut`. The computation is float64 torch (`torch.fft`) on the CPU or CUDA,
 with forces and the strain derivative from autograd; per-atom energies are not available.
 
+For smooth coordination numbers, choose `cn_cutoff` strictly above the largest pair radius for the elements
+in the structure. This bound is twice the largest D3-scaled covalent radius, since periodic images can also
+interact. Smaller cutoffs and equality raise `ValueError`.
+
 Use `mesh_spacing` in Å to select a mesh for each cell. For example, `FourierD3("pbe", mesh_spacing=0.6)` takes
 the length of each lattice vector, divides it by 0.6 Å and rounds up, with at least four points per axis.
 This works for triclinic cells. `d3.info["mesh"]` reports the dimensions for the last structure. The stress uses
