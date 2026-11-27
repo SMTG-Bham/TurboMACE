@@ -15,9 +15,9 @@ from turbomace.program import Op
 from turbomace.reference import AlchemicalReference
 
 
-def _model(distance_transform="None"):
+def _model(**options):
     return make_model(hidden="3x0e+3x1o", max_ell=1, correlation=2, r_max=3.1, radial_MLP=(4,),
-                      mlp="3x0e", seed=21, distance_transform=distance_transform)
+                      mlp="3x0e", seed=21, **options)
 
 
 @pytest.fixture(scope="module")
@@ -66,11 +66,17 @@ def _oracle(model, atoms, fractions):
     fractions = torch.tensor(fractions, requires_grad=True)
     joint_weights = torch.outer(fractions[0], fractions[1]).flatten() if independent else fractions
     weights = torch.cat((torch.ones(1), joint_weights))
-    # Apply Eq. 6 on the unpooled two-body messages of the actual mace-torch interactions.
+    # The public cutoff argument multiplies the message and the learned density after their edge networks.
     edge_weights = torch.where(alpha[keep] == 0, weights[beta[keep]], 1.0)
+
+    def weight_edges(module, args, kwargs):
+        cutoff = kwargs["cutoff"]
+        kwargs["cutoff"] = edge_weights[:, None] if cutoff is None else cutoff * edge_weights[:, None]
+        return args, kwargs
+
     with ExitStack() as stack:
         for block in model.interactions:
-            stack.enter_context(block.conv_tp.register_forward_hook(lambda mod, args, out: out * edge_weights[:, None]))
+            stack.enter_context(block.register_forward_pre_hook(weight_edges, with_kwargs=True))
         output = model(data, compute_force=False, compute_stress=False)
     energy = output["node_energy"] @ weights[state]
     grad_pos, grad_strain, grad_lambda = torch.autograd.grad(energy, (positions, strain, fractions))
@@ -205,6 +211,33 @@ def test_agnesi_interior_matches_mace(case):
         np.testing.assert_allclose(result[key], expected, rtol=1e-9, atol=1e-10)
 
 
+@pytest.mark.parametrize(("first_block", "apply_cutoff"), [
+    ("RealAgnosticDensityInteractionBlock", True),
+    ("RealAgnosticResidualInteractionBlock", False),
+])
+def test_density_normalisation_matches_mace(case, first_block, apply_cutoff):
+    atoms, _, _, _ = case
+    model = _model(block="RealAgnosticDensityResidualInteractionBlock", first_block=first_block,
+                   apply_cutoff=apply_cutoff)
+    scan = AlchemicalReference(export_model(model), atoms, reference_element="H", candidates=["H", "C"])
+    fractions = np.array([[0.23, 0.77], [0.65, 0.35]])
+    result = scan.compute(fractions)
+    for key, expected in _oracle(model, atoms, fractions).items():
+        np.testing.assert_allclose(result[key], expected, rtol=1e-9, atol=1e-10)
+    h = 1e-5
+    delta = np.array([[-h, h], [0, 0]])
+    fd = (scan.compute(fractions + delta)["energy"] - scan.compute(fractions - delta)["energy"]) / (2 * h)
+    np.testing.assert_allclose(fd, np.diff(result["dE_dlambda"][0])[0], rtol=1e-6, atol=1e-8)
+
+    pure = atoms.copy()
+    pure.numbers[atoms.numbers == 1] = [6, 1]
+    expected = mace_oracle(model, [pure])
+    endpoint = scan.compute([[0, 1], [1, 0]])
+    for key in ("energy", "forces", "stress"):
+        pure_value = expected[key] if key == "forces" else expected[key][0]
+        np.testing.assert_allclose(endpoint[key], pure_value, rtol=1e-10, atol=1e-10)
+
+
 def test_refuses_unsupported_programs_and_bad_fractions(case):
     atoms, _, program, prepared = case
     for fractions in ([1], [np.nan, 0.5], [0.1, 0.6], [-0.1, 1.1], [[0.3, 0.7]],
@@ -218,7 +251,14 @@ def test_refuses_unsupported_programs_and_bad_fractions(case):
         with pytest.raises(ValueError, match="two-interaction"):
             AlchemicalReference(replace(program, meta=dict(program.meta, **{key: value})), atoms,
                                 reference_element="H", candidates=["H", "C"])
-    for name in ("edge_sum", "zbl", "edge_mlp"):
+    for name in ("edge_sum", "node_div", "zbl", "edge_mlp"):
         with pytest.raises(ValueError, match=name):
             AlchemicalReference(replace(program, ops=program.ops + [Op(name, [], "x")]), atoms,
                                 reference_element="H", candidates=["H", "C"])
+
+
+def test_refuses_pair_conditioned_nonlinear_density(case):
+    atoms, _, _, _ = case
+    model = _model(block="RealAgnosticResidualNonLinearInteractionBlock")
+    with pytest.raises(ValueError, match="pair-conditioned"):
+        AlchemicalReference(export_model(model), atoms, reference_element="H", candidates=["H", "C"])

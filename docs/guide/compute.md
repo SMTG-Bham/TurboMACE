@@ -367,8 +367,10 @@ With K candidates and M mixed sites, the matrix form requires K<sup>M</sup> stat
 of 256. Set `max_joint_states` on the constructor to choose a limit that fits the available memory.
 
 The calculation runs in float64 using the CPU reference executor and supports Agnesi distance transforms.
-Density-normalised interactions, ZBL, attention, auxiliary embeddings and long-range models are outside its
-current scope.
+For MACE's `RealAgnosticDensityInteractionBlock` and `RealAgnosticDensityResidualInteractionBlock`,
+the same edge fraction weights both the message and the learned edge density. Each receiver divides its
+summed message by one plus its summed weighted density. ZBL, attention, auxiliary embeddings and long-range
+models are outside the current scope.
 [Nam, Peng and Gómez-Bombarelli, equations 4–7 and 14](https://arxiv.org/html/2404.10746v3).
 
 ## A committee of models

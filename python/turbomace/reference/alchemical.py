@@ -16,7 +16,7 @@ from .executor import ReferenceExecutor
 
 class _WeightedMessages(ReferenceExecutor):
     def op_radial(self, op, V, **kwargs):
-        # Every supported convolution is linear in these radial coefficients before summing over edges.
+        # Weight each edge after its networks, before pooling either messages or learned neighbour densities.
         return super().op_radial(op, V, **kwargs) * self.edge_weights[:, None]
 
 
@@ -26,14 +26,29 @@ def _check_program(program):
             or meta.get("program_heads") or meta.get("embedding")):
         raise ValueError("alchemical evaluation requires a two-interaction, single-head MACE or ScaleShiftMACE "
                          "program without auxiliary embeddings")
-    allowed = {"embed", "radial", "linear", "elem_linear", "conv", "symcon", "add", "act", "gate", "energy"}
+    allowed = {"embed", "radial", "linear", "elem_linear", "conv", "symcon", "add", "act", "gate", "energy",
+               "edge_sum", "node_div"}
     unsupported = sorted({op.op for op in program.ops} - allowed)
     if unsupported:
         raise ValueError(f"unsupported alchemical operations: {', '.join(unsupported)}")
-    radial = {op.output for op in program.ops if op.op == "radial"}
+    radial = {op.output: op.attrs["groups"] for op in program.ops if op.op == "radial"}
     conv = [op for op in program.ops if op.op == "conv"]
     if len(conv) != 2 or any(op.inputs[2] not in radial for op in conv):
         raise ValueError("alchemical evaluation requires two convolutions with radial message weights")
+    if any(group.get("pair_inputs") for groups in radial.values() for group in groups):
+        raise ValueError("alchemical evaluation does not support pair-conditioned radial networks")
+    density_cols = {(name, group["col"]) for name, groups in radial.items() for group in groups
+                    if group.get("post") == "tanh_sq" and group.get("ncol") == 1}
+    densities = set()
+    for op in program.ops:
+        if op.op == "edge_sum":
+            if len(op.inputs) != 1 or (op.inputs[0], op.attrs.get("col")) not in density_cols:
+                raise ValueError("alchemical edge_sum requires a learned radial density column")
+            densities.add(op.output)
+        elif op.op == "node_div":
+            coefficients = (op.attrs.get("a"), op.attrs.get("b"))
+            if len(op.inputs) != 2 or op.inputs[1] not in densities or coefficients != (1, 1):
+                raise ValueError("alchemical node_div requires the one-plus-density normalisation")
 
 
 def _atomic_number(element):
