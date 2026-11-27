@@ -11,7 +11,7 @@ from ase import Atoms
 from support.eckart import A, V0, Eckart, exact_rate, hydrogen
 from support.pimd_helpers import HarmonicTrap
 from turbomace import units
-from turbomace.pimd import instanton_rate
+from turbomace.pimd import instanton_rate, instanton_splitting
 from turbomace.pimd.instanton import bead_hessians
 
 torch.set_default_dtype(torch.float64)
@@ -56,6 +56,22 @@ def test_crossover_and_refusals():
     two = Atoms("H2", positions=[[0, 0, 0], [3, 0, 0]])
     with pytest.raises(ValueError, match="single atom"):
         instanton_rate(two, Eckart(), 32, 150.0, reactant_atoms=two)
+
+
+@pytest.mark.parametrize("pbc, cell, error", [([True, True, False], [4, 4, 12], "some directions only"),
+                                            (True, [4, 4, 0], "singular cell")])
+def test_instanton_boundary_conditions_before_force_evaluation(pbc, cell, error, monkeypatch):
+    at = Atoms("H2", positions=[[.1, 0, 0], [3.9, 0, 0]], cell=cell, pbc=pbc)
+    other = at.copy()
+    other.positions[1, 0] -= .1
+    model = HarmonicTrap(2.)
+    monkeypatch.setattr(model, "compute_torch", lambda *a, **kw: pytest.fail("evaluated unsupported cell"))
+    with pytest.raises(ValueError, match=error):
+        bead_hessians(model, at, at.positions[None])
+    with pytest.raises(ValueError, match=error):
+        instanton_rate(at, model, 8, 50., reactant="bound", reactant_atoms=other)
+    with pytest.raises(ValueError, match=error):
+        instanton_splitting(at, other, model, 8, 50.)
 
 
 def test_finite_difference_hessian_matches_the_analytic_one():

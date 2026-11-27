@@ -44,7 +44,7 @@ from .noise import (BAROSTAT, INIT_MOMENTA, INIT_POSITIONS, THERMOSTAT, counter_
                     normals, normals_tagged, seed_tag)
 from .normal_modes import (FREE_RING_SCHEMES, free_ring_coefficients, free_ring_step, from_modes, to_modes,
                            transform)
-from .state import RingPolymerState, resolve_masses
+from .state import RingPolymerState, resolve_masses, resolve_pbc
 from .suzuki_chin import SuzukiChinForces
 from .gle import ModeGLE, PIGLET
 from .thermostats import PILE, check_thermostat, mode_frequencies
@@ -772,14 +772,7 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
                 or hma is not None or contraction is not None):
             raise ValueError("PIGLET fits apply to unconstrained, unbiased fixed-cell Trotter static sampling")
     ids = np.arange(W) if structure_ids is None else np.asarray(structure_ids, dtype=np.int64)
-    pbc = []
-    for i, at in enumerate(items):
-        if at.pbc.any() and not at.pbc.all():
-            raise ValueError(f"structure {i} is periodic along some directions only; path-integral runs support "
-                             "isolated or fully periodic structures")
-        if at.pbc.all() and abs(np.linalg.det(at.cell.array)) < 1e-12:
-            raise ValueError(f"structure {i} is periodic with a singular cell")
-        pbc.append(bool(at.pbc.all()))
+    pbc = [resolve_pbc(at, f"structure {i}") for i, at in enumerate(items)]
     mlist = [resolve_masses(at, m) for at, m in zip(items, _per_structure_masses(masses, items, single))]
     state = RingPolymerState.build([at.positions for at in items], [at.numbers for at in items], mlist,
                                    np.array([at.cell.array for at in items]), pbc, ids, temps, int(beads), dev)

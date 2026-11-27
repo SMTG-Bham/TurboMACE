@@ -1151,6 +1151,7 @@ r.k, r.crossover, r.path          # A/fs here (per unit reactant density); 1/fs 
   converges and exceeds the harmonic transition-state rate several-fold.
 - Pass `initial_path=r.path` to continue a cyclic instanton to another temperature or bead count. The previous
   path is interpolated periodically in imaginary time.
+- For both rates and splittings, use isolated structures or a nonsingular cell periodic in all three directions.
 
 ### Ground-state tunnelling splitting
 

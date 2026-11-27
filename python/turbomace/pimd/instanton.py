@@ -88,13 +88,13 @@ def _evaluate(tm, atoms, X, masses, max_atoms=None, *, strain=False):
     import torch
 
     from .forces import BeadForces, bead_inputs
-    from .state import RingPolymerState
+    from .state import RingPolymerState, resolve_pbc
 
     X = np.asarray(X, dtype=np.float64)
     S, n = X.shape[:2]
     dev = torch.device(tm.device) if getattr(tm, "is_cuda", False) else torch.device("cpu")
     st = RingPolymerState.build([atoms.positions] * S, [atoms.numbers] * S, [masses] * S,
-                                np.repeat(atoms.cell.array[None], S, 0), [bool(atoms.pbc.all())] * S, np.arange(S),
+                                np.repeat(atoms.cell.array[None], S, 0), [resolve_pbc(atoms)] * S, np.arange(S),
                                 np.full(S, 300.0), 1, dev)
     st.q.copy_(torch.as_tensor(X.reshape(1, S * n, 3), device=dev))
     E, F, W = BeadForces(tm, st, max_atoms=max_atoms,
