@@ -7,7 +7,7 @@ import numpy as np
 from .. import units
 from .._validation import count, positive
 from ..model import resolve_potential
-from .instanton import _evaluate, _translations, bead_hessians
+from .instanton import _check_model_inputs, _evaluate, _translations, bead_hessians
 from .rigid_partition import check_external, external_modes
 from .state import resolve_masses
 
@@ -84,7 +84,8 @@ def instanton_splitting(left, right, model, beads, temperature, *, masses=None, 
     converging the bead spacing. Each bead contributes a dense Cartesian Hessian from force differences of
     size `step` (Å). The projected fluctuation determinant removes the kink's time-shift mode.
 
-    The endpoint structures must be stationary, equally deep wells with the same harmonic spectrum.
+    The endpoint structures must be stationary, equally deep wells with the same harmonic spectrum,
+    resolved masses and model inputs.
     For an isolated, freely rotating molecule, set `rigid_rotor=True` to integrate the right endpoint
     orientation in the ground rotational state (J=0). The returned path is aligned to the left well. This
     returns the splitting for a single path between two equivalent minima. For multiple equivalent paths
@@ -109,6 +110,7 @@ def instanton_splitting(left, right, model, beads, temperature, *, masses=None, 
             and np.array_equal(left.cell.array, right.cell.array) and np.array_equal(m, resolve_masses(right, masses))):
         raise ValueError("the wells must have the same atoms, masses, cell and periodicity")
     tm = resolve_potential(model, "instanton_splitting", needs=(("compute_torch", "engine"),))
+    _check_model_inputs(tm, left, right, "the two wells")
     sqrt_m = np.repeat(np.sqrt(m), 3)
     wells = np.stack((left.positions, right.positions))
     if not np.isfinite(wells).all() or np.allclose(*wells):

@@ -1169,6 +1169,8 @@ r.k, r.crossover, r.path          # A/fs here (per unit reactant density); 1/fs 
 - Pass `initial_path=r.path` to continue a cyclic instanton to another temperature or bead count. The previous
   path is interpolated periodically in imaginary time.
 - For both rates and splittings, use isolated structures or a nonsingular cell periodic in all three directions.
+  The structures must use the same resolved masses and model inputs, such as charge, spin, external field,
+  head and embedding features. A single `masses` argument can set the masses for both structures.
 
 ### Ground-state tunnelling splitting
 

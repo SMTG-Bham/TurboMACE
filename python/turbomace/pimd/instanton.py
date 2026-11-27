@@ -103,6 +103,17 @@ def _evaluate(tm, atoms, X, masses, max_atoms=None, *, strain=False):
     return (*result, W[0].detach().cpu().numpy().copy()) if strain else result
 
 
+def _check_model_inputs(model, first, second, endpoints):
+    """Require both endpoint configurations to use the same Hamiltonian."""
+    from .forces import bead_input_identity
+
+    a = bead_input_identity(model, first)
+    b = bead_input_identity(model, second)
+    changed = sorted(key for key in a.keys() | b.keys() if a.get(key) != b.get(key))
+    if changed:
+        raise ValueError(f"{endpoints} must have matching model inputs (differing {', '.join(changed)})")
+
+
 def bead_hessians(model, atoms, beads, step: float = 1e-3, masses=None, max_atoms=None):
     """Hessians of the potential ``[N, 3n, 3n]`` (eV/A^2) at every geometry of ``beads`` ``[N, n, 3]``, by central
     differences of the forces with displacements ``step`` (A), all ``6 n N`` displaced geometries in one batched
@@ -194,7 +205,8 @@ def instanton_rate(ts, model, beads: int, temperature: float, reactant="unbound"
         A previously converged cyclic path, resampled in imaginary time to the requested bead count.
     reactant_atoms : ase.Atoms, optional
         The reactant geometry: the minimum of a bound reactant, or a geometry in the asymptotic region of an unbound
-        one (its energy is the reactant's).
+        one (its energy is the reactant's). Its resolved masses and per-system model inputs must match the
+        transition state's.
     masses : dict or array_like, optional
         Atomic masses, as :func:`turbomace.pimd.pimd` takes them.
     spread, step, tol, max_iter, trust :
@@ -238,6 +250,9 @@ def instanton_rate(ts, model, beads: int, temperature: float, reactant="unbound"
     whole = [np.arange(len(ts))]
     reactants = fragment_indices(fragments, len(ts)) if reactant == "fragments" else whole
     m = resolve_masses(ts, masses)
+    if not np.array_equal(m, resolve_masses(reactant_atoms, masses)):
+        raise ValueError("reactant and transition state must have matching masses")
+    _check_model_inputs(tm, ts, reactant_atoms, "reactant and transition state")
     mvec = np.repeat(m, 3)
     n, f = len(ts), 3 * len(ts)
     T = positive("temperature", temperature)

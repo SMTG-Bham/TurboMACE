@@ -74,6 +74,47 @@ def test_instanton_boundary_conditions_before_force_evaluation(pbc, cell, error,
         instanton_splitting(at, other, model, 8, 50.)
 
 
+@pytest.mark.parametrize("field,value,error", [
+    ("charge", 1.0, "charges"),
+    ("spin", 2.0, "spins"),
+    ("external_field", [0.0, 0.0, 0.1], "fields"),
+    ("masses", [MD], "masses"),
+])
+def test_instanton_rejects_incompatible_endpoints_before_forces(field, value, error, monkeypatch):
+    ts = Atoms("H", positions=[[0., 0., 0.]])
+    left = Atoms("H", positions=[[-.5, 0., 0.]])
+    right = Atoms("H", positions=[[.5, 0., 0.]])
+    model = HarmonicTrap(2.)
+    model.is_polar = True
+    monkeypatch.setattr(model, "compute_torch", lambda *args, **kwargs: pytest.fail("evaluated incompatible endpoints"))
+    for endpoint in (left, right):
+        if field == "masses":
+            endpoint.set_masses(value)
+        else:
+            endpoint.info[field] = value
+    with pytest.raises(ValueError, match=error):
+        instanton_rate(ts, model, 8, 50., reactant="bound", reactant_atoms=left)
+    with pytest.raises(ValueError, match=error):
+        instanton_splitting(ts, right, model, 8, 50.)
+
+
+def test_instanton_accepts_equivalent_model_inputs_and_mass_override(monkeypatch):
+    first = Atoms("H", positions=[[-.5, 0., 0.]], info={"charge": 1.0})
+    second = Atoms("H", positions=[[.5, 0., 0.]], masses=[MD],
+                   info={"total_charge": 1, "spin": 1, "external_field": [0, 0, 0]})
+    model = HarmonicTrap(2.)
+    model.is_polar = True
+
+    def reached_model(*args, **kwargs):
+        raise RuntimeError("reached endpoint force evaluation")
+
+    monkeypatch.setattr(model, "compute_torch", reached_model)
+    with pytest.raises(RuntimeError, match="reached endpoint force"):
+        instanton_rate(first, model, 8, 50., reactant="bound", reactant_atoms=second, masses={"H": MD})
+    with pytest.raises(RuntimeError, match="reached endpoint force"):
+        instanton_splitting(first, second, model, 8, 50., masses={"H": MD})
+
+
 def test_finite_difference_hessian_matches_the_analytic_one():
     """The bead Hessians from finite differences of the forces match the analytic Eckart curvature
     ``(2 V0/a^2) sech^2 (2 - 3 sech^2)`` along x and vanish across, at several geometries in one batch."""
