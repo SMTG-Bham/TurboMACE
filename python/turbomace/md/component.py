@@ -34,6 +34,8 @@ from __future__ import annotations
 import enum
 from typing import Dict
 
+import torch
+
 from .._validation import Params, finite, positive  # noqa: F401 - the components import finite, positive from here
 
 _REGISTRY: Dict[str, type] = {}
@@ -166,3 +168,59 @@ class Barostat(Component):
     kind = "barostat"
     needs_virial = True
     varies_cell = True
+    molecular = False  # True: the bonded clusters (rigid molecules) scale as wholes (#514), see :meth:`_set_molecular`
+
+    # ---- molecular scaling (``molecular=True``, #514): the time-stepping barostats scale the centres of mass of the
+    # clusters that bond or internal-coordinate constraints hold rigid, and the pressure is the molecular one (the
+    # virial of the molecules' forces and the kinetic energy of their centres of mass). Off (the default), nothing here
+    # is used and the barostat's atomic scaling and its output are those of earlier versions.
+    def _set_molecular(self, molecular):
+        if not isinstance(molecular, bool):
+            raise ValueError(f"molecular must be True or False, got {molecular!r}")
+        self.molecular = molecular
+
+    def to_dict(self):
+        d = super().to_dict()
+        if self.molecular:  # only when set, so earlier serialised ensembles and their repr are unchanged
+            d["molecular"] = True
+        return d
+
+    def __repr__(self):
+        r = super().__repr__()
+        return r[:-1] + ", molecular=True)" if self.molecular else r
+
+    def _check_molecular(self, st):
+        """``molecular=True`` needs bonded clusters to scale (bond-length or internal-coordinate constraints)."""
+        if self.molecular and (st.constraints is None or not st.constraints.has_bonds):
+            raise ValueError(f"{type(self).__name__}(molecular=True) needs bond-length or internal-coordinate "
+                             "constraints (FixBondLengths, FixInternals) that hold the molecules rigid: without them "
+                             "every atom scales on its own")
+
+    def _kinetic(self, st):
+        return st.kinetic_molecular() if self.molecular else st.kinetic()
+
+    def _kinetic_tensor(self, st):
+        return st.kinetic_tensor_molecular() if self.molecular else st.kinetic_tensor()
+
+    def _dof(self, st):
+        """The degrees of freedom of the particles the barostat scales: the structure's, or with molecular scaling
+        those of the centres (three per centre less the removed translations)."""
+        return st.constraints.molecular_dof(st, st.dof) if self.molecular else st.dof
+
+    def _move(self, st, pos_matrix):
+        """The positions after the deformation ``x <- x M`` (``M`` per system ``(S, 3, 3)``), the clusters' centres of
+        mass scaled and their atoms carried rigidly with molecular scaling. Returns a new tensor."""
+        if self.molecular:
+            return st.constraints.scale_molecules(st, st.pos, st.mass, pos_matrix)
+        return torch.einsum("ni,nij->nj", st.pos, pos_matrix[st.system])
+
+    def _scale_velocity(self, st, mat):
+        """``v <- v M^{-1}``-type velocity change by ``mat`` per system ``(S, 3, 3)`` (row vectors): the atoms' own
+        velocities, or with molecular scaling only the centre-of-mass velocity of each cluster is multiplied (internal
+        motion is not)."""
+        if self.molecular:
+            eye = torch.eye(3, dtype=mat.dtype, device=mat.device)
+            veff = st.centre_velocities()
+            st.vel.add_(torch.einsum("ni,nij->nj", veff, (mat - eye)[st.system]))
+        else:
+            st.vel.copy_(torch.einsum("ni,nij->nj", st.vel, mat[st.system]))

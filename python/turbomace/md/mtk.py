@@ -69,7 +69,8 @@ class _MTKBase(Barostat):
     state_tags = {"p": "sys", "xi": "sys", "pxi": "sys"}
     _divisor = 3.0  # W_g = (N_f + 3) kT tau^2 / 3; isotropic: 1
 
-    def _init(self, pressure, tau, chain_tau, chain_length, chain_steps):
+    def _init(self, pressure, tau, chain_tau, chain_length, chain_steps, molecular=False):
+        self._set_molecular(molecular)
         self.pressure = finite("pressure", pressure)
         self.tau = positive("tau", tau)
         self.chain_tau = None if chain_tau is None else positive("chain_tau", chain_tau)
@@ -100,15 +101,17 @@ class _MTKBase(Barostat):
         def make():
             tau = self.tau * units.fs
             tc = (self.tau if self.chain_tau is None else self.chain_tau) * units.fs
-            wb = (st.dof + 3.0) * st.kt * tau * tau / self._divisor
+            wb = (self._dof(st) + 3.0) * st.kt * tau * tau / self._divisor
             nb = torch.full_like(st.kt, float(self._n_baro()))
             return wb, nb, _chain.masses(nb, st.kt, tc, self.chain_length)
-        return st.kt_cached(("mtk_masses", type(self).__name__, self.tau, self.chain_tau, self.chain_length), make)
+        return st.kt_cached(("mtk_masses", type(self).__name__, self.tau, self.chain_tau, self.chain_length,
+                             self.molecular), make)
 
     def init_state(self, st):
         dev = st.kt.device
+        self._check_molecular(st)
         check_positive(st, type(self).__name__, " (its barostat mass is (N_f + 3) kT tau^2)")
-        if not bool((st.dof > 0).all()):
+        if not bool((self._dof(st) > 0).all()):
             raise ValueError(f"{type(self).__name__} needs structures with degrees of freedom")
         self._check(st)
         z = lambda shape: torch.zeros(shape, dtype=torch.float64, device=dev)  # noqa: E731
@@ -124,9 +127,9 @@ class _MTKBase(Barostat):
         cs["p"].mul_(scale.reshape((-1,) + (1,) * (cs["p"].dim() - 1)))
 
     def _scale_velocities(self, st, vg, h):
-        a = vg + (vg.diagonal(dim1=1, dim2=2).sum(1) / st.dof)[:, None, None] * torch.eye(
+        a = vg + (vg.diagonal(dim1=1, dim2=2).sum(1) / self._dof(st))[:, None, None] * torch.eye(
             3, dtype=vg.dtype, device=vg.device)
-        st.vel.copy_(_row_apply(st.vel, _sym_expm(-a * h), st.system))
+        self._scale_velocity(st, _sym_expm(-a * h))
 
     def apply(self, st, stage):
         cs = st.cstate
@@ -140,7 +143,7 @@ class _MTKBase(Barostat):
         elif stage is Stage.MID:
             vg = self._cell_velocity(st, cs["p"], wb)
             m = self._expm_cell(st, cs["p"], wb, vg)
-            st.pos.copy_(_row_apply(st.pos, m, st.system))
+            st.pos.copy_(self._move(st, m))
             tr = vg.diagonal(dim1=1, dim2=2).sum(1)
             st.set_cell(self._orient(st, cs, st.cell @ m), st.volume * torch.exp(tr * st.dt))
         else:
@@ -182,6 +185,12 @@ _DOC_PARAMS = """
         Thermostats in the barostat's chain (default 3).
     chain_steps : int
         Sub-steps of the chain per half step (default 1), each a third-order Suzuki-Yoshida factorisation.
+    molecular : bool
+        Scale the rigid molecules (clusters held by ``FixBondLengths`` or ``FixInternals``) by their centres of mass
+        instead of every atom (default ``False``): the equations above are those of the centres (``N_f`` counts
+        their degrees of freedom, the friction acts on the centre-of-mass velocities, the pressure is the molecular
+        one, see :class:`turbomace.md.CRescale`). Needs bond constraints; not with ``domains=``, fixed atoms,
+        lines, planes, ``FixCom`` or ``FixSymmetry``.
 """
 
 
@@ -200,8 +209,8 @@ class IsotropicMTK(_MTKBase):
     _divisor = 1.0
 
     def __init__(self, pressure: float = 0.0, tau: float = 1000.0, chain_tau=None, chain_length: int = 3,
-                 chain_steps: int = 1):
-        self._init(pressure, tau, chain_tau, chain_length, chain_steps)
+                 chain_steps: int = 1, molecular: bool = False):
+        self._init(pressure, tau, chain_tau, chain_length, chain_steps, molecular)
 
     def _p_shape(self, S):
         return (S,)
@@ -210,16 +219,20 @@ class IsotropicMTK(_MTKBase):
         return 1
 
     def _force(self, st, p0):
-        k2 = 2 * st.kinetic()
+        k2 = 2 * self._kinetic(st)
         tr_w = st.W.diagonal(dim1=1, dim2=2).sum(1)
-        return (1 + 3 / st.dof) * k2 - tr_w - 3 * st.volume * p0
+        return (1 + 3 / self._dof(st)) * k2 - tr_w - 3 * st.volume * p0
 
     def _cell_velocity(self, st, p, wb):
         return (p / wb)[:, None, None] * torch.eye(3, dtype=p.dtype, device=p.device)
 
     def _scale_velocities(self, st, vg, h):
         ve = vg[:, 0, 0]
-        st.vel.mul_(torch.exp(-(1 + 3 / st.dof) * ve * h)[st.system][:, None])
+        factor = torch.exp(-(1 + 3 / self._dof(st)) * ve * h)
+        if self.molecular:
+            self._scale_velocity(st, factor[:, None, None] * torch.eye(3, dtype=factor.dtype, device=factor.device))
+            return
+        st.vel.mul_(factor[st.system][:, None])
 
     def _expm_cell(self, st, p, wb, vg):
         return torch.exp(vg[:, 0, 0] * st.dt)[:, None, None] * torch.eye(3, dtype=p.dtype, device=p.device)
@@ -240,8 +253,8 @@ class MTK(_MTKBase):
     params = ("pressure", "tau", "chain_tau", "chain_length", "chain_steps")
 
     def __init__(self, pressure: float = 0.0, tau: float = 1000.0, chain_tau=None, chain_length: int = 3,
-                 chain_steps: int = 1):
-        self._init(pressure, tau, chain_tau, chain_length, chain_steps)
+                 chain_steps: int = 1, molecular: bool = False):
+        self._init(pressure, tau, chain_tau, chain_length, chain_steps, molecular)
 
     def _p_shape(self, S):
         return (S, 3, 3)
@@ -250,11 +263,11 @@ class MTK(_MTKBase):
         return 6
 
     def _force(self, st, p0):
-        k2t = 2 * st.kinetic_tensor()
+        k2t = 2 * self._kinetic_tensor(st)
         w = 0.5 * (st.W + st.W.transpose(1, 2))
         eye = torch.eye(3, dtype=w.dtype, device=w.device)
         k2 = k2t.diagonal(dim1=1, dim2=2).sum(1)
-        return k2t - w + (k2 / st.dof - st.volume * p0)[:, None, None] * eye
+        return k2t - w + (k2 / self._dof(st) - st.volume * p0)[:, None, None] * eye
 
     def _cell_velocity(self, st, p, wb):
         return p / wb[:, None, None]
@@ -264,7 +277,7 @@ class MTK(_MTKBase):
         # (cell, positions, velocities, the cell momentum p_g -> Q^T p_g Q) back to the input cell's orientation.
         # A rigid rotation changes neither the energy nor the conserved quantity.
         q = integ.unrotate(cell, st.cell_ref)
-        for x in (st.pos, st.vel):
+        for x in (st.pos, st.vel):  # a rigid rotation of everything (molecules stay rigid)
             x.copy_(_row_apply(x, q, st.system))
         cs["p"].copy_(q.transpose(1, 2) @ cs["p"] @ q)
         return cell @ q
@@ -290,7 +303,7 @@ class MaskedMTK(_MTKBase):
     params = ("mask", "pressure", "tau", "chain_tau", "chain_length", "chain_steps")
 
     def __init__(self, mask=(False, False, True), pressure: float = 0.0, tau: float = 1000.0, chain_tau=None,
-                 chain_length: int = 3, chain_steps: int = 1):
+                 chain_length: int = 3, chain_steps: int = 1, molecular: bool = False):
         try:
             m = tuple(mask)
         except TypeError:
@@ -301,7 +314,7 @@ class MaskedMTK(_MTKBase):
         if not any(m):
             raise ValueError("mask must select at least one cell axis")
         self.mask = m
-        self._init(pressure, tau, chain_tau, chain_length, chain_steps)
+        self._init(pressure, tau, chain_tau, chain_length, chain_steps, molecular)
 
     def to_dict(self):
         d = super().to_dict()
@@ -340,11 +353,11 @@ class MaskedMTK(_MTKBase):
 
     def _force(self, st, p0):
         e = self._axes(st)
-        k2t = 2 * st.kinetic_tensor()
+        k2t = 2 * self._kinetic_tensor(st)
         k2 = k2t.diagonal(dim1=1, dim2=2).sum(1)
         w = 0.5 * (st.W + st.W.transpose(1, 2))
         proj = torch.einsum("sci,sij,scj->sc", e, k2t - w, e)
-        return (proj + (k2 / st.dof - st.volume * p0)[:, None]) * self._mask_t(st)
+        return (proj + (k2 / self._dof(st) - st.volume * p0)[:, None]) * self._mask_t(st)
 
     def _cell_velocity(self, st, p, wb):
         e = self._axes(st)
@@ -362,8 +375,8 @@ class MaskedMTK(_MTKBase):
     def _scale_velocities(self, st, vg, h):
         e = self._axes(st)
         vc = st.cstate["p"] / self._masses(st)[0][:, None] * self._mask_t(st)
-        tr = vc.sum(1) / st.dof
+        tr = vc.sum(1) / self._dof(st)
         eye = torch.eye(3, dtype=vc.dtype, device=vc.device)
         m = torch.exp(-tr * h)[:, None, None] * (eye + torch.einsum("sci,sc,scj->sij", e, torch.expm1(-vc * h), e))
-        st.vel.copy_(_row_apply(st.vel, m, st.system))
+        self._scale_velocity(st, m)
 

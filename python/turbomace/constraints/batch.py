@@ -88,7 +88,7 @@ class BatchConstraints:
         warnings.warn("constraints: the alternating projections of several constraints did not converge "
                       f"({self.ALTERNATE_MAX} rounds); are they compatible?", RuntimeWarning, stacklevel=3)
 
-    def forces(self, batch, pos, forces, energy, virial=None, cell=None, bond_virial=True):
+    def forces(self, batch, pos, forces, energy, virial=None, cell=None, bond_virial=True, molecular=False):
         """Add the restraint forces and energies, then project the forces (in place): ``f <- P(w f) / w``.
 
         ``virial``: a per-system ``(S, 3, 3)`` ``dE/dstrain`` to which the virial of the bond constraints' forces is
@@ -96,13 +96,18 @@ class BatchConstraints:
         each cluster made whole, so a barostat sees the pressure of the constrained system (as GROMACS adds the
         constraint virial), and the virial ``-r (x) f`` of the atom-pair restraints (:class:`Hookean`,
         :class:`ExternalForce`; #514). ``cell``: the current cells, when ``batch.cell`` is not them (a variable-cell
-        relaxation keeps the reference cells there)."""
+        relaxation keeps the reference cells there). ``molecular``: the barostat scales the bonded clusters as rigid
+        bodies, so the virial gets the molecular correction instead of the bond constraints' own virial."""
         ctx = self._ctx(batch, cell)
         for p in self.packed:
             p.add_forces(ctx, pos, forces, energy, virial)
         if not self.proj:
             return
-        if virial is not None and bond_virial and self.has_bonds:
+        if virial is not None and bond_virial and self.has_bonds and molecular:
+            # a molecular barostat moves the rigid molecules as wholes: the engine's atomic virial plus the
+            # intramolecular part of the physical forces (the constraint forces are internal and drop out, #514)
+            virial.add_(self.molecular_virial(batch, pos, self.mass, forces))
+        elif virial is not None and bond_virial and self.has_bonds:
             # the bond-type constraints' own forces (projected alone: other constraints' corrections are not
             # internal forces and would make the virial depend on the origin)
             b = forces * self.w[:, None]
@@ -182,19 +187,56 @@ class BatchConstraints:
         clusters (each as one rigid body) plus the atoms in no cluster."""
         return self._molecules(batch)[4]
 
-    def scale_molecules(self, batch, pos, mass, scale):
-        """``pos`` after a volume move of linear factor ``scale`` ``(S,)`` that scales the centre of mass of every
-        bonded cluster (made whole along its bonds) and moves its atoms rigidly with it, so bond lengths and internal
-        coordinates are unchanged; atoms in no cluster scale about the origin (#514: the exact move for rigid
-        molecules, Frenkel and Smit Sec. 5.4 for molecular systems)."""
-        atoms, index, k, msys, _ = self._molecules(batch)
-        out = pos * scale[batch.system][:, None]
-        x = self._whole(batch, pos)[atoms]
+    def _centre(self, batch, field, mass):
+        """The mass-weighted mean ``(K, 3)`` of ``field`` (rows of the clustered atoms) over each bonded cluster."""
+        atoms, index, k, _, _ = self._molecules(batch)
         m = mass[atoms]
-        com = torch.zeros((k, 3), dtype=pos.dtype, device=pos.device).index_add_(0, index, m[:, None] * x)
-        com = com / torch.zeros(k, dtype=pos.dtype, device=pos.device).index_add_(0, index, m)[:, None]
-        out[atoms] = x + ((scale[msys] - 1.0)[:, None] * com)[index]
+        com = torch.zeros((k, 3), dtype=field.dtype, device=field.device).index_add_(0, index, m[:, None] * field)
+        return com / torch.zeros(k, dtype=field.dtype, device=field.device).index_add_(0, index, m)[:, None]
+
+    def scale_molecules(self, batch, pos, mass, scale):
+        """``pos`` after a volume move that scales the centre of mass of every bonded cluster (made whole along its
+        bonds) and moves its atoms rigidly with it, so bond lengths and internal coordinates are unchanged; atoms in
+        no cluster scale about the origin (#514: the exact move for rigid molecules, Frenkel and Smit Sec. 5.4 for
+        molecular systems). ``scale``: a linear factor per system ``(S,)``, or a deformation per system ``(S, 3, 3)``
+        acting on row vectors, ``x <- x M`` (anisotropic barostats)."""
+        atoms, index, k, msys, _ = self._molecules(batch)
+        x = self._whole(batch, pos)[atoms]
+        com = self._centre(batch, x, mass)
+        if scale.dim() == 1:
+            out = pos * scale[batch.system][:, None]
+            out[atoms] = x + ((scale[msys] - 1.0)[:, None] * com)[index]
+            return out
+        eye = torch.eye(3, dtype=pos.dtype, device=pos.device)
+        out = torch.einsum("ni,nij->nj", pos, scale[batch.system])
+        out[atoms] = x + torch.einsum("ki,kij->kj", com, scale[msys] - eye)[index]
         return out
+
+    def centre_velocity(self, batch, vel, mass):
+        """``vel`` with the velocity of every atom of a bonded cluster replaced by its cluster's centre-of-mass
+        velocity (atoms in no cluster keep theirs): the velocities of the scaled centres of a molecular barostat."""
+        atoms, index, _, _, _ = self._molecules(batch)
+        out = vel.clone()
+        out[atoms] = self._centre(batch, vel[atoms], mass)[index]
+        return out
+
+    def molecular_virial(self, batch, pos, mass, forces):
+        """``sum_i f_i (x) (x_i - R_i)`` per system ``(S, 3, 3)`` over the atoms of bonded clusters, ``R_i`` the centre
+        of mass of the atom's cluster (made whole) and ``f`` the physical forces: added to the engine's virial
+        ``W_ab = dE/d eps_ab`` (``-sum f_a x_b``) it gives the virial of a strain that moves the molecules rigidly,
+        ``-sum_clusters F_a R_b`` (the constraint forces cancel inside a cluster)."""
+        atoms, index, _, _, _ = self._molecules(batch)
+        x = self._whole(batch, pos)[atoms]
+        rel = x - self._centre(batch, x, mass)[index]
+        full = torch.zeros((len(pos), 3, 3), dtype=pos.dtype, device=pos.device)
+        full[atoms] = forces[atoms][:, :, None] * rel[:, None, :]  # [a, b] = f_a (x - R)_b, as dE/d eps_ab = -f_a x_b
+        return batch.sum(full) if hasattr(batch, "sum") else torch.zeros(
+            (self.S, 3, 3), dtype=pos.dtype, device=pos.device).index_add_(0, batch.system, full)
+
+    def molecular_dof(self, batch, dof):
+        """The degrees of freedom of the scaled centres per system ``(S,)``, given the structure's ``dof``: three per
+        centre less the translations the run removes (``dof`` against ``configuration_dof``)."""
+        return 3.0 * self.scaled_centres(batch) - (self.configuration_dof() - dof.to(torch.float64))
 
     def _bond_virial(self, batch, pos, f_c):
         """``-sum_i x_i f_c,i`` per system over the bonded atoms, positions made whole along each cluster's tree."""
