@@ -35,6 +35,9 @@ struct LrGeomC {
   std::vector<double> h_field;              // host copy of what field holds
   DBuf<int32_t> ksys, dmode, kn, dnm;       // [K], [S], [K,3] integer triplets, [S,3]
   DBuf<int64_t> dk0, dnk, dt0;              // [S]
+  DBuf<int32_t> gt_sys;                     // k-vector tiles of TM_LR_GSUM=1 (k_feat_gsum_tiled): system,
+  DBuf<int64_t> gt_k0;                      //   and first k-vector of each tile of kGsumTile k-vectors
+  int64_t ngt = 0;
   DBuf<double2> tab;                        // [T] (cos, sin)(m b_a.r) of every k-space atom (k_pow_tab)
   DBuf<double> part;                        // chunk partial sums of a per-atom k-space sum (kchunk), shared:
                                             // each op folds and reads them right after writing them
@@ -561,6 +564,53 @@ __global__ void k_feat_gsum(SysDev D, int f2, int64_t N, const double* G, double
   }
   block_sum<2 * F2>(acc, sh);
   if (threadIdx.x == 0)
+#pragma unroll
+    for (int o = 0; o < F2; ++o)
+      if (o < f2) {
+        gA[k * f2 + o] = acc[o];
+        gB[k * f2 + o] = acc[F2 + o];
+      }
+}
+// The same sums with a thread per k-vector (TM_LR_GSUM=1, #511): a block takes kGsumTile consecutive k-vectors of one
+// system (tile: gt_sys, gt_k0) and walks the system's atoms in tiles of kGsumAtoms, whose gradient columns it stages in
+// shared memory once for all its k-vectors (the block-per-k kernel re-reads them from L2 for every k-vector and is
+// memory-bound: 40% of a 8000-atom call). Each sum is taken in atom order, a different rounding from the strided
+// atoms + tree of the default kernel (rounding level, not bit-identical).
+constexpr int kGsumTile = 128, kGsumAtoms = 32;
+template <int F2>
+__global__ void k_feat_gsum_tiled(SysDev D, int f2, int64_t N, const double* G, const int32_t* tile_sys,
+                                  const int64_t* tile_k0, double* gA, double* gB) {
+  __shared__ double Gs[kGsumAtoms][F2];
+  const int s = tile_sys[blockIdx.x];
+  const int64_t kend = D.k0[s] + D.nk[s];
+  const int64_t k = tile_k0[blockIdx.x] + threadIdx.x;
+  const bool valid = k < kend;
+  const int64_t p0 = D.ptr[s], ns = D.ptr[s + 1] - p0;
+  const KPow P(D, s, ns, valid ? k : tile_k0[blockIdx.x]);
+  const double2* T = D.tab + D.t0[s];
+  double acc[2 * F2];
+  for (int i = 0; i < 2 * F2; ++i) acc[i] = 0;
+  for (int64_t i0 = 0; i0 < ns; i0 += kGsumAtoms) {
+    const int na = int(min(int64_t(kGsumAtoms), ns - i0));
+    for (int e = threadIdx.x; e < na * f2; e += blockDim.x) {  // consecutive threads: consecutive atoms of a column
+      const int o = e / na, ii = e % na;
+      Gs[ii][o] = G[o * N + p0 + i0 + ii];
+    }
+    __syncthreads();
+    for (int ii = 0; ii < na; ++ii) {
+      double sn, cs;
+      P.phase(T + i0 + ii, cs, sn);
+#pragma unroll
+      for (int o = 0; o < F2; ++o)
+        if (o < f2) {
+          const double g = Gs[ii][o];
+          acc[o] += cs * g;
+          acc[F2 + o] -= sn * g;
+        }
+    }
+    __syncthreads();
+  }
+  if (valid)
 #pragma unroll
     for (int o = 0; o < F2; ++o)
       if (o < f2) {
@@ -1565,6 +1615,22 @@ LrGeomC& geometry_host(CudaEngineImpl& E, double kc, int handling, const double*
         G.T += int64_t(c.nmax[0] + c.nmax[1] + c.nmax[2]) * (G.sys_ptr[size_t(s + 1)] - G.sys_ptr[size_t(s)]);
       ksys.resize(k2.size(), int32_t(s));
     }
+    {  // tiles of kGsumTile consecutive k-vectors of one system (TM_LR_GSUM=1)
+      std::vector<int32_t> ts;
+      std::vector<int64_t> tk;
+      for (int64_t s = 0; s < S; ++s)
+        for (int64_t k0 = G.k0[size_t(s)]; k0 < G.k0[size_t(s)] + G.nk[size_t(s)]; k0 += kGsumTile) {
+          ts.push_back(int32_t(s));
+          tk.push_back(k0);
+        }
+      G.ngt = int64_t(ts.size());
+      if (ts.empty()) {
+        ts.assign(1, 0);
+        tk.assign(1, 0);
+      }
+      G.gt_sys.upload(ts);
+      G.gt_k0.upload(tk);
+    }
     G.any_mol = std::any_of(G.mode.begin(), G.mode.end(), [](int32_t m) { return m == polar::S_KMOL; });
     G.K = int64_t(k2.size());
     if (G.K == 0) {  // keep valid pointers
@@ -1988,12 +2054,25 @@ struct CLrFeat : COp {
     const int f2 = int(F2);
     if (N) k_load_g<<<nblocks(N, 128), 128, 0, E.stream>>>(N, K, D, Lo, go, Gc.p);
     if (Kt) {
-      if (F2 <= 8) k_feat_gsum<8><<<unsigned(Kt), 64, 2 * 8 * 64 * sizeof(double), E.stream>>>(D, f2, N, Gc.p, gA.p, gB.p);
+      E.mark("lr_feat bwd: gA gB sums (per k, over atoms)");
+      const bool gsum_tiled = env_flag("TM_LR_GSUM");  // opt-in: not bit-identical with the default (#511); read per call (a host getenv)
+      if (gsum_tiled) {
+        const auto tiled = [&](auto f2c) {
+          k_feat_gsum_tiled<decltype(f2c)::value><<<unsigned(G.ngt), kGsumTile, 0, E.stream>>>(
+              D, f2, N, Gc.p, G.gt_sys.p, G.gt_k0.p, gA.p, gB.p);
+        };
+        if (F2 <= 8) tiled(std::integral_constant<int, 8>{});
+        else if (F2 <= 16) tiled(std::integral_constant<int, 16>{});
+        else tiled(std::integral_constant<int, 32>{});
+      } else if (F2 <= 8) k_feat_gsum<8><<<unsigned(Kt), 64, 2 * 8 * 64 * sizeof(double), E.stream>>>(D, f2, N, Gc.p, gA.p, gB.p);
       else if (F2 <= 16) k_feat_gsum<16><<<unsigned(Kt), 64, 2 * 16 * 64 * sizeof(double), E.stream>>>(D, f2, N, Gc.p, gA.p, gB.p);
       else k_feat_gsum<32><<<unsigned(Kt), 32, 2 * 32 * 32 * sizeof(double), E.stream>>>(D, f2, N, Gc.p, gA.p, gB.p);
+      E.unmark();
       lr_allreduce(E, gA.p, Kt * F2);  // over a domain decomposition's ranks (#427)
       lr_allreduce(E, gB.p, Kt * F2);
+      E.mark("lr_feat bwd: per-k coefficients");
       k_feat_kback<<<nblocks(Kt, 64), 64, 0, E.stream>>>(Kt, K, D, Sre.p, Sim.p, gA.p, gB.p, A.p, B.p, dSr.p, dSi.p, Wk.p);
+      E.unmark();
     }
     momb.ensure(size_t(std::max<int64_t>(10 * S, 1)));
     molx.ensure(size_t(std::max<int64_t>(S, 1)));

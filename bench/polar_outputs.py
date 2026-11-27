@@ -47,7 +47,7 @@ def sync():
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("mode", choices=["ab", "prof"])
+    p.add_argument("mode", choices=["ab", "prof", "time"])
     p.add_argument("--atoms", type=int, nargs="*", default=[64])
     p.add_argument("--precision", nargs="*", default=["fp64"])
     p.add_argument("--hidden", default="64x0e+64x1o")
@@ -72,6 +72,20 @@ def main():
                     at.positions[0, 0] += 1e-4
                     print(f"--- {prec} {len(at)} atoms, call {i}", flush=True)
                     tm.compute(at)
+                continue
+            if a.mode == "time":  # median wall time of compute() (set TM_LR_GSUM etc. in the environment)
+                ts = []
+                for i in range(a.repeat):
+                    at.positions[0, 0] += 1e-4
+                    sync()
+                    t0 = time.perf_counter()
+                    r = tm.compute(at)
+                    sync()
+                    ts.append(1e3 * (time.perf_counter() - t0))
+                ts = np.array(ts)
+                print(f"{prec} {len(at)} atoms: median {np.median(ts):.3f} ms (q25-q75 {np.percentile(ts, 25):.3f}-"
+                      f"{np.percentile(ts, 75):.3f}), energy {float(r['energy']):.10f} eV, "
+                      f"max|F| {np.abs(r['forces']).max():.8f}", flush=True)
                 continue
             real_mp, real_sp = TurboMACE._polar_multipoles, TurboMACE._spin_outputs
 

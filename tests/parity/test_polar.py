@@ -649,6 +649,31 @@ def test_cuda_molecule_in_box_against_cpu(mib_cases, name, mode):
     close(gpu.compute_graph(g, **kw), cpu.compute_graph(g, **kw), "batch")
 
 
+@needs_oracle
+@pytest.mark.cuda
+@pytest.mark.parametrize("name", MIB_CONFIGS)
+def test_cuda_lr_feat_tiled_k_sums_match_default(mib_cases, monkeypatch, name):
+    """TM_LR_GSUM=1 (#511: the backward sums over atoms of lr_feat with a thread per k-vector) gives the default's
+    energies, forces, strain derivative, charges and dipoles to rounding (1e-10 of the magnitudes, fp64); the default
+    is deterministic. A batch of an open molecule in its box, a molecule with a far atom and a crystal: several
+    systems, tiles that end inside a system's k-vectors."""
+    from turbomace import load
+
+    skip_unless_cuda()
+    model, prog, ats, _ = mib_cases[name, "mixed_periodic"]
+    batch_ats = [a for a, _ in ats]
+    g, kw = graph_inputs(oracle(model, batch_ats), batch_ats)
+    monkeypatch.delenv("TM_LR_GSUM", raising=False)
+    base_model = load(prog, radial="exact", device="cuda")
+    base, again = base_model.compute_graph(g, **kw), base_model.compute_graph(g, **kw)
+    assert np.array_equal(base["energy"], again["energy"]) and np.array_equal(base["forces"], again["forces"])
+    monkeypatch.setenv("TM_LR_GSUM", "1")
+    tiled = load(prog, radial="exact", device="cuda").compute_graph(g, **kw)
+    for k in ("energy", "forces", "dE_dstrain", "charges", "dipoles"):
+        scale = max(1.0, float(np.abs(base[k]).max()))
+        assert np.abs(np.asarray(tiled[k]) - np.asarray(base[k])).max() <= 1e-10 * scale, k
+
+
 # ------------------------------------------------------------------ an open structure under pbc / slab (#511)
 @pytest.fixture(scope="module")
 def open_box_cases():

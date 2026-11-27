@@ -9,7 +9,13 @@ periodic structures only are unchanged (no extra launch, same bits). Refused und
 kernels: the system moments of the energy and feature corrections, their backward sums and the box extent. No new
 `TM_*` switch. Tests: `tests/parity/test_polar.py` (CUDA against the CPU engine, moved atoms, batches). The fp32 spin
 tolerance of the shared polar checks is 4 x the charge tolerance (the spins are differences of two channels; 5.8e-5
-measured on the A100).
+measured on the A100). New opt-in `TM_LR_GSUM=1` (CUDA polar models): the backward sums over atoms of `lr_feat`
+with a thread per k-vector (the default re-reads the gradient columns from L2 for every k-vector: 64 of 160 ms at
+8000 atoms); rounding-level differences, A100 NaCl, 8000 atoms 119 to 68 ms (fp32), 124 to 72 ms (fp64), 4096 atoms
+37 to 24 ms, 1728 atoms 11 to 10 ms. Measured and not kept: `F + 4` instead of `2F` products in the per-atom sums
+(1-3% of a call at 8000 atoms), phase forces of `lr_energy` in the forward pass (at most 1%); the charge, dipole and
+spin read-back is within +-0.07% of a call. Profile marks of the long-range sums (`TM_PROFILE=1`) and
+`bench/polar_outputs.py`.
 
 Unreleased (#511). Polar models return mace-torch's spin outputs: `spins` (each atom's up minus down charge) and
 `spin_charge_density` (each spin channel's multipoles, `(N, 2, w)` with `[q, p_y, p_z, p_x]` per channel), from
