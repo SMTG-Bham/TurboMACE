@@ -23,7 +23,7 @@ from ..program import Irreps, Program, block_offsets, irreps_dim
 
 log = logging.getLogger(__name__)
 
-SUPPORTED_MODELS = ("MACE", "ScaleShiftMACE", "PolarMACE")
+SUPPORTED_MODELS = ("MACE", "ScaleShiftMACE", "PolarMACE", "MACEField")
 RESIDUAL_BLOCKS = (
     "RealAgnosticResidualInteractionBlock",
     "RealAgnosticDensityResidualInteractionBlock",
@@ -172,6 +172,13 @@ class Exporter:
                              "repulsion, as in mace-torch")
         if polar_pair_repulsion is not None and not isinstance(polar_pair_repulsion, (bool, np.bool_)):
             raise TypeError("polar_pair_repulsion must be True, False or None")
+        if cls == "MACEField":
+            if len(getattr(model, "heads", ["Default"]) or ["Default"]) > 1:
+                raise UnsupportedModelError("MACEField: multi-head models are not supported (no checkpoint to verify "
+                                            "the per-head field blocks against)")
+            if len(model.field_feats) != len(model.interactions) - 1:
+                raise UnsupportedModelError("MACEField: only field blocks between the interaction layers (one fewer "
+                                            "than the layers) are supported")
         self.polar_pair_repulsion = bool(polar_pair_repulsion)
         self.model = model.double().eval()
         for p in self.model.parameters():
@@ -402,6 +409,87 @@ class Exporter:
         warnings.warn(msg, TurboMACEWarning, stacklevel=3)
         return self.polar_pair_repulsion
 
+    # ------------------------------------------------------------------ field block (MACEField)
+    def after_product(self, i: int, h: str, h_irreps: Irreps) -> str:
+        """The node features that follow the product basis of layer ``i``: a MACEField's field block (when it has one
+        there) acts on them before the readout and the next interaction layer, which both read the result."""
+        if self.cls == "MACEField" and i < len(self.model.field_feats):
+            return self.emit_field_block(i, h, h_irreps)
+        return h
+
+    def emit_field_block(self, i: int, h: str, h_irreps: Irreps) -> str:
+        """The field-coupled block after interaction layer ``i`` of a ``MACEField`` (#545): ``h' = h - T(h, E)`` for the
+        node features ``h`` and the system's uniform external field ``E`` (the mace-field model's
+        ``field_linear[i](field_feats[i](h, E))``, bilinear in ``h`` and ``E``).
+
+        The two modules' composite map is read by probing them (public API only) at the three unit fields. For hidden
+        features of ``0e`` and ``1o`` blocks it has two paths, ``0e x 1o -> 1o`` and ``1o x 1o -> 0e``, each a channel
+        mixing ``K`` times a fixed coupling to ``E``; they are lowered to ``dot_uvu`` / ``scale_uvu`` / ``linear`` ops
+        of the engine. The reconstruction is checked against the module on random ``h`` and ``E``; a different layout
+        (features with ``l >= 2``) raises :class:`UnsupportedModelError`.
+        """
+        m, P = self.model, self.prog
+        ff, fl = m.field_feats[i], m.field_linear[i]
+        if _irreps(ff.irreps_in1) != h_irreps or _irreps(ff.irreps_in2) != [[1, 1, -1]] \
+                or _irreps(fl.irreps_in) != _irreps(ff.irreps_out) or _irreps(fl.irreps_out) != h_irreps:
+            raise UnsupportedModelError("MACEField: the field blocks' irreps are not 'features x 1o -> features'")
+        blocks = {(l, p): b for b, (_, l, p) in enumerate(h_irreps)}
+        if len(blocks) != len(h_irreps) or set(blocks) != {(0, 1), (1, -1)}:
+            raise UnsupportedModelError(
+                f"MACEField: field blocks on hidden features {h_irreps} are not supported (only 0e and 1o blocks: "
+                "the l >= 2 couplings are not implemented)")
+        bs, bv = blocks[(0, 1)], blocks[(1, -1)]
+        ms, mv = h_irreps[bs][0], h_irreps[bv][0]
+        D = irreps_dim(h_irreps)
+        off = block_offsets(h_irreps)
+        rs = off[bs] + np.arange(ms)  # scalar channels
+        rv = off[bv] + np.arange(mv) * 3  # vector channels, component 0 (x)
+
+        def comp(x, field):
+            return _np(fl(ff(x, field)))
+
+        with torch.no_grad():
+            eye = torch.eye(D, dtype=torch.float64)
+            X = []
+            for mu in range(3):
+                field = torch.zeros(D, 3, dtype=torch.float64)
+                field[:, mu] = 1.0
+                X.append(comp(eye, field))  # X[mu][a, b] = d out_b / d h_a at E = e_mu
+        K01 = X[0][np.ix_(rs, rv)]  # [ms, mv]: 0e channel u -> 1o channel v, component x
+        K10 = X[0][np.ix_(rv, rs)]  # [mv, ms]: 1o channel u (component x) -> 0e channel v
+        pred = [np.zeros((D, D)) for _ in range(3)]
+        for mu in range(3):
+            pred[mu][np.ix_(rs, rv + mu)] = K01
+            pred[mu][np.ix_(rv + mu, rs)] = K10
+        err = max(np.abs(pred[mu] - X[mu]).max() for mu in range(3))
+        if err > 1e-11 * max(np.abs(X[0]).max(), 1.0):
+            raise UnsupportedModelError(f"MACEField: the field block of layer {i} is not of the supported form "
+                                        f"(reconstruction error {err:.2e})")
+        gen = torch.Generator().manual_seed(7)
+        xr = torch.randn(5, D, dtype=torch.float64, generator=gen)
+        fr = torch.randn(5, 3, dtype=torch.float64, generator=gen)
+        with torch.no_grad():
+            want = comp(xr, fr)
+        got = sum(_np(fr)[:, mu, None] * (_np(xr) @ pred[mu]) for mu in range(3))
+        if np.abs(got - want).max() > 1e-10 * max(np.abs(want).max(), 1.0):
+            raise UnsupportedModelError(f"MACEField: the field block of layer {i} is not bilinear in (features, field)")
+        if not getattr(self, "_field_input", False):
+            P.add_op("field_input", [], "fld", {"irreps_out": [[1, 1, -1]]})
+            self._field_input = True
+        ones = lambda r, c: P.add_tensor("uvu_w", np.ones((r, c)))  # noqa: E731
+        fb = P.add_op("linear", ["fld"], f"fldb{i}", {"irreps_in": [[1, 1, -1]], "irreps_out": [[mv, 1, -1]],
+                                                     "paths": [[0, 0]]}, {"w0": P.add_tensor("linear_w", np.ones((1, mv)))})
+        s0 = P.add_op("dot_uvu", [h, "fld"], f"fa{i}", {"irreps_in1": h_irreps, "irreps_in2": [[1, 1, -1]],
+                                                       "irreps_out": [[mv, 0, 1]], "paths": [[bv, 0, 0]]},
+                      {"w0": ones(1, mv)})
+        s0 = P.add_op("linear", [s0], f"fb{i}", {"irreps_in": [[mv, 0, 1]], "irreps_out": h_irreps,
+                                                 "paths": [[0, bs]]}, {"w0": P.add_tensor("linear_w", -K10)})
+        s1 = P.add_op("scale_uvu", [fb, h], f"fc{i}", {"irreps_in1": [[mv, 1, -1]], "irreps_in2": h_irreps,
+                                                      "irreps_out": h_irreps, "paths": [[0, bs, bv]]},
+                      {"w0": P.add_tensor("uvu_w", -K01)})
+        ha = P.add_op("add", [h, s0], f"ha{i}", {})
+        return P.add_op("add", [ha, s1], f"hf{i}", {})
+
     # ------------------------------------------------------------------ conv
     def emit_conv(self, h: str, out: str, tp, w: str, w_off: int, sh_lmax: int):
         """Append the ops of the convolution tensor product ``tp`` and return the output name."""
@@ -547,7 +635,7 @@ class Exporter:
         # mace stores E0 as [n_el] or [n_heads, n_el] (it uses atleast_2d(.).T)
         e0_all = np.atleast_2d(_np(m.atomic_energies_fn.atomic_energies)).T
         s_all = t_all = None
-        if self.cls in ("ScaleShiftMACE", "PolarMACE"):
+        if self.cls in ("ScaleShiftMACE", "PolarMACE", "MACEField"):
             s_all = np.atleast_1d(_np(m.scale_shift.scale))
             t_all = np.atleast_1d(_np(m.scale_shift.shift))
 
@@ -676,12 +764,14 @@ class Exporter:
                 msg, target, sc = self.emit_att_block(i, inter, h, node_irreps, radial, sh_lmax,
                                                       pair_col=(layer_cols[i] or {}).get("w"))
                 h, h_irreps = self.emit_product(i, prod, msg, target, sc)
+                h = self.after_product(i, h, h_irreps)
                 feats.append((h, h_irreps))
                 continue
             if cname in NONLINEAR_BLOCKS:
                 msg, target, sc = self.emit_nonlinear_block(i, inter, h, node_irreps,
                                                             layer_cols[i], sh_lmax)
                 h, h_irreps = self.emit_product(i, prod, msg, target, sc)
+                h = self.after_product(i, h, h_irreps)
                 feats.append((h, h_irreps))
                 continue
             sc = None
@@ -705,6 +795,7 @@ class Exporter:
                 msg = self.emit_elem_linear(msg, f"msgs{i}", inter.skip_tp, target,
                                             _irreps(inter.skip_tp.irreps_out), self.n_el)
             h, h_irreps = self.emit_product(i, prod, msg, target, sc)
+            h = self.after_product(i, h, h_irreps)
             feats.append((h, h_irreps))
 
         # readouts
@@ -760,6 +851,8 @@ class Exporter:
             "num_interactions": len(m.interactions),
             "embedding": embedding_meta,
         }
+        if self.cls == "MACEField":  # #545: the program reads the system's external field (field_input op)
+            P.meta["field"] = {"input": "fld", "units": "V/A"}
         if multi:  # heads selectable per structure (#516); "head" is the default head
             P.meta["program_heads"] = [self.heads[hi] for hi in self.program_heads]
         if polar_meta is not None:

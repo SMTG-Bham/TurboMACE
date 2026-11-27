@@ -808,6 +808,8 @@ Lowered lower_parsed(const J& prog, const TensorLookup& lookup, bool fuse) {
     } else if (k == "node_input") {
       B.flat_irreps("irreps_out", a.at("irreps_out"));
       L.node_inputs = true;
+    } else if (k == "field_input") {
+      B.flat_irreps("irreps_out", a.at("irreps_out"));  // 1x1o: the system's external field at each atom (#545)
     } else if (k == "fukui") {
       B.flat_irreps("irreps", a.at("irreps"));
     } else if (k == "dot_uvu" || k == "scale_uvu") {

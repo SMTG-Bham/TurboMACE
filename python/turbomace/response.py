@@ -32,6 +32,7 @@ import numpy as np
 __all__ = ["compute_with_response", "polarization_quantum"]
 
 DEFAULT_STEP = {"fp64": 1e-3, "fp32": 1e-2}
+EPSILON_0 = 0.0055263494  #: vacuum permittivity in e / (V Angstrom) (8.8541878128e-12 F/m)
 
 
 def polarization_quantum(atoms) -> np.ndarray:
@@ -55,9 +56,14 @@ def compute_with_response(model, atoms_list, single, *, step: Optional[float] = 
     """``model.compute(atoms_list, **kw)`` plus ``"becs"`` ``(N, 3, 3)``, ``"polarizability"`` ``(B, 3, 3)`` and
     ``"polarization"`` ``(B, 3)`` (the first two without the batch axis for a single structure). See the module
     docstring for the definitions and units."""
-    if not getattr(model, "is_polar", False):
-        raise ValueError("compute(response=True) needs a polar model (PolarMACE): field response is a derivative in "
-                         "the external field")
+    is_field = bool(getattr(model, "is_field", False))
+    if not (getattr(model, "is_polar", False) or is_field):
+        raise ValueError("compute(response=True) needs a polar model (PolarMACE) or a MACEField model: field response "
+                         "is a derivative in the external field")
+    drop_forces = False
+    if is_field and not kw.get("forces", True):  # a MACEField's dipole -dE/dfield comes from the backward pass
+        kw = dict(kw, forces=True)
+        drop_forces = True
     if step is None:
         step = DEFAULT_STEP["fp32" if getattr(model, "precision", "fp64") == "fp32" else "fp64"]
     step = float(step)
@@ -89,13 +95,18 @@ def compute_with_response(model, atoms_list, single, *, step: Optional[float] = 
         becs[:, axis, :] = (fp - fm) / (2.0 * step)  # Z[i, a, b] = dF_{i,b} / dE_a
         alpha[:, :, axis] = (mu[kp * B:(kp + 1) * B] - mu[km * B:(km + 1) * B]) / (2.0 * step)  # alpha[a, b] = dmu_a / dE_b
     pol = np.full((B, 3), np.nan)
+    chi = np.full((B, 3, 3), np.nan)
     for s, at in enumerate(atoms_list):
         vol = abs(np.linalg.det(np.asarray(at.cell.array, dtype=float)))
         if all(at.pbc) and vol > 1e-10:
             pol[s] = np.asarray(base["dipole"], dtype=float).reshape(B, 3)[s] / vol
+            chi[s] = alpha[s] / (vol * EPSILON_0)
     out = dict(base)
-    out["becs"], out["polarizability"], out["polarization"] = becs, alpha, pol
+    out["becs"], out["polarizability"], out["polarization"], out["susceptibility"] = becs, alpha, pol, chi
+    if drop_forces:
+        out.pop("forces", None)
     if single:
         out["polarizability"] = alpha[0]
         out["polarization"] = pol[0]
+        out["susceptibility"] = chi[0]
     return out

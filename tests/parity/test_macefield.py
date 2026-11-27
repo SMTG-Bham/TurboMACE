@@ -1,0 +1,195 @@
+"""MACEField models (#545, part B) against mace-field's own calculator: energy, forces, stress, polarisation, Born
+effective charges and susceptibility of the example checkpoints that mace-field's tutorial repository ships
+(BaTiO3 and SiO2), at zero and at a general field.
+
+mace-field (distribution ``mace-field-torch``, namespace ``mace``) cannot share a process with mace-torch, so the
+oracle runs as a subprocess (``tests/support/macefield_oracle.py``) that also exports the model. Set
+``TM_MACEFIELD_OVERLAY`` (a directory holding mace-field's ``mace`` package, e.g. ``pip install --no-deps --target``)
+and ``TM_MACEFIELD_DIR`` (the tutorial's ``tutorials/macefield/data`` directory); without them these tests skip.
+"""
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+_DIR = os.environ.get("TM_MACEFIELD_DIR", "")
+_OVERLAY = os.environ.get("TM_MACEFIELD_OVERLAY", "")
+_SKIP = None if (_DIR and _OVERLAY and Path(_DIR).is_dir() and Path(_OVERLAY).is_dir()) else (
+    "set TM_MACEFIELD_OVERLAY (mace-field's package directory) and TM_MACEFIELD_DIR (the tutorial's "
+    "tutorials/macefield/data directory)")
+needs_oracle = pytest.mark.skipif(_SKIP is not None, reason=_SKIP or "")
+
+CASES = {
+    "batio3": ("batio3/MACE-Field-BaTiO3.model", "batio3/batio3_qe_train_sample.extxyz"),
+    "sio2": ("sio2/MACE-field-SiO2.model", "sio2/quartz_qe_train_sample.extxyz"),
+}
+# exactly representable in float32: the mace-field calculator rounds the field to float32 (a field of 0.1 differs from
+# its float64 value by 1.5e-9 V/A, 9e-7 eV in the energy of a 135-atom cell)
+FIELD = (0.125, -0.25, 0.375)
+EPS0 = 0.0055263494  # vacuum permittivity, e / (V Angstrom)
+
+
+@pytest.fixture(scope="module", params=list(CASES))
+def case(request, tmp_path_factory):
+    if _SKIP:
+        pytest.skip(_SKIP)
+    from ase import Atoms
+
+    from turbomace import load
+
+    ckpt, struct = CASES[request.param]
+    out = tmp_path_factory.mktemp(request.param)
+    script = Path(__file__).resolve().parents[1] / "support" / "macefield_oracle.py"
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join(filter(None, [_OVERLAY, os.environ.get("PYTHONPATH", "")])))
+    subprocess.run([sys.executable, "-W", "ignore", str(script), str(Path(_DIR) / ckpt), str(Path(_DIR) / struct),
+                    str(out), *map(str, FIELD)], env=env, check=True, capture_output=True, text=True)
+    ref = np.load(out / "oracle.npz")
+    at = Atoms(numbers=ref["numbers"], positions=ref["positions"], cell=ref["cell"], pbc=True)
+    return dict(tm=load(str(out / "program.tmace"), radial="exact"), ref=ref, at=at)
+
+
+def _with_field(at, field):
+    a = at.copy()
+    a.info["external_field"] = list(field)
+    return a
+
+
+@needs_oracle
+@pytest.mark.parametrize("tag", ["zero", "field"])
+def test_energy_forces_stress(case, tag):
+    """Exact mode against mace-field's calculator in float64: the contributions of the field blocks (the node
+    features' coupling to the field) reproduce its energy, forces and stress at zero and at a general field."""
+    from ase.stress import full_3x3_to_voigt_6_stress
+
+    tm, ref, at = case["tm"], case["ref"], case["at"]
+    assert tm.is_field and not tm.is_polar
+    res = tm.compute(_with_field(at, FIELD if tag == "field" else (0, 0, 0)), forces=True, stress=True)
+    n = len(at)
+    assert abs(float(res["energy"]) - float(ref[tag + "_energy"])) <= 1e-10 * n
+    assert np.abs(res["forces"] - ref[tag + "_forces"]).max() <= 1e-9
+    assert np.abs(full_3x3_to_voigt_6_stress(res["stress"]) - ref[tag + "_stress"]).max() <= 1e-9
+
+
+@needs_oracle
+def test_field_changes_the_energy(case):
+    """A guard for the test above: the field matters, so a program that ignored it would fail there."""
+    tm, ref = case["tm"], case["ref"]
+    assert abs(float(ref["field_energy"]) - float(ref["zero_energy"])) > 1e-3
+    assert np.abs(ref["field_forces"] - ref["zero_forces"]).max() > 1e-4
+
+
+@needs_oracle
+def test_polarisation_from_the_field_gradient(case):
+    """-dE/dfield of the engine's backward pass (``compute``'s ``dipole``) over the volume is mace-field's
+    polarisation; no response evaluations are needed for it."""
+    tm, ref, at = case["tm"], case["ref"], case["at"]
+    res = tm.compute(_with_field(at, FIELD), forces=True)
+    vol = abs(np.linalg.det(at.cell.array))
+    assert np.abs(res["dipole"] / vol - ref["field_polarization"]).max() <= 1e-9
+    only_energy = tm.compute(_with_field(at, FIELD), forces=False, stress=False)  # no backward pass, no dipole
+    assert "dipole" not in only_energy
+
+
+@needs_oracle
+def test_response_against_mace_field(case):
+    """Born effective charges and susceptibility (central differences in the field, part A's machinery) against
+    mace-field's autograd; the BEC sum rule; the polarisation of ``compute(response=True)``."""
+    from turbomace.response import compute_with_response
+
+    tm, ref, at = case["tm"], case["ref"], case["at"]
+    a = _with_field(at, FIELD)
+    res = compute_with_response(tm, [a], True, step=1e-4)
+    n = len(at)
+    bec = ref["field_becs"].reshape(n, 3, 3)
+    assert np.abs(res["becs"] - bec).max() <= 1e-5 * max(1.0, np.abs(bec).max())
+    chi = ref["field_polarizability"].reshape(3, 3)
+    assert np.abs(res["susceptibility"] - chi).max() <= 1e-5 * max(1.0, np.abs(chi).max())
+    vol = abs(np.linalg.det(at.cell.array))
+    assert np.allclose(res["polarizability"], chi * vol * EPS0, rtol=1e-5, atol=1e-8)
+    assert np.abs(res["polarization"] - ref["field_polarization"]).max() <= 1e-9
+    assert np.abs(res["becs"].sum(0)).max() <= 1e-6 * max(1.0, np.abs(bec).max())  # the forces sum to zero at any field
+    again = tm.compute(a, response=True)  # the default step: less accurate, same quantities
+    assert np.abs(again["becs"] - bec).max() <= 1e-3 * max(1.0, np.abs(bec).max())
+
+
+@needs_oracle
+def test_ase_calculator(case):
+    """``results["becs"]``, ``["polarizability"]`` and ``["dipole"]`` of the ASE calculator, and the field read from
+    ``atoms.info["external_field"]`` (a changed field recalculates)."""
+    from turbomace.ase import TurboMACECalculator
+
+    tm, ref, at = case["tm"], case["ref"], case["at"]
+    calc = TurboMACECalculator(tm)
+    for p in ("dipole", "becs", "polarizability"):
+        assert p in calc.implemented_properties
+    a = _with_field(at, FIELD)
+    a.calc = calc
+    e = a.get_potential_energy()
+    assert abs(e - float(ref["field_energy"])) <= 1e-10 * len(at)
+    vol = abs(np.linalg.det(at.cell.array))
+    assert np.abs(calc.results["dipole"] / vol - ref["field_polarization"]).max() <= 1e-9
+    assert "becs" not in calc.results
+    becs = calc.get_property("becs", a)
+    assert becs.shape == (len(at), 3, 3)
+    a.info["external_field"] = [0.0, 0.0, 0.0]
+    assert abs(a.get_potential_energy() - float(ref["zero_energy"])) <= 1e-10 * len(at)
+
+
+@needs_oracle
+def test_unsupported_devices_and_models_are_refused(case):
+    """The field blocks have CPU kernels only: a CUDA, HIP or Metal MACEField model fails when it is loaded."""
+    from turbomace import load
+
+    with pytest.raises((NotImplementedError, RuntimeError, ValueError)):
+        load(case["tm"].program, device="metal")
+
+
+@needs_oracle
+def test_field_contribution_calculator(case):
+    """The field term relative to zero field: ``E(field) - E(0)`` (and forces, stress) of mace-field, from a given
+    field or from ``atoms.info``, recalculated when the field changes, and added to the model at zero field it gives
+    the model at the field."""
+    from ase.calculators.mixing import SumCalculator
+    from ase.stress import full_3x3_to_voigt_6_stress  # noqa: F401
+
+    from turbomace.ase import FieldContributionCalculator, TurboMACECalculator
+
+    tm, ref, at = case["tm"], case["ref"], case["at"]
+    n = len(at)
+    de = float(ref["field_energy"]) - float(ref["zero_energy"])
+    df = ref["field_forces"] - ref["zero_forces"]
+    ds = ref["field_stress"] - ref["zero_stress"]
+    a = at.copy()
+    a.calc = FieldContributionCalculator(tm, electric_field=FIELD)
+    assert abs(a.get_potential_energy() - de) <= 2e-10 * n
+    assert np.abs(a.get_forces() - df).max() <= 2e-9
+    assert np.abs(a.get_stress() - ds).max() <= 2e-9
+    b = _with_field(at, FIELD)
+    b.calc = FieldContributionCalculator(tm)
+    assert abs(b.get_potential_energy() - de) <= 2e-10 * n
+    b.info["external_field"] = [0.0, 0.0, 0.0]
+    assert b.get_potential_energy() == 0.0 and not np.any(b.get_forces())  # a changed field recalculates
+    s = at.copy()
+    s.calc = SumCalculator([TurboMACECalculator(tm), FieldContributionCalculator(tm, electric_field=FIELD)])
+    assert abs(s.get_potential_energy() - float(ref["field_energy"])) <= 2e-10 * n
+    assert np.abs(s.get_forces() - ref["field_forces"]).max() <= 2e-9
+    with pytest.raises(ValueError, match="three finite"):
+        FieldContributionCalculator(tm, electric_field=[1.0, 2.0])
+
+
+@needs_oracle
+def test_fp32_engine(case):
+    """The float32 CPU engine (the field blocks run in float32 with the rest) against the float64 oracle."""
+    from turbomace import load
+
+    ref, at = case["ref"], case["at"]
+    tm32 = load(case["tm"].program, precision="fp32", radial="exact")
+    res = tm32.compute(_with_field(at, FIELD), forces=True)
+    assert abs(float(res["energy"]) - float(ref["field_energy"])) <= 2e-5 * len(at)
+    assert np.abs(res["forces"] - ref["field_forces"]).max() <= 2e-3
+    vol = abs(np.linalg.det(at.cell.array))
+    assert np.abs(res["dipole"] / vol - ref["field_polarization"]).max() <= 2e-4 * np.abs(ref["field_polarization"]).max()

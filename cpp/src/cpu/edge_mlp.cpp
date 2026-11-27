@@ -444,11 +444,35 @@ struct NodeInputOp : Op {
   }
 };
 
+// The uniform external electric field of each atom's system as a 1x1o vector per atom (V/Angstrom, from
+// Engine::set_system_inputs; none: zero), the input of a MACEField model's field blocks (#545). The value always
+// needs a gradient: Engine::add_grad_output keeps it, and the sum of its rows over a system is dE/dfield.
+struct FieldInputOp : Op {
+  explicit FieldInputOp(const Params&) {}
+  std::string name() const override { return "field_input"; }
+  void bwd_reads(std::vector<int>&) const override {}
+  void declare(Engine& eng) override {
+    Value& v = eng.val(out);
+    v.kind = Kind::NodeFeat;
+    v.ir = Irreps::from({1, 1, -1});
+    v.needs_grad = true;
+  }
+  void forward(Engine& eng, const Graph& g) override {
+    const double* f = eng.systems.field;
+    real* o = eng.val(out).data.data();
+    for (int64_t j = 0; j < g.N; ++j) {
+      const int64_t s = g.system[size_t(j)];
+      for (int c = 0; c < 3; ++c) o[3 * j + c] = f ? real(f[3 * s + c]) : real(0);
+    }
+  }
+};
+
 }  // namespace
 
 std::unique_ptr<Op> make_edge_mlp_op(const std::string& kind, const Params& p) {
   if (kind == "edge_mlp") return std::make_unique<EdgeMlpOp>(p);
   if (kind == "node_input") return std::make_unique<NodeInputOp>(p);
+  if (kind == "field_input") return std::make_unique<FieldInputOp>(p);
   return nullptr;
 }
 TM_PREC_END

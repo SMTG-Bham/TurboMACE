@@ -244,6 +244,11 @@ class ReferenceExecutor:
         (mul, l, _), = op.attrs["irreps_out"]
         return [x.reshape(-1, 1, mul)]
 
+    def op_field_input(self, op, V, batch, **kw):
+        """The system's external field at each atom, 1x1o (a MACEField's input, #545)."""
+        f = torch.as_tensor(self.systems["field"], dtype=self.dtype, device=self.dev).reshape(-1, 3)
+        return [f[batch].reshape(-1, 3, 1)]
+
     def op_gate(self, op, V, **kw):
         a = op.attrs
         xs = V[op.inputs[0]]

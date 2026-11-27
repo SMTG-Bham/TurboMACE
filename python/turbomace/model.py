@@ -388,6 +388,8 @@ class TurboMACE:
 
     is_metal = False  # set per instance; a class default keeps partially built test doubles valid
     is_polar = False  # long-range electrostatics (PolarMACE); set per instance
+    is_field = False  # a MACEField model (#545): reads the system's external field; set per instance
+    takes_system_inputs = False  # is_polar or is_field: the engine reads per-system inputs (cells, charge, spin, field)
     is_hip = False
     dispersion = None
 
@@ -482,6 +484,11 @@ class TurboMACE:
             raise ValueError("spline_mem_budget must be a non-negative number of bytes or None")
         self.spline_mem_budget = int(spline_mem_budget)
         self.is_polar = is_polar(program)
+        self.is_field = "field" in program.meta
+        self.takes_system_inputs = self.is_polar or self.is_field
+        if self.is_field and (self.is_cuda or self.is_hip or self.is_metal):
+            raise NotImplementedError("MACEField models (#545) run on the CPU only so far: their field blocks have no "
+                                      f"{self.device} kernels yet")
         self.engine, self.value_ids = lower(program, engine_cls=engine_cls,
                                             spline=(radial == "spline"), spline_tol=spline_tol,
                                             spline_mem_budget=self.spline_mem_budget)
@@ -499,6 +506,10 @@ class TurboMACE:
         self._head_cache = None
         # polar models: the total multipoles per atom (charges, dipoles) are read back after every call
         self._rho_id = self._spin_id = None
+        self._field_id = None
+        if self.is_field:  # dE/dfield of every system is read back after a call with forces: the dipole (#545)
+            self._field_id = self.value_ids[self.meta["field"]["input"]]
+            self.engine.add_grad_output(self._field_id)
         if self.is_polar:
             self._rho_id = self.value_ids[self.meta["polar"]["rho"]]
             self.engine.add_output(self._rho_id)
@@ -1237,7 +1248,7 @@ class TurboMACE:
                                  f"on {expected_device}")
         dev = positions.device
         _keep = self._set_features(system, S, features)  # noqa: F841
-        if self.is_polar:
+        if self.takes_system_inputs:
             from .polar import set_inputs
 
             set_inputs(self.engine, S, cells, pbc, total_charges, total_spins, external_fields)
@@ -1335,7 +1346,16 @@ class TurboMACE:
             out["node_energy"] = NE
         if self.is_polar:
             out.update(self._polar_outputs_torch(positions, system, N, S))
+        elif self.is_field and (forces or virial):  # the dipole -dE/dfield (#545)
+            out["dipole"] = torch.from_numpy(self._field_dipole(S))
         return out
+
+    def _field_dipole(self, S):
+        """A MACEField's total dipole ``-dE/dfield`` ``(S, 3)`` (e Angstrom) of the last call, which ran a backward
+        pass: the sum over each system's atoms of the gradient of the field input (#545)."""
+        g = np.empty((int(S), 3))
+        self.engine.grad_system_sums(self._field_id, int(S), g)
+        return -g
 
     def _polar_outputs_torch(self, positions, system, N, S):
         """Charges, atomic dipoles and per-system total dipoles of the last call as torch tensors."""
@@ -1524,7 +1544,7 @@ class TurboMACE:
             self._prepared = None  # host topology replaces any resident-owned graph
         N, S = len(g.positions), int(g.n_systems)
         self._set_features(g.system, S, features)
-        if self.is_polar:
+        if self.takes_system_inputs:
             from .polar import set_inputs
 
             set_inputs(self.engine, S, cells, pbc, total_charges, total_spins, external_fields)
@@ -1567,6 +1587,8 @@ class TurboMACE:
             out.update(charges=q, dipoles=p,
                        dipole=_system_sums(q[:, None] * _f64(g.positions).reshape(-1, 3) + p, g.system, S),
                        **self._spin_outputs(N))
+        elif self.is_field and (forces or virial):  # the dipole -dE/dfield (#545)
+            out["dipole"] = self._field_dipole(S)
         return out
 
     def _io(self):
@@ -1680,9 +1702,10 @@ class TurboMACE:
             Also return per-atom virials (default ``False``; CPU and CUDA models without polar terms or dispersion,
             #477).
         response : bool, optional
-            Polar models only (default ``False``, #545): also return the field response, by central finite
-            differences in the external field (six extra evaluations of the batch): ``"becs"``, ``"polarizability"``
-            and ``"polarization"`` (see :mod:`turbomace.response` for definitions, units and the polarisation branch).
+            Polar and MACEField models only (default ``False``, #545): also return the field response, by central
+            finite differences in the external field (six extra evaluations of the batch): ``"becs"``,
+            ``"polarizability"``, ``"polarization"`` and ``"susceptibility"`` (see :mod:`turbomace.response` for
+            definitions, units and the polarisation branch).
 
         Returns
         -------
@@ -1690,11 +1713,12 @@ class TurboMACE:
             For a single ``Atoms`` object the batch axis is dropped from ``"energy"`` and
             ``"stress"``. For a list or tuple of ``B`` structures with ``N`` atoms in total:
 
-            ``"becs"``, ``"polarizability"``, ``"polarization"``
+            ``"becs"``, ``"polarizability"``, ``"polarization"``, ``"susceptibility"``
                 Only with ``response=True``: Born effective charges ``(N, 3, 3)``, ``Z[i, a, b] = dF_{i,b}/dE_a``
                 (e), polarisability ``(B, 3, 3)`` (``(3, 3)`` for a single structure), ``dmu_a/dE_b``
-                (e Angstrom^2/V) and the polarisation ``(B, 3)`` (e/Angstrom^2; ``nan`` unless periodic in all
-                three directions).
+                (e Angstrom^2/V), the polarisation ``(B, 3)`` (e/Angstrom^2; ``nan`` unless periodic in all
+                three directions) and the dimensionless susceptibility ``alpha / (V eps0)`` ``(B, 3, 3)`` (``nan``
+                likewise).
 
             ``"energy"``
                 Shape ``(B,)`` (scalar for a single structure), eV.
@@ -1716,6 +1740,9 @@ class TurboMACE:
                 mace-torch's atomic stresses, times the volume). The atoms of a structure sum to its ``"stress"``
                 times the cell volume when it is periodic in all three directions; for other structures they are
                 still returned and sum to ``dE/dstrain``.
+            ``"dipole"`` (MACEField models)
+                ``-dE/dE`` for the external field ``E`` of each structure ``(B, 3)`` (``(3,)`` for a single
+                structure), e Angstrom, from the backward pass (so only when ``forces`` or ``stress`` is asked).
             ``"charges"``, ``"dipoles"``, ``"dipole"``
                 Polar models only: atomic charges ``(N,)`` in e, atomic dipoles ``(N, 3)`` and the total dipole
                 ``sum_i (q_i r_i + p_i)`` of each structure ``(B, 3)`` (``(3,)`` for a single structure) in
@@ -2025,15 +2052,15 @@ class TurboMACE:
             torch.cuda.empty_cache()
         marks("cell list, cache")
         extra = dict(cells=cell.contiguous())
-        if self.dispersion is not None or self.is_polar:
+        if self.dispersion is not None or self.takes_system_inputs:
             from .polar import system_inputs
 
             if packed:
                 pbc = torch.as_tensor(pbc_np, dtype=torch.bool, device=dev)
             # D4 and polar charges reconciled as on the other paths (DR3: the polar charges used to replace the D4
             # ones here without the check)
-            extra.update(pbc=pbc, **system_inputs(atoms_list, self.dispersion, self.is_polar))
-        if packed and not node_energy and not atom_virial and self.dispersion is None and not self.is_polar:
+            extra.update(pbc=pbc, **system_inputs(atoms_list, self.dispersion, self.takes_system_inputs))
+        if packed and not node_energy and not atom_virial and self.dispersion is None and not self.takes_system_inputs:
             views = io.outputs(len(pos_np), S, forces, stress)
             self.compute_torch(pos, species_t, system32, None, None, None, S, version, forces=forces, virial=stress,
                                features=features_from_atoms(self.program, atoms_list),
@@ -2061,7 +2088,7 @@ class TurboMACE:
         from .embedding import features_from_atoms
         from .polar import system_inputs
 
-        inputs = system_inputs(atoms_list, self.dispersion, self.is_polar)  # D4 and polar charges reconciled
+        inputs = system_inputs(atoms_list, self.dispersion, self.takes_system_inputs)  # D4, polar charges reconciled
         if features is None:
             features = features_from_atoms(self.program, atoms_list)
         res = self.compute_graph(g, forces=forces, virial=stress, features=features,

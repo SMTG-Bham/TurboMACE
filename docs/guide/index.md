@@ -49,6 +49,7 @@ vibrations
 constraints
 dispersion
 polar
+macefield
 multi-gpu
 large-systems
 hpc
