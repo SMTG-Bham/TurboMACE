@@ -1,8 +1,9 @@
 """D3 zero damping, D3M(0) and D3M(BJ) against pinned simple-dftd3 1.7.0 results (#550).
 
 simple-dftd3 was used as a black-box oracle (its public interface only): ``tests/fixtures/dispersion/
-simple-dftd3-1.7.0/damping.jsonl`` holds its energies, gradients and virials of three geometries (an isolated
-molecule, the same compressed to 0.7 of its size, and a triclinic periodic cell with heavy and light elements) for
+simple-dftd3-1.7.0/damping.jsonl`` holds its energies, gradients, virials and per-atom energies (row sums of its
+pairwise energies) of four geometries (an isolated molecule, the same compressed to 0.7 of its size, a triclinic
+periodic cell with heavy and light elements, and a slab: periodic in two directions) for
 every parameter set of the three dampings, with and without the three-body term; ``parameters.json`` the parameter
 tables it returned. The D3M(0) convention (the damping argument ``r / (s_r,n R0) + beta R0``, beta dimensionless,
 exponents ``alp`` and ``alp + 2``) was recovered from its dimer energies and is pinned by these rows.
@@ -40,6 +41,7 @@ def _check(out, row):
     np.testing.assert_allclose(out["forces"], -np.array(row["gradient"]) * HARTREE / BOHR, rtol=2e-10, atol=2e-9)
     if row["virial"] is not None:
         np.testing.assert_allclose(out["virial"], np.array(row["virial"]) * HARTREE, rtol=2e-10, atol=2e-9)
+    np.testing.assert_allclose(out["node_energy"], np.array(row["node_energy"]) * HARTREE, rtol=2e-10, atol=2e-9)
 
 
 def _id(row):
@@ -62,6 +64,17 @@ def test_bundled_tables_match_simple_dftd3(row):
     for key, value in row["parameters"].items():
         assert config.resolved_parameters[key] == pytest.approx(value, abs=0, rel=0), key
     _check(_run(config, row), row)
+
+
+def test_bjm_is_the_bj_kernel_with_its_parameters():
+    """A ``bjm`` run with the table is bitwise a ``bj`` run given the same parameters explicitly."""
+    row = next(r for r in ROWS if r["damping"] == "bjm" and r["method"] == "b3lyp" and r["geometry"] == "crystal"
+               and r["parameters"]["s9"] == 0.0)  # without ATM, whose sum reduces per thread (bits vary)
+    fields = {k: row["parameters"][k] for k in FIELDS["bjm"]}
+    table = _run(Dispersion(model="d3", method="b3lyp", damping="bjm", atm=False), row)
+    plain = _run(Dispersion(model="d3", parameters=fields), row)
+    for key in ("energy", "forces", "virial", "node_energy"):
+        np.testing.assert_array_equal(table[key], plain[key])
 
 
 def test_the_tables_are_those_of_the_oracle():
