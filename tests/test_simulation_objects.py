@@ -1,5 +1,8 @@
 """Configuration reuse, recovery and distributed orchestration without CUDA."""
 
+import json
+import platform
+from importlib.resources import files
 from types import SimpleNamespace
 
 import numpy as np
@@ -7,9 +10,64 @@ import pytest
 import torch
 from ase import Atoms, units
 
+from support.devices import requires_metal
 from support.relax_helpers import LJModel, argon_cluster
 from turbomace.md import MD, NVE, NVT, Langevin
 from turbomace.relax import FIRE, NoCell, Relaxation
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("metal", marks=[pytest.mark.metal, requires_metal])])
+@pytest.mark.parametrize("driver", [MD, Relaxation])
+def test_native_simulation_object_reuse(device, driver, record_property):
+    """Reusing a native model after a different batch must reproduce a fresh run on the same backend (#484)."""
+    from turbomace import load
+
+    data = files("turbomace_doctor") / "data"
+    case = json.loads((data / "doctor.json").read_text())
+    crystal = Atoms(numbers=case["numbers"], positions=case["positions"], cell=case["cell"], pbc=case["pbc"])
+    subset = crystal[[0, 2, 4]]
+    structures = [crystal, subset]
+    path = str(data / "doctor.tmace")
+    precision = "fp32" if device == "metal" else "fp64"
+    settings = dict(device=device, precision=precision, radial="exact", max_atoms=16, max_systems=2, skin=0.5)
+    run_options = dict(temperature=120) if driver is MD else dict(fmax=1e-5)
+    if driver is MD:
+        settings.update(ensemble=NVE(), seed=37, timestep=0.5, log_interval=1, trajectory_interval=1)
+    else:
+        settings.update(optimizer=FIRE(), cell=NoCell(), batching="batched")
+
+    fresh, reference_stats = driver(path, **settings).run(structures, steps=3, return_stats=True, **run_options)
+    reused = driver(path, **settings)
+    warm = reused.run(subset, steps=1, **run_options)
+    assert not warm.failed and warm.steps == 1
+    actual, stats = reused.run(structures, steps=3, return_stats=True, **run_options)
+    assert stats.oom_retries == 0 and stats.batch_atoms == [len(crystal) + len(subset)]
+    for key in ("steps", "rebuilds", "host_syncs", "oom_retries", "batch_atoms"):
+        assert getattr(stats, key) == getattr(reference_stats, key)
+        record_property(key, str(getattr(stats, key)))
+    record_property("device", device)
+    record_property("precision", precision)
+    record_property("platform", platform.platform())
+    record_property("torch", str(torch.__version__))
+    # Independent force evaluations use fresh graphs on the final coordinates and fp64 on both hosts.
+    cpu = load(path, device="cpu", precision="fp64", radial="exact")
+    tol = 3e-5 if device == "metal" else 1e-10
+    assert len(actual) == len(fresh) == len(structures)
+    for result, expected, initial in zip(actual, fresh, structures):
+        assert not result.failed and not expected.failed and result.steps == expected.steps == 3
+        np.testing.assert_array_equal(result.atoms.numbers, initial.numbers)
+        np.testing.assert_allclose(result.atoms.positions, expected.atoms.positions, rtol=0, atol=tol)
+        np.testing.assert_allclose(result.energy, expected.energy, rtol=0, atol=tol)
+        np.testing.assert_allclose(result.atoms.get_forces(), expected.atoms.get_forces(), rtol=0, atol=tol)
+        ref = cpu.compute(result.atoms, stress=False)
+        np.testing.assert_allclose(result.energy, ref["energy"], rtol=0, atol=tol)
+        np.testing.assert_allclose(result.atoms.get_forces(), ref["forces"], rtol=0, atol=tol)
+        if driver is MD:
+            np.testing.assert_array_equal(result.trajectory_steps, [1, 2, 3])
+            np.testing.assert_array_equal(result.log["step"], [0, 1, 2, 3])
+            np.testing.assert_allclose(result.trajectory, expected.trajectory, rtol=0, atol=tol)
+            np.testing.assert_allclose(result.atoms.get_velocities(), expected.atoms.get_velocities(), rtol=0, atol=tol)
+            np.testing.assert_allclose(result.log["energy"], expected.log["energy"], rtol=0, atol=tol)
 
 
 def test_md_configuration_starts_independent_runs():

@@ -737,6 +737,23 @@ in the constructor, while temperature, steps, relaxation tolerance and result/st
 `run()`. Reusing a configuration starts independent dynamics or optimiser history. Refactor qualification
 reports are under `bench/baselines/simulation-objects-2026-11/`.
 
+For a small correctness check on Apple Silicon, run both native backends with the bundled model:
+
+```sh
+OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 python -m pytest -q \
+    tests/test_simulation_objects.py -k native_simulation_object_reuse -o junit_family=xunit1 \
+    --junitxml=bench/baselines/simulation-objects-2026-11/macos-native-reuse.xml
+```
+
+The two CPU cases use fp64 and the two Metal cases use fp32 for force evaluation. At this small
+batch size the default Metal driver keeps its integration or optimiser state on the host.
+Each reused driver runs a different-sized structure before evaluating a three-step, nine-atom batch.
+The check compares final energies, forces and positions with a fresh driver, re-evaluates the final
+structures with fp64 CPU forces,
+and checks MD trajectories and per-run counters. The XML records the backend, precision, host,
+PyTorch version and counters. A full macOS result has four passing cases. A build without Metal
+skips the two Metal cases. Timing comparisons continue to use the archived benchmark workloads above.
+
 The MD and relaxation comparison drivers warm each measured engine before starting its clock. Torch-sim runs an
 untimed force evaluation on the same adapter and synchronises CUDA. ASE evaluates forces on the same calculator
 and clears its cached properties, so the first timed configuration is evaluated again. Warm-up covers every
