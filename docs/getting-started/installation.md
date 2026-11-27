@@ -82,7 +82,8 @@ second or two; later calls are fast. See {doc}`../faq`.
 
 `TURBOMACE_HIP=ON` builds an experimental, separate `turbomace._hip` extension on Linux with an AMD
 HIP-Clang toolchain, hipBLAS and hipCUB. Set explicit `CMAKE_HIP_ARCHITECTURES` values; the build does not choose
-a GPU target automatically. The default is `OFF`, and ordinary builds do not discover or link ROCm.
+a GPU target automatically. After installation, `turbomace version --json` reads the HIP compiler, HIP package
+version and compiled gfx targets from the installed binaries, including on machines with no AMD device. The default is `OFF`, and ordinary builds do not discover or link ROCm.
 
 The experimental engine implements generic host-array inference in fp64/fp32 with spline/exact radial
 evaluation. Its synthetic-model numerical suite passed on ARCHER2 MI210 (`gfx90a`, wave64, ROCm 6.3.4)

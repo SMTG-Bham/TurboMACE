@@ -15,6 +15,7 @@
 #include "turbomace/tmace_reader.hpp"
 #ifdef TURBOMACE_HOST_DISPERSION
 #include "dispersion_binding.hpp"
+#endif
 #include "turbomace_build_info.h"
 
 // Build provenance (#556): the string stays in the binary between its markers, where turbomace_doctor finds it
@@ -22,7 +23,6 @@
 // (exported, so the linker's section collection keeps it)
 extern "C" __attribute__((visibility("default"), used)) const char tm_build_info_marker[] =
     "TURBOMACE_BUILD_INFO_BEGIN" TM_BUILD_INFO_JSON "TURBOMACE_BUILD_INFO_END";
-#endif
 
 using namespace turbomace;
 

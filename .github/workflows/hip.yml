@@ -46,6 +46,16 @@ jobs:
           done
           pip install --no-deps build/hip-wheel/*.whl
           python -c 'from turbomace import _core, _hip; b = _hip.build_info(); assert not _core.has_cuda and _hip.has_inference and set(b["architectures"].split(",")) == {"gfx90a", "gfx1100"} and (b["fp32_feature_bytes"], b["fp64_feature_bytes"]) == (4, 8), b'
+          python - <<'PY'
+          import json
+          from turbomace_doctor.info import provenance
+          report = provenance()  # reads the installed wheel without loading ROCm
+          hip_build = next(e["build"] for e in report["extensions"] if e["file"].startswith("_hip"))
+          from turbomace import _core, _hip
+          assert hip_build == json.loads(_core.build_info_json), report
+          assert hip_build["hip_architectures"] == _hip.build_info()["architectures"], hip_build
+          assert hip_build["hip_version"] and hip_build["hip_compiler"].startswith("Clang "), hip_build
+          PY
           python build_tools/record_build.py --build-dir build/hip-ci
           (cd build/hip-wheel && sha256sum *.whl > SHA256SUMS)
       - uses: actions/upload-artifact@v4

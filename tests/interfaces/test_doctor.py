@@ -94,12 +94,14 @@ def test_build_info_is_found_in_a_file_and_stale_mixes_are_flagged(tmp_path):
     (tmp_path / "plain.so").write_bytes(b"no marker here")
     assert info.read_build_info(str(tmp_path / "plain.so")) is None
     assert info.read_build_info(str(tmp_path / "missing.so")) is None
-    prov = {"version": "0.1.0", "extensions": [
-        {"file": "_core.so", "build": blob},
+    (tmp_path / "_hip.so").write_bytes(p.read_bytes().replace(b"a" * 40, b"d" * 40))
+    extensions = info.extension_files(str(tmp_path))
+    assert {e["file"]: e["build"]["commit"] for e in extensions} == {"_core.so": "a" * 40, "_hip.so": "d" * 40}
+    prov = {"version": "0.1.0", "extensions": extensions + [
         {"file": "_core_v3.so", "build": dict(blob, commit="b" * 40)},
         {"file": "_core_v4.so", "build": None}], "source_tree": {"commit": "c" * 40}, "build": blob}
     text = " ".join(info.consistency_warnings(prov))
-    assert "different commits" in text and "_core_v4.so" in text and "rebuild" in text
+    assert "different commits" in text and "d" * 40 in text and "_core_v4.so" in text and "rebuild" in text
     prov2 = dict(prov, version="0.2.0", extensions=[{"file": "_core.so", "build": blob}], source_tree=None)
     assert "package version 0.2.0" in " ".join(info.consistency_warnings(prov2))
     assert "no compiled extension" in " ".join(info.consistency_warnings({"extensions": []}))

@@ -62,7 +62,7 @@ def extension_files(pkg: str) -> List[Dict[str, Any]]:
                 continue
             seen.add(p)
             entry: Dict[str, Any] = {"file": os.path.basename(p), "bytes": os.path.getsize(p)}
-            if os.path.basename(p).startswith(("_core", "libturbomace_lammps")):
+            if os.path.basename(p).startswith(("_core", "_hip", "libturbomace_lammps")):
                 entry["build"] = read_build_info(p)
             out.append(entry)
     return out
@@ -210,7 +210,7 @@ def consistency_warnings(prov: Dict[str, Any]) -> List[str]:
     extension older than the Python sources, an extension that carries no provenance."""
     warn: List[str] = []
     exts = prov.get("extensions", [])
-    cores = [e for e in exts if e["file"].startswith(("_core", "libturbomace_lammps"))]
+    cores = [e for e in exts if e["file"].startswith(("_core", "_hip", "libturbomace_lammps"))]
     if not any(e["file"].startswith("_core") for e in exts):
         warn.append("no compiled extension module (_core) in the package: it is not built, or the files were removed")
     infos = [(e["file"], e.get("build")) for e in cores]
@@ -247,7 +247,8 @@ def describe(prov: Dict[str, Any]) -> str:
         if b.get("metal"):
             opts.append("Metal")
         if b.get("hip"):
-            opts.append("HIP")
+            opts.append(" ".join(["HIP", *(b[k] for k in ("hip_version", "hip_compiler", "hip_architectures")
+                                           if b.get(k))]))
         opts.append("OpenMP" if b.get("openmp") else "no OpenMP")
         opts.append("dispersion" if b.get("dispersion") else "no dispersion")
         if b.get("isa_variants"):
