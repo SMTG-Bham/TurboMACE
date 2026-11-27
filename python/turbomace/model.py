@@ -346,9 +346,9 @@ class TurboMACE:
         ``2 r_max + 1`` along x, y and z), as mace-torch's calculator uses; ``"given"`` is the cell given with the
         structure (TurboMACE before #511; mace-torch's torch-sim model uses the state's cell too, and so does
         :class:`~turbomace.torchsim.TorchSimModel` by default). ``None`` (default)
-        keeps the program's choice, ``"box"`` unless it was saved with another. Only the CPU engine (and Metal,
-        which runs the CPU's polar ops) builds the box: on CUDA such a structure raises ``ValueError`` unless
-        ``"given"``. Stored in :attr:`program` (the long-range ops' ``open_cell`` attribute).
+        keeps the program's choice, ``"box"`` unless it was saved with another. The CPU, Metal and CUDA engines
+        build the box (on CUDA from #511: the k-vectors follow the positions, so such a call reads the atoms' extent
+        back and runs without a CUDA graph). Stored in :attr:`program` (the long-range ops' ``open_cell`` attribute).
 
     Attributes
     ----------

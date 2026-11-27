@@ -32,7 +32,7 @@ TM_HD int perm(int m) { return m == 0 ? 1 : (m == 1 ? 2 : 0); }
 // pbc_handling codes (lowering: auto 0, realspace 1, pbc 2, slab 3, mixed_periodic 4, molecule_in_box 5; plus the
 // flag H_OPEN_BOX below) and
 // per-system modes (S_KMOL: k-space in mace-torch's box around an open system plus graph_longrange's molecule-in-box
-// corrections; the CPU engine only, #511)
+// corrections; the CPU and CUDA engines, #511)
 enum Handling { H_AUTO = 0, H_REALSPACE = 1, H_PBC = 2, H_SLAB = 3, H_MIXED = 4, H_MOL = 5 };
 enum SysMode { S_REAL = 0, S_K = 1, S_KSLAB = 2, S_KMOL = 3 };
 constexpr double kCubicMadelung = 2.837297;  // graph_longrange.utils.CUBIC_MADELUNG (checked at export)

@@ -126,7 +126,7 @@ torch-sim-atomistic 0.5; torch-sim's own API can change between releases.
 | `neighbor_list_fn` | the `neighbor_backend` default | A neighbour-list function with torch-sim's signature (not together with `neighbor_backend`). torch-sim 0.5's `torchsim_nl` falls back, without vesin's torch module or a working nvalchemiops, to a list that misses the periodic images of slabs and wires |
 | `per_atom_energies` | `False` | Also return per-atom energies as `"energies"` |
 | `per_atom_stresses` | `False` | Also return per-atom stresses as `"stresses"` (CPU and CUDA; polar models and dispersion raise `ValueError`, Metal `NotImplementedError`) |
-| `polar_open_cell` | `"given"` | Polar models exported with `pbc_handling` `"pbc"` or `"slab"`: an open structure's k-space sum in the state's cell (`"given"`, as mace-torch's torch-sim model), in mace-torch's box around the atoms (`"box"`, as `compute` and the ASE calculator by default; not on CUDA), or `None` for the model's own choice. A loaded model with another choice is not changed: the adapter wraps a copy built from its program ({doc}`polar`) |
+| `polar_open_cell` | `"given"` | Polar models exported with `pbc_handling` `"pbc"` or `"slab"`: an open structure's k-space sum in the state's cell (`"given"`, as mace-torch's torch-sim model), in mace-torch's box around the atoms (`"box"`, as `compute` and the ASE calculator by default; on CUDA too since #511), or `None` for the model's own choice. A loaded model with another choice is not changed: the adapter wraps a copy built from its program ({doc}`polar`) |
 
 The neighbour list is reused under the same rule as the ASE calculator, including under a changing
 cell. Charge and spin, for models that use them, are read from the state's `charge` and `spin`.
