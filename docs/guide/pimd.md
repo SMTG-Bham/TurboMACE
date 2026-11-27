@@ -526,7 +526,10 @@ On an RTX 4080 SUPER, 16 waters at 16 beads with MACE-OFF23 small in fp32 took a
 1.24 ms/step with stress disabled and 1.29 ms/step with strain evaluated every step. A fixed-cell
 prototype that evaluated strain only on the logging steps took 1.32 ms/step. These were six interleaved
 80-step runs per mode with a 0.25 fs timestep and a log every eight steps. The timings support keeping
-the single force schedule on this workload. Use `python -m bench.pimd` with `--log-interval 8`
+the single force schedule on this workload. On an A100-PCIE-40GB (same model and precision, best of three
+200-step runs, a shared node), 32 waters took 2.76 and 2.90 ms/step at 16 beads and 4.06 and 4.27 at 32 beads
+without and with `log_stress` (about 5%). At 64 waters the difference was within the timing noise (3.91 and 3.83;
+6.03 and 6.03). Use `python -m bench.pimd` with `--log-interval 8`
 and toggle `--log-stress` to measure the logging cost on other systems.
 
 Checked: for a periodic Einstein crystal whose spring constant depends on the volume (`k(V) = k0 (V0/V)^gamma`),
