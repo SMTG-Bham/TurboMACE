@@ -63,6 +63,35 @@ def make_structures(n_atoms: int, count: int, atomic_numbers, seed: int = 1, rat
 
     return bulk_structures(n_atoms, count, atomic_numbers, seed=seed, rattle=rattle)
 
+def warmup_structures(structures):
+    """Select small members of the measured set covering all its elements for engine preparation."""
+    seen = set()
+    selected = []
+    for atoms in sorted(structures, key=len):
+        elements = set(atoms.numbers)
+        if elements - seen:
+            selected.append(atoms)
+            seen.update(elements)
+    return selected
+
+
+def warmup_torchsim(model, structures):
+    """Build this adapter's spline tables and finish its first forward pass before starting the clock."""
+    import torch
+    from torch_sim.io import atoms_to_state
+
+    model(atoms_to_state(warmup_structures(structures), device=model.device, dtype=model.dtype))
+    if model.device.type == "cuda":
+        torch.cuda.synchronize(model.device)
+
+
+def warmup_ase(calculator, structures):
+    """Prepare the measured calculator and clear cached properties before timing the first structure."""
+    for atoms in warmup_structures(structures):
+        calculator.get_forces(atoms)
+    calculator.reset()
+
+
 # ------------------------------------------------------------------ devices and tool specs
 def gpu_kind():
     """'cuda', 'mps' or None."""

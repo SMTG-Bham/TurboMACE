@@ -711,6 +711,11 @@ in the constructor, while temperature, steps, relaxation tolerance and result/st
 `run()`. Reusing a configuration starts independent dynamics or optimiser history. Refactor qualification
 reports are under `bench/baselines/simulation-objects-2026-11/`.
 
+The MD and relaxation comparison drivers warm each measured engine before starting its clock. Torch-sim runs an
+untimed force evaluation on the same adapter and synchronises CUDA. ASE evaluates forces on the same calculator
+and clears its cached properties, so the first timed configuration is evaluated again. Warm-up covers every
+element in the timed set. Earlier archived driver timings can include cold reference engines (#496).
+
 **Relaxation** (`bench/compare_relax.py`): `turbomace.relax` against torch-sim's `optimize` driving `TorchSimModel`, using
 torch-sim's public API only. Both use the same model, optimiser (FIRE, L-BFGS and BFGS; torch-sim has no FIRE 2.0 or
 ABC-FIRE), cell treatment and `fmax`.
