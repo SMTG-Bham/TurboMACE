@@ -33,8 +33,9 @@ until the first segment has completed. The single-device endpoint in `result.ato
 includes `coupling` and `residual` arrays of shape `(atoms, segment//2+1)` for the adaptive bath.
 A positive residual increases the noise power. Counter-based white noise is filtered on the device with
 overlapping segments. Storage for the filter and adaptive history scales with atoms times segment length.
-Single-device continuations use the endpoint atoms with the same thermostat, seed, temperature, timestep,
-structure ID and centre-of-mass setting. ASE trajectory files preserve the endpoint record. A domain-decomposed
+Single-device runs can resume at any step, including midway through the first noise segment. Pass the
+endpoint atoms and keep the same thermostat, seed, temperature, timestep, structure ID and centre-of-mass
+setting. ASE trajectory files preserve the endpoint record. A domain-decomposed
 run stores each atom's bath state alongside its normal checkpoint data.
 
 Isotope trends and equilibrium properties in weakly anharmonic systems are candidate applications. Validate

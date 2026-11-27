@@ -21,6 +21,8 @@ With ``--out``, the JSON is updated after each completed case. Repeat the comman
 bead counts. Add ``--checkpoint-interval N`` to recover an interrupted trajectory at its last checkpoint.
 Two counts, such as ``--reference 64 128``, also report the difference between the reference runs. Supply a
 prepared periodic water or ice structure with ``--structure`` to skip the random liquid preparation.
+Use ``--assess saved.json --energy-tolerance 1`` to compare measured costs at a specified
+energy accuracy (meV per molecule), including the TI-reweighted estimates.
 
     python examples/pimd/eco_water.py --beads 6 --reference 64 --timestep 0.1 --piglet-xml fit.xml
     python examples/pimd/eco_water.py --suzuki-chin --out build/water_sc.json  # include Suzuki-Chin and TI
@@ -48,6 +50,42 @@ from turbomace.pimd.noise import stage_seed
 from turbomace.pimd.statistics import effective_sample_fraction
 
 
+def assess_energies(report, tolerance):
+    """Compare energy differences including two combined standard errors with an absolute tolerance."""
+    if not np.isfinite(tolerance) or tolerance <= 0:
+        raise ValueError("energy tolerance must be finite and positive in meV per molecule")
+    reference = report["reference"]
+
+    def assess(run, ti=False):
+        differences = {}
+        bounds = []
+        for name in ("potential", "kinetic_cv"):
+            estimate, error = run[name + ("_ti" if ti else "")]
+            target, target_error = reference[name]
+            delta = estimate - target
+            sem = np.hypot(error, target_error)
+            known = np.isfinite([delta, sem]).all()
+            differences[name] = dict(mean=float(delta) if np.isfinite(delta) else None,
+                                     sem=float(sem) if np.isfinite(sem) else None)
+            bounds.append(abs(delta) + 2 * sem if known else np.inf)
+        return dict(scheme="trotter-ti" if ti else run["scheme"], beads=run["beads"], wall_s=run["wall_s"],
+                    difference_meV_per_molecule=differences, within_tolerance=bool(max(bounds) <= tolerance))
+
+    candidates = []
+    for run in report["runs"]:
+        candidates.append(assess(run))
+        if "potential_ti" in run:
+            candidates.append(assess(run, ti=True))
+    check = assess(report["reference_check"]) if "reference_check" in report else None
+    eligible = [row for row in candidates if row["within_tolerance"] and row["wall_s"] is not None]
+    fastest = None
+    if eligible and check is not None and check["within_tolerance"]:
+        best = min(eligible, key=lambda row: row["wall_s"])
+        fastest = dict(scheme=best["scheme"], beads=best["beads"], wall_s=best["wall_s"])
+    return dict(tolerance_meV_per_molecule=tolerance, reference_beads=reference["beads"], reference_check=check,
+                candidates=candidates, fastest_measured=fastest)
+
+
 def main():
     p = parser(__doc__.splitlines()[0], steps=0)
     p.add_argument("--structure", type=Path, help="prepared periodic water or ice (any ASE-readable format)")
@@ -65,7 +103,18 @@ def main():
     p.add_argument("--piglet-xml", type=Path, help="also run the GLE4MD PIGLET fit at its matching bead count in --beads")
     p.add_argument("--fd-epsilon", type=float, default=0.001, help="Suzuki-Chin finite displacement in Angstrom")
     p.add_argument("--out", type=Path, help="save completed cases to this JSON, resuming if it already exists")
+    p.add_argument("--assess", type=Path, help="read a saved sweep and compare both energies against its reference")
+    p.add_argument("--energy-tolerance", type=float, help="maximum energy difference including two standard errors (meV/molecule)")
     args = p.parse_args()
+    if args.assess is not None or args.energy_tolerance is not None:
+        if args.assess is None or args.energy_tolerance is None:
+            p.error("--assess and --energy-tolerance must be supplied together")
+        try:
+            assessment = assess_energies(json.loads(args.assess.read_text()), args.energy_tolerance)
+        except (KeyError, ValueError, OSError) as error:
+            p.error(f"cannot assess water sweep: {error}")
+        print(json.dumps(assessment, indent=2, allow_nan=False))
+        return
     if args.suzuki_chin and any(n % 2 for n in args.beads):
         p.error("Suzuki-Chin sampling needs even bead counts")
     if args.molecules < 2 or args.walkers < 1 or args.equil_steps < 0 or args.ps <= 0 or args.timestep <= 0:

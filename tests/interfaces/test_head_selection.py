@@ -94,6 +94,34 @@ def test_unknown_head_and_single_head_files():
         load(single, head="a")
 
 
+@pytest.mark.slow
+def test_trained_mh1_heads_match_single_exports_and_mace(tmp_path):
+    """Evaluate every trained MH-1 head from one saved file (#549, #486) on the same three-atom cell."""
+    checkpoint = os.environ.get("TM_MH1_MODEL", "")
+    if not os.path.isfile(checkpoint):
+        pytest.skip("set TM_MH1_MODEL to the MACE-MH-1 checkpoint")
+    import torch
+    from ase import Atoms
+    from support.helpers import mace_oracle
+
+    source = torch.load(checkpoint, map_location="cpu", weights_only=False).double().eval()
+    heads = list(source.heads)
+    selected = os.environ.get("TM_QUAL_HEAD")
+    if selected and selected not in heads:
+        pytest.fail(f"TM_QUAL_HEAD={selected!r} is not among the checkpoint heads {heads}")
+    path = str(tmp_path / "mh1.tmace")
+    export_model(source).save(path)
+    assert len(heads) > 1 and available_heads(path) == heads
+    atoms = Atoms("OH2", positions=[[2, 2, 2], [2.95, 2.08, 2], [1.76, 2.9, 2.12]], cell=[8, 8, 8], pbc=True)
+    for head in [selected] if selected else heads:
+        result = load(path, head=head, radial="exact").compute([atoms], node_energy=True)
+        single = load(export_model(source, head=head), radial="exact").compute([atoms], node_energy=True)
+        _same(result, single)
+        oracle = mace_oracle(source, [atoms], head=head)
+        for key, tol in (("energy", len(atoms) * 1e-10), ("forces", 1e-9), ("stress", 1e-10)):
+            np.testing.assert_allclose(result[key], oracle[key], rtol=0, atol=tol, err_msg=f"{head} {key}")
+
+
 def test_front_ends_pass_the_head(tmp_path):
     model = make_model(heads=["a", "b"])
     path = str(tmp_path / "mh.tmace")

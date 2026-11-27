@@ -83,7 +83,7 @@ test-command = [
     "python -c \"import turbomace._core as c; print(c.num_threads())\"",
     "turbomace-export --help",
     "turbomace-ipi --help",
-    "turbomace doctor",
+    "turbomace doctor --require-smoke",
 ]
 
 [tool.cibuildwheel.linux]

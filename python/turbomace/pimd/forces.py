@@ -50,6 +50,17 @@ def bead_inputs(model, structures):
                 features=select_features(driver_features(model, structures), slice(None)))
 
 
+def bead_input_identity(model, atoms):
+    """Identify the actual charges, spins, fields, head and embedding inputs of one walker."""
+    from .config import array_digest
+
+    inputs = bead_inputs(model, [atoms])
+    features = inputs.pop("features") or {}
+    record = {k: array_digest(v) for k, v in inputs.items() if v is not None}
+    record.update({f"feature.{k}": array_digest(v) for k, v in features.items()})
+    return record
+
+
 class BeadForces:
     """Force adapter of a path-integral run.
 
@@ -408,7 +419,7 @@ class Contraction:
         """Record both sides of the correction for checkpoint validation."""
         from .._batching import _dispersion_charges
         from ..embedding import driver_features, select_features
-        from .config import array_digest, model_identity
+        from .config import array_digest, dispersion_identity, model_identity
 
         record = {"beads": self.beads, "full": model_identity(full)}
         for role, model in (("base", base), ("full", full)):
@@ -419,12 +430,10 @@ class Contraction:
                 from ..polar import inputs_from_atoms
 
                 record[role + "_polar"] = {k: array_digest(v) for k, v in inputs_from_atoms(structures).items()}
-            disp = getattr(model, "dispersion", None)
+            disp = dispersion_identity(model)
             if disp is not None:
                 charges = _dispersion_charges(model, structures)
-                record[role + "_dispersion"] = dict(model=disp.model, parameters=disp.resolved_parameters,
-                                                     ewald=disp.ewald, skin=disp.skin,
-                                                     charges=None if charges is None else array_digest(charges))
+                record[role + "_dispersion"] = dict(disp, charges=None if charges is None else array_digest(charges))
         return record
 
 

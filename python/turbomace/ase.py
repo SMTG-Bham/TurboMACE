@@ -340,84 +340,70 @@ class TurboMACECalculator(Calculator):
 
 
 class FieldContributionCalculator(Calculator):
-    """What a uniform electric field adds to a MACEField model: the energy, forces and stress at the field minus those
-    at zero field (#545, part B).
+    """ASE energy, forces and stress induced by a uniform electric field on a polar or MACEField model.
 
-    The result can be added to another calculator's, for a field acting on a model that has no field input of its own:
-    ``SumCalculator([base, FieldContributionCalculator(model, electric_field=(0, 0, 0.1))])`` (``ase.calculators.mixing``).
-    Both evaluations run as one batch of two structures of the same model.
+    Subtract the zero-field prediction at the same geometry (and, for polar models, charge and spin) from the
+    prediction at the field: ``atoms.info["external_field"]`` (V/Angstrom), or ``electric_field`` when given. The
+    difference can be added to another zero-field potential with ASE's ``SumCalculator``, for a field acting on a model
+    that has no field input of its own. Stress follows the polar calculator's fully periodic cell convention.
 
     Parameters
     ----------
     model : TurboMACE or path-like
-        A MACEField model (a program exported from a mace-field checkpoint).
+        Polar model, or MACEField model (#545), or the path of its exported file.
     electric_field : array_like of 3 floats, optional
-        The field in V/Angstrom. Default: ``atoms.info["external_field"]`` of each structure (as for the other models
-        that take a field), zero when it has none. A given field overrides ``atoms.info``.
-    radial, spline_tol, device, precision, elements, spline_mem_budget, num_threads : optional
-        As for :class:`TurboMACECalculator` (MACEField models run on the CPU only so far).
+        The field in V/Angstrom. A given field overrides ``atoms.info["external_field"]``.
+    skin, neighbor_backend : optional
+        Neighbour-list settings for both evaluations, as in :class:`TurboMACECalculator`.
+    **load_options
+        Options of :func:`turbomace.load` for the field-sensitive model.
 
     Notes
     -----
     ``results`` holds ``"energy"`` (= ``"free_energy"``), ``"forces"`` and, for a cell of positive volume, ``"stress"``
-    (Voigt, eV/Angstrom^3): all of them differences ``X(field) - X(0)``. The dipole, polarisation, Born charges and
-    susceptibility belong to the model itself: ``TurboMACECalculator`` returns them (``results["dipole"]``,
-    ``"becs"``, ``"polarizability"``).
+    (Voigt, eV/Angstrom^3): all of them differences ``X(field) - X(0)``. A MACEField model's dipole, polarisation, Born
+    charges and susceptibility belong to the model itself: ``TurboMACECalculator`` returns them.
     """
 
     implemented_properties = ["energy", "free_energy", "forces", "stress"]
 
-    def __init__(self, model, electric_field=None, radial: Optional[str] = None, spline_tol: Optional[float] = None,
-                 device: Optional[str] = None, precision: Optional[str] = None, elements=None,
-                 spline_mem_budget: Optional[int] = None, num_threads: Optional[int] = None, **kwargs):
-        unknown = sorted(set(kwargs) - _ASE_KEYWORDS)
-        if unknown:
-            raise TypeError(f"FieldContributionCalculator got unexpected keyword argument(s) "
-                            f"{', '.join(map(repr, unknown))} (ASE's own are {', '.join(sorted(_ASE_KEYWORDS))})")
-        super().__init__(**kwargs)
-        self.model = resolve_potential(model, "FieldContributionCalculator", radial=radial, spline_tol=spline_tol,
-                                       dispersion=None, device=device, precision=precision, elements=elements,
-                                       spline_mem_budget=spline_mem_budget, num_threads=num_threads)
-        if not getattr(self.model, "is_field", False):
-            raise ValueError("FieldContributionCalculator needs a MACEField model (one exported from a mace-field "
-                             "checkpoint)")
-        self.electric_field = None if electric_field is None else self._check_field(electric_field)
-        self._field_state = None
+    def __init__(self, model, *, electric_field=None, skin="auto", neighbor_backend=None, **load_options):
+        from .model import as_model
 
-    @staticmethod
-    def _check_field(field):
-        f = np.asarray(field, dtype=float)
-        if f.shape != (3,) or not np.all(np.isfinite(f)):
-            raise ValueError("electric_field must be three finite numbers (V/Angstrom)")
-        return f
+        super().__init__()
+        self.model = as_model(model, **load_options)
+        if not (self.model.is_polar or getattr(self.model, "is_field", False)):
+            raise ValueError("FieldContributionCalculator requires a polar or MACEField model with an external field "
+                             "input")
+        self.electric_field = None
+        if electric_field is not None:
+            f = np.asarray(electric_field, dtype=float)
+            if f.shape != (3,) or not np.all(np.isfinite(f)):
+                raise ValueError("electric_field must be three finite numbers (V/Angstrom)")
+            self.electric_field = f
+        # Share the weights and engine. Independent ASE caches keep the zero-field result
+        # available for a field sweep at fixed geometry.
+        self._field = TurboMACECalculator(self.model, skin=skin, neighbor_backend=neighbor_backend)
+        self._zero = TurboMACECalculator(self.model, skin=skin, neighbor_backend=neighbor_backend)
 
-    def _field_of(self, atoms):
-        if self.electric_field is not None:
-            return self.electric_field
-        v = atoms.info.get("external_field")
-        return np.zeros(3) if v is None else self._check_field(v)
+    def _at_field(self, atoms):
+        if self.electric_field is None:
+            return atoms
+        on = atoms.copy()
+        on.info["external_field"] = [float(x) for x in self.electric_field]
+        return on
 
     def check_state(self, atoms, tol=1e-15):
-        changes = super().check_state(atoms, tol=tol)
-        if not changes and self.atoms is not None:
-            f = self._field_of(atoms)
-            if self._field_state is None or not np.array_equal(f, self._field_state):
-                changes.append("electric_field")
-        return changes
+        # Includes charge, spin, embedding inputs and in-place edits of the applied field.
+        return self._field.check_state(self._at_field(atoms), tol=tol)
 
     def calculate(self, atoms=None, properties=("energy",), system_changes=all_changes):
         super().calculate(atoms, properties, system_changes)
-        at = self.atoms
-        field = self._field_of(at)
-        on, off = at.copy(), at.copy()
-        on.info = dict(at.info, external_field=[float(x) for x in field])
-        off.info = dict(at.info, external_field=[0.0, 0.0, 0.0])
-        want_stress = stress_volume(at.cell.array, at.pbc, False) > 0
-        with omp_threads(self.model):
-            res = self.model.compute([on, off], forces=True, stress=want_stress)
-        n = len(at)
-        self.results["energy"] = self.results["free_energy"] = float(res["energy"][0] - res["energy"][1])
-        self.results["forces"] = res["forces"][:n] - res["forces"][n:]
-        if want_stress:
-            self.results["stress"] = full_3x3_to_voigt_6_stress(res["stress"][0] - res["stress"][1])
-        self._field_state = field.copy()
+        on = self._at_field(self.atoms)
+        zero = self.atoms.copy()
+        zero.info["external_field"] = [0.0, 0.0, 0.0]
+        # One energy call also fills forces, free_energy and any supported cell stress.
+        self._field.get_potential_energy(on)
+        self._zero.get_potential_energy(zero)
+        self.results = {k: self._field.results[k] - self._zero.results[k]
+                        for k in self.implemented_properties if k in self._field.results}

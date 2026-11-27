@@ -53,6 +53,13 @@ def choose_grid(P: int, lengths) -> tuple:
 def balanced_cuts(hist, n: int, halo: float, margin: float = 1e-9):
     """Cut planes ``[0, c1, ..., 1]`` that split a work histogram ``hist`` (equal bins over ``[0, 1)``) into ``n``
     slabs of equal work (work spread evenly inside a bin), each at least ``halo`` thick (fractional units)."""
+    width = 1.0 / n
+    if float(halo) > width:
+        raise ValueError(f"{n} slabs at least {halo} thick do not fit in the cell")
+    h = float(halo) + margin
+    if h >= width:
+        # The halo fits, but there is no room to move a cut with the requested safety margin.
+        return np.arange(n + 1, dtype=np.float64) / n
     hist = np.asarray(hist, dtype=np.float64)
     B = len(hist)
     cdf = np.concatenate([[0.0], np.cumsum(hist)])
@@ -64,9 +71,6 @@ def balanced_cuts(hist, n: int, halo: float, margin: float = 1e-9):
         cuts = np.interp(total * np.arange(n + 1) / n, cdf, edges)
         # flat stretches of the cdf: np.interp takes the first x; keep the ends exact
         cuts[0], cuts[-1] = 0.0, 1.0
-    h = float(halo) + margin
-    if n * h > 1.0:
-        raise ValueError(f"{n} slabs at least {halo} thick do not fit in the cell")
     for k in range(1, n):  # at least one halo per slab: push up, then pull down
         cuts[k] = max(cuts[k], cuts[k - 1] + h)
     for k in range(n - 1, 0, -1):
@@ -140,9 +144,12 @@ class Grid:
             self.uniform = True
             return
         cuts = [np.asarray(c, dtype=np.float64).copy() for c in cuts]
+        if len(cuts) != 3:
+            raise ValueError("cuts must contain one array for each of the three axes")
         for a, (c, n) in enumerate(zip(cuts, self.dims)):
-            if c.shape != (n + 1,) or c[0] != 0.0 or c[-1] != 1.0 or np.any(np.diff(c) <= 0):
-                raise ValueError(f"cuts along axis {a} must be {n + 1} increasing values from 0 to 1")
+            if (c.shape != (n + 1,) or not np.isfinite(c).all() or c[0] != 0.0 or c[-1] != 1.0
+                    or np.any(np.diff(c) <= 0)):
+                raise ValueError(f"cuts along axis {a} must be {n + 1} finite increasing values from 0 to 1")
             if n > 1 and np.diff(c).min() < self.halo[a] * (1 - 1e-12):
                 raise ValueError(f"a domain along axis {a} is thinner than the halo ({self.cutoff} A)")
         self.cuts = cuts

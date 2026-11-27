@@ -4,6 +4,7 @@ installation looks like."""
 
 import json
 import os
+from pathlib import Path
 import re
 import subprocess
 import sys
@@ -57,7 +58,7 @@ def test_version_command_prints_and_json_parses():
 
 
 def test_doctor_passes_on_this_machine():
-    r = _run("doctor", "--json")
+    r = _run("doctor", "--json", "--require-smoke")
     rep = json.loads(r.stdout)
     bad = [c for c in rep["checks"] if c["status"] == "fail"]
     assert r.returncode == 0 and rep["ok"] and not bad, bad
@@ -81,9 +82,152 @@ def test_doctor_checks_the_cuda_backend_when_a_device_is_visible():
     assert any("kernel cache" in c["detail"] for c in rep["checks"] if c["name"] == "nvrtc")
 
 
+_HIP_DEVICES = [
+    dict(index=0, name="Instinct", architecture="gfx90a:xnack-", wave_size=64, total_memory=64 << 30),
+    dict(index=1, name="Radeon", architecture="gfx1100", wave_size=32, total_memory=24 << 30),
+]
+
+
+@pytest.mark.parametrize("backend,discovery,smoke,device_status,smoke_status", [
+    ("metal", {"devices": []}, None, "warn", None),
+    ("metal", {"error": "device enumeration failed"}, None, "fail", None),
+    ("metal", {"devices": ["Apple GPU"]}, {"error": "shader compile failed"}, "ok", "fail"),
+    ("metal", {"devices": ["Apple GPU"]}, None, "ok", "ok"),
+    ("hip", {"runtime_version": 60300000, "devices": []}, None, "warn", None),
+    ("hip", {"error": "libamdhip64.so could not load"}, None, "fail", None),
+    ("hip", {"runtime_version": 60300000, "devices": _HIP_DEVICES}, {"error": "kernel failed"}, "ok", "fail"),
+    ("hip", {"runtime_version": 60300000, "devices": _HIP_DEVICES}, None, "ok", "ok"),
+])
+def test_doctor_distinguishes_headless_accelerator_from_runtime_failure(monkeypatch, backend, discovery, smoke,
+                                                                        device_status, smoke_status):
+    from turbomace_doctor import cli
+
+    reference = json.loads((Path(cli.DATA) / "doctor.json").read_text())
+    good = dict(status="ran", energy=reference["energy"], forces=reference["forces"],
+                first_call_s=.1, second_call_s=.01, repeatable=True)
+    target = "hip:0" if backend == "hip" else "metal"
+
+    def probe(args, timeout):
+        if args == ["ext"]:
+            return dict(version="test", cpu_module="_core", cpu_isa="base", cpu_modules_built=["_core"],
+                        blas={}, num_threads=1, has_host_dispersion=True, has_cuda=False,
+                        has_metal=backend == "metal", hip_module=backend == "hip")
+        if args == [backend]:
+            return discovery
+        if args[:2] == ["smoke", target]:
+            assert discovery.get("devices")
+            return smoke or good
+        assert args[:2] == ["smoke", "cpu"]
+        return good
+
+    monkeypatch.setattr(cli, "_probe", probe)
+    monkeypatch.setattr(info, "provenance", lambda: dict(installed=True, package_dir="wheel", build={}))
+    monkeypatch.setattr(info, "gpus", lambda: {"devices": []})
+    report = cli.run_doctor()
+    assert report[backend] == discovery
+    statuses = {c["name"]: c["status"] for c in report["checks"]}
+    assert statuses["hip" if backend == "hip" else "metal device"] == device_status
+    assert statuses.get(f"smoke {target} fp32") == smoke_status
+    if backend == "hip":
+        assert statuses.get("smoke hip:0 fp64") == smoke_status
+        if discovery.get("devices"):
+            detail = next(c["detail"] for c in report["checks"] if c["name"] == "hip")
+            assert all(value in detail for value in ("hip:0 Instinct", "gfx90a:xnack-", "hip:1 Radeon", "gfx1100"))
+    assert report["ok"] == ("fail" not in (device_status, smoke_status))
+    assert statuses["smoke cpu fp32"] == "ok"
+
+
+def test_hip_probe_uses_the_inference_loader_and_keeps_all_native_device_properties(monkeypatch, capsys):
+    from types import SimpleNamespace
+
+    from turbomace import _hip_backend
+    from turbomace_doctor import _probe
+
+    backend = SimpleNamespace(device_count=lambda: len(_HIP_DEVICES), device_info=_HIP_DEVICES.__getitem__,
+                              runtime_version=lambda: 60300000)
+    monkeypatch.setattr(_hip_backend, "load_backend", lambda: backend)
+    assert _probe.main(["hip"]) == 0
+    assert json.loads(capsys.readouterr().out) == {"runtime_version": 60300000, "devices": _HIP_DEVICES}
+
+
+@pytest.mark.parametrize("names,precision,expected", [([], "fp32", "cpu"), (["Apple GPU"], "fp32", "metal"),
+                                                     (["Apple GPU"], "fp64", "cpu")])
+def test_bench_auto_selects_a_visible_compatible_metal_device(monkeypatch, names, precision, expected):
+    import turbomace
+    from turbomace import _core
+    from turbomace_doctor.cli import run_bench
+
+    monkeypatch.setattr(_core, "has_cuda", False)
+    monkeypatch.setattr(_core, "has_metal", True)
+    monkeypatch.setattr(_core, "metal_devices", lambda: names, raising=False)
+
+    def observe_load(path, device, precision, head):
+        assert device == expected
+        raise FileNotFoundError(path)
+
+    monkeypatch.setattr(turbomace, "load", observe_load)
+    with pytest.raises(FileNotFoundError, match="no-model.tmace"):
+        run_bench("no-model.tmace", 1, "auto", precision, 1)
+
+
 def test_doctor_without_smoke_tests_loads_no_model():
     rep = json.loads(_run("doctor", "--json", "--no-smoke").stdout)
     assert rep["smoke"] == [] and not any(c["name"].startswith("smoke") for c in rep["checks"])
+
+
+def test_wheel_doctor_requires_the_bundled_smoke_reference(tmp_path, monkeypatch, capsys):
+    from turbomace_doctor import cli
+
+    monkeypatch.setattr(cli, "DATA", str(tmp_path))
+    for args, expected_code, expected_status in (([], 0, "skip"), (["--require-smoke"], 1, "fail")):
+        assert cli.main(["doctor", "--json", *args]) == expected_code
+        report = json.loads(capsys.readouterr().out)
+        smoke = next(c for c in report["checks"] if c["name"] == "smoke")
+        assert not report["smoke"] and smoke["status"] == expected_status and "doctor.json" in smoke["detail"]
+
+
+def test_doctor_reports_malformed_cpu_and_accelerator_results(monkeypatch):
+    from turbomace_doctor import cli
+
+    reference = json.loads((Path(cli.DATA) / "doctor.json").read_text())
+    good = dict(status="ran", energy=reference["energy"], forces=reference["forces"],
+                first_call_s=.1, second_call_s=.01, repeatable=True)
+
+    def probe(args, timeout):
+        if args[1:] == ["cpu", "fp64"]:
+            return dict(good, forces=[reference["forces"][0]])  # NumPy could broadcast the missing rows
+        if args[1:] == ["hip:0", "fp32"]:
+            return dict(good, energy=float("nan"))
+        return good
+
+    monkeypatch.setattr(cli, "_probe", probe)
+    report = {"extension": {"has_cuda": False}, "hip": {"devices": _HIP_DEVICES}, "smoke": []}
+    checks = {}
+    cli._run_smoke_tests(report, lambda name, status, detail: checks.update({name: (status, detail)}), 1, True)
+    assert checks["smoke cpu fp64"][0] == "fail" and "shape" in checks["smoke cpu fp64"][1]
+    assert checks["smoke hip:0 fp32"][0] == "fail" and "nonfinite" in checks["smoke hip:0 fp32"][1]
+    assert checks["smoke cpu fp32"][0] == "ok" and "stored mace-torch" in checks["smoke cpu fp32"][1]
+    json.dumps(report, allow_nan=False)
+
+
+def test_smoke_probe_rejects_a_nonfinite_warm_evaluation(monkeypatch):
+    from turbomace import TurboMACE
+    from turbomace_doctor import _probe
+
+    compute = TurboMACE.compute_graph
+    calls = 0
+
+    def compute_graph(self, *args, **kwargs):
+        nonlocal calls
+        result = compute(self, *args, **kwargs)
+        calls += 1
+        if calls == 2:
+            result["energy"][0] = float("inf")
+        return result
+
+    monkeypatch.setattr(TurboMACE, "compute_graph", compute_graph)
+    with pytest.raises(ValueError, match="energy contains a nonfinite"):
+        _probe.smoke("cpu", "fp64")
 
 
 def test_build_info_is_found_in_a_file_and_stale_mixes_are_flagged(tmp_path):
@@ -94,12 +238,14 @@ def test_build_info_is_found_in_a_file_and_stale_mixes_are_flagged(tmp_path):
     (tmp_path / "plain.so").write_bytes(b"no marker here")
     assert info.read_build_info(str(tmp_path / "plain.so")) is None
     assert info.read_build_info(str(tmp_path / "missing.so")) is None
-    prov = {"version": "0.1.0", "extensions": [
-        {"file": "_core.so", "build": blob},
+    (tmp_path / "_hip.so").write_bytes(p.read_bytes().replace(b"a" * 40, b"d" * 40))
+    extensions = info.extension_files(str(tmp_path))
+    assert {e["file"]: e["build"]["commit"] for e in extensions} == {"_core.so": "a" * 40, "_hip.so": "d" * 40}
+    prov = {"version": "0.1.0", "extensions": extensions + [
         {"file": "_core_v3.so", "build": dict(blob, commit="b" * 40)},
         {"file": "_core_v4.so", "build": None}], "source_tree": {"commit": "c" * 40}, "build": blob}
     text = " ".join(info.consistency_warnings(prov))
-    assert "different commits" in text and "_core_v4.so" in text and "rebuild" in text
+    assert "different commits" in text and "d" * 40 in text and "_core_v4.so" in text and "rebuild" in text
     prov2 = dict(prov, version="0.2.0", extensions=[{"file": "_core.so", "build": blob}], source_tree=None)
     assert "package version 0.2.0" in " ".join(info.consistency_warnings(prov2))
     assert "no compiled extension" in " ".join(info.consistency_warnings({"extensions": []}))
@@ -133,6 +279,20 @@ def test_bench_takes_a_tmace_file_and_the_srtio3_case_is_fixed(tmp_path):
     assert r.returncode != 0 and "export" in (r.stdout + r.stderr)
 
 
+@pytest.mark.parametrize("output,bad_shape", [("forces", (1, 3)), ("energy", (2,)), ("dE_dstrain", (1, 1, 3))])
+def test_bench_detects_malformed_or_nonfinite_results(output, bad_shape):
+    import numpy as np
+    from turbomace_doctor.cli import _check_bench_result
+
+    result = {"forces": np.zeros((5, 3)), "energy": np.zeros(1), "dE_dstrain": np.zeros((1, 3, 3))}
+    _check_bench_result(result, 5)
+    with pytest.raises(SystemExit, match=f"{output} has shape"):
+        _check_bench_result(dict(result, **{output: np.zeros(bad_shape)}), 5)
+    result[output].flat[0] = np.nan
+    with pytest.raises(SystemExit, match=f"{output} contains a nonfinite"):
+        _check_bench_result(result, 5)
+
+
 def test_bench_runs_on_a_model_with_sr_ti_o(tmp_path):
     """A model that covers Sr, Ti and O is timed; the synthetic model of the tests is exported with those elements."""
     try:
@@ -145,10 +305,23 @@ def test_bench_runs_on_a_model_with_sr_ti_o(tmp_path):
     torch.set_default_dtype(torch.float64)
     try:
         path = tmp_path / "sto.tmace"
-        export_model(make_model(zs=(8, 22, 38))).save(str(path))
+        checkpoint = tmp_path / "sto.model"
+        model = make_model(zs=(8, 22, 38), heads=["first", "second"], hidden="4x0e+4x1o", max_ell=1)
+        torch.save(model, checkpoint)
+        export_model(model).save(str(path))
     finally:
         torch.set_default_dtype(old)
-    r = _run("bench", str(path), "--cells", "2", "--device", "cpu", "--precision", "fp64", "--repeats", "2", "--json")
+    args = ("bench", str(path), "--cells", "1", "--device", "cpu", "--precision", "fp64", "--repeats", "1",
+            "--head", "second", "--reference", str(checkpoint), "--json")
+    r = _run(*args)
     assert r.returncode == 0, r.stdout + r.stderr
     out = json.loads(r.stdout)
-    assert out["atoms"] == 40 and out["edges"] > 0 and out["engine_ms"] > 0 and out["device"] == "cpu"
+    assert out["parity"]["ok"] and out["head"] == out["parity"]["head"] == "second", out["parity"]
+    assert out["atoms"] == 5 and out["edges"] > 0 and out["engine_ms"] > 0 and out["device"] == "cpu"
+    # Same architecture and head but different energy offsets must fail with a parseable JSON report.
+    model.atomic_energies_fn.atomic_energies.add_(5.0)
+    torch.save(model, checkpoint)
+    r = _run(*args)
+    assert r.returncode == 1, r.stdout + r.stderr
+    parity = json.loads(r.stdout)["parity"]
+    assert not parity["ok"] and parity["errors"]["energy_eV_per_atom"] == pytest.approx(5.0)

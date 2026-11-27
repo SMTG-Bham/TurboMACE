@@ -52,17 +52,9 @@ mace-field returns.
 
 ## Field term for another model
 
-`turbomace.ase.FieldContributionCalculator(model, electric_field=...)` returns the energy, forces and stress at the
-field minus those at zero field, so that it can be added to another calculator's results:
-
-```python
-from ase.calculators.mixing import SumCalculator
-from turbomace.ase import FieldContributionCalculator
-
-atoms.calc = SumCalculator([other_calculator, FieldContributionCalculator(tm, electric_field=(0, 0, 0.1))])
-```
-
-Both evaluations run as one batch. Without `electric_field` it reads `atoms.info["external_field"]`.
+`turbomace.ase.FieldContributionCalculator(model, electric_field=...)` returns the energy, forces and stress at the field
+minus those at zero field, for adding to another calculator's results (one class for polar and MACEField models: see
+{ref}`the polar guide <polar-field-response>`; `electric_field` is optional and overrides `atoms.info["external_field"]`).
 
 ## What is supported
 

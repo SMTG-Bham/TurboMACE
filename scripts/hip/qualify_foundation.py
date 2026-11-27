@@ -63,9 +63,9 @@ def preflight(device):
     match = re.fullmatch(r"hip(?::([0-9]+))?", device)
     if not match:
         raise ValueError("qualification requires device hip or hip:<index>")
-    hip = importlib.import_module("turbomace._hip")
-    if not hip.has_inference or not callable(getattr(hip, "HipEngine", None)):
-        raise RuntimeError("the installed HIP extension has no inference engine")
+    from turbomace._hip_backend import load_backend
+
+    hip = load_backend()  # share ROCm PyTorch's runtime before the native device query (#457)
     index = int(match[1] or 0)
     if index >= hip.device_count():
         raise RuntimeError(f"AMD GPU {index} is unavailable; run inside a GPU allocation")
@@ -194,16 +194,23 @@ def oracle(model, atoms, head):
 def absolute_errors(reference, actual, n_atoms, periodic):
     import numpy as np
 
-    quantities = {"E": ("energy", (1,), n_atoms), "F": ("forces", (n_atoms, 3), 1),
+    # The oracle takes a one-structure batch. TurboMACE takes a single Atoms.
+    quantities = {"E": ("energy", (), n_atoms), "F": ("forces", (n_atoms, 3), 1),
                   "NE": ("node_energy", (n_atoms,), 1)}
     if periodic:
-        quantities["S"] = ("stress", (1, 3, 3), 1)
+        quantities["S"] = ("stress", (3, 3), 1)
     result = {}
     for quantity, (key, shape, scale) in quantities.items():
-        arrays = [np.asarray(values[key], dtype=np.float64).reshape(shape) for values in (reference, actual)]
-        if any(not np.isfinite(array).all() for array in arrays):
+        oracle_shape = (1,) + shape if key in ("energy", "stress") else shape
+        expected = np.asarray(reference[key], dtype=np.float64)
+        observed = np.asarray(actual[key], dtype=np.float64)
+        if expected.shape != oracle_shape:
+            raise ValueError(f"oracle {key} shape {expected.shape}, expected {oracle_shape}")
+        if observed.shape != shape:
+            raise ValueError(f"HIP {key} shape {observed.shape}, expected {shape}")
+        if not np.isfinite(expected).all() or not np.isfinite(observed).all():
             raise ValueError(f"non-finite {key} in oracle or HIP result")
-        result[quantity] = float(np.abs(arrays[0]-arrays[1]).max()/scale)
+        result[quantity] = float(np.abs(expected.reshape(shape) - observed).max()/scale)
     return result
 
 

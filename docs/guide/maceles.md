@@ -30,9 +30,10 @@ from turbomace.reference import compute_atoms
 
 program = export_model(maceles_model)       # needs the les package (and mace-torch >= 0.3.17)
 program.save("model.tmace")
-res = compute_atoms(program, [atoms_a, atoms_b])
+res = compute_atoms(program, [atoms_a, atoms_b], node_energy=True)
 res["energy"], res["forces"], res["stress"]          # eV, eV/A, eV/A^3
 res["les_energy"], res["latent_charges"]             # the long-range energy per system, the charges per atom
+res["node_energy"], res["les_node_energy"]           # total and long-range energy per atom, in input order (eV)
 ```
 
 `compute_atoms` builds ASE neighbour lists within the model's cutoff and runs the program op by op with torch
@@ -55,9 +56,16 @@ energies of `les` (random non-neutral charges, triclinic and large cells, `sigma
 the cutoff sphere) are reproduced to 1e-13 relative, and the pinned rows of `tests/fixtures/les/kernel.json` keep
 that without `les` installed.
 
-The per-atom energy of a program (the split of `E_lr` over the atoms, for per-atom outputs) is `q_i phi_i / 2` of the
-smooth potential minus the self term, which adds up to `E_lr` in every system. mace-torch has no per-atom split of
-`E_lr`: its `node_energy` leaves the long-range energy out.
+`les_node_energy` assigns each atom `q_i phi_i / 2`, where `phi_i` is the smooth potential at its position. In
+periodic systems the atom's Gaussian self energy is subtracted. In open systems each pair energy is shared equally.
+Summing over the atoms of each structure recovers its `les_energy`. TurboMACE's `node_energy` includes this
+contribution and sums to the structure's total `energy`. Subtract `les_node_energy` to compare with mace-torch's
+short-range `node_energy`.
+
+For large periodic cells the reference sums reciprocal vectors in blocks. Each block holds up to 262,144
+atom–wavevector phases (4 MiB in complex128), or one wavevector for a larger atom count. Autograd
+recomputes the phases of each block when evaluating forces, stress and charge derivatives. The
+reciprocal grid and the short-range model have separate memory requirements.
 
 ## Tests
 
@@ -66,3 +74,12 @@ mace-torch on a periodic crystal, a small triclinic cell and an open molecule wi
 batched (energy, forces, stress, latent charges and the long-range energy to 1e-9 or better); invariance under a rigid
 shift and rotation; forces and the strain derivative by finite differences; the refusals above. They skip without
 `les` and mace-torch >= 0.3.17.
+
+The trained MACELES-OFF small checkpoint was checked on one water molecule and a triclinic periodic cell
+with two water molecules. The largest CPU float64 differences from mace-torch were 9.10e-13 eV in energy,
+1.34e-15 eV/Å in forces, 2.24e-17 eV/Å³ in periodic stress and 2.23e-16 in the latent charges. This legacy
+checkpoint uses its summed charge readouts directly. Newer checkpoints can specify a charge scale explicitly.
+
+Set `TM_MACELES_OFF_MODEL` to the trusted local checkpoint and run
+`pytest tests/parity/test_maceles.py -k trained_maceles_off` to repeat the test.
+[Converted MACELES-OFF checkpoint](https://github.com/ChengUCB/les_fit/blob/main/MACELES-OFF/MACELES-OFF_small_converted.model)

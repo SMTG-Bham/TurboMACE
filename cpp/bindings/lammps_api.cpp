@@ -408,12 +408,13 @@ void* build(const turbomace::tmace::Lowered& L, int device, double tol, int64_t 
 }
 #endif
 
-void* tm_load(const char* path, int fp32, int device, double tol, int64_t budget, char* err, int errlen) {
+void* tm_load_program(const char* path, const char* head, int fp32, int device, double tol, int64_t budget,
+                      char* err, int errlen) {
   try {
     if (!path) throw std::invalid_argument("no model path");
     if (tol <= 0) tol = 1e-7;
     const int64_t MiB = int64_t(1) << 20;
-    const turbomace::tmace::Lowered L = turbomace::tmace::read(path);
+    const turbomace::tmace::Lowered L = turbomace::tmace::read(path, head);
     // polar models: the CUDA engine all-reduces the long-range sums over the ranks (#429); the CPU and Metal engines
     // run them on one rank with the ghosts folded onto their owners (#554)
     auto s = std::make_unique<State>();
@@ -470,6 +471,15 @@ void* tm_load(const char* path, int fp32, int device, double tol, int64_t budget
     return nullptr;
   }
 }
+void* tm_load(const char* path, int fp32, int device, double tol, int64_t budget, char* err, int errlen) {
+  return tm_load_program(path, nullptr, fp32, device, tol, budget, err, errlen);
+}
+
+void* tm_load_head(const char* path, const char* head, int fp32, int device, double tol, int64_t budget,
+                   char* err, int errlen) {
+  return tm_load_program(path, head ? head : "", fp32, device, tol, budget, err, errlen);
+}
+
 void tm_destroy(void* state) {
   auto* s = static_cast<State*>(state);
   if (!s) return;
@@ -671,7 +681,7 @@ int tm_metal_devices(void) {
 }
 
 const tm_lammps_api kApi = {TM_LAMMPS_API_VERSION, tm_load, tm_destroy, tm_info, tm_compute, tm_cuda_devices,
-                         tm_set_option, tm_metal_devices, tm_set_polar, tm_set_field};
+                         tm_set_option, tm_metal_devices, tm_set_polar, tm_load_head, tm_set_field};
 
 }  // namespace
 

@@ -13,6 +13,7 @@ from .config import array_digest
 from .isotopes import QuantumExcess, gauss_legendre, quantum_excess_free_energy
 from .noise import stage_seed
 from .rpmd import _stages
+from .state import resolve_pbc
 from .statistics import _pooled, mean_and_error
 
 
@@ -27,7 +28,7 @@ class HarmonicCrystal:
     def __init__(self, atoms, hessian, energy):
         from ase.constraints import FixCom
 
-        if not atoms.pbc.all() or atoms.cell.rank != 3 or len(atoms) < 2:
+        if not resolve_pbc(atoms, "harmonic crystal") or len(atoms) < 2:
             raise ValueError("the harmonic crystal needs at least two atoms in a fully periodic cell")
         if any(type(c) is not FixCom for c in atoms.constraints):
             raise ValueError("the harmonic crystal supports only a fixed centroid centre of mass")

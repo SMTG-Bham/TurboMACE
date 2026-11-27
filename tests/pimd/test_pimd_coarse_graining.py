@@ -16,6 +16,51 @@ class Trap(HarmonicTrap):
         return {"forces": np.concatenate([-self.k0 * (a.positions - self.centre.numpy()) for a in frames])}
 
 
+def test_export_rejects_broadcast_forces_and_preserves_previous_data(tmp_path):
+    from types import SimpleNamespace
+
+    atoms = Atoms("H2", positions=[[0., 0., 0.], [1., 0., 0.]])
+    r = SimpleNamespace(failed=False, atoms=atoms, structure_id=0, trajectory_steps=np.arange(2),
+                        trajectory=np.stack([atoms.positions] * 2), trajectory_cells=None,
+                        centroid_forces=np.zeros((2, 2, 3)),
+                        config=dict(structure_ids=[0], temperature=[300.], beads=1, timestep=1.))
+    path = tmp_path / "labels.xyz"
+    export_centroid_forces(path, [r], Trap(1.))
+    original = path.read_bytes()
+    # One valid chunk is already in the temporary file when the second is incomplete.
+    chunks = iter([np.zeros((2, 3)), np.ones((1, 3))])
+    with pytest.raises(ValueError, match="baseline forces have shape"):
+        export_centroid_forces(path, [r], SimpleNamespace(compute=lambda *a, **kw: {"forces": next(chunks)}), chunk=1)
+    assert path.read_bytes() == original
+    r.centroid_forces = np.zeros((2, 1, 3))
+    with pytest.raises(ValueError, match="centroid forces have shape"):
+        export_centroid_forces(path, [r], Trap(1.))
+    assert path.read_bytes() == original
+
+
+def test_tepigs_and_trpmd_spectra_use_the_same_sample_window(monkeypatch):
+    from pathlib import Path
+    from types import SimpleNamespace
+    from turbomace.pimd.rpmd import C_CM_PER_FS
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "examples/pimd"))
+    from tepigs_water import hydrogen_spectrum
+
+    steps, dt, wavenumber = 1024, 0.25, 3500.
+    time = np.arange(1, steps + 1)
+    q = np.zeros((steps, 2, 3))
+    q[:, 1, 0] = np.sin(2 * np.pi * C_CM_PER_FS * wavenumber * time * dt)
+    classical = SimpleNamespace(trajectory_steps=time, trajectory=q)
+    # The PIMD result includes an initial frame and can come from independent trajectories.
+    other = SimpleNamespace(trajectory_steps=np.r_[0, time], trajectory=np.concatenate([q[:1] + 1000, 2*q]))
+    grid, power, sem = hydrogen_spectrum([classical], [1], steps, dt, 300)
+    assert sem is None and abs(grid[power.argmax()] - wavenumber) <= grid[1]
+    second_grid, combined, error = hydrogen_spectrum([classical, other], [1], steps, dt, 300)
+    np.testing.assert_array_equal(grid, second_grid)
+    np.testing.assert_allclose(combined, 2.5 * power)
+    np.testing.assert_allclose(error, 1.5 * abs(power))
+
+
 @pytest.mark.parametrize("keep_beads", [True, False])
 def test_harmonic_centroid_export(tmp_path, keep_beads):
     model = Trap(0.7, centre=(0.1, 0.2, -0.1))

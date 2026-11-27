@@ -230,6 +230,23 @@ def test_pair_pulled_into_the_cutoff_by_cell_shrinkage_alone_forces_a_rebuild(mo
     assert rebuilt_at is not None and rebuilt_at < crossing  # rebuilt before the pair entered r_max
 
 
+@pytest.mark.parametrize("field,index,new", [("atomic_numbers", 0, 8), ("system_idx", 1, 1)])
+def test_unversioned_atom_identity_changes_rebuild_the_list(models, field, index, new):
+    _, tm = models
+    atoms = [Atoms("HC", positions=[[0, 0, 0], [1.22, 0, 0]], cell=[6]*3, pbc=True),
+             Atoms("OH", positions=[[0, 1.3, 0], [1., 1.3, 0]], cell=[6]*3, pbc=True)]
+    state = torch_sim.io.atoms_to_state(atoms, device=torch.device("cpu"), dtype=torch.float64)
+    cached = TorchSimModel(tm, skin=0.5)
+    cached(state)
+    version = cached._cache["version"]
+    getattr(state, field).numpy()[index] = new
+    actual = cached(state)
+    assert cached._cache["version"] != version
+    expected = TorchSimModel(tm, skin=0)(state)
+    for name in ("energy", "forces", "stress"):
+        torch.testing.assert_close(actual[name], expected[name], atol=1e-10, rtol=0)
+
+
 def test_cell_written_without_bumping_the_version_counter_still_rebuilds(models):
     """A write through .data or a numpy view does not change tensor._version (#2)."""
     _, tm = models

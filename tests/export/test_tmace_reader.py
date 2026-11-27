@@ -14,10 +14,14 @@ from turbomace.lowering import lower
 from turbomace.program import Program
 
 
-def _compare(path):
+def _compare(path, head=None):
     prog = Program.load(path)
+    if head is not None:
+        from turbomace.embedding import select_head
+
+        prog = select_head(prog, head or prog.meta["head"])
     rec, _ = lower(prog, engine_cls=_Recorder)
-    meta, ops = _core._read_tmace(path)
+    meta, ops = _core._read_tmace(path, head)
     for k, v in rec.head.items():
         assert meta[k] == v, k
     assert meta["atomic_numbers"] == list(prog.meta["atomic_numbers"])
@@ -65,15 +69,23 @@ def test_native_reader_matches_lower_polar(tmp_path):
 
 
 def test_native_reader_matches_lower_multi_head(tmp_path):
-    """A program with several heads (#516, format version 2) reads natively as lowered in Python; it reports a
-    per-structure input, which the LAMMPS pair styles refuse."""
+    """The full program retains its head input. The single-head LAMMPS loads match Python op for op."""
     from support.helpers import make_model
     from turbomace.export.mace_export import export_model
 
     path = str(tmp_path / "multi.tmace")
-    export_model(make_model(heads=["a", "b"], pair_repulsion=True), heads="all").save(path)
+    model = make_model(heads=["a", "b"], pair_repulsion=True)
+    export_model(model, heads="all", head="b").save(path)
     _compare(path)
     assert _core._read_tmace(path)[0]["node_inputs"]
+    for head in ("a", "b", ""):  # omitted LAMMPS keyword takes b, the saved default
+        _compare(path, head)
+    with pytest.raises(RuntimeError, match="unknown head.*available heads: a, b"):
+        _core._read_tmace(path, "missing")
+    export_model(model, head="b").save(path)
+    _compare(path, "b")
+    with pytest.raises(RuntimeError, match="unknown head.*available heads: b"):
+        _core._read_tmace(path, "a")  # a exists in the source model only
 
 
 @pytest.mark.slow

@@ -333,10 +333,17 @@ def test_npt_exchange_uses_pv_and_moves_the_cell(swap, tmp_path):
         np.testing.assert_array_equal(r.log, f.log)
 
 
-def test_npt_umbrella_carries_the_cell_for_minimum_images():
+@pytest.mark.parametrize("skew", [False, True])
+def test_npt_umbrella_carries_the_cell_for_minimum_images(skew):
     """A restraint across a box boundary uses the incoming cell for the accepted window's force and virial."""
+    from itertools import product
+
     atoms = [Atoms("H2", positions=[[0.2, 0, 0], [edge - r + 0.2, 0, 0]], cell=np.eye(3) * edge, pbc=True)
              for edge, r in [(5.0, 1.5), (3.0, 0.5)]]
+    if skew:
+        for at in atoms:
+            at.set_cell(at.cell[0, 0] * np.array([[1., 0., 0.], [.85, .35, 0.], [0., 0., 1.]]))
+            at.set_scaled_positions([[0., 0., 0.], [.45, .45, 0.]])
     kw = dict(beads=2, temperature=250, timestep=0.05, seed=11, log_interval=1, trajectory_interval=1,
               barostat=CentroidBarostat(pressure=0.5, compressibility=0.03))
     centres, k = [0.5, 1.5], [3, 6]
@@ -347,9 +354,10 @@ def test_npt_umbrella_carries_the_cell_for_minimum_images():
     for i, r in enumerate(res):
         np.testing.assert_array_equal(r.trajectory_cells[1], ctrl[1 - i].trajectory_cells[-1])
         d = r.trajectory[:, 1] - r.trajectory[:, 0]
-        frac = np.einsum("fi,fij->fj", d, np.linalg.inv(r.trajectory_cells))
-        d -= np.einsum("fi,fij->fj", np.rint(frac), r.trajectory_cells)
-        bias = 0.5 * k[i] * (np.linalg.norm(d, axis=1) - centres[i]) ** 2
+        shifts = np.array(list(product(range(-2, 3), repeat=3)))
+        images = d[:, None] + shifts @ r.trajectory_cells
+        distances = np.linalg.norm(images, axis=2).min(1)
+        bias = 0.5 * k[i] * (distances - centres[i]) ** 2
         np.testing.assert_allclose(r.log["bias"], bias, atol=2e-14)
 
 

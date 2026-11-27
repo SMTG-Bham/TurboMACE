@@ -45,6 +45,19 @@ def test_lammps_matches_turbomace(tmp_path, model_path, variant, precision):
     _check_single_point(tmp_path, variant, precision, model_path)
 
 
+def test_lammps_selects_head(tmp_path):
+    """A named non-default head through the pair style equals its independent single-head export."""
+    lammps_variant("cpu")
+    from support.helpers import make_model
+    from turbomace.export.mace_export import export_model
+
+    model = make_model(heads=["a", "b"])
+    multi = str(tmp_path / "multi.tmace")
+    export_model(model).save(multi)
+    check_single_point(tmp_path, "cpu", "fp64", multi, ranks=(1,), more="head b",
+                       reference_model=export_model(model, head="b"))
+
+
 @pytest.mark.parametrize("variant,ghbuf", [("staged", "no"), ("staged", "yes"), ("cpu", "yes")])
 def test_lammps_ghbuf_keyword(tmp_path, model_path, variant, ghbuf):
     """`ghbuf no|yes` (#121) turns the CUDA engine's per-edge dE/dH rows off or on: the same results either way

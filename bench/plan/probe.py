@@ -19,7 +19,7 @@ import time
 
 import numpy as np
 
-from bench.plan.common import TM
+from bench.plan.common import TM, add_capacity_workload
 from bench.suite import _peak_rss_bytes, perovskite as _perovskite
 
 ROOT = str(TM)
@@ -145,12 +145,64 @@ def make_calc(a):
     raise SystemExit(f"unknown package {a.package}")
 
 
+def _stress_shape(at, package):
+    if package.startswith("tm"):
+        return (3, 3)
+    if at.pbc.all() and not os.environ.get("PROBE_NOSTRESS"):
+        return (6,)  # ASE get_stress() returns Voigt components
+    return None
+
+
 def evaluate(calc, at, package):
     if package.startswith("tm"):
         return calc.compute(at, forces=True, stress=True, max_atoms=len(at))
     at.calc = calc
     return dict(energy=at.get_potential_energy(), forces=at.get_forces(),
-                stress=at.get_stress() if (at.pbc.all() and not os.environ.get('PROBE_NOSTRESS')) else None)
+                stress=at.get_stress() if _stress_shape(at, package) is not None else None)
+
+
+def _validate_result(result, n_atoms, stress_shape, call):
+    shapes = {"energy": (), "forces": (n_atoms, 3)}
+    if stress_shape is not None:
+        shapes["stress"] = stress_shape
+    for name, shape in shapes.items():
+        if result.get(name) is None:
+            raise ValueError(f"missing {name} at call {call}")
+        values = np.asarray(result[name])
+        if values.shape != shape:
+            raise ValueError(f"{name} shape {values.shape} at call {call}, expected {shape}")
+        if values.dtype.kind not in "fiu" or not np.isfinite(values).all():
+            raise ValueError(f"{name} must contain finite real numbers at call {call}")
+
+
+def run_md(at, steps, sample, out):
+    """Advance the unconstrained benchmark cell with one new E/F/S evaluation per NVE step."""
+    from ase import units
+
+    out.update(md_steps=steps, md_steps_completed=0, failed_step=0,
+               timestep_fs=0.5, initial_temperature_K=300., velocity_seed=0)
+    # Flush progress separately so the parent can report the interrupted step after a crash or kill.
+    print("MD_PROGRESS -1", flush=True)
+    masses = at.get_masses()[:, None]
+    dt = out["timestep_fs"] * units.fs
+    rng = np.random.default_rng(out["velocity_seed"])
+    at.set_momenta(rng.standard_normal(at.positions.shape) * np.sqrt(masses * units.kB * out["initial_temperature_K"]))
+    p = at.arrays["momenta"]
+    forces = sample()["forces"]
+    print("MD_PROGRESS 0", flush=True)
+    start = time.perf_counter()
+    for step in range(1, steps + 1):
+        out["failed_step"] = step
+        with np.errstate(over="raise", divide="raise", invalid="raise"):
+            p += (0.5 * dt) * forces
+            at.positions += dt * p / masses
+        forces = sample()["forces"]
+        with np.errstate(over="raise", invalid="raise"):
+            p += (0.5 * dt) * forces
+        out["md_steps_completed"] = step
+        print(f"MD_PROGRESS {step}", flush=True)
+    out["md_wall_s"] = time.perf_counter() - start
+    out["failed_step"] = None
 
 
 def versions():
@@ -172,7 +224,7 @@ def main():
     ap.add_argument("--structure", default="srtio3")
     ap.add_argument("--precision", default="fp32")
     ap.add_argument("--atoms", type=int, required=True)
-    ap.add_argument("--calls", type=int, default=3)
+    add_capacity_workload(ap)
     ap.add_argument("--spline-tol", type=float, default=1e-7)
     ap.add_argument("--sx-kw", default="", help="JSON of extra Symmetrix() keyword arguments")
     ap.add_argument("--dump", default="", help="save E/F/S of the first call to this npz (fidelity)")
@@ -187,21 +239,24 @@ def main():
         watch = DeviceWatch() if not notorch else DriverWatch()
         at = perovskite(a.atoms, rattle=float(os.environ.get("PROBE_RATTLE", 0.02))) if a.structure == "srtio3" else water(a.atoms)
         out["atoms"] = len(at)
+        stress_shape = _stress_shape(at, a.package)
+        out["outputs"] = "efs" if stress_shape is not None else "ef"
+        if a.md_steps and stress_shape is None:
+            raise ValueError("the MD capacity probe requires energy, forces and stress")
         t0 = time.perf_counter()
         calc, scope = make_calc(a)
         out["scope"], out["load_s"] = scope, time.perf_counter() - t0
-        times = []
-        rng = np.random.default_rng(0)
-        for i in range(a.calls):
-            if i:
-                at.positions += 0.002 * rng.normal(size=at.positions.shape)
+        times = out["call_s"] = []
+
+        def sample():
+            i = len(times)
             t0 = time.perf_counter()
             r = evaluate(calc, at, a.package)
             if not notorch:
                 torch.cuda.synchronize()
-            times.append(time.perf_counter() - t0)
-            if not np.all(np.isfinite(np.asarray(r["forces"]))):
-                raise RuntimeError(f"non-finite forces at call {i}")
+            elapsed = time.perf_counter() - t0
+            _validate_result(r, len(at), stress_shape, i + 1)
+            times.append(elapsed)
             if i == 0 and a.dump:
                 np.savez(a.dump, E=r["energy"], F=r["forces"], S=r["stress"])
             if i == 0:
@@ -212,7 +267,16 @@ def main():
                                                 if isinstance(v, (int, float))}
                     except Exception as e:  # noqa: BLE001
                         out["memory_report_error"] = repr(e)
-        out["call_s"] = times
+            return r
+
+        if a.md_steps is not None:
+            run_md(at, a.md_steps, sample, out)
+        else:
+            rng = np.random.default_rng(0)
+            for i in range(a.calls):
+                if i:
+                    at.positions += 0.002 * rng.normal(size=at.positions.shape)
+                sample()
         if a.package.startswith("sx"):
             try:
                 out["sx_plan"] = str(getattr(calc, "execution_plan", ""))[:1500]
@@ -225,8 +289,12 @@ def main():
         out["status"] = "ok"
     except BaseException as e:  # noqa: BLE001
         msg = repr(e)
+        # cudaMalloc can surface earlier kernel failures, and Kokkos names the memory space in
+        # other diagnostics. Only an explicit allocation failure counts as a capacity limit.
         low = msg.lower()
-        oom = any(k in low for k in ("out of memory", "outofmemory", "cudamalloc", "memoryerror", "bad_alloc", "failed to allocate", "memory space"))
+        oom = isinstance(e, MemoryError) or any(k in low for k in (
+            "out of memory", "outofmemory", "cuda_error_out_of_memory", "cudaerrormemoryallocation",
+            "bad_alloc", "failed to allocate"))
         out["status"] = "oom" if oom else "failed"
         out["reason"] = msg[:400] + (" ... " + msg[-350:] if len(msg) > 750 else msg[400:])
     out["wall_s"] = time.perf_counter() - t_start

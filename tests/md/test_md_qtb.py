@@ -66,23 +66,31 @@ def test_fdt_update_scales_noise_by_frequency():
     assert 0 < bath.deviation(st)[0] <= 1
 
 
-@pytest.mark.parametrize("bath", [QTB(segment=16), AdaptiveQTB(segment=16)])
-def test_single_device_restart_and_batch_independence(tmp_path, bath):
+@pytest.mark.parametrize("bath, split", [(QTB(segment=16), 19), (AdaptiveQTB(segment=16), 3),
+                                         (AdaptiveQTB(segment=16), 19)])
+def test_single_device_restart_and_batch_independence(tmp_path, bath, split):
     atoms = Atoms("HHe", positions=[[.14, .07, .23], [.78, -.02, -.15]])
     md = MD(HarmonicTrap(2.0), ensemble=NVT(bath), timestep=0.4, seed=11, log_interval=2, fix_com=False)
     assert ensemble_from_dict(md.ensemble.to_dict()) == md.ensemble
     whole = md.run([atoms, atoms.copy()], steps=37, temperature=[200, 300], structure_ids=[8, 20])[1]
-    first = md.run(atoms, steps=19, temperature=300, structure_ids=[20])
+    first = md.run(atoms, steps=split, temperature=300, structure_ids=[20])
     target = tmp_path / "qtb.traj"
     write(target, first.atoms)
-    resumed = md.run(read(target), first_step=19, steps=18, temperature=300, structure_ids=[20])
+    resumed = md.run(read(target), first_step=split, steps=37-split, temperature=300, structure_ids=[20])
     np.testing.assert_array_equal(whole.atoms.positions, resumed.atoms.positions)
     np.testing.assert_array_equal(whole.atoms.get_momenta(), resumed.atoms.get_momenta())
     if bath.adaptive:
-        assert np.isfinite(resumed.log["qtb_fdt"]).all() and resumed.log["qtb_fdt"][-1] > 0
-        np.testing.assert_array_equal(resumed.log["qtb_fdt"], whole.log["qtb_fdt"][whole.log["step"] > 19])
+        fdt = resumed.log["qtb_fdt"]
+        assert np.isnan(fdt[resumed.log["step"] < bath.segment]).all()
+        assert np.isfinite(fdt[resumed.log["step"] >= bath.segment]).all() and fdt[-1] > 0
+        np.testing.assert_array_equal(fdt, whole.log["qtb_fdt"][whole.log["step"] > split])
+        corrupted = read(target)
+        residual = corrupted.info[bath.restart_key]["bath"]["residual"]
+        residual[0, 0] = 0. if split < bath.segment else np.nan
+        with pytest.raises(ValueError, match="checkpoint residual"):
+            md.run(corrupted, first_step=split, steps=1, temperature=300, structure_ids=[20])
     with pytest.raises(ValueError, match="matching saved bath"):
-        md.run(read(target), first_step=18, steps=1, temperature=300, structure_ids=[20])
+        md.run(read(target), first_step=split-1, steps=1, temperature=300, structure_ids=[20])
 
 
 def test_invalid_spectral_parameters():

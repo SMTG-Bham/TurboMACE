@@ -93,23 +93,35 @@ def batching(R, prec):
 
 
 def capacity():
-    print("\n### Capacity: largest system completing 3 jittered E+F+S calls (bisection, e2e scope), bytes per atom from the largest ok probe\n")
-    print("| row | package | precision | max atoms | ms/call at max | peak device MB | bytes/atom (device peak / atoms) |")
-    print("|---|---|---|---|---|---|---|")
+    print("\n### Capacity: largest system completing the requested workload, with energy, forces and stress\n")
+    print("| row | package | precision | workload | max atoms | ms/EFS call at max | peak device MB | bytes/atom (device peak / atoms) |")
+    print("|---|---|---|---|---|---|---|---|")
     allr = []
     for f in sorted(Path(D).glob("C*.jsonl")):
         allr += list(read_jsonl(f))
-    keys = sorted({(r["row"], r["package"], r["precision"]) for r in allr})
-    for k in keys:
-        rs = [r for r in allr if (r["row"], r["package"], r["precision"]) == k]
-        summ = [r for r in rs if r.get("provenance", {}).get("summary")]
+    cases = {}
+    for r in allr:
+        prov = r.get("provenance", {})
+        workload = f"MD steps × {prov['md_steps']}" if prov.get("md_steps") else f"jittered calls × {prov.get('calls', 3)}"
+        key = (r["row"], r["package"], r["precision"], workload)
+        cases.setdefault(key, []).append(r)
+    for k, rs in sorted(cases.items()):
+        prefix = "| " + " | ".join(k)
+        summary = rs[-1] if rs[-1].get("provenance", {}).get("summary") else None
         oks = [r for r in rs if r["status"] == "ok" and not r.get("provenance", {}).get("summary")]
-        mx = summ[-1]["metric"]["max_atoms"] if summ else (max(r["atoms"] for r in oks) if oks else 0)
-        last = max((r for r in oks if r["atoms"] == mx), key=lambda r: r["atoms"], default=None)
+        mx = summary["metric"]["max_atoms"] if summary and summary["status"] == "ok" else None
+        if mx is None:
+            label = "inconclusive" if summary else "no summary"
+            last_ok = summary["metric"].get("last_ok_atoms") if summary else None
+            if last_ok:
+                label += f" (last pass {last_ok:,})"
+            print(f"{prefix} | {label} | | | |")
+            continue
+        last = next((r for r in reversed(oks) if r["atoms"] == mx), None)
         ms = last["metric"].get("ms_per_call") if last else None
         pm = last["metric"].get("peak_mem_mb") if last else None
         bpa = (pm * 2**20 / last["atoms"]) if last and pm else None
-        print(f"| {k[0]} | {k[1]} | {k[2]} | {mx:,} | {ms and round(ms)} | {pm and round(pm)} | {bpa and round(bpa)} |")
+        print(f"{prefix} | {mx:,} | {ms and round(ms)} | {pm and round(pm)} | {bpa and round(bpa)} |")
 
 
 def first_call(R):

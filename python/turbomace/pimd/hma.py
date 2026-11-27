@@ -77,10 +77,42 @@ class HMA:
                                                             "constrain_centroid", "contraction", "fixed"))):
             raise ValueError("HMA needs unbiased fixed-cell Trotter sampling with a canonical thermostat and full-bead forces")
 
+    def _check_potential(self, tm, result, walker, max_atoms):
+        from .config import array_digest, dispersion_identity, model_identity
+        from .forces import bead_input_identity
+
+        cfg = result.config
+        sampled = cfg["model"].copy()
+        polar_inputs = sampled.pop("polar_inputs", None)  # version 1 stored one digest per input for the whole batch
+        if model_identity(tm) != sampled:
+            raise ValueError("the model for HMA must match the sampled potential")
+        if cfg.get("version", 1) >= 2:
+            if dispersion_identity(tm) != cfg["dispersion"]:
+                raise ValueError("the dispersion correction for HMA must match the sampled potential")
+            saved = cfg["walker_inputs"]
+            if bead_input_identity(tm, result.atoms) != ({} if saved is None else saved[walker]):
+                raise ValueError(f"HMA model inputs differ from those sampled for walker {result.structure_id}")
+            return
+
+        if polar_inputs is not None:
+            from ..polar import inputs_from_atoms
+
+            # A single result can reconstruct a legacy aggregate only if every walker used the same polar inputs.
+            repeated = inputs_from_atoms([result.atoms] * len(cfg["structure_ids"]))
+            if {key: array_digest(value) for key, value in repeated.items()} != polar_inputs:
+                raise ValueError("cannot verify this walker's polar inputs against the legacy batch record")
+        # Dispersion and embedding values were absent from uncontracted version-1 records. Check the available
+        # endpoint energy, also when the candidate requests no correction and the sampled potential may have had one.
+        from .instanton import _evaluate
+
+        energy, _ = _evaluate(tm, result.atoms, result.beads, result.atoms.get_masses(), max_atoms)
+        atol = 1e-5 if getattr(tm, "precision", "fp64") == "fp32" else 1e-9
+        if not np.isclose(energy.mean(), result.energy, rtol=0, atol=atol):
+            raise ValueError("the model for HMA differs from the legacy walker's sampled endpoint energy")
+
     def analyze(self, result, model, *, max_atoms=None):
         """Evaluate the estimators from one walker's continuous, unwrapped bead frames at its sampled temperature."""
         from ..model import resolve_potential
-        from .config import model_identity
         from .instanton import _evaluate
 
         cfg = result.config
@@ -89,11 +121,11 @@ class HMA:
             raise ValueError("HMA needs a successful walker's full bead trajectory")
         self._check_structure(result.atoms, result.atoms.get_masses())
         tm = resolve_potential(model, "HMA", needs=(("compute_torch", "engine"),))
-        if model_identity(tm) != cfg["model"]:
-            raise ValueError("the model for HMA must match the sampled potential")
         ids = cfg["structure_ids"]
         wid = result.structure_id
-        temperature = cfg["temperature"][ids.index(wid)]
+        walker = ids.index(wid)
+        self._check_potential(tm, result, walker, max_atoms)
+        temperature = cfg["temperature"][walker]
         ref = self.reference
         p, n = result.trajectory.shape[1:3]
         beta = 1 / (units.kB * temperature)

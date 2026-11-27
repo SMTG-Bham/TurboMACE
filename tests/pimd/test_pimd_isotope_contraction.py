@@ -8,7 +8,24 @@ from support.pimd_helpers import HarmonicTrap
 from turbomace import units
 from turbomace.pimd import PIGLET, isotope_fep, kinetic_isotope_effect
 from turbomace.pimd.forces import Contraction
+from turbomace.pimd.isotopes import bead_energies
 from turbomace.pimd.normal_modes import contraction
+
+
+def test_saved_bead_energies_validate_chunks_and_periodicity():
+    atoms = Atoms("H", positions=[[1., 0., 0.]], cell=[4, 4, 4])
+    trap = HarmonicTrap(1.)
+    paths = np.tile(atoms.positions, (3, 2, 1, 1))
+    for chunk in (0, -1, 1.5, True):
+        with pytest.raises(ValueError, match="chunk must be a positive integer"):
+            bead_energies(trap, atoms, paths, chunk=chunk)
+    atoms.pbc = [True, True, False]
+    with pytest.raises(ValueError, match="some directions only"):
+        bead_energies(trap, atoms, paths)
+    assert trap.calls == 0
+    atoms.pbc = False
+    np.testing.assert_array_equal(bead_energies(trap, atoms, paths, chunk=np.int64(2)), np.full((3, 2), .5))
+    assert trap.calls == 2
 
 
 def exact_perturbation(run, ratio, p2):

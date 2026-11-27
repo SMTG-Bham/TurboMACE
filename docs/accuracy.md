@@ -49,6 +49,12 @@ Run `python scripts/hip/validate.py` to repeat the HIP acceptance suite. The scr
 HIP extension, device and `mace.modules` import, so missing prerequisites cannot produce a passing
 result through skipped tests. Compiler and host-only checks remain separate from GPU correctness.
 
+The four required inference cases exercise logical HIP device 0. For a target-specific run, use
+`python scripts/hip/validate.py --expected-gfx gfx942`. The runner checks the base architecture before
+starting pytest. A target such as `gfx90a:xnack-` also requires that feature setting and allows additional
+reported features. The output `environment.json` records the expected target, the full identity of device 0
+under `qualification_device`, and the complete list of visible devices under `devices`.
+
 HIP Vibrations qualification uses a synthetic constrained-water model on MI210 in all four
 precision/radial modes. Hessians, squared frequencies, modes, constraints, rebatching and restart
 pass the existing finite-displacement tolerances. This does not establish convergence of trained-model
@@ -107,6 +113,31 @@ MACE-OMAT-0 medium, MACE-OFF23 small and medium) and synthetic models covering e
 architecture (see {doc}`guide/export`). Energies,
 forces, stresses and per-atom energies are compared on periodic cells, triclinic cells shorter than the cutoff,
 and molecules.
+
+To scan a trained short-range checkpoint across its cutoff, set `TM_QUAL_CHECKPOINT` to its local mace-torch file
+and run `python -m pytest tests/qualification/test_q1_parity.py -k foundation_model_bond_scan`.
+For a multihead checkpoint, `TM_QUAL_HEAD` selects a head by name (default: the first head).
+The dimer and crowded scans compare all forces and energies against mace-torch and check the directed edge count
+at every radius. The report records the energy and moving-atom force changes across the cutoff and the residual
+of integrated force work plus endpoint energy change, including the source model's own residual on that grid.
+CPU and CUDA exercise exact and spline fp64, and Metal exercises spline fp32 when available.
+Set `TM_QUAL_DIR` to a different directory for each run to retain its JSON and Markdown reports.
+
+On 27 November 2026 the CPU fp64 runs on `1d010914` covered 67 separations each for a dimer and a
+four-atom environment. The directed edge counts matched mace-torch at every separation. The table gives the
+largest absolute differences over both scans. Checkpoint identifiers are SHA-256 prefixes.
+
+| Trained checkpoint | Radial mode | Energy (eV/atom) | Force component (eV/Å) |
+| --- | --- | ---: | ---: |
+| MACE-MP-0 small (`2ddb079cee0e`) | exact | 6.00e-15 | 8.53e-14 |
+| MACE-MP-0 small | spline | 1.02e-9 | 3.63e-7 |
+| MACE-OFF23 small (`165cce4cfec5`) | exact | 2.27e-13 | 2.84e-14 |
+| MACE-OFF23 small | spline | 2.03e-10 | 8.46e-7 |
+
+The trained MACE-MP-0 small CPU spline test also evaluated 64 displaced Si atoms on the
+mace-torch neighbour graph. The absolute energy difference was 2.49e-9 eV/atom and the largest
+force-component difference was 4.47e-7 eV/Å. Reproduce it with the same checkpoint and
+`tests/qualification/test_q1_parity.py::test_spline_on_a_foundation_model`.
 
 Earlier trained-model measurements (absolute; E per atom), not worst-case guarantees; the newer ARCHER2 exceptions are recorded above:
 

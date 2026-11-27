@@ -36,6 +36,18 @@ def test_reference_refuses_unstable_or_pinned_crystals():
         HarmonicCrystal(ref.atoms, -ref.hessian, 0.)
 
 
+@pytest.mark.parametrize("cell, message", [
+    ([[1, 0, 0], [0, 1, 0], [1, 1, 0]], "singular cell"),
+    (np.diag([1, 1, np.nan]), "non-finite cell"),
+    (np.diag([1, 1, np.inf]), "non-finite cell"),
+])
+def test_reference_refuses_invalid_volume(cell, message):
+    ref = crystal()
+    ref.atoms.set_cell(cell)
+    with pytest.raises(ValueError, match=message):
+        HarmonicCrystal(ref.atoms, ref.hessian, ref.energy)
+
+
 def test_anharmonic_free_energy_matches_quadrature():
     from scipy.integrate import quad
     from turbomace.pimd import PILE

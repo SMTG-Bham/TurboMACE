@@ -208,14 +208,16 @@ def _profiles(frames, bias, kt, edges, barrier, left):
     return profiles, prefactor * np.exp(shift), kt * shift, prefactor, overlap, ess
 
 
-def umbrella_isotope_effect(windows, bins, barrier, *, reactant_side="left", discard=0., n_bootstrap=100, seed=0):
+def umbrella_isotope_effect(windows, bins, barrier, *, reactant_side="left", discard=0., until=None,
+                            n_bootstrap=100, seed=0):
     """Recover light/heavy centroid PMFs and the bound-reactant QTST rate ratio from a saved umbrella run.
 
     Run :func:`~turbomace.pimd.umbrella` with ``isotope_masses`` to store one scaled-coordinate energy difference and
     both flux metrics per saved centroid. ``bins`` are increasing edges in the printed CV's units.
     ``barrier`` is the dividing coordinate; place it at the centre of a narrow, populated bin.
     The bounded reactant basin extends from the outer edge on ``reactant_side`` to the barrier.
-    Converge the outer edge and bin width. ``discard`` is an equilibration time in fs.
+    Converge the outer edge and bin width. Retained times in fs range from ``discard`` through the
+    optional inclusive ``until``. The result records the actual last retained frame time.
 
     A circular block bootstrap resamples the paired quantities within each window and solves MBAR anew
     for every draw. With exchanges, all windows resample the same time blocks. If sampling is extended
@@ -230,6 +232,8 @@ def umbrella_isotope_effect(windows, bins, barrier, *, reactant_side="left", dis
     if not edges[0] < barrier < edges[-1] or reactant_side not in ("left", "right"):
         raise ValueError("barrier must lie inside the bin edges and reactant_side must be 'left' or 'right'")
     discard = number("discard", discard, positive=False, minimum=0)
+    if until is not None:
+        until = number("until", until, positive=False, minimum=discard)
     n_bootstrap = number("n_bootstrap", n_bootstrap, positive=False, minimum=0, integer=True)
     pending = windows.run_dir / _PENDING
     if pending.exists():
@@ -240,13 +244,17 @@ def umbrella_isotope_effect(windows, bins, barrier, *, reactant_side="left", dis
         raise ValueError(f"{path} is missing; run umbrella with isotope_masses and saved bead frames")
     with np.load(path, allow_pickle=False) as saved:
         times = saved["times"]
-        frames = saved["frames"][:, times >= discard]
+        keep = times >= discard
+        if until is not None:
+            keep &= times <= until
+        frames = saved["frames"][:, keep]
+        times = times[keep]
         kt = units.kB * float(saved["temperature"])
         bias = harmonic_bias(saved["centres"], saved["kappa"])
         exchange = bool(saved["exchange"])
         m0, m1 = saved["m0"], saved["m1"]
     if not frames.shape[1]:
-        raise ValueError("no saved isotope frames remain after discard")
+        raise ValueError("no saved isotope frames in the requested time range")
     args = (bias, kt, edges, barrier, reactant_side == "left")
     fit = _profiles(frames, *args)
     if fit is None:

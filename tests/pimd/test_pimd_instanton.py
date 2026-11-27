@@ -11,7 +11,7 @@ from ase import Atoms
 from support.eckart import A, V0, Eckart, exact_rate, hydrogen
 from support.pimd_helpers import HarmonicTrap
 from turbomace import units
-from turbomace.pimd import instanton_rate
+from turbomace.pimd import instanton_rate, instanton_splitting
 from turbomace.pimd.instanton import bead_hessians
 
 torch.set_default_dtype(torch.float64)
@@ -56,6 +56,63 @@ def test_crossover_and_refusals():
     two = Atoms("H2", positions=[[0, 0, 0], [3, 0, 0]])
     with pytest.raises(ValueError, match="single atom"):
         instanton_rate(two, Eckart(), 32, 150.0, reactant_atoms=two)
+
+
+@pytest.mark.parametrize("pbc, cell, error", [([True, True, False], [4, 4, 12], "some directions only"),
+                                            (True, [4, 4, 0], "singular cell")])
+def test_instanton_boundary_conditions_before_force_evaluation(pbc, cell, error, monkeypatch):
+    at = Atoms("H2", positions=[[.1, 0, 0], [3.9, 0, 0]], cell=cell, pbc=pbc)
+    other = at.copy()
+    other.positions[1, 0] -= .1
+    model = HarmonicTrap(2.)
+    monkeypatch.setattr(model, "compute_torch", lambda *a, **kw: pytest.fail("evaluated unsupported cell"))
+    with pytest.raises(ValueError, match=error):
+        bead_hessians(model, at, at.positions[None])
+    with pytest.raises(ValueError, match=error):
+        instanton_rate(at, model, 8, 50., reactant="bound", reactant_atoms=other)
+    with pytest.raises(ValueError, match=error):
+        instanton_splitting(at, other, model, 8, 50.)
+
+
+@pytest.mark.parametrize("field,value,error", [
+    ("charge", 1.0, "charges"),
+    ("spin", 2.0, "spins"),
+    ("external_field", [0.0, 0.0, 0.1], "fields"),
+    ("masses", [MD], "masses"),
+])
+def test_instanton_rejects_incompatible_endpoints_before_forces(field, value, error, monkeypatch):
+    ts = Atoms("H", positions=[[0., 0., 0.]])
+    left = Atoms("H", positions=[[-.5, 0., 0.]])
+    right = Atoms("H", positions=[[.5, 0., 0.]])
+    model = HarmonicTrap(2.)
+    model.is_polar = True
+    monkeypatch.setattr(model, "compute_torch", lambda *args, **kwargs: pytest.fail("evaluated incompatible endpoints"))
+    for endpoint in (left, right):
+        if field == "masses":
+            endpoint.set_masses(value)
+        else:
+            endpoint.info[field] = value
+    with pytest.raises(ValueError, match=error):
+        instanton_rate(ts, model, 8, 50., reactant="bound", reactant_atoms=left)
+    with pytest.raises(ValueError, match=error):
+        instanton_splitting(ts, right, model, 8, 50.)
+
+
+def test_instanton_accepts_equivalent_model_inputs_and_mass_override(monkeypatch):
+    first = Atoms("H", positions=[[-.5, 0., 0.]], info={"charge": 1.0})
+    second = Atoms("H", positions=[[.5, 0., 0.]], masses=[MD],
+                   info={"total_charge": 1, "spin": 1, "external_field": [0, 0, 0]})
+    model = HarmonicTrap(2.)
+    model.is_polar = True
+
+    def reached_model(*args, **kwargs):
+        raise RuntimeError("reached endpoint force evaluation")
+
+    monkeypatch.setattr(model, "compute_torch", reached_model)
+    with pytest.raises(RuntimeError, match="reached endpoint force"):
+        instanton_rate(first, model, 8, 50., reactant="bound", reactant_atoms=second, masses={"H": MD})
+    with pytest.raises(RuntimeError, match="reached endpoint force"):
+        instanton_splitting(first, second, model, 8, 50., masses={"H": MD})
 
 
 def test_finite_difference_hessian_matches_the_analytic_one():

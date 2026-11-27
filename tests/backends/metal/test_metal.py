@@ -1,5 +1,7 @@
 """Metal backend (Apple GPU): float32 on the GPU, float64 geometry and outputs on the host."""
 
+import warnings
+
 import numpy as np
 import pytest
 
@@ -7,7 +9,7 @@ from support.helpers import assert_spline_tables_used, make_model, sample_struct
 from support.model_cases import VARIANTS, check, engine_on_oracle_graph
 from support.tolerances import FP32_CONTRACT
 from support.devices import requires_metal
-from turbomace import load
+from turbomace import TurboMACEWarning, load
 from turbomace.export.mace_export import export_model
 
 torch = pytest.importorskip("torch")
@@ -25,6 +27,23 @@ def test_metal_matches_mace(name, variant_cases):
         assert_spline_tables_used(tm)
         check(o, r, *FP32_CONTRACT)
         assert all(r[k].dtype == np.float64 for k in ("energy", "forces", "stress"))
+
+
+def test_metal_conv_compile_failure_warns_once_and_uses_generic_kernels(variant_cases, monkeypatch, capfd):
+    (prog, oracle), = variant_cases()
+    monkeypatch.setenv("TM_JIT", "1")
+    monkeypatch.setenv("TM_TEST_METAL_CONV_COMPILE_FAILURE", "1")
+    notice = "a convolution layer could not use the model-specialised Metal kernels"
+    with pytest.warns(TurboMACEWarning, match=notice) as caught:
+        tm = load(prog, device="metal", precision="fp32")
+        result = engine_on_oracle_graph(tm, oracle, version=1)
+    assert sum(notice in str(w.message) for w in caught) == 1
+    assert "compiling specialised convolution shaders failed" in capfd.readouterr().err
+    check(oracle, result, *FP32_CONTRACT)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", TurboMACEWarning)
+        engine_on_oracle_graph(tm, oracle, version=2)
+    assert "compiling specialised convolution shaders failed" not in capfd.readouterr().err
 
 
 def test_metal_deterministic(variant_cases):
@@ -150,6 +169,8 @@ def test_metal_torch_op_gradient_matches_forces(variant_cases):
 @mps
 def test_metal_torchsim_matches_cpu_model_and_reuses_skin():
     ts = pytest.importorskip("torch_sim")
+    from torch_sim.models.interface import validate_model_outputs
+
     from turbomace.torchsim import TorchSimModel
 
     model = make_model(zs=(1, 6, 8, 12, 14, 26))
@@ -175,6 +196,14 @@ def test_metal_torchsim_matches_cpu_model_and_reuses_skin():
         ours(mps_state)
         rebuilds += ours._cache["version"] != v_before
     assert rebuilds < 6  # the skin was actually reused
+
+    # torch-sim's integer comparisons use the default floating dtype, which must be supported on MPS (#510).
+    default_dtype = torch.get_default_dtype()
+    try:
+        torch.set_default_dtype(torch.float32)
+        validate_model_outputs(ours, torch.device("mps"), torch.float32)
+    finally:
+        torch.set_default_dtype(default_dtype)
 
 
 @mps

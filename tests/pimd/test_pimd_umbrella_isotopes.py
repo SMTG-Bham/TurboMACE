@@ -80,6 +80,69 @@ def test_bootstrap_draws_losing_overlap_preserve_full_data_estimate(tmp_path):
         umbrella_isotope_effect(tmp_path, edges, barrier=0., discard=1., n_bootstrap=0)
 
 
+def test_saved_window_analysis_uses_only_requested_times(tmp_path, monkeypatch, capsys):
+    import sys
+
+    windows = UmbrellaWindows.proton_transfer(0, 1, 2, [-.6], .2, tmp_path)
+    windows.write()
+    times = np.arange(8.)
+    x = np.array([-.6, -.6, 0., -.6, 0., 0., -.6, 0.])
+    frames = np.stack([x, times**2 * .001, np.ones_like(x), np.ones_like(x)], axis=-1)[None]
+    archive = dict(centres=windows.centres, kappa=windows.kappa, temperature=300., exchange=False, m0=[1.], m1=[2.])
+    path = tmp_path / "isotope_windows.npz"
+    np.savez(path, times=times, frames=frames, **archive)
+    options = dict(bins=[-1., -.1, .1], barrier=0., n_bootstrap=4, seed=18)
+    prefix = umbrella_isotope_effect(windows, discard=1., until=5.6, **options)
+    assert prefix.last_time == 5.
+    with pytest.raises(ValueError, match="until"):
+        umbrella_isotope_effect(windows, discard=2., until=1., **options)
+    with pytest.raises(ValueError, match="no saved isotope frames"):
+        umbrella_isotope_effect(windows, discard=.1, until=.9, **options)
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "examples/pimd"))
+    import malonaldehyde_kie
+
+    argv = ["malonaldehyde_kie", "--method", "saved-umbrella", "--run-dir", str(tmp_path),
+            "--discard", "1", "--until", "5.6", "--bootstrap", "0", "--basin-bins", "2"]
+    monkeypatch.setattr(sys, "argv", argv)
+    monkeypatch.setattr(malonaldehyde_kie, "load_model", lambda _: pytest.fail("loaded a model for saved windows"))
+    malonaldehyde_kie.main()
+    report = capsys.readouterr().out
+    assert "Analysed through 5 fs" in report
+    assert "Dividing bin spans -0.12 to 0.12 A" in report  # archived reactant limit -0.6 A
+    monkeypatch.setattr(sys, "argv", argv + ["--x-reactant", "-1.2"])
+    malonaldehyde_kie.main()
+    assert "Dividing bin spans -0.24 to 0.24 A" in capsys.readouterr().out
+    np.savez(path, times=times[1:6], frames=frames[:, 1:6], **archive)
+    trimmed = umbrella_isotope_effect(windows, **options)
+    for key in ("ratio", "error", "heavy_pmf", "heavy_effective_samples", "block_lengths"):
+        np.testing.assert_equal(getattr(prefix, key), getattr(trimmed, key))
+
+
+def test_live_time_range_checked_before_model_loading(tmp_path, monkeypatch, capsys):
+    import sys
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "examples/pimd"))
+    import malonaldehyde_kie as example
+
+    # Frames would be saved at 0, 2.5 and 5 fs.
+    argv = ["malonaldehyde_kie", "--method", "umbrella", "--run-dir", str(tmp_path), "--steps", "20",
+            "--discard", "1", "--until"]
+
+    def stop_at_model(args):
+        raise RuntimeError("reached model loading")
+
+    monkeypatch.setattr(example, "load_model", stop_at_model)
+    for until, message in (("0.5", "at least --discard"), ("nan", "finite"), ("1.5", "no saved umbrella frames")):
+        monkeypatch.setattr(sys, "argv", argv + [until])
+        with pytest.raises(SystemExit) as caught:
+            example.main()
+        assert caught.value.code == 2 and message in capsys.readouterr().err
+    for until in ("2.5", "9"):
+        monkeypatch.setattr(sys, "argv", argv + [until])
+        with pytest.raises(RuntimeError, match="reached model loading"):
+            example.main()
+
+
 @pytest.mark.parametrize("beads", [1, 4])
 def test_one_window_from_plumed_restart(tmp_path, beads):
     pytest.importorskip("plumed")

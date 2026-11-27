@@ -3,9 +3,9 @@
 `pair_style turbomace` runs a TurboMACE model inside [LAMMPS](https://www.lammps.org), on NVIDIA
 GPUs (one GPU per MPI rank), on CPUs, or on the Apple GPU of a Mac (Metal, one MPI rank). LAMMPS does what it always does (domain decomposition,
 neighbour lists, integration, fixes, output); the pair style evaluates each rank's atoms with the
-TurboMACE engine. It reads `.tmace` files directly and does not need Python at run time. It takes single-head files
-only: export a multihead model with `turbomace-export --head NAME` (without it every head goes into one file, #549,
-which the pair style refuses).
+TurboMACE engine. It reads `.tmace` files directly and does not need Python at run time.
+For a multihead file, `pair_style turbomace model.tmace head NAME` loads the shared backbone and the
+chosen head's readouts on every rank. Omitting `head` uses the default saved in the file.
 
 ```text
 plugin       load /path/to/turbomaceplugin.so
@@ -90,6 +90,7 @@ default) and atom IDs. The neighbour skin (`neighbor 1.0 bin`) is added to the m
 
 | Keyword | Values | Default | Meaning |
 | --- | --- | --- | --- |
+| `head` | Head name in the file | File's default | Energy head used for all atoms and ranks |
 | `precision` | `fp32`, `fp64` | `fp32` | Engine precision, as in `turbomace.load` |
 | `device` | `auto`, `cuda`, `metal`, `cpu` | `auto` | `auto` uses a CUDA GPU if the process sees one, else the Metal GPU (one rank, `fp32`), else the CPU |
 | `gpu_aware` | `no`, `yes`, `auto` | `no` | Pass GPU buffers directly to MPI (see below) |

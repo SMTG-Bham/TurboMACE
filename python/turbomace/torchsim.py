@@ -223,30 +223,12 @@ class TorchSimModel(ModelInterface):
         self._compute_forces = bool(value)
 
     # ------------------------------------------------------------ neighbours
-    @staticmethod
-    def _key(tensor):
-        # Retain the tensor so a freed allocation cannot be reused with the same
-        # address/version and mistaken for unchanged input.
-        return tensor, tensor._version, tensor.stride()
-
-    @staticmethod
-    def _unchanged(a, snapshot, key) -> bool:
-        return (a.data_ptr() == key[0].data_ptr() and a._version == key[1]
-                and a.shape == snapshot.shape and a.stride() == key[2]
-                and a.dtype == snapshot.dtype and a.device == snapshot.device)
-
-    @classmethod
-    def _same(cls, a, b, key) -> bool:
-        """Skip the device comparison when storage and its version are unchanged."""
-        return cls._unchanged(a, b, key) or torch.equal(a, b)
-
     def _needs_rebuild(self, pos, cell, pbc, numbers, system) -> bool:
         c = self._cache
         if (c is None or self.skin <= 0 or c["n"] != pos.shape[0]
                 or c["S"] != cell.shape[0] or pbc.shape != c["pbc"].shape):
             return True
-        if not (self._same(numbers, c["numbers"], c["numbers_key"])
-                and self._same(system, c["system"], c["system_key"])):
+        if numbers.device != c["numbers"].device or system.device != c["system"].device:
             return True
         # The periodic flags are three booleans: compare them by value, on the host if they live there.
         if pbc.device.type == "cpu":
@@ -259,7 +241,9 @@ class TorchSimModel(ModelInterface):
         # version counter, which miss writes through .data or a numpy view). The strain-aware rule
         # 2u + eps (r_max + skin) < skin is shared with the relaxer (neighbors.skin_bound).
         bound = skin_bound(pos, cell, c["ref"], self.r_max + self.skin)
-        rebuild = ~(bound < self.skin)  # also true for NaN
+        # Species and membership can also change through unversioned views.
+        # Combine their value checks with the skin predicate before the device sync.
+        rebuild = ~(bound < self.skin) | (numbers != c["numbers"]).any() | (system != c["system"]).any()
         if pbc_changed is not None:
             rebuild = rebuild | pbc_changed
         return bool(rebuild)  # One device predicate synchronization on the reuse path.
@@ -298,7 +282,6 @@ class TorchSimModel(ModelInterface):
             "n": pos.shape[0], "S": cell.shape[0], "numbers": numbers.clone(),
             "system": ref["system"], "pos": ref["pos"], "cell": ref["cell"],
             "pbc": pbc.clone(), "mode": ref["mode"], "ref": ref,
-            "numbers_key": self._key(numbers), "system_key": self._key(system),
             "system32": system.to(torch.int32).contiguous(),
             "periodic": bool(torch.as_tensor(pbc).all()),
             # per-system "periodic along all three axes", on the cell's device; (1,) for one pbc for the whole batch

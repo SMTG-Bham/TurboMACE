@@ -40,6 +40,19 @@ def test_harmonic_sscha_is_exact_in_one_iteration_and_resumes(tmp_path, monkeypa
         sscha(ref, PairCrystal(0.2), 200., seed=123, population=8, run_dir=tmp_path)
 
 
+def test_zero_temperature_harmonic_ground_state():
+    ref = crystal()
+    ground = ref.energy + 0.5 * units.hbar * np.sqrt(ref.omega2[3:]).sum()
+    zero = sscha(ref, PairCrystal(), 0., population=8)
+    assert zero.converged and zero.iterations == 1
+    assert zero.free_energy == pytest.approx(ground, abs=5e-14)
+    np.testing.assert_allclose(zero.auxiliary.omega2, ref.omega2, atol=5e-14)
+    cold = sscha(ref, PairCrystal(), 1e-12, population=8)
+    assert cold.free_energy == pytest.approx(zero.free_energy, abs=5e-14)
+    with pytest.raises(ValueError, match="temperature"):
+        sscha(ref, PairCrystal(), -1., population=8)
+
+
 def test_quartic_variational_minimum_and_sample_reuse():
     ref, tm = crystal(), PairCrystal(quartic=1.0)
     f, k = exact(ref, 300., tm.quartic)
@@ -70,8 +83,8 @@ def test_requested_crystal_symmetry_projects_the_update(monkeypatch):
     np.testing.assert_allclose(operation @ r.auxiliary.hessian @ operation.T, r.auxiliary.hessian, atol=5e-14)
 
 
-@pytest.mark.parametrize("gruneisen", [0., 1.2])
-def test_stress_matches_free_translation_and_quantum_free_energy_strain(gruneisen, tmp_path, monkeypatch):
+@pytest.mark.parametrize("gruneisen, temperature", [(0., 100.), (1.2, 100.), (1.2, 0.)])
+def test_stress_matches_free_translation_and_quantum_free_energy_strain(gruneisen, temperature, tmp_path, monkeypatch):
     import torch
     from turbomace.pimd.crystal import HarmonicCrystal
 
@@ -79,7 +92,6 @@ def test_stress_matches_free_translation_and_quantum_free_energy_strain(gruneise
     at = ref.atoms.copy()
     cell = np.array([[10., 2., 0.], [0., 10., 0.], [0., 0., 10.]])
     at.set_cell(cell, scale_atoms=True)
-    temperature = 100.
     kt = units.kB * temperature
 
     def parameters(c):
@@ -104,6 +116,8 @@ def test_stress_matches_free_translation_and_quantum_free_energy_strain(gruneise
 
     def free_energy(c):
         _, k, energy = parameters(c)
+        if temperature == 0.:
+            return energy + 1.5 * units.hbar * np.sqrt(1.5 * k)
         x = units.hbar * np.sqrt(1.5 * k) / kt
         return energy + 3 * kt * (0.5 * x + np.log(-np.expm1(-x))) - kt * np.log(np.linalg.det(c))
 

@@ -88,19 +88,30 @@ def _evaluate(tm, atoms, X, masses, max_atoms=None, *, strain=False):
     import torch
 
     from .forces import BeadForces, bead_inputs
-    from .state import RingPolymerState
+    from .state import RingPolymerState, resolve_pbc
 
     X = np.asarray(X, dtype=np.float64)
     S, n = X.shape[:2]
     dev = torch.device(tm.device) if getattr(tm, "is_cuda", False) else torch.device("cpu")
     st = RingPolymerState.build([atoms.positions] * S, [atoms.numbers] * S, [masses] * S,
-                                np.repeat(atoms.cell.array[None], S, 0), [bool(atoms.pbc.all())] * S, np.arange(S),
+                                np.repeat(atoms.cell.array[None], S, 0), [resolve_pbc(atoms)] * S, np.arange(S),
                                 np.full(S, 300.0), 1, dev)
     st.q.copy_(torch.as_tensor(X.reshape(1, S * n, 3), device=dev))
     E, F, W = BeadForces(tm, st, max_atoms=max_atoms,
                          **bead_inputs(tm, [atoms] * S))(st, rebuild=True, virial=strain)
     result = E[0].detach().cpu().numpy().copy(), F[0].detach().cpu().numpy().reshape(S, n, 3).copy()
     return (*result, W[0].detach().cpu().numpy().copy()) if strain else result
+
+
+def _check_model_inputs(model, first, second, endpoints):
+    """Require both endpoint configurations to use the same Hamiltonian."""
+    from .forces import bead_input_identity
+
+    a = bead_input_identity(model, first)
+    b = bead_input_identity(model, second)
+    changed = sorted(key for key in a.keys() | b.keys() if a.get(key) != b.get(key))
+    if changed:
+        raise ValueError(f"{endpoints} must have matching model inputs (differing {', '.join(changed)})")
 
 
 def bead_hessians(model, atoms, beads, step: float = 1e-3, masses=None, max_atoms=None):
@@ -194,7 +205,8 @@ def instanton_rate(ts, model, beads: int, temperature: float, reactant="unbound"
         A previously converged cyclic path, resampled in imaginary time to the requested bead count.
     reactant_atoms : ase.Atoms, optional
         The reactant geometry: the minimum of a bound reactant, or a geometry in the asymptotic region of an unbound
-        one (its energy is the reactant's).
+        one (its energy is the reactant's). Its resolved masses and per-system model inputs must match the
+        transition state's.
     masses : dict or array_like, optional
         Atomic masses, as :func:`turbomace.pimd.pimd` takes them.
     spread, step, tol, max_iter, trust :
@@ -238,6 +250,9 @@ def instanton_rate(ts, model, beads: int, temperature: float, reactant="unbound"
     whole = [np.arange(len(ts))]
     reactants = fragment_indices(fragments, len(ts)) if reactant == "fragments" else whole
     m = resolve_masses(ts, masses)
+    if not np.array_equal(m, resolve_masses(reactant_atoms, masses)):
+        raise ValueError("reactant and transition state must have matching masses")
+    _check_model_inputs(tm, ts, reactant_atoms, "reactant and transition state")
     mvec = np.repeat(m, 3)
     n, f = len(ts), 3 * len(ts)
     T = positive("temperature", temperature)

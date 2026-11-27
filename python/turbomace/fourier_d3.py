@@ -36,7 +36,7 @@ import torch
 from ._batching import _structure_list
 from ._stress import stress_volume
 from .dispersion import Dispersion, _host_module
-from .neighbors import build_graph
+from .neighbors import SkinGraphBuilder, build_graph, check_skin, resolve_skin
 
 __all__ = ["FourierD3", "fourier_potential"]
 
@@ -152,11 +152,17 @@ class FourierD3:
         Explicit ``s6, s8, a1, a2`` (atomic units; ``a2`` in bohr) instead of ``method``.
     cn_cutoff : float, optional
         Real-space cutoff of the coordination numbers in Angstrom (default 6, the paper's value).
+        It must exceed the sum of the D3-scaled covalent radii for each element pair in the structure.
     summation : {"mesh", "direct"}, optional
         Smooth particle mesh Ewald (default) or the explicit sum over the reciprocal vectors up to ``k_cut``.
     mesh : int or sequence of int, optional
-        Mesh points per axis (an integer for all three). Default: the paper's Table 1 by atom count
+        Mesh points per axis (an integer for all three). With neither mesh option, use the paper's Table 1 by atom count
         (16, 32, 64, 128 for up to 200, 2000, 20000 and more atoms).
+    mesh_spacing : float, optional
+        Maximum spacing in Angstrom along each lattice vector. Mesh summation uses at least four points per axis
+        and rounds up each vector length divided by the spacing. Mutually exclusive with an explicit ``mesh``.
+    skin : float or "auto", optional
+        Verlet skin in Angstrom for the coordination list. Zero (default) builds a fresh graph.
     order : int, optional
         B-spline order of the mesh (even, default 6).
     k_cut : float, optional
@@ -172,7 +178,7 @@ class FourierD3:
     ----------
     info : dict
         Diagnostics of the last call: ``mesh`` (or ``None``), ``order``, ``rank``, ``rank_error``, ``cn_edges``,
-        ``k_vectors``.
+        ``k_vectors``. ``cn_edges`` includes skin neighbours and ``cn_rebuilt`` indicates a fresh list.
 
     Raises
     ------
@@ -181,8 +187,8 @@ class FourierD3:
         space), unknown methods and invalid options.
     """
 
-    def __init__(self, method=None, *, parameters=None, cn_cutoff=6.0, summation="mesh", mesh=None, order=6,
-                 k_cut=9.0, rank_tol=1e-4, max_rank=0, device="cpu"):
+    def __init__(self, method=None, *, parameters=None, cn_cutoff=6.0, summation="mesh", mesh=None, mesh_spacing=None,
+                 order=6, k_cut=9.0, rank_tol=1e-4, max_rank=0, device="cpu", skin=0.):
         if parameters is not None:
             if method is not None or set(parameters) != {"s6", "s8", "a1", "a2"}:
                 raise ValueError("pass either a method or parameters with exactly s6, s8, a1 and a2")
@@ -196,6 +202,8 @@ class FourierD3:
             raise ValueError("parameters must be finite")
         self.parameters = values
         self.cn_cutoff = float(cn_cutoff)
+        self.skin = check_skin(skin)
+        self._cn_graph = None
         if not (math.isfinite(self.cn_cutoff) and self.cn_cutoff > 0):
             raise ValueError("cn_cutoff must be finite and positive")
         if summation not in ("mesh", "direct"):
@@ -206,6 +214,12 @@ class FourierD3:
             if len(mesh) != 3 or min(mesh) < 4:
                 raise ValueError("mesh needs three dimensions of at least four points")
         self.mesh = mesh
+        self.mesh_spacing = None if mesh_spacing is None else float(mesh_spacing)
+        if self.mesh_spacing is not None:
+            if mesh is not None or summation != "mesh":
+                raise ValueError("mesh_spacing requires mesh summation and is mutually exclusive with an explicit mesh")
+            if not (math.isfinite(self.mesh_spacing) and self.mesh_spacing > 0):
+                raise ValueError("mesh_spacing must be finite and positive")
         self.order = operator.index(order)
         if self.order < 4 or self.order % 2:
             raise ValueError("order must be an even integer of at least 4")
@@ -224,9 +238,11 @@ class FourierD3:
         self.info = {}
 
     # ------------------------------------------------------------------------------------------------------
-    def _mesh_for(self, n_atoms):
+    def _mesh_for(self, n_atoms, cell):
         if self.mesh is not None:
             return self.mesh
+        if self.mesh_spacing is not None:
+            return tuple(max(4, math.ceil(length / self.mesh_spacing)) for length in np.linalg.norm(cell, axis=1))
         for limit, size in _MESH_BY_ATOMS:
             if n_atoms <= limit:
                 return (size,) * 3
@@ -240,6 +256,12 @@ class FourierD3:
 
     def coordination_numbers(self, pos, strain, numbers_index, graph, tables):
         """The modified coordination numbers (the paper's Eq. 18) of every atom; positions in Angstrom."""
+        # Near r_cut the steepness diverges. The logistic argument tends to -infinity
+        # only if r_cut is strictly beyond the scaled pair radius, including self-images.
+        minimum_cutoff = 2.0 * float(np.max(tables["rcov"])) * _BOHR
+        if self.cn_cutoff <= minimum_cutoff:
+            raise ValueError(f"cn_cutoff={self.cn_cutoff:.16g} Å must exceed the largest D3-scaled pair radius "
+                             f"({minimum_cutoff:.16g} Å) for smooth coordination numbers")
         sender, receiver, shifts = graph
         dtype, dev = pos.dtype, pos.device
         dr = (pos[receiver] - pos[sender]) + shifts
@@ -250,7 +272,7 @@ class FourierD3:
         rcut = self.cn_cutoff / _BOHR
         # R_cov of the pair is the unscaled sum (3/4 of the D3-scaled one); the counting function has 4 R_cov / (3 r)
         rmid = 0.5 * (0.75 * rc_pair + rcut)
-        over = r > rmid
+        over = (r > rmid) & (r < rcut)  # skin pairs at the cutoff must not divide by zero in backward
         denominator = torch.where(over, rcut - r, torch.ones_like(r))
         steep = torch.where(over, 16.0 + ((r - rmid) / denominator) ** 2, torch.full_like(r, 16.0))
         theta_edge = torch.where(r < rcut, torch.sigmoid(steep * (rc_pair / r - 1.0)), torch.zeros_like(r))
@@ -298,8 +320,6 @@ class FourierD3:
         volume = torch.linalg.det(deformed).abs()
         inv_cell = torch.linalg.inv(deformed)
         frac = (pos / _BOHR) @ torch.linalg.inv(cell_b)  # fractional coordinates are fixed under strain
-        onehot = torch.nn.functional.one_hot(numbers_index, s).to(dtype)  # [N, S]
-        charges = (onehot[:, :, None] * coefficient[:, None, :]).reshape(len(pos), -1)  # [N, S * R] (X-major)
         rank = len(lam)
         e_rec = pos.new_zeros(())
         if self.summation == "mesh":
@@ -312,8 +332,10 @@ class FourierD3:
             sites = ((idx[0][:, :, None, None] * mesh[1] + idx[1][:, None, :, None]) * mesh[2]
                      + idx[2][:, None, None, :]).flatten(1)  # [N, order^3]
             wt = (w[:, 0, :, None, None] * w[:, 1, None, :, None] * w[:, 2, None, None, :]).flatten(1)
-            grid = torch.zeros(math.prod(mesh), s * rank, dtype=dtype, device=dev)
-            grid = grid.index_add(0, sites.flatten(), (wt[:, :, None] * charges[:, None, :]).flatten(0, 1))
+            # Each atom contributes only to its own element at a mesh site.
+            sites.mul_(s).add_(numbers_index[:, None])
+            grid = coefficient.new_zeros((math.prod(mesh) * s, rank))
+            grid.index_add_(0, sites.flatten(), (wt[:, :, None] * coefficient[:, None, :]).flatten(0, 1))
             grid = grid.reshape(*mesh, s, rank).permute(3, 4, 0, 1, 2)  # [S, R, K0, K1, K2]
             f = torch.fft.fftn(grid, dim=(-3, -2, -1))
             axes = [torch.fft.fftfreq(n, d=1.0 / n, device=dev, dtype=dtype) for n in mesh]
@@ -327,6 +349,8 @@ class FourierD3:
                     e_rec = e_rec - 0.5 / volume * (lam_t[:, None, None, None] * cross * (phi[x, y] * b)).sum()
             self.info["k_vectors"] = int(math.prod(mesh))
         else:
+            onehot = torch.nn.functional.one_hot(numbers_index, s).to(dtype)
+            charges = (onehot[:, :, None] * coefficient[:, None, :]).reshape(len(pos), s * rank)
             kc = self.k_cut * _BOHR
             norms = torch.linalg.vector_norm(deformed.detach(), dim=1)  # |a_i|: |h_i| <= |k| |a_i| / (2 pi)
             nmax = [int(math.floor(kc * float(norms[a]) / (2 * math.pi))) for a in range(3)]
@@ -362,9 +386,19 @@ class FourierD3:
             unique = np.unique(at.numbers)
             decomposition = _decompose(tuple(int(z) for z in unique), self.rank_tol, self.max_rank)
             index = np.searchsorted(unique, at.numbers)
-            g, cells, _ = build_graph([at], self.cn_cutoff, lambda numbers: np.asarray(numbers, dtype=np.int32))
             dev = torch.device(self.device)
-            mesh = self._mesh_for(len(at)) if self.summation == "mesh" else None
+            skin = resolve_skin(self.skin, len(at), dev.type == "cuda")
+            if skin:
+                builder = self._cn_graph
+                if builder is None or (builder.cutoff, builder.skin) != (self.cn_cutoff, skin):
+                    builder = self._cn_graph = SkinGraphBuilder(self.cn_cutoff, np.int32, skin)
+                before = builder.n_builds
+                g, cells, _ = builder(at)
+                rebuilt = builder.n_builds != before
+            else:
+                g, cells, _ = build_graph([at], self.cn_cutoff, np.int32)
+                rebuilt = True
+            mesh = self._mesh_for(len(at), at.cell.array) if self.summation == "mesh" else None
             with torch.inference_mode(False), torch.enable_grad():
                 pos = torch.as_tensor(np.asarray(g.positions), dtype=torch.float64, device=dev).clone()
                 pos.requires_grad_(forces)
@@ -385,7 +419,7 @@ class FourierD3:
                 volume = stress_volume(at.cell.array, at.pbc)
                 stresses.append(0.5 * (w + w.T) / volume)
             self.info.update(mesh=mesh, order=self.order, rank=len(decomposition[1]),
-                             rank_error=decomposition[3], cn_edges=int(len(g.sender)))
+                             rank_error=decomposition[3], cn_edges=int(len(g.sender)), cn_rebuilt=rebuilt)
         out = {"energy": energies[0] if single else np.asarray(energies)}
         if forces:
             out["forces"] = np.concatenate(gradients) if gradients else np.empty((0, 3))

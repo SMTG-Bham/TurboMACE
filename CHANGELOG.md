@@ -1,6 +1,89 @@
 # Changelog
 
-Unreleased (#545, part B): MACEField models (mace-field's `MACEField`: MACE with a uniform electric field input and one scalar energy `E(R, E)`) run natively on the CPU. The exporter reads the field block between the interaction layers (`field_linear(field_feats(h, E))`, bilinear in the node features and the field) by probing mace-field's public modules and lowers it to a new `field_input` op (the system's `atoms.info["external_field"]`, V/Angstrom) with `dot_uvu`, `scale_uvu` and `linear` ops; hidden features of `0e` and `1o` blocks, one head (other shapes raise `UnsupportedModelError`). The engine keeps the gradient of the field input (`Engine::add_grad_output`, `grad_system_sums`), so `compute` returns `dipole = -dE/dE` from its backward pass, and `compute(response=True)` (part A's finite differences in the field, on the analytic dipole) gives `becs`, `polarizability`, `polarization` and the new dimensionless `susceptibility` (`alpha / (V eps0)`, mace-field's `polarizability`); the ASE calculator stores `dipole`, `becs` and `polarizability`; `turbomace.ase.FieldContributionCalculator` returns the field term relative to zero field (energy, forces, stress) for adding to another calculator. CONTRIBUTING section 2 names mace-field's public API as an allowed export-time source and test oracle (Oskar, 27 Nov). Against mace-field's calculator on the two checkpoints of its tutorial repository (BaTiO3, SiO2; float64, exact radial): energy, forces and stress at zero and at a general field to rounding, the polarisation to 1e-9, the Born charges and susceptibility to the central difference's error. CUDA, HIP and Metal raise `NotImplementedError` at load. `pair_style turbomace ... device cpu efield EX EY EZ` runs them in LAMMPS on any number of ranks (the model is node-local: the ordinary halo, the field at the ghosts too; C table version 10: `field_model` in the model info and `set_field`; `charge` and `spin` and the KOKKOS style are refused). Open: CUDA kernels, and the `MACEField-MH-*` foundation models (l = 2 hidden features: not on this cluster, and downloading them is not approved). New test environment variables `TM_MACEFIELD_OVERLAY` and `TM_MACEFIELD_DIR` (tests only); no runtime `TM_*` switch. Not bit-identical-relevant: models without a field are unchanged.
+Unreleased updates:
+
+- Instanton rates and splittings verify isotope masses and effective model inputs at both endpoints (#143).
+  GLE noise remains stable for deterministic and weakly damped modes (#135). Native PIMD umbrella
+  restraints use shortest periodic distances in skewed cells (#526).
+- FourierD3 rejects a coordination cutoff too small to yield a continuous result (#551). Phonon results
+  can compute the directional zone-centre frequencies and modes from Born charges and clamped-ion
+  permittivity (#545).
+- A100 comparison jobs can run independent benchmark repetitions and preserve the output of interrupted
+  repeat sets (#496). HIP qualification replaces stale results at the start of preflight and records setup
+  failures in the run report (#199, #206).
+- PIMD checkpoints verify the dispersion correction and each walker's model inputs before appending restart
+  output (#137). Harmonic mapped averaging matches polar inputs by walker ID (#533). Kinetic tensor
+  projections use shortest periodic images in skew cells (#525).
+- MACELES export handles legacy unscaled charge readouts and matches the trained MACELES-OFF checkpoint
+  on open and periodic water (#544). Alchemical scans support pair-conditioned nonlinear MACE
+  interactions (#546). Metatrain checkpoint export supports standard ZBL pair repulsion (#548).
+- Doctor probes the HIP runtime and its visible devices (#556). The wheel check requires a completed
+  CPU parity test (#482). Controlled benchmarks require measured environment checks (#483), and capacity
+  searches advance when consecutive requests round to the same supercell (#495).
+- A native fixture qualifies reuse of MD and relaxation objects across batch changes (#484). The
+  PolarMACE field-response guide and tests describe how the supplied periodic images affect dipole
+  and response values (#545).
+- The CPU qualification now covers all six trained MH-1 heads against their separate exports, MP-0 small
+  on displaced Si, and MP-0 and OFF23 small across bond cutoffs (#486, #488, #549). Displacement sweeps
+  on Si and dry ice quantify the fp32 force-constant errors at small displacements (#487).
+- Saved paths yield directional isotope-swap acceptance estimates for fixed and centroid-scaled paths (#528).
+  SSCHA supports the harmonic ground-state distribution and zero-point free energy at 0 K (#537).
+- Centroid-force export checks the atom count and all three force components before replacing a dataset (#534).
+  Phonon sweeps require matching candidate and reference array shapes (#487). The Symmetrix comparison cache
+  keys exports by serialized model, element list, extractor and package versions (#496).
+- Adaptive QTB can resume before the first noise segment has completed (#532). Instanton rates,
+  splittings and bead Hessians reject partially periodic structures and singular periodic cells (#143).
+- A trainable reference model can run its first prediction in PyTorch inference mode and then compute
+  gradients (#516). Domain rebalancing accepts an exact halo fit and preserves the previous partition
+  if a cut array is missing or contains invalid coordinates (#515).
+- Capacity probes check energy, forces and stress on every requested call. A timeout, crash or invalid
+  result leaves the capacity inconclusive and records the last successful size. Use `--md-steps 100`
+  to measure capacity along a continuous velocity-Verlet trajectory (#495). Batched comparisons mark
+  agreement unavailable when the selected baseline fails and retain other tools' throughput. They also
+  compare stress and use a fresh mace-torch calculator for each benchmark invocation (#496).
+- HIP qualification reports identify logical device zero and can require its architecture and feature
+  settings before starting the inference suite (#206). The foundation-model checker verifies the shape
+  of each oracle and backend output before comparing its values (#202).
+- Torch-sim now rebuilds its cached graph after in-place changes to atomic numbers or system membership.
+  Live NPT and Fréchet cell-filter checks compare pressure across batch changes against fresh neighbour lists (#492).
+- MACELES calibration accounts for wide Gaussian charges. The reference executor returns per-atom total and
+  long-range energies with `node_energy=True` and evaluates large periodic phase tables in blocks (#544).
+  The CPU alchemical reference supports density-normalised interactions and ZBL pair repulsion for shared and
+  site-specific mixtures, with physical-atom forces, stress and fraction derivatives (#546).
+- The FourierD3 reference takes a mesh spacing in Å and resolves each cell axis separately. Its optional
+  Verlet skin reuses the coordination neighbour list during motion and cell strain. Each atom now deposits
+  its factors directly into its element's mesh, reducing temporary storage in multielement cells (#551).
+- The CLI and Python exporter convert metatrain MACE training checkpoints for supported scalar-energy models,
+  including pretrained backbones, their selected readout, fitted energy scale and per-element composition baselines (#548).
+- Saved isotope umbrella windows support time-bounded analysis. Water fractionation reuses the prepared liquid
+  and resumes from individual phase and estimator checkpoints. Saved bead-energy evaluation rejects invalid
+  chunk sizes and partially periodic structures (#528, #536). Harmonic crystal references require a finite,
+  nonsingular periodic cell (#535).
+- The thermostat diagnostic reports canonical kinetic-energy deciles and effective sampling rates for kinetic
+  and potential energy. Its pooled temperature accounts for the centre-of-mass constraint (#489).
+- Metal wheel diagnostics use visible devices. The AMD validation and foundation-model runners select the
+  production HIP runtime loader, and the fp64 spline comparison uses matching CPU and HIP coefficient formats
+  (#199, #202, #456, #482).
+- The LAMMPS pair styles accept `head NAME` for multihead files and use the file's default when omitted.
+  Rebuild the plugin with the v10 C library. The native reader retains its existing one-argument entry point (#549).
+- ASE's `FieldContributionCalculator` adds a PolarMACE model's field-induced energy, forces and fully periodic
+  stress to a zero-field potential (#545). The installed `turbomace bench --reference` command checks the timed
+  outputs against a local mace-torch checkpoint. `--head` selects the readout for both evaluators (#556).
+- Builds with dispersion disabled retain their provenance marker. HIP wheels record compiler, ROCm version and
+  GPU targets, and a CPU-only installation reports a missing HIP extension before initializing ROCm PyTorch
+  (#204, #205, #556).
+- PIMD sampling uncertainties now apply the finite-series lag weight once. Reanalyse saved energy series before
+  comparing uncertainties with older reports. Water examples compare matched-walker contraction errors,
+  energy accuracy against two reference bead counts, and Te-PIGS/TRPMD spectra on the same time grid
+  (#135, #137, #373, #529, #534).
+- MD and relaxation benchmark timings exclude reference-engine warm-up. The drivers honor the head and species
+  of an exported model. `bench.repeat_stats` summarizes independent archived runs (#496, #549).
+- The qualification tools cover MH-1 head selection, crowded and dimer cutoff scans, and phonon convergence
+  against exact-radial finite differences (#486, #487, #488). Metal-specific tests cover convolution compilation
+  failure and torch-sim's MPS validator (#510). The Intel feasibility notes include a repeatable CUDA source
+  inventory (#126).
+
+Unreleased (#545, part B): MACEField models (mace-field's `MACEField`: MACE with a uniform electric field input and one scalar energy `E(R, E)`) run natively on the CPU. The exporter reads the field block between the interaction layers (`field_linear(field_feats(h, E))`, bilinear in the node features and the field) by probing mace-field's public modules and lowers it to a new `field_input` op (the system's `atoms.info["external_field"]`, V/Angstrom) with `dot_uvu`, `scale_uvu` and `linear` ops; hidden features of `0e` and `1o` blocks, one head (other shapes raise `UnsupportedModelError`). The engine keeps the gradient of the field input (`Engine::add_grad_output`, `grad_system_sums`), so `compute` returns `dipole = -dE/dE` from its backward pass, and `compute(response=True)` (part A's finite differences in the field, on the analytic dipole) gives `becs`, `polarizability`, `polarization` and the new dimensionless `susceptibility` (`alpha / (V eps0)`, mace-field's `polarizability`); the ASE calculator stores `dipole`, `becs` and `polarizability`; `turbomace.ase.FieldContributionCalculator` returns the field term relative to zero field (energy, forces, stress) for adding to another calculator. CONTRIBUTING section 2 names mace-field's public API as an allowed export-time source and test oracle (Oskar, 27 Nov). Against mace-field's calculator on the two checkpoints of its tutorial repository (BaTiO3, SiO2; float64, exact radial): energy, forces and stress at zero and at a general field to rounding, the polarisation to 1e-9, the Born charges and susceptibility to the central difference's error. CUDA, HIP and Metal raise `NotImplementedError` at load. `pair_style turbomace ... device cpu efield EX EY EZ` runs them in LAMMPS on any number of ranks (the model is node-local: the ordinary halo, the field at the ghosts too; C table version 11: `field_model` in the model info and `set_field`; `charge` and `spin` and the KOKKOS style are refused). Open: CUDA kernels, and the `MACEField-MH-*` foundation models (l = 2 hidden features: not on this cluster, and downloading them is not approved). New test environment variables `TM_MACEFIELD_OVERLAY` and `TM_MACEFIELD_DIR` (tests only); no runtime `TM_*` switch. Not bit-identical-relevant: models without a field are unchanged.
 
 Unreleased (#544): mace-torch `MACELES` (latent Ewald summation, monopole latent charges) models export, and a slow
 pure-torch evaluation runs them: `export_model(maceles)` emits the latent-charge readouts (`les_output_scale` times the

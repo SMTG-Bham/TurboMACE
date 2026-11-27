@@ -61,6 +61,39 @@ def test_gle_exact_ou_covariance_and_serialisation():
         PIGLET.from_xml(StringIO(full), temperature=275)
 
 
+def test_rotating_gle_with_zero_and_weak_dissipation():
+    from scipy.integrate import quad_vec
+    from scipy.linalg import expm
+
+    c = 300. * np.eye(2)
+    dt = .2
+    rotation = np.array([[0., .3], [-.3, 0.]])
+    damping = rotation.copy()
+    damping[1, 1] = 1e-15
+    fit = PIGLET([rotation, damping], [c, c], 300.)
+    drift, noise = fit.propagator(dt)
+    np.testing.assert_array_equal(noise[0], np.zeros((2, 2)))
+    np.testing.assert_allclose(drift[0] @ drift[0].T, np.eye(2), atol=2e-16)
+    # The continuous noise enters only the auxiliary momentum. Integrate its propagated outer product.
+    def covariance(t):
+        column = expm(-damping * t)[:, 1]
+        return (2 * damping[1, 1] * 300. * units.kB) * np.outer(column, column)
+
+    expected, _ = quad_vec(covariance, 0., dt, epsabs=1e-34)
+    np.testing.assert_allclose(noise[1] @ noise[1].T, expected, rtol=1e-13, atol=0.)
+    with pytest.raises(ValueError, match="positive semidefinite"):
+        PIGLET([[[1., 3.], [0., 1.]]], [c], 300.)
+
+
+def test_gle_resolves_weak_and_strong_damping_in_one_mode():
+    damping = np.array([1e-14, 1e3])
+    fit = PIGLET([np.diag(damping)], [300. * np.eye(2)], 300.)
+    dt = 2.
+    _, noise = fit.propagator(dt)
+    expected = np.diag(300. * units.kB * -np.expm1(-2. * damping * dt))
+    np.testing.assert_allclose(noise[0] @ noise[0].T, expected, rtol=2e-13, atol=0.)
+
+
 def test_pile_limit_and_extended_heat():
     P, T = 4, 250
     atom = Atoms("HHe", positions=[[0.2, 0, 0], [2, 0, 0]])

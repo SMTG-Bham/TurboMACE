@@ -125,6 +125,23 @@ count: 16, 32, 64, 128 for up to 200, 2000, 20000 and more atoms), `order` (even
 sets) with `max_rank`, `cn_cutoff` and `k_cut`. The computation is float64 torch (`torch.fft`) on the CPU or CUDA,
 with forces and the strain derivative from autograd; per-atom energies are not available.
 
+For smooth coordination numbers, choose `cn_cutoff` strictly above the largest pair radius for the elements
+in the structure. This bound is twice the largest D3-scaled covalent radius, since periodic images can also
+interact. Smaller cutoffs and equality raise `ValueError`.
+
+Use `mesh_spacing` in Å to select a mesh for each cell. For example, `FourierD3("pbe", mesh_spacing=0.6)` takes
+the length of each lattice vector, divides it by 0.6 Å and rounds up, with at least four points per axis.
+This works for triclinic cells. `d3.info["mesh"]` reports the dimensions for the last structure. The stress uses
+these dimensions throughout the strain derivative. An explicit `mesh` keeps the same dimensions as the cell changes.
+Each atom deposits coefficients only into its own element’s mesh. For `N` atoms, spline order `p` and
+decomposition rank `R`, the temporary array of weighted coefficients holds `N × p³ × R` float64 values.
+The FFT grid still has one set of `R` channels per element.
+
+For repeated evaluations, `FourierD3("pbe", skin=0.5)` keeps an extra 0.5 Å of coordination neighbours.
+The list can be reused across displacements and cell strains while the skin covers the motion.
+`d3.info["cn_rebuilt"]` reports whether the last structure required a rebuild. The default `skin=0` builds
+at the coordination cutoff on every call. The timings below used that default.
+
 Checked in `tests/dispersion/test_fourier_d3.py`: the Fourier transform of the potential against quadrature; the
 paper's stated 0.0025 (0.0020 per bohr for the derivative) maximum difference of its counting function from the
 standard one; the decomposition error; the direct sum against an independent real-space lattice sum with a

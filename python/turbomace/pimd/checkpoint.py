@@ -159,7 +159,7 @@ def _plain_record(v):
     return {"array": array_digest(np.asarray(v, dtype=np.float64))}
 
 
-def driver_record(run_dir, driver: str, args: dict):
+def driver_record(run_dir, driver: str, args: dict, *, mutable=()):
     """Write ``run_dir/driver.json`` for a multi-stage driver (#144), or check that a resumed call has the same
     arguments (``ValueError`` naming the ones that differ). Returns ``run_dir`` as a path."""
     run_dir = Path(run_dir).absolute()
@@ -170,7 +170,7 @@ def driver_record(run_dir, driver: str, args: dict):
         old = json.loads(path.read_text())
         if old.get("driver") != driver:
             raise ValueError(f"{run_dir} holds a {old.get('driver')} run, not {driver}; use a new run_dir")
-        bad = sorted(k for k in set(old["args"]) | set(record["args"])
+        bad = sorted(k for k in (set(old["args"]) | set(record["args"])).difference(mutable)
                      if old["args"].get(k) != record["args"].get(k))
         if bad:
             raise ValueError(f"{run_dir} was run with other {', '.join(bad)}; resume with the same arguments or "

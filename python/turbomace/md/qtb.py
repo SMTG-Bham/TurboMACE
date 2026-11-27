@@ -129,6 +129,9 @@ class AdaptiveQTB(QTB):
                          cross=st.vel.new_zeros(shape), power=st.vel.new_zeros(shape),
                          residual=st.vel.new_full(shape, float("nan")))
 
+    def restart_field_pending(self, field, step):
+        return field == "residual" and step < self.segment
+
     def _adapt(self, st):
         data = st.cstate
         if not len(st.mass):

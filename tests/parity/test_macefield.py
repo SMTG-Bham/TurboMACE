@@ -253,3 +253,35 @@ run 0
     assert np.abs(fl - F).max() < 1e-8 * sf, (ranks, np.abs(fl - F).max(), sf)
     dp = np.abs(np.array(vals[2:8]) - p_ref).max()
     assert dp < max(1e-6, 1e-8 * np.abs(p_ref).max()), (ranks, dp, np.abs(p_ref).max())
+
+def test_lammps_head_keyword_with_a_field_model(case, tmp_path):
+    """A MACEField program has one head: ``head Default`` loads it (and takes the field), an unknown name is refused by
+    the reader with the available heads."""
+    from ase.data import atomic_numbers
+    from ase.io import write
+
+    from support.lammps_helpers import lammps_variant, run_lammps
+
+    PLUGIN, RUN, extra = lammps_variant("cpu")
+    tm, at = case["tm"], case["at"]
+    path = str(tmp_path / "field.tmace")
+    tm.program.save(path)
+    order = sorted(set(at.get_chemical_symbols()), key=lambda s: atomic_numbers[s])
+    write(tmp_path / "data.lmp", at, format="lammps-data", specorder=order, masses=True)
+
+    def script(head):
+        return f"""units metal
+atom_style atomic
+boundary p p p
+atom_modify map array
+read_data data.lmp
+plugin load {PLUGIN}
+pair_style turbomace {path} head {head} precision fp64 efield {FIELD[0]} {FIELD[1]} {FIELD[2]} {extra}
+pair_coeff * * {' '.join(order)}
+run 0
+"""
+
+    rc, out = run_lammps(tmp_path, 1, script("Default"), RUN, check=False)
+    assert rc == 0, out[-2000:]
+    rc, out = run_lammps(tmp_path, 1, script("nosuch"), RUN, check=False)
+    assert rc != 0 and "unknown head" in out, out[-2000:]

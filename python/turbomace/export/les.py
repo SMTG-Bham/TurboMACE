@@ -24,14 +24,10 @@ import torch
 
 from .mace_export import UnsupportedModelError
 
-# separation (Angstrom) of the two unit charges of the calibration: erf(r / (sqrt(2) sigma)) = 1 to rounding
-_CALIBRATION_DISTANCE = 40.0
-
-
 def coulomb_constant(les) -> float:
-    """The Coulomb constant (eV Angstrom) of a ``Les`` module: its open-system energy of two unit charges at
-    ``_CALIBRATION_DISTANCE``, times that distance."""
-    r = _CALIBRATION_DISTANCE
+    """Measure the Coulomb constant (eV Angstrom) with an open pair of unit charges."""
+    # At ten Gaussian widths erf(r / (sqrt(2) sigma)) rounds to one in double precision.
+    r = max(40.0, 10.0 * float(les.sigma))
     with torch.no_grad():
         out = les(atomic_numbers=torch.ones(2, dtype=torch.long), latent_charges=torch.ones(2, dtype=torch.float64),
                   latent_dipoles=None, latent_quads=None, latent_alphas=None, latent_kappas=None,
@@ -81,7 +77,9 @@ class LesExporter:
             fh, f_irreps = feats[-1] if n_ro == 1 else feats[i]
             q = e.emit_readout(ro, fh, f_irreps, f"lq{i}")
             qs = q if qs is None else P.add_op("add", [qs, q], f"lqsum{i}", {})
-        scale = float(m.les_output_scale)
+        # Legacy checkpoints such as MACELES-OFF predate this coefficient. Their
+        # public mace-torch forward pass uses the summed charge readouts directly.
+        scale = float(getattr(m, "les_output_scale", 1.0))
         q = P.add_op("linear", [qs], "les_q", {"irreps_in": [[1, 0, 1]], "irreps_out": [[1, 0, 1]], "paths": [[0, 0]]},
                      {"w0": P.add_tensor("linear_w", np.full((1, 1), scale))})
         les = m.les

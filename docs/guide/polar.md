@@ -239,16 +239,19 @@ through the field input is not done):
 The ASE calculator returns `calc.get_property("becs", atoms)` and `calc.get_property("polarizability", atoms)`
 (computed only when asked for). `VibrationResult.get_ir_intensities(becs)` gives the infrared intensities of the modes
 from the BECs, `|sum_{i,b} Z*[i, a, b] u_n[i, b]|^2` for the normal-mode displacements `u_n` (km/mol, or e^2/amu).
+For LO–TO splitting in a neutral crystal, supply the BECs and a clamped-ion relative permittivity to
+`PhononResult.gamma_limit`. The required short-circuit force constants and tensor units are described in
+{doc}`vibrations`.
 
 Conventions. (1) PolarMACE is not variational in the field (mace-torch documents this for its
 `get_polarizability`), so the force response `dF/dE` (the BECs, the issue's primary definition: the force on an atom
 to first order in the field) need not equal the dipole derivative `dmu/dr`; the polarisability follows the dipole
 readout, as mace-torch's default `method="dipole"`. (2) **Polarisation branch:** `mu` is taken from the positions as
-given, with no wrapping, so `P` is one branch of the multivalued polarisation (it changes by `e R / V` for a different
-choice of an atom's periodic image); the BECs and `alpha` are derivatives at fixed positions and do not depend on it,
-differences of `P` along a continuous path do not either. `turbomace.response.polarization_quantum(atoms)` returns the
-quanta `e a_i / V`. A charged cell's dipole also depends on the origin. No quantum folding is applied: that, and a
-Berry-phase style polarisation, would be a design decision. (3) The acoustic sum rule `sum_i Z*_i = 0` holds to the
+given, with no wrapping. At fixed atomic charges and dipoles, shifting atom `i` by a lattice vector `R` changes
+`P` by `q_i R / V`. The model's atomic charges and dipoles can also respond to the supplied images and field.
+Use a consistent unwrapping convention when comparing polarisations or field derivatives along a path.
+`turbomace.response.polarization_quantum(atoms)` returns the formal quanta `e a_i / V` for the cell. A charged
+cell's dipole also depends on the origin. (3) The acoustic sum rule `sum_i Z*_i = 0` holds to the
 rounding of the differences for a neutral periodic cell (the forces sum to zero at every field). (4) The synthetic
 test models have steep responses (BECs of 1e5 e); the comparison with mace-torch uses a step of `2e-5` V/Angstrom
 (agreement to 1e-6 of the magnitudes, against mace-torch's autograd through `external_field`: the double backward of
@@ -282,3 +285,25 @@ the forces for the BECs and the derivative of the dipole for `alpha`).
   there too).
 
 Accuracy against mace-torch is in {doc}`../accuracy`, timings in {doc}`../performance`.
+
+### Adding the field-induced energy to a zero-field potential
+
+`FieldContributionCalculator` returns the difference between two evaluations of the same polar model (or MACEField model,
+{doc}`macefield`) at the same geometry, charge and spin. The first uses the uniform field in V/Å from
+`atoms.info["external_field"]`, or from the optional `electric_field=` keyword, which overrides it,
+and the second uses zero field. The calculator returns energy and
+forces, plus Voigt stress for fully periodic cells. For example, given an ASE calculator for the
+zero-field potential:
+
+```python
+from ase.calculators.mixing import SumCalculator
+from turbomace.ase import FieldContributionCalculator
+
+atoms.info["external_field"] = [0.0, 0.0, 0.05]
+field_term = FieldContributionCalculator(polar_model)
+atoms.calc = SumCalculator([zero_field_calculator, field_term])
+energy = atoms.get_potential_energy()
+```
+
+For a field sweep at fixed geometry, the field term detects changes to `atoms.info`. Construct a
+fresh `SumCalculator` after each field change because ASE's outer sum caches by geometry.

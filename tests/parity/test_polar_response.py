@@ -123,6 +123,28 @@ def test_response_step_and_sum_rule(models):
 
 
 @needs_oracle
+def test_polarization_and_field_derivatives_use_supplied_periodic_images(models):
+    from turbomace import load
+    from turbomace.response import compute_with_response
+
+    model, program = models["dipoles"]
+    tm = load(program, radial="exact")
+    atoms = _cases()["crystal"]
+    translated = atoms.copy()
+    translated.positions[0] += atoms.cell[0]
+    before, after = [compute_with_response(tm, [case], True, step=2e-5) for case in (atoms, translated)]
+    volume = atoms.get_volume()
+    for case, result in ((atoms, before), (translated, after)):
+        dipole = (result["charges"][:, None] * case.positions + result["dipoles"]).sum(axis=0)
+        np.testing.assert_allclose(result["polarization"], dipole / volume, atol=1e-12)
+        bec, alpha = autograd_response(model, case)
+        for key, expected in (("becs", bec), ("polarizability", alpha)):
+            assert np.abs(result[key] - expected).max() <= 1e-6 * max(1.0, np.abs(expected).max())
+    assert not np.allclose(after["polarization"] - before["polarization"], atoms.cell[0] / volume)
+    assert not np.allclose(after["polarizability"], before["polarizability"])
+
+
+@needs_oracle
 def test_ase_calculator_response_properties(models):
     """results["becs"] and results["polarizability"] through the ASE calculator, equal to compute(response=True);
     asked for only when requested."""
@@ -178,3 +200,37 @@ def test_ir_intensities_from_becs():
         res.get_ir_intensities(z[:2])
     zero_modes = np.argsort(np.abs(res.get_energies()))[:3]  # the translations
     assert np.abs(inten[zero_modes]).max() <= 1e-8 * max(1.0, inten.max())
+
+
+@needs_oracle
+def test_ase_field_contribution_tracks_field_and_geometry(models):
+    from ase.calculators.emt import EMT
+    from ase.calculators.mixing import SumCalculator
+    from ase.stress import full_3x3_to_voigt_6_stress
+    from turbomace import load
+    from turbomace.ase import FieldContributionCalculator
+
+    _, program = models["dipoles"]
+    tm = load(program, radial="exact")
+    at = _cases()["crystal"]
+    at.calc = contribution = FieldContributionCalculator(tm)
+    zero = at.copy()
+    zero.info["external_field"] = [0., 0., 0.]
+    for change in ("initial", "field", "geometry", "zero"):
+        if change == "field":
+            at.info["external_field"][0] += 0.03
+        elif change == "geometry":
+            at.positions[0, 1] += 0.012
+            zero.positions[:] = at.positions
+        elif change == "zero":
+            at.info["external_field"] = [0., 0., 0.]
+        field_before = list(at.info["external_field"])
+        full, ref = tm.compute(at), tm.compute(zero)
+        delta = full["energy"] - ref["energy"]
+        np.testing.assert_allclose(at.get_potential_energy(), delta, rtol=1e-10, atol=1e-9)
+        np.testing.assert_allclose(at.get_forces(), full["forces"] - ref["forces"], rtol=1e-10, atol=1e-9)
+        np.testing.assert_allclose(at.get_stress(), full_3x3_to_voigt_6_stress(full["stress"] - ref["stress"]),
+                                   rtol=1e-10, atol=1e-9)
+        assert list(at.info["external_field"]) == field_before
+        composite = SumCalculator([EMT(), contribution])
+        np.testing.assert_allclose(composite.get_potential_energy(at), EMT().get_potential_energy(at) + delta)

@@ -102,6 +102,18 @@ def test_windows_without_overlap_or_samples_raise():
         free_energy_profile([x_k[0], x_k[1][:0]], harmonic_bias(centres[:2], 40.0), T, bins=20)
 
 
+def test_statistical_inefficiency_weights_each_finite_lag_once():
+    x = np.repeat([0., 1., 0., 1.], 8)
+    centered = x - x.mean()
+    g = 1.
+    for lag in range(1, len(x)):
+        correlation = np.mean(centered[lag:] * centered[:-lag]) / np.var(x)
+        if lag > 3 and correlation <= 0:
+            break
+        g += 2 * (1 - lag / len(x)) * correlation
+    assert statistical_inefficiency(x) == pytest.approx(g)
+
+
 def test_statistical_inefficiency_of_an_ar1_series():
     rng = np.random.default_rng(0)
     phi = 0.9

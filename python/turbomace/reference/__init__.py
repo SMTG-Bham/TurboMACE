@@ -6,10 +6,14 @@ are slow, and must never be on a fast path. :class:`turbomace.training.Trainable
 the weights as torch parameters (#516). torch is imported only when one of these names is first used.
 """
 
-__all__ = ["ReferenceExecutor", "compute", "compute_atoms"]
+__all__ = ["ReferenceExecutor", "compute", "compute_atoms", "AlchemicalReference"]
 
 
 def __getattr__(name):
+    if name == "AlchemicalReference":
+        from .alchemical import AlchemicalReference
+
+        return AlchemicalReference
     if name in __all__:
         from . import executor
 
