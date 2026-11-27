@@ -281,8 +281,8 @@ def test_lammps_polar_boxes_and_field_match_turbomace(tmp_path, variant, kind, f
     """#554: a polar model in pair_style turbomace in a periodic, slab (p p f) and open (f f f) box, with and without
     an `efield` keyword (V/Angstrom), on the CUDA and the CPU engine: total and per-atom energies and forces equal
     turbomace.compute on the same structure (its pbc from the boundary, the charge, spin and field as atoms.info), and
-    the fully periodic pressure too. Open and slab boxes and the CPU engine run on one rank; the periodic box on
-    CUDA also on two."""
+    the fully periodic pressure too. Open and slab boxes, a field and the CPU engine run on one rank; the periodic
+    box without a field on CUDA also on two."""
     PLUGIN, RUN, extra = lammps_variant(variant)
     from support.lammps_helpers import BAR
     from turbomace import load
@@ -299,7 +299,7 @@ def test_lammps_polar_boxes_and_field_match_turbomace(tmp_path, variant, kind, f
     E, F, S = float(np.sum(ref["energy"])), np.asarray(ref["forces"]), np.asarray(ref["stress"]).reshape(3, 3)
     p_ref = -np.array([S[0, 0], S[1, 1], S[2, 2], S[0, 1], S[0, 2], S[1, 2]]) * BAR
     keywords = f"charge {q} spin {spin}" + (f" efield {field[0]} {field[1]} {field[2]}" if field else "")
-    for n in (1, 2) if kind == "crystal" and variant == "plain" else (1,):
+    for n in (1, 2) if kind == "crystal" and variant == "plain" and not field else (1,):
         out = run_lammps(tmp_path, n, f"""units metal
 atom_style atomic
 boundary {_BOUNDARY[kind]}
@@ -329,15 +329,17 @@ run 0
             assert dp < max(1e-6, 1e-9 * np.abs(p_ref).max()), (n, dp, np.abs(p_ref).max())
 
 
-@pytest.mark.parametrize("case", ["cpu_two_ranks", "slab_two_ranks", "no_per_atom_virials"])
+@pytest.mark.parametrize("case", ["cpu_two_ranks", "slab_two_ranks", "field_two_ranks", "no_per_atom_virials"])
 def test_lammps_polar_refusals(tmp_path, case):
-    """#554: what stays refused. The CPU engine runs a polar model on one rank, an open or slab box too on CUDA (their
-    long-range sums need every atom on the rank), and a polar model has no per-atom virials."""
-    variant = "cpu" if case != "slab_two_ranks" else "staged"
+    """#554: what stays refused. The CPU engine runs a polar model on one rank, an open or slab box and a field too on
+    CUDA (their sums need every atom on the rank), and a polar model has no per-atom virials."""
+    variant = "cpu" if case in ("cpu_two_ranks", "no_per_atom_virials") else "staged"
     PLUGIN, RUN, extra = lammps_variant(variant)
     kind = "slab" if case == "slab_two_ranks" else "crystal"
     path, order, atoms = _polar_case(tmp_path, kind)
     ranks = 1 if case == "no_per_atom_virials" else 2
+    if case == "field_two_ranks":
+        extra += " efield 0 0 0.1"
     more = ("compute s all stress/atom NULL virial\ndump d all custom 1 s.dump id c_s[1]\n"
             if case == "no_per_atom_virials" else "")
     script = f"""units metal
@@ -352,7 +354,8 @@ pair_coeff * * {' '.join(order)}
 """
     rc, log = run_lammps(tmp_path, ranks, script, RUN, check=False)
     errors = [l for l in log.splitlines() if "ERROR" in l]
-    message = "per-atom virials are not available for polar models" if case == "no_per_atom_virials" else "run on one MPI rank"
+    message = ("per-atom virials are not available for polar models" if case == "no_per_atom_virials"
+               else "efield runs on one MPI rank" if case == "field_two_ranks" else "run on one MPI rank")
     assert rc != 0 and any(message in l for l in errors), errors or log[-3000:]
 
 

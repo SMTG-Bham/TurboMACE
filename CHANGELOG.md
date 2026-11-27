@@ -2,7 +2,9 @@
 
 Unreleased (#554): polar models in LAMMPS `pair_style turbomace` on the CPU and Metal, in open and slab boxes, and with an
 external field. New keyword `efield EX EY EZ` (V/Angstrom, as `compute` takes it) for polar models. The box's boundary
-flags go to the model as `pbc`: `boundary f f f` and `p p f` run on one rank on CUDA and the CPU (more ranks raise).
+flags go to the model as `pbc`: `boundary f f f`, `p p f` and any run with a field run on one rank on CUDA and the CPU
+(more ranks raise; CUDA folds the ghosts onto their owners there, the halo path's long-range ops would see the ghost
+images as atoms).
 The CPU engine runs a polar model on one rank with the ghosts folded onto their owners, so it sees the periodic
 structure `compute(atoms)` sees (`tm_fold_graph`, shared with the Metal path, which now takes polar models the same way;
 Metal was not run: no Mac here). C table version 9 (`set_polar` takes the field). Energies, per-atom energies, forces and

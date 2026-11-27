@@ -159,8 +159,10 @@ On CUDA, each rank computes the long-range sums (structure factors, Fukui totals
 atoms, and MPI adds them up over all ranks, as under `domains=` in Python (#427). The CPU and Metal engines have no
 exchange between ranks: they run a polar model on one rank, with the ghost atoms (periodic images) folded onto their
 owners, so the engine sees the periodic structure `compute(atoms)` sees. Open boxes (`boundary f f f`) and slabs
-(`p p f`) run on one rank on every engine, with the boundary flags passed to the model as `pbc`: their sums run in
-real space over pairs of atoms and need every atom on the rank. The KOKKOS style is not available for polar models,
+(`p p f`) run on one rank on every engine, with the boundary flags passed to the model as `pbc`, and so does a run
+with an `efield`: their sums run in real space over pairs of atoms (the field acts on every atom) and need every atom
+on the rank, so CUDA folds the ghosts onto their owners there too. With a field and periodic axes the energy depends on
+where the periodic images sit, so it follows the positions as LAMMPS wraps them into the box. The KOKKOS style is not available for polar models,
 and polar models have no per-atom virials.
 
 ## macOS and Metal

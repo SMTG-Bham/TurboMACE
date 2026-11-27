@@ -85,18 +85,111 @@ struct State {
   int64_t n_self = 0, n_peers = 0;          // peers with peer_rank -1 first
   TmLammpsCpu cpu;  // CPU engines
   // Metal: the graph folded onto the owned rows (senders are owners, the bond vector rides in the shift)
-  std::vector<int32_t> owner, m_sender, m_system;
+  std::vector<int32_t> owner, m_sender, m_system, m_images;
   std::vector<double> m_shifts;
   std::vector<double> atom_vir9;  // the per-atom virials of a call that asks for them, [rows][9] (#429)
 };
 
 #ifdef TURBOMACE_CUDA
 
+// A polar model in a box open in some direction, or with an external field (#554): one rank, the ghosts folded onto
+// their owners (tm_fold_graph) so the engine runs the structure of the owned atoms, as compute(atoms) does. The
+// halo path's long-range ops sum over the owned atoms only, which is right for the k-space sums of a fully periodic
+// box but not for the real-space and slab sums or the field term, which see the ghost images as atoms. The edges'
+// integer image indices follow from the folded shifts (lattice vectors of the box), and the engine forms the
+// Cartesian shifts from the cell each call, so a changing box needs no new graph.
+template <class Eng>
+void run_folded(State& s, int flags, int64_t nlocal, int64_t nghost, int64_t E, const double* x,
+                const int32_t* species, const int32_t* sender, const int32_t* receiver, const tm_halo_spec* halo,
+                int64_t version, double* node_energy, double* forces, double* virial) {
+  Eng& e = *static_cast<Eng*>(s.engine);
+  ck(cudaSetDevice(s.device), "cudaSetDevice");
+  const int64_t N = nlocal + nghost;
+  if (N <= 0) return;
+  if (flags & (TM_DEVICE_INPUTS | TM_DEVICE_OUTPUTS))
+    throw std::invalid_argument("polar models in an open or slab box, or with a field, take host arrays");
+  std::fill(forces + 3 * nlocal, forces + 3 * N, 0.0);
+  if (nlocal == 0) {
+    if (virial) std::fill(virial, virial + 9, 0.0);
+    return;
+  }
+  const double* c = s.cell;  // rows a, b, c
+  s.cells.ensure(9 * sizeof(double));
+  ck(cudaMemcpy(s.cells.p, c, 9 * sizeof(double), cudaMemcpyHostToDevice), "copy cell");
+  e.set_image_cells(s.cells.u());
+  if (version != s.version || N != s.n_rows || E != s.n_edges) {  // a new neighbour list or atoms
+    s.version = -1;
+    tm_fold_graph(halo, s.send_off, s.recv_off, s.n_self, s.n_peers, nlocal, nghost, E,
+                  sender, receiver, "CUDA engine with a polar model in an open or slab box, or with a field",
+                  s.owner, s.m_sender, s.m_system, s.m_shifts);
+    tm_fold_shifts(s.m_sender, E, x, sender, s.m_shifts);
+    // n with shift = n0 a + n1 b + n2 c: n = shift C^-1 (rows of C are a, b, c)
+    const double det = c[0] * (c[4] * c[8] - c[5] * c[7]) - c[1] * (c[3] * c[8] - c[5] * c[6]) +
+                       c[2] * (c[3] * c[7] - c[4] * c[6]);
+    if (!(std::fabs(det) > 0.0)) throw std::invalid_argument("polar: the box has no volume");
+    const double inv[9] = {(c[4] * c[8] - c[5] * c[7]) / det, (c[2] * c[7] - c[1] * c[8]) / det,
+                           (c[1] * c[5] - c[2] * c[4]) / det, (c[5] * c[6] - c[3] * c[8]) / det,
+                           (c[0] * c[8] - c[2] * c[6]) / det, (c[2] * c[3] - c[0] * c[5]) / det,
+                           (c[3] * c[7] - c[4] * c[6]) / det, (c[1] * c[6] - c[0] * c[7]) / det,
+                           (c[0] * c[4] - c[1] * c[3]) / det};
+    s.m_images.assign(size_t(std::max<int64_t>(E, 1)) * 3, 0);
+    for (int64_t k = 0; k < E; ++k) {
+      const double* d = &s.m_shifts[size_t(3 * k)];
+      for (int j = 0; j < 3; ++j) {
+        const double n = d[0] * inv[j] + d[1] * inv[3 + j] + d[2] * inv[6 + j];
+        const double r = std::round(n);
+        if (std::fabs(n - r) > 1e-3 || std::fabs(r) > 1e6)
+          throw std::runtime_error("a folded ghost is not an image of its owner by a lattice vector of the box");
+        s.m_images[size_t(3 * k + j)] = int32_t(r);
+      }
+    }
+    s.species.ensure(size_t(nlocal) * 4);
+    s.system.ensure(size_t(nlocal) * 4);
+    ck(cudaMemcpy(s.species.p, species, size_t(nlocal) * 4, cudaMemcpyHostToDevice), "copy species");
+    ck(cudaMemset(s.system.p, 0, size_t(nlocal) * 4), "zero systems");
+    Buf snd, rcv, ish;
+    snd.ensure(size_t(std::max<int64_t>(E, 1)) * 4);
+    rcv.ensure(size_t(std::max<int64_t>(E, 1)) * 4);
+    ish.ensure(size_t(std::max<int64_t>(E, 1)) * 3 * 4);
+    if (E) {
+      ck(cudaMemcpy(snd.p, s.m_sender.data(), size_t(E) * 4, cudaMemcpyHostToDevice), "copy senders");
+      ck(cudaMemcpy(rcv.p, receiver, size_t(E) * 4, cudaMemcpyHostToDevice), "copy receivers");
+      ck(cudaMemcpy(ish.p, s.m_images.data(), size_t(E) * 3 * 4, cudaMemcpyHostToDevice), "copy images");
+    }
+    e.prepare_graph(nlocal, E, 1, s.species.u(), s.system.u(), snd.u(), rcv.u(), ish.u(), version, 0);
+    ck(cudaDeviceSynchronize(), "graph build");
+    s.version = version;
+    s.n_rows = N;
+    s.n_edges = E;
+  }
+  s.pos.ensure(size_t(nlocal) * 3 * sizeof(double));
+  ck(cudaMemcpy(s.pos.p, x, size_t(nlocal) * 3 * sizeof(double), cudaMemcpyHostToDevice), "copy positions");
+  s.energy.ensure(sizeof(double));
+  s.forces.ensure(size_t(nlocal) * 3 * sizeof(double));
+  s.virial.ensure(9 * sizeof(double));
+  s.node_e.ensure(size_t(nlocal) * sizeof(double));
+  e.set_system_inputs(1, s.cell, s.pbc, &s.total_charge, &s.total_spin, s.field);
+  e.compute(nlocal, E, 1, s.pos.u(), s.species.u(), s.system.u(), 0, 0, 0, version, true, virial != nullptr,
+            s.energy.u(), s.forces.u(), s.virial.u(), s.node_e.u(), 0);
+  ck(cudaDeviceSynchronize(), "compute");
+  ck(cudaMemcpy(node_energy, s.node_e.p, size_t(nlocal) * sizeof(double), cudaMemcpyDeviceToHost), "energies");
+  ck(cudaMemcpy(forces, s.forces.p, size_t(nlocal) * 3 * sizeof(double), cudaMemcpyDeviceToHost), "forces");
+  if (virial) ck(cudaMemcpy(virial, s.virial.p, 9 * sizeof(double), cudaMemcpyDeviceToHost), "virial");
+}
+
 template <class Eng>
 void run(State& s, int flags, int64_t nlocal, int64_t nghost, int64_t E, const double* x, const int32_t* species,
          const int32_t* sender, const int32_t* receiver, const tm_halo_spec* halo, int64_t version, int64_t chunk,
          tm_exchange_fn exchange, void* user, double* node_energy, double* forces, double* virial,
          double* atom_virial9) {
+  if (s.long_range && s.polar_set &&
+      (!(s.pbc[0] != 0.0 && s.pbc[1] != 0.0 && s.pbc[2] != 0.0) || s.field[0] != 0.0 || s.field[1] != 0.0 ||
+       s.field[2] != 0.0)) {
+    if (atom_virial9) throw std::invalid_argument("per-atom virials are not available for polar models");
+    run_folded<Eng>(s, flags, nlocal, nghost, E, x, species, sender, receiver, halo, version, node_energy, forces,
+                    virial);
+    return;
+  }
   Eng& e = *static_cast<Eng*>(s.engine);
   ck(cudaSetDevice(s.device), "cudaSetDevice");
   const int64_t N = nlocal + nghost;

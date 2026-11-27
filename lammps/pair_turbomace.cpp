@@ -232,6 +232,10 @@ void PairTurboMACE::load_model()
     error->all(FLERR, "pair_style turbomace: charge, spin and efield apply to polar models; {} is not one (fix a joint "
                       "embedding's charge and spin at export: turbomace-export --total-charge Q --total-spin S)",
                model_path);
+  // A field acts on every atom a rank sees, ghost images included: it runs on one rank, the ghosts folded (#554)
+  if (long_range && comm->nprocs > 1 && (efield[0] != 0.0 || efield[1] != 0.0 || efield[2] != 0.0))
+    error->all(FLERR, "pair_style turbomace: a polar model with an efield runs on one MPI rank ({} ranks here)",
+               comm->nprocs);
   // The CPU and Metal engines run a polar model on one rank, the ghosts folded onto their owners (#554)
   if (long_range && (on_cpu || on_metal) && comm->nprocs > 1)
     error->all(FLERR, "pair_style turbomace: polar models run on one MPI rank with device cpu or metal ({} ranks here): "
