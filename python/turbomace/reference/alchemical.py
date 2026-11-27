@@ -39,19 +39,27 @@ def _check_program(program):
     conv = [op for op in program.ops if op.op == "conv"]
     if len(conv) != 2 or any(op.inputs[2] not in radial for op in conv):
         raise ValueError("alchemical evaluation requires two convolutions with radial message weights")
-    if any(group.get("pair_inputs") for groups in radial.values() for group in groups):
-        raise ValueError("alchemical evaluation does not support pair-conditioned radial networks")
-    density_cols = {(name, group["col"]) for name, groups in radial.items() for group in groups
-                    if group.get("post") == "tanh_sq" and group.get("ncol") == 1}
-    densities = set()
+    density_cols = {(name, group["col"]): bool(group.get("pair_inputs")) for name, groups in radial.items()
+                    for group in groups if group.get("post") == "tanh_sq" and group.get("ncol") == 1}
+    # NonLinear packs each pair-conditioned message network immediately before its
+    # pair-conditioned density. A folded attention readout has no companion density.
+    pair_message_ends = {(name, group["col"] + group["ncol"]) for name, groups in radial.items()
+                         for group in groups if group.get("pair_inputs") and group.get("post") == "none"}
+    if pair_message_ends != {key for key, paired in density_cols.items() if paired}:
+        raise ValueError("alchemical pair-conditioned messages require a companion nonlinear density")
+    densities = {}
     for op in program.ops:
         if op.op == "edge_sum":
             if len(op.inputs) != 1 or (op.inputs[0], op.attrs.get("col")) not in density_cols:
                 raise ValueError("alchemical edge_sum requires a learned radial density column")
-            densities.add(op.output)
+            densities[op.output] = density_cols[op.inputs[0], op.attrs["col"]]
         elif op.op == "node_div":
             coefficients = (op.attrs.get("a"), op.attrs.get("b"))
-            if len(op.inputs) != 2 or op.inputs[1] not in densities or coefficients != (1, 1):
+            if len(op.inputs) != 2 or op.inputs[1] not in densities:
+                raise ValueError("alchemical node_div requires a learned radial density")
+            if not all(isinstance(c, (int, float)) and np.isfinite(c) for c in coefficients):
+                raise ValueError("alchemical node_div requires finite density coefficients")
+            if not densities[op.inputs[1]] and coefficients != (1, 1):
                 raise ValueError("alchemical node_div requires the one-plus-density normalisation")
 
 

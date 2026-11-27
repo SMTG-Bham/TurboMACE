@@ -222,14 +222,20 @@ def test_agnesi_interior_matches_mace(case):
         np.testing.assert_allclose(result[key], expected, rtol=1e-9, atol=1e-10)
 
 
-@pytest.mark.parametrize(("first_block", "apply_cutoff"), [
-    ("RealAgnosticDensityInteractionBlock", True),
-    ("RealAgnosticResidualInteractionBlock", False),
+@pytest.mark.parametrize(("first_block", "block", "apply_cutoff"), [
+    ("RealAgnosticDensityInteractionBlock", "RealAgnosticDensityResidualInteractionBlock", True),
+    ("RealAgnosticResidualInteractionBlock", "RealAgnosticDensityResidualInteractionBlock", False),
+    ("RealAgnosticDensityInteractionBlock", "RealAgnosticResidualNonLinearInteractionBlock", False),
+    ("RealAgnosticResidualNonLinearInteractionBlock", "RealAgnosticResidualNonLinearInteractionBlock", True),
 ])
-def test_density_normalisation_matches_mace(case, first_block, apply_cutoff):
+def test_density_normalisation_matches_mace(case, first_block, block, apply_cutoff):
     atoms, _, _, _ = case
-    model = _model(block="RealAgnosticDensityResidualInteractionBlock", first_block=first_block,
-                   apply_cutoff=apply_cutoff)
+    model = _model(block=block, first_block=first_block, apply_cutoff=apply_cutoff)
+    with torch.no_grad():
+        for interaction in model.interactions:
+            if hasattr(interaction, "beta"):
+                interaction.alpha.fill_(1.7)
+                interaction.beta.fill_(0.45)
     scan = AlchemicalReference(export_model(model), atoms, reference_element="H", candidates=["H", "C"])
     fractions = np.array([[0.23, 0.77], [0.65, 0.35]])
     result = scan.compute(fractions)
@@ -300,10 +306,12 @@ def test_refuses_unsupported_programs_and_bad_fractions(case):
                                 reference_element="H", candidates=["H", "C"])
 
 
-def test_refuses_pair_conditioned_nonlinear_density(case):
+@pytest.mark.parametrize("fold", [False, True])
+def test_refuses_attention_messages(case, monkeypatch, fold):
     atoms, _, _, _ = case
-    model = _model(block="RealAgnosticResidualNonLinearInteractionBlock")
-    with pytest.raises(ValueError, match="pair-conditioned"):
+    monkeypatch.setenv("TM_ATT_PAIR", "1" if fold else "0")
+    model = _model(first_block="RealAgnosticAttResidualInteractionBlock")
+    with pytest.raises(ValueError, match="pair-conditioned" if fold else "edge_mlp"):
         AlchemicalReference(export_model(model), atoms, reference_element="H", candidates=["H", "C"])
 
 
