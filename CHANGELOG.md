@@ -2,6 +2,11 @@
 
 Unreleased updates:
 
+- The CPU qualification now covers all six trained MH-1 heads against their separate exports, MP-0 small
+  on displaced Si, and MP-0 and OFF23 small across bond cutoffs (#486, #488, #549). Displacement sweeps
+  on Si and dry ice quantify the fp32 force-constant errors at small displacements (#487).
+- Saved paths yield directional isotope-swap acceptance estimates for fixed and centroid-scaled paths (#528).
+  SSCHA supports the harmonic ground-state distribution and zero-point free energy at 0 K (#537).
 - Centroid-force export checks the atom count and all three force components before replacing a dataset (#534).
   Phonon sweeps require matching candidate and reference array shapes (#487). The Symmetrix comparison cache
   keys exports by serialized model, element list, extractor and package versions (#496).
@@ -13,19 +18,22 @@ Unreleased updates:
 - Capacity probes check energy, forces and stress on every requested call. A timeout, crash or invalid
   result leaves the capacity inconclusive and records the last successful size. Use `--md-steps 100`
   to measure capacity along a continuous velocity-Verlet trajectory (#495). Batched comparisons mark
-  agreement unavailable when the selected baseline fails and retain other tools' throughput (#496).
+  agreement unavailable when the selected baseline fails and retain other tools' throughput. They also
+  compare stress and use a fresh mace-torch calculator for each benchmark invocation (#496).
 - HIP qualification reports identify logical device zero and can require its architecture and feature
   settings before starting the inference suite (#206). The foundation-model checker verifies the shape
   of each oracle and backend output before comparing its values (#202).
 - Torch-sim now rebuilds its cached graph after in-place changes to atomic numbers or system membership.
   Live NPT and Fréchet cell-filter checks compare pressure across batch changes against fresh neighbour lists (#492).
 - MACELES calibration accounts for wide Gaussian charges. The reference executor returns per-atom total and
-  long-range energies with `node_energy=True` (#544). The CPU alchemical reference evaluates shared or site-specific
-  mixtures with physical-atom forces, stress and fraction derivatives for supported two-interaction MACE models (#546).
+  long-range energies with `node_energy=True` and evaluates large periodic phase tables in blocks (#544).
+  The CPU alchemical reference supports density-normalised interactions and ZBL pair repulsion for shared and
+  site-specific mixtures, with physical-atom forces, stress and fraction derivatives (#546).
 - The FourierD3 reference takes a mesh spacing in Å and resolves each cell axis separately. Its optional
-  Verlet skin reuses the coordination neighbour list during motion and cell strain (#551).
+  Verlet skin reuses the coordination neighbour list during motion and cell strain. Each atom now deposits
+  its factors directly into its element's mesh, reducing temporary storage in multielement cells (#551).
 - The CLI and Python exporter convert metatrain MACE training checkpoints for supported scalar-energy models,
-  including their fitted energy scale and per-element composition baselines (#548).
+  including pretrained backbones, their selected readout, fitted energy scale and per-element composition baselines (#548).
 - Saved isotope umbrella windows support time-bounded analysis. Water fractionation reuses the prepared liquid
   and resumes from individual phase and estimator checkpoints. Saved bead-energy evaluation rejects invalid
   chunk sizes and partially periodic structures (#528, #536). Harmonic crystal references require a finite,
@@ -39,7 +47,7 @@ Unreleased updates:
   Rebuild the plugin with the v10 C library. The native reader retains its existing one-argument entry point (#549).
 - ASE's `FieldContributionCalculator` adds a PolarMACE model's field-induced energy, forces and fully periodic
   stress to a zero-field potential (#545). The installed `turbomace bench --reference` command checks the timed
-  outputs against a local mace-torch checkpoint (#556).
+  outputs against a local mace-torch checkpoint. `--head` selects the readout for both evaluators (#556).
 - Builds with dispersion disabled retain their provenance marker. HIP wheels record compiler, ROCm version and
   GPU targets, and a CPU-only installation reports a missing HIP extension before initializing ROCm PyTorch
   (#204, #205, #556).
