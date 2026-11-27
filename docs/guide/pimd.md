@@ -179,6 +179,12 @@ The table gives per-path ranges relative to all 32 D3 beads.
 
 Sixteen beads reduce all three discrepancies on each path. Establishing the equilibrium
 energy and RDF differences requires trajectories sampled separately with each Hamiltonian.
+An A100 equilibrium comparison of eight paired 2 ps walkers did this (#137). With 16 D3 beads the
+centroid-virial kinetic energy changed by +0.085 ± 0.095 and the potential by −1.31 ± 1.75 meV per
+molecule (95% intervals), both consistent with zero. The intermolecular RDFs agreed bin by bin after
+a Bonferroni adjustment, and the step was 1.77 times as fast. With four D3 beads the kinetic-energy
+increase, +0.141 ± 0.138 meV per molecule, was again just resolved, at 4.27 times the speed. The
+results are archived in `bench/baselines/pimd-water-contraction-a100-2026-11-27/`.
 The following command reproduces the fixed-path screen with CPU fp32 MACE-OFF23 small.
 
 ```bash
