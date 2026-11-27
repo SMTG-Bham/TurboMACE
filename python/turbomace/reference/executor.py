@@ -39,16 +39,24 @@ def poly_cutoff(r: torch.Tensor, r_max, p: int) -> torch.Tensor:
 
 
 class ReferenceExecutor:
-    def __init__(self, program: Program, dtype=torch.float64, inputs=None, systems=None, tensors=None):
+    def __init__(self, program: Program, dtype=torch.float64, inputs=None, systems=None, tensors=None, device=None,
+                 consts=None):
+        """``device`` (default CPU) is where the program's constants live and the computation runs: the positions
+        given to :meth:`energy` and every weight in ``tensors`` must be there, with ``dtype`` (#516).
+        ``consts`` is the ``(T, Tf)`` pair of an earlier executor of the same program, device and dtype (the
+        constants are then not converted and copied again)."""
         self.p = program
         self.inputs = inputs or {}
         # per-system data of the long-range ops: cell [S,3,3] (strained), pbc [S,3], total_charge, total_spin,
         # external_field [S,3]
         self.systems = systems or {}
         self.dtype = dtype
-        self.T = {k: torch.as_tensor(v) for k, v in program.tensors.items()}
-        self.Tf = {k: (v.to(dtype) if v.is_floating_point() else v.long())
-                   for k, v in self.T.items()}
+        self.dev = torch.device(device) if device is not None else torch.device("cpu")
+        if consts is None:
+            T = {k: torch.as_tensor(v).to(self.dev) for k, v in program.tensors.items()}
+            consts = (T, {k: (v.to(dtype) if v.is_floating_point() else v.long()) for k, v in T.items()})
+        self.consts = consts
+        self.T, self.Tf = consts[0], dict(consts[1])
         # weights given as torch tensors (for example the parameters of turbomace.training, #516) replace the
         # program's own: the energy is then differentiable with respect to them
         self.Tf.update(tensors or {})
@@ -90,7 +98,7 @@ class ReferenceExecutor:
         x = rr
         tr = a["transform"]
         if tr["type"] != "none":
-            radii = torch.tensor(tr["radii"], dtype=r.dtype)
+            radii = torch.tensor(tr["radii"], dtype=r.dtype, device=self.dev)
         if tr["type"] == "agnesi":
             r0 = 0.5 * (radii[species[snd]] + radii[species[rcv]]).unsqueeze(-1)
             u = rr / r0
@@ -103,10 +111,10 @@ class ReferenceExecutor:
             x = p0 + (rr - p0) * 0.5 * (1.0 + torch.tanh(al * (rr - m)))
         b = a["basis"]
         if b["type"] == "bessel":
-            w = torch.tensor(b["w"], dtype=r.dtype)
+            w = torch.tensor(b["w"], dtype=r.dtype, device=self.dev)
             basis = b["prefactor"] * torch.sin(w * x) / x
         elif b["type"] == "gaussian":
-            mu = torch.tensor(b["w"], dtype=r.dtype)
+            mu = torch.tensor(b["w"], dtype=r.dtype, device=self.dev)
             basis = torch.exp(b["coeff"] * (x - mu) ** 2)
         else:  # chebyshev T_n(x), n = 1..N
             Ts = [torch.ones_like(x), x]
@@ -147,8 +155,8 @@ class ReferenceExecutor:
     def op_zbl(self, op, V, species, snd, rcv, N, **kw):
         a = op.attrs
         r = V["r"]
-        Zt = torch.tensor(a["Z"], dtype=r.dtype)
-        radii = torch.tensor(a["radii"], dtype=r.dtype)
+        Zt = torch.tensor(a["Z"], dtype=r.dtype, device=self.dev)
+        radii = torch.tensor(a["radii"], dtype=r.dtype, device=self.dev)
         Zu, Zv = Zt[species[snd]], Zt[species[rcv]]
         aa = a["a_prefactor"] * 0.529 / (Zu ** a["a_exp"] + Zv ** a["a_exp"])
         ra = r / aa
@@ -158,12 +166,12 @@ class ReferenceExecutor:
         v = 14.3996 * Zu * Zv / r * phi
         rm = radii[species[snd]] + radii[species[rcv]]
         v = 0.5 * v * poly_cutoff(r, rm, a["p"])
-        return torch.zeros(N, dtype=r.dtype).index_add(0, rcv, v)
+        return torch.zeros(N, dtype=r.dtype, device=self.dev).index_add(0, rcv, v)
 
     def _linear(self, op, xs: List[torch.Tensor], per_elem=None):
         irreps_out = op.attrs["irreps_out"]
         N = xs[0].shape[0]
-        outs = [torch.zeros(N, 2 * l + 1, mul, dtype=xs[0].dtype) for mul, l, _ in irreps_out]
+        outs = [torch.zeros(N, 2 * l + 1, mul, dtype=xs[0].dtype, device=self.dev) for mul, l, _ in irreps_out]
         for k, (bi, bo) in enumerate(op.attrs["paths"]):
             W = self.t(op.params[f"w{k}"])
             if per_elem is None:
@@ -185,7 +193,7 @@ class ReferenceExecutor:
         Y = V[op.inputs[1]]
         R = V[op.inputs[2]]
         irreps_out = op.attrs["irreps_out"]
-        outs = [torch.zeros(N, 2 * l + 1, mul, dtype=Y.dtype) for mul, l, _ in irreps_out]
+        outs = [torch.zeros(N, 2 * l + 1, mul, dtype=Y.dtype, device=self.dev) for mul, l, _ in irreps_out]
         for k, ins in enumerate(op.attrs["instructions"]):
             idx = self.T[op.params[f"cg_idx{k}"]].long()
             val = self.t(op.params[f"cg_val{k}"])
@@ -196,13 +204,13 @@ class ReferenceExecutor:
             Mo, m1, m2 = idx[:, 0], idx[:, 1], idx[:, 2]
             terms = val[None, :, None] * hb[:, m1, :] * y[:, m2, None] * w[:, None, :]
             msg = torch.zeros(hb.shape[0], 2 * irreps_out[ins["out_block"]][1] + 1, C,
-                              dtype=Y.dtype).index_add(1, Mo, terms)
+                              dtype=Y.dtype, device=self.dev).index_add(1, Mo, terms)
             outs[ins["out_block"]] = outs[ins["out_block"]].index_add(0, rcv, msg)
         return outs
 
     def op_edge_sum(self, op, V, rcv, N, **kw):
         R = V[op.inputs[0]]
-        return torch.zeros(N, dtype=R.dtype).index_add(0, rcv, R[:, op.attrs["col"]])
+        return torch.zeros(N, dtype=R.dtype, device=self.dev).index_add(0, rcv, R[:, op.attrs["col"]])
 
     def op_node_div(self, op, V, **kw):
         xs, rho = V[op.inputs[0]], V[op.inputs[1]]
@@ -232,7 +240,7 @@ class ReferenceExecutor:
         return h * (r < a["r_max"]).unsqueeze(-1)
 
     def op_node_input(self, op, V, **kw):
-        x = torch.as_tensor(self.inputs[op.attrs["slot"]], dtype=self.dtype)
+        x = torch.as_tensor(self.inputs[op.attrs["slot"]], dtype=self.dtype, device=self.dev)
         (mul, l, _), = op.attrs["irreps_out"]
         return [x.reshape(-1, 1, mul)]
 
@@ -261,17 +269,17 @@ class ReferenceExecutor:
             uval = self.t(op.params[f"uval{b}"])
             W = self.t(op.params[f"w{b}"])  # [n_el, K, C]
             # monomial values [N, n_mono, C]
-            mv = torch.ones(x.shape[0], mono.shape[0], x.shape[2], dtype=x.dtype)
+            mv = torch.ones(x.shape[0], mono.shape[0], x.shape[2], dtype=x.dtype, device=self.dev)
             for d in range(mono.shape[1]):
                 comp = mono[:, d]
                 valid = comp >= 0
                 f = torch.where(valid[None, :, None], x[:, comp.clamp(min=0), :],
-                                torch.ones((), dtype=x.dtype))
+                                torch.ones((), dtype=x.dtype, device=self.dev))
                 mv = mv * f
             coef = uval[None, :, None] * W[sp][:, uidx[:, 2], :]  # [N, nnz, C]
             terms = coef * mv[:, uidx[:, 1], :]
             out = torch.zeros(x.shape[0], 2 * blk["L"] + 1, x.shape[2],
-                              dtype=x.dtype).index_add(1, uidx[:, 0], terms)
+                              dtype=x.dtype, device=self.dev).index_add(1, uidx[:, 0], terms)
             outs.append(out)
         return outs
 
@@ -281,17 +289,17 @@ class ReferenceExecutor:
             nt = (len(op.inputs) - 1) // H
             hidx = V[op.inputs[-1]][0].reshape(N).long()
             e0 = self.t(op.params["e0"]).reshape(H, -1)
-            node_e = torch.zeros(N, dtype=V["r"].dtype)
+            node_e = torch.zeros(N, dtype=V["r"].dtype, device=self.dev)
             for h in range(H):
                 vals = [V[name] for name in op.inputs[h * nt: (h + 1) * nt]]
                 vals = [v[0].reshape(N) if isinstance(v, list) else v for v in vals]
-                tot = sum(vals[:ns], torch.zeros(N, dtype=node_e.dtype))
-                uns = sum(vals[ns:], torch.zeros(N, dtype=node_e.dtype))
+                tot = sum(vals[:ns], torch.zeros(N, dtype=node_e.dtype, device=self.dev))
+                uns = sum(vals[ns:], torch.zeros(N, dtype=node_e.dtype, device=self.dev))
                 e_h = e0[h][species] + op.attrs["scales"][h] * tot + op.attrs["shifts"][h] + uns
                 node_e = torch.where(hidx == h, e_h, node_e)
-            return torch.zeros(n_systems, dtype=node_e.dtype).index_add(0, batch, node_e)
-        tot = torch.zeros(N, dtype=V["r"].dtype)
-        uns = torch.zeros(N, dtype=V["r"].dtype)
+            return torch.zeros(n_systems, dtype=node_e.dtype, device=self.dev).index_add(0, batch, node_e)
+        tot = torch.zeros(N, dtype=V["r"].dtype, device=self.dev)
+        uns = torch.zeros(N, dtype=V["r"].dtype, device=self.dev)
         n_scaled = op.attrs.get("n_scaled", len(op.inputs))
         for k, name in enumerate(op.inputs):
             v = V[name]
@@ -303,7 +311,7 @@ class ReferenceExecutor:
                 uns = uns + v
         node_e = (self.t(op.params["e0"])[species] + op.attrs["scale"] * tot + op.attrs["shift"]
                   + uns)
-        return torch.zeros(n_systems, dtype=tot.dtype).index_add(0, batch, node_e)
+        return torch.zeros(n_systems, dtype=tot.dtype, device=self.dev).index_add(0, batch, node_e)
 
     # ------------------------------------------------------------------ polar (long-range) ops
     def op_fukui(self, op, V, batch, n_systems, **kw):
