@@ -8,6 +8,13 @@ C in kelvin already includes the factor of P. The direct constructor takes
 `A[P,d,d]` in fs⁻¹ and `C[P,d,d]` in kelvin for one physical and d−1 auxiliary
 momenta per Cartesian component. [GLE4MD parameter generator](https://gle4md.org/matrix.html)
 
+Without a browser, `python -m bench.piglet_xml` writes the same PIGLET section from the GLE4MD library files
+(`library/piglet/pigle-<P>_<hw/kT>_8_t.[ac]` and the centroid's `library/optimal/kh_8-<decades>.a` in
+github.com/lab-cosmo/gle4md, branch `gh-pages`) with the generator's scaling. They are not distributed with
+TurboMACE; the module docstring gives the download and the command for the six-bead 300 K fit used below. Its
+harmonic ratios in the next section agree with the table to within 2e-6. With `--quantum` it writes the
+generator's single-bead quantum thermostat (`library/quantum/qt-<hw/kT>_<Ns>.[ac]`) for `GLE.from_xml` below.
+
 ```python
 from turbomace.pimd import PIGLET, pimd
 

@@ -115,6 +115,12 @@ python -m bench.pimd --model ~/.cache/mace/MACE-OFF23_small.tmace --device cuda 
 The table in `docs/performance.md` uses `--skin 1.0` (the driver's default) and a second run with `--plumed`
 (`--molecules 32`).
 
+`bench/piglet_xml.py` writes a PIGLET (or, with `--quantum`, a single-bead quantum-thermostat) i-PI section from
+the GLE4MD library files with the GLE4MD generator's scaling; `bench/pimd_gle_harmonic.py` checks a fit's exact
+finite-timestep harmonic fluctuations (for one bead, the momentum variance in place of `K_cv`), and
+`bench/qt_gle_water.py` runs the single-bead quantum thermostat in `turbomace.md` on the water box of a saved
+`examples/pimd/eco_water.py` report and compares its energies with that report's path-integral reference (#135).
+
 `bench/pimd_multi_gpu.py` runs `W` independent water walkers on `cuda:0` and then on a `MultiGPU` pool of every
 visible device (#67), best of `--repeat` runs after a warm-up on every device. It reports ms/step, walker-steps/s,
 the speed-up and parallel efficiency, GPU-hours per walker-nanosecond and each device's memory, and checks that
