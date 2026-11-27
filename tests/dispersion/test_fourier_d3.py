@@ -218,6 +218,28 @@ def test_forces_and_stress_match_finite_differences(kwargs):
 
 
 # ------------------------------------------------------------------------------------- configuration and refusals
+def test_mesh_spacing_configuration():
+    model = FourierD3(parameters=PBE, mesh_spacing=1.65)
+    cell = np.array([[6.1, 0, 0], [4.1, 5.3, 0], [1, 3.5, 8.2]])
+    assert model._mesh_for(6, cell) == (4, 5, 6)
+    assert model._mesh_for(6, 0.5 * cell) == (4, 4, 4)
+    for options in (dict(mesh=8, mesh_spacing=1), dict(summation="direct", mesh_spacing=1),
+                    dict(mesh_spacing=0), dict(mesh_spacing=np.nan)):
+        with pytest.raises(ValueError, match="mesh_spacing"):
+            FourierD3(parameters=PBE, **options)
+
+
+def test_mesh_spacing_matches_an_explicit_mesh():
+    atoms = _atoms()
+    atoms.set_cell([[6.1, 0, 0], [4.1, 5.3, 0], [1, 3.5, 8.2]], scale_atoms=True)
+    model = FourierD3(parameters=PBE, mesh_spacing=1.65)
+    resolved = model.compute(atoms)
+    assert model.info["mesh"] == (4, 5, 6)
+    fixed = FourierD3(parameters=PBE, mesh=(4, 5, 6)).compute(atoms)
+    for quantity in ("energy", "forces", "stress"):
+        np.testing.assert_array_equal(resolved[quantity], fixed[quantity])
+
+
 def test_refusals_options_and_diagnostics():
     atoms = _atoms()
     model = FourierD3(method="pbe", mesh=16)
@@ -238,7 +260,5 @@ def test_refusals_options_and_diagnostics():
                 dict(method="pbe", cn_cutoff=0), dict(method="pbe", device="mps"), dict(method="pbe", k_cut=-1.0)):
         with pytest.raises(ValueError):
             FourierD3(**bad)
-    assert FourierD3(method="pbe")._mesh_for(100) == (16,) * 3
-    assert FourierD3(method="pbe")._mesh_for(1000) == (32,) * 3
-    assert FourierD3(method="pbe")._mesh_for(10000) == (64,) * 3
-    assert FourierD3(method="pbe")._mesh_for(50000) == (128,) * 3
+    for count, size in ((100, 16), (1000, 32), (10000, 64), (50000, 128)):
+        assert FourierD3(method="pbe")._mesh_for(count, atoms.cell.array) == (size,) * 3

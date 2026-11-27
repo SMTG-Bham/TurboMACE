@@ -155,8 +155,11 @@ class FourierD3:
     summation : {"mesh", "direct"}, optional
         Smooth particle mesh Ewald (default) or the explicit sum over the reciprocal vectors up to ``k_cut``.
     mesh : int or sequence of int, optional
-        Mesh points per axis (an integer for all three). Default: the paper's Table 1 by atom count
+        Mesh points per axis (an integer for all three). With neither mesh option, use the paper's Table 1 by atom count
         (16, 32, 64, 128 for up to 200, 2000, 20000 and more atoms).
+    mesh_spacing : float, optional
+        Maximum spacing in Angstrom along each lattice vector. Mesh summation uses at least four points per axis
+        and rounds up each vector length divided by the spacing. Mutually exclusive with an explicit ``mesh``.
     order : int, optional
         B-spline order of the mesh (even, default 6).
     k_cut : float, optional
@@ -181,8 +184,8 @@ class FourierD3:
         space), unknown methods and invalid options.
     """
 
-    def __init__(self, method=None, *, parameters=None, cn_cutoff=6.0, summation="mesh", mesh=None, order=6,
-                 k_cut=9.0, rank_tol=1e-4, max_rank=0, device="cpu"):
+    def __init__(self, method=None, *, parameters=None, cn_cutoff=6.0, summation="mesh", mesh=None, mesh_spacing=None,
+                 order=6, k_cut=9.0, rank_tol=1e-4, max_rank=0, device="cpu"):
         if parameters is not None:
             if method is not None or set(parameters) != {"s6", "s8", "a1", "a2"}:
                 raise ValueError("pass either a method or parameters with exactly s6, s8, a1 and a2")
@@ -206,6 +209,12 @@ class FourierD3:
             if len(mesh) != 3 or min(mesh) < 4:
                 raise ValueError("mesh needs three dimensions of at least four points")
         self.mesh = mesh
+        self.mesh_spacing = None if mesh_spacing is None else float(mesh_spacing)
+        if self.mesh_spacing is not None:
+            if mesh is not None or summation != "mesh":
+                raise ValueError("mesh_spacing requires mesh summation and is mutually exclusive with an explicit mesh")
+            if not (math.isfinite(self.mesh_spacing) and self.mesh_spacing > 0):
+                raise ValueError("mesh_spacing must be finite and positive")
         self.order = operator.index(order)
         if self.order < 4 or self.order % 2:
             raise ValueError("order must be an even integer of at least 4")
@@ -224,9 +233,11 @@ class FourierD3:
         self.info = {}
 
     # ------------------------------------------------------------------------------------------------------
-    def _mesh_for(self, n_atoms):
+    def _mesh_for(self, n_atoms, cell):
         if self.mesh is not None:
             return self.mesh
+        if self.mesh_spacing is not None:
+            return tuple(max(4, math.ceil(length / self.mesh_spacing)) for length in np.linalg.norm(cell, axis=1))
         for limit, size in _MESH_BY_ATOMS:
             if n_atoms <= limit:
                 return (size,) * 3
@@ -364,7 +375,7 @@ class FourierD3:
             index = np.searchsorted(unique, at.numbers)
             g, cells, _ = build_graph([at], self.cn_cutoff, lambda numbers: np.asarray(numbers, dtype=np.int32))
             dev = torch.device(self.device)
-            mesh = self._mesh_for(len(at)) if self.summation == "mesh" else None
+            mesh = self._mesh_for(len(at), at.cell.array) if self.summation == "mesh" else None
             with torch.inference_mode(False), torch.enable_grad():
                 pos = torch.as_tensor(np.asarray(g.positions), dtype=torch.float64, device=dev).clone()
                 pos.requires_grad_(forces)

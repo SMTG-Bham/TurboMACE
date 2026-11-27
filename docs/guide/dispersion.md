@@ -125,6 +125,11 @@ count: 16, 32, 64, 128 for up to 200, 2000, 20000 and more atoms), `order` (even
 sets) with `max_rank`, `cn_cutoff` and `k_cut`. The computation is float64 torch (`torch.fft`) on the CPU or CUDA,
 with forces and the strain derivative from autograd; per-atom energies are not available.
 
+Use `mesh_spacing` in Å to select a mesh for each cell. For example, `FourierD3("pbe", mesh_spacing=0.6)` takes
+the length of each lattice vector, divides it by 0.6 Å and rounds up, with at least four points per axis.
+This works for triclinic cells. `d3.info["mesh"]` reports the dimensions for the last structure. The stress uses
+these dimensions throughout the strain derivative. An explicit `mesh` keeps the same dimensions as the cell changes.
+
 Checked in `tests/dispersion/test_fourier_d3.py`: the Fourier transform of the potential against quadrature; the
 paper's stated 0.0025 (0.0020 per bohr for the derivative) maximum difference of its counting function from the
 standard one; the decomposition error; the direct sum against an independent real-space lattice sum with a
