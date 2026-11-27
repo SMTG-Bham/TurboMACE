@@ -9,6 +9,9 @@ gradients and virials of three geometries for every zero, D3M(0) and D3M(BJ) par
 reproduced to 1e-10; the earlier hand-typed zero-damping table was verified against it (all eight functionals equal).
 Existing D3(BJ), D4 and zero-damping results are bit-identical; no new `TM_*` switch. This completes the open items of #550.
 
+Unreleased (#550): the pinned simple-dftd3 rows now also hold per-atom energies and a slab (periodic in two directions),
+and DFT-D2 has a slab test against the NumPy sum; with these every Done-when item of #550 holds.
+
 Unreleased (#556): the `turbomace` command (package `turbomace_doctor`, which never imports the extension). `turbomace
 version` prints the version, the source commit, the dirty flag and the build options of the installed extension; CMake
 compiles them into every extension file as a marker string (also `turbomace._core.build_info_json`), so a stale or
