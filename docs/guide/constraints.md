@@ -356,7 +356,12 @@ the constrained system.
 
 Every constraint also works with `domains=` (one structure over many GPUs). Each constraint call gathers the
 whole structure's field on every rank (an `N x 3` all-reduce), so bonds may cross domain boundaries; the cost
-grows with the structure, not the number of constrained atoms. With a `DistributedAtoms` input, the structure the
+grows with the structure, not the number of constrained atoms. `TM_DD_CONS_SPARSE=1` (#514, opt-in) exchanges only
+the rows of the atoms the constraints touch (`C x 3` instead of `N x 3`; bonds spanning domains and atoms that
+change rank are handled the same way, because the rows travel by atom id). It applies when no constraint reads every
+atom (not with `FixCom` or `FixSymmetry`), and it is not bit-identical in general (the tolerance of the velocity
+projection is relative to the field's root mean square over all rows), so it stays off by default; in the
+two-rank tests it gave the same trajectory as the gathered exchange to the last bit. With `DistributedAtoms` input, the structure the
 constraints bind to (numbers, masses, positions, cell) is gathered from the ranks once at the start (#430); the
 default `"auto"` finds no ASE constraints there, so pass them explicitly.
 
