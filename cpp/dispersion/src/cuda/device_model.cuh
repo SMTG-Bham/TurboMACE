@@ -37,6 +37,7 @@ class DeviceModel {
 
  private:
   Host host_;
+  bool d2_tables_ = false;
   DeviceBuffer<int> nref_;
   DeviceBuffer<double> cnref_;
   DeviceBuffer<unsigned> maxmask_;

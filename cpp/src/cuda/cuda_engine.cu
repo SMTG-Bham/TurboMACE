@@ -1243,10 +1243,12 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
   // scratch kept between builds the device build is faster from about 60 atoms, 1080 atoms fp32 compute() 6.9 -> 5.8
   // ms; #118: since prepare_graph lost its own synchronisation the device build is 0.13 ms at any small size against
   // 0.22-0.30 ms on the host: an MD step 2% faster at 40-64 atoms and 7% at 5 (8 atoms: even), compute() 3-4% at 40-64);
-  // smaller ones, and any graph the device check rejects (for the host path's exact error), on the host
+  // #507: from 1 edge (was 256): at 64-250 edges a rebuilding call is 0.39 against 0.41-0.43 ms with the device build
+  // (A100, same bits); only an empty list and any graph the device check rejects (for the host path's exact error)
+  // go to the host
   static const int64_t device_graph_edges = [] {
     const char* v = std::getenv("TM_DEVICE_GRAPH_EDGES");
-    return v ? std::atoll(v) : int64_t(1) << 8;
+    return v ? std::atoll(v) : int64_t(1);
   }();
   bool built = false;
   const bool counts_build = rebuild && E.counts_in;  // prepare_graph_counts: no edge arrays at all

@@ -14,7 +14,7 @@ of a model, in the same call as MACE. You configure it once, when loading the mo
 
 | | |
 | --- | --- |
-| Models | D3 with Becke-Johnson damping, D4 with its EEQ charge model; optional three-body ATM term |
+| Models | D3 with Becke-Johnson (default) or zero damping, D4 with its EEQ charge model, DFT-D2; optional three-body ATM term (D3, D4) |
 | Devices | CUDA (on the GPU); CPU, Metal and explicit HIP host-array correction on the host (float64, OpenMP; HIP MI210-qualified) |
 | Precision | The correction is always computed in float64, also for `precision="fp32"` models |
 | Build | Included by default (`TURBOMACE_DISPERSION=ON`); no extra package needed |
@@ -56,10 +56,11 @@ print(res["energy"] - plain.compute(atoms)["energy"])    # the dispersion energy
 
 | Argument | Default | Meaning |
 | --- | --- | --- |
-| `model` | `"d3"` | `"d3"` (BJ damping) or `"d4"` |
+| `model` | `"d3"` | `"d3"`, `"d4"` or `"d2"` (DFT-D2) |
+| `damping` | `None` | D3 only: `"bj"` (default, Becke-Johnson) or `"zero"` (zero damping). D4 has BJ damping, D2 its own; `"zerom"` and `"bjm"` (D3M) are not available. |
 | `method` | none | Functional name from the bundled parameter tables (case-insensitive, e.g. `"pbe"`, `"r2scan"`, `"b3lyp"`). Required unless `parameters` is given; an unknown name raises `ValueError`. |
 | `atm` | `None` | Three-body ATM term. `None` means off for D3 and on for D4. |
-| `parameters` | none | Explicit damping parameters in atomic units instead of `method`/`atm`: `s6, s8, a1, a2, s9, alp` (D3) plus `ga, gc, wf` (D4). `a2` is in bohr; `s9` switches ATM. |
+| `parameters` | none | Explicit damping parameters in atomic units instead of `method`/`atm`: `s6, s8, a1, a2, s9, alp` (D3 BJ) plus `ga, gc, wf` (D4); `s6, s8, rs6, rs8, s9, alp` (D3 zero damping); `s6, d` (D2). `a2` is in bohr; `s9` switches ATM. |
 | `cutoff` | none | Override any of `cn`, `disp2`, `disp3` in Å (defaults: 40 bohr for D3 coordination numbers, 30 bohr for D4's, 60 bohr pair, 40 bohr ATM). |
 | `skin` | `0.5` | Å of extra range for reusing the dispersion neighbour list; `0` rebuilds every call. |
 | `charge` | `None` | D4 only: one total charge for every system. `None` reads it per structure (see below). |
@@ -71,6 +72,22 @@ cutoffs make the correction cheaper but change the result; check them against th
 MACE and the dispersion term keep separate neighbour lists, since their ranges differ: the front end's
 `skin` controls MACE's list and `Dispersion.skin` the dispersion one.
 
+## DFT-D2 and the D3 zero damping
+
+`Dispersion(model="d3", method="pbe", damping="zero")` uses the zero damping of Grimme et al. (2010),
+`f_n = 1 / (1 + 6 (r / (s_r,n R0))^-alpha_n)` with `s_r,6 = rs6` (a per-functional parameter), `s_r,8 = rs8 = 1`,
+`alpha_6 = alp = 14` and `alpha_8 = alp + 2`, and `R0` the reference van der Waals radius of the pair. The ATM term
+(`atm=True`) is the same as with BJ damping. `Dispersion(model="d2", method="pbe")` is DFT-D2 (Grimme 2006): a
+fixed `C6` and `R0` per element (H to Xe, `C6_ij = sqrt(C6_i C6_j)`, `R0_ij = R0_i + R0_j`), Fermi damping
+`1 / (1 + exp(-d (r / R0_ij - 1)))` with `d = 20`, the per-functional `s6`, no coordination numbers and no
+three-body term; a heavier element raises an error.
+
+The bundled functional tables are small and typed from the papers, not from a reference implementation (none was
+available): zero damping has `pbe`, `pbe0`, `b3lyp`, `blyp`, `bp86`, `tpss`, `revpbe` and `b97-d` (`s6 = 1`), D2 has
+`pbe`, `blyp`, `bp86`, `tpss`, `b3lyp` and `b97-d`. For another functional pass `parameters=`. The D3M dampings
+(`zerom`, `bjm`) need their parameter tables and a reference to check the `beta` convention against, and are not
+implemented. These variants run wherever the D3(BJ) correction runs (CUDA, and CPU, Metal and HIP host-array on the
+host); the default D3(BJ) results are unchanged bit for bit.
 ## Total charge for D4
 
 D4's charge model needs each system's total charge. With `charge=None`:

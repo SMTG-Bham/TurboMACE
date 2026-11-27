@@ -19,6 +19,13 @@ struct D3Parameters {
   double s9 = 0.0;   // zero disables ATM
   double alp = 14.0; // public exponent; the BJ ATM kernel uses alp + 2
   Cutoffs cutoffs{};
+  // Pair damping (#550): rational (BJ, a1/a2), zero (rs6/rs8, exponents alp and alp + 2) or DFT-D2 (fixed C6 and
+  // R0 per element, Fermi damping of steepness d, s6 only, no coordination numbers and no ATM).
+  enum Damping : int { kRational = 0, kZero = 1, kD2 = 2 };
+  int damping = kRational;
+  double rs6 = 1.0;
+  double rs8 = 1.0;
+  double d = 20.0;
 
   static constexpr double kRs9 = 4.0 / 3.0;
   static constexpr double kWf = 4.0;
