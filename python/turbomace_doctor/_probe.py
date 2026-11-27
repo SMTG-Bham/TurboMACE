@@ -3,7 +3,8 @@ a hang or a missing driver in one backend is reported and does not stop the othe
 
     python -m turbomace_doctor._probe ext
     python -m turbomace_doctor._probe metal
-    python -m turbomace_doctor._probe smoke DEVICE PRECISION     (DEVICE: cpu, cuda, metal)
+    python -m turbomace_doctor._probe hip
+    python -m turbomace_doctor._probe smoke DEVICE PRECISION     (DEVICE: cpu, cuda, metal, hip:0)
 
 Each prints one JSON object on the last line of standard output."""
 
@@ -104,6 +105,12 @@ def main(argv) -> int:
             from turbomace import _core
 
             out = {"devices": _core.metal_devices()}
+        elif argv[0] == "hip":
+            from turbomace._hip_backend import load_backend
+
+            backend = load_backend()  # use the same Torch-first runtime loading order as inference
+            out = {"runtime_version": backend.runtime_version(),
+                   "devices": [backend.device_info(i) for i in range(backend.device_count())]}
         elif argv[0] == "smoke":
             out = smoke(argv[1], argv[2])
         else:

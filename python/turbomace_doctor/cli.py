@@ -122,8 +122,18 @@ def run_doctor(smoke: bool = True, timeout: float = 180.0) -> Dict[str, Any]:
             check("metal device", OK, ", ".join(metal["devices"]))
         else:
             check("metal device", WARN, "no Metal device visible")
-    check("hip", SKIP if not ext["hip_module"] else OK,
-          "experimental HIP module present" if ext["hip_module"] else "no HIP module (opt-in build)")
+    if ext["hip_module"]:
+        hip = _probe(["hip"], timeout)
+        report["hip"] = hip
+        if "error" in hip:
+            check("hip", FAIL, hip["error"])
+        else:
+            devices = ", ".join(f"hip:{d['index']} {d['name']} ({d['architecture']}, wave{d['wave_size']})"
+                                for d in hip["devices"])
+            check("hip", OK if devices else WARN,
+                  f"HIP runtime {hip['runtime_version']}; " + (devices or "no AMD device visible"))
+    else:
+        check("hip", SKIP, "no HIP module (opt-in build)")
 
     smokes: List[Dict[str, Any]] = []
     report["smoke"] = smokes
@@ -148,6 +158,8 @@ def run_doctor(smoke: bool = True, timeout: float = 180.0) -> Dict[str, Any]:
                     targets += [("cuda", "fp64"), ("cuda", "fp32")]
                 if report.get("metal", {}).get("devices"):
                     targets += [("metal", "fp32")]
+                if report.get("hip", {}).get("devices"):
+                    targets += [("hip:0", "fp64"), ("hip:0", "fp32")]
                 for dev, prec in targets:
                     r = _probe(["smoke", dev, prec], timeout)
                     smokes.append(dict(device=dev, precision=prec, **r))
@@ -315,7 +327,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     v.add_argument("--json", action="store_true", help="machine-readable output")
     d = sub.add_parser("doctor", help="check the installation: backends, devices, runtimes and a parity smoke test")
     d.add_argument("--json", action="store_true", help="machine-readable output, for bug reports")
-    d.add_argument("--no-smoke", action="store_true", help="skip the smoke tests (do not load the extension)")
+    d.add_argument("--no-smoke", action="store_true", help="probe available runtimes and devices without loading a model")
     d.add_argument("--timeout", type=float, default=180.0, help="seconds allowed to each probe (default 180)")
     b = sub.add_parser("bench", help="time the engine on a SrTiO3 supercell with a model you provide")
     b.add_argument("model", help="a .tmace file (MACE-OMAT-0 medium for comparable numbers)")

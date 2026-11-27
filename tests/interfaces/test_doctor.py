@@ -82,27 +82,39 @@ def test_doctor_checks_the_cuda_backend_when_a_device_is_visible():
     assert any("kernel cache" in c["detail"] for c in rep["checks"] if c["name"] == "nvrtc")
 
 
-@pytest.mark.parametrize("discovery,smoke,device_status,smoke_status", [
-    ({"devices": []}, None, "warn", None),
-    ({"error": "device enumeration failed"}, None, "fail", None),
-    ({"devices": ["Apple GPU"]}, {"error": "shader compile failed"}, "ok", "fail"),
-    ({"devices": ["Apple GPU"]}, None, "ok", "ok"),
+_HIP_DEVICES = [
+    dict(index=0, name="Instinct", architecture="gfx90a:xnack-", wave_size=64, total_memory=64 << 30),
+    dict(index=1, name="Radeon", architecture="gfx1100", wave_size=32, total_memory=24 << 30),
+]
+
+
+@pytest.mark.parametrize("backend,discovery,smoke,device_status,smoke_status", [
+    ("metal", {"devices": []}, None, "warn", None),
+    ("metal", {"error": "device enumeration failed"}, None, "fail", None),
+    ("metal", {"devices": ["Apple GPU"]}, {"error": "shader compile failed"}, "ok", "fail"),
+    ("metal", {"devices": ["Apple GPU"]}, None, "ok", "ok"),
+    ("hip", {"runtime_version": 60300000, "devices": []}, None, "warn", None),
+    ("hip", {"error": "libamdhip64.so could not load"}, None, "fail", None),
+    ("hip", {"runtime_version": 60300000, "devices": _HIP_DEVICES}, {"error": "kernel failed"}, "ok", "fail"),
+    ("hip", {"runtime_version": 60300000, "devices": _HIP_DEVICES}, None, "ok", "ok"),
 ])
-def test_doctor_distinguishes_headless_metal_from_runtime_failure(monkeypatch, discovery, smoke,
-                                                                  device_status, smoke_status):
+def test_doctor_distinguishes_headless_accelerator_from_runtime_failure(monkeypatch, backend, discovery, smoke,
+                                                                        device_status, smoke_status):
     from turbomace_doctor import cli
 
     reference = json.loads((Path(cli.DATA) / "doctor.json").read_text())
     good = dict(status="ran", energy=reference["energy"], forces=reference["forces"],
                 first_call_s=.1, second_call_s=.01, repeatable=True)
+    target = "hip:0" if backend == "hip" else "metal"
 
     def probe(args, timeout):
         if args == ["ext"]:
             return dict(version="test", cpu_module="_core", cpu_isa="base", cpu_modules_built=["_core"],
-                        blas={}, num_threads=1, has_host_dispersion=True, has_cuda=False, has_metal=True, hip_module=False)
-        if args == ["metal"]:
+                        blas={}, num_threads=1, has_host_dispersion=True, has_cuda=False,
+                        has_metal=backend == "metal", hip_module=backend == "hip")
+        if args == [backend]:
             return discovery
-        if args[:2] == ["smoke", "metal"]:
+        if args[:2] == ["smoke", target]:
             assert discovery.get("devices")
             return smoke or good
         assert args[:2] == ["smoke", "cpu"]
@@ -112,12 +124,30 @@ def test_doctor_distinguishes_headless_metal_from_runtime_failure(monkeypatch, d
     monkeypatch.setattr(info, "provenance", lambda: dict(installed=True, package_dir="wheel", build={}))
     monkeypatch.setattr(info, "gpus", lambda: {"devices": []})
     report = cli.run_doctor()
-    assert report["metal"] == discovery
+    assert report[backend] == discovery
     statuses = {c["name"]: c["status"] for c in report["checks"]}
-    assert statuses["metal device"] == device_status
-    assert statuses.get("smoke metal fp32") == smoke_status
+    assert statuses["hip" if backend == "hip" else "metal device"] == device_status
+    assert statuses.get(f"smoke {target} fp32") == smoke_status
+    if backend == "hip":
+        assert statuses.get("smoke hip:0 fp64") == smoke_status
+        if discovery.get("devices"):
+            detail = next(c["detail"] for c in report["checks"] if c["name"] == "hip")
+            assert all(value in detail for value in ("hip:0 Instinct", "gfx90a:xnack-", "hip:1 Radeon", "gfx1100"))
     assert report["ok"] == ("fail" not in (device_status, smoke_status))
     assert statuses["smoke cpu fp32"] == "ok"
+
+
+def test_hip_probe_uses_the_inference_loader_and_keeps_all_native_device_properties(monkeypatch, capsys):
+    from types import SimpleNamespace
+
+    from turbomace import _hip_backend
+    from turbomace_doctor import _probe
+
+    backend = SimpleNamespace(device_count=lambda: len(_HIP_DEVICES), device_info=_HIP_DEVICES.__getitem__,
+                              runtime_version=lambda: 60300000)
+    monkeypatch.setattr(_hip_backend, "load_backend", lambda: backend)
+    assert _probe.main(["hip"]) == 0
+    assert json.loads(capsys.readouterr().out) == {"runtime_version": 60300000, "devices": _HIP_DEVICES}
 
 
 @pytest.mark.parametrize("names,precision,expected", [([], "fp32", "cpu"), (["Apple GPU"], "fp32", "metal"),

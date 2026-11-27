@@ -180,7 +180,8 @@ def gpus() -> Dict[str, Any]:
 
 def environment_variables() -> Dict[str, str]:
     """The variables that change how TurboMACE and its runtimes behave."""
-    keep = ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "CUDA_VISIBLE_DEVICES", "XDG_CACHE_HOME",
+    keep = ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "CUDA_VISIBLE_DEVICES",
+            "HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES", "GPU_DEVICE_ORDINAL", "XDG_CACHE_HOME",
             "LD_LIBRARY_PATH", "PYTHONPATH")
     return {k: v for k, v in os.environ.items() if k.startswith("TM_") or k in keep}
 
