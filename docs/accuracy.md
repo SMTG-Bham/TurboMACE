@@ -49,6 +49,12 @@ Run `python scripts/hip/validate.py` to repeat the HIP acceptance suite. The scr
 HIP extension, device and `mace.modules` import, so missing prerequisites cannot produce a passing
 result through skipped tests. Compiler and host-only checks remain separate from GPU correctness.
 
+The four required inference cases exercise logical HIP device 0. For a target-specific run, use
+`python scripts/hip/validate.py --expected-gfx gfx942`. The runner checks the base architecture before
+starting pytest. A target such as `gfx90a:xnack-` also requires that feature setting and allows additional
+reported features. The output `environment.json` records the expected target, the full identity of device 0
+under `qualification_device`, and the complete list of visible devices under `devices`.
+
 HIP Vibrations qualification uses a synthetic constrained-water model on MI210 in all four
 precision/radial modes. Hessians, squared frequencies, modes, constraints, rebatching and restart
 pass the existing finite-displacement tolerances. This does not establish convergence of trained-model
