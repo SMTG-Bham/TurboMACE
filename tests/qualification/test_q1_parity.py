@@ -62,6 +62,21 @@ def test_cpu_against_mace(name, mode, tols, qual, variant_cases):
         qual.check("1 cpu parity", tag + " stress", ds, tols[2] * scale[2], "eV/A^3")
 
 
+def test_variant_cases_do_not_depend_on_the_default_dtype():
+    """The session-cached oracle is built by whichever test asks first (#518): it must not follow torch's default dtype."""
+    import torch
+    from support.model_cases import make_variant_cases
+
+    old = torch.get_default_dtype()
+    torch.set_default_dtype(torch.float32)
+    try:
+        (_, o), = make_variant_cases("one_layer")
+        assert torch.get_default_dtype() == torch.float32
+    finally:
+        torch.set_default_dtype(old)
+    assert o["forces"].dtype == np.float64 and o["energy"].dtype == np.float64
+
+
 # the default spline_tol=1e-7: the interpolation error users get; att's randomised model has outputs of order 1e5
 # whose cancellations amplify the spline error
 DEFAULT_TOL = {"residual": (5e-10, 6e-7, 1e-7), "agnesi_zbl": (5e-10, 6e-7, 1e-7), "att": (2e-8, 1e-6, 1.2e-6)}
