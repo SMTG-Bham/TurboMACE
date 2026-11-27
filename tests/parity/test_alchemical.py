@@ -1,7 +1,9 @@
 """Alchemical MACE (Nam et al. equations 4–7), tested through the public mace-torch modules."""
 
+import os
 from contextlib import ExitStack
 from dataclasses import replace
+from itertools import product
 
 import numpy as np
 import pytest
@@ -11,7 +13,7 @@ from ase import Atoms
 from support.helpers import mace_batch, mace_oracle
 from turbomace._testing import make_model
 from turbomace.export.mace_export import export_model
-from turbomace.program import Op
+from turbomace.program import Op, Program
 from turbomace.reference import AlchemicalReference
 
 
@@ -20,30 +22,35 @@ def _model(**options):
                       mlp="3x0e", seed=21, **options)
 
 
-@pytest.fixture(scope="module")
-def case():
+@pytest.fixture(scope="module", autouse=True)
+def fp64():
     old = torch.get_default_dtype()
     torch.set_default_dtype(torch.float64)
     try:
-        # The cell includes ordinary--ordinary, mixed--mixed and mixed--ordinary edges and periodic images.
-        atoms = Atoms("HOHO", positions=[[0, 0, 0], [1.1, 0.1, 0], [2, 1, 0.2], [0.2, 1.7, 0.5]],
-                      cell=[[3.7, 0, 0], [0.3, 4.1, 0], [0.4, 0.1, 4.3]], pbc=True)
-        model = _model()
-        program = export_model(model)
-        yield atoms, model, program, AlchemicalReference(program, atoms, reference_element="H", candidates=["H", "C"])
+        yield
     finally:
         torch.set_default_dtype(old)
 
 
-def _oracle(model, atoms, fractions):
+@pytest.fixture(scope="module")
+def case():
+    # The cell includes ordinary--ordinary, mixed--mixed and mixed--ordinary edges and periodic images.
+    atoms = Atoms("HOHO", positions=[[0, 0, 0], [1.1, 0.1, 0], [2, 1, 0.2], [0.2, 1.7, 0.5]],
+                  cell=[[3.7, 0, 0], [0.3, 4.1, 0], [0.4, 0.1, 4.3]], pbc=True)
+    model = _model()
+    program = export_model(model)
+    return atoms, model, program, AlchemicalReference(program, atoms, reference_element="H", candidates=["H", "C"])
+
+
+def _oracle(model, atoms, fractions, reference_z=1, candidates=(1, 6)):
     # mace-torch builds its own neighbour list on individually expanded atoms; remove cross-state edges (Eq. 4).
-    mixed_sites = np.flatnonzero(atoms.numbers == 1).tolist()
+    mixed_sites = np.flatnonzero(atoms.numbers == reference_z).tolist()
     independent = np.ndim(fractions) == 2
-    # Explicit assignments for the two interacting sites in the fixture, in H/C order.
-    states = [(1, 1), (1, 6), (6, 1), (6, 6)] if independent else [(1, 1), (6, 6)]
+    states = (list(product(candidates, repeat=len(mixed_sites))) if independent
+              else [(z,) * len(mixed_sites) for z in candidates])
     nodes = []
     for atom, z in enumerate(atoms.numbers):
-        if z == 1:
+        if z == reference_z:
             site = mixed_sites.index(atom)
             nodes.extend((atom, state, assignment[site]) for state, assignment in enumerate(states, start=1))
         else:
@@ -64,7 +71,11 @@ def _oracle(model, atoms, fractions):
     data["cell"] = torch.tensor(atoms.cell.array) @ deformation
     data["shifts"] = data["unit_shifts"] @ data["cell"]
     fractions = torch.tensor(fractions, requires_grad=True)
-    joint_weights = torch.outer(fractions[0], fractions[1]).flatten() if independent else fractions
+    joint_weights = fractions
+    if independent:
+        joint_weights = fractions[0]
+        for row in fractions[1:]:
+            joint_weights = torch.outer(joint_weights, row).flatten()
     weights = torch.cat((torch.ones(1), joint_weights))
     # The public cutoff argument multiplies the message and the learned density after their edge networks.
     edge_weights = torch.where(alpha[keep] == 0, weights[beta[keep]], 1.0)
@@ -294,3 +305,48 @@ def test_refuses_pair_conditioned_nonlinear_density(case):
     model = _model(block="RealAgnosticResidualNonLinearInteractionBlock")
     with pytest.raises(ValueError, match="pair-conditioned"):
         AlchemicalReference(export_model(model), atoms, reference_element="H", candidates=["H", "C"])
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(not os.environ.get("TM_OMAT_MODEL"), reason="set TM_OMAT_MODEL to mace-omat-0-medium.model")
+def test_trained_omat_srtio3(monkeypatch):
+    from bench.suite import _file_hash, perovskite
+
+    path = os.environ["TM_OMAT_MODEL"]
+    assert _file_hash(path) == "d4b14be9afa294eebdbe31a0280b26a0fa29715771e978cbfd3ca24e0d90307a", (
+        "expected the released MACE-OMAT-0 medium checkpoint"
+    )
+    model = torch.load(path, map_location="cpu", weights_only=False).double().eval()
+    atoms = perovskite(1, seed=0, rattle=0.02)  # avoid symmetry-enforced zeros in forces and shear stress
+    exported = os.environ.get("TM_OMAT_TMACE")
+    program = Program.load(exported) if exported else export_model(model)
+    scan = AlchemicalReference(program, atoms, reference_element="Sr", candidates=["Sr", "Ba"])
+    pure = [atoms, atoms.copy()]
+    pure[1].numbers[0] = 56
+    with_pair = [mace_oracle(model, [at]) for at in pure]
+    for fractions, expected in zip(np.eye(2), with_pair):
+        endpoint = scan.compute(fractions)
+        for key in ("energy", "forces", "stress"):
+            target = expected[key] if key == "forces" else expected[key][0]
+            np.testing.assert_allclose(endpoint[key], target, rtol=0, atol=1e-10)
+
+    fractions = np.array([0.65, 0.35])
+    interior = scan.compute(fractions)
+    # Short-range pair repulsion is additive across the two pure assignments (one mixed site).
+    monkeypatch.delattr(model, "pair_repulsion")
+    without_pair = [mace_oracle(model, [at]) for at in pure]
+    neural = _oracle(model, atoms, fractions, reference_z=38, candidates=(38, 56))
+    for key in ("energy", "forces", "stress"):
+        pair = np.stack([a[key] - b[key] for a, b in zip(with_pair, without_pair)])
+        if key != "forces":
+            pair = pair[:, 0]
+        target = neural[key] + np.tensordot(fractions, pair, axes=1)
+        np.testing.assert_allclose(interior[key], target, rtol=0, atol=1e-10)
+        if key == "energy":
+            projected = np.diff(neural["dE_dlambda"] + pair)[0]
+            np.testing.assert_allclose(np.diff(interior["dE_dlambda"])[0], projected, rtol=0, atol=1e-10)
+
+    h = 1e-5
+    delta = np.array([-h, h])
+    fd = (scan.compute(fractions + delta)["energy"] - scan.compute(fractions - delta)["energy"]) / (2 * h)
+    np.testing.assert_allclose(np.diff(interior["dE_dlambda"])[0], fd, rtol=1e-7, atol=1e-8)

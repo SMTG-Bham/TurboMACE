@@ -375,6 +375,16 @@ fraction. Ordinary–ordinary pairs retain their full weight. Attention, auxilia
 long-range models are outside the current scope.
 [Nam, Peng and Gómez-Bombarelli, equations 4–7 and 14](https://arxiv.org/html/2404.10746v3).
 
+On a five-atom SrTiO₃ cell (3.905 Å cubic lattice, positions rattled by 0.02 Å, seed 0), the fp64
+CPU reference reproduced both pure Sr and Ba endpoints of MACE-OMAT-0 medium within 1.5e-14 eV,
+9e-15 eV/Å and 3e-16 eV/Å³ of mace-torch. At 35% Ba, the energy, physical forces and stress
+agreed with independently weighted mace-torch interactions and pure-state ZBL contributions within
+8e-15 eV, 4e-15 eV/Å and 9e-16 eV/Å³. The derivative for transferring Sr fraction to Ba was
+0.443187741 eV, within 1e-9 eV of central differences with a fraction step of 1e-5.
+To reproduce, set `TM_OMAT_MODEL` to the released raw checkpoint and run
+`pytest tests/parity/test_alchemical.py -k trained_omat`. Set `TM_OMAT_TMACE` to reuse its existing
+export. [MACE-OMAT-0 checkpoint release](https://github.com/ACEsuit/mace-foundations/releases/tag/mace_omat_0)
+
 ## A committee of models
 
 `turbomace.Committee` evaluates several models on the same structures (#547), for example a fine-tuned committee
