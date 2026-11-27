@@ -280,3 +280,24 @@ the forces for the BECs and the derivative of the dipole for `alpha`).
   there too).
 
 Accuracy against mace-torch is in {doc}`../accuracy`, timings in {doc}`../performance`.
+
+### Adding the field-induced energy to a zero-field potential
+
+`FieldContributionCalculator` returns the difference between two evaluations of the same polar model
+at the same geometry, charge and spin. The first uses the uniform field in V/Å from
+`atoms.info["external_field"]` and the second uses zero field. The calculator returns energy and
+forces, plus Voigt stress for fully periodic cells. For example, given an ASE calculator for the
+zero-field potential:
+
+```python
+from ase.calculators.mixing import SumCalculator
+from turbomace.ase import FieldContributionCalculator
+
+atoms.info["external_field"] = [0.0, 0.0, 0.05]
+field_term = FieldContributionCalculator(polar_model)
+atoms.calc = SumCalculator([zero_field_calculator, field_term])
+energy = atoms.get_potential_energy()
+```
+
+For a field sweep at fixed geometry, the field term detects changes to `atoms.info`. Construct a
+fresh `SumCalculator` after each field change because ASE's outer sum caches by geometry.

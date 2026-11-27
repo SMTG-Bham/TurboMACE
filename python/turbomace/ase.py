@@ -333,3 +333,50 @@ class TurboMACECalculator(Calculator):
             from .polar import inputs_from_atoms, inputs_key
 
             self._polar_state = inputs_key(inputs_from_atoms([self.atoms]))
+
+
+class FieldContributionCalculator(Calculator):
+    """ASE energy, forces and stress induced by the uniform field on a polar model.
+
+    Subtract the zero-field prediction at the same geometry, charge and spin from the
+    prediction at ``atoms.info["external_field"]`` (V/Angstrom). The difference can be added
+    to another zero-field potential with ASE's ``SumCalculator``. Stress follows the polar
+    calculator's fully periodic cell convention.
+
+    Parameters
+    ----------
+    model : TurboMACE or path-like
+        Polar model, or the path of its exported file.
+    skin, neighbor_backend : optional
+        Neighbour-list settings for both evaluations, as in :class:`TurboMACECalculator`.
+    **load_options
+        Options of :func:`turbomace.load` for the field-sensitive model.
+    """
+
+    implemented_properties = ["energy", "free_energy", "forces", "stress"]
+
+    def __init__(self, model, *, skin="auto", neighbor_backend=None, **load_options):
+        from .model import as_model
+
+        super().__init__()
+        self.model = as_model(model, **load_options)
+        if not self.model.is_polar:
+            raise ValueError("FieldContributionCalculator requires a polar model with an external field input")
+        # Share the weights and engine. Independent ASE caches keep the zero-field result
+        # available for a field sweep at fixed geometry.
+        self._field = TurboMACECalculator(self.model, skin=skin, neighbor_backend=neighbor_backend)
+        self._zero = TurboMACECalculator(self.model, skin=skin, neighbor_backend=neighbor_backend)
+
+    def check_state(self, atoms, tol=1e-15):
+        # Includes charge, spin, embedding inputs and in-place edits of the applied field.
+        return self._field.check_state(atoms, tol=tol)
+
+    def calculate(self, atoms=None, properties=("energy",), system_changes=all_changes):
+        super().calculate(atoms, properties, system_changes)
+        zero = self.atoms.copy()
+        zero.info["external_field"] = [0.0, 0.0, 0.0]
+        # One energy call also fills forces, free_energy and any supported cell stress.
+        self._field.get_potential_energy(self.atoms)
+        self._zero.get_potential_energy(zero)
+        self.results = {k: self._field.results[k] - self._zero.results[k]
+                        for k in self.implemented_properties if k in self._field.results}
