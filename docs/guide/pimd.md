@@ -791,6 +791,23 @@ r.delta_f, r.error, r.quantum_excess
   trapped sites of different stiffness. Each argument may also be a group of interchangeable sites.
   A group's substitution partition ratio is the mean of its site ratios. `r.site_substitution(indices)`
   returns the corresponding free energy and its correlated error. The water example uses one group per phase.
+- **Isotope exchange acceptance (#528).** To estimate how often a proposed exchange would succeed,
+  pass two assignments that swap the masses of two atoms of the same element to
+  `isotope_fep(..., initial_masses=m0, masses=m1, method="both")`. Both `r.sc.swap_acceptance()` and
+  `r.td.swap_acceptance()` return the mean Metropolis acceptance and its correlation-aware error on
+  the saved equilibrium paths at `m0`. TD keeps bead coordinates fixed. SC rescales each isotope's
+  internal path about its centroid by the square root of its old-to-new mass ratio. This preserves
+  its spring action and requires evaluating the displaced paths' potential energy. For two free sites
+  the combined coordinate Jacobian is one. With `reweight="ti"` the average includes the
+  sampling-mass fourth-order weights. Use equilibrium paths sampled with the mass assignments reversed
+  to measure the reverse probability. These diagnostics analyze saved frames without attempting moves during MD.
+
+  A 300 K harmonic check used 2,048 independent draws per assignment at 16 beads and two sites with
+  stiffnesses 1 and 4 eV/Å². With masses of 1 and 2 amu, TD accepted a heavy isotope moving from the
+  soft site to the stiff site with probability 0.0402 ± 0.0037 and the reverse with 0.0172 ± 0.0024.
+  SC gave 0.9992 ± 0.0002 and 0.4275 ± 0.0039. For forward and reverse acceptances `a` and `b`,
+  detailed balance gives the equilibrium heavy occupation at the stiff site as `a / (a + b)`.
+  The SC estimate was 0.700 versus the exact finite-bead harmonic value 0.6997.
 - **Fourth-order direct isotope estimators (#528).** Set `reweight="ti"` with either `method="td"` or
   `method="sc"` on an unconstrained, full-bead Trotter run. The Takahashi–Imada potential contributes
   the bead-mean of the squared forces divided by the corresponding isotope masses, multiplied by
