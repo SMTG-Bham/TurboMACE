@@ -294,6 +294,69 @@ force-constant assembly and band analysis. The first displacement includes first
 The report records the worker's peak host RSS across all displacements and the CUDA PyTorch
 allocator peak where applicable. Total device-memory peaks require a separate measurement.
 
+### Trained-checkpoint CPU displacement sweep
+
+Two small crystals were relaxed with their respective fp64 exact models. Diamond Si used MACE-MP-0
+small and a 2 × 2 × 2 primitive supercell (16 atoms). Cubic CO₂ used MACE-OFF23 small and one
+12-atom primitive cell, which resolves only Γ. Si's lattice constant and CO₂'s lattice constant
+and oxygen coordinate were varied within their crystal symmetries until the pressure and atomic
+forces vanished. After writing and reading the inputs below, the maximum atomic force was
+8.1 × 10⁻⁹ eV/Å for Si and 7.7 × 10⁻⁷ eV/Å for CO₂. The maximum absolute stress component
+was below 3.3 × 10⁻⁹ eV/Å³ for both.
+
+Each table entry is a maximum absolute force-constant difference in eV/Å². **fp32 error** compares
+native fp32 spline with native fp64 exact at the same displacement. **fp64 drift** compares native
+fp64 exact with its 0.00005 Å result. Halving that reference step again changed the force constants
+by at most 2.93 × 10⁻⁸ eV/Å² for Si and 3.08 × 10⁻⁷ eV/Å² for CO₂.
+
+| Displacement (Å) | Si fp32 error | Si fp64 drift | CO₂ fp32 error | CO₂ fp64 drift |
+| ---: | ---: | ---: | ---: | ---: |
+| 0.02 | 2.48e-5 | 6.21e-3 | 8.03e-5 | 6.58e-2 |
+| 0.01 | 9.68e-5 | 1.56e-3 | — | — |
+| 0.005 | 9.01e-5 | 3.89e-4 | 3.27e-4 | 4.10e-3 |
+| 0.002 | 1.95e-4 | 6.22e-5 | 1.00e-3 | 6.56e-4 |
+| 0.001 | 3.84e-4 | 1.55e-5 | — | — |
+| 0.0002 | 2.49e-3 | 5.84e-7 | 6.68e-3 | 6.15e-6 |
+| 0.00005 | 6.20e-3 | 0 | 4.97e-2 | 0 |
+
+Across the sampled steps, fp32 spline came closest to the finest fp64 force constants at 0.002 Å
+for both crystals. At 0.002 and 0.00005 Å, the maximum same-step errors in signed squared band
+energies were 7.46e-8 and 1.56e-6 eV² for Si, and 5.47e-7 and 3.02e-5 eV² for CO₂. At the smallest
+Si step, switching to fp32 exact gave a force-constant error of 1.01e-2 eV/Å², while fp64 spline
+gave 4.60e-5 eV/Å². The small-step error therefore persists with fp32 even when the radial network
+is evaluated directly. The sampled fp32 table errors were 9.22e-8 for MP-0 and 1.10e-7 for OFF23.
+OFF23 reported coefficient rounding above the requested 1e-7 tolerance and continued using its spline.
+These finite-cell checks leave supercell convergence and Metal precision to separate measurements.
+
+Native and serial ASE fp32 spline gave identical corrected force constants and signed squared band
+energies at every sampled step. On one i7-14700KF thread with ASE 3.29.0, the median wall times
+after the first run were 20.6 ms native and 19.7 ms ASE for Si, and 40.9 ms native and 48.5 ms ASE
+for CO₂ (two runs per displacement). Process peak RSS was 366 and 386 MiB for Si, and 298 and
+323 MiB for CO₂, in the same frontend order.
+
+To reproduce the inputs with ASE, export `2023-12-10-mace-128-L0_energy_epoch-249.model` and
+`MACE-OFF23_small.model` as `mp0s.tmace` and `off23s.tmace`. The source checkpoint SHA-256
+prefixes are `2ddb079cee0e131e` and `165cce4cfec5a34b`, respectively.
+
+```python
+from ase.build import bulk
+from ase.io import write
+from ase.spacegroup import crystal
+
+write("Si.xyz", bulk("Si", "diamond", a=5.464663757524269))
+a, u = 5.878499863956378, 0.11446243473689471
+write("CO2.xyz", crystal(["C", "O"], [(0, 0, 0), (u, u, u)], spacegroup=205,
+                         cellpar=[a, a, a, 90, 90, 90]))
+```
+
+```sh
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
+python -m bench.phonon_sweep --model mp0s.tmace --structure Si.xyz --supercell 2 2 2 \
+    --delta .02 .01 .005 .002 .001 .0002 .00005 --max-batch 4 --samples 2 --out Si.json
+python -m bench.phonon_sweep --model off23s.tmace --structure CO2.xyz --supercell 1 1 1 \
+    --delta .02 .005 .002 .0002 .00005 --max-batch 4 --samples 2 --out CO2.json
+```
+
 ## Auxiliary phonons with SSCHA
 
 For a localized crystal, the stochastic self-consistent harmonic approximation optimizes a quantum Gaussian trial
