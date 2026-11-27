@@ -7,6 +7,7 @@ from ``les`` and checked here without it) still run. ``les`` is used as a black 
 
 import json
 import math
+import os
 
 import numpy as np
 import pytest
@@ -200,6 +201,54 @@ def test_batch_of_periodic_and_open_structures(monkeypatch):
     np.testing.assert_allclose(res["forces"], ref["forces"], rtol=1e-9, atol=1e-9)
     np.testing.assert_allclose(res["latent_charges"], ref["latent_charges"], rtol=1e-10, atol=1e-12)
     np.testing.assert_allclose(res["stress"][:2], ref["stress"][:2], rtol=1e-8, atol=1e-9)
+
+
+@needs_oracle
+def test_legacy_unscaled_charge_readouts():
+    model = _model(les_arguments={"output_scale": 1.0})
+    del model.les_output_scale
+    structures = [sample_structures()[0]]
+    program = export_model(model)
+    assert program.meta["les"]["output_scale"] == 1.0
+    expected = _oracle(model, structures)
+    result = compute_atoms(program, structures)
+    for key in ("energy", "forces", "stress", "latent_charges", "les_energy"):
+        np.testing.assert_allclose(result[key], expected[key], rtol=0, atol=1e-9, err_msg=key)
+
+
+@needs_oracle
+@pytest.mark.slow
+def test_trained_maceles_off():
+    from ase.build import molecule
+
+    path = os.environ.get("TM_MACELES_OFF_MODEL")
+    if not path:
+        pytest.skip("set TM_MACELES_OFF_MODEL to the released MACELES-OFF small converted checkpoint")
+
+    original_dtype = torch.get_default_dtype()
+    torch.set_default_dtype(torch.float64)
+    try:
+        model = torch.load(path, map_location="cpu", weights_only=False).double().eval()
+        water = molecule("H2O")
+        box = water + water.copy()
+        box.positions[3:] += [2.2, 2.1, 2.2]
+        box.set_cell([[4.2, 0, 0], [0.17, 4.4, 0], [0.49, 0.2, 4.3]])
+        box.pbc = True
+        structures = [water, box]
+        expected = _oracle(model, structures)
+        result = compute_atoms(export_model(model), structures, node_energy=True)
+    finally:
+        torch.set_default_dtype(original_dtype)
+
+    for key, tol in (("energy", 1e-9), ("forces", 1e-9), ("latent_charges", 1e-10), ("les_energy", 1e-10)):
+        np.testing.assert_allclose(result[key], expected[key], rtol=0, atol=tol, err_msg=key)
+    np.testing.assert_allclose(result["stress"][1], expected["stress"][1], rtol=0, atol=1e-9)
+    np.testing.assert_allclose(result["node_energy"] - result["les_node_energy"], expected["node_energy"],
+                               rtol=0, atol=1e-9)
+    for per_atom, total in (("node_energy", "energy"), ("les_node_energy", "les_energy")):
+        split = np.split(result[per_atom], [len(water)])
+        np.testing.assert_allclose([a.sum() for a in split], result[total], rtol=0, atol=1e-9)
+    assert np.all(np.abs(expected["les_energy"]) > 1e-3)
 
 
 @needs_oracle

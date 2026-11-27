@@ -77,7 +77,9 @@ class LesExporter:
             fh, f_irreps = feats[-1] if n_ro == 1 else feats[i]
             q = e.emit_readout(ro, fh, f_irreps, f"lq{i}")
             qs = q if qs is None else P.add_op("add", [qs, q], f"lqsum{i}", {})
-        scale = float(m.les_output_scale)
+        # Legacy checkpoints such as MACELES-OFF predate this coefficient. Their
+        # public mace-torch forward pass uses the summed charge readouts directly.
+        scale = float(getattr(m, "les_output_scale", 1.0))
         q = P.add_op("linear", [qs], "les_q", {"irreps_in": [[1, 0, 1]], "irreps_out": [[1, 0, 1]], "paths": [[0, 0]]},
                      {"w0": P.add_tensor("linear_w", np.full((1, 1), scale))})
         les = m.les

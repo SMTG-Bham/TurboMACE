@@ -74,3 +74,12 @@ mace-torch on a periodic crystal, a small triclinic cell and an open molecule wi
 batched (energy, forces, stress, latent charges and the long-range energy to 1e-9 or better); invariance under a rigid
 shift and rotation; forces and the strain derivative by finite differences; the refusals above. They skip without
 `les` and mace-torch >= 0.3.17.
+
+The trained MACELES-OFF small checkpoint was checked on one water molecule and a triclinic periodic cell
+with two water molecules. The largest CPU float64 differences from mace-torch were 9.10e-13 eV in energy,
+1.34e-15 eV/Å in forces, 2.24e-17 eV/Å³ in periodic stress and 2.23e-16 in the latent charges. This legacy
+checkpoint uses its summed charge readouts directly. Newer checkpoints can specify a charge scale explicitly.
+
+Set `TM_MACELES_OFF_MODEL` to the trusted local checkpoint and run
+`pytest tests/parity/test_maceles.py -k trained_maceles_off` to repeat the test.
+[Converted MACELES-OFF checkpoint](https://github.com/ChengUCB/les_fit/blob/main/MACELES-OFF/MACELES-OFF_small_converted.model)
