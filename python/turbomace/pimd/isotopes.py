@@ -218,7 +218,8 @@ def isotope_free_energy(atoms, model, masses, beads: int, temperature: float = 3
     stage = _stages(run_dir, "isotope_free_energy", dict(atoms=atoms, masses=masses, beads=beads,
                                                          temperature=temperature, points=points, replicas=replicas,
                                                          steps=steps, trajectory_interval=trajectory_interval,
-                                                         initial_masses=initial_masses, init=init, **pimd_kwargs))
+                                                         initial_masses=initial_masses, init=init, **pimd_kwargs),
+                    mutable=("checkpoint_interval",))
     results = pimd(walkers, model, beads=beads, temperature=temperature, steps=steps, masses=walker_masses,
                    trajectory_interval=trajectory_interval, init=init, checkpoint_dir=stage("sampling"),
                    **pimd_kwargs)
@@ -639,7 +640,8 @@ def isotope_fep(atoms, model, masses, beads: int, temperature: float = 300.0, re
     stage = _stages(run_dir, "isotope_fep", dict(atoms=atoms, masses=masses, beads=beads, temperature=temperature,
                                                  replicas=replicas, steps=steps,
                                                  trajectory_interval=trajectory_interval,
-                                                 initial_masses=initial_masses, init=init, **pimd_kwargs))
+                                                 initial_masses=initial_masses, init=init, **pimd_kwargs),
+                    mutable=("checkpoint_interval",))
     results = pimd([atoms.copy() for _ in range(int(replicas))], model, beads=beads, temperature=temperature,
                    steps=steps, masses=[m0] * int(replicas), trajectory_interval=trajectory_interval,
                    beads_in_trajectory=True, init=init, checkpoint_dir=stage("sampling"), **pimd_kwargs)

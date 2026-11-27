@@ -107,3 +107,45 @@ def test_assess_cost_at_matched_energy_tolerance(tmp_path, monkeypatch, capsys):
     assert eco_water.assess_energies(report, 1.)["fastest_measured"] is None
     del report["reference_check"]
     assert eco_water.assess_energies(report, 1.)["fastest_measured"] is None
+
+
+def test_water_fractionation_resumes_after_gas_analysis(tmp_path, monkeypatch):
+    from ase.build import molecule
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "examples/pimd"))
+    import water_fractionation as example
+
+    args = ["water_fractionation", "--run-dir", str(tmp_path), "--checkpoint-interval", "2", "--steps", "4",
+            "--interval", "1", "--beads", "2", "--replicas", "1", "--gas-replicas", "1", "--mass-ti-points", "1",
+            "--method", "both"]
+    monkeypatch.setattr(sys, "argv", args)
+    monkeypatch.setattr(example, "load_model", lambda _: HarmonicTrap(0.1))
+    monkeypatch.setattr(example, "water_box", lambda *a, **kw: molecule("H2O"))
+    original = example.isotope_fep
+    calls = []
+
+    def interrupt(*args, **kw):
+        calls.append(kw["run_dir"].parent.name)
+        if calls == ["gas", "liquid"]:
+            original(*args, **kw)  # a native liquid sampling checkpoint exists, but no completed FEP archive
+            raise RuntimeError("interrupted liquid")
+        return original(*args, **kw)
+
+    monkeypatch.setattr(example, "isotope_fep", interrupt)
+    with pytest.raises(RuntimeError, match="interrupted liquid"):
+        example.main()
+    gas = (tmp_path / "gas-fep.npz").read_bytes()
+    monkeypatch.setattr(example, "water_box", lambda *a, **kw: pytest.fail("repeated water preparation"))
+    monkeypatch.setattr(sys, "argv", [*args, "--checkpoint-interval", "3"])
+    example.main()
+    assert calls == ["gas", "liquid", "liquid"]
+    assert (tmp_path / "gas-fep.npz").read_bytes() == gas
+    for phase in ("gas", "liquid"):
+        with np.load(tmp_path / f"{phase}-fep.npz") as stats:
+            assert 0 < stats["td_kish"] <= stats["td_frames"]
+            assert stats["sc_single_H"].shape == stats["paired"].shape == (2,)
+        for calculation in ("mass-ti", "fep"):
+            assert (tmp_path / phase / calculation / "sampling" / "latest").is_file()
+    monkeypatch.setattr(sys, "argv", [*args, "--seed", "3"])
+    with pytest.raises(ValueError, match="other settings"):
+        example.main()

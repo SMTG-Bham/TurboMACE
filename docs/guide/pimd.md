@@ -839,6 +839,12 @@ python examples/pimd/water_fractionation.py --device cuda --precision fp32 --met
   --mass-ti-points 3 --molecules 4 --replicas 2 --gas-replicas 2 --beads 32 --steps 1024 --interval 16 --equilibration 240
 ```
 
+For production, add `--run-dir fractionation-P32 --checkpoint-interval 500` and repeat the
+same command after an interruption. The directory holds the prepared liquid geometry, separate
+gas and liquid checkpoints for FEP and mass integration, and each completed phase's FEP estimates
+in `gas-fep.npz` or `liquid-fep.npz`. The archives include the Kish effective frame counts and
+free-energy uncertainties. Use a separate directory for each bead count and sampling length.
+
 ## RPMD and TRPMD
 
 PIMD sampling time is not physical. `rpmd` approximates quantum dynamics with ring-polymer molecular dynamics
