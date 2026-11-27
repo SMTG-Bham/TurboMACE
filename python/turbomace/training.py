@@ -6,8 +6,9 @@ The energy is differentiable to any order with respect to positions, shifts and 
 ``create_graph=True``, Hessians and force-matching losses work, and :meth:`TrainableProgram.to_program` writes
 the trained weights back into a program that :func:`turbomace.load` turns into a fast engine.
 
-It runs on the CPU in float64, evaluates the radial MLP exactly (no splines) and is much slower than the engine:
-it is for training and fine-tuning, not for inference. :func:`turbomace.torch_op.energy` stays first-order.
+It runs on the CPU or on CUDA tensors (``net.to("cuda", torch.float32)``, float64 or float32), evaluates the radial
+MLP exactly (no splines) and is much slower than the engine: it is for training and fine-tuning, not for inference.
+:func:`turbomace.torch_op.energy` takes its second derivatives from it for CPU float64 ``radial="exact"`` models.
 """
 
 from __future__ import annotations
@@ -113,6 +114,7 @@ class TrainableProgram(torch.nn.Module):
             raise NotImplementedError(f"the training path does not evaluate the ops {bad} (polar models are not "
                                       "supported)")
         self.program = program
+        self._consts: dict = {}  # the executor's constants per (device, dtype), converted and copied once
         self.train_e0 = bool(train_e0)
         self.train_density_norm = bool(train_density_norm)
         self.weights = torch.nn.ParameterDict()
@@ -201,14 +203,17 @@ class TrainableProgram(torch.nn.Module):
         if isinstance(n_systems, (bool, np.bool_)) or not isinstance(n_systems, (int, np.integer)) or n_systems < 0:
             raise TypeError("n_systems must be a nonnegative host integer")
         n_systems = int(n_systems)
+        weight = next(iter(self.weights.values()))
+        dtype, device = weight.dtype, weight.device
         for name, value, kind in (("positions", positions, "f"), ("shifts", shifts, "f"), ("species", species, "i"),
                                   ("system", system, "i"), ("sender", sender, "i"), ("receiver", receiver, "i")):
             if not torch.is_tensor(value):
                 raise TypeError(f"{name} must be a torch.Tensor")
-            if value.device.type != "cpu":
-                raise ValueError(f"the training path runs on the CPU: {name} is on {value.device}")
-            if kind == "f" and value.dtype != torch.float64:
-                raise TypeError(f"{name} must be float64")
+            if value.device != device:
+                raise ValueError(f"the weights are on {device} (move them with .to()): {name} is on {value.device}")
+            if kind == "f" and value.dtype != dtype:
+                raise TypeError(f"{name} must be {str(dtype).replace('torch.', '')}, the dtype of the weights "
+                                "(cast them with .to())")
             if kind == "i" and (value.dtype.is_floating_point or value.dtype.is_complex or value.dtype == torch.bool):
                 raise TypeError(f"{name} must be an integer tensor")
         n, e = positions.shape[0], sender.shape[0]
@@ -218,13 +223,16 @@ class TrainableProgram(torch.nn.Module):
                              "shifts (E, 3)")
         program = self.program
         batch = system.long()
-        batch_np = batch.numpy()
+        batch_np = batch.cpu().numpy()
         feats = {k: (v.detach().cpu().numpy() if torch.is_tensor(v) else v)
                  for k, v in (features or {}).items() if k != "head"}
         inputs = {"joint_embedding": joint_embedding(program, batch_np, n_systems, feats)}
         if program_heads(program):
             inputs["head"] = head_rows(program, n_systems, (features or {}).get("head"))[batch_np]
-        ex = ReferenceExecutor(self._program(), inputs=inputs, tensors=self._tensors())
+        key = (device, dtype)
+        ex = ReferenceExecutor(self._program(), dtype=dtype, inputs=inputs, tensors=self._tensors(), device=device,
+                               consts=self._consts.get(key))
+        self._consts[key] = ex.consts
         edge_index = torch.stack([sender.long(), receiver.long()])
         return ex.energy(positions, species.long(), edge_index, shifts, batch, n_systems)
 

@@ -218,9 +218,11 @@ Load the CUDA module, or point `TM_NVRTC_LIBRARY` at the library (for example th
 
 ### The torch op raises in `backward`
 
-Only first derivatives are supported: remove `create_graph=True` and Hessian calls. For second derivatives or
-weight gradients (training, force matching), use `turbomace.training.TrainableProgram` ({doc}`guide/training`),
-which runs on the CPU and is much slower than the engine.
+The engines give first derivatives only. `create_graph=True` and Hessians work through the op for a CPU float64 model
+loaded with `radial="exact"` (the op then evaluates the second derivatives with the training path, slowly) and raise
+`RuntimeError` for any other model: load it with `radial="exact"` or use `turbomace.training.TrainableProgram`. For weight
+gradients (training, force matching), use `TrainableProgram` ({doc}`guide/training`): it is much slower than the engine
+(CPU or CUDA).
 
 ### A structure comes back with `failed=True`
 

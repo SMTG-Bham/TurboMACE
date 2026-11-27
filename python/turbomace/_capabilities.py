@@ -180,7 +180,8 @@ FEATURES = (
         metal=_c("yes", "`mps` tensors in fp32"))),
     dict(id="higher_order", group="frontends",
          label="Second derivatives through `torch_op.energy` (`create_graph=True`, Hessians)", cells=dict(
-             cpu=_c("no", "`RuntimeError`", ("probe", "create_graph_rejected")),
+             cpu=_c("partial", "served by the training path (slow) for `radial=\"exact\"` fp64 models; `RuntimeError` "
+                               "for the default spline radial", ("probe", "create_graph_rejected")),
              cuda=_c("no", "`RuntimeError`", _src("python/turbomace/torch_op.py",
                                                   "supports only first-order derivatives")),
              hip=_c("no", "`RuntimeError`", _src("python/turbomace/torch_op.py",
@@ -190,9 +191,11 @@ FEATURES = (
          label="Training path `training.TrainableProgram` (any-order derivatives, weight gradients)", cells=dict(
              cpu=_c("partial", "pure torch in float64 with the exact radial MLP, much slower than the engine; no "
                                "polar models or dispersion"),
-             **{b: _c("no", "`ValueError`: CPU tensors only",
-                      _src("python/turbomace/training.py", "the training path runs on the CPU"))
-                for b in ("cuda", "hip", "metal")})),
+             cuda=_c("partial", "the same pure-torch path on CUDA tensors (`.to(\"cuda\", dtype)`, fp64 or fp32)",
+                     _src("python/turbomace/training.py", "the dtype of the weights")),
+             **{b: _c("no", "not supported; `ValueError` unless the tensors are on the weights' device",
+                      _src("python/turbomace/training.py", "the weights are on"))
+                for b in ("hip", "metal")})),
     dict(id="other_gradients", group="frontends",
          label="`torch_op` gradients with respect to shifts, cells, total charges or external fields", cells={
              b: _c("no", "`ValueError`: positions only; model weights are not torch parameters",
