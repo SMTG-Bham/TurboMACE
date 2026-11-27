@@ -184,6 +184,7 @@ def _polar_case(tmp_path, kind="crystal"):
     seen = read(tmp_path / "data.lmp", format="lammps-data", atom_style="atomic",
                 Z_of_type={i + 1: atomic_numbers[s] for i, s in enumerate(order)})
     seen.pbc = pbc
+    seen.wrap()  # LAMMPS remaps the atoms into its box; with a field the energy follows the wrapped positions
     seen.info.update(total_charge=base.info["total_charge"], total_spin=base.info["total_spin"],
                      external_field=[0.0, 0.0, 0.0])
     return path, order, seen
