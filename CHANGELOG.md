@@ -1,5 +1,7 @@
 # Changelog
 
+Unreleased (#551). `turbomace.FourierD3`: reciprocal-space DFT-D3(BJ) for fully periodic cells after Valeeva et al. (arXiv:2607.15103): the C6 reference tensor is decomposed into a low-rank sum of atom-centred factors, and the dispersion lattice sum is evaluated by smooth particle mesh Ewald (or explicit reciprocal vectors) with no real-space cutoff; the coordination numbers use the paper's smooth counting function with a 6 A cutoff, so it is a modified model that matches neither finite-cutoff D3 nor ATM. Energy, forces and stress (torch autograd, CPU or CUDA, float64) converge to an independent real-space lattice sum with the mesh and agree with finite differences; the native D3 reference tables are exposed to Python (`_d3_reference_tables`). Not yet an option of `load(..., dispersion=)`. Measured: no crossover with the native real-space D3 below about 10^5 atoms (A100: 24 ms at 4,000 atoms to 410 ms at 108,000, of which the NumPy graph build is most; real-space D3 1 to 26 ms at a 15 A cutoff); see `docs/guide/dispersion.md`. No `TM_*` switches; D3(BJ) and D4 results are unchanged.
+
 Unreleased (#514). (1) `MonteCarloBarostat` runs with `FixBondLengths` and `FixInternals` (rigid water, X-H bonds): the
 volume move scales the centre of mass of each bonded cluster and carries its atoms rigidly, so the bonds keep their
 lengths, and `N` in the acceptance rule counts the clusters plus the free atoms (an ideal gas of rigid dimers samples

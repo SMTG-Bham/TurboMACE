@@ -48,7 +48,7 @@ _atexit.register(_drain_nvrtc)
 
 __all__ = ["Dispersion", "Graph", "MultiGPU", "Program", "TurboMACE", "TurboMACEWarning", "load", "next_graph_version",
            "set_cuda_allocator",
-           "SumModel", "Committee", "Electrostatics", "Vibrations", "VibrationResult", "VibrationStats", "Phonons", "PhononResult", "PhononStats"]
+           "SumModel", "Committee", "Electrostatics", "FourierD3", "Vibrations", "VibrationResult", "VibrationStats", "Phonons", "PhononResult", "PhononStats"]
 __version__ = "0.1.0"
 
 
@@ -57,6 +57,9 @@ def __getattr__(name):
     if name == "Electrostatics":
         from .electrostatics import Electrostatics
         return Electrostatics
+    if name == "FourierD3":
+        from .fourier_d3 import FourierD3
+        return FourierD3
     if name == "SumModel":
         from .composition import SumModel
         return SumModel
