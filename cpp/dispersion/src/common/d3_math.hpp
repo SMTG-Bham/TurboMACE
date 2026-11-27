@@ -89,6 +89,19 @@ VF_HD void zero_damped_term(double r, double r2, double r0, double alpha, bool e
   g = t * ((eighth ? -8.0 : -6.0) + alpha * q * f) / r2;
 }
 
+// Modified zero damping, D3M(0) (Smith, Burns, Patkowski and Sherrill 2016): f = 1 / (1 + 6 u^-alpha) with
+// u = r / r0 + shift, r0 = s_r,n R0_ab and shift = beta R0_ab. With shift = 0 this is the zero damping.
+VF_HD void zero_modified_damped_term(double r, double r2, double r0, double shift, double alpha, bool eighth,
+                                     double& t, double& g) {
+  const double u = r / r0 + shift;
+  const double q = 6.0 * power(u, -alpha);
+  const double f = 1.0 / (1.0 + q);
+  const double r4 = r2 * r2;
+  const double rn = eighth ? r4 * r4 : r4 * r2;
+  t = f / rn;
+  g = t * ((eighth ? -8.0 : -6.0) + alpha * q * f * r / (u * r0)) / r2;
+}
+
 // DFT-D2 (Grimme 2006): f = 1 / (1 + exp(-d (r / R0 - 1))), term f / r^6.
 VF_HD void d2_damped_term(double r, double r2, double r0, double steepness, double& t, double& g) {
   const double f = 1.0 / (1.0 + exponential(-steepness * (r / r0 - 1.0)));

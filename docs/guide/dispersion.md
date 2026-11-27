@@ -57,10 +57,10 @@ print(res["energy"] - plain.compute(atoms)["energy"])    # the dispersion energy
 | Argument | Default | Meaning |
 | --- | --- | --- |
 | `model` | `"d3"` | `"d3"`, `"d4"` or `"d2"` (DFT-D2) |
-| `damping` | `None` | D3 only: `"bj"` (default, Becke-Johnson) or `"zero"` (zero damping). D4 has BJ damping, D2 its own; `"zerom"` and `"bjm"` (D3M) are not available. |
+| `damping` | `None` | D3 only: `"bj"` (default, Becke-Johnson), `"zero"` (zero damping), `"zerom"` (D3M(0)) or `"bjm"` (D3M(BJ)). D4 has BJ damping, D2 its own. |
 | `method` | none | Functional name from the bundled parameter tables (case-insensitive, e.g. `"pbe"`, `"r2scan"`, `"b3lyp"`). Required unless `parameters` is given; an unknown name raises `ValueError`. |
 | `atm` | `None` | Three-body ATM term. `None` means off for D3 and on for D4. |
-| `parameters` | none | Explicit damping parameters in atomic units instead of `method`/`atm`: `s6, s8, a1, a2, s9, alp` (D3 BJ) plus `ga, gc, wf` (D4); `s6, s8, rs6, rs8, s9, alp` (D3 zero damping); `s6, d` (D2). `a2` is in bohr; `s9` switches ATM. |
+| `parameters` | none | Explicit damping parameters in atomic units instead of `method`/`atm`: `s6, s8, a1, a2, s9, alp` (D3 BJ) plus `ga, gc, wf` (D4); `s6, s8, rs6, rs8, s9, alp` (D3 zero damping) plus `bet` (D3M(0)); `s6, s8, a1, a2, s9, alp` again for D3M(BJ); `s6, d` (D2). `a2` is in bohr; `s9` switches ATM. |
 | `cutoff` | none | Override any of `cn`, `disp2`, `disp3` in Å (defaults: 40 bohr for D3 coordination numbers, 30 bohr for D4's, 60 bohr pair, 40 bohr ATM). |
 | `skin` | `0.5` | Å of extra range for reusing the dispersion neighbour list; `0` rebuilds every call. |
 | `charge` | `None` | D4 only: one total charge for every system. `None` reads it per structure (see below). |
@@ -82,12 +82,20 @@ fixed `C6` and `R0` per element (H to Xe, `C6_ij = sqrt(C6_i C6_j)`, `R0_ij = R0
 `1 / (1 + exp(-d (r / R0_ij - 1)))` with `d = 20`, the per-functional `s6`, no coordination numbers and no
 three-body term; a heavier element raises an error.
 
-The bundled functional tables are small and typed from the papers, not from a reference implementation (none was
-available): zero damping has `pbe`, `pbe0`, `b3lyp`, `blyp`, `bp86`, `tpss`, `revpbe` and `b97-d` (`s6 = 1`), D2 has
-`pbe`, `blyp`, `bp86`, `tpss`, `b3lyp` and `b97-d`. For another functional pass `parameters=`. The D3M dampings
-(`zerom`, `bjm`) need their parameter tables and a reference to check the `beta` convention against, and are not
-implemented. These variants run wherever the D3(BJ) correction runs (CUDA, and CPU, Metal and HIP host-array on the
-host); the default D3(BJ) results are unchanged bit for bit.
+The modified dampings of Smith et al. (2016) are `damping="zerom"`, D3M(0), whose damping argument is
+`r / (s_r,n R0) + beta R0` (`beta` is the dimensionless parameter `bet`; with `bet = 0` it is the zero damping), and
+`damping="bjm"`, D3M(BJ), the rational damping with its own parameter set (the same kernel as `"bj"`). Both bundle
+`b2plyp`, `b3lyp`, `b97d`, `blyp`, `bp86`, `lcwpbe`, `pbe` and `pbe0`.
+
+The bundled functional tables are small: zero damping has `pbe`, `pbe0`, `b3lyp`, `blyp`, `bp86`, `tpss`, `revpbe`
+and `b97-d` (`s6 = 1`), D2 has `pbe`, `blyp`, `bp86`, `tpss`, `b3lyp` and `b97-d`. For another functional pass
+`parameters=`. The zero-damping and D3M tables and kernels agree with simple-dftd3 1.7.0 (pinned energies, gradients
+and virials of molecules and a periodic cell, `tests/fixtures/dispersion/simple-dftd3-1.7.0`, used only as a black-box
+oracle: no code or data of it is bundled); DFT-D2 was checked against an independent NumPy sum of Grimme's formula
+(simple-dftd3 has no D2). The C++ and CUDA kernels agree with each other to rounding. These variants run wherever the
+D3(BJ) correction runs (CUDA, and CPU, Metal and HIP host-array on the host); the default D3(BJ) results are unchanged
+bit for bit.
+
 ## FourierD3: reciprocal-space D3 for large periodic cells
 
 `turbomace.FourierD3` is the method of Valeeva et al., arXiv:2607.15103 (2026), for fully periodic cells: the C6

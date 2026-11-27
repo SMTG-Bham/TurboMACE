@@ -28,10 +28,12 @@ std::vector<PairConstants> make_d3_pair_constants(const ReferenceData& reference
       value.rc_cn = reference.rcov(zi) + reference.rcov(zj);
       value.kappa = 3 * reference.r4r2(zi) * reference.r4r2(zj);
       value.r0_atm = D3Parameters::kRs9 * reference.rvdw(zi, zj);
-      if (parameters.damping == D3Parameters::kZero) {
-        // zero damping: the radii s_r,n R0_ab of the exponent (R0_ab is the reference van der Waals radius)
+      if (parameters.damping == D3Parameters::kZero || parameters.damping == D3Parameters::kZeroModified) {
+        // zero damping: the radii s_r,n R0_ab of the exponent (R0_ab is the reference van der Waals radius);
+        // D3M(0) also shifts the argument by beta R0_ab (``aux``, free in D3)
         value.r0_6 = parameters.rs6 * reference.rvdw(zi, zj);
         value.r0_8 = parameters.rs8 * reference.rvdw(zi, zj);
+        if (parameters.damping == D3Parameters::kZeroModified) value.aux = parameters.bet * reference.rvdw(zi, zj);
       } else if (parameters.damping == D3Parameters::kD2) {
         value.rc_cn = 0.0;
         value.kappa = 0.0;

@@ -1,5 +1,28 @@
 # Changelog
 
+Unreleased (#544): mace-torch `MACELES` (latent Ewald summation, monopole latent charges) models export, and a slow
+pure-torch evaluation runs them: `export_model(maceles)` emits the latent-charge readouts (`les_output_scale` times the
+sum over layers) and one `lr_les` op; `turbomace.reference.compute_atoms` returns energy, forces, stress, `latent_charges`
+and `les_energy`, equal to mace-torch's on periodic and open structures (batched too) to 1e-9 or better in float64.
+The long-range formula (Gaussian-smeared charges: a reciprocal sum over `|k| <= 2 pi / dl` for a periodic cell, a direct
+erf sum for an open one) was written from the paper and fitted to the `les` package as a black-box oracle; its Coulomb
+constant is measured on the installed `les` at export, and `tests/fixtures/les/kernel.json` pins the oracle's energies
+and derivatives. Dipoles, quadrupoles, induced charges and dipoles, Born charges, other `les` options and slabs are
+refused by name. The engines, drivers, ASE calculator, torch-sim and LAMMPS do not run MACELES yet: `load` raises
+`NotImplementedError` (decision needed, see #544). Nothing changes for other models; no new `TM_*` switch.
+
+Unreleased (#550): the D3M dampings of Smith et al. (2016), `Dispersion(model="d3", damping="zerom" | "bjm")`.
+`"zerom"` is D3M(0), the zero damping with the argument `r / (s_r,n R0) + beta R0` (a new `bet` parameter, kernels in
+C++ and CUDA); `"bjm"` is the rational damping with the D3M(BJ) parameters (the existing kernel, a new table). Both
+bundle b2plyp, b3lyp, b97d, blyp, bp86, lcwpbe, pbe and pbe0. The `beta` convention and the tables come from
+simple-dftd3 1.7.0 used as a black-box oracle (installed on the cluster for tests, nothing bundled): pinned energies,
+gradients and virials of three geometries for every zero, D3M(0) and D3M(BJ) parameter set, with and without ATM, are
+reproduced to 1e-10; the earlier hand-typed zero-damping table was verified against it (all eight functionals equal).
+Existing D3(BJ), D4 and zero-damping results are bit-identical; no new `TM_*` switch. This completes the open items of #550.
+
+Unreleased (#550): the pinned simple-dftd3 rows now also hold per-atom energies and a slab (periodic in two directions),
+and DFT-D2 has a slab test against the NumPy sum; with these every Done-when item of #550 holds.
+
 Unreleased (#556): the `turbomace` command (package `turbomace_doctor`, which never imports the extension). `turbomace
 version` prints the version, the source commit, the dirty flag and the build options of the installed extension; CMake
 compiles them into every extension file as a marker string (also `turbomace._core.build_info_json`), so a stale or

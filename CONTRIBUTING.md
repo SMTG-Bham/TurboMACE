@@ -65,6 +65,20 @@ TurboMACE is written only from:
 - the MACE and e3nn papers;
 - the public mace-torch and e3nn model APIs, which the exporter calls.
 
+Feature-specific sources, agreed by the maintainer on 27 November 2026. Each is used as mace-torch is: through its
+public API (at export time where it reads a model format) and as a black-box oracle in tests, with pinned fixtures
+where the package is not installed. Do not copy their implementations. Test-only packages are never runtime
+dependencies of TurboMACE.
+- metatrain and metatomic (BSD-3-Clause): reading metatrain `.ckpt` and metatomic `.pt` MACE models at export time,
+  and their predictions as the oracle (#548).
+- J. Nam, J. Peng and R. Gómez-Bombarelli, arXiv:2404.10746 (2024), for the alchemical formulation, with its public
+  code, `learningmatter-mit/alchemical-mlip` (MIT), as a black-box test oracle (#546).
+- mace-field (`mdi-group/mace-field`, MIT) and its paper (Martin, Ganose, Kapil, Li and Butler, "General learning of
+  the electric response of inorganic materials"): its public model API at export time and as the test oracle for
+  MACEField models (#545).
+- simple-dftd3 (D3 variants, #550) and the `les` package with mace-torch's `MACELES` (#544): black-box test oracles
+  only.
+
 The native D3/D4 component in `cpp/dispersion` was explicitly migrated from
 Vanderfast. Its original revision and file hashes are in `UPSTREAM.json` in
 that directory; preserve its source licence, scientific data provenance and
