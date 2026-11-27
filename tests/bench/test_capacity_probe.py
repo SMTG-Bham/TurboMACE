@@ -70,6 +70,57 @@ def test_zero_calls_rejected_before_device_initialization(monkeypatch, capsys):
     assert caught.value.code == 2 and "--calls" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("fail_step", [None, 0, 37])
+def test_sustained_md_probe_uses_verlet_and_reports_first_failure(monkeypatch, capsys, fail_step):
+    from ase import units
+    from ase.calculators.calculator import Calculator, all_changes
+    from ase.md.verlet import VelocityVerlet
+
+    class Spring(Calculator):
+        implemented_properties = ["energy", "forces", "stress"]
+
+        def calculate(self, atoms=None, properties=None, system_changes=all_changes):
+            super().calculate(atoms, properties, system_changes)
+            self.results = dict(energy=.5 * (atoms.positions**2).sum(), forces=-atoms.positions, stress=np.zeros(6))
+
+    atoms = Atoms("HHe", positions=[[.2, .3, -.1], [.4, -.2, .1]], cell=[5] * 3, pbc=True)
+    reference = atoms.copy()
+    count = 0
+    evaluate = probe.evaluate
+
+    def checked(calc, at, package):
+        nonlocal count
+        if count == 0:
+            reference.set_momenta(at.get_momenta())
+        result = evaluate(calc, at, package)
+        if count == fail_step:
+            result["energy"] = np.nan
+        count += 1
+        return result
+
+    monkeypatch.setattr(probe, "perovskite", lambda *args, **kw: atoms)
+    monkeypatch.setattr(probe, "DriverWatch", lambda: SimpleNamespace(finish=lambda: 0.))
+    monkeypatch.setattr(probe, "make_calc", lambda args: (Spring(), "ase"))
+    monkeypatch.setattr(probe, "evaluate", checked)
+    monkeypatch.setattr(probe, "versions", lambda: {})
+    monkeypatch.setattr(probe.os, "_exit", lambda code: None)
+    monkeypatch.delenv("PROBE_NOSTRESS", raising=False)
+    monkeypatch.setattr(sys, "argv", ["probe", "--package", "sx-cap", "--atoms", "2", "--md-steps", "100"])
+    probe.main()
+    result = json.loads(capsys.readouterr().out.splitlines()[-1].removeprefix("PROBE_JSON "))
+    assert result["failed_step"] == fail_step
+    if fail_step is not None:
+        assert result["status"] == "failed" and "energy" in result["reason"]
+        assert count == fail_step + 1 and result["md_steps_completed"] == max(0, fail_step - 1)
+        return
+    assert result["status"] == "ok" and result["md_steps_completed"] == 100
+    assert count == len(result["call_s"]) == 101
+    reference.calc = Spring()
+    VelocityVerlet(reference, timestep=.5 * units.fs).run(100)
+    np.testing.assert_allclose(atoms.positions, reference.positions, atol=1e-13, rtol=0)
+    np.testing.assert_allclose(atoms.get_momenta(), reference.get_momenta(), atol=1e-13, rtol=0)
+
+
 @pytest.mark.parametrize("error,status", [
     (MemoryError(), "oom"),
     (RuntimeError("CUDA error from cudaMalloc: out of memory"), "oom"),

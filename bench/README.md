@@ -709,6 +709,21 @@ python -m bench.compare_batched --sizes 8,64,216 --batches 1,2,4,8,16,32
 python -m bench.compare_batched --device gpu --sizes 64 --batches 1,8,64,256 --metric atom-steps --plot bench/results/batched.png
 ```
 
+To measure capacity over 100 consecutive NVE steps with a configured cluster package, run
+
+```bash
+python -m bench.plan.capacity --package tm --md-steps 100 --out C1-md-tm.jsonl
+```
+
+Each fresh probe draws Maxwell–Boltzmann momenta at 300 K with seed 0, evaluates the initial forces,
+and takes 100 velocity-Verlet steps of 0.5 fs in the fixed cell. It checks energy, forces and stress
+at the initial configuration and every new position. A passing probe therefore has 101 evaluations.
+`md_steps_completed` counts full integration steps. `failed_step` is zero for the initial evaluation
+and one-based during integration. Failures outside the trajectory have no step number. The MD
+atom-steps/s measurement includes integration and validation after the initial evaluation.
+`ms_per_call` measures the final E/F/S evaluation. Use bounds from the same workload when resuming
+with `--known-ok` or `--known-bad`. The default capacity workload remains three jittered calls.
+
 The simulation benchmarks use `MD(model, ...).run(structures, ...)` and
 `Relaxation(model, ...).run(structures, ...)`; their CLI options are unchanged. Configuration settings belong
 in the constructor, while temperature, steps, relaxation tolerance and result/statistics controls belong in

@@ -78,6 +78,19 @@ class Unsupported(Exception):
     pass
 
 
+def add_capacity_workload(parser):
+    """Select jittered calls or a continuous velocity-Verlet trajectory."""
+    def positive_count(value):
+        n = int(value)
+        if n < 1:
+            raise argparse.ArgumentTypeError("must be a positive integer")
+        return n
+
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--calls", type=positive_count, default=3, help="number of jittered E/F/S evaluations (default 3)")
+    mode.add_argument("--md-steps", type=positive_count, help="consecutive NVE steps after the initial E/F/S call")
+
+
 def is_oom(msg):
     """The plan drivers' allocation-failure rule (drv, kernels): an exception message or a worker's stderr."""
     m = msg.lower()

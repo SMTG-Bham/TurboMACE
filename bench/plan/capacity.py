@@ -10,6 +10,7 @@ Writes one result record per probe plus a final summary record with ``metric.max
 Device allocation failures and the configured host RSS cap supply memory bounds. A crash, timeout or invalid
 calculation stops the search and writes a failed summary with ``max_atoms`` null and the last successful size
 in ``last_ok_atoms``. Each successful probe completes ``--calls`` evaluations with jittered positions (default 3).
+Use ``--md-steps 100`` to require an initial E/F/S evaluation and 100 consecutive velocity-Verlet steps.
 
 Each probe runs inside its package's environment script (``scripts/cluster/envs/<env>.sh``, as
 ``bench.plan.common`` workers do), so one driver process can bisect every package. Restored from
@@ -19,13 +20,14 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import signal
 import subprocess
 import threading
 import time
 
-from bench.plan.common import ENV, ENVS
+from bench.plan.common import ENV, ENVS, add_capacity_workload
 
 DEVICE = os.environ.get("TM_BENCH_DEVICE", "A100-80")
 
@@ -72,19 +74,36 @@ def run_probe(args_list, timeout, rss_cap_gb):
                     return d
                 break
     tail = "".join(lines[-6:])[-500:]
-    return dict(status="oom" if peak > rss_cap_gb else "failed", host_peak_gb_monitor=peak,
-                reason=reason or f"exit {p.returncode}: {tail}")
+    failure = dict(status="oom" if peak > rss_cap_gb else "failed", host_peak_gb_monitor=peak,
+                   reason=reason or f"exit {p.returncode}: {tail}")
+    if "--md-steps" in args_list:
+        steps = int(args_list[args_list.index("--md-steps") + 1])
+        for ln in reversed(lines):
+            marker, _, value = ln.strip().partition(" ")
+            if marker == "MD_PROGRESS" and (value == "-1" or value.isdecimal()):
+                done = int(value)
+                failure.update(md_steps_completed=max(0, done), failed_step=done + 1 if done < steps else None)
+                break
+    return failure
 
 
 def record(a, d, n_req):
     row = a.row
     status, reason = d["status"], d.get("reason", "")
     calls = d.get("call_s", [])
-    if status == "ok" and (len(calls) != a.calls or d.get("outputs") != "efs"):
-        status, reason = "failed", f"expected {a.calls} E+F+S calls, got {len(calls)} with outputs {d.get('outputs')!r}"
+    expected_calls = a.md_steps + 1 if a.md_steps else a.calls
+    if status == "ok" and (len(calls) != expected_calls or d.get("outputs") != "efs"):
+        status, reason = "failed", f"expected {expected_calls} E+F+S calls, got {len(calls)} with outputs {d.get('outputs')!r}"
+    md_seconds = d.get("md_wall_s")
+    if status == "ok" and a.md_steps:
+        if (d.get("md_steps") != a.md_steps or d.get("md_steps_completed") != a.md_steps
+                or d.get("failed_step") is not None):
+            status, reason = "failed", f"expected {a.md_steps} completed MD steps, got {d.get('md_steps_completed')!r}"
+        elif not isinstance(md_seconds, (int, float)) or not math.isfinite(md_seconds) or md_seconds <= 0:
+            status, reason = "failed", "missing or invalid MD wall time"
     steady = calls[-1] if calls else None
     n = d.get("atoms") or n_req
-    return {"row": row, "package": a.package, "model": a.model, "device": DEVICE, "precision": a.precision,
+    result = {"row": row, "package": a.package, "model": a.model, "device": DEVICE, "precision": a.precision,
             "structure": a.structure, "atoms": n, "batch": 1, "outputs": d.get("outputs", "efs"), "scope": d.get("scope", "e2e"),
             "threads": None, "status": status, "reason": reason,
             "metric": {"atoms_requested": n_req,
@@ -95,17 +114,25 @@ def record(a, d, n_req):
                        "host_rss_gb": d.get("host_rss_gb"), "host_peak_gb_monitor": d.get("host_peak_gb_monitor")},
             "samples": len(calls), "fidelity": None,
             "provenance": {"node": os.uname().nodename, "time": time.strftime("%Y-%m-%dT%H:%M:%S"),
-                           "gpu": os.environ.get("CUDA_VISIBLE_DEVICES"), "calls": a.calls,
+                           "gpu": os.environ.get("CUDA_VISIBLE_DEVICES"), "calls": expected_calls,
                            "neighbour_list": "native GPU cell list" if a.package.startswith("tm")
                            else "package internal (ASE calculator)",
                            "memory_report": d.get("memory_report"),
                            "affinity_cores": d.get("affinity_cores"), "versions": d.get("versions"),
                            "sx_kw": a.sx_kw or None, "load_s": d.get("load_s")}}
+    if a.md_steps:
+        result["metric"].update(md_steps_completed=d.get("md_steps_completed", 0), failed_step=d.get("failed_step"),
+                                md_wall_s=md_seconds,
+                                atom_steps_per_s=n * a.md_steps / md_seconds if status == "ok" else None)
+        result["provenance"].update(md_steps=a.md_steps, timestep_fs=d.get("timestep_fs"),
+                                    initial_temperature_K=d.get("initial_temperature_K"), velocity_seed=d.get("velocity_seed"))
+    return result
 
 
 def bisect(a, emit):
     pa = ["--package", a.package, "--precision", a.precision, "--model", a.model,
-          "--structure", a.structure, "--calls", str(a.calls)]
+          "--structure", a.structure]
+    pa += ["--md-steps", str(a.md_steps)] if a.md_steps else ["--calls", str(a.calls)]
     if a.sx_kw:
         pa += ["--sx-kw", a.sx_kw]
     ok_n, bad_n, n = a.known_ok, a.known_bad, a.start
@@ -152,7 +179,7 @@ def main(argv=None):
     ap.add_argument("--start", type=int, default=100_000)
     ap.add_argument("--growth", type=float, default=2.0)
     ap.add_argument("--tol", type=float, default=0.02)
-    ap.add_argument("--calls", type=int, default=3)
+    add_capacity_workload(ap)
     ap.add_argument("--row", default="C1")
     ap.add_argument("--sx-kw", default="", help="JSON of extra Symmetrix() keyword arguments (tiled mode etc.)")
     ap.add_argument("--timeout", type=int, default=1500)
@@ -162,8 +189,6 @@ def main(argv=None):
     ap.add_argument("--known-bad", type=int, default=None, help="resume: smallest size that exhausted memory")
     ap.add_argument("--out", required=True)
     a = ap.parse_args(argv)
-    if a.calls < 1:
-        ap.error("--calls must be positive")
     if not a.package.startswith("tm") and os.environ.get("PROBE_NOSTRESS"):
         ap.error("capacity requires stress; unset PROBE_NOSTRESS")
 
@@ -172,11 +197,18 @@ def main(argv=None):
             f.write(json.dumps(rec) + "\n")
 
     best, fail = bisect(a, emit)
-    emit({"row": a.row, "package": a.package, "model": a.model, "device": DEVICE, "precision": a.precision,
+    summary = {"row": a.row, "package": a.package, "model": a.model, "device": DEVICE, "precision": a.precision,
           "structure": a.structure, "atoms": best, "batch": 1, "outputs": "efs", "scope": "e2e", "threads": None,
           "status": "failed" if fail else "ok", "reason": fail["reason"] if fail else "summary of bisection",
           "metric": {"max_atoms": None if fail else best, "last_ok_atoms": best or None}, "samples": 0, "fidelity": None,
-          "provenance": {"summary": True, "tol": a.tol, "start": a.start, "growth": a.growth, "calls": a.calls}})
+          "provenance": {"summary": True, "tol": a.tol, "start": a.start, "growth": a.growth,
+                         "calls": a.md_steps + 1 if a.md_steps else a.calls}}
+    if a.md_steps:
+        summary["provenance"]["md_steps"] = a.md_steps
+        if fail:
+            for key in ("md_steps_completed", "failed_step"):
+                summary["metric"][key] = fail["metric"][key]
+    emit(summary)
     if fail:
         print("INCONCLUSIVE", a.package, a.precision, fail["reason"])
         return 1

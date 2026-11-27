@@ -75,6 +75,44 @@ def test_capacity_requires_evaluations_with_stress(tmp_path, monkeypatch):
         capacity.main(args)
 
 
+def test_md_capacity_and_jitter_report_separate_workloads(tmp_path, monkeypatch, capsys):
+    target = tmp_path / "C1-tm.jsonl"
+    run_search(tmp_path, monkeypatch, [OK], "--max-atoms", "2000")
+    args = ["--package", "tm", "--out", str(target), "--start", "3000", "--max-atoms", "3000", "--md-steps", "100"]
+    result = dict(OK, md_steps=100, md_steps_completed=100, failed_step=None, md_wall_s=10., call_s=[.1]*101)
+
+    def worker(argv, *limits):
+        assert "--calls" not in argv and argv[argv.index("--md-steps") + 1] == "100"
+        return result
+
+    monkeypatch.setattr(capacity, "run_probe", worker)
+    assert capacity.main(args) == 0
+    probe, summary = list(read_jsonl(target))[-2:]
+    assert probe["metric"]["atom_steps_per_s"] == 30000 and probe["samples"] == 101
+    assert summary["metric"]["max_atoms"] == 3000 and summary["provenance"]["md_steps"] == 100
+    monkeypatch.setattr(compete_report, "D", tmp_path)
+    compete_report.capacity()
+    table = capsys.readouterr().out
+    assert "jittered calls × 1 | 2,000" in table and "MD steps × 100 | 3,000" in table
+    result.update(md_steps_completed=36, failed_step=37)
+    assert capacity.main(args) == 1
+    summary = list(read_jsonl(target))[-1]
+    assert summary["metric"]["max_atoms"] is None and summary["metric"]["failed_step"] == 37
+    assert summary["metric"]["md_steps_completed"] == 36
+
+
+def test_crashed_md_worker_retains_last_completed_step(tmp_path, monkeypatch):
+    psutil = Mock(Error=OSError)
+    psutil.Process.return_value.memory_info.return_value.rss = 0
+    psutil.Process.return_value.children.return_value = []
+    monkeypatch.setitem(sys.modules, "psutil", psutil)
+    monkeypatch.setattr(capacity, "ENVS", tmp_path)
+    (tmp_path / f"{capacity.ENV['tm']}.sh").write_text("echo 'MD_PROGRESS 42'\nexit 3\n")
+    result = capacity.run_probe(["--package", "tm", "--md-steps", "100"], 10, 2)
+    assert result["status"] == "failed" and "exit 3" in result["reason"]
+    assert result["md_steps_completed"] == 42 and result["failed_step"] == 43
+
+
 @pytest.mark.parametrize("script,timeout,rss,status,reason", [
     ("sleep 10", 0, 1e6, "failed", "timeout"),
     ("sleep 10", 10, 1e-10, "oom", "host RSS"),

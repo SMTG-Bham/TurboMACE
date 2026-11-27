@@ -19,7 +19,7 @@ import time
 
 import numpy as np
 
-from bench.plan.common import TM
+from bench.plan.common import TM, add_capacity_workload
 from bench.suite import _peak_rss_bytes, perovskite as _perovskite
 
 ROOT = str(TM)
@@ -175,6 +175,36 @@ def _validate_result(result, n_atoms, stress_shape, call):
             raise ValueError(f"{name} must contain finite real numbers at call {call}")
 
 
+def run_md(at, steps, sample, out):
+    """Advance the unconstrained benchmark cell with one new E/F/S evaluation per NVE step."""
+    from ase import units
+
+    out.update(md_steps=steps, md_steps_completed=0, failed_step=0,
+               timestep_fs=0.5, initial_temperature_K=300., velocity_seed=0)
+    # Flush progress separately so the parent can report the interrupted step after a crash or kill.
+    print("MD_PROGRESS -1", flush=True)
+    masses = at.get_masses()[:, None]
+    dt = out["timestep_fs"] * units.fs
+    rng = np.random.default_rng(out["velocity_seed"])
+    at.set_momenta(rng.standard_normal(at.positions.shape) * np.sqrt(masses * units.kB * out["initial_temperature_K"]))
+    p = at.arrays["momenta"]
+    forces = sample()["forces"]
+    print("MD_PROGRESS 0", flush=True)
+    start = time.perf_counter()
+    for step in range(1, steps + 1):
+        out["failed_step"] = step
+        with np.errstate(over="raise", divide="raise", invalid="raise"):
+            p += (0.5 * dt) * forces
+            at.positions += dt * p / masses
+        forces = sample()["forces"]
+        with np.errstate(over="raise", invalid="raise"):
+            p += (0.5 * dt) * forces
+        out["md_steps_completed"] = step
+        print(f"MD_PROGRESS {step}", flush=True)
+    out["md_wall_s"] = time.perf_counter() - start
+    out["failed_step"] = None
+
+
 def versions():
     import importlib.metadata as md
     v = {}
@@ -194,13 +224,11 @@ def main():
     ap.add_argument("--structure", default="srtio3")
     ap.add_argument("--precision", default="fp32")
     ap.add_argument("--atoms", type=int, required=True)
-    ap.add_argument("--calls", type=int, default=3)
+    add_capacity_workload(ap)
     ap.add_argument("--spline-tol", type=float, default=1e-7)
     ap.add_argument("--sx-kw", default="", help="JSON of extra Symmetrix() keyword arguments")
     ap.add_argument("--dump", default="", help="save E/F/S of the first call to this npz (fidelity)")
     a = ap.parse_args()
-    if a.calls < 1:
-        ap.error("--calls must be at least one")
     out = dict(package=a.package, atoms_requested=a.atoms, precision=a.precision, model=a.model,
                affinity_cores=len(os.sched_getaffinity(0)), versions=versions())
     t_start = time.perf_counter()
@@ -213,14 +241,15 @@ def main():
         out["atoms"] = len(at)
         stress_shape = _stress_shape(at, a.package)
         out["outputs"] = "efs" if stress_shape is not None else "ef"
+        if a.md_steps and stress_shape is None:
+            raise ValueError("the MD capacity probe requires energy, forces and stress")
         t0 = time.perf_counter()
         calc, scope = make_calc(a)
         out["scope"], out["load_s"] = scope, time.perf_counter() - t0
         times = out["call_s"] = []
-        rng = np.random.default_rng(0)
-        for i in range(a.calls):
-            if i:
-                at.positions += 0.002 * rng.normal(size=at.positions.shape)
+
+        def sample():
+            i = len(times)
             t0 = time.perf_counter()
             r = evaluate(calc, at, a.package)
             if not notorch:
@@ -238,6 +267,16 @@ def main():
                                                 if isinstance(v, (int, float))}
                     except Exception as e:  # noqa: BLE001
                         out["memory_report_error"] = repr(e)
+            return r
+
+        if a.md_steps is not None:
+            run_md(at, a.md_steps, sample, out)
+        else:
+            rng = np.random.default_rng(0)
+            for i in range(a.calls):
+                if i:
+                    at.positions += 0.002 * rng.normal(size=at.positions.shape)
+                sample()
         if a.package.startswith("sx"):
             try:
                 out["sx_plan"] = str(getattr(calc, "execution_plan", ""))[:1500]
