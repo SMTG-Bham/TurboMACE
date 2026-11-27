@@ -46,8 +46,22 @@ def test_batched_comparison_without_its_reference(tmp_path, capsys, monkeypatch)
     assert "failed" in failed["status"]
     assert measured["status"] == "ok" and measured["atom_steps_per_s"] > 0
     assert measured["agreement_reference"] is None
-    assert {"max_abs_force", "max_abs_energy_per_atom", "speedup_vs_baseline"}.isdisjoint(measured)
+    assert {"max_abs_force", "max_abs_energy_per_atom", "max_abs_stress", "speedup_vs_baseline"}.isdisjoint(measured)
     assert "unavailable" in capsys.readouterr().out.split("Agreement with mace-serial@cpu")[1]
+
+
+def test_batched_comparison_uses_this_runs_checkpoint(monkeypatch):
+    from bench import compare_batched, compare_common
+
+    model = compare_common.load_mace_model("synthetic:small")
+    monkeypatch.setattr(compare_common, "load_mace_model", lambda _: model)
+    args = ["--model", "synthetic:small", "--tools", "mace-serial,turbomace-batch", "--baseline", "mace-serial",
+            "--sizes", "8", "--batches", "2", "--steps", "1", "--warmup", "0", "--device", "cpu"]
+    for offset in (0., 3.):
+        model.atomic_energies_fn.atomic_energies.add_(offset)
+        _, candidate = compare_batched.main(args)["results"]
+        assert candidate["status"] == "ok" and candidate["agreement_reference"] == "mace-serial@cpu"
+        assert candidate["max_abs_energy_per_atom"] < 1e-6 and candidate["max_abs_stress"] < 1e-7
 
 
 def test_compare_batched_sweeps_cell_and_batch_sizes(tmp_path, capsys):
@@ -66,7 +80,7 @@ def test_compare_batched_sweeps_cell_and_batch_sizes(tmp_path, capsys):
     for r in rows:
         assert r["status"] == "ok", r
         assert r["atoms_per_call"] == r["atoms"] * r["batch"]
-        assert r["max_abs_force"] < 1e-5  # every tool agrees with batched mace-torch
+        assert r["max_abs_force"] < 1e-5 and r["max_abs_stress"] < 1e-7
     assert json.loads(out.read_text())["baseline"] == "mace-torchsim@cpu"
 
 

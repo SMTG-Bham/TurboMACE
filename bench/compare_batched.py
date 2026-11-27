@@ -106,6 +106,7 @@ def main(argv=None):
     elements = cc.model_elements(model)
     torch.set_default_dtype(torch.float64)
     resources = {}
+    state_cache = {}
 
     def resource(spec):
         """Model objects shared by all sizes: the mace-torch copy per (device, precision) and one TurboMACE
@@ -159,7 +160,11 @@ def main(argv=None):
                     t0 = time.perf_counter()
                     first = run(perturb_first=False)
                     row["first_call_s"] = round(time.perf_counter() - t0, 2)
-                    outputs[tool] = read(first, n)
+                    output = read(first, n)
+                    for key, expected in (("energy", (batch,)), ("forces", (total, 3)), ("stress", (batch, 3, 3))):
+                        if output[key].shape != expected or not np.isfinite(output[key]).all():
+                            raise ValueError(f"{key} must be finite with shape {expected}, got {output[key].shape}")
+                    outputs[tool] = output
                     for _ in range(args.warmup):
                         run()
                     times = []
@@ -185,6 +190,7 @@ def main(argv=None):
                     r["speedup_vs_baseline"] = base["median_s"] / r["median_s"]
                     r["agreement_reference"] = baseline
                     r["max_abs_force"] = float(np.max(np.abs(outputs[r["tool"]]["forces"] - ref["forces"])))
+                    r["max_abs_stress"] = float(np.max(np.abs(outputs[r["tool"]]["stress"] - ref["stress"])))
                     r["max_abs_energy_per_atom"] = float(
                         np.max(np.abs(outputs[r["tool"]]["energy"] - ref["energy"])) / n)
             rows += group
@@ -224,13 +230,11 @@ def main(argv=None):
     return payload
 
 
-state_cache = {}
-
 
 def make_runner(spec, systems, args, locals_):
     """Return ``(run, read)``: ``run(perturb_first=True)`` displaces the batch (``run.perturb``, which the timed loop
     calls before starting its clock) and evaluates it once; ``read(result, n)`` turns its output into numpy
-    ``energy`` (B,) and ``forces`` (B*N, 3) for the agreement check."""
+    ``energy`` (B,), ``forces`` (B*N, 3) and ``stress`` (B, 3, 3) for the agreement check."""
     cc, torch, np, ts = locals_["cc"], locals_["torch"], locals_["np"], locals_["ts"]
     dev, dtype, sync = locals_["torch_dev"], locals_["dtype"], locals_["sync"]
     tool = spec["tool"]
@@ -241,6 +245,7 @@ def make_runner(spec, systems, args, locals_):
     if tool in ("mace-serial", "turbomace-serial"):
         atoms = [a.copy() for a in systems]
         if tool == "mace-serial":
+            state_cache = locals_["state_cache"]
             calc = state_cache.get(("mace-calc", spec["label"]))
             if calc is None:
                 from mace.calculators import MACECalculator
@@ -273,7 +278,10 @@ def make_runner(spec, systems, args, locals_):
             return out
 
         def read(result, n):
-            return {"energy": np.array([r[0] for r in result]), "forces": np.concatenate([r[1] for r in result])}
+            from ase.stress import voigt_6_to_full_3x3_stress
+
+            return {"energy": np.array([r[0] for r in result]), "forces": np.concatenate([r[1] for r in result]),
+                    "stress": voigt_6_to_full_3x3_stress(np.array([r[2] for r in result]))}
 
         run.perturb = perturb
         return run, read
@@ -291,7 +299,7 @@ def make_runner(spec, systems, args, locals_):
             return locals_["tm"].compute(atoms, forces=True, stress=True)
 
         def read(result, n):
-            return {"energy": np.asarray(result["energy"]).reshape(-1), "forces": np.asarray(result["forces"])}
+            return {key: np.asarray(result[key]) for key in ("energy", "forces", "stress")}
 
         run.perturb = perturb
         return run, read
@@ -323,7 +331,7 @@ def make_runner(spec, systems, args, locals_):
         return res
 
     def read(result, n):
-        return {"energy": result["energy"].reshape(-1), "forces": result["forces"]}
+        return result
 
     run.perturb = perturb
     return run, read

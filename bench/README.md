@@ -703,6 +703,9 @@ python -m bench.compare_serial --model my.model --sizes 64,216,512,1000,2000 \
 mace-torch through torch-sim's `MaceTorchSimModel` (the baseline: speedups are multiples of batched mace-torch;
 `--baseline mace-serial` gives multiples of serial mace-torch), compared with `turbomace-torchsim`,
 TurboMACE's native batched `compute([atoms, ...])` (`turbomace-batch`) and serial loops of both.
+Each successful comparison records the largest energy difference per atom, force-component difference
+in eV/Å and stress-component difference in eV/Å³ over the unperturbed batch. Each output must contain
+one energy and stress tensor per cell and one three-component force per atom.
 
 ```bash
 python -m bench.compare_batched --sizes 8,64,216 --batches 1,2,4,8,16,32
