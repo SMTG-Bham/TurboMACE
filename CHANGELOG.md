@@ -1,5 +1,15 @@
 # Changelog
 
+Unreleased (#514). (1) `MonteCarloBarostat` runs with `FixBondLengths` and `FixInternals` (rigid water, X-H bonds): the
+volume move scales the centre of mass of each bonded cluster and carries its atoms rigidly, so the bonds keep their
+lengths, and `N` in the acceptance rule counts the clusters plus the free atoms (an ideal gas of rigid dimers samples
+the Gamma law of that shape, `tests/md/test_md_montecarlo.py`); not with fixed atoms, lines, planes or `FixCom` in
+the same run, and not with `domains=`. Other barostats and runs without bonds are unchanged. (2) `MaskedMTK` works with
+`FixSymmetry` when the space group maps every fluctuating cell axis onto a fluctuating one (otherwise `ValueError`);
+anisotropic `LangevinPiston` and masked `Melchionna` stay refused. (3) New `TM_DD_CONS_SPARSE=1` (off by default): with
+`domains=`, constraints exchange only the rows of the atoms they touch instead of the whole `N x 3` field; the default
+path is unchanged. `Constraint.touched` names those atoms. Benchmarks `bench/domain/constraints_dd.py` and
+`allreduce_rows.py`. The other #514 items are recorded in the issue.
 Unreleased (#511). The CUDA engine builds mace-torch's box around an open structure and runs the molecule-in-box
 corrections, as the CPU engine: `pbc_handling="mixed_periodic"` / `"molecule_in_box"` with an open structure, and an
 open structure under `pbc` / `slab` without `polar_open_cell="given"`, no longer raise on CUDA. The box is the atoms'

@@ -26,7 +26,7 @@ from turbomace.constraints import (
     symmetrize,
 )
 from turbomace.constraints.symmetry import _frac_ops
-from turbomace.md import NPT, NVT, BerendsenBarostat, Bussi, CRescale, Langevin, MD
+from turbomace.md import NPT, NVT, BerendsenBarostat, Bussi, CRescale, Langevin, MaskedMTK, MD
 from turbomace.relax import LBFGS, ExpCell, Relaxation
 
 torch.set_default_dtype(torch.float64)
@@ -64,6 +64,15 @@ def tetragonal_argon(cells=(2, 2, 2), strain=1.04, temperature=40.0, seed=0):
         MaxwellBoltzmannDistribution(
             at, temperature_K=temperature, rng=np.random.default_rng(seed)
         )
+    return at
+
+
+def tetragonal_two_atoms(temperature=40.0, seed=0):
+    """Two Ar atoms on the 4-fold axes of a tetragonal cell (P4mm): only their z coordinates are free, so the symmetric
+    subspace has degrees of freedom (the fcc argon above has none: every atom sits on a special position)."""
+    at = Atoms("Ar2", scaled_positions=[(0, 0, 0.1), (0.5, 0.5, 0.4)], cell=[5.6, 5.6, 9.0], pbc=True)
+    if temperature:
+        MaxwellBoltzmannDistribution(at, temperature_K=temperature, rng=np.random.default_rng(seed))
     return at
 
 
@@ -298,6 +307,31 @@ def test_npt_keeps_the_space_group_and_the_cell_shape(barostat):
     )
 
 
+@pytest.mark.parametrize("mask", [(False, False, True), (True, True, False)], ids=["z", "xy"])
+def test_masked_mtk_with_fixsymmetry_keeps_the_group_and_only_the_masked_axes_move(mask):
+    """A mask the group leaves invariant (#514): ``z`` alone, or the ``x`` and ``y`` axes the 4-fold axis exchanges.
+    The cell moves only along the masked axes, stays tetragonal and the atoms keep the symmetry."""
+    at = tetragonal_two_atoms()
+    order = len(find_symmetry(at.cell.array, at.positions, at.numbers, 1e-8)[0])
+    cell0 = at.cell.array.copy()
+    r = MD(
+        LJModel(),
+        ensemble=NPT(Bussi(tau=50.0), MaskedMTK(mask=mask, pressure=0.5, tau=200.0)),
+        constraints=[FixSymmetry()],
+        seed=2,
+        noise="hash",
+    ).run(at, temperature=60.0, steps=80)
+    assert not r.failed and r.symmetry_kept is True
+    cell = r.atoms.cell.array
+    lengths0, lengths = np.linalg.norm(cell0, axis=1), np.linalg.norm(cell, axis=1)
+    moved = np.abs(lengths / lengths0 - 1) > 1e-6
+    assert moved.tolist() == list(mask)
+    assert abs(lengths[0] - lengths[1]) < 1e-9
+    assert np.abs(cell - np.diag(np.diag(cell))).max() < 1e-9
+    end = r.atoms
+    assert len(find_symmetry(end.cell.array, end.positions, end.numbers, 1e-7)[0]) == order
+
+
 def test_npt_keeps_fixed_atoms_in_the_frame_of_the_cell():
     at = tetragonal_argon()
     fixed = [0, 5]
@@ -482,12 +516,12 @@ def test_barostat_refusals():
             ensemble=NPT(Bussi(), LangevinPiston(anisotropic=True)),
             constraints=[FixSymmetry()],
         ).run(at, steps=1)
-    with pytest.raises(NotImplementedError, match="FixSymmetry"):
+    with pytest.raises(ValueError, match="space group"):  # the 4-fold axis maps x onto y: the mask is not invariant
         MD(
             LJModel(),
-            ensemble=NPT(Bussi(), MaskedMTK(mask=(False, False, True))),
+            ensemble=NPT(Bussi(), MaskedMTK(mask=(True, False, False))),
             constraints=[FixSymmetry()],
-        ).run(at, steps=1)
+        ).run(tetragonal_two_atoms(), steps=1)
     # isotropic piston is fine
     MD(
         LJModel(),
@@ -521,7 +555,7 @@ def test_monte_carlo_barostat_rejects_constraints_before_evaluation():
         MD(
             "unused.tmace",
             ensemble=NPT(Bussi(), MonteCarloBarostat()),
-            constraints=[FixBondLengths([(0, 1)])],
+            constraints=[FixBondLengths([(0, 1)]), FixAtoms([2])],  # a cluster and a fixed atom (#514)
         ).run(tetragonal_argon(), steps=1)
 
 
