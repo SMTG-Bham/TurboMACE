@@ -65,6 +65,30 @@ def test_incomplete_probe_cannot_count_as_a_pass(tmp_path, monkeypatch, output):
     assert "expected 1 E+F+S" in rows[0]["reason"]
 
 
+def test_search_grows_requests_past_rounded_supercell_plateau(tmp_path, monkeypatch):
+    code, rows = run_search(tmp_path, monkeypatch, [{**OK, "atoms": n} for n in (2000, 2000, 8000)],
+                            "--max-atoms", "8000")
+    assert code == 0
+    assert [row["metric"]["atoms_requested"] for row in rows[:-1]] == [2000, 4000, 8000]
+    assert rows[-1]["metric"]["max_atoms"] == 8000
+
+
+@pytest.mark.parametrize("seconds", [float("nan"), 0., -0.1])
+def test_invalid_call_time_is_inconclusive(tmp_path, monkeypatch, seconds):
+    code, rows = run_search(tmp_path, monkeypatch, [{**OK, "call_s": [seconds]}])
+    assert code == 1
+    assert rows[0]["metric"]["ms_per_call"] is None
+    assert "call time" in rows[-1]["reason"]
+
+
+@pytest.mark.parametrize("extra", [("--growth", "1"), ("--growth", "nan"),
+                                  ("--known-ok", "3000", "--known-bad", "2000")])
+def test_capacity_rejects_invalid_search_settings(tmp_path, monkeypatch, extra):
+    monkeypatch.setattr(capacity, "run_probe", lambda *args: pytest.fail("launched worker"))
+    with pytest.raises(SystemExit):
+        capacity.main(["--package", "tm", "--out", str(tmp_path / "unused"), *extra])
+
+
 def test_capacity_requires_evaluations_with_stress(tmp_path, monkeypatch):
     args = ["--package", "mt", "--out", str(tmp_path / "unused")]
     monkeypatch.setattr(capacity, "run_probe", lambda *args: pytest.fail("launched worker"))

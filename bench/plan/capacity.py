@@ -91,9 +91,13 @@ def record(a, d, n_req):
     row = a.row
     status, reason = d["status"], d.get("reason", "")
     calls = d.get("call_s", [])
+    calls = calls if isinstance(calls, list) else []
     expected_calls = a.md_steps + 1 if a.md_steps else a.calls
     if status == "ok" and (len(calls) != expected_calls or d.get("outputs") != "efs"):
         status, reason = "failed", f"expected {expected_calls} E+F+S calls, got {len(calls)} with outputs {d.get('outputs')!r}"
+    valid_timings = all(type(t) in (int, float) and math.isfinite(t) and t > 0 for t in calls)
+    if status == "ok" and not valid_timings:
+        status, reason = "failed", "probe reported a nonfinite or nonpositive call time"
     md_seconds = d.get("md_wall_s")
     if status == "ok" and a.md_steps:
         if (d.get("md_steps") != a.md_steps or d.get("md_steps_completed") != a.md_steps
@@ -101,7 +105,7 @@ def record(a, d, n_req):
             status, reason = "failed", f"expected {a.md_steps} completed MD steps, got {d.get('md_steps_completed')!r}"
         elif not isinstance(md_seconds, (int, float)) or not math.isfinite(md_seconds) or md_seconds <= 0:
             status, reason = "failed", "missing or invalid MD wall time"
-    steady = calls[-1] if calls else None
+    steady = calls[-1] if calls and valid_timings else None
     n = d.get("atoms") or n_req
     result = {"row": row, "package": a.package, "model": a.model, "device": DEVICE, "precision": a.precision,
             "structure": a.structure, "atoms": n, "batch": 1, "outputs": d.get("outputs", "efs"), "scope": d.get("scope", "e2e"),
@@ -135,7 +139,7 @@ def bisect(a, emit):
     pa += ["--md-steps", str(a.md_steps)] if a.md_steps else ["--calls", str(a.calls)]
     if a.sx_kw:
         pa += ["--sx-kw", a.sx_kw]
-    ok_n, bad_n, n = a.known_ok, a.known_bad, a.start
+    ok_n, bad_n, n = a.known_ok, a.known_bad, min(a.start, a.max_atoms)
     seen = {x for x in (a.known_ok, a.known_bad) if x}
     if ok_n and bad_n:
         n = int((ok_n * bad_n) ** 0.5)
@@ -156,9 +160,12 @@ def bisect(a, emit):
         else:
             return ok_n, rec
         if bad_n is None:
-            if got >= a.max_atoms:
+            if max(n, got) >= a.max_atoms:
                 return ok_n, None
-            n = int(got * a.growth)
+            # A requested size can round down to the same supercell more than once.
+            # Advance the requests even when the actual size stays unchanged.
+            previous = max(n, got)
+            n = max(previous + 1, math.ceil(min(a.max_atoms, previous * a.growth)))
         else:
             if ok_n == 0:  # even the start size does not fit: shrink
                 if n <= 1000:
@@ -189,6 +196,14 @@ def main(argv=None):
     ap.add_argument("--known-bad", type=int, default=None, help="resume: smallest size that exhausted memory")
     ap.add_argument("--out", required=True)
     a = ap.parse_args(argv)
+    if a.start <= 0 or a.max_atoms <= 0 or a.known_ok < 0:
+        ap.error("start and max-atoms must be positive, and known-ok must be nonnegative")
+    if a.known_bad is not None and a.known_bad <= a.known_ok:
+        ap.error("known-bad must exceed known-ok")
+    if not math.isfinite(a.growth) or a.growth <= 1:
+        ap.error("growth must be finite and greater than one")
+    if not math.isfinite(a.tol) or a.tol < 0:
+        ap.error("tol must be finite and nonnegative")
     if not a.package.startswith("tm") and os.environ.get("PROBE_NOSTRESS"):
         ap.error("capacity requires stress; unset PROBE_NOSTRESS")
 

@@ -727,6 +727,9 @@ and one-based during integration. Failures outside the trajectory have no step n
 atom-steps/s measurement includes integration and validation after the initial evaluation.
 `ms_per_call` measures the final E/F/S evaluation. Use bounds from the same workload when resuming
 with `--known-ok` or `--known-bad`. The default capacity workload remains three jittered calls.
+As the search grows, it advances the requested size even when two requests map to the same supercell.
+If the search reaches `--max-atoms` before finding an allocation failure, the largest measured size is a
+lower bound on capacity.
 
 The simulation benchmarks use `MD(model, ...).run(structures, ...)` and
 `Relaxation(model, ...).run(structures, ...)`; their CLI options are unchanged. Configuration settings belong
