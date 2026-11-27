@@ -169,8 +169,12 @@ def resolve_pbc(atoms, label="structure") -> bool:
     if not periodic and atoms.pbc.any():
         raise ValueError(f"{label} is periodic along some directions only; path-integral runs support "
                          "isolated or fully periodic structures")
-    if periodic and abs(np.linalg.det(atoms.cell.array)) < 1e-12:
-        raise ValueError(f"{label} is periodic with a singular cell")
+    if periodic:
+        if not np.isfinite(atoms.cell.array).all():
+            raise ValueError(f"{label} is periodic with non-finite cell vectors")
+        volume = abs(np.linalg.det(atoms.cell.array))
+        if not np.isfinite(volume) or volume < 1e-12:
+            raise ValueError(f"{label} is periodic with a singular cell or non-finite volume")
     return periodic
 
 
