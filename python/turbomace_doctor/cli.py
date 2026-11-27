@@ -1,0 +1,277 @@
+"""The ``turbomace`` command: ``version``, ``doctor`` and ``bench`` (#556).
+
+``version`` and the first half of ``doctor`` use only the standard library (see :mod:`turbomace_doctor.info`), so
+they work when ``import turbomace`` fails. The probes that load the extension each run in a subprocess.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+import time
+from typing import Any, Dict, List, Optional
+
+from . import info
+
+DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
+OK, WARN, FAIL, SKIP = "ok", "warn", "fail", "skip"
+
+
+def _probe(args: List[str], timeout: float) -> Dict[str, Any]:
+    """Run ``python -m turbomace_doctor._probe ...`` and return its JSON (or an error record)."""
+    try:
+        r = subprocess.run([sys.executable, "-m", "turbomace_doctor._probe", *args], capture_output=True, text=True,
+                           timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return {"error": f"timed out after {timeout:.0f} s"}
+    except OSError as e:
+        return {"error": str(e)}
+    lines = [l for l in r.stdout.splitlines() if l.startswith("{")]
+    if r.returncode != 0 or not lines:
+        tail = (r.stderr or r.stdout).strip().splitlines()[-6:]
+        return {"error": f"the probe exited with code {r.returncode}", "trace": "\n".join(tail)}
+    try:
+        return json.loads(lines[-1])
+    except ValueError:
+        return {"error": "the probe printed no JSON", "trace": r.stdout[-500:]}
+
+
+def _tolerances(precision: str):
+    return (1e-6, 1e-5) if precision == "fp64" else (2e-4, 2e-3)  # energy (relative), forces (relative to the largest)
+
+
+def _compare(res: Dict[str, Any], ref_e: float, ref_f, precision: str):
+    import numpy as np  # numpy is a hard dependency of turbomace
+
+    te, tf = _tolerances(precision)
+    f = np.asarray(res["forces"], dtype=np.float64)
+    rf = np.asarray(ref_f, dtype=np.float64)
+    de = abs(res["energy"] - ref_e) / max(1.0, abs(ref_e))
+    df = float(np.abs(f - rf).max()) / max(1.0, float(np.abs(rf).max()))
+    return de, df, de <= te and df <= tf
+
+
+def run_doctor(smoke: bool = True, timeout: float = 180.0) -> Dict[str, Any]:
+    """Collect everything and return the report (``ok`` false if any check failed)."""
+    checks: List[Dict[str, str]] = []
+
+    def check(name: str, status: str, detail: str = "") -> None:
+        checks.append({"name": name, "status": status, "detail": detail})
+
+    prov = info.provenance()
+    report: Dict[str, Any] = {"provenance": prov, "cpu": info.cpu(), "gpus": info.gpus(),
+                              "packages": info.python_packages(), "environment": info.environment_variables()}
+    if not prov.get("installed"):
+        check("install", FAIL, "the turbomace package is not installed in this Python")
+        report.update(checks=checks, ok=False)
+        return report
+    check("install", OK, f"turbomace {prov.get('version')} at {prov['package_dir']}")
+    for w in prov.get("warnings", []):
+        check("consistency", WARN, w)
+    if not prov.get("warnings"):
+        check("consistency", OK, "extension files and package agree")
+
+    ext = _probe(["ext"], timeout)
+    report["extension"] = ext
+    if "error" in ext:
+        check("import", FAIL, ext["error"] + ("\n" + ext["trace"] if ext.get("trace") else ""))
+        report.update(checks=checks, ok=False)
+        return report
+    check("import", OK, f"turbomace {ext['version']}, CPU module {ext['cpu_module']} ({ext['cpu_isa']})")
+    built = ext["cpu_modules_built"]
+    cpu = report["cpu"]
+    best = "v4" if cpu.get("x86_64_v4") else "v3" if cpu.get("x86_64_v3") else "base"
+    if cpu.get("x86_64_v3") is not None:
+        status = OK if ext["cpu_isa"] == best or ("_core_" + best) not in built else WARN
+        check("cpu isa", status, f"modules built: {', '.join(built)}; this CPU supports {best}; using {ext['cpu_isa']}"
+              + ("" if status == OK else " (TM_ISA forces a choice)"))
+    blas = ext["blas"]
+    check("blas", OK if blas.get("name") else WARN,
+          f"{blas.get('name') or 'not identified'} {blas.get('version') or ''} {blas.get('path') or ''}".strip())
+    omp = prov.get("build", {}) and prov["build"].get("openmp")
+    check("openmp", OK if omp or ext["num_threads"] > 1 else WARN,
+          f"{ext['num_threads']} thread(s) by default" + ("" if omp else "; built without OpenMP"))
+    check("dispersion", OK if ext["has_host_dispersion"] else WARN,
+          "host D3/D4 built" if ext["has_host_dispersion"] else "dispersion not built (TURBOMACE_DISPERSION=OFF)")
+    gpu = report["gpus"]
+    if ext["has_cuda"]:
+        dev = gpu["devices"]
+        check("cuda build", OK, "built with CUDA " + str((prov.get("build") or {}).get("cuda_toolkit", "")))
+        if dev:
+            check("cuda device", OK, "; ".join(f"{d['name']} (driver {d['driver']}, {d['memory']}, "
+                                               f"cc {d['compute_capability']})" for d in dev))
+        else:
+            check("cuda device", WARN, gpu.get("error") or "no NVIDIA GPU found (nvidia-smi missing or empty)")
+        nv = ext.get("nvrtc_library")
+        check("nvrtc", OK if nv and "unavailable" not in str(nv) else WARN,
+              f"library: {nv or 'not loaded until the first CUDA call (or none found: generic kernels)'}; "
+              f"kernel cache: {ext.get('kernel_cache_dir') or 'disabled'}")
+    else:
+        check("cuda build", SKIP, "this installation has no CUDA backend")
+    if ext["has_metal"]:
+        check("metal build", OK, "built with Metal")
+    check("hip", SKIP if not ext["hip_module"] else OK,
+          "experimental HIP module present" if ext["hip_module"] else "no HIP module (opt-in build)")
+
+    smokes: List[Dict[str, Any]] = []
+    report["smoke"] = smokes
+    if smoke:
+        ref_path = os.path.join(DATA, "doctor.json")
+        if not os.path.exists(ref_path):
+            check("smoke", SKIP, "the smoke-test model is not in this installation")
+        else:
+            with open(ref_path) as f:
+                case = json.load(f)
+            cpu64 = _probe(["smoke", "cpu", "fp64"], timeout)
+            smokes.append(dict(device="cpu", precision="fp64", **cpu64))
+            if cpu64.get("status") != "ran":
+                check("smoke cpu fp64", FAIL, cpu64.get("error", cpu64.get("detail", "did not run")))
+            else:
+                de, df, good = _compare(cpu64, case["energy"], case["forces"], "fp64")
+                check("smoke cpu fp64", OK if good else FAIL,
+                      f"against the stored mace-torch result: energy {de:.1e} (relative), forces {df:.1e}; "
+                      f"first call {cpu64['first_call_s']:.2f} s, second {cpu64['second_call_s'] * 1e3:.1f} ms")
+                targets = [("cpu", "fp32")]
+                if ext["has_cuda"]:
+                    targets += [("cuda", "fp64"), ("cuda", "fp32")]
+                if ext["has_metal"]:
+                    targets += [("metal", "fp32")]
+                for dev, prec in targets:
+                    r = _probe(["smoke", dev, prec], timeout)
+                    smokes.append(dict(device=dev, precision=prec, **r))
+                    name = f"smoke {dev} {prec}"
+                    if r.get("status") != "ran":
+                        no_device = dev == "cuda" and not gpu["devices"]
+                        check(name, WARN if no_device else FAIL, r.get("error", r.get("detail", "did not run")))
+                        continue
+                    de, df, good = _compare(r, cpu64["energy"], cpu64["forces"], prec)
+                    check(name, OK if good else FAIL,
+                          f"against the CPU fp64 result: energy {de:.1e}, forces {df:.1e}; first call "
+                          f"{r['first_call_s']:.2f} s, second {r['second_call_s'] * 1e3:.1f} ms"
+                          + ("" if r.get("repeatable") else "; two calls gave different forces"))
+    report["checks"] = checks
+    report["ok"] = not any(c["status"] == FAIL for c in checks)
+    return report
+
+
+def format_report(rep: Dict[str, Any]) -> str:
+    lines = [info.describe(rep["provenance"]), ""]
+    cpu = rep["cpu"]
+    lines.append(f"CPU: {cpu.get('model', cpu.get('machine'))}, {cpu.get('cores')} logical cores")
+    for d in rep["gpus"].get("devices", []):
+        lines.append(f"GPU: {d['name']}, driver {d['driver']}, {d['memory']}, compute capability {d['compute_capability']}")
+    pk = ", ".join(f"{k} {v}" for k, v in rep["packages"].items() if v)
+    lines.append("packages: " + (pk or "none of the optional ones"))
+    if rep["environment"]:
+        lines.append("environment: " + " ".join(f"{k}={v}" for k, v in sorted(rep["environment"].items())
+                                                if k not in ("LD_LIBRARY_PATH", "PYTHONPATH")))
+    lines.append("")
+    mark = {OK: "ok  ", WARN: "WARN", FAIL: "FAIL", SKIP: "skip"}
+    for c in rep["checks"]:
+        first, *rest = (c["detail"] or "").splitlines() or [""]
+        lines.append(f"[{mark[c['status']]}] {c['name']}: {first}")
+        lines.extend("       " + r for r in rest)
+    lines.append("")
+    lines.append("all checks passed" if rep["ok"] else "some checks FAILED (run `turbomace doctor --json` for a bug report)")
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------------------------------- bench
+def _srtio3(n: int):
+    """A rattled n x n x n SrTiO3 perovskite supercell (a = 3.905 A): numbers, positions, cell."""
+    import numpy as np
+
+    a = 3.905
+    basis = [(38, (0, 0, 0)), (22, (.5, .5, .5)), (8, (.5, .5, 0)), (8, (.5, 0, .5)), (8, (0, .5, .5))]
+    nums, pos = [], []
+    for i in range(n):
+        for j in range(n):
+            for k in range(n):
+                for z, f in basis:
+                    nums.append(z)
+                    pos.append((np.array([i, j, k]) + np.array(f)) * a)
+    rng = np.random.default_rng(1)
+    pos = np.array(pos) + rng.normal(scale=0.02, size=(len(pos), 3))
+    return np.array(nums), pos, np.eye(3) * a * n
+
+
+def run_bench(model: str, cells: int, device: str, precision: str, repeats: int) -> Dict[str, Any]:
+    import numpy as np
+
+    from turbomace import load
+    from turbomace.neighbors import build_graph
+
+    from ._probe import _Atoms
+
+    if device == "auto":
+        from turbomace import _core
+
+        device = "cuda" if _core.has_cuda and info.gpus()["devices"] else "metal" if _core.has_metal else "cpu"
+    if model.endswith(".model"):
+        raise SystemExit("turbomace bench takes a .tmace file; export the mace-torch checkpoint first: "
+                         "turbomace-export MODEL.model -o MODEL.tmace")
+    tm = load(model, device=device, precision=precision)
+    nums, pos, cell = _srtio3(cells)
+    at = _Atoms(nums, pos, cell, [True] * 3)
+    try:
+        g, _c, _p = build_graph([at], tm.r_max, tm.species_of)
+    except Exception as e:  # noqa: BLE001
+        raise SystemExit(f"the model does not cover Sr, Ti and O: {e}")
+    tm.compute_graph(g, forces=True, virial=True)  # warm up: spline tables, kernels
+    times = []
+    for _ in range(max(1, repeats)):
+        t = time.perf_counter()
+        res = tm.compute_graph(g, forces=True, virial=True)
+        times.append(time.perf_counter() - t)
+    t_nl = []
+    for _ in range(max(1, repeats)):
+        t = time.perf_counter()
+        build_graph([at], tm.r_max, tm.species_of)
+        t_nl.append(time.perf_counter() - t)
+    return {"case": f"SrTiO3 {cells}x{cells}x{cells}", "atoms": len(at), "edges": int(g.sender.size), "device": device,
+            "precision": precision, "engine_ms": 1e3 * float(np.median(times)), "engine_ms_min": 1e3 * min(times),
+            "neighbour_list_ms": 1e3 * float(np.median(t_nl)), "energy": float(np.sum(res["energy"])),
+            "repeats": len(times)}
+
+
+# ---------------------------------------------------------------------------------------------------- main
+def main(argv: Optional[List[str]] = None) -> int:
+    p = argparse.ArgumentParser(prog="turbomace", description="Diagnostics for a TurboMACE installation.")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    v = sub.add_parser("version", help="version, source commit and build options (works without loading the extension)")
+    v.add_argument("--json", action="store_true", help="machine-readable output")
+    d = sub.add_parser("doctor", help="check the installation: backends, devices, runtimes and a parity smoke test")
+    d.add_argument("--json", action="store_true", help="machine-readable output, for bug reports")
+    d.add_argument("--no-smoke", action="store_true", help="skip the smoke tests (do not load the extension)")
+    d.add_argument("--timeout", type=float, default=180.0, help="seconds allowed to each probe (default 180)")
+    b = sub.add_parser("bench", help="time the engine on a SrTiO3 supercell with a model you provide")
+    b.add_argument("model", help="a .tmace file (MACE-OMAT-0 medium for comparable numbers)")
+    b.add_argument("--cells", type=int, default=4, help="supercell repeats per direction (default 4: 320 atoms)")
+    b.add_argument("--device", default="auto", choices=["auto", "cpu", "cuda", "metal"])
+    b.add_argument("--precision", default="fp32", choices=["fp32", "fp64"])
+    b.add_argument("--repeats", type=int, default=10)
+    b.add_argument("--json", action="store_true")
+    a = p.parse_args(argv)
+    if a.cmd == "version":
+        prov = info.provenance()
+        print(json.dumps(prov, indent=2) if a.json else info.describe(prov))
+        return 0 if prov.get("installed") else 1
+    if a.cmd == "doctor":
+        rep = run_doctor(smoke=not a.no_smoke, timeout=a.timeout)
+        print(json.dumps(rep, indent=2) if a.json else format_report(rep))
+        return 0 if rep["ok"] else 1
+    res = run_bench(a.model, a.cells, a.device, a.precision, a.repeats)
+    if a.json:
+        print(json.dumps(res, indent=2))
+    else:
+        print(f"{res['case']}: {res['atoms']} atoms, {res['edges']} edges, {res['device']} {res['precision']}: "
+              f"engine {res['engine_ms']:.2f} ms per call (best {res['engine_ms_min']:.2f}), neighbour list "
+              f"{res['neighbour_list_ms']:.2f} ms, median of {res['repeats']}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

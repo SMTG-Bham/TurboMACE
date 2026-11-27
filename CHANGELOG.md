@@ -1,5 +1,15 @@
 # Changelog
 
+Unreleased (#556): the `turbomace` command (package `turbomace_doctor`, which never imports the extension). `turbomace
+version` prints the version, the source commit, the dirty flag and the build options of the installed extension; CMake
+compiles them into every extension file as a marker string (also `turbomace._core.build_info_json`), so a stale or
+broken environment where `import turbomace` fails can still be identified, and mixed or outdated builds are flagged.
+`turbomace doctor [--json] [--no-smoke]` lists the backends built and found, CPU instruction-set module, device and
+driver, BLAS, OpenMP threads, dispersion, the NVRTC library and kernel-cache directory, and runs a smoke test per backend
+(a bundled seeded model, CPU float64 against a stored mace-torch result, the other backends against it), exit code 1 on a
+failed check. `turbomace bench MODEL.tmace` times the engine on a SrTiO3 supercell. CUDA wheels, PyPI publishing and a
+GPU-wheel installer are not part of this (open on the issue). No `TM_*` switches; the engines are unchanged.
+
 Unreleased (#554): polar models in LAMMPS `pair_style turbomace` on the CPU and Metal, in open and slab boxes, and with an
 external field. New keyword `efield EX EY EZ` (V/Angstrom, as `compute` takes it) for polar models. The box's boundary
 flags go to the model as `pbc`: `boundary f f f`, `p p f` and any run with a field run on one rank on CUDA and the CPU

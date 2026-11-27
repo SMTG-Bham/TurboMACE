@@ -31,7 +31,26 @@ The batched drivers (`turbomace.relax`, `turbomace.md`) also need PyTorch, which
 the `export` and `torchsim` extras install. Use `pip install -e .` instead of `pip install .` if you
 want to edit the Python code.
 
-Check what was built:
+Check what was built and that it works (#556):
+
+```bash
+turbomace version          # version, source commit, build options: reads the files, does not import the extension
+turbomace doctor           # backends, devices, BLAS and OpenMP, NVRTC cache, and a parity smoke test per backend
+turbomace doctor --json    # the same as JSON, for a bug report
+```
+
+`turbomace version` prints the commit the extension was built from, whether the tracked files had uncommitted changes
+at configure time (`with uncommitted changes`; an edit made after the last CMake configure is not seen), and the build
+options (CUDA toolkit and architectures, Metal, HIP, OpenMP, dispersion, the CPU modules, the BLAS it was built
+against). It works when `import turbomace` fails, and warns when the extension files disagree with each other or with
+the Python sources (a stale build). `turbomace doctor` also loads the extension, in a subprocess per backend, and
+evaluates a small bundled model on each: the CPU in float64 against a stored mace-torch result, and the other backends
+and precisions against the CPU float64 result. It exits with 1 if a check fails; a missing GPU on a CUDA build is a
+warning, a GPU that gives a wrong answer is a failure. `turbomace bench MODEL.tmace` times the engine on a SrTiO3
+supercell with a model you give it (`--cells 4` is 320 atoms; use MACE-OMAT-0 medium for numbers comparable with
+{doc}`../performance`); it downloads nothing.
+
+The older one-liner still works:
 
 ```bash
 python -c "import turbomace, turbomace._core as c; print(turbomace.__version__, 'CUDA:', c.has_cuda, 'Metal:', c.has_metal)"

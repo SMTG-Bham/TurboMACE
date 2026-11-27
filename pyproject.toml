@@ -47,13 +47,14 @@ symmetry = ["moyopy>=0.4"]
 test = ["pytest", "ase>=3.23", "vesin>=0.3", "torch>=2.3", "mace-torch>=0.3.10"]
 
 [project.scripts]
+turbomace = "turbomace_doctor.cli:main"
 turbomace-export = "turbomace.export.cli:main"
 turbomace-ipi = "turbomace.ipi:main"
 
 [tool.scikit-build]
 minimum-version = "build-system.requires"
 cmake.build-type = "Release"
-wheel.packages = ["python/turbomace"]
+wheel.packages = ["python/turbomace", "python/turbomace_doctor"]
 build-dir = "build/{wheel_tag}"
 
 [tool.scikit-build.cmake.define]
@@ -82,6 +83,7 @@ test-command = [
     "python -c \"import turbomace._core as c; print(c.num_threads())\"",
     "turbomace-export --help",
     "turbomace-ipi --help",
+    "turbomace doctor",
 ]
 
 [tool.cibuildwheel.linux]

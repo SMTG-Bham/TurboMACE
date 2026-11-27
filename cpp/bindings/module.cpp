@@ -15,6 +15,14 @@
 #include "turbomace/tmace_reader.hpp"
 #ifdef TURBOMACE_HOST_DISPERSION
 #include "dispersion_binding.hpp"
+#include "turbomace_build_info.h"
+
+// Build provenance (#556): the string stays in the binary between its markers, where turbomace_doctor finds it
+// without importing the module (`used`: the compiler keeps it although nothing refers to the array).
+namespace {
+__attribute__((used)) const char tm_build_info_marker[] =
+    "TURBOMACE_BUILD_INFO_BEGIN" TM_BUILD_INFO_JSON "TURBOMACE_BUILD_INFO_END";
+}
 #endif
 
 using namespace turbomace;
@@ -398,6 +406,9 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
 #else
   m.attr("has_metal") = false;
 #endif
+  m.attr("build_info_json") = std::string(tm_build_info_marker + sizeof("TURBOMACE_BUILD_INFO_BEGIN") - 1,
+                                         sizeof(tm_build_info_marker) - sizeof("TURBOMACE_BUILD_INFO_BEGIN") -
+                                             sizeof("TURBOMACE_BUILD_INFO_END") + 1);
   m.def("num_threads", &tm_max_threads);
   // The calling thread's OpenMP count for the length of a `with` block (#505): turbomace.model runs the neighbour
   // search and the host dispersion of a model with `num_threads` set inside it, as the engine's ThreadScope does for
