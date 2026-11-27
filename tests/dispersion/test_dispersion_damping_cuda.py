@@ -26,7 +26,10 @@ def _system():
     Dispersion(model="d2", method="pbe", cutoff=CUT),
     Dispersion(model="d3", method="pbe", damping="zero", cutoff=CUT),
     Dispersion(model="d3", method="b3lyp", damping="zero", atm=True, cutoff=CUT),
-], ids=["d2", "d3-zero", "d3-zero-atm"])
+    Dispersion(model="d3", method="pbe", damping="zerom", cutoff=CUT),
+    Dispersion(model="d3", method="b2plyp", damping="zerom", atm=True, cutoff=CUT),
+    Dispersion(model="d3", method="pbe0", damping="bjm", atm=True, cutoff=CUT),
+], ids=["d2", "d3-zero", "d3-zero-atm", "d3m-zero", "d3m-zero-atm", "d3m-bj-atm"])
 @pytest.mark.parametrize("periodic", [True, False])
 def test_cuda_matches_the_host(config, periodic):
     numbers, positions, cell = _system()

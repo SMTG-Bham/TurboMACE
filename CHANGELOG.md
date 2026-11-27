@@ -1,5 +1,14 @@
 # Changelog
 
+Unreleased (#550): the D3M dampings of Smith et al. (2016), `Dispersion(model="d3", damping="zerom" | "bjm")`.
+`"zerom"` is D3M(0), the zero damping with the argument `r / (s_r,n R0) + beta R0` (a new `bet` parameter, kernels in
+C++ and CUDA); `"bjm"` is the rational damping with the D3M(BJ) parameters (the existing kernel, a new table). Both
+bundle b2plyp, b3lyp, b97d, blyp, bp86, lcwpbe, pbe and pbe0. The `beta` convention and the tables come from
+simple-dftd3 1.7.0 used as a black-box oracle (installed on the cluster for tests, nothing bundled): pinned energies,
+gradients and virials of three geometries for every zero, D3M(0) and D3M(BJ) parameter set, with and without ATM, are
+reproduced to 1e-10; the earlier hand-typed zero-damping table was verified against it (all eight functionals equal).
+Existing D3(BJ), D4 and zero-damping results are bit-identical; no new `TM_*` switch. This completes the open items of #550.
+
 Unreleased (#556): the `turbomace` command (package `turbomace_doctor`, which never imports the extension). `turbomace
 version` prints the version, the source commit, the dirty flag and the build options of the installed extension; CMake
 compiles them into every extension file as a marker string (also `turbomace._core.build_info_json`), so a stale or
