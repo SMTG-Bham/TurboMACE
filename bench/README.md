@@ -592,15 +592,16 @@ change that touches the arena, time the small cases over many fresh processes wi
 the #283 baseline (`baselines/icelake-cpu-controlled-2026-11/manifest.json`) was recorded before #297 and still lists
 the 40-atom cases.
 
-**Environment checks.** Every CPU worker records `environment_check` (and the report a `controlled` flag): threads
+**Environment checks.** Linux CPU workers record `environment_check` (and the report a `controlled` flag): threads
 above 1 with `OMP_PROC_BIND` unset or false, or `OMP_PLACES` unset; more threads than allowed CPUs; no
 restriction to part of the node (no `numactl`/`taskset`) for a case that needs less than half of it; and other
 processes using more than half a core, measured from the node's `/proc/stat` busy time minus the worker's own CPU
 time, over 0.5 s before the timed calls and over the timed calls themselves. (The 1-minute load average is recorded
-but does not decide: it still holds the previous case's threads when cases run back to back.) These are flags, not
-failures: `bench.suite run --require-controlled` fails the run, and `compare --require-controlled`,
-`REQUIRE_CONTROLLED=1` or `cpu_gate.py --require-controlled` make such a case incomparable. A report from a shared
-node is therefore recognisable as one.
+but does not decide: it still holds the previous case's threads when cases run back to back.) A controlled
+report needs successful pinning and load checks for every measured case, including every interleaved round.
+`bench.suite run --require-controlled` fails when that evidence is missing or a check reports a problem.
+`compare --require-controlled`, `REQUIRE_CONTROLLED=1` and `cpu_gate.py --require-controlled` make such cases
+incomparable. Ordinary comparisons remain available for historical reports and platforms without these checks.
 
 `TM_BENCH_ENGINE_ROOT` (the checkout whose git revision and build provenance are recorded) is how one harness
 measures two builds so that their reports carry the same runner hash; `TM_BENCH_VALIDATE=repeat` skips the accuracy
