@@ -1,0 +1,222 @@
+"""MACELES (latent Ewald summation) against mace-torch with the ``les`` package as the oracle (#544).
+
+The oracle needs mace-torch >= 0.3.17 (``mace.modules.extensions.MACELES``) and the ``les`` package (ChengUCB/les);
+without them the model-level tests skip, and the pinned kernel rows (``tests/fixtures/les/kernel.json``, written
+from ``les`` and checked here without it) still run. ``les`` is used as a black box: no code of it is copied.
+"""
+
+import json
+
+import numpy as np
+import pytest
+import torch
+
+from support.helpers import mace_batch, sample_structures
+
+from turbomace.export.mace_export import UnsupportedModelError, export_model
+from turbomace.program import Op, Program
+from turbomace.reference.executor import ReferenceExecutor, compute_atoms
+
+from pathlib import Path
+
+FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "les" / "kernel.json"
+
+
+def oracle_skip():
+    """None when the MACELES oracle runs, else the reason to skip."""
+    try:
+        import les  # noqa: F401
+        from mace.modules.extensions import MACELES  # noqa: F401
+    except ImportError as exc:
+        return f"MACELES oracle unavailable ({exc}); put les and mace-torch >= 0.3.17 on the path"
+    return None
+
+
+needs_oracle = pytest.mark.skipif(oracle_skip() is not None, reason=oracle_skip() or "")
+
+
+# ---------------------------------------------------------------------------------------------------- kernel rows
+
+
+def _kernel(row, strain=None):
+    """The reference executor's lr_les op on one system: per-atom energies, with autograd on ``pos`` and ``strain``."""
+    q = torch.tensor(row["q"], dtype=torch.float64)
+    pos = torch.tensor(row["positions"], dtype=torch.float64).requires_grad_(True)
+    cell = torch.tensor(row["cell"], dtype=torch.float64)
+    eps = torch.zeros(3, 3, dtype=torch.float64, requires_grad=True)
+    sym = 0.5 * (eps + eps.T)
+    p = pos + pos @ sym
+    c = cell + cell @ sym
+    ex = ReferenceExecutor(Program(meta={}, ops=[], tensors={}),
+                           systems={"cell": c[None], "pbc": np.array([[bool(np.any(row["cell"]))] * 3])})
+    op = Op("lr_les", ["q"], "e", dict(sigma=row["sigma"], dl=row["dl"], coulomb=row["coulomb"]), {})
+    per_atom = ex.op_lr_les(op, {"q": [q.reshape(-1, 1, 1)], "pos": p}, torch.zeros(len(q), dtype=torch.long), 1)
+    energy = per_atom.sum()
+    gpos, geps = torch.autograd.grad(energy, [pos, eps])
+    return per_atom.detach().numpy(), float(energy), gpos.numpy(), geps.numpy(), ex.aux
+
+
+ROWS = json.loads(FIXTURE.read_text())["rows"] if FIXTURE.is_file() else []
+
+
+@pytest.mark.parametrize("row", ROWS, ids=[r["name"] for r in ROWS])
+def test_kernel_matches_pinned_les_energies(row):
+    per_atom, energy, gpos, geps, aux = _kernel(row)
+    assert energy == pytest.approx(row["energy"], rel=1e-11, abs=1e-11)
+    np.testing.assert_allclose(gpos, row["grad_positions"], rtol=1e-9, atol=1e-10)
+    np.testing.assert_allclose(geps, row["grad_strain"], rtol=1e-9, atol=1e-9)
+    assert float(aux["les_energy"][0]) == pytest.approx(energy, rel=1e-13)
+
+
+# ---------------------------------------------------------------------------------------------------- the model
+
+
+def _model(**kw):
+    from turbomace._testing import make_les_model
+
+    old = torch.get_default_dtype()
+    torch.set_default_dtype(torch.float64)
+    try:
+        return make_les_model(**kw)
+    finally:
+        torch.set_default_dtype(old)
+
+
+def _oracle(model, atoms_list):
+    batch = mace_batch(model, atoms_list)
+    out = model(batch.to_dict(), compute_force=True, compute_stress=True, training=False)
+    cell = batch["cell"].numpy().reshape(-1, 3, 3)
+    return {
+        "energy": out["energy"].detach().numpy(), "forces": out["forces"].detach().numpy(),
+        "stress": out["stress"].detach().numpy().reshape(-1, 3, 3),
+        "les_energy": out["les_energy"].detach().numpy(), "latent_charges": out["latent_charges"].detach().numpy(),
+        "node_energy": out["node_energy"].detach().numpy(), "cell": cell,
+    }
+
+
+STRUCTURES = {"crystal": 0, "small_triclinic": 1, "molecule": 2}
+
+
+@needs_oracle
+@pytest.mark.parametrize("name", list(STRUCTURES))
+@pytest.mark.parametrize("args", [None, {"use_atomwise": False, "sigma": 1.4, "dl": 1.7, "output_scale": 0.2}],
+                         ids=["default", "sigma_dl_scale"])
+def test_matches_mace_torch(name, args):
+    model = _model(les_arguments=args)
+    atoms = sample_structures()[STRUCTURES[name]]
+    ref = _oracle(model, [atoms])
+    res = compute_atoms(export_model(model), [atoms])
+    np.testing.assert_allclose(res["latent_charges"], ref["latent_charges"], rtol=1e-10, atol=1e-12)
+    np.testing.assert_allclose(res["les_energy"], ref["les_energy"], rtol=1e-10, atol=1e-10)
+    np.testing.assert_allclose(res["energy"], ref["energy"], rtol=1e-11, atol=1e-10)
+    np.testing.assert_allclose(res["forces"], ref["forces"], rtol=1e-9, atol=1e-9)
+    if all(atoms.pbc):
+        np.testing.assert_allclose(res["stress"], ref["stress"], rtol=1e-8, atol=1e-9)
+    assert abs(float(ref["les_energy"][0])) > 1e-3, "the long-range energy must matter in this test"
+
+
+@needs_oracle
+def test_batch_of_periodic_and_open_structures():
+    model = _model()
+    atoms = sample_structures()
+    ref = _oracle(model, atoms)
+    res = compute_atoms(export_model(model), atoms)
+    np.testing.assert_allclose(res["energy"], ref["energy"], rtol=1e-11, atol=1e-10)
+    np.testing.assert_allclose(res["forces"], ref["forces"], rtol=1e-9, atol=1e-9)
+    np.testing.assert_allclose(res["latent_charges"], ref["latent_charges"], rtol=1e-10, atol=1e-12)
+    np.testing.assert_allclose(res["stress"][:2], ref["stress"][:2], rtol=1e-8, atol=1e-9)
+
+
+@needs_oracle
+@pytest.mark.parametrize("index", [0, 2])
+def test_rigid_motions_and_strain_finite_differences(index):
+    """Invariance under a rigid shift and rotation; the strain derivative of the energy is the stress."""
+    from ase.build import bulk  # noqa: F401
+
+    model = _model(seed=3)
+    program = export_model(model)
+    at = sample_structures()[index]
+    base = compute_atoms(program, [at])
+    shifted = at.copy()
+    shifted.translate([0.37, -0.21, 0.5])
+    assert float(compute_atoms(program, [shifted])["energy"][0]) == pytest.approx(float(base["energy"][0]), abs=1e-9)
+    if not any(at.pbc):  # a rotation of an open structure (the cell of a periodic one would turn with it)
+        turned = at.copy()
+        turned.rotate(37.0, (1.0, 2.0, 0.5), center=(0, 0, 0))
+        res = compute_atoms(program, [turned])
+        assert float(res["energy"][0]) == pytest.approx(float(base["energy"][0]), abs=1e-9)
+    if all(at.pbc):
+        h = 1e-5
+        vol = abs(np.linalg.det(at.cell.array))
+        fd = np.zeros((3, 3))
+        for a in range(3):
+            for b in range(3):
+                e = []
+                for sign in (1.0, -1.0):
+                    eps = np.zeros((3, 3))
+                    eps[a, b] = eps[b, a] = sign * h * (0.5 if a != b else 1.0)
+                    s = at.copy()
+                    s.set_cell(at.cell.array @ (np.eye(3) + eps), scale_atoms=True)
+                    e.append(float(compute_atoms(program, [s], compute_stress=False)["energy"][0]))
+                fd[a, b] = (e[0] - e[1]) / (2 * h) / vol
+        np.testing.assert_allclose(base["stress"][0], fd, rtol=1e-5, atol=1e-8)
+
+
+@needs_oracle
+def test_forces_by_finite_differences_and_per_atom_split():
+    model = _model(seed=5)
+    program = export_model(model)
+    at = sample_structures()[0]
+    res = compute_atoms(program, [at])
+    h = 1e-5
+    for atom, axis in ((0, 0), (3, 2)):
+        e = []
+        for sign in (1.0, -1.0):
+            moved = at.copy()
+            moved.positions[atom, axis] += sign * h
+            e.append(float(compute_atoms(program, [moved])["energy"][0]))
+        assert -(e[0] - e[1]) / (2 * h) == pytest.approx(res["forces"][atom, axis], rel=1e-6, abs=1e-8)
+
+
+@needs_oracle
+@pytest.mark.parametrize("option,message", [
+    ({"use_atomwise": False, "use_dipole": True}, "latent dipoles"),
+    ({"use_atomwise": False, "use_quad": True}, "latent quadrupoles"),
+    ({"use_atomwise": False, "use_induced_charge": True}, "induced charges"),
+    ({"use_atomwise": False, "use_induced_dipole": True}, "induced dipoles"),
+])
+def test_extended_options_are_refused_by_name(option, message):
+    model = _model(les_arguments=option)
+    with pytest.raises(UnsupportedModelError, match=message):
+        export_model(model)
+
+
+@needs_oracle
+def test_program_roundtrip_and_native_engines_refuse(tmp_path):
+    from turbomace import load
+
+    model = _model()
+    program = export_model(model)
+    meta = program.meta["les"]
+    assert meta["sigma"] == 1.0 and meta["dl"] == 2.0 and meta["output_scale"] == 0.1
+    assert meta["coulomb"] == pytest.approx(14.399638969205085, rel=1e-12)
+    program.save(str(tmp_path / "m.tmace"))
+    again = Program.load(str(tmp_path / "m.tmace"))
+    assert again.meta["les"] == meta
+    at = sample_structures()[0]
+    np.testing.assert_allclose(compute_atoms(again, [at])["energy"], compute_atoms(program, [at])["energy"], rtol=1e-13)
+    with pytest.raises(NotImplementedError, match="MACELES"):
+        load(program)
+
+
+def test_partially_periodic_systems_are_refused():
+    row = {"q": [0.3, -0.3], "positions": [[0, 0, 0], [1, 0, 0]], "cell": [[5, 0, 0], [0, 5, 0], [0, 0, 5]],
+           "sigma": 1.0, "dl": 2.0, "coulomb": 14.4}
+    q = torch.tensor(row["q"], dtype=torch.float64).reshape(-1, 1, 1)
+    ex = ReferenceExecutor(Program(meta={}, ops=[], tensors={}),
+                           systems={"cell": torch.tensor([row["cell"]], dtype=torch.float64),
+                                    "pbc": np.array([[True, True, False]])})
+    op = Op("lr_les", ["q"], "e", dict(sigma=1.0, dl=2.0, coulomb=14.4), {})
+    with pytest.raises(ValueError, match="partially periodic"):
+        ex.op_lr_les(op, {"q": [q], "pos": torch.tensor(row["positions"], dtype=torch.float64)},
+                     torch.zeros(2, dtype=torch.long), 1)

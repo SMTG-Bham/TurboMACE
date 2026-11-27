@@ -72,6 +72,13 @@ FEATURES = (
         hip=_c("no", "not in the HIP build; loading a polar model raises `ValueError` naming the first polar op (#355)",
                _src("build_tools/hip_transpile.py", "polar (long-range) models are not supported by the HIP backend")),
         metal=_c("yes", "the six polar ops run on the host in fp64, synchronising the GPU before each"))),
+    dict(id="maceles", group="model", label="MACELES models (latent Ewald long-range energy, monopole charges)", cells=dict(
+        cpu=_c("partial", "exported, and evaluated on the reference executor only (`turbomace.reference.compute_atoms`: "
+                          "energy, forces, stress, latent charges; float64, much slower than the engines); `load` raises "
+                          "`NotImplementedError` (#544)"),
+        **{b: _c("no", "no native latent Ewald op yet: `load` raises `NotImplementedError` (#544)",
+                 _src(_M, "MACELES programs run on the reference executor only"))
+           for b in ("cuda", "hip", "metal")})),
     dict(id="sum_model", group="model", label="Sum of independent potentials (compute, MD, relaxation)", cells=dict(
         cpu=_c("yes"), cuda=_c("yes", "single device"),
         hip=_c("no", "CPU and CUDA only", _src("python/turbomace/composition.py", "SumModel supports CPU and CUDA")),
@@ -86,8 +93,8 @@ FEATURES = (
                _src("python/turbomace/_hip_torch.py", "HIP resident dispersion is not implemented")),
         metal=_c("yes", "host fp64 correction, also for `mps` tensors"))),
     dict(id="export_limits", group="model",
-         label="Models outside the exporter's set: harmonics above l = 6, classes other than MACE, ScaleShiftMACE and "
-               "PolarMACE, polar multipoles above l = 1, splined GTO integrals", cells={
+         label="Models outside the exporter's set: harmonics above l = 6, classes other than MACE, ScaleShiftMACE, MACELES "
+               "and PolarMACE, polar multipoles above l = 1, splined GTO integrals", cells={
              b: _c("no", "the exporter raises", _src("python/turbomace/export/polar.py",
                                                     "splined GTO radial integrals are not supported"))
              for b in BACKENDS}),

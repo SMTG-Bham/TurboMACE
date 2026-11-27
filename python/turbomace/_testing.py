@@ -158,6 +158,58 @@ def make_polar_model(
     return model.double().eval()
 
 
+def make_les_model(
+    *,
+    block="RealAgnosticResidualInteractionBlock",
+    hidden="16x0e+16x1o",
+    max_ell=2,
+    correlation=2,
+    num_interactions=2,
+    zs=(1, 6, 8),
+    r_max=4.0,
+    readout="NonLinearReadoutBlock",
+    les_arguments=None,
+    seed=0,
+    heads=None,
+    charge_scale=3.0,
+):
+    """A seeded synthetic mace-torch ``MACELES`` (needs the ``les`` package and a mace-torch with ``MACELES``,
+    0.3.17 or later); every parameter is randomised as in :func:`make_model`.
+
+    ``les_arguments`` is mace-torch's dictionary (``{"use_atomwise": False}`` by default; ``sigma``, ``dl``,
+    ``output_scale`` ...). The latent-charge readouts are scaled by ``charge_scale`` so that the long-range energy is
+    well above rounding.
+    """
+    import numpy as np
+    import torch
+    from e3nn import o3
+    from mace import modules
+    from mace.modules import blocks
+    from mace.modules.extensions import MACELES
+
+    torch.manual_seed(seed)
+    cls = getattr(modules, block) if hasattr(modules, block) else getattr(blocks, block)
+    n_heads = len(heads) if heads else 1
+    kw = dict(
+        r_max=r_max, num_bessel=6, num_polynomial_cutoff=5, max_ell=max_ell, interaction_cls=cls,
+        interaction_cls_first=cls, num_interactions=num_interactions, num_elements=len(zs),
+        hidden_irreps=o3.Irreps(hidden), MLP_irreps=o3.Irreps("8x0e"),
+        atomic_energies=np.random.default_rng(seed).normal(size=(n_heads, len(zs)) if heads else len(zs)),
+        avg_num_neighbors=7.3, atomic_numbers=list(zs), correlation=correlation, gate=torch.nn.functional.silu,
+        radial_MLP=[16, 16], readout_cls=getattr(blocks, readout), heads=heads,
+        atomic_inter_scale=[1.3 + 0.1 * i for i in range(n_heads)] if heads else 1.3,
+        atomic_inter_shift=[-0.2 + 0.05 * i for i in range(n_heads)] if heads else -0.2,
+    )
+    model = MACELES(les_arguments=dict(les_arguments or {"use_atomwise": False}), **kw)
+    with torch.no_grad():
+        for p in model.parameters():
+            p.add_(0.3 * torch.randn_like(p))
+        for ro in model.les_readouts:
+            for p in ro.parameters():
+                p.mul_(charge_scale)
+    return model.double().eval()
+
+
 def bulk_structures(n_atoms: int, count: int, atomic_numbers, seed: int = 1, rattle: float = 0.05):
     """``count`` rattled diamond-cubic cells of about ``n_atoms`` atoms with up to three elements."""
     import numpy as np

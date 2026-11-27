@@ -111,7 +111,7 @@ so export a copy if you still want to train it. You can pass the returned
 
 | Feature | Supported |
 | --- | --- |
-| Model classes | `MACE`, `ScaleShiftMACE`, `PolarMACE` (MACE-POLAR, long-range electrostatics: {doc}`polar`; exporting needs graph_longrange) |
+| Model classes | `MACE`, `ScaleShiftMACE`, `MACELES` (latent Ewald summation, monopole charges: {doc}`maceles`; exporting needs the `les` package), `PolarMACE` (MACE-POLAR, long-range electrostatics: {doc}`polar`; exporting needs graph_longrange) |
 | Interaction blocks | `RealAgnosticInteractionBlock`, `RealAgnosticResidualInteractionBlock`, the density-normalised variants (`RealAgnosticDensity...`, as in MACE-MPA-0), `RealAgnosticResidualNonLinearInteractionBlock`, `RealAgnosticAttResidualInteractionBlock` |
 | Radial bases | Bessel, Gaussian, Chebyshev |
 | Distance transforms | none, Agnesi, Soft |
