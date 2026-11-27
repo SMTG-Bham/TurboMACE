@@ -78,12 +78,20 @@ def _export_metatrain(model):
     if extras:
         raise UnsupportedModelError(f"unsupported metatrain inputs {sorted(extras)!r}")
     raw = model.mace_model
-    if model.loaded_mace or type(raw).__name__ != "MACE" or len(raw.heads) != 1:
-        raise UnsupportedModelError(f"pretrained metatrain MACE backbones with heads {raw.heads!r} "
-                                    "are unsupported")
-    for name in ("pair_repulsion", "use_embedding_readout"):
-        if model.hypers[name]:
-            raise UnsupportedModelError(f"unsupported metatrain MACE contribution {name!r}")
+    if type(raw).__name__ not in ("MACE", "ScaleShiftMACE"):
+        raise UnsupportedModelError(f"unsupported metatrain backbone {type(raw).__name__!r}")
+    if not 0 <= model.mace_head_index < len(raw.heads):
+        raise UnsupportedModelError(f"invalid metatrain backbone head index {model.mace_head_index} "
+                                    f"for {raw.heads!r}")
+    # A pretrained backbone can carry these modules independently of the options
+    # used to construct a new backbone in metatrain.
+    if model.hypers["pair_repulsion"] or hasattr(raw, "pair_repulsion"):
+        raise UnsupportedModelError("unsupported metatrain MACE contribution 'pair_repulsion'")
+    if model.hypers["use_embedding_readout"] or hasattr(raw, "embedding_readout"):
+        raise UnsupportedModelError("unsupported metatrain MACE contribution 'embedding_readout'")
+    if hasattr(raw, "joint_embedding"):
+        inputs = list(getattr(raw, "embedding_specs", None) or {})
+        raise UnsupportedModelError(f"unsupported metatrain MACE joint_embedding inputs {inputs!r}")
     for additive in model.additive_models:
         if type(additive) is not CompositionModel:
             raise UnsupportedModelError(f"unsupported metatrain additive model {type(additive).__name__!r}")
@@ -115,9 +123,15 @@ def _export_metatrain(model):
     for additive in model.additive_models:
         baselines += system_values(additive(systems, outputs))
 
-    program = export_model(raw)
+    # metatrain maps one pretrained readout to energy. A backbone with several
+    # heads must export this readout alone, even when it is not the default.
+    program = export_model(raw, head=raw.heads[model.mace_head_index])
     program.meta.update(head="energy", heads=["energy"])
     energy = program.ops[-1]
+    if (energy.attrs["scale"] != 1 or energy.attrs["shift"] != 0
+            or np.any(program.tensors[energy.params["e0"]])):
+        raise UnsupportedModelError("metatrain backbone contains internal energy offsets or scaling "
+                                    "in addition to its external calibration")
     energy.attrs["scale"] = float(scales[0])
     program.tensors[energy.params["e0"]] = baselines
     return program

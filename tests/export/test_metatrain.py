@@ -1,4 +1,4 @@
-"""A three-step metatrain fit and its exported metatomic oracle (#548)."""
+"""Metatrain checkpoints and their exported metatomic oracles (#548)."""
 
 import subprocess
 import sys
@@ -44,10 +44,28 @@ def checkpoint(tmp_path_factory):
     # composition/scaler pre-fits select their own DataLoader worker count.
     train = dedent("""
         import multiprocessing
+        from pathlib import Path
+        import torch
         from metatrain.cli.train import train_model
         from omegaconf import OmegaConf
+        from turbomace._testing import make_model
         multiprocessing.cpu_count = lambda: 1
         train_model(OmegaConf.load("options.yaml"), output="model.pt")
+
+        # metatrain's foundation export recipe wraps the existing model with zero epochs.
+        # The second readout has different weights, offsets and scale from the first.
+        torch.set_default_dtype(torch.float64)
+        backbone = make_model(hidden="4x0e + 4x1o", mlp="4x0e", max_ell=1, r_max=3.0,
+                              num_interactions=2, correlation=2, zs=(1, 6, 8), heads=["base", "custom"])
+        torch.save(backbone, "backbone.model")
+        options = OmegaConf.load("options.yaml")
+        options.architecture.model = {"mace_model": "backbone.model", "mace_head_name": "custom",
+                                      "mace_head_target": "energy"}
+        options.architecture.training.num_epochs = 0
+        del options.architecture.training.atomic_baseline
+        Path("pretrained-run").mkdir()
+        train_model(options, output="pretrained.pt", checkpoint_dir="pretrained-run")
+        Path("backbone.model").rename("unused-original.model")
     """)
     subprocess.run([sys.executable, "-c", train], cwd=path, check=True)
     return path
@@ -76,17 +94,19 @@ def test_eager_file_with_broken_metatomic(tmp_path, monkeypatch):
         export_model_file(path)
 
 
-def test_checkpoint_matches_metatomic(checkpoint):
+@pytest.mark.parametrize("stem, formula", [("model", "HOO"), ("pretrained", "HCO")])
+def test_checkpoint_matches_metatomic(checkpoint, stem, formula):
     from metatomic_ase import MetatomicCalculator
     from turbomace import load
     from turbomace.ase import TurboMACECalculator
 
-    main([str(checkpoint / "model.ckpt"), "-o", str(checkpoint / "model.tmace")])
-    reference = MetatomicCalculator(checkpoint / "model.pt")
-    candidate = TurboMACECalculator(load(checkpoint / "model.tmace", radial="exact", head="energy"))
-    # A different stoichiometry catches misordered element baselines. Use an
-    # interacting periodic image so the independent stress comparison is nonzero.
-    atoms = Atoms("HOO", positions=[[0.2, 1, 1], [2.9, 1.2, 1.4], [0.6, 2, 1.2]],
+    output = checkpoint / f"{stem}.tmace"
+    main([str(checkpoint / f"{stem}.ckpt"), "-o", str(output)])
+    reference = MetatomicCalculator(checkpoint / f"{stem}.pt")
+    candidate = TurboMACECalculator(load(output, radial="exact", head="energy"))
+    # Held-out stoichiometry, including a pretrained element absent from the fitting
+    # set, checks element baselines. The interacting periodic image gives nonzero stress.
+    atoms = Atoms(formula, positions=[[0.2, 1, 1], [2.9, 1.2, 1.4], [0.6, 2, 1.2]],
                   cell=[4, 5, 6], pbc=True)
     atoms.calc = reference
     expected = (atoms.get_potential_energy(), atoms.get_forces(), atoms.get_stress())
@@ -112,6 +132,12 @@ def test_unsupported_model_components(checkpoint):
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(model.dataset_info, "length_unit", "nm")
         with pytest.raises(UnsupportedModelError, match="nm"):
+            _export_metatrain(model)
+    # The checkpoint's scratch-construction options do not describe modules
+    # inherited from a pretrained backbone.
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(model.mace_model, "pair_repulsion", torch.nn.Identity(), raising=False)
+        with pytest.raises(UnsupportedModelError, match="pair_repulsion"):
             _export_metatrain(model)
     model.heads["polarization"] = torch.nn.Identity()
     with pytest.raises(UnsupportedModelError, match="polarization"):

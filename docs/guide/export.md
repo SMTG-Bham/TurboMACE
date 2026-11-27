@@ -34,11 +34,14 @@ and `model.available_heads` list the heads; the ASE calculator, the torch-sim mo
 ## Metatrain training checkpoints
 
 Install `metatrain[mace]` in the conversion environment (tested with 2026.4.1). The converter supports
-`experimental.mace` models trained from scratch with one scalar system energy
-in eV, coordinates in angstrom, a uniform energy scale and per-element
-composition baselines. It includes the fitted scale and baselines in the saved
-program. Checkpoints that use pair repulsion or an embedding readout need additional
-support. For a scripted metatomic archive, use its original training checkpoint.
+`experimental.mace` checkpoints with one scalar system energy in eV, coordinates
+in angstrom, a uniform energy scale and per-element composition baselines.
+For a pretrained `MACE` or `ScaleShiftMACE` backbone, the converter takes the
+readout that metatrain assigned to energy, including a selected readout of a
+multihead backbone. The resulting program exposes the single `energy` head and
+includes the checkpoint’s scale and baselines. Pair repulsion and embedding
+readouts need additional support. For a scripted metatomic archive, use its
+original training checkpoint.
 
 ```bash
 turbomace-export model.ckpt -o model.tmace
