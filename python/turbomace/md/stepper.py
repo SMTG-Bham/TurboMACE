@@ -62,6 +62,21 @@ class MDState:
         """``sum m v v^T / 2`` of every system, ``(S, 3, 3)``."""
         return 0.5 * self.sum(self.mass[:, None, None] * self.vel[:, :, None] * self.vel[:, None, :])
 
+    def centre_velocities(self):
+        """Per atom the velocity of its scaled centre: the cluster's centre-of-mass velocity for the atoms of a bonded
+        cluster, its own otherwise (molecular barostats, #514)."""
+        return self.constraints.centre_velocity(self, self.vel, self.mass)
+
+    def kinetic_molecular(self):
+        """Kinetic energy of the scaled centres (the molecules' centre-of-mass motion), per system (eV)."""
+        v = self.centre_velocities()
+        return 0.5 * self.sum(self.mass * (v * v).sum(1))
+
+    def kinetic_tensor_molecular(self):
+        """``sum m V V^T / 2`` of the scaled centres' velocities ``V``, ``(S, 3, 3)``."""
+        v = self.centre_velocities()
+        return 0.5 * self.sum(self.mass[:, None, None] * v[:, :, None] * v[:, None, :])
+
     def centre_of_mass(self):
         """Centre of mass of every system ``(S, 3)`` from the unwrapped positions (summed over every process)."""
         return self.sum(self.mass[:, None] * self.pos) / self.total_mass[:, None]
@@ -148,6 +163,9 @@ class MDStepper:
         self.split_drift = bool(self.at[Stage.MID])
         self.needs_virial = ensemble.needs_virial
         self.varies_cell = ensemble.varies_cell
+        # a barostat that scales the bonded clusters as rigid bodies (molecular=True, #514): the pressure is the
+        # molecular one (virial without the constraint forces', kinetic term of the centres of mass)
+        self.molecular = any(getattr(c, "molecular", False) for c in ensemble.components)
         # stages at which a barostat acts: with constraints the cell move is followed by _constrain_cell
         self.cell_stages = {stage: any(getattr(c, "varies_cell", False) for _, c in self.at[stage]) for stage in Stage}
 
@@ -203,7 +221,7 @@ class MDStepper:
         x_old = st.pos.clone()
         st.pos.add_(st.vel, alpha=h)
         x_free = st.pos.clone()
-        if self.varies_cell and c.has_bonds:  # a barostat sees the bond constraints' centripetal forces too
+        if self.varies_cell and c.has_bonds and not self.molecular:  # a barostat sees the bond constraints' centripetal forces too
             w = c.shake_virial(st, x_old, x_free, h, st.dt)
             st.w_shake = w if getattr(st, "w_shake", None) is None else st.w_shake + w
         c.adjust_positions(st, x_old, st.pos)
@@ -218,7 +236,8 @@ class MDStepper:
                 st.W = virial = virial.clone()  # the engine's output stays untouched
                 if st.constraints.has_bonds and getattr(st, "w_shake", None) is not None:  # this step's drift (not
                     virial.add_(st.w_shake)  # consumed: re-evaluations of the same step add it again to fresh W)
-            st.constraints.forces(st, st.pos, st.forces, st.energy, virial=virial)
+            st.constraints.forces(st, st.pos, st.forces, st.energy, virial=virial,
+                                  **({"molecular": True} if self.molecular else {}))  # (domains= refuses it)
 
     def before_forces(self, st):
         """Pre-step components, half kick, drift (split around the ``MID`` components)."""

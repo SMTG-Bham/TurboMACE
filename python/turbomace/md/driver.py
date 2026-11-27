@@ -1465,7 +1465,8 @@ class _BatchedMDRun:
         k = integ.kinetic_energy(b.vel, b.mass, b.segments, b.S)
         temp = integ.temperature(k, b.dof, self.cfg["kB"])
         if b.W is not None:
-            pressure = integ.pressure(k, b.W.diagonal(dim1=1, dim2=2).sum(1), b.volume) / self.cfg["GPa"]
+            km = b.kinetic_molecular() if self.stepper.molecular else k  # the molecular virial pairs with the centres'
+            pressure = integ.pressure(km, b.W.diagonal(dim1=1, dim2=2).sum(1), b.volume) / self.cfg["GPa"]
         else:
             pressure = torch.full_like(k, float("nan"))
         ext = self.stepper.extended_energy(b)
@@ -1474,7 +1475,8 @@ class _BatchedMDRun:
         )
         if self.cfg["log_stress"]:
             if b.W is not None:
-                stress = integ.stress(b.W, b.kinetic_tensor(), b.volume[:, None, None]) / self.cfg["GPa"]
+                kt_ = b.kinetic_tensor_molecular() if self.stepper.molecular else b.kinetic_tensor()
+                stress = integ.stress(b.W, kt_, b.volume[:, None, None]) / self.cfg["GPa"]
             else:
                 stress = torch.full((b.S, 3, 3), float("nan"), dtype=row.dtype, device=row.device)
             row = torch.cat([row, stress.reshape(b.S, 9)], 1)
@@ -2093,23 +2095,33 @@ def check_npt_constraints(ensemble, bound, domains=False):
 
     from .montecarlo import MonteCarloBarostat
 
-    if any(isinstance(c, MonteCarloBarostat) for c in ensemble.components):
+    # barostats that scale the bonded clusters as rigid bodies: the Monte-Carlo move and the time-stepping barostats
+    # with molecular=True (#514)
+    scaling = [type(c).__name__ for c in ensemble.components
+               if isinstance(c, MonteCarloBarostat) or getattr(c, "molecular", False)]
+    if scaling:
         from ..constraints import FixAtoms, FixCartesian, FixCom, FixedLine, FixedPlane
 
+        name = scaling[0]
         for cons in bound:
             kinds = {type(c) for c, _ in cons}
             if kinds & {FixBondLengths, FixInternals} and kinds & {FixAtoms, FixCartesian, FixCom, FixedLine,
                                                                     FixedPlane}:
                 raise NotImplementedError(
                     "bond or internal-coordinate constraints with fixed atoms, lines, planes or FixCom and "
-                    "MonteCarloBarostat are not implemented: the volume move scales the centres of the bonded "
-                    "clusters, which a fixed atom inside a cluster would contradict; use another barostat")
+                    f"{name} (molecular scaling) are not implemented: the cell move scales the centres of the "
+                    "bonded clusters, which a fixed atom inside a cluster would contradict; use another barostat "
+                    "(without molecular=True)")
             if domains and kinds & {FixBondLengths, FixInternals}:
-                raise NotImplementedError("bond constraints with MonteCarloBarostat and domains= are not implemented")
+                raise NotImplementedError(f"bond constraints with {name} (molecular scaling) and domains= are not "
+                                          "implemented")
             for c, _ in cons:
                 if isinstance(c, FixSymmetry):
-                    raise NotImplementedError("FixSymmetry with MonteCarloBarostat is not implemented (not tested with "
-                                              "the volume move); use another barostat")
+                    if name == "MonteCarloBarostat":
+                        raise NotImplementedError("FixSymmetry with MonteCarloBarostat is not implemented (not tested "
+                                                  "with the volume move); use another barostat")
+                    raise NotImplementedError(f"FixSymmetry with {name}(molecular=True) is not implemented; use "
+                                              "atomic scaling")
     for cons in bound:
         for c, _ in cons:
             if domains and isinstance(c, (Hookean, ExternalForce)):
