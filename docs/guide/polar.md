@@ -154,7 +154,7 @@ Timing on an A100 (MACE-POLAR-1-S, a rattled NaCl cell, fp32, `TM_PROFILE=1` per
 `lr_feat` forward 5.5 ms and backward 14.2 ms, `lr_energy` 1.4 and 1.3 ms. The per-(k-vector, atom) kernels in them
 are 21 ms in all (15%): the feature sums 3.2 ms, the backward sums over atoms `gA`, `gB` 6.1 ms, the per-atom backward
 sums 7.6 ms, the structure factors 2.2 ms, the energy op's sum 0.65 ms and phase forces 1.2 ms. The convolutions and
-linear layers are the rest. Three rewrites of these sums were tried and not kept, since the long-range part is so
+linear layers are the rest; at 1728 atoms the long-range ops are 1.9 of a 31 ms call (6%), at 64 atoms 0.6 of 4.6 ms. Three rewrites of these sums were tried and not kept, since the long-range part is so
 small for the released models: writing `A_k`, `B_k` as `F + 4` instead of `2F` products per channel (`fr Re(w e^{ik.r})`
 for the l = 0 columns, `fi Im(w e^{ik.r})` for l = 1) gave 1-3% of a call on a synthetic four-width model, where the
 long-range ops are 91% of a call, and would give at most 3.5% here (and is not bit-identical); a thread per k-vector
