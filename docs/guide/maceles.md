@@ -62,6 +62,11 @@ Summing over the atoms of each structure recovers its `les_energy`. TurboMACE's 
 contribution and sums to the structure's total `energy`. Subtract `les_node_energy` to compare with mace-torch's
 short-range `node_energy`.
 
+For large periodic cells the reference sums reciprocal vectors in blocks. Each block holds up to 262,144
+atom–wavevector phases (4 MiB in complex128), or one wavevector for a larger atom count. Autograd
+recomputes the phases of each block when evaluating forces, stress and charge derivatives. The
+reciprocal grid and the short-range model have separate memory requirements.
+
 ## Tests
 
 `tests/parity/test_maceles.py`: the pinned kernel rows; a synthetic MACELES (`turbomace._testing.make_les_model`) against

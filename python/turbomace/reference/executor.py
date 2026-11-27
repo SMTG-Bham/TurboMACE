@@ -16,6 +16,15 @@ import torch
 from ..program import Program
 
 
+_LES_PHASE_ELEMENTS = 262144  # 4 MiB of complex128 phases, with at least one wavevector per block
+
+
+def _les_potential_block(positions, charges, vectors, weights):
+    phases = torch.exp(1j * (positions @ vectors.T))
+    structure_factor = (charges[:, None] * phases).sum(0)
+    return (phases.conj() * (weights * structure_factor)[None, :]).real.sum(1)
+
+
 def _act(x: torch.Tensor, spec: Dict) -> torch.Tensor:
     f = spec["fn"]
     if f == "silu":
@@ -366,11 +375,24 @@ class ReferenceExecutor:
                 k2 = (k * k).sum(1)
                 keep = k2 <= kmax * kmax * (1.0 + 1e-12)
                 k, k2 = k[keep], k2[keep]
-                ph = torch.exp(1j * (ps @ k.T))  # [n, K]
-                S = (q.to(ph.dtype)[:, None] * ph).sum(0)  # [K]
                 w = 4.0 * np.pi * C / k2 * torch.exp(-0.5 * sigma * sigma * k2)
-                phi = (ph.conj() * (w * S)[None, :]).real.sum(1) / vol  # [n]: the smooth potential at the atoms
-                e = 0.5 * q * phi - C * q * q / (np.sqrt(2.0 * np.pi) * sigma)
+                block = max(1, _LES_PHASE_ELEMENTS // len(q))
+                if len(k) <= block:
+                    potential = _les_potential_block(ps, q, k, w)
+                else:
+                    from torch.utils.checkpoint import checkpoint
+
+                    # Backpropagate through one phase table at a time, including gradients
+                    # of the readout charges and the strain-dependent k vectors and weights.
+                    potential = torch.zeros_like(q)
+                    for start in range(0, len(k), block):
+                        args = ps, q, k[start:start + block], w[start:start + block]
+                        if torch.is_grad_enabled():
+                            potential = potential + checkpoint(_les_potential_block, *args, use_reentrant=False,
+                                                               preserve_rng_state=False)
+                        else:
+                            potential = potential + _les_potential_block(*args)
+                e = 0.5 * q * potential / vol - C * q * q / (np.sqrt(2.0 * np.pi) * sigma)
             elif not pbc[s].any():
                 d = ps[:, None, :] - ps[None, :, :]
                 eye = torch.eye(len(idx), dtype=torch.bool, device=pos.device)
