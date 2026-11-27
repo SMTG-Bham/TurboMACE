@@ -134,6 +134,11 @@ largest absolute differences over both scans. Checkpoint identifiers are SHA-256
 | MACE-OFF23 small (`165cce4cfec5`) | exact | 2.27e-13 | 2.84e-14 |
 | MACE-OFF23 small | spline | 2.03e-10 | 8.46e-7 |
 
+The trained MACE-MP-0 small CPU spline test also evaluated 64 displaced Si atoms on the
+mace-torch neighbour graph. The absolute energy difference was 2.49e-9 eV/atom and the largest
+force-component difference was 4.47e-7 eV/Å. Reproduce it with the same checkpoint and
+`tests/qualification/test_q1_parity.py::test_spline_on_a_foundation_model`.
+
 Earlier trained-model measurements (absolute; E per atom), not worst-case guarantees; the newer ARCHER2 exceptions are recorded above:
 
 | Setting | Energy (eV/atom) | Forces (eV/Å) | Stress (eV/Å³) | Source of the difference |
