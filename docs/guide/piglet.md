@@ -61,7 +61,7 @@ Against path integrals (#135): the GLE4MD strong-coupling fit `qt-20_6` at 300 K
 kinetic energy, as the exact finite-step analysis of `bench.pimd_gle_harmonic` predicts for this fit). In 32-molecule
 liquid water (MACE-OFF23 small, eight 3 ps walkers at 0.1 fs, `bench/qt_gle_water.py`) it gives a kinetic energy of
 304.3 ± 2.4 meV per molecule against 370.5 ± 0.4 from 64-bead Trotter path integrals on the same box (−18%), and a
-potential energy 87 ± 3 meV per molecule lower (the same at 0.25 fs). The quantum thermostat is therefore a
+potential energy 87 ± 3 meV per molecule lower (at 0.25 fs: −20% and 97 meV per molecule). The quantum thermostat is therefore a
 qualitative correction for this water model, not a replacement for path integrals. The run is archived in
 `bench/baselines/pimd-water-schemes-a100-2026-11-27/qt-gle-water-300K.json`.
 

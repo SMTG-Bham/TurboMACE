@@ -63,7 +63,7 @@ fp32, `python -m bench.pimd_multi_gpu`):
 
 | Waters per walker | Walkers | One GPU (ms/step) | Two GPUs (ms/step) | Speed-up |
 | ---: | ---: | ---: | ---: | ---: |
-| 32 | 2 | 6.27 | 4.27 | 1.47 |
+| 32 | 2 | 6.14 | 4.02 | 1.53 |
 | 32 | 8 | 20.70 | 11.30 | 1.83 |
 | 64 | 2 | 9.99 | 5.65 | 1.77 |
 | 64 | 8 | 34.84 | 18.20 | 1.91 |

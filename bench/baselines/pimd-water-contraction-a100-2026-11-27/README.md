@@ -11,7 +11,7 @@ walker IDs and random streams.
 | 4 | 43.23 | 4.27× | +0.141 ± 0.138 | −0.25 ± 0.98 |
 
 **Run settings**
-- Eight walkers ran for 2 ps at 0.25 fs each, after a common 1 ps classical equilibration (4000 steps). The first 0.5 ps of each path was discarded.
+- Eight walkers ran for 2 ps at 0.25 fs each, after a common 2 ps classical equilibration (4000 steps of 0.5 fs). The first 0.5 ps of each path was discarded.
 - MACE-OFF23 small in fp32 (sha256 `4324e5ee…`), PILE with a 100 fs time constant, and D3(BJ)/PBE with a 2 Å dispersion skin.
 - All eight walkers ran in one batch on one A100-PCIE-40GB (ASU Phoenix, interactive job 22806532).
 - The node was shared, so the timings are indicative.

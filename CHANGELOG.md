@@ -2,13 +2,23 @@
 
 Unreleased updates:
 
+- Qualification runs on ASU Phoenix A100s (27 November), recorded in the guides and `bench/baselines/`:
+  - Six-bead PIGLET in liquid water matches 64-bead PILE in the potential but is 2% low in K_cv. The single-bead
+    GLE quantum thermostat is 18% low in K (#135).
+  - Sixteen contracted D3 beads agree with full D3 in equilibrium at 1.77 times the speed (#137).
+  - The centroid-virial pressure costs about 5% per step on an A100 (#524).
+  - A 32-water comparison of Suzuki–Chin, Eco, Trotter and TI-reweighted Trotter against 64 beads (#529, #373).
+  - `bench/piglet_xml.py` builds PIGLET and quantum-thermostat XML from the GLE4MD library;
+    `bench/qt_gle_water.py` compares the quantum thermostat with path integrals.
+  - `TM_TORCHSIM_QUAL_MODEL` adds a trained-model torch-sim autobatching qualification on CUDA (#492).
+  - Two-GPU PIMD figures corrected to those of the archived job (1.53–1.96 times; #67).
 - The shared CUDA-graph cache of the batched drivers (`turbomace._graphed`) captures into a fresh memory pool
   when a device has no cached graph left. Evictions made for another device of a `MultiGPU` run could
   otherwise lead to the same PyTorch allocator assertion as the PIMD step graphs (#67).
 - `torch_op.energy` builds second derivatives (`create_graph=True`, Hessians) for CUDA float64 models loaded with
   `radial="exact"`, running the training path on the model's GPU. Before, only CPU models could (#516).
 - `bench/pimd_multi_gpu.py` times path-integral walkers on one CUDA device against a `MultiGPU` pool. On two
-  A100-PCIE-40GB GPUs, 2–8 water walkers at 32 beads ran 1.47–1.96 times as fast, and the two-device
+  A100-PCIE-40GB GPUs, 2–8 water walkers at 32 beads ran 1.53–1.96 times as fast, and the two-device
   regression and restart test passed (#67).
 - A torch-sim state gives each system its head as `state.system_extras["head"]` with torch-sim 0.6 or later.
   torch-sim 0.5 (the CI pin) has no per-system extras, so there the head is a plain `state.head`, which its
