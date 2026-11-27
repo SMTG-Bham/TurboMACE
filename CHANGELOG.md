@@ -2,6 +2,9 @@
 
 Unreleased updates:
 
+- `turbomace version` and `turbomace doctor` find the compiled extension and the source tree of an editable
+  install in either search order. scikit-build-core keeps both package directories in a set, so about half
+  of all `PYTHONHASHSEED` values reported a missing `_core` and no build provenance (#556).
 - On CUDA, a path-integral run that drops a failed walker after its half steps were captured as CUDA graphs
   now continues with the other walkers. It used to stop with a PyTorch allocator assertion
   (`use_count > 0`), because the new graphs were captured into the memory pool of the destroyed ones (#67).

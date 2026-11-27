@@ -26,15 +26,29 @@ END = b"TURBOMACE_BUILD_INFO_END"
 _BLOB = re.compile(re.escape(BEGIN) + rb"(\{.*?\})" + re.escape(END), re.S)
 
 
-def package_dir() -> Optional[str]:
-    """The directory of the installed ``turbomace`` package, found without importing it (None: not installed)."""
+def package_dirs() -> List[str]:
+    """Every directory of the installed ``turbomace`` package, found without importing it (empty: not installed).
+
+    A wheel install has one. An editable install has two: the source tree (``<root>/python/turbomace``) and the
+    directory of the compiled files. scikit-build-core's editable finder keeps them in a set, so their order changes
+    with ``PYTHONHASHSEED``; they are returned sorted."""
     try:
         spec = importlib.util.find_spec("turbomace")
     except (ImportError, ValueError):
-        return None
+        return []
     if spec is None or not spec.submodule_search_locations:
-        return None
-    return list(spec.submodule_search_locations)[0]
+        return []
+    return sorted(dict.fromkeys(str(d) for d in spec.submodule_search_locations))
+
+
+def package_dir() -> Optional[str]:
+    """The package directory that holds the compiled extension (``_core``), else the first of
+    :func:`package_dirs` (None: not installed)."""
+    dirs = package_dirs()
+    for d in dirs:
+        if any(glob.glob(os.path.join(d, pat)) for pat in ("_core*.so", "_core*.pyd", "_core*.dylib")):
+            return d
+    return dirs[0] if dirs else None
 
 
 def read_build_info(path: str) -> Optional[Dict[str, Any]]:
@@ -189,17 +203,20 @@ def environment_variables() -> Dict[str, str]:
 def provenance() -> Dict[str, Any]:
     """Version and provenance of the installation, without importing the extension (the content of
     ``turbomace version``)."""
+    dirs = package_dirs()
     pkg = package_dir()
     out: Dict[str, Any] = {"python": sys.version.split()[0], "platform": platform.platform(), "executable": sys.executable,
-                           "distribution": distribution(), "package_dir": pkg}
+                           "distribution": distribution(), "package_dir": pkg, "package_dirs": dirs}
     if pkg is None:
         out["installed"] = False
         return out
     out["installed"] = True
-    # an editable install's package directory holds only the compiled files: the version comes from the metadata then
-    out["version"] = source_version(pkg) or out["distribution"].get("version")
-    out["extensions"] = extension_files(pkg)
-    out["source_tree"] = source_tree(pkg)
+    # An editable install spreads the package over the source tree and a directory of compiled files, in either
+    # order: read the version, the extensions and the git state from whichever directory has them.
+    out["version"] = (next((v for v in map(source_version, dirs) if v), None)
+                      or out["distribution"].get("version"))
+    out["extensions"] = [e for d in dirs for e in extension_files(d)]
+    out["source_tree"] = next((t for t in map(source_tree, dirs) if t), None)
     builds = [e["build"] for e in out["extensions"] if e.get("build")]
     out["build"] = builds[0] if builds else None
     out["warnings"] = consistency_warnings(out)
