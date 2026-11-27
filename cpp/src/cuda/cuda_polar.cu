@@ -35,6 +35,7 @@ struct LrGeomC {
   std::vector<double> h_field;              // host copy of what field holds
   DBuf<int32_t> ksys, dmode, kn, dnm;       // [K], [S], [K,3] integer triplets, [S,3]
   DBuf<int64_t> dk0, dnk, dt0;              // [S]
+  DBuf<double> ext;                         // [3S] atoms' extent of the call (mace-torch's box)
   DBuf<int32_t> gt_sys;                     // k-vector tiles of TM_LR_GSUM=1 (k_feat_gsum_tiled): system,
   DBuf<int64_t> gt_k0;                      //   and first k-vector of each tile of kGsumTile k-vectors
   int64_t ngt = 0;
@@ -574,7 +575,8 @@ __global__ void k_feat_gsum(SysDev D, int f2, int64_t N, const double* G, double
 // The same sums with a thread per k-vector (TM_LR_GSUM=1, #511): a block takes kGsumTile consecutive k-vectors of one
 // system (tile: gt_sys, gt_k0) and walks the system's atoms in tiles of kGsumAtoms, whose gradient columns it stages in
 // shared memory once for all its k-vectors (the block-per-k kernel re-reads them from L2 for every k-vector and is
-// memory-bound: 40% of a 8000-atom call). Each sum is taken in atom order, a different rounding from the strided
+// slow: 64 of 119 ms of an 8000-atom call, 4.7 x the forward projection with the same products; the rewrite
+// removes that traffic, which is the likely cause, not a profiled one). Each sum is taken in atom order, a different rounding from the strided
 // atoms + tree of the default kernel (rounding level, not bit-identical).
 constexpr int kGsumTile = 128, kGsumAtoms = 32;
 template <int F2>
@@ -1555,10 +1557,9 @@ LrGeomC& geometry_host(CudaEngineImpl& E, double kc, int handling, const double*
     want_box = want_box || ib;
   }
   if (want_box && pos && S) {
-    DBuf<double> ext;
-    ext.ensure(size_t(3 * S));
-    k_extent<<<unsigned(S), 128, 6 * 128 * sizeof(double), E.stream>>>(sysdev(E, G), E.g.node_perm.p, pos, ext.p);
-    CK(cudaMemcpyAsync(box.data(), ext.p, sizeof(double) * size_t(3 * S), cudaMemcpyDeviceToHost, E.stream));
+    G.ext.ensure(size_t(3 * S));
+    k_extent<<<unsigned(S), 128, 6 * 128 * sizeof(double), E.stream>>>(sysdev(E, G), E.g.node_perm.p, pos, G.ext.p);
+    CK(cudaMemcpyAsync(box.data(), G.ext.p, sizeof(double) * size_t(3 * S), cudaMemcpyDeviceToHost, E.stream));
     CK(cudaStreamSynchronize(E.stream));
     for (int64_t s = 0; s < S; ++s)
       for (int c = 0; c < 3; ++c)

@@ -150,17 +150,17 @@ pass, with a warning. On CUDA the phases are formed inside each k-space sum. The
 precisions, so they cost relatively more on GPUs with slow float64 (consumer cards) than on an A100 or H100.
 
 Timing on an A100 (a synthetic model, `hidden="64x0e+64x1o"`, four widths, `r_max` 5, NaCl; `TM_PROFILE=1` per-op times,
-`bench/polar_outputs.py`, #511): at 64 atoms the per-(k-vector, atom) kernels are 0.19 ms of a 3.5 ms call (5%; the
-call is launch-bound), and at 8000 atoms the two long-range ops are 109 of 160 ms (68%, fp32): the backward sums `gA`,
-`gB` of `lr_feat` take 64 ms (two ops), its per-atom backward sums 21 ms, the forward feature sums 13 ms, the
-`lr_energy` op 5 ms. `TM_LR_GSUM=1` (opt-in) halves the call at 8000 atoms (see
+`bench/polar_outputs.py`, #511): at 64 atoms the per-(k-vector, atom) kernels are 0.19 ms of a 3.3 ms call (6%; the
+call is launch-bound), and at 8000 atoms the long-range ops are 109 of a 119 ms call (92%, fp32; the profile's own
+TOTAL, 160 ms, counts the nested marks twice): the backward sums `gA`, `gB` of `lr_feat` take 64 ms (two ops, 53% of
+the call), its per-atom backward sums 21 ms, the forward feature sums 13 ms, the `lr_energy` op 5 ms. The block-per-k
+kernel of `gA`, `gB` is 4.7 times slower than the forward projection with the same number of products, which points
+at its repeated reads of the gradient columns (not profiled at that level). `TM_LR_GSUM=1` (opt-in) halves the call at 8000 atoms (see
 {doc}`../reference/configuration`). Not done, with numbers: writing `A_k`, `B_k` as `F + 4` instead of `2F` products
 per channel (`fr Re(w e^{ik.r})` for the l = 0 columns, `fi Im(w e^{ik.r})` for l = 1) in the per-atom sums gave 1-3%
 of a call at 8000 atoms (118.8 against 120.4 ms; 66.5 against 68.3 ms with `TM_LR_GSUM=1`, fp32), for results that are
 no longer bit-identical, so it was removed; forming the phase forces of `lr_energy` in its forward pass could save
-at most the 2 ms of its backward sum (1% of the call). The charge, dipole and spin read-back is not measurable
-end to end: with it and with the read-back replaced by zeros, 64 to 1728 atoms in both precisions differ by
--0.07 to +0.07% (median of 40 interleaved calls, spread 0.01-0.4 ms).
+at most the 2 ms of its backward sum (2% of the call). OUTPUTS_AB_PLACEHOLDER
 
 The k-vectors are found by scanning the integer triplets `0 <= n1 < m1`, `|n2| < m2`, `|n3| < m3`, with
 `m_a = ceil(k-space cutoff x |a_a| / 2 pi)`. A very large, thin or skewed cell is refused before any k-vector is

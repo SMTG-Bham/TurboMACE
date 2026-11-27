@@ -651,6 +651,25 @@ def test_cuda_molecule_in_box_against_cpu(mib_cases, name, mode):
 
 @needs_oracle
 @pytest.mark.cuda
+@pytest.mark.parametrize("mode", ["mixed_periodic", "molecule_in_box"])
+@pytest.mark.parametrize("name", MIB_CONFIGS)
+def test_cuda_molecule_in_box_fp32_against_mace(mib_cases, name, mode):
+    """The fp32 CUDA engine in mace-torch's box (#511): energies, forces and multipoles against mace-torch within the
+    fp32 contract, as the CPU engine's fp32 test above."""
+    from turbomace import load
+
+    skip_unless_cuda()
+    _, prog, ats, _ = mib_cases[name, mode]
+    gpu = load(prog, radial="exact", precision="fp32", device="cuda")
+    for at, o in ats:
+        g, kw = graph_inputs(o, [at])
+        res = gpu.compute_graph(g, node_energy=True, **kw)
+        _check(at, o, res, *FP32_CONTRACT, rel=True)
+        _check_multipoles_alone(gpu, g, kw, o, res, "fp32")
+
+
+@needs_oracle
+@pytest.mark.cuda
 @pytest.mark.parametrize("name", MIB_CONFIGS)
 def test_cuda_lr_feat_tiled_k_sums_match_default(mib_cases, monkeypatch, name):
     """TM_LR_GSUM=1 (#511: the backward sums over atoms of lr_feat with a thread per k-vector) gives the default's
@@ -660,8 +679,14 @@ def test_cuda_lr_feat_tiled_k_sums_match_default(mib_cases, monkeypatch, name):
     from turbomace import load
 
     skip_unless_cuda()
+    from ase.build import bulk
+
     model, prog, ats, _ = mib_cases[name, "mixed_periodic"]
-    batch_ats = [a for a, _ in ats]
+    # and a periodic system of 48 atoms: more atoms than one tile of the atom loop (32), not a multiple of it
+    big = bulk("C", "diamond", a=3.57, cubic=True) * (3, 2, 1)
+    big.set_atomic_numbers(np.random.default_rng(7).choice((1, 6, 8), size=len(big)))
+    big.rattle(0.1, seed=2)
+    batch_ats = [a for a, _ in ats] + with_inputs([big], index=0)
     g, kw = graph_inputs(oracle(model, batch_ats), batch_ats)
     monkeypatch.delenv("TM_LR_GSUM", raising=False)
     base_model = load(prog, radial="exact", device="cuda")

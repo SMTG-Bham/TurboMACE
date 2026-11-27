@@ -9,11 +9,11 @@ periodic structures only are unchanged (no extra launch, same bits). Refused und
 kernels: the system moments of the energy and feature corrections, their backward sums and the box extent. Tests: `tests/parity/test_polar.py` (CUDA against the CPU engine, moved atoms, batches). The fp32 spin
 tolerance of the shared polar checks is 4 x the charge tolerance (the spins are differences of two channels; 5.8e-5
 measured on the A100). New opt-in `TM_LR_GSUM=1` (CUDA polar models): the backward sums over atoms of `lr_feat`
-with a thread per k-vector (the default re-reads the gradient columns from L2 for every k-vector: 64 of 160 ms at
-8000 atoms); rounding-level differences, A100 NaCl, 8000 atoms 119 to 68 ms (fp32), 124 to 72 ms (fp64), 4096 atoms
+with a thread per k-vector (the default kernel takes 64 of 119 ms at 8000 atoms, 4.7 times the forward projection with
+the same products); rounding-level differences, A100 NaCl, 8000 atoms 119 to 68 ms (fp32), 124 to 72 ms (fp64), 4096 atoms
 37 to 24 ms, 1728 atoms 11 to 10 ms. Measured and not kept: `F + 4` instead of `2F` products in the per-atom sums
-(1-3% of a call at 8000 atoms), phase forces of `lr_energy` in the forward pass (at most 1%); the charge, dipole and
-spin read-back is within +-0.07% of a call. Profile marks of the long-range sums (`TM_PROFILE=1`) and
+(1-3% of a call at 8000 atoms), phase forces of `lr_energy` in the forward pass (at most 2%); the cost of the charge,
+dipole and spin read-back: OUTPUTS_AB_PLACEHOLDER. Profile marks of the long-range sums (`TM_PROFILE=1`) and
 `bench/polar_outputs.py`.
 
 Unreleased (#516). Second derivatives and training on a GPU. `torch_op.energy` with `create_graph=True` (and Hessians) is evaluated by the training path (`turbomace.training.TrainableProgram`, pure torch, slow) for a CPU float64 model loaded with `radial="exact"` (no dispersion, no polar ops); first derivatives still come from the engine, and every other model keeps the `RuntimeError`, which now says why. `TrainableProgram` and the reference executor run on CUDA tensors (`net.to("cuda", torch.float32)` or float64), checked against the CPU float64 module on an A100 (`tests/backends/cuda/test_cuda_training.py`: energies, forces, weight gradients, Hessian-vector products). A training step on the A100 costs 1.0 to 1.6 times mace-torch's (128 channels, 64 to 256 atoms) and is about 18 times faster than on 16 CPU threads. No `TM_*` switches; the engines and the default paths are unchanged. The native weight-adjoint kernels are not done (design options on the issue).
