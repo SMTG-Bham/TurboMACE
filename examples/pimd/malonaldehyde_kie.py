@@ -35,6 +35,7 @@ counts and stability over independent replicas and increasing sampling times.
 """
 
 import time
+from bisect import bisect_left
 
 import numpy as np
 
@@ -154,9 +155,18 @@ def main():
         return
     if args.method == "constrained" and args.until is not None:
         p.error("--until selects frames in an umbrella analysis")
+    if not np.isfinite(args.timestep) or args.timestep <= 0:
+        p.error("--timestep must be finite and positive")
     discard = min(500., .25 * args.steps * args.timestep) if args.discard is None else args.discard
     if not 0 <= discard <= (args.steps // args.stride) * args.stride * args.timestep:
         p.error("--discard must leave at least one saved frame")
+    if args.until is not None:
+        if not np.isfinite(args.until) or args.until < discard:
+            p.error("--until must be finite and at least --discard")
+        saved_steps = range(0, args.steps + 1, args.stride)
+        first = bisect_left(saved_steps, discard, key=lambda step: step * args.timestep)
+        if saved_steps[first] * args.timestep > args.until:
+            p.error("no saved umbrella frames in the requested time range")
 
     from turbomace import units
     from turbomace.pimd import PILE, DistanceCV, kinetic_isotope_effect

@@ -118,6 +118,31 @@ def test_saved_window_analysis_uses_only_requested_times(tmp_path, monkeypatch, 
         np.testing.assert_equal(getattr(prefix, key), getattr(trimmed, key))
 
 
+def test_live_time_range_checked_before_model_loading(tmp_path, monkeypatch, capsys):
+    import sys
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "examples/pimd"))
+    import malonaldehyde_kie as example
+
+    # Frames would be saved at 0, 2.5 and 5 fs.
+    argv = ["malonaldehyde_kie", "--method", "umbrella", "--run-dir", str(tmp_path), "--steps", "20",
+            "--discard", "1", "--until"]
+
+    def stop_at_model(args):
+        raise RuntimeError("reached model loading")
+
+    monkeypatch.setattr(example, "load_model", stop_at_model)
+    for until, message in (("0.5", "at least --discard"), ("nan", "finite"), ("1.5", "no saved umbrella frames")):
+        monkeypatch.setattr(sys, "argv", argv + [until])
+        with pytest.raises(SystemExit) as caught:
+            example.main()
+        assert caught.value.code == 2 and message in capsys.readouterr().err
+    for until in ("2.5", "9"):
+        monkeypatch.setattr(sys, "argv", argv + [until])
+        with pytest.raises(RuntimeError, match="reached model loading"):
+            example.main()
+
+
 @pytest.mark.parametrize("beads", [1, 4])
 def test_one_window_from_plumed_restart(tmp_path, beads):
     pytest.importorskip("plumed")
