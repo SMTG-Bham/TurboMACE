@@ -97,6 +97,7 @@ default) and atom IDs. The neighbour skin (`neighbor 1.0 bin`) is added to the m
 | `chunk` | integer | `256` | Largest number of feature columns per message between ranks |
 | `charge` | number | `0` | Polar models: the total charge of the whole structure (e) |
 | `spin` | number | `1` | Polar models: its spin multiplicity |
+| `efield` | three numbers | `0 0 0` | Polar models: the external electric field `EX EY EZ` (V/Angstrom), as `compute` takes it |
 
 Each rank uses GPU number `local rank % visible GPUs`; set `TM_LAMMPS_DEVICE` to choose a GPU
 explicitly. On the CPU, each rank runs `OMP_NUM_THREADS` OpenMP threads, and few ranks with many
@@ -146,18 +147,23 @@ combination. There is no D4 for LAMMPS (#429).
 
 ### Polar models
 
-Polar models (MACE-POLAR, {doc}`polar`) run with `pair_style turbomace` on CUDA (#429). Give the whole
-structure's total charge and spin multiplicity as keywords; the box is read from LAMMPS every step, so NPT works:
+Polar models (MACE-POLAR, {doc}`polar`) run with `pair_style turbomace` on CUDA (#429), and on the CPU and Metal
+on one rank (#554). Give the whole structure's total charge and spin multiplicity, and optionally an external
+electric field in V/Angstrom, as keywords; the box is read from LAMMPS every step, so NPT works:
 
 ```
-pair_style turbomace polar.tmace precision fp64 charge 0 spin 1
+pair_style turbomace polar.tmace precision fp64 charge 0 spin 1 efield 0 0 0.05
 ```
 
-Each rank computes the long-range sums (structure factors, Fukui totals and their gradients) over its own atoms, and
-MPI adds them up over all ranks, as under `domains=` in Python (#427). This needs a box periodic in all three
-directions (`boundary p p p`): the sums of open and slab boxes run in real space over pairs of atoms and would need
-every atom on every rank. An external field, the CPU and Metal engines and the KOKKOS style are not available for
-polar models, and they have no per-atom virials.
+On CUDA, each rank computes the long-range sums (structure factors, Fukui totals and their gradients) over its own
+atoms, and MPI adds them up over all ranks, as under `domains=` in Python (#427). The CPU and Metal engines have no
+exchange between ranks: they run a polar model on one rank, with the ghost atoms (periodic images) folded onto their
+owners, so the engine sees the periodic structure `compute(atoms)` sees. Open boxes (`boundary f f f`) and slabs
+(`p p f`) run on one rank on every engine, with the boundary flags passed to the model as `pbc`, and so does a run
+with an `efield`: their sums run in real space over pairs of atoms (the field acts on every atom) and need every atom
+on the rank, so CUDA folds the ghosts onto their owners there too. With a field and periodic axes the energy depends on
+where the periodic images sit, so it follows the positions as LAMMPS wraps them into the box. The KOKKOS style is not available for polar models,
+and polar models have no per-atom virials.
 
 ## macOS and Metal
 
@@ -241,6 +247,6 @@ practice `turbomace/kk` is about as fast as the plain plugin, because the engine
 LAMMPS results match `turbomace.compute` on the same configuration to rounding, on any number of
 ranks (in fp64, energies within 1e-10 eV/atom and forces within 1e-10 eV/Å). Not available yet:
 the Metal engine on more than one rank, per-atom virials on Metal and with KOKKOS, polar (long-range
-electrostatic) models on the CPU, on Metal, with KOKKOS or in open and slab boxes, D4 dispersion,
-and models with per-atom input features. For speed, see
+electrostatic) models with KOKKOS, on several ranks on the CPU or Metal, or in open and slab boxes on several ranks,
+D4 dispersion, and models with per-atom input features. For speed, see
 {doc}`../performance`; for building on a cluster with modules, see {doc}`hpc`.

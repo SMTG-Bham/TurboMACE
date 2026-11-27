@@ -94,11 +94,16 @@ void PairTurboMACE::settings(int narg, char **arg)
   if (narg < 1)
     error->all(FLERR, "Illegal pair_style turbomace command: pair_style turbomace model.tmace [precision fp32|fp64] "
                       "[chunk N] [device cuda|metal|cpu|auto] [gpu_aware yes|no|auto] [ghbuf yes|no|auto] "
-                      "[charge Q] [spin S]");
+                      "[charge Q] [spin S] [efield EX EY EZ]");
   model_path = arg[0];
   for (int i = 1; i < narg; i += 2) {
     if (i + 1 >= narg) error->all(FLERR, "pair_style turbomace: missing value for {}", arg[i]);
-    if (std::strcmp(arg[i], "precision") == 0) {
+    if (std::strcmp(arg[i], "efield") == 0) {  // a polar model's external electric field (V/Angstrom), #554
+      if (i + 3 >= narg) error->all(FLERR, "pair_style turbomace: efield needs three values (EX EY EZ, V/Angstrom)");
+      for (int k = 0; k < 3; ++k) efield[k] = utils::numeric(FLERR, arg[i + 1 + k], false, lmp);
+      field_given = true;
+      i += 2;  // the loop's step takes the third
+    } else if (std::strcmp(arg[i], "precision") == 0) {
       precision = arg[i + 1];
       if (precision != "fp32" && precision != "fp64") error->all(FLERR, "pair_style turbomace: precision must be fp32 or fp64");
     } else if (std::strcmp(arg[i], "device") == 0) {
@@ -223,10 +228,19 @@ void PairTurboMACE::load_model()
   if (long_range && kokkos_variant)
     error->all(FLERR, "pair_style turbomace/kk does not run polar (long-range electrostatic) models; use "
                       "pair_style turbomace");
-  if (charge_given && !long_range)
-    error->all(FLERR, "pair_style turbomace: charge and spin apply to polar models; {} is not one (fix a joint "
+  if ((charge_given || field_given) && !long_range)
+    error->all(FLERR, "pair_style turbomace: charge, spin and efield apply to polar models; {} is not one (fix a joint "
                       "embedding's charge and spin at export: turbomace-export --total-charge Q --total-spin S)",
                model_path);
+  // A field acts on every atom a rank sees, ghost images included: it runs on one rank, the ghosts folded (#554)
+  if (long_range && comm->nprocs > 1 && (efield[0] != 0.0 || efield[1] != 0.0 || efield[2] != 0.0))
+    error->all(FLERR, "pair_style turbomace: a polar model with an efield runs on one MPI rank ({} ranks here)",
+               comm->nprocs);
+  // The CPU and Metal engines run a polar model on one rank, the ghosts folded onto their owners (#554)
+  if (long_range && (on_cpu || on_metal) && comm->nprocs > 1)
+    error->all(FLERR, "pair_style turbomace: polar models run on one MPI rank with device cpu or metal ({} ranks here): "
+                      "their long-range sums have no exchange between ranks. Run one rank, or use device cuda",
+               comm->nprocs);
   r_max = info.r_max;
   halo_cols = std::max<int64_t>(info.halo_width, 1);
   model_z.assign(info.atomic_numbers, info.atomic_numbers + info.n_elements);
@@ -348,14 +362,19 @@ void PairTurboMACE::compute(int eflag, int vflag)
   frc.resize(size_t(N) * 3);
   char err[1024] = {0};
   if (long_range) {  // a polar model (#429): this step's box, the charge and spin; the long-range sums over the ranks
-    if (!(domain->xperiodic && domain->yperiodic && domain->zperiodic))
-      error->all(FLERR, "pair_style turbomace: polar models need a box periodic in all three directions (boundary "
-                        "p p p): the long-range sums of open and slab boxes would need every atom on every rank");
+    // A box open in some direction (open and slab boxes): the real-space and slab-corrected sums need every atom
+    // on the rank, so one rank (#554). The ghosts of a slab are images across its periodic directions.
+    const bool periodic3 = domain->xperiodic && domain->yperiodic && domain->zperiodic;
+    if (!periodic3 && comm->nprocs > 1)
+      error->all(FLERR, "pair_style turbomace: polar models in a box that is not periodic in all three directions "
+                        "(open and slab boxes) run on one MPI rank ({} ranks here): their long-range sums need every "
+                        "atom on the rank",
+                 comm->nprocs);
     const double *h = domain->h;  // xprd yprd zprd yz xz xy: rows a = (xprd 0 0), b = (xy yprd 0), c = (xz yz zprd)
     const double cell[9] = {h[0], 0.0, 0.0, h[5], h[1], 0.0, h[4], h[3], h[2]};
-    const int pbc[3] = {1, 1, 1};
-    if (api->set_polar(state, cell, pbc, total_charge, total_spin, &allreduce_trampoline, this, comm->me == 0, err,
-                       sizeof(err)) != 0)
+    const int pbc[3] = {domain->xperiodic ? 1 : 0, domain->yperiodic ? 1 : 0, domain->zperiodic ? 1 : 0};
+    if (api->set_polar(state, cell, pbc, total_charge, total_spin, efield, &allreduce_trampoline, this, comm->me == 0,
+                       err, sizeof(err)) != 0)
       error->all(FLERR, "pair_style turbomace: {}", err);
   }
   double vir[9] = {0};

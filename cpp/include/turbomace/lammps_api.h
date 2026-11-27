@@ -29,7 +29,7 @@
 extern "C" {
 #endif
 
-#define TM_LAMMPS_API_VERSION 8
+#define TM_LAMMPS_API_VERSION 9
 
 /* compute() flags */
 #define TM_DEVICE_INPUTS 1   /* x, species, sender, receiver are device pointers (else host) */
@@ -65,7 +65,7 @@ typedef struct tm_model_info {
   int node_inputs;             /* the model needs per-atom input features (not supported by the pair styles) */
   int on_cpu;                  /* loaded on the CPU: compute takes host arrays only (flags 0) */
   int on_metal;                /* loaded on the Metal GPU (v6): host arrays only (flags 0), one MPI rank */
-  int long_range;              /* a polar (long-range electrostatic) model (v8): needs set_polar, CUDA only */
+  int long_range;              /* a polar (long-range electrostatic) model (v8): needs set_polar */
 } tm_model_info;
 
 typedef struct tm_lammps_api {
@@ -102,15 +102,16 @@ typedef struct tm_lammps_api {
   int (*set_option)(void* state, const char* name, int64_t value, char* err, int errlen);
   /* Metal devices visible to this process (v6; 0 without the Metal backend, which is built on macOS only) */
   int (*metal_devices)(void);
-  /* Polar (long-range electrostatic) models (v8; CUDA engine only): the structure's inputs for the next compute
-     calls. cell[9]: the box's row vectors (Angstrom); pbc[3] must all be nonzero (the long-range sums over a rank's
-     atoms are all-reduced in k-space; the real-space sums of open and slab boxes would need every atom on every
-     rank); total charge (e) and spin multiplicity of the whole structure; no external field. allreduce sums the
-     long-range ops' per-structure partial sums over the ranks; first: this rank counts the per-k-vector strain
-     terms (exactly one rank, e.g. rank 0). Call it before every compute whose box changed. Returns 0, or nonzero
-     with a message in err. */
+  /* Polar (long-range electrostatic) models (v8, v9: field and partial pbc): the structure's inputs for the next
+     compute calls. cell[9]: the box's row vectors (Angstrom); pbc[3]: which axes are periodic (nonzero). Boxes open
+     in some direction (open and slab boxes) run on one MPI rank (the pair style refuses more); total charge (e) and
+     spin multiplicity of the whole structure; field[3]: the external electric field (V/Angstrom), as compute takes
+     it. The CUDA engine all-reduces the long-range ops' per-structure partial sums over the ranks (allreduce;
+     first: this rank counts the per-k-vector strain terms, exactly one rank, e.g. rank 0). The CPU and Metal
+     engines (v9) run polar models on one rank only, with the ghosts folded onto their owners (no per-atom virials).
+     Call it before every compute whose box changed. Returns 0, or nonzero with a message in err. */
   int (*set_polar)(void* state, const double* cell, const int* pbc, double total_charge, double total_spin,
-                   tm_allreduce_fn allreduce, void* user, int first, char* err, int errlen);
+                   const double* field, tm_allreduce_fn allreduce, void* user, int first, char* err, int errlen);
 } tm_lammps_api;
 
 const tm_lammps_api* turbomace_lammps_api(void);

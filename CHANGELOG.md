@@ -1,5 +1,16 @@
 # Changelog
 
+Unreleased (#554): polar models in LAMMPS `pair_style turbomace` on the CPU and Metal, in open and slab boxes, and with an
+external field. New keyword `efield EX EY EZ` (V/Angstrom, as `compute` takes it) for polar models. The box's boundary
+flags go to the model as `pbc`: `boundary f f f`, `p p f` and any run with a field run on one rank on CUDA and the CPU
+(more ranks raise; CUDA folds the ghosts onto their owners there, the halo path's long-range ops would see the ghost
+images as atoms).
+The CPU engine runs a polar model on one rank with the ghosts folded onto their owners, so it sees the periodic
+structure `compute(atoms)` sees (`tm_fold_graph`, shared with the Metal path, which now takes polar models the same way;
+Metal was not run: no Mac here). C table version 9 (`set_polar` takes the field). Energies, per-atom energies, forces and
+the periodic pressure equal `turbomace.compute` for each box and field (`tests/interfaces/test_lammps.py`). Per-atom
+virials of polar models and more than one rank on CPU, Metal, open and slab boxes stay refused; KOKKOS has no polar
+models. No new `TM_*` switches; the paths of models without long-range ops are unchanged.
 Unreleased (#551). `turbomace.FourierD3`: reciprocal-space DFT-D3(BJ) for fully periodic cells after Valeeva et al. (arXiv:2607.15103): the C6 reference tensor is decomposed into a low-rank sum of atom-centred factors, and the dispersion lattice sum is evaluated by smooth particle mesh Ewald (or explicit reciprocal vectors) with no real-space cutoff; the coordination numbers use the paper's smooth counting function with a 6 A cutoff, so it is a modified model that matches neither finite-cutoff D3 nor ATM. Energy, forces and stress (torch autograd, CPU or CUDA, float64) converge to an independent real-space lattice sum with the mesh and agree with finite differences; the native D3 reference tables are exposed to Python (`_d3_reference_tables`). Not yet an option of `load(..., dispersion=)`. Measured: no crossover with the native real-space D3 below about 10^5 atoms (A100: 24 ms at 4,000 atoms to 410 ms at 108,000, of which the NumPy graph build is most; real-space D3 1 to 26 ms at a 15 A cutoff); see `docs/guide/dispersion.md`. No `TM_*` switches; D3(BJ) and D4 results are unchanged.
 
 Unreleased (#514). (1) `MonteCarloBarostat` runs with `FixBondLengths` and `FixInternals` (rigid water, X-H bonds): the
