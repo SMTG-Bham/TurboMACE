@@ -41,7 +41,8 @@ from typing import Optional
 import numpy as np
 
 from .. import units
-from .state import check_mass_elements, resolve_masses
+from .._validation import count
+from .state import check_mass_elements, resolve_masses, resolve_pbc
 from .normal_modes import transform
 from .statistics import mean_and_error
 
@@ -544,16 +545,18 @@ def _bead_observables(tm, atoms, max_atoms, correction, beads, chunk=256, *, for
     from .forces import path_forces
     from .state import RingPolymerState
 
+    chunk = count("chunk", chunk)
+    periodic = resolve_pbc(atoms)
     dev = torch.device(tm.device) if tm.is_cuda else torch.device("cpu")
     beads = np.asarray(beads, dtype=np.float64)
     F, P, n = beads.shape[:3]
     out = np.zeros((F, P))
     f2 = np.empty((F, n)) if force_square else None
-    for f0 in range(0, F, int(chunk)):
-        f1 = min(F, f0 + int(chunk))
+    for f0 in range(0, F, chunk):
+        f1 = min(F, f0 + chunk)
         W = f1 - f0
         st = RingPolymerState.build([atoms.positions] * W, [atoms.numbers] * W, [atoms.get_masses()] * W,
-                                    np.repeat(atoms.cell.array[None], W, 0), [bool(atoms.pbc.all())] * W,
+                                    np.repeat(atoms.cell.array[None], W, 0), [periodic] * W,
                                     np.arange(W), np.full(W, 300.0), P, dev)
         st.q.copy_(torch.as_tensor(beads[f0:f1].transpose(1, 0, 2, 3).reshape(P, W * n, 3), device=dev))
         adapter = path_forces(tm, st, [atoms] * W, correction, max_atoms=max_atoms)
