@@ -87,6 +87,13 @@ on CUDA and 0.5 Å otherwise. See {doc}`../guide/interfaces`.
 The options of `relax`, `md`, {doc}`vibrations and phonons <../guide/vibrations>`, `MultiGPU`
 and the constraints are listed on their guide pages and in the {doc}`API reference <api>`.
 
+## Reference models
+
+- `FourierD3(skin=0.0)` rebuilds its coordination neighbours each call. A positive skin in Å or
+  `"auto"` enables reuse. Inspect `info["cn_rebuilt"]` after a call. See {doc}`../guide/dispersion`.
+- `AlchemicalReference(..., max_joint_states=256)` bounds the independent-site expansion used by matrix
+  fractions. A shared fraction vector uses one state per candidate. See {doc}`../guide/compute`.
+
 ## Engine settings
 
 Set these on `model.engine` after loading; they persist for that model.

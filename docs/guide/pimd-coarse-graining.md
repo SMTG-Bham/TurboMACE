@@ -23,7 +23,9 @@ python examples/pimd/tepigs_water.py --seed 81 --labels valid.xyz
 
 For existing runs use `export_centroid_forces(path, results, baseline, discard=1000)`
 from `turbomace.pimd.coarse_graining`. Times are in fs. Export works with centroid or
-full-bead trajectories. Extended XYZ stores each frame's cell, periodicity, elements,
+full-bead trajectories. Saved centroid forces have shape `(frames, atoms, 3)`. The baseline returns one
+three-component force per atom across each chunk of frames. A shape error leaves the previous dataset intact.
+Extended XYZ stores each frame's cell, periodicity, elements,
 masses, walker ID, step, temperature and bead count. The force columns are
 `centroid_forces` and `REF_forces` in eV/Å. The exporter preserves graph and
 atom features such as charge, spin, applied electric field and local embeddings.

@@ -2,6 +2,9 @@
 
 Unreleased updates:
 
+- Centroid-force export checks the atom count and all three force components before replacing a dataset (#534).
+  Phonon sweeps require matching candidate and reference array shapes (#487). The Symmetrix comparison cache
+  keys exports by serialized model, element list, extractor and package versions (#496).
 - Adaptive QTB can resume before the first noise segment has completed (#532). Instanton rates,
   splittings and bead Hessians reject partially periodic structures and singular periodic cells (#143).
 - A trainable reference model can run its first prediction in PyTorch inference mode and then compute
@@ -17,9 +20,10 @@ Unreleased updates:
 - Torch-sim now rebuilds its cached graph after in-place changes to atomic numbers or system membership.
   Live NPT and Fréchet cell-filter checks compare pressure across batch changes against fresh neighbour lists (#492).
 - MACELES calibration accounts for wide Gaussian charges. The reference executor returns per-atom total and
-  long-range energies with `node_energy=True` (#544). The CPU alchemical reference evaluates shared mixtures
-  with physical-atom forces, stress and fraction derivatives for supported two-interaction MACE models (#546).
-- The FourierD3 reference takes a mesh spacing in Å and resolves each cell axis separately (#551).
+  long-range energies with `node_energy=True` (#544). The CPU alchemical reference evaluates shared or site-specific
+  mixtures with physical-atom forces, stress and fraction derivatives for supported two-interaction MACE models (#546).
+- The FourierD3 reference takes a mesh spacing in Å and resolves each cell axis separately. Its optional
+  Verlet skin reuses the coordination neighbour list during motion and cell strain (#551).
 - The CLI and Python exporter convert metatrain MACE training checkpoints for supported scalar-energy models,
   including their fitted energy scale and per-element composition baselines (#548).
 - Saved isotope umbrella windows support time-bounded analysis. Water fractionation reuses the prepared liquid

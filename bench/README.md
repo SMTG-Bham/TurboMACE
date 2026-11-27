@@ -814,7 +814,8 @@ Notes for reading the numbers:
   and the GPU speedups are TurboMACE-on-Metal over mace-torch-on-CPU. Of the symmetrix builds, only Symmetrix-XL built from
   source on macOS has a Metal backend (`symmetrix:gpu`; keep it in its own virtual environment with TurboMACE built into
   it, as in `bench/baselines/m1max-2026-11-17/`).
-* symmetrix needs its Python package and `symmetrix_extract_mace` (the script extracts and caches the JSON model). Its
+* symmetrix needs its Python package and `symmetrix_extract_mace`. The comparison caches each successful JSON
+  export by checkpoint contents, requested elements, extractor contents and package versions. Its
   fast kernels are compiled at run time with `$CXX`; Apple clang cannot compile them, so a Homebrew `g++` is used
   when `CXX` is unset. Set `--threads` to match across tools.
 * The TurboMACE tools each get their own engine so that one tool's systems do not evict another's cached neighbour
