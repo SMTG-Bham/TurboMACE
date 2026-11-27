@@ -108,6 +108,15 @@ architecture (see {doc}`guide/export`). Energies,
 forces, stresses and per-atom energies are compared on periodic cells, triclinic cells shorter than the cutoff,
 and molecules.
 
+To scan a trained short-range checkpoint across its cutoff, set `TM_QUAL_CHECKPOINT` to its local mace-torch file
+and run `python -m pytest tests/qualification/test_q1_parity.py -k foundation_model_bond_scan`.
+For a multihead checkpoint, `TM_QUAL_HEAD` selects a head by name (default: the first head).
+The dimer and crowded scans compare all forces and energies against mace-torch and check the directed edge count
+at every radius. The report records the energy and moving-atom force changes across the cutoff and the residual
+of integrated force work plus endpoint energy change, including the source model's own residual on that grid.
+CPU and CUDA exercise exact and spline fp64, and Metal exercises spline fp32 when available.
+Set `TM_QUAL_DIR` to a different directory for each run to retain its JSON and Markdown reports.
+
 Earlier trained-model measurements (absolute; E per atom), not worst-case guarantees; the newer ARCHER2 exceptions are recorded above:
 
 | Setting | Energy (eV/atom) | Forces (eV/Å) | Stress (eV/Å³) | Source of the difference |
