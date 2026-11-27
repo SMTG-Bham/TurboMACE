@@ -5,17 +5,17 @@ V/Angstrom) and returns forces and the total dipole ``mu = sum_i (q_i r_i + p_i)
 properties are derivatives in the field, here by **central finite differences in the field** (six extra evaluations of
 the batch, one pair per field axis; the exact path through the field input is not done):
 
-* Born effective charges ``Z*[i, a, b] = dF_{i,b} / dE_a`` (e), equal to ``dmu_a / dr_{i,b}``: ``a`` the field (and
-  dipole) axis, ``b`` the force (and displacement) axis;
+* Born effective charges ``Z*[i, a, b] = dF_{i,b} / dE_a`` (e), with field axis ``a`` and force axis ``b``.
+  The dipole derivative ``dmu_a / dr_{i,b}`` can differ because PolarMACE's force and dipole readouts need
+  not obey that mixed-derivative identity;
 * polarisability ``alpha[a, b] = dmu_a / dE_b`` (e Angstrom^2 / V);
 * polarisation ``P = mu / V`` (e / Angstrom^2) for a cell periodic in all three directions (``nan`` otherwise).
 
-**Polarisation branch.** ``mu`` is taken from the positions as given, with no wrapping: ``P`` is the dipole of the
-atoms in the cell as written, one branch of the multivalued polarisation of a periodic crystal, which changes by
-``e R / V`` (``R`` a lattice vector) when an atom's image is chosen differently. Differences of ``P`` between
-structures with continuously moved atoms (and the BECs and ``alpha``, which are derivatives at fixed positions) do
-not depend on the branch; an absolute ``P`` does. :func:`polarization_quantum` returns the three quanta ``e a_i / V``.
-The sum of a charged cell's dipole also depends on the origin.
+**Periodic images.** ``mu`` uses the supplied positions without wrapping. At fixed charges and atomic dipoles,
+moving atom ``i`` by a lattice vector ``R`` changes ``P`` by ``q_i R / V``. The readouts can also respond to the
+field and to the supplied images. Use a consistent image convention when comparing dipoles, polarisations and
+field derivatives along a path. :func:`polarization_quantum` gives the formal lattice quanta ``e a_i / V``.
+The dipole readout of a charged cell also depends on the origin.
 
 Neutral periodic cells obey the acoustic sum rule ``sum_i Z*[i] = 0`` (the model's forces sum to zero at any field).
 
@@ -35,8 +35,7 @@ DEFAULT_STEP = {"fp64": 1e-3, "fp32": 1e-2}
 
 
 def polarization_quantum(atoms) -> np.ndarray:
-    """The polarisation quanta ``e a_i / V`` (rows ``i``, e / Angstrom^2) of a periodic cell: ``P`` is defined modulo
-    their integer combinations."""
+    """The formal polarisation quanta ``e a_i / V`` (rows ``i``, e / Angstrom^2) of a periodic cell."""
     cell = np.asarray(atoms.cell.array, dtype=float)
     vol = abs(np.linalg.det(cell))
     if vol < 1e-10:

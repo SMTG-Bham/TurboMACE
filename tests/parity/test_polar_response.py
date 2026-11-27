@@ -123,6 +123,28 @@ def test_response_step_and_sum_rule(models):
 
 
 @needs_oracle
+def test_polarization_and_field_derivatives_use_supplied_periodic_images(models):
+    from turbomace import load
+    from turbomace.response import compute_with_response
+
+    model, program = models["dipoles"]
+    tm = load(program, radial="exact")
+    atoms = _cases()["crystal"]
+    translated = atoms.copy()
+    translated.positions[0] += atoms.cell[0]
+    before, after = [compute_with_response(tm, [case], True, step=2e-5) for case in (atoms, translated)]
+    volume = atoms.get_volume()
+    for case, result in ((atoms, before), (translated, after)):
+        dipole = (result["charges"][:, None] * case.positions + result["dipoles"]).sum(axis=0)
+        np.testing.assert_allclose(result["polarization"], dipole / volume, atol=1e-12)
+        bec, alpha = autograd_response(model, case)
+        for key, expected in (("becs", bec), ("polarizability", alpha)):
+            assert np.abs(result[key] - expected).max() <= 1e-6 * max(1.0, np.abs(expected).max())
+    assert not np.allclose(after["polarization"] - before["polarization"], atoms.cell[0] / volume)
+    assert not np.allclose(after["polarizability"], before["polarizability"])
+
+
+@needs_oracle
 def test_ase_calculator_response_properties(models):
     """results["becs"] and results["polarizability"] through the ASE calculator, equal to compute(response=True);
     asked for only when requested."""
