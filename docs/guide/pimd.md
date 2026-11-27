@@ -1232,6 +1232,11 @@ from the newest checkpoint and continues to `steps`. Pass a larger `steps` to ex
   barostat). A barostat run's checkpoint keeps its cells and the last strain derivative. The run length and
   output intervals may change. An Eco run continues on the frequency tables saved in its checkpoint; it does not
   fit them again.
+- New checkpoints also record the resolved dispersion correction and the input supplied to the potential for each
+  walker, including D4 charge, polar charge, spin and field, head selection and embedding features. Version 1
+  recorded both models and their inputs for contracted runs. For other version-1 runs, restart checks the energy
+  and forces of every surviving bead and any saved strain derivative at the checkpoint geometry before appending
+  output. This checks agreement at the saved geometry only. Resume a legacy run with its original model settings.
 - **Crash safety:** checkpoints are written atomically. A step directory is complete before `latest` points to
   it, so a crash leaves the previous checkpoint in force.
 - **Frames on disk:** with `trajectory_interval`, each walker's frames (positions, radii of gyration, per-atom

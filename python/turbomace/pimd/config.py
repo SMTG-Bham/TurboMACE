@@ -19,11 +19,11 @@ import numpy as np
 __all__ = ["CONFIG_SCHEMA", "CONFIG_VERSION", "PIMDConfig", "array_digest", "model_identity"]
 
 CONFIG_SCHEMA = "turbomace.pimd.config"
-CONFIG_VERSION = 1
+CONFIG_VERSION = 2
 
 # fields a restart must keep: they define the ensemble, the dynamics or the noise
 _FIXED = ("beads", "temperature", "timestep", "thermostat", "seed", "noise", "structure_ids", "numbers", "masses",
-          "cells", "pbc", "model", "bias",
+          "cells", "pbc", "model", "bias", "dispersion", "walker_inputs",
           "beads_in_trajectory",  # the frame files' layout (#102)
           "initial_beads", "freeze_centroid",  # digests of the starting paths and frozen-coordinate masks (#144)
           "free_ring", "splitting",  # the free ring-polymer step and the order of a step's parts (#139)
@@ -70,6 +70,14 @@ def model_identity(tm) -> dict:
                spline_tol=getattr(tm, "spline_tol", None), atomic_numbers=list(getattr(tm, "atomic_numbers", [])),
                program_sha256=h.hexdigest())
     return out
+
+
+def dispersion_identity(tm):
+    """The resolved additive correction (including numerical cutoffs), apart from walker-specific charges."""
+    disp = getattr(tm, "dispersion", None)
+    if disp is None:
+        return None
+    return dict(model=disp.model, parameters=disp.resolved_parameters, ewald=disp.ewald, skin=disp.skin)
 
 
 def _versions():
@@ -123,6 +131,8 @@ class PIMDConfig:
     barostat: Optional[dict] = None
     exchange: Optional[dict] = None
     fix_com: Optional[list] = None
+    dispersion: Optional[dict] = None
+    walker_inputs: Optional[list] = None
     noise: str = "counter-based (structure id, mode, atom, step)"
     units: str = "Angstrom, eV, amu, fs (timestep), K"
     versions: dict = field(default_factory=_versions)
@@ -139,7 +149,9 @@ class PIMDConfig:
         if int(d.get("version", 0)) > CONFIG_VERSION:
             raise ValueError(f"configuration version {d['version']} is newer than this TurboMACE reads "
                              f"({CONFIG_VERSION})")
-        return cls(**d)
+        if d.get("version") == 2 and not {"dispersion", "walker_inputs"}.issubset(d):
+            raise ValueError("version-2 PIMD configuration is missing dispersion or walker input provenance")
+        return cls(**{"version": 1, **d})
 
     def mismatches(self, other: "PIMDConfig") -> list:
         """Names of the fields that differ and that a restart must keep."""
