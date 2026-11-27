@@ -238,6 +238,38 @@ def test_density_normalisation_matches_mace(case, first_block, apply_cutoff):
         np.testing.assert_allclose(endpoint[key], pure_value, rtol=1e-10, atol=1e-10)
 
 
+@pytest.mark.parametrize("shared", [False, True])
+def test_zbl_pairs_match_weighted_pure_mace_contributions(case, shared):
+    # The two mixed sites interact with one another and with the ordinary oxygen inside the ZBL cutoff.
+    atoms = Atoms("HOH", positions=[[0, 0, 0], [.65, .05, 0], [.39, .52, .15]], cell=[4, 4, 4], pbc=True)
+    model = _model(pair_repulsion=True)
+    assignments = [(0, 0), (1, 1)] if shared else [(0, 0), (0, 1), (1, 0), (1, 1)]
+    pure = []
+    for first, second in assignments:
+        structure = atoms.copy()
+        structure.numbers[[0, 2]] = np.array([1, 6])[[first, second]]
+        pure.append(structure)
+    scan = AlchemicalReference(export_model(model), atoms, reference_element="H", candidates=["H", "C"])
+    with_pair = [mace_oracle(model, [at]) for at in pure]
+    # Switch off just the additive pair term on the very same model and compare the physical differences.
+    del model.pair_repulsion
+    without_pair = [mace_oracle(model, [at]) for at in pure]
+    fractions = torch.tensor([.35, .65] if shared else [[.35, .65], [.8, .2]], requires_grad=True)
+    weights = fractions if shared else torch.outer(fractions[0], fractions[1]).flatten()
+    result = scan.compute(fractions.detach().numpy())
+    neural = _oracle(model, atoms, fractions.detach().numpy())
+    for key in ("energy", "forces", "stress"):
+        delta = np.stack([a[key] - b[key] for a, b in zip(with_pair, without_pair)])
+        if key != "forces":
+            delta = delta[:, 0]
+        expected = np.tensordot(weights.detach().numpy(), delta, axes=1)
+        np.testing.assert_allclose(result[key] - neural[key], expected, rtol=1e-9, atol=1e-10)
+        if key == "energy":
+            assert expected > 0.1
+            gradient, = torch.autograd.grad(weights @ torch.as_tensor(delta), fractions)
+            np.testing.assert_allclose(result["dE_dlambda"] - neural["dE_dlambda"], gradient.numpy(), atol=1e-10)
+
+
 def test_refuses_unsupported_programs_and_bad_fractions(case):
     atoms, _, program, prepared = case
     for fractions in ([1], [np.nan, 0.5], [0.1, 0.6], [-0.1, 1.1], [[0.3, 0.7]],
@@ -251,7 +283,7 @@ def test_refuses_unsupported_programs_and_bad_fractions(case):
         with pytest.raises(ValueError, match="two-interaction"):
             AlchemicalReference(replace(program, meta=dict(program.meta, **{key: value})), atoms,
                                 reference_element="H", candidates=["H", "C"])
-    for name in ("edge_sum", "node_div", "zbl", "edge_mlp"):
+    for name in ("edge_sum", "node_div", "edge_mlp"):
         with pytest.raises(ValueError, match=name):
             AlchemicalReference(replace(program, ops=program.ops + [Op(name, [], "x")]), atoms,
                                 reference_element="H", candidates=["H", "C"])

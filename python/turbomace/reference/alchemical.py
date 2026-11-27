@@ -19,6 +19,10 @@ class _WeightedMessages(ReferenceExecutor):
         # Weight each edge after its networks, before pooling either messages or learned neighbour densities.
         return super().op_radial(op, V, **kwargs) * self.edge_weights[:, None]
 
+    def op_zbl(self, op, V, **kwargs):
+        # The node readout already weights the half-pair at a mixed receiver.
+        return super().op_zbl(op, V, edge_weights=self.edge_weights, **kwargs)
+
 
 def _check_program(program):
     meta = program.meta
@@ -27,7 +31,7 @@ def _check_program(program):
         raise ValueError("alchemical evaluation requires a two-interaction, single-head MACE or ScaleShiftMACE "
                          "program without auxiliary embeddings")
     allowed = {"embed", "radial", "linear", "elem_linear", "conv", "symcon", "add", "act", "gate", "energy",
-               "edge_sum", "node_div"}
+               "edge_sum", "node_div", "zbl"}
     unsupported = sorted({op.op for op in program.ops} - allowed)
     if unsupported:
         raise ValueError(f"unsupported alchemical operations: {', '.join(unsupported)}")

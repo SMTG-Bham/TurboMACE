@@ -369,8 +369,10 @@ of 256. Set `max_joint_states` on the constructor to choose a limit that fits th
 The calculation runs in float64 using the CPU reference executor and supports Agnesi distance transforms.
 For MACE's `RealAgnosticDensityInteractionBlock` and `RealAgnosticDensityResidualInteractionBlock`,
 the same edge fraction weights both the message and the learned edge density. Each receiver divides its
-summed message by one plus its summed weighted density. ZBL, attention, auxiliary embeddings and long-range
-models are outside the current scope.
+summed message by one plus its summed weighted density. For models with ZBL pair repulsion, the two
+directed halves of a physical pair together contribute its repulsive energy weighted by the state's
+fraction. Ordinary–ordinary pairs retain their full weight. Attention, auxiliary embeddings and
+long-range models are outside the current scope.
 [Nam, Peng and Gómez-Bombarelli, equations 4–7 and 14](https://arxiv.org/html/2404.10746v3).
 
 ## A committee of models

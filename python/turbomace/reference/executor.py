@@ -158,7 +158,7 @@ class ReferenceExecutor:
             cols.append(h)
         return torch.cat(cols, dim=-1)
 
-    def op_zbl(self, op, V, species, snd, rcv, N, **kw):
+    def op_zbl(self, op, V, species, snd, rcv, N, edge_weights=None, **kw):
         a = op.attrs
         r = V["r"]
         Zt = torch.tensor(a["Z"], dtype=r.dtype, device=self.dev)
@@ -172,6 +172,8 @@ class ReferenceExecutor:
         v = 14.3996 * Zu * Zv / r * phi
         rm = radii[species[snd]] + radii[species[rcv]]
         v = 0.5 * v * poly_cutoff(r, rm, a["p"])
+        if edge_weights is not None:
+            v = v * edge_weights
         return torch.zeros(N, dtype=r.dtype, device=self.dev).index_add(0, rcv, v)
 
     def _linear(self, op, xs: List[torch.Tensor], per_elem=None):
