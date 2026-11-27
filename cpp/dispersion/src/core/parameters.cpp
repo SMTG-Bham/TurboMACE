@@ -15,11 +15,11 @@ void D3Parameters::validate() const {
     if (!std::isfinite(value)) fail(ErrorCode::InvalidParameter, "parameters must be finite");
   }
   if (alp <= 0.0) fail(ErrorCode::InvalidParameter, "alp must be positive");
-  if (damping < kRational || damping > kD2) fail(ErrorCode::InvalidParameter, "unknown damping");
-  if (!std::isfinite(rs6) || !std::isfinite(rs8) || !std::isfinite(d)) {
+  if (damping < kRational || damping > kZeroModified) fail(ErrorCode::InvalidParameter, "unknown damping");
+  if (!std::isfinite(rs6) || !std::isfinite(rs8) || !std::isfinite(d) || !std::isfinite(bet)) {
     fail(ErrorCode::InvalidParameter, "parameters must be finite");
   }
-  if (damping == kZero && (rs6 <= 0.0 || (s8 != 0.0 && rs8 <= 0.0))) {
+  if ((damping == kZero || damping == kZeroModified) && (rs6 <= 0.0 || (s8 != 0.0 && rs8 <= 0.0))) {
     fail(ErrorCode::InvalidParameter, "rs6 and rs8 must be positive");
   }
   if (damping == kD2 && (d <= 0.0 || s9 != 0.0)) fail(ErrorCode::InvalidParameter, "D2 needs d > 0 and no ATM");

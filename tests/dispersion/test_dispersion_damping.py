@@ -238,8 +238,8 @@ def test_configuration_rules_and_tables():
     assert Dispersion(model="d3", method="pbe").damping == "bj"
     assert "damping" not in Dispersion(model="d3", method="pbe").resolved_parameters  # BJ: native input unchanged
     assert Dispersion(model="d4", method="pbe").damping == "bj"
-    for bad in (dict(model="d3", method="pbe", damping="zerom"), dict(model="d3", method="pbe", damping="bjm"),
-                dict(model="d3", method="pbe", damping="nope"), dict(model="d4", method="pbe", damping="zero"),
+    for bad in (dict(model="d3", method="pbe", damping="nope"), dict(model="d4", method="pbe", damping="zerom"),
+                dict(model="d3", method="tpss", damping="zerom"), dict(model="d3", method="tpss", damping="bjm"), dict(model="d4", method="pbe", damping="zero"),
                 dict(model="d2", method="pbe", damping="zero"), dict(model="d2", method="pbe", atm=True),
                 dict(model="d2", method="nope"), dict(model="d3", method="nope", damping="zero"),
                 dict(model="d3", damping="zero", parameters={"s6": 1, "s8": 0, "a1": 0, "a2": 0, "s9": 0, "alp": 14}),
