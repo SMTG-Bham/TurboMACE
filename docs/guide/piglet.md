@@ -108,9 +108,22 @@ temperature if the XML declares one in kelvin. The PIGLET result includes the
 XML's SHA-256, bead count, temperature and auxiliary dimension. Compare the
 mean potential and centroid-virial kinetic energies, their differences with
 sampling errors, RDFs and the time per effective energy sample. The PIGLET
-bead spread is a diagnostic of internal correlations. A six-step CPU run
-exercised the comparison. Converged liquid-water statistics require longer
-trajectories and independent walkers.
+bead spread is a diagnostic of internal correlations.
+
+On an A100 with MACE-OFF23 small (fp32), 32 waters at 300 K and eight walkers of 3 ps at 0.1 fs (first ps
+discarded), with the fit rebuilt by `bench.piglet_xml`, the six-bead runs compare with 64-bead Trotter/PILE
+(#135) as follows, in meV per molecule, with the 64-bead reference at K_cv = 369.0 ± 0.3:
+
+| Six beads | ΔV | ΔK_cv | O–H / H–H RDF error | ms/step |
+| --- | ---: | ---: | ---: | ---: |
+| Trotter (PILE) | −100.3 ± 2.0 | −101.4 ± 0.5 | 0.115 / 0.066 | 4.2 |
+| Eco | −80.1 ± 1.5 | −84.6 ± 0.5 | 0.117 / 0.070 | 4.2 |
+| PIGLET | −2.2 ± 1.5 | −7.7 ± 0.7 | 0.018 / 0.017 | 5.3 |
+
+The 64-bead reference took 40.2 ms/step. PIGLET recovers the potential within its errors and 98% of the
+centroid-virial kinetic energy, against 73% for six-bead Trotter, at an eighth of the reference's cost per step.
+The remaining kinetic-energy deficit of 7.7 meV per molecule is resolved, so six beads do not meet a 1% kinetic-energy target for
+this model. The report is archived in `bench/baselines/pimd-water-schemes-a100-2026-11-27/water-piglet-300K.json`.
 
 For a prepared periodic structure, including ice, pass `--structure ice.traj`. The sweep assigns each
 hydrogen to its nearest oxygen in the periodic cell and excludes intramolecular RDF pairs. In a skewed
