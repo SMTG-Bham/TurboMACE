@@ -7,6 +7,43 @@ import pytest
 from bench import suite
 
 
+def test_symmetrix_exports_track_model_and_extractor_inputs(tmp_path, monkeypatch):
+    import json
+    from pathlib import Path
+    import torch
+    from bench import compare_common as cc
+
+    model = torch.nn.Linear(1, 1)
+    model.register_buffer("cutoff", torch.tensor(4.))
+    monkeypatch.setattr(cc.sys, "executable", str(tmp_path / "python"))
+    exe = tmp_path / "symmetrix_extract_mace"
+    exe.write_text("extractor v1")
+    extracted = []
+
+    def extract(command, *, cwd, **kw):
+        saved = torch.load(command[2], weights_only=False)
+        result = Path(cwd) / "result.json"
+        result.write_text(json.dumps({"cutoff": saved.cutoff.item()}))
+        if saved.cutoff == 0:
+            raise RuntimeError("interrupted extraction")
+        extracted.append(command)
+
+    monkeypatch.setattr(cc.subprocess, "run", extract)
+    first = cc.symmetrix_json(model, [6, 1], tmp_path)
+    assert first == cc.symmetrix_json(model, [1, 6], tmp_path) and len(extracted) == 1
+    model.cutoff.fill_(6)
+    second = cc.symmetrix_json(model, [1, 6], tmp_path)
+    assert json.loads(second.read_text())["cutoff"] == 6 and json.loads(first.read_text())["cutoff"] == 4
+    assert cc.symmetrix_json(model, [6], tmp_path) != second
+    exe.write_text("extractor v2")
+    assert cc.symmetrix_json(model, [1, 6], tmp_path) != second
+    files = set(first.parent.iterdir())
+    model.cutoff.zero_()
+    with pytest.raises(RuntimeError, match="interrupted extraction"):
+        cc.symmetrix_json(model, [1, 6], tmp_path)
+    assert set(first.parent.iterdir()) == files
+
+
 @pytest.mark.parametrize("field,shape", [("signed_band_eV2", (3, 6)), ("force_constants", (2, 6, 6))])
 def test_phonon_sweep_compares_matching_arrays(tmp_path, field, shape):
     import numpy as np

@@ -164,28 +164,39 @@ def turbomace_calculator(model, spec):
 
 def symmetrix_json(model, atomic_numbers, cache_dir=None):
     """Extract (and cache) the symmetrix JSON model for the given elements."""
+    import importlib.metadata as md
     import torch
+    from bench.suite import _file_hash
 
-    cache_dir = Path(cache_dir or tempfile.gettempdir()) / "turbomace-compare-cache"
+    cache_dir = Path(cache_dir or tempfile.gettempdir()).resolve() / "turbomace-compare-cache"
     cache_dir.mkdir(parents=True, exist_ok=True)
-    digest = hashlib.sha256(b"".join(p.detach().double().cpu().numpy().tobytes() for p in model.parameters())
-                            + repr(sorted(atomic_numbers)).encode()).hexdigest()[:16]
-    target = cache_dir / f"{digest}.json"
-    if target.exists():
-        return target
     exe = Path(sys.executable).parent / "symmetrix_extract_mace"
     exe = str(exe) if exe.exists() else shutil.which("symmetrix_extract_mace")
     if exe is None:
         raise RuntimeError("symmetrix_extract_mace not found: install symmetrix with its [mace] extra")
-    with tempfile.TemporaryDirectory() as tmp:
+    elements = sorted(map(int, atomic_numbers))
+    versions = {}
+    for name in ("symmetrix-xl", "symmetrix", "mace-torch", "torch"):
+        try:
+            versions[name] = md.version(name)
+        except md.PackageNotFoundError:
+            pass
+    with tempfile.TemporaryDirectory(dir=cache_dir) as tmp:
         path = Path(tmp) / "model.model"
         torch.save(model, path)
-        subprocess.run([exe, "--model", str(path), "--atomic-numbers", *map(str, sorted(atomic_numbers))],
+        # Key the exact extractor inputs, including buffers and non-tensor model settings.
+        key = dict(checkpoint=_file_hash(path), atomic_numbers=elements,
+                   extractor=_file_hash(exe), versions=versions)
+        digest = hashlib.sha256(json.dumps(key, sort_keys=True).encode()).hexdigest()
+        target = cache_dir / f"{digest}.json"
+        if target.is_file():
+            return target
+        subprocess.run([exe, "--model", str(path), "--atomic-numbers", *map(str, elements)],
                        cwd=tmp, check=True, capture_output=True, text=True)
-        produced = glob.glob(str(Path(tmp) / "*.json"))
-        if not produced:
-            raise RuntimeError("symmetrix_extract_mace produced no JSON file")
-        shutil.copy(produced[0], target)
+        produced = list(Path(tmp).glob("*.json"))
+        if len(produced) != 1:
+            raise RuntimeError(f"symmetrix_extract_mace produced {len(produced)} JSON files, expected one")
+        produced[0].replace(target)
     return target
 
 
