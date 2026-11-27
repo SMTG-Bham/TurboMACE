@@ -58,7 +58,7 @@ def test_version_command_prints_and_json_parses():
 
 
 def test_doctor_passes_on_this_machine():
-    r = _run("doctor", "--json")
+    r = _run("doctor", "--json", "--require-smoke")
     rep = json.loads(r.stdout)
     bad = [c for c in rep["checks"] if c["status"] == "fail"]
     assert r.returncode == 0 and rep["ok"] and not bad, bad
@@ -173,6 +173,61 @@ def test_bench_auto_selects_a_visible_compatible_metal_device(monkeypatch, names
 def test_doctor_without_smoke_tests_loads_no_model():
     rep = json.loads(_run("doctor", "--json", "--no-smoke").stdout)
     assert rep["smoke"] == [] and not any(c["name"].startswith("smoke") for c in rep["checks"])
+
+
+def test_wheel_doctor_requires_the_bundled_smoke_reference(tmp_path, monkeypatch, capsys):
+    from turbomace_doctor import cli
+
+    monkeypatch.setattr(cli, "DATA", str(tmp_path))
+    for args, expected_code, expected_status in (([], 0, "skip"), (["--require-smoke"], 1, "fail")):
+        assert cli.main(["doctor", "--json", *args]) == expected_code
+        report = json.loads(capsys.readouterr().out)
+        smoke = next(c for c in report["checks"] if c["name"] == "smoke")
+        assert not report["smoke"] and smoke["status"] == expected_status and "doctor.json" in smoke["detail"]
+
+
+def test_doctor_reports_malformed_cpu_and_accelerator_results(monkeypatch):
+    from turbomace_doctor import cli
+
+    reference = json.loads((Path(cli.DATA) / "doctor.json").read_text())
+    good = dict(status="ran", energy=reference["energy"], forces=reference["forces"],
+                first_call_s=.1, second_call_s=.01, repeatable=True)
+
+    def probe(args, timeout):
+        if args[1:] == ["cpu", "fp64"]:
+            return dict(good, forces=[reference["forces"][0]])  # NumPy could broadcast the missing rows
+        if args[1:] == ["hip:0", "fp32"]:
+            return dict(good, energy=float("nan"))
+        return good
+
+    monkeypatch.setattr(cli, "_probe", probe)
+    report = {"extension": {"has_cuda": False}, "hip": {"devices": _HIP_DEVICES}, "smoke": []}
+    checks = {}
+    cli._run_smoke_tests(report, lambda name, status, detail: checks.update({name: (status, detail)}), 1, True)
+    assert checks["smoke cpu fp64"][0] == "fail" and "shape" in checks["smoke cpu fp64"][1]
+    assert checks["smoke hip:0 fp32"][0] == "fail" and "nonfinite" in checks["smoke hip:0 fp32"][1]
+    assert checks["smoke cpu fp32"][0] == "ok" and "stored mace-torch" in checks["smoke cpu fp32"][1]
+    json.dumps(report, allow_nan=False)
+
+
+def test_smoke_probe_rejects_a_nonfinite_warm_evaluation(monkeypatch):
+    from turbomace import TurboMACE
+    from turbomace_doctor import _probe
+
+    compute = TurboMACE.compute_graph
+    calls = 0
+
+    def compute_graph(self, *args, **kwargs):
+        nonlocal calls
+        result = compute(self, *args, **kwargs)
+        calls += 1
+        if calls == 2:
+            result["energy"][0] = float("inf")
+        return result
+
+    monkeypatch.setattr(TurboMACE, "compute_graph", compute_graph)
+    with pytest.raises(ValueError, match="energy contains a nonfinite"):
+        _probe.smoke("cpu", "fp64")
 
 
 def test_build_info_is_found_in_a_file_and_stale_mixes_are_flagged(tmp_path):

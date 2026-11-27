@@ -49,7 +49,9 @@ and precisions against the CPU float64 result. With HIP installed, the report in
 version and every visible AMD device's logical index, name and gfx architecture. Doctor tests `hip:0` in
 fp64 and fp32. An accelerator build with no visible device reports a warning. A broken HIP runtime,
 failed Metal or HIP device enumeration, or a failed smoke test on a visible device gives exit status 1.
-`--no-smoke` still probes the installed runtimes and devices.
+`--no-smoke` still probes the installed runtimes and devices. The wheel installation test runs
+`turbomace doctor --require-smoke` so that missing bundled test data fails the build. Both evaluations
+of the bundled model must return a finite energy per structure and three finite force components per atom.
 `turbomace bench --device auto` selects Metal when a device is visible and the requested precision is fp32.
 `turbomace bench MODEL.tmace` times the engine on a SrTiO3
 supercell with a model you give it (`--cells 4` is 320 atoms; use MACE-OMAT-0 medium for numbers comparable with

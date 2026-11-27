@@ -71,6 +71,22 @@ class _Atoms:
         return len(self.numbers)
 
 
+def _output_array(result, key, shape):
+    """Return a finite, real array with exactly the expected shape."""
+    import numpy as np
+
+    if key not in result:
+        raise ValueError(f"evaluation omitted {key}")
+    values = np.asarray(result[key])
+    if values.shape != shape:
+        raise ValueError(f"{key} has shape {values.shape}, expected {shape}")
+    if values.dtype.kind not in "iuf":
+        raise ValueError(f"{key} must contain real numbers")
+    if not np.isfinite(values).all():
+        raise ValueError(f"{key} contains a nonfinite value")
+    return values
+
+
 def smoke(device: str, precision: str) -> dict:
     import numpy as np
 
@@ -91,10 +107,10 @@ def smoke(device: str, precision: str) -> dict:
     t1 = time.perf_counter()
     res2 = tm.compute_graph(g, forces=True, virial=False)  # a second call: the warm one
     t2 = time.perf_counter()
-    e = float(np.sum(res["energy"]))
-    f = np.asarray(res["forces"], dtype=np.float64).reshape(-1, 3)
-    return {"status": "ran", "energy": e, "forces": f.tolist(), "first_call_s": t1 - t0, "second_call_s": t2 - t1,
-            "repeatable": bool(np.array_equal(np.asarray(res2["forces"]), np.asarray(res["forces"])))}
+    e, f = _output_array(res, "energy", (1,)), _output_array(res, "forces", (len(at), 3))
+    e2, f2 = _output_array(res2, "energy", (1,)), _output_array(res2, "forces", (len(at), 3))
+    return {"status": "ran", "energy": float(e[0]), "forces": f.tolist(), "first_call_s": t1 - t0,
+            "second_call_s": t2 - t1, "repeatable": bool(np.array_equal(e, e2) and np.array_equal(f, f2))}
 
 
 def main(argv) -> int:
