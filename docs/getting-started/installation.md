@@ -45,8 +45,10 @@ options (CUDA toolkit and architectures, Metal, HIP, OpenMP, dispersion, the CPU
 against). It works when `import turbomace` fails, and warns when the extension files disagree with each other or with
 the Python sources (a stale build). `turbomace doctor` also loads the extension, in a subprocess per backend, and
 evaluates a small bundled model on each: the CPU in float64 against a stored mace-torch result, and the other backends
-and precisions against the CPU float64 result. It exits with 1 if a check fails; a missing GPU on a CUDA build is a
-warning, a GPU that gives a wrong answer is a failure. `turbomace bench MODEL.tmace` times the engine on a SrTiO3
+and precisions against the CPU float64 result. A CUDA or Metal build with no visible device reports a warning.
+Failed Metal device enumeration or a failed smoke test on a visible device gives exit status 1.
+`turbomace bench --device auto` selects Metal when a device is visible and the requested precision is fp32.
+`turbomace bench MODEL.tmace` times the engine on a SrTiO3
 supercell with a model you give it (`--cells 4` is 320 atoms; use MACE-OMAT-0 medium for numbers comparable with
 {doc}`../performance`); it downloads nothing. Add `--reference MODEL.model` to compare the timed outputs with
 the corresponding trusted local mace-torch checkpoint (requires the `export` and `ase` extras). The reference

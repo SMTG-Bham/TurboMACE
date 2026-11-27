@@ -155,7 +155,7 @@ def main():
     p.add_argument("--fourth-order", action="store_true", help="reweight the numerator and denominator with TI")
     p.add_argument("--mass-ti-points", type=int, default=0,
                    help="independent mass-integration points for the first H in each phase (default: off)")
-    p.add_argument("--run-dir", type=Path, help="save and resume liquid preparation, phase samples and FEP estimates")
+    p.add_argument("--run-dir", type=Path, help="reuse the prepared liquid and resume phase sampling and FEP analysis")
     p.add_argument("--checkpoint-interval", type=int, default=0, help="save active sampling every N steps")
     args = p.parse_args()
     if args.mass_ti_points < 0:

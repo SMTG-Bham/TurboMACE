@@ -2,6 +2,21 @@
 
 Unreleased updates:
 
+- Torch-sim now rebuilds its cached graph after in-place changes to atomic numbers or system membership.
+  Live NPT and Fréchet cell-filter checks compare pressure across batch changes against fresh neighbour lists (#492).
+- MACELES calibration accounts for wide Gaussian charges. The reference executor returns per-atom total and
+  long-range energies with `node_energy=True` (#544). The CPU alchemical reference evaluates shared mixtures
+  with physical-atom forces, stress and fraction derivatives for supported two-interaction MACE models (#546).
+- The FourierD3 reference takes a mesh spacing in Å and resolves each cell axis separately (#551).
+- The CLI and Python exporter convert metatrain MACE training checkpoints for supported scalar-energy models,
+  including their fitted energy scale and per-element composition baselines (#548).
+- Saved isotope umbrella windows support time-bounded analysis. Water fractionation reuses the prepared liquid
+  and resumes from individual phase and estimator checkpoints (#528, #536).
+- The thermostat diagnostic reports canonical kinetic-energy deciles and effective sampling rates for kinetic
+  and potential energy. Its pooled temperature accounts for the centre-of-mass constraint (#489).
+- Metal wheel diagnostics use visible devices. The AMD validation and foundation-model runners select the
+  production HIP runtime loader, and the fp64 spline comparison uses matching CPU and HIP coefficient formats
+  (#199, #202, #456, #482).
 - The LAMMPS pair styles accept `head NAME` for multihead files and use the file's default when omitted.
   Rebuild the plugin with the v10 C library. The native reader retains its existing one-argument entry point (#549).
 - ASE's `FieldContributionCalculator` adds a PolarMACE model's field-induced energy, forces and fully periodic

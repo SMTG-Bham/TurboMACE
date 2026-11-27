@@ -15,7 +15,8 @@ pip install ".[ase,export]"      # builds the C++ engine; CUDA if nvcc is found,
 ```
 
 See the [installation guide](docs/getting-started/installation.md) for CUDA, Metal, Conda and cluster builds,
-and for the experimental AMD GPU (HIP) build.
+and for the experimental AMD GPU (HIP) build. Run `turbomace doctor` to check which devices the installation
+can use and compare their predictions on a bundled structure.
 
 ## Quick example
 
