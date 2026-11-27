@@ -813,6 +813,15 @@ only runs the first `--slow-count` structures; speedups compare seconds per stru
 - `sbatch --account=<project> --export=ALL,TM_ENV=<python env> scripts/cluster/md_gpu.slurm` runs the MD tests and both scripts
   on an A100 at fp64 and fp32 (`TM_ENV`: an environment with torch, ase, mace-torch, torch-sim and TurboMACE).
 
+For repeated A100 comparisons, set `TM_BENCH_REPEATS` in the Slurm export for
+`md_gpu.slurm`, `relax_gpu.slurm` or `relax_sweep.slurm`. For example, submit
+`sbatch --account=<project> --export=ALL,TM_ENV=<python env>,TM_BENCH_REPEATS=3 scripts/cluster/md_gpu.slurm`
+on an idle allocation with enough wall time for three runs. Setup and enabled tests run once. Each repeat
+starts a fresh driver process. A single run keeps its usual filename. Multiple runs create
+`bench/results/<workload>-<job-id>/<workload>-<job-id>-r1.json`, `-r2.json` and so on.
+A new submission with the same workload and job ID stops if that directory already exists.
+Archive the raw files and their manifest, then use `python -m bench.repeat_stats` for their median and spread.
+
 **Publishing results** (`bench/report.py`): archive the JSONs of a set of runs with a `manifest.json` in
 `bench/baselines/<set>/` (see `bench/baselines/README.md`), then `python -m bench.report --set <dir>` regenerates
 `docs/_generated/benchmarks.md` (included by `docs/performance.md`), the plots in

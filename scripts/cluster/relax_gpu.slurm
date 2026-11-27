@@ -4,6 +4,7 @@
 #   sbatch --account=<project> --export=ALL,TM_ENV=<python env> scripts/cluster/relax_gpu.slurm
 # TM_ENV: a Python environment with torch, ase, mace-torch, torch-sim and this TurboMACE installed. Pass it
 # with --export: some clusters (BlueBEAR) do not copy the submitting shell's variables into the job.
+# TM_BENCH_REPEATS: independent processes per measured workload (default 1).
 # Models as in the rest of TurboMACE: MACE-MP-0 medium for the tests (TM_QUAL_CHECKPOINT) and MACE-OMAT-0
 # medium for the benchmark (TM_BENCH_MODEL); both are fetched with mace_mp into build/models if not set.
 #SBATCH --job-name=tm-relax-gpu
@@ -13,9 +14,10 @@
 #SBATCH --mem=64G
 #SBATCH --time=03:00:00
 #SBATCH --output=build/jobs/relax-gpu-%j.out
-set -uo pipefail
+set -euo pipefail
 ROOT=${SLURM_SUBMIT_DIR:-$(pwd)}
 cd "$ROOT"
+source "$ROOT/scripts/cluster/comparison_repeats.sh"
 module purge; module load bluebear
 module load bear-apps/2024a/live CUDA/12.6.0 CMake/3.31.8-GCCcore-13.3.0 OpenBLAS/0.3.27-GCC-13.3.0
 ENV=${TM_ENV:?set TM_ENV to the Python environment (see the header)}
@@ -31,13 +33,8 @@ CC=gcc CXX=g++ TURBOMACE_CUDA=ON CMAKE_BUILD_PARALLEL_LEVEL=${SLURM_CPUS_PER_TAS
     --cuda-arch "80;90" --blas-libraries "$EBROOTOPENBLAS/lib/libopenblas.so" -- -q || { echo "rebuild failed"; exit 1; }
 
 echo "=== models"
-mkdir -p build/models
 source "$ROOT/scripts/cluster/fetch_model.sh"
-fetch medium build/models/mace-mp-0-medium.model
-fetch medium-omat-0 build/models/mace-omat-0-medium.model
-export TM_QUAL_CHECKPOINT=${TM_QUAL_CHECKPOINT:-$PWD/build/models/mace-mp-0-medium.model}
-MODEL=${TM_BENCH_MODEL:-$PWD/build/models/mace-omat-0-medium.model}
-ls -la build/models
+prepare_models "$PWD/build/models"
 
 echo "=== tests"
 python -m pytest -q -W ignore -p no:cacheprovider tests/relax/test_relax.py tests/backends/cuda/test_cuda_oom.py tests/interfaces/test_torchsim.py \
@@ -48,7 +45,6 @@ python -u -W ignore bench/diagnose_relax_gap.py
 
 echo "=== benchmark: turbomace.relax vs torch-sim (strained set, real model)"
 for prec in fp64 fp32; do
-    python -u -m bench.compare_relax --model "$MODEL" --set strained --count 256 --device gpu \
-        --precision "$prec" --optimizers lbfgs,fire,bfgs --cell both \
-        --output "bench/results/relax-strained-$prec-${SLURM_JOB_ID:-local}.json"
+    repeat_comparison "relax-strained-$prec" bench.compare_relax --model "$MODEL" --set strained --count 256 --device gpu \
+        --precision "$prec" --optimizers lbfgs,fire,bfgs --cell both
 done
