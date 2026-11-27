@@ -11,6 +11,7 @@ import math
 import numpy as np
 import pytest
 import torch
+from ase import Atoms
 
 from support.helpers import mace_batch, sample_structures
 
@@ -83,6 +84,31 @@ def test_kernel_matches_pinned_les_energies(row):
     assert float(aux["les_energy"][0]) == pytest.approx(energy, rel=1e-13)
 
 
+def test_reference_per_atom_energies_in_a_mixed_batch():
+    # One readout per species supplies known charges, independently of the optional MACELES model package.
+    program = Program(
+        meta={"r_max": 2.0, "sh_lmax": 0, "atomic_numbers": [1, 8]},
+        ops=[Op("embed", [], "q", {"irreps_out": [[1, 0, 1]]}, {"table": "q"}),
+             Op("lr_les", ["q"], "long_range", {"sigma": 1.0, "dl": 2.0, "coulomb": 14.4}, {}),
+             Op("energy", ["long_range"], "E", {"scale": 2.0, "shift": 0.3, "n_scaled": 0}, {"e0": "e0"})],
+        tensors={"q": np.array([[0.4], [-0.6]]), "e0": np.array([1.0, 2.0])},
+    )
+    pair = Atoms("HO", positions=[[0, 0, 0], [1, 0, 0]])
+    crystal = Atoms("OHH", positions=[[0, 0, 0], [1.3, 0, 0], [0.2, 1.7, 0.5]], cell=[4, 5, 6], pbc=True)
+    default = compute_atoms(program, [pair, crystal])
+    assert "node_energy" not in default and "les_node_energy" not in default
+    result = compute_atoms(program, [pair, crystal], node_energy=True)
+    per_atom, long_range = result["node_energy"], result["les_node_energy"]
+    np.testing.assert_allclose(per_atom - long_range, [1.3, 2.3, 2.3, 1.3, 1.3], atol=1e-14)
+    half_pair = 0.5 * 14.4 * 0.4 * -0.6 * math.erf(1 / math.sqrt(2))
+    np.testing.assert_allclose(long_range[:2], [half_pair, half_pair], atol=1e-14)
+    for split, total in ((per_atom, "energy"), (long_range, "les_energy")):
+        np.testing.assert_allclose([split[:2].sum(), split[2:].sum()], default[total], atol=1e-14)
+    permutation = [2, 0, 1]
+    reordered = compute_atoms(program, [crystal[permutation]], node_energy=True)
+    np.testing.assert_allclose(reordered["les_node_energy"], long_range[2:][permutation], atol=1e-14)
+
+
 # ---------------------------------------------------------------------------------------------------- the model
 
 
@@ -120,7 +146,8 @@ def test_matches_mace_torch(name, args):
     model = _model(les_arguments=args)
     atoms = sample_structures()[STRUCTURES[name]]
     ref = _oracle(model, [atoms])
-    res = compute_atoms(export_model(model), [atoms])
+    res = compute_atoms(export_model(model), [atoms], node_energy=True)
+    np.testing.assert_allclose(res["node_energy"] - res["les_node_energy"], ref["node_energy"], rtol=1e-10, atol=1e-10)
     np.testing.assert_allclose(res["latent_charges"], ref["latent_charges"], rtol=1e-10, atol=1e-12)
     np.testing.assert_allclose(res["les_energy"], ref["les_energy"], rtol=1e-10, atol=1e-10)
     np.testing.assert_allclose(res["energy"], ref["energy"], rtol=1e-11, atol=1e-10)

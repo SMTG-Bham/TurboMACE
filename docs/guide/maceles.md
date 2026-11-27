@@ -30,9 +30,10 @@ from turbomace.reference import compute_atoms
 
 program = export_model(maceles_model)       # needs the les package (and mace-torch >= 0.3.17)
 program.save("model.tmace")
-res = compute_atoms(program, [atoms_a, atoms_b])
+res = compute_atoms(program, [atoms_a, atoms_b], node_energy=True)
 res["energy"], res["forces"], res["stress"]          # eV, eV/A, eV/A^3
 res["les_energy"], res["latent_charges"]             # the long-range energy per system, the charges per atom
+res["node_energy"], res["les_node_energy"]           # total and long-range energy per atom, in input order (eV)
 ```
 
 `compute_atoms` builds ASE neighbour lists within the model's cutoff and runs the program op by op with torch
@@ -55,9 +56,11 @@ energies of `les` (random non-neutral charges, triclinic and large cells, `sigma
 the cutoff sphere) are reproduced to 1e-13 relative, and the pinned rows of `tests/fixtures/les/kernel.json` keep
 that without `les` installed.
 
-The per-atom energy of a program (the split of `E_lr` over the atoms, for per-atom outputs) is `q_i phi_i / 2` of the
-smooth potential minus the self term, which adds up to `E_lr` in every system. mace-torch has no per-atom split of
-`E_lr`: its `node_energy` leaves the long-range energy out.
+`les_node_energy` assigns each atom `q_i phi_i / 2`, where `phi_i` is the smooth potential at its position. In
+periodic systems the atom's Gaussian self energy is subtracted. In open systems each pair energy is shared equally.
+Summing over the atoms of each structure recovers its `les_energy`. TurboMACE's `node_energy` includes this
+contribution and sums to the structure's total `energy`. Subtract `les_node_energy` to compare with mace-torch's
+short-range `node_energy`.
 
 ## Tests
 

@@ -40,7 +40,7 @@ def poly_cutoff(r: torch.Tensor, r_max, p: int) -> torch.Tensor:
 
 class ReferenceExecutor:
     def __init__(self, program: Program, dtype=torch.float64, inputs=None, systems=None, tensors=None, device=None,
-                 consts=None):
+                 consts=None, node_energy=False):
         """``device`` (default CPU) is where the program's constants live and the computation runs: the positions
         given to :meth:`energy` and every weight in ``tensors`` must be there, with ``dtype`` (#516).
         ``consts`` is the ``(T, Tf)`` pair of an earlier executor of the same program, device and dtype (the
@@ -50,6 +50,7 @@ class ReferenceExecutor:
         # per-system data of the long-range ops: cell [S,3,3] (strained), pbc [S,3], total_charge, total_spin,
         # external_field [S,3]
         self.systems = systems or {}
+        self.return_node_energy = node_energy
         #: Outputs of ops besides the energy (``latent_charges``, ``les_energy`` of a MACELES program, #544)
         self.aux: Dict[str, torch.Tensor] = {}
         self.dtype = dtype
@@ -299,21 +300,22 @@ class ReferenceExecutor:
                 uns = sum(vals[ns:], torch.zeros(N, dtype=node_e.dtype, device=self.dev))
                 e_h = e0[h][species] + op.attrs["scales"][h] * tot + op.attrs["shifts"][h] + uns
                 node_e = torch.where(hidx == h, e_h, node_e)
-            return torch.zeros(n_systems, dtype=node_e.dtype, device=self.dev).index_add(0, batch, node_e)
-        tot = torch.zeros(N, dtype=V["r"].dtype, device=self.dev)
-        uns = torch.zeros(N, dtype=V["r"].dtype, device=self.dev)
-        n_scaled = op.attrs.get("n_scaled", len(op.inputs))
-        for k, name in enumerate(op.inputs):
-            v = V[name]
-            if isinstance(v, list):
-                v = v[0].reshape(N)
-            if k < n_scaled:
-                tot = tot + v
-            else:
-                uns = uns + v
-        node_e = (self.t(op.params["e0"])[species] + op.attrs["scale"] * tot + op.attrs["shift"]
-                  + uns)
-        return torch.zeros(n_systems, dtype=tot.dtype, device=self.dev).index_add(0, batch, node_e)
+        else:
+            tot = torch.zeros(N, dtype=V["r"].dtype, device=self.dev)
+            uns = torch.zeros(N, dtype=V["r"].dtype, device=self.dev)
+            n_scaled = op.attrs.get("n_scaled", len(op.inputs))
+            for k, name in enumerate(op.inputs):
+                v = V[name]
+                if isinstance(v, list):
+                    v = v[0].reshape(N)
+                if k < n_scaled:
+                    tot = tot + v
+                else:
+                    uns = uns + v
+            node_e = self.t(op.params["e0"])[species] + op.attrs["scale"] * tot + op.attrs["shift"] + uns
+        if self.return_node_energy:
+            self.aux["node_energy"] = node_e
+        return torch.zeros(n_systems, dtype=node_e.dtype, device=self.dev).index_add(0, batch, node_e)
 
     # ------------------------------------------------------------------ latent Ewald summation (MACELES, #544)
     def op_lr_les(self, op, V, batch, n_systems, **kw):
@@ -377,6 +379,8 @@ class ReferenceExecutor:
             out = out.index_put((idx,), e)
         self.aux["latent_charges"] = q_all
         self.aux["les_energy"] = torch.zeros(n_systems, dtype=pos.dtype, device=pos.device).index_add(0, batch, out)
+        if self.return_node_energy:
+            self.aux["les_node_energy"] = out
         return out
 
     # ------------------------------------------------------------------ polar (long-range) ops
@@ -628,12 +632,12 @@ class ReferenceExecutor:
 
 def compute(program: Program, positions, species, edge_index, shifts_unit, cell, batch,
             n_systems, compute_stress=True, features=None, pbc=None, total_charge=None, total_spin=None,
-            external_field=None):
+            external_field=None, node_energy=False):
     """Energy, forces and stress with autograd (reference).
 
     ``pbc``, ``total_charge``, ``total_spin`` (multiplicity) and ``external_field`` are per system and used by
     the long-range ops of polar models (defaults: ``pbc`` from a non-zero cell, charge 0, multiplicity 1, no
-    field).
+    field). Set ``node_energy=True`` to include the energy per atom and, for MACELES, its long-range contribution.
 
     The joint embedding (``hx``) comes from the production :func:`turbomace.embedding.joint_embedding`, so this
     oracle does not check the embedding algebra. That is covered independently by
@@ -646,7 +650,7 @@ def compute(program: Program, positions, species, edge_index, shifts_unit, cell,
     inputs = {"joint_embedding": hx}
     if program_heads(program):  # several heads (#516): features["head"] per system, else the default head
         inputs["head"] = head_rows(program, n_systems, (features or {}).get("head"))[np.asarray(batch)]
-    ex = ReferenceExecutor(program, inputs=inputs)
+    ex = ReferenceExecutor(program, inputs=inputs, node_energy=node_energy)
     pos = torch.as_tensor(positions, dtype=torch.float64).clone().requires_grad_(True)
     cell = torch.as_tensor(cell, dtype=torch.float64).reshape(n_systems, 3, 3)
     batch = torch.as_tensor(batch, dtype=torch.long)
@@ -681,9 +685,7 @@ def compute(program: Program, positions, species, edge_index, shifts_unit, cell,
     vol = torch.abs(torch.linalg.det(cell))
     stress = geps / vol.reshape(-1, 1, 1)
     out = {"energy": E.detach().numpy(), "forces": (-gpos).numpy(), "stress": stress.detach().numpy()}
-    if "latent_charges" in ex.aux:  # a MACELES program (#544)
-        out["latent_charges"] = ex.aux["latent_charges"].detach().numpy()
-        out["les_energy"] = ex.aux["les_energy"].detach().numpy()
+    out.update({name: value.detach().numpy() for name, value in ex.aux.items()})
     return out
 
 
@@ -697,7 +699,8 @@ def compute_atoms(program: Program, atoms_list, compute_stress=True, **kwargs):
     -------
     dict
         ``energy`` ``(S,)``, ``forces`` ``(N, 3)``, ``stress`` ``(S, 3, 3)``, and for a MACELES program
-        ``latent_charges`` ``(N,)`` and ``les_energy`` ``(S,)``.
+        ``latent_charges`` ``(N,)`` and ``les_energy`` ``(S,)``. With ``node_energy=True``, also ``node_energy`` ``(N,)``
+        and, for MACELES, ``les_node_energy`` ``(N,)``.
     """
     from ase.neighborlist import neighbor_list
 
