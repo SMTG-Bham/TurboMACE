@@ -161,8 +161,10 @@ with four contracted beads and 12.5 ms with one. The separately averaged potenti
 the reported sampling uncertainties. A paired RTX 4080 SUPER comparison on four 1 ps walkers resolved
 increases of 0.246 ± 0.024 and 0.308 ± 0.063 meV per molecule in centroid-virial kinetic energy with
 four and one D3 beads respectively (95% intervals). The corresponding potentials agreed within the
-paired uncertainty. The largest RMS change among the three intermolecular RDFs was 0.0063. The example `examples/pimd/dispersion_contraction.py` accepts
-`--model`, `--device` and `--steps`.
+paired uncertainty. The largest RMS change among the three intermolecular RDFs was 0.0063.
+Run `python -m bench.pimd contraction --summarize bench/baselines/pimd-rtx4080s-2026-11-20/water-contraction.json`
+to calculate the speedups and the paired mean and standard error for each energy and RDF bin from the archived
+walkers. New equilibrium runs that include the `full` case save these comparisons under `case_minus_full`.
 
 A fixed-path comparison measures the direct change in forces and estimators at identical
 coordinates. Three new 32-water paths used 40 classical preparation steps and eight base-model
