@@ -19,10 +19,9 @@
 
 // Build provenance (#556): the string stays in the binary between its markers, where turbomace_doctor finds it
 // without importing the module (`used`: the compiler keeps it although nothing refers to the array).
-namespace {
-__attribute__((used)) const char tm_build_info_marker[] =
+// (exported, so the linker's section collection keeps it)
+extern "C" __attribute__((visibility("default"), used)) const char tm_build_info_marker[] =
     "TURBOMACE_BUILD_INFO_BEGIN" TM_BUILD_INFO_JSON "TURBOMACE_BUILD_INFO_END";
-}
 #endif
 
 using namespace turbomace;

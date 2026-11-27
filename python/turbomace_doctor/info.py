@@ -195,7 +195,8 @@ def provenance() -> Dict[str, Any]:
         out["installed"] = False
         return out
     out["installed"] = True
-    out["version"] = source_version(pkg)
+    # an editable install's package directory holds only the compiled files: the version comes from the metadata then
+    out["version"] = source_version(pkg) or out["distribution"].get("version")
     out["extensions"] = extension_files(pkg)
     out["source_tree"] = source_tree(pkg)
     builds = [e["build"] for e in out["extensions"] if e.get("build")]

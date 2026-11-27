@@ -105,20 +105,20 @@ def test_build_info_is_found_in_a_file_and_stale_mixes_are_flagged(tmp_path):
     assert "no compiled extension" in " ".join(info.consistency_warnings({"extensions": []}))
 
 
-def test_a_broken_import_is_reported_and_version_still_works(tmp_path):
-    """A package whose import fails (here a stub that raises): doctor fails with the reason and exit code 1, while
-    `version` still describes what is on disk."""
-    pkg = tmp_path / "turbomace"
-    pkg.mkdir()
-    (pkg / "__init__.py").write_text('__version__ = "9.9.9"\nraise ImportError("libgone.so.1: cannot open shared object file")\n')
-    env = {"PYTHONPATH": os.pathsep.join([str(tmp_path), os.environ.get("PYTHONPATH", "")])}
+def test_a_broken_import_is_reported_and_version_still_works():
+    """An environment in which `import turbomace` fails (TM_ISA=bogus makes the CPU module selection raise): doctor
+    fails with the reason and exit code 1, while `version` still describes what is on disk."""
+    env = {"TM_ISA": "bogus"}
+    probe = subprocess.run([sys.executable, "-c", "import turbomace"], capture_output=True, text=True, env={**os.environ, **env})
+    assert probe.returncode != 0  # the premise: the package does not import
     v = _run("version", env=env)
-    assert v.returncode == 0 and "turbomace 9.9.9" in v.stdout and "WARNING" in v.stdout, v.stdout + v.stderr
+    assert v.returncode == 0 and v.stdout.startswith("turbomace ") and "built with" in v.stdout, v.stdout + v.stderr
     d = _run("doctor", "--json", env=env)
     rep = json.loads(d.stdout)
     assert d.returncode == 1 and not rep["ok"]
     imp = next(c for c in rep["checks"] if c["name"] == "import")
-    assert imp["status"] == "fail" and "libgone.so.1" in imp["detail"]
+    assert imp["status"] == "fail" and "TM_ISA must be one of" in imp["detail"]
+    assert rep["provenance"]["build"]["commit"]  # the provenance came from the files
 
 
 def test_bench_takes_a_tmace_file_and_the_srtio3_case_is_fixed(tmp_path):
