@@ -55,6 +55,7 @@ def _export_metatrain(model):
     import numpy as np
     import torch
     from ase import Atoms
+    from mace.modules.radial import ZBLBasis
     from metatomic.torch import ModelOutput, systems_to_torch
     from metatrain.composition import CompositionModel
     from metatrain.scaler import Scaler
@@ -86,7 +87,10 @@ def _export_metatrain(model):
     # A pretrained backbone can carry these modules independently of the options
     # used to construct a new backbone in metatrain.
     if model.hypers["pair_repulsion"] or hasattr(raw, "pair_repulsion"):
-        raise UnsupportedModelError("unsupported metatrain MACE contribution 'pair_repulsion'")
+        pair = getattr(raw, "pair_repulsion_fn", None)
+        if not hasattr(raw, "pair_repulsion") or type(pair) is not ZBLBasis:
+            raise UnsupportedModelError("metatrain pair_repulsion requires the standard MACE ZBLBasis, "
+                                        f"got {type(pair).__name__}")
     if model.hypers["use_embedding_readout"] or hasattr(raw, "embedding_readout"):
         raise UnsupportedModelError("unsupported metatrain MACE contribution 'embedding_readout'")
     if hasattr(raw, "joint_embedding"):

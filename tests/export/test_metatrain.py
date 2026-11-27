@@ -51,12 +51,17 @@ def checkpoint(tmp_path_factory):
         from turbomace._testing import make_model
         multiprocessing.cpu_count = lambda: 1
         train_model(OmegaConf.load("options.yaml"), output="model.pt")
+        options = OmegaConf.load("options.yaml")
+        options.architecture.model.pair_repulsion = True
+        Path("zbl-run").mkdir()
+        train_model(options, output="zbl.pt", checkpoint_dir="zbl-run")
 
         # metatrain's foundation export recipe wraps the existing model with zero epochs.
         # The second readout has different weights, offsets and scale from the first.
         torch.set_default_dtype(torch.float64)
         backbone = make_model(hidden="4x0e + 4x1o", mlp="4x0e", max_ell=1, r_max=3.0,
-                              num_interactions=2, correlation=2, zs=(1, 6, 8), heads=["base", "custom"])
+                              num_interactions=2, correlation=2, zs=(1, 6, 8), heads=["base", "custom"],
+                              pair_repulsion=True)
         torch.save(backbone, "backbone.model")
         options = OmegaConf.load("options.yaml")
         options.architecture.model = {"mace_model": "backbone.model", "mace_head_name": "custom",
@@ -94,8 +99,9 @@ def test_eager_file_with_broken_metatomic(tmp_path, monkeypatch):
         export_model_file(path)
 
 
-@pytest.mark.parametrize("stem, formula", [("model", "HOO"), ("pretrained", "HCO")])
+@pytest.mark.parametrize("stem, formula", [("model", "HOO"), ("zbl", "HOO"), ("pretrained", "HCO")])
 def test_checkpoint_matches_metatomic(checkpoint, stem, formula):
+    from mace.tools.torch_tools import default_dtype
     from metatomic_ase import MetatomicCalculator
     from turbomace import load
     from turbomace.ase import TurboMACECalculator
@@ -105,11 +111,15 @@ def test_checkpoint_matches_metatomic(checkpoint, stem, formula):
     reference = MetatomicCalculator(checkpoint / f"{stem}.pt")
     candidate = TurboMACECalculator(load(output, radial="exact", head="energy"))
     # Held-out stoichiometry, including a pretrained element absent from the fitting
-    # set, checks element baselines. The interacting periodic image gives nonzero stress.
-    atoms = Atoms(formula, positions=[[0.2, 1, 1], [2.9, 1.2, 1.4], [0.6, 2, 1.2]],
+    # set, checks element baselines. A short H–O bond activates ZBL in both the scratch
+    # and inherited backbones. A second neighbour interacts across a periodic boundary.
+    atoms = Atoms(formula, positions=[[0.2, 1, 1], [2.9, 1.2, 1.4], [0.76, 1.08, 1.05]],
                   cell=[4, 5, 6], pbc=True)
     atoms.calc = reference
-    expected = (atoms.get_potential_energy(), atoms.get_forces(), atoms.get_stress())
+    # The public ZBL module multiplies integer atomic numbers by a Python float,
+    # which uses the default torch dtype even for an fp64 metatomic model.
+    with default_dtype("float64"):
+        expected = (atoms.get_potential_energy(), atoms.get_forces(), atoms.get_stress())
     atoms.calc = candidate
     assert atoms.get_potential_energy() == pytest.approx(expected[0], rel=0, abs=1e-10 * len(atoms))
     np.testing.assert_allclose(atoms.get_forces(), expected[1], rtol=0, atol=1e-9)
@@ -137,7 +147,8 @@ def test_unsupported_model_components(checkpoint):
     # inherited from a pretrained backbone.
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(model.mace_model, "pair_repulsion", torch.nn.Identity(), raising=False)
-        with pytest.raises(UnsupportedModelError, match="pair_repulsion"):
+        patch.setattr(model.mace_model, "pair_repulsion_fn", torch.nn.Identity(), raising=False)
+        with pytest.raises(UnsupportedModelError, match="pair_repulsion.*Identity"):
             _export_metatrain(model)
     model.heads["polarization"] = torch.nn.Identity()
     with pytest.raises(UnsupportedModelError, match="polarization"):

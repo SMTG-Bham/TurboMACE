@@ -46,9 +46,10 @@ in angstrom, a uniform energy scale and per-element composition baselines.
 For a pretrained `MACE` or `ScaleShiftMACE` backbone, the converter takes the
 readout that metatrain assigned to energy, including a selected readout of a
 multihead backbone. The resulting program exposes the single `energy` head and
-includes the checkpoint’s scale and baselines. Pair repulsion and embedding
-readouts need additional support. For a scripted metatomic archive, use its
-original training checkpoint.
+includes the checkpoint’s scale and baselines. Standard MACE ZBL pair repulsion
+is included in the scaled interaction energy for both scratch and pretrained
+backbones. Other pair terms and embedding readouts need additional support.
+For a scripted metatomic archive, use its original training checkpoint.
 
 ```bash
 turbomace-export model.ckpt -o model.tmace
