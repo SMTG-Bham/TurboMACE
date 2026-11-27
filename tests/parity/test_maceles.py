@@ -6,6 +6,7 @@ from ``les`` and checked here without it) still run. ``les`` is used as a black 
 """
 
 import json
+import math
 
 import numpy as np
 import pytest
@@ -13,6 +14,7 @@ import torch
 
 from support.helpers import mace_batch, sample_structures
 
+from turbomace.export.les import coulomb_constant
 from turbomace.export.mace_export import UnsupportedModelError, export_model
 from turbomace.program import Op, Program
 from turbomace.reference.executor import ReferenceExecutor, compute_atoms
@@ -57,6 +59,19 @@ def _kernel(row, strain=None):
 
 
 ROWS = json.loads(FIXTURE.read_text())["rows"] if FIXTURE.is_file() else []
+
+
+@pytest.mark.parametrize("width", [1.0, 40.0])
+def test_coulomb_calibration_handles_wide_gaussians(width):
+    class GaussianPair:
+        sigma = width
+
+        def __call__(self, *, positions, **kwargs):
+            distance = torch.linalg.vector_norm(positions[0] - positions[1])
+            smoothing = torch.erf(distance / (math.sqrt(2) * self.sigma))
+            return {"E_lr": 14.4 * smoothing / distance}
+
+    assert coulomb_constant(GaussianPair()) == pytest.approx(14.4, rel=1e-14)
 
 
 @pytest.mark.parametrize("row", ROWS, ids=[r["name"] for r in ROWS])

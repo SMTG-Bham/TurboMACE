@@ -24,14 +24,10 @@ import torch
 
 from .mace_export import UnsupportedModelError
 
-# separation (Angstrom) of the two unit charges of the calibration: erf(r / (sqrt(2) sigma)) = 1 to rounding
-_CALIBRATION_DISTANCE = 40.0
-
-
 def coulomb_constant(les) -> float:
-    """The Coulomb constant (eV Angstrom) of a ``Les`` module: its open-system energy of two unit charges at
-    ``_CALIBRATION_DISTANCE``, times that distance."""
-    r = _CALIBRATION_DISTANCE
+    """Measure the Coulomb constant (eV Angstrom) with an open pair of unit charges."""
+    # At ten Gaussian widths erf(r / (sqrt(2) sigma)) rounds to one in double precision.
+    r = max(40.0, 10.0 * float(les.sigma))
     with torch.no_grad():
         out = les(atomic_numbers=torch.ones(2, dtype=torch.long), latent_charges=torch.ones(2, dtype=torch.float64),
                   latent_dipoles=None, latent_quads=None, latent_alphas=None, latent_kappas=None,
