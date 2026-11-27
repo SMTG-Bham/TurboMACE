@@ -193,3 +193,63 @@ def test_fp32_engine(case):
     assert np.abs(res["forces"] - ref["field_forces"]).max() <= 2e-3
     vol = abs(np.linalg.det(at.cell.array))
     assert np.abs(res["dipole"] / vol - ref["field_polarization"]).max() <= 2e-4 * np.abs(ref["field_polarization"]).max()
+
+
+@needs_oracle
+@pytest.mark.parametrize("ranks", [1, 2])
+@pytest.mark.parametrize("field", [(0.0, 0.0, 0.0), FIELD], ids=["nofield", "field"])
+def test_lammps_cpu_matches_turbomace(case, tmp_path, field, ranks):
+    """pair_style turbomace on the CPU engine with the ``efield`` keyword (V/Angstrom, shared with the polar models,
+    #554): total and per-atom energies, forces and pressure of a MACEField model equal ``compute`` on the structure as
+    LAMMPS reads it, on one and two ranks (the model is node-local: the ordinary halo, the field at the ghosts)."""
+    from ase.data import atomic_numbers
+    from ase.io import read, write
+
+    from support.lammps_helpers import BAR, lammps_variant, reference_device, run_lammps, thermo_row
+    from turbomace import load
+
+    PLUGIN, RUN, extra = lammps_variant("cpu")
+    tm, at = case["tm"], case["at"]
+    path = str(tmp_path / "field.tmace")
+    tm.program.save(path)
+    order = sorted(set(at.get_chemical_symbols()), key=lambda s: atomic_numbers[s])
+    write(tmp_path / "data.lmp", at, format="lammps-data", specorder=order, masses=True)
+    seen = read(tmp_path / "data.lmp", format="lammps-data", atom_style="atomic",
+                Z_of_type={i + 1: atomic_numbers[s] for i, s in enumerate(order)})
+    seen.pbc = True
+    seen.wrap()  # LAMMPS remaps the atoms into its box; the energy follows the wrapped positions
+    seen.info["external_field"] = list(field)
+    ref = load(path, device=reference_device("cpu"), precision="fp64", radial="spline").compute(seen)
+    if any(field):
+        still = seen.copy()
+        still.info["external_field"] = [0.0, 0.0, 0.0]
+        assert abs(tm.compute(still)["energy"] - ref["energy"]) > 1e-3  # the keyword matters
+    E, F, S = float(np.sum(ref["energy"])), np.asarray(ref["forces"]), np.asarray(ref["stress"]).reshape(3, 3)
+    p_ref = -np.array([S[0, 0], S[1, 1], S[2, 2], S[0, 1], S[0, 2], S[1, 2]]) * BAR
+    keywords = f"efield {field[0]} {field[1]} {field[2]}" if any(field) else ""
+    out = run_lammps(tmp_path, ranks, f"""units metal
+atom_style atomic
+boundary p p p
+atom_modify map array
+read_data data.lmp
+plugin load {PLUGIN}
+pair_style turbomace {path} precision fp64 {keywords} {extra}
+pair_coeff * * {' '.join(order)}
+compute vir all pressure NULL virial
+compute pe all pe/atom
+compute pesum all reduce sum c_pe
+thermo_style custom step pe c_vir[1] c_vir[2] c_vir[3] c_vir[4] c_vir[5] c_vir[6] c_pesum
+thermo_modify format float %.15g
+dump d all custom 1 f.dump id fx fy fz
+dump_modify d sort id format float %.15g
+run 0
+""", RUN)
+    vals = [float(v) for v in thermo_row(out, "Step")]
+    fl = np.loadtxt(tmp_path / "f.dump", skiprows=9)
+    fl = fl[np.argsort(fl[:, 0]), 1:4]
+    se, sf = max(1.0, abs(E) / len(seen)), max(1.0, np.abs(F).max())
+    assert abs(vals[1] - E) / len(seen) < 1e-9 * se, (ranks, vals[1], E)
+    assert abs(vals[8] - E) / len(seen) < 1e-9 * se, (ranks, "per-atom energies", vals[8], E)
+    assert np.abs(fl - F).max() < 1e-8 * sf, (ranks, np.abs(fl - F).max(), sf)
+    dp = np.abs(np.array(vals[2:8]) - p_ref).max()
+    assert dp < max(1e-6, 1e-8 * np.abs(p_ref).max()), (ranks, dp, np.abs(p_ref).max())

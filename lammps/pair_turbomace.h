@@ -61,6 +61,7 @@ class PairTurboMACE : public Pair {
   bool on_cpu = false, on_metal = false, gpu_aware = false;
   bool kokkos_variant = false;  // turbomace/kk: the exchange follows -pk kokkos gpu/aware
   bool long_range = false;      // a polar model (#429): set_polar every step (any engine; CPU and Metal on one rank)
+  bool field_model = false;     // a MACEField model (#545): set_field every step (CPU, any number of ranks)
   double total_charge = 0.0, total_spin = 1.0;  // the structure's, for polar models (charge, spin keywords)
   double efield[3] = {0.0, 0.0, 0.0};           // the external field, V/Angstrom (efield keyword, #554)
   bool charge_given = false, field_given = false;

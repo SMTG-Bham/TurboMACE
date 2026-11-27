@@ -809,6 +809,7 @@ Lowered lower_parsed(const J& prog, const TensorLookup& lookup, bool fuse) {
       B.flat_irreps("irreps_out", a.at("irreps_out"));
       L.node_inputs = true;
     } else if (k == "field_input") {
+      L.field_model = true;
       B.flat_irreps("irreps_out", a.at("irreps_out"));  // 1x1o: the system's external field at each atom (#545)
     } else if (k == "fukui") {
       B.flat_irreps("irreps", a.at("irreps"));

@@ -29,7 +29,7 @@
 extern "C" {
 #endif
 
-#define TM_LAMMPS_API_VERSION 9
+#define TM_LAMMPS_API_VERSION 10
 
 /* compute() flags */
 #define TM_DEVICE_INPUTS 1   /* x, species, sender, receiver are device pointers (else host) */
@@ -66,6 +66,7 @@ typedef struct tm_model_info {
   int on_cpu;                  /* loaded on the CPU: compute takes host arrays only (flags 0) */
   int on_metal;                /* loaded on the Metal GPU (v6): host arrays only (flags 0), one MPI rank */
   int long_range;              /* a polar (long-range electrostatic) model (v8): needs set_polar */
+  int field_model;             /* a MACEField model (v10): takes the external field through set_field; CPU only */
 } tm_model_info;
 
 typedef struct tm_lammps_api {
@@ -112,6 +113,10 @@ typedef struct tm_lammps_api {
      Call it before every compute whose box changed. Returns 0, or nonzero with a message in err. */
   int (*set_polar)(void* state, const double* cell, const int* pbc, double total_charge, double total_spin,
                    const double* field, tm_allreduce_fn allreduce, void* user, int first, char* err, int errlen);
+  /* MACEField models (v10; field_model in info): the uniform external electric field (V/Angstrom, 3 values) of the
+     next compute calls; zero until it is set. The model is node-local (no long-range sums), so any number of ranks
+     runs it with the ordinary halo. Returns 0, or nonzero with a message in err. */
+  int (*set_field)(void* state, const double* field, char* err, int errlen);
 } tm_lammps_api;
 
 const tm_lammps_api* turbomace_lammps_api(void);

@@ -45,6 +45,7 @@ struct Lowered {
   std::vector<int> atomic_numbers;  // per model species
   bool node_inputs = false;         // the model reads per-atom input features (node_input ops)
   bool long_range = false;          // polar model: long-range ops that need cells, pbc, charge, spin, field
+  bool field_model = false;         // MACEField model (#545): a field_input op reads the external field
   bool sh_yzx = false;              // edge harmonics of (y, z, x) (meta sh_frame "yzx", PolarMACE); add_ops sets it
   std::vector<std::pair<std::string, int>> value_ids;  // names in first-appearance order, including aliases
   std::vector<OpCall> ops;

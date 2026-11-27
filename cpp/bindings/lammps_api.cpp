@@ -78,6 +78,7 @@ struct State {
   bool node_inputs = false;
   // polar models (#429, set_polar): the structure's inputs and the all-reduce over the ranks
   bool long_range = false, polar_set = false, polar_first = false;
+  bool field_model = false;  // a MACEField model (#545, set_field): the CPU engines only
   double cell[9] = {0}, pbc[3] = {1, 1, 1}, total_charge = 0.0, total_spin = 1.0, field[3] = {0, 0, 0};
   tm_allreduce_fn allreduce = nullptr;
   void* allreduce_user = nullptr;
@@ -421,6 +422,9 @@ void* tm_load(const char* path, int fp32, int device, double tol, int64_t budget
     s->r_max = L.r_max;
     s->node_inputs = L.node_inputs;
     s->long_range = L.long_range;
+    s->field_model = L.field_model;
+    if (L.field_model && (device >= 0 || device == TM_LOAD_METAL))
+      throw std::invalid_argument("MACEField models run on the CPU only so far (device cpu)");
     if (device == TM_LOAD_METAL) {
 #ifdef TURBOMACE_METAL
       if (!fp32)
@@ -522,7 +526,8 @@ int tm_compute(void* state, int flags, int64_t nlocal, int64_t nghost, int64_t E
         }
         (s.kind == kCpu64 ? tm_cpu_run_64 : tm_cpu_run_32)(s.engine, s.cpu, nlocal, nghost, E, x, species, sender,
                                                            receiver, halo, version, chunk, exchange, user,
-                                                           node_energy, forces, virial, av9);
+                                                           node_energy, forces, virial, av9,
+                                                           s.field_model ? s.field : nullptr);
         break;
 #ifdef TURBOMACE_METAL
       case kMetal:
@@ -568,6 +573,22 @@ void tm_info(void* state, tm_model_info* out) {
   out->on_cpu = s.kind == kCpu64 || s.kind == kCpu32;
   out->on_metal = s.kind == kMetal;
   out->long_range = s.long_range ? 1 : 0;
+  out->field_model = s.field_model ? 1 : 0;
+}
+
+int tm_set_field(void* state, const double* field, char* err, int errlen) {
+  auto& s = *static_cast<State*>(state);
+  try {
+    if (!s.field_model) throw std::invalid_argument("set_field: not a MACEField model");
+    if (!field) throw std::invalid_argument("set_field needs the external field (3 values, V/Angstrom)");
+    for (int k = 0; k < 3; ++k)
+      if (!std::isfinite(field[k])) throw std::invalid_argument("set_field: the electric field must be finite");
+    for (int k = 0; k < 3; ++k) s.field[k] = field[k];
+    return 0;
+  } catch (const std::exception& ex) {
+    set_err(err, errlen, ex.what());
+    return 1;
+  }
 }
 
 int tm_set_polar(void* state, const double* cell, const int* pbc, double total_charge, double total_spin,
@@ -650,7 +671,7 @@ int tm_metal_devices(void) {
 }
 
 const tm_lammps_api kApi = {TM_LAMMPS_API_VERSION, tm_load, tm_destroy, tm_info, tm_compute, tm_cuda_devices,
-                         tm_set_option, tm_metal_devices, tm_set_polar};
+                         tm_set_option, tm_metal_devices, tm_set_polar, tm_set_field};
 
 }  // namespace
 

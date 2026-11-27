@@ -75,6 +75,7 @@ Both evaluations run as one batch. Without `electric_field` it reads `atoms.info
   every other linear map, and lowered to existing ops (`field_input`, `dot_uvu`, `scale_uvu`, `linear`). The export
   checks the reconstruction against the module on random features and fields.
 - Devices: the CPU engine (fp64 and fp32). CUDA, HIP and Metal raise `NotImplementedError` at load.
+- LAMMPS: `pair_style turbomace ... device cpu efield EX EY EZ` ({doc}`lammps`), any number of ranks.
 - The oracle in the tests is mace-field's own calculator in a separate process: its checkpoint loader rounds the field
   to float32, so the tests use fields that float32 holds exactly (a field of 0.1 V/Angstrom differs by 1.5e-9 V/Angstrom,
   9e-7 eV in the energy of a 135-atom cell).
