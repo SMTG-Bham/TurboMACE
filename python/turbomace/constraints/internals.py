@@ -220,6 +220,9 @@ class FixInternals(Constraint):
     def removed_dof(self, data):
         return self.n_constraints()
 
+    def touched(self, data):
+        return np.concatenate([np.asarray(data[k][0], dtype=np.int64).reshape(-1) for k, _, _ in _IC_KINDS])
+
     @classmethod
     def pack(cls, entries, ctx):
         dev, f64, i64 = ctx.device, torch.float64, torch.int64
