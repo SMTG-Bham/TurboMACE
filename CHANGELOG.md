@@ -2,6 +2,8 @@
 
 Unreleased updates:
 
+- `torch_op.energy` builds second derivatives (`create_graph=True`, Hessians) for CUDA float64 models loaded with
+  `radial="exact"`, running the training path on the model's GPU. Before, only CPU models could (#516).
 - `bench/pimd_multi_gpu.py` times path-integral walkers on one CUDA device against a `MultiGPU` pool. On two
   A100-PCIE-40GB GPUs, 2–8 water walkers at 32 beads ran 1.47–1.96 times as fast, and the two-device
   regression and restart test passed (#67).

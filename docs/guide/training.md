@@ -3,7 +3,8 @@
 The engines give energies and first derivatives (forces, stress), with the model weights fixed. Training a model,
 force matching and autograd Hessians need more: gradients with respect to the weights, and derivatives of the forces
 (`create_graph=True`). `turbomace.torch_op.energy` gives second derivatives in the positions (through this path) for a
-CPU float64 model loaded with `radial="exact"` and raises `RuntimeError` for any other model.
+CPU or CUDA float64 model loaded with `radial="exact"`, on the model's device, and raises `RuntimeError` for any other
+model.
 `turbomace.training.TrainableProgram` provides them, and weight gradients, through a separate, much slower path: it
 evaluates the model's program with plain torch operations (the reference executor the engines are tested against), on
 the CPU or a CUDA device, in float64 or float32, with the weights as
@@ -129,5 +130,5 @@ on 16 CPU threads (1.6 s). A faster step needs native weight-adjoint kernels (de
 - Polar models (long-range electrostatics) raise `NotImplementedError`; a model with a dispersion correction raises
   `ValueError` (the correction is not part of the program; pass `model.program` to train the MACE part).
 - The engines are unchanged: `compute` and the drivers never use this path. `torch_op.energy` uses it only to build a
-  derivative graph (`create_graph=True`, Hessians), for a CPU float64 `radial="exact"` model without dispersion or
-  polar ops, and only for the derivatives with respect to the positions; first derivatives still come from the engine.
+  derivative graph (`create_graph=True`, Hessians), for a CPU or CUDA float64 `radial="exact"` model without
+  dispersion or polar ops (on a CUDA model it runs on that GPU), and only for the derivatives with respect to the positions; first derivatives still come from the engine.

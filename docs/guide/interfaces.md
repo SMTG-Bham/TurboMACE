@@ -225,8 +225,8 @@ rebuild the graph when atoms move far.
 
 :::{warning}
 Only first derivatives with respect to positions come from the engine. `create_graph=True` and Hessians are
-evaluated by the (much slower) training path for a CPU float64 model loaded with `radial="exact"` and raise
-`RuntimeError` for any other model; gradients with respect to the model weights are not provided, so the op
+evaluated by the (much slower) training path for a CPU or CUDA float64 model loaded with `radial="exact"` (on the
+model's device) and raise `RuntimeError` for any other model; gradients with respect to the model weights are not provided, so the op
 cannot be used for training. For stress, use `compute` or `compute_graph`. For second derivatives and
 weight gradients, use the (much slower) training path, {doc}`training`.
 :::
