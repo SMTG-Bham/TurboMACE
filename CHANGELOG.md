@@ -1,5 +1,16 @@
 # Changelog
 
+Unreleased (#511). The CUDA engine builds mace-torch's box around an open structure and runs the molecule-in-box
+corrections, as the CPU engine: `pbc_handling="mixed_periodic"` / `"molecule_in_box"` with an open structure, and an
+open structure under `pbc` / `slab` without `polar_open_cell="given"`, no longer raise on CUDA. The box is the atoms'
+extent plus `2 r_max + 1` along x, y, z, so its k-vectors follow the positions: such a call reads the extent back (3
+numbers per system, one stream synchronisation), rebuilds the k-vectors and runs without a CUDA graph; calls with
+periodic structures only are unchanged (no extra launch, same bits). Refused under a domain decomposition. New
+kernels: the system moments of the energy and feature corrections, their backward sums and the box extent. No new
+`TM_*` switch. Tests: `tests/parity/test_polar.py` (CUDA against the CPU engine, moved atoms, batches). The fp32 spin
+tolerance of the shared polar checks is 4 x the charge tolerance (the spins are differences of two channels; 5.8e-5
+measured on the A100).
+
 Unreleased (#511). Polar models return mace-torch's spin outputs: `spins` (each atom's up minus down charge) and
 `spin_charge_density` (each spin channel's multipoles, `(N, 2, w)` with `[q, p_y, p_z, p_x]` per channel), from
 `compute`, `compute_graph`, `compute_torch` (device tensors on CUDA) and the torch-sim model. The engines keep the

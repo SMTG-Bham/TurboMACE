@@ -104,8 +104,11 @@ and z, the extent of the atoms plus `2 r_max + 1` Angstrom. The cell given with 
 the box follows the atoms that span the extent, so in MD or a relaxation the energy is not exactly conserved
 when those atoms move. The strain derivative (`dE_dstrain`, mace-torch's virials) strains the box with the
 atoms; `compute` reports no stress for open structures. `molecule_in_box` refuses a structure with a periodic
-direction (`ValueError`), as mace-torch's calculator does. Only the CPU engine (and Metal, which runs the CPU's
-polar ops) computes this case; CUDA raises `ValueError`. mace-torch's torch-sim model takes the state's cell
+direction (`ValueError`), as mace-torch's calculator does. The CPU engine, Metal (which runs the CPU's polar ops)
+and CUDA compute this case. On CUDA the box (and with it the k-vectors) follows the positions, so every such call
+reads the atoms' extent back to the host (3 numbers per system, one stream synchronisation), rebuilds the k-vectors and
+runs without a CUDA graph; calls with only periodic structures are unchanged. A domain decomposition (several
+LAMMPS ranks) refuses it. mace-torch's torch-sim model takes the state's cell
 instead of the box, so for open systems under these handlings it differs from mace-torch's calculator and from
 TurboMACE.
 
@@ -130,9 +133,8 @@ or `None` keeps the box). It gives the energy of the structure made periodic in 
 (`tm.load("polar_pbc.tmace", polar_open_cell="given").program.save("polar_pbc_given.tmace")`, for example for the
 i-PI driver, which loads files without options); `polar_open_cell="box"` sets the default back. It has no
 effect under `auto`, `realspace` (open structures in real space), `mixed_periodic` and `molecule_in_box` (always
-mace-torch's box). Only the CPU engine (and Metal) builds the box: on CUDA an open structure under `pbc` or `slab`
-now raises `ValueError` unless the model is loaded with `polar_open_cell="given"` (or run through `TorchSimModel`,
-which uses the given cell by default), which gives the CUDA results of before. The two can differ a lot: a synthetic test model gave a charged six-atom molecule in a 12 A cell 12.12 eV
+mace-torch's box). The CPU, Metal and CUDA engines build the box (CUDA: #511, as for the molecule in a box above);
+`polar_open_cell="given"` (or `TorchSimModel`, which uses the given cell by default) runs the given cell instead. The two can differ a lot: a synthetic test model gave a charged six-atom molecule in a 12 A cell 12.12 eV
 with the given cell and 1125.6 eV in mace-torch's box (about 11 A here, close to its periodic images) under `pbc`,
 7.62 and 7.14 eV under `slab`. Under `slab` mace-torch's
 result for a charged open structure also depends on where the atoms are (the dipole correction takes z from the

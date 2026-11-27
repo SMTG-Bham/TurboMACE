@@ -66,8 +66,9 @@ FEATURES = (
     dict(id="polar", group="model", label="Polar models (long-range electrostatics)", cells=dict(
         cpu=_c("yes", "also mace-torch's box around an open structure (`mixed_periodic`, `molecule_in_box`, "
                       "and `pbc`, `slab` by default, #511)"),
-        cuda=_c("yes", "tiled up to the long-range stage; an open structure in mace-torch's box raises "
-                       "`ValueError` (under `pbc`, `slab` use `polar_open_cell='given'`)"),
+        cuda=_c("yes", "tiled up to the long-range stage; also mace-torch's box around an open structure (as on the CPU, "
+                       "#511): its k-vectors follow the positions, so such a call reads the positions back, rebuilds "
+                       "them and runs no CUDA graph; refused under a domain decomposition"),
         hip=_c("no", "not in the HIP build; loading a polar model raises `ValueError` naming the first polar op (#355)",
                _src("build_tools/hip_transpile.py", "polar (long-range) models are not supported by the HIP backend")),
         metal=_c("yes", "the six polar ops run on the host in fp64, synchronising the GPU before each"))),
