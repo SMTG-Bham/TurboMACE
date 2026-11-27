@@ -67,12 +67,18 @@ def build_parser():
     return p
 
 
-def structures_of(n_atoms, count, seed):
+def structures_of(n_atoms, count, seed, elements=None):
     """``count`` strained, rattled MgO cells of about ``n_atoms`` atoms (strains seeded with ``seed + n_atoms``)."""
     from bench.structures import mgo
 
     r = max(1, round((n_atoms / 8) ** (1 / 3)))
-    return mgo((r, r, r), count, seed, rng_seed=seed + n_atoms)
+    structures = mgo((r, r, r), count, seed, rng_seed=seed + n_atoms)
+    if elements and not {8, 12} <= set(elements):
+        import numpy as np
+
+        for atoms in structures:
+            atoms.numbers = np.where(atoms.numbers == 12, elements[0], elements[1 % len(elements)])
+    return structures
 
 
 def main(argv=None):
@@ -88,7 +94,7 @@ def main(argv=None):
     tools = args.tools.split(",")
     cell = args.cell == "variable"
     dev = "cuda" if args.device == "gpu" else "cpu"
-    make_model, _ = model_factory(argparse.Namespace(model=args.model, head=args.head, device=args.device,
+    make_model, elements = model_factory(argparse.Namespace(model=args.model, head=args.head, device=args.device,
                                                      precision=args.precision, spline_budget=args.spline_budget))
     tm = make_model()  # turbomace.relax; turbomace-torchsim gets a new engine per size
     mace = None
@@ -131,11 +137,11 @@ def main(argv=None):
     if args.mixed:
         tools = [t for t in tools if t == "turbomace"]
         mixed = [a for size in sizes
-                 for a in structures_of(size, max(1, min(args.max_count, args.total_atoms // size)), args.seed)]
+                 for a in structures_of(size, max(1, min(args.max_count, args.total_atoms // size)), args.seed, elements)]
         order = np.random.default_rng(args.seed).permutation(len(mixed))
         runs = [("mixed", [mixed[i] for i in order])]
     else:
-        runs = [(size, structures_of(size, max(1, min(args.max_count, args.total_atoms // size)), args.seed))
+        runs = [(size, structures_of(size, max(1, min(args.max_count, args.total_atoms // size)), args.seed, elements))
                 for size in sizes]
     for size, structs in runs:
         count = len(structs)

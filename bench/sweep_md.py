@@ -145,10 +145,7 @@ def main(argv=None):
 
     for size in sizes:
         count = max(1, min(args.max_count, args.total_atoms // size))
-        structs = structures_of(size, count, args.seed)
-        if elements and not {8, 12} <= set(elements):  # e.g. a synthetic model: its own elements on MgO sites
-            for a in structs:
-                a.numbers = np.where(a.numbers == 12, elements[0], elements[1 % len(elements)])
+        structs = structures_of(size, count, args.seed, elements)
         n = len(structs[0])
         base = {"atoms": n}
         print(f"\n== {n} atoms x {count} structures")

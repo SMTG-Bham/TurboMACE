@@ -85,3 +85,19 @@ def test_published_benchmark_tables_match_the_archived_results():
     from bench import report
 
     assert report.main(["--check"]) == 0
+
+
+def test_driver_benchmarks_use_requested_file_head_and_elements(tmp_path):
+    from bench.compare_relax import build_parser, model_factory
+    from bench.sweep_relax import structures_of
+    from support.helpers import make_model
+    from turbomace.export.mace_export import export_model
+
+    model = make_model(zs=(1, 6), heads=["a", "b"], hidden="4x0e", num_interactions=1, correlation=2)
+    path = str(tmp_path / "multi.tmace")
+    export_model(model).save(path)
+    make, elements = model_factory(build_parser().parse_args(["--model", path, "--head", "b"]))
+    assert make().available_heads == ["b"]
+    assert elements == [1, 6]
+    atoms, = structures_of(8, 1, 0, elements)
+    assert set(atoms.numbers) == {1, 6}

@@ -109,7 +109,7 @@ def airss_set(directory, count, seed):
 def model_factory(args):
     """``(make, elements)``: ``make()`` returns a new TurboMACE engine for the model, so every tool gets
     its own (one tool's out-of-memory probing cannot leave state behind for the next). The model is
-    exported once. ``elements`` are the model's atomic numbers (None for a ``.tmace`` file)."""
+    exported or read once. ``elements`` are the model's atomic numbers."""
     import turbomace
     from bench.compare_common import load_mace_model
 
@@ -118,7 +118,8 @@ def model_factory(args):
     if budget is None and dev == "cuda":
         budget = 4096  # MB: the 512 MB engine default is too small for many-element sets on pair-radial models
     if args.model.endswith(".tmace"):
-        program, elements = args.model, None
+        program = turbomace.Program.load(args.model)
+        elements = list(program.meta["atomic_numbers"])
     else:
         from turbomace.export.mace_export import export_model
 
@@ -130,7 +131,7 @@ def model_factory(args):
         program = export_model(mace, head=head)
 
     def make():
-        tm = turbomace.load(program, device=dev, precision=args.precision)
+        tm = turbomace.load(program, device=dev, precision=args.precision, head=args.head)
         if budget is not None:
             tm.engine.set_options(True, tm.spline_tol, int(budget * (1 << 20)))
         return tm
