@@ -92,6 +92,8 @@ benchmark reports and dependency snapshots when comparing revisions.
 
 ## CUDA development
 
+The [Intel GPU feasibility inventory](INTEL_GPU.md) indexes CUDA constructs in the engine and dispersion sources and identifies reusable parts of the HIP port.
+
 The CPU setup needs no GPU. A CUDA build additionally needs a working NVIDIA
 driver, CUDA development toolkit (including `nvcc`, cuBLAS and NVRTC), and a host
 compiler supported by that toolkit. PyTorch wheels include runtime libraries, not
