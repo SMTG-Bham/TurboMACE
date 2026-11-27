@@ -101,7 +101,8 @@ Whole independent walkers and their PLUMED inputs are assigned to devices by bea
 keep their noise streams. Checkpoints live under `checkpoint_dir/cuda_N`, and a restart checks the original
 assignment. A callback receives global walker indices from the worker threads. With `return_stats=True`
 the second return value maps each device to its counters and timings. Replica exchange across a split, and
-custom shared bias objects, require a single-device run. Two-GPU throughput is awaiting hardware qualification.
+custom shared bias objects, require a single-device run. On two A100s, eight 64-water walkers at 32 beads run
+1.91 times as fast as on one ({doc}`multi-gpu`).
 
 ### Metal models
 

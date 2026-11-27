@@ -2,6 +2,9 @@
 
 Unreleased updates:
 
+- `bench/pimd_multi_gpu.py` times path-integral walkers on one CUDA device against a `MultiGPU` pool. On two
+  A100-PCIE-40GB GPUs, 2–8 water walkers at 32 beads ran 1.47–1.96 times as fast, and the two-device
+  regression and restart test passed (#67).
 - A torch-sim state gives each system its head as `state.system_extras["head"]` with torch-sim 0.6 or later.
   torch-sim 0.5 (the CI pin) has no per-system extras, so there the head is a plain `state.head`, which its
   autobatchers drop. The error message and the export guide say so, and the tests that need extras skip on

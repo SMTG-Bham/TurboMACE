@@ -111,6 +111,20 @@ python -m bench.pimd --model ~/.cache/mace/MACE-OFF23_small.tmace --device cuda 
 The table in `docs/performance.md` uses `--skin 1.0` (the driver's default) and a second run with `--plumed`
 (`--molecules 32`).
 
+`bench/pimd_multi_gpu.py` runs `W` independent water walkers on `cuda:0` and then on a `MultiGPU` pool of every
+visible device (#67), best of `--repeat` runs after a warm-up on every device. It reports ms/step, walker-steps/s,
+the speed-up and parallel efficiency, GPU-hours per walker-nanosecond and each device's memory, and checks that
+the per-walker centroid-virial kinetic energies of the two runs agree. Boxes whose random orientations run away in
+the warm-up are skipped, so the timed work is the same on both sides.
+
+```bash
+python -m bench.pimd_multi_gpu --model ~/.cache/mace/MACE-OFF23_small.tmace --precision fp32 \
+    --molecules 32 64 128 --beads 32 --walkers 1 2 4 8 --steps 200 --output bench/results/pimd-multi-gpu.json
+```
+
+The two-A100 run is archived in `baselines/pimd-multi-gpu-a100-40gb-2026-11-27/` and summarised in
+`docs/guide/multi-gpu.md`.
+
 `bench/pimd_ipi.py` measures the same path integral driven by i-PI, with `turbomace-ipi` clients on the GPU or
 the CPU, against `turbomace.pimd` with 1 to `W` walkers, on the same machine and in the same job (#368). i-PI is a
 black box (`--ipi` or `TM_IPI`, its executable). The client rate counts from each client's first request, so model

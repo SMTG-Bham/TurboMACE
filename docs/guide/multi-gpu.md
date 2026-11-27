@@ -56,8 +56,24 @@ Independent temperature ladders and umbrella exchange groups can occupy differen
 or sampling group in `ReplicaExchange(groups=[...])` using indices into the original call. A group and all its
 beads stay on one device. The scheduler balances the total bead-atoms of these indivisible groups. Generated
 PLUMED windows keep their original COLVAR paths, and checkpoints verify the group layout before restarting.
-CPU-backed dispatch tests cover swap decisions, trajectories and PLUMED output. A two-device CUDA test is
-available for hardware qualification.
+CPU-backed dispatch tests cover swap decisions, trajectories and PLUMED output. On two A100-PCIE-40GB GPUs
+(#67) the walkers follow a one-device run of the same walkers (fp64, to GEMM rounding) and resume from the
+per-device checkpoints bit for bit. Throughput of independent water walkers at 32 beads (MACE-OFF23 small,
+fp32, `python -m bench.pimd_multi_gpu`):
+
+| Waters per walker | Walkers | One GPU (ms/step) | Two GPUs (ms/step) | Speed-up |
+| ---: | ---: | ---: | ---: | ---: |
+| 32 | 2 | 6.27 | 4.27 | 1.47 |
+| 32 | 8 | 20.70 | 11.30 | 1.83 |
+| 64 | 2 | 9.99 | 5.65 | 1.77 |
+| 64 | 8 | 34.84 | 18.20 | 1.91 |
+| 128 | 4 | 40.91 | 21.30 | 1.92 |
+| 128 | 8 | 80.21 | 40.97 | 1.96 |
+
+Independent walkers reduce the error of a walker average as `1/sqrt(W)`, so the wall time to a matched error
+falls by the speed-up, at the GPU-hours of one device divided by the efficiency (speed-up / 2). A single walker
+does not use the second device. Small walkers need several per device to fill it. The run and its memory figures
+are archived in `bench/baselines/pimd-multi-gpu-a100-40gb-2026-11-27/`.
 
 ## How the work is split
 
