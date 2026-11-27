@@ -16,6 +16,29 @@ class Trap(HarmonicTrap):
         return {"forces": np.concatenate([-self.k0 * (a.positions - self.centre.numpy()) for a in frames])}
 
 
+def test_tepigs_and_trpmd_spectra_use_the_same_sample_window(monkeypatch):
+    from pathlib import Path
+    from types import SimpleNamespace
+    from turbomace.pimd.rpmd import C_CM_PER_FS
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "examples/pimd"))
+    from tepigs_water import hydrogen_spectrum
+
+    steps, dt, wavenumber = 1024, 0.25, 3500.
+    time = np.arange(1, steps + 1)
+    q = np.zeros((steps, 2, 3))
+    q[:, 1, 0] = np.sin(2 * np.pi * C_CM_PER_FS * wavenumber * time * dt)
+    classical = SimpleNamespace(trajectory_steps=time, trajectory=q)
+    # The PIMD result includes an initial frame and can come from independent trajectories.
+    other = SimpleNamespace(trajectory_steps=np.r_[0, time], trajectory=np.concatenate([q[:1] + 1000, 2*q]))
+    grid, power, sem = hydrogen_spectrum([classical], [1], steps, dt, 300)
+    assert sem is None and abs(grid[power.argmax()] - wavenumber) <= grid[1]
+    second_grid, combined, error = hydrogen_spectrum([classical, other], [1], steps, dt, 300)
+    np.testing.assert_array_equal(grid, second_grid)
+    np.testing.assert_allclose(combined, 2.5 * power)
+    np.testing.assert_allclose(error, 1.5 * abs(power))
+
+
 @pytest.mark.parametrize("keep_beads", [True, False])
 def test_harmonic_centroid_export(tmp_path, keep_beads):
     model = Trap(0.7, centre=(0.1, 0.2, -0.1))
