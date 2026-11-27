@@ -1,5 +1,7 @@
 # Changelog
 
+Unreleased (#545). Field response of polar models (part A; MACEField models, part B, are not done). `compute(atoms, response=True)` returns Born effective charges `becs` `(N, 3, 3)` (`dF_{i,b}/dE_a`), `polarizability` (`dmu_a/dE_b`) and `polarization` (`mu/V`, periodic cells, unwrapped positions) by central finite differences in the external field (six more evaluations; step 1e-3 V/A in fp64, 1e-2 in fp32); the ASE calculator returns `becs` and `polarizability`; `VibrationResult.get_ir_intensities(becs)` gives IR intensities. Against mace-torch's autograd through `external_field` to 1e-6 of the magnitudes (synthetic fp64 models, step 2e-5), the BEC sum rule holds to rounding. No `TM_*` switch, no change to the engines. The polarisation branch convention and the non-variational difference between `dF/dE` and `dmu/dr` are in the polar guide.
+
 Unreleased (#554): polar models in LAMMPS `pair_style turbomace` on the CPU and Metal, in open and slab boxes, and with an
 external field. New keyword `efield EX EY EZ` (V/Angstrom, as `compute` takes it) for polar models. The box's boundary
 flags go to the model as `pbc`: `boundary f f f`, `p p f` and any run with a field run on one rank on CUDA and the CPU

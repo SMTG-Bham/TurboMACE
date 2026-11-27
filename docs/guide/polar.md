@@ -221,6 +221,37 @@ The engine keeps these values to the end of the call instead of reusing their me
 bytes per atom; the per-system sums of the total dipole are fixed-order on both devices, so repeated calls give
 the same bits.
 
+## Field response: Born effective charges and polarisability
+
+`compute(atoms, response=True)` (#545) adds the derivatives of a polar model in the uniform external field
+`E = atoms.info["external_field"]` (V/Angstrom), by central finite differences in the field (six more evaluations of the
+batch, a pair per field axis; step `1e-3` V/Angstrom in fp64 and `1e-2` in fp32, error `O(step^2)`; an exact path
+through the field input is not done):
+
+| Key | Shape | Definition | Unit |
+| --- | --- | --- | --- |
+| `becs` | `(N, 3, 3)` | `Z*[i, a, b] = dF_{i,b} / dE_a` (field axis `a`, force axis `b`) | e |
+| `polarizability` | `(3, 3)` or `(B, 3, 3)` | `alpha[a, b] = dmu_a / dE_b`, with `mu = sum_i (q_i r_i + p_i)` | e Angstrom^2 / V |
+| `polarization` | `(3,)` or `(B, 3)` | `mu / V` for a cell periodic in all three directions, `nan` otherwise | e / Angstrom^2 |
+
+The ASE calculator returns `calc.get_property("becs", atoms)` and `calc.get_property("polarizability", atoms)`
+(computed only when asked for). `VibrationResult.get_ir_intensities(becs)` gives the infrared intensities of the modes
+from the BECs, `|sum_{i,b} Z*[i, a, b] u_n[i, b]|^2` for the normal-mode displacements `u_n` (km/mol, or e^2/amu).
+
+Conventions. (1) PolarMACE is not variational in the field (mace-torch documents this for its
+`get_polarizability`), so the force response `dF/dE` (the BECs, the issue's primary definition: the force on an atom
+to first order in the field) need not equal the dipole derivative `dmu/dr`; the polarisability follows the dipole
+readout, as mace-torch's default `method="dipole"`. (2) **Polarisation branch:** `mu` is taken from the positions as
+given, with no wrapping, so `P` is one branch of the multivalued polarisation (it changes by `e R / V` for a different
+choice of an atom's periodic image); the BECs and `alpha` are derivatives at fixed positions and do not depend on it,
+differences of `P` along a continuous path do not either. `turbomace.response.polarization_quantum(atoms)` returns the
+quanta `e a_i / V`. A charged cell's dipole also depends on the origin. No quantum folding is applied: that, and a
+Berry-phase style polarisation, would be a design decision. (3) The acoustic sum rule `sum_i Z*_i = 0` holds to the
+rounding of the differences for a neutral periodic cell (the forces sum to zero at every field). (4) The synthetic
+test models have steep responses (BECs of 1e5 e); the comparison with mace-torch uses a step of `2e-5` V/Angstrom
+(agreement to 1e-6 of the magnitudes, against mace-torch's autograd through `external_field`: the double backward of
+the forces for the BECs and the derivative of the dipole for `alpha`).
+
 ## Limits
 
 - On CUDA, small polar systems replay CUDA graphs like other models; a change of cells, periodicity, total charge,

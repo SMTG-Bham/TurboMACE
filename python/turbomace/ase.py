@@ -163,7 +163,7 @@ class TurboMACECalculator(Calculator):
         except (AttributeError, ValueError, NotImplementedError):  # AttributeError: a stand-in without the check
             props.remove("stresses")
         if getattr(self.model, "is_polar", False):
-            props += ["charges", "dipole"]
+            props += ["charges", "dipole", "becs", "polarizability"]  # the last two: field response (#545)
         if props != type(self).implemented_properties:
             self.implemented_properties = props
         if neighbor_backend is None:
@@ -317,6 +317,12 @@ class TurboMACECalculator(Calculator):
         if "charges" in res:  # polar models
             self.results["charges"] = res["charges"]
             self.results["dipole"] = res["dipole"]
+        if "becs" in properties or "polarizability" in properties:  # field response, only when asked (#545)
+            from .response import compute_with_response
+
+            r = compute_with_response(self.model, [self.atoms], True, forces=False, stress=False)
+            self.results["becs"] = r["becs"]
+            self.results["polarizability"] = r["polarizability"]
         # ASE's atom comparison omits atoms.info, whose values can also be
         # mutated in place. Keep independent copies of the effective inputs.
         self._feature_state = {k: v.copy() for k, v in features.items()}
