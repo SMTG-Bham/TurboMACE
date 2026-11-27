@@ -12,7 +12,7 @@ import numpy as np
 
 from . import units
 from ._displacement_store import _atomic_write, geometry_key, model_identity
-from ._validation import count, finite, positive
+from ._validation import count, finite, number, positive
 from .model import resolve_potential
 from .pimd.checkpoint import driver_record
 from .pimd.crystal import HarmonicCrystal
@@ -49,9 +49,12 @@ def _thermal(D, kt):
     if np.any(w2 <= 0):
         raise ValueError("the SSCHA trial force constants must be stable")
     w = np.sqrt(w2)
-    x = units.hbar * w / kt
-    variance = units.hbar / (2 * w * np.tanh(0.5 * x))
-    vibrational = kt * (0.5 * x + np.log(-np.expm1(-x))).sum()
+    variance = units.hbar / (2 * w)
+    vibrational = 0.5 * units.hbar * w.sum()
+    if kt > 0:
+        x = units.hbar * w / kt
+        variance /= np.tanh(0.5 * x)
+        vibrational += kt * np.log(-np.expm1(-x)).sum()
     return w2, U, variance, vibrational
 
 
@@ -90,7 +93,8 @@ def sscha(reference, model, temperature=300., *, population=128, iterations=20, 
     effective population fraction is at least `reuse_fraction`. The harmonic force is a control variate
     for both gradients. `mixing` controls the damped centroid and force-constant updates. Stop when both
     residuals fall below their tolerances or the iteration limit is reached. For an optimized trial, report
-    its energy and error on an independent population. `run_dir` retains each completed population,
+    its energy and error on an independent population. At 0 K the trial is the harmonic ground state.
+    `run_dir` retains each completed population,
     allowing deterministic replay after interruption. `symprec` (Å) optionally enforces the starting
     space group's isotope-preserving operations using ASE and spglib. The starting force constants must
     then already respect those operations.
@@ -103,7 +107,7 @@ def sscha(reference, model, temperature=300., *, population=128, iterations=20, 
     """
     if not isinstance(reference, HarmonicCrystal):
         raise TypeError("reference must be a HarmonicCrystal")
-    temperature = positive("temperature", temperature)
+    temperature = number("temperature", temperature, positive=False, minimum=0)
     kt = units.kB * temperature
     population, iterations = count("population", population), count("iterations", iterations)
     if population < 2:
@@ -125,7 +129,10 @@ def sscha(reference, model, temperature=300., *, population=128, iterations=20, 
     y = np.zeros(len(D))
     x0 = ref.atoms.positions.ravel()
     cart = B.T / ref.sqrt_mass
-    translation = -kt * np.log(ref.atoms.get_volume() * (m.sum() * kt / (2 * np.pi * units.hbar**2))**1.5)
+    translation = 0.
+    if kt > 0:
+        translation = -kt * (np.log(ref.atoms.get_volume()) +
+                             1.5 * (np.log(kt) + np.log(m.sum() / (2 * np.pi * units.hbar**2))))
     ops = _symmetries(ref, B, symprec)
     if any(not np.allclose(O @ D @ O.T, D, rtol=1e-6, atol=1e-8 * abs(D).max()) for O in ops):
         raise ValueError("the starting force constants break the requested space-group symmetry")

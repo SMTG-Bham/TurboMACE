@@ -294,10 +294,12 @@ force-constant assembly and band analysis. The first displacement includes first
 The report records the worker's peak host RSS across all displacements and the CUDA PyTorch
 allocator peak where applicable. Total device-memory peaks require a separate measurement.
 
-## Finite-temperature auxiliary phonons with SSCHA
+## Auxiliary phonons with SSCHA
 
 For a localized crystal, the stochastic self-consistent harmonic approximation optimizes a quantum Gaussian trial
 density at fixed cell. Supply an all-atom harmonic reference with three free translations and stable internal modes.
+At `temperature=0` the trial samples the harmonic ground-state position distribution. Its internal modes
+contribute their zero-point energies and the free centre of mass contributes zero energy and pressure.
 
 ```python
 from turbomace import Vibrations
