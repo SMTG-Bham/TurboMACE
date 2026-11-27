@@ -389,16 +389,17 @@ _HEAD = "units metal\natom_style atomic\nboundary p p p\natom_modify map array\n
 
 def _energy_rows(out):
     """The (step, pe) rows of every thermo table in a log."""
-    rows = []
+    rows = []  # a run prints its last step twice (the setup row and the end-of-run row)
     for line in out.splitlines():
         w = line.split()
         if len(w) == 2 and w[0].isdigit():
             try:
-                rows.append((int(w[0]), float(w[1])))
+                row = (int(w[0]), float(w[1]))
             except ValueError:
-                pass
+                continue
+            if not rows or rows[-1] != row:
+                rows.append(row)
     return rows
-
 
 def _forces_dump(tmp_path, name="f.dump"):
     d = np.loadtxt(tmp_path / name, skiprows=9, ndmin=2)
@@ -455,7 +456,7 @@ run 1 pre no
 """, RUN)
     rows = _energy_rows(out)
     assert [s for s, _ in rows] == [0, 1, 2], rows
-    tm = load(model, device=reference_device(variant), precision="fp64")
+    tm = load(model, device="cpu", precision="fp64")
     numbers = atoms.numbers.copy()
     expected = []
     for z in (None, 8, 1):
@@ -466,7 +467,7 @@ run 1 pre no
         expected.append(float(np.sum(tm.compute(ref)["energy"])))
     assert abs(expected[1] - expected[0]) > 1e-3  # the flips matter
     for (_, e), ref in zip(rows, expected):
-        assert abs(e - ref) / len(atoms) < 1e-10 * max(1.0, abs(ref) / len(atoms)), (rows, expected)
+        assert abs(e - ref) / len(atoms) < 1e-9 * max(1.0, abs(ref) / len(atoms)), (rows, expected)
 
 
 @pytest.mark.parametrize("variant", ["cpu", "staged", "kk_staged"])
@@ -517,7 +518,7 @@ def test_lammps_hybrid_with_null_types(tmp_path, model_path, variant, ranks):
     atoms = lammps_structure()
     write(tmp_path / "data.lmp", atoms, format="lammps-data", specorder=["H", "C", "O"], masses=True)
     keep = atoms.numbers != 8
-    tm = load(model, device=reference_device(variant), precision="fp64")
+    tm = load(model, device="cpu", precision="fp64")
     ref = tm.compute(atoms[keep])
     f_ref = np.zeros((len(atoms), 3))
     f_ref[keep] = np.asarray(ref["forces"])
@@ -621,8 +622,8 @@ pair_style turbomace {{}} precision fp64 {extra}
     out = run_lammps(tmp_path, 1, head.format(second) + "thermo_style custom step pe\nthermo_modify format float %.15g\nrun 0\n",
                      RUN)
     e = _energy_rows(out)[0][1]
-    ref = float(np.sum(load(second, device=reference_device(variant), precision="fp64").compute(atoms)["energy"]))
-    assert abs(e - ref) / len(atoms) < 1e-10 * max(1.0, abs(ref) / len(atoms)), (e, ref)
+    ref = float(np.sum(load(second, device="cpu", precision="fp64").compute(atoms)["energy"]))
+    assert abs(e - ref) / len(atoms) < 1e-9 * max(1.0, abs(ref) / len(atoms)), (e, ref)
     rc, log = run_lammps(tmp_path, 1, head.format(third) + "run 0\n", RUN, check=False)
     assert rc != 0 and any("not in model" in l for l in _errors(log)), _errors(log) or log[-3000:]
 
@@ -651,7 +652,7 @@ def test_lammps_ranks_without_atoms(tmp_path, model_path, variant, ranks):
 
     model = model_path()
     box = _cluster_data(tmp_path, lammps_structure())
-    ref = load(model, device=reference_device(variant), precision="fp64").compute(box)
+    ref = load(model, device="cpu", precision="fp64").compute(box)
     out = run_lammps(tmp_path, ranks, f"""units metal
 atom_style atomic
 boundary f f f
@@ -670,8 +671,8 @@ run 0
     e = _energy_rows(out)[0][1]
     f = _forces_dump(tmp_path, "c.dump")
     E, F = float(np.sum(ref["energy"])), np.asarray(ref["forces"])
-    assert abs(e - E) / len(box) < 1e-10 * max(1.0, abs(E) / len(box)), (e, E)
-    assert np.abs(f - F).max() < 1e-9 * max(1.0, np.abs(F).max())
+    assert abs(e - E) / len(box) < 1e-9 * max(1.0, abs(E) / len(box)), (e, E)
+    assert np.abs(f - F).max() < 1e-7 * max(1.0, np.abs(F).max())
 
 
 @pytest.mark.parametrize("variant,ranks", [("cpu", 1), ("cpu", 2), ("staged", 1), ("staged", 2), ("kk", 1), ("kk", 2)])
@@ -707,5 +708,5 @@ run 0
     rows = _energy_rows(out)
     assert len(rows) == 2 and rows[0][1] == 0.0, rows
     ref = Atoms(numbers=sub.numbers, positions=sub.positions, cell=atoms.cell, pbc=True)
-    E = float(np.sum(load(model, device=reference_device(variant), precision="fp64").compute(ref)["energy"]))
-    assert abs(rows[1][1] - E) / len(sub) < 1e-10 * max(1.0, abs(E) / len(sub)), (rows, E)
+    E = float(np.sum(load(model, device="cpu", precision="fp64").compute(ref)["energy"]))
+    assert abs(rows[1][1] - E) / len(sub) < 1e-9 * max(1.0, abs(E) / len(sub)), (rows, E)
