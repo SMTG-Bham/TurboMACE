@@ -240,6 +240,30 @@ def test_mesh_spacing_matches_an_explicit_mesh():
         np.testing.assert_array_equal(resolved[quantity], fixed[quantity])
 
 
+def test_coordination_skin_matches_fresh_graph_through_motion_and_strain():
+    atoms = Atoms("OHC", positions=[[0, 0, 0], [5.9375, 0, 0], [4., .5, 0]], cell=[8., 7., 6.], pbc=True)
+    options = dict(parameters=PBE, cn_cutoff=2., mesh=(8, 8, 8))
+    cached, fresh = FourierD3(**options, skin=.5), FourierD3(**options)
+
+    def compare(rebuild):
+        a, b = cached.compute(atoms), fresh.compute(atoms)
+        assert cached.info["cn_rebuilt"] == rebuild
+        for key in ("energy", "forces", "stress"):
+            np.testing.assert_allclose(a[key], b[key], rtol=1e-11, atol=1e-12)
+
+    compare(True)
+    atoms.positions[1, 0] = 6.  # the periodic O-H distance is exactly the cutoff
+    compare(False)
+    atoms.positions[1, 0] += .0625
+    compare(False)
+    atoms.set_cell([[8., .04, 0], [0., 7., 0], [0., 0., 6.]], scale_atoms=True)
+    compare(False)
+    atoms.positions[1, 0] += .5
+    compare(True)
+    atoms.numbers[2] = 7
+    compare(True)
+
+
 def test_refusals_options_and_diagnostics():
     atoms = _atoms()
     model = FourierD3(method="pbe", mesh=16)

@@ -36,7 +36,7 @@ import torch
 from ._batching import _structure_list
 from ._stress import stress_volume
 from .dispersion import Dispersion, _host_module
-from .neighbors import build_graph
+from .neighbors import SkinGraphBuilder, build_graph, check_skin, resolve_skin
 
 __all__ = ["FourierD3", "fourier_potential"]
 
@@ -160,6 +160,8 @@ class FourierD3:
     mesh_spacing : float, optional
         Maximum spacing in Angstrom along each lattice vector. Mesh summation uses at least four points per axis
         and rounds up each vector length divided by the spacing. Mutually exclusive with an explicit ``mesh``.
+    skin : float or "auto", optional
+        Verlet skin in Angstrom for the coordination list. Zero (default) builds a fresh graph.
     order : int, optional
         B-spline order of the mesh (even, default 6).
     k_cut : float, optional
@@ -175,7 +177,7 @@ class FourierD3:
     ----------
     info : dict
         Diagnostics of the last call: ``mesh`` (or ``None``), ``order``, ``rank``, ``rank_error``, ``cn_edges``,
-        ``k_vectors``.
+        ``k_vectors``. ``cn_edges`` includes skin neighbours and ``cn_rebuilt`` indicates a fresh list.
 
     Raises
     ------
@@ -185,7 +187,7 @@ class FourierD3:
     """
 
     def __init__(self, method=None, *, parameters=None, cn_cutoff=6.0, summation="mesh", mesh=None, mesh_spacing=None,
-                 order=6, k_cut=9.0, rank_tol=1e-4, max_rank=0, device="cpu"):
+                 order=6, k_cut=9.0, rank_tol=1e-4, max_rank=0, device="cpu", skin=0.):
         if parameters is not None:
             if method is not None or set(parameters) != {"s6", "s8", "a1", "a2"}:
                 raise ValueError("pass either a method or parameters with exactly s6, s8, a1 and a2")
@@ -199,6 +201,8 @@ class FourierD3:
             raise ValueError("parameters must be finite")
         self.parameters = values
         self.cn_cutoff = float(cn_cutoff)
+        self.skin = check_skin(skin)
+        self._cn_graph = None
         if not (math.isfinite(self.cn_cutoff) and self.cn_cutoff > 0):
             raise ValueError("cn_cutoff must be finite and positive")
         if summation not in ("mesh", "direct"):
@@ -261,7 +265,7 @@ class FourierD3:
         rcut = self.cn_cutoff / _BOHR
         # R_cov of the pair is the unscaled sum (3/4 of the D3-scaled one); the counting function has 4 R_cov / (3 r)
         rmid = 0.5 * (0.75 * rc_pair + rcut)
-        over = r > rmid
+        over = (r > rmid) & (r < rcut)  # skin pairs at the cutoff must not divide by zero in backward
         denominator = torch.where(over, rcut - r, torch.ones_like(r))
         steep = torch.where(over, 16.0 + ((r - rmid) / denominator) ** 2, torch.full_like(r, 16.0))
         theta_edge = torch.where(r < rcut, torch.sigmoid(steep * (rc_pair / r - 1.0)), torch.zeros_like(r))
@@ -373,8 +377,18 @@ class FourierD3:
             unique = np.unique(at.numbers)
             decomposition = _decompose(tuple(int(z) for z in unique), self.rank_tol, self.max_rank)
             index = np.searchsorted(unique, at.numbers)
-            g, cells, _ = build_graph([at], self.cn_cutoff, lambda numbers: np.asarray(numbers, dtype=np.int32))
             dev = torch.device(self.device)
+            skin = resolve_skin(self.skin, len(at), dev.type == "cuda")
+            if skin:
+                builder = self._cn_graph
+                if builder is None or (builder.cutoff, builder.skin) != (self.cn_cutoff, skin):
+                    builder = self._cn_graph = SkinGraphBuilder(self.cn_cutoff, np.int32, skin)
+                before = builder.n_builds
+                g, cells, _ = builder(at)
+                rebuilt = builder.n_builds != before
+            else:
+                g, cells, _ = build_graph([at], self.cn_cutoff, np.int32)
+                rebuilt = True
             mesh = self._mesh_for(len(at), at.cell.array) if self.summation == "mesh" else None
             with torch.inference_mode(False), torch.enable_grad():
                 pos = torch.as_tensor(np.asarray(g.positions), dtype=torch.float64, device=dev).clone()
@@ -396,7 +410,7 @@ class FourierD3:
                 volume = stress_volume(at.cell.array, at.pbc)
                 stresses.append(0.5 * (w + w.T) / volume)
             self.info.update(mesh=mesh, order=self.order, rank=len(decomposition[1]),
-                             rank_error=decomposition[3], cn_edges=int(len(g.sender)))
+                             rank_error=decomposition[3], cn_edges=int(len(g.sender)), cn_rebuilt=rebuilt)
         out = {"energy": energies[0] if single else np.asarray(energies)}
         if forces:
             out["forces"] = np.concatenate(gradients) if gradients else np.empty((0, 3))
