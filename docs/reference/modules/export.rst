@@ -8,6 +8,8 @@ importable from ``turbomace.export``.
    :members: export_model, Exporter, UnsupportedModelError
    :show-inheritance:
 
+.. autofunction:: turbomace.export.export_model_file
+
 The ``turbomace-export`` command
 --------------------------------
 

@@ -18,7 +18,7 @@ wrote model.tmace: 87 ops, 140 tensors, elements [1, 6, 7, 8]
 
 | Argument | Meaning |
 | --- | --- |
-| `model` | mace-torch model file (`.model`, saved with `torch.save`) |
+| `model` | mace-torch model file (`.model`, saved with `torch.save`) or metatrain MACE training checkpoint (`.ckpt`) |
 | `-o`, `--output` | `.tmace` file to write (required) |
 | `--head NAME` | Head to export from a multihead model, alone in its file |
 | `--heads all` or `--heads A,B` | Several heads in one file, a head per structure (CPU; see below) |
@@ -30,6 +30,22 @@ device, with the same results as a file exported with `--head omat`. `turbomace.
 and `model.available_heads` list the heads; the ASE calculator, the torch-sim model and the drivers take the same
 `head=` option for a path. `--head NAME` still writes a single-head file. A name that is not a head raises
 `ValueError`. A `PolarMACE` model exports one head per file (the default head, with a warning, without `--head`).
+
+## Metatrain training checkpoints
+
+Install `metatrain[mace]` in the conversion environment (tested with 2026.4.1). The converter supports
+`experimental.mace` models trained from scratch with one scalar system energy
+in eV, coordinates in angstrom, a uniform energy scale and per-element
+composition baselines. It includes the fitted scale and baselines in the saved
+program. Checkpoints that use pair repulsion or an embedding readout need additional
+support. For a scripted metatomic archive, use its original training checkpoint.
+
+```bash
+turbomace-export model.ckpt -o model.tmace
+```
+
+In Python, `from turbomace.export import export_model_file` and
+`export_model_file("model.ckpt").save("model.tmace")` run the same conversion.
 
 ## Several heads in one file (mixed heads in a batch)
 
