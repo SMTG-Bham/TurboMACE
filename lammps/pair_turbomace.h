@@ -1,6 +1,6 @@
 /* LAMMPS pair style for TurboMACE (#40).
 
-   pair_style turbomace model.tmace [precision fp32|fp64] [chunk N] [device cuda|metal|cpu|auto]
+   pair_style turbomace model.tmace [head NAME] [precision fp32|fp64] [chunk N] [device cuda|metal|cpu|auto]
               [gpu_aware yes|no|auto] [ghbuf yes|no|auto] [charge Q] [spin S]
    pair_coeff * * El1 El2 ...      (one element symbol per atom type; NULL for a type another style of pair_style
                                     hybrid handles: it has no edges and no energy here)
@@ -57,7 +57,7 @@ class PairTurboMACE : public Pair {
   void remap_species();
   int64_t chunk_width() const;
 
-  std::string model_path, precision = "fp32", device_kind = "auto", gpu_aware_opt = "no", ghbuf_opt = "auto";
+  std::string model_path, model_head, precision = "fp32", device_kind = "auto", gpu_aware_opt = "no", ghbuf_opt = "auto";
   bool on_cpu = false, on_metal = false, gpu_aware = false;
   bool kokkos_variant = false;  // turbomace/kk: the exchange follows -pk kokkos gpu/aware
   bool long_range = false;      // a polar model (#429): set_polar every step (any engine; CPU and Metal on one rank)

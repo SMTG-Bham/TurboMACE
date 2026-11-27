@@ -36,6 +36,11 @@ struct J {
     if (!v) throw std::runtime_error("tmace: missing key '" + k + "'");
     return *v;
   }
+  J& at(const std::string& k) {
+    for (auto& kv : obj)
+      if (kv.first == k) return kv.second;
+    throw std::runtime_error("tmace: missing key '" + k + "'");
+  }
   const J& operator[](size_t i) const { return arr.at(i); }
   bool has(const std::string& k) const { return find(k) != nullptr; }
   bool is_null() const { return t == Null; }
@@ -381,6 +386,69 @@ TensorLookup tensor_lookup(const std::map<std::string, TensorView>& tensors) {
 
 Lowered lower_parsed(const J& program, const TensorLookup& tensor, bool fuse);
 
+// File-load counterpart of turbomace.embedding.select_head. Resolve names against the heads the file
+// actually contains (meta.heads can also list heads omitted by a single-head export).
+void select_head(J& prog, std::map<std::string, TensorView>& views, const std::string& head) {
+  const J& meta = prog.at("meta");
+  const std::string file_default = meta.has("head") ? meta.at("head").s() : "Default";
+  const std::string& selected = head.empty() ? file_default : head;
+  std::vector<std::string> names;
+  if (const J* heads = meta.find("program_heads"))
+    for (const auto& h : heads->arr) names.push_back(h.s());
+  if (names.empty()) names.push_back(file_default);
+  const auto it = std::find(names.begin(), names.end(), selected);
+  if (it == names.end()) {
+    std::string choices;
+    for (const auto& name : names) choices += (choices.empty() ? "" : ", ") + name;
+    throw std::runtime_error("tmace: unknown head '" + selected + "'; available heads: " + choices);
+  }
+  if (names.size() == 1) return;
+  const size_t h = size_t(it - names.begin()), nh = names.size();
+  auto& ops = prog.at("ops").arr;
+  std::set<std::string> live;
+  for (auto& op : ops) {
+    if (op.at("op").s() != "energy" || !op.at("attrs").has("n_heads")) continue;
+    auto& inputs = op.at("inputs").arr;
+    auto& attrs = op.at("attrs");
+    if (!live.empty() || attrs.at("n_heads").i() != int64_t(nh) || inputs.empty() ||
+        inputs.back().s() != "head_index" || (inputs.size() - 1) % nh ||
+        attrs.at("scales").arr.size() != nh || attrs.at("shifts").arr.size() != nh)
+      throw std::runtime_error("tmace: inconsistent multi-head energy op");
+    const size_t per = (inputs.size() - 1) / nh;
+    if (attrs.at("n_scaled").i() < 0 || attrs.at("n_scaled").i() > int64_t(per))
+      throw std::runtime_error("tmace: invalid number of scaled terms per head");
+    const auto first = inputs.begin() + h * per;
+    inputs = std::vector<J>(first, first + per);
+    attrs.obj = {{"n_scaled", attrs.at("n_scaled")}, {"scale", attrs.at("scales")[h]}, {"shift", attrs.at("shifts")[h]}};
+
+    // The row is a view of the original tensor. Other ops may still reference the full tensor.
+    auto& key = op.at("params").at("e0").str;
+    TensorView row = views.at(key);
+    const size_t elements = meta.at("atomic_numbers").arr.size();
+    if (row.shape != std::vector<int64_t>{int64_t(nh), int64_t(elements)})
+      throw std::runtime_error("tmace: expected per-head per-element energy offsets");
+    row.shape = {int64_t(elements)};
+    row.size = elements;
+    if (row.size) {
+      if (row.is_int) row.i += h * elements;
+      else row.f += h * elements;
+    }
+    do { key += "#head"; } while (views.count(key));
+    views.emplace(key, std::move(row));
+    live.insert(op.at("output").s());
+  }
+  if (live.empty()) throw std::runtime_error("tmace: missing multi-head energy op");
+  // Keep the dependencies of the chosen energy, preserving op order for canonical lowering and fusion.
+  std::vector<J> kept;
+  for (auto op = ops.rbegin(); op != ops.rend(); ++op) {
+    if (!live.count(op->at("output").s())) continue;
+    for (const auto& input : op->at("inputs").arr) live.insert(input.s());
+    kept.push_back(std::move(*op));
+  }
+  std::reverse(kept.begin(), kept.end());
+  ops = std::move(kept);
+}
+
 }  // namespace
 
 void materialize(OpCall& op) {
@@ -499,7 +567,7 @@ void fuse_nl_gate(Lowered& L) {
   ops = std::move(kept);
 }
 
-Lowered read(const std::string& path) {
+Lowered read(const std::string& path, const char* head) {
   std::ifstream in(path, std::ios::binary);
   if (!in) throw std::runtime_error("tmace: cannot open " + path);
   uint64_t hlen = 0;
@@ -514,7 +582,7 @@ Lowered read(const std::string& path) {
 
   const J* md = header.find("__metadata__");
   if (!md || !md->has("turbomace")) throw std::runtime_error("tmace: " + path + " has no turbomace metadata");
-  const J prog = parse(md->at("turbomace").s());
+  J prog = parse(md->at("turbomace").s());
   if (prog.at("format_version").i() > kFormatVersion)
     throw std::runtime_error("tmace: " + path + " uses format version " + std::to_string(prog.at("format_version").i()) +
                              ", this reader supports <= " + std::to_string(kFormatVersion));
@@ -556,6 +624,7 @@ Lowered read(const std::string& path) {
   std::map<std::string, TensorView> views;
   for (const auto& [name, t] : T)
     views.emplace(name, TensorView{t.f.data(), t.i.data(), t.is_int ? t.i.size() : t.f.size(), t.shape, t.is_int});
+  if (head) select_head(prog, views, head);
   auto lowered = lower_parsed(prog, tensor_lookup(views), default_fusion());
   materialize(lowered);
   return lowered;

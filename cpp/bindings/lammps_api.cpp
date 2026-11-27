@@ -407,12 +407,12 @@ void* build(const turbomace::tmace::Lowered& L, int device, double tol, int64_t 
 }
 #endif
 
-void* tm_load(const char* path, int fp32, int device, double tol, int64_t budget, char* err, int errlen) {
+void* tm_load(const char* path, const char* head, int fp32, int device, double tol, int64_t budget, char* err, int errlen) {
   try {
     if (!path) throw std::invalid_argument("no model path");
     if (tol <= 0) tol = 1e-7;
     const int64_t MiB = int64_t(1) << 20;
-    const turbomace::tmace::Lowered L = turbomace::tmace::read(path);
+    const turbomace::tmace::Lowered L = turbomace::tmace::read(path, head ? head : "");
     // polar models: the CUDA engine all-reduces the long-range sums over the ranks (#429); the CPU and Metal engines
     // run them on one rank with the ghosts folded onto their owners (#554)
     auto s = std::make_unique<State>();

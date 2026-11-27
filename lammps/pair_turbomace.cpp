@@ -92,10 +92,11 @@ void PairTurboMACE::allocate()
 void PairTurboMACE::settings(int narg, char **arg)
 {
   if (narg < 1)
-    error->all(FLERR, "Illegal pair_style turbomace command: pair_style turbomace model.tmace [precision fp32|fp64] "
+    error->all(FLERR, "Illegal pair_style turbomace command: pair_style turbomace model.tmace [head NAME] [precision fp32|fp64] "
                       "[chunk N] [device cuda|metal|cpu|auto] [gpu_aware yes|no|auto] [ghbuf yes|no|auto] "
                       "[charge Q] [spin S] [efield EX EY EZ]");
   model_path = arg[0];
+  model_head.clear();  // a re-issued pair_style without a head takes the new file's default
   for (int i = 1; i < narg; i += 2) {
     if (i + 1 >= narg) error->all(FLERR, "pair_style turbomace: missing value for {}", arg[i]);
     if (std::strcmp(arg[i], "efield") == 0) {  // a polar model's external electric field (V/Angstrom), #554
@@ -103,6 +104,8 @@ void PairTurboMACE::settings(int narg, char **arg)
       for (int k = 0; k < 3; ++k) efield[k] = utils::numeric(FLERR, arg[i + 1 + k], false, lmp);
       field_given = true;
       i += 2;  // the loop's step takes the third
+    } else if (std::strcmp(arg[i], "head") == 0) {
+      model_head = arg[i + 1];
     } else if (std::strcmp(arg[i], "precision") == 0) {
       precision = arg[i + 1];
       if (precision != "fp32" && precision != "fp64") error->all(FLERR, "pair_style turbomace: precision must be fp32 or fp64");
@@ -209,7 +212,7 @@ void PairTurboMACE::load_model()
 #endif
   if (api && state) api->destroy(state);
   char err[1024] = {0};
-  state = api->load(model_path.c_str(), precision == "fp32", device, 0.0, 0, err, sizeof(err));
+  state = api->load(model_path.c_str(), model_head.c_str(), precision == "fp32", device, 0.0, 0, err, sizeof(err));
   agree(!state, fmt::format("pair_style turbomace: loading {} failed: {}", model_path, err));
   // per-edge dE/dH rows for the conv sender pass (CUDA): auto uses them when they fit (TM_CONV_GHBUF sets the
   // engine's initial value), no saves their memory (2 KiB per edge in fp32 on MACE-OMAT-0 medium) at about 15%

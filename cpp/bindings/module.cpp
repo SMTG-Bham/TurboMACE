@@ -345,8 +345,8 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
   // The native .tmace reader (#40, used by the LAMMPS library): its lowering, for tests against
   // turbomace.lowering.lower. Returns (meta, ops), ops = [(kind, inputs, output, ints, reals)] with
   // {name: (values, shape)}.
-  m.def("_read_tmace", [](const std::string& path) {
-    const tmace::Lowered L = tmace::read(path);
+  m.def("_read_tmace", [](const std::string& path, nb::object head) {
+    const tmace::Lowered L = head.is_none() ? tmace::read(path) : tmace::read(path, nb::cast<std::string>(head).c_str());
     nb::dict meta;
     meta["n_values"] = L.n_values;
     meta["n_elements"] = L.n_elements;
@@ -381,7 +381,7 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
       ops.append(nb::make_tuple(op.kind, in, op.out, ints, reals));
     }
     return nb::make_tuple(meta, ops);
-  });
+  }, nb::arg("path"), nb::arg("head").none() = nb::none());
 #ifdef TURBOMACE_HOST_DISPERSION
   m.attr("has_host_dispersion") = true;
   bind_host_dispersion(m);
