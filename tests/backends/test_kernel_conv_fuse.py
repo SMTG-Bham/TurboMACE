@@ -9,6 +9,7 @@ with TM_CONV_FUSE_PART=0 such a graph falls back to the separate sender pass as 
 """
 
 
+import os
 import shutil
 import subprocess
 
@@ -497,7 +498,7 @@ def test_cpu_conv_recv_block_kernels_native(tmp_path, precision, isa):
     store) against a long-double reference, for channel counts with whole vectors, an odd vector and a scalar
     tail: the model tests above reach only the shapes of their own instructions. Compiled with the flags of each
     ISA build; a build this CPU or compiler does not support is skipped."""
-    compiler = shutil.which("c++")
+    compiler = shutil.which(os.environ.get("CXX", "c++"))
     if compiler is None:
         pytest.skip("a C++ compiler is required")
     if isa != "base":
@@ -544,7 +545,7 @@ def test_cpu_conv_fwd_block_kernels_native(tmp_path, precision, isa):
     accumulator row) bit for bit against the previous forward loops and to rounding against a long-double
     reference, for channel counts with whole vectors, an odd vector and a scalar tail. Compiled with the flags of
     each ISA build; a build this CPU or compiler does not support is skipped."""
-    compiler = shutil.which("c++")
+    compiler = shutil.which(os.environ.get("CXX", "c++"))
     if compiler is None:
         pytest.skip("a C++ compiler is required")
     if isa != "base":
@@ -574,7 +575,7 @@ def test_cpu_sph_parity_native(tmp_path, isa):
     """#289: the engine's harmonics of the exactly negated unit vector are (-1)^l times the edge's, bit for bit, and
     a CG-weighted sum of them (pair_T) is 0 - T, in float64 and float32, compiled with the flags of each ISA build
     (v3/v4: FMA contraction). Random directions, axis-aligned ones (zero components) and tiny components."""
-    compiler = shutil.which("c++")
+    compiler = shutil.which(os.environ.get("CXX", "c++"))
     if compiler is None:
         pytest.skip("a C++ compiler is required")
     if isa != "base":

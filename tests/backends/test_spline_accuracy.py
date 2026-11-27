@@ -16,7 +16,7 @@ from turbomace import Graph, TurboMACEWarning, load
 from turbomace.program import Op, Program
 
 
-@pytest.mark.skipif(sys.platform == "linux" and shutil.which("g++") is not None,
+@pytest.mark.skipif(sys.platform == "linux" and shutil.which(os.environ.get("CXX", "g++")) is not None,
                     reason="the GNU OpenMP test below compiles and runs the same checks")
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_native_stored_error_and_knot_continuity(tmp_path, precision):
@@ -29,7 +29,7 @@ def test_native_stored_error_and_knot_continuity(tmp_path, precision):
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_gnu_host_tables_preserve_coefficients_across_threads(tmp_path, precision):
     """GNU OpenMP table setup without changing the shared inline host definitions."""
-    compiler = shutil.which("g++")
+    compiler = shutil.which(os.environ.get("CXX", "g++"))
     if sys.platform != "linux" or compiler is None:
         pytest.skip("GNU-host HIP table preparation requires Linux and g++")
     root = Path(__file__).resolve().parents[2]
