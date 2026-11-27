@@ -272,6 +272,28 @@ Hessian accuracy: the default splines are not twice continuously differentiable.
 calculations against fp64 `radial="exact"` on CPU or CUDA and sweep `delta` before using fine frequency
 differences or soft modes. Metal uses fp32 (its `radial="exact"` is float32 too). See {doc}`../accuracy`.
 
+From the source checkout, compare a trained checkpoint's native displacement batches and serial ASE
+phonons on the same relaxed crystal. Both use Frederiksen forces, three symmetrizations and the
+acoustic sum rule. The fp64 exact-radial reference defaults to CPU. Set `--reference-device cuda`
+to calculate it on CUDA.
+
+```sh
+python -m bench.phonon_sweep --model model.tmace --structure relaxed.extxyz --supercell 2 2 2 \
+    --delta 0.02 0.01 0.005 0.002 --device cpu --precision fp32 --samples 3 --out phonon-sweep.json
+```
+
+The report gives maximum and RMS differences in the corrected force constants (eV/Å²)
+and signed squared band energies (eV²) at three recorded q-points. The same-displacement
+comparison isolates changes in the force evaluation. Comparing all rows to the smallest fp64
+exact displacement also reveals finite-difference drift within the reference itself. Converge
+that reference before using it to set a tolerance. The sampled radial table error and backend
+notices are included for each series.
+
+Each frontend runs in its own process. Wall times include force evaluation, cache I/O,
+force-constant assembly and band analysis. The first displacement includes first-use costs.
+The report records the worker's peak host RSS across all displacements and the CUDA PyTorch
+allocator peak where applicable. Total device-memory peaks require a separate measurement.
+
 ## Finite-temperature auxiliary phonons with SSCHA
 
 For a localized crystal, the stochastic self-consistent harmonic approximation optimizes a quantum Gaussian trial
