@@ -14,8 +14,10 @@ turbomaceplugin.so) and TM_LAMMPS_RUN, a command template run in the case direct
 count, for example on BlueBEAR
     TM_LAMMPS_RUN="$PWD/scripts/cluster/lammps_env.sh mpirun --oversubscribe -np {n} lmp"
 The KOKKOS variants need TM_LAMMPS_KK_PLUGIN (a plugin built with TURBOMACE_KOKKOS=ON) and TM_LAMMPS_KK_RUN (a
-KOKKOS LAMMPS without the gpu/aware setting, which the tests add, e.g. "mpirun -np {n} lmp -k on g {n} -sf kk
--pk kokkos newton on neigh half").
+KOKKOS LAMMPS without the gpu/aware setting, which the tests add). `-k on g N` asks Kokkos for N GPUs and it aborts
+at start-up when fewer are visible, so the 2-rank cases need `g 1` on a one-GPU machine (both ranks share it):
+    TM_LAMMPS_KK_RUN="mpirun --oversubscribe -np {n} lmp -k on g 1 -sf kk -pk kokkos newton on neigh half"
+and `g {n}` (one GPU per rank) only with at least two GPUs.
 """
 
 import numpy as np

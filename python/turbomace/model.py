@@ -489,6 +489,10 @@ class TurboMACE:
         if self.is_field and (self.is_cuda or self.is_hip or self.is_metal):
             raise NotImplementedError("MACEField models (#545) run on the CPU only so far: their field blocks have no "
                                       f"{self.device} kernels yet")
+        if any(op.op == "lr_les" for op in program.ops):
+            raise NotImplementedError(
+                "MACELES programs run on the reference executor only (turbomace.reference.compute_atoms; CPU, "
+                "float64, slow): the native engines have no latent Ewald op yet (#544)")
         self.engine, self.value_ids = lower(program, engine_cls=engine_cls,
                                             spline=(radial == "spline"), spline_tol=spline_tol,
                                             spline_mem_budget=self.spline_mem_budget)

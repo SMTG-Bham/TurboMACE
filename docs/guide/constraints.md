@@ -375,7 +375,8 @@ default `"auto"` finds no ASE constraints there, so pass them explicitly.
 | --- | --- |
 | `FixBondLengths` or `FixInternals` with `StrainCell` (`NotImplementedError`) | Use `UnitCell`, `ExpCell` or `FrechetCell`, which relax the atoms too. |
 | A variable-cell relaxation under `domains=` with `FixCartesian`, `FixedLine`, `FixedPlane`, `FixBondLengths` or `FixInternals` (`NotImplementedError`) | Run on one device; `FixAtoms`, `FixCom` and `FixSymmetry` work there. |
-| `FixSymmetry`, or `FixBondLengths` / `FixInternals` together with `FixAtoms`, `FixCartesian`, `FixedLine`, `FixedPlane` or `FixCom`, with `MonteCarloBarostat` (`NotImplementedError`) | Use another barostat. |
+| `FixSymmetry`, or `FixBondLengths` / `FixInternals` together with `FixAtoms`, `FixCartesian`, `FixedLine`, `FixedPlane` or `FixCom`, with `MonteCarloBarostat` or any barostat with `molecular=True` (`NotImplementedError`); bond constraints with those and `domains=` | Use another barostat, or atomic scaling (`molecular=False`). |
+| `molecular=True` without `FixBondLengths` / `FixInternals` (`ValueError`), `Melchionna(molecular=True)` (`NotImplementedError`) | Leave `molecular` off. |
 | `FixSymmetry` with anisotropic `LangevinPiston` or masked `Melchionna` (`NotImplementedError`), or with `MaskedMTK` whose mask the space group does not leave invariant (`ValueError`) | Use `CRescale`, `BerendsenBarostat`, `MTK`, a `MaskedMTK` mask the group maps onto itself, or an isotropic barostat. |
 | A `Hookean` spring to a point with any barostat (`NotImplementedError`) | Spring two atoms instead: the point does not move with the cell, so the spring has no well-defined virial. |
 | `Hookean` or `ExternalForce` with a barostat or a variable cell under `domains=` (`NotImplementedError`) | Run on one device. |
@@ -402,9 +403,31 @@ the cluster's atoms rigidly with it, so the bonds keep their lengths exactly, an
 centres, the clusters plus the atoms in none. Check: an ideal gas of rigid dimers (alone or with free atoms)
 samples a Gamma distribution of shape `clusters + free atoms + 1`. These constraints combine with atom-pair
 restraints but not with fixed atoms, lines, planes or `FixCom` (a fixed atom inside a moving cluster has no
-meaning), and not with `domains=`. `FixSymmetry` is refused (not tested with the move). The time-stepping barostats
-(`CRescale`, `Berendsen`, MTK, ...) still scale the atoms and add the constraint virial; scaling their rigid
-molecules by centre of mass instead is not implemented (it needs a decision on the argument or default, see #514).
+meaning), and not with `domains=`. `FixSymmetry` is refused (not tested with the move).
+
+**Molecular scaling for the time-stepping barostats (`molecular=True`, #514).** `CRescale`, `BerendsenBarostat`,
+`LangevinPiston`, `MTK`, `IsotropicMTK` and `MaskedMTK` scale every atom with the cell by default and add the
+virial of the bond constraints' forces (SHAKE after the scaling). With `molecular=True` they act on the same centres
+as the Monte-Carlo move: the centre of mass of every cluster held by `FixBondLengths` or `FixInternals`, made whole
+along its bonds, scales by the cell deformation `M` (`R <- R M`) and the atoms move rigidly with it, so bond lengths
+and internal coordinates are exact after every cell move; atoms in no cluster scale on their own. Velocities follow:
+only each cluster's centre-of-mass velocity is multiplied (`V <- V M^-1` for `CRescale`, the friction of `MTK`, the
+drift term of the piston), its internal motion is not. The pressure is the molecular one,
+`P V = 2 K_com - W_mol`, with `K_com = sum m V V^T / 2` over the centres' velocities and
+`W_mol = W_engine + sum_i f_i (x) (x_i - R_i)`, the engine's atomic virial corrected by the intramolecular part of
+the physical forces; the bond constraints' own virial drops out (the constraint forces cancel inside a molecule), and
+so does the SHAKE-step virial. The logged pressure and stress use it too. `N_f` of the MTK mass and friction, and `N` of
+the piston force `(N kT - tr W / 3)/V - P`, count the centres: `3 (clusters + free atoms)` less the translations the
+run removes. Checks (`tests/md/test_md_molecular_barostats.py`): an ideal gas of rigid dimers has the volume statistics
+of the same number of free atoms for every barostat, the piston samples the exact Gamma law of shape
+`(3 centres - 3)/3 + 1`, and interacting rigid dimers (Lennard-Jones argon, nearest-neighbour pairs bonded) have the
+same mean volume with atomic and molecular scaling; `W_mol` is the finite-difference derivative of the energy
+under the rigid-molecule strain (`tests/constraints/test_constraints_molecular.py`).
+
+It needs bond constraints (`ValueError` without), is refused with `domains=`, fixed atoms, components, lines, planes,
+`FixCom` and `FixSymmetry` (`NotImplementedError`, as for `MonteCarloBarostat`), and `Melchionna(molecular=True)` raises
+`NotImplementedError`. The anisotropic `LangevinPiston` and masked `Melchionna` stay refused with `FixSymmetry`: that is
+a decision, not a to-do. The default (`molecular=False`) is unchanged to the last bit.
 
 **`FixSymmetry` with a masked barostat.** `FixSymmetry` averages the cell deformation over the space group after
 every barostat move. `MaskedMTK` works with it when the group maps every fluctuating cell axis onto a fluctuating one

@@ -2,6 +2,29 @@
 
 Unreleased (#545, part B): MACEField models (mace-field's `MACEField`: MACE with a uniform electric field input and one scalar energy `E(R, E)`) run natively on the CPU. The exporter reads the field block between the interaction layers (`field_linear(field_feats(h, E))`, bilinear in the node features and the field) by probing mace-field's public modules and lowers it to a new `field_input` op (the system's `atoms.info["external_field"]`, V/Angstrom) with `dot_uvu`, `scale_uvu` and `linear` ops; hidden features of `0e` and `1o` blocks, one head (other shapes raise `UnsupportedModelError`). The engine keeps the gradient of the field input (`Engine::add_grad_output`, `grad_system_sums`), so `compute` returns `dipole = -dE/dE` from its backward pass, and `compute(response=True)` (part A's finite differences in the field, on the analytic dipole) gives `becs`, `polarizability`, `polarization` and the new dimensionless `susceptibility` (`alpha / (V eps0)`, mace-field's `polarizability`); the ASE calculator stores `dipole`, `becs` and `polarizability`; `turbomace.ase.FieldContributionCalculator` returns the field term relative to zero field (energy, forces, stress) for adding to another calculator. CONTRIBUTING section 2 names mace-field's public API as an allowed export-time source and test oracle (Oskar, 27 Nov). Against mace-field's calculator on the two checkpoints of its tutorial repository (BaTiO3, SiO2; float64, exact radial): energy, forces and stress at zero and at a general field to rounding, the polarisation to 1e-9, the Born charges and susceptibility to the central difference's error. CUDA, HIP and Metal raise `NotImplementedError` at load. `pair_style turbomace ... device cpu efield EX EY EZ` runs them in LAMMPS on any number of ranks (the model is node-local: the ordinary halo, the field at the ghosts too; C table version 10: `field_model` in the model info and `set_field`; `charge` and `spin` and the KOKKOS style are refused). Open: CUDA kernels, and the `MACEField-MH-*` foundation models (l = 2 hidden features: not on this cluster, and downloading them is not approved). New test environment variables `TM_MACEFIELD_OVERLAY` and `TM_MACEFIELD_DIR` (tests only); no runtime `TM_*` switch. Not bit-identical-relevant: models without a field are unchanged.
 
+Unreleased (#544): mace-torch `MACELES` (latent Ewald summation, monopole latent charges) models export, and a slow
+pure-torch evaluation runs them: `export_model(maceles)` emits the latent-charge readouts (`les_output_scale` times the
+sum over layers) and one `lr_les` op; `turbomace.reference.compute_atoms` returns energy, forces, stress, `latent_charges`
+and `les_energy`, equal to mace-torch's on periodic and open structures (batched too) to 1e-9 or better in float64.
+The long-range formula (Gaussian-smeared charges: a reciprocal sum over `|k| <= 2 pi / dl` for a periodic cell, a direct
+erf sum for an open one) was written from the paper and fitted to the `les` package as a black-box oracle; its Coulomb
+constant is measured on the installed `les` at export, and `tests/fixtures/les/kernel.json` pins the oracle's energies
+and derivatives. Dipoles, quadrupoles, induced charges and dipoles, Born charges, other `les` options and slabs are
+refused by name. The engines, drivers, ASE calculator, torch-sim and LAMMPS do not run MACELES yet: `load` raises
+`NotImplementedError` (decision needed, see #544). Nothing changes for other models; no new `TM_*` switch.
+
+Unreleased (#550): the D3M dampings of Smith et al. (2016), `Dispersion(model="d3", damping="zerom" | "bjm")`.
+`"zerom"` is D3M(0), the zero damping with the argument `r / (s_r,n R0) + beta R0` (a new `bet` parameter, kernels in
+C++ and CUDA); `"bjm"` is the rational damping with the D3M(BJ) parameters (the existing kernel, a new table). Both
+bundle b2plyp, b3lyp, b97d, blyp, bp86, lcwpbe, pbe and pbe0. The `beta` convention and the tables come from
+simple-dftd3 1.7.0 used as a black-box oracle (installed on the cluster for tests, nothing bundled): pinned energies,
+gradients and virials of three geometries for every zero, D3M(0) and D3M(BJ) parameter set, with and without ATM, are
+reproduced to 1e-10; the earlier hand-typed zero-damping table was verified against it (all eight functionals equal).
+Existing D3(BJ), D4 and zero-damping results are bit-identical; no new `TM_*` switch. This completes the open items of #550.
+
+Unreleased (#550): the pinned simple-dftd3 rows now also hold per-atom energies and a slab (periodic in two directions),
+and DFT-D2 has a slab test against the NumPy sum; with these every Done-when item of #550 holds.
+
 Unreleased (#556): the `turbomace` command (package `turbomace_doctor`, which never imports the extension). `turbomace
 version` prints the version, the source commit, the dirty flag and the build options of the installed extension; CMake
 compiles them into every extension file as a marker string (also `turbomace._core.build_info_json`), so a stale or
@@ -27,6 +50,14 @@ virials of polar models and more than one rank on CPU, Metal, open and slab boxe
 models. No new `TM_*` switches; the paths of models without long-range ops are unchanged.
 Unreleased (#551). `turbomace.FourierD3`: reciprocal-space DFT-D3(BJ) for fully periodic cells after Valeeva et al. (arXiv:2607.15103): the C6 reference tensor is decomposed into a low-rank sum of atom-centred factors, and the dispersion lattice sum is evaluated by smooth particle mesh Ewald (or explicit reciprocal vectors) with no real-space cutoff; the coordination numbers use the paper's smooth counting function with a 6 A cutoff, so it is a modified model that matches neither finite-cutoff D3 nor ATM. Energy, forces and stress (torch autograd, CPU or CUDA, float64) converge to an independent real-space lattice sum with the mesh and agree with finite differences; the native D3 reference tables are exposed to Python (`_d3_reference_tables`). Not yet an option of `load(..., dispersion=)`. Measured: no crossover with the native real-space D3 below about 10^5 atoms (A100: 24 ms at 4,000 atoms to 410 ms at 108,000, of which the NumPy graph build is most; real-space D3 1 to 26 ms at a 15 A cutoff); see `docs/guide/dispersion.md`. No `TM_*` switches; D3(BJ) and D4 results are unchanged.
 
+Unreleased (#514, molecular scaling). `CRescale`, `BerendsenBarostat`, `LangevinPiston`, `MTK`, `IsotropicMTK` and
+`MaskedMTK` take `molecular=False`. With `molecular=True` the rigid molecules held by `FixBondLengths` or
+`FixInternals` scale by their centres of mass (atoms carried rigidly, centre-of-mass velocities rescaled), `N_f` and `N`
+count the centres, and the pressure is the molecular one (engine virial plus the intramolecular part of the forces,
+kinetic energy of the centres; logged pressure and stress too). Needs bond constraints; refused with `domains=`, fixed
+atoms, lines, planes, `FixCom` and `FixSymmetry`; `Melchionna(molecular=True)` raises. Off by default and bit-identical
+then (serialisation and `repr` unchanged unless set); no new `TM_*` switch. Anisotropic `LangevinPiston` and masked
+`Melchionna` with `FixSymmetry` stay refused by decision.
 Unreleased (#514). (1) `MonteCarloBarostat` runs with `FixBondLengths` and `FixInternals` (rigid water, X-H bonds): the
 volume move scales the centre of mass of each bonded cluster and carries its atoms rigidly, so the bonds keep their
 lengths, and `N` in the acceptance rule counts the clusters plus the free atoms (an ideal gas of rigid dimers samples

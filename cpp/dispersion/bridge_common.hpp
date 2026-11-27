@@ -82,6 +82,8 @@ inline void assign_parameters(bool is_d4, const std::map<std::string, double>& p
       d3.rs6 = value;
     } else if (key == "rs8") {
       d3.rs8 = value;
+    } else if (key == "bet") {
+      d3.bet = value;
     } else if (key == "d") {
       d3.d = value;
     } else if (key == "damping") {

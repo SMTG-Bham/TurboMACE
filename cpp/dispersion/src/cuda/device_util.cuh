@@ -28,6 +28,12 @@ __device__ __forceinline__ double damped_pair(const ModelView& m, const PairCons
     g = m.s6 * g6 + m.s8 * pc.kappa * g8;
     return m.s6 * t6 + m.s8 * pc.kappa * t8;
   }
+  if (m.damping == 3) {  // D3M(0): the shift beta R0_ab is ``pc.aux``
+    math::zero_modified_damped_term(r, r2, pc.r0_6, pc.aux, m.alpha6, false, t6, g6);
+    if (m.s8 != 0.0) math::zero_modified_damped_term(r, r2, pc.r0_8, pc.aux, m.alpha8, true, t8, g8);
+    g = m.s6 * g6 + m.s8 * pc.kappa * g8;
+    return m.s6 * t6 + m.s8 * pc.kappa * t8;
+  }
   math::d2_damped_term(r, r2, pc.r0_6, m.steep, t6, g6);
   g = m.s6 * g6;
   return m.s6 * t6;

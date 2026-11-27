@@ -112,8 +112,19 @@ structure must be periodic in all three directions):
 | `MonteCarloBarostat(pressure=0, interval=25, max_dv=0.01, adapt=True)` | Volume | Monte-Carlo volume moves every `interval` steps, accepted by the Metropolis rule; needs no virial, each move costs one energy-only evaluation (plus a force evaluation when accepted). Single device only; the run syncs once per step |
 
 With `MonteCarloBarostat`, CUDA force evaluations compute the virial only for logged pressure and the final stress.
-Position constraints and atom-pair restraints work with it, bond constraints do not
-(see {doc}`constraints`, "`MonteCarloBarostat` with constraints").
+Position constraints, atom-pair restraints and bond constraints (rigid molecules, scaled by their centres of mass)
+work with it (see {doc}`constraints`, "`MonteCarloBarostat` with constraints").
+
+**Rigid molecules, `molecular=True`.** `CRescale`, `BerendsenBarostat`, `LangevinPiston`, `MTK`, `IsotropicMTK` and
+`MaskedMTK` take `molecular=False` (#514). By default every atom scales with the cell and, when
+`FixBondLengths` or `FixInternals` hold molecules rigid, the pressure includes the virial of the bond constraints'
+forces. With `molecular=True` the centre of mass of each bonded cluster scales instead and its atoms move rigidly with
+it (bond lengths stay exact after every cell move), only the centre-of-mass velocity is rescaled, `N_f` (MTK) and `N`
+(piston) count the centres, and the pressure is the molecular one: the virial of the molecules' forces and the kinetic
+energy of their centres of mass. It needs bond constraints (`ValueError` without), and it is refused with `domains=`,
+with fixed atoms, lines, planes or `FixCom`, and with `FixSymmetry` (`NotImplementedError`); `Melchionna` has no
+molecular mode. The default path is unchanged. Molecular scaling does not run in CUDA step graphs
+(`graph_safe` is false then). See {doc}`constraints`, "Molecular scaling for the time-stepping barostats".
 An allocation failure during a trial or its accepted-force evaluation uses the MD driver's normal retry handling,
 restoring the state and random stream from before the step.
 

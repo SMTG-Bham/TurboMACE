@@ -179,13 +179,22 @@ class Melchionna(Barostat):
         the Cartesian ones for an upper-triangular, e.g. orthorhombic, cell): three 0/1 values (axis ``i`` and
         ``j`` free allows ``eta_ij``; ``(1, 1, 0)`` keeps the ``z`` length and the ``xz``, ``yz`` shears) or a
         symmetric 3x3 array of 0/1 (default ``None``: all of them).
+    molecular : bool
+        Must stay ``False``: molecular scaling of rigid molecules is not implemented for this barostat
+        (``NotImplementedError``).
     """
 
     stages = (Stage.PRE_STEP, Stage.MID, Stage.POST_STEP)
     params = ("pressure", "compressibility", "tau", "mask")
     state_tags = {"eta": "sys", "wmass": "sys", "frame": "sys"}
 
-    def __init__(self, pressure: float = 0.0, compressibility: float = 0.01, tau: float = 75.0, mask=None):
+    def __init__(self, pressure: float = 0.0, compressibility: float = 0.01, tau: float = 75.0, mask=None,
+                 molecular: bool = False):
+        if molecular:  # the other barostats take molecular=True (#514); this one scales every atom
+            raise NotImplementedError("Melchionna(molecular=True) is not implemented: its scaling of every atom "
+                                      "with the strain-rate velocity cannot be restricted to the centres of mass; "
+                                      "use CRescale, BerendsenBarostat, MTK, MaskedMTK, LangevinPiston or "
+                                      "MonteCarloBarostat for rigid molecules")
         self.pressure = finite("pressure", pressure)
         self.compressibility = positive("compressibility", compressibility)
         self.tau = positive("tau", tau)

@@ -40,15 +40,15 @@ def _evaluate(config, numbers, positions, cell, pbc=(True, True, True)):
     return ctx.evaluate(np.ascontiguousarray(positions), np.ascontiguousarray(cell), list(pbc), True, True, True)
 
 
-def _images(cell, radius):
+def _images(cell, radius, pbc=(True, True, True)):
     lengths = np.linalg.norm(np.linalg.inv(cell).T, axis=1)  # reciprocal vector lengths (1 / plane spacing)
-    n = np.ceil(radius * lengths).astype(int) + 1
+    n = np.where(np.array(pbc), np.ceil(radius * lengths).astype(int) + 1, 0)
     return np.array(list(itertools.product(*[range(-k, k + 1) for k in n])), dtype=float) @ cell
 
 
-def _d2_reference(numbers, positions, cell, s6, radius, d=20.0):
+def _d2_reference(numbers, positions, cell, s6, radius, d=20.0, pbc=(True, True, True)):
     """Grimme 2006: E = -s6 sum_{i<j} C6_ij f(r) / r^6 over the pairs of the periodic system within ``radius``."""
-    shifts = _images(cell, radius)
+    shifts = _images(cell, radius, pbc)
     energy = 0.0
     per_atom = np.zeros(len(numbers))
     forces = np.zeros_like(positions)
@@ -110,6 +110,21 @@ def test_d2_matches_the_paper_formula_in_a_periodic_cell():
     np.testing.assert_allclose(result["node_energy"], per_atom, rtol=1e-9, atol=1e-14)
     np.testing.assert_allclose(result["forces"], forces, rtol=1e-8, atol=1e-12)
     assert result["node_energy"].sum() == pytest.approx(result["energy"], rel=1e-12)
+
+
+def test_d2_slab_matches_the_paper_formula():
+    """A slab (periodic in x and y only): energy, per-atom energies and forces against the NumPy sum."""
+    numbers, positions = _atoms()
+    positions = positions.copy()
+    positions[:, 2] = positions[:, 2] * 0.6 + 4.0
+    cell = np.array([[6.1, 0.0, 0.0], [0.7, 6.6, 0.0], [0.0, 0.0, 30.0]])
+    pbc = (True, True, False)
+    config = Dispersion(model="d2", method="b3lyp", cutoff=CUT)
+    result = _evaluate(config, numbers, positions, cell, pbc=pbc)
+    energy, per_atom, forces = _d2_reference(numbers, positions, cell, 1.05, CUT["disp2"], pbc=pbc)
+    assert result["energy"] == pytest.approx(energy, rel=1e-9)
+    np.testing.assert_allclose(result["node_energy"], per_atom, rtol=1e-9, atol=1e-14)
+    np.testing.assert_allclose(result["forces"], forces, rtol=1e-8, atol=1e-12)
 
 
 def test_d2_molecule_and_two_body_energy_by_hand():
@@ -238,8 +253,8 @@ def test_configuration_rules_and_tables():
     assert Dispersion(model="d3", method="pbe").damping == "bj"
     assert "damping" not in Dispersion(model="d3", method="pbe").resolved_parameters  # BJ: native input unchanged
     assert Dispersion(model="d4", method="pbe").damping == "bj"
-    for bad in (dict(model="d3", method="pbe", damping="zerom"), dict(model="d3", method="pbe", damping="bjm"),
-                dict(model="d3", method="pbe", damping="nope"), dict(model="d4", method="pbe", damping="zero"),
+    for bad in (dict(model="d3", method="pbe", damping="nope"), dict(model="d4", method="pbe", damping="zerom"),
+                dict(model="d3", method="tpss", damping="zerom"), dict(model="d3", method="tpss", damping="bjm"), dict(model="d4", method="pbe", damping="zero"),
                 dict(model="d2", method="pbe", damping="zero"), dict(model="d2", method="pbe", atm=True),
                 dict(model="d2", method="nope"), dict(model="d3", method="nope", damping="zero"),
                 dict(model="d3", damping="zero", parameters={"s6": 1, "s8": 0, "a1": 0, "a2": 0, "s9": 0, "alp": 14}),
