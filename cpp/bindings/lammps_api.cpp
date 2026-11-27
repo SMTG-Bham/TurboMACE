@@ -29,6 +29,11 @@
 #endif
 #include "lammps_cpu.hpp"
 #include "turbomace/tmace_reader.hpp"
+#include "turbomace_build_info.h"
+
+// Build provenance (#556), read from the file by turbomace_doctor
+extern "C" __attribute__((visibility("default"), used)) const char tm_lammps_build_info_marker[] =
+    "TURBOMACE_BUILD_INFO_BEGIN" TM_BUILD_INFO_JSON "TURBOMACE_BUILD_INFO_END";
 
 namespace {
 
