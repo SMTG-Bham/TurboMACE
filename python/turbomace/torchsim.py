@@ -259,7 +259,7 @@ class TorchSimModel(ModelInterface):
         torch-sim's ``torchsim_nl`` gave wrong energies for such cells in our tests (and the right ones with a proper
         vector), while TurboMACE's own searches accept them. Called on rebuilds with a periodic singular cell only
         (skin reference mode ``cell_must_match``)."""
-        c = cell.detach().to("cpu", torch.float64).reshape(-1, 3, 3)
+        c = cell.detach().cpu().to(torch.float64).reshape(-1, 3, 3)  # two steps on mps: see neighbors.py (#510)
         p = torch.as_tensor(pbc).detach().to("cpu").reshape(-1, 3).bool().expand(c.shape[0], 3)
         singular = ~(torch.linalg.det(c).abs() > 1e-12)
         open_ = p.any(1) & ~p.all(1) & singular & torch.isfinite(c).all((1, 2))
