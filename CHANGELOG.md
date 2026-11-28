@@ -2,6 +2,10 @@
 
 Unreleased updates:
 
+- Metal polar models wait for the GPU fewer times per call: the engine runs the host-side polar ops in groups
+  (#478). Two-step model with the local electron energy: 9 -> 6 waits per energy call and 16 -> 12 with forces,
+  4-13% less time per call at 8-512 atoms on an M1 Max (synthetic model); `TM_METAL_POLAR_GROUP=0` keeps the
+  program order.
 - Instanton rates and splittings verify isotope masses and effective model inputs at both endpoints (#143).
   GLE noise remains stable for deterministic and weakly damped modes (#135). Native PIMD umbrella
   restraints use shortest periodic distances in skewed cells (#526).
