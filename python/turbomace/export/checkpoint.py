@@ -1,13 +1,42 @@
 """Export a trusted model file, including metatrain experimental.mace checkpoints."""
 
+import contextlib
 import os
 import sys
+
+
+@contextlib.contextmanager
+def _jit_load_on_cpu(torch):
+    """Make ``torch.jit.load`` default to ``map_location="cpu"`` while a checkpoint is unpickled (#621).
+
+    e3nn's code-generated modules (``CodeGenMixin``) rebuild themselves in ``__setstate__`` with
+    ``torch.jit.load(buffer)``, which ignores ``torch.load``'s ``map_location``. Their tensors would come back on
+    the device the model was saved on. A checkpoint saved on a GPU would then load split between the CPU and the
+    GPU, or not load at all where no GPU is visible. An explicit ``map_location`` is passed on unchanged.
+    Patches the module attribute, so it is not thread-safe; it is used only for the duration of one load.
+    """
+    load = torch.jit.load
+
+    def load_on_cpu(f, map_location=None, *args, **kwargs):
+        return load(f, "cpu" if map_location is None else map_location, *args, **kwargs)
+
+    torch.jit.load = load_on_cpu
+    try:
+        yield
+    finally:
+        torch.jit.load = load
+
+
+def _load_on_cpu(torch, path):
+    with _jit_load_on_cpu(torch):
+        return torch.load(path, map_location="cpu", weights_only=False)
 
 
 def export_model_file(path, head=None, polar_pair_repulsion=None, heads=None):
     """Export a local mace-torch model or metatrain MACE training checkpoint.
 
-    Only load files you trust. This function unpickles the model on the CPU. A
+    Only load files you trust. This function unpickles the model on the CPU, including the TorchScript modules
+    that e3nn generates, so a model saved on a GPU loads and exports on a machine without one (#621). A
     metatrain checkpoint requires the optional ``metatrain[mace]`` package at
     conversion time. The other arguments follow :func:`~turbomace.export.export_model`.
     """
@@ -17,7 +46,7 @@ def export_model_file(path, head=None, polar_pair_repulsion=None, heads=None):
     from .mace_export import UnsupportedModelError, export_model
 
     try:
-        model = torch.load(path, map_location="cpu", weights_only=False)
+        model = _load_on_cpu(torch, path)
     except RuntimeError as exc:
         # Torch reports an unregistered native class differently for a pickled
         # checkpoint and a scripted archive. A plain eager model needs neither library.
@@ -28,7 +57,7 @@ def export_model_file(path, head=None, polar_pair_repulsion=None, heads=None):
             import metatomic.torch  # noqa: F401 (registers the native classes)
         except (ImportError, OSError) as dep_error:
             raise ImportError("Install a working metatrain[mace] to read a metatrain MACE checkpoint") from dep_error
-        model = torch.load(path, map_location="cpu", weights_only=False)
+        model = _load_on_cpu(torch, path)
     if isinstance(model, dict) and "architecture_name" in model:
         architecture = model["architecture_name"]
         if architecture != "experimental.mace":

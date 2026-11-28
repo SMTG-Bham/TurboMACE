@@ -2,6 +2,11 @@
 
 Unreleased updates:
 
+- `turbomace-export` and `export_model_file` export a mace-torch model that was saved on a GPU. e3nn's generated
+  TorchScript modules ignore `torch.load`'s `map_location`. Such a file used to load split between the CPU and
+  the GPU and fail with a device mismatch, or not load at all without a GPU. They are now loaded on the CPU,
+  and `export_model` moves a model it is given to the CPU. The export is byte-identical to that of the same
+  model saved on the CPU (#621).
 - Metal polar models wait for the GPU fewer times per call: the engine runs the host-side polar ops in groups
   (#478). Two-step model with the local electron energy: 9 -> 6 waits per energy call and 16 -> 12 with forces,
   4-13% less time per call at 8-512 atoms on an M1 Max (synthetic model); `TM_METAL_POLAR_GROUP=0` keeps the

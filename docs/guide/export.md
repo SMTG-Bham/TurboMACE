@@ -131,9 +131,20 @@ program.save("model.tmace")
 print(program.meta["atomic_numbers"], program.meta["r_max"])
 ```
 
-`export_model` converts the model to float64, puts it in evaluation mode and freezes its parameters in place,
-so export a copy if you still want to train it. You can pass the returned
+`export_model` moves the model to the CPU, converts it to float64, puts it in evaluation mode and freezes its
+parameters in place, so export a copy if you still want to train it. You can pass the returned
 {class}`~turbomace.program.Program` straight to `turbomace.load` without saving it.
+
+A model saved on a GPU keeps e3nn's generated TorchScript modules on that GPU, whatever `map_location` you pass to
+`torch.load`. Without a visible GPU, `torch.load` cannot read the file at all. `turbomace-export` and
+{func}`~turbomace.export.export_model_file` load these modules on the CPU, so they export such a file on any
+machine (#621):
+
+```python
+from turbomace.export import export_model_file
+
+program = export_model_file("fine_tuned_on_gpu.model", head="NAME")
+```
 
 ## What can be exported
 
