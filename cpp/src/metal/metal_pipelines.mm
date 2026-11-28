@@ -38,6 +38,7 @@ id<MTLLibrary> MetalEngineImpl::compile(const std::string& src, const char* what
 void MetalEngineImpl::gemm_mps(bool tA, bool tB, int64_t m, int64_t n, int64_t k, float alpha, Slice A, int64_t lda,
                                Slice B, int64_t ldb, float beta, Slice C, int64_t ldc) {
   ++dispatch_count["MPS gemm"];
+  gpu_since_host = true;
   end_encoder();
   if (!cb) cb = [queue commandBuffer];
   ++cb_dispatches;

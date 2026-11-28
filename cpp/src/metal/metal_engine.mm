@@ -372,6 +372,13 @@ void MetalEngine::compute(int64_t N, int64_t Ne, int64_t S, const double* positi
     polar_notices(E);
     const double gpu_tail_ms = ms(t_gpu0, now());
     static const bool timing = env_flag("TM_TIMING");
+    if ((prof || timing) && E.polar) {  // GPU waits the polar ops needed (metal_polar.mm, polar_order)
+      const std::string mode = E.order_group != 1 ? "off"
+                               : E.order_fallback.empty() ? "on"
+                                                          : "on, program order kept: " + E.order_fallback;
+      fprintf(stderr, "metal polar syncs: forward %d backward %d (grouping %s)\n", E.polar_syncs[0],
+              E.polar_syncs[1], mode.c_str());
+    }
     if (timing) {
       int total = 0;
       for (auto& kv : E.dispatch_count) total += kv.second;
