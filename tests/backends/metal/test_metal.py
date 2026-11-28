@@ -46,6 +46,25 @@ def test_metal_conv_compile_failure_warns_once_and_uses_generic_kernels(variant_
     assert "compiling specialised convolution shaders failed" not in capfd.readouterr().err
 
 
+@pytest.mark.parametrize("name", ["att", "att_mixed"])
+def test_metal_materialised_weight_conv_kernels_match_generic(name, variant_cases, monkeypatch, capfd):
+    """The attention block's edge_mlp weights run the model-specialised conv kernels (#508); they agree with the
+    generic kernels (TM_METAL_CONV_WM=0) to fp32 rounding, energies, forces and stress (dE/dWm reaches dE/dr)."""
+    for prog, o in variant_cases(name):
+        monkeypatch.setenv("TM_METAL_CONV_WM", "0")
+        generic = engine_on_oracle_graph(load(prog, device="metal", precision="fp32"), o)
+        monkeypatch.delenv("TM_METAL_CONV_WM")
+        monkeypatch.setenv("TM_DEBUG", "1")
+        capfd.readouterr()
+        tm = load(prog, device="metal", precision="fp32")
+        r = engine_on_oracle_graph(tm, o)
+        monkeypatch.delenv("TM_DEBUG")
+        assert "specialised kernels for materialised weights" in capfd.readouterr().err
+        for key in ("energy", "forces", "stress"):
+            scale = max(1.0, float(np.abs(generic[key]).max()))
+            assert np.abs(r[key] - generic[key]).max() <= 1e-5 * scale, key
+
+
 def test_metal_deterministic(variant_cases):
     (prog, o), = variant_cases()
     tm = load(prog, device="metal", precision="fp32")

@@ -33,9 +33,22 @@ typedef float fp;
 #include "spline_msl.inc"
 R"MSL()MSL";
 
-// Receiver backward, forward and sender backward kernels (spline weights only).
-inline std::string gen_conv_src(const ConvOp& host, int NY, bool fuse) {
+// Receiver backward, forward and sender backward kernels. Spline weights (table rows located per edge), or with
+// wm materialised weights (#508: the attention block's edge_mlp output): the kernels keep their buffer slots, but
+// `table` is then Wm [E, n_out] (n_out = its row stride), the location buffers are unused, and the receiver pass
+// writes dE/dWm through the `gr` slot when `write_he` is set (no dE/dr term: edge_mlp's backward forms it).
+inline std::string gen_conv_src(const ConvOp& host, int NY, bool fuse, bool wm = false) {
   std::ostringstream o;
+  if (wm) fuse = false;  // the fused per-edge dE/dh buffer is a spline-path variant
+  // the per-edge prologue (weights row) and the weight of column `col`
+  const char* row_spline = R"MSL(    const int li = loc_idx[e];
+    if (li < 0) continue;  // uniform
+    device const fp* row = table + ulong(li) * 4 * ulong(n_out);
+)MSL";
+  const char* row_wm = "    device const fp* row = table + long(e) * n_out;\n";
+  auto wval = [&](const std::string& col) {
+    return wm ? "row[" + col + "]" : "sp_val(row, t, " + col + ", n_out)";
+  };
   const int64_t Cc = host.C;
   const int nco = int(host.ir_out.dim / Cc), nci = int(host.ir_in.dim / Cc);
   int nyp = 16;
@@ -67,11 +80,10 @@ kernel void conv_recv_jit(constant long& N [[buffer(0)]], constant int& C [[buff
         << ") * C + u] : 0.0f;\n";
   o << R"MSL(
   for (int e = row_ptr[n] + chunk; e < row_ptr[n + 1]; e += J) {
-    const int li = loc_idx[e];
-    if (li < 0) continue;  // uniform
-    device const fp* row = table + ulong(li) * 4 * ulong(n_out);
-    const fp t = loc_t[e], ih = loc_ih[e];
-    const long s = snd[e];
+)MSL";
+  o << (wm ? row_wm : row_spline);
+  if (!wm) o << "    const fp t = loc_t[e], ih = loc_ih[e];\n";
+  o << R"MSL(    const long s = snd[e];
     fp gyl[NYP];
     for (int k = 0; k < NYP; ++k) gyl[k] = 0;
 )MSL";
@@ -94,7 +106,10 @@ kernel void conv_recv_jit(constant long& N [[buffer(0)]], constant int& C [[buff
       Ms.insert(I.M[q]);
     }
     o << "      {\n        const long col = " << I.w_off << "L + u;\n";
-    o << "        const fp w = sp_val(row, t, col, n_out), dw = sp_der(row, t, ih, col, n_out);\n";
+    if (wm)
+      o << "        const fp w = row[col];\n";
+    else
+      o << "        const fp w = sp_val(row, t, col, n_out), dw = sp_der(row, t, ih, col, n_out);\n";
     o << "        device const fp* hb = H + N * " << in_off << "L + s * " << d1 << "L * C + u;\n";
     for (int m : m1s) o << "        const fp h" << m << " = hb[" << m << "L * C];\n";
     for (int m : Ms) o << "        const fp g" << m << " = G" << out_off / Cc + m << ";\n";
@@ -107,7 +122,10 @@ kernel void conv_recv_jit(constant long& N [[buffer(0)]], constant int& C [[buff
       o << " ghl[" << ibase + I.m1[q] << "] += w * (" << flt(I.cg[q]) << " * y" << m2 << " * g" << I.M[q] << ");";
     o << " }\n";
     }
-    o << "        grp += gw * dw;\n      }\n";
+    if (wm)
+      o << "        if (write_he) gr[long(e) * n_out + col] += gw;  // dE/dWm: a thread-exclusive column\n      }\n";
+    else
+      o << "        grp += gw * dw;\n      }\n";
   }
   if (fuse) o << "      if (write_he)\n        for (int k = 0; k < NCI; ++k) gHe[long(e) * NCI * C + long(k) * C + u] = ghl[k];\n";
   o << "    }\n    threadgroup fp* pp = part + par * ((NY + 1) * nw);\n";
@@ -127,14 +145,15 @@ kernel void conv_recv_jit(constant long& N [[buffer(0)]], constant int& C [[buff
          "      for (ushort o = 16; o > 0; o >>= 1) v += simd_shuffle_down(v, o);\n"
          "      if (lane == 0) pp[k * nw + wid] = v;\n    }\n";
   }
-  o << R"MSL(    {
+  if (!wm) o << R"MSL(    {
       fp v = grp;
       for (ushort o = 16; o > 0; o >>= 1) v += simd_shuffle_down(v, o);
       if (lane == 0) pp[NY * nw + wid] = v;
     }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    for (int k = u; k <= NY; k += int(Bu)) {
-      fp v = 0;
+)MSL";
+  o << "    threadgroup_barrier(mem_flags::mem_threadgroup);\n";
+  o << "    for (int k = u; k " << (wm ? "<" : "<=") << " NY; k += int(Bu)) {\n";
+  o << R"MSL(      fp v = 0;
       for (int w_ = 0; w_ < nw; ++w_) v += pp[k * nw + w_];
       if (k < NY) gY[long(e) * NY + k] += v; else gr[e] += v;
     }
@@ -159,11 +178,10 @@ kernel void conv_fwd_jit(constant long& N [[buffer(0)]], constant int& C [[buffe
   fp acc[NCO];
   for (int k = 0; k < NCO; ++k) acc[k] = 0;
   for (int e = row_ptr[n]; e < row_ptr[n + 1]; ++e) {
-    const int li = loc_idx[e];
-    if (li < 0) continue;
-    device const fp* row = table + ulong(li) * 4 * ulong(n_out);
-    const fp t = loc_t[e];
-    const long s = snd[e];
+)MSL";
+  o << (wm ? row_wm : row_spline);
+  if (!wm) o << "    const fp t = loc_t[e];\n";
+  o << R"MSL(    const long s = snd[e];
     device const fp* Ye = Y + long(e) * NY;
 )MSL";
   for (int k = 0; k < NY; ++k) o << "    const fp y" << k << " = Ye[" << k << "];\n";
@@ -172,7 +190,7 @@ kernel void conv_fwd_jit(constant long& N [[buffer(0)]], constant int& C [[buffe
     const int cbase = int(host.ir_out.b[size_t(I.out_block)].off / Cc);
     std::set<int> m1s;
     for (size_t q = 0; q < I.cg.size(); ++q) m1s.insert(I.m1[q]);
-    o << "    {\n      const fp w = sp_val(row, t, " << I.w_off << "L + u, n_out);\n";
+    o << "    {\n      const fp w = " << wval(std::to_string(I.w_off) + "L + u") << ";\n";
     o << "      device const fp* hb = H + N * " << in_off << "L + s * " << d1 << "L * C + u;\n";
     for (int m : m1s) o << "      const fp h" << m << " = hb[" << m << "L * C];\n";
     for (size_t q = 0; q < I.cg.size(); ++q)
@@ -207,11 +225,10 @@ kernel void conv_send_jit(constant long& N [[buffer(0)]], constant int& C [[buff
   for (int q0 = send_ptr[s]; q0 < send_ptr[s + 1]; ++q0) {
     const int e = send_edges[q0];
     const long n = rcv[e];
-    const int li = loc_idx[e];
-    if (li < 0) continue;
-    device const fp* row = table + ulong(li) * 4 * ulong(n_out);
-    const fp t = loc_t[e];
-    device const fp* Ye = Y + long(e) * NY;
+)MSL";
+  o << (wm ? row_wm : row_spline);
+  if (!wm) o << "    const fp t = loc_t[e];\n";
+  o << R"MSL(    device const fp* Ye = Y + long(e) * NY;
 )MSL";
   for (int k = 0; k < NY; ++k) o << "    const fp y" << k << " = Ye[" << k << "];\n";
   for (const auto& I : host.ins) {
@@ -219,7 +236,7 @@ kernel void conv_send_jit(constant long& N [[buffer(0)]], constant int& C [[buff
     const int ibase = int(host.ir_in.b[size_t(I.in_block)].off / Cc);
     std::set<int> Ms;
     for (size_t q = 0; q < I.cg.size(); ++q) Ms.insert(I.M[q]);
-    o << "    {\n      const fp w = sp_val(row, t, " << I.w_off << "L + u, n_out);\n";
+    o << "    {\n      const fp w = " << wval(std::to_string(I.w_off) + "L + u") << ";\n";
     o << "      device const fp* gb = GO + N * " << out_off << "L + n * " << d2 << "L * C + u;\n";
     for (int m : Ms) o << "      const fp g" << m << " = gb[" << m << "L * C];\n";
     for (size_t q = 0; q < I.cg.size(); ++q)

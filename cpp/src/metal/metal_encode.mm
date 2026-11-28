@@ -510,8 +510,9 @@ struct MConv : MOp {
   MBuf<int32_t> itab;
   MBuf<float> ftab;
   int threads = 32;
-  id<MTLLibrary> jit = nil;  // model-specialised kernels (spline weights only); nil = generic kernels
+  id<MTLLibrary> jit = nil;  // model-specialised kernels; nil = generic kernels
   bool jit_tried = false;
+  bool jit_wm = false;  // jit was generated for materialised weights (#508: the attention block's edge_mlp output)
   std::vector<int32_t> it;  // tables under construction
   std::vector<float> ft;
 
@@ -610,12 +611,16 @@ struct MConv : MOp {
     }
     if (!jit_tried) {
       jit_tried = true;
-      if (env_on("TM_JIT")) {
+      // materialised weights (no radial provider) get their own variant; TM_METAL_CONV_WM=0: generic kernels (A/B)
+      const bool wm = !E.val(in[2]).provider;
+      if (env_on("TM_JIT") && (!wm || env_on("TM_METAL_CONV_WM"))) {
         try {
-          auto src = metal_src::gen_conv_src(host, int(E.val(E.Y_id).cols), env_flag("TM_FUSE"));
+          auto src = metal_src::gen_conv_src(host, int(E.val(E.Y_id).cols), env_flag("TM_FUSE"), wm);
+          jit_wm = wm;
           // Exercise the real compiler error and generic fallback once at model preparation (#510).
           if (env_flag("TM_TEST_METAL_CONV_COMPILE_FAILURE")) src += "\n#error forced convolution compile failure\n";
           jit = E.compile(src, "specialised convolution", env_on("TM_FASTMATH"));
+          if (wm && env_flag("TM_DEBUG")) fprintf(stderr, "metal conv: specialised kernels for materialised weights\n");
         } catch (const std::exception& ex) {
           fprintf(stderr, "turbomace: %s\n", ex.what());
           E.notify("a convolution layer could not use the model-specialised Metal kernels (see the message on "
@@ -637,6 +642,11 @@ struct MConv : MOp {
     if (jit && R) {
       E.run_1d(E.pso("conv_fwd_jit", jit), E.g.N * c.slabs * 32, L(E.g.N), I(c.C), L(R->host.n_out), R->table,
                E.g.row_ptr, E.g.sender, R->loc_idx, R->loc_t, Yv.data, E.val(in[0]).data, E.val(out).data);
+      return;
+    }
+    if (jit && jit_wm) {  // materialised weights: Wm in the table slot, its row stride as n_out
+      E.run_1d(E.pso("conv_fwd_jit", jit), E.g.N * c.slabs * 32, L(E.g.N), I(c.C), L(Wv.cols), Wv.data, E.g.row_ptr,
+               E.g.sender, E.none, E.none_f(), Yv.data, E.val(in[0]).data, E.val(out).data);
       return;
     }
     E.run_groups(E.pso("k_conv_fwd"), E.g.N * c.slabs, 128, sh_fwd(), L(E.g.N), cc, itab, ftab,
@@ -678,6 +688,18 @@ struct MConv : MOp {
       else if (Hv.needs_grad)
         E.run_1d(E.pso("conv_send_jit", jit), E.g.N * c.slabs * 32, L(E.g.N), I(c.C), L(n_out), tbl, E.g.send_ptr,
                  E.g.send_edges, E.g.receiver, R->loc_idx, R->loc_t, Yv.data, E.val(out).grad, Hv.grad);
+      E.mark("conv sender pass");
+      return;
+    }
+    if (jit && jit_wm) {  // materialised weights: dE/dWm through the gr slot when Wm needs a gradient
+      const bool gw = Wv.needs_grad;
+      E.run_groups(E.pso("conv_recv_jit", jit), E.g.N * cc.J, threads, size_t(sh_recv_jit(nY)), L(E.g.N), I(c.C),
+                   I(cc.J), L(Wv.cols), Wv.data, E.g.row_ptr, E.g.sender, E.none, E.none_f(), E.none_f(), Yv.data,
+                   Hv.data, E.val(out).grad, Yv.grad, gw ? Wv.grad : E.none_f(), E.none_f(), I(gw));
+      E.mark("conv receiver pass");
+      if (Hv.needs_grad)
+        E.run_1d(E.pso("conv_send_jit", jit), E.g.N * c.slabs * 32, L(E.g.N), I(c.C), L(Wv.cols), Wv.data,
+                 E.g.send_ptr, E.g.send_edges, E.g.receiver, E.none, E.none_f(), Yv.data, E.val(out).grad, Hv.grad);
       E.mark("conv sender pass");
       return;
     }
