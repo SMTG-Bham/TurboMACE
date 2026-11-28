@@ -143,7 +143,11 @@ void MetalEngine::set_halo(const std::vector<int64_t>& send_off, const int32_t* 
   h.cb = std::move(callback);
   h.on = true;
   impl->halo = std::move(h);  // mapped_epoch -1: mapped to the internal rows at the next call
+  // a graph sorted by the previous receive rows (skip_ghosts) is rebuilt at the next call; a graph without the sort
+  // is rebuilt there too when the sort now applies (stage_graph)
+  if (impl->split_built) impl->version = -1;
 }
+// a sorted graph is rebuilt at the next call (stage_graph: skip_ghosts no longer matches split_built)
 void MetalEngine::clear_halo() { impl->halo = MHalo{}; }
 int64_t MetalEngine::halo_width() const {
   const auto& E = *impl;
@@ -190,8 +194,21 @@ void adopt_host_graph(MetalEngineImpl& E, int64_t N, int64_t Ne, int64_t S, cons
                       const int32_t* system, const int32_t* sender, const int32_t* receiver, int64_t nl_version) {
   MGraph& g = E.g;
   Graph& hg = E.hg;
-  build_graph_host(hg, E.node_perm, E.node_inv, E.edge_perm, E.n_elements, N, Ne, S, species, system, sender,
-                   receiver);
+  // with a halo (skip_ghosts): the ghosts (its receive rows) after the owned rows, by (ghost, species), as the CPU
+  // engine sorts them; only valid species and rows are keyed (the plain build reports the others)
+  bool split = skip_ghosts(E);
+  for (int64_t i = 0; split && i < N; ++i) split = species[i] >= 0 && species[i] < E.n_elements;
+  for (int32_t r : E.halo.recv_user) split = split && r >= 0 && r < N;
+  if (split) {
+    std::vector<int32_t> key(species, species + N);  // class 1: the halo's receive rows (each once)
+    for (int32_t r : E.halo.recv_user)
+      if (key[size_t(r)] < E.n_elements) key[size_t(r)] += E.n_elements;
+    build_graph_host_split(hg, E.node_perm, E.node_inv, E.edge_perm, E.n_elements, 2, N, Ne, S, key.data(), system,
+                           sender, receiver);
+  } else {
+    build_graph_host(hg, E.node_perm, E.node_inv, E.edge_perm, E.n_elements, N, Ne, S, species, system, sender,
+                     receiver);
+  }
   g.owned = false;
   g.host_edges = true;
   g.device_built = false;
@@ -204,6 +221,13 @@ void adopt_host_graph(MetalEngineImpl& E, int64_t N, int64_t Ne, int64_t S, cons
   g.send_ptr.upload(hg.send_ptr);
   g.send_edges.upload(hg.send_edges);
   adopt_nodes(E, nl_version);
+  E.split_built = split;
+  if (split) {
+    // a ghost that receives edges is outside the halo contract (receivers are owned rows): its rows are then all
+    // computed, as without the sort
+    const int64_t own = hg.elem_ptr[size_t(E.n_elements)];
+    E.owned_rows = hg.row_ptr[size_t(own)] == Ne ? own : -1;
+  }
 }
 
 // node arrays of the new graph (hg.species, hg.elem_ptr, hg.system), its version, and the elements it adds
@@ -215,7 +239,9 @@ void adopt_nodes(MetalEngineImpl& E, int64_t nl_version) {
   g.dev_ready = false;
   ++E.epoch;
   E.version = nl_version;
-  // elements present in this graph extend the prepared set (no ghost-split rows here: one range per element)
+  E.split_built = false;  // adopt_host_graph sets them for a graph it sorts by (ghost, species)
+  E.owned_rows = -1;
+  // elements present in this graph extend the prepared set (ghost-split rows: element = range mod n_elements)
   if (detail::extend_present_elements(E.present, hg.elem_ptr, E.n_elements)) E.prepared = false;
 }
 
@@ -238,7 +264,7 @@ void stage_graph(MetalEngineImpl& E, int64_t N, int64_t Ne, int64_t S, const int
     } else {
       g.owned = false;  // explicit edges replace the graph the engine owned
       const bool rebuild = nl_version < 0 || nl_version != E.version || N != g.N || Ne != g.E || S != g.S ||
-                           g.device_built;
+                           g.device_built || skip_ghosts(E) != E.split_built;
       if (rebuild) adopt_host_graph(E, N, Ne, S, species, system, sender, receiver, nl_version);
     }
     if (!E.prepared) {
@@ -426,8 +452,11 @@ void MetalEngine::compute(int64_t N, int64_t Ne, int64_t S, const double* positi
       E.dispatch_count.clear();
     }
     if (timing && E.halo.on)
-      fprintf(stderr, "metal halo: %d exchanges, %.2f ms (GPU waits %.2f, exchange callbacks %.2f) | ",
-              E.halo.exchanges, E.halo.exchange_ms, E.halo.wait_ms, E.halo.cb_ms);
+      fprintf(stderr,
+              "metal halo: %d exchanges, %.2f ms (GPU waits %.2f, exchange callbacks %.2f), rows after layer 1: "
+              "%lld of %lld | ",
+              E.halo.exchanges, E.halo.exchange_ms, E.halo.wait_ms, E.halo.cb_ms,
+              (long long)(E.skip_rows >= 0 ? E.skip_rows : N), (long long)N);
     if (timing)
       fprintf(stderr, "metal timing: host-prep %.2f ms | encode %.2f ms | commit+wait %.2f ms (GPU busy %.2f ms) | ",
               ms(t_host0, t_enc0), ms(t_enc0, t_gpu0), gpu_tail_ms, E.last_gpu_ms);
@@ -435,8 +464,10 @@ void MetalEngine::compute(int64_t N, int64_t Ne, int64_t S, const double* positi
     // ------------------------------------------------ energies (float32 interactions, float64 offsets and sums)
     const float* node_e = E.values[size_t(E.E_id)].data.p();
     std::fill(energy, energy + S, 0.0);
+    const int64_t n_energy = E.skip_rows >= 0 ? E.skip_rows : N;  // skipped ghost rows carry no energy (as the CPU)
     for (int64_t j = 0; j < N; ++j) {
-      const double e = E.energy_offsets[size_t(hg.species[size_t(j)])] + double(node_e[j]);
+      const double e =
+          j < n_energy ? E.energy_offsets[size_t(hg.species[size_t(j)])] + double(node_e[j]) : 0.0;
       energy[hg.system[size_t(j)]] += e;
       if (node_energy) node_energy[E.node_perm[size_t(j)]] = e;
     }

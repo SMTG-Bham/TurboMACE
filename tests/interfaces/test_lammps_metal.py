@@ -81,6 +81,59 @@ def test_lammps_metal_halo_path_on_one_rank(tmp_path, model_path, kind, monkeypa
     check_single_point(tmp_path, "metal", "fp32", model_path(kind), ranks=(1,), reference=("metal", "fp32"))
 
 
+def _single_point_rows(case, plugin, run, model, n):
+    """One run 0 on n ranks with TM_TIMING: energy, per-atom energies, forces and virial pressure (by atom id), and
+    the engine's (rows after layer 1, rows) of every call on every rank."""
+    import re
+
+    out, err = run_lammps(case, n, _header(plugin, model, "precision fp32 device metal") + """compute vir all pressure NULL virial
+compute pe all pe/atom
+thermo_style custom step pe c_vir[1] c_vir[2] c_vir[3] c_vir[4] c_vir[5] c_vir[6]
+thermo_modify format float %.15g
+dump d all custom 1 f.dump id c_pe fx fy fz
+dump_modify d sort id format float %.15g
+run 0
+""", run, stderr=True)
+    vals = np.array([float(v) for v in thermo_row(out, "Step")[1:]])
+    d = np.loadtxt(case / "f.dump", skiprows=9)
+    d = d[np.argsort(d[:, 0])]
+    rows = [(int(a), int(b)) for a, b in re.findall(r"rows after layer 1: (\d+) of (\d+)", out + err)]
+    return vals, d[:, 1], d[:, 2:5], rows
+
+
+@pytest.mark.parametrize("kind", ["residual", "att", "three_layers"])
+@pytest.mark.parametrize("kernels", ["default", "unfused_linear", "generic"])
+def test_lammps_metal_skip_ghosts(tmp_path, model_path, kind, kernels, monkeypatch):
+    """On 2 and 4 ranks the engine skips the ghost rows after the first interaction layer (TM_SKIP_GHOSTS, default on,
+    as the CPU engine): the ghosts sort after the owned rows, and from the first conv on the row-local ops cover the
+    owned rows only (TM_TIMING reports fewer rows after layer 1 than rows). Energy, per-atom energies, forces and the
+    virial pressure equal those with TM_SKIP_GHOSTS=0 within fp32 rounding, on the default kernels, the unfused linear
+    layers (TM_METAL_LIN_FUSED=0) and the generic kernels (TM_JIT=0). Three species: the split graph's per-element
+    ranges (element = range mod n_elements) select the per-element weights."""
+    PLUGIN, RUN, _ = lammps_variant("metal")
+    model = model_path(kind)
+    _write_data(tmp_path)
+    monkeypatch.setenv("TM_TIMING", "1")
+    if kernels == "unfused_linear":
+        monkeypatch.setenv("TM_METAL_LIN_FUSED", "0")
+    if kernels == "generic":
+        monkeypatch.setenv("TM_JIT", "0")
+    for n in (2, 4):
+        res = {}
+        for skip in ("1", "0"):
+            monkeypatch.setenv("TM_SKIP_GHOSTS", skip)
+            res[skip] = _single_point_rows(tmp_path, PLUGIN, RUN, model, n)
+        (v1, e1, f1, rows1), (v0, e0, f0, rows0) = res["1"], res["0"]
+        assert rows1 and all(a < b for a, b in rows1), (n, rows1)  # the skip ran on every rank
+        assert rows0 and all(a == b for a, b in rows0), (n, rows0)
+        se = max(1.0, abs(v0[0]) / len(e0))  # per-atom energy scale (the synthetic att model is large)
+        sa, sf = max(1.0, np.abs(e0).max()), max(1.0, np.abs(f0).max())  # its atoms reach 3.8e5 eV
+        assert abs(v1[0] - v0[0]) / len(e0) < 1e-6 * se, (n, v1[0], v0[0])
+        assert np.abs(e1 - e0).max() < 1e-5 * sa, (n, np.abs(e1 - e0).max())
+        assert np.abs(f1 - f0).max() < 1e-5 * sf, (n, np.abs(f1 - f0).max())
+        assert np.abs(v1[1:] - v0[1:]).max() < max(2.0, 2e-6 * np.abs(v0[1:]).max()), (n, v1[1:], v0[1:])
+
+
 @pytest.mark.parametrize("ranks,half", [(1, False), (2, False), (4, False), (2, True)])
 def test_lammps_metal_box_created_without_atoms(tmp_path, model_path, ranks, half):
     """device metal on a box with no atoms (zero energy), then 48 atoms created in it and a second run (#513); the

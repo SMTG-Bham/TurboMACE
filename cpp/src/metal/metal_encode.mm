@@ -10,6 +10,32 @@ namespace turbomace {
 
 namespace {
 
+// ---------------------------------------------------------------- active rows (skipped ghosts, see E.NA)
+// The node ranges of the active rows [0, NA) and their element (a graph sorted by (ghost, species) has
+// 2 n_elements ranges; the owned ones come first, so cutting at NA leaves the owned rows).
+struct ElemRange {
+  int64_t a, b, el;
+};
+std::vector<ElemRange> elem_ranges(const Eng& E) {
+  std::vector<ElemRange> out;
+  const auto& ep = E.g.elem_ptr_h;
+  for (size_t r = 0; r + 1 < ep.size(); ++r) {
+    const int64_t a = ep[r], b = std::min(ep[r + 1], E.NA);
+    if (b > a) out.push_back({a, b, int64_t(r % size_t(E.n_elements))});
+  }
+  return out;
+}
+// (offset, count) in elements of a node value's active rows: one span, or one per irreps block when rows are
+// skipped (block-major layout N * off + row * dim + col)
+std::vector<std::pair<int64_t, int64_t>> row_spans(const Eng& E, const MValue& v) {
+  const int64_t N = E.g.N, NA = E.NA;
+  if (NA >= N) return {{0, N * v.width()}};
+  if (v.kind != Kind::NodeFeat) return {{0, NA * v.width()}};
+  std::vector<std::pair<int64_t, int64_t>> out;
+  for (size_t k = 0; k < v.ir.b.size(); ++k) out.push_back({N * v.ir.b[k].off, NA * v.ir.block_dim(int(k))});
+  return out;
+}
+
 // ============================================================================ ops
 struct MEmbed : MOp {
   Irreps ir;
@@ -98,8 +124,8 @@ struct MLinear : MOp {
   // The fused pass: one segment per output block (backward: per input block a path reads) and element range, its
   // terms the paths into it. Returns false (unfused path) for shapes the kernel does not cover.
   bool run_fused(Eng& E, bool bwd, const MBuf<float>& x, const MBuf<float>& y) {
-    if (!fused_ok || !E.use_lin_fused(E.g.N)) return false;
-    const int64_t N = E.g.N;
+    if (!fused_ok || !E.use_lin_fused(E.NA)) return false;
+    const int64_t N = E.g.N, NA = E.NA;  // N: the block stride; NA: the rows written (skipped ghosts)
     const auto& ep = E.g.elem_ptr_h;
     // a layer that is one GEMM with a short inner dimension (readout outputs and their gradients): k_gemm_small is
     // faster there (TM_PROFILE at 64 atoms: 7-13 against 13-17 us); with K = 128 the tile kernel wins even for
@@ -107,28 +133,27 @@ struct MLinear : MOp {
     if (!per_elem && paths.size() == 1 && E.fast_gemm) {
       const auto& Bi = ir_in.b[size_t(paths[0].first)];
       const auto& Bo = ir_out.b[size_t(paths[0].second)];
-      const int64_t m = N * (2 * Bi.l + 1), k = bwd ? Bo.mul : Bi.mul;
+      const int64_t m = NA * (2 * Bi.l + 1), k = bwd ? Bo.mul : Bi.mul;
       if (k <= Eng::kSmallGemm && m <= Eng::kTransposedRows) return false;
     }
     FusedPlan& P = plan[bwd ? 1 : 0];
     const int64_t T = E.lin_tile ? E.lin_tile : (N > Eng::kLinTile64N ? 64 : 32);  // output tile rows (32 columns)
-    std::vector<int64_t> key{N, T};
+    std::vector<int64_t> key{N, NA, T};
     if (per_elem) key.insert(key.end(), ep.begin(), ep.end());
     if (!P.valid || P.key != key) {
       P.valid = false;
       std::vector<std::pair<int64_t, int64_t>> rng;  // node ranges and their element
       std::vector<int64_t> rel;
       if (!per_elem) {
-        rng.push_back({0, N});
+        rng.push_back({0, NA});
         rel.push_back(0);
       } else {
-        // the unfused forward zeroes all N rows first: the ranges must cover them
+        // the unfused forward zeroes all N rows first: the ranges must cover the active ones
         if (ep.size() < 2 || ep.front() != 0 || ep.back() != N) return false;
-        for (size_t e = 0; e + 1 < ep.size(); ++e)
-          if (ep[e + 1] > ep[e]) {
-            rng.push_back({ep[e], ep[e + 1]});
-            rel.push_back(int64_t(e));
-          }
+        for (const ElemRange& r : elem_ranges(E)) {
+          rng.push_back({r.a, r.b});
+          rel.push_back(r.el);
+        }
       }
       const Irreps& ir_y = bwd ? ir_in : ir_out;
       const Irreps& ir_x = bwd ? ir_out : ir_in;
@@ -191,21 +216,17 @@ struct MLinear : MOp {
       const auto& Bo = ir_out.b[size_t(bo)];
       const int64_t d = 2 * Bi.l + 1;
       if (!per_elem) {
-        E.gemm(false, false, N * d, Bo.mul, Bi.mul, 1.0f, at(x, N * Bi.off), Bi.mul, at(W[k]), Bo.mul, 1.0f,
+        E.gemm(false, false, E.NA * d, Bo.mul, Bi.mul, 1.0f, at(x, N * Bi.off), Bi.mul, at(W[k]), Bo.mul, 1.0f,
                at(y, N * Bo.off), Bo.mul);
       } else {
-        const auto& ep = E.g.elem_ptr_h;
-        for (size_t e = 0; e + 1 < ep.size(); ++e) {
-          const int64_t a = ep[e], b = ep[e + 1];
-          if (b == a) continue;
-          E.gemm(false, false, (b - a) * d, Bo.mul, Bi.mul, 1.0f, at(x, N * Bi.off + a * d * Bi.mul), Bi.mul,
-                 at(W[k], int64_t(e) * Bi.mul * Bo.mul), Bo.mul, 1.0f, at(y, N * Bo.off + a * d * Bo.mul), Bo.mul);
-        }
+        for (const ElemRange& r : elem_ranges(E))
+          E.gemm(false, false, (r.b - r.a) * d, Bo.mul, Bi.mul, 1.0f, at(x, N * Bi.off + r.a * d * Bi.mul), Bi.mul,
+                 at(W[k], r.el * Bi.mul * Bo.mul), Bo.mul, 1.0f, at(y, N * Bo.off + r.a * d * Bo.mul), Bo.mul);
       }
     }
     for (auto& bb : bias) {
       const auto& Bo = ir_out.b[size_t(bb.first)];
-      E.run_1d(E.pso("k_bias"), N * Bo.mul, L(N), I(Bo.mul), bb.second, at(y, N * Bo.off));
+      E.run_1d(E.pso("k_bias"), E.NA * Bo.mul, L(E.NA), I(Bo.mul), bb.second, at(y, N * Bo.off));
     }
   }
   void backward(Eng& E) override {
@@ -228,15 +249,11 @@ struct MLinear : MOp {
           E.gemm(false, true, rows, Bi.mul, Bo.mul, 1.0f, g_y, Bo.mul, at(W[k], woff), Bo.mul, 1.0f, g_x, Bi.mul);
       };
       if (!per_elem) {
-        bwd(N * d, at(gy, N * Bo.off), 0, at(gx, N * Bi.off));
+        bwd(E.NA * d, at(gy, N * Bo.off), 0, at(gx, N * Bi.off));
       } else {
-        const auto& ep = E.g.elem_ptr_h;
-        for (size_t e = 0; e + 1 < ep.size(); ++e) {
-          const int64_t a = ep[e], b = ep[e + 1];
-          if (b == a) continue;
-          bwd((b - a) * d, at(gy, N * Bo.off + a * d * Bo.mul), int64_t(e) * Bi.mul * Bo.mul,
-              at(gx, N * Bi.off + a * d * Bi.mul));
-        }
+        for (const ElemRange& r : elem_ranges(E))
+          bwd((r.b - r.a) * d, at(gy, N * Bo.off + r.a * d * Bo.mul), r.el * Bi.mul * Bo.mul,
+              at(gx, N * Bi.off + r.a * d * Bi.mul));
       }
     }
   }
@@ -249,14 +266,14 @@ struct MAdd : MOp {
     E.val(out).cols = E.val(in[0]).cols;
   }
   void forward(Eng& E) override {
-    const int64_t n = E.g.N * E.val(out).width();
-    E.run_1d(E.pso("k_add"), n, L(n), E.val(in[0]).data, E.val(in[1]).data, E.val(out).data);
+    for (auto [o, n] : row_spans(E, E.val(out)))
+      E.run_1d(E.pso("k_add"), n, L(n), at(E.val(in[0]).data, o), at(E.val(in[1]).data, o), at(E.val(out).data, o));
   }
   void backward(Eng& E) override {
-    const int64_t n = E.g.N * E.val(out).width();
-    for (int k = 0; k < 2; ++k)
-      if (E.val(in[k]).needs_grad)
-        E.run_1d(E.pso("k_axpy"), n, L(n), F(1.0), E.val(out).grad, E.val(in[k]).grad);
+    for (auto [o, n] : row_spans(E, E.val(out)))
+      for (int k = 0; k < 2; ++k)
+        if (E.val(in[k]).needs_grad)
+          E.run_1d(E.pso("k_axpy"), n, L(n), F(1.0), at(E.val(out).grad, o), at(E.val(in[k]).grad, o));
   }
 };
 
@@ -269,13 +286,14 @@ struct MAct : MOp {
     E.val(out).ir = E.val(in[0]).ir;
   }
   void forward(Eng& E) override {
-    const int64_t n = E.g.N * E.val(out).width();
-    E.run_1d(E.pso("k_act"), n, L(n), I(fn), cst, E.val(in[0]).data, E.val(out).data);
+    for (auto [o, n] : row_spans(E, E.val(out)))
+      E.run_1d(E.pso("k_act"), n, L(n), I(fn), cst, at(E.val(in[0]).data, o), at(E.val(out).data, o));
   }
   void backward(Eng& E) override {
     if (!E.val(in[0]).needs_grad) return;
-    const int64_t n = E.g.N * E.val(out).width();
-    E.run_1d(E.pso("k_act_bwd"), n, L(n), I(fn), cst, E.val(in[0]).data, E.val(out).grad, E.val(in[0]).grad);
+    for (auto [o, n] : row_spans(E, E.val(out)))
+      E.run_1d(E.pso("k_act_bwd"), n, L(n), I(fn), cst, at(E.val(in[0]).data, o), at(E.val(out).grad, o),
+               at(E.val(in[0]).grad, o));
   }
 };
 
@@ -311,13 +329,13 @@ struct MGate : MOp {
   void forward(Eng& E) override {
     if (!E.g.N) return;
     const MBuf<float>& x = E.val(in[0]).data;
-    E.run_groups(E.pso("k_gate"), E.g.N, 128, 0, L(E.g.N), G, in_off, out_off, d, mul, goff, x, x, E.val(out).data,
+    E.run_groups(E.pso("k_gate"), E.NA, 128, 0, L(E.g.N), G, in_off, out_off, d, mul, goff, x, x, E.val(out).data,
                  x, I(0));
   }
   void backward(Eng& E) override {
     if (!E.g.N || !E.val(in[0]).needs_grad) return;
     const MBuf<float>& x = E.val(in[0]).data;
-    E.run_groups(E.pso("k_gate"), E.g.N, 128, 0, L(E.g.N), G, in_off, out_off, d, mul, goff, x,
+    E.run_groups(E.pso("k_gate"), E.NA, 128, 0, L(E.g.N), G, in_off, out_off, d, mul, goff, x,
                  E.val(out).grad, x, E.val(in[0]).grad, I(1));
   }
 };
@@ -376,7 +394,7 @@ struct MNlGate : MOp {
   }
   void forward(Eng& E) override {
     if (!E.g.N) return;
-    E.run_groups(E.pso("k_nl_gate"), E.g.N, 128, 0, L(E.g.N), G, in_off, out_off, d, mul, goff, roff,
+    E.run_groups(E.pso("k_nl_gate"), E.NA, 128, 0, L(E.g.N), G, in_off, out_off, d, mul, goff, roff,
                  E.val(in[0]).data, E.val(in[1]).data, E.val(in[2]).data, E.val(out).data);
   }
   void backward(Eng& E) override {
@@ -388,7 +406,7 @@ struct MNlGate : MOp {
     g.gm = M.needs_grad;
     g.grho = Rh.needs_grad;
     g.gr = Rs.needs_grad;
-    E.run_groups(E.pso("k_nl_gate_bwd"), E.g.N, 128, 0, L(E.g.N), g, in_off, out_off, d, mul, goff, roff, M.data,
+    E.run_groups(E.pso("k_nl_gate_bwd"), E.NA, 128, 0, L(E.g.N), g, in_off, out_off, d, mul, goff, roff, M.data,
                  Rh.data, Rs.data, E.val(out).grad, M.needs_grad ? M.grad : E.none_f(),
                  Rh.needs_grad ? Rh.grad : E.none_f(), Rs.needs_grad ? Rs.grad : E.none_f());
   }
@@ -404,7 +422,7 @@ struct MEdgeSum : MOp {
   void run(Eng& E, bool bwd) {
     MRadial* R = radial_of(E, in[0]);
     const MBuf<float>& go = bwd ? E.val(out).grad : E.val(out).data;
-    E.run_1d(E.pso("k_edge_sum"), E.g.N * 32, L(E.g.N), L(R->host.n_out), L(col), R->table, E.g.row_ptr,
+    E.run_1d(E.pso("k_edge_sum"), E.NA * 32, L(E.NA), L(R->host.n_out), L(col), R->table, E.g.row_ptr,
              R->loc_idx, R->loc_t, R->loc_ih, go, E.val(out).data, E.val(E.r_id).grad, I(bwd));
   }
   void forward(Eng& E) override { run(E, false); }
@@ -430,13 +448,13 @@ struct MNodeDiv : MOp {
     bw.upload(w);
   }
   void forward(Eng& E) override {
-    E.run_groups(E.pso("k_node_div"), E.g.N, 128, 0, L(E.g.N), I(nb), boff, bw, a, b, E.val(in[1]).data,
+    E.run_groups(E.pso("k_node_div"), E.NA, 128, 0, L(E.g.N), I(nb), boff, bw, a, b, E.val(in[1]).data,
                  E.val(in[0]).data, E.val(out).data);
   }
   void backward(Eng& E) override {
     MValue& X = E.val(in[0]);
     MValue& Rho = E.val(in[1]);
-    E.run_groups(E.pso("k_node_div_bwd"), E.g.N, 128, 0, L(E.g.N), I(nb), boff, bw, a, b, Rho.data,
+    E.run_groups(E.pso("k_node_div_bwd"), E.NA, 128, 0, L(E.g.N), I(nb), boff, bw, a, b, Rho.data,
                  E.val(out).data, E.val(out).grad, X.needs_grad ? X.grad : E.none_f(), Rho.needs_grad ? Rho.grad : E.none_f(),
                  I(X.needs_grad), I(Rho.needs_grad));
   }
@@ -461,7 +479,7 @@ struct MZbl : MOp {
   }
   void run(Eng& E, bool bwd) {
     const MBuf<float>& go = bwd ? E.val(out).grad : E.val(out).data;
-    E.run_1d(E.pso("k_zbl"), E.g.N * 32, L(E.g.N), z, radii, Z, E.g.row_ptr, E.g.sender, E.g.species,
+    E.run_1d(E.pso("k_zbl"), E.NA * 32, L(E.NA), z, radii, Z, E.g.row_ptr, E.g.sender, E.g.species,
              E.val(E.r_id).data, go, E.val(out).data, E.val(E.r_id).grad, I(bwd));
   }
   void forward(Eng& E) override { run(E, false); }
@@ -489,15 +507,15 @@ struct MEnergy : MOp {
     E.energy_offset_lo.upload(lo);
   }
   void forward(Eng& E) override {
-    const int64_t N = E.g.N;
+    const int64_t N = E.NA;  // skipped ghost rows carry no energy (zero)
     const MBuf<float>& o = E.val(out).data;
-    E.zero(o, 0, N);
+    E.zero(o, 0, E.g.N);
     for (int64_t k = 0; k < n_scaled; ++k) E.run_1d(E.pso("k_axpy"), N, L(N), scale, E.val(in[size_t(k)]).data, o);
     for (size_t k = size_t(n_scaled); k < in.size(); ++k)
       E.run_1d(E.pso("k_axpy"), N, L(N), F(1.0), E.val(in[k]).data, o);
   }
   void backward(Eng& E) override {
-    const int64_t N = E.g.N;
+    const int64_t N = E.NA;
     for (size_t k = 0; k < in.size(); ++k)
       if (E.val(in[k]).needs_grad)
         E.run_1d(E.pso("k_axpy"), N, L(N), int64_t(k) < n_scaled ? scale : 1.0f, E.val(out).grad, E.val(in[k]).grad);
@@ -642,16 +660,16 @@ struct MConv : MOp {
     cc.wstride = R ? 0 : int(Wv.cols);
     const MValue& Yv = E.val(in[1]);
     if (jit && R) {
-      E.run_1d(E.pso("conv_fwd_jit", jit), E.g.N * c.slabs * 32, L(E.g.N), I(c.C), L(R->host.n_out), R->table,
+      E.run_1d(E.pso("conv_fwd_jit", jit), E.NA * c.slabs * 32, L(E.g.N), I(c.C), L(R->host.n_out), R->table,
                E.g.row_ptr, E.g.sender, R->loc_idx, R->loc_t, Yv.data, E.val(in[0]).data, E.val(out).data);
       return;
     }
     if (jit && jit_wm) {  // materialised weights: Wm in the table slot, its row stride as n_out
-      E.run_1d(E.pso("conv_fwd_jit", jit), E.g.N * c.slabs * 32, L(E.g.N), I(c.C), L(Wv.cols), Wv.data, E.g.row_ptr,
+      E.run_1d(E.pso("conv_fwd_jit", jit), E.NA * c.slabs * 32, L(E.g.N), I(c.C), L(Wv.cols), Wv.data, E.g.row_ptr,
                E.g.sender, E.none, E.none_f(), Yv.data, E.val(in[0]).data, E.val(out).data);
       return;
     }
-    E.run_groups(E.pso("k_conv_fwd"), E.g.N * c.slabs, 128, sh_fwd(), L(E.g.N), cc, itab, ftab,
+    E.run_groups(E.pso("k_conv_fwd"), E.NA * c.slabs, 128, sh_fwd(), L(E.g.N), cc, itab, ftab,
                  R ? R->table : E.none_f(), L(R ? R->host.n_out : 0), E.g.row_ptr, E.g.sender,
                  R ? R->loc_idx : E.none, R ? R->loc_t : E.none_f(), R ? E.none_f() : Wv.data, Yv.data,
                  I(Yv.cols), E.val(in[0]).data, E.val(out).data);
@@ -674,13 +692,16 @@ struct MConv : MOp {
     if (const char* jv = std::getenv("TM_RECV_J")) cc.J = std::max(1, std::atoi(jv));
     const MBuf<float>& tbl = R ? R->table : E.none_f();
     const int64_t n_out = R ? R->host.n_out : 0;
+    // the receiver passes cover the active rows (E.NA: skipped ghosts receive no edges); the sender passes, which
+    // write the input gradient of every sender, cover all N rows (ghosts are senders, their rows go back to their
+    // owners through the halo)
     if (jit && R) {
       // The receiver pass also stores dE/dh per edge, so the sender pass is a plain sum and does not read the
       // spline table again (unless the per-edge buffer would exceed the budget).
       const int64_t he_elems = E.g.E * c.nci * int64_t(c.C);
       const bool use_he = Hv.needs_grad && size_t(he_elems) * sizeof(float) <= kHeBudget && env_flag("TM_FUSE");  // fused is opt-in: the sender pass got cheap with float4 rows
       if (use_he) E.he.ensure(size_t(he_elems));
-      E.run_groups(E.pso("conv_recv_jit", jit), E.g.N * cc.J, threads, size_t(sh_recv_jit(nY)), L(E.g.N), I(c.C),
+      E.run_groups(E.pso("conv_recv_jit", jit), E.NA * cc.J, threads, size_t(sh_recv_jit(nY)), L(E.g.N), I(c.C),
                    I(cc.J), L(n_out), tbl, E.g.row_ptr, E.g.sender, R->loc_idx, R->loc_t, R->loc_ih, Yv.data,
                    Hv.data, E.val(out).grad, Yv.grad, E.val(E.r_id).grad, use_he ? E.he : E.none_f(), I(use_he));
       E.mark("conv receiver pass");
@@ -695,7 +716,7 @@ struct MConv : MOp {
     }
     if (jit && jit_wm) {  // materialised weights: dE/dWm through the gr slot when Wm needs a gradient
       const bool gw = Wv.needs_grad;
-      E.run_groups(E.pso("conv_recv_jit", jit), E.g.N * cc.J, threads, size_t(sh_recv_jit(nY)), L(E.g.N), I(c.C),
+      E.run_groups(E.pso("conv_recv_jit", jit), E.NA * cc.J, threads, size_t(sh_recv_jit(nY)), L(E.g.N), I(c.C),
                    I(cc.J), L(Wv.cols), Wv.data, E.g.row_ptr, E.g.sender, E.none, E.none_f(), E.none_f(), Yv.data,
                    Hv.data, E.val(out).grad, Yv.grad, gw ? Wv.grad : E.none_f(), E.none_f(), I(gw));
       E.mark("conv receiver pass");
@@ -705,7 +726,7 @@ struct MConv : MOp {
       E.mark("conv sender pass");
       return;
     }
-    E.run_groups(E.pso("k_conv_bwd_recv"), E.g.N * cc.J, threads, sh_recv(nY), L(E.g.N), cc, itab, ftab, tbl,
+    E.run_groups(E.pso("k_conv_bwd_recv"), E.NA * cc.J, threads, sh_recv(nY), L(E.g.N), cc, itab, ftab, tbl,
                  L(n_out), E.g.row_ptr, E.g.sender, R ? R->loc_idx : E.none, R ? R->loc_t : E.none_f(),
                  R ? R->loc_ih : E.none_f(), R ? E.none_f() : Wv.data,
                  (!R && Wv.needs_grad) ? Wv.grad : E.none_f(), I(!R && Wv.needs_grad), Yv.data, I(nY), Hv.data,
@@ -740,7 +761,7 @@ struct MSymcon : MOp {
   bool jit_tried = false;
   MBuf<int32_t> tile_start, tile_n;  // slot-uniform tiles of up to kSymTile atoms for the specialised kernels
   int n_tiles = 0;
-  int64_t tiles_epoch = -1;
+  int64_t tiles_epoch = -1, tiles_rows = -1;  // the graph epoch and active rows (E.NA) of the tiles
   explicit MSymcon(const Params& p) : host(p) {
     std::vector<int32_t> co, cd;
     for (int i = 0; i < host.n_comp; ++i) {
@@ -793,22 +814,25 @@ struct MSymcon : MOp {
     }
     if (jit) permute_coefficients();  // the coefficients change with the present elements
   }
-  // tiles of up to kSymTile consecutive atoms that share an element (atoms are sorted by element)
+  // tiles of up to kSymTile consecutive active atoms that share an element (atoms are sorted by element)
   void build_tiles(Eng& E) {
-    if (tiles_epoch == E.epoch) return;
+    if (tiles_epoch == E.epoch && tiles_rows == E.NA) return;
     std::vector<int32_t> ts, tn;
-    const auto& ep = E.g.elem_ptr_h;
-    for (size_t e = 0; e + 1 < ep.size(); ++e)
-      for (int64_t a = ep[e]; a < ep[e + 1]; a += metal_src::kSymTile) {
+    for (const ElemRange& r : elem_ranges(E))
+      for (int64_t a = r.a; a < r.b; a += metal_src::kSymTile) {
         ts.push_back(int32_t(a));
-        tn.push_back(int32_t(std::min<int64_t>(metal_src::kSymTile, ep[e + 1] - a)));
+        tn.push_back(int32_t(std::min<int64_t>(metal_src::kSymTile, r.b - a)));
       }
     n_tiles = int(ts.size());
-    tile_start.upload(ts);
-    tile_n.upload(tn);
+    tile_start = MBuf<int32_t>{};  // a new buffer: an earlier command buffer may still read the old one
+    tile_n = MBuf<int32_t>{};
+    tile_start.upload(ts.empty() ? std::vector<int32_t>{0} : ts);
+    tile_n.upload(tn.empty() ? std::vector<int32_t>{0} : tn);
     tiles_epoch = E.epoch;
+    tiles_rows = E.NA;
   }
   void run_jit(Eng& E, id<MTLComputePipelineState> pj, bool bwd) {
+    if (n_tiles == 0) return;  // no active rows (a rank that holds only ghosts)
     auto e = E.encoder();
     [e setComputePipelineState:pj];
     int i = 0;
@@ -880,7 +904,7 @@ struct MSymcon : MOp {
     }
     auto p = E.pso("k_symcon_fwd", lib);
     for (auto& K : blks)
-      E.run_groups(p, E.g.N, threads, 0, L(E.g.N), d, K.dev, comp_off, comp_d, comp_m, el_slot, E.g.species,
+      E.run_groups(p, E.NA, threads, 0, L(E.g.N), d, K.dev, comp_off, comp_d, comp_m, el_slot, E.g.species,
                    K.parent, K.last, K.pM, K.pmono, K.coef, E.val(in[0]).data, E.val(out).data);
   }
   void backward(Eng& E) override {
@@ -892,7 +916,7 @@ struct MSymcon : MOp {
     }
     auto p = E.pso("k_symcon_bwd", lib);
     for (auto& K : blks)
-      E.run_groups(p, E.g.N, threads, 0, L(E.g.N), d, K.dev, comp_off, comp_d, comp_m, el_slot, E.g.species,
+      E.run_groups(p, E.NA, threads, 0, L(E.g.N), d, K.dev, comp_off, comp_d, comp_m, el_slot, E.g.species,
                    K.parent, K.last, K.pM, K.pmono, K.coef, E.val(in[0]).data, E.val(out).grad,
                    E.val(in[0]).grad);
   }
@@ -1078,6 +1102,12 @@ std::unique_ptr<MOp> make_metal_op(const std::string& kind, const Params& p) {
 }
 
 // ---------------------------------------------------------------- halo (#513; the CPU engine's halo_exchange)
+// Ghost rows skipped after the first interaction layer (TM_SKIP_GHOSTS=0 turns it off, as for the CPU engine).
+bool skip_ghosts(const MetalEngineImpl& E) {
+  static const bool on = env_on("TM_SKIP_GHOSTS");
+  return on && E.halo.on && !E.halo.recv_user.empty();
+}
+
 // The values exchanged before op `op` (with set_halo): the inputs its senders read after an interaction layer.
 std::vector<int> halo_values(const MetalEngineImpl& E, size_t op) {
   return detail::halo_values(E.ops, op, [](const MOp& o) { return o.tag; });
@@ -1224,6 +1254,19 @@ bool encode_network(MetalEngineImpl& E, int64_t N, int64_t Ne, bool need_grad, b
     halo_map(E);
     for (size_t i = 0; i < E.ops.size(); ++i) hv[E.ops[i].get()] = halo_values(E, i);
   }
+  // rows per op (E.NA): all N up to the first interaction layer (its senders' inputs include ghosts), then the
+  // owned rows when the graph sorts the ghosts last (skip_ghosts; as the CPU engine's rows_for)
+  const bool skip = halo && E.owned_rows >= 0 && E.split_built && skip_ghosts(E);
+  std::map<const MOp*, int64_t> rows;
+  {
+    bool after = false;
+    for (auto& op : E.ops) {
+      after = after || op->tag == "conv";
+      rows[op.get()] = skip && after ? E.owned_rows : N;
+    }
+  }
+  E.skip_rows = skip ? E.owned_rows : -1;
+  E.NA = N;
   {
     auto step = [&](const std::string& name, auto&& fn) {
       if (!prof) {
@@ -1237,9 +1280,11 @@ bool encode_network(MetalEngineImpl& E, int64_t N, int64_t Ne, bool need_grad, b
     for (MOp* op : order) {
       if (halo)
         for (int v : hv[op]) halo_exchange(E, v, false);  // this layer's inputs at ghosts from their owners
+      E.NA = rows[op];
       step("fwd " + op->tag, [&] { op->forward(E); });
       boundary();
     }
+    E.NA = N;
 
     const bool want_grad = need_grad && E.values[size_t(E.E_id)].needs_grad;
     if (want_grad) {
@@ -1255,12 +1300,14 @@ bool encode_network(MetalEngineImpl& E, int64_t N, int64_t Ne, bool need_grad, b
       for (auto it = order.rbegin(); it != order.rend(); ++it) {
         bool any = false;
         for (int i : (*it)->in) any = any || E.val(i).needs_grad;
+        E.NA = rows[*it];
         if (any) step("bwd " + (*it)->tag, [&] { (*it)->backward(E); });
         if (halo)  // ghost rows' gradients to their owners (every rank alike: the model decides needs_grad)
           for (int v : hv[*it])
             if (E.val(v).needs_grad) halo_exchange(E, v, true);
         boundary();
       }
+      E.NA = N;
     }
     return want_grad;
   }

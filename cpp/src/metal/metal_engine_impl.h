@@ -342,6 +342,14 @@ struct MetalEngineImpl {
   MBuf<int32_t> geo_bad;  // [0] smallest invalid edge, [1] smallest nonfinite atom of the owned geometry
 
   MHalo halo;  // set_halo (#513)
+  // Ghost rows skipped after the first interaction layer (as the CPU engine's skip_ghosts, TM_SKIP_GHOSTS): with a
+  // halo the host graph sorts the ghosts (its receive rows) after the owned rows (split_built; elem_ptr then has
+  // 2 n_elements + 1 ranges), owned_rows is their count (-1: not sorted, or a ghost receives edges), and
+  // encode_network sets NA, the rows the row-local dispatches of the current op cover: N up to the first conv,
+  // owned_rows from it on. Row kernels keep N as the block-major stride. skip_rows: owned_rows when the last call
+  // skipped (its ghost node energies are zero), else -1.
+  bool split_built = false;
+  int64_t owned_rows = -1, NA = 0, skip_rows = -1;
 
   MValue& val(int id) { return values.at(size_t(id)); }
 
@@ -618,6 +626,7 @@ void adopt_host_graph(MetalEngineImpl& E, int64_t N, int64_t Ne, int64_t S, cons
 void adopt_nodes(MetalEngineImpl& E, int64_t nl_version);
 // metal_encode.mm: the halo's internal rows for the current graph (on a new epoch or halo), and one exchange of
 // value v (reverse: its gradient) with the GPU work so far completed
+bool skip_ghosts(const MetalEngineImpl& E);  // TM_SKIP_GHOSTS (default on) and a halo with receive rows
 void halo_map(MetalEngineImpl& E);
 void halo_exchange(MetalEngineImpl& E, int v, bool reverse);
 std::vector<int> halo_values(const MetalEngineImpl& E, size_t op);
