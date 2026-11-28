@@ -754,6 +754,19 @@ and checks MD trajectories and per-run counters. The XML records the backend, pr
 PyTorch version and counters. A full macOS result has four passing cases. A build without Metal
 skips the two Metal cases. Timing comparisons continue to use the archived benchmark workloads above.
 
+Because the nine-atom batch is below the size at which Metal moves the integration and optimiser state to
+`mps`, a second run sets `TM_METAL_STATE=mps` to put the float32 device state through the same checks:
+
+```sh
+TM_METAL_STATE=mps OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 python -m pytest -q \
+    tests/test_simulation_objects.py -k "native_simulation_object_reuse and metal" -o junit_family=xunit1 \
+    --junitxml=bench/baselines/simulation-objects-2026-11/macos-native-reuse-mps-state.xml
+```
+
+Both reports were recorded on an M1 Max (macOS 27.2, PyTorch 2.14.1) on 28 November 2026 (#484). The
+first has four passing cases and the second two. The MD and relaxation counters are the same as those of a
+fresh driver on each backend.
+
 The MD and relaxation comparison drivers warm each measured engine before starting its clock. Torch-sim runs an
 untimed force evaluation on the same adapter and synchronises CUDA. ASE evaluates forces on the same calculator
 and clears its cached properties, so the first timed configuration is evaluated again. Warm-up covers every
