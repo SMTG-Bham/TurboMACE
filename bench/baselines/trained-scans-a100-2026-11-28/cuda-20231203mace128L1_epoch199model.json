@@ -1,0 +1,66 @@
+[
+ {
+  "item": "20231203mace128L1_epoch199model/Default",
+  "case": "cuda fp64 spline energy",
+  "criterion": 1e-08,
+  "achieved": 5.321734164454028e-10,
+  "unit": "eV/atom",
+  "pass": true
+ },
+ {
+  "item": "20231203mace128L1_epoch199model/Default",
+  "case": "cuda fp64 spline forces",
+  "criterion": 2e-06,
+  "achieved": 1.0831819535761511e-07,
+  "unit": "eV/A",
+  "pass": true
+ },
+ {
+  "item": "20231203mace128L1_epoch199model/Default",
+  "case": "cuda fp64 vs cpu energy (relative)",
+  "criterion": 1e-09,
+  "achieved": 0.0,
+  "unit": "",
+  "pass": true
+ },
+ {
+  "item": "20231203mace128L1_epoch199model/Default",
+  "case": "cuda fp64 vs cpu forces (relative)",
+  "criterion": 1e-09,
+  "achieved": 8.159283725199157e-14,
+  "unit": "",
+  "pass": true
+ },
+ {
+  "item": "20231203mace128L1_epoch199model/Default",
+  "case": "cuda fp64 vs cpu stress (relative)",
+  "criterion": 1e-09,
+  "achieved": 2.42861286636753e-16,
+  "unit": "",
+  "pass": true
+ },
+ {
+  "item": "20231203mace128L1_epoch199model/Default",
+  "case": "cuda fp32 energy",
+  "criterion": 0.0001062317088163167,
+  "achieved": 7.598256512864054e-08,
+  "unit": "eV/atom",
+  "pass": true
+ },
+ {
+  "item": "20231203mace128L1_epoch199model/Default",
+  "case": "cuda fp32 forces",
+  "criterion": 0.00028846561963361754,
+  "achieved": 3.622869513275617e-07,
+  "unit": "eV/A",
+  "pass": true
+ },
+ {
+  "item": "20231203mace128L1_epoch199model/Default",
+  "case": "cuda fp32 stress",
+  "criterion": 2e-05,
+  "achieved": 8.17824688005564e-09,
+  "unit": "eV/A^3",
+  "pass": true
+ }
+]

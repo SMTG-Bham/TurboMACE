@@ -7,6 +7,8 @@ checkpoints:
   It has CPU and CUDA rows, exact and spline in fp64, against mace-torch in fp64, and checks the directed-edge
   count from each backend's own neighbour search at every separation.
 - `test_spline_on_a_foundation_model`: CPU fp64 spline on a rattled 64-atom diamond cell.
+- `cuda-*.json`: `test_cuda_on_a_foundation_model` on the same cell. It compares CUDA fp64 spline with mace-torch
+  and with the CPU engine on the same double table, and CUDA fp32 with mace-torch (#486).
 
 | File | Checkpoint | SHA-256 prefix |
 | --- | --- | --- |
@@ -14,7 +16,7 @@ checkpoints:
 | `20231210mace128L0_energy_epoch249model.json` | MACE-MP-0 small (`2023-12-10-mace-128-L0_energy_epoch-249.model`) | `2ddb079cee0e` |
 | `20231203mace128L1_epoch199model.json` | MACE-MP-0 medium (`2023-12-03-mace-128-L1_epoch-199.model`) | `01bfe2210013` |
 
-All checks passed (9 per checkpoint; the two Metal rows skipped). The largest differences are tabulated in
+All checks passed: 9 per checkpoint with the two Metal rows skipped, plus the CUDA cell test. The largest differences are tabulated in
 `docs/accuracy.md` under the cutoff-scan section.
 
 **Run:** ASU Phoenix, one A100-PCIE-40GB (job 22807971), `ls_dev` at `18d8bd9f`, torch 2.8.0+cu126,

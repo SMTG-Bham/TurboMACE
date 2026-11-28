@@ -156,6 +156,16 @@ SHA-256 (`73fe8a8eeb30`) but gave the same spline and exact errors as `165cce4cf
 | MACE-MP-0 medium | CPU exact | 5.88e-15 | 9.24e-14 |
 | MACE-MP-0 medium | CPU spline | 9.30e-10 | 3.65e-7 |
 
+`test_cuda_on_a_foundation_model` evaluates the 64-atom cell of the CPU spline test on CUDA. Carbon replaces
+silicon for MACE-OFF23, which has no silicon. The test compares fp64 spline with mace-torch at the CPU test's
+tolerance, and with the CPU engine on the same double table. It also compares fp32 with mace-torch. Results on
+the A100 for MP-0 small, OFF23 small and MP-0 medium:
+
+- fp64 spline against mace-torch: up to 2.49e-9 eV/atom and 7.85e-7 eV/Å.
+- fp64 against the CPU engine: at most 6.3e-13 relative.
+- fp32 against mace-torch: up to 2.79e-7 eV/atom (OFF23's carbon energies are about 1000 eV/atom), 1.94e-6 eV/Å
+  and 7.93e-8 eV/Å³.
+
 Earlier trained-model measurements (absolute; E per atom), not worst-case guarantees; the newer ARCHER2 exceptions are recorded above:
 
 | Setting | Energy (eV/atom) | Forces (eV/Å) | Stress (eV/Å³) | Source of the difference |
