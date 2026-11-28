@@ -81,6 +81,62 @@ def test_metal_lean_edge_mlp_matches_previous_passes(name, variant_cases, monkey
             assert np.abs(lean[key] - old[key]).max() <= 1e-5 * scale, key
 
 
+@mps
+@pytest.mark.parametrize("name", ["residual", "density", "agnesi_zbl", "three_layers", "nonlinear", "att"])
+def test_metal_matches_mace_torch_on_mps(name):
+    """Both float32 on the Apple GPU: mace-torch on ``mps`` and TurboMACE's Metal engine, on the same graph (#510).
+    mace-torch on ``mps`` is first held to the fp32 contract against itself in fp64 on the CPU, so a failure of the
+    second comparison points at the engine, not the GPU reference. Two fp32 results may each sit a full contract
+    from fp64, so they are compared at twice the contract."""
+    from support.helpers import mace_on_mps, mace_oracle
+
+    old = torch.get_default_dtype()
+    torch.set_default_dtype(torch.float64)
+    try:
+        model = make_model(**VARIANTS[name])
+        prog = export_model(model)
+        structures = sample_structures()
+        oracle = mace_oracle(model, structures)
+        on_mps = {**oracle, **mace_on_mps(model, structures)}
+    finally:
+        torch.set_default_dtype(old)
+    check(oracle, on_mps, *FP32_CONTRACT)
+    r = engine_on_oracle_graph(load(prog, device="metal", precision="fp32"), oracle)
+    check(on_mps, r, *(2 * t for t in FP32_CONTRACT))
+
+
+@mps
+@pytest.mark.parametrize("backend", ["native", "vesin"])
+def test_host_neighbor_list_reads_mps_positions(backend):
+    """The host neighbour lists copy mps positions and cells to the CPU before widening them to float64: in one
+    ``to(device="cpu", dtype=torch.float64)`` PyTorch 2.14 returns wrong values for an mps tensor (#510)."""
+    if backend == "vesin":
+        pytest.importorskip("vesin")
+    from turbomace.neighbors import torchsim_neighbor_list
+
+    nl = torchsim_neighbor_list(backend)
+    (atoms,) = sample_structures()[:1]
+    host = dict(positions=torch.tensor(atoms.positions, dtype=torch.float32),
+                cell=torch.tensor(np.array(atoms.cell), dtype=torch.float32).reshape(1, 3, 3),
+                pbc=torch.tensor(atoms.pbc).reshape(1, 3), cutoff=torch.tensor(4.0, dtype=torch.float32),
+                system_idx=torch.zeros(len(atoms), dtype=torch.int64))
+    expected = nl(**host)
+    got = nl(**{k: v.to("mps") for k, v in host.items()})
+    assert all(g.device.type == "mps" for g in got)
+    assert len(expected[0][0]) > 0
+    for g, e in zip(got, expected):
+        np.testing.assert_array_equal(g.cpu().numpy(), e.numpy())
+
+
+@mps
+def test_partly_periodic_mps_cell_with_proper_vectors_is_accepted():
+    """A slab cell on mps with a proper third vector is not mistaken for a singular one (#510, #490)."""
+    from turbomace.torchsim import TorchSimModel
+
+    cell = torch.diag(torch.tensor([5.0, 5.0, 20.0], dtype=torch.float32)).reshape(1, 3, 3).to("mps")
+    TorchSimModel._refuse_open_singular(cell, torch.tensor([[True, True, False]]))
+
+
 def test_metal_deterministic(variant_cases):
     (prog, o), = variant_cases()
     tm = load(prog, device="metal", precision="fp32")

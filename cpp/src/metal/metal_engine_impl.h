@@ -304,6 +304,15 @@ struct MetalEngineImpl {
   // long-range (polar) models (metal_polar.mm): the host float64 engine of the polar ops, the PolarMACE
   // harmonics frame (y, z, x) and the node values read back after a call (add_output)
   std::shared_ptr<MPolarHost> polar;
+  // GPU work encoded since the last polar op (set by encoder() and gemm_mps); a polar op that finds it set waits for
+  // the GPU (polar_syncs[0] forward, [1] backward, per call; reported by TM_PROFILE / TM_TIMING)
+  bool gpu_since_host = false;
+  int polar_syncs[2] = {0, 0};
+  // execution order of the ops (polar_order, metal_polar.mm), of ops.size() ops and grouping on (1) / off (0)
+  std::vector<MOp*> order;
+  size_t order_ops = 0;
+  int order_group = -1;
+  std::string order_fallback;  // grouping on but the program order kept: why (reported with the sync counts)
   bool sh_yzx = false;
   std::vector<int> out_values;
   bool outputs_ready = false;  // the last call completed (node_output)
@@ -319,6 +328,7 @@ struct MetalEngineImpl {
 
   // ---- command encoding
   id<MTLComputeCommandEncoder> encoder() {
+    gpu_since_host = true;
     if (!cb) cb = [queue commandBuffer];
     if (!enc) enc = [cb computeCommandEncoder];
     return enc;
@@ -575,6 +585,7 @@ bool polar_metal_kind(const std::string& kind);  // an op make_polar_metal_op bu
 void polar_begin_call(MetalEngineImpl& E, const double* positions);  // positions [N,3], user order
 void polar_end_call(MetalEngineImpl& E, double* forces, double* virial);  // - dE/dpos, + strain derivative
 void polar_notices(MetalEngineImpl& E);  // fallbacks the polar ops took, into E.notices
+const std::vector<MOp*>& polar_order(MetalEngineImpl& E);  // the ops in execution order (E.ops unless polar)
 void polar_set_system_inputs(MetalEngineImpl& E, int64_t S, const double* cells, const double* pbc,
                              const double* charge, const double* spin, const double* field);
 // metal_engine.mm
