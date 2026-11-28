@@ -101,7 +101,7 @@ FEATURES = (
     dict(id="embedding", group="model", label="Joint embeddings (charge, spin)", cells=dict(
         cpu=_c("yes", "per-atom features from `atoms.arrays` (#431)"),
         cuda=_c("yes", "per-atom features from `atoms.arrays` (#431), not with `domains=`"),
-        hip=_c("yes"), metal=_c("yes", "per-atom rows"))),
+        hip=_c("yes"), metal=_c("yes", "per-system rows gathered by the engine (#508)"))),
     dict(id="mixed_heads", group="model", label="Mixed heads in one batch (a head per structure)", cells=dict(
         cpu=_c("yes", "programs exported with `heads=`; the head from `atoms.info['head']`, torch-sim's `state.system_extras['head']` "
                       "(#516)"),

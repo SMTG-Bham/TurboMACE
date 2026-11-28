@@ -983,8 +983,22 @@ struct MNodeInput : MOp {
   void forward(Eng& E) override {  // host gather (unified memory), before the command buffer is committed
     auto it = E.inputs.find(out);
     const int64_t N = E.g.N, D = ir.dim;
-    if (it == E.inputs.end() || int64_t(it->second.size()) != N * D) fail("node_input: missing or wrong-size input");
     float* dst = E.val(out).data.p();
+    auto ps = E.input_per_system.find(out);
+    if (it != E.inputs.end() && ps != E.input_per_system.end() && ps->second) {
+      // one row per system, gathered by the internal graph's system index (host memory, #23)
+      const int64_t S = E.g.S;
+      if (int64_t(it->second.size()) != S * D || int64_t(E.hg.system.size()) != N)
+        fail("node_input: missing or wrong-size input");
+      const double* src = it->second.data();
+      const int32_t* sys = E.hg.system.data();
+      par_for(N, [&](int64_t j) {
+        const double* row = src + int64_t(sys[j]) * D;
+        for (int64_t k = 0; k < D; ++k) dst[j * D + k] = float(row[k]);
+      });
+      return;
+    }
+    if (it == E.inputs.end() || int64_t(it->second.size()) != N * D) fail("node_input: missing or wrong-size input");
     const double* src = it->second.data();
     const int64_t* perm = E.node_perm.data();
     par_for(N, [&](int64_t j) {

@@ -289,6 +289,7 @@ struct MetalEngineImpl {
   int Y_id = 0, r_id = 1, E_id = 2;
   size_t max_tg_mem = 32 * 1024;
   std::map<int, std::vector<double>> inputs;
+  std::map<int, bool> input_per_system;  // set_input per_system: one row per system, gathered by MNodeInput
   std::vector<double> g_vec;
   // Metal has no float64 arithmetic: keep offsets on the host for the float64 API, and
   // split them for compensated device reduction before rounding the resident float32 outputs.

@@ -115,7 +115,10 @@ void MetalEngine::set_present_elements(const std::vector<int32_t>& els) {
 }
 double MetalEngine::spline_error() const { return impl->spline_err; }
 std::vector<std::string> MetalEngine::notices() const { return impl->notices; }
-void MetalEngine::set_input(int id, const std::vector<double>& v) { impl->inputs[id] = v; }
+void MetalEngine::set_input(int id, const std::vector<double>& v, bool per_system) {
+  impl->inputs[id] = v;
+  impl->input_per_system[id] = per_system;
+}
 
 // long-range (polar) models (metal_polar.mm)
 void MetalEngine::set_system_inputs(int64_t S, const double* cells, const double* pbc, const double* charge,

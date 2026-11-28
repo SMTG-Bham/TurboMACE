@@ -516,9 +516,9 @@ class TurboMACE:
         # the last rows are reused while the features do not change (#23; TM_EMB_SYSTEM=0: per-atom rows, A/B)
         from .embedding import per_system
 
-        self._hx_per_system = (self._hx_id is not None and not self.is_metal and per_system(program)
+        self._hx_per_system = (self._hx_id is not None and per_system(program)
                                and os.environ.get("TM_EMB_SYSTEM", "1") not in ("0", ""))
-        self._hx_cache = None  # (key, rows: numpy array (CPU) or device tensor (CUDA))
+        self._hx_cache = None  # (key, rows: numpy array (CPU, Metal) or device tensor (CUDA))
         self._prepared = None  # (version, N, E, S) of the graph the CUDA engine owns (prepare_graph)
         self._prepared_counts = False  # it was prepare_graph_counts (#112: may exceed 2^31 edges)
         self._dispersion_state = None
