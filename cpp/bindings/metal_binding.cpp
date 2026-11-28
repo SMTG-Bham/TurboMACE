@@ -33,9 +33,10 @@ void bind_metal_engine(nb::module_& m) {
            nb::arg("spline"), nb::arg("tol"), nb::arg("budget"), nb::arg("rmin") = 0.4)
       .def("set_present_elements", &MetalEngine::set_present_elements)
       .def("set_input",
-           [](MetalEngine& e, int id, F64 a) {
-             e.set_input(id, std::vector<double>(a.data(), a.data() + a.size()));
-           })
+           [](MetalEngine& e, int id, F64 a, bool per_system) {
+             e.set_input(id, std::vector<double>(a.data(), a.data() + a.size()), per_system);
+           },
+           nb::arg("id"), nb::arg("values"), nb::arg("per_system") = false)
       .def_prop_ro("spline_error", &MetalEngine::spline_error)
       .def_prop_ro("notices", &MetalEngine::notices)
       .def_prop_ro("device_name", &MetalEngine::device_name)

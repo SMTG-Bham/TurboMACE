@@ -55,7 +55,7 @@ def per_system(program) -> bool:
     """Whether every joint-embedding feature of ``program`` is declared per system (graph).
 
     Then the embedding is a function of the system alone and :func:`graph_embedding` gives it as one
-    row per system, which the CPU and CUDA engines gather to the atoms themselves.
+    row per system, which the CPU, CUDA and Metal engines gather to the atoms themselves.
     """
     spec = program.meta.get("embedding")
     return bool(spec) and all(f["per"] == "graph" for f in spec["features"])

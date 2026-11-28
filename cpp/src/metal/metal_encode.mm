@@ -510,8 +510,9 @@ struct MConv : MOp {
   MBuf<int32_t> itab;
   MBuf<float> ftab;
   int threads = 32;
-  id<MTLLibrary> jit = nil;  // model-specialised kernels (spline weights only); nil = generic kernels
+  id<MTLLibrary> jit = nil;  // model-specialised kernels; nil = generic kernels
   bool jit_tried = false;
+  bool jit_wm = false;  // jit was generated for materialised weights (#508: the attention block's edge_mlp output)
   std::vector<int32_t> it;  // tables under construction
   std::vector<float> ft;
 
@@ -610,12 +611,16 @@ struct MConv : MOp {
     }
     if (!jit_tried) {
       jit_tried = true;
-      if (env_on("TM_JIT")) {
+      // materialised weights (no radial provider) get their own variant; TM_METAL_CONV_WM=0: generic kernels (A/B)
+      const bool wm = !E.val(in[2]).provider;
+      if (env_on("TM_JIT") && (!wm || env_on("TM_METAL_CONV_WM"))) {
         try {
-          auto src = metal_src::gen_conv_src(host, int(E.val(E.Y_id).cols), env_flag("TM_FUSE"));
+          auto src = metal_src::gen_conv_src(host, int(E.val(E.Y_id).cols), env_flag("TM_FUSE"), wm);
+          jit_wm = wm;
           // Exercise the real compiler error and generic fallback once at model preparation (#510).
           if (env_flag("TM_TEST_METAL_CONV_COMPILE_FAILURE")) src += "\n#error forced convolution compile failure\n";
           jit = E.compile(src, "specialised convolution", env_on("TM_FASTMATH"));
+          if (wm && env_flag("TM_DEBUG")) fprintf(stderr, "metal conv: specialised kernels for materialised weights\n");
         } catch (const std::exception& ex) {
           fprintf(stderr, "turbomace: %s\n", ex.what());
           E.notify("a convolution layer could not use the model-specialised Metal kernels (see the message on "
@@ -637,6 +642,11 @@ struct MConv : MOp {
     if (jit && R) {
       E.run_1d(E.pso("conv_fwd_jit", jit), E.g.N * c.slabs * 32, L(E.g.N), I(c.C), L(R->host.n_out), R->table,
                E.g.row_ptr, E.g.sender, R->loc_idx, R->loc_t, Yv.data, E.val(in[0]).data, E.val(out).data);
+      return;
+    }
+    if (jit && jit_wm) {  // materialised weights: Wm in the table slot, its row stride as n_out
+      E.run_1d(E.pso("conv_fwd_jit", jit), E.g.N * c.slabs * 32, L(E.g.N), I(c.C), L(Wv.cols), Wv.data, E.g.row_ptr,
+               E.g.sender, E.none, E.none_f(), Yv.data, E.val(in[0]).data, E.val(out).data);
       return;
     }
     E.run_groups(E.pso("k_conv_fwd"), E.g.N * c.slabs, 128, sh_fwd(), L(E.g.N), cc, itab, ftab,
@@ -678,6 +688,18 @@ struct MConv : MOp {
       else if (Hv.needs_grad)
         E.run_1d(E.pso("conv_send_jit", jit), E.g.N * c.slabs * 32, L(E.g.N), I(c.C), L(n_out), tbl, E.g.send_ptr,
                  E.g.send_edges, E.g.receiver, R->loc_idx, R->loc_t, Yv.data, E.val(out).grad, Hv.grad);
+      E.mark("conv sender pass");
+      return;
+    }
+    if (jit && jit_wm) {  // materialised weights: dE/dWm through the gr slot when Wm needs a gradient
+      const bool gw = Wv.needs_grad;
+      E.run_groups(E.pso("conv_recv_jit", jit), E.g.N * cc.J, threads, size_t(sh_recv_jit(nY)), L(E.g.N), I(c.C),
+                   I(cc.J), L(Wv.cols), Wv.data, E.g.row_ptr, E.g.sender, E.none, E.none_f(), E.none_f(), Yv.data,
+                   Hv.data, E.val(out).grad, Yv.grad, gw ? Wv.grad : E.none_f(), E.none_f(), I(gw));
+      E.mark("conv receiver pass");
+      if (Hv.needs_grad)
+        E.run_1d(E.pso("conv_send_jit", jit), E.g.N * c.slabs * 32, L(E.g.N), I(c.C), L(Wv.cols), Wv.data,
+                 E.g.send_ptr, E.g.send_edges, E.g.receiver, E.none, E.none_f(), Yv.data, E.val(out).grad, Hv.grad);
       E.mark("conv sender pass");
       return;
     }
@@ -884,7 +906,8 @@ struct MEdgeMlp : MOp {
   std::vector<float> cst;
   int64_t nb, K;
   float r_max;
-  MBuf<float> F_, dF, cut, dcut, G, Gp, gF;
+  MBuf<float> F_, dF, cut, dcut, G, Gp, gF, HM;
+  bool lean = false;  // the last forward wrote R with one GEMM from the masked last hidden layer (#508)
   std::vector<MBuf<float>> Z, Hs;
   explicit MEdgeMlp(const Params& p) : host(p) {
     nb = host.n_basis;
@@ -925,7 +948,12 @@ struct MEdgeMlp : MOp {
     E.gemm(false, false, Ne, width[0], nb, 1.0f, at(F_), nb, at(W[0]), width[0], 0.0f, at(Z[0]), width[0]);
     E.run_1d(E.pso("k_mlp_addnodes"), Ne * width[0], L(Ne), L(width[0]), E.g.sender, E.g.receiver,
              E.val(in[1]).data, E.val(in[2]).data, Z[0]);
+    // lean (#508; TM_METAL_MLP_LEAN=0: the previous passes, A/B): with a linear last layer, R = m * (H W) =
+    // (m H) W, so the cutoff mask goes on the last hidden layer and the GEMM writes R directly: no [E, K] copy,
+    // mask pass or (backward) per-edge K-wide reduction
+    lean = Lr >= 2 && act[Lr - 1] < 0 && width[Lr - 1] == K && env_on("TM_METAL_MLP_LEAN");
     for (size_t j = 0; j < Lr; ++j) {
+      if (lean && j + 1 == Lr) break;
       const int64_t n = Ne * width[j];
       Hs[j].ensure(size_t(n));
       if (act[j] >= 0) {
@@ -933,14 +961,20 @@ struct MEdgeMlp : MOp {
       } else {  // identity: y = 1 * x
         E.run_1d(E.pso("k_act"), n, L(n), I(0), 1.0f, Z[j], Hs[j]);
       }
-      if (j + 1 < Lr) {
+      if (lean && j + 2 == Lr) {
+        HM.ensure(size_t(n));
+        E.run_1d(E.pso("k_mlp_mask"), n, L(Ne), L(width[j]), r_max, I(B.apply_cutoff), E.val(E.r_id).data, cut,
+                 Hs[j], HM);
+        E.gemm(false, false, Ne, K, width[j], 1.0f, at(HM), width[j], at(W[j + 1]), K, 0.0f, at(E.val(out).data), K);
+      } else if (j + 1 < Lr) {
         Z[j + 1].ensure(size_t(Ne * width[j + 1]));
         E.gemm(false, false, Ne, width[j + 1], width[j], 1.0f, at(Hs[j]), width[j], at(W[j + 1]), width[j + 1], 0.0f,
                at(Z[j + 1]), width[j + 1]);
       }
     }
-    E.run_1d(E.pso("k_mlp_out"), Ne * K, L(Ne), L(K), r_max, I(B.apply_cutoff), E.val(E.r_id).data, cut,
-             Hs[Lr - 1], E.val(out).data);
+    if (!lean)
+      E.run_1d(E.pso("k_mlp_out"), Ne * K, L(Ne), L(K), r_max, I(B.apply_cutoff), E.val(E.r_id).data, cut,
+               Hs[Lr - 1], E.val(out).data);
   }
   void backward(Eng& E) override {
     const int64_t Ne = E.g.E, N = E.g.N;
@@ -951,9 +985,18 @@ struct MEdgeMlp : MOp {
     for (auto w : width) maxw = std::max(maxw, w);
     G.ensure(size_t(Ne * maxw));
     Gp.ensure(size_t(Ne * maxw));
-    E.run_1d(E.pso("k_mlp_gout"), Ne, L(Ne), L(K), r_max, I(B.apply_cutoff), E.val(E.r_id).data, cut, dcut,
-             E.val(out).grad, Hs[Lr - 1], G, gr);
-    for (size_t j = Lr; j-- > 0;) {
+    size_t top = Lr;  // layers whose backward runs in the loop below
+    if (lean) {  // dE/d(m H) = dE/dR W^T, then the mask and its dE/dr (one simdgroup per edge)
+      const int64_t wh = width[Lr - 2];
+      E.gemm(false, true, Ne, wh, K, 1.0f, at(E.val(out).grad), K, at(W[Lr - 1]), K, 0.0f, at(G), wh);
+      E.run_1d(E.pso("k_mlp_gmask"), Ne * 32, L(Ne), L(wh), r_max, I(B.apply_cutoff), E.val(E.r_id).data, cut, dcut,
+               Hs[Lr - 2], G, gr);
+      top = Lr - 1;
+    } else {
+      E.run_1d(E.pso("k_mlp_gout"), Ne, L(Ne), L(K), r_max, I(B.apply_cutoff), E.val(E.r_id).data, cut, dcut,
+               E.val(out).grad, Hs[Lr - 1], G, gr);
+    }
+    for (size_t j = top; j-- > 0;) {
       if (act[j] >= 0)
         E.run_1d(E.pso("k_mlp_dact"), Ne * width[j], L(Ne * width[j]), I(act[j]), cst[j], Z[j], G);
       if (j == 0) break;
@@ -983,8 +1026,22 @@ struct MNodeInput : MOp {
   void forward(Eng& E) override {  // host gather (unified memory), before the command buffer is committed
     auto it = E.inputs.find(out);
     const int64_t N = E.g.N, D = ir.dim;
-    if (it == E.inputs.end() || int64_t(it->second.size()) != N * D) fail("node_input: missing or wrong-size input");
     float* dst = E.val(out).data.p();
+    auto ps = E.input_per_system.find(out);
+    if (it != E.inputs.end() && ps != E.input_per_system.end() && ps->second) {
+      // one row per system, gathered by the internal graph's system index (host memory, #23)
+      const int64_t S = E.g.S;
+      if (int64_t(it->second.size()) != S * D || int64_t(E.hg.system.size()) != N)
+        fail("node_input: missing or wrong-size input");
+      const double* src = it->second.data();
+      const int32_t* sys = E.hg.system.data();
+      par_for(N, [&](int64_t j) {
+        const double* row = src + int64_t(sys[j]) * D;
+        for (int64_t k = 0; k < D; ++k) dst[j * D + k] = float(row[k]);
+      });
+      return;
+    }
+    if (it == E.inputs.end() || int64_t(it->second.size()) != N * D) fail("node_input: missing or wrong-size input");
     const double* src = it->second.data();
     const int64_t* perm = E.node_perm.data();
     par_for(N, [&](int64_t j) {

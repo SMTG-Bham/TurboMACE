@@ -70,8 +70,9 @@ class MetalEngine {
   void set_present_elements(const std::vector<int32_t>& els);
   double spline_error() const;
   std::vector<std::string> notices() const;  // fallbacks taken (see TurboMACEWarning)
-  // per-atom inputs (user order) for node_input ops, keyed by value id
-  void set_input(int value_id, const std::vector<double>& v);
+  // inputs for node_input ops, keyed by value id: per-atom rows (user order), or with per_system one row per
+  // system that the op gathers to the atoms through the graph's system index (#23, the joint embedding)
+  void set_input(int value_id, const std::vector<double>& v, bool per_system = false);
   std::string device_name() const;
 
   // Long-range (polar) models, as on the CPU Engine: per-system inputs for the next calls (cells [S,3,3],
