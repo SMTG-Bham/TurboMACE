@@ -81,11 +81,12 @@ def test_lammps_metal_halo_path_on_one_rank(tmp_path, model_path, kind, monkeypa
     check_single_point(tmp_path, "metal", "fp32", model_path(kind), ranks=(1,), reference=("metal", "fp32"))
 
 
-@pytest.mark.parametrize("ranks", [1, 2, 4])
-def test_lammps_metal_box_created_without_atoms(tmp_path, model_path, ranks):
-    """device metal on a box with no atoms (zero energy), then 48 atoms created in it and a second run (#513): on
-    2 and 4 ranks some ranks own few or no atoms and hold only ghosts, but still take part in every exchange; the
-    energy equals turbomace.compute on the Metal GPU."""
+@pytest.mark.parametrize("ranks,half", [(1, False), (2, False), (4, False), (2, True)])
+def test_lammps_metal_box_created_without_atoms(tmp_path, model_path, ranks, half):
+    """device metal on a box with no atoms (zero energy), then 48 atoms created in it and a second run (#513); the
+    energy equals turbomace.compute on the Metal GPU. half: the atoms in the lower half of x on 2 ranks split along x,
+    so rank 1 owns none and holds only ghosts, but still takes part in every exchange (a rank that skipped one would
+    hang its peer)."""
     PLUGIN, RUN, _ = lammps_variant("metal")
     from ase import Atoms
     from turbomace import load
@@ -93,14 +94,15 @@ def test_lammps_metal_box_created_without_atoms(tmp_path, model_path, ranks):
     model = model_path()
     atoms = lammps_structure()
     atoms.wrap()
-    sub = atoms[:48]
     L = float(atoms.cell[0, 0])
+    sub = atoms[[k for k, p in enumerate(atoms.positions) if p[0] < 0.45 * L][:48]] if half else atoms[:48]
     create = "".join(f"create_atoms {(1, 6, 8).index(int(z)) + 1} single {float(x)!r} {float(y)!r} {float(w)!r} "
                      "units box\n" for z, (x, y, w) in zip(sub.numbers, sub.positions))
     out = run_lammps(tmp_path, ranks, f"""units metal
 atom_style atomic
 boundary p p p
 atom_modify map array
+{"processors 2 1 1" if half else ""}
 region box block 0 {L!r} 0 {L!r} 0 {L!r}
 create_box 3 box
 mass * 12.0
@@ -114,6 +116,9 @@ run 0
 """, RUN)
     rows = [r for r in (l.split() for l in out.splitlines()) if len(r) == 2 and r[0] == "0"]
     assert len(rows) == 2 and float(rows[0][1]) == 0.0, rows
+    if half:  # "Nlocal: ave 24 max 48 min 0" of the second run
+        nlocal = [l.split() for l in out.splitlines() if l.startswith("Nlocal:")][-1]
+        assert float(nlocal[nlocal.index("min") - 1]) == 0, nlocal
     ref = Atoms(numbers=sub.numbers, positions=sub.positions, cell=atoms.cell, pbc=True)
     E = float(np.sum(load(model, device="metal", precision="fp32").compute(ref)["energy"]))
     assert abs(float(rows[1][1]) - E) / len(sub) < 1e-6 * max(1.0, abs(E) / len(sub)), (rows, E)

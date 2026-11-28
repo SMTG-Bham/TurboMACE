@@ -177,9 +177,10 @@ forces and the virial in float64 on the host.
   exchanges the layer features of the boundary atoms once per interaction layer, as the CPU and CUDA
   engines do, through host memory: Apple GPUs have no GPU-aware MPI, and since they share memory with
   the host the rows are packed straight from the engine's buffers, but every exchange waits for the
-  GPU. The ranks of one Mac share its GPU, so `auto` takes Metal only on one rank and runs several
-  ranks on the CPU; more ranks pay off for a run split over several Macs, or when other parts of the
-  run (fixes, computes) need the CPU cores.
+  GPU. The ranks of one Mac share its GPU, and on one Mac one rank is much faster (measured on an M1
+  Max with MACE-MP-0 medium: 29 ms per step for 1728 atoms on one rank, several times that on 2 and 4
+  ranks, where the MPI exchanges dominate as they do for `device cpu`), so `auto` takes Metal only on
+  one rank and runs several ranks on the CPU. Runs over several Macs are untested.
 - **`precision fp32` only** (Apple GPUs have no float64). `device metal` with `fp64` is an error;
   `auto` with `fp64` runs on the CPU.
 

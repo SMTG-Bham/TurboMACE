@@ -257,7 +257,8 @@ struct MHalo {
   int64_t mapped_epoch = -1, mapped_N = -1;
   std::vector<float> sendbuf, recvbuf;
   int exchanges = 0;  // exchanges (forward and reverse) of the last call (TM_TIMING)
-  double exchange_ms = 0.0;  // their wall time, GPU waits included
+  double exchange_ms = 0.0;  // their wall time: the GPU waits (wait_ms), the callbacks (cb_ms) and the packing
+  double wait_ms = 0.0, cb_ms = 0.0;
 };
 
 

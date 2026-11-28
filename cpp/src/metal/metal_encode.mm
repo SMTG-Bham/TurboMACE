@@ -1115,6 +1115,8 @@ void halo_exchange(MetalEngineImpl& E, int v, bool reverse) {
   const auto t0 = clk::now();
   E.flush();
   MHalo& h = E.halo;
+  const auto t1 = clk::now();
+  h.wait_ms += std::chrono::duration<double, std::milli>(t1 - t0).count();
   MValue& d = E.val(v);
   std::vector<int64_t> off, dim, cum;  // per irreps block: offset (x N), row width, first column
   int64_t width = 0;
@@ -1158,7 +1160,9 @@ void halo_exchange(MetalEngineImpl& E, int v, bool reverse) {
       par_for(ns, [&](int64_t k) {
         for (int64_t q = 0; q < cw; ++q) sb[k * cw + q] = src[cbp[q] + si[k] * cdp[q]];
       });
+      const auto c0 = clk::now();
       h.cb(0, cw, sb, rb);
+      h.cb_ms += std::chrono::duration<double, std::milli>(clk::now() - c0).count();
       par_for(nr, [&](int64_t k) {  // a ghost row listed for several peers gets the same owner value each time
         for (int64_t q = 0; q < cw; ++q) src[cbp[q] + ri[k] * cdp[q]] = rb[k * cw + q];
       });
@@ -1170,7 +1174,9 @@ void halo_exchange(MetalEngineImpl& E, int v, bool reverse) {
       par_for(int64_t(h.ghost_rows.size()), [&](int64_t j) {  // zeroed after packing, once per distinct ghost row
         for (int64_t q = 0; q < cw; ++q) src[cbp[q] + gu[j] * cdp[q]] = 0.0f;
       });
+      const auto c0 = clk::now();
       h.cb(1, cw, sb, rb);
+      h.cb_ms += std::chrono::duration<double, std::milli>(clk::now() - c0).count();
       for (int64_t k = 0; k < ns; ++k)  // sequential: an owned row can appear for several peers
         for (int64_t q = 0; q < cw; ++q) src[cbp[q] + si[k] * cdp[q]] += rb[k * cw + q];
     }
@@ -1212,7 +1218,7 @@ bool encode_network(MetalEngineImpl& E, int64_t N, int64_t Ne, bool need_grad, b
   const bool halo = E.halo.on;
   std::map<const MOp*, std::vector<int>> hv;
   E.halo.exchanges = 0;
-  E.halo.exchange_ms = 0.0;
+  E.halo.exchange_ms = E.halo.wait_ms = E.halo.cb_ms = 0.0;
   if (halo) {
     if (E.polar) fail("a halo (domain decomposition) does not run polar models");
     halo_map(E);

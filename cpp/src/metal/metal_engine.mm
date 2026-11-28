@@ -426,8 +426,8 @@ void MetalEngine::compute(int64_t N, int64_t Ne, int64_t S, const double* positi
       E.dispatch_count.clear();
     }
     if (timing && E.halo.on)
-      fprintf(stderr, "metal halo: %d exchanges, %.2f ms (GPU waits included) | ", E.halo.exchanges,
-              E.halo.exchange_ms);
+      fprintf(stderr, "metal halo: %d exchanges, %.2f ms (GPU waits %.2f, exchange callbacks %.2f) | ",
+              E.halo.exchanges, E.halo.exchange_ms, E.halo.wait_ms, E.halo.cb_ms);
     if (timing)
       fprintf(stderr, "metal timing: host-prep %.2f ms | encode %.2f ms | commit+wait %.2f ms (GPU busy %.2f ms) | ",
               ms(t_host0, t_enc0), ms(t_enc0, t_gpu0), gpu_tail_ms, E.last_gpu_ms);
