@@ -58,6 +58,7 @@ void MetalEngine::compute_device(int64_t N, int64_t Ne, int64_t S, MetalBufferRe
                                  MetalBufferRef node_energy) {
   auto& E = *impl;
   MGraph& g = E.g;
+  if (E.halo.on) fail("compute_device does not run with a halo (set_halo): use compute");
   @autoreleasepool {
     static const bool prof = env_flag("TM_PROFILE");
     auto buf = [&](MetalBufferRef r, const char* what, size_t bytes, bool required) -> id<MTLBuffer> {

@@ -28,6 +28,7 @@
 #include "turbomace/metal_engine.hpp"
 #endif
 #include "lammps_cpu.hpp"
+#include "turbomace/env.hpp"
 #include "turbomace/tmace_reader.hpp"
 #include "turbomace_build_info.h"
 
@@ -89,9 +90,14 @@ struct State {
   std::vector<int64_t> send_off, recv_off;  // the halo of the current graph version (copied from the spec)
   int64_t n_self = 0, n_peers = 0;          // peers with peer_rank -1 first
   TmLammpsCpu cpu;  // CPU engines
-  // Metal: the graph folded onto the owned rows (senders are owners, the bond vector rides in the shift)
+  // Metal on one rank: the graph folded onto the owned rows (senders are owners, the bond vector rides in the shift)
   std::vector<int32_t> owner, m_sender, m_system, m_images;
   std::vector<double> m_shifts;
+  // Metal with ghosts of other ranks (#513): the engine's halo instead of the fold; the exchange of the call
+  bool m_halo = false;
+  std::vector<double> m_node_e;
+  tm_exchange_fn exchange = nullptr;
+  void* user = nullptr;
   std::vector<double> atom_vir9;  // the per-atom virials of a call that asks for them, [rows][9] (#429)
 };
 
@@ -348,27 +354,70 @@ void run(State& s, int flags, int64_t nlocal, int64_t nghost, int64_t E, const d
 #endif  // TURBOMACE_CUDA
 
 #ifdef TURBOMACE_METAL
-// The Metal engine has no halo exchange, so on one MPI rank (every ghost a periodic image of an owned atom) the
-// ghosts fold onto their owners: an edge from ghost g to owned atom i becomes an edge from owner(g) with the shift
-// x[owner(g)] - x[g] (the engine's vector is x[i] - x[sender] + shift = x[i] - x[g]). The engine then sees a
-// periodic graph of the owned atoms, as the Metal ASE path does; ghost forces are already summed into the owners,
-// so the ghost rows get zeros. The shifts follow the positions every call (a changing box moves the images).
+// Two paths (#513). One MPI rank (every ghost a periodic image of an owned atom): the ghosts fold onto their owners.
+// An edge from ghost g to owned atom i becomes an edge from owner(g) with the shift x[owner(g)] - x[g] (the engine's
+// vector is x[i] - x[sender] + shift = x[i] - x[g]); the engine then sees a periodic graph of the owned atoms, as the
+// Metal ASE path does, and the ghost rows get zero forces (already summed into the owners). The shifts follow the
+// positions every call (a changing box moves the images). Polar models take this path only (one rank).
+// Ghosts owned by other ranks: the engine's halo (MetalEngine::set_halo), as the CPU engine. The graph holds the
+// owned atoms and the ghosts (zero shifts: the ghosts carry the images), the layer inputs at the ghosts come from
+// their owners through the caller's exchange (float32 rows in host memory: host-staged MPI, as Apple GPUs have no
+// GPU-aware MPI), and the ghost rows get forces that LAMMPS sums back (newton pair). TM_LAMMPS_METAL_HALO=1 takes the
+// halo path on one rank too (image copies only; for tests).
 void run_metal(State& s, int flags, int64_t nlocal, int64_t nghost, int64_t E, const double* x,
                const int32_t* species, const int32_t* sender, const int32_t* receiver, const tm_halo_spec* halo,
-               int64_t version, double* node_energy, double* forces, double* virial) {
+               int64_t version, int64_t chunk, tm_exchange_fn exchange, void* user, double* node_energy,
+               double* forces, double* virial) {
   if (flags & (TM_DEVICE_INPUTS | TM_DEVICE_OUTPUTS | TM_DEVICE_EXCHANGE))
     throw std::invalid_argument("device pointers need a CUDA engine (this model was loaded on the Metal GPU, "
                                 "which takes host arrays)");
   auto& e = *static_cast<turbomace::MetalEngine*>(s.engine);
   const int64_t N = nlocal + nghost;
   if (N <= 0) return;
+  s.exchange = exchange;  // this call's (the halo callback reads them)
+  s.user = user;
   if (version != s.version || N != s.n_rows || E != s.n_edges) {  // a new neighbour list, halo or atoms
-    s.version = -1;  // until the fold below is complete
-    tm_fold_graph(halo, s.send_off, s.recv_off, s.n_self, s.n_peers, nlocal, nghost, E, sender, receiver,
-                  "Metal engine", s.owner, s.m_sender, s.m_system, s.m_shifts);
+    s.version = -1;  // until the graph below is complete
+    tm_take_halo(halo, s.send_off, s.recv_off, s.n_self, s.n_peers);
+    static const bool force_halo = turbomace::env_flag("TM_LAMMPS_METAL_HALO");
+    s.m_halo = !s.long_range && (s.n_self < s.n_peers || force_halo);
+    if (s.m_halo) {
+      s.m_system.assign(size_t(N), 0);
+      s.m_shifts.assign(size_t(std::max<int64_t>(E, 1)) * 3, 0.0);
+      const int64_t ns = s.send_off.back(), nr = s.recv_off.back();
+      static const int32_t none = 0;
+      State* sp = &s;
+      e.set_halo(s.send_off, ns ? halo->send_rows : &none, s.recv_off, nr ? halo->recv_rows : &none,
+                 std::max<int64_t>(chunk, 1), [sp](int kind, int64_t w, const float* sb, float* rb) {
+                   const State& st = *sp;
+                   const std::vector<int64_t>& from = kind == 0 ? st.send_off : st.recv_off;  // layout packed
+                   const std::vector<int64_t>& to = kind == 0 ? st.recv_off : st.send_off;    // layout unpacked
+                   for (int64_t p = 0; p < st.n_self; ++p)  // images of own rows: a copy
+                     std::memcpy(rb + to[size_t(p)] * w, sb + from[size_t(p)] * w,
+                                 size_t((from[size_t(p) + 1] - from[size_t(p)]) * w) * sizeof(float));
+                   if (st.n_self < st.n_peers) {  // the other ranks' rows, from the first MPI peer on
+                     if (!st.exchange) throw std::invalid_argument("ghosts owned by other ranks need an exchange");
+                     st.exchange(st.user, kind, w, int(sizeof(float)), sb + from[size_t(st.n_self)] * w,
+                                 rb + to[size_t(st.n_self)] * w);
+                   }
+                 });
+    } else {
+      e.clear_halo();
+      tm_fold_graph(halo, s.send_off, s.recv_off, s.n_self, s.n_peers, nlocal, nghost, E, sender, receiver,
+                    "Metal engine with a polar model", s.owner, s.m_sender, s.m_system, s.m_shifts);
+    }
     s.version = version;
     s.n_rows = N;
     s.n_edges = E;
+  }
+  double energy = 0.0;
+  if (s.m_halo) {  // every row, ghosts included: a rank of ghosts only still takes part in the exchanges
+    static const int32_t none_edge = 0;
+    s.m_node_e.resize(size_t(N));
+    e.compute(N, E, 1, x, species, s.m_system.data(), E ? sender : &none_edge, E ? receiver : &none_edge,
+              s.m_shifts.data(), version, true, virial != nullptr, &energy, forces, virial, s.m_node_e.data());
+    std::copy(s.m_node_e.begin(), s.m_node_e.begin() + nlocal, node_energy);
+    return;
   }
   tm_fold_shifts(s.m_sender, E, x, sender, s.m_shifts);
   std::fill(forces + 3 * nlocal, forces + 3 * N, 0.0);
@@ -376,7 +425,6 @@ void run_metal(State& s, int flags, int64_t nlocal, int64_t nghost, int64_t E, c
     if (virial) std::fill(virial, virial + 9, 0.0);
     return;
   }
-  double energy = 0.0;
   if (s.long_range) {  // a polar model (#554): the folded structure's cell, pbc, charge, spin and field
     if (!s.polar_set) throw std::invalid_argument("a polar model needs set_polar (cell, charge, spin) before compute");
     e.set_system_inputs(1, s.cell, s.pbc, &s.total_charge, &s.total_spin, s.field);
@@ -536,8 +584,8 @@ int tm_compute(void* state, int flags, int64_t nlocal, int64_t nghost, int64_t E
         break;
 #ifdef TURBOMACE_METAL
       case kMetal:
-        run_metal(s, flags, nlocal, nghost, E, x, species, sender, receiver, halo, version, node_energy, forces,
-                  virial);
+        run_metal(s, flags, nlocal, nghost, E, x, species, sender, receiver, halo, version, chunk, exchange, user,
+                  node_energy, forces, virial);
         break;
 #endif
       default: throw std::logic_error("bad engine kind");
@@ -572,7 +620,10 @@ void tm_info(void* state, tm_model_info* out) {
 #endif
     case kCpu64: out->halo_width = tm_cpu_halo_width_64(s.engine); break;
     case kCpu32: out->halo_width = tm_cpu_halo_width_32(s.engine); break;
-    default: out->halo_width = 0;  // Metal: no exchange (one rank)
+#ifdef TURBOMACE_METAL
+    case kMetal: out->halo_width = static_cast<turbomace::MetalEngine*>(s.engine)->halo_width(); break;
+#endif
+    default: out->halo_width = 0;
   }
   out->node_inputs = s.node_inputs ? 1 : 0;
   out->on_cpu = s.kind == kCpu64 || s.kind == kCpu32;

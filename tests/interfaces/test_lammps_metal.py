@@ -1,6 +1,7 @@
-"""pair_style turbomace with the Metal engine (device metal, macOS, #391): one MPI rank, fp32, the ghosts folded onto
-their owners. Against turbomace.compute on the Metal GPU and against the plugin's CPU engine (device cpu): a single
-point, NVE and NPT runs with neighbour-list rebuilds, and the device selection and its errors.
+"""pair_style turbomace with the Metal engine (device metal, macOS, #391): fp32; on one MPI rank the ghosts folded onto
+their owners, on several the engine's halo exchange through host memory (#513). Against turbomace.compute on the Metal
+GPU and against the plugin's CPU engine (device cpu): single points on 1, 2 and 4 ranks, NVE and NPT runs with
+neighbour-list rebuilds, and the device selection and its errors.
 
 Needs a Metal device, a LAMMPS with the PLUGIN package and the plugin built against the macOS
 libturbomace_lammps.dylib; skipped otherwise. Set TM_LAMMPS_PLUGIN (path of turbomaceplugin.so) and TM_LAMMPS_RUN
@@ -57,6 +58,72 @@ def test_lammps_metal_matches_turbomace(tmp_path, model_path, kind, reference):
     check_single_point(tmp_path, "metal", "fp32", model_path(kind), ranks=(1,), reference=reference)
 
 
+@pytest.mark.parametrize("kind", ["residual", "att", "plain_mace", "three_layers"])
+@pytest.mark.parametrize("reference", [("metal", "fp32"), ("cpu", "fp32")])
+def test_lammps_metal_several_ranks_match_turbomace(tmp_path, model_path, kind, reference):
+    """device metal on 2 and 4 ranks (#513): the layer features of the ghosts come from their owners through the halo
+    exchange (host-staged MPI). Energy, per-atom energies, forces and the virial pressure against turbomace.compute
+    on the Metal GPU and on the CPU, within the fp32 tolerances of the one-rank test. The 10.7 A box on 4 ranks has
+    ghosts several subdomains away and several images of one atom per rank; the attention model exchanges its sender
+    term too, and three_layers exchanges twice per pass."""
+    lammps_variant("metal")
+    out = check_single_point(tmp_path, "metal", "fp32", model_path(kind), ranks=(2, 4), reference=reference)
+    assert "on the Metal GPU (4 ranks, host-staged MPI exchange)" in out, out[-2000:]
+
+
+@pytest.mark.parametrize("kind", ["residual", "att"])
+def test_lammps_metal_halo_path_on_one_rank(tmp_path, model_path, kind, monkeypatch):
+    """TM_LAMMPS_METAL_HALO=1 takes the halo path on one rank (ghosts as rows, every peer an image of an own row:
+    host copies, no MPI) instead of the fold: the same results within fp32 rounding. Separates the engine's exchange
+    from the MPI glue."""
+    lammps_variant("metal")
+    monkeypatch.setenv("TM_LAMMPS_METAL_HALO", "1")
+    check_single_point(tmp_path, "metal", "fp32", model_path(kind), ranks=(1,), reference=("metal", "fp32"))
+
+
+@pytest.mark.parametrize("ranks,half", [(1, False), (2, False), (4, False), (2, True)])
+def test_lammps_metal_box_created_without_atoms(tmp_path, model_path, ranks, half):
+    """device metal on a box with no atoms (zero energy), then 48 atoms created in it and a second run (#513); the
+    energy equals turbomace.compute on the Metal GPU. half: the atoms in the lower half of x on 2 ranks split along x,
+    so rank 1 owns none and holds only ghosts, but still takes part in every exchange (a rank that skipped one would
+    hang its peer)."""
+    PLUGIN, RUN, _ = lammps_variant("metal")
+    from ase import Atoms
+    from turbomace import load
+
+    model = model_path()
+    atoms = lammps_structure()
+    atoms.wrap()
+    L = float(atoms.cell[0, 0])
+    sub = atoms[[k for k, p in enumerate(atoms.positions) if p[0] < 0.45 * L][:48]] if half else atoms[:48]
+    create = "".join(f"create_atoms {(1, 6, 8).index(int(z)) + 1} single {float(x)!r} {float(y)!r} {float(w)!r} "
+                     "units box\n" for z, (x, y, w) in zip(sub.numbers, sub.positions))
+    out = run_lammps(tmp_path, ranks, f"""units metal
+atom_style atomic
+boundary p p p
+atom_modify map array
+{"processors 2 1 1" if half else ""}
+region box block 0 {L!r} 0 {L!r} 0 {L!r}
+create_box 3 box
+mass * 12.0
+plugin load {PLUGIN}
+pair_style turbomace {model} precision fp32 device metal
+pair_coeff * * H C O
+thermo_style custom step pe
+thermo_modify format float %.15g
+run 0
+{create}run 0
+""", RUN)
+    rows = [r for r in (l.split() for l in out.splitlines()) if len(r) == 2 and r[0] == "0"]
+    assert len(rows) == 2 and float(rows[0][1]) == 0.0, rows
+    if half:  # "Nlocal: ave 24 max 48 min 0" of the second run
+        nlocal = [l.split() for l in out.splitlines() if l.startswith("Nlocal:")][-1]
+        assert float(nlocal[nlocal.index("min") - 1]) == 0, nlocal
+    ref = Atoms(numbers=sub.numbers, positions=sub.positions, cell=atoms.cell, pbc=True)
+    E = float(np.sum(load(model, device="metal", precision="fp32").compute(ref)["energy"]))
+    assert abs(float(rows[1][1]) - E) / len(sub) < 1e-6 * max(1.0, abs(E) / len(sub)), (rows, E)
+
+
 def _relax(tmp_path, plugin, run, model):
     """lammps_structure() relaxed at fixed box on the CPU in fp64 (relaxed.lmp). The rattled random H/C/O box is far
     from a minimum; MD started from it, or with a synthetic model without pair repulsion, loses energy conservation
@@ -68,13 +135,13 @@ write_data relaxed.lmp
 """, run)
 
 
-def _md(tmp_path, plugin, run, model, device, ensemble, steps):
-    """Run NVE or NPT from relaxed.lmp with neighbour-list rebuilds; thermo rows (step pe ke etotal press vol) and the
-    final dump."""
+def _md(tmp_path, plugin, run, model, device, ensemble, steps, ranks=1):
+    """Run NVE or NPT from relaxed.lmp with neighbour-list rebuilds on `ranks` ranks; thermo rows (step pe ke etotal
+    press vol) and the final dump."""
     fix = "fix md all nve" if ensemble == "nve" else "fix md all npt temp 300.0 300.0 0.05 iso 0.0 0.0 0.2"
     head = _header(plugin, model, f"precision fp32 device {device}").replace("read_data data.lmp",
                                                                               "read_data relaxed.lmp")
-    out = run_lammps(tmp_path, 1, head + f"""neighbor 0.3 bin
+    out = run_lammps(tmp_path, ranks, head + f"""neighbor 0.3 bin
 neigh_modify every 1 delay 0 check yes
 velocity all create 300.0 7 mom yes rot no
 timestep 0.0005
@@ -148,6 +215,32 @@ def test_lammps_metal_md_matches_cpu(tmp_path, model_path, ensemble):
     assert np.abs(forces - ref).max() < TOL_F * max(1.0, np.abs(ref).max()), np.abs(forces - ref).max()
 
 
+@pytest.mark.parametrize("ensemble", ["nve", "npt"])
+def test_lammps_metal_md_on_two_ranks(tmp_path, model_path, ensemble):
+    """150 steps with neighbour-list rebuilds (and, under NPT, a changing box) and atoms migrating between the
+    subdomains, device metal on 2 ranks against 1 rank (#513): the halo is rebuilt with every list and the runs
+    differ only by float32 rounding (the summation orders differ)."""
+    PLUGIN, RUN, _ = lammps_variant("metal")
+    model = model_path("plain_mace")
+    _relax(tmp_path, PLUGIN, RUN, model)
+    steps = 150
+    two, dump = _md(tmp_path, PLUGIN, RUN, model, "metal", ensemble, steps, ranks=2)
+    one, _ = _md(tmp_path, PLUGIN, RUN, model, "metal", ensemble, steps)
+    n_atoms = len(lammps_structure())
+    assert two.shape == one.shape and two.shape[0] == steps // 25 + 1
+    assert abs(two[0, 1] - one[0, 1]) / n_atoms < 1e-6, (two[0], one[0])
+    assert np.abs(two[:, 1] - one[:, 1]).max() / n_atoms < 2e-5, np.c_[two[:, :2], one[:, 1]]
+    if ensemble == "nve":
+        assert np.abs(two[:, 3] - two[0, 3]).max() / n_atoms < 2e-4, two[:, 3]
+    else:
+        assert np.abs(two[:, 5] - one[:, 5]).max() / one[0, 5] < 5e-5, np.c_[two[:, 5], one[:, 5]]
+    from turbomace import load
+
+    atoms, forces = _final(dump)
+    ref = np.asarray(load(model, device="metal", precision="fp32").compute(atoms)["forces"])
+    assert np.abs(forces - ref).max() < TOL_F * max(1.0, np.abs(ref).max()), np.abs(forces - ref).max()
+
+
 @pytest.mark.parametrize("keywords,expect", [
     ("precision fp32", "on the Metal GPU (one rank)"),
     ("precision fp32 device metal", "on the Metal GPU (one rank)"),
@@ -164,11 +257,11 @@ def test_lammps_metal_device_selection(tmp_path, model_path, keywords, expect):
 
 
 @pytest.mark.parametrize("keywords,ranks,expect", [
-    ("precision fp32 device metal", 2, "device metal runs on one MPI rank (2 ranks here)"),
     ("precision fp64 device metal", 1, "device metal computes in float32"),
+    ("precision fp64 device metal", 2, "device metal computes in float32"),
 ])
 def test_lammps_metal_rejects(tmp_path, model_path, keywords, ranks, expect):
-    """device metal on several ranks (the Metal engine has no exchange between ranks) or in fp64 is an error."""
+    """device metal in fp64 is an error, on any number of ranks."""
     PLUGIN, RUN, _ = lammps_variant("metal")
     _write_data(tmp_path)
     code, out = run_lammps(tmp_path, ranks, _header(PLUGIN, model_path(), keywords) + "run 0\n", RUN, check=False)
@@ -176,9 +269,13 @@ def test_lammps_metal_rejects(tmp_path, model_path, keywords, ranks, expect):
 
 
 def test_lammps_metal_auto_on_two_ranks_uses_cpu(tmp_path, model_path):
-    """device auto on two ranks runs on the CPU."""
+    """device auto on two ranks runs on the CPU (the ranks of a Mac would share its one GPU); device metal takes it."""
     PLUGIN, RUN, _ = lammps_variant("metal")
     _write_data(tmp_path)
     out = run_lammps(tmp_path, 2, _header(PLUGIN, model_path(), "precision fp32") + "run 0\n", RUN)
-    assert "on the CPU (the Metal GPU runs one rank only)" in out, out[-2000:]
+    assert "on the CPU (device auto takes the Metal GPU on one rank only; device metal runs it on several)" in out, \
+        out[-2000:]
+    assert thermo_row(out, "Step")
+    out = run_lammps(tmp_path, 2, _header(PLUGIN, model_path(), "precision fp32 device metal") + "run 0\n", RUN)
+    assert "on the Metal GPU (2 ranks, host-staged MPI exchange)" in out, out[-2000:]
     assert thermo_row(out, "Step")

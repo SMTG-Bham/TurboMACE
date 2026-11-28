@@ -24,6 +24,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <memory>
@@ -244,6 +245,22 @@ struct MetalNlState {
 
 struct MOp;
 struct MPolarHost;  // metal_polar.mm
+// The halo of a domain decomposition (MetalEngine::set_halo, #513): the caller's rows, the internal rows of the
+// current graph epoch (halo_map), and the host staging buffers of the exchange.
+struct MHalo {
+  bool on = false;
+  std::vector<int64_t> send_off, recv_off;
+  std::vector<int32_t> send_user, recv_user;
+  int64_t max_cols = 0;
+  std::function<void(int, int64_t, const float*, float*)> cb;
+  std::vector<int64_t> send_idx, recv_idx, ghost_rows;  // internal rows; ghost_rows: the distinct receive rows
+  int64_t mapped_epoch = -1, mapped_N = -1;
+  std::vector<float> sendbuf, recvbuf;
+  int exchanges = 0;  // exchanges (forward and reverse) of the last call (TM_TIMING)
+  double exchange_ms = 0.0;  // their wall time: the GPU waits (wait_ms), the callbacks (cb_ms) and the packing
+  double wait_ms = 0.0, cb_ms = 0.0;
+};
+
 
 struct MetalEngineImpl {
   id<MTLDevice> dev = nil;
@@ -323,6 +340,8 @@ struct MetalEngineImpl {
   int64_t cells_S = -1;
   std::unique_ptr<MetalNlState> nl;
   MBuf<int32_t> geo_bad;  // [0] smallest invalid edge, [1] smallest nonfinite atom of the owned geometry
+
+  MHalo halo;  // set_halo (#513)
 
   MValue& val(int id) { return values.at(size_t(id)); }
 
@@ -597,6 +616,11 @@ bool stage_owned(const MetalEngineImpl& E, int64_t N, int64_t Ne, int64_t S, int
 void adopt_host_graph(MetalEngineImpl& E, int64_t N, int64_t Ne, int64_t S, const int32_t* species,
                       const int32_t* system, const int32_t* sender, const int32_t* receiver, int64_t nl_version);
 void adopt_nodes(MetalEngineImpl& E, int64_t nl_version);
+// metal_encode.mm: the halo's internal rows for the current graph (on a new epoch or halo), and one exchange of
+// value v (reverse: its gradient) with the GPU work so far completed
+void halo_map(MetalEngineImpl& E);
+void halo_exchange(MetalEngineImpl& E, int v, bool reverse);
+std::vector<int> halo_values(const MetalEngineImpl& E, size_t op);
 // metal_device.mm
 void ensure_device_graph(MetalEngineImpl& E, int64_t N, int64_t Ne, int64_t S);
 // metal_graph.mm
