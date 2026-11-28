@@ -577,21 +577,53 @@ kernel void k_mlp_addnodes(constant long& E [[buffer(0)]], constant long& H [[bu
                            device const int* snd [[buffer(2)]], device const int* rcv [[buffer(3)]],
                            device const fp* A [[buffer(4)]], device const fp* Bn [[buffer(5)]],
                            device fp* Z [[buffer(6)]], uint gi [[thread_position_in_grid]]) {
-  const long i = long(gi);
-  if (i >= E * H) return;
-  const long e = i / H, k = i % H;
-  Z[i] += A[long(snd[e]) * H + k] + Bn[long(rcv[e]) * H + k];
+  if (long(gi) >= E * H) return;
+  const uint e = gi / uint(H), k = gi - e * uint(H);  // 32-bit: the grid position is a uint
+  Z[gi] += A[long(snd[e]) * H + k] + Bn[long(rcv[e]) * H + k];
 }
 kernel void k_mlp_out(constant long& E [[buffer(0)]], constant long& K [[buffer(1)]],
                       constant fp& r_max [[buffer(2)]], constant int& apply_cutoff [[buffer(3)]],
                       device const fp* r [[buffer(4)]], device const fp* cut [[buffer(5)]],
                       device const fp* Hl [[buffer(6)]], device fp* R [[buffer(7)]],
                       uint gi [[thread_position_in_grid]]) {
-  const long i = long(gi);
-  if (i >= E * K) return;
-  const long e = i / K;
+  if (long(gi) >= E * K) return;
+  const uint e = gi / uint(K);  // 32-bit: the grid position is a uint (64-bit division is slow)
   const fp m = r[e] < r_max ? (apply_cutoff ? 1.0f : cut[e]) : 0.0f;
-  R[i] = m * Hl[i];
+  R[gi] = m * Hl[gi];
+}
+// the lean edge MLP (#508): the cutoff mask on the last hidden layer, X [E, H] -> Y, so that the last GEMM writes
+// R = (m * H) W straight into the edge value
+kernel void k_mlp_mask(constant long& E [[buffer(0)]], constant long& H [[buffer(1)]],
+                       constant fp& r_max [[buffer(2)]], constant int& apply_cutoff [[buffer(3)]],
+                       device const fp* r [[buffer(4)]], device const fp* cut [[buffer(5)]],
+                       device const fp* X [[buffer(6)]], device fp* Y [[buffer(7)]],
+                       uint gi [[thread_position_in_grid]]) {
+  if (long(gi) >= E * H) return;
+  const uint e = gi / uint(H);
+  const fp m = r[e] < r_max ? (apply_cutoff ? 1.0f : cut[e]) : 0.0f;
+  Y[gi] = m * X[gi];
+}
+// its backward, one simdgroup per edge: G = dE/d(m H) W^T [E, H] (from the GEMM) becomes dE/dH = m G, and
+// dE/dm = sum_k H G (unmasked H) feeds dE/dr through the cutoff derivative
+kernel void k_mlp_gmask(constant long& E [[buffer(0)]], constant long& H [[buffer(1)]],
+                        constant fp& r_max [[buffer(2)]], constant int& apply_cutoff [[buffer(3)]],
+                        device const fp* r [[buffer(4)]], device const fp* cut [[buffer(5)]],
+                        device const fp* dcut [[buffer(6)]], device const fp* Hh [[buffer(7)]],
+                        device fp* G [[buffer(8)]], device fp* gr [[buffer(9)]],
+                        uint gi [[thread_position_in_grid]]) {
+  const long e = long(gi >> 5);
+  const int lane = int(gi & 31);
+  if (e >= E) return;  // uniform across the simdgroup
+  const bool on = r[e] < r_max;
+  const fp m = on ? (apply_cutoff ? 1.0f : cut[e]) : 0.0f;
+  fp acc = 0;
+  for (long k = lane; k < H; k += 32) {
+    const long i = e * H + k;
+    acc += Hh[i] * G[i];
+    G[i] = m * G[i];
+  }
+  acc = simd_tree_sum(acc);
+  if (lane == 0 && on && !apply_cutoff) gr[e] += dcut[e] * acc;
 }
 kernel void k_mlp_gout(constant long& E [[buffer(0)]], constant long& K [[buffer(1)]],
                        constant fp& r_max [[buffer(2)]], constant int& apply_cutoff [[buffer(3)]],

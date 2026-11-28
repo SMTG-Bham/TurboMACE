@@ -906,7 +906,8 @@ struct MEdgeMlp : MOp {
   std::vector<float> cst;
   int64_t nb, K;
   float r_max;
-  MBuf<float> F_, dF, cut, dcut, G, Gp, gF;
+  MBuf<float> F_, dF, cut, dcut, G, Gp, gF, HM;
+  bool lean = false;  // the last forward wrote R with one GEMM from the masked last hidden layer (#508)
   std::vector<MBuf<float>> Z, Hs;
   explicit MEdgeMlp(const Params& p) : host(p) {
     nb = host.n_basis;
@@ -947,7 +948,12 @@ struct MEdgeMlp : MOp {
     E.gemm(false, false, Ne, width[0], nb, 1.0f, at(F_), nb, at(W[0]), width[0], 0.0f, at(Z[0]), width[0]);
     E.run_1d(E.pso("k_mlp_addnodes"), Ne * width[0], L(Ne), L(width[0]), E.g.sender, E.g.receiver,
              E.val(in[1]).data, E.val(in[2]).data, Z[0]);
+    // lean (#508; TM_METAL_MLP_LEAN=0: the previous passes, A/B): with a linear last layer, R = m * (H W) =
+    // (m H) W, so the cutoff mask goes on the last hidden layer and the GEMM writes R directly: no [E, K] copy,
+    // mask pass or (backward) per-edge K-wide reduction
+    lean = Lr >= 2 && act[Lr - 1] < 0 && width[Lr - 1] == K && env_on("TM_METAL_MLP_LEAN");
     for (size_t j = 0; j < Lr; ++j) {
+      if (lean && j + 1 == Lr) break;
       const int64_t n = Ne * width[j];
       Hs[j].ensure(size_t(n));
       if (act[j] >= 0) {
@@ -955,14 +961,20 @@ struct MEdgeMlp : MOp {
       } else {  // identity: y = 1 * x
         E.run_1d(E.pso("k_act"), n, L(n), I(0), 1.0f, Z[j], Hs[j]);
       }
-      if (j + 1 < Lr) {
+      if (lean && j + 2 == Lr) {
+        HM.ensure(size_t(n));
+        E.run_1d(E.pso("k_mlp_mask"), n, L(Ne), L(width[j]), r_max, I(B.apply_cutoff), E.val(E.r_id).data, cut,
+                 Hs[j], HM);
+        E.gemm(false, false, Ne, K, width[j], 1.0f, at(HM), width[j], at(W[j + 1]), K, 0.0f, at(E.val(out).data), K);
+      } else if (j + 1 < Lr) {
         Z[j + 1].ensure(size_t(Ne * width[j + 1]));
         E.gemm(false, false, Ne, width[j + 1], width[j], 1.0f, at(Hs[j]), width[j], at(W[j + 1]), width[j + 1], 0.0f,
                at(Z[j + 1]), width[j + 1]);
       }
     }
-    E.run_1d(E.pso("k_mlp_out"), Ne * K, L(Ne), L(K), r_max, I(B.apply_cutoff), E.val(E.r_id).data, cut,
-             Hs[Lr - 1], E.val(out).data);
+    if (!lean)
+      E.run_1d(E.pso("k_mlp_out"), Ne * K, L(Ne), L(K), r_max, I(B.apply_cutoff), E.val(E.r_id).data, cut,
+               Hs[Lr - 1], E.val(out).data);
   }
   void backward(Eng& E) override {
     const int64_t Ne = E.g.E, N = E.g.N;
@@ -973,9 +985,18 @@ struct MEdgeMlp : MOp {
     for (auto w : width) maxw = std::max(maxw, w);
     G.ensure(size_t(Ne * maxw));
     Gp.ensure(size_t(Ne * maxw));
-    E.run_1d(E.pso("k_mlp_gout"), Ne, L(Ne), L(K), r_max, I(B.apply_cutoff), E.val(E.r_id).data, cut, dcut,
-             E.val(out).grad, Hs[Lr - 1], G, gr);
-    for (size_t j = Lr; j-- > 0;) {
+    size_t top = Lr;  // layers whose backward runs in the loop below
+    if (lean) {  // dE/d(m H) = dE/dR W^T, then the mask and its dE/dr (one simdgroup per edge)
+      const int64_t wh = width[Lr - 2];
+      E.gemm(false, true, Ne, wh, K, 1.0f, at(E.val(out).grad), K, at(W[Lr - 1]), K, 0.0f, at(G), wh);
+      E.run_1d(E.pso("k_mlp_gmask"), Ne * 32, L(Ne), L(wh), r_max, I(B.apply_cutoff), E.val(E.r_id).data, cut, dcut,
+               Hs[Lr - 2], G, gr);
+      top = Lr - 1;
+    } else {
+      E.run_1d(E.pso("k_mlp_gout"), Ne, L(Ne), L(K), r_max, I(B.apply_cutoff), E.val(E.r_id).data, cut, dcut,
+               E.val(out).grad, Hs[Lr - 1], G, gr);
+    }
+    for (size_t j = top; j-- > 0;) {
       if (act[j] >= 0)
         E.run_1d(E.pso("k_mlp_dact"), Ne * width[j], L(Ne * width[j]), I(act[j]), cst[j], Z[j], G);
       if (j == 0) break;

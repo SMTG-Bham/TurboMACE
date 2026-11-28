@@ -65,6 +65,22 @@ def test_metal_materialised_weight_conv_kernels_match_generic(name, variant_case
             assert np.abs(r[key] - generic[key]).max() <= 1e-5 * scale, key
 
 
+@pytest.mark.parametrize("name", ["att", "att_mixed"])
+def test_metal_lean_edge_mlp_matches_previous_passes(name, variant_cases, monkeypatch):
+    """The lean attention edge MLP (#508: the cutoff mask on the last hidden layer, the last GEMM straight into the
+    edge value) agrees with the previous passes (TM_METAL_MLP_LEAN=0) to fp32 rounding; att_mixed (no cutoff in the
+    radial basis) covers the mask's dE/dr term."""
+    for prog, o in variant_cases(name):
+        tm = load(prog, device="metal", precision="fp32")
+        lean = engine_on_oracle_graph(tm, o, version=7)
+        monkeypatch.setenv("TM_METAL_MLP_LEAN", "0")  # read at every call
+        old = engine_on_oracle_graph(tm, o, version=7)
+        monkeypatch.delenv("TM_METAL_MLP_LEAN")
+        for key in ("energy", "forces", "stress"):
+            scale = max(1.0, float(np.abs(old[key]).max()))
+            assert np.abs(lean[key] - old[key]).max() <= 1e-5 * scale, key
+
+
 def test_metal_deterministic(variant_cases):
     (prog, o), = variant_cases()
     tm = load(prog, device="metal", precision="fp32")
