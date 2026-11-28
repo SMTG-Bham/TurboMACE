@@ -359,7 +359,7 @@ Si step, switching to fp32 exact gave a force-constant error of 1.01e-2 eV/Å²,
 gave 4.60e-5 eV/Å². The small-step error therefore persists with fp32 even when the radial network
 is evaluated directly. The sampled fp32 table errors were 9.22e-8 for MP-0 and 1.10e-7 for OFF23.
 OFF23 reported coefficient rounding above the requested 1e-7 tolerance and continued using its spline.
-These finite-cell checks leave supercell convergence and Metal precision to separate measurements.
+These finite-cell checks leave supercell convergence to separate measurements; the Metal floor follows.
 
 Native and serial ASE fp32 spline gave identical corrected force constants and signed squared band
 energies at every sampled step. On one i7-14700KF thread with ASE 3.29.0, the median wall times
@@ -388,6 +388,39 @@ python -m bench.phonon_sweep --model mp0s.tmace --structure Si.xyz --supercell 2
     --delta .02 .01 .005 .002 .001 .0002 .00005 --max-batch 4 --samples 2 --out Si.json
 python -m bench.phonon_sweep --model off23s.tmace --structure CO2.xyz --supercell 1 1 1 \
     --delta .02 .005 .002 .0002 .00005 --max-batch 4 --samples 2 --out CO2.json
+```
+
+### Metal displacement sweep
+
+The same Si input and MP-0 small export were run on an M1 Max (macOS 27.2) with `--device metal`.
+The fp64 exact reference still ran on the CPU. Metal evaluates in fp32, and its
+`radial="exact"` is fp32 as well. The sampled stored-table error was 9.22e-8, as on the CPU, so the
+fp32 table rounding floor (E16) does not depend on the backend. Each entry is the maximum absolute
+force-constant difference in eV/Å² from native fp64 exact at the same displacement.
+
+| Displacement (Å) | Metal fp32 spline | Metal fp32 exact | CPU fp32 spline (above) |
+| ---: | ---: | ---: | ---: |
+| 0.02 | 1.97e-5 | 4.58e-5 | 2.48e-5 |
+| 0.01 | 8.86e-5 | 3.75e-5 | 9.68e-5 |
+| 0.005 | 1.01e-4 | 3.87e-4 | 9.01e-5 |
+| 0.002 | 2.11e-4 | 2.82e-4 | 1.95e-4 |
+| 0.001 | 3.42e-4 | 9.93e-4 | 3.84e-4 |
+| 0.0002 | 2.79e-3 | 5.08e-3 | 2.49e-3 |
+| 0.00005 | 5.29e-3 | 2.20e-2 | 6.20e-3 |
+
+Metal fp32 spline follows the CPU fp32 floor at every step. It also came closest to the finest fp64 force constants at
+0.002 Å (2.10e-4 eV/Å² against the 0.00005 Å reference), as the CPU did. The maximum same-step error in signed squared
+band energies was 7.47e-8 eV² at 0.002 Å and 2.19e-6 eV² at 0.00005 Å. Without splines, Metal's fp32 exact radial
+is no better at small steps (2.20e-2 at 0.00005 Å; the CPU in fp32 exact gave 1.01e-2). Native and serial ASE gave
+identical corrected force constants and band energies at every step. With two samples per step, the second-sample wall
+times were 19-41 ms native and 52-92 ms ASE for this 16-atom supercell, which is dispatch bound on the GPU. Process
+peak RSS was 586 MiB native and 610 MiB ASE. Reports:
+`bench/baselines/phonon-sweep-metal-2026-11-28/`.
+
+```sh
+python -m bench.phonon_sweep --model mp0s.tmace --structure Si.xyz --supercell 2 2 2 \
+    --delta .02 .01 .005 .002 .001 .0002 .00005 --max-batch 4 --samples 2 \
+    --device metal --precision fp32 --radial spline --out Si-metal-spline.json
 ```
 
 ## Auxiliary phonons with SSCHA
