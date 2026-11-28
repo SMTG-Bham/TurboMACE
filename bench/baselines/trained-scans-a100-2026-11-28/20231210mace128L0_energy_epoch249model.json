@@ -1,0 +1,418 @@
+[
+ {
+  "item": "20231210mace128L0_energy_epoch249model/Default",
+  "case": "spline energy",
+  "criterion": 1e-08,
+  "achieved": 2.492196671255442e-09,
+  "unit": "eV/atom",
+  "pass": true
+ },
+ {
+  "item": "20231210mace128L0_energy_epoch249model/Default",
+  "case": "spline forces",
+  "criterion": 2e-06,
+  "achieved": 4.4712108743238943e-07,
+  "unit": "eV/A",
+  "pass": true
+ },
+ {
+  "item": "foundation scan 20231210mace128L0_energy_epoch249model/Default dimer",
+  "case": "source directed edges just inside cutoff",
+  "criterion": null,
+  "achieved": 2.0,
+  "unit": "",
+  "pass": true
+ },
+ {
+  "item": "foundation scan 20231210mace128L0_energy_epoch249model/Default dimer",
+  "case": "source directed edges just outside cutoff",
+  "criterion": null,
+  "achieved": 0.0,
+  "unit": "",
+  "pass": true
+ },
+ {
+  "item": "foundation scan 20231210mace128L0_energy_epoch249model/Default dimer",
+  "case": "source cutoff energy difference",
+  "criterion": null,
+  "achieved": 0.0,
+  "unit": "eV",
+  "pass": true
+ },
+ {
+  "item": "foundation scan 20231210mace128L0_energy_epoch249model/Default dimer",
+  "case": "source cutoff force difference",
+  "criterion": null,
+  "achieved": 1.988442583371978e-15,
+  "unit": "eV/A",
+  "pass": true
+ },
+ {
+  "item": "foundation scan 20231210mace128L0_energy_epoch249model/Default dimer",
+  "case": "source work plus energy change",
+  "criterion": null,
+  "achieved": 0.04196767462064699,
+  "unit": "eV",
+  "pass": true
+ },
+ {
+  "item": "foundation scan 20231210mace128L0_energy_epoch249model/Default dimer",
+  "case": "cpu exact fp64 energy per atom",
+  "criterion": 1e-10,
+  "achieved": 5.773159728050814e-15,
+  "unit": "eV/atom",
+  "pass": true
+ },
+ {
+  "item": "foundation scan 20231210mace128L0_energy_epoch249model/Default dimer",
+  "case": "cpu exact fp64 forces",
+  "criterion": 1e-09,
+  "achieved": 4.973799150320701e-14,
+  "unit": "eV/A",
+  "pass": true
+ },
+ {
+  "item": "foundation scan 20231210mace128L0_energy_epoch249model/Default dimer",
+  "case": "cpu exact fp64 cutoff energy difference",
+  "criterion": null,
+  "achieved": 0.0,
+  "unit": "eV",
+  "pass": true
+ },
+ {
+  "item": "foundation scan 20231210mace128L0_energy_epoch249model/Default dimer",
+  "case": "cpu exact fp64 cutoff force difference",
+  "criterion": null,
+  "achieved": 3.2301594421540858e-15,
+  "unit": "eV/A",
+  "pass": true
+ },
+ {
+  "item": "foundation scan 20231210mace128L0_energy_epoch249model/Default dimer",
+  "case": "cpu exact fp64 work plus energy change",
+  "criterion": null,
+  "achieved": 0.041967674620643436,
+  "unit": "eV",
+  "pass": true
+ },
+ {
+  "item": "foundation scan 20231210mace128L0_energy_epoch249model/Default dimer",
+  "case": "cpu spline fp64 energy per atom",
+  "criterion": 1e-07,
+  "achieved": 1.0236722580714286e-09,
+  "unit": "eV/atom",
+  "pass": true
+ },
+ {
+  "item": "foundation scan 20231210mace128L0_energy_epoch249model/Default dimer",
+  "case": "cpu spline fp64 forces",
+  "criterion": 1e-05,
+  "achieved": 3.6010611528802805e-07,
+  "unit": "eV/A",
+  "pass": true
+ },
+ {
+  "item": "foundation scan 20231210mace128L0_energy_epoch249model/Default dimer",
+  "case": "cpu spline fp64 cutoff energy difference",
+  "criterion": null,
+  "achieved": 1.1546319456101628e-14,
+  "unit": "eV",
+  "pass": true
+ },
+ {
+  "item": "foundation scan 20231210mace128L0_energy_epoch249model/Default dimer",
+  "case": "cpu spline fp64 cutoff force difference",
+  "criterion": null,
+  "achieved": 1.969759794073852e-10,
+  "unit": "eV/A",
+  "pass": true
+ },
+ {
+  "item": "foundation scan 20231210mace128L0_energy_epoch249model/Default dimer",
+  "case": "cpu spline fp64 work plus energy change",
+  "criterion": null,
+  "achieved": 0.0419676621556091,
+  "unit": "eV",
+  "pass": true
+ },
+ {
+  "item": "foundation scan 20231210mace128L0_energy_epoch249model/Default dimer",
+  "case": "cuda exact fp64 energy per atom",
+  "criterion": 1e-10,
+  "achieved": 4.884981308350689e-15,
+  "unit": "eV/atom",
+  "pass": true
+ },
+ {
+  "item": "foundation scan 20231210mace128L0_energy_epoch249model/Default dimer",
+  "case": "cuda exact fp64 forces",
+  "criterion": 1e-09,
+  "achieved": 5.3290705182007514e-14,
+  "unit": "eV/A",
+  "pass": true
+ },
+ {
+  "item": "foundation scan 20231210mace128L0_energy_epoch249model/Default dimer",
+  "case": "cuda exact fp64 cutoff energy difference",
+  "criterion": null,
+  "achieved": 0.0,
+  "unit": "eV",
+  "pass": true
+ },
+ {
+  "item": "foundation scan 20231210mace128L0_energy_epoch249model/Default dimer",
+  "case": "cuda exact fp64 cutoff force difference",
+  "criterion": null,
+  "achieved": 3.230159442154087e-15,
+  "unit": "eV/A",
+  "pass": true
+ },
+ {
+  "item": "foundation scan 20231210mace128L0_energy_epoch249model/Default dimer",
+  "case": "cuda exact fp64 work plus energy change",
+  "criterion": null,
+  "achieved": 0.041967674620654094,
+  "unit": "eV",
+  "pass": true
+ },
+ {
+  "item": "foundation scan 20231210mace128L0_energy_epoch249model/Default dimer",
+  "case": "cuda spline fp64 energy per atom",
+  "criterion": 1e-07,
+  "achieved": 1.0237750647235089e-09,
+  "unit": "eV/atom",
+  "pass": true
+ },
+ {
+  "item": "foundation scan 20231210mace128L0_energy_epoch249model/Default dimer",
+  "case": "cuda spline fp64 forces",
+  "criterion": 1e-05,
+  "achieved": 3.601128582553237e-07,
+  "unit": "eV/A",
+  "pass": true
+ },
+ {
+  "item": "foundation scan 20231210mace128L0_energy_epoch249model/Default dimer",
+  "case": "cuda spline fp64 cutoff energy difference",
+  "criterion": null,
+  "achieved": 0.0,
+  "unit": "eV",
+  "pass": true
+ },
+ {
+  "item": "foundation scan 20231210mace128L0_energy_epoch249model/Default dimer",
+  "case": "cuda spline fp64 cutoff force difference",
+  "criterion": null,
+  "achieved": 1.957147175397585e-10,
+  "unit": "eV/A",
+  "pass": true
+ },
+ {
+  "item": "foundation scan 20231210mace128L0_energy_epoch249model/Default dimer",
+  "case": "cuda spline fp64 work plus energy change",
+  "criterion": null,
+  "achieved": 0.04196766203357161,
+  "unit": "eV",
+  "pass": true
+ },
+ {
+  "item": "foundation scan 20231210mace128L0_energy_epoch249model/Default crowded",
+  "case": "source directed edges just inside cutoff",
+  "criterion": null,
+  "achieved": 12.0,
+  "unit": "",
+  "pass": true
+ },
+ {
+  "item": "foundation scan 20231210mace128L0_energy_epoch249model/Default crowded",
+  "case": "source directed edges just outside cutoff",
+  "criterion": null,
+  "achieved": 10.0,
+  "unit": "",
+  "pass": true
+ },
+ {
+  "item": "foundation scan 20231210mace128L0_energy_epoch249model/Default crowded",
+  "case": "source cutoff energy difference",
+  "criterion": null,
+  "achieved": 4.5701973263589935e-06,
+  "unit": "eV",
+  "pass": true
+ },
+ {
+  "item": "foundation scan 20231210mace128L0_energy_epoch249model/Default crowded",
+  "case": "source cutoff force difference",
+  "criterion": null,
+  "achieved": 3.635700398518793e-06,
+  "unit": "eV/A",
+  "pass": true
+ },
+ {
+  "item": "foundation scan 20231210mace128L0_energy_epoch249model/Default crowded",
+  "case": "source work plus energy change",
+  "criterion": null,
+  "achieved": 0.05789955243932976,
+  "unit": "eV",
+  "pass": true
+ },
+ {
+  "item": "foundation scan 20231210mace128L0_energy_epoch249model/Default crowded",
+  "case": "cpu exact fp64 energy per atom",
+  "criterion": 1e-10,
+  "achieved": 7.216449660063518e-15,
+  "unit": "eV/atom",
+  "pass": true
+ },
+ {
+  "item": "foundation scan 20231210mace128L0_energy_epoch249model/Default crowded",
+  "case": "cpu exact fp64 forces",
+  "criterion": 1e-09,
+  "achieved": 8.526512829121202e-14,
+  "unit": "eV/A",
+  "pass": true
+ },
+ {
+  "item": "foundation scan 20231210mace128L0_energy_epoch249model/Default crowded",
+  "case": "cpu exact fp64 cutoff energy difference",
+  "criterion": null,
+  "achieved": 4.57019732813535e-06,
+  "unit": "eV",
+  "pass": true
+ },
+ {
+  "item": "foundation scan 20231210mace128L0_energy_epoch249model/Default crowded",
+  "case": "cpu exact fp64 cutoff force difference",
+  "criterion": null,
+  "achieved": 3.635700400739239e-06,
+  "unit": "eV/A",
+  "pass": true
+ },
+ {
+  "item": "foundation scan 20231210mace128L0_energy_epoch249model/Default crowded",
+  "case": "cpu exact fp64 work plus energy change",
+  "criterion": null,
+  "achieved": 0.057899552439322655,
+  "unit": "eV",
+  "pass": true
+ },
+ {
+  "item": "foundation scan 20231210mace128L0_energy_epoch249model/Default crowded",
+  "case": "cpu spline fp64 energy per atom",
+  "criterion": 1e-07,
+  "achieved": 5.345834885872591e-10,
+  "unit": "eV/atom",
+  "pass": true
+ },
+ {
+  "item": "foundation scan 20231210mace128L0_energy_epoch249model/Default crowded",
+  "case": "cpu spline fp64 forces",
+  "criterion": 1e-05,
+  "achieved": 3.6348185616930095e-07,
+  "unit": "eV/A",
+  "pass": true
+ },
+ {
+  "item": "foundation scan 20231210mace128L0_energy_epoch249model/Default crowded",
+  "case": "cpu spline fp64 cutoff energy difference",
+  "criterion": null,
+  "achieved": 4.570197335240778e-06,
+  "unit": "eV",
+  "pass": true
+ },
+ {
+  "item": "foundation scan 20231210mace128L0_energy_epoch249model/Default crowded",
+  "case": "cpu spline fp64 cutoff force difference",
+  "criterion": null,
+  "achieved": 3.635499082221827e-06,
+  "unit": "eV/A",
+  "pass": true
+ },
+ {
+  "item": "foundation scan 20231210mace128L0_energy_epoch249model/Default crowded",
+  "case": "cpu spline fp64 work plus energy change",
+  "criterion": null,
+  "achieved": 0.05789950789198617,
+  "unit": "eV",
+  "pass": true
+ },
+ {
+  "item": "foundation scan 20231210mace128L0_energy_epoch249model/Default crowded",
+  "case": "cuda exact fp64 energy per atom",
+  "criterion": 1e-10,
+  "achieved": 7.549516567451064e-15,
+  "unit": "eV/atom",
+  "pass": true
+ },
+ {
+  "item": "foundation scan 20231210mace128L0_energy_epoch249model/Default crowded",
+  "case": "cuda exact fp64 forces",
+  "criterion": 1e-09,
+  "achieved": 7.105427357601002e-14,
+  "unit": "eV/A",
+  "pass": true
+ },
+ {
+  "item": "foundation scan 20231210mace128L0_energy_epoch249model/Default crowded",
+  "case": "cuda exact fp64 cutoff energy difference",
+  "criterion": null,
+  "achieved": 4.570197324582637e-06,
+  "unit": "eV",
+  "pass": true
+ },
+ {
+  "item": "foundation scan 20231210mace128L0_energy_epoch249model/Default crowded",
+  "case": "cuda exact fp64 cutoff force difference",
+  "criterion": null,
+  "achieved": 3.6357003994069714e-06,
+  "unit": "eV/A",
+  "pass": true
+ },
+ {
+  "item": "foundation scan 20231210mace128L0_energy_epoch249model/Default crowded",
+  "case": "cuda exact fp64 work plus energy change",
+  "criterion": null,
+  "achieved": 0.05789955243932532,
+  "unit": "eV",
+  "pass": true
+ },
+ {
+  "item": "foundation scan 20231210mace128L0_energy_epoch249model/Default crowded",
+  "case": "cuda spline fp64 energy per atom",
+  "criterion": 1e-07,
+  "achieved": 5.343805398183576e-10,
+  "unit": "eV/atom",
+  "pass": true
+ },
+ {
+  "item": "foundation scan 20231210mace128L0_energy_epoch249model/Default crowded",
+  "case": "cuda spline fp64 forces",
+  "criterion": 1e-05,
+  "achieved": 3.6299890560087533e-07,
+  "unit": "eV/A",
+  "pass": true
+ },
+ {
+  "item": "foundation scan 20231210mace128L0_energy_epoch249model/Default crowded",
+  "case": "cuda spline fp64 cutoff energy difference",
+  "criterion": null,
+  "achieved": 4.57019732280628e-06,
+  "unit": "eV",
+  "pass": true
+ },
+ {
+  "item": "foundation scan 20231210mace128L0_energy_epoch249model/Default crowded",
+  "case": "cuda spline fp64 cutoff force difference",
+  "criterion": null,
+  "achieved": 3.635500049448126e-06,
+  "unit": "eV/A",
+  "pass": true
+ },
+ {
+  "item": "foundation scan 20231210mace128L0_energy_epoch249model/Default crowded",
+  "case": "cuda spline fp64 work plus energy change",
+  "criterion": null,
+  "achieved": 0.05789950789281484,
+  "unit": "eV",
+  "pass": true
+ }
+]

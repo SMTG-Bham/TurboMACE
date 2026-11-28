@@ -139,6 +139,23 @@ mace-torch neighbour graph. The absolute energy difference was 2.49e-9 eV/atom a
 force-component difference was 4.47e-7 eV/Å. Reproduce it with the same checkpoint and
 `tests/qualification/test_q1_parity.py::test_spline_on_a_foundation_model`.
 
+On 28 November 2026 the CUDA rows ran on an A100-PCIE-40GB (ASU Phoenix, `ls_dev` at `18d8bd9f`, CUDA 12.6). The
+scans were the same, and the directed edge counts from the CUDA neighbour search matched mace-torch at every
+separation. In the same job, the CPU rows reproduced the table above: spline to the digits shown, exact within
+summation order (up to 7.22e-15 eV/atom and 8.53e-14 eV/Å). The MACE-OFF23 small file used there has another
+SHA-256 (`73fe8a8eeb30`) but gave the same spline and exact errors as `165cce4cfec5` within summation order.
+
+| Trained checkpoint | Radial mode | Energy (eV/atom) | Force component (eV/Å) |
+| --- | --- | ---: | ---: |
+| MACE-MP-0 small (`2ddb079cee0e`) | CUDA exact | 7.55e-15 | 7.11e-14 |
+| MACE-MP-0 small | CUDA spline | 1.02e-9 | 3.63e-7 |
+| MACE-OFF23 small (`73fe8a8eeb30`) | CUDA exact | 2.27e-13 | 2.66e-14 |
+| MACE-OFF23 small | CUDA spline | 2.02e-10 | 8.45e-7 |
+| MACE-MP-0 medium (`01bfe2210013`) | CUDA exact | 3.66e-15 | 7.11e-14 |
+| MACE-MP-0 medium | CUDA spline | 9.30e-10 | 3.65e-7 |
+| MACE-MP-0 medium | CPU exact | 5.88e-15 | 9.24e-14 |
+| MACE-MP-0 medium | CPU spline | 9.30e-10 | 3.65e-7 |
+
 Earlier trained-model measurements (absolute; E per atom), not worst-case guarantees; the newer ARCHER2 exceptions are recorded above:
 
 | Setting | Energy (eV/atom) | Forces (eV/Å) | Stress (eV/Å³) | Source of the difference |
