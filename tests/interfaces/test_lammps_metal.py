@@ -81,6 +81,44 @@ def test_lammps_metal_halo_path_on_one_rank(tmp_path, model_path, kind, monkeypa
     check_single_point(tmp_path, "metal", "fp32", model_path(kind), ranks=(1,), reference=("metal", "fp32"))
 
 
+@pytest.mark.parametrize("ranks", [1, 2, 4])
+def test_lammps_metal_box_created_without_atoms(tmp_path, model_path, ranks):
+    """device metal on a box with no atoms (zero energy), then 48 atoms created in it and a second run (#513): on
+    2 and 4 ranks some ranks own few or no atoms and hold only ghosts, but still take part in every exchange; the
+    energy equals turbomace.compute on the Metal GPU."""
+    PLUGIN, RUN, _ = lammps_variant("metal")
+    from ase import Atoms
+    from turbomace import load
+
+    model = model_path()
+    atoms = lammps_structure()
+    atoms.wrap()
+    sub = atoms[:48]
+    L = float(atoms.cell[0, 0])
+    create = "".join(f"create_atoms {(1, 6, 8).index(int(z)) + 1} single {float(x)!r} {float(y)!r} {float(w)!r} "
+                     "units box\n" for z, (x, y, w) in zip(sub.numbers, sub.positions))
+    out = run_lammps(tmp_path, ranks, f"""units metal
+atom_style atomic
+boundary p p p
+atom_modify map array
+region box block 0 {L!r} 0 {L!r} 0 {L!r}
+create_box 3 box
+mass * 12.0
+plugin load {PLUGIN}
+pair_style turbomace {model} precision fp32 device metal
+pair_coeff * * H C O
+thermo_style custom step pe
+thermo_modify format float %.15g
+run 0
+{create}run 0
+""", RUN)
+    rows = [r for r in (l.split() for l in out.splitlines()) if len(r) == 2 and r[0] == "0"]
+    assert len(rows) == 2 and float(rows[0][1]) == 0.0, rows
+    ref = Atoms(numbers=sub.numbers, positions=sub.positions, cell=atoms.cell, pbc=True)
+    E = float(np.sum(load(model, device="metal", precision="fp32").compute(ref)["energy"]))
+    assert abs(float(rows[1][1]) - E) / len(sub) < 1e-6 * max(1.0, abs(E) / len(sub)), (rows, E)
+
+
 def _relax(tmp_path, plugin, run, model):
     """lammps_structure() relaxed at fixed box on the CPU in fp64 (relaxed.lmp). The rattled random H/C/O box is far
     from a minimum; MD started from it, or with a synthetic model without pair repulsion, loses energy conservation
