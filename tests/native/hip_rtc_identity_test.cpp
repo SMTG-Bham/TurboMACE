@@ -40,8 +40,12 @@ int main(int argc,char** argv) {
   const auto unrelated_path=std::filesystem::canonical(argv[4]).string();
   assert(std::none_of(after.files.begin(),after.files.end(),[&](const auto& file){return file.path==unrelated_path;}));
   assert(after.fingerprints.dependencies==before.fingerprints.dependencies);
+  // The dynamic loader, by its canonical file: ld-linux-x86-64.so.2 (glibc 2.34 and later), or before glibc 2.34
+  // the ld-<version>.so that the ld-linux name links to (ld-2.28.so on Rocky 8).
   assert(std::any_of(after.files.begin(),after.files.end(),[](const auto& file){
-    return file.path.find("ld-linux")!=std::string::npos;}));
+    const auto name=std::filesystem::path(file.path).filename().string();
+    return name.find("ld-linux")!=std::string::npos ||
+           (name.rfind("ld-",0)==0 && name.size()>6 && name.compare(name.size()-3,3,".so")==0);}));
   dlclose(unrelated);
   std::cout<<"provider ownership, needed closure, unrelated-library exclusion, extra input mutation and failure contracts passed\n";
 }

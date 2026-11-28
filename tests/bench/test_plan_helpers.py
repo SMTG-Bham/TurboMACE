@@ -86,7 +86,9 @@ def test_drivers_preserve_last_record_versus_all_records(monkeypatch):
     assert seen[0]["TM_PROFILE"] == "1" and seen[0]["TM_GRAPH"] == "1"
 
 
-def test_cluster_fetch_skips_existing_and_keeps_failure_nonfatal(tmp_path):
+def test_cluster_fetch_skips_existing_and_fails_without_a_partial_file(tmp_path):
+    """A checkpoint that exists is not fetched again. A failed fetch fails the call (the cluster jobs stop at it, #496:
+    tests/bench/test_cluster_comparison_jobs.py) and publishes no file."""
     helper = Path(__file__).resolve().parents[2] / "scripts/cluster/fetch_model.sh"
     existing = tmp_path / "existing.model"
     existing.touch()
@@ -96,4 +98,5 @@ def test_cluster_fetch_skips_existing_and_keeps_failure_nonfatal(tmp_path):
     assert result.returncode == 0 and result.stdout == result.stderr == ""
     result = subprocess.run(["bash", "-c", script, "bash", str(helper), str(tmp_path / "missing.model")],
                             capture_output=True, text=True)
-    assert result.returncode == 0 and result.stdout == "could not fetch medium\n" and result.stderr == "called\n"
+    assert result.returncode != 0 and result.stdout == "" and result.stderr == "called\n"
+    assert not (tmp_path / "missing.model").exists()

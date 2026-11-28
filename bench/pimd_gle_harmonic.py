@@ -15,14 +15,15 @@ from turbomace.pimd.rpmd import C_CM_PER_FS
 
 
 def harmonic(bath, wavenumber, dt_fs):
-    """Bead-mean position variance and K_cv relative to the quantum oscillator, OBABO."""
+    """Bead-mean position variance and K_cv relative to the quantum oscillator, OBABO (at one bead, a quantum
+    thermostat, the momentum variance instead of K_cv)."""
     P, dim, _ = bath.A.shape
     kt = bath.temperature * units.kB
     dt = dt_fs * units.fs
     w = 2 * np.pi * C_CM_PER_FS * wavenumber / units.fs
     springs = frequencies(P) * P * kt / units.hbar
     drift, noise = bath.propagator(dt_fs / 2)
-    variances = []
+    variances, momentum = [], None
     for spring, A, B in zip(springs, drift, noise):
         I = np.eye(dim + 1)  # one mass-weighted coordinate, its momentum and auxiliaries
         kick = I.copy()
@@ -40,9 +41,13 @@ def harmonic(bath, wavenumber, dt_fs):
             raise ValueError("no stable stationary covariance at this timestep")
         stationary = solve_discrete_lyapunov(step, right @ cov @ right.T + cov)
         variances.append(stationary[0, 0])
+        if momentum is None:
+            momentum = stationary[1, 1]  # the centroid's (at P = 1 the physical) momentum variance
     q2 = np.mean(variances)
     kinetic = kt / 2 + w**2 * sum(variances[1:]) / (2 * P)
     q2_quantum = units.hbar / (2 * w * np.tanh(units.hbar * w / (2 * kt)))
+    if P == 1:  # a quantum thermostat: the kinetic energy comes from the momenta, as w^2 <q^2> in these units
+        return q2 / q2_quantum, momentum / (w**2 * q2_quantum)
     return q2 / q2_quantum, kinetic / (0.5 * w**2 * q2_quantum)
 
 
@@ -54,7 +59,7 @@ if __name__ == "__main__":
     p.add_argument("--frequencies", type=float, nargs="+", default=[100, 500, 1000, 2000, 3600])
     args = p.parse_args()
     fit = PIGLET.from_xml(args.fit, temperature=args.temperature)
-    print("wavenumber_cm-1 q2/exact K_cv/exact")
+    print("wavenumber_cm-1 q2/exact " + ("p2/exact" if fit.A.shape[0] == 1 else "K_cv/exact"))
     for wn in args.frequencies:
         q2, k = harmonic(fit, wn, args.timestep)
         print(f"{wn:g} {q2:.6f} {k:.6f}")

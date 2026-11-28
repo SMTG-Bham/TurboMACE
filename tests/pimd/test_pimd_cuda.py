@@ -332,3 +332,84 @@ def test_cuda_fix_com_follows_the_cpu_engine(synthetic):
         np.testing.assert_allclose(com, np.broadcast_to(w.get_center_of_mass(), com.shape), atol=1e-10)
         np.testing.assert_allclose(b.beads, a.beads, rtol=0, atol=1e-8)
         np.testing.assert_allclose(b.log["kinetic_cv"], a.log["kinetic_cv"], rtol=1e-7)
+
+
+def test_two_devices_follow_one_device_and_restart(synthetic, tmp_path):
+    """Walkers split over two physical CUDA devices (#67) follow the same walkers on one device, keep their
+    structure IDs, and resume from the per-device checkpoints exactly as an uninterrupted two-device run."""
+    from turbomace import load
+    from turbomace.multi_gpu import MultiGPU
+
+    if torch.cuda.device_count() < 2:
+        pytest.skip("needs two CUDA devices")
+    from turbomace._testing import bulk_structures
+
+    walkers = [*_walkers(), *bulk_structures(8, 2, (1, 6, 8), seed=7)]
+    ids = [40 + 3 * k for k in range(len(walkers))]
+    kw = dict(beads=4, temperature=[300.0, 250.0, 320.0, 280.0], timestep=0.25, steps=20, seed=6, log_interval=5,
+              trajectory_interval=10, init="free", structure_ids=ids, bias=DistanceRestraint(0, 1, 1.5, 2.0))
+    one = pimd(walkers, load(synthetic, device="cuda:0"), **kw)
+    pool = MultiGPU.load(synthetic, devices=["cuda:0", "cuda:1"])
+    two, stats = pimd(walkers, pool, return_stats=True, **kw)
+    assert set(stats) == {"cuda:0", "cuda:1"}
+    for i, (a, b) in enumerate(zip(one, two)):
+        assert b.structure_id == ids[i]
+        # another batch composition per device: GEMM rounding only (fp64)
+        np.testing.assert_allclose(b.beads, a.beads, rtol=0, atol=1e-9)
+        np.testing.assert_allclose(b.log["kinetic_cv"], a.log["kinetic_cv"], rtol=1e-8)
+    pool.pimd(walkers, checkpoint_dir=tmp_path, **dict(kw, steps=10))
+    assert (tmp_path / "cuda_0" / "latest").exists() and (tmp_path / "cuda_1" / "latest").exists()
+    again, s2 = pool.pimd(walkers, checkpoint_dir=tmp_path, return_stats=True, **kw)
+    assert {s.restarted_from for s in s2.values()} == {10}
+    for a, b in zip(two, again):
+        np.testing.assert_array_equal(b.beads, a.beads)
+        np.testing.assert_array_equal(b.trajectory, a.trajectory)
+
+
+class _FailsWalker:
+    """A CUDA model whose systems with ``atoms`` atoms get a NaN energy from call ``after`` on: one walker of a batch
+    fails after the half steps have been captured as CUDA graphs."""
+
+    def __init__(self, inner, atoms, after):
+        self.inner, self.atoms, self.after, self.calls = inner, atoms, after, 0
+
+    def __getattr__(self, name):
+        return getattr(self.inner, name)
+
+    def compute_torch(self, positions, species, system, *a, **kw):
+        out = self.inner.compute_torch(positions, species, system, *a, **kw)
+        self.calls += 1
+        if self.calls >= self.after:
+            counts = torch.bincount(system.long(), minlength=out["energy"].shape[0])
+            out["energy"] = torch.where(counts == self.atoms, float("nan"), out["energy"])
+        return out
+
+
+def test_cuda_dropped_walker_recaptures_the_step_graphs(synthetic, monkeypatch):
+    """A walker that fails after the half-step graphs were captured is dropped and the others continue in new
+    graphs (#67): the rebind destroys every graph, so the next capture needs a fresh memory pool (torch asserts
+    ``use_count > 0`` on the old one). The survivors follow the run without the failing walker, which stops at the
+    failure."""
+    from ase.build import molecule
+
+    from turbomace import load
+    from turbomace._testing import bulk_structures
+
+    walkers = [bulk_structures(8, 1, (1, 6, 8), seed=5)[0], molecule("CH3OH"),
+               bulk_structures(64, 1, (1, 6, 8), seed=6)[0]]
+    assert len({len(w) for w in walkers}) == 3
+    kw = dict(beads=4, temperature=300.0, timestep=0.25, steps=12, seed=3, log_interval=4, init="free",
+              structure_ids=[0, 1, 2])
+    model = load(synthetic, device="cuda")
+    for sync in ("1", None):  # single checked steps, then the default speculative chunks
+        if sync:
+            monkeypatch.setenv("TM_PIMD_SYNC", sync)
+        else:
+            monkeypatch.delenv("TM_PIMD_SYNC", raising=False)
+        runs = pimd(walkers, _FailsWalker(model, len(walkers[1]), after=4), **kw)
+        assert [r.failed for r in runs] == [False, True, False]
+        assert runs[0].steps == runs[2].steps == 12 and runs[1].steps < 12
+        alone = pimd([walkers[0], walkers[2]], model, **dict(kw, structure_ids=[0, 2]))
+        for a, b in zip(alone, (runs[0], runs[2])):
+            # another batch composition before the drop: GEMM rounding only (fp64)
+            np.testing.assert_allclose(b.beads, a.beads, rtol=0, atol=1e-9)

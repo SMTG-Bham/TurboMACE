@@ -1,0 +1,19 @@
+pcg056
+0, NVIDIA A100-PCIE-40GB, 40960 MiB
+1, NVIDIA A100-PCIE-40GB, 40960 MiB
+......                                                                   [100%]
+6 passed, 6 deselected in 20.90s
+/scratch/lslocomb/TurboMACE/python/turbomace/_hip_backend.py:66: TurboMACEWarning: radial spline stored-table sampled error 1.1e-07 exceeds spline_tol 1e-07 with float32 coefficients. The tables remain in use; coefficient rounding is included in this diagnostic but does not drive grid refinement. Use exact radial mode on CPU or FP64 coefficients for a lower rounding floor.
+  return method(model, *args, **kwargs)
+32 H2O x 32 beads x 1 walkers: 1 GPU 3.86 ms/step, 2 GPUs 3.86 ms/step, speed-up 1.00 (efficiency 0.50), max |dK_cv|/K_cv 0.0e+00
+32 H2O x 32 beads x 2 walkers: 1 GPU 6.14 ms/step, 2 GPUs 4.02 ms/step, speed-up 1.53 (efficiency 0.76), max |dK_cv|/K_cv 9.7e-11
+32 H2O x 32 beads x 4 walkers: 1 GPU 11.07 ms/step, 2 GPUs 6.26 ms/step, speed-up 1.77 (efficiency 0.88), max |dK_cv|/K_cv 6.3e-10
+32 H2O x 32 beads x 8 walkers: 1 GPU 20.70 ms/step, 2 GPUs 11.30 ms/step, speed-up 1.83 (efficiency 0.92), max |dK_cv|/K_cv 5.1e-10
+64 H2O x 32 beads x 1 walkers: 1 GPU 5.61 ms/step, 2 GPUs 5.58 ms/step, speed-up 1.00 (efficiency 0.50), max |dK_cv|/K_cv 0.0e+00
+64 H2O x 32 beads x 2 walkers: 1 GPU 9.99 ms/step, 2 GPUs 5.65 ms/step, speed-up 1.77 (efficiency 0.88), max |dK_cv|/K_cv 1.8e-16
+64 H2O x 32 beads x 4 walkers: 1 GPU 18.12 ms/step, 2 GPUs 10.04 ms/step, speed-up 1.81 (efficiency 0.90), max |dK_cv|/K_cv 3.6e-16
+64 H2O x 32 beads x 8 walkers: 1 GPU 34.84 ms/step, 2 GPUs 18.20 ms/step, speed-up 1.91 (efficiency 0.96), max |dK_cv|/K_cv 5.4e-16
+128 H2O x 32 beads x 1 walkers: 1 GPU 11.73 ms/step, 2 GPUs 11.76 ms/step, speed-up 1.00 (efficiency 0.50), max |dK_cv|/K_cv 0.0e+00
+128 H2O x 32 beads x 2 walkers: 1 GPU 21.47 ms/step, 2 GPUs 11.81 ms/step, speed-up 1.82 (efficiency 0.91), max |dK_cv|/K_cv 7.9e-10
+128 H2O x 32 beads x 4 walkers: 1 GPU 40.91 ms/step, 2 GPUs 21.30 ms/step, speed-up 1.92 (efficiency 0.96), max |dK_cv|/K_cv 4.6e-10
+128 H2O x 32 beads x 8 walkers: 1 GPU 80.21 ms/step, 2 GPUs 40.97 ms/step, speed-up 1.96 (efficiency 0.98), max |dK_cv|/K_cv 5.2e-10

@@ -75,6 +75,7 @@ def test_hip_worker_uses_synchronous_host_boundary_and_native_memory(monkeypatch
     # This fake only verifies orchestration. It executes no numerical inference.
     class HostModel:
         r_max = 2.0
+        is_polar = False  # bench.suite asks for stress only where the model can give it (#552)
         spline_error = {}
         engine = SimpleNamespace(memory_report=lambda: {"node_values": 64, "value 1": 64, "n_nodes": 2})
 

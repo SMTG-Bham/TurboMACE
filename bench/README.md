@@ -38,6 +38,10 @@ offset rebuild savings, so compare full-step time before enabling the option. Se
 Run `python -m pytest -q tests/qualification/test_torchsim_skin.py -m cuda` to check NPT and variable-cell
 relaxation with forced autobatching. Set `TM_TORCHSIM_QUAL_STEPS` to extend the six-step CUDA cases. On CPU
 the same tests check the cached forces and configurational pressure against a freshly built graph at every step.
+`TM_TORCHSIM_QUAL_MODEL=<trained water .tmace>` adds the same check with a trained model on water boxes of 27, 27
+(strained) and 64 molecules, regrouped by the autobatchers (default 200 steps). On an A100-PCIE-40GB with
+MACE-OFF23 small (fp64, exact radial), both the bundled-model and the trained-model cases passed at 1000 NPT and
+cell-filter steps (#492).
 
 For HIP topology-upload #218, the initial measured pair and strict124 pass. The minimal candidate-before-baseline warmed graph/ASE confirmation also passes; compare the merged #271 source against the exact changed HostEngine on one otherwise idle MI210. Record small/medium graph, full compute and ASE timing; profile neighbor construction, validation, graph work, H2D, inference and readback separately. Count copies and report device-owned/Torch/host memory scopes; verify version/geometry/features/output/error/path transitions. Keep raw reports ignored, and retain only changes with measured whole-call benefit and the unchanged 3% gate.
 
@@ -110,6 +114,26 @@ python -m bench.pimd --model ~/.cache/mace/MACE-OFF23_small.tmace --device cuda 
 
 The table in `docs/performance.md` uses `--skin 1.0` (the driver's default) and a second run with `--plumed`
 (`--molecules 32`).
+
+`bench/piglet_xml.py` writes a PIGLET (or, with `--quantum`, a single-bead quantum-thermostat) i-PI section from
+the GLE4MD library files with the GLE4MD generator's scaling; `bench/pimd_gle_harmonic.py` checks a fit's exact
+finite-timestep harmonic fluctuations (for one bead, the momentum variance in place of `K_cv`), and
+`bench/qt_gle_water.py` runs the single-bead quantum thermostat in `turbomace.md` on the water box of a saved
+`examples/pimd/eco_water.py` report and compares its energies with that report's path-integral reference (#135).
+
+`bench/pimd_multi_gpu.py` runs `W` independent water walkers on `cuda:0` and then on a `MultiGPU` pool of every
+visible device (#67), best of `--repeat` runs after a warm-up on every device. It reports ms/step, walker-steps/s,
+the speed-up and parallel efficiency, GPU-hours per walker-nanosecond and each device's memory, and checks that
+the per-walker centroid-virial kinetic energies of the two runs agree. Boxes whose random orientations run away in
+the warm-up are skipped, so the timed work is the same on both sides.
+
+```bash
+python -m bench.pimd_multi_gpu --model ~/.cache/mace/MACE-OFF23_small.tmace --precision fp32 \
+    --molecules 32 64 128 --beads 32 --walkers 1 2 4 8 --steps 200 --output bench/results/pimd-multi-gpu.json
+```
+
+The two-A100 run is archived in `baselines/pimd-multi-gpu-a100-40gb-2026-11-27/` and summarised in
+`docs/guide/multi-gpu.md`.
 
 `bench/pimd_ipi.py` measures the same path integral driven by i-PI, with `turbomace-ipi` clients on the GPU or
 the CPU, against `turbomace.pimd` with 1 to `W` walkers, on the same machine and in the same job (#368). i-PI is a

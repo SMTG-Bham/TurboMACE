@@ -189,8 +189,9 @@ FEATURES = (
          label="Second derivatives through `torch_op.energy` (`create_graph=True`, Hessians)", cells=dict(
              cpu=_c("partial", "served by the training path (slow) for `radial=\"exact\"` fp64 models; `RuntimeError` "
                                "for the default spline radial", ("probe", "create_graph_rejected")),
-             cuda=_c("no", "`RuntimeError`", _src("python/turbomace/torch_op.py",
-                                                  "supports only first-order derivatives")),
+             cuda=_c("partial", "served by the training path on the model's GPU for `radial=\"exact\"` fp64 models "
+                                "(#516); `RuntimeError` for the spline radial or fp32",
+                     _src("python/turbomace/torch_op.py", "the training path runs on the CPU or on CUDA")),
              hip=_c("no", "`RuntimeError`", _src("python/turbomace/torch_op.py",
                                                  "supports only first-order derivatives")),
              metal=_c("no", "`RuntimeError`", ("probe", "create_graph_rejected")))),

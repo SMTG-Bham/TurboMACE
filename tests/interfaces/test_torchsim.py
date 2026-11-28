@@ -504,9 +504,10 @@ def test_state_head_selects_each_systems_head():
     the same state. A state without a head raises instead of taking the default head."""
     multi, single, state = _mixed_head_case()
     names = ["b", "a", "a", "b"]
-    state.system_extras["head"] = torch.tensor([1, 0, 0, 1])
-    _check_heads(multi, single, state, names)
-    del state.system_extras["head"]
+    if hasattr(state, "system_extras"):  # torch-sim 0.6 or later
+        state.system_extras["head"] = torch.tensor([1, 0, 0, 1])
+        _check_heads(multi, single, state, names)
+        del state.system_extras["head"]
     for heads in (names, torch.tensor([1, 0, 0, 1])):
         state.head = heads
         _check_heads(multi, single, state, names)
@@ -520,6 +521,8 @@ def test_state_head_survives_torch_sims_split_and_concatenation():
     systems, and a plain attribute, which torch-sim drops, makes the copy raise rather than fall back to the default
     head."""
     multi, single, state = _mixed_head_case()
+    if not hasattr(state, "system_extras"):
+        pytest.skip("per-system extras (state.system_extras) need torch-sim 0.6 or later")
     heads = torch.tensor([1, 0, 0, 1])
     state.system_extras["head"] = heads
     parts = state.split()

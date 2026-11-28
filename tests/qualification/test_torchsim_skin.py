@@ -79,3 +79,60 @@ def test_autobatched_changing_cells_match_fresh_graphs(device, workflow):
     cells = final.row_vector_cell.detach().cpu().numpy()
     initial = np.stack([atoms.cell.array for atoms in inputs])
     assert np.all(np.abs(cells - initial).max(axis=(1, 2)) > 1e-10)
+
+
+def _water(n_molecules, seed, density=0.95):
+    """``n`` randomly oriented waters on a cubic grid of a periodic box at ``density`` g/cm^3."""
+    from ase.build import molecule
+    from scipy.spatial.transform import Rotation
+
+    side = int(np.ceil(n_molecules ** (1 / 3)))
+    a = (n_molecules * 18.015 / (0.6022 * density)) ** (1 / 3)
+    rng = np.random.default_rng(seed)
+    w = molecule("H2O")
+    w.positions -= w.get_center_of_mass()
+    pos, sym = [], []
+    for i in range(n_molecules):
+        idx = np.array(np.unravel_index(i, (side,) * 3))
+        pos.append(w.positions @ Rotation.random(random_state=rng).as_matrix().T + (idx + 0.5) * a / side)
+        sym += w.get_chemical_symbols()
+    return Atoms(sym, positions=np.concatenate(pos), cell=np.eye(3) * a, pbc=True)
+
+
+@pytest.mark.cuda
+@pytest.mark.skipif(not os.environ.get("TM_TORCHSIM_QUAL_MODEL"),
+                    reason="set TM_TORCHSIM_QUAL_MODEL to a trained water .tmace (e.g. MACE-OFF23 small)")
+@pytest.mark.parametrize("workflow", ["npt", "cell-filter"])
+@pytest.mark.filterwarnings("ignore:Optimize has reached max steps:UserWarning")
+def test_trained_water_autobatched_runs_match_fresh_graphs(workflow):
+    """The same check as above with a trained model on liquid-density water boxes (#492): three boxes of 27, 27
+    (strained) and 64 molecules, a memory budget that fits one large or two small boxes, so the autobatchers
+    regroup them, and every call's energy, forces, stress and pressure against a separately loaded zero-skin
+    model. ``TM_TORCHSIM_QUAL_STEPS`` sets the length (default 200)."""
+    skip_unless_cuda()
+    steps = int(os.environ.get("TM_TORCHSIM_QUAL_STEPS", "200"))
+    path = os.environ["TM_TORCHSIM_QUAL_MODEL"]
+    cached = load(path, device="cuda", precision="fp64", radial="exact")
+    fresh = TorchSimModel(load(path, device="cuda", precision="fp64", radial="exact"), skin=0)
+    model = CheckedSkin(cached, fresh)
+    a = _water(27, seed=1)
+    b = a.copy()
+    b.set_cell(a.cell.array * [1.003, 1.0, 1.0], scale_atoms=True)
+    c = _water(64, seed=2)
+    inputs = [a, b, c]
+    budget = dict(memory_scales_with="n_atoms", max_memory_scaler=len(c))
+    if workflow == "npt":
+        batches = ts.BinningAutoBatcher(model, **budget)
+        final = ts.integrate(inputs, model, integrator=ts.Integrator.npt_isotropic_crescale, n_steps=steps,
+                             temperature=300., timestep=.0005, autobatcher=batches, init_kwargs={"seed": 492},
+                             external_pressure=0.0)
+    else:
+        batches = ts.InFlightAutoBatcher(model, **budget)
+        final = ts.optimize(inputs, model, optimizer=ts.Optimizer.fire, init_kwargs={"cell_filter": ts.CellFilter.frechet},
+                            max_steps=steps, steps_between_swaps=1, autobatcher=batches,
+                            convergence_fn=ts.generate_force_convergence_fn(0., include_cell_forces=True))
+    assert {(81,), (192,)} <= model.batch_sizes or {(81, 81), (192,)} <= model.batch_sizes, model.batch_sizes
+    assert model.rebuilds > 1 and model.strained_reuses > 0, (model.rebuilds, model.strained_reuses)
+    cells = final.row_vector_cell.detach().cpu().numpy()
+    initial = np.stack([atoms.cell.array for atoms in inputs])
+    assert np.all(np.abs(cells - initial).max(axis=(1, 2)) > 1e-10)

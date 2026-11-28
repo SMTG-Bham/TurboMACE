@@ -58,6 +58,10 @@ if "--output" in args:
            "EBROOTOPENBLAS": str(tmp_path), "SLURM_SUBMIT_DIR": str(tmp_path), "SLURM_JOB_ID": "123"}
     for key in ("TM_MODEL_DIR", "TM_QUAL_CHECKPOINT", "TM_BENCH_MODEL", "MD_STAGES", "STAGES", "TM_BENCH_REPEATS"):
         env.pop(key, None)
+    # Lmod defines `module` as a shell function, exported (BASH_FUNC_module%%) and again from BASH_ENV in every
+    # non-interactive bash; bash prefers it to the stub on PATH, and the real one has no `bluebear` module.
+    for key in [k for k in env if k.startswith("BASH_FUNC_") or k == "BASH_ENV"]:
+        env.pop(key)
 
     def run(script, **overrides):
         return subprocess.run(["bash", str(SCRIPTS / script)], cwd=tmp_path, env={**env, **overrides},
