@@ -58,6 +58,16 @@ def spline(program):
 
 
 @pytest.fixture(scope="session")
+def metal(program):
+    """The same model on the Apple GPU in float32 (#486); skips without a Metal device."""
+    from support.devices import metal_available
+
+    if not metal_available():
+        pytest.skip("needs a Metal device")
+    return load(program, device="metal", precision="fp32")
+
+
+@pytest.fixture(scope="session")
 def bulk_atoms():
     """Periodic, rattled, triclinic-ish cell with a few atoms; fixed seed."""
     return sample_structures(seed=5)[0]
