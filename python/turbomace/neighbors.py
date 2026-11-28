@@ -87,8 +87,10 @@ def torchsim_neighbor_list(backend: str):
         import torch
 
         dev = positions.device
-        pos = positions.detach().to(device="cpu", dtype=torch.float64).contiguous()
-        cells = torch.as_tensor(cell).detach().to(device="cpu", dtype=torch.float64).reshape(-1, 3, 3)
+        # Copy to the host before widening: PyTorch 2.14 returns wrong values for an mps tensor converted to the CPU and
+        # float64 in one ``to`` (#510).
+        pos = positions.detach().cpu().to(torch.float64).contiguous()
+        cells = torch.as_tensor(cell).detach().cpu().to(torch.float64).reshape(-1, 3, 3)
         pbcs = torch.as_tensor(pbc).detach().cpu().to(torch.bool).reshape(-1, 3)
         sysidx = system_idx.detach().to(device="cpu", dtype=torch.int64)
         n_systems = int(cells.shape[0])
