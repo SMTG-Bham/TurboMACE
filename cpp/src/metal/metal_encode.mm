@@ -1036,6 +1036,9 @@ bool encode_network(MetalEngineImpl& E, int64_t N, int64_t Ne, bool need_grad, b
   // dispatches, the chunk doubling each time so a step has a handful of command buffers. Not while profiling
   // (it flushes per op anyway) and not with host-side ops (node inputs, polar), which write buffers between ops.
   bool split = E.replay && !prof;
+  const std::vector<MOp*>& order = polar_order(E);
+  E.polar_syncs[0] = E.polar_syncs[1] = 0;
+  E.gpu_since_host = true;
   for (auto& op : E.ops) split = split && op->tag != "node_input" && !E.polar;
   int chunk = 4;
   auto boundary = [&] {
@@ -1053,7 +1056,7 @@ bool encode_network(MetalEngineImpl& E, int64_t N, int64_t Ne, bool need_grad, b
       E.flush();
       times.push_back({name, E.last_gpu_ms});
     };
-    for (auto& op : E.ops) {
+    for (MOp* op : order) {
       step("fwd " + op->tag, [&] { op->forward(E); });
       boundary();
     }
@@ -1064,7 +1067,7 @@ bool encode_network(MetalEngineImpl& E, int64_t N, int64_t Ne, bool need_grad, b
         E.zero(E.grad_arena, 0, E.grad_arena_used);
         if (N) E.run_1d(E.pso("k_fill"), N, L(N), F(1.0), E.values[size_t(E.E_id)].grad);
       });
-      for (auto it = E.ops.rbegin(); it != E.ops.rend(); ++it) {
+      for (auto it = order.rbegin(); it != order.rend(); ++it) {
         bool any = false;
         for (int i : (*it)->in) any = any || E.val(i).needs_grad;
         if (any) step("bwd " + (*it)->tag, [&] { (*it)->backward(E); });
