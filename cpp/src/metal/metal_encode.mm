@@ -4,6 +4,8 @@
 
 #include "metal_engine_impl.h"
 
+#include "../halo_schedule.hpp"
+
 namespace turbomace {
 
 namespace {
@@ -1075,6 +1077,108 @@ std::unique_ptr<MOp> make_metal_op(const std::string& kind, const Params& p) {
   fail("unknown op '" + kind + "'");
 }
 
+// ---------------------------------------------------------------- halo (#513; the CPU engine's halo_exchange)
+// The values exchanged before op `op` (with set_halo): the inputs its senders read after an interaction layer.
+std::vector<int> halo_values(const MetalEngineImpl& E, size_t op) {
+  return detail::halo_values(E.ops, op, [](const MOp& o) { return o.tag; });
+}
+
+void halo_map(MetalEngineImpl& E) {
+  MHalo& h = E.halo;
+  if (h.mapped_epoch == E.epoch && h.mapped_N == E.g.N) return;
+  const int64_t N = E.g.N;
+  if (int64_t(E.node_inv.size()) != N) fail("halo: the graph has no node order");
+  auto map = [&](const std::vector<int32_t>& user, std::vector<int64_t>& out) {
+    out.resize(user.size());
+    for (size_t k = 0; k < user.size(); ++k) {
+      if (user[k] < 0 || user[k] >= N) fail("halo row " + std::to_string(user[k]) + " out of range");
+      out[k] = E.node_inv[size_t(user[k])];
+    }
+  };
+  map(h.send_user, h.send_idx);
+  map(h.recv_user, h.recv_idx);
+  std::vector<char> ghost(size_t(N), 0);
+  for (int64_t r : h.recv_idx) ghost[size_t(r)] = 1;
+  h.ghost_rows.clear();
+  for (int64_t r = 0; r < N; ++r)
+    if (ghost[size_t(r)]) h.ghost_rows.push_back(r);
+  h.mapped_epoch = E.epoch;
+  h.mapped_N = N;
+}
+
+// Every rank calls this for the same values in the same order (the caller's exchange pairs up the ranks): forward,
+// the owned rows of value v to the peers and the peers' rows into the ghost rows; reverse, the ghost rows' gradients
+// to their owners, added in peer order (an owned row can be a ghost on several peers). The GPU work encoded so far
+// is completed first; the buffers are host memory (MTLStorageModeShared).
+void halo_exchange(MetalEngineImpl& E, int v, bool reverse) {
+  using clk = std::chrono::steady_clock;
+  const auto t0 = clk::now();
+  E.flush();
+  MHalo& h = E.halo;
+  MValue& d = E.val(v);
+  std::vector<int64_t> off, dim, cum;  // per irreps block: offset (x N), row width, first column
+  int64_t width = 0;
+  if (d.kind == Kind::NodeFeat) {
+    for (size_t k = 0; k < d.ir.b.size(); ++k) {
+      off.push_back(d.ir.b[k].off);
+      dim.push_back(d.ir.block_dim(int(k)));
+      cum.push_back(width);
+      width += dim.back();
+    }
+  } else if (d.kind == Kind::NodeScalar) {
+    off = {0};
+    dim = {d.cols};
+    cum = {0};
+    width = d.cols;
+  } else {
+    fail("halo: an exchanged value is not a node value");
+  }
+  const int64_t N = E.g.N, ns = h.send_off.back(), nr = h.recv_off.back();
+  const int64_t chunk = h.max_cols > 0 ? std::min(width, h.max_cols) : width;
+  const size_t cap = size_t(std::max<int64_t>({ns, nr, 1}) * std::max<int64_t>(chunk, 1));
+  if (h.sendbuf.size() < cap) h.sendbuf.resize(cap);
+  if (h.recvbuf.size() < cap) h.recvbuf.resize(cap);
+  float* src = reverse ? d.grad.p() : d.data.p();
+  if (!src) fail("halo: value has no buffer");
+  std::vector<int64_t> cb(static_cast<size_t>(std::max<int64_t>(chunk, 1))), cd(cb.size());  // column base, stride
+  const int64_t* si = h.send_idx.data();
+  const int64_t* ri = h.recv_idx.data();
+  for (int64_t q0 = 0; q0 < width; q0 += chunk) {
+    const int64_t cw = std::min(chunk, width - q0);
+    for (int64_t q = 0, b = 0; q < cw; ++q) {
+      while (b + 1 < int64_t(off.size()) && q0 + q >= cum[size_t(b) + 1]) ++b;
+      cb[size_t(q)] = N * off[size_t(b)] + (q0 + q - cum[size_t(b)]);
+      cd[size_t(q)] = dim[size_t(b)];
+    }
+    const int64_t* cbp = cb.data();
+    const int64_t* cdp = cd.data();
+    float* sb = h.sendbuf.data();
+    float* rb = h.recvbuf.data();
+    if (!reverse) {  // owned rows to the ranks that hold them as ghosts; ghost rows from their owners
+      par_for(ns, [&](int64_t k) {
+        for (int64_t q = 0; q < cw; ++q) sb[k * cw + q] = src[cbp[q] + si[k] * cdp[q]];
+      });
+      h.cb(0, cw, sb, rb);
+      par_for(nr, [&](int64_t k) {  // a ghost row listed for several peers gets the same owner value each time
+        for (int64_t q = 0; q < cw; ++q) src[cbp[q] + ri[k] * cdp[q]] = rb[k * cw + q];
+      });
+    } else {  // ghost rows' gradients back to their owners
+      par_for(nr, [&](int64_t k) {
+        for (int64_t q = 0; q < cw; ++q) sb[k * cw + q] = src[cbp[q] + ri[k] * cdp[q]];
+      });
+      const int64_t* gu = h.ghost_rows.data();
+      par_for(int64_t(h.ghost_rows.size()), [&](int64_t j) {  // zeroed after packing, once per distinct ghost row
+        for (int64_t q = 0; q < cw; ++q) src[cbp[q] + gu[j] * cdp[q]] = 0.0f;
+      });
+      h.cb(1, cw, sb, rb);
+      for (int64_t k = 0; k < ns; ++k)  // sequential: an owned row can appear for several peers
+        for (int64_t q = 0; q < cw; ++q) src[cbp[q] + si[k] * cdp[q]] += rb[k * cw + q];
+    }
+  }
+  ++h.exchanges;
+  h.exchange_ms += std::chrono::duration<double, std::milli>(clk::now() - t0).count();
+}
+
 // forward ops and (when forces or the virial are wanted) the backward pass, encoded into the command
 // buffer; returns whether a backward pass was encoded
 bool encode_network(MetalEngineImpl& E, int64_t N, int64_t Ne, bool need_grad, bool prof,
@@ -1103,6 +1207,17 @@ bool encode_network(MetalEngineImpl& E, int64_t N, int64_t Ne, bool need_grad, b
     E.commit_async();
     chunk *= 2;
   };
+  // a halo (#513): the values exchanged at each op (E.ops order; polar models, whose order differs, run on one rank
+  // without a halo), the GPU work completed at every exchange
+  const bool halo = E.halo.on;
+  std::map<const MOp*, std::vector<int>> hv;
+  E.halo.exchanges = 0;
+  E.halo.exchange_ms = 0.0;
+  if (halo) {
+    if (E.polar) fail("a halo (domain decomposition) does not run polar models");
+    halo_map(E);
+    for (size_t i = 0; i < E.ops.size(); ++i) hv[E.ops[i].get()] = halo_values(E, i);
+  }
   {
     auto step = [&](const std::string& name, auto&& fn) {
       if (!prof) {
@@ -1114,6 +1229,8 @@ bool encode_network(MetalEngineImpl& E, int64_t N, int64_t Ne, bool need_grad, b
       times.push_back({name, E.last_gpu_ms});
     };
     for (MOp* op : order) {
+      if (halo)
+        for (int v : hv[op]) halo_exchange(E, v, false);  // this layer's inputs at ghosts from their owners
       step("fwd " + op->tag, [&] { op->forward(E); });
       boundary();
     }
@@ -1124,10 +1241,18 @@ bool encode_network(MetalEngineImpl& E, int64_t N, int64_t Ne, bool need_grad, b
         E.zero(E.grad_arena, 0, E.grad_arena_used);
         if (N) E.run_1d(E.pso("k_fill"), N, L(N), F(1.0), E.values[size_t(E.E_id)].grad);
       });
+      if (halo && !E.halo.ghost_rows.empty()) {  // ghosts carry no energy
+        E.flush();
+        float* ge = E.values[size_t(E.E_id)].grad.p();
+        for (int64_t r : E.halo.ghost_rows) ge[r] = 0.0f;
+      }
       for (auto it = order.rbegin(); it != order.rend(); ++it) {
         bool any = false;
         for (int i : (*it)->in) any = any || E.val(i).needs_grad;
         if (any) step("bwd " + (*it)->tag, [&] { (*it)->backward(E); });
+        if (halo)  // ghost rows' gradients to their owners (every rank alike: the model decides needs_grad)
+          for (int v : hv[*it])
+            if (E.val(v).needs_grad) halo_exchange(E, v, true);
         boundary();
       }
     }

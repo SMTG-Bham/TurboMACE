@@ -18,6 +18,8 @@
 
 #include "metal_engine_impl.h"
 
+#include "../halo_schedule.hpp"
+
 namespace turbomace {
 
 namespace metal_impl {
@@ -118,6 +120,35 @@ std::vector<std::string> MetalEngine::notices() const { return impl->notices; }
 void MetalEngine::set_input(int id, const std::vector<double>& v, bool per_system) {
   impl->inputs[id] = v;
   impl->input_per_system[id] = per_system;
+}
+
+// domain decomposition (#513; the exchange is in metal_encode.mm)
+void MetalEngine::set_halo(const std::vector<int64_t>& send_off, const int32_t* send_rows,
+                           const std::vector<int64_t>& recv_off, const int32_t* recv_rows, int64_t max_cols,
+                           HaloFn callback) {
+  if (send_off.empty() || recv_off.size() != send_off.size())
+    throw std::invalid_argument("set_halo: send_off and recv_off need one prefix offset per peer plus one");
+  if (send_off[0] != 0 || recv_off[0] != 0) throw std::invalid_argument("set_halo: offsets must start at 0");
+  for (size_t p = 0; p + 1 < send_off.size(); ++p)
+    if (send_off[p + 1] < send_off[p] || recv_off[p + 1] < recv_off[p])
+      throw std::invalid_argument("set_halo: offsets must not decrease");
+  if (max_cols < 0) throw std::invalid_argument("set_halo: max_cols must be nonnegative");
+  if (!callback) throw std::invalid_argument("set_halo: no callback");
+  MHalo h;
+  h.send_off = send_off;
+  h.recv_off = recv_off;
+  h.send_user.assign(send_rows, send_rows + send_off.back());
+  h.recv_user.assign(recv_rows, recv_rows + recv_off.back());
+  h.max_cols = max_cols;
+  h.cb = std::move(callback);
+  h.on = true;
+  impl->halo = std::move(h);  // mapped_epoch -1: mapped to the internal rows at the next call
+}
+void MetalEngine::clear_halo() { impl->halo = MHalo{}; }
+int64_t MetalEngine::halo_width() const {
+  const auto& E = *impl;
+  return detail::halo_width(
+      E.ops.size(), [&](size_t i) { return halo_values(E, i); }, [&](int v) { return E.values[size_t(v)].width(); });
 }
 
 // long-range (polar) models (metal_polar.mm)
@@ -394,6 +425,9 @@ void MetalEngine::compute(int64_t N, int64_t Ne, int64_t S, const double* positi
       }
       E.dispatch_count.clear();
     }
+    if (timing && E.halo.on)
+      fprintf(stderr, "metal halo: %d exchanges, %.2f ms (GPU waits included) | ", E.halo.exchanges,
+              E.halo.exchange_ms);
     if (timing)
       fprintf(stderr, "metal timing: host-prep %.2f ms | encode %.2f ms | commit+wait %.2f ms (GPU busy %.2f ms) | ",
               ms(t_host0, t_enc0), ms(t_enc0, t_gpu0), gpu_tail_ms, E.last_gpu_ms);

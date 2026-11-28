@@ -13,8 +13,8 @@
    CUDA engine on the rank's owned and ghost atoms through the C table of turbomace/lammps_api.h. Before every
    interaction layer after the first the ghosts' features arrive from their owners (periodic images of the
    rank's own atoms are copied on the GPU, other ranks' rows go by MPI) and their gradients go back after that
-   layer's backward. On macOS, device metal runs the Metal engine on one rank (ghosts folded onto their owners, no
-   exchange). pair_turbomace_kokkos.h is the device-resident variant (turbomace/kk). */
+   layer's backward. On macOS, device metal runs the Metal engine: on one rank the ghosts folded onto their owners
+   (no exchange), on several the same exchange through host memory (#513). pair_turbomace_kokkos.h is the device-resident variant (turbomace/kk). */
 #ifdef PAIR_CLASS
 // clang-format off
 PairStyle(turbomace,PairTurboMACE);

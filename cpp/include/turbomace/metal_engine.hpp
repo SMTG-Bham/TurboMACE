@@ -4,6 +4,7 @@
 // forces and the virial stay float64 on the host (unified memory: no copies). The interface is the one of
 // the CPU Engine: host pointers in, host pointers out.
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -94,6 +95,25 @@ class MetalEngine {
                const int32_t* system, const int32_t* sender, const int32_t* receiver,
                const double* shifts, int64_t nl_version, bool need_forces, bool need_virial,
                double* energy, double* forces, double* virial, double* node_energy);
+
+  // Domain decomposition (#513, the Metal twin of Engine::set_halo, with the same contract): the graph of compute()
+  // holds this rank's owned atoms (the only receivers) and its ghosts; send_off / recv_off are per-peer prefix offsets
+  // into send_rows (owned rows each peer needs) and recv_rows (ghost rows each peer owns), rows in input order. Before
+  // every interaction layer after the first the engine waits for the GPU, packs those owned rows of the layer's
+  // input ([rows][cols] float32, send_off order), calls callback(0, cols, send, recv) to fill the receive buffer with
+  // the peers' rows (recv_off order) and writes them into the ghost rows; after that layer's backward it packs the
+  // ghost rows' gradients (recv_off order; the ghost rows are then zeroed), calls callback(1, cols, send, recv) and
+  // adds the receive buffer (send_off order) to the owned rows, peer by peer. Layers wider than max_cols (0: no
+  // limit) go in column chunks. Ghost rows get no energy gradient (callers sum the owned node energies); forces come
+  // back on every row, ghosts included. Host buffers: Apple GPUs share memory with the host, so the exchange is
+  // host-staged with no copies beyond the pack and unpack. Host-array compute() only (compute_device refuses it).
+  // Takes effect from the next compute(); clear_halo() ends it. halo_width(): floats per row of the widest exchanged
+  // layer input.
+  using HaloFn = std::function<void(int reverse, int64_t cols, const float* send, float* recv)>;
+  void set_halo(const std::vector<int64_t>& send_off, const int32_t* send_rows, const std::vector<int64_t>& recv_off,
+                const int32_t* recv_rows, int64_t max_cols, HaloFn callback);
+  void clear_halo();
+  int64_t halo_width() const;
 
   // Zero-copy entry point: every array is float32 / int32 and lives in a Metal buffer of the engine's
   // device (torch MPS tensors). Geometry, forces and the virial are computed on the GPU in float32 (energy

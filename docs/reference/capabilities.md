@@ -92,8 +92,8 @@ These are limits of the hardware or of the design, not work waiting to be done.
   arrays instead.
 - **Metal's polar and dispersion corrections run on the host in float64**, so each polar op waits for the GPU
   ({doc}`../guide/polar`, {doc}`../guide/dispersion`).
-- **LAMMPS on Metal runs on one MPI rank**, because the Metal engine has no exchange of layer features between ranks
-  ({doc}`../guide/lammps`).
+- **LAMMPS on several ranks with Metal exchanges through host memory** (Apple GPUs have no GPU-aware MPI): each
+  exchange waits for the GPU, and the ranks of one Mac share its GPU ({doc}`../guide/lammps`).
 - **The engines provide first derivatives only.** `torch_op.energy` has a hand-written first-order VJP;
   `create_graph=True` and Hessians are served by the slow training path for CPU float64 `radial="exact"` models and raise `RuntimeError` otherwise ({doc}`../guide/compute`). The VJP is with respect to the
   positions only: shifts, cells, total charges and external fields that require gradients raise `ValueError`, and the
