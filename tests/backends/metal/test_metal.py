@@ -81,6 +81,62 @@ def test_metal_lean_edge_mlp_matches_previous_passes(name, variant_cases, monkey
             assert np.abs(lean[key] - old[key]).max() <= 1e-5 * scale, key
 
 
+@pytest.mark.parametrize("block", ["RealAgnosticResidualNonLinearInteractionBlock",
+                                   "RealAgnosticAttResidualInteractionBlock"])
+def test_metal_conv_receiver_in_channel_slices_matches_one_dispatch(block, monkeypatch, capfd):
+    """The specialised receiver pass split over channel slices (#486: a pipeline thread limit below the channel
+    count, MACE-OMOL-0's 1024-channel first layer) adds the same gradients as one dispatch, to fp32 rounding, for
+    spline weights (NonLinear block) and materialised ones (attention block). 64 channels: two slices of 32."""
+    from support.helpers import mace_oracle
+
+    model = make_model(block=block, first_block=block, hidden="64x0e+64x1o", seed=5)
+    prog = export_model(model)
+    o = mace_oracle(model.double(), sample_structures(seed=4)[:2])
+    monkeypatch.setenv("TM_DEBUG", "1")
+    capfd.readouterr()
+    one = engine_on_oracle_graph(load(prog, device="metal", precision="fp32"), o)
+    assert "receiver pass in 1 channel slice(s) of 64 threads (C=64" in capfd.readouterr().err
+    monkeypatch.setenv("TM_TEST_METAL_RECV_THREADS", "32")
+    tm = load(prog, device="metal", precision="fp32")
+    sliced = engine_on_oracle_graph(tm, o, version=3)
+    assert "receiver pass in 2 channel slice(s) of 32 threads (C=64" in capfd.readouterr().err
+    again = engine_on_oracle_graph(tm, o, version=3)  # the same graph again: replayed, bitwise
+    check(o, sliced, *FP32_CONTRACT)
+    for key in ("energy", "forces", "stress"):
+        scale = max(1.0, float(np.abs(one[key]).max()))
+        assert np.abs(sliced[key] - one[key]).max() <= 1e-5 * scale, key
+        assert np.array_equal(again[key], sliced[key]), key
+
+
+@pytest.fixture(scope="module")
+def wide_model():
+    """1024 channels in the first interaction, as MACE-OMOL-0 extra-large: the generic receiver kernel's per-channel
+    columns (17 x 1088 floats) exceed the 32 KB of threadgroup memory."""
+    return make_model(hidden="1024x0e", max_ell=3, correlation=1, num_interactions=1, radial_MLP=(8,), mlp="4x0e",
+                      seed=7)
+
+
+def test_metal_runs_a_1024_channel_conv_with_the_specialised_kernels(wide_model):
+    """A 1024-channel layer loads and matches mace-torch (#486: prepare rejected it for the generic kernels' needs
+    although the specialised ones ran, then the specialised receiver exceeded the pipeline's thread limit)."""
+    from support.helpers import mace_oracle
+
+    at = sample_structures(seed=2)[:1]
+    o = mace_oracle(wide_model.double(), at)
+    tm = load(export_model(wide_model), device="metal", precision="fp32")
+    r = engine_on_oracle_graph(tm, o, version=5)
+    check(o, r, *FP32_CONTRACT)
+    again = engine_on_oracle_graph(tm, o, version=5)
+    for key in ("energy", "forces", "stress"):
+        assert np.array_equal(again[key], r[key]), key
+
+
+def test_metal_1024_channel_conv_without_specialised_kernels_names_the_cause(wide_model, monkeypatch):
+    monkeypatch.setenv("TM_JIT", "0")
+    with pytest.raises(RuntimeError, match="receiver kernel needs .* bytes of threadgroup memory.*TM_JIT=0"):
+        load(export_model(wide_model), device="metal", precision="fp32").compute(sample_structures(seed=2)[:1])
+
+
 @mps
 @pytest.mark.parametrize("name", ["residual", "density", "agnesi_zbl", "three_layers", "nonlinear", "att"])
 def test_metal_matches_mace_torch_on_mps(name):

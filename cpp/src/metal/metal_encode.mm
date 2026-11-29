@@ -616,13 +616,6 @@ struct MConv : MOp {
   }
   size_t sh_recv(int nY) const { return sizeof(float) * size_t(nY + 1) * size_t(threads + 2 * (threads / 32)); }
   void prepare(Eng& E) override {
-    if (sh_fwd() > E.max_tg_mem)
-      fail("conv: the forward kernel needs " + std::to_string(sh_fwd()) + " bytes of threadgroup memory (limit " +
-           std::to_string(E.max_tg_mem) + ")");
-    if (std::min(sh_send(), sh_send_blk()) > E.max_tg_mem)
-      fail("conv: the sender kernels exceed the threadgroup memory");
-    if (sh_recv(int(E.val(E.Y_id).cols)) > E.max_tg_mem)
-      fail("conv: the receiver kernel exceeds the threadgroup memory");
     if (env_flag("TM_DEBUG") && !jit_tried) {
       size_t q = 0;
       for (const auto& I_ : host.ins) q += I_.cg.size();
@@ -648,8 +641,38 @@ struct MConv : MOp {
         }
       }
     }
+    // The generic kernels keep a per-channel column per node in threadgroup memory and only run without the
+    // specialised ones, which reduce in registers: a 1024-channel layer (MACE-OMOL-0) fits only those (#486).
+    if (jit) return;
+    const char* why = " (the model-specialised kernels, which need less, are unavailable: TM_JIT=0 or a compile failure)";
+    if (sh_fwd() > E.max_tg_mem)
+      fail("conv: the forward kernel needs " + std::to_string(sh_fwd()) + " bytes of threadgroup memory (limit " +
+           std::to_string(E.max_tg_mem) + ")" + why);
+    if (std::min(sh_send(), sh_send_blk()) > E.max_tg_mem)
+      fail(std::string("conv: the sender kernels exceed the threadgroup memory") + why);
+    if (sh_recv(int(E.val(E.Y_id).cols)) > E.max_tg_mem)
+      fail("conv: the receiver kernel needs " + std::to_string(sh_recv(int(E.val(E.Y_id).cols))) +
+           " bytes of threadgroup memory (limit " + std::to_string(E.max_tg_mem) + ")" + why);
   }
-  int64_t sh_recv_jit(int nY) const { return int64_t(sizeof(float)) * 2 * (nY + 1) * (threads / 32); }
+  bool recv_slices_reported = false;
+  int64_t sh_recv_jit(int nY, int tg) const { return int64_t(sizeof(float)) * 2 * (nY + 1) * (tg / 32); }
+  // The specialised receiver pass over channel slices of at most the pipeline's thread limit (a power of two),
+  // in order: a single dispatch whenever the limit admits every channel (#486).
+  template <class... A>
+  void run_recv_jit(Eng& E, int64_t groups, int nY, const A&... a) {
+    auto p = E.pso("conv_recv_jit", jit);
+    // TM_TEST_METAL_RECV_THREADS caps the slice (tests: several slices on a small model)
+    size_t cap = [p maxTotalThreadsPerThreadgroup];
+    if (const char* v = std::getenv("TM_TEST_METAL_RECV_THREADS")) cap = std::min(cap, size_t(std::max(32, std::atoi(v))));
+    int tg = threads;
+    while (tg > 32 && size_t(tg) > cap) tg /= 2;
+    if (env_flag("TM_DEBUG") && !recv_slices_reported) {
+      recv_slices_reported = true;
+      fprintf(stderr, "metal conv: receiver pass in %d channel slice(s) of %d threads (C=%d, pipeline limit %zu)\n",
+              (c.C + tg - 1) / tg, tg, c.C, size_t([p maxTotalThreadsPerThreadgroup]));
+    }
+    for (int u0 = 0; u0 < c.C; u0 += tg) E.run_groups(p, groups, tg, size_t(sh_recv_jit(nY, tg)), a..., I(u0));
+  }
 
   // weights come from the spline table (per-edge location) or from a materialised edge value (Att block)
   void run_fwd(Eng& E) {
@@ -701,9 +724,9 @@ struct MConv : MOp {
       const int64_t he_elems = E.g.E * c.nci * int64_t(c.C);
       const bool use_he = Hv.needs_grad && size_t(he_elems) * sizeof(float) <= kHeBudget && env_flag("TM_FUSE");  // fused is opt-in: the sender pass got cheap with float4 rows
       if (use_he) E.he.ensure(size_t(he_elems));
-      E.run_groups(E.pso("conv_recv_jit", jit), E.NA * cc.J, threads, size_t(sh_recv_jit(nY)), L(E.g.N), I(c.C),
-                   I(cc.J), L(n_out), tbl, E.g.row_ptr, E.g.sender, R->loc_idx, R->loc_t, R->loc_ih, Yv.data,
-                   Hv.data, E.val(out).grad, Yv.grad, E.val(E.r_id).grad, use_he ? E.he : E.none_f(), I(use_he));
+      run_recv_jit(E, E.NA * cc.J, nY, L(E.g.N), I(c.C), I(cc.J), L(n_out), tbl, E.g.row_ptr, E.g.sender, R->loc_idx,
+                   R->loc_t, R->loc_ih, Yv.data, Hv.data, E.val(out).grad, Yv.grad, E.val(E.r_id).grad,
+                   use_he ? E.he : E.none_f(), I(use_he));
       E.mark("conv receiver pass");
       if (use_he)
         E.run_1d(E.pso("k_conv_gather_he"), E.g.N * c.slabs * 32, L(E.g.N), cc, itab, E.g.send_ptr, E.g.send_edges,
@@ -716,9 +739,9 @@ struct MConv : MOp {
     }
     if (jit && jit_wm) {  // materialised weights: dE/dWm through the gr slot when Wm needs a gradient
       const bool gw = Wv.needs_grad;
-      E.run_groups(E.pso("conv_recv_jit", jit), E.NA * cc.J, threads, size_t(sh_recv_jit(nY)), L(E.g.N), I(c.C),
-                   I(cc.J), L(Wv.cols), Wv.data, E.g.row_ptr, E.g.sender, E.none, E.none_f(), E.none_f(), Yv.data,
-                   Hv.data, E.val(out).grad, Yv.grad, gw ? Wv.grad : E.none_f(), E.none_f(), I(gw));
+      run_recv_jit(E, E.NA * cc.J, nY, L(E.g.N), I(c.C), I(cc.J), L(Wv.cols), Wv.data, E.g.row_ptr, E.g.sender,
+                   E.none, E.none_f(), E.none_f(), Yv.data, Hv.data, E.val(out).grad, Yv.grad,
+                   gw ? Wv.grad : E.none_f(), E.none_f(), I(gw));
       E.mark("conv receiver pass");
       if (Hv.needs_grad)
         E.run_1d(E.pso("conv_send_jit", jit), E.g.N * c.slabs * 32, L(E.g.N), I(c.C), L(Wv.cols), Wv.data,
