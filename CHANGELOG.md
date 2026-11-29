@@ -10,6 +10,10 @@ Unreleased updates:
   moves from 0.002 to 0.005 Å; for CO₂ it stays at 0.002 Å. `bench/phonon_frontends.py` times native batches against
   serial ASE in alternating processes: 1.6–11 times faster on an M1 Max. Phonon sweeps also record the peak physical
   footprint on macOS, which counts Metal buffers; peak RSS barely does.
+- The Metal engine has `memory_report()` and `release_workspace()`, as the CPU, CUDA and HIP engines (#508). A
+  release frees the per-call buffers (values, gradients, edge MLP and exact-radial scratch, halo staging, the cached
+  MPS matrices that hold them) and keeps weights, spline tables, kernels and the graph; the next call gives the same
+  bits (`tests/backends/metal/test_metal_workspace.py`).
 - Metal: per-pair spline grids, as the CPU and CUDA engines (#508; `TM_PAIR_GRID=0` keeps one grid shared by every
   pair). The host locate and the GPU locate of the resident path (`k_locate`) read each pair's own segments. Smaller
   tables, the same time per call: a 128-channel synthetic model with 3 elements, Agnesi transform 148 -> 92 MB

@@ -149,6 +149,78 @@ void MetalEngine::set_halo(const std::vector<int64_t>& send_off, const int32_t* 
 }
 // a sorted graph is rebuilt at the next call (stage_graph: skip_ghosts no longer matches split_built)
 void MetalEngine::clear_halo() { impl->halo = MHalo{}; }
+
+void MetalEngine::release_workspace() {
+  auto& E = *impl;
+  E.flush();  // nothing submitted may still be running on the buffers below
+  E.outputs_ready = false;
+  for (auto& v : E.values) {
+    v.data.release();
+    v.grad.release();  // a view of grad_arena
+  }
+  E.grad_arena.release();
+  E.grad_arena_used = 0;
+  E.he.release();
+  for (MBuf<float>* m : {&E.dvec, &E.dunit, &E.dgvec, &E.dforces, &E.dvirial}) m->release();
+  std::vector<double>().swap(E.g_vec);
+  std::vector<float>().swap(E.halo.sendbuf);
+  std::vector<float>().swap(E.halo.recvbuf);
+  // the cached MPS matrices hold the buffers just released (keyed by address); the GEMM kernels hold none
+  E.mps_matrices.clear();
+  E.mps_epoch = -1;
+  for (auto& op : E.ops) op->release_workspace();
+}
+
+std::map<std::string, int64_t> MetalEngine::memory_report() const {
+  const auto& E = *impl;
+  std::map<std::string, int64_t> m;
+  auto vb = [](const auto& v) { return int64_t(v.capacity() * sizeof(v[0])); };
+  // node_values / edge_values: the values' data (allocated per value); gradients: the one arena they share
+  m["node_values"] = 0;
+  m["edge_values"] = 0;
+  for (size_t i = 0; i < E.values.size(); ++i) {
+    const MValue& v = E.values[i];
+    const int64_t b = v.data.bytes();
+    m[v.kind == Kind::Edge ? "edge_values" : "node_values"] += b;
+    if (b) {
+      std::string producer = i == 0 ? "sph" : i == 1 ? "r" : "";
+      for (const auto& op : E.ops)
+        if (op->out == int(i)) producer = op->tag;
+      m["value " + std::to_string(i) + " " + producer] = b;
+    }
+  }
+  m["gradients"] = E.grad_arena.bytes();
+  m["values_allocated"] = m["node_values"] + m["edge_values"] + m["gradients"];
+  m["n_nodes"] = E.g.N;
+  m["n_edges"] = E.g.E;
+  const MGraph& g = E.g;
+  int64_t gb = 0;
+  for (const MBuf<int32_t>* b : {&g.species, &g.sender, &g.receiver, &g.row_ptr, &g.send_ptr, &g.send_edges,
+                                  &g.node_perm32, &g.edge_perm32, &g.sys_node_ptr, &g.sys_nodes, &g.sys_edge_ptr,
+                                  &g.sys_edges, &g.img, &g.node_sys})
+    gb += b->bytes();
+  const Graph& hg = E.hg;
+  gb += vb(hg.species) + vb(hg.system) + vb(hg.elem_ptr) + vb(hg.sender) + vb(hg.receiver) + vb(hg.row_ptr) +
+        vb(hg.send_ptr) + vb(hg.send_edges) + vb(E.node_perm) + vb(E.node_inv) + vb(E.edge_perm);
+  m["graph"] = gb;
+  m["edge_geometry"] = vb(hg.vec) + vb(hg.r) + vb(hg.unit) + vb(E.g_vec) + vb(E.owned_shifts) + E.dvec.bytes() +
+                       E.dunit.bytes() + E.dgvec.bytes();
+  m["outputs"] = E.dforces.bytes() + E.dvirial.bytes();
+  int64_t ws = E.he.bytes(), tables = 0;
+  for (const auto& op : E.ops) {
+    ws += op->workspace_bytes();
+    if (const auto* r = dynamic_cast<const MRadialOp*>(op.get())) tables += r->table_bytes();
+  }
+  m["op_workspaces"] = ws;
+  m["spline_tables"] = tables;
+  int64_t inp = 0;
+  for (const auto& kv : E.inputs) inp += vb(kv.second);
+  m["inputs"] = inp;
+  m["halo"] = vb(E.halo.sendbuf) + vb(E.halo.recvbuf) + vb(E.halo.send_idx) + vb(E.halo.recv_idx) +
+              vb(E.halo.ghost_rows) + vb(E.halo.send_user) + vb(E.halo.recv_user);
+  m["mps_matrices_cached"] = int64_t(E.mps_matrices.size());
+  return m;
+}
 int64_t MetalEngine::halo_width() const {
   const auto& E = *impl;
   return detail::halo_width(

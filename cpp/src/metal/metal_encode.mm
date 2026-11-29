@@ -986,6 +986,17 @@ struct MEdgeMlp : MOp {
     E.val(out).kind = Kind::Edge;
     E.val(out).cols = K;
   }
+  int64_t workspace_bytes() const override {  // the per-edge activations and features (sized by every call)
+    int64_t b = F_.bytes() + dF.bytes() + cut.bytes() + dcut.bytes() + G.bytes() + Gp.bytes() + gF.bytes() + HM.bytes();
+    for (const auto& z : Z) b += z.bytes();
+    for (const auto& h : Hs) b += h.bytes();
+    return b;
+  }
+  void release_workspace() override {
+    for (MBuf<float>* m : {&F_, &dF, &cut, &dcut, &G, &Gp, &gF, &HM}) m->release();
+    for (auto& z : Z) z.release();
+    for (auto& h : Hs) h.release();
+  }
   void forward(Eng& E) override {
     const int64_t Ne = E.g.E;
     if (Ne == 0) return;
