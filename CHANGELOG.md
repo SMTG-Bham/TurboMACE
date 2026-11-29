@@ -18,6 +18,13 @@ Unreleased updates:
   (#478). Two-step model with the local electron energy: 9 -> 6 waits per energy call and 16 -> 12 with forces,
   4-13% less time per call at 8-512 atoms on an M1 Max (synthetic model); `TM_METAL_POLAR_GROUP=0` keeps the
   program order.
+- Qualification runs on an ASU Phoenix A100 (28 November), recorded in the guides and `bench/baselines/`:
+  - Cutoff scans on CUDA, exact and spline fp64, for MACE-MP-0 small and medium, MACE-OFF23 small, MACE-OMAT-0
+    medium and each head of MACE-MH-1. The largest differences equal the CPU rows' (#488).
+  - `test_cuda_on_a_foundation_model` checks a real checkpoint on CUDA against mace-torch and the CPU engine, in fp64
+    spline and fp32. It passes for the same checkpoints (#486).
+  - The Si / MP-0 small phonon displacement sweep on CUDA. fp32 spline follows the CPU and Metal fp32 floor, and fp64
+    spline stays at the spline floor (#487).
 - Qualification runs on ASU Phoenix A100s (27 November), recorded in the guides and `bench/baselines/`:
   - Six-bead PIGLET in liquid water matches 64-bead PILE in the potential but is 2% low in K_cv. The single-bead
     GLE quantum thermostat is 18% low in K (#135).

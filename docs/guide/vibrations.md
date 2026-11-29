@@ -423,6 +423,34 @@ python -m bench.phonon_sweep --model mp0s.tmace --structure Si.xyz --supercell 2
     --device metal --precision fp32 --radial spline --out Si-metal-spline.json
 ```
 
+### CUDA displacement sweep
+
+The same inputs ran on an A100-PCIE-40GB (ASU Phoenix, CUDA 12.6 build for sm_80) with `--device cuda`. The model
+and structure files had the SHA-256 recorded in the Metal reports. The fp64 exact reference ran on the CPU, an AMD
+EPYC 7502 with the `v3` module. As a control, its drift column reproduced the CPU table above at every step. The
+sampled stored-table error was 9.22e-8 in fp32 (9.18e-8 in fp64). Each entry is the maximum absolute force-constant
+difference in eV/Å² from native fp64 exact at the same displacement.
+
+| Displacement (Å) | CUDA fp32 spline | CUDA fp32 exact | CUDA fp64 spline | CPU fp32 spline (above) |
+| ---: | ---: | ---: | ---: | ---: |
+| 0.02 | 2.64e-5 | 6.21e-5 | 6.02e-6 | 2.48e-5 |
+| 0.01 | 4.90e-5 | 6.17e-5 | 4.67e-5 | 9.68e-5 |
+| 0.005 | 9.39e-5 | 1.84e-4 | 7.44e-5 | 9.01e-5 |
+| 0.002 | 1.44e-4 | 1.61e-4 | 7.60e-5 | 1.95e-4 |
+| 0.001 | 2.59e-4 | 3.52e-4 | 5.49e-5 | 3.84e-4 |
+| 0.0002 | 1.18e-3 | 4.76e-3 | 4.63e-5 | 2.49e-3 |
+| 0.00005 | 4.48e-3 | 5.22e-3 | 4.60e-5 | 6.20e-3 |
+
+CUDA fp32 spline follows the same fp32 floor as the CPU and Metal. It came closest to the finest fp64 force constants
+at 0.002 Å (1.06e-4 eV/Å² against the 0.00005 Å reference), as they did. The maximum same-step error in signed squared
+band energies was 6.55e-8 eV² at 0.002 Å and 1.29e-6 eV² at 0.00005 Å. CUDA fp64 spline stays at the spline floor
+(4.60e-5 eV/Å² at the smallest step, as the CPU's fp64 spline). Unlike the CPU and Metal, native and serial ASE
+fp32 force constants on CUDA are not identical. Each is within the same floor, for example 2.64e-5 and 2.42e-5 at
+0.02 Å, and 4.48e-3 and 4.56e-3 at 0.00005 Å. The likely reason is that native batches four displaced cells per
+call and ASE evaluates one, so the GPU sums in another order. In fp64 they agree to the digits shown. The
+second-sample wall times were 9-16 ms native and 18-24 ms ASE for this 16-atom supercell. They are indicative only,
+because the host was shared with other jobs. Reports: `bench/baselines/phonon-sweep-a100-2026-11-28/`.
+
 ## Auxiliary phonons with SSCHA
 
 For a localized crystal, the stochastic self-consistent harmonic approximation optimizes a quantum Gaussian trial
