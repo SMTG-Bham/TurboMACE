@@ -159,6 +159,10 @@ SHA-256 (`73fe8a8eeb30`) but gave the same spline and exact errors as `165cce4cf
 | MACE-OMAT-0 medium | CUDA spline | 4.75e-10 | 8.47e-7 |
 | MACE-OMAT-0 medium | CPU exact | 3.55e-15 | 5.68e-14 |
 | MACE-OMAT-0 medium | CPU spline | 4.75e-10 | 8.49e-7 |
+| MACE-MPA-0 medium (`75428afe3a1d`) | CUDA exact | 3.77e-15 | 7.82e-14 |
+| MACE-MPA-0 medium | CUDA spline | 8.55e-11 | 3.02e-7 |
+| MACE-MPA-0 medium | CPU exact | 3.00e-15 | 6.39e-14 |
+| MACE-MPA-0 medium | CPU spline | 8.55e-11 | 3.02e-7 |
 | MACE-MH-1, each of its six heads (`a522eb7f59c7`) | CUDA exact | 9.09e-13 | 8.53e-14 |
 | MACE-MH-1, each of its six heads | CUDA spline | 3.67e-10 | 6.76e-7 |
 | MACE-MH-1, each of its six heads | CPU exact | 9.09e-13 | 8.53e-14 |
@@ -171,7 +175,8 @@ differences over the six heads (`matpes_r2scan`, `mp_pbe_refit_add`, `spice_wB97
 `test_cuda_on_a_foundation_model` evaluates the 64-atom cell of the CPU spline test on CUDA. Carbon replaces
 silicon for MACE-OFF23, which has no silicon. The test compares fp64 spline with mace-torch at the CPU test's
 tolerance, and with the CPU engine on the same double table. It also compares fp32 with mace-torch. Results on
-the A100 for MP-0 small, OFF23 small, MP-0 medium, OMAT-0 medium and each of MACE-MH-1's six heads:
+the A100 for MP-0 small, OFF23 small, MP-0 medium, OMAT-0 medium, MPA-0 medium and each of MACE-MH-1's six
+heads:
 
 - fp64 spline against mace-torch: up to 2.49e-9 eV/atom and 7.85e-7 eV/Å.
 - fp64 against the CPU engine: at most 6.3e-13 relative.
