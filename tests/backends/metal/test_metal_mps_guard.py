@@ -21,8 +21,9 @@ pytestmark = [pytest.mark.metal, requires_metal]
 
 def test_mps_gemm_result_across_a_2gib_boundary():
     """A result buffer with a 2 GiB-aligned GPU address inside it: finite and equal to a plain kernel's result to fp32
-    rounding with the guard on (the default, and for every GEMM). Without it MPS gives NaN there on the machines this
-    was found on; that is reported, not asserted, so a fixed MPS does not fail the test."""
+    rounding with the guard on (the default, and for every GEMM); an input buffer there needs no guard. Without the
+    guard MPS gives NaN there on the machine this was found on; that is reported, not asserted, so a fixed MPS does not
+    fail the test. This is the deterministic regression test: it searches for such a buffer."""
     tm = load(export_model(make_model(**VARIANTS["residual"])), device="metal", precision="fp32")
     r = tm.engine._mps_boundary_selftest()
     if not r["found"]:
@@ -30,6 +31,7 @@ def test_mps_gemm_result_across_a_2gib_boundary():
     for mode in ("auto", "always"):
         assert r[f"nonfinite_{mode}"] == 0, r
         assert r[f"max_rel_diff_{mode}"] <= 1e-5, r
+    assert r["nonfinite_input"] == 0 and r["max_rel_diff_input"] <= 1e-5, r  # an input there is read correctly
     print(f"unguarded MPS: {int(r['nonfinite_off'])} nonfinite values")
     assert tm.engine.memory_report()["op_workspaces"] == 0  # the test's scratch is released
 
@@ -59,7 +61,9 @@ def test_gemm_guard_gives_the_same_bits(name, replay, monkeypatch):
 
 def test_attention_engine_after_a_large_residual_call():
     """The case that found it: a residual model's 1728-atom call, then attention-model engines on the same structure.
-    Each is finite and they agree bitwise (the first one gave NaN energy and forces on an M1 Max)."""
+    Each is finite and they agree bitwise (the first one gave NaN energy and forces on an M1 Max). Whether a result
+    lands on a boundary depends on what the process allocated before: without the guard this fails after the other
+    Metal tests but passes alone; test_mps_gemm_result_across_a_2gib_boundary is the deterministic test."""
     from support.lammps_helpers import lammps_structure
 
     atoms = lammps_structure() * (2, 2, 2)
