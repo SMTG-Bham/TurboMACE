@@ -15,6 +15,7 @@ checkpoints:
 | `MACE-OFF23_small.json` | MACE-OFF23 small | `73fe8a8eeb30` |
 | `20231210mace128L0_energy_epoch249model.json` | MACE-MP-0 small (`2023-12-10-mace-128-L0_energy_epoch-249.model`) | `2ddb079cee0e` |
 | `20231203mace128L1_epoch199model.json` | MACE-MP-0 medium (`2023-12-03-mace-128-L1_epoch-199.model`) | `01bfe2210013` |
+| `omat0m.json` | MACE-OMAT-0 medium (`mace-omat-0-medium.model`); scans, CPU cell and CUDA cell in one file | `d4b14be9afa2` |
 | `mh1-<head>.json` | MACE-MH-1 (`mace-mh-1.model`), one run per head with `TM_QUAL_HEAD`; scans, CPU cell and CUDA cell in one file | `a522eb7f59c7` |
 
 All checks passed: 9 per checkpoint with the two Metal rows skipped, plus the CUDA cell test. The largest differences are tabulated in
