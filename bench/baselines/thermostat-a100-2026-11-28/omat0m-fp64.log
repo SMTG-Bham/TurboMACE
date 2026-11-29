@@ -1,0 +1,32 @@
+model /home/lslocomb/.cache/mace/maceomat0mediummodel, heads ['default'], using None
+243 structures (1873 atoms), fp64, target 300.0 K
+bussi tau100 dt1 1ps               T_struct  318.4 +-  5.2 (+0.061)  T_pooled  320.2 (+0.067)  com_K/K max 2.2e-25  |sum F| max 5.2e-15
+                                   by composition: ClNa:289(52)  Cu:308(38)  MgO:331(51)  OTi:325(51)  Si:337(51)
+                                   kinetic deciles [2043, 2082, 2116, 2311, 2355, 2480, 2409, 2517, 2808, 3422], effective samples/s {'potential': np.float64(712.8428865374574), 'kinetic': np.float64(808.1651774247601)}
+langevin g0.01 dt1 1ps             T_struct  301.2 +-  4.0 (+0.004)  T_pooled  298.2 (-0.006)  com_K/K max 2.1e-32  |sum F| max 5.7e-15
+                                   by composition: ClNa:303(52)  Cu:313(38)  MgO:294(51)  OTi:296(51)  Si:302(51)
+                                   kinetic deciles [2514, 2487, 2497, 2421, 2460, 2391, 2491, 2464, 2387, 2431], effective samples/s {'potential': np.float64(474.75128306116915), 'kinetic': np.float64(595.2626716470263)}
+bussi tau100 dt1 1ps seed 1        T_struct  301.2 +-  4.6 (+0.004)  T_pooled  313.7 (+0.046)  com_K/K max 1.7e-27  |sum F| max 4.5e-15
+                                   by composition: ClNa:287(52)  Cu:285(38)  MgO:317(51)  OTi:309(51)  Si:304(51)
+                                   kinetic deciles [2399, 2383, 2315, 2309, 2436, 2339, 2403, 2439, 2480, 3040], effective samples/s {'potential': np.float64(703.950917854794), 'kinetic': np.float64(803.7221902547864)}
+bussi tau100 dt1 4ps               T_struct  300.6 +-  2.8 (+0.002)  T_pooled  299.9 (-0.000)  com_K/K max 2.3e-22  |sum F| max 6.1e-15
+                                   by composition: ClNa:301(52)  Cu:298(38)  MgO:293(51)  OTi:294(51)  Si:317(51)
+                                   kinetic deciles [9895, 9654, 9615, 9626, 9696, 9498, 9764, 9761, 9952, 9982], effective samples/s {'potential': np.float64(314.25501728430976), 'kinetic': np.float64(352.9597280476618)}
+langevin g0.01 dt1 4ps             T_struct  298.3 +-  1.9 (-0.006)  T_pooled  298.8 (-0.004)  com_K/K max 2.2e-32  |sum F| max 4.1e-15
+                                   by composition: ClNa:293(52)  Cu:300(38)  MgO:305(51)  OTi:297(51)  Si:298(51)
+                                   kinetic deciles [9887, 9894, 9830, 9990, 9784, 9860, 9633, 9492, 9643, 9430], effective samples/s {'potential': np.float64(251.0316842908197), 'kinetic': np.float64(310.00798371591543)}
+bussi tau100 dt0.5 1ps             T_struct  310.4 +-  4.7 (+0.035)  T_pooled  318.3 (+0.061)  com_K/K max 2.4e-27  |sum F| max 6.9e-15
+                                   by composition: ClNa:281(52)  Cu:286(38)  MgO:330(51)  OTi:326(51)  Si:324(51)
+                                   kinetic deciles [4502, 4200, 4333, 4356, 4627, 4846, 4988, 5018, 5414, 6559], effective samples/s {'potential': np.float64(278.58108804765857), 'kinetic': np.float64(319.1722991040422)}
+bussi tau20 dt1 1ps                T_struct  301.4 +-  2.6 (+0.005)  T_pooled  301.4 (+0.005)  com_K/K max 5.7e-27  |sum F| max 5.0e-15
+                                   by composition: ClNa:295(52)  Cu:300(38)  MgO:307(51)  OTi:301(51)  Si:304(51)
+                                   kinetic deciles [2390, 2495, 2396, 2427, 2392, 2489, 2524, 2468, 2452, 2510], effective samples/s {'potential': np.float64(502.807640496303), 'kinetic': np.float64(785.5344038384598)}
+bussi tau100 dt1 1ps no fix_com (3n) T_struct  314.0 +-  4.1 (+0.047)  T_pooled  317.9 (+0.060)  com_K/K max 9.8e-01  |sum F| max 4.5e-15
+                                   by composition: ClNa:294(52)  Cu:304(38)  MgO:322(51)  OTi:324(51)  Si:324(51)
+                                   kinetic deciles [2192, 2051, 2159, 2287, 2273, 2431, 2406, 2528, 2793, 3423], effective samples/s {'potential': np.float64(801.021909719584), 'kinetic': np.float64(705.3873945806207)}
+bussi 2x2x2 tau100 dt1 1ps         T_struct  316.5 +-  2.0 (+0.055)  T_pooled  322.3 (+0.074)  com_K/K max 7.3e-30  |sum F| max 2.2e-14
+                                   by composition: ClNa:295(52)  Cu:302(38)  MgO:314(51)  OTi:350(51)  Si:317(51)
+                                   kinetic deciles [3069, 1924, 1634, 1618, 1513, 1662, 1778, 2076, 2451, 6818], effective samples/s {'potential': np.float64(121.15447442640517), 'kinetic': np.float64(131.83160858705114)}
+langevin 2x2x2 g0.01 dt1 1ps       T_struct  302.6 +-  1.2 (+0.009)  T_pooled  304.4 (+0.015)  com_K/K max 6.5e-33  |sum F| max 1.6e-14
+                                   by composition: ClNa:302(52)  Cu:302(38)  MgO:295(51)  OTi:310(51)  Si:303(51)
+                                   kinetic deciles [2247, 2233, 2252, 2465, 2394, 2428, 2495, 2555, 2560, 2914], effective samples/s {'potential': np.float64(58.41535646580082), 'kinetic': np.float64(78.97311208567938)}
