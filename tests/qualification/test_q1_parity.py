@@ -347,7 +347,8 @@ def foundation_bond_curve(request, foundation_checkpoint, qual):
     pytest.param("cuda", "exact", "fp64", 1e-10, 1e-9, marks=[pytest.mark.cuda, requires_cuda]),
     pytest.param("cuda", "spline", "fp64", 1e-7, 1e-5, marks=[pytest.mark.cuda, requires_cuda]),
     # fp32 rounding floor, not a Metal property: the CPU engine in fp32 misses MP-0 small's Si dimer scan by
-    # 1.9e-6 eV/atom and 5.4e-6 eV/A; Metal by up to 1.6e-6 and 1.3e-5 over four checkpoints (M1 Max, #486)
+    # 1.9e-6 eV/atom and 5.4e-6 eV/A; Metal by up to 1.6e-6 and 1.3e-5 over four checkpoints (M1 Max, #486).
+    # The bound rises to 3x the CPU engine's own fp32 error on the same scan where that is larger (see the test).
     pytest.param("metal", "spline", "fp32", 5e-6, 5e-5, marks=[pytest.mark.metal, requires_metal]),
 ], ids=["cpu-exact", "cpu-spline", "cuda-exact", "cuda-spline", "metal-spline"])
 def test_foundation_model_bond_scan(qual, foundation_checkpoint, foundation_bond_curve,
@@ -364,6 +365,17 @@ def test_foundation_model_bond_scan(qual, foundation_checkpoint, foundation_bond
     out = tm.compute(atoms, stress=False)
     if radial == "spline":
         assert_spline_tables_used(tm)
+    if precision == "fp32":
+        # The fp32 floor grows with the model's output scale: MACE-OMOL-0 and MH-1's omol head put the Si dimer at
+        # -7873 eV/atom, where the CPU engine in fp32 already misses by 6.9e-6 eV/atom (dimer) and 2.1e-4 eV/A
+        # (crowded, r = 1.5 A) and Metal by 1.1-1.3x that (#486). So fp32 must stay within 3x the CPU engine's own
+        # fp32 error on this scan, or within the fixed bound when that is larger.
+        floor = load(program, device="cpu", radial=radial, precision="fp32").compute(atoms, stress=False)
+        floor_de = np.abs(floor["energy"] - source["energy"]).max() / len(atoms[0])
+        floor_df = np.abs(floor["forces"] - source["forces"]).max()
+        qual.note(item, "cpu spline fp32 energy per atom (floor)", floor_de, "eV/atom")
+        qual.note(item, "cpu spline fp32 forces (floor)", floor_df, "eV/A")
+        de, df = max(de, 3 * floor_de), max(df, 3 * floor_df)
     qual.check(item, label + " energy per atom", np.abs(out["energy"] - source["energy"]).max() / len(atoms[0]),
                de, "eV/atom")
     qual.check(item, label + " forces", np.abs(out["forces"] - source["forces"]).max(), df, "eV/A")
