@@ -10,6 +10,13 @@ Unreleased updates:
   moves from 0.002 to 0.005 Å; for CO₂ it stays at 0.002 Å. `bench/phonon_frontends.py` times native batches against
   serial ASE in alternating processes: 1.6–11 times faster on an M1 Max. Phonon sweeps also record the peak physical
   footprint on macOS, which counts Metal buffers; peak RSS barely does.
+- Metal: per-pair spline grids, as the CPU and CUDA engines (#508; `TM_PAIR_GRID=0` keeps one grid shared by every
+  pair). The host locate and the GPU locate of the resident path (`k_locate`) read each pair's own segments. Smaller
+  tables, the same time per call: a 128-channel synthetic model with 3 elements, Agnesi transform 148 -> 92 MB
+  (first call 366 -> 403 ms), NonLinear block 308 -> 142 MB (1199 -> 720 ms); 64-1728 atoms within the noise
+  (GPU time 25.82 against 25.77 ms at 1728 atoms, M1 Max). A larger element set keeps the tables of the pairs it
+  has (`TM_TABLE_INCR`). The first attention layer's element-pair radial (the exporter's default) is checked on
+  Metal too: 1.4-1.5x faster per call than the per-edge `edge_mlp` at 512-1728 atoms (128 channels).
 - Metal polar models wait for the GPU fewer times per call: the engine runs the host-side polar ops in groups
   (#478). Two-step model with the local electron energy: 9 -> 6 waits per energy call and 16 -> 12 with forces,
   4-13% less time per call at 8-512 atoms on an M1 Max (synthetic model); `TM_METAL_POLAR_GROUP=0` keeps the
