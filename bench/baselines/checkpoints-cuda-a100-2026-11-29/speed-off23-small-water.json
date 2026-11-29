@@ -1,0 +1,90 @@
+{
+ "meta": {
+  "model": "MACE-OFF23_small.model",
+  "head": "Default",
+  "system": "water",
+  "steps": 10,
+  "rounds": 2,
+  "threads": 52,
+  "torch": "2.8.0+cu126",
+  "load": [
+   12.05,
+   4.7,
+   3.15
+  ]
+ },
+ "rows": [
+  {
+   "tool": "turbomace:cuda:fp64",
+   "atoms": 81,
+   "seconds": 0.0017298974562436342,
+   "atom_steps_per_s": 46823.584662576766
+  },
+  {
+   "tool": "turbomace:cuda:fp32",
+   "atoms": 81,
+   "seconds": 0.0016445445362478495,
+   "atom_steps_per_s": 49253.75884608605
+  },
+  {
+   "tool": "turbomace:cpu:fp64",
+   "atoms": 81,
+   "seconds": 0.012450676411390305,
+   "atom_steps_per_s": 6505.670641789263
+  },
+  {
+   "tool": "turbomace:cpu:fp32",
+   "atoms": 81,
+   "seconds": 0.01169275352731347,
+   "atom_steps_per_s": 6927.367434094078
+  },
+  {
+   "tool": "turbomace:cuda:fp64",
+   "atoms": 192,
+   "seconds": 0.0018757525831460953,
+   "atom_steps_per_s": 102358.91541621608
+  },
+  {
+   "tool": "turbomace:cuda:fp32",
+   "atoms": 192,
+   "seconds": 0.001722012646496296,
+   "atom_steps_per_s": 111497.43899422228
+  },
+  {
+   "tool": "turbomace:cpu:fp64",
+   "atoms": 192,
+   "seconds": 0.015904824947938323,
+   "atom_steps_per_s": 12071.808437281052
+  },
+  {
+   "tool": "turbomace:cpu:fp32",
+   "atoms": 192,
+   "seconds": 0.013811072800308466,
+   "atom_steps_per_s": 13901.888924639637
+  },
+  {
+   "tool": "turbomace:cuda:fp64",
+   "atoms": 648,
+   "seconds": 0.002967068227007985,
+   "atom_steps_per_s": 218397.4045832604
+  },
+  {
+   "tool": "turbomace:cuda:fp32",
+   "atoms": 648,
+   "seconds": 0.0023878321517258883,
+   "atom_steps_per_s": 271375.85844617913
+  },
+  {
+   "tool": "turbomace:cpu:fp64",
+   "atoms": 648,
+   "seconds": 0.03075222158804536,
+   "atom_steps_per_s": 21071.648373264325
+  },
+  {
+   "tool": "turbomace:cpu:fp32",
+   "atoms": 648,
+   "seconds": 0.023938109166920185,
+   "atom_steps_per_s": 27069.807204967725
+  }
+ ]
+}

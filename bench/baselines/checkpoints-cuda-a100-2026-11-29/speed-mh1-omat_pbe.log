@@ -1,0 +1,28 @@
+cuequivariance or cuequivariance_torch is not available. Cuequivariance acceleration will be disabled.
+round 0    64 atoms turbomace:cuda:fp64          4.33 ms
+round 0    64 atoms turbomace:cuda:fp32          2.83 ms
+round 0    64 atoms turbomace:cpu:fp64          39.22 ms
+round 0    64 atoms turbomace:cpu:fp32          25.67 ms
+round 1    64 atoms turbomace:cuda:fp64          3.84 ms
+round 1    64 atoms turbomace:cuda:fp32          3.36 ms
+round 1    64 atoms turbomace:cpu:fp64          38.87 ms
+round 1    64 atoms turbomace:cpu:fp32          25.58 ms
+round 0   216 atoms turbomace:cuda:fp64          6.11 ms
+round 0   216 atoms turbomace:cuda:fp32          5.17 ms
+round 0   216 atoms turbomace:cpu:fp64          77.22 ms
+round 0   216 atoms turbomace:cpu:fp32          47.92 ms
+round 1   216 atoms turbomace:cuda:fp64          4.37 ms
+round 1   216 atoms turbomace:cuda:fp32          3.70 ms
+round 1   216 atoms turbomace:cpu:fp64          76.87 ms
+round 1   216 atoms turbomace:cpu:fp32          47.85 ms
+round 0   512 atoms turbomace:cuda:fp64          7.04 ms
+round 0   512 atoms turbomace:cuda:fp32          5.45 ms
+round 0   512 atoms turbomace:cpu:fp64         152.88 ms
+round 0   512 atoms turbomace:cpu:fp32          90.98 ms
+round 1   512 atoms turbomace:cuda:fp64         10.88 ms
+round 1   512 atoms turbomace:cuda:fp32          8.41 ms
+round 1   512 atoms turbomace:cpu:fp64         152.09 ms
+round 1   512 atoms turbomace:cpu:fp32          91.18 ms
+64 {'turbomace:cuda:fp64': '16,665', 'turbomace:cuda:fp32': '22,578', 'turbomace:cpu:fp64': '1,646', 'turbomace:cpu:fp32': '2,502'}
+216 {'turbomace:cuda:fp64': '49,435', 'turbomace:cuda:fp32': '58,368', 'turbomace:cpu:fp64': '2,810', 'turbomace:cpu:fp32': '4,515'}
+512 {'turbomace:cuda:fp64': '72,721', 'turbomace:cuda:fp32': '94,025', 'turbomace:cpu:fp64': '3,366', 'turbomace:cpu:fp32': '5,628'}
