@@ -1,0 +1,394 @@
+[
+ {
+  "item": "MACE-omol-0-extra-large-1024.model/omol",
+  "case": "spline energy",
+  "criterion": 1e-08,
+  "achieved": 3.637978807091713e-11,
+  "unit": "eV/atom",
+  "pass": true
+ },
+ {
+  "item": "MACE-omol-0-extra-large-1024.model/omol",
+  "case": "spline forces",
+  "criterion": 2e-06,
+  "achieved": 1.37418109336096e-07,
+  "unit": "eV/A",
+  "pass": true
+ },
+ {
+  "item": "MACE-omol-0-extra-large-1024.model/omol",
+  "case": "metal fp32 energy",
+  "criterion": 0.1575730013316928,
+  "achieved": 2.9831426218152046e-07,
+  "unit": "eV/atom",
+  "pass": true
+ },
+ {
+  "item": "MACE-omol-0-extra-large-1024.model/omol",
+  "case": "metal fp32 forces",
+  "criterion": 0.0005645099645187657,
+  "achieved": 4.217525796823551e-06,
+  "unit": "eV/A",
+  "pass": true
+ },
+ {
+  "item": "MACE-omol-0-extra-large-1024.model/omol",
+  "case": "metal fp32 stress",
+  "criterion": 2e-05,
+  "achieved": 2.5090870055255454e-07,
+  "unit": "eV/A^3",
+  "pass": true
+ },
+ {
+  "item": "foundation scan MACE-omol-0-extra-large-1024.model/omol dimer",
+  "case": "source directed edges just inside cutoff",
+  "criterion": null,
+  "achieved": 2.0,
+  "unit": "",
+  "pass": true
+ },
+ {
+  "item": "foundation scan MACE-omol-0-extra-large-1024.model/omol dimer",
+  "case": "source directed edges just outside cutoff",
+  "criterion": null,
+  "achieved": 0.0,
+  "unit": "",
+  "pass": true
+ },
+ {
+  "item": "foundation scan MACE-omol-0-extra-large-1024.model/omol dimer",
+  "case": "source cutoff energy difference",
+  "criterion": null,
+  "achieved": 0.0,
+  "unit": "eV",
+  "pass": true
+ },
+ {
+  "item": "foundation scan MACE-omol-0-extra-large-1024.model/omol dimer",
+  "case": "source cutoff force difference",
+  "criterion": null,
+  "achieved": 4.5792935711178773e-11,
+  "unit": "eV/A",
+  "pass": true
+ },
+ {
+  "item": "foundation scan MACE-omol-0-extra-large-1024.model/omol dimer",
+  "case": "source work plus energy change",
+  "criterion": null,
+  "achieved": -0.0586355449221605,
+  "unit": "eV",
+  "pass": true
+ },
+ {
+  "item": "foundation scan MACE-omol-0-extra-large-1024.model/omol dimer",
+  "case": "cpu exact fp64 energy per atom",
+  "criterion": 1e-10,
+  "achieved": 0.0,
+  "unit": "eV/atom",
+  "pass": true
+ },
+ {
+  "item": "foundation scan MACE-omol-0-extra-large-1024.model/omol dimer",
+  "case": "cpu exact fp64 forces",
+  "criterion": 1e-09,
+  "achieved": 3.1389613130983207e-12,
+  "unit": "eV/A",
+  "pass": true
+ },
+ {
+  "item": "foundation scan MACE-omol-0-extra-large-1024.model/omol dimer",
+  "case": "cpu exact fp64 cutoff energy difference",
+  "criterion": null,
+  "achieved": 0.0,
+  "unit": "eV",
+  "pass": true
+ },
+ {
+  "item": "foundation scan MACE-omol-0-extra-large-1024.model/omol dimer",
+  "case": "cpu exact fp64 cutoff force difference",
+  "criterion": null,
+  "achieved": 4.603037633415783e-11,
+  "unit": "eV/A",
+  "pass": true
+ },
+ {
+  "item": "foundation scan MACE-omol-0-extra-large-1024.model/omol dimer",
+  "case": "cpu exact fp64 work plus energy change",
+  "criterion": null,
+  "achieved": -0.05863554492243739,
+  "unit": "eV",
+  "pass": true
+ },
+ {
+  "item": "foundation scan MACE-omol-0-extra-large-1024.model/omol dimer",
+  "case": "cpu spline fp64 energy per atom",
+  "criterion": 1e-07,
+  "achieved": 3.0831870390102267e-10,
+  "unit": "eV/atom",
+  "pass": true
+ },
+ {
+  "item": "foundation scan MACE-omol-0-extra-large-1024.model/omol dimer",
+  "case": "cpu spline fp64 forces",
+  "criterion": 1e-05,
+  "achieved": 2.5436545669776933e-07,
+  "unit": "eV/A",
+  "pass": true
+ },
+ {
+  "item": "foundation scan MACE-omol-0-extra-large-1024.model/omol dimer",
+  "case": "cpu spline fp64 cutoff energy difference",
+  "criterion": null,
+  "achieved": 0.0,
+  "unit": "eV",
+  "pass": true
+ },
+ {
+  "item": "foundation scan MACE-omol-0-extra-large-1024.model/omol dimer",
+  "case": "cpu spline fp64 cutoff force difference",
+  "criterion": null,
+  "achieved": 5.708371673155181e-11,
+  "unit": "eV/A",
+  "pass": true
+ },
+ {
+  "item": "foundation scan MACE-omol-0-extra-large-1024.model/omol dimer",
+  "case": "cpu spline fp64 work plus energy change",
+  "criterion": null,
+  "achieved": -0.05863558346080033,
+  "unit": "eV",
+  "pass": true
+ },
+ {
+  "item": "foundation scan MACE-omol-0-extra-large-1024.model/omol dimer",
+  "case": "cpu spline fp32 energy per atom (floor)",
+  "criterion": 0.15750469725204344,
+  "achieved": 6.937070793355815e-06,
+  "unit": "eV/atom",
+  "pass": true
+ },
+ {
+  "item": "foundation scan MACE-omol-0-extra-large-1024.model/omol dimer",
+  "case": "cpu spline fp32 forces (floor)",
+  "criterion": 0.0030429496000764157,
+  "achieved": 5.172305102796315e-05,
+  "unit": "eV/A",
+  "pass": true
+ },
+ {
+  "item": "foundation scan MACE-omol-0-extra-large-1024.model/omol dimer",
+  "case": "metal spline fp32 energy per atom",
+  "criterion": 2.0811212380067445e-05,
+  "achieved": 8.248372978414409e-06,
+  "unit": "eV/atom",
+  "pass": true
+ },
+ {
+  "item": "foundation scan MACE-omol-0-extra-large-1024.model/omol dimer",
+  "case": "metal spline fp32 forces",
+  "criterion": 0.00015516915308388946,
+  "achieved": 6.125979419202565e-05,
+  "unit": "eV/A",
+  "pass": true
+ },
+ {
+  "item": "foundation scan MACE-omol-0-extra-large-1024.model/omol dimer",
+  "case": "metal spline fp32 cutoff energy difference",
+  "criterion": null,
+  "achieved": 0.0,
+  "unit": "eV",
+  "pass": true
+ },
+ {
+  "item": "foundation scan MACE-omol-0-extra-large-1024.model/omol dimer",
+  "case": "metal spline fp32 cutoff force difference",
+  "criterion": null,
+  "achieved": 5.621993842686023e-11,
+  "unit": "eV/A",
+  "pass": true
+ },
+ {
+  "item": "foundation scan MACE-omol-0-extra-large-1024.model/omol dimer",
+  "case": "metal spline fp32 work plus energy change",
+  "criterion": null,
+  "achieved": -0.05862182217386369,
+  "unit": "eV",
+  "pass": true
+ },
+ {
+  "item": "foundation scan MACE-omol-0-extra-large-1024.model/omol crowded",
+  "case": "source directed edges just inside cutoff",
+  "criterion": null,
+  "achieved": 12.0,
+  "unit": "",
+  "pass": true
+ },
+ {
+  "item": "foundation scan MACE-omol-0-extra-large-1024.model/omol crowded",
+  "case": "source directed edges just outside cutoff",
+  "criterion": null,
+  "achieved": 10.0,
+  "unit": "",
+  "pass": true
+ },
+ {
+  "item": "foundation scan MACE-omol-0-extra-large-1024.model/omol crowded",
+  "case": "source cutoff energy difference",
+  "criterion": null,
+  "achieved": 7.432958227582276e-06,
+  "unit": "eV",
+  "pass": true
+ },
+ {
+  "item": "foundation scan MACE-omol-0-extra-large-1024.model/omol crowded",
+  "case": "source cutoff force difference",
+  "criterion": null,
+  "achieved": 9.729685856996184e-08,
+  "unit": "eV/A",
+  "pass": true
+ },
+ {
+  "item": "foundation scan MACE-omol-0-extra-large-1024.model/omol crowded",
+  "case": "source work plus energy change",
+  "criterion": null,
+  "achieved": 0.07667404154268054,
+  "unit": "eV",
+  "pass": true
+ },
+ {
+  "item": "foundation scan MACE-omol-0-extra-large-1024.model/omol crowded",
+  "case": "cpu exact fp64 energy per atom",
+  "criterion": 1e-10,
+  "achieved": 9.094947017729282e-13,
+  "unit": "eV/atom",
+  "pass": true
+ },
+ {
+  "item": "foundation scan MACE-omol-0-extra-large-1024.model/omol crowded",
+  "case": "cpu exact fp64 forces",
+  "criterion": 1e-09,
+  "achieved": 5.293543381412746e-13,
+  "unit": "eV/A",
+  "pass": true
+ },
+ {
+  "item": "foundation scan MACE-omol-0-extra-large-1024.model/omol crowded",
+  "case": "cpu exact fp64 cutoff energy difference",
+  "criterion": null,
+  "achieved": 7.432958227582276e-06,
+  "unit": "eV",
+  "pass": true
+ },
+ {
+  "item": "foundation scan MACE-omol-0-extra-large-1024.model/omol crowded",
+  "case": "cpu exact fp64 cutoff force difference",
+  "criterion": null,
+  "achieved": 9.729676442304935e-08,
+  "unit": "eV/A",
+  "pass": true
+ },
+ {
+  "item": "foundation scan MACE-omol-0-extra-large-1024.model/omol crowded",
+  "case": "cpu exact fp64 work plus energy change",
+  "criterion": null,
+  "achieved": 0.07667404154627544,
+  "unit": "eV",
+  "pass": true
+ },
+ {
+  "item": "foundation scan MACE-omol-0-extra-large-1024.model/omol crowded",
+  "case": "cpu spline fp64 energy per atom",
+  "criterion": 1e-07,
+  "achieved": 1.0368239600211382e-10,
+  "unit": "eV/atom",
+  "pass": true
+ },
+ {
+  "item": "foundation scan MACE-omol-0-extra-large-1024.model/omol crowded",
+  "case": "cpu spline fp64 forces",
+  "criterion": 1e-05,
+  "achieved": 1.76566484100249e-07,
+  "unit": "eV/A",
+  "pass": true
+ },
+ {
+  "item": "foundation scan MACE-omol-0-extra-large-1024.model/omol crowded",
+  "case": "cpu spline fp64 cutoff energy difference",
+  "criterion": null,
+  "achieved": 7.432958227582276e-06,
+  "unit": "eV",
+  "pass": true
+ },
+ {
+  "item": "foundation scan MACE-omol-0-extra-large-1024.model/omol crowded",
+  "case": "cpu spline fp64 cutoff force difference",
+  "criterion": null,
+  "achieved": 9.720902482968086e-08,
+  "unit": "eV/A",
+  "pass": true
+ },
+ {
+  "item": "foundation scan MACE-omol-0-extra-large-1024.model/omol crowded",
+  "case": "cpu spline fp64 work plus energy change",
+  "criterion": null,
+  "achieved": 0.0766740386075857,
+  "unit": "eV",
+  "pass": true
+ },
+ {
+  "item": "foundation scan MACE-omol-0-extra-large-1024.model/omol crowded",
+  "case": "cpu spline fp32 energy per atom (floor)",
+  "criterion": 0.1575053980705936,
+  "achieved": 7.315244147321209e-06,
+  "unit": "eV/atom",
+  "pass": true
+ },
+ {
+  "item": "foundation scan MACE-omol-0-extra-large-1024.model/omol crowded",
+  "case": "cpu spline fp32 forces (floor)",
+  "criterion": 0.0057960344963457885,
+  "achieved": 0.00021180041790458404,
+  "unit": "eV/A",
+  "pass": true
+ },
+ {
+  "item": "foundation scan MACE-omol-0-extra-large-1024.model/omol crowded",
+  "case": "metal spline fp32 energy per atom",
+  "criterion": 2.1945732441963628e-05,
+  "achieved": 6.361569830914959e-06,
+  "unit": "eV/atom",
+  "pass": true
+ },
+ {
+  "item": "foundation scan MACE-omol-0-extra-large-1024.model/omol crowded",
+  "case": "metal spline fp32 forces",
+  "criterion": 0.0006354012537137521,
+  "achieved": 0.00021405916885619547,
+  "unit": "eV/A",
+  "pass": true
+ },
+ {
+  "item": "foundation scan MACE-omol-0-extra-large-1024.model/omol crowded",
+  "case": "metal spline fp32 cutoff energy difference",
+  "criterion": null,
+  "achieved": 0.0,
+  "unit": "eV",
+  "pass": true
+ },
+ {
+  "item": "foundation scan MACE-omol-0-extra-large-1024.model/omol crowded",
+  "case": "metal spline fp32 cutoff force difference",
+  "criterion": null,
+  "achieved": 2.4862833964967024e-06,
+  "unit": "eV/A",
+  "pass": true
+ },
+ {
+  "item": "foundation scan MACE-omol-0-extra-large-1024.model/omol crowded",
+  "case": "metal spline fp32 work plus energy change",
+  "criterion": null,
+  "achieved": 0.07665952311629898,
+  "unit": "eV",
+  "pass": true
+ }
+]

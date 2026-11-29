@@ -2,10 +2,18 @@
 
 Unreleased updates:
 
-- MACE-POLAR-1-S runs on Metal (#478). Its 512-channel convolution with l <= 3 harmonics was refused at load
-  ("the receiver kernel exceeds the threadgroup memory"): the check measured the generic receiver kernel (37 KB)
-  even when the model-specialised one (2 KB) runs. It now checks the kernel that runs. Metal agrees with
-  mace-torch as the CPU fp32 engine does, and `test_mace_polar_1` runs on Metal.
+- MACE-POLAR-1-S on Metal (#478): `test_mace_polar_1` runs on Metal and passes under the CPU fp32 limits (#638's
+  convolution check, which now sizes the kernel that runs, lets its 512-channel l <= 3 layer load; before, it was
+  refused with "the receiver kernel exceeds the threadgroup memory"). The polar guide gives its GPU waits: 6 per
+  energy call and 6 + 6 with forces and stress (9 and 9 + 7 in program order).
+- Metal phonon displacement sweeps on 16–512 atom Si and MgO supercells with four cached checkpoints, and on
+  12–324 atom CO₂ with OFF23 small, recorded in `docs/guide/vibrations.md` and
+  `bench/baselines/phonon-sweep-metal-supercells-2026-11-29/` (#487). The fp32 error per force-constant element does
+  not grow with the cell, but the acoustic sum rule collects it in the on-site blocks. For Si the largest error
+  therefore rises from 5.3e-3 to 2.5e-2 eV/Å² at 0.00005 Å, and the best step (by the largest element or band error)
+  moves from 0.002 to 0.005 Å; for CO₂ it stays at 0.002 Å. `bench/phonon_frontends.py` times native batches against
+  serial ASE in alternating processes: 1.6–11 times faster on an M1 Max. Phonon sweeps also record the peak physical
+  footprint on macOS, which counts Metal buffers; peak RSS barely does.
 - Metal polar models wait for the GPU fewer times per call: the engine runs the host-side polar ops in groups
   (#478). Two-step model with the local electron energy: 9 -> 6 waits per energy call and 16 -> 12 with forces,
   4-13% less time per call at 8-512 atoms on an M1 Max (synthetic model); `TM_METAL_POLAR_GROUP=0` keeps the
