@@ -5,6 +5,7 @@
 // the CPU Engine: host pointers in, host pointers out.
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -96,6 +97,16 @@ class MetalEngine {
                const double* shifts, int64_t nl_version, bool need_forces, bool need_virial,
                double* energy, double* forces, double* virial, double* node_energy);
 
+  // Per-atom virials (#513, as Engine::set_atom_virial_output): while set, every compute() with forces or the virial
+  // writes [N][9] (row-major, symmetrised, float64, the caller's atom order) to p: half of each edge's
+  // vec (x) dE/dvec to its sender and half to its receiver, so the atoms sum to the virial (with a halo, the ghost
+  // rows hold their halves, which LAMMPS sums back to the owners). Formed on the host from the float64 geometry and
+  // dE/dvec, as the forces. nullptr: off. Not for polar models.
+  void set_atom_virial_output(double* p);
+  // The same for compute_device: [N][9] float32 in a Metal buffer (a torch MPS tensor), formed on the GPU from the
+  // float32 geometry; an unset handle turns it off.
+  void set_atom_virial_output_device(MetalBufferRef r);
+
   // Domain decomposition (#513, the Metal twin of Engine::set_halo, with the same contract): the graph of compute()
   // holds this rank's owned atoms (the only receivers) and its ghosts; send_off / recv_off are per-peer prefix offsets
   // into send_rows (owned rows each peer needs) and recv_rows (ghost rows each peer owns), rows in input order. Before
@@ -141,6 +152,19 @@ class MetalEngine {
   void set_cells_f32(int64_t S, const float* cells);
   bool owns_graph(int64_t version) const;
   void release_graph();
+  // Per-call buffers (#508, as Engine::release_workspace / memory_report): release_workspace frees the values and
+  // their gradients, the edge MLP's and the exact radial's scratch, the edge locations, the geometry and force
+  // buffers of the resident path, the per-edge dE/dh rows, the halo staging buffers and the cached MPS matrices
+  // (which hold those buffers); the next call reallocates them. Weights, spline tables, compiled kernels and the
+  // graph (also an engine-owned one) are kept. Waits for submitted GPU work first. memory_report gives bytes by
+  // category (node_values, edge_values, gradients, values_allocated, graph, edge_geometry, op_workspaces, halo,
+  // inputs, spline_tables) plus one "value <id> <op>" entry per allocated value and n_nodes / n_edges.
+  void release_workspace();
+  std::map<std::string, int64_t> memory_report() const;
+  // Test hook (#508): a GEMM whose result covers a 2 GiB-aligned GPU address (see MetalEngineImpl::kMpsBoundary)
+  // with the result guard off, on near the boundaries (the default) and on for every GEMM: nonfinite values and the
+  // largest difference from a plain kernel, relative to its largest value; found = 0 when no such buffer was found.
+  std::map<std::string, double> mps_boundary_selftest();
   // host address of a buffer region of at least `bytes` (Apple GPUs share memory with the host)
   static void* contents(MetalBufferRef r, size_t bytes);
 

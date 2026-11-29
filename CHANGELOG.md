@@ -7,6 +7,13 @@ Unreleased updates:
   refused with "the receiver kernel exceeds the threadgroup memory"). The polar guide gives its GPU waits: 6 per
   energy call and 6 + 6 with forces and stress (9 and 9 + 7 in program order), and its timing at 64-1000 atoms:
   the same as before #628 within noise, with the host polar groups about 1% of a call.
+- Metal: no more NaN from large MPS GEMM results near 2 GiB-aligned GPU addresses (#508). On macOS 27.2 (M1 Max),
+  `MPSMatrixMultiplication` writes NaN into about 4 MiB of a large result (58 MiB and more in our tests) in the 8 MiB
+  below such an address when the result covers it, whatever the inputs; reproduced outside TurboMACE. A 1728-atom
+  attention model hit it when its 121 MB edge-MLP activations landed there, which happened for the first engine built
+  after a large residual-model call: NaN energy and forces. The engine now computes such results into a scratch
+  buffer away from those addresses and copies them in (the same MPS kernel, so the same bits; `TM_TIMING` counts these
+  as `MPS gemm via scratch`) (`tests/backends/metal/test_metal_mps_guard.py`).
 - Metal phonon displacement sweeps on 16–512 atom Si and MgO supercells with four cached checkpoints, and on
   12–324 atom CO₂ with OFF23 small, recorded in `docs/guide/vibrations.md` and
   `bench/baselines/phonon-sweep-metal-supercells-2026-11-29/` (#487). The fp32 error per force-constant element does
@@ -15,6 +22,24 @@ Unreleased updates:
   moves from 0.002 to 0.005 Å; for CO₂ it stays at 0.002 Å. `bench/phonon_frontends.py` times native batches against
   serial ASE in alternating processes: 1.6–11 times faster on an M1 Max. Phonon sweeps also record the peak physical
   footprint on macOS, which counts Metal buffers; peak RSS barely does.
+- Per-atom virials on the Metal engine (#513): `compute(atom_virial=True)`, `compute_graph` / `compute_torch`, the ASE
+  calculator's `stresses`, torch-sim's `per_atom_stresses` and LAMMPS `compute stress/atom` with `device metal`, on one
+  rank (ghosts folded onto their owners) and on several (the halo path, with or without the ghost skip). Host arrays:
+  float64 from the engine's float64 dE/dvec, as the forces; resident `mps` tensors: float32 from the GPU
+  (`k_atom_virial`). They match the CPU engine's fp64 values and mace-torch's atomic virials to fp32 rounding
+  (5e-5 of the largest value) and sum to the virial (`tests/backends/metal/test_metal_atom_virials.py`,
+  `tests/interfaces/test_lammps_metal.py`). Polar models and dispersion corrections still refuse them.
+- The Metal engine has `memory_report()` and `release_workspace()`, as the CPU, CUDA and HIP engines (#508). A
+  release frees the per-call buffers (values, gradients, edge MLP and exact-radial scratch, halo staging, the cached
+  MPS matrices that hold them) and keeps weights, spline tables, kernels and the graph; the next call gives the same
+  bits (`tests/backends/metal/test_metal_workspace.py`).
+- Metal: per-pair spline grids, as the CPU and CUDA engines (#508; `TM_PAIR_GRID=0` keeps one grid shared by every
+  pair). The host locate and the GPU locate of the resident path (`k_locate`) read each pair's own segments. Smaller
+  tables, the same time per call: a 128-channel synthetic model with 3 elements, Agnesi transform 148 -> 92 MB
+  (first call 366 -> 403 ms), NonLinear block 308 -> 142 MB (1199 -> 720 ms); 64-1728 atoms within the noise
+  (GPU time 25.82 against 25.77 ms at 1728 atoms, M1 Max). A larger element set keeps the tables of the pairs it
+  has (`TM_TABLE_INCR`). The first attention layer's element-pair radial (the exporter's default) is checked on
+  Metal too: 1.4-1.5x faster per call than the per-edge `edge_mlp` at 512-1728 atoms (128 channels).
 - Metal polar models wait for the GPU fewer times per call: the engine runs the host-side polar ops in groups
   (#478). Two-step model with the local electron energy: 9 -> 6 waits per energy call and 16 -> 12 with forces,
   4-13% less time per call at 8-512 atoms on an M1 Max (synthetic model); `TM_METAL_POLAR_GROUP=0` keeps the

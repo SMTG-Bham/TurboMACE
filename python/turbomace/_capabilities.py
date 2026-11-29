@@ -160,10 +160,9 @@ FEATURES = (
          cells=dict(
              cpu=_c("partial", "polar models and dispersion corrections raise `ValueError`"),
              cuda=_c("partial", "as on the CPU"),
-             hip=_c("no", "`NotImplementedError`",
-                    _src(_M, "per-atom virials are not implemented on the HIP and Metal backends")),
-             metal=_c("no", "`NotImplementedError`; the ASE calculator does not list `stresses`",
-                      ("probe", "atom_virial_rejected")))),
+             hip=_c("no", "`NotImplementedError`; the ASE calculator does not list `stresses`",
+                    _src(_M, "per-atom virials are not implemented on the HIP backend")),
+             metal=_c("partial", "as on the CPU (#513): float64 from host arrays, float32 on resident `mps` tensors"))),
     dict(id="md_relax", group="frontends", label="Batched MD and relaxation", cells=dict(
         cpu=_c("yes"), cuda=_c("yes", "state on the GPU"),
         hip=_c("no", "`NotImplementedError`; use the ASE calculator", _HIP_SIM),
@@ -240,9 +239,9 @@ FEATURES = (
              cuda=_c("partial", "as on the CPU; `pair_style turbomace/kk` raises for per-atom virials",
                      _src("lammps/pair_turbomace_kokkos.cpp", "does not compute per-atom virials")),
              hip=_c("n/a", "no HIP device in LAMMPS"),
-             metal=_c("no", "per-atom virials and per-atom features raise; no D4 (#429); fix a charge and spin at "
-                            "export",
-                      _src("cpp/bindings/lammps_api.cpp", "per-atom virials are not available on the Metal engine")))),
+             metal=_c("partial", "per-atom virials (`compute stress/atom`) work on one and several ranks (#513); "
+                                "per-atom input features raise (fix a charge and spin at export); no D4 (#429)",
+                      _src("lammps/pair_turbomace.cpp", "needs per-atom input features, which LAMMPS does not provide")))),
     # ---- several devices
     dict(id="domains", group="scale", label="Domain decomposition (`domains=`)", cells=dict(
         cpu=_c("no", "`ValueError`: needs CUDA", ("probe", "domains_need_cuda")),
