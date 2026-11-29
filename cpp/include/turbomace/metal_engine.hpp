@@ -5,6 +5,7 @@
 // the CPU Engine: host pointers in, host pointers out.
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -141,6 +142,15 @@ class MetalEngine {
   void set_cells_f32(int64_t S, const float* cells);
   bool owns_graph(int64_t version) const;
   void release_graph();
+  // Per-call buffers (#508, as Engine::release_workspace / memory_report): release_workspace frees the values and
+  // their gradients, the edge MLP's and the exact radial's scratch, the edge locations, the geometry and force
+  // buffers of the resident path, the per-edge dE/dh rows, the halo staging buffers and the cached MPS matrices
+  // (which hold those buffers); the next call reallocates them. Weights, spline tables, compiled kernels and the
+  // graph (also an engine-owned one) are kept. Waits for submitted GPU work first. memory_report gives bytes by
+  // category (node_values, edge_values, gradients, values_allocated, graph, edge_geometry, op_workspaces, halo,
+  // inputs, spline_tables) plus one "value <id> <op>" entry per allocated value and n_nodes / n_edges.
+  void release_workspace();
+  std::map<std::string, int64_t> memory_report() const;
   // host address of a buffer region of at least `bytes` (Apple GPUs share memory with the host)
   static void* contents(MetalBufferRef r, size_t bytes);
 

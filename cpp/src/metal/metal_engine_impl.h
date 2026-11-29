@@ -111,6 +111,12 @@ struct MBuf {
     if (!buf) fail("buffer allocation failed");
     n = cap;
   }
+  void release() {  // drop the buffer (a command buffer that still uses it keeps it alive)
+    buf = nil;
+    n = 0;
+    off = 0;
+  }
+  int64_t bytes() const { return buf ? int64_t(n * sizeof(T)) : 0; }  // capacity (of the view, for a view)
   template <class V>
   void upload(const std::vector<V>& v) {
     ensure(v.size());
@@ -486,6 +492,10 @@ struct MOp {
   virtual void prepare(MetalEngineImpl&) {}
   virtual void forward(MetalEngineImpl&) = 0;
   virtual void backward(MetalEngineImpl&) {}
+  // per-call buffers the op keeps between calls (sized by the graph and reallocated by the next call): reported by
+  // memory_report, freed by release_workspace (#508)
+  virtual int64_t workspace_bytes() const { return 0; }
+  virtual void release_workspace() {}
 };
 
 namespace metal_impl {
@@ -566,6 +576,10 @@ void exact_radial_forward(MetalEngineImpl& E, MRadial& R);
 struct MRadialOp : MOp {
   MRadial R;
   explicit MRadialOp(const Params& p) : R(p) {}
+  // the edge locations (every call locates the edges again) and, in exact mode, the per-edge rows and activations
+  int64_t workspace_bytes() const override;      // metal_radial_exact.mm
+  void release_workspace() override;             // metal_radial_exact.mm
+  int64_t table_bytes() const { return R.exact ? 0 : R.table.bytes(); }
   void declare(Eng& E) override {
     auto& v = E.val(out);
     v.kind = Kind::Edge;

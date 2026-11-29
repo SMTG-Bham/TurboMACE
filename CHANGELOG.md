@@ -2,6 +2,10 @@
 
 Unreleased updates:
 
+- The Metal engine has `memory_report()` and `release_workspace()`, as the CPU, CUDA and HIP engines (#508). A
+  release frees the per-call buffers (values, gradients, edge MLP and exact-radial scratch, halo staging, the cached
+  MPS matrices that hold them) and keeps weights, spline tables, kernels and the graph; the next call gives the same
+  bits (`tests/backends/metal/test_metal_workspace.py`).
 - Metal polar models wait for the GPU fewer times per call: the engine runs the host-side polar ops in groups
   (#478). Two-step model with the local electron energy: 9 -> 6 waits per energy call and 16 -> 12 with forces,
   4-13% less time per call at 8-512 atoms on an M1 Max (synthetic model); `TM_METAL_POLAR_GROUP=0` keeps the
