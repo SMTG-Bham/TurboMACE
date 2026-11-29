@@ -35,6 +35,30 @@ id<MTLLibrary> MetalEngineImpl::compile(const std::string& src, const char* what
   return l;
 }
 
+Slice MetalEngineImpl::mps_scratch(size_t bytes, uint64_t below, uint64_t above) {
+  auto fits = [&](size_t off) {
+    return off + bytes <= size_t([gemm_scratch.buf length]) &&
+           !near_mps_boundary([gemm_scratch.buf gpuAddress] + off, bytes, below, above);
+  };
+  if (gemm_scratch.buf && fits(gemm_scratch.off)) return Slice{gemm_scratch.buf, gemm_scratch.off};
+  // a buffer of the result's size; if that lands near a boundary, one with room for the result on either side of the
+  // boundary's window (below it at offset 0, or above it)
+  for (size_t len : {bytes, 2 * bytes + size_t(below + above) + 4096}) {
+    gemm_scratch.release();
+    gemm_scratch.ensure((len + sizeof(float) - 1) / sizeof(float));
+    const uint64_t a = [gemm_scratch.buf gpuAddress], b = next_mps_boundary(a, above);
+    const size_t past = b + above > a ? size_t((b + above - a + 255) & ~uint64_t(255)) : 0;  // the first offset above it
+    for (size_t off : {size_t(0), past})
+      if (fits(off)) {
+        gemm_scratch.n -= off / sizeof(float);  // the view from off on (bytes() reports it, release drops it)
+        gemm_scratch.off = off;
+        return Slice{gemm_scratch.buf, off};
+      }
+  }
+  fail("no GEMM scratch buffer away from the 2 GiB GPU address boundaries (a result of " +
+       std::to_string(bytes >> 20) + " MiB)");
+}
+
 void MetalEngineImpl::gemm_mps(bool tA, bool tB, int64_t m, int64_t n, int64_t k, float alpha, Slice A, int64_t lda,
                                Slice B, int64_t ldb, float beta, Slice C, int64_t ldc) {
   ++dispatch_count["MPS gemm"];
@@ -42,6 +66,22 @@ void MetalEngineImpl::gemm_mps(bool tA, bool tB, int64_t m, int64_t n, int64_t k
   end_encoder();
   if (!cb) cb = [queue commandBuffer];
   ++cb_dispatches;
+  // the result's bytes: m rows ldc floats apart, the last one n wide (see kMpsBoundary)
+  const size_t c_bytes = (size_t(m - 1) * size_t(ldc) + size_t(n)) * sizeof(float);
+  const uint64_t above = kMpsAbove + 64 * uint64_t(ldc) * sizeof(float);
+  const bool guard =
+      gemm_guard == 1 || (gemm_guard != 0 && near_mps_boundary([C.b gpuAddress] + C.off, c_bytes, kMpsBelow, above));
+  const Slice C_out = C;
+  auto blit = [&](const Slice& from, const Slice& to) {
+    id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
+    [bl copyFromBuffer:from.b sourceOffset:from.off toBuffer:to.b destinationOffset:to.off size:c_bytes];
+    [bl endEncoding];
+  };
+  if (guard) {
+    ++dispatch_count["MPS gemm via scratch"];
+    C = mps_scratch(c_bytes, kMpsBelow, above);
+    if (beta != 0.0f || ldc != n) blit(C_out, C);  // the old values (beta) and the columns between the rows
+  }
   @autoreleasepool {
     auto desc = [](int64_t rows, int64_t cols, int64_t ld) {
       return [MPSMatrixDescriptor matrixDescriptorWithRows:NSUInteger(rows) columns:NSUInteger(cols)
@@ -82,6 +122,7 @@ void MetalEngineImpl::gemm_mps(bool tA, bool tB, int64_t m, int64_t n, int64_t k
     }
     [mm encodeToCommandBuffer:cb leftMatrix:mA rightMatrix:mB resultMatrix:mC];
   }
+  if (guard) blit(C, C_out);
 }
 
 }  // namespace turbomace

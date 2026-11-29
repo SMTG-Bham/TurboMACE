@@ -397,6 +397,28 @@ struct MetalEngineImpl {
   // rows, and as fast or faster above). Results may then differ from the MPS ones at float32 rounding level.
   bool fast_gemm = true;
   static constexpr int64_t kSmallGemm = 16, kTransposedRows = 2048;
+  // MPS result guard (#508): MPSMatrixMultiplication writes NaN into about 4 MiB of the result in the 8 MiB below a
+  // 2 GiB-aligned GPU virtual address (and up to a few rows above it) when a large result matrix (58 MiB and more in
+  // our tests; not 32 MiB) covers that address, whatever the inputs (macOS 27.2, M1 Max; reproduced outside
+  // TurboMACE). The inputs may lie there, and our own kernels write there correctly. A result that comes within
+  // kMpsBelow below such an address or kMpsAbove (plus 64 of its rows) above it is computed into gemm_scratch, which
+  // lies away from them, and blitted into place: the same MPS kernel, so the same bits. (Metal places the buffers from
+  // such an address upwards, so the window above it is kept tight.) Found as NaN energies from a 1728-atom attention model
+  // whose 121 MB edge-MLP activations happened to cover one.
+  // TM_TEST_METAL_GEMM_GUARD (read at the start of every call): 0 never, 1 for every MPS GEMM (tests).
+  int gemm_guard = -1;
+  MBuf<float> gemm_scratch;
+  static constexpr uint64_t kMpsBoundary = uint64_t(1) << 31, kMpsBelow = uint64_t(16) << 20,
+                            kMpsAbove = uint64_t(1) << 20;
+  // the first multiple b of kMpsBoundary with lo < b + above, and whether [lo, lo + bytes) reaches b - below
+  static uint64_t next_mps_boundary(uint64_t lo, uint64_t above) {
+    const uint64_t from = lo + 1 > above ? lo + 1 - above : 0;
+    return (from + kMpsBoundary - 1) / kMpsBoundary * kMpsBoundary;
+  }
+  static bool near_mps_boundary(uint64_t lo, uint64_t bytes, uint64_t below, uint64_t above) {
+    return next_mps_boundary(lo, above) < lo + bytes + below;
+  }
+  Slice mps_scratch(size_t bytes, uint64_t below, uint64_t above);  // metal_pipelines.mm
   // TM_METAL_LIN_FUSED (read at the start of every call): the linear and element-linear layers run as one
   // k_lin_fused launch per layer and pass (every block, element and path) instead of one GEMM per block, path and
   // element (about 50 per MACE-MP-0 medium call, each with an MPS fixed cost of 20-40 us of GPU time). 0 off,
