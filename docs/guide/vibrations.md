@@ -428,7 +428,7 @@ python -m bench.phonon_sweep --model mp0s.tmace --structure Si.xyz --supercell 2
 ### Metal supercell and checkpoint sweep
 
 The Metal sweep was repeated on larger cells and four cached checkpoints (MP-0 small and medium, MPA-0 medium and
-OMAT-0 medium). The input was the 8-atom cubic cell of diamond Si or rocksalt MgO, repeated N × N × N, with the lattice
+OMAT-0 medium), and on CO₂ with OFF23 small. For the four, the input was the 8-atom cubic cell of diamond Si or rocksalt MgO, repeated N × N × N, with the lattice
 constant at zero pressure for each model in fp64 exact radial. The reference was again native fp64 exact on the CPU,
 with the same seven displacements, `--max-batch 4` and one sample. A rerun of the 16-atom input reproduced the
 table above exactly.
@@ -469,6 +469,24 @@ at 0.002 or 0.005 Å. fp32 exact radial gave 1.8e-2 to 4.9e-2 at 0.00005 Å for 
 The reference drift column is that model's fp64 change from 0.002 to 0.00005 Å. For MPA-0, it
 and the fp32 floor together keep the best agreement near 6e-4 to 1e-3 eV/Å².
 
+The CO₂ crystal of the CPU sweep, run with OFF23 small on Metal, is shown below. The input is the same 12-atom cubic
+cell, repeated N × N × N.
+
+| Atoms | Spline at 0.002 Å | Spline at 0.00005 Å | Spline RMS at 0.00005 Å | Exact at 0.00005 Å | Best step, spline (Å) |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 12 (1³) | 6.77e-4 | 4.58e-2 | 8.71e-3 | 6.29e-2 | 0.002 (9.41e-4) |
+| 96 (2³) | 1.42e-3 | 4.16e-2 | 5.46e-3 | 8.77e-2 | 0.002 (9.71e-4) |
+| 324 (3³) | 3.20e-3 | 9.22e-2 | 3.05e-3 | — | 0.002 (2.91e-3) |
+
+At 12 atoms, Metal follows the CPU fp32 column above: 3.27e-4 and 2.90e-4 at 0.005 Å, 1.00e-3 and 6.77e-4 at
+0.002 Å, and 4.97e-2 and 4.58e-2 at 0.00005 Å (CPU first). The fp64 drift reproduces the CPU table at every step.
+Same-step band-energy errors were 5.79e-7 eV² at 0.002 Å and 2.85e-5 eV² at 0.00005 Å. OFF23 again reported
+coefficient rounding (1.10e-7) above the requested 1e-7 and kept its spline. As for Si, the largest error grows with
+the cell and the RMS error falls. Unlike Si, the best step stays at 0.002 Å at every size, whether judged by the
+largest element, the RMS force-constant error or band energies. The reason is that CO₂'s fp64 drift is ten times Si's:
+6.6e-4 at 0.002 Å and 4.1e-3 at 0.005 Å. At 324 atoms the fp32 error at that step (3.2e-3) dominates the drift.
+Native and serial ASE gave identical force constants at every size and step.
+
 With MP-0 small, native and serial ASE stayed identical at every size. With the three medium checkpoints they differ
 by up to the fp32 floor (last column; 1.1e-4 to 1.6e-4 at 0.01 Å). Multiplied by the step, that is a constant force difference of about 1e-6 eV/Å, the
 size of an fp32 summation reordering: relabelling the atoms of a 64-atom Si cell changes Metal forces by 4–6e-7 eV/Å
@@ -480,7 +498,7 @@ open. On CUDA, MP-0 small showed the same kind of difference (2×2×2 rows in th
 Native batches against serial ASE, both under the shared GPU timing lock. The figures are minimum wall times for one
 full phonon calculation, taken over alternating native and ASE processes in two sessions, after dropping each
 process's first sample. A calculation includes force evaluation, force-constant assembly and band analysis. Peak
-memory is the process's physical footprint, which counts Metal buffers. Peak RSS stayed between 591 and 1035 MiB
+memory is the process's physical footprint, which counts Metal buffers. Peak RSS stayed between 439 and 1035 MiB
 throughout. ASE does not batch, so its column gives the fastest ASE run at that size whatever the native
 batch:
 
@@ -498,8 +516,17 @@ batch:
 | MPA-0 medium | 216 | 48 | 16 | 168 | 481 | 2.9 | 1284 / 695 |
 | MPA-0 medium | 512 | 48 | 4 | 411 | 645 | 1.6 | 1041 / 754 |
 | MPA-0 medium | 512 | 48 | 16 | 403 | 645 | 1.6 | 1348 / 754 |
+| OFF23 small (CO₂) | 12 | 24 | 4 | 56 | 231 | 4.1 | 326 / 339 |
+| OFF23 small (CO₂) | 12 | 24 | 16 | 21 | 231 | 11.0 | 337 / 343 |
+| OFF23 small (CO₂) | 96 | 24 | 4 | 107 | 327 | 3.1 | 356 / 350 |
+| OFF23 small (CO₂) | 96 | 24 | 16 | 100 | 327 | 3.3 | 450 / 349 |
+| OFF23 small (CO₂) | 324 | 24 | 4 | 337 | 592 | 1.8 | 437 / 370 |
+| OFF23 small (CO₂) | 324 | 24 | 16 | 213 | 592 | 2.8 | 673 / 370 |
 
-On Metal, native batches were 1.6 to 5 times faster than serial ASE. The gain is largest for small cells, where
+The CO₂ rows come from one session of three rounds. Their medians give smaller ratios than the minima at 12 atoms:
+3.0 times at batch 4 and 7.8 times at batch 16, with ASE at 251 ms. At 324 atoms the medians give 1.6 and 2.0.
+
+On Metal, native batches were 1.6 to 5 times faster than serial ASE for Si (up to 11 times by minima for 12-atom CO₂). The gain is largest for small cells, where
 one evaluation does not fill the GPU, and smallest at 512 atoms. At that size a batch of 16 barely helps MP-0 small and
 does not help MPA-0 at all. Batching costs memory: the native footprint grew with the batch, to 1.8 times ASE's for
 MPA-0 at 512 atoms and batch 16. Between the two sessions, the minimum for a configuration changed by 7% (median) and by at most 26%. Other sessions could still run
