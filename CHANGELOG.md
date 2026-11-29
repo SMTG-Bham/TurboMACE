@@ -2,6 +2,10 @@
 
 Unreleased updates:
 
+- The CPU `lr_feat` and `lr_energy` ops (also run by Metal) check the block layout of their irreps when they are
+  added: two spin channels of l = 0..l_max, one copy per block for the multipoles and one per GTO width for the
+  features (`lr_energy`: one channel). A program with another layout raised no error and read and wrote out of
+  bounds (#478); it now gets a `RuntimeError` naming the layout found and the one expected.
 - Metal polar models wait for the GPU fewer times per call: the engine runs the host-side polar ops in groups
   (#478). Two-step model with the local electron energy: 9 -> 6 waits per energy call and 16 -> 12 with forces,
   4-13% less time per call at 8-512 atoms on an M1 Max (synthetic model); `TM_METAL_POLAR_GROUP=0` keeps the
