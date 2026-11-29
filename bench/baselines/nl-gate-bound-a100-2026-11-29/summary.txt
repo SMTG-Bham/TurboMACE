@@ -1,0 +1,8 @@
+fp32    135 atoms: fwd nl_gate 0.092  bwd nl_gate 0.132  fwd linear 0.686  bwd linear 0.852  device total 2.832 ms  fwd gate share 3.2%
+fp32    320 atoms: fwd nl_gate 0.097  bwd nl_gate 0.142  fwd linear 0.954  bwd linear 1.064  device total 3.732 ms  fwd gate share 2.6%
+fp32   1080 atoms: fwd nl_gate 0.264  bwd nl_gate 0.319  fwd linear 2.817  bwd linear 2.982  device total 10.216 ms  fwd gate share 2.6%
+fp32   5000 atoms: fwd nl_gate 0.862  bwd nl_gate 1.206  fwd linear 7.297  bwd linear 7.095  device total 33.326 ms  fwd gate share 2.6%
+fp64    135 atoms: fwd nl_gate 0.087  bwd nl_gate 0.139  fwd linear 0.587  bwd linear 0.840  device total 2.965 ms  fwd gate share 2.9%
+fp64    320 atoms: fwd nl_gate 0.156  bwd nl_gate 0.190  fwd linear 1.212  bwd linear 1.677  device total 6.120 ms  fwd gate share 2.5%
+fp64   1080 atoms: fwd nl_gate 0.384  bwd nl_gate 0.476  fwd linear 2.669  bwd linear 2.543  device total 13.320 ms  fwd gate share 2.9%
+fp64   5000 atoms: fwd nl_gate 1.366  bwd nl_gate 2.036  fwd linear 11.577  bwd linear 10.549  device total 58.773 ms  fwd gate share 2.3%
