@@ -2,6 +2,13 @@
 
 Unreleased updates:
 
+- Metal: no more NaN from large MPS GEMM results near 2 GiB-aligned GPU addresses (#508). On macOS 27.2 (M1 Max),
+  `MPSMatrixMultiplication` writes NaN into about 4 MiB of a large result (58 MiB and more in our tests) in the 8 MiB
+  below such an address when the result covers it, whatever the inputs; reproduced outside TurboMACE. A 1728-atom
+  attention model hit it when its 121 MB edge-MLP activations landed there, which happened for the first engine built
+  after a large residual-model call: NaN energy and forces. The engine now computes such results into a scratch
+  buffer away from those addresses and copies them in (the same MPS kernel, so the same bits; `TM_TIMING` counts these
+  as `MPS gemm via scratch`) (`tests/backends/metal/test_metal_mps_guard.py`).
 - Metal phonon displacement sweeps on 16–512 atom Si and MgO supercells with four cached checkpoints, and on
   12–324 atom CO₂ with OFF23 small, recorded in `docs/guide/vibrations.md` and
   `bench/baselines/phonon-sweep-metal-supercells-2026-11-29/` (#487). The fp32 error per force-constant element does
