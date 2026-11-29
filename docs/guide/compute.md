@@ -213,7 +213,7 @@ back to the exact radial functions and emit a `TurboMACEWarning`. This can
 happen with many elements in models whose radial functions depend on the element pair (for example
 MACE-OMAT-0). It also happens with very wide radial networks. For H, C and O, MACE-OMOL-0 extra-large (1024
 channels) needs 5.1 GB of tables on the CPU in fp64 and 6.9 GB on Metal in fp32, so by default it runs the exact
-networks. On an M1 Max, `spline_mem_budget=8 << 30` made Metal 3.1x faster on 81-atom water
+networks. On an M1 Max, `spline_mem_budget=8 << 30` made Metal 3.1x faster on 81-atom water (measured at high CPU load)
 (`bench/baselines/checkpoints-metal-2026-11-29`, #486).
 
 `elements=[...]` prepares the tables for more elements than the first structure has, so that a new

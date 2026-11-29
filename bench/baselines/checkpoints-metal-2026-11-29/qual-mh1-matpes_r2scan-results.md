@@ -20,8 +20,8 @@
 | foundation scan macemh1model/matpes_r2scan dimer | cpu spline fp64 cutoff energy difference | - | 2.49e-14 | - | eV |
 | foundation scan macemh1model/matpes_r2scan dimer | cpu spline fp64 cutoff force difference | - | 3.63e-11 | - | eV/A |
 | foundation scan macemh1model/matpes_r2scan dimer | cpu spline fp64 work plus energy change | - | 7.02e-02 | - | eV |
-| foundation scan macemh1model/matpes_r2scan dimer | cpu spline fp32 energy per atom (floor) | - | 2.01e-06 | - | eV/atom |
-| foundation scan macemh1model/matpes_r2scan dimer | cpu spline fp32 forces (floor) | - | 3.44e-05 | - | eV/A |
+| foundation scan macemh1model/matpes_r2scan dimer | cpu spline fp32 energy per atom (floor) | 1.17e-04 | 2.01e-06 | 58.1x | eV/atom |
+| foundation scan macemh1model/matpes_r2scan dimer | cpu spline fp32 forces (floor) | 7.60e-03 | 3.44e-05 | 220.8x | eV/A |
 | foundation scan macemh1model/matpes_r2scan dimer | metal spline fp32 energy per atom | 6.02e-06 | 1.79e-06 | 3.4x | eV/atom |
 | foundation scan macemh1model/matpes_r2scan dimer | metal spline fp32 forces | 1.03e-04 | 2.68e-05 | 3.9x | eV/A |
 | foundation scan macemh1model/matpes_r2scan dimer | metal spline fp32 cutoff energy difference | - | 0.00e+00 | - | eV |
@@ -42,8 +42,8 @@
 | foundation scan macemh1model/matpes_r2scan crowded | cpu spline fp64 cutoff energy difference | - | 4.17e-06 | - | eV |
 | foundation scan macemh1model/matpes_r2scan crowded | cpu spline fp64 cutoff force difference | - | 2.96e-06 | - | eV/A |
 | foundation scan macemh1model/matpes_r2scan crowded | cpu spline fp64 work plus energy change | - | 7.36e-02 | - | eV |
-| foundation scan macemh1model/matpes_r2scan crowded | cpu spline fp32 energy per atom (floor) | - | 1.13e-06 | - | eV/atom |
-| foundation scan macemh1model/matpes_r2scan crowded | cpu spline fp32 forces (floor) | - | 1.85e-05 | - | eV/A |
+| foundation scan macemh1model/matpes_r2scan crowded | cpu spline fp32 energy per atom (floor) | 1.21e-04 | 1.13e-06 | 107.5x | eV/atom |
+| foundation scan macemh1model/matpes_r2scan crowded | cpu spline fp32 forces (floor) | 8.55e-03 | 1.85e-05 | 462.1x | eV/A |
 | foundation scan macemh1model/matpes_r2scan crowded | metal spline fp32 energy per atom | 5.00e-06 | 1.70e-06 | 2.9x | eV/atom |
 | foundation scan macemh1model/matpes_r2scan crowded | metal spline fp32 forces | 5.55e-05 | 2.19e-05 | 2.5x | eV/A |
 | foundation scan macemh1model/matpes_r2scan crowded | metal spline fp32 cutoff energy difference | - | 4.29e-06 | - | eV |

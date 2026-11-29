@@ -162,7 +162,7 @@
  {
   "item": "foundation scan macemh1model/matpes_r2scan dimer",
   "case": "cpu spline fp32 energy per atom (floor)",
-  "criterion": null,
+  "criterion": 0.00011655432661470023,
   "achieved": 2.00520631565837e-06,
   "unit": "eV/atom",
   "pass": true
@@ -170,7 +170,7 @@
  {
   "item": "foundation scan macemh1model/matpes_r2scan dimer",
   "case": "cpu spline fp32 forces (floor)",
-  "criterion": null,
+  "criterion": 0.007598149092611644,
   "achieved": 3.441365076639613e-05,
   "unit": "eV/A",
   "pass": true
@@ -338,7 +338,7 @@
  {
   "item": "foundation scan macemh1model/matpes_r2scan crowded",
   "case": "cpu spline fp32 energy per atom (floor)",
-  "criterion": null,
+  "criterion": 0.00012132864595909779,
   "achieved": 1.1284241443476617e-06,
   "unit": "eV/atom",
   "pass": true
@@ -346,7 +346,7 @@
  {
   "item": "foundation scan macemh1model/matpes_r2scan crowded",
   "case": "cpu spline fp32 forces (floor)",
-  "criterion": null,
+  "criterion": 0.008554591943841002,
   "achieved": 1.8511961535239152e-05,
   "unit": "eV/A",
   "pass": true

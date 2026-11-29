@@ -20,8 +20,8 @@
 | foundation scan MACE-OFF23_small.model/Default dimer | cpu spline fp64 cutoff energy difference | - | 0.00e+00 | - | eV |
 | foundation scan MACE-OFF23_small.model/Default dimer | cpu spline fp64 cutoff force difference | - | 4.37e-11 | - | eV/A |
 | foundation scan MACE-OFF23_small.model/Default dimer | cpu spline fp64 work plus energy change | - | 5.23e-02 | - | eV |
-| foundation scan MACE-OFF23_small.model/Default dimer | cpu spline fp32 energy per atom (floor) | - | 1.71e-06 | - | eV/atom |
-| foundation scan MACE-OFF23_small.model/Default dimer | cpu spline fp32 forces (floor) | - | 5.55e-06 | - | eV/A |
+| foundation scan MACE-OFF23_small.model/Default dimer | cpu spline fp32 energy per atom (floor) | 2.07e-02 | 1.71e-06 | 12134.2x | eV/atom |
+| foundation scan MACE-OFF23_small.model/Default dimer | cpu spline fp32 forces (floor) | 3.04e-03 | 5.55e-06 | 547.0x | eV/A |
 | foundation scan MACE-OFF23_small.model/Default dimer | metal spline fp32 energy per atom | 5.12e-06 | 2.29e-06 | 2.2x | eV/atom |
 | foundation scan MACE-OFF23_small.model/Default dimer | metal spline fp32 forces | 5.00e-05 | 4.90e-06 | 10.2x | eV/A |
 | foundation scan MACE-OFF23_small.model/Default dimer | metal spline fp32 cutoff energy difference | - | 0.00e+00 | - | eV |
@@ -42,8 +42,8 @@
 | foundation scan MACE-OFF23_small.model/Default crowded | cpu spline fp64 cutoff energy difference | - | 2.29e-06 | - | eV |
 | foundation scan MACE-OFF23_small.model/Default crowded | cpu spline fp64 cutoff force difference | - | 6.47e-06 | - | eV/A |
 | foundation scan MACE-OFF23_small.model/Default crowded | cpu spline fp64 work plus energy change | - | 4.48e-02 | - | eV |
-| foundation scan MACE-OFF23_small.model/Default crowded | cpu spline fp32 energy per atom (floor) | - | 1.19e-06 | - | eV/atom |
-| foundation scan MACE-OFF23_small.model/Default crowded | cpu spline fp32 forces (floor) | - | 1.03e-05 | - | eV/A |
+| foundation scan MACE-OFF23_small.model/Default crowded | cpu spline fp32 energy per atom (floor) | 2.07e-02 | 1.19e-06 | 17342.9x | eV/atom |
+| foundation scan MACE-OFF23_small.model/Default crowded | cpu spline fp32 forces (floor) | 3.48e-03 | 1.03e-05 | 337.0x | eV/A |
 | foundation scan MACE-OFF23_small.model/Default crowded | metal spline fp32 energy per atom | 5.00e-06 | 1.15e-06 | 4.3x | eV/atom |
 | foundation scan MACE-OFF23_small.model/Default crowded | metal spline fp32 forces | 5.00e-05 | 1.17e-05 | 4.3x | eV/A |
 | foundation scan MACE-OFF23_small.model/Default crowded | metal spline fp32 cutoff energy difference | - | 2.21e-06 | - | eV |

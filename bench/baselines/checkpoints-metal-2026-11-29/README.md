@@ -37,7 +37,7 @@ fp32 already misses the scans by up to 7.3e-6 eV/atom and 2.1e-4 eV/Å (the crow
 by 1.1-1.3x as much: OMOL dimer 8.25e-6 against a CPU fp32 error of 6.94e-6, and MH-1/omol 5.59e-6 against 4.62e-6.
 The fixed Metal bounds (5e-6 eV/atom, 5e-5 eV/Å) sat below that floor. An fp32 scan now has to stay within the larger
 of its fixed bound and 3x the CPU engine's own fp32 error on the same structures; the tables record that floor as
-`cpu spline fp32 ... (floor)`. Every other checkpoint stays within the fixed bounds.
+`cpu spline fp32 ... (floor)`, which is itself checked against the fp32 contract scaled as in the 64-atom test. Every other checkpoint stays within the fixed bounds.
 
 ## Accuracy beyond the qualification cell (`accuracy-*.json`, `accuracy.py`)
 
@@ -57,10 +57,11 @@ eV/atom / eV/Å:
 
 - **The OMOL embedding is live.** With `total_charge=1, total_spin=2` in `atoms.info`, the ethanol cation sits 5.06 eV
   above the neutral molecule, and both engines follow mace-torch.
-- **On MH-1, Metal's molecular forces (6-8e-6 eV/Å) are 3-4x CPU fp32's.** This is still 25x inside the fp32
-  contract (2e-4). MH-1 has ZBL repulsion, and the O-H and C-H bonds sit in its range. The CPU engine evaluates ZBL in
-  fp64 even at fp32 precision (`cpu/ops_basic.cpp` `ZblOp`); Metal evaluates it in fp32 (`k_zbl`). OFF23, which has no
-  ZBL, shows no such gap.
+- **On molecules, Metal's forces are 2-8e-6 eV/Å against CPU fp32's 0.4-3.7e-6 for MH-1 and OMOL-0.** This is
+  still 25x inside the fp32 contract (2e-4). OFF23 shows no gap (3.9e-7 and 3.8e-7 on ethanol). The cause is not
+  established. One candidate for MH-1 is its ZBL repulsion: the CPU engine evaluates ZBL in fp64 even at fp32
+  precision (`cpu/ops_basic.cpp` `ZblOp`), while Metal evaluates it in fp32 (`k_zbl`). That cannot explain OMOL-0,
+  which has no ZBL and runs the exact radial MLP on these molecules. It is listed as a follow-up.
 - **OMOL-0 on H/C/O falls back to the exact radial MLP.** Its radial network is 1024 channels wide, so with three
   elements the spline tables would need 5.1 GB on the CPU (fp64) and 6.9 GB on Metal (fp32). The default budgets are
   4 GiB and 512 MiB, so both engines use the exact radial MLP there; hence the 1e-14 CPU fp64 rows. Silicon alone fits
@@ -73,7 +74,7 @@ neighbour list is rebuilt each call. The figure is the median of 10 calls (mace-
 minimum over two alternated rounds. Units are atom-steps/s. Metal calls ran while holding the shared GPU timing
 lock.
 
-**The CPU columns are not representative.** Three other work streams, LAMMPS runs and builds kept the load average at
+**The CPU columns are not representative, and CPU speed on a quiet machine is still open.** Three other work streams, LAMMPS runs and builds kept the load average at
 80-100 on 10 cores. For comparison, TurboMACE CPU fp64 gave 7,269 atom-steps/s on MP-0 medium at 64 atoms on a quiet
 machine (`m1max-2026-11-17`). The Metal columns are less affected, but the host side of each call (neighbour list,
 graph upload) ran on the same loaded CPU.
@@ -98,7 +99,8 @@ OMOL-0 XL:
 
 `omol_budget.py` measures the last row: 81-atom water on Metal takes 139.7 ms per call with the default 512 MiB
 budget (exact radial) and 45.4 ms with `spline_mem_budget=8 << 30` (6.9 GB of spline tables), 3.1x faster. Its error
-against CPU fp64 also drops, from 9.4e-8 eV/atom and 1.9e-6 eV/Å to 2.1e-8 and 6.8e-7. The process peaked at 11 GB.
+against CPU fp64 also drops, from 9.4e-8 eV/atom and 1.9e-6 eV/Å to 2.1e-8 and 6.8e-7. This was measured at the
+same high CPU load, with the GPU lock held. The process peaked at 11 GB.
 Peak RSS was 11-12 GB in the OMOL speed runs (mace-torch included) and 10.3 GB in the OMOL qualification run. Export
 peaked at 10.9 GB.
 
@@ -127,5 +129,11 @@ specialised kernels already dispatch 32-channel slabs, and no other kernel hit a
 - **NonLinear blocks:** both MH-1 and OMOL-0 are built from `RealAgnosticResidualNonLinearInteractionBlock`.
 - **Qualification set on Metal:** MP-0 small and medium, MPA-0 medium and OMAT-0 medium (`qualification-metal-2026-11-28`),
   plus MH-1, OMOL-0 XL and OFF23 small here.
-- **Still open:** CUDA, meaning OMOL-0 accuracy, CUDA speed for these checkpoints and the CUDA qualification rows for
-  OMOL-0. MH-1 and OFF23 small on CUDA are in the 28 November A100 comment.
+- **Still open:**
+  - CUDA: OMOL-0 accuracy and qualification rows, and speed for these checkpoints. MH-1 and OFF23 small on CUDA
+    are in the 28 November A100 comment.
+  - CPU speed on a quiet machine.
+- **Follow-ups found here:**
+  - Metal's fp32 spline tables for OMOL-0 (6.9 GB) are larger than the CPU's fp64 tables (5.1 GB).
+  - The default Metal spline budget (512 MiB) sends OMOL-0 to the exact radial MLP on molecules.
+  - Metal's molecular forces on MH-1 and OMOL-0 sit 2-8x above CPU fp32's (see the accuracy section).

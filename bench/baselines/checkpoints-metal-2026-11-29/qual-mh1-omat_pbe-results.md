@@ -20,8 +20,8 @@
 | foundation scan macemh1model/omat_pbe dimer | cpu spline fp64 cutoff energy difference | - | 1.69e-14 | - | eV |
 | foundation scan macemh1model/omat_pbe dimer | cpu spline fp64 cutoff force difference | - | 9.06e-12 | - | eV/A |
 | foundation scan macemh1model/omat_pbe dimer | cpu spline fp64 work plus energy change | - | 8.13e-02 | - | eV |
-| foundation scan macemh1model/omat_pbe dimer | cpu spline fp32 energy per atom (floor) | - | 2.10e-06 | - | eV/atom |
-| foundation scan macemh1model/omat_pbe dimer | cpu spline fp32 forces (floor) | - | 2.34e-05 | - | eV/A |
+| foundation scan macemh1model/omat_pbe dimer | cpu spline fp32 energy per atom (floor) | 5.39e-05 | 2.10e-06 | 25.7x | eV/atom |
+| foundation scan macemh1model/omat_pbe dimer | cpu spline fp32 forces (floor) | 7.85e-03 | 2.34e-05 | 335.7x | eV/A |
 | foundation scan macemh1model/omat_pbe dimer | metal spline fp32 energy per atom | 6.29e-06 | 1.50e-06 | 4.2x | eV/atom |
 | foundation scan macemh1model/omat_pbe dimer | metal spline fp32 forces | 7.02e-05 | 1.58e-05 | 4.5x | eV/A |
 | foundation scan macemh1model/omat_pbe dimer | metal spline fp32 cutoff energy difference | - | 0.00e+00 | - | eV |
@@ -42,8 +42,8 @@
 | foundation scan macemh1model/omat_pbe crowded | cpu spline fp64 cutoff energy difference | - | 4.48e-06 | - | eV |
 | foundation scan macemh1model/omat_pbe crowded | cpu spline fp64 cutoff force difference | - | 2.30e-06 | - | eV/A |
 | foundation scan macemh1model/omat_pbe crowded | cpu spline fp64 work plus energy change | - | 8.09e-02 | - | eV |
-| foundation scan macemh1model/omat_pbe crowded | cpu spline fp32 energy per atom (floor) | - | 9.98e-07 | - | eV/atom |
-| foundation scan macemh1model/omat_pbe crowded | cpu spline fp32 forces (floor) | - | 1.80e-05 | - | eV/A |
+| foundation scan macemh1model/omat_pbe crowded | cpu spline fp32 energy per atom (floor) | 5.94e-05 | 9.98e-07 | 59.5x | eV/atom |
+| foundation scan macemh1model/omat_pbe crowded | cpu spline fp32 forces (floor) | 8.73e-03 | 1.80e-05 | 484.8x | eV/A |
 | foundation scan macemh1model/omat_pbe crowded | metal spline fp32 energy per atom | 5.00e-06 | 1.13e-06 | 4.4x | eV/atom |
 | foundation scan macemh1model/omat_pbe crowded | metal spline fp32 forces | 5.40e-05 | 2.37e-05 | 2.3x | eV/A |
 | foundation scan macemh1model/omat_pbe crowded | metal spline fp32 cutoff energy difference | - | 5.25e-06 | - | eV |
