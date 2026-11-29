@@ -1984,6 +1984,10 @@ class TurboMACE:
             cell = torch.as_tensor(cell_np, **f64)
             pbc = torch.as_tensor(pbc_np, dtype=torch.bool, device=dev)
             system = torch.repeat_interleave(torch.arange(S, device=dev), torch.as_tensor(counts, device=dev))
+            # Staged with the other inputs, as on the packed path. Made after the search, they were carved out of
+            # its freed blocks and kept those segments in torch's cache through the empty_cache() before the engine
+            # call (#115, #483: 18 MiB more cached on every call after the first at 2.1M atoms).
+            species_t, system32 = torch.as_tensor(species, device=dev), system.to(torch.int32)
         marks("setup")
         from ._driver_graph import _regen_cells
 
@@ -2008,8 +2012,6 @@ class TurboMACE:
                                                counts_only=counts_only,  # indices and the cells (#31)
                                                host_extent=(pos_np, counts))  # molecules, clusters, slabs (#104)
         marks("neighbour list")
-        if not packed:
-            species_t, system32 = torch.as_tensor(species, device=dev), system.to(torch.int32)
         version = next_graph_version()
         counts_only = bool(cells) and cells.get("counts") is not None  # the search may have decided itself
         if counts_only:

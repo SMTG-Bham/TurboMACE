@@ -2,6 +2,13 @@
 
 Unreleased updates:
 
+- On CUDA, a `compute()` call above 2^18 atoms stages the species and system columns with the other inputs, as
+  smaller calls already did. Made after the neighbour search, they were carved out of the search's freed blocks,
+  and torch kept those segments through the cache release before the engine call. At 2.1 million atoms, every call
+  after the first ran with 18 MiB more held by torch (in proportion about 0.2 GiB at the 25 million-atom
+  capacity limit, not measured).
+  `test_repeated_large_compute_keeps_torch_cache_flat` (#115) failed when run on its own on an A100-40GB. Results
+  are bit-identical (#483).
 - `turbomace-export` and `export_model_file` export a mace-torch model that was saved on a GPU. e3nn's generated
   TorchScript modules ignore `torch.load`'s `map_location`. Such a file used to load split between the CPU and
   the GPU and fail with a device mismatch, or not load at all without a GPU. They are now loaded on the CPU,
