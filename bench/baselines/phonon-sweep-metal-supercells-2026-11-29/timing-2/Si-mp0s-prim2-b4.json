@@ -1,0 +1,1006 @@
+{
+  "model": "mp0s.tmace",
+  "model_sha256": "7d02eee3b1f2d402366462ae25e8a7ffa1d473f4507fc92e269f493f6dd003b5",
+  "structure": "Si.xyz",
+  "structure_sha256": "25f3188bbd93a52edefbe6b39cd7c66b6175f4bc774acb8eeced4f34908834cf",
+  "source_commit": "0f544f093f9294a5b0957f98a94b89a763b41f80",
+  "supercell": [
+    2,
+    2,
+    2
+  ],
+  "corrections": {
+    "method": "Frederiksen",
+    "symmetrize": 3,
+    "acoustic": true
+  },
+  "device": "metal",
+  "precision": "fp32",
+  "radial": "spline",
+  "max_batch": 4,
+  "spline_tol": 1e-07,
+  "rounds": 3,
+  "samples": 4,
+  "summary": [
+    {
+      "delta_A": 0.01,
+      "native_vs_ase": {
+        "force_constants": {
+          "max_abs": 0.0,
+          "rms": 0.0
+        },
+        "signed_band_eV2": {
+          "max_abs": 0.0,
+          "rms": 0.0
+        }
+      },
+      "native_min_wall_seconds": 0.01791145800052618,
+      "ase_min_wall_seconds": 0.04335616599928471,
+      "native_speedup": 2.4205827352531015
+    },
+    {
+      "delta_A": 0.002,
+      "native_vs_ase": {
+        "force_constants": {
+          "max_abs": 0.0,
+          "rms": 0.0
+        },
+        "signed_band_eV2": {
+          "max_abs": 0.0,
+          "rms": 0.0
+        }
+      },
+      "native_min_wall_seconds": 0.021331125000870088,
+      "ase_min_wall_seconds": 0.04713649999939662,
+      "native_speedup": 2.209752181259729
+    }
+  ],
+  "memory": {
+    "native": {
+      "process_peak_rss_bytes": [
+        619970560,
+        641679360,
+        628490240
+      ],
+      "process_peak_footprint_bytes": [
+        489752136,
+        485213768,
+        484034120
+      ],
+      "torch_allocator_peak_bytes": [
+        null,
+        null,
+        null
+      ]
+    },
+    "ase": {
+      "process_peak_rss_bytes": [
+        659406848,
+        675971072,
+        673808384
+      ],
+      "process_peak_footprint_bytes": [
+        494732872,
+        504612472,
+        502597216
+      ],
+      "torch_allocator_peak_bytes": [
+        null,
+        null,
+        null
+      ]
+    }
+  },
+  "processes": {
+    "native": [
+      {
+        "device": "metal",
+        "precision": "fp32",
+        "radial": "spline",
+        "frontend": "native",
+        "rows": [
+          {
+            "delta_A": 0.01,
+            "wall_seconds": [
+              0.22991879199980758,
+              0.0323906249996071,
+              0.025395958000444807,
+              0.0256507079993753
+            ],
+            "spline_error": 9.220672115982454e-08
+          },
+          {
+            "delta_A": 0.002,
+            "wall_seconds": [
+              0.020930167000187794,
+              0.0238834579995455,
+              0.026837584000531933,
+              0.021331125000870088
+            ],
+            "spline_error": 9.220672115982454e-08
+          }
+        ],
+        "notices": [],
+        "process_peak_rss_bytes": 619970560,
+        "process_peak_footprint_bytes": 489752136,
+        "torch_allocator_peak_bytes": null,
+        "runtime": {
+          "python": "3.12.16",
+          "platform": "macOS-27.2-arm64-arm-64bit",
+          "machine": "arm64",
+          "cpu_model": "arm",
+          "cpu_count": 10,
+          "cpu_affinity": null,
+          "packages": {
+            "numpy": "2.5.4",
+            "torch": "2.14.1",
+            "mace-torch": "0.3.16",
+            "e3nn": "0.4.4",
+            "ase": "3.29.0",
+            "vesin": "0.6.2",
+            "safetensors": "0.8.0",
+            "torch-sim-atomistic": "0.6.2",
+            "turbomace": "0.1.0"
+          },
+          "engine_threads": 8,
+          "torch_threads": 8,
+          "cuda_build": false,
+          "metal_build": true,
+          "torch_cuda": null,
+          "environment": {
+            "OMP_NUM_THREADS": null,
+            "OPENBLAS_NUM_THREADS": null,
+            "MKL_NUM_THREADS": null,
+            "VECLIB_MAXIMUM_THREADS": null,
+            "NUMEXPR_NUM_THREADS": null,
+            "OMP_PROC_BIND": null,
+            "OMP_PLACES": null,
+            "TM_JIT": null,
+            "TM_GRAPH": null,
+            "TM_ISA": null,
+            "TM_PLAN": null,
+            "TM_PROFILE": null,
+            "TM_DEBUG": null,
+            "CUDA_VISIBLE_DEVICES": null,
+            "TM_FASTMATH": null,
+            "TM_FUSE": null,
+            "TM_GPU_FORCES": null,
+            "TM_RECV_J": null,
+            "TURBOMACE_CUDA": null,
+            "TURBOMACE_NATIVE": null,
+            "TURBOMACE_OPENMP": null,
+            "TURBOMACE_HIP": null,
+            "HIP_VISIBLE_DEVICES": null,
+            "ROCR_VISIBLE_DEVICES": null,
+            "HSA_OVERRIDE_GFX_VERSION": null
+          },
+          "gpu": {
+            "name": "Apple M1 Max",
+            "backend": "metal",
+            "devices": [
+              "Apple M1 Max"
+            ],
+            "unified_memory": true
+          },
+          "extension_sha256": "82f3c53a8aa32e481d52b21fe6549478dfbec70a53563de4c00741cf76019ef2",
+          "build_provenance": {
+            "status": "recorded",
+            "settings": {
+              "blas_libraries": {
+                "/opt/anaconda3/envs/tm-phonon/lib/libomp.dylib": "05f5c23432707cc2fd3371e15afca50ed16f9c96d79be8a7bc3223355b22ed8f"
+              },
+              "build_packages": {
+                "nanobind": "3.1.0",
+                "scikit-build-core": "1.1.1"
+              },
+              "cache": {
+                "BLA_VENDOR": "OpenBLAS",
+                "CMAKE_BUILD_TYPE": "Release",
+                "CMAKE_CXX_COMPILER": "/usr/bin/clang++",
+                "CMAKE_CXX_FLAGS": "",
+                "CMAKE_CXX_FLAGS_DEBUG": "-g",
+                "CMAKE_CXX_FLAGS_MINSIZEREL": "-Os -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O2 -g -DNDEBUG",
+                "CMAKE_EXE_LINKER_FLAGS": "",
+                "CMAKE_EXE_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_EXE_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_EXE_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "CMAKE_MAKE_PROGRAM": "/opt/anaconda3/envs/tm-phonon/bin/ninja",
+                "CMAKE_MODULE_LINKER_FLAGS": "",
+                "CMAKE_MODULE_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_MODULE_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_MODULE_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_MODULE_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "CMAKE_SHARED_LINKER_FLAGS": "",
+                "CMAKE_SHARED_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_SHARED_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_SHARED_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_SHARED_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "OpenMP_CXX_FLAGS": "-Xclang -fopenmp",
+                "OpenMP_CXX_INCLUDE_DIR": "/opt/anaconda3/envs/tm-phonon/include",
+                "OpenMP_CXX_LIB_NAMES": "libomp",
+                "OpenMP_libomp_LIBRARY": "/opt/anaconda3/envs/tm-phonon/lib/libomp.dylib",
+                "TURBOMACE_BUILD_DISPERSION_TESTS": "OFF",
+                "TURBOMACE_CUDA": "OFF",
+                "TURBOMACE_DISPERSION": "ON",
+                "TURBOMACE_HIP": "OFF",
+                "TURBOMACE_ISA_VARIANTS": "AUTO",
+                "TURBOMACE_LAMMPS_LIB": "ON",
+                "TURBOMACE_LAMMPS_MARCH": "",
+                "TURBOMACE_METAL": "AUTO",
+                "TURBOMACE_NATIVE": "OFF",
+                "TURBOMACE_OPENMP": "ON",
+                "TURBOMACE_PROFILE_CONV": "OFF"
+              },
+              "cmake_project_sha256": "d2594cf15c7bfdc29ba0b5923c019e97652d597ce5fc756716db8409f64e476b",
+              "compiler_versions": {
+                "CMAKE_CXX_COMPILER": "Apple clang version 21.0.0 (clang-2100.3.23.3)\nTarget: arm64-apple-darwin27.2.0\nThread model: posix\nInstalledDir: /Library/Developer/CommandLineTools/usr/bin"
+              }
+            }
+          }
+        },
+        "round": 0,
+        "order": 0
+      },
+      {
+        "device": "metal",
+        "precision": "fp32",
+        "radial": "spline",
+        "frontend": "native",
+        "rows": [
+          {
+            "delta_A": 0.01,
+            "wall_seconds": [
+              0.15221720900080982,
+              0.01791145800052618,
+              0.019920834000004106,
+              0.059068458000183455
+            ],
+            "spline_error": 9.220672115982454e-08
+          },
+          {
+            "delta_A": 0.002,
+            "wall_seconds": [
+              0.033854666999104666,
+              0.030423042000620626,
+              0.027101541998490575,
+              0.02326162499957718
+            ],
+            "spline_error": 9.220672115982454e-08
+          }
+        ],
+        "notices": [],
+        "process_peak_rss_bytes": 641679360,
+        "process_peak_footprint_bytes": 485213768,
+        "torch_allocator_peak_bytes": null,
+        "runtime": {
+          "python": "3.12.16",
+          "platform": "macOS-27.2-arm64-arm-64bit",
+          "machine": "arm64",
+          "cpu_model": "arm",
+          "cpu_count": 10,
+          "cpu_affinity": null,
+          "packages": {
+            "numpy": "2.5.4",
+            "torch": "2.14.1",
+            "mace-torch": "0.3.16",
+            "e3nn": "0.4.4",
+            "ase": "3.29.0",
+            "vesin": "0.6.2",
+            "safetensors": "0.8.0",
+            "torch-sim-atomistic": "0.6.2",
+            "turbomace": "0.1.0"
+          },
+          "engine_threads": 8,
+          "torch_threads": 8,
+          "cuda_build": false,
+          "metal_build": true,
+          "torch_cuda": null,
+          "environment": {
+            "OMP_NUM_THREADS": null,
+            "OPENBLAS_NUM_THREADS": null,
+            "MKL_NUM_THREADS": null,
+            "VECLIB_MAXIMUM_THREADS": null,
+            "NUMEXPR_NUM_THREADS": null,
+            "OMP_PROC_BIND": null,
+            "OMP_PLACES": null,
+            "TM_JIT": null,
+            "TM_GRAPH": null,
+            "TM_ISA": null,
+            "TM_PLAN": null,
+            "TM_PROFILE": null,
+            "TM_DEBUG": null,
+            "CUDA_VISIBLE_DEVICES": null,
+            "TM_FASTMATH": null,
+            "TM_FUSE": null,
+            "TM_GPU_FORCES": null,
+            "TM_RECV_J": null,
+            "TURBOMACE_CUDA": null,
+            "TURBOMACE_NATIVE": null,
+            "TURBOMACE_OPENMP": null,
+            "TURBOMACE_HIP": null,
+            "HIP_VISIBLE_DEVICES": null,
+            "ROCR_VISIBLE_DEVICES": null,
+            "HSA_OVERRIDE_GFX_VERSION": null
+          },
+          "gpu": {
+            "name": "Apple M1 Max",
+            "backend": "metal",
+            "devices": [
+              "Apple M1 Max"
+            ],
+            "unified_memory": true
+          },
+          "extension_sha256": "82f3c53a8aa32e481d52b21fe6549478dfbec70a53563de4c00741cf76019ef2",
+          "build_provenance": {
+            "status": "recorded",
+            "settings": {
+              "blas_libraries": {
+                "/opt/anaconda3/envs/tm-phonon/lib/libomp.dylib": "05f5c23432707cc2fd3371e15afca50ed16f9c96d79be8a7bc3223355b22ed8f"
+              },
+              "build_packages": {
+                "nanobind": "3.1.0",
+                "scikit-build-core": "1.1.1"
+              },
+              "cache": {
+                "BLA_VENDOR": "OpenBLAS",
+                "CMAKE_BUILD_TYPE": "Release",
+                "CMAKE_CXX_COMPILER": "/usr/bin/clang++",
+                "CMAKE_CXX_FLAGS": "",
+                "CMAKE_CXX_FLAGS_DEBUG": "-g",
+                "CMAKE_CXX_FLAGS_MINSIZEREL": "-Os -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O2 -g -DNDEBUG",
+                "CMAKE_EXE_LINKER_FLAGS": "",
+                "CMAKE_EXE_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_EXE_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_EXE_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "CMAKE_MAKE_PROGRAM": "/opt/anaconda3/envs/tm-phonon/bin/ninja",
+                "CMAKE_MODULE_LINKER_FLAGS": "",
+                "CMAKE_MODULE_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_MODULE_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_MODULE_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_MODULE_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "CMAKE_SHARED_LINKER_FLAGS": "",
+                "CMAKE_SHARED_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_SHARED_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_SHARED_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_SHARED_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "OpenMP_CXX_FLAGS": "-Xclang -fopenmp",
+                "OpenMP_CXX_INCLUDE_DIR": "/opt/anaconda3/envs/tm-phonon/include",
+                "OpenMP_CXX_LIB_NAMES": "libomp",
+                "OpenMP_libomp_LIBRARY": "/opt/anaconda3/envs/tm-phonon/lib/libomp.dylib",
+                "TURBOMACE_BUILD_DISPERSION_TESTS": "OFF",
+                "TURBOMACE_CUDA": "OFF",
+                "TURBOMACE_DISPERSION": "ON",
+                "TURBOMACE_HIP": "OFF",
+                "TURBOMACE_ISA_VARIANTS": "AUTO",
+                "TURBOMACE_LAMMPS_LIB": "ON",
+                "TURBOMACE_LAMMPS_MARCH": "",
+                "TURBOMACE_METAL": "AUTO",
+                "TURBOMACE_NATIVE": "OFF",
+                "TURBOMACE_OPENMP": "ON",
+                "TURBOMACE_PROFILE_CONV": "OFF"
+              },
+              "cmake_project_sha256": "d2594cf15c7bfdc29ba0b5923c019e97652d597ce5fc756716db8409f64e476b",
+              "compiler_versions": {
+                "CMAKE_CXX_COMPILER": "Apple clang version 21.0.0 (clang-2100.3.23.3)\nTarget: arm64-apple-darwin27.2.0\nThread model: posix\nInstalledDir: /Library/Developer/CommandLineTools/usr/bin"
+              }
+            }
+          }
+        },
+        "round": 1,
+        "order": 1
+      },
+      {
+        "device": "metal",
+        "precision": "fp32",
+        "radial": "spline",
+        "frontend": "native",
+        "rows": [
+          {
+            "delta_A": 0.01,
+            "wall_seconds": [
+              0.18098812500102213,
+              0.038403959000788745,
+              0.03262404199995217,
+              0.027761542000007466
+            ],
+            "spline_error": 9.220672115982454e-08
+          },
+          {
+            "delta_A": 0.002,
+            "wall_seconds": [
+              0.0272419169996283,
+              0.0294072500000766,
+              0.025313332998848637,
+              0.025202667000485235
+            ],
+            "spline_error": 9.220672115982454e-08
+          }
+        ],
+        "notices": [],
+        "process_peak_rss_bytes": 628490240,
+        "process_peak_footprint_bytes": 484034120,
+        "torch_allocator_peak_bytes": null,
+        "runtime": {
+          "python": "3.12.16",
+          "platform": "macOS-27.2-arm64-arm-64bit",
+          "machine": "arm64",
+          "cpu_model": "arm",
+          "cpu_count": 10,
+          "cpu_affinity": null,
+          "packages": {
+            "numpy": "2.5.4",
+            "torch": "2.14.1",
+            "mace-torch": "0.3.16",
+            "e3nn": "0.4.4",
+            "ase": "3.29.0",
+            "vesin": "0.6.2",
+            "safetensors": "0.8.0",
+            "torch-sim-atomistic": "0.6.2",
+            "turbomace": "0.1.0"
+          },
+          "engine_threads": 8,
+          "torch_threads": 8,
+          "cuda_build": false,
+          "metal_build": true,
+          "torch_cuda": null,
+          "environment": {
+            "OMP_NUM_THREADS": null,
+            "OPENBLAS_NUM_THREADS": null,
+            "MKL_NUM_THREADS": null,
+            "VECLIB_MAXIMUM_THREADS": null,
+            "NUMEXPR_NUM_THREADS": null,
+            "OMP_PROC_BIND": null,
+            "OMP_PLACES": null,
+            "TM_JIT": null,
+            "TM_GRAPH": null,
+            "TM_ISA": null,
+            "TM_PLAN": null,
+            "TM_PROFILE": null,
+            "TM_DEBUG": null,
+            "CUDA_VISIBLE_DEVICES": null,
+            "TM_FASTMATH": null,
+            "TM_FUSE": null,
+            "TM_GPU_FORCES": null,
+            "TM_RECV_J": null,
+            "TURBOMACE_CUDA": null,
+            "TURBOMACE_NATIVE": null,
+            "TURBOMACE_OPENMP": null,
+            "TURBOMACE_HIP": null,
+            "HIP_VISIBLE_DEVICES": null,
+            "ROCR_VISIBLE_DEVICES": null,
+            "HSA_OVERRIDE_GFX_VERSION": null
+          },
+          "gpu": {
+            "name": "Apple M1 Max",
+            "backend": "metal",
+            "devices": [
+              "Apple M1 Max"
+            ],
+            "unified_memory": true
+          },
+          "extension_sha256": "82f3c53a8aa32e481d52b21fe6549478dfbec70a53563de4c00741cf76019ef2",
+          "build_provenance": {
+            "status": "recorded",
+            "settings": {
+              "blas_libraries": {
+                "/opt/anaconda3/envs/tm-phonon/lib/libomp.dylib": "05f5c23432707cc2fd3371e15afca50ed16f9c96d79be8a7bc3223355b22ed8f"
+              },
+              "build_packages": {
+                "nanobind": "3.1.0",
+                "scikit-build-core": "1.1.1"
+              },
+              "cache": {
+                "BLA_VENDOR": "OpenBLAS",
+                "CMAKE_BUILD_TYPE": "Release",
+                "CMAKE_CXX_COMPILER": "/usr/bin/clang++",
+                "CMAKE_CXX_FLAGS": "",
+                "CMAKE_CXX_FLAGS_DEBUG": "-g",
+                "CMAKE_CXX_FLAGS_MINSIZEREL": "-Os -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O2 -g -DNDEBUG",
+                "CMAKE_EXE_LINKER_FLAGS": "",
+                "CMAKE_EXE_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_EXE_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_EXE_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "CMAKE_MAKE_PROGRAM": "/opt/anaconda3/envs/tm-phonon/bin/ninja",
+                "CMAKE_MODULE_LINKER_FLAGS": "",
+                "CMAKE_MODULE_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_MODULE_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_MODULE_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_MODULE_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "CMAKE_SHARED_LINKER_FLAGS": "",
+                "CMAKE_SHARED_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_SHARED_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_SHARED_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_SHARED_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "OpenMP_CXX_FLAGS": "-Xclang -fopenmp",
+                "OpenMP_CXX_INCLUDE_DIR": "/opt/anaconda3/envs/tm-phonon/include",
+                "OpenMP_CXX_LIB_NAMES": "libomp",
+                "OpenMP_libomp_LIBRARY": "/opt/anaconda3/envs/tm-phonon/lib/libomp.dylib",
+                "TURBOMACE_BUILD_DISPERSION_TESTS": "OFF",
+                "TURBOMACE_CUDA": "OFF",
+                "TURBOMACE_DISPERSION": "ON",
+                "TURBOMACE_HIP": "OFF",
+                "TURBOMACE_ISA_VARIANTS": "AUTO",
+                "TURBOMACE_LAMMPS_LIB": "ON",
+                "TURBOMACE_LAMMPS_MARCH": "",
+                "TURBOMACE_METAL": "AUTO",
+                "TURBOMACE_NATIVE": "OFF",
+                "TURBOMACE_OPENMP": "ON",
+                "TURBOMACE_PROFILE_CONV": "OFF"
+              },
+              "cmake_project_sha256": "d2594cf15c7bfdc29ba0b5923c019e97652d597ce5fc756716db8409f64e476b",
+              "compiler_versions": {
+                "CMAKE_CXX_COMPILER": "Apple clang version 21.0.0 (clang-2100.3.23.3)\nTarget: arm64-apple-darwin27.2.0\nThread model: posix\nInstalledDir: /Library/Developer/CommandLineTools/usr/bin"
+              }
+            }
+          }
+        },
+        "round": 2,
+        "order": 0
+      }
+    ],
+    "ase": [
+      {
+        "device": "metal",
+        "precision": "fp32",
+        "radial": "spline",
+        "frontend": "ase",
+        "rows": [
+          {
+            "delta_A": 0.01,
+            "wall_seconds": [
+              0.4664727089984808,
+              0.05616479200034519,
+              0.07019129199943563,
+              0.04976933299985831
+            ],
+            "spline_error": 9.220672115982454e-08
+          },
+          {
+            "delta_A": 0.002,
+            "wall_seconds": [
+              0.05371533300058218,
+              0.06945541700042668,
+              0.05784762499934004,
+              0.09088424999936251
+            ],
+            "spline_error": 9.220672115982454e-08
+          }
+        ],
+        "notices": [],
+        "process_peak_rss_bytes": 659406848,
+        "process_peak_footprint_bytes": 494732872,
+        "torch_allocator_peak_bytes": null,
+        "runtime": {
+          "python": "3.12.16",
+          "platform": "macOS-27.2-arm64-arm-64bit",
+          "machine": "arm64",
+          "cpu_model": "arm",
+          "cpu_count": 10,
+          "cpu_affinity": null,
+          "packages": {
+            "numpy": "2.5.4",
+            "torch": "2.14.1",
+            "mace-torch": "0.3.16",
+            "e3nn": "0.4.4",
+            "ase": "3.29.0",
+            "vesin": "0.6.2",
+            "safetensors": "0.8.0",
+            "torch-sim-atomistic": "0.6.2",
+            "turbomace": "0.1.0"
+          },
+          "engine_threads": 8,
+          "torch_threads": 8,
+          "cuda_build": false,
+          "metal_build": true,
+          "torch_cuda": null,
+          "environment": {
+            "OMP_NUM_THREADS": null,
+            "OPENBLAS_NUM_THREADS": null,
+            "MKL_NUM_THREADS": null,
+            "VECLIB_MAXIMUM_THREADS": null,
+            "NUMEXPR_NUM_THREADS": null,
+            "OMP_PROC_BIND": null,
+            "OMP_PLACES": null,
+            "TM_JIT": null,
+            "TM_GRAPH": null,
+            "TM_ISA": null,
+            "TM_PLAN": null,
+            "TM_PROFILE": null,
+            "TM_DEBUG": null,
+            "CUDA_VISIBLE_DEVICES": null,
+            "TM_FASTMATH": null,
+            "TM_FUSE": null,
+            "TM_GPU_FORCES": null,
+            "TM_RECV_J": null,
+            "TURBOMACE_CUDA": null,
+            "TURBOMACE_NATIVE": null,
+            "TURBOMACE_OPENMP": null,
+            "TURBOMACE_HIP": null,
+            "HIP_VISIBLE_DEVICES": null,
+            "ROCR_VISIBLE_DEVICES": null,
+            "HSA_OVERRIDE_GFX_VERSION": null
+          },
+          "gpu": {
+            "name": "Apple M1 Max",
+            "backend": "metal",
+            "devices": [
+              "Apple M1 Max"
+            ],
+            "unified_memory": true
+          },
+          "extension_sha256": "82f3c53a8aa32e481d52b21fe6549478dfbec70a53563de4c00741cf76019ef2",
+          "build_provenance": {
+            "status": "recorded",
+            "settings": {
+              "blas_libraries": {
+                "/opt/anaconda3/envs/tm-phonon/lib/libomp.dylib": "05f5c23432707cc2fd3371e15afca50ed16f9c96d79be8a7bc3223355b22ed8f"
+              },
+              "build_packages": {
+                "nanobind": "3.1.0",
+                "scikit-build-core": "1.1.1"
+              },
+              "cache": {
+                "BLA_VENDOR": "OpenBLAS",
+                "CMAKE_BUILD_TYPE": "Release",
+                "CMAKE_CXX_COMPILER": "/usr/bin/clang++",
+                "CMAKE_CXX_FLAGS": "",
+                "CMAKE_CXX_FLAGS_DEBUG": "-g",
+                "CMAKE_CXX_FLAGS_MINSIZEREL": "-Os -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O2 -g -DNDEBUG",
+                "CMAKE_EXE_LINKER_FLAGS": "",
+                "CMAKE_EXE_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_EXE_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_EXE_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "CMAKE_MAKE_PROGRAM": "/opt/anaconda3/envs/tm-phonon/bin/ninja",
+                "CMAKE_MODULE_LINKER_FLAGS": "",
+                "CMAKE_MODULE_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_MODULE_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_MODULE_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_MODULE_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "CMAKE_SHARED_LINKER_FLAGS": "",
+                "CMAKE_SHARED_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_SHARED_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_SHARED_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_SHARED_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "OpenMP_CXX_FLAGS": "-Xclang -fopenmp",
+                "OpenMP_CXX_INCLUDE_DIR": "/opt/anaconda3/envs/tm-phonon/include",
+                "OpenMP_CXX_LIB_NAMES": "libomp",
+                "OpenMP_libomp_LIBRARY": "/opt/anaconda3/envs/tm-phonon/lib/libomp.dylib",
+                "TURBOMACE_BUILD_DISPERSION_TESTS": "OFF",
+                "TURBOMACE_CUDA": "OFF",
+                "TURBOMACE_DISPERSION": "ON",
+                "TURBOMACE_HIP": "OFF",
+                "TURBOMACE_ISA_VARIANTS": "AUTO",
+                "TURBOMACE_LAMMPS_LIB": "ON",
+                "TURBOMACE_LAMMPS_MARCH": "",
+                "TURBOMACE_METAL": "AUTO",
+                "TURBOMACE_NATIVE": "OFF",
+                "TURBOMACE_OPENMP": "ON",
+                "TURBOMACE_PROFILE_CONV": "OFF"
+              },
+              "cmake_project_sha256": "d2594cf15c7bfdc29ba0b5923c019e97652d597ce5fc756716db8409f64e476b",
+              "compiler_versions": {
+                "CMAKE_CXX_COMPILER": "Apple clang version 21.0.0 (clang-2100.3.23.3)\nTarget: arm64-apple-darwin27.2.0\nThread model: posix\nInstalledDir: /Library/Developer/CommandLineTools/usr/bin"
+              }
+            }
+          }
+        },
+        "round": 0,
+        "order": 1
+      },
+      {
+        "device": "metal",
+        "precision": "fp32",
+        "radial": "spline",
+        "frontend": "ase",
+        "rows": [
+          {
+            "delta_A": 0.01,
+            "wall_seconds": [
+              0.454178416999639,
+              0.05103145800057973,
+              0.051912874998379266,
+              0.055435083000702434
+            ],
+            "spline_error": 9.220672115982454e-08
+          },
+          {
+            "delta_A": 0.002,
+            "wall_seconds": [
+              0.051146333000360755,
+              0.055152833001557156,
+              0.04713649999939662,
+              0.0550592500003404
+            ],
+            "spline_error": 9.220672115982454e-08
+          }
+        ],
+        "notices": [],
+        "process_peak_rss_bytes": 675971072,
+        "process_peak_footprint_bytes": 504612472,
+        "torch_allocator_peak_bytes": null,
+        "runtime": {
+          "python": "3.12.16",
+          "platform": "macOS-27.2-arm64-arm-64bit",
+          "machine": "arm64",
+          "cpu_model": "arm",
+          "cpu_count": 10,
+          "cpu_affinity": null,
+          "packages": {
+            "numpy": "2.5.4",
+            "torch": "2.14.1",
+            "mace-torch": "0.3.16",
+            "e3nn": "0.4.4",
+            "ase": "3.29.0",
+            "vesin": "0.6.2",
+            "safetensors": "0.8.0",
+            "torch-sim-atomistic": "0.6.2",
+            "turbomace": "0.1.0"
+          },
+          "engine_threads": 8,
+          "torch_threads": 8,
+          "cuda_build": false,
+          "metal_build": true,
+          "torch_cuda": null,
+          "environment": {
+            "OMP_NUM_THREADS": null,
+            "OPENBLAS_NUM_THREADS": null,
+            "MKL_NUM_THREADS": null,
+            "VECLIB_MAXIMUM_THREADS": null,
+            "NUMEXPR_NUM_THREADS": null,
+            "OMP_PROC_BIND": null,
+            "OMP_PLACES": null,
+            "TM_JIT": null,
+            "TM_GRAPH": null,
+            "TM_ISA": null,
+            "TM_PLAN": null,
+            "TM_PROFILE": null,
+            "TM_DEBUG": null,
+            "CUDA_VISIBLE_DEVICES": null,
+            "TM_FASTMATH": null,
+            "TM_FUSE": null,
+            "TM_GPU_FORCES": null,
+            "TM_RECV_J": null,
+            "TURBOMACE_CUDA": null,
+            "TURBOMACE_NATIVE": null,
+            "TURBOMACE_OPENMP": null,
+            "TURBOMACE_HIP": null,
+            "HIP_VISIBLE_DEVICES": null,
+            "ROCR_VISIBLE_DEVICES": null,
+            "HSA_OVERRIDE_GFX_VERSION": null
+          },
+          "gpu": {
+            "name": "Apple M1 Max",
+            "backend": "metal",
+            "devices": [
+              "Apple M1 Max"
+            ],
+            "unified_memory": true
+          },
+          "extension_sha256": "82f3c53a8aa32e481d52b21fe6549478dfbec70a53563de4c00741cf76019ef2",
+          "build_provenance": {
+            "status": "recorded",
+            "settings": {
+              "blas_libraries": {
+                "/opt/anaconda3/envs/tm-phonon/lib/libomp.dylib": "05f5c23432707cc2fd3371e15afca50ed16f9c96d79be8a7bc3223355b22ed8f"
+              },
+              "build_packages": {
+                "nanobind": "3.1.0",
+                "scikit-build-core": "1.1.1"
+              },
+              "cache": {
+                "BLA_VENDOR": "OpenBLAS",
+                "CMAKE_BUILD_TYPE": "Release",
+                "CMAKE_CXX_COMPILER": "/usr/bin/clang++",
+                "CMAKE_CXX_FLAGS": "",
+                "CMAKE_CXX_FLAGS_DEBUG": "-g",
+                "CMAKE_CXX_FLAGS_MINSIZEREL": "-Os -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O2 -g -DNDEBUG",
+                "CMAKE_EXE_LINKER_FLAGS": "",
+                "CMAKE_EXE_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_EXE_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_EXE_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "CMAKE_MAKE_PROGRAM": "/opt/anaconda3/envs/tm-phonon/bin/ninja",
+                "CMAKE_MODULE_LINKER_FLAGS": "",
+                "CMAKE_MODULE_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_MODULE_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_MODULE_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_MODULE_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "CMAKE_SHARED_LINKER_FLAGS": "",
+                "CMAKE_SHARED_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_SHARED_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_SHARED_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_SHARED_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "OpenMP_CXX_FLAGS": "-Xclang -fopenmp",
+                "OpenMP_CXX_INCLUDE_DIR": "/opt/anaconda3/envs/tm-phonon/include",
+                "OpenMP_CXX_LIB_NAMES": "libomp",
+                "OpenMP_libomp_LIBRARY": "/opt/anaconda3/envs/tm-phonon/lib/libomp.dylib",
+                "TURBOMACE_BUILD_DISPERSION_TESTS": "OFF",
+                "TURBOMACE_CUDA": "OFF",
+                "TURBOMACE_DISPERSION": "ON",
+                "TURBOMACE_HIP": "OFF",
+                "TURBOMACE_ISA_VARIANTS": "AUTO",
+                "TURBOMACE_LAMMPS_LIB": "ON",
+                "TURBOMACE_LAMMPS_MARCH": "",
+                "TURBOMACE_METAL": "AUTO",
+                "TURBOMACE_NATIVE": "OFF",
+                "TURBOMACE_OPENMP": "ON",
+                "TURBOMACE_PROFILE_CONV": "OFF"
+              },
+              "cmake_project_sha256": "d2594cf15c7bfdc29ba0b5923c019e97652d597ce5fc756716db8409f64e476b",
+              "compiler_versions": {
+                "CMAKE_CXX_COMPILER": "Apple clang version 21.0.0 (clang-2100.3.23.3)\nTarget: arm64-apple-darwin27.2.0\nThread model: posix\nInstalledDir: /Library/Developer/CommandLineTools/usr/bin"
+              }
+            }
+          }
+        },
+        "round": 1,
+        "order": 0
+      },
+      {
+        "device": "metal",
+        "precision": "fp32",
+        "radial": "spline",
+        "frontend": "ase",
+        "rows": [
+          {
+            "delta_A": 0.01,
+            "wall_seconds": [
+              0.46502787499957776,
+              0.04335616599928471,
+              0.05285316700064868,
+              0.0542800420007552
+            ],
+            "spline_error": 9.220672115982454e-08
+          },
+          {
+            "delta_A": 0.002,
+            "wall_seconds": [
+              0.048876666000069235,
+              0.04825354100103141,
+              0.054435624999314314,
+              0.056954083000164246
+            ],
+            "spline_error": 9.220672115982454e-08
+          }
+        ],
+        "notices": [],
+        "process_peak_rss_bytes": 673808384,
+        "process_peak_footprint_bytes": 502597216,
+        "torch_allocator_peak_bytes": null,
+        "runtime": {
+          "python": "3.12.16",
+          "platform": "macOS-27.2-arm64-arm-64bit",
+          "machine": "arm64",
+          "cpu_model": "arm",
+          "cpu_count": 10,
+          "cpu_affinity": null,
+          "packages": {
+            "numpy": "2.5.4",
+            "torch": "2.14.1",
+            "mace-torch": "0.3.16",
+            "e3nn": "0.4.4",
+            "ase": "3.29.0",
+            "vesin": "0.6.2",
+            "safetensors": "0.8.0",
+            "torch-sim-atomistic": "0.6.2",
+            "turbomace": "0.1.0"
+          },
+          "engine_threads": 8,
+          "torch_threads": 8,
+          "cuda_build": false,
+          "metal_build": true,
+          "torch_cuda": null,
+          "environment": {
+            "OMP_NUM_THREADS": null,
+            "OPENBLAS_NUM_THREADS": null,
+            "MKL_NUM_THREADS": null,
+            "VECLIB_MAXIMUM_THREADS": null,
+            "NUMEXPR_NUM_THREADS": null,
+            "OMP_PROC_BIND": null,
+            "OMP_PLACES": null,
+            "TM_JIT": null,
+            "TM_GRAPH": null,
+            "TM_ISA": null,
+            "TM_PLAN": null,
+            "TM_PROFILE": null,
+            "TM_DEBUG": null,
+            "CUDA_VISIBLE_DEVICES": null,
+            "TM_FASTMATH": null,
+            "TM_FUSE": null,
+            "TM_GPU_FORCES": null,
+            "TM_RECV_J": null,
+            "TURBOMACE_CUDA": null,
+            "TURBOMACE_NATIVE": null,
+            "TURBOMACE_OPENMP": null,
+            "TURBOMACE_HIP": null,
+            "HIP_VISIBLE_DEVICES": null,
+            "ROCR_VISIBLE_DEVICES": null,
+            "HSA_OVERRIDE_GFX_VERSION": null
+          },
+          "gpu": {
+            "name": "Apple M1 Max",
+            "backend": "metal",
+            "devices": [
+              "Apple M1 Max"
+            ],
+            "unified_memory": true
+          },
+          "extension_sha256": "82f3c53a8aa32e481d52b21fe6549478dfbec70a53563de4c00741cf76019ef2",
+          "build_provenance": {
+            "status": "recorded",
+            "settings": {
+              "blas_libraries": {
+                "/opt/anaconda3/envs/tm-phonon/lib/libomp.dylib": "05f5c23432707cc2fd3371e15afca50ed16f9c96d79be8a7bc3223355b22ed8f"
+              },
+              "build_packages": {
+                "nanobind": "3.1.0",
+                "scikit-build-core": "1.1.1"
+              },
+              "cache": {
+                "BLA_VENDOR": "OpenBLAS",
+                "CMAKE_BUILD_TYPE": "Release",
+                "CMAKE_CXX_COMPILER": "/usr/bin/clang++",
+                "CMAKE_CXX_FLAGS": "",
+                "CMAKE_CXX_FLAGS_DEBUG": "-g",
+                "CMAKE_CXX_FLAGS_MINSIZEREL": "-Os -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG",
+                "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O2 -g -DNDEBUG",
+                "CMAKE_EXE_LINKER_FLAGS": "",
+                "CMAKE_EXE_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_EXE_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_EXE_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "CMAKE_MAKE_PROGRAM": "/opt/anaconda3/envs/tm-phonon/bin/ninja",
+                "CMAKE_MODULE_LINKER_FLAGS": "",
+                "CMAKE_MODULE_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_MODULE_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_MODULE_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_MODULE_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "CMAKE_SHARED_LINKER_FLAGS": "",
+                "CMAKE_SHARED_LINKER_FLAGS_DEBUG": "",
+                "CMAKE_SHARED_LINKER_FLAGS_MINSIZEREL": "",
+                "CMAKE_SHARED_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_SHARED_LINKER_FLAGS_RELWITHDEBINFO": "",
+                "OpenMP_CXX_FLAGS": "-Xclang -fopenmp",
+                "OpenMP_CXX_INCLUDE_DIR": "/opt/anaconda3/envs/tm-phonon/include",
+                "OpenMP_CXX_LIB_NAMES": "libomp",
+                "OpenMP_libomp_LIBRARY": "/opt/anaconda3/envs/tm-phonon/lib/libomp.dylib",
+                "TURBOMACE_BUILD_DISPERSION_TESTS": "OFF",
+                "TURBOMACE_CUDA": "OFF",
+                "TURBOMACE_DISPERSION": "ON",
+                "TURBOMACE_HIP": "OFF",
+                "TURBOMACE_ISA_VARIANTS": "AUTO",
+                "TURBOMACE_LAMMPS_LIB": "ON",
+                "TURBOMACE_LAMMPS_MARCH": "",
+                "TURBOMACE_METAL": "AUTO",
+                "TURBOMACE_NATIVE": "OFF",
+                "TURBOMACE_OPENMP": "ON",
+                "TURBOMACE_PROFILE_CONV": "OFF"
+              },
+              "cmake_project_sha256": "d2594cf15c7bfdc29ba0b5923c019e97652d597ce5fc756716db8409f64e476b",
+              "compiler_versions": {
+                "CMAKE_CXX_COMPILER": "Apple clang version 21.0.0 (clang-2100.3.23.3)\nTarget: arm64-apple-darwin27.2.0\nThread model: posix\nInstalledDir: /Library/Developer/CommandLineTools/usr/bin"
+              }
+            }
+          }
+        },
+        "round": 2,
+        "order": 1
+      }
+    ]
+  }
+}

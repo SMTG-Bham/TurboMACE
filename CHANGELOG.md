@@ -2,6 +2,13 @@
 
 Unreleased updates:
 
+- Metal phonon displacement sweeps on 16–512 atom Si and MgO supercells with four cached checkpoints, recorded in
+  `docs/guide/vibrations.md` and `bench/baselines/phonon-sweep-metal-supercells-2026-11-29/` (#487). The fp32 error
+  per force-constant element does not grow with the cell, but the acoustic sum rule collects it in the on-site
+  blocks. The largest error therefore rises from 5.3e-3 to 2.5e-2 eV/Å² at 0.00005 Å, and the best step (by the largest
+  element or band error) moves from 0.002 to 0.005 Å. `bench/phonon_frontends.py` times native batches against serial ASE in alternating processes:
+  1.6–5 times faster on an M1 Max. Phonon sweeps also record the peak physical footprint on macOS, which counts Metal
+  buffers; peak RSS barely does.
 - Metal polar models wait for the GPU fewer times per call: the engine runs the host-side polar ops in groups
   (#478). Two-step model with the local electron energy: 9 -> 6 waits per energy call and 16 -> 12 with forces,
   4-13% less time per call at 8-512 atoms on an M1 Max (synthetic model); `TM_METAL_POLAR_GROUP=0` keeps the

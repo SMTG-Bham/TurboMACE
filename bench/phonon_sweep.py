@@ -11,7 +11,7 @@ import time
 
 import numpy as np
 
-from bench.suite import _command, _file_hash, _peak_rss_bytes, _runtime_metadata
+from bench.suite import _command, _file_hash, _peak_footprint_bytes, _peak_rss_bytes, _runtime_metadata
 
 
 QPOINTS = [[0., 0., 0.], [.17, .29, .08], [.31, -.19, .23]]
@@ -72,6 +72,7 @@ def run_series(args, device, precision, radial, frontend, directory):
         rows.append(dict(delta_A=delta, wall_seconds=times, spline_error=model.spline_error))
     return dict(device=device, precision=precision, radial=radial, frontend=frontend, rows=rows,
                 notices=list(model.notices), process_peak_rss_bytes=_peak_rss_bytes(),
+                process_peak_footprint_bytes=_peak_footprint_bytes(),
                 torch_allocator_peak_bytes=torch.cuda.max_memory_allocated(model.device) if model.is_cuda else None,
                 runtime=_runtime_metadata(torch, _core, device))
 
