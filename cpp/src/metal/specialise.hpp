@@ -65,12 +65,14 @@ kernel void conv_recv_jit(constant long& N [[buffer(0)]], constant int& C [[buff
     device const int* snd [[buffer(6)]], device const int* loc_idx [[buffer(7)]], device const fp* loc_t [[buffer(8)]],
     device const fp* loc_ih [[buffer(9)]], device const fp* Y [[buffer(10)]], device const fp* H [[buffer(11)]],
     device const fp* GO [[buffer(12)]], device fp* gY [[buffer(13)]], device fp* gr [[buffer(14)]],
-    device fp* gHe [[buffer(15)]], constant int& write_he [[buffer(16)]],
+    device fp* gHe [[buffer(15)]], constant int& write_he [[buffer(16)]], constant int& u0 [[buffer(17)]],
     threadgroup fp* part [[threadgroup(0)]], uint bid [[threadgroup_position_in_grid]],
     uint u_ [[thread_position_in_threadgroup]], uint Bu [[threads_per_threadgroup]]) {
   const long n = long(bid) / J;
   const int chunk = int(bid) % J;
-  const int u = int(u_), lane = u & 31, wid = u >> 5, nw = int(Bu) >> 5;
+  // channels [u0, u0 + Bu): one dispatch covers every channel unless the pipeline's thread limit is below the
+  // channel count (MACE-OMOL-0's 1024-channel first layer, #486); then ordered dispatches each add their share
+  const int ul = int(u_), u = u0 + ul, lane = ul & 31, wid = ul >> 5, nw = int(Bu) >> 5;
   int par = 0;
 )MSL";
   // dE/dout of the receiver is the same for all its edges: load it once
@@ -152,7 +154,7 @@ kernel void conv_recv_jit(constant long& N [[buffer(0)]], constant int& C [[buff
     }
 )MSL";
   o << "    threadgroup_barrier(mem_flags::mem_threadgroup);\n";
-  o << "    for (int k = u; k " << (wm ? "<" : "<=") << " NY; k += int(Bu)) {\n";
+  o << "    for (int k = ul; k " << (wm ? "<" : "<=") << " NY; k += int(Bu)) {\n";
   o << R"MSL(      fp v = 0;
       for (int w_ = 0; w_ < nw; ++w_) v += pp[k * nw + w_];
       if (k < NY) gY[long(e) * NY + k] += v; else gr[e] += v;
