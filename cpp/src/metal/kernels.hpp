@@ -1238,6 +1238,30 @@ kernel void k_forces(constant long& N [[buffer(0)]], device const int* row_ptr [
   for (int k = 0; k < 3; ++k) forces[3 * u + k] = f[k];
 }
 
+// Per-atom virials (#513, as the CPU engine): half of each edge's symmetrised vec (x) dE/dvec to its sender and half
+// to its receiver, [N][9] in user order; the atoms sum to the virial.
+inline void atom_virial_half(thread float* W, device const float* vec, device const float* gvec, int e) {
+  for (int a = 0; a < 3; ++a)
+    for (int b = a; b < 3; ++b) {  // each pair once: exactly symmetric whatever the compiler contracts
+      const float w = 0.25f * (vec[3 * e + a] * gvec[3 * e + b] + vec[3 * e + b] * gvec[3 * e + a]);
+      W[3 * a + b] += w;
+      if (b != a) W[3 * b + a] += w;
+    }
+}
+kernel void k_atom_virial(constant long& N [[buffer(0)]], device const int* row_ptr [[buffer(1)]],
+                          device const int* send_ptr [[buffer(2)]], device const int* send_edges [[buffer(3)]],
+                          device const int* node_perm [[buffer(4)]], device const float* vec [[buffer(5)]],
+                          device const float* gvec [[buffer(6)]], device float* out [[buffer(7)]],
+                          uint gi [[thread_position_in_grid]]) {
+  const long j = long(gi);
+  if (j >= N) return;
+  float W[9] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+  for (int e = row_ptr[j]; e < row_ptr[j + 1]; ++e) atom_virial_half(W, vec, gvec, e);
+  for (int q = send_ptr[j]; q < send_ptr[j + 1]; ++q) atom_virial_half(W, vec, gvec, send_edges[q]);
+  const long u = node_perm[j];
+  for (int k = 0; k < 9; ++k) out[9 * u + k] = W[k];
+}
+
 kernel void k_node_scatter(constant long& N [[buffer(0)]], device const int* node_perm [[buffer(1)]],
                            device const float* src [[buffer(2)]], device float* dst [[buffer(3)]],
                            device const int* species [[buffer(4)]], device const float* offset_hi [[buffer(5)]],

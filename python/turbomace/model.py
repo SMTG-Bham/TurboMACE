@@ -1082,8 +1082,8 @@ class TurboMACE:
             Experimental ROCm additionally accepts a fourth reusable ``node_energy`` buffer when requested;
             it currently uses eager execution, not HIP graph capture.
         atom_virial : bool, keyword-only, optional
-            Also return per-atom virials (default ``False``; CPU and CUDA models without polar terms or dispersion,
-            #477). Not together with ``out``.
+            Also return per-atom virials (default ``False``; CPU, CUDA and Metal models without polar terms or
+            dispersion, #477, #513). Not together with ``out``.
 
         Returns
         -------
@@ -1102,7 +1102,8 @@ class TurboMACE:
                 (only if ``node_energy``). Resident MPS node values round separately, so their
                 sum can differ from the compensated system total.
             ``"atom_virial"``
-                Shape ``(N, 3, 3)``, eV, float64, in input atom order (only if ``atom_virial``): each atom's share of
+                Shape ``(N, 3, 3)``, eV, in input atom order (only if ``atom_virial``; float32 on resident MPS, as
+                the other outputs there): each atom's share of
                 ``"dE_dstrain"``, half of every edge's symmetrised ``vec_e (x) dE/dvec_e`` at each of its two atoms
                 (LAMMPS ``compute stress/atom`` and mace-torch's atomic stresses, times the volume). The atoms of a
                 system sum to its ``"dE_dstrain"``.
@@ -1127,7 +1128,7 @@ class TurboMACE:
             range. Invalid embedding features also raise ``ValueError``. With ``atom_virial``: a polar model, a
             dispersion correction or ``out``.
         NotImplementedError
-            ``atom_virial`` on a Metal or HIP model.
+            ``atom_virial`` on a HIP model.
         RuntimeError
             If checked geometry is invalid. Positive distances whose squared norm underflows
             or whose consumed radius/inverse radius cannot be represented in the backend's
@@ -1147,7 +1148,8 @@ class TurboMACE:
                                            cells=cells, pbc=pbc, atomic_numbers=atomic_numbers,
                                            total_charges=total_charges, total_spins=total_spins,
                                            external_fields=external_fields),
-                positions.shape[0] if positions.ndim == 2 else 0, virial)
+                positions.shape[0] if positions.ndim == 2 else 0, virial,
+                on_mps=self.is_metal and positions.device.type == "mps")
         if self.is_cuda and getattr(torch.version, "hip", None):
             raise RuntimeError("ROCm tensors cannot enter the NVIDIA backend; load with device='hip'")
         if self.is_hip and isinstance(positions, torch.Tensor) and positions.device.type == "cuda":
@@ -1396,9 +1398,9 @@ class TurboMACE:
 
     def _check_atom_virial(self):
         """Raise unless this model can return per-atom virials (``atom_virial=True``, #477)."""
-        if self.is_hip or self.is_metal:
-            raise NotImplementedError("per-atom virials are not implemented on the HIP and Metal backends; use a CPU "
-                                      "or CUDA model")
+        if self.is_hip:
+            raise NotImplementedError("per-atom virials are not implemented on the HIP backend; use a CPU, CUDA or "
+                                      "Metal model")
         if self.is_polar:  # the engines' own refusal, raised before any state is set
             raise ValueError("per-atom virials are not available for polar models: the long-range strain terms "
                              "belong to no atom")
@@ -1406,21 +1408,30 @@ class TurboMACE:
             raise ValueError("per-atom virials are not available with a dispersion correction: the D3/D4 code "
                              "returns no per-atom virials, so the atoms would not sum to the virial")
 
-    def _with_atom_virial(self, run, n_atoms, virial, numpy=False):
+    def _with_atom_virial(self, run, n_atoms, virial, numpy=False, on_mps=False):
         """``run()`` (an evaluation with the virial on) with the engine's per-atom virial output set to a fresh
         ``(n_atoms, 3, 3)`` float64 buffer on the model's device, unset afterwards also on error. The result gains
         ``"atom_virial"`` (NumPy if ``numpy``) and keeps ``"dE_dstrain"`` only if ``virial``. The engine fills the
-        buffer in its backward pass, which the forced virial makes it run."""
+        buffer in its backward pass, which the forced virial makes it run. ``on_mps``: a Metal call on resident
+        ``mps`` tensors (#513), whose per-atom virials are float32 on ``mps``, as its other outputs."""
         import torch
 
         self._check_atom_virial()
-        dev = torch.device(self.device) if self.is_cuda else torch.device("cpu")
-        buf = torch.zeros((n_atoms, 3, 3), dtype=torch.float64, device=dev)
-        self.engine.set_atom_virial_output(buf.data_ptr() if n_atoms else 0)
+        if on_mps:
+            buf = torch.zeros((n_atoms, 3, 3), dtype=torch.float32, device="mps")
+            torch.mps.synchronize()  # the zeros exist before the engine's command buffer writes over them
+            set_out = lambda b: self.engine.set_atom_virial_output_device(  # noqa: E731
+                None if b is None or not n_atoms else _metal_ref(b))
+        else:
+            dev = torch.device(self.device) if self.is_cuda else torch.device("cpu")
+            buf = torch.zeros((n_atoms, 3, 3), dtype=torch.float64, device=dev)
+            set_out = lambda b: self.engine.set_atom_virial_output(  # noqa: E731
+                0 if b is None or not n_atoms else b.data_ptr())
+        set_out(buf)
         try:
             res = run()
         finally:
-            self.engine.set_atom_virial_output(0)
+            set_out(None)
         if not virial:
             res.pop("dE_dstrain", None)
         res["atom_virial"] = buf.cpu().numpy() if numpy else buf
@@ -1481,7 +1492,7 @@ class TurboMACE:
             If the input arrays are invalid; on CUDA, see :meth:`compute_torch`. ``atom_virial`` with a polar model
             or a dispersion correction.
         NotImplementedError
-            ``atom_virial`` on a Metal or HIP model.
+            ``atom_virial`` on a HIP model.
         RuntimeError
             If positions or shifts are nonfinite, atoms coincide along an edge, or the squared
             edge distance underflows or overflows. CUDA geometry is checked after the existing
@@ -1739,7 +1750,7 @@ class TurboMACE:
             input feature that is missing or invalid. ``atom_virial`` with a polar model (the long-range strain
             terms belong to no atom) or a dispersion correction.
         NotImplementedError
-            ``atom_virial`` on a Metal or HIP model.
+            ``atom_virial`` on a HIP model.
         torch.cuda.OutOfMemoryError
             On a CUDA model, if a single structure does not fit in GPU memory.
         RuntimeError

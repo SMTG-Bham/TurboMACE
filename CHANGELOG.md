@@ -2,6 +2,13 @@
 
 Unreleased updates:
 
+- Per-atom virials on the Metal engine (#513): `compute(atom_virial=True)`, `compute_graph` / `compute_torch`, the ASE
+  calculator's `stresses`, torch-sim's `per_atom_stresses` and LAMMPS `compute stress/atom` with `device metal`, on one
+  rank (ghosts folded onto their owners) and on several (the halo path, with or without the ghost skip). Host arrays:
+  float64 from the engine's float64 dE/dvec, as the forces; resident `mps` tensors: float32 from the GPU
+  (`k_atom_virial`). They match the CPU engine's fp64 values and mace-torch's atomic virials to fp32 rounding
+  (5e-5 of the largest value) and sum to the virial (`tests/backends/metal/test_metal_atom_virials.py`,
+  `tests/interfaces/test_lammps_metal.py`). Polar models and dispersion corrections still refuse them.
 - Metal polar models wait for the GPU fewer times per call: the engine runs the host-side polar ops in groups
   (#478). Two-step model with the local electron energy: 9 -> 6 waits per energy call and 16 -> 12 with forces,
   4-13% less time per call at 8-512 atoms on an M1 Max (synthetic model); `TM_METAL_POLAR_GROUP=0` keeps the

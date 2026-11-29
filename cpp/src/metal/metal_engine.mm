@@ -149,6 +149,8 @@ void MetalEngine::set_halo(const std::vector<int64_t>& send_off, const int32_t* 
 }
 // a sorted graph is rebuilt at the next call (stage_graph: skip_ghosts no longer matches split_built)
 void MetalEngine::clear_halo() { impl->halo = MHalo{}; }
+void MetalEngine::set_atom_virial_output(double* p) { impl->atom_vir = p; }
+void MetalEngine::set_atom_virial_output_device(MetalBufferRef r) { impl->atom_vir_dev = r; }
 int64_t MetalEngine::halo_width() const {
   const auto& E = *impl;
   return detail::halo_width(
@@ -335,7 +337,11 @@ void MetalEngine::compute(int64_t N, int64_t Ne, int64_t S, const double* positi
     // about 2-5 ms of a 35-300 ms step) and it gives up the float64 accumulation.
     static const bool gpu_forces = env_flag("TM_GPU_FORCES");
     // polar models: float64 forces / virial on the host (the long-range ops add to them; metal_polar.mm)
-    const bool gpu_post = (need_forces || need_virial) && gpu_forces && !E.polar && !E.sh_yzx;
+    if (E.atom_vir && E.polar)
+      fail("per-atom virials (set_atom_virial_output) are not available for polar models: the long-range strain "
+           "terms belong to no atom");
+    // per-atom virials (#513) are formed on the host from the float64 dE/dvec, as the CPU engine
+    const bool gpu_post = (need_forces || need_virial) && gpu_forces && !E.polar && !E.sh_yzx && !E.atom_vir;
     validate_geometry(E, N, Ne, positions, shifts, gpu_post);
     if (gpu_post) ensure_device_graph(E, N, Ne, S);
 
@@ -475,6 +481,7 @@ void MetalEngine::compute(int64_t N, int64_t Ne, int64_t S, const double* positi
     if (!E.values[size_t(E.E_id)].needs_grad) {  // energy independent of positions
       if (forces) std::fill(forces, forces + 3 * N, 0.0);
       if (virial) std::fill(virial, virial + 9 * S, 0.0);
+      if (E.atom_vir) std::fill(E.atom_vir, E.atom_vir + 9 * N, 0.0);
       return;
     }
 
@@ -615,6 +622,24 @@ void MetalEngine::compute(int64_t N, int64_t Ne, int64_t S, const double* positi
       } else {
         par_for(N, atom);
       }
+    }
+    if (double* av = E.atom_vir) {  // per-atom virials (#513): half of each edge's symmetrised vec (x) dE/dvec to
+      const double* vv = hg.vec.data();  // each end, as the CPU engine (each atom's sum in a fixed order)
+      auto half = [&](double* W, int64_t e) {  // each off-diagonal pair formed once (an FMA contraction of the
+        for (int a = 0; a < 3; ++a)              // two orders would round differently): exactly symmetric
+          for (int b = a; b < 3; ++b) {
+            const double w = 0.25 * (vv[3 * e + a] * gv[3 * e + b] + vv[3 * e + b] * gv[3 * e + a]);
+            W[3 * a + b] += w;
+            if (b != a) W[3 * b + a] += w;
+          }
+      };
+      par_for(N, [&](int64_t j) {
+        double W[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
+        for (int64_t e = hg.row_ptr[size_t(j)]; e < hg.row_ptr[size_t(j) + 1]; ++e) half(W, e);
+        for (int64_t q = hg.send_ptr[size_t(j)]; q < hg.send_ptr[size_t(j) + 1]; ++q) half(W, hg.send_edges[size_t(q)]);
+        const int64_t u = E.node_perm[size_t(j)];
+        for (int k = 0; k < 9; ++k) av[9 * u + k] = W[k];
+      });
     }
     if (need_virial && virial) {
       // deterministic: fixed static chunks, partials summed in chunk order
