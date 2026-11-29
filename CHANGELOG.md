@@ -28,6 +28,8 @@ Unreleased updates:
   - The full thermostat diagnostic with MACE-OMAT-0 medium. Bussi and Langevin fill the canonical kinetic-energy
     deciles to within 3% in 4 ps runs, while Bussi with τ = 100 fs is still hot after 1 ps from strained starts
     (#489).
+  - The malonaldehyde H/D kinetic isotope effect (`examples/pimd/malonaldehyde_kie.py`) converged in beads on the
+    A100: seven runs at P = 32 to 256 give k_H / k_D = 5.5 +- 0.15 with no trend in P (#536).
 - Qualification runs on ASU Phoenix A100s (27 November), recorded in the guides and `bench/baselines/`:
   - Six-bead PIGLET in liquid water matches 64-bead PILE in the potential but is 2% low in K_cv. The single-bead
     GLE quantum thermostat is 18% low in K (#135).

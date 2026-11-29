@@ -1,0 +1,20 @@
+reactant: xi = -0.708 A, O...O = 2.581 A; classical barrier at xi = 0 (relaxed): 199 meV
+P = 96, 300.0 K, 13 nodes x 8 replicas, 4000 steps of 0.25 fs on cuda:0
+wall time 547 s
+k_H / k_D = 5.52 +- 0.19 (flux factors' ratio, the classical value: 1.390)
+centroid free-energy barrier of H: 99 meV (3.8 kB T); F_D - F_H at the reactant minimum relative to the barrier: -36 meV
+   xi (A)   F_H - F_H(barrier) (meV)   (F_D - F_H) - its barrier value (meV)
+   -1.200         -1.4                     -37.6
+   -1.100        -34.9                     -38.2
+   -1.000        -61.4                     -38.4
+   -0.900        -82.2                     -39.3
+   -0.800        -95.4                     -38.8
+   -0.700        -99.2                     -36.3
+   -0.600        -94.3                     -34.6
+   -0.500        -82.1                     -32.3
+   -0.400        -62.9                     -27.5
+   -0.300        -39.1                     -22.8
+   -0.200        -17.3                     -13.1
+   -0.100         -4.0                      -4.8
+    0.000          0.0                       0.0
+wall 551.67 s

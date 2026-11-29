@@ -1064,8 +1064,10 @@ r.ratio, r.error              # k_H / k_D
   along it (a double well in `r_OH - r_HN` added, bound, P = 16, 300 K) it gives 2.95 +- 0.06 against
   3.29 +- 0.47 from two `rpmd_rate(cv=...)` calculations (prefactor 1.40); PI-FEP's error is eight times smaller.
   `examples/pimd/malonaldehyde_kie.py` runs malonaldehyde's intramolecular proton transfer with a trained model:
-  with MACE-OFF23 small at 300 K, 4.79 +- 0.23 at P = 16 and 5.64 +- 0.13 at P = 32 (classical 1.39), not yet
-  converged in P.
+  with MACE-OFF23 small at 300 K, 4.79 +- 0.23 at P = 16 and 5.64 +- 0.13 at P = 32 (classical 1.39). Seven A100
+  runs at P = 32 to 256 (4-16 replicas, two seeds) gave 5.27-5.72 with no trend in P, so the converged value is
+  5.5 +- 0.15 (mean and run-to-run spread; the bootstrap errors of single runs are about 1.5 times smaller than that
+  spread). Records: `bench/baselines/pimd-kie-malonaldehyde-a100-2026-11-28/`.
 
 Pass `shooting_steps` to estimate both RPMD transmission coefficients from the light-isotope barrier
 ensemble. Each independent replica supplies its last retained path. The heavy shot starts on the
