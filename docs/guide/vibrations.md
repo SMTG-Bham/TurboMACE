@@ -447,9 +447,11 @@ The fp64 reference's own displacement drift does not depend on the cell size: 5.
 5.9e-5 at 0.002 Å for the 64 to 512 atom cells. The largest fp32 error grows with the cell size, but the RMS error does
 not. The growth comes from the acoustic sum rule. It sets each on-site block from the sum of a row over the whole
 supercell, so that block collects the fp32 noise of every atom. At 0.00005 Å the largest on-site error rose from
-1.0e-2 to 2.5e-2 eV/Å² between 64 and 512 atoms. Without the correction, the largest error anywhere was 6.4e-3 to
-8.9e-3 eV/Å² at both sizes. As the floor rises, the best step moves from 0.002 to 0.005 Å, and the error there grows
-from 2.1e-4 to 4.8e-4 eV/Å². At the smallest steps, fp32 exact radial was no better than the spline at any size.
+1.0e-2 to 2.5e-2 eV/Å² between 64 and 512 atoms. With neither the sum rule nor symmetrization, the largest error
+anywhere was 6.4e-3 to 8.9e-3 eV/Å² at both sizes. As the on-site error rises, the best step moves from 0.002 to
+0.005 Å between 64 and 216 atoms, and the error there grows from 2.1e-4 to 4.8e-4 eV/Å². Judged by the largest
+band-energy error the best step moves at the same size. Judged by the RMS force-constant error it is already 0.005 Å
+at 64 atoms. At the smallest steps, fp32 exact radial was no better than the spline at any size.
 
 At 216 atoms, Metal fp32 spline against CPU fp64 exact:
 
@@ -471,8 +473,9 @@ With MP-0 small, native and serial ASE stayed identical at every size. With the 
 by up to the fp32 floor (last column; 1.1e-4 to 1.6e-4 at 0.01 Å). Multiplied by the step, that is a constant force difference of about 1e-6 eV/Å, the
 size of an fp32 summation reordering: relabelling the atoms of a 64-atom Si cell changes Metal forces by 4–6e-7 eV/Å
 for all four models. It is not batching: for MP-0 small, MP-0 medium and MPA-0 on Metal, batches of one, two and four displaced cells give
-the same forces bit for bit. It is not the stress output, and it is not a last-bit change in the fp64 positions. The cause is still
-open. CUDA showed the same kind of difference with MP-0 small.
+the same forces bit for bit. It is not the stress output, a last-bit change in the fp64 positions or the reuse of one ASE calculator
+across displacements: each gives the same forces as a fresh evaluation. The cause is still
+open. On CUDA, MP-0 small showed the same kind of difference (2×2×2 rows in the #487 thread).
 
 Native batches against serial ASE, both under the shared GPU timing lock. The figures are minimum wall times for one
 full phonon calculation, taken over alternating native and ASE processes in two sessions, after dropping each
