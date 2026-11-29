@@ -226,8 +226,12 @@ mpirun --mca pml ucx -np 4 lmp -in in.water -var ...     # with "pair_style turb
 
 With OpenMPI, CUDA-aware transfers need the UCX transport (`--mca pml ucx`, or
 `OMPI_MCA_pml=ucx`); its default single-node transport crashes on GPU pointers even when OpenMPI
-reports CUDA support. The gain is a few percent on two GPUs in one node and grows with the number of
-ranks.
+reports CUDA support. With conda-forge's OpenMPI 5.0.11 and UCX 1.22, also set `UCX_MEMTYPE_CACHE=n`:
+otherwise UCX copies GPU buffers as host memory and the run segfaults in the first exchange. That
+OpenMPI's CUDA accelerator component does not initialise, so its collectives do not take GPU memory, and a
+polar model with `gpu_aware yes` (which reduces its long-range sums in GPU memory) crashes in
+`MPI_Allreduce`; use the default `gpu_aware no` there. The gain is a few percent on two GPUs in one node
+and grows with the number of ranks.
 
 ## KOKKOS
 
