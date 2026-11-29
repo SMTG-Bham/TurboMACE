@@ -2,6 +2,14 @@
 
 Unreleased updates:
 
+- `pair_style turbomace/kk` runs in a CUDA KOKKOS LAMMPS built with the same CUDA toolkit and architecture as
+  TurboMACE. Before, every engine call there failed with "CUDA error: invalid device ordinal". CUB keeps its device
+  count in a function-local static whose guard variable is a GNU unique symbol. That guard was merged with the one of
+  the CUB copy Kokkos links into `lmp`, so ours was marked initialised while our count stayed 0. The CUDA engine and
+  the CUDA dispersion now compile CUB into a private namespace (`CUB_WRAPPED_NAMESPACE=turbomace_cub`). Only symbol
+  names change. Found on ASU Phoenix with LAMMPS stable_30Sep2026_update1 (Kokkos 5.2.1) and CUDA 12.6 on both
+  sides, where all 14 KOKKOS cases of `tests/interfaces/test_lammps.py` failed; the same plugin source does not
+  compile against stable_22Jul2025 (#483).
 - On CUDA, a `compute()` call above 2^18 atoms stages the species and system columns with the other inputs, as
   smaller calls already did. Made after the neighbour search, they were carved out of the search's freed blocks,
   and torch kept those segments through the cache release before the engine call. At 2.1 million atoms, every call

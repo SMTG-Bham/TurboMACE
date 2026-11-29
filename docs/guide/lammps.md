@@ -249,6 +249,10 @@ cmake -S lammps -B build/lammps-kk -DLAMMPS_HEADER_DIR=<lammps>/src \
 cmake --build build/lammps-kk
 ```
 
+`turbomace/kk` uses the KOKKOS package's precision types (`KK_FLOAT`, `KK_ACC_FLOAT`), so it does not compile
+against stable_22Jul2025; it builds and passes its tests against stable_30Sep2026_update1. The plain style builds
+against either.
+
 and run with the KOKKOS suffix:
 
 ```bash

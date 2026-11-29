@@ -144,6 +144,11 @@ if(TM_WITH_CUDA)
                         POSITION_INDEPENDENT_CODE ON CUDA_SEPARABLE_COMPILATION OFF)
   target_include_directories(turbomace_cuda PRIVATE cpp/include "${CMAKE_CURRENT_BINARY_DIR}/generated")
   target_compile_options(turbomace_cuda PRIVATE -O3 --expt-relaxed-constexpr -lineinfo)
+  # CUB in a private namespace (#483): CUB's cached device count is a function-local static whose guard variable is a
+  # GNU unique symbol, shared with any other CUB of the same CCCL version and architectures in the process (a CUDA
+  # KOKKOS LAMMPS loading libturbomace_lammps.so). The other copy's guard marked ours initialised, so every CUB call
+  # saw zero devices ("invalid device ordinal"). cuda_engine_impl.cuh aliases `cub` to the wrapped namespace.
+  target_compile_definitions(turbomace_cuda PRIVATE CUB_WRAPPED_NAMESPACE=turbomace_cub)
   # libnvrtc is loaded at run time (cuda_nvrtc.hpp, #501): without it the engine runs its generic kernels
   target_link_libraries(turbomace_cuda PUBLIC CUDA::cudart CUDA::cublas CUDA::cuda_driver ${CMAKE_DL_LIBS})
   if(OpenMP_CXX_FOUND)
