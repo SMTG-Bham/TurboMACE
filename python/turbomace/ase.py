@@ -122,7 +122,7 @@ class TurboMACECalculator(Calculator):
         requested when ``"stress"`` is (#477): ASE's convention (that of its
         Lennard-Jones calculator and of mace-torch's), each atom's virial share divided by the cell volume, so the
         atoms sum to ``"stress"`` (``atoms.get_stresses().sum(0) == atoms.get_stress()``). Polar models, models with
-        a dispersion correction and Metal and HIP models do not list it. Polar models also store ``"charges"``
+        a dispersion correction and HIP models do not list it. Polar models also store ``"charges"``
         (atomic charges, shape ``(N,)``, e) and ``"dipole"`` (the total dipole ``sum_i (q_i r_i + p_i)``, shape
         ``(3,)``, e Angstrom) on every evaluation, so ``atoms.get_charges()`` and ``atoms.get_dipole_moment()``
         work; other models do not list these properties.
@@ -158,7 +158,7 @@ class TurboMACECalculator(Calculator):
                                        dispersion=dispersion, device=device, precision=precision, elements=elements,
                                        spline_mem_budget=spline_mem_budget, num_threads=num_threads, head=head)
         props = list(type(self).implemented_properties)
-        try:  # per-atom stresses: CPU and CUDA models without polar terms or dispersion (#477)
+        try:  # per-atom stresses: CPU, CUDA and Metal models without polar terms or dispersion (#477, #513)
             self.model._check_atom_virial()
         except (AttributeError, ValueError, NotImplementedError):  # AttributeError: a stand-in without the check
             props.remove("stresses")

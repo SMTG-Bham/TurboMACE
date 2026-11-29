@@ -97,6 +97,16 @@ class MetalEngine {
                const double* shifts, int64_t nl_version, bool need_forces, bool need_virial,
                double* energy, double* forces, double* virial, double* node_energy);
 
+  // Per-atom virials (#513, as Engine::set_atom_virial_output): while set, every compute() with forces or the virial
+  // writes [N][9] (row-major, symmetrised, float64, the caller's atom order) to p: half of each edge's
+  // vec (x) dE/dvec to its sender and half to its receiver, so the atoms sum to the virial (with a halo, the ghost
+  // rows hold their halves, which LAMMPS sums back to the owners). Formed on the host from the float64 geometry and
+  // dE/dvec, as the forces. nullptr: off. Not for polar models.
+  void set_atom_virial_output(double* p);
+  // The same for compute_device: [N][9] float32 in a Metal buffer (a torch MPS tensor), formed on the GPU from the
+  // float32 geometry; an unset handle turns it off.
+  void set_atom_virial_output_device(MetalBufferRef r);
+
   // Domain decomposition (#513, the Metal twin of Engine::set_halo, with the same contract): the graph of compute()
   // holds this rank's owned atoms (the only receivers) and its ghosts; send_off / recv_off are per-peer prefix offsets
   // into send_rows (owned rows each peer needs) and recv_rows (ghost rows each peer owns), rows in input order. Before

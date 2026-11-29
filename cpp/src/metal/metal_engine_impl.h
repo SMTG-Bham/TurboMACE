@@ -356,6 +356,8 @@ struct MetalEngineImpl {
   MBuf<int32_t> geo_bad;  // [0] smallest invalid edge, [1] smallest nonfinite atom of the owned geometry
 
   MHalo halo;  // set_halo (#513)
+  double* atom_vir = nullptr;   // set_atom_virial_output: [N][9] float64, host compute() (#513)
+  MetalBufferRef atom_vir_dev;  // set_atom_virial_output_device: [N][9] float32, compute_device
   // Ghost rows skipped after the first interaction layer (as the CPU engine's skip_ghosts, TM_SKIP_GHOSTS): with a
   // halo the host graph sorts the ghosts (its receive rows) after the owned rows (split_built; elem_ptr then has
   // 2 n_elements + 1 ranges), owned_rows is their count (-1: not sorted, or a ghost receives edges), and

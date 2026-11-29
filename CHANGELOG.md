@@ -10,6 +10,13 @@ Unreleased updates:
   moves from 0.002 to 0.005 Å; for CO₂ it stays at 0.002 Å. `bench/phonon_frontends.py` times native batches against
   serial ASE in alternating processes: 1.6–11 times faster on an M1 Max. Phonon sweeps also record the peak physical
   footprint on macOS, which counts Metal buffers; peak RSS barely does.
+- Per-atom virials on the Metal engine (#513): `compute(atom_virial=True)`, `compute_graph` / `compute_torch`, the ASE
+  calculator's `stresses`, torch-sim's `per_atom_stresses` and LAMMPS `compute stress/atom` with `device metal`, on one
+  rank (ghosts folded onto their owners) and on several (the halo path, with or without the ghost skip). Host arrays:
+  float64 from the engine's float64 dE/dvec, as the forces; resident `mps` tensors: float32 from the GPU
+  (`k_atom_virial`). They match the CPU engine's fp64 values and mace-torch's atomic virials to fp32 rounding
+  (5e-5 of the largest value) and sum to the virial (`tests/backends/metal/test_metal_atom_virials.py`,
+  `tests/interfaces/test_lammps_metal.py`). Polar models and dispersion corrections still refuse them.
 - The Metal engine has `memory_report()` and `release_workspace()`, as the CPU, CUDA and HIP engines (#508). A
   release frees the per-call buffers (values, gradients, edge MLP and exact-radial scratch, halo staging, the cached
   MPS matrices that hold them) and keeps weights, spline tables, kernels and the graph; the next call gives the same

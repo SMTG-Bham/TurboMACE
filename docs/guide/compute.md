@@ -284,8 +284,9 @@ LAMMPS `compute stress/atom` and of mace-torch's atomic stresses, times the volu
 its `stress` times the cell volume whenever the stress is reported; for a singular cell they are still returned and
 sum to `dE/dstrain`. Divided by the volume they are ASE's per-atom stresses
 (`atoms.get_stresses()` with the ASE calculator, {doc}`interfaces`). They are computed only when asked for and leave
-the other outputs unchanged. CPU and CUDA models only: polar models (the long-range strain terms belong to no atom)
-and models with a dispersion correction raise `ValueError`, Metal and HIP models `NotImplementedError`.
+the other outputs unchanged. CPU, CUDA and Metal models (#513: float64 from host arrays, formed on the host from the
+engine's float64 gradient as the forces; float32 on resident `mps` tensors): polar models (the long-range strain terms
+belong to no atom) and models with a dispersion correction raise `ValueError`, HIP models `NotImplementedError`.
 
 ### Reusing the neighbour list between calls
 
