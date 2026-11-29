@@ -74,7 +74,7 @@ neighbour list is rebuilt each call. The figure is the median of 10 calls (mace-
 minimum over two alternated rounds. Units are atom-steps/s. Metal calls ran while holding the shared GPU timing
 lock.
 
-**The CPU columns are not representative, and CPU speed on a quiet machine is still open.** Three other work streams, LAMMPS runs and builds kept the load average at
+**The CPU columns are not representative; `checkpoints-cpu-2026-11-29` has the CPU speed on a near-quiet machine.** Three other work streams, LAMMPS runs and builds kept the load average at
 80-100 on 10 cores. For comparison, TurboMACE CPU fp64 gave 7,269 atom-steps/s on MP-0 medium at 64 atoms on a quiet
 machine (`m1max-2026-11-17`). The Metal columns are less affected, but the host side of each call (neighbour list,
 graph upload) ran on the same loaded CPU.
@@ -132,7 +132,7 @@ specialised kernels already dispatch 32-channel slabs, and no other kernel hit a
 - **Still open:**
   - CUDA: OMOL-0 accuracy and qualification rows, and speed for these checkpoints. MH-1 and OFF23 small on CUDA
     are in the 28 November A100 comment.
-  - CPU speed on a quiet machine.
+  - CPU speed on a quiet machine: since measured in `checkpoints-cpu-2026-11-29`.
 - **Follow-ups found here:**
   - Metal's fp32 spline tables for OMOL-0 (6.9 GB) are larger than the CPU's fp64 tables (5.1 GB).
   - The default Metal spline budget (512 MiB) sends OMOL-0 to the exact radial MLP on molecules.

@@ -1,0 +1,72 @@
+{
+ "meta": {
+  "model": "macemh1model",
+  "head": "omat_pbe",
+  "system": "diamond",
+  "steps": 10,
+  "rounds": 4,
+  "threads": 10,
+  "torch": "2.14.1",
+  "load": [
+   9.09033203125,
+   7.5400390625,
+   6.62841796875
+  ]
+ },
+ "rows": [
+  {
+   "tool": "mace:cpu:fp64",
+   "atoms": 64,
+   "seconds": 0.6159340410013101,
+   "atom_steps_per_s": 103.90722989746864
+  },
+  {
+   "tool": "turbomace:cpu:fp64",
+   "atoms": 64,
+   "seconds": 0.025919020999936038,
+   "atom_steps_per_s": 2469.2290654094513
+  },
+  {
+   "tool": "turbomace:cpu:fp32",
+   "atoms": 64,
+   "seconds": 0.013644771001054323,
+   "atom_steps_per_s": 4690.441488175563
+  },
+  {
+   "tool": "mace:cpu:fp64",
+   "atoms": 216,
+   "seconds": 1.9234242499987886,
+   "atom_steps_per_s": 112.29971754808439
+  },
+  {
+   "tool": "turbomace:cpu:fp64",
+   "atoms": 216,
+   "seconds": 0.06875956249859883,
+   "atom_steps_per_s": 3141.3812443091333
+  },
+  {
+   "tool": "turbomace:cpu:fp32",
+   "atoms": 216,
+   "seconds": 0.03149887499967008,
+   "atom_steps_per_s": 6857.387763920534
+  },
+  {
+   "tool": "mace:cpu:fp64",
+   "atoms": 512,
+   "seconds": 4.612904959001753,
+   "atom_steps_per_s": 110.99296528988067
+  },
+  {
+   "tool": "turbomace:cpu:fp64",
+   "atoms": 512,
+   "seconds": 0.14289350050057692,
+   "atom_steps_per_s": 3583.0880915254284
+  },
+  {
+   "tool": "turbomace:cpu:fp32",
+   "atoms": 512,
+   "seconds": 0.06154983350097609,
+   "atom_steps_per_s": 8318.462794734944
+  }
+ ]
+}
