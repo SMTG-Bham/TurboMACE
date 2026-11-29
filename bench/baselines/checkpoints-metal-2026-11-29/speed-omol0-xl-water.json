@@ -1,0 +1,60 @@
+{
+ "meta": {
+  "model": "MACE-omol-0-extra-large-1024.model",
+  "head": "omol",
+  "system": "water",
+  "steps": 10,
+  "rounds": 2,
+  "threads": 10,
+  "torch": "2.14.1",
+  "load": [
+   77.33544921875,
+   77.79638671875,
+   80.91259765625
+  ]
+ },
+ "rows": [
+  {
+   "tool": "mace:cpu:fp64",
+   "atoms": 81,
+   "seconds": 6.544357415999912,
+   "atom_steps_per_s": 12.377074608114755
+  },
+  {
+   "tool": "turbomace:cpu:fp64",
+   "atoms": 81,
+   "seconds": 0.5844406454998534,
+   "atom_steps_per_s": 138.59405676811423
+  },
+  {
+   "tool": "turbomace:cpu:fp32",
+   "atoms": 81,
+   "seconds": 0.37434918749931967,
+   "atom_steps_per_s": 216.3755197148577
+  },
+  {
+   "tool": "turbomace:metal:fp32",
+   "atoms": 81,
+   "seconds": 0.1392713540008117,
+   "atom_steps_per_s": 581.5984240343346
+  },
+  {
+   "tool": "turbomace:cpu:fp64",
+   "atoms": 192,
+   "seconds": 1.0090532080002959,
+   "atom_steps_per_s": 190.2773793073791
+  },
+  {
+   "tool": "turbomace:cpu:fp32",
+   "atoms": 192,
+   "seconds": 0.4992606875002821,
+   "atom_steps_per_s": 384.5686327944487
+  },
+  {
+   "tool": "turbomace:metal:fp32",
+   "atoms": 192,
+   "seconds": 0.30059897900082433,
+   "atom_steps_per_s": 638.7247243427047
+  }
+ ]
+}
