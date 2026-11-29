@@ -633,12 +633,16 @@ void MetalEngine::compute(int64_t N, int64_t Ne, int64_t S, const double* positi
             if (b != a) W[3 * b + a] += w;
           }
       };
-      par_for(N, [&](int64_t j) {
+      auto atom = [&](int64_t j) {
         double W[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
         for (int64_t e = hg.row_ptr[size_t(j)]; e < hg.row_ptr[size_t(j) + 1]; ++e) half(W, e);
         for (int64_t q = hg.send_ptr[size_t(j)]; q < hg.send_ptr[size_t(j) + 1]; ++q) half(W, hg.send_edges[size_t(q)]);
         const int64_t u = E.node_perm[size_t(j)];
         for (int k = 0; k < 9; ++k) av[9 * u + k] = W[k];
+      };
+      const int64_t nch = N < 512 ? 1 : std::min<int64_t>(64, (N + 63) / 64);  // as the forces: from 512 atoms
+      par_chunks(nch, [&](int64_t c) {
+        for (int64_t j = N * c / nch; j < N * (c + 1) / nch; ++j) atom(j);
       });
     }
     if (need_virial && virial) {
