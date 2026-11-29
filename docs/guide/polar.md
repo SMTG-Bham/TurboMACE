@@ -290,7 +290,7 @@ Accuracy against mace-torch is in {doc}`../accuracy`, timings in {doc}`../perfor
 
 ### Metal: GPU waits
 
-Measured on MACE-POLAR-1-S on an M1 Max (main c93e334b with the Metal convolution fix of #478; rattled NaCl, fp32).
+Measured on MACE-POLAR-1-S on an M1 Max (main c93e334b with the convolution fix that #638 also made; rattled NaCl, fp32).
 The program has 15 polar ops (3 `fukui`, 2 `lr_feat`, 4 `dot_uvu`, 3 `node_mlp`, 2 `scale_uvu`, 1 `lr_energy`), the
 structure of the synthetic model #628 was tuned on. `TM_PROFILE=1` (or `TM_TIMING=1`) prints the waits per call:
 
