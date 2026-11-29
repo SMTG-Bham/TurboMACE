@@ -422,6 +422,33 @@ def _peak_rss_bytes():
         return None
 
 
+def _peak_footprint_bytes():
+    """This process's lifetime peak physical footprint in bytes on macOS, else None. Metal buffers count towards the
+    footprint but barely towards ``ru_maxrss`` (unified memory), so Metal memory peaks need this figure."""
+    if sys.platform != "darwin":
+        return None
+    import ctypes
+
+    fields = ["user_time", "system_time", "pkg_idle_wkups", "interrupt_wkups", "pageins", "wired_size",
+              "resident_size", "phys_footprint", "proc_start_abstime", "proc_exit_abstime", "child_user_time",
+              "child_system_time", "child_pkg_idle_wkups", "child_interrupt_wkups", "child_pageins",
+              "child_elapsed_abstime", "diskio_bytesread", "diskio_byteswritten", "cpu_time_qos_default",
+              "cpu_time_qos_maintenance", "cpu_time_qos_background", "cpu_time_qos_utility", "cpu_time_qos_legacy",
+              "cpu_time_qos_user_initiated", "cpu_time_qos_user_interactive", "billed_system_time",
+              "serviced_system_time", "logical_writes", "lifetime_max_phys_footprint"]
+
+    class RusageInfoV4(ctypes.Structure):  # <sys/resource.h> rusage_info_v4, padded for the fields after ours
+        _fields_ = [("uuid", ctypes.c_uint8 * 16)] + [(name, ctypes.c_uint64) for name in fields] + [
+            ("tail", ctypes.c_uint64 * 64)]
+
+    info = RusageInfoV4()
+    try:
+        status = ctypes.CDLL("/usr/lib/libSystem.B.dylib").proc_pid_rusage(os.getpid(), 4, ctypes.byref(info))
+    except OSError:
+        return None
+    return int(info.lifetime_max_phys_footprint) if status == 0 else None
+
+
 FOREIGN_CORES_LIMIT = 0.5  # CPU time of other processes (in cores) above which a CPU run is flagged as on a busy node
 
 
