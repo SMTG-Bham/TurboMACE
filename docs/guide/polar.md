@@ -274,9 +274,10 @@ engine to the rounding of the differences (`tests/backends/cuda/test_cuda_polar_
   CPU in float64, inside the Metal engine (Apple GPUs have no float64; the other engines compute these in float64
   too). The backbone stays on the GPU, but a polar op waits for the GPU work encoded before it, in the forward and
   the backward pass. The engine runs the ops in an order that groups the polar ops (#478), so a two-step model
-  with the local electron energy (15 polar ops) waits 6 times per energy call and 12 times with forces (9 and 16
-  in program order, `TM_METAL_POLAR_GROUP=0`; `TM_TIMING=1` prints the count), and the k-space and real-space
-  sums take the CPU's time. Forces and the virial of a polar model are float64 host sums, also with
+  with the local electron energy (15 polar ops, as MACE-POLAR-1-S) waits 6 times per energy call and 12 times with
+  forces (9 and 16 in program order, `TM_METAL_POLAR_GROUP=0`; `TM_TIMING=1` prints the count), and the k-space and
+  real-space sums take the CPU's time. Counts and timing on MACE-POLAR-1-S are under
+  [Metal: GPU waits](#metal-gpu-waits) below. Forces and the virial of a polar model are float64 host sums, also with
   `TM_GPU_FORCES=1`; `compute_torch` on MPS tensors copies the float32 inputs to the host and writes float32
   outputs back.
 - In `pair_style turbomace` on CUDA only, in a box periodic in all three directions, with the total charge and spin
@@ -286,6 +287,30 @@ engine to the rounding of the differences (`tests/backends/cuda/test_cuda_polar_
   there too).
 
 Accuracy against mace-torch is in {doc}`../accuracy`, timings in {doc}`../performance`.
+
+### Metal: GPU waits
+
+Measured on MACE-POLAR-1-S on an M1 Max (main c93e334b with the Metal convolution fix of #478; rattled NaCl, fp32).
+The program has 15 polar ops (3 `fukui`, 2 `lr_feat`, 4 `dot_uvu`, 3 `node_mlp`, 2 `scale_uvu`, 1 `lr_energy`), the
+structure of the synthetic model #628 was tuned on. `TM_PROFILE=1` (or `TM_TIMING=1`) prints the waits per call:
+
+| Order | Energy: forward / backward | Energy, forces, stress: forward / backward |
+| --- | --- | --- |
+| grouped (default, since #628) | 6 / 0 | 6 / 6 |
+| program order (`TM_METAL_POLAR_GROUP=0`, as before #628) | 9 / 0 | 9 / 7 |
+
+Timing (wall time, atom-steps/s and peak memory against the build before #628) is not measured yet: the machine was
+under unrelated full load when these counts were taken, and it will be added here (#478).
+
+**What the remaining waits are.** Each field step runs `fukui` and `lr_feat` on the host, then three small GPU
+linears and two adds (`fu*_pot`, `fu*_q`, `fu*_mixed`) that need `lr_feat`'s output, then `dot_uvu`, `node_mlp` and
+`scale_uvu` on the host, then the gated readout on the GPU (four linears, two gates) that the next `fukui` needs.
+Every such GPU op between two host ops costs one wait, so grouping cannot go below six: two per field step, one
+for the final `fukui`, one for the local-electron-energy and `lr_energy` group. One wait per pass would need those
+ops on the host float64 engine too, the whole electrostatic stage after the backbone: about 25 linear, add and gate
+ops of at most 512 channels, which the CPU engine already has. The polar ops already copy their large
+inputs (`mix0`, `h1`) to the host, so the extra copies are small. Not done (#478): it is a change to
+`metal_polar.mm`'s op wrapping, not to the order.
 
 ### Adding the field-induced energy to a zero-field potential
 
