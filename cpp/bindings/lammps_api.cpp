@@ -367,13 +367,22 @@ void run(State& s, int flags, int64_t nlocal, int64_t nghost, int64_t E, const d
 void run_metal(State& s, int flags, int64_t nlocal, int64_t nghost, int64_t E, const double* x,
                const int32_t* species, const int32_t* sender, const int32_t* receiver, const tm_halo_spec* halo,
                int64_t version, int64_t chunk, tm_exchange_fn exchange, void* user, double* node_energy,
-               double* forces, double* virial) {
+               double* forces, double* virial, double* atom_virial9) {
   if (flags & (TM_DEVICE_INPUTS | TM_DEVICE_OUTPUTS | TM_DEVICE_EXCHANGE))
     throw std::invalid_argument("device pointers need a CUDA engine (this model was loaded on the Metal GPU, "
                                 "which takes host arrays)");
+  if (atom_virial9 && s.long_range) throw std::invalid_argument("per-atom virials are not available for polar models");
   auto& e = *static_cast<turbomace::MetalEngine*>(s.engine);
   const int64_t N = nlocal + nghost;
   if (N <= 0) return;
+  // per-atom virials (#513): [rows][9] in the caller's row order, set for this call only. The halo path writes every
+  // row (a ghost's half of its edges, which newton pair sums back to the owner); the fold path writes the owned rows
+  // (a folded edge's half goes to the owner directly, so the ghost rows stay zero, as their forces)
+  struct Unset {
+    turbomace::MetalEngine& e;
+    ~Unset() { e.set_atom_virial_output(nullptr); }
+  } unset{e};
+  e.set_atom_virial_output(atom_virial9);
   s.exchange = exchange;  // this call's (the halo callback reads them)
   s.user = user;
   if (version != s.version || N != s.n_rows || E != s.n_edges) {  // a new neighbour list, halo or atoms
@@ -421,6 +430,7 @@ void run_metal(State& s, int flags, int64_t nlocal, int64_t nghost, int64_t E, c
   }
   tm_fold_shifts(s.m_sender, E, x, sender, s.m_shifts);
   std::fill(forces + 3 * nlocal, forces + 3 * N, 0.0);
+  if (atom_virial9) std::fill(atom_virial9 + 9 * nlocal, atom_virial9 + 9 * N, 0.0);
   if (nlocal == 0) {
     if (virial) std::fill(virial, virial + 9, 0.0);
     return;
@@ -550,8 +560,6 @@ int tm_compute(void* state, int flags, int64_t nlocal, int64_t nghost, int64_t E
     const int64_t rows = std::max<int64_t>(nlocal + nghost, 0);
     double* av9 = nullptr;  // the engines' [rows][9] per-atom virials, to atom_virial's [rows][6] below (#429)
     if (atom_virial) {
-      if (s.kind == kMetal)
-        throw std::invalid_argument("per-atom virials are not available on the Metal engine (use device cpu or cuda)");
       s.atom_vir9.assign(size_t(std::max<int64_t>(rows, 1)) * 9, 0.0);
       av9 = s.atom_vir9.data();
     }
@@ -585,7 +593,7 @@ int tm_compute(void* state, int flags, int64_t nlocal, int64_t nghost, int64_t E
 #ifdef TURBOMACE_METAL
       case kMetal:
         run_metal(s, flags, nlocal, nghost, E, x, species, sender, receiver, halo, version, chunk, exchange, user,
-                  node_energy, forces, virial);
+                  node_energy, forces, virial, av9);
         break;
 #endif
       default: throw std::logic_error("bad engine kind");

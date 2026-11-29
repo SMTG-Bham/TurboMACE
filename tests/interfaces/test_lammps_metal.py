@@ -134,6 +134,44 @@ def test_lammps_metal_skip_ghosts(tmp_path, model_path, kind, kernels, monkeypat
         assert np.abs(v1[1:] - v0[1:]).max() < max(2.0, 2e-6 * np.abs(v0[1:]).max()), (n, v1[1:], v0[1:])
 
 
+@pytest.mark.parametrize("kind", ["residual", "att"])
+def test_lammps_metal_per_atom_virials(tmp_path, model_path, kind, monkeypatch):
+    """compute stress/atom with device metal (#513): each edge's symmetrised vec (x) dE/dvec half at its sender and half
+    at its receiver. One rank folds the ghosts (a folded edge's half goes to the owner), the halo path (one rank with
+    TM_LAMMPS_METAL_HALO=1, and 2 and 4 ranks, with and without the ghost skip) leaves the ghosts' halves on the ghost
+    rows, which newton pair sums back: the same per-atom values. Against the CPU engine's fp64 per-atom virials
+    (compute(atom_virial=True)) within fp32 rounding, and each run's rows sum to minus the volume times its virial
+    pressure."""
+    PLUGIN, RUN, _ = lammps_variant("metal")
+    from support.lammps_helpers import BAR
+    from turbomace import load
+
+    model = model_path(kind)
+    atoms = lammps_structure()
+    _write_data(tmp_path, atoms)
+    voigt = ([0, 1, 2, 0, 0, 1], [0, 1, 2, 1, 2, 2])  # xx yy zz xy xz yz
+    W = load(model, device="cpu", precision="fp64").compute(atoms, atom_virial=True)["atom_virial"]
+    ref = BAR * W[(slice(None),) + voigt]
+    scale = np.abs(ref).max()
+    script = _header(PLUGIN, model, "precision fp32 device metal") + """compute s all stress/atom NULL virial
+compute vir all pressure NULL virial
+thermo_style custom step c_vir[1] c_vir[2] c_vir[3] c_vir[4] c_vir[5] c_vir[6]
+thermo_modify format float %.15g
+dump d all custom 1 s.dump id c_s[1] c_s[2] c_s[3] c_s[4] c_s[5] c_s[6]
+dump_modify d sort id format float %.15g
+run 0
+"""
+    for n, halo, skip in ((1, "0", "1"), (1, "1", "1"), (2, "0", "1"), (2, "0", "0"), (4, "0", "1")):
+        monkeypatch.setenv("TM_LAMMPS_METAL_HALO", halo)
+        monkeypatch.setenv("TM_SKIP_GHOSTS", skip)
+        out = run_lammps(tmp_path, n, script, RUN)
+        st = np.loadtxt(tmp_path / "s.dump", skiprows=9)
+        st = st[np.argsort(st[:, 0]), 1:7]
+        assert np.abs(st - ref).max() < 5e-5 * scale, (n, halo, skip, np.abs(st - ref).max(), scale)
+        p = np.array([float(v) for v in thermo_row(out, "Step")[1:7]])
+        assert np.abs(-st.sum(0) / atoms.get_volume() - p).max() < 1e-9 * max(1.0, np.abs(p).max()), (n, halo, skip)
+
+
 @pytest.mark.parametrize("ranks,half", [(1, False), (2, False), (4, False), (2, True)])
 def test_lammps_metal_box_created_without_atoms(tmp_path, model_path, ranks, half):
     """device metal on a box with no atoms (zero energy), then 48 atoms created in it and a second run (#513); the

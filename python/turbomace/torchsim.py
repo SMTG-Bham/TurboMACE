@@ -102,8 +102,8 @@ class TorchSimModel(ModelInterface):
         Also return per-atom energies as ``"energies"`` (default ``False``; #477). torch-sim's name, as in its pair
         potential models.
     per_atom_stresses : bool, optional
-        Also return per-atom stresses as ``"stresses"`` (default ``False``; #477; torch-sim's name). CPU and CUDA
-        models without polar terms or dispersion: others raise here.
+        Also return per-atom stresses as ``"stresses"`` (default ``False``; #477; torch-sim's name). CPU, CUDA and
+        Metal models without polar terms or dispersion: others raise here.
     polar_open_cell : str, optional
         Polar models exported with ``pbc_handling`` ``"pbc"`` or ``"slab"``: the cell of the k-space sum of an open
         structure (no periodic flag), as for :func:`~turbomace.model.load`. ``"given"`` (default) uses the state's
@@ -139,7 +139,7 @@ class TorchSimModel(ModelInterface):
         ``neighbor_list_fn``, for a structure periodic in some directions only whose cell is singular (ASE's slab cell
         ``[a, b, 0]``): that list gave wrong pairs for it (#490).
     NotImplementedError
-        If ``per_atom_stresses`` is asked of a Metal model.
+        If ``per_atom_stresses`` is asked of a HIP model.
     TypeError
         If ``model`` is not a TurboMACE model or a path (``SumModel``, ``Electrostatics`` and ``MultiGPU`` run in
         ``MD`` and ``Relaxation``, not in this adapter).
@@ -185,7 +185,7 @@ class TorchSimModel(ModelInterface):
         self.per_atom_energies = bool(per_atom_energies)
         self.per_atom_stresses = bool(per_atom_stresses)
         if self.per_atom_stresses:
-            self.tm._check_atom_virial()  # Metal, polar models and dispersion raise here, not at the first step
+            self.tm._check_atom_virial()  # HIP, polar models and dispersion raise here, not at the first step
         self._polar = bool(getattr(self.tm, "is_polar", False))
         self._memory_scales_with = "n_atoms_x_density"
         check_skin(skin)

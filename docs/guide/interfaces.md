@@ -31,7 +31,7 @@ the convention of ASE's Lennard-Jones calculator and of mace-torch's `stresses`.
 `vec ⊗ dE/dvec` (symmetrised) goes half to each of its two atoms, as in LAMMPS `compute stress/atom`; any such split
 is a choice, so only the sum is physical. They are computed only when asked for, and only for structures periodic
 in all three directions (otherwise ASE raises its "property not implemented" error). Polar models (the long-range
-strain terms belong to no atom), models with a dispersion correction and Metal and HIP models do not list
+strain terms belong to no atom), models with a dispersion correction and HIP models do not list
 `stresses`. The same values come from `compute(atoms, atom_virial=True)["atom_virial"]` divided by the volume
 ({doc}`compute`).
 

@@ -1,0 +1,30 @@
+
+== 64 atoms (3 elements) ==
+
+== 216 atoms (3 elements) ==
+
+== 512 atoms (3 elements) ==
+
+Speedup over serial mace:cpu:fp64 (x; higher is faster)
+atoms  mace:cpu:fp64  turbomace:cpu:fp64  turbomace:cpu:fp32
+-----  -------------  ------------------  ------------------
+64     1.0x           41.3x               42.4x             
+216    1.0x           51.5x               85.5x             
+512    1.0x           54.2x               99.2x             
+
+Throughput (atom-steps/s; energy + forces + stress)
+atoms  mace:cpu:fp64  turbomace:cpu:fp64  turbomace:cpu:fp32
+-----  -------------  ------------------  ------------------
+64     189            7,828               8,036             
+216    212            10,908              18,091            
+512    218            11,815              21,621            
+
+Agreement with mace:cpu:fp64: max |dF| (eV/A) on the unperturbed structure
+atoms  mace:cpu:fp64  turbomace:cpu:fp64  turbomace:cpu:fp32
+-----  -------------  ------------------  ------------------
+64     0.0e+00        2.9e-07             2.2e-06           
+216    0.0e+00        4.1e-07             1.8e-06           
+512    0.0e+00        4.1e-07             2.1e-06           
+
+baseline: mace:cpu:fp64 (serial, one structure per call); energy + forces + stress per step, median of 20 steps after 3 warm-up steps; sizes [64, 216, 512]
+wrote bench/baselines/checkpoints-cpu-2026-11-29/control-mp0-medium-after.json
