@@ -621,8 +621,6 @@ struct MConv : MOp {
            std::to_string(E.max_tg_mem) + ")");
     if (std::min(sh_send(), sh_send_blk()) > E.max_tg_mem)
       fail("conv: the sender kernels exceed the threadgroup memory");
-    if (sh_recv(int(E.val(E.Y_id).cols)) > E.max_tg_mem)
-      fail("conv: the receiver kernel exceeds the threadgroup memory");
     if (env_flag("TM_DEBUG") && !jit_tried) {
       size_t q = 0;
       for (const auto& I_ : host.ins) q += I_.cg.size();
@@ -648,6 +646,15 @@ struct MConv : MOp {
         }
       }
     }
+    // The receiver pass of the backward runs the specialised kernel when there is one (a few hundred bytes of
+    // threadgroup memory) and the generic one otherwise, whose (nY + 1) x C floats exceed 32 KB from 512 channels
+    // with l_max = 3 harmonics (MACE-POLAR-1-S, #478): check the kernel that will run.
+    const int nY = int(E.val(E.Y_id).cols);
+    const size_t recv = jit ? size_t(sh_recv_jit(nY)) : sh_recv(nY);
+    if (recv > E.max_tg_mem)
+      fail(std::string("conv: the ") + (jit ? "specialised" : "generic") + " receiver kernel needs " +
+           std::to_string(recv) + " bytes of threadgroup memory (limit " + std::to_string(E.max_tg_mem) + ")" +
+           (jit ? "" : "; the specialised kernels (TM_JIT=1, the default) need less"));
   }
   int64_t sh_recv_jit(int nY) const { return int64_t(sizeof(float)) * 2 * (nY + 1) * (threads / 32); }
 

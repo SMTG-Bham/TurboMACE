@@ -2,6 +2,10 @@
 
 Unreleased updates:
 
+- MACE-POLAR-1-S runs on Metal (#478). Its 512-channel convolution with l <= 3 harmonics was refused at load
+  ("the receiver kernel exceeds the threadgroup memory"): the check measured the generic receiver kernel (37 KB)
+  even when the model-specialised one (2 KB) runs. It now checks the kernel that runs. Metal agrees with
+  mace-torch as the CPU fp32 engine does, and `test_mace_polar_1` runs on Metal.
 - Metal polar models wait for the GPU fewer times per call: the engine runs the host-side polar ops in groups
   (#478). Two-step model with the local electron energy: 9 -> 6 waits per energy call and 16 -> 12 with forces,
   4-13% less time per call at 8-512 atoms on an M1 Max (synthetic model); `TM_METAL_POLAR_GROUP=0` keeps the
