@@ -25,6 +25,9 @@ Unreleased updates:
     spline and fp32. It passes for the same checkpoints (#486).
   - The Si / MP-0 small phonon displacement sweep on CUDA. fp32 spline follows the CPU and Metal fp32 floor, and fp64
     spline stays at the spline floor (#487).
+  - The full thermostat diagnostic with MACE-OMAT-0 medium. Bussi and Langevin fill the canonical kinetic-energy
+    deciles to within 3% in 4 ps runs, while Bussi with τ = 100 fs is still hot after 1 ps from strained starts
+    (#489).
 - Qualification runs on ASU Phoenix A100s (27 November), recorded in the guides and `bench/baselines/`:
   - Six-bead PIGLET in liquid water matches 64-bead PILE in the potential but is 2% low in K_cv. The single-bead
     GLE quantum thermostat is 18% low in K (#135).

@@ -19,7 +19,8 @@ Kinetic-energy decile occupancy relative to uniform (a canonical ensemble fills 
 
 The 4 ps runs and the stronger thermostats at 1 ps sample the canonical kinetic distribution to within 3%. Bussi with
 τ = 100 fs has not equilibrated the strained starts after 1 ps: the second half runs hot, with a heavy top decile, and
-the 2×2×2 cells more so. Seed 1, dt 0.5 fs and the run without `fix_com` show the same.
+the 2×2×2 cells more so. The seed-1, dt 0.5 fs and no-`fix_com` variants also overfill the top decile (1.24-1.40×),
+with mean-temperature excesses from +0.4% (seed 1) to +4.7%.
 
 **Run:** ASU Phoenix, one A100-PCIE-40GB (job 22807971), `ls_dev` at `af09cfa8`, MACE-OMAT-0 medium (SHA-256
 `d4b14be9afa2`), fp64, 28 November 2026. The run took 6 min in total, with a peak host RSS of 1.7 GB. Steps took
