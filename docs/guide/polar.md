@@ -290,7 +290,7 @@ Accuracy against mace-torch is in {doc}`../accuracy`, timings in {doc}`../perfor
 
 ### Metal: GPU waits
 
-Measured on MACE-POLAR-1-S on an M1 Max (main c93e334b with the convolution fix that #638 also made; rattled NaCl, fp32).
+Measured on MACE-POLAR-1-S on an M1 Max (main eece86f6, which includes #638's convolution fix; rattled NaCl, fp32).
 The program has 15 polar ops (3 `fukui`, 2 `lr_feat`, 4 `dot_uvu`, 3 `node_mlp`, 2 `scale_uvu`, 1 `lr_energy`), the
 structure of the synthetic model #628 was tuned on. `TM_PROFILE=1` (or `TM_TIMING=1`) prints the waits per call:
 
@@ -299,8 +299,25 @@ structure of the synthetic model #628 was tuned on. `TM_PROFILE=1` (or `TM_TIMIN
 | grouped (default, since #628) | 6 / 0 | 6 / 6 |
 | program order (`TM_METAL_POLAR_GROUP=0`, as before #628) | 9 / 0 | 9 / 7 |
 
-Timing (wall time, atom-steps/s and peak memory against the build before #628) is not measured yet: the machine was
-under unrelated full load when these counts were taken, and it will be added here (#478).
+Grouping does not change the speed measurably. Wall time per call in ms: the lowest of three per-round medians of 30
+calls, each variant in its own process, the three variants alternated. "Before #628" is 7d944296 with the convolution
+fix applied so that 1-S loads. Atom-steps/s and peak resident memory are for main grouped. The load average was 7 to 11
+throughout, so differences under about 5% are noise.
+
+| Atoms | Calculation | Before #628 | Main, grouped | Main, `TM_METAL_POLAR_GROUP=0` | Atom-steps/s | Peak memory |
+| --- | --- | --- | --- | --- | --- | --- |
+| 64 | energy | 15.1 | 16.0 | 14.7 | 4,000 | 1.7 GB |
+| 64 | energy, forces, stress | 30.9 | 28.6 | 30.9 | 2,240 | 1.7 GB |
+| 216 | energy | 24.4 | 25.0 | 23.8 | 8,650 | 1.7 GB |
+| 216 | energy, forces, stress | 50.7 | 50.6 | 49.8 | 4,270 | 1.7 GB |
+| 512 | energy | 35.0 | 34.0 | 34.1 | 15,100 | 1.7 GB |
+| 512 | energy, forces, stress | 69.2 | 68.5 | 74.8 | 7,470 | 1.7 GB |
+| 1000 | energy | 50.4 | 48.5 | 49.9 | 20,600 | 1.7 GB |
+| 1000 | energy, forces, stress | 108.1 | 104.5 | 108.4 | 9,570 | 1.8 GB |
+
+Peak memory is the same for all three builds to within 2%. With `TM_PROFILE=1` at 512 atoms, the six host polar
+groups take about 0.3 ms per forward pass and the six backward groups about 0.5 ms, each including its wait. That is
+about 1% of an energy, forces and stress call.
 
 **What the remaining waits are.** Each field step runs `fukui` and `lr_feat` on the host, then three small GPU
 linears and two adds (`fu*_pot`, `fu*_q`, `fu*_mixed`) that need `lr_feat`'s output, then `dot_uvu`, `node_mlp` and
@@ -309,8 +326,8 @@ Every such GPU op between two host ops costs one wait, so grouping cannot go bel
 for the final `fukui`, one for the local-electron-energy and `lr_energy` group. One wait per pass would need those
 ops on the host float64 engine too, the whole electrostatic stage after the backbone: about 25 linear, add and gate
 ops of at most 512 channels, which the CPU engine already has. The polar ops already copy their large
-inputs (`mix0`, `h1`) to the host, so the extra copies are small. Not done (#478): it is a change to
-`metal_polar.mm`'s op wrapping, not to the order.
+inputs (`mix0`, `h1`) to the host, so the extra copies are small. Not done (#478): it would save at most
+the 0.8 ms above per call, and it is a change to `metal_polar.mm`'s op wrapping, not to the order.
 
 ### Adding the field-induced energy to a zero-field potential
 

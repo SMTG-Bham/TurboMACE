@@ -5,7 +5,8 @@ Unreleased updates:
 - MACE-POLAR-1-S on Metal (#478): `test_mace_polar_1` runs on Metal and passes under the CPU fp32 limits (#638's
   convolution check, which now sizes the kernel that runs, lets its 512-channel l <= 3 layer load; before, it was
   refused with "the receiver kernel exceeds the threadgroup memory"). The polar guide gives its GPU waits: 6 per
-  energy call and 6 + 6 with forces and stress (9 and 9 + 7 in program order).
+  energy call and 6 + 6 with forces and stress (9 and 9 + 7 in program order), and its timing at 64-1000 atoms:
+  the same as before #628 within noise, with the host polar groups about 1% of a call.
 - Metal phonon displacement sweeps on 16–512 atom Si and MgO supercells with four cached checkpoints, and on
   12–324 atom CO₂ with OFF23 small, recorded in `docs/guide/vibrations.md` and
   `bench/baselines/phonon-sweep-metal-supercells-2026-11-29/` (#487). The fp32 error per force-constant element does
