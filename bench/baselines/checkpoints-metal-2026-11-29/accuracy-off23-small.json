@@ -1,0 +1,113 @@
+{
+ "model": "MACE-OFF23_small.model",
+ "rows": [
+  {
+   "head": "Default",
+   "structure": "diamond64",
+   "atoms": 64,
+   "engine": "cpu fp64",
+   "energy_per_atom": 1.1123120202682912e-09,
+   "forces": 7.85261797711656e-07,
+   "stress": 4.758990646003269e-09,
+   "ref_energy": -65919.5242448772,
+   "ref_max_force": 1.2423862705622895,
+   "ref_seconds": 0.6676151752471924
+  },
+  {
+   "head": "Default",
+   "structure": "diamond64",
+   "atoms": 64,
+   "engine": "cpu fp32",
+   "energy_per_atom": 1.199248345074011e-07,
+   "forces": 3.356282646249653e-06,
+   "stress": 1.2416390049452275e-07,
+   "ref_energy": -65919.5242448772,
+   "ref_max_force": 1.2423862705622895,
+   "ref_seconds": 0.6676151752471924
+  },
+  {
+   "head": "Default",
+   "structure": "diamond64",
+   "atoms": 64,
+   "engine": "metal fp32",
+   "energy_per_atom": 1.3643375496030785e-07,
+   "forces": 2.827878990918631e-06,
+   "stress": 1.21026280996972e-07,
+   "ref_energy": -65919.5242448772,
+   "ref_max_force": 1.2423862705622895,
+   "ref_seconds": 0.6676151752471924
+  },
+  {
+   "head": "Default",
+   "structure": "ethanol",
+   "atoms": 9,
+   "engine": "cpu fp64",
+   "energy_per_atom": 7.983342382229037e-12,
+   "forces": 2.4443302992782634e-08,
+   "stress": 5.1351248015092665e-12,
+   "ref_energy": -4221.597309889495,
+   "ref_max_force": 0.647573993484029,
+   "ref_seconds": 0.5660881996154785
+  },
+  {
+   "head": "Default",
+   "structure": "ethanol",
+   "atoms": 9,
+   "engine": "cpu fp32",
+   "energy_per_atom": 1.997740481682639e-07,
+   "forces": 3.807576122172307e-07,
+   "stress": 5.9428103714107e-11,
+   "ref_energy": -4221.597309889495,
+   "ref_max_force": 0.647573993484029,
+   "ref_seconds": 0.5660881996154785
+  },
+  {
+   "head": "Default",
+   "structure": "ethanol",
+   "atoms": 9,
+   "engine": "metal fp32",
+   "energy_per_atom": 1.7308209660566516e-07,
+   "forces": 3.9125753537039287e-07,
+   "stress": 9.201985453190318e-11,
+   "ref_energy": -4221.597309889495,
+   "ref_max_force": 0.647573993484029,
+   "ref_seconds": 0.5660881996154785
+  },
+  {
+   "head": "Default",
+   "structure": "water96",
+   "atoms": 96,
+   "engine": "cpu fp64",
+   "energy_per_atom": 1.318767317570746e-11,
+   "forces": 3.174208034473214e-07,
+   "stress": 1.4072325811142344e-09,
+   "ref_energy": -66597.98580779457,
+   "ref_max_force": 1.5386947398953559,
+   "ref_seconds": 0.44289207458496094
+  },
+  {
+   "head": "Default",
+   "structure": "water96",
+   "atoms": 96,
+   "engine": "cpu fp32",
+   "energy_per_atom": 1.2578766472870484e-08,
+   "forces": 9.733870918182674e-07,
+   "stress": 6.427551845801516e-09,
+   "ref_energy": -66597.98580779457,
+   "ref_max_force": 1.5386947398953559,
+   "ref_seconds": 0.44289207458496094
+  },
+  {
+   "head": "Default",
+   "structure": "water96",
+   "atoms": 96,
+   "engine": "metal fp32",
+   "energy_per_atom": 2.147135091945529e-08,
+   "forces": 1.0003851986239987e-06,
+   "stress": 7.002338399224317e-09,
+   "ref_energy": -66597.98580779457,
+   "ref_max_force": 1.5386947398953559,
+   "ref_seconds": 0.44289207458496094
+  }
+ ]
+}

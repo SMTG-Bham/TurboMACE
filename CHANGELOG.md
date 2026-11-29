@@ -2,6 +2,14 @@
 
 Unreleased updates:
 
+- Metal phonon displacement sweeps on 16–512 atom Si and MgO supercells with four cached checkpoints, and on
+  12–324 atom CO₂ with OFF23 small, recorded in `docs/guide/vibrations.md` and
+  `bench/baselines/phonon-sweep-metal-supercells-2026-11-29/` (#487). The fp32 error per force-constant element does
+  not grow with the cell, but the acoustic sum rule collects it in the on-site blocks. For Si the largest error
+  therefore rises from 5.3e-3 to 2.5e-2 eV/Å² at 0.00005 Å, and the best step (by the largest element or band error)
+  moves from 0.002 to 0.005 Å; for CO₂ it stays at 0.002 Å. `bench/phonon_frontends.py` times native batches against
+  serial ASE in alternating processes: 1.6–11 times faster on an M1 Max. Phonon sweeps also record the peak physical
+  footprint on macOS, which counts Metal buffers; peak RSS barely does.
 - Metal: per-pair spline grids, as the CPU and CUDA engines (#508; `TM_PAIR_GRID=0` keeps one grid shared by every
   pair). The host locate and the GPU locate of the resident path (`k_locate`) read each pair's own segments. Smaller
   tables, the same time per call: a 128-channel synthetic model with 3 elements, Agnesi transform 148 -> 92 MB
