@@ -654,6 +654,7 @@ struct MConv : MOp {
       fail("conv: the receiver kernel needs " + std::to_string(sh_recv(int(E.val(E.Y_id).cols))) +
            " bytes of threadgroup memory (limit " + std::to_string(E.max_tg_mem) + ")" + why);
   }
+  bool recv_slices_reported = false;
   int64_t sh_recv_jit(int nY, int tg) const { return int64_t(sizeof(float)) * 2 * (nY + 1) * (tg / 32); }
   // The specialised receiver pass over channel slices of at most the pipeline's thread limit (a power of two),
   // in order: a single dispatch whenever the limit admits every channel (#486).
@@ -665,6 +666,11 @@ struct MConv : MOp {
     if (const char* v = std::getenv("TM_TEST_METAL_RECV_THREADS")) cap = std::min(cap, size_t(std::max(32, std::atoi(v))));
     int tg = threads;
     while (tg > 32 && size_t(tg) > cap) tg /= 2;
+    if (env_flag("TM_DEBUG") && !recv_slices_reported) {
+      recv_slices_reported = true;
+      fprintf(stderr, "metal conv: receiver pass in %d channel slice(s) of %d threads (C=%d, pipeline limit %zu)\n",
+              (c.C + tg - 1) / tg, tg, c.C, size_t([p maxTotalThreadsPerThreadgroup]));
+    }
     for (int u0 = 0; u0 < c.C; u0 += tg) E.run_groups(p, groups, tg, size_t(sh_recv_jit(nY, tg)), a..., I(u0));
   }
 

@@ -366,15 +366,19 @@ def test_foundation_model_bond_scan(qual, foundation_checkpoint, foundation_bond
     if radial == "spline":
         assert_spline_tables_used(tm)
     if precision == "fp32":
-        # The fp32 floor grows with the model's output scale: MACE-OMOL-0 and MH-1's omol head put the Si dimer at
-        # -7873 eV/atom, where the CPU engine in fp32 already misses by 6.9e-6 eV/atom (dimer) and 2.1e-4 eV/A
-        # (crowded, r = 1.5 A) and Metal by 1.1-1.3x that (#486). So fp32 must stay within 3x the CPU engine's own
-        # fp32 error on this scan, or within the fixed bound when that is larger.
+        # Measured fp32 floor: on MACE-OMOL-0 and MH-1's omol head (Si dimer at -7873 eV/atom) the CPU engine in
+        # fp32 misses by up to 7.3e-6 eV/atom and 2.1e-4 eV/A (crowded, r = 1.5 A), and Metal by 1.1-1.3x that,
+        # above the fixed bounds that the other checkpoints meet (#486). So fp32 must stay within 3x the CPU
+        # engine's own fp32 error on this scan, or within the fixed bound when that is larger.
         floor = load(program, device="cpu", radial=radial, precision="fp32").compute(atoms, stress=False)
         floor_de = np.abs(floor["energy"] - source["energy"]).max() / len(atoms[0])
         floor_df = np.abs(floor["forces"] - source["forces"]).max()
-        qual.note(item, "cpu spline fp32 energy per atom (floor)", floor_de, "eV/atom")
-        qual.note(item, "cpu spline fp32 forces (floor)", floor_df, "eV/A")
+        # the floor itself must meet the fp32 contract (scaled as in test_metal_on_a_foundation_model), so a CPU
+        # fp32 regression fails here instead of widening the bound
+        e_scale = max(1.0, float(np.abs(source["energy"]).max()) / len(atoms[0]))
+        f_scale = max(1.0, float(np.abs(source["forces"]).max()))
+        qual.check(item, "cpu spline fp32 energy per atom (floor)", floor_de, 2e-5 * e_scale, "eV/atom")
+        qual.check(item, "cpu spline fp32 forces (floor)", floor_df, 2e-4 * f_scale, "eV/A")
         de, df = max(de, 3 * floor_de), max(df, 3 * floor_df)
     qual.check(item, label + " energy per atom", np.abs(out["energy"] - source["energy"]).max() / len(atoms[0]),
                de, "eV/atom")
