@@ -325,7 +325,9 @@ notices are included for each series.
 Each frontend runs in its own process. Wall times include force evaluation, cache I/O,
 force-constant assembly and band analysis. The first displacement includes first-use costs.
 The report records the worker's peak host RSS across all displacements and the CUDA PyTorch
-allocator peak where applicable. Total device-memory peaks require a separate measurement.
+allocator peak where applicable. On macOS it also records the worker's peak physical footprint, which
+counts Metal buffers. Peak RSS barely counts them, because the GPU shares host memory. Total CUDA
+device-memory peaks require a separate measurement.
 
 ### Trained-checkpoint CPU displacement sweep
 
@@ -421,6 +423,123 @@ peak RSS was 586 MiB native and 610 MiB ASE. Reports:
 python -m bench.phonon_sweep --model mp0s.tmace --structure Si.xyz --supercell 2 2 2 \
     --delta .02 .01 .005 .002 .001 .0002 .00005 --max-batch 4 --samples 2 \
     --device metal --precision fp32 --radial spline --out Si-metal-spline.json
+```
+
+### Metal supercell and checkpoint sweep
+
+The Metal sweep was repeated on larger cells and four cached checkpoints (MP-0 small and medium, MPA-0 medium and
+OMAT-0 medium), and on CO₂ with OFF23 small. For the four, the input was the 8-atom cubic cell of diamond Si or rocksalt MgO, repeated N × N × N, with the lattice
+constant at zero pressure for each model in fp64 exact radial. The reference was again native fp64 exact on the CPU,
+with the same seven displacements, `--max-batch 4` and one sample. A rerun of the 16-atom input reproduced the
+table above exactly.
+
+Si with MP-0 small, maximum force-constant differences in eV/Å². "Best step" is the displacement whose Metal fp32
+force constants are closest to the 0.00005 Å fp64 reference, with that difference in brackets:
+
+| Atoms | Spline at 0.002 Å | Spline at 0.00005 Å | Spline RMS at 0.00005 Å | Exact at 0.00005 Å | Best step, spline (Å) |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 16 (primitive 2³) | 2.11e-4 | 5.29e-3 | 1.76e-3 | 2.20e-2 | 0.002 (2.10e-4) |
+| 64 (cubic 2³) | 3.85e-4 | 1.01e-2 | 2.22e-3 | 1.71e-2 | 0.002 (3.26e-4) |
+| 216 (cubic 3³) | 9.67e-4 | 2.53e-2 | 1.43e-3 | 2.64e-2 | 0.005 (4.28e-4) |
+| 512 (cubic 4³) | 7.59e-4 | 2.48e-2 | 1.08e-3 | 2.76e-2 | 0.005 (4.82e-4) |
+
+The fp64 reference's own displacement drift does not depend on the cell size: 5.9e-3 at 0.02 Å, 3.7e-4 at 0.005 Å and
+5.9e-5 at 0.002 Å for the 64 to 512 atom cells. The largest fp32 error grows with the cell size, but the RMS error does
+not. The growth comes from the acoustic sum rule. It sets each on-site block from the sum of a row over the whole
+supercell, so that block collects the fp32 noise of every atom. At 0.00005 Å the largest on-site error rose from
+1.0e-2 to 2.5e-2 eV/Å² between 64 and 512 atoms. With neither the sum rule nor symmetrization, the largest error
+anywhere was 6.4e-3 to 8.9e-3 eV/Å² at both sizes. As the on-site error rises, the best step moves from 0.002 to
+0.005 Å between 64 and 216 atoms, and the error there grows from 2.1e-4 to 4.8e-4 eV/Å². Judged by the largest
+band-energy error the best step moves at the same size. Judged by the RMS force-constant error it is already 0.005 Å
+at 64 atoms. At the smallest steps, fp32 exact radial was no better than the spline at any size.
+
+At 216 atoms, Metal fp32 spline against CPU fp64 exact:
+
+| Crystal, checkpoint | Table error | At 0.002 Å | At 0.00005 Å | Best step (Å) | Reference drift at 0.002 Å | Native − ASE (max) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Si, MP-0 small | 9.2e-8 | 9.67e-4 | 2.53e-2 | 0.005 (4.28e-4) | 5.9e-5 | 0 |
+| Si, MP-0 medium | 1.1e-7 | 4.74e-4 | 1.39e-2 | 0.005 (3.52e-4) | 3.3e-5 | 1.5e-2 |
+| Si, MPA-0 medium | 9.8e-8 | 6.88e-4 | 1.98e-2 | 0.002 (6.51e-4) | 1.1e-4 | 1.6e-2 |
+| Si, OMAT-0 medium | 1.3e-7 | 1.02e-3 | 3.81e-2 | 0.005 (3.49e-4) | 9.1e-6 | 3.1e-2 |
+| MgO, MP-0 small | 9.2e-8 | 6.10e-4 | 2.42e-2 | 0.002 (5.48e-4) | 7.2e-5 | 0 |
+| MgO, MPA-0 medium | 9.6e-8 | 9.83e-4 | 2.73e-2 | 0.002 (1.14e-3) | 1.6e-4 | 3.1e-2 |
+
+All four checkpoints show the same floor: 5e-4 to 1e-3 eV/Å² at 0.002 Å and 1–4e-2 at 0.00005 Å, with the best step
+at 0.002 or 0.005 Å. fp32 exact radial gave 1.8e-2 to 4.9e-2 at 0.00005 Å for the Si rows, which again is no better.
+The reference drift column is that model's fp64 change from 0.002 to 0.00005 Å. For MPA-0, it
+and the fp32 floor together keep the best agreement near 6e-4 to 1e-3 eV/Å².
+
+The CO₂ crystal of the CPU sweep, run with OFF23 small on Metal, is shown below. The input is the same 12-atom cubic
+cell, repeated N × N × N.
+
+| Atoms | Spline at 0.002 Å | Spline at 0.00005 Å | Spline RMS at 0.00005 Å | Exact at 0.00005 Å | Best step, spline (Å) |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 12 (1³) | 6.77e-4 | 4.58e-2 | 8.71e-3 | 6.29e-2 | 0.002 (9.41e-4) |
+| 96 (2³) | 1.42e-3 | 4.16e-2 | 5.46e-3 | 8.77e-2 | 0.002 (9.71e-4) |
+| 324 (3³) | 3.20e-3 | 9.22e-2 | 3.05e-3 | — | 0.002 (2.91e-3) |
+
+At 12 atoms, Metal follows the CPU fp32 column above: 3.27e-4 and 2.90e-4 at 0.005 Å, 1.00e-3 and 6.77e-4 at
+0.002 Å, and 4.97e-2 and 4.58e-2 at 0.00005 Å (CPU first). The fp64 drift reproduces the CPU table at every step.
+Same-step band-energy errors were 5.79e-7 eV² at 0.002 Å and 2.85e-5 eV² at 0.00005 Å. OFF23 again reported
+coefficient rounding (1.10e-7) above the requested 1e-7 and kept its spline. As for Si, the largest error grows with
+the cell and the RMS error falls. Unlike Si, the best step stays at 0.002 Å at every size, whether judged by the
+largest element, the RMS force-constant error or band energies. The reason is that CO₂'s fp64 drift is ten times Si's:
+6.6e-4 at 0.002 Å and 4.1e-3 at 0.005 Å. At 324 atoms the fp32 error at that step (3.2e-3) dominates the drift.
+Native and serial ASE gave identical force constants at every size and step.
+
+With MP-0 small, native and serial ASE stayed identical at every size. With the three medium checkpoints they differ
+by up to the fp32 floor (last column; 1.1e-4 to 1.6e-4 at 0.01 Å). Multiplied by the step, that is a constant force difference of about 1e-6 eV/Å, the
+size of an fp32 summation reordering: relabelling the atoms of a 64-atom Si cell changes Metal forces by 4–6e-7 eV/Å
+for all four models. It is not batching: for MP-0 small, MP-0 medium and MPA-0 on Metal, batches of one, two and four displaced cells give
+the same forces bit for bit. It is not the stress output, a last-bit change in the fp64 positions or the reuse of one ASE calculator
+across displacements: each gives the same forces as a fresh evaluation. The cause is still
+open. On CUDA, MP-0 small showed the same kind of difference (2×2×2 rows in the #487 thread).
+
+Native batches against serial ASE, both under the shared GPU timing lock. The figures are minimum wall times for one
+full phonon calculation, taken over alternating native and ASE processes in two sessions, after dropping each
+process's first sample. A calculation includes force evaluation, force-constant assembly and band analysis. Peak
+memory is the process's physical footprint, which counts Metal buffers. Peak RSS stayed between 439 and 1035 MiB
+throughout. ASE does not batch, so its column gives the fastest ASE run at that size whatever the native
+batch:
+
+| Checkpoint | Atoms | Displacements | Native batch | Native (ms) | ASE (ms) | ASE / native | Footprint native / ASE (MiB) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| MP-0 small | 16 | 12 | 4 | 18 | 40 | 2.2 | 467 / 481 |
+| MP-0 small | 16 | 12 | 16 | 8 | 40 | 5.0 | 484 / 480 |
+| MP-0 small | 64 | 48 | 4 | 88 | 167 | 1.9 | 497 / 489 |
+| MP-0 small | 64 | 48 | 16 | 55 | 167 | 3.0 | 561 / 488 |
+| MP-0 small | 216 | 48 | 4 | 195 | 317 | 1.6 | 558 / 507 |
+| MP-0 small | 216 | 48 | 16 | 87 | 317 | 3.6 | 799 / 502 |
+| MP-0 small | 512 | 48 | 4 | 296 | 533 | 1.8 | 671 / 530 |
+| MP-0 small | 512 | 48 | 16 | 244 | 533 | 2.2 | 837 / 531 |
+| MPA-0 medium | 216 | 48 | 4 | 229 | 481 | 2.1 | 815 / 696 |
+| MPA-0 medium | 216 | 48 | 16 | 168 | 481 | 2.9 | 1284 / 695 |
+| MPA-0 medium | 512 | 48 | 4 | 411 | 645 | 1.6 | 1041 / 754 |
+| MPA-0 medium | 512 | 48 | 16 | 403 | 645 | 1.6 | 1348 / 754 |
+| OFF23 small (CO₂) | 12 | 24 | 4 | 56 | 231 | 4.1 | 326 / 339 |
+| OFF23 small (CO₂) | 12 | 24 | 16 | 21 | 231 | 11.0 | 337 / 343 |
+| OFF23 small (CO₂) | 96 | 24 | 4 | 107 | 327 | 3.1 | 356 / 350 |
+| OFF23 small (CO₂) | 96 | 24 | 16 | 100 | 327 | 3.3 | 450 / 349 |
+| OFF23 small (CO₂) | 324 | 24 | 4 | 337 | 592 | 1.8 | 437 / 370 |
+| OFF23 small (CO₂) | 324 | 24 | 16 | 213 | 592 | 2.8 | 673 / 370 |
+
+The CO₂ rows come from one session of three rounds. Their medians give smaller ratios than the minima at 12 atoms:
+3.0 times at batch 4 and 7.8 times at batch 16, with ASE at 251 ms. At 324 atoms the medians give 1.6 and 2.0.
+
+On Metal, native batches were 1.6 to 5 times faster than serial ASE for Si (up to 11 times by minima for 12-atom CO₂). The gain is largest for small cells, where
+one evaluation does not fill the GPU, and smallest at 512 atoms. At that size a batch of 16 barely helps MP-0 small and
+does not help MPA-0 at all. Batching costs memory: the native footprint grew with the batch, to 1.8 times ASE's for
+MPA-0 at 512 atoms and batch 16. Between the two sessions, the minimum for a configuration changed by 7% (median) and by at most 26%. Other sessions could still run
+correctness tests on the GPU during the measurement. Exact radial needs much more memory than the spline: the native
+footprint for MP-0 small at 512 atoms and batch 4 was 2509 MiB, against 671 MiB with the spline. Reports, structures
+and checkpoint hashes: `bench/baselines/phonon-sweep-metal-supercells-2026-11-29/`.
+
+```sh
+python -m bench.phonon_sweep --model mp0s.tmace --structure Si-mp0s-conv.xyz --supercell 4 4 4 \
+    --delta .02 .01 .005 .002 .001 .0002 .00005 --max-batch 4 --device metal --precision fp32 \
+    --radial spline --out Si-mp0s-conv4-spline.json
+python -m bench.phonon_frontends --model mp0s.tmace --structure Si-mp0s-conv.xyz --supercell 4 4 4 \
+    --delta .01 .002 --samples 4 --rounds 3 --max-batch 16 --device metal --out Si-mp0s-conv4-b16.json
 ```
 
 ## Auxiliary phonons with SSCHA
