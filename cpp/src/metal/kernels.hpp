@@ -1146,6 +1146,12 @@ struct SplineLoc {
   int seg_start[33];
   int seg_n[32];
   float seg_inv_h[32];
+  int nsp;  // per-pair grids (#508): segments per pair, 0 = the shared grid
+  float pseg_len, inv_pseg_len;
+};
+struct PairSegF {  // [ordered pair][segment]: 1/h, first row, intervals
+  float inv_h;
+  int start, n, pad;
 };
 
 kernel void k_geom(constant long& E [[buffer(0)]], constant int& L [[buffer(1)]], constant int& nY [[buffer(2)]],
@@ -1179,7 +1185,7 @@ kernel void k_locate(constant long& E [[buffer(0)]], constant SplineLoc& sp [[bu
                      device const int* rcv [[buffer(4)]], device const int* species [[buffer(5)]],
                      device const float* rbuf [[buffer(6)]], device int* loc_idx [[buffer(7)]],
                      device float* loc_t [[buffer(8)]], device float* loc_ih [[buffer(9)]],
-                     uint gi [[thread_position_in_grid]]) {
+                     device const PairSegF* pseg [[buffer(10)]], uint gi [[thread_position_in_grid]]) {
   const long e = long(gi);
   if (e >= E) return;
   loc_idx[e] = -1;
@@ -1187,6 +1193,20 @@ kernel void k_locate(constant long& E [[buffer(0)]], constant SplineLoc& sp [[bu
   loc_ih[e] = 0.0f;
   const float r = rbuf[e];
   if (r >= sp.r_cut) return;
+  if (sp.nsp > 0) {  // per-pair grids: the pair's own intervals per segment (absolute rows)
+    const int st = species[snd[e]] * sp.n_el + species[rcv[e]];
+    if (pair_table[st] < 0) return;
+    int sg = int(r * sp.inv_pseg_len);
+    if (sg >= sp.nsp) sg = sp.nsp - 1;
+    const PairSegF q = pseg[st * sp.nsp + sg];
+    const float x = max(0.0f, (r - float(sg) * sp.pseg_len) * q.inv_h);
+    int i = int(x);
+    if (i >= q.n) i = q.n - 1;
+    loc_t[e] = x - float(i);
+    loc_ih[e] = q.inv_h;
+    loc_idx[e] = q.start + i;
+    return;
+  }
   int sg = int(r * sp.inv_seg_len);
   if (sg >= 32) sg = 31;
   const float x = max(0.0f, (r - float(sg) * sp.seg_len) * sp.seg_inv_h[sg]);

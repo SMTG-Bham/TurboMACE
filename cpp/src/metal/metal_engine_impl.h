@@ -111,6 +111,12 @@ struct MBuf {
     if (!buf) fail("buffer allocation failed");
     n = cap;
   }
+  void release() {  // drop the buffer (a command buffer that still uses it keeps it alive)
+    buf = nil;
+    n = 0;
+    off = 0;
+  }
+  int64_t bytes() const { return buf ? int64_t(n * sizeof(T)) : 0; }  // capacity (of the view, for a view)
   template <class V>
   void upload(const std::vector<V>& v) {
     ensure(v.size());
@@ -189,6 +195,14 @@ struct SplineLoc {
   int seg_start[RadialOp::kSeg + 1];
   int seg_n[RadialOp::kSeg];
   float seg_inv_h[RadialOp::kSeg];
+  // per-pair grids (#508, RadialOp::per_pair): nsp > 0, segments of pseg_len, records in the pseg buffer
+  int nsp;
+  float pseg_len, inv_pseg_len;
+};
+// RadialOp::PairSeg in float32 for the device locate: [ordered pair s * n_el + t][segment]
+struct PairSegF {
+  float inv_h;
+  int start, n, pad;
 };
 static_assert(RadialOp::kSeg == 32, "k_locate hard-codes 32 spline segments");
 
@@ -488,6 +502,10 @@ struct MOp {
   virtual void prepare(MetalEngineImpl&) {}
   virtual void forward(MetalEngineImpl&) = 0;
   virtual void backward(MetalEngineImpl&) {}
+  // per-call buffers the op keeps between calls (sized by the graph and reallocated by the next call): reported by
+  // memory_report, freed by release_workspace (#508)
+  virtual int64_t workspace_bytes() const { return 0; }
+  virtual void release_workspace() {}
 };
 
 namespace metal_impl {
@@ -509,12 +527,28 @@ struct MRadial {
   MBuf<int32_t> loc_idx;
   MBuf<float> loc_t, loc_ih;
   MBuf<int32_t> pair_table;
+  MBuf<PairSegF> pseg;  // per-pair grids: the segment records of every ordered element pair
   SplineLoc sploc{};
   explicit MRadial(const Params& p) : host(p) {}
 
   void fill_sploc() {  // constants of the device-side locate kernel
     const RadialOp& h = host;
     pair_table.upload(h.pair_table);
+    sploc.nsp = 0;
+    sploc.pseg_len = sploc.inv_pseg_len = 0.0f;
+    if (h.per_pair) {
+      std::vector<PairSegF> rec(h.pseg_rec.size());
+      for (size_t k = 0; k < rec.size(); ++k) {
+        const auto& q = h.pseg_rec[k];
+        rec[k] = PairSegF{float(q.inv_h), q.start, q.n, 0};
+      }
+      pseg.upload(rec);
+      sploc.nsp = h.nsp;
+      sploc.pseg_len = float(h.pseg_len);
+      sploc.inv_pseg_len = float(h.inv_pseg_len);
+    } else {
+      pseg.upload(std::vector<PairSegF>{PairSegF{0.0f, 0, 1, 0}});
+    }
     sploc.r_cut = float(h.cut_rmax);
     sploc.seg_len = float(h.seg_len);
     sploc.inv_seg_len = float(h.inv_seg_len);
@@ -544,8 +578,7 @@ struct MRadial {
       const int s = hg.species[size_t(hg.sender[size_t(e)])], t = hg.species[size_t(hg.receiver[size_t(e)])];
       const int tab = h.pair_table[size_t(s) * h.n_el + t];
       if (tab < 0) return;
-      // the host locate of the CPU engine (Metal keeps the shared grid: per_pair is false); float after the
-      // float64 arithmetic
+      // the host locate of the CPU engine (shared or per-pair grids); float after the float64 arithmetic
       int64_t row;
       double ts, inv_h;
       h.spline_locate(tab, r, row, ts, inv_h);
@@ -568,6 +601,10 @@ void exact_radial_forward(MetalEngineImpl& E, MRadial& R);
 struct MRadialOp : MOp {
   MRadial R;
   explicit MRadialOp(const Params& p) : R(p) {}
+  // the edge locations (every call locates the edges again) and, in exact mode, the per-edge rows and activations
+  int64_t workspace_bytes() const override;      // metal_radial_exact.mm
+  void release_workspace() override;             // metal_radial_exact.mm
+  int64_t table_bytes() const { return R.exact ? 0 : R.table.bytes(); }
   void declare(Eng& E) override {
     auto& v = E.val(out);
     v.kind = Kind::Edge;
@@ -575,7 +612,9 @@ struct MRadialOp : MOp {
     v.provider = &R;
   }
   void prepare(Eng& E) override {
-    R.host.prepare_tables(E.n_elements, E.opt, E.present, E.spline_err, true);
+    // per-pair grids as on the CPU and CUDA (#508; TM_PAIR_GRID=0: one grid shared by every pair); a larger
+    // element set reuses the tables of the pairs it has (TM_TABLE_INCR)
+    R.host.prepare_tables(E.n_elements, E.opt, E.present, E.spline_err, true, RadialOp::pair_grid_enabled(), true);
     if (!R.host.accuracy_notice.empty()) E.notify(R.host.accuracy_notice);
     if (!R.host.storage_notice.empty()) E.notify(R.host.storage_notice);
     R.exact = !R.host.use_spline;

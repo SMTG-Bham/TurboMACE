@@ -153,7 +153,7 @@ void MetalEngine::compute_device(int64_t N, int64_t Ne, int64_t S, MetalBufferRe
         R.loc_t.ensure(size_t(Ne));
         R.loc_ih.ensure(size_t(Ne));
         E.run_1d(E.pso("k_locate", E.dlib), Ne, L(Ne), R.sploc, R.pair_table, g.sender, g.receiver, g.species, rv,
-                 R.loc_idx, R.loc_t, R.loc_ih);
+                 R.loc_idx, R.loc_t, R.loc_ih, R.pseg);
       }
 
     std::vector<std::pair<std::string, double>> times;

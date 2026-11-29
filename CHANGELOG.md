@@ -17,6 +17,17 @@ Unreleased updates:
   (`k_atom_virial`). They match the CPU engine's fp64 values and mace-torch's atomic virials to fp32 rounding
   (5e-5 of the largest value) and sum to the virial (`tests/backends/metal/test_metal_atom_virials.py`,
   `tests/interfaces/test_lammps_metal.py`). Polar models and dispersion corrections still refuse them.
+- The Metal engine has `memory_report()` and `release_workspace()`, as the CPU, CUDA and HIP engines (#508). A
+  release frees the per-call buffers (values, gradients, edge MLP and exact-radial scratch, halo staging, the cached
+  MPS matrices that hold them) and keeps weights, spline tables, kernels and the graph; the next call gives the same
+  bits (`tests/backends/metal/test_metal_workspace.py`).
+- Metal: per-pair spline grids, as the CPU and CUDA engines (#508; `TM_PAIR_GRID=0` keeps one grid shared by every
+  pair). The host locate and the GPU locate of the resident path (`k_locate`) read each pair's own segments. Smaller
+  tables, the same time per call: a 128-channel synthetic model with 3 elements, Agnesi transform 148 -> 92 MB
+  (first call 366 -> 403 ms), NonLinear block 308 -> 142 MB (1199 -> 720 ms); 64-1728 atoms within the noise
+  (GPU time 25.82 against 25.77 ms at 1728 atoms, M1 Max). A larger element set keeps the tables of the pairs it
+  has (`TM_TABLE_INCR`). The first attention layer's element-pair radial (the exporter's default) is checked on
+  Metal too: 1.4-1.5x faster per call than the per-edge `edge_mlp` at 512-1728 atoms (128 channels).
 - Metal polar models wait for the GPU fewer times per call: the engine runs the host-side polar ops in groups
   (#478). Two-step model with the local electron energy: 9 -> 6 waits per energy call and 16 -> 12 with forces,
   4-13% less time per call at 8-512 atoms on an M1 Max (synthetic model); `TM_METAL_POLAR_GROUP=0` keeps the
