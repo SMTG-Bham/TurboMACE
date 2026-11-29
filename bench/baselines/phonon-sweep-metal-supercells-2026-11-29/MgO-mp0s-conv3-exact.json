@@ -1,0 +1,1057 @@
+{
+  "model": "mp0s.tmace",
+  "model_sha256": "7d02eee3b1f2d402366462ae25e8a7ffa1d473f4507fc92e269f493f6dd003b5",
+  "structure": "MgO-mp0s-conv.xyz",
+  "structure_sha256": "587316752a5236726ccfe693af09062a9365cdbad79673f7e601390584eaedc8",
+  "source_commit": "0f544f093f9294a5b0957f98a94b89a763b41f80",
+  "qpoints": [
+    [
+      0.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.17,
+      0.29,
+      0.08
+    ],
+    [
+      0.31,
+      -0.19,
+      0.23
+    ]
+  ],
+  "supercell": [
+    3,
+    3,
+    3
+  ],
+  "corrections": {
+    "method": "Frederiksen",
+    "symmetrize": 3,
+    "acoustic": true
+  },
+  "max_batch": 4,
+  "spline_tol": 1e-07,
+  "smallest_reference_delta_A": 5e-05,
+  "runs": {
+    "reference": {
+      "device": "cpu",
+      "precision": "fp64",
+      "radial": "exact",
+      "frontend": "native",
+      "rows": [
+        {
+          "delta_A": 0.02,
+          "wall_seconds": [
+            5.784608541000125
+          ],
+          "spline_error": 0.0,
+          "vs_exact_same_delta": {
+            "force_constants": {
+              "max_abs": 0.0,
+              "rms": 0.0
+            },
+            "signed_band_eV2": {
+              "max_abs": 0.0,
+              "rms": 0.0
+            }
+          },
+          "vs_exact_smallest_delta": {
+            "force_constants": {
+              "max_abs": 0.0072986366912015654,
+              "rms": 0.0003240012067755255
+            },
+            "signed_band_eV2": {
+              "max_abs": 2.7435756248025273e-06,
+              "rms": 1.605189434517544e-06
+            }
+          }
+        },
+        {
+          "delta_A": 0.01,
+          "wall_seconds": [
+            8.515631208000741
+          ],
+          "spline_error": 0.0,
+          "vs_exact_same_delta": {
+            "force_constants": {
+              "max_abs": 0.0,
+              "rms": 0.0
+            },
+            "signed_band_eV2": {
+              "max_abs": 0.0,
+              "rms": 0.0
+            }
+          },
+          "vs_exact_smallest_delta": {
+            "force_constants": {
+              "max_abs": 0.0018129830634450173,
+              "rms": 8.045183655764029e-05
+            },
+            "signed_band_eV2": {
+              "max_abs": 6.819884921412112e-07,
+              "rms": 3.9827677164114743e-07
+            }
+          }
+        },
+        {
+          "delta_A": 0.005,
+          "wall_seconds": [
+            7.51154250000036
+          ],
+          "spline_error": 0.0,
+          "vs_exact_same_delta": {
+            "force_constants": {
+              "max_abs": 0.0,
+              "rms": 0.0
+            },
+            "signed_band_eV2": {
+              "max_abs": 0.0,
+              "rms": 0.0
+            }
+          },
+          "vs_exact_smallest_delta": {
+            "force_constants": {
+              "max_abs": 0.00045249573730998804,
+              "rms": 2.007783425117928e-05
+            },
+            "signed_band_eV2": {
+              "max_abs": 1.7024523826011245e-07,
+              "rms": 9.937647784882576e-08
+            }
+          }
+        },
+        {
+          "delta_A": 0.002,
+          "wall_seconds": [
+            5.597196750000876
+          ],
+          "spline_error": 0.0,
+          "vs_exact_same_delta": {
+            "force_constants": {
+              "max_abs": 0.0,
+              "rms": 0.0
+            },
+            "signed_band_eV2": {
+              "max_abs": 0.0,
+              "rms": 0.0
+            }
+          },
+          "vs_exact_smallest_delta": {
+            "force_constants": {
+              "max_abs": 7.232941059598375e-05,
+              "rms": 3.2092687420998087e-06
+            },
+            "signed_band_eV2": {
+              "max_abs": 2.721427210319871e-08,
+              "rms": 1.588363452954131e-08
+            }
+          }
+        },
+        {
+          "delta_A": 0.001,
+          "wall_seconds": [
+            5.804619291999188
+          ],
+          "spline_error": 0.0,
+          "vs_exact_same_delta": {
+            "force_constants": {
+              "max_abs": 0.0,
+              "rms": 0.0
+            },
+            "signed_band_eV2": {
+              "max_abs": 0.0,
+              "rms": 0.0
+            }
+          },
+          "vs_exact_smallest_delta": {
+            "force_constants": {
+              "max_abs": 1.8047325944792192e-05,
+              "rms": 8.007591141692314e-07
+            },
+            "signed_band_eV2": {
+              "max_abs": 6.790419552170357e-09,
+              "rms": 3.9631698129911925e-09
+            }
+          }
+        },
+        {
+          "delta_A": 0.0002,
+          "wall_seconds": [
+            8.094290042000466
+          ],
+          "spline_error": 0.0,
+          "vs_exact_same_delta": {
+            "force_constants": {
+              "max_abs": 0.0,
+              "rms": 0.0
+            },
+            "signed_band_eV2": {
+              "max_abs": 0.0,
+              "rms": 0.0
+            }
+          },
+          "vs_exact_smallest_delta": {
+            "force_constants": {
+              "max_abs": 6.784970505435695e-07,
+              "rms": 3.0103783815042236e-08
+            },
+            "signed_band_eV2": {
+              "max_abs": 2.552834905272805e-10,
+              "rms": 1.4899469495234426e-10
+            }
+          }
+        },
+        {
+          "delta_A": 5e-05,
+          "wall_seconds": [
+            7.909893499999271
+          ],
+          "spline_error": 0.0,
+          "vs_exact_same_delta": {
+            "force_constants": {
+              "max_abs": 0.0,
+              "rms": 0.0
+            },
+            "signed_band_eV2": {
+              "max_abs": 0.0,
+              "rms": 0.0
+            }
+          },
+          "vs_exact_smallest_delta": {
+            "force_constants": {
+              "max_abs": 0.0,
+              "rms": 0.0
+            },
+            "signed_band_eV2": {
+              "max_abs": 0.0,
+              "rms": 0.0
+            }
+          }
+        }
+      ],
+      "notices": [],
+      "process_peak_rss_bytes": 736444416,
+      "process_peak_footprint_bytes": 506988080,
+      "torch_allocator_peak_bytes": null,
+      "runtime": {
+        "python": "3.12.16",
+        "platform": "macOS-27.2-arm64-arm-64bit",
+        "machine": "arm64",
+        "cpu_model": "arm",
+        "cpu_count": 10,
+        "cpu_affinity": null,
+        "packages": {
+          "numpy": "2.5.4",
+          "torch": "2.14.1",
+          "mace-torch": "0.3.16",
+          "e3nn": "0.4.4",
+          "ase": "3.29.0",
+          "vesin": "0.6.2",
+          "safetensors": "0.8.0",
+          "torch-sim-atomistic": "0.6.2",
+          "turbomace": "0.1.0"
+        },
+        "engine_threads": 4,
+        "torch_threads": 4,
+        "cuda_build": false,
+        "metal_build": true,
+        "torch_cuda": null,
+        "environment": {
+          "OMP_NUM_THREADS": "4",
+          "OPENBLAS_NUM_THREADS": "1",
+          "MKL_NUM_THREADS": null,
+          "VECLIB_MAXIMUM_THREADS": null,
+          "NUMEXPR_NUM_THREADS": null,
+          "OMP_PROC_BIND": null,
+          "OMP_PLACES": null,
+          "TM_JIT": null,
+          "TM_GRAPH": null,
+          "TM_ISA": null,
+          "TM_PLAN": null,
+          "TM_PROFILE": null,
+          "TM_DEBUG": null,
+          "CUDA_VISIBLE_DEVICES": null,
+          "TM_FASTMATH": null,
+          "TM_FUSE": null,
+          "TM_GPU_FORCES": null,
+          "TM_RECV_J": null,
+          "TURBOMACE_CUDA": null,
+          "TURBOMACE_NATIVE": null,
+          "TURBOMACE_OPENMP": null,
+          "TURBOMACE_HIP": null,
+          "HIP_VISIBLE_DEVICES": null,
+          "ROCR_VISIBLE_DEVICES": null,
+          "HSA_OVERRIDE_GFX_VERSION": null
+        },
+        "cpu_isa": "base",
+        "cpu_extension_sha256": "82f3c53a8aa32e481d52b21fe6549478dfbec70a53563de4c00741cf76019ef2",
+        "extension_sha256": "82f3c53a8aa32e481d52b21fe6549478dfbec70a53563de4c00741cf76019ef2",
+        "build_provenance": {
+          "status": "recorded",
+          "settings": {
+            "blas_libraries": {
+              "/opt/anaconda3/envs/tm-phonon/lib/libomp.dylib": "05f5c23432707cc2fd3371e15afca50ed16f9c96d79be8a7bc3223355b22ed8f"
+            },
+            "build_packages": {
+              "nanobind": "3.1.0",
+              "scikit-build-core": "1.1.1"
+            },
+            "cache": {
+              "BLA_VENDOR": "OpenBLAS",
+              "CMAKE_BUILD_TYPE": "Release",
+              "CMAKE_CXX_COMPILER": "/usr/bin/clang++",
+              "CMAKE_CXX_FLAGS": "",
+              "CMAKE_CXX_FLAGS_DEBUG": "-g",
+              "CMAKE_CXX_FLAGS_MINSIZEREL": "-Os -DNDEBUG",
+              "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG",
+              "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O2 -g -DNDEBUG",
+              "CMAKE_EXE_LINKER_FLAGS": "",
+              "CMAKE_EXE_LINKER_FLAGS_DEBUG": "",
+              "CMAKE_EXE_LINKER_FLAGS_MINSIZEREL": "",
+              "CMAKE_EXE_LINKER_FLAGS_RELEASE": "",
+              "CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO": "",
+              "CMAKE_MAKE_PROGRAM": "/opt/anaconda3/envs/tm-phonon/bin/ninja",
+              "CMAKE_MODULE_LINKER_FLAGS": "",
+              "CMAKE_MODULE_LINKER_FLAGS_DEBUG": "",
+              "CMAKE_MODULE_LINKER_FLAGS_MINSIZEREL": "",
+              "CMAKE_MODULE_LINKER_FLAGS_RELEASE": "",
+              "CMAKE_MODULE_LINKER_FLAGS_RELWITHDEBINFO": "",
+              "CMAKE_SHARED_LINKER_FLAGS": "",
+              "CMAKE_SHARED_LINKER_FLAGS_DEBUG": "",
+              "CMAKE_SHARED_LINKER_FLAGS_MINSIZEREL": "",
+              "CMAKE_SHARED_LINKER_FLAGS_RELEASE": "",
+              "CMAKE_SHARED_LINKER_FLAGS_RELWITHDEBINFO": "",
+              "OpenMP_CXX_FLAGS": "-Xclang -fopenmp",
+              "OpenMP_CXX_INCLUDE_DIR": "/opt/anaconda3/envs/tm-phonon/include",
+              "OpenMP_CXX_LIB_NAMES": "libomp",
+              "OpenMP_libomp_LIBRARY": "/opt/anaconda3/envs/tm-phonon/lib/libomp.dylib",
+              "TURBOMACE_BUILD_DISPERSION_TESTS": "OFF",
+              "TURBOMACE_CUDA": "OFF",
+              "TURBOMACE_DISPERSION": "ON",
+              "TURBOMACE_HIP": "OFF",
+              "TURBOMACE_ISA_VARIANTS": "AUTO",
+              "TURBOMACE_LAMMPS_LIB": "ON",
+              "TURBOMACE_LAMMPS_MARCH": "",
+              "TURBOMACE_METAL": "AUTO",
+              "TURBOMACE_NATIVE": "OFF",
+              "TURBOMACE_OPENMP": "ON",
+              "TURBOMACE_PROFILE_CONV": "OFF"
+            },
+            "cmake_project_sha256": "d2594cf15c7bfdc29ba0b5923c019e97652d597ce5fc756716db8409f64e476b",
+            "compiler_versions": {
+              "CMAKE_CXX_COMPILER": "Apple clang version 21.0.0 (clang-2100.3.23.3)\nTarget: arm64-apple-darwin27.2.0\nThread model: posix\nInstalledDir: /Library/Developer/CommandLineTools/usr/bin"
+            }
+          }
+        }
+      }
+    },
+    "native": {
+      "device": "metal",
+      "precision": "fp32",
+      "radial": "exact",
+      "frontend": "native",
+      "rows": [
+        {
+          "delta_A": 0.02,
+          "wall_seconds": [
+            1.9585031670003445
+          ],
+          "spline_error": 0.0,
+          "vs_exact_same_delta": {
+            "force_constants": {
+              "max_abs": 8.591389240741876e-05,
+              "rms": 1.0183001445252306e-05
+            },
+            "signed_band_eV2": {
+              "max_abs": 1.6613450645481392e-07,
+              "rms": 2.4730500630098066e-08
+            }
+          },
+          "vs_exact_smallest_delta": {
+            "force_constants": {
+              "max_abs": 0.007286178918308295,
+              "rms": 0.0003216465403960305
+            },
+            "signed_band_eV2": {
+              "max_abs": 2.5871861802657242e-06,
+              "rms": 1.5990106334321918e-06
+            }
+          }
+        },
+        {
+          "delta_A": 0.01,
+          "wall_seconds": [
+            0.6625328749996697
+          ],
+          "spline_error": 0.0,
+          "vs_exact_same_delta": {
+            "force_constants": {
+              "max_abs": 0.00013944965765944062,
+              "rms": 2.3754313653197246e-05
+            },
+            "signed_band_eV2": {
+              "max_abs": 2.620038208464223e-07,
+              "rms": 4.489277726968436e-08
+            }
+          },
+          "vs_exact_smallest_delta": {
+            "force_constants": {
+              "max_abs": 0.0019040860359940126,
+              "rms": 8.575890012103374e-05
+            },
+            "signed_band_eV2": {
+              "max_abs": 9.241078955564419e-07,
+              "rms": 4.199023398466417e-07
+            }
+          }
+        },
+        {
+          "delta_A": 0.005,
+          "wall_seconds": [
+            0.6552701249993333
+          ],
+          "spline_error": 0.0,
+          "vs_exact_same_delta": {
+            "force_constants": {
+              "max_abs": 0.00031545751817496637,
+              "rms": 3.341710408202481e-05
+            },
+            "signed_band_eV2": {
+              "max_abs": 4.134349116660316e-07,
+              "rms": 7.521657732694124e-08
+            }
+          },
+          "vs_exact_smallest_delta": {
+            "force_constants": {
+              "max_abs": 0.0007679531967337283,
+              "rms": 3.938363065934009e-05
+            },
+            "signed_band_eV2": {
+              "max_abs": 4.88966935213199e-07,
+              "rms": 1.1729372262383465e-07
+            }
+          }
+        },
+        {
+          "delta_A": 0.002,
+          "wall_seconds": [
+            0.6279078750003464
+          ],
+          "spline_error": 0.0,
+          "vs_exact_same_delta": {
+            "force_constants": {
+              "max_abs": 0.0005672323799272849,
+              "rms": 8.030503080659982e-05
+            },
+            "signed_band_eV2": {
+              "max_abs": 6.469515580788399e-07,
+              "rms": 1.399809168971878e-07
+            }
+          },
+          "vs_exact_smallest_delta": {
+            "force_constants": {
+              "max_abs": 0.000566666533953597,
+              "rms": 8.079976292247873e-05
+            },
+            "signed_band_eV2": {
+              "max_abs": 6.733726744681881e-07,
+              "rms": 1.4621642585033092e-07
+            }
+          }
+        },
+        {
+          "delta_A": 0.001,
+          "wall_seconds": [
+            0.6298705419994803
+          ],
+          "spline_error": 0.0,
+          "vs_exact_same_delta": {
+            "force_constants": {
+              "max_abs": 0.0025058210874568942,
+              "rms": 0.0001725077936070543
+            },
+            "signed_band_eV2": {
+              "max_abs": 1.3028863068307792e-06,
+              "rms": 4.385785109589614e-07
+            }
+          },
+          "vs_exact_smallest_delta": {
+            "force_constants": {
+              "max_abs": 0.0025212617360210743,
+              "rms": 0.00017267060300930044
+            },
+            "signed_band_eV2": {
+              "max_abs": 1.3094789100068227e-06,
+              "rms": 4.4157363607895063e-07
+            }
+          }
+        },
+        {
+          "delta_A": 0.0002,
+          "wall_seconds": [
+            0.6890223749996949
+          ],
+          "spline_error": 0.0,
+          "vs_exact_same_delta": {
+            "force_constants": {
+              "max_abs": 0.011632307227417371,
+              "rms": 0.001067532187382591
+            },
+            "signed_band_eV2": {
+              "max_abs": 9.641251457982378e-06,
+              "rms": 2.311363164823127e-06
+            }
+          },
+          "vs_exact_smallest_delta": {
+            "force_constants": {
+              "max_abs": 0.011632985612889613,
+              "rms": 0.0010675378318477603
+            },
+            "signed_band_eV2": {
+              "max_abs": 9.64099617449185e-06,
+              "rms": 2.3114161410119512e-06
+            }
+          }
+        },
+        {
+          "delta_A": 5e-05,
+          "wall_seconds": [
+            0.6271049169999969
+          ],
+          "spline_error": 0.0,
+          "vs_exact_same_delta": {
+            "force_constants": {
+              "max_abs": 0.02756790093365602,
+              "rms": 0.003337182616172448
+            },
+            "signed_band_eV2": {
+              "max_abs": 3.167540139146444e-05,
+              "rms": 6.595109466407321e-06
+            }
+          },
+          "vs_exact_smallest_delta": {
+            "force_constants": {
+              "max_abs": 0.02756790093365602,
+              "rms": 0.003337182616172448
+            },
+            "signed_band_eV2": {
+              "max_abs": 3.167540139146444e-05,
+              "rms": 6.595109466407321e-06
+            }
+          }
+        }
+      ],
+      "notices": [],
+      "process_peak_rss_bytes": 430407680,
+      "process_peak_footprint_bytes": 2012448256,
+      "torch_allocator_peak_bytes": null,
+      "runtime": {
+        "python": "3.12.16",
+        "platform": "macOS-27.2-arm64-arm-64bit",
+        "machine": "arm64",
+        "cpu_model": "arm",
+        "cpu_count": 10,
+        "cpu_affinity": null,
+        "packages": {
+          "numpy": "2.5.4",
+          "torch": "2.14.1",
+          "mace-torch": "0.3.16",
+          "e3nn": "0.4.4",
+          "ase": "3.29.0",
+          "vesin": "0.6.2",
+          "safetensors": "0.8.0",
+          "torch-sim-atomistic": "0.6.2",
+          "turbomace": "0.1.0"
+        },
+        "engine_threads": 4,
+        "torch_threads": 4,
+        "cuda_build": false,
+        "metal_build": true,
+        "torch_cuda": null,
+        "environment": {
+          "OMP_NUM_THREADS": "4",
+          "OPENBLAS_NUM_THREADS": "1",
+          "MKL_NUM_THREADS": null,
+          "VECLIB_MAXIMUM_THREADS": null,
+          "NUMEXPR_NUM_THREADS": null,
+          "OMP_PROC_BIND": null,
+          "OMP_PLACES": null,
+          "TM_JIT": null,
+          "TM_GRAPH": null,
+          "TM_ISA": null,
+          "TM_PLAN": null,
+          "TM_PROFILE": null,
+          "TM_DEBUG": null,
+          "CUDA_VISIBLE_DEVICES": null,
+          "TM_FASTMATH": null,
+          "TM_FUSE": null,
+          "TM_GPU_FORCES": null,
+          "TM_RECV_J": null,
+          "TURBOMACE_CUDA": null,
+          "TURBOMACE_NATIVE": null,
+          "TURBOMACE_OPENMP": null,
+          "TURBOMACE_HIP": null,
+          "HIP_VISIBLE_DEVICES": null,
+          "ROCR_VISIBLE_DEVICES": null,
+          "HSA_OVERRIDE_GFX_VERSION": null
+        },
+        "gpu": {
+          "name": "Apple M1 Max",
+          "backend": "metal",
+          "devices": [
+            "Apple M1 Max"
+          ],
+          "unified_memory": true
+        },
+        "extension_sha256": "82f3c53a8aa32e481d52b21fe6549478dfbec70a53563de4c00741cf76019ef2",
+        "build_provenance": {
+          "status": "recorded",
+          "settings": {
+            "blas_libraries": {
+              "/opt/anaconda3/envs/tm-phonon/lib/libomp.dylib": "05f5c23432707cc2fd3371e15afca50ed16f9c96d79be8a7bc3223355b22ed8f"
+            },
+            "build_packages": {
+              "nanobind": "3.1.0",
+              "scikit-build-core": "1.1.1"
+            },
+            "cache": {
+              "BLA_VENDOR": "OpenBLAS",
+              "CMAKE_BUILD_TYPE": "Release",
+              "CMAKE_CXX_COMPILER": "/usr/bin/clang++",
+              "CMAKE_CXX_FLAGS": "",
+              "CMAKE_CXX_FLAGS_DEBUG": "-g",
+              "CMAKE_CXX_FLAGS_MINSIZEREL": "-Os -DNDEBUG",
+              "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG",
+              "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O2 -g -DNDEBUG",
+              "CMAKE_EXE_LINKER_FLAGS": "",
+              "CMAKE_EXE_LINKER_FLAGS_DEBUG": "",
+              "CMAKE_EXE_LINKER_FLAGS_MINSIZEREL": "",
+              "CMAKE_EXE_LINKER_FLAGS_RELEASE": "",
+              "CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO": "",
+              "CMAKE_MAKE_PROGRAM": "/opt/anaconda3/envs/tm-phonon/bin/ninja",
+              "CMAKE_MODULE_LINKER_FLAGS": "",
+              "CMAKE_MODULE_LINKER_FLAGS_DEBUG": "",
+              "CMAKE_MODULE_LINKER_FLAGS_MINSIZEREL": "",
+              "CMAKE_MODULE_LINKER_FLAGS_RELEASE": "",
+              "CMAKE_MODULE_LINKER_FLAGS_RELWITHDEBINFO": "",
+              "CMAKE_SHARED_LINKER_FLAGS": "",
+              "CMAKE_SHARED_LINKER_FLAGS_DEBUG": "",
+              "CMAKE_SHARED_LINKER_FLAGS_MINSIZEREL": "",
+              "CMAKE_SHARED_LINKER_FLAGS_RELEASE": "",
+              "CMAKE_SHARED_LINKER_FLAGS_RELWITHDEBINFO": "",
+              "OpenMP_CXX_FLAGS": "-Xclang -fopenmp",
+              "OpenMP_CXX_INCLUDE_DIR": "/opt/anaconda3/envs/tm-phonon/include",
+              "OpenMP_CXX_LIB_NAMES": "libomp",
+              "OpenMP_libomp_LIBRARY": "/opt/anaconda3/envs/tm-phonon/lib/libomp.dylib",
+              "TURBOMACE_BUILD_DISPERSION_TESTS": "OFF",
+              "TURBOMACE_CUDA": "OFF",
+              "TURBOMACE_DISPERSION": "ON",
+              "TURBOMACE_HIP": "OFF",
+              "TURBOMACE_ISA_VARIANTS": "AUTO",
+              "TURBOMACE_LAMMPS_LIB": "ON",
+              "TURBOMACE_LAMMPS_MARCH": "",
+              "TURBOMACE_METAL": "AUTO",
+              "TURBOMACE_NATIVE": "OFF",
+              "TURBOMACE_OPENMP": "ON",
+              "TURBOMACE_PROFILE_CONV": "OFF"
+            },
+            "cmake_project_sha256": "d2594cf15c7bfdc29ba0b5923c019e97652d597ce5fc756716db8409f64e476b",
+            "compiler_versions": {
+              "CMAKE_CXX_COMPILER": "Apple clang version 21.0.0 (clang-2100.3.23.3)\nTarget: arm64-apple-darwin27.2.0\nThread model: posix\nInstalledDir: /Library/Developer/CommandLineTools/usr/bin"
+            }
+          }
+        }
+      }
+    },
+    "ase": {
+      "device": "metal",
+      "precision": "fp32",
+      "radial": "exact",
+      "frontend": "ase",
+      "rows": [
+        {
+          "delta_A": 0.02,
+          "wall_seconds": [
+            2.130869167000128
+          ],
+          "spline_error": 0.0,
+          "vs_exact_same_delta": {
+            "force_constants": {
+              "max_abs": 8.591389240741876e-05,
+              "rms": 1.0183001445252306e-05
+            },
+            "signed_band_eV2": {
+              "max_abs": 1.6613450645481392e-07,
+              "rms": 2.4730500630098066e-08
+            }
+          },
+          "vs_exact_smallest_delta": {
+            "force_constants": {
+              "max_abs": 0.007286178918308295,
+              "rms": 0.0003216465403960305
+            },
+            "signed_band_eV2": {
+              "max_abs": 2.5871861802657242e-06,
+              "rms": 1.5990106334321918e-06
+            }
+          },
+          "vs_native_same_delta": {
+            "force_constants": {
+              "max_abs": 0.0,
+              "rms": 0.0
+            },
+            "signed_band_eV2": {
+              "max_abs": 0.0,
+              "rms": 0.0
+            }
+          }
+        },
+        {
+          "delta_A": 0.01,
+          "wall_seconds": [
+            1.0188291249996837
+          ],
+          "spline_error": 0.0,
+          "vs_exact_same_delta": {
+            "force_constants": {
+              "max_abs": 0.00013944965765944062,
+              "rms": 2.3754313653197246e-05
+            },
+            "signed_band_eV2": {
+              "max_abs": 2.620038208464223e-07,
+              "rms": 4.489277726968436e-08
+            }
+          },
+          "vs_exact_smallest_delta": {
+            "force_constants": {
+              "max_abs": 0.0019040860359940126,
+              "rms": 8.575890012103374e-05
+            },
+            "signed_band_eV2": {
+              "max_abs": 9.241078955564419e-07,
+              "rms": 4.199023398466417e-07
+            }
+          },
+          "vs_native_same_delta": {
+            "force_constants": {
+              "max_abs": 0.0,
+              "rms": 0.0
+            },
+            "signed_band_eV2": {
+              "max_abs": 0.0,
+              "rms": 0.0
+            }
+          }
+        },
+        {
+          "delta_A": 0.005,
+          "wall_seconds": [
+            1.0340536660005455
+          ],
+          "spline_error": 0.0,
+          "vs_exact_same_delta": {
+            "force_constants": {
+              "max_abs": 0.00031545751817496637,
+              "rms": 3.341710408202481e-05
+            },
+            "signed_band_eV2": {
+              "max_abs": 4.134349116660316e-07,
+              "rms": 7.521657732694124e-08
+            }
+          },
+          "vs_exact_smallest_delta": {
+            "force_constants": {
+              "max_abs": 0.0007679531967337283,
+              "rms": 3.938363065934009e-05
+            },
+            "signed_band_eV2": {
+              "max_abs": 4.88966935213199e-07,
+              "rms": 1.1729372262383465e-07
+            }
+          },
+          "vs_native_same_delta": {
+            "force_constants": {
+              "max_abs": 0.0,
+              "rms": 0.0
+            },
+            "signed_band_eV2": {
+              "max_abs": 0.0,
+              "rms": 0.0
+            }
+          }
+        },
+        {
+          "delta_A": 0.002,
+          "wall_seconds": [
+            0.9578917919998275
+          ],
+          "spline_error": 0.0,
+          "vs_exact_same_delta": {
+            "force_constants": {
+              "max_abs": 0.0005672323799272849,
+              "rms": 8.030503080659982e-05
+            },
+            "signed_band_eV2": {
+              "max_abs": 6.469515580788399e-07,
+              "rms": 1.399809168971878e-07
+            }
+          },
+          "vs_exact_smallest_delta": {
+            "force_constants": {
+              "max_abs": 0.000566666533953597,
+              "rms": 8.079976292247873e-05
+            },
+            "signed_band_eV2": {
+              "max_abs": 6.733726744681881e-07,
+              "rms": 1.4621642585033092e-07
+            }
+          },
+          "vs_native_same_delta": {
+            "force_constants": {
+              "max_abs": 0.0,
+              "rms": 0.0
+            },
+            "signed_band_eV2": {
+              "max_abs": 0.0,
+              "rms": 0.0
+            }
+          }
+        },
+        {
+          "delta_A": 0.001,
+          "wall_seconds": [
+            0.9506043330002285
+          ],
+          "spline_error": 0.0,
+          "vs_exact_same_delta": {
+            "force_constants": {
+              "max_abs": 0.0025058210874568942,
+              "rms": 0.0001725077936070543
+            },
+            "signed_band_eV2": {
+              "max_abs": 1.3028863068307792e-06,
+              "rms": 4.385785109589614e-07
+            }
+          },
+          "vs_exact_smallest_delta": {
+            "force_constants": {
+              "max_abs": 0.0025212617360210743,
+              "rms": 0.00017267060300930044
+            },
+            "signed_band_eV2": {
+              "max_abs": 1.3094789100068227e-06,
+              "rms": 4.4157363607895063e-07
+            }
+          },
+          "vs_native_same_delta": {
+            "force_constants": {
+              "max_abs": 0.0,
+              "rms": 0.0
+            },
+            "signed_band_eV2": {
+              "max_abs": 0.0,
+              "rms": 0.0
+            }
+          }
+        },
+        {
+          "delta_A": 0.0002,
+          "wall_seconds": [
+            1.0400841659993603
+          ],
+          "spline_error": 0.0,
+          "vs_exact_same_delta": {
+            "force_constants": {
+              "max_abs": 0.011632307227417371,
+              "rms": 0.001067532187382591
+            },
+            "signed_band_eV2": {
+              "max_abs": 9.641251457982378e-06,
+              "rms": 2.311363164823127e-06
+            }
+          },
+          "vs_exact_smallest_delta": {
+            "force_constants": {
+              "max_abs": 0.011632985612889613,
+              "rms": 0.0010675378318477603
+            },
+            "signed_band_eV2": {
+              "max_abs": 9.64099617449185e-06,
+              "rms": 2.3114161410119512e-06
+            }
+          },
+          "vs_native_same_delta": {
+            "force_constants": {
+              "max_abs": 0.0,
+              "rms": 0.0
+            },
+            "signed_band_eV2": {
+              "max_abs": 0.0,
+              "rms": 0.0
+            }
+          }
+        },
+        {
+          "delta_A": 5e-05,
+          "wall_seconds": [
+            0.9339950839994344
+          ],
+          "spline_error": 0.0,
+          "vs_exact_same_delta": {
+            "force_constants": {
+              "max_abs": 0.02756790093365602,
+              "rms": 0.003337182616172448
+            },
+            "signed_band_eV2": {
+              "max_abs": 3.167540139146444e-05,
+              "rms": 6.595109466407321e-06
+            }
+          },
+          "vs_exact_smallest_delta": {
+            "force_constants": {
+              "max_abs": 0.02756790093365602,
+              "rms": 0.003337182616172448
+            },
+            "signed_band_eV2": {
+              "max_abs": 3.167540139146444e-05,
+              "rms": 6.595109466407321e-06
+            }
+          },
+          "vs_native_same_delta": {
+            "force_constants": {
+              "max_abs": 0.0,
+              "rms": 0.0
+            },
+            "signed_band_eV2": {
+              "max_abs": 0.0,
+              "rms": 0.0
+            }
+          }
+        }
+      ],
+      "notices": [],
+      "process_peak_rss_bytes": 456294400,
+      "process_peak_footprint_bytes": 1081738704,
+      "torch_allocator_peak_bytes": null,
+      "runtime": {
+        "python": "3.12.16",
+        "platform": "macOS-27.2-arm64-arm-64bit",
+        "machine": "arm64",
+        "cpu_model": "arm",
+        "cpu_count": 10,
+        "cpu_affinity": null,
+        "packages": {
+          "numpy": "2.5.4",
+          "torch": "2.14.1",
+          "mace-torch": "0.3.16",
+          "e3nn": "0.4.4",
+          "ase": "3.29.0",
+          "vesin": "0.6.2",
+          "safetensors": "0.8.0",
+          "torch-sim-atomistic": "0.6.2",
+          "turbomace": "0.1.0"
+        },
+        "engine_threads": 4,
+        "torch_threads": 4,
+        "cuda_build": false,
+        "metal_build": true,
+        "torch_cuda": null,
+        "environment": {
+          "OMP_NUM_THREADS": "4",
+          "OPENBLAS_NUM_THREADS": "1",
+          "MKL_NUM_THREADS": null,
+          "VECLIB_MAXIMUM_THREADS": null,
+          "NUMEXPR_NUM_THREADS": null,
+          "OMP_PROC_BIND": null,
+          "OMP_PLACES": null,
+          "TM_JIT": null,
+          "TM_GRAPH": null,
+          "TM_ISA": null,
+          "TM_PLAN": null,
+          "TM_PROFILE": null,
+          "TM_DEBUG": null,
+          "CUDA_VISIBLE_DEVICES": null,
+          "TM_FASTMATH": null,
+          "TM_FUSE": null,
+          "TM_GPU_FORCES": null,
+          "TM_RECV_J": null,
+          "TURBOMACE_CUDA": null,
+          "TURBOMACE_NATIVE": null,
+          "TURBOMACE_OPENMP": null,
+          "TURBOMACE_HIP": null,
+          "HIP_VISIBLE_DEVICES": null,
+          "ROCR_VISIBLE_DEVICES": null,
+          "HSA_OVERRIDE_GFX_VERSION": null
+        },
+        "gpu": {
+          "name": "Apple M1 Max",
+          "backend": "metal",
+          "devices": [
+            "Apple M1 Max"
+          ],
+          "unified_memory": true
+        },
+        "extension_sha256": "82f3c53a8aa32e481d52b21fe6549478dfbec70a53563de4c00741cf76019ef2",
+        "build_provenance": {
+          "status": "recorded",
+          "settings": {
+            "blas_libraries": {
+              "/opt/anaconda3/envs/tm-phonon/lib/libomp.dylib": "05f5c23432707cc2fd3371e15afca50ed16f9c96d79be8a7bc3223355b22ed8f"
+            },
+            "build_packages": {
+              "nanobind": "3.1.0",
+              "scikit-build-core": "1.1.1"
+            },
+            "cache": {
+              "BLA_VENDOR": "OpenBLAS",
+              "CMAKE_BUILD_TYPE": "Release",
+              "CMAKE_CXX_COMPILER": "/usr/bin/clang++",
+              "CMAKE_CXX_FLAGS": "",
+              "CMAKE_CXX_FLAGS_DEBUG": "-g",
+              "CMAKE_CXX_FLAGS_MINSIZEREL": "-Os -DNDEBUG",
+              "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG",
+              "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O2 -g -DNDEBUG",
+              "CMAKE_EXE_LINKER_FLAGS": "",
+              "CMAKE_EXE_LINKER_FLAGS_DEBUG": "",
+              "CMAKE_EXE_LINKER_FLAGS_MINSIZEREL": "",
+              "CMAKE_EXE_LINKER_FLAGS_RELEASE": "",
+              "CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO": "",
+              "CMAKE_MAKE_PROGRAM": "/opt/anaconda3/envs/tm-phonon/bin/ninja",
+              "CMAKE_MODULE_LINKER_FLAGS": "",
+              "CMAKE_MODULE_LINKER_FLAGS_DEBUG": "",
+              "CMAKE_MODULE_LINKER_FLAGS_MINSIZEREL": "",
+              "CMAKE_MODULE_LINKER_FLAGS_RELEASE": "",
+              "CMAKE_MODULE_LINKER_FLAGS_RELWITHDEBINFO": "",
+              "CMAKE_SHARED_LINKER_FLAGS": "",
+              "CMAKE_SHARED_LINKER_FLAGS_DEBUG": "",
+              "CMAKE_SHARED_LINKER_FLAGS_MINSIZEREL": "",
+              "CMAKE_SHARED_LINKER_FLAGS_RELEASE": "",
+              "CMAKE_SHARED_LINKER_FLAGS_RELWITHDEBINFO": "",
+              "OpenMP_CXX_FLAGS": "-Xclang -fopenmp",
+              "OpenMP_CXX_INCLUDE_DIR": "/opt/anaconda3/envs/tm-phonon/include",
+              "OpenMP_CXX_LIB_NAMES": "libomp",
+              "OpenMP_libomp_LIBRARY": "/opt/anaconda3/envs/tm-phonon/lib/libomp.dylib",
+              "TURBOMACE_BUILD_DISPERSION_TESTS": "OFF",
+              "TURBOMACE_CUDA": "OFF",
+              "TURBOMACE_DISPERSION": "ON",
+              "TURBOMACE_HIP": "OFF",
+              "TURBOMACE_ISA_VARIANTS": "AUTO",
+              "TURBOMACE_LAMMPS_LIB": "ON",
+              "TURBOMACE_LAMMPS_MARCH": "",
+              "TURBOMACE_METAL": "AUTO",
+              "TURBOMACE_NATIVE": "OFF",
+              "TURBOMACE_OPENMP": "ON",
+              "TURBOMACE_PROFILE_CONV": "OFF"
+            },
+            "cmake_project_sha256": "d2594cf15c7bfdc29ba0b5923c019e97652d597ce5fc756716db8409f64e476b",
+            "compiler_versions": {
+              "CMAKE_CXX_COMPILER": "Apple clang version 21.0.0 (clang-2100.3.23.3)\nTarget: arm64-apple-darwin27.2.0\nThread model: posix\nInstalledDir: /Library/Developer/CommandLineTools/usr/bin"
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,6 @@
+Metal fp32 spline minus CPU fp64 exact force constants (eV/A^2), Si-mp0s-conv.xyz, MP-0 small, delta 5e-5 A, max_batch 4.
+"on-site" is the 3x3 self block of each atom in the home cell; "other" is every other element.
+N=2 (64 atoms)  acoustic=True  symmetrize=3: max on-site 1.01e-02  max other 8.91e-03  rms 2.22e-03
+N=2 (64 atoms)  acoustic=False symmetrize=0: max on-site 5.53e-03  max other 8.91e-03  rms 2.22e-03
+N=4 (512 atoms) acoustic=True  symmetrize=3: max on-site 2.48e-02  max other 6.82e-03  rms 1.08e-03
+N=4 (512 atoms) acoustic=False symmetrize=0: max on-site 6.41e-03  max other 8.25e-03  rms 1.13e-03
