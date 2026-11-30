@@ -61,12 +61,14 @@ void allreduce_trampoline(void *user, double *buf, int64_t n, int)
   static_cast<PairTurboMACE *>(user)->allreduce(buf, n);
 }
 
-// The build of the CPU engines libturbomace_lammps runs (#513: x86-64-v4, x86-64-v3 or portable, chosen when the
-// library loads them), for the start-up line; empty with a library from before the ISA variants (weak symbol)
+// The build of the CPU engines libturbomace_lammps runs on x86-64 (#513: x86-64-v4, x86-64-v3 or portable, chosen
+// when the library loads them, or a -march build), for the start-up line; empty elsewhere and with a library from
+// before the ISA variants (weak symbol)
 std::string cpu_isa_note()
 {
   const char *isa = turbomace_lammps_cpu_isa ? turbomace_lammps_cpu_isa() : nullptr;
-  return isa && *isa ? fmt::format(" ({} engine)", isa) : std::string();
+  const bool x86 = isa && (std::strncmp(isa, "x86-64", 6) == 0 || std::strncmp(isa, "-march=", 7) == 0);
+  return x86 ? fmt::format(" ({} engine)", isa) : std::string();
 }
 
 }    // namespace
