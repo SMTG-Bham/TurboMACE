@@ -16,6 +16,13 @@ Unreleased updates:
   (the suite configs cover them), and, archived in TurboMACE-data-store under `archive/bench-retired-2026-11/`, the answered
   `diagnose_compute.py`/`diagnose_relax_gap.py` (`relax_gpu.slurm` no longer runs it), the plan-2026-11 `drv.py`,
   `kernels.py`, `compete_drv.py` and `sx_extract.sh`, and the Sulis domain-decomposition probes, plots and Slurm scripts.
+- CUDA phonon displacement sweeps on an A100-SXM4-80GB repeat the Metal supercell sweep (Si at 16–512 atoms, Si and
+  MgO at 216 atoms with four checkpoints, CO₂ with OFF23 small at 12–324 atoms) and time native batches against serial
+  ASE with per-process device-memory peaks (`bench/baselines/phonon-sweep-cuda-supercells-2026-11-30/`, #487). CUDA
+  fp32 follows the CPU and Metal floor, with the same best steps. The native–ASE difference is fp32 summation order:
+  on CUDA the ASE calculator's GPU-built, skinned neighbour list and native batching each reorder the sums (with
+  `neighbor_backend="native", skin=0` the calculator matches native exactly); on Metal it is batching of 216-atom
+  cells. The vibrations guide no longer calls the cause open.
 - Benchmark results, measurement records, `archive/` and `bench/paper_figs/` (1,513 files, about 40 MB) moved to
   [TurboMACE-data-store](https://github.com/SMTG-Bham/TurboMACE-data-store) at the same paths, copied byte for byte
   from main `21a1165f`. Every `bench/baselines/...` or `archive/...` path in this changelog and in code comments now
