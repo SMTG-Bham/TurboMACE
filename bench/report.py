@@ -1,6 +1,6 @@
 """Benchmark report: tables and plots for the docs, generated from an archived result set.
 
-An archived set is a directory under ``bench/baselines/`` with the result JSONs of
+An archived set is a directory under ``bench/baselines/`` of TurboMACE-data-store with the result JSONs of
 ``bench/compare_relax.py``, ``sweep_relax.py``, ``compare_md.py`` and ``sweep_md.py`` and a
 ``manifest.json`` that gives every file its kind, job, commit and hardware. This script turns it into
 
@@ -15,10 +15,12 @@ the main table comes from and an optional reference report (an earlier set) to c
 
 Nothing is copied by hand, so the README, the docs and the archived data cannot drift apart.
 Regenerate after archiving a new set; ``--check`` fails if the committed Markdown is out of date.
+The published sets are copied into ``tests/fixtures/benchmarks/`` (the defaults below), so the check runs
+without the data store.
 
     python -m bench.report
-    python -m bench.report --set bench/baselines/a100-relax-md-2026-10 --check
-    python -m bench.report --cpu-set bench/baselines/icelake-cpu-controlled-2026-11-15 --check
+    python -m bench.report --set tests/fixtures/benchmarks/a100-relax-md-2026-10 --check
+    python -m bench.report --cpu-set tests/fixtures/benchmarks/icelake-cpu-controlled-2026-11-15 --check
 """
 
 from __future__ import annotations
@@ -32,8 +34,8 @@ import statistics
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DEFAULT_SET = os.path.join(ROOT, "bench", "baselines", "a100-relax-md-2026-10")
-BL = os.path.join(ROOT, "bench", "baselines")
+BL = os.path.join(ROOT, "tests", "fixtures", "benchmarks")  # copies of the published sets of TurboMACE-data-store
+DEFAULT_SET = os.path.join(BL, "a100-relax-md-2026-10")
 DEFAULT_CPU_SETS = [os.path.join(BL, d) for d in ("icelake-cpu-controlled-2026-11-15",
                                                   "sapphire-rapids-cpu-controlled-2026-11-15",
                                                   "emerald-rapids-cpu-controlled-2026-11-15")]

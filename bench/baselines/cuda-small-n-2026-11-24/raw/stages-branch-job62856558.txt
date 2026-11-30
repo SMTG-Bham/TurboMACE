@@ -1,2 +1,0 @@
-stages 64 (64 atoms, GPU list): setup 115, release 24, neighbour list 274, prepare graph 169, cell list, cache 10, engine 678, results 62; sum 1333 us
-stages 135 (135 atoms, GPU list): setup 94, release 20, neighbour list 286, prepare graph 175, cell list, cache 8, engine 986, results 53; sum 1622 us

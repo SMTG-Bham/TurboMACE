@@ -1,3 +1,0 @@
-{"atoms": 64, "randn_us": 2.697, "add_us": 1.326, "randn_minus_add_us": 1.371, "two_graphs_us": 18.626, "one_graph_us": 16.78, "launch_saved_us": 1.846}
-{"atoms": 135, "randn_us": 2.815, "add_us": 1.498, "randn_minus_add_us": 1.316, "two_graphs_us": 19.713, "one_graph_us": 17.088, "launch_saved_us": 2.625}
-{"atoms": 1080, "randn_us": 2.859, "add_us": 1.37, "randn_minus_add_us": 1.49, "two_graphs_us": 18.668, "one_graph_us": 15.907, "launch_saved_us": 2.76}

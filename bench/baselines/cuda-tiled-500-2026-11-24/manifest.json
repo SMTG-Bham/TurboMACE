@@ -1,8 +1,0 @@
-{
-  "issue": 500,
-  "also": [499, 501],
-  "hardware": "A100-SXM4-80GB (Ice Lake node), 200-240 GB host memory",
-  "code": {"branch": "cuda-tiled-500", "base": "e96bb84b"},
-  "jobs": {"62851065": "job-A1.sh (main + test)", "62905698": "job-A2.sh", "62906347": "job-A3.sh", "62907109": "job-A4.sh"},
-  "tools": ["prof.py", "roomprobe.py"]
-}

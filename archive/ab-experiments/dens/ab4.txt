@@ -1,4 +1,0 @@
-srun: forcing job termination
-srun: Job step aborted: Waiting up to 32 seconds for job step to finish.
-[2026-11-03T04:02:03.425] error: *** STEP 60537418.317 ON bear-pg0102u30a CANCELLED AT 2026-11-03T04:02:03 DUE to SIGNAL Killed ***
-srun: error: bear-pg0102u30a: task 0: Killed

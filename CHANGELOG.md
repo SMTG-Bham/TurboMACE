@@ -2,6 +2,12 @@
 
 Unreleased updates:
 
+- Benchmark results, measurement records, `archive/` and `bench/paper_figs/` (1,513 files, about 40 MB) moved to
+  [TurboMACE-data-store](https://github.com/SMTG-Bham/TurboMACE-data-store) at the same paths, copied byte for byte
+  from main `21a1165f`. Every `bench/baselines/...` or `archive/...` path in this changelog and in code comments now
+  refers to the data store. The sets the docs tables are generated from and the Sulis domain-decomposition records
+  that tests read stay here, in `tests/fixtures/benchmarks/`; drivers that write result sets default to a data-store
+  clone beside the checkout (`TM_DATA_STORE`).
 - Metal: no more NaN from large MPS GEMM results near 2 GiB-aligned GPU addresses (#508). On macOS 27.2 (M1 Max),
   `MPSMatrixMultiplication` writes NaN into about 4 MiB of a large result (58 MiB and more in our tests) in the 8 MiB
   below such an address when the result covers it, whatever the inputs; reproduced outside TurboMACE. A 1728-atom
