@@ -1,0 +1,16 @@
+omol               diamond64          cpu fp64   dE/atom 3.64e-11  dF 1.37e-07  dS 8.95e-10
+omol               diamond64          cpu fp32   dE/atom 2.76e-07  dF 5.23e-06  dS 2.51e-07
+omol               diamond64          cuda fp64  dE/atom 3.73e-11  dF 1.37e-07  dS 8.97e-10
+omol               diamond64          cuda fp32  dE/atom 7.67e-08  dF 4.36e-06  dS 1.78e-07
+omol               ethanol            cpu fp64   dE/atom 1.01e-13  dF 4.66e-15  dS 7.66e-19
+omol               ethanol            cpu fp32   dE/atom 1.14e-07  dF 2.84e-07  dS 7.68e-11
+omol               ethanol            cuda fp64  dE/atom 0.00e+00  dF 4.77e-15  dS 5.90e-19
+omol               ethanol            cuda fp32  dE/atom 4.72e-08  dF 1.20e-06  dS 3.50e-10
+omol               ethanol+ doublet   cpu fp64   dE/atom 0.00e+00  dF 9.60e-15  dS 1.46e-18
+omol               ethanol+ doublet   cpu fp32   dE/atom 1.60e-07  dF 2.50e-06  dS 5.82e-10
+omol               ethanol+ doublet   cuda fp64  dE/atom 0.00e+00  dF 1.60e-14  dS 1.58e-18
+omol               ethanol+ doublet   cuda fp32  dE/atom 1.03e-07  dF 2.16e-06  dS 6.11e-10
+omol               water96            cpu fp64   dE/atom 0.00e+00  dF 1.12e-14  dS 1.57e-16
+omol               water96            cpu fp32   dE/atom 1.61e-08  dF 8.96e-07  dS 2.59e-09
+omol               water96            cuda fp64  dE/atom 0.00e+00  dF 1.11e-14  dS 1.34e-16
+omol               water96            cuda fp32  dE/atom 3.60e-08  dF 2.23e-06  dS 3.96e-08

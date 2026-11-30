@@ -1,0 +1,54 @@
+{
+ "meta": {
+  "model": "MACE-omol-0-extra-large-1024.model",
+  "head": "omol",
+  "system": "diamond",
+  "steps": 10,
+  "rounds": 2,
+  "threads": 128,
+  "torch": "2.8.0+cu126",
+  "load": [
+   37.95,
+   20.14,
+   13.05
+  ]
+ },
+ "rows": [
+  {
+   "tool": "turbomace:cuda:fp64",
+   "atoms": 64,
+   "seconds": 0.007914684945717454,
+   "atom_steps_per_s": 8086.234693982314
+  },
+  {
+   "tool": "turbomace:cuda:fp32",
+   "atoms": 64,
+   "seconds": 0.006701267557218671,
+   "atom_steps_per_s": 9550.43198223873
+  },
+  {
+   "tool": "turbomace:cuda:fp64",
+   "atoms": 216,
+   "seconds": 0.019181052688509226,
+   "atom_steps_per_s": 11261.112906978193
+  },
+  {
+   "tool": "turbomace:cuda:fp32",
+   "atoms": 216,
+   "seconds": 0.013996139401569963,
+   "atom_steps_per_s": 15432.827139158891
+  },
+  {
+   "tool": "turbomace:cuda:fp64",
+   "atoms": 512,
+   "seconds": 0.0419026892632246,
+   "atom_steps_per_s": 12218.786168680364
+  },
+  {
+   "tool": "turbomace:cuda:fp32",
+   "atoms": 512,
+   "seconds": 0.02903374331071973,
+   "atom_steps_per_s": 17634.65339348651
+  }
+ ]
+}

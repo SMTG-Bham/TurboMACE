@@ -1,0 +1,54 @@
+{
+ "meta": {
+  "model": "MACE-omol-0-extra-large-1024.model",
+  "head": "omol",
+  "system": "water",
+  "steps": 10,
+  "rounds": 2,
+  "threads": 128,
+  "torch": "2.8.0+cu126",
+  "load": [
+   51.89,
+   29.15,
+   16.88
+  ]
+ },
+ "rows": [
+  {
+   "tool": "turbomace:cuda:fp64",
+   "atoms": 81,
+   "seconds": 0.010991564486175776,
+   "atom_steps_per_s": 7369.287611592935
+  },
+  {
+   "tool": "turbomace:cuda:fp32",
+   "atoms": 81,
+   "seconds": 0.008547538658604026,
+   "atom_steps_per_s": 9476.412243946355
+  },
+  {
+   "tool": "turbomace:cuda:fp64",
+   "atoms": 192,
+   "seconds": 0.020576583687216043,
+   "atom_steps_per_s": 9330.995024178237
+  },
+  {
+   "tool": "turbomace:cuda:fp32",
+   "atoms": 192,
+   "seconds": 0.013745127012953162,
+   "atom_steps_per_s": 13968.586817645455
+  },
+  {
+   "tool": "turbomace:cuda:fp64",
+   "atoms": 648,
+   "seconds": 0.052012287778779864,
+   "atom_steps_per_s": 12458.594452835683
+  },
+  {
+   "tool": "turbomace:cuda:fp32",
+   "atoms": 648,
+   "seconds": 0.041170856449753046,
+   "atom_steps_per_s": 15739.288804711929
+  }
+ ]
+}

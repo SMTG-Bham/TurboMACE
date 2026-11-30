@@ -32,5 +32,52 @@ MACE-OFF23 small (`MACE-OFF23_small.model`, sha256 `73fe8a8eeb30`), periodic wat
 
 - **Per-call overhead dominates the small sizes.** At 64-81 atoms a CUDA call takes about 1.6-4 ms, including
   the host neighbour list (CUDA `compute()` builds it on the GPU from 128 atoms).
-- **Not run here:** MACE-OMOL-0 XL, which is under the Academic Software License and was not downloaded on Phoenix, and
-  mace-torch, whose `torch.set_num_threads(os.cpu_count())` would oversubscribe the job's 8 cores.
+- **Not run here:** mace-torch, whose `torch.set_num_threads(os.cpu_count())` would oversubscribe the job's 8 cores.
+
+## MACE-OMOL-0 extra large (added the same evening, `*-omol0-xl-*`, `qual-omol0-xl-cuda.md`, `run-omol.sh`)
+
+`MACE-omol-0-extra-large-1024.model` (sha256 `9b64b4fd5153`, Academic Software License accepted by Louie Slocombe on
+29 November), on pcg052 (another A100-PCIE-40GB) at `ls_dev` b907f171. Before that commit every fp64 CUDA call that
+asked for forces failed with `NVRTC receiver kernel launch failed: CUDA_ERROR_LAUNCH_OUT_OF_RESOURCES (C 1024, 2 channels
+per thread, 512 threads per block, kernel max 256)` (batch job 22825394: 5 of the 10 qualification cases); b907f171
+compiles such receivers with four channels per thread. CUDA tools only: the CPU speed is in `../checkpoints-cpu-2026-11-29/`
+(quiet M1 Max). The node's 1-minute load was 13-38 from other jobs during the speed runs (`meta.load`), so the small sizes,
+whose time includes the host side of each call, are indicative.
+
+**Qualification** (`TM_QUAL_CHECKPOINT=... -m slow tests/qualification/test_q1_parity.py -k "bond_scan or on_a_foundation"`):
+10 passed, 3 skipped (Metal). Margins in `qual-omol0-xl-cuda.md`; on the 64-atom foundation cell CUDA fp64 is within
+3.7e-11 eV/atom and 1.4e-7 eV/A of mace-torch and 6.6e-11 (relative) of the CPU engine in forces; CUDA fp32 within
+7.7e-8 eV/atom, 4.4e-6 eV/A and 1.8e-7 eV/A^3.
+
+**Accuracy** (`accuracy_cuda.py` = osoulas's `../checkpoints-metal-2026-11-29/accuracy.py` with CUDA engines in place of
+Metal; each engine on mace-torch's own graph; `accuracy-omol0-xl-cuda.*`), largest |dE|/atom (eV) / |dF| (eV/A):
+
+| structure | CUDA fp64 | CUDA fp32 | CPU fp32 (same run) |
+| --- | --- | --- | --- |
+| Si diamond, 64 atoms | 3.7e-11 / 1.4e-7 | 7.7e-8 / 4.4e-6 | 2.8e-7 / 5.2e-6 |
+| ethanol, neutral singlet | 0 / 4.8e-15 | 4.7e-8 / 1.2e-6 | 1.1e-7 / 2.8e-7 |
+| ethanol cation, doublet | 0 / 1.6e-14 | 1.0e-7 / 2.2e-6 | 1.6e-7 / 2.5e-6 |
+| water, 96 atoms | 0 / 1.1e-14 | 3.6e-8 / 2.2e-6 | 1.6e-8 / 9.0e-7 |
+
+The molecule and water rows agree to 1e-14 in fp64, the exact radial MLP's level: the H/C/O spline tables exceed the
+default CUDA budget (as on the CPU and Metal), and the script reuses one engine per precision across the structures.
+
+**Speed** (`speed-omol0-xl-*`, atom-steps/s; Metal fp32 from `../checkpoints-metal-2026-11-29/`):
+
+| system | atoms | CUDA fp64 | CUDA fp32 | Metal fp32 (M1 Max) |
+| --- | ---: | ---: | ---: | ---: |
+| Si diamond | 64 | 8,086 | 9,550 | 2,646 |
+| Si diamond | 216 | 11,261 | 15,433 | 2,876 |
+| Si diamond | 512 | 12,219 | 17,635 | - |
+| water box | 81 | 7,369 | 9,476 | 582 |
+| water box | 192 | 9,331 | 13,969 | 639 |
+| water box | 648 | 12,459 | 15,739 | - |
+
+A separate check (`check_radial_jit.py` in the session notes) found no spline-budget notice for the 81-atom water box on
+CUDA fp64, so the water rows use splines (H and O only); Metal's water rows used the exact radial MLP at its 512 MiB
+default (see that README).
+
+**Open:** the generic CUDA kernels (`TM_JIT=0`) do not run OMOL-0 XL in fp64: `CUDA error: too many resources requested
+for launch`. The generic receiver kernel `k_conv_bwd_recv` uses one thread per channel (1024 threads per block) with
+per-thread shared-memory columns. The default NVRTC path is unaffected; the generic kernels are the fallback when NVRTC
+fails and the `TM_JIT=0` A/B reference.
