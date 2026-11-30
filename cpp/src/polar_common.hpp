@@ -235,6 +235,29 @@ inline std::string singular_cell_error(int64_t system, const bool* p) {
          "); the energy depends on that vacuum length (no 2D Ewald sum)";
 }
 
+// The block layout an lr op reads and writes (#478): nchan spin channels of l = 0..lmax, every block mul copies of its
+// l (lr_feat: the multipoles in, 1 copy, and the features out, one copy per GTO width; lr_energy: the total
+// multipoles, one channel). The ops index the blocks by (channel, l) and the rows by node * (2l + 1) * mul, so a
+// program with another layout would read and write out of bounds: refuse it when the op is added (CPU and CUDA).
+template <class IR>  // turbomace::Irreps (engine.hpp); a template so that this header needs no engine header
+inline void check_lr_irreps(const char* op, const char* attr, const IR& ir, int nchan, int lmax, int mul) {
+  if (lmax < 0 || lmax > 1)
+    throw std::runtime_error(std::string(op) + ": multipoles and field features up to l = 1 are supported, got l = " +
+                             std::to_string(lmax));
+  bool ok = ir.b.size() == size_t(nchan * (lmax + 1));
+  for (size_t i = 0; ok && i < ir.b.size(); ++i) ok = ir.b[i].l == int(i) % (lmax + 1) && ir.b[i].mul == mul;
+  if (ok) return;
+  auto block = [](int m, int l, int p) { return std::to_string(m) + "x" + std::to_string(l) + (p < 0 ? "o" : "e"); };
+  std::string want, got;
+  for (int c = 0; c < nchan; ++c)
+    for (int l = 0; l <= lmax; ++l) want += (want.empty() ? "" : "+") + block(mul, l, l % 2 ? -1 : 1);
+  for (const auto& B : ir.b) got += (got.empty() ? "" : "+") + block(B.mul, B.l, B.p);
+  throw std::runtime_error(std::string(op) + ": " + attr + " is " + (got.empty() ? "empty" : got) + " (" +
+                           std::to_string(ir.b.size()) + (ir.b.size() == 1 ? " block" : " blocks") + "); expected " + want + " (" + std::to_string(nchan) +
+                           " spin channel" + (nchan > 1 ? "s" : "") + " of l = 0.." + std::to_string(lmax) + ", " +
+                           std::to_string(mul) + " cop" + (mul > 1 ? "ies" : "y") + " per block)");
+}
+
 // k-vectors of one cell (rows a_i) in the half space (n1 > 0, or n1 = 0 and n2 > 0, or n1 = n2 = 0 and n3 > 0)
 // with |k| <= kc, appended to k [.,3], k2 and their integer triplets n [.,3]. k = 0 carries no Coulomb energy.
 // p: the system's periodic flags (for the error of a singular cell), or null.
@@ -342,6 +365,10 @@ LrParams read_lr_params(const P& p, int max_widths, const char* too_many) {
   LrParams q;
   q.ld = int(p.i("multipoles_l"));
   q.lf = int(p.i("field_l"));
+  for (int l : {q.ld, q.lf})  // before any array is sized by l (the CUDA constants hold l <= 1)
+    if (l < 0 || l > 1)
+      throw std::runtime_error("polar: multipoles and field features up to l = 1 are supported, got multipoles_l = " +
+                               std::to_string(q.ld) + ", field_l = " + std::to_string(q.lf));
   q.mode = int(p.i("mode"));
   q.kc = p.f("kspace_cutoff");
   q.C = p.f("field_constant");
@@ -359,6 +386,21 @@ LrParams read_lr_params(const P& p, int max_widths, const char* too_many) {
   q.rs_tau = p.reals("rs_tau");
   q.ext = p.reals("ext_matrix");
   q.norms = p.reals("norms");
+  // the ops index these by (l, width) and feature column without bounds (CPU std::vector, CUDA fixed arrays): refuse
+  // a program whose arrays do not have the sizes the exporter writes (#478)
+  const size_t nw = size_t(q.feat.nw), F = nw * size_t((q.lf + 1) * (q.lf + 1));
+  auto need = [](const char* name, const std::vector<double>& v, size_t n, const char* shape) {
+    if (v.size() != n)
+      throw std::runtime_error(std::string("polar: ") + name + " has " + std::to_string(v.size()) + " values; expected " +
+                               std::to_string(n) + " (" + shape + ")");
+  };
+  need("si_feat", q.si_feat, size_t(std::min(q.ld, q.lf) + 1) * nw, "one per l = 0..min(multipoles_l, field_l) and width");
+  need("si_energy", q.si_energy, size_t(q.ld + 1), "one per l = 0..multipoles_l");
+  need("rs_l0", q.rs_l0, nw, "one per width");
+  need("rs_l1", q.rs_l1, nw, "one per width");
+  need("rs_tau", q.rs_tau, nw, "one per width");
+  need("ext_matrix", q.ext, 4 * F, "4 per field feature column");
+  need("norms", q.norms, F, "one per field feature column");
   return q;
 }
 
