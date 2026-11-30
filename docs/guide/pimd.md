@@ -184,7 +184,12 @@ centroid-virial kinetic energy changed by +0.085 ± 0.095 and the potential by �
 molecule (95% intervals), both consistent with zero. The intermolecular RDFs agreed bin by bin after
 a Bonferroni adjustment, and the step was 1.77 times as fast. With four D3 beads the kinetic-energy
 increase, +0.141 ± 0.138 meV per molecule, was again just resolved, at 4.27 times the speed. The
-results are archived in `bench/baselines/pimd-water-contraction-a100-2026-11-27/`.
+results are archived in `bench/baselines/pimd-water-contraction-a100-2026-11-27/`. Eight D3 beads, paired with the same
+full-D3 walkers, gave +0.101 ± 0.100 meV per molecule in K_cv and +1.17 ± 2.13 in the potential, with no RDF bin
+resolved after the Bonferroni adjustment, at 3.18 times the speed
+(`bench/baselines/pimd-water-contraction-a100-2026-11-29/`). From 4 to 16 contracted beads the kinetic energy rises by
+about 0.1 meV per molecule (0.03%), less than a twentieth of the 2.3 meV by which 64 Trotter beads still fall short of
+128 in this box.
 The following command reproduces the fixed-path screen with CPU fp32 MACE-OFF23 small.
 
 ```bash
