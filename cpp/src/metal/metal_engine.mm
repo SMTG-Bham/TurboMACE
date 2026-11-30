@@ -163,6 +163,7 @@ void MetalEngine::release_workspace() {
   E.grad_arena.release();
   E.grad_arena_used = 0;
   E.he.release();
+  E.gemm_scratch.release();
   for (MBuf<float>* m : {&E.dvec, &E.dunit, &E.dgvec, &E.dforces, &E.dvirial}) m->release();
   std::vector<double>().swap(E.g_vec);
   std::vector<float>().swap(E.halo.sendbuf);
@@ -208,7 +209,7 @@ std::map<std::string, int64_t> MetalEngine::memory_report() const {
   m["edge_geometry"] = vb(hg.vec) + vb(hg.r) + vb(hg.unit) + vb(E.g_vec) + vb(E.owned_shifts) + E.dvec.bytes() +
                        E.dunit.bytes() + E.dgvec.bytes();
   m["outputs"] = E.dforces.bytes() + E.dvirial.bytes();
-  int64_t ws = E.he.bytes(), tables = 0;
+  int64_t ws = E.he.bytes() + E.gemm_scratch.bytes(), tables = 0;
   for (const auto& op : E.ops) {
     ws += op->workspace_bytes();
     if (const auto* r = dynamic_cast<const MRadialOp*>(op.get())) tables += r->table_bytes();
@@ -222,6 +223,84 @@ std::map<std::string, int64_t> MetalEngine::memory_report() const {
               vb(E.halo.ghost_rows) + vb(E.halo.send_user) + vb(E.halo.recv_user);
   m["mps_matrices_cached"] = int64_t(E.mps_matrices.size());
   return m;
+}
+
+std::map<std::string, double> MetalEngine::mps_boundary_selftest() {
+  auto& E = *impl;
+  E.flush();
+  std::map<std::string, double> out;
+  // a GEMM the size of the one that failed (#508): [M x K] x [K x N] into a result buffer with a 2 GiB-aligned GPU
+  // address inside it, the 8 MiB below that address inside too
+  const int64_t M = 60000, N = 256, K = 256;
+  const size_t bytes = size_t(M * N) * sizeof(float);
+  MBuf<float> A, B, ref;
+  A.ensure(size_t(M * K));
+  B.ensure(size_t(K * N));
+  ref.ensure(size_t(M * N));
+  for (int64_t i = 0; i < M * K; ++i) A.p()[i] = float((i * 7919) % 1000) / 1000.0f;
+  for (int64_t i = 0; i < K * N; ++i) B.p()[i] = float((i * 104729) % 1000) / 1000.0f - 0.5f;
+  const uint64_t G = MetalEngineImpl::kMpsBoundary;
+  // buffers with a 2 GiB-aligned GPU address inside them, 16 MiB below it and 1 MiB above it inside too: the result
+  // of the GEMMs below, and an input of another one
+  std::vector<id<MTLBuffer>> tried;
+  auto covering = [&]() -> id<MTLBuffer> {
+    for (int t = 0; t < 4 * int(G / bytes) + 16; ++t) {
+      id<MTLBuffer> b = [g_device newBufferWithLength:bytes options:MTLResourceStorageModeShared];
+      if (!b) break;
+      const uint64_t a = [b gpuAddress], nb = (a / G + 1) * G;
+      if (nb >= a + (16u << 20) && nb + (1u << 20) <= a + bytes) return b;
+      tried.push_back(b);
+    }
+    return nil;
+  };
+  id<MTLBuffer> C = covering();
+  id<MTLBuffer> Ain = C ? covering() : nil;
+  tried.clear();
+  out["found"] = C && Ain ? 1.0 : 0.0;
+  if (!C || !Ain) return out;
+  out["boundary_row"] = double((([C gpuAddress] / G + 1) * G - [C gpuAddress]) / (N * sizeof(float)));
+  E.run_1d(E.pso("k_gemm_small"), M * N, L(M), I(N), I(K), F(1.0), F(0.0), at(A), L(K), at(B), L(N), I(0), at(ref),
+           L(N));
+  const int saved = E.gemm_guard;
+  for (int mode : {0, -1, 1}) {  // never, near a boundary (the default), always
+    memset([C contents], 0, bytes);
+    E.gemm_guard = mode;
+    E.gemm_mps(false, false, M, N, K, 1.0f, at(A), K, at(B), N, 0.0f, Slice{C, 0}, N);
+    E.flush();
+    const float* c = static_cast<const float*>([C contents]);
+    int64_t bad = 0;
+    double diff = 0, scale = 0;
+    for (int64_t i = 0; i < M * N; ++i) {
+      if (!std::isfinite(c[i])) ++bad;
+      else diff = std::max(diff, double(std::fabs(c[i] - ref.p()[i])));
+      scale = std::max(scale, double(std::fabs(ref.p()[i])));
+    }
+    const std::string tag = mode == 0 ? "off" : mode == -1 ? "auto" : "always";
+    out["nonfinite_" + tag] = double(bad);
+    out["max_rel_diff_" + tag] = diff / std::max(scale, 1e-30);
+  }
+  {  // an input that covers a boundary, the result away from it (the guard does not move inputs)
+    memcpy([Ain contents], A.p(), bytes);
+    MBuf<float> C2;
+    C2.ensure(size_t(M * N));
+    E.gemm_guard = 0;
+    E.gemm_mps(false, false, M, N, K, 1.0f, Slice{Ain, 0}, K, at(B), N, 0.0f, at(C2), N);
+    E.flush();
+    int64_t bad = 0;
+    double diff = 0, scale = 0;
+    for (int64_t i = 0; i < M * N; ++i) {
+      if (!std::isfinite(C2.p()[i])) ++bad;
+      else diff = std::max(diff, double(std::fabs(C2.p()[i] - ref.p()[i])));
+      scale = std::max(scale, double(std::fabs(ref.p()[i])));
+    }
+    out["nonfinite_input"] = double(bad);
+    out["max_rel_diff_input"] = diff / std::max(scale, 1e-30);
+  }
+  E.gemm_guard = saved;
+  E.mps_matrices.clear();  // they hold the test's buffers
+  E.mps_epoch = -1;
+  E.gemm_scratch.release();
+  return out;
 }
 int64_t MetalEngine::halo_width() const {
   const auto& E = *impl;

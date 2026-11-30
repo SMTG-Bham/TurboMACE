@@ -63,6 +63,7 @@ void bind_metal_engine(nb::module_& m) {
            [](MetalEngine& e, nb::handle ref) { e.set_atom_virial_output_device(buffer_ref(ref)); }, nb::arg("ref").none())
       .def("release_workspace", &MetalEngine::release_workspace, nb::call_guard<nb::gil_scoped_release>())
       .def("memory_report", &MetalEngine::memory_report)
+      .def("_mps_boundary_selftest", &MetalEngine::mps_boundary_selftest, nb::call_guard<nb::gil_scoped_release>())
       .def("add_output", &MetalEngine::add_output, nb::arg("id"))
       .def("value_width", &MetalEngine::value_width, nb::arg("id"))
       .def(

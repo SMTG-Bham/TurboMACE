@@ -1258,6 +1258,10 @@ bool encode_network(MetalEngineImpl& E, int64_t N, int64_t Ne, bool need_grad, b
   E.replay = env_on("TM_METAL_REPLAY");
   E.fast_gemm = env_on("TM_METAL_FAST_GEMM");
   {
+    const char* g = std::getenv("TM_TEST_METAL_GEMM_GUARD");
+    E.gemm_guard = g && *g ? (std::string(g) == "0" ? 0 : 1) : -1;
+  }
+  {
     const char* v = std::getenv("TM_METAL_LIN_FUSED");
     E.lin_fused = v && *v ? (std::string(v) == "0" ? 0 : std::string(v) == "1" ? 1 : -1) : -1;
     const char* vt = std::getenv("TM_METAL_LIN_TILE");
