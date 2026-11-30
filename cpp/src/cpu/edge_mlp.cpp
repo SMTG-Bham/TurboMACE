@@ -129,6 +129,44 @@ struct EdgeMlpOp : Op {
       lin::gemm(&sc, 1, r1 - r0, n, nullptr, C + r0 * n, n, false);
     }
   }
+  // mm, then epi(r0, r1) on each block of rows of C as soon as the block is written (TM_ATT_FUSE): with the packed
+  // kernel, inside each thread's chunk, one lin::gemm call per block of the rows lin::gemm takes at once, so the
+  // block's rows of C (and of A) are still in L2 when epi reads them; with OpenBLAS (base module), after the product,
+  // as a parallel pass over blocks. epi may overwrite the block's rows of A (they are not read again) and must touch
+  // nothing outside its rows. The products are mm's (any row split gives the same bits), epi's arithmetic per row
+  // is the caller's: the same bits as mm and a separate pass.
+  template <class Epi>
+  void mm_epi(size_t j, bool tB, int64_t m, const real* A, real* C, const Epi& epi) const {
+    const int64_t ki = in_width(j), ko = width[j];
+    const int64_t kk = tB ? ko : ki, n = tB ? ki : ko;
+    if (att_gemm() != AttGemm::Kernel) {
+      blas_edges(tB, m, n, kk, A, kk, W[j].data(), ko, C, n);
+      constexpr int64_t rows = 64;
+      const int64_t nblk = (m + rows - 1) / rows;
+      TM_PARALLEL_FOR
+      for (int64_t b = 0; b < nblk; ++b) epi(b * rows, std::min(m, (b + 1) * rows));
+      return;
+    }
+    const lin::Src s{A, kk, (tB ? pk_b : pk_f)[j].data(), kk};
+    // the rows lin::gemm takes per block (kMC, or kMCWide above kWideBytes of packed weights)
+    const int64_t wbytes = kk * lin::n_panels(n) * lin::kPW * int64_t(sizeof(real));
+    const int64_t blk = wbytes > lin::kWideBytes ? lin::kMCWide : lin::kMC;
+    auto chunk = [&](int64_t r0, int64_t r1) {
+      for (int64_t b0 = r0; b0 < r1; b0 += blk) {
+        const int64_t b1 = std::min(r1, b0 + blk);
+        lin::Src sc = s;
+        sc.A = A + b0 * kk;
+        lin::gemm(&sc, 1, b1 - b0, n, nullptr, C + b0 * n, n, false);
+        epi(b0, b1);
+      }
+    };
+    const int64_t nt = tm_max_threads();
+    const int64_t nc = std::max<int64_t>(1, std::min<int64_t>(nt, m / (4 * lin::kMR)));
+    auto cut = [&](int64_t c) { return c == nc ? m : m * c / nc / lin::kMR * lin::kMR; };
+    if (nc == 1) return chunk(0, m);
+    TM_PARALLEL_FOR
+    for (int64_t c = 0; c < nc; ++c) chunk(cut(c), cut(c + 1));
+  }
   std::string name() const override { return "edge_mlp"; }
   void bwd_reads(std::vector<int>&) const override {}  // its own stored activations only
   void declare(Engine& eng) override {
@@ -198,7 +236,130 @@ struct EdgeMlpOp : Op {
   real mask(const Graph& g, int64_t e) const {
     return g.r[e] < r_max ? (basis.apply_cutoff ? real(1) : cut[e]) : real(0);
   }
+  // Fused lean path (#505; TM_ATT_FUSE=0 keeps the separate passes below): every elementwise pass runs as mm_epi's
+  // epilogue on the rows the GEMM has just written, and the forward stores c act'(z) over z, so the backward
+  // evaluates no activation (a SiLU pass over [E, 256] took 70-85% of the time of a 256 x 256 GEMM in fp64, about
+  // 50% in fp32; Ice Lake). Each element takes the same
+  // operations as in the separate passes (act_eval gives the same value and derivative whether or not it also
+  // writes the other): the same bits. Not for the last hidden layer when the cutoff multiplies the output
+  // (apply_cutoff false): its backward also needs c act(z), so it keeps z.
+  static bool fuse() {
+    static const bool on = env_on("TM_ATT_FUSE");
+    return on;
+  }
+  bool keeps_d(size_t j) const { return act[j] >= 0 && !(j + 2 == W.size() && !basis.apply_cutoff); }
+  void forward_fused(Engine& eng, const Graph& g) {
+    const int64_t E = g.E;
+    const size_t L = W.size();
+    const real* A = eng.val(in[1]).data.data();
+    const real* B = eng.val(in[2]).data.data();
+    int64_t maxh = 0;
+    for (size_t j = 0; j + 1 < L; ++j) maxh = std::max(maxh, width[j]);
+    if (int64_t(Hb.size()) < E * maxh) Hb.resize(size_t(E * maxh));
+    Z.resize(L - 1);
+    Hs.clear();
+    real* H = Hb.data();
+    for (size_t j = 0; j + 1 < L; ++j) {
+      const int64_t w = width[j];
+      if (int64_t(Z[j].size()) < E * w) Z[j].resize(size_t(E * w));
+      real* Zj = Z[j].data();
+      const bool first = j == 0, masked = j + 2 == L, kd = keeps_d(j);
+      const int fn = act[j];
+      const real cj = cst[j];
+      // rows [e0, e1) of z (+ A[sender] + B[receiver]) -> h = c act(z) (masked), z -> c act'(z)
+      auto rows = [&, Zj, H, w, first, masked, kd, fn, cj](int64_t e0, int64_t e1) {
+        for (int64_t e = e0; e < e1; ++e) {
+          real* z = Zj + e * w;
+          real* h = H + e * w;
+          if (first) {
+            const real* a = A + int64_t(g.sender[e]) * w;
+            const real* b = B + int64_t(g.receiver[e]) * w;
+            for (int64_t k = 0; k < w; ++k) z[k] += a[k] + b[k];
+          }
+          if (fn >= 0)
+            act_eval(fn, cj, z, h, kd ? z : (real*)nullptr, w);
+          else
+            std::copy(z, z + w, h);
+          if (masked) {
+            const real m = mask(g, e);
+            for (int64_t k = 0; k < w; ++k) h[k] = m * h[k];
+          }
+        }
+      };
+      mm_epi(j, false, E, first ? F.data() : H, Zj, rows);  // layer j > 0 overwrites its input rows in place
+    }
+    mm(L - 1, false, E, H, eng.val(out).data.data());
+  }
+  void backward_fused(Engine& eng, const Graph& g) {
+    const int64_t E = g.E;
+    const size_t L = W.size();
+    real* gr = eng.val(eng.r_id).grad.data();
+    int64_t maxh = 0;
+    for (size_t j = 0; j + 1 < L; ++j) maxh = std::max(maxh, width[j]);
+    if (int64_t(Hb.size()) < E * maxh) Hb.resize(size_t(E * maxh));
+    if (int64_t(Gp.size()) < E * maxh) Gp.resize(size_t(E * maxh));
+    real* G0 = Hb.data();
+    real* G1 = Gp.data();
+    const int64_t wl = width[L - 2];
+    {
+      // P = GR W_out^T (in Gp); G = mask * P * c act'(z) (in Hb); dE/dr += dcut <P, c act(z)> when the cutoff
+      // multiplies the output (the separate pass's code for that term)
+      const int fn = act[L - 2];
+      const real cj = cst[L - 2];
+      const bool ac = basis.apply_cutoff, kd = keeps_d(L - 2);
+      const real* Zl = Z[L - 2].data();
+      const real* P = G1;
+      real* Gl = G0;
+      auto rows = [&, fn, cj, ac, kd, Zl, P, Gl, wl](int64_t e0, int64_t e1) {
+        thread_local std::vector<real> fa, da;
+        for (int64_t e = e0; e < e1; ++e) {
+          const bool on = g.r[e] < r_max;
+          const real m = on ? (ac ? real(1) : cut[e]) : real(0);
+          const real* p = P + e * wl;
+          const real* z = Zl + e * wl;
+          real* gg = Gl + e * wl;
+          const bool need_f = on && !ac;
+          const real* d = z;  // c act'(z) stored by the forward
+          if (fn >= 0 && !kd) {
+            fa.resize(size_t(wl));
+            da.resize(size_t(wl));
+            act_eval(fn, cj, z, need_f && act_simd_enabled() ? fa.data() : nullptr, da.data(), wl);
+            d = da.data();
+          }
+          if (need_f) {
+            real acc = 0;
+            if (fn >= 0 && act_simd_enabled()) {
+              for (int64_t k = 0; k < wl; ++k) acc += p[k] * fa[size_t(k)];
+            } else {
+              for (int64_t k = 0; k < wl; ++k) acc += p[k] * (fn >= 0 ? cj * act_f(fn, z[k]) : z[k]);
+            }
+            gr[e] += dcut[e] * acc;
+          }
+          for (int64_t k = 0; k < wl; ++k) {
+            real v = m * p[k];
+            if (fn >= 0) v *= d[k];
+            gg[k] = v;
+          }
+        }
+      };
+      mm_epi(L - 1, true, E, eng.val(out).grad.data(), G1, rows);
+    }
+    for (size_t j = L - 2; j > 0; --j) {
+      const int64_t wp = width[j - 1];
+      const real* D = act[j - 1] >= 0 ? Z[j - 1].data() : nullptr;  // c act'(z), keeps_d(j - 1)
+      real* Gn = G1;
+      auto rows = [D, Gn, wp](int64_t e0, int64_t e1) {
+        if (D)
+          for (int64_t i = e0 * wp; i < e1 * wp; ++i) Gn[i] *= D[i];
+      };
+      mm_epi(j, true, E, G0, G1, rows);
+      std::swap(G0, G1);
+    }
+    backward_tail(eng, g, G0, gF, true);
+  }
+
   void forward_lean(Engine& eng, const Graph& g) {
+    if (fuse()) return forward_fused(eng, g);
     const int64_t E = g.E;
     const size_t L = W.size();
     const real* A = eng.val(in[1]).data.data();
@@ -240,6 +401,7 @@ struct EdgeMlpOp : Op {
     mm(L - 1, false, E, Hb.data(), eng.val(out).data.data());
   }
   void backward_lean(Engine& eng, const Graph& g) {
+    if (fuse()) return backward_fused(eng, g);
     const int64_t E = g.E;
     const size_t L = W.size();
     real* gr = eng.val(eng.r_id).grad.data();
@@ -305,14 +467,23 @@ struct EdgeMlpOp : Op {
     backward_tail(eng, g, G0, gF);
   }
   // from G = dE/dz1 [E, H0]: dE/dr through the basis, dE/dA (senders), dE/dB (receivers)
-  void backward_tail(Engine& eng, const Graph& g, const real* Gz, std::vector<real>& grad_basis) {
+  void backward_tail(Engine& eng, const Graph& g, const real* Gz, std::vector<real>& grad_basis, bool fused = false) {
     const int64_t E = g.E, N = g.N;
     real* gr = eng.val(eng.r_id).grad.data();
     const int64_t H0 = width[0];
     if (int64_t(grad_basis.size()) < E * nb) grad_basis.resize(size_t(E * nb));
-    mm(0, true, E, Gz, grad_basis.data());
-    TM_PARALLEL_FOR
-    for (int64_t e = 0; e < E; ++e) gr[e] += dot8(grad_basis.data() + e * nb, dF.data() + e * nb, nb);
+    if (fused) {
+      const real* gb = grad_basis.data();
+      const real* df = dF.data();
+      const int64_t nbb = nb;
+      mm_epi(0, true, E, Gz, grad_basis.data(), [gr, gb, df, nbb](int64_t e0, int64_t e1) {
+        for (int64_t e = e0; e < e1; ++e) gr[e] += dot8(gb + e * nbb, df + e * nbb, nbb);
+      });
+    } else {
+      mm(0, true, E, Gz, grad_basis.data());
+      TM_PARALLEL_FOR
+      for (int64_t e = 0; e < E; ++e) gr[e] += dot8(grad_basis.data() + e * nb, dF.data() + e * nb, nb);
+    }
     Value& Av = eng.val(in[1]);
     Value& Bv = eng.val(in[2]);
     if (Av.needs_grad) {
