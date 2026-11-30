@@ -365,7 +365,7 @@ two-rank tests it gave the same trajectory as the gathered exchange to the last 
 on two A100 with NCCL one `N x 3` float64 all-reduce takes 0.12 ms at 3000 atoms and 0.42 ms at a million, and
 with 8 constrained atoms in 31929 the step took 73.4 ms sparse against 73.7 ms gathered; the time of a constraint
 call is the bond solver's own fixed cost (about 5 ms per call with SHAKE/RATTLE), not the exchange
-(`bench/domain/constraints_dd.py`, `allreduce_rows.py`, #514). With `DistributedAtoms` input, the structure the
+([`constraints_dd.py`, `allreduce_rows.py`](https://github.com/SMTG-Bham/TurboMACE-data-store/tree/main/archive/bench-retired-2026-11/bench/domain), #514). With `DistributedAtoms` input, the structure the
 constraints bind to (numbers, masses, positions, cell) is gathered from the ranks once at the start (#430); the
 default `"auto"` finds no ASE constraints there, so pass them explicitly.
 

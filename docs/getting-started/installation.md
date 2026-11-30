@@ -53,8 +53,8 @@ failed Metal or HIP device enumeration, or a failed smoke test on a visible devi
 `--no-smoke` still probes the installed runtimes and devices. The wheel installation test runs
 `turbomace doctor --require-smoke` so that missing bundled test data fails the build. Both evaluations
 of the bundled model must return a finite energy per structure and three finite force components per atom.
-`turbomace bench --device auto` selects Metal when a device is visible and the requested precision is fp32.
-`turbomace bench MODEL.tmace` times the engine on a SrTiO3
+`turbomace bench engine --device auto` selects Metal when a device is visible and the requested precision is fp32.
+`turbomace bench engine MODEL.tmace` times the engine on a SrTiO3
 supercell with a model you give it (`--cells 4` is 320 atoms; use MACE-OMAT-0 medium for numbers comparable with
 {doc}`../performance`); it downloads nothing. Add `--reference MODEL.model` to compare the timed outputs with
 the corresponding trusted local mace-torch checkpoint (requires the `export` and `ase` extras). The reference

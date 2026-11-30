@@ -2,6 +2,17 @@
 
 Unreleased updates:
 
+- `turbomace bench <name>` runs every benchmark of a source checkout by name: `turbomace bench --list` lists 19 speed
+  benchmarks, 7 physics studies and 3 tools, and `turbomace bench <name> --help` shows that driver's own options. Several
+  drivers share a name with a selector flag (`md --sweep`, `relax --sweep`, `dispersion --host`, `polar --outputs|--cpu`,
+  `phonons --sweep`, `pimd --multi-gpu|--dispersion`, `domain --capacity|--check`, `pimd-adiabatic --cost`), `suite` takes
+  config names (`turbomace bench suite run --config cpu`) and `suite hip`, and `smoke` is the five-case pipeline check.
+  The registry is `python/turbomace_doctor/benchmarks.py`; `python -m bench.<module>` still works. **Breaking:** the
+  engine timing is now `turbomace bench engine MODEL.tmace` (the bare `turbomace bench MODEL.tmace` exits with a hint).
+  Retired from `bench/`: the ad hoc `bench_cpu.py`, `bench_gpu.py`, `bench_torchsim.py` and `scripts/cluster/bench.slurm`
+  (the suite configs cover them), and, archived in TurboMACE-data-store under `archive/bench-retired-2026-11/`, the answered
+  `diagnose_compute.py`/`diagnose_relax_gap.py` (`relax_gpu.slurm` no longer runs it), the plan-2026-11 `drv.py`,
+  `kernels.py`, `compete_drv.py` and `sx_extract.sh`, and the Sulis domain-decomposition probes, plots and Slurm scripts.
 - Benchmark results, measurement records, `archive/` and `bench/paper_figs/` (1,513 files, about 40 MB) moved to
   [TurboMACE-data-store](https://github.com/SMTG-Bham/TurboMACE-data-store) at the same paths, copied byte for byte
   from main `21a1165f`. Every `bench/baselines/...` or `archive/...` path in this changelog and in code comments now

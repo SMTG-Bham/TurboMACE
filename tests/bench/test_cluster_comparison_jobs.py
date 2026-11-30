@@ -82,7 +82,7 @@ def test_repeats_start_fresh_drivers_after_one_setup(cluster, tmp_path, script, 
     stages = [call["stage"] for call in invocations]
     assert stages.count("fetch") == 2 and stages.count("pytest") == 1
     if script == "relax_gpu.slurm":
-        assert stages.count("diagnose") == 1 and (tmp_path / "setup.log").read_text() == "build\n"
+        assert "diagnose" not in stages and (tmp_path / "setup.log").read_text() == "build\n"
     results = tmp_path / "bench" / "results"
     directories = sorted(results.iterdir())
     assert len(directories) == workloads

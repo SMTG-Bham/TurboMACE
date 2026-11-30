@@ -1,0 +1,178 @@
+"""``turbomace bench <name>``: one command for the benchmarks of a TurboMACE source checkout.
+
+The registry below is static data: listing it imports neither ``turbomace`` nor the ``bench`` package. ``engine`` is
+built in (it works from a wheel); every other name runs a module of the checkout's ``bench/`` package in this
+process, as ``python -m <module>`` would, with the arguments after the name (``turbomace bench md --help`` shows the
+driver's own options). Some names fold several drivers together: a selector flag (``--sweep``, ``--host``, ...) picks
+the driver and is not passed on.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+from importlib.util import find_spec
+from pathlib import Path
+from typing import Dict, List, NamedTuple, Optional, Tuple
+
+SPEED, STUDY, TOOL = "speed", "study", "tool"
+
+
+class Benchmark(NamedTuple):
+    module: str                                  # bench module run as __main__ ("" for the built-in engine)
+    kind: str                                    # SPEED, STUDY or TOOL
+    help: str
+    variants: Tuple[Tuple[str, str, str], ...] = ()  # (selector flag, module, what it selects)
+    needs: str = ""                              # devices or packages beyond TurboMACE
+
+
+BENCHMARKS: Dict[str, Benchmark] = {
+    # ---- speed
+    "engine": Benchmark("", SPEED, "engine time per call on a SrTiO3 supercell, with an optional parity check against mace-torch (works from a wheel)"),
+    "suite": Benchmark("bench.suite", SPEED, "the reproducible case matrix: 'suite run --config cpu|cuda|metal|smoke|...', 'suite compare BASE CAND' (3% gate), 'suite hip ...' (HIP host-array matrix)"),
+    "smoke": Benchmark("bench.suite", SPEED, "five quick cases: is the benchmark pipeline working (suite run --config smoke)"),
+    "cpu-gate": Benchmark("bench.cpu_gate", SPEED, "controlled CPU gate: a base build against a candidate build, interleaved", needs="two builds (scripts/cluster/cpu_gate.slurm)"),
+    "serial": Benchmark("bench.compare_serial", SPEED, "speed-up over serial mace-torch: mace-torch, symmetrix-xl and TurboMACE on the same weights", needs="mace-torch; symmetrix optional"),
+    "batched": Benchmark("bench.compare_batched", SPEED, "batching: mace-torch through torch-sim against TurboMACE over cell and batch sizes", needs="mace-torch, torch-sim"),
+    "md": Benchmark("bench.compare_md", SPEED, "MD: turbomace.md against torch-sim and ASE",
+                    (("--sweep", "bench.sweep_md", "speed against structure size"),), needs="torch-sim, mace-torch for its rows"),
+    "relax": Benchmark("bench.compare_relax", SPEED, "relaxation: turbomace.relax against torch-sim's optimize",
+                       (("--sweep", "bench.sweep_relax", "speed against structure size"),), needs="torch-sim, mace-torch for its rows"),
+    "neighbors": Benchmark("bench.bench_neighbors", SPEED, "neighbour lists: TurboMACE's CUDA list against torch-sim's alchemiops cell list", needs="CUDA, torch-sim"),
+    "dispersion": Benchmark("bench.bench_dispersion", SPEED, "MACE + D3/D4: host against resident composition",
+                            (("--host", "bench.dispersion_cpu", "host D3/D4 timings beside the MACE CPU step"),)),
+    "memory": Benchmark("bench.memory_breakdown", SPEED, "CUDA engine memory by buffer, per atom and per edge", needs="CUDA"),
+    "multi-gpu": Benchmark("bench.multi_gpu", SPEED, "turbomace.MultiGPU against one GPU on mixed-size cells", needs="2+ CUDA GPUs"),
+    "capacity": Benchmark("bench.plan.capacity", SPEED, "the largest system a package completes on one device (bisection over fresh processes)", needs="the cluster environments of scripts/cluster/envs"),
+    "polar": Benchmark("bench.polar", SPEED, "MACE-POLAR: TurboMACE against mace-torch on NaCl cells and water clusters",
+                       (("--outputs", "bench.polar_outputs", "cost of the charge/dipole/spin outputs and per-op times (CUDA)"),
+                        ("--cpu", "bench.polar_cpu", "one fresh-process MACE-POLAR-1-S CPU full call")), needs="mace-torch with polar support"),
+    "phonons": Benchmark("bench.phonon_frontends", SPEED, "finite-displacement phonons: native batches against serial ASE",
+                         (("--sweep", "bench.phonon_sweep", "fp32 error against an fp64 exact-radial reference over supercells"),)),
+    "pimd": Benchmark("bench.pimd", SPEED, "path-integral MD: step time, its stages, throughput and memory",
+                      (("--multi-gpu", "bench.pimd_multi_gpu", "walkers on one GPU against a MultiGPU pool"),
+                       ("--dispersion", "bench.pimd_dispersion", "share of a PIMD step spent in D3/D4"))),
+    "pimd-ipi": Benchmark("bench.pimd_ipi", SPEED, "i-PI served by turbomace-ipi clients against turbomace.pimd", needs="i-PI"),
+    "qtb": Benchmark("bench.qtb_water", SPEED, "classical MD, QTB and adaptive QTB on liquid water, optionally against PIMD"),
+    "domain": Benchmark("bench.domain.dd", SPEED, "MD over domains (NCCL, one rank per GPU); launch every rank with srun or torchrun",
+                        (("--capacity", "bench.domain.cap_dd", "largest system per memory mode"),
+                         ("--check", "bench.domain.check_energies", "energies of one structure agree on every GPU count")),
+                        needs="several CUDA GPUs, NCCL"),
+    # ---- physics studies (accuracy, not speed)
+    "qtb-anharmonic": Benchmark("bench.qtb_anharmonic", STUDY, "QTB leakage in a resonant anharmonic two-atom trap (#532)"),
+    "qt-gle-water": Benchmark("bench.qt_gle_water", STUDY, "single-bead GLE quantum thermostat against path-integral water (#135)"),
+    "gle-harmonic": Benchmark("bench.pimd_gle_harmonic", STUDY, "exact finite-timestep harmonic check of a GLE4MD/i-PI thermostat XML"),
+    "pimd-adiabatic": Benchmark("bench.pimd_adiabatic_anharmonic", STUDY, "two-bead anharmonic centroid spectra against the adiabatic limit (#539)",
+                                (("--cost", "bench.pimd_adiabatic_cost", "harmonic timestep and force-count study for Te-PIGS"),)),
+    "pimd-exchange": Benchmark("bench.pimd_exchange", STUDY, "MBAR barrier precision at matched force cost (#526)"),
+    "suzuki-chin": Benchmark("bench.pimd_sc_displacement", STUDY, "Suzuki-Chin odd-bead force error against displacement (#529)"),
+    "md-thermostat": Benchmark("bench.diagnose_md_thermostat", STUDY, "where a mean temperature away from the target comes from"),
+    # ---- tools
+    "report": Benchmark("bench.report", TOOL, "regenerate the benchmark tables and plots of the docs from archived result sets"),
+    "stats": Benchmark("bench.repeat_stats", TOOL, "median and spread of independent repeats of one comparison"),
+    "piglet-xml": Benchmark("bench.piglet_xml", TOOL, "write a PIGLET or quantum-thermostat i-PI section from the GLE4MD library"),
+}
+
+# bench modules that are shared code, not commands (the registry test classifies every bench/**/*.py)
+LIBRARIES = frozenset({"bench", "bench.compare_common", "bench.md_common", "bench.structures", "bench.plan",
+                       "bench.plan.common", "bench.plan.records", "bench.plan.probe", "bench.plan.compete_report",
+                       "bench.pimd_exchange_gate", "bench.domain.collect"})
+SUITE_HIP = "bench.hip"
+
+
+def modules() -> List[str]:
+    """Every bench module the registry runs."""
+    out = [b.module for b in BENCHMARKS.values() if b.module] + [SUITE_HIP]
+    return sorted({*out, *(m for b in BENCHMARKS.values() for _, m, _ in b.variants)})
+
+
+def listing() -> str:
+    lines = ["usage: turbomace bench <name> [options]   (turbomace bench <name> --help: that benchmark's options)", ""]
+    titles = {SPEED: "Speed benchmarks", STUDY: "Physics studies (accuracy, not speed)", TOOL: "Tools"}
+    for kind in (SPEED, STUDY, TOOL):
+        lines.append(titles[kind] + ":")
+        for name, b in BENCHMARKS.items():
+            if b.kind != kind:
+                continue
+            lines.append(f"  {name:15s} {b.help}")
+            for flag, _, what in b.variants:
+                lines.append(f"  {'':15s}   {flag}: {what}")
+            if b.needs:
+                lines.append(f"  {'':15s}   needs: {b.needs}")
+        lines.append("")
+    lines.append("Every name except engine runs from a TurboMACE source checkout (its bench/ package); the checkout is the one\n"
+                 "the installed turbomace comes from, or TURBOMACE_BENCH_ROOT. Results go where each benchmark's --output says.")
+    return "\n".join(lines)
+
+
+def find_checkout() -> Optional[Path]:
+    """The source checkout whose ``bench/`` to run: TURBOMACE_BENCH_ROOT, else the one the installed turbomace comes
+    from (an editable install), else the current directory. Found without importing turbomace."""
+    candidates = []
+    if os.environ.get("TURBOMACE_BENCH_ROOT"):
+        candidates.append(Path(os.environ["TURBOMACE_BENCH_ROOT"]))
+    try:
+        spec = find_spec("turbomace")
+    except (ImportError, ValueError):
+        spec = None
+    if spec is not None and spec.origin:
+        candidates.append(Path(spec.origin).resolve().parents[2])  # <root>/python/turbomace/__init__.py
+    candidates.append(Path.cwd())
+    for root in candidates:
+        if (root / "bench" / "suite.py").is_file() and (root / "python" / "turbomace").is_dir():
+            return root.resolve()
+    return None
+
+
+def resolve(name: str, args: List[str], root: Path) -> Tuple[str, List[str]]:
+    """The module to run and its arguments, after the selector flags and name-specific shortcuts."""
+    b = BENCHMARKS[name]
+    module, rest = b.module, list(args)
+    for flag, target, _ in b.variants:
+        if flag in rest:
+            rest.remove(flag)
+            module = target
+            break
+    if name == "smoke":
+        rest = ["run", "--config", str(root / "bench" / "configs" / "smoke.json"), *rest]
+        if "--output" not in rest:
+            rest += ["--output", str(root / "bench" / "results" / "smoke.json")]
+    elif name == "suite":
+        if rest[:1] == ["hip"]:
+            return SUITE_HIP, rest[1:]
+        if "--config" in rest:  # a config name (cpu, cuda, ...) stands for bench/configs/<name>.json
+            i = rest.index("--config") + 1
+            if i < len(rest) and not os.path.exists(rest[i]):
+                named = root / "bench" / "configs" / f"{rest[i]}.json"
+                if named.is_file():
+                    rest[i] = str(named)
+    return module, rest
+
+
+def run(name: str, args: List[str]) -> int:
+    import runpy
+
+    root = find_checkout()
+    if root is None:
+        sys.stderr.write(f"turbomace bench {name}: needs a TurboMACE source checkout (its bench/ package); this "
+                         "turbomace is not an editable install of one. Run it inside a checkout, or set "
+                         "TURBOMACE_BENCH_ROOT to one. 'turbomace bench engine MODEL.tmace' works without.\n")
+        return 2
+    module, rest = resolve(name, args, root)
+    if name == "smoke":
+        os.makedirs(root / "bench" / "results", exist_ok=True)
+    sys.stderr.write(f"turbomace bench {name}: {module} from {root}\n")
+    sys.path.insert(0, str(root))
+    spec = find_spec(module)
+    sys.argv = [spec.origin if spec is not None and spec.origin else module, *rest]
+    try:
+        runpy.run_module(module, run_name="__main__", alter_sys=True)
+    except SystemExit as exc:
+        code = exc.code
+        if code is None:
+            return 0
+        if isinstance(code, int):
+            return code
+        sys.stderr.write(f"{code}\n")
+        return 1
+    return 0
