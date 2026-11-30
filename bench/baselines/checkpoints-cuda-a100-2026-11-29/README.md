@@ -77,7 +77,8 @@ A separate check (`check_radial_jit.py` in the session notes) found no spline-bu
 CUDA fp64, so the water rows use splines (H and O only); Metal's water rows used the exact radial MLP at its 512 MiB
 default (see that README).
 
-**Open:** the generic CUDA kernels (`TM_JIT=0`) do not run OMOL-0 XL in fp64: `CUDA error: too many resources requested
-for launch`. The generic receiver kernel `k_conv_bwd_recv` uses one thread per channel (1024 threads per block) with
-per-thread shared-memory columns. The default NVRTC path is unaffected; the generic kernels are the fallback when NVRTC
-fails and the `TM_JIT=0` A/B reference.
+**Open:** the generic CUDA kernels (`TM_JIT=0`) cannot run a 1024-channel model in either precision: `CUDA error: too many
+resources requested for launch`. On a synthetic `1024x0e+1024x1o` model, `TM_DEBUG=1` reports the generic receiver
+`k_conv_bwd_recv` at 1024 threads per block (one per channel) with 73,984 bytes of per-thread shared-memory columns and 0
+blocks per SM, in fp64 and fp32; 512 channels run (36,992 bytes, 1 block per SM). The default NVRTC path is unaffected; the
+generic kernels are the fallback when NVRTC fails and the `TM_JIT=0` A/B reference.
