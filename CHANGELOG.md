@@ -6,6 +6,11 @@ Unreleased updates:
   added: two spin channels of l = 0..l_max, one copy per block for the multipoles and one per GTO width for the
   features (`lr_energy`: one channel). A program with another layout raised no error and read and wrote out of
   bounds (#478); it now gets a `RuntimeError` naming the layout found and the one expected.
+- The CUDA `lr_feat` and `lr_energy` ops check the same irreps layout (the check now lives in `polar_common.hpp`).
+  The polar parameter reader shared by CPU and CUDA refuses `multipoles_l` or `field_l` above 1 before reading
+  anything sized by l, and parameter arrays of other sizes than the exporter writes (`si_feat`, `si_energy`, `rs_l0`,
+  `rs_l1`, `rs_tau`, `ext_matrix`, `norms`). The ops index them without bounds checks, and the CUDA constants are
+  fixed arrays (#478). CUDA is checked with clang only (no nvcc here).
 - Metal: no more NaN from large MPS GEMM results near 2 GiB-aligned GPU addresses (#508). On macOS 27.2 (M1 Max),
   `MPSMatrixMultiplication` writes NaN into about 4 MiB of a large result (58 MiB and more in our tests) in the 8 MiB
   below such an address when the result covers it, whatever the inputs; reproduced outside TurboMACE. A 1728-atom
