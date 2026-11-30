@@ -173,8 +173,10 @@ their magnitudes in fp64 and 1.2e-5 in fp32 on the synthetic models (CPU and CUD
 1e-15 e and 1e-14 e Å in fp64, 4e-7 e and 1e-6 e Å in fp32. Metal (fp32, spline radial; its polar ops run on
 the host in float64 like the other engines') agrees with the CPU fp32 engine on the same graph to the fp32
 targets and on the synthetic models with mace-torch to about 9e-6 of the energy per atom, 3e-5 of the largest
-force and 9e-6 of the charges (relative to the magnitudes), as the CPU fp32 engine does (3e-6, 2e-5 and 8e-6);
-MACE-POLAR-1-S has not been run on Metal.
+force and 9e-6 of the charges (relative to the magnitudes), as the CPU fp32 engine does (3e-6, 2e-5 and 8e-6).
+On MACE-POLAR-1-S (#478, M1 Max) Metal agrees with mace-torch fp64 to 3.4e-7 eV/atom, 6.6e-6 eV/Å, 6e-8 eV/Å³,
+7e-7 e and 8e-6 e Å, as the CPU fp32 engine does on the same structures (3.4e-7 eV/atom, 6.6e-6 eV/Å, 4e-7 e and
+5e-6 e Å); `test_mace_polar_1` checks it under the CPU fp32 limits.
 
 The 13 November PR #193 integration check exposed CPU fp32 rounding amplified by charge normalization,
 including a 2.0814e-5 eV/atom error against the 2e-5 limit and differences between single and batched evaluation.
