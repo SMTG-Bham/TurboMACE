@@ -108,5 +108,5 @@ At 16 beads Suzuki–Chin misses by 0.1 meV on the potential and has a resolved 
 meV/molecule (1.1%); TI-reweighted Trotter misses on the kinetic energy at 16 and the potential at 32 beads, and its
 weights are already uneven here (effective sample fractions 0.09-0.10, below the 0.1 at which TurboMACE warns that
 the reweighted mean and error are unreliable). For a 5 meV/molecule target in a system like this, use Eco at
-32 beads. Suzuki–Chin is the cheapest scheme without weights only for a tolerance of about 5-6 meV/molecule at
-16 beads; its statistics do not depend on system size, so it keeps that role where TI weights collapse.
+32 beads. Suzuki–Chin wins in none of the measured cases: at 32 beads it costs twice Eco's time for a larger bound, and
+at 16 beads it costs about as much as Eco at 32 (395 against 413 s, from runs on different nodes) for twice the bound.
