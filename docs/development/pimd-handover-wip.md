@@ -77,5 +77,5 @@ projection and measured the fixed-cell pressure cost on an RTX 4080 SUPER.
 | [#533](https://github.com/SMTG-Bham/TurboMACE/issues/533) | PIMD: harmonically mapped averaging estimators for crystals (energy and heat capacity) |
 | [#536](https://github.com/SMTG-Bham/TurboMACE/issues/536) | PIMD: kinetic isotope effects by mass perturbation of umbrella windows (29 November: umbrella 5.48 ± 0.11 at 64 beads matches constrained 5.5 ± 0.15) |
 | [#537](https://github.com/SMTG-Bham/TurboMACE/issues/537) | Vibrations: stochastic self-consistent harmonic approximation (SSCHA) (29 November: SSCHA vs pimd + TI vs exact on the quartic crystal) |
-| [#529](https://github.com/SMTG-Bham/TurboMACE/issues/529) | PIMD: Suzuki-Chin fourth-order path integrals (29 November: 128-bead reference; TI-reweighted Trotter recommended at 32 waters, Suzuki–Chin where TI weights collapse) |
+| [#529](https://github.com/SMTG-Bham/TurboMACE/issues/529) | PIMD: Suzuki-Chin fourth-order path integrals (29 November: against a 128-bead reference only Eco and Suzuki–Chin at 32 beads pass 5 meV/molecule, Eco at half the cost; Suzuki–Chin is cheapest without weights at 5-6 meV, 16 beads) |
 | [#539](https://github.com/SMTG-Bham/TurboMACE/issues/539) | PIMD spectra: on-the-fly elevated-temperature centroid dynamics (not planned: stopped at its cost decision, A100 7–13× corrected MD) |

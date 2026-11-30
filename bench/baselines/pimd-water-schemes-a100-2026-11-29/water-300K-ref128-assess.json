@@ -81,6 +81,70 @@
         }
       },
       "within_tolerance": false
+    },
+    {
+      "scheme": "trotter",
+      "beads": 32,
+      "wall_s": 406.17123979795724,
+      "difference_meV_per_molecule": {
+        "potential": {
+          "mean": -5.014674191828817,
+          "sem": 1.2865605187178581
+        },
+        "kinetic_cv": {
+          "mean": -8.010540552903478,
+          "sem": 0.3438136251545287
+        }
+      },
+      "within_tolerance": false
+    },
+    {
+      "scheme": "trotter-ti",
+      "beads": 32,
+      "wall_s": 406.17123979795724,
+      "difference_meV_per_molecule": {
+        "potential": {
+          "mean": 3.3821579094510525,
+          "sem": 1.2989577674549613
+        },
+        "kinetic_cv": {
+          "mean": 0.6091491640909226,
+          "sem": 0.6856497350277179
+        }
+      },
+      "within_tolerance": false
+    },
+    {
+      "scheme": "eco",
+      "beads": 32,
+      "wall_s": 412.5975900311023,
+      "difference_meV_per_molecule": {
+        "potential": {
+          "mean": -0.135335061699152,
+          "sem": 1.2399180813300061
+        },
+        "kinetic_cv": {
+          "mean": -0.6809575506791816,
+          "sem": 0.3348914650640626
+        }
+      },
+      "within_tolerance": true
+    },
+    {
+      "scheme": "suzuki-chin",
+      "beads": 32,
+      "wall_s": 782.9739799252711,
+      "difference_meV_per_molecule": {
+        "potential": {
+          "mean": -1.1634057271294296,
+          "sem": 1.2167615694084242
+        },
+        "kinetic_cv": {
+          "mean": 0.14710336687738845,
+          "sem": 0.34525264989591786
+        }
+      },
+      "within_tolerance": true
     }
   ],
   "fastest_measured": null

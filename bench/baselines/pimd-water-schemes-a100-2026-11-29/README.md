@@ -8,7 +8,7 @@ fixed in each script's header before the run.
 
 | Files | Script | What |
 | --- | --- | --- |
-| `water-300K-ref128.*` | `sc529.sbatch` (job 22825686) | 16 walkers x 3 ps at 0.25 fs; Trotter, TI-reweighted Trotter, Eco and Suzuki-Chin at 16 beads against a **128-bead** Trotter reference, with a 64-bead check. `-assess.json` is `--assess --energy-tolerance 5` |
+| `water-300K-ref128.*` | `sc529.sbatch` (job 22825686), then the same command with `--beads 16 32` in job 22825626 | 16 walkers x 3 ps at 0.25 fs; Trotter, TI-reweighted Trotter, Eco and Suzuki-Chin at 16 and 32 beads against a **128-bead** Trotter reference, with a 64-bead check. `-assess.json` is `--assess --energy-tolerance 5` |
 | `water-piglet-{8,12}-300K.*` | `piglet.sbatch` (job 22825685) | 8 walkers x 3 ps at 0.1 fs; GLE4MD `pigle-{8,12}_20_8_t` PIGLET fits (centroid `kh_8-4`, 4000 cm^-1) against 64-bead Trotter |
 | `water-eco-w{3500,4500}-300K.*` | `eco-cutoff.sh` (interactive job 22825626) | 8 walkers x 3 ps at 0.25 fs; Eco at 16 beads with `omega_max` 3500 and 4500 cm^-1 against 64-bead Trotter (4000 is in the 27 November set) |
 
@@ -28,7 +28,9 @@ Results (meV/molecule):
   | Eco | −7.9 ± 1.2 | −7.4 ± 0.3 |
   | Suzuki-Chin | −2.8 ± 1.2 | −4.0 ± 0.4 |
 
-  None passes 5 meV with two standard errors in both energies, and neither does the 64-bead check.
+  None passes 5 meV with two standard errors in both energies, and neither does the 64-bead check (bound 5.2).
+- **32 beads vs 128:** Trotter −5.0 ± 1.3 / −8.0 ± 0.3, TI-reweighted +3.4 ± 1.3 / +0.6 ± 0.7, Eco −0.1 ± 1.2 / −0.7 ± 0.3
+  (bound 2.6, 413 s), Suzuki-Chin −1.2 ± 1.2 / +0.2 ± 0.4 (bound 3.6, 783 s): only Eco and Suzuki-Chin pass 5 meV.
 - **PIGLET vs 64 beads:**
 
   | Beads | ΔV | ΔK_cv |
