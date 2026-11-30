@@ -118,7 +118,7 @@ def test_sweep_md_runs_sizes_and_variants(tmp_path):
 
 
 def test_published_benchmark_tables_match_the_archived_results():
-    """README and docs tables are generated from bench/baselines by bench/report.py, never edited by hand."""
+    """README and docs tables are generated from tests/fixtures/benchmarks by bench/report.py, never edited by hand."""
     from bench import report
 
     assert report.main(["--check"]) == 0

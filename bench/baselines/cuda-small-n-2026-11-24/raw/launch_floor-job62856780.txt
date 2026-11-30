@@ -1,9 +1,0 @@
-device NVIDIA A100-SXM4-80GB, 108 SMs
-blocks   32 threads 128: graph 1.51 us per kernel boundary, cooperative 1.50 us per grid sync (whole coop call 121.5 us, no-sync body 4.4 us); K = 78 bound 0.9 us per call
-blocks   32 threads 256: graph 1.50 us per kernel boundary, cooperative 1.50 us per grid sync (whole coop call 121.6 us, no-sync body 4.4 us); K = 78 bound -0.0 us per call
-blocks   64 threads 128: graph 1.56 us per kernel boundary, cooperative 1.57 us per grid sync (whole coop call 127.6 us, no-sync body 5.4 us); K = 78 bound -0.8 us per call
-blocks   64 threads 256: graph 1.55 us per kernel boundary, cooperative 1.57 us per grid sync (whole coop call 127.6 us, no-sync body 5.4 us); K = 78 bound -1.5 us per call
-blocks  108 threads 128: graph 1.62 us per kernel boundary, cooperative 1.47 us per grid sync (whole coop call 119.3 us, no-sync body 4.9 us); K = 78 bound 12.0 us per call
-blocks  108 threads 256: graph 1.45 us per kernel boundary, cooperative 1.43 us per grid sync (whole coop call 116.8 us, no-sync body 4.9 us); K = 78 bound 1.5 us per call
-blocks  216 threads 128: graph 1.63 us per kernel boundary, cooperative 1.71 us per grid sync (whole coop call 141.1 us, no-sync body 7.8 us); K = 78 bound -6.0 us per call
-blocks  216 threads 256: graph 1.62 us per kernel boundary, cooperative 1.71 us per grid sync (whole coop call 141.0 us, no-sync body 7.8 us); K = 78 bound -6.8 us per call

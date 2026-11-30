@@ -1,8 +1,0 @@
-{
-  "original_build": "original-build-cpu",
-  "candidate_build": "dev-OFF-OFF-1c60ae8df7a1",
-  "original_commands": 110,
-  "candidate_commands": 110,
-  "normalization": "source root, build root and shared repo dependency root only",
-  "differences": []
-}

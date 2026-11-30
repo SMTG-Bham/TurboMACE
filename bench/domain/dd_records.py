@@ -11,7 +11,7 @@ import re
 import statistics as st
 from pathlib import Path
 
-DEFAULT = Path(__file__).resolve().parents[1] / "baselines" / "sulis-dd-2026-11" / "records.jsonl"
+DEFAULT = Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "benchmarks" / "sulis-dd-2026-11" / "records.jsonl"
 
 
 def load(path=DEFAULT):

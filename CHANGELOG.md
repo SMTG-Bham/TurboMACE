@@ -2,6 +2,12 @@
 
 Unreleased updates:
 
+- Benchmark results, measurement records, `archive/` and `bench/paper_figs/` (1,513 files, about 40 MB) moved to
+  [TurboMACE-data-store](https://github.com/SMTG-Bham/TurboMACE-data-store) at the same paths, copied byte for byte
+  from main `21a1165f`. Every `bench/baselines/...` or `archive/...` path in this changelog and in code comments now
+  refers to the data store. The sets the docs tables are generated from and the Sulis domain-decomposition records
+  that tests read stay here, in `tests/fixtures/benchmarks/`; drivers that write result sets default to a data-store
+  clone beside the checkout (`TM_DATA_STORE`).
 - The CPU `lr_feat` and `lr_energy` ops (also run by Metal) check the block layout of their irreps when they are
   added: two spin channels of l = 0..l_max, one copy per block for the multipoles and one per GTO width for the
   features (`lr_energy`: one channel). A program with another layout raised no error and read and wrote out of
