@@ -459,13 +459,12 @@ def test_lammps_cpu_fold_matches_halo_path(tmp_path, monkeypatch, model_path, pr
     PLUGIN, RUN, extra = lammps_variant("cpu")
     model = model_path()
     atoms = _fold_case(tmp_path, small)
-    if small and ranks == 4:
-        pytest.skip("a 7 A box over four ranks: LAMMPS's subdomains would be thinner than the ghost cutoff allows")
     script = f"""units metal
 atom_style atomic
 boundary p p p
 atom_modify map array
 read_data data.lmp
+change_box all triclinic
 plugin load {PLUGIN}
 pair_style turbomace {model} precision {precision} {extra}
 pair_coeff * * H C O
