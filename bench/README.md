@@ -3,8 +3,8 @@
 **Where results live.** Recorded results, measurement campaigns and the old `archive/` are in
 [TurboMACE-data-store](https://github.com/SMTG-Bham/TurboMACE-data-store), at the paths they had here: a path
 `bench/baselines/<set>/` in this file, the docs, a code comment or `CHANGELOG.md` is that path in the data store.
-Clone it beside this checkout (`../TurboMACE-data-store`, or set `TM_DATA_STORE`); the drivers that write result sets
-(`bench/plan/`, `bench/domain/`) default to its `bench/baselines/`. Add new result sets there, not here. This
+Clone it beside this checkout (`../TurboMACE-data-store`, or set `TM_DATA_STORE`); the plan drivers that write result
+sets (`bench/plan/`) default to its `bench/baselines/` and stop if there is no clone. Add new result sets there, not here. This
 repository keeps only what the docs and tests read: the sets `bench/report.py` publishes and the Sulis
 domain-decomposition records, in `tests/fixtures/benchmarks/`.
 

@@ -673,6 +673,9 @@ def run_case(case, timeout=900):
 
 
 def append(rec):
+    if not os.environ.get("TM_BENCH_OUT") and not DATA_STORE.is_dir():
+        raise SystemExit(f"no TurboMACE-data-store clone at {DATA_STORE}: clone it there, or set TM_DATA_STORE "
+                         "(or TM_BENCH_OUT) to say where results go")
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     f = OUT_DIR / f"{rec['row']}-{rec['package']}.jsonl"
     with open(f, "a") as fh:

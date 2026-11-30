@@ -3,6 +3,8 @@
 This page gives typical speeds, the comparison with other codes, and how to choose settings for speed and memory.
 Every figure names the machine, model, structure and archived run it comes from; a figure measured on one machine,
 one model and one kind of structure is indicative for others.
+Archived runs cited as `bench/baselines/<set>/` are in
+[TurboMACE-data-store](https://github.com/SMTG-Bham/TurboMACE-data-store) at that path.
 
 ## AMD GPUs (HIP)
 

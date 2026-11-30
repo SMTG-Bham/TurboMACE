@@ -1,5 +1,8 @@
 # Accuracy and validation
 
+Records cited as `bench/baselines/<set>/` or `archive/...` are in
+[TurboMACE-data-store](https://github.com/SMTG-Bham/TurboMACE-data-store) at that path.
+
 HIP topology-upload candidate #218 preserves the existing graph-version contract and synchronous host return. Focused native stand-ins check fresh equal-value host pointers, live positions/shifts, changed versions/counts/features/outputs, failure cleanup and release/path invalidation. Four real MI210 fp64/fp32×exact/spline lifecycle cases and the strict124 oracle/bitwise/default comparison also pass. Existing oracle tolerances remain unchanged; the minimal reversed-order graph/ASE confirmation also passes.
 
 Resident ROCm first-order autograd (#251) uses the existing hand-written force VJP. Qualification
