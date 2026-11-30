@@ -85,3 +85,25 @@ TI-reweighted 16-bead Trotter run passes at less than half the cost of Suzuki–
 other's errors, so with more sampling the ranking at 5 meV/molecule could change. Use Suzuki–Chin for tight
 energy targets at 16 beads, and TI-reweighted Trotter otherwise. The report is archived in
 `bench/baselines/pimd-water-schemes-a100-2026-11-27/water-300K.json`.
+
+**A 128-bead reference (29 November).** The same box and settings with 16 walkers, a 128-bead Trotter reference and
+a 64-bead check (`bench/baselines/pimd-water-schemes-a100-2026-11-29/water-300K-ref128.*`). The 64-bead reference is
+resolved low: ΔK_cv = −2.26 ± 0.35 and ΔV = −2.72 ± 1.24 meV/molecule against 128 beads, so every difference from 64
+beads above is offset by about that much. Against 128 beads, in meV/molecule:
+
+| Scheme | P | ΔV | ΔK_cv | Bound | Wall time (s) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Trotter | 16 | −27.9 ± 1.1 | −28.0 ± 0.4 | 30.2 | 208 |
+| Trotter, TI-reweighted | 16 | −1.4 ± 1.4 | −2.9 ± 1.6 | 6.1 | 208 |
+| Eco | 16 | −7.9 ± 1.2 | −7.4 ± 0.3 | 10.3 | 210 |
+| Suzuki–Chin | 16 | −2.8 ± 1.2 | −4.0 ± 0.4 | 5.1 | 395 |
+| Trotter (check) | 64 | −2.7 ± 1.2 | −2.3 ± 0.4 | 5.2 | 738 |
+
+Within 5 meV/molecule no 16-bead scheme passes, and neither does the 64-bead check: Suzuki–Chin and the 64-bead run miss
+on the potential by 0.1-0.2 meV, TI-reweighted Trotter on the kinetic energy (its error is four times Suzuki–Chin's).
+Against the better reference Suzuki–Chin at 16 beads has a resolved kinetic-energy bias of −4.0 ± 0.4 meV/molecule
+(1.1%); the TI-reweighted estimates are unbiased within their errors, but their weights are already uneven here
+(effective sample fraction 0.09-0.10) and get worse with system size. At about 6 meV/molecule both pass, and
+TI-reweighted Trotter costs about half as much. For a system of this size, use TI-reweighted Trotter at 16 beads;
+use Suzuki–Chin where the TI weights collapse (larger systems or fewer beads), since its statistics do not depend on
+system size.

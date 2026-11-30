@@ -1,0 +1,3 @@
+P=   8 trotter: V-Vref  -68.08 +- 1.95, K-Kref  -74.04 +- 0.48 meV/molecule; RDF error O-H 0.095, H-H 0.057; 5.0 ms/step
+P=   8 eco    : V-Vref  -44.68 +- 1.87, K-Kref  -49.71 +- 0.48 meV/molecule; RDF error O-H 0.075, H-H 0.036; 5.1 ms/step, fit rms 1.5e-01 (stall)
+P=   8 piglet : V-Vref   -0.87 +- 1.54, K-Kref   -6.14 +- 0.65 meV/molecule; RDF error O-H 0.025, H-H 0.023; 6.1 ms/step
