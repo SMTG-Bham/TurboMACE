@@ -46,7 +46,7 @@ def _run(kw, env_add):
     key = (json.dumps(kw, sort_keys=True), tuple(sorted(env_add.items())))
     if key not in _RUNS:
         env = python_env(env_add, remove=("TM_SYMCON_DFS", "TM_SYMCON_CHUNK", "TM_SYMCON_TASKS", "TM_SYMCON_TABLE",
-                                          "TM_SYMCON_REGACC", "TM_PROFILE"))
+                                          "TM_SYMCON_REGACC", "TM_SYMCON_ALIGN", "TM_PROFILE"))
         r = run_python(SCRIPT, json.dumps(kw), env=env)
         _RUNS[key] = json.loads([ln for ln in r.stdout.splitlines() if ln.startswith("@@")][-1][2:])
     return _RUNS[key]
@@ -126,3 +126,25 @@ def test_cpu_symcon_register_accumulators_are_bit_identical(case):
         for p in ("fp64", "fp32"):
             for key in ("energy", "forces", "stress"):
                 assert np.array_equal(np.asarray(out[p][key]), np.asarray(ref[p][key])), (case, ra, p, key)
+
+
+@pytest.mark.parametrize(
+    "kw,env",
+    [
+        (CASES["c96"], {}),  # 32-channel chunks; four output slots, then one
+        (CASES["corr4_l2"], {}),  # correlation 4: a deeper walk
+        (CASES["hidden_l2"], {}),  # nine outputs: accumulator rows in the forward walk
+        (C128, {"TM_SYMCON_CHUNK": "8"}),  # the narrowest and widest walk widths
+        (C128, {"TM_SYMCON_CHUNK": "64"}),
+    ],
+    ids=["c96", "corr4_l2", "hidden_l2", "c128_w8", "c128_w64"],
+)
+def test_cpu_symcon_aligned_buffers_are_bit_identical(kw, env):
+    """The walk's scratch rows and chunk-major coefficient table start on 64-byte lines (TM_SYMCON_ALIGN, #505;
+    default 3 = both). Only addresses change, so every setting gives the same bits as the plain addresses (=0)."""
+    ref = _run(kw, dict(env, TM_SYMCON_ALIGN="0"))
+    for al in (None, "1", "2"):
+        out = _run(kw, env if al is None else dict(env, TM_SYMCON_ALIGN=al))
+        for p in ("fp64", "fp32"):
+            for key in ("energy", "forces", "stress"):
+                assert np.array_equal(np.asarray(out[p][key]), np.asarray(ref[p][key])), (env, al, p, key)
