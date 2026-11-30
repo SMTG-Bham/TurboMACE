@@ -326,8 +326,9 @@ Each frontend runs in its own process. Wall times include force evaluation, cach
 force-constant assembly and band analysis. The first displacement includes first-use costs.
 The report records the worker's peak host RSS across all displacements and the CUDA PyTorch
 allocator peak where applicable. On macOS it also records the worker's peak physical footprint, which
-counts Metal buffers. Peak RSS barely counts them, because the GPU shares host memory. Total CUDA
-device-memory peaks require a separate measurement.
+counts Metal buffers. Peak RSS barely counts them, because the GPU shares host memory. The PyTorch
+allocator peak excludes the CUDA engine's own buffers and the CUDA context, so total CUDA device memory is measured
+outside the process; the CUDA sweep below reads each process's peak from NVML accounting.
 
 ### Trained-checkpoint CPU displacement sweep
 
@@ -490,10 +491,13 @@ Native and serial ASE gave identical force constants at every size and step.
 With MP-0 small, native and serial ASE stayed identical at every size. With the three medium checkpoints they differ
 by up to the fp32 floor (last column; 1.1e-4 to 1.6e-4 at 0.01 Å). Multiplied by the step, that is a constant force difference of about 1e-6 eV/Å, the
 size of an fp32 summation reordering: relabelling the atoms of a 64-atom Si cell changes Metal forces by 4–6e-7 eV/Å
-for all four models. It is not batching: for MP-0 small, MP-0 medium and MPA-0 on Metal, batches of one, two and four displaced cells give
-the same forces bit for bit. It is not the stress output, a last-bit change in the fp64 positions or the reuse of one ASE calculator
-across displacements: each gives the same forces as a fresh evaluation. The cause is still
-open. On CUDA, MP-0 small showed the same kind of difference (2×2×2 rows in the #487 thread).
+for all four models. It is not the stress output, a last-bit change in the fp64 positions or the reuse of one ASE
+calculator across displacements: each gives the same forces as a fresh evaluation. The cause is batching at the larger
+cells. For 64-atom cells, batches of one, two and four displaced cells give the same forces bit for bit. For 216-atom cells,
+the same cell evaluated in a native batch of four differs from a single evaluation by 3.3e-7 eV/Å with MP-0 medium and
+4.1e-7 eV/Å with MPA-0 medium, but not at all with MP-0 small. The ASE calculator, with or without its neighbour-list
+skin, gives exactly the forces of a single native evaluation. CUDA differs in the same way, plus a neighbour-list
+effect (next section).
 
 Native batches against serial ASE, both under the shared GPU timing lock. The figures are minimum wall times for one
 full phonon calculation, taken over alternating native and ASE processes in two sessions, after dropping each
@@ -540,6 +544,134 @@ python -m bench.phonon_sweep --model mp0s.tmace --structure Si-mp0s-conv.xyz --s
     --radial spline --out Si-mp0s-conv4-spline.json
 python -m bench.phonon_frontends --model mp0s.tmace --structure Si-mp0s-conv.xyz --supercell 4 4 4 \
     --delta .01 .002 --samples 4 --rounds 3 --max-batch 16 --device metal --out Si-mp0s-conv4-b16.json
+```
+
+### CUDA supercell and checkpoint sweep
+
+The Metal supercell sweep was repeated on an NVIDIA A100-SXM4-80GB (BlueBEAR, driver 580.95.05, CUDA build for
+sm_80 of main `e24b0617`, Xeon Platinum 8360Y host with 16 cores allocated). It used the same five exports and
+structures, with the SHA-256 recorded in the Metal reports. MgO with MP-0 medium and OMAT-0 medium, which the Metal
+sweep left out, got their own zero-pressure cells in the same way (a = 4.25453 and 4.25192 Å). Candidates ran in
+CUDA fp32 with spline and exact radial, with the seven displacements, `--max-batch 4` and one sample. The reference
+was native fp64 exact on the CUDA device (`--reference-device cuda`). On the 64-atom Si cell, a CPU reference gave the
+same reported errors to a relative 3e-9, and the reference's drift reproduced the Metal reports' (5.9e-3, 3.7e-4 and
+5.9e-5 eV/Å² at 0.02, 0.005 and 0.002 Å). As a control, the 16-atom input reproduced at every step the CUDA fp32 spline
+errors measured on an A100-PCIE-40GB on 28 November (2.64e-5 at 0.02 Å, 1.44e-4 at 0.002 Å and 4.48e-3 eV/Å² at
+0.00005 Å; #487 thread).
+
+Si with MP-0 small, maximum force-constant differences in eV/Å² ("best step" as in the Metal table):
+
+| Atoms | Spline at 0.002 Å | Spline at 0.00005 Å | Spline RMS at 0.00005 Å | Exact at 0.00005 Å | Best step, spline (Å) | Metal spline at 0.002 / 0.00005 Å |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 16 (primitive 2³) | 1.44e-4 | 4.48e-3 | 1.32e-3 | — | 0.002 (1.06e-4) | 2.11e-4 / 5.29e-3 |
+| 64 (cubic 2³) | 3.98e-4 | 7.94e-3 | 1.71e-3 | 8.48e-3 | 0.002 (3.39e-4) | 3.85e-4 / 1.01e-2 |
+| 216 (cubic 3³) | 5.74e-4 | 2.60e-2 | 1.27e-3 | 1.59e-2 | 0.005 (4.67e-4) | 9.67e-4 / 2.53e-2 |
+| 512 (cubic 4³) | 6.09e-4 | 1.72e-2 | 7.40e-4 | 2.26e-2 | 0.005 (4.01e-4) | 7.59e-4 / 2.48e-2 |
+
+CUDA fp32 follows the Metal and CPU floor. The largest error grows with the cell and the RMS error does not, for the
+acoustic-sum-rule reason given above. The best step moves from 0.002 to 0.005 Å between 64 and 216 atoms, as on Metal.
+fp32 exact radial is again not systematically better than the spline at the smallest step.
+
+At 216 atoms, CUDA fp32 spline against CUDA fp64 exact:
+
+| Crystal, checkpoint | Table error | At 0.002 Å | At 0.00005 Å | Best step (Å) | Reference drift at 0.002 Å | Metal at 0.002 / 0.00005 Å |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Si, MP-0 small | 9.2e-8 | 5.74e-4 | 2.60e-2 | 0.005 (4.67e-4) | 5.9e-5 | 9.67e-4 / 2.53e-2 |
+| Si, MP-0 medium | 1.1e-7 | 3.57e-4 | 1.83e-2 | 0.005 (3.22e-4) | 3.3e-5 | 4.74e-4 / 1.39e-2 |
+| Si, MPA-0 medium | 9.8e-8 | 3.35e-4 | 1.44e-2 | 0.002 (4.27e-4) | 1.1e-4 | 6.88e-4 / 1.98e-2 |
+| Si, OMAT-0 medium | 1.3e-7 | 7.92e-4 | 2.43e-2 | 0.005 (2.53e-4) | 9.1e-6 | 1.02e-3 / 3.81e-2 |
+| MgO, MP-0 small | 9.2e-8 | 8.98e-4 | 1.78e-2 | 0.005 (8.22e-4) | 7.2e-5 | 6.10e-4 / 2.42e-2 |
+| MgO, MP-0 medium | 1.1e-7 | 6.16e-4 | 1.44e-2 | 0.002 (7.56e-4) | 5.3e-4 | — |
+| MgO, MPA-0 medium | 1.2e-7 | 9.57e-4 | 4.69e-2 | 0.002 (1.09e-3) | 1.6e-4 | 9.83e-4 / 2.73e-2 |
+| MgO, OMAT-0 medium | 1.6e-7 | 1.20e-3 | 2.20e-2 | 0.005 (1.05e-3) | 1.3e-4 | — |
+
+All eight rows show the Metal floor: 3e-4 to 1.2e-3 eV/Å² at 0.002 Å and 1.4e-2 to 4.7e-2 at 0.00005 Å, with the best
+step at 0.002 or 0.005 Å. fp32 exact radial gave 1.2e-2 to 7.4e-2 at 0.00005 Å, lower than the spline in three rows
+and higher in five. The sampled fp32 table errors equal the CPU's on every row and the Metal ones on every row but
+one: for MgO with MPA-0 medium, CPU and CUDA report 1.18e-7 and Metal 9.56e-8 (the same Metal build gives the CPU
+value for Si). The cause of that Metal difference was not looked into. MgO with MP-0 medium has a reference drift of 5.3e-4 at 0.002 Å, more than three times any
+other row's, so its best agreement stays at 7.6e-4.
+
+CO₂ with OFF23 small, the 12-atom cell repeated N × N × N:
+
+| Atoms | Spline at 0.002 Å | Spline at 0.00005 Å | Spline RMS at 0.00005 Å | Exact at 0.00005 Å | Best step, spline (Å) | Metal spline at 0.002 / 0.00005 Å |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 12 (1³) | 6.22e-4 | 2.05e-2 | 4.75e-3 | 5.72e-2 | 0.002 (9.36e-4) | 6.77e-4 / 4.58e-2 |
+| 96 (2³) | 1.24e-3 | 4.09e-2 | 5.23e-3 | 7.26e-2 | 0.002 (1.15e-3) | 1.42e-3 / 4.16e-2 |
+| 324 (3³) | 1.44e-3 | 5.73e-2 | 2.48e-3 | 8.41e-2 | 0.002 (2.12e-3) | 3.20e-3 / 9.22e-2 |
+
+As on Metal, the best step stays at 0.002 Å at every size, because CO₂'s fp64 drift (6.6e-4 at 0.002 Å) is ten times
+Si's. Same-step band-energy errors were 3.2e-7 to 1.3e-6 eV² at 0.002 Å. OFF23 again reported coefficient rounding
+(1.10e-7) above the requested 1e-7 and kept its spline.
+
+**Native against ASE on CUDA.** Native and serial ASE fp32 force constants differ by up to the fp32 floor at every
+size and checkpoint (6.9e-3 to 8.8e-2 eV/Å² at 0.00005 Å, growing as one over the step, as a fixed force difference
+does), as the 28 November CUDA run found at 16 atoms. In fp64 they agree to 1e-15 eV/Å. Both paths are deterministic: 20 repeated
+native evaluations, and 10 repeated ASE evaluations, gave the same forces bit for bit. The difference is the order of
+the fp32 sums, which changes with the neighbour list and with the batch:
+
+- The ASE calculator on CUDA builds its neighbour list on the GPU (`neighbor_backend="cuda"`) with a 1 Å skin.
+  Native `compute` uses a list without skin, built on the host below 128 atoms per call and on the GPU above. With
+  `neighbor_backend="native", skin=0`, the calculator gave exactly the native forces of the same cell, for 12 to
+  216 atoms, every checkpoint tried and both precisions. With the defaults it differed by 3e-7 to 1e-6 eV/Å in fp32.
+- A native batch changes the sums for its cells. Four copies of the same 64- or 216-atom cell in one batch differ
+  from a single evaluation by 4e-7 to 7e-7 eV/Å, the same for each position in the batch. Batches of four 16- or
+  12-atom cells are unchanged in fp32 (in fp64, a 16-atom batch differs by 8e-16 eV/Å). Whether the batch's
+  neighbour list or the engine's reductions reorder the sums was not separated.
+
+Neither is an error: both are rounding-level reorderings of the fp32 sums, of the same size as the fp32 floor that the
+tables above measure (for example 4.0e-2 eV/Å² between native and ASE against 2.6e-2 from fp64 exact, for 216-atom Si
+at 0.00005 Å).
+
+**Native batches against serial ASE on CUDA.** `bench.phonon_frontends` with the Metal configurations, in two jobs on
+two nodes. Each job had its A100 to itself (0 MiB used and 0 % utilisation before it started). Other users' CPU jobs
+shared the host (load average 4 to 12 on 72 cores), because a whole-node allocation was not available. ASE's
+displacement cache files went to node-local memory, not the shared file system. The figures are minimum wall times
+for one full phonon calculation over both jobs, after dropping each process's first sample. As in the Metal table,
+the ASE column is the fastest ASE run at that size, whatever the native batch. Between the two jobs, the
+minimum for a configuration changed by 1.3% (median) and at most 15%. The device peak is each process's maximum device
+memory from NVML accounting, so it includes the CUDA context, the engine's buffers and PyTorch's cache, which the
+report's PyTorch allocator peak (under 9 MiB here) does not. Peak RSS was 645 to 960 MiB.
+
+| Checkpoint | Atoms | Displacements | Native batch | Native (ms) | ASE (ms) | ASE / native | Metal ASE / native | Device peak native / ASE (MiB) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| MP-0 small | 16 | 12 | 4 | 9 | 15 | 1.6 | 2.2 | 1012 / 1086 |
+| MP-0 small | 16 | 12 | 16 | 5 | 15 | 2.8 | 5.0 | 1012 / 1086 |
+| MP-0 small | 64 | 48 | 4 | 29 | 59 | 2.1 | 1.9 | 1012 / 1086 |
+| MP-0 small | 64 | 48 | 16 | 20 | 59 | 3.0 | 3.0 | 1014 / 1086 |
+| MP-0 small | 216 | 48 | 4 | 46 | 112 | 2.4 | 1.6 | 1012 / 1086 |
+| MP-0 small | 216 | 48 | 16 | 36 | 112 | 3.1 | 3.6 | 1036 / 1086 |
+| MP-0 small | 512 | 48 | 4 | 78 | 210 | 2.7 | 1.8 | 1014 / 1086 |
+| MP-0 small | 512 | 48 | 16 | 67 | 210 | 3.1 | 2.2 | 1170 / 1086 |
+| MPA-0 medium | 216 | 48 | 4 | 55 | 126 | 2.3 | 2.1 | 1084 / 1156 |
+| MPA-0 medium | 216 | 48 | 16 | 43 | 126 | 2.9 | 2.9 | 1106 / 1156 |
+| MPA-0 medium | 512 | 48 | 4 | 93 | 235 | 2.5 | 1.6 | 1084 / 1156 |
+| MPA-0 medium | 512 | 48 | 16 | 81 | 235 | 2.9 | 1.6 | 1880 / 1156 |
+| OFF23 small (CO₂) | 12 | 24 | 4 | 31 | 58 | 1.9 | 4.1 | 980 / 1054 |
+| OFF23 small (CO₂) | 12 | 24 | 16 | 17 | 58 | 3.3 | 11.0 | 980 / 1054 |
+| OFF23 small (CO₂) | 96 | 24 | 4 | 45 | 99 | 2.2 | 3.1 | 980 / 1054 |
+| OFF23 small (CO₂) | 96 | 24 | 16 | 30 | 99 | 3.3 | 3.3 | 982 / 1054 |
+| OFF23 small (CO₂) | 324 | 24 | 4 | 79 | 212 | 2.7 | 1.8 | 980 / 1054 |
+| OFF23 small (CO₂) | 324 | 24 | 16 | 63 | 212 | 3.4 | 2.8 | 1078 / 1054 |
+
+On CUDA, native batches were 1.6 to 3.4 times faster than serial ASE by minima (1.9 to 3.5 by the medians of each
+configuration). Unlike on
+Metal, the gain does not shrink at 512 atoms, presumably because one 512-atom cell still leaves an A100 underused, so
+ASE's one call per displacement costs as much there as for small cells. A batch of 16 helped every configuration over
+a batch of 4, by up to 1.8 times for the smallest cells. Device memory hardly depends on the calculation: about 1 GiB
+per process, probably set by a transient while the model loads, since ASE with exact radial, which builds no spline
+tables, peaked at 912 MiB at 512 atoms. The 100 ms samples in the same reports caught that peak in some processes only. Only large batches go above it: MP-0 small at 512 atoms and batch 16 reached 1170 MiB, MPA-0
+medium 1880 MiB. Exact radial at 512 atoms needs more: 1480 MiB native at batch 4 and 4554 MiB at batch 16.
+Reports, diagnostics, the new MgO cells and the job scripts:
+`bench/baselines/phonon-sweep-cuda-supercells-2026-11-30/`.
+
+```sh
+python -m bench.phonon_sweep --model mp0s.tmace --structure Si-mp0s-conv.xyz --supercell 4 4 4 \
+    --delta .02 .01 .005 .002 .001 .0002 .00005 --max-batch 4 --device cuda --reference-device cuda \
+    --precision fp32 --radial spline --out Si-mp0s-conv4-spline.json
+python -m bench.phonon_frontends --model mp0s.tmace --structure Si-mp0s-conv.xyz --supercell 4 4 4 \
+    --delta .01 .002 --samples 4 --rounds 3 --max-batch 16 --device cuda --out Si-mp0s-conv4-b16.json
+nvidia-smi --query-accounted-apps=pid,max_memory_usage --format=csv  # needs accounting mode
 ```
 
 ## Auxiliary phonons with SSCHA
