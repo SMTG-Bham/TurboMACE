@@ -283,23 +283,43 @@ def test_att_fused_mlp_same_bits_cpu(tmp_path, att_programs, precision, isa):
     virial and node energies are the same bits as the separate passes (TM_ATT_FUSE=0) at 1 and 16 threads, in each
     ISA module (the baseline module multiplies through OpenBLAS: epilogue as a pass after the product), for att
     (derivative stored for every hidden layer) and att_mixed (last hidden layer keeps z for the cutoff term), and,
-    in the default module, with the scalar activations (TM_ACT_SIMD=0) as well. The write prefetch of the packed
-    kernel's wide blocks (TM_LIN_PREFETCH=0: none) gives the same bits too."""
+    in the default module, with the scalar activations (TM_ACT_SIMD=0) as well. These models' layers stay below the
+    packed kernel's wide blocks: test_att_wide_mlp_same_bits_cpu covers those."""
     runs = {}
     for fuse in ("1", "0"):
         for t in ("1", "16"):
             runs[fuse, t] = _run_threads(tmp_path, att_programs, precision,
                                          dict(TM_ISA=isa, TM_ATT_FUSE=fuse, OMP_NUM_THREADS=t))
-    # the write prefetch of the wide output layer (TM_LIN_PREFETCH=0: none) leaves the values alone
-    runs["nopf"] = _run_threads(tmp_path, att_programs, precision,
-                                dict(TM_ISA=isa, TM_LIN_PREFETCH="0", OMP_NUM_THREADS="16"))
-    _same_runs(runs, ("0", "1"), [("1", "1"), ("1", "16"), ("0", "16"), "nopf"])
+    _same_runs(runs, ("0", "1"), [("1", "1"), ("1", "16"), ("0", "16")])
     if isa == "auto":
         for fuse in ("1", "0"):
             runs["scalar", fuse] = _run_threads(tmp_path, att_programs, precision,
                                                 dict(TM_ISA=isa, TM_ACT_SIMD="0", TM_ATT_FUSE=fuse,
                                                      OMP_NUM_THREADS="4"))
         _same_runs(runs, ("scalar", "0"), [("scalar", "1")])
+
+
+@pytest.fixture(scope="module")
+def att_wide_program(tmp_path_factory):
+    """A 128-channel attention model (128x0e+128x1o, the att128 timing model's width): its edge MLP's output layer
+    has 1280 columns, so its packed weights (and their transpose) exceed the 1 MiB of the packed kernel's wide
+    blocks in fp64 and fp32 (96-row blocks, write prefetch); first layer on the pair radial, second on edge_mlp."""
+    path = tmp_path_factory.mktemp("att-wide") / "att_wide.tmace"
+    export_model(make_model(**VARIANTS["att"], hidden="128x0e+128x1o")).save(str(path))
+    return [("att_wide", str(path))]
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_att_wide_mlp_same_bits_cpu(tmp_path, att_wide_program, precision):
+    """#505 at the width where the packed kernel takes 96-row blocks and prefetches its output lines: the fused
+    edge MLP (TM_ATT_FUSE) and the write prefetch (TM_LIN_PREFETCH=0: none) give the same bits as the separate
+    passes, at 1 and 16 threads."""
+    runs = {}
+    for tag, extra in (("sep", {"TM_ATT_FUSE": "0", "TM_LIN_PREFETCH": "0"}), ("fused", {}),
+                       ("nopf", {"TM_LIN_PREFETCH": "0"}), ("sep_pf", {"TM_ATT_FUSE": "0"})):
+        for t in ("1", "16"):
+            runs[tag, t] = _run_threads(tmp_path, att_wide_program, precision, dict(extra, OMP_NUM_THREADS=t))
+    _same_runs(runs, ("sep", "1"), [k for k in runs if k != ("sep", "1")])
 
 
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
