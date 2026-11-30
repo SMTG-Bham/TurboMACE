@@ -106,7 +106,8 @@ inline void tm_fold_shifts(const std::vector<int32_t>& fold_sender, int64_t E, c
   void tm_cpu_run_##sfx(void* engine, TmLammpsCpu& s, int64_t nlocal, int64_t nghost, int64_t E, const double* x, \
                         const int32_t* species, const int32_t* sender, const int32_t* receiver,                   \
                         const tm_halo_spec* halo, int64_t version, int64_t chunk, tm_exchange_fn exchange,       \
-                        void* user, double* node_energy, double* forces, double* virial, double* atom_virial9);   \
+                        void* user, double* node_energy, double* forces, double* virial, double* atom_virial9,   \
+                        const double* field);                                                                    \
   void tm_cpu_run_polar_##sfx(void* engine, TmLammpsCpu& s, int64_t nlocal, int64_t nghost, int64_t E,           \
                               const double* x, const int32_t* species, const int32_t* sender,                    \
                               const int32_t* receiver, const tm_halo_spec* halo, int64_t version,                \

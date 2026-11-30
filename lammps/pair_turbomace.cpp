@@ -226,9 +226,13 @@ void PairTurboMACE::load_model()
   if (long_range && kokkos_variant)
     error->all(FLERR, "pair_style turbomace/kk does not run polar (long-range electrostatic) models; use "
                       "pair_style turbomace");
-  if ((charge_given || field_given) && !long_range)
-    error->all(FLERR, "pair_style turbomace: charge, spin and efield apply to polar models; {} is not one (fix a joint "
-                      "embedding's charge and spin at export: turbomace-export --total-charge Q --total-spin S)",
+  field_model = info.field_model != 0;
+  if (field_model && kokkos_variant)
+    error->all(FLERR, "pair_style turbomace/kk does not run MACEField models; use pair_style turbomace");
+  if ((charge_given || (field_given && !field_model)) && !long_range)
+    error->all(FLERR, "pair_style turbomace: charge and spin apply to polar models, efield to polar and MACEField models; "
+                      "{} is not one (fix a joint embedding's charge and spin at export: turbomace-export "
+                      "--total-charge Q --total-spin S)",
                model_path);
   // A field acts on every atom a rank sees, ghost images included: it runs on one rank, the ghosts folded (#554)
   if (long_range && comm->nprocs > 1 && (efield[0] != 0.0 || efield[1] != 0.0 || efield[2] != 0.0))
@@ -381,6 +385,8 @@ void PairTurboMACE::compute(int eflag, int vflag)
                        err, sizeof(err)) != 0)
       error->all(FLERR, "pair_style turbomace: {}", err);
   }
+  if (field_model && api->set_field(state, efield, err, sizeof(err)) != 0)  // a MACEField model's field (#545)
+    error->all(FLERR, "pair_style turbomace: {}", err);
   double vir[9] = {0};
   if (vflag_atom) avir.resize(size_t(N) * 6);
   tm_halo_spec halo{int64_t(peer_rank.size()), peer_rank.data(), send_off.data(), send_rows.data(),

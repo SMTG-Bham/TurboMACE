@@ -221,6 +221,7 @@ The engine keeps these values to the end of the call instead of reusing their me
 bytes per atom; the per-system sums of the total dipole are fixed-order on both devices, so repeated calls give
 the same bits.
 
+(polar-field-response)=
 ## Field response: Born effective charges and polarisability
 
 `compute(atoms, response=True)` (#545) adds the derivatives of a polar model in the uniform external field
@@ -233,6 +234,7 @@ through the field input is not done):
 | `becs` | `(N, 3, 3)` | `Z*[i, a, b] = dF_{i,b} / dE_a` (field axis `a`, force axis `b`) | e |
 | `polarizability` | `(3, 3)` or `(B, 3, 3)` | `alpha[a, b] = dmu_a / dE_b`, with `mu = sum_i (q_i r_i + p_i)` | e Angstrom^2 / V |
 | `polarization` | `(3,)` or `(B, 3)` | `mu / V` for a cell periodic in all three directions, `nan` otherwise | e / Angstrom^2 |
+| `susceptibility` | `(3, 3)` or `(B, 3, 3)` | `alpha / (V eps0)` for a periodic cell, `nan` otherwise (`eps0` = 0.0055263494 e / (V Angstrom)) | dimensionless |
 
 The ASE calculator returns `calc.get_property("becs", atoms)` and `calc.get_property("polarizability", atoms)`
 (computed only when asked for). `VibrationResult.get_ir_intensities(becs)` gives the infrared intensities of the modes
@@ -289,9 +291,10 @@ Accuracy against mace-torch is in {doc}`../accuracy`, timings in {doc}`../perfor
 
 ### Adding the field-induced energy to a zero-field potential
 
-`FieldContributionCalculator` returns the difference between two evaluations of the same polar model
-at the same geometry, charge and spin. The first uses the uniform field in V/Å from
-`atoms.info["external_field"]` and the second uses zero field. The calculator returns energy and
+`FieldContributionCalculator` returns the difference between two evaluations of the same polar model (or MACEField model,
+{doc}`macefield`) at the same geometry, charge and spin. The first uses the uniform field in V/Å from
+`atoms.info["external_field"]`, or from the optional `electric_field=` keyword, which overrides it,
+and the second uses zero field. The calculator returns energy and
 forces, plus Voigt stress for fully periodic cells. For example, given an ASE calculator for the
 zero-field potential:
 

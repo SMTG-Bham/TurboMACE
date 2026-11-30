@@ -83,6 +83,31 @@ void Engine::node_output(int id, double* out, const std::vector<int>& cols) cons
     for (int64_t c = 0; c < nc; ++c) out[node_perm[size_t(j)] * nc + c] = double(d[base[size_t(c)] + j * stride[size_t(c)]]);
 }
 
+void Engine::add_grad_output(int id) {
+  if (values.at(size_t(id)).kind == Kind::Edge) throw std::invalid_argument("add_grad_output: not a node value");
+  if (std::find(grad_out_values.begin(), grad_out_values.end(), id) != grad_out_values.end()) return;
+  grad_out_values.push_back(id);
+  plan_.N = -1;  // replan
+}
+
+void Engine::grad_system_sums(int id, int64_t S, double* out) const {
+  if (std::find(grad_out_values.begin(), grad_out_values.end(), id) == grad_out_values.end())
+    throw std::invalid_argument("grad_system_sums: value " + std::to_string(id) + " is not a gradient output");
+  const Value& v = values.at(size_t(id));
+  const int64_t N = int64_t(node_perm.size()), w = v.width();
+  if (!outputs_ready || !v.needs_grad || int64_t(v.grad.size()) != N * w || int64_t(g.system.size()) != N)
+    throw std::runtime_error("grad_system_sums: no gradient (the last call ran no backward pass)");
+  std::vector<int64_t> base, stride;
+  node_columns(v.kind == Kind::NodeFeat ? &v.ir : nullptr, w, N, {}, base, stride);
+  std::fill(out, out + S * w, 0.0);
+  const real* d = v.grad.data();
+  for (int64_t j = 0; j < N; ++j) {  // serial in node order: deterministic
+    const int64_t s = g.system[size_t(j)];
+    if (s < 0 || s >= S) throw std::runtime_error("grad_system_sums: system index out of range");
+    for (int64_t c = 0; c < w; ++c) out[s * w + c] += double(d[base[size_t(c)] + j * stride[size_t(c)]]);
+  }
+}
+
 bool Engine::profile_env() {
   static const bool on = env_flag("TM_PROFILE");
   return on;
@@ -490,6 +515,8 @@ void Engine::plan(int64_t N, int64_t E, bool backward) {
     // dE/dr is written by every op that evaluates a radial function (conv, edge_sum, edge_mlp, ...), which do
     // not list r as an input: live for the whole backward pass (E elements)
     gs[size_t(r_id)] = std::min(gs[size_t(r_id)], int64_t(K));
+    for (int v : grad_out_values)  // read back after the call (grad_system_sums)
+      if (values[size_t(v)].needs_grad) ge[size_t(v)] = T_END;
   }
   // first writers that overwrite (#23, O7): the gradient is then not zeroed. With a halo only where it is safe
   // (below; TM_HALO_OVW=0: never, as before #312). Never for dE/dr, dE/dY (several writers per element) or the
