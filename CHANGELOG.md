@@ -4,8 +4,8 @@ Unreleased updates:
 
 - The CPU symmetric contraction's depth-first walk keeps its scratch rows and chunk-major coefficient table on 64-byte
   lines in the AVX modules, so W-channel vectors no longer split cache lines (#505). On an Ice Lake socket the symcon
-  backward is 2-8% faster on v3 and v4, the forward up to 12%, and a whole call up to 3.4% on a corr4 model and
-  0.4-1.0% on OMAT-0, with the same bits. `TM_SYMCON_ALIGN=0` restores the previous addresses. Re-measuring the dE/dX
+  backward is 1-9% faster on v3 and v4, the forward up to 15%, and a whole call up to 2.6% on a corr4 model and
+  0.2-1.0% on OMAT-0, with the same bits. `TM_SYMCON_ALIGN=0` restores the previous addresses. Re-measuring the dE/dX
   accumulation with compile-time diagnostics puts its cost at 22-33% of the symcon backward, not the 63-74% #574's
   runtime switch reported.
 - `turbomace bench <name>` runs every benchmark of a source checkout by name: `turbomace bench --list` lists 23 speed
