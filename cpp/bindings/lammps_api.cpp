@@ -507,7 +507,7 @@ void* tm_load_program(const char* path, const char* head, int fp32, int device, 
     if (device < 0) {  // CPU (turbomace.model.default_spline_budget: 4 GiB, #491; over it the exact radial MLP)
       if (budget <= 0) budget = 4096 * MiB;
       s->kind = fp32 ? kCpu32 : kCpu64;
-      s->engine = fp32 ? tm_cpu_build_32(L, tol, budget) : tm_cpu_build_64(L, tol, budget);
+      s->engine = fp32 ? tm_cpu().build_32(L, tol, budget) : tm_cpu().build_64(L, tol, budget);
       return s.release();
     }
 #ifdef TURBOMACE_CUDA
@@ -546,8 +546,8 @@ void tm_destroy(void* state) {
     case kCuda64: cudaSetDevice(s->device); delete static_cast<turbomace::CudaEngine*>(s->engine); break;
     case kCuda32: cudaSetDevice(s->device); delete static_cast<turbomace::CudaEngineF32*>(s->engine); break;
 #endif
-    case kCpu64: tm_cpu_report_64(s->engine, s->cpu); tm_cpu_destroy_64(s->engine); break;
-    case kCpu32: tm_cpu_report_32(s->engine, s->cpu); tm_cpu_destroy_32(s->engine); break;
+    case kCpu64: tm_cpu().report_64(s->engine, s->cpu); tm_cpu().destroy_64(s->engine); break;
+    case kCpu32: tm_cpu().report_32(s->engine, s->cpu); tm_cpu().destroy_32(s->engine); break;
 #ifdef TURBOMACE_METAL
     case kMetal: delete static_cast<turbomace::MetalEngine*>(s->engine); break;
 #endif
@@ -585,12 +585,12 @@ int tm_compute(void* state, int flags, int64_t nlocal, int64_t nghost, int64_t E
         if (s.long_range) {  // a polar model (#554): one rank, the ghosts folded onto their owners
           if (!s.polar_set) throw std::invalid_argument("a polar model needs set_polar (cell, charge, spin) before compute");
           if (av9) throw std::invalid_argument("per-atom virials are not available for polar models");
-          (s.kind == kCpu64 ? tm_cpu_run_polar_64 : tm_cpu_run_polar_32)(
+          (s.kind == kCpu64 ? tm_cpu().run_polar_64 : tm_cpu().run_polar_32)(
               s.engine, s.cpu, nlocal, nghost, E, x, species, sender, receiver, halo, version, s.cell, s.pbc,
               s.total_charge, s.total_spin, s.field, node_energy, forces, virial);
           break;
         }
-        (s.kind == kCpu64 ? tm_cpu_run_64 : tm_cpu_run_32)(s.engine, s.cpu, nlocal, nghost, E, x, species, sender,
+        (s.kind == kCpu64 ? tm_cpu().run_64 : tm_cpu().run_32)(s.engine, s.cpu, nlocal, nghost, E, x, species, sender,
                                                            receiver, halo, version, chunk, exchange, user,
                                                            node_energy, forces, virial, av9,
                                                            s.field_model ? s.field : nullptr);
@@ -631,8 +631,8 @@ void tm_info(void* state, tm_model_info* out) {
     case kCuda64: out->halo_width = static_cast<turbomace::CudaEngine*>(s.engine)->halo_width(); break;
     case kCuda32: out->halo_width = static_cast<turbomace::CudaEngineF32*>(s.engine)->halo_width(); break;
 #endif
-    case kCpu64: out->halo_width = tm_cpu_halo_width_64(s.engine); break;
-    case kCpu32: out->halo_width = tm_cpu_halo_width_32(s.engine); break;
+    case kCpu64: out->halo_width = tm_cpu().halo_width_64(s.engine); break;
+    case kCpu32: out->halo_width = tm_cpu().halo_width_32(s.engine); break;
 #ifdef TURBOMACE_METAL
     case kMetal: out->halo_width = static_cast<turbomace::MetalEngine*>(s.engine)->halo_width(); break;
 #endif

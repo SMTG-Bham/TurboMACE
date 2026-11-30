@@ -124,6 +124,12 @@ typedef struct tm_lammps_api {
 
 const tm_lammps_api* turbomace_lammps_api(void);
 
+/* The build of the CPU engines this library runs (outside the table, so its version is unchanged): "x86-64-v4",
+   "x86-64-v3" (ISA variants beside the library, chosen at the first CPU load; TM_ISA=base|v3|v4 forces one),
+   "x86-64 portable", "-march=<flag>" (a TURBOMACE_LAMMPS_MARCH build) or the target's name. The pair styles
+   declare it weak, so they also run with a library from before it. */
+const char* turbomace_lammps_cpu_isa(void);
+
 #ifdef __cplusplus
 }
 #endif

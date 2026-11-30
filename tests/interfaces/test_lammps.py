@@ -427,6 +427,128 @@ run 40
     assert errs["1"].count(" halo ") >= ranks
 
 
+def _fold_case(tmp_path, small):
+    """lammps_structure(), or (small) a sheared 2x2x2 diamond cell of 7.1 A, under cutoff + skin across: every
+    atom then has several images of itself and of its neighbours among its ghosts."""
+    from ase.build import bulk
+    from ase.io import write
+
+    atoms = lammps_structure()
+    if small:
+        atoms = bulk("C", "diamond", a=3.57, cubic=True) * (2, 2, 2)
+        rng = np.random.default_rng(11)
+        atoms.set_atomic_numbers(rng.choice((1, 6, 8), size=len(atoms)))
+        cell = atoms.cell.array.copy()
+        cell[1, 0] += 0.6  # xy tilt: a triclinic LAMMPS box
+        cell[2, 0] += 0.4
+        atoms.set_cell(cell, scale_atoms=True)
+        atoms.rattle(0.08, seed=11)
+    write(tmp_path / "data.lmp", atoms, format="lammps-data", specorder=["H", "C", "O"], masses=True)
+    return atoms
+
+
+@pytest.mark.parametrize("small", [False, True], ids=["box", "small_triclinic"])
+@pytest.mark.parametrize("ranks", [1, 2, 4])
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_lammps_cpu_fold_matches_halo_path(tmp_path, monkeypatch, model_path, precision, ranks, small):
+    """#513: the CPU pair style folds the ghosts that are periodic images of a rank's own atoms onto their owners
+    (TM_LAMMPS_FOLD, the default; on one rank no ghost rows are left, on several only the other ranks' ghosts).
+    Against the old path (TM_LAMMPS_FOLD=0, every ghost a row) over NPT steps with a changing triclinic box and
+    neighbour-list rebuilds: energies, per-atom energy and per-atom virial sums, the virial and the final forces and
+    per-atom virials, to rounding. The profile record shows the fold and its rows."""
+    PLUGIN, RUN, extra = lammps_variant("cpu")
+    model = model_path()
+    atoms = _fold_case(tmp_path, small)
+    if small and ranks == 4:
+        pytest.skip("a 7 A box over four ranks: LAMMPS's subdomains would be thinner than the ghost cutoff allows")
+    script = f"""units metal
+atom_style atomic
+boundary p p p
+atom_modify map array
+read_data data.lmp
+plugin load {PLUGIN}
+pair_style turbomace {model} precision {precision} {extra}
+pair_coeff * * H C O
+neighbor 0.3 bin
+neigh_modify every 1 delay 0 check yes
+velocity all create 1500.0 3 mom yes rot no
+timestep 0.0005
+fix npt all npt temp 1500.0 1500.0 0.05 tri 0.0 0.0 0.2
+compute vir all pressure NULL virial
+compute pe all pe/atom
+compute pesum all reduce sum c_pe
+compute sa all stress/atom NULL virial
+compute sasum all reduce sum c_sa[1] c_sa[2] c_sa[3] c_sa[4] c_sa[5] c_sa[6]
+thermo_style custom step pe c_vir[1] c_vir[2] c_vir[3] c_vir[4] c_vir[5] c_vir[6] c_pesum c_sasum[1] c_sasum[4] xy
+thermo_modify format float %.17g
+thermo 5
+run 30
+write_dump all custom final.dump id fx fy fz c_sa[1] c_sa[2] c_sa[3] c_sa[4] c_sa[5] c_sa[6] modify sort id format float %.17g
+"""
+    rows, final, errs = {}, {}, {}
+    for fold in ("0", "1"):
+        monkeypatch.setenv("TM_LAMMPS_FOLD", fold)
+        monkeypatch.setenv("TM_LAMMPS_PROFILE", "1")
+        out, errs[fold] = run_lammps(tmp_path, ranks, script, RUN, stderr=True)
+        lines = out.splitlines()
+        i = next(k for k, l in enumerate(lines) if l.split()[:1] == ["Step"])
+        rows[fold] = np.array([[float(v) for v in l.split()] for l in lines[i + 1:]
+                               if l.split() and l.split()[0].isdigit()])
+        final[fold] = np.loadtxt(tmp_path / "final.dump", skiprows=9)
+        builds = [l for l in lines if "Neighbor list builds" in l]
+        assert builds and int(builds[-1].split("=")[1].split()[0]) >= 2, builds
+    assert rows["0"].shape == rows["1"].shape and len(rows["1"]) >= 6
+    assert np.ptp(rows["1"][:, -1]) > 0  # the tilt moved: the images moved with the box
+    rel = 1e-9 if precision == "fp64" else 2e-4
+    for k in range(1, rows["1"].shape[1]):
+        a, b = rows["0"][:, k], rows["1"][:, k]
+        assert np.abs(a - b).max() <= rel * max(1.0, np.abs(a).max()), (k, np.abs(a - b).max(), np.abs(a).max())
+    a, b = final["0"][:, 1:], final["1"][:, 1:]
+    assert np.abs(a - b).max() <= rel * max(1.0, np.abs(a).max()), np.abs(a - b).max()
+    # one record per rank; the fold's rows: the owned atoms only on one rank
+    assert errs["1"].count("(images folded)") == ranks, errs["1"][-2000:]
+    assert "(images folded)" not in errs["0"]
+    if ranks == 1:
+        rec = [l for l in errs["1"].splitlines() if "turbomace lammps profile" in l][0].split()
+        assert rec[rec.index("rows") + 1] == str(len(atoms)) and rec[rec.index("ghosts") + 1] == "0", rec
+
+
+def test_lammps_cpu_isa_variants(tmp_path, monkeypatch, model_path):
+    """#513: on x86-64 Linux libturbomace_lammps loads the newest ISA variant of its CPU engines the CPU runs
+    (libturbomace_lammps_v4.so / _v3.so beside it) and names it in the start-up line; TM_ISA=base keeps the portable
+    build. The builds agree to fp64 rounding. Skipped where the library has no variants (macOS, arm64, a
+    TURBOMACE_LAMMPS_MARCH build)."""
+    PLUGIN, RUN, extra = lammps_variant("cpu")
+    model = model_path()
+    _fold_case(tmp_path, False)
+    script = f"""units metal
+atom_style atomic
+boundary p p p
+atom_modify map array
+read_data data.lmp
+plugin load {PLUGIN}
+pair_style turbomace {model} precision fp64 {extra}
+pair_coeff * * H C O
+compute vir all pressure NULL virial
+thermo_style custom step pe c_vir[1] c_vir[2] c_vir[3] c_vir[4] c_vir[5] c_vir[6]
+thermo_modify format float %.17g
+run 0
+write_dump all custom f.dump id fx fy fz modify sort id format float %.17g
+"""
+    logs, vals, forces = {}, {}, {}
+    for isa in ("auto", "base"):
+        monkeypatch.setenv("TM_ISA", isa)
+        logs[isa] = run_lammps(tmp_path, 1, script, RUN)
+        vals[isa] = np.array([float(v) for v in thermo_row(logs[isa], "Step")[1:]])
+        forces[isa] = np.loadtxt(tmp_path / "f.dump", skiprows=9)[:, 1:]
+    line = [l for l in logs["auto"].splitlines() if "on the CPU" in l][0]
+    if "x86-64-v" not in line:
+        pytest.skip(f"no ISA variant loaded here: {line}")
+    assert "(x86-64 portable engine)" in [l for l in logs["base"].splitlines() if "on the CPU" in l][0]
+    assert np.abs(vals["auto"] - vals["base"]).max() <= 1e-10 * max(1.0, np.abs(vals["base"]).max())
+    assert np.abs(forces["auto"] - forces["base"]).max() <= 1e-10 * max(1.0, np.abs(forces["base"]).max())
+
+
 @pytest.mark.parametrize("variant", ALL)
 def test_lammps_md_with_rebuilds_matches_turbomace(tmp_path, model_path, variant):
     """NVE with neighbour-list rebuilds every few steps on two ranks (atoms migrate, the ghosts and the exchanged

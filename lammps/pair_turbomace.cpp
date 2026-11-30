@@ -25,9 +25,13 @@
 #include <map>
 #include <numeric>
 #include <set>
+#include <string>
 #include <unordered_map>
 
 using namespace LAMMPS_NS;
+
+// weak: a libturbomace_lammps from before #513 lacks it
+extern "C" __attribute__((weak)) const char *turbomace_lammps_cpu_isa(void);
 
 namespace {
 
@@ -55,6 +59,14 @@ void exchange_trampoline(void *user, int reverse, int64_t width, int elem_size, 
 void allreduce_trampoline(void *user, double *buf, int64_t n, int)
 {
   static_cast<PairTurboMACE *>(user)->allreduce(buf, n);
+}
+
+// The build of the CPU engines libturbomace_lammps runs (#513: x86-64-v4, x86-64-v3 or portable, chosen when the
+// library loads them), for the start-up line; empty with a library from before the ISA variants (weak symbol)
+std::string cpu_isa_note()
+{
+  const char *isa = turbomace_lammps_cpu_isa ? turbomace_lammps_cpu_isa() : nullptr;
+  return isa && *isa ? fmt::format(" ({} engine)", isa) : std::string();
 }
 
 }    // namespace
@@ -248,8 +260,8 @@ void PairTurboMACE::load_model()
   model_z.assign(info.atomic_numbers, info.atomic_numbers + info.n_elements);
   if (comm->me == 0) {
     if (on_cpu)
-      utils::logmesg(lmp, "TurboMACE: {} ({}), cutoff {} A, {} elements, on the CPU{}\n", model_path, precision,
-                     r_max, model_z.size(),
+      utils::logmesg(lmp, "TurboMACE: {} ({}), cutoff {} A, {} elements, on the CPU{}{}\n", model_path, precision,
+                     r_max, model_z.size(), cpu_isa_note(),
                      nmetal > 0 && device_kind == "auto"
                          ? (comm->nprocs > 1 ? " (device auto takes the Metal GPU on one rank only; device metal "
                                                "runs it on several)"
