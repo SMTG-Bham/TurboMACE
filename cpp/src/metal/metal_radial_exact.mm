@@ -154,6 +154,28 @@ void exact_radial_forward(MetalEngineImpl& E, MRadial& R) {
   }
 }
 
+int64_t MRadialOp::workspace_bytes() const {
+  int64_t b = R.loc_idx.bytes() + R.loc_t.bytes() + R.loc_ih.bytes();
+  if (R.exact) {
+    b += R.table.bytes();
+    if (R.ex) b += R.ex->H.bytes() + R.ex->Z.bytes();
+  }
+  return b;
+}
+
+void MRadialOp::release_workspace() {
+  R.loc_idx.release();
+  R.loc_t.release();
+  R.loc_ih.release();
+  if (R.exact) {  // the spline tables (not exact) are the model's, not per-call buffers
+    R.table.release();
+    if (R.ex) {
+      R.ex->H.release();
+      R.ex->Z.release();
+    }
+  }
+}
+
 }  // namespace metal_impl
 
 }  // namespace turbomace

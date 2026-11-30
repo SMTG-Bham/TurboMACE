@@ -5,8 +5,8 @@ gives dE/dpositions from the engine's hand-written VJP, so TurboMACE can sit
 inside larger torch computations (e.g. combined potentials, constraints,
 structure optimisation with torch optimisers). The engine does not provide second derivatives: a request to
 construct a derivative graph (``create_graph=True``), including Hessian calculations, is served by the training
-path (:class:`turbomace.training.TrainableProgram`, pure torch, much slower) for a CPU float64 model loaded
-with ``radial="exact"`` and raises ``RuntimeError`` otherwise. Gradients with respect to model weights are
+path (:class:`turbomace.training.TrainableProgram`, pure torch, much slower) for a CPU or CUDA float64 model loaded
+with ``radial="exact"`` (on the model's device) and raises ``RuntimeError`` otherwise. Gradients with respect to model weights are
 not provided by the op; ``TrainableProgram`` gives them.
 """
 
@@ -18,15 +18,15 @@ import torch
 def _second_order_unavailable(model, positions) -> str:
     """Why ``create_graph=True`` cannot be served by the training path for this model and input ('' if it can).
 
-    It can when the training path computes the same function as the engine: a CPU float64 model with the exact
-    radial MLP (``radial="exact"``; splines differ at their tolerance), no dispersion correction and no polar ops,
-    evaluated on float64 CPU positions.
+    It can when the training path computes the same function as the engine: a CPU or CUDA float64 model with the
+    exact radial MLP (``radial="exact"``; splines differ at their tolerance), no dispersion correction and no polar
+    ops, evaluated on float64 positions on the model's device (the training path runs there, #516).
     """
     program = getattr(model, "program", None)
     if program is None:
         return "this model has no program"
-    if getattr(model, "device", None) != "cpu" or positions.device.type != "cpu":
-        return "the training path runs on the CPU"
+    if _training_device(model, positions) is None:
+        return "the training path runs on the CPU or on CUDA, on the device of the model and the positions"
     if getattr(model, "precision", None) != "fp64" or positions.dtype != torch.float64:
         return "the training path is float64"
     if getattr(model, "radial", None) != "exact":
@@ -40,13 +40,31 @@ def _second_order_unavailable(model, positions) -> str:
     return ""
 
 
-def _trainable(model):
-    """The model's frozen training-path evaluator, built on first use and cached on the model."""
+def _training_device(model, positions):
+    """The device the training path runs on for this model and these positions: the CPU for a CPU model, the
+    model's CUDA device for a CUDA model given positions on that device, else None."""
+    device = str(getattr(model, "device", ""))
+    if device == "cpu":
+        return torch.device("cpu") if positions.device.type == "cpu" else None
+    if getattr(model, "is_cuda", False) and device.startswith("cuda") and positions.device.type == "cuda":
+        dev = torch.device(device)
+        index = dev.index if dev.index is not None else torch.cuda.current_device()
+        pos_index = positions.device.index if positions.device.index is not None else torch.cuda.current_device()
+        return torch.device("cuda", index) if index == pos_index else None
+    return None
+
+
+def _trainable(model, device=None):
+    """The model's frozen training-path evaluator on ``device`` (default the CPU), built on first use and cached on
+    the model."""
+    device = torch.device("cpu") if device is None else torch.device(device)
     tp = getattr(model, "_trainable_program", None)
-    if tp is None:
+    if tp is None or next(iter(tp.parameters()), torch.empty(0)).device != device:
         from .training import TrainableProgram
 
         tp = TrainableProgram(model.program).requires_grad_(False)  # weights are fixed inputs of the op
+        if device.type != "cpu":
+            tp = tp.to(device)
         model._trainable_program = tp
     return tp
 
@@ -77,7 +95,7 @@ class _Energy(torch.autograd.Function):
                     "TurboMACE energy supports only first-order derivatives here (" + reason + "); "
                     "create_graph=True and higher derivatives are not supported. For second derivatives "
                     "or weight gradients (training) use turbomace.training.TrainableProgram.")
-            tp = _trainable(ctx.tm_model)
+            tp = _trainable(ctx.tm_model, _training_device(ctx.tm_model, positions))
             with torch.enable_grad():
                 pos = positions.detach().requires_grad_(True) if not positions.requires_grad else positions
                 e = tp(pos, species, system, sender, receiver, shifts.detach(), ctx.tm_n_systems,

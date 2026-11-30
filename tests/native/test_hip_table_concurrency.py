@@ -1,4 +1,5 @@
 """Cold production table builds with an overlap-detecting LibSci stand-in."""
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -41,7 +42,7 @@ extern "C" void cblas_dgemm(int64_t m, int64_t n, int64_t k, const double* a, in
 
 
 def test_cold_libsci_tables_serialize_engines_and_openmp(tmp_path):
-    compiler = shutil.which("g++")
+    compiler = shutil.which(os.environ.get("CXX", "g++"))  # a system g++ may predate C++20
     if sys.platform != "linux" or compiler is None:
         pytest.skip("requires Linux and g++ with OpenMP")
 

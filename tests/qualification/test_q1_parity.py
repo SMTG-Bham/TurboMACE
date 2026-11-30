@@ -220,6 +220,34 @@ def test_graph_replay_matches_eager_bitwise(precision, qual):
     qual.note("1 graph replay", f"{precision} replay identical to eager", 0.0)
 
 
+@requires_metal
+@pytest.mark.metal
+@pytest.mark.parametrize("name", list(VARIANTS))
+def test_metal_fp32_against_mace(name, qual, variant_cases):
+    """The fp32 contract on the Apple GPU for every architecture variant (#486)."""
+    kw = VARIANTS[name]
+    for head, (prog, o) in zip(kw.get("heads") or [None], variant_cases(name, reference_forces=True)):
+        tm = load(prog, device="metal", precision="fp32", spline_tol=1e-7)
+        r = engine_on_oracle_graph(tm, o)
+        assert_spline_tables_used(tm)
+        tag = f"{name}{'/' + str(head) if head else ''}"
+        (de, df, ds), scale = _errors(o, r)
+        qual.check("1 metal fp32 vs mace", tag + " energy", de, 2e-5 * scale[0], "eV/atom")
+        qual.check("1 metal fp32 vs mace", tag + " forces", df, 2e-4 * scale[1], "eV/A")
+        qual.check("1 metal fp32 vs mace", tag + " stress", ds, 2e-5 * scale[2], "eV/A^3")
+
+
+@requires_metal
+@pytest.mark.metal
+def test_metal_is_bitwise_deterministic(qual):
+    tm = load(export_model(make_model(seed=11)), device="metal", precision="fp32")
+    at = sample_structures(seed=3)
+    a, b = tm.compute(at), tm.compute(at)
+    for k in ("energy", "forces", "stress"):
+        assert np.array_equal(a[k], b[k]), k
+    qual.note("1 determinism", "metal fp32 repeat is bitwise identical", 0.0)
+
+
 @pytest.fixture(scope="module")
 def foundation_checkpoint():
     path = os.environ.get("TM_QUAL_CHECKPOINT")
@@ -252,6 +280,28 @@ def test_spline_on_a_foundation_model(qual, foundation_checkpoint):
     n = len(at)
     qual.check(name, "spline energy", abs(o["energy"][0] - r["energy"][0]) / n, 1e-8, "eV/atom")
     qual.check(name, "spline forces", np.abs(o["forces"] - r["forces"]).max(), 2e-6, "eV/A")
+
+
+@pytest.mark.slow
+@pytest.mark.metal
+@requires_metal
+def test_metal_on_a_foundation_model(qual, foundation_checkpoint):
+    """A real checkpoint on the Apple GPU in fp32 against mace-torch in fp64: the fp32 contract (#486)."""
+    from ase.build import bulk
+    from turbomace.embedding import features_from_atoms
+
+    model, program, head, z, name = foundation_checkpoint
+    at = bulk("Si", "diamond", a=5.43, cubic=True) * (2, 2, 2)
+    at.numbers[:] = z
+    at.rattle(0.05, seed=0)
+    o = mace_oracle(model, [at], head=head, features=features_from_atoms(program, [at]))
+    tm = load(program, device="metal", precision="fp32")
+    r = engine_on_oracle_graph(tm, o)
+    assert_spline_tables_used(tm)
+    (de, df, ds), scale = _errors(o, r)
+    qual.check(name, "metal fp32 energy", de, 2e-5 * scale[0], "eV/atom")
+    qual.check(name, "metal fp32 forces", df, 2e-4 * scale[1], "eV/A")
+    qual.check(name, "metal fp32 stress", ds, 2e-5 * scale[2], "eV/A^3")
 
 
 def _record_scan(qual, item, label, radii, left, right, result):
@@ -296,7 +346,10 @@ def foundation_bond_curve(request, foundation_checkpoint, qual):
     ("cpu", "spline", "fp64", 1e-7, 1e-5),
     pytest.param("cuda", "exact", "fp64", 1e-10, 1e-9, marks=[pytest.mark.cuda, requires_cuda]),
     pytest.param("cuda", "spline", "fp64", 1e-7, 1e-5, marks=[pytest.mark.cuda, requires_cuda]),
-    pytest.param("metal", "spline", "fp32", 5e-7, 1e-5, marks=[pytest.mark.metal, requires_metal]),
+    # fp32 rounding floor, not a Metal property: the CPU engine in fp32 misses MP-0 small's Si dimer scan by
+    # 1.9e-6 eV/atom and 5.4e-6 eV/A; Metal by up to 1.6e-6 and 1.3e-5 over four checkpoints (M1 Max, #486).
+    # The bound rises to 3x the CPU engine's own fp32 error on the same scan where that is larger (see the test).
+    pytest.param("metal", "spline", "fp32", 5e-6, 5e-5, marks=[pytest.mark.metal, requires_metal]),
 ], ids=["cpu-exact", "cpu-spline", "cuda-exact", "cuda-spline", "metal-spline"])
 def test_foundation_model_bond_scan(qual, foundation_checkpoint, foundation_bond_curve,
                                     device, radial, precision, de, df):
@@ -312,6 +365,21 @@ def test_foundation_model_bond_scan(qual, foundation_checkpoint, foundation_bond
     out = tm.compute(atoms, stress=False)
     if radial == "spline":
         assert_spline_tables_used(tm)
+    if precision == "fp32":
+        # Measured fp32 floor: on MACE-OMOL-0 and MH-1's omol head (Si dimer at -7873 eV/atom) the CPU engine in
+        # fp32 misses by up to 7.3e-6 eV/atom and 2.1e-4 eV/A (crowded, r = 1.5 A), and Metal by 1.1-1.3x that,
+        # above the fixed bounds that the other checkpoints meet (#486). So fp32 must stay within 3x the CPU
+        # engine's own fp32 error on this scan, or within the fixed bound when that is larger.
+        floor = load(program, device="cpu", radial=radial, precision="fp32").compute(atoms, stress=False)
+        floor_de = np.abs(floor["energy"] - source["energy"]).max() / len(atoms[0])
+        floor_df = np.abs(floor["forces"] - source["forces"]).max()
+        # the floor itself must meet the fp32 contract (scaled as in test_metal_on_a_foundation_model), so a CPU
+        # fp32 regression fails here instead of widening the bound
+        e_scale = max(1.0, float(np.abs(source["energy"]).max()) / len(atoms[0]))
+        f_scale = max(1.0, float(np.abs(source["forces"]).max()))
+        qual.check(item, "cpu spline fp32 energy per atom (floor)", floor_de, 2e-5 * e_scale, "eV/atom")
+        qual.check(item, "cpu spline fp32 forces (floor)", floor_df, 2e-4 * f_scale, "eV/A")
+        de, df = max(de, 3 * floor_de), max(df, 3 * floor_df)
     qual.check(item, label + " energy per atom", np.abs(out["energy"] - source["energy"]).max() / len(atoms[0]),
                de, "eV/atom")
     qual.check(item, label + " forces", np.abs(out["forces"] - source["forces"]).max(), df, "eV/A")

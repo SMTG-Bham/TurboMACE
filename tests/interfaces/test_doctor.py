@@ -325,3 +325,29 @@ def test_bench_runs_on_a_model_with_sr_ti_o(tmp_path):
     assert r.returncode == 1, r.stdout + r.stderr
     parity = json.loads(r.stdout)["parity"]
     assert not parity["ok"] and parity["errors"]["energy_eV_per_atom"] == pytest.approx(5.0)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_editable_install_found_in_either_search_order(tmp_path, monkeypatch, reverse):
+    """scikit-build-core's editable finder keeps the source tree and the compiled files in a set, so their order
+    follows ``PYTHONHASHSEED``: the version, the extension and the git state are found in either order."""
+    from types import SimpleNamespace
+
+    source = tmp_path / "repo" / "python" / "turbomace"
+    source.mkdir(parents=True)
+    (tmp_path / "repo" / ".git").mkdir()
+    (source / "__init__.py").write_text('__version__ = "9.8.7"\n')
+    compiled = tmp_path / "site-packages" / "turbomace"
+    compiled.mkdir(parents=True)
+    blob = json.dumps({"version": "9.8.7", "commit": "unknown", "dirty": "unknown"}).encode()
+    (compiled / "_core.cpython-312-x86_64-linux-gnu.so").write_bytes(info.BEGIN + blob + info.END)
+    order = [str(compiled), str(source)]
+    spec = SimpleNamespace(submodule_search_locations=order[::-1] if reverse else order)
+    monkeypatch.setattr(info.importlib.util, "find_spec", lambda name: spec)
+    prov = info.provenance()
+    assert prov["package_dir"] == str(compiled)
+    assert prov["version"] == "9.8.7"
+    assert [e["file"] for e in prov["extensions"]] == ["_core.cpython-312-x86_64-linux-gnu.so"]
+    assert prov["build"]["version"] == "9.8.7"
+    assert prov["source_tree"]["root"] == str(tmp_path / "repo")
+    assert not any("_core" in w for w in prov["warnings"])

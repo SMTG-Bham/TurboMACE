@@ -43,7 +43,8 @@ turbomace doctor --json    # the same as JSON, for a bug report
 at configure time (`with uncommitted changes`; an edit made after the last CMake configure is not seen), and the build
 options (CUDA toolkit and architectures, Metal, HIP, OpenMP, dispersion, the CPU modules, the BLAS it was built
 against). It works when `import turbomace` fails, and warns when the extension files disagree with each other or with
-the Python sources (a stale build). `turbomace doctor` also loads the extension, in a subprocess per backend, and
+the Python sources (a stale build). In an editable install it reads both package directories, the source tree and
+the compiled files. `turbomace doctor` also loads the extension, in a subprocess per backend, and
 evaluates a small bundled model on each: the CPU in float64 against a stored mace-torch result, and the other backends
 and precisions against the CPU float64 result. With HIP installed, the report includes the native runtime
 version and every visible AMD device's logical index, name and gfx architecture. Doctor tests `hip:0` in

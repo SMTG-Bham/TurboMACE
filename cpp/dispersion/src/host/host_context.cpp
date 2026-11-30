@@ -1109,6 +1109,20 @@ constexpr std::size_t kAtmPrefetchBytes = std::size_t{32} << 20;  // C6 tables o
 #else
 #define VF_ATM_INLINE
 #endif
+// One cache line per ATM site, as two records of four doubles that the gather turns into arrays. At namespace
+// scope because Apple clang cannot outline the member functions of a class local to an OpenMP parallel region.
+struct alignas(64) AtmSite {
+  double geometry[4];  // r_i-site (x, y, z) and its square
+  double pair[4];      // C6 with the anchor, its two derivatives, r0 of the pair (anchor, site)
+  double dx() const { return geometry[0]; }
+  double dy() const { return geometry[1]; }
+  double dz() const { return geometry[2]; }
+  double r2() const { return geometry[3]; }
+  double c6() const { return pair[0]; }
+  double dc6_i() const { return pair[1]; }
+  double dc6_u() const { return pair[2]; }
+  double r0() const { return pair[3]; }
+};
 template <unsigned F>
 AtmCounts atm_term_simd(const Model& m, const Graph& graph, const double* x, const double* cell,
                         const std::vector<int>& species, const std::vector<double>& w,
@@ -1153,23 +1167,10 @@ AtmCounts atm_term_simd(const Model& m, const Graph& graph, const double* x, con
     if (split) se.assign(n, 0.0);
     Sym6 vir;
     AtmCounts counts;
-    // One cache line per site, as two records of four doubles that the gather turns into arrays.
-    struct alignas(64) Site {
-      double geometry[4];  // r_i-site (x, y, z) and its square
-      double pair[4];      // C6 with the anchor, its two derivatives, r0 of the pair (anchor, site)
-      double dx() const { return geometry[0]; }
-      double dy() const { return geometry[1]; }
-      double dz() const { return geometry[2]; }
-      double r2() const { return geometry[3]; }
-      double c6() const { return pair[0]; }
-      double dc6_i() const { return pair[1]; }
-      double dc6_u() const { return pair[2]; }
-      double r0() const { return pair[3]; }
-    };
     struct SiteIndex {
       std::int32_t j, s;  // atom and species
     };
-    std::vector<Site> sites;
+    std::vector<AtmSite> sites;
     std::vector<SiteIndex> site_js;
     std::vector<double> sx, sy, sz;   // the displacements again, padded by W entries, for the screening
     AtmWork wk;
@@ -1222,7 +1223,7 @@ AtmCounts atm_term_simd(const Model& m, const Graph& graph, const double* x, con
                       w.data() + static_cast<std::size_t>(j) * kPad,
                       derivatives ? dw.data() + static_cast<std::size_t>(j) * kPad : nullptr, nref_j, derivatives, c6);
         }
-        sites.push_back(Site{{d.x, d.y, d.z, r2},
+        sites.push_back(AtmSite{{d.x, d.y, d.z, r2},
                              {c6[0], c6[1], c6[2], m.pair[static_cast<std::size_t>(si * S + sj)].r0_atm}});
         site_js.push_back(SiteIndex{j, sj});
         sx.push_back(d.x);
@@ -1241,7 +1242,7 @@ AtmCounts atm_term_simd(const Model& m, const Graph& graph, const double* x, con
       Vec3 grad_i{0, 0, 0};
       if (profile) times.add(AtmPassTimes::kSites);
       for (std::size_t p = 0; p < k; ++p) {
-        const Site& su = sites[p];
+        const AtmSite& su = sites[p];
         // 1. screening
         const vd ux = hsimd::splat(su.dx()), uy = hsimd::splat(su.dy()), uz = hsimd::splat(su.dz());
         std::size_t count = 0;

@@ -157,8 +157,8 @@ void PairTurboMACE::remap_species()
 }
 
 // Read the model natively on this rank's GPU (local rank modulo the visible GPUs; TM_LAMMPS_DEVICE overrides), on
-// the Metal GPU (device metal, or auto without CUDA on a Mac: one rank, fp32) or on the CPU (device cpu, or auto
-// without a GPU; OpenMP threads per rank: OMP_NUM_THREADS).
+// the Metal GPU (device metal on any number of ranks, or auto without CUDA on a Mac: one rank, fp32) or on the CPU
+// (device cpu, or auto without a GPU; OpenMP threads per rank: OMP_NUM_THREADS).
 void PairTurboMACE::load_model()
 {
   api = turbomace_lammps_api();
@@ -182,17 +182,12 @@ void PairTurboMACE::load_model()
                                                            "another rank"));
   };
   agree(device_kind == "cuda" && ngpu == 0, "pair_style turbomace: no CUDA device (device cuda)");
-  // Metal: one rank (the engine has no halo exchange) and fp32 (Apple GPUs have no float64). auto takes it only
-  // then, and otherwise runs on the CPU.
+  // Metal: fp32 (Apple GPUs have no float64). Several ranks exchange the layer features through host memory
+  // (#513); they share the one GPU of a Mac, so auto takes Metal only on one rank and otherwise runs on the CPU.
   const int nmetal = ngpu == 0 && (device_kind == "metal" || device_kind == "auto") ? api->metal_devices() : 0;
   if (device_kind == "metal") {
-    if (nmetal == 0)
-      error->all(FLERR, "pair_style turbomace: no Metal device (device metal needs macOS and a TurboMACE build "
-                        "with the Metal backend)");
-    if (comm->nprocs > 1)
-      error->all(FLERR, "pair_style turbomace: device metal runs on one MPI rank ({} ranks here); the Metal engine "
-                        "has no exchange between ranks. Run one rank, or use device cpu",
-                 comm->nprocs);
+    agree(nmetal == 0, "pair_style turbomace: no Metal device (device metal needs macOS and a TurboMACE build "
+                       "with the Metal backend)");
     if (precision != "fp32")
       error->all(FLERR, "pair_style turbomace: device metal computes in float32 (Apple GPUs have no float64): use "
                         "precision fp32");
@@ -256,11 +251,17 @@ void PairTurboMACE::load_model()
       utils::logmesg(lmp, "TurboMACE: {} ({}), cutoff {} A, {} elements, on the CPU{}\n", model_path, precision,
                      r_max, model_z.size(),
                      nmetal > 0 && device_kind == "auto"
-                         ? (comm->nprocs > 1 ? " (the Metal GPU runs one rank only)" : " (the Metal GPU runs fp32 only)")
+                         ? (comm->nprocs > 1 ? " (device auto takes the Metal GPU on one rank only; device metal "
+                                               "runs it on several)"
+                                             : " (the Metal GPU runs fp32 only)")
                          : "");
-    else if (on_metal)
+    else if (on_metal && comm->nprocs == 1)
       utils::logmesg(lmp, "TurboMACE: {} ({}), cutoff {} A, {} elements, on the Metal GPU (one rank)\n", model_path,
                      precision, r_max, model_z.size());
+    else if (on_metal)
+      utils::logmesg(lmp, "TurboMACE: {} ({}), cutoff {} A, {} elements, on the Metal GPU ({} ranks, host-staged MPI "
+                          "exchange)\n",
+                     model_path, precision, r_max, model_z.size(), comm->nprocs);
     else
       utils::logmesg(lmp, "TurboMACE: {} ({}), cutoff {} A, {} elements, CUDA device {} on rank 0, {} exchange\n",
                      model_path, precision, r_max, model_z.size(), device,

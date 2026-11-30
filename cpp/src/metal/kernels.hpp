@@ -577,21 +577,53 @@ kernel void k_mlp_addnodes(constant long& E [[buffer(0)]], constant long& H [[bu
                            device const int* snd [[buffer(2)]], device const int* rcv [[buffer(3)]],
                            device const fp* A [[buffer(4)]], device const fp* Bn [[buffer(5)]],
                            device fp* Z [[buffer(6)]], uint gi [[thread_position_in_grid]]) {
-  const long i = long(gi);
-  if (i >= E * H) return;
-  const long e = i / H, k = i % H;
-  Z[i] += A[long(snd[e]) * H + k] + Bn[long(rcv[e]) * H + k];
+  if (long(gi) >= E * H) return;
+  const uint e = gi / uint(H), k = gi - e * uint(H);  // 32-bit: the grid position is a uint
+  Z[gi] += A[long(snd[e]) * H + k] + Bn[long(rcv[e]) * H + k];
 }
 kernel void k_mlp_out(constant long& E [[buffer(0)]], constant long& K [[buffer(1)]],
                       constant fp& r_max [[buffer(2)]], constant int& apply_cutoff [[buffer(3)]],
                       device const fp* r [[buffer(4)]], device const fp* cut [[buffer(5)]],
                       device const fp* Hl [[buffer(6)]], device fp* R [[buffer(7)]],
                       uint gi [[thread_position_in_grid]]) {
-  const long i = long(gi);
-  if (i >= E * K) return;
-  const long e = i / K;
+  if (long(gi) >= E * K) return;
+  const uint e = gi / uint(K);  // 32-bit: the grid position is a uint (64-bit division is slow)
   const fp m = r[e] < r_max ? (apply_cutoff ? 1.0f : cut[e]) : 0.0f;
-  R[i] = m * Hl[i];
+  R[gi] = m * Hl[gi];
+}
+// the lean edge MLP (#508): the cutoff mask on the last hidden layer, X [E, H] -> Y, so that the last GEMM writes
+// R = (m * H) W straight into the edge value
+kernel void k_mlp_mask(constant long& E [[buffer(0)]], constant long& H [[buffer(1)]],
+                       constant fp& r_max [[buffer(2)]], constant int& apply_cutoff [[buffer(3)]],
+                       device const fp* r [[buffer(4)]], device const fp* cut [[buffer(5)]],
+                       device const fp* X [[buffer(6)]], device fp* Y [[buffer(7)]],
+                       uint gi [[thread_position_in_grid]]) {
+  if (long(gi) >= E * H) return;
+  const uint e = gi / uint(H);
+  const fp m = r[e] < r_max ? (apply_cutoff ? 1.0f : cut[e]) : 0.0f;
+  Y[gi] = m * X[gi];
+}
+// its backward, one simdgroup per edge: G = dE/d(m H) W^T [E, H] (from the GEMM) becomes dE/dH = m G, and
+// dE/dm = sum_k H G (unmasked H) feeds dE/dr through the cutoff derivative
+kernel void k_mlp_gmask(constant long& E [[buffer(0)]], constant long& H [[buffer(1)]],
+                        constant fp& r_max [[buffer(2)]], constant int& apply_cutoff [[buffer(3)]],
+                        device const fp* r [[buffer(4)]], device const fp* cut [[buffer(5)]],
+                        device const fp* dcut [[buffer(6)]], device const fp* Hh [[buffer(7)]],
+                        device fp* G [[buffer(8)]], device fp* gr [[buffer(9)]],
+                        uint gi [[thread_position_in_grid]]) {
+  const long e = long(gi >> 5);
+  const int lane = int(gi & 31);
+  if (e >= E) return;  // uniform across the simdgroup
+  const bool on = r[e] < r_max;
+  const fp m = on ? (apply_cutoff ? 1.0f : cut[e]) : 0.0f;
+  fp acc = 0;
+  for (long k = lane; k < H; k += 32) {
+    const long i = e * H + k;
+    acc += Hh[i] * G[i];
+    G[i] = m * G[i];
+  }
+  acc = simd_tree_sum(acc);
+  if (lane == 0 && on && !apply_cutoff) gr[e] += dcut[e] * acc;
 }
 kernel void k_mlp_gout(constant long& E [[buffer(0)]], constant long& K [[buffer(1)]],
                        constant fp& r_max [[buffer(2)]], constant int& apply_cutoff [[buffer(3)]],
@@ -1114,6 +1146,12 @@ struct SplineLoc {
   int seg_start[33];
   int seg_n[32];
   float seg_inv_h[32];
+  int nsp;  // per-pair grids (#508): segments per pair, 0 = the shared grid
+  float pseg_len, inv_pseg_len;
+};
+struct PairSegF {  // [ordered pair][segment]: 1/h, first row, intervals
+  float inv_h;
+  int start, n, pad;
 };
 
 kernel void k_geom(constant long& E [[buffer(0)]], constant int& L [[buffer(1)]], constant int& nY [[buffer(2)]],
@@ -1147,7 +1185,7 @@ kernel void k_locate(constant long& E [[buffer(0)]], constant SplineLoc& sp [[bu
                      device const int* rcv [[buffer(4)]], device const int* species [[buffer(5)]],
                      device const float* rbuf [[buffer(6)]], device int* loc_idx [[buffer(7)]],
                      device float* loc_t [[buffer(8)]], device float* loc_ih [[buffer(9)]],
-                     uint gi [[thread_position_in_grid]]) {
+                     device const PairSegF* pseg [[buffer(10)]], uint gi [[thread_position_in_grid]]) {
   const long e = long(gi);
   if (e >= E) return;
   loc_idx[e] = -1;
@@ -1155,6 +1193,20 @@ kernel void k_locate(constant long& E [[buffer(0)]], constant SplineLoc& sp [[bu
   loc_ih[e] = 0.0f;
   const float r = rbuf[e];
   if (r >= sp.r_cut) return;
+  if (sp.nsp > 0) {  // per-pair grids: the pair's own intervals per segment (absolute rows)
+    const int st = species[snd[e]] * sp.n_el + species[rcv[e]];
+    if (pair_table[st] < 0) return;
+    int sg = int(r * sp.inv_pseg_len);
+    if (sg >= sp.nsp) sg = sp.nsp - 1;
+    const PairSegF q = pseg[st * sp.nsp + sg];
+    const float x = max(0.0f, (r - float(sg) * sp.pseg_len) * q.inv_h);
+    int i = int(x);
+    if (i >= q.n) i = q.n - 1;
+    loc_t[e] = x - float(i);
+    loc_ih[e] = q.inv_h;
+    loc_idx[e] = q.start + i;
+    return;
+  }
   int sg = int(r * sp.inv_seg_len);
   if (sg >= 32) sg = 31;
   const float x = max(0.0f, (r - float(sg) * sp.seg_len) * sp.seg_inv_h[sg]);
@@ -1204,6 +1256,30 @@ kernel void k_forces(constant long& N [[buffer(0)]], device const int* row_ptr [
   }
   const long u = node_perm[j];
   for (int k = 0; k < 3; ++k) forces[3 * u + k] = f[k];
+}
+
+// Per-atom virials (#513, as the CPU engine): half of each edge's symmetrised vec (x) dE/dvec to its sender and half
+// to its receiver, [N][9] in user order; the atoms sum to the virial.
+inline void atom_virial_half(thread float* W, device const float* vec, device const float* gvec, int e) {
+  for (int a = 0; a < 3; ++a)
+    for (int b = a; b < 3; ++b) {  // each pair once: exactly symmetric whatever the compiler contracts
+      const float w = 0.25f * (vec[3 * e + a] * gvec[3 * e + b] + vec[3 * e + b] * gvec[3 * e + a]);
+      W[3 * a + b] += w;
+      if (b != a) W[3 * b + a] += w;
+    }
+}
+kernel void k_atom_virial(constant long& N [[buffer(0)]], device const int* row_ptr [[buffer(1)]],
+                          device const int* send_ptr [[buffer(2)]], device const int* send_edges [[buffer(3)]],
+                          device const int* node_perm [[buffer(4)]], device const float* vec [[buffer(5)]],
+                          device const float* gvec [[buffer(6)]], device float* out [[buffer(7)]],
+                          uint gi [[thread_position_in_grid]]) {
+  const long j = long(gi);
+  if (j >= N) return;
+  float W[9] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+  for (int e = row_ptr[j]; e < row_ptr[j + 1]; ++e) atom_virial_half(W, vec, gvec, e);
+  for (int q = send_ptr[j]; q < send_ptr[j + 1]; ++q) atom_virial_half(W, vec, gvec, send_edges[q]);
+  const long u = node_perm[j];
+  for (int k = 0; k < 9; ++k) out[9 * u + k] = W[k];
 }
 
 kernel void k_node_scatter(constant long& N [[buffer(0)]], device const int* node_perm [[buffer(1)]],

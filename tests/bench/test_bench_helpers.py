@@ -194,3 +194,38 @@ def test_mgo_builders_share_one_recipe():
     assert all(_same_atoms(a, b) for a, b in zip(structures_of(64, 3, 2), mgo((2, 2, 2), 3, 2, rng_seed=66)))
     first, second = mgo((1, 1, 1), 2), mgo((1, 1, 1), 2, seed=0)
     assert all(_same_atoms(a, b) for a, b in zip(first, second)) and not _same_atoms(first[0], first[1])
+
+
+def test_peak_footprint_is_reported_on_macos_only():
+    import sys
+
+    peak = suite._peak_footprint_bytes()
+    if sys.platform == "darwin":
+        assert isinstance(peak, int) and peak >= suite._peak_rss_bytes() // 64 > 0
+    else:
+        assert peak is None
+
+
+def test_phonon_frontends_alternate_processes_and_agree(tmp_path):
+    import json
+
+    from ase.build import bulk
+    from ase.io import write
+
+    from bench.phonon_frontends import main
+    from support.helpers import make_model
+    from support.model_cases import VARIANTS
+    from turbomace.export.mace_export import export_model
+
+    model, structure, out = tmp_path / "model.tmace", tmp_path / "C.xyz", tmp_path / "report.json"
+    export_model(make_model(**VARIANTS["residual"])).save(str(model))
+    write(structure, bulk("C", "diamond", a=3.57))
+    main(["--model", str(model), "--structure", str(structure), "--supercell", "1", "1", "1", "--delta", ".01",
+          "--precision", "fp64", "--radial", "exact", "--samples", "2", "--rounds", "2", "--out", str(out)])
+    report = json.loads(out.read_text())
+    assert [(p["round"], p["order"]) for p in report["processes"]["native"]] == [(0, 0), (1, 1)]
+    assert [(p["round"], p["order"]) for p in report["processes"]["ase"]] == [(0, 1), (1, 0)]
+    row, = report["summary"]
+    assert row["native_vs_ase"]["force_constants"]["max_abs"] < 1e-10
+    assert row["native_min_wall_seconds"] > 0 and row["ase_min_wall_seconds"] > 0
+    assert all(len(v) == 2 for memory in report["memory"].values() for v in memory.values())

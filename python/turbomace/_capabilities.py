@@ -108,7 +108,7 @@ FEATURES = (
     dict(id="embedding", group="model", label="Joint embeddings (charge, spin)", cells=dict(
         cpu=_c("yes", "per-atom features from `atoms.arrays` (#431)"),
         cuda=_c("yes", "per-atom features from `atoms.arrays` (#431), not with `domains=`"),
-        hip=_c("yes"), metal=_c("yes", "per-atom rows"))),
+        hip=_c("yes"), metal=_c("yes", "per-system rows gathered by the engine (#508)"))),
     dict(id="mixed_heads", group="model", label="Mixed heads in one batch (a head per structure)", cells=dict(
         cpu=_c("yes", "programs exported with `heads=`; the head from `atoms.info['head']`, torch-sim's `state.system_extras['head']` "
                       "(#516)"),
@@ -167,10 +167,9 @@ FEATURES = (
          cells=dict(
              cpu=_c("partial", "polar models and dispersion corrections raise `ValueError`"),
              cuda=_c("partial", "as on the CPU"),
-             hip=_c("no", "`NotImplementedError`",
-                    _src(_M, "per-atom virials are not implemented on the HIP and Metal backends")),
-             metal=_c("no", "`NotImplementedError`; the ASE calculator does not list `stresses`",
-                      ("probe", "atom_virial_rejected")))),
+             hip=_c("no", "`NotImplementedError`; the ASE calculator does not list `stresses`",
+                    _src(_M, "per-atom virials are not implemented on the HIP backend")),
+             metal=_c("partial", "as on the CPU (#513): float64 from host arrays, float32 on resident `mps` tensors"))),
     dict(id="md_relax", group="frontends", label="Batched MD and relaxation", cells=dict(
         cpu=_c("yes"), cuda=_c("yes", "state on the GPU"),
         hip=_c("no", "`NotImplementedError`; use the ASE calculator", _HIP_SIM),
@@ -196,8 +195,9 @@ FEATURES = (
          label="Second derivatives through `torch_op.energy` (`create_graph=True`, Hessians)", cells=dict(
              cpu=_c("partial", "served by the training path (slow) for `radial=\"exact\"` fp64 models; `RuntimeError` "
                                "for the default spline radial", ("probe", "create_graph_rejected")),
-             cuda=_c("no", "`RuntimeError`", _src("python/turbomace/torch_op.py",
-                                                  "supports only first-order derivatives")),
+             cuda=_c("partial", "served by the training path on the model's GPU for `radial=\"exact\"` fp64 models "
+                                "(#516); `RuntimeError` for the spline radial or fp32",
+                     _src("python/turbomace/torch_op.py", "the training path runs on the CPU or on CUDA")),
              hip=_c("no", "`RuntimeError`", _src("python/turbomace/torch_op.py",
                                                  "supports only first-order derivatives")),
              metal=_c("no", "`RuntimeError`", ("probe", "create_graph_rejected")))),
@@ -235,7 +235,8 @@ FEATURES = (
                        "rank (#554)"),
         hip=_c("no", "`device` takes cuda, metal, cpu or auto",
                _src("lammps/pair_turbomace.cpp", "device must be cuda, metal, cpu or auto")),
-        metal=_c("partial", "one MPI rank, fp32; polar models as on the CPU (#554; not run on a Mac in the tests)"))),
+        metal=_c("partial", "fp32; any number of MPI ranks, the layer features exchanged through host memory (#513); "
+                         "polar models as on the CPU (#554; not run on a Mac in the tests)"))),
     dict(id="lammps_inputs", group="frontends",
          label="LAMMPS with per-atom virials, dispersion or per-atom input features", cells=dict(
              cpu=_c("partial", "per-atom virials (`compute stress/atom`) work; per-atom input features raise (fix a "
@@ -245,9 +246,9 @@ FEATURES = (
              cuda=_c("partial", "as on the CPU; `pair_style turbomace/kk` raises for per-atom virials",
                      _src("lammps/pair_turbomace_kokkos.cpp", "does not compute per-atom virials")),
              hip=_c("n/a", "no HIP device in LAMMPS"),
-             metal=_c("no", "per-atom virials and per-atom features raise; no D4 (#429); fix a charge and spin at "
-                            "export",
-                      _src("cpp/bindings/lammps_api.cpp", "per-atom virials are not available on the Metal engine")))),
+             metal=_c("partial", "per-atom virials (`compute stress/atom`) work on one and several ranks (#513); "
+                                "per-atom input features raise (fix a charge and spin at export); no D4 (#429)",
+                      _src("lammps/pair_turbomace.cpp", "needs per-atom input features, which LAMMPS does not provide")))),
     # ---- several devices
     dict(id="domains", group="scale", label="Domain decomposition (`domains=`)", cells=dict(
         cpu=_c("no", "`ValueError`: needs CUDA", ("probe", "domains_need_cuda")),

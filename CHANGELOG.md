@@ -2,6 +2,71 @@
 
 Unreleased updates:
 
+- Metal: no more NaN from large MPS GEMM results near 2 GiB-aligned GPU addresses (#508). On macOS 27.2 (M1 Max),
+  `MPSMatrixMultiplication` writes NaN into about 4 MiB of a large result (58 MiB and more in our tests) in the 8 MiB
+  below such an address when the result covers it, whatever the inputs; reproduced outside TurboMACE. A 1728-atom
+  attention model hit it when its 121 MB edge-MLP activations landed there, which happened for the first engine built
+  after a large residual-model call: NaN energy and forces. The engine now computes such results into a scratch
+  buffer away from those addresses and copies them in (the same MPS kernel, so the same bits; `TM_TIMING` counts these
+  as `MPS gemm via scratch`) (`tests/backends/metal/test_metal_mps_guard.py`).
+- Metal phonon displacement sweeps on 16–512 atom Si and MgO supercells with four cached checkpoints, and on
+  12–324 atom CO₂ with OFF23 small, recorded in `docs/guide/vibrations.md` and
+  `bench/baselines/phonon-sweep-metal-supercells-2026-11-29/` (#487). The fp32 error per force-constant element does
+  not grow with the cell, but the acoustic sum rule collects it in the on-site blocks. For Si the largest error
+  therefore rises from 5.3e-3 to 2.5e-2 eV/Å² at 0.00005 Å, and the best step (by the largest element or band error)
+  moves from 0.002 to 0.005 Å; for CO₂ it stays at 0.002 Å. `bench/phonon_frontends.py` times native batches against
+  serial ASE in alternating processes: 1.6–11 times faster on an M1 Max. Phonon sweeps also record the peak physical
+  footprint on macOS, which counts Metal buffers; peak RSS barely does.
+- Per-atom virials on the Metal engine (#513): `compute(atom_virial=True)`, `compute_graph` / `compute_torch`, the ASE
+  calculator's `stresses`, torch-sim's `per_atom_stresses` and LAMMPS `compute stress/atom` with `device metal`, on one
+  rank (ghosts folded onto their owners) and on several (the halo path, with or without the ghost skip). Host arrays:
+  float64 from the engine's float64 dE/dvec, as the forces; resident `mps` tensors: float32 from the GPU
+  (`k_atom_virial`). They match the CPU engine's fp64 values and mace-torch's atomic virials to fp32 rounding
+  (5e-5 of the largest value) and sum to the virial (`tests/backends/metal/test_metal_atom_virials.py`,
+  `tests/interfaces/test_lammps_metal.py`). Polar models and dispersion corrections still refuse them.
+- The Metal engine has `memory_report()` and `release_workspace()`, as the CPU, CUDA and HIP engines (#508). A
+  release frees the per-call buffers (values, gradients, edge MLP and exact-radial scratch, halo staging, the cached
+  MPS matrices that hold them) and keeps weights, spline tables, kernels and the graph; the next call gives the same
+  bits (`tests/backends/metal/test_metal_workspace.py`).
+- Metal: per-pair spline grids, as the CPU and CUDA engines (#508; `TM_PAIR_GRID=0` keeps one grid shared by every
+  pair). The host locate and the GPU locate of the resident path (`k_locate`) read each pair's own segments. Smaller
+  tables, the same time per call: a 128-channel synthetic model with 3 elements, Agnesi transform 148 -> 92 MB
+  (first call 366 -> 403 ms), NonLinear block 308 -> 142 MB (1199 -> 720 ms); 64-1728 atoms within the noise
+  (GPU time 25.82 against 25.77 ms at 1728 atoms, M1 Max). A larger element set keeps the tables of the pairs it
+  has (`TM_TABLE_INCR`). The first attention layer's element-pair radial (the exporter's default) is checked on
+  Metal too: 1.4-1.5x faster per call than the per-edge `edge_mlp` at 512-1728 atoms (128 channels).
+- Metal polar models wait for the GPU fewer times per call: the engine runs the host-side polar ops in groups
+  (#478). Two-step model with the local electron energy: 9 -> 6 waits per energy call and 16 -> 12 with forces,
+  4-13% less time per call at 8-512 atoms on an M1 Max (synthetic model); `TM_METAL_POLAR_GROUP=0` keeps the
+  program order.
+- Qualification runs on ASU Phoenix A100s (27 November), recorded in the guides and `bench/baselines/`:
+  - Six-bead PIGLET in liquid water matches 64-bead PILE in the potential but is 2% low in K_cv. The single-bead
+    GLE quantum thermostat is 18% low in K (#135).
+  - Sixteen contracted D3 beads agree with full D3 in equilibrium at 1.77 times the speed (#137).
+  - The centroid-virial pressure costs about 5% per step on an A100 (#524).
+  - A 32-water comparison of Suzuki–Chin, Eco, Trotter and TI-reweighted Trotter against 64 beads (#529, #373).
+  - `bench/piglet_xml.py` builds PIGLET and quantum-thermostat XML from the GLE4MD library;
+    `bench/qt_gle_water.py` compares the quantum thermostat with path integrals.
+  - `TM_TORCHSIM_QUAL_MODEL` adds a trained-model torch-sim autobatching qualification on CUDA (#492).
+  - Two-GPU PIMD figures corrected to those of the archived job (1.53–1.96 times; #67).
+- The shared CUDA-graph cache of the batched drivers (`turbomace._graphed`) captures into a fresh memory pool
+  when a device has no cached graph left. Evictions made for another device of a `MultiGPU` run could
+  otherwise lead to the same PyTorch allocator assertion as the PIMD step graphs (#67).
+- `torch_op.energy` builds second derivatives (`create_graph=True`, Hessians) for CUDA float64 models loaded with
+  `radial="exact"`, running the training path on the model's GPU. Before, only CPU models could (#516).
+- `bench/pimd_multi_gpu.py` times path-integral walkers on one CUDA device against a `MultiGPU` pool. On two
+  A100-PCIE-40GB GPUs, 2–8 water walkers at 32 beads ran 1.53–1.96 times as fast, and the two-device
+  regression and restart test passed (#67).
+- A torch-sim state gives each system its head as `state.system_extras["head"]` with torch-sim 0.6 or later.
+  torch-sim 0.5 (the CI pin) has no per-system extras, so there the head is a plain `state.head`, which its
+  autobatchers drop. The error message and the export guide say so, and the tests that need extras skip on
+  torch-sim 0.5 (#516).
+- `turbomace version` and `turbomace doctor` find the compiled extension and the source tree of an editable
+  install in either search order. scikit-build-core keeps both package directories in a set, so about half
+  of all `PYTHONHASHSEED` values reported a missing `_core` and no build provenance (#556).
+- On CUDA, a path-integral run that drops a failed walker after its half steps were captured as CUDA graphs
+  now continues with the other walkers. It used to stop with a PyTorch allocator assertion
+  (`use_count > 0`), because the new graphs were captured into the memory pool of the destroyed ones (#67).
 - Instanton rates and splittings verify isotope masses and effective model inputs at both endpoints (#143).
   GLE noise remains stable for deterministic and weakly damped modes (#135). Native PIMD umbrella
   restraints use shortest periodic distances in skewed cells (#526).

@@ -1,0 +1,362 @@
+[
+ {
+  "item": "mace-omat-0-medium.model/default",
+  "case": "spline energy",
+  "criterion": 1e-08,
+  "achieved": 6.354516912665531e-10,
+  "unit": "eV/atom",
+  "pass": true
+ },
+ {
+  "item": "mace-omat-0-medium.model/default",
+  "case": "spline forces",
+  "criterion": 2e-06,
+  "achieved": 3.0916495652455467e-07,
+  "unit": "eV/A",
+  "pass": true
+ },
+ {
+  "item": "mace-omat-0-medium.model/default",
+  "case": "metal fp32 energy",
+  "criterion": 0.00010761315205364375,
+  "achieved": 1.1868260596514801e-07,
+  "unit": "eV/atom",
+  "pass": true
+ },
+ {
+  "item": "mace-omat-0-medium.model/default",
+  "case": "metal fp32 forces",
+  "criterion": 0.00042101343340969857,
+  "achieved": 9.894921335629192e-07,
+  "unit": "eV/A",
+  "pass": true
+ },
+ {
+  "item": "mace-omat-0-medium.model/default",
+  "case": "metal fp32 stress",
+  "criterion": 2e-05,
+  "achieved": 7.720025925386093e-09,
+  "unit": "eV/A^3",
+  "pass": true
+ },
+ {
+  "item": "foundation scan mace-omat-0-medium.model/default dimer",
+  "case": "source directed edges just inside cutoff",
+  "criterion": null,
+  "achieved": 2.0,
+  "unit": "",
+  "pass": true
+ },
+ {
+  "item": "foundation scan mace-omat-0-medium.model/default dimer",
+  "case": "source directed edges just outside cutoff",
+  "criterion": null,
+  "achieved": 0.0,
+  "unit": "",
+  "pass": true
+ },
+ {
+  "item": "foundation scan mace-omat-0-medium.model/default dimer",
+  "case": "source cutoff energy difference",
+  "criterion": null,
+  "achieved": 7.327471962526033e-15,
+  "unit": "eV",
+  "pass": true
+ },
+ {
+  "item": "foundation scan mace-omat-0-medium.model/default dimer",
+  "case": "source cutoff force difference",
+  "criterion": null,
+  "achieved": 1.9898635707209254e-12,
+  "unit": "eV/A",
+  "pass": true
+ },
+ {
+  "item": "foundation scan mace-omat-0-medium.model/default dimer",
+  "case": "source work plus energy change",
+  "criterion": null,
+  "achieved": 0.06465084628558682,
+  "unit": "eV",
+  "pass": true
+ },
+ {
+  "item": "foundation scan mace-omat-0-medium.model/default dimer",
+  "case": "cpu exact fp64 energy per atom",
+  "criterion": 1e-10,
+  "achieved": 3.1086244689504383e-15,
+  "unit": "eV/atom",
+  "pass": true
+ },
+ {
+  "item": "foundation scan mace-omat-0-medium.model/default dimer",
+  "case": "cpu exact fp64 forces",
+  "criterion": 1e-09,
+  "achieved": 5.454664497861472e-14,
+  "unit": "eV/A",
+  "pass": true
+ },
+ {
+  "item": "foundation scan mace-omat-0-medium.model/default dimer",
+  "case": "cpu exact fp64 cutoff energy difference",
+  "criterion": null,
+  "achieved": 1.176836406102666e-14,
+  "unit": "eV",
+  "pass": true
+ },
+ {
+  "item": "foundation scan mace-omat-0-medium.model/default dimer",
+  "case": "cpu exact fp64 cutoff force difference",
+  "criterion": null,
+  "achieved": 1.9975861280326093e-12,
+  "unit": "eV/A",
+  "pass": true
+ },
+ {
+  "item": "foundation scan mace-omat-0-medium.model/default dimer",
+  "case": "cpu exact fp64 work plus energy change",
+  "criterion": null,
+  "achieved": 0.06465084628557438,
+  "unit": "eV",
+  "pass": true
+ },
+ {
+  "item": "foundation scan mace-omat-0-medium.model/default dimer",
+  "case": "cpu spline fp64 energy per atom",
+  "criterion": 1e-07,
+  "achieved": 3.696181138934662e-10,
+  "unit": "eV/atom",
+  "pass": true
+ },
+ {
+  "item": "foundation scan mace-omat-0-medium.model/default dimer",
+  "case": "cpu spline fp64 forces",
+  "criterion": 1e-05,
+  "achieved": 5.196975330079567e-07,
+  "unit": "eV/A",
+  "pass": true
+ },
+ {
+  "item": "foundation scan mace-omat-0-medium.model/default dimer",
+  "case": "cpu spline fp64 cutoff energy difference",
+  "criterion": null,
+  "achieved": 1.7763568394002505e-14,
+  "unit": "eV",
+  "pass": true
+ },
+ {
+  "item": "foundation scan mace-omat-0-medium.model/default dimer",
+  "case": "cpu spline fp64 cutoff force difference",
+  "criterion": null,
+  "achieved": 2.2908631232184958e-11,
+  "unit": "eV/A",
+  "pass": true
+ },
+ {
+  "item": "foundation scan mace-omat-0-medium.model/default dimer",
+  "case": "cpu spline fp64 work plus energy change",
+  "criterion": null,
+  "achieved": 0.06465081299210329,
+  "unit": "eV",
+  "pass": true
+ },
+ {
+  "item": "foundation scan mace-omat-0-medium.model/default dimer",
+  "case": "metal spline fp32 energy per atom",
+  "criterion": 5e-06,
+  "achieved": 6.06751616061274e-07,
+  "unit": "eV/atom",
+  "pass": true
+ },
+ {
+  "item": "foundation scan mace-omat-0-medium.model/default dimer",
+  "case": "metal spline fp32 forces",
+  "criterion": 5e-05,
+  "achieved": 3.0562570998426963e-06,
+  "unit": "eV/A",
+  "pass": true
+ },
+ {
+  "item": "foundation scan mace-omat-0-medium.model/default dimer",
+  "case": "metal spline fp32 cutoff energy difference",
+  "criterion": null,
+  "achieved": 6.683542608243442e-14,
+  "unit": "eV",
+  "pass": true
+ },
+ {
+  "item": "foundation scan mace-omat-0-medium.model/default dimer",
+  "case": "metal spline fp32 cutoff force difference",
+  "criterion": null,
+  "achieved": 2.2150082115701683e-11,
+  "unit": "eV/A",
+  "pass": true
+ },
+ {
+  "item": "foundation scan mace-omat-0-medium.model/default dimer",
+  "case": "metal spline fp32 work plus energy change",
+  "criterion": null,
+  "achieved": 0.06464978283352618,
+  "unit": "eV",
+  "pass": true
+ },
+ {
+  "item": "foundation scan mace-omat-0-medium.model/default crowded",
+  "case": "source directed edges just inside cutoff",
+  "criterion": null,
+  "achieved": 12.0,
+  "unit": "",
+  "pass": true
+ },
+ {
+  "item": "foundation scan mace-omat-0-medium.model/default crowded",
+  "case": "source directed edges just outside cutoff",
+  "criterion": null,
+  "achieved": 10.0,
+  "unit": "",
+  "pass": true
+ },
+ {
+  "item": "foundation scan mace-omat-0-medium.model/default crowded",
+  "case": "source cutoff energy difference",
+  "criterion": null,
+  "achieved": 4.512366830411452e-06,
+  "unit": "eV",
+  "pass": true
+ },
+ {
+  "item": "foundation scan mace-omat-0-medium.model/default crowded",
+  "case": "source cutoff force difference",
+  "criterion": null,
+  "achieved": 4.635977472577935e-06,
+  "unit": "eV/A",
+  "pass": true
+ },
+ {
+  "item": "foundation scan mace-omat-0-medium.model/default crowded",
+  "case": "source work plus energy change",
+  "criterion": null,
+  "achieved": 0.06993185362612131,
+  "unit": "eV",
+  "pass": true
+ },
+ {
+  "item": "foundation scan mace-omat-0-medium.model/default crowded",
+  "case": "cpu exact fp64 energy per atom",
+  "criterion": 1e-10,
+  "achieved": 2.220446049250313e-15,
+  "unit": "eV/atom",
+  "pass": true
+ },
+ {
+  "item": "foundation scan mace-omat-0-medium.model/default crowded",
+  "case": "cpu exact fp64 forces",
+  "criterion": 1e-09,
+  "achieved": 4.263256414560601e-14,
+  "unit": "eV/A",
+  "pass": true
+ },
+ {
+  "item": "foundation scan mace-omat-0-medium.model/default crowded",
+  "case": "cpu exact fp64 cutoff energy difference",
+  "criterion": null,
+  "achieved": 4.512366826858738e-06,
+  "unit": "eV",
+  "pass": true
+ },
+ {
+  "item": "foundation scan mace-omat-0-medium.model/default crowded",
+  "case": "cpu exact fp64 cutoff force difference",
+  "criterion": null,
+  "achieved": 4.635977484568343e-06,
+  "unit": "eV/A",
+  "pass": true
+ },
+ {
+  "item": "foundation scan mace-omat-0-medium.model/default crowded",
+  "case": "cpu exact fp64 work plus energy change",
+  "criterion": null,
+  "achieved": 0.06993185362612309,
+  "unit": "eV",
+  "pass": true
+ },
+ {
+  "item": "foundation scan mace-omat-0-medium.model/default crowded",
+  "case": "cpu spline fp64 energy per atom",
+  "criterion": 1e-07,
+  "achieved": 4.753109017485713e-10,
+  "unit": "eV/atom",
+  "pass": true
+ },
+ {
+  "item": "foundation scan mace-omat-0-medium.model/default crowded",
+  "case": "cpu spline fp64 forces",
+  "criterion": 1e-05,
+  "achieved": 8.487689657776798e-07,
+  "unit": "eV/A",
+  "pass": true
+ },
+ {
+  "item": "foundation scan mace-omat-0-medium.model/default crowded",
+  "case": "cpu spline fp64 cutoff energy difference",
+  "criterion": null,
+  "achieved": 4.512366811759705e-06,
+  "unit": "eV",
+  "pass": true
+ },
+ {
+  "item": "foundation scan mace-omat-0-medium.model/default crowded",
+  "case": "cpu spline fp64 cutoff force difference",
+  "criterion": null,
+  "achieved": 4.636035388916326e-06,
+  "unit": "eV/A",
+  "pass": true
+ },
+ {
+  "item": "foundation scan mace-omat-0-medium.model/default crowded",
+  "case": "cpu spline fp64 work plus energy change",
+  "criterion": null,
+  "achieved": 0.069931793084824,
+  "unit": "eV",
+  "pass": true
+ },
+ {
+  "item": "foundation scan mace-omat-0-medium.model/default crowded",
+  "case": "metal spline fp32 energy per atom",
+  "criterion": 5e-06,
+  "achieved": 6.715691461822715e-07,
+  "unit": "eV/atom",
+  "pass": true
+ },
+ {
+  "item": "foundation scan mace-omat-0-medium.model/default crowded",
+  "case": "metal spline fp32 forces",
+  "criterion": 5e-05,
+  "achieved": 9.195225267433216e-06,
+  "unit": "eV/A",
+  "pass": true
+ },
+ {
+  "item": "foundation scan mace-omat-0-medium.model/default crowded",
+  "case": "metal spline fp32 cutoff energy difference",
+  "criterion": null,
+  "achieved": 4.708766937255859e-06,
+  "unit": "eV",
+  "pass": true
+ },
+ {
+  "item": "foundation scan mace-omat-0-medium.model/default crowded",
+  "case": "metal spline fp32 cutoff force difference",
+  "criterion": null,
+  "achieved": 5.317862986409239e-06,
+  "unit": "eV/A",
+  "pass": true
+ },
+ {
+  "item": "foundation scan mace-omat-0-medium.model/default crowded",
+  "case": "metal spline fp32 work plus energy change",
+  "criterion": null,
+  "achieved": 0.06993260558192915,
+  "unit": "eV",
+  "pass": true
+ }
+]

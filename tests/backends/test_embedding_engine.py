@@ -7,7 +7,7 @@ import pytest
 import torch
 
 from support.helpers import make_model, sample_structures
-from support.devices import requires_cuda
+from support.devices import requires_cuda, requires_metal
 from turbomace import load, next_graph_version
 from turbomace.export.mace_export import export_model
 from turbomace.neighbors import build_graph
@@ -119,3 +119,65 @@ def test_cuda_graph_with_node_inputs_replays_without_recapture(program, monkeypa
     for k in [0, 0, 0]:
         _run(gpu, g, False, k)
     assert capfd.readouterr().err.count("cuda graph: captured with node inputs") == 1
+
+
+@pytest.mark.metal
+@requires_metal
+def test_metal_embedding_rows_match_per_atom_rows_and_cpu(program):
+    """Metal gathers the per-system rows itself (#508): the same outputs as the per-atom rows, through cache hits,
+    changed features and layout switches, and within fp32 tolerance of the CPU."""
+    cpu = load(program)
+    metal = load(program, device="metal", precision="fp32")
+    assert metal._hx_per_system
+    g = _graph(metal, sample_structures())
+    for k in [0, 0, 1, 2, 3, 2]:
+        metal._hx_cache = None
+        a = _run(metal, g, True, k)
+        rows = metal._hx_cache[1]
+        assert rows.shape[0] == g.n_systems  # one row per system reaches the engine
+        hit = _run(metal, g, True, k)
+        assert metal._hx_cache[1] is rows  # same features: the engine keeps the rows, no new upload
+        metal._hx_cache = None
+        b = _run(metal, g, False, k)
+        ref = _run(cpu, g, True, k)
+        for key in ref:
+            np.testing.assert_array_equal(a[key], b[key])
+            np.testing.assert_array_equal(a[key], hit[key])
+            scale = max(1.0, float(np.abs(ref[key]).max()))
+            assert np.abs(a[key] - ref[key]).max() <= 2e-4 * scale, (k, key)
+    changed = _run(metal, g, True, 2)
+    first = _run(metal, g, True, 0)
+    assert np.abs(changed["energy"] - first["energy"]).max() > 1e-6
+
+
+@pytest.mark.metal
+@requires_metal
+@pytest.mark.parametrize("graph", ["explicit", "search"])
+def test_metal_per_system_rows_with_mps_tensors(program, graph):
+    """compute_torch on mps tensors, with explicit edges and with the engine-owned GPU-built graph (whose system
+    index the engine keeps in host memory): the gathered rows match the CPU."""
+    if not torch.backends.mps.is_available():
+        pytest.skip("needs torch MPS")
+    metal = load(program, device="metal", precision="fp32")
+    cpu = load(program)
+    structs = sample_structures()
+    g = _graph(metal, structs)
+    t = lambda a, dt: torch.as_tensor(np.asarray(a), dtype=dt).contiguous().to("mps")  # noqa: E731
+    pos, sp, sy = t(g.positions, torch.float32), t(g.species, torch.int32), t(g.system, torch.int32)
+    for k in [2, 0]:
+        feats = {"total_charge": torch.tensor(CHARGES[k]), "total_spin": torch.tensor(SPINS[k])}
+        if graph == "explicit":
+            res = metal.compute_torch(pos, sp, sy, t(g.sender, torch.int32), t(g.receiver, torch.int32),
+                                      t(g.shifts, torch.float32), g.n_systems, g.version, True, True, feats)
+        else:
+            cells = torch.as_tensor(np.stack([np.asarray(a.cell.array) for a in structs]), dtype=torch.float64)
+            pbc = np.stack([np.asarray(a.pbc, dtype=bool) for a in structs])
+            v = next_graph_version()
+            metal.prepare_graph_search(pos, sp, sy, cells, pbc, g.n_systems, v)
+            res = metal.compute_torch(pos, sp, sy, None, None, None, g.n_systems, v, True, True, feats,
+                                      cells=cells)
+        ref = _run(cpu, g, True, k)
+        for key in ("energy", "forces"):
+            got = res[key].cpu().numpy()
+            scale = max(1.0, float(np.abs(ref[key]).max()))
+            assert np.abs(got - ref[key]).max() <= 2e-4 * scale, (graph, k, key)

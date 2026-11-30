@@ -255,7 +255,9 @@ cell's dipole also depends on the origin. (3) The acoustic sum rule `sum_i Z*_i 
 rounding of the differences for a neutral periodic cell (the forces sum to zero at every field). (4) The synthetic
 test models have steep responses (BECs of 1e5 e); the comparison with mace-torch uses a step of `2e-5` V/Angstrom
 (agreement to 1e-6 of the magnitudes, against mace-torch's autograd through `external_field`: the double backward of
-the forces for the BECs and the derivative of the dipole for `alpha`).
+the forces for the BECs and the derivative of the dipole for `alpha`). (5) The response runs on every backend that runs
+the polar model. On CUDA in fp64 the BECs, polarisability, polarisation and `FieldContributionCalculator` follow the CPU
+engine to the rounding of the differences (`tests/backends/cuda/test_cuda_polar_response.py`).
 
 ## Limits
 
@@ -272,9 +274,10 @@ the forces for the BECs and the derivative of the dipole for `alpha`).
   CUDA graph (its k-vectors follow the positions).
 - On Metal the six polar ops (`fukui`, `lr_feat`, `lr_energy`, `node_mlp`, `dot_uvu`, `scale_uvu`) run on the host
   CPU in float64, inside the Metal engine (Apple GPUs have no float64; the other engines compute these in float64
-  too). The backbone stays on the GPU, but each polar op waits for the GPU work before it, in the forward and the
-  backward pass (15 polar ops in a two-step model with the local electron energy: 15 synchronisations per
-  energy call, up to 30 with forces), and the k-space and real-space
+  too). The backbone stays on the GPU, but a polar op waits for the GPU work encoded before it, in the forward and
+  the backward pass. The engine runs the ops in an order that groups the polar ops (#478), so a two-step model
+  with the local electron energy (15 polar ops) waits 6 times per energy call and 12 times with forces (9 and 16
+  in program order, `TM_METAL_POLAR_GROUP=0`; `TM_TIMING=1` prints the count), and the k-space and real-space
   sums take the CPU's time. Forces and the virial of a polar model are float64 host sums, also with
   `TM_GPU_FORCES=1`; `compute_torch` on MPS tensors copies the float32 inputs to the host and writes float32
   outputs back.

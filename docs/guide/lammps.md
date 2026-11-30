@@ -1,7 +1,7 @@
 # LAMMPS
 
 `pair_style turbomace` runs a TurboMACE model inside [LAMMPS](https://www.lammps.org), on NVIDIA
-GPUs (one GPU per MPI rank), on CPUs, or on the Apple GPU of a Mac (Metal, one MPI rank). LAMMPS does what it always does (domain decomposition,
+GPUs (one GPU per MPI rank), on CPUs, or on the Apple GPU of a Mac (Metal). LAMMPS does what it always does (domain decomposition,
 neighbour lists, integration, fixes, output); the pair style evaluates each rank's atoms with the
 TurboMACE engine. It reads `.tmace` files directly and does not need Python at run time.
 For a multihead file, `pair_style turbomace model.tmace head NAME` loads the shared backbone and the
@@ -92,7 +92,7 @@ default) and atom IDs. The neighbour skin (`neighbor 1.0 bin`) is added to the m
 | --- | --- | --- | --- |
 | `head` | Head name in the file | File's default | Energy head used for all atoms and ranks |
 | `precision` | `fp32`, `fp64` | `fp32` | Engine precision, as in `turbomace.load` |
-| `device` | `auto`, `cuda`, `metal`, `cpu` | `auto` | `auto` uses a CUDA GPU if the process sees one, else the Metal GPU (one rank, `fp32`), else the CPU |
+| `device` | `auto`, `cuda`, `metal`, `cpu` | `auto` | `auto` uses a CUDA GPU if the process sees one, else the Metal GPU (one rank, `fp32`), else the CPU; `metal` runs on any number of ranks |
 | `gpu_aware` | `no`, `yes`, `auto` | `no` | Pass GPU buffers directly to MPI (see below) |
 | `ghbuf` | `auto`, `no`, `yes` | `auto` | CUDA: per-edge gradient rows for the convolutions' backward pass (see below) |
 | `chunk` | integer | `256` | Largest number of feature columns per message between ranks |
@@ -124,10 +124,11 @@ largest system per GPU; `yes` uses the rows even when the automatic rule would n
 ### What is computed
 
 Energy, forces, per-atom energies (`compute pe/atom`), the global virial (so `press` and NPT barostats work) and
-per-atom virials (`compute stress/atom`, #429) with `pair_style turbomace` on the CPU and CUDA. Each bond's
+per-atom virials (`compute stress/atom`, #429) with `pair_style turbomace` on the CPU, CUDA and Metal (#513, on
+any number of ranks). Each bond's
 contribution, its vector times the energy's gradient with respect to it (symmetrised), goes half to each of its
 two atoms, the convention of mace-torch's atomic stresses; the atoms' values sum to the global virial. The
-KOKKOS style (`turbomace/kk`) and the Metal engine raise an error for per-atom virials, and polar models have none
+KOKKOS style (`turbomace/kk`) raises an error for per-atom virials, and polar models have none
 (their long-range strain terms belong to no atom).
 
 A model with a charge and spin embedding needs the structure's total charge and spin multiplicity, which LAMMPS
@@ -183,22 +184,32 @@ pair_style turbomace batio3-field.tmace precision fp64 device cpu efield 0 0 0.1
 
 On a Mac, `device metal` (or `auto`, the default) runs the model on the Apple GPU with the same
 Metal engine as `turbomace.load(..., device="metal")`: float32 on the GPU, with geometry, energy sums,
-forces and the virial in float64 on the host. Two limits follow from the engine:
+forces and the virial in float64 on the host.
 
-- **One MPI rank.** The Metal engine has no exchange of layer features between ranks, so the pair
-  style folds each ghost atom onto the atom it is an image of and runs the whole periodic system on
-  the rank. `device metal` on more than one rank is an error; `auto` on several ranks runs on the CPU.
+- **MPI ranks.** On one rank the pair style folds each ghost atom onto the atom it is an image of and
+  runs the periodic system of the rank's atoms. On several ranks (`device metal`, #513) the engine
+  exchanges the layer features of the boundary atoms once per interaction layer, as the CPU and CUDA
+  engines do, through host memory: Apple GPUs have no GPU-aware MPI, and since they share memory with
+  the host the rows are packed straight from the engine's buffers, but every exchange waits for the
+  GPU. As on the CPU and CUDA, only the first interaction layer runs on the ghost atoms; after it the
+  ghosts' features come from their owners (`TM_SKIP_GHOSTS=0`: every layer on the ghosts too). The
+  ranks of one Mac share its GPU, so one rank is still the fastest choice there (M1 Max, MACE-MP-0
+  medium, ms per step on 1, 2 and 4 ranks: 21, 27 and 29 at 1728 atoms; 46, 53 and 56 at 4096 atoms;
+  `device cpu` on 8 threads: 81 and 171). So `auto` takes Metal only on one rank and runs several ranks
+  on the CPU. Runs over several Macs are untested.
 - **`precision fp32` only** (Apple GPUs have no float64). `device metal` with `fp64` is an error;
   `auto` with `fp64` runs on the CPU.
 
 ```bash
 mpirun -np 1 lmp -in in.water -var ...     # with "pair_style turbomace model.tmace device metal"
+mpirun -np 4 lmp -in in.water -var ...     # the same on four ranks (device metal: auto would take the CPU)
 ```
 
 Energies, forces, per-atom energies and the virial agree with `turbomace.compute` on the Metal GPU to
 float32 rounding: on a 216-atom H/C/O box (synthetic model, M1 Max), 9e-9 eV/atom, 3e-7 eV/Å and
 8e-4 bar of a 7.7e4 bar pressure. Over 300 NVE or NPT steps the potential energies stay within 4e-6
-eV/atom of `device cpu` (fp32) and NVE conserves energy as well as on the CPU
+eV/atom of `device cpu` (fp32) and NVE conserves energy as well as on the CPU. On 2 and 4 ranks the
+results agree with `turbomace.compute` on Metal and on the CPU within the same fp32 bounds
 (`tests/interfaces/test_lammps_metal.py`).
 
 To build LAMMPS on macOS (Apple clang, CMake and an MPI; tested with LAMMPS `stable_30Sep2026_update1`
@@ -260,7 +271,7 @@ practice `turbomace/kk` is about as fast as the plain plugin, because the engine
 
 LAMMPS results match `turbomace.compute` on the same configuration to rounding, on any number of
 ranks (in fp64, energies within 1e-10 eV/atom and forces within 1e-10 eV/Å). Not available yet:
-the Metal engine on more than one rank, per-atom virials on Metal and with KOKKOS, polar (long-range
+per-atom virials with KOKKOS, polar (long-range
 electrostatic) models with KOKKOS, on several ranks on the CPU or Metal, or in open and slab boxes on several ranks,
 D4 dispersion, and models with per-atom input features. For speed, see
 {doc}`../performance`; for building on a cluster with modules, see {doc}`hpc`.
