@@ -84,6 +84,28 @@ inline int symcon_regacc_env() {
   if (!e || !*e) return -1;  // default
   return std::string(e) == "0" ? 0 : 1;
 }
+// 64-byte alignment of the CPU walk's buffers (TM_SYMCON_ALIGN, #505): bit 0 the per-task scratch rows (X, the
+// forward accumulators, the backward dE/dX rows), bit 1 the chunk-major coefficient table; default 3 (both), 0 = the
+// previous plain std::vector addresses (16-byte aligned with glibc, so most W-channel vectors split a cache line).
+// Only addresses change: the same bits either way.
+inline int symcon_align_env() {
+  const char* e = std::getenv("TM_SYMCON_ALIGN");
+  if (!e || !*e) return 3;
+  char* end = nullptr;
+  const long v = std::strtol(e, &end, 10);
+  return (end == e || *end != '\0' || v < 0 || v > 3) ? 3 : int(v);
+}
+// n values of v starting on a 64-byte boundary when `on`, else v.data() as before
+template <class T>
+inline T* symcon_rows(std::vector<T>& v, size_t n, bool on) {
+  if (!on) {
+    v.resize(n);
+    return v.data();
+  }
+  v.resize(n + 64 / sizeof(T));
+  const uintptr_t p = reinterpret_cast<uintptr_t>(v.data());
+  return reinterpret_cast<T*>((p + 63) & ~uintptr_t(63));
+}
 // vectors per W-channel chunk of the walk
 template <int W>
 constexpr int walk_nv() {
@@ -121,6 +143,7 @@ struct SymconOp : Op {
   // walk runs at chunk width cw (0 = not built: the walk reads coef_all)
   std::vector<real> coef_cw;
   int cw = 0;
+  int64_t cw_off = 0;  // first used element of coef_cw: its 64-byte boundary under TM_SYMCON_ALIGN bit 1, else 0
   // CPU walk only (#306): with n_out <= kRegOut, the coefficient row (qg) of each walk node's pair to each output
   // slot, -1 if none, [walk.size()][n_out]; and each slot's output offset (N * block offset, set per call), block
   // size d and component m. Empty when not built (TM_SYMCON_REGACC=0, too many outputs).
@@ -313,12 +336,15 @@ struct SymconOp : Op {
     coef_cw.clear();
     if (!on || !dfs || !w || max_depth > kWalkMaxDepth) return;
     const int64_t nch = C / w;
-    coef_cw.resize(size_t(int64_t(n_slots) * nch * P_total * w));
+    static const bool al = (symcon_align_env() & 2) != 0;
+    const size_t n = size_t(int64_t(n_slots) * nch * P_total * w);
+    real* dst = symcon_rows(coef_cw, n, al);
+    cw_off = dst - coef_cw.data();
     for (int64_t sl = 0; sl < n_slots; ++sl)
       for (int64_t ch = 0; ch < nch; ++ch)
         for (int64_t q = 0; q < P_total; ++q)
           std::copy_n(coef_all.data() + (sl * P_total + q) * C + ch * w, w,
-                      coef_cw.data() + ((sl * nch + ch) * P_total + q) * w);
+                      dst + ((sl * nch + ch) * P_total + q) * w);
     cw = w;
     std::vector<real>().swap(coef_all);  // not read on the CPU while coef_cw is in use
   }
@@ -671,7 +697,7 @@ struct SymconOp : Op {
   int64_t walk_ld() const { return cw == W ? W : C; }
   template <int W>
   const real* walk_cf(int slot, int64_t u0) const {
-    if (cw == W) return coef_cw.data() + (int64_t(slot) * (C / W) + u0 / W) * P_total * W;
+    if (cw == W) return coef_cw.data() + cw_off + (int64_t(slot) * (C / W) + u0 / W) * P_total * W;
     return coef_all.data() + int64_t(slot) * P_total * C + u0;
   }
 
@@ -690,25 +716,26 @@ struct SymconOp : Op {
       od[s] = 2 * blocks[size_t(slot_blk[size_t(s)])].L + 1;
       om[s] = slot_m[size_t(s)];
     }
+    static const bool al = (symcon_align_env() & 1) != 0;
     TM_PARALLEL_FOR_DYN_GRAIN(k.grain)
     for (int64_t t = 0; t < k.T; ++t) {  // a domain's skipped ghost rows: not computed
       thread_local std::vector<real> Xs, As;
-      Xs.resize(size_t(n_comp * W));
-      if constexpr (NOUT == 0) As.resize(size_t(n_out * W));
+      real* X = symcon_rows(Xs, size_t(n_comp * W), al);
+      real* A = NOUT == 0 ? symcon_rows(As, size_t(n_out * W), al) : nullptr;
       const int64_t q0 = t * k.per, n = q0 / k.nch, u_begin = (q0 - n * k.nch) * W, u_end = u_begin + k.per * W;
       const int slot = el_slot[agnostic ? 0 : g.species[n]];
-      WalkCtx<W> c{walk.data(), wpairs.data(), Xs.data(), nullptr, walk_ld<W>(), As.data(), nullptr, wrow.data()};
+      WalkCtx<W> c{walk.data(), wpairs.data(), X, nullptr, walk_ld<W>(), A, nullptr, wrow.data()};
       for (int64_t u0 = u_begin; u0 < u_end; u0 += W) {
-        gather_chunk<W>(in_, N, n, u0, Xs.data());
+        gather_chunk<W>(in_, N, n, u0, X);
         c.cf = walk_cf<W>(slot, u0);
         if constexpr (NOUT == 0) {
-          std::fill(As.begin(), As.end(), real(0));
+          std::fill(A, A + n_out * W, real(0));
           for (int32_t i = 0; i < int32_t(walk.size()); i = walk[size_t(i)].end) walk_fwd<W, 0>(c, i, nullptr);
           for (size_t b = 0; b < blocks.size(); ++b) {
             const int64_t d = 2 * blocks[b].L + 1;
             real* o = O + N * ir_out.b[b].off + n * d * C + u0;
             for (int64_t m = 0; m < d; ++m)
-              std::memcpy(o + m * C, As.data() + (slot_base[b] + m) * W, W * sizeof(real));
+              std::memcpy(o + m * C, A + (slot_base[b] + m) * W, W * sizeof(real));
           }
         } else {
           typename SV::v a[NOUT][NV];
@@ -740,19 +767,20 @@ struct SymconOp : Op {
     if constexpr (W % simd::Vec<real>::W != 0) return;
     const int64_t N = g.N;
     const WalkTasks k = walk_tasks<W>(g);
+    static const bool al = (symcon_align_env() & 1) != 0;
     TM_PARALLEL_FOR_DYN_GRAIN(k.grain)
     for (int64_t t = 0; t < k.T; ++t) {  // a domain's skipped ghost rows: not computed
       thread_local std::vector<real> Xs, GXs;
       thread_local std::vector<const real*> gop;
-      Xs.resize(size_t(n_comp * W));
-      GXs.resize(size_t(n_comp * W));
+      real* X = symcon_rows(Xs, size_t(n_comp * W), al);
+      real* GXl = symcon_rows(GXs, size_t(n_comp * W), al);
       gop.resize(size_t(n_out));
       const int64_t q0 = t * k.per, n = q0 / k.nch, u_begin = (q0 - n * k.nch) * W, u_end = u_begin + k.per * W;
       const int slot = el_slot[agnostic ? 0 : g.species[n]];
-      WalkCtx<W> c{walk.data(), wpairs.data(), Xs.data(), nullptr, walk_ld<W>(), GXs.data(), gop.data(), nullptr};
+      WalkCtx<W> c{walk.data(), wpairs.data(), X, nullptr, walk_ld<W>(), GXl, gop.data(), nullptr};
       for (int64_t u0 = u_begin; u0 < u_end; u0 += W) {
-        gather_chunk<W>(in_, N, n, u0, Xs.data());
-        std::fill(GXs.begin(), GXs.end(), real(0));
+        gather_chunk<W>(in_, N, n, u0, X);
+        std::fill(GXl, GXl + n_comp * W, real(0));
         for (size_t b = 0; b < blocks.size(); ++b) {
           const int64_t d = 2 * blocks[b].L + 1;
           for (int64_t m = 0; m < d; ++m) gop[size_t(slot_base[b] + m)] = GO + N * ir_out.b[b].off + (n * d + m) * C + u0;
@@ -763,7 +791,7 @@ struct SymconOp : Op {
           const auto& Bi = ir_in.b[comp_block[i]];
           const int64_t dd = 2 * Bi.l + 1;
           real* dst = GX + N * Bi.off + (n * dd + comp_m[i]) * C + u0;
-          const real* src = GXs.data() + i * W;
+          const real* src = GXl + i * W;
           if (set)
             for (int u = 0; u < W; ++u) dst[u] = src[u];
           else
