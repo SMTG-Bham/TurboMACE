@@ -2,6 +2,17 @@
 
 Unreleased updates:
 
+- MACE-OMOL-0 extra large (1024 channels) runs in fp64 on CUDA. Every fp64 call that asked for forces raised
+  `NVRTC receiver kernel launch failed: CUDA_ERROR_LAUNCH_OUT_OF_RESOURCES (C 1024, 2 channels per thread, 512
+  threads per block, kernel max 256)`: its receiver kernels need 164-226 registers per thread, so even the two
+  channels per thread of the MACE-POLAR-1 fallback leave 512 threads per block, more than a block's 64K registers.
+  A layer whose receiver kernels still do not fit with two channels per thread, and whose C is a multiple of 128, is
+  now compiled once more with four (256 threads). Layers that fit are compiled as before, so every other model runs
+  the same kernels and gives the same bits. New test: `test_fp64_receiver_falls_back_to_four_channels`
+  (`test_cuda_conv_recv_wide.py`, synthetic 1024-channel model, spline and exact radial, against the CPU engine)
+  (slow). The OMOL-0 XL qualification (`TM_QUAL_CHECKPOINT`, bond scans and the 64-atom foundation cell) now passes
+  on an A100: CUDA fp64 within 3.7e-11 eV/atom and 1.4e-7 eV/A of mace-torch and within 6.6e-11 (relative) of the CPU
+  engine in forces; CUDA fp32 within 7.7e-8 eV/atom and 4.4e-6 eV/A (#486).
 - `pair_style turbomace/kk` runs in a CUDA KOKKOS LAMMPS built with the same CUDA toolkit and architecture as
   TurboMACE. Before, every engine call there failed with "CUDA error: invalid device ordinal". CUB keeps its device
   count in a function-local static whose guard variable is a GNU unique symbol. That guard was merged with the one of

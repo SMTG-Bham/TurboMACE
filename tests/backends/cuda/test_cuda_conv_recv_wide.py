@@ -4,6 +4,8 @@ The fp64 auto rule gives the NVRTC receiver pass one channel per thread, so a bl
 power of two). With 257-512 channels and more than 128 registers per thread that exceeds the 64K registers of a block
 and the launch failed (MACE-POLAR-1: 512 threads x 134 registers, CUDA_ERROR_LAUNCH_OUT_OF_RESOURCES). Such a layer is
 now compiled again with two channels per thread, giving results that agree with TM_RECV_CPT=2 and with the CPU engine.
+Where two channels per thread still do not fit (MACE-OMOL-0 extra large, 1024 channels: 512 threads x 164-226
+registers, #486), a layer whose C is a multiple of 128 is compiled once more with four (recv_wider).
 Spline and materialised (exact radial) weights. Each run is a fresh process (the switches are read once).
 """
 
@@ -24,7 +26,7 @@ from turbomace.export.mace_export import export_model
 from turbomace.neighbors import build_graph
 
 device = sys.argv[2]
-model = make_model(hidden="512x0e+512x1o", max_ell=3, correlation=2, num_interactions=2, seed=4)
+model = make_model(hidden=sys.argv[3], max_ell=3, correlation=2, num_interactions=2, seed=4)
 prog = export_model(model)
 out = {}
 for radial in ("", "exact"):
@@ -42,15 +44,15 @@ def _cuda():
     skip_unless_cuda()
 
 
-def _run(tmp_path, device, env_extra):
+def _run(tmp_path, device, env_extra, hidden="512x0e+512x1o"):
     tag = "_".join(f"{k}{v}" for k, v in sorted(env_extra.items())) or "default"
-    path = tmp_path / f"{device}_{tag}.npz"
+    path = tmp_path / f"{device}_{tag}_{hidden.split('x')[0]}.npz"
     env = python_env()
     for k in list(env):
         if k.startswith(("TM_RECV_CPT", "TM_CONV_SPLIT", "TM_DEBUG")):
             env.pop(k)
     env.update(env_extra)
-    result = run_python(SCRIPT, path, device, cwd=ROOT, env=env, timeout=1800)
+    result = run_python(SCRIPT, path, device, hidden, cwd=ROOT, env=env, timeout=1800)
     return dict(np.load(path)), result.stderr
 
 
@@ -66,6 +68,21 @@ def test_fp64_receiver_falls_back_to_two_channels(tmp_path):
         scale = max(1.0, float(np.abs(ref[k]).max()))
         assert np.abs(got[k] - ref[k]).max() <= 1e-12 * scale, k
     cpu, _ = _run(tmp_path, "cpu", {})
+    for radial in ("spline", "exact"):
+        for k in ("energy", "forces", "dE_dstrain"):
+            a, b = got[f"{radial}/{k}"], cpu[f"{radial}/{k}"]
+            scale = max(1.0, float(np.abs(b).max()))
+            assert np.abs(a - b).max() <= 1e-9 * scale, (radial, k)
+
+
+@pytest.mark.slow  # the 1024-channel CPU reference takes several minutes
+def test_fp64_receiver_falls_back_to_four_channels(tmp_path):
+    _cuda()
+    hidden = "1024x0e+1024x1o"
+    got, err = _run(tmp_path, "cuda", {"TM_DEBUG": "1"}, hidden)
+    assert "four channels per thread" in err
+    cpu, _ = _run(tmp_path, "cpu", {}, hidden)
+    assert got.keys() == cpu.keys()
     for radial in ("spline", "exact"):
         for k in ("energy", "forces", "dE_dstrain"):
             a, b = got[f"{radial}/{k}"], cpu[f"{radial}/{k}"]

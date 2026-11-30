@@ -413,6 +413,7 @@ struct CConv : COp {
   bool jit_wm_tried = false;
   bool fwd_bounds_off[2] = {false, false};  // [wm]: the forward kernels spilled under their launch bounds (#359)
   bool recv_wide[2] = {false, false};       // [wm]: one channel per thread did not fit a block, two instead (recv_cpt)
+  bool recv_wider[2] = {false, false};      // [wm]: two channels per thread did not fit either, four instead (#486)
   // receiver passes that also write each edge's dE/dH row for the summing sender pass (TM_CONV_GHBUF)
   CUfunction jit_recv_gh = nullptr, jit_recv_gh_wm = nullptr;
   DBuf<int32_t> comp_ptr, grp_k, grp_t0, grp_t1, ic_d, ic_m, oc_d, oc_m;
@@ -567,8 +568,12 @@ struct CConv : COp {
       if (B.l > 0) return true;
     return false;
   }
+  // Four channels per thread only as the second fallback (recv_wider): where two per thread still needs more registers
+  // than a block has (MACE-OMOL-0 extra large, 1024 channels in fp64: 512 threads x 164-226 registers, #486). It needs C
+  // a multiple of 128, so each thread's channels u + k C/4 start whole warps.
   int recv_cpt(bool wm) const {
     if (recv_cpt_env() > 0) return pick_cpt(recv_cpt_env());
+    if (recv_wider[wm ? 1 : 0]) return 4;
     return recv_narrowed(wm) ? 1 : pick_cpt(2);
   }
   // receiver-pass block size: whole warps covering C / CPT channels (threads is C rounded up to a power of two)
@@ -1240,6 +1245,14 @@ using turbomace::cuda_detail::csr_row;
         fprintf(stderr, "conv: receiver kernels do not fit %d threads per block: two channels per thread\n",
                 recv_threads(wm));
       recv_wide[wm ? 1 : 0] = true;
+      src = jit_src(E, wm);
+      built = cuda_detail::compile_and_load(src, "conv_recv.cu", arch, "receiver kernel", &header, load);
+    }
+    if (built && !recv_fits() && recv_cpt_env() <= 0 && recv_cpt(wm) == 2 && host.C % 128 == 0) {
+      if (env_flag("TM_DEBUG"))
+        fprintf(stderr, "conv: receiver kernels do not fit %d threads per block: four channels per thread\n",
+                recv_threads(wm));
+      recv_wider[wm ? 1 : 0] = true;
       src = jit_src(E, wm);
       built = cuda_detail::compile_and_load(src, "conv_recv.cu", arch, "receiver kernel", &header, load);
     }
