@@ -82,3 +82,8 @@ resources requested for launch`. On a synthetic `1024x0e+1024x1o` model, `TM_DEB
 `k_conv_bwd_recv` at 1024 threads per block (one per channel) with 73,984 bytes of per-thread shared-memory columns and 0
 blocks per SM, in fp64 and fp32; 512 channels run (36,992 bytes, 1 block per SM). The default NVRTC path is unaffected; the
 generic kernels are the fallback when NVRTC fails and the `TM_JIT=0` A/B reference.
+
+After 210dfec5 (generic receiver in narrower blocks with a channel loop), OMOL-0 XL runs with `TM_JIT=0 TM_GRAPH=0` in
+fp64: on the 64-atom Si cell and the 81-atom water box the forces equal the default path's to 3.1e-15 and 5.6e-16 eV/A
+and the energies to the printed 18 digits (`check_radial_jit.py` in the session notes). compute-sanitizer racecheck
+(0 hazards) and memcheck (0 errors) on the synthetic 1024-channel model with `TM_JIT=0`.
