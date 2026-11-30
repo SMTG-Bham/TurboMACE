@@ -443,7 +443,7 @@ def build_sx(case, profile):
     import numpy as np
 
     m = resolve(case["model"])
-    # each Symmetrix release extracts its own JSON (sxjson012/<model>.json for 0.1.2, see bench/plan/sx_extract.sh)
+    # each Symmetrix release extracts its own JSON (sxjson012/<model>.json for 0.1.2, made by bench/plan/sx_extract.sh, archived in TurboMACE-data-store under archive/bench-retired-2026-11/)
     sx = CACHE / "sxjson012" / f"{case['model']}.json" if case["package"].startswith("sx012") else m["sx"]
     if sx is None or not Path(sx).exists():
         raise Unsupported(f"Symmetrix JSON not available for this model ({sx})")

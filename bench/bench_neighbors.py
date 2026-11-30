@@ -1,6 +1,7 @@
 """GPU neighbour-list benchmark: turbomace.neighbors.cuda_neighbor_list vs torch-sim's alchemiops cell list.
 
 Usage: python bench/bench_neighbors.py [--repeats 30] [--model model.tmace]
+       python bench/bench_neighbors.py --device cpu   (the native CPU list against ASE, vesin and matscipy)
 Both implementations are called through the torch-sim neighbour-list signature
 (positions, cell, pbc, cutoff, system_idx) with CUDA tensors; times are wall-clock medians with a device
 synchronisation around every call (so they include host-side work and allocations). The edge sets are
@@ -104,12 +105,80 @@ def end_to_end(model_path, repeats):
     print("E2EBENCH", json.dumps({k: round(v, 3) for k, v in out.items()}))
 
 
+def cpu_keys(i, j, S, n):
+    S = np.rint(np.asarray(S)).astype(np.int64)
+    return np.sort(((np.asarray(i, np.int64) * n + np.asarray(j, np.int64)) * 4913 + (S[:, 0] + 8) * 289
+                    + (S[:, 1] + 8) * 17 + (S[:, 2] + 8)))
+
+
+def cpu_timed(fn, repeats, warm=2):
+    for _ in range(warm):
+        fn()
+    ts = []
+    for _ in range(repeats):
+        t0 = time.perf_counter()
+        fn()
+        ts.append(time.perf_counter() - t0)
+    return float(np.median(ts)) * 1e3
+
+
+def cpu_main(args):
+    """``--device cpu``: TurboMACE's native list against ASE (and vesin, matscipy when installed), one structure at a
+    time, wall-clock medians; the edge sets (i, j, image) must agree. Neither torch-sim nor CUDA is touched."""
+    import os
+
+    from ase.neighborlist import neighbor_list as ase_nl
+
+    others = {"ase": lambda at: ase_nl("ijS", at, args.cutoff)}
+    try:
+        from turbomace.neighbors import _vesin_nl  # noqa: F401
+        import vesin  # noqa: F401
+        others["vesin"] = lambda at: _single_nl(at, args.cutoff, "vesin")
+    except ImportError:
+        pass
+    try:
+        from matscipy.neighbours import neighbour_list as ms_nl
+        others["matscipy"] = lambda at: ms_nl("ijS", at, args.cutoff)
+    except ImportError:
+        pass
+    print("cpu, OMP_NUM_THREADS", os.environ.get("OMP_NUM_THREADS", "(unset)"), "cutoff", args.cutoff,
+          "references:", ", ".join(others))
+    rows = []
+    for label, atoms_list in systems():
+        if len(atoms_list) != 1:
+            continue
+        at = atoms_list[0]
+        n = len(at)
+        ours = lambda: _single_nl(at, args.cutoff, "native")  # noqa: E731
+        mine = cpu_keys(*ours(), n)
+        row = {"system": label, "edges": int(mine.size), "turbomace_ms": round(cpu_timed(ours, args.repeats), 3)}
+        for name, fn in others.items():
+            row[f"{name}_same_edges"] = bool(np.array_equal(cpu_keys(*fn(at), n), mine))
+            row[f"{name}_ms"] = round(cpu_timed(lambda: fn(at), args.repeats), 3)
+        rows.append(row)
+        print("NLBENCH", json.dumps(row), flush=True)
+    names = list(others)
+    print(f"{'system':42s} {'edges':>9s} {'ours ms':>9s} " + " ".join(f"{k + ' ms':>12s} {'same':>5s}" for k in names))
+    for r in rows:
+        print(f"{r['system']:42s} {r['edges']:9d} {r['turbomace_ms']:9.3f} "
+              + " ".join(f"{r[k + '_ms']:12.3f} {str(r[k + '_same_edges']):>5s}" for k in names))
+    if args.output:
+        with open(args.output, "w") as fh:
+            json.dump({"device": "cpu", "cutoff": args.cutoff, "rows": rows}, fh, indent=2)
+    return 0 if all(r[k + "_same_edges"] for r in rows for k in names) else 1
+
+
 def main():
     ap = argparse.ArgumentParser()
+    ap.add_argument("--device", choices=("cuda", "cpu"), default="cuda",
+                    help="cuda: against torch-sim's alchemiops cell list; cpu: the native list against ASE/vesin/matscipy")
     ap.add_argument("--repeats", type=int, default=30)
     ap.add_argument("--cutoff", type=float, default=6.5)
-    ap.add_argument("--model", help="a .tmace file: also time whole steps (torch-sim and ASE)")
+    ap.add_argument("--model", help="a .tmace file: also time whole steps (torch-sim and ASE; cuda only)")
+    ap.add_argument("--output", help="JSON of the rows (cpu)")
     args = ap.parse_args()
+    if args.device == "cpu":
+        raise SystemExit(cpu_main(args))
     import torch_sim.neighbors as tsn
 
     dev = torch.device("cuda")

@@ -15,6 +15,27 @@ Unreleased updates:
   one (the portable build alone took 1.75-1.95 times as long on Ice Lake). Measurements in the data store,
   `bench/baselines/lammps-cpu-513-2026-11/`.
 
+- `turbomace bench <name>` runs every benchmark of a source checkout by name: `turbomace bench --list` lists 23 speed
+  benchmarks, 7 physics studies and 3 tools, and `turbomace bench <name> --help` shows that driver's own options. Several
+  drivers share a name with a selector flag (`md --sweep`, `relax --sweep`, `dispersion --host`, `polar --outputs|--cpu`,
+  `phonons --sweep`, `pimd --multi-gpu|--dispersion`, `domain --capacity|--check`, `pimd-adiabatic --cost`), `suite` takes
+  config names (`turbomace bench suite run --config cpu`) and `suite hip`, and `smoke` is the five-case pipeline check.
+  New: `cold-start` (fresh-process import, model load, first and second call), `ase` (per-call overhead of the
+  ASE calculator against `compute()` and the bare engine on small cells), `export` (`turbomace-export` time and output size),
+  `lammps` (`pair_style turbomace` NVE atom-steps/s per variant and rank count) and `neighbors --device cpu` (the native
+  list against ASE, vesin and matscipy, edge sets checked). The registry is `python/turbomace_doctor/benchmarks.py`; `python -m bench.<module>` still works. **Breaking:** the
+  engine timing is now `turbomace bench engine MODEL.tmace` (the bare `turbomace bench MODEL.tmace` exits with a hint).
+  Retired from `bench/`: the ad hoc `bench_cpu.py`, `bench_gpu.py`, `bench_torchsim.py` and `scripts/cluster/bench.slurm`
+  (the suite configs cover them), and, archived in TurboMACE-data-store under `archive/bench-retired-2026-11/`, the answered
+  `diagnose_compute.py`/`diagnose_relax_gap.py` (`relax_gpu.slurm` no longer runs it), the plan-2026-11 `drv.py`,
+  `kernels.py`, `compete_drv.py` and `sx_extract.sh`, and the Sulis domain-decomposition probes, plots and Slurm scripts.
+- CUDA phonon displacement sweeps on an A100-SXM4-80GB repeat the Metal supercell sweep (Si at 16–512 atoms, Si and
+  MgO at 216 atoms with four checkpoints, CO₂ with OFF23 small at 12–324 atoms) and time native batches against serial
+  ASE with per-process device-memory peaks (`bench/baselines/phonon-sweep-cuda-supercells-2026-11-30/`, #487). CUDA
+  fp32 follows the CPU and Metal floor, with the same best steps. The native–ASE difference is fp32 summation order:
+  on CUDA the ASE calculator's GPU-built, skinned neighbour list and native batching each reorder the sums (with
+  `neighbor_backend="native", skin=0` the calculator matches native exactly); on Metal it is batching of 216-atom
+  cells. The vibrations guide no longer calls the cause open.
 - Benchmark results, measurement records, `archive/` and `bench/paper_figs/` (1,513 files, about 40 MB) moved to
   [TurboMACE-data-store](https://github.com/SMTG-Bham/TurboMACE-data-store) at the same paths, copied byte for byte
   from main `21a1165f`. Every `bench/baselines/...` or `archive/...` path in this changelog and in code comments now

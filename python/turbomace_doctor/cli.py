@@ -1,4 +1,4 @@
-"""The ``turbomace`` command: ``version``, ``doctor`` and ``bench`` (#556).
+"""The ``turbomace`` command: ``version``, ``doctor`` and ``bench <name>`` (#556; benchmarks.py has the names).
 
 ``version`` and the first half of ``doctor`` use only the standard library (see :mod:`turbomace_doctor.info`), so
 they work when ``import turbomace`` fails. The probes that load the extension each run in a subprocess.
@@ -300,7 +300,7 @@ def run_bench(model: str, cells: int, device: str, precision: str, repeats: int,
         else:
             device = "cpu"
     if model.endswith(".model"):
-        raise SystemExit("turbomace bench takes a .tmace file; export the mace-torch checkpoint first: "
+        raise SystemExit("turbomace bench engine takes a .tmace file; export the mace-torch checkpoint first: "
                          "turbomace-export MODEL.model -o MODEL.tmace")
     if reference is not None and not os.path.isfile(reference):
         raise SystemExit(f"--reference requires a local mace-torch checkpoint file: {reference}")
@@ -335,6 +335,9 @@ def run_bench(model: str, cells: int, device: str, precision: str, repeats: int,
 
 # ---------------------------------------------------------------------------------------------------- main
 def main(argv: Optional[List[str]] = None) -> int:
+    argv = sys.argv[1:] if argv is None else list(argv)
+    if argv[:1] == ["bench"]:  # everything after the name belongs to the benchmark (argparse would claim --help)
+        return bench_main(argv[1:])
     p = argparse.ArgumentParser(prog="turbomace", description="Diagnostics for a TurboMACE installation.")
     sub = p.add_subparsers(dest="cmd", required=True)
     v = sub.add_parser("version", help="version, source commit and build options (works without loading the extension)")
@@ -345,16 +348,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     smoke.add_argument("--no-smoke", action="store_true", help="probe available runtimes and devices without loading a model")
     smoke.add_argument("--require-smoke", action="store_true", help="fail if the bundled parity test is missing")
     d.add_argument("--timeout", type=float, default=180.0, help="seconds allowed to each probe (default 180)")
-    b = sub.add_parser("bench", help="time the engine on a SrTiO3 supercell with a model you provide")
-    b.add_argument("model", help="a .tmace file (MACE-OMAT-0 medium for comparable numbers)")
-    b.add_argument("--cells", type=int, default=4, help="supercell repeats per direction (default 4: 320 atoms)")
-    b.add_argument("--device", default="auto", choices=["auto", "cpu", "cuda", "metal"])
-    b.add_argument("--precision", default="fp32", choices=["fp32", "fp64"])
-    b.add_argument("--repeats", type=int, default=10)
-    b.add_argument("--head", help="evaluate this named head of the exported model")
-    b.add_argument("--reference", metavar="CHECKPOINT", help="check energy, forces and stress against the trusted local "
-                   "mace-torch checkpoint used to export MODEL, in fp64 on CPU")
-    b.add_argument("--json", action="store_true")
+    b = sub.add_parser("bench", add_help=False, help="run a benchmark by name: 'turbomace bench --list' lists them, "
+                       "'turbomace bench engine MODEL.tmace' times the engine on a SrTiO3 supercell")
+    b.add_argument("rest", nargs=argparse.REMAINDER)
     a = p.parse_args(argv)
     if a.cmd == "version":
         prov = info.provenance()
@@ -364,6 +360,40 @@ def main(argv: Optional[List[str]] = None) -> int:
         rep = run_doctor(smoke=not a.no_smoke, timeout=a.timeout, require_smoke=a.require_smoke)
         print(json.dumps(rep, indent=2) if a.json else format_report(rep))
         return 0 if rep["ok"] else 1
+    return bench_main(a.rest)
+
+
+def bench_main(rest: List[str]) -> int:
+    """``turbomace bench <name> [options]`` (turbomace_doctor.benchmarks has the names)."""
+    from . import benchmarks
+
+    if not rest or rest[0] in ("-h", "--help", "--list", "list"):
+        print(benchmarks.listing())
+        return 0
+    name, args = rest[0], rest[1:]
+    if name == "engine":
+        return engine_main(args)
+    if name not in benchmarks.BENCHMARKS:
+        hint = (" (the engine timing is now 'turbomace bench engine MODEL.tmace')"
+                if name.endswith((".tmace", ".model")) or os.path.exists(name) else "")
+        sys.stderr.write(f"turbomace bench: unknown benchmark {name!r}{hint}; 'turbomace bench --list' lists them\n")
+        return 2
+    return benchmarks.run(name, args)
+
+
+def engine_main(argv: List[str]) -> int:
+    b = argparse.ArgumentParser(prog="turbomace bench engine",
+                                description="Time the engine on a SrTiO3 supercell with a model you provide.")
+    b.add_argument("model", help="a .tmace file (MACE-OMAT-0 medium for comparable numbers)")
+    b.add_argument("--cells", type=int, default=4, help="supercell repeats per direction (default 4: 320 atoms)")
+    b.add_argument("--device", default="auto", choices=["auto", "cpu", "cuda", "metal"])
+    b.add_argument("--precision", default="fp32", choices=["fp32", "fp64"])
+    b.add_argument("--repeats", type=int, default=10)
+    b.add_argument("--head", help="evaluate this named head of the exported model")
+    b.add_argument("--reference", metavar="CHECKPOINT", help="check energy, forces and stress against the trusted local "
+                   "mace-torch checkpoint used to export MODEL, in fp64 on CPU")
+    b.add_argument("--json", action="store_true")
+    a = b.parse_args(argv)
     res = run_bench(a.model, a.cells, a.device, a.precision, a.repeats, a.reference, a.head)
     if a.json:
         print(json.dumps(res, indent=2))

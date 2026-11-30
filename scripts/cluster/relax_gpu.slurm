@@ -40,9 +40,6 @@ echo "=== tests"
 python -m pytest -q -W ignore -p no:cacheprovider tests/relax/test_relax.py tests/backends/cuda/test_cuda_oom.py tests/interfaces/test_torchsim.py \
     tests/interfaces/test_skin_neighbors.py tests/backends/cuda/test_cuda_neighbors.py -rs
 
-echo "=== diagnosis of the synthetic-model energy gap"
-python -u -W ignore bench/diagnose_relax_gap.py
-
 echo "=== benchmark: turbomace.relax vs torch-sim (strained set, real model)"
 for prec in fp64 fp32; do
     repeat_comparison "relax-strained-$prec" bench.compare_relax --model "$MODEL" --set strained --count 256 --device gpu \

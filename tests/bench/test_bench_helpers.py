@@ -131,8 +131,8 @@ def test_dispersion_rss_keeps_its_mib_unit(monkeypatch):
 
 
 # Every allocation-failure message the plan drivers have recorded (bench/baselines/**/*.jsonl reasons) or can see,
-# and messages that must stay "failed". drv.is_oom matched "failed to allocate" (Symmetrix-XL's Kokkos), kernels.is_oom
-# a bare "oom" token; the shared rule is their union.
+# and messages that must stay "failed". The rule in bench.plan.common is the union of the old drv rule ("failed to
+# allocate", Symmetrix-XL's Kokkos) and the old kernels rule (a bare "oom" token).
 OOM_MESSAGES = [
     "OutOfMemoryError: CUDA out of memory. Tried to allocate 2.00 GiB",
     "RuntimeError: CUDA error: out of memory",
@@ -155,16 +155,16 @@ NOT_OOM_MESSAGES = [
 
 @pytest.mark.parametrize("message", OOM_MESSAGES)
 def test_plan_drivers_classify_allocation_failures_as_oom(message):
-    from bench.plan import drv, kernels
+    from bench.plan import common
 
-    assert drv.is_oom(message) and kernels.is_oom(message)
+    assert common.is_oom(message)
 
 
 @pytest.mark.parametrize("message", NOT_OOM_MESSAGES)
 def test_plan_drivers_keep_other_failures_failed(message):
-    from bench.plan import drv, kernels
+    from bench.plan import common
 
-    assert not drv.is_oom(message) and not kernels.is_oom(message)
+    assert not common.is_oom(message)
 
 
 def _same_atoms(a, b):

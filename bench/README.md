@@ -1,5 +1,34 @@
 # Reproducible benchmarks
 
+## `turbomace bench <name>`
+
+Every benchmark here runs by name: `turbomace bench --list` lists them (speed benchmarks, physics studies and tools,
+with the devices and packages each needs), and `turbomace bench <name> --help` shows that benchmark's options; the
+arguments after the name go to it unchanged. A few names cover several drivers and take a selector flag, which is not
+passed on:
+
+| Name | Driver | Selector flags |
+|---|---|---|
+| `engine` | built in (`turbomace_doctor`): `turbomace bench engine MODEL.tmace` | |
+| `suite` | `suite.py` (`run --config NAME`, `list`, `compare`, `qtb-water`); `suite hip ...` runs `hip.py` | a config name stands for `bench/configs/NAME.json` |
+| `smoke` | `suite.py run --config smoke` (default `--output bench/results/smoke.json`) | |
+| `cpu-gate`, `serial`, `batched`, `neighbors`, `memory`, `multi-gpu`, `capacity`, `pimd-ipi`, `qtb` | `cpu_gate.py`, `compare_serial.py`, `compare_batched.py`, `bench_neighbors.py`, `memory_breakdown.py`, `multi_gpu.py`, `plan/capacity.py`, `pimd_ipi.py`, `qtb_water.py` | |
+| `cold-start`, `ase`, `export`, `lammps` | `cold_start.py` (fresh-process import, load, first and second call), `ase_overhead.py` (ASE calculator vs `compute()` vs the engine on small cells), `export_time.py` (`turbomace-export` time and size), `lammps_md.py` (`pair_style turbomace` NVE atom-steps/s; `TM_LAMMPS_PLUGIN`/`TM_LAMMPS_RUN` as the LAMMPS tests) | `neighbors --device cpu`: the native list against ASE, vesin and matscipy |
+| `md`, `relax` | `compare_md.py`, `compare_relax.py` | `--sweep`: `sweep_md.py`, `sweep_relax.py` |
+| `dispersion` | `bench_dispersion.py` | `--host`: `dispersion_cpu.py` |
+| `polar` | `polar.py` | `--outputs`: `polar_outputs.py`; `--cpu`: `polar_cpu.py` |
+| `phonons` | `phonon_frontends.py` | `--sweep`: `phonon_sweep.py` |
+| `pimd` | `pimd.py` | `--multi-gpu`: `pimd_multi_gpu.py`; `--dispersion`: `pimd_dispersion.py` |
+| `domain` | `domain/dd.py` | `--capacity`: `domain/cap_dd.py`; `--check`: `domain/check_energies.py` |
+| studies | `qtb-anharmonic`, `qt-gle-water`, `gle-harmonic`, `pimd-adiabatic` (`--cost`: `pimd_adiabatic_cost.py`), `pimd-exchange`, `suzuki-chin`, `md-thermostat` | |
+| tools | `report` (`report.py`), `stats` (`repeat_stats.py`), `piglet-xml` (`piglet_xml.py`) | |
+
+Every name except `engine` needs this source checkout: the command runs the `bench/` of the checkout the installed
+`turbomace` comes from (an editable install), or of `TURBOMACE_BENCH_ROOT`, and says which on stderr. `python -m
+bench.<module>` still works, and the cluster jobs use it. The registry is `python/turbomace_doctor/benchmarks.py`;
+`tests/interfaces/test_bench_cli.py` fails when a module under `bench/` is neither registered nor listed as shared
+code.
+
 **Where results live.** Recorded results, measurement campaigns and the old `archive/` are in
 [TurboMACE-data-store](https://github.com/SMTG-Bham/TurboMACE-data-store), at the paths they had here: a path
 `bench/baselines/<set>/` in this file, the docs, a code comment or `CHANGELOG.md` is that path in the data store.
@@ -16,15 +45,17 @@ domain-decomposition records, in `tests/fixtures/benchmarks/`.
 
 ## Domain decomposition over many GPUs (#120)
 
-`bench/domain/`: `dd.py` (MD rate of one structure over the ranks, one engine memory mode per series: `--mode
-untiled|tiled|tiled-keep|offload`; `--grid PxxPyxPz` overrides the domain grid), `cap_dd.py` (largest system per mode, a search over fresh processes),
-`halo_rows.py`, `nccl_probe.py`, `collect.py` (result lines to JSON records), `check_energies.py` (runs of one
-structure must agree in energy on every GPU count, default 1e-8 eV/atom; `--require 1,3,6,9`; exit 1 otherwise; test
-`tests/bench/test_domain_energies.py`) and the Slurm scripts of the Sulis runs in
-`slurm/` (set `TM_ROOT`, `TM_SITES`, `TM_OMAT_TMACE`, pass `--account`, and create `build/domain/logs` first). The
-results are in `baselines/sulis-dd-2026-11`; `plot_scale30.py` (scaling, halo, speed-up, capacity and the
-overlap test on 1-30 GPUs), `plot_nodes.py` (one node against two and three) and `plot_fixed_modes.py` draw them
-into `bench/domain/figs/` (`plot_scale30.py` and `plot_nodes.py` read the records through `dd_records.py`).
+`turbomace bench domain REPS STEPS` (`bench/domain/dd.py`: MD rate of one structure over the ranks, one engine
+memory mode per series: `--mode untiled|tiled|tiled-keep|offload`; `--grid PxxPyxPz` overrides the domain grid),
+`turbomace bench domain --capacity search|probe ...` (`cap_dd.py`: largest system per mode, a search over fresh
+processes) and `turbomace bench domain --check RECORDS --require 1,3,6,9` (`check_energies.py`: runs of one structure
+must agree in energy on every GPU count, default 1e-8 eV/atom; exit 1 otherwise; test
+`tests/bench/test_domain_energies.py`). Every rank runs the command, one per GPU, for example on one node of three
+GPUs: `MASTER_ADDR=$(hostname) MASTER_PORT=29500 srun -n 3 --gres=gpu:3 turbomace bench domain 41 60 --model
+omat.tmace`; rank 0 prints one `DD {json}` line, and `collect.py` turns those lines into JSON records. The Sulis runs
+of #120/#514 (results in `baselines/sulis-dd-2026-11`), with their Slurm scripts, probes (`halo_rows.py`,
+`nccl_probe.py`, `allreduce_rows.py`, `constraints_dd.py`) and plots, are in the data store's
+`archive/bench-retired-2026-11/`.
 
 ## PIMD neighbour strategy (#138)
 
@@ -703,10 +734,6 @@ build, a compatible driver/GPU and a CUDA-enabled PyTorch installation. Install
 torch-sim separately to run its optional cases. Do not interpret unavailable CUDA
 or torch-sim cases as evidence that those paths passed. Use a dedicated GPU job
 and preserve its allocation details alongside the report.
-
-`bench_cpu.py`, `bench_gpu.py` and `bench_torchsim.py` remain ad hoc reference
-scripts. They have different timing scopes and output formats and are not inputs
-to the reproducible suite's comparison command.
 
 ## Comparison benchmarks against other MACE implementations
 
