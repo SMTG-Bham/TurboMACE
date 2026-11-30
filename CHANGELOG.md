@@ -2,6 +2,19 @@
 
 Unreleased updates:
 
+- LAMMPS on the CPU (#513): the ghost atoms that are periodic images of a rank's own atoms are folded onto their
+  owners (the bond keeps its vector as a shift, refreshed every step), so one rank runs the bare engine's periodic
+  structure with no ghost rows and no halo, and several ranks keep only the other ranks' ghosts as rows. On an Ice
+  Lake node (MACE-OMAT-0 medium, SrTiO3, 16 cores) a step is 9.6-10.3% shorter at 1080 atoms and 3.8-4.4% at
+  10985 on one rank, 1.8-4.7% on two and 0.7-1.8% on four; one rank now reaches 93-97% of the bare engine (was
+  83-92%). `TM_LAMMPS_FOLD=0` keeps the old path. This also removes the image-row copies at one rank, so direct
+  copies for image peers were not built (they were 0.8-2% of a step on main).
+- `libturbomace_lammps` on x86-64 Linux comes with `libturbomace_lammps_v3.so` and `_v4.so`, its CPU engines built
+  for x86-64-v3 and -v4; it loads the newest one the CPU runs at the first CPU load (`TM_ISA` forces one) and the
+  pair style names it in its start-up line. The default build is now as fast as a `TURBOMACE_LAMMPS_MARCH=x86-64-v4`
+  one (the portable build alone took 1.75-1.95 times as long on Ice Lake). Measurements in the data store,
+  `bench/baselines/lammps-cpu-513-2026-11/`.
+
 - Benchmark results, measurement records, `archive/` and `bench/paper_figs/` (1,513 files, about 40 MB) moved to
   [TurboMACE-data-store](https://github.com/SMTG-Bham/TurboMACE-data-store) at the same paths, copied byte for byte
   from main `21a1165f`. Every `bench/baselines/...` or `archive/...` path in this changelog and in code comments now
