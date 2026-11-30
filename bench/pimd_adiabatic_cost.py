@@ -48,8 +48,8 @@ def variance_error(springs, physical, omega, dt, scheme, splitting):
     return max(errors)
 
 
-def water_cost(model_path, correction_path, molecules, beads, steps):
-    """Single-thread CPU wall rates for the batched forces and the single-centroid production driver."""
+def water_cost(model_path, correction_path, molecules, beads, steps, device="cpu", precision="fp64"):
+    """Wall rates for the batched bead forces and the single-centroid production driver on one device."""
     from bench.pimd import water_box
     from turbomace import load
     from turbomace.composition import SumModel
@@ -57,8 +57,14 @@ def water_cost(model_path, correction_path, molecules, beads, steps):
     from turbomace.pimd.forces import BeadForces
     from turbomace.pimd.state import RingPolymerState
 
-    baseline = load(model_path, device="cpu", precision="fp64")
-    corrected = SumModel(baseline, load(correction_path, device="cpu", precision="fp64"))
+    import torch
+
+    def sync():
+        if device.startswith("cuda"):
+            torch.cuda.synchronize()
+
+    baseline = load(model_path, device=device, precision=precision)
+    corrected = SumModel(baseline, load(correction_path, device=device, precision=precision))
     water = water_box(molecules)
     md = MD(corrected, ensemble=NVE(), timestep=0.25)
     rates = []
@@ -66,14 +72,16 @@ def water_cost(model_path, correction_path, molecules, beads, steps):
         # Use the force stage only as a lower bound for on-the-fly production.
         state = RingPolymerState.build([water.positions], [water.numbers], [water.get_masses()],
                                        np.array([water.cell.array]), [True], np.array([0]),
-                                       np.array([100.]), p, "cpu")
+                                       np.array([100.]), p, device)
         adapter = BeadForces(baseline, state)
         adapter(state, rebuild=True)
+        sync()
         times = []
         for _ in range(3):
             start = time.perf_counter()
             for _ in range(steps):
                 adapter(state)
+            sync()
             times.append((time.perf_counter() - start) / steps)
         rates.append(min(times))
     md.run(water, temperature=100, steps=steps)
@@ -100,6 +108,8 @@ def main():
     p.add_argument("--correction", help="trained .tmace correction for the matched centroid timing")
     p.add_argument("--molecules", type=int, default=32)
     p.add_argument("--timing-steps", type=int, default=8)
+    p.add_argument("--device", default="cpu", help="device of the optional water timing (cpu, cuda)")
+    p.add_argument("--precision", choices=["fp64", "fp32"], default="fp64", help="precision of the water timing")
     args = p.parse_args()
     if bool(args.water_model) != bool(args.correction) or min(args.molecules, args.timing_steps) < 1:
         p.error("the water timing needs both models and positive molecule and step counts")
@@ -128,7 +138,7 @@ def main():
 
     if args.water_model:
         rates, centroid = water_cost(args.water_model, args.correction, args.molecules,
-                                    args.beads, args.timing_steps)
+                                    args.beads, args.timing_steps, args.device, args.precision)
         for beads, seconds in zip(args.beads, rates):
             print(f"P={beads} bead forces {seconds*1000:.3f} ms/batch; "
                   f"learned centroid NVE {centroid*1000:.3f} ms/step")

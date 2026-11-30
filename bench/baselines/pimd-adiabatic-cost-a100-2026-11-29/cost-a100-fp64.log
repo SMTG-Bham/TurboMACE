@@ -1,0 +1,14 @@
+P Omega_cm-1 dt_fs batched_calls/ps bead_evals/ps centroid_shift_cm-1 obabo_exact_% obabo_cayley_% bcocb_exact_% bcocb_cayley_%
+32 40000 0.05 20000 640000 0.17246 70.39 67.17 1.101 0.8218
+32 40000 0.1 10000 320000 0.69012 inf inf inf inf
+32 40000 0.25 4000 128000 4.325 inf inf inf inf
+32 20000 0.05 20000 640000 0.17246 11.51 11.17 0.2726 0.2042
+32 20000 0.1 10000 320000 0.69012 70.39 67.17 1.101 0.8218
+32 20000 0.25 4000 128000 4.325 inf inf inf inf
+32 10000 0.05 20000 640000 0.17246 2.648 2.576 0.06798 0.05097
+32 10000 0.1 10000 320000 0.69012 11.51 11.17 0.2726 0.2042
+32 10000 0.25 4000 128000 4.325 182.4 168.7 1.734 1.29
+P=32 bead forces 4.413 ms/batch; learned centroid NVE 1.120 ms/step
+dt=0.05 fs: upfront training budget 83.8 s per ps of production at equal projected wall time
+dt=0.1 fs: upfront training budget 39.6 s per ps of production at equal projected wall time
+dt=0.25 fs: upfront training budget 13.2 s per ps of production at equal projected wall time
