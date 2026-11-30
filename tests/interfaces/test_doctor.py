@@ -275,7 +275,7 @@ def test_bench_takes_a_tmace_file_and_the_srtio3_case_is_fixed(tmp_path):
     nums, pos, cell = _srtio3(2)
     assert len(nums) == 40 and sorted(set(nums.tolist())) == [8, 22, 38] and np.allclose(cell, np.eye(3) * 3.905 * 2)
     assert np.array_equal(_srtio3(2)[1], pos)  # seeded: the same structure every time
-    r = _run("bench", str(tmp_path / "x.model"))
+    r = _run("bench", "engine", str(tmp_path / "x.model"))
     assert r.returncode != 0 and "export" in (r.stdout + r.stderr)
 
 
@@ -311,7 +311,7 @@ def test_bench_runs_on_a_model_with_sr_ti_o(tmp_path):
         export_model(model).save(str(path))
     finally:
         torch.set_default_dtype(old)
-    args = ("bench", str(path), "--cells", "1", "--device", "cpu", "--precision", "fp64", "--repeats", "1",
+    args = ("bench", "engine", str(path), "--cells", "1", "--device", "cpu", "--precision", "fp64", "--repeats", "1",
             "--head", "second", "--reference", str(checkpoint), "--json")
     r = _run(*args)
     assert r.returncode == 0, r.stdout + r.stderr
