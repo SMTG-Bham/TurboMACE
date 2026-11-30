@@ -115,6 +115,13 @@ is mostly the neighbour skin's extra bonds); `bench/baselines/lammps-cpu-513-202
 measurements and `bench/baselines/cpu-lammps-2026-11/` where the difference went before. `TM_LAMMPS_PROFILE=1`
 prints each rank's engine time record (halo exchange, convolutions, graph rebuilds) when the run ends.
 
+Across nodes the CPU pair style scales close to linearly. On two exclusive Ice Lake nodes (2 x 36 cores each), one
+rank per socket (2x36 ranks x threads per node, the best of the layouts tried on one node, ahead of 4x18, 8x9 and
+18x4) ran 87,880 atoms of SrTiO3 on MACE-OMAT-0 medium 1.92 times as fast as one node (96%) in fp32 and fp64,
+10,985 atoms 1.80-1.84 times (90-92%), and twice the atoms on twice the nodes at 96% of one node's rate (#513,
+job 63413924; tables in `bench/baselines/lammps-cpu-513-2026-11/`). With a few ranks per node the ghost fold
+changes a step by 0-3%: its gain is at one rank.
+
 On the CPU the convolutions' backward pass handles the two directions of a bond together when both
 atoms belong to the rank, and makes a second, smaller pass over the bonds that come from ghost atoms
 (`TM_CONV_FUSE_PART` in [configuration](../reference/configuration.md)). What this gained when it was
