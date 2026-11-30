@@ -14,8 +14,15 @@ Unreleased updates:
   on an A100: CUDA fp64 within 3.7e-11 eV/atom and 1.4e-7 eV/A of mace-torch and within 6.6e-11 (relative) of the CPU
   engine in forces; CUDA fp32 within 7.7e-8 eV/atom and 4.4e-6 eV/A. compute-sanitizer racecheck (0 hazards) and
   memcheck (0 errors) on the four-channel receiver (synthetic 1024 channels, fp64); the non-slow `test_cuda.py` and
-  conv tests and the `TM_JIT=0 TM_GRAPH=0` q1 parity selectors pass; the 3% gate was not run. The generic kernels
-  (`TM_JIT=0`) still cannot run 1024 channels: `k_conv_bwd_recv` uses one thread per channel (#486).
+  conv tests and the `TM_JIT=0 TM_GRAPH=0` q1 parity selectors pass; the 3% gate was not run (#486).
+- The generic CUDA kernels (`TM_JIT=0`, and the fallback when NVRTC fails) run 1024-channel models. The generic receiver
+  `k_conv_bwd_recv` gave every channel a thread, so a 1024-channel layer asked for 1024 threads per block with
+  per-thread shared-memory columns, and no such block fits an SM (`too many resources requested for launch`, fp64 and
+  fp32). The block is now halved until it fits (occupancy query at load), and each thread loops over channels
+  u, u + B, ...; where the block covers every channel the loop runs once with the same arithmetic, so other models give
+  the same bits (16-, 64- and 512-channel synthetic models, fp64/fp32, spline/exact, all outputs bit-identical to the
+  previous build). The slow `test_fp64_receiver_falls_back_to_four_channels` now also runs the 1024-channel model with
+  `TM_JIT=0 TM_GRAPH=0` against the CPU engine (#486).
 - `pair_style turbomace/kk` runs in a CUDA KOKKOS LAMMPS built with the same CUDA toolkit and architecture as
   TurboMACE. Before, every engine call there failed with "CUDA error: invalid device ordinal". CUB keeps its device
   count in a function-local static whose guard variable is a GNU unique symbol. That guard was merged with the one of

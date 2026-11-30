@@ -5,7 +5,8 @@ power of two). With 257-512 channels and more than 128 registers per thread that
 and the launch failed (MACE-POLAR-1: 512 threads x 134 registers, CUDA_ERROR_LAUNCH_OUT_OF_RESOURCES). Such a layer is
 now compiled again with two channels per thread, giving results that agree with TM_RECV_CPT=2 and with the CPU engine.
 Where two channels per thread still do not fit (MACE-OMOL-0 extra large, 1024 channels: 512 threads x 164-226
-registers, #486), a layer whose C is a multiple of 128 is compiled once more with four (recv_wider).
+registers, #486), a layer whose C is a multiple of 128 is compiled once more with four (recv_wider), and the generic
+receiver (TM_JIT=0) runs in narrower blocks whose threads loop over channels.
 Spline and materialised (exact radial) weights. Each run is a fresh process (the switches are read once).
 """
 
@@ -49,7 +50,7 @@ def _run(tmp_path, device, env_extra, hidden="512x0e+512x1o"):
     path = tmp_path / f"{device}_{tag}_{hidden.split('x')[0]}.npz"
     env = python_env()
     for k in list(env):
-        if k.startswith(("TM_RECV_CPT", "TM_CONV_SPLIT", "TM_DEBUG")):
+        if k.startswith(("TM_RECV_CPT", "TM_CONV_SPLIT", "TM_DEBUG", "TM_JIT", "TM_GRAPH")):
             env.pop(k)
     env.update(env_extra)
     result = run_python(SCRIPT, path, device, hidden, cwd=ROOT, env=env, timeout=1800)
@@ -77,14 +78,19 @@ def test_fp64_receiver_falls_back_to_two_channels(tmp_path):
 
 @pytest.mark.slow  # the 1024-channel CPU reference takes several minutes
 def test_fp64_receiver_falls_back_to_four_channels(tmp_path):
+    """The NVRTC receiver with four channels per thread, and the generic receiver (TM_JIT=0) in blocks narrower than
+    the channel count (each thread loops over channels; a 1024-thread block does not fit an SM), against the CPU."""
     _cuda()
     hidden = "1024x0e+1024x1o"
     got, err = _run(tmp_path, "cuda", {"TM_DEBUG": "1"}, hidden)
     assert "four channels per thread" in err
+    generic, err = _run(tmp_path, "cuda", {"TM_DEBUG": "1", "TM_JIT": "0", "TM_GRAPH": "0"}, hidden)
+    assert "generic receiver blocks of 1024 threads do not fit an SM" in err
     cpu, _ = _run(tmp_path, "cpu", {}, hidden)
-    assert got.keys() == cpu.keys()
-    for radial in ("spline", "exact"):
-        for k in ("energy", "forces", "dE_dstrain"):
-            a, b = got[f"{radial}/{k}"], cpu[f"{radial}/{k}"]
-            scale = max(1.0, float(np.abs(b).max()))
-            assert np.abs(a - b).max() <= 1e-9 * scale, (radial, k)
+    for res in (got, generic):
+        assert res.keys() == cpu.keys()
+        for radial in ("spline", "exact"):
+            for k in ("energy", "forces", "dE_dstrain"):
+                a, b = res[f"{radial}/{k}"], cpu[f"{radial}/{k}"]
+                scale = max(1.0, float(np.abs(b).max()))
+                assert np.abs(a - b).max() <= 1e-9 * scale, (radial, k)
