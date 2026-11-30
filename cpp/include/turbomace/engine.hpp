@@ -299,6 +299,13 @@ class Engine {
   // call or release_workspace.
   void add_output(int id);
   void node_output(int id, double* out, const std::vector<int>& cols = {}) const;
+  // Gradient readback (#545, MACEField's field_input value): add_grad_output keeps the gradient of node value id to
+  // the end of a call that runs the backward pass (forces or virial); grad_system_sums then writes the sums of its
+  // rows over each system's atoms to out [S, width] (float64): dE/dfield for the field_input value. It throws when the
+  // last call had no backward pass.
+  void add_grad_output(int id);
+  void grad_system_sums(int id, int64_t S, double* out) const;
+  std::vector<int> grad_out_values;
   // inputs for node_input ops, keyed by value id: per-atom rows (user order), or with per_system one row per
   // system that the op gathers to the atoms through the graph's system index (#23, the joint embedding)
   void set_input(int id, const std::vector<double>& v, bool per_system = false) {

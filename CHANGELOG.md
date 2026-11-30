@@ -11,6 +11,11 @@ Unreleased updates:
   anything sized by l, and parameter arrays of other sizes than the exporter writes (`si_feat`, `si_energy`, `rs_l0`,
   `rs_l1`, `rs_tau`, `ext_matrix`, `norms`). The ops index them without bounds checks, and the CUDA constants are
   fixed arrays (#478). CUDA is checked with clang only (no nvcc here).
+- MACE-POLAR-1-S on Metal (#478): `test_mace_polar_1` runs on Metal and passes under the CPU fp32 limits (#638's
+  convolution check, which now sizes the kernel that runs, lets its 512-channel l <= 3 layer load; before, it was
+  refused with "the receiver kernel exceeds the threadgroup memory"). The polar guide gives its GPU waits: 6 per
+  energy call and 6 + 6 with forces and stress (9 and 9 + 7 in program order), and its timing at 64-1000 atoms:
+  the same as before #628 within noise, with the host polar groups about 1% of a call.
 - Metal: no more NaN from large MPS GEMM results near 2 GiB-aligned GPU addresses (#508). On macOS 27.2 (M1 Max),
   `MPSMatrixMultiplication` writes NaN into about 4 MiB of a large result (58 MiB and more in our tests) in the 8 MiB
   below such an address when the result covers it, whatever the inputs; reproduced outside TurboMACE. A 1728-atom
@@ -156,6 +161,8 @@ Unreleased updates:
   against exact-radial finite differences (#486, #487, #488). Metal-specific tests cover convolution compilation
   failure and torch-sim's MPS validator (#510). The Intel feasibility notes include a repeatable CUDA source
   inventory (#126).
+
+Unreleased (#545, part B): MACEField models (mace-field's `MACEField`: MACE with a uniform electric field input and one scalar energy `E(R, E)`) run natively on the CPU. The exporter reads the field block between the interaction layers (`field_linear(field_feats(h, E))`, bilinear in the node features and the field) by probing mace-field's public modules and lowers it to a new `field_input` op (the system's `atoms.info["external_field"]`, V/Angstrom) with `dot_uvu`, `scale_uvu` and `linear` ops; hidden features of `0e` and `1o` blocks, one head (other shapes raise `UnsupportedModelError`). The engine keeps the gradient of the field input (`Engine::add_grad_output`, `grad_system_sums`), so `compute` returns `dipole = -dE/dE` from its backward pass, and `compute(response=True)` (part A's finite differences in the field, on the analytic dipole) gives `becs`, `polarizability`, `polarization` and the new dimensionless `susceptibility` (`alpha / (V eps0)`, mace-field's `polarizability`); the ASE calculator stores `dipole`, `becs` and `polarizability`; `turbomace.ase.FieldContributionCalculator` returns the field term relative to zero field (energy, forces, stress) for adding to another calculator. CONTRIBUTING section 2 names mace-field's public API as an allowed export-time source and test oracle (Oskar, 27 Nov). Against mace-field's calculator on the two checkpoints of its tutorial repository (BaTiO3, SiO2; float64, exact radial): energy, forces and stress at zero and at a general field to rounding, the polarisation to 1e-9, the Born charges and susceptibility to the central difference's error. CUDA, HIP and Metal raise `NotImplementedError` at load. `pair_style turbomace ... device cpu efield EX EY EZ` runs them in LAMMPS on any number of ranks (the model is node-local: the ordinary halo, the field at the ghosts too; C table version 11: `field_model` in the model info and `set_field`; `charge` and `spin` and the KOKKOS style are refused). Open: CUDA kernels, and the `MACEField-MH-*` foundation models (l = 2 hidden features: not on this cluster, and downloading them is not approved). New test environment variables `TM_MACEFIELD_OVERLAY` and `TM_MACEFIELD_DIR` (tests only); no runtime `TM_*` switch. Not bit-identical-relevant: models without a field are unchanged.
 
 Unreleased (#544): mace-torch `MACELES` (latent Ewald summation, monopole latent charges) models export, and a slow
 pure-torch evaluation runs them: `export_model(maceles)` emits the latent-charge readouts (`les_output_scale` times the

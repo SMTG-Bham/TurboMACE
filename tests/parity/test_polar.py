@@ -25,7 +25,7 @@ from support.polar_cases import CONFIGS, graph_inputs, oracle, oracle_skip, stru
 from support.polar_cases import check as _check
 from support.polar_cases import check_multipoles_alone as _check_multipoles_alone
 from support.polar_cases import check_multipoles_batch as _check_multipoles_batch
-from support.devices import skip_unless_cuda
+from support.devices import skip_unless_cuda, skip_unless_metal
 from support.tolerances import FP32_CONTRACT
 
 _SKIP = oracle_skip()
@@ -936,10 +936,12 @@ POLAR1 = {s: os.environ.get(f"TM_POLAR1{s}_MODEL", os.path.expanduser(f"~/.cache
 @pytest.mark.parametrize("size", ["S", "M", "L"])
 @pytest.mark.parametrize("device,precision", [("cpu", "fp64"), ("cpu", "fp32"),
                                               pytest.param("cuda", "fp64", marks=pytest.mark.cuda),
-                                              pytest.param("cuda", "fp32", marks=pytest.mark.cuda)])
+                                              pytest.param("cuda", "fp32", marks=pytest.mark.cuda),
+                                              pytest.param("metal", "fp32", marks=pytest.mark.metal)])
 def test_mace_polar_1(size, device, precision):
     """MACE-POLAR-1-S, -M and -L on NaCl, a cation and water in a field against mace-torch's calculator (exact radial
-    MLP): energies, forces, stress, atomic charges and total dipoles (#511: M and L as S)."""
+    MLP): energies, forces, stress, atomic charges and total dipoles (#511: M and L as S; Metal #478, under the CPU
+    fp32 gates)."""
     if _SKIP:
         pytest.skip(_SKIP)
     POLAR1S = POLAR1[size]
@@ -947,6 +949,8 @@ def test_mace_polar_1(size, device, precision):
         pytest.skip(f"set TM_POLAR1{size}_MODEL to the MACE-POLAR-1-{size} checkpoint")
     if device == "cuda":
         skip_unless_cuda()
+    if device == "metal":
+        skip_unless_metal()
     from ase.build import molecule
     from ase.build import bulk as ase_bulk
     from mace.calculators import MACECalculator

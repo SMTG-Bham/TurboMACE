@@ -63,7 +63,10 @@ and must not be weakened to accommodate a fixture portability problem.
 TurboMACE is written only from:
 - the design notes kept in the repository (`CLAUDE.md`, `archive/PERF_NOTES-2026-10.md`) and the user documentation in `docs/` (usage and configuration, not a derivation of the model);
 - the MACE and e3nn papers;
-- the public mace-torch and e3nn model APIs, which the exporter calls.
+- the public mace-torch and e3nn model APIs, which the exporter calls;
+- for MACEField models (#545 part B): the public API of mace-field (https://github.com/mdi-group/mace-field, MIT
+  licence, distribution `mace-field-torch`) as the export-time API and, as a black box, the numerical oracle in tests
+  (Oskar's decision, 27 Nov 2026). Its source code is not read to design TurboMACE's field blocks.
 
 Feature-specific sources, agreed by the maintainer on 27 November 2026. Each is used as mace-torch is: through its
 public API (at export time where it reads a model format) and as a black-box oracle in tests, with pinned fixtures

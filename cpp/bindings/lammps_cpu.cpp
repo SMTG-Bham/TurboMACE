@@ -134,7 +134,8 @@ void TM_SFX(tm_cpu_run_polar)(void* engine, TmLammpsCpu& s, int64_t nlocal, int6
 void TM_SFX(tm_cpu_run)(void* engine, TmLammpsCpu& s, int64_t nlocal, int64_t nghost, int64_t E, const double* x,
                         const int32_t* species, const int32_t* sender, const int32_t* receiver,
                         const tm_halo_spec* halo, int64_t version, int64_t chunk, tm_exchange_fn exchange, void* user,
-                        double* node_energy, double* forces, double* virial, double* atom_virial9) {
+                        double* node_energy, double* forces, double* virial, double* atom_virial9,
+                        const double* field) {
   using clk = std::chrono::steady_clock;
   const bool prof = glue_profile();
   const clk::time_point t0 = prof ? clk::now() : clk::time_point{};
@@ -190,6 +191,7 @@ void TM_SFX(tm_cpu_run)(void* engine, TmLammpsCpu& s, int64_t nlocal, int64_t ng
     ~Unset() { e.set_atom_virial_output(nullptr); }
   } unset{e};
   e.set_atom_virial_output(atom_virial9);
+  if (field) e.set_system_inputs(1, nullptr, nullptr, nullptr, nullptr, field);  // a MACEField model's field (#545)
   e.compute(N, E, 1, x, species, s.system.data(), sender, receiver, s.shifts.data(), version, true,
             virial != nullptr, &energy, forces, vir, s.node_e.data());
   const clk::time_point t2 = prof ? clk::now() : clk::time_point{};
