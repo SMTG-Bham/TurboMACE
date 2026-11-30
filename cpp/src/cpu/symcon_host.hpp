@@ -87,8 +87,15 @@ inline int symcon_regacc_env() {
 // 64-byte alignment of the CPU walk's buffers (TM_SYMCON_ALIGN, #505): bit 0 the per-task scratch rows (X, the
 // forward accumulators, the backward dE/dX rows), bit 1 the chunk-major coefficient table; default 3 (both), 0 = the
 // previous plain std::vector addresses (16-byte aligned with glibc, so most W-channel vectors split a cache line).
-// Only addresses change: the same bits either way.
+// Only addresses change: the same bits either way. Compiled out (always 0) without AVX: 16-byte vectors at glibc's
+// 16-byte alignment never split a line, and aligning cost up to 0.8% per call on the x86-64 base module.
+#if defined(__AVX__)
+#define TM_SYMCON_ALIGNABLE 1
+#else
+#define TM_SYMCON_ALIGNABLE 0
+#endif
 inline int symcon_align_env() {
+  if (!TM_SYMCON_ALIGNABLE) return 0;
   const char* e = std::getenv("TM_SYMCON_ALIGN");
   if (!e || !*e) return 3;
   char* end = nullptr;
@@ -697,7 +704,7 @@ struct SymconOp : Op {
   int64_t walk_ld() const { return cw == W ? W : C; }
   template <int W>
   const real* walk_cf(int slot, int64_t u0) const {
-    if (cw == W) return coef_cw.data() + cw_off + (int64_t(slot) * (C / W) + u0 / W) * P_total * W;
+    if (cw == W) return coef_cw.data() + (TM_SYMCON_ALIGNABLE ? cw_off : 0) +(int64_t(slot) * (C / W) + u0 / W) * P_total * W;
     return coef_all.data() + int64_t(slot) * P_total * C + u0;
   }
 
