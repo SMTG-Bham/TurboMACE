@@ -17,6 +17,7 @@
 #include <cmath>
 #include <cstring>
 #include <stdexcept>
+#include <string>
 
 #include "../polar_common.hpp"
 #include "ops_common.hpp"
@@ -728,6 +729,28 @@ struct LrConsts : polar::LrParams {  // the parameters (polar_common.hpp) and th
   double si_f(int l, int w) const { return si_feat[size_t(l * nw + w)]; }
 };
 
+// The block layout an lr op reads and writes (#478): nchan spin channels of l = 0..lmax, every block mul copies of its
+// l (lr_feat: the multipoles in, 1 copy, and the features out, one copy per GTO width; lr_energy: the total
+// multipoles, one channel). The ops index the blocks by (channel, l) and the rows by node * (2l + 1) * mul, so a
+// program with another layout would read and write out of bounds: refuse it when the op is added.
+void check_lr_irreps(const char* op, const char* attr, const Irreps& ir, int nchan, int lmax, int mul) {
+  if (lmax < 0 || lmax > 1)
+    throw std::runtime_error(std::string(op) + ": multipoles and field features up to l = 1 are supported, got l = " +
+                             std::to_string(lmax));
+  bool ok = ir.b.size() == size_t(nchan * (lmax + 1));
+  for (size_t i = 0; ok && i < ir.b.size(); ++i) ok = ir.b[i].l == int(i) % (lmax + 1) && ir.b[i].mul == mul;
+  if (ok) return;
+  auto block = [](int m, int l, int p) { return std::to_string(m) + "x" + std::to_string(l) + (p < 0 ? "o" : "e"); };
+  std::string want, got;
+  for (int c = 0; c < nchan; ++c)
+    for (int l = 0; l <= lmax; ++l) want += (want.empty() ? "" : "+") + block(mul, l, l % 2 ? -1 : 1);
+  for (const auto& B : ir.b) got += (got.empty() ? "" : "+") + block(B.mul, B.l, B.p);
+  throw std::runtime_error(std::string(op) + ": " + attr + " is " + (got.empty() ? "empty" : got) + " (" +
+                           std::to_string(ir.b.size()) + (ir.b.size() == 1 ? " block" : " blocks") + "); expected " + want + " (" + std::to_string(nchan) +
+                           " spin channel" + (nchan > 1 ? "s" : "") + " of l = 0.." + std::to_string(lmax) + ", " +
+                           std::to_string(mul) + " cop" + (mul > 1 ? "ies" : "y") + " per block)");
+}
+
 // strain derivative -sum_k k (x) D_k - delta E_V of system s into W[9]
 inline void add_strain(double* W, const double* kv, const double* D, double EV) {
   for (int a = 0; a < 3; ++a)
@@ -783,7 +806,10 @@ struct LrFeatOp : Op {
   // saved per call for backward (k-space systems): S [nk, 2 nd] complex (re, im) per system at LrSys::k0
   std::vector<double> Sre, Sim;
   explicit LrFeatOp(const Params& p)
-      : K(p), ir_in(Irreps::from(p.ints("irreps_in"))), ir_out(Irreps::from(p.ints("irreps_out"))) {}
+      : K(p), ir_in(Irreps::from(p.ints("irreps_in"))), ir_out(Irreps::from(p.ints("irreps_out"))) {
+    check_lr_irreps("lr_feat", "irreps_in", ir_in, 2, K.ld, 1);
+    check_lr_irreps("lr_feat", "irreps_out", ir_out, 2, K.lf, K.nw);
+  }
   std::string name() const override { return "lr_feat"; }
   void bwd_reads(std::vector<int>& v) const override { v.push_back(in[0]); }
   size_t workspace_bytes() const override { return (Sre.capacity() + Sim.capacity()) * sizeof(double); }
@@ -1309,7 +1335,9 @@ struct LrEnergyOp : Op {
   LrConsts K;
   Irreps ir_in;
   std::vector<double> Sre, Sim;  // [K, nd] per call
-  explicit LrEnergyOp(const Params& p) : K(p), ir_in(Irreps::from(p.ints("irreps_in"))) {}
+  explicit LrEnergyOp(const Params& p) : K(p), ir_in(Irreps::from(p.ints("irreps_in"))) {
+    check_lr_irreps("lr_energy", "irreps_in", ir_in, 1, K.ld, 1);
+  }
   std::string name() const override { return "lr_energy"; }
   void bwd_reads(std::vector<int>& v) const override { v.push_back(in[0]); }
   size_t workspace_bytes() const override { return (Sre.capacity() + Sim.capacity()) * sizeof(double); }

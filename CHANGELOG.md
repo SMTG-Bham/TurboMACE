@@ -2,6 +2,10 @@
 
 Unreleased updates:
 
+- The CPU `lr_feat` and `lr_energy` ops (also run by Metal) check the block layout of their irreps when they are
+  added: two spin channels of l = 0..l_max, one copy per block for the multipoles and one per GTO width for the
+  features (`lr_energy`: one channel). A program with another layout raised no error and read and wrote out of
+  bounds (#478); it now gets a `RuntimeError` naming the layout found and the one expected.
 - Metal: no more NaN from large MPS GEMM results near 2 GiB-aligned GPU addresses (#508). On macOS 27.2 (M1 Max),
   `MPSMatrixMultiplication` writes NaN into about 4 MiB of a large result (58 MiB and more in our tests) in the 8 MiB
   below such an address when the result covers it, whatever the inputs; reproduced outside TurboMACE. A 1728-atom
