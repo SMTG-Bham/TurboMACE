@@ -33,7 +33,7 @@ import sys, time
 import turbomace
 t0 = time.perf_counter()
 tm = turbomace.load(sys.argv[1], device="cpu")
-print("LOAD_S", time.perf_counter() - t0, len(tm.species_of) if hasattr(tm, "species_of") else -1)
+print("LOAD_S", time.perf_counter() - t0)
 """
 
 

@@ -84,9 +84,10 @@ def run_case(args, variant, ranks, workdir):
     if out.returncode != 0 or len(loops) < 2:
         raise SystemExit(f"LAMMPS failed ({variant}, {ranks} ranks, exit {out.returncode}):\n"
                          f"{(out.stdout + out.stderr)[-3000:]}")
-    seconds, procs, steps, atoms = loops[-1]
+    seconds, procs, steps, atoms = loops[-1]  # LAMMPS's "procs" counts MPI ranks x OpenMP threads
     seconds, steps, atoms = float(seconds), int(steps), int(atoms)
-    return {"variant": variant, "ranks": int(procs), "atoms": atoms, "steps": steps, "loop_s": seconds,
+    return {"variant": variant, "ranks": ranks, "threads": args.threads, "lammps_procs": int(procs), "atoms": atoms,
+            "steps": steps, "loop_s": seconds,
             "atom_steps_per_s": atoms * steps / seconds, "ms_per_step": 1e3 * seconds / steps,
             "warmup_loop_s": float(loops[-2][0])}
 
