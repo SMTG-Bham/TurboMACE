@@ -18,6 +18,7 @@
 // CPU-only header (not shared with the GPU hosts); templates and inline functions instantiated per ISA module.
 #include <algorithm>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <utility>
 #include <vector>
@@ -100,7 +101,11 @@ __attribute__((always_inline)) inline V keep(V x) {
 // MR rows x one panel (columns [j0, j0 + kPW), nj of them inside C)
 template <int MR>
 __attribute__((always_inline)) inline void tile(const Src* s, int ns, int64_t r0, int64_t g, int64_t nj,
-                                               const real* bias, real* __restrict C, int64_t ldc, bool acc) {
+                                               const real* bias, real* __restrict C, int64_t ldc, bool acc,
+                                               bool pf = false) {
+  if (pf)  // fetch the tile's output lines for writing while its products run (see gemm)
+    for (int r = 0; r < MR; ++r)
+      for (int v = 0; v < kNV; ++v) __builtin_prefetch(C + (r0 + r) * ldc + g * kPW + v * kW, 1, 3);
   V a[MR][kNV];
   for (int r = 0; r < MR; ++r)
     for (int v = 0; v < kNV; ++v) a[r][v] = V{};
@@ -146,13 +151,20 @@ __attribute__((always_inline)) inline void tile(const Src* s, int ns, int64_t r0
 
 template <int MR>
 __attribute__((noinline)) void tile_rows(const Src* s, int ns, int64_t r0, int64_t g, int64_t nj, const real* bias,
-                                         real* C, int64_t ldc, bool acc) {
-  tile<MR>(s, ns, r0, g, nj, bias, C, ldc, acc);
+                                         real* C, int64_t ldc, bool acc, bool pf = false) {
+  tile<MR>(s, ns, r0, g, nj, bias, C, ldc, acc, pf);
 }
 template <int... R>
 inline void tail(int mr, const Src* s, int ns, int64_t r0, int64_t g, int64_t nj, const real* bias, real* C,
                  int64_t ldc, bool acc, std::integer_sequence<int, R...>) {
   ((mr == R + 1 ? tile_rows<R + 1>(s, ns, r0, g, nj, bias, C, ldc, acc) : void()), ...);
+}
+inline bool lin_prefetch() {  // TM_LIN_PREFETCH=0: no write prefetch (for comparisons)
+  static const bool on = [] {
+    const char* s = std::getenv("TM_LIN_PREFETCH");
+    return !(s && *s == '0');
+  }();
+  return on;
 }
 
 constexpr int64_t kMC = 4 * kMR;       // rows per block of gemm
@@ -171,12 +183,18 @@ inline void gemm(const Src* s, int ns, int64_t m, int64_t n, const real* bias, r
   int64_t wbytes = 0;
   for (int q = 0; q < ns; ++q) wbytes += s[q].K * np * kPW * int64_t(sizeof(real));
   const int64_t mc = wbytes > kWideBytes ? kMCWide : kMC;
+  // Wide blocks also prefetch each tile's output lines for writing at the tile's start (TM_LIN_PREFETCH=0: not):
+  // the edge MLP's output layer writes [E, 1280] rows far larger than the caches, and its 6 x kPW tiles stalled on
+  // the stores' cache misses after only 256 products each (#505, that layer in the att128 model at 320 atoms, Ice
+  // Lake v4, one thread: fp64 57 -> 62 GFLOP/s, fp32 122 -> 135; +13% at 16 threads). Values are untouched: the
+  // same bits.
+  const bool pf = mc == kMCWide && lin_prefetch();
   for (int64_t m0 = 0; m0 < m; m0 += mc) {
     const int64_t m1 = std::min(m, m0 + mc);
     for (int64_t g = 0; g < np; ++g) {
       const int64_t nj = std::min<int64_t>(kPW, n - g * kPW);
       int64_t r = m0;
-      for (; r + kMR <= m1; r += kMR) tile_rows<kMR>(s, ns, r, g, nj, bias, C, ldc, acc);
+      for (; r + kMR <= m1; r += kMR) tile_rows<kMR>(s, ns, r, g, nj, bias, C, ldc, acc, pf);
       if (r < m1) tail(int(m1 - r), s, ns, r, g, nj, bias, C, ldc, acc, std::make_integer_sequence<int, kMR - 1>{});
     }
   }

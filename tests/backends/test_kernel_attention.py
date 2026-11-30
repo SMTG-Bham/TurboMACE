@@ -230,8 +230,8 @@ def att_programs(tmp_path_factory):
 def _run_threads(tmp_path, cases, precision, env_extra):
     tag = "_".join(f"{k}{v}" for k, v in sorted(env_extra.items()))
     out = tmp_path / f"threads_{precision}_{tag}.npz"
-    env = python_env(env_extra, remove=("TM_PROFILE", "TM_ATT_GEMM", "TM_ATT_MLP", "TM_ISA", "TM_LIN_KERNEL",
-                                        "OMP_NUM_THREADS"))
+    env = python_env(env_extra, remove=("TM_PROFILE", "TM_ATT_GEMM", "TM_ATT_MLP", "TM_ATT_FUSE", "TM_ACT_SIMD",
+                                        "TM_LIN_PREFETCH", "TM_ISA", "TM_LIN_KERNEL", "OMP_NUM_THREADS"))
     run_python(_THREAD_SCRIPT.replace("CASES", repr(cases)), out, precision, env=env, timeout=1800)
     return dict(np.load(out))
 
@@ -273,6 +273,33 @@ def test_att_results_do_not_depend_on_thread_count(tmp_path, att_programs, preci
         for k in new:
             scale = max(1.0, float(np.abs(new[k]).max()))
             assert np.abs(old[k] - new[k]).max() <= rel * scale, (k, float(np.abs(old[k] - new[k]).max()))
+
+
+@pytest.mark.parametrize("isa", ["auto", "base", "v3"])
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_att_fused_mlp_same_bits_cpu(tmp_path, att_programs, precision, isa):
+    """TM_ATT_FUSE (#505): the lean edge MLP runs its elementwise passes as epilogues of the GEMM row blocks and
+    stores c act'(z) in the forward instead of evaluating the activation again in the backward. Energy, forces,
+    virial and node energies are the same bits as the separate passes (TM_ATT_FUSE=0) at 1 and 16 threads, in each
+    ISA module (the baseline module multiplies through OpenBLAS: epilogue as a pass after the product), for att
+    (derivative stored for every hidden layer) and att_mixed (last hidden layer keeps z for the cutoff term), and,
+    in the default module, with the scalar activations (TM_ACT_SIMD=0) as well. The write prefetch of the packed
+    kernel's wide blocks (TM_LIN_PREFETCH=0: none) gives the same bits too."""
+    runs = {}
+    for fuse in ("1", "0"):
+        for t in ("1", "16"):
+            runs[fuse, t] = _run_threads(tmp_path, att_programs, precision,
+                                         dict(TM_ISA=isa, TM_ATT_FUSE=fuse, OMP_NUM_THREADS=t))
+    # the write prefetch of the wide output layer (TM_LIN_PREFETCH=0: none) leaves the values alone
+    runs["nopf"] = _run_threads(tmp_path, att_programs, precision,
+                                dict(TM_ISA=isa, TM_LIN_PREFETCH="0", OMP_NUM_THREADS="16"))
+    _same_runs(runs, ("0", "1"), [("1", "1"), ("1", "16"), ("0", "16"), "nopf"])
+    if isa == "auto":
+        for fuse in ("1", "0"):
+            runs["scalar", fuse] = _run_threads(tmp_path, att_programs, precision,
+                                                dict(TM_ISA=isa, TM_ACT_SIMD="0", TM_ATT_FUSE=fuse,
+                                                     OMP_NUM_THREADS="4"))
+        _same_runs(runs, ("scalar", "0"), [("scalar", "1")])
 
 
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
