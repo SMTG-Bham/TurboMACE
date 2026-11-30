@@ -6,6 +6,11 @@ Unreleased updates:
   added: two spin channels of l = 0..l_max, one copy per block for the multipoles and one per GTO width for the
   features (`lr_energy`: one channel). A program with another layout raised no error and read and wrote out of
   bounds (#478); it now gets a `RuntimeError` naming the layout found and the one expected.
+- MACE-POLAR-1-S on Metal (#478): `test_mace_polar_1` runs on Metal and passes under the CPU fp32 limits (#638's
+  convolution check, which now sizes the kernel that runs, lets its 512-channel l <= 3 layer load; before, it was
+  refused with "the receiver kernel exceeds the threadgroup memory"). The polar guide gives its GPU waits: 6 per
+  energy call and 6 + 6 with forces and stress (9 and 9 + 7 in program order), and its timing at 64-1000 atoms:
+  the same as before #628 within noise, with the host polar groups about 1% of a call.
 - Metal: no more NaN from large MPS GEMM results near 2 GiB-aligned GPU addresses (#508). On macOS 27.2 (M1 Max),
   `MPSMatrixMultiplication` writes NaN into about 4 MiB of a large result (58 MiB and more in our tests) in the 8 MiB
   below such an address when the result covers it, whatever the inputs; reproduced outside TurboMACE. A 1728-atom
