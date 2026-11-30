@@ -641,6 +641,21 @@ gave $-1.10069 \pm 0.00082$ eV (three classical nodes, four mass nodes, four rep
 of 0.7 fs, 35 fs discarded, seed 5). The test also checks the Gaussian variational value against a scalar
 solution for the optimum quartic force constant. These uncertainties describe sampling in this finite model.
 
+The relative $x$ mode of this model is a one-dimensional quartic oscillator, so its exact quantum free energy
+follows from a grid diagonalization (`bench/baselines/sscha-pimd-ti-quartic-2026-11-29/`). A longer
+`crystal_free_energy` run (32 beads, six classical and six mass nodes, eight replicas, 6,000 steps of
+0.25 fs, 250 fs discarded, seed 7) compares all three at 300 K, per cell in eV:
+
+| quartic | exact | Gaussian variational | SSCHA (1,400 per population) | pimd + TI, 32 beads |
+| ---: | ---: | ---: | ---: | ---: |
+| 0.1 | −1.10496 | −1.10495 | −1.10495 ± 0.00002 (5 iterations) | −1.10491 ± 0.00014 |
+| 1.0 | −1.10112 | −1.10103 | −1.10097 ± 0.00018 (6 iterations) | −1.10110 ± 0.00018 |
+
+SSCHA and pimd + TI agree within their combined errors (−0.04 ± 0.14 and +0.13 ± 0.25 meV). The
+variational approximation's own error (+0.003 and +0.09 meV against the exact value) is smaller than the
+sampling errors here. The path-integral quantum excess (28.66 ± 0.14 and 31.20 ± 0.17 meV) matches the
+exact 28.60 and 31.11 meV.
+
 A two-site periodic soft-mode example tests quantum restoration of a symmetric structure at 40 K.
 For the relative displacement $x$ (Å) the potential is $4(x^2-0.18^2)^2$ eV, with harmonic transverse
 displacements and reduced mass 2/3 amu. The classical position density at either distorted minimum is
