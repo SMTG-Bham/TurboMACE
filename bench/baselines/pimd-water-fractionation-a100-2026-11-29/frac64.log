@@ -1,0 +1,13 @@
+gas sc: 2 H sites, F(D) - F(H) = -0.09125 +- 0.00023 eV, Kish effective frames 7299.8/16064, 4112384 extra bead evaluations, 9.577 s analysis
+gas td: 2 H sites, F(D) - F(H) = 0.02520 +- 0.01906 eV, Kish effective frames 1.8/16064, 0 extra bead evaluations, 1.443 s analysis
+gas paired analysis: 4112384 total bead evaluations (0 shared by SC and TD), 11.032 s
+gas sampling and analysis took 311.369 s
+liquid sc: 64 H sites, F(D) - F(H) = -0.09346 +- 0.00011 eV, Kish effective frames 1939.0/2008, 8481792 extra bead evaluations, 1218.694 s analysis
+liquid td: 64 H sites, F(D) - F(H) = -0.03153 +- 0.02058 eV, Kish effective frames 1.6/2008, 0 extra bead evaluations, 5.711 s analysis
+liquid paired analysis: 8481792 total bead evaluations (0 shared by SC and TD), 1224.586 s
+liquid sampling and analysis took 1927.770 s
+sc: Delta Delta F (liquid - gas) = -2.21 +- 0.26 meV
+sc: 1000 ln alpha(liquid-vapour, D) = 86 +- 10 (experiment: 76 at 298 K)
+td: Delta Delta F (liquid - gas) = -56.73 +- 28.05 meV
+td: 1000 ln alpha(liquid-vapour, D) = 2208 +- 1092 (experiment: 76 at 298 K)
+Paired TD - SC difference in 1000 ln alpha = 2122.22 +- 1091.75
