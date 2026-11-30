@@ -154,13 +154,18 @@ engine on mace-torch's neighbour graph. The largest differences were:
 - **fp32, CPU:** 6.2e-7 eV/atom and 5.3e-6 eV/Å.
 - **fp32, Metal:** 6.1e-7 eV/atom and 8.4e-6 eV/Å.
 
-On molecules, Metal's fp32 forces are 2-8x larger than the CPU's and CUDA's for MH-1 and OMOL-0. That is still well
+On molecules, Metal's fp32 forces for MH-1 and OMOL-0 are larger than the CPU's (2-8x) and CUDA's (up to
+11x). That is still well
 inside the fp32 limits below.
 
-OMOL-0 in fp64 on CUDA needs the four-channel fp64 receiver fallback for 1024-channel layers (`b907f171`, on the
-`ls_dev` branch, not yet on `main`). Without it, every fp64 call that computes forces fails with
-`CUDA_ERROR_LAUNCH_OUT_OF_RESOURCES`. The records are `bench/baselines/checkpoints-cuda-a100-80gb-2026-11-30`
-(A100-SXM4-80GB) and `bench/baselines/checkpoints-metal-2026-11-29` (M1 Max).
+The CUDA results come from the `ls_dev` branch (`dfcb174d`), and two of the commits they need are not on `main` yet:
+
+- the CUDA foundation test `test_cuda_on_a_foundation_model` (`9d68113a`);
+- the four-channel fp64 receiver fallback for 1024-channel layers (`b907f171`). Without it, every OMOL-0 fp64 call on
+  CUDA that computes forces fails with `CUDA_ERROR_LAUNCH_OUT_OF_RESOURCES`.
+
+The records are `bench/baselines/checkpoints-cuda-a100-80gb-2026-11-30` (A100-SXM4-80GB) and
+`bench/baselines/checkpoints-metal-2026-11-29` (M1 Max).
 
 Earlier trained-model measurements (absolute; E per atom), not worst-case guarantees; the newer ARCHER2 exceptions are recorded above:
 
