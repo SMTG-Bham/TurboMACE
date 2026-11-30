@@ -1,0 +1,87 @@
+{
+  "tolerance_meV_per_molecule": 5.0,
+  "reference_beads": 128,
+  "reference_check": {
+    "scheme": "trotter",
+    "beads": 64,
+    "wall_s": 395.0399992810562,
+    "difference_meV_per_molecule": {
+      "potential": {
+        "mean": -7.131922347936779,
+        "sem": 1.246256459991146
+      },
+      "kinetic_cv": {
+        "mean": -2.67166412008163,
+        "sem": 0.4796622152170223
+      }
+    },
+    "within_tolerance": false
+  },
+  "candidates": [
+    {
+      "scheme": "trotter",
+      "beads": 16,
+      "wall_s": 120.49109899206087,
+      "difference_meV_per_molecule": {
+        "potential": {
+          "mean": -37.44283603783697,
+          "sem": 1.2030722647719518
+        },
+        "kinetic_cv": {
+          "mean": -37.64244783343611,
+          "sem": 0.47311307793888063
+        }
+      },
+      "within_tolerance": false
+    },
+    {
+      "scheme": "eco",
+      "beads": 16,
+      "wall_s": 120.11406393907964,
+      "difference_meV_per_molecule": {
+        "potential": {
+          "mean": -14.349928757175803,
+          "sem": 1.2312418141447237
+        },
+        "kinetic_cv": {
+          "mean": -12.774028390842545,
+          "sem": 0.49962584133725607
+        }
+      },
+      "within_tolerance": false
+    },
+    {
+      "scheme": "trotter",
+      "beads": 32,
+      "wall_s": 211.52639069408178,
+      "difference_meV_per_molecule": {
+        "potential": {
+          "mean": -15.769163941964507,
+          "sem": 1.316148237213892
+        },
+        "kinetic_cv": {
+          "mean": -10.201639322042752,
+          "sem": 0.49119112412022303
+        }
+      },
+      "within_tolerance": false
+    },
+    {
+      "scheme": "eco",
+      "beads": 32,
+      "wall_s": 212.56256302585825,
+      "difference_meV_per_molecule": {
+        "potential": {
+          "mean": -1.6177583097014576,
+          "sem": 1.6350622027369845
+        },
+        "kinetic_cv": {
+          "mean": -0.3781795161734749,
+          "sem": 0.4909274619075768
+        }
+      },
+      "within_tolerance": true
+    }
+  ],
+  "fastest_measured": null
+}

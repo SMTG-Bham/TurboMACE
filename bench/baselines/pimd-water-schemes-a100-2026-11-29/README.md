@@ -10,6 +10,7 @@ fixed in each script's header before the run.
 | --- | --- | --- |
 | `water-300K-ref128.*` | `sc529.sbatch` (job 22825686), then the same command with `--beads 16 32` in job 22825626 | 16 walkers x 3 ps at 0.25 fs; Trotter, TI-reweighted Trotter, Eco and Suzuki-Chin at 16 and 32 beads against a **128-bead** Trotter reference, with a 64-bead check. `-assess.json` is `--assess --energy-tolerance 5` |
 | `water-piglet-{8,12}-300K.*` | `piglet.sbatch` (job 22825685) | 8 walkers x 3 ps at 0.1 fs; GLE4MD `pigle-{8,12}_20_8_t` PIGLET fits (centroid `kh_8-4`, 4000 cm^-1) against 64-bead Trotter |
+| `water-250K.*` | `eco250.sbatch` (job 22825836) | 8 walkers x 3 ps at 0.25 fs, **250 K** (box equilibrated at 250 K); Trotter and Eco at 16 and 32 beads against a 128-bead reference with a 64-bead check |
 | `water-eco-w{3500,4500}-300K.*` | `eco-cutoff.sh` (interactive job 22825626) | 8 walkers x 3 ps at 0.25 fs; Eco at 16 beads with `omega_max` 3500 and 4500 cm^-1 against 64-bead Trotter (4000 is in the 27 November set) |
 
 The PIGLET XML files are not archived: the GLE4MD library has no licence statement. Rebuild them with
@@ -44,3 +45,8 @@ Results (meV/molecule):
 Reproducibility: the 0.25 fs 64-bead reference of the Eco runs is bit-identical to the 27 November one (same seed). The
 0.1 fs 64-bead reference of the PIGLET runs (K_cv 369.15 ± 0.32) differs from 27 November's (369.02 ± 0.35) within
 errors, although the seed and settings match; not investigated.
+
+250 K (meV/molecule against 128 beads; `water-250K-assess.json`): 64-bead check −7.1 ± 1.3 / −2.7 ± 0.5 (V / K_cv);
+16 beads Trotter −37.4 / −37.6, Eco −14.4 / −12.8; 32 beads Trotter −15.8 / −10.2, **Eco −1.6 ± 1.6 / −0.4 ± 0.5** (bound
+4.9, the only case within 5 meV), 213 s against 395 s for the 64-bead and 770 s for the 128-bead Trotter runs. Peak
+process RSS 2.0 GB, torch peak 0.1 GB per run.
