@@ -27,17 +27,18 @@ pytestmark = [pytest.mark.metal,
 TOL = dict(zip(("energy", "forces", "stress"), FP32_CONTRACT))  # as test_metal_matches_mace, relative above 1
 
 
-def errors(ref, r, batch):
+def errors(ref, r, batch, stress_frames=slice(None)):
     """Per-atom energy, force and stress errors, relative to the reference where it exceeds 1."""
     n = np.bincount(batch)
     out = {"energy": np.abs((ref["energy"] - r["energy"]) / n).max() / max(1.0, np.abs(ref["energy"] / n).max())}
-    for k in ("forces", "stress"):
-        out[k] = np.abs(ref[k] - r[k]).max() / max(1.0, np.abs(ref[k]).max())
+    out["forces"] = np.abs(ref["forces"] - r["forces"]).max() / max(1.0, np.abs(ref["forces"]).max())
+    s_ref, s_r = ref["stress"][stress_frames], r["stress"][stress_frames]
+    out["stress"] = np.abs(s_ref - s_r).max() / max(1.0, np.abs(s_ref).max())
     return out
 
 
-def assert_close(ref, r, batch, scale=1.0):
-    err = errors(ref, r, batch)
+def assert_close(ref, r, batch, scale=1.0, stress_frames=slice(None)):
+    err = errors(ref, r, batch, stress_frames)
     assert all(err[k] < scale * TOL[k] for k in TOL), err
 
 
@@ -57,7 +58,9 @@ def test_metal_exact_matches_cpu_fp32_exact_and_mace(name, variant_cases):
             r = engine_on_oracle_graph(tm, o)
         assert tm.notices == [] and tm.spline_error == 0
         assert_close(cpu, r, o["batch"])
-        assert_close(o, r, o["batch"])
+        # against mace-torch the stress of the periodic structures only, as model_cases.check: mace-torch gives the
+        # open molecule (the third sample structure) zero stress, the engines (CPU fp64 too) its dE/dstrain / volume
+        assert_close(o, r, o["batch"], stress_frames=slice(0, 2))
 
 
 @pytest.mark.parametrize("name", ["nonlinear", "density", "att_mixed"])
