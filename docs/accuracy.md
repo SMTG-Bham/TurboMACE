@@ -142,6 +142,26 @@ mace-torch neighbour graph. The absolute energy difference was 2.49e-9 eV/atom a
 force-component difference was 4.47e-7 eV/Å. Reproduce it with the same checkpoint and
 `tests/qualification/test_q1_parity.py::test_spline_on_a_foundation_model`.
 
+Three trained multihead and embedding checkpoints pass the foundation tests of this set (the 64-atom cell and both
+cutoff scans) on the CPU, CUDA and Metal (#486): MACE-MH-1 (each of its six heads, `a522eb7f59c7`), MACE-OMOL-0
+extra-large (`9b64b4fd5153`) and MACE-OFF23 small (`165cce4cfec5`). Both MH-1 and OMOL-0 are built from NonLinear
+interaction blocks; OMOL-0 also has the charge and spin embedding. Beyond the cell, they were also compared with
+mace-torch fp64 on a diamond cell, ethanol (for OMOL-0 also its doublet cation) and a 96-atom water box, each
+engine on mace-torch's neighbour graph. The largest differences were:
+
+- **fp64, CPU and CUDA:** 1.1e-9 eV/atom and 7.9e-7 eV/Å, the two engines agreeing to two digits.
+- **fp32, CUDA:** 2.8e-7 eV/atom and 4.4e-6 eV/Å.
+- **fp32, CPU:** 6.2e-7 eV/atom and 5.3e-6 eV/Å.
+- **fp32, Metal:** 6.1e-7 eV/atom and 8.4e-6 eV/Å.
+
+On molecules, Metal's fp32 forces are 2-8x larger than the CPU's and CUDA's for MH-1 and OMOL-0. That is still well
+inside the fp32 limits below.
+
+OMOL-0 in fp64 on CUDA needs the four-channel fp64 receiver fallback for 1024-channel layers (`b907f171`, on the
+`ls_dev` branch, not yet on `main`). Without it, every fp64 call that computes forces fails with
+`CUDA_ERROR_LAUNCH_OUT_OF_RESOURCES`. The records are `bench/baselines/checkpoints-cuda-a100-80gb-2026-11-30`
+(A100-SXM4-80GB) and `bench/baselines/checkpoints-metal-2026-11-29` (M1 Max).
+
 Earlier trained-model measurements (absolute; E per atom), not worst-case guarantees; the newer ARCHER2 exceptions are recorded above:
 
 | Setting | Energy (eV/atom) | Forces (eV/Å) | Stress (eV/Å³) | Source of the difference |
