@@ -12,7 +12,10 @@ Unreleased updates:
   (`test_cuda_conv_recv_wide.py`, synthetic 1024-channel model, spline and exact radial, against the CPU engine)
   (slow). The OMOL-0 XL qualification (`TM_QUAL_CHECKPOINT`, bond scans and the 64-atom foundation cell) now passes
   on an A100: CUDA fp64 within 3.7e-11 eV/atom and 1.4e-7 eV/A of mace-torch and within 6.6e-11 (relative) of the CPU
-  engine in forces; CUDA fp32 within 7.7e-8 eV/atom and 4.4e-6 eV/A (#486).
+  engine in forces; CUDA fp32 within 7.7e-8 eV/atom and 4.4e-6 eV/A. compute-sanitizer racecheck (0 hazards) and
+  memcheck (0 errors) on the four-channel receiver (synthetic 1024 channels, fp64); the non-slow `test_cuda.py` and
+  conv tests and the `TM_JIT=0 TM_GRAPH=0` q1 parity selectors pass; the 3% gate was not run. The generic kernels
+  (`TM_JIT=0`) still cannot run 1024 channels: `k_conv_bwd_recv` uses one thread per channel (#486).
 - `pair_style turbomace/kk` runs in a CUDA KOKKOS LAMMPS built with the same CUDA toolkit and architecture as
   TurboMACE. Before, every engine call there failed with "CUDA error: invalid device ordinal". CUB keeps its device
   count in a function-local static whose guard variable is a GNU unique symbol. That guard was merged with the one of
