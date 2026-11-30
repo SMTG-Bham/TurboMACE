@@ -1140,7 +1140,12 @@ Increasing `--steps` to 16 with the same directory preserved every earlier frame
 to `--beads 96 --run-dir malon-96` starts a separate ensemble. At both bead counts the initial
 1.2 fs produced five retained frames per walker, with all eight bootstrap draws connected.
 Extending to 1.6 fs at 64 beads shifted the estimated H/D rate ratio from 2.90 to 3.17.
-Equilibrated trajectories and independent replicas are still needed to establish convergence.
+That short check exercises the workflow only. A sampled run with the example's defaults (13 centres with eight
+replicas each, 4 ps of 0.25 fs steps per walker, 64 beads, fp64 on an A100, 28 minutes of sampling) gives
+k_H/k_D = 5.48 ± 0.11 (500 fs discarded, 30-draw block bootstrap), the constrained estimator's 5.5 ± 0.15. Through
+1.2, 2, 3 and 4 ps it reads 5.26, 5.38, 5.51 and 5.48. Disjoint pairs of replicas give 4.8-5.8 at 1.2 ps, and the
+basin's outer edge (−1.2 to −0.9 Å) and bin count (12-48) move it between 5.0 and 5.5
+(`bench/baselines/pimd-kie-malonaldehyde-umbrella-a100-2026-11-29/`).
 
 For a two-bead radial double well at 300 K, seven umbrella centres with four independent walkers
 each gave a light-to-heavy transition-state rate ratio of 1.998 ± 0.099. Separate constrained
