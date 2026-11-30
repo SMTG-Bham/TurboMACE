@@ -22,7 +22,10 @@ bead counts. Add ``--checkpoint-interval N`` to recover an interrupted trajector
 Two counts, such as ``--reference 64 128``, also report the difference between the reference runs. Supply a
 prepared periodic water or ice structure with ``--structure`` to skip the random liquid preparation.
 Use ``--assess saved.json --energy-tolerance 1`` to compare measured costs at a specified
-energy accuracy (meV per molecule), including the TI-reweighted estimates.
+energy accuracy (meV per molecule), including the TI-reweighted estimates; add ``--walker-sem`` to take the standard
+errors from the scatter of the walker means (saved per run as ``<energy>_walker_means`` and ``<energy>_walker_sem``).
+The walkers share one generated box and fixed seeds by default. ``--independent-boxes`` prepares a box per walker,
+``--seed-base`` changes every case's seed and ``--discard-ps`` the equilibration discarded from each walker (#373).
 
     python examples/pimd/eco_water.py --beads 6 --reference 64 --timestep 0.1 --piglet-xml fit.xml
     python examples/pimd/eco_water.py --suzuki-chin --out build/water_sc.json  # include Suzuki-Chin and TI
@@ -50,8 +53,11 @@ from turbomace.pimd.noise import stage_seed
 from turbomace.pimd.statistics import effective_sample_fraction
 
 
-def assess_energies(report, tolerance):
-    """Compare energy differences including two combined standard errors with an absolute tolerance."""
+def assess_energies(report, tolerance, walker_sem=False):
+    """Compare energy differences including two combined standard errors with an absolute tolerance.
+
+    With ``walker_sem``, the standard errors of the sampled runs are the scatter of the walker means
+    (``<name>_walker_sem``) instead of the combined within-walker errors; TI-reweighted rows keep theirs."""
     if not np.isfinite(tolerance) or tolerance <= 0:
         raise ValueError("energy tolerance must be finite and positive in meV per molecule")
     reference = report["reference"]
@@ -62,6 +68,10 @@ def assess_energies(report, tolerance):
         for name in ("potential", "kinetic_cv"):
             estimate, error = run[name + ("_ti" if ti else "")]
             target, target_error = reference[name]
+            if walker_sem:
+                target_error = reference[name + "_walker_sem"]
+                if not ti:
+                    error = run[name + "_walker_sem"]
             delta = estimate - target
             sem = np.hypot(error, target_error)
             known = np.isfinite([delta, sem]).all()
@@ -82,8 +92,9 @@ def assess_energies(report, tolerance):
     if eligible and check is not None and check["within_tolerance"]:
         best = min(eligible, key=lambda row: row["wall_s"])
         fastest = dict(scheme=best["scheme"], beads=best["beads"], wall_s=best["wall_s"])
-    return dict(tolerance_meV_per_molecule=tolerance, reference_beads=reference["beads"], reference_check=check,
-                candidates=candidates, fastest_measured=fastest)
+    return dict(tolerance_meV_per_molecule=tolerance, sem="walker scatter" if walker_sem else "within walkers",
+                reference_beads=reference["beads"], reference_check=check, candidates=candidates,
+                fastest_measured=fastest)
 
 
 def main():
@@ -105,12 +116,20 @@ def main():
     p.add_argument("--out", type=Path, help="save completed cases to this JSON, resuming if it already exists")
     p.add_argument("--assess", type=Path, help="read a saved sweep and compare both energies against its reference")
     p.add_argument("--energy-tolerance", type=float, help="maximum energy difference including two standard errors (meV/molecule)")
+    p.add_argument("--walker-sem", action="store_true",
+                   help="with --assess: standard errors from the scatter of the walker means")
+    p.add_argument("--seed-base", type=int, default=11, help="base of the per-case PIMD seeds (11 = the archived runs)")
+    p.add_argument("--independent-boxes", action="store_true",
+                   help="start each walker from its own generated box (box seed 100 * seed base + walker)")
+    p.add_argument("--discard-ps", type=float,
+                   help="equilibration discarded from each walker (ps; default 1 ps, or half of a shorter run)")
     args = p.parse_args()
     if args.assess is not None or args.energy_tolerance is not None:
         if args.assess is None or args.energy_tolerance is None:
             p.error("--assess and --energy-tolerance must be supplied together")
         try:
-            assessment = assess_energies(json.loads(args.assess.read_text()), args.energy_tolerance)
+            assessment = assess_energies(json.loads(args.assess.read_text()), args.energy_tolerance,
+                                         walker_sem=args.walker_sem)
         except (KeyError, ValueError, OSError) as error:
             p.error(f"cannot assess water sweep: {error}")
         print(json.dumps(assessment, indent=2, allow_nan=False))
@@ -124,6 +143,10 @@ def main():
         p.error("use positive bead counts and one or two distinct reference counts")
     if args.checkpoint_interval < 0 or (args.checkpoint_interval and not args.out):
         p.error("--checkpoint-interval must be nonnegative and requires --out")
+    if args.walker_sem:
+        p.error("--walker-sem applies to --assess")
+    if args.independent_boxes and args.structure:
+        p.error("--independent-boxes generates the boxes; it cannot be combined with --structure")
     if args.out:
         args.out.parent.mkdir(parents=True, exist_ok=True)
         with FileLock(str(args.out) + ".lock", timeout=0):
@@ -160,6 +183,10 @@ def sweep(args, p):
         p.error("the production run must include at least four steps")
     every = max(1, min(int(round(20.0 / dt)), steps // 4))  # a frame every 20 fs (four in a short run)
     discard = min(1000.0, 0.5 * steps * dt)  # fs
+    if args.discard_ps is not None:
+        discard = 1000.0 * args.discard_ps
+        if not 0 <= discard < steps * dt:
+            p.error("--discard-ps must be nonnegative and shorter than the run")
 
     settings = dict(model=model_identity(model), temperature=T, steps=steps, timestep=dt,
                     hardware=torch.cuda.get_device_name(model.device) if model.is_cuda else platform.machine(),
@@ -169,18 +196,35 @@ def sweep(args, p):
                     structure_sha256=hashlib.sha256(args.structure.read_bytes()).hexdigest() if args.structure else None,
                     generated_molecules=None if args.structure else args.molecules,
                     equil_steps=0 if args.structure else args.equil_steps, checkpoint_interval=args.checkpoint_interval)
+    # Recorded only when set, so sweeps saved before these options existed still resume.
+    if args.seed_base != 11:
+        settings["seed_base"] = args.seed_base
+    if args.independent_boxes:
+        settings["independent_boxes"] = True
+    if args.discard_ps is not None:
+        settings["discard_fs"] = discard
     previous = json.loads(args.out.read_text()) if args.out and args.out.exists() else None
     if previous is not None and previous.get("settings") != settings:
         old = previous.get("settings", {})
         changed = ", ".join(key for key in settings if settings[key] != old.get(key))
         p.error(f"saved sweep has different settings ({changed}) or an older format; use a new --out")
-    if args.structure:
+    if args.independent_boxes:
+        if previous is not None:
+            starts = [Atoms(**record) for record in previous["generated_boxes"]]
+        else:
+            starts = [water_box(model, args.molecules, T, seed=100 * args.seed_base + i, equilibration=args.equil_steps)
+                      for i in range(args.walkers)]
+        box = starts[0]
+    elif args.structure:
         box = prepared_water(read(args.structure))
     elif previous is not None:
         box = Atoms(**previous["generated_box"])
     else:
         box = water_box(model, args.molecules, T, equilibration=args.equil_steps)
-    box.set_momenta(None)
+    if not args.independent_boxes:
+        starts = [box] * args.walkers
+    for start in {id(start): start for start in starts}.values():
+        start.set_momenta(None)
     O, H = np.flatnonzero(box.numbers == 8), np.flatnonzero(box.numbers == 1)
     edges = np.linspace(0.0, water_rdf_radius(box.cell), 201)
     nmol = len(O)
@@ -191,7 +235,7 @@ def sweep(args, p):
 
     def run(beads, scheme, role):
         case_id = ("reference", "trotter", "eco", "suzuki-chin", "piglet").index(role)
-        seed = stage_seed(11, 8 * beads + case_id)
+        seed = stage_seed(args.seed_base, 8 * beads + case_id)
         checkpoint = None
         if args.checkpoint_interval:
             checkpoint = args.out.with_name(args.out.name + ".checkpoints") / f"{role}-{beads}"
@@ -213,7 +257,7 @@ def sweep(args, p):
                 setup_end = time.perf_counter()
 
         t0 = time.perf_counter()
-        res = pimd([box] * args.walkers, model, beads=beads, temperature=T, timestep=dt, steps=steps,
+        res = pimd(starts, model, beads=beads, temperature=T, timestep=dt, steps=steps,
                    thermostat=thermostat, init="classical", trajectory_interval=every, beads_in_trajectory=True,
                    log_interval=every, callback=started, seed=seed, checkpoint_dir=checkpoint,
                    checkpoint_interval=args.checkpoint_interval, **extra)
@@ -244,6 +288,9 @@ def sweep(args, p):
             mean = np.mean([v[0] for v in stats])
             sem = np.linalg.norm([v[1] for v in stats]) / len(stats)
             out[name] = (mean, sem)  # meV per molecule
+            means = [float(v[0]) for v in stats]
+            out[name + "_walker_means"] = means
+            out[name + "_walker_sem"] = float(np.std(means, ddof=1) / np.sqrt(len(means))) if len(means) > 1 else None
             # Equal-length, equally weighted independent walkers: effective count of the pooled mean.
             inefficiency = np.mean([v[2] for v in stats])
             frames = np.count_nonzero(rows) * len(stats) / inefficiency
@@ -282,8 +329,13 @@ def sweep(args, p):
                    "model_sha256": None if args.synthetic else hashlib.sha256(Path(args.model).read_bytes()).hexdigest(),
                    "r": (0.5 * (edges[1:] + edges[:-1])).tolist(), "runs": []}
         if not args.structure:
-            results["generated_box"] = dict(numbers=box.numbers.tolist(), positions=box.positions.tolist(),
-                                            cell=box.cell.tolist(), pbc=True, masses=box.get_masses().tolist())
+            def record(atoms):
+                return dict(numbers=atoms.numbers.tolist(), positions=atoms.positions.tolist(),
+                            cell=atoms.cell.tolist(), pbc=True, masses=atoms.get_masses().tolist())
+
+            results["generated_box"] = record(box)
+            if args.independent_boxes:
+                results["generated_boxes"] = [record(start) for start in starts]
 
     def save():
         if args.out:
@@ -294,6 +346,9 @@ def sweep(args, p):
     def compare(r, ref):
         for name in ("potential", "kinetic_cv"):
             r[f"{name}_minus_reference"] = (r[name][0] - ref[name][0], float(np.hypot(r[name][1], ref[name][1])))
+            if r.get(f"{name}_walker_sem") is not None and ref.get(f"{name}_walker_sem") is not None:
+                r[f"{name}_minus_reference_walker"] = (
+                    r[name][0] - ref[name][0], float(np.hypot(r[f"{name}_walker_sem"], ref[f"{name}_walker_sem"])))
         for k in ("OH", "HH"):
             g, g0 = np.array(r["rdf"][k]), np.array(ref["rdf"][k])
             error = float(np.abs(g - g0).max() / g0.max()) if g0.max() > 0 else None

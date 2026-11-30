@@ -2,6 +2,14 @@
 
 Unreleased updates:
 
+- `examples/pimd/eco_water.py` saves each run's walker means (`potential_walker_means`, `kinetic_cv_walker_means`) and
+  their scatter (`<energy>_walker_sem`, and `<energy>_minus_reference_walker`). `--assess ... --walker-sem` applies the
+  tolerance with those errors. At 250 K the reported within-walker V errors were 2-3.8x smaller than the walker
+  scatter, because all eight walkers start from one box (#373). New options: `--independent-boxes` prepares a box per
+  walker (box seed 100 x seed base + walker), `--seed-base` replaces the fixed base 11 of every case's seed, and
+  `--discard-ps` sets the equilibration discarded from each walker. They are stored in the settings only when set, so
+  older sweeps still resume and the defaults reproduce the archived runs' seeds. New test:
+  `test_sweep_walker_scatter_seed_base_and_independent_boxes`.
 - MACE-OMOL-0 extra large (1024 channels) runs in fp64 on CUDA. Every fp64 call that asked for forces raised
   `NVRTC receiver kernel launch failed: CUDA_ERROR_LAUNCH_OUT_OF_RESOURCES (C 1024, 2 channels per thread, 512
   threads per block, kernel max 256)`: its receiver kernels need 164-226 registers per thread, so even the two

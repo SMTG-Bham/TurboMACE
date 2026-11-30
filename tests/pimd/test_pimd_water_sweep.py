@@ -149,3 +149,60 @@ def test_water_fractionation_resumes_after_gas_analysis(tmp_path, monkeypatch):
     monkeypatch.setattr(sys, "argv", [*args, "--seed", "3"])
     with pytest.raises(ValueError, match="other settings"):
         example.main()
+
+
+def test_sweep_walker_scatter_seed_base_and_independent_boxes(tmp_path, monkeypatch):
+    """#373: per-walker means and their scatter, --seed-base, --discard-ps and --independent-boxes; the defaults
+    keep the archived seeds and settings."""
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "examples/pimd"))
+    import eco_water
+    from _common import prepared_water
+
+    from turbomace.pimd.noise import stage_seed
+
+    path = tmp_path / "water.traj"
+    write(path, water())
+    monkeypatch.setattr(eco_water, "load_model", lambda args: HarmonicTrap(0.2))
+    run = ["eco_water", "--synthetic", "--walkers", "2", "--steps", "8", "--beads", "4", "--reference", "8"]
+
+    def sweep(*extra):
+        out = tmp_path / f"sweep{len(list(tmp_path.glob('sweep*.json')))}.json"
+        monkeypatch.setattr(sys, "argv", [*run, *extra, "--out", str(out)])
+        eco_water.main()
+        return json.loads(out.read_text())
+
+    default = sweep("--structure", str(path))
+    assert not {"seed_base", "independent_boxes", "discard_fs"} & set(default["settings"])
+    assert default["reference"]["seed"] == stage_seed(11, 8 * 8)
+    for name in ("potential", "kinetic_cv"):
+        means = default["reference"][name + "_walker_means"]
+        assert len(means) == 2 and np.isclose(np.mean(means), default["reference"][name][0])
+        assert np.isclose(default["reference"][name + "_walker_sem"], np.std(means, ddof=1) / np.sqrt(2))
+        row = default["runs"][0]
+        assert np.isclose(row[name + "_minus_reference_walker"][1],
+                          np.hypot(row[name + "_walker_sem"], default["reference"][name + "_walker_sem"]))
+    assessed = eco_water.assess_energies(default, 5.0, walker_sem=True)
+    assert assessed["sem"] == "walker scatter"
+    first = assessed["candidates"][0]["difference_meV_per_molecule"]["potential"]["sem"]
+    assert np.isclose(first, default["runs"][0]["potential_minus_reference_walker"][1])
+
+    other = sweep("--structure", str(path), "--seed-base", "12", "--discard-ps", "0.0005")
+    assert other["settings"]["seed_base"] == 12 and other["settings"]["discard_fs"] == 0.5
+    assert other["reference"]["seed"] == stage_seed(12, 8 * 8)
+
+    seeds = []
+
+    def box(model, n, temperature, seed=0, equilibration=4000):
+        seeds.append(seed)
+        atoms = prepared_water(water())
+        atoms.positions += 0.01 * (seed % 100)
+        return atoms
+
+    monkeypatch.setattr(eco_water, "water_box", box)
+    independent = sweep("--independent-boxes")
+    assert seeds == [1100, 1101] and independent["settings"]["independent_boxes"] is True
+    first, second = (np.array(b["positions"]) for b in independent["generated_boxes"])
+    assert not np.allclose(first, second)
+    monkeypatch.setattr(sys, "argv", [*run, "--independent-boxes", "--structure", str(path)])
+    with pytest.raises(SystemExit):
+        eco_water.main()
