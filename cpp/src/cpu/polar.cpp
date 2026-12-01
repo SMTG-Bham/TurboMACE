@@ -19,6 +19,7 @@
 #include <stdexcept>
 #include <string>
 
+#include "../mesh/les_mesh.hpp"
 #include "../polar_common.hpp"
 #include "ops_common.hpp"
 #include "polar_gemm.hpp"
@@ -41,6 +42,8 @@ struct LrSys {
   double rc[9] = {};       // reciprocal rows b_a
   int32_t nm[3] = {0, 0, 0};  // power-table extents (polar::KCell::nmax)
   double bary[3] = {0, 0, 0};
+  bool mesh = false;       // lr_les: the particle-mesh path (#544; no k-vectors), with the cell below
+  double cell[9] = {};
 };
 
 struct LrGeom {
@@ -140,7 +143,8 @@ void phase_row(const LrGeom& G, const LrSys& Y, const double* r, double* c, doub
 }
 
 // The geometry the polar ops share in one call: built by the first of them to run.
-LrGeom& geometry(Engine& eng, const Graph& g, double kc, int mode) {
+// mesh (lr_les only): the opt-in particle-mesh path, for the periodic systems it selects (#544)
+LrGeom& geometry(Engine& eng, const Graph& g, double kc, int mode, const lesmesh::Options* mesh = nullptr) {
   if (!eng.lr) eng.lr = std::make_shared<LrGeom>();
   LrGeom& G = *eng.lr;
   if (G.call_id == eng.call_id) {
@@ -197,6 +201,13 @@ LrGeom& geometry(Engine& eng, const Graph& g, double kc, int mode) {
       cell = box;
     }
     if (!cell) throw std::invalid_argument("polar: periodic systems need their cells (set_systems)");
+    if (mesh && Y.mode == polar::S_K && !in_box && mesh->use(b - a)) {
+      double rc[9];
+      Y.vol = std::abs(polar::reciprocal_rows(cell, rc, s, p));
+      std::copy(cell, cell + 9, Y.cell);
+      Y.mesh = true;
+      continue;  // Y.nk = 0
+    }
     const polar::KCell c = polar::kvectors(cell, kc, G.k, G.k2, G.kn, s, p, mode == polar::H_LES ? polar::kLesSphereTol : -1.0);
     Y.vol = c.vol;
     std::copy(c.rc, c.rc + 9, Y.rc);
@@ -1639,10 +1650,19 @@ struct LrEnergyOp : Op {
 // dE/dq_i = phi_i - 2 c_s q_i, which the backward pass hands to the charge readouts (the dE/dq dq/dr term of the forces
 // and strain derivative), besides the position and strain derivatives at fixed charges. Slabs and other partially
 // periodic systems are refused (polar::H_LES).
+//
+// Opt-in particle-mesh path (TM_LES_MESH, read when the op is built; mesh/les_mesh.hpp): the periodic systems it selects
+// take the smooth-PME estimate of the k-space sum on the same sphere instead of the direct sum (no k-vectors or phase
+// tables); open systems and the systems it does not select are unchanged.
 struct LesOp : Op {
   double sigma = 0, dl = 0, C = 0, kc = 0, cs = 0, ra = 0;  // ra = 1 / (sqrt(2) sigma)
   std::vector<double> Sre, Sim;                              // [K] per call: sum q cos(k.r), -sum q sin(k.r)
-  explicit LesOp(const Params& p) : sigma(p.f("sigma")), dl(p.f("dl")), C(p.f("coulomb")) {
+  lesmesh::Options mopt;
+  std::vector<lesmesh::HostSystem> meshes;                   // per system of the call (mesh systems only)
+  std::vector<std::vector<double>> mphi;                     // their potentials from forward
+  std::vector<std::array<double, 9>> mW;                     // their strain derivatives (gamma 1) from forward
+  explicit LesOp(const Params& p)
+      : sigma(p.f("sigma")), dl(p.f("dl")), C(p.f("coulomb")), mopt(lesmesh::Options::from_env()) {
     if (!(std::isfinite(sigma) && sigma > 0 && std::isfinite(dl) && dl > 0 && std::isfinite(C)))
       throw std::runtime_error("lr_les: sigma and dl must be finite and positive, the Coulomb constant finite");
     kc = 2 * kPi / dl;
@@ -1651,10 +1671,24 @@ struct LesOp : Op {
   }
   std::string name() const override { return "lr_les"; }
   void bwd_reads(std::vector<int>& v) const override { v.push_back(in[0]); }
-  size_t workspace_bytes() const override { return (Sre.capacity() + Sim.capacity()) * sizeof(double); }
+  size_t workspace_bytes() const override {
+    size_t b = (Sre.capacity() + Sim.capacity()) * sizeof(double);
+    for (const auto& m : meshes) b += m.bytes();
+    for (const auto& v : mphi) b += v.capacity() * sizeof(double);
+    return b;
+  }
   void release_workspace() override {
     std::vector<double>().swap(Sre);
     std::vector<double>().swap(Sim);
+    for (auto& m : meshes) m.release();
+    std::vector<std::vector<double>>().swap(mphi);
+  }
+  // the positions of system s in its node order [n x 3]
+  void positions(const Engine& eng, const LrGeom& G, int64_t s, std::vector<double>& R) const {
+    const int64_t a = G.ptr[size_t(s)], n = G.ptr[size_t(s + 1)] - a;
+    R.resize(size_t(3 * n));
+    for (int64_t i = 0; i < n; ++i)
+      for (int c = 0; c < 3; ++c) R[size_t(3 * i + c)] = eng.pos[size_t(3 * G.nodes[size_t(a + i)] + c)];
   }
   void declare(Engine& eng) override {
     if (eng.val(in[0]).width() != 1)
@@ -1732,16 +1766,29 @@ struct LesOp : Op {
   }
   void forward(Engine& eng, const Graph& g) override {
     const int64_t S = g.S;
-    LrGeom& G = geometry(eng, g, kc, polar::H_LES);
+    LrGeom& G = geometry(eng, g, kc, polar::H_LES, &mopt);
     real* o = eng.val(out).data.data();
     Sre.assign(G.k2.size(), 0.0);
     Sim.assign(G.k2.size(), 0.0);
-    std::vector<double> Q, phi, dSr, dSi;
+    if (mopt.min_atoms > 0) {
+      if (int64_t(meshes.size()) < S) meshes.resize(size_t(S));
+      mphi.resize(size_t(S));
+      mW.resize(size_t(S));
+    }
+    std::vector<double> Q, phi, dSr, dSi, R;
     for (int64_t s = 0; s < S; ++s) {
       const int64_t a = G.ptr[size_t(s)], n = G.ptr[size_t(s + 1)] - a;
       if (n == 0) continue;
       gather(eng, G, s, Q);
-      potential(eng, G, s, Q, phi, true, dSr, dSi);
+      if (G.sys[size_t(s)].mesh) {
+        positions(eng, G, s, R);
+        mphi[size_t(s)].resize(size_t(n));
+        meshes[size_t(s)].forward(n, R.data(), Q.data(), G.sys[size_t(s)].cell, s, sigma, C, kc, mopt,
+                                  mphi[size_t(s)].data(), mW[size_t(s)].data());
+        phi = mphi[size_t(s)];
+      } else {
+        potential(eng, G, s, Q, phi, true, dSr, dSi);
+      }
       const double self = G.sys[size_t(s)].mode == polar::S_REAL ? 0.0 : cs;
       for (int64_t i = 0; i < n; ++i) {
         const double q = Q[size_t(i)];
@@ -1751,7 +1798,7 @@ struct LesOp : Op {
   }
   void backward(Engine& eng, const Graph& g) override {
     const int64_t S = g.S;
-    LrGeom& G = geometry(eng, g, kc, polar::H_LES);
+    LrGeom& G = geometry(eng, g, kc, polar::H_LES, &mopt);
     Value& X = eng.val(in[0]);
     const real* go = eng.val(out).grad.data();
     std::vector<double> Q, phi, dSr, dSi;
@@ -1765,10 +1812,17 @@ struct LesOp : Op {
           throw std::runtime_error("lr_les: per-atom energy gradients must be equal within a system");
       if (gam == 0) continue;
       gather(eng, G, s, Q);
-      potential(eng, G, s, Q, phi, false, dSr, dSi);
+      if (Y.mesh)
+        phi = mphi[size_t(s)];
+      else
+        potential(eng, G, s, Q, phi, false, dSr, dSi);
       std::vector<double> gp(size_t(3 * n), 0.0);  // dE/dr at fixed charges
       double* W = eng.g_strain.data() + 9 * s;
-      if (Y.mode == polar::S_REAL) {
+      if (Y.mesh) {
+        // the mesh energy's strain derivative at fixed fractional coordinates (from forward) and its forces
+        for (int i = 0; i < 9; ++i) W[i] += gam * mW[size_t(s)][size_t(i)];
+        meshes[size_t(s)].backward(n, Q.data(), gp.data());
+      } else if (Y.mode == polar::S_REAL) {
         TM_PARALLEL_FOR_DYN
         for (int64_t i = 0; i < n; ++i) {
           const double* ri = eng.pos.data() + 3 * G.nodes[size_t(a + i)];
