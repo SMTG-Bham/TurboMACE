@@ -2,6 +2,12 @@
 
 Unreleased updates:
 
+- MACELES models (#544) in `TorchSimModel`, path-integral MD and `Committee`. torch-sim passes each system's cell and
+  periodic flags to the latent Ewald op and returns `latent_charges` and `les_energy` (`les_node_energy` with
+  `per_atom_energies`); PIMD evaluates every bead as its own MACELES system; a committee of MACELES models averages the
+  latent charges and the long-range energy (with `_comm` and `_var`), and its ASE calculator returns the mean latent
+  charges as `charges`. Each matches `compute` to fp64 rounding on CPU and CUDA, also when the cell changes without a
+  neighbour-list rebuild. Other models' paths are unchanged.
 - Alchemical mixing on the native CPU engine (#546): `turbomace.alchemical.Alchemical(model, atoms,
   reference_element=..., candidates=...)` evaluates the compositional states of `AlchemicalReference` with a loaded
   float64 CPU model, shared or per-site fractions, fraction updates on the prepared graph, and `dE_dlambda`. The
