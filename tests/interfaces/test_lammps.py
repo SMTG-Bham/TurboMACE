@@ -63,14 +63,11 @@ def test_lammps_fourier_d3_keyword_matches_the_model_correction(tmp_path, model_
     """`fourier_d3 S6 S8 A1 A2` (#551) adds the native FourierD3 of the whole box, gathered on rank 0: energies,
     per-atom energies, forces and pressure equal `load(..., dispersion=FourierD3(...))` on 1 and 2 ranks."""
     lammps_variant(variant)
-    from turbomace import FourierD3, load
+    from turbomace import FourierD3
 
-    path = model_path()
-    reference = load(path, device=reference_device(variant), precision="fp64",
-                     dispersion=FourierD3(parameters={"s6": 1.0, "s8": 0.7875, "a1": 0.4289, "a2": 4.4407},
-                                          mesh=(16, 18, 20)))
-    check_single_point(tmp_path, variant, "fp64", path, more="fourier_d3 1.0 0.7875 0.4289 4.4407 fd3_mesh 16 18 20",
-                       reference=(reference_device(variant), "fp64"), reference_model=reference)
+    fd3 = FourierD3(parameters={"s6": 1.0, "s8": 0.7875, "a1": 0.4289, "a2": 4.4407}, mesh=(16, 18, 20))
+    check_single_point(tmp_path, variant, "fp64", model_path(),
+                       more="fourier_d3 1.0 0.7875 0.4289 4.4407 fd3_mesh 16 18 20", dispersion=fd3)
 
 
 @pytest.mark.parametrize("variant,ghbuf", [("staged", "no"), ("staged", "yes"), ("cpu", "yes")])
