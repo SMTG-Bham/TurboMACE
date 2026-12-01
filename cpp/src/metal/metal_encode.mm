@@ -497,7 +497,9 @@ struct MNodeDiv : MOp {
     if (vb.nb && al(X.data) && al(Y.data)) {
       if (MEdgeSum* es = fused_edge_sum(E)) {
         MRadial* R = radial_of(E, es->in[0]);
-        E.run_groups(E.pso("k_node_div_es_v"), E.NA, 128, 0, L(E.g.N), vb, a, b, E.val(in[1]).data, X.data, Y.data,
+        // one simdgroup per node: the edge sum is a simdgroup's work, and wider groups left 96 threads idle (OMAT-0 medium,
+        // 1728 atoms: 1.3% slower than the vectorised kernel with 128 threads, level with it at 32)
+        E.run_groups(E.pso("k_node_div_es_v"), E.NA, 32, 0, L(E.g.N), vb, a, b, E.val(in[1]).data, X.data, Y.data,
                      L(R->host.n_out), L(es->col), R->table, E.g.row_ptr, R->loc_idx, R->loc_t);
         return;
       }

@@ -2,6 +2,13 @@
 
 Unreleased updates:
 
+- Metal: `node_div` (density blocks, MACE-MPA-0 and OMAT-0) as on CUDA (#497): float4 kernels with the block table as
+  a kernel argument (`TM_NODE_DIV=1`), and by default rho's `edge_sum` forward and backward fused into `node_div`'s
+  when rho has no other reader and there is no halo (4 fewer dispatches per call on the two-layer test model).
+  `TM_NODE_DIV=0` keeps the scalar kernels. Energies are bit-identical, forces agree to rounding (OMAT-0 medium,
+  64 Si atoms: 5e-8 eV/A), and the fused path is bit-identical to `TM_NODE_DIV=1`. Speed on an M1 Max, OMAT-0
+  medium fp32, interleaved processes (5 rounds of 20 calls): -1.3% at 1728 atoms, -0.4% at 4096, within noise at 64
+  and 512; node_div is a small part of a call.
 - MACELES models run on the CPU and CUDA engines (#544): `load` no longer raises. A native `lr_les` op evaluates the
   latent Ewald energy of the per-atom charges (a direct sum over the reciprocal vectors of the inclusive sphere
   `|k| <= 2 pi / dl` for a periodic structure, the erf pair sum for an open one, float64 in both precisions) and its
