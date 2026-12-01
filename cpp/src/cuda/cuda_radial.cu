@@ -216,6 +216,41 @@ __global__ void k_edge_sum(int64_t N, DSpline sp, const fp* Wm, const fp* dWm, i
     if (lane == 0) rho[n] = s;
   }
 }
+// Alchemical edge weights w (#546): rho_n = sum_e w_e R_e (forward, go null; the lanes' order of k_edge_sum); the
+// backward adds go w_e dR_e/dr to dE/dr and go R_e to dE/dw_e (ga, float64; each edge has one receiver: no race)
+__global__ void k_edge_sum_alch(int64_t N, DSpline sp, const fp* Wm, const fp* dWm, int64_t col,
+                                const int64_t* row_ptr, const int32_t* snd, const int32_t* species,
+                                const int32_t* species_r, const double* r, const double* __restrict__ w,
+                                const fp* go, fp* rho, fp* gr, double* ga) {
+  const int64_t n = (int64_t(blockIdx.x) * blockDim.x + threadIdx.x) >> 5;
+  const int lane = threadIdx.x & 31;
+  if (n >= N) return;
+  fp s = 0;
+  for (int64_t e = row_ptr[n] + lane; e < row_ptr[n + 1]; e += 32) {
+    fp v, d = 0;
+    if (Wm) {
+      if (r[e] >= sp.r_cut) continue;
+      v = Wm[e * sp.n_out + col];
+      if (go) d = dWm[e * sp.n_out + col];
+    } else {
+      const fp* row;
+      fp t, ih;
+      if (!sp.locate(species[snd[e]], species_r[n], r[e], row, t, ih)) continue;
+      v = sp.val(row, t, col);
+      if (go) d = sp.der(row, t, ih, col);
+    }
+    if (go) {
+      gr[e] += go[n] * (fp(w[e]) * d);
+      ga[e] += double(go[n]) * double(v);
+    } else {
+      s += fp(w[e]) * v;
+    }
+  }
+  if (!go) {
+    s = warp_sum(s);
+    if (lane == 0) rho[n] = s;
+  }
+}
 
 // Per species pair (TM_ZBL_TABLE, #502): the screening length (two pow per active edge before), the radii sum and the
 // prefactor, computed once by k_zbl_pairs with the expressions d_zbl evaluated per edge, so the same bits.
@@ -286,6 +321,31 @@ __global__ void k_zbl(int64_t N, ZblParams z, const int64_t* row_ptr, const int3
   if (!go) {
     s = warp_sum(s);
     if (lane == 0) o[n] = s;
+  }
+}
+// Alchemical edge weights w (#546): each edge's pair energy times w_e, summed in float64 (forward, go null); the
+// backward adds go w_e dV/dr to dE/dr and go V_e to dE/dw_e (ga). One warp per node, fixed order.
+__global__ void k_zbl_alch(int64_t N, ZblParams z, const int64_t* row_ptr, const int32_t* snd, const int32_t* species,
+                           const int32_t* species_r, const double* r, const double* __restrict__ w, const fp* go,
+                           fp* o, fp* gr, double* ga) {
+  const int64_t n = (int64_t(blockIdx.x) * blockDim.x + threadIdx.x) >> 5;
+  const int lane = threadIdx.x & 31;
+  if (n >= N) return;
+  double s = 0;
+  for (int64_t e = row_ptr[n] + lane; e < row_ptr[n + 1]; e += 32) {
+    double V, dV;
+    d_zbl(z, species[snd[e]], species_r[n], r[e], V, dV);
+    if (go) {
+      gr[e] += fp(double(go[n]) * (w[e] * dV));
+      ga[e] += double(go[n]) * V;
+    } else {
+      s += w[e] * V;
+    }
+  }
+  if (!go) {
+#pragma unroll
+    for (int k = 16; k > 0; k >>= 1) s += __shfl_down_sync(0xffffffffu, s, k);
+    if (lane == 0) o[n] = fp(s);
   }
 }
 
@@ -1038,6 +1098,12 @@ struct CEdgeSum : COp {
       return;
     }
     const auto ew = weights(E);
+    if (E.alch) {  // alchemical edge weights (#546)
+      k_edge_sum_alch<<<nblocks(E.gv.N * 32, 128), 128, 0, E.stream>>>(
+          E.gv.N, ew.first, ew.second.Wm, ew.second.dWm, col, E.gv.row_ptr.p, E.gv.sender.p, E.gv.species_all.p,
+          E.gv.species.p, E.gv.r.p, E.alch_we.p, E.val(out).grad.p, nullptr, E.val(E.r_id).grad.p, E.alch_ge.p);
+      return;
+    }
     k_edge_sum<<<nblocks(E.gv.N * 32, 128), 128, 0, E.stream>>>(
         E.gv.N, ew.first, ew.second.Wm, ew.second.dWm, col, E.gv.row_ptr.p, E.gv.sender.p, E.gv.species_all.p,
         E.gv.species.p, E.gv.r.p, E.val(out).grad.p, nullptr, E.val(E.r_id).grad.p);
@@ -1146,7 +1212,8 @@ struct CNodeDiv : COp {
 
 CEdgeSum* CNodeDiv::fused_edge_sum(CudaEngineImpl& E) {
   static const bool on = [] { const char* v = std::getenv("TM_NODE_DIV"); return !v || std::string(v) != "1"; }();
-  if (!on || !E.tsegs.empty()) return nullptr;
+  // (alchemical edge weights, #546: the edge_sum op runs its weighted kernels itself)
+  if (!on || !E.tsegs.empty() || E.alch) return nullptr;
   CEdgeSum* es = nullptr;
   int uses = 0;
   for (auto& op : E.ops) {
@@ -1161,6 +1228,12 @@ void CEdgeSum::forward(CudaEngineImpl& E) {
   for (auto& op : E.ops)  // the consuming node_div computes rho itself (TM_NODE_DIV=2)
     if (auto* nd = dynamic_cast<CNodeDiv*>(op.get()); nd && nd->in[1] == out && nd->fuse_fwd(E) == this) return;
   const auto ew = weights(E);
+  if (E.alch) {  // alchemical edge weights (#546)
+    k_edge_sum_alch<<<nblocks(E.gv.N * 32, 128), 128, 0, E.stream>>>(
+        E.gv.N, ew.first, ew.second.Wm, ew.second.dWm, col, E.gv.row_ptr.p, E.gv.sender.p, E.gv.species_all.p,
+        E.gv.species.p, E.gv.r.p, E.alch_we.p, nullptr, E.val(out).data.p, nullptr, nullptr);
+    return;
+  }
   k_edge_sum<<<nblocks(E.gv.N * 32, 128), 128, 0, E.stream>>>(
       E.gv.N, ew.first, ew.second.Wm, ew.second.dWm, col, E.gv.row_ptr.p, E.gv.sender.p, E.gv.species_all.p,
       E.gv.species.p, E.gv.r.p, nullptr, E.val(out).data.p, nullptr);
@@ -1209,6 +1282,14 @@ struct CZbl : COp {
     return full && E.g.E > 0 && int64_t(E.zbl_dv.n) >= E.g.E ? E.zbl_dv.p : nullptr;
   }
   void forward(CudaEngineImpl& E) override {
+    if (E.alch) {  // alchemical edge weights (#546)
+      if (E.gv.N > 0)
+        k_zbl_alch<<<nblocks(E.gv.N * 32, 128), 128, 0, E.stream>>>(E.gv.N, z, E.gv.row_ptr.p, E.gv.sender.p,
+                                                                    E.gv.species_all.p, E.gv.species.p, E.gv.r.p,
+                                                                    E.alch_we.p, nullptr, E.val(out).data.p, nullptr,
+                                                                    nullptr);
+      return;
+    }
     if (E.gv.N > 0 && use_block(E.gv.N)) {
       k_zbl_blk<<<unsigned(E.gv.N), ZB, 0, E.stream>>>(E.gv.N, z, E.gv.row_ptr.p, E.gv.sender.p, E.gv.species_all.p,
                                                        E.gv.species.p, E.gv.r.p, nullptr, E.val(out).data.p, nullptr,
@@ -1220,6 +1301,14 @@ struct CZbl : COp {
                                                      E.val(out).data.p, nullptr);
   }
   void backward(CudaEngineImpl& E) override {
+    if (E.alch) {
+      if (E.gv.N > 0)
+        k_zbl_alch<<<nblocks(E.gv.N * 32, 128), 128, 0, E.stream>>>(E.gv.N, z, E.gv.row_ptr.p, E.gv.sender.p,
+                                                                    E.gv.species_all.p, E.gv.species.p, E.gv.r.p,
+                                                                    E.alch_we.p, E.val(out).grad.p, nullptr,
+                                                                    E.val(E.r_id).grad.p, E.alch_ge.p);
+      return;
+    }
     if (E.gv.N > 0 && use_block(E.gv.N)) {
       k_zbl_blk<<<unsigned(E.gv.N), ZB, 0, E.stream>>>(E.gv.N, z, E.gv.row_ptr.p, E.gv.sender.p, E.gv.species_all.p,
                                                        E.gv.species.p, E.gv.r.p, E.val(out).grad.p, nullptr,

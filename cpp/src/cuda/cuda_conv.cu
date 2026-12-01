@@ -1538,6 +1538,7 @@ using turbomace::cuda_detail::csr_row;
     // three (MACE-OFF23 small) it was not faster than opt-base in alternating rounds (fp32 8.63 vs 8.28 ms,
     // fp64 8.27 vs 7.17 ms at 12288 / 5184 atoms of water).
     if (conv_fuse_env() != 1) return false;
+    if (E.alch) return false;  // alchemical edge weights (#546) scale Y per edge: an edge and its reverse can differ
     if (!jit_recv_fused || !Hv.needs_grad || !spline_w(E)) return false;
     if (E.gv.n0 != 0 || E.gv.N != E.g.N || E.gv.NH != E.g.N || E.geo_tiled || !E.g.receiver.p || !E.g.vec.p) return false;
     if (pair_sym < 0) {
