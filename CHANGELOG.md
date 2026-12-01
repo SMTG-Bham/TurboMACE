@@ -7,6 +7,19 @@ Unreleased updates:
   `efield`, on one rank (M1 Max). Against `turbomace.compute` on Metal, energies, per-atom energies, forces and the
   periodic pressure agree within 4x the fp32 error of Metal and the CPU engine against the CPU in fp64 (the synthetic
   polar model's energies reach 3.6e3 eV/atom, where that error is 1e-6 to 1e-5 relative). No code change was needed.
+- Metal: `node_div` (density blocks, MACE-MPA-0 and OMAT-0) as on CUDA (#497): float4 kernels with the block table as
+  a kernel argument (`TM_NODE_DIV=1`), and by default rho's `edge_sum` forward and backward fused into `node_div`'s
+  when rho has no other reader and there is no halo (4 fewer dispatches per call on the two-layer test model).
+  `TM_NODE_DIV=0` keeps the scalar kernels. Energies are bit-identical, forces agree to rounding (OMAT-0 medium,
+  64 Si atoms: 5e-8 eV/A), and the fused path is bit-identical to `TM_NODE_DIV=1`. Speed on an M1 Max, OMAT-0
+  medium fp32, interleaved processes (5 rounds of 20 calls): -1.3% at 1728 atoms, -0.4% at 4096, within noise at 64
+  and 512; node_div is a small part of a call.
+- `turbomace-export model.pt` and `export_model_file` convert a standalone scripted metatomic archive of a metatrain
+  `experimental.mace` model, without its training checkpoint (#548). The MACE backbone is rebuilt with mace-torch from
+  the irreps, flags and radial settings kept in the archive, loaded with its weights and checked against the scripted
+  backbone; the archive's scaler and composition model give the energy scale and element baselines. The program
+  equals the one converted from the `.ckpt`, including pretrained multihead backbones and ZBL. Other metatomic models,
+  extra heads or inputs, non-composition additive models and units other than eV and angstrom are refused by name.
 - MACELES models run on the CPU and CUDA engines (#544): `load` no longer raises. A native `lr_les` op evaluates the
   latent Ewald energy of the per-atom charges (a direct sum over the reciprocal vectors of the inclusive sphere
   `|k| <= 2 pi / dl` for a periodic structure, the erf pair sum for an open one, float64 in both precisions) and its
