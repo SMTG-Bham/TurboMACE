@@ -2,6 +2,13 @@
 
 Unreleased updates:
 
+- MACELES models (#544) in LAMMPS: `pair_style turbomace maceles.tmace` on CUDA and on the CPU, with no extra keyword.
+  The latent Ewald op takes the polar models' routes: in a periodic box on CUDA each rank sums the structure factors of
+  its own atoms and MPI adds them up, so any number of ranks runs it; open boxes and the CPU engine run on one rank
+  with the ghosts folded onto their owners. Energies, per-atom energies, forces and the pressure equal `compute` to
+  fp64 rounding on one and two ranks. Refused by name: slabs, the `charge`, `spin` and `efield` keywords, the KOKKOS
+  style, the Metal engine and per-atom virials. The LAMMPS API is version 13 (`tm_model_info` gains `les`); other
+  models' LAMMPS and `compute` results are bit-identical.
 - MACELES models (#544) in `TorchSimModel`, path-integral MD and `Committee`. torch-sim passes each system's cell and
   periodic flags to the latent Ewald op and returns `latent_charges` and `les_energy` (`les_node_energy` with
   `per_atom_energies`); PIMD evaluates every bead as its own MACELES system; a committee of MACELES models averages the

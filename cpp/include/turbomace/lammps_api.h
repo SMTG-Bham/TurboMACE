@@ -29,7 +29,7 @@
 extern "C" {
 #endif
 
-#define TM_LAMMPS_API_VERSION 12
+#define TM_LAMMPS_API_VERSION 13
 
 /* compute() flags */
 #define TM_DEVICE_INPUTS 1   /* x, species, sender, receiver are device pointers (else host) */
@@ -67,6 +67,8 @@ typedef struct tm_model_info {
   int on_metal;                /* loaded on the Metal GPU (v6): host arrays only (flags 0), one MPI rank */
   int long_range;              /* a polar (long-range electrostatic) model (v8): needs set_polar */
   int field_model;             /* a MACEField model (v11): takes the external field through set_field; CPU only */
+  int les;                     /* a MACELES model (v13, #544): long_range is set too, and set_polar takes its box (cell,
+                                  pbc); charge, spin and field are not inputs of the model and must be 0, 1, 0 */
 } tm_model_info;
 
 typedef struct tm_lammps_api {

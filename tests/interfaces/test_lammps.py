@@ -953,3 +953,155 @@ run 0
     ref = Atoms(numbers=sub.numbers, positions=sub.positions, cell=atoms.cell, pbc=True)
     E = float(np.sum(load(model, device="cpu", precision="fp64").compute(ref)["energy"]))
     assert abs(rows[1][1] - E) / len(sub) < 1e-9 * max(1.0, abs(E) / len(sub)), (rows, E)
+
+
+# ---------------------------------------------------------------------------------------------- MACELES (#544)
+
+
+@pytest.fixture(scope="module")
+def les_path(tmp_path_factory):
+    """A synthetic MACELES model (fp64 export; needs the les package and mace-torch >= 0.3.17), saved once."""
+    import torch
+
+    try:
+        import les  # noqa: F401
+        from mace.modules.extensions import MACELES  # noqa: F401
+    except ImportError as exc:
+        pytest.skip(f"MACELES oracle unavailable ({exc})")
+    from turbomace._testing import make_les_model
+    from turbomace.export.mace_export import export_model
+
+    old = torch.get_default_dtype()
+    torch.set_default_dtype(torch.float64)
+    try:
+        program = export_model(make_les_model(seed=3))
+    finally:
+        torch.set_default_dtype(old)
+    path = tmp_path_factory.mktemp("les") / "les.tmace"
+    program.save(str(path))
+    return str(path)
+
+
+def _les_case(tmp_path, kind):
+    """A MACELES structure, its LAMMPS data file and the structure as LAMMPS reads it back: "crystal"
+    (lammps_structure(), periodic, 216 atoms), "slab" (the same, open along z) or "molecule" (open, in a box)."""
+    from ase.build import molecule
+    from ase.data import atomic_numbers
+    from ase.io import read, write
+
+    if kind == "molecule":
+        atoms, pbc = molecule("CH3OH"), (False, False, False)
+        atoms.center(vacuum=8.0)
+    else:
+        atoms = lammps_structure()
+        pbc = (True, True, kind == "crystal")
+        if kind == "slab":
+            atoms.pbc = pbc
+            atoms.center(vacuum=5.0, axis=2)
+    order = ["H", "C", "O"]
+    write(tmp_path / "data.lmp", atoms, format="lammps-data", specorder=order, masses=True)
+    seen = read(tmp_path / "data.lmp", format="lammps-data", atom_style="atomic",
+                Z_of_type={i + 1: atomic_numbers[s] for i, s in enumerate(order)})
+    seen.pbc = pbc
+    seen.wrap()
+    return order, seen
+
+
+def _les_run(tmp_path, n, PLUGIN, RUN, path, boundary, keywords, more=""):
+    return run_lammps(tmp_path, n, f"""units metal
+atom_style atomic
+boundary {boundary}
+atom_modify map array
+read_data data.lmp
+plugin load {PLUGIN}
+pair_style turbomace {path} precision fp64 {keywords}
+pair_coeff * * H C O
+compute vir all pressure NULL virial
+compute pe all pe/atom
+compute pesum all reduce sum c_pe
+thermo_style custom step pe c_vir[1] c_vir[2] c_vir[3] c_vir[4] c_vir[5] c_vir[6] c_pesum
+thermo_modify format float %.15g
+dump d all custom 1 f.dump id fx fy fz
+dump_modify d sort id format float %.15g
+run 0
+{more}""", RUN)
+
+
+def _les_check(tmp_path, out, atoms, ref, what, periodic=True, dump="f.dump"):
+    from support.lammps_helpers import BAR
+
+    E, F = float(np.sum(ref["energy"])), np.asarray(ref["forces"])
+    lines = out.splitlines()
+    last = [k for k, l in enumerate(lines) if l.split()[:1] == ["Step"]][-1]  # the last run's thermo row
+    vals = [float(v) for v in lines[last + 1].split()]
+    fl = np.loadtxt(tmp_path / dump, skiprows=9)
+    fl = fl[np.argsort(fl[:, 0]), 1:4]
+    se, sf = max(1.0, abs(E) / len(atoms)), max(1.0, np.abs(F).max())
+    assert abs(vals[1] - E) / len(atoms) < 1e-10 * se, (what, vals[1], E)
+    assert abs(vals[8] - E) / len(atoms) < 1e-10 * se, (what, "per-atom energies", vals[8], E)
+    assert np.abs(fl - F).max() < 1e-9 * sf, (what, np.abs(fl - F).max(), sf)
+    if periodic:
+        S = np.asarray(ref["stress"]).reshape(3, 3)
+        p_ref = -np.array([S[0, 0], S[1, 1], S[2, 2], S[0, 1], S[0, 2], S[1, 2]]) * BAR
+        dp = np.abs(np.array(vals[2:8]) - p_ref).max()
+        assert dp < max(1e-6, 1e-9 * np.abs(p_ref).max()), (what, dp, np.abs(p_ref).max())
+
+
+@pytest.mark.parametrize("kind", ["crystal", "molecule"])
+@pytest.mark.parametrize("variant", ["plain", "staged", "cpu"])
+def test_lammps_maceles_matches_turbomace(tmp_path, les_path, variant, kind):
+    """A MACELES model (#544) in pair_style turbomace: total and per-atom energies, forces and the periodic pressure
+    equal turbomace.compute in a periodic (p p p) and an open (f f f) box. On CUDA the periodic box also runs on two
+    ranks: the latent Ewald op's structure factors are each rank's owned atoms all-reduced over the ranks, as for the
+    polar models (#429); open boxes and the CPU engine run on one rank with the ghosts folded onto their owners. A
+    rescaled box (remap, other reciprocal-vector counts) is evaluated afresh."""
+    PLUGIN, RUN, extra = lammps_variant(variant)
+    from turbomace import load
+
+    order, atoms = _les_case(tmp_path, kind)
+    tm = load(les_path, device=reference_device(variant), precision="fp64")
+    ref = tm.compute(atoms)
+    assert abs(float(np.sum(ref["les_energy"]))) > 1e-3, "the long-range energy must matter in this test"
+    periodic = kind == "crystal"
+    for n in (1, 2) if periodic and variant != "cpu" else (1,):
+        out = _les_run(tmp_path, n, PLUGIN, RUN, les_path, _BOUNDARY[kind], extra)
+        _les_check(tmp_path, out, atoms, ref, (variant, kind, n), periodic)
+    if periodic:
+        scaled = atoms.copy()
+        scaled.set_cell(atoms.cell.array * 1.02, scale_atoms=True)
+        out = _les_run(tmp_path, 1, PLUGIN, RUN, les_path, _BOUNDARY[kind], extra,
+                       "undump d\nchange_box all x scale 1.02 y scale 1.02 z scale 1.02 remap\n"
+                       "dump d2 all custom 1 f2.dump id fx fy fz\ndump_modify d2 sort id format float %.15g\nrun 0\n")
+        _les_check(tmp_path, out, scaled, tm.compute(scaled), (variant, "scaled"), True, dump="f2.dump")
+
+
+@pytest.mark.parametrize("case", ["kk", "charge", "slab", "cpu_two_ranks", "open_two_ranks", "no_per_atom_virials"])
+def test_lammps_maceles_refusals(tmp_path, les_path, case):
+    """#544: what a MACELES model refuses in LAMMPS, by name: turbomace/kk (KOKKOS), the polar keywords (charge,
+    spin, efield), slab boxes (as turbomace.compute), the CPU engine and open boxes on more than one rank, and
+    per-atom virials (the k-space strain terms belong to no atom)."""
+    variant = {"kk": "kk", "cpu_two_ranks": "cpu", "no_per_atom_virials": "cpu"}.get(case, "staged")
+    PLUGIN, RUN, extra = lammps_variant(variant)
+    kind = {"slab": "slab", "open_two_ranks": "molecule"}.get(case, "crystal")
+    order, atoms = _les_case(tmp_path, kind)
+    ranks = 2 if case in ("cpu_two_ranks", "open_two_ranks") else 1
+    keywords = extra + (" charge 1.0" if case == "charge" else "")
+    more = ("compute s all stress/atom NULL virial\ndump d all custom 1 s.dump id c_s[1]\n"
+            if case == "no_per_atom_virials" else "")
+    script = f"""units metal
+atom_style atomic
+boundary {_BOUNDARY[kind]}
+atom_modify map array
+read_data data.lmp
+plugin load {PLUGIN}
+pair_style turbomace {les_path} precision fp64 {keywords}
+pair_coeff * * {' '.join(order)}
+{more}run 0
+"""
+    rc, log = run_lammps(tmp_path, ranks, script, RUN, check=False)
+    errors = [l for l in log.splitlines() if "ERROR" in l]
+    message = {"kk": "does not run MACELES", "charge": "takes no charge, spin or efield",
+               "slab": "periodic in all three directions or in none", "cpu_two_ranks": "MACELES models run on one MPI rank",
+               "open_two_ranks": "MACELES models in a box that is not periodic",
+               "no_per_atom_virials": "per-atom virials are not available"}[case]
+    assert rc != 0 and any(message in l for l in errors), errors or log[-3000:]
