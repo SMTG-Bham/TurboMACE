@@ -1631,7 +1631,7 @@ struct LrEnergyOp : Op {
 // Latent Ewald summation of mace-torch's MACELES (#544; the formula of turbomace.reference's op_lr_les, from the paper
 // and fitted to the les package as a black box): per-atom latent charges q (one scalar per atom), each a Gaussian of
 // width sigma,
-//   periodic: E = (1/V) sum over the half space 0 < |k| <= 2 pi / dl of 2 pi C g(k) |S(k)|^2 - c_s sum_i q_i^2,
+//   periodic: E = (1/V) sum over the half space 0 < |k| <= 2 pi / dl of 4 pi C g(k) |S(k)|^2 - c_s sum_i q_i^2,
 //             g(k) = exp(-sigma^2 k^2 / 2) / k^2, S(k) = sum_i q_i e^{i k.r_i}, c_s = C / (sqrt(2 pi) sigma)
 //   open:     E = C sum_{i<j} q_i q_j erf(r_ij / (sqrt(2) sigma)) / r_ij
 // (no zero-mean shift, k = 0 dropped, the sphere inclusive: polar::kLesSphereTol). With the smooth potential phi_i
@@ -1676,7 +1676,7 @@ struct LesOp : Op {
     Q.resize(size_t(n));
     for (int64_t i = 0; i < n; ++i) Q[size_t(i)] = double(x[G.nodes[size_t(a + i)]]);
   }
-  // per k of system s: (dSr, dSi) = w_k (Sre, Sim), w_k = 4 pi C g(k) / V (the half space counts each pair twice)
+  // per k of system s: (dSr, dSi) = w_k (Sre, Sim), w_k = 8 pi C g(k) / V = dE_k/d|S|^2 times 2 (E_k below)
   void coeffs(const LrGeom& G, const LrSys& Y, std::vector<double>& dSr, std::vector<double>& dSi) const {
     dSr.resize(size_t(Y.nk));
     dSi.resize(size_t(Y.nk));
@@ -1685,7 +1685,7 @@ struct LesOp : Op {
     TM_PARALLEL_FOR
     for (int64_t q = 0; q < Y.nk; ++q) {
       const double k2 = G.k2[size_t(Y.k0 + q)];
-      const double w = 4 * kPi * C * std::exp(-0.5 * sigma * sigma * k2) / (k2 * Y.vol);
+      const double w = 8 * kPi * C * std::exp(-0.5 * sigma * sigma * k2) / (k2 * Y.vol);
       dSr[size_t(q)] = w * sre[q];
       dSi[size_t(q)] = w * sim[q];
     }
@@ -1797,7 +1797,7 @@ struct LesOp : Op {
             for (int k = 0; k < 3; ++k) W[3 * p + k] += gam * r[p] * gp[size_t(3 * i + k)];
         }
       } else if (Y.nk > 0) {
-        // strain at fixed phases: -sum_k k (x) dE_k/dk - delta E_k, E_k = 2 pi C g(k) |S|^2 / V,
+        // strain at fixed phases: -sum_k k (x) dE_k/dk - delta E_k, E_k = 4 pi C g(k) |S|^2 / V (k and -k),
         // dE_k/dk = E_k (-sigma^2 - 2 / k^2) k
         const double* sre = Sre.data() + Y.k0;
         const double* sim = Sim.data() + Y.k0;
@@ -1806,7 +1806,7 @@ struct LesOp : Op {
         for (int64_t q = 0; q < Y.nk; ++q) {
           const double* kv = G.k.data() + 3 * (Y.k0 + q);
           const double k2 = G.k2[size_t(Y.k0 + q)];
-          const double Ek = 2 * kPi * C * std::exp(-0.5 * sigma * sigma * k2) / (k2 * Y.vol) *
+          const double Ek = 4 * kPi * C * std::exp(-0.5 * sigma * sigma * k2) / (k2 * Y.vol) *
                             (sre[q] * sre[q] + sim[q] * sim[q]);
           const double c = gam * Ek * (-sigma * sigma - 2.0 / k2);
           const double D[3] = {c * kv[0], c * kv[1], c * kv[2]};

@@ -1244,13 +1244,13 @@ __global__ void k_en_sys_bwd(int64_t S, SysDev D, const fp* go, const double* Ez
 struct LesK {
   double sigma, C, cs, ra;  // width, Coulomb constant, self coefficient C / (sqrt(2 pi) sigma), 1 / (sqrt(2) sigma)
 };
-// per k: (dSr, dSi) = w (Sre, Sim), w = 4 pi C exp(-sigma^2 k^2 / 2) / (k^2 V)
+// per k (half space): (dSr, dSi) = w (Sre, Sim), w = 8 pi C exp(-sigma^2 k^2 / 2) / (k^2 V)
 __global__ void k_les_coeff(int64_t Kt, LesK K, SysDev D, const double* Sre, const double* Sim, double* dSr,
                             double* dSi) {
   const int64_t k = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (k >= Kt) return;
   const double k2 = D.k2[k];
-  const double w = 4 * polar::kPi * K.C * exp(-0.5 * K.sigma * K.sigma * k2) / (k2 * D.vol[D.ksys[k]]);
+  const double w = 8 * polar::kPi * K.C * exp(-0.5 * K.sigma * K.sigma * k2) / (k2 * D.vol[D.ksys[k]]);
   dSr[k] = w * Sre[k];
   dSi[k] = w * Sim[k];
 }
@@ -1342,14 +1342,15 @@ __global__ void k_les_node_bwd(int64_t N, LesK K, SysDev D, BLay Lq, const doubl
     gp_np[3 * n + c] = real_space ? gam * g : 0.0;
   }
 }
-// strain per k (gamma-scaled): -k (x) dE_k/dk - delta E_k, E_k = 2 pi C g(k) |S|^2 / V, dE_k/dk = E_k (-sigma^2 - 2/k^2) k
+// strain per k (gamma-scaled): -k (x) dE_k/dk - delta E_k, E_k = 4 pi C g(k) |S|^2 / V (k and -k),
+// dE_k/dk = E_k (-sigma^2 - 2/k^2) k
 __global__ void k_les_kstrain(int64_t Kt, LesK K, SysDev D, const double* Sre, const double* Sim, const double* gamma,
                               double* Wk) {
   const int64_t k = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (k >= Kt) return;
   const double* kv = D.kv + 3 * k;
   const double k2 = D.k2[k], gam = gamma[D.ksys[k]];
-  const double Ek = 2 * polar::kPi * K.C * exp(-0.5 * K.sigma * K.sigma * k2) / (k2 * D.vol[D.ksys[k]]) *
+  const double Ek = 4 * polar::kPi * K.C * exp(-0.5 * K.sigma * K.sigma * k2) / (k2 * D.vol[D.ksys[k]]) *
                     (Sre[k] * Sre[k] + Sim[k] * Sim[k]);
   const double c = gam * Ek * (-K.sigma * K.sigma - 2.0 / k2);
   for (int a = 0; a < 3; ++a)
