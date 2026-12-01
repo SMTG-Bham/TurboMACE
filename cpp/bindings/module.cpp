@@ -15,6 +15,7 @@
 #include "turbomace/tmace_reader.hpp"
 #ifdef TURBOMACE_HOST_DISPERSION
 #include "dispersion_binding.hpp"
+#include "fourier_d3_binding.hpp"
 #endif
 #include "turbomace_build_info.h"
 
@@ -385,6 +386,13 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
 #ifdef TURBOMACE_HOST_DISPERSION
   m.attr("has_host_dispersion") = true;
   bind_host_dispersion(m);
+  bind_host_fourier_d3(m);  // native FourierD3 (#551)
+#ifdef TURBOMACE_FOURIER_D3_CUDA
+  m.attr("has_cuda_fourier_d3") = true;
+  bind_cuda_fourier_d3(m);
+#else
+  m.attr("has_cuda_fourier_d3") = false;
+#endif
 #else
   m.attr("has_host_dispersion") = false;
 #endif

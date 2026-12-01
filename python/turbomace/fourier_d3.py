@@ -173,6 +173,15 @@ class FourierD3:
         ``max_rank`` caps the rank (0: none).
     device : str, optional
         ``"cpu"`` or ``"cuda"``; the computation is float64 torch (FFTs from ``torch.fft``).
+    backend : {"torch", "native"}, optional
+        What :meth:`compute` runs: the torch autograd reference (default) or the native kernels (host OpenMP or
+        CUDA, mesh summation only), which match it to float64 rounding.
+
+    As a model correction, pass an instance as ``turbomace.load(..., dispersion=FourierD3(...))`` (or to any driver
+    that takes ``dispersion=``): the model then adds the native FourierD3 of every fully periodic system instead of
+    real-space D3 (#551). Real-space :class:`turbomace.Dispersion` stays the default; this is opt-in only. Native
+    evaluation uses mesh summation and ignores ``device``, ``skin``, ``k_cut`` (the model's device decides) and
+    supports B-spline orders up to 12 and at most 32 elements per system.
 
     Attributes
     ----------
@@ -187,8 +196,19 @@ class FourierD3:
         space), unknown methods and invalid options.
     """
 
+    # the dispersion-configuration interface of turbomace.Dispersion that the model and drivers read
+    model = "fourier_d3"
+    atm = False
+    charge = None
+    ewald = "upstream"
+
     def __init__(self, method=None, *, parameters=None, cn_cutoff=6.0, summation="mesh", mesh=None, mesh_spacing=None,
-                 order=6, k_cut=9.0, rank_tol=1e-4, max_rank=0, device="cpu", skin=0.):
+                 order=6, k_cut=9.0, rank_tol=1e-4, max_rank=0, device="cpu", skin=0., backend="torch"):
+        if backend not in ("torch", "native"):
+            raise ValueError("backend must be 'torch' or 'native'")
+        self.backend = backend
+        self.method = method
+        self._contexts = {}
         if parameters is not None:
             if method is not None or set(parameters) != {"s6", "s8", "a1", "a2"}:
                 raise ValueError("pass either a method or parameters with exactly s6, s8, a1 and a2")
@@ -247,6 +267,103 @@ class FourierD3:
             if n_atoms <= limit:
                 return (size,) * 3
         return (128,) * 3
+
+    # ------------------------------------------------------------------------------------------ native (#551)
+    def _native_options(self):
+        return dict(self.parameters, cn_cutoff=self.cn_cutoff, mesh=None if self.mesh is None else list(self.mesh),
+                    mesh_spacing=self.mesh_spacing, order=self.order, rank_tol=self.rank_tol, max_rank=self.max_rank)
+
+    def _check_native(self, device):
+        """Raise unless the native kernels can evaluate this configuration on ``device`` (a model device string)."""
+        if self.summation != "mesh":
+            raise ValueError("native FourierD3 uses mesh summation; summation='direct' is the torch reference only")
+        if self.order > 12:
+            raise ValueError("native FourierD3 supports B-spline orders up to 12")
+        dev = str(device)
+        if dev.startswith("cuda"):
+            from . import _core
+            if not getattr(_core, "has_cuda_fourier_d3", False):
+                raise RuntimeError("turbomace was built without the CUDA FourierD3 (TURBOMACE_DISPERSION=OFF or no CUDA)")
+        elif dev == "cpu" or dev == "metal":
+            from . import _core
+            if not getattr(_core, "has_host_dispersion", False):
+                raise RuntimeError("turbomace was built without dispersion support (TURBOMACE_DISPERSION=OFF)")
+        else:
+            raise ValueError(f"native FourierD3 runs on CPU, CUDA and Metal (host) models, not on {dev!r}")
+
+    @property
+    def resolved_parameters(self):
+        """The native configuration (parameters in atomic units, cutoffs and spacings in Angstrom)."""
+        return self._native_options()
+
+    @property
+    def cutoff(self):
+        return None
+
+    def total_charges(self, n_systems, supplied=None):  # D3 does not depend on the charge
+        return np.zeros(n_systems)
+
+    def charges_from_atoms(self, atoms_list):
+        return None
+
+    def create_context(self, numbers, device=0, *, charge=None, indices=None):
+        """A native context of one system: ``device`` ``"cpu"`` (host, OpenMP float64) or a CUDA device index."""
+        from . import _core
+        numbers = np.ascontiguousarray(numbers, dtype=np.int32)
+        if indices is not None:
+            indices = np.ascontiguousarray(indices, dtype=np.int32)
+        if isinstance(device, str):
+            if device != "cpu":
+                raise ValueError("device must be 'cpu' or a CUDA device index")
+            return _host_module().HostFourierD3Context(numbers, self._native_options(), indices=indices)
+        if not getattr(_core, "has_cuda_fourier_d3", False):
+            raise RuntimeError("turbomace was built without the CUDA FourierD3")
+        return _core.CudaFourierD3Context(numbers, self._native_options(), int(device), indices=indices)
+
+    def _compute_native(self, structures, single, forces, stress):
+        dev = torch.device(self.device)
+        self._check_native(dev.type)
+        energies, stresses, gradients = [], [], []
+        for at in structures:
+            self._check(at)
+            key = tuple(int(z) for z in at.numbers)
+            context = self._contexts.get(key)
+            if context is None:
+                self._contexts.clear()  # one cached context: MD and relaxations keep the composition
+                context = self._contexts[key] = self.create_context(
+                    at.numbers, "cpu" if dev.type == "cpu" else (dev.index or 0))
+            n = len(at)
+            cell = np.ascontiguousarray(at.cell.array, dtype=np.float64)
+            pbc = [bool(v) for v in at.pbc]
+            if dev.type == "cpu":
+                e, f, w = np.zeros(1), np.zeros((n, 3)), np.zeros((3, 3))
+                pos = np.ascontiguousarray(at.positions, dtype=np.float64)
+                context.compute_ptr(pos.ctypes.data, cell, pbc, e.ctypes.data, f.ctypes.data if forces else 0,
+                                    w.ctypes.data if stress else 0, 0, 0, 0, False)
+            else:
+                pos = torch.as_tensor(np.asarray(at.positions), dtype=torch.float64, device=dev)
+                out = torch.zeros(1 + 3 * n + 9, dtype=torch.float64, device=dev)
+                base = out.data_ptr()
+                context.compute_ptr(pos.data_ptr(), cell, pbc, base, base + 8 if forces else 0,
+                                    base + 8 * (1 + 3 * n) if stress else 0, 0, 0,
+                                    torch.cuda.current_stream(dev).cuda_stream, False)
+                host = out.cpu().numpy()
+                e, f, w = host[:1], host[1:1 + 3 * n].reshape(n, 3), host[1 + 3 * n:].reshape(3, 3)
+            energies.append(float(e[0]))
+            if forces:
+                gradients.append(f.copy())
+            if stress:
+                stresses.append(w / stress_volume(at.cell.array, at.pbc))
+            info = context.info
+            self.info.update(mesh=tuple(int(info[f"mesh{a}"]) for a in range(3)), order=self.order,
+                             rank=int(info["rank"]), rank_error=info["rank_error"], k_vectors=None,
+                             cn_edges=int(info.get("cn_edges", -1)), cn_rebuilt=True, native=info)
+        out = {"energy": energies[0] if single else np.asarray(energies)}
+        if forces:
+            out["forces"] = np.concatenate(gradients) if gradients else np.empty((0, 3))
+        if stress:
+            out["stress"] = stresses[0] if single else np.asarray(stresses).reshape(-1, 3, 3)
+        return out
 
     @staticmethod
     def _check(atoms):
@@ -380,6 +497,8 @@ class FourierD3:
         Returns a dict with ``energy`` (eV), ``forces`` (eV/Angstrom) and ``stress`` (eV/Angstrom^3), as requested.
         """
         structures, single = _structure_list(atoms_list)
+        if self.backend == "native":
+            return self._compute_native(structures, single, forces, stress)
         energies, stresses, gradients = [], [], []
         for at in structures:
             self._check(at)

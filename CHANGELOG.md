@@ -2,6 +2,18 @@
 
 Unreleased updates:
 
+- Native FourierD3 (#551), opt-in: `load(..., dispersion=FourierD3("pbe"))` (and every driver that forwards
+  `dispersion=`) adds the reciprocal-space D3(BJ) of arXiv:2607.15103 for fully periodic systems through native
+  kernels instead of real-space D3; `pair_style turbomace ... fourier_d3 S6 S8 A1 A2` does the same in LAMMPS, and
+  `FourierD3(..., backend="native")` evaluates it standalone. Host (OpenMP, with a built-in mixed-radix FFT) and CUDA
+  (cuFFT) kernels: cell-list coordination numbers, B-spline spreading, the reciprocal sum with the transform tabulated
+  per cell, gather, and analytic forces and strain derivative. They match the torch `FourierD3` (still the default of
+  its `compute`) within the exact-mode accuracy targets. Real-space `Dispersion` stays the default everywhere, and
+  default paths are unchanged. CUDA builds now link cuFFT. `TM_FD3_PROFILE=1` times the CUDA stages. Energy, forces
+  and stress per call against real-space D3 with a reused neighbour list (15 Å / 31.7 Å): A100 fp64, Cu 1,372 atoms
+  0.26 ms against 0.46 / 1.1 ms and 256,000 atoms 16 ms against 63 / 189 ms; 16 Ice Lake threads, Cu 256,000 atoms
+  324 ms against 4.0 / 7.3 s. Native is faster at every size from 10^3 atoms in the four systems measured, narrowest
+  on the A100 against 15 Å (NaCl 4,096 atoms: 0.50 against 0.66 ms).
 - Polar models in LAMMPS on Metal (#554, which added the path without a Mac to run it): `pair_style turbomace ...
   device metal` with MACE-POLAR models now runs in the tests, in periodic, slab and open boxes with and without
   `efield`, on one rank (M1 Max). Against `turbomace.compute` on Metal, energies, per-atom energies, forces and the
