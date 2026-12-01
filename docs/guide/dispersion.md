@@ -183,29 +183,35 @@ continuum tail and the exact (not decomposed) C6 (relative 3e-6); the mesh energ
 to the direct sum (energy error 1e-6 eV at mesh 12, 4e-11 eV at 32 for a 6-atom triclinic cell); forces and
 stress against finite differences; and CUDA against the CPU.
 
-Cost, fcc Cu with 5% rattle, PBE, energy + forces + stress, median of three calls. Real-space D3(BJ) is the native
-`Dispersion` with its neighbour list reused across the calls (as in a molecular-dynamics step), at a 15 Å pair
-cutoff (`cutoff={"disp2": 15}`) and at the default 60 bohr (31.7 Å); FourierD3 builds its 6 Å graph in each call
-(column "graph"; the paper excludes that cost because an MLFF already has the list).
+Cost, energy + forces + stress per call, PBE, rattled crystals, the mesh from Table 1 (32, 64, 128). Real-space
+D3(BJ) is the native `Dispersion` with its neighbour list reused across the calls (as in a molecular-dynamics step),
+at a 15 Å pair cutoff (`cutoff={"disp2": 15}`) and at the default 60 bohr (31.7 Å). Native FourierD3 builds its 6 Å
+coordination graph in every call; "new cell" changes the cell every call, which rebuilds its per-cell k-space
+table (an NPT step). The torch reference column includes its NumPy graph build. Measured on BlueBEAR in December
+2026 (A100 80 GB; 16 threads of a shared Ice Lake node); the full tables are on issue #551.
 
-| Device | Atoms | FourierD3 | of which graph | Real-space D3, 15 Å | Real-space D3, 31.7 Å |
-| --- | --- | --- | --- | --- | --- |
-| A100, fp64 | 4,000 | 24 ms | 22 ms | 1.1 ms | 2.9 ms |
-| A100, fp64 | 13,500 | 73 ms | 51 ms | 4.2 ms | 9.5 ms |
-| A100, fp64 | 32,000 | 146 ms | 112 ms | 7.4 ms | 21 ms |
-| A100, fp64 | 62,500 | 262 ms | 202 ms | 15 ms | not run |
-| A100, fp64 | 108,000 | 410 ms | 354 ms | 26 ms | not run |
-| 16 Ice Lake threads (shared) | 864 | 76 ms | 39 ms | 13 ms | 25 ms |
-| 16 Ice Lake threads (shared) | 4,000 | 248 ms | 16 ms | 54 ms | 107 ms |
-| 16 Ice Lake threads (shared) | 13,500 | 569 ms | 50 ms | 176 ms | 351 ms |
+| Device | System | Atoms | Native FourierD3 | new cell | Real-space D3, 15 Å | 31.7 Å | Torch FourierD3 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| A100, fp64 | Cu | 1,372 | 0.26 ms | 0.28 ms | 0.46 ms | 1.1 ms | 15 ms |
+| A100, fp64 | Cu | 32,000 | 2.4 ms | 2.8 ms | 7.7 ms | 23 ms | 111 ms |
+| A100, fp64 | Cu | 256,000 | 16 ms | 17 ms | 63 ms | 189 ms | not run |
+| A100, fp64 | NaCl | 4,096 | 0.50 ms | 0.67 ms | 0.66 ms | 1.7 ms | 29 ms |
+| A100, fp64 | NaCl | 262,144 | 17 ms | 18 ms | 36 ms | 103 ms | not run |
+| A100, fp64 | H, C, N, O | 1,536 | 0.33 ms | 0.50 ms | 0.56 ms | 1.6 ms | 63 ms |
+| A100, fp64 | H, C, N, O | 107,811 | 13 ms | 16 ms | 33 ms | 109 ms | not run |
+| 16 Ice Lake threads | Cu | 1,372 | 3.1 ms | 3.9 ms | 23 ms | 38 ms | 58 ms |
+| 16 Ice Lake threads | Cu | 256,000 | 324 ms | 355 ms | 4,021 ms | 7,266 ms | not run |
+| 16 Ice Lake threads | NaCl | 4,096 | 14 ms | 27 ms | 34 ms | 59 ms | 246 ms |
+| 16 Ice Lake threads | H, C, N, O | 1,536 | 8.2 ms | 15 ms | 29 ms | 55 ms | 251 ms |
+| 16 Ice Lake threads | H, C, N, O | 107,811 | 467 ms | 776 ms | 2,062 ms | 3,965 ms | not run |
 
-**No crossover below about 10^5 atoms.** TurboMACE's native real-space D3 is faster than this torch implementation
-over 10^3 to 10^5 atoms on both devices: with the graph build excluded, FourierD3 on the A100 takes 33 ms at 32,000
-atoms against 21 ms (31.7 Å), and about 56 ms at 108,000 atoms against about 70 ms extrapolated from the cubic
-growth of the real-space cost, so the two meet near 10^5 atoms; with the graph build included FourierD3 stays
-slower. Its cost grows linearly, real-space D3 with the cube of the cutoff, so it pays off for denser cutoffs than
-31.7 Å, for much larger cells, or for a faster implementation (the graph build is NumPy, and the structure factors are
-unfused torch operations). Energies agree between CPU and CUDA to rounding.
+From about 10^3 atoms up, native FourierD3 is faster than real-space D3 at both cutoffs on both devices, for every
+system measured (also water and the sizes in between). The margin is smallest on the A100 against the 15 Å cutoff
+just after the mesh grows (NaCl at 4,096 atoms on a 64³ mesh: 0.50 against 0.66 ms, and a tie at 0.67 ms when the
+cell changes every call); it is 2-4x at 10^5 atoms on the A100 and 4-11x on the CPU. The cost is linear in the
+atoms at a fixed mesh and grows with the number of elements (one set of mesh channels per element). These are
+FourierD3's own numbers (the modified coordination function and no cutoff), not the finite-cutoff D3 values.
+Energies agree between CPU and CUDA to rounding.
 ## Total charge for D4
 
 D4's charge model needs each system's total charge. With `charge=None`:

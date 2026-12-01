@@ -9,7 +9,11 @@ Unreleased updates:
   (cuFFT) kernels: cell-list coordination numbers, B-spline spreading, the reciprocal sum with the transform tabulated
   per cell, gather, and analytic forces and strain derivative. They match the torch `FourierD3` (still the default of
   its `compute`) within the exact-mode accuracy targets. Real-space `Dispersion` stays the default everywhere, and
-  default paths are unchanged. CUDA builds now link cuFFT. `TM_FD3_PROFILE=1` times the CUDA stages.
+  default paths are unchanged. CUDA builds now link cuFFT. `TM_FD3_PROFILE=1` times the CUDA stages. Energy, forces
+  and stress per call against real-space D3 with a reused neighbour list (15 Å / 31.7 Å): A100 fp64, Cu 1,372 atoms
+  0.26 ms against 0.46 / 1.1 ms and 256,000 atoms 16 ms against 63 / 189 ms; 16 Ice Lake threads, Cu 256,000 atoms
+  324 ms against 4.0 / 7.3 s. Native is faster at every size from 10^3 atoms in the four systems measured, narrowest
+  on the A100 against 15 Å (NaCl 4,096 atoms: 0.50 against 0.66 ms).
 - LAMMPS on the CPU (#513): the ghost atoms that are periodic images of a rank's own atoms are folded onto their
   owners (the bond keeps its vector as a shift, refreshed every step), so one rank runs the bare engine's periodic
   structure with no ghost rows and no halo, and several ranks keep only the other ranks' ghosts as rows. On an Ice
