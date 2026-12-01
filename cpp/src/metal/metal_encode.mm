@@ -425,15 +425,33 @@ struct MEdgeSum : MOp {
     E.run_1d(E.pso("k_edge_sum"), E.NA * 32, L(E.NA), L(R->host.n_out), L(col), R->table, E.g.row_ptr,
              R->loc_idx, R->loc_t, R->loc_ih, go, E.val(out).data, E.val(E.r_id).grad, I(bwd));
   }
-  void forward(Eng& E) override { run(E, false); }
-  void backward(Eng& E) override { run(E, true); }
+  void forward(Eng& E) override;  // after MNodeDiv (its consumer may do this forward)
+  bool bwd_done = false;  // set by the consuming node_div when it did this backward (fused, this call only)
+  void backward(Eng& E) override {
+    if (bwd_done) {
+      bwd_done = false;
+      return;
+    }
+    run(E, true);
+  }
 };
 
+// node_div (#23 density blocks). TM_NODE_DIV=0: the scalar kernels with the block table in a buffer; 1: the
+// vectorised kernels (#497, as the CUDA engine's); 2 or unset (the default): also rho's edge_sum forward and
+// backward fused into this op's when rho has no other reader and there is no halo.
 struct MNodeDiv : MOp {
   float a, b;
   MBuf<int32_t> boff, bw;
   int nb = 0;
+  NdBlocksDev vb{};  // vb.nb = 0: the scalar kernels (TM_NODE_DIV=0, more than kMax blocks, or a width not a multiple of 4)
   explicit MNodeDiv(const Params& p) : a(float(p.f("a"))), b(float(p.f("b"))) {}
+  static int mode() {
+    static const int m = [] {
+      const char* v = std::getenv("TM_NODE_DIV");
+      return v && std::string(v) == "0" ? 0 : v && std::string(v) == "1" ? 1 : 2;
+    }();
+    return m;
+  }
   void declare(Eng& E) override {
     E.val(out).kind = Kind::NodeFeat;
     E.val(out).ir = E.val(in[0]).ir;
@@ -446,19 +464,82 @@ struct MNodeDiv : MOp {
     nb = int(o.size());
     boff.upload(o);
     bw.upload(w);
+    vb = NdBlocksDev{};
+    bool ok = mode() > 0 && nb <= NdBlocksDev::kMax;
+    for (int k = 0; ok && k < nb; ++k) ok = o[size_t(k)] % 4 == 0 && w[size_t(k)] % 4 == 0;
+    if (ok) {
+      vb.nb = nb;
+      for (int k = 0; k < nb; ++k) {
+        vb.off[k] = o[size_t(k)] / 4;
+        vb.w[k] = w[size_t(k)] / 4;
+      }
+    }
+  }
+  template <class T>
+  static bool al(const MBuf<T>& m) { return m.off % 16 == 0; }
+  // rho's producer when its forward and backward can run inside this op's: TM_NODE_DIV unset or 2, the vectorised
+  // kernels, rho made by an edge_sum and read by no other op, and no halo (whose rows per op and exchanges assume
+  // the ops run separately)
+  MEdgeSum* fused_edge_sum(Eng& E) {
+    if (mode() != 2 || !vb.nb || E.halo.on || !al(E.val(in[0]).data) || !al(E.val(out).data)) return nullptr;
+    MEdgeSum* es = nullptr;
+    int uses = 0;
+    for (auto& op : E.ops) {
+      if (op->out == in[1]) es = dynamic_cast<MEdgeSum*>(op.get());
+      for (int v : op->in) uses += v == in[1];
+    }
+    return uses == 1 ? es : nullptr;
   }
   void forward(Eng& E) override {
-    E.run_groups(E.pso("k_node_div"), E.NA, 128, 0, L(E.g.N), I(nb), boff, bw, a, b, E.val(in[1]).data,
-                 E.val(in[0]).data, E.val(out).data);
+    if (!E.g.N) return;
+    const MValue& X = E.val(in[0]);
+    MValue& Y = E.val(out);
+    if (vb.nb && al(X.data) && al(Y.data)) {
+      if (MEdgeSum* es = fused_edge_sum(E)) {
+        MRadial* R = radial_of(E, es->in[0]);
+        E.run_groups(E.pso("k_node_div_es_v"), E.NA, 128, 0, L(E.g.N), vb, a, b, E.val(in[1]).data, X.data, Y.data,
+                     L(R->host.n_out), L(es->col), R->table, E.g.row_ptr, R->loc_idx, R->loc_t);
+        return;
+      }
+      E.run_groups(E.pso("k_node_div_v"), E.NA, 128, 0, L(E.g.N), vb, a, b, E.val(in[1]).data, X.data, Y.data);
+      return;
+    }
+    E.run_groups(E.pso("k_node_div"), E.NA, 128, 0, L(E.g.N), I(nb), boff, bw, a, b, E.val(in[1]).data, X.data,
+                 Y.data);
   }
   void backward(Eng& E) override {
+    if (!E.g.N) return;
     MValue& X = E.val(in[0]);
     MValue& Rho = E.val(in[1]);
-    E.run_groups(E.pso("k_node_div_bwd"), E.NA, 128, 0, L(E.g.N), I(nb), boff, bw, a, b, Rho.data,
-                 E.val(out).data, E.val(out).grad, X.needs_grad ? X.grad : E.none_f(), Rho.needs_grad ? Rho.grad : E.none_f(),
-                 I(X.needs_grad), I(Rho.needs_grad));
+    MValue& Y = E.val(out);
+    if (vb.nb && al(Y.data) && al(Y.grad) && (!X.needs_grad || al(X.grad))) {
+      MEdgeSum* es = Rho.needs_grad ? fused_edge_sum(E) : nullptr;
+      if (es) {
+        MRadial* R = radial_of(E, es->in[0]);
+        E.run_groups(E.pso("k_node_div_bwd_v"), E.NA, 128, 0, L(E.g.N), vb, a, b, Rho.data, Y.data, Y.grad,
+                     X.needs_grad ? X.grad : E.none_f(), Rho.grad, I(X.needs_grad), I(1), I(1), L(R->host.n_out),
+                     L(es->col), R->table, E.g.row_ptr, R->loc_idx, R->loc_t, R->loc_ih, E.val(E.r_id).grad);
+        es->bwd_done = true;
+        return;
+      }
+      E.run_groups(E.pso("k_node_div_bwd_v"), E.NA, 128, 0, L(E.g.N), vb, a, b, Rho.data, Y.data, Y.grad,
+                   X.needs_grad ? X.grad : E.none_f(), Rho.needs_grad ? Rho.grad : E.none_f(), I(X.needs_grad),
+                   I(Rho.needs_grad), I(0), L(0), L(0), E.none_f(), E.none, E.none, E.none_f(), E.none_f(),
+                   E.none_f());
+      return;
+    }
+    E.run_groups(E.pso("k_node_div_bwd"), E.NA, 128, 0, L(E.g.N), I(nb), boff, bw, a, b, Rho.data, Y.data, Y.grad,
+                 X.needs_grad ? X.grad : E.none_f(), Rho.needs_grad ? Rho.grad : E.none_f(), I(X.needs_grad),
+                 I(Rho.needs_grad));
   }
 };
+
+void MEdgeSum::forward(Eng& E) {
+  bwd_done = false;
+  for (auto& op : E.ops)  // the consuming node_div computes rho itself (TM_NODE_DIV=2)
+    if (auto* nd = dynamic_cast<MNodeDiv*>(op.get()); nd && nd->in[1] == out && nd->fused_edge_sum(E) == this) return;
+  run(E, false);
+}
 
 struct MZbl : MOp {
   ZblDev z{};
