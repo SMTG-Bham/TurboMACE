@@ -19,7 +19,7 @@ import time
 
 import numpy as np
 
-from bench.plan.common import TM, add_capacity_workload
+from bench.plan.common import TM, add_capacity_workload, affinity_cpus
 from bench.suite import _peak_rss_bytes, perovskite as _perovskite
 
 ROOT = str(TM)
@@ -230,7 +230,7 @@ def main():
     ap.add_argument("--dump", default="", help="save E/F/S of the first call to this npz (fidelity)")
     a = ap.parse_args()
     out = dict(package=a.package, atoms_requested=a.atoms, precision=a.precision, model=a.model,
-               affinity_cores=len(os.sched_getaffinity(0)), versions=versions())
+               affinity_cores=affinity_cpus(), versions=versions())
     t_start = time.perf_counter()
     try:
         notorch = a.package.startswith('sx')  # symmetrix runs without torch in the process (own CUDA/Kokkos context)

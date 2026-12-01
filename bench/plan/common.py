@@ -76,6 +76,14 @@ KEYS = ("row", "package", "model", "device", "precision", "structure", "spec", "
         "threads", "variant")
 
 
+def affinity_cpus() -> int:
+    """CPUs this process may run on: the affinity mask on Linux; os.cpu_count() where there is none (macOS)."""
+    try:
+        return len(os.sched_getaffinity(0))
+    except AttributeError:
+        return os.cpu_count() or 1
+
+
 class Unsupported(Exception):
     pass
 
@@ -181,7 +189,7 @@ def provenance(pkg):
 
     p = {"git_rev": sh(f"git -C {ROOT} rev-parse --short HEAD"), "node": socket.gethostname(),
          "python": platform.python_version(), "torch": torch.__version__, "cuda": torch.version.cuda,
-         "affinity_cpus": len(os.sched_getaffinity(0)), "omp_num_threads": os.environ.get("OMP_NUM_THREADS"),
+         "affinity_cpus": affinity_cpus(), "omp_num_threads": os.environ.get("OMP_NUM_THREADS"),
          "cuda_visible_devices": os.environ.get("CUDA_VISIBLE_DEVICES")}
     if torch.cuda.is_available():
         p["gpu"] = torch.cuda.get_device_name(0)
@@ -602,7 +610,7 @@ def worker(case):
 
     rec = {k: case[k] for k in KEYS if k in case}
     rec.update(status="ok", reason="", metric=None, samples=0, fidelity=None)
-    print("affinity cpus:", len(os.sched_getaffinity(0)), flush=True)
+    print("affinity cpus:", affinity_cpus(), flush=True)
     try:
         resolve(case["model"])
         t0 = time.perf_counter()

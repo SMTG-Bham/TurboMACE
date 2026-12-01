@@ -242,7 +242,8 @@ FEATURES = (
         hip=_c("no", "`device` takes cuda, metal, cpu or auto",
                _src("lammps/pair_turbomace.cpp", "device must be cuda, metal, cpu or auto")),
         metal=_c("partial", "fp32; any number of MPI ranks, the layer features exchanged through host memory (#513); "
-                         "polar models as on the CPU (#554; not run on a Mac in the tests)"))),
+                         "polar models as on the CPU (#554; tested on an M1 Max in periodic, slab and open boxes, "
+                         "with and without a field)"))),
     dict(id="lammps_inputs", group="frontends",
          label="LAMMPS with per-atom virials, dispersion or per-atom input features", cells=dict(
              cpu=_c("partial", "per-atom virials (`compute stress/atom`) work; per-atom input features raise (fix a "
