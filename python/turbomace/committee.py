@@ -58,6 +58,8 @@ class Committee:
             raise NotImplementedError("a Committee runs on CPU and CUDA models")
         if any(getattr(m, "is_polar", False) for m in self.models):
             raise NotImplementedError("a Committee of polar models is not supported")
+        if any(getattr(m, "is_les", False) for m in self.models):
+            raise NotImplementedError("a Committee of MACELES models is not supported yet (#544)")
         if max_force_dev is not None:
             max_force_dev = float(max_force_dev)
             if not (np.isfinite(max_force_dev) and max_force_dev > 0):

@@ -484,6 +484,9 @@ void* tm_load_program(const char* path, const char* head, int fp32, int device, 
     s->field_model = L.field_model;
     if (L.field_model && (device >= 0 || device == TM_LOAD_METAL))
       throw std::invalid_argument("MACEField models run on the CPU only so far (device cpu)");
+    if (L.les)
+      throw std::invalid_argument("MACELES models (latent Ewald summation, #544) do not run in LAMMPS yet: use the "
+                                  "Python interfaces (ASE calculator, MD and relaxation drivers) on CPU or CUDA");
     if (device == TM_LOAD_METAL) {
 #ifdef TURBOMACE_METAL
       if (!fp32)

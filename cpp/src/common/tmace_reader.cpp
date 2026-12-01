@@ -953,6 +953,11 @@ Lowered lower_parsed(const J& prog, const TensorLookup& lookup, bool fuse) {
         flatten(a.at(key), v, shape, 0);
         B.F(key, v);
       }
+    } else if (k == "lr_les") {
+      // MACELES latent Ewald summation (#544): the constants of the model's Les module; output_scale is in the
+      // program's linear les_q already
+      L.les = true;
+      for (const char* key : {"sigma", "dl", "coulomb"}) B.f1(key, a.at(key).d());
     } else if (k == "energy") {
       if (a.has("n_heads")) {
         // several heads in one program (#516): inputs are each head's terms (n_scaled scaled, then the unscaled ones)
