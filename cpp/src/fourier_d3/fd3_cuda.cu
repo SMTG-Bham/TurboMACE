@@ -65,6 +65,12 @@ inline unsigned blocks_for(long long n) { return static_cast<unsigned>(std::max<
 
 __device__ inline int floor_div(int a, int b) { return static_cast<int>(floor(double(a) / b)); }
 
+// fixed-order warp reduction: lane 0 receives the sum
+__device__ inline double warp_sum(double v) {
+  for (int o = 16; o > 0; o >>= 1) v += __shfl_down_sync(0xffffffffu, v, o);
+  return v;
+}
+
 // ------------------------------------------------------------------------------------------------ positions, bins
 __global__ void k_wrap(Geometry g, long long n, const double* __restrict__ positions, const int* __restrict__ idx,
                        double* __restrict__ pos, double* __restrict__ frac, int* __restrict__ image,
@@ -109,8 +115,9 @@ struct Bins {
   const double* pos;
 };
 
+// The neighbours of atom i, lanes `lane`, `lane + stride`, ... of each bin's atoms (one warp per atom: stride 32).
 template <class F>
-__device__ inline void neighbors(const Geometry& g, const Bins& b, long long i, F&& f) {
+__device__ inline void neighbors(const Geometry& g, const Bins& b, long long i, int lane, int stride, F&& f) {
   const int bi = b.bin_of[i];
   const int nb1 = g.nb[1], nb2 = g.nb[2], nb0 = g.nb[0];
   const int b0 = bi / (nb1 * nb2), b1 = (bi / nb2) % nb1, b2 = bi % nb2;
@@ -123,7 +130,7 @@ __device__ inline void neighbors(const Geometry& g, const Bins& b, long long i, 
       for (int o2 = -g.range[2]; o2 <= g.range[2]; ++o2) {
         const int q2 = b2 + o2, s2 = floor_div(q2, nb2), c2 = q2 - s2 * nb2;
         const int bin = (c0 * nb1 + c1) * nb2 + c2;
-        for (int k = b.start[bin]; k < b.start[bin + 1]; ++k) {
+        for (int k = b.start[bin] + lane; k < b.start[bin + 1]; k += stride) {
           const int j = b.list[k];
           const int T0 = s0 - b.image[3 * j] + ni0, T1 = s1 - b.image[3 * j + 1] + ni1,
                     T2 = s2 - b.image[3 * j + 2] + ni2;
@@ -144,19 +151,24 @@ __device__ inline void neighbors(const Geometry& g, const Bins& b, long long i, 
 __global__ void k_cn_forward(Geometry g, Bins b, long long n, const int* __restrict__ species,
                              const double* __restrict__ rcov, double* __restrict__ theta,
                              unsigned long long* __restrict__ edges) {
-  const long long i = blockIdx.x * (long long)blockDim.x + threadIdx.x;
-  if (i >= n) return;
+  const long long i = (blockIdx.x * (long long)blockDim.x + threadIdx.x) / 32;  // one warp per atom
+  const int lane = threadIdx.x & 31;
+  if (i >= n) return;  // the whole warp
   const int x = species[i];
   double sum = 0.0;
   unsigned long long count = 0;
-  neighbors(g, b, i, [&](int j, const double*, double r) {
+  neighbors(g, b, i, lane, 32, [&](int j, const double*, double r) {
     double f, df;
     counting(r / kBohr, rcov[x] + rcov[species[j]], g.rcut_b, &f, &df);
     sum += f;
     ++count;
   });
-  theta[i] = sum;
-  atomicAdd(edges, count);
+  sum = warp_sum(sum);
+  for (int o = 16; o > 0; o >>= 1) count += __shfl_down_sync(0xffffffffu, count, o);
+  if (lane == 0) {
+    theta[i] = sum;
+    atomicAdd(edges, count);
+  }
 }
 
 // ------------------------------------------------------------------------------------------------ rank factors
@@ -368,7 +380,8 @@ __global__ void k_gather(Geometry g, long long n, const int* __restrict__ specie
                          const double* __restrict__ sw, const double* __restrict__ sdw, double* __restrict__ gtheta,
                          double* __restrict__ dpos, const int* __restrict__ idx, double* __restrict__ node_energy,
                          bool accumulate) {
-  const long long i = blockIdx.x * (long long)blockDim.x + threadIdx.x;
+  const long long i = (blockIdx.x * (long long)blockDim.x + threadIdx.x) / 32;  // one warp per atom
+  const int lane = threadIdx.x & 31;
   if (i >= n) return;
   const int o = g.order, K0 = g.mesh[0], K1 = g.mesh[1], K2 = g.mesh[2], R = g.rank;
   const int x = species[i];
@@ -385,23 +398,26 @@ __global__ void k_gather(Geometry g, long long n, const int* __restrict__ specie
   for (int l = 0; l < R; ++l) {
     const double* p_l = pot + std::size_t(x * R + l) * M;
     double p = 0.0, g0 = 0.0, g1 = 0.0, g2 = 0.0;
-    for (int k0 = 0; k0 < o; ++k0) {
+    for (int t = lane; t < o * o; t += 32) {  // the lanes share the (k0, k1) rows of the stencil
+      const int k0 = t / o, k1 = t % o;
       const std::size_t i0 = static_cast<std::size_t>(positive_mod(bs[0] - k0, K0));
-      for (int k1 = 0; k1 < o; ++k1) {
-        const std::size_t i1 = static_cast<std::size_t>(positive_mod(bs[1] - k1, K1));
-        const double* row = p_l + (i0 * K1 + i1) * K2;
-        double r = 0.0, rd = 0.0;
-        for (int k2 = 0; k2 < o; ++k2) {
-          const double value = row[i2s[k2]];
-          r += w2[k2] * value;
-          rd += d2[k2] * value;
-        }
-        p += (w0[k0] * w1[k1]) * r;
-        g0 += (d0[k0] * w1[k1]) * r;
-        g1 += (w0[k0] * d1[k1]) * r;
-        g2 += (w0[k0] * w1[k1]) * rd;
+      const std::size_t i1 = static_cast<std::size_t>(positive_mod(bs[1] - k1, K1));
+      const double* row = p_l + (i0 * K1 + i1) * K2;
+      double r = 0.0, rd = 0.0;
+      for (int k2 = 0; k2 < o; ++k2) {
+        const double value = row[i2s[k2]];
+        r += w2[k2] * value;
+        rd += d2[k2] * value;
       }
+      p += (w0[k0] * w1[k1]) * r;
+      g0 += (d0[k0] * w1[k1]) * r;
+      g1 += (w0[k0] * d1[k1]) * r;
+      g2 += (w0[k0] * w1[k1]) * rd;
     }
+    p = warp_sum(p);
+    g0 = warp_sum(g0);
+    g1 = warp_sum(g1);
+    g2 = warp_sum(g2);
     const double c = coef[i * R + l];
     du[0] += c * g0;
     du[1] += c * g1;
@@ -409,6 +425,7 @@ __global__ void k_gather(Geometry g, long long n, const int* __restrict__ specie
     half += c * p;
     gt += dcoef[i * R + l] * (p + lam[l] * c * phi0[x]);
   }
+  if (lane != 0) return;  // lane 0 holds the sums
   gtheta[i] = gt;
   for (int c = 0; c < 3; ++c)
     dpos[3 * i + c] = du[0] * K0 * g.inv[c * 3 + 0] + du[1] * K1 * g.inv[c * 3 + 1] + du[2] * K2 * g.inv[c * 3 + 2];
@@ -423,12 +440,13 @@ __global__ void k_cn_backward(Geometry g, Bins b, long long n, const int* __rest
                               const double* __restrict__ rcov, const double* __restrict__ gtheta,
                               const double* __restrict__ dpos, double* __restrict__ wvir, const int* __restrict__ idx,
                               double* __restrict__ forces, bool accumulate) {
-  const long long i = blockIdx.x * (long long)blockDim.x + threadIdx.x;
+  const long long i = (blockIdx.x * (long long)blockDim.x + threadIdx.x) / 32;  // one warp per atom
+  const int lane = threadIdx.x & 31;
   if (i >= n) return;
   const int x = species[i];
   const double gi = gtheta[i];
   double f[3] = {0, 0, 0}, w[6] = {0, 0, 0, 0, 0, 0};
-  neighbors(g, b, i, [&](int j, const double* d, double r) {
+  neighbors(g, b, i, lane, 32, [&](int j, const double* d, double r) {
     double v, dv;
     counting(r / kBohr, rcov[x] + rcov[species[j]], g.rcut_b, &v, &dv);
     if (dv == 0.0) return;
@@ -445,6 +463,10 @@ __global__ void k_cn_backward(Geometry g, Bins b, long long n, const int* __rest
       w[5] += own * d[0] * d[1];
     }
   });
+  for (int c = 0; c < 3; ++c) f[c] = warp_sum(f[c]);
+  if (wvir)
+    for (int c = 0; c < 6; ++c) w[c] = warp_sum(w[c]);
+  if (lane != 0) return;
   if (wvir)
     for (int c = 0; c < 6; ++c) wvir[6 * i + c] = w[c];
   if (forces) {
@@ -703,7 +725,7 @@ void CudaFourierD3Context::compute_ptr(std::uintptr_t positions, const double* c
   const Bins bins{s.bin_start.ptr, s.value_sorted.ptr, s.key.ptr, s.image.ptr, s.pos.ptr};
   check(cudaMemsetAsync(s.grid.ptr, 0, M * channels * sizeof(double), stream), "memset");
   if (n > 0) {
-    k_cn_forward<<<blocks_for(n), kThreads, 0, stream>>>(g, bins, n, s.d_species.ptr, s.d_rcov.ptr, s.theta.ptr,
+    k_cn_forward<<<blocks_for(32 * n), kThreads, 0, stream>>>(g, bins, n, s.d_species.ptr, s.d_rcov.ptr, s.theta.ptr,
                                                          s.edges.ptr);
   }
   mark(1);  // bins and coordination numbers
@@ -739,10 +761,10 @@ void CudaFourierD3Context::compute_ptr(std::uintptr_t positions, const double* c
   mark(6);
   double* ne = reinterpret_cast<double*>(node_energy);
   if (n > 0) {
-    k_gather<<<blocks_for(n), kThreads, 0, stream>>>(g, n, s.d_species.ptr, s.grid.ptr, M, s.coef.ptr, s.dcoef.ptr,
+    k_gather<<<blocks_for(32 * n), kThreads, 0, stream>>>(g, n, s.d_species.ptr, s.grid.ptr, M, s.coef.ptr, s.dcoef.ptr,
                                                      s.d_lam.ptr, s.d_phi0.ptr, s.eself.ptr, s.base.ptr, s.sw.ptr,
                                                      s.sdw.ptr, s.gtheta.ptr, s.dpos.ptr, idx, ne, accumulate);
-    k_cn_backward<<<blocks_for(n), kThreads, 0, stream>>>(g, bins, n, s.d_species.ptr, s.d_rcov.ptr, s.gtheta.ptr,
+    k_cn_backward<<<blocks_for(32 * n), kThreads, 0, stream>>>(g, bins, n, s.d_species.ptr, s.d_rcov.ptr, s.gtheta.ptr,
                                                           s.dpos.ptr, need_virial ? s.wvir.ptr : nullptr, idx,
                                                           reinterpret_cast<double*>(forces), accumulate);
   }

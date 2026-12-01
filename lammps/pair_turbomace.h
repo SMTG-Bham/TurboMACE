@@ -107,6 +107,7 @@ class PairTurboMACE : public Pair {
   std::vector<int32_t> fd3_z;      // their atomic numbers
   void compute_fourier_d3(int eflag, int vflag);
   void parse_fourier_d3(int narg, char **arg, int &i);
+};
 
 }    // namespace LAMMPS_NS
 
