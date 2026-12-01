@@ -11,6 +11,11 @@ Unreleased updates:
   1e-10 eV/atom in energy and 1e-9 eV/A in forces on the test cells and the pinned `les` rows. Slabs raise `ValueError`;
   Metal, HIP, torch-sim, PIMD, committees, domains and LAMMPS refuse MACELES models by name; particle-mesh Ewald for
   large cells is not implemented yet.
+- `turbomace bench engine MODEL.tmace --reference CHECKPOINT --check` runs the mace-torch parity check as an opt-in and
+  skips it with the reason (exit status 0) when mace-torch, torch or ASE cannot be imported. The CUDA wheel
+  architecture list is `80-real;86-real;89-real;90` (one wheel, sm_80 and newer; V100 and T4 are not supported),
+  and PyPI publishing stays on hold (#556).
+
 - LAMMPS on the CPU (#513): the ghost atoms that are periodic images of a rank's own atoms are folded onto their
   owners (the bond keeps its vector as a shift, refreshed every step), so one rank runs the bare engine's periodic
   structure with no ghost rows and no halo, and several ranks keep only the other ranks' ghosts as rows. On an Ice

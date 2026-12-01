@@ -247,8 +247,12 @@ def _check_bench_result(result, natoms):
         raise SystemExit(f"benchmark {exc}") from exc
 
 
-def _bench_parity(checkpoint, atoms, tm, result, precision):
-    """Check the timed outputs against the matching checkpoint, once and outside the timed regions."""
+def _bench_parity(checkpoint, atoms, tm, result, precision, skip_if_unavailable=False):
+    """Check the timed outputs against the matching checkpoint, once and outside the timed regions.
+
+    With ``skip_if_unavailable`` (``--check``) a missing mace-torch, torch or ASE returns ``{"skipped": reason}``
+    instead of stopping the benchmark.
+    """
     import numpy as np
 
     # Some optional dependencies print their startup banners to stdout, including during model loading.
@@ -258,6 +262,8 @@ def _bench_parity(checkpoint, atoms, tm, result, precision):
             from ase import Atoms
             from mace.calculators import MACECalculator
         except ImportError as exc:
+            if skip_if_unavailable:
+                return {"skipped": f"mace-torch, torch and ase must be importable for the parity check ({exc})"}
             raise SystemExit(f"--reference requires the TurboMACE export and ase extras ({exc})") from exc
         reference = torch.load(checkpoint, map_location="cpu", weights_only=False)
         head = tm.head
@@ -282,7 +288,7 @@ def _bench_parity(checkpoint, atoms, tm, result, precision):
 
 
 def run_bench(model: str, cells: int, device: str, precision: str, repeats: int,
-              reference: Optional[str] = None, head: Optional[str] = None) -> Dict[str, Any]:
+              reference: Optional[str] = None, head: Optional[str] = None, check: bool = False) -> Dict[str, Any]:
     import numpy as np
 
     from turbomace import load
@@ -329,7 +335,11 @@ def run_bench(model: str, cells: int, device: str, precision: str, repeats: int,
         "neighbour_list_ms": 1e3 * float(np.median(t_nl)), "energy": float(np.sum(res["energy"])), "repeats": len(times),
     }
     if reference is not None:
-        report["parity"] = _bench_parity(reference, at, tm, res, precision)
+        parity = _bench_parity(reference, at, tm, res, precision, skip_if_unavailable=check)
+        if "skipped" in parity:
+            report["parity_skipped"] = parity["skipped"]
+        else:
+            report["parity"] = parity
     return report
 
 
@@ -392,15 +402,22 @@ def engine_main(argv: List[str]) -> int:
     b.add_argument("--head", help="evaluate this named head of the exported model")
     b.add_argument("--reference", metavar="CHECKPOINT", help="check energy, forces and stress against the trusted local "
                    "mace-torch checkpoint used to export MODEL, in fp64 on CPU")
+    b.add_argument("--check", action="store_true", help="opt-in mace-torch parity check (needs --reference): when "
+                   "mace-torch, torch or ase cannot be imported the check is skipped with the reason and the exit "
+                   "status stays 0, where --reference alone stops with an error")
     b.add_argument("--json", action="store_true")
     a = b.parse_args(argv)
-    res = run_bench(a.model, a.cells, a.device, a.precision, a.repeats, a.reference, a.head)
+    if a.check and a.reference is None:
+        b.error("--check compares with a mace-torch checkpoint: add --reference CHECKPOINT")
+    res = run_bench(a.model, a.cells, a.device, a.precision, a.repeats, a.reference, a.head, a.check)
     if a.json:
         print(json.dumps(res, indent=2))
     else:
         print(f"{res['case']}: {res['atoms']} atoms, {res['edges']} edges, {res['device']} {res['precision']}: "
               f"engine {res['engine_ms']:.2f} ms per call (best {res['engine_ms_min']:.2f}), neighbour list "
               f"{res['neighbour_list_ms']:.2f} ms, median of {res['repeats']}")
+        if "parity_skipped" in res:
+            print(f"mace-torch parity check skipped: {res['parity_skipped']}")
         if "parity" in res:
             check = res["parity"]
             print(f"mace-torch CPU fp64 parity {'passed' if check['ok'] else 'FAILED'} (head {check['head']})")
