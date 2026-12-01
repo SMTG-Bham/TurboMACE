@@ -1,4 +1,0 @@
-104 walkers, 8 replicas per centre, frames (104, 1601, 4)
-until   1200 fs: all 8 replicas 5.26; 2-replica subsets 5.51, 5.73, 4.82, 4.93
-until   1600 fs: all 8 replicas 5.17; 2-replica subsets 4.89, 5.84, 4.97, 5.00
-until   4000 fs: all 8 replicas 5.48; 2-replica subsets 5.37, 5.43, 5.61, 5.53

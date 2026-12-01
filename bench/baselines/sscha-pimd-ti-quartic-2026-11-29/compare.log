@@ -1,2 +1,0 @@
-T=300 K q=0.1: exact -1.10496  classical -1.13356  Gaussian-variational -1.10495 (+0.00 meV)  SSCHA -1.10495 +- 0.00002 [5 it, 0 s]  pimd+TI -1.10491 +- 0.00014 [109 s]; classical part -1.13357 +- 0.00001, quantum excess 0.02866 +- 0.00014 (exact 0.02860)
-T=300 K q=1: exact -1.10112  classical -1.13224  Gaussian-variational -1.10103 (+0.09 meV)  SSCHA -1.10097 +- 0.00018 [6 it, 0 s]  pimd+TI -1.10110 +- 0.00018 [108 s]; classical part -1.13231 +- 0.00006, quantum excess 0.03120 +- 0.00017 (exact 0.03111)

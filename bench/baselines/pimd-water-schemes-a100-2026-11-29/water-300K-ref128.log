@@ -1,6 +1,0 @@
-P=  16 trotter: V-Vref  -27.90 +- 1.14, K-Kref  -28.04 +- 0.36 meV/molecule; RDF error O-H 0.026, H-H 0.013; 17.3 ms/step
-P=  16 eco    : V-Vref   -7.92 +- 1.21, K-Kref   -7.39 +- 0.34 meV/molecule; RDF error O-H 0.011, H-H 0.016; 17.5 ms/step, fit rms 1.9e-02 (stall)
-P=  16 suzuki-chin: V-Vref   -2.80 +- 1.16, K-Kref   -4.01 +- 0.36 meV/molecule; RDF error O-H 0.035, H-H 0.033; 32.9 ms/step
-P=  32 trotter: V-Vref   -5.01 +- 1.29, K-Kref   -8.01 +- 0.34 meV/molecule; RDF error O-H 0.014, H-H 0.026; 33.8 ms/step
-P=  32 eco    : V-Vref   -0.14 +- 1.24, K-Kref   -0.68 +- 0.33 meV/molecule; RDF error O-H 0.016, H-H 0.018; 34.4 ms/step, fit rms 2.4e-04 (stall)
-P=  32 suzuki-chin: V-Vref   -1.16 +- 1.22, K-Kref   +0.15 +- 0.35 meV/molecule; RDF error O-H 0.016, H-H 0.016; 65.2 ms/step
