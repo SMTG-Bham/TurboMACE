@@ -2,6 +2,11 @@
 
 Unreleased updates:
 
+- Polar models in LAMMPS on Metal (#554, which added the path without a Mac to run it): `pair_style turbomace ...
+  device metal` with MACE-POLAR models now runs in the tests, in periodic, slab and open boxes with and without
+  `efield`, on one rank (M1 Max). Against `turbomace.compute` on Metal, energies, per-atom energies, forces and the
+  periodic pressure agree within 4x the fp32 error of Metal and the CPU engine against the CPU in fp64 (the synthetic
+  polar model's energies reach 3.6e3 eV/atom, where that error is 1e-6 to 1e-5 relative). No code change was needed.
 - Metal: `node_div` (density blocks, MACE-MPA-0 and OMAT-0) as on CUDA (#497): float4 kernels with the block table as
   a kernel argument (`TM_NODE_DIV=1`), and by default rho's `edge_sum` forward and backward fused into `node_div`'s
   when rho has no other reader and there is no halo (4 fewer dispatches per call on the two-layer test model).
