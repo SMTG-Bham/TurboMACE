@@ -96,6 +96,9 @@ def _polar_inputs(tm, at):
     them (#427), or ``None`` for other models. A ``DistributedAtoms`` input (``at`` ``None``) has the defaults, charge 0
     and spin 1. An external field is refused: its energy depends on the positions relative to the structure's
     barycentre, which the ranks see wrapped differently."""
+    if getattr(tm, "is_les", False):
+        raise NotImplementedError("domains= does not run MACELES models yet: the latent Ewald op has no all-reduce "
+                                  "over the ranks (#544)")
     if not getattr(tm, "is_polar", False):
         return None
     if at is None:

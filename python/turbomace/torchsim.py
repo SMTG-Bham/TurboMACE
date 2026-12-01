@@ -187,6 +187,9 @@ class TorchSimModel(ModelInterface):
         if self.per_atom_stresses:
             self.tm._check_atom_virial()  # HIP, polar models and dispersion raise here, not at the first step
         self._polar = bool(getattr(self.tm, "is_polar", False))
+        if getattr(self.tm, "is_les", False):
+            raise NotImplementedError("TorchSimModel does not run MACELES models yet (#544): use the ASE calculator or "
+                                      "turbomace.md / turbomace.relax")
         self._memory_scales_with = "n_atoms_x_density"
         check_skin(skin)
         self._auto_skin = isinstance(skin, str)  # "auto": resolved from the atoms of each call

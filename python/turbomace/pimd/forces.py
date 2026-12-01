@@ -128,6 +128,8 @@ class BeadForces:
         self.walker_pbc = torch.as_tensor(state.pbc, device=dev)
         self.sys_rows = np.concatenate([[0], np.cumsum(np.tile(state.counts(), P))])
         self.polar = bool(getattr(tm, "is_polar", False))
+        if getattr(tm, "is_les", False):
+            raise NotImplementedError("path-integral MD does not run MACELES models yet (#544)")
         self.system_inputs = {}
         if self.polar:
             from ..polar import check_inputs
