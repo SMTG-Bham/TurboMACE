@@ -2,6 +2,12 @@
 
 Unreleased updates:
 
+- Alchemical mixing on the native CPU engine (#546): `turbomace.alchemical.Alchemical(model, atoms,
+  reference_element=..., candidates=...)` evaluates the compositional states of `AlchemicalReference` with a loaded
+  float64 CPU model, shared or per-site fractions, fraction updates on the prepared graph, and `dE_dlambda`. The
+  engine gains `set_alchemical_weights(node_w, edge_w)` and `alchemical_edge_grad(out)`: an edge weight scales the
+  edge's harmonics (so its messages), its learned densities and its ZBL term; a node weight its energy. Without
+  weights every path is unchanged (bit for bit). CUDA, fp32 and attention models are refused so far.
 - `turbomace bench engine MODEL.tmace --reference CHECKPOINT --check` runs the mace-torch parity check as an opt-in and
   skips it with the reason (exit status 0) when mace-torch, torch or ASE cannot be imported. The CUDA wheel
   architecture list is `80-real;86-real;89-real;90` (one wheel, sm_80 and newer; V100 and T4 are not supported),

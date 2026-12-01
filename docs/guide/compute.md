@@ -395,6 +395,27 @@ To reproduce, set `TM_OMAT_MODEL` to the released raw checkpoint and run
 `pytest tests/parity/test_alchemical.py -k trained_omat`. Set `TM_OMAT_TMACE` to reuse its existing
 export. [MACE-OMAT-0 checkpoint release](https://github.com/ACEsuit/mace-foundations/releases/tag/mace_omat_0)
 
+### On the native CPU engine
+
+`turbomace.alchemical.Alchemical` takes a loaded model instead of a program and evaluates the same states on the
+native CPU engine (#546), with the same inputs, outputs and fraction updates:
+
+```python
+import turbomace
+from turbomace.alchemical import Alchemical
+
+model = turbomace.load("model.tmace", radial="exact")  # CPU, float64
+scan = Alchemical(model, atoms, reference_element="Sr", candidates=["Sr", "Ba"])
+mixture = scan.compute([0.7, 0.3])
+```
+
+The engine takes a weight per node (its state's fraction in the energy sum) and per edge (the message, learned
+density and ZBL term of a mixed copy at an ordinary receiver) and returns the derivative of the energy with respect to
+each weight; `dE_dlambda` follows from those by the chain rule. With `radial="exact"` the results equal the reference
+executor's to rounding; the default spline radial functions give the spline accuracy. The model's engine is shared,
+and ordinary calls between scans are unaffected. CUDA, float32, dispersion corrections, attention blocks and
+long-range models are refused for now.
+
 ## A committee of models
 
 `turbomace.Committee` evaluates several models on the same structures (#547), for example a fine-tuned committee
