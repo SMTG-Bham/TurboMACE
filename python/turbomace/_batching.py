@@ -94,8 +94,9 @@ def _dispersion_inputs(tm, charges, cell, pbc, items, polar=None):
 
 
 def _polar_inputs(tm, structures):
-    """A polar model's per-structure charge, spin multiplicity and external field (``None`` otherwise)."""
-    if not getattr(tm, "is_polar", False):
+    """A polar model's per-structure charge, spin multiplicity and external field (``None`` otherwise). A MACELES
+    model (#544) takes them too (the defaults, which it ignores), so that its cells and periodic flags reach it."""
+    if not (getattr(tm, "is_polar", False) or getattr(tm, "is_les", False)):
         return None
     from .polar import inputs_from_atoms
 

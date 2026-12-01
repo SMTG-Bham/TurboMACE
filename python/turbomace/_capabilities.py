@@ -80,12 +80,13 @@ FEATURES = (
                  _src(_M, "MACEField models (#545) run on the CPU only so far"))
            for b in ("cuda", "hip", "metal")})),
     dict(id="maceles", group="model", label="MACELES models (latent Ewald long-range energy, monopole charges)", cells=dict(
-        cpu=_c("partial", "exported, and evaluated on the reference executor only (`turbomace.reference.compute_atoms`: "
-                          "energy, forces, stress, latent charges; float64, much slower than the engines); `load` raises "
-                          "`NotImplementedError` (#544)"),
-        **{b: _c("no", "no native latent Ewald op yet: `load` raises `NotImplementedError` (#544)",
-                 _src(_M, "MACELES programs run on the reference executor only"))
-           for b in ("cuda", "hip", "metal")})),
+        cpu=_c("yes", "native `lr_les` op (direct k-sum, erf pair sum for open structures): `compute`, the ASE calculator "
+                      "(`charges`), MD and relaxation; slabs raise; torch-sim, PIMD, committees, domains and LAMMPS "
+                      "not yet (#544)"),
+        cuda=_c("yes", "as on the CPU (#544)"),
+        **{b: _c("no", "`NotImplementedError` at load: the latent Ewald op has no kernels on this backend yet (#544)",
+                 _src(_M, "MACELES models (#544) run on the CPU and CUDA engines so far"))
+           for b in ("hip", "metal")})),
     dict(id="sum_model", group="model", label="Sum of independent potentials (compute, MD, relaxation)", cells=dict(
         cpu=_c("yes"), cuda=_c("yes", "single device"),
         hip=_c("no", "CPU and CUDA only", _src("python/turbomace/composition.py", "SumModel supports CPU and CUDA")),

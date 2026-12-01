@@ -2,6 +2,15 @@
 
 Unreleased updates:
 
+- MACELES models run on the CPU and CUDA engines (#544): `load` no longer raises. A native `lr_les` op evaluates the
+  latent Ewald energy of the per-atom charges (a direct sum over the reciprocal vectors of the inclusive sphere
+  `|k| <= 2 pi / dl` for a periodic structure, the erf pair sum for an open one, float64 in both precisions) and its
+  backward pass returns dE/dq into the charge readouts besides the position and strain derivatives. `compute` returns
+  `latent_charges`, `les_energy` and, with `node_energy=True`, `les_node_energy`; the ASE calculator returns the
+  latent charges as `charges`; MD and relaxation run these models. The engines match the reference evaluation to
+  1e-10 eV/atom in energy and 1e-9 eV/A in forces on the test cells and the pinned `les` rows. Slabs raise `ValueError`;
+  Metal, HIP, torch-sim, PIMD, committees, domains and LAMMPS refuse MACELES models by name; particle-mesh Ewald for
+  large cells is not implemented yet.
 - LAMMPS on the CPU (#513): the ghost atoms that are periodic images of a rank's own atoms are folded onto their
   owners (the bond keeps its vector as a shift, refreshed every step), so one rank runs the bare engine's periodic
   structure with no ghost rows and no halo, and several ranks keep only the other ranks' ghosts as rows. On an Ice
