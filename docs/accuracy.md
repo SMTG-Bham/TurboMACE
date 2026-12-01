@@ -137,6 +137,20 @@ largest absolute differences over both scans. Checkpoint identifiers are SHA-256
 | MACE-OFF23 small (`165cce4cfec5`) | exact | 2.27e-13 | 2.84e-14 |
 | MACE-OFF23 small | spline | 2.03e-10 | 8.46e-7 |
 
+On 1 December 2026 Metal (spline fp32, M1 Max, `main` at `9cb1fa2c`) passed the same scans and the 64-atom
+foundation test for the four checkpoints below, against mace-torch fp64 (`test_q1_parity.py -k foundation`: 8 passed
+and 4 CUDA rows skipped per checkpoint). The scan columns are the largest differences over both scans; the fp32
+bounds hold with at least 3.5x margin. Records: `bench/baselines/metal-m1max-2026-12-01/scans-488` in the data store.
+
+| Trained checkpoint | Scan energy (eV/atom) | Scan force component (eV/Å) | 64-atom cell: energy (eV/atom) / force (eV/Å) / stress (eV/Å³) |
+| --- | ---: | ---: | --- |
+| MACE-MP-0 small (`2ddb079cee0e`) | 1.62e-6 | 1.11e-5 | 2.7e-7 / 1.2e-6 / 2.3e-8 |
+| MACE-MP-0 medium (`01bfe2210013`) | 1.24e-6 | 1.24e-5 | 5.8e-8 / 6.6e-7 / 2.7e-9 |
+| MACE-OMAT-0 medium (`d4b14be9afa2`) | 6.72e-7 | 9.20e-6 | 1.2e-7 / 9.9e-7 / 7.7e-9 |
+| MACE-MPA-0 medium (`75428afe3a1d`) | 1.37e-6 | 1.26e-5 | 1.3e-7 / 6.2e-7 / 2.2e-9 |
+
+With the MH-1, OMOL-0 and OFF23 rows below (#486), every checkpoint scanned on the CPU and CUDA has its Metal rows.
+
 The trained MACE-MP-0 small CPU spline test also evaluated 64 displaced Si atoms on the
 mace-torch neighbour graph. The absolute energy difference was 2.49e-9 eV/atom and the largest
 force-component difference was 4.47e-7 eV/Å. Reproduce it with the same checkpoint and
