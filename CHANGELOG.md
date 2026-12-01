@@ -2,6 +2,11 @@
 
 Unreleased updates:
 
+- MACELES models (#544) on the Metal engine: the `lr_les` op runs on the host in float64, as the six polar ops do
+  (`metal_polar.mm`), with the latent charges and per-atom energies in the GPU's float32 buffers. The MD and
+  relaxation drivers keep the float64 host state for these models, as for polar models, and LAMMPS takes them on one
+  rank. Tested only through the pinned kernel rows in the macOS CI job; not yet run on a Mac with a trained or
+  synthetic MACELES model.
 - MACELES models (#544) under `domains=` (CUDA, fully periodic structures): the latent Ewald op sums the structure
   factors of each rank's own atoms, and they are all-reduced over the ranks as for the polar models (#427). Two ranks
   match one GPU to fp64 rounding in energy, forces and stress.

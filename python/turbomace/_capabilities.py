@@ -85,9 +85,10 @@ FEATURES = (
                       "number of ranks in a periodic box; the CPU and open boxes on one rank; not `turbomace/kk`); "
                       "slabs raise (#544)"),
         cuda=_c("yes", "as on the CPU, and `domains=` (the structure factors all-reduced over the ranks, #544)"),
-        **{b: _c("no", "`NotImplementedError` at load: the latent Ewald op has no kernels on this backend yet (#544)",
-                 _src(_M, "MACELES models (#544) run on the CPU and CUDA engines so far"))
-           for b in ("hip", "metal")})),
+        hip=_c("no", "`NotImplementedError` at load: the latent Ewald op has no HIP kernels yet (#544)",
+               _src(_M, "Ewald op has no HIP kernels yet")),
+        metal=_c("partial", "the `lr_les` op on the host in fp64, as the polar ops; the pinned kernel rows only "
+                            "(macOS CI); the drivers and LAMMPS as for the polar models, not run on a Mac (#544)"))),
     dict(id="sum_model", group="model", label="Sum of independent potentials (compute, MD, relaxation)", cells=dict(
         cpu=_c("yes"), cuda=_c("yes", "single device"),
         hip=_c("no", "CPU and CUDA only", _src("python/turbomace/composition.py", "SumModel supports CPU and CUDA")),
@@ -246,7 +247,7 @@ FEATURES = (
                _src("lammps/pair_turbomace.cpp", "device must be cuda, metal, cpu or auto")),
         metal=_c("partial", "fp32; any number of MPI ranks, the layer features exchanged through host memory (#513); "
                          "polar models as on the CPU (#554; tested on an M1 Max in periodic, slab and open boxes, "
-                         "with and without a field); MACELES models raise at load (#544)"))),
+                         "with and without a field); MACELES models as the polar models, not run on a Mac (#544)"))),
     dict(id="lammps_inputs", group="frontends",
          label="LAMMPS with per-atom virials, dispersion or per-atom input features", cells=dict(
              cpu=_c("partial", "per-atom virials (`compute stress/atom`) work; per-atom input features raise (fix a "

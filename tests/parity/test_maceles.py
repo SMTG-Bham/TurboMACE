@@ -757,3 +757,53 @@ def test_native_pimd_runs_maceles(les_program, device):
             np.testing.assert_allclose(b.beads, a.beads, rtol=0, atol=1e-8)
             scale = max(1.0, float(np.abs(a.log["potential"]).max()))
             np.testing.assert_allclose(b.log["potential"], a.log["potential"], rtol=0, atol=1e-9 * scale)
+
+# ------------------------------------------------------------------------- Metal: the op on the host in fp64 (#544)
+
+
+@pytest.mark.metal
+@pytest.mark.parametrize("row", ROWS, ids=[r["name"] for r in ROWS])
+def test_native_metal_kernel_rows(row):
+    """The Metal engine runs lr_les on the host in float64, as the polar ops (fixed charges, no les needed): the pinned
+    energies and derivatives within the float32 rounding of the charges and per-atom energies the GPU holds."""
+    from support.devices import skip_unless_metal
+
+    from turbomace import load
+
+    skip_unless_metal()
+    program, atoms = _row_program(row)
+    tm = load(program, radial="exact", device="metal", precision="fp32")
+    res = tm.compute([atoms], node_energy=True)
+    assert float(res["energy"]) == pytest.approx(row["energy"], rel=1e-6, abs=1e-6)
+    _close(-res["forces"], row["grad_positions"], 1e-6, "forces")
+    if bool(np.any(row["cell"])):
+        vol = abs(np.linalg.det(np.asarray(row["cell"], dtype=float)))
+        _close(res["stress"] * vol, np.asarray(row["grad_strain"]), 1e-6, "strain derivative")
+    _close(res["latent_charges"], row["q"], 1e-7, "latent_charges")
+    _close(res["les_node_energy"], compute_atoms(program, [atoms], node_energy=True)["les_node_energy"], 1e-6,
+           "les_node_energy")
+
+
+@needs_oracle
+@pytest.mark.metal
+def test_native_metal_matches_reference():
+    """A synthetic MACELES on the Metal engine (fp32) against the reference evaluation, to the fp32 gates of the CPU and
+    CUDA engines."""
+    from support.devices import skip_unless_metal
+
+    from turbomace import load
+
+    skip_unless_metal()
+    model = _model(les_arguments={"use_atomwise": False, "sigma": 1.4, "dl": 1.7, "output_scale": 0.2})
+    program = export_model(model)
+    tm = load(program, radial="exact", device="metal", precision="fp32")
+    structures = sample_structures()
+    for atoms_list in [[a] for a in structures] + [structures]:
+        ref = compute_atoms(program, atoms_list, node_energy=True)
+        res = tm.compute(atoms_list, node_energy=True)
+        _close(res["energy"], ref["energy"], 1e-5 * max(len(a) for a in atoms_list), "energy")
+        _close(res["forces"], ref["forces"], 1e-4, "forces")
+        periodic = [i for i, a in enumerate(atoms_list) if all(a.pbc)]
+        _close(res["stress"][periodic], ref["stress"][periodic], 1e-5, "stress")
+        _close(res["latent_charges"], ref["latent_charges"], 1e-5, "latent_charges")
+        _close(res["les_energy"], ref["les_energy"], 1e-4, "les_energy")

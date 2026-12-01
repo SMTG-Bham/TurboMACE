@@ -102,8 +102,8 @@ These are limits of the hardware or of the design, not work waiting to be done.
   exported weights are fixed. Second derivatives and weight gradients (training) come from
   `turbomace.training.TrainableProgram` ({doc}`../guide/training`), which evaluates the program in plain torch on
   the CPU, much more slowly than the engines.
-- **The exporter supports a fixed set of models**: MACE, ScaleShiftMACE, MACELES (monopole latent charges; CPU and
-  CUDA engines, {doc}`../guide/maceles`) and PolarMACE, spherical harmonics up to
+- **The exporter supports a fixed set of models**: MACE, ScaleShiftMACE, MACELES (monopole latent charges; CPU,
+  CUDA and Metal engines, {doc}`../guide/maceles`) and PolarMACE, spherical harmonics up to
   l = 6 (the generated native kernels), polar multipoles and field features up to l = 1, and analytic GTO radial
   integrals. Anything else raises at export ({doc}`../guide/export`).
 - **HIP runs inference from the host or from ROCm tensors.** It has no MD or relaxation drivers, torch-sim model,
