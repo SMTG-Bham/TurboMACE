@@ -79,6 +79,7 @@ struct State {
   bool node_inputs = false;
   // polar models (#429, set_polar): the structure's inputs and the all-reduce over the ranks
   bool long_range = false, polar_set = false, polar_first = false;
+  bool field_model = false;  // a MACEField model (#545, set_field): the CPU engines only
   double cell[9] = {0}, pbc[3] = {1, 1, 1}, total_charge = 0.0, total_spin = 1.0, field[3] = {0, 0, 0};
   tm_allreduce_fn allreduce = nullptr;
   void* allreduce_user = nullptr;
@@ -480,6 +481,9 @@ void* tm_load_program(const char* path, const char* head, int fp32, int device, 
     s->r_max = L.r_max;
     s->node_inputs = L.node_inputs;
     s->long_range = L.long_range;
+    s->field_model = L.field_model;
+    if (L.field_model && (device >= 0 || device == TM_LOAD_METAL))
+      throw std::invalid_argument("MACEField models run on the CPU only so far (device cpu)");
     if (device == TM_LOAD_METAL) {
 #ifdef TURBOMACE_METAL
       if (!fp32)
@@ -503,7 +507,7 @@ void* tm_load_program(const char* path, const char* head, int fp32, int device, 
     if (device < 0) {  // CPU (turbomace.model.default_spline_budget: 4 GiB, #491; over it the exact radial MLP)
       if (budget <= 0) budget = 4096 * MiB;
       s->kind = fp32 ? kCpu32 : kCpu64;
-      s->engine = fp32 ? tm_cpu_build_32(L, tol, budget) : tm_cpu_build_64(L, tol, budget);
+      s->engine = fp32 ? tm_cpu().build_32(L, tol, budget) : tm_cpu().build_64(L, tol, budget);
       return s.release();
     }
 #ifdef TURBOMACE_CUDA
@@ -542,8 +546,8 @@ void tm_destroy(void* state) {
     case kCuda64: cudaSetDevice(s->device); delete static_cast<turbomace::CudaEngine*>(s->engine); break;
     case kCuda32: cudaSetDevice(s->device); delete static_cast<turbomace::CudaEngineF32*>(s->engine); break;
 #endif
-    case kCpu64: tm_cpu_report_64(s->engine, s->cpu); tm_cpu_destroy_64(s->engine); break;
-    case kCpu32: tm_cpu_report_32(s->engine, s->cpu); tm_cpu_destroy_32(s->engine); break;
+    case kCpu64: tm_cpu().report_64(s->engine, s->cpu); tm_cpu().destroy_64(s->engine); break;
+    case kCpu32: tm_cpu().report_32(s->engine, s->cpu); tm_cpu().destroy_32(s->engine); break;
 #ifdef TURBOMACE_METAL
     case kMetal: delete static_cast<turbomace::MetalEngine*>(s->engine); break;
 #endif
@@ -581,14 +585,15 @@ int tm_compute(void* state, int flags, int64_t nlocal, int64_t nghost, int64_t E
         if (s.long_range) {  // a polar model (#554): one rank, the ghosts folded onto their owners
           if (!s.polar_set) throw std::invalid_argument("a polar model needs set_polar (cell, charge, spin) before compute");
           if (av9) throw std::invalid_argument("per-atom virials are not available for polar models");
-          (s.kind == kCpu64 ? tm_cpu_run_polar_64 : tm_cpu_run_polar_32)(
+          (s.kind == kCpu64 ? tm_cpu().run_polar_64 : tm_cpu().run_polar_32)(
               s.engine, s.cpu, nlocal, nghost, E, x, species, sender, receiver, halo, version, s.cell, s.pbc,
               s.total_charge, s.total_spin, s.field, node_energy, forces, virial);
           break;
         }
-        (s.kind == kCpu64 ? tm_cpu_run_64 : tm_cpu_run_32)(s.engine, s.cpu, nlocal, nghost, E, x, species, sender,
+        (s.kind == kCpu64 ? tm_cpu().run_64 : tm_cpu().run_32)(s.engine, s.cpu, nlocal, nghost, E, x, species, sender,
                                                            receiver, halo, version, chunk, exchange, user,
-                                                           node_energy, forces, virial, av9);
+                                                           node_energy, forces, virial, av9,
+                                                           s.field_model ? s.field : nullptr);
         break;
 #ifdef TURBOMACE_METAL
       case kMetal:
@@ -626,8 +631,8 @@ void tm_info(void* state, tm_model_info* out) {
     case kCuda64: out->halo_width = static_cast<turbomace::CudaEngine*>(s.engine)->halo_width(); break;
     case kCuda32: out->halo_width = static_cast<turbomace::CudaEngineF32*>(s.engine)->halo_width(); break;
 #endif
-    case kCpu64: out->halo_width = tm_cpu_halo_width_64(s.engine); break;
-    case kCpu32: out->halo_width = tm_cpu_halo_width_32(s.engine); break;
+    case kCpu64: out->halo_width = tm_cpu().halo_width_64(s.engine); break;
+    case kCpu32: out->halo_width = tm_cpu().halo_width_32(s.engine); break;
 #ifdef TURBOMACE_METAL
     case kMetal: out->halo_width = static_cast<turbomace::MetalEngine*>(s.engine)->halo_width(); break;
 #endif
@@ -637,6 +642,22 @@ void tm_info(void* state, tm_model_info* out) {
   out->on_cpu = s.kind == kCpu64 || s.kind == kCpu32;
   out->on_metal = s.kind == kMetal;
   out->long_range = s.long_range ? 1 : 0;
+  out->field_model = s.field_model ? 1 : 0;
+}
+
+int tm_set_field(void* state, const double* field, char* err, int errlen) {
+  auto& s = *static_cast<State*>(state);
+  try {
+    if (!s.field_model) throw std::invalid_argument("set_field: not a MACEField model");
+    if (!field) throw std::invalid_argument("set_field needs the external field (3 values, V/Angstrom)");
+    for (int k = 0; k < 3; ++k)
+      if (!std::isfinite(field[k])) throw std::invalid_argument("set_field: the electric field must be finite");
+    for (int k = 0; k < 3; ++k) s.field[k] = field[k];
+    return 0;
+  } catch (const std::exception& ex) {
+    set_err(err, errlen, ex.what());
+    return 1;
+  }
 }
 
 int tm_set_polar(void* state, const double* cell, const int* pbc, double total_charge, double total_spin,
@@ -719,7 +740,7 @@ int tm_metal_devices(void) {
 }
 
 const tm_lammps_api kApi = {TM_LAMMPS_API_VERSION, tm_load, tm_destroy, tm_info, tm_compute, tm_cuda_devices,
-                         tm_set_option, tm_metal_devices, tm_set_polar, tm_load_head};
+                         tm_set_option, tm_metal_devices, tm_set_polar, tm_load_head, tm_set_field};
 
 }  // namespace
 

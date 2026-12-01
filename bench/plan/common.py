@@ -16,7 +16,7 @@ Packages (key -> environment script in ``scripts/cluster/envs/``):
   sx012-cap, sx012-thr  Symmetrix-XL 0.1.2 (env ``sx012``), as sx-cap / sx-thr
   ref      mace-torch fp64 reference (not timed): writes the fidelity reference arrays
 
-Output: ``bench/baselines/plan-2026-11`` unless ``TM_BENCH_OUT`` names another directory (the competitor matrix
+Output: ``bench/baselines/plan-2026-11`` of the TurboMACE-data-store clone (``TM_DATA_STORE``, default ``../TurboMACE-data-store``) unless ``TM_BENCH_OUT`` names another directory (the competitor matrix
 uses ``bench/baselines/compete-2026-11``); ``TM_BENCH_DEVICE`` labels the device (default ``A100-80``).
 Every record also has ``setup_s`` (building the calculator/model) and ``first_call_s`` (the first evaluation,
 including JIT compilation and table builds).
@@ -46,7 +46,9 @@ os.environ.setdefault("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", "1")
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]  # worktree root
-OUT_DIR = Path(os.environ.get("TM_BENCH_OUT") or ROOT / "bench" / "baselines" / "plan-2026-11")
+# results go to a TurboMACE-data-store clone beside the checkout (TM_DATA_STORE names another one)
+DATA_STORE = Path(os.environ.get("TM_DATA_STORE") or ROOT.parent / "TurboMACE-data-store")
+OUT_DIR = Path(os.environ.get("TM_BENCH_OUT") or DATA_STORE / "bench" / "baselines" / "plan-2026-11")
 DEVICE = os.environ.get("TM_BENCH_DEVICE", "A100-80")
 ENVS = ROOT / "scripts" / "cluster" / "envs"
 CACHE = HERE / "cache"
@@ -441,7 +443,7 @@ def build_sx(case, profile):
     import numpy as np
 
     m = resolve(case["model"])
-    # each Symmetrix release extracts its own JSON (sxjson012/<model>.json for 0.1.2, see bench/plan/sx_extract.sh)
+    # each Symmetrix release extracts its own JSON (sxjson012/<model>.json for 0.1.2, made by bench/plan/sx_extract.sh, archived in TurboMACE-data-store under archive/bench-retired-2026-11/)
     sx = CACHE / "sxjson012" / f"{case['model']}.json" if case["package"].startswith("sx012") else m["sx"]
     if sx is None or not Path(sx).exists():
         raise Unsupported(f"Symmetrix JSON not available for this model ({sx})")
@@ -671,6 +673,9 @@ def run_case(case, timeout=900):
 
 
 def append(rec):
+    if not os.environ.get("TM_BENCH_OUT") and not DATA_STORE.is_dir():
+        raise SystemExit(f"no TurboMACE-data-store clone at {DATA_STORE}: clone it there, or set TM_DATA_STORE "
+                         "(or TM_BENCH_OUT) to say where results go")
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     f = OUT_DIR / f"{rec['row']}-{rec['package']}.jsonl"
     with open(f, "a") as fh:

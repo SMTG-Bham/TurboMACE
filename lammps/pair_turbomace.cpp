@@ -25,9 +25,13 @@
 #include <map>
 #include <numeric>
 #include <set>
+#include <string>
 #include <unordered_map>
 
 using namespace LAMMPS_NS;
+
+// weak: a libturbomace_lammps from before #513 lacks it
+extern "C" __attribute__((weak)) const char *turbomace_lammps_cpu_isa(void);
 
 namespace {
 
@@ -55,6 +59,16 @@ void exchange_trampoline(void *user, int reverse, int64_t width, int elem_size, 
 void allreduce_trampoline(void *user, double *buf, int64_t n, int)
 {
   static_cast<PairTurboMACE *>(user)->allreduce(buf, n);
+}
+
+// The build of the CPU engines libturbomace_lammps runs on x86-64 (#513: x86-64-v4, x86-64-v3 or portable, chosen
+// when the library loads them, or a -march build), for the start-up line; empty elsewhere and with a library from
+// before the ISA variants (weak symbol)
+std::string cpu_isa_note()
+{
+  const char *isa = turbomace_lammps_cpu_isa ? turbomace_lammps_cpu_isa() : nullptr;
+  const bool x86 = isa && (std::strncmp(isa, "x86-64", 6) == 0 || std::strncmp(isa, "-march=", 7) == 0);
+  return x86 ? fmt::format(" ({} engine)", isa) : std::string();
 }
 
 }    // namespace
@@ -226,9 +240,13 @@ void PairTurboMACE::load_model()
   if (long_range && kokkos_variant)
     error->all(FLERR, "pair_style turbomace/kk does not run polar (long-range electrostatic) models; use "
                       "pair_style turbomace");
-  if ((charge_given || field_given) && !long_range)
-    error->all(FLERR, "pair_style turbomace: charge, spin and efield apply to polar models; {} is not one (fix a joint "
-                      "embedding's charge and spin at export: turbomace-export --total-charge Q --total-spin S)",
+  field_model = info.field_model != 0;
+  if (field_model && kokkos_variant)
+    error->all(FLERR, "pair_style turbomace/kk does not run MACEField models; use pair_style turbomace");
+  if ((charge_given || (field_given && !field_model)) && !long_range)
+    error->all(FLERR, "pair_style turbomace: charge and spin apply to polar models, efield to polar and MACEField models; "
+                      "{} is not one (fix a joint embedding's charge and spin at export: turbomace-export "
+                      "--total-charge Q --total-spin S)",
                model_path);
   // A field acts on every atom a rank sees, ghost images included: it runs on one rank, the ghosts folded (#554)
   if (long_range && comm->nprocs > 1 && (efield[0] != 0.0 || efield[1] != 0.0 || efield[2] != 0.0))
@@ -244,8 +262,8 @@ void PairTurboMACE::load_model()
   model_z.assign(info.atomic_numbers, info.atomic_numbers + info.n_elements);
   if (comm->me == 0) {
     if (on_cpu)
-      utils::logmesg(lmp, "TurboMACE: {} ({}), cutoff {} A, {} elements, on the CPU{}\n", model_path, precision,
-                     r_max, model_z.size(),
+      utils::logmesg(lmp, "TurboMACE: {} ({}), cutoff {} A, {} elements, on the CPU{}{}\n", model_path, precision,
+                     r_max, model_z.size(), cpu_isa_note(),
                      nmetal > 0 && device_kind == "auto"
                          ? (comm->nprocs > 1 ? " (device auto takes the Metal GPU on one rank only; device metal "
                                                "runs it on several)"
@@ -381,6 +399,8 @@ void PairTurboMACE::compute(int eflag, int vflag)
                        err, sizeof(err)) != 0)
       error->all(FLERR, "pair_style turbomace: {}", err);
   }
+  if (field_model && api->set_field(state, efield, err, sizeof(err)) != 0)  // a MACEField model's field (#545)
+    error->all(FLERR, "pair_style turbomace: {}", err);
   double vir[9] = {0};
   if (vflag_atom) avir.resize(size_t(N) * 6);
   tm_halo_spec halo{int64_t(peer_rank.size()), peer_rank.data(), send_off.data(), send_rows.data(),

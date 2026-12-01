@@ -50,6 +50,7 @@ vibrations
 constraints
 dispersion
 polar
+macefield
 maceles
 multi-gpu
 large-systems

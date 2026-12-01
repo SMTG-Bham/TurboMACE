@@ -221,6 +221,7 @@ The engine keeps these values to the end of the call instead of reusing their me
 bytes per atom; the per-system sums of the total dipole are fixed-order on both devices, so repeated calls give
 the same bits.
 
+(polar-field-response)=
 ## Field response: Born effective charges and polarisability
 
 `compute(atoms, response=True)` (#545) adds the derivatives of a polar model in the uniform external field
@@ -233,6 +234,7 @@ through the field input is not done):
 | `becs` | `(N, 3, 3)` | `Z*[i, a, b] = dF_{i,b} / dE_a` (field axis `a`, force axis `b`) | e |
 | `polarizability` | `(3, 3)` or `(B, 3, 3)` | `alpha[a, b] = dmu_a / dE_b`, with `mu = sum_i (q_i r_i + p_i)` | e Angstrom^2 / V |
 | `polarization` | `(3,)` or `(B, 3)` | `mu / V` for a cell periodic in all three directions, `nan` otherwise | e / Angstrom^2 |
+| `susceptibility` | `(3, 3)` or `(B, 3, 3)` | `alpha / (V eps0)` for a periodic cell, `nan` otherwise (`eps0` = 0.0055263494 e / (V Angstrom)) | dimensionless |
 
 The ASE calculator returns `calc.get_property("becs", atoms)` and `calc.get_property("polarizability", atoms)`
 (computed only when asked for). `VibrationResult.get_ir_intensities(becs)` gives the infrared intensities of the modes
@@ -274,9 +276,10 @@ engine to the rounding of the differences (`tests/backends/cuda/test_cuda_polar_
   CPU in float64, inside the Metal engine (Apple GPUs have no float64; the other engines compute these in float64
   too). The backbone stays on the GPU, but a polar op waits for the GPU work encoded before it, in the forward and
   the backward pass. The engine runs the ops in an order that groups the polar ops (#478), so a two-step model
-  with the local electron energy (15 polar ops) waits 6 times per energy call and 12 times with forces (9 and 16
-  in program order, `TM_METAL_POLAR_GROUP=0`; `TM_TIMING=1` prints the count), and the k-space and real-space
-  sums take the CPU's time. Forces and the virial of a polar model are float64 host sums, also with
+  with the local electron energy (15 polar ops, as MACE-POLAR-1-S) waits 6 times per energy call and 12 times with
+  forces (9 and 16 in program order, `TM_METAL_POLAR_GROUP=0`; `TM_TIMING=1` prints the count), and the k-space and
+  real-space sums take the CPU's time. Counts and timing on MACE-POLAR-1-S are under
+  [Metal: GPU waits](#metal-gpu-waits) below. Forces and the virial of a polar model are float64 host sums, also with
   `TM_GPU_FORCES=1`; `compute_torch` on MPS tensors copies the float32 inputs to the host and writes float32
   outputs back.
 - In `pair_style turbomace` on CUDA only, in a box periodic in all three directions, with the total charge and spin
@@ -287,11 +290,53 @@ engine to the rounding of the differences (`tests/backends/cuda/test_cuda_polar_
 
 Accuracy against mace-torch is in {doc}`../accuracy`, timings in {doc}`../performance`.
 
+### Metal: GPU waits
+
+Measured on MACE-POLAR-1-S on an M1 Max (main eece86f6, which includes #638's convolution fix; rattled NaCl, fp32).
+The program has 15 polar ops (3 `fukui`, 2 `lr_feat`, 4 `dot_uvu`, 3 `node_mlp`, 2 `scale_uvu`, 1 `lr_energy`), the
+structure of the synthetic model #628 was tuned on. `TM_PROFILE=1` (or `TM_TIMING=1`) prints the waits per call:
+
+| Order | Energy: forward / backward | Energy, forces, stress: forward / backward |
+| --- | --- | --- |
+| grouped (default, since #628) | 6 / 0 | 6 / 6 |
+| program order (`TM_METAL_POLAR_GROUP=0`, as before #628) | 9 / 0 | 9 / 7 |
+
+Grouping does not change the speed measurably. Wall time per call in ms: the lowest of three per-round medians of 30
+calls, each variant in its own process, the three variants alternated. "Before #628" is 7d944296 with the convolution
+fix applied so that 1-S loads. Atom-steps/s and peak resident memory are for main grouped. The load average was 7 to 11
+throughout, so differences under about 5% are noise.
+
+| Atoms | Calculation | Before #628 | Main, grouped | Main, `TM_METAL_POLAR_GROUP=0` | Atom-steps/s | Peak memory |
+| --- | --- | --- | --- | --- | --- | --- |
+| 64 | energy | 15.1 | 16.0 | 14.7 | 4,000 | 1.7 GB |
+| 64 | energy, forces, stress | 30.9 | 28.6 | 30.9 | 2,240 | 1.7 GB |
+| 216 | energy | 24.4 | 25.0 | 23.8 | 8,650 | 1.7 GB |
+| 216 | energy, forces, stress | 50.7 | 50.6 | 49.8 | 4,270 | 1.7 GB |
+| 512 | energy | 35.0 | 34.0 | 34.1 | 15,100 | 1.7 GB |
+| 512 | energy, forces, stress | 69.2 | 68.5 | 74.8 | 7,470 | 1.7 GB |
+| 1000 | energy | 50.4 | 48.5 | 49.9 | 20,600 | 1.7 GB |
+| 1000 | energy, forces, stress | 108.1 | 104.5 | 108.4 | 9,570 | 1.8 GB |
+
+Peak memory is the same for all three builds to within 2%. With `TM_PROFILE=1` at 512 atoms, the six host polar
+groups take about 0.3 ms per forward pass and the six backward groups about 0.5 ms, each including its wait. That is
+about 1% of an energy, forces and stress call.
+
+**What the remaining waits are.** Each field step runs `fukui` and `lr_feat` on the host, then three small GPU
+linears and two adds (`fu*_pot`, `fu*_q`, `fu*_mixed`) that need `lr_feat`'s output, then `dot_uvu`, `node_mlp` and
+`scale_uvu` on the host, then the gated readout on the GPU (four linears, two gates) that the next `fukui` needs.
+Every such GPU op between two host ops costs one wait, so grouping cannot go below six: two per field step, one
+for the final `fukui`, one for the local-electron-energy and `lr_energy` group. One wait per pass would need those
+ops on the host float64 engine too, the whole electrostatic stage after the backbone: about 25 linear, add and gate
+ops of at most 512 channels, which the CPU engine already has. The polar ops already copy their large
+inputs (`mix0`, `h1`) to the host, so the extra copies are small. Not done (#478): it would save at most
+the 0.8 ms above per call, and it is a change to `metal_polar.mm`'s op wrapping, not to the order.
+
 ### Adding the field-induced energy to a zero-field potential
 
-`FieldContributionCalculator` returns the difference between two evaluations of the same polar model
-at the same geometry, charge and spin. The first uses the uniform field in V/Å from
-`atoms.info["external_field"]` and the second uses zero field. The calculator returns energy and
+`FieldContributionCalculator` returns the difference between two evaluations of the same polar model (or MACEField model,
+{doc}`macefield`) at the same geometry, charge and spin. The first uses the uniform field in V/Å from
+`atoms.info["external_field"]`, or from the optional `electric_field=` keyword, which overrides it,
+and the second uses zero field. The calculator returns energy and
 forces, plus Voigt stress for fully periodic cells. For example, given an ASE calculator for the
 zero-field potential:
 

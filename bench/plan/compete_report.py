@@ -6,12 +6,14 @@ subdirectories (earlier TurboMACE builds) are read only for the before/after tab
 """
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
 from bench.plan.records import read_jsonl
 
-D = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).resolve().parents[1] / "baselines" / "compete-2026-11"
+STORE = Path(os.environ.get("TM_DATA_STORE") or Path(__file__).resolve().parents[3] / "TurboMACE-data-store")
+D = Path(sys.argv[1]) if len(sys.argv) > 1 else STORE / "bench" / "baselines" / "compete-2026-11"
 COMP_GRAPH = ["mt-cueq13", "mt-oeq"]
 COMP_ASE = ["sx012-cap", "sx012-thr"]
 

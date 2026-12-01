@@ -44,11 +44,14 @@ cmake --build build/lammps            # writes build/lammps/turbomaceplugin.so
 On macOS the steps are the same with `libturbomace_lammps.dylib` in step 3; see
 [macOS and Metal](#macos-and-metal) for building LAMMPS itself there.
 
-For CPU runs, build the library for your CPU: `-Ccmake.define.TURBOMACE_LAMMPS_MARCH=native` (or
-`x86-64-v4` on AVX-512 machines, `x86-64-v3` on AVX2 ones). On an Ice Lake Xeon a step with the portable default took 1.6-1.9 times
-as long as with `x86-64-v4` (MACE-OMAT-0 medium, 1080 and 10985 atoms, one rank of 16 threads; main 30d33575, job
-61846962). The Python package picks its
-fastest engine build by itself; this library does not.
+For CPU runs on x86-64 Linux the build also writes `libturbomace_lammps_v3.so` and `libturbomace_lammps_v4.so`
+beside the library: the CPU engines built for AVX2 (x86-64-v3) and AVX-512 (x86-64-v4). At the first CPU load the
+library takes the newest one the CPU runs, as the Python package does with its engine modules, and the pair style
+names it in its start-up line (`on the CPU (x86-64-v4 engine)`); `TM_ISA=base|v3|v4` forces one. Keep the three
+files together. On an Ice Lake Xeon a step with the portable build alone took 1.75-1.95 times as long as with the
+`v4` variant, which is as fast as a library built with `-Ccmake.define.TURBOMACE_LAMMPS_MARCH=x86-64-v4`
+(MACE-OMAT-0 medium, 1080 and 10985 atoms, one rank of 16 threads, #513, job 63384411). `TURBOMACE_LAMMPS_MARCH`
+(for example `native`) still builds the library for one CPU, without the variants.
 
 ## Use it
 
@@ -98,16 +101,26 @@ default) and atom IDs. The neighbour skin (`neighbor 1.0 bin`) is added to the m
 | `chunk` | integer | `256` | Largest number of feature columns per message between ranks |
 | `charge` | number | `0` | Polar models: the total charge of the whole structure (e) |
 | `spin` | number | `1` | Polar models: its spin multiplicity |
-| `efield` | three numbers | `0 0 0` | Polar models: the external electric field `EX EY EZ` (V/Angstrom), as `compute` takes it |
+| `efield` | three numbers | `0 0 0` | Polar and MACEField models: the external electric field `EX EY EZ` (V/Angstrom), as `compute` takes it |
 
 Each rank uses GPU number `local rank % visible GPUs`; set `TM_LAMMPS_DEVICE` to choose a GPU
 explicitly. On the CPU, each rank runs `OMP_NUM_THREADS` OpenMP threads, and few ranks with many
-threads each are fastest: on 16 cores, 2x8 (ranks x threads) was 4-8% and 4x4 8-18% slower than 1x16 (job 61846962),
-since every rank also evaluates its ghost atoms in the first layer and exchanges them in every layer after it. Pin
-each rank to its own cores. At one rank the pair style reaches 83-85% of the throughput of the bare engine on the
-same structure at 1080 atoms and 92-93% at 10985 atoms; `bench/baselines/icelake-cpu-advice-2026-11-15/lammps/` has
-the measurements and `bench/baselines/cpu-lammps-2026-11/` where the difference goes. `TM_LAMMPS_PROFILE=1` prints each rank's engine time
-record (halo exchange, convolutions, graph rebuilds) when the run ends.
+threads each are fastest: on 16 cores, 2x8 (ranks x threads) was 5-15% and 4x4 11-30% slower than 1x16 (job 63384411),
+since every rank also evaluates the ghost atoms owned by other ranks in the first layer and exchanges them in every
+layer after it. Pin each rank to its own cores. The ghosts that are periodic images of a rank's own atoms are
+folded onto those atoms (the bond keeps its vector as a shift), so one rank runs the same periodic structure as the
+bare engine (#513; `TM_LAMMPS_FOLD=0` keeps every ghost as a row). At one rank the pair style reaches 93-94% of the
+throughput of the bare engine on the same structure at 1080 atoms and 96-97% at 10985 atoms (16 threads; the rest
+is mostly the neighbour skin's extra bonds); `bench/baselines/lammps-cpu-513-2026-11/` in the data store has the
+measurements and `bench/baselines/cpu-lammps-2026-11/` where the difference went before. `TM_LAMMPS_PROFILE=1`
+prints each rank's engine time record (halo exchange, convolutions, graph rebuilds) when the run ends.
+
+Across nodes the CPU pair style scales close to linearly. On two exclusive Ice Lake nodes (2 x 36 cores each), one
+rank per socket (2x36 ranks x threads per node, the best of the layouts tried on one node, ahead of 4x18, 8x9 and
+18x4) ran 87,880 atoms of SrTiO3 on MACE-OMAT-0 medium 1.92 times as fast as one node (96%) in fp32 and fp64,
+10,985 atoms 1.80-1.84 times (90-92%), and twice the atoms on twice the nodes at 96% of one node's rate (#513,
+job 63413924; tables in `bench/baselines/lammps-cpu-513-2026-11/`). With a few ranks per node the ghost fold
+changes a step by 0-3%: its gain is at one rank.
 
 On the CPU the convolutions' backward pass handles the two directions of a bond together when both
 atoms belong to the rank, and makes a second, smaller pass over the bonds that come from ghost atoms
@@ -166,6 +179,19 @@ with an `efield`: their sums run in real space over pairs of atoms (the field ac
 on the rank, so CUDA folds the ghosts onto their owners there too. With a field and periodic axes the energy depends on
 where the periodic images sit, so it follows the positions as LAMMPS wraps them into the box. The KOKKOS style is not available for polar models,
 and polar models have no per-atom virials.
+
+### MACEField models
+
+A MACEField model ({doc}`macefield`, #545) takes the same `efield EX EY EZ` keyword (V/Angstrom, constant over the
+run). Its field blocks act on each atom's own features, so
+there are no long-range sums: any number of ranks runs it with the ordinary halo, the field acting at the ghost
+atoms too, and the per-atom virials and the pressure work as for other models. Only the CPU engine runs it so far:
+give `device cpu` (the default `auto` picks a CUDA GPU when the process sees one, and loading then fails with a message
+that says so). `charge` and `spin` are refused (the model has no use for them), and so is the KOKKOS style.
+
+```
+pair_style turbomace batio3-field.tmace precision fp64 device cpu efield 0 0 0.1
+```
 
 ## macOS and Metal
 

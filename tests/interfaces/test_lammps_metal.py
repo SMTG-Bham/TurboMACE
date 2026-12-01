@@ -278,7 +278,11 @@ def test_lammps_metal_md_matches_cpu(tmp_path, model_path, ensemble):
     which keeps the dynamics stable.
 
     Measured on an M1 Max: potential energies within 4e-6 eV/atom over the run, NVE total energy drift 3e-5 eV/atom
-    on both engines, NPT volumes within 1e-5 (relative); the bounds below have about 5x headroom."""
+    on both engines, NPT volumes within 1e-5 (relative); the bounds below have about 5x headroom. NPT from the
+    relaxation the CPU pair style gives since #513 (the images folded onto their owners, the same minimum to
+    rounding): potential energies within 2.2e-6 eV/atom to step 275 and 2.2e-5 at step 300, as the trajectory
+    separates, the same with the CPU's old path (TM_LAMMPS_FOLD=0; the two CPU paths within 5e-7 eV/atom), so the NPT
+    bound is 1e-4."""
     PLUGIN, RUN, _ = lammps_variant("metal")
     model = model_path("plain_mace")
     _relax(tmp_path, PLUGIN, RUN, model)
@@ -291,7 +295,8 @@ def test_lammps_metal_md_matches_cpu(tmp_path, model_path, ensemble):
     assert abs(metal[0, 1] - cpu[0, 1]) / n_atoms < 1e-6, (metal[0], cpu[0])
     assert abs(metal[0, 4] - cpu[0, 4]) < 2.0 * max(1.0, abs(cpu[0, 4]) * 1e-6), (metal[0], cpu[0])
     # the trajectories separate only through float32 rounding
-    assert np.abs(metal[:, 1] - cpu[:, 1]).max() / n_atoms < 2e-5, np.c_[metal[:, :2], cpu[:, 1]]
+    bound = 2e-5 if ensemble == "nve" else 1e-4
+    assert np.abs(metal[:, 1] - cpu[:, 1]).max() / n_atoms < bound, np.c_[metal[:, :2], cpu[:, 1]]
     if ensemble == "nve":
         drift = np.abs(metal[:, 3] - metal[0, 3]).max() / n_atoms
         assert drift < 2e-4 and drift < 5 * max(np.abs(cpu[:, 3] - cpu[0, 3]).max() / n_atoms, 1e-5), \

@@ -58,7 +58,7 @@ def test_dispersion_keeps_a_present_none():
 # ---------------------------------------------------------------- D4 + polar reconciliation
 def _stub(disp):
     seen = {}
-    stub = SimpleNamespace(dispersion=disp, is_polar=True, program=SimpleNamespace(meta={}),
+    stub = SimpleNamespace(dispersion=disp, is_polar=True, takes_system_inputs=True, program=SimpleNamespace(meta={}),
                            compute_graph=lambda g, **kw: seen.update(kw) or {}, _finish=lambda res, *a: res)
     return stub, seen
 
@@ -71,7 +71,7 @@ def _compute_built(disp, atoms):
 
 
 def _batched(disp, atoms):
-    tm = SimpleNamespace(dispersion=disp, is_polar=True)
+    tm = SimpleNamespace(dispersion=disp, is_polar=True, takes_system_inputs=True)
     items = [SimpleNamespace(index=i) for i in range(len(atoms))]
     charges = disp.charges_from_atoms(atoms)
     return _dispersion_inputs(tm, charges, "cell", "pbc", items, inputs_from_atoms(atoms))

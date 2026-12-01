@@ -1903,6 +1903,8 @@ struct CLrFeat : COp {
   explicit CLrFeat(const Params& p)
       : ir_in(Irreps::from(p.ints("irreps_in"))), ir_out(Irreps::from(p.ints("irreps_out"))) {
     K = read_consts(p, kc, handling);
+    polar::check_lr_irreps("lr_feat", "irreps_in", ir_in, 2, K.ld, 1);  // layout() reads at most 8 block offsets
+    polar::check_lr_irreps("lr_feat", "irreps_out", ir_out, 2, K.lf, K.nw);
   }
   void declare(CudaEngineImpl& E) override {
     E.val(out).kind = Kind::NodeFeat;
@@ -2046,7 +2048,10 @@ struct CLrEnergy : COp {
   DBuf<double> Sre, Sim, dSr, dSi, Ez, P, Wk, gamma, vterm, gp_np, rs_phi, rs_g;
   DBuf<double> Qc;    // charges in columns
   DBuf<double> mome;  // molecule in a box: the moments [S,5]
-  explicit CLrEnergy(const Params& p) : ir_in(Irreps::from(p.ints("irreps_in"))) { K = read_consts(p, kc, handling); }
+  explicit CLrEnergy(const Params& p) : ir_in(Irreps::from(p.ints("irreps_in"))) {
+    K = read_consts(p, kc, handling);
+    polar::check_lr_irreps("lr_energy", "irreps_in", ir_in, 1, K.ld, 1);
+  }
   void declare(CudaEngineImpl& E) override {
     E.val(out).kind = Kind::NodeScalar;
     E.val(out).cols = 1;

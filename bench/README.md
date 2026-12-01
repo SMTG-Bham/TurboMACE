@@ -1,5 +1,42 @@
 # Reproducible benchmarks
 
+## `turbomace bench <name>`
+
+Every benchmark here runs by name: `turbomace bench --list` lists them (speed benchmarks, physics studies and tools,
+with the devices and packages each needs), and `turbomace bench <name> --help` shows that benchmark's options; the
+arguments after the name go to it unchanged. A few names cover several drivers and take a selector flag, which is not
+passed on:
+
+| Name | Driver | Selector flags |
+|---|---|---|
+| `engine` | built in (`turbomace_doctor`): `turbomace bench engine MODEL.tmace` | |
+| `suite` | `suite.py` (`run --config NAME`, `list`, `compare`, `qtb-water`); `suite hip ...` runs `hip.py` | a config name stands for `bench/configs/NAME.json` |
+| `smoke` | `suite.py run --config smoke` (default `--output bench/results/smoke.json`) | |
+| `cpu-gate`, `serial`, `batched`, `neighbors`, `memory`, `multi-gpu`, `capacity`, `pimd-ipi`, `qtb` | `cpu_gate.py`, `compare_serial.py`, `compare_batched.py`, `bench_neighbors.py`, `memory_breakdown.py`, `multi_gpu.py`, `plan/capacity.py`, `pimd_ipi.py`, `qtb_water.py` | |
+| `cold-start`, `ase`, `export`, `lammps` | `cold_start.py` (fresh-process import, load, first and second call), `ase_overhead.py` (ASE calculator vs `compute()` vs the engine on small cells), `export_time.py` (`turbomace-export` time and size), `lammps_md.py` (`pair_style turbomace` NVE atom-steps/s; `TM_LAMMPS_PLUGIN`/`TM_LAMMPS_RUN` as the LAMMPS tests) | `neighbors --device cpu`: the native list against ASE, vesin and matscipy |
+| `md`, `relax` | `compare_md.py`, `compare_relax.py` | `--sweep`: `sweep_md.py`, `sweep_relax.py` |
+| `dispersion` | `bench_dispersion.py` | `--host`: `dispersion_cpu.py` |
+| `polar` | `polar.py` | `--outputs`: `polar_outputs.py`; `--cpu`: `polar_cpu.py` |
+| `phonons` | `phonon_frontends.py` | `--sweep`: `phonon_sweep.py` |
+| `pimd` | `pimd.py` | `--multi-gpu`: `pimd_multi_gpu.py`; `--dispersion`: `pimd_dispersion.py` |
+| `domain` | `domain/dd.py` | `--capacity`: `domain/cap_dd.py`; `--check`: `domain/check_energies.py` |
+| studies | `qtb-anharmonic`, `qt-gle-water`, `gle-harmonic`, `pimd-adiabatic` (`--cost`: `pimd_adiabatic_cost.py`), `pimd-exchange`, `suzuki-chin`, `md-thermostat` | |
+| tools | `report` (`report.py`), `stats` (`repeat_stats.py`), `piglet-xml` (`piglet_xml.py`) | |
+
+Every name except `engine` needs this source checkout: the command runs the `bench/` of the checkout the installed
+`turbomace` comes from (an editable install), or of `TURBOMACE_BENCH_ROOT`, and says which on stderr. `python -m
+bench.<module>` still works, and the cluster jobs use it. The registry is `python/turbomace_doctor/benchmarks.py`;
+`tests/interfaces/test_bench_cli.py` fails when a module under `bench/` is neither registered nor listed as shared
+code.
+
+**Where results live.** Recorded results, measurement campaigns and the old `archive/` are in
+[TurboMACE-data-store](https://github.com/SMTG-Bham/TurboMACE-data-store), at the paths they had here: a path
+`bench/baselines/<set>/` in this file, the docs, a code comment or `CHANGELOG.md` is that path in the data store.
+Clone it beside this checkout (`../TurboMACE-data-store`, or set `TM_DATA_STORE`); the plan drivers that write result
+sets (`bench/plan/`) default to its `bench/baselines/` and stop if there is no clone. Add new result sets there, not here. This
+repository keeps only what the docs and tests read: the sets `bench/report.py` publishes and the Sulis
+domain-decomposition records, in `tests/fixtures/benchmarks/`.
+
 ## PIMD exchange, quantum baths and centroid spectra
 
 - `python -m bench.pimd_exchange --gated --n-windows 15` compares the MBAR barrier uncertainty at equal force work, with independent initial ring polymers and a finite-bead reference. The [PIMD guide](../docs/guide/pimd.md) gives the independent confirmation run.
@@ -8,15 +45,17 @@
 
 ## Domain decomposition over many GPUs (#120)
 
-`bench/domain/`: `dd.py` (MD rate of one structure over the ranks, one engine memory mode per series: `--mode
-untiled|tiled|tiled-keep|offload`; `--grid PxxPyxPz` overrides the domain grid), `cap_dd.py` (largest system per mode, a search over fresh processes),
-`halo_rows.py`, `nccl_probe.py`, `collect.py` (result lines to JSON records), `check_energies.py` (runs of one
-structure must agree in energy on every GPU count, default 1e-8 eV/atom; `--require 1,3,6,9`; exit 1 otherwise; test
-`tests/bench/test_domain_energies.py`) and the Slurm scripts of the Sulis runs in
-`slurm/` (set `TM_ROOT`, `TM_SITES`, `TM_OMAT_TMACE`, pass `--account`, and create `build/domain/logs` first). The
-results are in `baselines/sulis-dd-2026-11`; `plot_scale30.py` (scaling, halo, speed-up, capacity and the
-overlap test on 1-30 GPUs), `plot_nodes.py` (one node against two and three) and `plot_fixed_modes.py` draw them
-into `bench/domain/figs/` (`plot_scale30.py` and `plot_nodes.py` read the records through `dd_records.py`).
+`turbomace bench domain REPS STEPS` (`bench/domain/dd.py`: MD rate of one structure over the ranks, one engine
+memory mode per series: `--mode untiled|tiled|tiled-keep|offload`; `--grid PxxPyxPz` overrides the domain grid),
+`turbomace bench domain --capacity search|probe ...` (`cap_dd.py`: largest system per mode, a search over fresh
+processes) and `turbomace bench domain --check RECORDS --require 1,3,6,9` (`check_energies.py`: runs of one structure
+must agree in energy on every GPU count, default 1e-8 eV/atom; exit 1 otherwise; test
+`tests/bench/test_domain_energies.py`). Every rank runs the command, one per GPU, for example on one node of three
+GPUs: `MASTER_ADDR=$(hostname) MASTER_PORT=29500 srun -n 3 --gres=gpu:3 turbomace bench domain 41 60 --model
+omat.tmace`; rank 0 prints one `DD {json}` line, and `collect.py` turns those lines into JSON records. The Sulis runs
+of #120/#514 (results in `baselines/sulis-dd-2026-11`), with their Slurm scripts, probes (`halo_rows.py`,
+`nccl_probe.py`, `allreduce_rows.py`, `constraints_dd.py`) and plots, are in the data store's
+`archive/bench-retired-2026-11/`.
 
 ## PIMD neighbour strategy (#138)
 
@@ -31,7 +70,7 @@ Repeat with `--neighbor-list centroid` and a separate output file for shared cen
 full step time, throughput, rebuild count and separate stage profiles. Process peak RSS is a process-wide
 high-water mark, including earlier cases; CUDA engine and Torch memory have separate scopes. Extra pairs can
 offset rebuild savings, so compare full-step time before enabling the option. See the
-[measured scope and limitations](baselines/pimd-neighbors-2026-11/REPORT.md).
+[measured scope and limitations](https://github.com/SMTG-Bham/TurboMACE-data-store/blob/main/bench/baselines/pimd-neighbors-2026-11/REPORT.md).
 
 ## Backend qualification notes
 
@@ -50,10 +89,10 @@ against the existing wrapper and direct resident inference. Use the same model/g
 stream, warmed 30+ call blocks, wall time, atom-steps/s, native capacity, Torch memory and host RSS.
 Do not describe the saved Torch force tensors as native arena memory or claim higher derivatives.
 
-HIP multi-GPU qualification (#246, MI210-qualified) compares one and two devices on the same otherwise idle node, with identical models, precision, radial modes, outputs and structures. The [MI210 report](baselines/hip-multigpu-2026-11/REPORT.md) records 1.800x/2.066x scaling, cold diagnostics and accounting scope. Measure whole-call latency/throughput plus per-device and aggregate native memory; retain raw reports locally and publish a compact scoped result.
+HIP multi-GPU qualification (#246, MI210-qualified) compares one and two devices on the same otherwise idle node, with identical models, precision, radial modes, outputs and structures. The [MI210 report](https://github.com/SMTG-Bham/TurboMACE-data-store/blob/main/bench/baselines/hip-multigpu-2026-11/REPORT.md) records 1.800x/2.066x scaling, cold diagnostics and accounting scope. Measure whole-call latency/throughput plus per-device and aggregate native memory; retain raw reports locally and publish a compact scoped result.
 
 Run a genuinely cold parallel first call before warming any shard: dynamic LibSci HIP table evaluation now shares a narrow host lock. Report cold preparation separately, then measure cached-table scaling with the same source and runtime for both device counts. Include a multi-thread host OpenMP cold build; warming the reference engine first misses concurrent preparation failures.
-MI210 validation scope and measured costs: [integrated qualification report](baselines/hip-resident-tiling-dispersion-2026-11/REPORT.md).
+MI210 validation scope and measured costs: [integrated qualification report](https://github.com/SMTG-Bham/TurboMACE-data-store/blob/main/bench/baselines/hip-resident-tiling-dispersion-2026-11/REPORT.md).
 
 
 Receiver-tiling #214/#228/#230 has scoped MI210 evidence, separately from resident tensors: host-array parity for all 27 heads across four precision/radial modes, irregular receiver tiles with keep/replay and eager/lazy lists, with representative enabled timing/profiles and one calibrated physical fp64/exact capacity case; see the integrated report for the actual measured scope. Record actual tiled segments, exact full-graph weights, logical retained bytes separately from native-owned peak, host RSS, atom-steps/s and wall/event times. Use calibrated fresh-prepare typed-OOM bounds with reserve; retain failures and enforce the 3% comparison gate.
@@ -192,17 +231,17 @@ mace-torch is timed over `repeat // 4` calls (at least two). With the default `-
 still include warm-up, so use `--repeat 20` or more.
 For an A/B of an engine change pass `--no-mace` and alternate the two builds.
 
-The [CPU NonLinear planner fix](baselines/cpu-nl-gate-2026-11/REPORT.md) includes
+The [CPU NonLinear planner fix](https://github.com/SMTG-Bham/TurboMACE-data-store/blob/main/bench/baselines/cpu-nl-gate-2026-11/REPORT.md) includes
 baseline/candidate JSON reports, the four-case comparison, profiles and exact
 build hashes. Its CPU timings are separate from AMD qualification.
 
-The [controlled MI210 baseline](baselines/hip-mi210-controlled-2026-11/REPORT.md) contains 124
+The [controlled MI210 baseline](https://github.com/SMTG-Bham/TurboMACE-data-store/blob/main/bench/baselines/hip-mi210-controlled-2026-11/REPORT.md) contains 124
 standard and mixed-size cases, 12 profiles, native build provenance and original run helpers.
-The [host-workflow candidate](baselines/hip-host-workflows-2026-11/REPORT.md) passes the matched 3% gate;
+The [host-workflow candidate](https://github.com/SMTG-Bham/TurboMACE-data-store/blob/main/bench/baselines/hip-host-workflows-2026-11/REPORT.md) passes the matched 3% gate;
 the Radeon portion of #203 remains open. Its archive retains the rejected initial batching policy and
 environment mismatch, the revised-budget runs and paired confirmations.
 
-The [trained-model investigation](../archive/reports/hip-foundation-2026-11.md) records separate
+The [trained-model investigation](https://github.com/SMTG-Bham/TurboMACE-data-store/blob/main/archive/reports/hip-foundation-2026-11.md) records separate
 correctness results for MP-0, OMAT and OFF23 small, including unresolved strict failures. Reproduce it with
 `python scripts/hip/qualify_foundation.py --checkpoint /path/to/trusted.model --checkpoint-sha256 <sha256> --device hip:0 --output <new-directory>`.
 This run is independent of timing and fails on missing native hardware, oracle dependencies or accuracy.
@@ -243,7 +282,7 @@ run successfully. A normal suite JSON can also select `device: "hip"` or `"hip:0
 scopes. Resident tensors, torch-sim, device neighbour lists, JIT and graph replay are not measured.
 CPU-only PyTorch is sufficient for fixture export and the untimed numerical oracle.
 
-The shared [workflow archive](baselines/hip-host-workflows-2026-11/REPORT.md) includes serial/batch-eight
+The shared [workflow archive](https://github.com/SMTG-Bham/TurboMACE-data-store/blob/main/bench/baselines/hip-host-workflows-2026-11/REPORT.md) includes serial/batch-eight
 HIP Vibrations measurements, with CPU result parity, restart coverage and separate host/device memory.
 The fixture is synthetic constrained water; retain its scope when citing throughput gains.
 
@@ -263,7 +302,7 @@ HIP graph timing includes host-to-device geometry staging, GPU execution, device
 output allocation and device completion. The e2e and ASE scopes also include host neighbour work.
 No Torch CUDA synchronization, device query or allocator counter is used for HIP timing.
 
-The [host-table extraction archive](baselines/hip-host-tables-2026-11/REPORT.md) records a fresh
+The [host-table extraction archive](https://github.com/SMTG-Bham/TurboMACE-data-store/blob/main/bench/baselines/hip-host-tables-2026-11/REPORT.md) records a fresh
 124-case warm gate, 108 cold workers, 36 table probes and 36 profiles on MI210. The report gives the
 host-RSS and first-call figures and the phased old-before-new cold schedule; MI210 speed figures are not quoted
 here until they are measured again (#366).
@@ -299,7 +338,7 @@ the smaller checkpoint arena; retain `node_arena_used`, allocated `node_values`,
 peak and host RSS separately. Profile replay operations with `TM_PROFILE=1` in a separate run,
 then measure at least 30 warmed calls without profiling. Automatic `-1` selection and OOM
 recovery require a separately controlled memory-pressure run. The
-[MI210 checkpoint archive](baselines/hip-checkpoint-2026-11/REPORT.md) records native24, default124,
+[MI210 checkpoint archive](https://github.com/SMTG-Bham/TurboMACE-data-store/blob/main/bench/baselines/hip-checkpoint-2026-11/REPORT.md) records native24, default124,
 pressure4 and profile8 passes. The report gives the replay
 cost and the memory saved. Its typed-OOM
 qualification retains a calibrated 512 MiB reserve; the earlier zero-free-memory HSA abort is retained.
@@ -347,7 +386,7 @@ The JSON also records throughput, cache counts and memory with its measurement
 limits. The optional profiler trace covers up to three calls per composition path
 for the first selected case; use wall timings rather than CPU annotation spans
 for latency comparisons. The commands above match the sample counts in the
-[retained measurements](baselines/README.md#combined-dispersion-measurements).
+[retained measurements](https://github.com/SMTG-Bham/TurboMACE-data-store/blob/main/bench/baselines/README.md#combined-dispersion-measurements).
 
 ## Host (CPU) dispersion
 
@@ -525,7 +564,7 @@ results from different hardware into one apparent speedup.
 
 ## Controlled CPU timing gate
 
-The [issue 45 driver comparison](baselines/issue-45-cpu-2026-11-20/README.md)
+The [issue 45 driver comparison](https://github.com/SMTG-Bham/TurboMACE-data-store/blob/main/bench/baselines/issue-45-cpu-2026-11-20/README.md)
 records 1,000- and 100,000-atom MD and relaxation timings, atom-steps/s and process peaks.
 
 The 3% limit for a CPU change is only meaningful when the base and the candidate are built and timed in the same
@@ -633,8 +672,8 @@ oracle of every case. Both are set by `cpu_gate.py`.
 
 **Recording a baseline.** Run the gate with `BASE=CAND` on an exclusive node, check `gate.json` (`controlled`,
 `too_noisy_cases`), and archive `base.json` as the reference together with a manifest under
-`bench/baselines/<set>/` (node, job, revision, build hashes, configs); keep the files small. The set recorded for
-#283 is described in [baselines/README.md](baselines/README.md). A later candidate is gated against it with
+`bench/baselines/<set>/` of the data store (node, job, revision, build hashes, configs); keep the files small. The set recorded for
+#283 is described in [baselines/README.md](https://github.com/SMTG-Bham/TurboMACE-data-store/blob/main/bench/baselines/README.md). A later candidate is gated against it with
 `python -m bench.suite compare <set>/base.json <candidate>.json` only if both come from the same node type and build
 settings; otherwise rerun the base in the same job, which is what the gate script is for.
 
@@ -695,10 +734,6 @@ build, a compatible driver/GPU and a CUDA-enabled PyTorch installation. Install
 torch-sim separately to run its optional cases. Do not interpret unavailable CUDA
 or torch-sim cases as evidence that those paths passed. Use a dedicated GPU job
 and preserve its allocation details alongside the report.
-
-`bench_cpu.py`, `bench_gpu.py` and `bench_torchsim.py` remain ad hoc reference
-scripts. They have different timing scopes and output formats and are not inputs
-to the reproducible suite's comparison command.
 
 ## Comparison benchmarks against other MACE implementations
 
@@ -860,11 +895,13 @@ A new submission with the same workload and job ID stops if that directory alrea
 Archive the raw files and their manifest, then use `python -m bench.repeat_stats` for their median and spread.
 
 **Publishing results** (`bench/report.py`): archive the JSONs of a set of runs with a `manifest.json` in
-`bench/baselines/<set>/` (see `bench/baselines/README.md`), then `python -m bench.report --set <dir>` regenerates
+the data store's `bench/baselines/<set>/` (see its `bench/baselines/README.md`); a set that the docs publish is also
+copied to `tests/fixtures/benchmarks/<set>/`, which is where the defaults below point and what `--check` (run by the
+test suite) reads. `python -m bench.report --set <dir>` regenerates
 `docs/_generated/benchmarks.md` (included by `docs/performance.md`), the plots in
 `docs/_static/benchmarks/` and the README block between the `benchmarks:start` and `benchmarks:end` markers.
 The CPU engine tables come from one set per CPU type (`--cpu-set`, repeatable; default the Ice Lake, Sapphire
-Rapids and Emerald Rapids sets `bench/baselines/*-cpu-controlled-2026-11-15/`): one directory per run of
+Rapids and Emerald Rapids sets `tests/fixtures/benchmarks/*-cpu-controlled-2026-11-15/`): one directory per run of
 `scripts/cluster/cpu_gate.slurm` with its `base.json`, and a `manifest.json` that names the runs, the ISA module of
 each (`modules`), the run of the main table (`table_run`), the `radial="exact"` run (`exact_run`) and an optional
 `reference` report of an earlier set to compare with. A set that is absent gives no figures and a sentence that it

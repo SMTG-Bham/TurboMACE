@@ -17,6 +17,7 @@
 #include <cmath>
 #include <cstring>
 #include <stdexcept>
+#include <string>
 
 #include "../polar_common.hpp"
 #include "ops_common.hpp"
@@ -783,7 +784,10 @@ struct LrFeatOp : Op {
   // saved per call for backward (k-space systems): S [nk, 2 nd] complex (re, im) per system at LrSys::k0
   std::vector<double> Sre, Sim;
   explicit LrFeatOp(const Params& p)
-      : K(p), ir_in(Irreps::from(p.ints("irreps_in"))), ir_out(Irreps::from(p.ints("irreps_out"))) {}
+      : K(p), ir_in(Irreps::from(p.ints("irreps_in"))), ir_out(Irreps::from(p.ints("irreps_out"))) {
+    polar::check_lr_irreps("lr_feat", "irreps_in", ir_in, 2, K.ld, 1);
+    polar::check_lr_irreps("lr_feat", "irreps_out", ir_out, 2, K.lf, K.nw);
+  }
   std::string name() const override { return "lr_feat"; }
   void bwd_reads(std::vector<int>& v) const override { v.push_back(in[0]); }
   size_t workspace_bytes() const override { return (Sre.capacity() + Sim.capacity()) * sizeof(double); }
@@ -1309,7 +1313,9 @@ struct LrEnergyOp : Op {
   LrConsts K;
   Irreps ir_in;
   std::vector<double> Sre, Sim;  // [K, nd] per call
-  explicit LrEnergyOp(const Params& p) : K(p), ir_in(Irreps::from(p.ints("irreps_in"))) {}
+  explicit LrEnergyOp(const Params& p) : K(p), ir_in(Irreps::from(p.ints("irreps_in"))) {
+    polar::check_lr_irreps("lr_energy", "irreps_in", ir_in, 1, K.ld, 1);
+  }
   std::string name() const override { return "lr_energy"; }
   void bwd_reads(std::vector<int>& v) const override { v.push_back(in[0]); }
   size_t workspace_bytes() const override { return (Sre.capacity() + Sim.capacity()) * sizeof(double); }

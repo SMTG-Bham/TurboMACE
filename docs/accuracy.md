@@ -1,17 +1,20 @@
 # Accuracy and validation
 
+Records cited as `bench/baselines/<set>/` or `archive/...` are in
+[TurboMACE-data-store](https://github.com/SMTG-Bham/TurboMACE-data-store) at that path.
+
 HIP topology-upload candidate #218 preserves the existing graph-version contract and synchronous host return. Focused native stand-ins check fresh equal-value host pointers, live positions/shifts, changed versions/counts/features/outputs, failure cleanup and release/path invalidation. Four real MI210 fp64/fp32×exact/spline lifecycle cases and the strict124 oracle/bitwise/default comparison also pass. Existing oracle tolerances remain unchanged; the minimal reversed-order graph/ASE confirmation also passes.
 
 Resident ROCm first-order autograd (#251) uses the existing hand-written force VJP. Qualification
 compares weighted batched gradients exactly with negative native forces and with central differences
 of independent public MACE float64 energies, across fp64/fp32 and exact/spline modes. This avoids
 treating fp32 energy quantization as a derivative; existing force accuracy gates remain unchanged.
-All four MI210 cases pass; see the [scoped report](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/hip-autograd-2026-11/REPORT.md).
+All four MI210 cases pass; see the [scoped report](https://github.com/SMTG-Bham/TurboMACE-data-store/blob/main/bench/baselines/hip-autograd-2026-11/REPORT.md).
 
 HIP multi-GPU inference qualification (#246, MI210-qualified) compares ordered per-system and per-atom outputs against one GPU across fp64/fp32, exact/spline and embedding models. Repeat results must remain exact for the same partition; cross-partition comparisons use the existing host-batch limits. MD stochastic seeds are outside this inference-only scope.
 
 Cold HIP spline tests dispatch both engines before computing a single-device reference. Dynamic LibSci batched table evaluation is serialized after a direct, private-buffer concurrent CBLAS reproduction faulted on ARCHER2 LibSci 25.09. Cold trained-model two-engine preparation passes with four effective GNU OpenMP threads per dispatch worker; this workaround changes no numerical tolerances.
-MI210 validation scope and measured costs: [integrated qualification report](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/hip-resident-tiling-dispersion-2026-11/REPORT.md).
+MI210 validation scope and measured costs: [integrated qualification report](https://github.com/SMTG-Bham/TurboMACE-data-store/blob/main/bench/baselines/hip-resident-tiling-dispersion-2026-11/REPORT.md).
 
 
 MI210 receiver-tiling qualification (#214/#228/#230) compares all model heads in fp64/fp32 exact/spline against the existing host path and oracle without relaxing tolerances, and checks eager/lazy fixed-shape keep/replay equality, skewed sender gathers, tail/empty tiles, species changes and optional outputs. Host fault injection checks partial exact-weight uploads and same-object retry; separate physical GPU recovery evidence covers one calibrated fp64/exact case. Radeon and the outstanding #202 accuracy findings remain unqualified.
@@ -41,7 +44,7 @@ both precisions/radial modes, optional outputs, exact repeats and release/recomp
 pressure cases additionally pass typed off/forced-checkpoint OOM, same-allocation automatic success,
 exact same-model recovery and automatic decision refresh without resetting the property. Eight profile
 workers retain exact off/on output hashes. The
-[checkpoint report](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/hip-checkpoint-2026-11/REPORT.md) separates these gates from
+[checkpoint report](https://github.com/SMTG-Bham/TurboMACE-data-store/blob/main/bench/baselines/hip-checkpoint-2026-11/REPORT.md) separates these gates from
 the unchanged default-off warm124 gate. A 512 MiB reserve bounds this qualification; the earlier
 zero-free-memory HSA process abort is retained and is outside Python typed-OOM recovery.
 
@@ -72,13 +75,13 @@ including a previously completed prefix. Host stand-ins
 test retry control flow; native tests in `tests/backends/hip/test_hip_inference.py` are required to
 qualify actual GPU execution. Changing a batch may change floating-point summation order, so it uses
 the existing path tolerances; identical repeated batches retain the exact-output check.
-The [MI210 host-workflow archive](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/hip-host-workflows-2026-11/REPORT.md) records
+The [MI210 host-workflow archive](https://github.com/SMTG-Bham/TurboMACE-data-store/blob/main/bench/baselines/hip-host-workflows-2026-11/REPORT.md) records
 native tests and four real memory-pressure cases, covering fp64/fp32 and exact/spline evaluation.
 Each pressure case checks typed allocation failure, species-grouped retry, single-structure failure
 and recovery on the same model after external pressure is released. This does not qualify Radeon
 or alter the trained-model accuracy limits.
 
-The [trained-model investigation](https://github.com/SMTG-Bham/TurboMACE/blob/main/archive/reports/hip-foundation-2026-11.md) records 60 geometry/mode
+The [trained-model investigation](https://github.com/SMTG-Bham/TurboMACE-data-store/blob/main/archive/reports/hip-foundation-2026-11.md) records 60 geometry/mode
 cases on the same MI210 environment. OFF23 small passes all 20 selected cases; MP-0 and OMAT medium
 pass fp64/exact but each fail seven spline/fp32 cases under the unchanged absolute limits below.
 Five representative failures reproduce the same recorded error maxima on the original main HIP build;
@@ -103,7 +106,7 @@ The integrated MI210 run additionally passes 54 native tests, 108 cold workers a
 probes. All tested ARCHER table metadata/coefficient bytes match old/new and 1/4/16 threads, with
 zero measured coefficient delta and bit-identical paired outputs/CPU exact outputs. This does not
 replace the separate compiler-rounding limitation above. See the
-[qualification report](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/hip-host-tables-2026-11/REPORT.md) for unchanged gates and scope.
+[qualification report](https://github.com/SMTG-Bham/TurboMACE-data-store/blob/main/bench/baselines/hip-host-tables-2026-11/REPORT.md) for unchanged gates and scope.
 
 ## How close to mace-torch
 
@@ -183,6 +186,31 @@ heads:
 - fp32 against mace-torch: up to 2.79e-7 eV/atom (OFF23's carbon energies are about 1000 eV/atom), 1.94e-6 eV/Å
   and 7.93e-8 eV/Å³.
 
+Three trained multihead and embedding checkpoints pass the foundation tests of this set (the 64-atom cell and both
+cutoff scans) on the CPU, CUDA and Metal (#486): MACE-MH-1 (each of its six heads, `a522eb7f59c7`), MACE-OMOL-0
+extra-large (`9b64b4fd5153`) and MACE-OFF23 small (`165cce4cfec5`). Both MH-1 and OMOL-0 are built from NonLinear
+interaction blocks; OMOL-0 also has the charge and spin embedding. Beyond the cell, they were also compared with
+mace-torch fp64 on a diamond cell, ethanol (for OMOL-0 also its doublet cation) and a 96-atom water box, each
+engine on mace-torch's neighbour graph. The largest differences were:
+
+- **fp64, CPU and CUDA:** 1.1e-9 eV/atom and 7.9e-7 eV/Å, the two engines agreeing to two digits.
+- **fp32, CUDA:** 2.8e-7 eV/atom and 4.4e-6 eV/Å.
+- **fp32, CPU:** 6.2e-7 eV/atom and 5.3e-6 eV/Å.
+- **fp32, Metal:** 6.1e-7 eV/atom and 8.4e-6 eV/Å.
+
+On molecules, Metal's fp32 forces for MH-1 and OMOL-0 are larger than the CPU's (2-8x) and CUDA's (up to
+11x). That is still well
+inside the fp32 limits below.
+
+The CUDA results come from the `ls_dev` branch (`dfcb174d`), and two of the commits they need are not on `main` yet:
+
+- the CUDA foundation test `test_cuda_on_a_foundation_model` (`9d68113a`);
+- the four-channel fp64 receiver fallback for 1024-channel layers (`b907f171`). Without it, every OMOL-0 fp64 call on
+  CUDA that computes forces fails with `CUDA_ERROR_LAUNCH_OUT_OF_RESOURCES`.
+
+The records are `bench/baselines/checkpoints-cuda-a100-80gb-2026-11-30` (A100-SXM4-80GB) and
+`bench/baselines/checkpoints-metal-2026-11-29` (M1 Max).
+
 Earlier trained-model measurements (absolute; E per atom), not worst-case guarantees; the newer ARCHER2 exceptions are recorded above:
 
 | Setting | Energy (eV/atom) | Forces (eV/Å) | Stress (eV/Å³) | Source of the difference |
@@ -214,8 +242,10 @@ their magnitudes in fp64 and 1.2e-5 in fp32 on the synthetic models (CPU and CUD
 1e-15 e and 1e-14 e Å in fp64, 4e-7 e and 1e-6 e Å in fp32. Metal (fp32, spline radial; its polar ops run on
 the host in float64 like the other engines') agrees with the CPU fp32 engine on the same graph to the fp32
 targets and on the synthetic models with mace-torch to about 9e-6 of the energy per atom, 3e-5 of the largest
-force and 9e-6 of the charges (relative to the magnitudes), as the CPU fp32 engine does (3e-6, 2e-5 and 8e-6);
-MACE-POLAR-1-S has not been run on Metal.
+force and 9e-6 of the charges (relative to the magnitudes), as the CPU fp32 engine does (3e-6, 2e-5 and 8e-6).
+On MACE-POLAR-1-S (#478, M1 Max) Metal agrees with mace-torch fp64 to 3.4e-7 eV/atom, 6.6e-6 eV/Å, 6e-8 eV/Å³,
+7e-7 e and 8e-6 e Å, as the CPU fp32 engine does on the same structures (3.4e-7 eV/atom, 6.6e-6 eV/Å, 4e-7 e and
+5e-6 e Å); `test_mace_polar_1` checks it under the CPU fp32 limits.
 
 The 13 November PR #193 integration check exposed CPU fp32 rounding amplified by charge normalization,
 including a 2.0814e-5 eV/atom error against the 2e-5 limit and differences between single and batched evaluation.
@@ -228,7 +258,7 @@ regression checks both derivative contributions against the independent autograd
 
 The wider accumulation costs 15–48% in four local MACE-POLAR-1-S CPU fp32 exact-mode workloads;
 fp64 timings are similar to the previous implementation. Message-passing backbone linears retain fp32
-arithmetic. The [measurement report](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/cpu-polar-2026-11/REPORT.md) gives the timing,
+arithmetic. The [measurement report](https://github.com/SMTG-Bham/TurboMACE-data-store/blob/main/bench/baselines/cpu-polar-2026-11/REPORT.md) gives the timing,
 throughput and memory changes. This is a correctness tradeoff, not a passing 3% performance gate.
 
 The polar oracle requires mace-torch 0.3.17 and graph_longrange 0.4.4. CPU CI runs the ordinary suite on its

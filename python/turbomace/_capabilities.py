@@ -72,6 +72,13 @@ FEATURES = (
         hip=_c("no", "not in the HIP build; loading a polar model raises `ValueError` naming the first polar op (#355)",
                _src("build_tools/hip_transpile.py", "polar (long-range) models are not supported by the HIP backend")),
         metal=_c("yes", "the six polar ops run on the host in fp64, synchronising the GPU before each"))),
+    dict(id="macefield", group="model", label="MACEField models (uniform electric field: polarisation, Born charges, susceptibility; #545)",
+         cells=dict(
+        cpu=_c("yes", "the field blocks between the interaction layers on 0e and 1o hidden features (the checkpoints of "
+                      "mace-field's tutorial); `compute(response=True)`, the ASE properties, `FieldContributionCalculator`"),
+        **{b: _c("no", "`NotImplementedError` at load: the field blocks have no kernels on this backend yet (#545)",
+                 _src(_M, "MACEField models (#545) run on the CPU only so far"))
+           for b in ("cuda", "hip", "metal")})),
     dict(id="maceles", group="model", label="MACELES models (latent Ewald long-range energy, monopole charges)", cells=dict(
         cpu=_c("partial", "exported, and evaluated on the reference executor only (`turbomace.reference.compute_atoms`: "
                           "energy, forces, stress, latent charges; float64, much slower than the engines); `load` raises "
@@ -93,8 +100,8 @@ FEATURES = (
                _src("python/turbomace/_hip_torch.py", "HIP resident dispersion is not implemented")),
         metal=_c("yes", "host fp64 correction, also for `mps` tensors"))),
     dict(id="export_limits", group="model",
-         label="Models outside the exporter's set: harmonics above l = 6, classes other than MACE, ScaleShiftMACE, MACELES "
-               "and PolarMACE, polar multipoles above l = 1, splined GTO integrals", cells={
+         label="Models outside the exporter's set: harmonics above l = 6, classes other than MACE, ScaleShiftMACE, MACELES, "
+               "PolarMACE and MACEField, polar multipoles above l = 1, splined GTO integrals", cells={
              b: _c("no", "the exporter raises", _src("python/turbomace/export/polar.py",
                                                     "splined GTO radial integrals are not supported"))
              for b in BACKENDS}),

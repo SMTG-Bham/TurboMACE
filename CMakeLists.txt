@@ -206,11 +206,43 @@ option(TURBOMACE_LAMMPS_LIB "Build libturbomace_lammps (LAMMPS pair styles)" ON)
 set(TURBOMACE_LAMMPS_MARCH "" CACHE STRING "-march for libturbomace_lammps's CPU engine (e.g. native, x86-64-v3)")
 if(TURBOMACE_LAMMPS_LIB)
   add_library(turbomace_lammps SHARED cpp/bindings/lammps_api.cpp cpp/bindings/lammps_cpu.cpp
-              cpp/bindings/lammps_cpu_f32.cpp ${TM_CPU_SOURCES})
+              cpp/bindings/lammps_cpu_f32.cpp cpp/bindings/lammps_cpu_isa.cpp ${TM_CPU_SOURCES})
   target_include_directories(turbomace_lammps PRIVATE cpp/include)
   target_compile_options(turbomace_lammps PRIVATE -O3 -Wall -Wno-unknown-pragmas)
   if(TURBOMACE_LAMMPS_MARCH)
     target_compile_options(turbomace_lammps PRIVATE -march=${TURBOMACE_LAMMPS_MARCH} -mprefer-vector-width=256)
+    target_compile_definitions(turbomace_lammps PRIVATE TM_LAMMPS_MARCH_NAME="${TURBOMACE_LAMMPS_MARCH}")
+  endif()
+  # ISA variants of the CPU engines (#513): libturbomace_lammps_v3.so and _v4.so beside the library, built from the
+  # same sources for x86-64-v3 / -v4; the library loads the newest one the CPU runs at the first CPU load
+  # (cpp/bindings/lammps_cpu_isa.cpp; TM_ISA forces one). Built when the _core ISA variants are (x86-64, not macOS,
+  # not TURBOMACE_NATIVE) and no TURBOMACE_LAMMPS_MARCH is set. Hidden symbols and -Bsymbolic: a variant's engine code
+  # never binds to the portable library's definitions of the same names.
+  set(TM_LAMMPS_VARIANTS "")
+  if(TM_ISA_BUILD AND NOT TURBOMACE_LAMMPS_MARCH AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    foreach(isa v3 v4)
+      if(NOT TM_HAVE_ISA_${isa})
+        continue()
+      endif()
+      add_library(turbomace_lammps_${isa} SHARED cpp/bindings/lammps_cpu.cpp cpp/bindings/lammps_cpu_f32.cpp
+                  cpp/bindings/lammps_cpu_variant.cpp ${TM_CPU_SOURCES})
+      target_include_directories(turbomace_lammps_${isa} PRIVATE cpp/include)
+      target_compile_options(turbomace_lammps_${isa} PRIVATE -O3 -Wall -Wno-unknown-pragmas -march=x86-64-${isa}
+                             -mprefer-vector-width=256 -fvisibility=hidden -fvisibility-inlines-hidden)
+      target_link_options(turbomace_lammps_${isa} PRIVATE "LINKER:-Bsymbolic")
+      target_link_libraries(turbomace_lammps_${isa} PRIVATE BLAS::BLAS ${CMAKE_DL_LIBS})
+      if(OpenMP_CXX_FOUND)
+        target_link_libraries(turbomace_lammps_${isa} PRIVATE OpenMP::OpenMP_CXX)
+        target_compile_definitions(turbomace_lammps_${isa} PRIVATE TURBOMACE_OPENMP)
+      endif()
+      add_dependencies(turbomace_lammps turbomace_lammps_${isa})  # building the library builds its variants
+      install(TARGETS turbomace_lammps_${isa} LIBRARY DESTINATION turbomace)
+      list(APPEND TM_LAMMPS_VARIANTS ${isa})
+    endforeach()
+  endif()
+  if(TM_LAMMPS_VARIANTS)
+    target_compile_definitions(turbomace_lammps PRIVATE TM_LAMMPS_ISA_VARIANTS)
+    message(STATUS "turbomace: libturbomace_lammps ISA variants: ${TM_LAMMPS_VARIANTS}")
   endif()
   if(APPLE)  # Accelerate, as for _core
     target_link_libraries(turbomace_lammps PRIVATE "-framework Accelerate")

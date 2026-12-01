@@ -51,6 +51,73 @@ Unreleased updates:
   the GPU and fail with a device mismatch, or not load at all without a GPU. They are now loaded on the CPU,
   and `export_model` moves a model it is given to the CPU. The export is byte-identical to that of the same
   model saved on the CPU (#621).
+- `turbomace bench engine MODEL.tmace --reference CHECKPOINT --check` runs the mace-torch parity check as an opt-in and
+  skips it with the reason (exit status 0) when mace-torch, torch or ASE cannot be imported. The CUDA wheel
+  architecture list is `80-real;86-real;89-real;90` (one wheel, sm_80 and newer; V100 and T4 are not supported),
+  and PyPI publishing stays on hold (#556).
+
+- LAMMPS on the CPU (#513): the ghost atoms that are periodic images of a rank's own atoms are folded onto their
+  owners (the bond keeps its vector as a shift, refreshed every step), so one rank runs the bare engine's periodic
+  structure with no ghost rows and no halo, and several ranks keep only the other ranks' ghosts as rows. On an Ice
+  Lake node (MACE-OMAT-0 medium, SrTiO3, 16 cores) a step is 9.6-10.3% shorter at 1080 atoms and 3.8-4.4% at
+  10985 on one rank, 1.8-4.7% on two and 0.7-1.8% on four; one rank now reaches 93-97% of the bare engine (was
+  83-92%). `TM_LAMMPS_FOLD=0` keeps the old path. This also removes the image-row copies at one rank, so direct
+  copies for image peers were not built (they were 0.8-2% of a step on main).
+- Measured: `pair_style turbomace ... device cpu` on two Ice Lake nodes (#513) runs 87,880 atoms 1.92 times as fast
+  as one node (96%) and 10,985 atoms 1.80-1.84 times (90-92%); weak scaling at 43,940 atoms per node is 96%. One
+  rank per socket was the fastest layout tried. Records in the data store, `bench/baselines/lammps-cpu-513-2026-11/`.
+- `libturbomace_lammps` on x86-64 Linux comes with `libturbomace_lammps_v3.so` and `_v4.so`, its CPU engines built
+  for x86-64-v3 and -v4; it loads the newest one the CPU runs at the first CPU load (`TM_ISA` forces one) and the
+  pair style names it in its start-up line. The default build is now as fast as a `TURBOMACE_LAMMPS_MARCH=x86-64-v4`
+  one (the portable build alone took 1.75-1.95 times as long on Ice Lake). Measurements in the data store,
+  `bench/baselines/lammps-cpu-513-2026-11/`.
+- The CPU symmetric contraction's depth-first walk keeps its scratch rows and chunk-major coefficient table on 64-byte
+  lines in the AVX modules, so W-channel vectors no longer split cache lines (#505). On an Ice Lake socket the symcon
+  backward is 1-9% faster on v3 and v4, the forward up to 15%, and a whole call up to 2.6% on a corr4 model and
+  0.2-1.0% on OMAT-0, with the same bits. `TM_SYMCON_ALIGN=0` restores the previous addresses. Re-measuring the dE/dX
+  accumulation with compile-time diagnostics puts its cost at 22-33% of the symcon backward, not the 63-74% #574's
+  runtime switch reported.
+- `turbomace bench <name>` runs every benchmark of a source checkout by name: `turbomace bench --list` lists 23 speed
+  benchmarks, 7 physics studies and 3 tools, and `turbomace bench <name> --help` shows that driver's own options. Several
+  drivers share a name with a selector flag (`md --sweep`, `relax --sweep`, `dispersion --host`, `polar --outputs|--cpu`,
+  `phonons --sweep`, `pimd --multi-gpu|--dispersion`, `domain --capacity|--check`, `pimd-adiabatic --cost`), `suite` takes
+  config names (`turbomace bench suite run --config cpu`) and `suite hip`, and `smoke` is the five-case pipeline check.
+  New: `cold-start` (fresh-process import, model load, first and second call), `ase` (per-call overhead of the
+  ASE calculator against `compute()` and the bare engine on small cells), `export` (`turbomace-export` time and output size),
+  `lammps` (`pair_style turbomace` NVE atom-steps/s per variant and rank count) and `neighbors --device cpu` (the native
+  list against ASE, vesin and matscipy, edge sets checked). The registry is `python/turbomace_doctor/benchmarks.py`; `python -m bench.<module>` still works. **Breaking:** the
+  engine timing is now `turbomace bench engine MODEL.tmace` (the bare `turbomace bench MODEL.tmace` exits with a hint).
+  Retired from `bench/`: the ad hoc `bench_cpu.py`, `bench_gpu.py`, `bench_torchsim.py` and `scripts/cluster/bench.slurm`
+  (the suite configs cover them), and, archived in TurboMACE-data-store under `archive/bench-retired-2026-11/`, the answered
+  `diagnose_compute.py`/`diagnose_relax_gap.py` (`relax_gpu.slurm` no longer runs it), the plan-2026-11 `drv.py`,
+  `kernels.py`, `compete_drv.py` and `sx_extract.sh`, and the Sulis domain-decomposition probes, plots and Slurm scripts.
+- CUDA phonon displacement sweeps on an A100-SXM4-80GB repeat the Metal supercell sweep (Si at 16–512 atoms, Si and
+  MgO at 216 atoms with four checkpoints, CO₂ with OFF23 small at 12–324 atoms) and time native batches against serial
+  ASE with per-process device-memory peaks (`bench/baselines/phonon-sweep-cuda-supercells-2026-11-30/`, #487). CUDA
+  fp32 follows the CPU and Metal floor, with the same best steps. The native–ASE difference is fp32 summation order:
+  on CUDA the ASE calculator's GPU-built, skinned neighbour list and native batching each reorder the sums (with
+  `neighbor_backend="native", skin=0` the calculator matches native exactly); on Metal it is batching of 216-atom
+  cells. The vibrations guide no longer calls the cause open.
+- Benchmark results, measurement records, `archive/` and `bench/paper_figs/` (1,513 files, about 40 MB) moved to
+  [TurboMACE-data-store](https://github.com/SMTG-Bham/TurboMACE-data-store) at the same paths, copied byte for byte
+  from main `21a1165f`. Every `bench/baselines/...` or `archive/...` path in this changelog and in code comments now
+  refers to the data store. The sets the docs tables are generated from and the Sulis domain-decomposition records
+  that tests read stay here, in `tests/fixtures/benchmarks/`; drivers that write result sets default to a data-store
+  clone beside the checkout (`TM_DATA_STORE`).
+- The CPU `lr_feat` and `lr_energy` ops (also run by Metal) check the block layout of their irreps when they are
+  added: two spin channels of l = 0..l_max, one copy per block for the multipoles and one per GTO width for the
+  features (`lr_energy`: one channel). A program with another layout raised no error and read and wrote out of
+  bounds (#478); it now gets a `RuntimeError` naming the layout found and the one expected.
+- The CUDA `lr_feat` and `lr_energy` ops check the same irreps layout (the check now lives in `polar_common.hpp`).
+  The polar parameter reader shared by CPU and CUDA refuses `multipoles_l` or `field_l` above 1 before reading
+  anything sized by l, and parameter arrays of other sizes than the exporter writes (`si_feat`, `si_energy`, `rs_l0`,
+  `rs_l1`, `rs_tau`, `ext_matrix`, `norms`). The ops index them without bounds checks, and the CUDA constants are
+  fixed arrays (#478). CUDA is checked with clang only (no nvcc here).
+- MACE-POLAR-1-S on Metal (#478): `test_mace_polar_1` runs on Metal and passes under the CPU fp32 limits (#638's
+  convolution check, which now sizes the kernel that runs, lets its 512-channel l <= 3 layer load; before, it was
+  refused with "the receiver kernel exceeds the threadgroup memory"). The polar guide gives its GPU waits: 6 per
+  energy call and 6 + 6 with forces and stress (9 and 9 + 7 in program order), and its timing at 64-1000 atoms:
+  the same as before #628 within noise, with the host polar groups about 1% of a call.
 - Metal: no more NaN from large MPS GEMM results near 2 GiB-aligned GPU addresses (#508). On macOS 27.2 (M1 Max),
   `MPSMatrixMultiplication` writes NaN into about 4 MiB of a large result (58 MiB and more in our tests) in the 8 MiB
   below such an address when the result covers it, whatever the inputs; reproduced outside TurboMACE. A 1728-atom
@@ -208,6 +275,21 @@ Unreleased updates:
   against exact-radial finite differences (#486, #487, #488). Metal-specific tests cover convolution compilation
   failure and torch-sim's MPS validator (#510). The Intel feasibility notes include a repeatable CUDA source
   inventory (#126).
+
+Unreleased (#505, #314): faster CPU attention edge MLP (`edge_mlp` op, lean path), the same bits. Profile first (synthetic 128-channel att128 model, SrTiO3, Ice Lake 8360Y, `v4`, an instrumented build; 40, 320 and 1080 atoms, 1 and 16 threads, fp64 and fp32): the edge MLP (8 -> 256 -> 256 -> 256 -> 1280, SiLU) was 65-79% of a call; its GEMMs ran at 61-70 GFLOP/s per core in fp64 and 124-146 in fp32 (level with OpenBLAS), about 15x that at 16 threads, and took three quarters of it; the six SiLU passes took the rest (25% in fp64, 17% in fp32; about 6 ns per fp64 element, throughput-bound: evaluating 2 or 4 vectors per iteration gained nothing), and three of them were the backward evaluating SiLU again. (1) `TM_ATT_FUSE`: each elementwise pass runs as an epilogue of its GEMM on the block of rows the packed kernel has just written (A[sender] + B[receiver] and the activation in the forward; the mask, the derivative scaling and the dot product with the basis derivative in the backward), and the forward stores c act'(z) over the pre-activation z, so the backward evaluates no exponential; `att_mixed`'s last hidden layer keeps z (its cutoff term needs c act(z)); no new buffers; in the baseline module (OpenBLAS GEMMs) the epilogue runs as a pass after the product. `TM_ATT_FUSE=0` keeps the separate passes. (2) `TM_LIN_PREFETCH`: blocks of the packed linear kernel whose packed weights exceed 1 MiB (the edge MLP's 256 x 1280 output layer and its transpose; whether a MACE model's linear layer exceeds it was not checked) prefetch each register tile's output lines for writing before its products; the `[E, 1280]` stores had stalled on cache misses after only 256 products per tile (that layer: fp64 57 -> 62 GFLOP/s, fp32 122 -> 135 at one thread, +13% at 16 threads). Tests: `test_att_fused_mlp_same_bits_cpu` (`att` and `att_mixed` with both layers on `edge_mlp`, fp64 and fp32, `auto`/`v3`/`base` modules, 1 and 16 threads, `TM_ACT_SIMD=0`: energies, forces, virial and node energies the same bits as `TM_ATT_FUSE=0`) and `test_att_wide_mlp_same_bits_cpu` (a 128-channel model whose output layer is above the 1 MiB wide blocks: fused and separate, with and without the prefetch, 1 and 16 threads); att128 at 40 and 320 atoms is byte-identical to main 572d2feb in fp64 and fp32 at 1 and 16 threads (job 63420547). att128 calls (energy, forces, virial), median of 4 interleaved round medians, ms, fresh processes, shared Ice Lake node with 16 cores (job 63417399); the round ranges of main and this change did not overlap except at fp32, one thread, 40 atoms (64.6-69.6 against 60.6-64.7 ms):
+
+  | precision, threads | atoms | main 572d2feb | this change | change | prefetch only (`TM_ATT_FUSE=0`) |
+  | --- | --- | --- | --- | --- | --- |
+  | fp64, 1 | 40 / 320 / 1080 | 137.2 / 1116.0 / 3791.8 | 125.4 / 1025.9 / 3491.8 | -8.6 / -8.1 / -7.9% | -1.1 / -1.2 / -0.9% |
+  | fp64, 16 | 40 / 320 / 1080 | 11.32 / 82.5 / 273.8 | 10.06 / 72.9 / 244.4 | -11.1 / -11.6 / -10.7% | -3.7 / -4.3 / -4.4% |
+  | fp32, 1 | 40 / 320 / 1080 | 66.0 / 537.0 / 1838.9 | 60.8 / 510.7 / 1737.9 | -7.9 / -4.9 / -5.5% | -2.4 / -2.1 / -2.1% |
+  | fp32, 16 | 40 / 320 / 1080 | 5.41 / 39.83 / 129.9 | 5.09 / 36.31 / 121.6 | -6.0 / -8.8 / -6.4% | -0.9 / -1.6 / -1.7% |
+
+  Left open: the forward SiLU passes (about 12% of the edge MLP in fp64, 8% in fp32) need a cheaper exponential, which changes results at rounding level; the first layer's GEMMs (6 basis columns) use the kernel's 32- or 64-column panels and reach 7-17 GFLOP/s (1.5-3% of the edge MLP).
+
+Unreleased (#505): `polar_gemm` (the packed double-precision GEMM of the fp32 polar precision islands, `TM_POLAR_PACK`) splits its work into tasks of a 16-column block and a group of whole 3-row tiles, about two per thread; before, only the column blocks were tasks, and 128 channels gave 8 of them for 16 threads. Every row is computed by the same tile shape: the same bits (`tests/native/test_cpu_polar_gemm.py` now also runs with OpenMP and compares 2, 3, 4 and 16 threads bit for bit; `test_polar_results_do_not_depend_on_thread_count` passes). `TM_POLAR_ROWS=0` keeps the column blocks only. MACE-POLAR-1-S, fp32, NaCl, 16 threads, Ice Lake, median of 3 interleaved rounds (job 63416894): 128 atoms 34.9 -> 34.0 ms, 432 atoms 98.7 -> 94.8 ms, 1024 atoms 215.7 -> 211.7 ms. OpenBLAS (`TM_POLAR_PACK=0`) is still faster at 1024 atoms (199.4 ms; slower at 128 and 432 atoms: 44.0 and 101.8 ms); choosing it by size would change results at rounding level, so it is left for a maintainer decision. At one thread the packed path runs only up to 9 rows (unchanged).
+
+Unreleased (#545, part B): MACEField models (mace-field's `MACEField`: MACE with a uniform electric field input and one scalar energy `E(R, E)`) run natively on the CPU. The exporter reads the field block between the interaction layers (`field_linear(field_feats(h, E))`, bilinear in the node features and the field) by probing mace-field's public modules and lowers it to a new `field_input` op (the system's `atoms.info["external_field"]`, V/Angstrom) with `dot_uvu`, `scale_uvu` and `linear` ops; hidden features of `0e` and `1o` blocks, one head (other shapes raise `UnsupportedModelError`). The engine keeps the gradient of the field input (`Engine::add_grad_output`, `grad_system_sums`), so `compute` returns `dipole = -dE/dE` from its backward pass, and `compute(response=True)` (part A's finite differences in the field, on the analytic dipole) gives `becs`, `polarizability`, `polarization` and the new dimensionless `susceptibility` (`alpha / (V eps0)`, mace-field's `polarizability`); the ASE calculator stores `dipole`, `becs` and `polarizability`; `turbomace.ase.FieldContributionCalculator` returns the field term relative to zero field (energy, forces, stress) for adding to another calculator. CONTRIBUTING section 2 names mace-field's public API as an allowed export-time source and test oracle (Oskar, 27 Nov). Against mace-field's calculator on the two checkpoints of its tutorial repository (BaTiO3, SiO2; float64, exact radial): energy, forces and stress at zero and at a general field to rounding, the polarisation to 1e-9, the Born charges and susceptibility to the central difference's error. CUDA, HIP and Metal raise `NotImplementedError` at load. `pair_style turbomace ... device cpu efield EX EY EZ` runs them in LAMMPS on any number of ranks (the model is node-local: the ordinary halo, the field at the ghosts too; C table version 11: `field_model` in the model info and `set_field`; `charge` and `spin` and the KOKKOS style are refused). Open: CUDA kernels, and the `MACEField-MH-*` foundation models (l = 2 hidden features: not on this cluster, and downloading them is not approved). New test environment variables `TM_MACEFIELD_OVERLAY` and `TM_MACEFIELD_DIR` (tests only); no runtime `TM_*` switch. Not bit-identical-relevant: models without a field are unchanged.
 
 Unreleased (#544): mace-torch `MACELES` (latent Ewald summation, monopole latent charges) models export, and a slow
 pure-torch evaluation runs them: `export_model(maceles)` emits the latent-charge readouts (`les_output_scale` times the

@@ -53,8 +53,8 @@ failed Metal or HIP device enumeration, or a failed smoke test on a visible devi
 `--no-smoke` still probes the installed runtimes and devices. The wheel installation test runs
 `turbomace doctor --require-smoke` so that missing bundled test data fails the build. Both evaluations
 of the bundled model must return a finite energy per structure and three finite force components per atom.
-`turbomace bench --device auto` selects Metal when a device is visible and the requested precision is fp32.
-`turbomace bench MODEL.tmace` times the engine on a SrTiO3
+`turbomace bench engine --device auto` selects Metal when a device is visible and the requested precision is fp32.
+`turbomace bench engine MODEL.tmace` times the engine on a SrTiO3
 supercell with a model you give it (`--cells 4` is 320 atoms; use MACE-OMAT-0 medium for numbers comparable with
 {doc}`../performance`); it downloads nothing. Add `--reference MODEL.model` to compare the timed outputs with
 the corresponding trusted local mace-torch checkpoint (requires the `export` and `ase` extras). The reference
@@ -62,7 +62,10 @@ runs once on the CPU in fp64 with the same structure and model head. For a multi
 selects the head for both evaluators. The JSON report records the timed head. The benchmark checks the
 dimensions and finiteness of its final energy, forces and virial before reporting. The report gives the absolute energy error
 per atom, maximum force and stress component errors, and the limits for the timed precision. A failed parity
-check exits with status 1. Use `--json` for machine-readable results.
+check exits with status 1. Add `--check` to `--reference` to make the comparison opt-in: when mace-torch, torch
+or ASE cannot be imported, the benchmark prints why the check was skipped (`parity_skipped` in the JSON report) and
+exits with status 0 instead of stopping with an error. Without `--reference` and `--check` the output is unchanged.
+Use `--json` for machine-readable results.
 
 The older one-liner still works:
 
@@ -81,6 +84,10 @@ PyTorch build, because both provide libraries with the same names.
 TURBOMACE_CUDA=ON pip install . -Ccmake.define.CMAKE_CUDA_ARCHITECTURES="80;90"
 python -c "import turbomace._core as c; assert c.has_cuda"
 ```
+
+A CUDA wheel is one wheel for all supported GPUs: cubins for sm_80, 86, 89 and 90 plus compute_90 PTX
+(`CMAKE_CUDA_ARCHITECTURES="80-real;86-real;89-real;90"`). GPUs older than sm_80 are not supported:
+V100 (sm_70) and T4 (sm_75) will not run.
 
 `TURBOMACE_CUDA=ON` makes the build fail if CUDA is not found instead of silently skipping it.
 `80;90` targets A100 and H100 GPUs; without it, CMake builds for the GPU it can see. The CUDA
