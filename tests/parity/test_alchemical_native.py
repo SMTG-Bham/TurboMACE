@@ -183,7 +183,8 @@ def test_refusals(plain):
 
 
 @pytest.mark.slow
-@pytest.mark.skipif(not os.environ.get("TM_OMAT_MODEL"), reason="set TM_OMAT_MODEL to mace-omat-0-medium.model")
+@pytest.mark.skipif(not (os.environ.get("TM_OMAT_TMACE") or os.environ.get("TM_OMAT_MODEL")),
+                    reason="set TM_OMAT_TMACE (or TM_OMAT_MODEL) to MACE-OMAT-0 medium")
 def test_trained_omat_srtio3_native():
     from bench.suite import perovskite
 
