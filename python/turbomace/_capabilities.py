@@ -99,6 +99,11 @@ FEATURES = (
         hip=_c("partial", "host fp64 correction on host-array and CPU-tensor calls; resident tensors raise",
                _src("python/turbomace/_hip_torch.py", "HIP resident dispersion is not implemented")),
         metal=_c("yes", "host fp64 correction, also for `mps` tensors"))),
+    dict(id="fourier_d3", group="model", label="FourierD3 (reciprocal-space D3(BJ), opt-in, fully periodic)", cells=dict(
+        cpu=_c("yes", "native host fp64"), cuda=_c("yes", "native, cuFFT"),
+        hip=_c("no", "CPU, CUDA and Metal (host) models",
+               _src("python/turbomace/fourier_d3.py", "native FourierD3 runs on CPU, CUDA and Metal (host) models")),
+        metal=_c("yes", "host fp64 correction"))),
     dict(id="export_limits", group="model",
          label="Models outside the exporter's set: harmonics above l = 6, classes other than MACE, ScaleShiftMACE, MACELES, "
                "PolarMACE and MACEField, polar multipoles above l = 1, splined GTO integrals", cells={

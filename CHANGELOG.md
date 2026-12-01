@@ -2,6 +2,14 @@
 
 Unreleased updates:
 
+- Native FourierD3 (#551), opt-in: `load(..., dispersion=FourierD3("pbe"))` (and every driver that forwards
+  `dispersion=`) adds the reciprocal-space D3(BJ) of arXiv:2607.15103 for fully periodic systems through native
+  kernels instead of real-space D3; `pair_style turbomace ... fourier_d3 S6 S8 A1 A2` does the same in LAMMPS, and
+  `FourierD3(..., backend="native")` evaluates it standalone. Host (OpenMP, with a built-in mixed-radix FFT) and CUDA
+  (cuFFT) kernels: cell-list coordination numbers, B-spline spreading, the reciprocal sum with the transform tabulated
+  per cell, gather, and analytic forces and strain derivative. They match the torch `FourierD3` (still the default of
+  its `compute`) within the exact-mode accuracy targets. Real-space `Dispersion` stays the default everywhere, and
+  default paths are unchanged. CUDA builds now link cuFFT. `TM_FD3_PROFILE=1` times the CUDA stages.
 - LAMMPS on the CPU (#513): the ghost atoms that are periodic images of a rank's own atoms are folded onto their
   owners (the bond keeps its vector as a shift, refreshed every step), so one rank runs the bare engine's periodic
   structure with no ghost rows and no halo, and several ranks keep only the other ranks' ghosts as rows. On an Ice

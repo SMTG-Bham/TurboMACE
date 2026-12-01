@@ -102,6 +102,17 @@ default) and atom IDs. The neighbour skin (`neighbor 1.0 bin`) is added to the m
 | `charge` | number | `0` | Polar models: the total charge of the whole structure (e) |
 | `spin` | number | `1` | Polar models: its spin multiplicity |
 | `efield` | three numbers | `0 0 0` | Polar and MACEField models: the external electric field `EX EY EZ` (V/Angstrom), as `compute` takes it |
+| `fourier_d3` | `S6 S8 A1 A2` | off | Opt-in FourierD3 (#551): adds the reciprocal-space D3(BJ) of the whole box (atomic units, `A2` in bohr; PBE is `1.0 0.7875 0.4289 4.4407`). Boxes periodic in all three directions only; not with `turbomace/kk` |
+| `fd3_mesh` | `N` or `N0 N1 N2` | by atom count | FourierD3 mesh (16, 32, 64, 128 for up to 200, 2000, 20000 and more atoms) |
+| `fd3_spacing` | Angstrom | none | FourierD3 mesh from the box vectors' lengths instead (exclusive with `fd3_mesh`) |
+| `fd3_cn_cutoff` | Angstrom | `6` | FourierD3 coordination cutoff |
+| `fd3_order` | even integer, 4-12 | `6` | FourierD3 B-spline order |
+
+With `fourier_d3`, rank 0 gathers every atom of the mapped types (in atom-ID order), evaluates FourierD3 on its own
+device (its GPU, or the host with OpenMP threads) and scatters the forces back; its energy and virial count once.
+The same native kernels serve `load(..., dispersion=FourierD3(...))` in Python ({doc}`dispersion`). Per-atom energies
+are available (`compute pe/atom`), per-atom virials are not. A CUDA rank copies the positions to the GPU and the
+forces back every step.
 
 Each rank uses GPU number `local rank % visible GPUs`; set `TM_LAMMPS_DEVICE` to choose a GPU
 explicitly. On the CPU, each rank runs `OMP_NUM_THREADS` OpenMP threads, and few ranks with many

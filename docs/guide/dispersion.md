@@ -115,7 +115,41 @@ res = d3.compute(atoms)                               # energy (eV), forces (eV/
 print(d3.info)                                        # mesh, B-spline order, rank, rank_error, cn_edges
 ```
 
-It is a separate class, not yet an option of `load(..., dispersion=)`. It is **a modified model**: it reproduces
+### Native FourierD3 as a model correction (opt-in)
+
+Real-space `Dispersion` stays the default everywhere. To use FourierD3 instead, pass an instance in its place:
+
+```python
+import turbomace
+from turbomace import FourierD3
+
+model = turbomace.load("model.tmace", device="cuda", dispersion=FourierD3("pbe"))
+# every driver that takes dispersion= forwards it: TurboMACECalculator, relax, md, PIMD, torch-sim, i-PI
+```
+
+The model then adds, for every fully periodic system of a call, FourierD3 evaluated by native kernels (#551): the
+coordination numbers from a cell list (no stored edges), the rank factors, B-spline spreading onto one mesh channel
+per element and rank, a real-to-complex FFT (cuFFT on CUDA; a built-in mixed-radix FFT on the host, OpenMP), the
+reciprocal-space sum with the transform of the potential tabulated per cell and mesh (rebuilt only when the cell
+changes), the inverse FFT, the gather, and the analytic forces and strain derivative (no autograd). It runs on CPU
+and CUDA models, and on the host (float64) with Metal models; not on HIP. Per-atom energies (`node_energy`) are
+the self term plus half of each atom's share of the reciprocal sum. A system that is not fully periodic raises
+`ValueError`. The native kernels use mesh summation (`summation="direct"` is the reference only) and B-spline orders
+up to 12, at most 32 elements per system, and ignore `device`, `skin` and `k_cut` (the model's device decides). The
+standalone `FourierD3(...).compute` keeps the torch reference by default; `FourierD3(..., backend="native")`
+evaluates the native kernels there too. In LAMMPS the `fourier_d3` keyword of `pair_style turbomace` adds the same
+correction ({doc}`lammps`).
+
+The native results match the torch reference within the exact-mode accuracy targets (1e-10 eV/atom, 1e-9 eV/Å,
+1e-10 eV/Å³) on CPU and CUDA, for triclinic cells, meshes with and without Nyquist planes, odd mesh sizes and
+mesh spacings (`tests/dispersion/test_fourier_d3_native.py`, `tests/backends/cuda/test_cuda_fourier_d3.py`). The
+low-rank C6 decomposition is computed natively (Jacobi eigensolver) and agrees with NumPy's to rounding. On CUDA
+the spreading adds with float64 atomics, so repeated calls agree to rounding rather than bit for bit; the host
+results do not depend on the thread count.
+
+### The torch reference
+
+`FourierD3(...)` without `backend` is the torch implementation that the native one matches. It is **a modified model**: it reproduces
 neither the finite-cutoff D3 numbers of `Dispersion` nor ATM (there is no three-body term), because the coordination
 counting function is the paper's smooth one (it vanishes at `cn_cutoff` instead of tending to a constant) and the
 dispersion sum is not truncated. Structures that are not fully periodic with a nonsingular cell raise `ValueError`;

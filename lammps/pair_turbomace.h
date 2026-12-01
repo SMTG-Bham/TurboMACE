@@ -6,6 +6,12 @@
                                     hybrid handles: it has no edges and no energy here)
    Needs units metal.
 
+   Opt-in FourierD3 (#551), the reciprocal-space D3(BJ) of arXiv:2607.15103 for boxes periodic in all three
+   directions, added to the model: fourier_d3 S6 S8 A1 A2 (the BJ parameters, atomic units, a2 in bohr; PBE is
+   1.0 0.7875 0.4289 4.4407) [fd3_mesh N | fd3_mesh N0 N1 N2 | fd3_spacing DX] [fd3_cn_cutoff R] [fd3_order P].
+   Rank 0 evaluates it on its device for every atom (gathered by atom ID) and scatters the forces; not with
+   pair_style turbomace/kk.
+
    charge and spin (the whole structure's total charge and spin multiplicity) are for polar models (#429), which
    run on CUDA in a box periodic in all three directions, without an external field; the box is read every step.
 
@@ -90,7 +96,17 @@ class PairTurboMACE : public Pair {
   MPI_Comm halo_comm = MPI_COMM_NULL;
   int discovering = 0;  // 2: carry (owner rank, owner row) to the ghosts
   void build_halo();
-};
+
+  // opt-in FourierD3 (fourier_d3 keyword, #551): reciprocal-space D3(BJ) of the whole periodic box, added to the
+  // model. Rank 0 gathers every mapped atom (in atom-ID order), evaluates it and scatters the forces back.
+  bool fd3_on = false;
+  double fd3_real[7] = {0, 0, 0, 0, 6.0, 0.0, 1e-4};  // s6 s8 a1 a2 cn_cutoff mesh_spacing rank_tol
+  int32_t fd3_int[5] = {0, 0, 0, 6, 0};               // mesh0 mesh1 mesh2 order max_rank
+  void *fd3 = nullptr;
+  std::vector<tagint> fd3_tags;    // atom IDs of the context's atoms (rank 0), ascending
+  std::vector<int32_t> fd3_z;      // their atomic numbers
+  void compute_fourier_d3(int eflag, int vflag);
+  void parse_fourier_d3(int narg, char **arg, int &i);
 
 }    // namespace LAMMPS_NS
 
