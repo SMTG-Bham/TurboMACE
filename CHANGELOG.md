@@ -2,6 +2,12 @@
 
 Unreleased updates:
 
+- `turbomace-export model.pt` and `export_model_file` convert a standalone scripted metatomic archive of a metatrain
+  `experimental.mace` model, without its training checkpoint (#548). The MACE backbone is rebuilt with mace-torch from
+  the irreps, flags and radial settings kept in the archive, loaded with its weights and checked against the scripted
+  backbone; the archive's scaler and composition model give the energy scale and element baselines. The program
+  equals the one converted from the `.ckpt`, including pretrained multihead backbones and ZBL. Other metatomic models,
+  extra heads or inputs, non-composition additive models and units other than eV and angstrom are refused by name.
 - `turbomace bench engine MODEL.tmace --reference CHECKPOINT --check` runs the mace-torch parity check as an opt-in and
   skips it with the reason (exit status 0) when mace-torch, torch or ASE cannot be imported. The CUDA wheel
   architecture list is `80-real;86-real;89-real;90` (one wheel, sm_80 and newer; V100 and T4 are not supported),
