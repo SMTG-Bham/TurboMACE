@@ -166,6 +166,8 @@ class TurboMACECalculator(Calculator):
             props += ["charges", "dipole", "becs", "polarizability"]  # the last two: field response (#545)
         elif getattr(self.model, "is_field", False):  # MACEField: the dipole -dE/dfield and the field response (#545)
             props += ["dipole", "becs", "polarizability"]
+        elif getattr(self.model, "is_les", False):  # MACELES: the latent charges (#544)
+            props += ["charges"]
         if props != type(self).implemented_properties:
             self.implemented_properties = props
         if neighbor_backend is None:
@@ -321,6 +323,8 @@ class TurboMACECalculator(Calculator):
             self.results["dipole"] = res["dipole"]
         elif "dipole" in res:  # MACEField: -dE/dfield (#545)
             self.results["dipole"] = res["dipole"]
+        if "latent_charges" in res:  # MACELES (#544): mace-torch's latent charges as ASE's charges
+            self.results["charges"] = res["latent_charges"]
         if "becs" in properties or "polarizability" in properties:  # field response, only when asked (#545)
             from .response import compute_with_response
 

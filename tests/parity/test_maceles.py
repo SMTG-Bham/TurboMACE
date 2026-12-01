@@ -316,7 +316,7 @@ def test_extended_options_are_refused_by_name(option, message):
 
 
 @needs_oracle
-def test_program_roundtrip_and_native_engines_refuse(tmp_path):
+def test_program_roundtrip_and_native_load(tmp_path):
     from turbomace import load
 
     model = _model()
@@ -329,8 +329,8 @@ def test_program_roundtrip_and_native_engines_refuse(tmp_path):
     assert again.meta["les"] == meta
     at = sample_structures()[0]
     np.testing.assert_allclose(compute_atoms(again, [at])["energy"], compute_atoms(program, [at])["energy"], rtol=1e-13)
-    with pytest.raises(NotImplementedError, match="MACELES"):
-        load(program)
+    native = load(again, radial="exact").compute([at])
+    np.testing.assert_allclose(native["energy"], compute_atoms(program, [at])["energy"], rtol=1e-12)
 
 
 def test_partially_periodic_systems_are_refused():
@@ -344,3 +344,219 @@ def test_partially_periodic_systems_are_refused():
     with pytest.raises(ValueError, match="partially periodic"):
         ex.op_lr_les(op, {"q": [q], "pos": torch.tensor(row["positions"], dtype=torch.float64)},
                      torch.zeros(2, dtype=torch.long), 1)
+
+
+# ---------------------------------------------------------------------------------------- native engines (#544)
+
+DEVICES = ["cpu", pytest.param("cuda", marks=pytest.mark.cuda)]
+
+
+def _device(device):
+    if device == "cuda":
+        from support.devices import skip_unless_cuda
+
+        skip_unless_cuda()
+    return device
+
+
+def _close(got, want, tol, what):
+    """|got - want| <= tol * max(1, |want|max): relative to the scale of the quantity (CPU and CUDA sum in other
+    orders than the reference executor)."""
+    got, want = np.asarray(got, dtype=float), np.asarray(want, dtype=float)
+    scale = max(1.0, float(np.abs(want).max())) if want.size else 1.0
+    err = float(np.abs(got - want).max()) if want.size else 0.0
+    assert err <= tol * scale, f"{what}: max error {err:.3e} (scale {scale:.3e})"
+
+
+def _row_program(row):
+    """embed -> lr_les -> energy with the row's charges: one species per distinct charge, no other energy term."""
+    values = sorted(set(row["q"]))
+    species = [values.index(q) + 1 for q in row["q"]]  # atomic numbers 1.. carry the distinct charges
+    program = Program(
+        meta={"r_max": 1.0, "sh_lmax": 0, "atomic_numbers": list(range(1, len(values) + 1))},
+        ops=[Op("embed", [], "q", {"irreps_out": [[1, 0, 1]]}, {"table": "q"}),
+             Op("lr_les", ["q"], "e_les", {"sigma": row["sigma"], "dl": row["dl"], "coulomb": row["coulomb"]}, {}),
+             Op("energy", ["e_les"], "E", {"scale": 1.0, "shift": 0.0, "n_scaled": 0}, {"e0": "e0"})],
+        tensors={"q": np.asarray(values, dtype=np.float64)[:, None], "e0": np.zeros(len(values))})
+    periodic = bool(np.any(row["cell"]))
+    atoms = Atoms(numbers=species, positions=row["positions"], cell=row["cell"], pbc=periodic)
+    return program, atoms
+
+
+def _graph_call(tm, atoms_list, node_energy=False, forces=True):
+    from turbomace.neighbors import build_graph
+
+    g, cells, pbcs = build_graph(atoms_list, tm.r_max, tm.species_of)
+    return tm.compute_graph(g, forces=forces, virial=forces, node_energy=node_energy, cells=cells, pbc=pbcs)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("row", ROWS, ids=[r["name"] for r in ROWS])
+def test_native_kernel_rows(row, device):
+    """The native op against the pinned les energies and derivatives (fixed charges) and the reference executor's
+    per-atom split."""
+    from turbomace import load
+
+    program, atoms = _row_program(row)
+    tm = load(program, radial="exact", device=_device(device))
+    res = _graph_call(tm, [atoms], node_energy=True)
+    assert float(res["energy"][0]) == pytest.approx(row["energy"], rel=1e-11, abs=1e-11)
+    _close(-res["forces"], row["grad_positions"], 1e-10, "forces")
+    _close(res["dE_dstrain"][0], np.asarray(row["grad_strain"]), 1e-10, "strain derivative")
+    ref = compute_atoms(program, [atoms], node_energy=True)
+    _close(res["les_node_energy"], ref["les_node_energy"], 1e-12, "les_node_energy")
+    _close(res["node_energy"], ref["node_energy"], 1e-12, "node_energy")
+    _close(res["latent_charges"], row["q"], 0, "latent_charges")
+    assert float(res["les_energy"][0]) == pytest.approx(row["energy"], rel=1e-11, abs=1e-11)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_native_refuses_partially_periodic_systems(device):
+    from turbomace import load
+
+    row = next(r for r in ROWS if r["name"] == "periodic_triclinic")
+    program, atoms = _row_program(row)
+    atoms.pbc = [True, True, False]
+    tm = load(program, radial="exact", device=_device(device))
+    with pytest.raises(ValueError, match="partially periodic"):
+        tm.compute([atoms])
+
+
+@needs_oracle
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_native_matches_reference(device, precision):
+    """load() runs MACELES: the native engine against the reference evaluation (itself equal to mace-torch) on a
+    crystal, a small triclinic cell and an open molecule, alone and batched; fp32 to its own contract."""
+    from turbomace import load
+
+    model = _model(les_arguments={"use_atomwise": False, "sigma": 1.4, "dl": 1.7, "output_scale": 0.2})
+    program = export_model(model)
+    tm = load(program, radial="exact", device=_device(device), precision=precision)
+    structures = sample_structures()
+    tol = {"fp64": (1e-10, 1e-9, 1e-10, 1e-10), "fp32": (1e-5, 1e-4, 1e-5, 1e-5)}[precision]
+    for atoms_list in [[a] for a in structures] + [structures]:
+        ref = compute_atoms(program, atoms_list, node_energy=True)
+        res = tm.compute(atoms_list, node_energy=True)
+        e_tol, f_tol, s_tol, q_tol = tol
+        _close(res["energy"], ref["energy"], e_tol * max(len(a) for a in atoms_list), "energy")
+        _close(res["forces"], ref["forces"], f_tol, "forces")
+        periodic = [i for i, a in enumerate(atoms_list) if all(a.pbc)]
+        _close(res["stress"][periodic], ref["stress"][periodic], s_tol, "stress")
+        _close(res["latent_charges"], ref["latent_charges"], q_tol, "latent_charges")
+        _close(res["les_energy"], ref["les_energy"], e_tol * 10, "les_energy")
+        _close(res["les_node_energy"], ref["les_node_energy"], e_tol, "les_node_energy")
+        _close(res["node_energy"], ref["node_energy"], e_tol, "node_energy")
+        assert np.all(np.abs(ref["les_energy"]) > 1e-3), "the long-range energy must matter in this test"
+    if precision == "fp64":  # deterministic run to run
+        again = tm.compute(structures)
+        first = tm.compute(structures)
+        for key in ("energy", "forces", "stress", "latent_charges", "les_energy"):
+            assert np.array_equal(again[key], first[key]), key
+
+
+@needs_oracle
+@pytest.mark.parametrize("device", DEVICES)
+def test_native_finite_differences(device):
+    """Native forces (including the dE/dq dq/dr term through the charge readouts) and the strain derivative against
+    central differences of the native energy."""
+    from turbomace import load
+
+    tm = load(export_model(_model(seed=5)), radial="exact", device=_device(device))
+    for index in (0, 2):  # the crystal (k-space) and the open molecule (pair sum)
+        at = sample_structures()[index]
+        ref = _graph_call(tm, [at])
+        for i, k in ((0, 0), (1, 2), (len(at) - 1, 1)):
+            errs = []
+            for h in (1e-3, 1e-4, 1e-5):
+                p, m = at.copy(), at.copy()
+                p.positions[i, k] += h
+                m.positions[i, k] -= h
+                fd = -(_graph_call(tm, [p], forces=False)["energy"][0]
+                       - _graph_call(tm, [m], forces=False)["energy"][0]) / (2 * h)
+                errs.append(abs(fd - ref["forces"][i, k]) / max(1.0, abs(fd)))
+            assert min(errs) < 1e-7, (index, i, k, errs)
+        if all(at.pbc):
+            for a, b in ((0, 0), (2, 2), (0, 1), (1, 2)):
+                errs = []
+                for eps in (1e-4, 1e-5, 1e-6):
+                    vals = []
+                    for sgn in (1, -1):
+                        strain = np.eye(3)
+                        strain[a, b] += sgn * eps / (1 if a == b else 2)
+                        strain[b, a] = strain[a, b]
+                        s = at.copy()
+                        s.set_cell(at.cell.array @ strain, scale_atoms=True)
+                        vals.append(_graph_call(tm, [s], forces=False)["energy"][0])
+                    fd = (vals[0] - vals[1]) / (2 * eps)
+                    errs.append(abs(fd - ref["dE_dstrain"][0][a, b]) / max(1.0, abs(fd)))
+                assert min(errs) < 1e-7, (a, b, errs)
+
+
+@needs_oracle
+@pytest.mark.parametrize("device", DEVICES)
+def test_native_ase_md_and_relaxation(device):
+    """The ASE calculator, MD and relaxation run MACELES and agree with compute(); a CUDA cell that changes between
+    calls (another k-vector count) is not replayed from a stale graph."""
+    from turbomace import load
+    from turbomace.ase import TurboMACECalculator
+    from turbomace.md import MD, NVE
+    from turbomace.relax import NoCell, Relaxation
+
+    tm = load(export_model(_model(seed=3)), radial="exact", device=_device(device))
+    cpu = tm if device == "cpu" else load(tm.program, radial="exact")
+    structures = sample_structures()
+    calc = TurboMACECalculator(tm)
+    assert "charges" in calc.implemented_properties
+    for at in structures:
+        a = at.copy()
+        a.calc = calc
+        r = cpu.compute([at])
+        _close(a.get_potential_energy(), r["energy"][0], 1e-10, "ASE energy")
+        _close(a.get_forces(), r["forces"], 1e-9, "ASE forces")
+        _close(a.get_charges(), r["latent_charges"], 1e-10, "ASE charges")
+        if all(at.pbc):
+            _close(a.get_stress(voigt=False), r["stress"][0], 1e-10, "ASE stress")
+    a = structures[0].copy()
+    a.calc = calc
+    for scale in (1.0, 1.08, 0.93, 1.0):  # the k-vector count changes with the cell
+        a.set_cell(structures[0].cell.array * scale, scale_atoms=True)
+        _close(a.get_potential_energy(), cpu.compute([a])["energy"][0], 1e-10, f"energy at cell scale {scale}")
+    ref = [float(tm.compute([at])["energy"][0]) for at in structures]
+    res = MD(tm, ensemble=NVE(), log_interval=1, timestep=0.1).run(structures, temperature=50.0, steps=3)
+    for r, e in zip(res, ref):
+        assert not r.failed
+        assert abs(r.log["energy"][0] - e) <= 1e-9 * max(1.0, abs(e))
+    rel = Relaxation(tm, cell=NoCell()).run(structures, steps=3)
+    assert all(np.isfinite(r.energy) and not r.failed for r in rel)
+
+
+@needs_oracle
+@pytest.mark.slow
+@pytest.mark.parametrize("device", DEVICES)
+def test_native_trained_maceles_off(device):
+    from ase.build import molecule
+
+    from turbomace import load
+
+    path = os.environ.get("TM_MACELES_OFF_MODEL")
+    if not path:
+        pytest.skip("set TM_MACELES_OFF_MODEL to the released MACELES-OFF small converted checkpoint")
+    original_dtype = torch.get_default_dtype()
+    torch.set_default_dtype(torch.float64)
+    try:
+        program = export_model(torch.load(path, map_location="cpu", weights_only=False).double().eval())
+    finally:
+        torch.set_default_dtype(original_dtype)
+    water = molecule("H2O")
+    box = water + water.copy()
+    box.positions[3:] += [2.2, 2.1, 2.2]
+    box.set_cell([[4.2, 0, 0], [0.17, 4.4, 0], [0.49, 0.2, 4.3]])
+    box.pbc = True
+    structures = [water, box]
+    ref = compute_atoms(program, structures, node_energy=True)
+    res = load(program, radial="exact", device=_device(device)).compute(structures, node_energy=True)
+    for key, tol in (("energy", 1e-10), ("forces", 1e-9), ("latent_charges", 1e-10), ("les_energy", 1e-10),
+                     ("node_energy", 1e-10), ("les_node_energy", 1e-10)):
+        _close(res[key], ref[key], tol, key)
+    _close(res["stress"][1], ref["stress"][1], 1e-10, "stress")

@@ -62,7 +62,10 @@ runs once on the CPU in fp64 with the same structure and model head. For a multi
 selects the head for both evaluators. The JSON report records the timed head. The benchmark checks the
 dimensions and finiteness of its final energy, forces and virial before reporting. The report gives the absolute energy error
 per atom, maximum force and stress component errors, and the limits for the timed precision. A failed parity
-check exits with status 1. Use `--json` for machine-readable results.
+check exits with status 1. Add `--check` to `--reference` to make the comparison opt-in: when mace-torch, torch
+or ASE cannot be imported, the benchmark prints why the check was skipped (`parity_skipped` in the JSON report) and
+exits with status 0 instead of stopping with an error. Without `--reference` and `--check` the output is unchanged.
+Use `--json` for machine-readable results.
 
 The older one-liner still works:
 
@@ -81,6 +84,10 @@ PyTorch build, because both provide libraries with the same names.
 TURBOMACE_CUDA=ON pip install . -Ccmake.define.CMAKE_CUDA_ARCHITECTURES="80;90"
 python -c "import turbomace._core as c; assert c.has_cuda"
 ```
+
+A CUDA wheel is one wheel for all supported GPUs: cubins for sm_80, 86, 89 and 90 plus compute_90 PTX
+(`CMAKE_CUDA_ARCHITECTURES="80-real;86-real;89-real;90"`). GPUs older than sm_80 are not supported:
+V100 (sm_70) and T4 (sm_75) will not run.
 
 `TURBOMACE_CUDA=ON` makes the build fail if CUDA is not found instead of silently skipping it.
 `80;90` targets A100 and H100 GPUs; without it, CMake builds for the GPU it can see. The CUDA

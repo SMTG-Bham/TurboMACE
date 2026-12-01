@@ -14,6 +14,38 @@ Unreleased updates:
   0.26 ms against 0.46 / 1.1 ms and 256,000 atoms 16 ms against 63 / 189 ms; 16 Ice Lake threads, Cu 256,000 atoms
   324 ms against 4.0 / 7.3 s. Native is faster at every size from 10^3 atoms in the four systems measured, narrowest
   on the A100 against 15 Å (NaCl 4,096 atoms: 0.50 against 0.66 ms).
+- Polar models in LAMMPS on Metal (#554, which added the path without a Mac to run it): `pair_style turbomace ...
+  device metal` with MACE-POLAR models now runs in the tests, in periodic, slab and open boxes with and without
+  `efield`, on one rank (M1 Max). Against `turbomace.compute` on Metal, energies, per-atom energies, forces and the
+  periodic pressure agree within 4x the fp32 error of Metal and the CPU engine against the CPU in fp64 (the synthetic
+  polar model's energies reach 3.6e3 eV/atom, where that error is 1e-6 to 1e-5 relative). No code change was needed.
+- Metal: `node_div` (density blocks, MACE-MPA-0 and OMAT-0) as on CUDA (#497): float4 kernels with the block table as
+  a kernel argument (`TM_NODE_DIV=1`), and by default rho's `edge_sum` forward and backward fused into `node_div`'s
+  when rho has no other reader and there is no halo (4 fewer dispatches per call on the two-layer test model).
+  `TM_NODE_DIV=0` keeps the scalar kernels. Energies are bit-identical, forces agree to rounding (OMAT-0 medium,
+  64 Si atoms: 5e-8 eV/A), and the fused path is bit-identical to `TM_NODE_DIV=1`. Speed on an M1 Max, OMAT-0
+  medium fp32, interleaved processes (5 rounds of 20 calls): -1.3% at 1728 atoms, -0.4% at 4096, within noise at 64
+  and 512; node_div is a small part of a call.
+- `turbomace-export model.pt` and `export_model_file` convert a standalone scripted metatomic archive of a metatrain
+  `experimental.mace` model, without its training checkpoint (#548). The MACE backbone is rebuilt with mace-torch from
+  the irreps, flags and radial settings kept in the archive, loaded with its weights and checked against the scripted
+  backbone; the archive's scaler and composition model give the energy scale and element baselines. The program
+  equals the one converted from the `.ckpt`, including pretrained multihead backbones and ZBL. Other metatomic models,
+  extra heads or inputs, non-composition additive models and units other than eV and angstrom are refused by name.
+- MACELES models run on the CPU and CUDA engines (#544): `load` no longer raises. A native `lr_les` op evaluates the
+  latent Ewald energy of the per-atom charges (a direct sum over the reciprocal vectors of the inclusive sphere
+  `|k| <= 2 pi / dl` for a periodic structure, the erf pair sum for an open one, float64 in both precisions) and its
+  backward pass returns dE/dq into the charge readouts besides the position and strain derivatives. `compute` returns
+  `latent_charges`, `les_energy` and, with `node_energy=True`, `les_node_energy`; the ASE calculator returns the
+  latent charges as `charges`; MD and relaxation run these models. The engines match the reference evaluation to
+  1e-10 eV/atom in energy and 1e-9 eV/A in forces on the test cells and the pinned `les` rows. Slabs raise `ValueError`;
+  Metal, HIP, torch-sim, PIMD, committees, domains and LAMMPS refuse MACELES models by name; particle-mesh Ewald for
+  large cells is not implemented yet.
+- `turbomace bench engine MODEL.tmace --reference CHECKPOINT --check` runs the mace-torch parity check as an opt-in and
+  skips it with the reason (exit status 0) when mace-torch, torch or ASE cannot be imported. The CUDA wheel
+  architecture list is `80-real;86-real;89-real;90` (one wheel, sm_80 and newer; V100 and T4 are not supported),
+  and PyPI publishing stays on hold (#556).
+
 - LAMMPS on the CPU (#513): the ghost atoms that are periodic images of a rank's own atoms are folded onto their
   owners (the bond keeps its vector as a shift, refreshed every step), so one rank runs the bare engine's periodic
   structure with no ghost rows and no halo, and several ranks keep only the other ranks' ghosts as rows. On an Ice
@@ -24,6 +56,9 @@ Unreleased updates:
 - Measured: `pair_style turbomace ... device cpu` on two Ice Lake nodes (#513) runs 87,880 atoms 1.92 times as fast
   as one node (96%) and 10,985 atoms 1.80-1.84 times (90-92%); weak scaling at 43,940 atoms per node is 96%. One
   rank per socket was the fastest layout tried. Records in the data store, `bench/baselines/lammps-cpu-513-2026-11/`.
+- Measured: `pair_style turbomace ... device cuda` on two A100 nodes, one GPU each, with the exchanges through host
+  memory (#513) runs 552,960 atoms 1.93 times as fast as one GPU (96.5%) and 87,880 atoms 1.77 times (88.5%); weak
+  scaling at 276,480 atoms per GPU is 94%. Records in the data store, `bench/baselines/lammps-cpu-513-2026-11/`.
 - `libturbomace_lammps` on x86-64 Linux comes with `libturbomace_lammps_v3.so` and `_v4.so`, its CPU engines built
   for x86-64-v3 and -v4; it loads the newest one the CPU runs at the first CPU load (`TM_ISA` forces one) and the
   pair style names it in its start-up line. The default build is now as fast as a `TURBOMACE_LAMMPS_MARCH=x86-64-v4`
