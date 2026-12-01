@@ -291,13 +291,16 @@ _BOUNDARY = {"crystal": "p p p", "slab": "p p f", "molecule": "f f f"}
 
 @pytest.mark.parametrize("field", [None, (0.02, -0.01, 0.03)], ids=["nofield", "field"])
 @pytest.mark.parametrize("kind", ["crystal", "slab", "molecule"])
-@pytest.mark.parametrize("variant", ["plain", "cpu"])
+@pytest.mark.parametrize("variant", ["plain", "cpu", pytest.param("metal", marks=pytest.mark.metal)])
 def test_lammps_polar_boxes_and_field_match_turbomace(tmp_path, variant, kind, field):
     """#554: a polar model in pair_style turbomace in a periodic, slab (p p f) and open (f f f) box, with and without
-    an `efield` keyword (V/Angstrom), on the CUDA and the CPU engine: total and per-atom energies and forces equal
-    turbomace.compute on the same structure (its pbc from the boundary, the charge, spin and field as atoms.info), and
-    the fully periodic pressure too. Open and slab boxes, a field and the CPU engine run on one rank; the periodic
-    box without a field on CUDA also on two."""
+    an `efield` keyword (V/Angstrom), on the CUDA, the CPU and the Metal engine: total and per-atom energies and forces
+    equal turbomace.compute on the same structure (its pbc from the boundary, the charge, spin and field as
+    atoms.info), and the fully periodic pressure too. Open and slab boxes, a field, the CPU and the Metal engine run on
+    one rank; the periodic box without a field on CUDA also on two. Metal runs fp32 against turbomace.compute on
+    Metal; its bounds are 4x the larger fp32 error of Metal and the CPU engine against the CPU in fp64 on the same
+    structure (floors 1e-6 per atom, 1e-5 for forces, 2 bar), as the synthetic polar model's energies (up to 3.6e3
+    eV/atom) put Metal's own fp32 error at 1e-6 to 1e-5 of them."""
     PLUGIN, RUN, extra = lammps_variant(variant)
     from support.lammps_helpers import BAR
     from turbomace import load
@@ -305,7 +308,21 @@ def test_lammps_polar_boxes_and_field_match_turbomace(tmp_path, variant, kind, f
     path, order, atoms = _polar_case(tmp_path, kind)
     q, spin = atoms.info["total_charge"], atoms.info["total_spin"]
     atoms.info["external_field"] = list(field or (0.0, 0.0, 0.0))
-    tm = load(path, device=reference_device(variant), precision="fp64")
+    precision = "fp32" if variant == "metal" else "fp64"
+    # tolerances relative to the energy and force scales; pressure: an absolute floor (bar) and a relative bound
+    tol_e, tol_f, tol_p, rel_p = 1e-10, 1e-9, 1e-6, 1e-9
+    tm = load(path, device="metal" if variant == "metal" else reference_device(variant), precision=precision)
+    if variant == "metal":  # the fp32 floor: Metal's and the CPU engine's fp32 errors against the CPU in fp64
+        r64 = load(path, device="cpu", precision="fp64").compute(atoms)
+        e64, f64 = float(np.sum(r64["energy"])), np.asarray(r64["forces"])
+        se64, sf64 = max(1.0, abs(e64) / len(atoms)), max(1.0, np.abs(f64).max())
+        s64 = np.asarray(r64["stress"]).reshape(3, 3)
+        de, df, ds = [], [], []
+        for r in (tm.compute(atoms), load(path, device="cpu", precision="fp32").compute(atoms)):
+            de.append(abs(float(np.sum(r["energy"])) - e64) / len(atoms) / se64)
+            df.append(np.abs(np.asarray(r["forces"]) - f64).max() / sf64)
+            ds.append(np.abs(np.asarray(r["stress"]).reshape(3, 3) - s64).max() * BAR)
+        tol_e, tol_f, tol_p, rel_p = max(1e-6, 4 * max(de)), max(1e-5, 4 * max(df)), max(2.0, 4 * max(ds)), 0.0
     ref = tm.compute(atoms)
     if field:
         still = atoms.copy()
@@ -321,7 +338,7 @@ boundary {_BOUNDARY[kind]}
 atom_modify map array
 read_data data.lmp
 plugin load {PLUGIN}
-pair_style turbomace {path} precision fp64 {keywords} {extra}
+pair_style turbomace {path} precision {precision} {keywords} {extra}
 pair_coeff * * {' '.join(order)}
 compute vir all pressure NULL virial
 compute pe all pe/atom
@@ -332,16 +349,18 @@ dump d all custom 1 f.dump id fx fy fz
 dump_modify d sort id format float %.15g
 run 0
 """, RUN)
+        if variant == "metal":
+            assert "on the Metal GPU" in out, out[-2000:]
         vals = [float(v) for v in thermo_row(out, "Step")]
         fl = np.loadtxt(tmp_path / "f.dump", skiprows=9)
         fl = fl[np.argsort(fl[:, 0]), 1:4]
         se, sf = max(1.0, abs(E) / len(atoms)), max(1.0, np.abs(F).max())
-        assert abs(vals[1] - E) / len(atoms) < 1e-10 * se, (n, vals[1], E)
-        assert abs(vals[8] - E) / len(atoms) < 1e-10 * se, (n, "per-atom energies", vals[8], E)
-        assert np.abs(fl - F).max() < 1e-9 * sf, (n, np.abs(fl - F).max(), sf)
+        assert abs(vals[1] - E) / len(atoms) < tol_e * se, (n, vals[1], E)
+        assert abs(vals[8] - E) / len(atoms) < tol_e * se, (n, "per-atom energies", vals[8], E)
+        assert np.abs(fl - F).max() < tol_f * sf, (n, np.abs(fl - F).max(), sf)
         if kind == "crystal":
             dp = np.abs(np.array(vals[2:8]) - p_ref).max()
-            assert dp < max(1e-6, 1e-9 * np.abs(p_ref).max()), (n, dp, np.abs(p_ref).max())
+            assert dp < max(tol_p, rel_p * np.abs(p_ref).max()), (n, dp, np.abs(p_ref).max())
 
 
 @pytest.mark.parametrize("case", ["cpu_two_ranks", "slab_two_ranks", "field_two_ranks", "no_per_atom_virials"])

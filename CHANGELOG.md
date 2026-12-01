@@ -2,6 +2,11 @@
 
 Unreleased updates:
 
+- Polar models in LAMMPS on Metal (#554, which added the path without a Mac to run it): `pair_style turbomace ...
+  device metal` with MACE-POLAR models now runs in the tests, in periodic, slab and open boxes with and without
+  `efield`, on one rank (M1 Max). Against `turbomace.compute` on Metal, energies, per-atom energies, forces and the
+  periodic pressure agree within 4x the fp32 error of Metal and the CPU engine against the CPU in fp64 (the synthetic
+  polar model's energies reach 3.6e3 eV/atom, where that error is 1e-6 to 1e-5 relative). No code change was needed.
 - MACELES models run on the CPU and CUDA engines (#544): `load` no longer raises. A native `lr_les` op evaluates the
   latent Ewald energy of the per-atom charges (a direct sum over the reciprocal vectors of the inclusive sphere
   `|k| <= 2 pi / dl` for a periodic structure, the erf pair sum for an open one, float64 in both precisions) and its
