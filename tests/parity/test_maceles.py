@@ -697,7 +697,7 @@ def test_native_pimd_beads_are_independent_maceles_systems(les_program, device):
     from turbomace.pimd.forces import BeadForces, bead_inputs
 
     tm = load(les_program, radial="exact", device=_device(device))
-    cpu = tm if device == "cpu" else load(les_program, radial="exact")
+    cpu = load(les_program, radial="exact")  # its own engine: compute() would replace the adapter's owned graph
     items = [sample_structures()[0], _open_molecule()]
     st = state_from(items, 3, device=device)
     rng = np.random.default_rng(7)
