@@ -55,10 +55,38 @@ uses block barriers. Radeon (wave32) GPUs are not qualified.
 | M1 Max, 10 threads, fp64 | MACE-MP-0 medium | 64-1000 atoms (ASE) | 7.3k-12.3k atom-steps/s (fp32: 11.6k-23.1k) | 39-60x mace-torch; 1.03-1.18x symmetrix 0.3.0 (fp32: 0.85-0.93x) |
 | M1 Max GPU (Metal), fp32 | synthetic 128-channel model | diamond, 1728 atoms | 112k atom-steps/s (engine call, cached graph) | |
 | M1 Max GPU (Metal), fp32 | MACE-MP-0 medium | 64-1728 atoms (ASE) | 21k-74k atom-steps/s | 1.9-2.2x Symmetrix-XL `d85c905` on Metal |
+| A100 80 GB, fp64 and fp32 | MACE-MH-1, MACE-OFF23 small | Si 64-512 atoms, water 81-648 atoms | 25k-98k and 57k-368k atom-steps/s | 13-27x mace-torch on the same GPU |
+| A100 80 GB, fp64 and fp32 | MACE-OMOL-0 extra-large | Si 64-512 atoms, water 81-648 atoms | 7.9k-18k atom-steps/s | 3-16x mace-torch on the same GPU |
 
 "Atom-steps/s" is atoms times evaluations per second, counting every atom of a batch. The M1 Max rows come from
 `bench/baselines/m1max-2026-11-17/` (two rounds on an otherwise idle machine, 17 November 2026; #354), where
 the versions, threads and accuracy notes are.
+
+**Trained checkpoints on the three backends** (#486; one structure per call, energy, forces and stress, a new
+displacement every call so the neighbour list is rebuilt, minimum over rounds of the median of 10 calls). The CPU and
+Metal columns are on an M1 Max (10 threads), and the CUDA columns are on one A100-SXM4-80GB with 8 host cores. The
+mace-torch CUDA column takes the faster of plain mace-torch 0.3.16 and mace-torch 0.3.17 with cuEquivariance 0.13 at
+each size. The A100 runs used TurboMACE `ls_dev` `dfcb174d`, because OMOL-0 in fp64 on CUDA needs `b907f171`, which is
+not on `main` yet.
+
+| model, system | atoms | mace-torch CPU fp64 | TurboMACE CPU fp64 / fp32 | TurboMACE Metal fp32 | mace-torch CUDA fp64 / fp32 | TurboMACE CUDA fp64 / fp32 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| MACE-MH-1 (`omat_pbe`), Si | 64 | 104 | 2,469 / 4,690 | 9,987 | 1,041 / 1,056 | 25,273 / 28,733 |
+| MACE-MH-1 (`omat_pbe`), Si | 512 | 111 | 3,583 / 8,318 | 18,711 | 5,742 / 5,501 | 77,509 / 98,486 |
+| MACE-OFF23 small, water | 81 | 751 | 16,734 / 21,610 | - | 2,675 / 2,976 | 56,580 / 62,776 |
+| MACE-OFF23 small, water | 375 | 887 | 32,321 / 46,984 | - | 9,459 / 9,420 | 214,851 / 244,674 |
+| MACE-OMOL-0 XL, Si | 64 | 47 | 295 / 763 | 2,646 | 626 / 618 | 8,553 / 10,124 |
+| MACE-OMOL-0 XL, Si | 216 | - | 408 / 1,129 | 2,876 | 2,044 / 2,038 | 12,447 / 15,566 |
+| MACE-OMOL-0 XL, water | 81 | 29 | 276 / 699 | 582 | 774 / 792 | 7,949 / 10,115 |
+| MACE-OMOL-0 XL, water | 192 | - | 348 / 862 | 639 | 1,819 / 1,810 | 10,318 / 14,213 |
+
+- **OMOL-0 water:** the CPU and Metal engines run the exact radial networks, because the tables exceed their default
+  spline budgets. CUDA fits the H/O tables and uses splines ({doc}`guide/compute`).
+- **OMOL-0 on CUDA flattens:** TurboMACE stays at 14-18k atom-steps/s from 512 atoms, while mace-torch with
+  cuEquivariance keeps scaling. At 512-648 atoms the lead is 3-4x.
+- **Sources** (in the data store): `bench/baselines/checkpoints-cpu-2026-11-29/`,
+  `bench/baselines/checkpoints-metal-2026-11-29/` and `bench/baselines/checkpoints-cuda-a100-80gb-2026-11-30/`, which
+  also has the other sizes and the plain and cuEquivariance mace-torch columns separately.
 
 **Polar models** (MACE-POLAR-1-S, energy, forces and stress through the ASE calculators, `bench/polar.py`). k-space:
 rattled NaCl; real space: a cluster of 64 water molecules. The electrostatics are float64 in both precisions, so they
