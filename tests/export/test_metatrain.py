@@ -188,6 +188,36 @@ def test_archive_reconstruction_is_checked(checkpoint, monkeypatch):
         export_model_file(checkpoint / "model.pt")
 
 
+def test_unsupported_archive_components(checkpoint):
+    from types import SimpleNamespace
+
+    import torch
+    from metatomic.torch import load_atomistic_model
+    from turbomace.export.checkpoint import _export_metatomic
+
+    archive = load_atomistic_model(checkpoint / "model.pt")
+    scripted = archive.module
+    energy_head = dict(scripted.heads.named_children())["energy"]
+    composition = dict(scripted.additive_models.named_children())["0"]
+
+    def proxy(heads=None, additive_models=None, modules=()):
+        # The archive's scripted children, regrouped as an archive with other components would hold them.
+        module = SimpleNamespace(original_name="MetaMACE", layouts=scripted.layouts, scaler=scripted.scaler,
+                                 mace_model=scripted.mace_model, mace_head_index=scripted.mace_head_index,
+                                 heads=heads or torch.nn.ModuleDict({"energy": energy_head}),
+                                 additive_models=additive_models or torch.nn.ModuleList([composition]))
+        return SimpleNamespace(module=module, capabilities=archive.capabilities, modules=lambda: list(modules))
+
+    _export_metatomic(proxy())  # the regrouped archive itself converts
+    # named_children() lists a module once, so the extra head must be another scripted module.
+    with pytest.raises(UnsupportedModelError, match="polarization"):
+        _export_metatomic(proxy(heads=torch.nn.ModuleDict({"energy": energy_head, "polarization": composition})))
+    with pytest.raises(UnsupportedModelError, match="additive model 'Scaler'"):
+        _export_metatomic(proxy(additive_models=torch.nn.ModuleList([composition, scripted.scaler])))
+    with pytest.raises(UnsupportedModelError, match="charge"):
+        _export_metatomic(proxy(modules=[SimpleNamespace(requested_inputs=lambda: {"charge": None})]))
+
+
 def test_unsupported_archive_and_head(checkpoint, tmp_path):
     from metatrain.utils.io import load_model
 

@@ -2,6 +2,7 @@
 
 import os
 import sys
+import warnings
 
 
 def export_model_file(path, head=None, polar_pair_repulsion=None, heads=None):
@@ -208,7 +209,10 @@ def _export_metatomic(model):
     for child in model.modules():
         requested = getattr(child, "requested_inputs", None)
         if callable(requested):
-            extras.update(requested())
+            with warnings.catch_warnings():
+                # Only whether inputs are requested matters, not metatomic's (old or new) names for them.
+                warnings.filterwarnings("ignore", "calling Model.requested_inputs", UserWarning)
+                extras.update(requested())
     if extras:
         raise UnsupportedModelError(f"unsupported metatrain inputs {sorted(extras)!r}")
     additives = [child for _, child in module.additive_models.named_children()]

@@ -14,8 +14,8 @@ def main(argv=None):
     ----------
     argv : list of str, optional
         Command line arguments (default: ``sys.argv[1:]``). They are the positional ``model``
-        (mace-torch ``.model``, metatrain ``.ckpt`` or metatomic ``.pt`` file), the required ``-o``/``--output`` (``.tmace`` file to
-        write), the optional ``--head`` (head to export alone from a multihead model; without it and ``--heads``
+        (mace-torch ``.model``, metatrain ``.ckpt`` or metatomic ``.pt`` file), the required ``-o``/``--output``
+        (``.tmace`` file to write), the optional ``--head`` (head to export alone from a multihead model; without it and ``--heads``
         every head goes into one file, #549), ``--heads`` (``all`` or a
         comma-separated list: several heads in one program, each structure evaluated with its own, #516; ``--head``
         is then the default head) and ``--total-charge`` /
@@ -36,7 +36,8 @@ def main(argv=None):
         If ``--head`` or a name in ``--heads`` is not a head of the model.
     """
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("model", help="mace-torch .model file, metatrain MACE .ckpt checkpoint or its metatomic .pt archive")
+    ap.add_argument("model",
+                    help="mace-torch .model file, metatrain MACE .ckpt checkpoint or its metatomic .pt archive")
     ap.add_argument("-o", "--output", required=True, help="output .tmace file")
     ap.add_argument("--head", default=None,
                     help="head to export alone (multihead models; default: every head in one file, chosen at load "

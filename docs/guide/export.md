@@ -18,7 +18,7 @@ wrote model.tmace: 87 ops, 140 tensors, elements [1, 6, 7, 8]
 
 | Argument | Meaning |
 | --- | --- |
-| `model` | mace-torch model file (`.model`, saved with `torch.save`) metatrain MACE training checkpoint (`.ckpt`) or its metatomic archive (`.pt`) |
+| `model` | mace-torch model file (`.model`, saved with `torch.save`), metatrain MACE training checkpoint (`.ckpt`) or its metatomic archive (`.pt`) |
 | `-o`, `--output` | `.tmace` file to write (required) |
 | `--head NAME` | Head to export from a multihead model, alone in its file |
 | `--heads all` or `--heads A,B` | Several heads in one file, a head per structure (CPU; see below) |
