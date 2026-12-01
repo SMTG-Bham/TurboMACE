@@ -20,7 +20,7 @@ STAGES = ("engine", "plan", "graph", "offload", "node_ops", "radial", "conv", "s
 # Op kinds of make_cuda_polar_op (cuda_polar.cu). Polar (long-range) models are not part of the generic HIP port, so
 # cuda_polar.cu is not a stage; the generated factory rejects these kinds by name. generate() checks this list
 # against the canonical factory, so a new polar op cannot fall through to a less clear error.
-POLAR_KINDS = ("fukui", "dot_uvu", "scale_uvu", "node_mlp", "lr_feat", "lr_energy")
+POLAR_KINDS = ("fukui", "dot_uvu", "scale_uvu", "node_mlp", "lr_feat", "lr_energy", "lr_les")
 
 
 def once(source: str, old: str, new: str) -> str:

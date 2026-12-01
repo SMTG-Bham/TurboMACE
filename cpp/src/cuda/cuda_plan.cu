@@ -15,7 +15,8 @@ static const std::set<std::string>& row_local_ops() {
 
 // the long-range (polar) ops: global sums over a system's atoms, never inside a tile (#427)
 static const std::set<std::string>& long_range_ops() {
-  static const std::set<std::string> s = {"fukui", "lr_feat", "lr_energy", "node_mlp", "dot_uvu", "scale_uvu"};
+  static const std::set<std::string> s = {"fukui", "lr_feat", "lr_energy", "node_mlp", "dot_uvu", "scale_uvu",
+                                          "lr_les"};
   return s;
 }
 

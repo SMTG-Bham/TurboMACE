@@ -5,11 +5,11 @@ charge* per atom. The `les` package adds the Ewald-type energy of these charges 
 npj Comput. Mater. 11, 80 (2025); Kim et al., J. Chem. Theory Comput. 21, 12709 (2025)). The forces and the stress
 include the dependence of the charges on the positions.
 
-```{warning}
-**Status (#544): export and a reference evaluation only.** The model exports, and a slow pure-torch evaluation
-(float64, CPU) gives energy, forces, stress and the latent charges equal to mace-torch's. The native engines (CPU,
-CUDA, Metal), the ASE calculator, the batched drivers, torch-sim and LAMMPS do not run MACELES yet: `load` raises
-`NotImplementedError`. See {doc}`../reference/capabilities`.
+```{note}
+**Status (#544): CPU and CUDA engines.** `load` runs MACELES on the CPU and CUDA engines (a native `lr_les` op), with
+`compute`, the ASE calculator, MD and relaxation. Metal, HIP, torch-sim, path-integral MD, committees, domain
+decomposition and LAMMPS do not run it yet and raise `NotImplementedError` (LAMMPS: an error when the model is
+loaded). See {doc}`../reference/capabilities`.
 ```
 
 ## What is supported
@@ -39,6 +39,23 @@ res["node_energy"], res["les_node_energy"]           # total and long-range ener
 `compute_atoms` builds ASE neighbour lists within the model's cutoff and runs the program op by op with torch
 autograd (`turbomace.reference`). It is a validation tool, orders of magnitude slower than the engines.
 
+The engines take the same program:
+
+```python
+from turbomace import load
+from turbomace.ase import TurboMACECalculator
+
+tm = load(program, device="cuda")                    # or "cpu"
+res = tm.compute([atoms_a, atoms_b], node_energy=True)
+res["latent_charges"], res["les_energy"], res["les_node_energy"]
+atoms_a.calc = TurboMACECalculator(tm)
+atoms_a.get_charges()                                # the latent charges
+```
+
+`turbomace.md` and `turbomace.relax` run MACELES models as any other model. The latent Ewald op reads each
+structure's cell and periodic flags; a structure periodic along some axes only raises `ValueError`. Per-atom
+virials (`atom_virial`, ASE's `stresses`) are not available: the k-space strain terms belong to no atom.
+
 ## The long-range term
 
 The exported program carries the readouts as ordinary linear ops, `q_i = output_scale * sum over layers of
@@ -62,6 +79,18 @@ Summing over the atoms of each structure recovers its `les_energy`. TurboMACE's 
 contribution and sums to the structure's total `energy`. Subtract `les_node_energy` to compare with mace-torch's
 short-range `node_energy`.
 
+### In the engines
+
+The native `lr_les` op (CPU and CUDA) evaluates the same formula in float64 in both precisions. A periodic system
+sums the reciprocal vectors of the half space directly (each `k` with `-k`), with the phases `exp(i k . r)` formed
+from per-atom power tables as in the polar ops; the sphere `|k| <= 2 pi / dl` is inclusive to a relative 1e-12 of
+`|k|^2`, as in the reference. An open system sums its pairs directly. The backward pass returns `dE/dq_i = phi_i - 2 C
+q_i / (sqrt(2 pi) sigma)` (periodic; `phi_i` in open systems) into the charge readouts, so the forces and the stress
+include the dependence of the charges on the positions, besides the derivatives at fixed charges. The cost of a
+periodic system grows as its atoms times its reciprocal vectors (whose number grows with the volume); particle-mesh
+Ewald for large cells is not implemented yet. On the CPU the phase tables are kept for the whole call up to `TM_LR_MB`
+and recomputed in blocks above it.
+
 For large periodic cells the reference sums reciprocal vectors in blocks. Each block holds up to 262,144
 atom–wavevector phases (4 MiB in complex128), or one wavevector for a larger atom count. Autograd
 recomputes the phases of each block when evaluating forces, stress and charge derivatives. The
@@ -73,7 +102,11 @@ reciprocal grid and the short-range model have separate memory requirements.
 mace-torch on a periodic crystal, a small triclinic cell and an open molecule with an isolated atom, single and
 batched (energy, forces, stress, latent charges and the long-range energy to 1e-9 or better); invariance under a rigid
 shift and rotation; forces and the strain derivative by finite differences; the refusals above. They skip without
-`les` and mace-torch >= 0.3.17.
+`les` and mace-torch >= 0.3.17. The native engines (`test_native_*`, CPU and CUDA): the pinned kernel rows through
+a program of fixed charges (no `les` needed); the synthetic model against the reference evaluation in fp64 (energy
+1e-10 eV/atom, forces 1e-9 eV/A, stress 1e-10 eV/A^3, latent charges 1e-10, relative to the quantity's scale where it
+exceeds one) and fp32 (1e-5 / 1e-4); native forces and strain derivatives by central differences; the ASE calculator,
+MD and relaxation, with a cell whose reciprocal-vector count changes between CUDA calls.
 
 The trained MACELES-OFF small checkpoint was checked on one water molecule and a triclinic periodic cell
 with two water molecules. The largest CPU float64 differences from mace-torch were 9.10e-13 eV in energy,
@@ -81,5 +114,6 @@ with two water molecules. The largest CPU float64 differences from mace-torch we
 checkpoint uses its summed charge readouts directly. Newer checkpoints can specify a charge scale explicitly.
 
 Set `TM_MACELES_OFF_MODEL` to the trusted local checkpoint and run
-`pytest tests/parity/test_maceles.py -k trained_maceles_off` to repeat the test.
+`pytest tests/parity/test_maceles.py -k trained_maceles_off` to repeat the test (`test_native_trained_maceles_off`
+checks the CPU and CUDA engines against the reference evaluation on the same structures).
 [Converted MACELES-OFF checkpoint](https://github.com/ChengUCB/les_fit/blob/main/MACELES-OFF/MACELES-OFF_small_converted.model)

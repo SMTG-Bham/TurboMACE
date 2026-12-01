@@ -8,6 +8,15 @@ Unreleased updates:
   backbone; the archive's scaler and composition model give the energy scale and element baselines. The program
   equals the one converted from the `.ckpt`, including pretrained multihead backbones and ZBL. Other metatomic models,
   extra heads or inputs, non-composition additive models and units other than eV and angstrom are refused by name.
+- MACELES models run on the CPU and CUDA engines (#544): `load` no longer raises. A native `lr_les` op evaluates the
+  latent Ewald energy of the per-atom charges (a direct sum over the reciprocal vectors of the inclusive sphere
+  `|k| <= 2 pi / dl` for a periodic structure, the erf pair sum for an open one, float64 in both precisions) and its
+  backward pass returns dE/dq into the charge readouts besides the position and strain derivatives. `compute` returns
+  `latent_charges`, `les_energy` and, with `node_energy=True`, `les_node_energy`; the ASE calculator returns the
+  latent charges as `charges`; MD and relaxation run these models. The engines match the reference evaluation to
+  1e-10 eV/atom in energy and 1e-9 eV/A in forces on the test cells and the pinned `les` rows. Slabs raise `ValueError`;
+  Metal, HIP, torch-sim, PIMD, committees, domains and LAMMPS refuse MACELES models by name; particle-mesh Ewald for
+  large cells is not implemented yet.
 - `turbomace bench engine MODEL.tmace --reference CHECKPOINT --check` runs the mace-torch parity check as an opt-in and
   skips it with the reason (exit status 0) when mace-torch, torch or ASE cannot be imported. The CUDA wheel
   architecture list is `80-real;86-real;89-real;90` (one wheel, sm_80 and newer; V100 and T4 are not supported),
@@ -23,6 +32,9 @@ Unreleased updates:
 - Measured: `pair_style turbomace ... device cpu` on two Ice Lake nodes (#513) runs 87,880 atoms 1.92 times as fast
   as one node (96%) and 10,985 atoms 1.80-1.84 times (90-92%); weak scaling at 43,940 atoms per node is 96%. One
   rank per socket was the fastest layout tried. Records in the data store, `bench/baselines/lammps-cpu-513-2026-11/`.
+- Measured: `pair_style turbomace ... device cuda` on two A100 nodes, one GPU each, with the exchanges through host
+  memory (#513) runs 552,960 atoms 1.93 times as fast as one GPU (96.5%) and 87,880 atoms 1.77 times (88.5%); weak
+  scaling at 276,480 atoms per GPU is 94%. Records in the data store, `bench/baselines/lammps-cpu-513-2026-11/`.
 - `libturbomace_lammps` on x86-64 Linux comes with `libturbomace_lammps_v3.so` and `_v4.so`, its CPU engines built
   for x86-64-v3 and -v4; it loads the newest one the CPU runs at the first CPU load (`TM_ISA` forces one) and the
   pair style names it in its start-up line. The default build is now as fast as a `TURBOMACE_LAMMPS_MARCH=x86-64-v4`
