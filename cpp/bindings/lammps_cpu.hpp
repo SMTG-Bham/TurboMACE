@@ -4,6 +4,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <stdexcept>
 #include <string>
@@ -26,8 +27,19 @@ struct TmLammpsCpu {
   std::vector<int32_t> fold_owner, fold_sender, fold_system;
   std::vector<double> fold_shifts, fold_shifts_prev;
   int64_t fold_version = 0;
+  // TM_LAMMPS_FOLD (#513, default on): the ghosts that are periodic images of this rank's own atoms are folded onto
+  // their owners (the bond keeps its vector as a shift), so the engine's rows are the owned atoms, then the ghosts
+  // of other ranks (compact rows, LAMMPS order) and its halo has MPI peers only (none on one rank). tm_fold_images.
+  bool fold = false;
+  int64_t n_crow = 0;                         // engine rows: nlocal owned, then the other ranks' ghosts
+  std::vector<int32_t> c_row;                 // compact row -> LAMMPS row
+  std::vector<int32_t> c_sender, c_species, c_recv_rows, c_send_rows;
+  std::vector<int64_t> c_send_off, c_recv_off;  // MPI peers only, from 0
+  std::vector<int64_t> img_edge;              // folded edges: edge index, its ghost sender and the owner
+  std::vector<int32_t> img_ghost, img_owner;
+  std::vector<double> c_x, c_forces, c_avir;
   // TM_LAMMPS_PROFILE=1 (#312): calls, graph builds and glue time since the first call
-  int64_t n_calls = 0, n_builds = 0, n_local = 0;
+  int64_t n_calls = 0, n_builds = 0, n_local = 0, n_engine_rows = 0;
   double setup_ms = 0.0, outside_ms = 0.0;
 };
 
@@ -90,6 +102,74 @@ inline void tm_fold_graph(const tm_halo_spec* halo, std::vector<int64_t>& send_o
   shifts.resize(size_t(std::max<int64_t>(E, 1)) * 3);
 }
 
+// Any number of MPI ranks (#513, TM_LAMMPS_FOLD): fold the ghosts that are images of this rank's own rows (image
+// peers, peer_rank -1) onto their owners, as tm_fold_graph does on one rank, and keep the ghosts of other ranks as
+// rows of the engine's halo. Engine rows: 0 .. nlocal-1 the owned atoms, then the other ranks' ghosts in LAMMPS order
+// (c_row maps them back). The halo keeps the MPI peers only, in the caller's order, with their ghost rows renumbered,
+// so the caller's exchange buffers keep their layout. Call after tm_take_halo on a new graph version; the folded
+// edges' shifts (x[owner] - x[ghost]) are set on every call.
+inline void tm_fold_images(const tm_halo_spec* halo, int64_t nlocal, int64_t nghost, int64_t E, const int32_t* sender,
+                           const int32_t* receiver, const int32_t* species, TmLammpsCpu& s) {
+  const int64_t N = nlocal + nghost;
+  std::vector<int32_t> owner(size_t(N), -1), crow(size_t(N), -1);
+  for (int64_t i = 0; i < nlocal; ++i) owner[size_t(i)] = crow[size_t(i)] = int32_t(i);
+  const int64_t ns = s.send_off[size_t(s.n_self)];  // image peers: send and ghost rows pair up in order
+  for (int64_t k = 0; k < ns; ++k) {
+    const int32_t own = halo->send_rows[k], g = halo->recv_rows[k];
+    if (own < 0 || own >= nlocal || g < nlocal || g >= N)
+      throw std::runtime_error("halo rows out of range (image peers send owned rows to ghost rows)");
+    owner[size_t(g)] = own;
+  }
+  const int64_t r0 = s.recv_off[size_t(s.n_self)], r1 = s.recv_off.back();
+  for (int64_t k = r0; k < r1; ++k) {  // the other ranks' ghosts: marked, numbered below in LAMMPS order
+    const int32_t g = halo->recv_rows[k];
+    if (g < nlocal || g >= N) throw std::runtime_error("halo rows out of range (MPI peers fill ghost rows)");
+    if (owner[size_t(g)] >= 0) throw std::runtime_error("a ghost row is both an image of an own row and another rank's");
+    crow[size_t(g)] = -2;
+  }
+  s.c_row.assign(size_t(nlocal), 0);
+  for (int64_t i = 0; i < nlocal; ++i) s.c_row[size_t(i)] = int32_t(i);
+  for (int64_t g = nlocal; g < N; ++g)
+    if (crow[size_t(g)] == -2) {
+      crow[size_t(g)] = int32_t(s.c_row.size());
+      s.c_row.push_back(int32_t(g));
+    }
+  s.n_crow = int64_t(s.c_row.size());
+  s.c_send_off.clear();
+  s.c_recv_off.clear();
+  for (int64_t p = s.n_self; p <= s.n_peers; ++p) {  // n_peers + 1 offsets (tm_take_halo)
+    s.c_send_off.push_back(s.send_off[size_t(p)] - s.send_off[size_t(s.n_self)]);
+    s.c_recv_off.push_back(s.recv_off[size_t(p)] - r0);
+  }
+  s.c_send_rows.assign(halo && ns < s.send_off.back() ? halo->send_rows + ns : nullptr,
+                       halo && ns < s.send_off.back() ? halo->send_rows + s.send_off.back() : nullptr);
+  s.c_recv_rows.resize(size_t(r1 - r0));
+  for (int64_t k = r0; k < r1; ++k) s.c_recv_rows[size_t(k - r0)] = crow[size_t(halo->recv_rows[k])];
+  s.c_sender.resize(size_t(E));
+  s.img_edge.clear();
+  s.img_ghost.clear();
+  s.img_owner.clear();
+  for (int64_t k = 0; k < E; ++k) {
+    const int32_t snd = sender[k], rcv = receiver[k];
+    if (snd < 0 || snd >= N || rcv < 0 || rcv >= nlocal)
+      throw std::runtime_error("edge rows out of range (senders are rows, receivers owned rows)");
+    if (crow[size_t(snd)] >= 0) {
+      s.c_sender[size_t(k)] = crow[size_t(snd)];
+    } else if (owner[size_t(snd)] >= 0) {
+      s.c_sender[size_t(k)] = owner[size_t(snd)];
+      s.img_edge.push_back(k);
+      s.img_ghost.push_back(snd);
+      s.img_owner.push_back(owner[size_t(snd)]);
+    } else {
+      throw std::runtime_error("ghost row " + std::to_string(snd) + " is a neighbour but not in the halo");
+    }
+  }
+  s.c_species.resize(size_t(s.n_crow));
+  for (int64_t r = 0; r < s.n_crow; ++r) s.c_species[size_t(r)] = species[s.c_row[size_t(r)]];
+  s.system.assign(size_t(std::max<int64_t>(s.n_crow, 1)), 0);
+  s.shifts.assign(size_t(std::max<int64_t>(E, 1)) * 3, 0.0);
+}
+
 inline void tm_fold_shifts(const std::vector<int32_t>& fold_sender, int64_t E, const double* x, const int32_t* sender,
                            std::vector<double>& shifts) {
   for (int64_t k = 0; k < E; ++k) {
@@ -115,3 +195,34 @@ inline void tm_fold_shifts(const std::vector<int32_t>& fold_sender, int64_t E, c
                               const double* field, double* node_energy, double* forces, double* virial);
 TM_LAMMPS_CPU_DECL(64)
 TM_LAMMPS_CPU_DECL(32)
+
+// The CPU engines' entry points as a table (#513). libturbomace_lammps holds the portable build of the CPU engines; on
+// x86-64 Linux the same sources are also built for x86-64-v3 and x86-64-v4 into libturbomace_lammps_v3.so and
+// libturbomace_lammps_v4.so (beside it), which export turbomace_lammps_cpu_table(). tm_cpu() picks the newest one this
+// CPU runs at the first load (TM_ISA=base|v3|v4 forces one, as for the Python package's _core modules) and the C
+// table's CPU paths go through it. Separate libraries with hidden symbols, not namespaces: inline functions compiled
+// with different -march flags must never be merged. version and state_size guard against a stale variant library.
+#define TM_CPU_TABLE_VERSION 1
+#define TM_CPU_TABLE_FIELDS(sfx)                                                                                 \
+  decltype(&tm_cpu_build_##sfx) build_##sfx;                                                                     \
+  decltype(&tm_cpu_destroy_##sfx) destroy_##sfx;                                                                 \
+  decltype(&tm_cpu_halo_width_##sfx) halo_width_##sfx;                                                           \
+  decltype(&tm_cpu_report_##sfx) report_##sfx;                                                                   \
+  decltype(&tm_cpu_run_##sfx) run_##sfx;                                                                         \
+  decltype(&tm_cpu_run_polar_##sfx) run_polar_##sfx;
+struct TmCpuTable {
+  int version;
+  size_t state_size;  // sizeof(TmLammpsCpu)
+  TM_CPU_TABLE_FIELDS(64)
+  TM_CPU_TABLE_FIELDS(32)
+};
+#undef TM_CPU_TABLE_FIELDS
+#define TM_CPU_TABLE_INIT                                                                                        \
+  {TM_CPU_TABLE_VERSION, sizeof(TmLammpsCpu), &tm_cpu_build_64, &tm_cpu_destroy_64, &tm_cpu_halo_width_64,       \
+   &tm_cpu_report_64,    &tm_cpu_run_64,      &tm_cpu_run_polar_64, &tm_cpu_build_32, &tm_cpu_destroy_32,        \
+   &tm_cpu_halo_width_32, &tm_cpu_report_32,  &tm_cpu_run_32,       &tm_cpu_run_polar_32}
+
+// The table in use, chosen once (lammps_cpu_isa.cpp), and the name of its build ("x86-64-v4", "x86-64-v3",
+// "x86-64 portable", "-march=<flag>" for a TURBOMACE_LAMMPS_MARCH build, or the target's name off x86-64).
+const TmCpuTable& tm_cpu();
+const char* tm_cpu_isa_name();

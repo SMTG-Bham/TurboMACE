@@ -2,6 +2,21 @@
 
 Unreleased updates:
 
+- LAMMPS on the CPU (#513): the ghost atoms that are periodic images of a rank's own atoms are folded onto their
+  owners (the bond keeps its vector as a shift, refreshed every step), so one rank runs the bare engine's periodic
+  structure with no ghost rows and no halo, and several ranks keep only the other ranks' ghosts as rows. On an Ice
+  Lake node (MACE-OMAT-0 medium, SrTiO3, 16 cores) a step is 9.6-10.3% shorter at 1080 atoms and 3.8-4.4% at
+  10985 on one rank, 1.8-4.7% on two and 0.7-1.8% on four; one rank now reaches 93-97% of the bare engine (was
+  83-92%). `TM_LAMMPS_FOLD=0` keeps the old path. This also removes the image-row copies at one rank, so direct
+  copies for image peers were not built (they were 0.8-2% of a step on main).
+- Measured: `pair_style turbomace ... device cpu` on two Ice Lake nodes (#513) runs 87,880 atoms 1.92 times as fast
+  as one node (96%) and 10,985 atoms 1.80-1.84 times (90-92%); weak scaling at 43,940 atoms per node is 96%. One
+  rank per socket was the fastest layout tried. Records in the data store, `bench/baselines/lammps-cpu-513-2026-11/`.
+- `libturbomace_lammps` on x86-64 Linux comes with `libturbomace_lammps_v3.so` and `_v4.so`, its CPU engines built
+  for x86-64-v3 and -v4; it loads the newest one the CPU runs at the first CPU load (`TM_ISA` forces one) and the
+  pair style names it in its start-up line. The default build is now as fast as a `TURBOMACE_LAMMPS_MARCH=x86-64-v4`
+  one (the portable build alone took 1.75-1.95 times as long on Ice Lake). Measurements in the data store,
+  `bench/baselines/lammps-cpu-513-2026-11/`.
 - The CPU symmetric contraction's depth-first walk keeps its scratch rows and chunk-major coefficient table on 64-byte
   lines in the AVX modules, so W-channel vectors no longer split cache lines (#505). On an Ice Lake socket the symcon
   backward is 1-9% faster on v3 and v4, the forward up to 15%, and a whole call up to 2.6% on a corr4 model and

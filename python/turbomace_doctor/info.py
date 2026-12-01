@@ -65,10 +65,11 @@ def read_build_info(path: str) -> Optional[Dict[str, Any]]:
 
 
 def extension_files(pkg: str) -> List[Dict[str, Any]]:
-    """The compiled files of the package: the extension modules, the LAMMPS library and the NVRTC helper, each with
-    its size and provenance."""
+    """The compiled files of the package: the extension modules, the LAMMPS library (and its ISA variants, #513) and
+    the NVRTC helper, each with its size and provenance."""
     out = []
-    patterns = ["_core*.so", "_core*.pyd", "_core*.dylib", "_hip*.so", "libturbomace_lammps.*", "turbomace-nvrtc-helper"]
+    patterns = ["_core*.so", "_core*.pyd", "_core*.dylib", "_hip*.so", "libturbomace_lammps.*",
+                "libturbomace_lammps_v*.so", "turbomace-nvrtc-helper"]
     seen = set()
     for pat in patterns:
         for p in sorted(glob.glob(os.path.join(pkg, pat))):
