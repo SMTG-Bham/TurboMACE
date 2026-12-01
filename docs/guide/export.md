@@ -18,7 +18,7 @@ wrote model.tmace: 87 ops, 140 tensors, elements [1, 6, 7, 8]
 
 | Argument | Meaning |
 | --- | --- |
-| `model` | mace-torch model file (`.model`, saved with `torch.save`) or metatrain MACE training checkpoint (`.ckpt`) |
+| `model` | mace-torch model file (`.model`, saved with `torch.save`), metatrain MACE training checkpoint (`.ckpt`) or its metatomic archive (`.pt`) |
 | `-o`, `--output` | `.tmace` file to write (required) |
 | `--head NAME` | Head to export from a multihead model, alone in its file |
 | `--heads all` or `--heads A,B` | Several heads in one file, a head per structure (CPU; see below) |
@@ -38,10 +38,11 @@ Set `TM_MH1_MODEL` to the checkpoint path and run
 `tests/interfaces/test_head_selection.py::test_trained_mh1_heads_match_single_exports_and_mace` with pytest.
 To check one head, also set `TM_QUAL_HEAD` to its name.
 
-## Metatrain training checkpoints
+## Metatrain checkpoints and metatomic archives
 
 Install `metatrain[mace]` in the conversion environment (tested with 2026.4.1). The converter supports
-`experimental.mace` checkpoints with one scalar system energy in eV, coordinates
+`experimental.mace` training checkpoints (`.ckpt`) and the scripted metatomic archives that metatrain exports
+from them (`.pt`), with one scalar system energy in eV, coordinates
 in angstrom, a uniform energy scale and per-element composition baselines.
 For a pretrained `MACE` or `ScaleShiftMACE` backbone, the converter takes the
 readout that metatrain assigned to energy, including a selected readout of a
@@ -49,14 +50,23 @@ multihead backbone. The resulting program exposes the single `energy` head and
 includes the checkpoint’s scale and baselines. Standard MACE ZBL pair repulsion
 is included in the scaled interaction energy for both scratch and pretrained
 backbones. Other pair terms and embedding readouts need additional support.
-For a scripted metatomic archive, use its original training checkpoint.
+
+A metatomic archive does not keep metatrain's hyperparameters. The converter rebuilds the
+MACE backbone with mace-torch from the irreps, flags and radial settings that the archive
+keeps, loads the archived weights, and checks the rebuilt backbone against the scripted one
+on a periodic test cell before it exports. The archive's own scaler and composition model
+give the energy scale and baselines, so the program equals the one converted from the
+training checkpoint. Converting an archive written with a different mace-torch version can
+fail this check; the error names the output that differs. Other metatomic models (not
+`experimental.mace`) are refused by name.
 
 ```bash
 turbomace-export model.ckpt -o model.tmace
+turbomace-export model.pt -o model.tmace
 ```
 
 In Python, `from turbomace.export import export_model_file` and
-`export_model_file("model.ckpt").save("model.tmace")` run the same conversion.
+`export_model_file("model.ckpt").save("model.tmace")` (or `"model.pt"`) run the same conversion.
 
 ## Several heads in one file (mixed heads in a batch)
 

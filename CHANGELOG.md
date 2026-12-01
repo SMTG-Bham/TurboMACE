@@ -2,6 +2,12 @@
 
 Unreleased updates:
 
+- `turbomace-export model.pt` and `export_model_file` convert a standalone scripted metatomic archive of a metatrain
+  `experimental.mace` model, without its training checkpoint (#548). The MACE backbone is rebuilt with mace-torch from
+  the irreps, flags and radial settings kept in the archive, loaded with its weights and checked against the scripted
+  backbone; the archive's scaler and composition model give the energy scale and element baselines. The program
+  equals the one converted from the `.ckpt`, including pretrained multihead backbones and ZBL. Other metatomic models,
+  extra heads or inputs, non-composition additive models and units other than eV and angstrom are refused by name.
 - MACELES models run on the CPU and CUDA engines (#544): `load` no longer raises. A native `lr_les` op evaluates the
   latent Ewald energy of the per-atom charges (a direct sum over the reciprocal vectors of the inclusive sphere
   `|k| <= 2 pi / dl` for a periodic structure, the erf pair sum for an open one, float64 in both precisions) and its
