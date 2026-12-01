@@ -28,6 +28,9 @@ run faster. For many independent structures, use {doc}`multi-gpu`.
   all-reduced over the ranks, a few small all-reduces per layer call. Their total charge and spin come from the
   `ase.Atoms` input as above; an external field is refused (`NotImplementedError`), as its energy depends on how
   each rank wraps its atoms.
+- MACELES models run too (#544): the latent Ewald op sums the structure factors of each rank's own atoms and
+  all-reduces them over the ranks, as for the polar models. The structure must be fully periodic, as for any model
+  under `domains=`.
 - On newly allocated nodes the first `import torch` and `import turbomace` from a slow shared file system can take
   minutes. `init_from_slurm` waits up to 30 minutes for every rank to start (`TM_DD_CONNECT_TIMEOUT`, in seconds, or
   `init_from_slurm(connect_timeout_s=...)`); collectives later in the run keep torch.distributed's 10 minutes.
