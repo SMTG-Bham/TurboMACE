@@ -2,6 +2,12 @@
 
 Unreleased updates:
 
+- Alchemical mixing on the native CPU engine (#546): `turbomace.alchemical.Alchemical(model, atoms,
+  reference_element=..., candidates=...)` evaluates the compositional states of `AlchemicalReference` with a loaded
+  float64 CPU model, shared or per-site fractions, fraction updates on the prepared graph, and `dE_dlambda`. The
+  engine gains `set_alchemical_weights(node_w, edge_w)` and `alchemical_edge_grad(out)`: an edge weight scales the
+  edge's harmonics (so its messages), its learned densities and its ZBL term; a node weight its energy. Without
+  weights every path is unchanged (bit for bit). CUDA, fp32 and attention models are refused so far.
 - Native FourierD3 (#551), opt-in: `load(..., dispersion=FourierD3("pbe"))` (and every driver that forwards
   `dispersion=`) adds the reciprocal-space D3(BJ) of arXiv:2607.15103 for fully periodic systems through native
   kernels instead of real-space D3; `pair_style turbomace ... fourier_d3 S6 S8 A1 A2` does the same in LAMMPS, and

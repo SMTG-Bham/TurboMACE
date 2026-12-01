@@ -81,14 +81,9 @@ class _StateGraph(NamedTuple):
     batch: torch.Tensor
 
 
-class AlchemicalReference:
-    """Prepare one ASE structure for CPU fp64 composition scans with an exported MACE program.
-
-    All atoms of ``reference_element`` share ``candidates``, an ordered sequence of element symbols or atomic
-    numbers. The physical geometry is copied at construction. Reuse :meth:`compute` for new fractions.
-    Independent per-site fractions expand to one joint state per assignment of candidates to sites.
-    ``max_joint_states`` bounds this expansion before allocation.
-    """
+class AlchemicalStructure:
+    """The compositional states of one structure (Nam et al., equations 4 and 5), shared by
+    :class:`AlchemicalReference` and the native :class:`turbomace.alchemical.Alchemical`."""
 
     @torch.inference_mode(False)
     def __init__(self, program, atoms, *, reference_element, candidates, max_joint_states=256):
@@ -123,7 +118,6 @@ class AlchemicalReference:
         self._candidate_species = np.array([ztable[z] for z in candidates])
         self._mixed = mixed
         self._program = program
-        self._consts = ReferenceExecutor(program).consts
         choices = np.broadcast_to(np.arange(len(candidates))[:, None], (len(candidates), len(self._sites)))
         self._shared_graph = self._state_graph(choices)
 
@@ -165,6 +159,39 @@ class AlchemicalReference:
         graph = self._shared_graph if len(self._sites) == 1 else self._state_graph(choices)
         return torch.tensor(choices), graph
 
+    def _fractions(self, fractions):
+        values = np.asarray(fractions, dtype=np.float64)
+        if values.shape not in ((self._n_states,), (len(self._sites), self._n_states)):
+            raise ValueError("fractions must have one value per candidate or one such row per mixed site")
+        if (not np.isfinite(values).all() or np.any(values < 0)
+                or not np.allclose(values.sum(axis=-1), 1.0, rtol=0, atol=1e-12)):
+            raise ValueError("fractions must be finite, nonnegative and sum to one in each row")
+        return values
+
+    def _state_weights(self, fractions):
+        """The graph for ``fractions`` (a float64 tensor) and the weight of each state, index 0 the ordinary one."""
+        graph = self._shared_graph
+        state_fractions = fractions
+        if fractions.ndim == 2:
+            choices, graph = self._independent_states
+            state_fractions = fractions[torch.arange(len(self._sites)), choices].prod(dim=1)
+        return graph, torch.cat((fractions.new_ones(1), state_fractions))
+
+
+class AlchemicalReference(AlchemicalStructure):
+    """Prepare one ASE structure for CPU fp64 composition scans with an exported MACE program.
+
+    All atoms of ``reference_element`` share ``candidates``, an ordered sequence of element symbols or atomic
+    numbers. The physical geometry is copied at construction. Reuse :meth:`compute` for new fractions.
+    Independent per-site fractions expand to one joint state per assignment of candidates to sites.
+    ``max_joint_states`` bounds this expansion before allocation.
+    """
+
+    @torch.inference_mode(False)
+    def __init__(self, program, atoms, **kwargs):
+        super().__init__(program, atoms, **kwargs)
+        self._consts = ReferenceExecutor(program).consts
+
     def compute(self, fractions):
         """Return energy (eV), forces on physical atoms (eV/Å), stress (eV/Å³), and ``dE_dlambda`` (eV).
 
@@ -172,20 +199,10 @@ class AlchemicalReference:
         Each row is in candidate order and sums to one. Derivatives have the same shape as the input and
         are unprojected. Within each row, transferring fraction from i to j gives derivative g[j] - g[i].
         """
-        values = np.asarray(fractions, dtype=np.float64)
-        if values.shape not in ((self._n_states,), (len(self._sites), self._n_states)):
-            raise ValueError("fractions must have one value per candidate or one such row per mixed site")
-        if (not np.isfinite(values).all() or np.any(values < 0)
-                or not np.allclose(values.sum(axis=-1), 1.0, rtol=0, atol=1e-12)):
-            raise ValueError("fractions must be finite, nonnegative and sum to one in each row")
+        values = self._fractions(fractions)
         with torch.inference_mode(False), torch.enable_grad():
             fractions = torch.tensor(values, dtype=torch.float64, requires_grad=True)
-            graph = self._shared_graph
-            state_fractions = fractions
-            if fractions.ndim == 2:
-                choices, graph = self._independent_states
-                state_fractions = fractions[torch.arange(len(self._sites)), choices].prod(dim=1)
-            weights = torch.cat((fractions.new_ones(1), state_fractions))
+            graph, weights = self._state_weights(fractions)
             positions = self._positions.clone().requires_grad_(True)
             strain = positions.new_zeros((3, 3), requires_grad=True)
             sym = (strain + strain.T) * 0.5
