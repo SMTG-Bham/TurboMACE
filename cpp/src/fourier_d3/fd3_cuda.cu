@@ -286,18 +286,24 @@ __global__ void k_table(Geometry g, const PairConst* __restrict__ pairs, const d
 
 template <int W>
 __device__ inline void block_sum(double (&v)[W], double* out) {  // fixed-order tree in shared memory
-  __shared__ double sh[W][kThreads];
-  for (int c = 0; c < W; ++c) sh[c][threadIdx.x] = v[c];
-  __syncthreads();
-  for (int s = kThreads / 2; s > 0; s >>= 1) {
-    if (threadIdx.x < s)
-      for (int c = 0; c < W; ++c) sh[c][threadIdx.x] += sh[c][threadIdx.x + s];
-    __syncthreads();
+  __shared__ double sh[W][kThreads / 32];
+  const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
+  for (int c = 0; c < W; ++c) {
+    const double s = warp_sum(v[c]);
+    if (lane == 0) sh[c][warp] = s;
   }
+  __syncthreads();
   if (threadIdx.x == 0)
-    for (int c = 0; c < W; ++c) out[c] = sh[c][0];
+    for (int c = 0; c < W; ++c) {
+      double s = 0.0;
+      for (int w = 0; w < kThreads / 32; ++w) s += sh[c][w];
+      out[c] = s;
+    }
+  __syncthreads();  // sh may be reused by a following call
 }
 
+// MAXS: a compile-time bound on the element count, so the per-point arrays stay in registers
+template <int MAXS>
 __global__ void k_kspace(Geometry g, const PairConst* __restrict__ pairs, const double* __restrict__ b0,
                          const double* __restrict__ b1, const double* __restrict__ b2,
                          const double* __restrict__ kbar, const double* __restrict__ dtab,
@@ -324,16 +330,22 @@ __global__ void k_kspace(Geometry g, const PairConst* __restrict__ pairs, const 
       }
     }
     double e_point = 0.0, d1 = 0.0, d2 = 0.0;
-    double Fr[kMaxSpecies], Fi[kMaxSpecies];
+    double Fr[MAXS], Fi[MAXS];
     for (int l = 0; l < R; ++l) {
-      for (int x = 0; x < S; ++x) {
+#pragma unroll
+      for (int x = 0; x < MAXS; ++x) {
+        if (x >= S) break;
         const cufftDoubleComplex f = spec[std::size_t(x * R + l) * Mh + t];
         Fr[x] = f.x;
         Fi[x] = f.y;
       }
-      for (int x = 0; x < S; ++x) {
+#pragma unroll
+      for (int x = 0; x < MAXS; ++x) {
+        if (x >= S) break;
         double gr = 0.0, gi = 0.0, sr = 0.0, si = 0.0, ur = 0.0, ui = 0.0;
-        for (int y = 0; y < S; ++y) {
+#pragma unroll
+        for (int y = 0; y < MAXS; ++y) {
+          if (y >= S) break;
           const std::size_t p = std::size_t(tri_index(S, x, y)) * Mh + t;
           gr += kbar[p] * Fr[y];
           gi += kbar[p] * Fi[y];
@@ -753,9 +765,13 @@ void CudaFourierD3Context::compute_ptr(std::uintptr_t positions, const double* c
   }
   mark(4);  // k-space table (only when the cell or mesh changed)
   const double volume = std::fabs(det) / (kBohr * kBohr * kBohr);
-  k_kspace<<<kblocks, kThreads, 0, stream>>>(g, s.d_pairs.ptr, s.d_b[0].ptr, s.d_b[1].ptr, s.d_b[2].ptr, s.kbar.ptr,
+  {
+    auto kspace = S == 1 ? k_kspace<1> : S <= 2 ? k_kspace<2> : S <= 4 ? k_kspace<4> : S <= 8 ? k_kspace<8>
+                                                                                          : k_kspace<kMaxSpecies>;
+    kspace<<<kblocks, kThreads, 0, stream>>>(g, s.d_pairs.ptr, s.d_b[0].ptr, s.d_b[1].ptr, s.d_b[2].ptr, s.kbar.ptr,
                                              need_virial ? s.dtab.ptr : nullptr, s.d_lam.ptr, s.spec.ptr, Mh,
                                              -1.0 / volume, s.partial.ptr);
+  }
   mark(5);
   check(cufftExecZ2D(s.plan_c2r, s.spec.ptr, s.grid.ptr), "Z2D");
   mark(6);
