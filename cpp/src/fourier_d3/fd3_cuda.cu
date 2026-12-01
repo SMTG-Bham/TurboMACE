@@ -274,13 +274,17 @@ __global__ void k_table(Geometry g, const PairConst* __restrict__ pairs, const d
   const double b = (b0[m0] * b1[m1]) * b2[m2];
   for (int x = 0; x < S; ++x)
     for (int y = x; y < S; ++y) {
-      double v1, d1, v2;
+      double v1, d1 = 0.0, v2, d2 = 0.0;
       pair_kernel(pairs[x * S + y], n1, &v1, dtab ? &d1 : nullptr);
-      if (mirror) v2 = v1;
-      else pair_kernel(pairs[x * S + y], n2, &v2, nullptr);
+      if (mirror) v2 = v1, d2 = d1;
+      else pair_kernel(pairs[x * S + y], n2, &v2, dtab ? &d2 : nullptr);
       const std::size_t p = std::size_t(tri_index(S, x, y)) * Mh + t;
       kbar[p] = mirror ? v1 * b : 0.5 * (v1 + v2) * b;
-      if (dtab) dtab[p] = n1 < 1e-12 ? 0.0 : b * d1 / n1;
+      if (dtab) {  // [pairs][points] at the point's own k, then at its mirror's (they differ on Nyquist indices only)
+        const std::size_t second = std::size_t(S * (S + 1) / 2) * Mh;
+        dtab[p] = n1 < 1e-12 ? 0.0 : b * d1 / n1;
+        dtab[second + p] = n2 < 1e-12 ? 0.0 : b * d2 / n2;
+      }
     }
 }
 
@@ -317,17 +321,14 @@ __global__ void k_kspace(Geometry g, const PairConst* __restrict__ pairs, const 
     const double weight = (m2 == 0 || 2 * m2 == K2) ? 1.0 : 2.0;
     const bool need_virial = dtab != nullptr;
     bool mirror = true;
-    double k1[3] = {0, 0, 0}, k2[3] = {0, 0, 0}, n2 = 0.0, bm = 0.0;
+    double k1[3] = {0, 0, 0}, k2[3] = {0, 0, 0};
+    const std::size_t second = std::size_t(S * (S + 1) / 2) * Mh;  // the mirror's derivatives in dtab
     if (need_virial) {
       const int h0 = fftfreq(m0, K0), h1 = fftfreq(m1, K1), h2 = fftfreq(m2, K2);
       const int q0 = fftfreq((K0 - m0) % K0, K0), q1 = fftfreq((K1 - m1) % K1, K1), q2 = fftfreq((K2 - m2) % K2, K2);
       mirror = q0 == -h0 && q1 == -h1 && q2 == -h2;
       kvec(g, h0, h1, h2, k1);
-      if (!mirror) {  // Nyquist indices: the mirror point's own k (rare; its derivative is evaluated in place)
-        kvec(g, q0, q1, q2, k2);
-        n2 = sqrt(k2[0] * k2[0] + k2[1] * k2[1] + k2[2] * k2[2]);
-        bm = (b0[m0] * b1[m1]) * b2[m2];
-      }
+      if (!mirror) kvec(g, q0, q1, q2, k2);  // Nyquist indices: the mirror point's own k
     }
     double e_point = 0.0, d1 = 0.0, d2 = 0.0;
     double Fr[MAXS], Fi[MAXS];
@@ -353,11 +354,8 @@ __global__ void k_kspace(Geometry g, const PairConst* __restrict__ pairs, const 
             sr += dtab[p] * Fr[y];
             si += dtab[p] * Fi[y];
             if (!mirror) {
-              double v, d;
-              pair_kernel(pairs[x * S + y], n2, &v, &d);
-              const double dm = n2 < 1e-12 ? 0.0 : bm * d / n2;
-              ur += dm * Fr[y];
-              ui += dm * Fi[y];
+              ur += dtab[second + p] * Fr[y];
+              ui += dtab[second + p] * Fi[y];
             }
           }
         }
@@ -756,7 +754,7 @@ void CudaFourierD3Context::compute_ptr(std::uintptr_t positions, const double* c
   mark(3);
   if (!s.table_ok || (need_virial && !s.dtable_ok)) {
     s.kbar.reserve(npairs * Mh);
-    if (need_virial) s.dtab.reserve(npairs * Mh);
+    if (need_virial) s.dtab.reserve(2 * npairs * Mh);
     k_table<<<kblocks, kThreads, 0, stream>>>(g, s.d_pairs.ptr, s.d_b[0].ptr, s.d_b[1].ptr, s.d_b[2].ptr, s.kbar.ptr,
                                               need_virial ? s.dtab.ptr : nullptr, Mh);
     s.table_ok = true;
