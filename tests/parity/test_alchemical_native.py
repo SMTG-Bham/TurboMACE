@@ -122,6 +122,27 @@ def test_finite_differences(plain):
                                rtol=1e-7, atol=1e-9)
 
 
+def test_spline_radial(plain):
+    # The default (spline) radial functions: the reference to spline accuracy, and its own derivatives consistent.
+    kwargs = dict(reference_element="H", candidates=["H", "C"])
+    native = Alchemical(TurboMACE(plain), ATOMS, **kwargs)
+    fractions = np.array([[0.35, 0.65], [0.8, 0.2]])
+    result = native.compute(fractions)
+    want = AlchemicalReference(plain, ATOMS, **kwargs).compute(fractions)
+    for key, atol in (("energy", 1e-6), ("forces", 1e-5), ("stress", 1e-6), ("dE_dlambda", 1e-6)):
+        np.testing.assert_allclose(result[key], want[key], rtol=0, atol=atol, err_msg=key)
+    h = 1e-5
+    delta = np.array([[-h, h], [0, 0]])
+    fd = (native.compute(fractions + delta)["energy"] - native.compute(fractions - delta)["energy"]) / (2 * h)
+    np.testing.assert_allclose(fd, np.diff(result["dE_dlambda"][0])[0], rtol=1e-7, atol=1e-9)
+    energies = []
+    for sign in (1, -1):
+        moved = ATOMS.copy()
+        moved.positions[1, 0] += sign * h
+        energies.append(Alchemical(native.model, moved, **kwargs).compute(fractions)["energy"])
+    np.testing.assert_allclose((energies[0] - energies[1]) / (2 * h), -result["forces"][1, 0], rtol=1e-6, atol=1e-8)
+
+
 def test_updates_reuse_graph_and_leave_the_model_unchanged(plain, monkeypatch):
     model = TurboMACE(plain, radial="exact")
     other = Atoms("HOOH", positions=[[0, 0, 0], [0.9, 0.1, 0], [1.4, 1.2, 0.3], [2.2, 1.4, 0.1]],
