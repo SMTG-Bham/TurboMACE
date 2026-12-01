@@ -16,7 +16,7 @@ precision="fp64", dispersion=None, spline_mem_budget=None, num_threads=None)`
 | `spline_tol` | float | `1e-7` | Target error of the spline tables relative to each column's maximum. Ignored with `"exact"`. |
 | `spline_mem_budget` | bytes | per device | Largest size of the spline tables: CUDA/HIP 1/16 of GPU memory, between 512 MiB and 4 GiB; CPU 4 GiB; Metal 512 MiB. |
 | `elements` | atomic numbers | none | Prepare for these elements in advance. Tables are always built for the elements present, so this only avoids a rebuild when a new element appears later; extra elements cost table memory. |
-| `dispersion` | `None`, `turbomace.Dispersion(...)` | `None` | D3(BJ) or D4 correction on CPU/CUDA models, and on the host (float64) with Metal and HIP (MI210-qualified) models ({doc}`../guide/dispersion`). |
+| `dispersion` | `None`, `turbomace.Dispersion(...)`, `turbomace.FourierD3(...)` | `None` | D3(BJ) or D4 correction on CPU/CUDA models, and on the host (float64) with Metal and HIP (MI210-qualified) models. `FourierD3` (opt-in, #551) adds the native reciprocal-space D3(BJ) of fully periodic systems instead (CPU, CUDA; host with Metal) ({doc}`../guide/dispersion`). |
 | `num_threads` | `None`, `0`, positive int | `None` | CPU: OpenMP threads of this model's engine calls (also `model.num_threads`, settable at any time). `None` / `0`: `OMP_NUM_THREADS`. See "Threads" below. |
 
 Invalid values raise `ValueError`; a CUDA device in a build without CUDA raises `RuntimeError`.
@@ -91,6 +91,8 @@ and the constraints are listed on their guide pages and in the {doc}`API referen
 
 - `FourierD3(skin=0.0)` rebuilds its coordination neighbours each call. A positive skin in Å or
   `"auto"` enables reuse. Inspect `info["cn_rebuilt"]` after a call. See {doc}`../guide/dispersion`.
+- `FourierD3(backend="torch")` evaluates the torch reference; `backend="native"` runs the native kernels (host
+  OpenMP or CUDA, mesh summation), as a model correction (`load(..., dispersion=FourierD3(...))`) always does.
 - `AlchemicalReference(..., max_joint_states=256)` (and the native `turbomace.alchemical.Alchemical`) bounds the independent-site expansion used by matrix
   fractions. A shared fraction vector uses one state per candidate. See {doc}`../guide/compute`.
 
@@ -415,6 +417,7 @@ Set these before starting Python (they are read once per process).
 | `TM_ATM_SIMD=0` / `=1` | CPU D3/D4 dispersion: `0` the scalar three-body (ATM) triangle loop (the path before #317) instead of the vector kernel; the vector kernel accepts the same triangles and changes results at rounding level (forces about `1e-13` relative). `1` the vector kernel of #317 instead of that of #512 (the default, `2`): on one thread the two give the same energies, virials and atomic energies bit for bit and forces within about `1e-15` of the largest force (the same bits in builds without hardware FMA); on several threads they differ at rounding level, the energies excepted. `HostDispersionContext.info["atm_kernel"]` reports 0, 1 or 2. Read when a context is created; for A/B. |
 | `TM_C6_CACHE_MB=n` | CPU D3/D4 dispersion with ATM: largest per-atom-pair C6 table of the vector ATM kernel in MiB (default 256; `8 N^2` bytes for energies, `24 N^2` with forces, so up to 3344 atoms with forces by default). `0`: no table (each triangle forms its C6 products). Same bits either way. Read when a context is created. |
 | `TM_EEQ_MINRES=n` | CPU D4 dispersion: solve the charge equations by MINRES on a packed symmetric matrix (about `4 N^2` bytes instead of `8 (N+1)^2`) from `n` atoms (default 1024); `0`: always the dense LU (the path before #317), `1`: always MINRES. Converges to a normwise backward error of `2^-48` (accepts `1e-13`, else `RuntimeError`); results agree with the LU to about `1e-12` relative and do not depend on the thread count. Read when a context is created. |
+| `TM_FD3_PROFILE=1` | CUDA FourierD3 (#551): time the stages with CUDA events (one synchronisation per call) and report them in the context's `info` (`time_cn`, `time_spread`, `time_fft`, `time_table`, `time_kspace`, `time_ifft`, `time_gather_backward`, seconds). The host context always reports its stage times. Read when a context is created. |
 | `TM_TIMING=1` | Metal: one line per call with host, encoding and GPU times (resident `mps` calls: host preparation, and whether the call used an engine-owned graph; with a LAMMPS halo on several ranks, #513, the number of exchanges and their time, split into the GPU waits and the exchange callbacks, i.e. MPI, and the rows the ops after the first interaction layer cover out of all rows: fewer while ghost rows are skipped, `TM_SKIP_GHOSTS`). |
 | `TM_METAL_GRAPH=0` | Metal `md`/`relax`/PIMD rebuilds: the host neighbour list and the host-sorted `prepare_graph`, as before (A/B). Default: the GPU cell-list search builds the engine's graph (`prepare_graph_search`, #391). |
 | `TM_FASTMATH=0` | Metal: compile the specialised kernels without fast math (strict rounding, slower). |

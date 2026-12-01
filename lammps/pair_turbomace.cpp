@@ -86,6 +86,7 @@ PairTurboMACE::PairTurboMACE(LAMMPS *lmp) : Pair(lmp)
 PairTurboMACE::~PairTurboMACE()
 {
   if (halo_comm != MPI_COMM_NULL) MPI_Comm_free(&halo_comm);
+  if (api && fd3) api->fd3_destroy(fd3);
   if (api && state) api->destroy(state);
   if (allocated) {
     memory->destroy(setflag);
@@ -111,9 +112,19 @@ void PairTurboMACE::settings(int narg, char **arg)
                       "[charge Q] [spin S] [efield EX EY EZ]");
   model_path = arg[0];
   model_head.clear();  // a re-issued pair_style without a head takes the new file's default
+  fd3_on = false;      // and FourierD3 only when asked again (#551)
+  const double real_defaults[7] = {0, 0, 0, 0, 6.0, 0.0, 1e-4};
+  const int32_t int_defaults[5] = {0, 0, 0, 6, 0};
+  std::copy(real_defaults, real_defaults + 7, fd3_real);
+  std::copy(int_defaults, int_defaults + 5, fd3_int);
+  if (api && fd3) api->fd3_destroy(fd3);
+  fd3 = nullptr;
+  fd3_tags.clear();
   for (int i = 1; i < narg; i += 2) {
     if (i + 1 >= narg) error->all(FLERR, "pair_style turbomace: missing value for {}", arg[i]);
-    if (std::strcmp(arg[i], "efield") == 0) {  // a polar model's external electric field (V/Angstrom), #554
+    if (std::strncmp(arg[i], "fourier_d3", 10) == 0 || std::strncmp(arg[i], "fd3_", 4) == 0) {
+      parse_fourier_d3(narg, arg, i);
+    } else if (std::strcmp(arg[i], "efield") == 0) {  // a polar model's external electric field (V/Angstrom), #554
       if (i + 3 >= narg) error->all(FLERR, "pair_style turbomace: efield needs three values (EX EY EZ, V/Angstrom)");
       for (int k = 0; k < 3; ++k) efield[k] = utils::numeric(FLERR, arg[i + 1 + k], false, lmp);
       field_given = true;
@@ -149,8 +160,156 @@ void PairTurboMACE::settings(int narg, char **arg)
       error->all(FLERR, "pair_style turbomace: unknown keyword {}", arg[i]);
     }
   }
+  const bool fd3_options = fd3_real[4] != 6.0 || fd3_real[5] != 0.0 || fd3_int[0] || fd3_int[3] != 6;
+  if (fd3_options && !fd3_on) error->all(FLERR, "pair_style turbomace: fd3_* options need the fourier_d3 keyword");
+  if (fd3_on && kokkos_variant)
+    error->all(FLERR, "pair_style turbomace/kk does not run FourierD3 (fourier_d3); use pair_style turbomace");
   load_model();
   remap_species();
+}
+
+// fourier_d3 S6 S8 A1 A2, fd3_mesh N | N0 N1 N2, fd3_spacing DX, fd3_cn_cutoff R, fd3_order P (#551). On return i
+// points at the last value used minus one (the settings loop adds 2).
+void PairTurboMACE::parse_fourier_d3(int narg, char **arg, int &i)
+{
+  const std::string key = arg[i];
+  auto value = [&](int k) {
+    if (i + k >= narg) error->all(FLERR, "pair_style turbomace: {} needs more values", key);
+    return utils::numeric(FLERR, arg[i + k], false, lmp);
+  };
+  auto is_number = [&](int k) {
+    if (i + k >= narg) return false;
+    char *end = nullptr;
+    std::strtod(arg[i + k], &end);
+    return end && *end == '\0';
+  };
+  int used = 1;
+  if (key == "fourier_d3") {
+    for (int k = 0; k < 4; ++k) fd3_real[k] = value(1 + k);
+    fd3_on = true;
+    used = 4;
+  } else if (key == "fd3_mesh") {
+    const int n0 = int(value(1));
+    if (is_number(2) && is_number(3)) {
+      fd3_int[0] = n0;
+      fd3_int[1] = int(value(2));
+      fd3_int[2] = int(value(3));
+      used = 3;
+    } else {
+      fd3_int[0] = fd3_int[1] = fd3_int[2] = n0;
+    }
+    if (std::min({fd3_int[0], fd3_int[1], fd3_int[2]}) < 4)
+      error->all(FLERR, "pair_style turbomace: fd3_mesh needs at least four points per axis");
+  } else if (key == "fd3_spacing") {
+    fd3_real[5] = value(1);
+    if (!(fd3_real[5] > 0)) error->all(FLERR, "pair_style turbomace: fd3_spacing must be positive");
+  } else if (key == "fd3_cn_cutoff") {
+    fd3_real[4] = value(1);
+    if (!(fd3_real[4] > 0)) error->all(FLERR, "pair_style turbomace: fd3_cn_cutoff must be positive");
+  } else if (key == "fd3_order") {
+    fd3_int[3] = int(value(1));
+  } else {
+    error->all(FLERR, "pair_style turbomace: unknown keyword {}", key);
+  }
+  if (fd3_real[5] > 0 && fd3_int[0])
+    error->all(FLERR, "pair_style turbomace: fd3_mesh and fd3_spacing are mutually exclusive");
+  i += used - 1;
+}
+
+// Rank 0 gathers every mapped atom, evaluates FourierD3 for the box and scatters the forces (and per-atom energies)
+// back; its energy and virial count once (on rank 0), as LAMMPS sums them over the ranks.
+void PairTurboMACE::compute_fourier_d3(int /*eflag*/, int /*vflag*/)
+{
+  if (!(domain->xperiodic && domain->yperiodic && domain->zperiodic))
+    error->all(FLERR, "pair_style turbomace: fourier_d3 needs a box periodic in all three directions (it never falls "
+                      "back to real-space D3)");
+  if (vflag_atom)
+    error->all(FLERR, "pair_style turbomace: per-atom virials are not available with fourier_d3");
+  const int nlocal = atom->nlocal;
+  const int *type = atom->type;
+  const tagint *tag = atom->tag;
+  double **x = atom->x, **f = atom->f;
+  std::vector<int> local;
+  for (int i = 0; i < nlocal; ++i)
+    if (species_of_type[type[i]] >= 0) local.push_back(i);
+  const int m = int(local.size()), nprocs = comm->nprocs, me = comm->me;
+  std::vector<tagint> my_tag(m);
+  std::vector<int> my_z(m);
+  std::vector<double> my_x(size_t(3) * m);
+  for (int k = 0; k < m; ++k) {
+    const int i = local[k];
+    my_tag[k] = tag[i];
+    my_z[k] = z_of_type[type[i]];
+    for (int c = 0; c < 3; ++c) my_x[3 * k + c] = x[i][c];
+  }
+  std::vector<int> counts(nprocs), offs(nprocs + 1, 0), counts3(nprocs), offs3(nprocs, 0);
+  MPI_Gather(&m, 1, MPI_INT, counts.data(), 1, MPI_INT, 0, world);
+  for (int r = 0; r < nprocs; ++r) {
+    offs[r + 1] = offs[r] + counts[r];
+    counts3[r] = 3 * counts[r];
+    offs3[r] = 3 * offs[r];
+  }
+  const int total = me == 0 ? offs[nprocs] : 0;
+  std::vector<tagint> all_tag(std::max(total, 1));
+  std::vector<int> all_z(std::max(total, 1));
+  std::vector<double> all_x(std::max(3 * total, 1));
+  MPI_Gatherv(my_tag.data(), m, MPI_LMP_TAGINT, all_tag.data(), counts.data(), offs.data(), MPI_LMP_TAGINT, 0, world);
+  MPI_Gatherv(my_z.data(), m, MPI_INT, all_z.data(), counts.data(), offs.data(), MPI_INT, 0, world);
+  MPI_Gatherv(my_x.data(), 3 * m, MPI_DOUBLE, all_x.data(), counts3.data(), offs3.data(), MPI_DOUBLE, 0, world);
+  std::vector<double> all_f(std::max(3 * total, 1)), all_e(std::max(total, 1));
+  double energy = 0.0, vir[9] = {0};
+  int status = 0;
+  char err[1024] = {0};
+  if (me == 0) {
+    std::vector<int> order(total);
+    std::iota(order.begin(), order.end(), 0);
+    std::sort(order.begin(), order.end(), [&](int a, int b) { return all_tag[a] < all_tag[b]; });
+    std::vector<tagint> tags(total);
+    std::vector<int32_t> zs(total);
+    std::vector<double> xs(size_t(3) * total), fs(size_t(3) * total), es(total);
+    for (int k = 0; k < total; ++k) {
+      tags[k] = all_tag[order[k]];
+      zs[k] = all_z[order[k]];
+      for (int c = 0; c < 3; ++c) xs[3 * k + c] = all_x[3 * order[k] + c];
+    }
+    if (!fd3 || tags != fd3_tags || zs != fd3_z) {  // a new set of atoms or elements: a new context
+      if (fd3) api->fd3_destroy(fd3);
+      fd3 = api->fd3_create(zs.data(), total, fd3_real, fd3_int, on_cpu || on_metal ? -1 : device, err, sizeof(err));
+      fd3_tags = tags;
+      fd3_z = zs;
+      if (!fd3) status = 1;
+    }
+    const double *h = domain->h;  // rows a = (xprd 0 0), b = (xy yprd 0), c = (xz yz zprd)
+    const double cell[9] = {h[0], 0.0, 0.0, h[5], h[1], 0.0, h[4], h[3], h[2]};
+    if (!status && api->fd3_compute(fd3, xs.data(), cell, &energy, fs.data(), vir, eflag_atom ? es.data() : nullptr,
+                                    err, sizeof(err)) != 0)
+      status = 1;
+    for (int k = 0; k < total && !status; ++k) {
+      for (int c = 0; c < 3; ++c) all_f[3 * order[k] + c] = fs[3 * k + c];
+      all_e[order[k]] = es[k];
+    }
+  }
+  MPI_Bcast(&status, 1, MPI_INT, 0, world);
+  if (status) error->all(FLERR, "pair_style turbomace: fourier_d3: {}", me == 0 ? err : "failed on rank 0");
+  std::vector<double> my_f(std::max(3 * m, 1)), my_e(std::max(m, 1));
+  MPI_Scatterv(all_f.data(), counts3.data(), offs3.data(), MPI_DOUBLE, my_f.data(), 3 * m, MPI_DOUBLE, 0, world);
+  if (eflag_atom)
+    MPI_Scatterv(all_e.data(), counts.data(), offs.data(), MPI_DOUBLE, my_e.data(), m, MPI_DOUBLE, 0, world);
+  for (int k = 0; k < m; ++k) {
+    for (int c = 0; c < 3; ++c) f[local[k]][c] += my_f[3 * k + c];
+    if (eflag_atom) eatom[local[k]] += my_e[k];
+  }
+  if (me == 0) {
+    if (eflag_global) eng_vdwl += energy;
+    if (vflag_global) {  // W = -dE/dstrain: xx yy zz xy xz yz
+      virial[0] -= vir[0];
+      virial[1] -= vir[4];
+      virial[2] -= vir[8];
+      virial[3] -= vir[1];
+      virial[4] -= vir[2];
+      virial[5] -= vir[5];
+    }
+  }
 }
 
 // A re-issued pair_style keeps the pair_coeff but loads a model whose element order may differ: the species of each
@@ -435,6 +594,7 @@ void PairTurboMACE::compute(int eflag, int vflag)
     virial[4] -= vir[2];
     virial[5] -= vir[5];
   }
+  if (fd3_on) compute_fourier_d3(eflag, vflag);
 }
 
 // The halo of the current neighbour lists. Each ghost learns its owner (rank, row) from one LAMMPS forward

@@ -422,9 +422,12 @@ class TurboMACE:
                           "(choose one with load(..., head=...), #549)", TurboMACEWarning, stacklevel=3)
         if dispersion is not None:
             from .dispersion import Dispersion
-            if not isinstance(dispersion, Dispersion):
-                raise TypeError("dispersion must be a turbomace.Dispersion configuration or None")
-            if self.is_cuda and not getattr(_core, "has_dispersion", False):
+            if getattr(dispersion, "model", None) == "fourier_d3":  # opt-in native turbomace.FourierD3 (#551)
+                dispersion._check_native(self.device)
+            elif not isinstance(dispersion, Dispersion):
+                raise TypeError("dispersion must be a turbomace.Dispersion or turbomace.FourierD3 configuration "
+                                "or None")
+            elif self.is_cuda and not getattr(_core, "has_dispersion", False):
                 raise RuntimeError("turbomace was built without CUDA dispersion support")
             if not self.is_cuda and not getattr(_core, "has_host_dispersion", False):
                 raise RuntimeError("turbomace was built without dispersion support (TURBOMACE_DISPERSION=OFF)")
@@ -1321,7 +1324,14 @@ class TurboMACE:
                 if self.dispersion is not None:
                     contexts, host_cells, host_pbc = self._dispersion_state.prepare(
                         species, system, S, int(version), cells, pbc, atomic_numbers, total_charges)
-                    self.engine.compute_dispersion_ptr(*args, contexts, host_cells, host_pbc)
+                    if self.dispersion.model == "fourier_d3":  # the engine, then each system on the same stream
+                        self.engine.compute_ptr(*args)
+                        for s, context in enumerate(contexts):
+                            context.compute_ptr(ptr(positions), host_cells[s], [bool(v) for v in host_pbc[s]],
+                                                ptr(energy) + 8 * s, ptr(F), 0 if W is None else ptr(W) + 72 * s,
+                                                ptr(NE), 0, stream, True)
+                    else:
+                        self.engine.compute_dispersion_ptr(*args, contexts, host_cells, host_pbc)
                 else:
                     self.engine.compute_ptr(*args)
             except RuntimeError as exc:
