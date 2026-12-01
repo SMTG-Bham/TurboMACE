@@ -88,7 +88,10 @@ test-command = [
 
 [tool.cibuildwheel.linux]
 before-all = "yum install -y openblas-devel || (apt-get update && apt-get install -y libopenblas-dev)"
-environment = { TURBOMACE_CUDA = "OFF" }
+# The published wheels are CPU only for now (PyPI is on hold, #556). A CUDA wheel is one fat wheel for sm_80 and newer
+# (cubins for 80, 86, 89, 90 plus compute_90 PTX); V100 (sm_70) and T4 (sm_75) are not supported. The architecture
+# list is inert while TURBOMACE_CUDA is OFF: set TURBOMACE_CUDA=ON to build the CUDA wheel.
+environment = { TURBOMACE_CUDA = "OFF", CMAKE_ARGS = "-DCMAKE_CUDA_ARCHITECTURES=80-real;86-real;89-real;90" }
 
 [tool.cibuildwheel.macos]
 before-all = "brew install libomp"

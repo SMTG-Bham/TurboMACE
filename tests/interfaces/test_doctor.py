@@ -312,7 +312,7 @@ def test_bench_runs_on_a_model_with_sr_ti_o(tmp_path):
     finally:
         torch.set_default_dtype(old)
     args = ("bench", "engine", str(path), "--cells", "1", "--device", "cpu", "--precision", "fp64", "--repeats", "1",
-            "--head", "second", "--reference", str(checkpoint), "--json")
+            "--head", "second", "--reference", str(checkpoint), "--check", "--json")
     r = _run(*args)
     assert r.returncode == 0, r.stdout + r.stderr
     out = json.loads(r.stdout)
@@ -325,6 +325,20 @@ def test_bench_runs_on_a_model_with_sr_ti_o(tmp_path):
     assert r.returncode == 1, r.stdout + r.stderr
     parity = json.loads(r.stdout)["parity"]
     assert not parity["ok"] and parity["errors"]["energy_eV_per_atom"] == pytest.approx(5.0)
+
+
+def test_bench_check_skips_cleanly_without_mace_torch(monkeypatch, tmp_path):
+    """--check reports why the parity check was skipped; --reference alone still stops; --check needs --reference."""
+    from turbomace_doctor import cli
+
+    monkeypatch.setitem(sys.modules, "mace", None)  # makes `from mace.calculators import ...` raise ImportError
+    monkeypatch.setitem(sys.modules, "mace.calculators", None)
+    skipped = cli._bench_parity("x.model", None, None, None, "fp32", skip_if_unavailable=True)
+    assert set(skipped) == {"skipped"} and "importable" in skipped["skipped"]
+    with pytest.raises(SystemExit, match="--reference requires"):
+        cli._bench_parity("x.model", None, None, None, "fp32")
+    r = _run("bench", "engine", str(tmp_path / "x.tmace"), "--check")
+    assert r.returncode == 2 and "--check" in r.stderr and "--reference" in r.stderr
 
 
 @pytest.mark.parametrize("reverse", [False, True])
