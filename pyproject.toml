@@ -94,5 +94,8 @@ before-all = "yum install -y openblas-devel || (apt-get update && apt-get instal
 environment = { TURBOMACE_CUDA = "OFF", CMAKE_ARGS = "-DCMAKE_CUDA_ARCHITECTURES=80-real;86-real;89-real;90" }
 
 [tool.cibuildwheel.macos]
+# CMakeLists.txt finds Homebrew's keg-only libomp; delocate bundles it and tags the wheel with the macOS version the
+# bottle was built for (the build host's: 14.0 on the macos-14 runner), above MACOSX_DEPLOYMENT_TARGET (#482). A
+# libomp built for 13.3 would be needed to keep the lower tag.
 before-all = "brew install libomp"
 environment = { TURBOMACE_CUDA = "OFF", MACOSX_DEPLOYMENT_TARGET = "13.3" }
