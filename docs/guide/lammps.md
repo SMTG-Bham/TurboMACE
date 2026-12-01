@@ -256,6 +256,12 @@ With OpenMPI, CUDA-aware transfers need the UCX transport (`--mca pml ucx`, or
 reports CUDA support. The gain is a few percent on two GPUs in one node and grows with the number of
 ranks.
 
+Across nodes, with the exchanges through host memory (BlueBEAR's OpenMPI is not CUDA-aware), two
+A100-SXM4-80GB nodes, one rank and one GPU each, ran SrTiO3 on MACE-OMAT-0 medium in fp32 1.93 times as fast as
+one GPU at 552,960 atoms (96.5%) and 1.77 times at 87,880 (88.5%), and twice the atoms on twice the GPUs (276,480
+per GPU) at 94% of one GPU's rate (#513, job 63477994; tables in `bench/baselines/lammps-cpu-513-2026-11/` in the
+data store). The smaller the share of each GPU, the more the ghost atoms and the per-layer exchanges cost.
+
 ## KOKKOS
 
 If your LAMMPS is built with KOKKOS for CUDA, build the plugin with `-DTURBOMACE_KOKKOS=ON` to get
