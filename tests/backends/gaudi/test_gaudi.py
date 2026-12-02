@@ -1408,13 +1408,11 @@ def test_md_host_geometry_path(model):
 def test_md_nve_batch(model):
     """#168 step 4: md_nve over a list of structures (one block-diagonal skin list, each structure in its own cell:
     a 108-atom alloy cell, a 108-atom Cu cell and a 32-atom cluster without periodic boundaries) follows each
-    structure run alone, on the device-geometry and the host-geometry paths, and logs each structure's energies.
-    Bussi's rescaling factor is per structure, so md_nvt with Bussi refuses a batch."""
+    structure run alone, on the device-geometry and the host-geometry paths, and logs each structure's energies."""
     from ase.build import bulk
     from ase.md.velocitydistribution import MaxwellBoltzmannDistribution
 
     from turbomace.gaudi import GaudiModel
-    from turbomace.md import Bussi
 
     cu = bulk("Cu", "fcc", a=3.6, cubic=True).repeat((3, 3, 3))
     cluster = cu[:32].copy()
@@ -1435,20 +1433,20 @@ def test_md_nve_batch(model):
             assert np.abs(out.get_velocities() - alone.get_velocities()).max() < 1e-4
             assert [x[0] for x in log] == [x[0] for x in ref] == [10, 20, 30]
             assert np.allclose([x[1:] for x in log], [x[1:] for x in ref], rtol=0, atol=1e-4 * len(s))
-    with pytest.raises(ValueError, match="Bussi runs one structure"):
-        model.md_nvt([s.copy() for s in structs], 1, Bussi(tau=20.0), 300.0)
 
 
-def test_md_nvt_langevin_batch(model):
-    """#168 step 4: md_nvt with Langevin over a list of structures follows turbomace.md's MD on the same list with
-    the same seed and counter-based noise (each structure's atoms keyed by its index in the batch, the
-    centre-of-mass motion removed per structure), 40 steps at 2 fs across skin-list rebuilds."""
+@pytest.mark.parametrize("kind", ["langevin", "bussi"])
+def test_md_nvt_batch(model, kind):
+    """#168 step 4: md_nvt over a list of structures follows turbomace.md's MD on the same list with the same
+    thermostat, seed and counter-based noise (each structure's atoms keyed by its index in the batch, the
+    centre-of-mass motion removed per structure, Bussi's factor per structure), 40 steps at 2 fs across skin-list
+    rebuilds."""
     from ase.build import bulk
     from ase.md.velocitydistribution import MaxwellBoltzmannDistribution, Stationary
 
-    from turbomace.md import MD, NVT, Langevin
+    from turbomace.md import MD, NVT, Bussi, Langevin
 
-    th = Langevin(friction=0.02)
+    th = Langevin(friction=0.02) if kind == "langevin" else Bussi(tau=20.0)
     structs = [atoms_of("mp0_ops_108")[0], bulk("Cu", "fcc", a=3.6, cubic=True).repeat((3, 3, 3))]
     for k, s in enumerate(structs):
         MaxwellBoltzmannDistribution(s, temperature_K=1000, rng=np.random.default_rng(3 + k))
