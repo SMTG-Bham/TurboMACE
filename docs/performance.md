@@ -46,11 +46,10 @@ uses block barriers. Radeon (wave32) GPUs are not qualified.
 
 | Hardware | Model | System | TurboMACE | Compared with |
 | --- | --- | --- | --- | --- |
-| A100 80 GB, fp32 | MACE-OMAT-0 medium | SrTiO3, 40,000 atoms | 522k atom-steps/s on a prepared graph, 480k with the GPU neighbour list | 2.3x symmetrix-xl 0.1.2 (ASE, same GPU), 5.7x mace-torch + cuEquivariance 0.13 |
-| A100 80 GB, fp32 | MACE-OMAT-0 medium | SrTiO3, 40,000 atoms in LAMMPS, 1 GPU | 471k atom-steps/s | 2.1x symmetrix-xl 0.1.2, 4.6x mace-million (ML-IAP) |
-| A100 80 GB, fp64 | MACE-OMAT-0 medium | SrTiO3, 40,000 atoms | 240k atom-steps/s with the GPU neighbour list (251k on a prepared graph) | 2.6x symmetrix-xl 0.1.2 (ASE) |
-| A100 40 GB, fp64 | MACE-OMAT-0 medium | SrTiO3, 1080 atoms | 148k atom-steps/s through torch-sim | 2.5x symmetrix-xl 0.1.1 serial |
-| A100 40 GB, fp32 | MACE-OMAT-0 medium | SrTiO3, 1080 atoms | 203k atom-steps/s; 280k batched x8 | 1.9x and 2.6x symmetrix-xl serial |
+| A100 80 GB, fp32 | MACE-OMAT-0 medium | SrTiO3, 40,000 atoms | 548k atom-steps/s on a prepared graph, 508k with the GPU neighbour list | 2.0x Symmetrix-XL 0.2.0 (ASE, same GPU), 6.0x mace-torch + cuEquivariance 0.13 |
+| A100 80 GB, fp32 | MACE-OMAT-0 medium | SrTiO3, 40,000 and 975,560 atoms in LAMMPS, 1 GPU | 397k and 500k atom-steps/s | 1.5x and 2.0x Symmetrix-XL 0.2.0 (same `lmp`), 4.0x and 4.4x mace-million (ML-IAP) |
+| A100 80 GB, fp64 | MACE-OMAT-0 medium | SrTiO3, 40,000 atoms | 265k atom-steps/s with the GPU neighbour list (275k on a prepared graph) | 2.1x Symmetrix-XL 0.2.0 (ASE; its fp64 forces are 4e-5 eV/A from mace-torch fp64) |
+| A100 80 GB, fp32 and fp64 | MACE-OMAT-0 medium | SrTiO3, 1080 atoms | 275k and 191k atom-steps/s with the GPU neighbour list (358k and 216k on a prepared graph) | 2.1x and 2.2x Symmetrix-XL 0.2.0 (ASE), 24x and 14x mace-torch + cuEquivariance 0.13 |
 | One Xeon socket, 16 threads, fp64 and fp32 | MACE-OMAT-0 medium | SrTiO3, 40-10985 atoms | see "CPU engine" below | see "Other codes on the CPU" below |
 | M1 Max, 10 threads, fp64 | MACE-MP-0 medium | 64-1000 atoms (ASE) | 7.3k-12.3k atom-steps/s (fp32: 11.6k-23.1k) | 39-60x mace-torch; 1.03-1.18x symmetrix 0.3.0 (fp32: 0.85-0.93x) |
 | M1 Max GPU (Metal), fp32 | synthetic 128-channel model | diamond, 1728 atoms | 112k atom-steps/s (engine call, cached graph) | |
@@ -58,7 +57,28 @@ uses block barriers. Radeon (wave32) GPUs are not qualified.
 | A100 80 GB, fp64 and fp32 | MACE-MH-1, MACE-OFF23 small | Si 64-512 atoms, water 81-648 atoms | 25k-98k and 57k-368k atom-steps/s | 13-27x mace-torch on the same GPU |
 | A100 80 GB, fp64 and fp32 | MACE-OMOL-0 extra-large | Si 64-512 atoms, water 81-648 atoms | 7.9k-18k atom-steps/s | 3-16x mace-torch on the same GPU |
 
-"Atom-steps/s" is atoms times evaluations per second, counting every atom of a batch. The M1 Max rows come from
+"Atom-steps/s" is atoms times evaluations per second, counting every atom of a batch.
+
+The A100 80 GB rows on SrTiO3 come from
+[`bench/baselines/compete-sx020-a100-2026-12/`](https://github.com/SMTG-Bham/TurboMACE-data-store/blob/main/bench/baselines/compete-sx020-a100-2026-12/README.md)
+(#369). Every code in a row ran in the same job on one A100-SXM4-80GB: TurboMACE main `5630f7a5`, Symmetrix-XL
+0.2.0 built from its `v0.2.0` tag (the PyPI CUDA wheel fails in NVRTC there), mace-torch 0.3.17 with cuEquivariance
+0.13, and mace-million `d07cbda`. Three rounds were run, and each figure is the median.
+
+- **Scopes:** "prepared graph" is the engine call with the neighbour list built once. "GPU neighbour list" is
+  `compute(atoms)` from host arrays, with the list built every call. Symmetrix-XL runs through its ASE calculator,
+  in whichever of its `capacity` and `speed` profiles is faster at that size. mace-torch runs on a prebuilt batch.
+  LAMMPS figures are the loop time of an NVE run on one rank, with TurboMACE's KOKKOS plugin and `pair_symmetrix`
+  loaded into one executable.
+- **Fidelity:** TurboMACE, Symmetrix-XL fp32 and mace-torch pass the fidelity gate against mace-torch fp64 (forces
+  to 5e-3 eV/A in fp32 and 1e-6 in fp64). Symmetrix-XL's fp64 forces differ by 4.2-4.5e-5 eV/A, as 0.1.2's did, so
+  its fp64 column is not a like-for-like fp64 comparison.
+- **Ratios at other sizes:** TurboMACE (GPU neighbour list) against the faster Symmetrix-XL profile is 2.6x at 135
+  atoms and 2.0-2.2x from 5,000 to 975,560 atoms in fp32.
+
+The dated comparison with Symmetrix-XL 0.1.2 is `compete-2026-11/`.
+
+The M1 Max rows come from
 `bench/baselines/m1max-2026-11-17/` (two rounds on an otherwise idle machine, 17 November 2026; #354), where
 the versions, threads and accuracy notes are.
 
