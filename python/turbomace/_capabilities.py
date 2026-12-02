@@ -83,8 +83,8 @@ FEATURES = (
         cpu=_c("yes", "native `lr_les` op (direct k-sum, erf pair sum for open structures): `compute`, the ASE calculator "
                       "(`charges`), MD, relaxation, torch-sim, path-integral MD, committees and LAMMPS (CUDA on any "
                       "number of ranks in a periodic box; the CPU and open boxes on one rank; not `turbomace/kk`); "
-                      "slabs raise; domains not yet (#544)"),
-        cuda=_c("yes", "as on the CPU (#544)"),
+                      "slabs raise (#544)"),
+        cuda=_c("yes", "as on the CPU, and `domains=` (the structure factors all-reduced over the ranks, #544)"),
         **{b: _c("no", "`NotImplementedError` at load: the latent Ewald op has no kernels on this backend yet (#544)",
                  _src(_M, "MACELES models (#544) run on the CPU and CUDA engines so far"))
            for b in ("hip", "metal")})),
@@ -262,7 +262,8 @@ FEATURES = (
     # ---- several devices
     dict(id="domains", group="scale", label="Domain decomposition (`domains=`)", cells=dict(
         cpu=_c("no", "`ValueError`: needs CUDA", ("probe", "domains_need_cuda")),
-        cuda=_c("yes", "fully periodic structures"),
+        cuda=_c("yes", "fully periodic structures; polar (#427) and MACELES (#544) models with their long-range sums "
+                       "all-reduced over the ranks"),
         hip=_c("no", "`NotImplementedError`", _src("python/turbomace/domain_decomposition/driver.py",
                                                     "HIP domain decomposition and halo exchange are not implemented")),
         metal=_c("no", "`ValueError`: needs CUDA", ("probe", "domains_need_cuda")))),
