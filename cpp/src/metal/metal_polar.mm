@@ -75,8 +75,7 @@ struct MPolarOp : MOp {
   std::unique_ptr<Op> op;  // the CPU engine's op (float64)
   explicit MPolarOp(std::unique_ptr<Op> o) : op(std::move(o)) {}
   void declare(Eng& E) override {
-    if (!E.polar)
-      E.polar = std::make_shared<MPolarHost>(int(E.values.size()), E.n_elements, E.sh_lmax, E.r_max);
+    polar_host_ensure(E);
     Engine& H = E.polar->host;
     op->in = in;
     op->out = out;
@@ -243,6 +242,14 @@ void polar_set_system_inputs(MetalEngineImpl& E, int64_t S, const double* cells,
   if (!E.polar) fail("set_system_inputs: the model has no long-range (polar) ops");
   E.polar->host.set_system_inputs(S, cells, pbc, charge, spin, field);
 }
+
+void polar_host_ensure(MetalEngineImpl& E) {
+  if (!E.polar) E.polar = std::make_shared<MPolarHost>(int(E.values.size()), E.n_elements, E.sh_lmax, E.r_max);
+}
+
+const double* polar_field(const MetalEngineImpl& E) { return E.polar ? E.polar->host.systems.field : nullptr; }
+
+bool polar_long_range(const MetalEngineImpl& E) { return E.polar && E.polar->host.need_positions; }
 
 }  // namespace metal_impl
 

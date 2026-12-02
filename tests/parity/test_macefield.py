@@ -141,11 +141,123 @@ def test_ase_calculator(case):
 
 @needs_oracle
 def test_unsupported_devices_and_models_are_refused(case):
-    """The field blocks have CPU kernels only: a CUDA, HIP or Metal MACEField model fails when it is loaded."""
+    """The field blocks have CPU and Metal kernels only (#641): a CUDA MACEField model fails when it is loaded (a
+    build without CUDA fails earlier, for that reason)."""
     from turbomace import load
 
     with pytest.raises((NotImplementedError, RuntimeError, ValueError)):
-        load(case["tm"].program, device="metal")
+        load(case["tm"].program, device="cuda")
+
+
+def _metal(case):
+    from support.devices import skip_unless_metal
+
+    from turbomace import load
+
+    skip_unless_metal()
+    return load(case["tm"].program, device="metal", precision="fp32", radial="exact")
+
+
+@needs_oracle
+@pytest.mark.metal
+def test_metal_engine(case):
+    """The Metal engine (#641; float32, the field blocks' dot_uvu / scale_uvu on the host in float64) against the
+    float64 oracle, to the gates of the float32 CPU engine (test_fp32_engine): energy and forces at zero and at a
+    field, the polarisation from the field input's gradient, and no dipole from a call without a backward pass."""
+    tm, ref, at = _metal(case), case["ref"], case["at"]
+    assert tm.is_field
+    vol = abs(np.linalg.det(at.cell.array))
+    for tag, field in (("zero", (0, 0, 0)), ("field", FIELD)):
+        res = tm.compute(_with_field(at, field), forces=True, stress=True)
+        assert abs(float(res["energy"]) - float(ref[tag + "_energy"])) <= 2e-5 * len(at)
+        assert np.abs(res["forces"] - ref[tag + "_forces"]).max() <= 2e-3
+        pol = ref[tag + "_polarization"] if tag + "_polarization" in ref else None
+        if pol is not None:
+            assert np.abs(res["dipole"] / vol - pol).max() <= 2e-4 * max(np.abs(pol).max(), 1e-12)
+    res = tm.compute(_with_field(at, FIELD), forces=True)
+    pol = ref["field_polarization"]
+    assert np.abs(res["dipole"] / vol - pol).max() <= 2e-4 * np.abs(pol).max()
+    assert "dipole" not in tm.compute(_with_field(at, FIELD), forces=False, stress=False)
+
+
+@needs_oracle
+@pytest.mark.metal
+def test_metal_batch_changed_fields_and_atom_virials(case):
+    """One Metal call on systems of two sizes with different fields gives each system the CPU engine's float64
+    energy, forces and dipole to float32 rounding; a second call with the fields changed is not served from the
+    first; per-atom virials (the field blocks read no positions, so they are allowed, as on the CPU) match the CPU's
+    and sum to the virial."""
+    from turbomace import load
+
+    tm, at = _metal(case), case["at"]
+    cpu = load(case["tm"].program, radial="exact")
+    big = at.repeat((2, 1, 1))
+    big.rattle(0.02, seed=4)
+    fields = [[FIELD, (0.0, 0.3, -0.1), (0.0, 0.0, 0.0)], [(0.0, 0.0, 0.0), FIELD, (-0.2, 0.1, 0.05)]]
+    for f in fields:
+        batch = [_with_field(at, f[0]), _with_field(big, f[1]), _with_field(at, f[2])]
+        res = tm.compute(batch, forces=True)
+        start = 0
+        for s, a in enumerate(batch):
+            one = cpu.compute(a, forces=True)
+            n = len(a)
+            assert abs(float(res["energy"][s]) - float(one["energy"])) <= 2e-5 * n
+            assert np.abs(res["forces"][start:start + n] - one["forces"]).max() <= 2e-3
+            assert np.abs(res["dipole"][s] - one["dipole"]).max() <= 2e-4 * max(1.0, np.abs(one["dipole"]).max())
+            start += n
+    a = _with_field(at, FIELD)
+    want, got = cpu.compute(a, stress=True, atom_virial=True), tm.compute(a, stress=True, atom_virial=True)
+    scale = max(1.0, np.abs(want["atom_virial"]).max())
+    assert np.abs(got["atom_virial"] - want["atom_virial"]).max() <= 2e-5 * scale
+    vol = abs(np.linalg.det(at.cell.array))
+    assert np.abs(got["atom_virial"].sum(0) - got["stress"] * vol).max() <= 2e-5 * scale * len(at)
+
+
+@needs_oracle
+@pytest.mark.metal
+def test_metal_response(case):
+    """``compute(response=True)`` on Metal: Born charges and susceptibility (central differences in the field at the
+    float32 step) against mace-field's autograd as accurate as the float32 CPU engine's (both within 2.1e-5 of the
+    largest entry on these checkpoints), the polarisation to the float32 dipole gate."""
+    tm, ref, at = _metal(case), case["ref"], case["at"]
+    res = tm.compute(_with_field(at, FIELD), response=True)
+    n = len(at)
+    bec = ref["field_becs"].reshape(n, 3, 3)
+    chi = ref["field_polarizability"].reshape(3, 3)
+    assert np.abs(res["becs"] - bec).max() <= 1e-4 * np.abs(bec).max()
+    assert np.abs(res["susceptibility"] - chi).max() <= 1e-4 * np.abs(chi).max()
+    pol = ref["field_polarization"]
+    assert np.abs(res["polarization"] - pol).max() <= 2e-4 * np.abs(pol).max()
+
+
+@needs_oracle
+@pytest.mark.metal
+@pytest.mark.parametrize("state", ["cpu", "mps"])
+def test_metal_md_and_relaxation_read_the_field(case, monkeypatch, state):
+    """MD and relaxation pass ``atoms.info["external_field"]`` to a MACEField model (#641; they passed no system
+    inputs to it before, and raised): the first MD energy is the energy at the field, and the host and GPU-resident
+    Metal states (TM_METAL_STATE) follow the CPU engine's run."""
+    import torch
+
+    from turbomace import load
+    from turbomace.md import MD, NVE
+    from turbomace.relax import NoCell, Relaxation
+
+    if state == "mps" and not torch.backends.mps.is_available():
+        pytest.skip("needs torch with the MPS backend")
+    tm, at = _metal(case), _with_field(case["at"], FIELD)
+    cpu = load(case["tm"].program, radial="exact")
+    monkeypatch.setenv("TM_METAL_STATE", state)
+    opts = dict(ensemble=NVE(), log_interval=1, timestep=0.5, seed=1)
+    run = MD(tm, **opts).run([at], temperature=300.0, steps=6)[0]
+    want = MD(cpu, **opts).run([at], temperature=300.0, steps=6)[0]
+    e_field = float(cpu.compute(at)["energy"])
+    assert abs(run.log["energy"][0] - e_field) <= 2e-5 * len(at)
+    assert np.abs(np.asarray(run.log["energy"]) - np.asarray(want.log["energy"])).max() <= 2e-5 * len(at)
+    assert np.abs(run.atoms.positions - want.atoms.positions).max() <= 1e-5
+    rel = Relaxation(tm, cell=NoCell()).run([at], steps=3)[0]
+    ref = Relaxation(cpu, cell=NoCell()).run([at], steps=3)[0]
+    assert not rel.failed and abs(rel.energy - ref.energy) <= 2e-5 * len(at)
 
 
 @needs_oracle

@@ -493,9 +493,9 @@ class TurboMACE:
         # MACELES (#544): the latent Ewald op reads each system's cell and periodic flags, as the polar ops do
         self.is_les = bool(les_ops)
         self.takes_system_inputs = self.is_polar or self.is_field or self.is_les
-        if self.is_field and (self.is_cuda or self.is_hip or self.is_metal):
-            raise NotImplementedError("MACEField models (#545) run on the CPU only so far: their field blocks have no "
-                                      f"{self.device} kernels yet")
+        if self.is_field and (self.is_cuda or self.is_hip):
+            raise NotImplementedError("MACEField models (#545) run on the CPU and Metal engines so far: their field "
+                                      f"blocks have no {self.device} kernels yet")
         if self.is_les and self.is_hip:
             raise NotImplementedError("MACELES models (#544) run on the CPU, CUDA and Metal engines so far: the latent "
                                       "Ewald op has no HIP kernels yet")
