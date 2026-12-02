@@ -122,6 +122,57 @@ def test_neighbour_list_matches_native(k):
     assert (o["sedge"] == np.argsort(o["snd"], kind="stable")).all()
 
 
+def test_thread_pool_matches_new_threads():
+    """par_for's persistent workers (#168) give the arrays that new threads per call give, also with two
+    Python threads in the runtime at once (each has its own workers and list) and from short-lived threads."""
+    import threading
+
+    from ase.build import bulk
+    from turbomace.gaudi.runtime import runtime
+
+    rt = runtime()
+    rng = np.random.default_rng(168)
+    cases = []
+    for rep in ((5, 5, 5), (6, 6, 4)):
+        a = bulk("Cu", "fcc", a=3.6, cubic=True) * rep
+        a.positions += rng.normal(0, 0.05, a.positions.shape)
+        cases.append((np.ascontiguousarray(a.positions), np.ascontiguousarray(a.cell.array)))
+
+    def prep(k, threads):
+        pos, cell = cases[k]
+        E, N = rt.neighbors(pos, cell, (True,) * 3, 5.0, threads=threads), len(pos)
+        o = {"vec": np.empty((3, E), np.float32), "erow": np.empty(E, np.int32), "et": np.empty(E, np.float32),
+             "snd": np.empty(E, np.int32), "rptr": np.empty(N + 1, np.int32), "sedge": np.empty(E, np.int32),
+             "sptr": np.empty(N + 1, np.int32)}
+        rt.graph_prep_last(pos, cell, 5.0 / 4096, 4096, o, threads=threads)
+        return o
+
+    def same(o, r):
+        return all(np.array_equal(o[q], r[q]) for q in r)
+
+    prev = rt.thread_pool(False)
+    try:
+        ref = [prep(k, 7) for k in range(2)]
+        assert rt.thread_pool(True) is False
+        assert all(same(prep(k, t), ref[k]) for k in range(2) for t in (7, 3, 12, 2))
+        bad = []
+
+        def worker(k, n):
+            for i in range(n):
+                if not same(prep(k, (7, 3, 12, 2)[i % 4]), ref[k]):
+                    bad.append(k)
+
+        th = [threading.Thread(target=worker, args=(k, 12)) for k in range(2)]
+        th += [threading.Thread(target=worker, args=(k % 2, 1)) for k in range(6)]
+        for t in th:
+            t.start()
+        for t in th:
+            t.join()
+        assert not bad
+    finally:
+        rt.thread_pool(prev)
+
+
 def test_coincident_atoms_raise():
     from ase import Atoms
     from turbomace.gaudi.runtime import GaudiError, runtime

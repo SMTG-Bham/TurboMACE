@@ -12,6 +12,17 @@ Unreleased updates:
   interval). At 97k the swap step frees the previous list, about 28 ms: those arrays were allocated on the thread and
   glibc maps them outside the heap. Host-geometry runs follow device-geometry runs to 1e-4 Å over 60
   steps and repeat bit for bit; models with host terms (ZBL, density) now raise for this reason instead.
+- Gaudi2 runtime: the threaded host phases (neighbour list, graph preparation, live edges, sender sort) run on
+  persistent workers, one set per calling thread, instead of starting new threads on every call (#168;
+  `TM_GAUDI_POOL=0` or `Runtime.thread_pool(False)` for the old behaviour). Each start mapped a stack under the
+  address-space lock, so while a skin list was built on the rebuild thread the main thread's starts queued behind
+  its page faults. Per calling thread, so a step never waits for the rebuild thread's workers. A body's exception now
+  reaches the caller instead of ending the process. gaudi002, one process, alternating blocks: at 10,976 atoms the
+  slowest overlapped host preparation 83–91 → 32–38 ms and the idle one 5.2–5.4 → 3.5–3.8 ms; at 97,556 atoms the
+  host preparation of every step 42 → 26 ms (median step 415 → 400 ms; the overlapped excess there is memory
+  contention and stays). 3% gate in the same process: ASE skin path 864 atoms 1.000, 10,976 atoms 0.981,
+  `compute` 8 × 864 atoms 0.996. `bench/gaudi/build.sh` builds the runtime as C++20, as CMake does (it failed with
+  Sol's g++ 11 since #405).
 - Gaudi2 `md_nve` takes a batch of structures (#168, step 4): one block-diagonal skin list of each structure's own
   list and cell, rebuilt together, with one log per structure. It follows each structure run alone to 1e-7 Å on both
   geometry paths. Per step against the sum of separate runs: 8 × 108 atoms 7.0 against 10.4 ms, 32 × 108 atoms 16.9

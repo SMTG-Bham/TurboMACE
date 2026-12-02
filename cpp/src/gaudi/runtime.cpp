@@ -526,8 +526,120 @@ __attribute__((visibility("default"))) int tmg_h2d_pinned(const void* pinned, ui
 
 namespace {
 
+// par_for's workers persist, one set per calling thread (#168). Starting T - 1 new std::threads on every
+// call maps a stack per thread under the address-space lock; while another thread page-faults fresh arrays
+// (the skin-list build on the rebuild thread) those starts queue behind its faults. Per calling thread, so a
+// step's host prep never waits for the rebuild thread's search. TM_GAUDI_POOL=0 or tmg_set_thread_pool(0):
+// a new thread per block, as before. A par_for inside a worker (none today) runs that way too.
+std::atomic<int> g_pool_on{-1};
+thread_local bool t_pool_worker = false;
+
+bool pool_on() {
+  int v = g_pool_on.load(std::memory_order_relaxed);
+  if (v < 0) {
+    const char* s = std::getenv("TM_GAUDI_POOL");
+    v = (s && std::strcmp(s, "0") == 0) ? 0 : 1;
+    g_pool_on.store(v, std::memory_order_relaxed);
+  }
+  return v != 0;
+}
+
+class Pool {
+ public:
+  Pool() : pid_(::getpid()) {}
+  Pool(const Pool&) = delete;
+  Pool& operator=(const Pool&) = delete;
+  ~Pool() {  // at the calling thread's exit; no job runs then
+    {
+      std::lock_guard<std::mutex> l(m_);
+      stop_ = true;
+    }
+    go_.notify_all();
+    for (auto& t : th_) t.join();
+  }
+  bool forked() const { return pid_ != ::getpid(); }
+  // f(0) on the calling thread, f(1..T-1) on the workers; returns when all are done and rethrows the
+  // first exception (a body that throws on a plain std::thread ends the process)
+  void run(int T, const std::function<void(int)>& f) {
+    const int k = T - 1;
+    while (int(th_.size()) < k) {
+      const int id = int(th_.size()) + 1;
+      const uint64_t g = gen_;  // only the calling thread writes gen_
+      th_.emplace_back([this, id, g] { loop(id, g); });
+    }
+    {
+      std::lock_guard<std::mutex> l(m_);
+      job_ = &f;
+      n_ = k;
+      left_ = k;
+      err_ = nullptr;
+      ++gen_;
+    }
+    go_.notify_all();
+    std::exception_ptr e;
+    try {
+      f(0);
+    } catch (...) {
+      e = std::current_exception();
+    }
+    std::unique_lock<std::mutex> l(m_);
+    done_.wait(l, [this] { return left_ == 0; });
+    job_ = nullptr;
+    if (!e) e = err_;
+    err_ = nullptr;
+    l.unlock();
+    if (e) std::rethrow_exception(e);
+  }
+
+ private:
+  void loop(int id, uint64_t seen) {
+    t_pool_worker = true;
+    std::unique_lock<std::mutex> l(m_);
+    for (;;) {
+      go_.wait(l, [&] { return stop_ || (gen_ != seen && id <= n_); });
+      if (stop_) return;
+      seen = gen_;
+      const std::function<void(int)>* f = job_;
+      l.unlock();
+      std::exception_ptr e;
+      try {
+        (*f)(id);
+      } catch (...) {
+        e = std::current_exception();
+      }
+      l.lock();
+      if (e && !err_) err_ = e;
+      if (--left_ == 0) done_.notify_one();
+    }
+  }
+  std::mutex m_;
+  std::condition_variable go_, done_;
+  std::vector<std::thread> th_;
+  const std::function<void(int)>* job_ = nullptr;
+  uint64_t gen_ = 0;
+  int n_ = 0, left_ = 0;
+  bool stop_ = false;
+  std::exception_ptr err_;
+  const pid_t pid_;
+};
+
+Pool& thread_pool() {
+  thread_local std::unique_ptr<Pool> p;
+  if (p && p->forked()) p.release();  // a forked child has none of the parent's workers: drop them unjoined
+  if (!p) p.reset(new Pool);
+  return *p;
+}
+
 template <class F>
 void par_for(int T, F&& f) {
+  if (T <= 1) {
+    f(0);
+    return;
+  }
+  if (pool_on() && !t_pool_worker) {
+    thread_pool().run(T, std::function<void(int)>(std::ref(f)));
+    return;
+  }
   std::vector<std::thread> th;
   for (int b = 1; b < T; ++b) th.emplace_back(f, b);
   f(0);
@@ -1134,6 +1246,14 @@ __attribute__((visibility("default"))) int tmg_strided_slots(int64_t nb, const i
 
 // The sender grouping alone (sedge, sptr from snd), for a graph prep run with do_sender = 0: the
 // forward pass needs only the receiver arrays, so the host sorts while the card runs it.
+// par_for's persistent workers on (1) or off (0: a new thread per block, as before); returns the previous
+// setting (#168). The default is on unless TM_GAUDI_POOL=0. For A/Bs within one process.
+__attribute__((visibility("default"))) int tmg_set_thread_pool(int32_t on) {
+  const int prev = pool_on() ? 1 : 0;
+  g_pool_on.store(on ? 1 : 0, std::memory_order_relaxed);
+  return prev;
+}
+
 __attribute__((visibility("default"))) int tmg_sender_sort(int64_t N, int64_t E, const int32_t* snd, int32_t* sedge,
                                                            int32_t* sptr, int32_t n_threads) {
   return guard([&] { sender_sort(threads_of(n_threads), N, E, snd, sedge, sptr); });

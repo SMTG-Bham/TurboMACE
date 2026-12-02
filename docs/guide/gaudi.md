@@ -96,7 +96,13 @@ time of a list step over the median step:
 
 One or two steps per build run slower while it runs, all of it in their host preparation of the live edges (at
 10,976 atoms 4–10 ms rising to up to 87 ms). Neither capping the build's threads nor a shorter GIL switch interval
-changes this, and the cause is open. At 97k the swap step also frees the previous list, about 28 ms: the thread
+changes this. About half of it at 10,976 atoms was the runtime starting new threads for every threaded host phase:
+each start maps a stack under the address-space lock, which queues behind the build's page faults. The host phases
+now run on persistent workers, one set per calling thread (`TM_GAUDI_POOL=0` for the old behaviour). In one process,
+alternating blocks of 300 steps at 10,976 atoms, the slowest overlapped host preparation fell from 83–91 to 32–38 ms
+(slowest step 128–136 to 84–91 ms), and the idle steps' host preparation from 5.2–5.4 to 3.5–3.8 ms. At 97,556 atoms
+every step's host preparation fell from 42 to 26 ms (median step 415 to 400 ms), but the overlapped steps' excess
+(up to ~110 ms) is unchanged there: it is memory contention with the build, not thread starts. At 97k the swap step also frees the previous list, about 28 ms: the thread
 allocated its large arrays, and glibc maps those outside the heap, which `tune_host_malloc` does not change.
 `MALLOC_ARENA_MAX=1` avoids that (swap 7 ms) but slows every step's host preparation from 36 to 76 ms, so it does not
 pay. At 97k the host preparation also varies between processes on a shared node (36–95 ms): compare only within one
@@ -370,6 +376,7 @@ res = DomainSystem(tm, own, Comm()).compute()      # energy (all ranks), forces 
 | `TM_GAUDI_CARD` | Index of the job's card to use (what `device="hpu:N"` sets; default 0) |
 | `TM_GAUDI_DGEO=0` | Skin lists: edge geometry on the host for every list size (default: on the card below 2^17 listed edges, #167) |
 | `TM_GAUDI_D3=host` | Evaluate D3(BJ) dispersion on the host (float64, overlapped with the step) instead of on the card (A/B) |
+| `TM_GAUDI_POOL=0` | Start new threads for every threaded host phase (neighbour list, graph preparation, live edges), as before #168, instead of persistent workers per calling thread. `Runtime.thread_pool(on)` switches it within a process (A/B) |
 | `TM_GAUDI_MALLOC=0` | Leave glibc's malloc settings alone. By default a `GaudiModel` keeps freed host memory in the process heap from its first step of 2^18 edges (`M_MMAP_MAX=0`, `M_TRIM_THRESHOLD=INT_MAX`), so large batches stop page-faulting their temporaries on every call (#404). Any `MALLOC_*_` variable or `glibc.malloc` tunable set by the user also skips it |
 | `TM_GAUDI_MEM_LIMIT=<GiB>` | Testing: cap the device bytes the runtime allocates; an allocation past it raises `GaudiOutOfMemory` as a full card does (#403) |
 | `TM_GAUDI_POISON`, `TM_GAUDI_POISON_ONLY`, `TM_GAUDI_RCACHE_LOG` | Debugging: fill new device buffers with a value (all, or the named ones); print each recipe's cache key |

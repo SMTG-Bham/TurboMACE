@@ -154,6 +154,8 @@ class Runtime:
             L.tmg_last_rcache_path.restype = cp
         if hasattr(L, "tmg_rcache_pending"):
             L.tmg_rcache_pending.restype = u64
+        if hasattr(L, "tmg_set_thread_pool"):  # persistent par_for workers (#168)
+            L.tmg_set_thread_pool.argtypes = [i32]
         L.tmg_rec_bad.restype = u64
         self.L = L
         self._closed = False
@@ -362,11 +364,20 @@ class Runtime:
     @staticmethod
     def _threads(threads: int, work: int = 1 << 30, grain: int = 32768) -> int:
         """Thread count: ``threads`` if given, else the CPUs available but at most one thread per
-        ``grain`` work items (every parallel phase starts fresh threads, about 20 us each, which
-        dominated small systems: 2 ms of neighbour list at 864 atoms)."""
+        ``grain`` work items (every parallel phase used to start fresh threads, about 20 us each, which
+        dominated small systems: 2 ms of neighbour list at 864 atoms; the workers persist since #168,
+        see :meth:`thread_pool`, but splitting small work still does not pay)."""
         if threads:
             return threads
         return max(1, min(64, len(os.sched_getaffinity(0)), work // grain))
+
+    def thread_pool(self, on: bool) -> bool:
+        """Threaded host phases (neighbour list, graph prep, live edges) on persistent workers, one set per
+        calling thread (``True``, the default unless ``TM_GAUDI_POOL=0``), or on new threads every call
+        (``False``, as before #168). Returns the previous setting. Process-wide; for A/B measurements."""
+        if not hasattr(self.L, "tmg_set_thread_pool"):
+            raise GaudiError("the Gaudi runtime library predates the thread pool (#168): rebuild it")
+        return bool(self.L.tmg_set_thread_pool(int(bool(on))))
 
     def neighbors(self, pos, cell, pbc, cutoff: float, threads: int = 0) -> int:
         """Threaded full neighbour list (tmg_neighbors), kept for :meth:`graph_prep_last`; returns E."""
