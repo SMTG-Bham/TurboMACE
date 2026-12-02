@@ -92,13 +92,13 @@ endif()
 # ---------------------------------------------------------------- shared host mesh code
 # cpp/src/mesh: the host FFT (FourierD3, #551) and the opt-in particle-mesh path of the MACELES lr_les op (#544). One
 # static library per CPU module flavour (baseline and the ISA variants below), compiled with the flags the FourierD3
-# FFT always had; hidden symbols, so a shared library that links it never binds to another library's copy.
+# FFT always had (default visibility too: hidden symbols let GCC inline across the FFT passes, which changed the
+# FourierD3 forces at rounding level, so the flags stay exactly those of the library it came from).
 file(GLOB TM_MESH_SOURCES CONFIGURE_DEPENDS cpp/src/mesh/*.cpp)
 function(tm_mesh_lib target)
   add_library(${target} STATIC ${TM_MESH_SOURCES})
   target_include_directories(${target} PUBLIC cpp/src/mesh)
-  set_target_properties(${target} PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON POSITION_INDEPENDENT_CODE ON
-                        CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
+  set_target_properties(${target} PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON POSITION_INDEPENDENT_CODE ON)
   target_compile_options(${target} PRIVATE -O3 -fno-fast-math ${ARGN})
   if(OpenMP_CXX_FOUND)
     target_link_libraries(${target} PUBLIC OpenMP::OpenMP_CXX)
