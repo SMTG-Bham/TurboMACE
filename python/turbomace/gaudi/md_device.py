@@ -25,6 +25,11 @@ rebuild works on both: on the host-geometry path the thread only groups the next
 (``GaudiModel.group_skin_list``, which writes no model state, so the steps it overlaps need no replay), and the
 grouping is installed at the swap. Models with dispersion, per-structure features (charge, spin) or host terms (ZBL,
 density sums) raise ``ValueError``: their forces are not all in the card's force buffer.
+
+:func:`nve` also runs a list of structures as one block-diagonal skin list (``_Resident.skin_list``: each structure's
+own list, cell and periodicity; all lists are rebuilt together when any atom has moved half the skin) and logs each
+structure's energies. :func:`nvt` and :func:`fire` take one structure: Bussi's rescaling, the centre-of-mass removal and
+FIRE's power and step size act per structure.
 """
 from __future__ import annotations
 
@@ -103,7 +108,10 @@ def _fbits(x: float) -> int:
 def nve(model, atoms, steps: int, timestep: float = 1.0, skin: float = 0.5, log_interval: int = 0):
     """Run ``steps`` velocity Verlet steps of ``atoms`` (its positions and velocities are updated in place) with
     ``model`` (a GaudiModel), the state resident on the card. ``timestep`` in fs. Returns a list of
-    (step, potential energy, kinetic energy) every ``log_interval`` steps (0: none) and at the end."""
+    (step, potential energy, kinetic energy) every ``log_interval`` steps (0: none) and at the end.
+
+    ``atoms`` may also be a list of structures, run together as one block-diagonal skin list (each in its own cell;
+    every list is rebuilt when any atom has moved half the skin). Then one such log per structure is returned."""
     return _run(model, atoms, steps, timestep, skin, log_interval)
 
 
@@ -145,10 +153,19 @@ class _Resident:
         if model.host_ops or model.edge_sums:
             raise ValueError(f"{what} does not support models with host terms (ZBL, density sums) yet: their forces "
                              "are added on the host, not in the card's force buffer the loop integrates")
-        model.species_of(atoms.numbers)  # unsupported elements raise here
-        self.model, self.rt, self.atoms, self.N = model, model.rt, atoms, len(atoms)
+        # one structure, or a batch run as one block-diagonal skin list (each structure's own list and cell)
+        self.parts = list(atoms) if isinstance(atoms, (list, tuple)) else [atoms]
+        if not self.parts:
+            raise ValueError(f"{what}: no structures")
+        for a in self.parts:
+            model.species_of(a.numbers)  # unsupported elements raise here
+        sizes = [len(a) for a in self.parts]
+        self.offsets = np.concatenate([[0], np.cumsum(sizes)]).astype(np.int64)
+        self.system = np.repeat(np.arange(len(sizes), dtype=np.int32), sizes)
+        self.model, self.rt, self.N = model, model.rt, int(self.offsets[-1])
         self.fast = model.resident_fast_replay
-        self.builder = SkinGraphBuilder(model.r_max, model.species_of, skin=skin)
+        self.builders = [SkinGraphBuilder(model.r_max, model.species_of, skin=skin) for _ in self.parts]
+        self.node_e = None  # the last force step's node energies (element-sorted order)
         self.dU = model.buf.get("dg_ures", 16 * self.N)
         self.perm = self.sp = self.up = self.x0 = self.graph = None
         self.host_geometry = False  # the current list: edge geometry on the host (above DGEO_MAX_EDGES), not the card
@@ -170,13 +187,36 @@ class _Resident:
         ``DGEO_MAX_EDGES`` while the current list is resident, the steps it overlaps replay their plan without
         reading what it writes (_replay_resident)."""
         model = self.model
-        self.builder._ref = None  # always a new version: the reference x0 moves with the list
-        g, _, _ = self.builder(_with_positions(self.atoms, pos))
+        g = self.skin_list(pos)
         if pure or not self._device_list(len(g.sender)):
             return g, model.group_skin_list(g.positions, g.species, g.sender, g.receiver, g.shifts, int(g.version))
         perm, sp, up = model._graph_edges_host(g.positions, g.species, g.sender, g.receiver, g.shifts,
                                                version=int(g.version))
         return g, (perm, sp, up)
+
+    def skin_list(self, pos):
+        """The skin list from float64 positions (input order), always a new version (the reference x0 moves with
+        the list). A batch gets one block-diagonal graph of its structures' lists, each built in its own cell, so
+        an edge's shift is that structure's image vector; the integrators and the skin check act per atom."""
+        from .._graph_version import next_graph_version
+        from ..model import Graph
+
+        gs = []
+        for b, a, o0, o1 in zip(self.builders, self.parts, self.offsets[:-1], self.offsets[1:]):
+            b._ref = None
+            gs.append(b(_with_positions(a, pos[o0:o1]))[0])
+        if len(gs) == 1:
+            return gs[0]
+        off = self.offsets[:-1]
+        return Graph(positions=np.concatenate([g.positions for g in gs]),
+                     species=np.concatenate([g.species for g in gs]), system=self.system,
+                     sender=np.concatenate([g.sender + np.int32(o) for g, o in zip(gs, off)]),
+                     receiver=np.concatenate([g.receiver + np.int32(o) for g, o in zip(gs, off)]),
+                     shifts=np.concatenate([g.shifts for g in gs]), n_systems=len(gs), version=next_graph_version())
+
+    def system_energies(self) -> np.ndarray:
+        """Potential energy of each structure from the last force step."""
+        return np.bincount(self.system[self.perm], weights=self.node_e[:self.N], minlength=len(self.parts))
 
     def install(self, prepared, pos=None) -> float:
         """Make a prepared list current. u on the card becomes ``pos`` (input order; default: the list's own
@@ -281,7 +321,8 @@ class _Resident:
             _, sp, up = model._graph_edges_host(self.positions(), g.species, g.sender, g.receiver, g.shifts,
                                                 version=int(g.version))
             node_e, _, _ = model._step(up, sp, True)
-            return float(np.asarray(node_e, np.float64).sum())
+            self.node_e = np.asarray(node_e, np.float64)
+            return float(self.node_e.sum())
         model._dg_resident = True
         try:
             # the same topology and no allocation since the last step: replay its plan without the dry host pass
@@ -289,7 +330,8 @@ class _Resident:
             node_e, _, _ = res if res is not None else model._step(self.up, self.sp, True)
         finally:
             model._dg_resident = False
-        return float(np.asarray(node_e, np.float64).sum())
+        self.node_e = np.asarray(node_e, np.float64)
+        return float(self.node_e.sum())
 
     def u_sorted(self) -> np.ndarray:
         return self.rt.d2h(self.dU, np.empty((self.N, 4), np.float32))[:, :3].astype(np.float64)
@@ -306,18 +348,22 @@ def _run(model, atoms, steps, timestep, skin, log_interval, thermostat=None, tem
 
     if steps < 0 or not timestep > 0:
         raise ValueError("steps must be >= 0 and timestep > 0")
+    batch = isinstance(atoms, (list, tuple))
+    if batch and thermostat is not None:
+        raise ValueError("md_nvt runs one structure: its thermostats act per structure (batches: md_nve)")
     R = _Resident(model, atoms, skin, "md_nve / md_nvt")
     rt, b = model.rt, model.buf
     dt = float(timestep) * units.fs
-    masses = np.asarray(atoms.get_masses(), np.float64)
-    vel = np.asarray(atoms.get_velocities(), np.float64).copy()
-    N = len(atoms)
+    masses = np.concatenate([np.asarray(a.get_masses(), np.float64) for a in R.parts])
+    vel = np.concatenate([np.asarray(a.get_velocities(), np.float64) for a in R.parts])
+    N = R.N
     kind = type(thermostat).__name__.lower() if thermostat is not None else "nve"
     k_k = rt.kernel(generate_kick(False)[0])
     G = -(-N // 64)
     dV, dU = b.get("md_v", 16 * N), R.dU
     dIM = b.get("md_im", 16 * N)
     log: List[tuple] = []
+    logs: list[list[tuple]] = [[] for _ in R.parts]  # a batch: one log per structure
     state = {}
     noise = _Noise(N, masses, temperature_K, seed, fix_com, kind) if thermostat is not None else None
     if noise is not None and fix_com:  # as turbomace.md: the given velocities without their centre-of-mass motion
@@ -331,7 +377,7 @@ def _run(model, atoms, steps, timestep, skin, log_interval, thermostat=None, tem
         vv[R.perm] = v * state.get("alpha", 1.0)  # Bussi: the factor not yet applied on the card
         return pos, vv
 
-    rebuild(np.asarray(atoms.positions, np.float64))
+    rebuild(np.concatenate([np.asarray(a.positions, np.float64) for a in R.parts]))
     im = np.zeros((N, 4), np.float32)
     im[:, :3] = (1.0 / masses[R.perm])[:, None]
     rt.h2d(im, dIM)
@@ -377,15 +423,21 @@ def _run(model, atoms, steps, timestep, skin, log_interval, thermostat=None, tem
                 state["alpha"] = noise.bussi_alpha(k, nstep)
             if (log_interval and step % log_interval == 0) or step == steps:
                 _, v = host_state()
-                log.append((step, epot, 0.5 * float((masses[:, None] * v * v).sum())))
+                if batch:
+                    ek = np.bincount(R.system, weights=0.5 * (masses[:, None] * v * v).sum(1), minlength=len(logs))
+                    for s, (ep, k) in enumerate(zip(R.system_energies(), ek)):
+                        logs[s].append((step, float(ep), float(k)))
+                else:
+                    log.append((step, epot, 0.5 * float((masses[:, None] * v * v).sum())))
     finally:
         R.close()
     if noise is not None:
         noise.close()
     pos, v = host_state()
-    atoms.positions = pos
-    atoms.set_velocities(v)
-    return log
+    for a, o0, o1 in zip(R.parts, R.offsets[:-1], R.offsets[1:]):
+        a.positions = pos[o0:o1]
+        a.set_velocities(v[o0:o1])
+    return logs if batch else log
 
 
 def _hash_normals(ids: np.ndarray, seed: int, dim: int = 3) -> np.ndarray:
@@ -421,6 +473,8 @@ def fire(model, atoms, fmax: float = 0.01, steps: int = 1500, optimizer=None, sk
         raise TypeError(f"the device-resident relaxation runs turbomace.relax.FIRE, not {type(opt).__name__}")
     if not (np.isfinite(fmax) and fmax > 0) or steps < 0:
         raise ValueError("fmax must be positive and finite, steps >= 0")
+    if isinstance(atoms, (list, tuple)):
+        raise TypeError("relax_fire relaxes one structure (FIRE's power and step size are per structure)")
     R = _Resident(model, atoms, skin, "relax_fire")
     rt, N = model.rt, len(atoms)
     R.rebuild(np.asarray(atoms.positions, np.float64))

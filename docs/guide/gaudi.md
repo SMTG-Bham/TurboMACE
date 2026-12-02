@@ -49,7 +49,15 @@ over 100 steps and is 8–22% faster per step (864 and 108 atoms). Lists that do
 `DGEO_MAX_EDGES` listed edges, or with it switched off) take the host-geometry path: u and the velocities stay on the
 card and the integrator runs there, but each force step reads u back and the host forms the live edges from x0 + u
 through the list's stored grouping. It raises `ValueError` for dispersion, charge/spin features and host terms (ZBL,
-density sums), whose forces are not all in the card's force buffer. With torch-sim,
+density sums), whose forces are not all in the card's force buffer.
+
+`md_nve` also takes a list of structures (#168): they run as one block-diagonal skin list, each with its own cell
+and periodicity, every list is rebuilt when any atom has moved half the skin, and one log per structure comes back. A
+batch follows each structure run alone to 1e-7 Å and 1e-6 eV over 30 steps at 1500 K, on both geometry paths. On
+gaudi002 (MP-0 medium, 300 K, 0.5 Å skin, time per step of the batch against the sum of separate runs): 8 × 108
+atoms 7.0 against 10.4 ms (device geometry), 32 × 108 atoms 16.9 against 41.1 ms and 8 × 864 atoms 33.3 against
+39.4 ms (host geometry). `md_nvt` and `relax_fire` take one structure, because their thermostats and FIRE act per
+structure. With torch-sim,
 wrap the model as usual (`TorchSimModel(model)`) and keep the state on `device="cpu"`; a 20-step torch-sim NVE
 run follows the CPU engine's to 1e-5 Å.
 
@@ -59,7 +67,7 @@ are `turbomace.md`'s counter-based ones (`noise="hash"`), so it follows `MD(mode
 noise="hash")` step for step (1.5e-7 Å over 40 steps across rebuilds); `step0` continues a run with the numbers an
 unbroken one would draw. Per step it costs 0.1–0.3 ms more than `md_nve` (108 atoms 1.39 / 1.43 ms, 864 atoms 4.93 /
 5.09 ms for Langevin / Bussi, against 2.7 and 7.2 ms through `turbomace.md.MD`). Other thermostats, barostats and
-batches still go through `turbomace.md.MD`.
+thermostatted batches still go through `turbomace.md.MD`.
 
 `model.relax_fire(atoms, fmax=0.01, steps=1500, optimizer=None, skin=0.5)` relaxes one structure at fixed cell
 with `turbomace.relax.FIRE`, the displacements resident on the card. It takes the same steps as
@@ -82,9 +90,13 @@ time of a list step over the median step:
 | 10,976 | 55.4 ms | +214–242 ms | +0–3 ms (two at +17–19) | 62.9 / 67.3 ms |
 | 97,556 | 442–461 ms | +583–717 ms | +1–54 ms | 468 / 486 ms |
 
-The build thread competes with the step's own host work for the CPUs, so the steps it overlaps run slower (at 10,976
-atoms up to 2.3× the median). Swapping at 0.8 of half the skin also makes lists shorter-lived (13 against 8 lists in
-120 steps at 97k).
+One or two steps per build run slower while it runs, all of it in their host preparation of the live edges (at
+10,976 atoms 4–10 ms rising to up to 87 ms). Neither capping the build's threads nor a shorter GIL switch interval
+changes this, and the cause is open. At 97k the swap step also frees the previous list, about 28 ms: the thread
+allocated its large arrays, and glibc maps those outside the heap, which `tune_host_malloc` does not change.
+`MALLOC_ARENA_MAX=1` avoids that (swap 7 ms) but slows every step's host preparation from 36 to 76 ms, so it does not
+pay. At 97k the host preparation also varies between processes on a shared node (36–95 ms): compare only within one
+process. Swapping at 0.8 of half the skin also makes lists shorter-lived (13 against 8 lists in 120 steps at 97k).
 
 `relax_fire` updates `atoms` and returns a dict (energy, forces, fmax, steps, converged, rebuilds). Other optimisers,
 variable cells and batches still go through `turbomace.relax`.

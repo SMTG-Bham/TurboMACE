@@ -1790,7 +1790,8 @@ class GaudiModel:
 
     def md_nve(self, atoms, steps: int, timestep: float = 1.0, skin: float = 0.5, log_interval: int = 0):
         """Velocity Verlet NVE with the displacements and velocities resident on the card (#168): see
-        :func:`turbomace.gaudi.md_device.nve`. Updates ``atoms`` in place; returns (step, E_pot, E_kin) entries."""
+        :func:`turbomace.gaudi.md_device.nve`. Updates ``atoms`` in place; returns (step, E_pot, E_kin) entries.
+        ``atoms`` may be a list of structures, run as one batch; then one such list per structure is returned."""
         from .md_device import nve
 
         return nve(self, atoms, steps, timestep, skin, log_interval)

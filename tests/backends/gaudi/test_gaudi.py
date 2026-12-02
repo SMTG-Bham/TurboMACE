@@ -1405,6 +1405,42 @@ def test_md_host_geometry_path(model):
     assert len(e_tot) == 3 and max(e_tot) - min(e_tot) < 2e-3 * len(a)
 
 
+def test_md_nve_batch(model):
+    """#168 step 4: md_nve over a list of structures (one block-diagonal skin list, each structure in its own cell:
+    a 108-atom alloy cell, a 108-atom Cu cell and a 32-atom cluster without periodic boundaries) follows each
+    structure run alone, on the device-geometry and the host-geometry paths, and logs each structure's energies.
+    Thermostats and FIRE act per structure, so md_nvt and relax_fire refuse a batch."""
+    from ase.build import bulk
+    from ase.md.velocitydistribution import MaxwellBoltzmannDistribution
+
+    from turbomace.gaudi import GaudiModel
+    from turbomace.md import Langevin
+
+    cu = bulk("Cu", "fcc", a=3.6, cubic=True).repeat((3, 3, 3))
+    cluster = cu[:32].copy()
+    cluster.pbc, cluster.cell = False, None
+    structs = [atoms_of("mp0_ops_108")[0], cu, cluster]
+    for k, s in enumerate(structs):
+        MaxwellBoltzmannDistribution(s, temperature_K=1500, rng=np.random.default_rng(10 + k))
+    host = GaudiModel(os.path.join(FIX, "mp0_medium.tmace"))
+    host.device_geometry = False
+    for m in (model, host):
+        batch = [s.copy() for s in structs]
+        logs = m.md_nve(batch, 30, timestep=2.0, skin=0.3, log_interval=10)
+        assert m.last_resident_stats["rebuilds"] > 0 and len(logs) == len(structs)
+        for s, out, log in zip(structs, batch, logs):
+            alone = s.copy()
+            ref = m.md_nve(alone, 30, timestep=2.0, skin=0.3, log_interval=10)
+            assert np.abs(out.positions - alone.positions).max() < 1e-4
+            assert np.abs(out.get_velocities() - alone.get_velocities()).max() < 1e-4
+            assert [x[0] for x in log] == [x[0] for x in ref] == [10, 20, 30]
+            assert np.allclose([x[1:] for x in log], [x[1:] for x in ref], rtol=0, atol=1e-4 * len(s))
+    with pytest.raises(ValueError, match="md_nvt runs one structure"):
+        model.md_nvt([s.copy() for s in structs], 1, Langevin(friction=0.01), 300.0)
+    with pytest.raises(TypeError, match="one structure"):
+        model.relax_fire([structs[0].copy()], steps=1)
+
+
 def test_relax_fire_host_geometry_path(model):
     """relax_fire on the host-geometry path (#168) takes the device-geometry run's FIRE steps."""
     from turbomace.gaudi import GaudiModel
