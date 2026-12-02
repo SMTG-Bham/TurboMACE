@@ -1015,8 +1015,8 @@ template <class Impl> void CudaEngineT<Impl>::alchemical_edge_grad(double* out, 
   if (!n_edges) return;
   CK(cudaSetDevice(E.device));
   CK(cudaStreamSynchronize(E.stream));
-  std::vector<double> ge(size_t(n_edges));
-  std::vector<int32_t> perm(size_t(n_edges));
+  std::vector<double> ge(static_cast<size_t>(n_edges));
+  std::vector<int32_t> perm(static_cast<size_t>(n_edges));
   CK(cudaMemcpy(ge.data(), E.alch_ge.p, size_t(n_edges) * sizeof(double), cudaMemcpyDeviceToHost));
   CK(cudaMemcpy(perm.data(), E.g.edge_perm.p, size_t(n_edges) * sizeof(int32_t), cudaMemcpyDeviceToHost));
   for (int64_t e = 0; e < n_edges; ++e) out[perm[size_t(e)]] = ge[size_t(e)];
