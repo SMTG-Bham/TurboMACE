@@ -320,6 +320,37 @@ def test_device_geometry_off_for_host_terms(name):
     assert not GaudiModel(_program(name)).device_geometry
 
 
+@pytest.mark.parametrize("name", ["soft_transform", "no_apply_cutoff", "density", "agnesi_zbl"])
+def test_md_nve_without_device_geometry(name):
+    """#168: the device-resident loop runs a model that cannot use the device geometry (soft_transform: element-pair
+    radial rows) on the host-geometry path and follows ASE's VelocityVerlet with the same model across list rebuilds.
+    Models with host terms (density and no_apply_cutoff: edge sums; agnesi_zbl: ZBL) are refused, since those forces
+    are added outside the card's force buffer that the loop reads."""
+    from ase import units
+    from ase.md.velocitydistribution import MaxwellBoltzmannDistribution
+    from ase.md.verlet import VelocityVerlet
+    from support.helpers import sample_structures
+    from turbomace.ase import TurboMACECalculator
+    from turbomace.gaudi.model import GaudiModel
+
+    m = GaudiModel(_program(name))
+    assert not m.device_geometry
+    at = next(a for a in sample_structures() if a.pbc.all())
+    at = at.repeat((2, 2, 2)) if len(at) < 32 else at.copy()
+    MaxwellBoltzmannDistribution(at, temperature_K=1500, rng=np.random.default_rng(7))
+    if m.host_ops or m.edge_sums:
+        with pytest.raises(ValueError, match="host terms"):
+            m.md_nve(at, 1)
+        return
+    ref = at.copy()
+    m.md_nve(at, 30, timestep=2.0, skin=0.3)
+    assert m.last_resident_stats["rebuilds"] > 0
+    ref.calc = TurboMACECalculator(m, skin=0.3)
+    VelocityVerlet(ref, 2.0 * units.fs).run(30)
+    assert np.abs(at.positions - ref.positions).max() < 1e-4
+    assert np.abs(at.get_velocities() - ref.get_velocities()).max() < 1e-4
+
+
 def test_ase_calculator_passes_charge_and_spin():
     """The ASE calculator's path (_compute_built) reads charge and spin from atoms.info as compute() does: it used
     the features of the model's last compute() call, or the defaults, so a skin-list run ignored them."""
