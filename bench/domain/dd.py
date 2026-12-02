@@ -29,7 +29,7 @@ ap.add_argument("--mode", choices=("auto", "untiled", "tiled", "tiled-keep", "of
 ap.add_argument("--tile-rows", type=int, default=32768, help="tile rows of --mode tiled")
 ap.add_argument("--set", default="", help="engine settings after the mode's, k=v,... (A/B of one setting; -1 = automatic)")
 ap.add_argument("--grid", default="",
-                help="domain grid PxxPyxPz, e.g. 1x3x6 (default: choose_grid, the most cube-like domains)")
+                help="domain grid PxxPyxPz, e.g. 1x3x6 (default: choose_grid, the fewest ghost atoms per owned atom)")
 a = ap.parse_args()
 
 # #120 fixed memory modes, so every GPU count runs the same algorithm per atom (a mode that does not fit fails with

@@ -65,6 +65,18 @@ void bind_metal_engine(nb::module_& m) {
       .def("memory_report", &MetalEngine::memory_report)
       .def("_mps_boundary_selftest", &MetalEngine::mps_boundary_selftest, nb::call_guard<nb::gil_scoped_release>())
       .def("add_output", &MetalEngine::add_output, nb::arg("id"))
+      .def("add_grad_output", &MetalEngine::add_grad_output, nb::arg("id"))
+      .def(
+          "grad_system_sums",
+          [](MetalEngine& e, int id, int64_t S, nb::object out) {
+            // sums over each system's atoms of the gradient (kept by add_grad_output) of a node value, into out
+            // [S, width] (float64): MACEField's dE/dfield (#641)
+            if (S < 0) throw nb::value_error("grad_system_sums: negative system count");
+            F64 o = require_output(out, {size_t(S), size_t(e.value_width(id))}, "out", "[S, width]");
+            nb::gil_scoped_release release;
+            e.grad_system_sums(id, S, o.data());
+          },
+          nb::arg("id"), nb::arg("n_systems"), nb::arg("out"))
       .def("value_width", &MetalEngine::value_width, nb::arg("id"))
       .def(
           "node_output",

@@ -85,6 +85,11 @@ class MetalEngine {
                          const double* spin, const double* field);
   void set_sh_frame(bool yzx);
   void add_output(int value_id);
+  // MACEField (#641), as the CPU Engine's: keep the gradient of node value id (MACEField's field input) to the end of
+  // a call with forces or the virial; grad_system_sums then writes its rows summed over each system to out
+  // [S, width] (float64): dE/dfield. It throws when the last call ran no backward pass.
+  void add_grad_output(int value_id);
+  void grad_system_sums(int value_id, int64_t n_systems, double* out) const;
   int64_t value_width(int value_id) const;
   void node_output(int value_id, double* out, const std::vector<int>& cols = {}) const;
   int64_t n_nodes() const;  // atoms of the last call

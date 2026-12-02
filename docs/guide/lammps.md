@@ -196,8 +196,9 @@ and polar models have no per-atom virials.
 A MACEField model ({doc}`macefield`, #545) takes the same `efield EX EY EZ` keyword (V/Angstrom, constant over the
 run). Its field blocks act on each atom's own features, so
 there are no long-range sums: any number of ranks runs it with the ordinary halo, the field acting at the ghost
-atoms too, and the per-atom virials and the pressure work as for other models. Only the CPU engine runs it so far:
-give `device cpu` (the default `auto` picks a CUDA GPU when the process sees one, and loading then fails with a message
+atoms too, and the per-atom virials and the pressure work as for other models. The CPU engine runs it on any number
+of ranks; `device metal` runs it on one rank, the ghosts folded onto their owners (#641: its field blocks run on the
+host, which the Metal halo exchange does not cover), and refuses several. CUDA does not run it yet: give `device cpu` (the default `auto` picks a CUDA GPU when the process sees one, and loading then fails with a message
 that says so). `charge` and `spin` are refused (the model has no use for them), and so is the KOKKOS style.
 
 ```
@@ -212,9 +213,10 @@ models. In a periodic box (`p p p`) on CUDA, each rank sums the structure factor
 up over the ranks, so any number of ranks runs it. An open box (`f f f`) runs on one rank (the pair sum needs every
 atom), and so does the CPU engine, with the ghost atoms folded onto their owners. Refused, each with an error that
 names it: slabs and other boxes periodic along some axes only (as in `compute`), the `charge`, `spin` and `efield`
-keywords (the model has no such inputs), the KOKKOS style, the Metal engine (the op has no Metal path yet) and per-atom
-virials (the k-space strain terms belong to no atom). The opt-in particle mesh (`TM_LES_MESH`, {doc}`maceles`) runs
-with the CPU engine; on CUDA, LAMMPS always runs the op on a domain decomposition, which the mesh path refuses.
+keywords (the model has no such inputs), the KOKKOS style and per-atom virials (the k-space strain terms belong to no
+atom). The Metal engine takes MACELES models on one rank, as polar models, but this has not been run on a Mac yet.
+The opt-in particle mesh (`TM_LES_MESH`, {doc}`maceles`) runs with the CPU engine; on CUDA, LAMMPS always runs the
+op on a domain decomposition, which the mesh path refuses.
 
 ```
 pair_style turbomace maceles.tmace precision fp64

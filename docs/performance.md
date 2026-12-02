@@ -172,7 +172,9 @@ A100-PCIE-40GB per node with no NVLink, nodes joined by InfiniBand at 100 Gb/s (
 MACE-OMAT-0 medium in fp32 on SrTiO3, NVT Langevin, 2 fs, 0.5 Å skin; the rate runs from step 10 and includes
 neighbour-list rebuilds. 40 GB GPUs over PCIe are slower than the A100-SXM4-80GB of the other sections (one GPU at
 345k atoms: 753 ms per step here); compare scaling, not absolute rates. Raw records, the job list and the harness:
-`bench/baselines/sulis-dd-2026-11` and `bench/domain/` (read by hand, not by `bench.report`).
+`tests/fixtures/benchmarks/sulis-dd-2026-11/records.jsonl`, `bench/domain/`, and in the
+[TurboMACE-data-store](https://github.com/SMTG-Bham/TurboMACE-data-store) `bench/baselines/sulis-dd-2026-11` (job list,
+notes) and `archive/bench-retired-2026-11/bench/domain/` (job scripts, plots); read by hand, not by `bench.report`.
 
 Each series below runs one engine memory mode at every GPU count, so the points compare like with like: *untiled*
 (nothing recomputed), *tiled-keep* (32,768-row tiles keeping each tile's layer outputs: what the engine chooses by
@@ -234,9 +236,10 @@ from the host-offload jobs, an earlier build):
   GPUs (on 9 GPUs each rank holds 38k atoms with 52% ghosts and the transfer takes ~43 ms at ~4 GB/s), while the
   ideal step falls to 25 ms on 30 GPUs: the halo is 30% of the step there, and 27 and 30 GPUs run at the same speed.
   Weak scaling levels off at 85-92% from 12 GPUs, with 4-9% of the step exposed.
-- **The grid shape shows.** GPU counts whose domain grid cuts an axis in two (12, 18, 24, 30) run slower and leave
-  more halo exposed (345k: 15-17 ms against 11-15 ms) than 15, 21 and 27, although their ranks hold fewer ghosts per
-  atom; a grid-shape comparison is queued.
+- **The grid shape shows.** GPU counts whose automatic grid cuts an axis in two (12, 18, 24, 30) run slower and
+  leave more halo exposed (345k: 15-17 ms against 11-15 ms) than 15, 21 and 27, although their ranks hold fewer
+  ghosts per atom. Other grids of the same counts (`dd.py --grid`, job 2307082, 29 Nov) confirm it for 345k atoms,
+  but not at 1M atoms per GPU, where the automatic grid's thicker domains win on 18 GPUs (table below).
 - **The two 1M series.** Recompute scales better only because its step is ~30% longer; tiled-keep is faster at every
   GPU count (9.6M against 7.8M atom-steps/s on 30 GPUs).
 - **Weak 170k and strong 345k dip at 2 GPUs**, below 3. The overlap runs each rank's owned rows as an interior and a
@@ -257,6 +260,22 @@ from the host-offload jobs, an earlier build):
 :alt: Strong scaling on 3 GPUs and the share of the step lost to the halo exchange, with and without the overlap
 :width: 100%
 ```
+
+**Grid shape** (ms per step, mean of 3 runs at 345k and 2 at 1M per GPU, range under 2.3%; in brackets the halo
+left exposed per step; the automatic grid is the first column):
+
+| System, GPUs | automatic | no axis cut in two | an axis cut in two, 2-D |
+| --- | --- | --- | --- |
+| 344,605 atoms, 12 | 2x2x3: 89.5 (16.1) | **1x3x4: 82.8 (10.1)** | 1x2x6: 89.2 (17.7) |
+| 344,605 atoms, 18 | 2x3x3: 70.9 (16.9) | **1x3x6: 67.2 (14.2)** | 1x2x9: 73.0 (20.3) |
+| 1M per GPU, 12 | 2x2x3: 3,059 (175) | **1x3x4: 3,005 (114)** | 1x2x6: 3,079 (163) |
+| 1M per GPU, 18 | **2x3x3: 3,027 (157)** | 1x3x6: 3,155 (205) | 1x2x9: out of memory |
+
+- At 345k atoms a grid without a two is 7.4% faster on 12 GPUs and 5.2% on 18; at 1M atoms per GPU its flatter
+  domains carry more ghosts and the automatic grid is as fast or faster (1x2x9's ghosts do not fit at all). The best
+  shape follows the halo's share of the step, so these numbers hold for this machine (three PCIe GPUs per node,
+  InfiniBand), not as a rule; the automatic grid (fewest ghosts) stays the default. Energies agree across the grids to
+  2.4e-9 eV per atom.
 
 **Halo overlap** (`TM_HALO_OVERLAP`, on by default for domain runs): each layer's exchange runs beside the work on the
 atoms that have no ghost neighbour.
@@ -295,8 +314,24 @@ atoms that have no ghost neighbour.
   steps (12 GPUs ran 5.98M and failed at 6.75M per GPU, 18 GPUs ran 6.70M).
 - Host offload (conv inputs in pinned host memory for the backward pass; automatic when no tile size fits) adds
   24-26%, and with the counts-only graph (no stored neighbour list; automatic when edges are rebuilt from the cell
-  list) 53% over recompute with stored edges on one GPU. Offload costs 1-2% per step on one node and 2-2.5% across
-  nodes, plus the halo overlap, which it turns off (+7-8% at 6 and 9 GPUs).
+  list) 53% over recompute with stored edges on one GPU. Offload costs 1-2% per step on one node and 1-5% across
+  nodes, plus the halo overlap, which it turns off:
+
+| GPUs (nodes) | 1M per GPU: recompute | + host offload | both with the overlap off | 2.03M atoms: recompute | + host offload |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 3,434 | 3,478 (+1.3%) | | | |
+| 3 | 3,532 | 3,592 (+1.7%) | 3,557 / 3,580 (+0.7%) | | |
+| 6 (2) | 3,653 | 3,913 (+7.1%) | 3,807 / 3,887 (+2.1%) | | |
+| 9 (3) | 3,616 | 3,898 (+7.8%) | 3,773 / 3,868 (+2.5%) | | |
+| 12 (4) | 3,823 | 4,092 (+7.0%) | 3,972 / 4,054 (+2.1%) | 613.5 | 707.7 (+15.3%) |
+| 18 (6) | 3,773 | 3,984 (+5.6%) | 3,912 / 3,960 (+1.2%) | 412.4 | 487.6 (+18.3%) |
+| 24 (8) | 3,832 | 4,144 (+8.2%) | 3,961 / 4,077 (+2.9%) | 321.9 | 371.6 (+15.5%) |
+| 30 (10) | 3,776 | 4,043 (+7.1%) | 3,854 / 4,043 (+4.9%) | 264.3 | 311.8 (+18.0%) |
+
+ms per step; 1-9 GPUs one run each, 12-30 GPUs the mean of 2 (jobs 2307103-6, spread under 2.2%). The cost does not
+grow with the GPUs; the 2.03M strong series pays more as its step shortens. Tiled and offload energies are equal at
+every logged step.
+
 - Untiled runs stop at about 0.4-0.5M atoms per GPU; with more atoms the engine tiles by itself.
 
 The first pass of 15-16 Nov let the engine choose its memory settings per run; its 2.0M-atom strong series looked

@@ -1,5 +1,6 @@
 // Metal backend, long-range (polar) ops of mace-torch's PolarMACE (MACE-POLAR): fukui, dot_uvu, scale_uvu,
-// node_mlp, lr_feat, lr_energy (semantics in cpu/polar.cpp and python/turbomace/export/polar.py).
+// node_mlp, lr_feat, lr_energy (semantics in cpu/polar.cpp and python/turbomace/export/polar.py), and the latent Ewald
+// op lr_les of MACELES (#544; cpu/polar.cpp LesOp), which runs the same way.
 //
 // Apple GPUs have no float64, and the CPU (float32 build included) and CUDA engines run the whole electrostatic
 // stage in float64: the k-space and real-space sums, and also the field-update MLP and tensor products, because
@@ -74,8 +75,7 @@ struct MPolarOp : MOp {
   std::unique_ptr<Op> op;  // the CPU engine's op (float64)
   explicit MPolarOp(std::unique_ptr<Op> o) : op(std::move(o)) {}
   void declare(Eng& E) override {
-    if (!E.polar)
-      E.polar = std::make_shared<MPolarHost>(int(E.values.size()), E.n_elements, E.sh_lmax, E.r_max);
+    polar_host_ensure(E);
     Engine& H = E.polar->host;
     op->in = in;
     op->out = out;
@@ -90,7 +90,11 @@ struct MPolarOp : MOp {
     v.kind = h.kind;
     v.ir = h.ir;
     v.cols = h.cols;
-    v.needs_grad = v.needs_grad || h.needs_grad;  // lr_feat / lr_energy depend on the positions
+    v.needs_grad = v.needs_grad || h.needs_grad;  // lr_feat / lr_energy / lr_les depend on the positions
+    // lr_les (#544) runs its backward also for charges that do not depend on the positions (the CPU op sets its
+    // input's needs_grad, as the CUDA op does): the device value gets a gradient buffer for the host op to fill
+    if (op->name() == "lr_les")
+      for (int i : in) E.val(i).needs_grad = E.val(i).needs_grad || H.val(i).needs_grad;
   }
   static void sync(Eng& E, int pass) {
     if (E.gpu_since_host) ++E.polar_syncs[pass];
@@ -130,7 +134,7 @@ namespace metal_impl {
 
 bool polar_metal_kind(const std::string& kind) {
   return kind == "fukui" || kind == "dot_uvu" || kind == "scale_uvu" || kind == "node_mlp" || kind == "lr_feat" ||
-         kind == "lr_energy";
+         kind == "lr_energy" || kind == "lr_les";
 }
 
 std::unique_ptr<MOp> make_polar_metal_op(const std::string& kind, const Params& p) {
@@ -238,6 +242,14 @@ void polar_set_system_inputs(MetalEngineImpl& E, int64_t S, const double* cells,
   if (!E.polar) fail("set_system_inputs: the model has no long-range (polar) ops");
   E.polar->host.set_system_inputs(S, cells, pbc, charge, spin, field);
 }
+
+void polar_host_ensure(MetalEngineImpl& E) {
+  if (!E.polar) E.polar = std::make_shared<MPolarHost>(int(E.values.size()), E.n_elements, E.sh_lmax, E.r_max);
+}
+
+const double* polar_field(const MetalEngineImpl& E) { return E.polar ? E.polar->host.systems.field : nullptr; }
+
+bool polar_long_range(const MetalEngineImpl& E) { return E.polar && E.polar->host.need_positions; }
 
 }  // namespace metal_impl
 

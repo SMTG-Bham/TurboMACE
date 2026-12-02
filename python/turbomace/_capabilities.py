@@ -77,17 +77,22 @@ FEATURES = (
         cpu=_c("yes", "the field blocks between the interaction layers on 0e and 1o hidden features (the checkpoints of "
                       "mace-field's tutorial); `compute(response=True)`, the ASE properties, `FieldContributionCalculator`"),
         **{b: _c("no", "`NotImplementedError` at load: the field blocks have no kernels on this backend yet (#545)",
-                 _src(_M, "MACEField models (#545) run on the CPU only so far"))
-           for b in ("cuda", "hip", "metal")})),
+                 _src(_M, "MACEField models (#545) run on the CPU and Metal engines so far"))
+           for b in ("cuda", "hip")},
+        metal=_c("yes", "fp32: the field blocks' `dot_uvu` / `scale_uvu` on the host in fp64, as the polar ops; "
+                        "`compute(response=True)`, the ASE properties, MD and relaxation; per-atom virials; LAMMPS "
+                        "on one rank (#641)"))),
     dict(id="maceles", group="model", label="MACELES models (latent Ewald long-range energy, monopole charges)", cells=dict(
         cpu=_c("yes", "native `lr_les` op (direct k-sum, erf pair sum for open structures): `compute`, the ASE calculator "
                       "(`charges`), MD, relaxation, torch-sim, path-integral MD, committees and LAMMPS (CUDA on any "
                       "number of ranks in a periodic box; the CPU and open boxes on one rank; not `turbomace/kk`); "
-                      "slabs raise; domains not yet (#544)"),
-        cuda=_c("yes", "as on the CPU (#544)"),
-        **{b: _c("no", "`NotImplementedError` at load: the latent Ewald op has no kernels on this backend yet (#544)",
-                 _src(_M, "MACELES models (#544) run on the CPU and CUDA engines so far"))
-           for b in ("hip", "metal")})),
+                      "slabs raise (#544)"),
+        cuda=_c("yes", "as on the CPU, and `domains=` (the structure factors all-reduced over the ranks, #544)"),
+        hip=_c("no", "`NotImplementedError` at load: the latent Ewald op has no HIP kernels yet (#544)",
+               _src(_M, "Ewald op has no HIP kernels yet")),
+        metal=_c("partial", "the `lr_les` op on the host in fp64, as the polar ops; the pinned kernel rows and a "
+                            "synthetic model against the reference evaluation, run on an M1 Max (#671); the drivers "
+                            "and LAMMPS as for the polar models, not run on a Mac (#544)"))),
     dict(id="sum_model", group="model", label="Sum of independent potentials (compute, MD, relaxation)", cells=dict(
         cpu=_c("yes"), cuda=_c("yes", "single device"),
         hip=_c("no", "CPU and CUDA only", _src("python/turbomace/composition.py", "SumModel supports CPU and CUDA")),
@@ -246,7 +251,8 @@ FEATURES = (
                _src("lammps/pair_turbomace.cpp", "device must be cuda, metal, cpu or auto")),
         metal=_c("partial", "fp32; any number of MPI ranks, the layer features exchanged through host memory (#513); "
                          "polar models as on the CPU (#554; tested on an M1 Max in periodic, slab and open boxes, "
-                         "with and without a field); MACELES models raise at load (#544)"))),
+                         "with and without a field); MACELES models as the polar models, not run on a Mac (#544); "
+                            "MACEField models on one rank (#641)"))),
     dict(id="lammps_inputs", group="frontends",
          label="LAMMPS with per-atom virials, dispersion or per-atom input features", cells=dict(
              cpu=_c("partial", "per-atom virials (`compute stress/atom`) work; per-atom input features raise (fix a "
@@ -271,7 +277,8 @@ FEATURES = (
     # ---- several devices
     dict(id="domains", group="scale", label="Domain decomposition (`domains=`)", cells=dict(
         cpu=_c("no", "`ValueError`: needs CUDA", ("probe", "domains_need_cuda")),
-        cuda=_c("yes", "fully periodic structures"),
+        cuda=_c("yes", "fully periodic structures; polar (#427) and MACELES (#544) models with their long-range sums "
+                       "all-reduced over the ranks"),
         hip=_c("no", "`NotImplementedError`", _src("python/turbomace/domain_decomposition/driver.py",
                                                     "HIP domain decomposition and halo exchange are not implemented")),
         metal=_c("no", "`ValueError`: needs CUDA", ("probe", "domains_need_cuda")))),

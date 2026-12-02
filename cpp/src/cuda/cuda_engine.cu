@@ -133,7 +133,11 @@ __global__ void k_tile_send_forces(int64_t ns, const int32_t* __restrict__ snode
 // per atom in a fixed order (its receiver edges, then its sender edges)
 __device__ __forceinline__ void add_half_sym(double* W, const double* v, const double* g) {
   for (int a = 0; a < 3; ++a)
-    for (int b = 0; b < 3; ++b) W[3 * a + b] += 0.25 * (v[a] * g[b] + v[b] * g[a]);
+    for (int b = a; b < 3; ++b) {  // each pair once: nvcc contracts to FMA, and the two orders would round apart
+      const double w = 0.25 * (v[a] * g[b] + v[b] * g[a]);
+      W[3 * a + b] += w;
+      if (b != a) W[3 * b + a] += w;
+    }
 }
 // graph-sized geometry: straight into the caller's atom order
 __global__ void k_atom_virial(int64_t N, const int64_t* __restrict__ row_ptr, const int64_t* __restrict__ send_ptr,

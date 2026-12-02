@@ -11,6 +11,59 @@ Unreleased updates:
   defined, the CUDA engine synchronises at the stage boundaries and skips CUDA-graph replay. The engines get a phase
   hook (`set_stage_hook`). `libturbomace_lammps` exports `turbomace_lammps_set_timing` and
   `turbomace_lammps_read_timing` outside the C table, so the API stays at version 13.
+- Domain decomposition (#678): `domains="auto"` (`choose_grid`) picks the grid whose domains hold the fewest ghost
+  atoms per owned atom: the ghost shell is the halo width (cutoff plus skin) on the split axes only, edges and corners
+  included, and grids whose split axes are thinner than the halo are skipped. The earlier cost, the surface of one
+  domain over all three axes, charged the faces of unsplit axes, which exchange nothing, so a cube on 12 ranks got
+  2x2x3 (68.0% ghosts at 345k atoms of SrTiO3) instead of 1x3x4 (64.7%), which ran 7.4% faster on Sulis (1.8% at 1M
+  atoms per GPU). Of the 64 grids the Sulis runs used, every 12-GPU one changes (2x2x3 to 1x3x4) and 29k atoms on
+  6 GPUs (1x2x3 to 1x1x6); the rest keep theirs, up to the order of the axes of a cube. `choose_grid(P, lengths,
+  halo=0.0)` takes the halo width; without it the cost is the exchanged face area. Results change only at rounding
+  level (summation order).
+- Sulis domain decomposition (#120), grid shape and host offload on 12-30 GPUs: the records gain the grid-shape
+  runs (job 2307082) and offload against tiled on 12, 18, 24 and 30 GPUs (jobs 2307103-6), and docs/performance.md
+  and docs/guide/large-systems.md their tables. At 345k atoms a grid that cuts no axis in two is 5-7% faster than
+  the automatic one on 12 and 18 GPUs; at 1M atoms per GPU the automatic grid is as fast or faster, so the automatic
+  choice is unchanged and the guide says to try other grids on small systems. Offload costs 6-8% per step at 1M atoms
+  per GPU on every count to 30 GPUs, most of it the halo overlap it turns off. Energies agree across grids and modes.
+- MACEField models (#545) in LAMMPS on the Metal engine (#641): `pair_style turbomace field.tmace precision fp32 device
+  metal efield EX EY EZ` on one rank, the ghosts folded onto their owners as for polar models; several ranks are
+  refused by name (the field blocks run on the host engine, which the Metal halo exchange does not cover). On an M1 Max
+  the energies, per-atom energies, forces and pressure equal `compute` on Metal to the fp32 bounds of the other Metal
+  LAMMPS tests, at zero field and at a field, on the BaTiO3 and SiO2 checkpoints. CUDA still refuses field models.
+- MACEField models (#545) on the Metal engine (#641): a `field_input` op writes each system's field into the GPU's
+  float32 buffer from the host, the field blocks' `dot_uvu` and `scale_uvu` run on the host in float64 as the polar
+  ops do, and the engine gains `add_grad_output` / `grad_system_sums`, so `compute` returns the dipole `-dE/dfield`
+  and `compute(response=True)` the Born charges, polarisability and susceptibility. Per-atom virials are refused only
+  for models whose host ops read the positions (polar and MACELES), so field models have them on Metal as on the CPU.
+  On an M1 Max, against mace-field's float64 calculator on BaTiO3 and SiO2: the fp32 CPU engine's gates (energy,
+  forces, polarisation), and the response as accurate as the fp32 CPU engine's. LAMMPS still runs field models on
+  the CPU only; CUDA and HIP still refuse them.
+- MD and relaxation with MACEField models (#545): the drivers passed these models no per-system inputs, so a run
+  raised `ValueError` ("polar models need the cells ...") on every engine. They now read `atoms.info["external_field"]`
+  as `compute` does.
+- Alchemical mixing with attention blocks (#546): `AlchemicalReference` and the native `Alchemical` (CPU and CUDA)
+  accept `RealAgnosticAttResidualInteractionBlock`, in either layer, with the first block's edge network folded into
+  the radial functions or not. The edge fraction multiplies the block's message weights after its edge network (where
+  mace-torch applies its cutoff); the network reads each state's own sender and receiver features. The engines needed
+  no change, so default paths are unchanged.
+- macOS test suite (#480): `compute(atom_virial=True)` per-atom virials are exactly symmetric again on the CPU (arm64
+  builds contracted the two orders of each off-diagonal product to FMA differently) and on CUDA (nvcc does the same);
+  Metal already formed each pair once. A cell holding a NaN is reported as a nonfinite cell determinant again on
+  arm64, where OpenBLAS's `det` returned 0.0 for it and the neighbour list called it singular. On macOS the CPU
+  engine gives a structure the same values batched or alone to rounding only (Accelerate rounds a matrix-product row
+  with the number of rows; clang contracts to FMA), so the batch-independence tests compare to rounding there
+  (`tests/support/tolerances.py`) and docs/accuracy.md says so; the stored D3 bits are compared exactly on x86-64
+  only. The CPU suite on an M1 Max then fails only for the environment's old torch-sim.
+- MACELES models (#544) on the Metal engine: the `lr_les` op runs on the host in float64, as the six polar ops do
+  (`metal_polar.mm`), with the latent charges and per-atom energies in the GPU's float32 buffers. The MD and
+  relaxation drivers keep the float64 host state for these models, as for polar models, and LAMMPS takes them on one
+  rank. Run on an M1 Max on 2 December (#671): the pinned kernel rows and a synthetic model against the reference
+  evaluation pass, and the trained MACELES-OFF small checkpoint follows mace-torch in ASE MD and relaxation to fp32
+  rounding. The Metal drivers and LAMMPS with MACELES models were not run on a Mac.
+- MACELES models (#544) under `domains=` (CUDA, fully periodic structures): the latent Ewald op sums the structure
+  factors of each rank's own atoms, and they are all-reduced over the ranks as for the polar models (#427). Two ranks
+  match one GPU to fp64 rounding in energy, forces and stress.
 - MACELES models (#544) in LAMMPS: `pair_style turbomace maceles.tmace` on CUDA and on the CPU, with no extra keyword.
   The latent Ewald op takes the polar models' routes: in a periodic box on CUDA each rank sums the structure factors of
   its own atoms and MPI adds them up, so any number of ranks runs it; open boxes and the CPU engine run on one rank
@@ -47,7 +100,7 @@ Unreleased updates:
   float64 CPU model, shared or per-site fractions, fraction updates on the prepared graph, and `dE_dlambda`. The
   engine gains `set_alchemical_weights(node_w, edge_w)` and `alchemical_edge_grad(out)`: an edge weight scales the
   edge's harmonics (so its messages), its learned densities and its ZBL term; a node weight its energy. Without
-  weights every path is unchanged (bit for bit). CUDA, fp32 and attention models are refused so far.
+  weights every path is unchanged (bit for bit). fp32 is refused on the CPU.
 - Native FourierD3 (#551), opt-in: `load(..., dispersion=FourierD3("pbe"))` (and every driver that forwards
   `dispersion=`) adds the reciprocal-space D3(BJ) of arXiv:2607.15103 for fully periodic systems through native
   kernels instead of real-space D3; `pair_style turbomace ... fourier_d3 S6 S8 A1 A2` does the same in LAMMPS, and
