@@ -91,6 +91,10 @@ class CudaEngineT {
   // half to its sender and half to its receiver, so the atoms sum to the virial output. For LAMMPS per-atom virials
   // (#429); not for polar models; no CUDA-graph replay while set.
   void set_atom_virial_output(uintptr_t p);
+  // Phase marks of the compute calls (#669, LAMMPS compute turbomace/timing): while set, the engine synchronises its
+  // stream and calls hook(0) when the graph is ready (the forward pass starts) and hook(1) when the energies are (the
+  // backward pass starts). No CUDA-graph replay while set. Empty: off (no synchronisation).
+  void set_stage_hook(std::function<void(int)> hook);
   // Dense layers (cuBLAS GEMMs) on TF32 tensor cores: about 11-15% faster for MACE-OFF23 on an A100, with
   // energies about 1e-5 eV/atom and forces about 3e-3 eV/A from the float32 results (opt-in; default off; no
   // effect on the float64 engine)

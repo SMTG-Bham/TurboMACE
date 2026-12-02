@@ -289,6 +289,56 @@ one GPU at 552,960 atoms (96.5%) and 1.77 times at 87,880 (88.5%), and twice the
 per GPU) at 94% of one GPU's rate (#513, job 63477994; tables in `bench/baselines/lammps-cpu-513-2026-11/` in the
 data store). The smaller the share of each GPU, the more the ghost atoms and the per-layer exchanges cost.
 
+### Where the time goes: `compute turbomace/timing`
+
+The plugin also has a compute that splits the time of each pair call into stages (#669):
+
+```
+compute t all turbomace/timing
+thermo_style custom step pe c_t[1] c_t[4] c_t[5] c_t[7] c_t[8] c_t[10]
+fix tavg all ave/time 1 100 100 c_t[*] file timing.txt
+```
+
+(`fix ave/time` with `Nevery` 1 evaluates the compute after every step, so each sample is one pair call and the file
+has the averages over 100 steps.)
+
+It is a global vector of 12 values. Values 1 to 9 are milliseconds per pair call, averaged over the pair calls
+since the compute was last evaluated (from the start of the run the first time):
+
+| | name | what |
+| --- | --- | --- |
+| 1 | total | the whole pair call |
+| 2 | graph | edges and halo from the neighbour lists (on rebuild steps), and the engine's graph |
+| 3 | h2d | copies into the engine: positions to the GPU (CUDA); device copies with KOKKOS; zero on the CPU |
+| 4 | forward | the model's forward pass (energies) |
+| 5 | backward | the backward pass (forces, virial) |
+| 6 | d2h | copies out of the engine: energies, forces and virials from the GPU; zero on the CPU |
+| 7 | comm_forward | halo exchange of the layer features, before each interaction layer after the first |
+| 8 | comm_reverse | halo exchange of their gradients, after each of those layers' backward |
+| 9 | other | the rest of the pair call (total minus 2 to 8): copying positions and forces between LAMMPS and the engine's arrays, FourierD3 |
+
+The last three values are:
+
+- 10 imbalance: the largest rank's total divided by the mean of the ranks' totals (1 on one rank).
+- 11 calls: the number of pair calls averaged.
+- 12 rank: the rank whose breakdown values 1 to 9 show.
+
+Values 1 to 9 come from one rank, the slowest (largest total), so they add up to its total. That rank is the one
+the others wait for. If the compute is evaluated again before another pair call, the values stay as they were.
+
+The exchange times run from the packed boundary rows to the unpacked ghost rows. They include the device copies of
+periodic images and the staging through host memory, as well as MPI, and they are taken out of the forward and
+backward passes that wait for them. On one rank there is no exchange (zero). Polar and MACELES models count their
+long-range sums over the ranks in forward and backward. The Metal engine reports its whole pass as forward.
+
+Defining the compute changes no result: energies, forces and virials are bit-identical with and without it.
+Without it, nothing is timed. While it is defined, the CUDA engine synchronises its stream at the end of the graph
+and of the forward pass and before each exchange, and runs without CUDA-graph replay; `turbomace/kk` adds KOKKOS
+fences. So a run with the compute can be slightly slower than one without. With `TM_HALO_OVERLAP`, the exchange
+overlaps the interior rows' work and forward and backward no longer separate cleanly from it. The compute needs
+exactly one `pair_style turbomace` or `turbomace/kk`, which can be a sub-style of `pair_style hybrid`. Its group is
+ignored.
+
 ## KOKKOS
 
 If your LAMMPS is built with KOKKOS for CUDA, build the plugin with `-DTURBOMACE_KOKKOS=ON` to get

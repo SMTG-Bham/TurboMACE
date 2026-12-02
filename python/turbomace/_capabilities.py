@@ -259,6 +259,15 @@ FEATURES = (
              metal=_c("partial", "per-atom virials (`compute stress/atom`) work on one and several ranks (#513); "
                                 "per-atom input features raise (fix a charge and spin at export); no D4 (#429)",
                       _src("lammps/pair_turbomace.cpp", "needs per-atom input features, which LAMMPS does not provide")))),
+    dict(id="lammps_timing", group="frontends", label="LAMMPS `compute turbomace/timing` (time per pair call by stage)",
+         cells=dict(
+             cpu=_c("yes", "graph, forward, backward and halo exchange; the slowest rank's breakdown and the imbalance "
+                           "(#669)"),
+             cuda=_c("yes", "also KOKKOS; adds the host-device copies; synchronises the GPU at each stage boundary "
+                            "only while the compute is defined (#669)"),
+             hip=_c("n/a", "no HIP device in LAMMPS"),
+             metal=_c("partial", "the engine's whole pass is reported as forward (no forward/backward split); not "
+                                 "tested on a Mac (#669)"))),
     # ---- several devices
     dict(id="domains", group="scale", label="Domain decomposition (`domains=`)", cells=dict(
         cpu=_c("no", "`ValueError`: needs CUDA", ("probe", "domains_need_cuda")),

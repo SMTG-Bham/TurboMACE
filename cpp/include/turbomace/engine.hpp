@@ -359,6 +359,9 @@ class Engine {
   void set_atom_virial_output(double* p) { atom_vir_out_ = p; }
   void reset_profile() { profile_ = ProfileRecord{}; }
   const ProfileRecord& profile() const { return profile_; }
+  // Phase marks of the compute calls (#669, LAMMPS compute turbomace/timing): while set, hook(0) runs when the graph
+  // is ready (the forward pass starts) and hook(1) when the energies are (the backward pass starts). Empty: off.
+  void set_stage_hook(std::function<void(int)> hook) { stage_hook_ = std::move(hook); }
   std::vector<std::string> op_names() const;
   // an op's part of its own time (TURBOMACE_PROFILE_CONV builds): charged to the op that is running
   void add_profile_part(const char* part, double ms) {
@@ -482,6 +485,7 @@ class Engine {
   bool profiling_ = false;
   ProfileRecord profile_;
   int profile_op_ = -1;  // the op whose forward or backward is running (for add_profile_part)
+  std::function<void(int)> stage_hook_;  // set_stage_hook (#669)
   struct Halo {
     bool on = false;
     std::vector<int64_t> send_off, recv_off;

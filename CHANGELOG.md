@@ -2,6 +2,15 @@
 
 Unreleased updates:
 
+- LAMMPS `compute turbomace/timing` (#669), from the Symmetrix-XL parity audit (#558): a global vector, for
+  `thermo_style` and `fix ave/time`, of the milliseconds per pair call by stage. The stages are graph, host-to-device
+  copies, forward, backward, device-to-host copies, halo exchange of the layer features and of their gradients, and
+  the rest. It reports the slowest rank's breakdown, the imbalance across ranks (largest total over the mean), the
+  calls averaged and the slowest rank. It runs on the CPU, CUDA (`turbomace` and `turbomace/kk`) and Metal engines,
+  on any number of ranks. Results are bit-identical with and without it. Without it nothing is timed. While it is
+  defined, the CUDA engine synchronises at the stage boundaries and skips CUDA-graph replay. The engines get a phase
+  hook (`set_stage_hook`). `libturbomace_lammps` exports `turbomace_lammps_set_timing` and
+  `turbomace_lammps_read_timing` outside the C table, so the API stays at version 13.
 - MACELES models (#544) in LAMMPS: `pair_style turbomace maceles.tmace` on CUDA and on the CPU, with no extra keyword.
   The latent Ewald op takes the polar models' routes: in a periodic box on CUDA each rank sums the structure factors of
   its own atoms and MPI adds them up, so any number of ranks runs it; open boxes and the CPU engine run on one rank

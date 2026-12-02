@@ -1105,3 +1105,103 @@ pair_coeff * * {' '.join(order)}
                "open_two_ranks": "MACELES models in a box that is not periodic",
                "no_per_atom_virials": "per-atom virials are not available"}[case]
     assert rc != 0 and any(message in l for l in errors), errors or log[-3000:]
+
+
+# ---- compute turbomace/timing (#669) ----
+
+_TIMING = ("total", "graph", "h2d", "forward", "backward", "d2h", "comm_forward", "comm_reverse", "other", "imbalance",
+           "calls", "rank")
+
+
+def _timing_run(tmp_path, ranks, plugin, run, model, extra, timing):
+    """NVE with neighbour-list rebuilds, thermo every 10 steps (pe and the virial at full precision, plus the timing
+    vector when `timing`) and a force dump: the thermo rows and the dump text."""
+    cols = " ".join(f"c_t[{k + 1}]" for k in range(len(_TIMING))) if timing else ""
+    script = f"""units metal
+atom_style atomic
+boundary p p p
+atom_modify map array
+read_data data.lmp
+plugin load {plugin}
+pair_style turbomace {model} precision fp64 {extra}
+pair_coeff * * H C O
+neighbor 0.3 bin
+neigh_modify every 1 delay 0 check yes
+velocity all create 2000.0 7 mom yes rot no
+timestep 0.0005
+fix nve all nve
+compute vir all pressure NULL virial
+{"compute t all turbomace/timing" if timing else ""}
+thermo_style custom step pe c_vir[1] c_vir[2] c_vir[3] c_vir[4] c_vir[5] c_vir[6] {cols}
+thermo_modify format float %.17g
+thermo 10
+dump d all custom 10 f.dump id fx fy fz
+dump_modify d sort id format float %.17g
+run 40
+"""
+    out = run_lammps(tmp_path, ranks, script, run)
+    lines = out.splitlines()
+    i = next(k for k, l in enumerate(lines) if l.split()[:1] == ["Step"])
+    rows = [l.split() for l in lines[i + 1:] if l.split() and l.split()[0].isdigit()]
+    builds = [l for l in lines if "Neighbor list builds" in l]
+    assert builds and int(builds[-1].split("=")[1].split()[0]) >= 2, builds
+    return rows, (tmp_path / "f.dump").read_text()
+
+
+@pytest.mark.parametrize("ranks", [1, 2])
+@pytest.mark.parametrize("variant", ["cpu", "staged", "plain", "kk"])
+def test_lammps_timing_compute(tmp_path, model_path, variant, ranks):
+    """#669: compute turbomace/timing reports the time per pair call by stage, the slowest rank's breakdown adding up
+    to its total, the calls since the last evaluation, no exchange on one rank and some on two, no host-device copies
+    on the CPU; and it changes no result bit (energies, virial and forces over NVE steps with rebuilds are the same
+    text with and without it)."""
+    PLUGIN, RUN, extra = lammps_variant(variant)
+    from ase.io import write
+
+    model = model_path()
+    write(tmp_path / "data.lmp", lammps_structure(), format="lammps-data", specorder=["H", "C", "O"], masses=True)
+    rows0, dump0 = _timing_run(tmp_path, ranks, PLUGIN, RUN, model, extra, timing=False)
+    rows1, dump1 = _timing_run(tmp_path, ranks, PLUGIN, RUN, model, extra, timing=True)
+    assert [r[:8] for r in rows1] == rows0
+    assert dump1 == dump0
+    assert [int(r[0]) for r in rows1] == [0, 10, 20, 30, 40]
+    for r in rows1:
+        t = dict(zip(_TIMING, (float(v) for v in r[8:])))
+        assert len(r) == 8 + len(_TIMING) and all(np.isfinite(list(t.values()))), r
+        assert t["calls"] == (1 if r[0] == "0" else 10), r  # the setup call, then 10 steps per evaluation
+        stages = ("graph", "h2d", "forward", "backward", "d2h", "comm_forward", "comm_reverse")
+        assert all(t[k] >= 0.0 for k in stages) and t["forward"] > 0.0 and t["backward"] > 0.0, t
+        assert t["other"] >= -1e-6 * t["total"] - 1e-9, t
+        assert abs(sum(t[k] for k in stages) + t["other"] - t["total"]) <= 1e-9 * t["total"] + 1e-12, t
+        assert t["imbalance"] >= 1.0 and 0 <= t["rank"] < ranks, t
+        if ranks == 1:
+            assert t["comm_forward"] == 0.0 and t["comm_reverse"] == 0.0 and t["imbalance"] == 1.0, t
+        else:
+            assert t["comm_forward"] > 0.0 and t["comm_reverse"] > 0.0, t
+        if variant == "cpu":
+            assert t["h2d"] == 0.0 and t["d2h"] == 0.0, t
+        elif variant != "kk":  # host arrays: positions up, forces down (KOKKOS: device arrays in place)
+            assert t["h2d"] > 0.0 and t["d2h"] > 0.0, t
+    assert float(rows1[0][8 + _TIMING.index("graph")]) > 0.0  # the first call builds the graph
+
+
+def test_lammps_timing_compute_needs_the_pair_style(tmp_path):
+    """#669: compute turbomace/timing without pair_style turbomace ends the run with an error naming it."""
+    PLUGIN, RUN, _ = lammps_variant("cpu")
+    from ase.io import write
+
+    write(tmp_path / "data.lmp", lammps_structure(), format="lammps-data", specorder=["H", "C", "O"], masses=True)
+    rc, log = run_lammps(tmp_path, 1, f"""units metal
+atom_style atomic
+boundary p p p
+read_data data.lmp
+plugin load {PLUGIN}
+pair_style lj/cut 3.0
+pair_coeff * * 0.01 2.0
+compute t all turbomace/timing
+thermo_style custom step pe c_t[1]
+run 0
+""", RUN, check=False)
+    errors = _errors(log)
+    assert rc != 0 and any("compute turbomace/timing needs pair_style turbomace" in l for l in errors), \
+        errors or log[-3000:]

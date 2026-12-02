@@ -814,6 +814,7 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
   ++call_id;
   if (detail::extend_present_elements(present, g.elem_ptr, n_elements)) prepared = false;
   lap.stage(ProfileRecord::Graph);
+  if (stage_hook_) stage_hook_(0);  // compute turbomace/timing (#669): the graph is ready
   if (!prepared) {
     last_spline_error = 0.0;
     if (const char* m = blas::thread_notice()) notify(m);  // a BLAS whose threads are not controlled (#314)
@@ -974,6 +975,7 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
     for (int64_t j = 0; j < N; ++j) node_energy[node_perm[j]] = final_node_energy[j];
   outputs_ready = true;  // add_output values are complete (and kept through the backward pass)
   lap.stage(ProfileRecord::Energy);
+  if (stage_hook_) stage_hook_(1);  // (#669) the forward pass is done
   if (!need_forces && !need_virial) return;
 
   // ------------------------------------------------------------ backward

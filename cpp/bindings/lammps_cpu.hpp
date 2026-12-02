@@ -4,6 +4,7 @@
 #pragma once
 
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <stdexcept>
@@ -12,6 +13,78 @@
 
 #include "turbomace/lammps_api.h"
 #include "turbomace/tmace_reader.hpp"
+
+// LAMMPS compute turbomace/timing (#669): a state's time record while timing is on (turbomace_lammps_set_timing), in
+// ms summed over the compute calls since the last read. A lap clock charges each interval of a call to one stage: the
+// glue's own laps (lap), the engine's phase marks (mark: 0 the graph is ready, 1 the energies are) and the end of the
+// engine's work (engine_done). The halo callbacks add their time to comm by direction; it is taken out of the forward
+// and backward passes it ran in. Off (the default), nothing is timed and the engines get no hook.
+struct TmStageTiming {
+  using clk = std::chrono::steady_clock;
+  enum Stage { Graph, H2D, Forward, Backward, D2H, CommFwd, CommRev, NStages };
+  bool on = false, hooked = false;  // hooked: the engine has the phase hook (tm_stage_hook)
+  double ms[NStages] = {};
+  int64_t calls = 0;
+  // the current call
+  clk::time_point last;
+  int phase = 2;  // -1 before the graph mark, 0 forward, 1 backward, 2 the engine is done
+  double comm[2] = {0.0, 0.0};
+  double since() {
+    const auto t = clk::now();
+    const double d = std::chrono::duration<double, std::milli>(t - last).count();
+    last = t;
+    return d;
+  }
+  void begin() {
+    if (!on) return;
+    last = clk::now();
+    phase = -1;
+    comm[0] = comm[1] = 0.0;
+  }
+  void lap(Stage s) {
+    if (on) ms[s] += since();
+  }
+  void mark(int p) {  // the engine's phase hook
+    if (!on || phase == 2) return;
+    if (p == 0) {
+      ms[Graph] += since();
+    } else {
+      ms[Forward] += since() - comm[0];
+      ms[CommFwd] += comm[0];
+      comm[0] = 0.0;
+    }
+    phase = p;
+  }
+  void engine_done() {  // everything since the last mark: backward, or the whole pass of an engine without marks
+    if (!on || phase == 2) return;
+    ms[phase == 1 ? Backward : Forward] += since() - comm[0] - comm[1];
+    ms[CommFwd] += comm[0];
+    ms[CommRev] += comm[1];
+    comm[0] = comm[1] = 0.0;
+    phase = 2;
+  }
+  void finish() {
+    if (!on) return;
+    engine_done();
+    ++calls;
+  }
+  void clear() {
+    std::fill(ms, ms + NStages, 0.0);
+    calls = 0;
+    phase = 2;
+  }
+};
+
+// The phase hook of an engine follows the record's switch (a compare per call while it is unchanged)
+template <class Eng>
+void tm_stage_hook(Eng& e, TmStageTiming& t) {
+  if (t.on == t.hooked) return;
+  if (t.on)
+    e.set_stage_hook([&t](int p) { t.mark(p); });
+  else
+    e.set_stage_hook(nullptr);
+  t.hooked = t.on;
+}
 
 // Per-state host data of a CPU engine and the halo of its current graph version.
 struct TmLammpsCpu {
@@ -41,6 +114,7 @@ struct TmLammpsCpu {
   // TM_LAMMPS_PROFILE=1 (#312): calls, graph builds and glue time since the first call
   int64_t n_calls = 0, n_builds = 0, n_local = 0, n_engine_rows = 0;
   double setup_ms = 0.0, outside_ms = 0.0;
+  TmStageTiming timing;  // compute turbomace/timing (#669); the state's record for every engine kind
 };
 
 // The halo spec of a new graph version: offsets, the number of image peers (rank -1, first), checks.
