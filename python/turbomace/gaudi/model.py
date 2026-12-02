@@ -25,6 +25,7 @@ import threading
 import numpy as np
 import torch
 
+from .._stress import stress_volume
 from ..program import Op, Program
 from ..reference.executor import ReferenceExecutor
 from . import d3 as gaudi_d3
@@ -2742,7 +2743,7 @@ class GaudiModel:
         from ..neighbors import build_graph
 
         g, cells, pbcs = build_graph(atoms_list, self.r_max, self.species_of)
-        return self._compute_built(atoms_list, g, cells, pbcs, forces, stress, node_energy, single, disp)
+        return self._compute_built(atoms_list, g, cells, pbcs, forces, stress, node_energy, single, disp=disp)
 
     def compute_pipelined(self, batches, **kwargs):
         """Evaluate a sequence of batches (each an ``ase.Atoms`` or a list of them, as for :meth:`compute`)
@@ -3256,17 +3257,24 @@ class GaudiModel:
             self._join_dispersion(job, out["energy"], out.get("forces"), out.get("dE_dstrain"), out.get("node_energy"))
         return out
 
-    def _compute_built(self, atoms_list, g, cells, pbcs, forces, stress, node_energy, single, disp=None):
+    def _compute_built(self, atoms_list, g, cells, pbcs, forces, stress, node_energy, single, features=None,
+                       atom_virial=False, disp=None):
         """Evaluate a prebuilt graph (``turbomace.model.Graph``: input atom order, any edge order,
-        Cartesian shifts; e.g. from the ASE calculator's skin list) like :meth:`compute`."""
+        Cartesian shifts; e.g. from the ASE calculator's skin list) like :meth:`compute`. ``features``: those of
+        ``atoms_list`` when the caller has read them already (the ASE calculator, as for ``TurboMACE``)."""
+        if atom_virial:  # the ASE calculator asks only when _check_atom_virial exists (#477)
+            raise NotImplementedError("per-atom virials are not available on the Gaudi backend")
         return self._retry_oom(lambda: self._compute_built_once(atoms_list, g, cells, pbcs, forces, stress,
-                                                                node_energy, single, disp))
+                                                                node_energy, single, disp, features))
 
-    def _compute_built_once(self, atoms_list, g, cells, pbcs, forces, stress, node_energy, single, disp=None):
+    def _compute_built_once(self, atoms_list, g, cells, pbcs, forces, stress, node_energy, single, disp=None,
+                            features=None):
         if self.node_inputs:  # the ASE calculator's path: charge and spin from atoms.info, as compute() reads them
             from ..embedding import features_from_atoms
 
-            self.set_features(None, len(atoms_list), features_from_atoms(self.program, atoms_list))
+            if features is None:
+                features = features_from_atoms(self.program, atoms_list)
+            self.set_features(None, len(atoms_list), features)
         batch = len(cells) > 1
         perm, sp, up = self._graph_edges_host(g.positions, g.species, g.sender, g.receiver, g.shifts,
                                               version=-1 if batch else int(getattr(g, "version", -1)),
@@ -3317,8 +3325,8 @@ class GaudiModel:
         if stress:
             st = np.zeros((B, 3, 3))
             for s_, (cell, pbc) in enumerate(zip(cells, pbcs)):
-                vol = abs(np.linalg.det(cell))
-                if np.all(pbc) and vol > 1e-10:
+                vol = stress_volume(cell, pbc, self.is_polar)  # any cell with a positive volume, as the engines (#552)
+                if vol:
                     st[s_] = m[s_] / vol
             out["stress"] = st
         if single:

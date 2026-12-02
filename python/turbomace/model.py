@@ -2287,7 +2287,8 @@ def resolve_potential(model, frontend: str, needs=(), **load_options):
     ValueError
         If a load option conflicts with a loaded model (:func:`as_model`) or is given with another potential.
     """
-    if isinstance(model, (TurboMACE, Program, str, os.PathLike)):
+    # a loaded Gaudi2 model (turbomace.gaudi.GaudiModel, device "hpu") is checked by as_model as a TurboMACE model is
+    if isinstance(model, (TurboMACE, Program, str, os.PathLike)) or getattr(model, "device", None) == "hpu":
         return as_model(model, **load_options)
     if any(all(hasattr(model, name) for name in _all_of(need)) for need in needs):
         given = sorted(k for k, v in load_options.items() if v is not None)

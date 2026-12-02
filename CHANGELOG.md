@@ -2,6 +2,11 @@
 
 Unreleased updates:
 
+- Gaudi2 after the 2 December merge of `main` (#151): `TurboMACECalculator` takes a loaded `GaudiModel` again
+  (`resolve_potential`, #475, now accepts it as `as_model` does; 17 Gaudi tests raised `TypeError`), and
+  `GaudiModel._compute_built` takes the `features` the calculator passes. Gaudi stresses follow #552: any cell with a
+  positive volume has one (a molecule in a box), as on the engines; `MultiHPU.compute` stresses of such structures
+  differed from the CPU engine by up to 1.3e-4.
 - MACELES models (#544) under `domains=` (CUDA, fully periodic structures): the latent Ewald op sums the structure
   factors of each rank's own atoms, and they are all-reduced over the ranks as for the polar models (#427). Two ranks
   match one GPU to fp64 rounding in energy, forces and stress.
