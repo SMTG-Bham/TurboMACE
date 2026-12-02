@@ -81,12 +81,14 @@ FEATURES = (
            for b in ("cuda", "hip", "metal")})),
     dict(id="maceles", group="model", label="MACELES models (latent Ewald long-range energy, monopole charges)", cells=dict(
         cpu=_c("yes", "native `lr_les` op (direct k-sum, erf pair sum for open structures): `compute`, the ASE calculator "
-                      "(`charges`), MD and relaxation; slabs raise; torch-sim, PIMD, committees, domains and LAMMPS "
-                      "not yet (#544)"),
-        cuda=_c("yes", "as on the CPU (#544)"),
-        **{b: _c("no", "`NotImplementedError` at load: the latent Ewald op has no kernels on this backend yet (#544)",
-                 _src(_M, "MACELES models (#544) run on the CPU and CUDA engines so far"))
-           for b in ("hip", "metal")})),
+                      "(`charges`), MD, relaxation, torch-sim, path-integral MD, committees and LAMMPS (CUDA on any "
+                      "number of ranks in a periodic box; the CPU and open boxes on one rank; not `turbomace/kk`); "
+                      "slabs raise (#544)"),
+        cuda=_c("yes", "as on the CPU, and `domains=` (the structure factors all-reduced over the ranks, #544)"),
+        hip=_c("no", "`NotImplementedError` at load: the latent Ewald op has no HIP kernels yet (#544)",
+               _src(_M, "Ewald op has no HIP kernels yet")),
+        metal=_c("partial", "the `lr_les` op on the host in fp64, as the polar ops; the pinned kernel rows only "
+                            "(macOS CI); the drivers and LAMMPS as for the polar models, not run on a Mac (#544)"))),
     dict(id="sum_model", group="model", label="Sum of independent potentials (compute, MD, relaxation)", cells=dict(
         cpu=_c("yes"), cuda=_c("yes", "single device"),
         hip=_c("no", "CPU and CUDA only", _src("python/turbomace/composition.py", "SumModel supports CPU and CUDA")),
@@ -235,15 +237,17 @@ FEATURES = (
                                                     "the HIP backend does not support TorchSimModel yet")),
         metal=_c("yes", "`mps` tensors in fp32; the neighbour list is built on the host"))),
     dict(id="lammps", group="frontends", label="LAMMPS `pair_style turbomace`", cells=dict(
-        cpu=_c("yes", "polar models on one rank, with `charge`, `spin` and `efield` keywords (#554)"),
+        cpu=_c("yes", "polar models on one rank, with `charge`, `spin` and `efield` keywords (#554); MACELES models on "
+                      "one rank (#544)"),
         cuda=_c("yes", "also KOKKOS; polar models with `pair_style turbomace` with `charge`, `spin` and `efield` "
                        "keywords: fully periodic boxes on any number of ranks (#429), open and slab boxes on one "
-                       "rank (#554)"),
+                       "rank (#554); MACELES models in periodic boxes on any number of ranks, open boxes on one "
+                       "rank, not with KOKKOS (#544)"),
         hip=_c("no", "`device` takes cuda, metal, cpu or auto",
                _src("lammps/pair_turbomace.cpp", "device must be cuda, metal, cpu or auto")),
         metal=_c("partial", "fp32; any number of MPI ranks, the layer features exchanged through host memory (#513); "
                          "polar models as on the CPU (#554; tested on an M1 Max in periodic, slab and open boxes, "
-                         "with and without a field)"))),
+                         "with and without a field); MACELES models as the polar models, not run on a Mac (#544)"))),
     dict(id="lammps_inputs", group="frontends",
          label="LAMMPS with per-atom virials, dispersion or per-atom input features", cells=dict(
              cpu=_c("partial", "per-atom virials (`compute stress/atom`) work; per-atom input features raise (fix a "
@@ -259,7 +263,8 @@ FEATURES = (
     # ---- several devices
     dict(id="domains", group="scale", label="Domain decomposition (`domains=`)", cells=dict(
         cpu=_c("no", "`ValueError`: needs CUDA", ("probe", "domains_need_cuda")),
-        cuda=_c("yes", "fully periodic structures"),
+        cuda=_c("yes", "fully periodic structures; polar (#427) and MACELES (#544) models with their long-range sums "
+                       "all-reduced over the ranks"),
         hip=_c("no", "`NotImplementedError`", _src("python/turbomace/domain_decomposition/driver.py",
                                                     "HIP domain decomposition and halo exchange are not implemented")),
         metal=_c("no", "`ValueError`: needs CUDA", ("probe", "domains_need_cuda")))),

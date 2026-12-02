@@ -560,3 +560,250 @@ def test_native_trained_maceles_off(device):
                      ("node_energy", 1e-10), ("les_node_energy", 1e-10)):
         _close(res[key], ref[key], tol, key)
     _close(res["stress"][1], ref["stress"][1], 1e-10, "stress")
+
+
+# --------------------------------------------------------------------------- drivers: torch-sim, committees, PIMD (#544)
+
+
+def _kcount(cell, dl):
+    """Reciprocal vectors 0 < |k| <= 2 pi / dl of a cell (rows a, b, c): the count the latent Ewald op sums."""
+    kc = 2 * np.pi / dl
+    recip = 2 * np.pi * np.linalg.inv(np.asarray(cell, dtype=float)).T
+    n = [int(np.floor(kc * np.linalg.norm(a) / (2 * np.pi))) for a in np.asarray(cell, dtype=float)]
+    grid = np.stack(np.meshgrid(*[np.arange(-m, m + 1) for m in n], indexing="ij"), -1).reshape(-1, 3)
+    k2 = ((grid @ recip) ** 2).sum(-1)
+    return int(((k2 > 0) & (k2 <= kc * kc * (1 + 1e-12))).sum())
+
+
+def _kscales(cell, dl):
+    """The cell scales closest to 1 above and below it (within 3%, inside a 1 A skin's strain bound) at which the
+    reciprocal-vector count differs from the unscaled cell's and from each other's."""
+    cell = np.asarray(cell, dtype=float)
+    n0 = _kcount(cell, dl)
+    up = next(s for s in np.linspace(1.001, 1.03, 59) if _kcount(cell * s, dl) != n0)
+    down = next(s for s in np.linspace(0.999, 0.97, 59) if _kcount(cell * s, dl) not in (n0, _kcount(cell * up, dl)))
+    return float(up), float(down)
+
+
+@pytest.fixture(scope="module")
+def les_program():
+    if oracle_skip():
+        pytest.skip(oracle_skip())
+    return export_model(_model(seed=3))
+
+
+def _open_molecule():
+    mol = sample_structures()[2].copy()
+    mol.pbc = False
+    mol.center(vacuum=6.0)
+    return mol
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_native_torchsim_matches_compute(les_program, device):
+    """TorchSimModel passes the cells and periodic flags: energy, forces, stress, latent charges and the long-range
+    energy equal compute() (periodic batch, open molecule); a cell that changes without a neighbour-list rebuild (other
+    reciprocal-vector counts, the same graph version) is evaluated afresh, not replayed from a stale CUDA graph."""
+    torch_sim = pytest.importorskip("torch_sim")
+    from turbomace import load
+    from turbomace.torchsim import TorchSimModel
+
+    tm = load(les_program, radial="exact", device=_device(device))
+    dev = torch.device(device)
+    model = TorchSimModel(tm, per_atom_energies=True)
+    periodic = [a for a in sample_structures() if all(a.pbc)]
+    for atoms_list in (periodic, [_open_molecule()]):
+        ref = tm.compute(atoms_list, node_energy=True)
+        out = model(torch_sim.io.atoms_to_state(atoms_list, device=dev, dtype=torch.float64))
+        _close(out["energy"].cpu(), ref["energy"], 1e-10, "energy")
+        _close(out["forces"].cpu(), ref["forces"], 1e-9, "forces")
+        _close(out["latent_charges"].cpu(), ref["latent_charges"], 1e-10, "latent_charges")
+        _close(out["les_energy"].cpu(), ref["les_energy"], 1e-10, "les_energy")
+        _close(out["les_node_energy"].cpu(), ref["les_node_energy"], 1e-10, "les_node_energy")
+        _close(out["energies"].cpu(), ref["node_energy"], 1e-10, "energies")
+        if all(atoms_list[0].pbc):
+            _close(out["stress"].cpu(), ref["stress"], 1e-10, "stress")
+        assert np.all(np.abs(ref["les_energy"]) > 1e-3), "the long-range energy must matter in this test"
+    dl = les_program.meta["les"]["dl"]
+    base = periodic[0]
+    model = TorchSimModel(tm, skin=1.0)
+    counts, versions = [], []
+    up, down = _kscales(base.cell.array, dl)
+    for scale in (1.0, up, down, 1.0):
+        a = base.copy()
+        a.set_cell(base.cell.array * scale, scale_atoms=True)
+        out = model(torch_sim.io.atoms_to_state([a], device=dev, dtype=torch.float64))
+        ref = tm.compute([a])
+        counts.append(_kcount(a.cell.array, dl))
+        versions.append(model._cache["version"])
+        _close(out["energy"].cpu(), ref["energy"], 1e-10, f"energy at cell scale {scale}")
+        _close(out["forces"].cpu(), ref["forces"], 1e-9, f"forces at cell scale {scale}")
+        _close(out["stress"].cpu(), ref["stress"], 1e-10, f"stress at cell scale {scale}")
+    assert len(set(versions)) == 1, "the cell changes must not rebuild the neighbour list in this test"
+    assert len(set(counts)) == 3, f"the reciprocal-vector count must change with the cell, got {counts}"
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_native_committee_of_maceles_models(device):
+    """A Committee of MACELES models: the means, members and variances equal separate compute() calls, also for the
+    latent charges and the long-range energy; with a plain member those are left out; its ASE calculator returns the
+    mean latent charges; MD runs on the mean."""
+    if oracle_skip():
+        pytest.skip(oracle_skip())
+    from support.helpers import make_model
+
+    from turbomace import Committee, load
+    from turbomace.committee import CommitteeCalculator
+    from turbomace.md import MD, NVE
+
+    dev = _device(device)
+    members = [load(export_model(_model(seed=s)), radial="exact", device=dev) for s in (3, 5)]
+    structures = sample_structures()
+    committee = Committee(members)
+    out = committee.compute(structures, node_energy=True)
+    sep = [m.compute(structures, node_energy=True) for m in members]
+    for key in ("energy", "forces", "stress", "node_energy", "latent_charges", "les_energy", "les_node_energy"):
+        comm = np.stack([np.asarray(r[key]) for r in sep])
+        _close(out[key + "_comm"], comm, 1e-10, key + "_comm")
+        _close(out[key], comm.mean(0), 1e-10, key)
+        _close(out[key + "_var"], comm.var(0), 1e-10, key + "_var")
+    single = committee.compute(structures[0])
+    assert isinstance(single["les_energy"], float) and isinstance(single["energy"], float)
+
+    plain = load(export_model(make_model(zs=(1, 6, 8))), radial="exact", device=dev)
+    mixed = Committee([members[0], plain]).compute(structures)
+    assert not any(k.startswith(("latent_charges", "les_")) for k in mixed)
+    _close(mixed["energy"], (sep[0]["energy"] + plain.compute(structures)["energy"]) / 2, 1e-10, "mixed energy")
+
+    a = structures[0].copy()
+    a.calc = CommitteeCalculator(committee)
+    _close(a.get_charges(), out["latent_charges"][:len(a)], 1e-10, "ASE charges")
+    _close(a.get_potential_energy(), out["energy"][0], 1e-10, "ASE energy")
+
+    res = MD(committee, ensemble=NVE(), log_interval=1, timestep=0.1).run(structures, temperature=50.0, steps=3)
+    for r, e in zip(res, out["energy"]):
+        assert not r.failed
+        assert abs(r.log["energy"][0] - e) <= 1e-9 * max(1.0, abs(e))
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_native_pimd_beads_are_independent_maceles_systems(les_program, device):
+    """Each bead of each walker is its own MACELES system: the bead energies and forces equal compute() on the bead's
+    positions (a periodic crystal and an open molecule), also in microbatches and, with variable cells, after the
+    cells change without a neighbour-list rebuild."""
+    from support.pimd_helpers import state_from
+
+    from turbomace import load
+    from turbomace.pimd.forces import BeadForces, bead_inputs
+
+    tm = load(les_program, radial="exact", device=_device(device))
+    cpu = load(les_program, radial="exact")  # its own engine: compute() would replace the adapter's owned graph
+    items = [sample_structures()[0], _open_molecule()]
+    st = state_from(items, 3, device=device)
+    rng = np.random.default_rng(7)
+    st.q += torch.as_tensor(rng.normal(scale=0.02, size=st.q.shape), device=st.q.device)
+
+    def check(adapter, state, what):
+        energy, forces, _ = adapter(state)
+        for s in range(state.P):
+            for w, ref in enumerate(items):
+                sl = slice(state.offsets[w], state.offsets[w + 1])
+                a = ref.copy()
+                a.positions = state.q[s, sl].cpu().numpy()
+                a.set_cell(state.cells[w].cpu().numpy())
+                r = cpu.compute([a])
+                _close(energy[s, w].cpu(), r["energy"][0], 1e-10, f"{what} energy bead {s} walker {w}")
+                _close(forces[s, sl].cpu(), r["forces"], 1e-9, f"{what} forces bead {s} walker {w}")
+
+    for budget in (None, len(items[0])):
+        check(BeadForces(tm, st, max_atoms=budget, **bead_inputs(tm, items)), st, f"budget {budget}")
+    adapter = BeadForces(tm, st, fixed_cell=False, **bead_inputs(tm, items))
+    adapter(st)
+    version = adapter.parts[0]["graph"]["version"]
+    dl = les_program.meta["les"]["dl"]
+    cell0, q0 = st.cells.clone(), st.q.clone()
+    counts = [_kcount(cell0[0].cpu().numpy(), dl)]
+    for scale in _kscales(cell0[0].cpu().numpy(), dl):
+        cells = cell0.clone()
+        cells[0] = cell0[0] * scale
+        st.cells.copy_(cells)
+        st.q.copy_(q0)
+        st.q[:, :len(items[0])] *= scale
+        counts.append(_kcount(cells[0].cpu().numpy(), dl))
+        adapter.set_cells(st.cells)
+        check(adapter, st, f"cell scale {scale}")
+        assert adapter.parts[0]["graph"]["version"] == version, "no neighbour-list rebuild in this test"
+    assert len(set(counts)) == 3, counts
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_native_pimd_runs_maceles(les_program, device):
+    """Path-integral MD of a MACELES model: a short run (crystal and molecule, P = 4), its first potential energy the
+    mean bead energy; on CUDA the same trajectory as the CPU engine."""
+    from turbomace import load
+    from turbomace.pimd import pimd
+
+    items = [sample_structures()[0], _open_molecule()]
+    kw = dict(beads=4, temperature=100.0, timestep=0.1, steps=6, seed=1, log_interval=1, init="classical",
+              thermostat=None)
+    cpu = pimd([a.copy() for a in items], load(les_program, radial="exact"), **kw)
+    for r, at in zip(cpu, items):
+        assert not r.failed and np.isfinite(r.beads).all()
+        e = float(load(les_program, radial="exact").compute([at])["energy"][0])
+        assert abs(r.log["potential"][0] - e) <= 1e-9 * max(1.0, abs(e))
+    if device == "cuda":
+        gpu = pimd([a.copy() for a in items], load(les_program, radial="exact", device=_device(device)), **kw)
+        for a, b in zip(cpu, gpu):
+            np.testing.assert_allclose(b.beads, a.beads, rtol=0, atol=1e-8)
+            scale = max(1.0, float(np.abs(a.log["potential"]).max()))
+            np.testing.assert_allclose(b.log["potential"], a.log["potential"], rtol=0, atol=1e-9 * scale)
+
+# ------------------------------------------------------------------------- Metal: the op on the host in fp64 (#544)
+
+
+@pytest.mark.metal
+@pytest.mark.parametrize("row", ROWS, ids=[r["name"] for r in ROWS])
+def test_native_metal_kernel_rows(row):
+    """The Metal engine runs lr_les on the host in float64, as the polar ops (fixed charges, no les needed): the pinned
+    energies and derivatives within the float32 rounding of the charges and per-atom energies the GPU holds."""
+    from support.devices import skip_unless_metal
+
+    from turbomace import load
+
+    skip_unless_metal()
+    program, atoms = _row_program(row)
+    tm = load(program, radial="exact", device="metal", precision="fp32")
+    res = tm.compute([atoms], node_energy=True)
+    assert float(res["energy"]) == pytest.approx(row["energy"], rel=1e-6, abs=1e-6)
+    _close(-res["forces"], row["grad_positions"], 1e-6, "forces")
+    if bool(np.any(row["cell"])):
+        vol = abs(np.linalg.det(np.asarray(row["cell"], dtype=float)))
+        _close(res["stress"] * vol, np.asarray(row["grad_strain"]), 1e-6, "strain derivative")
+    _close(res["latent_charges"], row["q"], 1e-7, "latent_charges")
+    _close(res["les_node_energy"], compute_atoms(program, [atoms], node_energy=True)["les_node_energy"], 1e-6,
+           "les_node_energy")
+
+
+@needs_oracle
+@pytest.mark.metal
+def test_native_metal_matches_reference():
+    """A synthetic MACELES on the Metal engine (fp32) against the reference evaluation, to the fp32 gates of the CPU and
+    CUDA engines."""
+    from support.devices import skip_unless_metal
+
+    from turbomace import load
+
+    skip_unless_metal()
+    model = _model(les_arguments={"use_atomwise": False, "sigma": 1.4, "dl": 1.7, "output_scale": 0.2})
+    program = export_model(model)
+    tm = load(program, radial="exact", device="metal", precision="fp32")
+    structures = sample_structures()
+    for atoms_list in [[a] for a in structures] + [structures]:
+        ref = compute_atoms(program, atoms_list, node_energy=True)
+        res = tm.compute(atoms_list, node_energy=True)
+        _close(res["energy"], ref["energy"], 1e-5 * max(len(a) for a in atoms_list), "energy")
+        _close(res["forces"], ref["forces"], 1e-4, "forces")
+        periodic = [i for i, a in enumerate(atoms_list) if all(a.pbc)]
+        _close(res["stress"][periodic], ref["stress"][periodic], 1e-5, "stress")
+        _close(res["latent_charges"], ref["latent_charges"], 1e-5, "latent_charges")
+        _close(res["les_energy"], ref["les_energy"], 1e-4, "les_energy")

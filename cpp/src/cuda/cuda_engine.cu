@@ -608,6 +608,78 @@ __global__ void k_fill(int64_t n, fp v, fp* y) {
   if (i < n) y[i] = v;
 }
 
+// ---------------------------------------------------------------- alchemical weights (#546)
+// the caller-order weights in internal order (wn[j] = uwn[node_perm[j]], we[e] = uwe[edge_perm[e]]); dE/dw_e zeroed
+__global__ void k_alch_gather(int64_t N, int64_t E, const int64_t* __restrict__ node_perm,
+                              const int32_t* __restrict__ edge_perm, const double* __restrict__ uwn,
+                              const double* __restrict__ uwe, double* wn, double* we, double* ge) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i < N) wn[i] = uwn[node_perm[i]];
+  if (i < E) {
+    we[i] = uwe[edge_perm[i]];
+    ge[i] = 0;
+  }
+}
+// every conv message is linear in one harmonic: weighting an edge's Y weights its messages (as the CPU engine)
+__global__ void k_alch_scale_y(int64_t n, int nY, const double* __restrict__ we, fp* Y) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i < n) Y[i] *= fp(we[i / nY]);
+}
+// the weighted node energies w_j E_j (summed per system by k_sys_energy)
+__global__ void k_alch_energy(int64_t N, const double* __restrict__ wn, const double* __restrict__ e, double* o) {
+  const int64_t j = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (j < N) o[j] = wn[j] * e[j];
+}
+// the energy gradient's seed: dE/dE_j is the node's weight
+__global__ void k_alch_seed(int64_t N, const double* __restrict__ wn, fp* g) {
+  const int64_t j = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (j < N) g[j] = fp(wn[j]);
+}
+// k_dvec with the edge weights: gY is dE/d(w Y), so the angular part of dE/dvec is w gY . dY/dvec, and
+// dE/dw_e += gY . Y (the unweighted harmonics, float64)
+__device__ __forceinline__ void sph_dvec_alch(int L, int nY, const double u[3], double inv_r, const fp* __restrict__ gY,
+                                              double w, double out[3], double& ga) {
+  sph_fixed_L(L, [&](auto lc) {
+    constexpr int LL = decltype(lc)::value, NY = (LL + 1) * (LL + 1);
+    double Yb[NY], G[3 * NY];
+    sph::eval_grad<double>(LL, u[0], u[1], u[2], inv_r, Yb, G);
+#pragma unroll
+    for (int k = 0; k < NY; ++k)
+      if (k < nY) {
+        const double gy = gY[k], a = w * gy;
+        ga += gy * Yb[k];
+        out[0] += a * G[3 * k];
+        out[1] += a * G[3 * k + 1];
+        out[2] += a * G[3 * k + 2];
+      }
+  });
+}
+__global__ void k_dvec_alch(int64_t E, const double* __restrict__ vec, const double* __restrict__ r,
+                            const fp* __restrict__ gY, const fp* __restrict__ gr, double* gvec, int L, int nY, int yzx,
+                            const double* __restrict__ we, double* ge) {
+  const int64_t e = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (e >= E) return;
+  double out[3] = {0, 0, 0};
+  if (r[e] > 0) {
+    double u[3];
+    edge_unit(vec, r, e, u);
+    double ga = 0;
+    if (yzx) {  // harmonics of (y, z, x) (PolarMACE), their gradient mapped back to (x, y, z)
+      const double up[3] = {u[1], u[2], u[0]};
+      double o[3] = {0, 0, 0};
+      sph_dvec_alch(L, nY, up, 1.0 / r[e], gY + e * nY, we[e], o, ga);
+      out[1] += o[0];
+      out[2] += o[1];
+      out[0] += o[2];
+    } else {
+      sph_dvec_alch(L, nY, u, 1.0 / r[e], gY + e * nY, we[e], out, ga);
+    }
+    ge[e] += ga;
+    for (int k = 0; k < 3; ++k) out[k] += gr[e] * u[k];
+  }
+  for (int k = 0; k < 3; ++k) gvec[3 * e + k] = out[k];
+}
+
 // ============================================================================ ops
 std::unique_ptr<COp> make_cuda_op(const std::string& kind, const Params& p) {
   if (auto op = make_cuda_node_op(kind, p)) return op;
@@ -914,6 +986,45 @@ template <class Impl> void CudaEngineT<Impl>::set_sh_frame(bool yzx) {
   impl->sh_yzx = yzx;
   impl->stale_graph();
 }
+template <class Impl> void CudaEngineT<Impl>::set_alchemical_weights(const double* node_w, int64_t n_nodes,
+                                                                     const double* edge_w, int64_t n_edges) {
+  auto& E = *impl;
+  E.alch_grad_ready = false;
+  if (n_nodes < 0 || n_edges < 0) throw std::invalid_argument("alchemical weights: negative sizes");
+  CK(cudaSetDevice(E.device));
+  if (n_nodes == 0 && n_edges == 0) {  // clear (the buffers are freed: cudaFree waits for the device)
+    E.alch_on = false;
+    E.alch_N = E.alch_E = 0;
+    for (auto* b : {&E.alch_uwn, &E.alch_uwe, &E.alch_wn, &E.alch_we, &E.alch_ge, &E.alch_en}) *b = DBuf<double>();
+    return;
+  }
+  for (int64_t i = 0; i < n_nodes; ++i)
+    if (!std::isfinite(node_w[i])) throw std::invalid_argument("alchemical weights must be finite");
+  for (int64_t i = 0; i < n_edges; ++i)
+    if (!std::isfinite(edge_w[i])) throw std::invalid_argument("alchemical weights must be finite");
+  // (synchronous copies: the previous call may still read these buffers on its stream, so wait for the device first)
+  CK(cudaDeviceSynchronize());
+  E.alch_uwn.upload(node_w, size_t(n_nodes));
+  E.alch_uwe.upload(edge_w, size_t(n_edges));
+  E.alch_N = n_nodes;
+  E.alch_E = n_edges;
+  E.alch_on = true;
+}
+template <class Impl> bool CudaEngineT<Impl>::alchemical() const { return impl->alch_on; }
+template <class Impl> void CudaEngineT<Impl>::alchemical_edge_grad(double* out, int64_t n_edges) const {
+  const auto& E = *impl;
+  if (!E.alch_on || !E.alch_grad_ready)
+    throw std::runtime_error("no alchemical edge gradient: the last call had no alchemical weights or no backward pass");
+  if (n_edges != E.g.E) throw std::invalid_argument("alchemical_edge_grad: out needs one entry per edge of the last call");
+  if (!n_edges) return;
+  CK(cudaSetDevice(E.device));
+  CK(cudaStreamSynchronize(E.stream));
+  std::vector<double> ge(static_cast<size_t>(n_edges));
+  std::vector<int32_t> perm(static_cast<size_t>(n_edges));
+  CK(cudaMemcpy(ge.data(), E.alch_ge.p, size_t(n_edges) * sizeof(double), cudaMemcpyDeviceToHost));
+  CK(cudaMemcpy(perm.data(), E.g.edge_perm.p, size_t(n_edges) * sizeof(int32_t), cudaMemcpyDeviceToHost));
+  for (int64_t e = 0; e < n_edges; ++e) out[perm[size_t(e)]] = ge[size_t(e)];
+}
 template <class Impl> bool CudaEngineT<Impl>::long_range() const { return impl->lr; }
 template <class Impl> void CudaEngineT<Impl>::add_output(int value_id) {
   impl->require_usable();
@@ -1204,6 +1315,8 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
     }
   } ready{E};
   try {
+  E.alch = false;  // this call's alchemical flag (#546), set below once the graph is known
+  E.alch_grad_ready = false;
   CK(cudaSetDevice(E.device));
   E.stream = user;
   CB(cublasSetStream(E.blas, E.stream));
@@ -1442,6 +1555,19 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
   }
   if (g.internal_shifts && Ne && !E.image_cells)
     throw std::invalid_argument("a graph prepared with image shifts needs the cells of every call (#32)");
+  if (E.alch_on) {  // alchemical weights (#546): the untiled plan of a graph from the caller's edge arrays
+    if (E.alch_N != N || E.alch_E != Ne)
+      throw std::invalid_argument("alchemical weights: one node weight per atom and one edge weight per edge needed");
+    if (E.halo.on || E.lr || E.atom_vir_out || E.split_rows(N))
+      throw std::invalid_argument("alchemical weights do not run with a domain halo, owned rows, long-range ops or "
+                                  "per-atom virials");
+    if (E.tile_rows > 0 && E.tile_rows < N)
+      throw std::invalid_argument("alchemical weights run untiled: set tile_rows to 0");
+    if (Ne && (!g.edge_perm.p || g.internal_shifts || g.counts_only))
+      throw std::invalid_argument("alchemical weights need a graph built from the caller's edge arrays (not "
+                                  "prepare_graph or prepare_graph_counts)");
+    E.alch = true;
+  }
   E.full_view();
   if (!E.prepared) {
     prof_mark("compute: prepare ops begin");
@@ -1480,7 +1606,8 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
     E.est_S = S;
     E.hk_plan = false;  // the choices below estimate plans without the host keep (choose_hkeep decides it last)
     int64_t rows = E.tile_rows;  // fixed by the user, or chosen when the untiled plan does not fit (#27)
-    const bool chooser_rows = rows == 0 && E.auto_tile;
+    const bool chooser_rows = rows == 0 && E.auto_tile && !E.alch;  // (alchemical weights: untiled, #546)
+    if (E.alch) rows = 0;
     if (chooser_rows) rows = E.choose_tile_rows(N, Ne, grads);  // (also decides the host offload)
     // checkpointing replays only pure ops (the polar geometry is cached per call), receiver tiles leave the layers that
     // hold a polar op whole (they are not row-local), and over domains the polar sums are all-reduced over the ranks
@@ -1503,7 +1630,7 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
     // untiled and the plan does not fit (tiling off, or the user's tile rows 0): checkpoint this call (W1; polar
     // models too since #427)
     // (when the tile chooser picked untiled, the same estimate already found that it fits)
-    const bool chooser_ran = E.tile_rows == 0 && E.auto_tile && !skip_ghosts;
+    const bool chooser_ran = E.tile_rows == 0 && E.auto_tile && !skip_ghosts && !E.alch;
     if (!E.checkpoint && !E.active_tile_rows && (E.ckpt_mode == 1 || !chooser_ran) &&
         E.choose_checkpoint(N, Ne, grads))
       E.checkpoint = true;
@@ -1610,6 +1737,14 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
     if (!E.regen_active && !g.sender.p && Ne)
       throw std::runtime_error("the graph's edges were dropped for regeneration (regen_edges) but this call's plan is "
                                "not fully tiled: prepare the graph again");
+  }
+  if (E.alch && (E.active_tile_rows || E.y_tiled || E.geo_tiled || E.energy_tiled))
+    throw std::runtime_error("alchemical weights: the plan is tiled (internal error)");
+  if (E.alch) {
+    E.alch_wn.ensure(size_t(std::max<int64_t>(N, 1)));
+    E.alch_en.ensure(size_t(std::max<int64_t>(N, 1)));
+    E.alch_we.ensure(size_t(std::max<int64_t>(Ne, 1)));
+    E.alch_ge.ensure(size_t(std::max<int64_t>(Ne, 1)));
   }
   if (E.atom_vir_out && E.lr)
     throw std::invalid_argument("per-atom virials (set_atom_virial_output) are not available for polar models: the "
@@ -1733,6 +1868,14 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
         g.sender.p, g.receiver.p, g.vec.p, g.r.p, E.y_tiled ? nullptr : E.values[0].data.p, E.sh_lmax, nY,
         E.geometry_error.p, int(E.sh_yzx));
   if (Ng) k_cvt<<<nblocks(Ng, 256), 256, 0, E.stream>>>(Ng, g.r.p, E.values[1].data.p);
+  if (E.alch) {  // alchemical weights (#546) in internal order; the edge weights scale the harmonics
+    if (N || Ne)
+      k_alch_gather<<<nblocks(std::max(N, Ne), 256), 256, 0, E.stream>>>(N, Ne, g.node_perm.p, g.edge_perm.p,
+                                                                       E.alch_uwn.p, E.alch_uwe.p, E.alch_wn.p,
+                                                                       E.alch_we.p, E.alch_ge.p);
+    if (Ne && nY)
+      k_alch_scale_y<<<nblocks(Ne * nY, 256), 256, 0, E.stream>>>(Ne * nY, nY, E.alch_we.p, E.values[0].data.p);
+  }
   if (E.lr) lr_begin(E, (const double*)pos_p);  // positions of the long-range ops, internal order
   prof.end();
   {  // host keep (W2): copies only outside stream capture (a captured graph replays every tile instead)
@@ -1834,8 +1977,12 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
     CK(cudaMemsetAsync(E.final_node_energy.p + na, 0, sizeof(double) * size_t(N - na), E.stream));
   // TM_TAIL_FOLD (#502): with a backward pass the energies are summed by its first zeroing launch (below)
   static const bool tail_fold = env_on("TM_TAIL_FOLD");
-  const bool fold_e = tail_fold && S && (need_forces || need_virial);
-  if (S && !fold_e)
+  const bool fold_e = tail_fold && S && (need_forces || need_virial) && !E.alch;
+  if (E.alch && S) {  // alchemical weights (#546): the energy is sum_j w_j E_j
+    if (N) k_alch_energy<<<nblocks(N, 256), 256, 0, E.stream>>>(N, E.alch_wn.p, node_e, E.alch_en.p);
+    k_sys_energy<<<unsigned(S), 256, 256 * sizeof(double), E.stream>>>(g.sys_node_ptr.p, g.sys_nodes.p,
+                                                                       E.alch_en.p, (double*)en_p);
+  } else if (S && !fold_e)
     k_sys_energy<<<unsigned(S), 256, 256 * sizeof(double), E.stream>>>(g.sys_node_ptr.p, g.sys_nodes.p,
                                                                        node_e, (double*)en_p);
   if (ne_p && N)
@@ -1902,10 +2049,13 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
     if (fo_p && N) CK(cudaMemsetAsync((void*)fo_p, 0, 3 * N * sizeof(double), E.stream));
     if (vi_p && S) CK(cudaMemsetAsync((void*)vi_p, 0, 9 * S * sizeof(double), E.stream));
     if (E.atom_vir_out && N) CK(cudaMemsetAsync(E.atom_vir_out, 0, 9 * N * sizeof(double), E.stream));
+    E.alch_grad_ready = E.alch;  // no edge reaches the energy: dE/dedge_w = 0 (zeroed by k_alch_gather)
     return;
   }
   if (E.lr) lr_backward_begin(E);
-  if (N && !E.energy_tiled && !seed_folded) {
+  if (N && E.alch)  // alchemical weights (#546): dE/dE_j is the node's weight
+    k_alch_seed<<<nblocks(N, 256), 256, 0, E.stream>>>(N, E.alch_wn.p, E.values[E.E_id].grad.p);
+  else if (N && !E.energy_tiled && !seed_folded) {
     if (E.halo.on)  // ghosts carry no energy (#38)
       k_fill_owned<<<nblocks(N, 256), 256, 0, E.stream>>>(N, 1.0, E.values[E.E_id].grad.p, E.halo.ghost.p);
     else
@@ -2165,9 +2315,14 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
     }
     return;
   }
-  if (Ne)
+  if (Ne && E.alch)  // alchemical weights (#546): dE/dvec through w Y, and dE/dw_e += gY . Y
+    k_dvec_alch<<<nblocks(Ne, 128), 128, 0, E.stream>>>(Ne, g.vec.p, g.r.p, E.values[0].grad.p, E.values[1].grad.p,
+                                                        E.g_vec.p, E.sh_lmax, nY, int(E.sh_yzx), E.alch_we.p,
+                                                        E.alch_ge.p);
+  else if (Ne)
     k_dvec<<<nblocks(Ne, 128), 128, 0, E.stream>>>(Ne, g.vec.p, g.r.p, E.y_tiled ? nullptr : E.values[0].grad.p,
                                                    E.values[1].grad.p, E.g_vec.p, E.sh_lmax, nY, int(E.sh_yzx));
+  E.alch_grad_ready = E.alch;
   if (E.atom_vir_out && N)  // per-atom virials (#429)
     k_atom_virial<<<nblocks(N, 128), 128, 0, E.stream>>>(N, g.row_ptr.p, g.send_ptr.p, g.send_edges32.p,
                                                          g.node_perm.p, g.vec.p, E.g_vec.p, E.atom_vir_out);
@@ -2246,8 +2401,9 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
     lr_prepare(E, (const double*)positions);
   }
   // (a system in mace-torch's box around an open structure has k-vectors that follow the positions: never a graph)
+  // (alchemical weights, #546: run directly; a captured graph of the unweighted pipeline stays valid for later calls)
   const bool graph_eligible = graphs_on && (E.inputs.empty() || input_graphs) && !prof.on && N > 0 &&
-                              !E.atom_vir_out && !(E.lr && lr_boxed(E));
+                              !E.atom_vir_out && !(E.lr && lr_boxed(E)) && !E.alch;
   // Lazy sender lists and per-tile receiver blocks read list sizes back to the host during backward.
   // Host-offload debug statistics do the same. Stream capture forbids those synchronizations, even when
   // TM_GRAPH=1; preserve the memory plan and execute these schedules directly. Stored lists, untiled

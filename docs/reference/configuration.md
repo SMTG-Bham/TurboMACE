@@ -241,6 +241,7 @@ Set these before starting Python (they are read once per process).
 | --- | --- |
 | `OMP_NUM_THREADS` | CPU threads (a model's `num_threads` overrides it for that model's engine calls, host neighbour search and host dispersion). |
 | `TM_ASE_CHECK=0` | ASE calculator: use ASE's own `check_state` comparison instead of the cheaper equivalent one (#505). For A/B. |
+| `TM_LES_MESH=n` | MACELES, CPU and CUDA (#544): fully periodic structures of at least `n` atoms (`1`: all) evaluate the latent Ewald k-space sum by smooth particle-mesh Ewald on the direct sum's k-sphere instead of the direct sum. Opt-in, not bit-identical: agrees with the direct sum to a tolerance set by `TM_LES_MESH_ORDER` (B-spline order, even, 4-12, default 10) and `TM_LES_MESH_OVERSAMPLE` (mesh points per cell vector over the sphere's span, 1-16, default 2); see {doc}`../guide/maceles`. Unset or `0`: the direct sum (default). Read when the model is loaded; invalid values raise. |
 | `TM_BLAS_SCOPE=0` | CPU: the rule before #314 for the BLAS library's own threads: `openblas_set_num_threads(1)` once for the whole process at the first OpenBLAS GEMM, nothing for other libraries and no notice. Default: see "Threads" above. For A/B. |
 | `TM_PROFILE=1` | Print the time of every operation to standard error (CPU, CUDA, Metal), and the stages of CPU dispersion. Disables CUDA graph replay. On the CPU it also turns on the engine's time record (`model.engine.profile()`, see {doc}`../performance`). |
 | `TM_DEBUG=1` | Print spline table sizes, kernel choices and memory details. |
