@@ -102,6 +102,9 @@ python examples/pimd/eco_water.py --piglet-xml water-6beads.xml --temperature 30
   --beads 6 --reference 64 --suzuki-chin --timestep 0.1 --out water-comparison.json
 ```
 
+Several fits can be given at once (`--piglet-xml 6t.xml 6k.xml 8k.xml`, with their bead counts in
+`--beads`): they share the reference and the Trotter, Eco and Suzuki–Chin runs, and fits at one bead count
+share the noise seed. A saved sweep resumes with more fits; each PIGLET run is keyed by the fit's SHA-256.
 The benchmark checks the bead count and physical temperature against the fit's
 mode count and thermal centroid covariance. It also checks the ensemble
 temperature if the XML declares one in kelvin. The PIGLET result includes the

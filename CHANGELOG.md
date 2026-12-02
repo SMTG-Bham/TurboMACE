@@ -2,6 +2,11 @@
 
 Unreleased updates:
 
+- `examples/pimd/eco_water.py --piglet-xml` takes several PIGLET fits (#135). They share the reference and the
+  Trotter, Eco and Suzuki–Chin runs, fits at one bead count share the noise seed, and each PIGLET run is keyed by
+  its fit's SHA-256 (checkpoints in `piglet-<P>-<sha[:12]>`). The fit is no longer a setting of the sweep, so a
+  sweep saved with one fit (`piglet_sha256`) resumes with more. `--assess` names the fit of each PIGLET row.
+  New test: `test_sweep_runs_several_piglet_fits_against_one_reference`.
 - Linux wheels build in the manylinux_2_28 image (#482). Its `openblas-devel` (AlmaLinux 8) installs `cblas.h` in
   `include/openblas/`, which FindBLAS does not report, so every CPython stopped at
   `blas.cpp: fatal error: cblas.h: No such file or directory`. CMake now looks there when the compiler cannot find

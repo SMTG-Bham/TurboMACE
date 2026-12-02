@@ -28,6 +28,7 @@ The walkers share one generated box and fixed seeds by default. ``--independent-
 ``--seed-base`` changes every case's seed and ``--discard-ps`` the equilibration discarded from each walker (#373).
 
     python examples/pimd/eco_water.py --beads 6 --reference 64 --timestep 0.1 --piglet-xml fit.xml
+    python examples/pimd/eco_water.py --beads 6 8 --reference 64 --timestep 0.1 --piglet-xml 6t.xml 6k.xml 8k.xml
     python examples/pimd/eco_water.py --suzuki-chin --out build/water_sc.json  # include Suzuki-Chin and TI
     python examples/pimd/eco_water.py --out build/eco_water.json           # hours on an A100 (fp64)
     python examples/pimd/eco_water.py --synthetic --molecules 4 --ps 0.05 --walkers 1 --beads 4 --reference 8
@@ -78,8 +79,11 @@ def assess_energies(report, tolerance, walker_sem=False):
             differences[name] = dict(mean=float(delta) if np.isfinite(delta) else None,
                                      sem=float(sem) if np.isfinite(sem) else None)
             bounds.append(abs(delta) + 2 * sem if known else np.inf)
-        return dict(scheme="trotter-ti" if ti else run["scheme"], beads=run["beads"], wall_s=run["wall_s"],
-                    difference_meV_per_molecule=differences, within_tolerance=bool(max(bounds) <= tolerance))
+        row = dict(scheme="trotter-ti" if ti else run["scheme"], beads=run["beads"], wall_s=run["wall_s"],
+                   difference_meV_per_molecule=differences, within_tolerance=bool(max(bounds) <= tolerance))
+        if "fit" in run and not ti:
+            row["fit"] = Path(run["fit"]["source"]).name
+        return row
 
     candidates = []
     for run in report["runs"]:
@@ -91,7 +95,7 @@ def assess_energies(report, tolerance, walker_sem=False):
     fastest = None
     if eligible and check is not None and check["within_tolerance"]:
         best = min(eligible, key=lambda row: row["wall_s"])
-        fastest = dict(scheme=best["scheme"], beads=best["beads"], wall_s=best["wall_s"])
+        fastest = {k: best[k] for k in ("scheme", "beads", "wall_s", "fit") if k in best}
     return dict(tolerance_meV_per_molecule=tolerance, sem="walker scatter" if walker_sem else "within walkers",
                 reference_beads=reference["beads"], reference_check=check, candidates=candidates,
                 fastest_measured=fastest)
@@ -111,7 +115,8 @@ def main():
     p.add_argument("--checkpoint-interval", type=int, default=0, help="save active trajectories every N steps (requires --out)")
     p.add_argument("--omega-max", type=float, default=4000.0, help="Eco's cutoff wavenumber (cm^-1)")
     p.add_argument("--suzuki-chin", action="store_true", help="also sample Suzuki-Chin and report TI-reweighted Trotter energies")
-    p.add_argument("--piglet-xml", type=Path, help="also run the GLE4MD PIGLET fit at its matching bead count in --beads")
+    p.add_argument("--piglet-xml", type=Path, nargs="+", default=[],
+                   help="also run these GLE4MD PIGLET fits, each at its matching bead count in --beads")
     p.add_argument("--fd-epsilon", type=float, default=0.001, help="Suzuki-Chin finite displacement in Angstrom")
     p.add_argument("--out", type=Path, help="save completed cases to this JSON, resuming if it already exists")
     p.add_argument("--assess", type=Path, help="read a saved sweep and compare both energies against its reference")
@@ -157,26 +162,27 @@ def main():
 
 def sweep(args, p):
     T, dt = args.temperature, args.timestep
-    piglet = piglet_record = None
-    if args.piglet_xml:
+    fits = {}  # sha256 -> (PIGLET, record); several fits share the reference and the Trotter/Eco runs (#135)
+    for xml in args.piglet_xml:
         from io import BytesIO
         from xml.etree.ElementTree import ParseError
 
         try:
-            fit_xml = args.piglet_xml.read_bytes()
+            fit_xml = xml.read_bytes()
             piglet = PIGLET.from_xml(BytesIO(fit_xml), temperature=T)
         except (OSError, ValueError, ParseError) as error:
-            p.error(f"invalid PIGLET XML: {error}")
+            p.error(f"invalid PIGLET XML {xml}: {error}")
         P = len(piglet.A)
         if P < 2 or P not in args.beads:
-            p.error(f"the PIGLET fit has {P} modes; include its multi-bead count in --beads")
+            p.error(f"the PIGLET fit {xml} has {P} modes; include its multi-bead count in --beads")
         # Published multi-bead PIGLET fits use a thermal centroid. This verifies a
         # standalone thermostat XML, even when it contains no ensemble temperature.
         centroid_T = piglet.C[0, 0, 0] / P
         if not np.isclose(centroid_T, T, rtol=1e-6, atol=0):
-            p.error(f"the fit's centroid covariance gives {centroid_T:g} K, requested {T:g} K")
-        piglet_record = dict(source=str(args.piglet_xml), sha256=hashlib.sha256(fit_xml).hexdigest(),
-                             beads=P, temperature_K=piglet.temperature, auxiliaries=piglet.A.shape[-1] - 1)
+            p.error(f"the fit {xml}'s centroid covariance gives {centroid_T:g} K, requested {T:g} K")
+        sha = hashlib.sha256(fit_xml).hexdigest()
+        fits.setdefault(sha, (piglet, dict(source=str(xml), sha256=sha, beads=P, temperature_K=piglet.temperature,
+                                           auxiliaries=piglet.A.shape[-1] - 1)))
     model = load_model(args)
     steps = args.steps or int(round(args.ps * 1000 / dt))
     if steps < 4:
@@ -192,7 +198,6 @@ def sweep(args, p):
                     hardware=torch.cuda.get_device_name(model.device) if model.is_cuda else platform.machine(),
                     reference=sorted(args.reference), walkers=args.walkers, suzuki_chin=args.suzuki_chin,
                     fd_epsilon=args.fd_epsilon, omega_max=args.omega_max,
-                    piglet_sha256=None if piglet is None else piglet_record["sha256"],
                     structure_sha256=hashlib.sha256(args.structure.read_bytes()).hexdigest() if args.structure else None,
                     generated_molecules=None if args.structure else args.molecules,
                     equil_steps=0 if args.structure else args.equil_steps, checkpoint_interval=args.checkpoint_interval)
@@ -204,7 +209,10 @@ def sweep(args, p):
     if args.discard_ps is not None:
         settings["discard_fs"] = discard
     previous = json.loads(args.out.read_text()) if args.out and args.out.exists() else None
-    if previous is not None and previous.get("settings") != settings:
+    # Each PIGLET run records its own fit, so the fits are not settings of the sweep: sweeps saved with one fit
+    # (``piglet_sha256``) resume, and a resumed sweep can add fits.
+    if previous is not None and {k: v for k, v in previous.get("settings", {}).items()
+                                 if k != "piglet_sha256"} != settings:
         old = previous.get("settings", {})
         changed = ", ".join(key for key in settings if settings[key] != old.get(key))
         p.error(f"saved sweep has different settings ({changed}) or an older format; use a new --out")
@@ -233,15 +241,17 @@ def sweep(args, p):
         stats = [mean_and_error(v) for v in values]
         return float(np.mean([s[0] for s in stats])), float(np.sqrt(np.sum([s[1] ** 2 for s in stats])) / len(stats))
 
-    def run(beads, scheme, role):
+    def run(beads, scheme, role, fit=None):
         case_id = ("reference", "trotter", "eco", "suzuki-chin", "piglet").index(role)
+        # Fits at one bead count share a seed (common random numbers for fit-against-fit differences).
         seed = stage_seed(args.seed_base, 8 * beads + case_id)
         checkpoint = None
         if args.checkpoint_interval:
-            checkpoint = args.out.with_name(args.out.name + ".checkpoints") / f"{role}-{beads}"
+            name = f"{role}-{beads}" if fit is None else f"{role}-{beads}-{fit[1]['sha256'][:12]}"
+            checkpoint = args.out.with_name(args.out.name + ".checkpoints") / name
         resumed = checkpoint is not None and (checkpoint / "latest").is_file()
         extra = {"path_integral": "trotter" if scheme == "piglet" else scheme}
-        thermostat = piglet if scheme == "piglet" else PILE(tau=100.0)
+        thermostat = fit[0] if scheme == "piglet" else PILE(tau=100.0)
         if scheme == "eco":
             extra["omega_max"] = args.omega_max
         elif scheme == "suzuki-chin":
@@ -307,7 +317,7 @@ def sweep(args, p):
             out[f"rgyr_{el}"] = walker_mean([r.rgyr[keep][:, idx].mean(1) for r in res])
         stride = 2 if scheme == "suzuki-chin" else 1  # SC position operators use even beads
         if scheme == "piglet":
-            out["fit"] = piglet_record
+            out["fit"] = fit[1]
         if scheme == "suzuki-chin":
             out["fd_epsilon"] = args.fd_epsilon
         out["rdf"], out["rdf_sem"] = {}, {}
@@ -365,28 +375,29 @@ def sweep(args, p):
         compare(check, ref)
         results["reference_check"] = check
         save()
-    done = {(row["scheme"], row["beads"]) for row in results["runs"]}
+    done = {(row["scheme"], row["beads"], row.get("fit", {}).get("sha256")) for row in results["runs"]}
     for beads in dict.fromkeys(args.beads):
-        schemes = ["trotter", "eco"]
+        cases = [("trotter", None), ("eco", None)]
         if args.suzuki_chin:
-            schemes.append("suzuki-chin")
-        if piglet is not None and beads == len(piglet.A):
-            schemes.append("piglet")
-        for scheme in schemes:
-            if (scheme, beads) in done:
+            cases.append(("suzuki-chin", None))
+        cases += [("piglet", fit) for fit in fits.values() if beads == len(fit[0].A)]
+        for scheme, fit in cases:
+            if (scheme, beads, None if fit is None else fit[1]["sha256"]) in done:
                 continue
-            r = run(beads, scheme, scheme)
+            r = run(beads, scheme, scheme, fit)
             compare(r, ref)
             results["runs"].append(r)
             save()
             errors = (r["rdf_OH_error"], r["rdf_HH_error"])
             rdf_errors = ["n/a" if error is None else f"{error:.3f}" for error in errors]
-            fit = f", fit rms {r['eco']['rms']:.1e} ({r['eco']['stop']})" if scheme == "eco" else ""
+            label = f", {Path(fit[1]['source']).name}" if fit is not None else ""
+            if scheme == "eco":
+                label = f", fit rms {r['eco']['rms']:.1e} ({r['eco']['stop']})"
             timing = "resumed" if r["resumed_trajectory"] else f"{r['ms_per_step']:.1f} ms/step"
             print(f"P={beads:4d} {scheme:7s}: V-Vref {r['potential_minus_reference'][0]:+7.2f} +- "
                   f"{r['potential_minus_reference'][1]:.2f}, K-Kref {r['kinetic_cv_minus_reference'][0]:+7.2f} +- "
                   f"{r['kinetic_cv_minus_reference'][1]:.2f} meV/molecule; RDF error O-H {rdf_errors[0]}, "
-                  f"H-H {rdf_errors[1]}; {timing}{fit}", flush=True)
+                  f"H-H {rdf_errors[1]}; {timing}{label}", flush=True)
 
 
 if __name__ == "__main__":
