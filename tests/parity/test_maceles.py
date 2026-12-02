@@ -774,7 +774,7 @@ def test_native_metal_kernel_rows(row):
     program, atoms = _row_program(row)
     tm = load(program, radial="exact", device="metal", precision="fp32")
     res = tm.compute([atoms], node_energy=True)
-    assert float(res["energy"]) == pytest.approx(row["energy"], rel=1e-6, abs=1e-6)
+    assert float(res["energy"][0]) == pytest.approx(row["energy"], rel=1e-6, abs=1e-6)
     _close(-res["forces"], row["grad_positions"], 1e-6, "forces")
     if bool(np.any(row["cell"])):
         vol = abs(np.linalg.det(np.asarray(row["cell"], dtype=float)))
