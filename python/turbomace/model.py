@@ -1375,7 +1375,9 @@ class TurboMACE:
         if self.is_polar:
             out.update(self._polar_outputs_torch(positions, system, N, S))
         elif self.is_field and (forces or virial):  # the dipole -dE/dfield (#545)
-            out["dipole"] = torch.from_numpy(self._field_dipole(S))
+            d = torch.from_numpy(self._field_dipole(S))
+            # Metal resident (MPS) tensors (#641): float64 on the host, returned like the other outputs (float32 on MPS)
+            out["dipole"] = d.to(device=positions.device, dtype=positions.dtype) if positions.device.type == "mps" else d
         if self.is_les:
             out.update(self._les_outputs_torch(system, N, S, node_energy))
         return out

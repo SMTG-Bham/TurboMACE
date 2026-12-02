@@ -211,6 +211,32 @@ def test_metal_batch_changed_fields_and_atom_virials(case):
     assert np.abs(got["atom_virial"] - want["atom_virial"]).max() <= 2e-5 * scale
     vol = abs(np.linalg.det(at.cell.array))
     assert np.abs(got["atom_virial"].sum(0) - got["stress"] * vol).max() <= 2e-5 * scale * len(at)
+    _check_mps_tensors(tm, a, want, scale)
+
+
+def _check_mps_tensors(tm, a, want, scale):
+    """compute_torch on resident mps tensors (the engine's device-array path): the per-atom virials (formed on the
+    host and written to the device buffer, #641) in the caller's atom order, and the dipole, on mps in float32 like
+    the other outputs, equal the CPU engine's to float32 rounding."""
+    import torch
+
+    from turbomace.neighbors import build_graph
+
+    if not torch.backends.mps.is_available():
+        return
+    g, cells, pbc = build_graph([a], tm.r_max, tm.species_of)
+
+    def t(x, dt):
+        return torch.as_tensor(np.ascontiguousarray(x)).to(dtype=dt, device="mps")
+
+    res = tm.compute_torch(t(g.positions, torch.float32), t(g.species, torch.int32), t(g.system, torch.int32),
+                           t(g.sender, torch.int32), t(g.receiver, torch.int32), t(g.shifts, torch.float32),
+                           g.n_systems, -1, cells=cells, pbc=pbc, external_fields=np.array([FIELD]), atom_virial=True)
+    W, d = res["atom_virial"], res["dipole"]
+    assert W.device.type == "mps" and W.dtype == torch.float32 and tuple(W.shape) == (len(a), 3, 3)
+    assert d.device.type == "mps" and d.dtype == torch.float32 and tuple(d.shape) == (1, 3)
+    assert np.abs(W.cpu().double().numpy() - want["atom_virial"]).max() <= 2e-5 * scale
+    assert np.abs(d.cpu().double().numpy()[0] - want["dipole"]).max() <= 2e-4 * max(1.0, np.abs(want["dipole"]).max())
 
 
 @needs_oracle
@@ -228,6 +254,22 @@ def test_metal_response(case):
     assert np.abs(res["susceptibility"] - chi).max() <= 1e-4 * np.abs(chi).max()
     pol = ref["field_polarization"]
     assert np.abs(res["polarization"] - pol).max() <= 2e-4 * np.abs(pol).max()
+
+
+@needs_oracle
+def test_md_and_relaxation_read_the_field(case):
+    """MD and relaxation on the CPU engine pass ``atoms.info["external_field"]`` to a MACEField model (#641: the
+    drivers passed it no system inputs, and a run raised): the first MD energy is the energy at that field, not at
+    zero field, and a relaxation ends below it."""
+    from turbomace.md import MD, NVE
+    from turbomace.relax import NoCell, Relaxation
+
+    tm, ref, at = case["tm"], case["ref"], _with_field(case["at"], FIELD)
+    run = MD(tm, ensemble=NVE(), log_interval=1, timestep=0.5, seed=1).run([at], temperature=300.0, steps=2)[0]
+    assert abs(run.log["energy"][0] - float(ref["field_energy"])) <= 1e-10 * len(at)
+    assert abs(run.log["energy"][0] - float(ref["zero_energy"])) > 1e-3
+    rel = Relaxation(tm, cell=NoCell()).run([at], steps=3)[0]
+    assert not rel.failed and rel.energy < float(ref["field_energy"])
 
 
 @needs_oracle
