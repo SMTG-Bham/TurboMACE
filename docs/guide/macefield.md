@@ -60,9 +60,11 @@ minus those at zero field, for adding to another calculator's results (one class
 
 - Models: `MACEField` with one field block between each pair of interaction layers (`field_feats`, `field_linear`),
   hidden features of `0e` and `1o` blocks (MACE-Field-BaTiO3 and MACE-field-SiO2, the checkpoints of mace-field's
-  tutorial repository), one head. Other shapes raise `UnsupportedModelError` on export: hidden features with `l >= 2`
-  (the `MACEField-MH-*` foundation models, whose checkpoints are not on this cluster) need the general `1o` coupling to
-  `2e` blocks; several heads have no checkpoint to check against.
+  tutorial repository), one head or several (#641: the field blocks act on the node features that every head shares,
+  and the heads differ in their readouts, E0 and scale/shift; a program exports every head, each structure picking its
+  own from `atoms.info["head"]`, or one named head with `export_model(model, head=...)`). Hidden features with `l >= 2`
+  (the `MACEField-MH-*` foundation models, whose checkpoints are not on this cluster) raise `UnsupportedModelError` on
+  export: they need the general `1o` coupling to `2e` blocks.
 - The field blocks are read by probing the module's public API at the three unit fields, as the exporter reads
   every other linear map, and lowered to existing ops (`field_input`, `dot_uvu`, `scale_uvu`, `linear`). The export
   checks the reconstruction against the module on random features and fields.
