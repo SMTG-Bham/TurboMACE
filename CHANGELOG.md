@@ -67,6 +67,9 @@ Unreleased updates:
   the GPU and fail with a device mismatch, or not load at all without a GPU. They are now loaded on the CPU,
   and `export_model` moves a model it is given to the CPU. The export is byte-identical to that of the same
   model saved on the CPU (#621).
+- MACELES models (#544) under `domains=` (CUDA, fully periodic structures): the latent Ewald op sums the structure
+  factors of each rank's own atoms, and they are all-reduced over the ranks as for the polar models (#427). Two ranks
+  match one GPU to fp64 rounding in energy, forces and stress.
 - MACELES models (#544) in LAMMPS: `pair_style turbomace maceles.tmace` on CUDA and on the CPU, with no extra keyword.
   The latent Ewald op takes the polar models' routes: in a periodic box on CUDA each rank sums the structure factors of
   its own atoms and MPI adds them up, so any number of ranks runs it; open boxes and the CPU engine run on one rank
