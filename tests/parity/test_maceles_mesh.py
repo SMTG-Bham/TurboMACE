@@ -94,31 +94,38 @@ def test_mesh_derivatives_are_exact_derivatives_of_the_mesh_energy(device, monke
     # no sphere extent near an integer: the mesh size, which follows the extents, must not change within the steps
     at = _crystal(n=120, seed=4, cell=((14.3, 0.0, 0.0), (3.1, 13.7, 0.0), (-2.3, 1.7, 15.3)))
     ref = _graph_call(tm, [at])
+    energy = lambda s: _graph_call(tm, [s], forces=False)["energy"][0]
     for i, k in ((0, 0), (7, 2), (len(at) - 1, 1)):
-        h = 1e-5
-        p, m = at.copy(), at.copy()
-        p.positions[i, k] += h
-        m.positions[i, k] -= h
-        fd = -(_graph_call(tm, [p], forces=False)["energy"][0] - _graph_call(tm, [m], forces=False)["energy"][0]) / (2 * h)
-        assert abs(fd - ref["forces"][i, k]) < 1e-7 * max(1.0, abs(fd)), (i, k, fd, ref["forces"][i, k])
+        errs = []
+        for h in (1e-3, 1e-4, 1e-5):
+            p, m = at.copy(), at.copy()
+            p.positions[i, k] += h
+            m.positions[i, k] -= h
+            fd = -(energy(p) - energy(m)) / (2 * h)
+            errs.append(abs(fd - ref["forces"][i, k]) / max(1.0, abs(fd)))
+        assert min(errs) < 1e-7, (i, k, errs)
+    # a reciprocal vector crossing the sphere, or a sphere extent crossing an integer (another mesh), makes the energy
+    # jump: the smallest error over three steps, as for the direct sum (test_maceles)
     for a, b in ((0, 0), (2, 2), (0, 1), (1, 2)):
-        eps = 1e-5
-        vals = []
-        for sgn in (1, -1):
-            strain = np.eye(3)
-            strain[a, b] += sgn * eps / (1 if a == b else 2)
-            strain[b, a] = strain[a, b]
-            s = at.copy()
-            s.set_cell(at.cell.array @ strain, scale_atoms=True)
-            vals.append(_graph_call(tm, [s], forces=False)["energy"][0])
-        fd = (vals[0] - vals[1]) / (2 * eps)
-        assert abs(fd - ref["dE_dstrain"][0][a, b]) < 1e-7 * max(1.0, abs(fd)), (a, b, fd)
-
+        errs = []
+        for eps in (1e-4, 1e-5, 1e-6):
+            vals = []
+            for sgn in (1, -1):
+                strain = np.eye(3)
+                strain[a, b] += sgn * eps / (1 if a == b else 2)
+                strain[b, a] = strain[a, b]
+                s = at.copy()
+                s.set_cell(at.cell.array @ strain, scale_atoms=True)
+                vals.append(energy(s))
+            fd = (vals[0] - vals[1]) / (2 * eps)
+            errs.append(abs(fd - ref["dE_dstrain"][0][a, b]) / max(1.0, abs(fd)))
+        assert min(errs) < 1e-7, (a, b, errs)
 
 @pytest.mark.parametrize("device", DEVICES)
 def test_threshold_selects_systems_and_keeps_the_others_bits(device, monkeypatch):
     """A batch of a large periodic cell (mesh), a small periodic cell below the threshold and an open molecule (both
-    the direct sums): the latter two equal the direct-only run bit for bit."""
+    the direct sums): the latter two equal the direct-only run bit for bit on the CPU. On CUDA the per-atom k-space
+    sums are chunked by the batch's largest k-vector count, which the large cell no longer sets: rounding level."""
     program = _program()
     big = _crystal(n=200, seed=2)
     small = Atoms(numbers=[1, 2, 3, 4], positions=[[0, 0, 0], [1.4, 0.2, 0], [0.3, 1.6, 0.4], [2.0, 2.1, 1.1]],
@@ -128,12 +135,14 @@ def test_threshold_selects_systems_and_keeps_the_others_bits(device, monkeypatch
     direct = _graph_call(_load(program, device, monkeypatch), batch, node_energy=True)
     mixed = _graph_call(_load(program, device, monkeypatch, mesh=50), batch, node_energy=True)
     n0, n1 = len(small), len(small) + len(big)
+    same = np.testing.assert_array_equal if device == "cpu" else (
+        lambda x, y, err_msg="": _close(x, y, 1e-13, err_msg))
     for key in ("forces", "les_node_energy"):
-        np.testing.assert_array_equal(mixed[key][:n0], direct[key][:n0], err_msg=key)
-        np.testing.assert_array_equal(mixed[key][n1:], direct[key][n1:], err_msg=key)
+        same(mixed[key][:n0], direct[key][:n0], err_msg=key)
+        same(mixed[key][n1:], direct[key][n1:], err_msg=key)
     for s in (0, 2):
-        np.testing.assert_array_equal(mixed["energy"][s], direct["energy"][s])
-        np.testing.assert_array_equal(mixed["dE_dstrain"][s], direct["dE_dstrain"][s])
+        same(mixed["energy"][s], direct["energy"][s], err_msg="energy")
+        same(mixed["dE_dstrain"][s], direct["dE_dstrain"][s], err_msg="strain")
     assert not np.array_equal(mixed["forces"][n0:n1], direct["forces"][n0:n1]), "the large cell took the direct sum"
     _close(mixed["forces"][n0:n1], direct["forces"][n0:n1], 1e-5, "mesh forces")
 
