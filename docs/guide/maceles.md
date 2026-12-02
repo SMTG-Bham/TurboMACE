@@ -154,7 +154,7 @@ their largest entries); see "Tests" below for the model-level checks. Consequenc
   only between such points.
 - On CUDA the charges are spread with float64 atomic additions, so mesh results can differ at rounding level from run
   to run. The CPU mesh path is deterministic and independent of the thread count.
-- A domain decomposition refuses the mesh path (MACELES refuses domain decomposition anyway).
+- A domain decomposition (`domains=`, and LAMMPS on CUDA) refuses the mesh path: it runs the direct sum only.
 
 Where it pays: the table gives the time of one call (energy, forces, stress) of the synthetic two-layer MACELES
 (`turbomace._testing.make_les_model`: `16x0e + 16x1o`, cutoff 4 A, `sigma = 1`, `dl = 2`; default mesh settings)
