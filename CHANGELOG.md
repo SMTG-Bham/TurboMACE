@@ -2,6 +2,18 @@
 
 Unreleased updates:
 
+- MACELES particle mesh for large periodic cells (#544), opt-in: `TM_LES_MESH=n` (read at `load`) evaluates the
+  `lr_les` sum of every fully periodic structure of at least `n` atoms by smooth particle-mesh Ewald on the CPU and
+  CUDA engines (TurboMACE's own FFT on the CPU, cuFFT on CUDA): the same reciprocal vectors and Gaussian as the direct
+  sum, with `|S(k)|^2` interpolated by B-splines of order `TM_LES_MESH_ORDER` (default 10) on a mesh
+  `TM_LES_MESH_OVERSAMPLE` (default 2) times the sphere's span. Energy, forces, stress, `dE/dq` and `les_node_energy`
+  are the exact derivatives of the mesh energy; the error against the direct sum falls geometrically with both
+  settings (defaults: 3e-8 in energy, 6e-7 in forces on random charges; about 1e-9 with a model's charges). Synthetic
+  MACELES, one call with forces and stress, fp64: on an A100 the mesh is faster from about 5,000 atoms (97,336
+  atoms: 52 ms against 394 ms; 216,000 atoms: 113 against 1,830 ms); on 16 Ice Lake threads it is faster at every size from 1,000 atoms (10,648 atoms: 72 against 528 ms; 97,336 atoms:
+  0.70 against 91 s). Unset, every path is
+  unchanged bit for bit (MACELES, polar and FourierD3 on CPU and CUDA, fp64 and fp32). The FFT of the native
+  FourierD3 moved to `cpp/src/mesh/` and is shared.
 - Alchemical mixing on the native CPU engine (#546): `turbomace.alchemical.Alchemical(model, atoms,
   reference_element=..., candidates=...)` evaluates the compositional states of `AlchemicalReference` with a loaded
   float64 CPU model, shared or per-site fractions, fraction updates on the prepared graph, and `dE_dlambda`. The
@@ -45,8 +57,8 @@ Unreleased updates:
   `latent_charges`, `les_energy` and, with `node_energy=True`, `les_node_energy`; the ASE calculator returns the
   latent charges as `charges`; MD and relaxation run these models. The engines match the reference evaluation to
   1e-10 eV/atom in energy and 1e-9 eV/A in forces on the test cells and the pinned `les` rows. Slabs raise `ValueError`;
-  Metal, HIP, torch-sim, PIMD, committees, domains and LAMMPS refuse MACELES models by name; particle-mesh Ewald for
-  large cells is not implemented yet.
+  Metal, HIP, torch-sim, PIMD, committees, domains and LAMMPS refuse MACELES models by name. Large cells: see the
+  opt-in particle mesh below.
 - `turbomace bench engine MODEL.tmace --reference CHECKPOINT --check` runs the mace-torch parity check as an opt-in and
   skips it with the reason (exit status 0) when mace-torch, torch or ASE cannot be imported. The CUDA wheel
   architecture list is `80-real;86-real;89-real;90` (one wheel, sm_80 and newer; V100 and T4 are not supported),

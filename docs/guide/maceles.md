@@ -140,7 +140,39 @@ their largest entries); see "Tests" below for the model-level checks. Consequenc
   to run. The CPU mesh path is deterministic and independent of the thread count.
 - A domain decomposition refuses the mesh path (MACELES refuses domain decomposition anyway).
 
-Where it pays: see the crossover measurements on #544 and in the table below.
+Where it pays: the table gives the time of one call (energy, forces, stress) of the synthetic two-layer MACELES
+(`turbomace._testing.make_les_model`: `16x0e + 16x1o`, cutoff 4 A, `sigma = 1`, `dl = 2`; default mesh settings)
+on rattled diamond supercells (3.57 A cubes of 8 atoms) of random H/C/O, fp64, one structure per call, against the same call with the direct sum; "short range" is the same program without its `lr_les`
+op. The errors are the mesh call's against the direct call's (energy relative, forces and stress over their largest
+entry).
+
+A100 80 GB:
+
+| Atoms | Mesh (ms) | Direct (ms) | Short range (ms) | Energy error | Force error | Stress error |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1,000 | 3.5 | 2.5 | 1.9 | 1e-9 | 9e-9 | 5e-8 |
+| 4,096 | 4.7 | 4.4 | 3.5 | 7e-10 | 5e-9 | 2e-8 |
+| 10,648 | 7.3 | 9.2 | 5.7 | 9e-10 | 6e-9 | 2e-8 |
+| 32,768 | 19 | 42 | 16 | 6e-10 | 4e-9 | 1e-8 |
+| 97,336 | 52 | 394 | 43 | 4e-10 | 2e-9 | 7e-9 |
+| 216,000 | 113 | 1,830 | 92 | 1e-9 | 6e-9 | 2e-8 |
+| 373,248 | 202 | — | 156 | | | |
+
+16 Ice Lake threads (the errors agree with the A100's to two digits):
+
+| Atoms | Mesh (ms) | Direct (ms) | Short range (ms) |
+| --- | --- | --- | --- |
+| 1,000 | 9.4 | 11.5 | 7.3 |
+| 4,096 | 30 | 96 | 26 |
+| 10,648 | 72 | 528 | 60 |
+| 32,768 | 242 | 5,532 | 193 |
+| 97,336 | 698 | 91,469 | 639 |
+| 216,000 | 1,510 | — | 1,405 |
+
+On the A100 the mesh path is faster from about 5,000 atoms; at 10^5 atoms the long-range term costs 9.5 ms on the
+mesh against 351 ms by the direct sum. On the CPU it is faster at every size measured, from 1,000 atoms, and at 10^5
+atoms the long-range term costs 59 ms against 91 s. With these model charges the errors stay near 1e-9 at every size, below the
+random-charge figures of the previous table.
 
 For large periodic cells the reference sums reciprocal vectors in blocks. Each block holds up to 262,144
 atom–wavevector phases (4 MiB in complex128), or one wavevector for a larger atom count. Autograd
