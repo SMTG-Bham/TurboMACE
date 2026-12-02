@@ -1409,7 +1409,7 @@ def test_md_nve_batch(model):
     """#168 step 4: md_nve over a list of structures (one block-diagonal skin list, each structure in its own cell:
     a 108-atom alloy cell, a 108-atom Cu cell and a 32-atom cluster without periodic boundaries) follows each
     structure run alone, on the device-geometry and the host-geometry paths, and logs each structure's energies.
-    Thermostats and FIRE act per structure, so md_nvt and relax_fire refuse a batch."""
+    The thermostats act per structure, so md_nvt refuses a batch."""
     from ase.build import bulk
     from ase.md.velocitydistribution import MaxwellBoltzmannDistribution
 
@@ -1437,8 +1437,35 @@ def test_md_nve_batch(model):
             assert np.allclose([x[1:] for x in log], [x[1:] for x in ref], rtol=0, atol=1e-4 * len(s))
     with pytest.raises(ValueError, match="md_nvt runs one structure"):
         model.md_nvt([s.copy() for s in structs], 1, Langevin(friction=0.01), 300.0)
-    with pytest.raises(TypeError, match="one structure"):
-        model.relax_fire([structs[0].copy()], steps=1)
+
+
+def test_relax_fire_batch(model):
+    """#168 step 4: relax_fire over a list of structures (one block-diagonal skin list) keeps FIRE's state per
+    structure and stops each on its own (a live mask): every structure takes the steps of its run alone, to the same
+    positions and energy, and one that starts converged takes none and does not move."""
+    from ase.build import bulk
+
+    a = atoms_of("mp0_ops_108")[0]
+    a.rattle(0.1, seed=3)
+    cu = bulk("Cu", "fcc", a=3.6, cubic=True).repeat((3, 3, 3))
+    cluster = cu[:32].copy()
+    cluster.pbc, cluster.cell = False, None
+    cluster.rattle(0.05, seed=5)
+    rattled = cu.copy()
+    rattled.rattle(0.05, seed=6)
+    structs = [a, rattled, cluster, cu]  # cu: the perfect crystal, already converged
+    batch = [s.copy() for s in structs]
+    res = model.relax_fire(batch, fmax=0.05, steps=300, skin=0.3)
+    assert len(res) == len(structs) and res[0]["rebuilds"] >= 1
+    assert res[-1]["converged"] and res[-1]["steps"] == 0 and np.abs(batch[-1].positions - cu.positions).max() == 0
+    assert len({r["steps"] for r in res}) > 2  # they stop at different steps
+    for s, out, r in zip(structs, batch, res):
+        alone = s.copy()
+        ref = model.relax_fire(alone, fmax=0.05, steps=300, skin=0.3)
+        assert r["converged"] and ref["converged"] and r["steps"] == ref["steps"]
+        assert np.abs(out.positions - alone.positions).max() < 5e-5  # measured 6e-6 (the cluster, 100 steps)
+        assert abs(r["energy"] - ref["energy"]) < 1e-5 * len(s) and r["fmax"] < 0.05
+        assert np.abs(r["forces"] - ref["forces"]).max() < 2e-4
 
 
 def test_relax_fire_host_geometry_path(model):

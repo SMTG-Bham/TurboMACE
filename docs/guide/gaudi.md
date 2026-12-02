@@ -56,7 +56,9 @@ and periodicity, every list is rebuilt when any atom has moved half the skin, an
 batch follows each structure run alone to 1e-7 Å and 1e-6 eV over 30 steps at 1500 K, on both geometry paths. On
 gaudi002 (MP-0 medium, 300 K, 0.5 Å skin, time per step of the batch against the sum of separate runs): 8 × 108
 atoms 7.0 against 10.4 ms (device geometry), 32 × 108 atoms 16.9 against 41.1 ms and 8 × 864 atoms 33.3 against
-39.4 ms (host geometry). `md_nvt` and `relax_fire` take one structure, because their thermostats and FIRE act per
+39.4 ms (host geometry). `relax_fire` takes a list too: each structure keeps its own FIRE state and stops on its own
+(a live mask), taking the steps of its run alone (rattled 108-atom cells to 0.05 eV/Å: 8 in 0.26 against 0.45 s
+run one at a time, 32 in 0.84 against 1.76 s). `md_nvt` takes one structure, because its thermostats act per
 structure. With torch-sim,
 wrap the model as usual (`TorchSimModel(model)`) and keep the state on `device="cpu"`; a 20-step torch-sim NVE
 run follows the CPU engine's to 1e-5 Å.
@@ -98,8 +100,8 @@ allocated its large arrays, and glibc maps those outside the heap, which `tune_h
 pay. At 97k the host preparation also varies between processes on a shared node (36–95 ms): compare only within one
 process. Swapping at 0.8 of half the skin also makes lists shorter-lived (13 against 8 lists in 120 steps at 97k).
 
-`relax_fire` updates `atoms` and returns a dict (energy, forces, fmax, steps, converged, rebuilds). Other optimisers,
-variable cells and batches still go through `turbomace.relax`.
+`relax_fire` updates `atoms` and returns a dict (energy, forces, fmax, steps, converged, rebuilds), or one per
+structure for a list. Other optimisers and variable cells still go through `turbomace.relax`.
 
 `device="hpu"` needs `precision="fp32"` and the default spline options (`radial="spline"`, default
 `spline_tol`); it raises `ValueError` otherwise, and `NotImplementedError` at load for programs it cannot

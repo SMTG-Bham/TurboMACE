@@ -15,8 +15,11 @@ Unreleased updates:
 - Gaudi2 `md_nve` takes a batch of structures (#168, step 4): one block-diagonal skin list of each structure's own
   list and cell, rebuilt together, with one log per structure. It follows each structure run alone to 1e-7 Å on both
   geometry paths. Per step against the sum of separate runs: 8 × 108 atoms 7.0 against 10.4 ms, 32 × 108 atoms 16.9
-  against 41.1 ms, 8 × 864 atoms 33.3 against 39.4 ms. `md_nvt` and `relax_fire` refuse a batch (per-structure
-  thermostats and FIRE).
+  against 41.1 ms, 8 × 864 atoms 33.3 against 39.4 ms. `md_nvt` refuses a batch (per-structure thermostats).
+- Gaudi2 `relax_fire` takes a batch of structures (#168, step 4): FIRE state per structure and a live mask (each stops
+  on its own at `fmax`, at `steps` or on non-finite values; its u is then frozen), one result per structure. Each
+  takes the steps of its run alone (positions within 6e-6 Å). Rattled 108-atom cells to 0.05 eV/Å: 8 in 0.26 s
+  against 0.45 s one at a time, 32 in 0.84 against 1.76 s.
 - Gaudi2 after the 2 December merge of `main` (#151): `TurboMACECalculator` takes a loaded `GaudiModel` again
   (`resolve_potential`, #475, now accepts it as `as_model` does; 17 Gaudi tests raised `TypeError`), and
   `GaudiModel._compute_built` takes the `features` the calculator passes. Gaudi stresses follow #552: any cell with a

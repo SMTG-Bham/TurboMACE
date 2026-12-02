@@ -26,10 +26,10 @@ rebuild works on both: on the host-geometry path the thread only groups the next
 grouping is installed at the swap. Models with dispersion, per-structure features (charge, spin) or host terms (ZBL,
 density sums) raise ``ValueError``: their forces are not all in the card's force buffer.
 
-:func:`nve` also runs a list of structures as one block-diagonal skin list (``_Resident.skin_list``: each structure's
-own list, cell and periodicity; all lists are rebuilt together when any atom has moved half the skin) and logs each
-structure's energies. :func:`nvt` and :func:`fire` take one structure: Bussi's rescaling, the centre-of-mass removal and
-FIRE's power and step size act per structure.
+:func:`nve` and :func:`fire` also run a list of structures as one block-diagonal skin list (``_Resident.skin_list``:
+each structure's own list, cell and periodicity; all lists are rebuilt together when any atom has moved half the skin);
+:func:`nve` logs each structure's energies and :func:`fire` keeps each structure's FIRE state and stops each on its own
+(a live mask). :func:`nvt` takes one structure: Bussi's rescaling and the centre-of-mass removal act per structure.
 """
 from __future__ import annotations
 
@@ -465,7 +465,7 @@ def fire(model, atoms, fmax: float = 0.01, steps: int = 1500, optimizer=None, sk
     the step norm capped at ``maxstep``), and uploads u (16 bytes per atom); skin lists as in
     :meth:`_Resident.step_list`. Stops when the largest atomic force is below ``fmax`` or after ``steps`` steps.
     Returns ``energy``, ``forces`` (input order), ``fmax`` (largest atomic force), ``steps``, ``converged``,
-    ``rebuilds``."""
+    ``rebuilds``. ``atoms`` may also be a list of structures (:func:`_fire_batch`: one result per structure)."""
     from ..relax import FIRE
 
     opt = FIRE() if optimizer is None else optimizer
@@ -474,7 +474,7 @@ def fire(model, atoms, fmax: float = 0.01, steps: int = 1500, optimizer=None, sk
     if not (np.isfinite(fmax) and fmax > 0) or steps < 0:
         raise ValueError("fmax must be positive and finite, steps >= 0")
     if isinstance(atoms, (list, tuple)):
-        raise TypeError("relax_fire relaxes one structure (FIRE's power and step size are per structure)")
+        return _fire_batch(model, list(atoms), fmax, steps, opt, skin)
     R = _Resident(model, atoms, skin, "relax_fire")
     rt, N = model.rt, len(atoms)
     R.rebuild(np.asarray(atoms.positions, np.float64))
@@ -523,6 +523,84 @@ def fire(model, atoms, fmax: float = 0.01, steps: int = 1500, optimizer=None, sk
     atoms.positions = pos
     return {"energy": energy, "forces": forces, "fmax": fa, "steps": k, "converged": converged,
             "rebuilds": R.rebuilds - 1, "async_swaps": R.swaps}
+
+
+def _fire_batch(model, structures, fmax, steps, opt, skin) -> list:
+    """:func:`fire` for a batch: one block-diagonal skin list (as :func:`nve`), FIRE per structure with a live mask.
+    Each structure keeps its own FIRE state (dt, alpha, the count of downhill steps) and stops on its own when its
+    largest force is below ``fmax``, when it has taken ``steps`` steps or when its energy or forces are not finite;
+    a stopped structure's u is frozen while the others go on. A structure's rows, in the element-sorted order, come
+    in the order of its own single run, so its FIRE arithmetic is that of :func:`fire` on the same forces. Returns
+    one :func:`fire` result per structure (``rebuilds`` and ``async_swaps`` are the batch's)."""
+    R = _Resident(model, structures, skin, "relax_fire")
+    rt, N = model.rt, R.N
+    R.rebuild(np.concatenate([np.asarray(a.positions, np.float64) for a in structures]))
+    sys_sorted = R.system[R.perm]
+    rows = [np.nonzero(sys_sorted == s)[0] for s in range(len(structures))]
+    fbuf, urow = np.empty((N, 3), np.float32), np.zeros((N, 4), np.float32)
+    u, v = np.zeros((N, 3)), np.zeros((N, 3))  # element-sorted order, as on the card
+    st = [{"dt": float(opt.dt0), "a": float(opt.astart), "n": 0, "fresh": True, "k": 0, "live": True,
+           "converged": False, "energy": float("nan"), "fmax": float("nan"), "forces": None} for _ in structures]
+    try:
+        while True:
+            R.forces()
+            energies = R.system_energies()
+            f = rt.d2h(model.buf.get("F", 12 * N), fbuf).astype(np.float64)
+            moved = False
+            for s, r in enumerate(rows):
+                x = st[s]
+                if not x["live"]:
+                    continue
+                fs = f[r]
+                fa = float(np.sqrt(np.einsum("ij,ij->i", fs, fs).max())) if len(r) else 0.0
+                x["energy"], x["fmax"], x["forces"] = float(energies[s]), fa, fs
+                if not (np.isfinite(x["energy"]) and np.isfinite(fa)):
+                    x["live"] = False
+                    continue
+                if fa < fmax:
+                    x["converged"], x["live"] = True, False
+                    continue
+                if x["k"] >= steps:
+                    x["live"] = False
+                    continue
+                vs, dt, a, n = v[r], x["dt"], x["a"], x["n"]
+                if not x["fresh"]:  # as fire(): turbomace.relax.optimizers.FIRE.step for one live system
+                    if float((fs * vs).sum()) > 0:
+                        fn = max(float(np.sqrt((fs * fs).sum())), 1e-300)
+                        vs = (1 - a) * vs + (a * float(np.sqrt((vs * vs).sum())) / fn) * fs
+                        if n + 1 > opt.n_min:
+                            dt, a = min(dt * opt.finc, opt.dtmax), a * opt.fa
+                        n += 1
+                    else:
+                        vs = np.zeros_like(vs)
+                        n, a, dt = 0, float(opt.astart), dt * opt.fdec
+                x["fresh"] = False
+                vs = vs + dt * fs
+                dr = dt * vs
+                dr *= min(opt.maxstep / max(float(np.sqrt((dr * dr).sum())), 1e-300), 1.0)
+                v[r], u[r] = vs, u[r] + dr
+                x["dt"], x["a"], x["n"], x["k"] = dt, a, n, x["k"] + 1
+                moved = True
+            if not moved:
+                break
+            pos = R.step_list(u, skin)
+            if pos is None:
+                urow[:, :3] = u
+                rt.h2d(urow, R.dU)
+            else:  # a new list: u (already on the card) is relative to its reference; v stays (same atom order)
+                u = pos[R.perm] - R.x0
+    finally:
+        R.close()
+    pos, forces = np.empty((N, 3)), np.empty((N, 3))
+    pos[R.perm] = R.x0 + u
+    for x, r in zip(st, rows):
+        forces[R.perm[r]] = x["forces"]
+    out = []
+    for a, x, o0, o1 in zip(structures, st, R.offsets[:-1], R.offsets[1:]):
+        a.positions = pos[o0:o1]
+        out.append({"energy": x["energy"], "forces": forces[o0:o1].copy(), "fmax": x["fmax"], "steps": x["k"],
+                    "converged": x["converged"], "rebuilds": R.rebuilds - 1, "async_swaps": R.swaps})
+    return out
 
 
 class _Noise:

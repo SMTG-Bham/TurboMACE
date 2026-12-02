@@ -1807,7 +1807,8 @@ class GaudiModel:
     def relax_fire(self, atoms, fmax: float = 0.01, steps: int = 1500, optimizer=None, skin: float = 0.5) -> dict:
         """FIRE relaxation at fixed cell with the displacements resident on the card (#168): see
         :func:`turbomace.gaudi.md_device.fire`. Updates ``atoms`` in place; returns energy, forces, fmax, steps,
-        converged, rebuilds."""
+        converged, rebuilds. ``atoms`` may be a list of structures, relaxed as one batch with FIRE per structure (a
+        live mask); then one such dict per structure is returned."""
         from .md_device import fire
 
         return fire(self, atoms, fmax, steps, optimizer, skin)
