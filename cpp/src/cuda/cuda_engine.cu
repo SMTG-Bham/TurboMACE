@@ -1035,6 +1035,19 @@ template <class Impl> void CudaEngineT<Impl>::add_output(int value_id) {
   impl->plan_key[0] = -1;
   impl->drop_graph();
 }
+template <class Impl> void CudaEngineT<Impl>::add_grad_output(int value_id) {
+  impl->require_usable();
+  if (impl->values.at(size_t(value_id)).kind == Kind::Edge)
+    throw std::invalid_argument("add_grad_output: not a node value");
+  auto& o = impl->grad_out_values;
+  if (std::find(o.begin(), o.end(), value_id) != o.end()) return;
+  o.push_back(value_id);
+  impl->plan_key[0] = -1;
+  impl->drop_graph();
+}
+template <class Impl> void CudaEngineT<Impl>::grad_system_sums(int value_id, int64_t S, double* out) const {
+  TM_NS::grad_system_sums(*impl, value_id, S, out);
+}
 template <class Impl> int64_t CudaEngineT<Impl>::value_width(int value_id) const { return impl->values.at(size_t(value_id)).width(); }
 template <class Impl> void CudaEngineT<Impl>::system_sums(uintptr_t x, int64_t w, uintptr_t out, uintptr_t stream) const {
   const auto& E = *impl;
@@ -1615,6 +1628,9 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
     if (E.lr && ((E.halo.on && !E.halo.allreduce) || (E.split_rows(N) && !E.halo.on)))
       throw std::invalid_argument("long-range (polar) models over domains need the ranks' all-reduce "
                                   "(set_halo_allreduce)");
+    // MACEField (#641): the field's gradient is read back per system over the whole graph, which has no ghosts
+    if (E.field_model && (E.halo.on || E.split_rows(N)))
+      throw std::invalid_argument("MACEField models do not run over domains on CUDA yet (#641)");
     // a domain's ghosts (#40): tiled layers cover only the owned rows; untiled, one tile of them
     // (not for polar models: their long-range stage reads every node, ghosts included, #427)
     const bool skip_ghosts = !E.cover_full && !E.lr && E.tile_cover() < N;
@@ -2400,6 +2416,9 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
     }
     lr_prepare(E, (const double*)positions);
   }
+  // a MACEField's field (#641): staged here, outside any capture; a replayed graph reads the buffer's current values
+  if (E.field_model) field_prepare(E, S);
+  E.last_grads = (need_forces || need_virial) && E.values[E.E_id].needs_grad;
   // (a system in mace-torch's box around an open structure has k-vectors that follow the positions: never a graph)
   // (alchemical weights, #546: run directly; a captured graph of the unweighted pipeline stays valid for later calls)
   const bool graph_eligible = graphs_on && (E.inputs.empty() || input_graphs) && !prof.on && N > 0 &&
