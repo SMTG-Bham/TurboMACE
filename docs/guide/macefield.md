@@ -80,9 +80,8 @@ minus those at zero field, for adding to another calculator's results (one class
   two tutorial checkpoints it meets the fp32 CPU engine's gates (2e-5 eV/atom, 2e-3 eV/Angstrom, the polarisation to
   2e-4 of its largest component), and `compute(response=True)` gives the Born charges and susceptibility as accurately
   as the fp32 CPU engine (within 2.1e-5 of the largest entry). MD, relaxation and per-atom virials work on both.
-- LAMMPS: `pair_style turbomace ... device cpu efield EX EY EZ` ({doc}`lammps`), any number of ranks, or
-  `device metal` on one rank (#641; fp32, the ghosts folded onto their owners). CUDA refuses field models at load in
-  LAMMPS (the Python CUDA engine runs them).
+- LAMMPS: `pair_style turbomace ... device cpu efield EX EY EZ` ({doc}`lammps`) or `device metal` (fp32, #641), any
+  number of ranks. CUDA refuses field models at load in LAMMPS (the Python CUDA engine runs them).
 - The oracle in the tests is mace-field's own calculator in a separate process: its checkpoint loader rounds the field
   to float32, so the tests use fields that float32 holds exactly (a field of 0.1 V/Angstrom differs by 1.5e-9 V/Angstrom,
   9e-7 eV in the energy of a 135-atom cell).

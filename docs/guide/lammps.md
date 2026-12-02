@@ -95,7 +95,7 @@ default) and atom IDs. The neighbour skin (`neighbor 1.0 bin`) is added to the m
 | --- | --- | --- | --- |
 | `head` | Head name in the file | File's default | Energy head used for all atoms and ranks |
 | `precision` | `fp32`, `fp64` | `fp32` | Engine precision, as in `turbomace.load` |
-| `device` | `auto`, `cuda`, `metal`, `cpu` | `auto` | `auto` uses a CUDA GPU if the process sees one, else the Metal GPU (one rank, `fp32`), else the CPU; `metal` runs on any number of ranks |
+| `device` | `auto`, `cuda`, `metal`, `cpu` | `auto` | `auto` uses a CUDA GPU if the process sees one, else the Metal GPU (`fp32`, when every rank sees one), else the CPU; `metal` runs on any number of ranks |
 | `gpu_aware` | `no`, `yes`, `auto` | `no` | Pass GPU buffers directly to MPI (see below) |
 | `ghbuf` | `auto`, `no`, `yes` | `auto` | CUDA: per-edge gradient rows for the convolutions' backward pass (see below) |
 | `chunk` | integer | `256` | Largest number of feature columns per message between ranks |
@@ -197,11 +197,11 @@ A MACEField model ({doc}`macefield`, #545) takes the same `efield EX EY EZ` keyw
 run). Its field blocks act on each atom's own features, so
 there are no long-range sums: any number of ranks runs it with the ordinary halo, the field acting at the ghost
 atoms too, and the per-atom virials and the pressure work as for other models. The CPU engine runs it on any number
-of ranks; `device metal` runs it on one rank, the ghosts folded onto their owners (#641: its field blocks run on the
-host, which the Metal halo exchange does not cover), and refuses several. CUDA does not run it in LAMMPS yet (the
-Python CUDA engine runs MACEField models since #641, but not over a LAMMPS halo): give `device cpu` (the default
-`auto` picks a CUDA GPU when the process sees one, and loading then fails with a message
-that says so). `charge` and `spin` are refused (the model has no use for them), and so is the KOKKOS style.
+of ranks, and so does `device metal` (#641: one rank folds the ghosts onto their owners, several exchange the layer
+features; the field blocks run on the host engine on each rank's owned rows). CUDA does not run it in LAMMPS yet (the
+Python CUDA engine runs MACEField models since #641, but not over a LAMMPS halo): give `device cpu` or `metal` (the
+default `auto` picks a CUDA GPU when the process sees one, and loading then fails with a message that says so).
+`charge` and `spin` are refused (the model has no use for them), and so is the KOKKOS style.
 
 ```
 pair_style turbomace batio3-field.tmace precision fp64 device cpu efield 0 0 0.1
@@ -239,8 +239,10 @@ forces and the virial in float64 on the host.
   ghosts' features come from their owners (`TM_SKIP_GHOSTS=0`: every layer on the ghosts too). The
   ranks of one Mac share its GPU, so one rank is still the fastest choice there (M1 Max, MACE-MP-0
   medium, ms per step on 1, 2 and 4 ranks: 21, 27 and 29 at 1728 atoms; 46, 53 and 56 at 4096 atoms;
-  `device cpu` on 8 threads: 81 and 171). So `auto` takes Metal only on one rank and runs several ranks
-  on the CPU. Runs over several Macs are untested.
+  `device cpu` on 8 threads: 81 and 171). Several Metal ranks are still faster than several CPU ranks
+  (1728 Cu atoms on a shared M1 Max, ms per step on 2 and 4 ranks: Metal 65 and 154, the CPU 261 and 297, the
+  cores split between the ranks), so `auto` takes Metal on any number of ranks in fp32 when every rank sees a
+  Metal device (#641; before, it ran several ranks on the CPU). Runs over several Macs are untested.
 - **`precision fp32` only** (Apple GPUs have no float64). `device metal` with `fp64` is an error;
   `auto` with `fp64` runs on the CPU.
 
