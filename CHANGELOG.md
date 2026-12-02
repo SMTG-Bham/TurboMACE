@@ -2,6 +2,13 @@
 
 Unreleased updates:
 
+- LAMMPS on several Metal ranks (#641): MACEField models run there too (the Metal engine's host ops now copy only
+  the owned rows under a halo, so stale ghost rows never reach a host op or the exchange), matching `compute` on
+  Metal on 1, 2 and 4 ranks, on the one-rank halo path and with every layer on the ghosts, and a 2-rank NVE run with
+  rebuilds follows the 1-rank run to fp32 rounding. `device auto` now takes Metal on any number of ranks in fp32 when
+  every rank sees a Metal device: several Metal ranks beat several CPU ranks (1728 Cu atoms, MACE-MP-0 medium, ms per
+  step on 2 and 4 ranks: Metal 65 and 154, the CPU 261 and 297). Polar and MACELES models still run on one rank on
+  the CPU and Metal.
 - Domain decomposition (#678): `domains="auto"` (`choose_grid`) picks the grid whose domains hold the fewest ghost
   atoms per owned atom: the ghost shell is the halo width (cutoff plus skin) on the split axes only, edges and corners
   included, and grids whose split axes are thinner than the halo are skipped. The earlier cost, the surface of one
@@ -18,8 +25,8 @@ Unreleased updates:
   choice is unchanged and the guide says to try other grids on small systems. Offload costs 6-8% per step at 1M atoms
   per GPU on every count to 30 GPUs, most of it the halo overlap it turns off. Energies agree across grids and modes.
 - MACEField models (#545) in LAMMPS on the Metal engine (#641): `pair_style turbomace field.tmace precision fp32 device
-  metal efield EX EY EZ` on one rank, the ghosts folded onto their owners as for polar models; several ranks are
-  refused by name (the field blocks run on the host engine, which the Metal halo exchange does not cover). On an M1 Max
+  metal efield EX EY EZ` on one rank, the ghosts folded onto their owners as for polar models (several ranks: the
+  entry above). On an M1 Max
   the energies, per-atom energies, forces and pressure equal `compute` on Metal to the fp32 bounds of the other Metal
   LAMMPS tests, at zero field and at a field, on the BaTiO3 and SiO2 checkpoints. CUDA still refuses field models.
 - MACEField models (#545) on the Metal engine (#641): a `field_input` op writes each system's field into the GPU's

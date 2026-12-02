@@ -364,33 +364,77 @@ def test_lammps_cpu_matches_turbomace(case, tmp_path, field, ranks):
 
 @needs_oracle
 @pytest.mark.metal
+@pytest.mark.parametrize("ranks", [1, 2, 4])
 @pytest.mark.parametrize("field", [(0.0, 0.0, 0.0), FIELD], ids=["nofield", "field"])
-def test_lammps_metal_matches_turbomace(case, tmp_path, field):
-    """pair_style turbomace on the Metal engine (#641; one rank, the ghosts folded onto their owners, fp32) with the
-    ``efield`` keyword: energies, forces and pressure equal ``compute`` on Metal to the fp32 bounds of the other Metal
-    LAMMPS tests (tests/support/lammps_helpers.check_single_point); several ranks are refused by name."""
+def test_lammps_metal_matches_turbomace(case, tmp_path, field, ranks):
+    """pair_style turbomace on the Metal engine (#641; fp32) with the ``efield`` keyword: energies, forces and pressure
+    equal ``compute`` on Metal to the fp32 bounds of the other Metal LAMMPS tests (lammps_helpers.check_single_point),
+    on one rank (the ghosts folded onto their owners) and on two and four (the halo exchange; the field blocks run on
+    the host engine on the owned rows)."""
+    _lammps_single_point(case, tmp_path, field, ranks, "metal", "fp32", dict(device="metal"),
+                         tol_e=1e-6, tol_f=1e-5, tol_p=(2.0, 2e-6))
+
+
+@needs_oracle
+@pytest.mark.metal
+@pytest.mark.parametrize("path", ["halo_one_rank", "ghost_layers"])
+def test_lammps_metal_halo_variants(case, tmp_path, monkeypatch, path):
+    """The Metal halo path of a MACEField model on one rank (TM_LAMMPS_METAL_HALO=1: every ghost from the rank's own
+    images through the exchange) and on two ranks with every layer on the ghosts (TM_SKIP_GHOSTS=0: the host engine's
+    rows are then all rows): ``compute`` on Metal to the same bounds."""
+    if path == "halo_one_rank":
+        monkeypatch.setenv("TM_LAMMPS_METAL_HALO", "1")
+    else:
+        monkeypatch.setenv("TM_SKIP_GHOSTS", "0")
+    _lammps_single_point(case, tmp_path, FIELD, 1 if path == "halo_one_rank" else 2, "metal", "fp32",
+                         dict(device="metal"), tol_e=1e-6, tol_f=1e-5, tol_p=(2.0, 2e-6))
+
+
+@needs_oracle
+@pytest.mark.metal
+def test_lammps_metal_md_on_two_ranks(case, tmp_path):
+    """100 NVE steps at a field with neighbour-list rebuilds and atoms migrating between the subdomains, device metal
+    on two ranks against one (#641): the runs differ only by float32 rounding (the bound of
+    tests/interfaces/test_lammps_metal.py's two-rank MD, 2e-5 eV/atom)."""
     from ase.data import atomic_numbers
     from ase.io import write
 
     from support.lammps_helpers import lammps_variant, run_lammps
 
-    _lammps_single_point(case, tmp_path, field, 1, "metal", "fp32", dict(device="metal"),
-                         tol_e=1e-6, tol_f=1e-5, tol_p=(2.0, 2e-6))
-    if not any(field):
-        return
     PLUGIN, RUN, extra = lammps_variant("metal")
-    order = sorted(set(case["at"].get_chemical_symbols()), key=lambda s: atomic_numbers[s])
-    write(tmp_path / "data2.lmp", case["at"], format="lammps-data", specorder=order, masses=True)
-    rc, out = run_lammps(tmp_path, 2, f"""units metal
+    tm, at = case["tm"], case["at"]
+    path = str(tmp_path / "field.tmace")
+    tm.program.save(path)
+    order = sorted(set(at.get_chemical_symbols()), key=lambda s: atomic_numbers[s])
+    write(tmp_path / "data.lmp", at, format="lammps-data", specorder=order, masses=True)
+    rows = {}
+    for ranks in (1, 2):
+        out = run_lammps(tmp_path, ranks, f"""units metal
 atom_style atomic
 boundary p p p
-read_data data2.lmp
+read_data data.lmp
 plugin load {PLUGIN}
-pair_style turbomace {tmp_path / "field.tmace"} precision fp32 efield {field[0]} {field[1]} {field[2]} {extra}
+pair_style turbomace {path} precision fp32 efield {FIELD[0]} {FIELD[1]} {FIELD[2]} {extra}
 pair_coeff * * {' '.join(order)}
-run 0
-""", RUN, check=False)
-    assert rc != 0 and "MACEField models run on one MPI rank with device metal" in out
+neighbor 0.3 bin
+neigh_modify every 1 delay 0 check yes
+velocity all create 600 4928459 mom yes rot no
+fix 1 all nve
+timestep 0.001
+thermo 10
+thermo_style custom step pe ke etotal
+thermo_modify format float %.15g
+run 100
+""", RUN)
+        lines = out.splitlines()
+        start = next(i for i, ln in enumerate(lines) if ln.split()[:2] == ["Step", "PotEng"])
+        rows[ranks] = np.array([[float(v) for v in ln.split()] for ln in lines[start + 1:start + 12]])
+        builds = [int(ln.split("=")[1]) for ln in lines if ln.startswith("Neighbor list builds")]
+        assert builds and builds[-1] >= 2, (ranks, builds)  # the halo was rebuilt with the list
+    n = len(at)
+    assert rows[1].shape == rows[2].shape == (11, 4)
+    assert np.abs(rows[1][:, 1] - rows[2][:, 1]).max() / n < 2e-5, np.c_[rows[1][:, 1], rows[2][:, 1]]
+    assert abs(rows[1][-1, 1] - rows[1][0, 1]) / n > 1e-4, "the atoms did not move"
 
 
 def _lammps_single_point(case, tmp_path, field, ranks, variant, precision, ref_kw, *, tol_e, tol_f, tol_p):
