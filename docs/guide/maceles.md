@@ -96,9 +96,96 @@ from per-atom power tables as in the polar ops; the sphere `|k| <= 2 pi / dl` is
 `|k|^2`, as in the reference. An open system sums its pairs directly. The backward pass returns `dE/dq_i = phi_i - 2 C
 q_i / (sqrt(2 pi) sigma)` (periodic; `phi_i` in open systems) into the charge readouts, so the forces and the stress
 include the dependence of the charges on the positions, besides the derivatives at fixed charges. The cost of a
-periodic system grows as its atoms times its reciprocal vectors (whose number grows with the volume); particle-mesh
-Ewald for large cells is not implemented yet. On the CPU the phase tables are kept for the whole call up to `TM_LR_MB`
-and recomputed in blocks above it.
+periodic system grows as its atoms times its reciprocal vectors (whose number grows with the volume), so as the
+square of its size. On the CPU the phase tables are kept for the whole call up to `TM_LR_MB` and recomputed in blocks
+above it. The direct sum is the default and reproduces the reference to rounding.
+
+### Particle mesh for large cells (opt-in)
+
+`TM_LES_MESH=n` (read when the model is loaded) sends every fully periodic structure of at least `n` atoms
+(`TM_LES_MESH=1`: all of them) to a particle-mesh estimate of the same sum, on the CPU and CUDA engines. Open
+structures and smaller cells keep the direct sum, bit for bit. Unset or `0`, nothing changes.
+
+The mesh path keeps the direct sum's sharp sphere `0 < |k| <= 2 pi / dl` and its Gaussian, and estimates the
+structure factors by smooth particle-mesh Ewald (Essmann et al., J. Chem. Phys. 103, 8577 (1995)): the charges are
+spread with cardinal B-splines of order `p` onto a mesh, transformed by a real FFT (TurboMACE's own on the CPU, cuFFT
+on CUDA), and `|S(k)|^2` becomes `B(m) |F(m)|^2` with the Euler spline factors `B`. The mesh index `m` maps to exactly
+the reciprocal vectors of the direct sum, the same sphere test included, so the two paths sum the same terms and differ
+only by the interpolation error of `S(k)`. The potential `phi_i` (hence `dE/dq_i`, `les_node_energy` and the charge
+readouts' share of the forces), the forces at fixed charges and the strain derivative are the exact derivatives of the
+mesh energy (checked by central differences in the tests), not approximations of the direct sum's derivatives. Each cell vector
+gets `K_a >= oversample x (2 n_a + 1)` mesh points, rounded up to a product of 2, 3 and 5, where `n_a` is the sphere's
+extent along it.
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `TM_LES_MESH` | unset (off) | Minimum atom count of a periodic structure for the mesh path; `1`: every periodic structure. |
+| `TM_LES_MESH_ORDER` | 10 | B-spline order `p` (even, 4 to 12). Cost per atom grows as `p^3`. |
+| `TM_LES_MESH_OVERSAMPLE` | 2 | Mesh points per cell vector over the sphere's span `2 n_a + 1` (1 to 16). Mesh size grows as its cube. |
+
+The error against the direct sum falls geometrically with both (roughly as `(2 oversample - 1)^-p` at the edge of the
+sphere) and depends on how strongly the Gaussian damps there, `sigma / dl`. It is controlled entirely by these two
+settings; there is no other approximation. Measured with the engines (CPU and CUDA agree to two digits) on 240
+random non-neutral charges in a triclinic cell of about 14 A, `sigma = 1`, `dl = 2`, and in parentheses
+`sigma = 1.4`, `dl = 1.7`:
+
+| Order, oversampling | Energy (relative) | Forces (largest error / largest force) | Strain derivative (/ largest entry) | Per-atom energy (/ largest) |
+| --- | --- | --- | --- | --- |
+| 8, 2 | 9e-7 (1e-8) | 3e-6 (1e-7) | 7e-6 (2e-7) | 4e-7 (8e-9) |
+| **10, 2 (default)** | **5e-8 (3e-10)** | **2e-7 (3e-9)** | **4e-7 (7e-9)** | **3e-8 (2e-10)** |
+| 12, 2 | 3e-9 (1e-11) | 2e-8 (9e-11) | 3e-8 (4e-10) | 2e-9 (8e-12) |
+| 10, 3 | 5e-10 (4e-12) | 2e-9 (4e-11) | 4e-9 (8e-11) | 3e-10 (2e-12) |
+| 12, 4 | 2e-13 (5e-16) | 2e-12 (2e-14) | 2e-12 (3e-14) | 1e-13 (2e-15) |
+
+Small cells are fine: in a 3.57 A cube of 8 atoms the mesh (6 points per side, fewer than the default order) is
+within 6e-8 in energy and 8e-7 in forces. In fp32 the mesh's error against the direct sum stays below the fp32
+error of the direct sum itself (the mesh runs in float64 in both precisions).
+
+With the defaults the tests require 1e-6 (energy) and 1e-5 (largest force, strain and per-atom energy errors over
+their largest entries); see "Tests" below for the model-level checks. Consequences of the estimate:
+
+- The mesh forces do not sum exactly to zero: translation invariance holds to the mesh tolerance, not to rounding.
+- The mesh size follows the cell: when a sphere extent `n_a` crosses an integer (a cell vector crossing a multiple of
+  about `dl`), the mesh changes and the energy jumps by up to the mesh tolerance, as the direct sum's does when a
+  reciprocal vector crosses the sphere. Under a changing cell (NPT, cell relaxation) the energy is therefore smooth
+  only between such points.
+- On CUDA the charges are spread with float64 atomic additions, so mesh results can differ at rounding level from run
+  to run. The CPU mesh path is deterministic and independent of the thread count.
+- A domain decomposition refuses the mesh path (MACELES refuses domain decomposition anyway).
+
+Where it pays: the table gives the time of one call (energy, forces, stress) of the synthetic two-layer MACELES
+(`turbomace._testing.make_les_model`: `16x0e + 16x1o`, cutoff 4 A, `sigma = 1`, `dl = 2`; default mesh settings)
+on rattled diamond supercells (3.57 A cubes of 8 atoms) of random H/C/O, fp64, one structure per call, against the same call with the direct sum; "short range" is the same program without its `lr_les`
+op. The errors are the mesh call's against the direct call's (energy relative, forces and stress over their largest
+entry).
+
+A100 80 GB:
+
+| Atoms | Mesh (ms) | Direct (ms) | Short range (ms) | Energy error | Force error | Stress error |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1,000 | 3.5 | 2.5 | 1.9 | 1e-9 | 9e-9 | 5e-8 |
+| 4,096 | 4.7 | 4.4 | 3.5 | 7e-10 | 5e-9 | 2e-8 |
+| 10,648 | 7.3 | 9.2 | 5.7 | 9e-10 | 6e-9 | 2e-8 |
+| 32,768 | 19 | 42 | 16 | 6e-10 | 4e-9 | 1e-8 |
+| 97,336 | 52 | 394 | 43 | 4e-10 | 2e-9 | 7e-9 |
+| 216,000 | 113 | 1,830 | 92 | 1e-9 | 6e-9 | 2e-8 |
+| 373,248 | 202 | — | 156 | | | |
+
+16 Ice Lake threads (the errors agree with the A100's to two digits):
+
+| Atoms | Mesh (ms) | Direct (ms) | Short range (ms) |
+| --- | --- | --- | --- |
+| 1,000 | 9.4 | 11.5 | 7.3 |
+| 4,096 | 30 | 96 | 26 |
+| 10,648 | 72 | 528 | 60 |
+| 32,768 | 242 | 5,532 | 193 |
+| 97,336 | 698 | 91,469 | 639 |
+| 216,000 | 1,510 | — | 1,405 |
+
+On the A100 the crossover lies between 4,096 atoms (direct 4.4 ms, mesh 4.7 ms) and 10,648 atoms; at 10^5 atoms the long-range term costs 9.5 ms on the
+mesh against 351 ms by the direct sum. On the CPU it is faster at every size measured, from 1,000 atoms, and at 10^5
+atoms the long-range term costs 59 ms against 91 s. With these model charges the errors stay at every size near 1e-9 in energy, below
+1e-8 in forces and below 5e-8 in stress, under the random-charge figures of the previous table.
 
 For large periodic cells the reference sums reciprocal vectors in blocks. Each block holds up to 262,144
 atom–wavevector phases (4 MiB in complex128), or one wavevector for a larger atom count. Autograd
