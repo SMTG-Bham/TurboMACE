@@ -90,10 +90,10 @@ FEATURES = (
         cuda=_c("yes", "as on the CPU, and `domains=` (the structure factors all-reduced over the ranks, #544)"),
         hip=_c("no", "`NotImplementedError` at load: the latent Ewald op has no HIP kernels yet (#544)",
                _src(_M, "Ewald op has no HIP kernels yet")),
-        metal=_c("partial", "the `lr_les` op on the host in fp64, as the polar ops; the pinned kernel rows and a "
-                            "synthetic model against the reference evaluation, run on an M1 Max (#671); LAMMPS on 1, 2 "
-                            "and 4 ranks run there too (#641); the Metal MD and relaxation drivers as for the polar "
-                            "models, not run on a Mac (#544)"))),
+        metal=_c("yes", "fp32: the `lr_les` op on the host in fp64, as the polar ops; run on an M1 Max: the pinned "
+                        "kernel rows, a synthetic model and the trained MACELES-OFF small checkpoint against the "
+                        "reference evaluation (#671), the MD and relaxation drivers against the CPU engine, and LAMMPS "
+                        "on 1, 2 and 4 ranks (#641)"))),
     dict(id="sum_model", group="model", label="Sum of independent potentials (compute, MD, relaxation)", cells=dict(
         cpu=_c("yes"), cuda=_c("yes", "single device"),
         hip=_c("no", "CPU and CUDA only", _src("python/turbomace/composition.py", "SumModel supports CPU and CUDA")),

@@ -807,3 +807,34 @@ def test_native_metal_matches_reference():
         _close(res["stress"][periodic], ref["stress"][periodic], 1e-5, "stress")
         _close(res["latent_charges"], ref["latent_charges"], 1e-5, "latent_charges")
         _close(res["les_energy"], ref["les_energy"], 1e-4, "les_energy")
+
+@needs_oracle
+@pytest.mark.metal
+def test_native_metal_md_and_relaxation():
+    """The MD and relaxation drivers with a MACELES model on Metal (fp32; the drivers keep the float64 host state for
+    these models, #544) follow the CPU engine in fp64: NVE energies to fp32 rounding per atom over 10 steps, the same
+    trajectory to 1e-4 A, and a relaxation that ends at the CPU's energy to fp32 rounding (#641)."""
+    from support.devices import skip_unless_metal
+
+    from turbomace import load
+    from turbomace.md import MD, NVE
+    from turbomace.relax import FIRE, NoCell, Relaxation
+
+    skip_unless_metal()
+    program = export_model(_model(seed=3))
+    cpu = load(program, radial="exact")
+    met = load(program, radial="exact", device="metal", precision="fp32")
+    structures = sample_structures()
+    kw = dict(ensemble=NVE(), log_interval=1, timestep=0.25, seed=2)
+    got = MD(met, **kw).run(structures, temperature=100.0, steps=10)
+    want = MD(cpu, **kw).run(structures, temperature=100.0, steps=10)
+    for a, b, at in zip(got, want, structures):
+        assert not a.failed
+        n = len(at)
+        scale = max(1.0, np.abs(np.asarray(b.log["energy"])).max() / n)
+        assert np.abs(np.asarray(a.log["energy"]) - np.asarray(b.log["energy"])).max() / n <= 1e-5 * scale
+        assert np.abs(a.atoms.positions - b.atoms.positions).max() <= 1e-4
+    rm = Relaxation(met, optimizer=FIRE(), cell=NoCell()).run(structures, steps=20)
+    rc = Relaxation(cpu, optimizer=FIRE(), cell=NoCell()).run(structures, steps=20)
+    for a, b, at in zip(rm, rc, structures):
+        assert not a.failed and abs(a.energy - b.energy) <= 1e-5 * max(1.0, abs(b.energy))

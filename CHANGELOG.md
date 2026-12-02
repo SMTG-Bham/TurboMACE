@@ -71,7 +71,10 @@ Unreleased updates:
   relaxation drivers keep the float64 host state for these models, as for polar models, and LAMMPS takes them on one
   rank. Run on an M1 Max on 2 December (#671): the pinned kernel rows and a synthetic model against the reference
   evaluation pass, and the trained MACELES-OFF small checkpoint follows mace-torch in ASE MD and relaxation to fp32
-  rounding. The Metal drivers and LAMMPS with MACELES models were not run on a Mac.
+  rounding. LAMMPS with MACELES models on Metal: the entry on several ranks above (#641). The MD and relaxation drivers
+  on Metal follow the CPU engine in fp64 (#641): MACELES-OFF small on a periodic 8-water box and an open 4-water
+  cluster, 40 NVE and Langevin steps to 3.2e-7 eV/atom and 1.6e-7 Angstrom, FIRE relaxations to the same step counts
+  and 2.6e-6 eV; `test_native_metal_md_and_relaxation` checks a synthetic model.
 - MACELES models (#544) under `domains=` (CUDA, fully periodic structures): the latent Ewald op sums the structure
   factors of each rank's own atoms, and they are all-reduced over the ranks as for the polar models (#427). Two ranks
   match one GPU to fp64 rounding in energy, forces and stress.
