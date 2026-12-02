@@ -8,6 +8,11 @@ Unreleased updates:
   latent charges and the long-range energy (with `_comm` and `_var`), and its ASE calculator returns the mean latent
   charges as `charges`. Each matches `compute` to fp64 rounding on CPU and CUDA, also when the cell changes without a
   neighbour-list rebuild. Other models' paths are unchanged.
+- Alchemical mixing on the CUDA engine (#546): `turbomace.alchemical.Alchemical` takes a CUDA model in float64 or
+  float32. The CUDA engine gains the CPU engine's `set_alchemical_weights(node_w, edge_w)`, `alchemical` and
+  `alchemical_edge_grad(out)` (host arrays). Weighted calls run untiled, without CUDA-graph replay, on a graph from the
+  caller's edge arrays; new kernels weight the harmonics, the learned densities, the ZBL terms and the energy sum, and
+  form dE/dweight. Without weights every CUDA path is unchanged (bit for bit).
 - Alchemical mixing on the native CPU engine (#546): `turbomace.alchemical.Alchemical(model, atoms,
   reference_element=..., candidates=...)` evaluates the compositional states of `AlchemicalReference` with a loaded
   float64 CPU model, shared or per-site fractions, fraction updates on the prepared graph, and `dE_dlambda`. The
