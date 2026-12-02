@@ -1,6 +1,8 @@
 #include <cfloat>
 #include <utility>
 
+#include "../core/d2_data.hpp"
+#include "vanderfast/error.hpp"
 #include "device_model.cuh"
 #include "pair_constants.cuh"
 
@@ -17,7 +19,8 @@ DeviceModel::DeviceModel(const ReferenceData& reference, const std::vector<int>&
       c6ref_(pool, stream, counters),
       pair_(pool, stream, counters) {
   host_.species_z = species_z;
-  D3SpeciesTables tables = make_d3_species(reference, species_z);
+  d2_tables_ = parameters.damping == D3Parameters::kD2;
+  D3SpeciesTables tables = d2_tables_ ? make_d2_species(species_z) : make_d3_species(reference, species_z);
   host_.nref = std::move(tables.nref);
   host_.cnref = std::move(tables.cnref);
   host_.maxmask = std::move(tables.maxmask);
@@ -31,6 +34,9 @@ DeviceModel::DeviceModel(const ReferenceData& reference, const std::vector<int>&
 }
 
 void DeviceModel::update_parameters(const ReferenceData& reference, const D3Parameters& parameters) {
+  if ((parameters.damping == D3Parameters::kD2) != d2_tables_) {
+    fail(ErrorCode::InvalidParameter, "the model was built for another damping family (D2 or D3); make a new context");
+  }
   host_.pair = device_pair_constants(make_d3_pair_constants(reference, host_.species_z, parameters));
   pair_.upload_async(host_.pair.data(), host_.pair.size());
 }
@@ -53,6 +59,10 @@ ModelView DeviceModel::view(const D3Parameters& parameters) const {
   view.disp2_cutoff2 = parameters.cutoffs.disp2 * parameters.cutoffs.disp2;
   view.disp3_cutoff2 = parameters.cutoffs.disp3 * parameters.cutoffs.disp3;
   view.atm_c6_floor = DBL_EPSILON;  // upstream skips triangles with any |C6| < eps
+  view.damping = parameters.damping;
+  view.alpha6 = parameters.alp;
+  view.alpha8 = parameters.alp + 2.0;
+  view.steep = parameters.d;
   return view;
 }
 

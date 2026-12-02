@@ -18,14 +18,55 @@ wrote model.tmace: 87 ops, 140 tensors, elements [1, 6, 7, 8]
 
 | Argument | Meaning |
 | --- | --- |
-| `model` | mace-torch model file (`.model`, saved with `torch.save`) |
+| `model` | mace-torch model file (`.model`, saved with `torch.save`), metatrain MACE training checkpoint (`.ckpt`) or its metatomic archive (`.pt`) |
 | `-o`, `--output` | `.tmace` file to write (required) |
-| `--head NAME` | Head to export from a multihead model |
+| `--head NAME` | Head to export from a multihead model, alone in its file |
 | `--heads all` or `--heads A,B` | Several heads in one file, a head per structure (CPU; see below) |
 
-For a multihead model without `--head`, the head named `Default` (any case) is exported, or else the first
-head, with a warning naming the heads. A name that is not a head raises `ValueError`. Export one file per head
-if you need several on a GPU, or several heads in one file for the CPU (below).
+For a multihead model without `--head`, every head goes into one file (#549, as `--heads all`), with the head
+named `Default` (any case), or else the first, as its default head. Choose a head when loading:
+`turbomace.load("mh.tmace", head="omat")` keeps the shared backbone and that head's readouts only, on any
+device, with the same results as a file exported with `--head omat`. `turbomace.embedding.available_heads(path)`
+and `model.available_heads` list the heads; the ASE calculator, the torch-sim model and the drivers take the same
+`head=` option for a path. `--head NAME` still writes a single-head file. A name that is not a head raises
+`ValueError`. A `PolarMACE` model exports one head per file (the default head, with a warning, without `--head`).
+
+On the trained MACE-MH-1 checkpoint, selecting each of its six heads from a shared file gave bit-identical
+CPU energy, atomic energies, forces and stress to exporting that head separately on a periodic water molecule.
+For every head, energy, forces and stress also passed the CPU fp64 exact-radial tolerances against mace-torch.
+Set `TM_MH1_MODEL` to the checkpoint path and run
+`tests/interfaces/test_head_selection.py::test_trained_mh1_heads_match_single_exports_and_mace` with pytest.
+To check one head, also set `TM_QUAL_HEAD` to its name.
+
+## Metatrain checkpoints and metatomic archives
+
+Install `metatrain[mace]` in the conversion environment (tested with 2026.4.1). The converter supports
+`experimental.mace` training checkpoints (`.ckpt`) and the scripted metatomic archives that metatrain exports
+from them (`.pt`), with one scalar system energy in eV, coordinates
+in angstrom, a uniform energy scale and per-element composition baselines.
+For a pretrained `MACE` or `ScaleShiftMACE` backbone, the converter takes the
+readout that metatrain assigned to energy, including a selected readout of a
+multihead backbone. The resulting program exposes the single `energy` head and
+includes the checkpoint’s scale and baselines. Standard MACE ZBL pair repulsion
+is included in the scaled interaction energy for both scratch and pretrained
+backbones. Other pair terms and embedding readouts need additional support.
+
+A metatomic archive does not keep metatrain's hyperparameters. The converter rebuilds the
+MACE backbone with mace-torch from the irreps, flags and radial settings that the archive
+keeps, loads the archived weights, and checks the rebuilt backbone against the scripted one
+on a periodic test cell before it exports. The archive's own scaler and composition model
+give the energy scale and baselines, so the program equals the one converted from the
+training checkpoint. Converting an archive written with a different mace-torch version can
+fail this check; the error names the output that differs. Other metatomic models (not
+`experimental.mace`) are refused by name.
+
+```bash
+turbomace-export model.ckpt -o model.tmace
+turbomace-export model.pt -o model.tmace
+```
+
+In Python, `from turbomace.export import export_model_file` and
+`export_model_file("model.ckpt").save("model.tmace")` (or `"model.pt"`) run the same conversion.
 
 ## Several heads in one file (mixed heads in a batch)
 
@@ -47,14 +88,17 @@ Every structure gets the same bits as the single-head file of its head gives it 
 computes every head's readout for every atom (a few small linears per head) and the energy op picks each atom's
 head. The batched drivers (`turbomace.md`, `turbomace.relax`, PIMD, vibrations) and the ASE calculator read
 `atoms.info["head"]` the same way; the torch-sim model needs the head of every system as
-`state.system_extras["head"] = torch.tensor([...])` (program-head indices), which torch-sim keeps through the
-split and concatenation of its autobatchers; a state without a head raises `ValueError` rather than taking the
-default head. The low-level calls (`compute_graph`, `compute_torch`, `torch_op.energy`)
+`state.system_extras["head"] = torch.tensor([...])` (program-head indices; torch-sim 0.6 or later), which
+torch-sim keeps through the split and concatenation of its autobatchers. torch-sim 0.5 has no per-system extras:
+there, set a plain `state.head` on the state the model is called with; its split and concatenation drop the
+attribute. A state without a head raises `ValueError` rather than taking the default head. The low-level calls (`compute_graph`, `compute_torch`, `torch_op.energy`)
 take `features={"head": ...}`: one head name or index for every system, or one per system (an index counts in
 `program.meta["program_heads"]`). A head the file does not hold raises `ValueError`.
 
-Such a file runs on the CPU only: loading it on CUDA, HIP or Metal raises `NotImplementedError`, and the
-LAMMPS pair style refuses it (it reads a per-structure input). `domains=` needs CUDA, so it does not take such a
+Evaluating several heads per batch runs on the CPU only: loading such a file on CUDA, HIP or Metal without
+`head=` takes its default head for every structure, with a `TurboMACEWarning` (with `head=` it runs as that
+single-head model and does not warn). The LAMMPS pair styles take one head per run
+with `head NAME`, defaulting to the head recorded in the file. `domains=` needs CUDA, so it does not take such a
 file either. It is written with format version 2, so older
 TurboMACE versions refuse it with a clear message; single-head files are unchanged. `PolarMACE` models export
 one head per file. A single-head file ignores `atoms.info["head"]`.
@@ -105,7 +149,7 @@ so export a copy if you still want to train it. You can pass the returned
 
 | Feature | Supported |
 | --- | --- |
-| Model classes | `MACE`, `ScaleShiftMACE`, `PolarMACE` (MACE-POLAR, long-range electrostatics: {doc}`polar`; exporting needs graph_longrange) |
+| Model classes | `MACE`, `ScaleShiftMACE`, `MACELES` (latent Ewald summation, monopole charges: {doc}`maceles`; exporting needs the `les` package), `PolarMACE` (MACE-POLAR, long-range electrostatics: {doc}`polar`; exporting needs graph_longrange) |
 | Interaction blocks | `RealAgnosticInteractionBlock`, `RealAgnosticResidualInteractionBlock`, the density-normalised variants (`RealAgnosticDensity...`, as in MACE-MPA-0), `RealAgnosticResidualNonLinearInteractionBlock`, `RealAgnosticAttResidualInteractionBlock` |
 | Radial bases | Bessel, Gaussian, Chebyshev |
 | Distance transforms | none, Agnesi, Soft |

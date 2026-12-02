@@ -62,14 +62,14 @@ structures do.
 | Class | What it does | Degrees of freedom removed | `Relaxation` | `MD` |
 | --- | --- | --- | --- | --- |
 | `FixAtoms(indices=None, mask=None)` | Atoms do not move (zero force and velocity). | 3 per atom | yes, also with a variable cell | yes |
-| `FixCartesian(indices, mask=(True, True, True))` | Fix the Cartesian components marked `True` for the listed atoms. | 1 per fixed component | yes | yes |
-| `FixedLine(indices, direction)` | Atoms move only along `direction` through their starting positions. | 2 per atom | yes | yes |
-| `FixedPlane(indices, direction)` | Atoms move only in the plane with normal `direction`. | 1 per atom | yes | yes |
+| `FixCartesian(indices, mask=(True, True, True))` | Fix the Cartesian components marked `True` for the listed atoms. | 1 per fixed component | yes, also with a variable cell | yes |
+| `FixedLine(indices, direction)` | Atoms move only along `direction` through their starting positions. | 2 per atom | yes, also with a variable cell | yes |
+| `FixedPlane(indices, direction)` | Atoms move only in the plane with normal `direction`. | 1 per atom | yes, also with a variable cell | yes |
 | `FixCom()` | The centre of mass stays where it is. | 3 | yes, also with a variable cell | yes |
-| `FixBondLengths(pairs, bondlengths=None, tolerance=1e-10, maxiter=500)` | Rigid bonds (SHAKE/RATTLE in MD), for example rigid water. Lengths default to the starting ones. | 1 per pair | yes | yes |
-| `FixInternals(bonds=, angles_deg=, dihedrals_deg=, bondcombos=, ...)` | Fix bond lengths, angles, dihedrals and linear combinations of bond lengths, with ASE's argument layout. | 1 per coordinate | yes | yes |
+| `FixBondLengths(pairs, bondlengths=None, tolerance=1e-10, maxiter=500)` | Rigid bonds (SHAKE/RATTLE in MD), for example rigid water. Lengths default to the starting ones. | 1 per pair | yes, also with a variable cell (not `StrainCell`) | yes |
+| `FixInternals(bonds=, angles_deg=, dihedrals_deg=, bondcombos=, ...)` | Fix bond lengths, angles, dihedrals and linear combinations of bond lengths, with ASE's argument layout. | 1 per coordinate | yes, also with a variable cell (not `StrainCell`) | yes |
 | `FixSymmetry(symprec=0.01, adjust_positions=True, adjust_cell=True, angle_tolerance=None, rotations=None, translations=None)` | Keep the space group of the starting structure (forces, steps, velocities and the cell are symmetrised). | `3n` less the rank of the group average | yes, also with a variable cell | yes, also with a barostat (equal masses within each orbit) |
-| `Hookean(a1, a2, k, rt=0.0)` | A spring pulling atom `a1` towards atom `a2` or a point `a2` (3 floats) when their distance exceeds `rt`; energy `k (d - rt)^2 / 2`. | none (adds energy) | yes; between two atoms also with a variable cell | yes; between two atoms also with a barostat |
+| `Hookean(a1, a2, k, rt=0.0)` | A spring pulling atom `a1` towards atom `a2` or a point `a2` (3 floats) when their distance exceeds `rt`; energy `k (d - rt)^2 / 2`. | none (adds energy) | yes, also with a variable cell | yes; between two atoms also with a barostat |
 | `ExternalForce(a1, a2, f_ext)` | A constant force `f_ext` pulling atoms `a1` and `a2` apart (negative pushes them together). | none (adds energy) | yes, also with a variable cell | yes, also with a barostat |
 
 Units are Angstrom, eV and amu: spring constants in eV/Å², forces in eV/Å, `symprec` and distances in Å,
@@ -279,18 +279,93 @@ ValueError: structure 0: the ASE constraint ... has no unambiguous TurboMACE equ
 constraints=[] to ignore the structures' constraints or give them explicitly (turbomace.constraints)
 ```
 
+## With a variable cell
+
+A variable-cell relaxation (`ExpCell`, `FrechetCell`, `UnitCell`) takes every constraint and restraint, and
+follows ASE's cell filters (`UnitCellFilter` and `FrechetCellFilter`, ASE 3.29) step for step (#514). Each step
+first moves every atom with the cell (ASE's `set_cell(..., scale_atoms=True)`: the atoms keep their fractional
+coordinates), then applies the constraints to the rest of the step in Cartesian coordinates, starting from those
+scaled positions (ASE's `set_positions`). The forces on the atoms are projected in Cartesian coordinates at the
+current cell, as at a fixed cell. What each constraint means under a changing cell:
+
+| Constraint | Under a changing cell |
+| --- | --- |
+| `FixAtoms` | The atom moves with the cell: its fractional coordinates stay fixed. |
+| `FixCom` | The centre of mass moves with the cell (it stays fixed in fractional coordinates). |
+| `FixSymmetry` | The cell step and the atoms' steps are symmetrised; the structure keeps its space group. |
+| `FixCartesian` | The fixed components do not change in the non-affine part of the step. A fixed `z` still changes when the cell strains along `z`: the atom rides the strain. |
+| `FixedLine`, `FixedPlane` | The direction (or the normal) stays the same Cartesian vector, while the line (or plane) moves with the atom's scaled position: the atom rides the strain, then moves along the line or in the plane. |
+| `FixBondLengths`, `FixInternals` | The scaling stretches the bonds; the constraint then restores the lengths, angles and dihedrals in Cartesian coordinates (SHAKE from the scaled positions, at the new cell's minimum images). They hold at every step. |
+| `Hookean` to a point | The point stays where it is in Cartesian coordinates; the spring adds its force on the atom. |
+| `Hookean` between atoms, `ExternalForce` | Their forces act on the atoms as at a fixed cell, and their virial enters the cell force (below). |
+
+**The cell force: the restraints' virial, no constraint term.** As in ASE, no constraint contributes to the cell
+force: it comes from the engine's stress and the pressure. For FixCartesian, FixedLine and FixedPlane this makes the
+path matter under shear (where an atom ends up depends on how the cell got there), and the line-search optimisers
+(`LBFGSLineSearch`, `BFGSLineSearch`), which assume an exact gradient, are not verified with these constraints under
+a variable cell.
+
+Unlike ASE, the virial of the atom-pair restraints (`Hookean` between atoms and `ExternalForce`, see "Restraints in
+the virial" below) is part of the cell force (#559). Their energy is part of the one being minimised, so the
+relaxation minimises the enthalpy including it. A spring to a point has no such virial and adds nothing.
+ASE's cell filters leave this virial out, and then a relaxation can run away where the restraints matter for the cell.
+Measured on an 8-atom Lennard-Jones argon cell with a stretched spring between two atoms and a pulling force on two
+others (`k = 0.5`, `rt = 3`, `f_ext = 0.02`): ASE's `LBFGS` and `BFGS` with `FrechetCellFilter` grew the volume 3
+and 1500 times in 2000 steps without converging. TurboMACE converges in 16 L-BFGS steps with `ExpCell`.
+`TM_RELAX_RESTRAINT_VIRIAL=0` leaves the virial out, as ASE does, for comparisons with ASE: then TurboMACE's
+`LBFGS`, `FIRE` and `BFGS` stop that argon cell as failed at the volume guard.
+
+Checked against ASE 3.29 with the TurboMACE ASE calculator on the same synthetic MACE model, one constraint type at a
+time on a 16-atom periodic structure with equal masses (`tests/constraints/test_constraints.py`; the restraints with
+`TM_RELAX_RESTRAINT_VIRIAL=0`): steepest descent
+takes ASE's steps for every constraint except `FixInternals` (6 steps, 2e-15 Angstrom with `UnitCell` and 5e-13 with
+`FrechetCell`, whose `logm`/`expm` round trip adds rounding), and so does BFGS with `UnitCell` (20 steps, 6e-13
+Angstrom). BFGS on Lennard-Jones argon reaches ASE's end points with both filters, in the same number of steps and
+4e-11 Angstrom apart, except `FrechetCell` with `FixedPlane`, which stopped one step before ASE (6e-5 Angstrom
+apart, within the threshold). Differences from ASE that remain, all as at a fixed cell:
+
+- `FixBondLengths`, `FixInternals` and the position steps of `FixCom` use unit weights in a relaxation, where ASE
+  weights them by the masses (and shifts the atoms uniformly for `FixCom`), so they take ASE's steps only for equal
+  masses; the constrained minimum does not depend on the weights.
+- ASE's `FixInternals` also removes the whole structure's rigid translations and rotations from the forces, which
+  TurboMACE's does not (in a periodic structure at a given cell a rotation is not a symmetry). Without that
+  projection ASE takes TurboMACE's steps to 5e-11 Angstrom; with it the first step already differs by 4e-3 Angstrom
+  (reasoned, not measured: the two may then end at different structures).
+- ASE applies several constraints on one structure in one pass, TurboMACE alternates the projections until they
+  agree (only combinations that share atoms differ), and ASE takes the minimum image of the anchor of a `Hookean`
+  spring to a point, TurboMACE the plain difference.
+
+`FixSymmetry` together with a Cartesian-step constraint is symmetrised in Cartesian coordinates with the starting
+structure's operations, which is exact while the cell's deformation keeps the symmetry (the default
+`adjust_cell=True` symmetrises it).
+
+`StrainCell` moves only the cell (the atoms keep their fractional coordinates, as ASE's `StrainFilter`, which never
+applies position constraints). Fixed atoms, components, lines, planes and the centre of mass hold trivially there,
+and restraints add their forces and energy; `FixBondLengths` and `FixInternals` are refused, as the strain would
+stretch them.
+
 ## With a barostat and over many GPUs
 
 Position and bond constraints also work with supported barostats (`MD(model, ensemble=NPT(...), constraints=[...])`). After
-each barostat step the positions are moved back onto the constraints: fixed atoms, lines, planes, the centre of
-mass and the symmetrised displacements hold in the reference frame of the cell (as in a variable-cell
-relaxation), and bond lengths and internal coordinates hold as they are (SHAKE after the coordinate scaling).
+each barostat step the positions are moved back onto the constraints by the same rule as a variable-cell
+relaxation: the atoms are first scaled with the cell, then the constraints act in Cartesian coordinates on the rest
+of the step, so fixed atoms, the centre of mass and the symmetrised displacements hold in the reference frame of
+the cell, and bond lengths and internal coordinates hold as they are (SHAKE after the coordinate scaling).
 The barostat sees the virial of the bond constraints' forces, so the pressure of rigid molecules is the one of
 the constrained system.
 
 Every constraint also works with `domains=` (one structure over many GPUs). Each constraint call gathers the
 whole structure's field on every rank (an `N x 3` all-reduce), so bonds may cross domain boundaries; the cost
-grows with the structure, not the number of constrained atoms. With a `DistributedAtoms` input, the structure the
+grows with the structure, not the number of constrained atoms. `TM_DD_CONS_SPARSE=1` (#514, opt-in) exchanges only
+the rows of the atoms the constraints touch (`C x 3` instead of `N x 3`; bonds spanning domains and atoms that
+change rank are handled the same way, because the rows travel by atom id). It applies when no constraint reads every
+atom (not with `FixCom` or `FixSymmetry`), and it is not bit-identical in general (the tolerance of the velocity
+projection is relative to the field's root mean square over all rows), so it stays off by default; in the
+two-rank tests it gave the same trajectory as the gathered exchange to the last bit. It does not make runs faster:
+on two A100 with NCCL one `N x 3` float64 all-reduce takes 0.12 ms at 3000 atoms and 0.42 ms at a million, and
+with 8 constrained atoms in 31929 the step took 73.4 ms sparse against 73.7 ms gathered; the time of a constraint
+call is the bond solver's own fixed cost (about 5 ms per call with SHAKE/RATTLE), not the exchange
+([`constraints_dd.py`, `allreduce_rows.py`](https://github.com/SMTG-Bham/TurboMACE-data-store/tree/main/archive/bench-retired-2026-11/bench/domain), #514). With `DistributedAtoms` input, the structure the
 constraints bind to (numbers, masses, positions, cell) is gathered from the ranks once at the start (#430); the
 default `"auto"` finds no ASE constraints there, so pass them explicitly.
 
@@ -298,17 +373,22 @@ default `"auto"` finds no ASE constraints there, so pass them explicitly.
 
 | Combination | What to do instead |
 | --- | --- |
-| A variable-cell relaxation (`ExpCell`, `FrechetCell`, ...) with `FixCartesian`, `FixedLine`, `FixedPlane`, `FixBondLengths`, `FixInternals` or a `Hookean` spring to a point | Use `cell=NoCell()`. Allowed: `FixAtoms`, `FixCom`, `FixSymmetry`, and `Hookean` between two atoms and `ExternalForce` (their virial joins the cell gradient). |
-| `FixBondLengths`, `FixInternals` or `FixSymmetry` with `MonteCarloBarostat` (`NotImplementedError`) | Use another barostat. |
+| `FixBondLengths` or `FixInternals` with `StrainCell` (`NotImplementedError`) | Use `UnitCell`, `ExpCell` or `FrechetCell`, which relax the atoms too. |
+| A variable-cell relaxation under `domains=` with `FixCartesian`, `FixedLine`, `FixedPlane`, `FixBondLengths` or `FixInternals` (`NotImplementedError`) | Run on one device; `FixAtoms`, `FixCom` and `FixSymmetry` work there. |
+| `FixSymmetry`, or `FixBondLengths` / `FixInternals` together with `FixAtoms`, `FixCartesian`, `FixedLine`, `FixedPlane` or `FixCom`, with `MonteCarloBarostat` or any barostat with `molecular=True` (`NotImplementedError`); bond constraints with those and `domains=` | Use another barostat, or atomic scaling (`molecular=False`). |
+| `molecular=True` without `FixBondLengths` / `FixInternals` (`ValueError`), `Melchionna(molecular=True)` (`NotImplementedError`) | Leave `molecular` off. |
+| `FixSymmetry` with anisotropic `LangevinPiston` or masked `Melchionna` (`NotImplementedError`), or with `MaskedMTK` whose mask the space group does not leave invariant (`ValueError`) | Use `CRescale`, `BerendsenBarostat`, `MTK`, a `MaskedMTK` mask the group maps onto itself, or an isotropic barostat. |
 | A `Hookean` spring to a point with any barostat (`NotImplementedError`) | Spring two atoms instead: the point does not move with the cell, so the spring has no well-defined virial. |
-| `Hookean` between atoms or `ExternalForce` with a barostat or a variable cell under `domains=` (`NotImplementedError`) | Run on one device. |
+| `Hookean` or `ExternalForce` with a barostat or a variable cell under `domains=` (`NotImplementedError`) | Run on one device. |
 | `FixSymmetry` in MD with unequal masses on atoms its operations swap (`ValueError`) | Give those atoms equal masses, or lower the symmetry. |
 
 **Restraints in the virial (#514).** A spring between two atoms and `ExternalForce` depend on the atoms' separation
 `r`, so a homogeneous strain changes their energy: their virial `dE/d eps_ab = -f_a r_b` (`f` the force on the first
 atom) is added to the engine's, which is what the barostats read and what the variable-cell relaxation turns into
-its cell forces and stress. A spring to a point has no such virial (the point stays where it is while
-the cell changes, so the result would depend on the origin), hence the refusal.
+its cell forces and stress (ASE's cell filters leave it out; `TM_RELAX_RESTRAINT_VIRIAL=0` does too, see "With a
+variable cell"). A spring to
+a point has no such virial (the point stays where it is while the cell changes, so the result would depend on the
+origin), hence its refusal with a barostat.
 
 **`MonteCarloBarostat` with constraints.** The volume move scales every atom, with its cell, about the origin, so
 fixed atoms, components, lines, planes and the centre of mass keep their place in the reference frame of the cell
@@ -317,13 +397,47 @@ fixed atoms, components, lines, planes and the centre of mass keep their place i
 over three: `(3 n - removed) / 3`, each free Cartesian coordinate scaling with `V^(1/3)` and each fixed one not at
 all. The restraints' energy is part of `U` and `U'`. Check: an ideal gas with three fixed atoms, an atom in a plane
 or on a line, a fixed component or a fixed centre of mass samples a Gamma distribution of shape
-`(3 n - removed) / 3 + 1`. Bond-length and internal-coordinate constraints are refused: the scaling would stretch
-the bonds, and the exact move for rigid molecules scales their centres of mass (molecular scaling, a separate
-piece of work). `FixSymmetry` is refused too (not tested with the move).
+`(3 n - removed) / 3 + 1`. With bond-length and internal-coordinate constraints (rigid water, X-H bonds) the move
+is molecular (#514): it scales the centre of mass of every bonded cluster, made whole along its bonds, and carries
+the cluster's atoms rigidly with it, so the bonds keep their lengths exactly, and `N` is the number of scaled
+centres, the clusters plus the atoms in none. Check: an ideal gas of rigid dimers (alone or with free atoms)
+samples a Gamma distribution of shape `clusters + free atoms + 1`. These constraints combine with atom-pair
+restraints but not with fixed atoms, lines, planes or `FixCom` (a fixed atom inside a moving cluster has no
+meaning), and not with `domains=`. `FixSymmetry` is refused (not tested with the move).
 
-`FixSymmetry` also rejects anisotropic `LangevinPiston`,
-`MaskedMTK` and masked `Melchionna`, whose per-axis state cannot be kept consistent by averaging the cell.
-Use `CRescale`, `BerendsenBarostat`, unmasked `MTK`/`Melchionna`, or an isotropic piston instead.
+**Molecular scaling for the time-stepping barostats (`molecular=True`, #514).** `CRescale`, `BerendsenBarostat`,
+`LangevinPiston`, `MTK`, `IsotropicMTK` and `MaskedMTK` scale every atom with the cell by default and add the
+virial of the bond constraints' forces (SHAKE after the scaling). With `molecular=True` they act on the same centres
+as the Monte-Carlo move: the centre of mass of every cluster held by `FixBondLengths` or `FixInternals`, made whole
+along its bonds, scales by the cell deformation `M` (`R <- R M`) and the atoms move rigidly with it, so bond lengths
+and internal coordinates are exact after every cell move; atoms in no cluster scale on their own. Velocities follow:
+only each cluster's centre-of-mass velocity is multiplied (`V <- V M^-1` for `CRescale`, the friction of `MTK`, the
+drift term of the piston), its internal motion is not. The pressure is the molecular one,
+`P V = 2 K_com - W_mol`, with `K_com = sum m V V^T / 2` over the centres' velocities and
+`W_mol = W_engine + sum_i f_i (x) (x_i - R_i)`, the engine's atomic virial corrected by the intramolecular part of
+the physical forces; the bond constraints' own virial drops out (the constraint forces cancel inside a molecule), and
+so does the SHAKE-step virial. The logged pressure and stress use it too. `N_f` of the MTK mass and friction, and `N` of
+the piston force `(N kT - tr W / 3)/V - P`, count the centres: `3 (clusters + free atoms)` less the translations the
+run removes. Checks (`tests/md/test_md_molecular_barostats.py`): an ideal gas of rigid dimers has the volume statistics
+of the same number of free atoms for every barostat, the piston samples the exact Gamma law of shape
+`(3 centres - 3)/3 + 1`, and interacting rigid dimers (Lennard-Jones argon, nearest-neighbour pairs bonded) have the
+same mean volume with atomic and molecular scaling; `W_mol` is the finite-difference derivative of the energy
+under the rigid-molecule strain (`tests/constraints/test_constraints_molecular.py`).
+
+It needs bond constraints (`ValueError` without), is refused with `domains=`, fixed atoms, components, lines, planes,
+`FixCom` and `FixSymmetry` (`NotImplementedError`, as for `MonteCarloBarostat`), and `Melchionna(molecular=True)` raises
+`NotImplementedError`. The anisotropic `LangevinPiston` and masked `Melchionna` stay refused with `FixSymmetry`: that is
+a decision, not a to-do. The default (`molecular=False`) is unchanged to the last bit.
+
+**`FixSymmetry` with a masked barostat.** `FixSymmetry` averages the cell deformation over the space group after
+every barostat move. `MaskedMTK` works with it when the group maps every fluctuating cell axis onto a fluctuating one
+(up to sign): the strain subspace of the mask is then invariant, the averaged deformation is the barostat's own and
+its momenta stay symmetric (for example `mask=(False, False, True)` with a 4-fold axis along `z`, or
+`(True, True, False)` where the axis exchanges `x` and `y`; `(True, False, False)` there raises `ValueError`).
+Anisotropic `LangevinPiston` (per-length noise whose average over the group changes its variance, so the sampled
+ensemble is unclear) and masked `Melchionna` (its mask is in the triangular frame of the cell, whose strain is not
+symmetric) stay refused. Use `CRescale`, `BerendsenBarostat`, `MTK`, an isotropic barostat or `Melchionna` without
+a mask instead.
 
 When several constraint types act on the same atoms (a bond whose atom also sits in a fixed plane), the
 projections are applied in turn until they agree; incompatible constraints that never agree produce a

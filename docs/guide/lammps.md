@@ -1,9 +1,11 @@
 # LAMMPS
 
 `pair_style turbomace` runs a TurboMACE model inside [LAMMPS](https://www.lammps.org), on NVIDIA
-GPUs (one GPU per MPI rank), on CPUs, or on the Apple GPU of a Mac (Metal, one MPI rank). LAMMPS does what it always does (domain decomposition,
+GPUs (one GPU per MPI rank), on CPUs, or on the Apple GPU of a Mac (Metal). LAMMPS does what it always does (domain decomposition,
 neighbour lists, integration, fixes, output); the pair style evaluates each rank's atoms with the
 TurboMACE engine. It reads `.tmace` files directly and does not need Python at run time.
+For a multihead file, `pair_style turbomace model.tmace head NAME` loads the shared backbone and the
+chosen head's readouts on every rank. Omitting `head` uses the default saved in the file.
 
 ```text
 plugin       load /path/to/turbomaceplugin.so
@@ -42,11 +44,14 @@ cmake --build build/lammps            # writes build/lammps/turbomaceplugin.so
 On macOS the steps are the same with `libturbomace_lammps.dylib` in step 3; see
 [macOS and Metal](#macos-and-metal) for building LAMMPS itself there.
 
-For CPU runs, build the library for your CPU: `-Ccmake.define.TURBOMACE_LAMMPS_MARCH=native` (or
-`x86-64-v4` on AVX-512 machines, `x86-64-v3` on AVX2 ones). On an Ice Lake Xeon a step with the portable default took 1.6-1.9 times
-as long as with `x86-64-v4` (MACE-OMAT-0 medium, 1080 and 10985 atoms, one rank of 16 threads; main 30d33575, job
-61846962). The Python package picks its
-fastest engine build by itself; this library does not.
+For CPU runs on x86-64 Linux the build also writes `libturbomace_lammps_v3.so` and `libturbomace_lammps_v4.so`
+beside the library: the CPU engines built for AVX2 (x86-64-v3) and AVX-512 (x86-64-v4). At the first CPU load the
+library takes the newest one the CPU runs, as the Python package does with its engine modules, and the pair style
+names it in its start-up line (`on the CPU (x86-64-v4 engine)`); `TM_ISA=base|v3|v4` forces one. Keep the three
+files together. On an Ice Lake Xeon a step with the portable build alone took 1.75-1.95 times as long as with the
+`v4` variant, which is as fast as a library built with `-Ccmake.define.TURBOMACE_LAMMPS_MARCH=x86-64-v4`
+(MACE-OMAT-0 medium, 1080 and 10985 atoms, one rank of 16 threads, #513, job 63384411). `TURBOMACE_LAMMPS_MARCH`
+(for example `native`) still builds the library for one CPU, without the variants.
 
 ## Use it
 
@@ -88,22 +93,45 @@ default) and atom IDs. The neighbour skin (`neighbor 1.0 bin`) is added to the m
 
 | Keyword | Values | Default | Meaning |
 | --- | --- | --- | --- |
+| `head` | Head name in the file | File's default | Energy head used for all atoms and ranks |
 | `precision` | `fp32`, `fp64` | `fp32` | Engine precision, as in `turbomace.load` |
-| `device` | `auto`, `cuda`, `metal`, `cpu` | `auto` | `auto` uses a CUDA GPU if the process sees one, else the Metal GPU (one rank, `fp32`), else the CPU |
+| `device` | `auto`, `cuda`, `metal`, `cpu` | `auto` | `auto` uses a CUDA GPU if the process sees one, else the Metal GPU (one rank, `fp32`), else the CPU; `metal` runs on any number of ranks |
 | `gpu_aware` | `no`, `yes`, `auto` | `no` | Pass GPU buffers directly to MPI (see below) |
 | `ghbuf` | `auto`, `no`, `yes` | `auto` | CUDA: per-edge gradient rows for the convolutions' backward pass (see below) |
 | `chunk` | integer | `256` | Largest number of feature columns per message between ranks |
 | `charge` | number | `0` | Polar models: the total charge of the whole structure (e) |
 | `spin` | number | `1` | Polar models: its spin multiplicity |
+| `efield` | three numbers | `0 0 0` | Polar and MACEField models: the external electric field `EX EY EZ` (V/Angstrom), as `compute` takes it |
+| `fourier_d3` | `S6 S8 A1 A2` | off | Opt-in FourierD3 (#551): adds the reciprocal-space D3(BJ) of the whole box (atomic units, `A2` in bohr; PBE is `1.0 0.7875 0.4289 4.4407`). Boxes periodic in all three directions only; not with `turbomace/kk` |
+| `fd3_mesh` | `N` or `N0 N1 N2` | by atom count | FourierD3 mesh (16, 32, 64, 128 for up to 200, 2000, 20000 and more atoms) |
+| `fd3_spacing` | Angstrom | none | FourierD3 mesh from the box vectors' lengths instead (exclusive with `fd3_mesh`) |
+| `fd3_cn_cutoff` | Angstrom | `6` | FourierD3 coordination cutoff |
+| `fd3_order` | even integer, 4-12 | `6` | FourierD3 B-spline order |
+
+With `fourier_d3`, rank 0 gathers every atom of the mapped types (in atom-ID order), evaluates FourierD3 on its own
+device (its GPU, or the host with OpenMP threads) and scatters the forces back; its energy and virial count once.
+The same native kernels serve `load(..., dispersion=FourierD3(...))` in Python ({doc}`dispersion`). Per-atom energies
+are available (`compute pe/atom`), per-atom virials are not. A CUDA rank copies the positions to the GPU and the
+forces back every step.
 
 Each rank uses GPU number `local rank % visible GPUs`; set `TM_LAMMPS_DEVICE` to choose a GPU
 explicitly. On the CPU, each rank runs `OMP_NUM_THREADS` OpenMP threads, and few ranks with many
-threads each are fastest: on 16 cores, 2x8 (ranks x threads) was 4-8% and 4x4 8-18% slower than 1x16 (job 61846962),
-since every rank also evaluates its ghost atoms in the first layer and exchanges them in every layer after it. Pin
-each rank to its own cores. At one rank the pair style reaches 83-85% of the throughput of the bare engine on the
-same structure at 1080 atoms and 92-93% at 10985 atoms; `bench/baselines/icelake-cpu-advice-2026-11-15/lammps/` has
-the measurements and `bench/baselines/cpu-lammps-2026-11/` where the difference goes. `TM_LAMMPS_PROFILE=1` prints each rank's engine time
-record (halo exchange, convolutions, graph rebuilds) when the run ends.
+threads each are fastest: on 16 cores, 2x8 (ranks x threads) was 5-15% and 4x4 11-30% slower than 1x16 (job 63384411),
+since every rank also evaluates the ghost atoms owned by other ranks in the first layer and exchanges them in every
+layer after it. Pin each rank to its own cores. The ghosts that are periodic images of a rank's own atoms are
+folded onto those atoms (the bond keeps its vector as a shift), so one rank runs the same periodic structure as the
+bare engine (#513; `TM_LAMMPS_FOLD=0` keeps every ghost as a row). At one rank the pair style reaches 93-94% of the
+throughput of the bare engine on the same structure at 1080 atoms and 96-97% at 10985 atoms (16 threads; the rest
+is mostly the neighbour skin's extra bonds); `bench/baselines/lammps-cpu-513-2026-11/` in the data store has the
+measurements and `bench/baselines/cpu-lammps-2026-11/` where the difference went before. `TM_LAMMPS_PROFILE=1`
+prints each rank's engine time record (halo exchange, convolutions, graph rebuilds) when the run ends.
+
+Across nodes the CPU pair style scales close to linearly. On two exclusive Ice Lake nodes (2 x 36 cores each), one
+rank per socket (2x36 ranks x threads per node, the best of the layouts tried on one node, ahead of 4x18, 8x9 and
+18x4) ran 87,880 atoms of SrTiO3 on MACE-OMAT-0 medium 1.92 times as fast as one node (96%) in fp32 and fp64,
+10,985 atoms 1.80-1.84 times (90-92%), and twice the atoms on twice the nodes at 96% of one node's rate (#513,
+job 63413924; tables in `bench/baselines/lammps-cpu-513-2026-11/`). With a few ranks per node the ghost fold
+changes a step by 0-3%: its gain is at one rank.
 
 On the CPU the convolutions' backward pass handles the two directions of a bond together when both
 atoms belong to the rank, and makes a second, smaller pass over the bonds that come from ghost atoms
@@ -120,10 +148,11 @@ largest system per GPU; `yes` uses the rows even when the automatic rule would n
 ### What is computed
 
 Energy, forces, per-atom energies (`compute pe/atom`), the global virial (so `press` and NPT barostats work) and
-per-atom virials (`compute stress/atom`, #429) with `pair_style turbomace` on the CPU and CUDA. Each bond's
+per-atom virials (`compute stress/atom`, #429) with `pair_style turbomace` on the CPU, CUDA and Metal (#513, on
+any number of ranks). Each bond's
 contribution, its vector times the energy's gradient with respect to it (symmetrised), goes half to each of its
 two atoms, the convention of mace-torch's atomic stresses; the atoms' values sum to the global virial. The
-KOKKOS style (`turbomace/kk`) and the Metal engine raise an error for per-atom virials, and polar models have none
+KOKKOS style (`turbomace/kk`) raises an error for per-atom virials, and polar models have none
 (their long-range strain terms belong to no atom).
 
 A model with a charge and spin embedding needs the structure's total charge and spin multiplicity, which LAMMPS
@@ -144,39 +173,83 @@ combination. There is no D4 for LAMMPS (#429).
 
 ### Polar models
 
-Polar models (MACE-POLAR, {doc}`polar`) run with `pair_style turbomace` on CUDA (#429). Give the whole
-structure's total charge and spin multiplicity as keywords; the box is read from LAMMPS every step, so NPT works:
+Polar models (MACE-POLAR, {doc}`polar`) run with `pair_style turbomace` on CUDA (#429), and on the CPU and Metal
+on one rank (#554). Give the whole structure's total charge and spin multiplicity, and optionally an external
+electric field in V/Angstrom, as keywords; the box is read from LAMMPS every step, so NPT works:
 
 ```
-pair_style turbomace polar.tmace precision fp64 charge 0 spin 1
+pair_style turbomace polar.tmace precision fp64 charge 0 spin 1 efield 0 0 0.05
 ```
 
-Each rank computes the long-range sums (structure factors, Fukui totals and their gradients) over its own atoms, and
-MPI adds them up over all ranks, as under `domains=` in Python (#427). This needs a box periodic in all three
-directions (`boundary p p p`): the sums of open and slab boxes run in real space over pairs of atoms and would need
-every atom on every rank. An external field, the CPU and Metal engines and the KOKKOS style are not available for
-polar models, and they have no per-atom virials.
+On CUDA, each rank computes the long-range sums (structure factors, Fukui totals and their gradients) over its own
+atoms, and MPI adds them up over all ranks, as under `domains=` in Python (#427). The CPU and Metal engines have no
+exchange between ranks: they run a polar model on one rank, with the ghost atoms (periodic images) folded onto their
+owners, so the engine sees the periodic structure `compute(atoms)` sees. Open boxes (`boundary f f f`) and slabs
+(`p p f`) run on one rank on every engine, with the boundary flags passed to the model as `pbc`, and so does a run
+with an `efield`: their sums run in real space over pairs of atoms (the field acts on every atom) and need every atom
+on the rank, so CUDA folds the ghosts onto their owners there too. With a field and periodic axes the energy depends on
+where the periodic images sit, so it follows the positions as LAMMPS wraps them into the box. The KOKKOS style is not available for polar models,
+and polar models have no per-atom virials.
+
+### MACEField models
+
+A MACEField model ({doc}`macefield`, #545) takes the same `efield EX EY EZ` keyword (V/Angstrom, constant over the
+run). Its field blocks act on each atom's own features, so
+there are no long-range sums: any number of ranks runs it with the ordinary halo, the field acting at the ghost
+atoms too, and the per-atom virials and the pressure work as for other models. Only the CPU engine runs it so far:
+give `device cpu` (the default `auto` picks a CUDA GPU when the process sees one, and loading then fails with a message
+that says so). `charge` and `spin` are refused (the model has no use for them), and so is the KOKKOS style.
+
+```
+pair_style turbomace batio3-field.tmace precision fp64 device cpu efield 0 0 0.1
+```
+
+### MACELES models
+
+A MACELES model ({doc}`maceles`, #544) runs with `pair_style turbomace` on CUDA and on the CPU, with no extra
+keyword: the box is read from LAMMPS every step, so NPT works. The latent Ewald term takes the routes of the polar
+models. In a periodic box (`p p p`) on CUDA, each rank sums the structure factors of its own atoms and MPI adds them
+up over the ranks, so any number of ranks runs it. An open box (`f f f`) runs on one rank (the pair sum needs every
+atom), and so does the CPU engine, with the ghost atoms folded onto their owners. Refused, each with an error that
+names it: slabs and other boxes periodic along some axes only (as in `compute`), the `charge`, `spin` and `efield`
+keywords (the model has no such inputs), the KOKKOS style, the Metal engine (the op has no Metal path yet) and per-atom
+virials (the k-space strain terms belong to no atom). The opt-in particle mesh (`TM_LES_MESH`, {doc}`maceles`) runs
+with the CPU engine; on CUDA, LAMMPS always runs the op on a domain decomposition, which the mesh path refuses.
+
+```
+pair_style turbomace maceles.tmace precision fp64
+```
 
 ## macOS and Metal
 
 On a Mac, `device metal` (or `auto`, the default) runs the model on the Apple GPU with the same
 Metal engine as `turbomace.load(..., device="metal")`: float32 on the GPU, with geometry, energy sums,
-forces and the virial in float64 on the host. Two limits follow from the engine:
+forces and the virial in float64 on the host.
 
-- **One MPI rank.** The Metal engine has no exchange of layer features between ranks, so the pair
-  style folds each ghost atom onto the atom it is an image of and runs the whole periodic system on
-  the rank. `device metal` on more than one rank is an error; `auto` on several ranks runs on the CPU.
+- **MPI ranks.** On one rank the pair style folds each ghost atom onto the atom it is an image of and
+  runs the periodic system of the rank's atoms. On several ranks (`device metal`, #513) the engine
+  exchanges the layer features of the boundary atoms once per interaction layer, as the CPU and CUDA
+  engines do, through host memory: Apple GPUs have no GPU-aware MPI, and since they share memory with
+  the host the rows are packed straight from the engine's buffers, but every exchange waits for the
+  GPU. As on the CPU and CUDA, only the first interaction layer runs on the ghost atoms; after it the
+  ghosts' features come from their owners (`TM_SKIP_GHOSTS=0`: every layer on the ghosts too). The
+  ranks of one Mac share its GPU, so one rank is still the fastest choice there (M1 Max, MACE-MP-0
+  medium, ms per step on 1, 2 and 4 ranks: 21, 27 and 29 at 1728 atoms; 46, 53 and 56 at 4096 atoms;
+  `device cpu` on 8 threads: 81 and 171). So `auto` takes Metal only on one rank and runs several ranks
+  on the CPU. Runs over several Macs are untested.
 - **`precision fp32` only** (Apple GPUs have no float64). `device metal` with `fp64` is an error;
   `auto` with `fp64` runs on the CPU.
 
 ```bash
 mpirun -np 1 lmp -in in.water -var ...     # with "pair_style turbomace model.tmace device metal"
+mpirun -np 4 lmp -in in.water -var ...     # the same on four ranks (device metal: auto would take the CPU)
 ```
 
 Energies, forces, per-atom energies and the virial agree with `turbomace.compute` on the Metal GPU to
 float32 rounding: on a 216-atom H/C/O box (synthetic model, M1 Max), 9e-9 eV/atom, 3e-7 eV/Å and
 8e-4 bar of a 7.7e4 bar pressure. Over 300 NVE or NPT steps the potential energies stay within 4e-6
-eV/atom of `device cpu` (fp32) and NVE conserves energy as well as on the CPU
+eV/atom of `device cpu` (fp32) and NVE conserves energy as well as on the CPU. On 2 and 4 ranks the
+results agree with `turbomace.compute` on Metal and on the CPU within the same fp32 bounds
 (`tests/interfaces/test_lammps_metal.py`).
 
 To build LAMMPS on macOS (Apple clang, CMake and an MPI; tested with LAMMPS `stable_30Sep2026_update1`
@@ -210,6 +283,12 @@ With OpenMPI, CUDA-aware transfers need the UCX transport (`--mca pml ucx`, or
 reports CUDA support. The gain is a few percent on two GPUs in one node and grows with the number of
 ranks.
 
+Across nodes, with the exchanges through host memory (BlueBEAR's OpenMPI is not CUDA-aware), two
+A100-SXM4-80GB nodes, one rank and one GPU each, ran SrTiO3 on MACE-OMAT-0 medium in fp32 1.93 times as fast as
+one GPU at 552,960 atoms (96.5%) and 1.77 times at 87,880 (88.5%), and twice the atoms on twice the GPUs (276,480
+per GPU) at 94% of one GPU's rate (#513, job 63477994; tables in `bench/baselines/lammps-cpu-513-2026-11/` in the
+data store). The smaller the share of each GPU, the more the ghost atoms and the per-layer exchanges cost.
+
 ## KOKKOS
 
 If your LAMMPS is built with KOKKOS for CUDA, build the plugin with `-DTURBOMACE_KOKKOS=ON` to get
@@ -238,7 +317,7 @@ practice `turbomace/kk` is about as fast as the plain plugin, because the engine
 
 LAMMPS results match `turbomace.compute` on the same configuration to rounding, on any number of
 ranks (in fp64, energies within 1e-10 eV/atom and forces within 1e-10 eV/Å). Not available yet:
-the Metal engine on more than one rank, per-atom virials on Metal and with KOKKOS, polar (long-range
-electrostatic) models on the CPU, on Metal, with KOKKOS or in open and slab boxes, D4 dispersion,
-and models with per-atom input features. For speed, see
+per-atom virials with KOKKOS, polar (long-range
+electrostatic) models with KOKKOS, on several ranks on the CPU or Metal, or in open and slab boxes on several ranks,
+D4 dispersion, and models with per-atom input features. For speed, see
 {doc}`../performance`; for building on a cluster with modules, see {doc}`hpc`.

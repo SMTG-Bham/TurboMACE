@@ -1,2 +1,0 @@
-cudaStreamSynchronize(stream) error( cudaErrorIllegalAddress): an illegal memory access was encountered /rds/projects/s/scanlodo-sse-workflows/TurboMACE/sxl/symmetrix-xl/libsymmetrix/external/kokkos/core/src/Cuda/Kokkos_Cuda_Instance.cpp:157
-Backtrace:

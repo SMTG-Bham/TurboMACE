@@ -163,6 +163,21 @@ class RingPolymerState:
                    image=torch.zeros((int(offsets[-1]), 3), dtype=torch.int64, device=device))
 
 
+def resolve_pbc(atoms, label="structure") -> bool:
+    """Return the ring polymer's single periodicity flag for an ASE structure."""
+    periodic = bool(atoms.pbc.all())
+    if not periodic and atoms.pbc.any():
+        raise ValueError(f"{label} is periodic along some directions only; path-integral runs support "
+                         "isolated or fully periodic structures")
+    if periodic:
+        if not np.isfinite(atoms.cell.array).all():
+            raise ValueError(f"{label} is periodic with non-finite cell vectors")
+        volume = abs(np.linalg.det(atoms.cell.array))
+        if not np.isfinite(volume) or volume < 1e-12:
+            raise ValueError(f"{label} is periodic with a singular cell or non-finite volume")
+    return periodic
+
+
 def mass_key(key) -> int:
     """Atomic number of a ``masses`` dict key: an element symbol or an atomic number (``ValueError`` otherwise)."""
     from ase.data import atomic_numbers, chemical_symbols

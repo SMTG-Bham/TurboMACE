@@ -21,6 +21,15 @@ class _SimulationConfig:
 
     def _configure(self, model, options):
         options = dict(options)
+        from .model import TurboMACE, as_model, load_options
+        from .program import Program
+
+        given = load_options(options)
+        if given and isinstance(model, TurboMACE):
+            as_model(model, **given)  # a loaded model must match them (#474)
+        elif given and not isinstance(model, (Program, str, os.PathLike)):
+            raise ValueError(f"{type(self).__name__}: {', '.join(sorted(given))} configure a TurboMACE model loaded "
+                             f"from a path; a {type(model).__name__} was given, so set them when building it (#474)")
         if options.get("domains") is not None:
             if not getattr(model, "supports_domains", True):
                 raise NotImplementedError(f"{type(model).__name__} does not support domains=")
@@ -51,14 +60,22 @@ class _SimulationConfig:
         if self._resolved_model is None:
             model = self.model
             if not hasattr(model, "compute_torch") and not hasattr(model, "_batched_evaluator"):
-                if self.domains is not None:
+                from .model import load_options
+
+                load = load_options(self._options)
+                if self.domains is not None and isinstance(model, (str, os.PathLike)):
                     from .domain_decomposition.execution import _device, _model
 
-                    model = _model(model, _device() if device is None else device)
+                    if device is None:
+                        device = load.pop("device", None) or _device()
+                    else:
+                        load.pop("device", None)
+                    model = _model(model, device, **load)
                 else:
-                    from .model import as_model
+                    from .model import resolve_potential
 
-                    model = as_model(model)
+                    model = resolve_potential(model, type(self).__name__,
+                                              needs=("compute_torch", "_batched_evaluator"), **load)
             if getattr(model, "is_hip", False) and not self._hip_host_compute:
                 raise NotImplementedError("HIP MD/relaxation drivers are not implemented; use the ASE "
                                           "calculator for host-driven simulations")

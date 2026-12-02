@@ -37,13 +37,15 @@ class ClientStats:
 
 
 def serve(model, atoms, unixsocket=None, host: str = "localhost", port=None, timeout=None, log=None,
-          virial=None) -> ClientStats:
+          virial=None, stress=None, device=None, precision=None, radial=None, spline_tol=None, dispersion=None,
+          elements=None, spline_mem_budget=None, num_threads=None, head=None) -> ClientStats:
     """Answer an i-PI server's force requests with ``model`` until it sends EXIT.
 
     Parameters
     ----------
     model : TurboMACE or path
-        The potential (a loaded model, or a ``.tmace`` path loaded on the CPU).
+        The potential (a loaded model, or a ``.tmace`` path loaded with the load options below: CPU fp64 by
+        default).
     atoms : ase.Atoms
         The species in i-PI's atom order; positions and cell are replaced by each request's.
     unixsocket : str, optional
@@ -54,8 +56,15 @@ def serve(model, atoms, unixsocket=None, host: str = "localhost", port=None, tim
     log : file, optional
         ASE's socket log.
     virial : bool, optional
-        Return the virial from the model's stress (default: when ``atoms`` is periodic). i-PI needs it for constant
-        pressure and for its pressure estimators.
+        The older name of ``stress``, kept as an alias; a value that differs from ``stress`` raises ``ValueError``.
+    stress : bool, optional
+        Compute the stress and send i-PI the virial derived from it (default: when ``atoms`` is periodic), the
+        name ``compute(stress=)`` uses (#477). i-PI needs it for constant pressure and for its pressure estimators.
+    device, precision, radial, spline_tol, dispersion, elements, spline_mem_budget, num_threads, head : optional
+        Options of :func:`turbomace.load` for a model given as a path (#474; ``head`` picks one head of a multi-head
+        file, #549; ``precision`` defaults to ``"fp32"``
+        on Metal, ``"fp64"`` elsewhere). With a loaded model an option that differs from its configuration raises
+        ``ValueError``, and with another potential any option does (the ASE calculator's rule).
 
     Returns
     -------
@@ -64,14 +73,21 @@ def serve(model, atoms, unixsocket=None, host: str = "localhost", port=None, tim
     from ase.calculators.socketio import SocketClient
 
     from .ase import TurboMACECalculator
-    from .model import as_model
+    from .model import resolve_potential
 
     if (unixsocket is None) == (port is None):
         raise ValueError("give either unixsocket or port")
-    tm = model if hasattr(model, "compute_torch") else as_model(model)
+    if stress is not None and virial is not None and bool(stress) != bool(virial):
+        raise ValueError(f"stress={stress!r} and virial={virial!r} disagree: virial is the older name of stress, "
+                         "give one of them")
+    if stress is None:
+        stress = virial
+    tm = resolve_potential(model, "turbomace.ipi.serve", device=device, precision=precision, radial=radial,
+                           spline_tol=spline_tol, dispersion=dispersion, elements=elements,
+                           spline_mem_budget=spline_mem_budget, num_threads=num_threads, head=head)  # the ASE calculator's
     a = atoms.copy()
     a.calc = TurboMACECalculator(tm)
-    use_stress = bool(a.pbc.all()) if virial is None else bool(virial)
+    use_stress = bool(a.pbc.all()) if stress is None else bool(stress)
     client = SocketClient(host=host, port=port, unixsocket=unixsocket, timeout=timeout, log=log)
     n, t0 = 0, None
     try:
@@ -107,7 +123,7 @@ def main(argv=None):
     stats = serve(model, read(args.structure), unixsocket=args.unix, host=args.host, port=args.port,
                   timeout=args.timeout)
     rate = stats.requests / stats.seconds if stats.seconds else 0.0
-    print(f"turbomace-ipi: {stats.requests} requests in {stats.seconds:.1f} s ({rate:.1f} per second)")
+    print(f"turbomace-ipi: {stats.requests} requests in {stats.seconds:.6f} s ({rate:.1f} per second)")
 
 
 if __name__ == "__main__":

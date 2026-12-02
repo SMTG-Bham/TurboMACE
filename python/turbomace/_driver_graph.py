@@ -28,14 +28,36 @@ def _metal_search(tm):
 
 
 def _release_for_rebuild(tm, n_atoms, per_atom=0):
-    """Free a large engine's workspace so the next neighbour list can fit alongside it."""
-    from .model import _CUDA_RELEASE_CACHE_ATOMS, TurboMACE, _release_for_list
+    """Free a large engine's workspace so the next neighbour list can fit alongside it.
+
+    A CUDA engine keeps its workspace when the list fits beside it (W2), unless an evaluation after an earlier
+    rebuild of a batch this large ran out of memory (``tm._rebuild_release_atoms``, set by :func:`note_rebuild_oom`):
+    then every later rebuild from that size releases it (#499: 19.7M atoms fp32 MD kept it with 10.2 GiB free, and
+    the engine call after the search failed with 0.96 GiB free, twice in 8 steps; each failure requeued the structure).
+    ``TM_REBUILD_LEARN=0`` keeps the rule of the list size alone (A/B)."""
+    from .model import _CUDA_RELEASE_CACHE_ATOMS, TurboMACE, _release_cpu_for_list, _release_for_list
 
     if isinstance(tm, TurboMACE) and not tm.is_metal and n_atoms >= _CUDA_RELEASE_CACHE_ATOMS:
         if tm.is_cuda:
+            learned = getattr(tm, "_rebuild_release_atoms", None)
+            if learned is not None and n_atoms >= learned and not env_off("TM_REBUILD_LEARN"):
+                tm.engine.release_workspace()
+                return
             _release_for_list(tm.engine, n_atoms, tm.device, per_atom)  # kept when the list fits beside it (W2)
-        else:
+        elif getattr(tm, "is_hip", False):
             tm.engine.release_workspace()
+        else:
+            _release_cpu_for_list(tm.engine, n_atoms)  # the same rule in host memory (#505)
+
+
+def note_rebuild_oom(tm, n_atoms):
+    """An engine call right after a skin rebuild of ``n_atoms`` ran out of device memory: later rebuilds of batches
+    this large release the engine's workspace before the search (:func:`_release_for_rebuild`)."""
+    from .model import _CUDA_RELEASE_CACHE_ATOMS, TurboMACE
+
+    if isinstance(tm, TurboMACE) and tm.is_cuda and n_atoms >= _CUDA_RELEASE_CACHE_ATOMS:
+        prev = getattr(tm, "_rebuild_release_atoms", None)
+        tm._rebuild_release_atoms = n_atoms if prev is None else min(prev, n_atoms)
 
 
 def _release_for_optimizer(tm, n_atoms):
@@ -60,13 +82,17 @@ _RESERVE_QUANTUM = 256 << 20  # the reservation moves in these steps, so small c
 
 def optimizer_work_bytes(opt, rows, n_sys=1, dense_rows=0):
     """Device bytes a relaxation optimiser's state and step temporaries take on ``rows`` packed rows (#114), from its
-    state tags; measured at 2.16M atoms (one row vector = 24 bytes per row): L-BFGS with ``memory=20`` grows torch's
-    pool by about 400 row vectors over its first two steps (the graph-captured two-loop recursion keeps ~130 vectors of
-    temporaries besides the 2 x 20 history), FIRE by 8 and FIRE 2.0 by 6. Here: 6 + 4 per ``row`` tag + 10 m per
-    ``hist_row`` tag (L-BFGS: 414), and a dense Hessian (BFGS) three times over."""
+    state tags; measured at 2.16M atoms (one row vector = 24 bytes per row): the graph-captured L-BFGS step with
+    ``memory=20`` grew torch's pool by about 400 row vectors over its first two steps (~130 vectors of temporaries
+    besides the 2 x 20 history), FIRE by 8 and FIRE 2.0 by 6. Here: 6 + 4 per ``row`` tag + 10 m per ``hist_row`` tag,
+    and a dense Hessian (BFGS) three times over; an optimiser's ``work_vectors(rows)``, when it gives a number,
+    replaces the row-vector count (the lean L-BFGS step from 2^20 rows, #499)."""
     tags = list(opt.tags.values())
     m = int(getattr(opt, "m", 0) or getattr(opt, "memory", 0) or 0)
-    vecs = 6 + 4 * tags.count("row") + 10 * m * tags.count("hist_row")
+    own = getattr(opt, "work_vectors", None)
+    vecs = own(int(rows)) if own is not None else None
+    if vecs is None:
+        vecs = 6 + 4 * tags.count("row") + 10 * m * tags.count("hist_row")
     dense = 3 * n_sys * (3 * dense_rows) ** 2 * 8 if "dense" in tags else 0
     return vecs * 24 * int(rows) + dense
 

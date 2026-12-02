@@ -46,6 +46,68 @@ class HarmonicTrap(StubModel):
         return out
 
 
+class AnisotropicTrap(HarmonicTrap):
+    """Every atom in the trap ``sum_a k_a/2 (r - centre)_a^2`` (eV/A^2) with principal axes along x, y and z, so each
+    Cartesian component is a one-dimensional oscillator with its own frequency (isolated structures only)."""
+
+    def __init__(self, k, centre=(0.0, 0.0, 0.0)):
+        super().__init__(1.0, centre)
+        self.k_axes = torch.as_tensor(k, dtype=torch.float64)
+
+    def compute_torch(self, positions, species, system, sender, receiver, shifts, n_systems, version=-1,
+                      forces=True, virial=True, **kw):
+        self.calls += 1
+        self.batch_atoms.append(positions.shape[0])
+        k = self.k_axes.to(positions.device)
+        d = positions - self.centre.to(positions.device)
+        e = 0.5 * (k * d * d).sum(1)
+        out = {"energy": positions.new_zeros(n_systems).index_add(0, system.long(), e), "forces": -k * d}
+        if virial:
+            w = d[:, :, None] * (k * d)[:, None, :]
+            out["dE_dstrain"] = positions.new_zeros((n_systems, 3, 3)).index_add(0, system.long(), w)
+        return out
+
+
+class VolumeEinstein(HarmonicTrap):
+    """A periodic Einstein crystal (#524): every atom tethered to its lattice site ``R_i`` by
+    ``k(V)/2 |r_i - R_i|^2`` with ``k(V) = k0 (V0/V)^gamma``, so the energy depends on the volume.
+
+    The sites move affinely with a strain, so the strain derivative at fixed fractional coordinates is
+    ``dE/de_ab = k sum_i d_ia d_ib - (gamma/2) k sum_i |d_i|^2 delta_ab`` with ``d_i = r_i - R_i`` (minimum image);
+    the exact finite-P pressure is ``gamma U / V`` with ``U`` the mean potential energy. ``sites`` ``[n, 3]`` and
+    ``cell`` ``[3, 3]`` are those of the (fixed-cell) structure; every system of a call is a copy of it."""
+
+    def __init__(self, k0, gamma, sites, cell, v0=None):
+        super().__init__(1.0)
+        self.sites = torch.as_tensor(np.asarray(sites, dtype=np.float64))
+        self.cell = torch.as_tensor(np.asarray(cell, dtype=np.float64))
+        volume = abs(float(np.linalg.det(np.asarray(cell, dtype=np.float64))))
+        self.gamma = float(gamma)
+        self.k_v = float(k0) * ((volume if v0 is None else float(v0)) / volume) ** self.gamma
+
+    def compute_torch(self, positions, species, system, sender, receiver, shifts, n_systems, version=-1,
+                      forces=True, virial=True, **kw):
+        self.calls += 1
+        self.batch_atoms.append(positions.shape[0])
+        n = len(self.sites)
+        dev = positions.device
+        first = torch.zeros(n_systems, dtype=torch.long, device=dev).scatter_reduce(
+            0, system.long(), torch.arange(len(system), device=dev), reduce="amin", include_self=False)
+        idx = torch.arange(len(system), device=dev) - first[system.long()]
+        cell = self.cell.to(dev)
+        d = positions - self.sites.to(dev)[idx % n]
+        frac = d @ torch.linalg.inv(cell)
+        d = (frac - torch.round(frac)) @ cell
+        k = self.k_v
+        e = 0.5 * k * (d * d).sum(1)
+        out = {"energy": positions.new_zeros(n_systems).index_add(0, system.long(), e), "forces": -k * d}
+        if virial:
+            w = k * d[:, :, None] * d[:, None, :] - 0.5 * self.gamma * k * (d * d).sum(1)[:, None, None] * \
+                torch.eye(3, dtype=d.dtype, device=dev)
+            out["dE_dstrain"] = positions.new_zeros((n_systems, 3, 3)).index_add(0, system.long(), w)
+        return out
+
+
 class CudaLikeOOM:
     """Wrap a CPU stand-in as if it were a CUDA model that runs out of memory above ``oom_above`` atoms."""
 
@@ -192,4 +254,32 @@ class RunawayLater(HarmonicTrap):
         if self.calls > self.after:
             he = (species == 2)[:, None]
             out["forces"] = torch.where(he, torch.full_like(out["forces"], 1e6), out["forces"])
+        return out
+
+
+class PairDoubleWell(HarmonicTrap):
+    """``V0 ((r - r0)^2 / w^2 - 1)^2`` of the distance ``r`` between the first two atoms of every system: minima at
+    ``r0 +- w``, a barrier ``V0`` at ``r0``."""
+
+    def __init__(self, v0=0.15, r0=1.5, w=0.5):
+        super().__init__(1.0)
+        self.v0, self.r0, self.w = v0, r0, w
+
+    def compute_torch(self, positions, species, system, sender, receiver, shifts, n_systems, version=-1,
+                      forces=True, virial=True, **kw):
+        self.calls += 1
+        n = len(system)
+        first = torch.full((n_systems,), n, dtype=torch.long, device=positions.device).scatter_reduce(
+            0, system.long(), torch.arange(n, device=positions.device), reduce="amin")
+        d = positions[first + 1] - positions[first]
+        r = torch.linalg.vector_norm(d, dim=1)
+        x = (r - self.r0) ** 2 / self.w ** 2 - 1.0
+        de = 4.0 * self.v0 * x * (r - self.r0) / self.w ** 2  # dV/dr
+        f1 = -(de / r)[:, None] * d
+        f = torch.zeros_like(positions)
+        f.index_add_(0, first + 1, f1)
+        f.index_add_(0, first, -f1)
+        out = {"energy": self.v0 * x * x, "forces": f}
+        if virial:
+            out["dE_dstrain"] = d[:, :, None] * (-f1)[:, None, :]
         return out

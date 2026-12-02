@@ -24,6 +24,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <memory>
@@ -46,6 +47,7 @@
 #include "turbomace/env.hpp"
 #include "turbomace/math/sph_harm_gen.hpp"
 #include "turbomace/metal_engine.hpp"
+#include "turbomace/subnormal.hpp"
 
 namespace turbomace {
 
@@ -109,6 +111,12 @@ struct MBuf {
     if (!buf) fail("buffer allocation failed");
     n = cap;
   }
+  void release() {  // drop the buffer (a command buffer that still uses it keeps it alive)
+    buf = nil;
+    n = 0;
+    off = 0;
+  }
+  int64_t bytes() const { return buf ? int64_t(n * sizeof(T)) : 0; }  // capacity (of the view, for a view)
   template <class V>
   void upload(const std::vector<V>& v) {
     ensure(v.size());
@@ -157,6 +165,11 @@ struct NlGateDev {
   int ns, S0, n_g, fs, fg, r0off, gm, gr, grho;
   float cs, cg, a, b;
 };
+struct NdBlocksDev {  // vectorised node_div (#497): the block table in float4 vectors
+  static constexpr int kMax = 8;
+  int nb;
+  int off[kMax], w[kMax];
+};
 struct ZblDev {
   float c[4];
   float a_exp, a_pref, r_cut;
@@ -187,6 +200,14 @@ struct SplineLoc {
   int seg_start[RadialOp::kSeg + 1];
   int seg_n[RadialOp::kSeg];
   float seg_inv_h[RadialOp::kSeg];
+  // per-pair grids (#508, RadialOp::per_pair): nsp > 0, segments of pseg_len, records in the pseg buffer
+  int nsp;
+  float pseg_len, inv_pseg_len;
+};
+// RadialOp::PairSeg in float32 for the device locate: [ordered pair s * n_el + t][segment]
+struct PairSegF {
+  float inv_h;
+  int start, n, pad;
 };
 static_assert(RadialOp::kSeg == 32, "k_locate hard-codes 32 spline segments");
 
@@ -243,6 +264,22 @@ struct MetalNlState {
 
 struct MOp;
 struct MPolarHost;  // metal_polar.mm
+// The halo of a domain decomposition (MetalEngine::set_halo, #513): the caller's rows, the internal rows of the
+// current graph epoch (halo_map), and the host staging buffers of the exchange.
+struct MHalo {
+  bool on = false;
+  std::vector<int64_t> send_off, recv_off;
+  std::vector<int32_t> send_user, recv_user;
+  int64_t max_cols = 0;
+  std::function<void(int, int64_t, const float*, float*)> cb;
+  std::vector<int64_t> send_idx, recv_idx, ghost_rows;  // internal rows; ghost_rows: the distinct receive rows
+  int64_t mapped_epoch = -1, mapped_N = -1;
+  std::vector<float> sendbuf, recvbuf;
+  int exchanges = 0;  // exchanges (forward and reverse) of the last call (TM_TIMING)
+  double exchange_ms = 0.0;  // their wall time: the GPU waits (wait_ms), the callbacks (cb_ms) and the packing
+  double wait_ms = 0.0, cb_ms = 0.0;
+};
+
 
 struct MetalEngineImpl {
   id<MTLDevice> dev = nil;
@@ -276,6 +313,7 @@ struct MetalEngineImpl {
       if (n == m) return;
     notices.push_back(m);
   }
+  int64_t subnormal_params = 0;  // subnormal parameter values kept by add_op (TM_FLUSH_SUBNORMAL=0), for the notice
   std::vector<MValue> values;
   std::vector<std::unique_ptr<MOp>> ops;
   Graph hg;  // host copy of the internal graph (also holds float64 vec / r / unit)
@@ -287,6 +325,7 @@ struct MetalEngineImpl {
   int Y_id = 0, r_id = 1, E_id = 2;
   size_t max_tg_mem = 32 * 1024;
   std::map<int, std::vector<double>> inputs;
+  std::map<int, bool> input_per_system;  // set_input per_system: one row per system, gathered by MNodeInput
   std::vector<double> g_vec;
   // Metal has no float64 arithmetic: keep offsets on the host for the float64 API, and
   // split them for compensated device reduction before rounding the resident float32 outputs.
@@ -301,6 +340,15 @@ struct MetalEngineImpl {
   // long-range (polar) models (metal_polar.mm): the host float64 engine of the polar ops, the PolarMACE
   // harmonics frame (y, z, x) and the node values read back after a call (add_output)
   std::shared_ptr<MPolarHost> polar;
+  // GPU work encoded since the last polar op (set by encoder() and gemm_mps); a polar op that finds it set waits for
+  // the GPU (polar_syncs[0] forward, [1] backward, per call; reported by TM_PROFILE / TM_TIMING)
+  bool gpu_since_host = false;
+  int polar_syncs[2] = {0, 0};
+  // execution order of the ops (polar_order, metal_polar.mm), of ops.size() ops and grouping on (1) / off (0)
+  std::vector<MOp*> order;
+  size_t order_ops = 0;
+  int order_group = -1;
+  std::string order_fallback;  // grouping on but the program order kept: why (reported with the sync counts)
   bool sh_yzx = false;
   std::vector<int> out_values;
   bool outputs_ready = false;  // the last call completed (node_output)
@@ -312,10 +360,23 @@ struct MetalEngineImpl {
   std::unique_ptr<MetalNlState> nl;
   MBuf<int32_t> geo_bad;  // [0] smallest invalid edge, [1] smallest nonfinite atom of the owned geometry
 
+  MHalo halo;  // set_halo (#513)
+  double* atom_vir = nullptr;   // set_atom_virial_output: [N][9] float64, host compute() (#513)
+  MetalBufferRef atom_vir_dev;  // set_atom_virial_output_device: [N][9] float32, compute_device
+  // Ghost rows skipped after the first interaction layer (as the CPU engine's skip_ghosts, TM_SKIP_GHOSTS): with a
+  // halo the host graph sorts the ghosts (its receive rows) after the owned rows (split_built; elem_ptr then has
+  // 2 n_elements + 1 ranges), owned_rows is their count (-1: not sorted, or a ghost receives edges), and
+  // encode_network sets NA, the rows the row-local dispatches of the current op cover: N up to the first conv,
+  // owned_rows from it on. Row kernels keep N as the block-major stride. skip_rows: owned_rows when the last call
+  // skipped (its ghost node energies are zero), else -1.
+  bool split_built = false;
+  int64_t owned_rows = -1, NA = 0, skip_rows = -1;
+
   MValue& val(int id) { return values.at(size_t(id)); }
 
   // ---- command encoding
   id<MTLComputeCommandEncoder> encoder() {
+    gpu_since_host = true;
     if (!cb) cb = [queue commandBuffer];
     if (!enc) enc = [cb computeCommandEncoder];
     return enc;
@@ -341,6 +402,28 @@ struct MetalEngineImpl {
   // rows, and as fast or faster above). Results may then differ from the MPS ones at float32 rounding level.
   bool fast_gemm = true;
   static constexpr int64_t kSmallGemm = 16, kTransposedRows = 2048;
+  // MPS result guard (#508): MPSMatrixMultiplication writes NaN into about 4 MiB of the result in the 8 MiB below a
+  // 2 GiB-aligned GPU virtual address (and up to a few rows above it) when a large result matrix (58 MiB and more in
+  // our tests; not 32 MiB) covers that address, whatever the inputs (macOS 27.2, M1 Max; reproduced outside
+  // TurboMACE). The inputs may lie there, and our own kernels write there correctly. A result that comes within
+  // kMpsBelow below such an address or kMpsAbove (plus 64 of its rows) above it is computed into gemm_scratch, which
+  // lies away from them, and blitted into place: the same MPS kernel, so the same bits. (Metal places the buffers from
+  // such an address upwards, so the window above it is kept tight.) Found as NaN energies from a 1728-atom attention model
+  // whose 121 MB edge-MLP activations happened to cover one.
+  // TM_TEST_METAL_GEMM_GUARD (read at the start of every call): 0 never, 1 for every MPS GEMM (tests).
+  int gemm_guard = -1;
+  MBuf<float> gemm_scratch;
+  static constexpr uint64_t kMpsBoundary = uint64_t(1) << 31, kMpsBelow = uint64_t(16) << 20,
+                            kMpsAbove = uint64_t(1) << 20;
+  // the first multiple b of kMpsBoundary with lo < b + above, and whether [lo, lo + bytes) reaches b - below
+  static uint64_t next_mps_boundary(uint64_t lo, uint64_t above) {
+    const uint64_t from = lo + 1 > above ? lo + 1 - above : 0;
+    return (from + kMpsBoundary - 1) / kMpsBoundary * kMpsBoundary;
+  }
+  static bool near_mps_boundary(uint64_t lo, uint64_t bytes, uint64_t below, uint64_t above) {
+    return next_mps_boundary(lo, above) < lo + bytes + below;
+  }
+  Slice mps_scratch(size_t bytes, uint64_t below, uint64_t above);  // metal_pipelines.mm
   // TM_METAL_LIN_FUSED (read at the start of every call): the linear and element-linear layers run as one
   // k_lin_fused launch per layer and pass (every block, element and path) instead of one GEMM per block, path and
   // element (about 50 per MACE-MP-0 medium call, each with an MPS fixed cost of 20-40 us of GPU time). 0 off,
@@ -446,6 +529,10 @@ struct MOp {
   virtual void prepare(MetalEngineImpl&) {}
   virtual void forward(MetalEngineImpl&) = 0;
   virtual void backward(MetalEngineImpl&) {}
+  // per-call buffers the op keeps between calls (sized by the graph and reallocated by the next call): reported by
+  // memory_report, freed by release_workspace (#508)
+  virtual int64_t workspace_bytes() const { return 0; }
+  virtual void release_workspace() {}
 };
 
 namespace metal_impl {
@@ -467,12 +554,28 @@ struct MRadial {
   MBuf<int32_t> loc_idx;
   MBuf<float> loc_t, loc_ih;
   MBuf<int32_t> pair_table;
+  MBuf<PairSegF> pseg;  // per-pair grids: the segment records of every ordered element pair
   SplineLoc sploc{};
   explicit MRadial(const Params& p) : host(p) {}
 
   void fill_sploc() {  // constants of the device-side locate kernel
     const RadialOp& h = host;
     pair_table.upload(h.pair_table);
+    sploc.nsp = 0;
+    sploc.pseg_len = sploc.inv_pseg_len = 0.0f;
+    if (h.per_pair) {
+      std::vector<PairSegF> rec(h.pseg_rec.size());
+      for (size_t k = 0; k < rec.size(); ++k) {
+        const auto& q = h.pseg_rec[k];
+        rec[k] = PairSegF{float(q.inv_h), q.start, q.n, 0};
+      }
+      pseg.upload(rec);
+      sploc.nsp = h.nsp;
+      sploc.pseg_len = float(h.pseg_len);
+      sploc.inv_pseg_len = float(h.inv_pseg_len);
+    } else {
+      pseg.upload(std::vector<PairSegF>{PairSegF{0.0f, 0, 1, 0}});
+    }
     sploc.r_cut = float(h.cut_rmax);
     sploc.seg_len = float(h.seg_len);
     sploc.inv_seg_len = float(h.inv_seg_len);
@@ -502,8 +605,7 @@ struct MRadial {
       const int s = hg.species[size_t(hg.sender[size_t(e)])], t = hg.species[size_t(hg.receiver[size_t(e)])];
       const int tab = h.pair_table[size_t(s) * h.n_el + t];
       if (tab < 0) return;
-      // the host locate of the CPU engine (Metal keeps the shared grid: per_pair is false); float after the
-      // float64 arithmetic
+      // the host locate of the CPU engine (shared or per-pair grids); float after the float64 arithmetic
       int64_t row;
       double ts, inv_h;
       h.spline_locate(tab, r, row, ts, inv_h);
@@ -526,6 +628,10 @@ void exact_radial_forward(MetalEngineImpl& E, MRadial& R);
 struct MRadialOp : MOp {
   MRadial R;
   explicit MRadialOp(const Params& p) : R(p) {}
+  // the edge locations (every call locates the edges again) and, in exact mode, the per-edge rows and activations
+  int64_t workspace_bytes() const override;      // metal_radial_exact.mm
+  void release_workspace() override;             // metal_radial_exact.mm
+  int64_t table_bytes() const { return R.exact ? 0 : R.table.bytes(); }
   void declare(Eng& E) override {
     auto& v = E.val(out);
     v.kind = Kind::Edge;
@@ -533,7 +639,9 @@ struct MRadialOp : MOp {
     v.provider = &R;
   }
   void prepare(Eng& E) override {
-    R.host.prepare_tables(E.n_elements, E.opt, E.present, E.spline_err, true);
+    // per-pair grids as on the CPU and CUDA (#508; TM_PAIR_GRID=0: one grid shared by every pair); a larger
+    // element set reuses the tables of the pairs it has (TM_TABLE_INCR)
+    R.host.prepare_tables(E.n_elements, E.opt, E.present, E.spline_err, true, RadialOp::pair_grid_enabled(), true);
     if (!R.host.accuracy_notice.empty()) E.notify(R.host.accuracy_notice);
     if (!R.host.storage_notice.empty()) E.notify(R.host.storage_notice);
     R.exact = !R.host.use_spline;
@@ -568,9 +676,11 @@ bool encode_network(MetalEngineImpl& E, int64_t N, int64_t Ne, bool need_grad, b
                     std::vector<std::pair<std::string, double>>& times);
 // metal_polar.mm
 std::unique_ptr<MOp> make_polar_metal_op(const std::string& kind, const Params& p);  // nullptr: not a polar op
+bool polar_metal_kind(const std::string& kind);  // an op make_polar_metal_op builds (on the host float64 engine)
 void polar_begin_call(MetalEngineImpl& E, const double* positions);  // positions [N,3], user order
 void polar_end_call(MetalEngineImpl& E, double* forces, double* virial);  // - dE/dpos, + strain derivative
 void polar_notices(MetalEngineImpl& E);  // fallbacks the polar ops took, into E.notices
+const std::vector<MOp*>& polar_order(MetalEngineImpl& E);  // the ops in execution order (E.ops unless polar)
 void polar_set_system_inputs(MetalEngineImpl& E, int64_t S, const double* cells, const double* pbc,
                              const double* charge, const double* spin, const double* field);
 // metal_engine.mm
@@ -582,6 +692,12 @@ bool stage_owned(const MetalEngineImpl& E, int64_t N, int64_t Ne, int64_t S, int
 void adopt_host_graph(MetalEngineImpl& E, int64_t N, int64_t Ne, int64_t S, const int32_t* species,
                       const int32_t* system, const int32_t* sender, const int32_t* receiver, int64_t nl_version);
 void adopt_nodes(MetalEngineImpl& E, int64_t nl_version);
+// metal_encode.mm: the halo's internal rows for the current graph (on a new epoch or halo), and one exchange of
+// value v (reverse: its gradient) with the GPU work so far completed
+bool skip_ghosts(const MetalEngineImpl& E);  // TM_SKIP_GHOSTS (default on) and a halo with receive rows
+void halo_map(MetalEngineImpl& E);
+void halo_exchange(MetalEngineImpl& E, int v, bool reverse);
+std::vector<int> halo_values(const MetalEngineImpl& E, size_t op);
 // metal_device.mm
 void ensure_device_graph(MetalEngineImpl& E, int64_t N, int64_t Ne, int64_t S);
 // metal_graph.mm

@@ -28,7 +28,16 @@
 #include "turbomace/metal_engine.hpp"
 #endif
 #include "lammps_cpu.hpp"
+#ifdef TURBOMACE_LAMMPS_FD3
+#include "turbomace/fourier_d3.hpp"
+#endif
+#include "turbomace/env.hpp"
 #include "turbomace/tmace_reader.hpp"
+#include "turbomace_build_info.h"
+
+// Build provenance (#556), read from the file by turbomace_doctor
+extern "C" __attribute__((visibility("default"), used)) const char tm_lammps_build_info_marker[] =
+    "TURBOMACE_BUILD_INFO_BEGIN" TM_BUILD_INFO_JSON "TURBOMACE_BUILD_INFO_END";
 
 namespace {
 
@@ -73,7 +82,11 @@ struct State {
   bool node_inputs = false;
   // polar models (#429, set_polar): the structure's inputs and the all-reduce over the ranks
   bool long_range = false, polar_set = false, polar_first = false;
-  double cell[9] = {0}, pbc[3] = {1, 1, 1}, total_charge = 0.0, total_spin = 1.0;
+  bool field_model = false;  // a MACEField model (#545, set_field): the CPU engines only
+  // a MACELES model (#544): long_range too, so it takes the polar models' paths (set_polar's box; the CUDA engine's
+  // latent Ewald op all-reduces its structure factors over the ranks, the CPU engines fold the ghosts on one rank)
+  bool les = false;
+  double cell[9] = {0}, pbc[3] = {1, 1, 1}, total_charge = 0.0, total_spin = 1.0, field[3] = {0, 0, 0};
   tm_allreduce_fn allreduce = nullptr;
   void* allreduce_user = nullptr;
 #ifdef TURBOMACE_CUDA
@@ -84,19 +97,117 @@ struct State {
   std::vector<int64_t> send_off, recv_off;  // the halo of the current graph version (copied from the spec)
   int64_t n_self = 0, n_peers = 0;          // peers with peer_rank -1 first
   TmLammpsCpu cpu;  // CPU engines
-  // Metal: the graph folded onto the owned rows (senders are owners, the bond vector rides in the shift)
-  std::vector<int32_t> owner, m_sender, m_system;
+  // Metal on one rank: the graph folded onto the owned rows (senders are owners, the bond vector rides in the shift)
+  std::vector<int32_t> owner, m_sender, m_system, m_images;
   std::vector<double> m_shifts;
+  // Metal with ghosts of other ranks (#513): the engine's halo instead of the fold; the exchange of the call
+  bool m_halo = false;
+  std::vector<double> m_node_e;
+  tm_exchange_fn exchange = nullptr;
+  void* user = nullptr;
   std::vector<double> atom_vir9;  // the per-atom virials of a call that asks for them, [rows][9] (#429)
 };
 
 #ifdef TURBOMACE_CUDA
+
+// A polar model in a box open in some direction, or with an external field (#554): one rank, the ghosts folded onto
+// their owners (tm_fold_graph) so the engine runs the structure of the owned atoms, as compute(atoms) does. The
+// halo path's long-range ops sum over the owned atoms only, which is right for the k-space sums of a fully periodic
+// box but not for the real-space and slab sums or the field term, which see the ghost images as atoms. The edges'
+// integer image indices follow from the folded shifts (lattice vectors of the box), and the engine forms the
+// Cartesian shifts from the cell each call, so a changing box needs no new graph.
+template <class Eng>
+void run_folded(State& s, int flags, int64_t nlocal, int64_t nghost, int64_t E, const double* x,
+                const int32_t* species, const int32_t* sender, const int32_t* receiver, const tm_halo_spec* halo,
+                int64_t version, double* node_energy, double* forces, double* virial) {
+  Eng& e = *static_cast<Eng*>(s.engine);
+  ck(cudaSetDevice(s.device), "cudaSetDevice");
+  const int64_t N = nlocal + nghost;
+  if (N <= 0) return;
+  if (flags & (TM_DEVICE_INPUTS | TM_DEVICE_OUTPUTS))
+    throw std::invalid_argument("polar models in an open or slab box, or with a field, take host arrays");
+  std::fill(forces + 3 * nlocal, forces + 3 * N, 0.0);
+  if (nlocal == 0) {
+    if (virial) std::fill(virial, virial + 9, 0.0);
+    return;
+  }
+  const double* c = s.cell;  // rows a, b, c
+  s.cells.ensure(9 * sizeof(double));
+  ck(cudaMemcpy(s.cells.p, c, 9 * sizeof(double), cudaMemcpyHostToDevice), "copy cell");
+  e.set_image_cells(s.cells.u());
+  if (version != s.version || N != s.n_rows || E != s.n_edges) {  // a new neighbour list or atoms
+    s.version = -1;
+    tm_fold_graph(halo, s.send_off, s.recv_off, s.n_self, s.n_peers, nlocal, nghost, E,
+                  sender, receiver, "CUDA engine with a polar model in an open or slab box, or with a field",
+                  s.owner, s.m_sender, s.m_system, s.m_shifts);
+    tm_fold_shifts(s.m_sender, E, x, sender, s.m_shifts);
+    // n with shift = n0 a + n1 b + n2 c: n = shift C^-1 (rows of C are a, b, c)
+    const double det = c[0] * (c[4] * c[8] - c[5] * c[7]) - c[1] * (c[3] * c[8] - c[5] * c[6]) +
+                       c[2] * (c[3] * c[7] - c[4] * c[6]);
+    if (!(std::fabs(det) > 0.0)) throw std::invalid_argument("polar: the box has no volume");
+    const double inv[9] = {(c[4] * c[8] - c[5] * c[7]) / det, (c[2] * c[7] - c[1] * c[8]) / det,
+                           (c[1] * c[5] - c[2] * c[4]) / det, (c[5] * c[6] - c[3] * c[8]) / det,
+                           (c[0] * c[8] - c[2] * c[6]) / det, (c[2] * c[3] - c[0] * c[5]) / det,
+                           (c[3] * c[7] - c[4] * c[6]) / det, (c[1] * c[6] - c[0] * c[7]) / det,
+                           (c[0] * c[4] - c[1] * c[3]) / det};
+    s.m_images.assign(size_t(std::max<int64_t>(E, 1)) * 3, 0);
+    for (int64_t k = 0; k < E; ++k) {
+      const double* d = &s.m_shifts[size_t(3 * k)];
+      for (int j = 0; j < 3; ++j) {
+        const double n = d[0] * inv[j] + d[1] * inv[3 + j] + d[2] * inv[6 + j];
+        const double r = std::round(n);
+        if (std::fabs(n - r) > 1e-3 || std::fabs(r) > 1e6)
+          throw std::runtime_error("a folded ghost is not an image of its owner by a lattice vector of the box");
+        s.m_images[size_t(3 * k + j)] = int32_t(r);
+      }
+    }
+    s.species.ensure(size_t(nlocal) * 4);
+    s.system.ensure(size_t(nlocal) * 4);
+    ck(cudaMemcpy(s.species.p, species, size_t(nlocal) * 4, cudaMemcpyHostToDevice), "copy species");
+    ck(cudaMemset(s.system.p, 0, size_t(nlocal) * 4), "zero systems");
+    Buf snd, rcv, ish;
+    snd.ensure(size_t(std::max<int64_t>(E, 1)) * 4);
+    rcv.ensure(size_t(std::max<int64_t>(E, 1)) * 4);
+    ish.ensure(size_t(std::max<int64_t>(E, 1)) * 3 * 4);
+    if (E) {
+      ck(cudaMemcpy(snd.p, s.m_sender.data(), size_t(E) * 4, cudaMemcpyHostToDevice), "copy senders");
+      ck(cudaMemcpy(rcv.p, receiver, size_t(E) * 4, cudaMemcpyHostToDevice), "copy receivers");
+      ck(cudaMemcpy(ish.p, s.m_images.data(), size_t(E) * 3 * 4, cudaMemcpyHostToDevice), "copy images");
+    }
+    e.prepare_graph(nlocal, E, 1, s.species.u(), s.system.u(), snd.u(), rcv.u(), ish.u(), version, 0);
+    ck(cudaDeviceSynchronize(), "graph build");
+    s.version = version;
+    s.n_rows = N;
+    s.n_edges = E;
+  }
+  s.pos.ensure(size_t(nlocal) * 3 * sizeof(double));
+  ck(cudaMemcpy(s.pos.p, x, size_t(nlocal) * 3 * sizeof(double), cudaMemcpyHostToDevice), "copy positions");
+  s.energy.ensure(sizeof(double));
+  s.forces.ensure(size_t(nlocal) * 3 * sizeof(double));
+  s.virial.ensure(9 * sizeof(double));
+  s.node_e.ensure(size_t(nlocal) * sizeof(double));
+  e.set_system_inputs(1, s.cell, s.pbc, &s.total_charge, &s.total_spin, s.field);
+  e.compute(nlocal, E, 1, s.pos.u(), s.species.u(), s.system.u(), 0, 0, 0, version, true, virial != nullptr,
+            s.energy.u(), s.forces.u(), s.virial.u(), s.node_e.u(), 0);
+  ck(cudaDeviceSynchronize(), "compute");
+  ck(cudaMemcpy(node_energy, s.node_e.p, size_t(nlocal) * sizeof(double), cudaMemcpyDeviceToHost), "energies");
+  ck(cudaMemcpy(forces, s.forces.p, size_t(nlocal) * 3 * sizeof(double), cudaMemcpyDeviceToHost), "forces");
+  if (virial) ck(cudaMemcpy(virial, s.virial.p, 9 * sizeof(double), cudaMemcpyDeviceToHost), "virial");
+}
 
 template <class Eng>
 void run(State& s, int flags, int64_t nlocal, int64_t nghost, int64_t E, const double* x, const int32_t* species,
          const int32_t* sender, const int32_t* receiver, const tm_halo_spec* halo, int64_t version, int64_t chunk,
          tm_exchange_fn exchange, void* user, double* node_energy, double* forces, double* virial,
          double* atom_virial9) {
+  if (s.long_range && s.polar_set &&
+      (!(s.pbc[0] != 0.0 && s.pbc[1] != 0.0 && s.pbc[2] != 0.0) || s.field[0] != 0.0 || s.field[1] != 0.0 ||
+       s.field[2] != 0.0)) {
+    if (atom_virial9) throw std::invalid_argument("per-atom virials are not available for polar models");
+    run_folded<Eng>(s, flags, nlocal, nghost, E, x, species, sender, receiver, halo, version, node_energy, forces,
+                    virial);
+    return;
+  }
   Eng& e = *static_cast<Eng*>(s.engine);
   ck(cudaSetDevice(s.device), "cudaSetDevice");
   const int64_t N = nlocal + nghost;
@@ -220,8 +331,7 @@ void run(State& s, int flags, int64_t nlocal, int64_t nghost, int64_t E, const d
   }
   if (s.long_range) {  // a polar model (#429): the structure's inputs, and its long-range sums over the ranks
     if (!s.polar_set) throw std::invalid_argument("a polar model needs set_polar (cell, charge, spin) before compute");
-    const double field[3] = {0.0, 0.0, 0.0};
-    e.set_system_inputs(1, s.cell, s.pbc, &s.total_charge, &s.total_spin, field);
+    e.set_system_inputs(1, s.cell, s.pbc, &s.total_charge, &s.total_spin, s.field);
     e.set_halo_allreduce(  // after set_halo, which resets it; the engine has synchronised its stream
         [&s, dex](uintptr_t p, int64_t n) {
           if (dex) {  // a GPU-aware MPI sums the device buffer in place
@@ -251,61 +361,91 @@ void run(State& s, int flags, int64_t nlocal, int64_t nghost, int64_t E, const d
 #endif  // TURBOMACE_CUDA
 
 #ifdef TURBOMACE_METAL
-// The Metal engine has no halo exchange, so on one MPI rank (every ghost a periodic image of an owned atom) the
-// ghosts fold onto their owners: an edge from ghost g to owned atom i becomes an edge from owner(g) with the shift
-// x[owner(g)] - x[g] (the engine's vector is x[i] - x[sender] + shift = x[i] - x[g]). The engine then sees a
-// periodic graph of the owned atoms, as the Metal ASE path does; ghost forces are already summed into the owners,
-// so the ghost rows get zeros. The shifts follow the positions every call (a changing box moves the images).
+// Two paths (#513). One MPI rank (every ghost a periodic image of an owned atom): the ghosts fold onto their owners.
+// An edge from ghost g to owned atom i becomes an edge from owner(g) with the shift x[owner(g)] - x[g] (the engine's
+// vector is x[i] - x[sender] + shift = x[i] - x[g]); the engine then sees a periodic graph of the owned atoms, as the
+// Metal ASE path does, and the ghost rows get zero forces (already summed into the owners). The shifts follow the
+// positions every call (a changing box moves the images). Polar models take this path only (one rank).
+// Ghosts owned by other ranks: the engine's halo (MetalEngine::set_halo), as the CPU engine. The graph holds the
+// owned atoms and the ghosts (zero shifts: the ghosts carry the images), the layer inputs at the ghosts come from
+// their owners through the caller's exchange (float32 rows in host memory: host-staged MPI, as Apple GPUs have no
+// GPU-aware MPI), and the ghost rows get forces that LAMMPS sums back (newton pair). TM_LAMMPS_METAL_HALO=1 takes the
+// halo path on one rank too (image copies only; for tests).
 void run_metal(State& s, int flags, int64_t nlocal, int64_t nghost, int64_t E, const double* x,
                const int32_t* species, const int32_t* sender, const int32_t* receiver, const tm_halo_spec* halo,
-               int64_t version, double* node_energy, double* forces, double* virial) {
+               int64_t version, int64_t chunk, tm_exchange_fn exchange, void* user, double* node_energy,
+               double* forces, double* virial, double* atom_virial9) {
   if (flags & (TM_DEVICE_INPUTS | TM_DEVICE_OUTPUTS | TM_DEVICE_EXCHANGE))
     throw std::invalid_argument("device pointers need a CUDA engine (this model was loaded on the Metal GPU, "
                                 "which takes host arrays)");
+  if (atom_virial9 && s.long_range) throw std::invalid_argument("per-atom virials are not available for polar models");
   auto& e = *static_cast<turbomace::MetalEngine*>(s.engine);
   const int64_t N = nlocal + nghost;
   if (N <= 0) return;
+  // per-atom virials (#513): [rows][9] in the caller's row order, set for this call only. The halo path writes every
+  // row (a ghost's half of its edges, which newton pair sums back to the owner); the fold path writes the owned rows
+  // (a folded edge's half goes to the owner directly, so the ghost rows stay zero, as their forces)
+  struct Unset {
+    turbomace::MetalEngine& e;
+    ~Unset() { e.set_atom_virial_output(nullptr); }
+  } unset{e};
+  e.set_atom_virial_output(atom_virial9);
+  s.exchange = exchange;  // this call's (the halo callback reads them)
+  s.user = user;
   if (version != s.version || N != s.n_rows || E != s.n_edges) {  // a new neighbour list, halo or atoms
-    s.version = -1;  // until the fold below is complete
+    s.version = -1;  // until the graph below is complete
     tm_take_halo(halo, s.send_off, s.recv_off, s.n_self, s.n_peers);
-    if (s.n_self != s.n_peers)
-      throw std::runtime_error("the Metal engine runs on one MPI rank: this rank has ghost atoms owned by other "
-                               "ranks (run LAMMPS on a single rank, or use device cpu or cuda)");
-    s.owner.assign(size_t(N), -1);
-    std::iota(s.owner.begin(), s.owner.begin() + nlocal, 0);
-    const int64_t ns = s.send_off[size_t(s.n_self)];  // image peers: send and ghost rows pair up in order
-    for (int64_t k = 0; k < ns; ++k) {
-      const int32_t own = halo->send_rows[k], g = halo->recv_rows[k];
-      if (own < 0 || own >= nlocal || g < nlocal || g >= N)
-        throw std::runtime_error("halo rows out of range (image peers send owned rows to ghost rows)");
-      s.owner[size_t(g)] = own;
+    static const bool force_halo = turbomace::env_flag("TM_LAMMPS_METAL_HALO");
+    s.m_halo = !s.long_range && (s.n_self < s.n_peers || force_halo);
+    if (s.m_halo) {
+      s.m_system.assign(size_t(N), 0);
+      s.m_shifts.assign(size_t(std::max<int64_t>(E, 1)) * 3, 0.0);
+      const int64_t ns = s.send_off.back(), nr = s.recv_off.back();
+      static const int32_t none = 0;
+      State* sp = &s;
+      e.set_halo(s.send_off, ns ? halo->send_rows : &none, s.recv_off, nr ? halo->recv_rows : &none,
+                 std::max<int64_t>(chunk, 1), [sp](int kind, int64_t w, const float* sb, float* rb) {
+                   const State& st = *sp;
+                   const std::vector<int64_t>& from = kind == 0 ? st.send_off : st.recv_off;  // layout packed
+                   const std::vector<int64_t>& to = kind == 0 ? st.recv_off : st.send_off;    // layout unpacked
+                   for (int64_t p = 0; p < st.n_self; ++p)  // images of own rows: a copy
+                     std::memcpy(rb + to[size_t(p)] * w, sb + from[size_t(p)] * w,
+                                 size_t((from[size_t(p) + 1] - from[size_t(p)]) * w) * sizeof(float));
+                   if (st.n_self < st.n_peers) {  // the other ranks' rows, from the first MPI peer on
+                     if (!st.exchange) throw std::invalid_argument("ghosts owned by other ranks need an exchange");
+                     st.exchange(st.user, kind, w, int(sizeof(float)), sb + from[size_t(st.n_self)] * w,
+                                 rb + to[size_t(st.n_self)] * w);
+                   }
+                 });
+    } else {
+      e.clear_halo();
+      tm_fold_graph(halo, s.send_off, s.recv_off, s.n_self, s.n_peers, nlocal, nghost, E, sender, receiver,
+                    "Metal engine with a polar model", s.owner, s.m_sender, s.m_system, s.m_shifts);
     }
-    s.m_sender.resize(size_t(E));
-    for (int64_t k = 0; k < E; ++k) {
-      const int32_t snd = sender[k], rcv = receiver[k];
-      if (snd < 0 || snd >= N || rcv < 0 || rcv >= nlocal)
-        throw std::runtime_error("edge rows out of range (senders are rows, receivers owned rows)");
-      const int32_t own = s.owner[size_t(snd)];
-      if (own < 0)
-        throw std::runtime_error("ghost row " + std::to_string(snd) + " is a neighbour but not in the halo");
-      s.m_sender[size_t(k)] = own;
-    }
-    s.m_system.assign(size_t(std::max<int64_t>(nlocal, 1)), 0);
-    s.m_shifts.resize(size_t(std::max<int64_t>(E, 1)) * 3);
     s.version = version;
     s.n_rows = N;
     s.n_edges = E;
   }
-  for (int64_t k = 0; k < E; ++k) {
-    const int64_t g = sender[k], own = s.m_sender[size_t(k)];
-    for (int c = 0; c < 3; ++c) s.m_shifts[size_t(3 * k + c)] = g == own ? 0.0 : x[3 * own + c] - x[3 * g + c];
+  double energy = 0.0;
+  if (s.m_halo) {  // every row, ghosts included: a rank of ghosts only still takes part in the exchanges
+    static const int32_t none_edge = 0;
+    s.m_node_e.resize(size_t(N));
+    e.compute(N, E, 1, x, species, s.m_system.data(), E ? sender : &none_edge, E ? receiver : &none_edge,
+              s.m_shifts.data(), version, true, virial != nullptr, &energy, forces, virial, s.m_node_e.data());
+    std::copy(s.m_node_e.begin(), s.m_node_e.begin() + nlocal, node_energy);
+    return;
   }
+  tm_fold_shifts(s.m_sender, E, x, sender, s.m_shifts);
   std::fill(forces + 3 * nlocal, forces + 3 * N, 0.0);
+  if (atom_virial9) std::fill(atom_virial9 + 9 * nlocal, atom_virial9 + 9 * N, 0.0);
   if (nlocal == 0) {
     if (virial) std::fill(virial, virial + 9, 0.0);
     return;
   }
-  double energy = 0.0;
+  if (s.long_range) {  // a polar model (#554): the folded structure's cell, pbc, charge, spin and field
+    if (!s.polar_set) throw std::invalid_argument("a polar model needs set_polar (cell, charge, spin) before compute");
+    e.set_system_inputs(1, s.cell, s.pbc, &s.total_charge, &s.total_spin, s.field);
+  }
   e.compute(nlocal, E, 1, x, species, s.m_system.data(), s.m_sender.data(), receiver, s.m_shifts.data(), version,
             true, virial != nullptr, &energy, forces, virial, node_energy);
 }
@@ -332,23 +472,28 @@ void* build(const turbomace::tmace::Lowered& L, int device, double tol, int64_t 
 }
 #endif
 
-void* tm_load(const char* path, int fp32, int device, double tol, int64_t budget, char* err, int errlen) {
+void* tm_load_program(const char* path, const char* head, int fp32, int device, double tol, int64_t budget,
+                      char* err, int errlen) {
   try {
     if (!path) throw std::invalid_argument("no model path");
     if (tol <= 0) tol = 1e-7;
     const int64_t MiB = int64_t(1) << 20;
-    const turbomace::tmace::Lowered L = turbomace::tmace::read(path);
-    // polar models (#429): the CUDA engine all-reduces the long-range sums over the ranks; the CPU and Metal engines
-    // do not run them with a halo
-    if (L.long_range && device < 0)
-      throw std::invalid_argument("polar (long-range electrostatic) models run on CUDA only in pair_style turbomace "
-                                  "(device cuda)");
+    const turbomace::tmace::Lowered L = turbomace::tmace::read(path, head);
+    // polar models: the CUDA engine all-reduces the long-range sums over the ranks (#429); the CPU and Metal engines
+    // run them on one rank with the ghosts folded onto their owners (#554)
     auto s = std::make_unique<State>();
     s->device = device;
     s->atomic_numbers = L.atomic_numbers;
     s->r_max = L.r_max;
     s->node_inputs = L.node_inputs;
-    s->long_range = L.long_range;
+    s->long_range = L.long_range || L.les;
+    s->les = L.les;
+    s->field_model = L.field_model;
+    if (L.field_model && (device >= 0 || device == TM_LOAD_METAL))
+      throw std::invalid_argument("MACEField models run on the CPU only so far (device cpu)");
+    if (L.les && device == TM_LOAD_METAL)
+      throw std::invalid_argument("MACELES models (latent Ewald summation, #544) do not run on the Metal engine yet: "
+                                  "use device cpu or cuda");
     if (device == TM_LOAD_METAL) {
 #ifdef TURBOMACE_METAL
       if (!fp32)
@@ -372,7 +517,7 @@ void* tm_load(const char* path, int fp32, int device, double tol, int64_t budget
     if (device < 0) {  // CPU (turbomace.model.default_spline_budget: 4 GiB, #491; over it the exact radial MLP)
       if (budget <= 0) budget = 4096 * MiB;
       s->kind = fp32 ? kCpu32 : kCpu64;
-      s->engine = fp32 ? tm_cpu_build_32(L, tol, budget) : tm_cpu_build_64(L, tol, budget);
+      s->engine = fp32 ? tm_cpu().build_32(L, tol, budget) : tm_cpu().build_64(L, tol, budget);
       return s.release();
     }
 #ifdef TURBOMACE_CUDA
@@ -394,6 +539,15 @@ void* tm_load(const char* path, int fp32, int device, double tol, int64_t budget
     return nullptr;
   }
 }
+void* tm_load(const char* path, int fp32, int device, double tol, int64_t budget, char* err, int errlen) {
+  return tm_load_program(path, nullptr, fp32, device, tol, budget, err, errlen);
+}
+
+void* tm_load_head(const char* path, const char* head, int fp32, int device, double tol, int64_t budget,
+                   char* err, int errlen) {
+  return tm_load_program(path, head ? head : "", fp32, device, tol, budget, err, errlen);
+}
+
 void tm_destroy(void* state) {
   auto* s = static_cast<State*>(state);
   if (!s) return;
@@ -402,8 +556,8 @@ void tm_destroy(void* state) {
     case kCuda64: cudaSetDevice(s->device); delete static_cast<turbomace::CudaEngine*>(s->engine); break;
     case kCuda32: cudaSetDevice(s->device); delete static_cast<turbomace::CudaEngineF32*>(s->engine); break;
 #endif
-    case kCpu64: tm_cpu_report_64(s->engine, s->cpu); tm_cpu_destroy_64(s->engine); break;
-    case kCpu32: tm_cpu_report_32(s->engine, s->cpu); tm_cpu_destroy_32(s->engine); break;
+    case kCpu64: tm_cpu().report_64(s->engine, s->cpu); tm_cpu().destroy_64(s->engine); break;
+    case kCpu32: tm_cpu().report_32(s->engine, s->cpu); tm_cpu().destroy_32(s->engine); break;
 #ifdef TURBOMACE_METAL
     case kMetal: delete static_cast<turbomace::MetalEngine*>(s->engine); break;
 #endif
@@ -420,8 +574,6 @@ int tm_compute(void* state, int flags, int64_t nlocal, int64_t nghost, int64_t E
     const int64_t rows = std::max<int64_t>(nlocal + nghost, 0);
     double* av9 = nullptr;  // the engines' [rows][9] per-atom virials, to atom_virial's [rows][6] below (#429)
     if (atom_virial) {
-      if (s.kind == kMetal)
-        throw std::invalid_argument("per-atom virials are not available on the Metal engine (use device cpu or cuda)");
       s.atom_vir9.assign(size_t(std::max<int64_t>(rows, 1)) * 9, 0.0);
       av9 = s.atom_vir9.data();
     }
@@ -440,14 +592,23 @@ int tm_compute(void* state, int flags, int64_t nlocal, int64_t nghost, int64_t E
       case kCpu32:
         if (flags & (TM_DEVICE_INPUTS | TM_DEVICE_OUTPUTS | TM_DEVICE_EXCHANGE))
           throw std::invalid_argument("device pointers need a CUDA engine (this model was loaded on the CPU)");
-        (s.kind == kCpu64 ? tm_cpu_run_64 : tm_cpu_run_32)(s.engine, s.cpu, nlocal, nghost, E, x, species, sender,
+        if (s.long_range) {  // a polar model (#554): one rank, the ghosts folded onto their owners
+          if (!s.polar_set) throw std::invalid_argument("a polar model needs set_polar (cell, charge, spin) before compute");
+          if (av9) throw std::invalid_argument("per-atom virials are not available for polar models");
+          (s.kind == kCpu64 ? tm_cpu().run_polar_64 : tm_cpu().run_polar_32)(
+              s.engine, s.cpu, nlocal, nghost, E, x, species, sender, receiver, halo, version, s.cell, s.pbc,
+              s.total_charge, s.total_spin, s.field, node_energy, forces, virial);
+          break;
+        }
+        (s.kind == kCpu64 ? tm_cpu().run_64 : tm_cpu().run_32)(s.engine, s.cpu, nlocal, nghost, E, x, species, sender,
                                                            receiver, halo, version, chunk, exchange, user,
-                                                           node_energy, forces, virial, av9);
+                                                           node_energy, forces, virial, av9,
+                                                           s.field_model ? s.field : nullptr);
         break;
 #ifdef TURBOMACE_METAL
       case kMetal:
-        run_metal(s, flags, nlocal, nghost, E, x, species, sender, receiver, halo, version, node_energy, forces,
-                  virial);
+        run_metal(s, flags, nlocal, nghost, E, x, species, sender, receiver, halo, version, chunk, exchange, user,
+                  node_energy, forces, virial, av9);
         break;
 #endif
       default: throw std::logic_error("bad engine kind");
@@ -480,31 +641,59 @@ void tm_info(void* state, tm_model_info* out) {
     case kCuda64: out->halo_width = static_cast<turbomace::CudaEngine*>(s.engine)->halo_width(); break;
     case kCuda32: out->halo_width = static_cast<turbomace::CudaEngineF32*>(s.engine)->halo_width(); break;
 #endif
-    case kCpu64: out->halo_width = tm_cpu_halo_width_64(s.engine); break;
-    case kCpu32: out->halo_width = tm_cpu_halo_width_32(s.engine); break;
-    default: out->halo_width = 0;  // Metal: no exchange (one rank)
+    case kCpu64: out->halo_width = tm_cpu().halo_width_64(s.engine); break;
+    case kCpu32: out->halo_width = tm_cpu().halo_width_32(s.engine); break;
+#ifdef TURBOMACE_METAL
+    case kMetal: out->halo_width = static_cast<turbomace::MetalEngine*>(s.engine)->halo_width(); break;
+#endif
+    default: out->halo_width = 0;
   }
   out->node_inputs = s.node_inputs ? 1 : 0;
   out->on_cpu = s.kind == kCpu64 || s.kind == kCpu32;
   out->on_metal = s.kind == kMetal;
   out->long_range = s.long_range ? 1 : 0;
+  out->field_model = s.field_model ? 1 : 0;
+  out->les = s.les ? 1 : 0;
+}
+
+int tm_set_field(void* state, const double* field, char* err, int errlen) {
+  auto& s = *static_cast<State*>(state);
+  try {
+    if (!s.field_model) throw std::invalid_argument("set_field: not a MACEField model");
+    if (!field) throw std::invalid_argument("set_field needs the external field (3 values, V/Angstrom)");
+    for (int k = 0; k < 3; ++k)
+      if (!std::isfinite(field[k])) throw std::invalid_argument("set_field: the electric field must be finite");
+    for (int k = 0; k < 3; ++k) s.field[k] = field[k];
+    return 0;
+  } catch (const std::exception& ex) {
+    set_err(err, errlen, ex.what());
+    return 1;
+  }
 }
 
 int tm_set_polar(void* state, const double* cell, const int* pbc, double total_charge, double total_spin,
-                 tm_allreduce_fn allreduce, void* user, int first, char* err, int errlen) {
+                 const double* field, tm_allreduce_fn allreduce, void* user, int first, char* err, int errlen) {
   auto& s = *static_cast<State*>(state);
   try {
     if (!s.long_range) throw std::invalid_argument("set_polar: not a polar model");
     if (!cell || !pbc || !allreduce) throw std::invalid_argument("set_polar needs the cell, pbc and allreduce");
-    if (!(pbc[0] && pbc[1] && pbc[2]))
-      throw std::invalid_argument("polar models need a box periodic in all three directions in pair_style turbomace: "
-                                  "the long-range sums of open and slab boxes need every atom on every rank");
+    if (!field) throw std::invalid_argument("set_polar needs the external field (3 values, V/Angstrom)");
+    for (int k = 0; k < 3; ++k)
+      if (!std::isfinite(field[k])) throw std::invalid_argument("set_polar: the electric field must be finite");
     if (!std::isfinite(total_charge) || !std::isfinite(total_spin) || total_spin < 1.0)
       throw std::invalid_argument("set_polar: the total charge must be finite and the spin multiplicity at least 1");
+    if (s.les && (total_charge != 0.0 || total_spin != 1.0 || field[0] != 0.0 || field[1] != 0.0 || field[2] != 0.0))
+      throw std::invalid_argument("set_polar: a MACELES model takes no total charge, spin or external field (#544)");
+    if (s.les && !((pbc[0] && pbc[1] && pbc[2]) || (!pbc[0] && !pbc[1] && !pbc[2])))
+      throw std::invalid_argument("MACELES models (#544) need a box periodic in all three directions or in none: "
+                                  "slabs and wires are not supported (as in turbomace.compute)");
     for (int k = 0; k < 9; ++k)
       if (!std::isfinite(cell[k])) throw std::invalid_argument("set_polar: the cell must be finite");
     std::copy(cell, cell + 9, s.cell);
-    for (int k = 0; k < 3; ++k) s.pbc[k] = 1.0;
+    for (int k = 0; k < 3; ++k) {
+      s.pbc[k] = pbc[k] ? 1.0 : 0.0;
+      s.field[k] = field[k];
+    }
     s.total_charge = total_charge;
     s.total_spin = total_spin;
     s.allreduce = allreduce;
@@ -566,8 +755,124 @@ int tm_metal_devices(void) {
 #endif
 }
 
+// FourierD3 (v12, #551): host or CUDA context of a whole structure; host arrays in and out.
+struct Fd3 {
+#ifdef TURBOMACE_LAMMPS_FD3
+  std::unique_ptr<turbomace::HostFourierD3Context> host;
+#ifdef TURBOMACE_FOURIER_D3_CUDA
+  std::unique_ptr<turbomace::CudaFourierD3Context> cuda;
+  int device = 0;
+  double* d_buf = nullptr;  // x [n*3], then energy [1], forces [n*3], virial [9], node_energy [n]
+  int64_t capacity = 0;
+#endif
+#endif
+  int64_t n = 0;
+};
+
+void* tm_fd3_create(const int32_t* numbers, int64_t n, const double* real_params, const int32_t* int_params, int device,
+                    char* err, int errlen) {
+  try {
+#ifdef TURBOMACE_LAMMPS_FD3
+    if (n < 0 || (n > 0 && !numbers) || !real_params || !int_params)
+      throw std::invalid_argument("fd3_create needs the atomic numbers and the parameters");
+    turbomace::FourierD3Options o;
+    o.s6 = real_params[0];
+    o.s8 = real_params[1];
+    o.a1 = real_params[2];
+    o.a2 = real_params[3];
+    o.cn_cutoff = real_params[4];
+    o.mesh_spacing = real_params[5];
+    o.rank_tol = real_params[6];
+    o.mesh = {int_params[0], int_params[1], int_params[2]};
+    o.order = int_params[3];
+    o.max_rank = int_params[4];
+    std::vector<int32_t> z(numbers, numbers + n);
+    auto out = std::make_unique<Fd3>();
+    out->n = n;
+    if (device < 0) {
+      out->host = std::make_unique<turbomace::HostFourierD3Context>(std::move(z), o);
+    } else {
+#ifdef TURBOMACE_FOURIER_D3_CUDA
+      out->cuda = std::make_unique<turbomace::CudaFourierD3Context>(std::move(z), o, device);
+      out->device = device;
+#else
+      throw std::invalid_argument("this libturbomace_lammps has no CUDA FourierD3");
+#endif
+    }
+    return out.release();
+#else
+    (void)numbers, (void)n, (void)real_params, (void)int_params, (void)device;
+    throw std::invalid_argument("libturbomace_lammps was built without dispersion (TURBOMACE_DISPERSION=OFF)");
+#endif
+  } catch (const std::exception& ex) {
+    set_err(err, errlen, ex.what());
+    return nullptr;
+  }
+}
+
+void tm_fd3_destroy(void* p) {
+  auto* f = static_cast<Fd3*>(p);
+  if (!f) return;
+#if defined(TURBOMACE_LAMMPS_FD3) && defined(TURBOMACE_FOURIER_D3_CUDA)
+  if (f->d_buf) {
+    cudaSetDevice(f->device);
+    cudaFree(f->d_buf);
+  }
+#endif
+  delete f;
+}
+
+int tm_fd3_compute(void* p, const double* x, const double* cell, double* energy, double* forces, double* virial,
+                   double* node_energy, char* err, int errlen) {
+  try {
+    auto& f = *static_cast<Fd3*>(p);
+    if ((f.n > 0 && !x) || !cell || !energy || (f.n > 0 && !forces) || !virial)
+      throw std::invalid_argument("fd3_compute needs x, cell, energy, forces and virial");
+    static const bool periodic[3] = {true, true, true};
+#ifdef TURBOMACE_LAMMPS_FD3
+    if (f.host) {
+      f.host->compute(x, cell, periodic, energy, forces, virial, node_energy, false);
+      return 0;
+    }
+#ifdef TURBOMACE_FOURIER_D3_CUDA
+    const int64_t n = f.n, need = 3 * n + 1 + 3 * n + 9 + n;
+    auto ok = [](cudaError_t e, const char* what) {
+      if (e != cudaSuccess) throw std::runtime_error(std::string("fd3_compute: ") + what + ": " + cudaGetErrorString(e));
+    };
+    ok(cudaSetDevice(f.device), "cudaSetDevice");
+    if (need > f.capacity) {
+      if (f.d_buf) cudaFree(f.d_buf);
+      f.d_buf = nullptr;
+      ok(cudaMalloc(&f.d_buf, size_t(need) * sizeof(double)), "cudaMalloc");
+      f.capacity = need;
+    }
+    double* dx = f.d_buf;
+    double* de = dx + 3 * n;
+    double* df = de + 1;
+    double* dw = df + 3 * n;
+    double* dn = dw + 9;
+    if (n) ok(cudaMemcpy(dx, x, size_t(3 * n) * sizeof(double), cudaMemcpyHostToDevice), "copy");
+    f.cuda->compute_ptr(reinterpret_cast<uintptr_t>(dx), cell, periodic, reinterpret_cast<uintptr_t>(de),
+                        reinterpret_cast<uintptr_t>(df), reinterpret_cast<uintptr_t>(dw),
+                        node_energy ? reinterpret_cast<uintptr_t>(dn) : 0, 0, false);
+    ok(cudaMemcpy(energy, de, sizeof(double), cudaMemcpyDeviceToHost), "copy");
+    if (n) ok(cudaMemcpy(forces, df, size_t(3 * n) * sizeof(double), cudaMemcpyDeviceToHost), "copy");
+    ok(cudaMemcpy(virial, dw, 9 * sizeof(double), cudaMemcpyDeviceToHost), "copy");
+    if (node_energy && n) ok(cudaMemcpy(node_energy, dn, size_t(n) * sizeof(double), cudaMemcpyDeviceToHost), "copy");
+    return 0;
+#endif
+#endif
+    (void)x, (void)cell, (void)energy, (void)forces, (void)virial, (void)node_energy;
+    throw std::invalid_argument("fd3_compute: no FourierD3 context");
+  } catch (const std::exception& ex) {
+    set_err(err, errlen, ex.what());
+    return 1;
+  }
+}
+
 const tm_lammps_api kApi = {TM_LAMMPS_API_VERSION, tm_load, tm_destroy, tm_info, tm_compute, tm_cuda_devices,
-                         tm_set_option, tm_metal_devices, tm_set_polar};
+                         tm_set_option, tm_metal_devices, tm_set_polar, tm_load_head, tm_set_field,
+                         tm_fd3_create, tm_fd3_destroy, tm_fd3_compute};
 
 }  // namespace
 

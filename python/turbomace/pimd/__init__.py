@@ -12,7 +12,8 @@ centroid. See ``docs/guide/pimd.md``.
 
 This namespace holds the user API (#101). The building blocks stay in their submodules:
 :mod:`~turbomace.pimd.state` (``RingPolymerState``, ``resolve_masses``), :mod:`~turbomace.pimd.forces`
-(``BeadForces``), :mod:`~turbomace.pimd.normal_modes`, :mod:`~turbomace.pimd.thermostats`
+(``BeadForces``), :mod:`~turbomace.pimd.normal_modes`, :mod:`~turbomace.pimd.eco` (``eco_fit``, the economised
+spring frequencies of ``pimd(path_integral="eco")``), :mod:`~turbomace.pimd.thermostats`
 (``thermostat_from_dict``), :mod:`~turbomace.pimd.config` (``PIMDConfig``), :mod:`~turbomace.pimd.checkpoint`,
 :mod:`~turbomace.pimd.analysis` (``mbar``, ``wham``, ``overlap_matrix``, ``harmonic_bias``),
 :mod:`~turbomace.pimd.umbrella` (``PROTON_TRANSFER_TEMPLATE``), :mod:`~turbomace.pimd.estimators`,
@@ -21,19 +22,34 @@ This namespace holds the user API (#101). The building blocks stay in their subm
 """
 
 from .analysis import PMF, free_energy_profile, read_colvar
+from .barostat import CentroidBarostat
 from .bias import CentroidBias, DistanceRestraint
+from .crystal import CrystalFreeEnergy, CrystalGibbsEnergy, HarmonicCrystal, crystal_free_energy, crystal_gibbs_free_energy
 from .cv import CartesianCV, DistanceCV
+from .exchange import ReplicaExchange
 from .driver import LOG_DTYPE, PIMDFrame, PIMDResult, PIMDStats, pimd, read_log, read_trajectory
-from .isotopes import IsotopeFEP, IsotopeTI, isotope_fep, isotope_free_energy
+from .gle import PIGLET
+from .hma import HMA, HarmonicEstimates
+from .instanton import InstantonRate, instanton_rate
+from .isotopes import (IsotopeFEP, IsotopeFEPComparison, IsotopeTI, QuantumExcess, isotope_fep, isotope_free_energy,
+                       quantum_excess_free_energy)
+from .kie import IsotopeTransmission, KineticIsotopeEffect, kinetic_isotope_effect
 from .plumed import PlumedBias
 from .rates import RPMDRate, rpmd_rate
 from .rpmd import RPMDCorrelation, rpmd, spectrum
+from .splitting import InstantonSplitting, instanton_splitting
 from .statistics import mean_and_error, replica_mean, statistical_inefficiency, subsample
 from .thermostats import PILE
 from .umbrella import UmbrellaWindows, umbrella, umbrella_pmf
+from .umbrella_isotopes import UmbrellaIsotopeEffect, umbrella_isotope_effect
 
-__all__ = ["CartesianCV", "CentroidBias", "DistanceCV", "DistanceRestraint", "IsotopeFEP", "IsotopeTI", "LOG_DTYPE",
-           "PILE", "PIMDFrame", "PIMDResult", "PIMDStats", "PMF", "PlumedBias", "RPMDCorrelation", "RPMDRate",
-           "UmbrellaWindows", "free_energy_profile", "isotope_fep", "isotope_free_energy", "mean_and_error", "pimd",
-           "read_colvar", "read_log", "read_trajectory", "replica_mean", "rpmd", "rpmd_rate", "spectrum",
-           "statistical_inefficiency", "subsample", "umbrella", "umbrella_pmf"]
+__all__ = [
+    "CartesianCV", "CentroidBarostat", "CentroidBias", "CrystalFreeEnergy", "CrystalGibbsEnergy", "DistanceCV",
+    "DistanceRestraint", "HMA", "HarmonicCrystal", "HarmonicEstimates", "InstantonRate", "InstantonSplitting",
+    "IsotopeFEP", "IsotopeFEPComparison", "IsotopeTI", "IsotopeTransmission", "KineticIsotopeEffect", "LOG_DTYPE", "PIGLET", "PILE",
+    "PIMDFrame", "PIMDResult", "PIMDStats", "PMF", "PlumedBias", "QuantumExcess", "RPMDCorrelation", "RPMDRate",
+    "ReplicaExchange", "UmbrellaIsotopeEffect", "UmbrellaWindows", "crystal_free_energy", "crystal_gibbs_free_energy", "free_energy_profile",
+    "instanton_rate", "instanton_splitting", "isotope_fep", "isotope_free_energy", "kinetic_isotope_effect",
+    "mean_and_error", "pimd", "quantum_excess_free_energy", "read_colvar", "read_log", "read_trajectory", "replica_mean",
+    "rpmd", "rpmd_rate", "spectrum", "statistical_inefficiency", "subsample", "umbrella", "umbrella_isotope_effect", "umbrella_pmf",
+]

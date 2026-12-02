@@ -1,8 +1,9 @@
-"""Pure-torch executor of a TurboMACE op program (validation only).
+"""Pure-torch executor of a TurboMACE op program (validation and the training path).
 
 It mirrors the engine's layouts (block-major features, per-op semantics) and
 uses autograd for forces/stress. It is the golden reference for the C++
-backends and must never be on a fast path.
+backends and must never be on a fast path. :mod:`turbomace.training` runs it
+with the weights as torch parameters (#516), for derivatives of any order.
 """
 
 from __future__ import annotations
@@ -13,6 +14,15 @@ import numpy as np
 import torch
 
 from ..program import Program
+
+
+_LES_PHASE_ELEMENTS = 262144  # 4 MiB of complex128 phases, with at least one wavevector per block
+
+
+def _les_potential_block(positions, charges, vectors, weights):
+    phases = torch.exp(1j * (positions @ vectors.T))
+    structure_factor = (charges[:, None] * phases).sum(0)
+    return (phases.conj() * (weights * structure_factor)[None, :]).real.sum(1)
 
 
 def _act(x: torch.Tensor, spec: Dict) -> torch.Tensor:
@@ -38,16 +48,33 @@ def poly_cutoff(r: torch.Tensor, r_max, p: int) -> torch.Tensor:
 
 
 class ReferenceExecutor:
-    def __init__(self, program: Program, dtype=torch.float64, inputs=None, systems=None):
+    def __init__(self, program: Program, dtype=torch.float64, inputs=None, systems=None, tensors=None, device=None,
+                 consts=None, node_energy=False):
+        """``device`` (default CPU) is where the program's constants live and the computation runs: the positions
+        given to :meth:`energy` and every weight in ``tensors`` must be there, with ``dtype`` (#516).
+        ``consts`` is the ``(T, Tf)`` pair of an earlier executor of the same program, device and dtype (the
+        constants are then not converted and copied again)."""
         self.p = program
         self.inputs = inputs or {}
         # per-system data of the long-range ops: cell [S,3,3] (strained), pbc [S,3], total_charge, total_spin,
         # external_field [S,3]
         self.systems = systems or {}
+        self.return_node_energy = node_energy
+        #: Outputs of ops besides the energy (``latent_charges``, ``les_energy`` of a MACELES program, #544)
+        self.aux: Dict[str, torch.Tensor] = {}
         self.dtype = dtype
-        self.T = {k: torch.as_tensor(v) for k, v in program.tensors.items()}
-        self.Tf = {k: (v.to(dtype) if v.is_floating_point() else v.long())
-                   for k, v in self.T.items()}
+        self.dev = torch.device(device) if device is not None else torch.device("cpu")
+        if consts is None:
+            # A validation pass can populate this cache under inference_mode. Backward on a later
+            # training pass needs to save ordinary tensors, including these fixed coupling coefficients.
+            with torch.inference_mode(False):
+                T = {k: torch.as_tensor(v).to(self.dev) for k, v in program.tensors.items()}
+                consts = (T, {k: (v.to(dtype) if v.is_floating_point() else v.long()) for k, v in T.items()})
+        self.consts = consts
+        self.T, self.Tf = consts[0], dict(consts[1])
+        # weights given as torch tensors (for example the parameters of turbomace.training, #516) replace the
+        # program's own: the energy is then differentiable with respect to them
+        self.Tf.update(tensors or {})
 
     def t(self, name):
         return self.Tf[name]
@@ -86,7 +113,7 @@ class ReferenceExecutor:
         x = rr
         tr = a["transform"]
         if tr["type"] != "none":
-            radii = torch.tensor(tr["radii"], dtype=r.dtype)
+            radii = torch.tensor(tr["radii"], dtype=r.dtype, device=self.dev)
         if tr["type"] == "agnesi":
             r0 = 0.5 * (radii[species[snd]] + radii[species[rcv]]).unsqueeze(-1)
             u = rr / r0
@@ -99,10 +126,10 @@ class ReferenceExecutor:
             x = p0 + (rr - p0) * 0.5 * (1.0 + torch.tanh(al * (rr - m)))
         b = a["basis"]
         if b["type"] == "bessel":
-            w = torch.tensor(b["w"], dtype=r.dtype)
+            w = torch.tensor(b["w"], dtype=r.dtype, device=self.dev)
             basis = b["prefactor"] * torch.sin(w * x) / x
         elif b["type"] == "gaussian":
-            mu = torch.tensor(b["w"], dtype=r.dtype)
+            mu = torch.tensor(b["w"], dtype=r.dtype, device=self.dev)
             basis = torch.exp(b["coeff"] * (x - mu) ** 2)
         else:  # chebyshev T_n(x), n = 1..N
             Ts = [torch.ones_like(x), x]
@@ -140,11 +167,11 @@ class ReferenceExecutor:
             cols.append(h)
         return torch.cat(cols, dim=-1)
 
-    def op_zbl(self, op, V, species, snd, rcv, N, **kw):
+    def op_zbl(self, op, V, species, snd, rcv, N, edge_weights=None, **kw):
         a = op.attrs
         r = V["r"]
-        Zt = torch.tensor(a["Z"], dtype=r.dtype)
-        radii = torch.tensor(a["radii"], dtype=r.dtype)
+        Zt = torch.tensor(a["Z"], dtype=r.dtype, device=self.dev)
+        radii = torch.tensor(a["radii"], dtype=r.dtype, device=self.dev)
         Zu, Zv = Zt[species[snd]], Zt[species[rcv]]
         aa = a["a_prefactor"] * 0.529 / (Zu ** a["a_exp"] + Zv ** a["a_exp"])
         ra = r / aa
@@ -154,12 +181,14 @@ class ReferenceExecutor:
         v = 14.3996 * Zu * Zv / r * phi
         rm = radii[species[snd]] + radii[species[rcv]]
         v = 0.5 * v * poly_cutoff(r, rm, a["p"])
-        return torch.zeros(N, dtype=r.dtype).index_add(0, rcv, v)
+        if edge_weights is not None:
+            v = v * edge_weights
+        return torch.zeros(N, dtype=r.dtype, device=self.dev).index_add(0, rcv, v)
 
     def _linear(self, op, xs: List[torch.Tensor], per_elem=None):
         irreps_out = op.attrs["irreps_out"]
         N = xs[0].shape[0]
-        outs = [torch.zeros(N, 2 * l + 1, mul, dtype=xs[0].dtype) for mul, l, _ in irreps_out]
+        outs = [torch.zeros(N, 2 * l + 1, mul, dtype=xs[0].dtype, device=self.dev) for mul, l, _ in irreps_out]
         for k, (bi, bo) in enumerate(op.attrs["paths"]):
             W = self.t(op.params[f"w{k}"])
             if per_elem is None:
@@ -181,7 +210,7 @@ class ReferenceExecutor:
         Y = V[op.inputs[1]]
         R = V[op.inputs[2]]
         irreps_out = op.attrs["irreps_out"]
-        outs = [torch.zeros(N, 2 * l + 1, mul, dtype=Y.dtype) for mul, l, _ in irreps_out]
+        outs = [torch.zeros(N, 2 * l + 1, mul, dtype=Y.dtype, device=self.dev) for mul, l, _ in irreps_out]
         for k, ins in enumerate(op.attrs["instructions"]):
             idx = self.T[op.params[f"cg_idx{k}"]].long()
             val = self.t(op.params[f"cg_val{k}"])
@@ -192,13 +221,13 @@ class ReferenceExecutor:
             Mo, m1, m2 = idx[:, 0], idx[:, 1], idx[:, 2]
             terms = val[None, :, None] * hb[:, m1, :] * y[:, m2, None] * w[:, None, :]
             msg = torch.zeros(hb.shape[0], 2 * irreps_out[ins["out_block"]][1] + 1, C,
-                              dtype=Y.dtype).index_add(1, Mo, terms)
+                              dtype=Y.dtype, device=self.dev).index_add(1, Mo, terms)
             outs[ins["out_block"]] = outs[ins["out_block"]].index_add(0, rcv, msg)
         return outs
 
     def op_edge_sum(self, op, V, rcv, N, **kw):
         R = V[op.inputs[0]]
-        return torch.zeros(N, dtype=R.dtype).index_add(0, rcv, R[:, op.attrs["col"]])
+        return torch.zeros(N, dtype=R.dtype, device=self.dev).index_add(0, rcv, R[:, op.attrs["col"]])
 
     def op_node_div(self, op, V, **kw):
         xs, rho = V[op.inputs[0]], V[op.inputs[1]]
@@ -228,9 +257,14 @@ class ReferenceExecutor:
         return h * (r < a["r_max"]).unsqueeze(-1)
 
     def op_node_input(self, op, V, **kw):
-        x = torch.as_tensor(self.inputs[op.attrs["slot"]], dtype=self.dtype)
+        x = torch.as_tensor(self.inputs[op.attrs["slot"]], dtype=self.dtype, device=self.dev)
         (mul, l, _), = op.attrs["irreps_out"]
         return [x.reshape(-1, 1, mul)]
+
+    def op_field_input(self, op, V, batch, **kw):
+        """The system's external field at each atom, 1x1o (a MACEField's input, #545)."""
+        f = torch.as_tensor(self.systems["field"], dtype=self.dtype, device=self.dev).reshape(-1, 3)
+        return [f[batch].reshape(-1, 3, 1)]
 
     def op_gate(self, op, V, **kw):
         a = op.attrs
@@ -257,17 +291,17 @@ class ReferenceExecutor:
             uval = self.t(op.params[f"uval{b}"])
             W = self.t(op.params[f"w{b}"])  # [n_el, K, C]
             # monomial values [N, n_mono, C]
-            mv = torch.ones(x.shape[0], mono.shape[0], x.shape[2], dtype=x.dtype)
+            mv = torch.ones(x.shape[0], mono.shape[0], x.shape[2], dtype=x.dtype, device=self.dev)
             for d in range(mono.shape[1]):
                 comp = mono[:, d]
                 valid = comp >= 0
                 f = torch.where(valid[None, :, None], x[:, comp.clamp(min=0), :],
-                                torch.ones((), dtype=x.dtype))
+                                torch.ones((), dtype=x.dtype, device=self.dev))
                 mv = mv * f
             coef = uval[None, :, None] * W[sp][:, uidx[:, 2], :]  # [N, nnz, C]
             terms = coef * mv[:, uidx[:, 1], :]
             out = torch.zeros(x.shape[0], 2 * blk["L"] + 1, x.shape[2],
-                              dtype=x.dtype).index_add(1, uidx[:, 0], terms)
+                              dtype=x.dtype, device=self.dev).index_add(1, uidx[:, 0], terms)
             outs.append(out)
         return outs
 
@@ -277,29 +311,109 @@ class ReferenceExecutor:
             nt = (len(op.inputs) - 1) // H
             hidx = V[op.inputs[-1]][0].reshape(N).long()
             e0 = self.t(op.params["e0"]).reshape(H, -1)
-            node_e = torch.zeros(N, dtype=V["r"].dtype)
+            node_e = torch.zeros(N, dtype=V["r"].dtype, device=self.dev)
             for h in range(H):
                 vals = [V[name] for name in op.inputs[h * nt: (h + 1) * nt]]
                 vals = [v[0].reshape(N) if isinstance(v, list) else v for v in vals]
-                tot = sum(vals[:ns], torch.zeros(N, dtype=node_e.dtype))
-                uns = sum(vals[ns:], torch.zeros(N, dtype=node_e.dtype))
+                tot = sum(vals[:ns], torch.zeros(N, dtype=node_e.dtype, device=self.dev))
+                uns = sum(vals[ns:], torch.zeros(N, dtype=node_e.dtype, device=self.dev))
                 e_h = e0[h][species] + op.attrs["scales"][h] * tot + op.attrs["shifts"][h] + uns
                 node_e = torch.where(hidx == h, e_h, node_e)
-            return torch.zeros(n_systems, dtype=node_e.dtype).index_add(0, batch, node_e)
-        tot = torch.zeros(N, dtype=V["r"].dtype)
-        uns = torch.zeros(N, dtype=V["r"].dtype)
-        n_scaled = op.attrs.get("n_scaled", len(op.inputs))
-        for k, name in enumerate(op.inputs):
-            v = V[name]
-            if isinstance(v, list):
-                v = v[0].reshape(N)
-            if k < n_scaled:
-                tot = tot + v
+        else:
+            tot = torch.zeros(N, dtype=V["r"].dtype, device=self.dev)
+            uns = torch.zeros(N, dtype=V["r"].dtype, device=self.dev)
+            n_scaled = op.attrs.get("n_scaled", len(op.inputs))
+            for k, name in enumerate(op.inputs):
+                v = V[name]
+                if isinstance(v, list):
+                    v = v[0].reshape(N)
+                if k < n_scaled:
+                    tot = tot + v
+                else:
+                    uns = uns + v
+            node_e = self.t(op.params["e0"])[species] + op.attrs["scale"] * tot + op.attrs["shift"] + uns
+        if self.return_node_energy:
+            self.aux["node_energy"] = node_e
+        return torch.zeros(n_systems, dtype=node_e.dtype, device=self.dev).index_add(0, batch, node_e)
+
+    # ------------------------------------------------------------------ latent Ewald summation (MACELES, #544)
+    def op_lr_les(self, op, V, batch, n_systems, **kw):
+        """Latent Ewald summation of the per-atom charges ``q`` (Cheng, npj Comput. Mater. 11, 80 (2025)).
+
+        Each charge is a Gaussian of width ``sigma`` (a point charge smoothed by ``exp(-sigma^2 k^2 / 2)``)::
+
+            periodic: E = (1 / 2V) sum_{0 < |k| <= 2 pi / dl} (4 pi C / k^2) exp(-sigma^2 k^2 / 2) |S(k)|^2
+                          - C sum_i q_i^2 / (sqrt(2 pi) sigma),         S(k) = sum_i q_i exp(i k . r_i)
+            open:     E = C sum_{i < j} q_i q_j erf(r_ij / (sqrt(2) sigma)) / r_ij
+
+        ``C`` is the Coulomb constant (eV Angstrom). The charges are not shifted to a zero mean; the ``k = 0``
+        term is dropped. The energy is split over the atoms as ``q_i phi_i / 2`` of the smooth potential ``phi``
+        (minus the self term), which adds up to ``E`` in every system. Fully periodic and fully open systems
+        only: mace-torch treats a partially periodic structure as periodic in all three directions.
+
+        Returns the per-atom energies ``[N]``; the charges and the per-system energies are kept in ``self.aux``.
+        """
+        a = op.attrs
+        q_all = V[op.inputs[0]][0].reshape(-1)
+        pos = V["pos"]
+        N = pos.shape[0]
+        C, sigma, dl = float(a["coulomb"]), float(a["sigma"]), float(a["dl"])
+        out = torch.zeros(N, dtype=pos.dtype, device=pos.device)
+        b_np = np.asarray(batch.cpu() if hasattr(batch, "cpu") else batch)
+        pbc = np.asarray(self.systems["pbc"], dtype=bool).reshape(n_systems, 3)
+        for s in range(n_systems):
+            idx = torch.as_tensor(np.nonzero(b_np == s)[0], device=pos.device)
+            if len(idx) == 0:
+                continue
+            ps, q = pos[idx], q_all[idx]
+            if pbc[s].all():
+                cell = self.systems["cell"][s].to(pos.dtype)
+                vol = torch.abs(torch.linalg.det(cell))
+                recip = 2.0 * np.pi * torch.linalg.inv(cell).T  # rows b_i, a_i . b_j = 2 pi delta_ij
+                kmax = 2.0 * np.pi / dl
+                length = torch.linalg.norm(cell.detach(), dim=1).cpu().numpy()
+                m = np.floor(kmax * length / (2.0 * np.pi)).astype(int) + 1  # |n_i| <= kmax |a_i| / 2 pi
+                n = torch.as_tensor(np.stack(np.meshgrid(*[np.arange(-k, k + 1) for k in m], indexing="ij"),
+                                             -1).reshape(-1, 3), dtype=pos.dtype, device=pos.device)
+                n = n[(n != 0).any(1)]
+                k = n @ recip
+                k2 = (k * k).sum(1)
+                keep = k2 <= kmax * kmax * (1.0 + 1e-12)
+                k, k2 = k[keep], k2[keep]
+                w = 4.0 * np.pi * C / k2 * torch.exp(-0.5 * sigma * sigma * k2)
+                block = max(1, _LES_PHASE_ELEMENTS // len(q))
+                if len(k) <= block:
+                    potential = _les_potential_block(ps, q, k, w)
+                else:
+                    from torch.utils.checkpoint import checkpoint
+
+                    # Backpropagate through one phase table at a time, including gradients
+                    # of the readout charges and the strain-dependent k vectors and weights.
+                    potential = torch.zeros_like(q)
+                    for start in range(0, len(k), block):
+                        args = ps, q, k[start:start + block], w[start:start + block]
+                        if torch.is_grad_enabled():
+                            potential = potential + checkpoint(_les_potential_block, *args, use_reentrant=False,
+                                                               preserve_rng_state=False)
+                        else:
+                            potential = potential + _les_potential_block(*args)
+                e = 0.5 * q * potential / vol - C * q * q / (np.sqrt(2.0 * np.pi) * sigma)
+            elif not pbc[s].any():
+                d = ps[:, None, :] - ps[None, :, :]
+                eye = torch.eye(len(idx), dtype=torch.bool, device=pos.device)
+                r = torch.linalg.norm(torch.where(eye[..., None], torch.ones_like(d), d), dim=-1)
+                pair = C * torch.erf(r / (np.sqrt(2.0) * sigma)) / r
+                pair = torch.where(eye, torch.zeros_like(pair), pair)
+                e = 0.5 * q * (pair @ q)
             else:
-                uns = uns + v
-        node_e = (self.t(op.params["e0"])[species] + op.attrs["scale"] * tot + op.attrs["shift"]
-                  + uns)
-        return torch.zeros(n_systems, dtype=tot.dtype).index_add(0, batch, node_e)
+                raise ValueError("MACELES: slabs and other partially periodic systems are not supported (fully "
+                                 "periodic or fully open structures only, #544)")
+            out = out.index_put((idx,), e)
+        self.aux["latent_charges"] = q_all
+        self.aux["les_energy"] = torch.zeros(n_systems, dtype=pos.dtype, device=pos.device).index_add(0, batch, out)
+        if self.return_node_energy:
+            self.aux["les_node_energy"] = out
+        return out
 
     # ------------------------------------------------------------------ polar (long-range) ops
     def op_fukui(self, op, V, batch, n_systems, **kw):
@@ -381,9 +495,12 @@ class ReferenceExecutor:
             cols.append(torch.stack(row, -1))
         return torch.stack(cols, 1)
 
-    def _kvectors(self, s, kc):
-        cell0 = self.systems["cell"][s].detach().numpy()
+    def _kvectors(self, s, kc, a):
         c = self.systems["cell"][s]
+        box = self.systems.get("box", [None] * (s + 1))[s]
+        if box is not None and a["mode"] in ("pbc", "slab") and a.get("open_cell", "box") == "box":
+            c = box  # an open system: mace-torch's box around its atoms (#511)
+        cell0 = c.detach().numpy()
         rcell0 = 2 * np.pi * np.linalg.inv(cell0.T)
         nmax = np.ceil(kc / np.einsum("ij,ij->i", rcell0, cell0 / np.linalg.norm(cell0, axis=1, keepdims=True)))
         n1, n2, n3 = (int(x) for x in nmax)
@@ -452,7 +569,7 @@ class ReferenceExecutor:
                     if a["field_si"]:
                         f = f + self._si_feat(a, q, K, lf, ld)
                 else:
-                    k, k2, vol = self._kvectors(s, a["kspace_cutoff"])
+                    k, k2, vol = self._kvectors(s, a["kspace_cutoff"], a)
                     Bd = self._basis(a["density_basis"], ld, k, k2)[:, 0, :]  # [K, nd]
                     Bf = self._basis(a["feature_basis"], lf, k, k2)  # [K, K_w, nf]
                     ph = torch.exp(-1j * (ps @ k.T))  # [n, K]
@@ -524,7 +641,7 @@ class ReferenceExecutor:
                 if a["energy_si"]:
                     e = e + 0.5 * (si * q * q).sum(1)
             else:
-                k, k2, vol = self._kvectors(s, a["kspace_cutoff"])
+                k, k2, vol = self._kvectors(s, a["kspace_cutoff"], a)
                 Bd = self._basis(a["density_basis"], ld, k, k2)[:, 0, :]  # [K, nd]
                 ph = torch.exp(-1j * (ps @ k.T))  # [n, K]
                 rho = (((q + 0j).T @ ph).T * Bd).sum(1)  # [K]
@@ -547,12 +664,12 @@ class ReferenceExecutor:
 
 def compute(program: Program, positions, species, edge_index, shifts_unit, cell, batch,
             n_systems, compute_stress=True, features=None, pbc=None, total_charge=None, total_spin=None,
-            external_field=None):
+            external_field=None, node_energy=False):
     """Energy, forces and stress with autograd (reference).
 
     ``pbc``, ``total_charge``, ``total_spin`` (multiplicity) and ``external_field`` are per system and used by
     the long-range ops of polar models (defaults: ``pbc`` from a non-zero cell, charge 0, multiplicity 1, no
-    field).
+    field). Set ``node_energy=True`` to include the energy per atom and, for MACELES, its long-range contribution.
 
     The joint embedding (``hx``) comes from the production :func:`turbomace.embedding.joint_embedding`, so this
     oracle does not check the embedding algebra. That is covered independently by
@@ -565,7 +682,7 @@ def compute(program: Program, positions, species, edge_index, shifts_unit, cell,
     inputs = {"joint_embedding": hx}
     if program_heads(program):  # several heads (#516): features["head"] per system, else the default head
         inputs["head"] = head_rows(program, n_systems, (features or {}).get("head"))[np.asarray(batch)]
-    ex = ReferenceExecutor(program, inputs=inputs)
+    ex = ReferenceExecutor(program, inputs=inputs, node_energy=node_energy)
     pos = torch.as_tensor(positions, dtype=torch.float64).clone().requires_grad_(True)
     cell = torch.as_tensor(cell, dtype=torch.float64).reshape(n_systems, 3, 3)
     batch = torch.as_tensor(batch, dtype=torch.long)
@@ -586,9 +703,58 @@ def compute(program: Program, positions, species, edge_index, shifts_unit, cell,
         "field": (np.zeros((S, 3)) if external_field is None
                   else np.asarray(external_field, dtype=np.float64).reshape(S, 3)),
     }
+    # #511: mace-torch's box around an open system (extent + 2 r_max + 1 along x, y, z), which its k-space sum takes
+    # under pbc_handling "pbc" / "slab" by default: fixed for the forces, strained with the atoms
+    b_np, pos_np, r_max = batch.numpy(), np.asarray(positions, dtype=np.float64).reshape(-1, 3), program.meta["r_max"]
+    ex.systems["box"] = [None] * S
+    for s in range(S):
+        if not ex.systems["pbc"][s].any() and (b_np == s).any():
+            ps = pos_np[b_np == s]
+            b0 = torch.diag(torch.as_tensor(ps.max(0) - ps.min(0) + 2 * float(r_max) + 1, dtype=torch.float64))
+            ex.systems["box"][s] = b0 + b0 @ sym[s]
     E = ex.energy(p, torch.as_tensor(species, dtype=torch.long), ei, shifts, batch, n_systems)
     gpos, geps = torch.autograd.grad(E.sum(), [pos, eps])
     vol = torch.abs(torch.linalg.det(cell))
     stress = geps / vol.reshape(-1, 1, 1)
-    return {"energy": E.detach().numpy(), "forces": (-gpos).numpy(),
-            "stress": stress.detach().numpy()}
+    out = {"energy": E.detach().numpy(), "forces": (-gpos).numpy(), "stress": stress.detach().numpy()}
+    out.update({name: value.detach().numpy() for name, value in ex.aux.items()})
+    return out
+
+
+def compute_atoms(program: Program, atoms_list, compute_stress=True, **kwargs):
+    """:func:`compute` for ASE structures: neighbour lists within the program's ``r_max`` (ASE's), species from the
+    program's element table, cells and periodic flags from the structures. Slow; for checks and for models the
+    engines do not run yet (MACELES, #544). Extra keyword arguments (``features``, ``total_charge`` ...) go to
+    :func:`compute`.
+
+    Returns
+    -------
+    dict
+        ``energy`` ``(S,)``, ``forces`` ``(N, 3)``, ``stress`` ``(S, 3, 3)``, and for a MACELES program
+        ``latent_charges`` ``(N,)`` and ``les_energy`` ``(S,)``. With ``node_energy=True``, also ``node_energy`` ``(N,)``
+        and, for MACELES, ``les_node_energy`` ``(N,)``.
+    """
+    from ase.neighborlist import neighbor_list
+
+    atoms_list = list(atoms_list)
+    z2idx = {int(z): i for i, z in enumerate(program.meta["atomic_numbers"])}
+    positions, species, batch, cells, pbc = [], [], [], [], []
+    snd, rcv, unit = [], [], []
+    offset = 0
+    for s, atoms in enumerate(atoms_list):
+        try:
+            species.extend(z2idx[int(z)] for z in atoms.numbers)
+        except KeyError as exc:
+            raise ValueError(f"element {exc.args[0]} is not in the model's element table") from None
+        i, j, S = neighbor_list("ijS", atoms, float(program.meta["r_max"]))
+        snd.append(i + offset)
+        rcv.append(j + offset)
+        unit.append(S)
+        positions.append(atoms.positions)
+        batch.extend([s] * len(atoms))
+        cells.append(np.asarray(atoms.cell.array, dtype=np.float64))
+        pbc.append(np.asarray(atoms.pbc, dtype=bool))
+        offset += len(atoms)
+    return compute(program, np.concatenate(positions), np.asarray(species), np.stack([np.concatenate(snd),
+                   np.concatenate(rcv)]), np.concatenate(unit).astype(np.float64), np.stack(cells),
+                   np.asarray(batch), len(atoms_list), compute_stress=compute_stress, pbc=np.stack(pbc), **kwargs)

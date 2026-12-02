@@ -72,6 +72,9 @@ def hydrogen_bond_lengths(atoms, pairs, lengths=None, missing: str = "error"):
 def hydrogen_bonds(atoms, scale: float = 1.2, return_lengths: bool = False, lengths=None, missing: str = "error"):
     """Pairs ``(x, h)`` of each hydrogen ``h`` and the heavy atom ``x`` it is bonded to, sorted by ``h``.
 
+    Use them as rigid bonds with ``FixBondLengths(hydrogen_bonds(atoms))`` (SHAKE/RATTLE in MD), typically together
+    with :func:`turbomace.md.repartition_masses`, to run larger time steps.
+
     Parameters
     ----------
     atoms : ase.Atoms
@@ -86,9 +89,6 @@ def hydrogen_bonds(atoms, scale: float = 1.2, return_lengths: bool = False, leng
     lengths, missing
         With ``return_lengths``: per-element overrides of the table and the handling of elements without a length, as
         in :func:`hydrogen_bond_lengths`. Lengths of single pairs: pass ``bondlengths=`` to ``FixBondLengths``.
-
-    Use the pairs as rigid bonds with ``FixBondLengths(hydrogen_bonds(atoms))`` (SHAKE/RATTLE in MD), typically
-    together with :func:`turbomace.md.repartition_masses`, to run larger time steps.
     """
     pairs = _hydrogen_pairs(atoms, scale)
     if return_lengths:

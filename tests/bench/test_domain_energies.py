@@ -6,7 +6,7 @@ from pathlib import Path
 from bench.domain import check_energies as ce
 
 ROOT = Path(__file__).resolve().parents[2]
-SULIS = ROOT / "bench" / "baselines" / "sulis-dd-2026-11" / "records.jsonl"
+SULIS = ROOT / "tests" / "fixtures" / "benchmarks" / "sulis-dd-2026-11" / "records.jsonl"
 
 
 def _rec(gpus, atoms, energies, tag="s"):

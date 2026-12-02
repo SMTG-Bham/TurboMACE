@@ -6,6 +6,7 @@
 # with --export: some clusters (BlueBEAR) do not copy the submitting shell's variables into the job.
 #   STAGES=policy,queue,mixed sbatch --export=ALL scripts/cluster/relax_sweep.slurm   (a subset)
 # Stages: tests, policy, queue, mixed, large, tools (default: all).
+# TM_BENCH_REPEATS: independent processes per measured workload (default 1).
 # Models as in the rest of TurboMACE: MACE-MP-0 medium for the tests (TM_QUAL_CHECKPOINT) and MACE-OMAT-0
 # medium for the benchmark (TM_BENCH_MODEL); both are fetched with mace_mp into build/models if not set.
 #SBATCH --job-name=tm-relax-sweep
@@ -15,9 +16,10 @@
 #SBATCH --mem=64G
 #SBATCH --time=08:00:00
 #SBATCH --output=build/jobs/relax-sweep-%j.out
-set -uo pipefail
+set -euo pipefail
 ROOT=${SLURM_SUBMIT_DIR:-$(pwd)}
 cd "$ROOT"
+source "$ROOT/scripts/cluster/comparison_repeats.sh"
 module purge; module load bluebear
 module load bear-apps/2024a/live CUDA/12.6.0 OpenBLAS/0.3.27-GCC-13.3.0
 ENV=${TM_ENV:?set TM_ENV to the Python environment (see the header)}
@@ -28,13 +30,8 @@ echo "host $(hostname) commit $(git rev-parse --short HEAD)"
 nvidia-smi -L
 
 echo "=== models"
-mkdir -p build/models
 source "$ROOT/scripts/cluster/fetch_model.sh"
-fetch medium build/models/mace-mp-0-medium.model
-fetch medium-omat-0 build/models/mace-omat-0-medium.model
-export TM_QUAL_CHECKPOINT=${TM_QUAL_CHECKPOINT:-$PWD/build/models/mace-mp-0-medium.model}
-MODEL=${TM_BENCH_MODEL:-$PWD/build/models/mace-omat-0-medium.model}
-ls -la build/models
+prepare_models "$PWD/build/models"
 STAGES=",${STAGES:-tests,policy,queue,mixed,large,tools},"
 stage() { [[ "$STAGES" == *",$1,"* ]]; }
 
@@ -45,40 +42,35 @@ fi
 
 if stage policy; then
     echo "=== refill policy against size, one batch (compaction only; serial was 1.2-85x slower in 59713174)"
-    python -u -m bench.sweep_relax --model "$MODEL" --device gpu --precision fp32 --tools turbomace \
-        --refill eager,auto,0.5 --batching batched --sizes 8,64,216,512,1000,1728 \
-        --output "bench/results/relax-sweep-policy-fp32-${SLURM_JOB_ID:-local}.json"
+    repeat_comparison "relax-sweep-policy-fp32" bench.sweep_relax --model "$MODEL" --device gpu --precision fp32 --tools turbomace \
+        --refill eager,auto,0.5 --batching batched --sizes 8,64,216,512,1000,1728
 fi
 
 if stage queue; then
     echo "=== in-flight admission: 4096-atom budget, 32768 atoms per size, so structures queue"
     for prec in fp32 fp64; do
-        python -u -m bench.sweep_relax --model "$MODEL" --device gpu --precision "$prec" --tools turbomace \
+        repeat_comparison "relax-sweep-queue-$prec" bench.sweep_relax --model "$MODEL" --device gpu --precision "$prec" --tools turbomace \
             --refill eager,auto,0.5 --batching batched --max-atoms 4096 --total-atoms 32768 --max-count 4096 \
-            --sizes 8,64,216,512,1000,1728 \
-            --output "bench/results/relax-sweep-queue-$prec-${SLURM_JOB_ID:-local}.json"
+            --sizes 8,64,216,512,1000,1728
     done
 fi
 
 if stage mixed; then
     echo "=== mixed sizes in one queue: auto (cost model) vs fixed serial thresholds vs serial"
-    python -u -m bench.sweep_relax --model "$MODEL" --device gpu --precision fp32 --tools turbomace --mixed \
-        --refill auto --batching auto,auto@4096,auto@1000,serial --sizes 8,64,216,512,1000,1728,4096 \
-        --output "bench/results/relax-sweep-mixed-fp32-${SLURM_JOB_ID:-local}.json"
+    repeat_comparison "relax-sweep-mixed-fp32" bench.sweep_relax --model "$MODEL" --device gpu --precision fp32 --tools turbomace --mixed \
+        --refill auto --batching auto,auto@4096,auto@1000,serial --sizes 8,64,216,512,1000,1728,4096
 fi
 
 if stage large; then
     echo "=== large structures: where does serial catch up with batched?"
-    python -u -m bench.sweep_relax --model "$MODEL" --device gpu --precision fp32 --tools turbomace \
-        --refill eager,auto --batching batched,serial --sizes 4096,8000,13824 --total-atoms 32768 \
-        --output "bench/results/relax-sweep-large-fp32-${SLURM_JOB_ID:-local}.json"
+    repeat_comparison "relax-sweep-large-fp32" bench.sweep_relax --model "$MODEL" --device gpu --precision fp32 --tools turbomace \
+        --refill eager,auto --batching batched,serial --sizes 4096,8000,13824 --total-atoms 32768
 fi
 
 if stage tools; then
     echo "=== speed against size: turbomace vs torch-sim vs mace-torch"
     for prec in fp64 fp32; do
-        python -u -m bench.sweep_relax --model "$MODEL" --device gpu --precision "$prec" \
-            --tools turbomace,turbomace-torchsim,mace-torchsim,mace-ase --refill auto \
-            --output "bench/results/relax-sweep-tools-$prec-${SLURM_JOB_ID:-local}.json"
+        repeat_comparison "relax-sweep-tools-$prec" bench.sweep_relax --model "$MODEL" --device gpu --precision "$prec" \
+            --tools turbomace,turbomace-torchsim,mace-torchsim,mace-ase --refill auto
     done
 fi

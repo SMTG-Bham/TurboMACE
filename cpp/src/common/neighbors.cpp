@@ -24,9 +24,13 @@
 namespace turbomace {
 
 namespace {
+double det3(const double* A) {
+  return A[0] * (A[4] * A[8] - A[5] * A[7]) - A[1] * (A[3] * A[8] - A[5] * A[6]) +
+         A[2] * (A[3] * A[7] - A[4] * A[6]);
+}
+
 void inv3(const double* A, double* B) {
-  const double det = A[0] * (A[4] * A[8] - A[5] * A[7]) - A[1] * (A[3] * A[8] - A[5] * A[6]) +
-                     A[2] * (A[3] * A[7] - A[4] * A[6]);
+  const double det = det3(A);
   if (!std::isfinite(det)) throw std::runtime_error("neighbour list: nonfinite cell determinant");
   if (std::abs(det) < 1e-12) throw std::runtime_error("neighbour list: singular cell");
   const double id = 1.0 / det;
@@ -39,6 +43,56 @@ void inv3(const double* A, double* B) {
   B[6] = (A[3] * A[7] - A[4] * A[6]) * id;
   B[7] = (A[1] * A[6] - A[0] * A[7]) * id;
   B[8] = (A[0] * A[4] - A[1] * A[3]) * id;
+}
+
+// The frame the search inverts (#490). It is the cell itself, except for a cell that inv3 rejects as singular (finite
+// |det| below 1e-12) while some direction is not periodic (an ASE slab with a zero c vector, a wire): there every
+// non-periodic row is replaced by a unit vector orthogonal to the periodic rows (a slab: the unit normal of its two
+// periodic rows; a wire: two unit vectors orthogonal to its periodic row and to each other), as the dispersion's
+// lattice basis is completed. Image and wrap counts along non-periodic directions are always zero, so those rows only
+// set the fractional coordinates of the wrap and the bins: the periodic rows, the images and the shifts are those of
+// the cell, and the edges are those of any invertible cell with the same periodic rows. A cell that inv3 accepts is
+// used as it is (the same lists bit for bit).
+void open_frame(const double* cell, const bool* pbc, double* frame) {
+  std::copy(cell, cell + 9, frame);
+  int act[3], ina[3], na = 0, ni = 0;
+  for (int k = 0; k < 3; ++k) {
+    if (pbc[k]) act[na++] = k;
+    else ina[ni++] = k;
+  }
+  if (na == 0 || ni == 0) return;
+  const double det = det3(cell);
+  if (!std::isfinite(det) || std::abs(det) >= 1e-12) return;
+  using V = std::array<double, 3>;
+  const auto row = [&](int k) { return V{cell[3 * k], cell[3 * k + 1], cell[3 * k + 2]}; };
+  const auto cross = [](const V& a, const V& b) {
+    return V{a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]};
+  };
+  const auto unit = [](const V& a, V& out) {
+    const double n = std::sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]);
+    if (!(n > 0) || !std::isfinite(n)) return false;
+    out = {a[0] / n, a[1] / n, a[2] / n};
+    return true;
+  };
+  V comp[2];
+  bool ok;
+  if (na == 2) {
+    ok = unit(cross(row(act[0]), row(act[1])), comp[0]);
+  } else {
+    V a;
+    ok = unit(row(act[0]), a);
+    if (ok) {
+      int s = 0;  // the axis least aligned with the periodic row (the first such)
+      for (int c = 1; c < 3; ++c)
+        if (std::abs(a[c]) < std::abs(a[s])) s = c;
+      V t{0, 0, 0};
+      t[s] = 1;
+      ok = unit(cross(a, t), comp[0]) && unit(cross(a, comp[0]), comp[1]);
+    }
+  }
+  if (!ok) throw std::runtime_error("neighbour list: singular cell (the periodic cell vectors are linearly dependent)");
+  for (int k = 0; k < ni; ++k)
+    for (int c = 0; c < 3; ++c) frame[3 * ina[k] + c] = comp[k][c];
 }
 
 // TM_NL_PAR=0: the earlier implementation (read at every call, so tests can switch it).
@@ -106,9 +160,10 @@ void check_images(int64_t N, const int* nrep, PointLimits limits, int64_t& nimg)
   }
 }
 
-// Input checks and periodic repeat counts shared by both paths (they throw in this order).
-void check_inputs(int64_t N, const double* cell, const bool* pbc, double cutoff, PointLimits limit, double* inv, int* nrep,
-                  int64_t& nimg) {
+// Input checks and periodic repeat counts shared by both paths (they throw in this order). ``frame`` is the cell the
+// wrap reconstructs positions with (open_frame), ``inv`` its inverse.
+void check_inputs(int64_t N, const double* cell, const bool* pbc, double cutoff, PointLimits limit, double* frame,
+                  double* inv, int* nrep, int64_t& nimg) {
   if (N < 0 || N > std::numeric_limits<int32_t>::max())
     throw std::runtime_error("neighbour list: atom count exceeds int32 index range");
   const double rc2 = cutoff * cutoff;
@@ -120,9 +175,11 @@ void check_inputs(int64_t N, const double* cell, const bool* pbc, double cutoff,
   const bool any_pbc = pbc[0] || pbc[1] || pbc[2];
   const double eye[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
   std::copy(eye, eye + 9, inv);
+  std::copy(cell, cell + 9, frame);
   nrep[0] = nrep[1] = nrep[2] = 0;
   if (any_pbc) {
-    inv3(cell, inv);  // row-vector cell: frac = pos @ inv(cell)
+    open_frame(cell, pbc, frame);
+    inv3(frame, inv);  // row-vector cell: frac = pos @ inv(frame)
     for (int k = 0; k < 3; ++k) {
       if (!pbc[k]) continue;
       // interplanar spacing along k = 1 / |column k of inv(cell)|
@@ -238,15 +295,15 @@ void make_grid(int64_t N, const double* x, double cutoff, size_t npts, Grid& g) 
 // ------------------------------------------------------------------------------------------------ earlier path
 void neighbor_list_v0(int64_t N, const double* pos, const double* cell, const bool* pbc, double cutoff,
                       NlVec& snd, NlVec& rcv, NlVec& shift, PointLimits limit) {
-  double inv[9];
+  double frame[9], inv[9];
   int nrep[3];
   int64_t nimg = 1;
-  check_inputs(N, cell, pbc, cutoff, limit, inv, nrep, nimg);
+  check_inputs(N, cell, pbc, cutoff, limit, frame, inv, nrep, nimg);
   const double rc2 = cutoff * cutoff;
   if (N == 0) return;
   std::vector<double> x(3 * N);
   std::vector<int32_t> wrap(3 * N, 0);
-  wrap_atoms(0, N, pos, cell, pbc, inv, x.data(), wrap.data());
+  wrap_atoms(0, N, pos, frame, pbc, inv, x.data(), wrap.data());
   // candidate points: all atoms in all images within the repeat range
   struct Pt {
     double p[3];
@@ -386,10 +443,10 @@ struct Hot {  // a candidate point in the sorted array
 
 void neighbor_list_v1(int64_t N, const double* pos, const double* cell, const bool* pbc, double cutoff,
                       NlVec& snd, NlVec& rcv, NlVec& shift, bool threads, PointLimits limit) {
-  double inv[9];
+  double frame[9], inv[9];
   int nrep[3];
   int64_t nimg64 = 1;
-  check_inputs(N, cell, pbc, cutoff, limit, inv, nrep, nimg64);
+  check_inputs(N, cell, pbc, cutoff, limit, frame, inv, nrep, nimg64);
   const double rc2 = cutoff * cutoff;
   if (N == 0) return;
   std::vector<double> x(3 * N);
@@ -398,7 +455,7 @@ void neighbor_list_v1(int64_t N, const double* pos, const double* cell, const bo
     const bool par = threads && N >= kParWrap;
     const int64_t ntask = par ? std::min<int64_t>(N / 512, 256) : 1;
     for_tasks(ntask, par, [&](int64_t c) {
-      wrap_atoms(N * c / ntask, N * (c + 1) / ntask, pos, cell, pbc, inv, x.data(), wrap.data());
+      wrap_atoms(N * c / ntask, N * (c + 1) / ntask, pos, frame, pbc, inv, x.data(), wrap.data());
     });
   }
   // image table in the order of the old point loop: a, then b, then c (check_inputs bounded nimg by INT32_MAX, the

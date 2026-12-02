@@ -184,6 +184,15 @@ struct Op {
   virtual bool may_overwrite(int /*q*/) const { return false; }
   std::vector<char> overwrite;
   bool ovw(int q) const { return q < int(overwrite.size()) && overwrite[size_t(q)]; }
+  // Operand fusion (#507): the engine offers this op the producer of its input 0 when nothing else reads that value
+  // (no other op, no backward pass reads its data, not an engine output, no halo exchange). An op that accepts
+  // returns true and from then on computes that input itself where it loads it; the producer's forward then stores
+  // nothing (out_unstored) and the planner gives the value no data buffer (its gradient is unchanged) and keeps the
+  // producer's inputs live until the reader's forward pass. The engine calls unfuse_input on every op before it
+  // offers the pairs again (after add_op / add_output).
+  virtual bool fuse_input(Op& /*producer*/) { return false; }
+  virtual void unfuse_input() {}
+  bool out_unstored = false;
 };
 
 std::unique_ptr<Op> make_op(const std::string& kind, std::vector<int> in, int out,
@@ -290,6 +299,13 @@ class Engine {
   // call or release_workspace.
   void add_output(int id);
   void node_output(int id, double* out, const std::vector<int>& cols = {}) const;
+  // Gradient readback (#545, MACEField's field_input value): add_grad_output keeps the gradient of node value id to
+  // the end of a call that runs the backward pass (forces or virial); grad_system_sums then writes the sums of its
+  // rows over each system's atoms to out [S, width] (float64): dE/dfield for the field_input value. It throws when the
+  // last call had no backward pass.
+  void add_grad_output(int id);
+  void grad_system_sums(int id, int64_t S, double* out) const;
+  std::vector<int> grad_out_values;
   // inputs for node_input ops, keyed by value id: per-atom rows (user order), or with per_system one row per
   // system that the op gathers to the atoms through the graph's system index (#23, the joint embedding)
   void set_input(int id, const std::vector<double>& v, bool per_system = false) {
@@ -369,6 +385,18 @@ class Engine {
       systems.pbc = sys_pbc.data();
     }
   }
+  // Alchemical weights (#546; Nam, Peng and Gomez-Bombarelli, arXiv:2404.10746), for the next compute calls until
+  // cleared: node_w [N] and edge_w [E] in the caller's atom and edge order (copied). The energy is then
+  // sum_j node_w[j] E_j (node_energy still returns E_j, which is dE/dnode_w), and each edge's message, learned
+  // neighbour density and pair repulsion are multiplied by edge_w[e]. Calls with a backward pass (forces or virial)
+  // also form dE/dedge_w, read back with alchemical_edge_grad. Not with a domain halo, long-range ops or per-atom
+  // virials. Two empty vectors clear the weights; without them every path is unchanged.
+  void set_alchemical_weights(const std::vector<double>& node_w, const std::vector<double>& edge_w);
+  bool alchemical() const { return alch_on_; }
+  // dE/dedge_w of the last call with a backward pass, into out [E] (caller's edge order)
+  void alchemical_edge_grad(double* out) const;
+  // per call, internal order: the edge weights, the node weights and dE/dedge_w (the ops add to it in backward)
+  std::vector<double> alch_we, alch_wn, alch_ge;
   // Edge harmonics of (y, z, x) instead of (x, y, z): mace's PolarMACE frame (program meta sh_frame "yzx").
   void set_sh_frame(bool yzx) { sh_yzx = yzx; }
   bool sh_frame_yzx() const { return sh_yzx; }
@@ -408,6 +436,8 @@ class Engine {
  private:
   void build_graph(int64_t N, int64_t E, int64_t S, const int32_t* species,
                    const int32_t* system, const int32_t* sender, const int32_t* receiver);
+  void build_graph_checked(int64_t N, int64_t E, int64_t S, const int32_t* species,
+                           const int32_t* system, const int32_t* sender, const int32_t* receiver);
   void compute_impl(int64_t N, int64_t E, int64_t S, const double* positions, const int32_t* species,
                     const int32_t* system, const int32_t* sender, const int32_t* receiver, const double* shifts,
                     const int32_t* images, int64_t nl_version, bool need_forces, bool need_virial,
@@ -426,7 +456,10 @@ class Engine {
   } plan_;
   std::vector<real, AlignedAlloc<real, true>> arena;  // 64-byte aligned, uninitialised (TM_ALIGN)
   void plan(int64_t N, int64_t E, bool backward);
-  bool owned = false;                 // the cached graph came from prepare_graph and keeps its image indices
+  bool fusions_linked_ = false;  // link_fusions ran for the current ops and outputs
+  std::vector<int> fused_reader_;  // per op: the op that computes its output while loading it, or -1
+  void link_fusions();           // offer each op its input's producer (Op::fuse_input, #507)
+  bool owned = false;                // the cached graph came from prepare_graph and keeps its image indices
   std::vector<uint8_t> ishp;          // packed images (all in [-1, 1]): (n0+1)*9 + (n1+1)*3 + (n2+1), internal order
   std::vector<int8_t> ish8;           // [E,3] internal order
   std::vector<int32_t> ish32;         // [E,3] internal order
@@ -468,6 +501,9 @@ class Engine {
   std::vector<int> halo_values(size_t op, bool any = false) const;
   void halo_map();                            // input-order halo rows to the current internal order
   bool sh_yzx = false;
+  bool alch_on_ = false;                     // set_alchemical_weights
+  bool alch_grad_ready_ = false;             // alch_ge holds the last call's dE/dedge_w
+  std::vector<double> alch_user_wn, alch_user_we;  // the weights as given (caller's order)
   std::vector<double> sys_cells, sys_charge, sys_spin, sys_field;
   std::vector<uint8_t> sys_pbc;
   int64_t owned_rows = -1;  // with ghosts sorted after the owned rows: their count (-1: not sorted)

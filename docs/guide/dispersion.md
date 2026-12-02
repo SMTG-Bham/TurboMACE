@@ -1,5 +1,5 @@
 # Dispersion corrections (D3, D4)
-MI210 validation scope and measured costs: [integrated qualification report](../../bench/baselines/hip-resident-tiling-dispersion-2026-11/REPORT.md).
+MI210 validation scope and measured costs: [integrated qualification report](https://github.com/SMTG-Bham/TurboMACE-data-store/blob/main/bench/baselines/hip-resident-tiling-dispersion-2026-11/REPORT.md).
 
 
 On MI210 (#215), `load(program, device="hip", dispersion=Dispersion(model="d4", method="pbe"))` enables an explicit host correction alongside HIP host-array inference. `compute`, `compute_graph` and CPU-tensor `compute_torch` finish HIP output readback, then synchronously add float64 host energy, requested forces/virials and supported per-atom energies. No extra position download is needed because geometry already lives on the host; HIP staging/readback remains the ordinary host-array path. The correction is not included in a native HIP evaluation or executed on AMD kernels.
@@ -14,7 +14,7 @@ of a model, in the same call as MACE. You configure it once, when loading the mo
 
 | | |
 | --- | --- |
-| Models | D3 with Becke-Johnson damping, D4 with its EEQ charge model; optional three-body ATM term |
+| Models | D3 with Becke-Johnson (default) or zero damping, D4 with its EEQ charge model, DFT-D2; optional three-body ATM term (D3, D4) |
 | Devices | CUDA (on the GPU); CPU, Metal and explicit HIP host-array correction on the host (float64, OpenMP; HIP MI210-qualified) |
 | Precision | The correction is always computed in float64, also for `precision="fp32"` models |
 | Build | Included by default (`TURBOMACE_DISPERSION=ON`); no extra package needed |
@@ -56,10 +56,11 @@ print(res["energy"] - plain.compute(atoms)["energy"])    # the dispersion energy
 
 | Argument | Default | Meaning |
 | --- | --- | --- |
-| `model` | `"d3"` | `"d3"` (BJ damping) or `"d4"` |
+| `model` | `"d3"` | `"d3"`, `"d4"` or `"d2"` (DFT-D2) |
+| `damping` | `None` | D3 only: `"bj"` (default, Becke-Johnson), `"zero"` (zero damping), `"zerom"` (D3M(0)) or `"bjm"` (D3M(BJ)). D4 has BJ damping, D2 its own. |
 | `method` | none | Functional name from the bundled parameter tables (case-insensitive, e.g. `"pbe"`, `"r2scan"`, `"b3lyp"`). Required unless `parameters` is given; an unknown name raises `ValueError`. |
 | `atm` | `None` | Three-body ATM term. `None` means off for D3 and on for D4. |
-| `parameters` | none | Explicit damping parameters in atomic units instead of `method`/`atm`: `s6, s8, a1, a2, s9, alp` (D3) plus `ga, gc, wf` (D4). `a2` is in bohr; `s9` switches ATM. |
+| `parameters` | none | Explicit damping parameters in atomic units instead of `method`/`atm`: `s6, s8, a1, a2, s9, alp` (D3 BJ) plus `ga, gc, wf` (D4); `s6, s8, rs6, rs8, s9, alp` (D3 zero damping) plus `bet` (D3M(0)); `s6, s8, a1, a2, s9, alp` again for D3M(BJ); `s6, d` (D2). `a2` is in bohr; `s9` switches ATM. |
 | `cutoff` | none | Override any of `cn`, `disp2`, `disp3` in Å (defaults: 40 bohr for D3 coordination numbers, 30 bohr for D4's, 60 bohr pair, 40 bohr ATM). |
 | `skin` | `0.5` | Å of extra range for reusing the dispersion neighbour list; `0` rebuilds every call. |
 | `charge` | `None` | D4 only: one total charge for every system. `None` reads it per structure (see below). |
@@ -71,6 +72,146 @@ cutoffs make the correction cheaper but change the result; check them against th
 MACE and the dispersion term keep separate neighbour lists, since their ranges differ: the front end's
 `skin` controls MACE's list and `Dispersion.skin` the dispersion one.
 
+## DFT-D2 and the D3 zero damping
+
+`Dispersion(model="d3", method="pbe", damping="zero")` uses the zero damping of Grimme et al. (2010),
+`f_n = 1 / (1 + 6 (r / (s_r,n R0))^-alpha_n)` with `s_r,6 = rs6` (a per-functional parameter), `s_r,8 = rs8 = 1`,
+`alpha_6 = alp = 14` and `alpha_8 = alp + 2`, and `R0` the reference van der Waals radius of the pair. The ATM term
+(`atm=True`) is the same as with BJ damping. `Dispersion(model="d2", method="pbe")` is DFT-D2 (Grimme 2006): a
+fixed `C6` and `R0` per element (H to Xe, `C6_ij = sqrt(C6_i C6_j)`, `R0_ij = R0_i + R0_j`), Fermi damping
+`1 / (1 + exp(-d (r / R0_ij - 1)))` with `d = 20`, the per-functional `s6`, no coordination numbers and no
+three-body term; a heavier element raises an error.
+
+The modified dampings of Smith et al. (2016) are `damping="zerom"`, D3M(0), whose damping argument is
+`r / (s_r,n R0) + beta R0` (`beta` is the dimensionless parameter `bet`; with `bet = 0` it is the zero damping), and
+`damping="bjm"`, D3M(BJ), the rational damping with its own parameter set (the same kernel as `"bj"`). Both bundle
+`b2plyp`, `b3lyp`, `b97d`, `blyp`, `bp86`, `lcwpbe`, `pbe` and `pbe0`.
+
+The bundled functional tables are small: zero damping has `pbe`, `pbe0`, `b3lyp`, `blyp`, `bp86`, `tpss`, `revpbe`
+and `b97-d` (`s6 = 1`), D2 has `pbe`, `blyp`, `bp86`, `tpss`, `b3lyp` and `b97-d`. For another functional pass
+`parameters=`. The zero-damping and D3M tables and kernels agree with simple-dftd3 1.7.0 (pinned energies, gradients
+and virials of molecules and a periodic cell, `tests/fixtures/dispersion/simple-dftd3-1.7.0`, used only as a black-box
+oracle: no code or data of it is bundled); DFT-D2 was checked against an independent NumPy sum of Grimme's formula
+(simple-dftd3 has no D2). The C++ and CUDA kernels agree with each other to rounding. These variants run wherever the
+D3(BJ) correction runs (CUDA, and CPU, Metal and HIP host-array on the host); the default D3(BJ) results are unchanged
+bit for bit.
+
+## FourierD3: reciprocal-space D3 for large periodic cells
+
+`turbomace.FourierD3` is the method of Valeeva et al., arXiv:2607.15103 (2026), for fully periodic cells: the C6
+reference tensor is decomposed once into a low-rank sum of products of atom-centred factors, so the BJ-damped
+dispersion lattice sum of each rank and element pair is evaluated in reciprocal space (smooth particle mesh Ewald,
+`summation="mesh"`, or the explicit reciprocal vectors up to `k_cut`, `summation="direct"`, the paper's converged
+reference), with no real-space cutoff on the dispersion sum. Only the coordination numbers keep a short cutoff
+(`cn_cutoff`, 6 Å).
+
+```python
+from ase.build import bulk
+from turbomace import FourierD3
+
+atoms = bulk("Cu", "fcc", a=3.61, cubic=True) * (10, 10, 10)
+d3 = FourierD3("pbe", device="cuda")                  # or "cpu"; mesh 64^3 chosen from the atom count
+res = d3.compute(atoms)                               # energy (eV), forces (eV/A), stress (eV/A^3)
+print(d3.info)                                        # mesh, B-spline order, rank, rank_error, cn_edges
+```
+
+### Native FourierD3 as a model correction (opt-in)
+
+Real-space `Dispersion` stays the default everywhere. To use FourierD3 instead, pass an instance in its place:
+
+```python
+import turbomace
+from turbomace import FourierD3
+
+model = turbomace.load("model.tmace", device="cuda", dispersion=FourierD3("pbe"))
+# every driver that takes dispersion= forwards it: TurboMACECalculator, relax, md, PIMD, torch-sim, i-PI
+```
+
+The model then adds, for every fully periodic system of a call, FourierD3 evaluated by native kernels (#551): the
+coordination numbers from a cell list (no stored edges), the rank factors, B-spline spreading onto one mesh channel
+per element and rank, a real-to-complex FFT (cuFFT on CUDA; a built-in mixed-radix FFT on the host, OpenMP), the
+reciprocal-space sum with the transform of the potential tabulated per cell and mesh (rebuilt only when the cell
+changes), the inverse FFT, the gather, and the analytic forces and strain derivative (no autograd). It runs on CPU
+and CUDA models, and on the host (float64) with Metal models; not on HIP. Per-atom energies (`node_energy`) are
+the self term plus half of each atom's share of the reciprocal sum. A system that is not fully periodic raises
+`ValueError`. The native kernels use mesh summation (`summation="direct"` is the reference only) and B-spline orders
+up to 12, at most 32 elements per system, and ignore `device`, `skin` and `k_cut` (the model's device decides). The
+standalone `FourierD3(...).compute` keeps the torch reference by default; `FourierD3(..., backend="native")`
+evaluates the native kernels there too. In LAMMPS the `fourier_d3` keyword of `pair_style turbomace` adds the same
+correction ({doc}`lammps`).
+
+The native results match the torch reference within the exact-mode accuracy targets (1e-10 eV/atom, 1e-9 eV/Å,
+1e-10 eV/Å³) on CPU and CUDA, for triclinic cells, meshes with and without Nyquist planes, odd mesh sizes and
+mesh spacings (`tests/dispersion/test_fourier_d3_native.py`, `tests/backends/cuda/test_cuda_fourier_d3.py`). The
+low-rank C6 decomposition is computed natively (Jacobi eigensolver) and agrees with NumPy's to rounding. On CUDA
+the spreading adds with float64 atomics, so repeated calls agree to rounding rather than bit for bit; the host
+results do not depend on the thread count.
+
+### The torch reference
+
+`FourierD3(...)` without `backend` is the torch implementation that the native one matches. It is **a modified model**: it reproduces
+neither the finite-cutoff D3 numbers of `Dispersion` nor ATM (there is no three-body term), because the coordination
+counting function is the paper's smooth one (it vanishes at `cn_cutoff` instead of tending to a constant) and the
+dispersion sum is not truncated. Structures that are not fully periodic with a nonsingular cell raise `ValueError`;
+there is no fallback to real-space D3. Options: `mesh` (an integer or three; default the paper's Table 1 by atom
+count: 16, 32, 64, 128 for up to 200, 2000, 20000 and more atoms), `order` (even B-spline order, default 6),
+`rank_tol` (largest relative error of the reference C6, default 1e-4: rank 2 for Cu, below 10 for ordinary element
+sets) with `max_rank`, `cn_cutoff` and `k_cut`. The computation is float64 torch (`torch.fft`) on the CPU or CUDA,
+with forces and the strain derivative from autograd; per-atom energies are not available.
+
+For smooth coordination numbers, choose `cn_cutoff` strictly above the largest pair radius for the elements
+in the structure. This bound is twice the largest D3-scaled covalent radius, since periodic images can also
+interact. Smaller cutoffs and equality raise `ValueError`.
+
+Use `mesh_spacing` in Å to select a mesh for each cell. For example, `FourierD3("pbe", mesh_spacing=0.6)` takes
+the length of each lattice vector, divides it by 0.6 Å and rounds up, with at least four points per axis.
+This works for triclinic cells. `d3.info["mesh"]` reports the dimensions for the last structure. The stress uses
+these dimensions throughout the strain derivative. An explicit `mesh` keeps the same dimensions as the cell changes.
+Each atom deposits coefficients only into its own element’s mesh. For `N` atoms, spline order `p` and
+decomposition rank `R`, the temporary array of weighted coefficients holds `N × p³ × R` float64 values.
+The FFT grid still has one set of `R` channels per element.
+
+For repeated evaluations, `FourierD3("pbe", skin=0.5)` keeps an extra 0.5 Å of coordination neighbours.
+The list can be reused across displacements and cell strains while the skin covers the motion.
+`d3.info["cn_rebuilt"]` reports whether the last structure required a rebuild. The default `skin=0` builds
+at the coordination cutoff on every call. The timings below used that default.
+
+Checked in `tests/dispersion/test_fourier_d3.py`: the Fourier transform of the potential against quadrature; the
+paper's stated 0.0025 (0.0020 per bohr for the derivative) maximum difference of its counting function from the
+standard one; the decomposition error; the direct sum against an independent real-space lattice sum with a
+continuum tail and the exact (not decomposed) C6 (relative 3e-6); the mesh energy, forces and stress converging
+to the direct sum (energy error 1e-6 eV at mesh 12, 4e-11 eV at 32 for a 6-atom triclinic cell); forces and
+stress against finite differences; and CUDA against the CPU.
+
+Cost, energy + forces + stress per call, PBE, rattled crystals, the mesh from Table 1 (32, 64, 128). Real-space
+D3(BJ) is the native `Dispersion` with its neighbour list reused across the calls (as in a molecular-dynamics step),
+at a 15 Å pair cutoff (`cutoff={"disp2": 15}`) and at the default 60 bohr (31.7 Å). Native FourierD3 builds its 6 Å
+coordination graph in every call; "new cell" changes the cell every call, which rebuilds its per-cell k-space
+table (an NPT step). The torch reference column includes its NumPy graph build. Measured on BlueBEAR in December
+2026 (A100 80 GB; 16 threads of a shared Ice Lake node); the full tables are on issue #551.
+
+| Device | System | Atoms | Native FourierD3 | new cell | Real-space D3, 15 Å | 31.7 Å | Torch FourierD3 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| A100, fp64 | Cu | 1,372 | 0.26 ms | 0.28 ms | 0.46 ms | 1.1 ms | 15 ms |
+| A100, fp64 | Cu | 32,000 | 2.4 ms | 2.8 ms | 7.7 ms | 23 ms | 111 ms |
+| A100, fp64 | Cu | 256,000 | 16 ms | 17 ms | 63 ms | 189 ms | not run |
+| A100, fp64 | NaCl | 4,096 | 0.50 ms | 0.67 ms | 0.66 ms | 1.7 ms | 29 ms |
+| A100, fp64 | NaCl | 262,144 | 17 ms | 18 ms | 36 ms | 103 ms | not run |
+| A100, fp64 | H, C, N, O | 1,536 | 0.33 ms | 0.50 ms | 0.56 ms | 1.6 ms | 63 ms |
+| A100, fp64 | H, C, N, O | 107,811 | 13 ms | 16 ms | 33 ms | 109 ms | not run |
+| 16 Ice Lake threads | Cu | 1,372 | 3.1 ms | 3.9 ms | 23 ms | 38 ms | 58 ms |
+| 16 Ice Lake threads | Cu | 256,000 | 324 ms | 355 ms | 4,021 ms | 7,266 ms | not run |
+| 16 Ice Lake threads | NaCl | 4,096 | 14 ms | 27 ms | 34 ms | 59 ms | 246 ms |
+| 16 Ice Lake threads | H, C, N, O | 1,536 | 8.2 ms | 15 ms | 29 ms | 55 ms | 251 ms |
+| 16 Ice Lake threads | H, C, N, O | 107,811 | 467 ms | 776 ms | 2,062 ms | 3,965 ms | not run |
+
+From about 10^3 atoms up, native FourierD3 is faster than real-space D3 at both cutoffs on both devices, for every
+system measured (also water and the sizes in between). The margin is smallest on the A100 against the 15 Å cutoff
+just after the mesh grows (NaCl at 4,096 atoms on a 64³ mesh: 0.50 against 0.66 ms, and a tie at 0.67 ms when the
+cell changes every call); it is 2-4x at 10^5 atoms on the A100 and 4-11x on the CPU. The cost is linear in the
+atoms at a fixed mesh and grows with the number of elements (one set of mesh channels per element). These are
+FourierD3's own numbers (the modified coordination function and no cutoff), not the finite-cutoff D3 values.
+Energies agree between CPU and CUDA to rounding.
 ## Total charge for D4
 
 D4's charge model needs each system's total charge. With `charge=None`:
@@ -108,6 +249,11 @@ sum, as dftd4 (multicharge) does, so a slab's charges see its images across the 
 nonpolar slab they converge quickly with the vacuum length; keep 15-20 Å of vacuum for polar slabs. This differs
 from dftd4 4.2.0, which treats a partially periodic cell as fully periodic in every sum: with vacuum longer than
 the dispersion cutoffs (31.8 Å for the pair sum by default) the two agree (#428).
+
+A slab or wire may have a zero (or dependent) cell vector along its non-periodic directions, as ASE's
+`Atoms(pbc=[1, 1, 0], cell=[a, b, 0])` does: D3 gives the result of any vacuum vector. D4's Ewald sum needs those
+images, so it raises `RuntimeError` ("needs a cell of non-zero volume") for such a cell; give the vacuum a vector
+(#490).
 
 ## Graph and tensor interfaces
 
@@ -187,7 +333,9 @@ out for the processor:
 - a C6 table of at least 32 MiB (about 1200 atoms with forces) is prefetched ahead of the triangles that read it;
 - the anchors are shared between the threads by cost instead of round-robin (the first atoms own far more
   triangles than the last ones); the context keeps the assignment and reassigns only when the thread count or
-  an anchor's number of sites within the cutoff changes.
+  an anchor's number of sites within the cutoff changes. The per-thread scatter buffers also belong to the
+  context and only grow, so an evaluation allocates nothing for them after the first calls (they stay
+  allocated, at most `4 n + 4` doubles per thread, until the context is released).
 
 On one thread the energies, virials and atomic energies keep their bits; the forces keep them in builds
 without hardware FMA and differ by about `1e-15` of the largest force otherwise (the new kernel adds the
@@ -195,7 +343,7 @@ products of its force sums unfused, where the compiler had fused one). On severa
 other threads' buffers, so results differ from the #317 kernel at rounding level (energies excepted, they are
 summed per anchor). Milliseconds per warm call, #317 kernel / #512 kernel (SrTiO3, default cutoffs, energy,
 forces and virial; both kernels in one process, calls alternated, median of 5-9 calls; a shared Ice Lake
-node with 16 cores, job 62804156; the generated table below was measured before #512 on an exclusive node):
+node with 16 cores, job 62804156; the generated table below is a separate run on an exclusive node, job 62869999):
 
 | Atoms | Threads | D3 + ATM | D4 + ATM |
 | ---: | ---: | --- | --- |
@@ -212,7 +360,7 @@ against main the gains are about that much smaller (320 atoms D3 + ATM: 1.16x on
 three-body term is still most of a corrected CPU call (about 19 ns per triangle on one core before, 16 ns
 after).
 
-Milliseconds per warm call on one Ice Lake socket of an exclusive node, before #512 (generated by
+Milliseconds per warm call on one Ice Lake socket of an exclusive node, with the #512 kernel (generated by
 `python -m bench.report`):
 
 ```{include} ../_generated/cpu_dispersion.md

@@ -1,6 +1,0 @@
-== {"kernel_launch_policy":"static"} 1100000
-cudaStreamSynchronize(stream) error( cudaErrorIllegalAddress): an illegal memory access was encountered /rds/projects/s/scanlodo-sse-workflows/TurboMACE/sxl/symmetrix-xl/libsymmetrix/external/kokkos/core/src/Cuda/Kokkos_Cuda_Instance.cpp:157
-Backtrace:
-== {"allow_fixed_workspace":true,"kernel_launch_policy":"static"} 2000000
-(cuda_instance->cuda_func_get_attributes_wrapper(&attr, func)) error( cudaErrorIllegalAddress): an illegal memory access was encountered /rds/projects/s/scanlodo-sse-workflows/TurboMACE/sxl/symmetrix-xl/libsymmetrix/external/kokkos/core/src/Cuda/Kokkos_Cuda_KernelLaunch.hpp:153
-Backtrace:

@@ -23,6 +23,7 @@
 // #512 rescheduled the vector ATM kernel (shorter dependency chains, record scatter, C6-table prefetch,
 // anchors by cost; see atm_term_simd); HostOptions::atm_kernel = 1 keeps that of #317.
 #include "vanderfast/host_context.hpp"
+#include "../core/d2_data.hpp"
 
 #include <algorithm>
 #include <array>
@@ -149,6 +150,9 @@ struct Model {
   std::vector<PairConst> pair;    // [S * S]
   double s6 = 0, s8 = 0, s9 = 0, alp_eff = 0, alp3 = 0;
   double cn_cutoff2 = 0, disp2_cutoff2 = 0, disp3_cutoff2 = 0, c6_floor = 0;
+  // pair damping (#550): 0 rational (BJ), 1 zero, 2 DFT-D2; zero damping exponents and the D2 steepness
+  int damping = 0;
+  double alpha6 = 0, alpha8 = 0, steep = 0;
 };
 
 // ------------------------------------------------------------------ neighbours
@@ -519,6 +523,28 @@ void contract(const Model& m, const std::vector<int>& species, const std::vector
   }
 }
 
+// The pair dispersion factor of the zero and D2 dampings (#550): the sum over the damped terms in place of
+// s6 / (r^6 + r0^6) + s8 kappa / (r^8 + r0^8), with ``g`` = (1 / r) d(edisp)/dr.
+inline double damped_pair(const Model& m, const PairConst& pc, double r2, double& g) {
+  const double r = std::sqrt(r2);
+  double t6, g6, t8 = 0.0, g8 = 0.0;
+  if (m.damping == 1) {
+    math::zero_damped_term(r, r2, pc.r0_6, m.alpha6, false, t6, g6);
+    if (m.s8 != 0.0) math::zero_damped_term(r, r2, pc.r0_8, m.alpha8, true, t8, g8);
+    g = m.s6 * g6 + m.s8 * pc.kappa * g8;
+    return m.s6 * t6 + m.s8 * pc.kappa * t8;
+  }
+  if (m.damping == 3) {  // D3M(0): the shift beta R0_ab is ``pc.aux``
+    math::zero_modified_damped_term(r, r2, pc.r0_6, pc.aux, m.alpha6, false, t6, g6);
+    if (m.s8 != 0.0) math::zero_modified_damped_term(r, r2, pc.r0_8, pc.aux, m.alpha8, true, t8, g8);
+    g = m.s6 * g6 + m.s8 * pc.kappa * g8;
+    return m.s6 * t6 + m.s8 * pc.kappa * t8;
+  }
+  math::d2_damped_term(r, r2, pc.r0_6, m.steep, t6, g6);
+  g = m.s6 * g6;
+  return m.s6 * t6;
+}
+
 // Pair term, owner rows (cuda pair_items_kernel). ``du``/``dq`` may be empty.
 void pair_term(const Model& m, const Graph& graph, const double* x, const double* cell,
                const std::vector<int>& species, const std::vector<double>& w, const std::vector<double>& u,
@@ -548,15 +574,26 @@ void pair_term(const Model& m, const Graph& graph, const double* x, const double
       const double* wj = w.data() + static_cast<std::size_t>(j) * kPad;
       const std::size_t off = ubase + static_cast<std::size_t>(sj) * kPad;
       const double c6 = dot(u.data() + off, wj, nref_j);
-      const double r4 = r2 * r2;
-      const double t6 = 1.0 / (r4 * r2 + pc.r0_6);
-      const double t8 = 1.0 / (r4 * r4 + pc.r0_8);
-      const double edisp = m.s6 * t6 + m.s8 * pc.kappa * t8;
+      double edisp, galt = 0.0;
+      if (m.damping == 0) {
+        const double r4 = r2 * r2;
+        const double t6 = 1.0 / (r4 * r2 + pc.r0_6);
+        const double t8 = 1.0 / (r4 * r4 + pc.r0_8);
+        edisp = m.s6 * t6 + m.s8 * pc.kappa * t8;
+      } else {
+        edisp = damped_pair(m, pc, r2, galt);
+      }
       energy += -0.5 * c6 * edisp;
       if (derivatives) {
-        const double d6 = -6.0 * r4 * t6 * t6;
-        const double d8 = -8.0 * r4 * r2 * t8 * t8;
-        const double gdisp = m.s6 * d6 + m.s8 * pc.kappa * d8;
+        double gdisp = galt;
+        if (m.damping == 0) {
+          const double r4 = r2 * r2;
+          const double t6 = 1.0 / (r4 * r2 + pc.r0_6);
+          const double t8 = 1.0 / (r4 * r4 + pc.r0_8);
+          const double d6 = -6.0 * r4 * t6 * t6;
+          const double d8 = -8.0 * r4 * r2 * t8 * t8;
+          gdisp = m.s6 * d6 + m.s8 * pc.kappa * d8;
+        }
         const double scale = -0.5 * c6 * gdisp;
         const Vec3 de{scale * d.x, scale * d.y, scale * d.z};
         vir.add_outer(d, de);
@@ -716,12 +753,26 @@ struct AtmPlan {
 // together (t_grad holds 4 n + 4 doubles and t_records points at its first 32-byte boundary), so that the
 // kernel updates an atom with one vector; otherwise t_grad holds 3 n and t_g n doubles. Either layout
 // receives the same additions in the same order and reduces to the same bits.
+// The context keeps one (like AtmPlan) and calls begin() on every evaluation: the per-thread buffers only
+// grow, so after the first calls an evaluation allocates nothing for them. begin() empties them (the capacity
+// stays) and zeroes the virials and counts, so that a thread that takes no part in a call (more threads than
+// anchors, a call without gradients or atomic energies) contributes nothing, as with a fresh object.
 struct AtmScatter {
-  explicit AtmScatter(int threads, bool records_in = false)
-      : t_grad(static_cast<std::size_t>(threads)), t_g(static_cast<std::size_t>(threads)),
-        t_e(static_cast<std::size_t>(threads)), t_vir(static_cast<std::size_t>(threads)),
-        t_counts(static_cast<std::size_t>(threads)), t_records(static_cast<std::size_t>(threads), nullptr),
-        records(records_in) {}
+  void begin(int threads, bool records_in = false) {
+    const std::size_t T = static_cast<std::size_t>(threads);
+    t_grad.resize(T);
+    t_g.resize(T);
+    t_e.resize(T);
+    for (std::size_t t = 0; t < T; ++t) {
+      t_grad[t].clear();
+      t_g[t].clear();
+      t_e[t].clear();
+    }
+    t_vir.assign(T, std::array<double, 6>{});
+    t_counts.assign(T, AtmCounts{});
+    t_records.assign(T, nullptr);
+    records = records_in;
+  }
 
   // The zeroed records of thread ``tid``.
   double* thread_records(int tid, std::size_t n) {
@@ -775,7 +826,7 @@ struct AtmScatter {
   std::vector<std::array<double, 6>> t_vir;
   std::vector<AtmCounts> t_counts;
   std::vector<double*> t_records;
-  bool records;
+  bool records = false;
 };
 
 // TM_PROFILE=1: where the vector ATM kernel spends its time, summed over the threads (clock reads per
@@ -800,12 +851,12 @@ struct AtmPassTimes {
 // The scalar triangle loop: the path before #317, kept unchanged for A/B (HostOptions::atm_simd = false).
 AtmCounts atm_term(const Model& m, const Graph& graph, const double* x, const double* cell,
                    const std::vector<int>& species, const std::vector<double>& w, const std::vector<double>& dw,
-                   const std::vector<double>& u, const std::vector<double>& du, bool derivatives, bool split,
-                   Accum& acc) {
+                   const std::vector<double>& u, const std::vector<double>& du, AtmScatter& scatter,
+                   bool derivatives, bool split, Accum& acc) {
   const std::size_t n = species.size();
   const int S = m.S;
   const int threads = n_threads();
-  AtmScatter scatter(threads);
+  scatter.begin(threads);
   std::vector<std::vector<double>>& t_grad = scatter.t_grad;
   std::vector<std::vector<double>>& t_g = scatter.t_g;
   std::vector<std::vector<double>>& t_e = scatter.t_e;
@@ -1058,12 +1109,26 @@ constexpr std::size_t kAtmPrefetchBytes = std::size_t{32} << 20;  // C6 tables o
 #else
 #define VF_ATM_INLINE
 #endif
+// One cache line per ATM site, as two records of four doubles that the gather turns into arrays. At namespace
+// scope because Apple clang cannot outline the member functions of a class local to an OpenMP parallel region.
+struct alignas(64) AtmSite {
+  double geometry[4];  // r_i-site (x, y, z) and its square
+  double pair[4];      // C6 with the anchor, its two derivatives, r0 of the pair (anchor, site)
+  double dx() const { return geometry[0]; }
+  double dy() const { return geometry[1]; }
+  double dz() const { return geometry[2]; }
+  double r2() const { return geometry[3]; }
+  double c6() const { return pair[0]; }
+  double dc6_i() const { return pair[1]; }
+  double dc6_u() const { return pair[2]; }
+  double r0() const { return pair[3]; }
+};
 template <unsigned F>
 AtmCounts atm_term_simd(const Model& m, const Graph& graph, const double* x, const double* cell,
                         const std::vector<int>& species, const std::vector<double>& w,
                         const std::vector<double>& dw, const std::vector<double>& u,
-                        const std::vector<double>& du, const C6Table* table, AtmPlan& plan, bool derivatives,
-                        bool split, Accum& acc, StageTimer& timer) {
+                        const std::vector<double>& du, const C6Table* table, AtmPlan& plan, AtmScatter& scatter,
+                        bool derivatives, bool split, Accum& acc, StageTimer& timer) {
   using hsimd::vd;
   constexpr int W = hsimd::W;
   constexpr bool split_root = (F & kAtmSplitRoot) != 0;
@@ -1082,7 +1147,7 @@ AtmCounts atm_term_simd(const Model& m, const Graph& graph, const double* x, con
   constexpr double kFar = 1.0e150;  // padding displacement: far outside any cutoff, its square is finite
   const bool profile = timer.on();
   AtmPassTimes total_times;
-  AtmScatter scatter(threads, use_records);
+  scatter.begin(threads, use_records);
   bool plan_reused = false;
 #pragma omp parallel
   {
@@ -1102,23 +1167,10 @@ AtmCounts atm_term_simd(const Model& m, const Graph& graph, const double* x, con
     if (split) se.assign(n, 0.0);
     Sym6 vir;
     AtmCounts counts;
-    // One cache line per site, as two records of four doubles that the gather turns into arrays.
-    struct alignas(64) Site {
-      double geometry[4];  // r_i-site (x, y, z) and its square
-      double pair[4];      // C6 with the anchor, its two derivatives, r0 of the pair (anchor, site)
-      double dx() const { return geometry[0]; }
-      double dy() const { return geometry[1]; }
-      double dz() const { return geometry[2]; }
-      double r2() const { return geometry[3]; }
-      double c6() const { return pair[0]; }
-      double dc6_i() const { return pair[1]; }
-      double dc6_u() const { return pair[2]; }
-      double r0() const { return pair[3]; }
-    };
     struct SiteIndex {
       std::int32_t j, s;  // atom and species
     };
-    std::vector<Site> sites;
+    std::vector<AtmSite> sites;
     std::vector<SiteIndex> site_js;
     std::vector<double> sx, sy, sz;   // the displacements again, padded by W entries, for the screening
     AtmWork wk;
@@ -1171,7 +1223,7 @@ AtmCounts atm_term_simd(const Model& m, const Graph& graph, const double* x, con
                       w.data() + static_cast<std::size_t>(j) * kPad,
                       derivatives ? dw.data() + static_cast<std::size_t>(j) * kPad : nullptr, nref_j, derivatives, c6);
         }
-        sites.push_back(Site{{d.x, d.y, d.z, r2},
+        sites.push_back(AtmSite{{d.x, d.y, d.z, r2},
                              {c6[0], c6[1], c6[2], m.pair[static_cast<std::size_t>(si * S + sj)].r0_atm}});
         site_js.push_back(SiteIndex{j, sj});
         sx.push_back(d.x);
@@ -1190,7 +1242,7 @@ AtmCounts atm_term_simd(const Model& m, const Graph& graph, const double* x, con
       Vec3 grad_i{0, 0, 0};
       if (profile) times.add(AtmPassTimes::kSites);
       for (std::size_t p = 0; p < k; ++p) {
-        const Site& su = sites[p];
+        const AtmSite& su = sites[p];
         // 1. screening
         const vd ux = hsimd::splat(su.dx()), uy = hsimd::splat(su.dy()), uz = hsimd::splat(su.dz());
         std::size_t count = 0;
@@ -1656,25 +1708,27 @@ AtmCounts atm_term_simd(const Model& m, const Graph& graph, const double* x, con
 AtmCounts run_atm(const HostOptions& host, const Model& m, const Graph& graph, const double* x, const double* cell,
                   const std::vector<int>& species, const std::vector<double>& w, const std::vector<double>& dw,
                   const std::vector<double>& u, const std::vector<double>& du, C6Table& table, AtmPlan& plan,
-                  HostPathInfo& path, bool derivatives, bool split, Accum& acc, StageTimer& timer) {
+                  AtmScatter& scatter, HostPathInfo& path, bool derivatives, bool split, Accum& acc,
+                  StageTimer& timer) {
   path = {};
-  if (!host.atm_simd) return atm_term(m, graph, x, cell, species, w, dw, u, du, derivatives, split, acc);
+  if (!host.atm_simd) return atm_term(m, graph, x, cell, species, w, dw, u, du, scatter, derivatives, split, acc);
   build_c6_table(m, species, w, dw, u, du, derivatives, host.c6_cache_bytes, table);
   path.atm_simd = true;
   path.atm_kernel = host.atm_kernel == 1 ? 1 : 2;
   path.c6_cache_bytes = table.bytes();
   const C6Table* t = table.active ? &table : nullptr;
   if (host.atm_kernel == 1) {
-    return atm_term_simd<0>(m, graph, x, cell, species, w, dw, u, du, t, plan, derivatives, split, acc, timer);
+    return atm_term_simd<0>(m, graph, x, cell, species, w, dw, u, du, t, plan, scatter, derivatives, split, acc,
+                            timer);
   }
   // A C6 table of at least kAtmPrefetchBytes comes from memory: the kernel with the prefetch (a separate
   // instance, so that the others carry no test for it).
   if (t != nullptr && t->bytes() >= kAtmPrefetchBytes) {
-    return atm_term_simd<kAtm512>(m, graph, x, cell, species, w, dw, u, du, t, plan, derivatives, split, acc,
-                                  timer);
+    return atm_term_simd<kAtm512>(m, graph, x, cell, species, w, dw, u, du, t, plan, scatter, derivatives, split,
+                                  acc, timer);
   }
-  return atm_term_simd<kAtm512 & ~kAtmPrefetch>(m, graph, x, cell, species, w, dw, u, du, t, plan, derivatives,
-                                                split, acc, timer);
+  return atm_term_simd<kAtm512 & ~kAtmPrefetch>(m, graph, x, cell, species, w, dw, u, du, t, plan, scatter,
+                                                derivatives, split, acc, timer);
 }
 
 // Totals: energy (pair, atm), virial, gradient and atomic energies.
@@ -2154,12 +2208,21 @@ struct D3HostContext::Impl {
                                                 std::to_string(reference->max_z()) + ")");
       }
     }
+    if (parameters.damping == D3Parameters::kD2) {
+      for (std::int32_t z : numbers) {
+        if (z > d2::kMaxZ) {
+          fail(ErrorCode::UnsupportedElement, "DFT-D2 supports the elements H to Xe: atomic number " +
+                                                  std::to_string(z) + " has no parameters");
+        }
+      }
+    }
     species = species_indices(numbers, unique);
     build_model();
   }
 
   void build_model() {
-    D3SpeciesTables tables = make_d3_species(*reference, unique);
+    D3SpeciesTables tables = parameters.damping == D3Parameters::kD2 ? make_d2_species(unique)
+                                                                     : make_d3_species(*reference, unique);
     m.S = static_cast<int>(unique.size());
     m.nref = std::move(tables.nref);
     m.cnref = std::move(tables.cnref);
@@ -2175,6 +2238,10 @@ struct D3HostContext::Impl {
     m.disp2_cutoff2 = parameters.cutoffs.disp2 * parameters.cutoffs.disp2;
     m.disp3_cutoff2 = parameters.cutoffs.disp3 * parameters.cutoffs.disp3;
     m.c6_floor = DBL_EPSILON;
+    m.damping = parameters.damping;
+    m.alpha6 = parameters.alp;
+    m.alpha8 = parameters.alp + 2.0;
+    m.steep = parameters.d;
   }
 
   HostResult run(const Geometry& geometry, unsigned properties) {
@@ -2195,7 +2262,9 @@ struct D3HostContext::Impl {
       return result;
     }
     const std::array<double, kViews> radius{
-        parameters.cutoffs.cn + skin, parameters.pair_active() ? parameters.cutoffs.disp2 + skin : 0.0,
+        // DFT-D2 has no coordination numbers: an empty first view
+        parameters.damping == D3Parameters::kD2 ? 0.0 : parameters.cutoffs.cn + skin,
+        parameters.pair_active() ? parameters.cutoffs.disp2 + skin : 0.0,
         parameters.atm_active() ? parameters.cutoffs.disp3 + skin : 0.0};
     StageTimer timer("d3", n);
     neighbors.ensure(geometry, lattice, radius, skin, result.info, stats);
@@ -2266,8 +2335,8 @@ struct D3HostContext::Impl {
     timer.mark("pair");
     path = {};
     if (parameters.atm_active()) {
-      const AtmCounts counts = run_atm(host, m, graph, x, cell, species, w, dw, u, du, c6, atm_plan, path,
-                                       derivatives, result.has_atom_energies, acc, timer);
+      const AtmCounts counts = run_atm(host, m, graph, x, cell, species, w, dw, u, du, c6, atm_plan, atm_scatter,
+                                       path, derivatives, result.has_atom_energies, acc, timer);
       result.info.atm_candidates = counts.candidates;
       result.info.atm_accepted = counts.accepted;
       result.info.atm_c6_skipped = counts.c6_skipped;
@@ -2320,6 +2389,7 @@ struct D3HostContext::Impl {
   HostOptions host;
   C6Table c6;
   AtmPlan atm_plan;  // the vector ATM kernel's anchors per thread (#512), reused across calls
+  AtmScatter atm_scatter;  // the ATM term's per-thread scatter buffers, reused across calls (#512)
   HostPathInfo path;
   ContextStats stats;
   std::mutex mutex;
@@ -2924,8 +2994,8 @@ struct D4HostContext::Impl {
       contract(m, species, w0, u0);
       if (derivatives) contract(m, species, dw0, du0);
       else du0.clear();
-      const AtmCounts counts = run_atm(host, m, graph, x, cell, species, w0, dw0, u0, du0, c6, atm_plan, path,
-                                       derivatives, result.has_atom_energies, acc, timer);
+      const AtmCounts counts = run_atm(host, m, graph, x, cell, species, w0, dw0, u0, du0, c6, atm_plan, atm_scatter,
+                                       path, derivatives, result.has_atom_energies, acc, timer);
       result.info.atm_candidates = counts.candidates;
       result.info.atm_accepted = counts.accepted;
       result.info.atm_c6_skipped = counts.c6_skipped;
@@ -3083,6 +3153,7 @@ struct D4HostContext::Impl {
   HostOptions host;
   C6Table c6;
   AtmPlan atm_plan;  // the vector ATM kernel's anchors per thread (#512), reused across calls
+  AtmScatter atm_scatter;  // the ATM term's per-thread scatter buffers, reused across calls (#512)
   HostPathInfo path;
   PackedEeq packed;
   MinresSetup minres;

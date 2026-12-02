@@ -67,12 +67,18 @@ def build_parser():
     return p
 
 
-def structures_of(n_atoms, count, seed):
+def structures_of(n_atoms, count, seed, elements=None):
     """``count`` strained, rattled MgO cells of about ``n_atoms`` atoms (strains seeded with ``seed + n_atoms``)."""
     from bench.structures import mgo
 
     r = max(1, round((n_atoms / 8) ** (1 / 3)))
-    return mgo((r, r, r), count, seed, rng_seed=seed + n_atoms)
+    structures = mgo((r, r, r), count, seed, rng_seed=seed + n_atoms)
+    if elements and not {8, 12} <= set(elements):
+        import numpy as np
+
+        for atoms in structures:
+            atoms.numbers = np.where(atoms.numbers == 12, elements[0], elements[1 % len(elements)])
+    return structures
 
 
 def main(argv=None):
@@ -82,13 +88,13 @@ def main(argv=None):
     import numpy as np
     import torch
 
-    from bench.compare_common import environment, load_mace_model, table, write_json
+    from bench.compare_common import environment, load_mace_model, table, warmup_ase, warmup_torchsim, write_json
     from bench.compare_relax import TS_OPTIMIZERS, model_factory, turbomace_relax_args
 
     tools = args.tools.split(",")
     cell = args.cell == "variable"
     dev = "cuda" if args.device == "gpu" else "cpu"
-    make_model, _ = model_factory(argparse.Namespace(model=args.model, head=args.head, device=args.device,
+    make_model, elements = model_factory(argparse.Namespace(model=args.model, head=args.head, device=args.device,
                                                      precision=args.precision, spline_budget=args.spline_budget))
     tm = make_model()  # turbomace.relax; turbomace-torchsim gets a new engine per size
     mace = None
@@ -106,6 +112,7 @@ def main(argv=None):
         import torch_sim as ts
 
         init = {"cell_filter": ts.CellFilter.frechet} if cell else {}
+        warmup_torchsim(model, structs)
         t = time.perf_counter()
         ts.optimize(structs, model, optimizer=getattr(ts.Optimizer, TS_OPTIMIZERS[args.optimizer]),
                     max_steps=args.steps, init_kwargs=init, autobatcher=dev == "cuda",
@@ -117,7 +124,7 @@ def main(argv=None):
         """Time a reference tool; a failure (e.g. out of memory) is recorded, not fatal."""
         try:
             wall = fn()
-            rows.append({**base, "tool": tool, "s_per_structure": wall / count, "wall_s": round(wall, 2)})
+            rows.append({**base, "tool": tool, "s_per_structure": wall / count, "wall_s": wall})
         except Exception as exc:
             rows.append({**base, "tool": tool, "s_per_structure": float("nan"),
                          "error": f"{type(exc).__name__}: {exc}"[:200]})
@@ -130,11 +137,11 @@ def main(argv=None):
     if args.mixed:
         tools = [t for t in tools if t == "turbomace"]
         mixed = [a for size in sizes
-                 for a in structures_of(size, max(1, min(args.max_count, args.total_atoms // size)), args.seed)]
+                 for a in structures_of(size, max(1, min(args.max_count, args.total_atoms // size)), args.seed, elements)]
         order = np.random.default_rng(args.seed).permutation(len(mixed))
         runs = [("mixed", [mixed[i] for i in order])]
     else:
-        runs = [(size, structures_of(size, max(1, min(args.max_count, args.total_atoms // size)), args.seed))
+        runs = [(size, structures_of(size, max(1, min(args.max_count, args.total_atoms // size)), args.seed, elements))
                 for size in sizes]
     for size, structs in runs:
         count = len(structs)
@@ -155,7 +162,7 @@ def main(argv=None):
                     wall = time.perf_counter() - t
                     atom_steps = sum(r.steps * len(r.atoms) for r in res)
                     rows.append({**base, "tool": "turbomace", "refill": refill, "batching": batching,
-                                 "s_per_structure": wall / count, "wall_s": round(wall, 2),
+                                 "s_per_structure": wall / count, "wall_s": wall,
                                  "steps_mean": round(float(np.mean([r.steps for r in res])), 1),
                                  "converged": sum(r.converged for r in res), "refills": st.refills,
                                  "rebuilds": st.rebuilds, "atom_steps_per_s": round(atom_steps / wall),
@@ -187,6 +194,7 @@ def main(argv=None):
             sub = structs[:args.slow_count]
 
             def ase_loop():
+                warmup_ase(calc, sub)
                 t = time.perf_counter()
                 for a in sub:
                     b = a.copy()

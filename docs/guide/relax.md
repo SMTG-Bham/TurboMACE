@@ -36,6 +36,11 @@ Configuration attributes are read-only, model paths load lazily once, and calls 
 model must run sequentially. The module-level `relax()` function has been removed in this alpha
 API change. Returned result types and default algorithms are unchanged.
 
+A model given as a `.tmace` path takes the options of `turbomace.load` as keywords of the configuration: `device`,
+`precision`, `radial`, `spline_tol`, `dispersion`, `elements`, `spline_mem_budget`, `num_threads` and `head` (#474, #549; CPU
+fp64 by default, fp32 on Metal). With a loaded model they must match its configuration or `ValueError` is raised,
+and with a `SumModel`, `Electrostatics` or `MultiGPU` any of them raises (configure the models inside instead). For example `Relaxation("model.tmace", device="cuda", precision="fp32")`.
+
 The input structures are not modified. You get one {class}`~turbomace.relax.RelaxResult` per input,
 in input order (a single `ase.Atoms` gives a single result):
 
@@ -79,9 +84,16 @@ shape = Relaxation(model, cell=ExpCell(hydrostatic_strain=True)).run(structures)
 inplane = Relaxation(model, cell=ExpCell(mask=[1, 1, 0, 0, 0, 1])).run(structures)   # only xx, yy and xy change
 ```
 
-Use `NoCell()` for molecules, clusters and slabs (no stress is computed). A variable cell needs a
-structure periodic in all three directions and minimises the enthalpy `E + pV`; the reported energy
-is `E`.
+Use `NoCell()` for molecules and clusters. A variable cell minimises the enthalpy `E + pV` of a structure periodic in
+all three directions; the reported energy is `E`. A slab or a wire (periodic along some axes only) can relax its
+periodic cell vectors (#552): each open axis must be the Cartesian axis of the same index (the cell row along it and
+the periodic rows normal to it, as ASE builds slabs), the `mask` must fix every strain component involving an open
+axis, the pressure must be zero and neither `hydrostatic_strain` nor `constant_volume` may be set; anything else
+raises `ValueError`. For a slab normal to z:
+
+```python
+slabs = Relaxation(model, cell=ExpCell(mask=[1, 1, 0, 0, 0, 1])).run([slab])   # xx, yy and xy relax, z stays
+```
 
 | Filter | Cell variable | Notes |
 | --- | --- | --- |
@@ -230,8 +242,10 @@ r3 = Relaxation(model, cell=NoCell(), constraints=[FixAtoms(indices=bottom)]).ru
 r4 = Relaxation(model, cell=ExpCell(), constraints=[FixSymmetry()]).run(bulk("Cu", cubic=True, a=3.7))  # keep the space group
 ```
 
-Fixed atoms do not count towards the force criterion. With a variable cell, only `FixAtoms`,
-`FixCom` and `FixSymmetry` are available. See {doc}`constraints`.
+Fixed atoms do not count towards the force criterion. With a variable cell every constraint works as in ASE's cell
+filters: the atoms move with the cell, and the constraints act on the rest of each step (#514; `FixBondLengths`
+and `FixInternals` not with `StrainCell`). Unlike ASE, the cell force includes the virial of springs between atoms
+and of `ExternalForce`. See {doc}`constraints`, "With a variable cell".
 
 ## One very large structure
 
@@ -252,6 +266,9 @@ Pass the sum to `MD`, `Relaxation` or call its `compute` method directly. Each m
 uses its own cutoff, element indices, embeddings and dispersion settings. The driver
 adds energies, forces and strain derivatives before taking a step. Atomic energies
 are additive as well. Domain decomposition requires a single native engine.
+The ASE calculator, the torch-sim model, the i-PI client and `pimd` take a loaded
+`TurboMACE` or a `.tmace` path only; given a `SumModel` or an `Electrostatics`
+term they raise `TypeError` and name the front ends that run it.
 
 A fixed-charge potential can be used alone or added to an MLIP. For example,
 

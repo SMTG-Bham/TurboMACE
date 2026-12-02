@@ -152,10 +152,22 @@ def test_nonfinite_positions_and_cells_are_rejected(value):
         gpu_pairs(np.zeros((2, 3)) + [[0, 0, 0], [1, 0, 0]], cell, [True] * 3, 2.0, [0, 0])
 
 
-@pytest.mark.parametrize("pbc", [[True] * 3, [True, True, False]])
-def test_singular_periodic_cells_are_rejected(pbc):
+def test_singular_periodic_cells_are_rejected():
     with pytest.raises(RuntimeError, match="singular cell"):
-        gpu_pairs(np.zeros((1, 3)), np.diag([2.0, 2.0, 0.0]), pbc, 1.0, [0])
+        gpu_pairs(np.zeros((1, 3)), np.diag([2.0, 2.0, 0.0]), [True] * 3, 1.0, [0])
+    with pytest.raises(RuntimeError, match="periodic cell vectors are linearly dependent"):
+        gpu_pairs(np.zeros((1, 3)), np.diag([2.0, 0.0, 0.0]) + np.diag([0, 0, 3.0]), [True, True, False], 1.0, [0])
+
+
+def test_partial_pbc_singular_cells_match_the_cpu_list():
+    """#490: slabs and wires whose cell is singular along their open directions take the search frame the CPU list
+    uses: the same edges as the CPU list and as the structure with that frame written out."""
+    from support.helpers import open_cell_cases
+
+    for name, (bad, frame, _) in open_cell_cases().items():
+        got = single(bad, 4.5)
+        assert got == single(frame, 4.5), name
+        assert got[0] == cpu_pairs([bad], 4.5) and got[1] == len(got[0]), name
 
 
 @pytest.mark.parametrize("cutoff", [0.0, float("nan"), 1e-200])

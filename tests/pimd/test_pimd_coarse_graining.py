@@ -1,0 +1,158 @@
+"""Centroid and single-replica force matching train different potentials (#534)."""
+
+import numpy as np
+import pytest
+from ase import Atoms
+from ase.io import read
+
+from support.pimd_helpers import HarmonicTrap
+from turbomace import units
+from turbomace.pimd import pimd
+from turbomace.pimd.coarse_graining import export_centroid_forces, replica_force_series, replica_mean_force
+
+
+class Trap(HarmonicTrap):
+    def compute(self, frames, forces, stress):
+        return {"forces": np.concatenate([-self.k0 * (a.positions - self.centre.numpy()) for a in frames])}
+
+
+def test_export_rejects_broadcast_forces_and_preserves_previous_data(tmp_path):
+    from types import SimpleNamespace
+
+    atoms = Atoms("H2", positions=[[0., 0., 0.], [1., 0., 0.]])
+    r = SimpleNamespace(failed=False, atoms=atoms, structure_id=0, trajectory_steps=np.arange(2),
+                        trajectory=np.stack([atoms.positions] * 2), trajectory_cells=None,
+                        centroid_forces=np.zeros((2, 2, 3)),
+                        config=dict(structure_ids=[0], temperature=[300.], beads=1, timestep=1.))
+    path = tmp_path / "labels.xyz"
+    export_centroid_forces(path, [r], Trap(1.))
+    original = path.read_bytes()
+    # One valid chunk is already in the temporary file when the second is incomplete.
+    chunks = iter([np.zeros((2, 3)), np.ones((1, 3))])
+    with pytest.raises(ValueError, match="baseline forces have shape"):
+        export_centroid_forces(path, [r], SimpleNamespace(compute=lambda *a, **kw: {"forces": next(chunks)}), chunk=1)
+    assert path.read_bytes() == original
+    r.centroid_forces = np.zeros((2, 1, 3))
+    with pytest.raises(ValueError, match="centroid forces have shape"):
+        export_centroid_forces(path, [r], Trap(1.))
+    assert path.read_bytes() == original
+
+
+def test_tepigs_and_trpmd_spectra_use_the_same_sample_window(monkeypatch):
+    from pathlib import Path
+    from types import SimpleNamespace
+    from turbomace.pimd.rpmd import C_CM_PER_FS
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "examples/pimd"))
+    from tepigs_water import hydrogen_spectrum
+
+    steps, dt, wavenumber = 1024, 0.25, 3500.
+    time = np.arange(1, steps + 1)
+    q = np.zeros((steps, 2, 3))
+    q[:, 1, 0] = np.sin(2 * np.pi * C_CM_PER_FS * wavenumber * time * dt)
+    classical = SimpleNamespace(trajectory_steps=time, trajectory=q)
+    # The PIMD result includes an initial frame and can come from independent trajectories.
+    other = SimpleNamespace(trajectory_steps=np.r_[0, time], trajectory=np.concatenate([q[:1] + 1000, 2*q]))
+    grid, power, sem = hydrogen_spectrum([classical], [1], steps, dt, 300)
+    assert sem is None and abs(grid[power.argmax()] - wavenumber) <= grid[1]
+    second_grid, combined, error = hydrogen_spectrum([classical, other], [1], steps, dt, 300)
+    np.testing.assert_array_equal(grid, second_grid)
+    np.testing.assert_allclose(combined, 2.5 * power)
+    np.testing.assert_allclose(error, 1.5 * abs(power))
+
+
+@pytest.mark.parametrize("keep_beads", [True, False])
+def test_harmonic_centroid_export(tmp_path, keep_beads):
+    model = Trap(0.7, centre=(0.1, 0.2, -0.1))
+    walkers = [Atoms("H", positions=[[0.6, 0, 0]]), Atoms("H2", positions=[[0, 0, 0], [2, 0, 0]], masses=[1, 2])]
+    for at in walkers:
+        at.info.update(total_charge=1, external_field=[0., 0., .12], REF_energy=-10.)
+        at.new_array("local_feature", 0.5 + np.arange(len(at)))
+    results = pimd(walkers, model, beads=4, temperature=[400, 500], trajectory_interval=1, steps=4, timestep=0.2,
+                   beads_in_trajectory=keep_beads, init="free", structure_ids=[10, 3])
+    path = tmp_path / "labels.xyz"
+    assert export_centroid_forces(path, results, model, discard=0.4, chunk=2) == 6
+    frames = read(path, index=":")
+    for r, samples in zip(results, (frames[:3], frames[3:])):
+        for i, sample in enumerate(samples):
+            q = r.trajectory[i + 2].mean(0) if keep_beads else r.trajectory[i + 2]
+            np.testing.assert_allclose(sample.positions, q, atol=6e-9)
+            np.testing.assert_allclose(sample.arrays["centroid_forces"], -0.7 * (q - model.centre.numpy()), atol=6e-9)
+            np.testing.assert_allclose(sample.arrays["REF_forces"], 0, atol=1e-14)
+            np.testing.assert_array_equal(sample.get_masses(), r.atoms.get_masses())
+            np.testing.assert_array_equal(sample.arrays["local_feature"], 0.5 + np.arange(len(sample)))
+            np.testing.assert_allclose(sample.info["external_field"], [0., 0., .12])
+            assert sample.info["total_charge"] == 1
+            assert "momenta" not in sample.arrays and "REF_energy" not in sample.info
+            assert sample.info["step"] == i + 2 and sample.info["walker"] == r.structure_id
+    if keep_beads:
+        labels = replica_force_series(results[0], model, np.ones(4))
+        np.testing.assert_allclose(labels, results[0].centroid_forces, atol=1e-12)
+    original = path.read_bytes()
+    with pytest.raises(ValueError, match="no trajectory"):
+        export_centroid_forces(path, results, model, discard=1e3)
+    assert path.read_bytes() == original
+
+
+def test_weighted_replica_force_zero_harmonic_variance():
+    rng = np.random.default_rng(2)
+    P, temperature, mass, k = 8, 260, 1.2, 4.0
+    p = 3
+    q = rng.normal(size=(32, P, 1, 3))
+    q[:, p] = 0.4
+    wp2 = (P * temperature * units.kB / units.hbar)**2
+    a = np.arccosh(1 + k / (2 * mass * wp2))
+    weights = np.cosh((P / 2 - np.arange(P)) * a) / np.cosh(P / 2 * a)
+    expected = -0.4 * k * weights.mean()
+    actual = replica_mean_force(q, -k*q, [mass], temperature, weights, replica=p)
+    np.testing.assert_allclose(actual, expected, atol=1e-13)
+    avg = replica_mean_force(q, -k*q, [mass], temperature, np.ones(P), replica=p)
+    np.testing.assert_allclose(avg, (-k * q).mean(1))
+    with pytest.raises(ValueError, match="starting with 1"):
+        replica_mean_force(q, -k*q, [mass], temperature, np.zeros(P))
+
+
+def test_corrected_classical_md_samples_harmonic_centroid_distribution(tmp_path):
+    from turbomace.composition import SumModel
+    from turbomace.md import MD, Langevin, NVT
+
+    k, temperature = 1.4, 300.
+    model = Trap(k)
+    atom = Atoms("H", positions=[[0.4, -0.2, 0.1]])
+    sampling = pimd(atom, model, beads=8, temperature=600., init="free", steps=20, trajectory_interval=2)
+    path = tmp_path / "train.xyz"
+    export_centroid_forces(path, sampling, model)
+    frames = read(path, index=":")
+    q = np.concatenate([f.positions for f in frames]).ravel()
+    labels = np.concatenate([f.arrays["REF_forces"] for f in frames]).ravel()
+    correction = Trap(-(q @ labels) / (q @ q))
+    corrected = SumModel(model, correction)
+
+    runs = MD(corrected, ensemble=NVT(Langevin(friction=0.08)), fix_com=False, timestep=1.,
+              trajectory_interval=5, noise="hash", seed=420).run(
+                  [atom.copy() for _ in range(24)], temperature=temperature, steps=500)
+    assert all(not r.failed for r in runs)
+    # Independent walker estimates. The trap is centred at zero on each Cartesian axis.
+    second = np.array([np.mean(r.trajectory[r.trajectory_steps >= 100]**2) for r in runs])
+    target = units.kB * temperature / k
+    se = second.std(ddof=1) / np.sqrt(len(second))
+    assert se < 0.05 * target
+    assert abs(second.mean() - target) < 4 * se
+
+
+def test_force_variance_conditional_on_one_bead():
+    # Integrate the linear estimators exactly under the harmonic conditional Gaussian.
+    P, T, mass, k = 8, 260, 1.2, 4.
+    spring = mass * (P * T * units.kB / units.hbar)**2
+    eye = np.eye(P)
+    h = k * eye + spring * (2 * eye - np.roll(eye, 1, 0) - np.roll(eye, -1, 0))
+    cov = P * T * units.kB * np.linalg.inv(h[1:, 1:])
+    directions = np.linalg.cholesky(cov).T * np.sqrt(P - 1)
+    q = np.zeros((2 * (P - 1), P, 1, 3))
+    q[:, 1:, 0, 0] = np.vstack([directions, -directions])
+    a = np.arccosh(1 + k / (2 * spring))
+    optimal = np.cosh((P / 2 - np.arange(P)) * a) / np.cosh(P / 2 * a)
+    variances = [replica_mean_force(q, -k * q, [mass], T, w)[:, 0, 0].var()
+                 for w in (eye[0], np.ones(P), optimal)]
+    np.testing.assert_allclose(variances, [0.02744555, 0.05420418, 0.], atol=1e-8)
+    assert variances[-1] < 1e-27

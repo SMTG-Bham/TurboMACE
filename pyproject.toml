@@ -7,7 +7,30 @@ name = "turbomace"
 version = "0.1.0"
 description = "Fast standalone inference for MACE interatomic potentials on CPU, CUDA, Metal, and experimental AMD HIP"
 readme = "README.md"
-license = { text = "MIT AND LGPL-3.0-or-later AND Apache-2.0" }
+license = "MIT AND LGPL-3.0-or-later AND Apache-2.0"
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md", "cpp/dispersion/LICENSE", "cpp/dispersion/THIRD_PARTY_NOTICES.md"]
+authors = [
+    { name = "Oskar Soulas" },
+    { name = "Louie Slocombe", email = "l.slocombe@bham.ac.uk" },
+    { name = "George Smith" },
+    { name = "David O. Scanlon" },
+]
+keywords = ["MACE", "interatomic potentials", "machine learning", "molecular dynamics", "CUDA", "Metal", "ASE", "LAMMPS"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Science/Research",
+    "Operating System :: POSIX :: Linux",
+    "Operating System :: MacOS",
+    "Programming Language :: C++",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Environment :: GPU :: NVIDIA CUDA",
+    "Topic :: Scientific/Engineering :: Chemistry",
+    "Topic :: Scientific/Engineering :: Physics",
+]
 requires-python = ">=3.10"
 dependencies = ["numpy>=2", "safetensors>=0.4"]
 
@@ -24,13 +47,14 @@ symmetry = ["moyopy>=0.4"]
 test = ["pytest", "ase>=3.23", "vesin>=0.3", "torch>=2.3", "mace-torch>=0.3.10"]
 
 [project.scripts]
+turbomace = "turbomace_doctor.cli:main"
 turbomace-export = "turbomace.export.cli:main"
 turbomace-ipi = "turbomace.ipi:main"
 
 [tool.scikit-build]
 minimum-version = "build-system.requires"
 cmake.build-type = "Release"
-wheel.packages = ["python/turbomace"]
+wheel.packages = ["python/turbomace", "python/turbomace_doctor"]
 build-dir = "build/{wheel_tag}"
 
 [tool.scikit-build.cmake.define]
@@ -60,12 +84,19 @@ test-command = [
     "python -c \"import turbomace._core as c; print(c.num_threads())\"",
     "turbomace-export --help",
     "turbomace-ipi --help",
+    "turbomace doctor --require-smoke",
 ]
 
 [tool.cibuildwheel.linux]
 before-all = "yum install -y openblas-devel || (apt-get update && apt-get install -y libopenblas-dev)"
-environment = { TURBOMACE_CUDA = "OFF" }
+# The published wheels are CPU only for now (PyPI is on hold, #556). A CUDA wheel is one fat wheel for sm_80 and newer
+# (cubins for 80, 86, 89, 90 plus compute_90 PTX); V100 (sm_70) and T4 (sm_75) are not supported. The architecture
+# list is inert while TURBOMACE_CUDA is OFF: set TURBOMACE_CUDA=ON to build the CUDA wheel.
+environment = { TURBOMACE_CUDA = "OFF", CMAKE_ARGS = "-DCMAKE_CUDA_ARCHITECTURES=80-real;86-real;89-real;90" }
 
 [tool.cibuildwheel.macos]
+# CMakeLists.txt finds Homebrew's keg-only libomp; delocate bundles it and tags the wheel with the macOS version the
+# bottle was built for (the build host's: 14.0 on the macos-14 runner), above MACOSX_DEPLOYMENT_TARGET (#482). A
+# libomp built for 13.3 would be needed to keep the lower tag.
 before-all = "brew install libomp"
 environment = { TURBOMACE_CUDA = "OFF", MACOSX_DEPLOYMENT_TARGET = "13.3" }

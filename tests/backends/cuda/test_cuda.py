@@ -151,7 +151,8 @@ def test_cuda_compute_matches_host_graph(variant_cases):
             assert got[k].shape == expected[k].shape, k
             tol = 1e-9 * max(1.0, np.abs(expected[k]).max())
             assert np.abs(got[k] - expected[k]).max() < tol, (max_atoms, k)
-    assert not np.any(got["stress"][[i for i, a in enumerate(structures) if not a.pbc.all()]])
+    # a stress only where the cell spans a volume (open structures too, #552)
+    assert not np.any(got["stress"][[i for i, a in enumerate(structures) if abs(np.linalg.det(a.cell.array)) < 1e-10]])
     one = gpu.compute(structures[0], node_energy=True)
     assert np.ndim(one["energy"]) == 0 and one["stress"].shape == (3, 3)
     assert abs(one["energy"] - expected["energy"][0]) < 1e-9 * max(1.0, abs(expected["energy"][0]))
@@ -194,7 +195,7 @@ def test_cuda_compute_small_calls_use_host_neighbour_list(monkeypatch, variant_c
     assert sum(len(a) for a in structures) < 128
     calls = []
     real = type(gpu)._compute_cuda
-    monkeypatch.setattr(type(gpu), "_compute_cuda", lambda self, *a: calls.append(1) or real(self, *a))
+    monkeypatch.setattr(type(gpu), "_compute_cuda", lambda self, *a, **k: calls.append(1) or real(self, *a, **k))
     gpu.compute(structures)
     assert not calls
     gpu.compute(structures * 3)  # 162 atoms, 108 counted

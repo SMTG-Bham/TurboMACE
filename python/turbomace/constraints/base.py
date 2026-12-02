@@ -103,7 +103,12 @@ class Constraint:
     position in the sequence of projections), and the capability flags
 
     * ``in_md`` / ``in_relax``: usable in :class:`turbomace.md.MD` / :class:`turbomace.relax.Relaxation`;
-    * ``variable_cell``: usable in a variable-cell relaxation (it then acts in the reference frame of the cell);
+    * ``variable_cell``: usable in a variable-cell relaxation (every constraint is: #514);
+    * ``cell_frame``: how its position correction behaves under a changing cell. ``"cartesian"`` (default): it acts
+      on the Cartesian step after the atoms have moved with the cell, as in ASE's cell filters (#514), so a
+      variable-cell relaxation applies it there. ``"reference"``: it commutes with moving every atom with the cell
+      (fixed atoms, the centre of mass, the symmetrised step), so it can act on the reference-frame step directly,
+      which gives the same result without the change of frame;
     * ``anchors``: the structure's centre of mass is not free (fixed atoms, lines, a spring to a point, ...), so
       ``md(..., fix_com=True)`` does not remove its centre-of-mass motion or count those 3 degrees of freedom.
 
@@ -115,7 +120,8 @@ class Constraint:
     order = 50
     in_md = True
     in_relax = True
-    variable_cell = False
+    variable_cell = True
+    cell_frame = "cartesian"
     fixes_com = False
 
     def __init_subclass__(cls, **kw):
@@ -145,6 +151,19 @@ class Constraint:
         """Rows of the linearised constraint that involve a single atom, as ``(idx, rows)`` with ``rows`` of shape
         ``(len(idx), k, 3)`` (each ``(k, 3)`` block spans the directions removed from that atom), or ``None``."""
         return None
+
+    def touched(self, data):
+        """The atoms (indices into the structure) whose positions, velocities or forces this constraint reads or
+        changes, as an integer array; ``None`` when it reads every atom (:class:`FixCom`, :class:`FixSymmetry`). The
+        sparse ``domains=`` path (#514) exchanges only the rows of these atoms. The default reads the bound data's
+        ``idx`` (atom constraints), ``pair`` / ``pairs`` (bonds, pair restraints) or ``point_atom`` entries."""
+        found = False
+        out = []
+        for key in ("idx", "pair", "pairs", "point_atom"):
+            if key in data:
+                found = True
+                out.append(np.asarray(data[key], dtype=np.int64).reshape(-1))
+        return np.concatenate(out) if found else None
 
     def bond_rows(self, data):
         """Rows coupling two atoms, as ``(pairs, vec)``: the row of ``pairs[j] = (a, b)`` is ``vec[j]`` on atom a and

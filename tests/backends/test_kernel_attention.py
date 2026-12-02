@@ -129,6 +129,57 @@ def test_att_conv_weight_gradient_overwrite_cuda(tmp_path, precision, jit):
     _same_bits(a, b, precision)
 
 
+_ALIAS_SCRIPT = r"""
+import sys, numpy as np
+sys.path.insert(0, {tests!r})
+from support.helpers import make_model, sample_structures
+from support.model_cases import VARIANTS
+from turbomace import load
+from turbomace.export.mace_export import export_model
+from turbomace.neighbors import build_graph
+prog = export_model(make_model(**VARIANTS["att_mixed"]))
+tm = load(prog, device="cuda", precision={precision!r})
+g, _, _ = build_graph(sample_structures(), tm.r_max, tm.species_of)
+out = {{}}
+for i in range(2):  # the second call reuses the buffers (and may replay a captured graph)
+    r = tm.compute_graph(g)
+    for k in ("energy", "forces", "dE_dstrain"):
+        out[f"{{i}}/{{k}}"] = r[k]
+m = tm.engine.memory_report()
+out["aliased"] = np.array(m.get("edge_values_aliased", 0))
+out["edge_values"] = np.array(m["edge_values"])
+np.savez({out!r}, **out)
+"""
+
+
+@pytest.mark.cuda
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_att_conv_weight_gradient_shares_the_weights_buffer_cuda(tmp_path, precision):
+    """TM_ATT_ALIAS=1 (#498, opt-in): the Att conv's dE/dR is written over R itself (the receiver pass reads each weight
+    before it writes its gradient, the per-edge dE/dH sender sums never read R), so the edge MLP's two [E, K]
+    layers share one buffer each: the same bits as separate buffers (TM_ATT_ALIAS=0) and as the zeroed, added
+    gradient (TM_ATT_OVW=0, which also turns the alias off), with and without graph replay; off by default."""
+    skip_unless_cuda()
+    tests = str(Path(__file__).resolve().parents[1])
+    runs = {}
+    for tag, extra in (("alias", {"TM_ATT_ALIAS": "1"}), ("noalias", {}), ("noovw", {"TM_ATT_ALIAS": "1", "TM_ATT_OVW": "0"}),
+                       ("nograph", {"TM_ATT_ALIAS": "1", "TM_GRAPH": "0"})):
+        out = tmp_path / f"alias_{precision}_{tag}.npz"
+        env = python_env(dict(extra, TM_ATT_PAIR="0"),
+                         remove=("TM_PROFILE", "TM_ATT_MLP", "TM_ATT_OVW", "TM_ATT_ALIAS", "TM_CONV_GHBUF", "TM_GRAPH"))
+        run_python(_ALIAS_SCRIPT.format(tests=tests, precision=precision, out=str(out)), env=env)
+        runs[tag] = dict(np.load(out))
+    assert int(runs["alias"]["aliased"]) > 0 and int(runs["nograph"]["aliased"]) > 0
+    assert int(runs["noalias"]["aliased"]) == 0 and int(runs["noovw"]["aliased"]) == 0
+    # (buffers keep their grown capacity, so the saving is at least the aliased gradients' sizes)
+    saved = int(runs["noalias"]["edge_values"]) - int(runs["alias"]["edge_values"])
+    assert saved >= int(runs["alias"]["aliased"]), (saved, int(runs["alias"]["aliased"]))
+    for tag in ("noalias", "noovw", "nograph"):
+        for i in ("0", "1"):
+            for k in ("energy", "forces", "dE_dstrain"):
+                assert np.array_equal(runs["alias"][f"{i}/{k}"], runs[tag][f"{i}/{k}"]), (tag, i, k)
+
+
 _THREAD_SCRIPT = r"""
 import sys, numpy as np
 from ase.build import bulk
@@ -179,8 +230,8 @@ def att_programs(tmp_path_factory):
 def _run_threads(tmp_path, cases, precision, env_extra):
     tag = "_".join(f"{k}{v}" for k, v in sorted(env_extra.items()))
     out = tmp_path / f"threads_{precision}_{tag}.npz"
-    env = python_env(env_extra, remove=("TM_PROFILE", "TM_ATT_GEMM", "TM_ATT_MLP", "TM_ISA", "TM_LIN_KERNEL",
-                                        "OMP_NUM_THREADS"))
+    env = python_env(env_extra, remove=("TM_PROFILE", "TM_ATT_GEMM", "TM_ATT_MLP", "TM_ATT_FUSE", "TM_ACT_SIMD",
+                                        "TM_LIN_PREFETCH", "TM_ISA", "TM_LIN_KERNEL", "OMP_NUM_THREADS"))
     run_python(_THREAD_SCRIPT.replace("CASES", repr(cases)), out, precision, env=env, timeout=1800)
     return dict(np.load(out))
 
@@ -222,6 +273,53 @@ def test_att_results_do_not_depend_on_thread_count(tmp_path, att_programs, preci
         for k in new:
             scale = max(1.0, float(np.abs(new[k]).max()))
             assert np.abs(old[k] - new[k]).max() <= rel * scale, (k, float(np.abs(old[k] - new[k]).max()))
+
+
+@pytest.mark.parametrize("isa", ["auto", "base", "v3"])
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_att_fused_mlp_same_bits_cpu(tmp_path, att_programs, precision, isa):
+    """TM_ATT_FUSE (#505): the lean edge MLP runs its elementwise passes as epilogues of the GEMM row blocks and
+    stores c act'(z) in the forward instead of evaluating the activation again in the backward. Energy, forces,
+    virial and node energies are the same bits as the separate passes (TM_ATT_FUSE=0) at 1 and 16 threads, in each
+    ISA module (the baseline module multiplies through OpenBLAS: epilogue as a pass after the product), for att
+    (derivative stored for every hidden layer) and att_mixed (last hidden layer keeps z for the cutoff term), and,
+    in the default module, with the scalar activations (TM_ACT_SIMD=0) as well. These models' layers stay below the
+    packed kernel's wide blocks: test_att_wide_mlp_same_bits_cpu covers those."""
+    runs = {}
+    for fuse in ("1", "0"):
+        for t in ("1", "16"):
+            runs[fuse, t] = _run_threads(tmp_path, att_programs, precision,
+                                         dict(TM_ISA=isa, TM_ATT_FUSE=fuse, OMP_NUM_THREADS=t))
+    _same_runs(runs, ("0", "1"), [("1", "1"), ("1", "16"), ("0", "16")])
+    if isa == "auto":
+        for fuse in ("1", "0"):
+            runs["scalar", fuse] = _run_threads(tmp_path, att_programs, precision,
+                                                dict(TM_ISA=isa, TM_ACT_SIMD="0", TM_ATT_FUSE=fuse,
+                                                     OMP_NUM_THREADS="4"))
+        _same_runs(runs, ("scalar", "0"), [("scalar", "1")])
+
+
+@pytest.fixture(scope="module")
+def att_wide_program(tmp_path_factory):
+    """A 128-channel attention model (128x0e+128x1o, the att128 timing model's width): its edge MLP's output layer
+    has 1280 columns, so its packed weights (and their transpose) exceed the 1 MiB of the packed kernel's wide
+    blocks in fp64 and fp32 (96-row blocks, write prefetch); first layer on the pair radial, second on edge_mlp."""
+    path = tmp_path_factory.mktemp("att-wide") / "att_wide.tmace"
+    export_model(make_model(**VARIANTS["att"], hidden="128x0e+128x1o")).save(str(path))
+    return [("att_wide", str(path))]
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_att_wide_mlp_same_bits_cpu(tmp_path, att_wide_program, precision):
+    """#505 at the width where the packed kernel takes 96-row blocks and prefetches its output lines: the fused
+    edge MLP (TM_ATT_FUSE) and the write prefetch (TM_LIN_PREFETCH=0: none) give the same bits as the separate
+    passes, at 1 and 16 threads."""
+    runs = {}
+    for tag, extra in (("sep", {"TM_ATT_FUSE": "0", "TM_LIN_PREFETCH": "0"}), ("fused", {}),
+                       ("nopf", {"TM_LIN_PREFETCH": "0"}), ("sep_pf", {"TM_ATT_FUSE": "0"})):
+        for t in ("1", "16"):
+            runs[tag, t] = _run_threads(tmp_path, att_wide_program, precision, dict(extra, OMP_NUM_THREADS=t))
+    _same_runs(runs, ("sep", "1"), [k for k in runs if k != ("sep", "1")])
 
 
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])

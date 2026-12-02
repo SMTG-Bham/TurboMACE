@@ -30,8 +30,12 @@ def _device(model=None):
     return torch.device("cuda", torch.cuda.current_device())
 
 
-def _model(model, dev, precision="fp64"):
+def _model(model, dev, precision="fp64", **load_options):
     if hasattr(model, "compute_torch"):
+        if load_options:  # a loaded model takes no other configuration (#474)
+            from ..model import as_model
+
+            model = as_model(model, **load_options)
         if not (getattr(model, "is_cuda", False) or getattr(model, "halo_host", False)):
             raise ValueError(
                 "domains= needs the model on this rank's GPU (load(..., device='cuda:<local rank>'))"
@@ -39,7 +43,7 @@ def _model(model, dev, precision="fp64"):
         return model
     from ..model import load
 
-    return load(str(model), device=str(dev), precision=precision)
+    return load(str(model), device=str(dev), precision=precision or "fp64", **load_options)
 
 
 def _grid(domains, cell, P, cutoff):
@@ -94,6 +98,9 @@ def _polar_inputs(tm, at):
     them (#427), or ``None`` for other models. A ``DistributedAtoms`` input (``at`` ``None``) has the defaults, charge 0
     and spin 1. An external field is refused: its energy depends on the positions relative to the structure's
     barycentre, which the ranks see wrapped differently."""
+    if getattr(tm, "is_les", False):
+        raise NotImplementedError("domains= does not run MACELES models yet: the latent Ewald op has no all-reduce "
+                                  "over the ranks (#544)")
     if not getattr(tm, "is_polar", False):
         return None
     if at is None:

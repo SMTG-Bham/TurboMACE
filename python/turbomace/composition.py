@@ -77,22 +77,25 @@ class _SumEvaluator:
     def __init__(self, terms):
         self.terms = terms
 
-    def evaluate(self, batch, positions, cell, *, rebuild, virial, forces=True, node_energy=False,
-                 out=None, cache=None, reserve=None, reserve_bytes=0):
+    def _slots(self, batch, positions, rebuild):
+        """Each term's view of the batch: new ones (own topology and element indices) when the list is rebuilt."""
         import torch
 
         if rebuild or batch.nl is None:
             # Refill can replace or reorder the packed rows. Give each potential its own
             # topology and element indices, and keep the outer skin reference for the driver.
             numbers = np.concatenate([item.numbers for item in batch.items])
-            slots = [SimpleNamespace(items=batch.items, counts=batch.counts, system=batch.system,
-                                     system32=batch.system32, pbc=batch.pbc, n_atoms=batch.n_atoms,
-                                     species=torch.as_tensor(model.species_of(numbers), dtype=torch.int32,
-                                                             device=positions.device), nl=None)
-                     for model, _, _ in self.terms]
-            rebuild = True
-        else:
-            slots = batch.nl["components"]
+            return [SimpleNamespace(items=batch.items, counts=batch.counts, system=batch.system,
+                                    system32=batch.system32, pbc=batch.pbc, n_atoms=batch.n_atoms,
+                                    species=torch.as_tensor(model.species_of(numbers), dtype=torch.int32,
+                                                            device=positions.device), nl=None)
+                    for model, _, _ in self.terms]
+        return batch.nl["components"]
+
+    def evaluate(self, batch, positions, cell, *, rebuild, virial, forces=True, node_energy=False,
+                 out=None, cache=None, reserve=None, reserve_bytes=0):
+        slots = self._slots(batch, positions, rebuild)
+        rebuild = rebuild or batch.nl is None
         parts = ((evaluator.evaluate(slot, positions, cell, rebuild=rebuild, virial=virial,
                                      forces=forces, node_energy=node_energy), count)
                  for slot, (_, count, evaluator) in zip(slots, self.terms))

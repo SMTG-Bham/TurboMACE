@@ -42,6 +42,75 @@ class PhononResult:
         """Return energies (and optionally modes) at scaled reciprocal coordinates."""
         return self._require_analysis().band_structure(qpoints, modes=modes, verbose=verbose)
 
+    def gamma_limit(self, direction, *, becs, dielectric, modes=False):
+        """Return signed phonon energies (eV) as q approaches Gamma along a Cartesian direction.
+
+        The stored force constants must describe the analytic (short-circuit) Gamma limit
+        of a neutral 3D insulator. Supply its clamped-ion relative dielectric tensor
+        ``dielectric`` (3, 3). ``becs[i, a, b]`` is the Born charge in e for
+        field axis a and displacement axis b, in input-cell atom order. Each
+        component must sum to zero over atoms within 1e-5 e.
+        A nonzero ``direction`` is in Cartesian reciprocal space. For a direction in
+        fractional reciprocal coordinates use ``hkl @ atoms.cell.reciprocal()``.
+
+        With ``modes=True`` also return Cartesian displacements of shape (3N, N, 3),
+        normalized to unit mass norm. The correction applies only to this Gamma limit.
+        """
+        from ase.units import Bohr, Hartree
+
+        from .embedding import ALIASES, system_value
+        from .units import hbar
+
+        self._require_analysis()
+        atoms = self.atoms
+        charge = system_value(atoms.info, ("total_charge", *ALIASES["total_charge"]), 0.0)
+        if not atoms.pbc.all() or float(charge) != 0.0:
+            raise ValueError("gamma_limit requires a neutral, fully periodic input cell")
+        volume = atoms.cell.volume
+        if not np.isfinite(volume) or volume <= 0:
+            raise ValueError("gamma_limit requires a positive finite cell volume")
+        masses = atoms.get_masses()
+        if not np.isfinite(masses).all() or np.any(masses <= 0):
+            raise ValueError("gamma_limit requires positive finite atomic masses")
+
+        def real_array(value, shape, name):
+            value = np.asarray(value)
+            if (value.shape != shape or not np.issubdtype(value.dtype, np.number)
+                    or np.iscomplexobj(value) or not np.isfinite(value).all()):
+                raise ValueError(f"{name} must be a finite real array with shape {shape}")
+            return value.astype(float, copy=False)
+
+        direction = real_array(direction, (3,), "direction")
+        scale = np.abs(direction).max()
+        if scale == 0:
+            raise ValueError("direction must be nonzero")
+        q = direction / scale  # only the direction enters the ratio
+        z = real_array(becs, (len(atoms), 3, 3), "becs")
+        if np.any(np.abs(z.sum(axis=0)) > 1e-5):
+            raise ValueError("becs must obey the acoustic sum rule (sum over atoms within 1e-5 e)")
+        eps = real_array(dielectric, (3, 3), "dielectric")
+        if not np.allclose(eps, eps.T, rtol=1e-8, atol=1e-10):
+            raise ValueError("dielectric must be symmetric")
+        eps = (eps + eps.T) / 2
+        if np.linalg.eigvalsh(eps)[0] <= 0:
+            raise ValueError("dielectric must be positive definite")
+
+        # Gonze-Lee q -> 0 dipolar force constants; Hartree * Bohr = e²/(4 pi eps0) in eV Å.
+        projected = np.einsum("a,iab->ib", q, z).ravel()
+        gamma = self._force_constant_blocks().sum(axis=0)
+        gamma = (gamma + gamma.T) / 2
+        gamma += (4 * np.pi * Hartree * Bohr / (volume * (q @ eps @ q))) * np.outer(projected, projected)
+        inv_sqrt_mass = np.repeat(masses**-0.5, 3)
+        dynamical = inv_sqrt_mass[:, None] * gamma * inv_sqrt_mass
+        if modes:
+            squared, eigenvectors = np.linalg.eigh(dynamical)
+        else:
+            squared = np.linalg.eigvalsh(dynamical)
+        energies = hbar * np.sign(squared) * np.sqrt(np.abs(squared))
+        if modes:
+            return energies, (eigenvectors.T * inv_sqrt_mass).reshape(-1, len(atoms), 3)
+        return energies
+
     def get_band_structure(self, path, modes=False, verbose=False):
         """Return ASE BandStructure for an ASE BandPath, optionally with modes."""
         return self._require_analysis().get_band_structure(path, modes=modes, verbose=verbose)
@@ -85,6 +154,9 @@ class PhononResult:
 
     def get_force_constants(self):
         """Return corrected real-space blocks, shape (cells, 3N, 3N), in eV/Angstrom^2."""
+        return self._force_constant_blocks().copy()
+
+    def _force_constant_blocks(self):
         analysis = self._require_analysis()
         getter = getattr(analysis, "get_force_constants", None)
         constants = getter() if getter is not None else analysis.get_force_constant()
@@ -92,7 +164,7 @@ class PhononResult:
         if constants.ndim == 5:
             n = len(self.atoms) * 3
             constants = constants.transpose(2, 0, 1, 3, 4).reshape(-1, n, n)
-        return constants.copy()
+        return constants
 
 
 class Phonons(_SimulationConfig):

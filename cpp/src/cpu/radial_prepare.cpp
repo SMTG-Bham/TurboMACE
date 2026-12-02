@@ -5,6 +5,10 @@
 #include <map>
 #include <string>
 
+#ifdef __linux__
+#include <sys/mman.h>  // madvise: the old rows of an incremental rebuild go back page by page (#507)
+#endif
+
 #ifdef TM_HIP_HOST_TABLES
 #include <cblas.h>
 #include <cstring>
@@ -37,11 +41,14 @@ std::mutex libsci_table_mutex;
 TM_PREC_BEGIN
 
 void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vector<int32_t>& present,
-                             double& last_err, bool store_float, bool pair_grid, bool incremental, bool hi_float) {
+                             double& last_err, bool store_float, bool pair_grid, bool incremental, bool hi_float,
+                             bool pack_rows) {
   // hi_float (#294, the packed fp64 CPU table): C and D are rounded to float, A and B stay double; the grid search
   // and the stored-table error include that rounding
   hi_float = hi_float && !store_float;
   hi_float_used = false;
+  // pack_rows (#505): the fill writes the packed rows (RadialOp::packed) itself, so the double table never exists
+  const bool fill_packed = std::is_same_v<real, double> && pack_rows && hi_float;
   struct {
     int n_elements;
     const Options& opt;
@@ -142,10 +149,15 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
   static const bool incr_env = env_on("TM_TABLE_INCR");
   const bool want_incr = incremental && incr_env && per_pair;
   std::vector<int64_t> old_of(size_t(P), -1);  // index of the table's entry in table_cache, or -1: build it
+  // the cached rows are still held, in the form this build writes (packed rows, or the table)
+  const bool rows_held =
+      table_cache.packed == fill_packed &&
+      (fill_packed ? packed_stride == packed_row_bytes(n_out) && packed_rows == table_cache.rows && table.empty()
+                   : packed_stride == 0 && int64_t(table.size()) == table_cache.rows * 4 * n_out);
   if (want_incr && table_cache.valid && table_cache.store_float == store_float && table_cache.hi_float == hi_float &&
       table_cache.tol == eng.opt.spline_tol && table_cache.rmin == rmin && table_cache.NS == NS &&
       table_cache.fine_steps == fine_steps && table_cache.dedup == dedup_used && table_cache.n_out == n_out &&
-      table_cache.table_elems == table.size()) {
+      rows_held) {
     std::map<std::pair<int64_t, int64_t>, int64_t> have;
     for (size_t e = 0; e < table_cache.entries.size(); ++e)
       have[{table_cache.entries[e].a, table_cache.entries[e].b}] = int64_t(e);
@@ -399,9 +411,11 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
   if (!std::isfinite(err_all))
     throw std::runtime_error("radial spline preparation encountered nonfinite values or derivatives");
   if (n_reused > 0 && std::any_of(capped.begin(), capped.end(), [](int c) { return c != 0; })) {
-    // the notice of a capped segment quotes the errors of all segments at the new scale: build everything
+    // the notice of a capped segment quotes the errors of all segments at the new scale: build everything (with the
+    // same float C, D request as the full build: before #505 this rebuild dropped it and kept a double table)
     table_cache.valid = false;
-    return prepare_tables(n_elements, opt, present, last_err, store_float, pair_grid, incremental);
+    return prepare_tables(n_elements, opt, present, last_err, store_float, pair_grid, incremental, hi_float,
+                          pack_rows);
   }
   const double t_search = prof ? ms_since(t_search0) : 0;
   n_int = 0;
@@ -452,6 +466,7 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
     use_spline = false;  // fall back to the exact MLP
     table_cache.valid = false;
     table.clear();
+    drop_packed();
     char buf[512];
     snprintf(buf, sizeof buf,
              "the %lld spline table(s) need %.0f MB, above the spline memory budget of %.0f MB: "
@@ -467,12 +482,28 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
   const auto t_fill0 = clk::now();
   static const bool par_alloc = env_on("TM_TABLE_PAR");
   table_cache.valid = false;  // the table is replaced below; the entries stay readable until the new cache is stored
+  // the rows of the earlier build (reused below), in the form this build writes (rows_held)
   decltype(table) old_table;
-  if (n_reused > 0) old_table.swap(table);
+  decltype(packed) old_packed;
+  if (n_reused > 0) {
+    if (fill_packed) old_packed.swap(packed);
+    else old_table.swap(table);
+  }
   table.clear();
   table.shrink_to_fit();
-  table.resize(size_t(rows_all * 4 * n_out));  // every entry is written by the fill tasks below
-  if (!par_alloc) std::fill(table.begin(), table.end(), real(0));
+  drop_packed();
+  // every entry is written by the fill tasks below: rows of the table [4][n_out], or packed rows (fill_packed)
+  const size_t row_bytes = fill_packed ? size_t(packed_row_bytes(n_out)) : size_t(4 * n_out) * sizeof(real);
+  if (fill_packed) {
+    packed_stride = packed_row_bytes(n_out);
+    packed_rows = rows_all;
+    packed.resize(size_t(rows_all) * row_bytes);
+    if (!par_alloc) std::fill(packed.begin(), packed.end(), static_cast<unsigned char>(0));
+  } else {
+    table.resize(size_t(rows_all * 4 * n_out));
+    if (!par_alloc) std::fill(table.begin(), table.end(), real(0));
+  }
+  unsigned char* const rows_base = fill_packed ? packed.data() : reinterpret_cast<unsigned char*>(table.data());
   // Stored-table error: the fill tasks record per column the largest |difference| they measure (infinite when it is
   // not finite), per (table, segment) slot when reused tables must keep theirs, else in one slot; the quotient by the
   // column scale is taken at the end (the maximum of the quotients is the quotient of the maximum, so the value is the
@@ -481,7 +512,8 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
   std::vector<double> seg_sc(n_slots * size_t(n_out), 0.0);
   auto slot_of = [&](int64_t pi, int sgi) { return want_incr ? size_t(pi) * size_t(NS) + size_t(sgi) : size_t(0); };
   if (n_reused > 0) {  // clean segments of reused tables: rows to their place in the new layout, and their error
-    const size_t row_elems = size_t(4 * n_out);
+    const unsigned char* const old_base =
+        fill_packed ? old_packed.data() : reinterpret_cast<const unsigned char*>(old_table.data());
     std::vector<int64_t> old_seg0(size_t(P) * size_t(NS), 0);  // first old row of the segment
     for (int64_t pi = 0; pi < P; ++pi) {
       if (old_of[size_t(pi)] < 0) continue;
@@ -492,21 +524,73 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
         row += en.nseg[size_t(sgi)];
       }
     }
-#if defined(TURBOMACE_OPENMP) || defined(TM_RADIAL_TABLE_OPENMP)
-#pragma omp parallel for schedule(dynamic, 8)
+    // the kept segments in the order of their old rows
+    std::vector<int64_t> kept;
+    for (int64_t gs = 0; gs < int64_t(P) * NS; ++gs)
+      if (old_of[size_t(gs / NS)] >= 0 && !build[size_t(gs)]) kept.push_back(gs);
+    std::sort(kept.begin(), kept.end(), [&](int64_t x, int64_t y) { return old_seg0[size_t(x)] < old_seg0[size_t(y)]; });
+    // Release of the old rows (#507; TM_TABLE_RELEASE=0: the old rows stay resident until all are copied, as before).
+    // The segments are copied in groups of about kGroup bytes of old rows, in the order of the old rows, and after
+    // each group the whole pages of old rows below the next kept segment go back to the system (MADV_DONTNEED; Linux
+    // only, and only for old tables of at least kGroup bytes, which the allocator maps by themselves). So the old and
+    // the new rows are never resident together: the peak is about the larger of the two tables, not their sum.
+    constexpr size_t kGroup = size_t(64) << 20;
+#ifdef __linux__
+    const size_t old_bytes = fill_packed ? old_packed.size() : old_table.size() * sizeof(real);
+    static const bool release_env = env_on("TM_TABLE_RELEASE");
+    const bool release = release_env && old_bytes >= kGroup;
+    const uintptr_t page = uintptr_t(sysconf(_SC_PAGESIZE)), old_addr = reinterpret_cast<uintptr_t>(old_base);
+    uintptr_t returned = (old_addr + page - 1) / page * page;  // the old pages below this address are returned
 #endif
-    for (int64_t gs = 0; gs < int64_t(P) * NS; ++gs) {
-      const int64_t pi = gs / NS;
-      const int sgi = int(gs % NS);
-      if (old_of[size_t(pi)] < 0 || build[size_t(gs)]) continue;
-      const auto& en = table_cache.entries[size_t(old_of[size_t(pi)])];
-      std::memcpy(table.data() + size_t(pseg_start[size_t(pi * (NS + 1) + sgi)]) * row_elems,
-                  old_table.data() + size_t(old_seg0[size_t(gs)]) * row_elems,
-                  size_t(en.nseg[size_t(sgi)]) * row_elems * sizeof(real));
-      std::memcpy(seg_sc.data() + slot_of(pi, sgi) * size_t(n_out), en.seg_sc.data() + size_t(sgi) * size_t(n_out),
-                  size_t(n_out) * sizeof(double));
+    // a group's copies in pieces of at most kPiece bytes (one segment can hold tens of MB), so all threads copy
+    constexpr size_t kPiece = size_t(1) << 20;
+    struct Piece {
+      size_t dst, src, n;
+      int64_t gs;  // the segment, whose stored-table error is copied with its first piece (else -1)
+    };
+    std::vector<Piece> pieces;
+    for (size_t g0 = 0; g0 < kept.size();) {
+      size_t g1 = g0 + 1;  // the group [g0, g1): at least one segment, at most about kGroup bytes of old rows
+      const size_t start = size_t(old_seg0[size_t(kept[g0])]) * row_bytes;
+      while (g1 < kept.size() && size_t(old_seg0[size_t(kept[g1])]) * row_bytes < start + kGroup) ++g1;
+      pieces.clear();
+      for (size_t q = g0; q < g1; ++q) {
+        const int64_t gs = kept[q];
+        const int64_t pi = gs / NS;
+        const int sgi = int(gs % NS);
+        const size_t n = size_t(table_cache.entries[size_t(old_of[size_t(pi)])].nseg[size_t(sgi)]) * row_bytes;
+        const size_t d = size_t(pseg_start[size_t(pi * (NS + 1) + sgi)]) * row_bytes;
+        const size_t s = size_t(old_seg0[size_t(gs)]) * row_bytes;
+        for (size_t o = 0; o < n; o += kPiece) pieces.push_back({d + o, s + o, std::min(kPiece, n - o), o ? -1 : gs});
+      }
+      const int64_t n_pieces = int64_t(pieces.size());
+#if defined(TURBOMACE_OPENMP) || defined(TM_RADIAL_TABLE_OPENMP)
+#pragma omp parallel for schedule(dynamic, 1) if (n_pieces > 1)
+#endif
+      for (int64_t q = 0; q < n_pieces; ++q) {
+        const Piece& pc = pieces[size_t(q)];
+        std::memcpy(rows_base + pc.dst, old_base + pc.src, pc.n);
+        if (pc.gs < 0) continue;
+        const int64_t pi = pc.gs / NS;
+        const int sgi = int(pc.gs % NS);
+        const auto& en = table_cache.entries[size_t(old_of[size_t(pi)])];
+        std::memcpy(seg_sc.data() + slot_of(pi, sgi) * size_t(n_out), en.seg_sc.data() + size_t(sgi) * size_t(n_out),
+                    size_t(n_out) * sizeof(double));
+      }
+#ifdef __linux__
+      if (release) {  // the old rows below the next kept segment are never read again: their whole pages go back
+        const size_t upto = g1 < kept.size() ? size_t(old_seg0[size_t(kept[g1])]) * row_bytes : old_bytes;
+        const uintptr_t hi = (old_addr + upto) / page * page;
+        if (hi > returned) {
+          madvise(reinterpret_cast<void*>(returned), size_t(hi - returned), MADV_DONTNEED);
+          returned = hi;
+        }
+      }
+#endif
+      g0 = g1;
     }
     decltype(table)().swap(old_table);
+    decltype(packed)().swap(old_packed);
   }
   double t_mlp = 0;
   // TM_TABLE_SIMD=0 (A/B): the stored-table error measured column by column through scaled_error. Default: one
@@ -546,6 +630,7 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
     RexBuf<double> buf;
     std::vector<double> rr, Y, D, te, Ye, De;
     std::vector<int64_t> tl;
+    std::vector<real> rowbuf(fill_packed ? size_t(4 * n_out) : 0);  // fill_packed: the row before it is packed
     {
       const int64_t nl = std::min(kFill, ns - l0);
       rr.resize(size_t(nl + 1));
@@ -587,7 +672,7 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
         const double* d0 = &D[size_t(k * n_out)];
         const double* y1 = y0 + n_out;
         const double* d1 = d0 + n_out;
-        real* dst = table.data() + size_t(i) * 4 * n_out;
+        real* dst = fill_packed ? rowbuf.data() : table.data() + size_t(i) * 4 * n_out;
         for (int64_t c = 0; c < n_out; ++c) {
           const double A = y0[c], m0 = hh * d0[c], B = y1[c], m1 = hh * d1[c];
           const double cf[4] = {A, m0, 3 * (B - A) - 2 * m0 - m1, 2 * (A - B) + m0 + m1};
@@ -630,6 +715,7 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
         measure(1, y1, d1);
         for (; ti < tl.size() && tl[ti] / 3 == k; ++ti)
           measure(kTs[tl[ti] % 3], &Ye[ti * size_t(n_out)], &De[ti * size_t(n_out)]);
+        if (fill_packed) pack_row(dst, n_out, int64_t(row_bytes), rows_base + size_t(i) * row_bytes);
       }
     }
     double* slot = seg_sc.data() + slot_of(pi, sgi) * size_t(n_out);
@@ -682,7 +768,8 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
     nc.rmin = rmin;
     nc.NS = NS;
     nc.n_out = n_out;
-    nc.table_elems = table.size();
+    nc.packed = fill_packed;
+    nc.rows = rows_all;
     nc.colmax = colmax;
     nc.entries.resize(size_t(P));
     for (int64_t pi = 0; pi < P; ++pi) {
@@ -733,7 +820,15 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
       const unsigned char* b = static_cast<const unsigned char*>(p);
       for (size_t i = 0; i < n; ++i) h = (h ^ b[i]) * 1099511628211ull;
     };
-    mix(table.data(), table.size() * sizeof(real));
+    if (fill_packed) {  // the bytes of the rows as `table` would hold them (the hash of TM_TABLE_PACK_FILL=0)
+      std::vector<real> row(size_t(4 * n_out));
+      for (int64_t q = 0; q < rows_all; ++q) {
+        unpack_row(packed.data() + size_t(q) * row_bytes, n_out, row.data());
+        mix(row.data(), row.size() * sizeof(real));
+      }
+    } else {
+      mix(table.data(), table.size() * sizeof(real));
+    }
     mix(pair_table.data(), pair_table.size() * sizeof(int32_t));
     mix(pseg_start.data(), pseg_start.size() * sizeof(int64_t));
     mix(pseg_n.data(), pseg_n.size() * sizeof(int32_t));
@@ -746,9 +841,8 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
             (long long)P, double(rows_all) / double(P), per_pair ? " (mean, per-pair grids)" : "",
             (long long)n_out, stored_err, bytes / 1048576.0);
   if (env_flag("TM_DEBUG"))
-    fprintf(stderr, "radial: table base %p (mod 64 = %d), row stride %lld bytes\n",
-            (void*)table.data(), int(reinterpret_cast<uintptr_t>(table.data()) % 64),
-            (long long)(4 * n_out * int64_t(sizeof(real))));
+    fprintf(stderr, "radial: table base %p (mod 64 = %d), row stride %lld bytes%s\n", (void*)rows_base,
+            int(reinterpret_cast<uintptr_t>(rows_base) % 64), (long long)row_bytes, fill_packed ? " (packed)" : "");
 }
 
 void RadialOp::xg_rows(int64_t n, const double* xs, double* out, double* dout, RexBuf<double>& buf) const {
@@ -1034,6 +1128,7 @@ bool RadialOp::prepare_xtable(int n_elements, const Options& opt, const std::vec
   const auto t_fill0 = clk::now();
   table.clear();
   table.shrink_to_fit();
+  drop_packed();  // packed rows of an earlier per-pair build (#505): prepare() packs this table afterwards
   table.resize(size_t(rows_all * 4 * n_out));
   // fill: one task per (segment, block of up to 128 intervals); the stored polynomial is measured as in the search
   // (both knots and the sampled quarter/midpoints), in the same weighted measure

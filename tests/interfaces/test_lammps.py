@@ -14,8 +14,10 @@ turbomaceplugin.so) and TM_LAMMPS_RUN, a command template run in the case direct
 count, for example on BlueBEAR
     TM_LAMMPS_RUN="$PWD/scripts/cluster/lammps_env.sh mpirun --oversubscribe -np {n} lmp"
 The KOKKOS variants need TM_LAMMPS_KK_PLUGIN (a plugin built with TURBOMACE_KOKKOS=ON) and TM_LAMMPS_KK_RUN (a
-KOKKOS LAMMPS without the gpu/aware setting, which the tests add, e.g. "mpirun -np {n} lmp -k on g {n} -sf kk
--pk kokkos newton on neigh half").
+KOKKOS LAMMPS without the gpu/aware setting, which the tests add). `-k on g N` asks Kokkos for N GPUs and it aborts
+at start-up when fewer are visible, so the 2-rank cases need `g 1` on a one-GPU machine (both ranks share it):
+    TM_LAMMPS_KK_RUN="mpirun --oversubscribe -np {n} lmp -k on g 1 -sf kk -pk kokkos newton on neigh half"
+and `g {n}` (one GPU per rank) only with at least two GPUs.
 """
 
 import numpy as np
@@ -41,6 +43,31 @@ def _check_single_point(tmp_path, variant, precision, model_path, kind="residual
 @pytest.mark.parametrize("variant,precision", [(v, "fp64") for v in ALL] + [("plain", "fp32"), ("cpu", "fp32")])
 def test_lammps_matches_turbomace(tmp_path, model_path, variant, precision):
     _check_single_point(tmp_path, variant, precision, model_path)
+
+
+def test_lammps_selects_head(tmp_path):
+    """A named non-default head through the pair style equals its independent single-head export."""
+    lammps_variant("cpu")
+    from support.helpers import make_model
+    from turbomace.export.mace_export import export_model
+
+    model = make_model(heads=["a", "b"])
+    multi = str(tmp_path / "multi.tmace")
+    export_model(model).save(multi)
+    check_single_point(tmp_path, "cpu", "fp64", multi, ranks=(1,), more="head b",
+                       reference_model=export_model(model, head="b"))
+
+
+@pytest.mark.parametrize("variant", ["staged", "cpu"])
+def test_lammps_fourier_d3_keyword_matches_the_model_correction(tmp_path, model_path, variant):
+    """`fourier_d3 S6 S8 A1 A2` (#551) adds the native FourierD3 of the whole box, gathered on rank 0: energies,
+    per-atom energies, forces and pressure equal `load(..., dispersion=FourierD3(...))` on 1 and 2 ranks."""
+    lammps_variant(variant)
+    from turbomace import FourierD3
+
+    fd3 = FourierD3(parameters={"s6": 1.0, "s8": 0.7875, "a1": 0.4289, "a2": 4.4407}, mesh=(16, 18, 20))
+    check_single_point(tmp_path, variant, "fp64", model_path(),
+                       more="fourier_d3 1.0 0.7875 0.4289 4.4407 fd3_mesh 16 18 20", dispersion=fd3)
 
 
 @pytest.mark.parametrize("variant,ghbuf", [("staged", "no"), ("staged", "yes"), ("cpu", "yes")])
@@ -140,9 +167,11 @@ run 0
         assert np.abs(-s.sum(0) / atoms.get_volume() - p).max() < 1e-9 * max(1.0, np.abs(p).max()), n
 
 
-def _polar_case(tmp_path):
-    """A polar model (fp64 export), a periodic polar crystal with its charge and spin (no field), its LAMMPS data
-    file, and the structure as LAMMPS reads it back (rotated to LAMMPS's cell, positions as written)."""
+def _polar_case(tmp_path, kind="crystal"):
+    """A polar model (fp64 export), a polar structure with its charge and spin (no field), its LAMMPS data file, and
+    the structure as LAMMPS reads it back (rotated to LAMMPS's cell, positions as written). kind: "crystal" (fully
+    periodic, 64 atoms), "slab" (periodic in x and y, 32 atoms, vacuum along z) or "molecule" (open, 4 atoms in a
+    box with vacuum)."""
     import torch
     from ase.data import atomic_numbers
     from ase.io import read, write
@@ -161,15 +190,28 @@ def _polar_case(tmp_path):
         pytest.skip(f"polar model unavailable ({exc})")
     from support.polar_cases import structures, with_inputs
 
-    base = with_inputs(structures())[3]
-    atoms = base * (2, 2, 2)
+    cases = with_inputs(structures())
+    if kind == "crystal":
+        base = cases[3]
+        atoms, pbc = base * (2, 2, 2), (True, True, True)
+    elif kind == "slab":
+        base = cases[2]
+        atoms, pbc = base * (2, 2, 1), (True, True, False)
+        atoms.pbc = pbc
+        atoms.center(vacuum=5.0, axis=2)  # the rattled atoms stay inside LAMMPS's fixed z boundaries
+    else:
+        base = cases[1]
+        atoms, pbc = base.copy(), (False, False, False)
+        atoms.set_cell([0.0, 0.0, 0.0])
+        atoms.center(vacuum=8.0)
     path = str(tmp_path / "polar.tmace")
     program.save(path)
     order = sorted(set(atoms.get_chemical_symbols()), key=lambda s: atomic_numbers[s])
     write(tmp_path / "data.lmp", atoms, format="lammps-data", specorder=order, masses=True)
     seen = read(tmp_path / "data.lmp", format="lammps-data", atom_style="atomic",
                 Z_of_type={i + 1: atomic_numbers[s] for i, s in enumerate(order)})
-    seen.pbc = True
+    seen.pbc = pbc
+    seen.wrap()  # LAMMPS remaps the atoms into its box; with a field the energy follows the wrapped positions
     seen.info.update(total_charge=base.info["total_charge"], total_spin=base.info["total_spin"],
                      external_field=[0.0, 0.0, 0.0])
     return path, order, seen
@@ -224,9 +266,8 @@ run 0
 
 
 def test_lammps_polar_keywords_on_the_cpu(tmp_path, model_path):
-    """What the CPU plugin decides for polar models (#511): a polar model is refused with device cpu (the CPU engine
-    has no long-range sums over ranks), charge and spin are refused for a model that is not polar, and a spin
-    multiplicity below 1 is refused."""
+    """What the plugin decides for the polar keywords (#511, #554): charge, spin and efield are refused for a model
+    that is not polar, a spin multiplicity below 1 is refused, and efield needs three values."""
     PLUGIN, RUN, extra = lammps_variant("cpu")
     from ase.io import write
 
@@ -248,42 +289,120 @@ run 0
         return rc, [l for l in log.splitlines() if "ERROR" in l], log
 
     for data, model, keywords, elements, message in (
-            ("data.lmp", path, "charge 2.0", " ".join(order), "run on CUDA only"),
-            ("plain.lmp", model_path(), "charge 1.0", "H C O", "charge and spin apply to polar models"),
+            ("plain.lmp", model_path(), "charge 1.0", "H C O", "apply to polar models"),
+            ("plain.lmp", model_path(), "efield 0 0 0.1", "H C O", "apply to polar models"),
+            ("data.lmp", path, "efield 0 0.1", " ".join(order), "efield needs three values"),
+            ("data.lmp", path, "spin 0.5", " ".join(order), "spin is a multiplicity, at least 1"),
             ("plain.lmp", model_path(), "spin 0.5", "H C O", "spin is a multiplicity, at least 1")):
         rc, errors, log = run(data, model, keywords, elements)
         assert rc != 0 and any(message in l for l in errors), (keywords, errors or log[-3000:])
 
 
-def test_lammps_polar_model_needs_cuda_and_a_periodic_box(tmp_path):
-    """Polar models run on the CUDA engine only (the CPU engine has no long-range sums over ranks; the CPU plugin's
-    refusal is test_lammps_polar_keywords_on_the_cpu) and in a box periodic in all three directions (the real-space
-    sums of open and slab boxes need every atom on every rank)."""
-    PLUGIN, RUN, extra = lammps_variant("staged")
-    from ase.io import write
+_BOUNDARY = {"crystal": "p p p", "slab": "p p f", "molecule": "f f f"}
 
-    path, order, atoms = _polar_case(tmp_path)
-    box = atoms.copy()  # an orthorhombic box with vacuum, so LAMMPS takes it with a non-periodic boundary
-    box.pbc = False
-    box.set_cell([0.0, 0.0, 0.0])
-    box.center(vacuum=8.0)
-    write(tmp_path / "box.lmp", box, format="lammps-data", specorder=order, masses=True)
 
-    def script(boundary, data, more):
-        return f"""units metal
+@pytest.mark.parametrize("field", [None, (0.02, -0.01, 0.03)], ids=["nofield", "field"])
+@pytest.mark.parametrize("kind", ["crystal", "slab", "molecule"])
+@pytest.mark.parametrize("variant", ["plain", "cpu", pytest.param("metal", marks=pytest.mark.metal)])
+def test_lammps_polar_boxes_and_field_match_turbomace(tmp_path, variant, kind, field):
+    """#554: a polar model in pair_style turbomace in a periodic, slab (p p f) and open (f f f) box, with and without
+    an `efield` keyword (V/Angstrom), on the CUDA, the CPU and the Metal engine: total and per-atom energies and forces
+    equal turbomace.compute on the same structure (its pbc from the boundary, the charge, spin and field as
+    atoms.info), and the fully periodic pressure too. Open and slab boxes, a field, the CPU and the Metal engine run on
+    one rank; the periodic box without a field on CUDA also on two. Metal runs fp32 against turbomace.compute on
+    Metal; its bounds are 4x the larger fp32 error of Metal and the CPU engine against the CPU in fp64 on the same
+    structure (floors 1e-6 per atom, 1e-5 for forces, 2 bar), as the synthetic polar model's energies (up to 3.6e3
+    eV/atom) put Metal's own fp32 error at 1e-6 to 1e-5 of them."""
+    PLUGIN, RUN, extra = lammps_variant(variant)
+    from support.lammps_helpers import BAR
+    from turbomace import load
+
+    path, order, atoms = _polar_case(tmp_path, kind)
+    q, spin = atoms.info["total_charge"], atoms.info["total_spin"]
+    atoms.info["external_field"] = list(field or (0.0, 0.0, 0.0))
+    precision = "fp32" if variant == "metal" else "fp64"
+    # tolerances relative to the energy and force scales; pressure: an absolute floor (bar) and a relative bound
+    tol_e, tol_f, tol_p, rel_p = 1e-10, 1e-9, 1e-6, 1e-9
+    tm = load(path, device="metal" if variant == "metal" else reference_device(variant), precision=precision)
+    if variant == "metal":  # the fp32 floor: Metal's and the CPU engine's fp32 errors against the CPU in fp64
+        r64 = load(path, device="cpu", precision="fp64").compute(atoms)
+        e64, f64 = float(np.sum(r64["energy"])), np.asarray(r64["forces"])
+        se64, sf64 = max(1.0, abs(e64) / len(atoms)), max(1.0, np.abs(f64).max())
+        s64 = np.asarray(r64["stress"]).reshape(3, 3)
+        de, df, ds = [], [], []
+        for r in (tm.compute(atoms), load(path, device="cpu", precision="fp32").compute(atoms)):
+            de.append(abs(float(np.sum(r["energy"])) - e64) / len(atoms) / se64)
+            df.append(np.abs(np.asarray(r["forces"]) - f64).max() / sf64)
+            ds.append(np.abs(np.asarray(r["stress"]).reshape(3, 3) - s64).max() * BAR)
+        tol_e, tol_f, tol_p, rel_p = max(1e-6, 4 * max(de)), max(1e-5, 4 * max(df)), max(2.0, 4 * max(ds)), 0.0
+    ref = tm.compute(atoms)
+    if field:
+        still = atoms.copy()
+        still.info["external_field"] = [0.0, 0.0, 0.0]
+        assert abs(tm.compute(still)["energy"] - ref["energy"]) > 1e-6  # the keyword matters
+    E, F, S = float(np.sum(ref["energy"])), np.asarray(ref["forces"]), np.asarray(ref["stress"]).reshape(3, 3)
+    p_ref = -np.array([S[0, 0], S[1, 1], S[2, 2], S[0, 1], S[0, 2], S[1, 2]]) * BAR
+    keywords = f"charge {q} spin {spin}" + (f" efield {field[0]} {field[1]} {field[2]}" if field else "")
+    for n in (1, 2) if kind == "crystal" and variant == "plain" and not field else (1,):
+        out = run_lammps(tmp_path, n, f"""units metal
 atom_style atomic
-boundary {boundary}
+boundary {_BOUNDARY[kind]}
 atom_modify map array
-read_data {data}
+read_data data.lmp
 plugin load {PLUGIN}
-pair_style turbomace {path} precision fp64 charge 2.0 {more}
+pair_style turbomace {path} precision {precision} {keywords} {extra}
 pair_coeff * * {' '.join(order)}
+compute vir all pressure NULL virial
+compute pe all pe/atom
+compute pesum all reduce sum c_pe
+thermo_style custom step pe c_vir[1] c_vir[2] c_vir[3] c_vir[4] c_vir[5] c_vir[6] c_pesum
+thermo_modify format float %.15g
+dump d all custom 1 f.dump id fx fy fz
+dump_modify d sort id format float %.15g
 run 0
-"""
+""", RUN)
+        if variant == "metal":
+            assert "on the Metal GPU" in out, out[-2000:]
+        vals = [float(v) for v in thermo_row(out, "Step")]
+        fl = np.loadtxt(tmp_path / "f.dump", skiprows=9)
+        fl = fl[np.argsort(fl[:, 0]), 1:4]
+        se, sf = max(1.0, abs(E) / len(atoms)), max(1.0, np.abs(F).max())
+        assert abs(vals[1] - E) / len(atoms) < tol_e * se, (n, vals[1], E)
+        assert abs(vals[8] - E) / len(atoms) < tol_e * se, (n, "per-atom energies", vals[8], E)
+        assert np.abs(fl - F).max() < tol_f * sf, (n, np.abs(fl - F).max(), sf)
+        if kind == "crystal":
+            dp = np.abs(np.array(vals[2:8]) - p_ref).max()
+            assert dp < max(tol_p, rel_p * np.abs(p_ref).max()), (n, dp, np.abs(p_ref).max())
 
-    rc, log = run_lammps(tmp_path, 1, script("p p f", "box.lmp", extra), RUN, check=False)
+
+@pytest.mark.parametrize("case", ["cpu_two_ranks", "slab_two_ranks", "field_two_ranks", "no_per_atom_virials"])
+def test_lammps_polar_refusals(tmp_path, case):
+    """#554: what stays refused. The CPU engine runs a polar model on one rank, an open or slab box and a field too on
+    CUDA (their sums need every atom on the rank), and a polar model has no per-atom virials."""
+    variant = "cpu" if case in ("cpu_two_ranks", "no_per_atom_virials") else "staged"
+    PLUGIN, RUN, extra = lammps_variant(variant)
+    kind = "slab" if case == "slab_two_ranks" else "crystal"
+    path, order, atoms = _polar_case(tmp_path, kind)
+    ranks = 1 if case == "no_per_atom_virials" else 2
+    if case == "field_two_ranks":
+        extra += " efield 0 0 0.1"
+    more = ("compute s all stress/atom NULL virial\ndump d all custom 1 s.dump id c_s[1]\n"
+            if case == "no_per_atom_virials" else "")
+    script = f"""units metal
+atom_style atomic
+boundary {_BOUNDARY[kind]}
+atom_modify map array
+read_data data.lmp
+plugin load {PLUGIN}
+pair_style turbomace {path} precision fp64 charge 0.0 spin 1.0 {extra}
+pair_coeff * * {' '.join(order)}
+{more}run 0
+"""
+    rc, log = run_lammps(tmp_path, ranks, script, RUN, check=False)
     errors = [l for l in log.splitlines() if "ERROR" in l]
-    assert rc != 0 and any("periodic in all three directions" in l for l in errors), errors or log[-3000:]
+    message = ("per-atom virials are not available for polar models" if case == "no_per_atom_virials"
+               else "efield runs on one MPI rank" if case == "field_two_ranks" else "run on one MPI rank")
+    assert rc != 0 and any(message in l for l in errors), errors or log[-3000:]
 
 
 @pytest.mark.parametrize("ranks", [1, 2])
@@ -339,6 +458,127 @@ run 40
     assert errs["1"].count(" halo ") >= ranks
 
 
+def _fold_case(tmp_path, small):
+    """lammps_structure(), or (small) a sheared 2x2x2 diamond cell of 7.1 A, under cutoff + skin across: every
+    atom then has several images of itself and of its neighbours among its ghosts."""
+    from ase.build import bulk
+    from ase.io import write
+
+    atoms = lammps_structure()
+    if small:
+        atoms = bulk("C", "diamond", a=3.57, cubic=True) * (2, 2, 2)
+        rng = np.random.default_rng(11)
+        atoms.set_atomic_numbers(rng.choice((1, 6, 8), size=len(atoms)))
+        cell = atoms.cell.array.copy()
+        cell[1, 0] += 0.6  # xy tilt: a triclinic LAMMPS box
+        cell[2, 0] += 0.4
+        atoms.set_cell(cell, scale_atoms=True)
+        atoms.rattle(0.08, seed=11)
+    write(tmp_path / "data.lmp", atoms, format="lammps-data", specorder=["H", "C", "O"], masses=True)
+    return atoms
+
+
+@pytest.mark.parametrize("small", [False, True], ids=["box", "small_triclinic"])
+@pytest.mark.parametrize("ranks", [1, 2, 4])
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_lammps_cpu_fold_matches_halo_path(tmp_path, monkeypatch, model_path, precision, ranks, small):
+    """#513: the CPU pair style folds the ghosts that are periodic images of a rank's own atoms onto their owners
+    (TM_LAMMPS_FOLD, the default; on one rank no ghost rows are left, on several only the other ranks' ghosts).
+    Against the old path (TM_LAMMPS_FOLD=0, every ghost a row) over NPT steps with a changing triclinic box and
+    neighbour-list rebuilds: energies, per-atom energy and per-atom virial sums, the virial and the final forces and
+    per-atom virials, to rounding. The profile record shows the fold and its rows."""
+    PLUGIN, RUN, extra = lammps_variant("cpu")
+    model = model_path()
+    atoms = _fold_case(tmp_path, small)
+    script = f"""units metal
+atom_style atomic
+boundary p p p
+atom_modify map array
+read_data data.lmp
+change_box all triclinic
+plugin load {PLUGIN}
+pair_style turbomace {model} precision {precision} {extra}
+pair_coeff * * H C O
+neighbor 0.3 bin
+neigh_modify every 1 delay 0 check yes
+velocity all create 1500.0 3 mom yes rot no
+timestep 0.0005
+fix npt all npt temp 1500.0 1500.0 0.05 tri 0.0 0.0 0.2
+compute vir all pressure NULL virial
+compute pe all pe/atom
+compute pesum all reduce sum c_pe
+compute sa all stress/atom NULL virial
+compute sasum all reduce sum c_sa[1] c_sa[2] c_sa[3] c_sa[4] c_sa[5] c_sa[6]
+thermo_style custom step pe c_vir[1] c_vir[2] c_vir[3] c_vir[4] c_vir[5] c_vir[6] c_pesum c_sasum[1] c_sasum[4] xy
+thermo_modify format float %.17g
+thermo 5
+run 30
+write_dump all custom final.dump id fx fy fz c_sa[1] c_sa[2] c_sa[3] c_sa[4] c_sa[5] c_sa[6] modify sort id format float %.17g
+"""
+    rows, final, errs = {}, {}, {}
+    for fold in ("0", "1"):
+        monkeypatch.setenv("TM_LAMMPS_FOLD", fold)
+        monkeypatch.setenv("TM_LAMMPS_PROFILE", "1")
+        out, errs[fold] = run_lammps(tmp_path, ranks, script, RUN, stderr=True)
+        lines = out.splitlines()
+        i = next(k for k, l in enumerate(lines) if l.split()[:1] == ["Step"])
+        rows[fold] = np.array([[float(v) for v in l.split()] for l in lines[i + 1:]
+                               if l.split() and l.split()[0].isdigit()])
+        final[fold] = np.loadtxt(tmp_path / "final.dump", skiprows=9)
+        builds = [l for l in lines if "Neighbor list builds" in l]
+        assert builds and int(builds[-1].split("=")[1].split()[0]) >= 2, builds
+    assert rows["0"].shape == rows["1"].shape and len(rows["1"]) >= 6
+    assert np.ptp(rows["1"][:, -1]) > 0  # the tilt moved: the images moved with the box
+    rel = 1e-9 if precision == "fp64" else 2e-4
+    for k in range(1, rows["1"].shape[1]):
+        a, b = rows["0"][:, k], rows["1"][:, k]
+        assert np.abs(a - b).max() <= rel * max(1.0, np.abs(a).max()), (k, np.abs(a - b).max(), np.abs(a).max())
+    a, b = final["0"][:, 1:], final["1"][:, 1:]
+    assert np.abs(a - b).max() <= rel * max(1.0, np.abs(a).max()), np.abs(a - b).max()
+    # one record per rank; the fold's rows: the owned atoms only on one rank
+    assert errs["1"].count("(images folded)") == ranks, errs["1"][-2000:]
+    assert "(images folded)" not in errs["0"]
+    if ranks == 1:
+        rec = [l for l in errs["1"].splitlines() if "turbomace lammps profile" in l][0].split()
+        assert rec[rec.index("rows") + 1] == str(len(atoms)) and rec[rec.index("ghosts") + 1] == "0", rec
+
+
+def test_lammps_cpu_isa_variants(tmp_path, monkeypatch, model_path):
+    """#513: on x86-64 Linux libturbomace_lammps loads the newest ISA variant of its CPU engines the CPU runs
+    (libturbomace_lammps_v4.so / _v3.so beside it) and names it in the start-up line; TM_ISA=base keeps the portable
+    build. The builds agree to fp64 rounding. Skipped where the library has no variants (macOS, arm64, a
+    TURBOMACE_LAMMPS_MARCH build)."""
+    PLUGIN, RUN, extra = lammps_variant("cpu")
+    model = model_path()
+    _fold_case(tmp_path, False)
+    script = f"""units metal
+atom_style atomic
+boundary p p p
+atom_modify map array
+read_data data.lmp
+plugin load {PLUGIN}
+pair_style turbomace {model} precision fp64 {extra}
+pair_coeff * * H C O
+compute vir all pressure NULL virial
+thermo_style custom step pe c_vir[1] c_vir[2] c_vir[3] c_vir[4] c_vir[5] c_vir[6]
+thermo_modify format float %.17g
+run 0
+write_dump all custom f.dump id fx fy fz modify sort id format float %.17g
+"""
+    logs, vals, forces = {}, {}, {}
+    for isa in ("auto", "base"):
+        monkeypatch.setenv("TM_ISA", isa)
+        logs[isa] = run_lammps(tmp_path, 1, script, RUN)
+        vals[isa] = np.array([float(v) for v in thermo_row(logs[isa], "Step")[1:]])
+        forces[isa] = np.loadtxt(tmp_path / "f.dump", skiprows=9)[:, 1:]
+    line = [l for l in logs["auto"].splitlines() if "on the CPU" in l][0]
+    if "x86-64-v" not in line:
+        pytest.skip(f"no ISA variant loaded here: {line}")
+    assert "(x86-64 portable engine)" in [l for l in logs["base"].splitlines() if "on the CPU" in l][0]
+    assert np.abs(vals["auto"] - vals["base"]).max() <= 1e-10 * max(1.0, np.abs(vals["base"]).max())
+    assert np.abs(forces["auto"] - forces["base"]).max() <= 1e-10 * max(1.0, np.abs(forces["base"]).max())
+
+
 @pytest.mark.parametrize("variant", ALL)
 def test_lammps_md_with_rebuilds_matches_turbomace(tmp_path, model_path, variant):
     """NVE with neighbour-list rebuilds every few steps on two ranks (atoms migrate, the ghosts and the exchanged
@@ -380,3 +620,488 @@ write_dump all custom final.dump id type x y z fx fy fz modify sort id format fl
     final = Atoms(numbers=numbers, positions=d[:, 2:5], cell=atoms.cell, pbc=True)
     ref = load(model, device=reference_device(variant), precision="fp64").compute(final)
     assert np.abs(np.asarray(ref["forces"]) - d[:, 5:8]).max() < 1e-9
+
+
+# ---- pair-style edge cases (#553) ----
+
+_HEAD = "units metal\natom_style atomic\nboundary p p p\natom_modify map array\n"
+
+
+NEIGH = "neigh_modify one 20000 page 2000000\n"  # D3 has a 12 A cutoff: long neighbour lists
+
+
+def _energy_rows(out):
+    """The (step, pe) rows of every thermo table in a log."""
+    rows = []  # a run prints its last step twice (the setup row and the end-of-run row)
+    for line in out.splitlines():
+        w = line.split()
+        if len(w) == 2 and w[0].isdigit():
+            try:
+                row = (int(w[0]), float(w[1]))
+            except ValueError:
+                continue
+            if not rows or rows[-1] != row:
+                rows.append(row)
+    return rows
+
+def _forces_dump(tmp_path, name="f.dump"):
+    d = np.loadtxt(tmp_path / name, skiprows=9, ndmin=2)
+    return d[np.argsort(d[:, 0]), 1:4]
+
+
+def _errors(log):
+    return [l for l in log.splitlines() if "ERROR" in l]
+
+
+def _model_zs(tmp_path, zs, name):
+    from support.helpers import make_model
+    from turbomace.export.mace_export import export_model
+
+    path = str(tmp_path / name)
+    export_model(make_model(zs=zs)).save(path)
+    return path
+
+
+@pytest.mark.parametrize("variant", ALL)
+def test_lammps_type_change_without_a_rebuild(tmp_path, model_path, variant):
+    """Atom types set between two steps with no neighbour-list rebuild (what fix sgcmc does from post_force) change
+    the energy at once: the species are compared on every call, not only at a rebuild. A shrink-wrapped box on one
+    rank has no ghosts, whose types LAMMPS would not refresh after `set`; the neighbour list is rebuilt only every
+    1000 steps and `run 1 pre no` skips the setup, so a stale species gives dE = 0."""
+    PLUGIN, RUN, extra = lammps_variant(variant)
+    from ase.io import write
+    from turbomace import load
+
+    model = model_path()
+    atoms = lammps_structure()
+    atoms.pbc = False
+    atoms.center(vacuum=3.0)
+    write(tmp_path / "data.lmp", atoms, format="lammps-data", specorder=["H", "C", "O"], masses=True)
+    out = run_lammps(tmp_path, 1, f"""units metal
+atom_style atomic
+boundary s s s
+atom_modify map array
+read_data data.lmp
+plugin load {PLUGIN}
+pair_style turbomace {model} precision fp64 {extra}
+pair_coeff * * H C O
+neighbor 2.0 bin
+neigh_modify every 1000 delay 1000 check no
+thermo_style custom step pe
+thermo_modify format float %.15g
+thermo 1
+run 0
+group g id <= 20
+set group g type 3
+run 1 pre no
+set group g type 1
+run 1 pre no
+""", RUN)
+    rows = _energy_rows(out)
+    assert [s for s, _ in rows] == [0, 1, 2], rows
+    tm = load(model, device="cpu", precision="fp64")
+    numbers = atoms.numbers.copy()
+    expected = []
+    for z in (None, 8, 1):
+        if z is not None:
+            numbers[:20] = z
+        ref = atoms.copy()
+        ref.numbers = numbers
+        expected.append(float(np.sum(tm.compute(ref)["energy"])))
+    assert abs(expected[1] - expected[0]) > 1e-3  # the flips matter
+    for (_, e), ref in zip(rows, expected):
+        assert abs(e - ref) / len(atoms) < 1e-9 * max(1.0, abs(ref) / len(atoms)), (rows, expected)
+
+
+@pytest.mark.parametrize("variant", ["cpu", "staged", "kk_staged"])
+def test_lammps_requires_units_metal(tmp_path, model_path, variant):
+    """Under another unit style the energies would be eV labelled as kcal/mol: the pair style refuses."""
+    PLUGIN, RUN, extra = lammps_variant(variant)
+    from ase.io import write
+
+    write(tmp_path / "data.lmp", lammps_structure(), format="lammps-data", specorder=["H", "C", "O"], masses=True)
+    rc, log = run_lammps(tmp_path, 1, f"""units real
+atom_style atomic
+boundary p p p
+atom_modify map array
+read_data data.lmp
+plugin load {PLUGIN}
+pair_style turbomace {model_path()} precision fp64 {extra}
+pair_coeff * * H C O
+run 0
+""", RUN, check=False)
+    assert rc != 0 and any("needs units metal" in l for l in _errors(log)), _errors(log) or log[-3000:]
+
+
+def _hybrid_run(tmp_path, n, pair_lines, run, plugin, data="data.lmp", tag="x", more=""):
+    """Energy and forces of a run 0 with the given pair_style/pair_coeff lines: (pe, forces by atom id)."""
+    out = run_lammps(tmp_path, n, _HEAD + f"""{more}read_data {data}
+plugin load {plugin}
+{pair_lines}
+thermo_style custom step pe
+thermo_modify format float %.15g
+dump d all custom 1 {tag}.dump id fx fy fz
+dump_modify d sort id format float %.15g
+run 0
+""", run)
+    return _energy_rows(out)[0][1], _forces_dump(tmp_path, f"{tag}.dump")
+
+@pytest.mark.parametrize("ranks", [1, 2])
+@pytest.mark.parametrize("variant", ["cpu", "staged", "kk"])
+def test_lammps_hybrid_with_null_types(tmp_path, model_path, variant, ranks):
+    """pair_style hybrid: TurboMACE takes types 1 and 2 (H, C) with `pair_coeff * * turbomace H C NULL` and
+    Lennard-Jones the O atoms and every pair with one. The O atoms are neither receivers nor senders of the model
+    (no edges, no E0, no energy): the sum equals the model's energy and forces on the H/C atoms alone (turbomace.compute
+    without the O atoms) plus the LJ run on its own."""
+    PLUGIN, RUN, extra = lammps_variant(variant)
+    from ase.io import write
+    from turbomace import load
+
+    model = model_path()
+    atoms = lammps_structure()
+    write(tmp_path / "data.lmp", atoms, format="lammps-data", specorder=["H", "C", "O"], masses=True)
+    keep = atoms.numbers != 8
+    tm = load(model, device="cpu", precision="fp64")
+    ref = tm.compute(atoms[keep])
+    f_ref = np.zeros((len(atoms), 3))
+    f_ref[keep] = np.asarray(ref["forces"])
+    e_ref = float(np.sum(ref["energy"]))
+    lj = "pair_coeff 1 3 lj/cut 0.02 2.0\npair_coeff 2 3 lj/cut 0.03 2.2\npair_coeff 3 3 lj/cut 0.05 2.4\n"
+    e_lj, f_lj = _hybrid_run(tmp_path, 1, "pair_style lj/cut 5.0\npair_coeff * * 0.0 2.0\n" + lj.replace("lj/cut ", ""),
+                             RUN, PLUGIN, tag="lj")
+    e, f = _hybrid_run(tmp_path, ranks, f"""pair_style hybrid turbomace {model} precision fp64 {extra} lj/cut 5.0
+pair_coeff * * turbomace H C NULL
+{lj}""", RUN, PLUGIN, tag="hy")
+    assert abs(e - (e_ref + e_lj)) / len(atoms) < 1e-9, (e, e_ref, e_lj)
+    sf = max(1.0, np.abs(f_ref + f_lj).max())
+    assert np.abs(f - (f_ref + f_lj)).max() < 1e-8 * sf, np.abs(f - (f_ref + f_lj)).max()
+
+
+@pytest.mark.parametrize("variant", ["cpu"])
+def test_lammps_null_types_need_hybrid(tmp_path, model_path, variant):
+    """Without pair_style hybrid every type needs a model element: LAMMPS refuses the NULL type."""
+    PLUGIN, RUN, extra = lammps_variant(variant)
+    from ase.io import write
+
+    write(tmp_path / "data.lmp", lammps_structure(), format="lammps-data", specorder=["H", "C", "O"], masses=True)
+    rc, log = run_lammps(tmp_path, 1, _HEAD + f"""read_data data.lmp
+plugin load {PLUGIN}
+pair_style turbomace {model_path()} precision fp64 {extra}
+pair_coeff * * H C NULL
+run 0
+""", RUN, check=False)
+    assert rc != 0 and any("pair coeffs are not set" in l for l in _errors(log)), _errors(log) or log[-3000:]
+
+
+@pytest.mark.parametrize("ranks", [2, 3, 4])
+@pytest.mark.parametrize("partner", ["lj", "d3"])
+def test_lammps_hybrid_overlay_on_several_ranks(tmp_path, model_path, partner, ranks):
+    """pair_style hybrid/overlay with a second style over every pair (Lennard-Jones, or D3 dispersion) on 2 to 4 ranks
+    (Symmetrix-XL overran LAMMPS's communication buffers there; the pair style does its own exchange): the sum of the
+    model's energy and forces (turbomace.compute) and the partner's one-rank run."""
+    PLUGIN, RUN, extra = lammps_variant("cpu")
+    from ase.io import write
+    from turbomace import load
+
+    model = model_path()
+    atoms = lammps_structure()
+    write(tmp_path / "data.lmp", atoms, format="lammps-data", specorder=["H", "C", "O"], masses=True)
+    ref = load(model, device="cpu", precision="fp64").compute(atoms)
+    if partner == "lj":
+        style, alone, overlay = "lj/cut 5.0", "pair_coeff * * 0.02 2.2\n", "pair_coeff * * lj/cut 0.02 2.2\n"
+    else:
+        style, alone = "dispersion/d3 bj pbe 12.0 10.0", "pair_coeff * * H C O\n"
+        overlay = "pair_coeff * * dispersion/d3 H C O\n"
+    rc, log = run_lammps(tmp_path, 1, _HEAD + NEIGH + f"read_data data.lmp\npair_style {style}\n{alone}run 0\n", RUN, check=False)
+    if rc != 0 and "Unrecognized pair style" in log:
+        pytest.skip(f"this LAMMPS has no pair style {style.split()[0]}")
+    e_p, f_p = _hybrid_run(tmp_path, 1, f"pair_style {style}\n{alone}", RUN, PLUGIN, tag="p", more=NEIGH)
+    e, f = _hybrid_run(tmp_path, ranks, f"""pair_style hybrid/overlay turbomace {model} precision fp64 {extra} {style}
+pair_coeff * * turbomace H C O
+{overlay}""", RUN, PLUGIN, tag="ov", more=NEIGH)
+    e_ref = float(np.sum(ref["energy"])) + e_p
+    f_ref = np.asarray(ref["forces"]) + f_p
+    assert abs(e - e_ref) / len(atoms) < 1e-9, (e, e_ref)
+    assert np.abs(f - f_ref).max() < 1e-8 * max(1.0, np.abs(f_ref).max()), np.abs(f - f_ref).max()
+
+
+@pytest.mark.parametrize("variant", ["cpu", "staged"])
+def test_lammps_model_load_failure_is_reported_by_every_rank(tmp_path, variant):
+    """A model file that cannot be read fails alike on every rank: error->all, one `ERROR:` line and a normal exit.
+    error->one would be `ERROR on proc N` and an MPI abort (fatal for the library interface, and the other ranks
+    would wait)."""
+    PLUGIN, RUN, extra = lammps_variant(variant)
+    from ase.io import write
+
+    write(tmp_path / "data.lmp", lammps_structure(), format="lammps-data", specorder=["H", "C", "O"], masses=True)
+    rc, log = run_lammps(tmp_path, 2, _HEAD + f"""read_data data.lmp
+plugin load {PLUGIN}
+pair_style turbomace {tmp_path / 'missing.tmace'} precision fp64 {extra}
+""", RUN, check=False)
+    errors = _errors(log)
+    assert rc != 0 and any("loading" in l and "failed" in l for l in errors), errors or log[-3000:]
+    assert not any("ERROR on proc" in l for l in errors), errors
+
+
+@pytest.mark.parametrize("variant", ["cpu", "staged", "kk_staged"])
+def test_lammps_reissued_pair_style_follows_the_new_models_elements(tmp_path, model_path, variant):
+    """pair_style again after pair_coeff reloads the model and keeps the coefficients: the species follow each type's
+    element in the new model's order (O H C here, not H C O), and an element the new model lacks is an error."""
+    PLUGIN, RUN, extra = lammps_variant(variant)
+    from ase.io import write
+    from turbomace import load
+
+    first = model_path()
+    second = _model_zs(tmp_path, (8, 6, 1), "ohc.tmace")
+    third = _model_zs(tmp_path, (1, 6), "hc.tmace")
+    atoms = lammps_structure()
+    write(tmp_path / "data.lmp", atoms, format="lammps-data", specorder=["H", "C", "O"], masses=True)
+    head = _HEAD + f"""read_data data.lmp
+plugin load {PLUGIN}
+pair_style turbomace {first} precision fp64 {extra}
+pair_coeff * * H C O
+pair_style turbomace {{}} precision fp64 {extra}
+"""
+    out = run_lammps(tmp_path, 1, head.format(second) + "thermo_style custom step pe\nthermo_modify format float %.15g\nrun 0\n",
+                     RUN)
+    e = _energy_rows(out)[0][1]
+    ref = float(np.sum(load(second, device="cpu", precision="fp64").compute(atoms)["energy"]))
+    assert abs(e - ref) / len(atoms) < 1e-9 * max(1.0, abs(ref) / len(atoms)), (e, ref)
+    rc, log = run_lammps(tmp_path, 1, head.format(third) + "run 0\n", RUN, check=False)
+    assert rc != 0 and any("not in model" in l for l in _errors(log)), _errors(log) or log[-3000:]
+
+
+def _cluster_data(tmp_path, atoms):
+    """A non-periodic cluster at the low-x end of a box four times as long: with `processors 4 1 1` the first rank owns
+    every atom, the second has ghosts only, the others neither atoms nor ghosts."""
+    from ase.io import write
+
+    pos = atoms.positions - atoms.positions.min(0) + 1.0
+    far = pos.max(0) + 1.0
+    box = atoms.copy()
+    box.set_cell([4 * far[0], far[1], far[2]])
+    box.positions = pos
+    box.pbc = False
+    write(tmp_path / "cluster.lmp", box, format="lammps-data", specorder=["H", "C", "O"], masses=True)
+    return box
+
+
+@pytest.mark.parametrize("variant,ranks", [("cpu", 4), ("cpu", 2), ("plain", 2), ("staged", 2), ("kk", 2)])
+def test_lammps_ranks_without_atoms(tmp_path, model_path, variant, ranks):
+    """Ranks that own no atoms: one with ghosts only (nlocal = 0), and with 4 ranks two with neither atoms nor ghosts
+    (N = 0, no edges). The energy and forces equal turbomace.compute of the cluster."""
+    PLUGIN, RUN, extra = lammps_variant(variant)
+    from turbomace import load
+
+    model = model_path()
+    box = _cluster_data(tmp_path, lammps_structure())
+    ref = load(model, device="cpu", precision="fp64").compute(box)
+    out = run_lammps(tmp_path, ranks, f"""units metal
+atom_style atomic
+boundary f f f
+atom_modify map array
+processors {ranks} 1 1
+read_data cluster.lmp
+plugin load {PLUGIN}
+pair_style turbomace {model} precision fp64 {extra}
+pair_coeff * * H C O
+thermo_style custom step pe
+thermo_modify format float %.15g
+dump d all custom 1 c.dump id fx fy fz
+dump_modify d sort id format float %.15g
+run 0
+""", RUN)
+    e = _energy_rows(out)[0][1]
+    f = _forces_dump(tmp_path, "c.dump")
+    E, F = float(np.sum(ref["energy"])), np.asarray(ref["forces"])
+    assert abs(e - E) / len(box) < 1e-9 * max(1.0, abs(E) / len(box)), (e, E)
+    assert np.abs(f - F).max() < 1e-7 * max(1.0, np.abs(F).max())
+
+
+@pytest.mark.parametrize("variant,ranks", [("cpu", 1), ("cpu", 2), ("staged", 1), ("staged", 2), ("kk", 1), ("kk", 2)])
+def test_lammps_box_created_without_atoms(tmp_path, model_path, variant, ranks):
+    """A first run of a box with no atoms (zero energy), then atoms created in it and a second run: the energy equals
+    turbomace.compute."""
+    PLUGIN, RUN, extra = lammps_variant(variant)
+    from ase import Atoms
+    from turbomace import load
+
+    model = model_path()
+    atoms = lammps_structure()
+    atoms.wrap()
+    sub = atoms[:48]
+    L = atoms.cell[0, 0]
+    create = "".join(f"create_atoms {(1, 6, 8).index(int(z)) + 1} single {x!r} {y!r} {w!r} units box\n"
+                     for z, (x, y, w) in zip(sub.numbers, sub.positions))
+    out = run_lammps(tmp_path, ranks, f"""units metal
+atom_style atomic
+boundary p p p
+atom_modify map array
+region box block 0 {L!r} 0 {L!r} 0 {L!r}
+create_box 3 box
+mass * 12.0
+plugin load {PLUGIN}
+pair_style turbomace {model} precision fp64 {extra}
+pair_coeff * * H C O
+thermo_style custom step pe
+thermo_modify format float %.15g
+run 0
+{create}run 0
+""", RUN)
+    rows = _energy_rows(out)
+    assert len(rows) == 2 and rows[0][1] == 0.0, rows
+    ref = Atoms(numbers=sub.numbers, positions=sub.positions, cell=atoms.cell, pbc=True)
+    E = float(np.sum(load(model, device="cpu", precision="fp64").compute(ref)["energy"]))
+    assert abs(rows[1][1] - E) / len(sub) < 1e-9 * max(1.0, abs(E) / len(sub)), (rows, E)
+
+
+# ---------------------------------------------------------------------------------------------- MACELES (#544)
+
+
+@pytest.fixture(scope="module")
+def les_path(tmp_path_factory):
+    """A synthetic MACELES model (fp64 export; needs the les package and mace-torch >= 0.3.17), saved once."""
+    import torch
+
+    try:
+        import les  # noqa: F401
+        from mace.modules.extensions import MACELES  # noqa: F401
+    except ImportError as exc:
+        pytest.skip(f"MACELES oracle unavailable ({exc})")
+    from turbomace._testing import make_les_model
+    from turbomace.export.mace_export import export_model
+
+    old = torch.get_default_dtype()
+    torch.set_default_dtype(torch.float64)
+    try:
+        program = export_model(make_les_model(seed=3))
+    finally:
+        torch.set_default_dtype(old)
+    path = tmp_path_factory.mktemp("les") / "les.tmace"
+    program.save(str(path))
+    return str(path)
+
+
+def _les_case(tmp_path, kind):
+    """A MACELES structure, its LAMMPS data file and the structure as LAMMPS reads it back: "crystal"
+    (lammps_structure(), periodic, 216 atoms), "slab" (the same, open along z) or "molecule" (open, in a box)."""
+    from ase.build import molecule
+    from ase.data import atomic_numbers
+    from ase.io import read, write
+
+    if kind == "molecule":
+        atoms, pbc = molecule("CH3OH"), (False, False, False)
+        atoms.center(vacuum=8.0)
+    else:
+        atoms = lammps_structure()
+        pbc = (True, True, kind == "crystal")
+        if kind == "slab":
+            atoms.pbc = pbc
+            atoms.center(vacuum=5.0, axis=2)
+    order = ["H", "C", "O"]
+    write(tmp_path / "data.lmp", atoms, format="lammps-data", specorder=order, masses=True)
+    seen = read(tmp_path / "data.lmp", format="lammps-data", atom_style="atomic",
+                Z_of_type={i + 1: atomic_numbers[s] for i, s in enumerate(order)})
+    seen.pbc = pbc
+    seen.wrap()
+    return order, seen
+
+
+def _les_run(tmp_path, n, PLUGIN, RUN, path, boundary, keywords, more=""):
+    return run_lammps(tmp_path, n, f"""units metal
+atom_style atomic
+boundary {boundary}
+atom_modify map array
+read_data data.lmp
+plugin load {PLUGIN}
+pair_style turbomace {path} precision fp64 {keywords}
+pair_coeff * * H C O
+compute vir all pressure NULL virial
+compute pe all pe/atom
+compute pesum all reduce sum c_pe
+thermo_style custom step pe c_vir[1] c_vir[2] c_vir[3] c_vir[4] c_vir[5] c_vir[6] c_pesum
+thermo_modify format float %.15g
+dump d all custom 1 f.dump id fx fy fz
+dump_modify d sort id format float %.15g
+run 0
+{more}""", RUN)
+
+
+def _les_check(tmp_path, out, atoms, ref, what, periodic=True, dump="f.dump"):
+    from support.lammps_helpers import BAR
+
+    E, F = float(np.sum(ref["energy"])), np.asarray(ref["forces"])
+    lines = out.splitlines()
+    last = [k for k, l in enumerate(lines) if l.split()[:1] == ["Step"]][-1]  # the last run's thermo row
+    vals = [float(v) for v in lines[last + 1].split()]
+    fl = np.loadtxt(tmp_path / dump, skiprows=9)
+    fl = fl[np.argsort(fl[:, 0]), 1:4]
+    se, sf = max(1.0, abs(E) / len(atoms)), max(1.0, np.abs(F).max())
+    assert abs(vals[1] - E) / len(atoms) < 1e-10 * se, (what, vals[1], E)
+    assert abs(vals[8] - E) / len(atoms) < 1e-10 * se, (what, "per-atom energies", vals[8], E)
+    assert np.abs(fl - F).max() < 1e-9 * sf, (what, np.abs(fl - F).max(), sf)
+    if periodic:
+        S = np.asarray(ref["stress"]).reshape(3, 3)
+        p_ref = -np.array([S[0, 0], S[1, 1], S[2, 2], S[0, 1], S[0, 2], S[1, 2]]) * BAR
+        dp = np.abs(np.array(vals[2:8]) - p_ref).max()
+        assert dp < max(1e-6, 1e-9 * np.abs(p_ref).max()), (what, dp, np.abs(p_ref).max())
+
+
+@pytest.mark.parametrize("kind", ["crystal", "molecule"])
+@pytest.mark.parametrize("variant", ["plain", "staged", "cpu"])
+def test_lammps_maceles_matches_turbomace(tmp_path, les_path, variant, kind):
+    """A MACELES model (#544) in pair_style turbomace: total and per-atom energies, forces and the periodic pressure
+    equal turbomace.compute in a periodic (p p p) and an open (f f f) box. On CUDA the periodic box also runs on two
+    ranks: the latent Ewald op's structure factors are each rank's owned atoms all-reduced over the ranks, as for the
+    polar models (#429); open boxes and the CPU engine run on one rank with the ghosts folded onto their owners. A
+    rescaled box (remap, other reciprocal-vector counts) is evaluated afresh."""
+    PLUGIN, RUN, extra = lammps_variant(variant)
+    from turbomace import load
+
+    order, atoms = _les_case(tmp_path, kind)
+    tm = load(les_path, device=reference_device(variant), precision="fp64")
+    ref = tm.compute(atoms)
+    assert abs(float(np.sum(ref["les_energy"]))) > 1e-3, "the long-range energy must matter in this test"
+    periodic = kind == "crystal"
+    for n in (1, 2) if periodic and variant != "cpu" else (1,):
+        out = _les_run(tmp_path, n, PLUGIN, RUN, les_path, _BOUNDARY[kind], extra)
+        _les_check(tmp_path, out, atoms, ref, (variant, kind, n), periodic)
+    if periodic:
+        scaled = atoms.copy()
+        scaled.set_cell(atoms.cell.array * 1.02, scale_atoms=True)
+        out = _les_run(tmp_path, 1, PLUGIN, RUN, les_path, _BOUNDARY[kind], extra,
+                       "undump d\nchange_box all x scale 1.02 y scale 1.02 z scale 1.02 remap\n"
+                       "dump d2 all custom 1 f2.dump id fx fy fz\ndump_modify d2 sort id format float %.15g\nrun 0\n")
+        _les_check(tmp_path, out, scaled, tm.compute(scaled), (variant, "scaled"), True, dump="f2.dump")
+
+
+@pytest.mark.parametrize("case", ["kk", "charge", "slab", "cpu_two_ranks", "open_two_ranks", "no_per_atom_virials"])
+def test_lammps_maceles_refusals(tmp_path, les_path, case):
+    """#544: what a MACELES model refuses in LAMMPS, by name: turbomace/kk (KOKKOS), the polar keywords (charge,
+    spin, efield), slab boxes (as turbomace.compute), the CPU engine and open boxes on more than one rank, and
+    per-atom virials (the k-space strain terms belong to no atom)."""
+    variant = {"kk": "kk", "cpu_two_ranks": "cpu", "no_per_atom_virials": "cpu"}.get(case, "staged")
+    PLUGIN, RUN, extra = lammps_variant(variant)
+    kind = {"slab": "slab", "open_two_ranks": "molecule"}.get(case, "crystal")
+    order, atoms = _les_case(tmp_path, kind)
+    ranks = 2 if case in ("cpu_two_ranks", "open_two_ranks") else 1
+    keywords = extra + (" charge 1.0" if case == "charge" else "")
+    more = ("compute s all stress/atom NULL virial\ndump d all custom 1 s.dump id c_s[1]\n"
+            if case == "no_per_atom_virials" else "")
+    script = f"""units metal
+atom_style atomic
+boundary {_BOUNDARY[kind]}
+atom_modify map array
+read_data data.lmp
+plugin load {PLUGIN}
+pair_style turbomace {les_path} precision fp64 {keywords}
+pair_coeff * * {' '.join(order)}
+{more}run 0
+"""
+    rc, log = run_lammps(tmp_path, ranks, script, RUN, check=False)
+    errors = [l for l in log.splitlines() if "ERROR" in l]
+    message = {"kk": "does not run MACELES", "charge": "takes no charge, spin or efield",
+               "slab": "periodic in all three directions or in none", "cpu_two_ranks": "MACELES models run on one MPI rank",
+               "open_two_ranks": "MACELES models in a box that is not periodic",
+               "no_per_atom_virials": "per-atom virials are not available"}[case]
+    assert rc != 0 and any(message in l for l in errors), errors or log[-3000:]

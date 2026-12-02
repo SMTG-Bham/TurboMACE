@@ -216,14 +216,56 @@ __global__ void k_edge_sum(int64_t N, DSpline sp, const fp* Wm, const fp* dWm, i
     if (lane == 0) rho[n] = s;
   }
 }
+// Alchemical edge weights w (#546): rho_n = sum_e w_e R_e (forward, go null; the lanes' order of k_edge_sum); the
+// backward adds go w_e dR_e/dr to dE/dr and go R_e to dE/dw_e (ga, float64; each edge has one receiver: no race)
+__global__ void k_edge_sum_alch(int64_t N, DSpline sp, const fp* Wm, const fp* dWm, int64_t col,
+                                const int64_t* row_ptr, const int32_t* snd, const int32_t* species,
+                                const int32_t* species_r, const double* r, const double* __restrict__ w,
+                                const fp* go, fp* rho, fp* gr, double* ga) {
+  const int64_t n = (int64_t(blockIdx.x) * blockDim.x + threadIdx.x) >> 5;
+  const int lane = threadIdx.x & 31;
+  if (n >= N) return;
+  fp s = 0;
+  for (int64_t e = row_ptr[n] + lane; e < row_ptr[n + 1]; e += 32) {
+    fp v, d = 0;
+    if (Wm) {
+      if (r[e] >= sp.r_cut) continue;
+      v = Wm[e * sp.n_out + col];
+      if (go) d = dWm[e * sp.n_out + col];
+    } else {
+      const fp* row;
+      fp t, ih;
+      if (!sp.locate(species[snd[e]], species_r[n], r[e], row, t, ih)) continue;
+      v = sp.val(row, t, col);
+      if (go) d = sp.der(row, t, ih, col);
+    }
+    if (go) {
+      gr[e] += go[n] * (fp(w[e]) * d);
+      ga[e] += double(go[n]) * double(v);
+    } else {
+      s += fp(w[e]) * v;
+    }
+  }
+  if (!go) {
+    s = warp_sum(s);
+    if (lane == 0) rho[n] = s;
+  }
+}
 
+// Per species pair (TM_ZBL_TABLE, #502): the screening length (two pow per active edge before), the radii sum and the
+// prefactor, computed once by k_zbl_pairs with the expressions d_zbl evaluated per edge, so the same bits.
+struct ZblPair {
+  double a, rs, pre;
+};
 struct ZblParams {
   double c[4];
   double a_exp, a_pref, r_cut;
   int p;
   int skip;  // TM_ZBL_SKIP (default 1): return before the exponentials beyond the covalent radii (exact zeros)
+  int nel;   // elements (rows of the pair table)
   const double* radii;
   const double* Z;
+  const ZblPair* pairs;  // nel x nel, or null: per-edge evaluation
 };
 __device__ void d_poly_cutoff(double r, double r_max, int p, double& f, double& df) {
   if (r >= r_max) {
@@ -235,13 +277,22 @@ __device__ void d_poly_cutoff(double r, double r_max, int p, double& f, double& 
   f = 1.0 - c1 * up + c2 * up * u - c3 * up * u * u;
   df = u == 0 ? 0.0 : (-c1 * p * up / u + c2 * (p + 1) * up - c3 * (p + 2) * up * u) / r_max;
 }
+__device__ __forceinline__ ZblPair d_zbl_pair(const ZblParams& z, int si, int ri) {
+  const double Zu = z.Z[si], Zv = z.Z[ri];
+  return {z.a_pref * 0.529 / (pow(Zu, z.a_exp) + pow(Zv, z.a_exp)), z.radii[si] + z.radii[ri], 0.5 * 14.3996 * Zu * Zv};
+}
+__global__ void k_zbl_pairs(ZblParams z, ZblPair* out) {
+  const int i = int(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i < z.nel * z.nel) out[i] = d_zbl_pair(z, i / z.nel, i % z.nel);
+}
 __device__ void d_zbl(const ZblParams& z, int si, int ri, double r, double& V, double& dV) {
   V = dV = 0;
   if (r >= z.r_cut) return;
-  if (z.skip && r >= z.radii[si] + z.radii[ri]) return;
+  const ZblPair P = z.pairs ? z.pairs[si * z.nel + ri] : ZblPair{0, z.radii[si] + z.radii[ri], 0};
+  if (z.skip && r >= P.rs) return;
   const double B[4] = {3.2, 0.9423, 0.4028, 0.2016};
-  const double Zu = z.Z[si], Zv = z.Z[ri];
-  const double a = z.a_pref * 0.529 / (pow(Zu, z.a_exp) + pow(Zv, z.a_exp));
+  const ZblPair Q = z.pairs ? P : d_zbl_pair(z, si, ri);
+  const double a = Q.a;
   double phi = 0, dphi = 0;
   for (int k = 0; k < 4; ++k) {
     const double t = z.c[k] * exp(-B[k] * r / a);
@@ -249,8 +300,8 @@ __device__ void d_zbl(const ZblParams& z, int si, int ri, double r, double& V, d
     dphi += -B[k] / a * t;
   }
   double env, denv;
-  d_poly_cutoff(r, z.radii[si] + z.radii[ri], z.p, env, denv);
-  const double pre = 0.5 * 14.3996 * Zu * Zv;
+  d_poly_cutoff(r, Q.rs, z.p, env, denv);
+  const double pre = Q.pre;
   V = pre * phi / r * env;
   dV = pre * ((dphi / r - phi / (r * r)) * env + phi / r * denv);
 }
@@ -272,22 +323,50 @@ __global__ void k_zbl(int64_t N, ZblParams z, const int64_t* row_ptr, const int3
     if (lane == 0) o[n] = s;
   }
 }
+// Alchemical edge weights w (#546): each edge's pair energy times w_e, summed in float64 (forward, go null); the
+// backward adds go w_e dV/dr to dE/dr and go V_e to dE/dw_e (ga). One warp per node, fixed order.
+__global__ void k_zbl_alch(int64_t N, ZblParams z, const int64_t* row_ptr, const int32_t* snd, const int32_t* species,
+                           const int32_t* species_r, const double* r, const double* __restrict__ w, const fp* go,
+                           fp* o, fp* gr, double* ga) {
+  const int64_t n = (int64_t(blockIdx.x) * blockDim.x + threadIdx.x) >> 5;
+  const int lane = threadIdx.x & 31;
+  if (n >= N) return;
+  double s = 0;
+  for (int64_t e = row_ptr[n] + lane; e < row_ptr[n + 1]; e += 32) {
+    double V, dV;
+    d_zbl(z, species[snd[e]], species_r[n], r[e], V, dV);
+    if (go) {
+      gr[e] += fp(double(go[n]) * (w[e] * dV));
+      ga[e] += double(go[n]) * V;
+    } else {
+      s += w[e] * V;
+    }
+  }
+  if (!go) {
+#pragma unroll
+    for (int k = 16; k > 0; k >>= 1) s += __shfl_down_sync(0xffffffffu, s, k);
+    if (lane == 0) o[n] = fp(s);
+  }
+}
 
 // One block of ZB threads per node (TM_ZBL_BLOCK, small graphs): thread t evaluates edges row_ptr[n] + t, + ZB, ... at once, the
 // warp-per-node kernel above walks them 32 at a time (a ZBL evaluation is ~2 us of double-precision exp/pow, so its 3-4 serial
 // rounds, each as slow as its slowest lane, were ~18 us at 135 atoms). The forward adds the values in the order of the
 // warp kernel (lane l: its edges l, l + 32, ... in sequence, then the same shuffle tree), through shared memory: same bits.
 constexpr int ZB = 128;
+// dv (TM_ZBL_DV, #502): the forward stores every edge's dV/dr and the backward reads it instead of evaluating the
+// potential again (the same values, so the same bits)
 __global__ void __launch_bounds__(ZB) k_zbl_blk(int64_t N, ZblParams z, const int64_t* row_ptr, const int32_t* snd,
                                                 const int32_t* species, const int32_t* species_r, const double* r,
-                                                const fp* go, fp* o, fp* gr) {
+                                                const fp* go, fp* o, fp* gr, double* dv = nullptr) {
   const int64_t n = blockIdx.x;
   const int t = threadIdx.x;
   const int64_t e0 = row_ptr[n], e1 = row_ptr[n + 1];
   if (go) {
     for (int64_t e = e0 + t; e < e1; e += ZB) {
       double V, dV;
-      d_zbl(z, species[snd[e]], species_r[n], r[e], V, dV);
+      if (dv) dV = dv[e];
+      else d_zbl(z, species[snd[e]], species_r[n], r[e], V, dV);
       if (!z.skip || dV != 0) gr[e] += go[n] * dV;
     }
     return;
@@ -296,7 +375,10 @@ __global__ void __launch_bounds__(ZB) k_zbl_blk(int64_t N, ZblParams z, const in
   fp s = 0;
   for (int64_t c = e0; c < e1; c += ZB) {
     double V = 0, dV;
-    if (c + t < e1) d_zbl(z, species[snd[c + t]], species_r[n], r[c + t], V, dV);
+    if (c + t < e1) {
+      d_zbl(z, species[snd[c + t]], species_r[n], r[c + t], V, dV);
+      if (dv) dv[c + t] = dV;
+    }
     sv[t] = V;
     __syncthreads();
     if (t < 32) {
@@ -628,6 +710,8 @@ __global__ void k_rex_out(int64_t Ne, int w, int ncol, int64_t col, int64_t n_ou
   if (dWm) dWm[e * n_out + col + o] = dv;
 }
 
+#include "cuda_table_device.cuh"
+
 // ============================================================================ ops
 
 struct CRadial : COp {
@@ -700,8 +784,27 @@ struct CRadial : COp {
     uploaded = true;  // only after every upload that can throw: a failed upload leaves the next call to retry (#355)
   }
   void prepare(CudaEngineImpl& E) override {
-    R.host.prepare_tables(E.n_elements, E.opt, E.present, E.spline_err, std::is_same_v<fp, float>,
-                          RadialOp::pair_grid_enabled());
+    // fp64 planes (TM_SPLINE_PLANES, default on; W3): row q holds [n_out] (a, b) pairs, then [n_out] (c, d) pairs
+    static const bool planes_env = env_on("TM_SPLINE_PLANES");
+    const bool planes = std::is_same_v<fp, double> && planes_env;
+    // The tables are built on the GPU by default, straight into the device layout (#507; cuda_table_device.cuh; not
+    // bit-identical to the host build). TM_TABLE_DEVICE=0: the host build (A/B and fallback). Read at every
+    // preparation, so a test can build both in one process.
+    bool dev = false;
+    if (env_on("TM_TABLE_DEVICE") && E.opt.spline) {
+      R.table = DBuf<fp>();  // the old table first
+      try {
+        dev = build_tables_device<fp>(E, R.host, E.spline_err, R.table, planes);
+      } catch (const cuda_detail::OutOfMemory&) {  // its scratch did not fit: the host build
+        R.table = DBuf<fp>();
+        if (env_flag("TM_DEBUG")) fprintf(stderr, "radial: device table build out of memory, building on the host\n");
+      }
+    }
+    // incremental (#295/#507): a larger element set reuses the host rows of the pairs it has (R.host.table stays on
+    // the host after the upload; a device build above empties it); the whole table is still laid out and uploaded again
+    if (!dev)
+      R.host.prepare_tables(E.n_elements, E.opt, E.present, E.spline_err, std::is_same_v<fp, float>,
+                            RadialOp::pair_grid_enabled(), true);
     if (std::string n = R.host.fallback_notice; !n.empty()) {  // the CPU's slowdown figure does not apply here
       if (const size_t at = n.find(RadialOp::kExactCostCpu), close = n.find(')', at);
           at != std::string::npos && close != std::string::npos) {
@@ -736,17 +839,14 @@ struct CRadial : COp {
     R.dVm = DBuf<fp>();
     R.lazy = false;
     R.v_stamp = -1;
-    {  // host rows are [4][n_out]; the device keeps [n_out][4] (one vector load per column; fp64: planes, below)
+    s.cstride = planes ? 2 : 4;
+    s.cdoff = planes ? 2 * R.host.n_out : 2;
+    if (!dev) {  // host rows are [4][n_out]; the device keeps [n_out][4] (one vector load per column; fp64: planes)
       const auto t_il0 = std::chrono::steady_clock::now();
       const int64_t no = R.host.n_out, rows = no ? int64_t(R.host.table.size()) / (4 * no) : 0;
-      // fp64 planes (TM_SPLINE_PLANES, default on; W3): row q holds [n_out] (a, b) pairs, then [n_out] (c, d) pairs
-      static const bool planes_env = env_on("TM_SPLINE_PLANES");
-      const bool planes = std::is_same_v<fp, double> && planes_env;
       auto dix = [no, planes](int64_t q, int64_t c, int k) -> size_t {
         return planes ? size_t(q * 4 * no + (k >> 1) * 2 * no + c * 2 + (k & 1)) : size_t((q * no + c) * 4 + k);
       };
-      s.cstride = planes ? 2 : 4;
-      s.cdoff = planes ? 2 * no : 2;
       // TM_TABLE_PAR=0 (A/B): the serial interleave into a zeroed vector plus the converting copy of
       // DBuf::upload(vector). Default: one uninitialised device-typed buffer filled by the rows in parallel
       // (MACE-OMAT-0 medium, three elements: 871 MB in fp32, three serial passes before).
@@ -998,6 +1098,12 @@ struct CEdgeSum : COp {
       return;
     }
     const auto ew = weights(E);
+    if (E.alch) {  // alchemical edge weights (#546)
+      k_edge_sum_alch<<<nblocks(E.gv.N * 32, 128), 128, 0, E.stream>>>(
+          E.gv.N, ew.first, ew.second.Wm, ew.second.dWm, col, E.gv.row_ptr.p, E.gv.sender.p, E.gv.species_all.p,
+          E.gv.species.p, E.gv.r.p, E.alch_we.p, E.val(out).grad.p, nullptr, E.val(E.r_id).grad.p, E.alch_ge.p);
+      return;
+    }
     k_edge_sum<<<nblocks(E.gv.N * 32, 128), 128, 0, E.stream>>>(
         E.gv.N, ew.first, ew.second.Wm, ew.second.dWm, col, E.gv.row_ptr.p, E.gv.sender.p, E.gv.species_all.p,
         E.gv.species.p, E.gv.r.p, E.val(out).grad.p, nullptr, E.val(E.r_id).grad.p);
@@ -1106,7 +1212,8 @@ struct CNodeDiv : COp {
 
 CEdgeSum* CNodeDiv::fused_edge_sum(CudaEngineImpl& E) {
   static const bool on = [] { const char* v = std::getenv("TM_NODE_DIV"); return !v || std::string(v) != "1"; }();
-  if (!on || !E.tsegs.empty()) return nullptr;
+  // (alchemical edge weights, #546: the edge_sum op runs its weighted kernels itself)
+  if (!on || !E.tsegs.empty() || E.alch) return nullptr;
   CEdgeSum* es = nullptr;
   int uses = 0;
   for (auto& op : E.ops) {
@@ -1121,6 +1228,12 @@ void CEdgeSum::forward(CudaEngineImpl& E) {
   for (auto& op : E.ops)  // the consuming node_div computes rho itself (TM_NODE_DIV=2)
     if (auto* nd = dynamic_cast<CNodeDiv*>(op.get()); nd && nd->in[1] == out && nd->fuse_fwd(E) == this) return;
   const auto ew = weights(E);
+  if (E.alch) {  // alchemical edge weights (#546)
+    k_edge_sum_alch<<<nblocks(E.gv.N * 32, 128), 128, 0, E.stream>>>(
+        E.gv.N, ew.first, ew.second.Wm, ew.second.dWm, col, E.gv.row_ptr.p, E.gv.sender.p, E.gv.species_all.p,
+        E.gv.species.p, E.gv.r.p, E.alch_we.p, nullptr, E.val(out).data.p, nullptr, nullptr);
+    return;
+  }
   k_edge_sum<<<nblocks(E.gv.N * 32, 128), 128, 0, E.stream>>>(
       E.gv.N, ew.first, ew.second.Wm, ew.second.dWm, col, E.gv.row_ptr.p, E.gv.sender.p, E.gv.species_all.p,
       E.gv.species.p, E.gv.r.p, nullptr, E.val(out).data.p, nullptr);
@@ -1129,6 +1242,7 @@ void CEdgeSum::forward(CudaEngineImpl& E) {
 struct CZbl : COp {
   ZblParams z{};
   DBuf<double> radii, Z;
+  DBuf<ZblPair> pairs;
   explicit CZbl(const Params& p) {
     const auto& c = p.reals("c");
     for (int k = 0; k < 4; ++k) z.c[k] = c[k];
@@ -1140,6 +1254,14 @@ struct CZbl : COp {
     Z.upload(p.reals("Z"));
     z.radii = radii.p;
     z.Z = Z.p;
+    z.nel = int(p.reals("Z").size());
+    if (env_on("TM_ZBL_TABLE") && z.nel > 0) {  // the per-pair table (#502; TM_ZBL_TABLE=0: per edge, A/B, same bits)
+      pairs.ensure(size_t(z.nel) * size_t(z.nel));
+      k_zbl_pairs<<<unsigned((z.nel * z.nel + 127) / 128), 128>>>(z, pairs.p);
+      CK(cudaGetLastError());
+      CK(cudaDeviceSynchronize());
+      z.pairs = pairs.p;
+    }
   }
   void declare(CudaEngineImpl& E) override {
     E.val(out).kind = Kind::NodeScalar;
@@ -1154,10 +1276,24 @@ struct CZbl : COp {
     }();
     return mode == 1 || (mode < 0 && N <= 4096);
   }
+  // the stored dV/dr: a whole untiled graph whose buffer zbl_dv_prepare sized
+  static double* dv_buf(CudaEngineImpl& E) {
+    const bool full = E.gv.n0 == 0 && E.gv.N == E.g.N;
+    return full && E.g.E > 0 && int64_t(E.zbl_dv.n) >= E.g.E ? E.zbl_dv.p : nullptr;
+  }
   void forward(CudaEngineImpl& E) override {
+    if (E.alch) {  // alchemical edge weights (#546)
+      if (E.gv.N > 0)
+        k_zbl_alch<<<nblocks(E.gv.N * 32, 128), 128, 0, E.stream>>>(E.gv.N, z, E.gv.row_ptr.p, E.gv.sender.p,
+                                                                    E.gv.species_all.p, E.gv.species.p, E.gv.r.p,
+                                                                    E.alch_we.p, nullptr, E.val(out).data.p, nullptr,
+                                                                    nullptr);
+      return;
+    }
     if (E.gv.N > 0 && use_block(E.gv.N)) {
       k_zbl_blk<<<unsigned(E.gv.N), ZB, 0, E.stream>>>(E.gv.N, z, E.gv.row_ptr.p, E.gv.sender.p, E.gv.species_all.p,
-                                                       E.gv.species.p, E.gv.r.p, nullptr, E.val(out).data.p, nullptr);
+                                                       E.gv.species.p, E.gv.r.p, nullptr, E.val(out).data.p, nullptr,
+                                                       dv_buf(E));
       return;
     }
     k_zbl<<<nblocks(E.gv.N * 32, 128), 128, 0, E.stream>>>(E.gv.N, z, E.gv.row_ptr.p, E.gv.sender.p,
@@ -1165,10 +1301,18 @@ struct CZbl : COp {
                                                      E.val(out).data.p, nullptr);
   }
   void backward(CudaEngineImpl& E) override {
+    if (E.alch) {
+      if (E.gv.N > 0)
+        k_zbl_alch<<<nblocks(E.gv.N * 32, 128), 128, 0, E.stream>>>(E.gv.N, z, E.gv.row_ptr.p, E.gv.sender.p,
+                                                                    E.gv.species_all.p, E.gv.species.p, E.gv.r.p,
+                                                                    E.alch_we.p, E.val(out).grad.p, nullptr,
+                                                                    E.val(E.r_id).grad.p, E.alch_ge.p);
+      return;
+    }
     if (E.gv.N > 0 && use_block(E.gv.N)) {
       k_zbl_blk<<<unsigned(E.gv.N), ZB, 0, E.stream>>>(E.gv.N, z, E.gv.row_ptr.p, E.gv.sender.p, E.gv.species_all.p,
                                                        E.gv.species.p, E.gv.r.p, E.val(out).grad.p, nullptr,
-                                                       E.val(E.r_id).grad.p);
+                                                       E.val(E.r_id).grad.p, dv_buf(E));
       return;
     }
     k_zbl<<<nblocks(E.gv.N * 32, 128), 128, 0, E.stream>>>(E.gv.N, z, E.gv.row_ptr.p, E.gv.sender.p,
@@ -1394,6 +1538,25 @@ void rex_register(CudaRadial& R, int64_t c0, int64_t c1) {
   int64_t lo, hi;
   static_cast<const CRadial*>(R.owner)->groups_of(c0, c1, g0, g1, lo, hi);
   R.span = std::max(R.span, hi - lo);
+}
+
+// TM_ZBL_DV (#502): ZBL's per-edge dV/dr buffer for untiled graphs on the block kernel's sizes (before the arena,
+// outside capture; a new address makes the captured graph stale)
+void zbl_dv_prepare(CudaEngineImpl& E, int64_t N, int64_t Ne, bool tiled) {
+  static const bool on = env_on("TM_ZBL_DV");
+  bool has = false;
+  for (auto& op : E.ops) has = has || dynamic_cast<CZbl*>(op.get()) != nullptr;
+  if (!on || !has || tiled || Ne <= 0 || !CZbl::use_block(N)) {
+    if (E.zbl_dv.p) {
+      E.zbl_dv = DBuf<double>();
+      E.stale_graph();
+    }
+    return;
+  }
+  if (int64_t(E.zbl_dv.n) >= Ne) return;
+  E.zbl_dv = DBuf<double>();
+  E.zbl_dv.ensure(size_t(Ne));
+  E.stale_graph();
 }
 
 std::unique_ptr<COp> make_cuda_radial_op(const std::string& kind, const Params& p) {

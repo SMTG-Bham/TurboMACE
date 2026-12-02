@@ -60,7 +60,8 @@ def _close(x, ref, tol):
 
 
 def _table_mb(text):
-    found = re.findall(r"radial: \d+ pair tables x .* ([0-9.]+) MB", text)
+    # the host build prints "radial: ...", the CUDA device build (the CUDA default, #507) "radial (device build): ..."
+    found = re.findall(r"radial(?: \(device build\))?: \d+ pair tables x .* ([0-9.]+) MB", text)
     assert found, text[-2000:]
     return float(found[-1])
 
@@ -136,7 +137,7 @@ def test_pairs_with_equal_radii_share_a_table(device, monkeypatch, capfd):
         monkeypatch.setenv("TM_DEBUG", "1")
         m = load(prog, device=device)
         outs.append(m.compute(sample_structures(zs=zs), forces=True, stress=True))
-        found = re.findall(r"radial: (\d+) pair tables", capfd.readouterr().err)
+        found = re.findall(r"radial(?: \(device build\))?: (\d+) pair tables", capfd.readouterr().err)
         assert found
         counts.append(int(found[-1]))
     assert counts == [6, 3], counts

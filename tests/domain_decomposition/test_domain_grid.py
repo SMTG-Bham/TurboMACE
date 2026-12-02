@@ -5,7 +5,7 @@ import itertools
 import numpy as np
 import pytest
 
-from turbomace.domain_decomposition.grid import Grid
+from turbomace.domain_decomposition.grid import Grid, balanced_cuts
 from turbomace.domain_decomposition.system import _bounds
 
 
@@ -24,6 +24,32 @@ def test_grid_and_checkpoint_bounds(cuts):
             np.testing.assert_array_equal(hi, expected_hi)
         volume += np.prod(hi - lo)
     assert volume == pytest.approx(1.0)
+
+
+def test_balance_when_halos_fill_the_cell():
+    import torch
+
+    grid = Grid(np.eye(3) * 10, 2, 5., dims=(2, 1, 1))
+    frac = torch.tensor([[0.1, 0.2, 0.3], [0.8, 0.2, 0.3]], dtype=torch.float64)
+    # The unequal workloads would normally move the cut. Here only the middle cut fits the two halos.
+    cuts = grid.balance(frac, torch.tensor([10., 1.]), bins=8)
+    grid.set_cuts(cuts)
+    np.testing.assert_array_equal(cuts[0], [0., 0.5, 1.])
+    np.testing.assert_array_equal(grid.owner(frac), [0, 1])
+    with pytest.raises(ValueError, match="do not fit"):
+        balanced_cuts([10., 1.], 2, np.nextafter(0.5, 1.0))
+
+
+def test_invalid_cut_updates_preserve_previous_partition():
+    valid = [[0., 0.4, 1.], [0., 1.], [0., 1.]]
+    grid = Grid(np.eye(3) * 10, 2, 1., dims=(2, 1, 1), cuts=valid)
+    for invalid in (valid[:-1], valid + [[0., 1.]], [[0., np.nan, 1.], *valid[1:]]):
+        with pytest.raises(ValueError, match="cuts"):
+            grid.set_cuts(invalid)
+        assert not grid.uniform
+        for axis in range(3):
+            np.testing.assert_array_equal(grid.cuts[axis], valid[axis])
+        np.testing.assert_array_equal(grid.owner(np.array([[0.45, 0., 0.]])), [1])
 
 
 @pytest.mark.parametrize("dims", [(1, 1, 1), (1, 1, 2)])

@@ -39,8 +39,13 @@ class BatchConstraints:
         for c, data, off, _ in groups.get(FixAtoms, []):
             free[torch.as_tensor(data["idx"] + off, dtype=torch.int64, device=device)] = 0.0
         self.w_bonds = w * free
-        self.packed = [cls.pack(entries, self) for cls, entries in sorted(groups.items(), key=lambda kv: kv[0].order)]
+        ordered = sorted(groups.items(), key=lambda kv: kv[0].order)
+        self.packed = [cls.pack(entries, self) for cls, entries in ordered]
         self.proj = [p for p in self.packed if p.projects]
+        # a variable-cell relaxation moves the atoms with the cell and then applies these in Cartesian coordinates
+        # (ASE's cell filters, #514); without them the reference-frame step gives the same result
+        self.cartesian_steps = any(p.projects and cls.cell_frame == "cartesian" for (cls, _), p in zip(ordered,
+                                                                                                         self.packed))
         self.has_cell = FixSymmetry in groups
         self.has_restraint_virial = any(p.restraint_virial for p in self.packed)
         self._bound, self._offsets = bound, offsets
@@ -83,20 +88,26 @@ class BatchConstraints:
         warnings.warn("constraints: the alternating projections of several constraints did not converge "
                       f"({self.ALTERNATE_MAX} rounds); are they compatible?", RuntimeWarning, stacklevel=3)
 
-    def forces(self, batch, pos, forces, energy, virial=None, cell=None):
+    def forces(self, batch, pos, forces, energy, virial=None, cell=None, bond_virial=True, molecular=False):
         """Add the restraint forces and energies, then project the forces (in place): ``f <- P(w f) / w``.
 
         ``virial``: a per-system ``(S, 3, 3)`` ``dE/dstrain`` to which the virial of the bond constraints' forces is
-        added (in place), ``-sum_i x_i f_c,i`` over the atoms of bonded clusters with each cluster made whole, so a
-        barostat sees the pressure of the constrained system (as GROMACS adds the constraint virial), and the virial
-        ``-r (x) f`` of the atom-pair restraints (:class:`Hookean`, :class:`ExternalForce`; #514). ``cell``: the
-        current cells, when ``batch.cell`` is not them (a variable-cell relaxation keeps the reference cells there)."""
+        added (in place; not with ``bond_virial=False``), ``-sum_i x_i f_c,i`` over the atoms of bonded clusters with
+        each cluster made whole, so a barostat sees the pressure of the constrained system (as GROMACS adds the
+        constraint virial), and the virial ``-r (x) f`` of the atom-pair restraints (:class:`Hookean`,
+        :class:`ExternalForce`; #514). ``cell``: the current cells, when ``batch.cell`` is not them (a variable-cell
+        relaxation keeps the reference cells there). ``molecular``: the barostat scales the bonded clusters as rigid
+        bodies, so the virial gets the molecular correction instead of the bond constraints' own virial."""
         ctx = self._ctx(batch, cell)
         for p in self.packed:
             p.add_forces(ctx, pos, forces, energy, virial)
         if not self.proj:
             return
-        if virial is not None and self.has_bonds:
+        if virial is not None and bond_virial and self.has_bonds and molecular:
+            # a molecular barostat moves the rigid molecules as wholes: the engine's atomic virial plus the
+            # intramolecular part of the physical forces (the constraint forces are internal and drop out, #514)
+            virial.add_(self.molecular_virial(batch, pos, self.mass, forces))
+        elif virial is not None and bond_virial and self.has_bonds:
             # the bond-type constraints' own forces (projected alone: other constraints' corrections are not
             # internal forces and would make the virial depend on the origin)
             b = forces * self.w[:, None]
@@ -142,34 +153,110 @@ class BatchConstraints:
         g = (2.0 / (h * dt)) * self.mass[:, None] * (x - x_free)
         return self._bond_virial(batch, x, g)
 
-    def _bond_virial(self, batch, pos, f_c):
-        """``-sum_i x_i f_c,i`` per system over the bonded atoms, positions made whole along each cluster's tree."""
-        atoms, levels = self._bond_tree
+    def _whole(self, batch, pos):
+        """``pos`` with every bonded cluster made whole: the minimum image of each bond, root outwards."""
         x = pos.clone()
         cell = batch.cell
         inv = torch.linalg.inv(cell)
         system = batch.system
-        for child, parent in levels:  # minimum image of each bond, root outwards
+        for child, parent in self._bond_tree[1]:
             d = pos[child] - pos[parent]
             sc = system[child]
             frac = torch.einsum("ni,nij->nj", d, inv[sc])
             d = d - torch.einsum("ni,nij->nj", torch.round(frac), cell[sc])
             x[child] = x[parent] + d
+        return x
+
+    def _molecules(self, batch):
+        """``(atoms, index, K, system, count)``: the bonded clusters' atoms, each atom's cluster number, the number of
+        clusters, their systems and the number of scaling centres per system (clusters plus the atoms in none)."""
+        if getattr(self, "_mol", None) is None:
+            atoms, _, roots = self._bond_tree
+            uniq, index = torch.unique(roots, return_inverse=True)
+            n_all = torch.zeros(self.S, dtype=torch.float64, device=self.device).index_add_(
+                0, batch.system, torch.ones(len(batch.system), dtype=torch.float64, device=self.device))
+            in_cl = torch.zeros(self.S, dtype=torch.float64, device=self.device).index_add_(
+                0, batch.system[atoms], torch.ones(len(atoms), dtype=torch.float64, device=self.device))
+            k_sys = torch.zeros(self.S, dtype=torch.float64, device=self.device).index_add_(
+                0, batch.system[uniq], torch.ones(len(uniq), dtype=torch.float64, device=self.device))
+            self._mol = (atoms, index, len(uniq), batch.system[uniq], n_all - in_cl + k_sys)
+        return self._mol
+
+    def scaled_centres(self, batch):
+        """Per system ``(S,)`` the number of centres a volume move scales with :meth:`scale_molecules`: the bonded
+        clusters (each as one rigid body) plus the atoms in no cluster."""
+        return self._molecules(batch)[4]
+
+    def _centre(self, batch, field, mass):
+        """The mass-weighted mean ``(K, 3)`` of ``field`` (rows of the clustered atoms) over each bonded cluster."""
+        atoms, index, k, _, _ = self._molecules(batch)
+        m = mass[atoms]
+        com = torch.zeros((k, 3), dtype=field.dtype, device=field.device).index_add_(0, index, m[:, None] * field)
+        return com / torch.zeros(k, dtype=field.dtype, device=field.device).index_add_(0, index, m)[:, None]
+
+    def scale_molecules(self, batch, pos, mass, scale):
+        """``pos`` after a volume move that scales the centre of mass of every bonded cluster (made whole along its
+        bonds) and moves its atoms rigidly with it, so bond lengths and internal coordinates are unchanged; atoms in
+        no cluster scale about the origin (#514: the exact move for rigid molecules, Frenkel and Smit Sec. 5.4 for
+        molecular systems). ``scale``: a linear factor per system ``(S,)``, or a deformation per system ``(S, 3, 3)``
+        acting on row vectors, ``x <- x M`` (anisotropic barostats)."""
+        atoms, index, k, msys, _ = self._molecules(batch)
+        x = self._whole(batch, pos)[atoms]
+        com = self._centre(batch, x, mass)
+        if scale.dim() == 1:
+            out = pos * scale[batch.system][:, None]
+            out[atoms] = x + ((scale[msys] - 1.0)[:, None] * com)[index]
+            return out
+        eye = torch.eye(3, dtype=pos.dtype, device=pos.device)
+        out = torch.einsum("ni,nij->nj", pos, scale[batch.system])
+        out[atoms] = x + torch.einsum("ki,kij->kj", com, scale[msys] - eye)[index]
+        return out
+
+    def centre_velocity(self, batch, vel, mass):
+        """``vel`` with the velocity of every atom of a bonded cluster replaced by its cluster's centre-of-mass
+        velocity (atoms in no cluster keep theirs): the velocities of the scaled centres of a molecular barostat."""
+        atoms, index, _, _, _ = self._molecules(batch)
+        out = vel.clone()
+        out[atoms] = self._centre(batch, vel[atoms], mass)[index]
+        return out
+
+    def molecular_virial(self, batch, pos, mass, forces):
+        """``sum_i f_i (x) (x_i - R_i)`` per system ``(S, 3, 3)`` over the atoms of bonded clusters, ``R_i`` the centre
+        of mass of the atom's cluster (made whole) and ``f`` the physical forces: added to the engine's virial
+        ``W_ab = dE/d eps_ab`` (``-sum f_a x_b``) it gives the virial of a strain that moves the molecules rigidly,
+        ``-sum_clusters F_a R_b`` (the constraint forces cancel inside a cluster)."""
+        atoms, index, _, _, _ = self._molecules(batch)
+        x = self._whole(batch, pos)[atoms]
+        rel = x - self._centre(batch, x, mass)[index]
+        full = torch.zeros((len(pos), 3, 3), dtype=pos.dtype, device=pos.device)
+        full[atoms] = forces[atoms][:, :, None] * rel[:, None, :]  # [a, b] = f_a (x - R)_b, as dE/d eps_ab = -f_a x_b
+        return batch.sum(full) if hasattr(batch, "sum") else torch.zeros(
+            (self.S, 3, 3), dtype=pos.dtype, device=pos.device).index_add_(0, batch.system, full)
+
+    def molecular_dof(self, batch, dof):
+        """The degrees of freedom of the scaled centres per system ``(S,)``, given the structure's ``dof``: three per
+        centre less the translations the run removes (``dof`` against ``configuration_dof``)."""
+        return 3.0 * self.scaled_centres(batch) - (self.configuration_dof() - dof.to(torch.float64))
+
+    def _bond_virial(self, batch, pos, f_c):
+        """``-sum_i x_i f_c,i`` per system over the bonded atoms, positions made whole along each cluster's tree."""
+        atoms = self._bond_tree[0]
+        x = self._whole(batch, pos)
         xb, fb = x[atoms], f_c[atoms]
         outer = xb[:, :, None] * fb[:, None, :]
         full = torch.zeros((len(pos), 3, 3), dtype=pos.dtype, device=pos.device)
         full[atoms] = outer
         return -(batch.sum(full) if hasattr(batch, "sum") else torch.zeros((self.S, 3, 3), dtype=pos.dtype,
-                                                                            device=pos.device).index_add_(0, system, full))
+                                                                            device=pos.device).index_add_(0, batch.system, full))
 
     def project(self, batch, u, pos):
         """Project a displacement-like field ``u`` (velocities, steps) in place."""
         ctx = self._ctx(batch)
         self._alternate(lambda: [p.project(ctx, u, pos) for p in self.proj], u)
 
-    def adjust_positions(self, batch, x_old, x_new):
-        """Move ``x_new`` back onto the constraints (in place), from ``x_old``."""
-        ctx = self._ctx(batch)
+    def adjust_positions(self, batch, x_old, x_new, cell=None):
+        """Move ``x_new`` back onto the constraints (in place), from ``x_old``; ``cell`` as in :meth:`forces`."""
+        ctx = self._ctx(batch, cell)
         if not self.proj:
             return
         delta = x_new - x_old  # alternate on the displacement (its scale sets the tolerance)
@@ -182,6 +269,15 @@ class BatchConstraints:
 
         self._alternate(apply, delta, floor=1.0)
         x_new.copy_(x_old + delta)
+
+    def axes_invariant(self, e, mask):
+        """Per system ``(S,)`` bool: whether the symmetry operations of :class:`FixSymmetry` map each selected cell axis
+        (``mask``, rows of the unit vectors ``e`` ``(S, 3, 3)``) onto a selected one; all true without symmetry."""
+        ok = torch.ones(e.shape[0], dtype=torch.bool, device=e.device)
+        for p in self.packed:
+            if hasattr(p, "axes_invariant"):
+                ok &= p.axes_invariant(None, e, mask)
+        return ok
 
     def cell(self, batch, g):
         """Symmetrise a per-system cell gradient, step or deformation ``(S, 3, 3)`` (identity without
@@ -222,11 +318,12 @@ def _bond_tree(bound, offsets, device, internal=()):
                 adj.setdefault(b, []).append(a)
     if not adj:
         return None
-    seen, levels = set(), []
+    seen, levels, root_of = set(), [], {}
     for root in sorted(adj):
         if root in seen:
             continue
         seen.add(root)
+        root_of[root] = root
         frontier, depth = [root], 0
         while frontier:
             nxt = []
@@ -234,6 +331,7 @@ def _bond_tree(bound, offsets, device, internal=()):
                 for c in adj[p]:
                     if c not in seen:
                         seen.add(c)
+                        root_of[c] = root
                         nxt.append((c, p))
             if nxt:
                 if len(levels) <= depth:
@@ -243,7 +341,8 @@ def _bond_tree(bound, offsets, device, internal=()):
             frontier = [c for c, _ in nxt]
             depth += 1
     t = lambda v: torch.as_tensor(v, dtype=torch.int64, device=device)  # noqa: E731
-    return t(sorted(seen)), [(t(c), t(p)) for c, p in levels]
+    atoms = sorted(seen)
+    return t(atoms), [(t(c), t(p)) for c, p in levels], t([root_of[a] for a in atoms])
 
 
 # ---------------------------------------------------------------- the constraints argument
@@ -300,7 +399,7 @@ def bind_all(per_struct, structures, driver, variable_cell=False):
                 raise NotImplementedError(f"{type(c).__name__} is implemented for relax only, not md")
             if driver == "relax" and not c.in_relax:
                 raise NotImplementedError(f"{type(c).__name__} is implemented for md only, not relax")
-            if variable_cell and not c.variable_cell:
+            if variable_cell and not c.variable_cell:  # (every class can: #514; kept for future ones)
                 raise NotImplementedError(f"{type(c).__name__} with a variable cell is not implemented; use "
                                           "cell=NoCell() (structure {i})".replace("{i}", str(i)))
             try:

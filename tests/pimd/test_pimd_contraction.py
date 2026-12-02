@@ -120,6 +120,44 @@ def test_contraction_to_all_beads_reproduces_the_full_model():
     assert out[0].config["contraction"]["beads"] == 8
 
 
+def test_equilibrium_report_pairs_walkers_for_uncertainty():
+    from examples.pimd.dispersion_contraction import paired_comparisons
+
+    def sample(value, **identity):
+        return dict(potential_meV_per_molecule=value, kinetic_cv_meV_per_molecule=2 * value,
+                    rdf={"OO": [0.0, value]}, **identity)
+
+    runs = dict(full=dict(ms_per_step=6, samples=[sample(10), sample(30)]),
+                four=dict(ms_per_step=2, samples=[sample(35, walker=1), sample(11, walker=0)]))
+    result = paired_comparisons(runs)["four"]
+    assert result["speedup"] == 3
+    assert result["potential_meV_per_molecule"] == dict(mean=3.0, sem=pytest.approx(2.0))
+    np.testing.assert_allclose(result["rdf"]["OO"]["sem"], [0., 2.])
+    runs["four"]["samples"].pop()
+    with pytest.raises(ValueError, match="same walkers"):
+        paired_comparisons(runs)
+    runs["full"]["samples"].pop(0)
+    runs["full"]["samples"][0]["walker"] = 1
+    assert paired_comparisons(runs)["four"]["kinetic_cv_meV_per_molecule"] == dict(mean=10.0, sem=None)
+
+
+def test_fixed_path_screen_matches_analytic_centroid_contraction():
+    from examples.pimd.dispersion_contraction import screen_path
+
+    base, full = HarmonicTrap(K1), HarmonicTrap(K1 + K2)
+    run, = pimd(_hydrogens(1, 2), base, beads=4, steps=3, init="free", structure_ids=[17])
+    record = screen_path(run, base, full, [1, 4], molecules=2)
+    d = run.beads - run.beads.mean(axis=0)
+    # Both changes are -k2/2 times the discarded mean squared displacement, per molecule.
+    expected = -0.5 * K2 * np.square(d).sum(axis=(1, 2)).mean() * 1000 / 2
+    results = record["contracted_minus_full"]
+    assert results["1"]["potential_meV_per_molecule"] == pytest.approx(expected)
+    assert results["1"]["kinetic_cv_meV_per_molecule"] == pytest.approx(expected)
+    assert results["1"]["force_component_rms_eV_per_A"] == pytest.approx(K2 * np.sqrt(np.square(d).mean()))
+    np.testing.assert_allclose(list(results["4"].values()), 0., atol=1e-12)
+    assert record["walker"] == 17 and record["rms_bead_spread_A"] > 0
+
+
 @pytest.mark.parametrize("P2", [1, 2, 3])
 def test_contracted_run_conserves_its_hamiltonian(P2):
     """Without a thermostat ``H_P`` (the log's ``conserved``, with the contracted potential) drifts no more than in

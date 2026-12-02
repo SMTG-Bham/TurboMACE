@@ -127,3 +127,28 @@ performance qualification.
 
 References: [AMD HIPRTC programming guide](https://rocm.docs.amd.com/projects/HIP/en/docs-6.3.0/how-to/hip_rtc.html),
 [Linux loader information](https://www.man7.org/linux/man-pages/man3/dlinfo.3.html).
+
+## PIMD bead-force qualification
+
+Run the host-batch check on an AMD GPU with a local H/O model and a new output directory.
+
+```sh
+python scripts/hip/qualify_pimd.py --model MACE-OFF23_small.tmace --device hip:0 --output hip-pimd
+```
+
+CPU PIMD samples two short four-bead trajectories, one isolated and one periodic.
+It repeats the run from a midpoint checkpoint and requires identical bead paths,
+momenta, logs and per-atom kinetic energies. Use `--device cpu` to run this
+reference check on a machine without an AMD GPU.
+The runner checks each native HIP energy and force against the same bead evaluated
+alone in CPU fp64. It also compares mean potential, centroid force and per-atom
+centroid-virial kinetic energy with the CPU trajectory. It reverses bead and walker
+order under a one-structure batch limit and checks identical repeated full batches
+in fp64 and fp32. The JSON records errors, wall time, completed bead-atom force
+evaluations per second and peak engine-owned device memory. Timing includes the
+host neighbor build and transfers in both directions.
+
+Resident HIP PIMD dynamics, restart, normal modes, thermostats, bias and socket
+execution still require separate qualification. The public HIP PIMD guard remains
+in place pending GPU neighbor lists and the molecular-dynamics driver.
+[#269](https://github.com/SMTG-Bham/TurboMACE/issues/269)

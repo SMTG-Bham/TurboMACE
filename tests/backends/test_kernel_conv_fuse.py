@@ -9,6 +9,7 @@ with TM_CONV_FUSE_PART=0 such a graph falls back to the separate sender pass as 
 """
 
 
+import os
 import shutil
 import subprocess
 
@@ -497,7 +498,7 @@ def test_cpu_conv_recv_block_kernels_native(tmp_path, precision, isa):
     store) against a long-double reference, for channel counts with whole vectors, an odd vector and a scalar
     tail: the model tests above reach only the shapes of their own instructions. Compiled with the flags of each
     ISA build; a build this CPU or compiler does not support is skipped."""
-    compiler = shutil.which("c++")
+    compiler = shutil.which(os.environ.get("CXX", "c++"))
     if compiler is None:
         pytest.skip("a C++ compiler is required")
     if isa != "base":
@@ -529,7 +530,7 @@ def test_cpu_conv_fwd_blocks_bit_identical(tmp_path, recv_programs, precision):
     energies, forces and virials are bit-identical. The ISA module of the process, four threads; l = 2 hidden
     features (output components with 4 and 5 pairs), max_ell=4 (a hub with 9 pairs, split), channel counts with a
     scalar tail, materialised weights and the exact radial path."""
-    env = {"OMP_NUM_THREADS": "4"}
+    env = {"OMP_NUM_THREADS": "4", "TM_CONV_TILE": "1"}  # the order-keeping kernels (the v3/v4 default is 2, #506)
     ref = _run_recv(tmp_path, recv_programs, precision, dict(env, TM_CONV_FWD="0"))
     got = _run_recv(tmp_path, recv_programs, precision, env)
     assert ref.keys() == got.keys()
@@ -544,7 +545,7 @@ def test_cpu_conv_fwd_block_kernels_native(tmp_path, precision, isa):
     accumulator row) bit for bit against the previous forward loops and to rounding against a long-double
     reference, for channel counts with whole vectors, an odd vector and a scalar tail. Compiled with the flags of
     each ISA build; a build this CPU or compiler does not support is skipped."""
-    compiler = shutil.which("c++")
+    compiler = shutil.which(os.environ.get("CXX", "c++"))
     if compiler is None:
         pytest.skip("a C++ compiler is required")
     if isa != "base":
@@ -574,7 +575,7 @@ def test_cpu_sph_parity_native(tmp_path, isa):
     """#289: the engine's harmonics of the exactly negated unit vector are (-1)^l times the edge's, bit for bit, and
     a CG-weighted sum of them (pair_T) is 0 - T, in float64 and float32, compiled with the flags of each ISA build
     (v3/v4: FMA contraction). Random directions, axis-aligned ones (zero components) and tiny components."""
-    compiler = shutil.which("c++")
+    compiler = shutil.which(os.environ.get("CXX", "c++"))
     if compiler is None:
         pytest.skip("a C++ compiler is required")
     if isa != "base":
@@ -676,12 +677,39 @@ def test_cpu_fused_sender_skin_pair_dependent(tmp_path, precision):
 # thinned one with a duplicated edge, moved atoms). residual, three_layers, agnesi_zbl (per-pair grids), hidden_l2_c16
 # (l = 2 features: the run-time pattern kernels): spline rows read by the kernel; att: materialised weights in place;
 # exact: blocked exact rows copied into the tile's scratch; hidden_l2 (8 channels: tiled in fp64, not a multiple of two
-# fp32 vectors), c12 (never two whole vectors) and lmax4 (an l = 4 output block): the per-edge path.
+# fp32 vectors), c12 (never two whole vectors) and lmax4 (an l = 4 output block): the per-edge path. c32: whole chunks of
+# two 64-byte vectors in fp32 too (#505; in fp64 also hidden_l2_c16, while hidden_l2 keeps 32-byte vectors there).
 TILE_CASES = [c for c in RECV_CASES if c[0] in ("residual", "hidden_l2", "att", "c12", "lmax4", "exact")] + [
-    ("hidden_l2_c16", dict(hidden="16x0e+16x1o+16x2e", max_ell=2), {})] + [
+    ("hidden_l2_c16", dict(hidden="16x0e+16x1o+16x2e", max_ell=2), {}),
+    ("c32", dict(hidden="32x0e+32x1o"), {})] + [
     (name, dict(VARIANTS[name]), {}) for name in ("three_layers", "agnesi_zbl")]
+
+
+def _module_of(isa):
+    """The CPU module ``TM_ISA=isa`` runs on this CPU (an unsupported one falls back to base)."""
+    try:
+        with open("/proc/cpuinfo") as f:
+            flags = set(next(line for line in f if line.startswith("flags")).split())
+    except (OSError, StopIteration):
+        return "base"
+    supported = [m for m in ("v4", "v3") if ISA_CPU[m] <= flags and (m != "v4" or ISA_CPU["v3"] <= flags)]
+    if isa == "auto":
+        return supported[0] if supported else "base"
+    return isa if isa == "base" or isa in supported else "base"
+
+
+def _avx512():
+    """The CPU runs the v4 module (the default "auto" module is then v4)."""
+    try:
+        with open("/proc/cpuinfo") as f:
+            flags = set(next(line for line in f if line.startswith("flags")).split())
+    except (OSError, StopIteration):
+        return False
+    return {"avx512f", "avx512bw", "avx512dq", "avx512vl"} <= flags
+
+
 TILE_SWITCHES = ("TM_CONV_TILE", "TM_CONV_TILE_EDGES", "TM_CONV_FWD", "TM_CONV_SIMD", "TM_SPLINE_PACK", "TM_REX_BLOCK",
-                 "TM_CONV_SKIP", "TM_DEBUG")
+                 "TM_CONV_SKIP", "TM_DEBUG", "TM_CONV_TILE_ZMM")
 
 
 @pytest.fixture(scope="module")
@@ -714,8 +742,8 @@ def _run_tile(tmp_path, cases, precision, env_extra):
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_cpu_conv_tile_bit_identical(tmp_path, tile_programs, precision, isa):
     """TM_CONV_TILE (#316): the edge-tiled forward kernel with the per-edge path's sums (TM_CONV_TILE=1) gives energy,
-    forces, virial and per-atom energies byte for byte equal to the per-edge path (TM_CONV_TILE=0), and so does the
-    build's default.
+    forces, virial and per-atom energies byte for byte equal to the per-edge path (TM_CONV_TILE=0). The build's default
+    is that kernel in the base module and TM_CONV_TILE=2 in the v3 and v4 modules (#506), byte for byte.
     - Each ISA module (an unsupported one falls back to base; =1 forces the kernel in base, whose fp64 default is off),
       both precisions, 1, 4 and 16 threads, on a domain halo, a periodic list, a thinned list and moved atoms.
     - Spline rows read by the kernel (fp64 packed table, fp32 table), materialised attention weights in place, blocked
@@ -725,6 +753,7 @@ def test_cpu_conv_tile_bit_identical(tmp_path, tile_programs, precision, isa):
       every edge evaluated (TM_CONV_SKIP=0), each against TM_CONV_TILE=0 under the same switch.
     - The cases that keep the per-edge path (l = 4 output blocks, channel counts that are not two whole vectors) say so
       under TM_DEBUG, and the tiled paths ran.
+    - v4 module: the kernel on 64-byte vectors (TM_CONV_TILE_ZMM=1, #505) and on 32-byte vectors give the same bytes.
     - TM_CONV_TILE=2 (one term at a time) agrees to rounding."""
     run = lambda **kw: _run_tile(tmp_path, tile_programs, precision, dict(kw, TM_ISA=isa, TM_DEBUG="1"))  # noqa: E731
     same = lambda a, b: a.dtype == b.dtype and a.tobytes() == b.tobytes()  # noqa: E731
@@ -744,7 +773,10 @@ def test_cpu_conv_tile_bit_identical(tmp_path, tile_programs, precision, isa):
                      "per-edge path: channels not a multiple of two vectors"):
             assert path in log, (path, log)
         default, _ = run(OMP_NUM_THREADS=threads)
-        check(default, ref, f"default t{threads}")
+        if _module_of(isa) == "base":
+            check(default, ref, f"default t{threads}")
+        else:  # one term at a time by default (#506)
+            check(default, run(OMP_NUM_THREADS=threads, TM_CONV_TILE="2")[0], f"default t{threads}")
     extras = [dict(TM_CONV_TILE_EDGES="3"), dict(TM_REX_BLOCK="0"), dict(TM_CONV_SKIP="0")]
     if precision == "fp64":
         extras.append(dict(TM_SPLINE_PACK="0"))
@@ -755,6 +787,13 @@ def test_cpu_conv_tile_bit_identical(tmp_path, tile_programs, precision, isa):
         if "TM_CONV_TILE_EDGES" not in extra:  # every weight source through scratch or in place
             assert "tiled" in log, (extra, log)
     ref, _ = run(OMP_NUM_THREADS="4", TM_CONV_TILE="0")
+    if isa == "auto":  # 64-byte vectors in the v4 module (#505; elsewhere the switch is ignored): the same bytes
+        for zmm in ("0", "1"):
+            got, log = run(OMP_NUM_THREADS="4", TM_CONV_TILE="1", TM_CONV_TILE_ZMM=zmm)
+            check(got, ref, f"TM_CONV_TILE_ZMM={zmm}")
+            assert "tiled, spline rows in the kernel" in log, (zmm, log)
+            # c32 (and in fp64 hidden_l2_c16) fill whole 64-byte chunks; a CPU without AVX-512 runs another module
+            assert ("(64-byte vectors)" in log) == (zmm == "1" and _avx512()), (zmm, log)
     fused, log = run(OMP_NUM_THREADS="4", TM_CONV_TILE="2")
     assert "tiled, spline rows in the kernel" in log, log
     _close(fused, ref, precision)

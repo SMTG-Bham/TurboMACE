@@ -16,12 +16,14 @@ flowchart LR
 ```
 
 **Computing:** {doc}`compute` covers loading a model and evaluating structures; {doc}`interfaces`
-and {doc}`lammps` cover using TurboMACE from other software.
+and {doc}`lammps` cover using TurboMACE from other software. {doc}`training` gives second derivatives and weight
+gradients (training and fine-tuning) through a slower pure-torch path.
 
 **Simulating:** {doc}`relax` and {doc}`md` are TurboMACE's own batched drivers. They
 run many structures at once on one device, without ASE or torch-sim in the loop.
 {doc}`constraints` and {doc}`dispersion` work with all of them; {doc}`polar` covers models with long-range
-electrostatics (MACE-POLAR). {doc}`pimd` adds nuclear quantum effects with batched path-integral MD.
+electrostatics (MACE-POLAR) and {doc}`maceles` those with a latent Ewald term (MACELES, on the CPU and CUDA
+engines). {doc}`pimd` adds nuclear quantum effects with batched path-integral MD.
 
 **Vibrational analysis:** {doc}`vibrations` batches molecular and periodic displacement forces through
 TurboMACE, uses ASE for the analysis, and passes the results to ASE thermochemistry.
@@ -34,17 +36,26 @@ splits one very large structure across GPUs; {doc}`hpc` shows Slurm job scripts;
 
 compute
 interfaces
+training
 lammps
 relax
 md
 pimd
+crystal-free-energy
+pimd-coarse-graining
+piglet
+suzuki-chin
+quantum-thermal-bath
 vibrations
 constraints
 dispersion
 polar
+macefield
+maceles
 multi-gpu
 large-systems
 hpc
 gaudi
 export
+hip-runtime-preparation
 ```

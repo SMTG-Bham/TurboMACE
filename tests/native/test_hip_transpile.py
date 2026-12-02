@@ -270,7 +270,7 @@ def test_opt_in_runtime_add_keeps_generic_backward_and_fallback(tmp_path, transl
     assert "std::make_shared<hip_detail::rtc::AddContext>(E.device)" in add
     forward, backward = add.split("  void backward(")
     assert "rtc_add->launch(E.gv.N" in forward and "k_add<<<" in forward
-    assert "rtc_add->launch" not in backward and "k_axpy<<<" in backward
+    assert "rtc_add->launch" not in backward and "k_axpy_ow<<<" in backward
     assert "rtc_add_launches" in (tmp_path / "hip_engine.hip").read_text()
 
 
@@ -306,7 +306,8 @@ def test_experimental_graph_drop_inside_callback_defers_helper_destruction(tmp_p
     source.write_text('#include <memory>\n#define main graph_native_test_main\n'
                       f'#include "{ROOT / "tests/native/hip_graph_test.cpp"}"\n#undef main\n'
                       'namespace hip_detail=turbomace::hip_detail;\n'
-                      'struct Engine { bool poisoned=false, hip_graph_drop_deferred=false;\n'
+                      'struct Engine { enum { kFaultNone = 0, kFaultContext = 1 }; int fault = kFaultNone;\n'
+                      'bool hip_graph_drop_deferred=false;\n'
                       'std::unique_ptr<GraphReplay> hip_replay;\n' + invalidate + '\n};\n'
                       'int main() { hip_test::current_device=0; hipStream_t user=nullptr;\n'
                       'assert(hipStreamCreateWithFlags(&user,hipStreamNonBlocking)==hipSuccess);\n'
@@ -325,7 +326,7 @@ def test_experimental_graph_drop_inside_callback_defers_helper_destruction(tmp_p
                       'assert(E.hip_replay->run(key,user,stable)==Result::Captured);\n'
                       'hip_test::inject("hipStreamSynchronize"); bool failed=false;\n'
                       'try { E.hip_graph_invalidate(true); } catch(const RuntimeError&) { failed=true; }\n'
-                      'assert(failed && E.poisoned && E.hip_replay && graph_test::exec_count==1);\n'
+                      'assert(failed && E.fault == Engine::kFaultContext && E.hip_replay && graph_test::exec_count==1);\n'
                       'E.hip_replay.reset(); assert(graph_test::exec_count==0);\n'
                       'assert(hipStreamDestroy(user)==hipSuccess); }\n')
     compiler = shutil.which(os.environ.get("CXX", "c++"))

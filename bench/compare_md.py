@@ -35,6 +35,7 @@ import os
 import sys
 import time
 
+from bench.compare_common import warmup_ase, warmup_torchsim
 from bench.md_common import ase_dynamics, torchsim_md_options, turbomace_ensemble
 
 TOOLS = ("turbomace", "torchsim", "ase")
@@ -89,7 +90,7 @@ def run_turbomace(structures, tm, ensemble, budget, args):
     _sync(tm)
     wall = time.perf_counter() - t
     sizes = [len(a) for a in structures]
-    row = {"wall_s": round(wall, 2), "atom_steps_per_s": round(st.atom_steps / wall),
+    row = {"wall_s": wall, "atom_steps_per_s": round(st.atom_steps / wall),
            "ms_per_step": round(1e3 * wall / max(args.steps, 1), 3),
            "syncs_per_step": round(st.host_syncs / max(st.steps, 1), 3), "rebuilds": st.rebuilds,
            "batches": st.batches, "max_atoms": st.max_atoms, "failed": int(sum(r.failed for r in res))}
@@ -115,12 +116,14 @@ def run_torchsim(structures, tm, ensemble, args):
     from turbomace.torchsim import TorchSimModel
 
     kw = torchsim_md_options(ensemble, args.timestep, args.friction, args.tau)
+    model = TorchSimModel(tm)
+    warmup_torchsim(model, structures)
     t = time.perf_counter()
-    state = ts.integrate(structures, TorchSimModel(tm), n_steps=args.steps, temperature=args.temperature,
+    state = ts.integrate(structures, model, n_steps=args.steps, temperature=args.temperature,
                          autobatcher=args.device == "gpu", **kw)
     _sync(tm)
     wall = time.perf_counter() - t
-    row = {"wall_s": round(wall, 2), "atom_steps_per_s": round(sum(len(a) for a in structures) * args.steps / wall),
+    row = {"wall_s": wall, "atom_steps_per_s": round(sum(len(a) for a in structures) * args.steps / wall),
            "ms_per_step": round(1e3 * wall / max(args.steps, 1), 3)}
     atoms = state.to_atoms()
     row["epot_mean"], row["epot_sem"] = final_epot(state.energy.detach().cpu().numpy(), [len(a) for a in atoms])
@@ -134,6 +137,7 @@ def run_ase(structures, tm, ensemble, args):
 
     calc = TurboMACECalculator(tm)
     energies = []
+    warmup_ase(calc, structures)
     t = time.perf_counter()
     for i, a in enumerate(structures):
         b = a.copy()
@@ -146,7 +150,7 @@ def run_ase(structures, tm, ensemble, args):
         dyn.run(args.steps)
         energies.append(b.get_potential_energy())
     wall = time.perf_counter() - t
-    row = {"wall_s": round(wall, 2), "atom_steps_per_s": round(sum(len(a) for a in structures) * args.steps / wall),
+    row = {"wall_s": wall, "atom_steps_per_s": round(sum(len(a) for a in structures) * args.steps / wall),
            "ms_per_step": round(1e3 * wall / max(args.steps, 1), 3)}
     row["epot_mean"], row["epot_sem"] = final_epot(energies, [len(a) for a in structures])
     return row
@@ -235,7 +239,8 @@ def main(argv=None):
 
     from turbomace.md import MD
 
-    MD(tm, ensemble=turbomace_ensemble("nve")).run(structures, steps=3)  # warm-up: spline tables for every element, kernels
+    if "turbomace" in tools:
+        MD(tm, ensemble=turbomace_ensemble("nve")).run(structures, steps=3)  # warm spline tables and kernels
     for ensemble in args.ensembles.split(","):
         base = {"ensemble": ensemble}
         if "turbomace" in tools:

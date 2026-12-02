@@ -26,4 +26,4 @@ export MPLCONFIGDIR="$XDG_CACHE_HOME/matplotlib"
 mkdir -p "$MPLCONFIGDIR"
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
 export TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1
-srun -n 1 python scripts/hip/validate.py --output "build/hip-validation/${SLURM_JOB_ID}"
+srun -n 1 python scripts/hip/validate.py --expected-gfx gfx90a --output "build/hip-validation/${SLURM_JOB_ID}"

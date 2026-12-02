@@ -1,5 +1,5 @@
 # Conda development builds
-MI210 validation scope and measured costs: [integrated qualification report](../bench/baselines/hip-resident-tiling-dispersion-2026-11/REPORT.md).
+MI210 validation scope and measured costs: [integrated qualification report](https://github.com/SMTG-Bham/TurboMACE-data-store/blob/main/bench/baselines/hip-resident-tiling-dispersion-2026-11/REPORT.md).
 
 
 The isolated HIP receiver-tiling candidate (#214/#228/#230) is generated from the existing canonical CUDA sources with conservative HIP-only policy defaults and an exception-safe exact-upload publication adaptation. Offline gfx90a SDK 7.16 compilation does not qualify ARCHER ROCm 6.3 execution. Independent host/native fault tests and the MI210 host-array matrix pass; resident-stream safety has separate cached untiled evidence.
@@ -92,6 +92,8 @@ benchmark reports and dependency snapshots when comparing revisions.
 
 ## CUDA development
 
+The [Intel GPU feasibility inventory](INTEL_GPU.md) indexes CUDA constructs in the engine and dispersion sources and identifies reusable parts of the HIP port.
+
 The CPU setup needs no GPU. A CUDA build additionally needs a working NVIDIA
 driver, CUDA development toolkit (including `nvcc`, cuBLAS and NVRTC), and a host
 compiler supported by that toolkit. PyTorch wheels include runtime libraries, not
@@ -182,9 +184,9 @@ and device information and exposes `HipEngine`/`HipEngineF32`. Host `compute`,
 Cartesian `compute_graph`, CPU-tensor staging and default ASE evaluation are
 implemented. The synthetic-model numerical suite passed on ARCHER2 MI210
 (`gfx90a`, wave64, ROCm 6.3.4) on 11 November 2026. Radeon/wave32 execution remains unqualified.
-The [controlled MI210 host-workflow comparison](../bench/baselines/hip-host-workflows-2026-11/REPORT.md)
+The [controlled MI210 host-workflow comparison](https://github.com/SMTG-Bham/TurboMACE-data-store/blob/main/bench/baselines/hip-host-workflows-2026-11/REPORT.md)
 passes its 124-case 3% timing gate.
-The [trained-model investigation](../archive/reports/hip-foundation-2026-11.md) passes the selected
+The [trained-model investigation](https://github.com/SMTG-Bham/TurboMACE-data-store/blob/main/archive/reports/hip-foundation-2026-11.md) passes the selected
 OFF23-small cases but leaves MP-0/OMAT spline and fp32 failures open. Its offline runner requires a trusted
 checkpoint, verified SHA256, native HIP hardware and the float64 MACE oracle; it never accepts skipped prerequisites.
 
@@ -229,7 +231,7 @@ reports the selected mode. Host-wrapper setters and getters restore the caller's
 HIP device, and workspace release refreshes cached automatic decisions. The generic
 port retains canonical backward-read declarations and pure replay scheduling; density
 forward fusion is disabled during replay. The
-[MI210 checkpoint report](../bench/baselines/hip-checkpoint-2026-11/REPORT.md) passes native24,
+[MI210 checkpoint report](https://github.com/SMTG-Bham/TurboMACE-data-store/blob/main/bench/baselines/hip-checkpoint-2026-11/REPORT.md) passes native24,
 default warm124, pressure4 and profile8 checks; enabled replay cost and arena/total-owned savings
 are explicit. Pressure recovery is qualified for typed allocation failures with calibrated bounds
 and a 512 MiB runtime reserve, not an HSA process abort at near-zero free memory.
@@ -263,7 +265,7 @@ changes can alter coefficient rounding; require thread determinism within each b
 and the unchanged numerical oracle gates, while recording cross-compiler differences.
 See [ROCm CMake guidance](https://rocm.docs.amd.com/en/docs-6.4.1/conceptual/cmake-packages.html).
 
-The [integrated MI210 report](../bench/baselines/hip-host-tables-2026-11/REPORT.md) records native54,
+The [integrated MI210 report](https://github.com/SMTG-Bham/TurboMACE-data-store/blob/main/bench/baselines/hip-host-tables-2026-11/REPORT.md) records native54,
 cold108/table36/profile36 passes and a fresh 124-case warm 3% gate. Cold first-call medians improve
 0.921–94.244%; the worst measured host-RSS increase is 11.687% (+286.234 MiB), paired with an 11.09x
 first-call improvement. Accepted workers preload the actual Torch-bundled GNU libgomp process-locally;
@@ -326,7 +328,7 @@ force/stress finite differences, deterministic repeats/workspace release and
 empty/invalid graphs. The environment used ROCm 6.3.4 (HIP compile/runtime
 60342134), direct GCC 14 `g++`, CMake 4.4.4, nanobind 3.1.0, Python 3.11.7,
 PyTorch 2.9.1+rocm6.3 and mace-torch 0.3.16. Radeon/wave32 execution remains unqualified.
-The later [controlled host-workflow comparison](../bench/baselines/hip-host-workflows-2026-11/REPORT.md)
+The later [controlled host-workflow comparison](https://github.com/SMTG-Bham/TurboMACE-data-store/blob/main/bench/baselines/hip-host-workflows-2026-11/REPORT.md)
 passes its 124-case MI210 timing gate.
 
 Use the direct GNU compiler and explicit CPU LibSci paths below. With GPU modules
@@ -442,12 +444,15 @@ checksum, installs that wheel in the pinned ROCm container, verifies the device 
 the numerical matrix. Pull requests use the hosted compile job. Hardware qualification requires
 the `hip-mi210-results` artifact from a completed MI210 job. A local cross-build found a missing
 `node_columns` symbol at import and verified the fix. The
-[local build record](../bench/baselines/hip-rocm634-compile-2026-11-20/build.json) includes both
+[local build record](https://github.com/SMTG-Bham/TurboMACE-data-store/blob/main/bench/baselines/hip-rocm634-compile-2026-11-20/build.json) includes both
 precisions' code-object targets and the wheel and runtime library hashes.
 
 The test job records results under `build/hip-validation/<job-id>`. The validator saves pytest's JUnit XML
 beside the log and records outcome counts in `environment.json`. It requires the all-variants numerical
 comparison to pass in fp32 and fp64 with both exact and spline radial evaluation. Skips for optional capabilities,
 such as a second GPU, remain visible in the report.
+Reusing an output directory starts a new attempt and clears its previous pytest log and XML. The JSON records
+`running` before preflight and ends in `passed` or `failed`, including when a required runtime, device or oracle
+is missing. Concurrent jobs need separate output directories.
 It uses a shared development allocation; timing acceptance requires a separate
 exclusive idle allocation and the same-hardware 3% gate after numerical success.

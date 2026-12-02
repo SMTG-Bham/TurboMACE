@@ -53,26 +53,44 @@ class CRescale(Barostat):
         Barostat time constant in fs (default 1000).
     anisotropic : bool
         Fluctuate the full cell instead of only the volume (default ``False``).
+    molecular : bool
+        Scale the rigid molecules (clusters held by ``FixBondLengths`` or ``FixInternals``) by their centres of
+        mass instead of every atom (default ``False``): the atoms of a molecule move rigidly with its centre, only
+        its centre-of-mass velocity is rescaled, and the pressure is the molecular one (the virial of the molecules'
+        forces and the kinetic energy of their centres of mass, no bond-constraint virial). Needs bond constraints
+        (``ValueError`` otherwise); not with ``domains=``, fixed atoms, lines, planes or ``FixCom``, or
+        ``FixSymmetry``.
     """
 
     stages = (Stage.POST_STEP,)
     mps_state = True
     params = ("pressure", "compressibility", "tau", "anisotropic")
 
+    @property
+    def graph_safe(self):
+        """Isotropic: pure device work, captured in the MD step graphs (#503); anisotropic takes ``torch.linalg.inv``,
+        which reads its status on the host, and molecular scaling indexes the clusters."""
+        return not self.anisotropic and not self.molecular
+
     def __init__(self, pressure: float = 0.0, compressibility: float = 0.45, tau: float = 1000.0,
-                 anisotropic: bool = False):
+                 anisotropic: bool = False, molecular: bool = False):
         self.pressure = finite("pressure", pressure)
         self.compressibility = positive("compressibility", compressibility)
         self.tau = positive("tau", tau)
         if not isinstance(anisotropic, bool):
             raise ValueError(f"anisotropic must be True or False, got {anisotropic!r}")
         self.anisotropic = anisotropic
+        self._set_molecular(molecular)
+
+    def init_state(self, st):
+        self._check_molecular(st)
+        return {}
 
     def apply(self, st, stage):
         p0, beta, tau_p = self.pressure * units.GPa, self.compressibility / units.GPa, self.tau * units.fs
         dt, f64 = st.dt, st.vel.dtype
         if self.anisotropic:
-            k_tensor = st.kinetic_tensor()
+            k_tensor = self._kinetic_tensor(st)
             if st.hash_noise:
                 r = integ.barostat_normals_aniso(st.sys_keys, st.nstep, st.seed)
             else:
@@ -80,8 +98,8 @@ class CRescale(Barostat):
             if st.constraints is not None and st.constraints.has_cell:  # FixSymmetry: noise within the group
                 r = st.constraints.cell(st, r)
             mu = integ.crescale_mu_aniso(k_tensor, st.W, st.volume, st.kt, p0, beta, tau_p, dt, r)
-            st.pos.copy_(torch.einsum("ni,nij->nj", st.pos, mu[st.system]))
-            st.vel.copy_(torch.einsum("ni,nij->nj", st.vel, torch.linalg.inv(mu)[st.system]))
+            st.pos.copy_(self._move(st, mu))
+            self._scale_velocity(st, torch.linalg.inv(mu))
             cell = st.cell @ mu
             q = integ.unrotate(cell, st.cell_ref)  # keep the box's orientation (a rigid rotation of everything)
             cell = cell @ q
@@ -89,7 +107,7 @@ class CRescale(Barostat):
                 x.copy_(torch.einsum("ni,nij->nj", x, q[st.system]))
             st.set_cell(cell, torch.linalg.det(cell).abs())
         else:
-            k = st.kinetic()
+            k = self._kinetic(st)
             tr_w = st.W.diagonal(dim1=1, dim2=2).sum(1)
             if st.hash_noise:
                 xi = integ.hashed_normals(st.sys_keys, st.nstep, integ.barostat_stream(st.seed))[:, 0]
@@ -97,8 +115,13 @@ class CRescale(Barostat):
                 xi = torch.randn((st.S,), dtype=f64, device=st.vel.device, generator=st.gen)
             deps = integ.crescale_deps(k, tr_w, st.volume, st.kt, p0, beta, tau_p, dt, xi)
             mu = torch.exp(deps / 3)
-            st.pos.mul_(mu[st.system][:, None])
-            st.vel.div_(mu[st.system][:, None])
+            if self.molecular:
+                eye = torch.eye(3, dtype=mu.dtype, device=mu.device)
+                st.pos.copy_(self._move(st, mu[:, None, None] * eye))
+                self._scale_velocity(st, (1.0 / mu)[:, None, None] * eye)
+            else:
+                st.pos.mul_(mu[st.system][:, None])
+                st.vel.div_(mu[st.system][:, None])
             st.set_cell(st.cell * mu[:, None, None], st.volume * mu ** 3)
 
 
@@ -136,6 +159,9 @@ class BerendsenBarostat(Barostat):
         Pressure coupling time constant in fs (default 1000).
     mode : str
         ``"isotropic"`` (default), ``"orthorhombic"`` or ``"anisotropic"`` (see above).
+    molecular : bool
+        Scale the rigid molecules (clusters held by ``FixBondLengths`` or ``FixInternals``) by their centres of
+        mass instead of every atom (default ``False``), with the molecular pressure (see :class:`CRescale`).
     """
 
     stages = (Stage.POST_STEP,)
@@ -143,31 +169,45 @@ class BerendsenBarostat(Barostat):
     params = ("pressure", "compressibility", "tau", "mode")
     MODES = ("isotropic", "orthorhombic", "anisotropic")
 
+    @property
+    def graph_safe(self):
+        """Isotropic: pure device work (#503); the other modes take ``torch.linalg.det``; molecular scaling indexes
+        the clusters."""
+        return self.mode == "isotropic" and not self.molecular
+
     def __init__(self, pressure: float = 0.0, compressibility: float = 0.45, tau: float = 1000.0,
-                 mode: str = "isotropic"):
+                 mode: str = "isotropic", molecular: bool = False):
         self.pressure = finite("pressure", pressure)
         self.compressibility = positive("compressibility", compressibility)
         self.tau = positive("tau", tau)
         if mode not in self.MODES:
             raise ValueError(f"mode must be one of {', '.join(map(repr, self.MODES))}, got {mode!r}")
         self.mode = mode
+        self._set_molecular(molecular)
+
+    def init_state(self, st):
+        self._check_molecular(st)
+        return {}
 
     def apply(self, st, stage):
         p0, beta, tau_p = self.pressure * units.GPa, self.compressibility / units.GPa, self.tau * units.fs
         coupling = beta * st.dt / tau_p
         if self.mode == "isotropic":
-            p = integ.pressure(st.kinetic(), st.W.diagonal(dim1=1, dim2=2).sum(1), st.volume)
+            p = integ.pressure(self._kinetic(st), st.W.diagonal(dim1=1, dim2=2).sum(1), st.volume)
             mu = (1 - coupling * (p0 - p)) ** (1.0 / 3.0)
-            st.pos.mul_(mu[st.system][:, None])
+            if self.molecular:
+                st.pos.copy_(self._move(st, mu[:, None, None] * torch.eye(3, dtype=mu.dtype, device=mu.device)))
+            else:
+                st.pos.mul_(mu[st.system][:, None])
             st.set_cell(st.cell * mu[:, None, None], st.volume * mu ** 3)
             return
         eye = torch.eye(3, dtype=st.W.dtype, device=st.W.device)
-        p = (2 * st.kinetic_tensor() - st.W) / st.volume[:, None, None]
+        p = (2 * self._kinetic_tensor(st) - st.W) / st.volume[:, None, None]
         p = 0.5 * (p + p.transpose(1, 2))
         mu = eye - (coupling / 3) * (p0 * eye - p)
         if self.mode == "orthorhombic":
             mu = torch.diag_embed(mu.diagonal(dim1=1, dim2=2))
-        st.pos.copy_(torch.einsum("ni,nij->nj", st.pos, mu[st.system]))
+        st.pos.copy_(self._move(st, mu))
         cell = st.cell @ mu
         if self.mode == "anisotropic":
             q = integ.unrotate(cell, st.cell_ref)  # keep the box's orientation (a rigid rotation of everything)
@@ -224,14 +264,25 @@ class LangevinPiston(Barostat):
         Piston friction coefficient in 1/fs (default 0.005); ``friction * timestep`` must be below 2.
     anisotropic : bool
         One piston per cell length instead of one for the volume (default ``False``).
+    molecular : bool
+        Scale the rigid molecules (clusters held by ``FixBondLengths`` or ``FixInternals``) by their centres of
+        mass instead of every atom (default ``False``): the particles of eq. 32 are the centres, ``N`` is their
+        number (three degrees of freedom each, less the removed translations) and the pressure is the molecular one
+        (see :class:`CRescale`).
     """
 
     stages = (Stage.AFTER_KICK, Stage.POST_STEP)
     params = ("pressure", "compressibility", "tau", "friction", "anisotropic")
     state_tags = {"mass": "sys", "vel": "sys"}  # piston mass Q and velocity dX/dt, (S, 1) or (S, 3) per system
 
+    @property
+    def graph_safe(self):
+        """Isotropic: pure device work, its state in the step graphs' ring (#503); anisotropic takes
+        ``torch.linalg.inv``, and molecular scaling indexes the clusters."""
+        return not self.anisotropic and not self.molecular
+
     def __init__(self, pressure: float = 0.0, compressibility: float = 0.45, tau: float = 1000.0,
-                 friction: float = 0.005, anisotropic: bool = False):
+                 friction: float = 0.005, anisotropic: bool = False, molecular: bool = False):
         self.pressure = finite("pressure", pressure)
         self.compressibility = positive("compressibility", compressibility)
         self.tau = positive("tau", tau)
@@ -239,12 +290,14 @@ class LangevinPiston(Barostat):
         if not isinstance(anisotropic, bool):
             raise ValueError(f"anisotropic must be True or False, got {anisotropic!r}")
         self.anisotropic = anisotropic
+        self._set_molecular(molecular)
 
     def _coords(self, cell, volume):
         """The piston coordinates ``X``: ``(S, 1)`` volumes or ``(S, 3)`` cell lengths."""
         return torch.linalg.vector_norm(cell, dim=2) if self.anisotropic else volume[:, None]
 
     def init_state(self, st):
+        self._check_molecular(st)
         beta = self.compressibility / units.GPa  # A^3/eV
         w2 = (2 * math.pi / (self.tau * units.fs)) ** 2
         vol = st.volume.to(st.vel.dtype)
@@ -258,7 +311,7 @@ class LangevinPiston(Barostat):
     def _force(self, st):
         """``-dU_eff/dX`` of every system at the current configuration (eV per unit of ``X``)."""
         p0 = self.pressure * units.GPa
-        nkt = (st.dof / 3.0 * st.kt)[:, None]
+        nkt = (self._dof(st) / 3.0 * st.kt)[:, None]
         if self.anisotropic:
             cell = st.cell
             g = cell @ st.W @ torch.linalg.inv(cell)  # h W h^-1: dU/dL_mu = (h W h^-1)_mu,mu / L_mu
@@ -288,6 +341,21 @@ class LangevinPiston(Barostat):
         x_new = x + dt * ud
         cs["vel"] = 2 * ud - yh  # a Y + a dt f/(2Q) + b beta~/Q; POST_STEP adds dt f(n+1)/(2Q)
         lam = x_new / x
+        if self.molecular:  # eq. 32 for the scaled centres: R' = lambda R + (c - 1) dt V, the atoms follow rigidly
+            eye = torch.eye(3, dtype=lam.dtype, device=lam.device)
+            if self.anisotropic:
+                inv = torch.linalg.inv(st.cell)
+                m = inv @ (lam[:, :, None] * st.cell)
+                mc = inv @ ((2 * lam / (1 + lam) - 1)[:, :, None] * st.cell)
+                new_cell, new_vol = lam[:, :, None] * st.cell, st.volume * lam.prod(1)
+            else:
+                lam = lam.pow(1.0 / 3.0)
+                m, mc = lam[:, :, None] * eye, (2 * lam / (1 + lam) - 1)[:, :, None] * eye
+                new_cell, new_vol = st.cell * lam[:, :, None], st.volume * lam[:, 0] ** 3
+            veff = st.centre_velocities()
+            st.pos.copy_(self._move(st, m) + dt * torch.einsum("ni,nij->nj", veff, mc[st.system]))
+            st.set_cell(new_cell, new_vol)
+            return
         if not self.anisotropic:
             lam = lam.pow(1.0 / 3.0)
             c = 2 * lam / (1 + lam)

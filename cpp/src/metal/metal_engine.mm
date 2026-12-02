@@ -18,6 +18,8 @@
 
 #include "metal_engine_impl.h"
 
+#include "../halo_schedule.hpp"
+
 namespace turbomace {
 
 namespace metal_impl {
@@ -75,8 +77,21 @@ MetalEngine::~MetalEngine() = default;
 
 std::string MetalEngine::device_name() const { return [[impl->dev name] UTF8String]; }
 
+// Subnormal parameters (subnormal.hpp, #505): as the CPU engine, every real-valued parameter subnormal in fp32 is set
+// to zero before the op is built (TM_FLUSH_SUBNORMAL=0 keeps them, with a notice); the polar ops, which run on the
+// host float64 engine, in fp64 as there.
 void MetalEngine::add_op(const std::string& kind, std::vector<int> in, int out, const Params& p) {
-  auto op = make_metal_op(kind, p);
+  Params q;
+  int64_t kept = 0;
+  bool flushed;
+  if (polar_metal_kind(kind)) {
+    flushed = flush_subnormal_params<double>(p, q, kept);
+    if (!flushed) note_subnormal_params<double>(impl->notices, impl->subnormal_params, kept);
+  } else {
+    flushed = flush_subnormal_params<float>(p, q, kept);
+    if (!flushed) note_subnormal_params<float>(impl->notices, impl->subnormal_params, kept);
+  }
+  auto op = make_metal_op(kind, flushed ? q : p);
   op->tag = kind;
   op->in = std::move(in);
   op->out = out;
@@ -102,7 +117,196 @@ void MetalEngine::set_present_elements(const std::vector<int32_t>& els) {
 }
 double MetalEngine::spline_error() const { return impl->spline_err; }
 std::vector<std::string> MetalEngine::notices() const { return impl->notices; }
-void MetalEngine::set_input(int id, const std::vector<double>& v) { impl->inputs[id] = v; }
+void MetalEngine::set_input(int id, const std::vector<double>& v, bool per_system) {
+  impl->inputs[id] = v;
+  impl->input_per_system[id] = per_system;
+}
+
+// domain decomposition (#513; the exchange is in metal_encode.mm)
+void MetalEngine::set_halo(const std::vector<int64_t>& send_off, const int32_t* send_rows,
+                           const std::vector<int64_t>& recv_off, const int32_t* recv_rows, int64_t max_cols,
+                           HaloFn callback) {
+  if (send_off.empty() || recv_off.size() != send_off.size())
+    throw std::invalid_argument("set_halo: send_off and recv_off need one prefix offset per peer plus one");
+  if (send_off[0] != 0 || recv_off[0] != 0) throw std::invalid_argument("set_halo: offsets must start at 0");
+  for (size_t p = 0; p + 1 < send_off.size(); ++p)
+    if (send_off[p + 1] < send_off[p] || recv_off[p + 1] < recv_off[p])
+      throw std::invalid_argument("set_halo: offsets must not decrease");
+  if (max_cols < 0) throw std::invalid_argument("set_halo: max_cols must be nonnegative");
+  if (!callback) throw std::invalid_argument("set_halo: no callback");
+  MHalo h;
+  h.send_off = send_off;
+  h.recv_off = recv_off;
+  h.send_user.assign(send_rows, send_rows + send_off.back());
+  h.recv_user.assign(recv_rows, recv_rows + recv_off.back());
+  h.max_cols = max_cols;
+  h.cb = std::move(callback);
+  h.on = true;
+  impl->halo = std::move(h);  // mapped_epoch -1: mapped to the internal rows at the next call
+  // a graph sorted by the previous receive rows (skip_ghosts) is rebuilt at the next call; a graph without the sort
+  // is rebuilt there too when the sort now applies (stage_graph)
+  if (impl->split_built) impl->version = -1;
+}
+// a sorted graph is rebuilt at the next call (stage_graph: skip_ghosts no longer matches split_built)
+void MetalEngine::clear_halo() { impl->halo = MHalo{}; }
+void MetalEngine::set_atom_virial_output(double* p) { impl->atom_vir = p; }
+void MetalEngine::set_atom_virial_output_device(MetalBufferRef r) { impl->atom_vir_dev = r; }
+
+void MetalEngine::release_workspace() {
+  auto& E = *impl;
+  E.flush();  // nothing submitted may still be running on the buffers below
+  E.outputs_ready = false;
+  for (auto& v : E.values) {
+    v.data.release();
+    v.grad.release();  // a view of grad_arena
+  }
+  E.grad_arena.release();
+  E.grad_arena_used = 0;
+  E.he.release();
+  E.gemm_scratch.release();
+  for (MBuf<float>* m : {&E.dvec, &E.dunit, &E.dgvec, &E.dforces, &E.dvirial}) m->release();
+  std::vector<double>().swap(E.g_vec);
+  std::vector<float>().swap(E.halo.sendbuf);
+  std::vector<float>().swap(E.halo.recvbuf);
+  // the cached MPS matrices hold the buffers just released (keyed by address); the GEMM kernels hold none
+  E.mps_matrices.clear();
+  E.mps_epoch = -1;
+  for (auto& op : E.ops) op->release_workspace();
+}
+
+std::map<std::string, int64_t> MetalEngine::memory_report() const {
+  const auto& E = *impl;
+  std::map<std::string, int64_t> m;
+  auto vb = [](const auto& v) { return int64_t(v.capacity() * sizeof(v[0])); };
+  // node_values / edge_values: the values' data (allocated per value); gradients: the one arena they share
+  m["node_values"] = 0;
+  m["edge_values"] = 0;
+  for (size_t i = 0; i < E.values.size(); ++i) {
+    const MValue& v = E.values[i];
+    const int64_t b = v.data.bytes();
+    m[v.kind == Kind::Edge ? "edge_values" : "node_values"] += b;
+    if (b) {
+      std::string producer = i == 0 ? "sph" : i == 1 ? "r" : "";
+      for (const auto& op : E.ops)
+        if (op->out == int(i)) producer = op->tag;
+      m["value " + std::to_string(i) + " " + producer] = b;
+    }
+  }
+  m["gradients"] = E.grad_arena.bytes();
+  m["values_allocated"] = m["node_values"] + m["edge_values"] + m["gradients"];
+  m["n_nodes"] = E.g.N;
+  m["n_edges"] = E.g.E;
+  const MGraph& g = E.g;
+  int64_t gb = 0;
+  for (const MBuf<int32_t>* b : {&g.species, &g.sender, &g.receiver, &g.row_ptr, &g.send_ptr, &g.send_edges,
+                                  &g.node_perm32, &g.edge_perm32, &g.sys_node_ptr, &g.sys_nodes, &g.sys_edge_ptr,
+                                  &g.sys_edges, &g.img, &g.node_sys})
+    gb += b->bytes();
+  const Graph& hg = E.hg;
+  gb += vb(hg.species) + vb(hg.system) + vb(hg.elem_ptr) + vb(hg.sender) + vb(hg.receiver) + vb(hg.row_ptr) +
+        vb(hg.send_ptr) + vb(hg.send_edges) + vb(E.node_perm) + vb(E.node_inv) + vb(E.edge_perm);
+  m["graph"] = gb;
+  m["edge_geometry"] = vb(hg.vec) + vb(hg.r) + vb(hg.unit) + vb(E.g_vec) + vb(E.owned_shifts) + E.dvec.bytes() +
+                       E.dunit.bytes() + E.dgvec.bytes();
+  m["outputs"] = E.dforces.bytes() + E.dvirial.bytes();
+  int64_t ws = E.he.bytes() + E.gemm_scratch.bytes(), tables = 0;
+  for (const auto& op : E.ops) {
+    ws += op->workspace_bytes();
+    if (const auto* r = dynamic_cast<const MRadialOp*>(op.get())) tables += r->table_bytes();
+  }
+  m["op_workspaces"] = ws;
+  m["spline_tables"] = tables;
+  int64_t inp = 0;
+  for (const auto& kv : E.inputs) inp += vb(kv.second);
+  m["inputs"] = inp;
+  m["halo"] = vb(E.halo.sendbuf) + vb(E.halo.recvbuf) + vb(E.halo.send_idx) + vb(E.halo.recv_idx) +
+              vb(E.halo.ghost_rows) + vb(E.halo.send_user) + vb(E.halo.recv_user);
+  m["mps_matrices_cached"] = int64_t(E.mps_matrices.size());
+  return m;
+}
+
+std::map<std::string, double> MetalEngine::mps_boundary_selftest() {
+  auto& E = *impl;
+  E.flush();
+  std::map<std::string, double> out;
+  // a GEMM the size of the one that failed (#508): [M x K] x [K x N] into a result buffer with a 2 GiB-aligned GPU
+  // address inside it, the 8 MiB below that address inside too
+  const int64_t M = 60000, N = 256, K = 256;
+  const size_t bytes = size_t(M * N) * sizeof(float);
+  MBuf<float> A, B, ref;
+  A.ensure(size_t(M * K));
+  B.ensure(size_t(K * N));
+  ref.ensure(size_t(M * N));
+  for (int64_t i = 0; i < M * K; ++i) A.p()[i] = float((i * 7919) % 1000) / 1000.0f;
+  for (int64_t i = 0; i < K * N; ++i) B.p()[i] = float((i * 104729) % 1000) / 1000.0f - 0.5f;
+  const uint64_t G = MetalEngineImpl::kMpsBoundary;
+  // buffers with a 2 GiB-aligned GPU address inside them, 16 MiB below it and 1 MiB above it inside too: the result
+  // of the GEMMs below, and an input of another one
+  std::vector<id<MTLBuffer>> tried;
+  auto covering = [&]() -> id<MTLBuffer> {
+    for (int t = 0; t < 4 * int(G / bytes) + 16; ++t) {
+      id<MTLBuffer> b = [g_device newBufferWithLength:bytes options:MTLResourceStorageModeShared];
+      if (!b) break;
+      const uint64_t a = [b gpuAddress], nb = (a / G + 1) * G;
+      if (nb >= a + (16u << 20) && nb + (1u << 20) <= a + bytes) return b;
+      tried.push_back(b);
+    }
+    return nil;
+  };
+  id<MTLBuffer> C = covering();
+  id<MTLBuffer> Ain = C ? covering() : nil;
+  tried.clear();
+  out["found"] = C && Ain ? 1.0 : 0.0;
+  if (!C || !Ain) return out;
+  out["boundary_row"] = double((([C gpuAddress] / G + 1) * G - [C gpuAddress]) / (N * sizeof(float)));
+  E.run_1d(E.pso("k_gemm_small"), M * N, L(M), I(N), I(K), F(1.0), F(0.0), at(A), L(K), at(B), L(N), I(0), at(ref),
+           L(N));
+  const int saved = E.gemm_guard;
+  for (int mode : {0, -1, 1}) {  // never, near a boundary (the default), always
+    memset([C contents], 0, bytes);
+    E.gemm_guard = mode;
+    E.gemm_mps(false, false, M, N, K, 1.0f, at(A), K, at(B), N, 0.0f, Slice{C, 0}, N);
+    E.flush();
+    const float* c = static_cast<const float*>([C contents]);
+    int64_t bad = 0;
+    double diff = 0, scale = 0;
+    for (int64_t i = 0; i < M * N; ++i) {
+      if (!std::isfinite(c[i])) ++bad;
+      else diff = std::max(diff, double(std::fabs(c[i] - ref.p()[i])));
+      scale = std::max(scale, double(std::fabs(ref.p()[i])));
+    }
+    const std::string tag = mode == 0 ? "off" : mode == -1 ? "auto" : "always";
+    out["nonfinite_" + tag] = double(bad);
+    out["max_rel_diff_" + tag] = diff / std::max(scale, 1e-30);
+  }
+  {  // an input that covers a boundary, the result away from it (the guard does not move inputs)
+    memcpy([Ain contents], A.p(), bytes);
+    MBuf<float> C2;
+    C2.ensure(size_t(M * N));
+    E.gemm_guard = 0;
+    E.gemm_mps(false, false, M, N, K, 1.0f, Slice{Ain, 0}, K, at(B), N, 0.0f, at(C2), N);
+    E.flush();
+    int64_t bad = 0;
+    double diff = 0, scale = 0;
+    for (int64_t i = 0; i < M * N; ++i) {
+      if (!std::isfinite(C2.p()[i])) ++bad;
+      else diff = std::max(diff, double(std::fabs(C2.p()[i] - ref.p()[i])));
+      scale = std::max(scale, double(std::fabs(ref.p()[i])));
+    }
+    out["nonfinite_input"] = double(bad);
+    out["max_rel_diff_input"] = diff / std::max(scale, 1e-30);
+  }
+  E.gemm_guard = saved;
+  E.mps_matrices.clear();  // they hold the test's buffers
+  E.mps_epoch = -1;
+  E.gemm_scratch.release();
+  return out;
+}
+int64_t MetalEngine::halo_width() const {
+  const auto& E = *impl;
+  return detail::halo_width(
+      E.ops.size(), [&](size_t i) { return halo_values(E, i); }, [&](int v) { return E.values[size_t(v)].width(); });
+}
 
 // long-range (polar) models (metal_polar.mm)
 void MetalEngine::set_system_inputs(int64_t S, const double* cells, const double* pbc, const double* charge,
@@ -143,8 +347,21 @@ void adopt_host_graph(MetalEngineImpl& E, int64_t N, int64_t Ne, int64_t S, cons
                       const int32_t* system, const int32_t* sender, const int32_t* receiver, int64_t nl_version) {
   MGraph& g = E.g;
   Graph& hg = E.hg;
-  build_graph_host(hg, E.node_perm, E.node_inv, E.edge_perm, E.n_elements, N, Ne, S, species, system, sender,
-                   receiver);
+  // with a halo (skip_ghosts): the ghosts (its receive rows) after the owned rows, by (ghost, species), as the CPU
+  // engine sorts them; only valid species and rows are keyed (the plain build reports the others)
+  bool split = skip_ghosts(E);
+  for (int64_t i = 0; split && i < N; ++i) split = species[i] >= 0 && species[i] < E.n_elements;
+  for (int32_t r : E.halo.recv_user) split = split && r >= 0 && r < N;
+  if (split) {
+    std::vector<int32_t> key(species, species + N);  // class 1: the halo's receive rows (each once)
+    for (int32_t r : E.halo.recv_user)
+      if (key[size_t(r)] < E.n_elements) key[size_t(r)] += E.n_elements;
+    build_graph_host_split(hg, E.node_perm, E.node_inv, E.edge_perm, E.n_elements, 2, N, Ne, S, key.data(), system,
+                           sender, receiver);
+  } else {
+    build_graph_host(hg, E.node_perm, E.node_inv, E.edge_perm, E.n_elements, N, Ne, S, species, system, sender,
+                     receiver);
+  }
   g.owned = false;
   g.host_edges = true;
   g.device_built = false;
@@ -157,6 +374,13 @@ void adopt_host_graph(MetalEngineImpl& E, int64_t N, int64_t Ne, int64_t S, cons
   g.send_ptr.upload(hg.send_ptr);
   g.send_edges.upload(hg.send_edges);
   adopt_nodes(E, nl_version);
+  E.split_built = split;
+  if (split) {
+    // a ghost that receives edges is outside the halo contract (receivers are owned rows): its rows are then all
+    // computed, as without the sort
+    const int64_t own = hg.elem_ptr[size_t(E.n_elements)];
+    E.owned_rows = hg.row_ptr[size_t(own)] == Ne ? own : -1;
+  }
 }
 
 // node arrays of the new graph (hg.species, hg.elem_ptr, hg.system), its version, and the elements it adds
@@ -168,7 +392,9 @@ void adopt_nodes(MetalEngineImpl& E, int64_t nl_version) {
   g.dev_ready = false;
   ++E.epoch;
   E.version = nl_version;
-  // elements present in this graph extend the prepared set (no ghost-split rows here: one range per element)
+  E.split_built = false;  // adopt_host_graph sets them for a graph it sorts by (ghost, species)
+  E.owned_rows = -1;
+  // elements present in this graph extend the prepared set (ghost-split rows: element = range mod n_elements)
   if (detail::extend_present_elements(E.present, hg.elem_ptr, E.n_elements)) E.prepared = false;
 }
 
@@ -191,7 +417,7 @@ void stage_graph(MetalEngineImpl& E, int64_t N, int64_t Ne, int64_t S, const int
     } else {
       g.owned = false;  // explicit edges replace the graph the engine owned
       const bool rebuild = nl_version < 0 || nl_version != E.version || N != g.N || Ne != g.E || S != g.S ||
-                           g.device_built;
+                           g.device_built || skip_ghosts(E) != E.split_built;
       if (rebuild) adopt_host_graph(E, N, Ne, S, species, system, sender, receiver, nl_version);
     }
     if (!E.prepared) {
@@ -262,7 +488,11 @@ void MetalEngine::compute(int64_t N, int64_t Ne, int64_t S, const double* positi
     // about 2-5 ms of a 35-300 ms step) and it gives up the float64 accumulation.
     static const bool gpu_forces = env_flag("TM_GPU_FORCES");
     // polar models: float64 forces / virial on the host (the long-range ops add to them; metal_polar.mm)
-    const bool gpu_post = (need_forces || need_virial) && gpu_forces && !E.polar && !E.sh_yzx;
+    if (E.atom_vir && E.polar)
+      fail("per-atom virials (set_atom_virial_output) are not available for polar models: the long-range strain "
+           "terms belong to no atom");
+    // per-atom virials (#513) are formed on the host from the float64 dE/dvec, as the CPU engine
+    const bool gpu_post = (need_forces || need_virial) && gpu_forces && !E.polar && !E.sh_yzx && !E.atom_vir;
     validate_geometry(E, N, Ne, positions, shifts, gpu_post);
     if (gpu_post) ensure_device_graph(E, N, Ne, S);
 
@@ -359,6 +589,13 @@ void MetalEngine::compute(int64_t N, int64_t Ne, int64_t S, const double* positi
     polar_notices(E);
     const double gpu_tail_ms = ms(t_gpu0, now());
     static const bool timing = env_flag("TM_TIMING");
+    if ((prof || timing) && E.polar) {  // GPU waits the polar ops needed (metal_polar.mm, polar_order)
+      const std::string mode = E.order_group != 1 ? "off"
+                               : E.order_fallback.empty() ? "on"
+                                                          : "on, program order kept: " + E.order_fallback;
+      fprintf(stderr, "metal polar syncs: forward %d backward %d (grouping %s)\n", E.polar_syncs[0],
+              E.polar_syncs[1], mode.c_str());
+    }
     if (timing) {
       int total = 0;
       for (auto& kv : E.dispatch_count) total += kv.second;
@@ -371,6 +608,12 @@ void MetalEngine::compute(int64_t N, int64_t Ne, int64_t S, const double* positi
       }
       E.dispatch_count.clear();
     }
+    if (timing && E.halo.on)
+      fprintf(stderr,
+              "metal halo: %d exchanges, %.2f ms (GPU waits %.2f, exchange callbacks %.2f), rows after layer 1: "
+              "%lld of %lld | ",
+              E.halo.exchanges, E.halo.exchange_ms, E.halo.wait_ms, E.halo.cb_ms,
+              (long long)(E.skip_rows >= 0 ? E.skip_rows : N), (long long)N);
     if (timing)
       fprintf(stderr, "metal timing: host-prep %.2f ms | encode %.2f ms | commit+wait %.2f ms (GPU busy %.2f ms) | ",
               ms(t_host0, t_enc0), ms(t_enc0, t_gpu0), gpu_tail_ms, E.last_gpu_ms);
@@ -378,8 +621,10 @@ void MetalEngine::compute(int64_t N, int64_t Ne, int64_t S, const double* positi
     // ------------------------------------------------ energies (float32 interactions, float64 offsets and sums)
     const float* node_e = E.values[size_t(E.E_id)].data.p();
     std::fill(energy, energy + S, 0.0);
+    const int64_t n_energy = E.skip_rows >= 0 ? E.skip_rows : N;  // skipped ghost rows carry no energy (as the CPU)
     for (int64_t j = 0; j < N; ++j) {
-      const double e = E.energy_offsets[size_t(hg.species[size_t(j)])] + double(node_e[j]);
+      const double e =
+          j < n_energy ? E.energy_offsets[size_t(hg.species[size_t(j)])] + double(node_e[j]) : 0.0;
       energy[hg.system[size_t(j)]] += e;
       if (node_energy) node_energy[E.node_perm[size_t(j)]] = e;
     }
@@ -387,6 +632,7 @@ void MetalEngine::compute(int64_t N, int64_t Ne, int64_t S, const double* positi
     if (!E.values[size_t(E.E_id)].needs_grad) {  // energy independent of positions
       if (forces) std::fill(forces, forces + 3 * N, 0.0);
       if (virial) std::fill(virial, virial + 9 * S, 0.0);
+      if (E.atom_vir) std::fill(E.atom_vir, E.atom_vir + 9 * N, 0.0);
       return;
     }
 
@@ -527,6 +773,28 @@ void MetalEngine::compute(int64_t N, int64_t Ne, int64_t S, const double* positi
       } else {
         par_for(N, atom);
       }
+    }
+    if (double* av = E.atom_vir) {  // per-atom virials (#513): half of each edge's symmetrised vec (x) dE/dvec to
+      const double* vv = hg.vec.data();  // each end, as the CPU engine (each atom's sum in a fixed order)
+      auto half = [&](double* W, int64_t e) {  // each off-diagonal pair formed once (an FMA contraction of the
+        for (int a = 0; a < 3; ++a)              // two orders would round differently): exactly symmetric
+          for (int b = a; b < 3; ++b) {
+            const double w = 0.25 * (vv[3 * e + a] * gv[3 * e + b] + vv[3 * e + b] * gv[3 * e + a]);
+            W[3 * a + b] += w;
+            if (b != a) W[3 * b + a] += w;
+          }
+      };
+      auto atom = [&](int64_t j) {
+        double W[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
+        for (int64_t e = hg.row_ptr[size_t(j)]; e < hg.row_ptr[size_t(j) + 1]; ++e) half(W, e);
+        for (int64_t q = hg.send_ptr[size_t(j)]; q < hg.send_ptr[size_t(j) + 1]; ++q) half(W, hg.send_edges[size_t(q)]);
+        const int64_t u = E.node_perm[size_t(j)];
+        for (int k = 0; k < 9; ++k) av[9 * u + k] = W[k];
+      };
+      const int64_t nch = N < 512 ? 1 : std::min<int64_t>(64, (N + 63) / 64);  // as the forces: from 512 atoms
+      par_chunks(nch, [&](int64_t c) {
+        for (int64_t j = N * c / nch; j < N * (c + 1) / nch; ++j) atom(j);
+      });
     }
     if (need_virial && virial) {
       // deterministic: fixed static chunks, partials summed in chunk order

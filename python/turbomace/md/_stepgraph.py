@@ -34,27 +34,58 @@ class StepGraph:
         self.b, self.stepper, self.K, self.r_list = b, stepper, K, r_list
         N, S = b.pos.shape[0], b.S
         z = lambda *shape, dt=_F64: torch.zeros(shape, dtype=dt, device=dev)  # noqa: E731
-        # the state a step reads and a chunk may undo (positions, velocities, forces, energy, virial) lives in one
-        # buffer, so a snapshot is one copy; the batch keeps views of it
-        nW = 9 * S if b.W is not None else 0
-        self.blob = z(9 * N + S + nW)
-        o = 0
-        views = []
-        for shape in ((N, 3), (N, 3), (N, 3), (S,)) + (((S, 3, 3),) if nW else ()):
+        # the state a step reads and a chunk may undo (positions, velocities, forces, energy, virial; with a barostat
+        # the cell and volume, #503; the components' float64 state, #503) lives in one buffer, so a snapshot is one
+        # copy; the batch keeps views of it. Components' state of other dtypes has a ring of its own.
+        # a periodic batch always gets the virial buffer: MonteCarloBarostat asks for the virial at log steps only (#503)
+        nW = 9 * S if (b.W is not None or b.any_periodic) else 0
+        self.var_cell = bool(stepper.varies_cell)
+        shapes = [(N, 3), (N, 3), (N, 3), (S,)] + ([(S, 3, 3)] if nW else [])
+        if self.var_cell:
+            shapes += [(S, 3, 3), (S,)]
+        self.state_keys = [(k, name) for k, c in enumerate(b.comps) for name in sorted(c.state_tags)]
+        f64_keys = [kn for kn in self.state_keys if b.comp_state[kn[0]][kn[1]].dtype == _F64]
+        shapes += [tuple(b.comp_state[k][name].shape) for k, name in f64_keys]
+        sizes = []
+        for shape in shapes:
             n = 1
-            for s in shape:
-                n *= s
+            for d in shape:
+                n *= d
+            sizes.append(n)
+        self.blob = z(sum(sizes))
+        views, o = [], 0
+        for shape, n in zip(shapes, sizes):
             views.append(self.blob[o:o + n].view(shape))
             o += n
         self.pos_v, self.vel_v, self.Fs, self.Es = views[:4]
-        self.Ws = views[4] if nW else None
+        i = 4
+        self.Ws = None
+        if nW:
+            self.Ws, i = views[4], 5
+        self.cell_v = self.vol_v = None
+        if self.var_cell:
+            self.cell_v, self.vol_v, i = views[i], views[i + 1], i + 2
+        self.state_v = dict(zip(f64_keys, views[i:]))
+        self.tail = 9 * N + S + nW  # the cell, volume and component state follow (the fused pre kernel's snapshot
+        # copies the blob up to here; _pre copies the rest)
+        for kn in self.state_keys:  # the other dtypes: own buffers and rings (snapshot with the blob)
+            if kn not in self.state_v:
+                t = b.comp_state[kn[0]][kn[1]]
+                self.state_v[kn] = torch.zeros_like(t)
+        self.other_keys = [kn for kn in self.state_keys if kn not in f64_keys]
+        self.other_rings = {kn: torch.zeros((K,) + tuple(self.state_v[kn].shape), dtype=self.state_v[kn].dtype,
+                                            device=dev) for kn in self.other_keys}
         self.outputs = (self.Es, self.Fs, self.Ws)  # the engine writes its results here directly (static IO)
         self.pos_v.copy_(b.pos)
         self.vel_v.copy_(b.vel)
         b.pos, b.vel = self.pos_v, self.vel_v
+        self._bind_state(b)
         self.ring = z(K, self.blob.numel())
         self.chk = z(K, 2)
         self.anchor, self.extra = z(N, 3), z()
+        if self.var_cell:  # the strain form of the skin bound (neighbors.skin_bound): the reference of the list
+            self.frac, self.cinv, self.cell0 = z(N, 3), z(S, 3, 3), z(S, 3, 3)
+            self.ref_sys = b.system
         self.nstep, self.slot = z(dt=torch.int64), z(1, dt=torch.int64)
         self.nl_version = None
         self.pre_g = self.post_g = None
@@ -120,20 +151,67 @@ class StepGraph:
             self.fused_pre = self.fused_post = False
             self.args = None
 
+    def _bind_state(self, b):
+        """Make the batch's cell, volume and component state the static buffers (copied in when the batch holds
+        others: the first chunk, or after an undo or a requeue rebound them)."""
+        if self.var_cell:
+            if b.cell is not self.cell_v:
+                self.cell_v.copy_(b.cell)
+                b.cell = self.cell_v
+            if b.volume is not self.vol_v:
+                self.vol_v.copy_(b.volume)
+                b.volume = self.vol_v
+            b.static_cell = True  # set_cell writes the volume in place
+        for (k, name), v in self.state_v.items():
+            t = b.comp_state[k][name]
+            if t is not v:
+                v.copy_(t)
+                b.comp_state[k][name] = v
+
+    def _settle_state(self, b):
+        """After a half: state a component replaced (``cstate[name] = ...``) is copied into its static buffer and the
+        buffer bound again, so the next replay reads it (captured as a copy kernel)."""
+        if self.var_cell and b.volume is not self.vol_v:
+            self.vol_v.copy_(b.volume)
+            b.volume = self.vol_v
+        for (k, name), v in self.state_v.items():
+            t = b.comp_state[k][name]
+            if t is not v:
+                v.copy_(t)
+                b.comp_state[k][name] = v
+
+    def _cell_ref(self):
+        """``anchor`` and ``extra`` of the bound at the current cell (a moving cell): the affine reference positions
+        and the strain term, the values :func:`turbomace.neighbors.skin_bound` computes (the same kernels, so the same
+        bound bit for bit)."""
+        b = self.b
+        self.anchor.copy_(torch.einsum("ni,nij->nj", self.frac, b.cell[self.ref_sys]))
+        eps = torch.linalg.matrix_norm(torch.matmul(self.cinv, b.cell - self.cell0)).amax()
+        self.extra.copy_(eps * self.r_list)
+
     # ------------------------------------------------------------------ the bodies
     def _pre(self):
         if self.fused_pre:
             b = self.b
             b.nstep = self.nstep
+            if self.blob.numel() > self.tail:
+                self.ring[:, self.tail:].index_copy_(0, self.slot, self.blob[None, self.tail:])
+            for kn in self.other_keys:
+                self.other_rings[kn].index_copy_(0, self.slot, self.state_v[kn][None])
             if self.lang is not None:
                 self.noise.normal_(0.0, 1.0, generator=b.gen)
             _core_md_pre(self.args, torch.cuda.current_stream(b.pos.device).cuda_stream)
             return
         b, i = self.b, self.slot
         self.ring.index_copy_(0, i, self.blob[None])
+        for kn in self.other_keys:
+            self.other_rings[kn].index_copy_(0, i, self.state_v[kn][None])
         probe = self.Es.sum() + self.Fs.sum()
         b.nstep = self.nstep
         self.stepper.before_forces(b)
+        self._settle_state(b)
+        if self.var_cell:  # a pre-step barostat may have moved the cell
+            self._cell_ref()
         bound = 2.0 * torch.linalg.vector_norm(b.pos - self.anchor, dim=-1).amax() + self.extra
         self.chk.index_copy_(0, i, torch.stack([bound, probe])[None])
         self.slot += 1
@@ -149,6 +227,9 @@ class StepGraph:
                           torch.cuda.current_stream(b.pos.device).cuda_stream)
             return
         self.stepper.after_forces(b)
+        self._settle_state(b)
+        if self.var_cell and self.fused_pre:  # the fused pre reads anchor and extra: those of the moved cell
+            self._cell_ref()
         self.nstep += 1
 
     # ------------------------------------------------------------------ capture
@@ -162,6 +243,8 @@ class StepGraph:
         then put the state, counters and the generator back."""
         b = self.b
         pos, vel = b.pos.clone(), b.vel.clone()
+        saved = self.blob.clone()  # cell, volume and component state too
+        others = {kn: self.state_v[kn].clone() for kn in self.other_keys}
         gst = b.gen.get_state() if b.gen is not None else None
         self.slot.zero_()
         self.nstep.fill_(1)
@@ -172,6 +255,9 @@ class StepGraph:
             self._post()
         torch.cuda.current_stream(b.pos.device).wait_stream(side)
         torch.cuda.synchronize(b.pos.device)
+        self.blob.copy_(saved)
+        for kn, t in others.items():
+            self.state_v[kn].copy_(t)
         b.pos.copy_(pos)
         b.vel.copy_(vel)
         if gst is not None:
@@ -193,15 +279,18 @@ class StepGraph:
         if b.forces is not self.Fs:
             self.Fs.copy_(b.forces)
             self.Es.copy_(b.energy)
-            if self.Ws is not None:
+            if self.Ws is not None and b.W is not None:  # (no virial between the log steps of MonteCarloBarostat)
                 self.Ws.copy_(b.W)
             b.forces, b.energy = self.Fs, self.Es
-            if self.Ws is not None:
+            if self.Ws is not None and b.W is not None:
                 b.W = self.Ws
+        self._bind_state(b)
         if b.nl is not None and b.nl["version"] != self.nl_version:
             self._set_ref(b)
             self.nl_version = b.nl["version"]
         self.ready()
+        if self.var_cell:  # after ready(): its warm-up runs the halves, whose post recomputes these from its own cell
+            self._cell_ref()
         self.slot.zero_()
         self.nstep.fill_(b.step + 1)
 
@@ -209,7 +298,14 @@ class StepGraph:
         """The skin bound's reference for the current list: ``bound = 2 max|x - anchor| + extra`` (the values
         :func:`turbomace.neighbors.skin_bound` keeps for a fixed cell)."""
         ref = b.nl["ref"]
-        if ref["mode"] == "strain":
+        if self.var_cell:  # the reference the bound of each step starts from (_cell_ref)
+            if ref["mode"] != "strain":
+                raise ValueError("a moving cell needs the strain form of the skin bound (periodic, invertible cells)")
+            self.frac.copy_(ref["frac"])
+            self.cinv.copy_(ref["cinv"])
+            self.cell0.copy_(ref["cell"])
+            self.ref_sys = ref["system"]
+        elif ref["mode"] == "strain":
             self.anchor.copy_(torch.einsum("ni,nij->nj", ref["frac"], b.cell[ref["system"]]))
             self.extra.zero_()  # the cell is the one of the reference (a fixed cell, see skin_bound): no strain term
         else:
@@ -229,9 +325,15 @@ class StepGraph:
     def restore(self, b, j):
         """The state before step ``j`` of the chunk (it was snapshotted by that step's ``pre``)."""
         self.blob.copy_(self.ring[j])
+        for kn in self.other_keys:
+            self.state_v[kn].copy_(self.other_rings[kn][j])
         b.forces, b.energy = self.Fs, self.Es
         if self.Ws is not None:
             b.W = self.Ws
+        if self.var_cell:  # the views hold the restored values: rebind, no copy
+            b.cell, b.volume = self.cell_v, self.vol_v
+        for (k, name), v in self.state_v.items():
+            b.comp_state[k][name] = v
 
 
 _FUSED_MAX_ATOMS = 1280  # one block per system in the fused pre kernel (neutral at 1080 atoms): longer systems keep the torch kernels

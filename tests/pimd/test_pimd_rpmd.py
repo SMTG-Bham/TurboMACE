@@ -192,3 +192,22 @@ def test_spectrum_of_a_cosine_has_its_line_and_area():
                 dict(times=t, correlation=c, window="gauss"), dict(times=t ** 1.01, correlation=c)):
         with pytest.raises(ValueError):
             spectrum(**bad)
+
+
+def test_anharmonic_cost_gate_against_exact_harmonic_centroid(monkeypatch):
+    """The PMFs, modified springs and internal masses all leave a harmonic centroid unchanged (#539)."""
+    from bench import pimd_adiabatic_anharmonic as gate
+
+    monkeypatch.setattr(gate, "polynomial", lambda x: 0.5 * x**2)
+    monkeypatch.setattr(gate, "gradient", lambda x: x)
+    grid = np.linspace(-10, 10, 501)
+    for weight in (1., 1/6):
+        p, force, _ = gate.centroid_reference(grid, .3, weight)
+        np.testing.assert_allclose(p, np.exp(-grid**2 / 2), atol=1e-13)
+        np.testing.assert_allclose(force, -grid, atol=1e-12)
+    rng = np.random.default_rng(43)
+    c, y, v, normal = rng.normal(size=(4, 16))
+    reference = gate.centroid_velocity(grid, -grid, c.copy(), v.copy(), steps=400, dt=.01, stride=2)
+    for omega in (3., 12.):
+        history = gate.velocities(c.copy(), y.copy(), v.copy(), normal, .3, omega, 400, .01, 2, rng)
+        np.testing.assert_allclose(history, reference, atol=1e-14)

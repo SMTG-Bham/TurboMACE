@@ -31,7 +31,43 @@ The batched drivers (`turbomace.relax`, `turbomace.md`) also need PyTorch, which
 the `export` and `torchsim` extras install. Use `pip install -e .` instead of `pip install .` if you
 want to edit the Python code.
 
-Check what was built:
+Check what was built and that it works (#556):
+
+```bash
+turbomace version          # version, source commit, build options: reads the files, does not import the extension
+turbomace doctor           # backends, devices, BLAS and OpenMP, NVRTC cache, and a parity smoke test per backend
+turbomace doctor --json    # the same as JSON, for a bug report
+```
+
+`turbomace version` prints the commit the extension was built from, whether the tracked files had uncommitted changes
+at configure time (`with uncommitted changes`; an edit made after the last CMake configure is not seen), and the build
+options (CUDA toolkit and architectures, Metal, HIP, OpenMP, dispersion, the CPU modules, the BLAS it was built
+against). It works when `import turbomace` fails, and warns when the extension files disagree with each other or with
+the Python sources (a stale build). In an editable install it reads both package directories, the source tree and
+the compiled files. `turbomace doctor` also loads the extension, in a subprocess per backend, and
+evaluates a small bundled model on each: the CPU in float64 against a stored mace-torch result, and the other backends
+and precisions against the CPU float64 result. With HIP installed, the report includes the native runtime
+version and every visible AMD device's logical index, name and gfx architecture. Doctor tests `hip:0` in
+fp64 and fp32. An accelerator build with no visible device reports a warning. A broken HIP runtime,
+failed Metal or HIP device enumeration, or a failed smoke test on a visible device gives exit status 1.
+`--no-smoke` still probes the installed runtimes and devices. The wheel installation test runs
+`turbomace doctor --require-smoke` so that missing bundled test data fails the build. Both evaluations
+of the bundled model must return a finite energy per structure and three finite force components per atom.
+`turbomace bench engine --device auto` selects Metal when a device is visible and the requested precision is fp32.
+`turbomace bench engine MODEL.tmace` times the engine on a SrTiO3
+supercell with a model you give it (`--cells 4` is 320 atoms; use MACE-OMAT-0 medium for numbers comparable with
+{doc}`../performance`); it downloads nothing. Add `--reference MODEL.model` to compare the timed outputs with
+the corresponding trusted local mace-torch checkpoint (requires the `export` and `ase` extras). The reference
+runs once on the CPU in fp64 with the same structure and model head. For a multihead file, `--head NAME`
+selects the head for both evaluators. The JSON report records the timed head. The benchmark checks the
+dimensions and finiteness of its final energy, forces and virial before reporting. The report gives the absolute energy error
+per atom, maximum force and stress component errors, and the limits for the timed precision. A failed parity
+check exits with status 1. Add `--check` to `--reference` to make the comparison opt-in: when mace-torch, torch
+or ASE cannot be imported, the benchmark prints why the check was skipped (`parity_skipped` in the JSON report) and
+exits with status 0 instead of stopping with an error. Without `--reference` and `--check` the output is unchanged.
+Use `--json` for machine-readable results.
+
+The older one-liner still works:
 
 ```bash
 python -c "import turbomace, turbomace._core as c; print(turbomace.__version__, 'CUDA:', c.has_cuda, 'Metal:', c.has_metal)"
@@ -49,10 +85,16 @@ TURBOMACE_CUDA=ON pip install . -Ccmake.define.CMAKE_CUDA_ARCHITECTURES="80;90"
 python -c "import turbomace._core as c; assert c.has_cuda"
 ```
 
+A CUDA wheel is one wheel for all supported GPUs: cubins for sm_80, 86, 89 and 90 plus compute_90 PTX
+(`CMAKE_CUDA_ARCHITECTURES="80-real;86-real;89-real;90"`). GPUs older than sm_80 are not supported:
+V100 (sm_70) and T4 (sm_75) will not run.
+
 `TURBOMACE_CUDA=ON` makes the build fail if CUDA is not found instead of silently skipping it.
 `80;90` targets A100 and H100 GPUs; without it, CMake builds for the GPU it can see. The CUDA
-backend loads `libnvrtc` and the CUDA driver library when TurboMACE is imported, so both must be
-available at run time too.
+backend loads the CUDA driver library when TurboMACE is imported, so it must be available at run time
+too. `libnvrtc`, which compiles the model-specialised kernels, is loaded when the first one is compiled
+(a copy PyTorch already loaded is reused); without it the engine runs its generic kernels, several times
+slower, and says so once (`TM_NVRTC_LIBRARY` in {doc}`../reference/configuration`).
 
 The first evaluation of a model on a GPU compiles kernels specialised for that model, which takes a
 second or two; later calls are fast. See {doc}`../faq`.
@@ -61,7 +103,8 @@ second or two; later calls are fast. See {doc}`../faq`.
 
 `TURBOMACE_HIP=ON` builds an experimental, separate `turbomace._hip` extension on Linux with an AMD
 HIP-Clang toolchain, hipBLAS and hipCUB. Set explicit `CMAKE_HIP_ARCHITECTURES` values; the build does not choose
-a GPU target automatically. The default is `OFF`, and ordinary builds do not discover or link ROCm.
+a GPU target automatically. After installation, `turbomace version --json` reads the HIP compiler, HIP package
+version and compiled gfx targets from the installed binaries, including on machines with no AMD device. The default is `OFF`, and ordinary builds do not discover or link ROCm.
 
 The experimental engine implements generic host-array inference in fp64/fp32 with spline/exact radial
 evaluation. Its synthetic-model numerical suite passed on ARCHER2 MI210 (`gfx90a`, wave64, ROCm 6.3.4)

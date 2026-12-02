@@ -60,6 +60,56 @@ VF_HD double cn_count_derivative(double cf, double rc, double r2) {
   return -cf * (1.0 - cf) * kKcn * rc / r2;
 }
 
+VF_HD double power(double base, double exponent) {
+#if defined(__CUDA_ARCH__)
+  return ::pow(base, exponent);
+#else
+  return std::pow(base, exponent);
+#endif
+}
+
+VF_HD double exponential(double value) {
+#if defined(__CUDA_ARCH__)
+  return ::exp(value);
+#else
+  return std::exp(value);
+#endif
+}
+
+// Pair terms of the dampings other than rational (#550). ``t`` is the damped term f(r) / r^n and ``g`` is
+// (1 / r) dt/dr, so that the pair energy is -c6 t and its gradient along d is -c6 g d, as for the rational form.
+//
+// Zero damping (Grimme 2010): f = 1 / (1 + 6 (r / r0)^-alpha), r0 = s_r,n R0_ab.
+VF_HD void zero_damped_term(double r, double r2, double r0, double alpha, bool eighth, double& t, double& g) {
+  const double q = 6.0 * power(r / r0, -alpha);
+  const double f = 1.0 / (1.0 + q);
+  const double r4 = r2 * r2;
+  const double rn = eighth ? r4 * r4 : r4 * r2;
+  t = f / rn;
+  g = t * ((eighth ? -8.0 : -6.0) + alpha * q * f) / r2;
+}
+
+// Modified zero damping, D3M(0) (Smith, Burns, Patkowski and Sherrill 2016): f = 1 / (1 + 6 u^-alpha) with
+// u = r / r0 + shift, r0 = s_r,n R0_ab and shift = beta R0_ab. With shift = 0 this is the zero damping.
+VF_HD void zero_modified_damped_term(double r, double r2, double r0, double shift, double alpha, bool eighth,
+                                     double& t, double& g) {
+  const double u = r / r0 + shift;
+  const double q = 6.0 * power(u, -alpha);
+  const double f = 1.0 / (1.0 + q);
+  const double r4 = r2 * r2;
+  const double rn = eighth ? r4 * r4 : r4 * r2;
+  t = f / rn;
+  g = t * ((eighth ? -8.0 : -6.0) + alpha * q * f * r / (u * r0)) / r2;
+}
+
+// DFT-D2 (Grimme 2006): f = 1 / (1 + exp(-d (r / R0 - 1))), term f / r^6.
+VF_HD void d2_damped_term(double r, double r2, double r0, double steepness, double& t, double& g) {
+  const double f = 1.0 / (1.0 + exponential(-steepness * (r / r0 - 1.0)));
+  const double r6 = r2 * r2 * r2;
+  t = f / r6;
+  g = -6.0 * t / r2 + f * (1.0 - f) * (steepness / r0) / (r6 * r);
+}
+
 VF_HD bool is_exceptional(double value) {
 #if defined(__CUDA_ARCH__)
   return ::isnan(value) || ::fabs(value) > DBL_MAX;

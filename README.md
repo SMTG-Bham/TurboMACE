@@ -15,7 +15,8 @@ pip install ".[ase,export]"      # builds the C++ engine; CUDA if nvcc is found,
 ```
 
 See the [installation guide](docs/getting-started/installation.md) for CUDA, Metal, Conda and cluster builds,
-and for the experimental AMD GPU (HIP) build.
+and for the experimental AMD GPU (HIP) build. Run `turbomace doctor` to check which devices the installation
+can use and compare their predictions on a bundled structure.
 
 ## Quick example
 
@@ -53,11 +54,12 @@ print(relaxed[0].energy, runs[0].log["temperature"][-1])
 | --- | --- |
 | Backends | CPU (OpenMP, fp64 and fp32, AVX2/AVX-512 builds chosen at import), CUDA (fp64, fp32, optional TF32), Metal (fp32); experimental: AMD GPUs through HIP (inference only), Intel Gaudi2 (fp32, in development: `device="hpu"`, see the [Gaudi2 guide](docs/guide/gaudi.md)) |
 | Interfaces | Python API, ASE calculator, torch-sim model, PyTorch autograd op, LAMMPS `pair_style turbomace` (CPU, CUDA, KOKKOS; Metal on one MPI rank) |
-| Simulation | On CPU, CUDA and Metal (relaxation and MD also on Gaudi2): batched relaxation (FIRE, L-BFGS, BFGS, line searches, preconditioned and more; fixed or variable cell), batched MD (NVE, Langevin, Bussi, Nose-Hoover chains, NPT with stochastic cell rescaling, MTK and more), constraints, batched path-integral MD (PILE-L, isotopes, centroid-virial estimators, restartable; optional shared centroid neighbour searches) |
-| Sampling and composition | Fixed-composition swaps and hybrid Langevin MD. On CPU and CUDA, sum independent potentials or add fixed-charge Ewald, PME or DSF electrostatics. |
+| Simulation | On CPU, CUDA and Metal (relaxation and MD also on Gaudi2): batched relaxation (FIRE, L-BFGS, BFGS, line searches, preconditioned and more; fixed or variable cell), batched MD (NVE, Langevin, Bussi, Nose-Hoover chains, NPT with stochastic cell rescaling, MTK and more), constraints, batched path-integral MD (PILE-L or PILE-G, Trotter or economised (Eco) springs, isotropic constant pressure (CPU-tested), fixed atoms and centre of mass, isotopes, centroid-virial estimators, restartable; optional shared centroid neighbour searches) |
+| Sampling and composition | Fixed-composition swaps and hybrid Langevin MD. Scan shared or site-specific fractions and compute their energy derivatives with the native CPU or CUDA engine, or on CPU with the [alchemical reference](docs/guide/compute.md#scan-continuous-composition-on-the-cpu). On CPU and CUDA, sum independent potentials or add fixed-charge Ewald, PME or DSF electrostatics. |
 | Vibrations | [Molecular vibrations and periodic phonons](docs/guide/vibrations.md): native batched displacement forces, ASE analysis, bands and DOS, and inputs for ASE thermochemistry |
 | Extras | D3(BJ) and D4 dispersion (CUDA on the GPU, Gaudi2 D3(BJ) on the card; CPU, Metal, HIP and Gaudi2 D4 on the host in float64), long-range electrostatics of polar models (charges, spin, external field), charge and spin conditioned models, multihead models |
 | Scale | Batches over several GPUs (`MultiGPU`, CUDA and HIP inference) or Gaudi2 cards (`turbomace.gaudi.MultiHPU`); one structure over many GPUs with domain decomposition (CUDA; Gaudi2 cards in development); 25 million atoms on one 80 GB GPU (MACE-OMAT-0 medium, fp32) |
+| Nuclear quantum methods | [PIMD guide](docs/guide/pimd.md), [crystal free energies](docs/guide/crystal-free-energy.md) and [issue-by-issue qualification](docs/development/pimd-handover-wip.md) |
 | Capability matrix | [Which feature works on which backend](docs/reference/capabilities.md) (precisions, radial modes, polar, dispersion, MD/relaxation/PIMD, LAMMPS, torch-sim, MultiGPU, domain decomposition), checked by a test |
 | Models | mace-torch `MACE`, `ScaleShiftMACE` and `PolarMACE`, including MACE-MP-0, MACE-OMAT-0, MACE-MPA-0, MACE-OFF23 and MACE-POLAR-1 |
 
@@ -114,6 +116,18 @@ performance, the API reference and an FAQ. Build it locally with:
 pip install -r docs/requirements.txt
 make -C docs html            # docs/_build/html/index.html
 ```
+
+## Provenance and citation
+
+TurboMACE is an independent implementation. Its operators, kernels and drivers were written from the MACE and
+e3nn papers, the method papers cited in the code and the public mace-torch and e3nn model APIs, which the
+exporter calls. mace-torch is the numerical oracle in the tests. No code was read or copied from symmetrix,
+torch-sim internals, cuEquivariance or openEquivariance; those projects were used only as black boxes for
+comparison. The rules are in [CONTRIBUTING.md](CONTRIBUTING.md) (section 2). The D3/D4 dispersion code was
+migrated from Vanderfast and keeps its own licences ([THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)).
+
+TurboMACE is MIT licensed ([LICENSE](LICENSE)). To cite it, use [CITATION.cff](CITATION.cff), and cite the MACE
+papers for the models you run.
 
 ## Contributing
 

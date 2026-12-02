@@ -54,3 +54,79 @@ def test_search_frames_matches_per_system_and_caller_inverses():
         assert np.array_equal(f, frame) and np.array_equal(c, cinv)
     assert np.array_equal(frame[1], np.eye(3)) and np.array_equal(cinv[3], np.eye(3))
     assert np.array_equal(frame[0], cells[0]) and np.array_equal(cinv[0], np.linalg.inv(cells[0]))
+
+
+def _open_batch(c_slab):
+    """A crystal, a slab with c vector ``c_slab``, a molecule with a zero cell, a wire along x with zero b and c, and a
+    slab whose c lies in its plane (#490)."""
+    rng = np.random.default_rng(2)
+    cells = np.stack([rng.normal(size=(3, 3)) + 4 * np.eye(3),
+                      np.array([[7.0, 0, 0], [0.5, 6.5, 0], c_slab]),
+                      np.zeros((3, 3)),
+                      np.diag([8.4, 0.0, 0.0]),
+                      np.array([[6.0, 0, 0], [0, 6.0, 0], [3.0, 0, 0]])])
+    pbc = np.array([[1, 1, 1], [1, 1, 0], [0, 0, 0], [1, 0, 0], [1, 1, 0]], dtype=bool)
+    return cells, pbc
+
+
+# the open frames of _open_batch's singular systems, written out (axis-aligned periodic rows: exact)
+OPEN_ROWS = {1: {2: [0, 0, 1.0]}, 3: {1: [0, 0, 1.0], 2: [0, -1.0, 0]}, 4: {2: [0, 0, 1.0]}}
+
+
+@pytest.mark.parametrize("c_slab", [[0.0, 0.0, 0.0], [0.0, 0.0, 1e-14]])
+def test_search_frames_open_singular_cells(c_slab):
+    """GPU searches' host preparation (CUDA and Metal): a partially periodic singular cell takes its open frame (#490),
+    in every mode (stacked, per system, the caller's ``lin``: here with garbage inverses for the near-singular slab);
+    the other systems keep exactly their frames and inverses."""
+    cells, pbc = _open_batch(c_slab)
+    frame, cinv = nb._search_frames(cells, pbc)
+    want = cells.copy()
+    want[2] = np.eye(3)
+    for s, rows in OPEN_ROWS.items():
+        for k, r in rows.items():
+            want[s, k] = r
+    assert np.array_equal(frame, want)
+    assert np.array_equal(cinv[0], np.linalg.inv(cells[0])) and np.array_equal(cinv[2], np.eye(3))
+    for s in OPEN_ROWS:
+        assert np.array_equal(cinv[s], np.linalg.inv(want[s]))
+    with np.errstate(all="ignore"):
+        lin = (np.linalg.det(cells), np.linalg.inv(cells + 1e-300 * np.eye(3)))
+    for f, c in (nb._search_frames(cells, pbc, per_system=True), nb._search_frames(cells, pbc, lin=lin)):
+        assert np.array_equal(f, frame) and np.array_equal(c, cinv)
+    # the Metal host table of the open slab is that of the slab with its frame written out
+    pos = np.random.default_rng(3).uniform(-2, 9, size=(6, 3))
+    sys_h = np.zeros(6, dtype=np.int64)
+    a = nb._metal_table(pos, cells[1:2], pbc[1:2], 4.0, sys_h)
+    b = nb._metal_table(pos, want[1:2], pbc[1:2], 4.0, sys_h)
+    assert a[1] == b[1] and np.array_equal(a[0].view(np.uint8), b[0].view(np.uint8))
+
+
+@pytest.mark.parametrize("per_system", [False, True])
+def test_search_frames_still_reject_singular_cells(per_system):
+    """A singular cell periodic in all three directions, or with dependent periodic rows, still raises; in system
+    order, after an open singular cell earlier in the batch."""
+    cells, pbc = _open_batch([0.0, 0.0, 0.0])
+    full = cells.copy()
+    full[0] = np.diag([6.0, 6.0, 0.0])
+    with pytest.raises(RuntimeError, match=r"singular cell$"):
+        nb._search_frames(full, pbc, per_system=per_system)
+    dep = cells.copy()
+    dep[4, 1] = [12.0, 0, 0]  # b parallel to a
+    with pytest.raises(RuntimeError, match=r"singular cell \(the periodic cell vectors are linearly dependent\)"):
+        nb._search_frames(dep, pbc, per_system=per_system)
+    dep[1, 0] = np.nan  # a nonfinite cell earlier in the batch is named first
+    with pytest.raises(RuntimeError, match="nonfinite cell determinant"):
+        nb._search_frames(dep, pbc, per_system=per_system)
+
+
+def test_open_frames_of_the_md_failure_paths():
+    """``_open_frames`` (MD driver failure paths) replaces exactly the open singular cells, leaves others alone (also
+    a fully periodic singular one and one with dependent periodic rows), and returns its input when nothing changes."""
+    cells, pbc = _open_batch([0.0, 0.0, 0.0])
+    cells[0] = np.diag([6.0, 6.0, 0.0])
+    out = nb._open_frames(cells, pbc)
+    assert out is not cells and np.array_equal(out[[0, 2]], cells[[0, 2]])
+    frame, _ = nb._search_frames(cells[1:], pbc[1:])
+    assert np.array_equal(out[[1, 3, 4]], frame[[0, 2, 3]])
+    ok = cells[[2]]
+    assert nb._open_frames(ok, pbc[[2]]) is ok

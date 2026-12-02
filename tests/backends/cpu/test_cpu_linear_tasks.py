@@ -15,6 +15,7 @@ the model runs use the ISA module of the process. The kernel itself is also chec
 for every row-tile and panel shape, compiled with the flags of each ISA build (tests/native/linear_kernel_test.cpp)."""
 
 import json
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -162,7 +163,7 @@ def test_cpu_linear_kernel_native(tmp_path, precision, isa):
     three sources, with and without bias and accumulation, and the bit identity of the same rows split into calls in
     other ways. Compiled with the flags of each ISA build; a build this CPU or compiler does not support is
     skipped."""
-    compiler = shutil.which("c++")
+    compiler = shutil.which(os.environ.get("CXX", "c++"))
     if compiler is None:
         pytest.skip("a C++ compiler is required")
     if isa != "base":

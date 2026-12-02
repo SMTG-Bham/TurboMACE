@@ -13,6 +13,7 @@
 #include "turbomace/env.hpp"
 #include "turbomace/math/sph_harm_gen.hpp"
 #include "turbomace/parallel.hpp"
+#include "turbomace/subnormal.hpp"
 
 namespace turbomace {
 
@@ -32,47 +33,20 @@ Engine::Engine(int n_values, int n_elements_, int sh_lmax_, double r_max_)
   values[r_id].needs_grad = true;
 }
 
-// Subnormal parameters (#281, follow-up of #303). A model may carry weights whose magnitude is below the smallest
-// normal number of the engine's precision (MACE-MPA-0 medium: 1023 in fp64). Arithmetic that produces subnormal
-// results takes a slow microcode path on x86 (MACE-MPA-0 fp64: the msg1 forward ~12x slower). By default every
-// real-valued parameter with 0 < |x| < numeric_limits<real>::min() is set to zero before the op is built.
-// TM_FLUSH_SUBNORMAL=0 keeps the values as stored (A/B) and, when some of them stay subnormal in this precision
-// (fp32: those a float cast does not already make zero), records one notice with the count and the switch. CPU
-// engine only (the CUDA, HIP and Metal engines build their ops elsewhere and are unchanged).
+// Subnormal parameters (#281, follow-up of #303; subnormal.hpp): by default every real-valued parameter with
+// 0 < |x| < numeric_limits<real>::min() is set to zero before the op is built (MACE-MPA-0 medium fp64: the msg1
+// forward ~12x faster on x86). TM_FLUSH_SUBNORMAL=0 keeps the values as stored (A/B) and, when some of them stay
+// subnormal in this precision (fp32: those a float cast does not already make zero), records one notice with the
+// count and the switch. The CUDA, HIP and Metal engines do the same in their add_op.
 void Engine::add_op(const std::string& kind, std::vector<int> in, int out, const Params& p) {
-  const double tiny = double(std::numeric_limits<real>::min());
-  const bool flush = env_on_prefix("TM_FLUSH_SUBNORMAL");
-  bool below = false;
-  int64_t nsub = 0;
-  for (const auto& kv : p.F)
-    for (double x : kv.second)
-      if (x != 0 && std::abs(x) < tiny) {
-        below = true;
-        if (real(x) != real(0)) ++nsub;
-      }
+  Params q;
+  int64_t kept = 0;
   std::unique_ptr<Op> op;
-  if (below && flush) {
-    Params q = p;
-    for (auto& kv : q.F)
-      for (double& x : kv.second)
-        if (x != 0 && std::abs(x) < tiny) x = 0.0;
+  if (flush_subnormal_params<real>(p, q, kept)) {
     op = make_op(kind, std::move(in), out, q);
   } else {
     op = make_op(kind, std::move(in), out, p);
-    if (nsub > 0) {
-      subnormal_params_ += nsub;
-      static const char* kHead = "subnormal model parameters: ";
-      notices.erase(std::remove_if(notices.begin(), notices.end(),
-                                   [](const std::string& n) { return n.rfind(kHead, 0) == 0; }),
-                    notices.end());
-      char tbuf[32];
-      std::snprintf(tbuf, sizeof tbuf, "%.3g", tiny);
-      notify(std::string(kHead) + std::to_string(subnormal_params_) + " weight values of this model are subnormal in " +
-             (sizeof(real) == 4 ? "fp32" : "fp64") + " (0 < |x| < " + tbuf +
-             "); arithmetic on them can be many times slower on x86 CPUs. They are kept because TM_FLUSH_SUBNORMAL=0 "
-             "is set; unset it before loading the model to set them to zero (the default; a change far below "
-             "rounding level).");
-    }
+    note_subnormal_params<real>(notices, subnormal_params_, kept);
   }
   op->declare(*this);
   bool ng = false;
@@ -82,6 +56,7 @@ void Engine::add_op(const std::string& kind, std::vector<int> in, int out, const
   ops.push_back(std::move(op));
   prepared = false;
   plan_.N = -1;  // replan
+  fusions_linked_ = false;
 }
 
 void Engine::add_output(int id) {
@@ -89,6 +64,7 @@ void Engine::add_output(int id) {
   if (std::find(out_values.begin(), out_values.end(), id) != out_values.end()) return;
   out_values.push_back(id);
   plan_.N = -1;  // replan
+  fusions_linked_ = false;
 }
 
 void Engine::node_output(int id, double* out, const std::vector<int>& cols) const {
@@ -105,6 +81,31 @@ void Engine::node_output(int id, double* out, const std::vector<int>& cols) cons
   TM_PARALLEL_FOR
   for (int64_t j = 0; j < N; ++j)
     for (int64_t c = 0; c < nc; ++c) out[node_perm[size_t(j)] * nc + c] = double(d[base[size_t(c)] + j * stride[size_t(c)]]);
+}
+
+void Engine::add_grad_output(int id) {
+  if (values.at(size_t(id)).kind == Kind::Edge) throw std::invalid_argument("add_grad_output: not a node value");
+  if (std::find(grad_out_values.begin(), grad_out_values.end(), id) != grad_out_values.end()) return;
+  grad_out_values.push_back(id);
+  plan_.N = -1;  // replan
+}
+
+void Engine::grad_system_sums(int id, int64_t S, double* out) const {
+  if (std::find(grad_out_values.begin(), grad_out_values.end(), id) == grad_out_values.end())
+    throw std::invalid_argument("grad_system_sums: value " + std::to_string(id) + " is not a gradient output");
+  const Value& v = values.at(size_t(id));
+  const int64_t N = int64_t(node_perm.size()), w = v.width();
+  if (!outputs_ready || !v.needs_grad || int64_t(v.grad.size()) != N * w || int64_t(g.system.size()) != N)
+    throw std::runtime_error("grad_system_sums: no gradient (the last call ran no backward pass)");
+  std::vector<int64_t> base, stride;
+  node_columns(v.kind == Kind::NodeFeat ? &v.ir : nullptr, w, N, {}, base, stride);
+  std::fill(out, out + S * w, 0.0);
+  const real* d = v.grad.data();
+  for (int64_t j = 0; j < N; ++j) {  // serial in node order: deterministic
+    const int64_t s = g.system[size_t(j)];
+    if (s < 0 || s >= S) throw std::runtime_error("grad_system_sums: system index out of range");
+    for (int64_t c = 0; c < w; ++c) out[s * w + c] += double(d[base[size_t(c)] + j * stride[size_t(c)]]);
+  }
 }
 
 bool Engine::profile_env() {
@@ -319,6 +320,24 @@ bool Engine::skip_ghosts() const {
 void Engine::build_graph(int64_t N, int64_t E, int64_t S, const int32_t* species,
                          const int32_t* system, const int32_t* sender,
                          const int32_t* receiver) {
+  // A rejected input (std::runtime_error, raised before anything changes) keeps the previous graph. Any other failure
+  // (std::bad_alloc in a resize) can come after some of its arrays were rewritten: the engine then holds no graph,
+  // so the next call rebuilds instead of reusing a mixed one under the previous version (#490).
+  try {
+    build_graph_checked(N, E, S, species, system, sender, receiver);
+  } catch (const std::runtime_error&) {
+    throw;
+  } catch (...) {
+    graph_version = -1;
+    owned = false;
+    outputs_ready = false;
+    throw;
+  }
+}
+
+void Engine::build_graph_checked(int64_t N, int64_t E, int64_t S, const int32_t* species,
+                                 const int32_t* system, const int32_t* sender,
+                                 const int32_t* receiver) {
   owned_rows = -1;
   bool split = skip_ghosts();
   for (int64_t i = 0; split && i < N; ++i) split = species[i] >= 0 && species[i] < n_elements;  // else: exact error
@@ -344,7 +363,10 @@ void Engine::prepare_graph(int64_t N, int64_t E, int64_t S, const int32_t* speci
   build_graph(N, E, S, species, system, sender, receiver);  // validates; a rejected build keeps the old graph
   outputs_ready = false;  // the node order changed
   split_built = skip_ghosts();
-  graph_version = nl_version;
+  // no graph until the image indices below are in place: a failed resize must not leave an owned graph without
+  // them under this version (#490)
+  graph_version = -1;
+  owned = false;
   halo.mapped_version = -2;
   int32_t lo = 0, hi = 0;
   for (int64_t k = 0; k < 3 * E; ++k) {
@@ -372,12 +394,60 @@ void Engine::prepare_graph(int64_t N, int64_t E, int64_t S, const int32_t* speci
     for (int64_t e = 0; e < E; ++e)
       for (int k = 0; k < 3; ++k) ish32[size_t(3 * e + k)] = image_shifts[3 * edge_perm[size_t(e)] + k];
   }
+  graph_version = nl_version;
   owned = true;
+}
+
+// Operand fusion (#507): a value written by one op and read by one other op alone, as that op's input 0, whose data
+// nothing else needs (no backward pass reads it, not an engine output, not exchanged by a halo, not a well-known
+// value) is offered to its reader, which may compute it while it loads it (Op::fuse_input). Its producer then stores
+// nothing and the planned arena has no data buffer for it. Decided from the ops and outputs alone, once per change.
+void Engine::link_fusions() {
+  fusions_linked_ = true;
+  for (auto& op : ops) {
+    op->unfuse_input();
+    op->out_unstored = false;
+  }
+  fused_reader_.assign(ops.size(), -1);
+  const size_t nv = values.size();
+  std::vector<int> prod(nv, -1), writers(nv, 0), readers(nv, 0);
+  std::vector<char> pinned(nv, 0);
+  auto pin = [&](int v) {
+    if (v >= 0 && size_t(v) < nv) pinned[size_t(v)] = 1;
+  };
+  for (size_t i = 0; i < ops.size(); ++i) {
+    const Op& op = *ops[i];
+    if (op.out >= 0 && size_t(op.out) < nv) {
+      ++writers[size_t(op.out)];
+      prod[size_t(op.out)] = int(i);
+    }
+    for (int k : op.in)
+      if (k >= 0 && size_t(k) < nv) ++readers[size_t(k)];
+    std::vector<int> r;
+    op.bwd_reads(r);
+    for (int k : r) pin(k);
+    for (int k : halo_values(i, true)) pin(k);
+  }
+  for (int v : out_values) pin(v);
+  for (int v : {Y_id, R_id, r_id, E_id}) pin(v);
+  for (size_t i = 0; i < ops.size(); ++i) {
+    Op& c = *ops[i];
+    if (c.in.empty()) continue;
+    const int v = c.in[0];
+    if (v < 0 || size_t(v) >= nv || pinned[size_t(v)] || readers[size_t(v)] != 1 || writers[size_t(v)] != 1) continue;
+    const int p = prod[size_t(v)];
+    if (p < 0 || size_t(p) >= i || values[size_t(v)].provider) continue;
+    if (c.fuse_input(*ops[size_t(p)])) {
+      ops[size_t(p)]->out_unstored = true;
+      fused_reader_[size_t(p)] = int(i);
+    }
+  }
 }
 
 // Lifetime-planned arena (#23, F8). Every value's data and gradient gets an interval of times in which it must
 // keep its contents; buffers whose intervals intersect get disjoint arena ranges (first fit, largest first).
 void Engine::plan(int64_t N, int64_t E, bool backward) {
+  if (!fusions_linked_) link_fusions();
   static const bool enabled = env_on("TM_PLAN");
   auto rows = [&](const Value& v) -> int64_t {
     if (v.provider) return 0;
@@ -420,6 +490,10 @@ void Engine::plan(int64_t N, int64_t E, bool backward) {
   }
   for (int i = 0; i < K; ++i) {
     for (int k : ops[size_t(i)]->in) de[size_t(k)] = std::max(de[size_t(k)], int64_t(i));
+    // an op whose output its reader computes while loading it (link_fusions): its inputs are read in that reader's
+    // forward pass too, so they stay live until then (without a backward pass nothing else would keep them)
+    if (size_t(i) < fused_reader_.size() && fused_reader_[size_t(i)] >= 0)
+      for (int k : ops[size_t(i)]->in) de[size_t(k)] = std::max(de[size_t(k)], int64_t(fused_reader_[size_t(i)]));
     if (bwd && runs_bwd[size_t(i)]) {
       std::vector<int> r;
       ops[size_t(i)]->bwd_reads(r);
@@ -441,6 +515,8 @@ void Engine::plan(int64_t N, int64_t E, bool backward) {
     // dE/dr is written by every op that evaluates a radial function (conv, edge_sum, edge_mlp, ...), which do
     // not list r as an input: live for the whole backward pass (E elements)
     gs[size_t(r_id)] = std::min(gs[size_t(r_id)], int64_t(K));
+    for (int v : grad_out_values)  // read back after the call (grad_system_sums)
+      if (values[size_t(v)].needs_grad) ge[size_t(v)] = T_END;
   }
   // first writers that overwrite (#23, O7): the gradient is then not zeroed. With a halo only where it is safe
   // (below; TM_HALO_OVW=0: never, as before #312). Never for dE/dr, dE/dY (several writers per element) or the
@@ -505,17 +581,24 @@ void Engine::plan(int64_t N, int64_t E, bool backward) {
     bool grad;
   };
   std::vector<B> bufs;
+  std::vector<char> unstored(nv, 0);  // computed by their reader while it loads them (link_fusions): no data buffer
+  for (const auto& op : ops)
+    if (op->out_unstored && op->out >= 0) unstored[size_t(op->out)] = 1;
   for (size_t v = 0; v < nv; ++v) {
     const int64_t n = rows(values[v]);
     if (n <= 0) continue;
-    bufs.push_back({n, ds[v], de[v], -1, int(v), false});
+    if (!unstored[v]) bufs.push_back({n, ds[v], de[v], -1, int(v), false});
     if (bwd && values[v].needs_grad) bufs.push_back({n, gs[v], ge[v], -1, int(v), true});
   }
   constexpr int64_t kAlign = 64 / int64_t(sizeof(real));  // 64-byte aligned views
   const int64_t used = detail::place_lifetimes(bufs, kAlign);
   if (int64_t(arena.size()) < used) {
+    // A kept arena that is too small (a rebuilt graph with a few more edges: the MD and relaxation drivers keep the
+    // workspace across rebuilds when the next list fits, #505) grows with 1/32 headroom, so the rebuilds after it keep
+    // it instead of faulting a new arena in; a first allocation (or one after release_workspace) is exact.
+    const int64_t want = arena.empty() ? used : used + used / 32;
     decltype(arena)().swap(arena);
-    arena.resize(size_t(used));
+    arena.resize(size_t(want));
   }
   for (auto& v : values) {
     v.data.release();
@@ -606,6 +689,31 @@ std::map<std::string, int64_t> Engine::memory_report() const {
   return m;
 }
 
+void Engine::set_alchemical_weights(const std::vector<double>& node_w, const std::vector<double>& edge_w) {
+  alch_grad_ready_ = false;
+  if (node_w.empty() && edge_w.empty()) {
+    alch_on_ = false;
+    std::vector<double>().swap(alch_user_wn);
+    std::vector<double>().swap(alch_user_we);
+    std::vector<double>().swap(alch_we);
+    std::vector<double>().swap(alch_wn);
+    std::vector<double>().swap(alch_ge);
+    return;
+  }
+  for (const auto* w : {&node_w, &edge_w})
+    for (double x : *w)
+      if (!std::isfinite(x)) throw std::invalid_argument("alchemical weights must be finite");
+  alch_user_wn = node_w;
+  alch_user_we = edge_w;
+  alch_on_ = true;
+}
+
+void Engine::alchemical_edge_grad(double* out) const {
+  if (!alch_on_ || !alch_grad_ready_)
+    throw std::runtime_error("no alchemical edge gradient: the last call had no alchemical weights or no backward pass");
+  for (int64_t e = 0; e < g.E; ++e) out[edge_perm[size_t(e)]] = alch_ge[size_t(e)];
+}
+
 void Engine::compute(int64_t N, int64_t E, int64_t S, const double* positions, const int32_t* species,
                      const int32_t* system, const int32_t* sender, const int32_t* receiver, const double* shifts,
                      int64_t nl_version, bool need_forces, bool need_virial, double* energy, double* forces,
@@ -689,6 +797,20 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
                                 "long-range strain terms belong to no atom");
   if (need_positions && halo.on)
     throw std::invalid_argument("long-range (polar) models do not run with a domain halo");
+  alch_grad_ready_ = false;
+  const bool alch = alch_on_;
+  if (alch) {  // alchemical weights (#546) in internal order for this call
+    if (int64_t(alch_user_wn.size()) != N || int64_t(alch_user_we.size()) != E)
+      throw std::invalid_argument("alchemical weights: one node weight per atom and one edge weight per edge needed");
+    if (halo.on || need_positions || atom_vir_out_)
+      throw std::invalid_argument("alchemical weights do not run with a domain halo, long-range ops or per-atom "
+                                  "virials");
+    alch_we.resize(size_t(E));
+    alch_wn.resize(size_t(N));
+    for (int64_t e = 0; e < E; ++e) alch_we[size_t(e)] = alch_user_we[size_t(edge_perm[size_t(e)])];
+    for (int64_t j = 0; j < N; ++j) alch_wn[size_t(j)] = alch_user_wn[size_t(node_perm[size_t(j)])];
+    alch_ge.assign(size_t(E), 0.0);
+  }
   ++call_id;
   if (detail::extend_present_elements(present, g.elem_ptr, n_elements)) prepared = false;
   lap.stage(ProfileRecord::Graph);
@@ -806,6 +928,14 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
     for (int64_t e = 0; e < E; ++e)
       sph::eval<real>(sh_lmax, real(g.unit[3 * e + c0]), real(g.unit[3 * e + c1]),
                       real(g.unit[3 * e + c2]), Y.data.data() + e * nY);
+    if (alch) {  // every conv message is linear in one harmonic: weighting Y weights the edge's messages (#546)
+      real* yd = Y.data.data();
+      TM_PARALLEL_FOR
+      for (int64_t e = 0; e < E; ++e) {
+        const real w = real(alch_we[size_t(e)]);
+        for (int64_t k = 0; k < nY; ++k) yd[e * nY + k] *= w;
+      }
+    }
     std::copy(g.r.begin(), g.r.end(), values[r_id].data.begin());
   }
   lap.stage(ProfileRecord::Harmonics);
@@ -836,7 +966,10 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
 
   g.NA = N;
   std::fill(energy, energy + S, 0.0);
-  for (int64_t j = 0; j < N; ++j) energy[g.system[j]] += final_node_energy[j];
+  if (alch)
+    for (int64_t j = 0; j < N; ++j) energy[g.system[j]] += alch_wn[size_t(j)] * final_node_energy[j];
+  else
+    for (int64_t j = 0; j < N; ++j) energy[g.system[j]] += final_node_energy[j];
   if (node_energy)
     for (int64_t j = 0; j < N; ++j) node_energy[node_perm[j]] = final_node_energy[j];
   outputs_ready = true;  // add_output values are complete (and kept through the backward pass)
@@ -861,9 +994,12 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
     if (forces) std::fill(forces, forces + 3 * N, 0.0);
     if (virial) std::fill(virial, virial + 9 * S, 0.0);
     if (atom_vir_out_) std::fill(atom_vir_out_, atom_vir_out_ + 9 * N, 0.0);
+    alch_grad_ready_ = alch;  // no edge reaches the energy: dE/dedge_w = 0
     return;
   }
   std::fill(values[E_id].grad.begin(), values[E_id].grad.end(), real(1));
+  if (alch)  // dE/dE_j is the node's weight
+    for (int64_t j = 0; j < N; ++j) values[E_id].grad[size_t(j)] = real(alch_wn[size_t(j)]);
   if (need_positions) {
     g_pos.assign(size_t(3 * N), 0.0);
     g_strain.assign(size_t(9 * S), 0.0);
@@ -911,11 +1047,25 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
         sph::eval_grad<real>(sh_lmax, real(g.unit[3 * e + c0]), real(g.unit[3 * e + c1]),
                              real(g.unit[3 * e + c2]), real(1.0 / r), Yb, G);
         double o0 = 0, o1 = 0, o2 = 0;  // gradient in the harmonics' frame, permuted once below
-        for (int64_t k = 0; k < nY; ++k) {
-          const double w = gY[e * nY + k];
-          o0 += w * G[3 * k];
-          o1 += w * G[3 * k + 1];
-          o2 += w * G[3 * k + 2];
+        if (alch) {  // gY is dE/d(w Y): dE/dY = w gY, and dE/dw = gY . Y (#546)
+          const double aw = alch_we[size_t(e)];
+          double ga = 0;
+          for (int64_t k = 0; k < nY; ++k) {
+            const double gy = gY[e * nY + k];
+            const double w = aw * gy;
+            ga += gy * double(Yb[k]);
+            o0 += w * G[3 * k];
+            o1 += w * G[3 * k + 1];
+            o2 += w * G[3 * k + 2];
+          }
+          alch_ge[size_t(e)] += ga;
+        } else {
+          for (int64_t k = 0; k < nY; ++k) {
+            const double w = gY[e * nY + k];
+            o0 += w * G[3 * k];
+            o1 += w * G[3 * k + 1];
+            o2 += w * G[3 * k + 2];
+          }
         }
         out[c0] += o0;
         out[c1] += o1;
@@ -925,6 +1075,7 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
       for (int k = 0; k < 3; ++k) g_vec[3 * e + k] = out[k];
     }
   }
+  alch_grad_ready_ = alch;
   lap.stage(ProfileRecord::DEdVec);
   if (need_forces && forces) {
     TM_PARALLEL_FOR

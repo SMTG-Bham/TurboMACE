@@ -11,12 +11,21 @@
 // compute() adds to the forces and the virial. The numerics are therefore those of the CPU engine.
 //
 // Every op submits the work encoded so far and waits for it (flush) before it reads the float32 buffers, in the
-// forward and the backward pass: the gradient arena is cleared and the upstream backward ops are only encoded.
-// TODO(perf, #478): one GPU sync per polar op and pass: a two-step model with the local electron energy has 15 polar
-// ops (4 dot_uvu, 3 fukui, 3 node_mlp, 2 lr_feat, 2 scale_uvu, 1 lr_energy), so 15 syncs per energy call and up
-// to 30 with forces. Running dot_uvu / scale_uvu / node_mlp in float32 on the GPU is not an option: the CPU fp32
-// build breached the 2e-5 eV/atom gate that way (charge normalisation amplifies their rounding; docs/accuracy.md).
-// The lr_feat / lr_energy k-space sums could use host float64 phase tables with GPU GEMMs.
+// forward and the backward pass: the gradient arena is cleared and the upstream backward ops are only encoded. A
+// polar op that follows another one with no GPU work encoded in between finds nothing to wait for, so the ops run
+// in an order that groups them (#478, polar_order): from the first polar op on, every GPU op that is ready runs,
+// then every polar op that is ready, and so on; the backward pass runs the reverse of that order. The element
+// tables (embed) and the field-update linears that do not depend on the latest charges move ahead of the polar ops,
+// and lr_energy joins the local-electron-energy group. Two-step model with the local electron energy (15 polar ops,
+// tests/support/synthetic_polar.py): 9 -> 6 GPU waits in the forward pass and 7 -> 6 in the backward pass
+// (TM_TIMING=1 / TM_PROFILE=1 print "metal polar syncs"). TM_METAL_POLAR_GROUP=0 keeps the program order (read at
+// every call; for A/B). Only GPU ops without hidden state move (embed, linear, elem_linear, add, act, gate, energy); any
+// other op after the first polar op keeps the whole program order. The GPU runs the same kernels on the same inputs;
+// only the float32 summation order of a gradient with several consumers may change (forces, stress).
+// Fewer waits need the linear / add / act ops between the groups on the host float64 engine too. Running dot_uvu /
+// scale_uvu / node_mlp in float32 on the GPU is not an option: the CPU fp32 build breached the 2e-5 eV/atom gate
+// that way (charge normalisation amplifies their rounding; docs/accuracy.md). The lr_feat / lr_energy k-space sums
+// could use host float64 phase tables with GPU GEMMs.
 
 #include "metal_engine_impl.h"
 
@@ -83,8 +92,13 @@ struct MPolarOp : MOp {
     v.cols = h.cols;
     v.needs_grad = v.needs_grad || h.needs_grad;  // lr_feat / lr_energy depend on the positions
   }
+  static void sync(Eng& E, int pass) {
+    if (E.gpu_since_host) ++E.polar_syncs[pass];
+    E.gpu_since_host = false;
+    E.flush();
+  }
   void forward(Eng& E) override {
-    E.flush();  // the inputs are written by encoded GPU work
+    sync(E, 0);  // the inputs are written by encoded GPU work
     Engine& H = E.polar->host;
     for (int i : in) copy_to_host(E, i, false);
     MValue& v = E.val(out);
@@ -93,7 +107,7 @@ struct MPolarOp : MOp {
     copy_to_device(E, out, false);
   }
   void backward(Eng& E) override {
-    E.flush();  // the gradient arena clear and the downstream backward ops are only encoded
+    sync(E, 1);  // the gradient arena clear and the downstream backward ops are only encoded
     Engine& H = E.polar->host;
     copy_to_host(E, out, true);
     for (int i : in) {
@@ -114,13 +128,72 @@ struct MPolarOp : MOp {
 
 namespace metal_impl {
 
+bool polar_metal_kind(const std::string& kind) {
+  return kind == "fukui" || kind == "dot_uvu" || kind == "scale_uvu" || kind == "node_mlp" || kind == "lr_feat" ||
+         kind == "lr_energy";
+}
+
 std::unique_ptr<MOp> make_polar_metal_op(const std::string& kind, const Params& p) {
-  if (kind != "fukui" && kind != "dot_uvu" && kind != "scale_uvu" && kind != "node_mlp" && kind != "lr_feat" &&
-      kind != "lr_energy")
-    return nullptr;
+  if (!polar_metal_kind(kind)) return nullptr;
   auto op = make_polar_op(kind, p);
   if (!op) fail("polar op '" + kind + "' is not available");
   return std::make_unique<MPolarOp>(std::move(op));
+}
+
+const std::vector<MOp*>& polar_order(MetalEngineImpl& E) {
+  const int group = E.polar && env_on("TM_METAL_POLAR_GROUP") ? 1 : 0;
+  if (E.order_ops == E.ops.size() && E.order_group == group) return E.order;
+  E.order_ops = E.ops.size();
+  E.order_group = group;
+  E.order_fallback.clear();
+  std::vector<MOp*>& order = E.order;
+  order.clear();
+  for (auto& op : E.ops) order.push_back(op.get());
+  if (!group) return order;
+  const size_t n = E.ops.size();
+  size_t first = n;
+  for (size_t i = 0; i < n && first == n; ++i)
+    if (polar_metal_kind(E.ops[i]->tag)) first = i;
+  std::vector<int> producer(E.values.size(), -1);
+  std::vector<char> host(n, 0);
+  for (size_t i = first; i < n; ++i) {
+    const std::string& t = E.ops[i]->tag;
+    host[i] = polar_metal_kind(t);
+    // GPU ops that only read their inputs and write their output (no shared scratch state, no host writes)
+    if (!host[i] && t != "embed" && t != "linear" && t != "elem_linear" && t != "add" && t != "act" && t != "gate" &&
+        t != "energy") {
+      E.order_fallback = "op '" + t + "' after the first polar op";
+      return order;
+    }
+    int& p = producer[size_t(E.ops[i]->out)];
+    if (p >= 0) {
+      E.order_fallback = "a value written twice";
+      return order;
+    }
+    p = int(i);
+  }
+  std::vector<char> done(n, 0);
+  auto ready = [&](size_t i) {
+    for (int v : E.ops[i]->in)
+      if (producer[size_t(v)] >= 0 && !done[size_t(producer[size_t(v)])]) return false;
+    return true;
+  };
+  order.resize(first);
+  while (order.size() < n) {
+    const size_t before = order.size();
+    for (char h = 0; h < 2; ++h)  // every ready GPU op, then every ready polar op (lowest program index first)
+      for (bool more = true; more;) {
+        more = false;
+        for (size_t i = first; i < n && !more; ++i)
+          if (!done[i] && host[i] == h && ready(i)) {
+            done[i] = 1;
+            order.push_back(E.ops[i].get());
+            more = true;
+          }
+      }
+    if (order.size() == before) fail("polar: the ops are not in a valid order");
+  }
+  return order;
 }
 
 void polar_begin_call(MetalEngineImpl& E, const double* positions) {

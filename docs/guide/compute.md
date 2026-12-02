@@ -1,7 +1,7 @@
 # Energies, forces and stress
 
-HIP host-array calls reuse engine-owned species, system and edge-index uploads after a successful nonnegative graph generation. New host array addresses do not invalidate identical version/count metadata. Increment `version` when topology values change; negative versions rebuild every call. Positions and Cartesian shifts always upload, including shifts changed by a new cell. Binding shape/type checks still run. Errors, workspace release and resident/prepared entry invalidate upload readiness; the next host call restages topology. Feature updates and requested-output changes do not reuse geometry or outputs. The host call still waits for all transfers/evaluation before returning. #218 passes MI210 correctness/copy and default regression checks; minimal reversed-order whole-call confirmation also passes. See the [measurement report](../../bench/baselines/hip-host-uploads-2026-11/REPORT.md).
-MI210 validation scope and measured costs: [integrated qualification report](../../bench/baselines/hip-resident-tiling-dispersion-2026-11/REPORT.md).
+HIP host-array calls reuse engine-owned species, system and edge-index uploads after a successful nonnegative graph generation. New host array addresses do not invalidate identical version/count metadata. Increment `version` when topology values change; negative versions rebuild every call. Positions and Cartesian shifts always upload, including shifts changed by a new cell. Binding shape/type checks still run. Errors, workspace release and resident/prepared entry invalidate upload readiness; the next host call restages topology. Feature updates and requested-output changes do not reuse geometry or outputs. The host call still waits for all transfers/evaluation before returning. #218 passes MI210 correctness/copy and default regression checks; minimal reversed-order whole-call confirmation also passes. See the [measurement report](https://github.com/SMTG-Bham/TurboMACE-data-store/blob/main/bench/baselines/hip-host-uploads-2026-11/REPORT.md).
+MI210 validation scope and measured costs: [integrated qualification report](https://github.com/SMTG-Bham/TurboMACE-data-store/blob/main/bench/baselines/hip-resident-tiling-dispersion-2026-11/REPORT.md).
 
 
 Qualified on MI210 (#214/#228/#230), HIP host-array engines expose `tile_rows=0` (untiled) or a positive receiver-row limit. `auto_tile` stays false and rejects true. `keep_tiles=-1` selects retained backward values from available memory, `0` replays them and `1` forces retention. `lazy_tile_lists=0` builds lists eagerly; `1` rebuilds each receiver tile on demand. Its automatic value `-1` is rejected. These controls require the arena planner (`TM_PLAN` enabled); the default remains untiled.
@@ -97,8 +97,10 @@ shifts, n_systems, version=version)` with `positions.requires_grad_(True)`. Its 
 the saved negative forces by each system's incoming energy gradient, including weighted batches.
 Each forward owns its saved force tensor, so later evaluations and workspace release do not replace
 that VJP. Normal Torch stream dependencies still apply. Exported model weights are fixed;
-`create_graph=True`, higher derivatives and gradients of shifts, cells or total charges are unsupported
-(differentiable geometry/charge metadata is rejected). Resident dispersion remains unsupported.
+higher derivatives and gradients of shifts, cells or total charges are unsupported (differentiable
+geometry/charge metadata is rejected). `create_graph=True` and Hessians are served by the slow training path for a
+CPU float64 model loaded with `radial="exact"` and raise `RuntimeError` otherwise; weight gradients come from the
+training path ({doc}`training`). Resident dispersion remains unsupported.
 
 Host or resident feature values follow the existing embedding metadata. Resident features must be
 contiguous; graph and atom embeddings run in float64 on the ROCm device, with cached immutable weights.
@@ -151,7 +153,7 @@ the normal arena planner (`TM_PLAN=0` disables checkpoint replay). Automatic dec
 are cached for an unchanged graph size; setting `auto_checkpoint` again or calling
 `release_workspace()` refreshes the decision after external memory use changes. This trades
 recomputation for a smaller live node arena, while graph and exact-radial buffers still need
-device memory. The [MI210 checkpoint report](../../bench/baselines/hip-checkpoint-2026-11/REPORT.md)
+device memory. The [MI210 checkpoint report](https://github.com/SMTG-Bham/TurboMACE-data-store/blob/main/bench/baselines/hip-checkpoint-2026-11/REPORT.md)
 records the replay cost and the memory saved on synthetic cases (not whole-device VRAM savings); the default-off
 warm 3% gate passes. MI210 speed figures are left out of these pages until they are measured again (#366).
 
@@ -209,14 +211,22 @@ If the tables for the elements present would exceed `spline_mem_budget` (by defa
 CPU, 1/16 of GPU memory between 512 MiB and 4 GiB on CUDA, 512 MiB on Metal), the engines fall
 back to the exact radial functions and emit a `TurboMACEWarning`. This can
 happen with many elements in models whose radial functions depend on the element pair (for example
-MACE-OMAT-0).
+MACE-OMAT-0). It also happens with very wide radial networks. For H, C and O, MACE-OMOL-0 extra-large (1024
+channels) needs 5.1 GB of tables on the CPU in fp64 and 6.9 GB on Metal in fp32, so by default it runs the exact
+networks. On CUDA the default budget is at most 4 GiB, even on an 80 GB A100. There, H, C and O run the exact networks in fp64
+(5.1 GB of tables) but splines in fp32, and H and O alone (water) fit in both precisions
+(`bench/baselines/checkpoints-cuda-a100-80gb-2026-11-30`). A 40 GB card's default budget is 2.5 GiB, so less fits
+there. On an M1 Max, `spline_mem_budget=8 << 30` made Metal 3.1x faster on 81-atom water (measured at high CPU load)
+(`bench/baselines/checkpoints-metal-2026-11-29`, #486).
 
 `elements=[...]` prepares the tables for more elements than the first structure has, so that a new
-element appearing later does not trigger a rebuild. It does not make anything faster. On the CPU, a
+element appearing later does not trigger a rebuild. It does not make anything faster. On the CPU and on CUDA, a
 structure with a new element no longer rebuilds the tables of the pairs it already has: only the
 new pairs are built, and the tables are bit-identical to a full rebuild (`TM_TABLE_INCR=0` rebuilds
-everything).
-While the old tables are copied into the new ones, both are in memory, and `spline_mem_budget` is checked against the new tables alone, so the transient peak can be up to twice the budget (`TM_TABLE_INCR=0` avoids the second copy).
+everything). This is the host build: on CUDA the tables are built on the GPU by default (#507; fast enough to build
+all of them again, at rounding-level differences from the host build's values), and `TM_TABLE_DEVICE=0` selects the
+host build with the reuse.
+On the CPU the old rows are copied into the new tables in the order they are stored, and on Linux the memory of the old rows already copied (or not kept) goes back to the system as the copy proceeds, so the peak of such a call is about the larger of the old and the new tables plus 64 MB, not their sum (`spline_mem_budget` is checked against the new tables; `TM_TABLE_RELEASE=0` keeps the old rows until the copy ends, as before #507; on other systems both are held during the copy). On CUDA the host peak of such a call is set by the host copy of the device layout, as before.
 
 ## Compute one structure
 
@@ -237,17 +247,49 @@ print(abs(res["node_energy"].sum() - res["energy"]))   # per-atom energies sum t
 structures whose atoms are in random order run faster after sorting the atoms spatially: see "Order of the atoms
 in the input" in {doc}`../performance`.
 
+A structure periodic in some directions only (a slab, `pbc=(True, True, False)`, or a wire) needs only its periodic
+cell vectors: the vector along a non-periodic direction may be zero, as in ASE's `Atoms(pbc=[1, 1, 0],
+cell=[a, b, 0])`, or otherwise dependent on the periodic ones. When such a cell is singular, the neighbour searches
+(CPU, CUDA and Metal) replace its non-periodic vectors by unit vectors orthogonal to the periodic ones, for their
+fractional coordinates only; no periodic image is taken along those directions, so the edges, energies and forces
+are those of the same structure with any proper vacuum vector (#490). A cell that is invertible is used as it is,
+bit for bit as before. The periodic vectors themselves must be independent, and a singular cell periodic in all
+three directions still raises. The stress stays zero for such structures (a singular cell has no volume). Paths that sum images along all three cell vectors still need a cell of non-zero volume
+and raise a `RuntimeError` for a singular one: D4's charge model (`D4 ... needs a cell of non-zero volume`,
+{doc}`dispersion`) and the k-space sums of polar models (`polar: system ... has a singular cell`, {doc}`polar`);
+in a batched `md()` run only those structures fail.
+The torch-sim adapter refuses such a cell with torch-sim's default neighbour list, which returned wrong pairs for
+it ({doc}`interfaces`).
+
 | Key | Present when | Shape | Unit |
 | --- | --- | --- | --- |
 | `energy` | always | scalar | eV |
 | `forces` | `forces=True` (default) | `(N, 3)` | eV/Å |
 | `stress` | `stress=True` (default) | `(3, 3)` | eV/Å³ |
 | `node_energy` | `node_energy=True` | `(N,)` | eV |
+| `atom_virial` | `atom_virial=True` | `(N, 3, 3)` | eV |
 | `charges`, `dipoles`, `dipole` | polar models ({doc}`polar`) | `(N,)`, `(N, 3)`, `(3,)` | e, e Å, e Å |
 
-The stress is zero for a structure that is not periodic in all three directions. Its sign follows
-ASE: positive stress means the cell wants to shrink. `model.compute(atoms, forces=False,
+The stress is the virial (`dE/dstrain`) over the cell volume for any cell whose three vectors span a positive volume:
+fully periodic structures, and also vacuum-padded slabs, wires and molecules in a box (#552). The virial is a sum over
+edge vectors, so the stress does not change when the atoms are shifted rigidly. Along an open axis its components
+are virial terms rather than a pressure the structure could hold; the in-plane components of a slab are what an
+in-plane cell relaxation, a surface stress or a lattice-mismatch strain needs. mace-torch divides by the volume its
+neighbour search extends along open axes instead, which moves with the atoms, so the two differ by the ratio of the
+volumes on such cells. The stress is zero for a cell with a volume below `1e-10` Å³, and polar models report it only
+for structures periodic in all three directions ({doc}`polar`). Its sign follows ASE: positive stress means the cell
+wants to shrink. `model.compute(atoms, forces=False,
 stress=False)` returns the energy alone.
+
+**Per-atom virials.** `atom_virial=True` (also in `compute_graph` and `compute_torch`) returns each atom's share
+of `dE/dstrain`: every bond's symmetrised `vec ⊗ dE/dvec` goes half to each of its two atoms (the convention of
+LAMMPS `compute stress/atom` and of mace-torch's atomic stresses, times the volume). The atoms of a structure sum to
+its `stress` times the cell volume whenever the stress is reported; for a singular cell they are still returned and
+sum to `dE/dstrain`. Divided by the volume they are ASE's per-atom stresses
+(`atoms.get_stresses()` with the ASE calculator, {doc}`interfaces`). They are computed only when asked for and leave
+the other outputs unchanged. CPU, CUDA and Metal models (#513: float64 from host arrays, formed on the host from the
+engine's float64 gradient as the forces; float32 on resident `mps` tensors): polar models (the long-range strain terms
+belong to no atom) and models with a dispersion correction raise `ValueError`, HIP models `NotImplementedError`.
 
 ### Reusing the neighbour list between calls
 
@@ -282,8 +324,8 @@ print(res["forces"].shape)           # (8 + 27 + 64) * 4 atoms, 3
 ```
 
 A list (or any iterable) of structures is evaluated as one batch: `energy` has shape `(S,)`,
-`stress` `(S, 3, 3)` (and a polar model's `dipole` `(S, 3)`), and `forces` and `node_energy` (and `charges`,
-`dipoles`) are concatenated over the atoms in input order. To split them per structure:
+`stress` `(S, 3, 3)` (and a polar model's `dipole` `(S, 3)`), and `forces`, `node_energy` and `atom_virial`
+(and `charges`, `dipoles`) are concatenated over the atoms in input order. To split them per structure:
 
 ```python
 import numpy as np
@@ -296,6 +338,125 @@ On a GPU, batching small structures is the most effective way to use the device.
 batch is split into chunks of at most `max_atoms` atoms (by default chosen from the free GPU memory;
 a chunk that runs out of memory is retried at half the size). Results do not depend on the chunking
 beyond rounding.
+
+## Scan continuous composition on the CPU
+
+`AlchemicalReference` evaluates one structure with shared or site-specific fractions of candidate elements at the sites
+of a chosen element. It uses the frozen weights of a single-head, two-interaction MACE or ScaleShiftMACE program.
+
+```python
+from turbomace.program import Program
+from turbomace.reference import AlchemicalReference
+
+scan = AlchemicalReference(Program.load("model.tmace"), atoms,
+                           reference_element="Sr", candidates=["Sr", "Ba"])
+pure = scan.compute([1.0, 0.0])
+mixture = scan.compute([0.7, 0.3])
+dE_dx = mixture["dE_dlambda"][1] - mixture["dE_dlambda"][0]  # Sr(1-x)Ba(x), in eV
+```
+
+For two Sr sites, a matrix sets their compositions independently. Rows follow the original atom order.
+For example, `scan.compute([[1.0, 0.0], [0.25, 0.75]])` leaves the first Sr site pure and assigns
+75% Ba to the second. Each row sums to one. `dE_dlambda` has the same shape as the input.
+
+The constructor copies the geometry and prepares its neighbour list. The returned `energy` is in eV, `forces` has one row per
+physical atom in eV/Å, and `stress` is a 3 × 3 tensor in eV/Å³ (zero for cells with no volume).
+`dE_dlambda` contains the partial derivative with respect to each input fraction, before imposing the
+sum constraint. Prepare a new instance after changing the positions or cell.
+
+Each compositional state gets a copy of every mixed site. Copies in the same state interact with each
+other and with the ordinary atoms. The state fraction weights messages from copies to ordinary atoms and
+the energies of the mixed copies. A vector gives one state per candidate, with all mixed sites changing
+species together. For a matrix, each assignment of candidates to sites is a joint state whose fraction
+is the product of the corresponding row entries. Even equal rows therefore describe independently
+occupied sites. The first matrix evaluation prepares the expanded graph and later fraction updates reuse it.
+With K candidates and M mixed sites, the matrix form requires K<sup>M</sup> states. It defaults to a limit
+of 256. Set `max_joint_states` on the constructor to choose a limit that fits the available memory.
+
+The calculation runs in float64 using the CPU reference executor and supports Agnesi distance transforms.
+For MACE's `RealAgnosticDensityInteractionBlock` and `RealAgnosticDensityResidualInteractionBlock`,
+the same edge fraction weights both the message and the learned edge density. Each receiver divides its
+summed message by one plus its summed weighted density. `RealAgnosticResidualNonLinearInteractionBlock`
+also uses the sender and receiver species in its radial networks. Its denominator is
+`alpha + beta * summed_weighted_density`, with the checkpoint's learned coefficients. The residual
+and gate operate on the resulting node features. For models with ZBL pair repulsion, the two
+directed halves of a physical pair together contribute its repulsive energy weighted by the state's
+fraction. Ordinary–ordinary pairs retain their full weight. Attention, auxiliary embeddings and
+long-range models are outside the current scope.
+[Nam, Peng and Gómez-Bombarelli, equations 4–7 and 14](https://arxiv.org/html/2404.10746v3).
+
+On a five-atom SrTiO₃ cell (3.905 Å cubic lattice, positions rattled by 0.02 Å, seed 0), the fp64
+CPU reference reproduced both pure Sr and Ba endpoints of MACE-OMAT-0 medium within 1.5e-14 eV,
+9e-15 eV/Å and 3e-16 eV/Å³ of mace-torch. At 35% Ba, the energy, physical forces and stress
+agreed with independently weighted mace-torch interactions and pure-state ZBL contributions within
+8e-15 eV, 4e-15 eV/Å and 9e-16 eV/Å³. The derivative for transferring Sr fraction to Ba was
+0.443187741 eV, within 1e-9 eV of central differences with a fraction step of 1e-5.
+To reproduce, set `TM_OMAT_MODEL` to the released raw checkpoint and run
+`pytest tests/parity/test_alchemical.py -k trained_omat`. Set `TM_OMAT_TMACE` to reuse its existing
+export. [MACE-OMAT-0 checkpoint release](https://github.com/ACEsuit/mace-foundations/releases/tag/mace_omat_0)
+
+### On the native CPU engine
+
+`turbomace.alchemical.Alchemical` takes a loaded model instead of a program and evaluates the same states on the
+native CPU engine (#546), with the same inputs, outputs and fraction updates:
+
+```python
+import turbomace
+from turbomace.alchemical import Alchemical
+
+model = turbomace.load("model.tmace", radial="exact")  # CPU, float64
+scan = Alchemical(model, atoms, reference_element="Sr", candidates=["Sr", "Ba"])
+mixture = scan.compute([0.7, 0.3])
+```
+
+The engine takes a weight per node (its state's fraction in the energy sum) and per edge (the message, learned
+density and ZBL term of a mixed copy at an ordinary receiver) and returns the derivative of the energy with respect to
+each weight; `dE_dlambda` follows from those by the chain rule. With `radial="exact"` the results equal the reference
+executor's to rounding; the default spline radial functions give the spline accuracy. The model's engine is shared,
+and ordinary calls between scans are unaffected. On the CPU the engine must be float64; float32 CPU models, dispersion
+corrections, attention blocks and long-range models are refused for now.
+
+A CUDA model works the same way (`turbomace.load("model.tmace", device="cuda", radial="exact")`), in float64 or
+float32. Weighted CUDA calls run untiled (an explicit `tile_rows` below the atom count is refused) and without
+CUDA-graph replay; ordinary calls before and after them keep their bits.
+
+On the rattled SrTiO₃ cell above (MACE-OMAT-0 medium, exact radial), the native results agreed with the reference
+executor within 1e-13 eV, 1e-14 eV/Å and 2e-15 eV/Å³ at both endpoints and at 35% Ba, and the Sr-to-Ba transfer
+derivative within 1e-13 eV (0.443187740893 eV; central difference 0.443187741084). A call took 3.9 ms against the
+reference's 93 ms on 16 Ice Lake threads, and 24 ms against 1.7 s for the 135-atom 3 × 3 × 3 cell. With the
+default spline radial functions the energy was within 3e-9 eV and the forces within 3e-7 eV/Å of the exact path.
+`pytest tests/parity/test_alchemical_native.py` reproduces the comparisons (`-k trained_omat` with `TM_OMAT_TMACE`).
+
+On an A100 the CUDA float64 engine agreed with the CPU engine within 7e-15 eV, 4e-15 eV/Å, 3e-16 eV/Å³ and 5e-14 eV
+in `dE_dlambda` on the five-atom cell (7e-13 eV and 2e-14 eV/Å on the 135-atom cell), with the same transfer
+derivative; float32 was within 6e-5 eV, 7e-6 eV/Å and 2e-4 eV in `dE_dlambda`. A call took 1.3 ms (float32 1.2 ms)
+on the five-atom cell and 2.9 ms (2.2 ms) on the 135-atom cell, against 3.9 and 24 ms on 16 Ice Lake threads.
+`pytest tests/backends/cuda/test_cuda_alchemical.py` compares CUDA with the CPU engine.
+
+## A committee of models
+
+`turbomace.Committee` evaluates several models on the same structures (#547), for example a fine-tuned committee
+whose spread estimates the uncertainty:
+
+```python
+from turbomace import Committee
+from turbomace.committee import CommitteeCalculator
+
+committee = Committee(["m0.tmace", "m1.tmace", "m2.tmace"], device="cuda", precision="fp32")
+res = committee.compute(atoms)
+res["energy"], res["energy_comm"], res["energy_var"]   # mean, one value per member, population variance
+res["force_dev"]                                      # per atom: sqrt(sum over x, y, z of the force variance)
+atoms.calc = CommitteeCalculator(committee)            # ASE: the means, plus *_comm and *_var in calc.results
+```
+
+`compute` returns the mean under the usual keys, the members' values under `<key>_comm` (members on the first axis)
+and the population variances (`ddof=0`) under `<key>_var`, for `energy`, `forces`, `stress` and `node_energy`. The
+members run back to back on one neighbour graph, built at the largest cutoff (each member drops the edges beyond its
+own), and the results equal separate calls to rounding. All members must be on one CPU or CUDA device; polar models
+are not supported. `MD` and `Relaxation` run on the mean, and MD logs `force_dev`, the largest per-atom force deviation
+of every structure. `Committee(..., max_force_dev=x)` stops a structure in MD or a relaxation once that deviation
+exceeds `x` eV/Å: it finishes as failed, at its last step below the threshold (an out-of-distribution guard for
+active learning).
 
 ## Charge and spin
 
@@ -346,8 +507,8 @@ tensors in float64, int32 indices; on Metal also float32 `mps` tensors). For gra
 PyTorch, see {doc}`interfaces`.
 
 The built-in neighbour list rejects coincident atoms (including coincident periodic images),
-non-finite positions and singular periodic cells with a `RuntimeError`. A periodic cell must also be
-invertible as a whole when only some directions are periodic (a slab needs a non-zero c vector).
+non-finite positions and singular periodic cells with a `RuntimeError`; a partially periodic cell may be singular
+along its non-periodic directions (see above).
 
 A thin or skewed cell with a large cutoff spans many periodic images: the search takes
 `ceil(cutoff / plane spacing)` images on each side of each periodic direction, and every atom in every image is
@@ -364,6 +525,8 @@ counts no machine can hold, not a memory budget: below them a search can still n
 has (2^31 points are 86 GB on the earlier path). The GPU searches (CUDA, Metal) scan bins around each
 atom instead of listing image points; they refuse more than 2^20 images along a direction and, since #490, more
 than 2^31 - 1 bin offsets per atom (`... integer range`).
+
+On CUDA, two slow tests (	ests/backends/cuda/test_cuda_int64_edges.py, 80 GB GPU) cover the int64 indexing: more than 2^31 edges (3.24M atoms with a 10 A cutoff), and more than 2^31 flat node-feature elements (4.41M atoms with 64-channel l <= 3 features, 2.26e9 elements in the widest array) in fp32 with spline and exact radial functions and in fp64 with splines, forward and backward, all matching a small-cell reference to rounding.
 
 ### Metal prepared graphs and the GPU neighbour search
 

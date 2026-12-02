@@ -11,6 +11,7 @@
 
 #include "turbomace/dispersion_host.hpp"
 #include "vanderfast/host_context.hpp"
+#include "vanderfast/reference_data.hpp"
 
 #include "bridge_common.hpp"
 #include "src/common/env.hpp"
@@ -260,6 +261,40 @@ D3Tables d3_reference_tables(const std::vector<std::int32_t>& numbers) {
         for (int b = 0; b < t.nref[u]; ++b)
           t.c6[((s * S + u) * R + a) * R + b] = ref->c6(numbers[s], numbers[u], a, b);
   return t;
+}
+
+}  // namespace turbomace
+
+namespace turbomace {
+
+D3ReferenceTables host_d3_reference_tables(const std::vector<std::int32_t>& numbers) {
+  const auto reference = vanderfast::ReferenceData::embedded();
+  constexpr int kRef = vanderfast::ReferenceData::kMaxRef;
+  const std::size_t s = numbers.size();
+  for (std::int32_t z : numbers) {
+    if (!reference->supports(z)) throw std::invalid_argument("unsupported atomic number " + std::to_string(z));
+  }
+  D3ReferenceTables out;
+  out.nref.assign(s, 0);
+  out.ref_cn.assign(s * kRef, 0.0);
+  out.rcov.assign(s, 0.0);
+  out.r4r2.assign(s, 0.0);
+  out.c6.assign(s * s * kRef * kRef, 0.0);
+  for (std::size_t a = 0; a < s; ++a) {
+    const int za = numbers[a];
+    out.nref[a] = reference->nref(za);
+    out.rcov[a] = reference->rcov(za);
+    out.r4r2[a] = reference->r4r2(za);
+    for (int p = 0; p < out.nref[a]; ++p) out.ref_cn[a * kRef + p] = reference->reference_cn(za, p);
+    for (std::size_t b = 0; b < s; ++b) {
+      for (int p = 0; p < out.nref[a]; ++p) {
+        for (int q = 0; q < reference->nref(numbers[b]); ++q) {
+          out.c6[((a * s + b) * kRef + p) * kRef + q] = reference->c6(za, numbers[b], p, q);
+        }
+      }
+    }
+  }
+  return out;
 }
 
 }  // namespace turbomace

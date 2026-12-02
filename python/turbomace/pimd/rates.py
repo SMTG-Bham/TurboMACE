@@ -82,6 +82,15 @@ class RPMDRate:
     profile: Optional[np.ndarray] = None
 
 
+def _cv_force_and_weight(cv, x, f, masses, kt):
+    """Per frame of a run constrained by RATTLE on ``cv`` (centroids ``x`` and centroid forces ``f``, ``[F, n, 3]``):
+    ``f_c . b + kB T div b`` with ``b = grad xi / |grad xi|^2``, whose ``Z^(-1/2)``-weighted mean is ``-dF/ds``,
+    and that blue-moon weight ``Z^(-1/2)`` (module docstring)."""
+    g = cv.gradient(x)
+    y = np.einsum("tia,tia->t", f, g) / np.einsum("tia,tia->t", g, g) + kt * cv.divergence(x)
+    return y, cv.metric(x, masses) ** -0.5
+
+
 def _set_coordinate(atoms, atom, axis, value):
     a = atoms.copy()
     pos = a.positions
@@ -102,7 +111,7 @@ def rpmd_rate(atoms, model, atom=None, axis=None, x_reactant: float = None, x_ba
     ----------
     atoms : ase.Atoms
         The system (isolated); the coordinate of ``atom`` along ``axis`` is replaced by each node's value.
-    model : TurboMACE or path
+    model : TurboMACE, str or os.PathLike
         The potential.
     atom, axis : int
         The reaction coordinate: Cartesian component ``axis`` (0, 1, 2) of atom ``atom``'s centroid. Leave both
@@ -132,7 +141,7 @@ def rpmd_rate(atoms, model, atom=None, axis=None, x_reactant: float = None, x_ba
         (:func:`turbomace.pimd.noise.stage_seed`).
     reactant : str
         ``"unbound"`` (scattering along the coordinate) or ``"bound"`` (a well; see the module docstring).
-    run_dir : path, optional
+    run_dir : str or os.PathLike, optional
         Checkpoint the three stages under ``run_dir/profile``, ``run_dir/surface`` and ``run_dir/shooting``
         (#144). Called again with the same arguments, ``rpmd_rate`` restores finished stages, resumes an
         unfinished one and gives the uninterrupted result; ``run_dir/driver.json`` refuses other arguments
@@ -143,7 +152,8 @@ def rpmd_rate(atoms, model, atom=None, axis=None, x_reactant: float = None, x_ba
         reactant density along ``xi`` for an unbound reactant.
     **pimd_kwargs
         Passed to every :func:`~turbomace.pimd.pimd` call (``masses``, ``max_atoms``, ``checkpoint_interval``,
-        ...).
+        ...). ``path_integral="eco"`` is not accepted: RPMD with Eco springs is not validated (#373). Nor are
+        fixed atoms (``atoms.constraints``, #527).
     """
     from .driver import pimd
     from .state import resolve_masses
@@ -154,9 +164,18 @@ def rpmd_rate(atoms, model, atom=None, axis=None, x_reactant: float = None, x_ba
     from .cv import CartesianCV, CentroidCV
 
     for key in ("bias", "checkpoint_dir", "thermostat", "initial_beads", "init", "structure_ids", "freeze_centroid",
-                "constrain_centroid", "log_interval"):
+                "constrain_centroid", "log_interval", "barostat", "exchange"):
         if key in pimd_kwargs:
             raise ValueError(f"rpmd_rate does not accept {key!r}")
+    from .rpmd import check_trotter
+
+    from .gle import require_canonical
+
+    require_canonical(thermostat, "rpmd_rate")
+    check_trotter("rpmd_rate", pimd_kwargs)
+    if atoms.constraints:
+        raise ValueError("rpmd_rate does not support fixed atoms or other constraints (atoms.constraints); remove them "
+                         "with atoms.set_constraint()")
     if x_reactant is None or x_barrier is None or beads is None:
         raise ValueError("rpmd_rate needs x_reactant, x_barrier and beads")
     if atoms.pbc.any():
@@ -237,10 +256,7 @@ def rpmd_rate(atoms, model, atom=None, axis=None, x_reactant: float = None, x_ba
         if general is None:
             m, e, _ = mean_and_error(r.centroid_forces[keep, atom, axis])
             return m, e
-        x, f = r.trajectory[keep], r.centroid_forces[keep]
-        g = general.gradient(x)
-        y = np.einsum("tia,tia->t", f, g) / np.einsum("tia,tia->t", g, g) + kt * general.divergence(x)
-        w = general.metric(x, masses) ** -0.5
+        y, w = _cv_force_and_weight(general, r.trajectory[keep], r.centroid_forces[keep], masses, kt)
         ratio = float((w * y).mean() / w.mean())
         _, e, _ = mean_and_error(w * (y - ratio) / w.mean())  # the ratio's error (linearised)
         return ratio, e
