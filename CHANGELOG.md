@@ -2,6 +2,9 @@
 
 Unreleased updates:
 
+- torch-sim with a polar or MACELES model on Metal's `mps` state (#544): the stress mask of a batch that is not fully
+  periodic combined tensors on `mps` and the CPU and raised. Found on an M1 Max with the polar oracle installed
+  (`test_metal_polar_torchsim_mps`); the per-system periodic flags now follow the volume's device.
 - LAMMPS on several Metal ranks (#641): MACEField models run there too (the Metal engine's host ops now copy only
   the owned rows under a halo, so stale ghost rows never reach a host op or the exchange), matching `compute` on
   Metal on 1, 2 and 4 ranks, on the one-rank halo path and with every layer on the ghosts, and a 2-rank NVE run with
