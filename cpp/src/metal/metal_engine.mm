@@ -321,6 +321,34 @@ void MetalEngine::add_output(int id) {
   auto& o = impl->out_values;
   if (std::find(o.begin(), o.end(), id) == o.end()) o.push_back(id);
 }
+void MetalEngine::add_grad_output(int id) {
+  if (impl->val(id).kind == Kind::Edge) throw std::invalid_argument("add_grad_output: not a node value");
+  if (!impl->val(id).needs_grad)  // the gradient arena is planned from needs_grad (field_input sets it)
+    throw std::invalid_argument("add_grad_output: value " + std::to_string(id) + " has no gradient");
+  auto& o = impl->grad_out_values;
+  if (std::find(o.begin(), o.end(), id) == o.end()) o.push_back(id);
+}
+void MetalEngine::grad_system_sums(int id, int64_t S, double* out) const {
+  // as the CPU Engine's: each value has its own slot in the gradient arena, kept until the next call clears it
+  const auto& o = impl->grad_out_values;
+  if (std::find(o.begin(), o.end(), id) == o.end())
+    throw std::invalid_argument("grad_system_sums: value " + std::to_string(id) + " is not a gradient output");
+  const MValue& v = impl->val(id);
+  const int64_t N = impl->g.N, w = v.width();
+  if (!impl->outputs_ready || !impl->grad_ready || v.grad.n < size_t(N * w) ||
+      int64_t(impl->hg.system.size()) != N)
+    throw std::runtime_error("grad_system_sums: no gradient (the last call ran no backward pass)");
+  std::vector<int64_t> base, stride;
+  node_columns(v.kind == Kind::NodeFeat ? &v.ir : nullptr, w, N, {}, base, stride);
+  std::fill(out, out + S * w, 0.0);
+  const float* d = v.grad.p();
+  const int32_t* sys = impl->hg.system.data();
+  for (int64_t j = 0; j < N; ++j) {  // serial in node order: deterministic, float64 sums of the float32 rows
+    const int64_t s = sys[j];
+    if (s < 0 || s >= S) throw std::runtime_error("grad_system_sums: system index out of range");
+    for (int64_t c = 0; c < w; ++c) out[s * w + c] += double(d[base[size_t(c)] + j * stride[size_t(c)]]);
+  }
+}
 int64_t MetalEngine::value_width(int id) const { return impl->val(id).width(); }
 int64_t MetalEngine::n_nodes() const { return impl->g.N; }
 bool MetalEngine::outputs_ready() const { return impl->outputs_ready; }
@@ -490,7 +518,7 @@ void MetalEngine::compute(int64_t N, int64_t Ne, int64_t S, const double* positi
     // about 2-5 ms of a 35-300 ms step) and it gives up the float64 accumulation.
     static const bool gpu_forces = env_flag("TM_GPU_FORCES");
     // polar models: float64 forces / virial on the host (the long-range ops add to them; metal_polar.mm)
-    if (E.atom_vir && E.polar)
+    if (E.atom_vir && polar_long_range(E))  // host ops without positions (MACEField's field blocks, #641) are fine
       fail("per-atom virials (set_atom_virial_output) are not available for polar models: the long-range strain "
            "terms belong to no atom");
     // per-atom virials (#513) are formed on the host from the float64 dE/dvec, as the CPU engine
@@ -588,6 +616,7 @@ void MetalEngine::compute(int64_t N, int64_t Ne, int64_t S, const double* positi
     const auto t_gpu0 = now();
     E.flush();
     E.outputs_ready = true;
+    E.grad_ready = want_grad;  // the gradients grad_system_sums reads (add_grad_output) were written
     polar_notices(E);
     const double gpu_tail_ms = ms(t_gpu0, now());
     static const bool timing = env_flag("TM_TIMING");

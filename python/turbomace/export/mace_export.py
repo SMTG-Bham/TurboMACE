@@ -175,9 +175,9 @@ class Exporter:
         if polar_pair_repulsion is not None and not isinstance(polar_pair_repulsion, (bool, np.bool_)):
             raise TypeError("polar_pair_repulsion must be True, False or None")
         if cls == "MACEField":
-            if len(getattr(model, "heads", ["Default"]) or ["Default"]) > 1:
-                raise UnsupportedModelError("MACEField: multi-head models are not supported (no checkpoint to verify "
-                                            "the per-head field blocks against)")
+            # several heads (#641): the field blocks act on the shared node features (one block per layer for every
+            # head), and the heads differ only in their readouts, E0 and scale/shift, which the exporter reads as for
+            # other multi-head models
             if len(model.field_feats) != len(model.interactions) - 1:
                 raise UnsupportedModelError("MACEField: only field blocks between the interaction layers (one fewer "
                                             "than the layers) are supported")

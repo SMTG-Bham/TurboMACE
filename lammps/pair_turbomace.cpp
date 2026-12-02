@@ -422,6 +422,11 @@ void PairTurboMACE::load_model()
     error->all(FLERR, "pair_style turbomace: {} models run on one MPI rank with device cpu or metal ({} ranks here): "
                       "their long-range sums have no exchange between ranks. Run one rank, or use device cuda",
                les ? "MACELES" : "polar", comm->nprocs);
+  // The Metal engine runs a MACEField model on one rank, the ghosts folded onto their owners (#641)
+  if (field_model && on_metal && comm->nprocs > 1)
+    error->all(FLERR, "pair_style turbomace: MACEField models run on one MPI rank with device metal ({} ranks here). "
+                      "Run one rank, or use device cpu (any number of ranks)",
+               comm->nprocs);
   r_max = info.r_max;
   halo_cols = std::max<int64_t>(info.halo_width, 1);
   model_z.assign(info.atomic_numbers, info.atomic_numbers + info.n_elements);
