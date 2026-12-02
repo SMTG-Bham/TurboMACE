@@ -2,6 +2,20 @@
 
 Unreleased updates:
 
+- Symmetrix-XL comparison on the A100 measured again with its latest release, 0.2.0 (#369).
+  - New data-store set `bench/baselines/compete-sx020-a100-2026-12/`. It reruns rows T1 and L1 of
+    `compete-2026-11` on TurboMACE main `5630f7a5`, with three rounds and a fidelity gate against mace-torch fp64.
+  - TurboMACE is 2.0x Symmetrix-XL 0.2.0 at 40,000 atoms in fp32 (ASE; 548k/508k atom-steps/s, graph/e2e), 2.1x
+    in fp64 and 2.1-2.2x at 1080 atoms. In LAMMPS (same executable) it is 1.5x at 40,000 atoms and 2.0x at 975,560.
+    Symmetrix-XL's fp64 forces miss the 1e-6 fp64 gate (4e-5 eV/A, as 0.1.2's did).
+  - `docs/performance.md` takes every A100 Symmetrix-XL figure from this set. The A100 40 GB rows against 0.1.1
+    are gone.
+  - The harness gains the `sx020-cap` and `sx020-thr` packages (`Symmetrix(..., streamed_edges="direct")`) and
+    `scripts/cluster/envs/sx020.sh`.
+  - Symmetrix-XL 0.2.0 was built from its `v0.2.0` tag. On BlueBEAR the PyPI CUDA wheel fails in NVRTC.
+  - TurboMACE in LAMMPS at 40,000 atoms gives 397k here against 471k in November, in a different LAMMPS build
+    (`098ffde`, built by Symmetrix-XL's tool). In the same build, 10,001,880 atoms now run out of device memory. Not
+    yet isolated.
 - Polar and MACELES models on several ranks on the CPU and Metal engines (#641), in LAMMPS (fully periodic boxes): the
   CPU polar ops take an optional domain context (`Engine::set_halo_allreduce`, the CPU twin of CUDA's #427): every sum
   over a system's atoms (structure factors of `lr_feat`, `lr_energy` and `lr_les`, the Fukui totals, `lr_feat`'s
