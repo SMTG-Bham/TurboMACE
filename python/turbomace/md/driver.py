@@ -859,8 +859,8 @@ def _mps_unsupported(tm, ensemble, bound, hma, exchange):
     or ``None``. The float32 device state covers the components marked ``mps_state`` (NVE; the Langevin, Bussi,
     Berendsen, Andersen, GJF and VEC thermostats; the CRescale and Berendsen barostats); components with extended
     coordinates whose integrals enter the conserved energy (Nose-Hoover chains, MTK, the Langevin piston,
-    Melchionna), trial evaluations (MonteCarloBarostat), constraints, replica exchange, HMA and polar models keep
-    the float64 host state."""
+    Melchionna), trial evaluations (MonteCarloBarostat), constraints, replica exchange, HMA, polar and MACELES models
+    keep the float64 host state."""
     bad = [type(c).__name__ for c in ensemble.components if not getattr(c, "mps_state", False)]
     if bad:
         return ", ".join(dict.fromkeys(bad))
@@ -872,6 +872,8 @@ def _mps_unsupported(tm, ensemble, bound, hma, exchange):
         return "hma"
     if getattr(tm, "is_polar", False):
         return "polar models"
+    if getattr(tm, "is_les", False):  # its latent Ewald op runs on the host in float64, as the polar ops (#544)
+        return "MACELES models"
     return None
 
 

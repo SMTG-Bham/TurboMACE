@@ -496,9 +496,9 @@ class TurboMACE:
         if self.is_field and (self.is_cuda or self.is_hip or self.is_metal):
             raise NotImplementedError("MACEField models (#545) run on the CPU only so far: their field blocks have no "
                                       f"{self.device} kernels yet")
-        if self.is_les and (self.is_hip or self.is_metal):
-            raise NotImplementedError(f"MACELES models (#544) run on the CPU and CUDA engines so far: the latent Ewald "
-                                      f"op has no {self.device} kernels yet")
+        if self.is_les and self.is_hip:
+            raise NotImplementedError("MACELES models (#544) run on the CPU, CUDA and Metal engines so far: the latent "
+                                      "Ewald op has no HIP kernels yet")
         if len(les_ops) > 1:
             raise NotImplementedError("a program with more than one lr_les op is not supported")
         self.engine, self.value_ids = lower(program, engine_cls=engine_cls,
