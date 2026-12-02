@@ -45,8 +45,8 @@ def build_parser():
     p.add_argument("--case", help="only run settings whose label contains this text")
     p.add_argument("--max-steps", type=int, help="cap each selected run for a short diagnostic")
     p.add_argument("--long", action="store_true",
-                   help="run the long equilibrated settings instead (Bussi tau 100 fs and Langevin: 20 ps on the set, "
-                        "10 ps on the 2x2x2 cells; the second half of each is the sample)")
+                   help="run the long equilibrated settings instead (Bussi tau 100 fs and Langevin, 20 ps on the set "
+                        "and on its 2x2x2 cells; the second half of each is the sample)")
     p.add_argument("--output", help="write per-setting distributions, timings and effective sample counts to JSON")
     return p
 
@@ -159,8 +159,8 @@ def main(argv=None):
         runs = [
             ("bussi tau100 dt1 20ps", structures, b100, 1.0, 20000, {}),
             ("langevin g0.01 dt1 20ps", structures, lang, 1.0, 20000, {}),
-            ("bussi 2x2x2 tau100 dt1 10ps", big, b100, 1.0, 10000, {}),
-            ("langevin 2x2x2 g0.01 dt1 10ps", big, lang, 1.0, 10000, {}),
+            ("bussi 2x2x2 tau100 dt1 20ps", big, b100, 1.0, 20000, {}),
+            ("langevin 2x2x2 g0.01 dt1 20ps", big, lang, 1.0, 20000, {}),
         ]
     if args.case is not None:
         runs = [case for case in runs if args.case in case[0]]

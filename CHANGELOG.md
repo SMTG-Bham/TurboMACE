@@ -13,8 +13,9 @@ Unreleased updates:
   on Linux x86-64 builds (#482): the LAMMPS library's ISA variants (#513) now embed the build provenance (#556) as
   the library and the extension modules do.
 - `bench/diagnose_md_thermostat.py --long` runs the equilibrated settings of #489 in place of the short ones:
-  Bussi (τ = 100 fs) and Langevin (γ = 0.01/fs) for 20 ps on the strained set and 10 ps on its 2×2×2 cells, the
-  first half discarded. Every row now also reports the kinetic-energy decile occupancy relative to uniform
+  Bussi (τ = 100 fs) and Langevin (γ = 0.01/fs) for 20 ps on the strained set and on its 2×2×2 cells, the first
+  half discarded. (The 2×2×2 runs were 10 ps at first; Bussi takes about 10 ps to equilibrate there, so those runs
+  read wider than canonical.) Every row now also reports the kinetic-energy decile occupancy relative to uniform
   (`kinetic_decile_relative`) and its expected canonical 1σ scatter, √(0.9 / (0.1 n_eff)) from the effective kinetic
   samples (`kinetic_decile_expected_scatter`). New test: `test_thermostat_long_settings_replace_the_short_ones`.
 - `examples/pimd/eco_water.py` saves each run's walker means (`potential_walker_means`, `kinetic_cv_walker_means`) and

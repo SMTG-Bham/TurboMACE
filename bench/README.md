@@ -882,7 +882,8 @@ only runs the first `--slow-count` structures; speedups compare seconds per stru
   from each walker. For a short CPU check, use
   `python -m bench.diagnose_md_thermostat --device cpu --count 4 --case 'no fix_com' --max-steps 30 --output smoke.json`.
   Use a longer equilibrated run to assess the distribution: `--long` replaces the settings with Bussi
-  (τ = 100 fs) and Langevin runs of 20 ps on the set and 10 ps on the 2×2×2 cells (the first half discarded), and
+  (τ = 100 fs) and Langevin runs of 20 ps on the set and on its 2×2×2 cells (the first half discarded; Bussi needs
+  about 10 ps to equilibrate on the strained 2×2×2 cells, so 10 ps runs there read wider than canonical), and
   every row also gives the decile occupancy relative to uniform with its expected canonical scatter,
   √(0.9 / (0.1 n_eff)) for n_eff effective kinetic samples.
 - `sbatch --account=<project> --export=ALL,TM_ENV=<python env> scripts/cluster/md_gpu.slurm` runs the MD tests and both scripts

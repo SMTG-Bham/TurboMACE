@@ -66,7 +66,9 @@ def test_thermostat_long_settings_replace_the_short_ones(tmp_path):
           "--output", str(out)])
     runs = json.loads(out.read_text())["runs"]
     assert [r["setting"] for r in runs] == ["bussi tau100 dt1 20ps (capped at 10 steps)",
-                                            "langevin g0.01 dt1 20ps (capped at 10 steps)"]
+                                            "langevin g0.01 dt1 20ps (capped at 10 steps)",
+                                            "bussi 2x2x2 tau100 dt1 20ps (capped at 10 steps)",
+                                            "langevin 2x2x2 g0.01 dt1 20ps (capped at 10 steps)"]
     for r in runs:
         assert sum(r["kinetic_decile_counts"]) == r["frames"]
         assert len(r["kinetic_decile_relative"]) == 10
