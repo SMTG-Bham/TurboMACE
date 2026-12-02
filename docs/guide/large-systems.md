@@ -74,7 +74,7 @@ number of GPUs.
 
 | `domains=` | Meaning |
 | --- | --- |
-| `"auto"` | Pick the grid with the most cube-like domains for the number of ranks. |
+| `"auto"` | Pick the grid whose domains hold the fewest ghost atoms per owned atom: the halo (cutoff plus skin) counts only on split axes, since an axis with one domain needs no exchange. |
 | `(px, py, pz)` | This grid; `px * py * pz` must equal the number of ranks. |
 | a {class}`~turbomace.domain_decomposition.Grid` | A grid you built, with its own cut planes. |
 

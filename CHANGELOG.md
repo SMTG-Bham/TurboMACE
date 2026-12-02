@@ -2,6 +2,15 @@
 
 Unreleased updates:
 
+- Domain decomposition (#678): `domains="auto"` (`choose_grid`) picks the grid whose domains hold the fewest ghost
+  atoms per owned atom: the ghost shell is the halo width (cutoff plus skin) on the split axes only, edges and corners
+  included, and grids whose split axes are thinner than the halo are skipped. The earlier cost, the surface of one
+  domain over all three axes, charged the faces of unsplit axes, which exchange nothing, so a cube on 12 ranks got
+  2x2x3 (68.0% ghosts at 345k atoms of SrTiO3) instead of 1x3x4 (64.7%), which ran 7.4% faster on Sulis (1.8% at 1M
+  atoms per GPU). Of the 64 grids the Sulis runs used, every 12-GPU one changes (2x2x3 to 1x3x4) and 29k atoms on
+  6 GPUs (1x2x3 to 1x1x6); the rest keep theirs, up to the order of the axes of a cube. `choose_grid(P, lengths,
+  halo=0.0)` takes the halo width; without it the cost is the exchanged face area. Results change only at rounding
+  level (summation order).
 - Sulis domain decomposition (#120), grid shape and host offload on 12-30 GPUs: the records gain the grid-shape
   runs (job 2307082) and offload against tiled on 12, 18, 24 and 30 GPUs (jobs 2307103-6), and docs/performance.md
   and docs/guide/large-systems.md their tables. At 345k atoms a grid that cuts no axis in two is 5-7% faster than
