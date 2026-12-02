@@ -379,7 +379,9 @@ def test_cuda_receiver_tiling(case):
     tiled.engine.tile_rows = 16
     rw, rt = whole.compute(at), tiled.compute(at)
     assert whole.engine.memory_report()["tile_rows_active"] == 0
-    assert tiled.engine.memory_report()["tile_rows_active"] == 16
+    report = tiled.engine.memory_report()
+    assert report["tile_rows_active"] == 16
+    assert report["tile_arena"] > 0  # a layer without a field block (the last) did run in tiles
     for k in ("energy", "forces", "stress", "dipole"):
         assert np.abs(np.asarray(rt[k]) - np.asarray(rw[k])).max() <= 1e-10 * max(1.0, np.abs(rw[k]).max()), k
 
