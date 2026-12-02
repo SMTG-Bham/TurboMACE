@@ -2,6 +2,12 @@
 
 Unreleased updates:
 
+- Sulis domain decomposition (#120), grid shape and host offload on 12-30 GPUs: the records gain the grid-shape
+  runs (job 2307082) and offload against tiled on 12, 18, 24 and 30 GPUs (jobs 2307103-6), and docs/performance.md
+  and docs/guide/large-systems.md their tables. At 345k atoms a grid that cuts no axis in two is 5-7% faster than
+  the automatic one on 12 and 18 GPUs; at 1M atoms per GPU the automatic grid is as fast or faster, so the automatic
+  choice is unchanged and the guide says to try other grids on small systems. Offload costs 6-8% per step at 1M atoms
+  per GPU on every count to 30 GPUs, most of it the halo overlap it turns off. Energies agree across grids and modes.
 - MACEField models (#545) in LAMMPS on the Metal engine (#641): `pair_style turbomace field.tmace precision fp32 device
   metal efield EX EY EZ` on one rank, the ghosts folded onto their owners as for polar models; several ranks are
   refused by name (the field blocks run on the host engine, which the Metal halo exchange does not cover). On an M1 Max
