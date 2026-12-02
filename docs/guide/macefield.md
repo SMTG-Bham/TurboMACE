@@ -66,8 +66,15 @@ minus those at zero field, for adding to another calculator's results (one class
 - The field blocks are read by probing the module's public API at the three unit fields, as the exporter reads
   every other linear map, and lowered to existing ops (`field_input`, `dot_uvu`, `scale_uvu`, `linear`). The export
   checks the reconstruction against the module on random features and fields.
-- Devices: the CPU engine (fp64 and fp32). CUDA, HIP and Metal raise `NotImplementedError` at load.
-- LAMMPS: `pair_style turbomace ... device cpu efield EX EY EZ` ({doc}`lammps`), any number of ranks.
+- Devices: the CPU engine (fp64 and fp32) and the Metal engine (fp32, #641). On Metal the field input is written on
+  the host and the field blocks' `dot_uvu` and `scale_uvu` run on the host in fp64, as the polar ops do; the dipole
+  comes from the float32 gradient of the field input, summed in fp64. Against mace-field's float64 calculator on the
+  two tutorial checkpoints it meets the fp32 CPU engine's gates (2e-5 eV/atom, 2e-3 eV/Angstrom, the polarisation to
+  2e-4 of its largest component), and `compute(response=True)` gives the Born charges and susceptibility as accurately
+  as the fp32 CPU engine (within 2.1e-5 of the largest entry). MD, relaxation and per-atom virials work on both.
+  CUDA and HIP raise `NotImplementedError` at load.
+- LAMMPS: `pair_style turbomace ... device cpu efield EX EY EZ` ({doc}`lammps`), any number of ranks; the CPU engine
+  only (Metal and CUDA refuse field models at load).
 - The oracle in the tests is mace-field's own calculator in a separate process: its checkpoint loader rounds the field
   to float32, so the tests use fields that float32 holds exactly (a field of 0.1 V/Angstrom differs by 1.5e-9 V/Angstrom,
   9e-7 eV in the energy of a 135-atom cell).

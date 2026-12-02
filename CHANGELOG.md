@@ -2,6 +2,17 @@
 
 Unreleased updates:
 
+- MACEField models (#545) on the Metal engine (#641): a `field_input` op writes each system's field into the GPU's
+  float32 buffer from the host, the field blocks' `dot_uvu` and `scale_uvu` run on the host in float64 as the polar
+  ops do, and the engine gains `add_grad_output` / `grad_system_sums`, so `compute` returns the dipole `-dE/dfield`
+  and `compute(response=True)` the Born charges, polarisability and susceptibility. Per-atom virials are refused only
+  for models whose host ops read the positions (polar and MACELES), so field models have them on Metal as on the CPU.
+  On an M1 Max, against mace-field's float64 calculator on BaTiO3 and SiO2: the fp32 CPU engine's gates (energy,
+  forces, polarisation), and the response as accurate as the fp32 CPU engine's. LAMMPS still runs field models on
+  the CPU only; CUDA and HIP still refuse them.
+- MD and relaxation with MACEField models (#545): the drivers passed these models no per-system inputs, so a run
+  raised `ValueError` ("polar models need the cells ...") on every engine. They now read `atoms.info["external_field"]`
+  as `compute` does.
 - Alchemical mixing with attention blocks (#546): `AlchemicalReference` and the native `Alchemical` (CPU and CUDA)
   accept `RealAgnosticAttResidualInteractionBlock`, in either layer, with the first block's edge network folded into
   the radial functions or not. The edge fraction multiplies the block's message weights after its edge network (where
@@ -18,8 +29,9 @@ Unreleased updates:
 - MACELES models (#544) on the Metal engine: the `lr_les` op runs on the host in float64, as the six polar ops do
   (`metal_polar.mm`), with the latent charges and per-atom energies in the GPU's float32 buffers. The MD and
   relaxation drivers keep the float64 host state for these models, as for polar models, and LAMMPS takes them on one
-  rank. Tested only through the pinned kernel rows in the macOS CI job; not yet run on a Mac with a trained or
-  synthetic MACELES model.
+  rank. Run on an M1 Max on 2 December (#671): the pinned kernel rows and a synthetic model against the reference
+  evaluation pass, and the trained MACELES-OFF small checkpoint follows mace-torch in ASE MD and relaxation to fp32
+  rounding. The Metal drivers and LAMMPS with MACELES models were not run on a Mac.
 - MACELES models (#544) under `domains=` (CUDA, fully periodic structures): the latent Ewald op sums the structure
   factors of each rank's own atoms, and they are all-reduced over the ranks as for the polar models (#427). Two ranks
   match one GPU to fp64 rounding in energy, forces and stress.
