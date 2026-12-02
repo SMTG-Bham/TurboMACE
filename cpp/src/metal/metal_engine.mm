@@ -321,6 +321,10 @@ void MetalEngine::add_output(int id) {
   auto& o = impl->out_values;
   if (std::find(o.begin(), o.end(), id) == o.end()) o.push_back(id);
 }
+void MetalEngine::set_halo_allreduce(std::function<void(double*, int64_t)> callback, bool first) {
+  impl->lr_reduce = std::move(callback);
+  impl->lr_first = first;
+}
 void MetalEngine::add_grad_output(int id) {
   if (impl->val(id).kind == Kind::Edge) throw std::invalid_argument("add_grad_output: not a node value");
   if (!impl->val(id).needs_grad)  // the gradient arena is planned from needs_grad (field_input sets it)

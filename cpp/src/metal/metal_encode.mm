@@ -1406,10 +1406,13 @@ bool encode_network(MetalEngineImpl& E, int64_t N, int64_t Ne, bool need_grad, b
   if (halo) {
     // host ops without positions (MACEField's field blocks, #641) are row-local: they follow the owned rows
     // (metal_polar.mm copies the live rows only); the long-range sums of polar and MACELES models need every atom
-    if (polar_long_range(E)) fail("a halo (domain decomposition) does not run polar models");
+    if (polar_long_range(E) && !E.lr_reduce)
+      fail("a halo (domain decomposition) runs polar and MACELES models only with set_halo_allreduce (their sums over "
+           "the ranks)");
     halo_map(E);
     for (size_t i = 0; i < E.ops.size(); ++i) hv[E.ops[i].get()] = halo_values(E, i);
   }
+  polar_domain(E, halo);  // the host engine's long-range ops over the ranks (#641), or the whole structure
   // rows per op (E.NA): all N up to the first interaction layer (its senders' inputs include ghosts), then the
   // owned rows when the graph sorts the ghosts last (skip_ghosts; as the CPU engine's rows_for)
   const bool skip = halo && E.owned_rows >= 0 && E.split_built && skip_ghosts(E);

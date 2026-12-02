@@ -2,6 +2,16 @@
 
 Unreleased updates:
 
+- Polar and MACELES models on several ranks on the CPU and Metal engines (#641), in LAMMPS (fully periodic boxes): the
+  CPU polar ops take an optional domain context (`Engine::set_halo_allreduce`, the CPU twin of CUDA's #427): every sum
+  over a system's atoms (structure factors of `lr_feat`, `lr_energy` and `lr_les`, the Fukui totals, `lr_feat`'s
+  backward sums) is this rank's owned atoms, ghosts masked, summed over the ranks with MPI; the per-k-vector strain
+  terms count on rank 0; ghosts get no long-range gradient; every rank builds every system's k-vectors. The CPU pair
+  style runs them on its halo path and the Metal engine hands its halo's ghost rows and the MPI sum to its host engine.
+  Open and slab boxes, a field and the particle mesh stay on one rank, as on CUDA. Without a domain the ops take their
+  old paths: on an M1 Max a synthetic polar model, MACE-POLAR-1-S and MACELES-OFF small give the same bits before and
+  after on the CPU (fp64, fp32) and Metal. In LAMMPS on 1, 2 and 4 ranks they equal `compute` to the fp64 bounds on
+  the CPU and the fp32 bounds on Metal; with the MPI sum disabled the multi-rank tests fail.
 - torch-sim with a polar or MACELES model on Metal's `mps` state (#544): the stress mask of a batch that is not fully
   periodic combined tensors on `mps` and the CPU and raised. Found on an M1 Max with the polar oracle installed
   (`test_metal_polar_torchsim_mps`); the per-system periodic flags now follow the volume's device.

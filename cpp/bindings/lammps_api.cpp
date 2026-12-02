@@ -396,7 +396,8 @@ void run_metal(State& s, int flags, int64_t nlocal, int64_t nghost, int64_t E, c
     s.version = -1;  // until the graph below is complete
     tm_take_halo(halo, s.send_off, s.recv_off, s.n_self, s.n_peers);
     static const bool force_halo = turbomace::env_flag("TM_LAMMPS_METAL_HALO");
-    s.m_halo = !s.long_range && (s.n_self < s.n_peers || force_halo);
+    // polar and MACELES models (#641): the halo only with other ranks (their sums over the ranks); one rank folds
+    s.m_halo = s.n_self < s.n_peers || (force_halo && !s.long_range);
     if (s.m_halo) {
       s.m_system.assign(size_t(N), 0);
       s.m_shifts.assign(size_t(std::max<int64_t>(E, 1)) * 3, 0.0);
@@ -430,6 +431,12 @@ void run_metal(State& s, int flags, int64_t nlocal, int64_t nghost, int64_t E, c
   // a MACEField model (#641): the structure's external field (set_field), on the halo and the fold path alike (the
   // field blocks are row-local: the host engine runs them on the owned rows under a halo, metal_polar.mm)
   if (s.field_model) e.set_system_inputs(1, nullptr, nullptr, nullptr, nullptr, s.field);
+  if (s.long_range && s.m_halo) {  // several ranks (#641): the structure's inputs, the long-range sums over the ranks
+    if (!s.polar_set) throw std::invalid_argument("a polar model needs set_polar (cell, charge, spin) before compute");
+    e.set_system_inputs(1, s.cell, s.pbc, &s.total_charge, &s.total_spin, s.field);
+    State* sp = &s;
+    e.set_halo_allreduce([sp](double* p, int64_t n) { sp->allreduce(sp->allreduce_user, p, n, 0); }, s.polar_first);
+  }
   double energy = 0.0;
   if (s.m_halo) {  // every row, ghosts included: a rank of ghosts only still takes part in the exchanges
     static const int32_t none_edge = 0;
@@ -593,9 +600,29 @@ int tm_compute(void* state, int flags, int64_t nlocal, int64_t nghost, int64_t E
       case kCpu32:
         if (flags & (TM_DEVICE_INPUTS | TM_DEVICE_OUTPUTS | TM_DEVICE_EXCHANGE))
           throw std::invalid_argument("device pointers need a CUDA engine (this model was loaded on the CPU)");
-        if (s.long_range) {  // a polar model (#554): one rank, the ghosts folded onto their owners
+        if (s.long_range) {
           if (!s.polar_set) throw std::invalid_argument("a polar model needs set_polar (cell, charge, spin) before compute");
           if (av9) throw std::invalid_argument("per-atom virials are not available for polar models");
+          // several ranks (#641): the halo path, each rank's owned atoms in the long-range sums, summed over the
+          // ranks with MPI (as CUDA's #429); one rank: the ghosts folded onto their owners (#554)
+          bool others = false;
+          for (int64_t p = 0; halo && p < halo->n_peers; ++p) others = others || halo->peer_rank[p] >= 0;
+          auto& P = s.cpu.polar;
+          if (P.on != others) s.cpu.version = -1;  // the other path's graph
+          P.on = others;
+          if (others) {
+            std::copy(s.cell, s.cell + 9, P.cell);
+            std::copy(s.pbc, s.pbc + 3, P.pbc);
+            P.charge = s.total_charge;
+            P.spin = s.total_spin;
+            State* sp = &s;
+            P.reduce = [sp](double* p, int64_t n) { sp->allreduce(sp->allreduce_user, p, n, 0); };
+            P.first = s.polar_first;
+            (s.kind == kCpu64 ? tm_cpu().run_64 : tm_cpu().run_32)(s.engine, s.cpu, nlocal, nghost, E, x, species,
+                                                               sender, receiver, halo, version, chunk, exchange, user,
+                                                               node_energy, forces, virial, nullptr, nullptr);
+            break;
+          }
           (s.kind == kCpu64 ? tm_cpu().run_polar_64 : tm_cpu().run_polar_32)(
               s.engine, s.cpu, nlocal, nghost, E, x, species, sender, receiver, halo, version, s.cell, s.pbc,
               s.total_charge, s.total_spin, s.field, node_energy, forces, virial);
