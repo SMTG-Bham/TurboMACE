@@ -306,13 +306,67 @@ def test_refuses_unsupported_programs_and_bad_fractions(case):
                                 reference_element="H", candidates=["H", "C"])
 
 
-@pytest.mark.parametrize("fold", [False, True])
-def test_refuses_attention_messages(case, monkeypatch, fold):
+ATTENTION = "RealAgnosticAttResidualInteractionBlock"
+# Attention blocks: in both layers (the first folded to an element-pair radial, or as its own edge network with
+# TM_ATT_PAIR=0), and in the second layer only, where the edge network reads features of mixed neighbourhoods.
+ATTENTION_CASES = {
+    "both": (dict(first_block=ATTENTION, block=ATTENTION), "1"),
+    "both-unfolded": (dict(first_block=ATTENTION, block=ATTENTION), "0"),
+    "first": (dict(first_block=ATTENTION), "1"),
+    "second-nocut": (dict(block=ATTENTION, apply_cutoff=False), "1"),
+}
+
+
+@pytest.mark.parametrize("name", ATTENTION_CASES)
+def test_attention_matches_weighted_mace(case, monkeypatch, name):
+    # The edge weight multiplies the attention block's message weights after its edge network, where mace-torch
+    # applies its cutoff (the oracle's hook); the network reads the sender and receiver features unweighted.
     atoms, _, _, _ = case
-    monkeypatch.setenv("TM_ATT_PAIR", "1" if fold else "0")
-    model = _model(first_block="RealAgnosticAttResidualInteractionBlock")
-    with pytest.raises(ValueError, match="pair-conditioned" if fold else "edge_mlp"):
-        AlchemicalReference(export_model(model), atoms, reference_element="H", candidates=["H", "C"])
+    options, fold = ATTENTION_CASES[name]
+    monkeypatch.setenv("TM_ATT_PAIR", fold)
+    model = _model(**options)
+    program = export_model(model)
+    assert any(op.op == "edge_mlp" for op in program.ops) == (fold == "0" or "block" in options)
+    scan = AlchemicalReference(program, atoms, reference_element="H", candidates=["H", "C"])
+    for fractions in (np.array([0.35, 0.65]), np.array([[0.23, 0.77], [0.65, 0.35]])):
+        result = scan.compute(fractions)
+        for key, expected in _oracle(model, atoms, fractions).items():
+            np.testing.assert_allclose(result[key], expected, rtol=1e-9, atol=1e-10, err_msg=key)
+        h = 1e-5
+        delta = np.zeros_like(fractions)
+        delta[..., :] = [-h, h]
+        if fractions.ndim == 2:
+            delta[1] = 0
+        fd = (scan.compute(fractions + delta)["energy"] - scan.compute(fractions - delta)["energy"]) / (2 * h)
+        projected = np.diff(result["dE_dlambda"] if fractions.ndim == 1 else result["dE_dlambda"][0])[0]
+        np.testing.assert_allclose(fd, projected, rtol=1e-6, atol=1e-8)
+    for first in (0, 1):
+        for second in (0, 1):
+            pure = atoms.copy()
+            pure.numbers[atoms.numbers == 1] = np.array([1, 6])[[first, second]]
+            expected = mace_oracle(model, [pure])
+            endpoint = scan.compute(np.eye(2)[[first, second]])
+            if first == second:
+                shared = scan.compute(np.eye(2)[first])
+                for key in ("energy", "forces", "stress"):
+                    np.testing.assert_allclose(shared[key], endpoint[key], rtol=1e-12, atol=1e-12)
+            for key in ("energy", "forces", "stress"):
+                pure_value = expected[key] if key == "forces" else expected[key][0]
+                np.testing.assert_allclose(endpoint[key], pure_value, rtol=1e-10, atol=1e-10, err_msg=key)
+
+
+def test_refuses_unpaired_nonlinear_messages(case, monkeypatch):
+    # A pair-conditioned message without a density is accepted only as a folded attention block (one table at both
+    # ends of the edge); a NonLinear-like message with distinct source and target tables is still refused.
+    atoms, _, _, _ = case
+    monkeypatch.setenv("TM_ATT_PAIR", "1")
+    program = export_model(_model(first_block=ATTENTION))
+    radial, = (op for op in program.ops if op.op == "radial")
+    g = next(g for g, group in enumerate(radial.attrs["groups"]) if group.get("pair_inputs"))
+    tensors = dict(program.tensors)
+    tensors[radial.params[f"g{g}_tgt"]] = tensors[radial.params[f"g{g}_tgt"]] + 0.25
+    with pytest.raises(ValueError, match="pair-conditioned"):
+        AlchemicalReference(replace(program, tensors=tensors), atoms, reference_element="H", candidates=["H", "C"])
 
 
 @pytest.mark.slow

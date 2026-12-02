@@ -19,6 +19,11 @@ class _WeightedMessages(ReferenceExecutor):
         # Weight each edge after its networks, before pooling either messages or learned neighbour densities.
         return super().op_radial(op, V, **kwargs) * self.edge_weights[:, None]
 
+    def op_edge_mlp(self, op, V, **kwargs):
+        # Attention blocks: the edge network reads the sender's and receiver's features unweighted; its output, the
+        # message weights, is weighted like a radial network's (mace-torch applies its cutoff at the same place).
+        return super().op_edge_mlp(op, V, **kwargs) * self.edge_weights[:, None]
+
     def op_zbl(self, op, V, **kwargs):
         # The node readout already weights the half-pair at a mixed receiver.
         return super().op_zbl(op, V, edge_weights=self.edge_weights, **kwargs)
@@ -31,22 +36,38 @@ def _check_program(program):
         raise ValueError("alchemical evaluation requires a two-interaction, single-head MACE or ScaleShiftMACE "
                          "program without auxiliary embeddings")
     allowed = {"embed", "radial", "linear", "elem_linear", "conv", "symcon", "add", "act", "gate", "energy",
-               "edge_sum", "node_div", "zbl"}
+               "edge_sum", "node_div", "zbl", "edge_mlp"}
     unsupported = sorted({op.op for op in program.ops} - allowed)
     if unsupported:
         raise ValueError(f"unsupported alchemical operations: {', '.join(unsupported)}")
-    radial = {op.output: op.attrs["groups"] for op in program.ops if op.op == "radial"}
+    radial = {op.output: op for op in program.ops if op.op == "radial"}
     conv = [op for op in program.ops if op.op == "conv"]
-    if len(conv) != 2 or any(op.inputs[2] not in radial for op in conv):
+    # Attention blocks (RealAgnosticAttResidualInteractionBlock): message weights from an edge network over
+    # [basis(r), down[sender], down[receiver]], read only by their block's convolution.
+    edge_mlp = {op.output for op in program.ops if op.op == "edge_mlp"}
+    for op in program.ops:
+        if op.op == "edge_mlp" and (len(op.inputs) != 3 or op.inputs[0] != "r"):
+            raise ValueError("alchemical edge_mlp requires the distance and two node projections")
+        reads = [name for name in op.inputs if name in edge_mlp]
+        if reads and not (op.op == "conv" and reads == [op.inputs[2]]):
+            raise ValueError("alchemical edge_mlp outputs may only be convolution message weights")
+    if len(conv) != 2 or any(op.inputs[2] not in radial and op.inputs[2] not in edge_mlp for op in conv):
         raise ValueError("alchemical evaluation requires two convolutions with radial message weights")
-    density_cols = {(name, group["col"]): bool(group.get("pair_inputs")) for name, groups in radial.items()
-                    for group in groups if group.get("post") == "tanh_sq" and group.get("ncol") == 1}
-    # NonLinear packs each pair-conditioned message network immediately before its
-    # pair-conditioned density. A folded attention readout has no companion density.
-    pair_message_ends = {(name, group["col"] + group["ncol"]) for name, groups in radial.items()
-                         for group in groups if group.get("pair_inputs") and group.get("post") == "none"}
-    if pair_message_ends != {key for key, paired in density_cols.items() if paired}:
+    density_cols = {(name, group["col"]): bool(group.get("pair_inputs")) for name, op in radial.items()
+                    for group in op.attrs["groups"] if group.get("post") == "tanh_sq" and group.get("ncol") == 1}
+    # NonLinear packs each pair-conditioned message network immediately before its pair-conditioned density.
+    pair_messages = {(name, group["col"] + group["ncol"]): (op, g) for name, op in radial.items()
+                     for g, group in enumerate(op.attrs["groups"])
+                     if group.get("pair_inputs") and group.get("post") == "none"}
+    paired_densities = {key for key, paired in density_cols.items() if paired}
+    if not paired_densities <= set(pair_messages):
         raise ValueError("alchemical pair-conditioned messages require a companion nonlinear density")
+    for key, (op, g) in pair_messages.items():
+        # A folded first attention block has no companion density: one table (linear_down of the species
+        # embedding) feeds both ends of the edge, where NonLinear has separate source and target embeddings.
+        if key not in paired_densities and not np.array_equal(program.tensors[op.params[f"g{g}_src"]],
+                                                              program.tensors[op.params[f"g{g}_tgt"]]):
+            raise ValueError("alchemical pair-conditioned messages require a companion nonlinear density")
     densities = {}
     for op in program.ops:
         if op.op == "edge_sum":
