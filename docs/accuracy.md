@@ -301,6 +301,12 @@ If the tables cannot meet `spline_tol` (for example because of float32 rounding)
 - **Batches, tiles, several GPUs.** Batching structures together, receiver tiling of large systems,
   {doc}`guide/multi-gpu` and {doc}`guide/large-systems` change only the summation order: about 1e-15
   relative in fp64 and 1e-6 in fp32.
+- **The CPU engine on macOS.** On Linux the CPU engine gives a structure the same bits whatever else is in its
+  batch. On macOS it gives them to rounding only: Accelerate, the BLAS of the macOS builds (and of PyTorch's macOS
+  wheels, which the PIMD normal-mode products use), rounds a row of a matrix product differently with the number of
+  rows in the call, and clang on arm64 contracts multiply-adds to FMA (#480). On an M1 Max a structure batched and
+  alone differ by about 1e-15 relative in fp64 and 1e-7 in fp32. The tests of batch independence compare to those
+  tolerances there (`tests/support/tolerances.py`).
 - **CUDA counts-only graph transitions.** `test_counts_graph_offload_switches_geometry_on_same_graph`
   in `tests/backends/cuda/test_cuda_tiling.py` checks an fp32 synthetic model through geometry modes
   `1 -> 0 -> 1 -> 0` with one prepared graph version. After offload planning materialises edges, subsequent

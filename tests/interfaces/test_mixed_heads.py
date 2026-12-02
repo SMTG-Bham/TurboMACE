@@ -10,6 +10,7 @@ import pytest
 
 from support.helpers import mace_oracle, make_model, sample_structures
 from support.model_cases import VARIANTS
+from support.tolerances import BATCH_BITS, assert_batch_equal
 from turbomace import Program, load
 from turbomace.export.mace_export import export_model
 
@@ -64,7 +65,8 @@ def _head_of(program, at):
 def test_mixed_batch_equals_single_head_programs_bit_for_bit(case, precision):
     """Every structure of a mixed batch has the bits of its head's single-head program (energy, forces, stress, node
     energies; also without forces): that program run on the same batch, and on the structures of that head alone
-    (the CPU engine's results do not depend on the other structures of a batch)."""
+    (the CPU engine's results do not depend on the other structures of a batch). On macOS to rounding (#480,
+    ``tolerances.BATCH_BITS``)."""
     structures = _structures(case["heads"])
     rows = _rows(structures)
     tm = load(case["multi"], precision=precision)
@@ -79,11 +81,11 @@ def test_mixed_batch_equals_single_head_programs_bit_for_bit(case, precision):
             sub_rows = _rows([structures[s] for s in idx])
             for j, s in enumerate(idx):
                 for r, rs, si in ((same_batch[h], rows[s], s), (alone, sub_rows[j], j)):
-                    assert mixed["energy"][s] == r["energy"][si], (s, h, mixed["energy"][s] - r["energy"][si])
+                    assert_batch_equal(mixed["energy"][s], r["energy"][si], precision, err_msg=f"{s} {h}")
                     if kw.get("forces"):
-                        np.testing.assert_array_equal(mixed["forces"][rows[s]], r["forces"][rs])
-                        np.testing.assert_array_equal(mixed["stress"][s], r["stress"][si])
-                        np.testing.assert_array_equal(mixed["node_energy"][rows[s]], r["node_energy"][rs])
+                        assert_batch_equal(mixed["forces"][rows[s]], r["forces"][rs], precision)
+                        assert_batch_equal(mixed["stress"][s], r["stress"][si], precision)
+                        assert_batch_equal(mixed["node_energy"][rows[s]], r["node_energy"][rs], precision)
 
 
 def test_torch_op_takes_heads(case):
@@ -277,7 +279,7 @@ def test_pimd_with_mixed_heads_follows_each_heads_run():
 
 def test_vibrations_with_mixed_heads_match_each_molecule_alone():
     """Vibrations of molecules with different heads in one run (their displaced copies batched together): each
-    result has the bits of its molecule's run alone with its head's single-head program."""
+    result has the bits of its molecule's run alone with its head's single-head program (on macOS to rounding, #480)."""
     from turbomace.vibrations import Vibrations
 
     model = make_model(heads=["a", "b"])
@@ -289,8 +291,9 @@ def test_vibrations_with_mixed_heads_match_each_molecule_alone():
         h = _head_of(multi, at)
         alone = Vibrations(load(single[h])).run(at)
         other = Vibrations(load(single["b" if h == "a" else "a"])).run(at)
-        assert r.energy == alone.energy and r.energy != other.energy
-        np.testing.assert_array_equal(r.to_ase().get_hessian_2d(), alone.to_ase().get_hessian_2d())
+        assert r.energy != other.energy
+        assert_batch_equal(r.energy, alone.energy)
+        assert_batch_equal(r.to_ase().get_hessian_2d(), alone.to_ase().get_hessian_2d())
 
 
 def test_relax_with_mixed_heads_matches_each_structure_alone():
@@ -310,7 +313,10 @@ def test_relax_with_mixed_heads_matches_each_structure_alone():
         # bit of a position (5.6e-17 A here; a single-head program relaxed batched and alone differs as much), so
         # the trajectories agree to rounding
         assert out[s].steps == alone.steps and out[s].converged == alone.converged
-        assert abs(out[s].energy - alone.energy) <= 1e-12 * max(1.0, abs(alone.energy))
-        assert np.abs(out[s].atoms.positions - alone.atoms.positions).max() <= 1e-12
+        # on macOS the engine's batched and single results differ in the last bits too (#480): 300 FIRE steps grow
+        # them to 2e-11 eV
+        tol = 1e-12 if BATCH_BITS else 1e-9
+        assert abs(out[s].energy - alone.energy) <= tol * max(1.0, abs(alone.energy))
+        assert np.abs(out[s].atoms.positions - alone.atoms.positions).max() <= tol
         steps.append(alone.steps)
     assert len(set(steps)) > 1  # the structures finished at different steps
