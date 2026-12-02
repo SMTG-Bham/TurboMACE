@@ -15,7 +15,9 @@ Unreleased updates:
 - Gaudi2 `md_nve` takes a batch of structures (#168, step 4): one block-diagonal skin list of each structure's own
   list and cell, rebuilt together, with one log per structure. It follows each structure run alone to 1e-7 Å on both
   geometry paths. Per step against the sum of separate runs: 8 × 108 atoms 7.0 against 10.4 ms, 32 × 108 atoms 16.9
-  against 41.1 ms, 8 × 864 atoms 33.3 against 39.4 ms. `md_nvt` refuses a batch (per-structure thermostats).
+  against 41.1 ms, 8 × 864 atoms 33.3 against 39.4 ms. `md_nvt` with Langevin takes a batch too and follows
+  `MD(..., noise="hash")` on the same list (noise keyed by structure index and atom, centre-of-mass removal per
+  structure; 1.6e-7 Å over 40 steps); with Bussi (a per-structure factor) it refuses one.
 - Gaudi2 `relax_fire` takes a batch of structures (#168, step 4): FIRE state per structure and a live mask (each stops
   on its own at `fmax`, at `steps` or on non-finite values; its u is then frozen), one result per structure. Each
   takes the steps of its run alone (positions within 6e-6 Å). Rattled 108-atom cells to 0.05 eV/Å: 8 in 0.26 s

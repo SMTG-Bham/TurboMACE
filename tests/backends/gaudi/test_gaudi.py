@@ -1409,12 +1409,12 @@ def test_md_nve_batch(model):
     """#168 step 4: md_nve over a list of structures (one block-diagonal skin list, each structure in its own cell:
     a 108-atom alloy cell, a 108-atom Cu cell and a 32-atom cluster without periodic boundaries) follows each
     structure run alone, on the device-geometry and the host-geometry paths, and logs each structure's energies.
-    The thermostats act per structure, so md_nvt refuses a batch."""
+    Bussi's rescaling factor is per structure, so md_nvt with Bussi refuses a batch."""
     from ase.build import bulk
     from ase.md.velocitydistribution import MaxwellBoltzmannDistribution
 
     from turbomace.gaudi import GaudiModel
-    from turbomace.md import Langevin
+    from turbomace.md import Bussi
 
     cu = bulk("Cu", "fcc", a=3.6, cubic=True).repeat((3, 3, 3))
     cluster = cu[:32].copy()
@@ -1435,8 +1435,35 @@ def test_md_nve_batch(model):
             assert np.abs(out.get_velocities() - alone.get_velocities()).max() < 1e-4
             assert [x[0] for x in log] == [x[0] for x in ref] == [10, 20, 30]
             assert np.allclose([x[1:] for x in log], [x[1:] for x in ref], rtol=0, atol=1e-4 * len(s))
-    with pytest.raises(ValueError, match="md_nvt runs one structure"):
-        model.md_nvt([s.copy() for s in structs], 1, Langevin(friction=0.01), 300.0)
+    with pytest.raises(ValueError, match="Bussi runs one structure"):
+        model.md_nvt([s.copy() for s in structs], 1, Bussi(tau=20.0), 300.0)
+
+
+def test_md_nvt_langevin_batch(model):
+    """#168 step 4: md_nvt with Langevin over a list of structures follows turbomace.md's MD on the same list with
+    the same seed and counter-based noise (each structure's atoms keyed by its index in the batch, the
+    centre-of-mass motion removed per structure), 40 steps at 2 fs across skin-list rebuilds."""
+    from ase.build import bulk
+    from ase.md.velocitydistribution import MaxwellBoltzmannDistribution, Stationary
+
+    from turbomace.md import MD, NVT, Langevin
+
+    th = Langevin(friction=0.02)
+    structs = [atoms_of("mp0_ops_108")[0], bulk("Cu", "fcc", a=3.6, cubic=True).repeat((3, 3, 3))]
+    for k, s in enumerate(structs):
+        MaxwellBoltzmannDistribution(s, temperature_K=1000, rng=np.random.default_rng(3 + k))
+        Stationary(s)
+    batch = [s.copy() for s in structs]
+    logs = model.md_nvt(batch, 40, th, temperature_K=600, timestep=2.0, skin=0.3, log_interval=10, seed=5)
+    res = MD(model, ensemble=NVT(th), timestep=2.0, seed=5, noise="hash", skin=0.3).run(
+        [s.copy() for s in structs], steps=40, temperature=600)
+    assert len(logs) == len(res) == 2
+    for out, r, log in zip(batch, res, logs):
+        ref = r.atoms
+        assert _mic_max(out, ref) < 2e-5
+        assert np.abs(out.get_velocities() - ref.get_velocities()).max() < 2e-5
+        assert len(log) == 4 and abs(log[-1][2] - ref.get_kinetic_energy()) < 1e-4 * len(out)
+        assert abs(np.sum(out.get_masses()[:, None] * out.get_velocities(), 0)).max() < 1e-4  # fix_com per structure
 
 
 def test_relax_fire_batch(model):

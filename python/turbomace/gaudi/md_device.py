@@ -29,7 +29,9 @@ density sums) raise ``ValueError``: their forces are not all in the card's force
 :func:`nve` and :func:`fire` also run a list of structures as one block-diagonal skin list (``_Resident.skin_list``:
 each structure's own list, cell and periodicity; all lists are rebuilt together when any atom has moved half the skin);
 :func:`nve` logs each structure's energies and :func:`fire` keeps each structure's FIRE state and stops each on its own
-(a live mask). :func:`nvt` takes one structure: Bussi's rescaling and the centre-of-mass removal act per structure.
+(a live mask). :func:`nvt` takes a batch with Langevin (each structure's atoms keyed by its index in the batch, as
+``turbomace.md`` keys a batch, and the centre-of-mass removal per structure); with Bussi, whose rescaling factor is per
+structure, it takes one structure.
 """
 from __future__ import annotations
 
@@ -120,7 +122,8 @@ def nvt(model, atoms, steps: int, thermostat, temperature_K: float, timestep: fl
     """:func:`nve` with a thermostat at ``temperature_K``: ``turbomace.md.Langevin(friction)`` (BAOAB) or
     ``turbomace.md.Bussi(tau)``. The noise is ``turbomace.md``'s counter-based noise for ``seed``, keyed by atom index
     (structure id 0) and step number; ``step0`` is the number of steps already done (a continued run draws the
-    numbers an unbroken one would). ``fix_com`` as in ``turbomace.md.MD``."""
+    numbers an unbroken one would). ``fix_com`` as in ``turbomace.md.MD``. With Langevin, ``atoms`` may be a list of
+    structures, as for :func:`nve`: the noise is that of ``MD`` on the same list (structure ids 0, 1, ...)."""
     from ..md import Bussi, Langevin
 
     if not isinstance(thermostat, (Langevin, Bussi)):
@@ -349,8 +352,9 @@ def _run(model, atoms, steps, timestep, skin, log_interval, thermostat=None, tem
     if steps < 0 or not timestep > 0:
         raise ValueError("steps must be >= 0 and timestep > 0")
     batch = isinstance(atoms, (list, tuple))
-    if batch and thermostat is not None:
-        raise ValueError("md_nvt runs one structure: its thermostats act per structure (batches: md_nve)")
+    if batch and thermostat is not None and type(thermostat).__name__ != "Langevin":
+        raise ValueError("md_nvt with Bussi runs one structure: its rescaling factor is per structure (a batch takes "
+                         "md_nve or Langevin)")
     R = _Resident(model, atoms, skin, "md_nve / md_nvt")
     rt, b = model.rt, model.buf
     dt = float(timestep) * units.fs
@@ -365,9 +369,10 @@ def _run(model, atoms, steps, timestep, skin, log_interval, thermostat=None, tem
     log: List[tuple] = []
     logs: list[list[tuple]] = [[] for _ in R.parts]  # a batch: one log per structure
     state = {}
-    noise = _Noise(N, masses, temperature_K, seed, fix_com, kind) if thermostat is not None else None
+    noise = (_Noise(N, masses, temperature_K, seed, fix_com, kind, R.system if batch else None)
+             if thermostat is not None else None)
     if noise is not None and fix_com:  # as turbomace.md: the given velocities without their centre-of-mass motion
-        vel -= (masses[:, None] * vel).sum(0) / masses.sum()
+        vel = noise.without_com(vel)
     rebuild, to_sorted, forces = R.rebuild, R.to_sorted, R.forces
 
     def host_state():
@@ -607,7 +612,7 @@ class _Noise:
     """``turbomace.md``'s counter-based thermostat noise for one structure (structure id 0, keys = atom indices):
     turbomace.md.integrators.hashed_normals, langevin_o_hash and bussi_hash_terms / bussi_alpha, in numpy."""
 
-    def __init__(self, N, masses, temperature_K, seed, fix_com, kind):
+    def __init__(self, N, masses, temperature_K, seed, fix_com, kind, system=None):
         from ase import units
 
         from ..md import integrators as integ
@@ -617,6 +622,13 @@ class _Noise:
         self.kt = units.kB * float(temperature_K)
         self.masses = masses
         self.keys = np.arange(N, dtype=np.int64)  # atom_keys(0, index)
+        # a batch (Langevin only): structure s's atoms are keyed atom_keys(s, index within s), as turbomace.md keys a
+        # batch's structure ids, and the centre-of-mass removal is per structure
+        self.system = None if system is None or not len(system) or int(system.max()) == 0 else np.asarray(system)
+        if self.system is not None:
+            first = np.searchsorted(self.system, np.arange(int(self.system.max()) + 1))
+            self.keys = (self.system.astype(np.int64) << 32) + (self.keys - first[self.system])
+            self.msum = np.bincount(self.system, weights=masses)
         self.dof = 3 * N - (3 if fix_com else 0)
         self.c1 = self.c = None
         self._blk: dict = {}
@@ -655,9 +667,15 @@ class _Noise:
         c1 v carries none (the forces sum to zero and every step removes it), so the two agree to rounding."""
         xi = self._normals(self.keys, nstep, self.integ.langevin_stream(self.seed))
         eta = np.sqrt((1.0 - self.c1 ** 2) * self.kt / self.masses)[:, None] * xi
-        if self.fix_com:
-            eta -= (self.masses[:, None] * eta).sum(0) / self.masses.sum()
-        return eta
+        return self.without_com(eta) if self.fix_com else eta
+
+    def without_com(self, x: np.ndarray) -> np.ndarray:
+        """``x`` [N, 3] (input order) minus its mass-weighted mean, per structure for a batch."""
+        m = self.masses
+        if self.system is None:
+            return x - (m[:, None] * x).sum(0) / m.sum()
+        mean = np.stack([np.bincount(self.system, weights=m * x[:, q]) for q in range(3)], 1) / self.msum[:, None]
+        return x - mean[self.system]
 
     def bussi_alpha(self, k: float, nstep: int) -> float:
         """Bussi's factor (turbomace.md.integrators.bussi_alpha) for kinetic energy ``k`` after step ``nstep``: the

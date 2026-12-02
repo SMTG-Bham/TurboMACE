@@ -58,7 +58,9 @@ gaudi002 (MP-0 medium, 300 K, 0.5 Å skin, time per step of the batch against th
 atoms 7.0 against 10.4 ms (device geometry), 32 × 108 atoms 16.9 against 41.1 ms and 8 × 864 atoms 33.3 against
 39.4 ms (host geometry). `relax_fire` takes a list too: each structure keeps its own FIRE state and stops on its own
 (a live mask), taking the steps of its run alone (rattled 108-atom cells to 0.05 eV/Å: 8 in 0.26 against 0.45 s
-run one at a time, 32 in 0.84 against 1.76 s). `md_nvt` takes one structure, because its thermostats act per
+run one at a time, 32 in 0.84 against 1.76 s). `md_nvt` with Langevin takes a list as well and follows `MD(model,
+NVT(Langevin(...)), noise="hash")` on the same list (each structure's atoms keyed by its index in the batch, the
+centre-of-mass motion removed per structure). With Bussi, whose rescaling factor is per structure, it takes one
 structure. With torch-sim,
 wrap the model as usual (`TorchSimModel(model)`) and keep the state on `device="cpu"`; a 20-step torch-sim NVE
 run follows the CPU engine's to 1e-5 Å.
@@ -69,7 +71,7 @@ are `turbomace.md`'s counter-based ones (`noise="hash"`), so it follows `MD(mode
 noise="hash")` step for step (1.5e-7 Å over 40 steps across rebuilds); `step0` continues a run with the numbers an
 unbroken one would draw. Per step it costs 0.1–0.3 ms more than `md_nve` (108 atoms 1.39 / 1.43 ms, 864 atoms 4.93 /
 5.09 ms for Langevin / Bussi, against 2.7 and 7.2 ms through `turbomace.md.MD`). Other thermostats, barostats and
-thermostatted batches still go through `turbomace.md.MD`.
+Bussi batches still go through `turbomace.md.MD`.
 
 `model.relax_fire(atoms, fmax=0.01, steps=1500, optimizer=None, skin=0.5)` relaxes one structure at fixed cell
 with `turbomace.relax.FIRE`, the displacements resident on the card. It takes the same steps as
