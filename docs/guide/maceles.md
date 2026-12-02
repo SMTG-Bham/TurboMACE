@@ -7,7 +7,7 @@ include the dependence of the charges on the positions.
 
 ```{note}
 **Status (#544): CPU and CUDA engines.** `load` runs MACELES on the CPU and CUDA engines (a native `lr_les` op), with
-`compute`, the ASE calculator, MD and relaxation. Metal, HIP, torch-sim, path-integral MD, committees, domain
+`compute`, the ASE calculator, MD, relaxation, `TorchSimModel`, path-integral MD and committees. Metal, HIP, domain
 decomposition and LAMMPS do not run it yet and raise `NotImplementedError` (LAMMPS: an error when the model is
 loaded). See {doc}`../reference/capabilities`.
 ```
@@ -53,7 +53,16 @@ atoms_a.get_charges()                                # the latent charges
 ```
 
 `turbomace.md` and `turbomace.relax` run MACELES models as any other model. The latent Ewald op reads each
-structure's cell and periodic flags; a structure periodic along some axes only raises `ValueError`. Per-atom
+structure's cell and periodic flags; a structure periodic along some axes only raises `ValueError`.
+
+The other drivers take them too:
+
+- `TorchSimModel` passes each system's cell and periodic flags, and returns `latent_charges` and `les_energy` (and,
+  with `per_atom_energies=True`, `les_node_energy`) next to the energy, forces and stress.
+- Path-integral MD (`turbomace.pimd`) evaluates every bead of every walker as its own system, so each bead has its own
+  latent charges and long-range energy.
+- `Committee` averages `latent_charges`, `les_energy` and `les_node_energy` (with `_comm` and `_var`) when every
+  member is a MACELES model, and its ASE calculator returns the mean latent charges as `charges`. Per-atom
 virials (`atom_virial`, ASE's `stresses`) are not available: the k-space strain terms belong to no atom.
 
 ## The long-range term

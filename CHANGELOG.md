@@ -10,10 +10,21 @@ Unreleased updates:
   are the exact derivatives of the mesh energy; the error against the direct sum falls geometrically with both
   settings (defaults: 3e-8 in energy, 6e-7 in forces on random charges; about 1e-9 with a model's charges). Synthetic
   MACELES, one call with forces and stress, fp64: on an A100 the mesh is faster from about 5,000 atoms (97,336
-  atoms: 52 ms against 394 ms; 216,000 atoms: 113 against 1,830 ms); on 16 Ice Lake threads it is faster at every size from 1,000 atoms (10,648 atoms: 72 against 528 ms; 97,336 atoms:
-  0.70 against 91 s). Unset, every path is
+  atoms: 52 ms against 394 ms; 216,000 atoms: 113 against 1,830 ms); on 16 Ice Lake threads it is faster at every
+  size from 1,000 atoms (10,648 atoms: 72 against 528 ms; 97,336 atoms: 0.70 against 91 s). Unset, every path is
   unchanged bit for bit (MACELES, polar and FourierD3 on CPU and CUDA, fp64 and fp32). The FFT of the native
   FourierD3 moved to `cpp/src/mesh/` and is shared.
+- MACELES models (#544) in `TorchSimModel`, path-integral MD and `Committee`. torch-sim passes each system's cell and
+  periodic flags to the latent Ewald op and returns `latent_charges` and `les_energy` (`les_node_energy` with
+  `per_atom_energies`); PIMD evaluates every bead as its own MACELES system; a committee of MACELES models averages the
+  latent charges and the long-range energy (with `_comm` and `_var`), and its ASE calculator returns the mean latent
+  charges as `charges`. Each matches `compute` to fp64 rounding on CPU and CUDA, also when the cell changes without a
+  neighbour-list rebuild. Other models' paths are unchanged.
+- Alchemical mixing on the CUDA engine (#546): `turbomace.alchemical.Alchemical` takes a CUDA model in float64 or
+  float32. The CUDA engine gains the CPU engine's `set_alchemical_weights(node_w, edge_w)`, `alchemical` and
+  `alchemical_edge_grad(out)` (host arrays). Weighted calls run untiled, without CUDA-graph replay, on a graph from the
+  caller's edge arrays; new kernels weight the harmonics, the learned densities, the ZBL terms and the energy sum, and
+  form dE/dweight. Without weights every CUDA path is unchanged (bit for bit).
 - Alchemical mixing on the native CPU engine (#546): `turbomace.alchemical.Alchemical(model, atoms,
   reference_element=..., candidates=...)` evaluates the compositional states of `AlchemicalReference` with a loaded
   float64 CPU model, shared or per-site fractions, fraction updates on the prepared graph, and `dE_dlambda`. The
