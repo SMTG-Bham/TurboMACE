@@ -10,6 +10,7 @@ from ase import Atoms
 from ase.build import bulk
 
 from support.helpers import mace_oracle, make_model, sample_structures
+from support.tolerances import BATCH_BITS, assert_batch_equal
 from turbomace import load
 from turbomace.ase import TurboMACECalculator
 from turbomace.export.mace_export import export_model
@@ -127,14 +128,15 @@ def test_ase_calculator_reused_on_fewer_atoms():
 @pytest.mark.parametrize("radial", ["spline", "exact"])
 def test_frames_without_edges(precision, radial):
     """An all-isolated frame (every atom beyond the cutoff of every other), alone and in a batch, gives the sum of
-    the isolated atoms' E0 and zero forces and stress (CPU)."""
+    the isolated atoms' E0 and zero forces and stress (CPU). On macOS the energies are equal to rounding (#480)."""
     model = make_model()
     tm = load(export_model(model), radial=radial, precision=precision)
     far = Atoms("HCO", positions=[[0, 0, 0], [10, 0, 0], [0, 10, 0]], cell=np.eye(3) * 40, pbc=True)
     single = Atoms("C", positions=[[1, 2, 3]])
     res = tm.compute([far, sample_structures()[0], single])
     e0 = {z: tm.compute(Atoms(numbers=[z]))["energy"] for z in (1, 6, 8)}
-    assert res["energy"][0] == pytest.approx(e0[1] + e0[6] + e0[8], abs=1e-12)
-    assert res["energy"][2] == e0[6]
+    tol = 1e-12 if BATCH_BITS or precision == "fp64" else 1e-6  # fp32 on macOS: the sum of three rounded energies
+    assert res["energy"][0] == pytest.approx(e0[1] + e0[6] + e0[8], abs=tol)
+    assert_batch_equal(res["energy"][2], e0[6], precision)
     assert not res["forces"][:3].any() and not res["forces"][-1:].any()
     assert not res["stress"][0].any()

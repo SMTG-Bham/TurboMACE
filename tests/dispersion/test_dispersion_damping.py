@@ -7,6 +7,7 @@ energies for the forces and the strain derivative, and the unchanged D3(BJ) bits
 
 import json
 import itertools
+import platform
 from pathlib import Path
 
 import numpy as np
@@ -268,8 +269,10 @@ def test_configuration_rules_and_tables():
 
 def test_d3_bj_results_are_bit_identical_to_before_the_damping_options():
     """The BJ branch is the code of before #550: the stored results (hex floats of the pre-change build) are
-    reproduced exactly. Rows with the three-body term are compared to 1e-12 only: its sum reduces per thread, so its
-    bits depend on the thread count of the machine."""
+    reproduced exactly on x86-64, where they were stored; elsewhere to 1e-14 (arm64 builds contract to FMA: 1 ulp on an
+    M1 Max, #480). Rows with the three-body term are compared to 1e-12 only: its sum reduces per thread, so its bits
+    depend on the thread count of the machine. Values that cancel to zero by symmetry are rounding noise, so 1e-15
+    absolute is allowed too (the forces of the graphene slab, 1e-17 eV/A, differ by 6e-18 on an M1 Max)."""
     from support.dispersion_helpers import fixture_config, fixture_geometry
 
     stored = json.loads((FIXTURES / "bj_bits_cpu.json").read_text())
@@ -279,6 +282,7 @@ def test_d3_bj_results_are_bit_identical_to_before_the_damping_options():
             row = json.loads(line)
             if "name" in row:
                 rows[stem, row["name"], row["parameter_set"]] = row
+    bits = platform.machine().lower() in ("x86_64", "amd64")
     exact = 0
     for key, expected in stored.items():
         row = rows[tuple(key.split("/"))]
@@ -287,10 +291,11 @@ def test_d3_bj_results_are_bit_identical_to_before_the_damping_options():
             positions, cell, pbc, True, True, True)
         for name in ("energy", "forces", "virial", "node_energy"):
             got = np.asarray(result[name], dtype=np.float64).ravel()
-            if row["parameters"]["s9"] == 0:
+            want = np.array([float.fromhex(v) for v in expected[name]])
+            if row["parameters"]["s9"] == 0 and bits:
                 assert [float(v).hex() for v in got] == expected[name], (key, name)
             else:
-                np.testing.assert_allclose(got, [float.fromhex(v) for v in expected[name]], rtol=1e-12, atol=1e-18,
-                                           err_msg=f"{key} {name}")
+                rtol = 1e-14 if row["parameters"]["s9"] == 0 else 1e-12
+                np.testing.assert_allclose(got, want, rtol=rtol, atol=1e-15, err_msg=f"{key} {name}")
         exact += row["parameters"]["s9"] == 0
     assert exact >= 2

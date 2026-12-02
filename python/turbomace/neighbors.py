@@ -282,6 +282,15 @@ def _check_cells(cell_np, N: int) -> None:
 _DEPENDENT = "neighbour list: singular cell (the periodic cell vectors are linearly dependent)"
 
 
+def _det(cells):
+    """``np.linalg.det`` of a cell or stack of cells, NaN where a cell has a nonfinite entry: some LAPACKs (OpenBLAS
+    0.3.34 on arm64) return 0.0 for a matrix holding a NaN, which would make a nonfinite cell look singular (#480)."""
+    cells = np.asarray(cells)
+    with np.errstate(over="ignore", invalid="ignore"):
+        det = np.linalg.det(cells)
+    return np.where(np.isfinite(cells).all(axis=(-2, -1)), det, np.nan)
+
+
 def _open_frame(cell, pbc):
     """The search frame of one partially periodic cell that is singular (#490): ``cell`` (3, 3) with every non-periodic
     row replaced by a unit vector orthogonal to the periodic rows (a slab: the unit normal of its two periodic rows; a
@@ -327,8 +336,7 @@ def _open_frames(cell_h, pbc_h):
     frame (:func:`_open_frame`), where it has one; ``cell_h`` itself when none is. For the MD driver's failure paths,
     which judge a structure's cell as the searches do (#490)."""
     pbc_h = np.asarray(pbc_h, dtype=bool).reshape(-1, 3)
-    with np.errstate(all="ignore"):
-        det = np.linalg.det(cell_h)
+    det = _det(cell_h)
     out = cell_h
     for s in np.flatnonzero(np.isfinite(det) & ~(np.abs(det) > 1e-12) & pbc_h.any(1) & ~pbc_h.all(1)):
         try:
@@ -355,8 +363,7 @@ def _search_frames(cell_np, pbc_np, lin=None, per_system=False):
     if per_system:
         for s in range(S):
             if per[s]:
-                with np.errstate(over="ignore", invalid="ignore"):
-                    det = np.linalg.det(cell_np[s])
+                det = _det(cell_np[s])
                 if not np.isfinite(det):
                     raise RuntimeError("neighbour list: nonfinite cell determinant")
                 if not abs(det) > 1e-12:
@@ -373,10 +380,9 @@ def _search_frames(cell_np, pbc_np, lin=None, per_system=False):
     if per.any():
         cp = cell_np[per]
         if lin is not None:  # the caller's stacked LAPACK results of every cell (the same per-matrix values)
-            det = lin[0][per]
+            det = np.where(np.isfinite(cp).all(axis=(1, 2)), lin[0][per], np.nan)
         else:
-            with np.errstate(over="ignore", invalid="ignore"):
-                det = np.linalg.det(cp)
+            det = _det(cp)
         nonfinite = ~np.isfinite(det)
         bad = nonfinite | ~(np.abs(det) > 1e-12)
         if bad.any():

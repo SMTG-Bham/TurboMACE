@@ -7,6 +7,7 @@ import pytest
 from ase import Atoms
 
 from support.pimd_helpers import HarmonicTrap
+from support.tolerances import assert_batch_equal
 from turbomace import units
 from turbomace.pimd import PILE, pimd
 from turbomace.pimd.gle import PIGLET
@@ -33,10 +34,11 @@ def test_gle_checkpoint_and_batch(tmp_path, monkeypatch, P):
     cp = tmp_path / "restart"
     pimd([atom], HarmonicTrap(0.4), **dict(options, steps=4, checkpoint_dir=cp, checkpoint_interval=4))
     resumed, = pimd([atom], HarmonicTrap(0.4), **options, checkpoint_dir=cp, checkpoint_interval=4)
-    for other in (pair, resumed):
-        np.testing.assert_array_equal(other.beads, full.beads)
-        np.testing.assert_array_equal(other.bead_momenta, full.bead_momenta)
-        np.testing.assert_array_equal(other.log, full.log)
+    for other in (pair, resumed):  # beside another structure: on macOS to rounding (#480); a restart: its bits
+        same = assert_batch_equal if other is pair else np.testing.assert_array_equal
+        same(other.beads, full.beads)
+        same(other.bead_momenta, full.bead_momenta)
+        same(other.log, full.log)
     altered = PIGLET(2 * thermostat.A, thermostat.C, T)
     with pytest.raises(ValueError, match="different thermostat"):
         pimd([atom], HarmonicTrap(0.4), **dict(options, thermostat=altered), checkpoint_dir=cp)
