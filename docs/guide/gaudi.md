@@ -102,11 +102,13 @@ now run on persistent workers, one set per calling thread (`TM_GAUDI_POOL=0` for
 alternating blocks of 300 steps at 10,976 atoms, the slowest overlapped host preparation fell from 83–91 to 32–38 ms
 (slowest step 128–136 to 84–91 ms), and the idle steps' host preparation from 5.2–5.4 to 3.5–3.8 ms. At 97,556 atoms
 every step's host preparation fell from 42 to 26 ms (median step 415 to 400 ms), but the overlapped steps' excess is
-unchanged there (host preparation up to ~110 ms against 26 ms idle). At that size the build holds the GIL: a ticker on
-the main thread waits 13–26 ms at the end of each build phase (19 waits over 10 ms in four builds; under 5 ms at 10,976
-atoms). The longest, 20–23 ms at the end of the grouping, are the build freeing large temporaries that glibc mapped
-outside the heap: with every allocation from the main heap (`mallopt`, a control only) they vanish (5 waits over 10 ms,
-at most 15 ms). The 9–15 ms waits near the end of the skin-list phase are NumPy work that keeps the GIL. At 97k the swap step also frees the previous list, about 28 ms: the thread
+unchanged there (host preparation up to ~110 ms against 26 ms idle, about 85 ms extra per build). At that size the build
+holds the GIL for part of it: with `tune_host_malloc` on, as in `md_nve`, a ticker on the main thread waits 12–15 ms
+about three times per build (13 waits over 10 ms in four builds, roughly 45 ms per build; under 5 ms at 10,976 atoms).
+The waits near the end of the skin-list phase are NumPy work in `SkinGraphBuilder.__call__` after the native list, and
+they remain when every allocation comes from the main heap (`mallopt`, a control only). Those at the end of the
+grouping are frees of temporaries that glibc mapped outside the heap, and they vanish in that control. The rest of the
+excess is not identified. At 97k the swap step also frees the previous list, about 28 ms: the thread
 allocated its large arrays, and glibc maps those outside the heap, which `tune_host_malloc` does not change.
 `MALLOC_ARENA_MAX=1` avoids that (swap 7 ms) but slows every step's host preparation from 36 to 76 ms, so it does not
 pay. At 97k the host preparation also varies between processes on a shared node (36–95 ms): compare only within one
