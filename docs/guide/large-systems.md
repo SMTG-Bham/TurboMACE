@@ -74,9 +74,16 @@ number of GPUs.
 
 | `domains=` | Meaning |
 | --- | --- |
-| `"auto"` | Pick the grid with the most cube-like domains for the number of ranks. |
+| `"auto"` | Pick the grid whose domains hold the fewest ghost atoms per owned atom: the halo (cutoff plus skin) counts only on split axes, since an axis with one domain needs no exchange. |
 | `(px, py, pz)` | This grid; `px * py * pz` must equal the number of ranks. |
 | a {class}`~turbomace.domain_decomposition.Grid` | A grid you built, with its own cut planes. |
+
+`"auto"` gives each domain the fewest ghost atoms, which is not always the fastest grid: which grid is fastest
+depends on how much of the step the halo exchange takes, and so on the atoms per GPU, the links between GPUs and
+the GPUs per node. On Sulis (three PCIe GPUs per node) a 345k-atom system ran 5-7% faster on 12 and 18 GPUs with a
+grid that cut no axis in two (1x3x4, 1x3x6) than on the automatic one, while at 1M atoms per GPU the automatic grid
+was as fast or faster ({doc}`../performance`). For a small system over many GPUs, time a few steps on two or three
+grids and keep the fastest.
 
 Options that only apply with `domains`:
 
@@ -254,6 +261,9 @@ On Sulis (three A100 40 GB per node over PCIe, InfiniBand between nodes; {doc}`.
   graph; with more GPUs about 9M per GPU (270M atoms on 30 GPUs). The engine turns tiling, host offload and the
   counts-only graph on by itself when a rank's atoms need them; host offload takes pinned host memory (about
   2.5 KB per atom) shared between the ranks of a node (`TM_HOST_RANKS`).
+- **Host offload's cost** at 1M atoms per GPU is 6-8% per step on every count from 6 to 30 GPUs, 15-18% on 2.03M
+  atoms over 12-30 GPUs; most of it is the halo overlap, which offload turns off (1-5% against tiled runs with the
+  overlap off too). Below the size that needs it the engine does not offload.
 
 **Halo exchange.** Each layer's exchange runs beside the work on the atoms that have no ghost neighbour (on by
 default; `TM_HALO_OVERLAP=0`, or `DomainSystem(..., halo_overlap=False)` with the lower-level interface, exchanges

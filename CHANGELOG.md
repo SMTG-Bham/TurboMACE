@@ -16,6 +16,57 @@ Unreleased updates:
   - TurboMACE in LAMMPS at 40,000 atoms gives 397k here against 471k in November, in a different LAMMPS build
     (`098ffde`, built by Symmetrix-XL's tool). In the same build, 10,001,880 atoms now run out of device memory. Not
     yet isolated.
+- Polar and MACELES models on several ranks on the CPU and Metal engines (#641), in LAMMPS (fully periodic boxes): the
+  CPU polar ops take an optional domain context (`Engine::set_halo_allreduce`, the CPU twin of CUDA's #427): every sum
+  over a system's atoms (structure factors of `lr_feat`, `lr_energy` and `lr_les`, the Fukui totals, `lr_feat`'s
+  backward sums) is this rank's owned atoms, ghosts masked, summed over the ranks with MPI; the per-k-vector strain
+  terms count on rank 0; ghosts get no long-range gradient; every rank builds every system's k-vectors. The CPU pair
+  style runs them on its halo path and the Metal engine hands its halo's ghost rows and the MPI sum to its host engine.
+  Open and slab boxes, a field and the particle mesh stay on one rank, as on CUDA. Without a domain the ops take their
+  old paths: on an M1 Max a synthetic polar model, MACE-POLAR-1-S and MACELES-OFF small give the same bits before and
+  after on the CPU (fp64, fp32) and Metal. In LAMMPS on 1, 2 and 4 ranks they equal `compute` to the fp64 bounds on
+  the CPU and the fp32 bounds on Metal; with the MPI sum disabled the multi-rank tests fail.
+- torch-sim with a polar or MACELES model on Metal's `mps` state (#544): the stress mask of a batch that is not fully
+  periodic combined tensors on `mps` and the CPU and raised. Found on an M1 Max with the polar oracle installed
+  (`test_metal_polar_torchsim_mps`); the per-system periodic flags now follow the volume's device.
+- LAMMPS on several Metal ranks (#641): MACEField models run there too (the Metal engine's host ops now copy only
+  the owned rows under a halo, so stale ghost rows never reach a host op or the exchange), matching `compute` on
+  Metal on 1, 2 and 4 ranks, on the one-rank halo path and with every layer on the ghosts, and a 2-rank NVE run with
+  rebuilds follows the 1-rank run to fp32 rounding. `device auto` now takes Metal on any number of ranks in fp32 when
+  every rank sees a Metal device: several Metal ranks beat several CPU ranks (1728 Cu atoms, MACE-MP-0 medium, ms per
+  step on 2 and 4 ranks: Metal 65 and 154, the CPU 261 and 297). Polar and MACELES models still run on one rank on
+  the CPU and Metal.
+- Domain decomposition (#678): `domains="auto"` (`choose_grid`) picks the grid whose domains hold the fewest ghost
+  atoms per owned atom: the ghost shell is the halo width (cutoff plus skin) on the split axes only, edges and corners
+  included, and grids whose split axes are thinner than the halo are skipped. The earlier cost, the surface of one
+  domain over all three axes, charged the faces of unsplit axes, which exchange nothing, so a cube on 12 ranks got
+  2x2x3 (68.0% ghosts at 345k atoms of SrTiO3) instead of 1x3x4 (64.7%), which ran 7.4% faster on Sulis (1.8% at 1M
+  atoms per GPU). Of the 64 grids the Sulis runs used, every 12-GPU one changes (2x2x3 to 1x3x4) and 29k atoms on
+  6 GPUs (1x2x3 to 1x1x6); the rest keep theirs, up to the order of the axes of a cube. `choose_grid(P, lengths,
+  halo=0.0)` takes the halo width; without it the cost is the exchanged face area. Results change only at rounding
+  level (summation order).
+- Sulis domain decomposition (#120), grid shape and host offload on 12-30 GPUs: the records gain the grid-shape
+  runs (job 2307082) and offload against tiled on 12, 18, 24 and 30 GPUs (jobs 2307103-6), and docs/performance.md
+  and docs/guide/large-systems.md their tables. At 345k atoms a grid that cuts no axis in two is 5-7% faster than
+  the automatic one on 12 and 18 GPUs; at 1M atoms per GPU the automatic grid is as fast or faster, so the automatic
+  choice is unchanged and the guide says to try other grids on small systems. Offload costs 6-8% per step at 1M atoms
+  per GPU on every count to 30 GPUs, most of it the halo overlap it turns off. Energies agree across grids and modes.
+- MACEField models (#545) in LAMMPS on the Metal engine (#641): `pair_style turbomace field.tmace precision fp32 device
+  metal efield EX EY EZ` on one rank, the ghosts folded onto their owners as for polar models (several ranks: the
+  entry above). On an M1 Max
+  the energies, per-atom energies, forces and pressure equal `compute` on Metal to the fp32 bounds of the other Metal
+  LAMMPS tests, at zero field and at a field, on the BaTiO3 and SiO2 checkpoints. CUDA still refuses field models.
+- MACEField models (#545) on the Metal engine (#641): a `field_input` op writes each system's field into the GPU's
+  float32 buffer from the host, the field blocks' `dot_uvu` and `scale_uvu` run on the host in float64 as the polar
+  ops do, and the engine gains `add_grad_output` / `grad_system_sums`, so `compute` returns the dipole `-dE/dfield`
+  and `compute(response=True)` the Born charges, polarisability and susceptibility. Per-atom virials are refused only
+  for models whose host ops read the positions (polar and MACELES), so field models have them on Metal as on the CPU.
+  On an M1 Max, against mace-field's float64 calculator on BaTiO3 and SiO2: the fp32 CPU engine's gates (energy,
+  forces, polarisation), and the response as accurate as the fp32 CPU engine's. LAMMPS still runs field models on
+  the CPU only; CUDA and HIP still refuse them.
+- MD and relaxation with MACEField models (#545): the drivers passed these models no per-system inputs, so a run
+  raised `ValueError` ("polar models need the cells ...") on every engine. They now read `atoms.info["external_field"]`
+  as `compute` does.
 - Alchemical mixing with attention blocks (#546): `AlchemicalReference` and the native `Alchemical` (CPU and CUDA)
   accept `RealAgnosticAttResidualInteractionBlock`, in either layer, with the first block's edge network folded into
   the radial functions or not. The edge fraction multiplies the block's message weights after its edge network (where
@@ -32,8 +83,9 @@ Unreleased updates:
 - MACELES models (#544) on the Metal engine: the `lr_les` op runs on the host in float64, as the six polar ops do
   (`metal_polar.mm`), with the latent charges and per-atom energies in the GPU's float32 buffers. The MD and
   relaxation drivers keep the float64 host state for these models, as for polar models, and LAMMPS takes them on one
-  rank. Tested only through the pinned kernel rows in the macOS CI job; not yet run on a Mac with a trained or
-  synthetic MACELES model.
+  rank. Run on an M1 Max on 2 December (#671): the pinned kernel rows and a synthetic model against the reference
+  evaluation pass, and the trained MACELES-OFF small checkpoint follows mace-torch in ASE MD and relaxation to fp32
+  rounding. The Metal drivers and LAMMPS with MACELES models were not run on a Mac.
 - MACELES models (#544) under `domains=` (CUDA, fully periodic structures): the latent Ewald op sums the structure
   factors of each rank's own atoms, and they are all-reduced over the ranks as for the polar models (#427). Two ranks
   match one GPU to fp64 rounding in energy, forces and stress.
@@ -341,6 +393,12 @@ Unreleased (#505, #314): faster CPU attention edge MLP (`edge_mlp` op, lean path
   Left open: the forward SiLU passes (about 12% of the edge MLP in fp64, 8% in fp32) need a cheaper exponential, which changes results at rounding level; the first layer's GEMMs (6 basis columns) use the kernel's 32- or 64-column panels and reach 7-17 GFLOP/s (1.5-3% of the edge MLP).
 
 Unreleased (#505): `polar_gemm` (the packed double-precision GEMM of the fp32 polar precision islands, `TM_POLAR_PACK`) splits its work into tasks of a 16-column block and a group of whole 3-row tiles, about two per thread; before, only the column blocks were tasks, and 128 channels gave 8 of them for 16 threads. Every row is computed by the same tile shape: the same bits (`tests/native/test_cpu_polar_gemm.py` now also runs with OpenMP and compares 2, 3, 4 and 16 threads bit for bit; `test_polar_results_do_not_depend_on_thread_count` passes). `TM_POLAR_ROWS=0` keeps the column blocks only. MACE-POLAR-1-S, fp32, NaCl, 16 threads, Ice Lake, median of 3 interleaved rounds (job 63416894): 128 atoms 34.9 -> 34.0 ms, 432 atoms 98.7 -> 94.8 ms, 1024 atoms 215.7 -> 211.7 ms. OpenBLAS (`TM_POLAR_PACK=0`) is still faster at 1024 atoms (199.4 ms; slower at 128 and 432 atoms: 44.0 and 101.8 ms); choosing it by size would change results at rounding level, so it is left for a maintainer decision. At one thread the packed path runs only up to 9 rows (unchanged).
+
+Unreleased (#641, part 1): MACEField models run on the CUDA engine (fp64 and fp32): a CUDA `field_input` op (each atom's system field as a 1x1o row), the field staged in a device buffer before the pipeline and outside any CUDA-graph capture (a replayed graph reads the current field; a new buffer address advances the graph key), the field input's gradient kept to the end of a call with a backward pass in the memory plan (`CudaEngine.add_grad_output`, `grad_system_sums`: the dipole `-dE/dE`), and the load guard lifted for CUDA. `compute`, `compute(response=True)`, the ASE calculator and `FieldContributionCalculator` work as on the CPU. The layers holding a field block run untiled under receiver tiling (their ops are not row-local); `domains=` raises, and LAMMPS still runs MACEField models on the CPU engine only. Against mace-field's calculator on the BaTiO3 and SiO2 tutorial checkpoints (energy, forces, stress, polarisation, Born charges, susceptibility), against the CPU engine (a batch of two structures with different fields), forced tiling, and graph replay at changing fields (`TM_GRAPH=1` against `TM_GRAPH=0` and the CPU). HIP still raises `NotImplementedError` at load (Metal runs them since #674). No new `TM_*` switch; models without a field are unchanged (the new plan and graph-key code runs only for `field_input` programs).
+
+Unreleased (#641, part 2a): multi-head MACEField models export. The field blocks act on the node features that every head shares, so the exporter's refusal of several heads is lifted: a program holds every head (each structure picks its own from `atoms.info["head"]`) or one named head (`export_model(model, head=...)`), as for other multi-head models. A new test builds a synthetic two-head `MACEField` through mace-field's public constructor and checks each head's energy, forces, stress and dipole `-dE/dE` (mace-field's forward pass and autograd through the field) at zero and at a general field, for both programs and for a batch that mixes the heads (`tests/parity/test_macefield_synthetic.py`, `tests/support/macefield_synthetic_oracle.py`; needs `TM_MACEFIELD_OVERLAY`). Hidden features with `l >= 2` still raise at export (#641 part 2b). One-head programs are unchanged.
+
+Unreleased (#641, part 3): LO-TO splitting at finite q. `PhononResult.band_structure`, `get_band_structure` and `get_dos` take `becs=` and `dielectric=` and apply the non-analytic correction of Gonze and Lee (Phys. Rev. B 55, 10355, 1997). The dipole-dipole Ewald sum of the Born charges (reciprocal, real-space and self terms, in a medium of permittivity `dielectric`) is subtracted from the force constants on the supercell's own lattice, the remainder is interpolated by ASE's lattice sum, and the full sum at q is added back. Commensurate points of the supercell are unchanged, the q -> 0 limit along a direction is `gamma_limit`, and exactly Gamma stays analytic. The tests check rigid ions (point charges from TurboMACE's own direct-Ewald `Electrostatics`): a 2x2x2 supercell with the correction gives the 4x4x4 supercell's energies at points commensurate only with the latter. They also check independence from the Ewald splitting, the Gamma limit, zero Born charges against ASE, and the input checks. CONTRIBUTING section 2 names the paper and phonopy (black-box test oracle). Results run with `use_mean_minimum_images=True` raise when given the correction. Without `becs`, nothing changes.
 
 Unreleased (#545, part B): MACEField models (mace-field's `MACEField`: MACE with a uniform electric field input and one scalar energy `E(R, E)`) run natively on the CPU. The exporter reads the field block between the interaction layers (`field_linear(field_feats(h, E))`, bilinear in the node features and the field) by probing mace-field's public modules and lowers it to a new `field_input` op (the system's `atoms.info["external_field"]`, V/Angstrom) with `dot_uvu`, `scale_uvu` and `linear` ops; hidden features of `0e` and `1o` blocks, one head (other shapes raise `UnsupportedModelError`). The engine keeps the gradient of the field input (`Engine::add_grad_output`, `grad_system_sums`), so `compute` returns `dipole = -dE/dE` from its backward pass, and `compute(response=True)` (part A's finite differences in the field, on the analytic dipole) gives `becs`, `polarizability`, `polarization` and the new dimensionless `susceptibility` (`alpha / (V eps0)`, mace-field's `polarizability`); the ASE calculator stores `dipole`, `becs` and `polarizability`; `turbomace.ase.FieldContributionCalculator` returns the field term relative to zero field (energy, forces, stress) for adding to another calculator. CONTRIBUTING section 2 names mace-field's public API as an allowed export-time source and test oracle (Oskar, 27 Nov). Against mace-field's calculator on the two checkpoints of its tutorial repository (BaTiO3, SiO2; float64, exact radial): energy, forces and stress at zero and at a general field to rounding, the polarisation to 1e-9, the Born charges and susceptibility to the central difference's error. CUDA, HIP and Metal raise `NotImplementedError` at load. `pair_style turbomace ... device cpu efield EX EY EZ` runs them in LAMMPS on any number of ranks (the model is node-local: the ordinary halo, the field at the ghosts too; C table version 11: `field_model` in the model info and `set_field`; `charge` and `spin` and the KOKKOS style are refused). Open: CUDA kernels, and the `MACEField-MH-*` foundation models (l = 2 hidden features: not on this cluster, and downloading them is not approved). New test environment variables `TM_MACEFIELD_OVERLAY` and `TM_MACEFIELD_DIR` (tests only); no runtime `TM_*` switch. Not bit-identical-relevant: models without a field are unchanged.
 

@@ -88,21 +88,51 @@ int64_t lr_budget(Engine& eng) {
 }
 
 // deterministic per-system sums of ncol columns: fixed chunks (independent of the thread count), partials added
-// in chunk order
+// in chunk order. Over a domain decomposition (#641, Engine::lr_domain): this rank's owned atoms (ghosts masked),
+// then summed over the ranks.
 template <class F>
-void system_sums(const Graph& g, int ncol, F&& val, std::vector<double>& out) {
+void system_sums(const Engine& eng, const Graph& g, int ncol, F&& val, std::vector<double>& out) {
   const int64_t N = g.N, S = g.S;
   const int64_t nchunk = std::max<int64_t>(1, std::min<int64_t>(64, N / 4096));
   std::vector<double> part(size_t(nchunk * S * ncol), 0.0);
   TM_PARALLEL_FOR
   for (int64_t c = 0; c < nchunk; ++c) {
     double* P = part.data() + c * S * ncol;
-    for (int64_t n = N * c / nchunk; n < N * (c + 1) / nchunk; ++n)
+    for (int64_t n = N * c / nchunk; n < N * (c + 1) / nchunk; ++n) {
+      if (eng.lr_ghost(n)) continue;
       for (int q = 0; q < ncol; ++q) P[g.system[size_t(n)] * ncol + q] += val(n, q);
+    }
   }
   out.assign(size_t(S * ncol), 0.0);
   for (int64_t c = 0; c < nchunk; ++c)
     for (int64_t i = 0; i < S * ncol; ++i) out[size_t(i)] += part[size_t(c * S * ncol + i)];
+  eng.lr_allreduce(out.data(), S * ncol);
+}
+
+// The rows of system s (w doubles each, in its node order) with a domain decomposition's ghost rows zeroed (#641): the
+// charges of the sums over this rank's owned atoms. Without one, Q itself.
+const double* owned_rows(const Engine& eng, const LrGeom& G, int64_t s, const std::vector<double>& Q, int64_t w,
+                         std::vector<double>& buf) {
+  if (eng.lr_domain.ghost.empty()) return Q.data();
+  buf = Q;
+  const int64_t a = G.ptr[size_t(s)], n = G.ptr[size_t(s + 1)] - a;
+  for (int64_t i = 0; i < n; ++i)
+    if (eng.lr_ghost(G.nodes[size_t(a + i)])) std::fill(buf.begin() + i * w, buf.begin() + (i + 1) * w, 0.0);
+  return buf.data();
+}
+
+// The energy gradient of system s's atoms (the energy op seeds every atom of a system alike; a domain's ghosts get
+// none): the first owned atom's, checked against the other owned atoms (op: the name for the error).
+double system_gamma(const Engine& eng, const LrGeom& G, int64_t s, const real* go, const char* op) {
+  const int64_t a = G.ptr[size_t(s)], n = G.ptr[size_t(s + 1)] - a;
+  int64_t first = 0;
+  while (first < n && eng.lr_ghost(G.nodes[size_t(a + first)])) ++first;
+  if (first == n) return 0.0;
+  const double gam = double(go[G.nodes[size_t(a + first)]]);
+  for (int64_t i = first + 1; i < n; ++i)
+    if (!eng.lr_ghost(G.nodes[size_t(a + i)]) && double(go[G.nodes[size_t(a + i)]]) != gam)
+      throw std::runtime_error(std::string(op) + ": per-atom energy gradients must be equal within a system");
+  return gam;
 }
 
 double sys_charge(const Engine& e, int64_t s) { return e.systems.charge ? e.systems.charge[s] : 0.0; }
@@ -169,6 +199,12 @@ LrGeom& geometry(Engine& eng, const Graph& g, double kc, int mode, const lesmesh
   G.k2.clear();
   G.kn.clear();
   const SystemData& D = eng.systems;
+  // a domain decomposition (#641, as CUDA's #427): fully periodic k-space systems only (their sums are over each rank's
+  // owned atoms, summed over the ranks), every rank with every system's k-vectors (the same sums), no field (its
+  // energy depends on the positions relative to the structure's barycentre, which the ranks see wrapped differently)
+  const bool split = eng.lr_split(N);
+  if (split && mesh && mesh->min_atoms > 0)
+    throw std::invalid_argument("lr_les: the particle-mesh path (TM_LES_MESH) does not support a domain decomposition");
   for (int64_t s = 0; s < S; ++s) {
     LrSys& Y = G.sys[size_t(s)];
     bool p[3] = {false, false, false};
@@ -176,13 +212,20 @@ LrGeom& geometry(Engine& eng, const Graph& g, double kc, int mode, const lesmesh
       for (int i = 0; i < 3; ++i) p[i] = D.pbc[3 * s + i] != 0;
     bool in_box = false;
     Y.mode = polar::system_mode(mode, p, true, &in_box);
+    if (split) {
+      if (Y.mode != polar::S_K || in_box)
+        throw std::invalid_argument("polar: a domain decomposition runs fully periodic systems only (open, slab and "
+                                    "molecule-in-box systems need every atom on one rank)");
+      if (D.field && (D.field[3 * s] != 0 || D.field[3 * s + 1] != 0 || D.field[3 * s + 2] != 0))
+        throw std::invalid_argument("polar: an external field is not supported with a domain decomposition");
+    }
     const int64_t a = G.ptr[size_t(s)], b = G.ptr[size_t(s + 1)];
     double bary[3] = {0, 0, 0};
     for (int64_t i = a; i < b; ++i)
       for (int c = 0; c < 3; ++c) bary[c] += eng.pos[size_t(3 * G.nodes[size_t(i)] + c)];
     for (int c = 0; c < 3; ++c) Y.bary[c] = b > a ? bary[c] / double(b - a) : 0.0;
     Y.k0 = int64_t(G.k2.size());
-    if (Y.mode == 0 || b == a) continue;
+    if (Y.mode == 0 || (b == a && !split)) continue;
     double box[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
     const double* cell = D.cells ? D.cells + 9 * s : nullptr;
     if (in_box) {
@@ -331,9 +374,9 @@ struct FukuiOp : Op {
     const real* f = eng.val(in[1]).data.data();  // [N, 2]
     real* o = eng.val(out).data.data();
     std::copy(x, x + N * ir.dim, o);
-    system_sums(g, 2, [&](int64_t n, int c) { return double(f[2 * n + c]); }, A);
+    system_sums(eng, g, 2, [&](int64_t n, int c) { return double(f[2 * n + c]); }, A);
     std::vector<double> D;
-    system_sums(g, 2, [&](int64_t n, int c) { return double(x[N * ir.b[size_t(b0(c))].off + n]); }, D);
+    system_sums(eng, g, 2, [&](int64_t n, int c) { return double(x[N * ir.b[size_t(b0(c))].off + n]); }, D);
     R.resize(size_t(2 * S));
     for (int64_t s = 0; s < S; ++s) {
       const double Q = sys_charge(eng, s), Sp = sys_spin(eng, s);
@@ -359,24 +402,27 @@ struct FukuiOp : Op {
     Value& X = eng.val(in[0]);
     Value& F = eng.val(in[1]);
     std::vector<double> H;  // sum over the system of g_c0 fhat_c
-    system_sums(g, 2, [&](int64_t n, int c) { return double(go[N * ir.b[size_t(b0(c))].off + n]) * fhat[size_t(2 * n + c)]; }, H);
+    system_sums(eng, g, 2, [&](int64_t n, int c) { return double(go[N * ir.b[size_t(b0(c))].off + n]) * fhat[size_t(2 * n + c)]; }, H);
     if (X.needs_grad) {
       real* gx = X.grad.data();
       TM_PARALLEL_FOR
       for (int64_t i = 0; i < N * ir.dim; ++i) gx[i] += go[i];
       TM_PARALLEL_FOR
-      for (int64_t n = 0; n < N; ++n)
+      for (int64_t n = 0; n < N; ++n) {
+        if (eng.lr_ghost(n)) continue;  // a domain's ghost took no part in the sums (#641)
         for (int c = 0; c < 2; ++c) gx[N * ir.b[size_t(b0(c))].off + n] -= real(H[size_t(2 * g.system[size_t(n)] + c)]);
+      }
     }
     if (F.needs_grad) {
       // dfhat = g_c0 R; df = (dfhat - sum(dfhat fhat)) / A (A != 0), else dfhat
       std::vector<double> T;
-      system_sums(g, 2, [&](int64_t n, int c) {
+      system_sums(eng, g, 2, [&](int64_t n, int c) {
         return double(go[N * ir.b[size_t(b0(c))].off + n]) * R[size_t(2 * g.system[size_t(n)] + c)] * fhat[size_t(2 * n + c)];
       }, T);
       real* gf = F.grad.data();
       TM_PARALLEL_FOR
       for (int64_t n = 0; n < N; ++n) {
+        if (eng.lr_ghost(n)) continue;
         const int64_t s = g.system[size_t(n)];
         for (int c = 0; c < 2; ++c) {
           const double a = A[size_t(2 * s + c)];
@@ -846,12 +892,13 @@ struct LrFeatOp : Op {
     real* o = eng.val(out).data.data();
     Sre.assign(size_t(2 * nd * G.k2.size()), 0.0);
     Sim.assign(size_t(2 * nd * G.k2.size()), 0.0);
-    std::vector<double> Q, f, Ab, Bb;
+    std::vector<double> Q, f, Ab, Bb, Qm;
     Phases P;
+    const bool split = eng.lr_split(N);  // a domain decomposition (#641): every rank sums every system
     for (int64_t s = 0; s < S; ++s) {
       const LrSys& Y = G.sys[size_t(s)];
       const int64_t a = G.ptr[size_t(s)], n = G.ptr[size_t(s + 1)] - a;
-      if (n == 0) continue;
+      if (n == 0 && !split) continue;
       gather_multipoles(ir_in, K.ld, x, N, G, s, 2, Q);
       f.assign(size_t(n * 2 * F), 0.0);
       if (Y.mode == 0) {
@@ -860,12 +907,15 @@ struct LrFeatOp : Op {
         double* sre = Sre.data() + 2 * nd * Y.k0;
         double* sim = Sim.data() + 2 * nd * Y.k0;
         const int64_t nbk = node_block(G, s, n);
+        const double* Qo = owned_rows(eng, G, s, Q, 2 * nd, Qm);
         for (int64_t i0 = 0; i0 < n; i0 += nbk) {  // S_k = sum_j q_j e^{-i k r_j}
           const int64_t i1 = std::min(n, i0 + nbk);
           phases(eng, G, s, i0, i1, P);
-          tgemm(i1 - i0, Y.nk, 2 * nd, 1.0, P.c, Q.data() + i0 * 2 * nd, 1.0, sre);
-          tgemm(i1 - i0, Y.nk, 2 * nd, -1.0, P.s, Q.data() + i0 * 2 * nd, 1.0, sim);
+          tgemm(i1 - i0, Y.nk, 2 * nd, 1.0, P.c, Qo + i0 * 2 * nd, 1.0, sre);
+          tgemm(i1 - i0, Y.nk, 2 * nd, -1.0, P.s, Qo + i0 * 2 * nd, 1.0, sim);
         }
+        eng.lr_allreduce(sre, 2 * nd * Y.nk);  // over a domain decomposition's ranks (#641)
+        eng.lr_allreduce(sim, 2 * nd * Y.nk);
         Ab.resize(size_t(Y.nk * 2 * F));
         Bb.resize(size_t(Y.nk * 2 * F));
         TM_PARALLEL_FOR
@@ -984,15 +1034,18 @@ struct LrFeatOp : Op {
     const real* go = eng.val(out).grad.data();
     std::vector<double> Q, Gf, dq, Ab, Bb, gA, gB, dSr, dSi;
     Phases P;
+    const bool split = eng.lr_split(N);  // a domain decomposition (#641): every rank sums every system
+    const double once = eng.lr_once();   // the per-k strain terms, alike on every rank, count on one
     for (int64_t s = 0; s < S; ++s) {
       const LrSys& Y = G.sys[size_t(s)];
       const int64_t a = G.ptr[size_t(s)], n = G.ptr[size_t(s + 1)] - a;
-      if (n == 0) continue;
+      if (n == 0 && !split) continue;
       double* W = eng.g_strain.data() + 9 * s;
       gather_multipoles(ir_in, K.ld, X.data.data(), N, G, s, 2, Q);
       Gf.assign(size_t(n * 2 * F), 0.0);  // dE/d(feature before normalisation), columns (channel, l, w, m)
       for (int64_t i = 0; i < n; ++i) {
         const int64_t node = G.nodes[size_t(a + i)];
+        if (eng.lr_ghost(node)) continue;  // a domain's ghost takes no part (its owner's rank adds it)
         for (int c = 0; c < 2; ++c)
           for (int l = 0; l <= lf; ++l) {
             const auto& Bo = ir_out.b[size_t(c * (lf + 1) + l)];
@@ -1079,6 +1132,8 @@ struct LrFeatOp : Op {
           tgemm(i1 - i0, nk, 2 * F, 1.0, P.c, Gf.data() + i0 * 2 * F, 1.0, gA.data());
           tgemm(i1 - i0, nk, 2 * F, -1.0, P.s, Gf.data() + i0 * 2 * F, 1.0, gB.data());
         }
+        eng.lr_allreduce(gA.data(), nk * 2 * F);  // over a domain decomposition's ranks (#641)
+        eng.lr_allreduce(gB.data(), nk * 2 * F);
         dSr.assign(size_t(nk * 2 * nd), 0.0);
         dSi.assign(size_t(nk * 2 * nd), 0.0);
         std::vector<double> Wk(size_t(9 * nk), 0.0);
@@ -1130,7 +1185,7 @@ struct LrFeatOp : Op {
           add_strain(Wk.data() + 9 * q, kv, D, Ek);
         }
         for (int64_t q = 0; q < nk; ++q)
-          for (int i = 0; i < 9; ++i) W[i] += Wk[size_t(9 * q + i)];
+          for (int i = 0; i < 9; ++i) W[i] += once * Wk[size_t(9 * q + i)];
         // dq += cos dSr - sin dSi;  phase forces -sum_k k [sin (A.G + dSr.q) + cos (B.G + dSi.q)]
         const int w2 = 2 * F + 2 * nd;
         std::vector<double> Aext(size_t(nk * w2)), Bext(size_t(nk * w2)), Gext, PA, PB;
@@ -1150,11 +1205,13 @@ struct LrFeatOp : Op {
           phase_forces(G, Y, i0, i1, P, Gf.data(), 2 * F, Q.data(), 2 * nd, Aext, Bext, gph);
         }
       }
-      // scatter dq into the input gradient, positions into g_pos (and r (x) g of non-phase terms)
+      // scatter dq into the input gradient, positions into g_pos (and r (x) g of non-phase terms); none at a
+      // domain's ghost (#641: its owner's rank adds it)
       if (X.needs_grad) {
         real* gx = X.grad.data();
         for (int64_t i = 0; i < n; ++i) {
           const int64_t node = G.nodes[size_t(a + i)];
+          if (eng.lr_ghost(node)) continue;
           for (int c = 0; c < 2; ++c)
             for (int l = 0; l <= K.ld; ++l) {
               const auto& Bq = ir_in.b[size_t(c * (K.ld + 1) + l)];
@@ -1165,6 +1222,7 @@ struct LrFeatOp : Op {
       }
       for (int64_t i = 0; i < n; ++i) {
         const int64_t node = G.nodes[size_t(a + i)];
+        if (eng.lr_ghost(node)) continue;
         const double* r = eng.pos.data() + 3 * node;
         for (int k = 0; k < 3; ++k) eng.g_pos[size_t(3 * node + k)] += gp[size_t(3 * i + k)] + gph[size_t(3 * i + k)];
         for (int p = 0; p < 3; ++p)
@@ -1434,12 +1492,16 @@ struct LrEnergyOp : Op {
     const int64_t nbk = node_block(G, s, n);
     Phases P;
     if (save) {
+      std::vector<double> Qm;
+      const double* Qo = owned_rows(eng, G, s, Q, nd, Qm);  // a domain decomposition's owned atoms (#641)
       for (int64_t i0 = 0; i0 < n; i0 += nbk) {
         const int64_t i1 = std::min(n, i0 + nbk);
         phases(eng, G, s, i0, i1, P);
-        tgemm(i1 - i0, Y.nk, nd, 1.0, P.c, Q.data() + i0 * nd, 1.0, sre);
-        tgemm(i1 - i0, Y.nk, nd, -1.0, P.s, Q.data() + i0 * nd, 1.0, sim);
+        tgemm(i1 - i0, Y.nk, nd, 1.0, P.c, Qo + i0 * nd, 1.0, sre);
+        tgemm(i1 - i0, Y.nk, nd, -1.0, P.s, Qo + i0 * nd, 1.0, sim);
       }
+      eng.lr_allreduce(sre, nd * Y.nk);  // over the ranks
+      eng.lr_allreduce(sim, nd * Y.nk);
     }
     std::vector<double> dSr(size_t(Y.nk * nd)), dSi(size_t(Y.nk * nd));
     TM_PARALLEL_FOR
@@ -1469,9 +1531,10 @@ struct LrEnergyOp : Op {
     Sre.assign(size_t(nd * G.k2.size()), 0.0);
     Sim.assign(size_t(nd * G.k2.size()), 0.0);
     std::vector<double> Q, Pn;
+    const bool split = eng.lr_split(N);  // a domain decomposition (#641): every rank sums every system
     for (int64_t s = 0; s < S; ++s) {
       const int64_t a = G.ptr[size_t(s)], n = G.ptr[size_t(s + 1)] - a;
-      if (n == 0) continue;
+      if (n == 0 && !split) continue;
       gather_multipoles(ir_in, K.ld, eng.val(in[0]).data.data(), N, G, s, 1, Q);
       potential(eng, G, s, Q, Pn, true);
       const double* E = sys_field(eng, s);
@@ -1494,14 +1557,12 @@ struct LrEnergyOp : Op {
     Value& X = eng.val(in[0]);
     const real* go = eng.val(out).grad.data();
     std::vector<double> Q, Pn;
+    const double once = eng.lr_once();  // a domain decomposition (#641): the per-k strain terms count on one rank
     for (int64_t s = 0; s < S; ++s) {
       const LrSys& Y = G.sys[size_t(s)];
       const int64_t a = G.ptr[size_t(s)], n = G.ptr[size_t(s + 1)] - a;
       if (n == 0) continue;
-      const double gam = double(go[G.nodes[size_t(a)]]);  // the energy op seeds every atom of a system alike
-      for (int64_t i = 1; i < n; ++i)
-        if (double(go[G.nodes[size_t(a + i)]]) != gam)
-          throw std::runtime_error("lr_energy: per-atom energy gradients must be equal within a system");
+      const double gam = system_gamma(eng, G, s, go, "lr_energy");
       if (gam == 0) continue;
       double* W = eng.g_strain.data() + 9 * s;
       gather_multipoles(ir_in, K.ld, X.data.data(), N, G, s, 1, Q);
@@ -1572,7 +1633,7 @@ struct LrEnergyOp : Op {
             add_strain(Wk.data() + 9 * q, kv, D, gam * Ek);
           }
           for (int64_t q = 0; q < nk; ++q)
-            for (int i = 0; i < 9; ++i) W[i] += Wk[size_t(9 * q + i)];
+            for (int i = 0; i < 9; ++i) W[i] += once * Wk[size_t(9 * q + i)];
           Phases P;
           for (int64_t i0 = 0; i0 < n; i0 += nbk) {
             const int64_t i1 = std::min(n, i0 + nbk);
@@ -1581,10 +1642,11 @@ struct LrEnergyOp : Op {
           }
         }
       }
-      if (X.needs_grad) {
+      if (X.needs_grad) {  // none at a domain's ghost (#641: its owner's rank adds it)
         real* gx = X.grad.data();
         for (int64_t i = 0; i < n; ++i) {
           const int64_t node = G.nodes[size_t(a + i)];
+          if (eng.lr_ghost(node)) continue;
           for (int l = 0; l <= K.ld; ++l) {
             const auto& Bq = ir_in.b[size_t(l)];
             for (int m = 0; m < 2 * l + 1; ++m)
@@ -1594,6 +1656,7 @@ struct LrEnergyOp : Op {
       }
       for (int64_t i = 0; i < n; ++i) {
         const int64_t node = G.nodes[size_t(a + i)];
+        if (eng.lr_ghost(node)) continue;
         const double* r = eng.pos.data() + 3 * node;
         for (int k = 0; k < 3; ++k)
           eng.g_pos[size_t(3 * node + k)] += gam * (gp[size_t(3 * i + k)] + gph[size_t(3 * i + k)]);
@@ -1749,13 +1812,18 @@ struct LesOp : Op {
     if (Y.nk == 0) return;
     const int64_t nbk = node_block(G, s, n);
     Phases P;
-    if (save)
+    if (save) {
+      std::vector<double> Qm;
+      const double* Qo = owned_rows(eng, G, s, Q, 1, Qm);  // a domain decomposition's owned atoms (#641)
       for (int64_t i0 = 0; i0 < n; i0 += nbk) {
         const int64_t i1 = std::min(n, i0 + nbk);
         phases(eng, G, s, i0, i1, P);
-        tgemm(i1 - i0, Y.nk, 1, 1.0, P.c, Q.data() + i0, 1.0, Sre.data() + Y.k0);
-        tgemm(i1 - i0, Y.nk, 1, -1.0, P.s, Q.data() + i0, 1.0, Sim.data() + Y.k0);
+        tgemm(i1 - i0, Y.nk, 1, 1.0, P.c, Qo + i0, 1.0, Sre.data() + Y.k0);
+        tgemm(i1 - i0, Y.nk, 1, -1.0, P.s, Qo + i0, 1.0, Sim.data() + Y.k0);
       }
+      eng.lr_allreduce(Sre.data() + Y.k0, Y.nk);  // over the ranks
+      eng.lr_allreduce(Sim.data() + Y.k0, Y.nk);
+    }
     coeffs(G, Y, dSr, dSi);
     for (int64_t i0 = 0; i0 < n; i0 += nbk) {
       const int64_t i1 = std::min(n, i0 + nbk);
@@ -1776,9 +1844,10 @@ struct LesOp : Op {
       mW.resize(size_t(S));
     }
     std::vector<double> Q, phi, dSr, dSi, R;
+    const bool split = eng.lr_split(g.N);  // a domain decomposition (#641): every rank sums every system
     for (int64_t s = 0; s < S; ++s) {
       const int64_t a = G.ptr[size_t(s)], n = G.ptr[size_t(s + 1)] - a;
-      if (n == 0) continue;
+      if (n == 0 && !split) continue;
       gather(eng, G, s, Q);
       if (G.sys[size_t(s)].mesh) {
         positions(eng, G, s, R);
@@ -1802,14 +1871,12 @@ struct LesOp : Op {
     Value& X = eng.val(in[0]);
     const real* go = eng.val(out).grad.data();
     std::vector<double> Q, phi, dSr, dSi;
+    const double once = eng.lr_once();  // a domain decomposition (#641): the per-k strain terms count on one rank
     for (int64_t s = 0; s < S; ++s) {
       const LrSys& Y = G.sys[size_t(s)];
       const int64_t a = G.ptr[size_t(s)], n = G.ptr[size_t(s + 1)] - a;
       if (n == 0) continue;
-      const double gam = double(go[G.nodes[size_t(a)]]);  // the energy op seeds every atom of a system alike
-      for (int64_t i = 1; i < n; ++i)
-        if (double(go[G.nodes[size_t(a + i)]]) != gam)
-          throw std::runtime_error("lr_les: per-atom energy gradients must be equal within a system");
+      const double gam = system_gamma(eng, G, s, go, "lr_les");
       if (gam == 0) continue;
       gather(eng, G, s, Q);
       if (Y.mesh)
@@ -1867,7 +1934,7 @@ struct LesOp : Op {
           add_strain(Wk.data() + 9 * q, kv, D, gam * Ek);
         }
         for (int64_t q = 0; q < Y.nk; ++q)
-          for (int i = 0; i < 9; ++i) W[i] += Wk[size_t(9 * q + i)];
+          for (int i = 0; i < 9; ++i) W[i] += once * Wk[size_t(9 * q + i)];
         const int64_t nbk = node_block(G, s, n);
         Phases P;
         for (int64_t i0 = 0; i0 < n; i0 += nbk) {
@@ -1880,6 +1947,7 @@ struct LesOp : Op {
       real* gx = X.needs_grad ? X.grad.data() : nullptr;
       for (int64_t i = 0; i < n; ++i) {
         const int64_t node = G.nodes[size_t(a + i)];
+        if (eng.lr_ghost(node)) continue;  // none at a domain's ghost (#641: its owner's rank adds it)
         if (gx) gx[node] += real(gam * (phi[size_t(i)] - self2 * Q[size_t(i)]));
         for (int k = 0; k < 3; ++k) eng.g_pos[size_t(3 * node + k)] += gam * gp[size_t(3 * i + k)];
       }

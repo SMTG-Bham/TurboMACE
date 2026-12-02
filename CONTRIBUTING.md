@@ -79,6 +79,9 @@ dependencies of TurboMACE.
 - mace-field (`mdi-group/mace-field`, MIT) and its paper (Martin, Ganose, Kapil, Li and Butler, "General learning of
   the electric response of inorganic materials"): its public model API at export time and as the test oracle for
   MACEField models (#545).
+- X. Gonze and C. Lee, Phys. Rev. B 55, 10355 (1997), for the non-analytic (dipole-dipole) correction of the phonon
+  dynamical matrix, and phonopy (BSD-3-Clause) as a black-box test oracle for it: used only as an installed package
+  (its Gonze method selected explicitly), its outputs compared, its source never read (Oskar, 2 Dec 2026; #641).
 - simple-dftd3 (D3 variants, #550) and the `les` package with mace-torch's `MACELES` (#544): black-box test oracles
   only.
 

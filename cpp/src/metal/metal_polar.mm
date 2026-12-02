@@ -44,7 +44,13 @@ namespace {
 
 using namespace metal_impl;
 
-// float32 value buffer (data or gradient) of N rows -> the host value (float64), or back
+// float32 value buffer (data or gradient) of N rows -> the host value (float64), or back. Under a halo whose ghosts
+// skip the later layers (E.NA < N: the owned rows, #641), only the first NA rows of each column are live: the host
+// copy zero-fills the others (stale ghost rows never enter a host op, so no NaN or stale value reaches the owned rows
+// or the halo exchange) and the copy back writes the live rows only.
+void columns(const Eng& E, const MValue& m, std::vector<int64_t>& base, std::vector<int64_t>& stride) {
+  node_columns(m.kind == Kind::NodeFeat ? &m.ir : nullptr, m.width(), E.g.N, {}, base, stride);
+}
 void copy_to_host(Eng& E, int id, bool grad) {
   MValue& m = E.val(id);
   Value& h = E.polar->host.val(id);
@@ -52,31 +58,57 @@ void copy_to_host(Eng& E, int id, bool grad) {
   h.ir = m.ir;
   h.cols = m.cols;
   h.needs_grad = m.needs_grad;
-  const int64_t n = E.g.N * m.width();
+  const int64_t N = E.g.N, n = N * m.width();
   Buf& b = grad ? h.grad : h.data;
   b.resize(size_t(n));
   const float* s = (grad ? m.grad : m.data).p();
   double* d = b.data();
   if (!s) fail("polar: value " + std::to_string(id) + " has no buffer");
-  par_for(n, [&](int64_t i) { d[i] = double(s[i]); });
+  const int64_t NA = E.NA > 0 && E.NA < N && m.kind != Kind::Edge ? E.NA : N;
+  if (NA == N) {
+    par_for(n, [&](int64_t i) { d[i] = double(s[i]); });
+    return;
+  }
+  std::vector<int64_t> base, stride;
+  columns(E, m, base, stride);
+  std::fill(d, d + n, 0.0);
+  const int64_t nc = int64_t(base.size());
+  par_for(NA, [&](int64_t j) {
+    for (int64_t c = 0; c < nc; ++c) {
+      const int64_t at = base[size_t(c)] + j * stride[size_t(c)];
+      d[at] = double(s[at]);
+    }
+  });
 }
 void copy_to_device(Eng& E, int id, bool grad) {
   MValue& m = E.val(id);
   const Value& h = E.polar->host.val(id);
-  const int64_t n = E.g.N * m.width();
+  const int64_t N = E.g.N, n = N * m.width();
   const Buf& b = grad ? h.grad : h.data;
   if (int64_t(b.size()) != n) fail("polar: host value " + std::to_string(id) + " has the wrong size");
   float* d = (grad ? m.grad : m.data).p();
   const double* s = b.data();
-  par_for(n, [&](int64_t i) { d[i] = float(s[i]); });
+  const int64_t NA = E.NA > 0 && E.NA < N && m.kind != Kind::Edge ? E.NA : N;
+  if (NA == N) {
+    par_for(n, [&](int64_t i) { d[i] = float(s[i]); });
+    return;
+  }
+  std::vector<int64_t> base, stride;
+  columns(E, m, base, stride);
+  const int64_t nc = int64_t(base.size());
+  par_for(NA, [&](int64_t j) {
+    for (int64_t c = 0; c < nc; ++c) {
+      const int64_t at = base[size_t(c)] + j * stride[size_t(c)];
+      d[at] = float(s[at]);
+    }
+  });
 }
 
 struct MPolarOp : MOp {
   std::unique_ptr<Op> op;  // the CPU engine's op (float64)
   explicit MPolarOp(std::unique_ptr<Op> o) : op(std::move(o)) {}
   void declare(Eng& E) override {
-    if (!E.polar)
-      E.polar = std::make_shared<MPolarHost>(int(E.values.size()), E.n_elements, E.sh_lmax, E.r_max);
+    polar_host_ensure(E);
     Engine& H = E.polar->host;
     op->in = in;
     op->out = out;
@@ -242,6 +274,30 @@ void polar_set_system_inputs(MetalEngineImpl& E, int64_t S, const double* cells,
                              const double* charge, const double* spin, const double* field) {
   if (!E.polar) fail("set_system_inputs: the model has no long-range (polar) ops");
   E.polar->host.set_system_inputs(S, cells, pbc, charge, spin, field);
+}
+
+void polar_host_ensure(MetalEngineImpl& E) {
+  if (!E.polar) E.polar = std::make_shared<MPolarHost>(int(E.values.size()), E.n_elements, E.sh_lmax, E.r_max);
+}
+
+const double* polar_field(const MetalEngineImpl& E) { return E.polar ? E.polar->host.systems.field : nullptr; }
+
+bool polar_long_range(const MetalEngineImpl& E) { return E.polar && E.polar->host.need_positions; }
+
+// Over a domain decomposition (#641, with a halo and set_halo_allreduce): the host engine's long-range ops sum this
+// rank's owned atoms (the halo's ghost rows masked, internal order as the host graph) over the ranks, the per-k terms
+// on the first rank (Engine::lr_domain, as the CPU engine's halo); without a halo, the whole structure.
+void polar_domain(MetalEngineImpl& E, bool halo) {
+  if (!E.polar) return;
+  Engine::LrDomain& D = E.polar->host.lr_domain;
+  if (!halo || !E.lr_reduce) {
+    D.ghost.clear();
+    return;
+  }
+  D.ghost.assign(size_t(E.g.N), 0);
+  for (int64_t r : E.halo.ghost_rows) D.ghost[size_t(r)] = 1;
+  D.reduce = E.lr_reduce;
+  D.first = E.lr_first;
 }
 
 }  // namespace metal_impl

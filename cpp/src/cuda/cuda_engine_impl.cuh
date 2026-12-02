@@ -1011,6 +1011,16 @@ struct CudaEngineImpl {
   int lr_handling = 0;
   SysIn lr_seen;
   int64_t lr_epoch = 0;
+  // MACEField models (#545, #641): the field_input op sets field_model. field_prepare (cuda_node_ops.cu) stages each
+  // system's external field (sysin.field, zero when absent) in field_dev before the pipeline, outside any graph capture,
+  // so a replayed graph reads the current field; a new buffer address advances lr_epoch (part of the graph key).
+  // grad_out_values (add_grad_output): node values whose gradient the plan keeps to the end of a call with a backward
+  // pass (last_grads), for grad_system_sums (the field input's: dE/dfield).
+  bool field_model = false;
+  DBuf<double> field_dev;
+  std::vector<double> field_host;
+  std::vector<int> grad_out_values;
+  bool last_grads = false;
   // Per-edge dE/dH rows of the conv sender pass (TM_CONV_GHBUF, W3): the receiver pass writes each edge's
   // contribution to dE/dH[sender] ([E][nci * C]) and the sender pass only sums them per sender. gh_mode -1 auto
   // (calls with gradients whose plan plus the buffer fits under the chooser's margin, untiled or, away from the capacity
@@ -1224,6 +1234,10 @@ bool lr_boxed(const CudaEngineImpl& E);                 // a system runs in mace
 void lr_begin(CudaEngineImpl& E, const double* pos);
 void lr_backward_begin(CudaEngineImpl& E);
 size_t lr_geom_bytes(const CudaEngineImpl& E);
+// cuda_node_ops.cu, MACEField models (#641): stage the S systems' fields in field_dev (before the pipeline, outside any
+// capture); after a call with a backward pass, the per-system sums of the gradient of node value id into out [S, width]
+void field_prepare(CudaEngineImpl& E, int64_t S);
+void grad_system_sums(const CudaEngineImpl& E, int id, int64_t S, double* out);
 // k_act (cuda_node_ops.cu), also run by the attention edge MLP's original path (TM_ATT_MLP=0)
 void launch_act(int64_t n, int fn, fp cst, const fp* x, fp* y, cudaStream_t st);
 // cuda_node_ops.cu: C = A B (row-major, A [m, k], B [k, n], C row stride ldc) on the 3xTF32 kernel; false: not

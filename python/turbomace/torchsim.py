@@ -252,7 +252,9 @@ class TorchSimModel(ModelInterface):
     def _stress_rows(self, c, vol):
         """Per system (or one value for the batch): whether it has a stress (#552, ``_stress.stress_volume``)."""
         rows = vol > 1e-10
-        return rows & c["periodic_rows"] if self._polar else rows
+        # periodic_rows lives on the device of the cell it was built from, which on Metal (mps state) need not be the
+        # volume's
+        return rows & c["periodic_rows"].to(rows.device) if self._polar else rows
 
     @staticmethod
     def _refuse_open_singular(cell, pbc):
