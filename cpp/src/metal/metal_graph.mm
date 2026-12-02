@@ -46,6 +46,8 @@ id<MTLLibrary> graph_library(id<MTLDevice> dev) {
 
 id<MTLDevice> device_at(int index) {
   NSArray<id<MTLDevice>>* all = MTLCopyAllDevices();
+  if ([all count] == 0)  // a VM or CI runner without a GPU: the build has Metal, the machine has none (#482)
+    fail("no Metal device is visible on this machine; use device='cpu'");
   if (index < 0 || size_t(index) >= size_t([all count])) fail("device index out of range");
   id<MTLDevice> d = all[size_t(index)];
   if (g_device && g_device != d) fail("all Metal engines in a process must use the same device");
