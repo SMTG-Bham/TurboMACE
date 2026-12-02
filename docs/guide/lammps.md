@@ -213,7 +213,8 @@ up over the ranks, so any number of ranks runs it. An open box (`f f f`) runs on
 atom), and so does the CPU engine, with the ghost atoms folded onto their owners. Refused, each with an error that
 names it: slabs and other boxes periodic along some axes only (as in `compute`), the `charge`, `spin` and `efield`
 keywords (the model has no such inputs), the KOKKOS style, the Metal engine (the op has no Metal path yet) and per-atom
-virials (the k-space strain terms belong to no atom).
+virials (the k-space strain terms belong to no atom). The opt-in particle mesh (`TM_LES_MESH`, {doc}`maceles`) runs
+with the CPU engine; on CUDA, LAMMPS always runs the op on a domain decomposition, which the mesh path refuses.
 
 ```
 pair_style turbomace maceles.tmace precision fp64

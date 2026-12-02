@@ -1,12 +1,12 @@
-// Mixed-radix FFT of the host FourierD3 (#551); see fd3_fft.hpp.
+// Mixed-radix FFT of the host mesh codes (FourierD3 #551, MACELES mesh #544); see fft.hpp.
 
-#include "fd3_fft.hpp"
+#include "fft.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
 
-namespace turbomace::fd3 {
+namespace turbomace::fft {
 
 namespace {
 
@@ -196,4 +196,4 @@ void Fft3d::backward(cplx* spectrum, double* real, int channels) const {
   }
 }
 
-}  // namespace turbomace::fd3
+}  // namespace turbomace::fft
