@@ -81,8 +81,8 @@ FEATURES = (
            for b in ("cuda", "hip", "metal")})),
     dict(id="maceles", group="model", label="MACELES models (latent Ewald long-range energy, monopole charges)", cells=dict(
         cpu=_c("yes", "native `lr_les` op (direct k-sum, erf pair sum for open structures): `compute`, the ASE calculator "
-                      "(`charges`), MD and relaxation; slabs raise; torch-sim, PIMD, committees, domains and LAMMPS "
-                      "not yet (#544)"),
+                      "(`charges`), MD, relaxation, torch-sim, path-integral MD and committees; slabs raise; domains "
+                      "and LAMMPS not yet (#544)"),
         cuda=_c("yes", "as on the CPU (#544)"),
         **{b: _c("no", "`NotImplementedError` at load: the latent Ewald op has no kernels on this backend yet (#544)",
                  _src(_M, "MACELES models (#544) run on the CPU and CUDA engines so far"))
