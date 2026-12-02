@@ -97,10 +97,11 @@ def _polar_inputs(tm, at):
     """A polar model's total charge and spin multiplicity of the structure, read from ``at.info`` as ``compute`` reads
     them (#427), or ``None`` for other models. A ``DistributedAtoms`` input (``at`` ``None``) has the defaults, charge 0
     and spin 1. An external field is refused: its energy depends on the positions relative to the structure's
-    barycentre, which the ranks see wrapped differently."""
+    barycentre, which the ranks see wrapped differently. A MACELES model (#544) gets the defaults, which it ignores:
+    its latent Ewald op takes the structure's cell and all-reduces its structure factors over the ranks as the polar
+    ops do."""
     if getattr(tm, "is_les", False):
-        raise NotImplementedError("domains= does not run MACELES models yet: the latent Ewald op has no all-reduce "
-                                  "over the ranks (#544)")
+        return {"total_charge": 0.0, "total_spin": 1.0}
     if not getattr(tm, "is_polar", False):
         return None
     if at is None:
