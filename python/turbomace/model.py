@@ -493,8 +493,8 @@ class TurboMACE:
         # MACELES (#544): the latent Ewald op reads each system's cell and periodic flags, as the polar ops do
         self.is_les = bool(les_ops)
         self.takes_system_inputs = self.is_polar or self.is_field or self.is_les
-        if self.is_field and (self.is_cuda or self.is_hip):
-            raise NotImplementedError("MACEField models (#545) run on the CPU and Metal engines so far: their field "
+        if self.is_field and self.is_hip:
+            raise NotImplementedError("MACEField models (#545) run on the CPU, CUDA and Metal engines so far: their field "
                                       f"blocks have no {self.device} kernels yet")
         if self.is_les and self.is_hip:
             raise NotImplementedError("MACELES models (#544) run on the CPU, CUDA and Metal engines so far: the latent "
@@ -1374,10 +1374,11 @@ class TurboMACE:
             out["node_energy"] = NE
         if self.is_polar:
             out.update(self._polar_outputs_torch(positions, system, N, S))
-        elif self.is_field and (forces or virial):  # the dipole -dE/dfield (#545)
+        elif self.is_field and (forces or virial):  # the dipole -dE/dfield (#545; CUDA and Metal #641)
             d = torch.from_numpy(self._field_dipole(S))
             # Metal resident (MPS) tensors (#641): float64 on the host, returned like the other outputs (float32 on MPS)
-            out["dipole"] = d.to(device=positions.device, dtype=positions.dtype) if positions.device.type == "mps" else d
+            out["dipole"] = (d.to(device=positions.device, dtype=positions.dtype) if positions.device.type == "mps"
+                             else d.to(positions.device))
         if self.is_les:
             out.update(self._les_outputs_torch(system, N, S, node_energy))
         return out

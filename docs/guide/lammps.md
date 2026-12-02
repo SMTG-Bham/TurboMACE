@@ -198,9 +198,10 @@ run). Its field blocks act on each atom's own features, so
 there are no long-range sums: any number of ranks runs it with the ordinary halo, the field acting at the ghost
 atoms too, and the per-atom virials and the pressure work as for other models. The CPU engine runs it on any number
 of ranks, and so does `device metal` (#641: one rank folds the ghosts onto their owners, several exchange the layer
-features; the field blocks run on the host engine on each rank's owned rows). CUDA does not run it yet: give
-`device cpu` or `metal` (the default `auto` picks a CUDA GPU when the process sees one, and loading then fails with a
-message that says so). `charge` and `spin` are refused (the model has no use for them), and so is the KOKKOS style.
+features; the field blocks run on the host engine on each rank's owned rows). CUDA does not run it in LAMMPS yet (the
+Python CUDA engine runs MACEField models since #641, but not over a LAMMPS halo): give `device cpu` or `metal` (the
+default `auto` picks a CUDA GPU when the process sees one, and loading then fails with a message that says so).
+`charge` and `spin` are refused (the model has no use for them), and so is the KOKKOS style.
 
 ```
 pair_style turbomace batio3-field.tmace precision fp64 device cpu efield 0 0 0.1

@@ -76,9 +76,9 @@ FEATURES = (
          cells=dict(
         cpu=_c("yes", "the field blocks between the interaction layers on 0e and 1o hidden features (the checkpoints of "
                       "mace-field's tutorial); `compute(response=True)`, the ASE properties, `FieldContributionCalculator`"),
-        **{b: _c("no", "`NotImplementedError` at load: the field blocks have no kernels on this backend yet (#545)",
-                 _src(_M, "MACEField models (#545) run on the CPU and Metal engines so far"))
-           for b in ("cuda", "hip")},
+        cuda=_c("yes", "as on the CPU, single device: `domains=` and LAMMPS refuse it (#641)"),
+        hip=_c("no", "`NotImplementedError` at load: the field blocks have no kernels on this backend yet (#641)",
+               _src(_M, "MACEField models (#545) run on the CPU, CUDA and Metal engines so far")),
         metal=_c("yes", "fp32: the field blocks' `dot_uvu` / `scale_uvu` on the host in fp64, as the polar ops; "
                         "`compute(response=True)`, the ASE properties, MD and relaxation; per-atom virials; LAMMPS "
                         "on any number of ranks (#641)"))),
