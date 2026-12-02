@@ -83,6 +83,9 @@ struct State {
   // polar models (#429, set_polar): the structure's inputs and the all-reduce over the ranks
   bool long_range = false, polar_set = false, polar_first = false;
   bool field_model = false;  // a MACEField model (#545, set_field): the CPU engines only
+  // a MACELES model (#544): long_range too, so it takes the polar models' paths (set_polar's box; the CUDA engine's
+  // latent Ewald op all-reduces its structure factors over the ranks, the CPU engines fold the ghosts on one rank)
+  bool les = false;
   double cell[9] = {0}, pbc[3] = {1, 1, 1}, total_charge = 0.0, total_spin = 1.0, field[3] = {0, 0, 0};
   tm_allreduce_fn allreduce = nullptr;
   void* allreduce_user = nullptr;
@@ -483,13 +486,14 @@ void* tm_load_program(const char* path, const char* head, int fp32, int device, 
     s->atomic_numbers = L.atomic_numbers;
     s->r_max = L.r_max;
     s->node_inputs = L.node_inputs;
-    s->long_range = L.long_range;
+    s->long_range = L.long_range || L.les;
+    s->les = L.les;
     s->field_model = L.field_model;
     if (L.field_model && (device >= 0 || device == TM_LOAD_METAL))
       throw std::invalid_argument("MACEField models run on the CPU only so far (device cpu)");
-    if (L.les)
-      throw std::invalid_argument("MACELES models (latent Ewald summation, #544) do not run in LAMMPS yet: use the "
-                                  "Python interfaces (ASE calculator, MD and relaxation drivers) on CPU or CUDA");
+    if (L.les && device == TM_LOAD_METAL)
+      throw std::invalid_argument("MACELES models (latent Ewald summation, #544) do not run on the Metal engine yet: "
+                                  "use device cpu or cuda");
     if (device == TM_LOAD_METAL) {
 #ifdef TURBOMACE_METAL
       if (!fp32)
@@ -649,6 +653,7 @@ void tm_info(void* state, tm_model_info* out) {
   out->on_metal = s.kind == kMetal;
   out->long_range = s.long_range ? 1 : 0;
   out->field_model = s.field_model ? 1 : 0;
+  out->les = s.les ? 1 : 0;
 }
 
 int tm_set_field(void* state, const double* field, char* err, int errlen) {
@@ -677,6 +682,11 @@ int tm_set_polar(void* state, const double* cell, const int* pbc, double total_c
       if (!std::isfinite(field[k])) throw std::invalid_argument("set_polar: the electric field must be finite");
     if (!std::isfinite(total_charge) || !std::isfinite(total_spin) || total_spin < 1.0)
       throw std::invalid_argument("set_polar: the total charge must be finite and the spin multiplicity at least 1");
+    if (s.les && (total_charge != 0.0 || total_spin != 1.0 || field[0] != 0.0 || field[1] != 0.0 || field[2] != 0.0))
+      throw std::invalid_argument("set_polar: a MACELES model takes no total charge, spin or external field (#544)");
+    if (s.les && !((pbc[0] && pbc[1] && pbc[2]) || (!pbc[0] && !pbc[1] && !pbc[2])))
+      throw std::invalid_argument("MACELES models (#544) need a box periodic in all three directions or in none: "
+                                  "slabs and wires are not supported (as in turbomace.compute)");
     for (int k = 0; k < 9; ++k)
       if (!std::isfinite(cell[k])) throw std::invalid_argument("set_polar: the cell must be finite");
     std::copy(cell, cell + 9, s.cell);

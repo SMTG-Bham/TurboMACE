@@ -396,9 +396,15 @@ void PairTurboMACE::load_model()
                "total charge and spin, fix them at export (turbomace-export --total-charge Q --total-spin S, or "
                "turbomace.embedding.fix_features)", model_path);
   long_range = info.long_range != 0;
+  les = info.les != 0;  // a MACELES model (#544): long_range too (set_polar's box every step)
+  if (les && kokkos_variant)
+    error->all(FLERR, "pair_style turbomace/kk does not run MACELES (latent Ewald) models; use pair_style turbomace");
   if (long_range && kokkos_variant)
     error->all(FLERR, "pair_style turbomace/kk does not run polar (long-range electrostatic) models; use "
                       "pair_style turbomace");
+  if (les && (charge_given || field_given))
+    error->all(FLERR, "pair_style turbomace: {} is a MACELES model, which takes no charge, spin or efield (#544)",
+               model_path);
   field_model = info.field_model != 0;
   if (field_model && kokkos_variant)
     error->all(FLERR, "pair_style turbomace/kk does not run MACEField models; use pair_style turbomace");
@@ -413,9 +419,9 @@ void PairTurboMACE::load_model()
                comm->nprocs);
   // The CPU and Metal engines run a polar model on one rank, the ghosts folded onto their owners (#554)
   if (long_range && (on_cpu || on_metal) && comm->nprocs > 1)
-    error->all(FLERR, "pair_style turbomace: polar models run on one MPI rank with device cpu or metal ({} ranks here): "
+    error->all(FLERR, "pair_style turbomace: {} models run on one MPI rank with device cpu or metal ({} ranks here): "
                       "their long-range sums have no exchange between ranks. Run one rank, or use device cuda",
-               comm->nprocs);
+               les ? "MACELES" : "polar", comm->nprocs);
   r_max = info.r_max;
   halo_cols = std::max<int64_t>(info.halo_width, 1);
   model_z.assign(info.atomic_numbers, info.atomic_numbers + info.n_elements);
@@ -547,10 +553,10 @@ void PairTurboMACE::compute(int eflag, int vflag)
     // on the rank, so one rank (#554). The ghosts of a slab are images across its periodic directions.
     const bool periodic3 = domain->xperiodic && domain->yperiodic && domain->zperiodic;
     if (!periodic3 && comm->nprocs > 1)
-      error->all(FLERR, "pair_style turbomace: polar models in a box that is not periodic in all three directions "
+      error->all(FLERR, "pair_style turbomace: {} models in a box that is not periodic in all three directions "
                         "(open and slab boxes) run on one MPI rank ({} ranks here): their long-range sums need every "
                         "atom on the rank",
-                 comm->nprocs);
+                 les ? "MACELES" : "polar", comm->nprocs);
     const double *h = domain->h;  // xprd yprd zprd yz xz xy: rows a = (xprd 0 0), b = (xy yprd 0), c = (xz yz zprd)
     const double cell[9] = {h[0], 0.0, 0.0, h[5], h[1], 0.0, h[4], h[3], h[2]};
     const int pbc[3] = {domain->xperiodic ? 1 : 0, domain->yperiodic ? 1 : 0, domain->zperiodic ? 1 : 0};

@@ -7,9 +7,9 @@ include the dependence of the charges on the positions.
 
 ```{note}
 **Status (#544): CPU and CUDA engines.** `load` runs MACELES on the CPU and CUDA engines (a native `lr_les` op), with
-`compute`, the ASE calculator, MD, relaxation, `TorchSimModel`, path-integral MD and committees. Metal, HIP, domain
-decomposition and LAMMPS do not run it yet and raise `NotImplementedError` (LAMMPS: an error when the model is
-loaded). See {doc}`../reference/capabilities`.
+`compute`, the ASE calculator, MD, relaxation, `TorchSimModel`, path-integral MD, committees and LAMMPS
+({doc}`lammps`). Metal, HIP and domain decomposition do not run it yet and raise `NotImplementedError`. See
+{doc}`../reference/capabilities`.
 ```
 
 ## What is supported
