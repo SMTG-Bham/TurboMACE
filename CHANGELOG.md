@@ -2,6 +2,14 @@
 
 Unreleased updates:
 
+- macOS test suite (#480): `compute(atom_virial=True)` per-atom virials are exactly symmetric again on the CPU (arm64
+  builds contracted the two orders of each off-diagonal product to FMA differently) and on CUDA (nvcc does the same);
+  Metal already formed each pair once. A cell holding a NaN is reported as a nonfinite cell determinant again on
+  arm64, where OpenBLAS's `det` returned 0.0 for it and the neighbour list called it singular. On macOS the CPU
+  engine gives a structure the same values batched or alone to rounding only (Accelerate rounds a matrix-product row
+  with the number of rows; clang contracts to FMA), so the batch-independence tests compare to rounding there
+  (`tests/support/tolerances.py`) and docs/accuracy.md says so; the stored D3 bits are compared exactly on x86-64
+  only. The CPU suite on an M1 Max then fails only for the environment's old torch-sim.
 - MACELES models (#544) on the Metal engine: the `lr_les` op runs on the host in float64, as the six polar ops do
   (`metal_polar.mm`), with the latent charges and per-atom energies in the GPU's float32 buffers. The MD and
   relaxation drivers keep the float64 host state for these models, as for polar models, and LAMMPS takes them on one

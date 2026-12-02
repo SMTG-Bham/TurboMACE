@@ -84,7 +84,8 @@ b.info["head"] = "Default"
 res = tm.compute([a, b])         # a with pt_head, b with Default, in one engine call
 ```
 
-Every structure gets the same bits as the single-head file of its head gives it in the same batch: the program
+Every structure gets the same bits as the single-head file of its head gives it in the same batch (on macOS the
+same values to rounding: {doc}`../accuracy`, "The CPU engine on macOS"): the program
 computes every head's readout for every atom (a few small linears per head) and the energy op picks each atom's
 head. The batched drivers (`turbomace.md`, `turbomace.relax`, PIMD, vibrations) and the ASE calculator read
 `atoms.info["head"]` the same way; the torch-sim model needs the head of every system as
