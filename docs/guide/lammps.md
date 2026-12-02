@@ -196,8 +196,9 @@ and polar models have no per-atom virials.
 A MACEField model ({doc}`macefield`, #545) takes the same `efield EX EY EZ` keyword (V/Angstrom, constant over the
 run). Its field blocks act on each atom's own features, so
 there are no long-range sums: any number of ranks runs it with the ordinary halo, the field acting at the ghost
-atoms too, and the per-atom virials and the pressure work as for other models. Only the CPU engine runs it in LAMMPS
-so far (the Metal engine runs it through `compute` and the drivers, #641, not through LAMMPS): give `device cpu` (the default `auto` picks a CUDA GPU when the process sees one, and loading then fails with a message
+atoms too, and the per-atom virials and the pressure work as for other models. The CPU engine runs it on any number
+of ranks; `device metal` runs it on one rank, the ghosts folded onto their owners (#641: its field blocks run on the
+host, which the Metal halo exchange does not cover), and refuses several. CUDA does not run it yet: give `device cpu` (the default `auto` picks a CUDA GPU when the process sees one, and loading then fails with a message
 that says so). `charge` and `spin` are refused (the model has no use for them), and so is the KOKKOS style.
 
 ```
