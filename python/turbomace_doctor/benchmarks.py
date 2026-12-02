@@ -62,6 +62,18 @@ BENCHMARKS: Dict[str, Benchmark] = {
                         (("--capacity", "bench.domain.cap_dd", "largest system per memory mode"),
                          ("--check", "bench.domain.check_energies", "energies of one structure agree on every GPU count")),
                         needs="several CUDA GPUs, NCCL"),
+    "gaudi": Benchmark("bench.gaudi.ef_steps", SPEED, "Gaudi2: GaudiModel step times and accuracy against the CPU references on the G0 fixtures",
+                       (("--ab", "bench.gaudi.ab", "in-process interleaved A/B of two GaudiModel configurations (3% gate)"),
+                        ("--kernels", "bench.gaudi.kernel_times", "per-kernel device times of one step"),
+                        ("--timeline", "bench.gaudi.host_timeline", "when each host phase of one step starts and returns"),
+                        ("--bundles", "bench.gaudi.bundles", "static schedule statistics of the generated TPC kernels (compile only)")),
+                       needs="a Gaudi2 card and the Gaudi runtime; fixtures from gaudi-fixtures"),
+    "gaudi-kernels": Benchmark("bench.gaudi.e3_conv", SPEED, "Gaudi2 plan experiments: the model-specialised conv forward kernel against a float64 numpy reference (E3)",
+                               (("--conv-bwd", "bench.gaudi.e3_conv_bwd", "the conv backward kernels (E3)"),
+                                ("--radial", "bench.gaudi.e4_radial", "radial path R0 against R1 (E4)"),
+                                ("--r1-radial", "bench.gaudi.e4_r1_radial", "the R1 path's own kernels (E4)"),
+                                ("--python", "bench.gaudi.e1_python", "a Synapse graph with a custom TPC kernel in a Python process (E1)")),
+                               needs="a Gaudi2 card and the Gaudi runtime"),
     # ---- physics studies (accuracy, not speed)
     "qtb-anharmonic": Benchmark("bench.qtb_anharmonic", STUDY, "QTB leakage in a resonant anharmonic two-atom trap (#532)"),
     "qt-gle-water": Benchmark("bench.qt_gle_water", STUDY, "single-bead GLE quantum thermostat against path-integral water (#135)"),
@@ -71,10 +83,13 @@ BENCHMARKS: Dict[str, Benchmark] = {
     "pimd-exchange": Benchmark("bench.pimd_exchange", STUDY, "MBAR barrier precision at matched force cost (#526)"),
     "suzuki-chin": Benchmark("bench.pimd_sc_displacement", STUDY, "Suzuki-Chin odd-bead force error against displacement (#529)"),
     "md-thermostat": Benchmark("bench.diagnose_md_thermostat", STUDY, "where a mean temperature away from the target comes from"),
+    "gaudi-r16": Benchmark("bench.gaudi.r16_accuracy", STUDY, "Gaudi2: accuracy of 16-bit storage of the conv radial weights, emulated on the CPU (#177)"),
     # ---- tools
     "report": Benchmark("bench.report", TOOL, "regenerate the benchmark tables and plots of the docs from archived result sets"),
     "stats": Benchmark("bench.repeat_stats", TOOL, "median and spread of independent repeats of one comparison"),
     "piglet-xml": Benchmark("bench.piglet_xml", TOOL, "write a PIGLET or quantum-thermostat i-PI section from the GLE4MD library"),
+    "gaudi-fixtures": Benchmark("bench.gaudi_fixtures", TOOL, "write the Gaudi2 G0 fixtures: programs, graphs, CPU references and per-op values"),
+    "op-inventory": Benchmark("bench.op_inventory", TOOL, "the ops of an exported program with their shapes and Gaudi2 backend eligibility"),
 }
 
 # bench modules that are shared code, not commands (the registry test classifies every bench/**/*.py)
