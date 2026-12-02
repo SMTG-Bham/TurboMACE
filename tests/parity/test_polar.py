@@ -360,7 +360,8 @@ def test_batched_drivers_pass_inputs(cases):
 def test_torchsim_model_matches_mace_torchsim(cases):
     """The torch-sim model reads state.charge and state.spin (the multiplicity) as mace-torch's torch-sim model."""
     import torch
-    import torch_sim as ts
+
+    ts = pytest.importorskip("torch_sim")
 
     pytest.importorskip("mace.calculators.mace_torchsim")
     from mace.calculators.mace_torchsim import MaceTorchSimModel
