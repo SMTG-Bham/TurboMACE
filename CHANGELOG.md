@@ -19,8 +19,10 @@ Unreleased updates:
   its page faults. Per calling thread, so a step never waits for the rebuild thread's workers. A body's exception now
   reaches the caller instead of ending the process. gaudi002, one process, alternating blocks: at 10,976 atoms the
   slowest overlapped host preparation 83–91 → 32–38 ms and the idle one 5.2–5.4 → 3.5–3.8 ms; at 97,556 atoms the
-  host preparation of every step 42 → 26 ms (median step 415 → 400 ms; the overlapped excess there is memory
-  contention and stays). 3% gate in the same process: ASE skin path 864 atoms 1.000, 10,976 atoms 0.981,
+  host preparation of every step 42 → 26 ms (median step 415 → 400 ms). The overlapped excess at 97k stays: there
+  the build holds the GIL for 13–26 ms at the end of each phase: freeing large temporaries that glibc mapped outside
+  the heap (20–23 ms; gone when every allocation comes from the main heap) and NumPy work in the skin-list build
+  (9–15 ms). 3% gate in the same process: ASE skin path 864 atoms 1.000, 10,976 atoms 0.981,
   `compute` 8 × 864 atoms 0.996. `bench/gaudi/build.sh` builds the runtime as C++20, as CMake does (it failed with
   Sol's g++ 11 since #405).
 - Gaudi2 `md_nve` takes a batch of structures (#168, step 4): one block-diagonal skin list of each structure's own
