@@ -356,13 +356,55 @@ def test_lammps_cpu_matches_turbomace(case, tmp_path, field, ranks):
     """pair_style turbomace on the CPU engine with the ``efield`` keyword (V/Angstrom, shared with the polar models,
     #554): total and per-atom energies, forces and pressure of a MACEField model equal ``compute`` on the structure as
     LAMMPS reads it, on one and two ranks (the model is node-local: the ordinary halo, the field at the ghosts)."""
+    from support.lammps_helpers import reference_device
+
+    _lammps_single_point(case, tmp_path, field, ranks, "cpu", "fp64", dict(device=reference_device("cpu")),
+                         tol_e=1e-9, tol_f=1e-8, tol_p=(1e-6, 1e-8))
+
+
+@needs_oracle
+@pytest.mark.metal
+@pytest.mark.parametrize("field", [(0.0, 0.0, 0.0), FIELD], ids=["nofield", "field"])
+def test_lammps_metal_matches_turbomace(case, tmp_path, field):
+    """pair_style turbomace on the Metal engine (#641; one rank, the ghosts folded onto their owners, fp32) with the
+    ``efield`` keyword: energies, forces and pressure equal ``compute`` on Metal to the fp32 bounds of the other Metal
+    LAMMPS tests (tests/support/lammps_helpers.check_single_point); several ranks are refused by name."""
+    from ase.data import atomic_numbers
+    from ase.io import write
+
+    from support.lammps_helpers import lammps_variant, run_lammps
+
+    _lammps_single_point(case, tmp_path, field, 1, "metal", "fp32", dict(device="metal"),
+                         tol_e=1e-6, tol_f=1e-5, tol_p=(2.0, 2e-6))
+    if not any(field):
+        return
+    PLUGIN, RUN, extra = lammps_variant("metal")
+    order = sorted(set(case["at"].get_chemical_symbols()), key=lambda s: atomic_numbers[s])
+    write(tmp_path / "data2.lmp", case["at"], format="lammps-data", specorder=order, masses=True)
+    rc, out = run_lammps(tmp_path, 2, f"""units metal
+atom_style atomic
+boundary p p p
+read_data data2.lmp
+plugin load {PLUGIN}
+pair_style turbomace {tmp_path / "field.tmace"} precision fp32 efield {field[0]} {field[1]} {field[2]} {extra}
+pair_coeff * * {' '.join(order)}
+run 0
+""", RUN, check=False)
+    assert rc != 0 and "MACEField models run on one MPI rank with device metal" in out
+
+
+def _lammps_single_point(case, tmp_path, field, ranks, variant, precision, ref_kw, *, tol_e, tol_f, tol_p):
+    """A LAMMPS single point of the case's MACEField model (``variant``: lammps_helpers.VARIANTS) at ``field`` against
+    ``compute`` (``ref_kw``: the device of the reference) on the structure as LAMMPS reads it: total and per-atom
+    energies (``tol_e`` eV/atom, relative to |E|/atom above 1), forces (``tol_f``, relative to the largest above 1)
+    and the virial pressure (``tol_p``: bar, and relative to the largest component)."""
     from ase.data import atomic_numbers
     from ase.io import read, write
 
-    from support.lammps_helpers import BAR, lammps_variant, reference_device, run_lammps, thermo_row
+    from support.lammps_helpers import BAR, lammps_variant, run_lammps, thermo_row
     from turbomace import load
 
-    PLUGIN, RUN, extra = lammps_variant("cpu")
+    PLUGIN, RUN, extra = lammps_variant(variant)
     tm, at = case["tm"], case["at"]
     path = str(tmp_path / "field.tmace")
     tm.program.save(path)
@@ -373,7 +415,7 @@ def test_lammps_cpu_matches_turbomace(case, tmp_path, field, ranks):
     seen.pbc = True
     seen.wrap()  # LAMMPS remaps the atoms into its box; the energy follows the wrapped positions
     seen.info["external_field"] = list(field)
-    ref = load(path, device=reference_device("cpu"), precision="fp64", radial="spline").compute(seen)
+    ref = load(path, precision=precision, radial="spline", **ref_kw).compute(seen)
     if any(field):
         still = seen.copy()
         still.info["external_field"] = [0.0, 0.0, 0.0]
@@ -387,7 +429,7 @@ boundary p p p
 atom_modify map array
 read_data data.lmp
 plugin load {PLUGIN}
-pair_style turbomace {path} precision fp64 {keywords} {extra}
+pair_style turbomace {path} precision {precision} {keywords} {extra}
 pair_coeff * * {' '.join(order)}
 compute vir all pressure NULL virial
 compute pe all pe/atom
@@ -402,11 +444,12 @@ run 0
     fl = np.loadtxt(tmp_path / "f.dump", skiprows=9)
     fl = fl[np.argsort(fl[:, 0]), 1:4]
     se, sf = max(1.0, abs(E) / len(seen)), max(1.0, np.abs(F).max())
-    assert abs(vals[1] - E) / len(seen) < 1e-9 * se, (ranks, vals[1], E)
-    assert abs(vals[8] - E) / len(seen) < 1e-9 * se, (ranks, "per-atom energies", vals[8], E)
-    assert np.abs(fl - F).max() < 1e-8 * sf, (ranks, np.abs(fl - F).max(), sf)
+    assert abs(vals[1] - E) / len(seen) < tol_e * se, (ranks, vals[1], E)
+    assert abs(vals[8] - E) / len(seen) < tol_e * se, (ranks, "per-atom energies", vals[8], E)
+    assert np.abs(fl - F).max() < tol_f * sf, (ranks, np.abs(fl - F).max(), sf)
     dp = np.abs(np.array(vals[2:8]) - p_ref).max()
-    assert dp < max(1e-6, 1e-8 * np.abs(p_ref).max()), (ranks, dp, np.abs(p_ref).max())
+    assert dp < max(tol_p[0], tol_p[1] * np.abs(p_ref).max()), (ranks, dp, np.abs(p_ref).max())
+
 
 def test_lammps_head_keyword_with_a_field_model(case, tmp_path):
     """A MACEField program has one head: ``head Default`` loads it (and takes the field), an unknown name is refused by

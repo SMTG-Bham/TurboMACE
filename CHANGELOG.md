@@ -2,6 +2,11 @@
 
 Unreleased updates:
 
+- MACEField models (#545) in LAMMPS on the Metal engine (#641): `pair_style turbomace field.tmace precision fp32 device
+  metal efield EX EY EZ` on one rank, the ghosts folded onto their owners as for polar models; several ranks are
+  refused by name (the field blocks run on the host engine, which the Metal halo exchange does not cover). On an M1 Max
+  the energies, per-atom energies, forces and pressure equal `compute` on Metal to the fp32 bounds of the other Metal
+  LAMMPS tests, at zero field and at a field, on the BaTiO3 and SiO2 checkpoints. CUDA still refuses field models.
 - MACEField models (#545) on the Metal engine (#641): a `field_input` op writes each system's field into the GPU's
   float32 buffer from the host, the field blocks' `dot_uvu` and `scale_uvu` run on the host in float64 as the polar
   ops do, and the engine gains `add_grad_output` / `grad_system_sums`, so `compute` returns the dipole `-dE/dfield`

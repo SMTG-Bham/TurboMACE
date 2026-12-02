@@ -80,8 +80,8 @@ FEATURES = (
                  _src(_M, "MACEField models (#545) run on the CPU and Metal engines so far"))
            for b in ("cuda", "hip")},
         metal=_c("yes", "fp32: the field blocks' `dot_uvu` / `scale_uvu` on the host in fp64, as the polar ops; "
-                        "`compute(response=True)`, the ASE properties, MD and relaxation; per-atom virials; not in "
-                        "LAMMPS (#641)"))),
+                        "`compute(response=True)`, the ASE properties, MD and relaxation; per-atom virials; LAMMPS "
+                        "on one rank (#641)"))),
     dict(id="maceles", group="model", label="MACELES models (latent Ewald long-range energy, monopole charges)", cells=dict(
         cpu=_c("yes", "native `lr_les` op (direct k-sum, erf pair sum for open structures): `compute`, the ASE calculator "
                       "(`charges`), MD, relaxation, torch-sim, path-integral MD, committees and LAMMPS (CUDA on any "
@@ -252,7 +252,7 @@ FEATURES = (
         metal=_c("partial", "fp32; any number of MPI ranks, the layer features exchanged through host memory (#513); "
                          "polar models as on the CPU (#554; tested on an M1 Max in periodic, slab and open boxes, "
                          "with and without a field); MACELES models as the polar models, not run on a Mac (#544); "
-                            "MACEField models raise at load (#641)"))),
+                            "MACEField models on one rank (#641)"))),
     dict(id="lammps_inputs", group="frontends",
          label="LAMMPS with per-atom virials, dispersion or per-atom input features", cells=dict(
              cpu=_c("partial", "per-atom virials (`compute stress/atom`) work; per-atom input features raise (fix a "
