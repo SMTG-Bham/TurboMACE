@@ -425,11 +425,9 @@ void PairTurboMACE::load_model()
   if (long_range && comm->nprocs > 1 && (efield[0] != 0.0 || efield[1] != 0.0 || efield[2] != 0.0))
     error->all(FLERR, "pair_style turbomace: a polar model with an efield runs on one MPI rank ({} ranks here)",
                comm->nprocs);
-  // The CPU and Metal engines run a polar model on one rank, the ghosts folded onto their owners (#554)
-  if (long_range && (on_cpu || on_metal) && comm->nprocs > 1)
-    error->all(FLERR, "pair_style turbomace: {} models run on one MPI rank with device cpu or metal ({} ranks here): "
-                      "their long-range sums have no exchange between ranks. Run one rank, or use device cuda",
-               les ? "MACELES" : "polar", comm->nprocs);
+  // The CPU and Metal engines run a polar or MACELES model on one rank with the ghosts folded onto their owners (#554),
+  // and on several in a fully periodic box with each rank's owned atoms in the long-range sums, summed over the ranks
+  // (#641, as CUDA's #429); open and slab boxes and a field stay on one rank (the checks above and in init_style)
   r_max = info.r_max;
   halo_cols = std::max<int64_t>(info.halo_width, 1);
   model_z.assign(info.atomic_numbers, info.atomic_numbers + info.n_elements);

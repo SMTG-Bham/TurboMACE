@@ -284,6 +284,22 @@ const double* polar_field(const MetalEngineImpl& E) { return E.polar ? E.polar->
 
 bool polar_long_range(const MetalEngineImpl& E) { return E.polar && E.polar->host.need_positions; }
 
+// Over a domain decomposition (#641, with a halo and set_halo_allreduce): the host engine's long-range ops sum this
+// rank's owned atoms (the halo's ghost rows masked, internal order as the host graph) over the ranks, the per-k terms
+// on the first rank (Engine::lr_domain, as the CPU engine's halo); without a halo, the whole structure.
+void polar_domain(MetalEngineImpl& E, bool halo) {
+  if (!E.polar) return;
+  Engine::LrDomain& D = E.polar->host.lr_domain;
+  if (!halo || !E.lr_reduce) {
+    D.ghost.clear();
+    return;
+  }
+  D.ghost.assign(size_t(E.g.N), 0);
+  for (int64_t r : E.halo.ghost_rows) D.ghost[size_t(r)] = 1;
+  D.reduce = E.lr_reduce;
+  D.first = E.lr_first;
+}
+
 }  // namespace metal_impl
 
 }  // namespace turbomace

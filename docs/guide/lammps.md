@@ -181,10 +181,11 @@ electric field in V/Angstrom, as keywords; the box is read from LAMMPS every ste
 pair_style turbomace polar.tmace precision fp64 charge 0 spin 1 efield 0 0 0.05
 ```
 
-On CUDA, each rank computes the long-range sums (structure factors, Fukui totals and their gradients) over its own
-atoms, and MPI adds them up over all ranks, as under `domains=` in Python (#427). The CPU and Metal engines have no
-exchange between ranks: they run a polar model on one rank, with the ghost atoms (periodic images) folded onto their
-owners, so the engine sees the periodic structure `compute(atoms)` sees. Open boxes (`boundary f f f`) and slabs
+On several ranks, each rank computes the long-range sums (structure factors, Fukui totals and their gradients) over
+its own atoms, and MPI adds them up over all ranks, as under `domains=` in Python (#427): on CUDA, and on the CPU and
+Metal engines (#641; their ghost atoms take no part in the sums, and the per-k-vector strain terms count on rank 0).
+On one rank the CPU and Metal engines fold the ghost atoms (periodic images) onto their owners, so the engine sees
+the periodic structure `compute(atoms)` sees. Open boxes (`boundary f f f`) and slabs
 (`p p f`) run on one rank on every engine, with the boundary flags passed to the model as `pbc`, and so does a run
 with an `efield`: their sums run in real space over pairs of atoms (the field acts on every atom) and need every atom
 on the rank, so CUDA folds the ghosts onto their owners there too. With a field and periodic axes the energy depends on
@@ -209,16 +210,16 @@ pair_style turbomace batio3-field.tmace precision fp64 device cpu efield 0 0 0.1
 
 ### MACELES models
 
-A MACELES model ({doc}`maceles`, #544) runs with `pair_style turbomace` on CUDA and on the CPU, with no extra
+A MACELES model ({doc}`maceles`, #544) runs with `pair_style turbomace` on CUDA, the CPU and Metal, with no extra
 keyword: the box is read from LAMMPS every step, so NPT works. The latent Ewald term takes the routes of the polar
-models. In a periodic box (`p p p`) on CUDA, each rank sums the structure factors of its own atoms and MPI adds them
-up over the ranks, so any number of ranks runs it. An open box (`f f f`) runs on one rank (the pair sum needs every
-atom), and so does the CPU engine, with the ghost atoms folded onto their owners. Refused, each with an error that
+models. In a periodic box (`p p p`), each rank sums the structure factors of its own atoms and MPI adds them up over
+the ranks, so any number of ranks runs it (the CPU and Metal since #641). An open box (`f f f`) runs on one rank (the
+pair sum needs every atom), with the ghost atoms folded onto their owners. Refused, each with an error that
 names it: slabs and other boxes periodic along some axes only (as in `compute`), the `charge`, `spin` and `efield`
 keywords (the model has no such inputs), the KOKKOS style and per-atom virials (the k-space strain terms belong to no
-atom). The Metal engine takes MACELES models on one rank, as polar models, but this has not been run on a Mac yet.
-The opt-in particle mesh (`TM_LES_MESH`, {doc}`maceles`) runs with the CPU engine; on CUDA, LAMMPS always runs the
-op on a domain decomposition, which the mesh path refuses.
+atom). On Metal (fp32) they were run on an M1 Max on one, two and four ranks against `compute` on Metal (#641).
+The opt-in particle mesh (`TM_LES_MESH`, {doc}`maceles`) runs with the CPU engine on one rank; on CUDA, LAMMPS always
+runs the op on a domain decomposition, and several CPU or Metal ranks are one, both of which the mesh path refuses.
 
 ```
 pair_style turbomace maceles.tmace precision fp64
