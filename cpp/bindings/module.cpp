@@ -257,6 +257,19 @@ void bind_cuda_engine(nb::module_& m, const char* name) {
           nb::arg("out"))
       .def_prop_ro("long_range", &Engine::long_range)
       .def("add_output", &Engine::add_output, nb::arg("id"))
+      .def("add_grad_output", &Engine::add_grad_output, nb::arg("id"))
+      .def(
+          "grad_system_sums",
+          [](Engine& e, int id, int64_t S, nb::ndarray<double, nb::c_contig, nb::device::cpu> out) {
+            // sums over each system's atoms of the gradient (kept by add_grad_output) of a node value of the last call
+            // with a backward pass, into the host array out [S, width] (float64; MACEField's dE/dfield, #641)
+            if (S < 0) throw nb::value_error("grad_system_sums: negative system count");
+            if (out.ndim() != 2 || int64_t(out.shape(0)) != S || int64_t(out.shape(1)) != e.value_width(id))
+              throw nb::value_error("grad_system_sums: out must have shape [S, value_width]");
+            nb::gil_scoped_release release;
+            e.grad_system_sums(id, S, out.data());
+          },
+          nb::arg("id"), nb::arg("n_systems"), nb::arg("out"))
       .def("value_width", &Engine::value_width, nb::arg("id"))
       // an output of the last call into the device array out [N, value_width] (float64, user atom order), or its
       // columns cols into out [N, len(cols)]
