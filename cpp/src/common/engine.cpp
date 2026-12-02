@@ -1094,10 +1094,15 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
     }
   }
   if (atom_vir_out_) {  // per-atom virials (#429): half of each edge's symmetrised vec (x) dE/dvec to each end
+    // each pair (a, b) is computed once and written to both entries: computed twice, a compiler that contracts to FMA
+    // (clang on arm64) rounds x_a g_b + x_b g_a and x_b g_a + x_a g_b differently and W is not exactly symmetric (#480)
     auto half = [&](double* W, int64_t e) {
       for (int a = 0; a < 3; ++a)
-        for (int b = 0; b < 3; ++b)
-          W[3 * a + b] += 0.25 * (g.vec[3 * e + a] * g_vec[3 * e + b] + g.vec[3 * e + b] * g_vec[3 * e + a]);
+        for (int b = a; b < 3; ++b) {
+          const double w = 0.25 * (g.vec[3 * e + a] * g_vec[3 * e + b] + g.vec[3 * e + b] * g_vec[3 * e + a]);
+          W[3 * a + b] += w;
+          if (b != a) W[3 * b + a] += w;
+        }
     };
     TM_PARALLEL_FOR
     for (int64_t j = 0; j < N; ++j) {

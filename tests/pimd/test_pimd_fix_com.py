@@ -14,6 +14,7 @@ from ase import Atoms
 from ase.constraints import FixCom
 
 from support.pimd_helpers import Crash, HarmonicTrap, crash_after
+from support.tolerances import assert_batch_equal
 from turbomace import units
 from turbomace.pimd import (PILE, CentroidBarostat, DistanceCV, DistanceRestraint, ReplicaExchange, isotope_fep,
                             isotope_free_energy, mean_and_error, pimd, quantum_excess_free_energy, rpmd, rpmd_rate)
@@ -140,8 +141,8 @@ def test_no_pressure_from_a_fixed_molecule():
 
 def test_dynamics_conserve_and_repeat(tmp_path, monkeypatch):
     """Without a thermostat the conserved quantity stays flat and the centroid centre of mass still; a walker
-    without ``FixCom`` run beside one with it gives its bits alone; a crashed run restarts bit for bit, and
-    speculative chunks give the single-step bits."""
+    without ``FixCom`` run beside one with it gives its bits alone (on macOS to rounding, #480); a crashed run
+    restarts bit for bit, and speculative chunks give the single-step bits."""
     nve = pimd(pairs(2), PairSpring(), beads=8, temperature=T, timestep=0.25, steps=2000, seed=5, init="free",
                masses=[MASSES] * 2, thermostat=None, log_interval=5, trajectory_interval=50)
     for r in nve:
@@ -153,8 +154,8 @@ def test_dynamics_conserve_and_repeat(tmp_path, monkeypatch):
               log_interval=5)
     both = pimd(mixed, PairSpring(), masses=[MASSES] * 2, **kw)
     alone = pimd(mixed[1:], PairSpring(), masses=[MASSES], structure_ids=[1], **kw)
-    np.testing.assert_array_equal(both[1].beads, alone[0].beads)
-    np.testing.assert_array_equal(both[1].log, alone[0].log)
+    assert_batch_equal(both[1].beads, alone[0].beads)
+    assert_batch_equal(both[1].log, alone[0].log)
     assert both[0].config["fix_com"] == [0]
     ref = pimd(pairs(2), PairSpring(), masses=[MASSES] * 2, **kw)
     d = tmp_path / "crash"

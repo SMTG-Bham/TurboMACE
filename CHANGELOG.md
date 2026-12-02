@@ -33,6 +33,14 @@ Unreleased updates:
   `alchemical_edge_grad(out)` (host arrays). Weighted calls run untiled, without CUDA-graph replay, on a graph from the
   caller's edge arrays; new kernels weight the harmonics, the learned densities, the ZBL terms and the energy sum, and
   form dE/dweight. Without weights every CUDA path is unchanged (bit for bit).
+- macOS test suite (#480): `compute(atom_virial=True)` per-atom virials are exactly symmetric again on the CPU (arm64
+  builds contracted the two orders of each off-diagonal product to FMA differently) and on CUDA (nvcc does the same);
+  Metal already formed each pair once. A cell holding a NaN is reported as a nonfinite cell determinant again on
+  arm64, where OpenBLAS's `det` returned 0.0 for it and the neighbour list called it singular. On macOS the CPU
+  engine gives a structure the same values batched or alone to rounding only (Accelerate rounds a matrix-product row
+  with the number of rows; clang contracts to FMA), so the batch-independence tests compare to rounding there
+  (`tests/support/tolerances.py`) and docs/accuracy.md says so; the stored D3 bits are compared exactly on x86-64
+  only. The CPU suite on an M1 Max then fails only for the environment's old torch-sim.
 - Alchemical mixing on the native CPU engine (#546): `turbomace.alchemical.Alchemical(model, atoms,
   reference_element=..., candidates=...)` evaluates the compositional states of `AlchemicalReference` with a loaded
   float64 CPU model, shared or per-site fractions, fraction updates on the prepared graph, and `dE_dlambda`. The
