@@ -2736,8 +2736,9 @@ class GaudiModel:
         """Energies, forces and stresses of one or several ``ase.Atoms``, with the result layout of
         :meth:`turbomace.TurboMACE.compute`: for a single structure ``energy`` is a float and
         ``stress`` (3, 3); for a batch of B structures ``energy`` is (B,), ``stress`` (B, 3, 3) and
-        ``forces`` / ``node_energy`` follow the concatenated atoms. Stress is zero for a structure
-        that is not periodic in all three directions or whose volume is below 1e-10 A^3. A batch is
+        ``forces`` / ``node_energy`` follow the concatenated atoms. Stress follows the engines' rule
+        (``turbomace._stress.stress_volume``, #552): any cell spanning a volume above 1e-10 A^3 has
+        one, including slabs and molecules in a box; otherwise it is zero. A batch is
         evaluated as one block-diagonal graph; ``max_atoms`` is accepted for compatibility and
         ignored."""
         from ..model import _atoms_sequence
