@@ -273,8 +273,9 @@ inline void check_lr_irreps(const char* op, const char* attr, const IR& ir, int 
 // rel >= 0 (lr_les, #544): the inclusive sphere |k|^2 <= kc^2 (1 + rel) with |n_a| <= floor(kc |a_a| / 2 pi), so a
 // k-vector on the sphere is kept whatever the rounding of its length (the reference executor's rule). The default
 // (rel < 0) is the polar ops' rule, unchanged.
-inline KCell kvectors(const double* cell, double kc, std::vector<double>& k, std::vector<double>& k2,
-                      std::vector<int32_t>& n, int64_t system, const bool* p = nullptr, double rel = -1.0) {
+// The reciprocal rows rc (b_a = 2 pi inv(cell)^T rows) of a cell (rows a_i) and its determinant; refuses nonfinite and
+// singular cells. Shared by kvectors and the MACELES mesh path (#544), so both see the same k-vectors.
+inline double reciprocal_rows(const double* cell, double* rc, int64_t system, const bool* p = nullptr) {
   for (int i = 0; i < 9; ++i)
     if (!std::isfinite(cell[i])) throw std::runtime_error("polar: nonfinite cell of system " + std::to_string(system));
   const double* a = cell;
@@ -292,15 +293,28 @@ inline KCell kvectors(const double* cell, double kc, std::vector<double>& k, std
   inv[6] = (a[3] * a[7] - a[4] * a[6]) * d;
   inv[7] = (a[1] * a[6] - a[0] * a[7]) * d;
   inv[8] = (a[0] * a[4] - a[1] * a[3]) * d;
-  KCell out;
-  double* rc = out.rc;
   for (int i = 0; i < 3; ++i)
     for (int j = 0; j < 3; ++j) rc[3 * i + j] = 2 * kPi * inv[3 * j + i];
+  return det;
+}
+
+// kc over the spacing of the reciprocal lattice planes along cell vector i: the k-vectors |k| <= kc have
+// |n_i| <= floor(sphere_extent)
+inline double sphere_extent(const double* a, const double* rc, int i, double kc) {
+  const double len = std::sqrt(a[3 * i] * a[3 * i] + a[3 * i + 1] * a[3 * i + 1] + a[3 * i + 2] * a[3 * i + 2]);
+  const double dot = (rc[3 * i] * a[3 * i] + rc[3 * i + 1] * a[3 * i + 1] + rc[3 * i + 2] * a[3 * i + 2]) / len;
+  return kc / dot;
+}
+
+inline KCell kvectors(const double* cell, double kc, std::vector<double>& k, std::vector<double>& k2,
+                      std::vector<int32_t>& n, int64_t system, const bool* p = nullptr, double rel = -1.0) {
+  const double* a = cell;
+  KCell out;
+  double* rc = out.rc;
+  const double det = reciprocal_rows(cell, rc, system, p);
   int64_t nmax[3];
   for (int i = 0; i < 3; ++i) {
-    const double len = std::sqrt(a[3 * i] * a[3 * i] + a[3 * i + 1] * a[3 * i + 1] + a[3 * i + 2] * a[3 * i + 2]);
-    const double dot = (rc[3 * i] * a[3 * i] + rc[3 * i + 1] * a[3 * i + 1] + rc[3 * i + 2] * a[3 * i + 2]) / len;
-    const double x = kc / dot;
+    const double x = sphere_extent(a, rc, i, kc);
     nmax[i] = rel >= 0 && x < double(int64_t(1) << 30) ? int64_t(std::floor(x)) + 1 : int64_t(std::ceil(x));
     if (!(nmax[i] < (int64_t(1) << 30)))
       throw std::runtime_error("polar: system " + std::to_string(system) + " needs too many k-vectors");

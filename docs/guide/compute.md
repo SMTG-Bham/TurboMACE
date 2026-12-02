@@ -422,7 +422,12 @@ density and ZBL term of a mixed copy at an ordinary receiver) and returns the de
 each weight; `dE_dlambda` follows from those by the chain rule. With `radial="exact"` the results equal the reference
 executor's to rounding; the default spline radial functions give the spline accuracy. The model's engine is shared,
 and ordinary calls between scans are unaffected. Attention blocks need no engine change: every convolution reads the
-weighted harmonics. CUDA, float32, dispersion corrections and long-range models are refused for now.
+weighted harmonics. On the CPU the engine must be float64; float32 CPU models, dispersion corrections and long-range
+models are refused for now.
+
+A CUDA model works the same way (`turbomace.load("model.tmace", device="cuda", radial="exact")`), in float64 or
+float32, attention blocks included. Weighted CUDA calls run untiled (an explicit `tile_rows` below the atom count is
+refused) and without CUDA-graph replay; ordinary calls before and after them keep their bits.
 
 On the rattled SrTiO₃ cell above (MACE-OMAT-0 medium, exact radial), the native results agreed with the reference
 executor within 1e-13 eV, 1e-14 eV/Å and 2e-15 eV/Å³ at both endpoints and at 35% Ba, and the Sr-to-Ba transfer
@@ -430,6 +435,12 @@ derivative within 1e-13 eV (0.443187740893 eV; central difference 0.443187741084
 reference's 93 ms on 16 Ice Lake threads, and 24 ms against 1.7 s for the 135-atom 3 × 3 × 3 cell. With the
 default spline radial functions the energy was within 3e-9 eV and the forces within 3e-7 eV/Å of the exact path.
 `pytest tests/parity/test_alchemical_native.py` reproduces the comparisons (`-k trained_omat` with `TM_OMAT_TMACE`).
+
+On an A100 the CUDA float64 engine agreed with the CPU engine within 7e-15 eV, 4e-15 eV/Å, 3e-16 eV/Å³ and 5e-14 eV
+in `dE_dlambda` on the five-atom cell (7e-13 eV and 2e-14 eV/Å on the 135-atom cell), with the same transfer
+derivative; float32 was within 6e-5 eV, 7e-6 eV/Å and 2e-4 eV in `dE_dlambda`. A call took 1.3 ms (float32 1.2 ms)
+on the five-atom cell and 2.9 ms (2.2 ms) on the 135-atom cell, against 3.9 and 24 ms on 16 Ice Lake threads.
+`pytest tests/backends/cuda/test_cuda_alchemical.py` compares CUDA with the CPU engine.
 
 ## A committee of models
 

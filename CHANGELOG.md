@@ -1,18 +1,49 @@
-# Changelog
+﻿# Changelog
 
 Unreleased updates:
 
-- Alchemical mixing with attention blocks (#546): `AlchemicalReference` and the native `Alchemical` accept
-  `RealAgnosticAttResidualInteractionBlock`, in either layer, with the first block's edge network folded into the
-  radial functions or not. The edge fraction multiplies the block's message weights after its edge network (where
-  mace-torch applies its cutoff); the network reads each state's own sender and receiver features. The native engine
-  needed no change, so default paths are unchanged.
+- Alchemical mixing with attention blocks (#546): `AlchemicalReference` and the native `Alchemical` (CPU and CUDA)
+  accept `RealAgnosticAttResidualInteractionBlock`, in either layer, with the first block's edge network folded into
+  the radial functions or not. The edge fraction multiplies the block's message weights after its edge network (where
+  mace-torch applies its cutoff); the network reads each state's own sender and receiver features. The engines needed
+  no change, so default paths are unchanged.
+- MACELES models (#544) in LAMMPS: `pair_style turbomace maceles.tmace` on CUDA and on the CPU, with no extra keyword.
+  The latent Ewald op takes the polar models' routes: in a periodic box on CUDA each rank sums the structure factors of
+  its own atoms and MPI adds them up, so any number of ranks runs it; open boxes and the CPU engine run on one rank
+  with the ghosts folded onto their owners. Energies, per-atom energies, forces and the pressure equal `compute` to
+  fp64 rounding on one and two ranks. Refused by name: slabs, the `charge`, `spin` and `efield` keywords, the KOKKOS
+  style, the Metal engine and per-atom virials. The LAMMPS API is version 13 (`tm_model_info` gains `les`); other
+  models' LAMMPS and `compute` results are bit-identical.
+- MACELES particle mesh for large periodic cells (#544), opt-in: `TM_LES_MESH=n` (read at `load`) evaluates the
+  `lr_les` sum of every fully periodic structure of at least `n` atoms by smooth particle-mesh Ewald on the CPU and
+  CUDA engines (TurboMACE's own FFT on the CPU, cuFFT on CUDA): the same reciprocal vectors and Gaussian as the direct
+  sum, with `|S(k)|^2` interpolated by B-splines of order `TM_LES_MESH_ORDER` (default 10) on a mesh
+  `TM_LES_MESH_OVERSAMPLE` (default 2) times the sphere's span. Energy, forces, stress, `dE/dq` and `les_node_energy`
+  are the exact derivatives of the mesh energy; the error against the direct sum falls geometrically with both
+  settings (defaults: 5e-8 in energy, 2e-7 in forces on random charges; about 1e-9 in energy, 5e-8 in stress with a model's
+  charges). Synthetic MACELES, one call with forces and stress, fp64: on an A100 the mesh is faster from between
+  4,096 and 10,648 atoms (97,336
+  atoms: 52 ms against 394 ms; 216,000 atoms: 113 against 1,830 ms); on 16 Ice Lake threads it is faster at every
+  size from 1,000 atoms (10,648 atoms: 72 against 528 ms; 97,336 atoms: 0.70 against 91 s). Unset, every path is
+  unchanged bit for bit (MACELES, polar and FourierD3 on CPU and CUDA, fp64 and fp32). The FFT of the native
+  FourierD3 moved to `cpp/src/mesh/` and is shared.
+- MACELES models (#544) in `TorchSimModel`, path-integral MD and `Committee`. torch-sim passes each system's cell and
+  periodic flags to the latent Ewald op and returns `latent_charges` and `les_energy` (`les_node_energy` with
+  `per_atom_energies`); PIMD evaluates every bead as its own MACELES system; a committee of MACELES models averages the
+  latent charges and the long-range energy (with `_comm` and `_var`), and its ASE calculator returns the mean latent
+  charges as `charges`. Each matches `compute` to fp64 rounding on CPU and CUDA, also when the cell changes without a
+  neighbour-list rebuild. Other models' paths are unchanged.
+- Alchemical mixing on the CUDA engine (#546): `turbomace.alchemical.Alchemical` takes a CUDA model in float64 or
+  float32. The CUDA engine gains the CPU engine's `set_alchemical_weights(node_w, edge_w)`, `alchemical` and
+  `alchemical_edge_grad(out)` (host arrays). Weighted calls run untiled, without CUDA-graph replay, on a graph from the
+  caller's edge arrays; new kernels weight the harmonics, the learned densities, the ZBL terms and the energy sum, and
+  form dE/dweight. Without weights every CUDA path is unchanged (bit for bit).
 - Alchemical mixing on the native CPU engine (#546): `turbomace.alchemical.Alchemical(model, atoms,
   reference_element=..., candidates=...)` evaluates the compositional states of `AlchemicalReference` with a loaded
   float64 CPU model, shared or per-site fractions, fraction updates on the prepared graph, and `dE_dlambda`. The
   engine gains `set_alchemical_weights(node_w, edge_w)` and `alchemical_edge_grad(out)`: an edge weight scales the
   edge's harmonics (so its messages), its learned densities and its ZBL term; a node weight its energy. Without
-  weights every path is unchanged (bit for bit). CUDA and fp32 are refused so far.
+  weights every path is unchanged (bit for bit). fp32 is refused on the CPU.
 - Native FourierD3 (#551), opt-in: `load(..., dispersion=FourierD3("pbe"))` (and every driver that forwards
   `dispersion=`) adds the reciprocal-space D3(BJ) of arXiv:2607.15103 for fully periodic systems through native
   kernels instead of real-space D3; `pair_style turbomace ... fourier_d3 S6 S8 A1 A2` does the same in LAMMPS, and
@@ -50,8 +81,8 @@ Unreleased updates:
   `latent_charges`, `les_energy` and, with `node_energy=True`, `les_node_energy`; the ASE calculator returns the
   latent charges as `charges`; MD and relaxation run these models. The engines match the reference evaluation to
   1e-10 eV/atom in energy and 1e-9 eV/A in forces on the test cells and the pinned `les` rows. Slabs raise `ValueError`;
-  Metal, HIP, torch-sim, PIMD, committees, domains and LAMMPS refuse MACELES models by name; particle-mesh Ewald for
-  large cells is not implemented yet.
+  Metal, HIP, torch-sim, PIMD, committees, domains and LAMMPS refuse MACELES models by name. Large cells: see the
+  opt-in particle mesh below.
 - `turbomace bench engine MODEL.tmace --reference CHECKPOINT --check` runs the mace-torch parity check as an opt-in and
   skips it with the reason (exit status 0) when mace-torch, torch or ASE cannot be imported. The CUDA wheel
   architecture list is `80-real;86-real;89-real;90` (one wheel, sm_80 and newer; V100 and T4 are not supported),
