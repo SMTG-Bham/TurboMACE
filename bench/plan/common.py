@@ -14,7 +14,9 @@ Packages (key -> environment script in ``scripts/cluster/envs/``):
   mt-cueq13, mt-oeq  mace-torch 0.3.17 + cuEquivariance 0.13 / OpenEquivariance 0.8 (pip torch, env ``cueq13``)
   ts-mt-cueq13  torch-sim 0.6.2 driving that mace-torch model converted to cuEquivariance (env ``cueq13``; #123)
   sx012-cap, sx012-thr  Symmetrix-XL 0.1.2 (env ``sx012``), as sx-cap / sx-thr
-  ref      mace-torch fp64 reference (not timed): writes the fidelity reference arrays
+  sx020-cap, sx020-thr  Symmetrix-XL 0.2.0 PyPI wheels, CUDA sm80 backend (env ``sx020``; #369), as sx-cap / sx-thr;
+           ``variant`` ``{"sx_json": "<name>"}`` picks ``cache/sxjson020/<name>.json`` (default: the model key)
+  ref     mace-torch fp64 reference (not timed): writes the fidelity reference arrays
 
 Output: ``bench/baselines/plan-2026-11`` of the TurboMACE-data-store clone (``TM_DATA_STORE``, default ``../TurboMACE-data-store``) unless ``TM_BENCH_OUT`` names another directory (the competitor matrix
 uses ``bench/baselines/compete-2026-11``); ``TM_BENCH_DEVICE`` labels the device (default ``A100-80``).
@@ -69,8 +71,9 @@ MODELS = {
 ENV = {"tm": "tm", "mt": "tm", "ref": "tm", "mt-cueq": "cueq", "sx-cap": "sx", "sx-thr": "sx",
        "ase-tm": "tm", "ase-mt": "tm", "ts-tm": "tm", "ts-mt": "tm",
        "mt-cueq13": "cueq13", "mt-oeq": "cueq13", "ts-mt-cueq13": "cueq13", "sx012-cap": "sx012", "sx012-thr": "sx012",
+       "sx020-cap": "sx020", "sx020-thr": "sx020",
        "tm-tiled": "tm"}  # package -> scripts/cluster/envs/<env>.sh, for every plan driver (common, drv, kernels, capacity)
-SX_PACKAGES = ("sx-cap", "sx-thr", "sx012-cap", "sx012-thr")
+SX_PACKAGES = ("sx-cap", "sx-thr", "sx012-cap", "sx012-thr", "sx020-cap", "sx020-thr")
 MT_PACKAGES = ("mt", "mt-cueq", "mt-cueq13", "mt-oeq")
 KEYS = ("row", "package", "model", "device", "precision", "structure", "spec", "atoms", "batch", "outputs", "scope",
         "threads", "variant")
@@ -194,7 +197,9 @@ def provenance(pkg):
     if torch.cuda.is_available():
         p["gpu"] = torch.cuda.get_device_name(0)
         p["driver"] = sh("nvidia-smi --query-gpu=driver_version,clocks.sm,clocks.mem --format=csv,noheader | head -1")
-    for name in ("mace-torch", "symmetrix-xl", "cuequivariance", "cuequivariance-torch", "openequivariance", "e3nn"):
+    if os.environ.get("SYMMETRIX_BACKEND"):
+        p["symmetrix_backend"] = os.environ["SYMMETRIX_BACKEND"]
+    for name in ("mace-torch", "symmetrix-xl", "symmetrix-xl-cuda12-sm80", "cuequivariance", "cuequivariance-torch", "openequivariance", "e3nn"):
         try:
             p[name] = md.version(name)
         except Exception:
@@ -452,14 +457,22 @@ def build_sx(case, profile):
 
     m = resolve(case["model"])
     # each Symmetrix release extracts its own JSON (sxjson012/<model>.json for 0.1.2, made by bench/plan/sx_extract.sh, archived in TurboMACE-data-store under archive/bench-retired-2026-11/)
-    sx = CACHE / "sxjson012" / f"{case['model']}.json" if case["package"].startswith("sx012") else m["sx"]
+    v = case.get("variant") or {}
+    if case["package"].startswith("sx020"):
+        sx = CACHE / "sxjson020" / f"{v.get('sx_json') or case['model']}.json"
+    else:
+        sx = CACHE / "sxjson012" / f"{case['model']}.json" if case["package"].startswith("sx012") else m["sx"]
     if sx is None or not Path(sx).exists():
         raise Unsupported(f"Symmetrix JSON not available for this model ({sx})")
     from symmetrix import Symmetrix
 
-    kw = (case.get("variant") or {}).get("sx_kw") or {}
-    calc = Symmetrix(str(sx), dtype="float32" if case["precision"] == "fp32" else "float64", use_kokkos=True,
-                     execution_profile=profile, **kw)
+    kw = v.get("sx_kw") or {}
+    dtype = "float32" if case["precision"] == "fp32" else "float64"
+    if case["package"].startswith("sx020"):
+        # 0.2.0 rejects use_kokkos (retired); literal "direct" keeps the requested profile (its aliases switch to speed)
+        calc = Symmetrix(str(sx), dtype=dtype, streamed_edges="direct", execution_profile=profile, **kw)
+    else:
+        calc = Symmetrix(str(sx), dtype=dtype, use_kokkos=True, execution_profile=profile, **kw)
     ats = structure_batch(case)
     want_f, want_s = outputs_flags(case)
     if case["scope"] != "ase":
