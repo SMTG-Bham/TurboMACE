@@ -30,7 +30,7 @@ glue tm_e1 "$SRC/e1_glue.cpp" -DAXPY_ELF_PATH="\"$OUT/e1_axpy.o\""
 glue tm_bench "$ROOT/cpp/src/gaudi/glue.cpp"  # the backend's two libraries (also built by CMake, TURBOMACE_GAUDI)
 
 # Runtime of the Gaudi backend prototype (python/turbomace/gaudi): a C API over libSynapse.
-$CXX -O2 -std=c++17 -Wall -fPIC -shared -I"$SYN_INC" -I"$ROOT/cpp/src/gaudi" "$ROOT/cpp/src/gaudi/runtime.cpp" -L"$SYN_LIB" \
+$CXX -O2 -std=c++20 -Wall -fPIC -shared -I"$SYN_INC" -I"$ROOT/cpp/src/gaudi" "$ROOT/cpp/src/gaudi/runtime.cpp" -L"$SYN_LIB" \
     -Wl,-rpath,"$SYN_LIB" -lSynapse -ldl -lpthread -o "$OUT/libtm_gaudi_rt.so"
 
 for prog in e0_smoke e1_custom e2_bandwidth run_node; do
