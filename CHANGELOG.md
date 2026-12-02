@@ -67,6 +67,82 @@ Unreleased updates:
   the GPU and fail with a device mismatch, or not load at all without a GPU. They are now loaded on the CPU,
   and `export_model` moves a model it is given to the CPU. The export is byte-identical to that of the same
   model saved on the CPU (#621).
+- MACELES models (#544) in LAMMPS: `pair_style turbomace maceles.tmace` on CUDA and on the CPU, with no extra keyword.
+  The latent Ewald op takes the polar models' routes: in a periodic box on CUDA each rank sums the structure factors of
+  its own atoms and MPI adds them up, so any number of ranks runs it; open boxes and the CPU engine run on one rank
+  with the ghosts folded onto their owners. Energies, per-atom energies, forces and the pressure equal `compute` to
+  fp64 rounding on one and two ranks. Refused by name: slabs, the `charge`, `spin` and `efield` keywords, the KOKKOS
+  style, the Metal engine and per-atom virials. The LAMMPS API is version 13 (`tm_model_info` gains `les`); other
+  models' LAMMPS and `compute` results are bit-identical.
+- MACELES particle mesh for large periodic cells (#544), opt-in: `TM_LES_MESH=n` (read at `load`) evaluates the
+  `lr_les` sum of every fully periodic structure of at least `n` atoms by smooth particle-mesh Ewald on the CPU and
+  CUDA engines (TurboMACE's own FFT on the CPU, cuFFT on CUDA): the same reciprocal vectors and Gaussian as the direct
+  sum, with `|S(k)|^2` interpolated by B-splines of order `TM_LES_MESH_ORDER` (default 10) on a mesh
+  `TM_LES_MESH_OVERSAMPLE` (default 2) times the sphere's span. Energy, forces, stress, `dE/dq` and `les_node_energy`
+  are the exact derivatives of the mesh energy; the error against the direct sum falls geometrically with both
+  settings (defaults: 5e-8 in energy, 2e-7 in forces on random charges; about 1e-9 in energy, 5e-8 in stress with a model's
+  charges). Synthetic MACELES, one call with forces and stress, fp64: on an A100 the mesh is faster from between
+  4,096 and 10,648 atoms (97,336
+  atoms: 52 ms against 394 ms; 216,000 atoms: 113 against 1,830 ms); on 16 Ice Lake threads it is faster at every
+  size from 1,000 atoms (10,648 atoms: 72 against 528 ms; 97,336 atoms: 0.70 against 91 s). Unset, every path is
+  unchanged bit for bit (MACELES, polar and FourierD3 on CPU and CUDA, fp64 and fp32). The FFT of the native
+  FourierD3 moved to `cpp/src/mesh/` and is shared.
+- MACELES models (#544) in `TorchSimModel`, path-integral MD and `Committee`. torch-sim passes each system's cell and
+  periodic flags to the latent Ewald op and returns `latent_charges` and `les_energy` (`les_node_energy` with
+  `per_atom_energies`); PIMD evaluates every bead as its own MACELES system; a committee of MACELES models averages the
+  latent charges and the long-range energy (with `_comm` and `_var`), and its ASE calculator returns the mean latent
+  charges as `charges`. Each matches `compute` to fp64 rounding on CPU and CUDA, also when the cell changes without a
+  neighbour-list rebuild. Other models' paths are unchanged.
+- Alchemical mixing on the CUDA engine (#546): `turbomace.alchemical.Alchemical` takes a CUDA model in float64 or
+  float32. The CUDA engine gains the CPU engine's `set_alchemical_weights(node_w, edge_w)`, `alchemical` and
+  `alchemical_edge_grad(out)` (host arrays). Weighted calls run untiled, without CUDA-graph replay, on a graph from the
+  caller's edge arrays; new kernels weight the harmonics, the learned densities, the ZBL terms and the energy sum, and
+  form dE/dweight. Without weights every CUDA path is unchanged (bit for bit).
+- Alchemical mixing on the native CPU engine (#546): `turbomace.alchemical.Alchemical(model, atoms,
+  reference_element=..., candidates=...)` evaluates the compositional states of `AlchemicalReference` with a loaded
+  float64 CPU model, shared or per-site fractions, fraction updates on the prepared graph, and `dE_dlambda`. The
+  engine gains `set_alchemical_weights(node_w, edge_w)` and `alchemical_edge_grad(out)`: an edge weight scales the
+  edge's harmonics (so its messages), its learned densities and its ZBL term; a node weight its energy. Without
+  weights every path is unchanged (bit for bit). CUDA, fp32 and attention models are refused so far.
+- Native FourierD3 (#551), opt-in: `load(..., dispersion=FourierD3("pbe"))` (and every driver that forwards
+  `dispersion=`) adds the reciprocal-space D3(BJ) of arXiv:2607.15103 for fully periodic systems through native
+  kernels instead of real-space D3; `pair_style turbomace ... fourier_d3 S6 S8 A1 A2` does the same in LAMMPS, and
+  `FourierD3(..., backend="native")` evaluates it standalone. Host (OpenMP, with a built-in mixed-radix FFT) and CUDA
+  (cuFFT) kernels: cell-list coordination numbers, B-spline spreading, the reciprocal sum with the transform tabulated
+  per cell, gather, and analytic forces and strain derivative. They match the torch `FourierD3` (still the default of
+  its `compute`) within the exact-mode accuracy targets. Real-space `Dispersion` stays the default everywhere, and
+  default paths are unchanged. CUDA builds now link cuFFT. `TM_FD3_PROFILE=1` times the CUDA stages. Energy, forces
+  and stress per call against real-space D3 with a reused neighbour list (15 Å / 31.7 Å): A100 fp64, Cu 1,372 atoms
+  0.26 ms against 0.46 / 1.1 ms and 256,000 atoms 16 ms against 63 / 189 ms; 16 Ice Lake threads, Cu 256,000 atoms
+  324 ms against 4.0 / 7.3 s. Native is faster at every size from 10^3 atoms in the four systems measured, narrowest
+  on the A100 against 15 Å (NaCl 4,096 atoms: 0.50 against 0.66 ms).
+- Polar models in LAMMPS on Metal (#554, which added the path without a Mac to run it): `pair_style turbomace ...
+  device metal` with MACE-POLAR models now runs in the tests, in periodic, slab and open boxes with and without
+  `efield`, on one rank (M1 Max). Against `turbomace.compute` on Metal, energies, per-atom energies, forces and the
+  periodic pressure agree within 4x the fp32 error of Metal and the CPU engine against the CPU in fp64 (the synthetic
+  polar model's energies reach 3.6e3 eV/atom, where that error is 1e-6 to 1e-5 relative). No code change was needed.
+- Metal: `node_div` (density blocks, MACE-MPA-0 and OMAT-0) as on CUDA (#497): float4 kernels with the block table as
+  a kernel argument (`TM_NODE_DIV=1`), and by default rho's `edge_sum` forward and backward fused into `node_div`'s
+  when rho has no other reader and there is no halo (4 fewer dispatches per call on the two-layer test model).
+  `TM_NODE_DIV=0` keeps the scalar kernels. Energies are bit-identical, forces agree to rounding (OMAT-0 medium,
+  64 Si atoms: 5e-8 eV/A), and the fused path is bit-identical to `TM_NODE_DIV=1`. Speed on an M1 Max, OMAT-0
+  medium fp32, interleaved processes (5 rounds of 20 calls): -1.3% at 1728 atoms, -0.4% at 4096, within noise at 64
+  and 512; node_div is a small part of a call.
+- `turbomace-export model.pt` and `export_model_file` convert a standalone scripted metatomic archive of a metatrain
+  `experimental.mace` model, without its training checkpoint (#548). The MACE backbone is rebuilt with mace-torch from
+  the irreps, flags and radial settings kept in the archive, loaded with its weights and checked against the scripted
+  backbone; the archive's scaler and composition model give the energy scale and element baselines. The program
+  equals the one converted from the `.ckpt`, including pretrained multihead backbones and ZBL. Other metatomic models,
+  extra heads or inputs, non-composition additive models and units other than eV and angstrom are refused by name.
+- MACELES models run on the CPU and CUDA engines (#544): `load` no longer raises. A native `lr_les` op evaluates the
+  latent Ewald energy of the per-atom charges (a direct sum over the reciprocal vectors of the inclusive sphere
+  `|k| <= 2 pi / dl` for a periodic structure, the erf pair sum for an open one, float64 in both precisions) and its
+  backward pass returns dE/dq into the charge readouts besides the position and strain derivatives. `compute` returns
+  `latent_charges`, `les_energy` and, with `node_energy=True`, `les_node_energy`; the ASE calculator returns the
+  latent charges as `charges`; MD and relaxation run these models. The engines match the reference evaluation to
+  1e-10 eV/atom in energy and 1e-9 eV/A in forces on the test cells and the pinned `les` rows. Slabs raise `ValueError`;
+  Metal, HIP, torch-sim, PIMD, committees, domains and LAMMPS refuse MACELES models by name. Large cells: see the
+  opt-in particle mesh below.
 - `turbomace bench engine MODEL.tmace --reference CHECKPOINT --check` runs the mace-torch parity check as an opt-in and
   skips it with the reason (exit status 0) when mace-torch, torch or ASE cannot be imported. The CUDA wheel
   architecture list is `80-real;86-real;89-real;90` (one wheel, sm_80 and newer; V100 and T4 are not supported),
@@ -82,6 +158,9 @@ Unreleased updates:
 - Measured: `pair_style turbomace ... device cpu` on two Ice Lake nodes (#513) runs 87,880 atoms 1.92 times as fast
   as one node (96%) and 10,985 atoms 1.80-1.84 times (90-92%); weak scaling at 43,940 atoms per node is 96%. One
   rank per socket was the fastest layout tried. Records in the data store, `bench/baselines/lammps-cpu-513-2026-11/`.
+- Measured: `pair_style turbomace ... device cuda` on two A100 nodes, one GPU each, with the exchanges through host
+  memory (#513) runs 552,960 atoms 1.93 times as fast as one GPU (96.5%) and 87,880 atoms 1.77 times (88.5%); weak
+  scaling at 276,480 atoms per GPU is 94%. Records in the data store, `bench/baselines/lammps-cpu-513-2026-11/`.
 - `libturbomace_lammps` on x86-64 Linux comes with `libturbomace_lammps_v3.so` and `_v4.so`, its CPU engines built
   for x86-64-v3 and -v4; it loads the newest one the CPU runs at the first CPU load (`TM_ISA` forces one) and the
   pair style names it in its start-up line. The default build is now as fast as a `TURBOMACE_LAMMPS_MARCH=x86-64-v4`

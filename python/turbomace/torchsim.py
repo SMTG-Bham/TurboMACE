@@ -187,6 +187,7 @@ class TorchSimModel(ModelInterface):
         if self.per_atom_stresses:
             self.tm._check_atom_virial()  # HIP, polar models and dispersion raise here, not at the first step
         self._polar = bool(getattr(self.tm, "is_polar", False))
+        self._les = bool(getattr(self.tm, "is_les", False))  # MACELES (#544): the cells and pbc reach the engine
         self._memory_scales_with = "n_atoms_x_density"
         check_skin(skin)
         self._auto_skin = isinstance(skin, str)  # "auto": resolved from the atoms of each call
@@ -374,6 +375,11 @@ class TorchSimModel(ModelInterface):
                 Polar models only, on every call (the engine reads them back anyway): atomic charges ``(N,)`` in e,
                 atomic dipoles ``(N, 3)``, the total dipole ``sum_i (q_i r_i + p_i)`` of each system ``(S, 3)``
                 in e Angstrom and the spin outputs (#511), as :meth:`~turbomace.model.TurboMACE.compute` returns them.
+            ``"latent_charges"``, ``"les_energy"``, ``"les_node_energy"``
+                MACELES models only (#544): the latent charges ``(N,)``, the long-range energy of each system
+                ``(S,)`` in eV and, with ``per_atom_energies``, its per-atom split ``(N,)``, as
+                :meth:`~turbomace.model.TurboMACE.compute` returns them. A system periodic along some axes only raises
+                ``ValueError``.
 
         Raises
         ------
@@ -428,6 +434,8 @@ class TorchSimModel(ModelInterface):
             field = system_value(state, POLAR_KEYS["external_field"])
             dispersion_inputs.update(cells=cell, pbc=pbc, total_charges=charge, total_spins=spin,
                                      external_fields=field)
+        elif self._les:  # MACELES (#544): its latent Ewald op reads each system's cell and periodic flags
+            dispersion_inputs.update(cells=cell, pbc=pbc)
         if mps:
             res = self.tm.compute_torch(
                 state.positions.detach().to(torch.float32).contiguous(), c["dev_species"],
@@ -469,6 +477,11 @@ class TorchSimModel(ModelInterface):
             out["stresses"] = sa.to(self._dtype)
         if self._polar:  # (#477) the polar outputs the engine call has read back already, named as compute() names them
             for k in ("charges", "dipoles", "dipole", "spins", "spin_charge_density"):
+                v = res.get(k)
+                if v is not None:
+                    out[k] = v.to(self._dtype)
+        elif self._les:  # MACELES (#544): the latent charges and the long-range energy, as compute() names them
+            for k in ("latent_charges", "les_energy", "les_node_energy"):
                 v = res.get(k)
                 if v is not None:
                     out[k] = v.to(self._dtype)

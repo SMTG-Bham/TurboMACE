@@ -100,7 +100,8 @@ def thermo_row(out, first):
     return lines[i + 1].split()
 
 
-def check_single_point(tmp_path, variant, precision, model, ranks=(1, 2), more="", reference=None, reference_model=None):
+def check_single_point(tmp_path, variant, precision, model, ranks=(1, 2), more="", reference=None, reference_model=None,
+                       dispersion=None):
     """pair_style turbomace on lammps_structure() against turbomace.compute (on `reference`, a (device, precision)
     pair; default reference_device(variant) at `precision`): total and per-atom energies, forces and the virial pressure,
     on each rank count."""
@@ -112,7 +113,7 @@ def check_single_point(tmp_path, variant, precision, model, ranks=(1, 2), more="
     atoms = lammps_structure()
     write(tmp_path / "data.lmp", atoms, format="lammps-data", specorder=["H", "C", "O"], masses=True)
     ref_device, ref_precision = reference or (reference_device(variant), precision)
-    ref = load(reference_model or model, device=ref_device, precision=ref_precision).compute(atoms)
+    ref = load(reference_model or model, device=ref_device, precision=ref_precision, dispersion=dispersion).compute(atoms)
     E, F, S = float(np.sum(ref["energy"])), np.asarray(ref["forces"]), np.asarray(ref["stress"]).reshape(3, 3)
     p_ref = -np.array([S[0, 0], S[1, 1], S[2, 2], S[0, 1], S[0, 2], S[1, 2]]) * BAR
     # pressure: an absolute floor (bar) and a relative bound; fp64 1e-11 relative, as the synthetic att model's

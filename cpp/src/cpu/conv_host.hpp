@@ -2005,7 +2005,8 @@ struct ConvOp : Op {
     // requires vec[rev] == -vec bit for bit and both rows divide by the same r), as a sum of degree-l monomials: so
     // Y[rev] = (-1)^l Y with the same magnitudes, and pair_T of the reverse edge is 0 - T (with FMA contraction an
     // exactly zero sum can come out -0 there; a zero T adds nothing, so at most the sign of an exact zero differs).
-    const bool par = revt && sh_par_ok && in[1] == eng.Y_id;
+    // Alchemical edge weights (#546) scale Y per edge, and an edge and its reverse can differ: no parity shortcut.
+    const bool par = revt && sh_par_ok && in[1] == eng.Y_id && !eng.alchemical();
     real* GHf = fuse ? Hv.grad.data() : nullptr;
     const bool setf = ovw(0);
     const bool simd_on = conv_simd();

@@ -689,6 +689,31 @@ std::map<std::string, int64_t> Engine::memory_report() const {
   return m;
 }
 
+void Engine::set_alchemical_weights(const std::vector<double>& node_w, const std::vector<double>& edge_w) {
+  alch_grad_ready_ = false;
+  if (node_w.empty() && edge_w.empty()) {
+    alch_on_ = false;
+    std::vector<double>().swap(alch_user_wn);
+    std::vector<double>().swap(alch_user_we);
+    std::vector<double>().swap(alch_we);
+    std::vector<double>().swap(alch_wn);
+    std::vector<double>().swap(alch_ge);
+    return;
+  }
+  for (const auto* w : {&node_w, &edge_w})
+    for (double x : *w)
+      if (!std::isfinite(x)) throw std::invalid_argument("alchemical weights must be finite");
+  alch_user_wn = node_w;
+  alch_user_we = edge_w;
+  alch_on_ = true;
+}
+
+void Engine::alchemical_edge_grad(double* out) const {
+  if (!alch_on_ || !alch_grad_ready_)
+    throw std::runtime_error("no alchemical edge gradient: the last call had no alchemical weights or no backward pass");
+  for (int64_t e = 0; e < g.E; ++e) out[edge_perm[size_t(e)]] = alch_ge[size_t(e)];
+}
+
 void Engine::compute(int64_t N, int64_t E, int64_t S, const double* positions, const int32_t* species,
                      const int32_t* system, const int32_t* sender, const int32_t* receiver, const double* shifts,
                      int64_t nl_version, bool need_forces, bool need_virial, double* energy, double* forces,
@@ -772,6 +797,20 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
                                 "long-range strain terms belong to no atom");
   if (need_positions && halo.on)
     throw std::invalid_argument("long-range (polar) models do not run with a domain halo");
+  alch_grad_ready_ = false;
+  const bool alch = alch_on_;
+  if (alch) {  // alchemical weights (#546) in internal order for this call
+    if (int64_t(alch_user_wn.size()) != N || int64_t(alch_user_we.size()) != E)
+      throw std::invalid_argument("alchemical weights: one node weight per atom and one edge weight per edge needed");
+    if (halo.on || need_positions || atom_vir_out_)
+      throw std::invalid_argument("alchemical weights do not run with a domain halo, long-range ops or per-atom "
+                                  "virials");
+    alch_we.resize(size_t(E));
+    alch_wn.resize(size_t(N));
+    for (int64_t e = 0; e < E; ++e) alch_we[size_t(e)] = alch_user_we[size_t(edge_perm[size_t(e)])];
+    for (int64_t j = 0; j < N; ++j) alch_wn[size_t(j)] = alch_user_wn[size_t(node_perm[size_t(j)])];
+    alch_ge.assign(size_t(E), 0.0);
+  }
   ++call_id;
   if (detail::extend_present_elements(present, g.elem_ptr, n_elements)) prepared = false;
   lap.stage(ProfileRecord::Graph);
@@ -889,6 +928,14 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
     for (int64_t e = 0; e < E; ++e)
       sph::eval<real>(sh_lmax, real(g.unit[3 * e + c0]), real(g.unit[3 * e + c1]),
                       real(g.unit[3 * e + c2]), Y.data.data() + e * nY);
+    if (alch) {  // every conv message is linear in one harmonic: weighting Y weights the edge's messages (#546)
+      real* yd = Y.data.data();
+      TM_PARALLEL_FOR
+      for (int64_t e = 0; e < E; ++e) {
+        const real w = real(alch_we[size_t(e)]);
+        for (int64_t k = 0; k < nY; ++k) yd[e * nY + k] *= w;
+      }
+    }
     std::copy(g.r.begin(), g.r.end(), values[r_id].data.begin());
   }
   lap.stage(ProfileRecord::Harmonics);
@@ -919,7 +966,10 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
 
   g.NA = N;
   std::fill(energy, energy + S, 0.0);
-  for (int64_t j = 0; j < N; ++j) energy[g.system[j]] += final_node_energy[j];
+  if (alch)
+    for (int64_t j = 0; j < N; ++j) energy[g.system[j]] += alch_wn[size_t(j)] * final_node_energy[j];
+  else
+    for (int64_t j = 0; j < N; ++j) energy[g.system[j]] += final_node_energy[j];
   if (node_energy)
     for (int64_t j = 0; j < N; ++j) node_energy[node_perm[j]] = final_node_energy[j];
   outputs_ready = true;  // add_output values are complete (and kept through the backward pass)
@@ -944,9 +994,12 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
     if (forces) std::fill(forces, forces + 3 * N, 0.0);
     if (virial) std::fill(virial, virial + 9 * S, 0.0);
     if (atom_vir_out_) std::fill(atom_vir_out_, atom_vir_out_ + 9 * N, 0.0);
+    alch_grad_ready_ = alch;  // no edge reaches the energy: dE/dedge_w = 0
     return;
   }
   std::fill(values[E_id].grad.begin(), values[E_id].grad.end(), real(1));
+  if (alch)  // dE/dE_j is the node's weight
+    for (int64_t j = 0; j < N; ++j) values[E_id].grad[size_t(j)] = real(alch_wn[size_t(j)]);
   if (need_positions) {
     g_pos.assign(size_t(3 * N), 0.0);
     g_strain.assign(size_t(9 * S), 0.0);
@@ -994,11 +1047,25 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
         sph::eval_grad<real>(sh_lmax, real(g.unit[3 * e + c0]), real(g.unit[3 * e + c1]),
                              real(g.unit[3 * e + c2]), real(1.0 / r), Yb, G);
         double o0 = 0, o1 = 0, o2 = 0;  // gradient in the harmonics' frame, permuted once below
-        for (int64_t k = 0; k < nY; ++k) {
-          const double w = gY[e * nY + k];
-          o0 += w * G[3 * k];
-          o1 += w * G[3 * k + 1];
-          o2 += w * G[3 * k + 2];
+        if (alch) {  // gY is dE/d(w Y): dE/dY = w gY, and dE/dw = gY . Y (#546)
+          const double aw = alch_we[size_t(e)];
+          double ga = 0;
+          for (int64_t k = 0; k < nY; ++k) {
+            const double gy = gY[e * nY + k];
+            const double w = aw * gy;
+            ga += gy * double(Yb[k]);
+            o0 += w * G[3 * k];
+            o1 += w * G[3 * k + 1];
+            o2 += w * G[3 * k + 2];
+          }
+          alch_ge[size_t(e)] += ga;
+        } else {
+          for (int64_t k = 0; k < nY; ++k) {
+            const double w = gY[e * nY + k];
+            o0 += w * G[3 * k];
+            o1 += w * G[3 * k + 1];
+            o2 += w * G[3 * k + 2];
+          }
         }
         out[c0] += o0;
         out[c1] += o1;
@@ -1008,6 +1075,7 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
       for (int k = 0; k < 3; ++k) g_vec[3 * e + k] = out[k];
     }
   }
+  alch_grad_ready_ = alch;
   lap.stage(ProfileRecord::DEdVec);
   if (need_forces && forces) {
     TM_PARALLEL_FOR

@@ -385,6 +385,18 @@ class Engine {
       systems.pbc = sys_pbc.data();
     }
   }
+  // Alchemical weights (#546; Nam, Peng and Gomez-Bombarelli, arXiv:2404.10746), for the next compute calls until
+  // cleared: node_w [N] and edge_w [E] in the caller's atom and edge order (copied). The energy is then
+  // sum_j node_w[j] E_j (node_energy still returns E_j, which is dE/dnode_w), and each edge's message, learned
+  // neighbour density and pair repulsion are multiplied by edge_w[e]. Calls with a backward pass (forces or virial)
+  // also form dE/dedge_w, read back with alchemical_edge_grad. Not with a domain halo, long-range ops or per-atom
+  // virials. Two empty vectors clear the weights; without them every path is unchanged.
+  void set_alchemical_weights(const std::vector<double>& node_w, const std::vector<double>& edge_w);
+  bool alchemical() const { return alch_on_; }
+  // dE/dedge_w of the last call with a backward pass, into out [E] (caller's edge order)
+  void alchemical_edge_grad(double* out) const;
+  // per call, internal order: the edge weights, the node weights and dE/dedge_w (the ops add to it in backward)
+  std::vector<double> alch_we, alch_wn, alch_ge;
   // Edge harmonics of (y, z, x) instead of (x, y, z): mace's PolarMACE frame (program meta sh_frame "yzx").
   void set_sh_frame(bool yzx) { sh_yzx = yzx; }
   bool sh_frame_yzx() const { return sh_yzx; }
@@ -489,6 +501,9 @@ class Engine {
   std::vector<int> halo_values(size_t op, bool any = false) const;
   void halo_map();                            // input-order halo rows to the current internal order
   bool sh_yzx = false;
+  bool alch_on_ = false;                     // set_alchemical_weights
+  bool alch_grad_ready_ = false;             // alch_ge holds the last call's dE/dedge_w
+  std::vector<double> alch_user_wn, alch_user_we;  // the weights as given (caller's order)
   std::vector<double> sys_cells, sys_charge, sys_spin, sys_field;
   std::vector<uint8_t> sys_pbc;
   int64_t owned_rows = -1;  // with ghosts sorted after the owned rows: their count (-1: not sorted)

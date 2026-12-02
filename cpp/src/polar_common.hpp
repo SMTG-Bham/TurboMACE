@@ -33,9 +33,13 @@ TM_HD int perm(int m) { return m == 0 ? 1 : (m == 1 ? 2 : 0); }
 // flag H_OPEN_BOX below) and
 // per-system modes (S_KMOL: k-space in mace-torch's box around an open system plus graph_longrange's molecule-in-box
 // corrections; the CPU and CUDA engines, #511)
-enum Handling { H_AUTO = 0, H_REALSPACE = 1, H_PBC = 2, H_SLAB = 3, H_MIXED = 4, H_MOL = 5 };
+// H_LES: the latent Ewald op of MACELES (lr_les, #544): a fully periodic system in k-space, a fully open one in real
+// space, anything else refused (mace-torch's MACELES would treat a slab as periodic in all three directions).
+enum Handling { H_AUTO = 0, H_REALSPACE = 1, H_PBC = 2, H_SLAB = 3, H_MIXED = 4, H_MOL = 5, H_LES = 6 };
 enum SysMode { S_REAL = 0, S_K = 1, S_KSLAB = 2, S_KMOL = 3 };
 constexpr double kCubicMadelung = 2.837297;  // graph_longrange.utils.CUBIC_MADELUNG (checked at export)
+// lr_les: relative tolerance of the k-space sphere |k|^2 <= (2 pi / dl)^2 (1 + tol), as the reference executor's
+constexpr double kLesSphereTol = 1e-12;
 
 // A GTO basis of widths sigma_w and l <= l_max: f_{w,l}(k) = pref[w][l] k^l exp(-sigma_w^2 k^2 / 2), times
 // Y_lm(k) (integral normalisation) and the phase (-i)^l; pref includes graph_longrange's cl_scale.
@@ -160,6 +164,11 @@ inline int system_mode(int handling, const bool* p, bool box_ok = false, bool* b
         throw std::invalid_argument("polar: pbc_handling 'molecule_in_box' takes open systems only (no periodic "
                                     "direction), as mace-torch's calculator");
       return in_box(S_KMOL);
+    case H_LES:
+      if (any && !(p[0] && p[1] && p[2]))
+        throw std::invalid_argument("MACELES: slabs and other partially periodic systems are not supported (fully "
+                                    "periodic or fully open structures only, #544)");
+      return any ? int(S_K) : int(S_REAL);
     default: return !any ? S_REAL : (slab ? S_KSLAB : S_K);
   }
 }
@@ -261,8 +270,12 @@ inline void check_lr_irreps(const char* op, const char* attr, const IR& ir, int 
 // k-vectors of one cell (rows a_i) in the half space (n1 > 0, or n1 = 0 and n2 > 0, or n1 = n2 = 0 and n3 > 0)
 // with |k| <= kc, appended to k [.,3], k2 and their integer triplets n [.,3]. k = 0 carries no Coulomb energy.
 // p: the system's periodic flags (for the error of a singular cell), or null.
-inline KCell kvectors(const double* cell, double kc, std::vector<double>& k, std::vector<double>& k2,
-                      std::vector<int32_t>& n, int64_t system, const bool* p = nullptr) {
+// rel >= 0 (lr_les, #544): the inclusive sphere |k|^2 <= kc^2 (1 + rel) with |n_a| <= floor(kc |a_a| / 2 pi), so a
+// k-vector on the sphere is kept whatever the rounding of its length (the reference executor's rule). The default
+// (rel < 0) is the polar ops' rule, unchanged.
+// The reciprocal rows rc (b_a = 2 pi inv(cell)^T rows) of a cell (rows a_i) and its determinant; refuses nonfinite and
+// singular cells. Shared by kvectors and the MACELES mesh path (#544), so both see the same k-vectors.
+inline double reciprocal_rows(const double* cell, double* rc, int64_t system, const bool* p = nullptr) {
   for (int i = 0; i < 9; ++i)
     if (!std::isfinite(cell[i])) throw std::runtime_error("polar: nonfinite cell of system " + std::to_string(system));
   const double* a = cell;
@@ -280,15 +293,29 @@ inline KCell kvectors(const double* cell, double kc, std::vector<double>& k, std
   inv[6] = (a[3] * a[7] - a[4] * a[6]) * d;
   inv[7] = (a[1] * a[6] - a[0] * a[7]) * d;
   inv[8] = (a[0] * a[4] - a[1] * a[3]) * d;
-  KCell out;
-  double* rc = out.rc;
   for (int i = 0; i < 3; ++i)
     for (int j = 0; j < 3; ++j) rc[3 * i + j] = 2 * kPi * inv[3 * j + i];
+  return det;
+}
+
+// kc over the spacing of the reciprocal lattice planes along cell vector i: the k-vectors |k| <= kc have
+// |n_i| <= floor(sphere_extent)
+inline double sphere_extent(const double* a, const double* rc, int i, double kc) {
+  const double len = std::sqrt(a[3 * i] * a[3 * i] + a[3 * i + 1] * a[3 * i + 1] + a[3 * i + 2] * a[3 * i + 2]);
+  const double dot = (rc[3 * i] * a[3 * i] + rc[3 * i + 1] * a[3 * i + 1] + rc[3 * i + 2] * a[3 * i + 2]) / len;
+  return kc / dot;
+}
+
+inline KCell kvectors(const double* cell, double kc, std::vector<double>& k, std::vector<double>& k2,
+                      std::vector<int32_t>& n, int64_t system, const bool* p = nullptr, double rel = -1.0) {
+  const double* a = cell;
+  KCell out;
+  double* rc = out.rc;
+  const double det = reciprocal_rows(cell, rc, system, p);
   int64_t nmax[3];
   for (int i = 0; i < 3; ++i) {
-    const double len = std::sqrt(a[3 * i] * a[3 * i] + a[3 * i + 1] * a[3 * i + 1] + a[3 * i + 2] * a[3 * i + 2]);
-    const double dot = (rc[3 * i] * a[3 * i] + rc[3 * i + 1] * a[3 * i + 1] + rc[3 * i + 2] * a[3 * i + 2]) / len;
-    nmax[i] = int64_t(std::ceil(kc / dot));
+    const double x = sphere_extent(a, rc, i, kc);
+    nmax[i] = rel >= 0 && x < double(int64_t(1) << 30) ? int64_t(std::floor(x)) + 1 : int64_t(std::ceil(x));
     if (!(nmax[i] < (int64_t(1) << 30)))
       throw std::runtime_error("polar: system " + std::to_string(system) + " needs too many k-vectors");
   }
@@ -306,13 +333,14 @@ inline KCell kvectors(const double* cell, double kc, std::vector<double>& k, std
                   (long long)(2 * nmax[2]));
     throw std::runtime_error(text);
   }
+  const double k2max = rel >= 0 ? kc * kc * (1.0 + rel) : kc * kc;
   for (int64_t n1 = 0; n1 < nmax[0]; ++n1)
     for (int64_t n2 = (n1 > 0 ? -nmax[1] : 0); n2 < nmax[1]; ++n2)
       for (int64_t n3 = (n1 > 0 || n2 > 0 ? -nmax[2] : 1); n3 < nmax[2]; ++n3) {
         double kv[3];
         for (int c = 0; c < 3; ++c) kv[c] = double(n1) * rc[c] + double(n2) * rc[3 + c] + double(n3) * rc[6 + c];
         const double q2 = kv[0] * kv[0] + kv[1] * kv[1] + kv[2] * kv[2];
-        if (q2 > kc * kc) continue;
+        if (q2 > k2max) continue;
         k.insert(k.end(), kv, kv + 3);
         k2.push_back(q2);
         const int64_t t[3] = {n1, n2, n3};

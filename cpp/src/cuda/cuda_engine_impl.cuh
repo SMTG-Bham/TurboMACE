@@ -452,6 +452,13 @@ struct CudaEngineImpl {
   bool energy_tiled = false;
   // every conv is tiled and nothing else reads Y: harmonics and dE/dY live per tile only (#26)
   bool y_tiled = false;
+  // Alchemical weights (#546, set_alchemical_weights): alch_on while set (caller order, device: alch_uwn [N],
+  // alch_uwe [E]); alch is this call's flag, read by the ops (weighted edge_sum and ZBL kernels, no node_div fusion,
+  // no fused conv sender pass). Per call, internal order: alch_wn, alch_we, dE/dedge_w alch_ge (the weighted kernels
+  // add to it in the backward pass), and the weighted node energies alch_en.
+  bool alch_on = false, alch = false, alch_grad_ready = false;
+  int64_t alch_N = 0, alch_E = 0;
+  DBuf<double> alch_uwn, alch_uwe, alch_wn, alch_we, alch_ge, alch_en;
   int64_t tile_max_edges = 0;
   DBuf<int32_t> tile_rcv;  // receivers of the current tile's edges when the graph-sized array is dropped
   DBuf<fp> tile_y, tile_gy;

@@ -165,6 +165,11 @@ struct NlGateDev {
   int ns, S0, n_g, fs, fg, r0off, gm, gr, grho;
   float cs, cg, a, b;
 };
+struct NdBlocksDev {  // vectorised node_div (#497): the block table in float4 vectors
+  static constexpr int kMax = 8;
+  int nb;
+  int off[kMax], w[kMax];
+};
 struct ZblDev {
   float c[4];
   float a_exp, a_pref, r_cut;

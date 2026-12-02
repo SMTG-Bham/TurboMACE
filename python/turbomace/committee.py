@@ -14,6 +14,8 @@ from ._evaluation import make_evaluator
 
 #: The additive outputs a committee averages (``compute``'s keys).
 _KEYS = ("energy", "forces", "stress", "node_energy")
+#: MACELES outputs (#544), averaged when every member returns them (a committee of MACELES models).
+_LES_KEYS = ("latent_charges", "les_energy", "les_node_energy")
 
 
 class Committee:
@@ -36,7 +38,8 @@ class Committee:
     -----
     For a property ``x`` :meth:`compute` returns ``x`` (the mean over the members), ``x_comm`` (the members'
     values, stacked on a new first axis) and ``x_var`` (the population variance over the members, ``ddof=0``),
-    for the energy, forces, stress and per-atom energies; ``force_dev`` is the per-atom force deviation
+    for the energy, forces, stress and per-atom energies, and, when every member is a MACELES model (#544), for
+    ``latent_charges``, ``les_energy`` and ``les_node_energy``; ``force_dev`` is the per-atom force deviation
     ``sqrt(sum_c var(F_c))`` (eV/Angstrom, shape ``(N,)``).
     """
 
@@ -98,8 +101,8 @@ class Committee:
             g, cells, pbcs = graphs[key]
             members.append(m._compute_built(atoms_list, g, cells, pbcs, forces, stress, node_energy, single))
         out = {}
-        for k in _KEYS:
-            if k in members[0]:
+        for k in _KEYS + _LES_KEYS:
+            if all(k in r for r in members):
                 comm = np.stack([np.asarray(r[k], dtype=np.float64) for r in members])
                 out[k] = comm.mean(0)
                 out[k + "_comm"] = comm
@@ -107,8 +110,9 @@ class Committee:
         if forces:
             out["force_dev"] = np.sqrt(out["forces_var"].sum(-1))
         if single:
-            for k in ("energy", "energy_var"):
-                out[k] = float(out[k])
+            for k in ("energy", "energy_var", "les_energy", "les_energy_var"):
+                if k in out:
+                    out[k] = float(out[k])
         return out
 
     def _batched_evaluator(self, structures, r_list, stats, *, fixed_cell=False):
@@ -170,6 +174,10 @@ def _results_from(res):
         out["energies"] = res["node_energy"]
         out["energies_comm"] = res["node_energy_comm"]
         out["energies_var"] = res["node_energy_var"]
+    if "latent_charges" in res:  # a committee of MACELES models (#544): the mean latent charges as ASE's charges
+        out["charges"] = res["latent_charges"]
+        out["charges_comm"] = res["latent_charges_comm"]
+        out["charges_var"] = res["latent_charges_var"]
     return out
 
 
@@ -177,15 +185,18 @@ def CommitteeCalculator(committee, **kwargs):
     """An ASE calculator of a :class:`Committee` (``turbomace.committee.CommitteeCalculator(Committee([...]))``).
 
     ``results`` holds the means under ASE's names (``energy``, ``forces``, ``stress`` (when the cell spans a volume,
-    #552), ``energies`` when asked), each member's values under ``<name>_comm`` and the population variances under
-    ``<name>_var``, and the per-atom force deviation ``force_dev``. ``kwargs`` are ASE's own calculator keywords.
+    #552), ``energies`` when asked, and for a committee of MACELES models the latent ``charges``, #544), each member's
+    values under ``<name>_comm`` and the population variances under ``<name>_var``, and the per-atom force deviation
+    ``force_dev``. ``kwargs`` are ASE's own calculator keywords.
     """
     from ase.calculators.calculator import Calculator, all_changes
 
     from ._stress import stress_volume
 
+    les = all(getattr(m, "is_les", False) for m in getattr(committee, "models", ()))
+
     class _CommitteeCalculator(Calculator):
-        implemented_properties = ["energy", "free_energy", "forces", "stress", "energies"]
+        implemented_properties = ["energy", "free_energy", "forces", "stress", "energies"] + (["charges"] if les else [])
 
         def __init__(self):
             super().__init__(**kwargs)

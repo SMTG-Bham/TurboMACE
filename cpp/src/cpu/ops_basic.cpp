@@ -1072,12 +1072,38 @@ struct EdgeSumOp : Op {
     static const bool on = [] { const char* v = std::getenv("TM_NODE_DIV"); return !(v && std::string(v) == "0"); }();
     return on;
   }
-  size_t workspace_bytes() const override { return dv.capacity() * sizeof(real); }
+  size_t workspace_bytes() const override { return (dv.capacity() + av.capacity() + ad.capacity()) * sizeof(real); }
   void release_workspace() override {
     std::vector<real>().swap(dv);
+    std::vector<real>().swap(av);
+    std::vector<real>().swap(ad);
     dv_ok = false;
+    alch_fwd = false;
+  }
+  // Alchemical edge weights (#546): rho_n = sum_e w_e R_e. The forward keeps R_e and dR_e/dr for the backward,
+  // which adds w_e go dR/dr to dE/dr and go R_e to dE/dw_e.
+  std::vector<real> av, ad;
+  bool alch_fwd = false;
+  void forward_alch(Engine& eng, const Graph& g) {
+    const RadialFn* R = get_radial(eng, in[0]);
+    real* o = eng.val(out).data.data();
+    if (int64_t(av.size()) < g.E) av.resize(size_t(g.E)), ad.resize(size_t(g.E));
+    const double* w = eng.alch_we.data();
+    TM_PARALLEL_FOR
+    for (int64_t n = 0; n < g.NA; ++n) {
+      real s = 0;
+      for (int64_t e = g.row_ptr[n]; e < g.row_ptr[n + 1]; ++e) {
+        R->eval(g, e, col, 1, &av[size_t(e)], &ad[size_t(e)]);
+        s += real(w[e]) * av[size_t(e)];
+      }
+      o[n] = s;
+    }
+    alch_fwd = true;
+    dv_na = g.NA;
   }
   void forward(Engine& eng, const Graph& g) override {
+    alch_fwd = false;
+    if (eng.alchemical()) return forward_alch(eng, g);
     const RadialFn* R = get_radial(eng, in[0]);
     real* o = eng.val(out).data.data();
     dv_ok = keep_dv();
@@ -1110,6 +1136,19 @@ struct EdgeSumOp : Op {
     const RadialFn* R = get_radial(eng, in[0]);
     const real* go = eng.val(out).grad.data();
     real* gr = eng.val(eng.r_id).grad.data();
+    if (alch_fwd) {
+      if (dv_na != g.NA) throw std::runtime_error("edge_sum: alchemical backward over other rows than the forward");
+      alch_fwd = false;
+      const double* w = eng.alch_we.data();
+      double* ga = eng.alch_ge.data();
+      TM_PARALLEL_FOR
+      for (int64_t n = 0; n < g.NA; ++n)
+        for (int64_t e = g.row_ptr[n]; e < g.row_ptr[n + 1]; ++e) {
+          gr[e] += go[n] * (real(w[e]) * ad[size_t(e)]);
+          ga[e] += double(go[n]) * double(av[size_t(e)]);
+        }
+      return;
+    }
     if (dv_ok && dv_na == g.NA) {
       dv_ok = false;
       const real* d = dv.data();
@@ -1305,17 +1344,41 @@ struct ZblOp : Op {
   std::vector<double> dvs;
   bool dv_ok = false;
   int64_t dv_na = -1;  // the rows the forward evaluated (the backward must see the same)
-  size_t workspace_bytes() const override { return dvs.capacity() * sizeof(double); }
+  size_t workspace_bytes() const override { return (dvs.capacity() + avs.capacity()) * sizeof(double); }
   void release_workspace() override {
     std::vector<double>().swap(dvs);
-    dv_ok = false;
+    std::vector<double>().swap(avs);
+    dv_ok = alch_fwd = false;
   }
+  // Alchemical edge weights (#546): each edge's pair energy times w_e; the forward keeps the unweighted energies
+  // for dE/dw_e and folds w_e into the kept dV/dr.
+  std::vector<double> avs;
+  bool alch_fwd = false;
   void forward(Engine& eng, const Graph& g) override {
     real* o = eng.val(out).data.data();
     if (int64_t(dvs.size()) < g.E) dvs.resize(size_t(g.E));
     double* dd = dvs.data();
     dv_ok = true;
     dv_na = g.NA;
+    alch_fwd = eng.alchemical();
+    if (alch_fwd) {
+      if (int64_t(avs.size()) < g.E) avs.resize(size_t(g.E));
+      const double* w = eng.alch_we.data();
+      double* av = avs.data();
+      TM_PARALLEL_FOR_DYN_GRAIN(tm_dyn_grain(g.NA, 16))
+      for (int64_t n = 0; n < g.NA; ++n) {
+        double s = 0;
+        for (int64_t e = g.row_ptr[n]; e < g.row_ptr[n + 1]; ++e) {
+          double V, dV;
+          edge(g.species[g.sender[e]], g.species[n], g.r[e], V, dV);
+          av[e] = V;
+          dd[e] = w[e] * dV;
+          s += w[e] * V;
+        }
+        o[n] = real(s);
+      }
+      return;
+    }
     // nodes are sorted by species: the short-range pairs cluster in a few blocks
     TM_PARALLEL_FOR_DYN_GRAIN(tm_dyn_grain(g.NA, 16))
     for (int64_t n = 0; n < g.NA; ++n) {
@@ -1332,6 +1395,20 @@ struct ZblOp : Op {
   void backward(Engine& eng, const Graph& g) override {
     const real* go = eng.val(out).grad.data();
     Value& rv = eng.val(in[0]);
+    if (alch_fwd) {
+      if (!dv_ok || dv_na != g.NA) throw std::runtime_error("zbl: alchemical backward over other rows than the forward");
+      dv_ok = alch_fwd = false;
+      const double* dd = dvs.data();
+      const double* av = avs.data();
+      double* ga = eng.alch_ge.data();
+      TM_PARALLEL_FOR
+      for (int64_t n = 0; n < g.NA; ++n)
+        for (int64_t e = g.row_ptr[n]; e < g.row_ptr[n + 1]; ++e) {
+          rv.grad[e] += real(go[n] * dd[e]);
+          ga[e] += double(go[n]) * av[e];
+        }
+      return;
+    }
     if (dv_ok && dv_na == g.NA) {
       dv_ok = false;
       const double* dd = dvs.data();

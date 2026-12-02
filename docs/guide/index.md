@@ -22,7 +22,7 @@ gradients (training and fine-tuning) through a slower pure-torch path.
 **Simulating:** {doc}`relax` and {doc}`md` are TurboMACE's own batched drivers. They
 run many structures at once on one device, without ASE or torch-sim in the loop.
 {doc}`constraints` and {doc}`dispersion` work with all of them; {doc}`polar` covers models with long-range
-electrostatics (MACE-POLAR) and {doc}`maceles` those with a latent Ewald term (MACELES, not yet run by the
+electrostatics (MACE-POLAR) and {doc}`maceles` those with a latent Ewald term (MACELES, on the CPU and CUDA
 engines). {doc}`pimd` adds nuclear quantum effects with batched path-integral MD.
 
 **Vibrational analysis:** {doc}`vibrations` batches molecular and periodic displacement forces through

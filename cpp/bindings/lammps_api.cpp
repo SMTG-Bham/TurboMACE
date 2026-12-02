@@ -28,6 +28,9 @@
 #include "turbomace/metal_engine.hpp"
 #endif
 #include "lammps_cpu.hpp"
+#ifdef TURBOMACE_LAMMPS_FD3
+#include "turbomace/fourier_d3.hpp"
+#endif
 #include "turbomace/env.hpp"
 #include "turbomace/tmace_reader.hpp"
 #include "turbomace_build_info.h"
@@ -80,6 +83,9 @@ struct State {
   // polar models (#429, set_polar): the structure's inputs and the all-reduce over the ranks
   bool long_range = false, polar_set = false, polar_first = false;
   bool field_model = false;  // a MACEField model (#545, set_field): the CPU engines only
+  // a MACELES model (#544): long_range too, so it takes the polar models' paths (set_polar's box; the CUDA engine's
+  // latent Ewald op all-reduces its structure factors over the ranks, the CPU engines fold the ghosts on one rank)
+  bool les = false;
   double cell[9] = {0}, pbc[3] = {1, 1, 1}, total_charge = 0.0, total_spin = 1.0, field[3] = {0, 0, 0};
   tm_allreduce_fn allreduce = nullptr;
   void* allreduce_user = nullptr;
@@ -480,10 +486,14 @@ void* tm_load_program(const char* path, const char* head, int fp32, int device, 
     s->atomic_numbers = L.atomic_numbers;
     s->r_max = L.r_max;
     s->node_inputs = L.node_inputs;
-    s->long_range = L.long_range;
+    s->long_range = L.long_range || L.les;
+    s->les = L.les;
     s->field_model = L.field_model;
     if (L.field_model && (device >= 0 || device == TM_LOAD_METAL))
       throw std::invalid_argument("MACEField models run on the CPU only so far (device cpu)");
+    if (L.les && device == TM_LOAD_METAL)
+      throw std::invalid_argument("MACELES models (latent Ewald summation, #544) do not run on the Metal engine yet: "
+                                  "use device cpu or cuda");
     if (device == TM_LOAD_METAL) {
 #ifdef TURBOMACE_METAL
       if (!fp32)
@@ -643,6 +653,7 @@ void tm_info(void* state, tm_model_info* out) {
   out->on_metal = s.kind == kMetal;
   out->long_range = s.long_range ? 1 : 0;
   out->field_model = s.field_model ? 1 : 0;
+  out->les = s.les ? 1 : 0;
 }
 
 int tm_set_field(void* state, const double* field, char* err, int errlen) {
@@ -671,6 +682,11 @@ int tm_set_polar(void* state, const double* cell, const int* pbc, double total_c
       if (!std::isfinite(field[k])) throw std::invalid_argument("set_polar: the electric field must be finite");
     if (!std::isfinite(total_charge) || !std::isfinite(total_spin) || total_spin < 1.0)
       throw std::invalid_argument("set_polar: the total charge must be finite and the spin multiplicity at least 1");
+    if (s.les && (total_charge != 0.0 || total_spin != 1.0 || field[0] != 0.0 || field[1] != 0.0 || field[2] != 0.0))
+      throw std::invalid_argument("set_polar: a MACELES model takes no total charge, spin or external field (#544)");
+    if (s.les && !((pbc[0] && pbc[1] && pbc[2]) || (!pbc[0] && !pbc[1] && !pbc[2])))
+      throw std::invalid_argument("MACELES models (#544) need a box periodic in all three directions or in none: "
+                                  "slabs and wires are not supported (as in turbomace.compute)");
     for (int k = 0; k < 9; ++k)
       if (!std::isfinite(cell[k])) throw std::invalid_argument("set_polar: the cell must be finite");
     std::copy(cell, cell + 9, s.cell);
@@ -739,8 +755,124 @@ int tm_metal_devices(void) {
 #endif
 }
 
+// FourierD3 (v12, #551): host or CUDA context of a whole structure; host arrays in and out.
+struct Fd3 {
+#ifdef TURBOMACE_LAMMPS_FD3
+  std::unique_ptr<turbomace::HostFourierD3Context> host;
+#ifdef TURBOMACE_FOURIER_D3_CUDA
+  std::unique_ptr<turbomace::CudaFourierD3Context> cuda;
+  int device = 0;
+  double* d_buf = nullptr;  // x [n*3], then energy [1], forces [n*3], virial [9], node_energy [n]
+  int64_t capacity = 0;
+#endif
+#endif
+  int64_t n = 0;
+};
+
+void* tm_fd3_create(const int32_t* numbers, int64_t n, const double* real_params, const int32_t* int_params, int device,
+                    char* err, int errlen) {
+  try {
+#ifdef TURBOMACE_LAMMPS_FD3
+    if (n < 0 || (n > 0 && !numbers) || !real_params || !int_params)
+      throw std::invalid_argument("fd3_create needs the atomic numbers and the parameters");
+    turbomace::FourierD3Options o;
+    o.s6 = real_params[0];
+    o.s8 = real_params[1];
+    o.a1 = real_params[2];
+    o.a2 = real_params[3];
+    o.cn_cutoff = real_params[4];
+    o.mesh_spacing = real_params[5];
+    o.rank_tol = real_params[6];
+    o.mesh = {int_params[0], int_params[1], int_params[2]};
+    o.order = int_params[3];
+    o.max_rank = int_params[4];
+    std::vector<int32_t> z(numbers, numbers + n);
+    auto out = std::make_unique<Fd3>();
+    out->n = n;
+    if (device < 0) {
+      out->host = std::make_unique<turbomace::HostFourierD3Context>(std::move(z), o);
+    } else {
+#ifdef TURBOMACE_FOURIER_D3_CUDA
+      out->cuda = std::make_unique<turbomace::CudaFourierD3Context>(std::move(z), o, device);
+      out->device = device;
+#else
+      throw std::invalid_argument("this libturbomace_lammps has no CUDA FourierD3");
+#endif
+    }
+    return out.release();
+#else
+    (void)numbers, (void)n, (void)real_params, (void)int_params, (void)device;
+    throw std::invalid_argument("libturbomace_lammps was built without dispersion (TURBOMACE_DISPERSION=OFF)");
+#endif
+  } catch (const std::exception& ex) {
+    set_err(err, errlen, ex.what());
+    return nullptr;
+  }
+}
+
+void tm_fd3_destroy(void* p) {
+  auto* f = static_cast<Fd3*>(p);
+  if (!f) return;
+#if defined(TURBOMACE_LAMMPS_FD3) && defined(TURBOMACE_FOURIER_D3_CUDA)
+  if (f->d_buf) {
+    cudaSetDevice(f->device);
+    cudaFree(f->d_buf);
+  }
+#endif
+  delete f;
+}
+
+int tm_fd3_compute(void* p, const double* x, const double* cell, double* energy, double* forces, double* virial,
+                   double* node_energy, char* err, int errlen) {
+  try {
+    auto& f = *static_cast<Fd3*>(p);
+    if ((f.n > 0 && !x) || !cell || !energy || (f.n > 0 && !forces) || !virial)
+      throw std::invalid_argument("fd3_compute needs x, cell, energy, forces and virial");
+    static const bool periodic[3] = {true, true, true};
+#ifdef TURBOMACE_LAMMPS_FD3
+    if (f.host) {
+      f.host->compute(x, cell, periodic, energy, forces, virial, node_energy, false);
+      return 0;
+    }
+#ifdef TURBOMACE_FOURIER_D3_CUDA
+    const int64_t n = f.n, need = 3 * n + 1 + 3 * n + 9 + n;
+    auto ok = [](cudaError_t e, const char* what) {
+      if (e != cudaSuccess) throw std::runtime_error(std::string("fd3_compute: ") + what + ": " + cudaGetErrorString(e));
+    };
+    ok(cudaSetDevice(f.device), "cudaSetDevice");
+    if (need > f.capacity) {
+      if (f.d_buf) cudaFree(f.d_buf);
+      f.d_buf = nullptr;
+      ok(cudaMalloc(&f.d_buf, size_t(need) * sizeof(double)), "cudaMalloc");
+      f.capacity = need;
+    }
+    double* dx = f.d_buf;
+    double* de = dx + 3 * n;
+    double* df = de + 1;
+    double* dw = df + 3 * n;
+    double* dn = dw + 9;
+    if (n) ok(cudaMemcpy(dx, x, size_t(3 * n) * sizeof(double), cudaMemcpyHostToDevice), "copy");
+    f.cuda->compute_ptr(reinterpret_cast<uintptr_t>(dx), cell, periodic, reinterpret_cast<uintptr_t>(de),
+                        reinterpret_cast<uintptr_t>(df), reinterpret_cast<uintptr_t>(dw),
+                        node_energy ? reinterpret_cast<uintptr_t>(dn) : 0, 0, false);
+    ok(cudaMemcpy(energy, de, sizeof(double), cudaMemcpyDeviceToHost), "copy");
+    if (n) ok(cudaMemcpy(forces, df, size_t(3 * n) * sizeof(double), cudaMemcpyDeviceToHost), "copy");
+    ok(cudaMemcpy(virial, dw, 9 * sizeof(double), cudaMemcpyDeviceToHost), "copy");
+    if (node_energy && n) ok(cudaMemcpy(node_energy, dn, size_t(n) * sizeof(double), cudaMemcpyDeviceToHost), "copy");
+    return 0;
+#endif
+#endif
+    (void)x, (void)cell, (void)energy, (void)forces, (void)virial, (void)node_energy;
+    throw std::invalid_argument("fd3_compute: no FourierD3 context");
+  } catch (const std::exception& ex) {
+    set_err(err, errlen, ex.what());
+    return 1;
+  }
+}
+
 const tm_lammps_api kApi = {TM_LAMMPS_API_VERSION, tm_load, tm_destroy, tm_info, tm_compute, tm_cuda_devices,
-                         tm_set_option, tm_metal_devices, tm_set_polar, tm_load_head, tm_set_field};
+                         tm_set_option, tm_metal_devices, tm_set_polar, tm_load_head, tm_set_field,
+                         tm_fd3_create, tm_fd3_destroy, tm_fd3_compute};
 
 }  // namespace
 

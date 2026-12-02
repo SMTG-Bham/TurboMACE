@@ -49,7 +49,18 @@ def checkpoint(tmp_path_factory):
         from metatrain.cli.train import train_model
         from omegaconf import OmegaConf
         from turbomace._testing import make_model
+        import metatrain.experimental.mace.trainer as mace_trainer
         multiprocessing.cpu_count = lambda: 1
+        # metatrain 2026.4.1 builds mace-torch's optimizer options without two fields that
+        # mace-torch 0.3.15 and later read; fill in mace-torch's defaults (no freezing, unit
+        # learning-rate factors). Training only: the exported models are unaffected.
+        params_options = mace_trainer.get_params_options
+        def params_options_with_defaults(args, model):
+            for name, default in (("lr_params_factors", "{}"), ("freeze", None)):
+                if not hasattr(args, name):
+                    setattr(args, name, default)
+            return params_options(args, model)
+        mace_trainer.get_params_options = params_options_with_defaults
         train_model(OmegaConf.load("options.yaml"), output="model.pt")
         options = OmegaConf.load("options.yaml")
         options.architecture.model.pair_repulsion = True
@@ -99,38 +110,131 @@ def test_eager_file_with_broken_metatomic(tmp_path, monkeypatch):
         export_model_file(path)
 
 
+def _dense_cell(formula):
+    """Twice ``formula`` in a triclinic cell close to the 3 Å cutoff: many periodic images and short bonds."""
+    rng = np.random.default_rng(548)
+    cell = np.array([[3.4, 0, 0], [0.6, 3.1, 0], [-0.4, 0.5, 3.3]])
+    positions = []
+    while len(positions) < 2 * len(formula):
+        trial = rng.uniform(0, 1, 3) @ cell
+        atoms = Atoms(positions=[*positions, trial], cell=cell, pbc=True)
+        if len(positions) == 0 or atoms.get_distances(len(positions), range(len(positions)), mic=True).min() > 0.5:
+            positions.append(trial)
+    return Atoms(2 * formula, positions=positions, cell=cell, pbc=True)
+
+
+@pytest.mark.parametrize("source", ["ckpt", "pt"])
 @pytest.mark.parametrize("stem, formula", [("model", "HOO"), ("zbl", "HOO"), ("pretrained", "HCO")])
-def test_checkpoint_matches_metatomic(checkpoint, stem, formula):
+def test_checkpoint_matches_metatomic(checkpoint, stem, formula, source):
     from mace.tools.torch_tools import default_dtype
     from metatomic_ase import MetatomicCalculator
     from turbomace import load
     from turbomace.ase import TurboMACECalculator
 
-    output = checkpoint / f"{stem}.tmace"
-    main([str(checkpoint / f"{stem}.ckpt"), "-o", str(output)])
+    # The training checkpoint and the standalone scripted archive (#548) both convert.
+    output = checkpoint / f"{stem}-{source}.tmace"
+    main([str(checkpoint / f"{stem}.{source}"), "-o", str(output)])
     reference = MetatomicCalculator(checkpoint / f"{stem}.pt")
     candidate = TurboMACECalculator(load(output, radial="exact", head="energy"))
     # Held-out stoichiometry, including a pretrained element absent from the fitting
     # set, checks element baselines. A short H–O bond activates ZBL in both the scratch
     # and inherited backbones. A second neighbour interacts across a periodic boundary.
-    atoms = Atoms(formula, positions=[[0.2, 1, 1], [2.9, 1.2, 1.4], [0.76, 1.08, 1.05]],
-                  cell=[4, 5, 6], pbc=True)
-    atoms.calc = reference
-    # The public ZBL module multiplies integer atomic numbers by a Python float,
-    # which uses the default torch dtype even for an fp64 metatomic model.
-    with default_dtype("float64"):
-        expected = (atoms.get_potential_energy(), atoms.get_forces(), atoms.get_stress())
-    atoms.calc = candidate
-    assert atoms.get_potential_energy() == pytest.approx(expected[0], rel=0, abs=1e-10 * len(atoms))
-    np.testing.assert_allclose(atoms.get_forces(), expected[1], rtol=0, atol=1e-9)
-    np.testing.assert_allclose(atoms.get_stress(), expected[2], rtol=0, atol=1e-10)
+    # The dense triclinic cell adds many periodic images and further short bonds.
+    cells = [Atoms(formula, positions=[[0.2, 1, 1], [2.9, 1.2, 1.4], [0.76, 1.08, 1.05]],
+                   cell=[4, 5, 6], pbc=True), _dense_cell(formula)]
+    for atoms in cells:
+        atoms.calc = reference
+        # The public ZBL module multiplies integer atomic numbers by a Python float,
+        # which uses the default torch dtype even for an fp64 metatomic model.
+        with default_dtype("float64"):
+            expected = (atoms.get_potential_energy(), atoms.get_forces(), atoms.get_stress())
+        atoms.calc = candidate
+        actual = (atoms.get_potential_energy(), atoms.get_forces(), atoms.get_stress())
+        print(f"#548 {stem}.{source} {len(atoms)} atoms: |dE| {abs(actual[0] - expected[0]):.3g} eV, "
+              f"max |dF| {np.abs(actual[1] - expected[1]).max():.3g} eV/A, "
+              f"max |dS| {np.abs(actual[2] - expected[2]).max():.3g} eV/A^3")
+        assert actual[0] == pytest.approx(expected[0], rel=0, abs=1e-10 * len(atoms))
+        np.testing.assert_allclose(actual[1], expected[1], rtol=0, atol=1e-9)
+        np.testing.assert_allclose(actual[2], expected[2], rtol=0, atol=1e-10)
 
 
-def test_unsupported_archive_and_head(checkpoint):
-    with pytest.raises(UnsupportedModelError, match="original metatrain .ckpt"):
+@pytest.mark.parametrize("stem", ["model", "zbl", "pretrained"])
+def test_archive_program_matches_checkpoint(checkpoint, stem):
+    # The archive's rebuilt backbone and scripted calibration give the checkpoint's program.
+    archive, original = export_model_file(checkpoint / f"{stem}.pt"), export_model_file(checkpoint / f"{stem}.ckpt")
+    assert archive.meta == original.meta
+    assert [(op.op, op.inputs, op.output, op.attrs, op.params) for op in archive.ops] == \
+        [(op.op, op.inputs, op.output, op.attrs, op.params) for op in original.ops]
+    assert archive.tensors.keys() == original.tensors.keys()
+    for name, values in original.tensors.items():
+        np.testing.assert_array_equal(archive.tensors[name], values, err_msg=name)
+
+
+def test_archive_reconstruction_is_checked(checkpoint, monkeypatch):
+    import functools
+
+    from mace import modules
+
+    build = modules.MACE.__init__
+
+    @functools.wraps(build)
+    def misread(self, *args, **kwargs):
+        # A setting that changes no archived tensor shape, so only the numerical check sees it.
+        kwargs["avg_num_neighbors"] *= 1.01
+        build(self, *args, **kwargs)
+
+    monkeypatch.setattr(modules.MACE, "__init__", misread)
+    with pytest.raises(UnsupportedModelError, match="rebuilt from the metatomic archive differs in node_feats"):
         export_model_file(checkpoint / "model.pt")
-    with pytest.raises(UnsupportedModelError, match="magnetic"):
-        export_model_file(checkpoint / "model.ckpt", head="magnetic")
+
+
+def test_unsupported_archive_components(checkpoint):
+    from types import SimpleNamespace
+
+    import torch
+    from metatomic.torch import load_atomistic_model
+    from turbomace.export.checkpoint import _export_metatomic
+
+    archive = load_atomistic_model(checkpoint / "model.pt")
+    scripted = archive.module
+    energy_head = dict(scripted.heads.named_children())["energy"]
+    composition = dict(scripted.additive_models.named_children())["0"]
+
+    def proxy(heads=None, additive_models=None, modules=()):
+        # The archive's scripted children, regrouped as an archive with other components would hold them.
+        module = SimpleNamespace(original_name="MetaMACE", layouts=scripted.layouts, scaler=scripted.scaler,
+                                 mace_model=scripted.mace_model, mace_head_index=scripted.mace_head_index,
+                                 heads=heads or torch.nn.ModuleDict({"energy": energy_head}),
+                                 additive_models=additive_models or torch.nn.ModuleList([composition]))
+        return SimpleNamespace(module=module, capabilities=archive.capabilities, modules=lambda: list(modules))
+
+    _export_metatomic(proxy())  # the regrouped archive itself converts
+    # named_children() lists a module once, so the extra head must be another scripted module.
+    with pytest.raises(UnsupportedModelError, match="polarization"):
+        _export_metatomic(proxy(heads=torch.nn.ModuleDict({"energy": energy_head, "polarization": composition})))
+    with pytest.raises(UnsupportedModelError, match="additive model 'Scaler'"):
+        _export_metatomic(proxy(additive_models=torch.nn.ModuleList([composition, scripted.scaler])))
+    with pytest.raises(UnsupportedModelError, match="charge"):
+        _export_metatomic(proxy(modules=[SimpleNamespace(requested_inputs=lambda: {"charge": None})]))
+
+
+def test_unsupported_archive_and_head(checkpoint, tmp_path):
+    from metatrain.utils.io import load_model
+
+    for name in ("model.pt", "model.ckpt"):
+        with pytest.raises(UnsupportedModelError, match="magnetic"):
+            export_model_file(checkpoint / name, head="magnetic")
+    # A metatomic archive of another metatrain model, here the fitted composition baseline alone.
+    model = load_model(checkpoint / "model.ckpt").eval()
+    model.additive_models[0].export().save(str(tmp_path / "composition.pt"))
+    with pytest.raises(UnsupportedModelError, match="unsupported metatomic model 'CompositionModel'"):
+        export_model_file(tmp_path / "composition.pt")
+    # An archive is checked from its own capabilities, here a model trained in nanometres.
+    model = load_model(checkpoint / "model.ckpt").eval()
+    model.dataset_info.length_unit = "nm"
+    model.export().save(str(tmp_path / "nm.pt"))
+    with pytest.raises(UnsupportedModelError, match="'nm'"):
+        export_model_file(tmp_path / "nm.pt")
 
 
 def test_unsupported_model_components(checkpoint):

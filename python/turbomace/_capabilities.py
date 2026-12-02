@@ -80,12 +80,14 @@ FEATURES = (
                  _src(_M, "MACEField models (#545) run on the CPU only so far"))
            for b in ("cuda", "hip", "metal")})),
     dict(id="maceles", group="model", label="MACELES models (latent Ewald long-range energy, monopole charges)", cells=dict(
-        cpu=_c("partial", "exported, and evaluated on the reference executor only (`turbomace.reference.compute_atoms`: "
-                          "energy, forces, stress, latent charges; float64, much slower than the engines); `load` raises "
-                          "`NotImplementedError` (#544)"),
-        **{b: _c("no", "no native latent Ewald op yet: `load` raises `NotImplementedError` (#544)",
-                 _src(_M, "MACELES programs run on the reference executor only"))
-           for b in ("cuda", "hip", "metal")})),
+        cpu=_c("yes", "native `lr_les` op (direct k-sum, erf pair sum for open structures): `compute`, the ASE calculator "
+                      "(`charges`), MD, relaxation, torch-sim, path-integral MD, committees and LAMMPS (CUDA on any "
+                      "number of ranks in a periodic box; the CPU and open boxes on one rank; not `turbomace/kk`); "
+                      "slabs raise; domains not yet (#544)"),
+        cuda=_c("yes", "as on the CPU (#544)"),
+        **{b: _c("no", "`NotImplementedError` at load: the latent Ewald op has no kernels on this backend yet (#544)",
+                 _src(_M, "MACELES models (#544) run on the CPU and CUDA engines so far"))
+           for b in ("hip", "metal")})),
     dict(id="sum_model", group="model", label="Sum of independent potentials (compute, MD, relaxation)", cells=dict(
         cpu=_c("yes"), cuda=_c("yes", "single device"),
         hip=_c("no", "CPU and CUDA only", _src("python/turbomace/composition.py", "SumModel supports CPU and CUDA")),
@@ -99,6 +101,11 @@ FEATURES = (
         hip=_c("partial", "host fp64 correction on host-array and CPU-tensor calls; resident tensors raise",
                _src("python/turbomace/_hip_torch.py", "HIP resident dispersion is not implemented")),
         metal=_c("yes", "host fp64 correction, also for `mps` tensors"))),
+    dict(id="fourier_d3", group="model", label="FourierD3 (reciprocal-space D3(BJ), opt-in, fully periodic)", cells=dict(
+        cpu=_c("yes", "native host fp64"), cuda=_c("yes", "native, cuFFT"),
+        hip=_c("no", "CPU, CUDA and Metal (host) models",
+               _src("python/turbomace/fourier_d3.py", "native FourierD3 runs on CPU, CUDA and Metal (host) models")),
+        metal=_c("yes", "host fp64 correction"))),
     dict(id="export_limits", group="model",
          label="Models outside the exporter's set: harmonics above l = 6, classes other than MACE, ScaleShiftMACE, MACELES, "
                "PolarMACE and MACEField, polar multipoles above l = 1, splined GTO integrals", cells={
@@ -229,14 +236,17 @@ FEATURES = (
                                                     "the HIP backend does not support TorchSimModel yet")),
         metal=_c("yes", "`mps` tensors in fp32; the neighbour list is built on the host"))),
     dict(id="lammps", group="frontends", label="LAMMPS `pair_style turbomace`", cells=dict(
-        cpu=_c("yes", "polar models on one rank, with `charge`, `spin` and `efield` keywords (#554)"),
+        cpu=_c("yes", "polar models on one rank, with `charge`, `spin` and `efield` keywords (#554); MACELES models on "
+                      "one rank (#544)"),
         cuda=_c("yes", "also KOKKOS; polar models with `pair_style turbomace` with `charge`, `spin` and `efield` "
                        "keywords: fully periodic boxes on any number of ranks (#429), open and slab boxes on one "
-                       "rank (#554)"),
+                       "rank (#554); MACELES models in periodic boxes on any number of ranks, open boxes on one "
+                       "rank, not with KOKKOS (#544)"),
         hip=_c("no", "`device` takes cuda, metal, cpu or auto",
                _src("lammps/pair_turbomace.cpp", "device must be cuda, metal, cpu or auto")),
         metal=_c("partial", "fp32; any number of MPI ranks, the layer features exchanged through host memory (#513); "
-                         "polar models as on the CPU (#554; not run on a Mac in the tests)"))),
+                         "polar models as on the CPU (#554; tested on an M1 Max in periodic, slab and open boxes, "
+                         "with and without a field); MACELES models raise at load (#544)"))),
     dict(id="lammps_inputs", group="frontends",
          label="LAMMPS with per-atom virials, dispersion or per-atom input features", cells=dict(
              cpu=_c("partial", "per-atom virials (`compute stress/atom`) work; per-atom input features raise (fix a "

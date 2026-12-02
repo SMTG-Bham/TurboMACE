@@ -102,6 +102,17 @@ default) and atom IDs. The neighbour skin (`neighbor 1.0 bin`) is added to the m
 | `charge` | number | `0` | Polar models: the total charge of the whole structure (e) |
 | `spin` | number | `1` | Polar models: its spin multiplicity |
 | `efield` | three numbers | `0 0 0` | Polar and MACEField models: the external electric field `EX EY EZ` (V/Angstrom), as `compute` takes it |
+| `fourier_d3` | `S6 S8 A1 A2` | off | Opt-in FourierD3 (#551): adds the reciprocal-space D3(BJ) of the whole box (atomic units, `A2` in bohr; PBE is `1.0 0.7875 0.4289 4.4407`). Boxes periodic in all three directions only; not with `turbomace/kk` |
+| `fd3_mesh` | `N` or `N0 N1 N2` | by atom count | FourierD3 mesh (16, 32, 64, 128 for up to 200, 2000, 20000 and more atoms) |
+| `fd3_spacing` | Angstrom | none | FourierD3 mesh from the box vectors' lengths instead (exclusive with `fd3_mesh`) |
+| `fd3_cn_cutoff` | Angstrom | `6` | FourierD3 coordination cutoff |
+| `fd3_order` | even integer, 4-12 | `6` | FourierD3 B-spline order |
+
+With `fourier_d3`, rank 0 gathers every atom of the mapped types (in atom-ID order), evaluates FourierD3 on its own
+device (its GPU, or the host with OpenMP threads) and scatters the forces back; its energy and virial count once.
+The same native kernels serve `load(..., dispersion=FourierD3(...))` in Python ({doc}`dispersion`). Per-atom energies
+are available (`compute pe/atom`), per-atom virials are not. A CUDA rank copies the positions to the GPU and the
+forces back every step.
 
 Each rank uses GPU number `local rank % visible GPUs`; set `TM_LAMMPS_DEVICE` to choose a GPU
 explicitly. On the CPU, each rank runs `OMP_NUM_THREADS` OpenMP threads, and few ranks with many
@@ -193,6 +204,22 @@ that says so). `charge` and `spin` are refused (the model has no use for them), 
 pair_style turbomace batio3-field.tmace precision fp64 device cpu efield 0 0 0.1
 ```
 
+### MACELES models
+
+A MACELES model ({doc}`maceles`, #544) runs with `pair_style turbomace` on CUDA and on the CPU, with no extra
+keyword: the box is read from LAMMPS every step, so NPT works. The latent Ewald term takes the routes of the polar
+models. In a periodic box (`p p p`) on CUDA, each rank sums the structure factors of its own atoms and MPI adds them
+up over the ranks, so any number of ranks runs it. An open box (`f f f`) runs on one rank (the pair sum needs every
+atom), and so does the CPU engine, with the ghost atoms folded onto their owners. Refused, each with an error that
+names it: slabs and other boxes periodic along some axes only (as in `compute`), the `charge`, `spin` and `efield`
+keywords (the model has no such inputs), the KOKKOS style, the Metal engine (the op has no Metal path yet) and per-atom
+virials (the k-space strain terms belong to no atom). The opt-in particle mesh (`TM_LES_MESH`, {doc}`maceles`) runs
+with the CPU engine; on CUDA, LAMMPS always runs the op on a domain decomposition, which the mesh path refuses.
+
+```
+pair_style turbomace maceles.tmace precision fp64
+```
+
 ## macOS and Metal
 
 On a Mac, `device metal` (or `auto`, the default) runs the model on the Apple GPU with the same
@@ -261,6 +288,12 @@ reports CUDA support. conda-forge's OpenMPI (checked with 5.0.11 and UCX 1.22) n
   sums in GPU memory) crashes in `MPI_Allreduce`.
 
 The gain is a few percent on two GPUs in one node and grows with the number of ranks.
+
+Across nodes, with the exchanges through host memory (BlueBEAR's OpenMPI is not CUDA-aware), two
+A100-SXM4-80GB nodes, one rank and one GPU each, ran SrTiO3 on MACE-OMAT-0 medium in fp32 1.93 times as fast as
+one GPU at 552,960 atoms (96.5%) and 1.77 times at 87,880 (88.5%), and twice the atoms on twice the GPUs (276,480
+per GPU) at 94% of one GPU's rate (#513, job 63477994; tables in `bench/baselines/lammps-cpu-513-2026-11/` in the
+data store). The smaller the share of each GPU, the more the ghost atoms and the per-layer exchanges cost.
 
 ## KOKKOS
 

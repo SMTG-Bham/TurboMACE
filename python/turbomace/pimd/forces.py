@@ -128,6 +128,9 @@ class BeadForces:
         self.walker_pbc = torch.as_tensor(state.pbc, device=dev)
         self.sys_rows = np.concatenate([[0], np.cumsum(np.tile(state.counts(), P))])
         self.polar = bool(getattr(tm, "is_polar", False))
+        # MACELES (#544): every bead system's cell and periodic flags reach the latent Ewald op (charge, spin and
+        # field are not inputs of the model)
+        self.les = bool(getattr(tm, "is_les", False))
         self.system_inputs = {}
         if self.polar:
             from ..polar import check_inputs
@@ -317,7 +320,7 @@ class BeadForces:
         n = s1 - s0
         edges, kw = graph_inputs(self.tm, p["graph"], p["species"], p["system32"], p["cells"], n,
                                  own=len(self.parts) == 1)
-        if self.polar or getattr(self.tm, "dispersion", None) is not None:
+        if self.polar or self.les or getattr(self.tm, "dispersion", None) is not None:
             kw.update(cells=p["cells"], pbc=p["pbc"])
             kw.update({k: v[s0:s1] for k, v in self.system_inputs.items()})
         if self.features:

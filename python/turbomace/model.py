@@ -388,6 +388,7 @@ class TurboMACE:
 
     is_metal = False  # set per instance; a class default keeps partially built test doubles valid
     is_polar = False  # long-range electrostatics (PolarMACE); set per instance
+    is_les = False  # latent Ewald summation (MACELES, #544); set per instance
     is_field = False  # a MACEField model (#545): reads the system's external field; set per instance
     takes_system_inputs = False  # is_polar or is_field: the engine reads per-system inputs (cells, charge, spin, field)
     is_hip = False
@@ -421,9 +422,12 @@ class TurboMACE:
                           "(choose one with load(..., head=...), #549)", TurboMACEWarning, stacklevel=3)
         if dispersion is not None:
             from .dispersion import Dispersion
-            if not isinstance(dispersion, Dispersion):
-                raise TypeError("dispersion must be a turbomace.Dispersion configuration or None")
-            if self.is_cuda and not getattr(_core, "has_dispersion", False):
+            if getattr(dispersion, "model", None) == "fourier_d3":  # opt-in native turbomace.FourierD3 (#551)
+                dispersion._check_native(self.device)
+            elif not isinstance(dispersion, Dispersion):
+                raise TypeError("dispersion must be a turbomace.Dispersion or turbomace.FourierD3 configuration "
+                                "or None")
+            elif self.is_cuda and not getattr(_core, "has_dispersion", False):
                 raise RuntimeError("turbomace was built without CUDA dispersion support")
             if not self.is_cuda and not getattr(_core, "has_host_dispersion", False):
                 raise RuntimeError("turbomace was built without dispersion support (TURBOMACE_DISPERSION=OFF)")
@@ -485,14 +489,18 @@ class TurboMACE:
         self.spline_mem_budget = int(spline_mem_budget)
         self.is_polar = is_polar(program)
         self.is_field = "field" in program.meta
-        self.takes_system_inputs = self.is_polar or self.is_field
+        les_ops = [op for op in program.ops if op.op == "lr_les"]
+        # MACELES (#544): the latent Ewald op reads each system's cell and periodic flags, as the polar ops do
+        self.is_les = bool(les_ops)
+        self.takes_system_inputs = self.is_polar or self.is_field or self.is_les
         if self.is_field and (self.is_cuda or self.is_hip or self.is_metal):
             raise NotImplementedError("MACEField models (#545) run on the CPU only so far: their field blocks have no "
                                       f"{self.device} kernels yet")
-        if any(op.op == "lr_les" for op in program.ops):
-            raise NotImplementedError(
-                "MACELES programs run on the reference executor only (turbomace.reference.compute_atoms; CPU, "
-                "float64, slow): the native engines have no latent Ewald op yet (#544)")
+        if self.is_les and (self.is_hip or self.is_metal):
+            raise NotImplementedError(f"MACELES models (#544) run on the CPU and CUDA engines so far: the latent Ewald "
+                                      f"op has no {self.device} kernels yet")
+        if len(les_ops) > 1:
+            raise NotImplementedError("a program with more than one lr_les op is not supported")
         self.engine, self.value_ids = lower(program, engine_cls=engine_cls,
                                             spline=(radial == "spline"), spline_tol=spline_tol,
                                             spline_mem_budget=self.spline_mem_budget)
@@ -523,6 +531,13 @@ class TurboMACE:
             if self._spin_id is not None:
                 self.engine.add_output(self._spin_id)
                 self._spin_width = int(self.engine.value_width(self._spin_id))
+        # MACELES: the latent charges and the per-atom long-range energies are read back after every call (#544)
+        self._les_q_id = self._les_e_id = None
+        if self.is_les:
+            self._les_q_id = self.value_ids[les_ops[0].inputs[0]]
+            self._les_e_id = self.value_ids[les_ops[0].output]
+            self.engine.add_output(self._les_q_id)
+            self.engine.add_output(self._les_e_id)
         # joint embedding with per-system features only: the engine gathers one row per system to the atoms, and
         # the last rows are reused while the features do not change (#23; TM_EMB_SYSTEM=0: per-atom rows, A/B)
         from .embedding import per_system
@@ -1309,7 +1324,14 @@ class TurboMACE:
                 if self.dispersion is not None:
                     contexts, host_cells, host_pbc = self._dispersion_state.prepare(
                         species, system, S, int(version), cells, pbc, atomic_numbers, total_charges)
-                    self.engine.compute_dispersion_ptr(*args, contexts, host_cells, host_pbc)
+                    if self.dispersion.model == "fourier_d3":  # the engine, then each system on the same stream
+                        self.engine.compute_ptr(*args)
+                        for s, context in enumerate(contexts):
+                            context.compute_ptr(ptr(positions), host_cells[s], [bool(v) for v in host_pbc[s]],
+                                                ptr(energy) + 8 * s, ptr(F), 0 if W is None else ptr(W) + 72 * s,
+                                                ptr(NE), 0, stream, True)
+                    else:
+                        self.engine.compute_dispersion_ptr(*args, contexts, host_cells, host_pbc)
                 else:
                     self.engine.compute_ptr(*args)
             except RuntimeError as exc:
@@ -1354,6 +1376,38 @@ class TurboMACE:
             out.update(self._polar_outputs_torch(positions, system, N, S))
         elif self.is_field and (forces or virial):  # the dipole -dE/dfield (#545)
             out["dipole"] = torch.from_numpy(self._field_dipole(S))
+        if self.is_les:
+            out.update(self._les_outputs_torch(system, N, S, node_energy))
+        return out
+
+    def _les_outputs(self, system, N, S, node_energy):
+        """CPU engines, MACELES (#544): ``latent_charges`` ``(N,)``, ``les_energy`` ``(S,)`` and, with ``node_energy``,
+        ``les_node_energy`` ``(N,)`` of the last call (NumPy, user atom order)."""
+        q, e = np.empty((N, 1)), np.empty((N, 1))
+        self.engine.node_output(self._les_q_id, q, [0])
+        self.engine.node_output(self._les_e_id, e, [0])
+        out = {"latent_charges": q[:, 0], "les_energy": _system_sums(e, np.asarray(system), S)[:, 0]}
+        if node_energy:
+            out["les_node_energy"] = e[:, 0]
+        return out
+
+    def _les_outputs_torch(self, system, N, S, node_energy):
+        """MACELES (#544): :meth:`_les_outputs` as float64 torch tensors on the model's device."""
+        import torch
+
+        if not self.is_cuda:
+            return {k: torch.from_numpy(v) for k, v in self._les_outputs(system.cpu().numpy(), N, S,
+                                                                         node_energy).items()}
+        dev = torch.device(self.device)
+        f64 = dict(dtype=torch.float64, device=dev)
+        stream = torch.cuda.current_stream(dev).cuda_stream
+        q, e, E =torch.empty(N, **f64), torch.empty(N, **f64), torch.empty((S, 1), **f64)
+        self.engine.node_output_ptr(self._les_q_id, q.data_ptr(), stream, [0])
+        self.engine.node_output_ptr(self._les_e_id, e.data_ptr(), stream, [0])
+        self.engine.system_sums_ptr(e.data_ptr(), 1, E.data_ptr(), stream)  # deterministic, unlike index_add_
+        out = {"latent_charges": q, "les_energy": E[:, 0]}
+        if node_energy:
+            out["les_node_energy"] = e
         return out
 
     def _field_dipole(self, S):
@@ -1424,6 +1478,9 @@ class TurboMACE:
         if self.is_polar:  # the engines' own refusal, raised before any state is set
             raise ValueError("per-atom virials are not available for polar models: the long-range strain terms "
                              "belong to no atom")
+        if self.is_les:
+            raise ValueError("per-atom virials are not available for MACELES models: the latent Ewald strain terms "
+                             "belong to no atom (#544)")
         if self.dispersion is not None:
             raise ValueError("per-atom virials are not available with a dispersion correction: the D3/D4 code "
                              "returns no per-atom virials, so the atoms would not sum to the virial")
@@ -1531,7 +1588,7 @@ class TurboMACE:
             import torch
 
             dev = torch.device(self.device)
-            if (_cuda_io.enabled() and self.dispersion is None and not node_energy and not self.is_polar
+            if (_cuda_io.enabled() and self.dispersion is None and not node_energy and not self.takes_system_inputs
                     and not atom_virial):
                 # packed transfers: one host-to-device copy of every input, one device-to-host copy of the outputs
                 io = self._io()
@@ -1604,6 +1661,8 @@ class TurboMACE:
                        **self._spin_outputs(N))
         elif self.is_field and (forces or virial):  # the dipole -dE/dfield (#545)
             out["dipole"] = self._field_dipole(S)
+        if self.is_les:
+            out.update(self._les_outputs(g.system, N, S, node_energy))
         return out
 
     def _io(self):
@@ -1626,8 +1685,8 @@ class TurboMACE:
         import torch
 
         N, E, ver = len(atoms), len(ref["i32"]), int(ref["version"])
-        if (not _cuda_io.enabled() or E == 0 or ver < 0 or self.dispersion is not None or node_energy or self.is_polar
-                or N > _PACKED_IO_MAX_ATOMS):
+        if (not _cuda_io.enabled() or E == 0 or ver < 0 or self.dispersion is not None or node_energy
+                or self.takes_system_inputs or N > _PACKED_IO_MAX_ATOMS):
             return None
         io = self._io()
         td = getattr(self, "_topo_dev", None)
@@ -1907,14 +1966,15 @@ class TurboMACE:
         result = {key: np.concatenate([part[key] for part in parts]) for key in parts[0]}
         if order is not None and any(index != position for position, index in enumerate(order)):
             inverse = np.argsort(order)
-            for key in ("energy", "stress", "dipole"):  # per system (dipole: polar models)
+            for key in ("energy", "stress", "dipole", "les_energy"):  # per system (dipole: polar; les_energy: #544)
                 if key in result:
                     result[key] = result[key][inverse]
             # Per-atom arrays need variable-length row slices, not the inverse
             # system permutation. Empty structures own an empty slice.
             offsets = np.zeros(len(original_atoms) + 1, dtype=np.int64)
             np.cumsum([len(atoms) for atoms in original_atoms], out=offsets[1:])
-            for key in ("forces", "node_energy", "charges", "dipoles", "spins", "spin_charge_density"):  # per atom
+            for key in ("forces", "node_energy", "charges", "dipoles", "spins", "spin_charge_density",  # per atom
+                        "latent_charges", "les_node_energy"):
                 if key not in result:
                     continue
                 grouped, restored, cursor = result[key], np.empty_like(result[key]), 0
@@ -2126,11 +2186,12 @@ class TurboMACE:
                 if vol:
                     st[s] = res["dE_dstrain"][s] / vol
             out["stress"] = st
-        for k in ("charges", "dipoles", "dipole", "spins", "spin_charge_density", "atom_virial"):  # polar; #477
+        for k in ("charges", "dipoles", "dipole", "spins", "spin_charge_density", "atom_virial",  # polar; #477
+                  "latent_charges", "les_energy", "les_node_energy"):  # MACELES (#544)
             if k in res:
                 out[k] = res[k]
         if single:
-            out = {k: (v[0] if k in ("energy", "stress", "dipole") else v) for k, v in out.items()}
+            out = {k: (v[0] if k in ("energy", "stress", "dipole", "les_energy") else v) for k, v in out.items()}
         return out
 
 

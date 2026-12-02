@@ -29,7 +29,7 @@
 extern "C" {
 #endif
 
-#define TM_LAMMPS_API_VERSION 11
+#define TM_LAMMPS_API_VERSION 13
 
 /* compute() flags */
 #define TM_DEVICE_INPUTS 1   /* x, species, sender, receiver are device pointers (else host) */
@@ -67,6 +67,8 @@ typedef struct tm_model_info {
   int on_metal;                /* loaded on the Metal GPU (v6): host arrays only (flags 0), one MPI rank */
   int long_range;              /* a polar (long-range electrostatic) model (v8): needs set_polar */
   int field_model;             /* a MACEField model (v11): takes the external field through set_field; CPU only */
+  int les;                     /* a MACELES model (v13, #544): long_range is set too, and set_polar takes its box (cell,
+                                  pbc); charge, spin and field are not inputs of the model and must be 0, 1, 0 */
 } tm_model_info;
 
 typedef struct tm_lammps_api {
@@ -120,6 +122,19 @@ typedef struct tm_lammps_api {
      next compute calls; zero until it is set. The model is node-local (no long-range sums), so any number of ranks
      runs it with the ordinary halo. Returns 0, or nonzero with a message in err. */
   int (*set_field)(void* state, const double* field, char* err, int errlen);
+  /* FourierD3 (v12, #551): the opt-in reciprocal-space D3(BJ) of a whole fully periodic structure, independent of the
+     model. fd3_create makes a context for the atomic numbers of the n atoms (in the order compute will pass them):
+     real_params [7] = s6, s8, a1, a2 (atomic units, a2 in bohr), cn_cutoff (Angstrom), mesh_spacing (Angstrom, 0:
+     none), rank_tol; int_params [5] = mesh0, mesh1, mesh2 (all 0: from the spacing or by atom count), order,
+     max_rank; device: a CUDA device index, or < 0 for the host (OpenMP). Returns NULL with a message in err (also
+     when the library was built without dispersion). fd3_compute: host arrays x[n*3] and cell[9] (rows are the box
+     vectors, Angstrom); writes energy[1] (eV), forces[n*3] (eV/Angstrom), virial[9] (dE/dstrain, eV, symmetrised)
+     and node_energy[n] (eV; may be NULL). Returns 0, or nonzero with a message in err. */
+  void* (*fd3_create)(const int32_t* numbers, int64_t n, const double* real_params, const int32_t* int_params,
+                      int device, char* err, int errlen);
+  void (*fd3_destroy)(void* fd3);
+  int (*fd3_compute)(void* fd3, const double* x, const double* cell, double* energy, double* forces, double* virial,
+                     double* node_energy, char* err, int errlen);
 } tm_lammps_api;
 
 const tm_lammps_api* turbomace_lammps_api(void);
