@@ -236,6 +236,25 @@ void bind_cuda_engine(nb::module_& m, const char* name) {
           nb::arg("n_systems"), nb::arg("cells"), nb::arg("pbc"), nb::arg("total_charge"), nb::arg("total_spin"),
           nb::arg("external_field"))
       .def("set_sh_frame", &Engine::set_sh_frame, nb::arg("yzx"))
+      .def(
+          "set_alchemical_weights",
+          [](Engine& e, F64 node_w, F64 edge_w) {
+            // alchemical weights (#546): host node_w [N] and edge_w [E] in the caller's order; two empty arrays clear
+            if (node_w.ndim() != 1 || edge_w.ndim() != 1)
+              throw nb::value_error("node_w and edge_w must be one-dimensional");
+            e.set_alchemical_weights(node_w.data(), int64_t(node_w.size()), edge_w.data(), int64_t(edge_w.size()));
+          },
+          nb::arg("node_w"), nb::arg("edge_w"))
+      .def_prop_ro("alchemical", &Engine::alchemical)
+      .def(
+          "alchemical_edge_grad",
+          [](Engine& e, nb::ndarray<double, nb::c_contig, nb::device::cpu> out) {
+            // dE/dedge_w of the last call with a backward pass into the host array out [E] (float64, caller's order)
+            if (out.ndim() != 1) throw nb::value_error("out must be one-dimensional");
+            nb::gil_scoped_release release;
+            e.alchemical_edge_grad(out.data(), int64_t(out.size()));
+          },
+          nb::arg("out"))
       .def_prop_ro("long_range", &Engine::long_range)
       .def("add_output", &Engine::add_output, nb::arg("id"))
       .def("value_width", &Engine::value_width, nb::arg("id"))

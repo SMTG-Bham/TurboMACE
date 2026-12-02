@@ -1,4 +1,4 @@
-"""Training-free alchemical mixing on the native CPU engine (#546; Nam, Peng and Gomez-Bombarelli,
+"""Training-free alchemical mixing on the native CPU and CUDA engines (#546; Nam, Peng and Gomez-Bombarelli,
 arXiv:2404.10746).
 
 :class:`Alchemical` evaluates the same compositional states as :class:`turbomace.reference.AlchemicalReference`
@@ -17,13 +17,14 @@ __all__ = ["Alchemical"]
 
 
 class Alchemical(AlchemicalStructure):
-    """Prepare one ASE structure for composition scans with a native CPU float64 model.
+    """Prepare one ASE structure for composition scans with a native CPU float64 or CUDA model.
 
     Parameters
     ----------
     model : TurboMACE
-        A model loaded on the CPU in float64 (``turbomace.load(path)``; ``radial="exact"`` for results that match
-        the reference executor to rounding). Its engine is shared: calls on the model between scans are fine.
+        A model loaded on the CPU in float64, or on a CUDA device in float64 or float32 (``turbomace.load(path)``;
+        ``radial="exact"`` for float64 results that match the reference executor to rounding). Its engine is shared:
+        calls on the model between scans are fine. CUDA calls run untiled and without CUDA-graph replay.
     atoms : ase.Atoms
         The structure; its geometry is copied here.
     reference_element : str or int
@@ -36,17 +37,18 @@ class Alchemical(AlchemicalStructure):
     Raises
     ------
     NotImplementedError
-        Outside the CPU float64 engine, or with a dispersion correction.
+        Outside the CPU float64 and CUDA engines, or with a dispersion correction.
     ValueError
         For programs the formulation does not cover (see :class:`~turbomace.reference.AlchemicalReference`).
     """
 
     @torch.inference_mode(False)
     def __init__(self, model, atoms, *, reference_element, candidates, max_joint_states=256):
-        if model.device != "cpu" or getattr(model, "is_metal", False):
-            raise NotImplementedError(f"alchemical evaluation runs on the CPU engine only so far, not {model.device} "
-                                      "(#546)")
-        if model.precision != "fp64":
+        self._cuda = bool(getattr(model, "is_cuda", False))
+        if (model.device != "cpu" and not self._cuda) or getattr(model, "is_metal", False):
+            raise NotImplementedError(f"alchemical evaluation runs on the CPU and CUDA engines only so far, not "
+                                      f"{model.device} (#546)")
+        if model.precision != "fp64" and not self._cuda:
             raise NotImplementedError("alchemical evaluation needs the float64 engine (precision='fp64')")
         if model.dispersion is not None:
             raise NotImplementedError("alchemical evaluation does not mix a dispersion correction: load the model "
@@ -96,8 +98,11 @@ class Alchemical(AlchemicalStructure):
         eng = self.model.engine
         eng.set_alchemical_weights(np.ascontiguousarray(w[a["node_state"]]), np.ascontiguousarray(w[a["edge_state"]]))
         try:
-            eng.compute(a["positions"], a["species"], a["system"], a["sender"], a["receiver"], a["shifts"], 1,
-                        a["version"], True, True, energy, forces, virial, node_energy)
+            if self._cuda:
+                self._compute_cuda(a, energy, forces, virial, node_energy)
+            else:
+                eng.compute(a["positions"], a["species"], a["system"], a["sender"], a["receiver"], a["shifts"], 1,
+                            a["version"], True, True, energy, forces, virial, node_energy)
             eng.alchemical_edge_grad(edge_grad)
         finally:
             eng.set_alchemical_weights(np.zeros(0), np.zeros(0))
@@ -113,3 +118,26 @@ class Alchemical(AlchemicalStructure):
         stress = virial[0] / self._volume if self._volume else np.zeros((3, 3))
         return {"energy": float(energy[0]), "forces": physical, "stress": stress,
                 "dE_dlambda": grad_lambda.numpy()}
+
+    def _compute_cuda(self, a, energy, forces, virial, node_energy):
+        """One CUDA engine call on device copies of the state graph (kept with it), outputs into the host arrays."""
+        dev = torch.device(self.model.device)
+        d = a.get("cuda")
+        if d is None:
+            d = a["cuda"] = {k: torch.from_numpy(a[k]).to(dev)
+                             for k in ("positions", "species", "system", "sender", "receiver", "shifts")}
+        N, E = len(a["parent"]), len(a["sender"])
+        out = {"energy": torch.empty(1, dtype=torch.float64, device=dev),
+               "forces": torch.empty((N, 3), dtype=torch.float64, device=dev),
+               "virial": torch.empty((1, 3, 3), dtype=torch.float64, device=dev),
+               "node_energy": torch.empty(N, dtype=torch.float64, device=dev)}
+        ptr = lambda t: t.data_ptr() if t.numel() else 0  # noqa: E731
+        with torch.cuda.device(dev):
+            stream = torch.cuda.current_stream(dev)
+            self.model.engine.compute_ptr(N, E, 1, ptr(d["positions"]), ptr(d["species"]), ptr(d["system"]),
+                                          ptr(d["sender"]), ptr(d["receiver"]), ptr(d["shifts"]), a["version"], True,
+                                          True, ptr(out["energy"]), ptr(out["forces"]), ptr(out["virial"]),
+                                          ptr(out["node_energy"]), stream.cuda_stream)
+            stream.synchronize()
+        for host, key in ((energy, "energy"), (forces, "forces"), (virial, "virial"), (node_energy, "node_energy")):
+            host[...] = out[key].cpu().numpy()
