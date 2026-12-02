@@ -795,8 +795,16 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
   if (need_positions && atom_vir_out_)
     throw std::invalid_argument("per-atom virials (set_atom_virial_output) are not available for polar models: the "
                                 "long-range strain terms belong to no atom");
-  if (need_positions && halo.on)
-    throw std::invalid_argument("long-range (polar) models do not run with a domain halo");
+  // long-range ops over a domain decomposition (#641): this rank's owned atoms, the sums over the ranks
+  // (set_halo_allreduce); without a halo the ops run on the whole structure, as before
+  if (need_positions && halo.on) {
+    if (!lr_domain.reduce)
+      throw std::invalid_argument("long-range (polar) models with a domain halo need set_halo_allreduce (the sums over "
+                                  "the ranks)");
+    lr_domain.ghost = halo.ghost;
+  } else if (!lr_domain.ghost.empty()) {
+    lr_domain.ghost.clear();
+  }
   alch_grad_ready_ = false;
   const bool alch = alch_on_;
   if (alch) {  // alchemical weights (#546) in internal order for this call

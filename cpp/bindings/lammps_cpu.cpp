@@ -219,6 +219,10 @@ void run_folded(TmCpuEngine& e, TmLammpsCpu& s, int64_t nlocal, int64_t nghost, 
   } unset{e};
   e.set_atom_virial_output(av);
   if (field) e.set_system_inputs(1, nullptr, nullptr, nullptr, nullptr, field);  // a MACEField model's field (#545)
+  if (s.polar.on) {  // a polar or MACELES model on several ranks (#641): the halo's ghosts take no part in its sums
+    e.set_system_inputs(1, s.polar.cell, s.polar.pbc, &s.polar.charge, &s.polar.spin, nullptr);
+    e.set_halo_allreduce(s.polar.reduce, s.polar.first);
+  }
   double energy = 0.0, vir[9] = {0};
   s.node_e.resize(size_t(std::max<int64_t>(R, 1)));
   static const int32_t none_edge = 0;
@@ -333,6 +337,10 @@ void TM_SFX(tm_cpu_run)(void* engine, TmLammpsCpu& s, int64_t nlocal, int64_t ng
   } unset{e};
   e.set_atom_virial_output(atom_virial9);
   if (field) e.set_system_inputs(1, nullptr, nullptr, nullptr, nullptr, field);  // a MACEField model's field (#545)
+  if (s.polar.on) {  // a polar or MACELES model on several ranks (#641): the halo's ghosts take no part in its sums
+    e.set_system_inputs(1, s.polar.cell, s.polar.pbc, &s.polar.charge, &s.polar.spin, nullptr);
+    e.set_halo_allreduce(s.polar.reduce, s.polar.first);
+  }
   tm_stage_hook(e, s.timing);
   e.compute(N, E, 1, x, species, s.system.data(), sender, receiver, s.shifts.data(), version, true,
             virial != nullptr, &energy, forces, vir, s.node_e.data());

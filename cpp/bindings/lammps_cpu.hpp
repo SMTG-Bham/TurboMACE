@@ -7,6 +7,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -88,6 +89,14 @@ void tm_stage_hook(Eng& e, TmStageTiming& t) {
 
 // Per-state host data of a CPU engine and the halo of its current graph version.
 struct TmLammpsCpu {
+  // a polar or MACELES model on several ranks (#641): the structure's cell, pbc, charge and spin for every call, and
+  // the long-range sums over the ranks (Engine::set_halo_allreduce; first: the rank that counts the per-k terms)
+  struct Polar {
+    bool on = false;
+    double cell[9] = {0}, pbc[3] = {1, 1, 1}, charge = 0.0, spin = 1.0;
+    std::function<void(double*, int64_t)> reduce;
+    bool first = false;
+  } polar;
   int64_t version = -1, n_rows = -1, n_edges = -1;
   std::vector<int64_t> send_off, recv_off;
   int64_t n_self = 0, n_peers = 0;  // peers with peer_rank -1 (images of own rows) first

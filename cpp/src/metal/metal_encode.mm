@@ -1383,7 +1383,11 @@ bool encode_network(MetalEngineImpl& E, int64_t N, int64_t Ne, bool need_grad, b
   // dispatches, the chunk doubling each time so a step has a handful of command buffers. Not while profiling
   // (it flushes per op anyway) and not with host-side ops (node inputs, polar), which write buffers between ops.
   bool split = E.replay && !prof;
-  const std::vector<MOp*>& order = polar_order(E);
+  // a halo exchanges values at the ops of E.ops order (hv, rows below): program order then, also with host ops
+  std::vector<MOp*> program;
+  if (E.halo.on)
+    for (auto& op : E.ops) program.push_back(op.get());
+  const std::vector<MOp*>& order = E.halo.on ? program : polar_order(E);
   E.polar_syncs[0] = E.polar_syncs[1] = 0;
   E.gpu_since_host = true;
   for (auto& op : E.ops) split = split && op->tag != "node_input" && op->tag != "field_input" && !E.polar;
@@ -1400,10 +1404,15 @@ bool encode_network(MetalEngineImpl& E, int64_t N, int64_t Ne, bool need_grad, b
   E.halo.exchanges = 0;
   E.halo.exchange_ms = E.halo.wait_ms = E.halo.cb_ms = 0.0;
   if (halo) {
-    if (E.polar) fail("a halo (domain decomposition) does not run polar models");
+    // host ops without positions (MACEField's field blocks, #641) are row-local: they follow the owned rows
+    // (metal_polar.mm copies the live rows only); the long-range sums of polar and MACELES models need every atom
+    if (polar_long_range(E) && !E.lr_reduce)
+      fail("a halo (domain decomposition) runs polar and MACELES models only with set_halo_allreduce (their sums over "
+           "the ranks)");
     halo_map(E);
     for (size_t i = 0; i < E.ops.size(); ++i) hv[E.ops[i].get()] = halo_values(E, i);
   }
+  polar_domain(E, halo);  // the host engine's long-range ops over the ranks (#641), or the whole structure
   // rows per op (E.NA): all N up to the first interaction layer (its senders' inputs include ghosts), then the
   // owned rows when the graph sorts the ghosts last (skip_ghosts; as the CPU engine's rows_for)
   const bool skip = halo && E.owned_rows >= 0 && E.split_built && skip_ghosts(E);

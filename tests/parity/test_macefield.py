@@ -49,7 +49,7 @@ def case(request, tmp_path_factory):
                     str(out), *map(str, FIELD)], env=env, check=True, capture_output=True, text=True)
     ref = np.load(out / "oracle.npz")
     at = Atoms(numbers=ref["numbers"], positions=ref["positions"], cell=ref["cell"], pbc=True)
-    return dict(tm=load(str(out / "program.tmace"), radial="exact"), ref=ref, at=at)
+    return dict(tm=load(str(out / "program.tmace"), radial="exact"), ref=ref, at=at, path=str(out / "program.tmace"))
 
 
 def _with_field(at, field):
@@ -141,12 +141,12 @@ def test_ase_calculator(case):
 
 @needs_oracle
 def test_unsupported_devices_and_models_are_refused(case):
-    """The field blocks have CPU and Metal kernels only (#641): a CUDA MACEField model fails when it is loaded (a
-    build without CUDA fails earlier, for that reason)."""
+    """The field blocks have CPU, CUDA and Metal kernels only (#641): a HIP MACEField model fails when it is loaded (a
+    build without HIP fails earlier, for that reason)."""
     from turbomace import load
 
     with pytest.raises((NotImplementedError, RuntimeError, ValueError)):
-        load(case["tm"].program, device="cuda")
+        load(case["tm"].program, device="hip")
 
 
 def _metal(case):
@@ -364,33 +364,77 @@ def test_lammps_cpu_matches_turbomace(case, tmp_path, field, ranks):
 
 @needs_oracle
 @pytest.mark.metal
+@pytest.mark.parametrize("ranks", [1, 2, 4])
 @pytest.mark.parametrize("field", [(0.0, 0.0, 0.0), FIELD], ids=["nofield", "field"])
-def test_lammps_metal_matches_turbomace(case, tmp_path, field):
-    """pair_style turbomace on the Metal engine (#641; one rank, the ghosts folded onto their owners, fp32) with the
-    ``efield`` keyword: energies, forces and pressure equal ``compute`` on Metal to the fp32 bounds of the other Metal
-    LAMMPS tests (tests/support/lammps_helpers.check_single_point); several ranks are refused by name."""
+def test_lammps_metal_matches_turbomace(case, tmp_path, field, ranks):
+    """pair_style turbomace on the Metal engine (#641; fp32) with the ``efield`` keyword: energies, forces and pressure
+    equal ``compute`` on Metal to the fp32 bounds of the other Metal LAMMPS tests (lammps_helpers.check_single_point),
+    on one rank (the ghosts folded onto their owners) and on two and four (the halo exchange; the field blocks run on
+    the host engine on the owned rows)."""
+    _lammps_single_point(case, tmp_path, field, ranks, "metal", "fp32", dict(device="metal"),
+                         tol_e=1e-6, tol_f=1e-5, tol_p=(2.0, 2e-6))
+
+
+@needs_oracle
+@pytest.mark.metal
+@pytest.mark.parametrize("path", ["halo_one_rank", "ghost_layers"])
+def test_lammps_metal_halo_variants(case, tmp_path, monkeypatch, path):
+    """The Metal halo path of a MACEField model on one rank (TM_LAMMPS_METAL_HALO=1: every ghost from the rank's own
+    images through the exchange) and on two ranks with every layer on the ghosts (TM_SKIP_GHOSTS=0: the host engine's
+    rows are then all rows): ``compute`` on Metal to the same bounds."""
+    if path == "halo_one_rank":
+        monkeypatch.setenv("TM_LAMMPS_METAL_HALO", "1")
+    else:
+        monkeypatch.setenv("TM_SKIP_GHOSTS", "0")
+    _lammps_single_point(case, tmp_path, FIELD, 1 if path == "halo_one_rank" else 2, "metal", "fp32",
+                         dict(device="metal"), tol_e=1e-6, tol_f=1e-5, tol_p=(2.0, 2e-6))
+
+
+@needs_oracle
+@pytest.mark.metal
+def test_lammps_metal_md_on_two_ranks(case, tmp_path):
+    """100 NVE steps at a field with neighbour-list rebuilds and atoms migrating between the subdomains, device metal
+    on two ranks against one (#641): the runs differ only by float32 rounding (the bound of
+    tests/interfaces/test_lammps_metal.py's two-rank MD, 2e-5 eV/atom)."""
     from ase.data import atomic_numbers
     from ase.io import write
 
     from support.lammps_helpers import lammps_variant, run_lammps
 
-    _lammps_single_point(case, tmp_path, field, 1, "metal", "fp32", dict(device="metal"),
-                         tol_e=1e-6, tol_f=1e-5, tol_p=(2.0, 2e-6))
-    if not any(field):
-        return
     PLUGIN, RUN, extra = lammps_variant("metal")
-    order = sorted(set(case["at"].get_chemical_symbols()), key=lambda s: atomic_numbers[s])
-    write(tmp_path / "data2.lmp", case["at"], format="lammps-data", specorder=order, masses=True)
-    rc, out = run_lammps(tmp_path, 2, f"""units metal
+    tm, at = case["tm"], case["at"]
+    path = str(tmp_path / "field.tmace")
+    tm.program.save(path)
+    order = sorted(set(at.get_chemical_symbols()), key=lambda s: atomic_numbers[s])
+    write(tmp_path / "data.lmp", at, format="lammps-data", specorder=order, masses=True)
+    rows = {}
+    for ranks in (1, 2):
+        out = run_lammps(tmp_path, ranks, f"""units metal
 atom_style atomic
 boundary p p p
-read_data data2.lmp
+read_data data.lmp
 plugin load {PLUGIN}
-pair_style turbomace {tmp_path / "field.tmace"} precision fp32 efield {field[0]} {field[1]} {field[2]} {extra}
+pair_style turbomace {path} precision fp32 efield {FIELD[0]} {FIELD[1]} {FIELD[2]} {extra}
 pair_coeff * * {' '.join(order)}
-run 0
-""", RUN, check=False)
-    assert rc != 0 and "MACEField models run on one MPI rank with device metal" in out
+neighbor 0.3 bin
+neigh_modify every 1 delay 0 check yes
+velocity all create 600 4928459 mom yes rot no
+fix 1 all nve
+timestep 0.001
+thermo 10
+thermo_style custom step pe ke etotal
+thermo_modify format float %.15g
+run 100
+""", RUN)
+        lines = out.splitlines()
+        start = next(i for i, ln in enumerate(lines) if ln.split()[:2] == ["Step", "PotEng"])
+        rows[ranks] = np.array([[float(v) for v in ln.split()] for ln in lines[start + 1:start + 12]])
+        builds = [int(ln.split("=")[1]) for ln in lines if ln.startswith("Neighbor list builds")]
+        assert builds and builds[-1] >= 2, (ranks, builds)  # the halo was rebuilt with the list
+    n = len(at)
+    assert rows[1].shape == rows[2].shape == (11, 4)
+    assert np.abs(rows[1][:, 1] - rows[2][:, 1]).max() / n < 2e-5, np.c_[rows[1][:, 1], rows[2][:, 1]]
+    assert abs(rows[1][-1, 1] - rows[1][0, 1]) / n > 1e-4, "the atoms did not move"
 
 
 def _lammps_single_point(case, tmp_path, field, ranks, variant, precision, ref_kw, *, tol_e, tol_f, tol_p):
@@ -482,3 +526,151 @@ run 0
     assert rc == 0, out[-2000:]
     rc, out = run_lammps(tmp_path, 1, script("nosuch"), RUN, check=False)
     assert rc != 0 and "unknown head" in out, out[-2000:]
+
+
+# ---------------------------------------------------------------------------------------------------- CUDA (#641)
+def _cuda(case, precision="fp64", **kw):
+    from support.devices import cuda_available
+
+    if not cuda_available():
+        pytest.skip("needs a CUDA build and device")
+    from turbomace import load
+
+    return load(case["tm"].program, device="cuda", precision=precision, radial="exact", **kw)
+
+
+@needs_oracle
+@pytest.mark.cuda
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_cuda_against_mace_field(case, precision):
+    """The CUDA engine (#641) against mace-field's calculator at zero and at a general field: energy, forces, stress
+    and the polarisation ``-dE/dE / V`` from the backward pass; an energy-only call has no dipole."""
+    from ase.stress import full_3x3_to_voigt_6_stress
+
+    tm, ref, at = _cuda(case, precision), case["ref"], case["at"]
+    assert tm.is_field
+    n, vol = len(at), abs(np.linalg.det(at.cell.array))
+    fp64 = precision == "fp64"
+    for tag, field in (("zero", (0.0, 0.0, 0.0)), ("field", FIELD)):
+        res = tm.compute(_with_field(at, field), forces=True, stress=True)
+        de = abs(float(res["energy"]) - float(ref[tag + "_energy"]))
+        df = np.abs(res["forces"] - ref[tag + "_forces"]).max()
+        ds = np.abs(full_3x3_to_voigt_6_stress(res["stress"]) - ref[tag + "_stress"]).max()
+        dp = np.abs(res["dipole"] / vol - ref[tag + "_polarization"]).max()
+        pscale = max(np.abs(ref[tag + "_polarization"]).max(), 1e-3)
+        if fp64:
+            assert de <= 1e-9 * n and df <= 1e-8 and ds <= 1e-8 and dp <= 1e-8, (tag, de, df, ds, dp)
+        else:
+            assert de <= 2e-5 * n and df <= 2e-3 and ds <= 2e-4 and dp <= 2e-4 * pscale, (tag, de, df, ds, dp)
+    only_energy = tm.compute(_with_field(at, FIELD), forces=False, stress=False)
+    assert "dipole" not in only_energy
+    assert abs(float(only_energy["energy"]) - float(ref["field_energy"])) <= (1e-9 if fp64 else 2e-5) * n
+
+
+@needs_oracle
+@pytest.mark.cuda
+def test_cuda_matches_the_cpu_engine(case):
+    """fp64 CUDA against the CPU engine on the same program: energy, forces, stress and dipole agree to rounding, also
+    for a batch of two structures with different fields (each system reads its own field and sums its own dipole)."""
+    cpu, gpu, at = case["tm"], _cuda(case), case["at"]
+    b = at.copy()
+    b.rattle(0.02, seed=3)
+    batch = [_with_field(at, FIELD), _with_field(b, (-0.25, 0.0, 0.125))]
+    rc, rg = cpu.compute(batch), gpu.compute(batch)
+    scale = max(1.0, np.abs(rc["forces"]).max())
+    assert np.abs(rg["energy"] - rc["energy"]).max() <= 1e-10 * len(at)
+    assert np.abs(rg["forces"] - rc["forces"]).max() <= 1e-10 * scale
+    assert np.abs(rg["stress"] - rc["stress"]).max() <= 1e-10
+    assert rg["dipole"].shape == (2, 3)
+    assert np.abs(rg["dipole"] - rc["dipole"]).max() <= 1e-9 * max(1.0, np.abs(rc["dipole"]).max())
+    for s, a in enumerate(batch):  # the batch equals the structures one at a time
+        one = gpu.compute(a)
+        assert abs(float(one["energy"]) - rg["energy"][s]) <= 1e-10 * len(at)
+        assert np.abs(one["dipole"] - rg["dipole"][s]).max() <= 1e-9 * max(1.0, np.abs(one["dipole"]).max())
+
+
+@needs_oracle
+@pytest.mark.cuda
+def test_cuda_response_against_mace_field(case):
+    """Born charges, susceptibility and polarisation of ``compute(response=True)`` on CUDA (central differences in the
+    field: six evaluations of the batch at fields that differ only in the field input) against mace-field's autograd."""
+    from turbomace.response import compute_with_response
+
+    tm, ref, at = _cuda(case), case["ref"], case["at"]
+    a = _with_field(at, FIELD)
+    res = compute_with_response(tm, [a], True, step=1e-4)
+    n = len(at)
+    bec = ref["field_becs"].reshape(n, 3, 3)
+    assert np.abs(res["becs"] - bec).max() <= 1e-5 * max(1.0, np.abs(bec).max())
+    chi = ref["field_polarizability"].reshape(3, 3)
+    assert np.abs(res["susceptibility"] - chi).max() <= 1e-5 * max(1.0, np.abs(chi).max())
+    assert np.abs(res["polarization"] - ref["field_polarization"]).max() <= 1e-8
+    assert np.abs(res["becs"].sum(0)).max() <= 1e-6 * max(1.0, np.abs(bec).max())
+
+
+@needs_oracle
+@pytest.mark.cuda
+def test_cuda_receiver_tiling(case):
+    """Forced receiver tiles: the layers holding a field block are not row-local, so they run whole and the others are
+    tiled; the results equal the untiled call to rounding."""
+    at = _with_field(case["at"], FIELD)
+    whole = _cuda(case)
+    whole.engine.auto_tile = False
+    tiled = _cuda(case)
+    tiled.engine.tile_rows = 16
+    rw, rt = whole.compute(at), tiled.compute(at)
+    assert whole.engine.memory_report()["tile_rows_active"] == 0
+    report = tiled.engine.memory_report()
+    assert report["tile_rows_active"] == 16
+    assert report["tile_arena"] > 0  # a layer without a field block (the last) did run in tiles
+    for k in ("energy", "forces", "stress", "dipole"):
+        assert np.abs(np.asarray(rt[k]) - np.asarray(rw[k])).max() <= 1e-10 * max(1.0, np.abs(rw[k]).max()), k
+
+
+_GRAPH_CHILD = """
+import dataclasses, sys, numpy as np
+from ase.io import read
+from turbomace import load, next_graph_version
+from turbomace.neighbors import build_graph
+at = read({xyz!r})
+tm = load({path!r}, device={device!r}, precision="fp64", radial="exact")
+g, cells, pbcs = build_graph([at], tm.r_max, tm.species_of)
+g = dataclasses.replace(g, version=next_graph_version())  # one neighbour list: graphs capture and replay
+out = []
+for field in ([0.0, 0.0, 0.0], [0.125, -0.25, 0.375], [0.125, -0.25, 0.375], [-0.5, 0.25, 0.0], [0.0, 0.0, 0.0]):
+    for _ in range(3):  # direct call, capture, replay; a new field replays the same graph with the new values
+        r = tm.compute_graph(g, cells=cells, pbc=pbcs, external_fields=[field])
+        out.append(np.concatenate([np.ravel(r[k]) for k in ("energy", "forces", "dE_dstrain", "dipole")]))
+np.save({out!r}, np.array(out))
+"""
+
+
+@needs_oracle
+@pytest.mark.cuda
+def test_cuda_graph_replay_reads_the_current_field(case, tmp_path):
+    """CUDA-graph replay (#641): the field is staged before the pipeline, so a replayed graph at a new field gives that
+    field's results (the field response changes only the field). The same call sequence with ``TM_GRAPH=1`` (graphs
+    captured, checked in the debug log), ``TM_GRAPH=0`` and on the CPU engine gives the same numbers."""
+    from ase.io import write
+
+    from support.devices import cuda_available
+    from support.process_helpers import python_env, run_python
+
+    if not cuda_available():
+        pytest.skip("needs a CUDA build and device")
+    xyz = str(tmp_path / "at.xyz")
+    write(xyz, case["at"], format="extxyz")
+    runs = {}
+    for name, device, env in (("cpu", "cpu", {}), ("direct", "cuda", {"TM_GRAPH": "0"}),
+                              ("graphs", "cuda", {"TM_GRAPH": "1", "TM_DEBUG": "1"})):
+        out = str(tmp_path / f"{name}.npy")
+        res = run_python(_GRAPH_CHILD.format(xyz=xyz, path=case["path"], device=device, out=out),
+                         env=python_env(env, remove=("TM_PROFILE",)), options=("-W", "ignore"))
+        runs[name] = np.load(out)
+        if name == "graphs":
+            assert "cuda graph: instantiated" in res.stderr, res.stderr[-3000:]
+    d, g, c = runs["direct"], runs["graphs"], runs["cpu"]
+    scale = max(1.0, np.abs(c).max())
+    assert np.abs(g - d).max() <= 1e-12 * scale
+    assert np.abs(d - c).max() <= 1e-9 * scale
+    assert np.abs(d[3] - d[0]).max() > 1e-4  # the field matters: a stale replay would fail above

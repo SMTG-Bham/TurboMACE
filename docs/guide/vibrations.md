@@ -156,8 +156,29 @@ symmetric part of this sum and adds $4\pi C\,v v^T/(\Omega\,q^T\epsilon_\infty q
 mass weighting, where $v_{ib}=\sum_a q_a Z^*_{iab}$. Changing the length or sign of the
 Cartesian direction gives the same spectrum. Energies are in eV, with negative values for
 unstable modes. The optional Cartesian displacements obey $\sum_i m_i |u_i|^2=1$.
-Each call computes a single directional Γ limit. Band and DOS calculations continue to use the
-stored force constants at their requested wavevectors. [Gonze and Lee (1997)](https://doi.org/10.1103/PhysRevB.55.10355)
+Each call computes a single directional Γ limit. [Gonze and Lee (1997)](https://doi.org/10.1103/PhysRevB.55.10355)
+
+### LO–TO splitting at finite q
+
+`band_structure`, `get_band_structure` and `get_dos` take the same `becs=` and `dielectric=` (#641). They then apply
+the non-analytic correction of Gonze and Lee at every q. The steps:
+
+1. The dipole–dipole force constants of the Born charges, an Ewald sum in a medium of permittivity $\epsilon_\infty$,
+   are computed on the supercell's own lattice and subtracted from the stored force constants.
+2. The short-range remainder is interpolated by ASE's lattice sum.
+3. The full Ewald sum at q is added back.
+
+```python
+energies = result.band_structure(qpoints, becs=becs, dielectric=epsilon_inf)
+bands = result.get_band_structure(crystal.cell.bandpath("GXMGRX", npoints=200), becs=becs, dielectric=epsilon_inf)
+dos = result.get_dos(kpts=(20, 20, 20), becs=becs, dielectric=epsilon_inf)
+```
+
+The q-points commensurate with the supercell are unchanged, and the LO–TO splitting appears near Γ. As q goes to
+zero along a direction, the energies approach `gamma_limit` for that direction. At exactly Γ (or a reciprocal lattice
+vector) the direction is undefined, so the analytic energies are returned there. The Ewald sum does not depend on its
+splitting parameter (checked in the tests to 1e-9). The correction needs ASE's plain lattice sum:
+results run with `use_mean_minimum_images=True` raise. Projected DOS (`indices=`) works as without the correction.
 
 ## ASE thermochemistry
 

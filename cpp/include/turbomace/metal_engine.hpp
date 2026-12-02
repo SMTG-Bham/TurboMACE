@@ -129,6 +129,10 @@ class MetalEngine {
   void set_halo(const std::vector<int64_t>& send_off, const int32_t* send_rows, const std::vector<int64_t>& recv_off,
                 const int32_t* recv_rows, int64_t max_cols, HaloFn callback);
   void clear_halo();
+  // Polar and MACELES models under a halo (#641, as CudaEngine::set_halo_allreduce, #427): callback(p, n) sums n float64
+  // values over the ranks in place (host memory); the rank with first counts the per-k-vector strain terms. Without it
+  // a halo refuses these models.
+  void set_halo_allreduce(std::function<void(double*, int64_t)> callback, bool first);
   int64_t halo_width() const;
 
   // Zero-copy entry point: every array is float32 / int32 and lives in a Metal buffer of the engine's

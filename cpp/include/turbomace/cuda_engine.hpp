@@ -225,6 +225,11 @@ class CudaEngineT {
   // Per-system sums of a device array x [N, w] (float64, user atom order) into out [S, w] over the graph of the
   // last call, one block per system and column in a fixed order (no atomics: the same bits every run)
   void system_sums(uintptr_t x, int64_t w, uintptr_t out, uintptr_t stream) const;
+  // Gradient readback (as Engine::add_grad_output / grad_system_sums; a MACEField's field input, #641): the planner
+  // keeps the gradient of node value id to the end of a call with a backward pass, and grad_system_sums writes the sums
+  // of its rows over each system's atoms to the host array out [S, width] (float64), synchronizing the stream.
+  void add_grad_output(int value_id);
+  void grad_system_sums(int value_id, int64_t S, double* out) const;
   // Synchronize the last compute stream and reject invalid geometry. compute() stays asynchronous.
   void check_geometry() const;
 
