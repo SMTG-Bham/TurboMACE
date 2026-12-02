@@ -8,8 +8,9 @@ Unreleased updates:
   sum, with `|S(k)|^2` interpolated by B-splines of order `TM_LES_MESH_ORDER` (default 10) on a mesh
   `TM_LES_MESH_OVERSAMPLE` (default 2) times the sphere's span. Energy, forces, stress, `dE/dq` and `les_node_energy`
   are the exact derivatives of the mesh energy; the error against the direct sum falls geometrically with both
-  settings (defaults: 3e-8 in energy, 6e-7 in forces on random charges; about 1e-9 with a model's charges). Synthetic
-  MACELES, one call with forces and stress, fp64: on an A100 the mesh is faster from about 5,000 atoms (97,336
+  settings (defaults: 5e-8 in energy, 2e-7 in forces on random charges; about 1e-9 in energy, 5e-8 in stress with a model's
+  charges). Synthetic MACELES, one call with forces and stress, fp64: on an A100 the mesh is faster from between
+  4,096 and 10,648 atoms (97,336
   atoms: 52 ms against 394 ms; 216,000 atoms: 113 against 1,830 ms); on 16 Ice Lake threads it is faster at every
   size from 1,000 atoms (10,648 atoms: 72 against 528 ms; 97,336 atoms: 0.70 against 91 s). Unset, every path is
   unchanged bit for bit (MACELES, polar and FourierD3 on CPU and CUDA, fp64 and fp32). The FFT of the native
