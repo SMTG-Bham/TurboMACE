@@ -8,6 +8,7 @@ import torch
 from ase import Atoms
 
 from support.pimd_helpers import HarmonicTrap
+from support.tolerances import assert_batch_equal
 from turbomace.multi_gpu import MultiGPU
 from turbomace.pimd import DistanceRestraint, pimd
 
@@ -103,11 +104,11 @@ def test_exchange_group_dispatch_and_restart(exchange_pool, tmp_path, window):
     assert all(s.restarted_from == 13 for s in stats.values())
     assert all(r.exchanges == (0, 0) for r in (new[2], new[4]))
     assert sum(r.exchanges[1] for r in new) > 0
-    for a, b in zip(expected, new):
+    for a, b in zip(expected, new):  # batched differently on the workers: on macOS to rounding (#480)
         assert a.structure_id == b.structure_id and a.exchanges == b.exchanges
-        np.testing.assert_array_equal(a.beads, b.beads)
-        np.testing.assert_array_equal(a.log, b.log)
-        np.testing.assert_array_equal(a.trajectory, b.trajectory)
+        assert_batch_equal(a.beads, b.beads)
+        assert_batch_equal(a.log, b.log)
+        assert_batch_equal(a.trajectory, b.trajectory)
     assert new[0].config["exchange"]["groups"] == ([[ids[3], ids[0]]] if window else [[ids[0], ids[3]]])
     assert new[1].config["exchange"]["group_ids"] == [1]
     changed = opts()

@@ -234,7 +234,7 @@ MD that the time step is too large.
 
 ### Exporting fails
 
-Only `MACE`, `ScaleShiftMACE`, `MACELES` (monopole latent charges, run by the CPU and CUDA engines, see
+Only `MACE`, `ScaleShiftMACE`, `MACELES` (monopole latent charges, run by the CPU, CUDA and Metal engines, see
 {doc}`guide/maceles`) and `PolarMACE` models with the supported blocks can be exported; the error names
 the part that is not supported. Loading a `PolarMACE` checkpoint (and so exporting it) needs graph_longrange and
 a mace-torch whose `PolarMACE` runs with it, see {doc}`guide/polar`. Models converted to cuEquivariance must be converted back to e3nn first. With torch 2.6

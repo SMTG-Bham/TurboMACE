@@ -8,8 +8,9 @@ include the dependence of the charges on the positions.
 ```{note}
 **Status (#544): CPU and CUDA engines.** `load` runs MACELES on the CPU and CUDA engines (a native `lr_les` op), with
 `compute`, the ASE calculator, MD, relaxation, `TorchSimModel`, path-integral MD, committees, LAMMPS
-({doc}`lammps`) and, on CUDA, domain decomposition (`domains=`). Metal and HIP do not run it yet and raise
-`NotImplementedError`. See
+({doc}`lammps`) and, on CUDA, domain decomposition (`domains=`). On the Metal engine the `lr_les` op runs on the
+host in float64, as the polar ops do; only its pinned kernel rows are tested there (macOS CI), the drivers and LAMMPS
+not on a Mac yet. HIP does not run MACELES and raises `NotImplementedError`. See
 {doc}`../reference/capabilities`.
 ```
 
