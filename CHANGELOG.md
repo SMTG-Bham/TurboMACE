@@ -9,6 +9,9 @@ Unreleased updates:
   compiler already finds `cblas.h` (the Conda environments, for one) and macOS (Accelerate) are unchanged.
   `[tool.cibuildwheel.linux]` now names that image (`manylinux-x86_64-image`), so the cibuildwheel v2.22 of
   `wheels.yml`, whose default is manylinux2014, builds in it as well.
+- `turbomace doctor` no longer warns "no build provenance in libturbomace_lammps_v3.so, libturbomace_lammps_v4.so"
+  on Linux x86-64 builds (#482): the LAMMPS library's ISA variants (#513) now embed the build provenance (#556) as
+  the library and the extension modules do.
 - `bench/diagnose_md_thermostat.py --long` runs the equilibrated settings of #489 in place of the short ones:
   Bussi (τ = 100 fs) and Langevin (γ = 0.01/fs) for 20 ps on the strained set and 10 ps on its 2×2×2 cells, the
   first half discarded. Every row now also reports the kinetic-energy decile occupancy relative to uniform
