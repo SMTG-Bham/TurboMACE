@@ -1368,3 +1368,54 @@ def test_md_async_rebuild_follows_sync(model):
     d, _ = find_mic(out[0].positions - out[2].positions, a.cell, a.pbc)
     assert np.abs(d).max() < 1e-5 and np.abs(out[0].get_velocities() - out[2].get_velocities()).max() < 1e-5
     assert stats[0]["async_swaps"] >= stats[0]["rebuilds"] // 2 > 0 and stats[2]["async_swaps"] == 0
+
+
+def test_md_host_geometry_path(model):
+    """#168: skin lists that do not use the device geometry (above DGEO_MAX_EDGES, or ``device_geometry`` off) run
+    the device-resident loops on the host-geometry path: u and v stay on the card, each force step forms the live edges
+    on the host from x0 + u through the list's stored grouping. md_nve follows the device-geometry run across rebuilds;
+    the asynchronous rebuild (the next grouping prepared on a thread, model state untouched) repeats bit for bit,
+    follows the synchronous rebuild and swaps lists in from the thread."""
+    from ase.md.velocitydistribution import MaxwellBoltzmannDistribution
+
+    from turbomace.gaudi import GaudiModel
+
+    m = GaudiModel(os.path.join(FIX, "mp0_medium.tmace"))
+    m.device_geometry = False  # every list on the host-geometry path
+    a = atoms_of("mp0_ops_108")[0]
+    MaxwellBoltzmannDistribution(a, temperature_K=1500, rng=np.random.default_rng(1))
+    ref = a.copy()
+    model.md_nve(ref, 60, timestep=2.0, skin=0.3)  # the device geometry
+    out, stats, logs = [], [], []
+    try:
+        for asy in (True, True, False):
+            m.resident_async_rebuild = asy
+            b = a.copy()
+            logs.append(m.md_nve(b, 60, timestep=2.0, skin=0.3, log_interval=20))
+            out.append(b)
+            stats.append(dict(m.last_resident_stats))
+    finally:
+        m.resident_async_rebuild = True
+    assert np.array_equal(out[0].positions, out[1].positions) and stats[0] == stats[1]
+    assert stats[0]["rebuilds"] > 0 and stats[0]["async_swaps"] > 0 and stats[2]["async_swaps"] == 0
+    for b in out:
+        assert np.abs(b.positions - ref.positions).max() < 1e-4
+        assert np.abs(b.get_velocities() - ref.get_velocities()).max() < 1e-4
+    e_tot = [ep + ek for _, ep, ek in logs[0]]
+    assert len(e_tot) == 3 and max(e_tot) - min(e_tot) < 2e-3 * len(a)
+
+
+def test_relax_fire_host_geometry_path(model):
+    """relax_fire on the host-geometry path (#168) takes the device-geometry run's FIRE steps."""
+    from turbomace.gaudi import GaudiModel
+
+    m = GaudiModel(os.path.join(FIX, "mp0_medium.tmace"))
+    m.device_geometry = False
+    a = atoms_of("mp0_ops_108")[0]
+    a.rattle(0.08, seed=4)
+    b = a.copy()
+    r_dev = model.relax_fire(a, fmax=0.05, steps=80)
+    r_host = m.relax_fire(b, fmax=0.05, steps=80)
+    assert r_host["steps"] == r_dev["steps"] and r_host["converged"] == r_dev["converged"]
+    assert np.abs(a.positions - b.positions).max() < 1e-5
+    assert abs(r_host["energy"] - r_dev["energy"]) < 1e-4

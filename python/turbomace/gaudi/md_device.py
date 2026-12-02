@@ -17,9 +17,14 @@ in ``turbomace.md``) the Langevin noise's centre-of-mass part is removed before 
 degrees of freedom.
 
 Units are ASE's (positions in A, velocities in A / ASE time, masses in amu, energies in eV); timestep in fs.
-Only skin lists that use the device geometry qualify (``GaudiModel.device_geometry`` and fewer than
-``DGEO_MAX_EDGES`` listed edges), without dispersion or per-structure features (charge, spin); anything else
-raises ``ValueError``.
+Skin lists with fewer than ``DGEO_MAX_EDGES`` listed edges use the device geometry (``GaudiModel.device_geometry``)
+as above. Larger lists, or every list with the device geometry off, take the host-geometry path: u and v still stay
+on the card and the integrators run there, but each force step reads u back, forms the live edges on the host from
+x0 + u through the list's stored grouping (``GaudiModel._graph_edges_host``) and uploads them. The asynchronous
+rebuild works on both: on the host-geometry path the thread only groups the next list
+(``GaudiModel.group_skin_list``, which writes no model state, so the steps it overlaps need no replay), and the
+grouping is installed at the swap. Models with dispersion, per-structure features (charge, spin) or host terms (ZBL,
+density sums) raise ``ValueError``: their forces are not all in the card's force buffer.
 """
 from __future__ import annotations
 
@@ -137,42 +142,62 @@ class _Resident:
             # the force step here is the network alone: dispersion terms and per-structure features (charge, spin)
             # are added by compute()'s wrappers, which this loop does not go through
             raise ValueError(f"{what} does not support dispersion corrections or charge/spin-conditioned models yet")
-        if not model.device_geometry:
-            raise ValueError("this model does not use the device geometry (#167): ZBL, density sums, pair radials or "
-                             "TM_GAUDI_DGEO=0")
+        if model.host_ops or model.edge_sums:
+            raise ValueError(f"{what} does not support models with host terms (ZBL, density sums) yet: their forces "
+                             "are added on the host, not in the card's force buffer the loop integrates")
         model.species_of(atoms.numbers)  # unsupported elements raise here
         self.model, self.rt, self.atoms, self.N = model, model.rt, atoms, len(atoms)
         self.fast = model.resident_fast_replay
         self.builder = SkinGraphBuilder(model.r_max, model.species_of, skin=skin)
         self.dU = model.buf.get("dg_ures", 16 * self.N)
-        self.perm = self.sp = self.up = self.x0 = None
+        self.perm = self.sp = self.up = self.x0 = self.graph = None
+        self.host_geometry = False  # the current list: edge geometry on the host (above DGEO_MAX_EDGES), not the card
         self.rebuilds = self.swaps = 0
-        # the asynchronous rebuild relies on the overlapped steps replaying without the dry pass
-        self.async_rebuild = model.resident_async_rebuild and self.fast
+        # the asynchronous rebuild: below DGEO_MAX_EDGES it relies on the overlapped steps replaying without the dry
+        # pass; on the host-geometry path the thread writes no model state (GaudiModel.group_skin_list)
+        self.async_rebuild = model.resident_async_rebuild
         self.pending, self._pool = None, None
 
-    def prepare(self, pos):
-        """Host part of a rebuild from float64 positions (input order): the skin list and its device-geometry
-        arrays, for :meth:`install`. Runs on a background thread for the asynchronous rebuild (``start``): between
-        rebuilds the resident steps replay their plan without reading what this writes (_replay_resident)."""
+    def _device_list(self, E: int) -> bool:
+        return bool(self.model.device_geometry and E < self.model.DGEO_MAX_EDGES)
+
+    def prepare(self, pos, pure: bool = False):
+        """Host part of a rebuild from float64 positions (input order), for :meth:`install`: the skin list, and its
+        device-geometry arrays (below ``DGEO_MAX_EDGES`` listed edges) or else its grouping for the host geometry.
+        Runs on a background thread for the asynchronous rebuild (``start``). With ``pure`` (a thread while the
+        current list takes the host-geometry path, whose steps read the model's stored grouping) or for a list on
+        the host-geometry path it writes no model state: :meth:`install` finishes it on the calling thread. Below
+        ``DGEO_MAX_EDGES`` while the current list is resident, the steps it overlaps replay their plan without
+        reading what it writes (_replay_resident)."""
         model = self.model
         self.builder._ref = None  # always a new version: the reference x0 moves with the list
         g, _, _ = self.builder(_with_positions(self.atoms, pos))
+        if pure or not self._device_list(len(g.sender)):
+            return g, model.group_skin_list(g.positions, g.species, g.sender, g.receiver, g.shifts, int(g.version))
         perm, sp, up = model._graph_edges_host(g.positions, g.species, g.sender, g.receiver, g.shifts,
                                                version=int(g.version))
-        if not up[0].get("_dgeo"):
-            raise ValueError("the skin list is too large for the device geometry (DGEO_MAX_EDGES)")
-        return perm, sp, up
+        return g, (perm, sp, up)
 
     def install(self, prepared, pos=None) -> float:
         """Make a prepared list current. u on the card becomes ``pos`` (input order; default: the list's own
         positions, u = 0) minus the new reference; returns the largest |u|. The atom order (by element, stable) is
         the same for every list of one structure."""
-        perm, sp, up = prepared
+        g, done = prepared
+        model = self.model
+        model._dg_resident = False
+        if isinstance(done, dict):  # a grouping only (prepare's pure form): install it as the model's
+            model._topo = done
+            if self._device_list(done["E"]):  # the device-geometry arrays from it (small: below DGEO_MAX_EDGES)
+                done = model._graph_edges_host(g.positions, g.species, g.sender, g.receiver, g.shifts,
+                                               version=int(g.version))
+            else:  # host geometry: each force step forms its live edges from it (forces)
+                done = (done["perm"], done["species"], None)
+        perm, sp, up = done
         if self.perm is not None and not np.array_equal(perm, self.perm):
             raise RuntimeError("the element-sorted atom order changed between skin lists")
-        self.model._dg_resident = False
-        self.perm, self.sp, self.up, self.x0 = perm, sp, up, up[0]["x0"].copy()
+        self.host_geometry = up is None
+        x0 = np.asarray(g.positions, np.float64)[perm] if self.host_geometry else up[0]["x0"]
+        self.perm, self.sp, self.up, self.x0, self.graph = perm, sp, up, x0.copy(), g
         self.rebuilds += 1
         if pos is None:
             self.rt.h2d(np.zeros((self.N, 4), np.float32), self.dU)
@@ -191,7 +216,7 @@ class _Resident:
 
         if self._pool is None:
             self._pool = ThreadPoolExecutor(1, thread_name_prefix="tm-gaudi-rebuild")
-        self.pending = self._pool.submit(self.prepare, np.array(pos, np.float64))
+        self.pending = self._pool.submit(self.prepare, np.array(pos, np.float64), self.host_geometry)
 
     def step_list(self, u_sorted: np.ndarray, skin: float):
         """The skin check after a drift, with ``u_sorted`` the displacements just read back (element-sorted order):
@@ -201,10 +226,12 @@ class _Resident:
         thread timing); if the atoms have moved half the skin from the new list's reference by then, it is rebuilt
         at once."""
         umax = float(np.sqrt(np.einsum("ij,ij->i", u_sorted, u_sorted).max())) if self.N else 0.0
-        # start only after a resident replay of the current list: the steps that overlap the build then replay
-        # without the dry pass (_replay_resident), which reads none of the model state the build writes
+        # on the device geometry, start only after a resident replay of the current list: the steps that overlap
+        # the build then replay without the dry pass (_replay_resident), which reads none of the model state the
+        # build writes; on the host geometry the build writes none (prepare's pure form)
         if (self.async_rebuild and self.pending is None and 2.0 * umax >= self.ASYNC_START * skin
-                and self.model._replay_last is not None and self.model._replay_last[0] is self.up):
+                and (self.host_geometry or (self.fast and self.model._replay_last is not None
+                                            and self.model._replay_last[0] is self.up))):
             self.start(self.positions_from(u_sorted))
         if self.pending is not None and 2.0 * umax >= self.ASYNC_SWAP * skin:
             prepared, self.pending = self.pending.result(), None
@@ -247,6 +274,14 @@ class _Resident:
     def forces(self) -> float:
         """The force step (forces stay on the card, in the model's ``F`` buffer); returns the potential energy."""
         model = self.model
+        if self.host_geometry:
+            # above DGEO_MAX_EDGES: the edge vectors (live edges only) are formed on the host from x0 + u, with u
+            # read back from the card (the integrators keep it there), through the stored grouping of this list
+            g = self.graph
+            _, sp, up = model._graph_edges_host(self.positions(), g.species, g.sender, g.receiver, g.shifts,
+                                                version=int(g.version))
+            node_e, _, _ = model._step(up, sp, True)
+            return float(np.asarray(node_e, np.float64).sum())
         model._dg_resident = True
         try:
             # the same topology and no allocation since the last step: replay its plan without the dry host pass

@@ -1493,29 +1493,17 @@ class GaudiModel:
         topo = self._topo
         self._node_sel = None
         N, E = len(sp_in), len(np.asarray(sender))
-        if not (self.reuse_topology and topo is not None and version >= 0 and topo["version"] == version
-                and topo["N"] == N and topo["E"] == E and np.array_equal(topo["species_in"], sp_in)):
+        if not self._topo_matches(topo, sp_in, E, version):
             topo = self._topo = None
-            perm = np.argsort(sp_in, kind="stable")
-            inv = np.empty_like(perm)
-            inv[perm] = np.arange(len(perm))
-            species = sp_in[perm]
-            pos = np.ascontiguousarray(np.asarray(positions, np.float64)[perm])
-            lsp = self._local_elements(species)
             if E and version >= 0 and self.reuse_topology:
-                # group once into private arrays, then fill the pinned ones below as a reused topology
-                full = {"vec": np.empty((3, E), np.float32), "erow": np.empty(E, np.int32), "et": np.empty(E, np.float32),
-                        "snd": np.empty(E, np.int32), "sedge": np.empty(E, np.int32), "rptr": np.empty(N + 1, np.int32),
-                        "sptr": np.empty(N + 1, np.int32), "order": np.empty(E, np.int32)}
-                rcv, snd = take_rows(inv, receiver), take_rows(inv, sender)
-                self.rt.graph_prep_edges(pos, rcv, snd, shifts, self.h, self.n_int, full)
-                topo = self._topo = {
-                    "version": version, "N": N, "E": E, "species_in": sp_in.copy(), "perm": perm, "species": species,
-                    "rcv": np.ascontiguousarray(rcv, np.int32), "snd": np.ascontiguousarray(snd, np.int32),
-                    "order": full["order"], "rptr_f": full["rptr"], "sedge_f": full["sedge"], "sptr_f": full["sptr"],
-                    "elem": np.ascontiguousarray(lsp, np.int32).copy(), "live": np.empty(E, np.int32)}
-                topo["rs"] = take_rows(topo["rcv"], topo["order"])  # stored order
-                topo["ss"] = take_rows(topo["snd"], topo["order"])
+                topo = self._topo = self.group_skin_list(positions, sp_in, sender, receiver, shifts, version)
+            else:
+                perm = np.argsort(sp_in, kind="stable")
+                inv = np.empty_like(perm)
+                inv[perm] = np.arange(len(perm))
+                species = sp_in[perm]
+                pos = np.ascontiguousarray(np.asarray(positions, np.float64)[perm])
+                lsp = self._local_elements(species)
         if topo is not None:
             perm, species = topo["perm"], topo["species"]
             pos = np.ascontiguousarray(np.asarray(positions, np.float64)[perm])
@@ -1553,6 +1541,40 @@ class GaudiModel:
         if pad_nodes and E:
             species, N = self._pad_nodes(out, N, E, species)
         return perm, species, (out, N, E, species, False)
+
+    def _topo_matches(self, topo, sp_in: np.ndarray, E: int, version: int) -> bool:
+        """Whether the stored grouping ``topo`` serves a skin list of ``version`` with E edges and atoms ``sp_in``."""
+        return bool(self.reuse_topology and topo is not None and version >= 0 and topo["version"] == version
+                    and topo["N"] == len(sp_in) and topo["E"] == E and np.array_equal(topo["species_in"], sp_in))
+
+    def group_skin_list(self, positions, species_in, sender, receiver, shifts, version: int) -> dict:
+        """The receiver/sender grouping of a skin list (``_topo``; see :meth:`_graph_edges_host`) and its image
+        shifts in the stored order. Writes no model state, so the asynchronous rebuild of the device-resident loops
+        (md_device, #168) runs it on a thread while steps on the current list go on; the caller installs the result
+        as ``_topo``."""
+        sp_in = np.asarray(species_in, np.int32)
+        N, E = len(sp_in), len(np.asarray(sender))
+        perm = np.argsort(sp_in, kind="stable")
+        inv = np.empty_like(perm)
+        inv[perm] = np.arange(len(perm))
+        species = sp_in[perm]
+        pos = np.ascontiguousarray(np.asarray(positions, np.float64)[perm])
+        lsp = np.searchsorted(_sorted_unique(species), species).astype(np.int32)  # as _local_elements
+        # grouped into private arrays (the pinned ones are filled per call from the stored grouping)
+        full = {"vec": np.empty((3, E), np.float32), "erow": np.empty(E, np.int32), "et": np.empty(E, np.float32),
+                "snd": np.empty(E, np.int32), "sedge": np.empty(E, np.int32), "rptr": np.empty(N + 1, np.int32),
+                "sptr": np.empty(N + 1, np.int32), "order": np.empty(E, np.int32)}
+        rcv, snd = take_rows(inv, receiver), take_rows(inv, sender)
+        self.rt.graph_prep_edges(pos, rcv, snd, shifts, self.h, self.n_int, full)
+        topo = {"version": version, "N": N, "E": E, "species_in": sp_in.copy(), "perm": perm, "species": species,
+                "rcv": np.ascontiguousarray(rcv, np.int32), "snd": np.ascontiguousarray(snd, np.int32),
+                "order": full["order"], "rptr_f": full["rptr"], "sedge_f": full["sedge"], "sptr_f": full["sptr"],
+                "elem": lsp, "live": np.empty(E, np.int32)}
+        topo["rs"] = take_rows(topo["rcv"], topo["order"])  # stored order
+        topo["ss"] = take_rows(topo["snd"], topo["order"])
+        topo["sh"] = take_rows(np.asarray(shifts, np.float64).reshape(-1, 3), topo["order"])
+        topo["shift_src"] = shifts
+        return topo
 
     def _upload(self, out: dict, N: int, E: int, species: np.ndarray, defer_sender: bool = False) -> None:
         """Upload the graph arrays and launch the geometry kernels (harmonics ``dY``, duplicated edge

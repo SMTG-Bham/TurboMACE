@@ -318,7 +318,8 @@ _GAUDI = dict(
     ase=_c("yes", "skin lists, device geometry below 2^17 edges"),
     atom_virial=_c("no", "`compute` has no `atom_virial`; the ASE calculator does not list `stresses`",
                    _src(_G, "def compute(self, atoms_list, forces: bool = True, stress: bool = True, node_energy: bool = False,")),
-    md_relax=_c("yes", "state on the host; `GaudiModel.md_nve` keeps NVE on the card"),
+    md_relax=_c("yes", "state on the host; `GaudiModel.md_nve`, `md_nvt` and `relax_fire` keep it on the card at any "
+                       "list size (#168)"),
     pimd=_c("yes", "state on the host (CPU tensors); checked against the CPU engine on H2O, 4 beads"),
     vibrations=_c("yes"),
     torch_op=_c("yes", "CPU tensors"),

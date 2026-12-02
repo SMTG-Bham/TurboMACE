@@ -35,8 +35,8 @@ For these larger lists a rebuild stalls one step on the host. At 97,556 atoms (M
 neighbour search, the grouping in `graph_prep_edges` (~0.1 s) and the per-edge gathers into the stored order. The
 gathers move rows as opaque items and run on up to 8 threads from 2^20 rows (`take_rows`); with numpy's fancy
 indexing the `(E, 3)` image shifts alone took 0.36 s, and the stall was 0.70–0.99 s. `SkinGraphBuilder` keeps the
-native search's int32 indices and image shifts instead of copying them to int64/float64 and back. Building the next list
-in the background, as the device-resident loops do, is still to do for this path (#168).
+native search's int32 indices and image shifts instead of copying them to int64/float64 and back. Through ASE the stall
+remains; the device-resident loops below build the next list in the background on this path too (#168).
 
 `model.md_nve(atoms, steps, timestep=1.0, skin=0.5, log_interval=0)` runs velocity Verlet (NVE) with the
 displacements and velocities resident on the card. Each step does:
@@ -45,8 +45,11 @@ displacements and velocities resident on the card. Each step does:
 - the force step as a replayed launch plan.
 
 It updates `atoms` in place and returns `(step, E_pot, E_kin)` entries. It follows ASE's `VelocityVerlet` to 2e-7 Å
-over 100 steps and is 8–22% faster per step (864 and 108 atoms). It needs a model and list size that use the device
-geometry (above) and no dispersion or charge/spin features, and raises `ValueError` otherwise. With torch-sim,
+over 100 steps and is 8–22% faster per step (864 and 108 atoms). Lists that do not use the device geometry (above
+`DGEO_MAX_EDGES` listed edges, or with it switched off) take the host-geometry path: u and the velocities stay on the
+card and the integrator runs there, but each force step reads u back and the host forms the live edges from x0 + u
+through the list's stored grouping. It raises `ValueError` for dispersion, charge/spin features and host terms (ZBL,
+density sums), whose forces are not all in the card's force buffer. With torch-sim,
 wrap the model as usual (`TorchSimModel(model)`) and keep the state on `device="cpu"`; a 20-step torch-sim NVE
 run follows the CPU engine's to 1e-5 Å.
 
@@ -67,8 +70,24 @@ The three device-resident loops prepare the next skin list on a background threa
 half the skin and swap it in at 0.8 of it (waiting for the thread if needed, so runs repeat bit for bit), so a
 rebuild (about 12 ms at 864 atoms) no longer stalls a step:
 `md_nve` at 864 atoms takes 4.8 ms per step against a card step of about 4.1 ms (`model.resident_async_rebuild =
-False` rebuilds in line; `model.last_resident_stats` counts rebuilds and swaps). It updates `atoms` and returns a dict (energy, forces, fmax,
-steps, converged, rebuilds). Other optimisers, variable cells and batches still go through `turbomace.relax`.
+False` rebuilds in line; `model.last_resident_stats` counts rebuilds and swaps). On the host-geometry path the thread
+only groups the next list (`GaudiModel.group_skin_list`, which writes no model state) and the grouping is installed
+at the swap. Measured on gaudi002 (2 December, one card, 18 CPUs, MP-0 medium, NVE at 300 K, 1 fs, 0.5 Å skin), extra
+time of a list step over the median step:
+
+| Atoms | Median step | In-line rebuild | Asynchronous swap | Mean step, async / in-line |
+|---|---|---|---|---|
+| 864 (device geometry) | 4.5 ms | +41–72 ms | +1.5–26 ms (mostly < 2) | 4.82 / 6.73 ms |
+| 2,916 | 16.3 ms | +57–62 ms | ≤ +2.4 ms | 16.8 / 17.6 ms |
+| 10,976 | 55.4 ms | +214–242 ms | +0–3 ms (two at +17–19) | 62.9 / 67.3 ms |
+| 97,556 | 442–461 ms | +583–717 ms | +1–54 ms | 468 / 486 ms |
+
+The build thread competes with the step's own host work for the CPUs, so the steps it overlaps run slower (at 10,976
+atoms up to 2.3× the median). Swapping at 0.8 of half the skin also makes lists shorter-lived (13 against 8 lists in
+120 steps at 97k).
+
+`relax_fire` updates `atoms` and returns a dict (energy, forces, fmax, steps, converged, rebuilds). Other optimisers,
+variable cells and batches still go through `turbomace.relax`.
 
 `device="hpu"` needs `precision="fp32"` and the default spline options (`radial="spline"`, default
 `spline_tol`); it raises `ValueError` otherwise, and `NotImplementedError` at load for programs it cannot

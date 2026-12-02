@@ -2,6 +2,14 @@
 
 Unreleased updates:
 
+- Gaudi2 device-resident loops above `DGEO_MAX_EDGES` (#168): `md_nve`, `md_nvt` and `relax_fire` no longer refuse
+  skin lists too large for the device geometry (or `device_geometry` off). On this host-geometry path u and v stay on
+  the card, each force step forms the live edges on the host from x0 + u, and the asynchronous rebuild groups the next
+  list on a thread (`GaudiModel.group_skin_list`, no model state written) that is installed at the swap. Rebuild steps
+  on gaudi002 (one card, NVE 300 K, 0.5 Å skin): 2,916 atoms +57–62 ms in line against ≤ 2.4 ms swapped; 10,976
+  +214–242 ms against +0–3 ms (two at +17–19); 97,556 +583–717 ms against +1–54 ms (mean step 486 → 468 ms). Steps
+  the build overlaps run slower (CPU contention). Host-geometry runs follow device-geometry runs to 1e-4 Å over 60
+  steps and repeat bit for bit; models with host terms (ZBL, density) now raise for this reason instead.
 - Gaudi2 after the 2 December merge of `main` (#151): `TurboMACECalculator` takes a loaded `GaudiModel` again
   (`resolve_potential`, #475, now accepts it as `as_model` does; 17 Gaudi tests raised `TypeError`), and
   `GaudiModel._compute_built` takes the `features` the calculator passes. Gaudi stresses follow #552: any cell with a
