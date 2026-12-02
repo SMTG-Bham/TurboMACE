@@ -76,9 +76,10 @@ FEATURES = (
          cells=dict(
         cpu=_c("yes", "the field blocks between the interaction layers on 0e and 1o hidden features (the checkpoints of "
                       "mace-field's tutorial); `compute(response=True)`, the ASE properties, `FieldContributionCalculator`"),
-        **{b: _c("no", "`NotImplementedError` at load: the field blocks have no kernels on this backend yet (#545)",
-                 _src(_M, "MACEField models (#545) run on the CPU only so far"))
-           for b in ("cuda", "hip", "metal")})),
+        cuda=_c("yes", "as on the CPU, single device: `domains=` and LAMMPS refuse it (#641)"),
+        **{b: _c("no", "`NotImplementedError` at load: the field blocks have no kernels on this backend yet (#641)",
+                 _src(_M, "MACEField models (#545) run on the CPU and CUDA engines so far"))
+           for b in ("hip", "metal")})),
     dict(id="maceles", group="model", label="MACELES models (latent Ewald long-range energy, monopole charges)", cells=dict(
         cpu=_c("yes", "native `lr_les` op (direct k-sum, erf pair sum for open structures): `compute`, the ASE calculator "
                       "(`charges`), MD, relaxation, torch-sim, path-integral MD, committees and LAMMPS (CUDA on any "
