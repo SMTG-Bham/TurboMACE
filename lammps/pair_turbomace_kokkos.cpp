@@ -142,6 +142,12 @@ void PairTurboMACEKokkos<DeviceType>::build_edges(int64_t N)
 template <class DeviceType>
 void PairTurboMACEKokkos<DeviceType>::compute(int eflag, int vflag)
 {
+  // compute turbomace/timing (#669): KOKKOS fences only while it is defined, so the times are the kernels'
+  const bool timed = timing.on;
+  if (timed) {
+    Kokkos::fence();
+    timing.t0 = Timing::clk::now();
+  }
   ev_init(eflag, vflag, 0);
   if (vflag_atom) error->all(FLERR, "pair_style turbomace/kk does not compute per-atom virials");
   if (on_cpu || on_metal)
@@ -159,9 +165,17 @@ void PairTurboMACEKokkos<DeviceType>::compute(int eflag, int vflag)
   const bool rebuild = neighbor->ago == 0 || N != last_rows;
   bool changed = rebuild;
   if (rebuild) {
+    if (timed) {
+      Kokkos::fence();
+      timing.tg = Timing::clk::now();
+    }
     build_edges(N);
     build_halo();
     last_rows = N;
+    if (timed) {
+      Kokkos::fence();
+      timing.graph += Timing::ms(timing.tg);
+    }
   } else {
     changed = refresh_species(N);
   }
@@ -217,6 +231,11 @@ void PairTurboMACEKokkos<DeviceType>::compute(int eflag, int vflag)
     virial[3] -= vir[1];
     virial[4] -= vir[2];
     virial[5] -= vir[5];
+  }
+  if (timed) {
+    Kokkos::fence();
+    timing.total += Timing::ms(timing.t0);
+    ++timing.calls;
   }
 }
 

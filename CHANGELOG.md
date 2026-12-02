@@ -2,6 +2,15 @@
 
 Unreleased updates:
 
+- LAMMPS `compute turbomace/timing` (#669), from the Symmetrix-XL parity audit (#558): a global vector, for
+  `thermo_style` and `fix ave/time`, of the milliseconds per pair call by stage. The stages are graph, host-to-device
+  copies, forward, backward, device-to-host copies, halo exchange of the layer features and of their gradients, and
+  the rest. It reports the slowest rank's breakdown, the imbalance across ranks (largest total over the mean), the
+  calls averaged and the slowest rank. It runs on the CPU, CUDA (`turbomace` and `turbomace/kk`) and Metal engines,
+  on any number of ranks. Results are bit-identical with and without it. Without it nothing is timed. While it is
+  defined, the CUDA engine synchronises at the stage boundaries and skips CUDA-graph replay. The engines get a phase
+  hook (`set_stage_hook`). `libturbomace_lammps` exports `turbomace_lammps_set_timing` and
+  `turbomace_lammps_read_timing` outside the C table, so the API stays at version 13.
 - Symmetrix-XL comparison on the A100 measured again with its latest release, 0.2.0 (#369).
   - New data-store set `bench/baselines/compete-sx020-a100-2026-12/`. It reruns rows T1 and L1 of
     `compete-2026-11` on TurboMACE main `5630f7a5`, with three rounds and a fidelity gate against mace-torch fp64.

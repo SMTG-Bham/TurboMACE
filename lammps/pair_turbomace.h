@@ -32,6 +32,7 @@ PairStyle(turbomace,PairTurboMACE);
 
 #include "pair.h"
 
+#include <chrono>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -57,7 +58,24 @@ class PairTurboMACE : public Pair {
   // a polar model's long-range sums over the ranks (#429): MPI_Allreduce in place (host, or device with gpu_aware)
   void allreduce(double *buf, int64_t n);
 
+  // compute turbomace/timing (#669): this rank's sums since the last call, in ms (TimingSlot order, kTimingSlots
+  // values), then cleared; returns the number of pair calls they cover. Zeros while no such compute is defined.
+  enum TimingSlot { TmTotal, TmGraph, TmH2D, TmForward, TmBackward, TmD2H, TmCommFwd, TmCommRev, kTimingSlots };
+  int64_t take_timing(double *ms);
+
  protected:
+  // compute turbomace/timing (#669): on while one is defined (init_style looks at every run); the pair call's total
+  // and its edge and halo build, timed only then
+  struct Timing {
+    using clk = std::chrono::steady_clock;
+    bool on = false;
+    double total = 0.0, graph = 0.0;
+    int64_t calls = 0;
+    clk::time_point t0, tg;
+    static double ms(clk::time_point a) { return std::chrono::duration<double, std::milli>(clk::now() - a).count(); }
+  } timing;
+  void apply_timing();
+
   void allocate();
   void load_model();
   void remap_species();

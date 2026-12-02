@@ -180,19 +180,25 @@ void run_folded(State& s, int flags, int64_t nlocal, int64_t nghost, int64_t E, 
     s.n_rows = N;
     s.n_edges = E;
   }
+  TmStageTiming& tt = s.cpu.timing;  // compute turbomace/timing (#669)
+  tt.lap(TmStageTiming::Graph);
   s.pos.ensure(size_t(nlocal) * 3 * sizeof(double));
   ck(cudaMemcpy(s.pos.p, x, size_t(nlocal) * 3 * sizeof(double), cudaMemcpyHostToDevice), "copy positions");
+  tt.lap(TmStageTiming::H2D);
   s.energy.ensure(sizeof(double));
   s.forces.ensure(size_t(nlocal) * 3 * sizeof(double));
   s.virial.ensure(9 * sizeof(double));
   s.node_e.ensure(size_t(nlocal) * sizeof(double));
   e.set_system_inputs(1, s.cell, s.pbc, &s.total_charge, &s.total_spin, s.field);
+  tm_stage_hook(e, tt);
   e.compute(nlocal, E, 1, s.pos.u(), s.species.u(), s.system.u(), 0, 0, 0, version, true, virial != nullptr,
             s.energy.u(), s.forces.u(), s.virial.u(), s.node_e.u(), 0);
   ck(cudaDeviceSynchronize(), "compute");
+  tt.engine_done();
   ck(cudaMemcpy(node_energy, s.node_e.p, size_t(nlocal) * sizeof(double), cudaMemcpyDeviceToHost), "energies");
   ck(cudaMemcpy(forces, s.forces.p, size_t(nlocal) * 3 * sizeof(double), cudaMemcpyDeviceToHost), "forces");
   if (virial) ck(cudaMemcpy(virial, s.virial.p, 9 * sizeof(double), cudaMemcpyDeviceToHost), "virial");
+  tt.lap(TmStageTiming::D2H);
 }
 
 template <class Eng>
@@ -216,12 +222,14 @@ void run(State& s, int flags, int64_t nlocal, int64_t nghost, int64_t E, const d
   const cudaMemcpyKind in_kind = din ? cudaMemcpyDeviceToDevice : cudaMemcpyHostToDevice;
   const cudaMemcpyKind out_kind = dout ? cudaMemcpyDeviceToDevice : cudaMemcpyDeviceToHost;
   const size_t esz = s.kind == 1 ? sizeof(float) : sizeof(double);
+  TmStageTiming& tt = s.cpu.timing;  // compute turbomace/timing (#669)
   uintptr_t pos = reinterpret_cast<uintptr_t>(x);  // device positions are used in place
   if (!din) {
     s.pos.ensure(size_t(N) * 3 * sizeof(double));
     ck(cudaMemcpy(s.pos.p, x, size_t(N) * 3 * sizeof(double), cudaMemcpyHostToDevice), "copy positions");
     pos = s.pos.u();
   }
+  tt.lap(TmStageTiming::H2D);
   if (!s.cells.p) {  // image cells for the engine's packed shifts: every shift is zero (ghosts carry images)
     s.cells.ensure(9 * sizeof(double));
     ck(cudaMemset(s.cells.p, 0, 9 * sizeof(double)), "zero cells");
@@ -260,6 +268,7 @@ void run(State& s, int flags, int64_t nlocal, int64_t nghost, int64_t E, const d
     s.n_rows = N;
     s.n_edges = E;
   }
+  tt.lap(TmStageTiming::Graph);
   const int64_t ns = s.send_off.back(), nr = s.recv_off.back();
   // `chunk` comes from the C API unclamped (#490): rows x columns x element bytes is checked before it sizes the
   // buffers, so a product that wraps cannot allocate a small buffer the engine then fills to `cap` (a few compares)
@@ -284,6 +293,22 @@ void run(State& s, int flags, int64_t nlocal, int64_t nghost, int64_t E, const d
       s.hrecv.ensure(size_t(std::max<int64_t>({ns - s0, nr - r0, 1}) * std::max<int64_t>(chunk, 1)) * esz);
     }
     auto cb = [&s, esz, exchange, user, ns, nr, s0, r0, dex](int kind, int64_t w) {
+      // compute turbomace/timing (#669): the exchange from the packed rows on (the packing kernels are the pass's),
+      // image copies, staging and MPI included
+      struct Comm {
+        TmStageTiming& t;
+        int k;
+        bool timed = t.on;
+        TmStageTiming::clk::time_point c0;
+        ~Comm() {
+          if (timed)
+            t.comm[k] += std::chrono::duration<double, std::milli>(TmStageTiming::clk::now() - c0).count();
+        }
+      } comm{s.cpu.timing, kind != 0};
+      if (comm.timed) {
+        ck(cudaDeviceSynchronize(), "halo pack");
+        comm.c0 = TmStageTiming::clk::now();
+      }
       char* sb = static_cast<char*>(s.sendbuf.p);
       char* rb = static_cast<char*>(s.recvbuf.p);
       const std::vector<int64_t>& from = kind == 0 ? s.send_off : s.recv_off;  // layout of what was packed
@@ -346,17 +371,18 @@ void run(State& s, int flags, int64_t nlocal, int64_t nghost, int64_t E, const d
         },
         s.polar_first);
   }
+  tm_stage_hook(e, tt);
   e.compute(N, E, 1, pos, s.species.u(), s.system.u(), 0, 0, 0, version, true, virial != nullptr,
             s.energy.u(), s.forces.u(), s.virial.u(), s.node_e.u(), 0);
-  if (atom_virial9) {
-    ck(cudaDeviceSynchronize(), "compute");
+  ck(cudaDeviceSynchronize(), "compute");
+  tt.engine_done();
+  if (atom_virial9)
     ck(cudaMemcpy(atom_virial9, s.atom_vir.p, size_t(N) * 9 * sizeof(double), cudaMemcpyDeviceToHost),
        "per-atom virials");
-  }
-  ck(cudaDeviceSynchronize(), "compute");
   if (nlocal) ck(cudaMemcpy(node_energy, s.node_e.p, size_t(nlocal) * sizeof(double), out_kind), "energies");
   ck(cudaMemcpy(forces, s.forces.p, size_t(N) * 3 * sizeof(double), out_kind), "forces");
   if (virial) ck(cudaMemcpy(virial, s.virial.p, 9 * sizeof(double), cudaMemcpyDeviceToHost), "virial");
+  tt.lap(TmStageTiming::D2H);
 }
 #endif  // TURBOMACE_CUDA
 
@@ -579,6 +605,7 @@ int tm_compute(void* state, int flags, int64_t nlocal, int64_t nghost, int64_t E
                double* atom_virial, char* err, int errlen) {
   auto& s = *static_cast<State*>(state);
   try {
+    s.cpu.timing.begin();  // compute turbomace/timing (#669); off: nothing
     const int64_t rows = std::max<int64_t>(nlocal + nghost, 0);
     double* av9 = nullptr;  // the engines' [rows][9] per-atom virials, to atom_virial's [rows][6] below (#429)
     if (atom_virial) {
@@ -652,6 +679,7 @@ int tm_compute(void* state, int flags, int64_t nlocal, int64_t nghost, int64_t E
         o[4] = w[2];
         o[5] = w[5];
       }
+    s.cpu.timing.finish();
     return 0;
   } catch (const std::exception& ex) {
     s.version = -1;  // rebuild everything next time
@@ -905,3 +933,27 @@ const tm_lammps_api kApi = {TM_LAMMPS_API_VERSION, tm_load, tm_destroy, tm_info,
 }  // namespace
 
 extern "C" __attribute__((visibility("default"))) const tm_lammps_api* turbomace_lammps_api(void) { return &kApi; }
+
+// compute turbomace/timing (#669), outside the table (see lammps_api.h)
+static_assert(int(TmStageTiming::NStages) == int(TM_TIMING_CALLS) && int(TmStageTiming::Graph) == int(TM_TIMING_GRAPH) &&
+                  int(TmStageTiming::CommRev) == int(TM_TIMING_COMM_REV),
+              "the stage record and the TM_TIMING_* order agree");
+extern "C" __attribute__((visibility("default"))) int turbomace_lammps_set_timing(void* state, int on) {
+  if (!state) return -1;
+  TmStageTiming& t = static_cast<State*>(state)->cpu.timing;
+  t.on = on != 0;
+  t.clear();
+  return 0;
+}
+
+extern "C" __attribute__((visibility("default"))) int turbomace_lammps_read_timing(void* state, double* out, int n) {
+  if (!state || !out || n < 0) return -1;
+  TmStageTiming& t = static_cast<State*>(state)->cpu.timing;
+  double rec[TM_TIMING_NVALUES];
+  for (int k = 0; k < TmStageTiming::NStages; ++k) rec[k] = t.ms[k];
+  rec[TM_TIMING_CALLS] = double(t.calls);
+  const int m = std::min(n, int(TM_TIMING_NVALUES));
+  std::copy(rec, rec + m, out);
+  t.clear();
+  return m;
+}
