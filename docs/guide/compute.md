@@ -381,9 +381,17 @@ also uses the sender and receiver species in its radial networks. Its denominato
 `alpha + beta * summed_weighted_density`, with the checkpoint's learned coefficients. The residual
 and gate operate on the resulting node features. For models with ZBL pair repulsion, the two
 directed halves of a physical pair together contribute its repulsive energy weighted by the state's
-fraction. Ordinary–ordinary pairs retain their full weight. Attention, auxiliary embeddings and
-long-range models are outside the current scope.
+fraction. Ordinary–ordinary pairs retain their full weight. Auxiliary embeddings and long-range models are outside
+the current scope.
 [Nam, Peng and Gómez-Bombarelli, equations 4–7 and 14](https://arxiv.org/html/2404.10746v3).
+
+`RealAgnosticAttResidualInteractionBlock` (attention) is an extension beyond the paper. Its message weights come
+from an edge network over the radial basis and a projection (`linear_down`) of the sender's and the receiver's
+features. That network reads each copy's own features, unweighted, and the edge fraction multiplies its output, at
+the place where mace-torch applies its cutoff. The message is then fraction times the pure-state message, as for the
+other blocks, and a fraction of zero removes it. The block has no density normalisation; it divides by the fixed
+`avg_num_neighbors`. The first block's network, which then reads only the species, may be folded into the radial
+functions (the export default); both forms give the same result.
 
 On a five-atom SrTiO₃ cell (3.905 Å cubic lattice, positions rattled by 0.02 Å, seed 0), the fp64
 CPU reference reproduced both pure Sr and Ba endpoints of MACE-OMAT-0 medium within 1.5e-14 eV,
@@ -413,12 +421,13 @@ The engine takes a weight per node (its state's fraction in the energy sum) and 
 density and ZBL term of a mixed copy at an ordinary receiver) and returns the derivative of the energy with respect to
 each weight; `dE_dlambda` follows from those by the chain rule. With `radial="exact"` the results equal the reference
 executor's to rounding; the default spline radial functions give the spline accuracy. The model's engine is shared,
-and ordinary calls between scans are unaffected. On the CPU the engine must be float64; float32 CPU models, dispersion
-corrections, attention blocks and long-range models are refused for now.
+and ordinary calls between scans are unaffected. Attention blocks need no engine change: every convolution reads the
+weighted harmonics. On the CPU the engine must be float64; float32 CPU models, dispersion corrections and long-range
+models are refused for now.
 
 A CUDA model works the same way (`turbomace.load("model.tmace", device="cuda", radial="exact")`), in float64 or
-float32. Weighted CUDA calls run untiled (an explicit `tile_rows` below the atom count is refused) and without
-CUDA-graph replay; ordinary calls before and after them keep their bits.
+float32, attention blocks included. Weighted CUDA calls run untiled (an explicit `tile_rows` below the atom count is
+refused) and without CUDA-graph replay; ordinary calls before and after them keep their bits.
 
 On the rattled SrTiO₃ cell above (MACE-OMAT-0 medium, exact radial), the native results agreed with the reference
 executor within 1e-13 eV, 1e-14 eV/Å and 2e-15 eV/Å³ at both endpoints and at 35% Ba, and the Sr-to-Ba transfer

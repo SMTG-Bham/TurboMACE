@@ -2,6 +2,11 @@
 
 Unreleased updates:
 
+- Alchemical mixing with attention blocks (#546): `AlchemicalReference` and the native `Alchemical` (CPU and CUDA)
+  accept `RealAgnosticAttResidualInteractionBlock`, in either layer, with the first block's edge network folded into
+  the radial functions or not. The edge fraction multiplies the block's message weights after its edge network (where
+  mace-torch applies its cutoff); the network reads each state's own sender and receiver features. The engines needed
+  no change, so default paths are unchanged.
 - macOS test suite (#480): `compute(atom_virial=True)` per-atom virials are exactly symmetric again on the CPU (arm64
   builds contracted the two orders of each off-diagonal product to FMA differently) and on CUDA (nvcc does the same);
   Metal already formed each pair once. A cell holding a NaN is reported as a nonfinite cell determinant again on
@@ -54,7 +59,7 @@ Unreleased updates:
   float64 CPU model, shared or per-site fractions, fraction updates on the prepared graph, and `dE_dlambda`. The
   engine gains `set_alchemical_weights(node_w, edge_w)` and `alchemical_edge_grad(out)`: an edge weight scales the
   edge's harmonics (so its messages), its learned densities and its ZBL term; a node weight its energy. Without
-  weights every path is unchanged (bit for bit). CUDA, fp32 and attention models are refused so far.
+  weights every path is unchanged (bit for bit). fp32 is refused on the CPU.
 - Native FourierD3 (#551), opt-in: `load(..., dispersion=FourierD3("pbe"))` (and every driver that forwards
   `dispersion=`) adds the reciprocal-space D3(BJ) of arXiv:2607.15103 for fully periodic systems through native
   kernels instead of real-space D3; `pair_style turbomace ... fourier_d3 S6 S8 A1 A2` does the same in LAMMPS, and

@@ -84,6 +84,46 @@ def test_model_features_match_reference(options):
         _assert_match(native, reference, fractions)
 
 
+ATTENTION = "RealAgnosticAttResidualInteractionBlock"
+
+
+@pytest.mark.parametrize(("options", "fold"), [
+    (dict(first_block=ATTENTION, block=ATTENTION), "1"),
+    (dict(first_block=ATTENTION, block=ATTENTION), "0"),
+    (dict(first_block=ATTENTION), "1"),
+    (dict(block=ATTENTION, apply_cutoff=False), "1"),
+    (dict(first_block=ATTENTION, block=ATTENTION, pair_repulsion=True), "1"),
+], ids=["both", "both-unfolded", "first", "second-nocut", "both-zbl"])
+def test_attention_matches_reference(monkeypatch, options, fold):
+    # Attention message weights come from an edge network (edge_mlp, or the first layer folded into the radial op);
+    # the engine weights the edge through its harmonics, the reference after the network: the same product.
+    monkeypatch.setenv("TM_ATT_PAIR", fold)
+    program = export_model(_model(**options))
+    native, reference = _pair(program, ATOMS)
+    for fractions in ([1.0, 0.0], [0.0, 1.0], [0.2, 0.8], [[1, 0], [0, 1]]):
+        _assert_match(native, reference, fractions)
+    h = 1e-5
+    fractions = np.array([[0.23, 0.77], [0.65, 0.35]])
+    got = _assert_match(native, reference, fractions)
+    for site in range(2):
+        delta = np.zeros_like(fractions)
+        delta[site] = [-h, h]
+        fd = (native.compute(fractions + delta)["energy"] - native.compute(fractions - delta)["energy"]) / (2 * h)
+        np.testing.assert_allclose(fd, np.diff(got["dE_dlambda"][site])[0], rtol=1e-7, atol=1e-9)
+    energies = []
+    for sign in (1, -1):  # a force on the ordinary atom between two mixed sites
+        moved = ATOMS.copy()
+        moved.positions[1, 2] += sign * h
+        energies.append(Alchemical(native.model, moved, reference_element="H", candidates=["H", "C"])
+                        .compute(fractions)["energy"])
+    np.testing.assert_allclose((energies[0] - energies[1]) / (2 * h), -got["forces"][1, 2], rtol=1e-7, atol=1e-9)
+    # the default (spline) radial functions: the reference to spline accuracy
+    spline = Alchemical(TurboMACE(program), ATOMS, reference_element="H", candidates=["H", "C"]).compute(fractions)
+    want = reference.compute(fractions)
+    for key, atol in (("energy", 1e-6), ("forces", 1e-5), ("stress", 1e-6), ("dE_dlambda", 1e-6)):
+        np.testing.assert_allclose(spline[key], want[key], rtol=0, atol=atol, err_msg=key)
+
+
 @pytest.mark.parametrize("fractions", [[0.35, 0.65], [[0.35, 0.65], [0.8, 0.2]]])
 def test_zbl_matches_reference(fractions):
     atoms = Atoms("HOH", positions=[[0, 0, 0], [.65, .05, 0], [.39, .52, .15]], cell=[4, 4, 4], pbc=True)
@@ -183,9 +223,6 @@ def test_refusals(plain):
     for fractions in ([1], [0.1, 0.6], [[0.3, 0.7]]):
         with pytest.raises(ValueError, match="fractions"):
             native.compute(fractions)
-    attention = export_model(_model(first_block="RealAgnosticAttResidualInteractionBlock"))
-    with pytest.raises(ValueError):
-        Alchemical(TurboMACE(attention, radial="exact"), ATOMS, reference_element="H", candidates=["H", "C"])
     engine = native.model.engine
     with pytest.raises(ValueError, match="finite"):
         engine.set_alchemical_weights(np.array([np.nan]), np.zeros(0))
