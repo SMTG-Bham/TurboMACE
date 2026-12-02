@@ -2,6 +2,11 @@
 
 Unreleased updates:
 
+- `bench/diagnose_md_thermostat.py --long` runs the equilibrated settings of #489 in place of the short ones:
+  Bussi (τ = 100 fs) and Langevin (γ = 0.01/fs) for 20 ps on the strained set and 10 ps on its 2×2×2 cells, the
+  first half discarded. Every row now also reports the kinetic-energy decile occupancy relative to uniform
+  (`kinetic_decile_relative`) and its expected canonical 1σ scatter, √(0.9 / (0.1 n_eff)) from the effective kinetic
+  samples (`kinetic_decile_expected_scatter`). New test: `test_thermostat_long_settings_replace_the_short_ones`.
 - `examples/pimd/eco_water.py` saves each run's walker means (`potential_walker_means`, `kinetic_cv_walker_means`) and
   their scatter (`<energy>_walker_sem`, and `<energy>_minus_reference_walker`). `--assess ... --walker-sem` applies the
   tolerance with those errors. At 250 K the reported within-walker V errors were 2-3.8x smaller than the walker
