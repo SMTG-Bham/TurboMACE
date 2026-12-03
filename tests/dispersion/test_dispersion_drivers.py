@@ -106,3 +106,41 @@ def test_md_nve_matches_ase_with_dispersion(program):
         np.testing.assert_allclose(r.atoms.get_velocities(), ref.get_velocities(), rtol=0, atol=1e-8)
         np.testing.assert_allclose(r.energy, ref.get_potential_energy(), rtol=0, atol=1e-8)
         assert abs(r.energy - base.compute(r.atoms)["energy"]) > 1e-3
+
+
+@pytest.mark.parametrize("ensemble", ["nvt", "npt"])
+def test_md_hands_dispersion_host_cells_and_pbc(program, ensemble, monkeypatch):
+    """#479: MD reads the periodic flags, and a fixed cell, from host copies taken once per neighbour list instead
+    of copying them from the device at every step (one host sync each); a moving cell is still copied per call.
+    The trajectory is the one with the per-call copies, bit for bit (D3 without ATM is reproducible on CUDA)."""
+    import torch
+    import turbomace.dispersion as dispersion
+    from turbomace.md import MD, NPT, NVT, Bussi, CRescale, Langevin
+
+    tm, _ = models(program, "d3")
+    ens = NVT(Langevin(friction=0.01)) if ensemble == "nvt" else NPT(Bussi(), CRescale(pressure=0.0))
+    batch = structures("d3")[:2]
+    run = lambda: MD(tm, ensemble=ens, timestep=0.5, seed=3).run(batch, temperature=300, steps=40)  # noqa: E731
+    device_copies = []
+    host = dispersion._host
+    monkeypatch.setattr(dispersion, "_host",
+                        lambda v: (device_copies.append(tuple(v.shape)) if isinstance(v, torch.Tensor) and v.is_cuda
+                                   else None, host(v))[1])
+    results = run()
+    assert all(not r.failed and r.steps == 40 for r in results)
+    cells = device_copies.count((2, 3, 3))
+    assert device_copies.count((2, 3)) == 0  # the flags (species and system indices are copied at rebuilds)
+    if ensemble == "nvt":
+        assert cells == 0
+    else:  # the cell moves: one copy of the cells per call
+        assert cells >= 40
+
+    from turbomace import _evaluation
+
+    monkeypatch.setattr(_evaluation.BatchedEvaluator, "host_geometry",
+                        lambda self, batch, cell, graph: (batch.pbc, None))  # the per-call copies of before
+    before = run()
+    for r, b in zip(results, before):
+        assert np.array_equal(r.atoms.positions, b.atoms.positions)
+        assert np.array_equal(r.atoms.get_velocities(), b.atoms.get_velocities())
+        assert np.array_equal(np.asarray(r.atoms.cell), np.asarray(b.atoms.cell))

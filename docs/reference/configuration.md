@@ -54,7 +54,7 @@ build. Existing constraint and model-feature restrictions apply. See {doc}`../gu
 `model.compute(atoms, forces=True, stress=True, node_energy=False, max_atoms=None, atom_virial=False)`, and the
 graph-level `compute_graph(..., forces=True, virial=True, node_energy=False, features=None, *, ..., atom_virial=False)`
 and `compute_torch(..., forces=True, virial=True, node_energy=False, features=None, *, check_geometry=False, ...,
-atom_virial=False)`:
+atom_virial=False, host_cells=None)`:
 
 | Option | Effect |
 | --- | --- |
@@ -64,6 +64,7 @@ atom_virial=False)`:
 | `max_atoms` | CUDA/HIP `compute`: atoms per engine call (default estimated from free GPU memory; reduced after an out-of-memory error). HIP applies it at every batch size; CUDA uses it from 128 atoms (the atoms of structures with a non-periodic axis count half; smaller calls take the host neighbour list and one engine call). A larger single structure is evaluated alone. |
 | `features` | Per-system features (total charge, spin) for models that use them; `compute` reads them from `atoms.info`. |
 | `check_geometry` | CUDA `compute_torch`: synchronise and raise geometry errors (default asynchronous and trusting). |
+| `host_cells` | `compute_torch` with a dispersion correction or a polar model: a float64 host copy `(S, 3, 3)` of `cells` with the same values, read on the host instead of copying `cells` from the GPU at every call (a host sync; #479). The MD driver passes it while the cell is fixed. |
 
 HIP batches use native `hipMemGetInfo`, including memory used outside TurboMACE, without a Torch CUDA
 allocator query. The initial untiled estimate reserves 20% of the free memory, budgets 4.8 MB per atom
