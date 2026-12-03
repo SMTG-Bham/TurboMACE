@@ -85,6 +85,40 @@ def test_relax_uses_dispersion(program, kind, relax_cell):
         assert abs(r.energy - base.compute(r.atoms)["energy"]) > 1e-3
 
 
+@pytest.mark.parametrize("relax_cell", [False, True])
+def test_relax_hands_dispersion_a_fixed_cell_once_per_list(program, relax_cell, monkeypatch):
+    """#479: a fixed-cell relaxation hands the dispersion host copies of the cells taken once per neighbour list (a
+    refill starts a new list) instead of copying them from the device at every force call; a cell filter still copies
+    them per call. The relaxation is the one with the per-call copies, bit for bit (D3 without ATM)."""
+    import torch
+    import turbomace.dispersion as dispersion
+    from turbomace import _evaluation
+    from turbomace.relax import ExpCell, NoCell, Relaxation
+
+    tm, _ = models(program, "d3")
+    batch = structures("d3")[:3] if relax_cell else structures("d3")  # a variable cell refuses the molecule
+    # two structures per batch, so finished ones are replaced by queued ones (refills)
+    run = lambda: Relaxation(tm, cell=ExpCell() if relax_cell else NoCell(), max_atoms=140).run(  # noqa: E731
+        batch, fmax=1e-3, steps=25)
+    device_copies = []
+    host = dispersion._host
+    monkeypatch.setattr(dispersion, "_host",
+                        lambda v: (device_copies.append(tuple(v.shape)) if isinstance(v, torch.Tensor) and v.is_cuda
+                                   else None, host(v))[1])
+    results = run()
+    assert all(not r.failed for r in results)
+    cells = sum(1 for shape in device_copies if len(shape) == 3 and shape[1:] == (3, 3))
+    assert cells == 0 if not relax_cell else cells >= 25
+    monkeypatch.setattr(_evaluation.BatchedEvaluator, "host_geometry",
+                        lambda self, batch, cell, graph: (batch.pbc, None))  # the per-call copies of before
+    before = run()
+    for r, b in zip(results, before):
+        assert r.steps == b.steps
+        assert np.array_equal(r.atoms.positions, b.atoms.positions)
+        assert np.array_equal(np.asarray(r.atoms.cell), np.asarray(b.atoms.cell))
+        assert r.energy == b.energy
+
+
 def test_md_nve_matches_ase_with_dispersion(program):
     from ase import units
     from ase.md.verlet import VelocityVerlet

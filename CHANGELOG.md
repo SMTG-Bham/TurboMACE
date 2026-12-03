@@ -2,18 +2,26 @@
 
 Unreleased updates:
 
-- MD with a dispersion correction no longer copies the periodic flags, nor a fixed cell, from the GPU at every
-  force call (#479). `_DispersionState.prepare` read both with `.cpu()`, two host syncs per MD step on CUDA, on top
-  of the dispersion context's own movement check: 3.2 extra `cudaStreamSynchronize` per step with D3
-  (torch.profiler, NaCl 512 and 8000 atoms, MACE-MP-0 medium fp32). The batched evaluator now takes host copies once
-  per neighbour list (at the evaluation after its rebuild, which synchronises anyway) and passes them on: the flags
-  as `pbc`, a fixed cell as the new keyword `host_cells` of `compute_torch`, which the dispersion contexts (and the
-  inputs of a polar model) read instead of `cells`. A moving cell (NPT) is still copied per call; relaxation takes
-  the cached flags only (its evaluator does not declare a fixed cell). Trajectories are bit-identical (D3 without ATM, fp64 and fp32, NVT, a two-structure batch and NPT; the
-  CUDA ATM term itself is not bit-reproducible between calls, ≤ 3e-17 eV/Å). The movement check remains (#479).
-  Measured on an idle A100 (D3, NVT, interleaved): syncs per step 3.63 -> 1.65 at 512 atoms, where the step is
-  5.6% faster (1.656 -> 1.562 ms), and 3.90 -> 1.98 at 8000 atoms, where it is unchanged (GPU-bound, +0.3%).
-  New test: `test_md_hands_dispersion_host_cells_and_pbc`.
+- MD with a dispersion correction no longer copies the periodic flags, nor a fixed cell, from the GPU at every force
+  call (#479). `_DispersionState.prepare` read both with `.cpu()`, two host syncs per MD step on CUDA, on top of the
+  dispersion context's own movement check: 3.2 extra `cudaStreamSynchronize` per step with D3 (torch.profiler, NaCl
+  512 and 8000 atoms, MACE-MP-0 medium fp32). The batched evaluator now takes host copies once per neighbour list (at
+  the evaluation after its rebuild, which synchronises anyway) and passes them on: the flags as `pbc`, a fixed cell as
+  the new keyword `host_cells` of `compute_torch`, which the dispersion contexts (and the inputs of a polar model)
+  read instead of `cells`. A moving cell (NPT, a cell filter) is still copied per call; for relaxation see the next
+  entry. Trajectories are bit-identical (D3 without ATM, fp64 and fp32, NVT, a two-structure batch and NPT; the CUDA
+  ATM term itself is not bit-reproducible between calls, ≤ 3e-17 eV/Å). The movement check remains (#479). Measured on
+  an idle A100 (D3, NVT, interleaved): syncs per step 3.63 -> 1.65 at 512 atoms, where the step is 5.6% faster (1.656
+  -> 1.562 ms), and 3.90 -> 1.98 at 8000 atoms, where it is unchanged (GPU-bound, +0.3%). New test:
+  `test_md_hands_dispersion_host_cells_and_pbc`.
+- A relaxation without a cell filter (`NoCell`) with a dispersion correction now hands the dispersion the same
+  once-per-list host copy of the cell (#479). The relax driver marks its evaluator `host_fixed_cell` when the cell
+  cannot move; a refill or compaction drops the list (`b.nl = None`), so the copy is retaken whenever the batch's
+  systems change. One host sync fewer per step: 3.95 -> 2.97 `cudaStreamSynchronize` per LBFGS step at 512 atoms and
+  3.65 -> 2.69 at 8000 (NaCl rattled 0.15 Å, MACE-MP-0 medium fp32, D3, A100). Results are bit-identical (steps,
+  positions, cells, energies; D3 without ATM, with refills). Time per step is unchanged within the spread of these
+  short relaxations (37 and 78 steps; medians -3.3% and -1.2%, interleaved, 12 runs per arm). New test:
+  `test_relax_hands_dispersion_a_fixed_cell_once_per_list`.
 - `examples/pimd/eco_water.py --piglet-xml` takes several PIGLET fits (#135). They share the reference and the
   Trotter, Eco and Suzuki–Chin runs, fits at one bead count share the noise seed, and each PIGLET run is keyed by
   its fit's SHA-256 (checkpoints in `piglet-<P>-<sha[:12]>`). The fit is no longer a setting of the sweep, so a

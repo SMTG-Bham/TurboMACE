@@ -26,6 +26,9 @@ class BatchedEvaluator:
     def __init__(self, model, structures, r_list, stats, *, fixed_cell=False):
         self.model, self.r_list, self.stats = model, r_list, stats
         self.fixed_cell = fixed_cell
+        # the cell cannot change while a graph lives, so the dispersion may read it from a host copy taken once per
+        # graph (#479); a fixed-cell relaxation sets it without fixed_cell, which also selects build_graph's caching
+        self.host_fixed_cell = fixed_cell
         self.nl_ws = {}  # receives the search's bin table at each rebuild (build_graph, #118 round 2)
         self.charges = _dispersion_charges(model, structures)
         self.polar = _polar_inputs(model, structures)  # charge, spin and field of polar models
@@ -55,7 +58,7 @@ class BatchedEvaluator:
         if host is None:
             pbc = batch.pbc.detach().cpu().numpy() if hasattr(batch.pbc, "detach") else np.asarray(batch.pbc)
             cells = None
-            if self.fixed_cell:
+            if self.fixed_cell or getattr(self, "host_fixed_cell", False):
                 cells = np.ascontiguousarray(cell.detach().cpu().numpy() if hasattr(cell, "detach") else cell,
                                              dtype=np.float64)
             host = graph["host_geometry"] = (np.ascontiguousarray(pbc, dtype=bool), cells)
