@@ -93,20 +93,35 @@ def test_relax_hands_dispersion_a_fixed_cell_once_per_list(program, relax_cell, 
     import torch
     import turbomace.dispersion as dispersion
     from turbomace import _evaluation
-    from turbomace.relax import ExpCell, NoCell, Relaxation
+    from turbomace.relax import ExpCell, NoCell, Relaxation, driver
 
     tm, _ = models(program, "d3")
-    batch = structures("d3")[:3] if relax_cell else structures("d3")  # a variable cell refuses the molecule
-    # two structures per batch, so finished ones are replaced by queued ones (refills)
+    # The unrattled diamond has no forces: without a cell filter it converges at once and a queued structure joins the
+    # two still running (a partial refill, same number of systems), so a stale host cell would go unnoticed by shape.
+    perfect = bulk("C", "diamond", a=3.57, cubic=True) * (2, 2, 2)
+    batch = [perfect] + (structures("d3")[:3] if relax_cell else structures("d3"))  # ExpCell refuses the molecule
     run = lambda: Relaxation(tm, cell=ExpCell() if relax_cell else NoCell(), max_atoms=140).run(  # noqa: E731
         batch, fmax=1e-3, steps=25)
-    device_copies = []
-    host = dispersion._host
-    monkeypatch.setattr(dispersion, "_host",
-                        lambda v: (device_copies.append(tuple(v.shape)) if isinstance(v, torch.Tensor) and v.is_cuda
-                                   else None, host(v))[1])
+    device_copies, partial_refills, evaluating = [], [], []
+    host, merge, evaluate = dispersion._host, driver._merge, _evaluation.BatchedEvaluator.evaluate
+
+    def counted(self, *args, **kwargs):  # the relaxation's force calls (not the one-atom probe of a new element group)
+        evaluating.append(1)
+        try:
+            return evaluate(self, *args, **kwargs)
+        finally:
+            evaluating.pop()
+
+    monkeypatch.setattr(_evaluation.BatchedEvaluator, "evaluate", counted)
+    monkeypatch.setattr(dispersion, "_host", lambda v: (
+        device_copies.append(tuple(v.shape)) if evaluating and isinstance(v, torch.Tensor) and v.is_cuda else None,
+        host(v))[1])
+    monkeypatch.setattr(driver, "_merge", lambda old, keep, new, *a, **k: (
+        partial_refills.append(1) if old is not None and keep and new is not None else None,
+        merge(old, keep, new, *a, **k))[1])
     results = run()
     assert all(not r.failed for r in results)
+    assert relax_cell or (results[0].converged and results[0].steps == 0 and partial_refills)
     cells = sum(1 for shape in device_copies if len(shape) == 3 and shape[1:] == (3, 3))
     assert cells == 0 if not relax_cell else cells >= 25
     monkeypatch.setattr(_evaluation.BatchedEvaluator, "host_geometry",

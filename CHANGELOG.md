@@ -19,8 +19,8 @@ Unreleased updates:
   cannot move; a refill or compaction drops the list (`b.nl = None`), so the copy is retaken whenever the batch's
   systems change. One host sync fewer per step: 3.95 -> 2.97 `cudaStreamSynchronize` per LBFGS step at 512 atoms and
   3.65 -> 2.69 at 8000 (NaCl rattled 0.15 Å, MACE-MP-0 medium fp32, D3, A100). Results are bit-identical (steps,
-  positions, cells, energies; D3 without ATM, with refills). Time per step is unchanged within the spread of these
-  short relaxations (37 and 78 steps; medians -3.3% and -1.2%, interleaved, 12 runs per arm). New test:
+  positions, cells, energies; D3 without ATM, through a partial refill). Time per step is unchanged within the spread
+  of these short relaxations (37 and 78 steps; medians -3.3% and -1.2%, interleaved, 12 runs per arm). New test:
   `test_relax_hands_dispersion_a_fixed_cell_once_per_list`.
 - `examples/pimd/eco_water.py --piglet-xml` takes several PIGLET fits (#135). They share the reference and the
   Trotter, Eco and Suzuki–Chin runs, fits at one bead count share the noise seed, and each PIGLET run is keyed by
