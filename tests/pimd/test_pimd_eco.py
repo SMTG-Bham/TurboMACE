@@ -164,12 +164,25 @@ def test_fit_stops_where_the_frequencies_are_ill_determined(P, x_max, stops):
         assert fit.rms <= RMS_TARGET
 
 
-def test_fit_is_deterministic():
-    """Two fits (no cache) give the same bits, also where the table is set by the stopping rule."""
-    for P, x_max in ((48, 19.18), (96, 19.18)):
-        a, b = eco_fit(P, x_max), eco_fit(P, x_max)
-        np.testing.assert_array_equal(a.ratios, b.ratios)
-        assert (a.rms, a.iterations, a.stop) == (b.rms, b.iterations, b.stop)
+@pytest.mark.parametrize("P, x_max", [
+    (48, 19.18),
+    (96, 19.18),  # water at 300 K
+    (256, 50.36),  # MOF-5 at 100 K
+    pytest.param(256, 83.94, marks=pytest.mark.slow),  # ... and at 60 K
+])
+def test_fit_is_deterministic(P, x_max):
+    """Two fits (no cache) give the same bits, also where the table is set by the stopping rule, well past
+    ``P = 2 x_max`` (#373). Each fit takes a stated time: under 60 s here; measured 0.3 s (96, 19.18), 0.7 s
+    (256, 50.36) and 5.3 s (256, 83.94) on one core of an AMD EPYC 7502 (2 December 2026)."""
+    import time
+
+    t0 = time.perf_counter()
+    a = eco_fit(P, x_max)
+    elapsed = time.perf_counter() - t0
+    b = eco_fit(P, x_max)
+    np.testing.assert_array_equal(a.ratios, b.ratios)
+    assert (a.rms, a.iterations, a.stop) == (b.rms, b.iterations, b.stop)
+    assert elapsed < 60.0
 
 
 def test_harmonic_energies_converge_faster_than_trotter():
