@@ -182,6 +182,26 @@ def test_cuda_bcocb_follows_the_cpu_engine(synthetic):
     np.testing.assert_allclose(gpu.log["kinetic_cv"], cpu.log["kinetic_cv"], rtol=1e-8)
 
 
+@pytest.mark.parametrize("free_ring, splitting", [("exact", "obabo"), ("cayley", "bcocb")])
+def test_cuda_eco_follows_the_cpu_engine(synthetic, free_ring, splitting):
+    """Eco springs (#373) on CUDA, with its tables in the captured half steps and speculative chunks: fp64 CUDA
+    follows the CPU engine step by step for a crystal and a molecule at two walker temperatures (one Eco table each),
+    with both free ring-polymer steps and splittings."""
+    from turbomace import load
+
+    kw = dict(beads=8, temperature=[300.0, 250.0], timestep=0.25, steps=40, seed=4, log_interval=5, init="free",
+              thermostat=PILE(tau=50.0), path_integral="eco", omega_max=4000.0, free_ring=free_ring,
+              splitting=splitting)
+    cpu = pimd(_walkers(), load(synthetic), **kw)
+    gpu = pimd(_walkers(), load(synthetic, device="cuda"), **kw)
+    for a, b in zip(cpu, gpu):
+        np.testing.assert_allclose(b.beads, a.beads, rtol=0, atol=1e-8)
+        scale = max(1.0, float(np.abs(a.log["potential"]).max()))
+        np.testing.assert_allclose(b.log["potential"], a.log["potential"], rtol=0, atol=1e-9 * scale)
+        np.testing.assert_allclose(b.log["kinetic_cv"], a.log["kinetic_cv"], rtol=1e-7)
+        np.testing.assert_allclose(b.log["kinetic_prim"], a.log["kinetic_prim"], rtol=1e-7)
+
+
 def test_cuda_kinetic_cv_tensors_follow_the_cpu_engine(synthetic):
     """The per-atom kinetic-energy tensors (#525) of an fp64 CUDA run agree with the CPU run's, and their traces are
     the per-atom kinetic energies."""
