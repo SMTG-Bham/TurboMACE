@@ -450,6 +450,19 @@ class ReferenceExecutor:
             outs[o] = outs[o] + x1[i] * t[:, None, :]
         return outs
 
+    def op_field_tp(self, op, V, **kw):
+        """A MACEField field block's coupling of the features to the field, any l (#641): per path (i, o),
+        ``y_o[n, b, w] += sum K[u, w] C[a, mu, b] h_i[n, a, u] E[n, mu]``."""
+        h, e = V[op.inputs[0]], V[op.inputs[1]][0][:, :, 0]  # blocks [N, d, mul]; the field [N, 3]
+        outs = [torch.zeros(h[0].shape[0], 2 * l + 1, mul, dtype=h[0].dtype) for mul, l, _ in op.attrs["irreps_out"]]
+        for k, (i, o) in enumerate(op.attrs["paths"]):
+            K = self.t(op.params[f"w{k}"])
+            di, do = h[i].shape[1], outs[o].shape[1]
+            C = self.t(op.params[f"c{k}"]).reshape(di, 3, do)
+            M = torch.einsum("amb,nm->nab", C, e)
+            outs[o] = outs[o] + torch.einsum("nau,nab,uw->nbw", h[i], M, K)
+        return outs
+
     def op_node_mlp(self, op, V, **kw):
         a = op.attrs
         h = torch.cat([V[n][0][:, 0, :] if isinstance(V[n], list) else V[n].reshape(V[n].shape[0], -1)

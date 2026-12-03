@@ -2,6 +2,7 @@
 //   fukui      Fukui-weighted charge equilibration of the two spin channels to each system's charge and spin
 //   dot_uvu    sparse uvu tensor product l x l -> 0 (per-channel dot products)
 //   scale_uvu  sparse uvu tensor product l x 0 -> l (per-channel scaling by mixed scalars)
+//   field_tp   a MACEField field block's coupling of the node features to the uniform field, any l (#641)
 //   node_mlp   per-atom MLP (Linear + LayerNorm + activation stacks) on concatenated scalar inputs
 //   lr_feat    GTO potential features of the spin-resolved multipoles (k-space, or displaced point charges for
 //              open systems), slab correction, external field and normalisation
@@ -593,6 +594,182 @@ struct UvuOp : Op {
 #ifdef TM_CPU_F32
     if (X1.needs_grad) std::copy(dx1.begin(), dx1.end(), X1.grad.begin());
     if (X2.needs_grad && in[0] != in[1]) std::copy(dx2.begin(), dx2.end(), X2.grad.begin());
+#endif
+  }
+};
+
+// --------------------------------------------------------------------------------------------- field_tp
+// A MACEField field block's coupling of the node features h to the system's uniform field E (#641 part 2b), for
+// any hidden irreps: for each path p = (input block i, output block o),
+//   y_o[n, m_o, w] += sum_u K_p[u, w] sum_{m_i, mu} C_p[m_i, mu, m_o] h_i[n, m_i, u] E[n, mu]
+// with K_p [mul_i, mul_o] (the path's channel mixing) and C_p [2 l_i + 1, 3, 2 l_o + 1] (its fixed coupling to the
+// 1o field), both read off the model at export time. Per path the forward pass forms M_n = C_p . E_n [d_i, d_o],
+// t = h_i M_n [n, d_o, mul_i], then y_o += t K_p. In double in both builds, as the uvu products.
+struct FieldTpOp : Op {
+  static constexpr int kMaxPair = 121;  // (2 l_i + 1)(2 l_o + 1) for l <= 5
+  struct Path {
+    int i = 0, o = 0, di = 0, dd = 0, mi = 0, mo = 0;
+    std::vector<double> K, C;  // [mi, mo], [di, 3, dd]
+    blas::PolarGemm fwd, bwd;
+  };
+  Irreps iri, iro;
+  std::vector<Path> P;
+  std::vector<double> t, gt, gyd, output, dx1, dx2;
+  explicit FieldTpOp(const Params& p) : iri(Irreps::from(p.ints("irreps_in"))), iro(Irreps::from(p.ints("irreps_out"))) {
+    const auto& pp = p.ints("paths");
+    for (size_t k = 0; k < pp.size() / 2; ++k) {
+      Path q;
+      q.i = int(pp[2 * k]);
+      q.o = int(pp[2 * k + 1]);
+      if (q.i < 0 || size_t(q.i) >= iri.b.size() || q.o < 0 || size_t(q.o) >= iro.b.size())
+        throw std::runtime_error("field_tp: path block index out of range");
+      const auto& Bi = iri.b[size_t(q.i)];
+      const auto& Bo = iro.b[size_t(q.o)];
+      q.di = 2 * Bi.l + 1;
+      q.dd = 2 * Bo.l + 1;
+      q.mi = Bi.mul;
+      q.mo = Bo.mul;
+      q.K = p.reals("w" + std::to_string(k));
+      q.C = p.reals("c" + std::to_string(k));
+      if (q.di * q.dd > kMaxPair) throw std::runtime_error("field_tp: l > 5 is not supported");
+      if (int64_t(q.K.size()) != int64_t(q.mi) * q.mo || int64_t(q.C.size()) != int64_t(q.di) * 3 * q.dd)
+        throw std::runtime_error("field_tp: weight sizes do not match the path's blocks");
+      P.push_back(std::move(q));
+    }
+  }
+  std::string name() const override { return "field_tp"; }
+  void bwd_reads(std::vector<int>& v) const override { v.insert(v.end(), in.begin(), in.end()); }
+  size_t workspace_bytes() const override {
+    size_t b = (t.capacity() + gt.capacity() + gyd.capacity() + output.capacity() + dx1.capacity() + dx2.capacity()) *
+               sizeof(double);
+    for (const auto& q : P) b += q.fwd.workspace_bytes() + q.bwd.workspace_bytes();
+    return b;
+  }
+  void release_workspace() override {
+    for (auto* v : {&t, &gt, &gyd, &output, &dx1, &dx2}) std::vector<double>().swap(*v);
+    for (auto& q : P) {
+      q.fwd.release_workspace();
+      q.bwd.release_workspace();
+    }
+  }
+  void declare(Engine& eng) override {
+    auto& v = eng.val(out);
+    v.kind = Kind::NodeFeat;
+    v.ir = iro;
+  }
+  static void coupling(const Path& q, const real* e, double* M) {  // M[a, b] = sum_mu C[a, mu, b] e[mu]
+    for (int a = 0; a < q.di; ++a)
+      for (int b = 0; b < q.dd; ++b) {
+        const double* c = q.C.data() + size_t(a) * 3 * q.dd + b;
+        M[a * q.dd + b] = c[0] * double(e[0]) + c[q.dd] * double(e[1]) + c[2 * q.dd] * double(e[2]);
+      }
+  }
+  // t[n, b, u] = sum_a M_n[a, b] h_i[n, a, u]
+  void contract(const Graph& g, const Path& q, const real* x, const real* f) {
+    const int64_t N = g.N;
+    const auto& Bi = iri.b[size_t(q.i)];
+    t.assign(size_t(N * q.dd * q.mi), 0.0);
+    const real* h = x + N * Bi.off;
+    TM_PARALLEL_FOR
+    for (int64_t n = 0; n < N; ++n) {
+      double Mp[kMaxPair];
+      coupling(q, f + 3 * n, Mp);
+      double* tn = t.data() + size_t(n * q.dd * q.mi);
+      for (int a = 0; a < q.di; ++a) {
+        const real* ha = h + (n * q.di + a) * q.mi;
+        for (int b = 0; b < q.dd; ++b) {
+          const double m = Mp[a * q.dd + b];
+          if (m == 0.0) continue;
+          double* tb = tn + b * q.mi;
+          for (int u = 0; u < q.mi; ++u) tb[u] += m * double(ha[u]);
+        }
+      }
+    }
+  }
+  void forward(Engine& eng, const Graph& g) override {
+    const int64_t N = g.N;
+    const real* x = eng.val(in[0]).data.data();
+    const real* f = eng.val(in[1]).data.data();  // [N, 3]
+#ifdef TM_CPU_F32
+    output.assign(size_t(N * iro.dim), 0.0);
+    double* o = output.data();
+#else
+    double* o = eng.val(out).data.data();
+    std::fill(o, o + N * iro.dim, 0.0);
+#endif
+    for (auto& q : P) {
+      contract(g, q, x, f);
+      double* y = o + N * iro.b[size_t(q.o)].off;
+#ifdef TM_CPU_F32
+      q.fwd.run(false, N * q.dd, q.mo, q.mi, t.data(), q.mi, q.K.data(), q.mo, 1.0, y, q.mo);
+#else
+      blas::gemm_rows(false, N * q.dd, q.mo, q.mi, 1.0, t.data(), q.mi, q.K.data(), q.mo, 1.0, y, q.mo);
+#endif
+    }
+#ifdef TM_CPU_F32
+    std::copy(output.begin(), output.end(), eng.val(out).data.begin());
+#endif
+  }
+  void backward(Engine& eng, const Graph& g) override {
+    const int64_t N = g.N;
+    Value& X = eng.val(in[0]);
+    Value& F = eng.val(in[1]);
+    const real* x = X.data.data();
+    const real* f = F.data.data();
+    const real* go = eng.val(out).grad.data();
+#ifdef TM_CPU_F32
+    if (X.needs_grad) dx1.assign(X.grad.begin(), X.grad.end());
+    if (F.needs_grad) dx2.assign(F.grad.begin(), F.grad.end());
+    double* gx = dx1.data();
+    double* gf = dx2.data();
+#else
+    double* gx = X.grad.data();
+    double* gf = F.grad.data();
+#endif
+    for (auto& q : P) {
+      const auto& Bi = iri.b[size_t(q.i)];
+      const real* gy = go + N * iro.b[size_t(q.o)].off;
+      gt.resize(size_t(N * q.dd * q.mi));  // gt[n, b, u] = sum_w gy[n, b, w] K[u, w]
+#ifdef TM_CPU_F32
+      gyd.assign(gy, gy + N * q.dd * q.mo);
+      q.bwd.run(true, N * q.dd, q.mi, q.mo, gyd.data(), q.mo, q.K.data(), q.mo, 0.0, gt.data(), q.mi);
+#else
+      blas::gemm_rows(true, N * q.dd, q.mi, q.mo, 1.0, gy, q.mo, q.K.data(), q.mo, 0.0, gt.data(), q.mi);
+#endif
+      const real* h = x + N * Bi.off;
+      double* gh = X.needs_grad ? gx + N * Bi.off : nullptr;
+      const bool want_f = F.needs_grad;
+      TM_PARALLEL_FOR
+      for (int64_t n = 0; n < N; ++n) {
+        double Mv[kMaxPair], G[kMaxPair];
+        coupling(q, f + 3 * n, Mv);
+        const double* tn = gt.data() + size_t(n * q.dd * q.mi);
+        for (int a = 0; a < q.di; ++a) {
+          const real* ha = h + (n * q.di + a) * q.mi;
+          double* ga = gh ? gh + (n * q.di + a) * q.mi : nullptr;
+          for (int b = 0; b < q.dd; ++b) {
+            const double* tb = tn + b * q.mi;
+            const double m = Mv[a * q.dd + b];
+            double s = 0.0;
+            for (int u = 0; u < q.mi; ++u) {
+              if (ga) ga[u] += m * tb[u];
+              s += double(ha[u]) * tb[u];
+            }
+            G[a * q.dd + b] = s;  // dL/dM[a, b]
+          }
+        }
+        if (want_f)
+          for (int mu = 0; mu < 3; ++mu) {
+            double s = 0.0;
+            for (int a = 0; a < q.di; ++a)
+              for (int b = 0; b < q.dd; ++b) s += q.C[size_t((a * 3 + mu) * q.dd + b)] * G[a * q.dd + b];
+            gf[3 * n + mu] += s;
+          }
+      }
+    }
+#ifdef TM_CPU_F32
+    if (X.needs_grad) std::copy(dx1.begin(), dx1.end(), X.grad.begin());
+    if (F.needs_grad) std::copy(dx2.begin(), dx2.end(), F.grad.begin());
 #endif
   }
 };
@@ -1961,6 +2138,7 @@ std::unique_ptr<Op> make_polar_op(const std::string& kind, const Params& p) {
   if (kind == "fukui") return std::make_unique<FukuiOp>(p);
   if (kind == "dot_uvu") return std::make_unique<UvuOp>(p, true);
   if (kind == "scale_uvu") return std::make_unique<UvuOp>(p, false);
+  if (kind == "field_tp") return std::make_unique<FieldTpOp>(p);
   if (kind == "node_mlp") return std::make_unique<NodeMlpOp>(p);
   if (kind == "lr_feat") return std::make_unique<LrFeatOp>(p);
   if (kind == "lr_energy") return std::make_unique<LrEnergyOp>(p);

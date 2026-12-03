@@ -891,6 +891,14 @@ Lowered lower_parsed(const J& prog, const TensorLookup& lookup, bool fuse) {
       B.Ij("paths", a.at("paths"), true);
       for (size_t j = 0; j < a.at("paths").arr.size(); ++j)
         B.weight("w" + std::to_string(j), tensor(prm, "w" + std::to_string(j)));
+    } else if (k == "field_tp") {  // a MACEField field block's coupling, any l (#641): per path K [mi, mo], C [di, 3, do]
+      B.flat_irreps("irreps_in", a.at("irreps_in"));
+      B.flat_irreps("irreps_out", a.at("irreps_out"));
+      B.Ij("paths", a.at("paths"), true);
+      for (size_t j = 0; j < a.at("paths").arr.size(); ++j) {
+        B.weight("w" + std::to_string(j), tensor(prm, "w" + std::to_string(j)));
+        B.weight("c" + std::to_string(j), tensor(prm, "c" + std::to_string(j)));
+      }
     } else if (k == "node_mlp") {
       B.Ij("widths", a.at("widths"), true);
       std::vector<int64_t> acts, flags;

@@ -2,6 +2,27 @@
 
 Unreleased updates:
 
+- MACEField models with `l >= 2` hidden features (#641 part 2b): a new `field_tp` op on the CPU engine (fp64, fp32)
+  and the CUDA engine (fp64, fp32), and in the reference executor. It handles both parities and any multiplicities.
+  - **How it works.** The exporter probes each field block. For each pair of hidden blocks that the field couples,
+    it reads a channel mixing `K` and the one coupling `C` of `(l_i, 1, l_o)`; the factorisation is checked
+    (rank one) and the reconstruction tested on random inputs. Intermediate sums are in double, as in the uvu ops.
+    On CUDA the coupling to the field is formed inside the kernels from the field on the device, so a replayed CUDA
+    graph reads the current field.
+  - **Unchanged.** Models with one `0e` and one `1o` block keep the `dot_uvu` / `scale_uvu` lowering, which covers
+    every released checkpoint we could read. Metal and HIP refuse `field_tp` at load.
+  - **Oracle.** None of mace-field's released checkpoints that can be read has `l >= 2` features:
+    MACEField-MH-1, MACEField-MH-0-omat-dielectric, v1.0's `ferroelectrics` and the tutorial's BaTiO3 and SiO2 are
+    all `0e+1o`. The v1.0 `dielectric` and `mp-0b3-medium-mh` release assets are truncated. MH-0 (three heads) agrees
+    with mace-field to 1e-14 eV/atom on the CPU with the existing ops. The oracle is therefore
+    synthetic: `MACEField` models from mace-field's public constructor (`8x0e+8x1o+8x2e`,
+    `6x0e+6x1o+6x1e+6x2e+6x2o`, `4x0e+4x1o+4x2e+4x3o`), evaluated by its `MACECalculator`.
+  - **Agreement.** Energy, forces, stress and polarisation at zero field and at a general field agree to 1e-10 in
+    fp64 and to the field tests' fp32 bounds, on both engines. Born charges and susceptibility agree to 1e-5
+    relative. The CUDA tests also cover a batch of two fields, receiver tiling and graph replay.
+  - **Op-level check.** Random couplings between blocks of different multiplicities, which mace-field's model does
+    not run, are checked against the reference executor and a finite difference of the dipole.
+
 - LAMMPS `compute turbomace/timing` (#669), from the Symmetrix-XL parity audit (#558): a global vector, for
   `thermo_style` and `fix ave/time`, of the milliseconds per pair call by stage. The stages are graph, host-to-device
   copies, forward, backward, device-to-host copies, halo exchange of the layer features and of their gradients, and
