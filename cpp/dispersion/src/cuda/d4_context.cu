@@ -91,6 +91,13 @@ __global__ void wrap_device_positions(const double* positions, const int* specie
 }  // namespace
 
 struct D4Context::Impl {
+  // The neighbour radii of run(), which must stay in step with it (#479 probe).
+  std::array<double, cuda::kViewCount> neighbor_radius() const {
+    return {parameters.cn_radius() + options.skin,
+            parameters.pair_active() ? parameters.cutoffs.disp2 + options.skin : 0.0,
+            parameters.atm_active() ? parameters.cutoffs.disp3 + options.skin : 0.0};
+  }
+
   Impl(const std::int32_t* numbers_in, std::size_t n, const D4Parameters& params,
        const ContextOptions& opts, double total_charge, const EeqOptions& eeq_options,
        std::shared_ptr<const D4ReferenceData> ref)
@@ -843,6 +850,13 @@ void D4Context::set_charge(double total_charge) {
   if (!std::isfinite(total_charge)) fail(ErrorCode::InvalidArgument, "the total charge must be finite");
   impl_->charge = total_charge;
 }
+
+void D4Context::probe_device(const Geometry& geometry, std::uintptr_t positions, std::uintptr_t scratch,
+                             std::uintptr_t out, std::uintptr_t stream) {
+  cuda::probe_resident(*impl_, geometry, positions, scratch, out, stream);
+}
+
+void D4Context::trust_neighbors_once(bool trust) { cuda::trust_neighbors_once(*impl_, trust); }
 
 void D4Context::invalidate_neighbors() noexcept { impl_->neighbors.invalidate(); }
 

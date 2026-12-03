@@ -16,6 +16,41 @@ namespace {
 
 constexpr long long kBruteForceLimit = 1LL << 24;  // candidate pairs for the O(N^2) builder
 
+// #479: check_movement on unpacked [N,3] positions, for NeighborCache::probe_device.
+__global__ void probe_movement(const double* pos, const double* ref, int n,
+                               AffineDeformation transform, unsigned long long* result) {
+  const int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i >= n) return;
+  const double x[3] = {pos[3*i], pos[3*i+1], pos[3*i+2]};
+  if (!isfinite(x[0]) || !isfinite(x[1]) || !isfinite(x[2])) {
+    atomicOr(result + 1, 1ULL);
+    return;
+  }
+  double u2 = 0;
+  for (int c = 0; c < 3; ++c) {
+    const double affine = ref[3*i] * transform.value[c] +
+        ref[3*i+1] * transform.value[3+c] + ref[3*i+2] * transform.value[6+c];
+    const double u = x[c] - affine;
+    u2 += u * u;
+  }
+  if (!isfinite(u2)) atomicOr(result + 1, 2ULL);
+  else atomicMax(result, static_cast<unsigned long long>(__double_as_longlong(u2)));
+}
+
+// f as NeighborCache::probe_device states it; reuse == false gives +inf.
+__global__ void finish_probe(const unsigned long long* result, bool reuse, double strain_term,
+                             double skin, double* out) {
+  double f = INFINITY;
+  if (reuse && result[1] == 0) {
+    const double lhs = __dadd_rn(__dmul_rn(2.0, sqrt(__longlong_as_double(static_cast<long long>(result[0])))),
+                                 strain_term);
+    f = lhs / skin;
+    if (!(lhs < skin)) f = fmax(f, 1.0);  // also NaN -> 1
+    else if (!(f < 1.0)) f = 1.0;         // rounded up to the skin: count it as a rebuild (costs a replay only)
+  }
+  atomicMax(reinterpret_cast<unsigned long long*>(out), static_cast<unsigned long long>(__double_as_longlong(f)));
+}
+
 __global__ void check_movement(const double4_32a* pos, const double* ref, int n,
                                AffineDeformation transform, bool reuse, unsigned long long* result) {
   const int i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -167,11 +202,37 @@ void NeighborCache::ensure(const Geometry& geometry, const Lattice& lattice, con
   info.builder = builder_;
 }
 
+void NeighborCache::probe_device(const Geometry& geometry, const Lattice& lattice,
+                                 const std::array<double, kViewCount>& radius,
+                                 const ContextOptions& options, const double* positions,
+                                 unsigned long long* scratch, double* out, cudaStream_t caller) const {
+  // The reuse conditions of ensure_device, which must stay in step with it.
+  const std::size_t n = geometry.n_atoms;
+  bool reuse = valid && device_reference_valid_ && positions_.size() == 3*n && pbc_ == geometry.pbc &&
+               radius_ == radius && options.skin > 0;
+  for (int k = 0; k < 3; ++k)
+    if (geometry.pbc[k] && options.skin >= 2 * lattice.spacing[k]) reuse = false;
+  const auto transform = affine_deformation(inverse_, lattice.basis);
+  const double eps = reuse ? strain_bound(transform) : 0;
+  const double rmax = std::max({radius[0], radius[1], radius[2]});
+  if (!(eps * rmax < options.skin)) reuse = false;
+  VF_CUDA_CHECK(cudaMemsetAsync(scratch, 0, 2 * sizeof(unsigned long long), caller));
+  if (reuse && n) {
+    probe_movement<<<(n+127)/128,128,0,caller>>>(positions, reference_dev_.data(), static_cast<int>(n),
+                                                 transform, scratch);
+    VF_CUDA_CHECK(cudaGetLastError());
+  }
+  finish_probe<<<1,1,0,caller>>>(scratch, reuse, eps * rmax, options.skin, out);
+  VF_CUDA_CHECK(cudaGetLastError());
+}
+
 void NeighborCache::ensure_device(const Geometry& geometry, const Lattice& lattice,
                                   const GeometryView& g,
                                   const std::array<double, kViewCount>& radius,
                                   const ContextOptions& options, bool canonical_atm,
                                   EvalInfo& info, ContextStats& stats) {
+  const bool trusted = trust_once_;  // one evaluation only, whatever happens below
+  trust_once_ = false;
   const std::size_t n = geometry.n_atoms;
   bool reuse = valid && positions_.size() == 3*n && pbc_ == geometry.pbc &&
                radius_ == radius && options.skin > 0;
@@ -181,6 +242,10 @@ void NeighborCache::ensure_device(const Geometry& geometry, const Lattice& latti
   const double eps = reuse ? strain_bound(transform) : 0;
   const double rmax = std::max({radius[0], radius[1], radius[2]});
   if (!(eps * rmax < options.skin)) reuse = false;
+  if (reuse && trusted && device_reference_valid_) {  // probed by the caller (#479): no check, no sync
+    info.builder = builder_;
+    return;
+  }
   if (reuse && !device_reference_valid_) {
     reference_dev_.upload_async(positions_.data(), 3*n);
     device_reference_valid_ = true;

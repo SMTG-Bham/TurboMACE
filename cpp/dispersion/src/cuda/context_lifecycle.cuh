@@ -58,4 +58,37 @@ void evaluate_resident(Impl& impl, const Geometry& geometry, std::uintptr_t posi
   }
 }
 
+// #479: NeighborCache::probe_device for resident positions [N,3] in bohr (the
+// geometry supplies host metadata only), ordered on ``caller`` after earlier work
+// there. It reads the neighbour reference, which a rebuild completes before it
+// returns, and writes only ``scratch`` and ``out``.
+template <class Impl>
+void probe_resident(Impl& impl, const Geometry& geometry, std::uintptr_t positions,
+                    std::uintptr_t scratch, std::uintptr_t out, std::uintptr_t caller_stream) {
+  std::unique_lock<std::mutex> lock(impl.mutex, std::try_to_lock);
+  if (!lock.owns_lock()) fail(ErrorCode::ContextBusy, "this context is already evaluating on another thread");
+  if (impl.poisoned) fail(ErrorCode::ContextPoisoned, "an earlier CUDA error invalidated this context");
+  if (geometry.positions != nullptr) fail(ErrorCode::InvalidArgument, "device geometry must not contain host positions");
+  if (out == 0 || scratch == 0 || (geometry.n_atoms != 0 && positions == 0)) {
+    fail(ErrorCode::InvalidArgument, "the probe requires positions, scratch and output buffers");
+  }
+  if (geometry.n_atoms != impl.numbers.size()) fail(ErrorCode::InvalidArgument, "probe positions do not match the context");
+  DeviceGuard guard(impl.device);
+  Geometry lattice_geometry = geometry;
+  lattice_geometry.n_atoms = 0;
+  const Lattice lattice = make_lattice(lattice_geometry);
+  impl.neighbors.probe_device(geometry, lattice, impl.neighbor_radius(), impl.options,
+                              reinterpret_cast<const double*>(positions),
+                              reinterpret_cast<unsigned long long*>(scratch), reinterpret_cast<double*>(out),
+                              reinterpret_cast<cudaStream_t>(caller_stream));
+}
+
+template <class Impl>
+void trust_neighbors_once(Impl& impl, bool trust) {
+  std::unique_lock<std::mutex> lock(impl.mutex, std::try_to_lock);
+  if (!lock.owns_lock()) fail(ErrorCode::ContextBusy, "this context is already evaluating on another thread");
+  if (trust) impl.neighbors.trust_once();
+  else impl.neighbors.clear_trust();
+}
+
 }  // namespace vanderfast::cuda

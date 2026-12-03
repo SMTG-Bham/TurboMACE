@@ -953,6 +953,11 @@ class _BatchedMDRun:
         self.evaluator = make_evaluator(
             self.tm, self.structures, self.r_list, self.stats, fixed_cell=not self.varies_cell
         )
+        # #479: with a fixed cell, CUDA dispersion lists are probed beside the skin bound (no sync), and the
+        # evaluations of a speculative chunk trust the probe instead of each syncing on its own movement check. A
+        # step whose probe reached the dispersion skin is taken again alone, where the context checks and rebuilds as
+        # before, so the trajectory is the same bit for bit (TM_MD_DISP_PROBE=0: the check of every call, as before).
+        self.disp_probe = _disp_probe_on(self.tm, self.evaluator, self.varies_cell)
 
         self.reserve = EngineReserve(self.tm, self.dev)
         self.res_steps = _reserve_steps(sync_max)
@@ -1091,7 +1096,10 @@ class _BatchedMDRun:
                 nxt = b.step + 1
                 log_now = nxt % log_every == 0 or nxt == steps
                 vmax = torch.linalg.vector_norm(b.vel, dim=1).amax()
-                status = torch.cat([sg.checks(1), vmax[None]]).cpu().numpy()  # the step's one sync
+                disp = self.disp_bound(b)
+                b.disp_probed = False  # a single step's evaluation checks for itself
+                parts = [sg.checks(1), vmax[None]] + ([disp[None].to(vmax.dtype)] if disp is not None else [])
+                status = torch.cat(parts).cpu().numpy()  # the step's one sync
                 self.stats.host_syncs += 1
                 if math.isfinite(status[1]) and not _too_fast(float(status[2]), dt):
                     rebuild = not status[0] < self.cfg["skin"]
@@ -1122,7 +1130,9 @@ class _BatchedMDRun:
                         self.record(b)
                     if self.traj_every and nxt % self.traj_every == 0:
                         b.frames.append((nxt, b.pos.to("cpu", non_blocking=True)))
-                    last_sync, plan_k = _plan_chunk(last_sync, nxt, 0.0 if rebuild else float(status[0]),
+                    last_sync, plan_k = _plan_chunk(last_sync, nxt,
+                                                    self.plan_bound(status[0], rebuild,
+                                                                    status[3] if disp is not None else None),
                                                     float(status[2]), self.cfg)
                     continue
                 # the evaluation before this step was not finite, or an atom moves too fast: back to before it, the
@@ -1146,9 +1156,13 @@ class _BatchedMDRun:
                 except _Runaway:  # a component failed on structures that blew up: drop them, the rest from before
                     outcome = "bad"
                     break
+                disp = None
                 if self.cfg["skin"] > 0:
                     bound = self.bound_of(b)
                     flag = ~(bound < self.cfg["skin"])
+                    if speculate:
+                        disp = self.disp_bound(b)
+                        b.disp_probed = False  # a single step's evaluation checks for itself
                 else:
                     flag = torch.ones((), dtype=torch.bool, device=self.dev)
                 if b.bad is None:
@@ -1156,6 +1170,8 @@ class _BatchedMDRun:
                 parts = [flag.to(b.real), b.bad.sum().to(b.real)]
                 if speculate:
                     parts.append(bound)
+                    if disp is not None:
+                        parts.append(disp.to(b.real))
                 parts.append(_vmax(b))
                 status = torch.stack(parts).cpu()  # the one sync per step
                 self.stats.host_syncs += 1
@@ -1186,8 +1202,10 @@ class _BatchedMDRun:
                 eval_before_step = None
                 self.finish_step(b, nxt, log_now)
                 if speculate:
-                    last_sync, plan_k = _plan_chunk(last_sync, nxt, 0.0 if status[0] else float(status[2]),
-                                                    float(status[3]), self.cfg)
+                    last_sync, plan_k = _plan_chunk(last_sync, nxt,
+                                                    self.plan_bound(status[2], bool(status[0]),
+                                                                    status[3] if disp is not None else None),
+                                                    float(status[-1]), self.cfg)
                 continue
             if sg_on and k > 1:  # a speculative chunk on the captured step graphs (_stepgraph.StepGraph)
                 try:
@@ -1204,6 +1222,7 @@ class _BatchedMDRun:
                 step0 = b.step
                 self.stats.graph_chunks += 1
                 gst, n_logs, n_frames = [], [], []
+                disps = []  # the dispersion probe of each step (#479), read with the graphs' checks
                 fail = None
                 try:
                     for i in range(k):
@@ -1213,18 +1232,27 @@ class _BatchedMDRun:
                         nxt = b.step + 1
                         log_now = nxt % log_every == 0 or nxt == steps
                         sg.pre()
+                        disp = self.disp_bound(b)
+                        if disp is not None:
+                            disps.append(disp)
                         if i == k - 1:
                             vmax = torch.linalg.vector_norm(b.vel, dim=1).amax()
-                            status = torch.cat([sg.checks(k), vmax[None]]).cpu().numpy()  # the chunk's one sync
+                            parts = [sg.checks(k), vmax[None]]
+                            if disps:
+                                parts.append(torch.stack(disps).to(vmax.dtype))
+                            status = torch.cat(parts).cpu().numpy()  # the chunk's one sync
                             self.stats.host_syncs += 1
-                            fail = next((j for j in range(k) if not (status[2 * j] < self.cfg["skin"]
+                            bounds = status[0:2 * k:2]
+                            if disps:
+                                bounds = np.maximum(bounds, status[2 * k + 1:3 * k + 1])
+                            fail = next((j for j in range(k) if not (bounds[j] < self.cfg["skin"]
                                                                       and math.isfinite(status[2 * j + 1]))), None)
                             if fail is None and _too_fast(float(status[2 * k]), dt):
                                 fail, replay_to = 0, step0 + k
                             if fail is not None:
                                 break
-                        self.evaluate(b, False, b.any_periodic and (log_now or needs_virial), exact=False, probe=False,
-                                 out=sg.outputs)
+                        self.evaluate_trusting(b, False, b.any_periodic and (log_now or needs_virial), exact=False,
+                                               probe=False, out=sg.outputs)
                         sg.post()
                         b.step = nxt
                         self.stats.steps += 1
@@ -1261,7 +1289,7 @@ class _BatchedMDRun:
                     self.stats.replays += 1
                     single = True
                     continue
-                last_sync, plan_k = _plan_chunk(last_sync, b.step, float(status[2 * k - 2]), float(status[2 * k]), self.cfg)
+                last_sync, plan_k = _plan_chunk(last_sync, b.step, float(bounds[k - 1]), float(status[2 * k]), self.cfg)
                 continue
             # a speculative chunk of k steps
             snaps, checks = [], []
@@ -1273,7 +1301,7 @@ class _BatchedMDRun:
                     snaps.append(self.snap_of(b))
                     b.nstep = b.step + 1
                     self.before_forces(b)
-                    checks += [self.bound_of(b), probe]
+                    checks += [self.chunk_bound(b), probe]
                     nxt = b.step + 1
                     log_now = nxt % log_every == 0 or nxt == steps
                     if i == k - 1:
@@ -1287,8 +1315,8 @@ class _BatchedMDRun:
                             fail, replay_to = 0, step0 + k
                         if fail is not None:
                             break
-                    probe = self.evaluate(b, False, b.any_periodic and (log_now or needs_virial), exact=False,
-                                          log=log_now)
+                    probe = self.evaluate_trusting(b, False, b.any_periodic and (log_now or needs_virial),
+                                                   exact=False, log=log_now)
                     self.after_forces(b, log_now)
                     self.finish_step(b, nxt, log_now)
             except _Runaway:  # a structure blew up inside the chunk: back to its start, single steps drop it
@@ -1447,6 +1475,55 @@ class _BatchedMDRun:
         if b.nl is None:
             return torch.full((), float("inf"), dtype=b.pos.dtype, device=b.pos.device)
         return skin_bound(b.pos, b.cell, b.nl["ref"], self.r_list, fixed_cell=not self.varies_cell)
+
+    def disp_bound(self, b):
+        """#479: the dispersion lists' displacement bound at the current positions, on the scale of the MD skin
+        (0-d float64 tensor, no sync): at or above the skin where an evaluation here rebuilds a dispersion list or a
+        position is not finite. 0 when this step cannot be probed (no host cell, contexts of another list): the
+        evaluation then checks for itself, as without probing. Forcing such steps to fail instead would discard
+        evaluations that may already have rebuilt a list, and change the trajectory at rounding level. ``None`` when
+        not probing. Sets ``b.disp_probed``: the next evaluation of a speculative chunk may trust the probe."""
+        if not self.disp_probe:
+            return None
+        b.disp_probed = False
+        out = torch.zeros((), dtype=torch.float64, device=b.pos.device)
+        state = self.tm._dispersion_state
+        host = None if b.nl is None else b.nl.get("host_geometry")
+        if (host is None or host[1] is None or b.pos.dtype != torch.float64
+                or state._graph_key != (int(b.nl["version"]), b.n_atoms, b.S) or len(state.contexts) != b.S):
+            return out
+        state.probe(b.pos, host[1], host[0], out)
+        b.disp_probed = True
+        return out * self.cfg["skin"]
+
+    def chunk_bound(self, b):
+        """The bound a speculative chunk checks at each step: the skin rule's, or the larger of it and
+        :meth:`disp_bound` when probing (a step past either is taken again alone)."""
+        bound = self.bound_of(b)
+        disp = self.disp_bound(b)
+        return bound if disp is None else torch.maximum(bound, disp.to(bound.dtype))
+
+    def evaluate_trusting(self, b, *args, **kw):
+        """:meth:`evaluate` inside a speculative chunk: the dispersion contexts reuse their lists without their
+        own movement check and host sync when this step was probed (#479); the chunk's sync then reads the probe
+        and takes a step that reached the dispersion skin again alone. The trust never outlives this call."""
+        if not (self.disp_probe and getattr(b, "disp_probed", False)):
+            return self.evaluate(b, *args, **kw)
+        state = self.tm._dispersion_state
+        b.disp_probed = False
+        state.trust_next(True)
+        try:
+            return self.evaluate(b, *args, **kw)
+        finally:
+            state.trust_next(False)
+
+    def plan_bound(self, mace, rebuilt, disp):
+        """The bound :func:`_plan_chunk` extrapolates after a single step: the skin rule's (0 after its rebuild),
+        or the larger of it and the dispersion probe's when probing (0 where the step rebuilt that list)."""
+        value = 0.0 if rebuilt else float(mace)
+        if disp is not None and float(disp) < self.cfg["skin"]:
+            value = max(value, float(disp))
+        return value
 
     def trial(self, b, pos, cell):
         """Potential energy of every system at trial positions and cells (``state.trial_energy``, #117): no forces,
@@ -1957,6 +2034,18 @@ def _sync_interval(kind):
     (``kind`` ``"mps"``; eager chunks, no step graphs) and 1 on the CPU, where tensor operations finish before they
     return and a sync costs nothing."""
     return sync_interval("TM_MD_SYNC", SYNC_DEFAULT, kind)
+
+
+def _disp_probe_on(tm, evaluator, varies_cell):
+    """#479: probe the CUDA dispersion lists beside the skin bound (:meth:`_BatchedMDRun.disp_bound`): a single
+    model with a native D2/D3/D4 correction on CUDA, a fixed cell and the plain batched evaluator."""
+    from .._evaluation import BatchedEvaluator
+
+    disp = getattr(tm, "dispersion", None)
+    return (not varies_cell and disp is not None and getattr(disp, "model", None) != "fourier_d3"
+            and bool(getattr(tm, "is_cuda", False)) and not getattr(tm, "is_hip", False)
+            and getattr(tm, "_dispersion_state", None) is not None and type(evaluator) is BatchedEvaluator
+            and not env_off("TM_MD_DISP_PROBE"))
 
 
 def _plan_chunk(last_sync, step, bound, vmax, cfg):

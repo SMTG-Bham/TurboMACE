@@ -124,6 +124,8 @@ struct DispersionContext::Impl {
 
   void release() noexcept {
     if (completed != nullptr && submitted) cudaEventSynchronize(completed);
+    if (probe_scratch != nullptr) cudaFree(probe_scratch);
+    probe_scratch = nullptr;
     if (storage != nullptr) cudaFree(storage);
     if (device_indices != nullptr) cudaFree(device_indices);
     if (completed != nullptr) cudaEventDestroy(completed);
@@ -160,6 +162,7 @@ struct DispersionContext::Impl {
   double* node_energy = nullptr;
   double* charges = nullptr;
   std::int32_t* device_indices = nullptr;
+  unsigned long long* probe_scratch = nullptr;  // #479 probe: two words, allocated on first use
   cudaEvent_t completed = nullptr;
   bool submitted = false;
   bool poisoned = false;
@@ -244,6 +247,57 @@ void DispersionContext::compute_ptr(std::uintptr_t positions_A, const double* ce
     if (cudaStreamSynchronize(caller) != cudaSuccess) impl_->poisoned = true;
     throw;
   }
+}
+
+void DispersionContext::probe_ptr(std::uintptr_t positions_A, const double* cell_A, const bool* pbc,
+                                  std::uintptr_t out, std::uintptr_t stream) {
+  auto lock = impl_->acquire();
+  if (out == 0 || (impl_->n != 0 && positions_A == 0)) {
+    throw std::invalid_argument("the dispersion probe requires positions and an output buffer");
+  }
+  const auto geometry = impl_->geometry(cell_A, pbc);
+  vanderfast::cuda::DeviceGuard guard(impl_->device_index);
+  const auto caller = reinterpret_cast<cudaStream_t>(stream);
+  cudaStreamCaptureStatus capture = cudaStreamCaptureStatusNone;
+  VF_CUDA_CHECK(cudaStreamIsCapturing(caller, &capture));
+  if (capture != cudaStreamCaptureStatusNone) {
+    throw std::runtime_error("the dispersion probe cannot run during CUDA stream capture");
+  }
+  try {
+    if (impl_->probe_scratch == nullptr) {
+      VF_CUDA_CHECK(cudaMalloc(reinterpret_cast<void**>(&impl_->probe_scratch), 2 * sizeof(unsigned long long)));
+      ++impl_->bridge_allocations;
+      impl_->bridge_bytes += 2 * sizeof(unsigned long long);
+    }
+    // After the last evaluation (its neighbour reference and its read of the
+    // gathered positions), the same gather as compute_ptr's into the same buffer.
+    if (impl_->submitted) VF_CUDA_CHECK(cudaStreamWaitEvent(caller, impl_->completed, 0));
+    constexpr int threads = 128;
+    if (impl_->n != 0) {
+      const auto blocks = static_cast<unsigned>((impl_->n + threads - 1) / threads);
+      if (impl_->is_d4) {
+        gather_positions<true><<<blocks, threads, 0, caller>>>(reinterpret_cast<const double*>(positions_A),
+            impl_->device_indices, static_cast<std::int64_t>(impl_->n), impl_->local_positions);
+      } else {
+        gather_positions<false><<<blocks, threads, 0, caller>>>(reinterpret_cast<const double*>(positions_A),
+            impl_->device_indices, static_cast<std::int64_t>(impl_->n), impl_->local_positions);
+      }
+      VF_LAUNCH_CHECK(caller);
+    }
+    const auto positions = reinterpret_cast<std::uintptr_t>(impl_->local_positions);
+    const auto scratch = reinterpret_cast<std::uintptr_t>(impl_->probe_scratch);
+    if (impl_->is_d4) impl_->d4->probe_device(geometry, positions, scratch, out, stream);
+    else impl_->d3->probe_device(geometry, positions, scratch, out, stream);
+  } catch (...) {
+    if (cudaStreamSynchronize(caller) != cudaSuccess) impl_->poisoned = true;
+    throw;
+  }
+}
+
+void DispersionContext::trust_next(bool trust) {
+  auto lock = impl_->acquire();
+  if (impl_->is_d4) impl_->d4->trust_neighbors_once(trust);
+  else impl_->d3->trust_neighbors_once(trust);
 }
 
 DispersionResult DispersionContext::evaluate(const double* positions_A, const double* cell_A,

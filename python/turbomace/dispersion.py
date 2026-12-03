@@ -393,6 +393,26 @@ class _DispersionState:
         self._charges = charges.copy()
         return self.contexts, np.ascontiguousarray(cell), np.ascontiguousarray(periodic)
 
+    def probe(self, positions, cells, pbc, out):
+        """#479: each CUDA context's neighbour-list movement check at the resident float64 ``positions`` (the
+        layout of the last :meth:`prepare`), on the current stream and without a host sync. Raises the zeroed float64
+        CUDA scalar ``out`` to the largest displacement bound relative to the dispersion skin: at or above 1 where
+        the next evaluation at these positions rebuilds a list, ``inf`` where it cannot reuse one. ``cells`` and
+        ``pbc`` are the host arrays ``(S, 3, 3)`` and ``(S, 3)`` of that evaluation."""
+        import torch
+
+        stream = torch.cuda.current_stream(positions.device).cuda_stream
+        ptr, dst = positions.data_ptr(), out.data_ptr()
+        for s, context in enumerate(self.contexts):
+            context.probe_ptr(ptr, cells[s], [bool(v) for v in pbc[s]], dst, stream)
+
+    def trust_next(self, trust=True):
+        """#479: let the next evaluation reuse every context's list without its movement check and host sync
+        (``True``; only at positions :meth:`probe` has checked, by a caller that discards the evaluation where the
+        probe reached 1), or withdraw that (``False``)."""
+        for context in self.contexts:
+            context.trust_next(trust)
+
     @property
     def stats(self):
         return [context.stats for context in self.contexts]

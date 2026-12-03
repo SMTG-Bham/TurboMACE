@@ -12,6 +12,21 @@ Unreleased updates:
   the cached flags only (its evaluator does not declare a fixed cell). Trajectories are bit-identical (D3 without ATM, fp64 and fp32, NVT, a two-structure batch and NPT; the
   CUDA ATM term itself is not bit-reproducible between calls, ≤ 3e-17 eV/Å). The movement check remains (#479).
   New test: `test_md_hands_dispersion_host_cells_and_pbc`.
+- MD with a dispersion correction on CUDA no longer synchronises on the dispersion contexts' movement check inside
+  the speculative chunks (#479, part 2; fixed cell, D2/D3/D4, not Fourier D3).
+  - **Before:** each context decided on reuse at every evaluation by downloading a 16-byte check and synchronising.
+  - **Probe:** each step of a chunk now launches the same check beside the MACE skin bound
+    (`DispersionContext.probe_ptr`, `_DispersionState.probe`). It writes the displacement bound on the scale of the
+    dispersion skin to a device scalar, which the chunk's one sync reads with the skin bound.
+  - **Trust:** the evaluation then reuses the lists without its own check (`trust_next`, valid for one call).
+  - **Retakes:** a step whose probe reached the dispersion skin, or found a non-finite position, is taken again
+    alone. There the contexts check, rebuild and raise `InvalidGeometry` as before.
+  - **Planning:** the chunk planner also extrapolates the dispersion bound.
+  - **Unprobeable steps** (no host cell, contexts of another list) keep the per-evaluation check.
+  - **Results:** trajectories are bit-identical to `TM_MD_SYNC=1` and to the previous build (D3 and D4 without ATM,
+    dispersion skin below and above the MD skin, step graphs and eager chunks).
+  - **Not covered:** NPT, HIP and domain decomposition keep the check. `TM_MD_DISP_PROBE=0` restores it for A/B.
+  - **New test:** `test_md_dispersion_probe_keeps_the_trajectory`.
 - `examples/pimd/eco_water.py --piglet-xml` takes several PIGLET fits (#135). They share the reference and the
   Trotter, Eco and Suzuki–Chin runs, fits at one bead count share the noise seed, and each PIGLET run is keyed by
   its fit's SHA-256 (checkpoints in `piglet-<P>-<sha[:12]>`). The fit is no longer a setting of the sweep, so a

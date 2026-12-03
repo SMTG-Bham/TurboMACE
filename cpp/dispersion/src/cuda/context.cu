@@ -120,6 +120,13 @@ struct D3Context::Impl {
     return view;
   }
 
+  // The neighbour radii of run(), which must stay in step with it (#479 probe).
+  std::array<double, cuda::kViewCount> neighbor_radius() const {
+    return {parameters.damping == D3Parameters::kD2 ? 0.0 : parameters.cutoffs.cn + options.skin,
+            parameters.pair_active() ? parameters.cutoffs.disp2 + options.skin : 0.0,
+            parameters.atm_active() ? parameters.cutoffs.disp3 + options.skin : 0.0};
+  }
+
   cuda::GeometryView geometry_view(const Lattice& lattice) const {
     cuda::GeometryView view{};
     view.n = static_cast<std::int32_t>(numbers.size());
@@ -413,6 +420,13 @@ void D3Context::set_parameters(const D3Parameters& parameters) {
 }
 
 void D3Context::invalidate_neighbors() noexcept { impl_->neighbors.invalidate(); }
+
+void D3Context::probe_device(const Geometry& geometry, std::uintptr_t positions, std::uintptr_t scratch,
+                             std::uintptr_t out, std::uintptr_t stream) {
+  cuda::probe_resident(*impl_, geometry, positions, scratch, out, stream);
+}
+
+void D3Context::trust_neighbors_once(bool trust) { cuda::trust_neighbors_once(*impl_, trust); }
 
 std::size_t D3Context::n_atoms() const noexcept { return impl_->numbers.size(); }
 const D3Parameters& D3Context::parameters() const noexcept { return impl_->parameters; }

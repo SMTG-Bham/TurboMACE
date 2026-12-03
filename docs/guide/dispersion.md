@@ -287,6 +287,9 @@ evaluation, and the host D4 limits below apply.
   consider whether you need it.
 - **CUDA synchronisation:** a corrected call checks its neighbour-list cache on the host, so it is not fully
   asynchronous and cannot be captured in your own CUDA graph. MACE's internal graph replay is unaffected.
+  `turbomace.md` with a fixed cell skips that check inside its speculative chunks: each step probes the dispersion
+  lists beside the MACE skin bound, and the chunk's one sync reads the probe (#479; `TM_MD_DISP_PROBE=0` restores the
+  check).
 - **Derivatives:** first-order only through the torch op, as for MACE itself; cells and charges with
   `requires_grad=True` are rejected.
 - **Builds without the component** (`TURBOMACE_DISPERSION=OFF`) raise `RuntimeError` at load. A CUDA model

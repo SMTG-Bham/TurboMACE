@@ -74,6 +74,17 @@ void bind_dispersion(nb::module_& m) {
       .def("invalidate_neighbors", &DispersionContext::invalidate_neighbors,
            nb::call_guard<nb::gil_scoped_release>())
       .def(
+          "probe_ptr",
+          [](DispersionContext& ctx, uintptr_t pos, DispersionF64 cell, std::vector<bool> periodic,
+             uintptr_t out, uintptr_t stream) {
+            const auto pbc = check_geometry(cell, periodic);
+            nb::gil_scoped_release release;
+            ctx.probe_ptr(pos, cell.data(), pbc.data(), out, stream);
+          },
+          nb::arg("positions"), nb::arg("cell"), nb::arg("pbc"), nb::arg("out"), nb::arg("stream"))
+      .def("trust_next", &DispersionContext::trust_next, nb::arg("trust") = true,
+           nb::call_guard<nb::gil_scoped_release>())
+      .def(
           "compute_ptr",
           [](DispersionContext& ctx, uintptr_t pos, DispersionF64 cell,
              std::vector<bool> periodic, uintptr_t energy, uintptr_t forces,

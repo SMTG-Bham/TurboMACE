@@ -43,6 +43,17 @@ class DispersionContext {
   void set_charge(double charge);
   // Rebuild neighbors on the next evaluation, retaining skin and capacity.
   void invalidate_neighbors();
+  // #479: the neighbour list's movement check at resident positions (laid out
+  // as for compute_ptr) on ``stream``, without a host sync. Raises the float64
+  // at ``out`` (zeroed by the caller) to the displacement bound relative to the
+  // dispersion skin: >= 1 (+inf if no reuse is possible or a position is not
+  // finite) where the next compute_ptr at these positions would rebuild.
+  void probe_ptr(std::uintptr_t positions_A, const double* cell_A, const bool* pbc,
+                 std::uintptr_t out, std::uintptr_t stream);
+  // Let the next compute_ptr reuse the list without the check and its sync
+  // (true), or withdraw that (false). Only for positions passed to probe_ptr,
+  // and only if the caller discards that evaluation when the probe reached 1.
+  void trust_next(bool trust);
   std::size_t size() const noexcept;
   int device() const noexcept;
   std::int64_t max_index() const noexcept;  // -1 for an empty context

@@ -68,6 +68,24 @@ class NeighborCache {
 
   void invalidate() noexcept { valid = false; }
 
+  // #479: the movement check of ensure_device, run on ``caller`` without a host
+  // sync. ``positions`` are resident [N,3] in the context's units (the gathered
+  // input of evaluate_device). It atomically raises ``*out`` (nonnegative
+  // float64, zeroed by the caller) to f = (2 max|u| + eps r_max) / skin, the
+  // displacement bound relative to the skin: f >= 1 exactly where ensure_device
+  // would rebuild (up to the rounding of that last comparison, where f is 1),
+  // +inf where it could not reuse the list at all or a position is not finite.
+  // ``scratch`` holds two unsigned 64-bit words on the device.
+  void probe_device(const Geometry& geometry, const Lattice& lattice,
+                    const std::array<double, kViewCount>& radius, const ContextOptions& options,
+                    const double* positions, unsigned long long* scratch, double* out,
+                    cudaStream_t caller) const;
+  // The next ensure_device (only that one) reuses the list without the movement
+  // check and its sync whenever the other reuse conditions hold. The caller has
+  // probed these positions and discards the evaluation if the probe failed.
+  void trust_once() noexcept { trust_once_ = true; }
+  void clear_trust() noexcept { trust_once_ = false; }
+
   NeighborGraph graph;
   bool valid = false;
 
@@ -88,6 +106,7 @@ class NeighborCache {
   PinnedBuffer<unsigned long long> movement_host_;
   PinnedBuffer<double> rebuild_positions_;
   bool device_reference_valid_ = false;
+  bool trust_once_ = false;
 };
 
 // ATM over the work items of ``graph`` in launches of at most ``items_per_launch`` items (0: about

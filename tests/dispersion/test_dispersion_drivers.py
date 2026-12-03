@@ -144,3 +144,44 @@ def test_md_hands_dispersion_host_cells_and_pbc(program, ensemble, monkeypatch):
         assert np.array_equal(r.atoms.positions, b.atoms.positions)
         assert np.array_equal(r.atoms.get_velocities(), b.atoms.get_velocities())
         assert np.array_equal(np.asarray(r.atoms.cell), np.asarray(b.atoms.cell))
+
+
+@pytest.mark.parametrize("kind", ["d3", "d4"])
+@pytest.mark.parametrize("graph", ["1", "0"])
+@pytest.mark.parametrize("disp_skin", [0.3, 2.0])
+def test_md_dispersion_probe_keeps_the_trajectory(program, kind, graph, disp_skin, monkeypatch):
+    """#479: inside speculative chunks the D3 contexts trust a probe taken beside the skin bound instead of syncing
+    on their own movement check, and a step whose probe reached the dispersion skin is taken again alone. With a
+    dispersion skin below and above the MD skin, on the step graphs and eagerly, the trajectory is the one of one
+    sync per step (TM_MD_SYNC=1, where every evaluation checks for itself) bit for bit, and the trust was used.
+    D3 and D4 (EEQ charges, one charged structure), both without ATM, whose CUDA term is not bit-reproducible."""
+    import turbomace.dispersion as dispersion
+    from turbomace.md import MD, NVT, Langevin
+
+    if not hasattr(_core.DispersionContext, "probe_ptr"):
+        pytest.skip("extension built before the dispersion probe")
+    config = Dispersion(model=kind, method="pbe", atm=False, cutoff={"cn": 6, "disp2": 8, "disp3": 6}, skin=disp_skin)
+    tm = load(program, device="cuda", dispersion=config)
+    batch = structures(kind)[:2]
+    monkeypatch.setenv("TM_MD_GRAPH", graph)
+    trusted = []
+    trust = dispersion._DispersionState.trust_next
+    monkeypatch.setattr(dispersion._DispersionState, "trust_next",
+                        lambda self, value=True: (trusted.append(value), trust(self, value))[1])
+
+    def run():
+        out, stats = MD(tm, ensemble=NVT(Langevin(friction=0.01)), timestep=1.0, seed=3, skin=0.6).run(
+            batch, temperature=600, steps=120, return_stats=True)
+        assert all(not r.failed and r.steps == 120 for r in out)
+        return out, stats
+
+    probed, stats = run()
+    assert trusted.count(True) > 0 and (stats.graph_chunks > 0 or graph == "0")
+    monkeypatch.setenv("TM_MD_SYNC", "1")
+    trusted.clear()
+    checked, _ = run()
+    assert trusted == []
+    for r, c in zip(probed, checked):
+        assert np.array_equal(r.atoms.positions, c.atoms.positions)
+        assert np.array_equal(r.atoms.get_velocities(), c.atoms.get_velocities())
+        assert np.array_equal(r.log["energy"], c.log["energy"])

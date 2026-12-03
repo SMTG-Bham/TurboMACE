@@ -137,6 +137,15 @@ class D3Context {
 
   void set_parameters(const D3Parameters& parameters);
   void invalidate_neighbors() noexcept;
+  // #479: the neighbour list's movement check on resident positions (as for
+  // evaluate_device) without a host sync: raises *out (float64, zeroed by the
+  // caller) to the displacement bound relative to the skin, >= 1 (or +inf) where
+  // the next evaluation would rebuild. ``scratch``: two device uint64 words.
+  void probe_device(const Geometry& geometry, std::uintptr_t positions, std::uintptr_t scratch,
+                    std::uintptr_t out, std::uintptr_t stream);
+  // Let the next evaluate_device reuse the list without that check (true), or
+  // withdraw it (false). Only for positions the caller has probed.
+  void trust_neighbors_once(bool trust);
 
   std::size_t n_atoms() const noexcept;
   const D3Parameters& parameters() const noexcept;
