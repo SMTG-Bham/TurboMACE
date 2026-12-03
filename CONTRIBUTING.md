@@ -80,7 +80,10 @@ dependencies of TurboMACE.
 - mace-field (`mdi-group/mace-field`, MIT) and its paper (Martin, Ganose, Kapil, Li and Butler, "General learning of
   the electric response of inorganic materials"): its public model API at export time and as the test oracle for
   MACEField models (#545). Its released MACEField-MH-1 foundation checkpoint (release 1.1.0, MIT, sha256
-  `3e654f1c...`) is downloaded as a test fixture, outside the repository (Oskar's approval, 2 Dec 2026; #641).
+  `3e654f1c...`) is downloaded as a test fixture, outside the repository (Oskar's approval, 2 Dec 2026; #641). So are
+  its other released checkpoints, for inspection: MACEField-MH-0-omat-dielectric (release 1.0.2) and the v1.0
+  `MACE-field-dielectric`, `-ferroelectrics` and `-mp-0b3-medium-mh` models (Oskar's approval, 3 Dec 2026; #641).
+  Each is checked against the sha256 that GitHub publishes for the release asset.
 - X. Gonze and C. Lee, Phys. Rev. B 55, 10355 (1997), for the non-analytic (dipole-dipole) correction of the phonon
   dynamical matrix, and phonopy (BSD-3-Clause) as a black-box test oracle for it: used only as an installed package
   (its Gonze method selected explicitly), its outputs compared, its source never read (Oskar, 2 Dec 2026; #641).

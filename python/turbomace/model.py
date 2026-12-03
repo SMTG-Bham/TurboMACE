@@ -496,6 +496,9 @@ class TurboMACE:
         if self.is_field and self.is_hip:
             raise NotImplementedError("MACEField models (#545) run on the CPU, CUDA and Metal engines so far: their field "
                                       f"blocks have no {self.device} kernels yet")
+        if self.is_field and self.is_metal and any(op.op == "field_tp" for op in program.ops):
+            raise NotImplementedError("MACEField models with l >= 2 hidden features (the field_tp op, #641) run on "
+                                      "the CPU and CUDA engines so far, not on Metal")
         if self.is_les and self.is_hip:
             raise NotImplementedError("MACELES models (#544) run on the CPU, CUDA and Metal engines so far: the latent "
                                       "Ewald op has no HIP kernels yet")

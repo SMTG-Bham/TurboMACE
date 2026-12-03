@@ -62,14 +62,18 @@ minus those at zero field, for adding to another calculator's results (one class
   hidden features of `0e` and `1o` blocks (MACE-Field-BaTiO3 and MACE-field-SiO2, the checkpoints of mace-field's
   tutorial repository), one head or several (#641: the field blocks act on the node features that every head shares,
   and the heads differ in their readouts, E0 and scale/shift; a program exports every head, each structure picking its
-  own from `atoms.info["head"]`, or one named head with `export_model(model, head=...)`). Hidden features with `l >= 2`
-  (the `MACEField-MH-*` foundation models, whose checkpoints are not on this cluster) raise `UnsupportedModelError` on
-  export: they need the general `1o` coupling to `2e` blocks.
+  own from `atoms.info["head"]`, or one named head with `export_model(model, head=...)`). The foundation model
+  MACEField-MH-1 (four heads, `512x0e+512x1o`) is tested against mace-field's calculator (#641). Hidden features with
+  `l >= 2`, both parities and any multiplicities are supported too (#641 part 2b). No released checkpoint we have
+  inspected uses them, so they are tested on synthetic models from mace-field's constructor.
 - The field blocks are read by probing the module's public API at the three unit fields, as the exporter reads
-  every other linear map, and lowered to existing ops (`field_input`, `dot_uvu`, `scale_uvu`, `linear`). The export
-  checks the reconstruction against the module on random features and fields.
-- Devices: the CPU and CUDA engines (fp64 and fp32; CUDA since #641) and the Metal engine (fp32, #641). HIP raises
-  `NotImplementedError` at load.
+  every other linear map. Each pair of hidden blocks `(i, o)` that the field couples is a channel mixing `K` times
+  the one coupling of `(l_i, 1, l_o)` to the field. With one `0e` and one `1o` block the block is lowered to
+  existing ops (`field_input`, `dot_uvu`, `scale_uvu`, `linear`). Any other layout uses one `field_tp` op per block,
+  which holds `K` and the coupling `C` of each pair. The export checks the factorisation and the reconstruction
+  against the module on random features and fields.
+- Devices: the CPU and CUDA engines (fp64 and fp32; CUDA since #641) and the Metal engine (fp32, #641; `0e` and
+  `1o` hidden features only, since `field_tp` is refused on Metal at load). HIP raises `NotImplementedError` at load.
 - On CUDA the field is staged before each call, so CUDA-graph replay at a changed field (as in `response=True`) reads
   the new field, and the dipole is read back from the field input's gradient after the backward pass. The layers that
   hold a field block run untiled under receiver tiling (the others are tiled). CUDA runs on one device: `domains=`

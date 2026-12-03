@@ -74,12 +74,14 @@ FEATURES = (
         metal=_c("yes", "the six polar ops run on the host in fp64, synchronising the GPU before each"))),
     dict(id="macefield", group="model", label="MACEField models (uniform electric field: polarisation, Born charges, susceptibility; #545)",
          cells=dict(
-        cpu=_c("yes", "the field blocks between the interaction layers on 0e and 1o hidden features (the checkpoints of "
-                      "mace-field's tutorial); `compute(response=True)`, the ASE properties, `FieldContributionCalculator`"),
+        cpu=_c("yes", "the field blocks between the interaction layers on any hidden irreps (0e and 1o: the tutorial "
+                      "checkpoints and MACEField-MH-1; l >= 2 through the `field_tp` op, #641); `compute(response=True)`, "
+                      "the ASE properties, `FieldContributionCalculator`"),
         cuda=_c("yes", "as on the CPU, single device: `domains=` and LAMMPS refuse it (#641)"),
         hip=_c("no", "`NotImplementedError` at load: the field blocks have no kernels on this backend yet (#641)",
                _src(_M, "MACEField models (#545) run on the CPU, CUDA and Metal engines so far")),
-        metal=_c("yes", "fp32: the field blocks' `dot_uvu` / `scale_uvu` on the host in fp64, as the polar ops; "
+        metal=_c("yes", "fp32, 0e and 1o hidden features (l >= 2, the `field_tp` op, is refused at load): the field "
+                        "blocks' `dot_uvu` / `scale_uvu` on the host in fp64, as the polar ops; "
                         "`compute(response=True)`, the ASE properties, MD and relaxation; per-atom virials; LAMMPS "
                         "on any number of ranks (#641)"))),
     dict(id="maceles", group="model", label="MACELES models (latent Ewald long-range energy, monopole charges)", cells=dict(

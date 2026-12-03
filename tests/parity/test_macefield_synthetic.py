@@ -71,6 +71,8 @@ def test_two_head_program(oracle):
     ref, at = oracle["ref"], oracle["at"]
     tm = load(oracle["all"], radial="exact")
     assert tm.is_field and sorted(tm.available_heads) == ["a", "b"]
+    # 0e + 1o hidden features keep the dot_uvu / scale_uvu lowering (no field_tp, #641), so Metal runs them
+    assert "field_tp" not in [op.op for op in tm.program.ops]
     field = tuple(ref["field"])
     for h in ("a", "b"):
         for tag, f in (("zero", (0.0, 0.0, 0.0)), ("field", field)):

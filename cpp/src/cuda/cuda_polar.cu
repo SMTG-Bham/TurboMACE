@@ -2174,6 +2174,134 @@ struct CUvu : COp {
   }
 };
 
+// --------------------------------------------------------------------------------------------- field_tp
+// A MACEField field block's coupling of the node features to the field, any l (#641 part 2b; cpu/polar.cpp has the
+// formulation). The coupling M_n = C . E_n is formed in the kernels from the field_input value on the device, so a
+// replayed CUDA graph reads the field of the call. Sums in double.
+__device__ inline double ftp_m(const double* C, const fp* e, int a, int b, int dd) {
+  const double* c = C + size_t(a) * 3 * dd + b;
+  return c[0] * double(e[0]) + c[dd] * double(e[1]) + c[2 * dd] * double(e[2]);
+}
+// t[n, b, u] = sum_a M_n[a, b] h[n, a, u]
+__global__ void k_ftp_contract(int64_t N, int di, int dd, int mi, const fp* h, const fp* f, const double* C, fp* t) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i >= N * dd * mi) return;
+  const int64_t n = i / (int64_t(dd) * mi);
+  const int b = int((i / mi) % dd), u = int(i % mi);
+  double acc = 0;
+  for (int a = 0; a < di; ++a) acc += ftp_m(C, f + 3 * n, a, b, dd) * double(h[(n * di + a) * mi + u]);
+  t[i] = fp(acc);
+}
+// gh[n, a, u] += sum_b M_n[a, b] gt[n, b, u]; G[n, a, b] = sum_u h[n, a, u] gt[n, b, u]
+__global__ void k_ftp_bwd_h(int64_t N, int di, int dd, int mi, const fp* f, const double* C, const fp* gt, fp* gh) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i >= N * di * mi) return;
+  const int64_t n = i / (int64_t(di) * mi);
+  const int a = int((i / mi) % di), u = int(i % mi);
+  double acc = 0;
+  for (int b = 0; b < dd; ++b) acc += ftp_m(C, f + 3 * n, a, b, dd) * double(gt[(n * dd + b) * mi + u]);
+  gh[i] += fp(acc);
+}
+__global__ void k_ftp_bwd_g(int64_t N, int di, int dd, int mi, const fp* h, const fp* gt, double* G) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i >= N * di * dd) return;
+  const int64_t n = i / (int64_t(di) * dd);
+  const int a = int((i / dd) % di), b = int(i % dd);
+  const fp* ha = h + (n * di + a) * mi;
+  const fp* tb = gt + (n * dd + b) * mi;
+  double acc = 0;
+  for (int u = 0; u < mi; ++u) acc += double(ha[u]) * double(tb[u]);
+  G[i] = acc;
+}
+// gE[n, mu] += sum_{a, b} C[a, mu, b] G[n, a, b]
+__global__ void k_ftp_bwd_e(int64_t N, int di, int dd, const double* C, const double* G, fp* gf) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i >= N * 3) return;
+  const int64_t n = i / 3;
+  const int mu = int(i % 3);
+  const double* g = G + n * di * dd;
+  double acc = 0;
+  for (int a = 0; a < di; ++a)
+    for (int b = 0; b < dd; ++b) acc += C[size_t((a * 3 + mu) * dd + b)] * g[a * dd + b];
+  gf[i] += fp(acc);
+}
+
+struct CFieldTp : COp {
+  struct Path {
+    int i = 0, o = 0, di = 0, dd = 0, mi = 0, mo = 0;
+    DBuf<fp> K;
+    DBuf<double> C;
+  };
+  Irreps iri, iro;
+  std::vector<Path> P;
+  DBuf<fp> t, gt;
+  DBuf<double> G;
+  explicit CFieldTp(const Params& p) : iri(Irreps::from(p.ints("irreps_in"))), iro(Irreps::from(p.ints("irreps_out"))) {
+    const auto& pp = p.ints("paths");
+    P.resize(pp.size() / 2);
+    for (size_t k = 0; k < P.size(); ++k) {
+      Path& q = P[k];
+      q.i = int(pp[2 * k]);
+      q.o = int(pp[2 * k + 1]);
+      if (q.i < 0 || size_t(q.i) >= iri.b.size() || q.o < 0 || size_t(q.o) >= iro.b.size())
+        throw std::runtime_error("field_tp: path block index out of range");
+      const auto& Bi = iri.b[size_t(q.i)];
+      const auto& Bo = iro.b[size_t(q.o)];
+      q.di = 2 * Bi.l + 1;
+      q.dd = 2 * Bo.l + 1;
+      q.mi = Bi.mul;
+      q.mo = Bo.mul;
+      const auto& K = p.reals("w" + std::to_string(k));
+      const auto& C = p.reals("c" + std::to_string(k));
+      if (int64_t(K.size()) != int64_t(q.mi) * q.mo || int64_t(C.size()) != int64_t(q.di) * 3 * q.dd)
+        throw std::runtime_error("field_tp: weight sizes do not match the path's blocks");
+      q.K.upload(K);
+      q.C.upload(C);
+    }
+  }
+  void declare(CudaEngineImpl& E) override {
+    E.val(out).kind = Kind::NodeFeat;
+    E.val(out).ir = iro;
+  }
+  void bwd_reads(std::vector<int>& v) const override { v.insert(v.end(), in.begin(), in.end()); }
+  size_t workspace_bytes() const override { return (t.n + gt.n) * sizeof(fp) + G.n * sizeof(double); }
+  void forward(CudaEngineImpl& E) override {
+    const int64_t N = E.gv.N;
+    const fp* x = E.val(in[0]).data.p;
+    const fp* f = E.val(in[1]).data.p;
+    fp* o = E.val(out).data.p;
+    if (N * iro.dim) CK(cudaMemsetAsync(o, 0, sizeof(fp) * size_t(N * iro.dim), E.stream));
+    for (auto& q : P) {
+      const int64_t n = N * q.dd * q.mi;
+      t.ensure(size_t(std::max<int64_t>(n, 1)));
+      if (n)
+        k_ftp_contract<<<nblocks(n, 256), 256, 0, E.stream>>>(N, q.di, q.dd, q.mi, x + N * iri.b[size_t(q.i)].off, f,
+                                                              q.C.p, t.p);
+      E.gemm(false, false, N * q.dd, q.mo, q.mi, 1.0, t.p, q.mi, q.K.p, q.mo, 1.0, o + N * iro.b[size_t(q.o)].off, q.mo);
+    }
+  }
+  void backward(CudaEngineImpl& E) override {
+    const int64_t N = E.gv.N;
+    DValue& X = E.val(in[0]);
+    DValue& F = E.val(in[1]);
+    const fp* go = E.val(out).grad.p;
+    for (auto& q : P) {
+      const fp* h = X.data.p + N * iri.b[size_t(q.i)].off;
+      gt.ensure(size_t(std::max<int64_t>(N * q.dd * q.mi, 1)));
+      E.gemm(false, true, N * q.dd, q.mi, q.mo, 1.0, go + N * iro.b[size_t(q.o)].off, q.mo, q.K.p, q.mo, 0.0, gt.p,
+             q.mi);
+      if (X.needs_grad && N * q.di * q.mi)
+        k_ftp_bwd_h<<<nblocks(N * q.di * q.mi, 256), 256, 0, E.stream>>>(N, q.di, q.dd, q.mi, F.data.p, q.C.p, gt.p,
+                                                                         X.grad.p + N * iri.b[size_t(q.i)].off);
+      if (F.needs_grad && N) {
+        G.ensure(size_t(std::max<int64_t>(N * q.di * q.dd, 1)));
+        k_ftp_bwd_g<<<nblocks(N * q.di * q.dd, 256), 256, 0, E.stream>>>(N, q.di, q.dd, q.mi, h, gt.p, G.p);
+        k_ftp_bwd_e<<<nblocks(N * 3, 256), 256, 0, E.stream>>>(N, q.di, q.dd, q.C.p, G.p, F.grad.p);
+      }
+    }
+  }
+};
+
 struct CNodeMlp : COp {
   std::vector<int64_t> widths;
   struct Layer {
@@ -2678,6 +2806,7 @@ std::unique_ptr<COp> make_cuda_polar_op(const std::string& kind, const Params& p
   if (kind == "fukui") return std::make_unique<CFukui>(p);
   if (kind == "dot_uvu") return std::make_unique<CUvu>(p, true);
   if (kind == "scale_uvu") return std::make_unique<CUvu>(p, false);
+  if (kind == "field_tp") return std::make_unique<CFieldTp>(p);
   if (kind == "node_mlp") return std::make_unique<CNodeMlp>(p);
   if (kind == "lr_feat") return std::make_unique<CLrFeat>(p);
   if (kind == "lr_energy") return std::make_unique<CLrEnergy>(p);

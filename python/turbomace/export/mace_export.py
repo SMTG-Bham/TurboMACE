@@ -427,8 +427,8 @@ class Exporter:
         The two modules' composite map is read by probing them (public API only) at the three unit fields. For hidden
         features of ``0e`` and ``1o`` blocks it has two paths, ``0e x 1o -> 1o`` and ``1o x 1o -> 0e``, each a channel
         mixing ``K`` times a fixed coupling to ``E``; they are lowered to ``dot_uvu`` / ``scale_uvu`` / ``linear`` ops
-        of the engine. The reconstruction is checked against the module on random ``h`` and ``E``; a different layout
-        (features with ``l >= 2``) raises :class:`UnsupportedModelError`.
+        of the engine. The reconstruction is checked against the module on random ``h`` and ``E``. Other layouts
+        (features with ``l >= 2``, both parities, repeated irreps) go to :meth:`emit_field_block_tp` (#641).
         """
         m, P = self.model, self.prog
         ff, fl = m.field_feats[i], m.field_linear[i]
@@ -437,9 +437,7 @@ class Exporter:
             raise UnsupportedModelError("MACEField: the field blocks' irreps are not 'features x 1o -> features'")
         blocks = {(l, p): b for b, (_, l, p) in enumerate(h_irreps)}
         if len(blocks) != len(h_irreps) or set(blocks) != {(0, 1), (1, -1)}:
-            raise UnsupportedModelError(
-                f"MACEField: field blocks on hidden features {h_irreps} are not supported (only 0e and 1o blocks: "
-                "the l >= 2 couplings are not implemented)")
+            return self.emit_field_block_tp(i, h, h_irreps)
         bs, bv = blocks[(0, 1)], blocks[(1, -1)]
         ms, mv = h_irreps[bs][0], h_irreps[bv][0]
         D = irreps_dim(h_irreps)
@@ -491,6 +489,83 @@ class Exporter:
                       {"w0": P.add_tensor("uvu_w", -K01)})
         ha = P.add_op("add", [h, s0], f"ha{i}", {})
         return P.add_op("add", [ha, s1], f"hf{i}", {})
+
+    def _field_probe(self, i: int, D: int):
+        """``X[mu][a, b] = d out_b / d h_a`` of field block ``i`` at the unit field ``e_mu``, and the composite map."""
+        m = self.model
+        ff, fl = m.field_feats[i], m.field_linear[i]
+
+        def comp(x, field):
+            return _np(fl(ff(x, field)))
+
+        with torch.no_grad():
+            eye = torch.eye(D, dtype=torch.float64)
+            X = []
+            for mu in range(3):
+                field = torch.zeros(D, 3, dtype=torch.float64)
+                field[:, mu] = 1.0
+                X.append(comp(eye, field))
+        return np.stack(X), comp
+
+    def emit_field_block_tp(self, i: int, h: str, h_irreps: Irreps) -> str:
+        """The field block of layer ``i`` for hidden features other than one ``0e`` and one ``1o`` block (``l >= 2``,
+        both parities, repeated irreps; #641 part 2b), lowered to one ``field_tp`` op and an ``add``.
+
+        The probed map restricted to an input block ``i`` and an output block ``o`` is, for a tensor product with the
+        ``1o`` field, a channel mixing times the one coupling of ``(l_i, 1, l_o)``: ``X[mu, (u, a), (w, b)] =
+        K[u, w] C[a, mu, b]`` (rank one in ``(u, w) x (a, mu, b)``). ``K`` and ``C`` are its leading singular pair,
+        with ``C`` of unit norm and its largest entry positive (a fixed sign for most couplings; where entries of equal
+        magnitude tie, rounding may pick either, which ``K`` absorbs, so the results do not depend on it); the sign of
+        the block (``h' = h - T``) goes into ``K``. The factorisation and the reconstruction on
+        random features and fields are checked as for the ``0e`` / ``1o`` lowering."""
+        P = self.prog
+        D = irreps_dim(h_irreps)
+        off = block_offsets(h_irreps)
+        X, comp = self._field_probe(i, D)  # [3, D, D]
+        scale = max(np.abs(X).max(), 1.0)
+        paths, params, pred = [], {}, np.zeros_like(X)
+        for bi, (mi, li, _) in enumerate(h_irreps):
+            di = 2 * li + 1
+            for bo, (mo, lo, _) in enumerate(h_irreps):
+                do = 2 * lo + 1
+                sub = X[:, off[bi]:off[bi] + mi * di, off[bo]:off[bo] + mo * do].reshape(3, mi, di, mo, do)
+                if np.abs(sub).max() <= 1e-13 * scale:
+                    continue
+                A = sub.transpose(1, 3, 2, 0, 4).reshape(mi * mo, di * 3 * do)  # [(u, w), (a, mu, b)]
+                U, s, Vt = np.linalg.svd(A, full_matrices=False)
+                if len(s) > 1 and s[1] > 1e-11 * s[0]:
+                    raise UnsupportedModelError(f"MACEField: the field block of layer {i} is not of the supported form "
+                                                f"(path {bi} -> {bo} has rank > 1: {s[1] / s[0]:.2e})")
+                c = Vt[0]
+                sign = 1.0 if c[np.argmax(np.abs(c))] > 0 else -1.0
+                C = (sign * c).reshape(di, 3, do)
+                K = (sign * s[0] * U[:, 0]).reshape(mi, mo)
+                k = len(paths)
+                paths.append([bi, bo])
+                params[f"w{k}"] = P.add_tensor("field_tp_w", -K)
+                params[f"c{k}"] = P.add_tensor("field_tp_c", C)
+                pred[:, off[bi]:off[bi] + mi * di, off[bo]:off[bo] + mo * do] = \
+                    np.einsum("uw,amb->muawb", K, C).reshape(3, mi * di, mo * do)
+        if not paths:
+            raise UnsupportedModelError(f"MACEField: the field block of layer {i} couples nothing")
+        err = np.abs(pred - X).max()
+        if err > 1e-11 * scale:
+            raise UnsupportedModelError(f"MACEField: the field block of layer {i} is not of the supported form "
+                                        f"(reconstruction error {err:.2e})")
+        gen = torch.Generator().manual_seed(7)
+        xr = torch.randn(5, D, dtype=torch.float64, generator=gen)
+        fr = torch.randn(5, 3, dtype=torch.float64, generator=gen)
+        with torch.no_grad():
+            want = comp(xr, fr)
+        got = np.einsum("nm,mab,na->nb", _np(fr), pred, _np(xr))
+        if np.abs(got - want).max() > 1e-10 * max(np.abs(want).max(), 1.0):
+            raise UnsupportedModelError(f"MACEField: the field block of layer {i} is not bilinear in (features, field)")
+        if not getattr(self, "_field_input", False):
+            P.add_op("field_input", [], "fld", {"irreps_out": [[1, 1, -1]]})
+            self._field_input = True
+        t = P.add_op("field_tp", [h, "fld"], f"ft{i}", {"irreps_in": h_irreps, "irreps_out": h_irreps,
+                                                       "paths": paths}, params)
+        return P.add_op("add", [h, t], f"hf{i}", {})
 
     # ------------------------------------------------------------------ conv
     def emit_conv(self, h: str, out: str, tp, w: str, w_off: int, sh_lmax: int):
