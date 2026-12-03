@@ -47,7 +47,7 @@ uses block barriers. Radeon (wave32) GPUs are not qualified.
 | Hardware | Model | System | TurboMACE | Compared with |
 | --- | --- | --- | --- | --- |
 | A100 80 GB, fp32 | MACE-OMAT-0 medium | SrTiO3, 40,000 atoms | 548k atom-steps/s on a prepared graph, 508k with the GPU neighbour list | 2.0x Symmetrix-XL 0.2.0 (ASE, same GPU), 6.0x mace-torch + cuEquivariance 0.13 |
-| A100 80 GB, fp32 | MACE-OMAT-0 medium | SrTiO3, 40,000 and 975,560 atoms in LAMMPS, 1 GPU | 397k and 500k atom-steps/s | 1.5x and 2.0x Symmetrix-XL 0.2.0 (same `lmp`), 4.0x and 4.4x mace-million (ML-IAP) |
+| A100 80 GB, fp32 | MACE-OMAT-0 medium | SrTiO3, 40,000 and 975,560 atoms in LAMMPS, 1 GPU | 507k and 518k atom-steps/s | 1.9x and 2.0x Symmetrix-XL 0.2.0 (same `lmp`), 5.1x and 4.5x mace-million (ML-IAP) |
 | A100 80 GB, fp64 | MACE-OMAT-0 medium | SrTiO3, 40,000 atoms | 265k atom-steps/s with the GPU neighbour list (275k on a prepared graph) | 2.1x Symmetrix-XL 0.2.0 (ASE; its fp64 forces are 4e-5 eV/A from mace-torch fp64) |
 | A100 80 GB, fp32 and fp64 | MACE-OMAT-0 medium | SrTiO3, 1080 atoms | 275k and 191k atom-steps/s with the GPU neighbour list (358k and 216k on a prepared graph) | 2.1x and 2.2x Symmetrix-XL 0.2.0 (ASE), 24x and 14x mace-torch + cuEquivariance 0.13 |
 | One Xeon socket, 16 threads, fp64 and fp32 | MACE-OMAT-0 medium | SrTiO3, 40-10985 atoms | see "CPU engine" below | see "Other codes on the CPU" below |
@@ -69,7 +69,8 @@ The A100 80 GB rows on SrTiO3 come from
   `compute(atoms)` from host arrays, with the list built every call. Symmetrix-XL runs through its ASE calculator,
   in whichever of its `capacity` and `speed` profiles is faster at that size. mace-torch runs on a prebuilt batch.
   LAMMPS figures are the loop time of an NVE run on one rank, with TurboMACE's KOKKOS plugin and `pair_symmetrix`
-  loaded into one executable.
+  loaded into one executable. They come from the set's L1 rerun of 3 December (`L1-fix687/`, main `4e37a1b2` with
+  the #687 fix; every code was rerun in that job).
 - **Fidelity:** TurboMACE, Symmetrix-XL fp32 and mace-torch pass the fidelity gate against mace-torch fp64 (forces
   to 5e-3 eV/A in fp32 and 1e-6 in fp64). Symmetrix-XL's fp64 forces differ by 4.2-4.5e-5 eV/A, as 0.1.2's did, so
   its fp64 column is not a like-for-like fp64 comparison.

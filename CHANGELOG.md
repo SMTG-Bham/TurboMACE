@@ -23,6 +23,19 @@ Unreleased updates:
   - **Op-level check.** Random couplings between blocks of different multiplicities, which mace-field's model does
     not run, are checked against the reference executor and a finite difference of the dipole.
 
+- `pair_style turbomace/kk` no longer rebuilds the engine's graph on every MD step (#687).
+  - Since #600 (26 November), `refresh_species` (the per-step check for type changes without a neighbour-list
+    rebuild, #553) reduced with `Kokkos::Max<int>`. Its identity is `INT_MIN`, which read as "a type changed", so
+    every step bumped the graph version and ran `prepare_graph`.
+  - A sum now counts the refreshed rows.
+  - MACE-OMAT-0 medium on SrTiO3, fp32, one A100-80, in the same executable:
+    - 40,000 atoms: 507k atom-steps/s instead of 399k (471k on 9 November);
+    - 975,560 atoms: 520k instead of 505k;
+    - 10,001,880 atoms run again (386k, 71.0 GB) instead of running out of memory.
+  - Thermo agrees to the printed digits. The host pair style `turbomace` was not affected.
+  - Row L1 of `compete-sx020-a100-2026-12` was rerun with the fix (`L1-fix687/` in the data store, with the
+    executable A/B and the bisect). TurboMACE is now 1.94x Symmetrix-XL 0.2.0 at 40,000 atoms and 2.04x at
+    975,560, and 5.1x and 4.5x mace-million.
 - LAMMPS `compute turbomace/timing` (#669), from the Symmetrix-XL parity audit (#558): a global vector, for
   `thermo_style` and `fix ave/time`, of the milliseconds per pair call by stage. The stages are graph, host-to-device
   copies, forward, backward, device-to-host copies, halo exchange of the layer features and of their gradients, and
@@ -36,16 +49,16 @@ Unreleased updates:
   - New data-store set `bench/baselines/compete-sx020-a100-2026-12/`. It reruns rows T1 and L1 of
     `compete-2026-11` on TurboMACE main `5630f7a5`, with three rounds and a fidelity gate against mace-torch fp64.
   - TurboMACE is 2.0x Symmetrix-XL 0.2.0 at 40,000 atoms in fp32 (ASE; 548k/508k atom-steps/s, graph/e2e), 2.1x
-    in fp64 and 2.1-2.2x at 1080 atoms. In LAMMPS (same executable) it is 1.5x at 40,000 atoms and 2.0x at 975,560.
+    in fp64 and 2.1-2.2x at 1080 atoms. In LAMMPS (same executable) it measured 1.5x at 40,000 atoms and 2.0x at 975,560. After the #687
+    fix it is 1.94x and 2.04x.
     Symmetrix-XL's fp64 forces miss the 1e-6 fp64 gate (4e-5 eV/A, as 0.1.2's did).
   - `docs/performance.md` takes every A100 Symmetrix-XL figure from this set. The A100 40 GB rows against 0.1.1
     are gone.
   - The harness gains the `sx020-cap` and `sx020-thr` packages (`Symmetrix(..., streamed_edges="direct")`) and
     `scripts/cluster/envs/sx020.sh`.
   - Symmetrix-XL 0.2.0 was built from its `v0.2.0` tag. On BlueBEAR the PyPI CUDA wheel fails in NVRTC.
-  - TurboMACE in LAMMPS at 40,000 atoms gives 397k here against 471k in November, in a different LAMMPS build
-    (`098ffde`, built by Symmetrix-XL's tool). In the same build, 10,001,880 atoms now run out of device memory. Not
-    yet isolated.
+  - TurboMACE in LAMMPS at 40,000 atoms gave 397k here, against 471k in November, and 10,001,880 atoms ran out of
+    device memory. Both were the `turbomace/kk` bug fixed in #687 (see that entry), not the LAMMPS build.
 - Polar and MACELES models on several ranks on the CPU and Metal engines (#641), in LAMMPS (fully periodic boxes): the
   CPU polar ops take an optional domain context (`Engine::set_halo_allreduce`, the CPU twin of CUDA's #427): every sum
   over a system's atoms (structure factors of `lr_feat`, `lr_energy` and `lr_les`, the Fukui totals, `lr_feat`'s
