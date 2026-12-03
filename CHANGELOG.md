@@ -45,6 +45,16 @@ Unreleased updates:
   every rank sees a Metal device: several Metal ranks beat several CPU ranks (1728 Cu atoms, MACE-MP-0 medium, ms per
   step on 2 and 4 ranks: Metal 65 and 154, the CPU 261 and 297). Polar and MACELES models still run on one rank on
   the CPU and Metal.
+- MACEField-MH-1 parity tests (#641): `tests/parity/test_macefield_mh1.py` checks mace-field's released foundation
+  checkpoint (release 1.1.0, four heads) against mace-field's calculator. The checkpoint is found through
+  `TM_MACEFIELD_MH1`, and the tests are slow. They cover energy, forces, stress and polarisation at zero field and at
+  a general field, on the CPU engine (fp64 and fp32, one program with every head) and the CUDA engine (fp64 and fp32,
+  one program per head). Born charges and susceptibility are checked in fp64. In fp64 the energy agrees to 1e-14 eV
+  per atom and the forces to 2e-14 eV/A on the CPU. The checkpoint's hidden features are `512x0e+512x1o` and its
+  field block couples 0e and 1o only, so it runs on the existing field ops without engine changes.
+  No released mace-field checkpoint inspected so far (MH-1, the tutorial's BaTiO3 and SiO2) has `l >= 2` hidden
+  features.
+
 - Domain decomposition (#678): `domains="auto"` (`choose_grid`) picks the grid whose domains hold the fewest ghost
   atoms per owned atom: the ghost shell is the halo width (cutoff plus skin) on the split axes only, edges and corners
   included, and grids whose split axes are thinner than the halo are skipped. The earlier cost, the surface of one
