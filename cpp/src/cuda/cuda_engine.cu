@@ -1119,6 +1119,9 @@ template <class Impl> void CudaEngineT<Impl>::set_tile_geometry(int mode) {
 }
 template <class Impl> int CudaEngineT<Impl>::tile_geometry() const { return impl->geo_mode; }
 template <class Impl> void CudaEngineT<Impl>::set_atom_virial_output(uintptr_t p) { impl->atom_vir_out = reinterpret_cast<double*>(p); }
+template <class Impl> void CudaEngineT<Impl>::set_stage_hook(std::function<void(int)> hook) {
+  impl->stage_hook = std::move(hook);
+}
 template <class Impl> bool CudaEngineT<Impl>::geometry_tiled() const { return impl->geo_tiled; }
 template <class Impl> void CudaEngineT<Impl>::set_lazy_tile_lists(int mode) {
   if (mode < -1 || mode > 1) throw std::invalid_argument("lazy_tile_lists must be -1 (auto), 0 or 1");
@@ -1863,6 +1866,7 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
   auto pipeline = [&](uintptr_t pos_p, uintptr_t shifts_p, uintptr_t cells_p, uintptr_t en_p, uintptr_t fo_p, uintptr_t vi_p,
                       uintptr_t ne_p) {
   // ------------------------------------------------ forward
+  E.stage_mark(0);  // compute turbomace/timing (#669): the graph is ready
   E.full_view();
   const int nY = int(E.values[0].cols);
   E.data_cur = E.data_fwd;
@@ -2005,6 +2009,7 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
     k_node_scatter<<<nblocks(N, 256), 256, 0, E.stream>>>(N, g.node_perm.p, node_e,
                                                           (double*)ne_p);
   prof.end();
+  E.stage_mark(1);  // (#669) the forward pass is done
   if (!need_forces && !need_virial) return;
   prof.begin("bwd init");
   bool seed_folded = false;
@@ -2421,8 +2426,9 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
   E.last_grads = (need_forces || need_virial) && E.values[E.E_id].needs_grad;
   // (a system in mace-torch's box around an open structure has k-vectors that follow the positions: never a graph)
   // (alchemical weights, #546: run directly; a captured graph of the unweighted pipeline stays valid for later calls)
+  // (phase marks, #669: they synchronise the stream, which a capture forbids)
   const bool graph_eligible = graphs_on && (E.inputs.empty() || input_graphs) && !prof.on && N > 0 &&
-                              !E.atom_vir_out && !(E.lr && lr_boxed(E)) && !E.alch;
+                              !E.atom_vir_out && !(E.lr && lr_boxed(E)) && !E.alch && !E.stage_hook;
   // Lazy sender lists and per-tile receiver blocks read list sizes back to the host during backward.
   // Host-offload debug statistics do the same. Stream capture forbids those synchronizations, even when
   // TM_GRAPH=1; preserve the memory plan and execute these schedules directly. Stored lists, untiled

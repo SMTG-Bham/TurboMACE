@@ -2,6 +2,15 @@
 
 Unreleased updates:
 
+- LAMMPS `compute turbomace/timing` (#669), from the Symmetrix-XL parity audit (#558): a global vector, for
+  `thermo_style` and `fix ave/time`, of the milliseconds per pair call by stage. The stages are graph, host-to-device
+  copies, forward, backward, device-to-host copies, halo exchange of the layer features and of their gradients, and
+  the rest. It reports the slowest rank's breakdown, the imbalance across ranks (largest total over the mean), the
+  calls averaged and the slowest rank. It runs on the CPU, CUDA (`turbomace` and `turbomace/kk`) and Metal engines,
+  on any number of ranks. Results are bit-identical with and without it. Without it nothing is timed. While it is
+  defined, the CUDA engine synchronises at the stage boundaries and skips CUDA-graph replay. The engines get a phase
+  hook (`set_stage_hook`). `libturbomace_lammps` exports `turbomace_lammps_set_timing` and
+  `turbomace_lammps_read_timing` outside the C table, so the API stays at version 13.
 - Symmetrix-XL comparison on the A100 measured again with its latest release, 0.2.0 (#369).
   - New data-store set `bench/baselines/compete-sx020-a100-2026-12/`. It reruns rows T1 and L1 of
     `compete-2026-11` on TurboMACE main `5630f7a5`, with three rounds and a fidelity gate against mace-torch fp64.
@@ -36,6 +45,16 @@ Unreleased updates:
   every rank sees a Metal device: several Metal ranks beat several CPU ranks (1728 Cu atoms, MACE-MP-0 medium, ms per
   step on 2 and 4 ranks: Metal 65 and 154, the CPU 261 and 297). Polar and MACELES models still run on one rank on
   the CPU and Metal.
+- MACEField-MH-1 parity tests (#641): `tests/parity/test_macefield_mh1.py` checks mace-field's released foundation
+  checkpoint (release 1.1.0, four heads) against mace-field's calculator. The checkpoint is found through
+  `TM_MACEFIELD_MH1`, and the tests are slow. They cover energy, forces, stress and polarisation at zero field and at
+  a general field, on the CPU engine (fp64 and fp32, one program with every head) and the CUDA engine (fp64 and fp32,
+  one program per head). Born charges and susceptibility are checked in fp64. In fp64 the energy agrees to 1e-14 eV
+  per atom and the forces to 2e-14 eV/A on the CPU. The checkpoint's hidden features are `512x0e+512x1o` and its
+  field block couples 0e and 1o only, so it runs on the existing field ops without engine changes.
+  No released mace-field checkpoint inspected so far (MH-1, the tutorial's BaTiO3 and SiO2) has `l >= 2` hidden
+  features.
+
 - Domain decomposition (#678): `domains="auto"` (`choose_grid`) picks the grid whose domains hold the fewest ghost
   atoms per owned atom: the ghost shell is the halo width (cutoff plus skin) on the split axes only, edges and corners
   included, and grids whose split axes are thinner than the halo are skipped. The earlier cost, the surface of one

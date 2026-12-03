@@ -3,10 +3,12 @@
 
 #include "atom.h"
 #include "comm.h"
+#include "compute.h"
 #include "domain.h"
 #include "error.h"
 #include "force.h"
 #include "memory.h"
+#include "modify.h"
 #include "neigh_list.h"
 #include "neighbor.h"
 #include "update.h"
@@ -32,6 +34,9 @@ using namespace LAMMPS_NS;
 
 // weak: a libturbomace_lammps from before #513 lacks it
 extern "C" __attribute__((weak)) const char *turbomace_lammps_cpu_isa(void);
+// weak: one from before #669 lacks them (compute turbomace/timing then has the pair style's own times only)
+extern "C" __attribute__((weak)) int turbomace_lammps_set_timing(void *state, int on);
+extern "C" __attribute__((weak)) int turbomace_lammps_read_timing(void *state, double *out, int n);
 
 namespace {
 
@@ -494,6 +499,39 @@ void PairTurboMACE::init_style()
   // the halo discovery's forward communication: two doubles per atom (owner rank, owner row)
   comm_forward = 2;
   comm_reverse = 0;
+  // compute turbomace/timing (#669): timed while one is defined, looked up at every run (computes are initialised
+  // after the pair style, and an uncompute between runs turns the timers off again)
+  timing.on = false;
+  for (const Compute *c : modify->get_compute_list())
+    if (std::strcmp(c->style, "turbomace/timing") == 0) timing.on = true;
+  apply_timing();
+}
+
+// The record restarts with every run: the pair style's sums and the library's (which also hooks or unhooks the engine)
+void PairTurboMACE::apply_timing()
+{
+  timing.total = timing.graph = 0.0;
+  timing.calls = 0;
+  if (turbomace_lammps_set_timing && state) turbomace_lammps_set_timing(state, timing.on ? 1 : 0);
+}
+
+int64_t PairTurboMACE::take_timing(double *ms)
+{
+  std::fill(ms, ms + kTimingSlots, 0.0);
+  double lib[TM_TIMING_NVALUES] = {0};
+  if (turbomace_lammps_read_timing && state && timing.on) turbomace_lammps_read_timing(state, lib, TM_TIMING_NVALUES);
+  ms[TmTotal] = timing.total;
+  ms[TmGraph] = timing.graph + lib[TM_TIMING_GRAPH];
+  ms[TmH2D] = lib[TM_TIMING_H2D];
+  ms[TmForward] = lib[TM_TIMING_FORWARD];
+  ms[TmBackward] = lib[TM_TIMING_BACKWARD];
+  ms[TmD2H] = lib[TM_TIMING_D2H];
+  ms[TmCommFwd] = lib[TM_TIMING_COMM_FWD];
+  ms[TmCommRev] = lib[TM_TIMING_COMM_REV];
+  const int64_t calls = timing.calls;
+  timing.total = timing.graph = 0.0;
+  timing.calls = 0;
+  return calls;
 }
 
 double PairTurboMACE::init_one(int, int)
@@ -503,6 +541,8 @@ double PairTurboMACE::init_one(int, int)
 
 void PairTurboMACE::compute(int eflag, int vflag)
 {
+  const bool timed = timing.on;  // compute turbomace/timing (#669)
+  if (timed) timing.t0 = Timing::clk::now();
   ev_init(eflag, vflag);
   const int nlocal = atom->nlocal, nghost = atom->nghost;
   const int64_t N = int64_t(nlocal) + nghost;
@@ -528,6 +568,7 @@ void PairTurboMACE::compute(int eflag, int vflag)
     }
   }
   if (rebuild) {
+    if (timed) timing.tg = Timing::clk::now();
     sender.clear();
     receiver.clear();
     const int inum = list->inum;
@@ -545,6 +586,7 @@ void PairTurboMACE::compute(int eflag, int vflag)
     }
     build_halo();
     last_rows = N;
+    if (timed) timing.graph += Timing::ms(timing.tg);
   }
   if (changed) ++version;
   node_e.resize(size_t(std::max(nlocal, 1)));
@@ -603,6 +645,10 @@ void PairTurboMACE::compute(int eflag, int vflag)
     virial[5] -= vir[5];
   }
   if (fd3_on) compute_fourier_d3(eflag, vflag);
+  if (timed) {
+    timing.total += Timing::ms(timing.t0);
+    ++timing.calls;
+  }
 }
 
 // The halo of the current neighbour lists. Each ghost learns its owner (rank, row) from one LAMMPS forward

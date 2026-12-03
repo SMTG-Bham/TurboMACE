@@ -997,6 +997,12 @@ struct CudaEngineImpl {
   bool lr = false;
   bool sh_yzx = false;
   double* atom_vir_out = nullptr;  // set_atom_virial_output: [N][9], caller order (#429)
+  std::function<void(int)> stage_hook;  // set_stage_hook (#669): phase marks, each after a stream synchronisation
+  void stage_mark(int phase) {
+    if (!stage_hook) return;
+    CK(cudaStreamSynchronize(stream));
+    stage_hook(phase);
+  }
   DBuf<double> atom_w;             // its internal-order sums when tiles add them (geo_tiled)
   struct SysIn {
     std::vector<double> cells, pbc, charge, spin, field;

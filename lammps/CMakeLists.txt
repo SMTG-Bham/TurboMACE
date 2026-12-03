@@ -30,7 +30,7 @@ endif()
 find_package(MPI REQUIRED COMPONENTS CXX)
 
 option(TURBOMACE_KOKKOS "Also build pair_style turbomace/kk (needs a KOKKOS LAMMPS build)" OFF)
-set(TM_SOURCES turbomaceplugin.cpp pair_turbomace.cpp)
+set(TM_SOURCES turbomaceplugin.cpp pair_turbomace.cpp compute_turbomace_timing.cpp)
 if(TURBOMACE_KOKKOS)
   list(APPEND TM_SOURCES pair_turbomace_kokkos.cpp)
 endif()
