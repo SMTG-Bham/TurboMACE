@@ -2,6 +2,18 @@
 
 Unreleased updates:
 
+- MD with a dispersion correction no longer copies the periodic flags, nor a fixed cell, from the GPU at every
+  force call (#479). `_DispersionState.prepare` read both with `.cpu()`, two host syncs per MD step on CUDA, on top
+  of the dispersion context's own movement check: 3.2 extra `cudaStreamSynchronize` per step with D3
+  (torch.profiler, NaCl 512 and 8000 atoms, MACE-MP-0 medium fp32). The batched evaluator now takes host copies once
+  per neighbour list (at the evaluation after its rebuild, which synchronises anyway) and passes them on: the flags
+  as `pbc`, a fixed cell as the new keyword `host_cells` of `compute_torch`, which the dispersion contexts (and the
+  inputs of a polar model) read instead of `cells`. A moving cell (NPT) is still copied per call; relaxation takes
+  the cached flags only (its evaluator does not declare a fixed cell). Trajectories are bit-identical (D3 without ATM, fp64 and fp32, NVT, a two-structure batch and NPT; the
+  CUDA ATM term itself is not bit-reproducible between calls, ≤ 3e-17 eV/Å). The movement check remains (#479).
+  Measured on an idle A100 (D3, NVT, interleaved): syncs per step 3.63 -> 1.65 at 512 atoms, where the step is
+  5.6% faster (1.656 -> 1.562 ms), and 3.90 -> 1.98 at 8000 atoms, where it is unchanged (GPU-bound, +0.3%).
+  New test: `test_md_hands_dispersion_host_cells_and_pbc`.
 - `examples/pimd/eco_water.py --piglet-xml` takes several PIGLET fits (#135). They share the reference and the
   Trotter, Eco and Suzuki–Chin runs, fits at one bead count share the noise seed, and each PIGLET run is keyed by
   its fit's SHA-256 (checkpoints in `piglet-<P>-<sha[:12]>`). The fit is no longer a setting of the sweep, so a
