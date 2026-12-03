@@ -76,18 +76,20 @@ bool PairTurboMACEKokkos<DeviceType>::refresh_species(int64_t N)
   auto type = atomKK->k_type.template view<DeviceType>();
   auto sp = d_species;
   auto sot = d_species_of_type;
-  int changed = 0;
+  // A sum counts the refreshed rows: its identity is 0. Kokkos::Max's identity is INT_MIN, which read as "changed"
+  // on every step without a rebuild and so rebuilt the engine's graph on every step (#687).
+  int64_t changed = 0;
   Kokkos::parallel_reduce(
       "turbomace:species_check", Kokkos::RangePolicy<DeviceType>(0, N),
-      KOKKOS_LAMBDA(const int i, int &acc) {
+      KOKKOS_LAMBDA(const int i, int64_t &acc) {
         const int s = sot(type(i));
         if (sp(i) != s) {
           sp(i) = s;
-          acc = 1;
+          acc += 1;
         }
       },
-      Kokkos::Max<int>(changed));
-  return changed != 0;
+      changed);
+  return changed > 0;
 }
 
 // sender/receiver of every neighbour pair (owned receivers, all skin pairs: the engine's cutoff zeroes the rest)
