@@ -7,7 +7,7 @@ def domain_structure():
     from ase import units
     from support.helpers import sample_structures
 
-    a = sample_structures()[0] * (8, 8, 4)  # a near-cubic cell (about 28.6 A), 2x2x2 domains of 14.3 A
+    a = sample_structures()[0] * (8, 8, 4)  # a near-cubic cell (about 28.6 A); 8 ranks: choose_grid gives 1x2x4, tests that need 2x2x2 pass it
     a.rattle(0.05, seed=3)
     rng = np.random.default_rng(7)
     m = a.get_masses()
