@@ -32,12 +32,33 @@ class BatchedEvaluator:
         # joint-embedding features (charge, spin) of every structure, read as compute() reads them (#355)
         self.features = driver_features(model, structures)
 
-    def model_inputs(self, batch, cell):
-        kw = _dispersion_inputs(self.model, self.charges, cell, batch.pbc, batch.items, self.polar)
+    def model_inputs(self, batch, cell, graph=None):
+        pbc, host_cells = batch.pbc, None
+        if graph is not None and getattr(self.model, "dispersion", None) is not None:
+            pbc, host_cells = self.host_geometry(batch, cell, graph)
+        kw = _dispersion_inputs(self.model, self.charges, cell, pbc, batch.items, self.polar)
+        if kw and host_cells is not None:
+            kw["host_cells"] = host_cells
         feats = select_features(self.features, [it.index for it in batch.items])
         if feats is not None:
             kw["features"] = feats
         return kw
+
+    def host_geometry(self, batch, cell, graph):
+        """Host copies of the periodic flags and, with a fixed cell, of the cells, read by the dispersion correction
+        on the host. They are copied once per graph, at the evaluation after its rebuild (which synchronises anyway),
+        instead of from the device at every call (#479). The flags of a batch never change; nor does a fixed cell
+        between rebuilds (the list's shifts and skin bound rely on that too). Batches that change their systems
+        (relaxation compaction, MD requeues) start from a new graph."""
+        host = graph.get("host_geometry")
+        if host is None:
+            pbc = batch.pbc.detach().cpu().numpy() if hasattr(batch.pbc, "detach") else np.asarray(batch.pbc)
+            cells = None
+            if self.fixed_cell:
+                cells = np.ascontiguousarray(cell.detach().cpu().numpy() if hasattr(cell, "detach") else cell,
+                                             dtype=np.float64)
+            host = graph["host_geometry"] = (np.ascontiguousarray(pbc, dtype=bool), cells)
+        return host
 
     def evaluate(self, batch, positions, cell, *, rebuild, virial, cache=None, out=None,
                  reserve=None, reserve_bytes=0, forces=True, node_energy=False):
@@ -59,7 +80,7 @@ class BatchedEvaluator:
             )
             self.stats.rebuilds += 1
         graph = batch.nl
-        kw = self.model_inputs(batch, cell)
+        kw = self.model_inputs(batch, cell, graph)
         edges, extra = graph_inputs(tm, graph, batch.species, batch.system32, cell, len(batch.counts),
                                      positions=positions)
         kw.update(extra)
