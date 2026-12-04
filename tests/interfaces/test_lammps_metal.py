@@ -364,14 +364,16 @@ def test_lammps_metal_rejects(tmp_path, model_path, keywords, ranks, expect):
     assert code != 0 and expect in out, out[-2000:]
 
 
-def test_lammps_metal_auto_on_two_ranks_uses_cpu(tmp_path, model_path):
-    """device auto on two ranks runs on the CPU (the ranks of a Mac would share its one GPU); device metal takes it."""
+def test_lammps_metal_auto_on_two_ranks_uses_metal(tmp_path, model_path):
+    """device auto on two ranks in fp32 runs on the Metal GPU, as device metal does (#641: several Metal ranks beat
+    several CPU ranks, though they share the GPU); fp64 and device cpu run on the CPU."""
     PLUGIN, RUN, _ = lammps_variant("metal")
     _write_data(tmp_path)
-    out = run_lammps(tmp_path, 2, _header(PLUGIN, model_path(), "precision fp32") + "run 0\n", RUN)
-    assert "on the CPU (device auto takes the Metal GPU on one rank only; device metal runs it on several)" in out, \
-        out[-2000:]
-    assert thermo_row(out, "Step")
-    out = run_lammps(tmp_path, 2, _header(PLUGIN, model_path(), "precision fp32 device metal") + "run 0\n", RUN)
-    assert "on the Metal GPU (2 ranks, host-staged MPI exchange)" in out, out[-2000:]
-    assert thermo_row(out, "Step")
+    for keywords in ("precision fp32", "precision fp32 device metal"):
+        out = run_lammps(tmp_path, 2, _header(PLUGIN, model_path(), keywords) + "run 0\n", RUN)
+        assert "on the Metal GPU (2 ranks, host-staged MPI exchange)" in out, (keywords, out[-2000:])
+        assert thermo_row(out, "Step")
+    out = run_lammps(tmp_path, 2, _header(PLUGIN, model_path(), "precision fp64") + "run 0\n", RUN)
+    assert "on the CPU (the Metal GPU runs fp32 only)" in out, out[-2000:]
+    out = run_lammps(tmp_path, 2, _header(PLUGIN, model_path(), "precision fp32 device cpu") + "run 0\n", RUN)
+    assert "elements, on the CPU\n" in out, out[-2000:]

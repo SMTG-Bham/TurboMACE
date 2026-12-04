@@ -1193,6 +1193,34 @@ struct MNodeInput : MOp {
   }
 };
 
+// The uniform external electric field of each atom's system as a 1x1o vector per atom (V/Angstrom), the input of a
+// MACEField model's field blocks (#545 on the CPU, cpu/edge_mlp.cpp FieldInputOp; Metal #641). Written on the host
+// (unified memory, as node_input) from the per-system inputs that set_system_inputs stores on the host float64 engine
+// (metal_polar.mm; the field blocks' dot_uvu / scale_uvu run there), zero when none is set. The value always needs a
+// gradient: its rows summed over a system are dE/dfield (MetalEngine::grad_system_sums). No backward: no inputs.
+struct MFieldInput : MOp {
+  explicit MFieldInput(const Params& p) {
+    if (Irreps::from(p.ints("irreps_out")).dim != 3) fail("field_input: irreps_out must be 1x1o");
+  }
+  void declare(Eng& E) override {
+    polar_host_ensure(E);  // set_system_inputs keeps the field there
+    MValue& v = E.val(out);
+    v.kind = Kind::NodeFeat;
+    v.ir = Irreps::from({1, 1, -1});
+    v.needs_grad = true;
+  }
+  void forward(Eng& E) override {  // host write before the work that reads it is committed
+    const int64_t N = E.g.N;
+    if (int64_t(E.hg.system.size()) != N) fail("field_input: no system index");
+    const double* f = polar_field(E);
+    float* dst = E.val(out).data.p();
+    const int32_t* sys = E.hg.system.data();
+    par_for(N, [&](int64_t j) {
+      for (int c = 0; c < 3; ++c) dst[3 * j + c] = f ? float(f[3 * int64_t(sys[j]) + c]) : 0.0f;
+    });
+  }
+};
+
 }  // namespace
 
 namespace metal_impl {
@@ -1214,6 +1242,7 @@ std::unique_ptr<MOp> make_metal_op(const std::string& kind, const Params& p) {
   if (kind == "symcon") return std::make_unique<MSymcon>(p);
   if (kind == "edge_mlp") return std::make_unique<MEdgeMlp>(p);
   if (kind == "node_input") return std::make_unique<MNodeInput>(p);
+  if (kind == "field_input") return std::make_unique<MFieldInput>(p);
   if (auto op = make_polar_metal_op(kind, p)) return op;  // fukui, dot/scale_uvu, node_mlp, lr_feat, lr_energy
   fail("unknown op '" + kind + "'");
 }
@@ -1354,10 +1383,14 @@ bool encode_network(MetalEngineImpl& E, int64_t N, int64_t Ne, bool need_grad, b
   // dispatches, the chunk doubling each time so a step has a handful of command buffers. Not while profiling
   // (it flushes per op anyway) and not with host-side ops (node inputs, polar), which write buffers between ops.
   bool split = E.replay && !prof;
-  const std::vector<MOp*>& order = polar_order(E);
+  // a halo exchanges values at the ops of E.ops order (hv, rows below): program order then, also with host ops
+  std::vector<MOp*> program;
+  if (E.halo.on)
+    for (auto& op : E.ops) program.push_back(op.get());
+  const std::vector<MOp*>& order = E.halo.on ? program : polar_order(E);
   E.polar_syncs[0] = E.polar_syncs[1] = 0;
   E.gpu_since_host = true;
-  for (auto& op : E.ops) split = split && op->tag != "node_input" && !E.polar;
+  for (auto& op : E.ops) split = split && op->tag != "node_input" && op->tag != "field_input" && !E.polar;
   int chunk = 4;
   auto boundary = [&] {
     if (!split || E.cb_dispatches < chunk) return;
@@ -1371,10 +1404,15 @@ bool encode_network(MetalEngineImpl& E, int64_t N, int64_t Ne, bool need_grad, b
   E.halo.exchanges = 0;
   E.halo.exchange_ms = E.halo.wait_ms = E.halo.cb_ms = 0.0;
   if (halo) {
-    if (E.polar) fail("a halo (domain decomposition) does not run polar models");
+    // host ops without positions (MACEField's field blocks, #641) are row-local: they follow the owned rows
+    // (metal_polar.mm copies the live rows only); the long-range sums of polar and MACELES models need every atom
+    if (polar_long_range(E) && !E.lr_reduce)
+      fail("a halo (domain decomposition) runs polar and MACELES models only with set_halo_allreduce (their sums over "
+           "the ranks)");
     halo_map(E);
     for (size_t i = 0; i < E.ops.size(); ++i) hv[E.ops[i].get()] = halo_values(E, i);
   }
+  polar_domain(E, halo);  // the host engine's long-range ops over the ranks (#641), or the whole structure
   // rows per op (E.NA): all N up to the first interaction layer (its senders' inputs include ghosts), then the
   // owned rows when the graph sorts the ghosts last (skip_ghosts; as the CPU engine's rows_for)
   const bool skip = halo && E.owned_rows >= 0 && E.split_built && skip_ghosts(E);

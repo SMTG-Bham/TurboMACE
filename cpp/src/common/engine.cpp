@@ -795,8 +795,16 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
   if (need_positions && atom_vir_out_)
     throw std::invalid_argument("per-atom virials (set_atom_virial_output) are not available for polar models: the "
                                 "long-range strain terms belong to no atom");
-  if (need_positions && halo.on)
-    throw std::invalid_argument("long-range (polar) models do not run with a domain halo");
+  // long-range ops over a domain decomposition (#641): this rank's owned atoms, the sums over the ranks
+  // (set_halo_allreduce); without a halo the ops run on the whole structure, as before
+  if (need_positions && halo.on) {
+    if (!lr_domain.reduce)
+      throw std::invalid_argument("long-range (polar) models with a domain halo need set_halo_allreduce (the sums over "
+                                  "the ranks)");
+    lr_domain.ghost = halo.ghost;
+  } else if (!lr_domain.ghost.empty()) {
+    lr_domain.ghost.clear();
+  }
   alch_grad_ready_ = false;
   const bool alch = alch_on_;
   if (alch) {  // alchemical weights (#546) in internal order for this call
@@ -814,6 +822,7 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
   ++call_id;
   if (detail::extend_present_elements(present, g.elem_ptr, n_elements)) prepared = false;
   lap.stage(ProfileRecord::Graph);
+  if (stage_hook_) stage_hook_(0);  // compute turbomace/timing (#669): the graph is ready
   if (!prepared) {
     last_spline_error = 0.0;
     if (const char* m = blas::thread_notice()) notify(m);  // a BLAS whose threads are not controlled (#314)
@@ -974,6 +983,7 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
     for (int64_t j = 0; j < N; ++j) node_energy[node_perm[j]] = final_node_energy[j];
   outputs_ready = true;  // add_output values are complete (and kept through the backward pass)
   lap.stage(ProfileRecord::Energy);
+  if (stage_hook_) stage_hook_(1);  // (#669) the forward pass is done
   if (!need_forces && !need_virial) return;
 
   // ------------------------------------------------------------ backward

@@ -16,7 +16,7 @@ static const std::set<std::string>& row_local_ops() {
 // the long-range (polar) ops: global sums over a system's atoms, never inside a tile (#427)
 static const std::set<std::string>& long_range_ops() {
   static const std::set<std::string> s = {"fukui", "lr_feat", "lr_energy", "node_mlp", "dot_uvu", "scale_uvu",
-                                          "lr_les"};
+                                          "field_tp", "lr_les"};
   return s;
 }
 
@@ -475,6 +475,9 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
         }
   for (int k : out_values)  // read back after the call (node_output)
     if (planned(k) && producer[size_t(k)] >= 0) read(k, t);  // t: after the last event
+  for (int k : grad_out_values)  // gradients read back after the call (grad_system_sums, #641)
+    if (grads && planned(k) && producer[size_t(k)] >= 0 && values[size_t(k)].needs_grad && g[size_t(k)].hi >= 0)
+      g[size_t(k)].add(t);
   energy_tiled = E_id < n_val && local_any[size_t(E_id)];
   geo_tiled = false;
   y_tiled = !tsegs.empty();

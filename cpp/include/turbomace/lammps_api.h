@@ -145,6 +145,28 @@ const tm_lammps_api* turbomace_lammps_api(void);
    declare it weak, so they also run with a library from before it. */
 const char* turbomace_lammps_cpu_isa(void);
 
+/* Stage timing for the LAMMPS compute turbomace/timing (#669), outside the table too (the pair styles declare them
+   weak). turbomace_lammps_set_timing turns a state's time record on (1) or off (0) and clears it; off is the default,
+   and then compute() times nothing and the engines synchronise nothing extra. While on, the engines mark the end of
+   the graph and of the forward pass (CUDA: after a stream synchronisation; no CUDA-graph replay) and the halo
+   callbacks time the exchange (CUDA: after a device synchronisation). turbomace_lammps_read_timing writes up to n
+   values, the sums since the last read in ms (TM_TIMING_* order; the last is the number of compute calls), clears the
+   record and returns the number written. Forward and backward exclude the halo exchange they wait for; an engine
+   without phase marks (Metal) reports its whole pass as forward. Both return -1 for a NULL state. */
+enum {
+  TM_TIMING_GRAPH = 0, /* the graph and halo setup, and the engine's graph */
+  TM_TIMING_H2D,       /* copies into the engine (CUDA: positions to the device) */
+  TM_TIMING_FORWARD,   /* the forward pass (energies) */
+  TM_TIMING_BACKWARD,  /* the backward pass (forces, virial) */
+  TM_TIMING_D2H,       /* copies out of the engine (CUDA: energies, forces and virials from the device) */
+  TM_TIMING_COMM_FWD,  /* the halo exchange of layer inputs */
+  TM_TIMING_COMM_REV,  /* the halo exchange of their gradients */
+  TM_TIMING_CALLS,
+  TM_TIMING_NVALUES
+};
+int turbomace_lammps_set_timing(void* state, int on);
+int turbomace_lammps_read_timing(void* state, double* out, int n);
+
 #ifdef __cplusplus
 }
 #endif

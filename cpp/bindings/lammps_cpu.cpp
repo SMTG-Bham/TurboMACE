@@ -124,9 +124,11 @@ void TM_SFX(tm_cpu_run_polar)(void* engine, TmLammpsCpu& s, int64_t nlocal, int6
   double energy = 0.0, vir[9] = {0};
   s.node_e.resize(size_t(nlocal));
   static const int32_t none = 0;
+  tm_stage_hook(e, s.timing);
   e.compute(nlocal, E, 1, x, species, s.fold_system.data(), E ? s.fold_sender.data() : &none,
             E ? receiver : &none, s.fold_shifts.data(), s.fold_version, true, virial != nullptr, &energy, forces, vir,
             s.node_e.data());
+  s.timing.engine_done();
   std::copy(s.node_e.begin(), s.node_e.begin() + nlocal, node_energy);
   if (virial) std::copy(vir, vir + 9, virial);
 }
@@ -167,7 +169,10 @@ void run_folded(TmCpuEngine& e, TmLammpsCpu& s, int64_t nlocal, int64_t nghost, 
                  [sp](int kind, int64_t w, const auto* sb, auto* rb) {  // MPI peers only, in the caller's layout
                    using T = std::remove_const_t<std::remove_pointer_t<decltype(sb)>>;
                    if (!sp->exchange) throw std::invalid_argument("ghosts owned by other ranks need an exchange");
+                   const bool timed = sp->timing.on;  // compute turbomace/timing (#669)
+                   const clk::time_point c0 = timed ? clk::now() : clk::time_point{};
                    sp->exchange(sp->user, kind, w, int(sizeof(T)), sb, rb);
+                   if (timed) sp->timing.comm[kind != 0] += std::chrono::duration<double, std::milli>(clk::now() - c0).count();
                  });
     } else {
       e.clear_halo();
@@ -214,13 +219,19 @@ void run_folded(TmCpuEngine& e, TmLammpsCpu& s, int64_t nlocal, int64_t nghost, 
   } unset{e};
   e.set_atom_virial_output(av);
   if (field) e.set_system_inputs(1, nullptr, nullptr, nullptr, nullptr, field);  // a MACEField model's field (#545)
+  if (s.polar.on) {  // a polar or MACELES model on several ranks (#641): the halo's ghosts take no part in its sums
+    e.set_system_inputs(1, s.polar.cell, s.polar.pbc, &s.polar.charge, &s.polar.spin, nullptr);
+    e.set_halo_allreduce(s.polar.reduce, s.polar.first);
+  }
   double energy = 0.0, vir[9] = {0};
   s.node_e.resize(size_t(std::max<int64_t>(R, 1)));
   static const int32_t none_edge = 0;
   const clk::time_point t1 = prof ? clk::now() : clk::time_point{};
+  tm_stage_hook(e, s.timing);
   if (R > 0)
     e.compute(R, E, 1, cx, s.c_species.data(), s.system.data(), E ? s.c_sender.data() : &none_edge,
               E ? receiver : &none_edge, sh, version, true, virial != nullptr, &energy, f, vir, s.node_e.data());
+  s.timing.engine_done();
   const clk::time_point t2 = prof ? clk::now() : clk::time_point{};
   std::copy(s.node_e.begin(), s.node_e.begin() + nlocal, node_energy);
   if (compact) {
@@ -279,6 +290,15 @@ void TM_SFX(tm_cpu_run)(void* engine, TmLammpsCpu& s, int64_t nlocal, int64_t ng
                std::max<int64_t>(chunk, 1), [sp](int kind, int64_t w, const auto* sb, auto* rb) {
                  using T = std::remove_const_t<std::remove_pointer_t<decltype(sb)>>;
                  const TmLammpsCpu& st = *sp;
+                 struct Comm {  // compute turbomace/timing (#669): the whole exchange, image copies included
+                   TmStageTiming& t;
+                   int k;
+                   bool timed = t.on;
+                   clk::time_point c0 = timed ? clk::now() : clk::time_point{};
+                   ~Comm() {
+                     if (timed) t.comm[k] += std::chrono::duration<double, std::milli>(clk::now() - c0).count();
+                   }
+                 } comm{sp->timing, kind != 0};
                  const std::vector<int64_t>& from = kind == 0 ? st.send_off : st.recv_off;  // layout packed
                  const std::vector<int64_t>& to = kind == 0 ? st.recv_off : st.send_off;    // layout unpacked
                  if (turbomace::detail::halo_par()) {  // TM_HALO_PAR=0: one thread. Images of own rows: a copy, in blocks of rows over the threads (#312)
@@ -317,8 +337,14 @@ void TM_SFX(tm_cpu_run)(void* engine, TmLammpsCpu& s, int64_t nlocal, int64_t ng
   } unset{e};
   e.set_atom_virial_output(atom_virial9);
   if (field) e.set_system_inputs(1, nullptr, nullptr, nullptr, nullptr, field);  // a MACEField model's field (#545)
+  if (s.polar.on) {  // a polar or MACELES model on several ranks (#641): the halo's ghosts take no part in its sums
+    e.set_system_inputs(1, s.polar.cell, s.polar.pbc, &s.polar.charge, &s.polar.spin, nullptr);
+    e.set_halo_allreduce(s.polar.reduce, s.polar.first);
+  }
+  tm_stage_hook(e, s.timing);
   e.compute(N, E, 1, x, species, s.system.data(), sender, receiver, s.shifts.data(), version, true,
             virial != nullptr, &energy, forces, vir, s.node_e.data());
+  s.timing.engine_done();
   const clk::time_point t2 = prof ? clk::now() : clk::time_point{};
   std::copy(s.node_e.begin(), s.node_e.begin() + nlocal, node_energy);
   if (virial) std::copy(vir, vir + 9, virial);

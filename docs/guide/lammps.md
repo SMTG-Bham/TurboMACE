@@ -95,7 +95,7 @@ default) and atom IDs. The neighbour skin (`neighbor 1.0 bin`) is added to the m
 | --- | --- | --- | --- |
 | `head` | Head name in the file | File's default | Energy head used for all atoms and ranks |
 | `precision` | `fp32`, `fp64` | `fp32` | Engine precision, as in `turbomace.load` |
-| `device` | `auto`, `cuda`, `metal`, `cpu` | `auto` | `auto` uses a CUDA GPU if the process sees one, else the Metal GPU (one rank, `fp32`), else the CPU; `metal` runs on any number of ranks |
+| `device` | `auto`, `cuda`, `metal`, `cpu` | `auto` | `auto` uses a CUDA GPU if the process sees one, else the Metal GPU (`fp32`, when every rank sees one), else the CPU; `metal` runs on any number of ranks |
 | `gpu_aware` | `no`, `yes`, `auto` | `no` | Pass GPU buffers directly to MPI (see below) |
 | `ghbuf` | `auto`, `no`, `yes` | `auto` | CUDA: per-edge gradient rows for the convolutions' backward pass (see below) |
 | `chunk` | integer | `256` | Largest number of feature columns per message between ranks |
@@ -181,10 +181,11 @@ electric field in V/Angstrom, as keywords; the box is read from LAMMPS every ste
 pair_style turbomace polar.tmace precision fp64 charge 0 spin 1 efield 0 0 0.05
 ```
 
-On CUDA, each rank computes the long-range sums (structure factors, Fukui totals and their gradients) over its own
-atoms, and MPI adds them up over all ranks, as under `domains=` in Python (#427). The CPU and Metal engines have no
-exchange between ranks: they run a polar model on one rank, with the ghost atoms (periodic images) folded onto their
-owners, so the engine sees the periodic structure `compute(atoms)` sees. Open boxes (`boundary f f f`) and slabs
+On several ranks, each rank computes the long-range sums (structure factors, Fukui totals and their gradients) over
+its own atoms, and MPI adds them up over all ranks, as under `domains=` in Python (#427): on CUDA, and on the CPU and
+Metal engines (#641; their ghost atoms take no part in the sums, and the per-k-vector strain terms count on rank 0).
+On one rank the CPU and Metal engines fold the ghost atoms (periodic images) onto their owners, so the engine sees
+the periodic structure `compute(atoms)` sees. Open boxes (`boundary f f f`) and slabs
 (`p p f`) run on one rank on every engine, with the boundary flags passed to the model as `pbc`, and so does a run
 with an `efield`: their sums run in real space over pairs of atoms (the field acts on every atom) and need every atom
 on the rank, so CUDA folds the ghosts onto their owners there too. With a field and periodic axes the energy depends on
@@ -196,9 +197,12 @@ and polar models have no per-atom virials.
 A MACEField model ({doc}`macefield`, #545) takes the same `efield EX EY EZ` keyword (V/Angstrom, constant over the
 run). Its field blocks act on each atom's own features, so
 there are no long-range sums: any number of ranks runs it with the ordinary halo, the field acting at the ghost
-atoms too, and the per-atom virials and the pressure work as for other models. Only the CPU engine runs it so far:
-give `device cpu` (the default `auto` picks a CUDA GPU when the process sees one, and loading then fails with a message
-that says so). `charge` and `spin` are refused (the model has no use for them), and so is the KOKKOS style.
+atoms too, and the per-atom virials and the pressure work as for other models. The CPU engine runs it on any number
+of ranks, and so does `device metal` (#641: one rank folds the ghosts onto their owners, several exchange the layer
+features; the field blocks run on the host engine on each rank's owned rows). CUDA does not run it in LAMMPS yet (the
+Python CUDA engine runs MACEField models since #641, but not over a LAMMPS halo): give `device cpu` or `metal` (the
+default `auto` picks a CUDA GPU when the process sees one, and loading then fails with a message that says so).
+`charge` and `spin` are refused (the model has no use for them), and so is the KOKKOS style.
 
 ```
 pair_style turbomace batio3-field.tmace precision fp64 device cpu efield 0 0 0.1
@@ -206,15 +210,16 @@ pair_style turbomace batio3-field.tmace precision fp64 device cpu efield 0 0 0.1
 
 ### MACELES models
 
-A MACELES model ({doc}`maceles`, #544) runs with `pair_style turbomace` on CUDA and on the CPU, with no extra
+A MACELES model ({doc}`maceles`, #544) runs with `pair_style turbomace` on CUDA, the CPU and Metal, with no extra
 keyword: the box is read from LAMMPS every step, so NPT works. The latent Ewald term takes the routes of the polar
-models. In a periodic box (`p p p`) on CUDA, each rank sums the structure factors of its own atoms and MPI adds them
-up over the ranks, so any number of ranks runs it. An open box (`f f f`) runs on one rank (the pair sum needs every
-atom), and so does the CPU engine, with the ghost atoms folded onto their owners. Refused, each with an error that
+models. In a periodic box (`p p p`), each rank sums the structure factors of its own atoms and MPI adds them up over
+the ranks, so any number of ranks runs it (the CPU and Metal since #641). An open box (`f f f`) runs on one rank (the
+pair sum needs every atom), with the ghost atoms folded onto their owners. Refused, each with an error that
 names it: slabs and other boxes periodic along some axes only (as in `compute`), the `charge`, `spin` and `efield`
-keywords (the model has no such inputs), the KOKKOS style, the Metal engine (the op has no Metal path yet) and per-atom
-virials (the k-space strain terms belong to no atom). The opt-in particle mesh (`TM_LES_MESH`, {doc}`maceles`) runs
-with the CPU engine; on CUDA, LAMMPS always runs the op on a domain decomposition, which the mesh path refuses.
+keywords (the model has no such inputs), the KOKKOS style and per-atom virials (the k-space strain terms belong to no
+atom). On Metal (fp32) they were run on an M1 Max on one, two and four ranks against `compute` on Metal (#641).
+The opt-in particle mesh (`TM_LES_MESH`, {doc}`maceles`) runs with the CPU engine on one rank; on CUDA, LAMMPS always
+runs the op on a domain decomposition, and several CPU or Metal ranks are one, both of which the mesh path refuses.
 
 ```
 pair_style turbomace maceles.tmace precision fp64
@@ -235,8 +240,10 @@ forces and the virial in float64 on the host.
   ghosts' features come from their owners (`TM_SKIP_GHOSTS=0`: every layer on the ghosts too). The
   ranks of one Mac share its GPU, so one rank is still the fastest choice there (M1 Max, MACE-MP-0
   medium, ms per step on 1, 2 and 4 ranks: 21, 27 and 29 at 1728 atoms; 46, 53 and 56 at 4096 atoms;
-  `device cpu` on 8 threads: 81 and 171). So `auto` takes Metal only on one rank and runs several ranks
-  on the CPU. Runs over several Macs are untested.
+  `device cpu` on 8 threads: 81 and 171). Several Metal ranks are still faster than several CPU ranks
+  (1728 Cu atoms on a shared M1 Max, ms per step on 2 and 4 ranks: Metal 65 and 154, the CPU 261 and 297, the
+  cores split between the ranks), so `auto` takes Metal on any number of ranks in fp32 when every rank sees a
+  Metal device (#641; before, it ran several ranks on the CPU). Runs over several Macs are untested.
 - **`precision fp32` only** (Apple GPUs have no float64). `device metal` with `fp64` is an error;
   `auto` with `fp64` runs on the CPU.
 
@@ -294,6 +301,56 @@ A100-SXM4-80GB nodes, one rank and one GPU each, ran SrTiO3 on MACE-OMAT-0 mediu
 one GPU at 552,960 atoms (96.5%) and 1.77 times at 87,880 (88.5%), and twice the atoms on twice the GPUs (276,480
 per GPU) at 94% of one GPU's rate (#513, job 63477994; tables in `bench/baselines/lammps-cpu-513-2026-11/` in the
 data store). The smaller the share of each GPU, the more the ghost atoms and the per-layer exchanges cost.
+
+### Where the time goes: `compute turbomace/timing`
+
+The plugin also has a compute that splits the time of each pair call into stages (#669):
+
+```
+compute t all turbomace/timing
+thermo_style custom step pe c_t[1] c_t[4] c_t[5] c_t[7] c_t[8] c_t[10]
+fix tavg all ave/time 1 100 100 c_t[*] file timing.txt
+```
+
+(`fix ave/time` with `Nevery` 1 evaluates the compute after every step, so each sample is one pair call and the file
+has the averages over 100 steps.)
+
+It is a global vector of 12 values. Values 1 to 9 are milliseconds per pair call, averaged over the pair calls
+since the compute was last evaluated (from the start of the run the first time):
+
+| | name | what |
+| --- | --- | --- |
+| 1 | total | the whole pair call |
+| 2 | graph | edges and halo from the neighbour lists (on rebuild steps), and the engine's graph |
+| 3 | h2d | copies into the engine: positions to the GPU (CUDA); device copies with KOKKOS; zero on the CPU |
+| 4 | forward | the model's forward pass (energies) |
+| 5 | backward | the backward pass (forces, virial) |
+| 6 | d2h | copies out of the engine: energies, forces and virials from the GPU; zero on the CPU |
+| 7 | comm_forward | halo exchange of the layer features, before each interaction layer after the first |
+| 8 | comm_reverse | halo exchange of their gradients, after each of those layers' backward |
+| 9 | other | the rest of the pair call (total minus 2 to 8): copying positions and forces between LAMMPS and the engine's arrays, FourierD3 |
+
+The last three values are:
+
+- 10 imbalance: the largest rank's total divided by the mean of the ranks' totals (1 on one rank).
+- 11 calls: the number of pair calls averaged.
+- 12 rank: the rank whose breakdown values 1 to 9 show.
+
+Values 1 to 9 come from one rank, the slowest (largest total), so they add up to its total. That rank is the one
+the others wait for. If the compute is evaluated again before another pair call, the values stay as they were.
+
+The exchange times run from the packed boundary rows to the unpacked ghost rows. They include the device copies of
+periodic images and the staging through host memory, as well as MPI, and they are taken out of the forward and
+backward passes that wait for them. On one rank there is no exchange (zero). Polar and MACELES models count their
+long-range sums over the ranks in forward and backward. The Metal engine reports its whole pass as forward.
+
+Defining the compute changes no result: energies, forces and virials are bit-identical with and without it.
+Without it, nothing is timed. While it is defined, the CUDA engine synchronises its stream at the end of the graph
+and of the forward pass and before each exchange, and runs without CUDA-graph replay; `turbomace/kk` adds KOKKOS
+fences. So a run with the compute can be slightly slower than one without. With `TM_HALO_OVERLAP`, the exchange
+overlaps the interior rows' work and forward and backward no longer separate cleanly from it. The compute needs
+exactly one `pair_style turbomace` or `turbomace/kk`, which can be a sub-style of `pair_style hybrid`. Its group is
+ignored.
 
 ## KOKKOS
 

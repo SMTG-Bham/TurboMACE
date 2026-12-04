@@ -422,12 +422,12 @@ density and ZBL term of a mixed copy at an ordinary receiver) and returns the de
 each weight; `dE_dlambda` follows from those by the chain rule. With `radial="exact"` the results equal the reference
 executor's to rounding; the default spline radial functions give the spline accuracy. The model's engine is shared,
 and ordinary calls between scans are unaffected. Attention blocks need no engine change: every convolution reads the
-weighted harmonics (checked against the reference on the CPU). On the CPU the engine must be float64; float32 CPU
-models, dispersion corrections and long-range models are refused for now.
+weighted harmonics. On the CPU the engine must be float64; float32 CPU models, dispersion corrections and long-range
+models are refused for now.
 
 A CUDA model works the same way (`turbomace.load("model.tmace", device="cuda", radial="exact")`), in float64 or
-float32. Weighted CUDA calls run untiled (an explicit `tile_rows` below the atom count is refused) and without
-CUDA-graph replay; ordinary calls before and after them keep their bits.
+float32, attention blocks included. Weighted CUDA calls run untiled (an explicit `tile_rows` below the atom count is
+refused) and without CUDA-graph replay; ordinary calls before and after them keep their bits.
 
 On the rattled SrTiO₃ cell above (MACE-OMAT-0 medium, exact radial), the native results agreed with the reference
 executor within 1e-13 eV, 1e-14 eV/Å and 2e-15 eV/Å³ at both endpoints and at 35% Ba, and the Sr-to-Ba transfer

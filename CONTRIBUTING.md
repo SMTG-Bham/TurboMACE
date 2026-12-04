@@ -50,7 +50,8 @@ precision inside it. Statistical tests keep a clear margin over several seeds. T
 tests needing foundation models; run those explicitly for full qualification. They find
 the checkpoints through environment variables and skip with the variable to set when it is
 missing: `TM_OMAT_TMACE` (MACE-OMAT-0 medium `.tmace`, `tests.support.helpers.omat_checkpoint`),
-`TM_MACE_OFF_DIR` (MACE-OFF23 small and medium) and `TM_MPA0_MODEL` (MACE-MPA-0 medium).
+`TM_MACE_OFF_DIR` (MACE-OFF23 small and medium), `TM_MPA0_MODEL` (MACE-MPA-0 medium) and `TM_MACEFIELD_MH1`
+(MACEField-MH-1, `tests/parity/test_macefield_mh1.py`).
 
 Keep same-environment determinism checks exact. Historical trajectory fixtures
 also need fixed input atom identities and a documented allowance for platform
@@ -78,7 +79,14 @@ dependencies of TurboMACE.
   code, `learningmatter-mit/alchemical-mlip` (MIT), as a black-box test oracle (#546).
 - mace-field (`mdi-group/mace-field`, MIT) and its paper (Martin, Ganose, Kapil, Li and Butler, "General learning of
   the electric response of inorganic materials"): its public model API at export time and as the test oracle for
-  MACEField models (#545).
+  MACEField models (#545). Its released MACEField-MH-1 foundation checkpoint (release 1.1.0, MIT, sha256
+  `3e654f1c...`) is downloaded as a test fixture, outside the repository (Oskar's approval, 2 Dec 2026; #641). So are
+  its other released checkpoints, for inspection: MACEField-MH-0-omat-dielectric (release 1.0.2) and the v1.0
+  `MACE-field-dielectric`, `-ferroelectrics` and `-mp-0b3-medium-mh` models (Oskar's approval, 3 Dec 2026; #641).
+  Each is checked against the sha256 that GitHub publishes for the release asset.
+- X. Gonze and C. Lee, Phys. Rev. B 55, 10355 (1997), for the non-analytic (dipole-dipole) correction of the phonon
+  dynamical matrix, and phonopy (BSD-3-Clause) as a black-box test oracle for it: used only as an installed package
+  (its Gonze method selected explicitly), its outputs compared, its source never read (Oskar, 2 Dec 2026; #641).
 - simple-dftd3 (D3 variants, #550) and the `les` package with mace-torch's `MACELES` (#544): black-box test oracles
   only.
 

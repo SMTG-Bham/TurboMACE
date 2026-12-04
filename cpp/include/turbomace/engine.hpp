@@ -359,6 +359,9 @@ class Engine {
   void set_atom_virial_output(double* p) { atom_vir_out_ = p; }
   void reset_profile() { profile_ = ProfileRecord{}; }
   const ProfileRecord& profile() const { return profile_; }
+  // Phase marks of the compute calls (#669, LAMMPS compute turbomace/timing): while set, hook(0) runs when the graph
+  // is ready (the forward pass starts) and hook(1) when the energies are (the backward pass starts). Empty: off.
+  void set_stage_hook(std::function<void(int)> hook) { stage_hook_ = std::move(hook); }
   std::vector<std::string> op_names() const;
   // an op's part of its own time (TURBOMACE_PROFILE_CONV builds): charged to the op that is running
   void add_profile_part(const char* part, double ms) {
@@ -432,6 +435,28 @@ class Engine {
   int64_t call_id = 0;
   std::shared_ptr<LrGeom> lr;
   int64_t lr_budget_bytes = -1;  // phase tables kept per call (-1: TM_LR_MB or a quarter of the memory)
+  // Long-range ops over a domain decomposition (#641, the CPU twin of CudaEngine::set_halo_allreduce, #427): every
+  // global sum over a system's atoms (structure factors, Fukui totals and their gradients) is this rank's owned atoms
+  // (ghost rows masked) summed over the ranks in place by lr_domain.reduce(p, n); the per-k-vector and per-system
+  // strain terms, alike on every rank, count on the rank with lr_domain.first only. On while lr_domain.reduce is set
+  // and the ghost mask (internal node order) covers the graph: the CPU engine fills the mask from its halo
+  // (set_halo), the Metal engine's host engine from the Metal halo. Only fully periodic k-space systems run under it.
+  using LrReduceFn = std::function<void(double* p, int64_t n)>;
+  struct LrDomain {
+    LrReduceFn reduce;
+    bool first = true;
+    std::vector<uint8_t> ghost;  // per internal node, 1: a ghost row
+  } lr_domain;
+  void set_halo_allreduce(LrReduceFn callback, bool first) {
+    lr_domain.reduce = std::move(callback);
+    lr_domain.first = first;
+  }
+  bool lr_split(int64_t N) const { return bool(lr_domain.reduce) && int64_t(lr_domain.ghost.size()) == N; }
+  bool lr_ghost(int64_t n) const { return !lr_domain.ghost.empty() && lr_domain.ghost[size_t(n)]; }
+  void lr_allreduce(double* p, int64_t n) const {
+    if (lr_domain.reduce && !lr_domain.ghost.empty() && n > 0) lr_domain.reduce(p, n);
+  }
+  double lr_once() const { return lr_domain.reduce && !lr_domain.ghost.empty() && !lr_domain.first ? 0.0 : 1.0; }
 
  private:
   void build_graph(int64_t N, int64_t E, int64_t S, const int32_t* species,
@@ -482,6 +507,7 @@ class Engine {
   bool profiling_ = false;
   ProfileRecord profile_;
   int profile_op_ = -1;  // the op whose forward or backward is running (for add_profile_part)
+  std::function<void(int)> stage_hook_;  // set_stage_hook (#669)
   struct Halo {
     bool on = false;
     std::vector<int64_t> send_off, recv_off;

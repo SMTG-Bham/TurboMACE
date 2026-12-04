@@ -305,7 +305,8 @@ def _balance_worker(rank, size, port, model_path, out_dir):
     at = _voided()
     N = len(at)
     comm = Comm()
-    grid = Grid(at.cell.array, size, tm.r_max + SKIN)
+    # 2x2x2, so the first axis, half empty, is split (choose_grid's fewest-ghost grid for this cell is 1x2x4, #678)
+    grid = Grid(at.cell.array, size, tm.r_max + SKIN, dims=(2, 2, 2))
     da = DistributedAtoms.from_replicated(at, grid, rank, dev)
     dom = DomainSystem(tm, da, comm, skin=SKIN)
     even = dom.compute()
@@ -367,7 +368,7 @@ def _balance_worker(rank, size, port, model_path, out_dir):
     ck = os.path.join(out_dir, "bal_ck")
     da.save(ck, 0)
     comm.allreduce(torch.zeros(1, dtype=torch.float64, device=dev))  # barrier: every rank has written
-    back, _ = DistributedAtoms.load(ck, Grid(at.cell.array, size, tm.r_max + SKIN), rank, dev)
+    back, _ = DistributedAtoms.load(ck, Grid(at.cell.array, size, tm.r_max + SKIN, dims=(2, 2, 2)), rank, dev)
     n_back = torch.tensor([float(len(back))], dtype=torch.float64, device=dev)
     comm.allreduce(n_back)
     # MD with rebalancing at every rebuild (threshold 1): the trajectory of one GPU

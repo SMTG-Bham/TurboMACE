@@ -92,12 +92,21 @@ void MetalEngine::compute_device(int64_t N, int64_t Ne, int64_t S, MetalBufferRe
     if (bav && !(need_forces || need_virial)) bav = nil;  // written by calls with forces or the virial only
 
     if (E.polar || E.sh_yzx) {
-      if (bav)
+      if (bav && polar_long_range(E))
         fail("per-atom virials are not available for polar models: the long-range strain terms belong to no atom");  // polar models: float64 host geometry, forces and virial (metal_polar.mm)
       const float* fp = reinterpret_cast<const float*>(hostp(bpos, positions));
       const float* fs = reinterpret_cast<const float*>(hostp(bsh, shifts));
       std::vector<double> pos(fp, fp + 3 * N), sh(fs ? fs : fp, fs ? fs + 3 * Ne : fp), en(static_cast<size_t>(S)),
-          fo(need_forces ? size_t(3 * N) : 0), vi(need_virial ? size_t(9 * S) : 0), ne(bne ? size_t(N) : 0);
+          fo(need_forces ? size_t(3 * N) : 0), vi(need_virial ? size_t(9 * S) : 0), ne(bne ? size_t(N) : 0),
+          av(bav ? size_t(9 * N) : 0);
+      // per-atom virials of a model whose host ops read no positions (MACEField, #641): the host compute() forms
+      // them in float64 (set_atom_virial_output), here into av for the device buffer
+      struct AtomVir {
+        double*& slot;
+        double* kept;
+        AtomVir(double*& s, double* v) : slot(s), kept(s) { if (v) slot = v; }
+        ~AtomVir() { slot = kept; }
+      } atom_vir(E.atom_vir, bav ? av.data() : nullptr);
       compute(N, Ne, S, pos.data(), reinterpret_cast<const int32_t*>(hostp(bsp, species)),
               reinterpret_cast<const int32_t*>(hostp(bsy, system)), reinterpret_cast<const int32_t*>(hostp(bsn, sender)),
               reinterpret_cast<const int32_t*>(hostp(brc, receiver)), owned ? nullptr : sh.data(), nl_version,
@@ -113,6 +122,7 @@ void MetalEngine::compute_device(int64_t N, int64_t Ne, int64_t S, MetalBufferRe
       put(bfo, forces, fo);
       put(bvi, virial, vi);
       put(bne, node_energy, ne);
+      put(bav, E.atom_vir_dev, av);
       return;
     }
 

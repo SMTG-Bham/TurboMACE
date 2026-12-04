@@ -798,7 +798,7 @@ def _mps_unsupported(tm, optimizer, cell, bound):
     :func:`turbomace._simulation.state_device`), or ``None``. The float32 device state covers the optimisers and cell
     filters marked ``mps_state`` (FIRE, FIRE2, L-BFGS, BFGS, MDMin, GradientDescent, CellAwareBFGS; every cell
     filter); line searches, preconditioned optimisers, GPMin and the Hessian-diagonalising optimisers (their
-    tolerances assume float64), constraints and polar models keep the float64 host state."""
+    tolerances assume float64), constraints, polar and MACELES models keep the float64 host state."""
     bad = [type(x).__name__ for x in (optimizer, cell) if not getattr(x, "mps_state", False)]
     if bad:
         return ", ".join(bad)
@@ -806,6 +806,8 @@ def _mps_unsupported(tm, optimizer, cell, bound):
         return "constraints"
     if getattr(tm, "is_polar", False):
         return "polar models"
+    if getattr(tm, "is_les", False):  # its latent Ewald op runs on the host in float64, as the polar ops (#544)
+        return "MACELES models"
     return None
 
 

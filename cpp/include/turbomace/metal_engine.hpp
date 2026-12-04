@@ -85,6 +85,11 @@ class MetalEngine {
                          const double* spin, const double* field);
   void set_sh_frame(bool yzx);
   void add_output(int value_id);
+  // MACEField (#641), as the CPU Engine's: keep the gradient of node value id (MACEField's field input) to the end of
+  // a call with forces or the virial; grad_system_sums then writes its rows summed over each system to out
+  // [S, width] (float64): dE/dfield. It throws when the last call ran no backward pass.
+  void add_grad_output(int value_id);
+  void grad_system_sums(int value_id, int64_t n_systems, double* out) const;
   int64_t value_width(int value_id) const;
   void node_output(int value_id, double* out, const std::vector<int>& cols = {}) const;
   int64_t n_nodes() const;  // atoms of the last call
@@ -124,6 +129,10 @@ class MetalEngine {
   void set_halo(const std::vector<int64_t>& send_off, const int32_t* send_rows, const std::vector<int64_t>& recv_off,
                 const int32_t* recv_rows, int64_t max_cols, HaloFn callback);
   void clear_halo();
+  // Polar and MACELES models under a halo (#641, as CudaEngine::set_halo_allreduce, #427): callback(p, n) sums n float64
+  // values over the ranks in place (host memory); the rank with first counts the per-k-vector strain terms. Without it
+  // a halo refuses these models.
+  void set_halo_allreduce(std::function<void(double*, int64_t)> callback, bool first);
   int64_t halo_width() const;
 
   // Zero-copy entry point: every array is float32 / int32 and lives in a Metal buffer of the engine's

@@ -245,6 +245,13 @@ __global__ void k_node_input(int64_t N, int64_t D, const int64_t* node_perm, con
   const int64_t j = i / D, k = i % D;
   dst[i] = src[node_perm[j] * D + k];
 }
+// a MACEField's field input (#641): node j's 1x1o row is its system's external field (V/Angstrom)
+__global__ void k_field_input(int64_t N, const int32_t* system, const double* field, fp* dst) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i >= 3 * N) return;
+  const int64_t j = i / 3, c = i % 3;
+  dst[i] = fp(field[3 * int64_t(system[j]) + c]);
+}
 // one row per system (the joint embedding of per-system features, #23): row of node j is src[system[j]]
 __global__ void k_node_input_sys(int64_t N, int64_t D, const int32_t* system, const double* src, fp* dst) {
   const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
@@ -1434,7 +1441,66 @@ struct CNodeInput : COp {
   }
 };
 
+// The uniform external electric field of each atom's system as a 1x1o vector per atom, the input of a MACEField model's
+// field blocks (#545 on the CPU, #641 here). The field is staged in E.field_dev by field_prepare before the pipeline.
+// The value always needs a gradient: add_grad_output keeps it, and its sum over a system's atoms is dE/dfield.
+struct CFieldInput : COp {
+  explicit CFieldInput(const Params&) {}
+  void declare(CudaEngineImpl& E) override {
+    E.val(out).kind = Kind::NodeFeat;
+    E.val(out).ir = Irreps::from({1, 1, -1});
+    E.val(out).needs_grad = true;
+    E.field_model = true;
+  }
+  void forward(CudaEngineImpl& E) override {
+    const int64_t n = 3 * E.gv.N;
+    if (!n) return;
+    if (!E.field_dev.p || int64_t(E.field_dev.n) < 3 * E.g.S)
+      throw std::runtime_error("field_input: the external field was not staged (field_prepare)");
+    k_field_input<<<nblocks(n, 256), 256, 0, E.stream>>>(E.gv.N, E.g.system.p + E.gv.n0, E.field_dev.p,
+                                                          E.val(out).data.p);
+  }
+};
+
 }  // namespace
+
+void field_prepare(CudaEngineImpl& E, int64_t S) {
+  std::vector<double> h = E.sysin.field;
+  if (int64_t(h.size()) != 3 * S) h.assign(size_t(3 * std::max<int64_t>(S, 1)), 0.0);  // none given: zero field
+  if (E.field_dev.p && h == E.field_host) return;
+  CK(cudaDeviceSynchronize());  // the previous call (or a replayed graph) may still read the buffer
+  const double* was = E.field_dev.p;
+  E.field_dev.ensure(h.size());
+  CK(cudaMemcpy(E.field_dev.p, h.data(), h.size() * sizeof(double), cudaMemcpyHostToDevice));
+  E.field_host = std::move(h);
+  if (E.field_dev.p != was) ++E.lr_epoch;  // a captured graph holds the old address: capture again
+}
+
+void grad_system_sums(const CudaEngineImpl& E, int id, int64_t S, double* out) {
+  const auto& o = E.grad_out_values;
+  if (std::find(o.begin(), o.end(), id) == o.end())
+    throw std::invalid_argument("grad_system_sums: value " + std::to_string(id) + " is not a gradient output");
+  const DValue& v = E.values.at(size_t(id));
+  const int64_t N = E.g.N, w = v.width();
+  if (!E.outputs_ready || !E.last_grads || !v.needs_grad || !v.grad.p || int64_t(v.grad.n) < N * w)
+    throw std::runtime_error("grad_system_sums: no gradient (the last call ran no backward pass)");
+  if (S != E.g.S) throw std::invalid_argument("grad_system_sums: S differs from the last call's system count");
+  std::fill(out, out + S * w, 0.0);
+  if (!N || !w) return;
+  CK(cudaSetDevice(E.device));
+  CK(cudaStreamSynchronize(E.stream));
+  std::vector<fp> gr(static_cast<size_t>(N * w));
+  std::vector<int32_t> sys(static_cast<size_t>(N));
+  CK(cudaMemcpy(gr.data(), v.grad.p, gr.size() * sizeof(fp), cudaMemcpyDeviceToHost));
+  CK(cudaMemcpy(sys.data(), E.g.system.p, sys.size() * sizeof(int32_t), cudaMemcpyDeviceToHost));
+  std::vector<int64_t> base, stride;
+  node_columns(v.kind == Kind::NodeFeat ? &v.ir : nullptr, w, N, {}, base, stride);
+  for (int64_t j = 0; j < N; ++j) {  // serial in the internal node order: deterministic
+    const int64_t s = sys[size_t(j)];
+    if (s < 0 || s >= S) throw std::runtime_error("grad_system_sums: system index out of range");
+    for (int64_t c = 0; c < w; ++c) out[s * w + c] += double(gr[size_t(base[size_t(c)] + j * stride[size_t(c)])]);
+  }
+}
 
 void launch_act(int64_t n, int fn, fp cst, const fp* x, fp* y, cudaStream_t st) {
   k_act<<<nblocks(n, 256), 256, 0, st>>>(n, fn, cst, x, y);
@@ -1450,6 +1516,7 @@ std::unique_ptr<COp> make_cuda_node_op(const std::string& kind, const Params& p)
   if (kind == "nl_gate") return std::make_unique<CNlGate>(p);
   if (kind == "energy") return std::make_unique<CEnergy>(p);
   if (kind == "node_input") return std::make_unique<CNodeInput>(p);
+  if (kind == "field_input") return std::make_unique<CFieldInput>(p);
   return nullptr;
 }
 

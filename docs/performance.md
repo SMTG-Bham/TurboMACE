@@ -46,11 +46,10 @@ uses block barriers. Radeon (wave32) GPUs are not qualified.
 
 | Hardware | Model | System | TurboMACE | Compared with |
 | --- | --- | --- | --- | --- |
-| A100 80 GB, fp32 | MACE-OMAT-0 medium | SrTiO3, 40,000 atoms | 522k atom-steps/s on a prepared graph, 480k with the GPU neighbour list | 2.3x symmetrix-xl 0.1.2 (ASE, same GPU), 5.7x mace-torch + cuEquivariance 0.13 |
-| A100 80 GB, fp32 | MACE-OMAT-0 medium | SrTiO3, 40,000 atoms in LAMMPS, 1 GPU | 471k atom-steps/s | 2.1x symmetrix-xl 0.1.2, 4.6x mace-million (ML-IAP) |
-| A100 80 GB, fp64 | MACE-OMAT-0 medium | SrTiO3, 40,000 atoms | 240k atom-steps/s with the GPU neighbour list (251k on a prepared graph) | 2.6x symmetrix-xl 0.1.2 (ASE) |
-| A100 40 GB, fp64 | MACE-OMAT-0 medium | SrTiO3, 1080 atoms | 148k atom-steps/s through torch-sim | 2.5x symmetrix-xl 0.1.1 serial |
-| A100 40 GB, fp32 | MACE-OMAT-0 medium | SrTiO3, 1080 atoms | 203k atom-steps/s; 280k batched x8 | 1.9x and 2.6x symmetrix-xl serial |
+| A100 80 GB, fp32 | MACE-OMAT-0 medium | SrTiO3, 40,000 atoms | 548k atom-steps/s on a prepared graph, 508k with the GPU neighbour list | 2.0x Symmetrix-XL 0.2.0 (ASE, same GPU), 6.0x mace-torch + cuEquivariance 0.13 |
+| A100 80 GB, fp32 | MACE-OMAT-0 medium | SrTiO3, 40,000 and 975,560 atoms in LAMMPS, 1 GPU | 507k and 518k atom-steps/s | 1.9x and 2.0x Symmetrix-XL 0.2.0 (same `lmp`), 5.1x and 4.5x mace-million (ML-IAP) |
+| A100 80 GB, fp64 | MACE-OMAT-0 medium | SrTiO3, 40,000 atoms | 265k atom-steps/s with the GPU neighbour list (275k on a prepared graph) | 2.1x Symmetrix-XL 0.2.0 (ASE; its fp64 forces are 4e-5 eV/A from mace-torch fp64) |
+| A100 80 GB, fp32 and fp64 | MACE-OMAT-0 medium | SrTiO3, 1080 atoms | 275k and 191k atom-steps/s with the GPU neighbour list (358k and 216k on a prepared graph) | 2.1x and 2.2x Symmetrix-XL 0.2.0 (ASE), 24x and 14x mace-torch + cuEquivariance 0.13 |
 | One Xeon socket, 16 threads, fp64 and fp32 | MACE-OMAT-0 medium | SrTiO3, 40-10985 atoms | see "CPU engine" below | see "Other codes on the CPU" below |
 | M1 Max, 10 threads, fp64 | MACE-MP-0 medium | 64-1000 atoms (ASE) | 7.3k-12.3k atom-steps/s (fp32: 11.6k-23.1k) | 39-60x mace-torch; 1.03-1.18x symmetrix 0.3.0 (fp32: 0.85-0.93x) |
 | M1 Max GPU (Metal), fp32 | synthetic 128-channel model | diamond, 1728 atoms | 112k atom-steps/s (engine call, cached graph) | |
@@ -58,7 +57,29 @@ uses block barriers. Radeon (wave32) GPUs are not qualified.
 | A100 80 GB, fp64 and fp32 | MACE-MH-1, MACE-OFF23 small | Si 64-512 atoms, water 81-648 atoms | 25k-98k and 57k-368k atom-steps/s | 13-27x mace-torch on the same GPU |
 | A100 80 GB, fp64 and fp32 | MACE-OMOL-0 extra-large | Si 64-512 atoms, water 81-648 atoms | 7.9k-18k atom-steps/s | 3-16x mace-torch on the same GPU |
 
-"Atom-steps/s" is atoms times evaluations per second, counting every atom of a batch. The M1 Max rows come from
+"Atom-steps/s" is atoms times evaluations per second, counting every atom of a batch.
+
+The A100 80 GB rows on SrTiO3 come from
+[`bench/baselines/compete-sx020-a100-2026-12/`](https://github.com/SMTG-Bham/TurboMACE-data-store/blob/main/bench/baselines/compete-sx020-a100-2026-12/README.md)
+(#369). Every code in a row ran in the same job on one A100-SXM4-80GB: TurboMACE main `5630f7a5`, Symmetrix-XL
+0.2.0 built from its `v0.2.0` tag (the PyPI CUDA wheel fails in NVRTC there), mace-torch 0.3.17 with cuEquivariance
+0.13, and mace-million `d07cbda`. Three rounds were run, and each figure is the median.
+
+- **Scopes:** "prepared graph" is the engine call with the neighbour list built once. "GPU neighbour list" is
+  `compute(atoms)` from host arrays, with the list built every call. Symmetrix-XL runs through its ASE calculator,
+  in whichever of its `capacity` and `speed` profiles is faster at that size. mace-torch runs on a prebuilt batch.
+  LAMMPS figures are the loop time of an NVE run on one rank, with TurboMACE's KOKKOS plugin and `pair_symmetrix`
+  loaded into one executable. They come from the set's L1 rerun of 3 December (`L1-fix687/`, main `4e37a1b2` with
+  the #687 fix; every code was rerun in that job).
+- **Fidelity:** TurboMACE, Symmetrix-XL fp32 and mace-torch pass the fidelity gate against mace-torch fp64 (forces
+  to 5e-3 eV/A in fp32 and 1e-6 in fp64). Symmetrix-XL's fp64 forces differ by 4.2-4.5e-5 eV/A, as 0.1.2's did, so
+  its fp64 column is not a like-for-like fp64 comparison.
+- **Ratios at other sizes:** TurboMACE (GPU neighbour list) against the faster Symmetrix-XL profile is 2.6x at 135
+  atoms and 2.0-2.2x from 5,000 to 975,560 atoms in fp32.
+
+The dated comparison with Symmetrix-XL 0.1.2 is `compete-2026-11/`.
+
+The M1 Max rows come from
 `bench/baselines/m1max-2026-11-17/` (two rounds on an otherwise idle machine, 17 November 2026; #354), where
 the versions, threads and accuracy notes are.
 
@@ -172,7 +193,9 @@ A100-PCIE-40GB per node with no NVLink, nodes joined by InfiniBand at 100 Gb/s (
 MACE-OMAT-0 medium in fp32 on SrTiO3, NVT Langevin, 2 fs, 0.5 Å skin; the rate runs from step 10 and includes
 neighbour-list rebuilds. 40 GB GPUs over PCIe are slower than the A100-SXM4-80GB of the other sections (one GPU at
 345k atoms: 753 ms per step here); compare scaling, not absolute rates. Raw records, the job list and the harness:
-`bench/baselines/sulis-dd-2026-11` and `bench/domain/` (read by hand, not by `bench.report`).
+`tests/fixtures/benchmarks/sulis-dd-2026-11/records.jsonl`, `bench/domain/`, and in the
+[TurboMACE-data-store](https://github.com/SMTG-Bham/TurboMACE-data-store) `bench/baselines/sulis-dd-2026-11` (job list,
+notes) and `archive/bench-retired-2026-11/bench/domain/` (job scripts, plots); read by hand, not by `bench.report`.
 
 Each series below runs one engine memory mode at every GPU count, so the points compare like with like: *untiled*
 (nothing recomputed), *tiled-keep* (32,768-row tiles keeping each tile's layer outputs: what the engine chooses by
@@ -234,9 +257,10 @@ from the host-offload jobs, an earlier build):
   GPUs (on 9 GPUs each rank holds 38k atoms with 52% ghosts and the transfer takes ~43 ms at ~4 GB/s), while the
   ideal step falls to 25 ms on 30 GPUs: the halo is 30% of the step there, and 27 and 30 GPUs run at the same speed.
   Weak scaling levels off at 85-92% from 12 GPUs, with 4-9% of the step exposed.
-- **The grid shape shows.** GPU counts whose domain grid cuts an axis in two (12, 18, 24, 30) run slower and leave
-  more halo exposed (345k: 15-17 ms against 11-15 ms) than 15, 21 and 27, although their ranks hold fewer ghosts per
-  atom; a grid-shape comparison is queued.
+- **The grid shape shows.** GPU counts whose automatic grid cuts an axis in two (12, 18, 24, 30) run slower and
+  leave more halo exposed (345k: 15-17 ms against 11-15 ms) than 15, 21 and 27, although their ranks hold fewer
+  ghosts per atom. Other grids of the same counts (`dd.py --grid`, job 2307082, 29 Nov) confirm it for 345k atoms,
+  but not at 1M atoms per GPU, where the automatic grid's thicker domains win on 18 GPUs (table below).
 - **The two 1M series.** Recompute scales better only because its step is ~30% longer; tiled-keep is faster at every
   GPU count (9.6M against 7.8M atom-steps/s on 30 GPUs).
 - **Weak 170k and strong 345k dip at 2 GPUs**, below 3. The overlap runs each rank's owned rows as an interior and a
@@ -257,6 +281,22 @@ from the host-offload jobs, an earlier build):
 :alt: Strong scaling on 3 GPUs and the share of the step lost to the halo exchange, with and without the overlap
 :width: 100%
 ```
+
+**Grid shape** (ms per step, mean of 3 runs at 345k and 2 at 1M per GPU, range under 2.3%; in brackets the halo
+left exposed per step; the automatic grid is the first column):
+
+| System, GPUs | automatic | no axis cut in two | an axis cut in two, 2-D |
+| --- | --- | --- | --- |
+| 344,605 atoms, 12 | 2x2x3: 89.5 (16.1) | **1x3x4: 82.8 (10.1)** | 1x2x6: 89.2 (17.7) |
+| 344,605 atoms, 18 | 2x3x3: 70.9 (16.9) | **1x3x6: 67.2 (14.2)** | 1x2x9: 73.0 (20.3) |
+| 1M per GPU, 12 | 2x2x3: 3,059 (175) | **1x3x4: 3,005 (114)** | 1x2x6: 3,079 (163) |
+| 1M per GPU, 18 | **2x3x3: 3,027 (157)** | 1x3x6: 3,155 (205) | 1x2x9: out of memory |
+
+- At 345k atoms a grid without a two is 7.4% faster on 12 GPUs and 5.2% on 18; at 1M atoms per GPU its flatter
+  domains carry more ghosts and the automatic grid is as fast or faster (1x2x9's ghosts do not fit at all). The best
+  shape follows the halo's share of the step, so these numbers hold for this machine (three PCIe GPUs per node,
+  InfiniBand), not as a rule; the automatic grid (fewest ghosts) stays the default. Energies agree across the grids to
+  2.4e-9 eV per atom.
 
 **Halo overlap** (`TM_HALO_OVERLAP`, on by default for domain runs): each layer's exchange runs beside the work on the
 atoms that have no ghost neighbour.
@@ -295,8 +335,24 @@ atoms that have no ghost neighbour.
   steps (12 GPUs ran 5.98M and failed at 6.75M per GPU, 18 GPUs ran 6.70M).
 - Host offload (conv inputs in pinned host memory for the backward pass; automatic when no tile size fits) adds
   24-26%, and with the counts-only graph (no stored neighbour list; automatic when edges are rebuilt from the cell
-  list) 53% over recompute with stored edges on one GPU. Offload costs 1-2% per step on one node and 2-2.5% across
-  nodes, plus the halo overlap, which it turns off (+7-8% at 6 and 9 GPUs).
+  list) 53% over recompute with stored edges on one GPU. Offload costs 1-2% per step on one node and 1-5% across
+  nodes, plus the halo overlap, which it turns off:
+
+| GPUs (nodes) | 1M per GPU: recompute | + host offload | both with the overlap off | 2.03M atoms: recompute | + host offload |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 3,434 | 3,478 (+1.3%) | | | |
+| 3 | 3,532 | 3,592 (+1.7%) | 3,557 / 3,580 (+0.7%) | | |
+| 6 (2) | 3,653 | 3,913 (+7.1%) | 3,807 / 3,887 (+2.1%) | | |
+| 9 (3) | 3,616 | 3,898 (+7.8%) | 3,773 / 3,868 (+2.5%) | | |
+| 12 (4) | 3,823 | 4,092 (+7.0%) | 3,972 / 4,054 (+2.1%) | 613.5 | 707.7 (+15.3%) |
+| 18 (6) | 3,773 | 3,984 (+5.6%) | 3,912 / 3,960 (+1.2%) | 412.4 | 487.6 (+18.3%) |
+| 24 (8) | 3,832 | 4,144 (+8.2%) | 3,961 / 4,077 (+2.9%) | 321.9 | 371.6 (+15.5%) |
+| 30 (10) | 3,776 | 4,043 (+7.1%) | 3,854 / 4,043 (+4.9%) | 264.3 | 311.8 (+18.0%) |
+
+ms per step; 1-9 GPUs one run each, 12-30 GPUs the mean of 2 (jobs 2307103-6, spread under 2.2%). The cost does not
+grow with the GPUs; the 2.03M strong series pays more as its step shortens. Tiled and offload energies are equal at
+every logged step.
+
 - Untiled runs stop at about 0.4-0.5M atoms per GPU; with more atoms the engine tiles by itself.
 
 The first pass of 15-16 Nov let the engine choose its memory settings per run; its 2.0M-atom strong series looked

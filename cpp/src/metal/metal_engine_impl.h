@@ -352,6 +352,14 @@ struct MetalEngineImpl {
   bool sh_yzx = false;
   std::vector<int> out_values;
   bool outputs_ready = false;  // the last call completed (node_output)
+  // node values whose gradient is read back after a call (add_grad_output, grad_system_sums: MACEField's field input,
+  // #641), and whether the last completed call ran the backward pass that wrote it
+  std::vector<int> grad_out_values;
+  bool grad_ready = false;
+  // the long-range sums of polar and MACELES models over a domain decomposition (#641, set_halo_allreduce): the host
+  // engine's (metal_polar.mm, polar_domain) while a halo is on
+  std::function<void(double*, int64_t)> lr_reduce;
+  bool lr_first = false;
   // engine-owned graph (metal_graph.mm): the cells of the calls on it, and the engine's own search
   std::vector<double> cells64, owned_shifts, owned_shifts_cells;  // owned_shifts: of graph epoch owned_shifts_epoch
   int64_t owned_shifts_epoch = -1;                                 // and cells owned_shifts_cells (host calls)
@@ -683,6 +691,10 @@ void polar_notices(MetalEngineImpl& E);  // fallbacks the polar ops took, into E
 const std::vector<MOp*>& polar_order(MetalEngineImpl& E);  // the ops in execution order (E.ops unless polar)
 void polar_set_system_inputs(MetalEngineImpl& E, int64_t S, const double* cells, const double* pbc,
                              const double* charge, const double* spin, const double* field);
+void polar_host_ensure(MetalEngineImpl& E);  // the host float64 engine (E.polar), created on first use
+const double* polar_field(const MetalEngineImpl& E);  // external field [S,3] of set_system_inputs (null: none)
+bool polar_long_range(const MetalEngineImpl& E);  // a long-range op reads the positions (lr_feat, lr_energy, lr_les)
+void polar_domain(MetalEngineImpl& E, bool halo);  // the host engine's domain context (#641): ghost mask, sums
 // metal_engine.mm
 // owned: no edge arrays, the graph the engine owns for nl_version (stage_owned says whether there is one)
 void stage_graph(MetalEngineImpl& E, int64_t N, int64_t Ne, int64_t S, const int32_t* species,

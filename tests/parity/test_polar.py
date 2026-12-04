@@ -26,7 +26,7 @@ from support.polar_cases import check as _check
 from support.polar_cases import check_multipoles_alone as _check_multipoles_alone
 from support.polar_cases import check_multipoles_batch as _check_multipoles_batch
 from support.devices import skip_unless_cuda, skip_unless_metal
-from support.tolerances import FP32_CONTRACT
+from support.tolerances import FP32_CONTRACT, assert_batch_equal
 
 _SKIP = oracle_skip()
 needs_oracle = pytest.mark.skipif(_SKIP is not None, reason=_SKIP or "")
@@ -320,8 +320,9 @@ def test_compute_and_ase_calculator_read_inputs(cases, device, monkeypatch):
     a.info.update(at.info)
     a.calc = calc
     e1 = a.get_potential_energy()
-    if device == "cpu":
-        assert np.array_equal(a.get_charges(), r["charges"]) and np.array_equal(a.get_dipole_moment(), r["dipole"])
+    if device == "cpu":  # the same bits, on macOS to rounding (#480: the skin list orders the edges differently there)
+        assert_batch_equal(a.get_charges(), r["charges"])
+        assert_batch_equal(a.get_dipole_moment(), r["dipole"])
     else:  # the CUDA skin list and compute() can order the edges differently
         np.testing.assert_allclose(a.get_charges(), r["charges"], rtol=1e-10, atol=1e-10)
         np.testing.assert_allclose(a.get_dipole_moment(), r["dipole"], rtol=1e-10, atol=1e-10)
