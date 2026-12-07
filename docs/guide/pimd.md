@@ -424,10 +424,16 @@ res = pimd(water, model, beads=32, temperature=300, timestep=0.25, steps=20000,
   is −6.5 ± 0.5, −5.0 ± 0.5 and −3.2 ± 0.5 meV/molecule with `omega_max` 3500, 4000 and 4500 (ΔV −4.5, −4.9 and
   −1.9, each ± 1.7); `bench/baselines/pimd-water-schemes-a100-2026-11-29/water-eco-w*`. The 64-bead reference is
   itself about 2.3 meV/molecule low in K_cv against 128 beads, where 16 Eco beads give ΔK_cv −7.4 ± 0.3 and 32 Eco beads
-  −0.7 ± 0.3 (ΔV −0.1 ± 1.2), within 5 meV/molecule where 64 Trotter beads are not. At 250 K the same holds more
-  strongly: against 128 beads, 32 Eco beads give ΔV −1.6 ± 1.6 and ΔK_cv −0.4 ± 0.5 meV/molecule in 213 s, while 32
-  Trotter beads are 16 and 10 off and 64 Trotter beads (395 s) still 7.1 ± 1.3 low in V
-  (`bench/baselines/pimd-water-schemes-a100-2026-11-29/water-250K.*`).
+  −0.7 ± 0.3 (ΔV −0.1 ± 1.2), within 5 meV/molecule where 64 Trotter beads are not. These 300 K errors are the
+  within-walker ones the example reported then. All eight walkers started from one box, and at 250 K the same V
+  errors came out 2–3.8 times smaller than the scatter of the walker means, so the 300 K ΔV values are less
+  resolved than they look; K_cv's errors matched the walker scatter. At 250 K (eight 3 ps walkers, 1 ps
+  discarded), V is not resolved at 5 meV/molecule: a V difference has a walker-scatter error of 2–4 meV/molecule on
+  its own, and several runs still drift in V after the discard. K_cv is resolved: against 256 beads, 32 Eco beads
+  give ΔK_cv −0.9 ± 0.5 meV/molecule and 128 Trotter beads −0.5 ± 0.6, while 64 Trotter beads are 3.2 ± 0.5 low
+  (`bench/baselines/pimd-water-schemes-a100-2026-11-29/water-250K.*`; the 256-bead run and the walker analysis are
+  on [#373](https://github.com/SMTG-Bham/TurboMACE/issues/373)). For new sweeps, take V errors from the walkers
+  (`--assess ... --walker-sem`) and start them from separate boxes (`--independent-boxes`).
 - **The fit:** one per walker temperature, through `x_max = beta hbar omega_max`, in under a second for most `P`
   (`turbomace.pimd.eco.eco_fit`). It is the paper's regularised Newton method, which stops when a step no longer
   helps, when the rms fractional error in `R^2` reaches 1e-7, or after 10 000 steps. Above about `3 x_max`
