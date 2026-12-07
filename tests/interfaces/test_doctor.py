@@ -39,6 +39,17 @@ def test_version_reads_the_provenance_without_importing_the_extension():
     assert build["version"] == prov["version"]
 
 
+def test_every_compiled_file_carries_the_same_provenance():
+    """The extension modules, the LAMMPS library and its ISA variants (#513) all embed the build's provenance: the
+    variants lacked it, so `turbomace doctor` warned on every Linux x86-64 build."""
+    prov = info.provenance()
+    files = [e for e in prov["extensions"] if e["file"].startswith(("_core", "_hip", "libturbomace_lammps"))]
+    assert files
+    assert [e["file"] for e in files if not e.get("build")] == []
+    assert len({json.dumps(e["build"], sort_keys=True) for e in files}) == 1
+    assert not [w for w in prov["warnings"] if "no build provenance" in w]
+
+
 def test_build_provenance_matches_the_loaded_extension():
     from turbomace import _core
 

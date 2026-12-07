@@ -287,8 +287,14 @@ mpirun --mca pml ucx -np 4 lmp -in in.water -var ...     # with "pair_style turb
 
 With OpenMPI, CUDA-aware transfers need the UCX transport (`--mca pml ucx`, or
 `OMPI_MCA_pml=ucx`); its default single-node transport crashes on GPU pointers even when OpenMPI
-reports CUDA support. The gain is a few percent on two GPUs in one node and grows with the number of
-ranks.
+reports CUDA support. conda-forge's OpenMPI (checked with 5.0.11 and UCX 1.22) needs two more things:
+- `cuda-cudart` installed in the same environment. Without it UCX has no CUDA support, copies GPU buffers
+  as host memory, and the run segfaults in the first exchange.
+- `OMPI_MCA_opal_cuda_support=true`. The package's `openmpi-mca-params.conf` turns CUDA support off, so its
+  collectives do not take GPU memory, and a polar model with `gpu_aware yes` (which reduces its long-range
+  sums in GPU memory) crashes in `MPI_Allreduce`.
+
+The gain is a few percent on two GPUs in one node and grows with the number of ranks.
 
 Across nodes, with the exchanges through host memory (BlueBEAR's OpenMPI is not CUDA-aware), two
 A100-SXM4-80GB nodes, one rank and one GPU each, ran SrTiO3 on MACE-OMAT-0 medium in fp32 1.93 times as fast as
@@ -359,6 +365,10 @@ cmake -S lammps -B build/lammps-kk -DLAMMPS_HEADER_DIR=<lammps>/src \
       -DLAMMPS_BUILD_DIR=<lammps cmake build directory> -DKokkos_ARCH=sm_80
 cmake --build build/lammps-kk
 ```
+
+`turbomace/kk` uses the KOKKOS package's precision types (`KK_FLOAT`, `KK_ACC_FLOAT`), so it does not compile
+against stable_22Jul2025; it builds and passes its tests against stable_30Sep2026_update1. The plain style builds
+against either.
 
 and run with the KOKKOS suffix:
 

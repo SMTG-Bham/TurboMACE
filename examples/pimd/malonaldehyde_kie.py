@@ -12,7 +12,9 @@ flux factors' ratio on the dividing surface. One bead gives the classical ratio,
 With MACE-OFF23 small on the CPU (13 nodes x 4 replicas, 4000 steps of 0.25 fs, 300 K): the reactant has
 ``xi = -0.708`` A and O...O = 2.581 A, the relaxed classical barrier at ``xi = 0`` is 199 meV and the centroid
 free-energy barrier of H about 100 meV. ``k_H / k_D`` was 4.79 +- 0.23 at P = 16 (10 min) and 5.64 +- 0.13 at
-P = 32 (21 min), against the classical 1.39, so bead convergence requires larger P.
+P = 32 (21 min), against the classical 1.39. On an A100 (``--device cuda``), seven runs at P = 32 to 256 with 4-16
+replicas gave 5.27-5.72 with no trend in P: k_H / k_D = 5.5 +- 0.15 (mean and spread), converged from P = 32
+(``bench/baselines/pimd-kie-malonaldehyde-a100-2026-11-28/``; P = 256 x 8 replicas took 15 min).
 The errors are bootstraps over only 4 replicas per node. The grid's end at ``xi = -1.2`` A lies
 3.8 kB T above the reactant minimum (2% of its density), where the isotope shift is flat, so the truncation hardly
 changes the ratio.

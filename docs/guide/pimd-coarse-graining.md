@@ -173,9 +173,25 @@ spectroscopically accurate correction may differ. To evaluate another correction
 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 python -m bench.pimd_adiabatic_cost \
   --water-model MACE-OFF23_small.tmace --correction water-correction.tmace --beads 32 \
   --molecules 32 --omega 40000 --dt 0.05 0.25 --timing-steps 8
+# on a GPU (the A100 table below): add --device cuda --precision fp32 --timing-steps 50
 ```
 
-For this CPU water workload the repeated force cost and the observed bias at lower separation
-favour stopping at the issue's cost assessment. Reopening the production integrator would require
+On one A100-PCIE-40GB (ASU Phoenix, 29 November 2026) the same check used `--device cuda` and a stand-in
+correction with the timing fit's architecture and random weights (`16x0e + 16x1o`, two interactions, 4.5 Å;
+timing depends on the architecture only), 50 warm steps, best of three:
+
+| Precision | 32-bead force batch | Corrected NVE step | On the fly, s/ps (0.05 / 0.1 fs) | Corrected MD, s/ps (0.25 fs) | Allowance, s per ps (0.05 / 0.1 fs) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| fp32 | 2.60 ms | 0.99 ms | 52.0 / 26.0 | 3.95 | 48.1 / 22.1 |
+| fp64 | 4.41 ms | 1.12 ms | 88.3 / 44.1 | 4.48 | 83.8 / 39.6 |
+
+Batching the beads narrows the gap from about 100× on one CPU thread to 7–13× (fp32) per ps of spectrum,
+for the forces alone. Corrected MD can then spend 22–48 GPU-seconds per ps of planned production on its
+one-time PIMD data and fitting before the on-the-fly scheme catches up: about 7–16 minutes for a 20 ps
+spectrum. The on-the-fly scheme also samples the modified centroid PMF, not the Te-PIGS one, which moved
+the band by −1,191 cm⁻¹ in the anharmonic model above.
+
+For this water workload (on one CPU thread and on an A100) the repeated force cost and the observed bias
+at lower separation favour stopping at the issue's cost assessment. Reopening the production integrator would require
 a target spectrum length and accuracy at which the measured training cost or force batching
 changes the comparison.

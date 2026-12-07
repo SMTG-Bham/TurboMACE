@@ -950,9 +950,9 @@ def test_lammps_box_created_without_atoms(tmp_path, model_path, variant, ranks):
     atoms = lammps_structure()
     atoms.wrap()
     sub = atoms[:48]
-    L = atoms.cell[0, 0]
-    create = "".join(f"create_atoms {(1, 6, 8).index(int(z)) + 1} single {x!r} {y!r} {w!r} units box\n"
-                     for z, (x, y, w) in zip(sub.numbers, sub.positions))
+    L = float(atoms.cell[0, 0])  # Python floats: NumPy 2's repr of np.float64 is "np.float64(...)"
+    create = "".join(f"create_atoms {(1, 6, 8).index(int(z)) + 1} single {float(x)!r} {float(y)!r} {float(w)!r} "
+                     "units box\n" for z, (x, y, w) in zip(sub.numbers, sub.positions))
     out = run_lammps(tmp_path, ranks, f"""units metal
 atom_style atomic
 boundary p p p

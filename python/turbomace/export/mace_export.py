@@ -114,8 +114,8 @@ def _activation_spec(act_module) -> Dict:
 class Exporter:
     """Translate one mace-torch model into a :class:`~turbomace.program.Program`.
 
-    The model is converted to float64, switched to eval mode and its parameters are frozen (this
-    modifies the model object that is passed in). Use :func:`export_model` for the common case;
+    The model is moved to the CPU, converted to float64, switched to eval mode and its parameters are frozen
+    (this modifies the model object that is passed in). Use :func:`export_model` for the common case;
     call :meth:`export` to run the conversion. The ``emit_*`` methods are the building blocks
     used by :meth:`export` and append ops to ``self.prog``.
 
@@ -182,7 +182,9 @@ class Exporter:
                 raise UnsupportedModelError("MACEField: only field blocks between the interaction layers (one fewer "
                                             "than the layers) are supported")
         self.polar_pair_repulsion = bool(polar_pair_repulsion)
-        self.model = model.double().eval()
+        # #621: a model on a GPU, or split between devices after a GPU checkpoint was loaded with
+        # map_location="cpu" (e3nn's TorchScript modules keep their saved device), is probed on the CPU.
+        self.model = model.to("cpu").double().eval()
         for p in self.model.parameters():
             p.requires_grad_(False)
         self.cls = cls
@@ -1253,8 +1255,8 @@ def export_model(model, head: Optional[str] = None, polar_pair_repulsion: Option
     Parameters
     ----------
     model : torch.nn.Module
-        A ``MACE``, ``ScaleShiftMACE`` or ``PolarMACE`` model. It is converted to float64, set to eval mode
-        and its parameters are frozen in place.
+        A ``MACE``, ``ScaleShiftMACE`` or ``PolarMACE`` model. It is moved to the CPU, converted to float64, set
+        to eval mode and its parameters are frozen in place.
     head : str, optional
         Head to export for a multihead model, as a single-head program. Without ``head`` and ``heads`` every head
         goes into one program (#549), with the head named ``"Default"`` if there is one, otherwise the first, as

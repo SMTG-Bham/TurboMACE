@@ -156,6 +156,50 @@ mace-torch neighbour graph. The absolute energy difference was 2.49e-9 eV/atom a
 force-component difference was 4.47e-7 eV/Å. Reproduce it with the same checkpoint and
 `tests/qualification/test_q1_parity.py::test_spline_on_a_foundation_model`.
 
+On 28 November 2026 the CUDA rows ran on an A100-PCIE-40GB (ASU Phoenix, `ls_dev` at `18d8bd9f`, CUDA 12.6). The
+scans were the same, and the directed edge counts from the CUDA neighbour search matched mace-torch at every
+separation. In the same job, the CPU rows reproduced the table above: spline to the digits shown, exact within
+summation order (up to 7.22e-15 eV/atom and 8.53e-14 eV/Å). The MACE-OFF23 small file used there has another
+SHA-256 (`73fe8a8eeb30`) but gave the same spline and exact errors as `165cce4cfec5` within summation order.
+
+| Trained checkpoint | Radial mode | Energy (eV/atom) | Force component (eV/Å) |
+| --- | --- | ---: | ---: |
+| MACE-MP-0 small (`2ddb079cee0e`) | CUDA exact | 7.55e-15 | 7.11e-14 |
+| MACE-MP-0 small | CUDA spline | 1.02e-9 | 3.63e-7 |
+| MACE-OFF23 small (`73fe8a8eeb30`) | CUDA exact | 2.27e-13 | 2.66e-14 |
+| MACE-OFF23 small | CUDA spline | 2.02e-10 | 8.45e-7 |
+| MACE-MP-0 medium (`01bfe2210013`) | CUDA exact | 3.66e-15 | 7.11e-14 |
+| MACE-MP-0 medium | CUDA spline | 9.30e-10 | 3.65e-7 |
+| MACE-MP-0 medium | CPU exact | 5.88e-15 | 9.24e-14 |
+| MACE-MP-0 medium | CPU spline | 9.30e-10 | 3.65e-7 |
+| MACE-OMAT-0 medium (`d4b14be9afa2`) | CUDA exact | 3.11e-15 | 5.46e-14 |
+| MACE-OMAT-0 medium | CUDA spline | 4.75e-10 | 8.47e-7 |
+| MACE-OMAT-0 medium | CPU exact | 3.55e-15 | 5.68e-14 |
+| MACE-OMAT-0 medium | CPU spline | 4.75e-10 | 8.49e-7 |
+| MACE-MPA-0 medium (`75428afe3a1d`) | CUDA exact | 3.77e-15 | 7.82e-14 |
+| MACE-MPA-0 medium | CUDA spline | 8.55e-11 | 3.02e-7 |
+| MACE-MPA-0 medium | CPU exact | 3.00e-15 | 6.39e-14 |
+| MACE-MPA-0 medium | CPU spline | 8.55e-11 | 3.02e-7 |
+| MACE-MH-1, each of its six heads (`a522eb7f59c7`) | CUDA exact | 9.09e-13 | 8.53e-14 |
+| MACE-MH-1, each of its six heads | CUDA spline | 3.67e-10 | 6.76e-7 |
+| MACE-MH-1, each of its six heads | CPU exact | 9.09e-13 | 8.53e-14 |
+| MACE-MH-1, each of its six heads | CPU spline | 3.67e-10 | 6.77e-7 |
+
+MACE-MH-1 (NonLinear interaction blocks) was run once per head with `TM_QUAL_HEAD`. The rows give the largest
+differences over the six heads (`matpes_r2scan`, `mp_pbe_refit_add`, `spice_wB97M`, `oc20_usemppbe`, `omol`,
+`omat_pbe`).
+
+`test_cuda_on_a_foundation_model` evaluates the 64-atom cell of the CPU spline test on CUDA. Carbon replaces
+silicon for MACE-OFF23, which has no silicon. The test compares fp64 spline with mace-torch at the CPU test's
+tolerance, and with the CPU engine on the same double table. It also compares fp32 with mace-torch. Results on
+the A100 for MP-0 small, OFF23 small, MP-0 medium, OMAT-0 medium, MPA-0 medium and each of MACE-MH-1's six
+heads:
+
+- fp64 spline against mace-torch: up to 2.49e-9 eV/atom and 7.85e-7 eV/Å.
+- fp64 against the CPU engine: at most 6.3e-13 relative.
+- fp32 against mace-torch: up to 2.79e-7 eV/atom (OFF23's carbon energies are about 1000 eV/atom), 1.94e-6 eV/Å
+  and 7.93e-8 eV/Å³.
+
 Three trained multihead and embedding checkpoints pass the foundation tests of this set (the 64-atom cell and both
 cutoff scans) on the CPU, CUDA and Metal (#486): MACE-MH-1 (each of its six heads, `a522eb7f59c7`), MACE-OMOL-0
 extra-large (`9b64b4fd5153`) and MACE-OFF23 small (`165cce4cfec5`). Both MH-1 and OMOL-0 are built from NonLinear

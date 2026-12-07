@@ -44,6 +44,9 @@ def build_parser():
     p.add_argument("--spline-budget", type=float, default=None)
     p.add_argument("--case", help="only run settings whose label contains this text")
     p.add_argument("--max-steps", type=int, help="cap each selected run for a short diagnostic")
+    p.add_argument("--long", action="store_true",
+                   help="run the long equilibrated settings instead (Bussi tau 100 fs and Langevin, 20 ps on the set "
+                        "and on its 2x2x2 cells; the second half of each is the sample)")
     p.add_argument("--output", help="write per-setting distributions, timings and effective sample counts to JSON")
     return p
 
@@ -64,8 +67,15 @@ def energy_statistics(logs, dofs, temperature, wall):
     effective = {name: sum(len(log) / statistical_inefficiency(log[field]) for log in regular) if enough else None
                  for name, field in (("potential", "energy"), ("kinetic", "kinetic"))}
     rates = {name: None if count is None else count / wall for name, count in effective.items()}
+    # Occupancy relative to uniform, and its expected 1-sigma scatter for a canonical ensemble given the effective
+    # kinetic samples: sqrt((1 - p) / (p n_eff)) with p = 0.1. Approximate, since the decile indicators decorrelate
+    # at about the rate of the kinetic energy itself.
+    relative = (counts / counts.mean()).tolist() if counts.sum() else None
+    n_eff = effective["kinetic"]
+    scatter = float(np.sqrt(0.9 / (0.1 * n_eff))) if n_eff else None
     return dict(frames=len(percentiles), regular_frames=sum(map(len, regular)), log_interval=LOG_INTERVAL,
-                kinetic_decile_counts=counts.tolist(), effective_samples=effective, effective_samples_per_s=rates)
+                kinetic_decile_counts=counts.tolist(), kinetic_decile_relative=relative,
+                kinetic_decile_expected_scatter=scatter, effective_samples=effective, effective_samples_per_s=rates)
 
 
 def analyse(label, structures, res, steps, T0, fix_com, wall):
@@ -106,7 +116,10 @@ def analyse(label, structures, res, steps, T0, fix_com, wall):
           f" ({t_struct.mean() / T0 - 1:+.3f})  T_pooled {pooled:6.1f} ({pooled / T0 - 1:+.3f})"
           f"  com_K/K max {max(com_frac):.1e}  |sum F| max {max(fnet):.1e}", flush=True)
     print(f"{'':34s} by composition: {grp}", flush=True)
-    print(f"{'':34s} kinetic deciles {stats['kinetic_decile_counts']}, "
+    rel, scatter = stats["kinetic_decile_relative"], stats["kinetic_decile_expected_scatter"]
+    span = "" if rel is None else f" (x mean: {min(rel):.3f}-{max(rel):.3f}"
+    span += "" if rel is None else ")" if scatter is None else f", canonical scatter ~{scatter:.3f})"
+    print(f"{'':34s} kinetic deciles {stats['kinetic_decile_counts']}{span}, "
           f"effective samples/s {stats['effective_samples_per_s']}", flush=True)
     return dict(setting=label, steps=steps, wall_s=wall, retained_from_step=half, fix_com=fix_com,
                 structures=len(res), failed=len(res)-len(logs), mean_temperature_K=float(t_struct.mean()),
@@ -142,6 +155,13 @@ def main(argv=None):
         ("bussi 2x2x2 tau100 dt1 1ps", big, b100, 1.0, 1000, {}),
         ("langevin 2x2x2 g0.01 dt1 1ps", big, lang, 1.0, 1000, {}),
     ]
+    if args.long:  # #489: equilibrated runs, the first half discarded as in every setting
+        runs = [
+            ("bussi tau100 dt1 20ps", structures, b100, 1.0, 20000, {}),
+            ("langevin g0.01 dt1 20ps", structures, lang, 1.0, 20000, {}),
+            ("bussi 2x2x2 tau100 dt1 20ps", big, b100, 1.0, 20000, {}),
+            ("langevin 2x2x2 g0.01 dt1 20ps", big, lang, 1.0, 20000, {}),
+        ]
     if args.case is not None:
         runs = [case for case in runs if args.case in case[0]]
     if not runs or (args.max_steps is not None and args.max_steps < 2):

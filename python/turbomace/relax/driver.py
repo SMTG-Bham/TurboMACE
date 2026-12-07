@@ -884,6 +884,8 @@ class _BatchedRelaxRun:
         self.bfgs = any(tag == "dense" for tag in opt.tags.values())
         r_list = self.tm.r_max + self.skin
         evaluator = make_evaluator(self.tm, self.structures, r_list, self.stats)
+        if not self.relax_cell:  # the dispersion reads the fixed cell from the host once per graph (#479)
+            evaluator.host_fixed_cell = True
         batch: Optional[_Batch] = None
         warm = None  # the batch whose optimiser has taken its first step (_release_for_optimizer)
         model = _StepModel(_STEP_OVERHEAD[self.kind])  # step time a + b n

@@ -283,6 +283,40 @@ def test_spline_on_a_foundation_model(qual, foundation_checkpoint):
 
 
 @pytest.mark.slow
+@pytest.mark.cuda
+@requires_cuda
+def test_cuda_on_a_foundation_model(qual, foundation_checkpoint):
+    """A real checkpoint on CUDA (#486): the fp64 spline against mace-torch at the CPU test's tolerance and against
+    the CPU engine on the same double table (relative 1e-9, as the synthetic variants), fp32 at the fp32 contract."""
+    from ase.build import bulk
+    from turbomace.embedding import features_from_atoms
+
+    model, program, head, z, name = foundation_checkpoint
+    at = bulk("Si", "diamond", a=5.43, cubic=True) * (2, 2, 2)
+    at.numbers[:] = z
+    at.rattle(0.05, seed=0)
+    o = mace_oracle(model, [at], head=head, features=features_from_atoms(program, [at]))
+    gpu = load(program, device="cuda", radial="spline", spline_tol=1e-7)
+    cpu = load(program, radial="spline", spline_tol=1e-7)
+    with gpu_spline_table():  # the CPU reads the GPU's double table, not its packed fp64 table (#294)
+        a = engine_on_oracle_graph(cpu, o)
+    b = engine_on_oracle_graph(gpu, o)
+    assert_spline_tables_used(cpu)
+    assert_spline_tables_used(gpu)
+    n = len(at)
+    qual.check(name, "cuda fp64 spline energy", abs(o["energy"][0] - b["energy"][0]) / n, 1e-8, "eV/atom")
+    qual.check(name, "cuda fp64 spline forces", np.abs(o["forces"] - b["forces"]).max(), 2e-6, "eV/A")
+    for k in ("energy", "forces", "stress"):
+        rel = np.abs(a[k] - b[k]).max() / max(1.0, np.abs(a[k]).max())
+        qual.check(name, f"cuda fp64 vs cpu {k} (relative)", rel, 1e-9)
+    f32 = load(program, device="cuda", precision="fp32", spline_tol=1e-7)
+    (de, df, ds), scale = _errors(o, engine_on_oracle_graph(f32, o))
+    qual.check(name, "cuda fp32 energy", de, 2e-5 * scale[0], "eV/atom")
+    qual.check(name, "cuda fp32 forces", df, 2e-4 * scale[1], "eV/A")
+    qual.check(name, "cuda fp32 stress", ds, 2e-5 * scale[2], "eV/A^3")
+
+
+@pytest.mark.slow
 @pytest.mark.metal
 @requires_metal
 def test_metal_on_a_foundation_model(qual, foundation_checkpoint):

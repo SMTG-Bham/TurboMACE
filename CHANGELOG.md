@@ -2,6 +2,97 @@
 
 Unreleased updates:
 
+- MD with a dispersion correction no longer copies the periodic flags, nor a fixed cell, from the GPU at every force
+  call (#479). `_DispersionState.prepare` read both with `.cpu()`, two host syncs per MD step on CUDA, on top of the
+  dispersion context's own movement check: 3.2 extra `cudaStreamSynchronize` per step with D3 (torch.profiler, NaCl
+  512 and 8000 atoms, MACE-MP-0 medium fp32). The batched evaluator now takes host copies once per neighbour list (at
+  the evaluation after its rebuild, which synchronises anyway) and passes them on: the flags as `pbc`, a fixed cell as
+  the new keyword `host_cells` of `compute_torch`, which the dispersion contexts (and the inputs of a polar model)
+  read instead of `cells`. A moving cell (NPT, a cell filter) is still copied per call; for relaxation see the next
+  entry. Trajectories are bit-identical (D3 without ATM, fp64 and fp32, NVT, a two-structure batch and NPT; the CUDA
+  ATM term itself is not bit-reproducible between calls, ≤ 3e-17 eV/Å). The movement check remains (#479). Measured on
+  an idle A100 (D3, NVT, interleaved): syncs per step 3.63 -> 1.65 at 512 atoms, where the step is 5.6% faster (1.656
+  -> 1.562 ms), and 3.90 -> 1.98 at 8000 atoms, where it is unchanged (GPU-bound, +0.3%). New test:
+  `test_md_hands_dispersion_host_cells_and_pbc`.
+- A relaxation without a cell filter (`NoCell`) with a dispersion correction now hands the dispersion the same
+  once-per-list host copy of the cell (#479). The relax driver marks its evaluator `host_fixed_cell` when the cell
+  cannot move; a refill or compaction drops the list (`b.nl = None`), so the copy is retaken whenever the batch's
+  systems change. One host sync fewer per step: 3.95 -> 2.97 `cudaStreamSynchronize` per LBFGS step at 512 atoms and
+  3.65 -> 2.69 at 8000 (NaCl rattled 0.15 Å, MACE-MP-0 medium fp32, D3, A100). Results are bit-identical (steps,
+  positions, cells, energies; D3 without ATM, through a partial refill). Time per step is unchanged within the spread
+  of these short relaxations (37 and 78 steps; medians -3.3% and -1.2%, interleaved, 12 runs per arm). New test:
+  `test_relax_hands_dispersion_a_fixed_cell_once_per_list`.
+- `examples/pimd/eco_water.py --piglet-xml` takes several PIGLET fits (#135). They share the reference and the
+  Trotter, Eco and Suzuki–Chin runs, fits at one bead count share the noise seed, and each PIGLET run is keyed by
+  its fit's SHA-256 (checkpoints in `piglet-<P>-<sha[:12]>`). The fit is no longer a setting of the sweep, so a
+  sweep saved with one fit (`piglet_sha256`) resumes with more. `--assess` names the fit of each PIGLET row.
+  New test: `test_sweep_runs_several_piglet_fits_against_one_reference`.
+- Linux wheels build in the manylinux_2_28 image (#482). Its `openblas-devel` (AlmaLinux 8) installs `cblas.h` in
+  `include/openblas/`, which FindBLAS does not report, so every CPython stopped at
+  `blas.cpp: fatal error: cblas.h: No such file or directory`. CMake now looks there when the compiler cannot find
+  the header on its own, and fails at configure with a message naming the missing headers otherwise. Builds whose
+  compiler already finds `cblas.h` (the Conda environments, for one) and macOS (Accelerate) are unchanged.
+  `[tool.cibuildwheel.linux]` now names that image (`manylinux-x86_64-image`), so the cibuildwheel v2.22 of
+  `wheels.yml`, whose default is manylinux2014, builds in it as well.
+- `turbomace doctor` no longer warns "no build provenance in libturbomace_lammps_v3.so, libturbomace_lammps_v4.so"
+  on Linux x86-64 builds (#482): the LAMMPS library's ISA variants (#513) now embed the build provenance (#556) as
+  the library and the extension modules do.
+- `bench/diagnose_md_thermostat.py --long` runs the equilibrated settings of #489 in place of the short ones:
+  Bussi (τ = 100 fs) and Langevin (γ = 0.01/fs) for 20 ps on the strained set and on its 2×2×2 cells, the first
+  half discarded. (The 2×2×2 runs were 10 ps at first; Bussi takes about 10 ps to equilibrate there, so those runs
+  read wider than canonical.) Every row now also reports the kinetic-energy decile occupancy relative to uniform
+  (`kinetic_decile_relative`) and its expected canonical 1σ scatter, √(0.9 / (0.1 n_eff)) from the effective kinetic
+  samples (`kinetic_decile_expected_scatter`). New test: `test_thermostat_long_settings_replace_the_short_ones`.
+- `examples/pimd/eco_water.py` saves each run's walker means (`potential_walker_means`, `kinetic_cv_walker_means`) and
+  their scatter (`<energy>_walker_sem`, and `<energy>_minus_reference_walker`). `--assess ... --walker-sem` applies the
+  tolerance with those errors. At 250 K the reported within-walker V errors were 2-3.8x smaller than the walker
+  scatter, because all eight walkers start from one box (#373). New options: `--independent-boxes` prepares a box per
+  walker (box seed 100 x seed base + walker), `--seed-base` replaces the fixed base 11 of every case's seed, and
+  `--discard-ps` sets the equilibration discarded from each walker. They are stored in the settings only when set, so
+  older sweeps still resume and the defaults reproduce the archived runs' seeds. New test:
+  `test_sweep_walker_scatter_seed_base_and_independent_boxes`.
+- MACE-OMOL-0 extra large (1024 channels) runs in fp64 on CUDA. Every fp64 call that asked for forces raised
+  `NVRTC receiver kernel launch failed: CUDA_ERROR_LAUNCH_OUT_OF_RESOURCES (C 1024, 2 channels per thread, 512
+  threads per block, kernel max 256)`: its receiver kernels need 164-226 registers per thread, so even the two
+  channels per thread of the MACE-POLAR-1 fallback leave 512 threads per block, more than a block's 64K registers.
+  A layer whose receiver kernels still do not fit with two channels per thread, and whose C is a multiple of 128, is
+  now compiled once more with four (256 threads). Layers that fit are compiled as before, so every other model runs
+  the same kernels and gives the same bits. New test: `test_fp64_receiver_falls_back_to_four_channels`
+  (`test_cuda_conv_recv_wide.py`, synthetic 1024-channel model, spline and exact radial, against the CPU engine)
+  (slow). The OMOL-0 XL qualification (`TM_QUAL_CHECKPOINT`, bond scans and the 64-atom foundation cell) now passes
+  on an A100: CUDA fp64 within 3.7e-11 eV/atom and 1.4e-7 eV/A of mace-torch and within 6.6e-11 (relative) of the CPU
+  engine in forces; CUDA fp32 within 7.7e-8 eV/atom and 4.4e-6 eV/A. compute-sanitizer racecheck (0 hazards) and
+  memcheck (0 errors) on the four-channel receiver (synthetic 1024 channels, fp64); the non-slow `test_cuda.py` and
+  conv tests and the `TM_JIT=0 TM_GRAPH=0` q1 parity selectors pass; the 3% gate was not run (#486).
+- The generic CUDA kernels (`TM_JIT=0`, and the fallback when NVRTC fails) run 1024-channel models. The generic receiver
+  `k_conv_bwd_recv` gave every channel a thread, so a 1024-channel layer asked for 1024 threads per block with
+  per-thread shared-memory columns, and no such block fits an SM (`too many resources requested for launch`, fp64 and
+  fp32). The block is now halved until it fits (occupancy query at load), and each thread loops over channels
+  u, u + B, ...; where the block covers every channel the loop runs once with the same arithmetic, so other models give
+  the same bits (16-, 64- and 512-channel synthetic models, fp64/fp32, spline/exact, all outputs bit-identical to the
+  previous build). The slow `test_fp64_receiver_falls_back_to_four_channels` now also runs the 1024-channel model with
+  `TM_JIT=0 TM_GRAPH=0` against the CPU engine (#486).
+- `pair_style turbomace/kk` runs in a CUDA KOKKOS LAMMPS built with the same CUDA toolkit and architecture as
+  TurboMACE. Before, every engine call there failed with "CUDA error: invalid device ordinal". CUB keeps its device
+  count in a function-local static whose guard variable is a GNU unique symbol. That guard was merged with the one of
+  the CUB copy Kokkos links into `lmp`, so ours was marked initialised while our count stayed 0. The CUDA engine and
+  the CUDA dispersion now compile CUB into a private namespace (`CUB_WRAPPED_NAMESPACE=turbomace_cub`). Only symbol
+  names change. Found on ASU Phoenix with LAMMPS stable_30Sep2026_update1 (Kokkos 5.2.1) and CUDA 12.6 on both
+  sides, where all 14 KOKKOS cases of `tests/interfaces/test_lammps.py` failed; the same plugin source does not
+  compile against stable_22Jul2025 (#483).
+- On CUDA, a `compute()` call above 2^18 atoms stages the species and system columns with the other inputs, as
+  smaller calls already did. Made after the neighbour search, they were carved out of the search's freed blocks,
+  and torch kept those segments through the cache release before the engine call. At 2.1 million atoms, every call
+  after the first ran with 18 MiB more held by torch (in proportion about 0.2 GiB at the 25 million-atom
+  capacity limit, not measured).
+  `test_repeated_large_compute_keeps_torch_cache_flat` (#115) failed when run on its own on an A100-40GB. Results
+  are bit-identical (#483).
+- `turbomace-export` and `export_model_file` export a mace-torch model that was saved on a GPU. e3nn's generated
+  TorchScript modules ignore `torch.load`'s `map_location`. Such a file used to load split between the CPU and
+  the GPU and fail with a device mismatch, or not load at all without a GPU. They are now loaded on the CPU,
+  and `export_model` moves a model it is given to the CPU. The export is byte-identical to that of the same
+  model saved on the CPU (#621).
+
 - MACEField models with `l >= 2` hidden features (#641 part 2b): a new `field_tp` op on the CPU engine (fp64, fp32)
   and the CUDA engine (fp64, fp32), and in the reference executor. It handles both parities and any multiplicities.
   - **How it works.** The exporter probes each field block. For each pair of hidden blocks that the field couples,
@@ -328,6 +419,18 @@ Unreleased updates:
   (#478). Two-step model with the local electron energy: 9 -> 6 waits per energy call and 16 -> 12 with forces,
   4-13% less time per call at 8-512 atoms on an M1 Max (synthetic model); `TM_METAL_POLAR_GROUP=0` keeps the
   program order.
+- Qualification runs on an ASU Phoenix A100 (28 November), recorded in the guides and `bench/baselines/`:
+  - Cutoff scans on CUDA, exact and spline fp64, for MACE-MP-0 small and medium, MACE-OFF23 small, MACE-OMAT-0
+    medium and each head of MACE-MH-1. The largest differences equal the CPU rows' (#488).
+  - `test_cuda_on_a_foundation_model` checks a real checkpoint on CUDA against mace-torch and the CPU engine, in fp64
+    spline and fp32. It passes for the same checkpoints (#486).
+  - The Si / MP-0 small phonon displacement sweep on CUDA. fp32 spline follows the CPU and Metal fp32 floor, and fp64
+    spline stays at the spline floor (#487).
+  - The full thermostat diagnostic with MACE-OMAT-0 medium. Bussi and Langevin fill the canonical kinetic-energy
+    deciles to within 3% in 4 ps runs, while Bussi with τ = 100 fs is still hot after 1 ps from strained starts
+    (#489).
+  - The malonaldehyde H/D kinetic isotope effect (`examples/pimd/malonaldehyde_kie.py`) converged in beads on the
+    A100: seven runs at P = 32 to 256 give k_H / k_D = 5.5 +- 0.15 with no trend in P (#536).
 - Qualification runs on ASU Phoenix A100s (27 November), recorded in the guides and `bench/baselines/`:
   - Six-bead PIGLET in liquid water matches 64-bead PILE in the potential but is 2% low in K_cv. The single-bead
     GLE quantum thermostat is 18% low in K (#135).

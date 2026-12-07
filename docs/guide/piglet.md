@@ -102,6 +102,9 @@ python examples/pimd/eco_water.py --piglet-xml water-6beads.xml --temperature 30
   --beads 6 --reference 64 --suzuki-chin --timestep 0.1 --out water-comparison.json
 ```
 
+Several fits can be given at once (`--piglet-xml 6t.xml 6k.xml 8k.xml`, with their bead counts in
+`--beads`): they share the reference and the Trotter, Eco and Suzuki–Chin runs, and fits at one bead count
+share the noise seed. A saved sweep resumes with more fits; each PIGLET run is keyed by the fit's SHA-256.
 The benchmark checks the bead count and physical temperature against the fit's
 mode count and thermal centroid covariance. It also checks the ensemble
 temperature if the XML declares one in kelvin. The PIGLET result includes the
@@ -124,6 +127,24 @@ The 64-bead reference took 40.2 ms/step. PIGLET recovers the potential within it
 centroid-virial kinetic energy, against 73% for six-bead Trotter, at an eighth of the reference's cost per step.
 The remaining kinetic-energy deficit of 7.7 meV per molecule is resolved, so six beads do not meet a 1% kinetic-energy target for
 this model. The report is archived in `bench/baselines/pimd-water-schemes-a100-2026-11-27/water-piglet-300K.json`.
+
+The GLE4MD library also has 300 K fits for 8 and 12 beads (`pigle-8_20_8_t`, `pigle-12_20_8_t`, same centroid
+matrix), built with the same command (`--beads 8` or `12`). In the same setup, each against its own 64-bead
+reference (29 November, `bench/baselines/pimd-water-schemes-a100-2026-11-29/water-piglet-{8,12}-300K.*`):
+
+| PIGLET beads | ΔV | ΔK_cv | O–H / H–H RDF error | ms/step |
+| ---: | ---: | ---: | ---: | ---: |
+| 6 (above) | −2.2 ± 1.5 | −7.7 ± 0.7 | 0.018 / 0.017 | 5.3 |
+| 8 | −0.9 ± 1.5 | −6.1 ± 0.7 | 0.025 / 0.023 | 6.1 |
+| 12 | +5.3 ± 1.6 | −2.0 ± 0.5 | 0.045 / 0.024 | 8.2 |
+
+More beads shrink the kinetic-energy deficit, but neither fit meets the criterion that both energies agree within
+two combined errors: 8 beads miss in K_cv, and 12 beads miss in both (the potential now lies above the reference).
+The 64-bead reference is itself low by about 2.3 meV/molecule in K_cv and 2.7 in V against 128 beads (measured at
+0.25 fs, see the {doc}`Suzuki–Chin comparison <suzuki-chin>`), so against a converged reference the K_cv deficit
+is roughly 10, 8 and 4 meV/molecule at 6, 8 and 12 beads (an estimate, since the timesteps differ). PIGLET
+reaches 97-99% of K_cv at 6-12 beads. The two 64-bead references at 0.1 fs here (K_cv 369.15 ± 0.32) and on
+27 November (369.02 ± 0.35) used the same seed and settings but are not bit-identical; they agree within errors.
 
 For a prepared periodic structure, including ice, pass `--structure ice.traj`. The sweep assigns each
 hydrogen to its nearest oxygen in the periodic cell and excludes intramolecular RDF pairs. In a skewed

@@ -59,6 +59,8 @@ if(TM_WITH_CUDA)
   set_target_properties(turbomace_dispersion PROPERTIES CUDA_STANDARD 17 CUDA_STANDARD_REQUIRED ON
     CUDA_RUNTIME_LIBRARY Shared CUDA_SEPARABLE_COMPILATION OFF POSITION_INDEPENDENT_CODE ON)
   target_link_libraries(turbomace_dispersion PUBLIC CUDA::cudart turbomace_dispersion_host)
+  # CUB in a private namespace, as the engine's turbomace_cuda (#483; alias in src/cuda/cub_primitives.cu)
+  target_compile_definitions(turbomace_dispersion PRIVATE CUB_WRAPPED_NAMESPACE=turbomace_cub)
   target_compile_options(turbomace_dispersion PRIVATE
     $<$<COMPILE_LANGUAGE:CXX>:-O3 -fno-fast-math>
     $<$<COMPILE_LANGUAGE:CUDA>:-O3 -lineinfo --prec-div=true --prec-sqrt=true --ftz=false --fmad=true -Xcompiler=-fno-fast-math>)

@@ -8,8 +8,10 @@ between liquid and vapour is the ratio of their mean site substitution partition
 
 Earlier per-site free-energy averages (11 November 2026, A100, MACE-OFF23 small fp64, P = 32, 32 molecules; liquid 8 x 3 ps, gas 64 x 3 ps):
 liquid -0.09198 +- 0.00013 eV, gas -0.08955 +- 0.00022 eV per site, Delta Delta F = -2.43 +- 0.25 meV, so
-``1000 ln alpha = 95 +- 10`` against 76: the sign and magnitude of experiment. Convergence in P and box size was not
-checked.
+``1000 ln alpha = 95 +- 10`` against 76: the sign and magnitude of experiment. On 29 November (A100, ``--method both``,
+same defaults) P = 32 gave 98 +- 11 and P = 64 86 +- 10: no resolved P dependence (-12 +- 15, as large as the gap to
+experiment), and P = 64 within one error of experiment (``bench/baselines/pimd-water-fractionation-a100-2026-11-29/``). The TD estimator's weights collapse here
+(a few effective frames), so use the default scaled-coordinate one. Box size was not checked.
 
     python examples/pimd/water_fractionation.py                     # about 20 min on an A100 (fp64)
     python examples/pimd/water_fractionation.py --method both      # paired TD and SC on the same sampled paths

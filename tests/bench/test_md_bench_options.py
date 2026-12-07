@@ -28,6 +28,9 @@ def test_ensemble_diagnostic_uses_each_cases_kinetic_dof(fix_com):
     run = SimpleNamespace(atoms=atoms, failed=False, log=log)
     report = analyse("analytic fixture", [atoms], [run], 195, temperature, fix_com, wall=4.)
     assert report["kinetic_decile_counts"] == [2]*10
+    assert report["kinetic_decile_relative"] == [1.]*10
+    n_eff = report["effective_samples"]["kinetic"]
+    assert report["kinetic_decile_expected_scatter"] == pytest.approx(np.sqrt(0.9 / (0.1 * n_eff)))
     assert report["pooled_temperature_K"] == pytest.approx(log.temperature.mean())
     assert report["effective_samples_per_s"]["potential"] == 5.
     assert 0 < report["effective_samples_per_s"]["kinetic"] < 5.
@@ -51,6 +54,24 @@ def test_thermostat_ess_uses_regular_second_half_frames(steps, retained, regular
     assert row["frames"] == retained and row["regular_frames"] == regular
     assert row["effective_samples_per_s"] == dict(kinetic=rate, potential=rate)
     assert row["effective_samples"]["kinetic"] == (None if rate is None else regular)
+    assert (row["kinetic_decile_expected_scatter"] is None) == (rate is None)
+
+
+def test_thermostat_long_settings_replace_the_short_ones(tmp_path):
+    import json
+    from bench.diagnose_md_thermostat import main
+
+    out = tmp_path / "long.json"
+    main(["--long", "--device", "cpu", "--count", "3", "--max-steps", "10", "--case", "dt1 20ps",
+          "--output", str(out)])
+    runs = json.loads(out.read_text())["runs"]
+    assert [r["setting"] for r in runs] == ["bussi tau100 dt1 20ps (capped at 10 steps)",
+                                            "langevin g0.01 dt1 20ps (capped at 10 steps)",
+                                            "bussi 2x2x2 tau100 dt1 20ps (capped at 10 steps)",
+                                            "langevin 2x2x2 g0.01 dt1 20ps (capped at 10 steps)"]
+    for r in runs:
+        assert sum(r["kinetic_decile_counts"]) == r["frames"]
+        assert len(r["kinetic_decile_relative"]) == 10
 
 
 @pytest.mark.parametrize("name,integrator,extra", [

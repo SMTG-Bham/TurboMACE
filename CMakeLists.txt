@@ -56,6 +56,19 @@ if(APPLE)
 else()
   set(BLA_VENDOR_SAVE ${BLA_VENDOR})
   find_package(BLAS REQUIRED)
+  # FindBLAS gives libraries, not headers. Conda puts cblas.h on the default include path, but EL8's
+  # openblas-devel (the manylinux_2_28 image that cibuildwheel builds the Linux wheels in, #482) puts it in
+  # include/openblas/. Look there only when the compiler cannot find it, so other builds are unchanged.
+  include(CheckIncludeFileCXX)
+  check_include_file_cxx(cblas.h TM_HAVE_CBLAS_H)
+  if(NOT TM_HAVE_CBLAS_H)
+    find_path(TM_CBLAS_INCLUDE_DIR cblas.h PATH_SUFFIXES openblas)
+    if(NOT TM_CBLAS_INCLUDE_DIR)
+      message(FATAL_ERROR "cblas.h not found: install the BLAS development headers (e.g. openblas-devel)")
+    endif()
+    message(STATUS "turbomace: cblas.h from ${TM_CBLAS_INCLUDE_DIR}")
+    set_property(TARGET BLAS::BLAS APPEND PROPERTY INTERFACE_INCLUDE_DIRECTORIES ${TM_CBLAS_INCLUDE_DIR})
+  endif()
   target_link_libraries(_core PRIVATE BLAS::BLAS)
   target_link_libraries(_core PRIVATE ${CMAKE_DL_LIBS})  # blas.cpp: dladdr/dlsym find the BLAS at run time (#314)
 endif()
@@ -178,6 +191,11 @@ if(TM_WITH_CUDA)
                         POSITION_INDEPENDENT_CODE ON CUDA_SEPARABLE_COMPILATION OFF)
   target_include_directories(turbomace_cuda PRIVATE cpp/include "${CMAKE_CURRENT_BINARY_DIR}/generated")
   target_compile_options(turbomace_cuda PRIVATE -O3 --expt-relaxed-constexpr -lineinfo)
+  # CUB in a private namespace (#483): CUB's cached device count is a function-local static whose guard variable is a
+  # GNU unique symbol, shared with any other CUB of the same CCCL version and architectures in the process (a CUDA
+  # KOKKOS LAMMPS loading libturbomace_lammps.so). The other copy's guard marked ours initialised, so every CUB call
+  # saw zero devices ("invalid device ordinal"). cuda_engine_impl.cuh aliases `cub` to the wrapped namespace.
+  target_compile_definitions(turbomace_cuda PRIVATE CUB_WRAPPED_NAMESPACE=turbomace_cub)
   # libnvrtc is loaded at run time (cuda_nvrtc.hpp, #501): without it the engine runs its generic kernels
   target_link_libraries(turbomace_cuda PUBLIC CUDA::cudart CUDA::cublas CUDA::cuda_driver ${CMAKE_DL_LIBS})
   # the opt-in particle-mesh path of lr_les (#544): cuFFT and the host mesh code (option parsing, mesh sizes)
@@ -455,7 +473,7 @@ string(REPLACE "\"" "" TM_J_BLAS "${TM_J_BLAS}")
 set(TM_BUILD_JSON "{\"version\":\"${TM_BUILD_VERSION}\",\"commit\":\"${TM_GIT_COMMIT}\",\"dirty\":\"${TM_GIT_DIRTY}\",\"build_type\":\"${CMAKE_BUILD_TYPE}\",\"compiler\":\"${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}\",\"cuda\":${TM_J_CUDA},\"cuda_architectures\":\"${TM_J_CUDA_ARCH}\",\"cuda_toolkit\":\"${TM_J_CUDA_TOOLKIT}\",\"metal\":${TM_J_METAL},\"hip\":${TM_J_HIP},${TM_J_HIP_FIELDS}\"openmp\":${TM_J_OPENMP},\"dispersion\":${TM_J_DISPERSION},\"native\":${TM_J_NATIVE},\"isa_variants\":[${TM_J_ISA}],\"lammps_library\":${TM_J_LAMMPS},\"blas\":\"${TM_J_BLAS}\"}")
 string(REPLACE "\"" "\\\"" TM_BUILD_JSON_ESC "${TM_BUILD_JSON}")
 configure_file(cpp/bindings/build_info.h.in "${CMAKE_BINARY_DIR}/generated/turbomace_build_info.h" @ONLY)
-foreach(tgt _core _core_v3 _core_v4 _hip turbomace_lammps)
+foreach(tgt _core _core_v3 _core_v4 _hip turbomace_lammps turbomace_lammps_v3 turbomace_lammps_v4)
   if(TARGET ${tgt})
     target_include_directories(${tgt} PRIVATE "${CMAKE_BINARY_DIR}/generated")
   endif()

@@ -230,14 +230,15 @@ __global__ void k_conv_bwd_recv(int64_t N, int64_t NH, ConvDev c, DSpline sp, WS
     if (!active) continue;  // uniform across the block
     for (int k = 0; k < nv; ++k) col[k * B] = 0;
     fp grp = 0;
-    if (u < C) {
+    // one pass when the block covers every channel (B >= C); narrower blocks (gen_rthreads, #486) loop
+    for (int uc = u; uc < C; uc += B) {
       const fp* Ye = Y + e * nY;
       for (int k = 0; k < c.n_ins; ++k) {
-        const int64_t wc = c.wcol[k] + u;
+        const int64_t wc = c.wcol[k] + uc;
         const fp w = ws.Wm ? ws.Wm[e * ws.wstride + wc] : sp.val(row, t, wc);
         const fp dw = ws.Wm ? (ws.dWm ? ws.dWm[e * ws.wstride + wc] : fp(0)) : sp.der(row, t, ih, wc);
-        const fp* hb = H + NH * c.in_off[k] + s * c.d1[k] * C + u;
-        const fp* gob = GO + N * c.out_off[k] + n * c.d2[k] * C + u;
+        const fp* hb = H + NH * c.in_off[k] + s * c.d1[k] * C + uc;
+        const fp* gob = GO + N * c.out_off[k] + n * c.d2[k] * C + uc;
         fp gw = 0;
         for (int q = c.q0[k]; q < c.q0[k + 1]; ++q) {
           const fp hg = hb[int64_t(c.em1[q]) * C] * gob[int64_t(c.eM[q]) * C];
@@ -413,11 +414,13 @@ struct CConv : COp {
   bool jit_wm_tried = false;
   bool fwd_bounds_off[2] = {false, false};  // [wm]: the forward kernels spilled under their launch bounds (#359)
   bool recv_wide[2] = {false, false};       // [wm]: one channel per thread did not fit a block, two instead (recv_cpt)
+  bool recv_wider[2] = {false, false};      // [wm]: two channels per thread did not fit either, four instead (#486)
   // receiver passes that also write each edge's dE/dH row for the summing sender pass (TM_CONV_GHBUF)
   CUfunction jit_recv_gh = nullptr, jit_recv_gh_wm = nullptr;
   DBuf<int32_t> comp_ptr, grp_k, grp_t0, grp_t1, ic_d, ic_m, oc_d, oc_m;
   DBuf<int64_t> ic_off, oc_off;
   int threads = 32;
+  int gen_rthreads = 32;  // generic receiver (k_conv_bwd_recv) block: threads, halved until a block fits an SM (#486)
   int n_groups_fwd = 0;
   explicit CConv(const Params& p) : host(p) {
     std::vector<int64_t> vin, vout, vw, vob, vib;
@@ -567,8 +570,12 @@ struct CConv : COp {
       if (B.l > 0) return true;
     return false;
   }
+  // Four channels per thread only as the second fallback (recv_wider): where two per thread still needs more registers
+  // than a block has (MACE-OMOL-0 extra large, 1024 channels in fp64: 512 threads x 164-226 registers, #486). It needs C
+  // a multiple of 128, so each thread's channels u + k C/4 start whole warps.
   int recv_cpt(bool wm) const {
     if (recv_cpt_env() > 0) return pick_cpt(recv_cpt_env());
+    if (recv_wider[wm ? 1 : 0]) return 4;
     return recv_narrowed(wm) ? 1 : pick_cpt(2);
   }
   // receiver-pass block size: whole warps covering C / CPT channels (threads is C rounded up to a power of two)
@@ -1243,6 +1250,14 @@ using turbomace::cuda_detail::csr_row;
       src = jit_src(E, wm);
       built = cuda_detail::compile_and_load(src, "conv_recv.cu", arch, "receiver kernel", &header, load);
     }
+    if (built && !recv_fits() && recv_cpt_env() <= 0 && recv_cpt(wm) == 2 && host.C % 128 == 0) {
+      if (env_flag("TM_DEBUG"))
+        fprintf(stderr, "conv: receiver kernels do not fit %d threads per block: four channels per thread\n",
+                recv_threads(wm));
+      recv_wider[wm ? 1 : 0] = true;
+      src = jit_src(E, wm);
+      built = cuda_detail::compile_and_load(src, "conv_recv.cu", arch, "receiver kernel", &header, load);
+    }
     if (!built) {
       if (load_failed)
         fprintf(stderr, "turbomace: loading the NVRTC receiver kernel failed (using the generic kernel)\n");
@@ -1342,21 +1357,46 @@ using turbomace::cuda_detail::csr_row;
     if ((wm ? jit_recv_gh_wm : jit_recv_gh) && E.val(in[0]).needs_grad)  // what the gh buffer holds per edge
       E.gh_cols = std::max<int64_t>(E.gh_cols, c.in_dim);
     {
-      const size_t sh_r = sizeof(fp) * size_t(E.values[0].cols + 1) * (threads + 2 * (threads / 32));
-      if (sh_r > 48 * 1024) {
-        CK(cudaFuncSetAttribute(k_conv_bwd_recv<1>, cudaFuncAttributeMaxDynamicSharedMemorySize, int(sh_r)));
-        CK(cudaFuncSetAttribute(k_conv_bwd_recv<2>, cudaFuncAttributeMaxDynamicSharedMemorySize, int(sh_r)));
-        CK(cudaFuncSetAttribute(k_conv_bwd_recv<4>, cudaFuncAttributeMaxDynamicSharedMemorySize, int(sh_r)));
-        CK(cudaFuncSetAttribute(k_conv_bwd_recv<8>, cudaFuncAttributeMaxDynamicSharedMemorySize, int(sh_r)));
-      }
+      // the generic receiver gives each channel a thread (threads = C rounded up to a power of two); where such a
+      // block cannot run on an SM (registers or shared memory: 1024 channels, #486) it is halved, and each thread
+      // then loops over channels u, u + B, ... (one pass, the same arithmetic, whenever the block covers C)
+      auto sh_of = [&](int t) { return sizeof(fp) * size_t(E.values[0].cols + 1) * (t + 2 * (t / 32)); };
+      auto fits = [&](int t) {
+        const size_t sh = sh_of(t);
+        bool ok = true;
+        auto one = [&](auto kern) {
+          if (sh > 48 * 1024 && cudaFuncSetAttribute(kern, cudaFuncAttributeMaxDynamicSharedMemorySize, int(sh)) !=
+                                    cudaSuccess) {
+            cudaGetLastError();
+            ok = false;
+            return;
+          }
+          int nb = 0;
+          if (cudaOccupancyMaxActiveBlocksPerMultiprocessor(&nb, kern, t, sh) != cudaSuccess) {
+            cudaGetLastError();
+            nb = 0;
+          }
+          ok = ok && nb > 0;
+        };
+        one(k_conv_bwd_recv<1>);
+        one(k_conv_bwd_recv<2>);
+        one(k_conv_bwd_recv<4>);
+        one(k_conv_bwd_recv<8>);
+        return ok;
+      };
+      gen_rthreads = threads;
+      while (gen_rthreads > 32 && !fits(gen_rthreads)) gen_rthreads /= 2;
+      if (gen_rthreads != threads && env_flag("TM_DEBUG"))
+        fprintf(stderr, "conv: generic receiver blocks of %d threads do not fit an SM: %d threads, %d channels each\n",
+                threads, gen_rthreads, (c.C + gen_rthreads - 1) / gen_rthreads);
     }
     if (env_flag("TM_DEBUG")) {
       int nb_f = 0, nb_s = 0, nb_r = 0;
-      const size_t sh_r = sizeof(fp) * size_t(E.values[0].cols + 1) * (threads + 2 * (threads / 32));
+      const size_t sh_r = sizeof(fp) * size_t(E.values[0].cols + 1) * (gen_rthreads + 2 * (gen_rthreads / 32));
       CK(cudaFuncSetAttribute(k_conv_bwd_recv<1>, cudaFuncAttributeMaxDynamicSharedMemorySize, int(sh_r)));
       CK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&nb_f, k_conv_fwd, 128, sh_f));
       CK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&nb_s, k_conv_bwd_send, 128, sh_b));
-      CK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&nb_r, k_conv_bwd_recv<1>, threads, sh_r));
+      CK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&nb_r, k_conv_bwd_recv<1>, gen_rthreads, sh_r));
       fprintf(stderr,
               "conv: n_ins %d Q %zu nT %d groups %d C %d in_dim %lld out_dim %lld threads %d | smem fwd %zu send %zu recv %zu "
               "| blocks/SM fwd %d send %d recv %d\n",
@@ -1557,7 +1597,7 @@ using turbomace::cuda_detail::csr_row;
     DValue& Hv = E.val(in[0]);
     DValue& Yv = E.val(in[1]);
     const int nY = int(Yv.cols);
-    const size_t sh_recv = sizeof(fp) * size_t(nY + 1) * (threads + 2 * (threads / 32));
+    const size_t sh_recv = sizeof(fp) * size_t(nY + 1) * (gen_rthreads + 2 * (gen_rthreads / 32));
     (void)sh_recv;
     // edge chunks per receiver: enough blocks for about 32 per SM, so small tiles do not leave a part-empty wave
     int J = 1;
@@ -1727,7 +1767,7 @@ using turbomace::cuda_detail::csr_row;
     } else {
     const int Jp = J >= 8 ? 8 : J >= 4 ? 4 : J >= 2 ? 2 : 1;  // template instances
 #define TM_RECV(JJ)                                                                                       \
-  k_conv_bwd_recv<JJ><<<unsigned(E.gv.N * JJ), threads, sh_recv, E.stream>>>(                              \
+  k_conv_bwd_recv<JJ><<<unsigned(E.gv.N * JJ), gen_rthreads, sh_recv, E.stream>>>(                              \
       E.gv.N, hi.NH, c, spl(E), wsrc(E), E.gv.row_ptr.p, hi.snd, hi.sp, E.gv.species.p, \
       E.gv.r.p, Yv.data.p, nY, hi.H, E.val(out).grad.p, Yv.grad.p, E.val(E.r_id).grad.p)
     if (Jp == 8) TM_RECV(8);

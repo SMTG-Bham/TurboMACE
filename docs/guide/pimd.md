@@ -184,7 +184,12 @@ centroid-virial kinetic energy changed by +0.085 ± 0.095 and the potential by �
 molecule (95% intervals), both consistent with zero. The intermolecular RDFs agreed bin by bin after
 a Bonferroni adjustment, and the step was 1.77 times as fast. With four D3 beads the kinetic-energy
 increase, +0.141 ± 0.138 meV per molecule, was again just resolved, at 4.27 times the speed. The
-results are archived in `bench/baselines/pimd-water-contraction-a100-2026-11-27/`.
+results are archived in `bench/baselines/pimd-water-contraction-a100-2026-11-27/`. Eight D3 beads, paired with the same
+full-D3 walkers, gave +0.101 ± 0.100 meV per molecule in K_cv and +1.17 ± 2.13 in the potential, with no RDF bin
+resolved after the Bonferroni adjustment, at 3.18 times the speed
+(`bench/baselines/pimd-water-contraction-a100-2026-11-29/`). From 4 to 16 contracted beads the kinetic energy rises by
+about 0.1 meV per molecule (0.03%), less than a twentieth of the 2.3 meV by which 64 Trotter beads still fall short of
+128 in this box.
 The following command reproduces the fixed-path screen with CPU fp32 MACE-OFF23 small.
 
 ```bash
@@ -415,6 +420,20 @@ res = pimd(water, model, beads=32, temperature=300, timestep=0.25, steps=20000,
   4000 cm^-1 with O-H or C-H stretches; the paper took 3500 for MOF-5 from its phonons). Below a mode's frequency
   the fit no longer covers it: with `omega_max = 3500`, the 3700 cm^-1 error at 32 beads and 300 K is 15 times
   larger than with 4000. For isotope substitutions, take it for the lightest isotope and keep it along the path.
+  In 32-water MACE-OFF23 small at 300 K and 16 beads (eight 3 ps walkers, 0.25 fs, against 64-bead Trotter), ΔK_cv
+  is −6.5 ± 0.5, −5.0 ± 0.5 and −3.2 ± 0.5 meV/molecule with `omega_max` 3500, 4000 and 4500 (ΔV −4.5, −4.9 and
+  −1.9, each ± 1.7); `bench/baselines/pimd-water-schemes-a100-2026-11-29/water-eco-w*`. The 64-bead reference is
+  itself about 2.3 meV/molecule low in K_cv against 128 beads, where 16 Eco beads give ΔK_cv −7.4 ± 0.3 and 32 Eco beads
+  −0.7 ± 0.3 (ΔV −0.1 ± 1.2), within 5 meV/molecule where 64 Trotter beads are not. These 300 K errors are the
+  within-walker ones the example reported then. All eight walkers started from one box, and at 250 K the same V
+  errors came out 2–3.8 times smaller than the scatter of the walker means, so the 300 K ΔV values are less
+  resolved than they look; K_cv's errors matched the walker scatter. At 250 K (eight 3 ps walkers, 1 ps
+  discarded), V is not resolved at 5 meV/molecule: a V difference has a walker-scatter error of 2–4 meV/molecule on
+  its own, and several runs still drift in V after the discard. K_cv is resolved: against 256 beads, 32 Eco beads
+  give ΔK_cv −0.9 ± 0.5 meV/molecule and 128 Trotter beads −0.5 ± 0.6, while 64 Trotter beads are 3.2 ± 0.5 low
+  (`bench/baselines/pimd-water-schemes-a100-2026-11-29/water-250K.*`; the 256-bead run and the walker analysis are
+  on [#373](https://github.com/SMTG-Bham/TurboMACE/issues/373)). For new sweeps, take V errors from the walkers
+  (`--assess ... --walker-sem`) and start them from separate boxes (`--independent-boxes`).
 - **The fit:** one per walker temperature, through `x_max = beta hbar omega_max`, in under a second for most `P`
   (`turbomace.pimd.eco.eco_fit`). It is the paper's regularised Newton method, which stops when a step no longer
   helps, when the rms fractional error in `R^2` reaches 1e-7, or after 10 000 steps. Above about `3 x_max`
@@ -1064,8 +1083,10 @@ r.ratio, r.error              # k_H / k_D
   along it (a double well in `r_OH - r_HN` added, bound, P = 16, 300 K) it gives 2.95 +- 0.06 against
   3.29 +- 0.47 from two `rpmd_rate(cv=...)` calculations (prefactor 1.40); PI-FEP's error is eight times smaller.
   `examples/pimd/malonaldehyde_kie.py` runs malonaldehyde's intramolecular proton transfer with a trained model:
-  with MACE-OFF23 small at 300 K, 4.79 +- 0.23 at P = 16 and 5.64 +- 0.13 at P = 32 (classical 1.39), not yet
-  converged in P.
+  with MACE-OFF23 small at 300 K, 4.79 +- 0.23 at P = 16 and 5.64 +- 0.13 at P = 32 (classical 1.39). Seven A100
+  runs at P = 32 to 256 (4-16 replicas, two seeds) gave 5.27-5.72 with no trend in P, so the converged value is
+  5.5 +- 0.15 (mean and run-to-run spread; the bootstrap errors of single runs are about 1.5 times smaller than that
+  spread). Records: `bench/baselines/pimd-kie-malonaldehyde-a100-2026-11-28/`.
 
 Pass `shooting_steps` to estimate both RPMD transmission coefficients from the light-isotope barrier
 ensemble. Each independent replica supplies its last retained path. The heavy shot starts on the
@@ -1134,7 +1155,12 @@ Increasing `--steps` to 16 with the same directory preserved every earlier frame
 to `--beads 96 --run-dir malon-96` starts a separate ensemble. At both bead counts the initial
 1.2 fs produced five retained frames per walker, with all eight bootstrap draws connected.
 Extending to 1.6 fs at 64 beads shifted the estimated H/D rate ratio from 2.90 to 3.17.
-Equilibrated trajectories and independent replicas are still needed to establish convergence.
+That short check exercises the workflow only. A sampled run with the example's defaults (13 centres with eight
+replicas each, 4 ps of 0.25 fs steps per walker, 64 beads, fp64 on an A100, 28 minutes of sampling) gives
+k_H/k_D = 5.48 ± 0.11 (500 fs discarded, 30-draw block bootstrap), the constrained estimator's 5.5 ± 0.15. Through
+1.2, 2, 3 and 4 ps it reads 5.26, 5.38, 5.51 and 5.48. Disjoint pairs of replicas give 4.8-5.8 at 1.2 ps, and the
+basin's outer edge (−1.2 to −0.9 Å) and bin count (12-48) move it between 5.0 and 5.5
+(`bench/baselines/pimd-kie-malonaldehyde-umbrella-a100-2026-11-29/`).
 
 For a two-bead radial double well at 300 K, seven umbrella centres with four independent walkers
 each gave a light-to-heavy transition-state rate ratio of 1.998 ± 0.099. Separate constrained

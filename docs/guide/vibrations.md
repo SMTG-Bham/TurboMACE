@@ -447,6 +447,34 @@ python -m bench.phonon_sweep --model mp0s.tmace --structure Si.xyz --supercell 2
     --device metal --precision fp32 --radial spline --out Si-metal-spline.json
 ```
 
+### CUDA displacement sweep
+
+The same inputs ran on an A100-PCIE-40GB (ASU Phoenix, CUDA 12.6 build for sm_80) with `--device cuda`. The model
+and structure files had the SHA-256 recorded in the Metal reports. The fp64 exact reference ran on the CPU, an AMD
+EPYC 7502 with the `v3` module. As a control, its drift column reproduced the CPU table above at every step. The
+sampled stored-table error was 9.22e-8 in fp32 (9.18e-8 in fp64). Each entry is the maximum absolute force-constant
+difference in eV/Å² from native fp64 exact at the same displacement.
+
+| Displacement (Å) | CUDA fp32 spline | CUDA fp32 exact | CUDA fp64 spline | CPU fp32 spline (above) |
+| ---: | ---: | ---: | ---: | ---: |
+| 0.02 | 2.64e-5 | 6.21e-5 | 6.02e-6 | 2.48e-5 |
+| 0.01 | 4.90e-5 | 6.17e-5 | 4.67e-5 | 9.68e-5 |
+| 0.005 | 9.39e-5 | 1.84e-4 | 7.44e-5 | 9.01e-5 |
+| 0.002 | 1.44e-4 | 1.61e-4 | 7.60e-5 | 1.95e-4 |
+| 0.001 | 2.59e-4 | 3.52e-4 | 5.49e-5 | 3.84e-4 |
+| 0.0002 | 1.18e-3 | 4.76e-3 | 4.63e-5 | 2.49e-3 |
+| 0.00005 | 4.48e-3 | 5.22e-3 | 4.60e-5 | 6.20e-3 |
+
+CUDA fp32 spline follows the same fp32 floor as the CPU and Metal. It came closest to the finest fp64 force constants
+at 0.002 Å (1.06e-4 eV/Å² against the 0.00005 Å reference), as they did. The maximum same-step error in signed squared
+band energies was 6.55e-8 eV² at 0.002 Å and 1.29e-6 eV² at 0.00005 Å. CUDA fp64 spline stays at the spline floor
+(4.60e-5 eV/Å² at the smallest step, as the CPU's fp64 spline). Unlike the CPU and Metal, native and serial ASE
+fp32 force constants on CUDA are not identical. Each is within the same floor, for example 2.64e-5 and 2.42e-5 at
+0.02 Å, and 4.48e-3 and 4.56e-3 at 0.00005 Å. The likely reason is that native batches four displaced cells per
+call and ASE evaluates one, so the GPU sums in another order. In fp64 they agree to the digits shown. The
+second-sample wall times were 9-16 ms native and 18-24 ms ASE for this 16-atom supercell. They are indicative only,
+because the host was shared with other jobs. Reports: `bench/baselines/phonon-sweep-a100-2026-11-28/`.
+
 ### Metal supercell and checkpoint sweep
 
 The Metal sweep was repeated on larger cells and four cached checkpoints (MP-0 small and medium, MPA-0 medium and
@@ -765,6 +793,21 @@ gave $-1.10097 \pm 0.00018$ eV per cell in six iterations. An independent short 
 gave $-1.10069 \pm 0.00082$ eV (three classical nodes, four mass nodes, four replicas, 350 steps
 of 0.7 fs, 35 fs discarded, seed 5). The test also checks the Gaussian variational value against a scalar
 solution for the optimum quartic force constant. These uncertainties describe sampling in this finite model.
+
+The relative $x$ mode of this model is a one-dimensional quartic oscillator, so its exact quantum free energy
+follows from a grid diagonalization (`bench/baselines/sscha-pimd-ti-quartic-2026-11-29/`). A longer
+`crystal_free_energy` run (32 beads, six classical and six mass nodes, eight replicas, 6,000 steps of
+0.25 fs, 250 fs discarded, seed 7) compares all three at 300 K, per cell in eV:
+
+| quartic | exact | Gaussian variational | SSCHA (1,400 per population) | pimd + TI, 32 beads |
+| ---: | ---: | ---: | ---: | ---: |
+| 0.1 | −1.10496 | −1.10495 | −1.10495 ± 0.00002 (5 iterations) | −1.10491 ± 0.00014 |
+| 1.0 | −1.10112 | −1.10103 | −1.10097 ± 0.00018 (6 iterations) | −1.10110 ± 0.00018 |
+
+SSCHA and pimd + TI agree within their combined errors (−0.04 ± 0.14 and +0.13 ± 0.25 meV). The
+variational approximation's own error (+0.003 and +0.09 meV against the exact value) is smaller than the
+sampling errors here. The path-integral quantum excess (28.66 ± 0.14 and 31.20 ± 0.17 meV) matches the
+exact 28.60 and 31.11 meV.
 
 A two-site periodic soft-mode example tests quantum restoration of a symmetric structure at 40 K.
 For the relative displacement $x$ (Å) the potential is $4(x^2-0.18^2)^2$ eV, with harmonic transverse

@@ -61,6 +61,7 @@ def test_cuda_tf32_switch():
 
 
 def test_cuda_torchsim():
+    pytest.importorskip("torch_sim")
     from torch_sim.models.interface import validate_model_outputs
     from turbomace.torchsim import TorchSimModel
 
