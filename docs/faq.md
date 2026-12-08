@@ -24,7 +24,11 @@ The first call can build spline tables and compile model-specific GPU kernels. W
 
 ## My calculation runs out of GPU memory
 
-For a batch on CUDA or HIP, lower `max_atoms` to limit atoms per engine call. A single structure must still fit by itself. For a large structure, check [tiling and domain decomposition](guide/large-systems.md). Use the [capability matrix](reference/capabilities.md) to check device support.
+For a batch using CUDA’s device neighbour list or HIP host inputs, lower `max_atoms` to limit atoms per engine call. A single structure must still fit by itself. For a large structure, check [tiling and domain decomposition](guide/large-systems.md). Use the [capability matrix](reference/capabilities.md) to check device support.
+
+## My CPU spline tables exceed their budget
+
+Use `radial="exact"` or, if host memory permits, raise the budget above the 4 GiB default with `spline_mem_budget=8 << 30`. To reduce initial table preparation, load only the elements the intended structures use. See [configuration](reference/configuration.md).
 
 ## I need a Hessian or gradients of the weights
 

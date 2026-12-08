@@ -16,11 +16,11 @@ cmake -S lammps -B build/lammps \
 cmake --build build/lammps
 ```
 
-Replace the example tag with your release. For CPU, omit `TURBOMACE_CUDA=ON`. On macOS use `libturbomace_lammps.dylib`. Keep the x86 CPU variant libraries beside the base library when deploying.
+Replace the example tag with your release. For a CPU-only build, use `TURBOMACE_CUDA=OFF`. On macOS use `libturbomace_lammps.dylib`. Keep the x86 CPU variant libraries beside the base library when deploying.
 
 ## Set up an input file
 
-After `read_data`, load the plugin and map each LAMMPS atom type to its element in data-file order.
+After `read_data`, load the plugin and map each LAMMPS atom type to its element in atom-type index order.
 
 ```text
 plugin       load /path/to/turbomaceplugin.so
@@ -54,6 +54,6 @@ For CUDA KOKKOS, use a double-precision KOKKOS LAMMPS build. The plugin has been
 | [Run a MACE-POLAR model](polar.md) | Use `charge Q spin M`. Fully periodic, field-free calculations support several ranks. Open systems, slabs or `efield EX EY EZ` require one rank. |
 | [Apply a uniform electric field with MACEField](macefield.md) | Choose `device cpu` or `device metal` and set `efield EX EY EZ` in V/Å. Both support multiple ranks. |
 | [Evaluate latent charges with MACELES](maceles.md) | Use a fully periodic box on any supported rank count or an open box on one rank. Distributed runs use the direct sum. |
-| [Dispersion corrections](dispersion.md) | `fourier_d3 S6 S8 A1 A2` enables FourierD3 on a fully periodic box with the plain pair style. Python dispersion settings are external to the file. D4 is unavailable here. |
+| [Dispersion corrections](dispersion.md) | `fourier_d3 S6 S8 A1 A2` enables FourierD3 on a fully periodic box with the plain pair style. Python dispersion settings are external to the file. This option cannot return per-atom virials. D4 is unavailable here. |
 
 For stage timings, add `compute t all turbomace/timing` and sample the values with `fix ave/time` or `thermo_style`. `c_t[1]` is total pair time, `c_t[4]` and `c_t[5]` are forward and backward, and `c_t[10]` is the slowest-to-mean rank ratio. Enabling the compute introduces synchronization at stage boundaries.

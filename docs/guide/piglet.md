@@ -16,7 +16,7 @@ run = pimd(
 print(run.mean("kinetic_cv", discard=250))
 ```
 
-A checkpoint includes the fit and auxiliary momenta. Use the same fit to resume. Compare static position averages and centroid-virial kinetic energy with ordinary PILE sampling at increasing bead count. Isotope estimators and real-time correlations require their own validation. For RPMD or TRPMD, prepare canonical paths. [PIGLET method](https://doi.org/10.1103/PhysRevLett.109.100604)
+A checkpoint includes the fit and auxiliary momenta. Use the same fit to resume. Compare static position averages and centroid-virial kinetic energy with ordinary PILE sampling at increasing bead count. Isotope estimators and real-time correlations require their own validation. For RPMD or TRPMD, prepare canonical paths. [PIGLET method](https://pubmed.ncbi.nlm.nih.gov/23005275/)
 
 ## Single-bead quantum thermostat
 

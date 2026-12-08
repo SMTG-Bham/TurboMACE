@@ -32,11 +32,11 @@ full signatures.
 | `forces`, `stress` | Both default to `True` in `compute`. Disable unneeded outputs. Graph interfaces call the strain output `virial`. |
 | `node_energy=True` | Return per-atom energies in input order. |
 | `atom_virial=True` | Return per-atom strain derivatives in eV, shape `(N, 3, 3)`, on CPU, CUDA or Metal. Unavailable on polar or MACELES models, with dispersion, or with reusable `out=` buffers. |
-| `max_atoms` | Target atom count per GPU sub-batch. The automatic target depends on memory. A single larger structure runs alone. |
+| `max_atoms` | Target atom count for CUDA GPU-neighbour batches and HIP host-input batches. Smaller CUDA host-neighbour calls do not use it. The automatic target depends on memory. A single larger structure runs alone. |
 | `skin` | Single-structure CPU `compute` accepts a positive neighbour-list skin in Å. The default of zero rebuilds the list each call. |
 | `response=True` | Request field-response properties for polar and MACEField models. This requires six additional field evaluations. |
 | `features` | Pass model-specific graph features explicitly. `compute` reads features from the structures. |
-| `check_geometry=True` | Synchronise the CUDA tensor call to check geometry. The default trusts the supplied geometry. |
+| `check_geometry=True` | Synchronise the CUDA or resident HIP tensor call to check geometry. The default trusts the supplied geometry. |
 | `host_cells` | Supply a matching float64 host copy of tensor cells to avoid a readback for polar or dispersion calculations. |
 
 ## Engine settings
@@ -53,7 +53,7 @@ Change settings on `model.engine`. Inspect [Capability matrix](capabilities.md) 
 | `host_offload` | CUDA `-1` | Move eligible tiled inputs to pinned host memory automatically (−1), never (0) or whenever eligible (1). |
 | `memory_report()` | — | Inspect engine allocations by category. Some diagnostics overlap. |
 | `release_workspace()` | — | Release per-call buffers. The next evaluation allocates the buffers it needs. |
-| `set_options(spline, tol, mem_budget, rmin=0.4)` | — | Change radial mode and table options after loading. |
+| `set_options(spline, tol, budget, rmin=0.4)` | — | Change radial mode and table options after loading. |
 
 For ROCm tensor requirements, HIP build options and MI210-tested workflows, see [Run on AMD GPUs with HIP](../guide/hip.md).
 
@@ -83,14 +83,13 @@ selects generic kernels. See [Performance](../performance.md) for measurement gu
 
 ## Environment variables
 
-Set these before launching Python. The timing of reads varies by switch. Profiling and
-debugging flags are active for any value except an empty string or `0`.
+Set these before launching Python. The timing of reads varies by switch. This list covers user-facing controls. The source also contains internal test and benchmarking switches.
 
 | Setting | Effect |
 | --- | --- |
 | `OMP_NUM_THREADS` | Use this many OpenMP threads unless a model sets its own count. |
 | `TM_CUDA_ALLOCATOR=torch` | Use the PyTorch caching allocator for CUDA engine buffers. Set before loading the first CUDA model. |
-| `TM_DEBUG=1` | Print spline table sizes, kernel choices and memory plans. |
+| `TM_DEBUG=1` | Print spline table sizes, kernel choices and memory plans. Unset the variable to disable all debug output. Even `TM_DEBUG=0` enables Python debug messages. |
 | `TM_GRAPH=0` / `TM_GRAPH=1` | Disable (0) or request (1) CUDA graph replay for eligible schedules. The default depends on atom count. |
 | `TM_ISA=base/v3/v4` | Force the baseline, AVX2 (v3) or AVX-512 (v4) CPU module. By default the best supported module loads. |
 | `TM_JIT=0` | Disable model-specialised CUDA or Metal kernels. |
@@ -146,7 +145,7 @@ debugging flags are active for any value except an empty string or `0`.
 | `TM_MD_MC_CHUNKS=0` | Synchronise Monte Carlo barostat runs on every step. |
 | `TM_MD_PLAN_SAFETY=f` | Set the growth safety factor used to predict a speculative MD chunk (default 1.0 up to 256 atoms, then 1.5). |
 | `TM_MD_REBUILD_CACHE=0` | Rebuild host neighbour-search and skin data on fixed-cell MD rebuilds. |
-| `TM_MD_SYNC=n` | Maximum MD steps between host skin and finite-value checks (default 16 on CUDA, 1 on CPU). |
+| `TM_MD_SYNC=n` | Maximum MD steps between host skin and finite-value checks (default 16 on CUDA and Metal, 1 on CPU). |
 | `TM_PIMD_CENTROID=1` | Enable centroid-based candidate-pair lists for path-integral MD on CPU or CUDA. |
 | `TM_PIMD_GRAPH=0` | Execute CUDA path-integral integrator steps eagerly. |
 | `TM_PIMD_SYNC=n` | Maximum path-integral steps between host skin and finite-value checks (default 16 on CUDA, 1 on CPU). |
@@ -166,7 +165,7 @@ debugging flags are active for any value except an empty string or `0`.
 
 | Setting | Effect |
 | --- | --- |
-| `TM_AUTO_CKPT=0/1` | Disable (0) or force (1) CUDA checkpointing. Automatic mode checks whether the untiled plan fits. |
+| `TM_AUTO_CKPT=0/1` | Unset for automatic CUDA checkpointing. Use `0` to disable it. Any other set value, including an empty string, forces checkpointing when eligible. |
 | `TM_COUNTS_GRAPH=0/1` | Use stored (0) or counts-only (1) graphs in eligible large CUDA compute calls. |
 | `TM_COUNTS_OFFLOAD=0` | Ignore prior host offload when choosing a counts-only graph. |
 | `TM_COUNTS_REGEN=0` | Limit edge regeneration after offload materialisation to lazy tile lists. |
@@ -376,4 +375,5 @@ See [Installation](../getting-started/installation.md) for prerequisites.
 | `TURBOMACE_ISA_VARIANTS` | `AUTO` | Build additional AVX2 and AVX-512 modules for portable x86-64 builds outside macOS. |
 | `TURBOMACE_LAMMPS_LIB` | `ON` | Build the engine library for the LAMMPS plugin. |
 | `TURBOMACE_LAMMPS_MARCH` | Toolchain dependent | Set the LAMMPS CPU library's target architecture. |
+| `TURBOMACE_CUDA_ARCH` | Unset | CUDA architecture list read by the Conda-mode build script. For pip, use `-Ccmake.define.CMAKE_CUDA_ARCHITECTURES`. |
 | `TURBOMACE_PROFILE_CONV` | `OFF` | Instrument stages of the CPU convolution for profiling. |

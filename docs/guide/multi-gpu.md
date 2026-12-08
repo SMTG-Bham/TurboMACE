@@ -12,7 +12,7 @@ out = multi.compute(structures)
 print(out["energy"])  # one value per input structure
 ```
 
-Omit `devices` to use every visible CUDA GPU. On AMD, specify distinct `hip:N` devices explicitly. HIP supports `multi.compute`. Each structure must fit on its assigned device. Small batches can leave GPUs idle.
+Omit `devices` to discover PyTorch-visible GPUs. CUDA PyTorch selects CUDA; ROCm PyTorch selects HIP. On AMD, specify distinct `hip:N` devices explicitly. HIP supports `multi.compute`. Each structure must fit on its assigned device. Small batches can leave GPUs idle.
 
 ## Relaxation, MD and PIMD on CUDA
 

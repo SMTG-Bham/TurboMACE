@@ -43,12 +43,13 @@ result = md.run(local, steps=10000, temperature=300, checkpoint_dir="ckpt",
                 checkpoint_interval=1000)
 ```
 
-For a large GRO or PDB file, convert it to spatial blocks once with `turbomace.domain_decomposition.io.convert` and `read_gro` or `read_pdb`. Use `restart` on each rank to read only the overlapping blocks. With `gather=False` the final local atoms are in `result.domain.atoms`. `trajectory_dir` writes frame data per rank, and `read_frames` in `turbomace.domain_decomposition.traj` gathers frames by atom ID.
+For a large GRO or PDB file, import `convert` and `read_gro` or `read_pdb` from `turbomace.domain_decomposition.io`. Convert the input to spatial blocks once with `convert(read_gro(path), directory)` or `convert(read_pdb(path), directory)`. Call `restart(directory, grid, rank, device)` on each rank to read only overlapping blocks. With `gather=False` the final local atoms are in `result.domain.atoms`. `trajectory_dir` writes frame data per rank, and `read_frames` in `turbomace.domain_decomposition.traj` gathers frames by atom ID.
 
 Submitting the same checkpoint directory again resumes the last complete step and runs to `steps` in total. The new job can use a different number of ranks. Set `balance` to an imbalance threshold such as 1.1 to move domain boundaries when work becomes uneven.
 
 ## Check model and memory limits
 
+- Distributed MD excludes replica exchange, HMA, the Monte Carlo barostat and molecular barostat scaling. Use `checkpoint_dir` for continuation.
 - Constraints can require whole-structure gathering. Check [Constraints and restraints](constraints.md) before using them at large scale.
 - A replicated ASE input supplies charge and spin from `atoms.info`. A `DistributedAtoms` input uses the neutral singlet defaults.
 - Polar models support periodic, field-free domain decomposition. MACELES uses the direct reciprocal sum. MACEField and per-atom embedding inputs are unsupported.

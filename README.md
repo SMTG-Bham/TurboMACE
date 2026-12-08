@@ -9,7 +9,7 @@
 <p align="center">
   <a href="https://github.com/SMTG-Bham/TurboMACE/actions/workflows/ci.yml"><img src="https://github.com/SMTG-Bham/TurboMACE/actions/workflows/ci.yml/badge.svg?branch=main" alt="Tests"></a>
   <a href="https://codecov.io/gh/SMTG-Bham/TurboMACE"><img src="https://codecov.io/gh/SMTG-Bham/TurboMACE/branch/main/graph/badge.svg" alt="Coverage"></a>
-  <a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&amp;logoColor=white" alt="Python 3.10 or newer"></a>
+  <a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&amp;logoColor=white" alt="Python requirement: 3.10 or newer"></a>
   <a href="https://github.com/SMTG-Bham/TurboMACE/blob/main/docs/index.md"><img src="https://img.shields.io/badge/Docs-User%20guide-8CA1AF?logo=readthedocs&amp;logoColor=white" alt="Documentation"></a>
 </p>
 
@@ -19,7 +19,7 @@ TurboMACE evaluates the energy, forces and stress of trained [MACE](https://gith
 
 ## Install and run
 
-Build on Linux or macOS with Python 3.10+, a C++20 compiler and BLAS. The [installation guide](docs/getting-started/installation.md) covers the toolchains for each device.
+Build on Linux or macOS with Python 3.10–3.13 (tested), a C++20 compiler and BLAS. The [installation guide](docs/getting-started/installation.md) covers the toolchains for each device.
 
 ```bash
 git clone https://github.com/SMTG-Bham/TurboMACE.git
@@ -43,11 +43,7 @@ The [user guide](docs/guide/index.md) covers interfaces, simulation methods and 
 
 ## Performance
 
-Energy, forces and stress of SrTiO3 with MACE-OMAT-0 medium on one A100-80GB, on a prepared graph, against
-mace-torch with cuEquivariance or OpenEquivariance. Against Symmetrix-XL 0.2.0, TurboMACE's whole calls (neighbour
-list included) are 2.0-2.2x faster from 1,080 to 975,560 atoms in fp32, and in LAMMPS (one GPU) it runs 507k-518k
-atom-steps/s at 40,000-975,560 atoms, 1.9-2.0x Symmetrix-XL in the same `lmp`
-([typical speed](docs/performance.md#typical-speed), #369).
+On one A100-80GB, fp32 MACE-OMAT-0 medium evaluated energy, forces and stress for 40,000 SrTiO₃ atoms at 547,000 atom-steps/s on a prepared graph and 508,000 including neighbour construction. The full call was 2.03× the rate of Symmetrix-XL 0.2.0 through ASE. In a 100-step LAMMPS run, TurboMACE reached 507,000 atom-steps/s, 1.94× the same comparator. See the [benchmark protocols](docs/performance.md#typical-speed).
 
 <img src="https://github.com/SMTG-Bham/TurboMACE/raw/main/docs/_static/paper/throughput.svg" alt="Atom-steps per second on a prepared graph against cell size for TurboMACE and mace-torch with cuEquivariance or OpenEquivariance, in fp32 and fp64" width="100%">
 
@@ -68,8 +64,7 @@ Batched relaxation and MD of 512-atom rattled MgO cells with MACE-OMAT-0 medium 
 On the CPU, one 16-thread socket evaluates 1,080 atoms of SrTiO3 (MACE-OMAT-0 medium, prebuilt graph) in 33.3-37.8 ms in fp32 and 55.1-64.6 ms in fp64 (Ice Lake, Sapphire Rapids, Emerald Rapids).
 <!-- benchmarks:end -->
 
-[Performance](docs/performance.md) has fp64, Metal and the other sizes, how each figure was measured, the
-comparison with other codes on the CPU and how to choose settings.
+[Performance](docs/performance.md) describes the benchmark workloads, capacity by precision, CPU comparisons and how to time your own run.
 
 ## Documentation
 

@@ -19,7 +19,9 @@ print(vib.get_frequencies())  # cm⁻¹, imaginary frequencies for unstable mode
 
 For soft modes, also compare with a model loaded in fp64 with `radial="exact"` on CPU or CUDA. The spline force tolerance alone does not bound the error in its derivative.
 
-For an adsorbate, pass `indices=[...]` to `run` to keep the rest of the system fixed. Without indices, ASE fixed atoms are excluded and Cartesian, line and plane constraints restrict displacements to the free directions.
+For an adsorbate, pass `indices=[...]` to `run` to keep the rest of the system fixed. Per-atom model embeddings are carried through these ASE-input calculations. Without indices, ASE fixed atoms are excluded and Cartesian, line and plane constraints restrict displacements to the free directions.
+
+For infrared intensities, use `vib.get_ir_intensities(becs, units="km/mol")` with Born effective charges from the same model and geometry, in input atom order. See [field response](polar.md#measure-field-response) for its tensor convention.
 
 ## Periodic phonons
 

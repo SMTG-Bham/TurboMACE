@@ -34,7 +34,7 @@ Start with `turbomace.load` to open a model and `TurboMACE.compute` to evaluate 
 
 - [Polar inputs](modules/polar.rst)
 - [Field response](modules/response.rst)
-- [D3 and D4 dispersion](modules/dispersion.rst)
+- [D2, D3 and D4 dispersion](modules/dispersion.rst)
 - [Fourier D3](modules/fourier_d3.rst)
 - [Committees](modules/committee.rst)
 - [Alchemical mixing](modules/alchemical.rst)

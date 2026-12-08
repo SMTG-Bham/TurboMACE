@@ -1,6 +1,6 @@
 # Run on AMD GPUs with HIP
 
-The experimental Linux HIP backend supports fp64 and fp32 MACE inference with spline or exact radial functions. The tested hardware is the MI210 (gfx90a, wave64, ROCm 6.3.4). Trained-model exceptions and compiler-dependent errors are listed in [Accuracy and validation](../accuracy.md). Radeon and wave32 remain unqualified. See [Installation](../getting-started/installation.md) to build the extension.
+The experimental Linux HIP backend supports fp64 and fp32 MACE inference with spline or exact radial functions. Generic eager execution is the default. Explicit tiling and optional runtime specialisation or graph replay have separate controls and qualification scope. The tested hardware is the MI210 (gfx90a, wave64, ROCm 6.3.4). Trained-model exceptions and compiler-dependent errors are listed in [Accuracy and validation](../accuracy.md). Radeon and wave32 remain unqualified. See [Installation](../getting-started/installation.md) to build the extension.
 
 ## Compute from ASE structures
 
@@ -16,7 +16,7 @@ print(out["energy"], out["forces"].shape)
 
 Host calls build neighbour lists on CPU and finish device work before returning. Geometry and outputs are float64 at both feature precisions. `max_atoms` bounds batches of independent structures. A typed allocation failure can trigger a smaller batch. An individual structure must still fit.
 
-The ASE calculator, host-driven ASE MD and optimisation, [Vibrations, phonons and thermochemistry](vibrations.md) and [Split independent structures across GPUs](multi-gpu.md) inference can use this route. An explicit D3/D4 correction runs on the host. TurboMACE's native MD, relaxation and PIMD drivers, torch-sim, LAMMPS and domain decomposition have no HIP path. See [Capability matrix](../reference/capabilities.md) for model coverage.
+The ASE calculator, host-driven ASE MD and optimisation, [Vibrations, phonons and thermochemistry](vibrations.md) and [Split independent structures across GPUs](multi-gpu.md) inference can use this route. An explicit D2, D3 or D4 correction runs on the host. TurboMACE's native MD, relaxation and PIMD drivers, torch-sim, LAMMPS and domain decomposition have no HIP path. See [Capability matrix](../reference/capabilities.md) for model coverage.
 
 ## Keep tensors on the device
 

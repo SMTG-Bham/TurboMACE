@@ -1,6 +1,6 @@
 # Suzuki–Chin path integrals
 
-The fourth-order Suzuki–Chin action is an alternative to the default Trotter action for equilibrium sampling. Choose an even number of beads, a fixed cell, unconstrained atoms and full-bead forces. The extra work per step comes from force evaluations at small displacements on either side of each odd bead. [Method and estimators](https://doi.org/10.1063/1.4971438)
+The fourth-order Suzuki–Chin action is an alternative to the default Trotter action for equilibrium sampling. Choose an even number of beads, a fixed cell, unconstrained atoms and full-bead forces. Stress logging, replica exchange, centroid bias and contraction are unavailable with this action. The extra work per step comes from force evaluations at small displacements on either side of each odd bead. [Method and estimators](https://doi.org/10.1063/1.4971438)
 
 ```python
 from ase.build import molecule

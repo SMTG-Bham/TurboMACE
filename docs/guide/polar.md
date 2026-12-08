@@ -44,12 +44,16 @@ Response uses six additional evaluations, one positive and negative perturbation
 | --- | --- | --- |
 | `dipole` | Total dipole for each structure | e Å |
 | `dipoles` | Cartesian atomic dipoles | e Å |
+| `spins` | Up-minus-down charge on each atom for spin-resolved models | e |
+| `spin_charge_density` | Charge and dipole multipoles for each spin channel | e and e Å |
 | `becs[i, a, b]` | Change of force on atom i along b per field along a | e |
 | `polarizability[a, b]` | Change of dipole along a per field along b | e Å²/V |
 | `polarization` | Dipole per cell volume | e/Å² |
 | `susceptibility` | Polarisability divided by cell volume and vacuum permittivity | dimensionless |
 
 Polarisation and susceptibility require a fully periodic cell and otherwise return NaN. For periodic polar models, the dipole depends on the images used for the charged atoms. Keep their positions on a consistent branch when comparing nearby structures.
+
+## Add a field contribution to an existing potential
 
 To add only the field-induced change in energy, forces and stress to another ASE potential, combine `FieldContributionCalculator(model)` from `turbomace.ase` with the base calculator using ASE's `SumCalculator`.
 

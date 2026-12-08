@@ -34,10 +34,12 @@ source_suffix = {
     ".rst": "restructuredtext",
     ".md": "markdown",
 }
-exclude_patterns = ["_build", "Thumbs.db", ".DS_Store", "_generated"]  # _generated: included pages
+exclude_patterns = ["_build", "Thumbs.db", ".DS_Store", "_generated", "development/*-wip.md"]  # _generated: included pages
 
 myst_heading_anchors = 3
 myst_enable_extensions = [
+    "amsmath",
+    "dollarmath",
     "colon_fence",
     "deflist",
     "fieldlist",
@@ -117,20 +119,24 @@ def _public_api_source_targets(app, doctree):
     from sphinx import addnodes
 
     for signature in doctree.findall(addnodes.desc_signature):
-        if signature.get("module") != "turbomace":
-            continue
-        # Only autodoc API pages need the package; ordinary guide pages must
-        # work in the documentation-only environment without native modules.
-        import turbomace
-
+        module = signature.get("module", "")
         fullname = signature.get("fullname", "")
-        obj = getattr(turbomace, fullname.partition(".")[0], None)
-        defining_module = getattr(obj, "__module__", None)
-        if defining_module and defining_module != "turbomace":
-            target = f"{defining_module}.{fullname}"
-            if target not in signature["ids"] and target not in doctree.ids:
-                signature["ids"].append(target)
-                doctree.ids[target] = signature
+        target = None
+        if module == "turbomace":
+            # Only API pages need the package, which autodoc has already imported.
+            import turbomace
+
+            obj = getattr(turbomace, fullname.partition(".")[0], None)
+            defining_module = getattr(obj, "__module__", None)
+            if defining_module and defining_module != module:
+                target = f"{defining_module}.{fullname}"
+        elif module.startswith("turbomace.pimd."):
+            # A source module can include public re-exports and helpers documented
+            # under their submodule. Viewcode can use the public prefix for both.
+            target = f"turbomace.pimd.{fullname}"
+        if target and target not in signature["ids"] and target not in doctree.ids:
+            signature["ids"].append(target)
+            doctree.ids[target] = signature
 
 
 def _repository_links(app, docname, source):

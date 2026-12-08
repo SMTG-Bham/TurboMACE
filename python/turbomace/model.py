@@ -1785,8 +1785,8 @@ class TurboMACE:
             so results can differ from ``skin=0`` at rounding level (a 2-atom cell: 3.6e-15 eV in fp64). Calls on
             unrelated structures rebuild the wider list every time, which is slower than ``skin=0``.
         atom_virial : bool, optional
-            Also return per-atom virials (default ``False``; CPU and CUDA models without polar terms or dispersion,
-            #477).
+            Also return per-atom virials (default ``False``). Available on CPU, CUDA and Metal for
+            compatible models without dispersion. Polar models and MACELES are excluded.
         response : bool, optional
             Polar and MACEField models only (default ``False``, #545): also return the field response, by central
             finite differences in the external field (six extra evaluations of the batch): ``"becs"``,
@@ -1845,8 +1845,8 @@ class TurboMACE:
         ------
         ValueError
             If a structure contains an element the model does not support, or the model needs an
-            input feature that is missing or invalid. ``atom_virial`` with a polar model (the long-range strain
-            terms belong to no atom) or a dispersion correction.
+            input feature that is missing or invalid. ``atom_virial`` with a polar model, MACELES or a
+            dispersion correction.
         NotImplementedError
             ``atom_virial`` on a HIP model.
         torch.cuda.OutOfMemoryError
@@ -2452,7 +2452,7 @@ def load(path_or_program, device: str = "cpu", radial: str = "spline",
         ``"fp64"`` (default) or ``"fp32"`` (float32 features and spline tables).
         Geometry and outputs stay float64 except for resident MPS tensors, which are float32.
     dispersion : Dispersion, optional
-        Add native D3(BJ) or D4 energy, forces and strain derivatives. For example,
+        Add native D2, D3 or D4 energy, forces and strain derivatives. For example,
         ``Dispersion(model="d3", method="pbe", atm=False)``. On the GPU with CUDA; on the host (float64)
         with CPU, Metal and HIP models.
     num_threads : int, optional
@@ -2466,7 +2466,8 @@ def load(path_or_program, device: str = "cpu", radial: str = "spline",
         Evaluate this head of a multi-head file (#549; a name or an index into
         :func:`~turbomace.embedding.available_heads`): the model keeps the shared backbone and that head's readouts
         only (:func:`~turbomace.embedding.select_head`), on any device. ``None`` (default) keeps every head of the file:
-        each structure then picks its head (``atoms.info["head"]``, CPU only, #516), and a GPU model needs ``head``.
+        on CPU each structure can pick its head (``atoms.info["head"]``). A GPU uses the saved default head for
+        every structure and emits a warning. Pass ``head`` to select one explicitly.
         For a single-head file ``head`` must name its head.
 
     Returns

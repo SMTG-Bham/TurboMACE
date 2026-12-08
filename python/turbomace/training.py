@@ -8,7 +8,7 @@ the trained weights back into a program that :func:`turbomace.load` turns into a
 
 It runs on the CPU or on CUDA tensors (``net.to("cuda", torch.float32)``, float64 or float32), evaluates the radial
 MLP exactly (no splines) and is much slower than the engine: it is for training and fine-tuning, not for inference.
-:func:`turbomace.torch_op.energy` takes its second derivatives from it for CPU float64 ``radial="exact"`` models.
+:func:`turbomace.torch_op.energy` takes its second derivatives from it for supported CPU and CUDA float64 ``radial="exact"`` models.
 """
 
 from __future__ import annotations
@@ -173,12 +173,12 @@ class TrainableProgram(torch.nn.Module):
         Parameters
         ----------
         positions : torch.Tensor
-            Atom positions ``(N, 3)`` in Angstrom, float64 on the CPU.
+            Atom positions ``(N, 3)`` in Angstrom, on the weights’ device and dtype (CPU or CUDA, float64 or float32).
         species, system, sender, receiver : torch.Tensor
             Model element index and system index of each atom, and edge sender and receiver atoms; integer tensors
-            on the CPU (the graph of :func:`turbomace.torch_op.energy`).
+            on the weights’ device (the graph of :func:`turbomace.torch_op.energy`).
         shifts : torch.Tensor
-            Cartesian edge shift vectors ``(E, 3)`` in Angstrom, float64 on the CPU. They may require gradients
+            Cartesian edge shift vectors ``(E, 3)`` in Angstrom, matching the positions’ dtype and device. They may require gradients
             (strain derivatives: stress or virial losses).
         n_systems : int
             Number of systems.
@@ -189,12 +189,12 @@ class TrainableProgram(torch.nn.Module):
         Returns
         -------
         torch.Tensor
-            Energies ``(n_systems,)`` in eV, float64.
+            Energies ``(n_systems,)`` in eV, with the weights’ dtype.
 
         Raises
         ------
         TypeError, ValueError
-            If a tensor is not on the CPU, has the wrong dtype or shape, or ``n_systems`` is not a nonnegative
+            If a tensor has the wrong device, dtype or shape, or ``n_systems`` is not a nonnegative
             integer.
         """
         from .embedding import head_rows, joint_embedding, program_heads

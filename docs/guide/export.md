@@ -32,7 +32,7 @@ The exporter supports MACE and ScaleShiftMACE, including supported attention and
 
 A multihead checkpoint normally exports all heads. Select one for every calculation with `tm.load("model.tmace", head="NAME")`, or write a smaller single-head file with `--head NAME` at export. To keep a subset use `--heads A,B`. The saved default is the head named `Default` when available, otherwise the first selected head.
 
-On CPU, a structure can choose its own head with `atoms.info["head"]` in a mixed batch. GPU engines take one head per model. Loading a multihead file on a GPU without `head=` selects the saved default and issues a warning. Polar models export one head per file.
+On CPU, a structure can choose its own head with `atoms.info["head"]` in a mixed batch. GPU engines take one head per model. Loading a multihead file on a GPU without `head=` selects the saved default and issues a warning. PolarMACE and MACELES export one head per file. The exporter supports system and per-atom embedding features on compatible models. Use `--total-charge` and `--total-spin` to fix system inputs for interfaces that cannot supply them, or `--polar-pair-repulsion {omit,include}` to match the PolarMACE checkpoint’s training convention.
 
 ## Convert metatrain MACE models
 
@@ -41,3 +41,23 @@ Install `metatrain[mace]` in the conversion environment. Pass an `experimental.m
 ## Check the converted potential
 
 Run both calculators on the same structure, at the same head and in fp64. Compare energy per atom and the largest force difference. Use `radial="exact"` on the TurboMACE side to isolate export accuracy from spline interpolation. [Accuracy and validation](../accuracy.md) gives the tolerances used in the test suite.
+
+For the copper checkpoint in the [Quickstart](../getting-started/quickstart.md), run this in the directory containing the two files.
+
+```python
+from ase.build import bulk
+from mace.calculators import MACECalculator
+import numpy as np
+import turbomace as tm
+
+atoms = bulk("Cu", "fcc", a=3.6, cubic=True)
+atoms.rattle(stdev=0.02, seed=7)
+atoms.calc = MACECalculator(model_paths="copper.model", device="cpu", default_dtype="float64")
+model = tm.load("copper.tmace", precision="fp64", radial="exact")
+result = model.compute(atoms)
+
+print("Energy error (eV/atom):",
+      abs(result["energy"] - atoms.get_potential_energy()) / len(atoms))
+print("Largest force-component error (eV/Å):",
+      np.max(np.abs(result["forces"] - atoms.get_forces())))
+```

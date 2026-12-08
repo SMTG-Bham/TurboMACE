@@ -19,8 +19,8 @@ The corrected model returns total energies, forces and stress through the usual 
 | Correction | Settings and scope |
 | --- | --- |
 | D2 | `model="d2"`. Pairwise correction for elements H through Xe. |
-| D3 | `model="d3"`. Choose `damping="bj"`, `"zero"`, `"bjm"` or `"zerom"`. The three-body term is off by default. |
-| D4 | `model="d4"`. Charge-dependent correction with BJ damping. The three-body term is on by default. |
+| D3 | `model="d3"`. Choose `damping="bj"`, `"zero"`, `"bjm"` or `"zerom"`. With bundled method parameters, the three-body term is off by default. |
+| D4 | `model="d4"`. Charge-dependent correction with BJ damping. With bundled method parameters, the three-body term is on by default. |
 
 `atm` controls the three-body term for D3 and D4. Set `method` from the bundled functional tables or give explicit `parameters`. Shorter cutoffs change the energy and forces. The MACE and dispersion neighbour lists have independent skins.
 

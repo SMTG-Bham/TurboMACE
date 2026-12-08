@@ -21,3 +21,9 @@ TurboMACE calculates energies, forces and stress from trained MACE interatomic p
 - [Accuracy](accuracy.md)
 - [Performance](performance.md)
 - [Troubleshooting](faq.md)
+- [Tutorials](tutorials/index.md)
+- [Developer guide](development/index.md)
+- [Changelog](changelog.md)
+- [Citation](citation.md)
+
+Links to project source, examples and issue history on GitHub require access to the TurboMACE repository.

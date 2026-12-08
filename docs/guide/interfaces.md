@@ -12,11 +12,11 @@ print(atoms.get_potential_energy(), atoms.get_forces().shape)
 print(atoms.get_stress())  # ASE Voigt order: xx, yy, zz, yz, xz, xy
 ```
 
-A path accepts the loading options in [Options and environment variables](../reference/configuration.md). You can also pass an already loaded model. The calculator reuses the neighbour list across small displacements and cell changes. Use `skin=0` for unrelated single points. Stress requires a cell with positive volume, and polar models require full periodicity. Use ASE's optimisers or dynamics with this calculator, or use the batched [Structure relaxation](relax.md) and [Molecular dynamics](md.md) drivers.
+A path accepts the loading options in [Options and environment variables](../reference/configuration.md). You can also pass an already loaded model. The calculator reuses the neighbour list across small displacements and cell changes. Use `skin=0` for unrelated single points. Stress requires a cell with positive volume, and polar models require full periodicity. Call `atoms.get_stresses()` for per-atom stresses on compatible CPU, CUDA or Metal models with a positive cell volume. Request `becs` or `polarizability` through the ASE calculator for supported field models. MACELES exposes latent charges through `get_charges()`. Use ASE's optimisers or dynamics with this calculator, or use the batched [Structure relaxation](relax.md) and [Molecular dynamics](md.md) drivers.
 
 ## Evaluate a torch-sim state
 
-Install the `torchsim` extra. This example uses a single-head model.
+Install the `torchsim` extra under Python 3.12 or newer. This example uses the torch-sim 0.5 API and a single-head model.
 
 ```python
 import torch
@@ -32,7 +32,7 @@ out = potential(state)
 print(out["energy"].shape, out["forces"].shape)  # (2,), (12, 3)
 ```
 
-The state and model must use the same device. Use `mps` and float32 on Apple GPUs. `compute_forces` and `compute_stress` control those outputs. `per_atom_energies=True` adds `energies` in input order. Per-system head indices for a mixed-head CPU model belong in `state.system_extras["head"]` on torch-sim 0.6 or newer. For state inputs and optional properties, see the [adapter API](../reference/modules/torchsim.rst).
+The state and model must use the same device. On Apple GPUs use `device="mps", dtype=torch.float32, precision="fp32"` when constructing the adapter from a path. The default engine neighbour builder is CUDA on CUDA models and native elsewhere. `compute_forces` and `compute_stress` control those outputs. `per_atom_energies=True` adds `energies` in input order. Per-system head indices for a mixed-head CPU model belong in `state.system_extras["head"]` on torch-sim 0.6 or newer. Use `per_atom_stresses=True` for compatible CPU, CUDA and Metal models. The default TurboMACE neighbour list supports partially periodic cells with a missing open-axis vector. An explicitly selected `torchsim_nl` requires a full cell in that case. For state inputs and optional properties, see the [adapter API](../reference/modules/torchsim.rst).
 
 ## Differentiate energies in PyTorch
 

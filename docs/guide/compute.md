@@ -25,6 +25,8 @@ print(out["energy"], out["forces"].shape, out["stress"].shape)
 
 Here N counts all atoms in the call. Stress follows ASE's sign convention and equals the energy derivative with respect to strain divided by the supplied cell volume. A slab with a vacuum gap therefore has a box-dependent stress. A volume below 10⁻¹⁰ Å³ gives zero stress. Polar models report stress only for fully periodic cells. Per-atom virials are available for short-range CPU, CUDA and Metal evaluations without dispersion.
 
+Polar and MACEField models can return `becs`, `polarizability`, `polarization` and `susceptibility` with `response=True`. Depending on the model and requested outputs, predictions can also include `dipole`, `charges`, `spins`, `spin_charge_density` or MACELES latent charges and long-range energies. See the model-specific guides for conditions and units.
+
 Use `forces=False, stress=False` for energy alone. For repeated small moves of one structure on CPU, `compute(atoms, skin=0.5)` retains a neighbour list between calls.
 
 ## Evaluate a batch
@@ -38,11 +40,13 @@ splits = np.cumsum([len(a) for a in structures])[:-1]
 forces_per_structure = np.split(batch["forces"], splits)
 ```
 
-Structures and atoms keep their input order. On CUDA or HIP, `max_atoms` limits how many atoms a batch submits at once. A structure larger than the limit runs alone. For independent calculations on several GPUs, see [Split independent structures across GPUs](multi-gpu.md).
+Structures and atoms keep their input order. For CUDA batches using the device neighbour list and for HIP host-input batches, `max_atoms` sets the target size per engine call. A structure larger than the limit runs alone. For independent calculations on several GPUs, see [Split independent structures across GPUs](multi-gpu.md).
 
 ## Choose an engine
 
-`tm.load` defaults to CPU, fp64 features and spline radial functions. Select `device="cuda:0"` for NVIDIA, `device="metal", precision="fp32"` for Apple, or `device="hip:0"` for AMD. Set `elements=[...]` to prepare tables for known atomic numbers. For numerical comparisons, `radial="exact"` evaluates the radial network on CPU, CUDA or HIP. Read [Options and environment variables](../reference/configuration.md) for table budgets and load options, and [Accuracy and validation](../accuracy.md) for measured tolerances.
+`tm.load` defaults to CPU, fp64 features and spline radial functions. Select `device="cuda:0"` for NVIDIA, `device="metal", precision="fp32"` for Apple, or `device="hip:0"` for AMD. Set `elements=[...]` to prepare tables for known atomic numbers. For numerical comparisons, `radial="exact"` evaluates the radial network on CPU, CUDA, HIP or Metal. Metal exact evaluation still uses fp32. Read [Options and environment variables](../reference/configuration.md) for table budgets and load options, and [Accuracy and validation](../accuracy.md) for measured tolerances.
+
+Set `num_threads` for CPU allocations, `head` for multihead checkpoints and `polar_open_cell` to override the exported open-cell convention.
 
 Charge- and spin-conditioned models take the values declared by their embedding, such as `atoms.info["charge"]` and `atoms.info["spin"]`. Per-atom features belong in `atoms.arrays`. [Run a MACE-POLAR model](polar.md), [Apply a uniform electric field with MACEField](macefield.md) and [Evaluate latent charges with MACELES](maceles.md) describe electrostatic inputs and outputs.
 
@@ -74,6 +78,7 @@ To vary the fraction of Sr and Ba on the Sr sites of a structure, supply a suppo
 
 ```python
 from ase.io import read
+import turbomace as tm
 from turbomace.alchemical import Alchemical
 
 crystal = read("srtio3.extxyz")
@@ -83,4 +88,4 @@ mixed = scan.compute([0.7, 0.3])
 dE_dx = mixed["dE_dlambda"][1] - mixed["dE_dlambda"][0]
 ```
 
-Here `dE_dx` is the energy derivative for replacing Sr with Ba while the fractions sum to one. A vector mixes the sites together. A matrix supplies independent fractions per site, with one row per mixed site in atom order. This can require one joint state per candidate assignment (default limit 256). Create a new scan when positions or the cell change. A CPU reference implementation accepts a `Program` through `turbomace.reference.AlchemicalReference`. See the [alchemical API](../reference/modules/alchemical.rst).
+Here `dE_dx` is the energy derivative for replacing Sr with Ba while the fractions sum to one. A vector mixes the sites together. A matrix supplies independent fractions per site, with one row per mixed site in atom order. This can require one joint state per candidate assignment (default limit 256). Create a new scan if the positions, cell or atom identities change. A CPU reference implementation accepts a `Program` through `turbomace.reference.AlchemicalReference`. See the [alchemical API](../reference/modules/alchemical.rst).

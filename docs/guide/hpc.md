@@ -42,4 +42,6 @@ export MASTER_PORT=29500
 srun --export=ALL python run_md.py
 ```
 
+The repository includes `scripts/cluster/fetch_model.sh` for checkpoint setup, `relax_cpu.slurm` for CPU relaxation, `cpu_gate.slurm` for the CPU benchmark gate and `comparison_repeats.sh` for repeated comparisons. Inspect the script settings for your site.
+
 For a complete restartable job, see [the distributed MD job script](https://github.com/SMTG-Bham/TurboMACE/blob/main/scripts/cluster/dd_md.slurm). Set `TM_PROFILE=1` for operation timings and use the same hardware and allocation when comparing wall times.

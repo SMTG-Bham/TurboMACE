@@ -1,10 +1,7 @@
 turbomace.dispersion
 ====================
 
-The configuration class :class:`turbomace.Dispersion` is documented on the :doc:`turbomace` page. See
-:doc:`../../guide/dispersion` for how to use it.
+See :doc:`../../guide/dispersion` for workflows and :class:`turbomace.Dispersion` for the top-level import.
 
-.. automodule:: turbomace.dispersion
-   :members:
-   :exclude-members: Dispersion
-   :show-inheritance:
+.. autoclass:: turbomace.Dispersion
+   :no-index:

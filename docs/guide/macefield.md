@@ -19,7 +19,7 @@ print(out["dipole"], out["becs"].shape, out["polarizability"])
 
 The default field is zero. The dipole is the negative energy derivative with respect to field. `response=True` adds six evaluations for the field derivatives. `polarizability` is the derivative of dipole with respect to field. The dimensionless quantity that mace-field's calculator calls polarisability appears here as `susceptibility`. See the [field response definitions](polar.md#measure-field-response).
 
-With ASE, `TurboMACECalculator` reads the same `external_field` key. Use `FieldContributionCalculator` to add the difference between finite- and zero-field predictions to a separate zero-field potential.
+With ASE, `TurboMACECalculator` reads the same `external_field` key. See [Add a field contribution to an existing potential](polar.md#add-a-field-contribution-to-an-existing-potential) for using a separate zero-field potential.
 
 ## Device and model coverage
 

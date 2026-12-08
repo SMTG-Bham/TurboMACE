@@ -1,20 +1,18 @@
 # Accuracy and validation
 
-Use the original mace-torch checkpoint in float64 as the reference. Compare the same
-structures, head, charge, spin and boundary conditions. For a worked comparison on
+Use the original mace-torch checkpoint in float64 as the reference. Compare the same structures, head, charge, spin, dispersion and boundary conditions. For a worked comparison on
 your own structures, see [Export a model](guide/export.md).
 
 ## How close to mace-torch
 
-These are the standard absolute regression targets for short-range models. Individual
-qualification cases have their own limits. Energy is the total divided by atom count.
-The other columns give the largest absolute difference over components or atoms.
+The table gives the absolute limits of the trained short-range model parity test. Energy differences are divided by atom count, and the other columns use the largest difference over components or atoms. Other tests use different limits. [Trained-model parity test](https://github.com/SMTG-Bham/TurboMACE/blob/452e07e1/tests/parity/test_parity_mace_torch.py)
 
 | Network precision | Energy (eV/atom) | Force (eV/Å) | Stress (eV/Å³) | Atomic energy (eV) |
 | --- | ---: | ---: | ---: | ---: |
 | fp64, default splines | 5 × 10⁻¹⁰ | 1 × 10⁻⁶ | 1 × 10⁻⁸ | 5 × 10⁻⁹ |
 | fp32 | 5 × 10⁻⁷ | 1 × 10⁻⁵ | 5 × 10⁻⁸ | 1 × 10⁻⁵ |
-| fp32 with CUDA TF32 enabled | 2 × 10⁻³ | 1 × 10⁻² | 2 × 10⁻⁴ | 1 × 10⁻² |
+
+Synthetic exact-radial CPU qualification uses absolute limits of 10⁻¹⁰ eV/atom, 10⁻⁹ eV/Å and 10⁻¹⁰ eV/Å³. The shared fp32 contract for other test families uses 2 × 10⁻⁵, 2 × 10⁻⁴ and 2 × 10⁻⁵ respectively, with each limit scaled by the larger of one or the corresponding reference magnitude. The CUDA TF32 smoke test compares against fp32 with a relative error threshold of 10⁻². These are test limits, and actual errors depend on the checkpoint and structure. [Qualification tests](https://github.com/SMTG-Bham/TurboMACE/blob/452e07e1/tests/qualification/test_q1_parity.py) · [Shared tolerances](https://github.com/SMTG-Bham/TurboMACE/blob/452e07e1/tests/support/tolerances.py) · [CUDA tests](https://github.com/SMTG-Bham/TurboMACE/blob/452e07e1/tests/backends/cuda/test_cuda.py)
 
 - **Reference calculation.** Use `precision="fp64", radial="exact"` on CPU or CUDA to evaluate the radial network directly. Short-range models typically agree with mace-torch to floating-point rounding.
 - **Default calculation.** `radial="spline"` approximates the radial network. The default `spline_tol=1e-7` targets interpolation error relative to each column's maximum. A warning reports the achieved error if a table misses its target.
@@ -40,8 +38,10 @@ and batch composition. [Qualification tests](https://github.com/SMTG-Bham/TurboM
 - **Cutoff and basis.** Some attention or nonlinear models already have a jump at the cutoff. The export preserves it. For the Chebyshev basis, TurboMACE differentiates the radial term that mace-torch omits from its forces.
 - **Stress on open axes.** TurboMACE divides the strain derivative by the supplied cell volume. In a slab or a molecule in a box, mace-torch may extend the cell before dividing. Compare virials or use the same volume when checking stress.
 - **Polar models.** Atomic energies include electrostatic terms and sum to the total. Open-boundary dipolar models inherit an orientation dependence from the finite charge displacement used in real space. For checkpoints trained with pair repulsion, select the export convention used during training. See [Run a MACE-POLAR model](guide/polar.md).
-- **AMD GPUs.** The synthetic suite passed on the MI210. Of 60 trained-model cases, MACE-OFF23 small passed all 20. MP-0 and OMAT medium each exceeded the limits in seven spline or fp32 cases and passed fp64 exact. Radeon coverage remains unqualified. [MI210 trained-model results](https://github.com/SMTG-Bham/TurboMACE-data-store/blob/main/archive/reports/hip-foundation-2026-11.md)
+- **AMD GPUs.** The synthetic suite passed on the MI210. Of 60 trained-model cases, MACE-OFF23 small passed all 20. MP-0 and OMAT-0 medium each passed 13 of 20. See issue #202 for the investigation and the cases that also failed on CPU. Radeon coverage remains unqualified. [MI210 qualification investigation](https://github.com/SMTG-Bham/TurboMACE/issues/202)
+
+For repeated calls, use numerical tolerances where reductions can change summation order. For example, the CUDA D3 three-body force is reproducible to rounding, with reported differences up to 3 × 10⁻¹⁷ eV/Å.
 
 For trajectories and free energies, convergence also depends on the timestep, system
 size, sampling and, for path integrals, the bead count. See [Molecular dynamics](guide/md.md),
-[Path-integral molecular dynamics](guide/pimd.md) and the [archived validation reports](https://github.com/SMTG-Bham/TurboMACE-data-store/tree/main/bench/baselines).
+[Path-integral molecular dynamics](guide/pimd.md) and the [qualification tests](https://github.com/SMTG-Bham/TurboMACE/tree/main/tests/qualification).

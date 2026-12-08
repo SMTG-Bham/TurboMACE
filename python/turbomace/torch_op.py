@@ -155,7 +155,7 @@ def energy(model, positions, species, system, sender, receiver, shifts, n_system
     Resident ROCm tensors use the model's caller-stream HIP route, without host staging.
     Index tensors must be int32 and shifts float64 (float32 for tensors on the ``mps`` device of a
     Metal model, which are evaluated in place without copies). Backward requests with
-    ``create_graph=True`` and higher-derivative APIs (Hessians) are evaluated by the training path for a CPU
+    ``create_graph=True`` and higher-derivative APIs (Hessians) are evaluated by the training path for a CPU or CUDA
     float64 model loaded with ``radial="exact"`` (no dispersion, no polar ops; the second derivatives are those
     of the exact-radial function the engine evaluates) and raise ``RuntimeError`` for any other model.
 
@@ -212,7 +212,7 @@ def energy(model, positions, species, system, sender, receiver, shifts, n_system
         different values for the same embedding feature.
     RuntimeError
         During backward, if gradient mode is enabled (``create_graph=True`` or a higher
-        derivative is requested) and the model is not a CPU float64 ``radial="exact"`` model without dispersion
+        derivative is requested) and the model is not a CPU or CUDA float64 ``radial="exact"`` model without dispersion
         or polar ops.
 
     Notes

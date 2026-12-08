@@ -2,21 +2,17 @@
 
 ## Typical speed
 
-On one NVIDIA A100-SXM4-80GB, MACE-OMAT-0 medium evaluated 40,000 SrTiO₃ atoms
-at **548,000 atom-steps/s** in fp32 on a prepared graph. Building the neighbour list
-on every call brought the rate to **508,000 atom-steps/s**. Each step returns energy,
-forces and stress. These are medians from three rounds on the same GPU.
-[A100 measurements and comparison methods](https://github.com/SMTG-Bham/TurboMACE-data-store/tree/main/bench/baselines/compete-sx020-a100-2026-12)
+A 21-round interleaved repeat on one A100-SXM4-80GB evaluated a 40,000-atom SrTiO₃ cell with MACE-OMAT-0 medium in fp32. Each evaluation requested energy, forces and stress. The LAMMPS row includes integration and neighbour-list updates over 100 steps.
 
-| Atoms | Prepared graph, fp32 | Whole call, fp32 | Prepared graph, fp64 | Whole call, fp64 |
-| ---: | ---: | ---: | ---: | ---: |
-| 1,080 | 358,000 | 275,000 | 216,000 | 191,000 |
-| 40,000 | 548,000 | 508,000 | 275,000 | 265,000 |
+| Timed workload | TurboMACE (atom-steps/s) | Comparator | Speed ratio |
+| --- | ---: | --- | ---: |
+| Prepared graph | 547,000 | mace-torch + cuEquivariance 0.13 | 5.97× |
+| Whole call including neighbours | 508,000 | Symmetrix-XL 0.2.0 through ASE | 2.03× |
+| LAMMPS MD loop | 507,000 | Symmetrix-XL 0.2.0 in LAMMPS | 1.94× |
 
-Rates are in atom-steps/s. The whole-call rate at 40,000 atoms was 2.0× Symmetrix-XL
-0.2.0 in fp32 and 2.1× in fp64 through its ASE interface. In a separate M1 Max test,
-MACE-MP-0 medium on Metal reached 21,000–74,000 atom-steps/s through ASE for 64–1,728 atoms.
-[Hardware benchmark archive](https://github.com/SMTG-Bham/TurboMACE-data-store/tree/main/bench/baselines)
+The figures below and the repository [figure provenance record](https://github.com/SMTG-Bham/TurboMACE/blob/452e07e1/docs/_static/paper/PROVENANCE.txt) identify the benchmark workloads. The raw hardware reports are in the access-restricted TurboMACE-data-store.
+
+![Prepared-graph throughput on one A100 by size and precision](_static/paper/throughput.svg)
 
 ## Timing your own runs
 
@@ -26,8 +22,7 @@ timing 30 or more calls. For CUDA, use events or synchronise before starting and
 the wall clock. A prepared-graph measurement excludes neighbour-list construction.
 
 From the repository root, run the smoke workload on the baseline and candidate builds,
-changing the output filename on the second run. The smoke configuration uses seeded
-synthetic models.
+changing the output filename on the second run. The smoke configuration uses seeded synthetic models. Install the `test` extra for the smoke dependencies. Use `build_tools/build.sh` or run `python build_tools/record_build.py --build-dir /path/to/exact-build` for each installed native build before timing it. Record from the build environment, where the matching `nanobind` and `scikit-build-core` versions are installed. `compare` reports runs without recorded or compatible build provenance as incomparable.
 
 ```bash
 python -m bench.suite run --config bench/configs/smoke.json --output baseline.json --require-all
@@ -35,8 +30,7 @@ python -m bench.suite run --config bench/configs/smoke.json --output baseline.js
 python -m bench.suite compare baseline.json candidate.json
 ```
 
-Report wall time, atom-steps/s and peak memory. Justify any regression above 3% on
-the same hardware and configuration. Use `TM_PROFILE=1` separately to inspect per-op
+Record wall time, atom-steps/s and peak memory. The smoke suite checks synthetic workloads. For an engine timing on a compatible Sr/Ti/O checkpoint, run `turbomace bench engine model.tmace --device cuda`. Use `TM_PROFILE=1` separately to inspect per-op
 timings because profiling disables CUDA graph replay.
 [Benchmark suite](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/README.md)
 
@@ -53,25 +47,22 @@ On 11 November 2026, a 512-atom synthetic model on one shared ARCHER2 MI210
 (`gfx90a`, ROCm 6.3.4) took 5.59 ms per call in fp64 spline mode and 4.69 ms in fp32
 spline mode. Exact radial evaluation took 6.14 ms and 5.18 ms respectively. These
 graph-scope timings include transfers and outputs with the neighbour graph cached.
-The [initial measurements](https://github.com/SMTG-Bham/TurboMACE-data-store/tree/main/bench/baselines/hip-mi210-2026-11)
-record owned device memory and process RSS separately. For regression testing, use
-the later [controlled MI210 baseline](https://github.com/SMTG-Bham/TurboMACE-data-store/blob/main/bench/baselines/hip-mi210-controlled-2026-11/REPORT.md)
+The report records owned device memory and process RSS separately. The later controlled MI210 baseline covers 124 cases on an exclusive allocation. [MI210 baseline tracker](https://github.com/SMTG-Bham/TurboMACE/issues/203)
 
 ## Single-GPU capacity and multi-GPU scaling
 
 On an 80 GB A100, the tiled engine completed three consecutive energy, force and stress
 calls on 25.74 million atoms in fp32 and 13.05 million in fp64 (SrTiO₃, MACE-OMAT-0
-medium). Untiled capacities were 1.60 million and 0.847 million respectively.
+medium). Untiled capacities were 1.60 million and 0.847 million respectively. The 25,738,940-atom probe took 118.97 s for its third call and used 65.89 GB of pinned host memory. The 26.19 million-atom probe exceeded available memory.
+
+Under the same three-call capacity protocol, untiled Symmetrix-XL 0.2.0 reached 1.352 million (speed profile) and 1.080 million (capacity profile) in fp32, and 0.541 million and 0.446 million respectively in fp64. The figure’s tiled Symmetrix-XL segment used a separate LAMMPS protocol.
 
 ![Single-GPU cell capacity by precision, implementation and memory mode](_static/paper/capacity.svg)
 
 Largest completed SrTiO₃ cells on one A100. The hatched Symmetrix-XL value was reported
 by its authors under a different, two-evaluation LAMMPS protocol.
 
-The domain-scaling runs used one to thirty 40 GB A100 GPUs connected over PCIe and
-InfiniBand. See [large systems](guide/large-systems.md) for the domain workflow and the
-[scaling records](https://github.com/SMTG-Bham/TurboMACE-data-store/tree/main/bench/baselines/sulis-dd-2026-11)
-for model settings, node layout and timings.
+The domain-scaling runs used one to thirty 40 GB A100 GPUs connected over PCIe and InfiniBand. For a fixed 2.03 million-atom cell, 30 GPUs achieved 90.4% strong-scaling efficiency relative to one GPU. A separate 30-GPU capacity probe completed two MD steps at 270.05 million atoms with host offload. See the [large systems guide](guide/large-systems.md) and the [checked-in scaling records](https://github.com/SMTG-Bham/TurboMACE/tree/452e07e1/tests/fixtures/benchmarks/sulis-dd-2026-11).
 
 ![Strong and weak scaling of molecular dynamics from one to thirty A100 GPUs](_static/multi_gpu/speedup30.png)
 
@@ -80,7 +71,7 @@ Strong scaling keeps the total system size fixed. Weak scaling keeps the work pe
 ## CPU engine
 
 The generated measurements below cover energy, forces and stress on a prebuilt graph
-on one Xeon socket. Each comparison names its model, CPU and thread count.
+on one Xeon socket. The controlled CPU runs use commit `30d33575` and GCC 13.3. These are historical measurements. Later CPU changes are outside their scope, and the CPU code comparison used Symmetrix-XL 0.1.2. Each comparison names its model, CPU and thread count.
 
 <details>
 <summary>CPU throughput by model, socket and precision</summary>

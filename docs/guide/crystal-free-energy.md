@@ -8,7 +8,7 @@ import turbomace as tm
 from turbomace.pimd.crystal import HarmonicCrystal, crystal_free_energy
 from turbomace.vibrations import Vibrations
 
-model = tm.load("model.tmace")
+model = tm.load("model.tmace", radial="exact")
 crystal = read("relaxed-supercell.extxyz")
 vib = Vibrations(model).run(crystal)
 if vib.failed:
@@ -21,7 +21,7 @@ result = crystal_free_energy(
 print(result.free_energy, result.error)  # eV per supercell
 ```
 
-The calculation integrates from the harmonic reference to the physical potential, then adds the nuclear quantum contribution by mass integration. The error combines the sampling errors of the two stages. Check bead count, quadrature, timestep and supercell size separately. Use a separate run directory for each phase and convergence setting. Each result describes one labelled basin. Include relevant degeneracies when comparing phases. [Crystal free-energy method](https://doi.org/10.1073/pnas.2111769119)
+The calculation integrates from the harmonic reference to the physical potential, then adds the nuclear quantum contribution by mass integration. The error combines the sampling errors of the two stages. Check bead count, quadrature, timestep and supercell size separately. Reuse a run directory to resume the same calculation. Use a separate directory for each phase and convergence setting. Each result describes one labelled basin. Include relevant degeneracies when comparing phases. [Crystal free-energy method](https://pmc.ncbi.nlm.nih.gov/articles/PMC8832981/)
 
 ## Mapped energy and heat capacity
 
@@ -38,7 +38,7 @@ run = pimd(
 print(run.hma.energy_hma.mean(), run.hma.heat_capacity_hma)
 ```
 
-The reference sites must remain meaningful throughout sampling. Diffusion or a phase transition breaks that assumption. Check the finite-difference displacement used by the heat-capacity estimator.
+Use `HMA(reference, discard=500.0)` to omit the first 500 fs. `run.hma` stores the mapped analysis. The reference sites must remain meaningful throughout sampling. Diffusion or a phase transition breaks that assumption. Check the finite-difference displacement used by the heat-capacity estimator.
 
 ## Isotropic Gibbs free energy from a volume grid
 

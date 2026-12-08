@@ -1,6 +1,6 @@
 # Test experimental HIP execution modes
 
-The default HIP engine uses eager execution and generic kernels. The following opt-ins produced correct outputs in scoped MI210 tests. Generated add was slower and replay gave at most a 1% gain across the tested sizes. Radeon and wave32 remain unqualified. See [Run on AMD GPUs with HIP](hip.md) for supported inference and the [MI210 measurement notes](https://github.com/SMTG-Bham/TurboMACE/blob/main/docs/development/hip-runtime-preparation-wip.md) for test conditions.
+The default HIP engine uses eager execution and generic kernels. The following opt-ins produced correct outputs in scoped MI210 tests. Replay gave at most a 1% gain across the tested sizes. Radeon and wave32 remain unqualified. See [Run on AMD GPUs with HIP](hip.md) for supported inference and the [MI210 measurement notes](https://github.com/SMTG-Bham/TurboMACE/blob/main/docs/development/hip-runtime-preparation-wip.md) for test conditions. The MI210 tests passed for fp64 and fp32, each with exact and spline radials. Generated add was 2.8–3.2% slower in the measured cases. Peak-memory qualification remains pending.
 
 ## Try a generated node-add kernel
 
@@ -10,7 +10,7 @@ Check `model.engine.memory_report()["rtc_add_launches"]` after running a model c
 
 ## Test graph replay
 
-`TM_HIP_EXPERIMENTAL_GRAPH=1` enables an experimental replay path for untiled inference without halos, node inputs, profiling or HIPRTC add. `TM_GRAPH=0` disables it. The first eligible call warms resources. Other schedules use eager execution. Check `experimental_graph_captures` and `experimental_graph_replays` in `memory_report()` and compare changing geometry against eager results. A graph launch failure propagates to the caller.
+`TM_HIP_EXPERIMENTAL_GRAPH=1` enables an experimental replay path for untiled inference without halos, per-atom virials, node inputs, profiling or HIPRTC add. `TM_GRAPH=0` disables it. The first eligible call warms resources. Other schedules use eager execution. Check `experimental_graph_captures` and `experimental_graph_replays` in `memory_report()` and compare changing geometry against eager results. A graph launch failure propagates to the caller.
 
 ## Check batched bead forces
 
