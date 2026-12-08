@@ -29,7 +29,7 @@ log.lammps
 *.out
 *.stats
 slurm-*
-# Result sets and the old archive/ live in TurboMACE-data-store (bench/README.md).
+# Local benchmark results and archives.
 /bench/baselines/
 /archive/
 

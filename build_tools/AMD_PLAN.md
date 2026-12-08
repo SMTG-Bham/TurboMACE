@@ -1,7 +1,7 @@
 # AMD engine development plan
 
 #218 candidate is a narrow synchronous HostEngine upload cache keyed by mapped owned host generation and dimensions. Publish readiness only after successful completion; geometry always uploads, and errors/release/path changes invalidate it. No resident implementation or kernel changes. Host contracts, four MI210 lifecycle cases, direct-copy tracing and strict124 pass. Minimal reversed-order warmed graph/ASE confirmation also passes; whole-call timing claims stay limited to the measured small synthetic fixture.
-MI210 validation scope and measured costs: [integrated qualification report](https://github.com/SMTG-Bham/TurboMACE-data-store/blob/main/bench/baselines/hip-resident-tiling-dispersion-2026-11/REPORT.md).
+See the [HIP guide](../docs/guide/hip.md) for MI210 support and qualification scope.
 
 
 Local receiver-tiling candidate (#214/#228/#230): retain generic GView receiver/sender-subset operations and uniform-barrier block sender; expose explicit rows, keep/replay and eager/lazy lists only. Disable automatic rows, narrow keep, input recomputation, grow/regrow, regeneration/offload and tiled geometry/virials. Exact radial allocations remain full-graph; HIP-only upload publication is exception safe. Host mocks and offline SDK compilation are readiness checks, not MI210 acceptance; ARCHER ROCm 6.3 must rebuild the candidate compiled locally with SDK 7.16.
@@ -16,7 +16,7 @@ this engine, with capability checks and separately measured tuning choices.
 The first numerical qualification passed on ARCHER2's Instinct MI210 (`gfx90a`,
 wave64, ROCm 6.3.4) on 11 November 2026. This covers the synthetic-model host-array
 suite; Radeon/wave32 execution remains unqualified. The later
-[MI210 host-workflow comparison](https://github.com/SMTG-Bham/TurboMACE-data-store/blob/main/bench/baselines/hip-host-workflows-2026-11/REPORT.md)
+MI210 host-workflow comparison
 passes the 3% gate for its 124 graph/e2e/ASE and batch cases.
 
 The initial audit, dated 11 November 2026, used commit
@@ -371,7 +371,7 @@ CPU/CUDA regression evidence; no AMD speed claim is possible from compile checks
   bitwise-repeat checks for all four precision/radial cases of a 512-atom synthetic
   residual model. [The performance page](../docs/performance.md#initial-mi210-measurements)
   records wall time, throughput and memory scope. The later
-  [controlled host-workflow comparison](https://github.com/SMTG-Bham/TurboMACE-data-store/blob/main/bench/baselines/hip-host-workflows-2026-11/REPORT.md)
+  controlled host-workflow comparison
   passes the 3% gate for 124 cases, independently of those initial shared-allocation timings.
 - ARCHER2 requires direct `g++` and explicit CPU LibSci include/library paths:
   the Cray `CC` wrapper injected HIP/MPI into `_core` and broke import-order
@@ -391,8 +391,7 @@ CPU/CUDA regression evidence; no AMD speed claim is possible from compile checks
 
 Native HIP Vibrations uses host geometry, batched force submissions and ASE analysis. Synthetic
 constrained-water MI210 checks pass Hessians, squared frequencies, modes, constraints, rebatching
-and restart in both precisions/radial modes. The shared host-workflow archive records throughput
-and memory. Trained-model convergence and Radeon remain open; resident MD/relaxation stay gated.
+and restart in both precisions/radial modes. The host-workflow benchmark measured throughput and memory. Trained-model convergence and Radeon remain open; resident MD/relaxation stay gated.
 
 ### Host supercell phonons (#236)
 
@@ -404,8 +403,7 @@ convergence and Radeon remain open; resident MD/relaxation stay gated.
 
 ### Host spline preparation qualification (#210)
 
-The [MI210 extraction report](https://github.com/SMTG-Bham/TurboMACE-data-store/blob/main/bench/baselines/hip-host-tables-2026-11/REPORT.md) records a fresh
-124-case warm 3% pass, native54, cold108/table36 and profile36 passes. All 18 cold first-call medians
+MI210 extraction passed the 124-case warm 3% gate, native54, cold108/table36 and profile36. All 18 cold first-call medians
 improve; NonLinear fp64 at 16 threads is 13.309124 -> 0.766104 s. The largest pre-validation peak
 host-RSS cost is +286.234 MiB / 11.687% for OMAT fp32 at 16 threads, alongside an 11.09x shorter
 first call; owned GPU peaks match. The measured host-memory tradeoff and phased cold ordering are
@@ -415,8 +413,7 @@ Runtime audits use the actual Torch-bundled GNU libgomp preload and recorded Lib
 ### HIP interaction-layer checkpointing (#213)
 
 Two unchanged host-boundary production files and three tests follow accepted #210. Defaults remain
-`checkpointing=False`, `auto_checkpoint=0`. The [MI210 report](https://github.com/SMTG-Bham/TurboMACE-data-store/blob/main/bench/baselines/hip-checkpoint-2026-11/REPORT.md)
-records native24, default warm124, calibrated pressure4 and profile8 passes. Enabled replay costs
+`checkpointing=False`, `auto_checkpoint=0`. MI210 checkpointing passed native24, default warm124, calibrated pressure4 and profile8. Enabled replay costs
 10.881–13.104%; 36.066% arena savings yield 3.518–3.535% total-owned savings in exact mode or
 27.554–28.238% in spline mode. The measured opt-in memory/cost tradeoff is explicit. A 512 MiB
 runtime reserve and traced post-OOM rebuild bounds qualify typed allocation recovery; the retained
@@ -426,7 +423,7 @@ near-zero-free-memory HSA abort remains outside Python recovery. Radeon and #202
 
 A shared native/Python implementation adds ROCm-aware dispatch, resident feature/geometry/output
 buffers, stream/event ordering and prepared topology/current image cells. Its versioned extension
-capabilities distinguish implementation from MI210 hardware qualification, recorded in the integrated report. Pointer
+capabilities distinguish implementation from MI210 hardware qualification. Pointer
 allocation ranges and logical tensor extents, aliases, failed embedding lifetimes, cross-thread model
 entry and event failure cleanup have focused host tests. Existing host-only and CPU/CUDA/Metal paths
 retain their contracts; native device graph build, graph replay and autograd remain separate issues.

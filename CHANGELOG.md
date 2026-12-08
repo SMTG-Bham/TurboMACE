@@ -138,9 +138,8 @@ Unreleased updates:
     - 975,560 atoms: 520k instead of 505k;
     - 10,001,880 atoms run again (386k, 71.0 GB) instead of running out of memory.
   - Thermo agrees to the printed digits. The host pair style `turbomace` was not affected.
-  - Row L1 of `compete-sx020-a100-2026-12` was rerun with the fix (`L1-fix687/` in the data store, with the
-    executable A/B and the bisect). TurboMACE is now 1.94x Symmetrix-XL 0.2.0 at 40,000 atoms and 2.04x at
-    975,560, and 5.1x and 4.5x mace-million.
+  - Row L1 of `compete-sx020-a100-2026-12` was rerun with the fix. TurboMACE is now 1.94x Symmetrix-XL 0.2.0 at
+    40,000 atoms and 2.04x at 975,560, and 5.1x and 4.5x mace-million.
 - LAMMPS `compute turbomace/timing` (#669), from the Symmetrix-XL parity audit (#558): a global vector, for
   `thermo_style` and `fix ave/time`, of the milliseconds per pair call by stage. The stages are graph, host-to-device
   copies, forward, backward, device-to-host copies, halo exchange of the layer features and of their gradients, and
@@ -151,7 +150,7 @@ Unreleased updates:
   hook (`set_stage_hook`). `libturbomace_lammps` exports `turbomace_lammps_set_timing` and
   `turbomace_lammps_read_timing` outside the C table, so the API stays at version 13.
 - Symmetrix-XL comparison on the A100 measured again with its latest release, 0.2.0 (#369).
-  - New data-store set `bench/baselines/compete-sx020-a100-2026-12/`. It reruns rows T1 and L1 of
+  - The December comparison reruns rows T1 and L1 of
     `compete-2026-11` on TurboMACE main `5630f7a5`, with three rounds and a fidelity gate against mace-torch fp64.
   - TurboMACE is 2.0x Symmetrix-XL 0.2.0 at 40,000 atoms in fp32 (ASE; 548k/508k atom-steps/s, graph/e2e), 2.1x
     in fp64 and 2.1-2.2x at 1080 atoms. In LAMMPS (same executable) it measured 1.5x at 40,000 atoms and 2.0x at 975,560. After the #687
@@ -340,15 +339,14 @@ Unreleased updates:
   copies for image peers were not built (they were 0.8-2% of a step on main).
 - Measured: `pair_style turbomace ... device cpu` on two Ice Lake nodes (#513) runs 87,880 atoms 1.92 times as fast
   as one node (96%) and 10,985 atoms 1.80-1.84 times (90-92%); weak scaling at 43,940 atoms per node is 96%. One
-  rank per socket was the fastest layout tried. Records in the data store, `bench/baselines/lammps-cpu-513-2026-11/`.
+  rank per socket was the fastest layout tried.
 - Measured: `pair_style turbomace ... device cuda` on two A100 nodes, one GPU each, with the exchanges through host
   memory (#513) runs 552,960 atoms 1.93 times as fast as one GPU (96.5%) and 87,880 atoms 1.77 times (88.5%); weak
-  scaling at 276,480 atoms per GPU is 94%. Records in the data store, `bench/baselines/lammps-cpu-513-2026-11/`.
+  scaling at 276,480 atoms per GPU is 94%.
 - `libturbomace_lammps` on x86-64 Linux comes with `libturbomace_lammps_v3.so` and `_v4.so`, its CPU engines built
   for x86-64-v3 and -v4; it loads the newest one the CPU runs at the first CPU load (`TM_ISA` forces one) and the
   pair style names it in its start-up line. The default build is now as fast as a `TURBOMACE_LAMMPS_MARCH=x86-64-v4`
-  one (the portable build alone took 1.75-1.95 times as long on Ice Lake). Measurements in the data store,
-  `bench/baselines/lammps-cpu-513-2026-11/`.
+  one (the portable build alone took 1.75-1.95 times as long on Ice Lake).
 - The CPU symmetric contraction's depth-first walk keeps its scratch rows and chunk-major coefficient table on 64-byte
   lines in the AVX modules, so W-channel vectors no longer split cache lines (#505). On an Ice Lake socket the symcon
   backward is 1-9% faster on v3 and v4, the forward up to 15%, and a whole call up to 2.6% on a corr4 model and
@@ -366,7 +364,7 @@ Unreleased updates:
   list against ASE, vesin and matscipy, edge sets checked). The registry is `python/turbomace_doctor/benchmarks.py`; `python -m bench.<module>` still works. **Breaking:** the
   engine timing is now `turbomace bench engine MODEL.tmace` (the bare `turbomace bench MODEL.tmace` exits with a hint).
   Retired from `bench/`: the ad hoc `bench_cpu.py`, `bench_gpu.py`, `bench_torchsim.py` and `scripts/cluster/bench.slurm`
-  (the suite configs cover them), and, archived in TurboMACE-data-store under `archive/bench-retired-2026-11/`, the answered
+  (the suite configs cover them), the
   `diagnose_compute.py`/`diagnose_relax_gap.py` (`relax_gpu.slurm` no longer runs it), the plan-2026-11 `drv.py`,
   `kernels.py`, `compete_drv.py` and `sx_extract.sh`, and the Sulis domain-decomposition probes, plots and Slurm scripts.
 - CUDA phonon displacement sweeps on an A100-SXM4-80GB repeat the Metal supercell sweep (Si at 16–512 atoms, Si and
@@ -376,12 +374,8 @@ Unreleased updates:
   on CUDA the ASE calculator's GPU-built, skinned neighbour list and native batching each reorder the sums (with
   `neighbor_backend="native", skin=0` the calculator matches native exactly); on Metal it is batching of 216-atom
   cells. The vibrations guide no longer calls the cause open.
-- Benchmark results, measurement records, `archive/` and `bench/paper_figs/` (1,513 files, about 40 MB) moved to
-  [TurboMACE-data-store](https://github.com/SMTG-Bham/TurboMACE-data-store) at the same paths, copied byte for byte
-  from main `21a1165f`. Every `bench/baselines/...` or `archive/...` path in this changelog and in code comments now
-  refers to the data store. The sets the docs tables are generated from and the Sulis domain-decomposition records
-  that tests read stay here, in `tests/fixtures/benchmarks/`; drivers that write result sets default to a data-store
-  clone beside the checkout (`TM_DATA_STORE`).
+- Benchmark tables and domain-decomposition tests read their published results and Sulis records from
+  `tests/fixtures/benchmarks/`.
 - The CPU `lr_feat` and `lr_energy` ops (also run by Metal) check the block layout of their irreps when they are
   added: two spin channels of l = 0..l_max, one copy per block for the multipoles and one per GTO width for the
   features (`lr_energy`: one channel). A program with another layout raised no error and read and wrote out of
@@ -2390,8 +2384,7 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 - `bench.pimd --neighbor-list bead|centroid` records the selected strategy and reports process peak RSS
   separately from CUDA engine and Torch allocation scopes.
 - 129 CPU and 15 CUDA PIMD checks pass. Rebuild probes improve by up to 82%, but full water runs show no
-  reliable net speedup; keep the option disabled by default. The
-  [report](https://github.com/SMTG-Bham/TurboMACE-data-store/blob/main/bench/baselines/pimd-neighbors-2026-11/REPORT.md) records 8/32-bead time, throughput and memory.
+  reliable net speedup; keep the option disabled by default. The comparison measured time, throughput and memory at 8 and 32 beads.
 
 ### Path-integral and polar merge integration (#193)
 
@@ -2409,7 +2402,6 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 - CPU CI explicitly installs the compatible polar oracle after the ordinary suite and fails if it cannot run,
   instead of silently skipping it under the standard mace-torch 0.3.16 development pin.
 - The CPU fp32 accuracy fix costs 15–48% in four local MACE-POLAR-1-S exact-mode cases; fp64 timings are similar.
-  The [measurement report](https://github.com/SMTG-Bham/TurboMACE-data-store/blob/main/bench/baselines/cpu-polar-2026-11/REPORT.md) records time, throughput, memory and scope.
 
 ### CPU: controlled timing gate and benchmark matrix (#283)
 
@@ -2816,8 +2808,7 @@ and virial, `v4` build, three interleaved rounds against main 43d2fdf, median of
   mode and 27.554–28.238% in spline mode. This is an explicit opt-in memory/performance tradeoff.
 - Pressure qualification retains a 512 MiB reserve and proves typed OOM, same-allocation automatic
   success, same-model decision refresh and recovery. An earlier zero-free-memory HSA process abort
-  remains a limitation; universal exhaustion recovery is not claimed. See the
-  [archived report](https://github.com/SMTG-Bham/TurboMACE-data-store/blob/main/bench/baselines/hip-checkpoint-2026-11/REPORT.md).
+  remains a limitation; universal exhaustion recovery is not claimed.
 
 ### HIP host spline preparation (#210)
 
@@ -2832,7 +2823,7 @@ and virial, `v4` build, three interleaved rounds against main 43d2fdf, median of
   124-case warm comparison passes the 3% gate. All 18 cold first-call medians improve (0.921–94.244%).
   Worst pre-validation host RSS grows 11.687% (+286.234 MiB) for OMAT fp32 at 16 threads, alongside
   an 11.09x shorter first call; owned GPU peaks match. This measured host-memory tradeoff is explicit.
-  See [the report](https://github.com/SMTG-Bham/TurboMACE-data-store/blob/main/bench/baselines/hip-host-tables-2026-11/REPORT.md); Radeon remains unqualified.
+  Radeon remains unqualified.
 
 ### HIP host supercell phonons (#236)
 
@@ -2852,7 +2843,7 @@ and virial, `v4` build, three interleaved rounds against main 43d2fdf, median of
 - Synthetic constrained-water MI210 checks cover Hessians, squared frequencies, modes, constraints,
   rebatching and persistent restart in fp64/fp32 and exact/spline modes. Saved-force checkpoints
   fingerprint the HIP extension build. Trained-model displacement convergence and Radeon remain unqualified.
-- The shared [workflow archive](https://github.com/SMTG-Bham/TurboMACE-data-store/blob/main/bench/baselines/hip-host-workflows-2026-11/REPORT.md) records serial/batched
+- The qualification run measured serial/batched
   throughput and host/device memory for these synthetic cases; MD/relaxation remain rejected.
 
 ### HIP host batching and allocation recovery (#219)
@@ -2868,7 +2859,7 @@ and virial, `v4` build, three interleaved rounds against main 43d2fdf, median of
   not query or clear Torch's CUDA allocator. Rebuild the optional extension for the new memory query
   and `OutOfMemoryError` type.
 - MI210 qualification passes real allocation-failure/recovery checks in fp64/fp32 and exact/spline
-  modes. The [archived comparison](https://github.com/SMTG-Bham/TurboMACE-data-store/blob/main/bench/baselines/hip-host-workflows-2026-11/REPORT.md) passes the
+  modes. The warmed timing comparison passes the
   3% gate across 124 cases using the complete matrix and scoped reruns after the budget adjustment.
   Radeon execution and the separate trained-model accuracy findings remain open.
 

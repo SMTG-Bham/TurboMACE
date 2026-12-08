@@ -10,7 +10,7 @@ A 21-round interleaved repeat on one A100-SXM4-80GB evaluated a 40,000-atom SrTi
 | Whole call including neighbours | 508,000 | Symmetrix-XL 0.2.0 through ASE | 2.03× |
 | LAMMPS MD loop | 507,000 | Symmetrix-XL 0.2.0 in LAMMPS | 1.94× |
 
-The figures below and the repository [figure provenance record](https://github.com/SMTG-Bham/TurboMACE/blob/452e07e1/docs/_static/paper/PROVENANCE.txt) identify the benchmark workloads. The raw hardware reports are in the access-restricted TurboMACE-data-store.
+The {download}`figure provenance record <_static/paper/PROVENANCE.txt>` identifies the paper figures, benchmark inputs and plotting script.
 
 ![Prepared-graph throughput on one A100 by size and precision](_static/paper/throughput.svg)
 
