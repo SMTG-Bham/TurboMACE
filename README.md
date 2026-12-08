@@ -53,24 +53,24 @@ print(relaxed[0].energy, runs[0].log["temperature"][-1])
 | | |
 | --- | --- |
 | Backends | CPU (OpenMP, fp64 and fp32, AVX2/AVX-512 builds chosen at import), CUDA (fp64, fp32, optional TF32), Metal (fp32); experimental: AMD GPUs through HIP (inference only) |
-| Interfaces | Python API, ASE calculator, torch-sim model, PyTorch autograd op, LAMMPS `pair_style turbomace` (CPU, CUDA, KOKKOS; Metal on one MPI rank) |
-| Simulation | On CPU, CUDA and Metal: batched relaxation (FIRE, L-BFGS, BFGS, line searches, preconditioned and more; fixed or variable cell), batched MD (NVE, Langevin, Bussi, Nose-Hoover chains, NPT with stochastic cell rescaling, MTK and more), constraints, batched path-integral MD (PILE-L or PILE-G, Trotter or economised (Eco) springs, isotropic constant pressure (CPU-tested), fixed atoms and centre of mass, isotopes, centroid-virial estimators, restartable; optional shared centroid neighbour searches) |
+| Interfaces | Python API, ASE calculator, torch-sim model, PyTorch autograd op, LAMMPS `pair_style turbomace` (CPU, CUDA, KOKKOS and Metal, on any number of MPI ranks), i-PI socket client (`turbomace-ipi`); a slower [training path](docs/guide/training.md) gives second derivatives and weight gradients |
+| Simulation | On CPU, CUDA and Metal: batched relaxation (FIRE, L-BFGS, BFGS, line searches, preconditioned and more; fixed or variable cell), batched MD (NVE, Langevin, Bussi, Nose-Hoover chains, quantum thermal baths, NPT with stochastic cell rescaling, MTK and more), constraints, batched path-integral MD (PILE-L, PILE-G or PIGLET, Trotter, Suzuki-Chin or economised (Eco) springs, isotropic constant pressure (CPU and CUDA), replica exchange, fixed atoms and centre of mass, isotopes, centroid-virial estimators, restartable; optional shared centroid neighbour searches) |
 | Sampling and composition | Fixed-composition swaps and hybrid Langevin MD. Scan shared or site-specific fractions and compute their energy derivatives with the native CPU or CUDA engine, or on CPU with the [alchemical reference](docs/guide/compute.md#scan-continuous-composition-on-the-cpu). On CPU and CUDA, sum independent potentials or add fixed-charge Ewald, PME or DSF electrostatics. |
 | Vibrations | [Molecular vibrations and periodic phonons](docs/guide/vibrations.md): native batched displacement forces, ASE analysis, bands and DOS, and inputs for ASE thermochemistry |
-| Extras | D3(BJ) and D4 dispersion (CUDA on the GPU; CPU, Metal and HIP on the host in float64), long-range electrostatics of polar models (charges, spin, external field), charge and spin conditioned models, multihead models |
+| Extras | D3(BJ) and D4 dispersion (CUDA on the GPU; CPU, Metal and HIP on the host in float64) and opt-in reciprocal-space FourierD3, long-range electrostatics of polar models (charges, spin, external field), [MACELES](docs/guide/maceles.md) latent Ewald models and [MACEField](docs/guide/macefield.md) models in a uniform electric field (polarisation, Born charges) on CPU, CUDA and Metal, charge and spin conditioned models, multihead models |
 | Scale | Batches over several GPUs (`MultiGPU`, CUDA and HIP inference); one structure over many GPUs with domain decomposition (CUDA); 25 million atoms on one 80 GB GPU (MACE-OMAT-0 medium, fp32) |
 | Nuclear quantum methods | [PIMD guide](docs/guide/pimd.md), [crystal free energies](docs/guide/crystal-free-energy.md) and [issue-by-issue qualification](docs/development/pimd-handover-wip.md) |
 | Capability matrix | [Which feature works on which backend](docs/reference/capabilities.md) (precisions, radial modes, polar, dispersion, MD/relaxation/PIMD, LAMMPS, torch-sim, MultiGPU, domain decomposition), checked by a test |
-| Models | mace-torch `MACE`, `ScaleShiftMACE` and `PolarMACE`, including MACE-MP-0, MACE-OMAT-0, MACE-MPA-0, MACE-OFF23 and MACE-POLAR-1 |
+| Models | mace-torch `MACE`, `ScaleShiftMACE`, `PolarMACE`, `MACELES` and `MACEField`, including MACE-MP-0, MACE-OMAT-0, MACE-MPA-0, MACE-MH-1, MACE-OMOL-0, MACE-OFF23 and MACE-POLAR-1 |
 
 ## Status
 
 TurboMACE is tested against mace-torch as the reference: in float64 it agrees to about 1e-10 eV/atom and
 3e-7 eV/Å (exact radial mode: rounding level), in float32 to about 1e-7 eV/atom and 3e-6 eV/Å. Trained
-foundation models (MACE-MP-0, MACE-OMAT-0, MACE-OFF23) and synthetic models of every supported architecture
-are covered on CPU and CUDA; Metal is validated on synthetic models. Polar models with long-range
+foundation models (MACE-MP-0, MACE-OMAT-0, MACE-MPA-0, MACE-MH-1, MACE-OMOL-0, MACE-OFF23) and synthetic models
+of every supported architecture are covered on CPU and CUDA, and on Metal in fp32. Polar models with long-range
 electrostatics (MACE-POLAR-1-S and synthetic `PolarMACE` models) agree with mace-torch at rounding level in
-float64 with the exact radial MLP, on the CPU and CUDA, and run on Metal in fp32. See
+float64 with the exact radial MLP, on the CPU and CUDA, and on Metal in fp32 as closely as the CPU fp32 engine. See
 [accuracy and validation](docs/accuracy.md) for the details and known limits.
 
 The AMD HIP backend is experimental: it is qualified on one GPU type (MI210) with synthetic models, runs
@@ -78,6 +78,20 @@ inference only (no MD or relaxation), and is not built by default. Its status is
 [FAQ](docs/faq.md) and the [HIP development guide](build_tools/README.md#amd-hip-development).
 
 ## Performance
+
+Single-structure energy, forces and stress on one A100-SXM4-80GB, MACE-OMAT-0 medium on SrTiO3, every code in a
+row run in the same job (median of three rounds; the LAMMPS row is from the set's 3 December rerun;
+`bench/baselines/compete-sx020-a100-2026-12/` in
+[TurboMACE-data-store](https://github.com/SMTG-Bham/TurboMACE-data-store), #369). Atom-steps/s is atoms times
+evaluations per second; "GPU neighbour list" is `compute(atoms)` with the list built every call. Scopes and
+fidelity notes are in [typical speed](docs/performance.md#typical-speed).
+
+| Precision | System | TurboMACE (atom-steps/s) | Compared with |
+| --- | --- | --- | --- |
+| fp32 | 40,000 atoms | 548k on a prepared graph, 508k with the GPU neighbour list | 2.0x Symmetrix-XL 0.2.0 (ASE), 6.0x mace-torch + cuEquivariance 0.13 |
+| fp32 | 40,000 and 975,560 atoms in LAMMPS | 507k and 518k | 1.9x and 2.0x Symmetrix-XL 0.2.0 (same `lmp`), 5.1x and 4.5x mace-million (ML-IAP) |
+| fp64 | 40,000 atoms | 265k with the GPU neighbour list (275k on a prepared graph) | 2.1x Symmetrix-XL 0.2.0 (ASE; its fp64 forces are 4e-5 eV/A from mace-torch fp64) |
+| fp32 and fp64 | 1080 atoms | 275k and 191k with the GPU neighbour list (358k and 216k on a prepared graph) | 2.1x and 2.2x Symmetrix-XL 0.2.0 (ASE), 24x and 14x mace-torch + cuEquivariance 0.13 |
 
 <!-- benchmarks:start -->
 Batched drivers on one A100-80GB, MACE-OMAT-0 medium, rattled MgO supercells (fp64 / fp32). The first data column is seconds per structure (relaxation: FIRE to 0.02 eV/Å with the cell; MD: per 1000 Langevin steps); the others are how many times longer each tool takes. Single runs on a shared cluster: indicative. Full tables, plots and method: `docs/performance.md` (generated by `python -m bench.report`).
