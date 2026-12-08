@@ -18,7 +18,7 @@
 
 TurboMACE evaluates the energy, forces and stress of trained [MACE](https://github.com/ACEsuit/mace) interatomic potentials. Its C++ engine runs on CPUs, NVIDIA GPUs, Apple GPUs and experimental AMD HIP devices. See [backend capabilities](docs/reference/capabilities.md) to check support for a particular workflow.
 
-## Install and run
+## Install
 
 Build on Linux or macOS with Python 3.10–3.13 (tested), a C++20 compiler and BLAS. The [installation guide](docs/getting-started/installation.md) covers the toolchains for each device.
 
@@ -29,15 +29,34 @@ python -m pip install ".[ase,export]"
 turbomace doctor
 ```
 
-Export a trusted checkpoint that supports Cu with `turbomace-export copper.model -o copper.tmace`. Then evaluate a copper crystal on the CPU.
+## Quick example
+
+Convert a mace-torch model once, then load the `.tmace` file:
+
+```bash
+turbomace-export mace.model -o model.tmace
+```
 
 ```python
 from ase.build import bulk
-import turbomace as tm
 
-model = tm.load("copper.tmace", device="cpu")
-result = model.compute(bulk("Cu", "fcc", a=3.6, cubic=True))
-print(result["energy"], result["forces"].shape, result["stress"].shape)
+import turbomace as tm
+from turbomace.ase import TurboMACECalculator
+from turbomace.md import NVT, Langevin, MD
+from turbomace.relax import Relaxation
+
+model = tm.load("model.tmace", device="cuda", precision="fp32")   # or device="cpu"
+
+atoms = bulk("Cu", "fcc", a=3.6, cubic=True) * (3, 3, 3)
+res = model.compute(atoms)                     # energy, forces, stress
+atoms.calc = TurboMACECalculator(model)        # or as an ASE calculator
+
+structures = [atoms.copy() for _ in range(64)]
+for i, s in enumerate(structures):
+    s.rattle(0.05, seed=i)
+relaxed = Relaxation(model).run(structures, fmax=0.01)             # all 64 relaxed together
+runs = MD(model, ensemble=NVT(Langevin(friction=0.01))).run(structures, temperature=300, steps=1000)
+print(relaxed[0].energy, runs[0].log["temperature"][-1])
 ```
 
 The [user guide](docs/guide/index.md) covers interfaces, simulation methods and GPU scaling. Start with [relaxation](docs/guide/relax.md), [molecular dynamics](docs/guide/md.md), or [ASE and PyTorch integration](docs/guide/interfaces.md).
