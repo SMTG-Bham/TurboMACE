@@ -35,3 +35,8 @@ slurm-*
 
 # Local coding-agent instructions, not part of the repository
 AGENTS.md
+
+# coverage (pytest --cov)
+.coverage
+.coverage.*
+coverage.xml

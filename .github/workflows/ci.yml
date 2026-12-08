@@ -29,7 +29,7 @@ jobs:
       - run: pip install --no-build-isolation -e . -Cbuild-dir=build/ci -Ccmake.define.OpenMP_ROOT=$(brew --prefix libomp 2>/dev/null || echo /usr)
       - run: python build_tools/record_build.py --build-dir build/ci
       # CUDA tests need a GPU, slow tests download foundation models, Metal tests run in their own job below
-      - run: python -m pytest -q -W ignore tests/ -m "not cuda and not slow and not metal" --durations=20
+      - run: python -m pytest -q -W ignore tests/ -m "not cuda and not slow and not metal" --durations=20 --cov=turbomace --cov-report=
       - name: Benchmark smoke and accuracy checks
         run: python -m bench.suite run --config bench/configs/smoke.json --output bench/results/ci-smoke.json
       # Keep the ordinary suite on its pinned MACE API; the polar oracle needs a newer one.
@@ -40,7 +40,27 @@ jobs:
           PYTHONPATH=tests python -c "from support.polar_cases import oracle_skip;
           reason = oracle_skip(); assert reason is None, reason"
       - name: Polar CPU accuracy and batch consistency
-        run: python -m pytest -q -W ignore tests/parity/test_polar.py -m "not cuda and not slow" --durations=20
+        run: >-
+          python -m pytest -q -W ignore tests/parity/test_polar.py -m "not cuda and not slow" --durations=20
+          --cov=turbomace --cov-append --cov-report=xml --cov-report=term
+      # Python line coverage of the CPU suite and the polar checks; the C++ engines are not measured
+      - name: Upload coverage report artifact
+        if: ${{ !cancelled() && hashFiles('coverage.xml') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-xml-${{ matrix.os }}
+          path: coverage.xml
+          if-no-files-found: error
+          retention-days: 7
+      - name: Upload coverage to Codecov
+        if: ${{ !cancelled() && hashFiles('coverage.xml') != '' }}
+        uses: codecov/codecov-action@v5
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: coverage.xml
+          flags: cpu-${{ runner.os }}
+          disable_search: true
+          fail_ci_if_error: false
       - uses: actions/upload-artifact@v4
         if: always()
         with:

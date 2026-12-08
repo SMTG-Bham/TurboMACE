@@ -68,6 +68,10 @@ TURBOMACE_OPENMP = { env = "TURBOMACE_OPENMP", default = "ON" }
 TURBOMACE_NATIVE = { env = "TURBOMACE_NATIVE", default = "OFF" }
 TURBOMACE_DISPERSION = { env = "TURBOMACE_DISPERSION", default = "ON" }
 
+[tool.coverage.run]
+# Paths relative to the checkout, so Codecov maps python/turbomace/... onto the repository
+relative_files = true
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 # importlib: test files in different folders may share a name; "tests" makes the shared code importable as
