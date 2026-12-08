@@ -59,7 +59,7 @@ def test_cpu_tables_from_gate_reports(tmp_path):
     assert "**CPU A, `base` against `v4`, fp64:** 1.50 times the time." in page
     assert "**CPU A, against the old set, fp32:** 1.25× as fast." in page
     block = report.readme_cpu(sets)
-    assert "| 1080 | 80.0 / 44.0 | 40.0 / 22.0 |" in block and "| 40 |" not in block
+    assert "1,080 atoms" in block and "22.0-44.0 ms in fp32 and 40.0-80.0 ms in fp64 (CPU A, CPU B)" in block
 
 
 def test_codes_table_from_rows(tmp_path):
