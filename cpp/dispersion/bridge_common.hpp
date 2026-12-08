@@ -78,6 +78,16 @@ inline void assign_parameters(bool is_d4, const std::map<std::string, double>& p
       else if (key == "gc") d4.gc = value;
       else if (key == "wf") d4.wf = value;
       else throw std::invalid_argument("unknown dispersion parameter '" + key + "'");
+    } else if (key == "rs6") {
+      d3.rs6 = value;
+    } else if (key == "rs8") {
+      d3.rs8 = value;
+    } else if (key == "bet") {
+      d3.bet = value;
+    } else if (key == "d") {
+      d3.d = value;
+    } else if (key == "damping") {
+      d3.damping = static_cast<int>(value);
     } else if (!assign_common_parameter(d3, key, value)) {
       throw std::invalid_argument("unknown dispersion parameter '" + key + "'");
     }

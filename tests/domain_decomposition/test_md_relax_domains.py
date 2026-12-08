@@ -111,7 +111,9 @@ def _worker(rank, size, port, model_path, out_dir):
     save = {}
     for case in MD_CASES:
         at, kw = _md_args(case)
-        r = MD._run_with_options(at, tm, domains="auto", **kw, **MD_KW)
+        # 2x2x2: every axis split, so edges and corners exchange too (domains="auto" picks 1x2x4 here, #678; the
+        # runs below keep "auto")
+        r = MD._run_with_options(at, tm, domains=(2, 2, 2), **kw, **MD_KW)
         assert r.domain.grid.dims == (2, 2, 2) and not r.failed
         save[f"md_{case}_x"] = r.atoms.positions
         save[f"md_{case}_v"] = r.atoms.get_velocities()

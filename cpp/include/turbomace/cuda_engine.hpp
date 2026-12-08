@@ -91,6 +91,10 @@ class CudaEngineT {
   // half to its sender and half to its receiver, so the atoms sum to the virial output. For LAMMPS per-atom virials
   // (#429); not for polar models; no CUDA-graph replay while set.
   void set_atom_virial_output(uintptr_t p);
+  // Phase marks of the compute calls (#669, LAMMPS compute turbomace/timing): while set, the engine synchronises its
+  // stream and calls hook(0) when the graph is ready (the forward pass starts) and hook(1) when the energies are (the
+  // backward pass starts). No CUDA-graph replay while set. Empty: off (no synchronisation).
+  void set_stage_hook(std::function<void(int)> hook);
   // Dense layers (cuBLAS GEMMs) on TF32 tensor cores: about 11-15% faster for MACE-OFF23 on an A100, with
   // energies about 1e-5 eV/atom and forces about 3e-3 eV/A from the float32 results (opt-in; default off; no
   // effect on the float64 engine)
@@ -197,6 +201,18 @@ class CudaEngineT {
   // pbc [S,3] (0/1), total charge [S], spin multiplicity [S], external field [S,3] (see Engine::set_system_inputs)
   void set_system_inputs(int64_t S, const double* cells, const double* pbc, const double* charge,
                          const double* spin, const double* field);
+  // Alchemical weights (#546; as Engine::set_alchemical_weights): host arrays node_w [n_nodes] and edge_w [n_edges] in
+  // the caller's atom and edge order (copied to the device). The energy is then sum_j node_w[j] E_j (node_energy
+  // still returns E_j, which is dE/dnode_w), and each edge's message, learned neighbour density and pair repulsion
+  // are multiplied by edge_w[e]. Calls with a backward pass also form dE/dedge_w, read back with
+  // alchemical_edge_grad. Untiled calls on a graph from the caller's edge arrays only: not with receiver tiles, a
+  // domain halo, long-range ops or per-atom virials; no CUDA-graph replay. Two empty arrays clear the weights;
+  // without them every path is unchanged.
+  void set_alchemical_weights(const double* node_w, int64_t n_nodes, const double* edge_w, int64_t n_edges);
+  bool alchemical() const;
+  // dE/dedge_w of the last call with a backward pass into the host array out [n_edges] (caller's edge order;
+  // synchronizes that call's stream)
+  void alchemical_edge_grad(double* out, int64_t n_edges) const;
   void set_sh_frame(bool yzx);  // edge harmonics of (y, z, x) (PolarMACE)
   bool long_range() const;      // the program has long-range ops
   // Node values read back after a call (see Engine::add_output): the planner keeps an output's data to the end
@@ -209,6 +225,11 @@ class CudaEngineT {
   // Per-system sums of a device array x [N, w] (float64, user atom order) into out [S, w] over the graph of the
   // last call, one block per system and column in a fixed order (no atomics: the same bits every run)
   void system_sums(uintptr_t x, int64_t w, uintptr_t out, uintptr_t stream) const;
+  // Gradient readback (as Engine::add_grad_output / grad_system_sums; a MACEField's field input, #641): the planner
+  // keeps the gradient of node value id to the end of a call with a backward pass, and grad_system_sums writes the sums
+  // of its rows over each system's atoms to the host array out [S, width] (float64), synchronizing the stream.
+  void add_grad_output(int value_id);
+  void grad_system_sums(int value_id, int64_t S, double* out) const;
   // Synchronize the last compute stream and reject invalid geometry. compute() stays asynchronous.
   void check_geometry() const;
 
@@ -241,5 +262,11 @@ std::string cuda_kernel_cache_key(const std::string& source, const std::string& 
 std::map<std::string, long> cuda_kernel_cache_stats();
 // Wait for NVRTC compiles running on background threads and drop the queued ones (call before the process exits).
 void cuda_nvrtc_drain();
+// The device allocator of every engine's buffers (#501): alloc(bytes) returns a device pointer or nullptr when it cannot
+// allocate, free(pointer) gives a block back (called after the device has finished with it). Both null: cudaMalloc and
+// cudaFree (the default). Blocks already held go back to the allocator they came from.
+void cuda_set_device_allocator(void* (*alloc)(size_t), void (*free)(void*));
+// The name of the libnvrtc the JIT kernels use, or "" when none could be loaded (TM_NVRTC_LIBRARY, #501).
+std::string cuda_nvrtc_library();
 
 }  // namespace turbomace

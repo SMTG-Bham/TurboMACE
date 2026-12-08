@@ -38,21 +38,87 @@ def _single_nl(atoms, cutoff: float, backend: str = "native", images: bool = Fal
                     np.asarray(S, dtype=np.int32).reshape(-1, 3))
         return (np.asarray(i, dtype=np.int64), np.asarray(j, dtype=np.int64),
                 np.asarray(S, dtype=np.float64).reshape(-1, 3))
-    from vesin import NeighborList
-
-    pos = np.asarray(atoms.positions, dtype=np.float64)
-    pbc = np.asarray(atoms.pbc, dtype=bool)
-    cell = np.asarray(atoms.cell.array, dtype=np.float64)
-    if not pbc.any():
-        cell = np.zeros((3, 3))
-    nl = NeighborList(cutoff=cutoff, full_list=True)
-    i, j, S = nl.compute(points=pos, box=cell, periodic=bool(pbc.all()) if pbc.all() or not pbc.any()
-                         else pbc, quantities="ijS")
+    i, j, S = _vesin_nl(atoms.positions, atoms.cell.array, atoms.pbc, cutoff)
     if images:
         # vesin's integer shifts are exact; a float or wider shift array is rounded to int32
         return (i.astype(np.int32, copy=False), j.astype(np.int32, copy=False),
                 np.rint(S).astype(np.int32) if S.dtype.kind == "f" else S.astype(np.int32, copy=False))
     return i.astype(np.int64), j.astype(np.int64), S.astype(np.float64)
+
+
+def _vesin_nl(positions, cell, pbc, cutoff: float):
+    """vesin's full list of one structure, as it returns it: ``(i, j, S)`` with ``vec = pos[j] - pos[i] + S @ cell``."""
+    from vesin import NeighborList
+
+    pos = np.asarray(positions, dtype=np.float64)
+    pbc = np.asarray(pbc, dtype=bool).reshape(3)
+    cell = np.asarray(cell, dtype=np.float64).reshape(3, 3)
+    if not pbc.any():
+        cell = np.zeros((3, 3))
+    nl = NeighborList(cutoff=float(cutoff), full_list=True)
+    return nl.compute(points=pos, box=cell, periodic=bool(pbc.all()) if pbc.all() or not pbc.any() else pbc,
+                      quantities="ijS")
+
+
+#: Names of the neighbour-list builders the ASE calculator and the torch-sim model take as ``neighbor_backend``.
+NEIGHBOR_BACKENDS = ("native", "vesin", "cuda")
+
+
+def check_neighbor_backend(backend: str) -> str:
+    """Validate a ``neighbor_backend`` argument (one of :data:`NEIGHBOR_BACKENDS`), returned as given."""
+    if backend not in NEIGHBOR_BACKENDS:
+        raise ValueError(f"neighbor_backend must be one of {', '.join(map(repr, NEIGHBOR_BACKENDS))}, "
+                         f"got {backend!r}")
+    return backend
+
+
+def torchsim_neighbor_list(backend: str):
+    """The neighbour list ``backend`` (see :data:`NEIGHBOR_BACKENDS`) with the signature of torch-sim's lists.
+
+    ``"cuda"`` is :func:`cuda_neighbor_list`. ``"native"`` (the C++ list, systems searched in parallel) and
+    ``"vesin"`` (one call per system) search on the host and return their tensors on the device of ``positions``.
+    Every function takes ``(positions, cell, pbc, cutoff, system_idx)`` and returns ``(mapping, system_mapping,
+    shifts_idx)`` as :func:`cuda_neighbor_list` describes.
+    """
+    if check_neighbor_backend(backend) == "cuda":
+        return cuda_neighbor_list
+
+    def host_neighbor_list(positions, cell, pbc, cutoff, system_idx):
+        import torch
+
+        dev = positions.device
+        # Copy to the host before widening: PyTorch 2.14 returns wrong values for an mps tensor converted to the CPU and
+        # float64 in one ``to`` (#510).
+        pos = positions.detach().cpu().to(torch.float64).contiguous()
+        cells = torch.as_tensor(cell).detach().cpu().to(torch.float64).reshape(-1, 3, 3)
+        pbcs = torch.as_tensor(pbc).detach().cpu().to(torch.bool).reshape(-1, 3)
+        sysidx = system_idx.detach().to(device="cpu", dtype=torch.int64)
+        n_systems = int(cells.shape[0])
+        if pbcs.shape[0] == 1 and n_systems != 1:
+            pbcs = pbcs.expand(n_systems, 3)
+        if backend == "native":
+            snd, rcv, esys, shifts = batched_neighbor_list(pos, cells, pbcs, float(cutoff), sysidx, n_systems)
+        else:
+            sysi = sysidx.numpy()
+            order = np.argsort(sysi, kind="stable")
+            bounds = np.searchsorted(sysi[order], np.arange(n_systems + 1))
+            parts = []
+            for s in range(n_systems):
+                idx = order[bounds[s]:bounds[s + 1]]
+                if len(idx):
+                    i, j, S = _vesin_nl(pos.numpy()[idx], cells[s].numpy(), pbcs[s].numpy(), cutoff)
+                    parts.append((idx[np.asarray(i, dtype=np.int64)], idx[np.asarray(j, dtype=np.int64)],
+                                  np.full(len(i), s, dtype=np.int64), np.asarray(S, dtype=np.float64).reshape(-1, 3)))
+            if not parts:
+                e = np.zeros(0, dtype=np.int64)
+                parts = [(e, e, e, np.zeros((0, 3)))]
+            snd, rcv, esys, shifts = (torch.from_numpy(np.concatenate(a)) for a in zip(*parts))
+        mapping = torch.stack([snd.to(torch.int64), rcv.to(torch.int64)])
+        return mapping.to(dev), esys.to(device=dev, dtype=torch.int64), shifts.round().to(device=dev,
+                                                                                          dtype=torch.int64)
+
+    host_neighbor_list.__name__ = host_neighbor_list.__qualname__ = f"{backend}_neighbor_list"
+    return host_neighbor_list
 
 
 # per-system search frame; the layout mirrors turbomace::NlSys (240 bytes) in cuda_neighbors.hpp
@@ -147,6 +213,15 @@ _HOST_EXTENT_MAX_ATOMS = 16384  # the host pass is O(N); the device read it repl
 # 256 C60 (15360 atoms) 1.12 -> 1.13: one block no longer beats torch's parallel reductions there, so it is used for
 # the sizes of the one-block search.
 _KERNEL_EXTENT_MAX_ATOMS = 4096
+# #502: above 4096 atoms ``nl_extent`` runs a multi-block kernel (TM_NL_EXTENT_MB, default on), which serves any size
+_KERNEL_EXTENT_MB_MAX_ATOMS = 1 << 30
+
+
+def _kernel_extent_max(core) -> int:
+    """Largest search that reads its extent with ``_core.nl_extent`` (TM_NL_EXTENT_MB=0: the one-block limit)."""
+    if getattr(core, "nl_extent_mb", False) and os.environ.get("TM_NL_EXTENT_MB", "") != "0":
+        return _KERNEL_EXTENT_MB_MAX_ATOMS
+    return _KERNEL_EXTENT_MAX_ATOMS
 
 
 def _extent_exact(cinv, pbc_np) -> bool:
@@ -207,6 +282,15 @@ def _check_cells(cell_np, N: int) -> None:
 _DEPENDENT = "neighbour list: singular cell (the periodic cell vectors are linearly dependent)"
 
 
+def _det(cells):
+    """``np.linalg.det`` of a cell or stack of cells, NaN where a cell has a nonfinite entry: some LAPACKs (OpenBLAS
+    0.3.34 on arm64) return 0.0 for a matrix holding a NaN, which would make a nonfinite cell look singular (#480)."""
+    cells = np.asarray(cells)
+    with np.errstate(over="ignore", invalid="ignore"):
+        det = np.linalg.det(cells)
+    return np.where(np.isfinite(cells).all(axis=(-2, -1)), det, np.nan)
+
+
 def _open_frame(cell, pbc):
     """The search frame of one partially periodic cell that is singular (#490): ``cell`` (3, 3) with every non-periodic
     row replaced by a unit vector orthogonal to the periodic rows (a slab: the unit normal of its two periodic rows; a
@@ -252,8 +336,7 @@ def _open_frames(cell_h, pbc_h):
     frame (:func:`_open_frame`), where it has one; ``cell_h`` itself when none is. For the MD driver's failure paths,
     which judge a structure's cell as the searches do (#490)."""
     pbc_h = np.asarray(pbc_h, dtype=bool).reshape(-1, 3)
-    with np.errstate(all="ignore"):
-        det = np.linalg.det(cell_h)
+    det = _det(cell_h)
     out = cell_h
     for s in np.flatnonzero(np.isfinite(det) & ~(np.abs(det) > 1e-12) & pbc_h.any(1) & ~pbc_h.all(1)):
         try:
@@ -280,8 +363,7 @@ def _search_frames(cell_np, pbc_np, lin=None, per_system=False):
     if per_system:
         for s in range(S):
             if per[s]:
-                with np.errstate(over="ignore", invalid="ignore"):
-                    det = np.linalg.det(cell_np[s])
+                det = _det(cell_np[s])
                 if not np.isfinite(det):
                     raise RuntimeError("neighbour list: nonfinite cell determinant")
                 if not abs(det) > 1e-12:
@@ -298,10 +380,9 @@ def _search_frames(cell_np, pbc_np, lin=None, per_system=False):
     if per.any():
         cp = cell_np[per]
         if lin is not None:  # the caller's stacked LAPACK results of every cell (the same per-matrix values)
-            det = lin[0][per]
+            det = np.where(np.isfinite(cp).all(axis=(1, 2)), lin[0][per], np.nan)
         else:
-            with np.errstate(over="ignore", invalid="ignore"):
-                det = np.linalg.det(cp)
+            det = _det(cp)
         nonfinite = ~np.isfinite(det)
         bad = nonfinite | ~(np.abs(det) > 1e-12)
         if bad.any():
@@ -444,7 +525,7 @@ def _cuda_nl_search(pos, cell_np, pbc_np, cutoff: float, sysidx, self_interactio
                 ext = _host_extent(host_extent, cinv, pbc_np, N, S) if host_extent is not None else None
                 if ext is not None:  # the caller's host positions give the same values without the device (#104)
                     fmin_h, fmax_h, used = ext
-                elif (N <= _KERNEL_EXTENT_MAX_ATOMS and hasattr(_core, "nl_extent") and _extent_exact(cinv, pbc_np)
+                elif (N <= _kernel_extent_max(_core) and hasattr(_core, "nl_extent") and _extent_exact(cinv, pbc_np)
                       and os.environ.get("TM_NL_EXTENT_KERNEL", "") != "0"):
                     # positions that live on the device (the drivers' rebuilds): one kernel and one read instead of
                     # the torch chain below, with its values where each coordinate is a single product (#104)

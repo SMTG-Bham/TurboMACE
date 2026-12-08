@@ -55,7 +55,7 @@ def per_system(program) -> bool:
     """Whether every joint-embedding feature of ``program`` is declared per system (graph).
 
     Then the embedding is a function of the system alone and :func:`graph_embedding` gives it as one
-    row per system, which the CPU and CUDA engines gather to the atoms themselves.
+    row per system, which the CPU, CUDA and Metal engines gather to the atoms themselves.
     """
     spec = program.meta.get("embedding")
     return bool(spec) and all(f["per"] == "graph" for f in spec["features"])
@@ -250,6 +250,82 @@ def program_heads(program) -> list:
     single-head program (``export_model(..., heads=...)`` makes the former)."""
     names = list(((getattr(program, "meta", None) or {}).get("program_heads")) or ())
     return names if len(names) > 1 else []
+
+
+def available_heads(program) -> list:
+    """The heads a program (or a ``.tmace`` path) can evaluate (#549): every head of a multi-head program, else its one
+    head (``meta["head"]``; ``["Default"]`` for a program without head metadata)."""
+    if not hasattr(program, "meta"):
+        from .program import Program
+
+        program = Program.load(str(program))
+    return program_heads(program) or [program.meta.get("head", "Default")]
+
+
+def select_head(program, head):
+    """The single-head program of one head of ``program`` (#549).
+
+    A multi-head program (:func:`program_heads`) evaluates every head's readouts and picks per structure; the program
+    returned keeps the shared backbone and only ``head``'s readouts, energy scale, shift and E0, as the single-head
+    export of that head does (the same ops under other value names, so the same results). A single-head program is
+    returned unchanged when ``head`` is its head.
+
+    Parameters
+    ----------
+    program : Program
+        The program.
+    head : str or int
+        A head name, or an index into :func:`available_heads`.
+
+    Returns
+    -------
+    Program
+        A new program (the input is not modified) or ``program`` itself.
+
+    Raises
+    ------
+    ValueError
+        If ``head`` is not one of the program's heads.
+    """
+    from .program import Op, Program
+
+    names = available_heads(program)
+    j = _head_index(names, head)
+    if len(names) == 1:
+        return program
+    energy = [o for o in program.ops if o.op == "energy" and "n_heads" in o.attrs]
+    if len(energy) != 1 or energy[0].inputs[-1] != "head_index":
+        raise ValueError("a multi-head program needs exactly one per-head energy op reading head_index")
+    e = energy[0]
+    n = int(e.attrs["n_heads"])
+    terms = e.inputs[:-1]
+    if n != len(names) or len(terms) % n:
+        raise ValueError(f"the energy op has {len(terms)} terms for {n} heads; expected {len(names)} heads")
+    per = len(terms) // n
+    tensors = dict(program.tensors)
+    e0 = np.asarray(tensors[e.params["e0"]])[j]
+    single = Op("energy", list(terms[j * per:(j + 1) * per]), e.output,
+                {"scale": float(e.attrs["scales"][j]), "shift": float(e.attrs["shifts"][j]),
+                 "n_scaled": int(e.attrs["n_scaled"])}, {"e0": "e0_" + names[j]})
+    tensors[single.params["e0"]] = np.ascontiguousarray(e0, dtype=np.float64)
+    ops = [single if o is e else o for o in program.ops]
+    # keep only what the energy (and any value the metadata names) needs: the other heads' readouts go
+    live = {e.output}
+    kept = []
+    for o in reversed(ops):
+        if o.output in live:
+            kept.append(o)
+            live.update(o.inputs)
+    kept.reverse()
+    # drop the weights only the removed ops read (the metadata names others, e.g. the joint embedding's tables)
+    used = {t for o in kept for t in o.params.values()}
+    dropped = {t for o in ops if o not in kept for t in o.params.values()} - used
+    meta = dict(program.meta)
+    meta.pop("program_heads", None)
+    meta["head"] = names[j]
+    out = Program(meta, [Op(o.op, list(o.inputs), o.output, dict(o.attrs), dict(o.params)) for o in kept],
+                  {k: v for k, v in tensors.items() if k not in dropped})
+    return out
 
 
 def _head_index(names, value):

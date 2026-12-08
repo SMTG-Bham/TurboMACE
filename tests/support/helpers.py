@@ -180,6 +180,45 @@ def mace_oracle(model, atoms_list, head=None, features=None):
     }
 
 
+@contextlib.contextmanager
+def _mps_double_as_float():
+    """mace-torch sums node energies after ``.double()`` (``ScaleShiftMACE.forward``), which MPS cannot do: keep
+    tensors on ``mps`` in float32 for the duration (#510). CPU tensors are unaffected."""
+    double = torch.Tensor.double
+
+    def as_float_on_mps(self, *args, **kwargs):
+        return self.float() if self.device.type == "mps" else double(self, *args, **kwargs)
+
+    torch.Tensor.double = as_float_on_mps
+    try:
+        yield
+    finally:
+        torch.Tensor.double = double
+
+
+def mace_on_mps(model, atoms_list, head=None):
+    """Energies/forces/stresses of mace-torch itself on the Apple GPU in float32 (#510). MPS has no float64, so a
+    float32 copy of the model and graph is moved there (a checkpoint must be loaded on the CPU first: unpickling
+    float64 storage onto ``mps`` fails), the forward runs under a float32 default dtype, and the single ``.double()`` of the
+    energy sum stays in float32."""
+    import copy
+
+    batch = mace_batch(model, atoms_list, head=head).to_dict()
+    data = {k: (v.float() if v.is_floating_point() else v).to("mps") if isinstance(v, torch.Tensor) else v
+            for k, v in batch.items()}
+    gpu = copy.deepcopy(model).float().to("mps")
+    old = torch.get_default_dtype()
+    # Integer buffers combined with Python floats (the polynomial cutoff's ``p + 1.0``) promote to the default dtype,
+    # which must be float32 on mps.
+    torch.set_default_dtype(torch.float32)
+    try:
+        with _mps_double_as_float():
+            out = gpu(data, compute_force=True, compute_stress=True, training=False)
+    finally:
+        torch.set_default_dtype(old)
+    return {k: out[k].detach().cpu().double().numpy() for k in ("energy", "forces", "stress")}
+
+
 def omat_checkpoint() -> str:
     """Path of the MACE-OMAT-0 medium ``.tmace`` used by the slow real-model tests, from ``TM_OMAT_TMACE`` (as in
     ``tests/md/test_md_npt.py``), or skip with what to set. Export it with ``mace_mp(model="medium-omat-0",

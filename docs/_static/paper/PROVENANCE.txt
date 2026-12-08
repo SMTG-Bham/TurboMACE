@@ -1,0 +1,14 @@
+# Figures from the TurboMACE paper
+
+`throughput.svg` is panels a and b (prepared graph, fp32 and fp64) of the paper's single-cell throughput figure
+(`figures/current_throughput.pdf`), and `capacity.svg` is its single-GPU capacity figure
+(`figures/current_capacity.pdf`), both in [TurboMACE-paper](https://github.com/SMTG-Bham/TurboMACE-paper) and shown
+in the top-level README.
+
+They were drawn as SVG by the paper's `scripts/refresh_figures.py` (TurboMACE-paper `9d18e68`) from the archived
+records of [TurboMACE-data-store](https://github.com/SMTG-Bham/TurboMACE-data-store) at `e244e592`, the same records
+the paper's PDFs list in `figures/current_manifest.json`. The only changes to the script were the output format, the SVG metadata and,
+for `throughput.svg`, a second figure that draws the two upper panels alone with the same code. Nothing was measured for these files.
+
+To update them, rerun that script after the paper's figures change, with `.svg` in place of `.pdf` and the two-panel
+throughput figure added, and copy the results here.

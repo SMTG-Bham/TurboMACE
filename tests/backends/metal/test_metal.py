@@ -1,5 +1,7 @@
 """Metal backend (Apple GPU): float32 on the GPU, float64 geometry and outputs on the host."""
 
+import warnings
+
 import numpy as np
 import pytest
 
@@ -7,7 +9,7 @@ from support.helpers import assert_spline_tables_used, make_model, sample_struct
 from support.model_cases import VARIANTS, check, engine_on_oracle_graph
 from support.tolerances import FP32_CONTRACT
 from support.devices import requires_metal
-from turbomace import load
+from turbomace import TurboMACEWarning, load
 from turbomace.export.mace_export import export_model
 
 torch = pytest.importorskip("torch")
@@ -25,6 +27,170 @@ def test_metal_matches_mace(name, variant_cases):
         assert_spline_tables_used(tm)
         check(o, r, *FP32_CONTRACT)
         assert all(r[k].dtype == np.float64 for k in ("energy", "forces", "stress"))
+
+
+def test_metal_conv_compile_failure_warns_once_and_uses_generic_kernels(variant_cases, monkeypatch, capfd):
+    (prog, oracle), = variant_cases()
+    monkeypatch.setenv("TM_JIT", "1")
+    monkeypatch.setenv("TM_TEST_METAL_CONV_COMPILE_FAILURE", "1")
+    notice = "a convolution layer could not use the model-specialised Metal kernels"
+    with pytest.warns(TurboMACEWarning, match=notice) as caught:
+        tm = load(prog, device="metal", precision="fp32")
+        result = engine_on_oracle_graph(tm, oracle, version=1)
+    assert sum(notice in str(w.message) for w in caught) == 1
+    assert "compiling specialised convolution shaders failed" in capfd.readouterr().err
+    check(oracle, result, *FP32_CONTRACT)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", TurboMACEWarning)
+        engine_on_oracle_graph(tm, oracle, version=2)
+    assert "compiling specialised convolution shaders failed" not in capfd.readouterr().err
+
+
+@pytest.mark.parametrize("name", ["att", "att_mixed"])
+def test_metal_materialised_weight_conv_kernels_match_generic(name, variant_cases, monkeypatch, capfd):
+    """The attention block's edge_mlp weights run the model-specialised conv kernels (#508); they agree with the
+    generic kernels (TM_METAL_CONV_WM=0) to fp32 rounding, energies, forces and stress (dE/dWm reaches dE/dr)."""
+    for prog, o in variant_cases(name):
+        monkeypatch.setenv("TM_METAL_CONV_WM", "0")
+        generic = engine_on_oracle_graph(load(prog, device="metal", precision="fp32"), o)
+        monkeypatch.delenv("TM_METAL_CONV_WM")
+        monkeypatch.setenv("TM_DEBUG", "1")
+        capfd.readouterr()
+        tm = load(prog, device="metal", precision="fp32")
+        r = engine_on_oracle_graph(tm, o)
+        monkeypatch.delenv("TM_DEBUG")
+        assert "specialised kernels for materialised weights" in capfd.readouterr().err
+        for key in ("energy", "forces", "stress"):
+            scale = max(1.0, float(np.abs(generic[key]).max()))
+            assert np.abs(r[key] - generic[key]).max() <= 1e-5 * scale, key
+
+
+@pytest.mark.parametrize("name", ["att", "att_mixed"])
+def test_metal_lean_edge_mlp_matches_previous_passes(name, variant_cases, monkeypatch):
+    """The lean attention edge MLP (#508: the cutoff mask on the last hidden layer, the last GEMM straight into the
+    edge value) agrees with the previous passes (TM_METAL_MLP_LEAN=0) to fp32 rounding; att_mixed (no cutoff in the
+    radial basis) covers the mask's dE/dr term."""
+    for prog, o in variant_cases(name):
+        tm = load(prog, device="metal", precision="fp32")
+        lean = engine_on_oracle_graph(tm, o, version=7)
+        monkeypatch.setenv("TM_METAL_MLP_LEAN", "0")  # read at every call
+        old = engine_on_oracle_graph(tm, o, version=7)
+        monkeypatch.delenv("TM_METAL_MLP_LEAN")
+        for key in ("energy", "forces", "stress"):
+            scale = max(1.0, float(np.abs(old[key]).max()))
+            assert np.abs(lean[key] - old[key]).max() <= 1e-5 * scale, key
+
+
+@pytest.mark.parametrize("block", ["RealAgnosticResidualNonLinearInteractionBlock",
+                                   "RealAgnosticAttResidualInteractionBlock"])
+def test_metal_conv_receiver_in_channel_slices_matches_one_dispatch(block, monkeypatch, capfd):
+    """The specialised receiver pass split over channel slices (#486: a pipeline thread limit below the channel
+    count, MACE-OMOL-0's 1024-channel first layer) adds the same gradients as one dispatch, to fp32 rounding, for
+    spline weights (NonLinear block) and materialised ones (attention block). 64 channels: two slices of 32."""
+    from support.helpers import mace_oracle
+
+    model = make_model(block=block, first_block=block, hidden="64x0e+64x1o", seed=5)
+    prog = export_model(model)
+    o = mace_oracle(model.double(), sample_structures(seed=4)[:2])
+    monkeypatch.setenv("TM_DEBUG", "1")
+    capfd.readouterr()
+    one = engine_on_oracle_graph(load(prog, device="metal", precision="fp32"), o)
+    assert "receiver pass in 1 channel slice(s) of 64 threads (C=64" in capfd.readouterr().err
+    monkeypatch.setenv("TM_TEST_METAL_RECV_THREADS", "32")
+    tm = load(prog, device="metal", precision="fp32")
+    sliced = engine_on_oracle_graph(tm, o, version=3)
+    assert "receiver pass in 2 channel slice(s) of 32 threads (C=64" in capfd.readouterr().err
+    again = engine_on_oracle_graph(tm, o, version=3)  # the same graph again: replayed, bitwise
+    check(o, sliced, *FP32_CONTRACT)
+    for key in ("energy", "forces", "stress"):
+        scale = max(1.0, float(np.abs(one[key]).max()))
+        assert np.abs(sliced[key] - one[key]).max() <= 1e-5 * scale, key
+        assert np.array_equal(again[key], sliced[key]), key
+
+
+@pytest.fixture(scope="module")
+def wide_model():
+    """1024 channels in the first interaction, as MACE-OMOL-0 extra-large: the generic receiver kernel's per-channel
+    columns (17 x 1088 floats) exceed the 32 KB of threadgroup memory."""
+    return make_model(hidden="1024x0e", max_ell=3, correlation=1, num_interactions=1, radial_MLP=(8,), mlp="4x0e",
+                      seed=7)
+
+
+def test_metal_runs_a_1024_channel_conv_with_the_specialised_kernels(wide_model):
+    """A 1024-channel layer loads and matches mace-torch (#486: prepare rejected it for the generic kernels' needs
+    although the specialised ones ran, then the specialised receiver exceeded the pipeline's thread limit)."""
+    from support.helpers import mace_oracle
+
+    at = sample_structures(seed=2)[:1]
+    o = mace_oracle(wide_model.double(), at)
+    tm = load(export_model(wide_model), device="metal", precision="fp32")
+    r = engine_on_oracle_graph(tm, o, version=5)
+    check(o, r, *FP32_CONTRACT)
+    again = engine_on_oracle_graph(tm, o, version=5)
+    for key in ("energy", "forces", "stress"):
+        assert np.array_equal(again[key], r[key]), key
+
+
+def test_metal_1024_channel_conv_without_specialised_kernels_names_the_cause(wide_model, monkeypatch):
+    monkeypatch.setenv("TM_JIT", "0")
+    with pytest.raises(RuntimeError, match="receiver kernel needs .* bytes of threadgroup memory.*TM_JIT=0"):
+        load(export_model(wide_model), device="metal", precision="fp32").compute(sample_structures(seed=2)[:1])
+
+
+@mps
+@pytest.mark.parametrize("name", ["residual", "density", "agnesi_zbl", "three_layers", "nonlinear", "att"])
+def test_metal_matches_mace_torch_on_mps(name):
+    """Both float32 on the Apple GPU: mace-torch on ``mps`` and TurboMACE's Metal engine, on the same graph (#510).
+    mace-torch on ``mps`` is first held to the fp32 contract against itself in fp64 on the CPU, so a failure of the
+    second comparison points at the engine, not the GPU reference. Two fp32 results may each sit a full contract
+    from fp64, so they are compared at twice the contract."""
+    from support.helpers import mace_on_mps, mace_oracle
+
+    old = torch.get_default_dtype()
+    torch.set_default_dtype(torch.float64)
+    try:
+        model = make_model(**VARIANTS[name])
+        prog = export_model(model)
+        structures = sample_structures()
+        oracle = mace_oracle(model, structures)
+        on_mps = {**oracle, **mace_on_mps(model, structures)}
+    finally:
+        torch.set_default_dtype(old)
+    check(oracle, on_mps, *FP32_CONTRACT)
+    r = engine_on_oracle_graph(load(prog, device="metal", precision="fp32"), oracle)
+    check(on_mps, r, *(2 * t for t in FP32_CONTRACT))
+
+
+@mps
+@pytest.mark.parametrize("backend", ["native", "vesin"])
+def test_host_neighbor_list_reads_mps_positions(backend):
+    """The host neighbour lists copy mps positions and cells to the CPU before widening them to float64: in one
+    ``to(device="cpu", dtype=torch.float64)`` PyTorch 2.14 returns wrong values for an mps tensor (#510)."""
+    if backend == "vesin":
+        pytest.importorskip("vesin")
+    from turbomace.neighbors import torchsim_neighbor_list
+
+    nl = torchsim_neighbor_list(backend)
+    (atoms,) = sample_structures()[:1]
+    host = dict(positions=torch.tensor(atoms.positions, dtype=torch.float32),
+                cell=torch.tensor(np.array(atoms.cell), dtype=torch.float32).reshape(1, 3, 3),
+                pbc=torch.tensor(atoms.pbc).reshape(1, 3), cutoff=torch.tensor(4.0, dtype=torch.float32),
+                system_idx=torch.zeros(len(atoms), dtype=torch.int64))
+    expected = nl(**host)
+    got = nl(**{k: v.to("mps") for k, v in host.items()})
+    assert all(g.device.type == "mps" for g in got)
+    assert len(expected[0][0]) > 0
+    for g, e in zip(got, expected):
+        np.testing.assert_array_equal(g.cpu().numpy(), e.numpy())
+
+
+@mps
+def test_partly_periodic_mps_cell_with_proper_vectors_is_accepted():
+    """A slab cell on mps with a proper third vector is not mistaken for a singular one (#510, #490)."""
+    from turbomace.torchsim import TorchSimModel
+
+    cell = torch.diag(torch.tensor([5.0, 5.0, 20.0], dtype=torch.float32)).reshape(1, 3, 3).to("mps")
+    TorchSimModel._refuse_open_singular(cell, torch.tensor([[True, True, False]]))
 
 
 def test_metal_deterministic(variant_cases):
@@ -150,6 +316,8 @@ def test_metal_torch_op_gradient_matches_forces(variant_cases):
 @mps
 def test_metal_torchsim_matches_cpu_model_and_reuses_skin():
     ts = pytest.importorskip("torch_sim")
+    from torch_sim.models.interface import validate_model_outputs
+
     from turbomace.torchsim import TorchSimModel
 
     model = make_model(zs=(1, 6, 8, 12, 14, 26))
@@ -175,6 +343,14 @@ def test_metal_torchsim_matches_cpu_model_and_reuses_skin():
         ours(mps_state)
         rebuilds += ours._cache["version"] != v_before
     assert rebuilds < 6  # the skin was actually reused
+
+    # torch-sim's integer comparisons use the default floating dtype, which must be supported on MPS (#510).
+    default_dtype = torch.get_default_dtype()
+    try:
+        torch.set_default_dtype(torch.float32)
+        validate_model_outputs(ours, torch.device("mps"), torch.float32)
+    finally:
+        torch.set_default_dtype(default_dtype)
 
 
 @mps

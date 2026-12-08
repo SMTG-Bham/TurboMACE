@@ -32,10 +32,20 @@ def _bounds(dims, rank: int, cuts=None):
             np.array([cuts[a][c[a] + 1] for a in range(3)], dtype=np.float64))
 
 
-def choose_grid(P: int, lengths) -> tuple:
-    """``(Px, Py, Pz)`` with ``Px*Py*Pz = P`` that makes the domains closest to cubes (least surface)."""
+def choose_grid(P: int, lengths, halo: float = 0.0) -> tuple:
+    """``(Px, Py, Pz)`` with ``Px*Py*Pz = P`` whose domains hold the fewest ghost atoms per owned atom.
+
+    ``lengths`` are the cell's plane spacings and ``halo`` the halo width (cutoff plus skin), both in Angstrom. A
+    domain's ghosts fill a shell ``halo`` thick on the axes that are split; an axis with one domain stays periodic on
+    the rank and has no ghosts or exchanges, so its faces cost nothing (#678: the earlier cost, the surface of one
+    domain over all three axes, charged them and picked 2x2x3 over 1x3x4 for a cube on 12 ranks, which has more
+    ghosts). The cost is the ghost volume over the domain volume, ``prod(d + 2 halo [split]) / prod(d) - 1``, so the
+    shell's edges and corners count; with ``halo=0`` it is the first-order term, the area of the exchanged faces
+    over the volume. Grids whose split axes are thinner than ``halo`` are skipped while another fits (``Grid``
+    raises for one that does not). Ties go to the first in order of increasing Px, then Py."""
     lengths = np.asarray(lengths, dtype=np.float64)
-    best, best_cost = None, math.inf
+    h = float(halo)
+    best, best_key = None, (True, math.inf)
     for px in range(1, P + 1):
         if P % px:
             continue
@@ -43,16 +53,29 @@ def choose_grid(P: int, lengths) -> tuple:
             if (P // px) % py:
                 continue
             pz = P // (px * py)
-            d = lengths / np.array([px, py, pz])
-            cost = d[0] * d[1] + d[1] * d[2] + d[0] * d[2]  # surface of one domain
-            if cost < best_cost - 1e-12:
-                best, best_cost = (px, py, pz), cost
+            n = np.array([px, py, pz])
+            d = lengths / n
+            split = n > 1
+            if h > 0:
+                cost = float(np.prod(np.where(split, d + 2 * h, d) / d)) - 1.0
+            else:
+                cost = float(np.sum(np.where(split, 2.0 / d, 0.0)))
+            key = (bool(np.any(split & (d < h))), cost)  # grids that fit the halo first
+            if key[0] < best_key[0] or (key[0] == best_key[0] and cost < best_key[1] * (1 - 1e-12) - 1e-15):
+                best, best_key = (px, py, pz), key
     return best
 
 
 def balanced_cuts(hist, n: int, halo: float, margin: float = 1e-9):
     """Cut planes ``[0, c1, ..., 1]`` that split a work histogram ``hist`` (equal bins over ``[0, 1)``) into ``n``
     slabs of equal work (work spread evenly inside a bin), each at least ``halo`` thick (fractional units)."""
+    width = 1.0 / n
+    if float(halo) > width:
+        raise ValueError(f"{n} slabs at least {halo} thick do not fit in the cell")
+    h = float(halo) + margin
+    if h >= width:
+        # The halo fits, but there is no room to move a cut with the requested safety margin.
+        return np.arange(n + 1, dtype=np.float64) / n
     hist = np.asarray(hist, dtype=np.float64)
     B = len(hist)
     cdf = np.concatenate([[0.0], np.cumsum(hist)])
@@ -64,9 +87,6 @@ def balanced_cuts(hist, n: int, halo: float, margin: float = 1e-9):
         cuts = np.interp(total * np.arange(n + 1) / n, cdf, edges)
         # flat stretches of the cdf: np.interp takes the first x; keep the ends exact
         cuts[0], cuts[-1] = 0.0, 1.0
-    h = float(halo) + margin
-    if n * h > 1.0:
-        raise ValueError(f"{n} slabs at least {halo} thick do not fit in the cell")
     for k in range(1, n):  # at least one halo per slab: push up, then pull down
         cuts[k] = max(cuts[k], cuts[k - 1] + h)
     for k in range(n - 1, 0, -1):
@@ -86,7 +106,7 @@ class Grid:
     cutoff : float
         Halo width (the model cutoff, plus the neighbour-list skin in MD).
     dims : tuple, optional
-        ``(Px, Py, Pz)``; default :func:`choose_grid` on the plane spacings.
+        ``(Px, Py, Pz)``; default :func:`choose_grid` on the plane spacings and ``cutoff`` (fewest ghosts per atom).
     cuts : sequence of three arrays, optional
         Fractional cut planes per axis (``dims[a] + 1`` increasing values from 0 to 1); default even.
     """
@@ -96,7 +116,7 @@ class Grid:
         self.cinv = np.linalg.inv(self.cell)
         self.spacing = 1.0 / np.linalg.norm(self.cinv, axis=0)  # lattice-plane spacing per direction
         self.P = int(P)
-        self.dims = tuple(int(x) for x in (dims if dims is not None else choose_grid(P, self.spacing)))
+        self.dims = tuple(int(x) for x in (dims if dims is not None else choose_grid(P, self.spacing, cutoff)))
         if int(np.prod(self.dims)) != self.P:
             raise ValueError(f"grid {self.dims} does not have {P} ranks")
         self.cutoff = float(cutoff)
@@ -140,9 +160,12 @@ class Grid:
             self.uniform = True
             return
         cuts = [np.asarray(c, dtype=np.float64).copy() for c in cuts]
+        if len(cuts) != 3:
+            raise ValueError("cuts must contain one array for each of the three axes")
         for a, (c, n) in enumerate(zip(cuts, self.dims)):
-            if c.shape != (n + 1,) or c[0] != 0.0 or c[-1] != 1.0 or np.any(np.diff(c) <= 0):
-                raise ValueError(f"cuts along axis {a} must be {n + 1} increasing values from 0 to 1")
+            if (c.shape != (n + 1,) or not np.isfinite(c).all() or c[0] != 0.0 or c[-1] != 1.0
+                    or np.any(np.diff(c) <= 0)):
+                raise ValueError(f"cuts along axis {a} must be {n + 1} finite increasing values from 0 to 1")
             if n > 1 and np.diff(c).min() < self.halo[a] * (1 - 1e-12):
                 raise ValueError(f"a domain along axis {a} is thinner than the halo ({self.cutoff} A)")
         self.cuts = cuts

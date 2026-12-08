@@ -48,6 +48,32 @@ class VibrationResult:
         """Return Cartesian modes; optionally include zero rows for frozen atoms."""
         return self._require_data().get_energies_and_modes(all_atoms=all_atoms)[1].copy()
 
+    def get_ir_intensities(self, becs, units="km/mol"):
+        """Infrared intensities of the modes from Born effective charges (#545).
+
+        ``becs`` is ``(N, 3, 3)`` with ``becs[i, a, b] = dF_{i,b}/dE_a`` (``compute(atoms, response=True)["becs"]``, or
+        ``calc.get_property("becs")``), for all N atoms of the structure, at the equilibrium geometry. The intensity of
+        mode ``n`` is ``|dmu/dQ_n|^2`` with ``dmu_a/dQ_n = sum_{i,b} Z[i, a, b] u_n[i, b]`` for the mode displacements
+        ``u_n`` (``get_modes(all_atoms=True)``: ASE's modes are displacements, the eigenvectors of the mass-weighted
+        Hessian divided by the square root of the masses) in ``units`` ``"km/mol"`` (default) or ``"e^2/amu"``
+        (1 e^2/amu = 974.87 km/mol; a Born charge in e, a displacement in Angstrom). Imaginary modes give their
+        value as for the real ones; the three translations come out ~0 for a neutral cell (the acoustic sum rule)."""
+        modes = self.get_modes(all_atoms=True)
+        z = np.asarray(becs, dtype=float)
+        if z.shape != (modes.shape[1], 3, 3):
+            raise ValueError(f"becs must have shape ({modes.shape[1]}, 3, 3), got {z.shape}")
+        modes = modes.real
+        masses = np.asarray(self.atoms.get_masses(), dtype=float)
+        norm = np.sqrt(np.einsum("i,nib,nib->n", masses, modes, modes))  # displacements per unit Q: sum m u^2 = 1
+        modes = modes / np.where(norm > 0, norm, 1.0)[:, None, None]
+        dmu = np.einsum("iab,nib->na", z, modes)
+        inten = (dmu ** 2).sum(axis=1)
+        if units == "e^2/amu":
+            return inten
+        if units == "km/mol":
+            return inten * 974.8742
+        raise ValueError("units must be 'km/mol' or 'e^2/amu'")
+
     def to_ase(self):
         """Return an independent public ASE VibrationsData object.
 

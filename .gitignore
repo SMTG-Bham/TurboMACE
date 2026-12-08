@@ -5,6 +5,7 @@ __pycache__/
 *.egg-info/
 .pytest_cache/
 *.tmace
+!python/turbomace_doctor/data/doctor.tmace
 bench/results/
 .venv-cluster/
 .conda/
@@ -28,12 +29,14 @@ log.lammps
 *.out
 *.stats
 slurm-*
-# archive/ is frozen experiment output and old reports. It is tracked on
-# purpose and nothing in it is maintained (see archive/README.md), so the
-# patterns above do not apply to it.
-!/archive/**
-# regenerable Symmetrix model cache of the archived CPU drivers
-archive/bench-plan-2026-11/sxcache/
+# Result sets and the old archive/ live in TurboMACE-data-store (bench/README.md).
+/bench/baselines/
+/archive/
 
 # Local coding-agent instructions, not part of the repository
 AGENTS.md
+
+# coverage (pytest --cov)
+.coverage
+.coverage.*
+coverage.xml

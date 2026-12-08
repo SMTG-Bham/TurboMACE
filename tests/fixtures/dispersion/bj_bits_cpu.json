@@ -1,0 +1,294 @@
+{
+"coverage/coverage_3/P2": {
+"energy": [
+"-0x1.3dce25d50eb16p+0"
+],
+"forces": [
+"0x1.1cef07c3b0096p-6",
+"0x1.0343de4f178f1p-5",
+"-0x1.52bbd4af7a520p-3",
+"0x1.6a94c74b5cba3p-5",
+"-0x1.f144d1492b8cbp-6",
+"-0x1.a5dc94e4154fcp-5",
+"-0x1.8f266eb329313p-8",
+"0x1.2d9903433a786p-5",
+"-0x1.bf23024ec8303p-5",
+"0x1.6b1d140bce2f0p-5",
+"-0x1.d5090a3b53660p-3",
+"-0x1.0c6fd9c65b9a1p-4",
+"-0x1.5a41599545c07p-8",
+"-0x1.8c571ebfdc9b5p-5",
+"0x1.c03de706e6b9ep-5",
+"0x1.9baf587cbe26bp-4",
+"0x1.3c9443c1efc73p-4",
+"0x1.d5011d0df9d75p-5",
+"-0x1.0a2c05cd280e4p-3",
+"0x1.7c6fd8a355a80p-3",
+"0x1.f38ec3503a264p-4",
+"-0x1.822af93d8d82ap-6",
+"-0x1.376c2ca42c029p-6",
+"-0x1.7f65eb9d2c25ep-5",
+"-0x1.f62fdc0b0374ep-6",
+"0x1.98e122ac642cfp-6",
+"0x1.14a54d8cf9facp-3",
+"0x1.f5e09fd460035p-4",
+"0x1.8f417dd87504bp-4",
+"-0x1.3215894e20885p-5",
+"-0x1.115b5980c8d3ep-5",
+"-0x1.0cd41703e672dp-5",
+"0x1.35a8c72dbfe34p-6",
+"-0x1.99f1bdbc3fedcp-4",
+"-0x1.82883d8173f3ep-4",
+"0x1.1083ede8adef9p-5"
+],
+"node_energy": [
+"-0x1.2bf8fb13291eap-4",
+"-0x1.28d5cb78ee332p-3",
+"-0x1.4a1fc7da2e206p-3",
+"-0x1.ada6e0cef8f04p-4",
+"-0x1.a25538edb0b50p-4",
+"-0x1.364154e722551p-3",
+"-0x1.e8dd1b6751309p-4",
+"-0x1.52688465b3683p-4",
+"-0x1.be4c2b3a11c3ap-4",
+"-0x1.2caf4e1224862p-4",
+"-0x1.65a742a0377e0p-5",
+"-0x1.356abda3445edp-4"
+],
+"virial": [
+"-0x1.adfd3f68a5589p-2",
+"0x1.df66c7d6dc30bp-4",
+"0x1.aab5027bab31bp-3",
+"0x1.df66c7d6dc30bp-4",
+"-0x1.d2024670545d2p-2",
+"-0x1.a76a2f4b0fc9ep-4",
+"0x1.aab5027bab31bp-3",
+"-0x1.a76a2f4b0fc9ep-4",
+"0x1.a3f5ea1793bbfp-3"
+]
+},
+"molecules/water/P1": {
+"energy": [
+"-0x1.4088b1ac4d8d2p-7"
+],
+"forces": [
+"-0x0.0p+0",
+"-0x0.0p+0",
+"0x1.917d0baaa75dcp-14",
+"-0x0.0p+0",
+"-0x1.548fd2e330c4ap-15",
+"-0x1.917d0baaa75dcp-15",
+"-0x0.0p+0",
+"0x1.548fd2e330c4ap-15",
+"-0x1.917d0baaa75dcp-15"
+],
+"node_energy": [
+"-0x1.e1f219b13c6b7p-9",
+"-0x1.9018567ffce49p-9",
+"-0x1.9018567ffce49p-9"
+],
+"virial": [
+"0x0.0p+0",
+"0x0.0p+0",
+"0x0.0p+0",
+"0x0.0p+0",
+"0x1.03ee182fab58cp-14",
+"0x0.0p+0",
+"0x0.0p+0",
+"0x0.0p+0",
+"-0x1.ded28666fad02p-15"
+]
+},
+"molecules/water_dimer/P2": {
+"energy": [
+"-0x1.3596cb303a6a1p-5"
+],
+"forces": [
+"0x1.9b6064b5f2a87p-74",
+"-0x1.9b6064b5f2a87p-66",
+"0x1.45dae86851aa0p-8",
+"-0x0.0p+0",
+"-0x1.edb93dc7cdc4ep-11",
+"0x1.eb2c59778724ap-9",
+"-0x0.0p+0",
+"0x1.edb93dc7cdc4fp-11",
+"0x1.eb2c59778724ap-9",
+"-0x0.0p+0",
+"-0x1.9b6064b5f2a87p-80",
+"-0x1.5f3bc81797ab5p-8",
+"0x1.fac29a1847b0dp-11",
+"0x1.a3f4213260504p-70",
+"-0x1.d1cb79c841237p-9",
+"-0x1.fac29a1847b0dp-11",
+"-0x1.a45af94b8dccep-70",
+"-0x1.d1cb79c841237p-9"
+],
+"node_energy": [
+"-0x1.26a2a93f31dcfp-7",
+"-0x1.448a6ad2b1572p-8",
+"-0x1.448a6ad2b1572p-8",
+"-0x1.cfc1720c0189cp-8",
+"-0x1.834d5fa905af3p-8",
+"-0x1.834d5fa905af3p-8"
+],
+"virial": [
+"0x1.82c7747396755p-10",
+"-0x1.5f1eceab33fbcp-65",
+"0x0.0p+0",
+"-0x1.5f1eceab33fbcp-65",
+"0x1.78d440495dbb0p-10",
+"0x1.4269ec572c20cp-66",
+"0x0.0p+0",
+"0x1.4269ec572c20cp-66",
+"0x1.2b15f2a8cf04bp-5"
+]
+},
+"partial_pbc/graphene_slab/P2": {
+"energy": [
+"-0x1.6fc899eb472e9p-3"
+],
+"forces": [
+"-0x1.17d2024b620c6p-56",
+"0x1.18ae03eb9e5eep-56",
+"-0x0.0p+0",
+"0x1.00d09e225bdd3p-56",
+"-0x1.99e2bac412e01p-57",
+"-0x0.0p+0"
+],
+"node_energy": [
+"-0x1.6fc899eb472eap-4",
+"-0x1.6fc899eb472e7p-4"
+],
+"virial": [
+"0x1.1981501df8fc4p-5",
+"-0x1.8f26f11414414p-56",
+"0x0.0p+0",
+"-0x1.8f26f11414414p-56",
+"0x1.1981501df8fa9p-5",
+"0x0.0p+0",
+"0x0.0p+0",
+"0x0.0p+0",
+"0x0.0p+0"
+]
+},
+"periodic/kr_one_atom_triclinic/P2": {
+"energy": [
+"-0x1.da87a3f61aed2p-4"
+],
+"forces": [
+"0x1.cecc714cb0fd9p-58",
+"0x1.6186d68c5c88ap-60",
+"0x1.cecc714cb0fd6p-61"
+],
+"node_energy": [
+"-0x1.da87a3f61aed4p-4"
+],
+"virial": [
+"0x1.336411e6e1960p-3",
+"-0x1.56235d5a5a58dp-8",
+"-0x1.41a24ecc42706p-8",
+"-0x1.56235d5a5a58dp-8",
+"0x1.31d33a8bef28dp-3",
+"-0x1.a2999060a7361p-8",
+"-0x1.41a24ecc42706p-8",
+"-0x1.a2999060a7361p-8",
+"0x1.22495cd46d57fp-3"
+]
+},
+"periodic/nacl_primitive/P6": {
+"energy": [
+"0x1.98a380d946021p-6"
+],
+"forces": [
+"-0x1.eeeff92ae7d18p-56",
+"0x1.632236f112740p-55",
+"-0x1.ff01bd1a036a3p-55",
+"-0x1.d3a3fee026b6cp-58",
+"0x1.25bd574d5c8e5p-57",
+"0x1.3ee02138b01cdp-58"
+],
+"node_energy": [
+"0x1.c0eb676c8b77bp-7",
+"0x1.705b9a4600f95p-7"
+],
+"virial": [
+"-0x1.a785bffd638dap-5",
+"-0x1.0097cb5406796p-57",
+"-0x1.5df97d0d72cfep-66",
+"-0x1.0097cb5406796p-57",
+"-0x1.a785bffd638e3p-5",
+"0x1.ae3b5c4796efep-60",
+"-0x1.5df97d0d72cfep-66",
+"0x1.ae3b5c4796efep-60",
+"-0x1.a785bffd638dep-5"
+]
+},
+"periodic/skewed_triclinic/P1": {
+"energy": [
+"-0x1.67fa42066b683p-2"
+],
+"forces": [
+"0x1.710449e2cd120p-4",
+"-0x1.7e49bf82eae8bp-4",
+"-0x1.cc445f4de76b6p-6",
+"-0x1.c33dd114ba254p-4",
+"0x1.236dc44a1e86ap-5",
+"0x1.6e6e4e34d0f7dp-6",
+"0x1.198c0c1b29a64p-7",
+"0x1.b46b3329158fdp-5",
+"0x1.1363faf152701p-9",
+"0x1.78402d743ef59p-7",
+"0x1.25d43c950defcp-8",
+"0x1.db4c8dd7612d1p-9"
+],
+"node_energy": [
+"-0x1.eee24a3c7df5ep-4",
+"-0x1.987542d236271p-4",
+"-0x1.26709f04893bfp-4",
+"-0x1.e441b80ce08f9p-5"
+],
+"virial": [
+"0x1.7a5f3ebeed177p-3",
+"0x1.c2b05ca14dbe0p-5",
+"0x1.07c55c91adfc4p-4",
+"0x1.c2b05ca14dbe0p-5",
+"0x1.262e3106ef72ap-2",
+"-0x1.9624db5ac589dp-7",
+"0x1.07c55c91adfc4p-4",
+"-0x1.9624db5ac589dp-7",
+"0x1.2b89045357e2bp-2"
+]
+},
+"trimers/cno_scalene/P6": {
+"energy": [
+"0x1.20803ba26ee85p-16"
+],
+"forces": [
+"0x1.318e0ba20ad9ep-16",
+"0x1.a7c37732fc196p-17",
+"0x1.04c70e46c285cp-19",
+"-0x1.374e3dd660021p-16",
+"0x1.1b610a947ace9p-17",
+"0x1.5cc63467f99bbp-20",
+"0x1.700c8d154a08cp-22",
+"-0x1.619240e3bb740p-16",
+"-0x1.b32a287abf539p-19"
+],
+"node_energy": [
+"0x1.80aafa2de935cp-18",
+"0x1.80aafa2de935cp-18",
+"0x1.80aafa2de935cp-18"
+],
+"virial": [
+"0x1.df12c1b9ae84dp-15",
+"-0x1.de76b76879d89p-21",
+"-0x1.267070ddd4d29p-23",
+"-0x1.de76b76879d89p-21",
+"0x1.cba4878e73b07p-15",
+"0x1.1adb671c95f66p-17",
+"-0x1.267070ddd4d29p-23",
+"0x1.1adb671c95f66p-17",
+"0x1.5c21b9fbcc42ep-20"
+]
+}
+}

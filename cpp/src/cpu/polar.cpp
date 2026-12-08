@@ -2,6 +2,7 @@
 //   fukui      Fukui-weighted charge equilibration of the two spin channels to each system's charge and spin
 //   dot_uvu    sparse uvu tensor product l x l -> 0 (per-channel dot products)
 //   scale_uvu  sparse uvu tensor product l x 0 -> l (per-channel scaling by mixed scalars)
+//   field_tp   a MACEField field block's coupling of the node features to the uniform field, any l (#641)
 //   node_mlp   per-atom MLP (Linear + LayerNorm + activation stacks) on concatenated scalar inputs
 //   lr_feat    GTO potential features of the spin-resolved multipoles (k-space, or displaced point charges for
 //              open systems), slab correction, external field and normalisation
@@ -17,7 +18,9 @@
 #include <cmath>
 #include <cstring>
 #include <stdexcept>
+#include <string>
 
+#include "../mesh/les_mesh.hpp"
 #include "../polar_common.hpp"
 #include "ops_common.hpp"
 #include "polar_gemm.hpp"
@@ -40,6 +43,8 @@ struct LrSys {
   double rc[9] = {};       // reciprocal rows b_a
   int32_t nm[3] = {0, 0, 0};  // power-table extents (polar::KCell::nmax)
   double bary[3] = {0, 0, 0};
+  bool mesh = false;       // lr_les: the particle-mesh path (#544; no k-vectors), with the cell below
+  double cell[9] = {};
 };
 
 struct LrGeom {
@@ -84,21 +89,51 @@ int64_t lr_budget(Engine& eng) {
 }
 
 // deterministic per-system sums of ncol columns: fixed chunks (independent of the thread count), partials added
-// in chunk order
+// in chunk order. Over a domain decomposition (#641, Engine::lr_domain): this rank's owned atoms (ghosts masked),
+// then summed over the ranks.
 template <class F>
-void system_sums(const Graph& g, int ncol, F&& val, std::vector<double>& out) {
+void system_sums(const Engine& eng, const Graph& g, int ncol, F&& val, std::vector<double>& out) {
   const int64_t N = g.N, S = g.S;
   const int64_t nchunk = std::max<int64_t>(1, std::min<int64_t>(64, N / 4096));
   std::vector<double> part(size_t(nchunk * S * ncol), 0.0);
   TM_PARALLEL_FOR
   for (int64_t c = 0; c < nchunk; ++c) {
     double* P = part.data() + c * S * ncol;
-    for (int64_t n = N * c / nchunk; n < N * (c + 1) / nchunk; ++n)
+    for (int64_t n = N * c / nchunk; n < N * (c + 1) / nchunk; ++n) {
+      if (eng.lr_ghost(n)) continue;
       for (int q = 0; q < ncol; ++q) P[g.system[size_t(n)] * ncol + q] += val(n, q);
+    }
   }
   out.assign(size_t(S * ncol), 0.0);
   for (int64_t c = 0; c < nchunk; ++c)
     for (int64_t i = 0; i < S * ncol; ++i) out[size_t(i)] += part[size_t(c * S * ncol + i)];
+  eng.lr_allreduce(out.data(), S * ncol);
+}
+
+// The rows of system s (w doubles each, in its node order) with a domain decomposition's ghost rows zeroed (#641): the
+// charges of the sums over this rank's owned atoms. Without one, Q itself.
+const double* owned_rows(const Engine& eng, const LrGeom& G, int64_t s, const std::vector<double>& Q, int64_t w,
+                         std::vector<double>& buf) {
+  if (eng.lr_domain.ghost.empty()) return Q.data();
+  buf = Q;
+  const int64_t a = G.ptr[size_t(s)], n = G.ptr[size_t(s + 1)] - a;
+  for (int64_t i = 0; i < n; ++i)
+    if (eng.lr_ghost(G.nodes[size_t(a + i)])) std::fill(buf.begin() + i * w, buf.begin() + (i + 1) * w, 0.0);
+  return buf.data();
+}
+
+// The energy gradient of system s's atoms (the energy op seeds every atom of a system alike; a domain's ghosts get
+// none): the first owned atom's, checked against the other owned atoms (op: the name for the error).
+double system_gamma(const Engine& eng, const LrGeom& G, int64_t s, const real* go, const char* op) {
+  const int64_t a = G.ptr[size_t(s)], n = G.ptr[size_t(s + 1)] - a;
+  int64_t first = 0;
+  while (first < n && eng.lr_ghost(G.nodes[size_t(a + first)])) ++first;
+  if (first == n) return 0.0;
+  const double gam = double(go[G.nodes[size_t(a + first)]]);
+  for (int64_t i = first + 1; i < n; ++i)
+    if (!eng.lr_ghost(G.nodes[size_t(a + i)]) && double(go[G.nodes[size_t(a + i)]]) != gam)
+      throw std::runtime_error(std::string(op) + ": per-atom energy gradients must be equal within a system");
+  return gam;
 }
 
 double sys_charge(const Engine& e, int64_t s) { return e.systems.charge ? e.systems.charge[s] : 0.0; }
@@ -139,7 +174,8 @@ void phase_row(const LrGeom& G, const LrSys& Y, const double* r, double* c, doub
 }
 
 // The geometry the polar ops share in one call: built by the first of them to run.
-LrGeom& geometry(Engine& eng, const Graph& g, double kc, int mode) {
+// mesh (lr_les only): the opt-in particle-mesh path, for the periodic systems it selects (#544)
+LrGeom& geometry(Engine& eng, const Graph& g, double kc, int mode, const lesmesh::Options* mesh = nullptr) {
   if (!eng.lr) eng.lr = std::make_shared<LrGeom>();
   LrGeom& G = *eng.lr;
   if (G.call_id == eng.call_id) {
@@ -164,24 +200,39 @@ LrGeom& geometry(Engine& eng, const Graph& g, double kc, int mode) {
   G.k2.clear();
   G.kn.clear();
   const SystemData& D = eng.systems;
+  // a domain decomposition (#641, as CUDA's #427): fully periodic k-space systems only (their sums are over each rank's
+  // owned atoms, summed over the ranks), every rank with every system's k-vectors (the same sums), no field (its
+  // energy depends on the positions relative to the structure's barycentre, which the ranks see wrapped differently)
+  const bool split = eng.lr_split(N);
+  if (split && mesh && mesh->min_atoms > 0)
+    throw std::invalid_argument("lr_les: the particle-mesh path (TM_LES_MESH) does not support a domain decomposition");
   for (int64_t s = 0; s < S; ++s) {
     LrSys& Y = G.sys[size_t(s)];
     bool p[3] = {false, false, false};
     if (D.pbc)
       for (int i = 0; i < 3; ++i) p[i] = D.pbc[3 * s + i] != 0;
-    Y.mode = polar::system_mode(mode, p, true);
+    bool in_box = false;
+    Y.mode = polar::system_mode(mode, p, true, &in_box);
+    if (split) {
+      if (Y.mode != polar::S_K || in_box)
+        throw std::invalid_argument("polar: a domain decomposition runs fully periodic systems only (open, slab and "
+                                    "molecule-in-box systems need every atom on one rank)");
+      if (D.field && (D.field[3 * s] != 0 || D.field[3 * s + 1] != 0 || D.field[3 * s + 2] != 0))
+        throw std::invalid_argument("polar: an external field is not supported with a domain decomposition");
+    }
     const int64_t a = G.ptr[size_t(s)], b = G.ptr[size_t(s + 1)];
     double bary[3] = {0, 0, 0};
     for (int64_t i = a; i < b; ++i)
       for (int c = 0; c < 3; ++c) bary[c] += eng.pos[size_t(3 * G.nodes[size_t(i)] + c)];
     for (int c = 0; c < 3; ++c) Y.bary[c] = b > a ? bary[c] / double(b - a) : 0.0;
     Y.k0 = int64_t(G.k2.size());
-    if (Y.mode == 0 || b == a) continue;
+    if (Y.mode == 0 || (b == a && !split)) continue;
     double box[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
     const double* cell = D.cells ? D.cells + 9 * s : nullptr;
-    if (Y.mode == polar::S_KMOL) {
-      // an open system: mace-torch's box (its get_neighborhood, the cell its AtomicData carries), the atoms' extent
-      // along x, y, z plus 2 r_max + 1; the given cell is not used (#511)
+    if (in_box) {
+      // an open system (molecule in a box, or under 'pbc' / 'slab' by default): mace-torch's box (its
+      // get_neighborhood, the cell its AtomicData carries), the atoms' extent along x, y, z plus 2 r_max + 1; the
+      // given cell is not used (#511). Forces are at a fixed box; a strain strains it with the atoms.
       for (int c = 0; c < 3; ++c) {
         double lo = eng.pos[size_t(3 * G.nodes[size_t(a)] + c)], hi = lo;
         for (int64_t i = a; i < b; ++i) {
@@ -194,7 +245,14 @@ LrGeom& geometry(Engine& eng, const Graph& g, double kc, int mode) {
       cell = box;
     }
     if (!cell) throw std::invalid_argument("polar: periodic systems need their cells (set_systems)");
-    const polar::KCell c = polar::kvectors(cell, kc, G.k, G.k2, G.kn, s);
+    if (mesh && Y.mode == polar::S_K && !in_box && mesh->use(b - a)) {
+      double rc[9];
+      Y.vol = std::abs(polar::reciprocal_rows(cell, rc, s, p));
+      std::copy(cell, cell + 9, Y.cell);
+      Y.mesh = true;
+      continue;  // Y.nk = 0
+    }
+    const polar::KCell c = polar::kvectors(cell, kc, G.k, G.k2, G.kn, s, p, mode == polar::H_LES ? polar::kLesSphereTol : -1.0);
     Y.vol = c.vol;
     std::copy(c.rc, c.rc + 9, Y.rc);
     std::copy(c.nmax, c.nmax + 3, Y.nm);
@@ -317,9 +375,9 @@ struct FukuiOp : Op {
     const real* f = eng.val(in[1]).data.data();  // [N, 2]
     real* o = eng.val(out).data.data();
     std::copy(x, x + N * ir.dim, o);
-    system_sums(g, 2, [&](int64_t n, int c) { return double(f[2 * n + c]); }, A);
+    system_sums(eng, g, 2, [&](int64_t n, int c) { return double(f[2 * n + c]); }, A);
     std::vector<double> D;
-    system_sums(g, 2, [&](int64_t n, int c) { return double(x[N * ir.b[size_t(b0(c))].off + n]); }, D);
+    system_sums(eng, g, 2, [&](int64_t n, int c) { return double(x[N * ir.b[size_t(b0(c))].off + n]); }, D);
     R.resize(size_t(2 * S));
     for (int64_t s = 0; s < S; ++s) {
       const double Q = sys_charge(eng, s), Sp = sys_spin(eng, s);
@@ -345,24 +403,27 @@ struct FukuiOp : Op {
     Value& X = eng.val(in[0]);
     Value& F = eng.val(in[1]);
     std::vector<double> H;  // sum over the system of g_c0 fhat_c
-    system_sums(g, 2, [&](int64_t n, int c) { return double(go[N * ir.b[size_t(b0(c))].off + n]) * fhat[size_t(2 * n + c)]; }, H);
+    system_sums(eng, g, 2, [&](int64_t n, int c) { return double(go[N * ir.b[size_t(b0(c))].off + n]) * fhat[size_t(2 * n + c)]; }, H);
     if (X.needs_grad) {
       real* gx = X.grad.data();
       TM_PARALLEL_FOR
       for (int64_t i = 0; i < N * ir.dim; ++i) gx[i] += go[i];
       TM_PARALLEL_FOR
-      for (int64_t n = 0; n < N; ++n)
+      for (int64_t n = 0; n < N; ++n) {
+        if (eng.lr_ghost(n)) continue;  // a domain's ghost took no part in the sums (#641)
         for (int c = 0; c < 2; ++c) gx[N * ir.b[size_t(b0(c))].off + n] -= real(H[size_t(2 * g.system[size_t(n)] + c)]);
+      }
     }
     if (F.needs_grad) {
       // dfhat = g_c0 R; df = (dfhat - sum(dfhat fhat)) / A (A != 0), else dfhat
       std::vector<double> T;
-      system_sums(g, 2, [&](int64_t n, int c) {
+      system_sums(eng, g, 2, [&](int64_t n, int c) {
         return double(go[N * ir.b[size_t(b0(c))].off + n]) * R[size_t(2 * g.system[size_t(n)] + c)] * fhat[size_t(2 * n + c)];
       }, T);
       real* gf = F.grad.data();
       TM_PARALLEL_FOR
       for (int64_t n = 0; n < N; ++n) {
+        if (eng.lr_ghost(n)) continue;
         const int64_t s = g.system[size_t(n)];
         for (int c = 0; c < 2; ++c) {
           const double a = A[size_t(2 * s + c)];
@@ -533,6 +594,182 @@ struct UvuOp : Op {
 #ifdef TM_CPU_F32
     if (X1.needs_grad) std::copy(dx1.begin(), dx1.end(), X1.grad.begin());
     if (X2.needs_grad && in[0] != in[1]) std::copy(dx2.begin(), dx2.end(), X2.grad.begin());
+#endif
+  }
+};
+
+// --------------------------------------------------------------------------------------------- field_tp
+// A MACEField field block's coupling of the node features h to the system's uniform field E (#641 part 2b), for
+// any hidden irreps: for each path p = (input block i, output block o),
+//   y_o[n, m_o, w] += sum_u K_p[u, w] sum_{m_i, mu} C_p[m_i, mu, m_o] h_i[n, m_i, u] E[n, mu]
+// with K_p [mul_i, mul_o] (the path's channel mixing) and C_p [2 l_i + 1, 3, 2 l_o + 1] (its fixed coupling to the
+// 1o field), both read off the model at export time. Per path the forward pass forms M_n = C_p . E_n [d_i, d_o],
+// t = h_i M_n [n, d_o, mul_i], then y_o += t K_p. In double in both builds, as the uvu products.
+struct FieldTpOp : Op {
+  static constexpr int kMaxPair = 121;  // (2 l_i + 1)(2 l_o + 1) for l <= 5
+  struct Path {
+    int i = 0, o = 0, di = 0, dd = 0, mi = 0, mo = 0;
+    std::vector<double> K, C;  // [mi, mo], [di, 3, dd]
+    blas::PolarGemm fwd, bwd;
+  };
+  Irreps iri, iro;
+  std::vector<Path> P;
+  std::vector<double> t, gt, gyd, output, dx1, dx2;
+  explicit FieldTpOp(const Params& p) : iri(Irreps::from(p.ints("irreps_in"))), iro(Irreps::from(p.ints("irreps_out"))) {
+    const auto& pp = p.ints("paths");
+    for (size_t k = 0; k < pp.size() / 2; ++k) {
+      Path q;
+      q.i = int(pp[2 * k]);
+      q.o = int(pp[2 * k + 1]);
+      if (q.i < 0 || size_t(q.i) >= iri.b.size() || q.o < 0 || size_t(q.o) >= iro.b.size())
+        throw std::runtime_error("field_tp: path block index out of range");
+      const auto& Bi = iri.b[size_t(q.i)];
+      const auto& Bo = iro.b[size_t(q.o)];
+      q.di = 2 * Bi.l + 1;
+      q.dd = 2 * Bo.l + 1;
+      q.mi = Bi.mul;
+      q.mo = Bo.mul;
+      q.K = p.reals("w" + std::to_string(k));
+      q.C = p.reals("c" + std::to_string(k));
+      if (q.di * q.dd > kMaxPair) throw std::runtime_error("field_tp: l > 5 is not supported");
+      if (int64_t(q.K.size()) != int64_t(q.mi) * q.mo || int64_t(q.C.size()) != int64_t(q.di) * 3 * q.dd)
+        throw std::runtime_error("field_tp: weight sizes do not match the path's blocks");
+      P.push_back(std::move(q));
+    }
+  }
+  std::string name() const override { return "field_tp"; }
+  void bwd_reads(std::vector<int>& v) const override { v.insert(v.end(), in.begin(), in.end()); }
+  size_t workspace_bytes() const override {
+    size_t b = (t.capacity() + gt.capacity() + gyd.capacity() + output.capacity() + dx1.capacity() + dx2.capacity()) *
+               sizeof(double);
+    for (const auto& q : P) b += q.fwd.workspace_bytes() + q.bwd.workspace_bytes();
+    return b;
+  }
+  void release_workspace() override {
+    for (auto* v : {&t, &gt, &gyd, &output, &dx1, &dx2}) std::vector<double>().swap(*v);
+    for (auto& q : P) {
+      q.fwd.release_workspace();
+      q.bwd.release_workspace();
+    }
+  }
+  void declare(Engine& eng) override {
+    auto& v = eng.val(out);
+    v.kind = Kind::NodeFeat;
+    v.ir = iro;
+  }
+  static void coupling(const Path& q, const real* e, double* M) {  // M[a, b] = sum_mu C[a, mu, b] e[mu]
+    for (int a = 0; a < q.di; ++a)
+      for (int b = 0; b < q.dd; ++b) {
+        const double* c = q.C.data() + size_t(a) * 3 * q.dd + b;
+        M[a * q.dd + b] = c[0] * double(e[0]) + c[q.dd] * double(e[1]) + c[2 * q.dd] * double(e[2]);
+      }
+  }
+  // t[n, b, u] = sum_a M_n[a, b] h_i[n, a, u]
+  void contract(const Graph& g, const Path& q, const real* x, const real* f) {
+    const int64_t N = g.N;
+    const auto& Bi = iri.b[size_t(q.i)];
+    t.assign(size_t(N * q.dd * q.mi), 0.0);
+    const real* h = x + N * Bi.off;
+    TM_PARALLEL_FOR
+    for (int64_t n = 0; n < N; ++n) {
+      double Mp[kMaxPair];
+      coupling(q, f + 3 * n, Mp);
+      double* tn = t.data() + size_t(n * q.dd * q.mi);
+      for (int a = 0; a < q.di; ++a) {
+        const real* ha = h + (n * q.di + a) * q.mi;
+        for (int b = 0; b < q.dd; ++b) {
+          const double m = Mp[a * q.dd + b];
+          if (m == 0.0) continue;
+          double* tb = tn + b * q.mi;
+          for (int u = 0; u < q.mi; ++u) tb[u] += m * double(ha[u]);
+        }
+      }
+    }
+  }
+  void forward(Engine& eng, const Graph& g) override {
+    const int64_t N = g.N;
+    const real* x = eng.val(in[0]).data.data();
+    const real* f = eng.val(in[1]).data.data();  // [N, 3]
+#ifdef TM_CPU_F32
+    output.assign(size_t(N * iro.dim), 0.0);
+    double* o = output.data();
+#else
+    double* o = eng.val(out).data.data();
+    std::fill(o, o + N * iro.dim, 0.0);
+#endif
+    for (auto& q : P) {
+      contract(g, q, x, f);
+      double* y = o + N * iro.b[size_t(q.o)].off;
+#ifdef TM_CPU_F32
+      q.fwd.run(false, N * q.dd, q.mo, q.mi, t.data(), q.mi, q.K.data(), q.mo, 1.0, y, q.mo);
+#else
+      blas::gemm_rows(false, N * q.dd, q.mo, q.mi, 1.0, t.data(), q.mi, q.K.data(), q.mo, 1.0, y, q.mo);
+#endif
+    }
+#ifdef TM_CPU_F32
+    std::copy(output.begin(), output.end(), eng.val(out).data.begin());
+#endif
+  }
+  void backward(Engine& eng, const Graph& g) override {
+    const int64_t N = g.N;
+    Value& X = eng.val(in[0]);
+    Value& F = eng.val(in[1]);
+    const real* x = X.data.data();
+    const real* f = F.data.data();
+    const real* go = eng.val(out).grad.data();
+#ifdef TM_CPU_F32
+    if (X.needs_grad) dx1.assign(X.grad.begin(), X.grad.end());
+    if (F.needs_grad) dx2.assign(F.grad.begin(), F.grad.end());
+    double* gx = dx1.data();
+    double* gf = dx2.data();
+#else
+    double* gx = X.grad.data();
+    double* gf = F.grad.data();
+#endif
+    for (auto& q : P) {
+      const auto& Bi = iri.b[size_t(q.i)];
+      const real* gy = go + N * iro.b[size_t(q.o)].off;
+      gt.resize(size_t(N * q.dd * q.mi));  // gt[n, b, u] = sum_w gy[n, b, w] K[u, w]
+#ifdef TM_CPU_F32
+      gyd.assign(gy, gy + N * q.dd * q.mo);
+      q.bwd.run(true, N * q.dd, q.mi, q.mo, gyd.data(), q.mo, q.K.data(), q.mo, 0.0, gt.data(), q.mi);
+#else
+      blas::gemm_rows(true, N * q.dd, q.mi, q.mo, 1.0, gy, q.mo, q.K.data(), q.mo, 0.0, gt.data(), q.mi);
+#endif
+      const real* h = x + N * Bi.off;
+      double* gh = X.needs_grad ? gx + N * Bi.off : nullptr;
+      const bool want_f = F.needs_grad;
+      TM_PARALLEL_FOR
+      for (int64_t n = 0; n < N; ++n) {
+        double Mv[kMaxPair], G[kMaxPair];
+        coupling(q, f + 3 * n, Mv);
+        const double* tn = gt.data() + size_t(n * q.dd * q.mi);
+        for (int a = 0; a < q.di; ++a) {
+          const real* ha = h + (n * q.di + a) * q.mi;
+          double* ga = gh ? gh + (n * q.di + a) * q.mi : nullptr;
+          for (int b = 0; b < q.dd; ++b) {
+            const double* tb = tn + b * q.mi;
+            const double m = Mv[a * q.dd + b];
+            double s = 0.0;
+            for (int u = 0; u < q.mi; ++u) {
+              if (ga) ga[u] += m * tb[u];
+              s += double(ha[u]) * tb[u];
+            }
+            G[a * q.dd + b] = s;  // dL/dM[a, b]
+          }
+        }
+        if (want_f)
+          for (int mu = 0; mu < 3; ++mu) {
+            double s = 0.0;
+            for (int a = 0; a < q.di; ++a)
+              for (int b = 0; b < q.dd; ++b) s += q.C[size_t((a * 3 + mu) * q.dd + b)] * G[a * q.dd + b];
+            gf[3 * n + mu] += s;
+          }
+      }
+    }
+#ifdef TM_CPU_F32
+    if (X.needs_grad) std::copy(dx1.begin(), dx1.end(), X.grad.begin());
+    if (F.needs_grad) std::copy(dx2.begin(), dx2.end(), F.grad.begin());
 #endif
   }
 };
@@ -781,7 +1018,10 @@ struct LrFeatOp : Op {
   // saved per call for backward (k-space systems): S [nk, 2 nd] complex (re, im) per system at LrSys::k0
   std::vector<double> Sre, Sim;
   explicit LrFeatOp(const Params& p)
-      : K(p), ir_in(Irreps::from(p.ints("irreps_in"))), ir_out(Irreps::from(p.ints("irreps_out"))) {}
+      : K(p), ir_in(Irreps::from(p.ints("irreps_in"))), ir_out(Irreps::from(p.ints("irreps_out"))) {
+    polar::check_lr_irreps("lr_feat", "irreps_in", ir_in, 2, K.ld, 1);
+    polar::check_lr_irreps("lr_feat", "irreps_out", ir_out, 2, K.lf, K.nw);
+  }
   std::string name() const override { return "lr_feat"; }
   void bwd_reads(std::vector<int>& v) const override { v.push_back(in[0]); }
   size_t workspace_bytes() const override { return (Sre.capacity() + Sim.capacity()) * sizeof(double); }
@@ -829,12 +1069,13 @@ struct LrFeatOp : Op {
     real* o = eng.val(out).data.data();
     Sre.assign(size_t(2 * nd * G.k2.size()), 0.0);
     Sim.assign(size_t(2 * nd * G.k2.size()), 0.0);
-    std::vector<double> Q, f, Ab, Bb;
+    std::vector<double> Q, f, Ab, Bb, Qm;
     Phases P;
+    const bool split = eng.lr_split(N);  // a domain decomposition (#641): every rank sums every system
     for (int64_t s = 0; s < S; ++s) {
       const LrSys& Y = G.sys[size_t(s)];
       const int64_t a = G.ptr[size_t(s)], n = G.ptr[size_t(s + 1)] - a;
-      if (n == 0) continue;
+      if (n == 0 && !split) continue;
       gather_multipoles(ir_in, K.ld, x, N, G, s, 2, Q);
       f.assign(size_t(n * 2 * F), 0.0);
       if (Y.mode == 0) {
@@ -843,12 +1084,15 @@ struct LrFeatOp : Op {
         double* sre = Sre.data() + 2 * nd * Y.k0;
         double* sim = Sim.data() + 2 * nd * Y.k0;
         const int64_t nbk = node_block(G, s, n);
+        const double* Qo = owned_rows(eng, G, s, Q, 2 * nd, Qm);
         for (int64_t i0 = 0; i0 < n; i0 += nbk) {  // S_k = sum_j q_j e^{-i k r_j}
           const int64_t i1 = std::min(n, i0 + nbk);
           phases(eng, G, s, i0, i1, P);
-          tgemm(i1 - i0, Y.nk, 2 * nd, 1.0, P.c, Q.data() + i0 * 2 * nd, 1.0, sre);
-          tgemm(i1 - i0, Y.nk, 2 * nd, -1.0, P.s, Q.data() + i0 * 2 * nd, 1.0, sim);
+          tgemm(i1 - i0, Y.nk, 2 * nd, 1.0, P.c, Qo + i0 * 2 * nd, 1.0, sre);
+          tgemm(i1 - i0, Y.nk, 2 * nd, -1.0, P.s, Qo + i0 * 2 * nd, 1.0, sim);
         }
+        eng.lr_allreduce(sre, 2 * nd * Y.nk);  // over a domain decomposition's ranks (#641)
+        eng.lr_allreduce(sim, 2 * nd * Y.nk);
         Ab.resize(size_t(Y.nk * 2 * F));
         Bb.resize(size_t(Y.nk * 2 * F));
         TM_PARALLEL_FOR
@@ -967,15 +1211,18 @@ struct LrFeatOp : Op {
     const real* go = eng.val(out).grad.data();
     std::vector<double> Q, Gf, dq, Ab, Bb, gA, gB, dSr, dSi;
     Phases P;
+    const bool split = eng.lr_split(N);  // a domain decomposition (#641): every rank sums every system
+    const double once = eng.lr_once();   // the per-k strain terms, alike on every rank, count on one
     for (int64_t s = 0; s < S; ++s) {
       const LrSys& Y = G.sys[size_t(s)];
       const int64_t a = G.ptr[size_t(s)], n = G.ptr[size_t(s + 1)] - a;
-      if (n == 0) continue;
+      if (n == 0 && !split) continue;
       double* W = eng.g_strain.data() + 9 * s;
       gather_multipoles(ir_in, K.ld, X.data.data(), N, G, s, 2, Q);
       Gf.assign(size_t(n * 2 * F), 0.0);  // dE/d(feature before normalisation), columns (channel, l, w, m)
       for (int64_t i = 0; i < n; ++i) {
         const int64_t node = G.nodes[size_t(a + i)];
+        if (eng.lr_ghost(node)) continue;  // a domain's ghost takes no part (its owner's rank adds it)
         for (int c = 0; c < 2; ++c)
           for (int l = 0; l <= lf; ++l) {
             const auto& Bo = ir_out.b[size_t(c * (lf + 1) + l)];
@@ -1062,6 +1309,8 @@ struct LrFeatOp : Op {
           tgemm(i1 - i0, nk, 2 * F, 1.0, P.c, Gf.data() + i0 * 2 * F, 1.0, gA.data());
           tgemm(i1 - i0, nk, 2 * F, -1.0, P.s, Gf.data() + i0 * 2 * F, 1.0, gB.data());
         }
+        eng.lr_allreduce(gA.data(), nk * 2 * F);  // over a domain decomposition's ranks (#641)
+        eng.lr_allreduce(gB.data(), nk * 2 * F);
         dSr.assign(size_t(nk * 2 * nd), 0.0);
         dSi.assign(size_t(nk * 2 * nd), 0.0);
         std::vector<double> Wk(size_t(9 * nk), 0.0);
@@ -1113,7 +1362,7 @@ struct LrFeatOp : Op {
           add_strain(Wk.data() + 9 * q, kv, D, Ek);
         }
         for (int64_t q = 0; q < nk; ++q)
-          for (int i = 0; i < 9; ++i) W[i] += Wk[size_t(9 * q + i)];
+          for (int i = 0; i < 9; ++i) W[i] += once * Wk[size_t(9 * q + i)];
         // dq += cos dSr - sin dSi;  phase forces -sum_k k [sin (A.G + dSr.q) + cos (B.G + dSi.q)]
         const int w2 = 2 * F + 2 * nd;
         std::vector<double> Aext(size_t(nk * w2)), Bext(size_t(nk * w2)), Gext, PA, PB;
@@ -1133,11 +1382,13 @@ struct LrFeatOp : Op {
           phase_forces(G, Y, i0, i1, P, Gf.data(), 2 * F, Q.data(), 2 * nd, Aext, Bext, gph);
         }
       }
-      // scatter dq into the input gradient, positions into g_pos (and r (x) g of non-phase terms)
+      // scatter dq into the input gradient, positions into g_pos (and r (x) g of non-phase terms); none at a
+      // domain's ghost (#641: its owner's rank adds it)
       if (X.needs_grad) {
         real* gx = X.grad.data();
         for (int64_t i = 0; i < n; ++i) {
           const int64_t node = G.nodes[size_t(a + i)];
+          if (eng.lr_ghost(node)) continue;
           for (int c = 0; c < 2; ++c)
             for (int l = 0; l <= K.ld; ++l) {
               const auto& Bq = ir_in.b[size_t(c * (K.ld + 1) + l)];
@@ -1148,6 +1399,7 @@ struct LrFeatOp : Op {
       }
       for (int64_t i = 0; i < n; ++i) {
         const int64_t node = G.nodes[size_t(a + i)];
+        if (eng.lr_ghost(node)) continue;
         const double* r = eng.pos.data() + 3 * node;
         for (int k = 0; k < 3; ++k) eng.g_pos[size_t(3 * node + k)] += gp[size_t(3 * i + k)] + gph[size_t(3 * i + k)];
         for (int p = 0; p < 3; ++p)
@@ -1307,7 +1559,9 @@ struct LrEnergyOp : Op {
   LrConsts K;
   Irreps ir_in;
   std::vector<double> Sre, Sim;  // [K, nd] per call
-  explicit LrEnergyOp(const Params& p) : K(p), ir_in(Irreps::from(p.ints("irreps_in"))) {}
+  explicit LrEnergyOp(const Params& p) : K(p), ir_in(Irreps::from(p.ints("irreps_in"))) {
+    polar::check_lr_irreps("lr_energy", "irreps_in", ir_in, 1, K.ld, 1);
+  }
   std::string name() const override { return "lr_energy"; }
   void bwd_reads(std::vector<int>& v) const override { v.push_back(in[0]); }
   size_t workspace_bytes() const override { return (Sre.capacity() + Sim.capacity()) * sizeof(double); }
@@ -1415,12 +1669,16 @@ struct LrEnergyOp : Op {
     const int64_t nbk = node_block(G, s, n);
     Phases P;
     if (save) {
+      std::vector<double> Qm;
+      const double* Qo = owned_rows(eng, G, s, Q, nd, Qm);  // a domain decomposition's owned atoms (#641)
       for (int64_t i0 = 0; i0 < n; i0 += nbk) {
         const int64_t i1 = std::min(n, i0 + nbk);
         phases(eng, G, s, i0, i1, P);
-        tgemm(i1 - i0, Y.nk, nd, 1.0, P.c, Q.data() + i0 * nd, 1.0, sre);
-        tgemm(i1 - i0, Y.nk, nd, -1.0, P.s, Q.data() + i0 * nd, 1.0, sim);
+        tgemm(i1 - i0, Y.nk, nd, 1.0, P.c, Qo + i0 * nd, 1.0, sre);
+        tgemm(i1 - i0, Y.nk, nd, -1.0, P.s, Qo + i0 * nd, 1.0, sim);
       }
+      eng.lr_allreduce(sre, nd * Y.nk);  // over the ranks
+      eng.lr_allreduce(sim, nd * Y.nk);
     }
     std::vector<double> dSr(size_t(Y.nk * nd)), dSi(size_t(Y.nk * nd));
     TM_PARALLEL_FOR
@@ -1450,9 +1708,10 @@ struct LrEnergyOp : Op {
     Sre.assign(size_t(nd * G.k2.size()), 0.0);
     Sim.assign(size_t(nd * G.k2.size()), 0.0);
     std::vector<double> Q, Pn;
+    const bool split = eng.lr_split(N);  // a domain decomposition (#641): every rank sums every system
     for (int64_t s = 0; s < S; ++s) {
       const int64_t a = G.ptr[size_t(s)], n = G.ptr[size_t(s + 1)] - a;
-      if (n == 0) continue;
+      if (n == 0 && !split) continue;
       gather_multipoles(ir_in, K.ld, eng.val(in[0]).data.data(), N, G, s, 1, Q);
       potential(eng, G, s, Q, Pn, true);
       const double* E = sys_field(eng, s);
@@ -1475,14 +1734,12 @@ struct LrEnergyOp : Op {
     Value& X = eng.val(in[0]);
     const real* go = eng.val(out).grad.data();
     std::vector<double> Q, Pn;
+    const double once = eng.lr_once();  // a domain decomposition (#641): the per-k strain terms count on one rank
     for (int64_t s = 0; s < S; ++s) {
       const LrSys& Y = G.sys[size_t(s)];
       const int64_t a = G.ptr[size_t(s)], n = G.ptr[size_t(s + 1)] - a;
       if (n == 0) continue;
-      const double gam = double(go[G.nodes[size_t(a)]]);  // the energy op seeds every atom of a system alike
-      for (int64_t i = 1; i < n; ++i)
-        if (double(go[G.nodes[size_t(a + i)]]) != gam)
-          throw std::runtime_error("lr_energy: per-atom energy gradients must be equal within a system");
+      const double gam = system_gamma(eng, G, s, go, "lr_energy");
       if (gam == 0) continue;
       double* W = eng.g_strain.data() + 9 * s;
       gather_multipoles(ir_in, K.ld, X.data.data(), N, G, s, 1, Q);
@@ -1553,7 +1810,7 @@ struct LrEnergyOp : Op {
             add_strain(Wk.data() + 9 * q, kv, D, gam * Ek);
           }
           for (int64_t q = 0; q < nk; ++q)
-            for (int i = 0; i < 9; ++i) W[i] += Wk[size_t(9 * q + i)];
+            for (int i = 0; i < 9; ++i) W[i] += once * Wk[size_t(9 * q + i)];
           Phases P;
           for (int64_t i0 = 0; i0 < n; i0 += nbk) {
             const int64_t i1 = std::min(n, i0 + nbk);
@@ -1562,10 +1819,11 @@ struct LrEnergyOp : Op {
           }
         }
       }
-      if (X.needs_grad) {
+      if (X.needs_grad) {  // none at a domain's ghost (#641: its owner's rank adds it)
         real* gx = X.grad.data();
         for (int64_t i = 0; i < n; ++i) {
           const int64_t node = G.nodes[size_t(a + i)];
+          if (eng.lr_ghost(node)) continue;
           for (int l = 0; l <= K.ld; ++l) {
             const auto& Bq = ir_in.b[size_t(l)];
             for (int m = 0; m < 2 * l + 1; ++m)
@@ -1575,6 +1833,7 @@ struct LrEnergyOp : Op {
       }
       for (int64_t i = 0; i < n; ++i) {
         const int64_t node = G.nodes[size_t(a + i)];
+        if (eng.lr_ghost(node)) continue;
         const double* r = eng.pos.data() + 3 * node;
         for (int k = 0; k < 3; ++k)
           eng.g_pos[size_t(3 * node + k)] += gam * (gp[size_t(3 * i + k)] + gph[size_t(3 * i + k)]);
@@ -1619,15 +1878,271 @@ struct LrEnergyOp : Op {
   }
 };
 
+// --------------------------------------------------------------------------------------------- lr_les
+// Latent Ewald summation of mace-torch's MACELES (#544; the formula of turbomace.reference's op_lr_les, from the paper
+// and fitted to the les package as a black box): per-atom latent charges q (one scalar per atom), each a Gaussian of
+// width sigma,
+//   periodic: E = (1/V) sum over the half space 0 < |k| <= 2 pi / dl of 4 pi C g(k) |S(k)|^2 - c_s sum_i q_i^2,
+//             g(k) = exp(-sigma^2 k^2 / 2) / k^2, S(k) = sum_i q_i e^{i k.r_i}, c_s = C / (sqrt(2 pi) sigma)
+//   open:     E = C sum_{i<j} q_i q_j erf(r_ij / (sqrt(2) sigma)) / r_ij
+// (no zero-mean shift, k = 0 dropped, the sphere inclusive: polar::kLesSphereTol). With the smooth potential phi_i
+// (the quadratic form's gradient without the self term) the atom's energy is q_i phi_i / 2 - c_s q_i^2 and
+// dE/dq_i = phi_i - 2 c_s q_i, which the backward pass hands to the charge readouts (the dE/dq dq/dr term of the forces
+// and strain derivative), besides the position and strain derivatives at fixed charges. Slabs and other partially
+// periodic systems are refused (polar::H_LES).
+//
+// Opt-in particle-mesh path (TM_LES_MESH, read when the op is built; mesh/les_mesh.hpp): the periodic systems it selects
+// take the smooth-PME estimate of the k-space sum on the same sphere instead of the direct sum (no k-vectors or phase
+// tables); open systems and the systems it does not select are unchanged.
+struct LesOp : Op {
+  double sigma = 0, dl = 0, C = 0, kc = 0, cs = 0, ra = 0;  // ra = 1 / (sqrt(2) sigma)
+  std::vector<double> Sre, Sim;                              // [K] per call: sum q cos(k.r), -sum q sin(k.r)
+  lesmesh::Options mopt;
+  std::vector<lesmesh::HostSystem> meshes;                   // per system of the call (mesh systems only)
+  std::vector<std::vector<double>> mphi;                     // their potentials from forward
+  std::vector<std::array<double, 9>> mW;                     // their strain derivatives (gamma 1) from forward
+  explicit LesOp(const Params& p)
+      : sigma(p.f("sigma")), dl(p.f("dl")), C(p.f("coulomb")), mopt(lesmesh::Options::from_env()) {
+    if (!(std::isfinite(sigma) && sigma > 0 && std::isfinite(dl) && dl > 0 && std::isfinite(C)))
+      throw std::runtime_error("lr_les: sigma and dl must be finite and positive, the Coulomb constant finite");
+    kc = 2 * kPi / dl;
+    cs = C / (std::sqrt(2 * kPi) * sigma);
+    ra = 1.0 / (std::sqrt(2.0) * sigma);
+  }
+  std::string name() const override { return "lr_les"; }
+  void bwd_reads(std::vector<int>& v) const override { v.push_back(in[0]); }
+  size_t workspace_bytes() const override {
+    size_t b = (Sre.capacity() + Sim.capacity()) * sizeof(double);
+    for (const auto& m : meshes) b += m.bytes();
+    for (const auto& v : mphi) b += v.capacity() * sizeof(double);
+    return b;
+  }
+  void release_workspace() override {
+    std::vector<double>().swap(Sre);
+    std::vector<double>().swap(Sim);
+    for (auto& m : meshes) m.release();
+    std::vector<std::vector<double>>().swap(mphi);
+  }
+  // the positions of system s in its node order [n x 3]
+  void positions(const Engine& eng, const LrGeom& G, int64_t s, std::vector<double>& R) const {
+    const int64_t a = G.ptr[size_t(s)], n = G.ptr[size_t(s + 1)] - a;
+    R.resize(size_t(3 * n));
+    for (int64_t i = 0; i < n; ++i)
+      for (int c = 0; c < 3; ++c) R[size_t(3 * i + c)] = eng.pos[size_t(3 * G.nodes[size_t(a + i)] + c)];
+  }
+  void declare(Engine& eng) override {
+    if (eng.val(in[0]).width() != 1)
+      throw std::runtime_error("lr_les: the latent charges must be one scalar per atom (1x0e), got width " +
+                               std::to_string(eng.val(in[0]).width()));
+    auto& v = eng.val(out);
+    v.kind = Kind::NodeScalar;
+    v.cols = 1;
+    v.needs_grad = true;
+    eng.need_positions = true;
+    // the engines run an op's backward only when an input needs a gradient: charges that do not depend on the
+    // positions (a program of fixed charges, the kernel tests) would otherwise lose the position derivatives
+    eng.val(in[0]).needs_grad = true;
+  }
+  // the charges of system s in its node order
+  void gather(Engine& eng, const LrGeom& G, int64_t s, std::vector<double>& Q) {
+    const real* x = eng.val(in[0]).data.data();
+    const int64_t a = G.ptr[size_t(s)], n = G.ptr[size_t(s + 1)] - a;
+    Q.resize(size_t(n));
+    for (int64_t i = 0; i < n; ++i) Q[size_t(i)] = double(x[G.nodes[size_t(a + i)]]);
+  }
+  // per k of system s: (dSr, dSi) = w_k (Sre, Sim), w_k = 8 pi C g(k) / V = dE_k/d|S|^2 times 2 (E_k below)
+  void coeffs(const LrGeom& G, const LrSys& Y, std::vector<double>& dSr, std::vector<double>& dSi) const {
+    dSr.resize(size_t(Y.nk));
+    dSi.resize(size_t(Y.nk));
+    const double* sre = Sre.data() + Y.k0;
+    const double* sim = Sim.data() + Y.k0;
+    TM_PARALLEL_FOR
+    for (int64_t q = 0; q < Y.nk; ++q) {
+      const double k2 = G.k2[size_t(Y.k0 + q)];
+      const double w = 8 * kPi * C * std::exp(-0.5 * sigma * sigma * k2) / (k2 * Y.vol);
+      dSr[size_t(q)] = w * sre[q];
+      dSi[size_t(q)] = w * sim[q];
+    }
+  }
+  // the smooth potential phi [n] of system s (save: form the structure factors first)
+  void potential(Engine& eng, LrGeom& G, int64_t s, const std::vector<double>& Q, std::vector<double>& phi, bool save,
+                 std::vector<double>& dSr, std::vector<double>& dSi) {
+    const LrSys& Y = G.sys[size_t(s)];
+    const int64_t a = G.ptr[size_t(s)], n = G.ptr[size_t(s + 1)] - a;
+    phi.assign(size_t(n), 0.0);
+    if (Y.mode == polar::S_REAL) {
+      TM_PARALLEL_FOR_DYN
+      for (int64_t i = 0; i < n; ++i) {
+        const double* ri = eng.pos.data() + 3 * G.nodes[size_t(a + i)];
+        double v = 0;
+        for (int64_t j = 0; j < n; ++j) {
+          if (j == i) continue;
+          const double* rj = eng.pos.data() + 3 * G.nodes[size_t(a + j)];
+          const double dx = ri[0] - rj[0], dy = ri[1] - rj[1], dz = ri[2] - rj[2];
+          const double d = std::sqrt(dx * dx + dy * dy + dz * dz);
+          v += Q[size_t(j)] * std::erf(ra * d) / d;
+        }
+        phi[size_t(i)] = C * v;
+      }
+      return;
+    }
+    if (Y.nk == 0) return;
+    const int64_t nbk = node_block(G, s, n);
+    Phases P;
+    if (save) {
+      std::vector<double> Qm;
+      const double* Qo = owned_rows(eng, G, s, Q, 1, Qm);  // a domain decomposition's owned atoms (#641)
+      for (int64_t i0 = 0; i0 < n; i0 += nbk) {
+        const int64_t i1 = std::min(n, i0 + nbk);
+        phases(eng, G, s, i0, i1, P);
+        tgemm(i1 - i0, Y.nk, 1, 1.0, P.c, Qo + i0, 1.0, Sre.data() + Y.k0);
+        tgemm(i1 - i0, Y.nk, 1, -1.0, P.s, Qo + i0, 1.0, Sim.data() + Y.k0);
+      }
+      eng.lr_allreduce(Sre.data() + Y.k0, Y.nk);  // over the ranks
+      eng.lr_allreduce(Sim.data() + Y.k0, Y.nk);
+    }
+    coeffs(G, Y, dSr, dSi);
+    for (int64_t i0 = 0; i0 < n; i0 += nbk) {
+      const int64_t i1 = std::min(n, i0 + nbk);
+      phases(eng, G, s, i0, i1, P);
+      blas::gemm_rows(false, i1 - i0, 1, Y.nk, 1.0, P.c, Y.nk, dSr.data(), 1, 1.0, phi.data() + i0, 1);
+      blas::gemm_rows(false, i1 - i0, 1, Y.nk, -1.0, P.s, Y.nk, dSi.data(), 1, 1.0, phi.data() + i0, 1);
+    }
+  }
+  void forward(Engine& eng, const Graph& g) override {
+    const int64_t S = g.S;
+    LrGeom& G = geometry(eng, g, kc, polar::H_LES, &mopt);
+    real* o = eng.val(out).data.data();
+    Sre.assign(G.k2.size(), 0.0);
+    Sim.assign(G.k2.size(), 0.0);
+    if (mopt.min_atoms > 0) {
+      if (int64_t(meshes.size()) < S) meshes.resize(size_t(S));
+      mphi.resize(size_t(S));
+      mW.resize(size_t(S));
+    }
+    std::vector<double> Q, phi, dSr, dSi, R;
+    const bool split = eng.lr_split(g.N);  // a domain decomposition (#641): every rank sums every system
+    for (int64_t s = 0; s < S; ++s) {
+      const int64_t a = G.ptr[size_t(s)], n = G.ptr[size_t(s + 1)] - a;
+      if (n == 0 && !split) continue;
+      gather(eng, G, s, Q);
+      if (G.sys[size_t(s)].mesh) {
+        positions(eng, G, s, R);
+        mphi[size_t(s)].resize(size_t(n));
+        meshes[size_t(s)].forward(n, R.data(), Q.data(), G.sys[size_t(s)].cell, s, sigma, C, kc, mopt,
+                                  mphi[size_t(s)].data(), mW[size_t(s)].data());
+        phi = mphi[size_t(s)];
+      } else {
+        potential(eng, G, s, Q, phi, true, dSr, dSi);
+      }
+      const double self = G.sys[size_t(s)].mode == polar::S_REAL ? 0.0 : cs;
+      for (int64_t i = 0; i < n; ++i) {
+        const double q = Q[size_t(i)];
+        o[G.nodes[size_t(a + i)]] = real(0.5 * q * phi[size_t(i)] - self * q * q);
+      }
+    }
+  }
+  void backward(Engine& eng, const Graph& g) override {
+    const int64_t S = g.S;
+    LrGeom& G = geometry(eng, g, kc, polar::H_LES, &mopt);
+    Value& X = eng.val(in[0]);
+    const real* go = eng.val(out).grad.data();
+    std::vector<double> Q, phi, dSr, dSi;
+    const double once = eng.lr_once();  // a domain decomposition (#641): the per-k strain terms count on one rank
+    for (int64_t s = 0; s < S; ++s) {
+      const LrSys& Y = G.sys[size_t(s)];
+      const int64_t a = G.ptr[size_t(s)], n = G.ptr[size_t(s + 1)] - a;
+      if (n == 0) continue;
+      const double gam = system_gamma(eng, G, s, go, "lr_les");
+      if (gam == 0) continue;
+      gather(eng, G, s, Q);
+      if (Y.mesh)
+        phi = mphi[size_t(s)];
+      else
+        potential(eng, G, s, Q, phi, false, dSr, dSi);
+      std::vector<double> gp(size_t(3 * n), 0.0);  // dE/dr at fixed charges
+      double* W = eng.g_strain.data() + 9 * s;
+      if (Y.mesh) {
+        // the mesh energy's strain derivative at fixed fractional coordinates (from forward) and its forces
+        for (int i = 0; i < 9; ++i) W[i] += gam * mW[size_t(s)][size_t(i)];
+        meshes[size_t(s)].backward(n, Q.data(), gp.data());
+      } else if (Y.mode == polar::S_REAL) {
+        TM_PARALLEL_FOR_DYN
+        for (int64_t i = 0; i < n; ++i) {
+          const double* ri = eng.pos.data() + 3 * G.nodes[size_t(a + i)];
+          double gx = 0, gy = 0, gz = 0;
+          for (int64_t j = 0; j < n; ++j) {
+            if (j == i) continue;
+            const double* rj = eng.pos.data() + 3 * G.nodes[size_t(a + j)];
+            const double dx = ri[0] - rj[0], dy = ri[1] - rj[1], dz = ri[2] - rj[2];
+            const double d = std::sqrt(dx * dx + dy * dy + dz * dz);
+            const double ar = ra * d;
+            // d/dd of erf(ra d) / d, over d (the direction's norm)
+            const double f = (2 * ra / std::sqrt(kPi) * std::exp(-ar * ar) - std::erf(ar) / d) / (d * d);
+            const double t = Q[size_t(j)] * f;
+            gx += t * dx;
+            gy += t * dy;
+            gz += t * dz;
+          }
+          const double c = C * Q[size_t(i)];
+          gp[size_t(3 * i)] = c * gx;
+          gp[size_t(3 * i + 1)] = c * gy;
+          gp[size_t(3 * i + 2)] = c * gz;
+        }
+        for (int64_t i = 0; i < n; ++i) {  // r (x) dE/dr: the open sum depends on the positions only
+          const double* r = eng.pos.data() + 3 * G.nodes[size_t(a + i)];
+          for (int p = 0; p < 3; ++p)
+            for (int k = 0; k < 3; ++k) W[3 * p + k] += gam * r[p] * gp[size_t(3 * i + k)];
+        }
+      } else if (Y.nk > 0) {
+        // strain at fixed phases: -sum_k k (x) dE_k/dk - delta E_k, E_k = 4 pi C g(k) |S|^2 / V (k and -k),
+        // dE_k/dk = E_k (-sigma^2 - 2 / k^2) k
+        const double* sre = Sre.data() + Y.k0;
+        const double* sim = Sim.data() + Y.k0;
+        std::vector<double> Wk(size_t(9 * Y.nk), 0.0);
+        TM_PARALLEL_FOR
+        for (int64_t q = 0; q < Y.nk; ++q) {
+          const double* kv = G.k.data() + 3 * (Y.k0 + q);
+          const double k2 = G.k2[size_t(Y.k0 + q)];
+          const double Ek = 4 * kPi * C * std::exp(-0.5 * sigma * sigma * k2) / (k2 * Y.vol) *
+                            (sre[q] * sre[q] + sim[q] * sim[q]);
+          const double c = gam * Ek * (-sigma * sigma - 2.0 / k2);
+          const double D[3] = {c * kv[0], c * kv[1], c * kv[2]};
+          add_strain(Wk.data() + 9 * q, kv, D, gam * Ek);
+        }
+        for (int64_t q = 0; q < Y.nk; ++q)
+          for (int i = 0; i < 9; ++i) W[i] += once * Wk[size_t(9 * q + i)];
+        const int64_t nbk = node_block(G, s, n);
+        Phases P;
+        for (int64_t i0 = 0; i0 < n; i0 += nbk) {
+          const int64_t i1 = std::min(n, i0 + nbk);
+          phases(eng, G, s, i0, i1, P);
+          phase_forces(G, Y, i0, i1, P, Q.data(), 1, nullptr, 0, dSr, dSi, gp);
+        }
+      }
+      const double self2 = Y.mode == polar::S_REAL ? 0.0 : 2 * cs;
+      real* gx = X.needs_grad ? X.grad.data() : nullptr;
+      for (int64_t i = 0; i < n; ++i) {
+        const int64_t node = G.nodes[size_t(a + i)];
+        if (eng.lr_ghost(node)) continue;  // none at a domain's ghost (#641: its owner's rank adds it)
+        if (gx) gx[node] += real(gam * (phi[size_t(i)] - self2 * Q[size_t(i)]));
+        for (int k = 0; k < 3; ++k) eng.g_pos[size_t(3 * node + k)] += gam * gp[size_t(3 * i + k)];
+      }
+    }
+  }
+};
+
 }  // namespace
 
 std::unique_ptr<Op> make_polar_op(const std::string& kind, const Params& p) {
   if (kind == "fukui") return std::make_unique<FukuiOp>(p);
   if (kind == "dot_uvu") return std::make_unique<UvuOp>(p, true);
   if (kind == "scale_uvu") return std::make_unique<UvuOp>(p, false);
+  if (kind == "field_tp") return std::make_unique<FieldTpOp>(p);
   if (kind == "node_mlp") return std::make_unique<NodeMlpOp>(p);
   if (kind == "lr_feat") return std::make_unique<LrFeatOp>(p);
   if (kind == "lr_energy") return std::make_unique<LrEnergyOp>(p);
+  if (kind == "lr_les") return std::make_unique<LesOp>(p);
   return nullptr;
 }
 

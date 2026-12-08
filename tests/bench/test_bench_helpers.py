@@ -7,6 +7,112 @@ import pytest
 from bench import suite
 
 
+def test_symmetrix_exports_track_model_and_extractor_inputs(tmp_path, monkeypatch):
+    import json
+    from pathlib import Path
+    import torch
+    from bench import compare_common as cc
+
+    model = torch.nn.Linear(1, 1)
+    model.register_buffer("cutoff", torch.tensor(4.))
+    monkeypatch.setattr(cc.sys, "executable", str(tmp_path / "python"))
+    exe = tmp_path / "symmetrix_extract_mace"
+    exe.write_text("extractor v1")
+    extracted = []
+
+    def extract(command, *, cwd, **kw):
+        saved = torch.load(command[2], weights_only=False)
+        result = Path(cwd) / "result.json"
+        result.write_text(json.dumps({"cutoff": saved.cutoff.item()}))
+        if saved.cutoff == 0:
+            raise RuntimeError("interrupted extraction")
+        extracted.append(command)
+
+    monkeypatch.setattr(cc.subprocess, "run", extract)
+    first = cc.symmetrix_json(model, [6, 1], tmp_path)
+    assert first == cc.symmetrix_json(model, [1, 6], tmp_path) and len(extracted) == 1
+    model.cutoff.fill_(6)
+    second = cc.symmetrix_json(model, [1, 6], tmp_path)
+    assert json.loads(second.read_text())["cutoff"] == 6 and json.loads(first.read_text())["cutoff"] == 4
+    assert cc.symmetrix_json(model, [6], tmp_path) != second
+    exe.write_text("extractor v2")
+    assert cc.symmetrix_json(model, [1, 6], tmp_path) != second
+    files = set(first.parent.iterdir())
+    model.cutoff.zero_()
+    with pytest.raises(RuntimeError, match="interrupted extraction"):
+        cc.symmetrix_json(model, [1, 6], tmp_path)
+    assert set(first.parent.iterdir()) == files
+
+
+@pytest.mark.parametrize("field,shape", [("signed_band_eV2", (3, 6)), ("force_constants", (2, 6, 6))])
+def test_phonon_sweep_compares_matching_arrays(tmp_path, field, shape):
+    import numpy as np
+    from bench.phonon_sweep import errors
+
+    candidate, reference = tmp_path / "candidate.npz", tmp_path / "reference.npz"
+    array = np.ones(shape)
+    np.savez(reference, **{field: array})
+    np.savez(candidate, **{field: array[:1]})
+    with pytest.raises(ValueError, match=f"{field}: candidate shape"):
+        errors(candidate, reference)
+    np.savez(candidate, **{field: array + 2})
+    assert errors(candidate, reference)[field] == {"max_abs": 2., "rms": 2.}
+
+
+def test_pimd_precision_scales_production_time_and_pools_independent_walkers():
+    import numpy as np
+
+    from bench.pimd_ipi import precision_report
+    from turbomace.pimd.statistics import mean_and_error
+
+    steps = np.arange(0, 11, 2)
+    x = np.array([50, 40, 1, 2, 3, 4]) * .002
+    # Two atoms per walker. Mask the initial rows and convert eV to meV/atom.
+    series = [x, 2*x]
+    sem = np.hypot(mean_and_error([1, 2, 3, 4])[1], mean_and_error([2, 4, 6, 8])[1]) / 2
+    result = precision_report(series, steps, 2, 2, sem/2, wall=12, active=10, total_steps=10)
+    assert result["mean_meV_per_atom"] == pytest.approx(3.75)
+    assert result["sem_meV_per_atom"] == pytest.approx(sem)
+    assert result["samples_per_walker"] == 4
+    assert result["projected_wall_s"] == pytest.approx(4 + 4*8)
+
+
+@pytest.mark.parametrize("clients,override,expected_device,ratio", [
+    (["cpu:1"], [], "cpu", "2.00x"),
+    (["cpu:1", "cuda:1"], [], "cuda", "4.00x"),
+    (["cpu:1", "cuda:1"], ["--pimd-device", "cpu"], "cpu", "2.00x"),
+    (["cpu:1"], ["--pimd-device", "cuda"], "cuda", None),
+])
+def test_ipi_speed_ratio_uses_the_same_device(clients, override, expected_device, ratio, monkeypatch, capsys):
+    import sys
+
+    import torch
+    import turbomace
+    from bench import pimd_ipi
+
+    def ipi(*args, **kwargs):
+        device = args[6]
+        return dict(device=device, forces="socket", clients=1, bead_evaluations_per_s=10 if device == "cpu" else 5)
+
+    def native(model, atoms, beads, steps, walkers, repeat, warmup, device, **kwargs):
+        assert device == expected_device
+        return dict(device=device, forces="native", walkers=walkers, bead_evaluations_per_s=20)
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "get_device_name", lambda: "test GPU")
+    monkeypatch.setattr(turbomace._core, "has_cuda", True)
+    monkeypatch.setattr(turbomace, "load", lambda *args, **kwargs: None)
+    monkeypatch.setattr(pimd_ipi, "run_ipi", ipi)
+    monkeypatch.setattr(pimd_ipi, "run_pimd", native)
+    pimd_ipi.main(["--model", "test", "--ipi", sys.executable, "--system", "molecule",
+                   "--clients", *clients, "--walkers", "1", *override])
+    line = capsys.readouterr().out.splitlines()[-1]
+    if ratio is None:
+        assert "i-PI rate" not in line
+    else:
+        assert f"{ratio} the best i-PI rate on {expected_device}" in line
+
+
 @pytest.mark.parametrize("platform,maxrss,expected", [("linux", 1536, 1536 * 1024), ("darwin", 1536, 1536)])
 def test_peak_rss_is_bytes_on_linux_and_macos(monkeypatch, platform, maxrss, expected):
     resource = pytest.importorskip("resource")
@@ -25,8 +131,8 @@ def test_dispersion_rss_keeps_its_mib_unit(monkeypatch):
 
 
 # Every allocation-failure message the plan drivers have recorded (bench/baselines/**/*.jsonl reasons) or can see,
-# and messages that must stay "failed". drv.is_oom matched "failed to allocate" (Symmetrix-XL's Kokkos), kernels.is_oom
-# a bare "oom" token; the shared rule is their union.
+# and messages that must stay "failed". The rule in bench.plan.common is the union of the old drv rule ("failed to
+# allocate", Symmetrix-XL's Kokkos) and the old kernels rule (a bare "oom" token).
 OOM_MESSAGES = [
     "OutOfMemoryError: CUDA out of memory. Tried to allocate 2.00 GiB",
     "RuntimeError: CUDA error: out of memory",
@@ -49,16 +155,16 @@ NOT_OOM_MESSAGES = [
 
 @pytest.mark.parametrize("message", OOM_MESSAGES)
 def test_plan_drivers_classify_allocation_failures_as_oom(message):
-    from bench.plan import drv, kernels
+    from bench.plan import common
 
-    assert drv.is_oom(message) and kernels.is_oom(message)
+    assert common.is_oom(message)
 
 
 @pytest.mark.parametrize("message", NOT_OOM_MESSAGES)
 def test_plan_drivers_keep_other_failures_failed(message):
-    from bench.plan import drv, kernels
+    from bench.plan import common
 
-    assert not drv.is_oom(message) and not kernels.is_oom(message)
+    assert not common.is_oom(message)
 
 
 def _same_atoms(a, b):
@@ -88,3 +194,38 @@ def test_mgo_builders_share_one_recipe():
     assert all(_same_atoms(a, b) for a, b in zip(structures_of(64, 3, 2), mgo((2, 2, 2), 3, 2, rng_seed=66)))
     first, second = mgo((1, 1, 1), 2), mgo((1, 1, 1), 2, seed=0)
     assert all(_same_atoms(a, b) for a, b in zip(first, second)) and not _same_atoms(first[0], first[1])
+
+
+def test_peak_footprint_is_reported_on_macos_only():
+    import sys
+
+    peak = suite._peak_footprint_bytes()
+    if sys.platform == "darwin":
+        assert isinstance(peak, int) and peak >= suite._peak_rss_bytes() // 64 > 0
+    else:
+        assert peak is None
+
+
+def test_phonon_frontends_alternate_processes_and_agree(tmp_path):
+    import json
+
+    from ase.build import bulk
+    from ase.io import write
+
+    from bench.phonon_frontends import main
+    from support.helpers import make_model
+    from support.model_cases import VARIANTS
+    from turbomace.export.mace_export import export_model
+
+    model, structure, out = tmp_path / "model.tmace", tmp_path / "C.xyz", tmp_path / "report.json"
+    export_model(make_model(**VARIANTS["residual"])).save(str(model))
+    write(structure, bulk("C", "diamond", a=3.57))
+    main(["--model", str(model), "--structure", str(structure), "--supercell", "1", "1", "1", "--delta", ".01",
+          "--precision", "fp64", "--radial", "exact", "--samples", "2", "--rounds", "2", "--out", str(out)])
+    report = json.loads(out.read_text())
+    assert [(p["round"], p["order"]) for p in report["processes"]["native"]] == [(0, 0), (1, 1)]
+    assert [(p["round"], p["order"]) for p in report["processes"]["ase"]] == [(0, 1), (1, 0)]
+    row, = report["summary"]
+    assert row["native_vs_ase"]["force_constants"]["max_abs"] < 1e-10
+    assert row["native_min_wall_seconds"] > 0 and row["ase_min_wall_seconds"] > 0
+    assert all(len(v) == 2 for memory in report["memory"].values() for v in memory.values())

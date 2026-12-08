@@ -80,24 +80,25 @@ def _same_bits(a, b):
         assert np.array_equal(a[k], b[k]), k
 
 
-# fp64 subnormal (a float cast makes it zero) and fp32 subnormal (a normal double)
-@pytest.mark.parametrize("precision,value,other", [("fp64", 3e-310, "fp32"), ("fp32", 3e-40, "fp64")])
-def test_subnormal_weights_notice_and_flush(case, monkeypatch, precision, value, other):
+def _check_subnormal_flush(case, monkeypatch, precision, value, other, device="cpu"):
     prog, o = case
     sub = _with_subnormal_weights(prog, value)
     zero = _with_subnormal_weights(prog, 0.0)
+    kw = dict(device=device, precision=precision)
+    if device != "cpu":
+        kw["spline_tol"] = 1e-6 if precision == "fp32" else 1e-7
     # default: the subnormal values are set to zero when the ops are built, silently
     monkeypatch.delenv("TM_FLUSH_SUBNORMAL", raising=False)
     with warnings.catch_warnings():
         warnings.filterwarnings("error", message="subnormal model parameters", category=TurboMACEWarning)
-        tm = load(sub, precision=precision)
+        tm = load(sub, **kw)
         flushed = engine_on_oracle_graph(tm, o)
         assert not any(n.startswith("subnormal model parameters") for n in tm.notices), tm.notices
-        _same_bits(flushed, engine_on_oracle_graph(load(zero, precision=precision), o))  # exactly those values zeroed
-        default = engine_on_oracle_graph(load(prog, precision=precision), o)
+        _same_bits(flushed, engine_on_oracle_graph(load(zero, **kw), o))  # exactly those values zeroed
+        default = engine_on_oracle_graph(load(prog, **kw), o)
     # TM_FLUSH_SUBNORMAL=0: the values are kept as stored and one notice gives their count and names the switch
     monkeypatch.setenv("TM_FLUSH_SUBNORMAL", "0")
-    tm = load(sub, precision=precision)
+    tm = load(sub, **kw)
     with pytest.warns(TurboMACEWarning, match="TM_FLUSH_SUBNORMAL=0") as rec:
         engine_on_oracle_graph(tm, o, version=1)
     mine = [str(w.message) for w in rec if "subnormal model parameters" in str(w.message)]
@@ -107,9 +108,57 @@ def test_subnormal_weights_notice_and_flush(case, monkeypatch, precision, value,
     assert precision in notes[0]
     with warnings.catch_warnings():
         warnings.filterwarnings("error", message="subnormal model parameters", category=TurboMACEWarning)
-        engine_on_oracle_graph(load(sub, precision=other), o)  # normal (fp32 above) or zero after the cast: silent
-        kept = engine_on_oracle_graph(load(prog, precision=precision), o)
+        if other is not None:  # normal (fp32 above) or zero after the cast: silent
+            engine_on_oracle_graph(load(sub, **dict(kw, precision=other)), o)
+        kept = engine_on_oracle_graph(load(prog, **kw), o)
     _same_bits(default, kept)  # a model without subnormal weights is unchanged by the switch
+
+
+# fp64 subnormal (a float cast makes it zero) and fp32 subnormal (a normal double)
+@pytest.mark.parametrize("precision,value,other", [("fp64", 3e-310, "fp32"), ("fp32", 3e-40, "fp64")])
+def test_subnormal_weights_notice_and_flush(case, monkeypatch, precision, value, other):
+    _check_subnormal_flush(case, monkeypatch, precision, value, other)
+
+
+@pytest.mark.parametrize("precision,value,other", [("fp64", 3e-310, "fp32"), ("fp32", 3e-40, "fp64")])
+def test_cuda_subnormal_weights_notice_and_flush(case, monkeypatch, precision, value, other):
+    """#505: the CUDA engine (and the HIP engine generated from it) sets subnormal weights to zero as the CPU does."""
+    skip_unless_cuda()
+    _check_subnormal_flush(case, monkeypatch, precision, value, other, device="cuda")
+
+
+@requires_metal
+def test_metal_subnormal_weights_notice_and_flush(case, monkeypatch):
+    """#505: the Metal engine (fp32 only) sets fp32-subnormal weights to zero as the CPU does."""
+    _check_subnormal_flush(case, monkeypatch, "fp32", 3e-40, None, device="metal")
+
+
+def test_export_sets_float64_subnormal_values_to_zero(monkeypatch):
+    """#505: the exporter writes no float64-subnormal values (weight tensors and float attributes), so new `.tmace`
+    files carry none for any backend; TM_FLUSH_SUBNORMAL=0 keeps them. A subnormal E0 stands in for a weight."""
+    import torch
+
+    from turbomace.export.mace_export import _flush_subnormal
+    from turbomace.program import Op, Program
+
+    tiny = np.finfo(np.float64).tiny
+
+    def count(prog):
+        return sum(int(np.count_nonzero((v != 0) & (np.abs(v) < tiny)))
+                   for v in prog.tensors.values() if v.dtype == np.float64)
+
+    model = make_model().double()
+    with torch.no_grad():
+        model.atomic_energies_fn.atomic_energies.view(-1)[0] = 3e-310
+    monkeypatch.setenv("TM_FLUSH_SUBNORMAL", "0")
+    assert count(export_model(model)) == 1
+    monkeypatch.delenv("TM_FLUSH_SUBNORMAL", raising=False)
+    assert count(export_model(model)) == 0
+    prog = Program({}, [Op("act", ["x"], "y", {"a": [1.0, 3e-310, {"b": -5e-324, "c": 2}], "d": 1e-300})],
+                   {"t": np.array([1e-310, 2.0]), "i": np.array([1, 2], dtype=np.int64)})
+    assert _flush_subnormal(prog) == 3
+    assert prog.ops[0].attrs == {"a": [1.0, 0.0, {"b": 0.0, "c": 2}], "d": 1e-300}
+    assert prog.tensors["t"].tolist() == [0.0, 2.0] and prog.tensors["i"].tolist() == [1, 2]
 
 
 def test_exact_radial_is_a_choice_not_a_fallback(case):
@@ -439,3 +488,18 @@ def test_halo_ghost_receiver_turns_overwrite_off_with_a_notice(variant_cases):
     assert not any("ghost row" in n for n in notices(dom))
     got = notices(bad)
     assert sum("ghost row of the domain halo receives edges" in n for n in got) == 1, got
+
+
+@pytest.mark.cuda
+def test_multi_head_file_on_a_gpu_takes_its_default_head_and_warns():
+    """A multi-head program (the default export of a multihead model, #549) loaded on CUDA without ``head=`` runs its
+    default head with a warning; with ``head=`` it does not warn."""
+    skip_unless_cuda()
+    model = make_model(heads=["a", "b"])
+    prog = export_model(model)
+    with pytest.warns(TurboMACEWarning, match="default head 'a'"):
+        tm = load(prog, device="cuda")
+    assert tm.available_heads == ["a"]
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", TurboMACEWarning)
+        assert load(prog, device="cuda", head="b").available_heads == ["b"]

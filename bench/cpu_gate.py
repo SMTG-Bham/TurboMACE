@@ -63,13 +63,14 @@ def aggregate_rounds(rows):
                   atoms_per_second=out["atoms"] / median, systems_per_second=out["systems"] / median,
                   samples_note="samples_seconds are those of the round whose median is the reported median")
     out["rounds"] = len(rows)
-    checks = [row.get("environment_check") for row in rows if row.get("environment_check")]
+    checks = [row["environment_check"] for row in rows if row.get("environment_check")]
     if checks:
-        warnings = []
-        for check in checks:
-            warnings += [w for w in check["warnings"] if w not in warnings]
-        out["environment_check"] = {**checks[-1], "controlled": not warnings, "warnings": warnings,
-                                    "rounds_checked": len(checks)}
+        rounds_checked = sum(check.get("checked") is True for check in checks)
+        checked = rounds_checked == len(rows)
+        out["environment_check"] = {**checks[-1], "checked": checked,
+                                    "controlled": suite._report_controlled(rows),
+                                    "warnings": suite._environment_warnings_of(*rows),
+                                    "rounds_checked": rounds_checked}
     out.pop("stdout_tail", None)
     out.pop("stderr_tail", None)
     return out
@@ -134,7 +135,7 @@ def build_report(label, root, config_name, cases, per_case_rows, rounds, started
     return {"schema_version": suite.SCHEMA_VERSION, "name": config_name,
             "config_sha256": suite._digest({"name": config_name, "cases": cases}), "metadata": {**metadata, "gate_label": label},
             "results": results, "expected_case_ids": [suite.case_id(case) for case in cases], "rounds": rounds,
-            "controlled": not any((row.get("environment_check") or {}).get("warnings") for row in results),
+            "controlled": suite._report_controlled(results),
             "started_utc": started, "finished_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             "status": "fail" if failed else "pass"}
 
@@ -229,7 +230,7 @@ def main(argv=None):
     parser.add_argument("--socket-cores", type=int, default=1 << 30)
     parser.add_argument("--validate-all-rounds", action="store_true", help="run the accuracy oracle in every round")
     parser.add_argument("--require-controlled", action="store_true",
-                        help="a case from an uncontrolled run (pinning unset, busy node) is incomparable")
+                        help="require a verified controlled environment in every timing round")
     parser.add_argument("--list", action="store_true", help="print the selected cases and exit")
     args = parser.parse_args(argv)
     if args.rounds < 3:

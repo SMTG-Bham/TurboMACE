@@ -3,15 +3,70 @@
 ``energy(model, positions, ...)`` returns per-system energies; ``backward``
 gives dE/dpositions from the engine's hand-written VJP, so TurboMACE can sit
 inside larger torch computations (e.g. combined potentials, constraints,
-structure optimisation with torch optimisers). Requests to construct a
-derivative graph (``create_graph=True``), including Hessian calculations,
-are rejected because the engine does not provide second derivatives.
-Gradients with respect to model weights are not provided.
+structure optimisation with torch optimisers). The engine does not provide second derivatives: a request to
+construct a derivative graph (``create_graph=True``), including Hessian calculations, is served by the training
+path (:class:`turbomace.training.TrainableProgram`, pure torch, much slower) for a CPU or CUDA float64 model loaded
+with ``radial="exact"`` (on the model's device) and raises ``RuntimeError`` otherwise. Gradients with respect to model weights are
+not provided by the op; ``TrainableProgram`` gives them.
 """
 
 from __future__ import annotations
 
 import torch
+
+
+def _second_order_unavailable(model, positions) -> str:
+    """Why ``create_graph=True`` cannot be served by the training path for this model and input ('' if it can).
+
+    It can when the training path computes the same function as the engine: a CPU or CUDA float64 model with the
+    exact radial MLP (``radial="exact"``; splines differ at their tolerance), no dispersion correction and no polar
+    ops, evaluated on float64 positions on the model's device (the training path runs there, #516).
+    """
+    program = getattr(model, "program", None)
+    if program is None:
+        return "this model has no program"
+    if _training_device(model, positions) is None:
+        return "the training path runs on the CPU or on CUDA, on the device of the model and the positions"
+    if getattr(model, "precision", None) != "fp64" or positions.dtype != torch.float64:
+        return "the training path is float64"
+    if getattr(model, "radial", None) != "exact":
+        return "load the model with radial='exact' so that the second derivatives belong to the engine's function"
+    if getattr(model, "dispersion", None) is not None:
+        return "the dispersion correction is not part of the training path"
+    from .training import _OPS
+
+    if any(op.op not in _OPS for op in program.ops):
+        return "the program has ops the training path does not evaluate (polar models)"
+    return ""
+
+
+def _training_device(model, positions):
+    """The device the training path runs on for this model and these positions: the CPU for a CPU model, the
+    model's CUDA device for a CUDA model given positions on that device, else None."""
+    device = str(getattr(model, "device", ""))
+    if device == "cpu":
+        return torch.device("cpu") if positions.device.type == "cpu" else None
+    if getattr(model, "is_cuda", False) and device.startswith("cuda") and positions.device.type == "cuda":
+        dev = torch.device(device)
+        index = dev.index if dev.index is not None else torch.cuda.current_device()
+        pos_index = positions.device.index if positions.device.index is not None else torch.cuda.current_device()
+        return torch.device("cuda", index) if index == pos_index else None
+    return None
+
+
+def _trainable(model, device=None):
+    """The model's frozen training-path evaluator on ``device`` (default the CPU), built on first use and cached on
+    the model."""
+    device = torch.device("cpu") if device is None else torch.device(device)
+    tp = getattr(model, "_trainable_program", None)
+    if tp is None or next(iter(tp.parameters()), torch.empty(0)).device != device:
+        from .training import TrainableProgram
+
+        tp = TrainableProgram(model.program).requires_grad_(False)  # weights are fixed inputs of the op
+        if device.type != "cpu":
+            tp = tp.to(device)
+        model._trainable_program = tp
+    return tp
 
 
 class _Energy(torch.autograd.Function):
@@ -24,18 +79,29 @@ class _Energy(torch.autograd.Function):
         res = model.compute_torch(positions.detach().to(real).contiguous(), species,
                                   system, sender, receiver, shifts, n_systems,
                                   version, forces=True, virial=False, **metadata)
-        ctx.save_for_backward(res["forces"], system.long())
+        ctx.save_for_backward(res["forces"], system.long(), positions, species, sender, receiver, shifts)
+        ctx.tm_model, ctx.tm_n_systems, ctx.tm_meta = model, n_systems, metadata
         return res["energy"].to(positions.dtype)
 
     @staticmethod
     def backward(ctx, grad_e):
+        forces, system, positions, species, sender, receiver, shifts = ctx.saved_tensors
         if torch.is_grad_enabled():
-            # Engine forces are detached. Letting autograd build a graph here
-            # can silently produce a zero Hessian with strict=False.
-            raise RuntimeError(
-                "TurboMACE energy supports only first-order derivatives; "
-                "create_graph=True and higher derivatives are not supported.")
-        forces, system = ctx.saved_tensors
+            # Engine forces are detached: letting autograd build a graph from them would silently give a zero
+            # Hessian with strict=False. Where the training path reproduces the model exactly, differentiate it.
+            reason = _second_order_unavailable(ctx.tm_model, positions)
+            if reason:
+                raise RuntimeError(
+                    "TurboMACE energy supports only first-order derivatives here (" + reason + "); "
+                    "create_graph=True and higher derivatives are not supported. For second derivatives "
+                    "or weight gradients (training) use turbomace.training.TrainableProgram.")
+            tp = _trainable(ctx.tm_model, _training_device(ctx.tm_model, positions))
+            with torch.enable_grad():
+                pos = positions.detach().requires_grad_(True) if not positions.requires_grad else positions
+                e = tp(pos, species, system, sender, receiver, shifts.detach(), ctx.tm_n_systems,
+                       features=ctx.tm_meta.get("features"))
+                g, = torch.autograd.grad(e, pos, grad_outputs=grad_e.to(e.dtype), create_graph=True)
+            return (g.to(grad_e.dtype),) + (None,) * 9
         g = -forces * grad_e.to(forces.dtype)[system].unsqueeze(-1)
         return (g.to(grad_e.dtype),) + (None,) * 9
 
@@ -89,7 +155,9 @@ def energy(model, positions, species, system, sender, receiver, shifts, n_system
     Resident ROCm tensors use the model's caller-stream HIP route, without host staging.
     Index tensors must be int32 and shifts float64 (float32 for tensors on the ``mps`` device of a
     Metal model, which are evaluated in place without copies). Backward requests with
-    ``create_graph=True`` and higher-derivative APIs raise ``RuntimeError``.
+    ``create_graph=True`` and higher-derivative APIs (Hessians) are evaluated by the training path for a CPU
+    float64 model loaded with ``radial="exact"`` (no dispersion, no polar ops; the second derivatives are those
+    of the exact-radial function the engine evaluates) and raise ``RuntimeError`` for any other model.
 
     Parameters
     ----------
@@ -144,7 +212,8 @@ def energy(model, positions, species, system, sender, receiver, shifts, n_system
         different values for the same embedding feature.
     RuntimeError
         During backward, if gradient mode is enabled (``create_graph=True`` or a higher
-        derivative is requested).
+        derivative is requested) and the model is not a CPU float64 ``radial="exact"`` model without dispersion
+        or polar ops.
 
     Notes
     -----

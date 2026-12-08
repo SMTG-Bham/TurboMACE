@@ -14,9 +14,11 @@ Packages (key -> environment script in ``scripts/cluster/envs/``):
   mt-cueq13, mt-oeq  mace-torch 0.3.17 + cuEquivariance 0.13 / OpenEquivariance 0.8 (pip torch, env ``cueq13``)
   ts-mt-cueq13  torch-sim 0.6.2 driving that mace-torch model converted to cuEquivariance (env ``cueq13``; #123)
   sx012-cap, sx012-thr  Symmetrix-XL 0.1.2 (env ``sx012``), as sx-cap / sx-thr
-  ref      mace-torch fp64 reference (not timed): writes the fidelity reference arrays
+  sx020-cap, sx020-thr  Symmetrix-XL 0.2.0 PyPI wheels, CUDA sm80 backend (env ``sx020``; #369), as sx-cap / sx-thr;
+           ``variant`` ``{"sx_json": "<name>"}`` picks ``cache/sxjson020/<name>.json`` (default: the model key)
+  ref     mace-torch fp64 reference (not timed): writes the fidelity reference arrays
 
-Output: ``bench/baselines/plan-2026-11`` unless ``TM_BENCH_OUT`` names another directory (the competitor matrix
+Output: ``bench/baselines/plan-2026-11`` of the TurboMACE-data-store clone (``TM_DATA_STORE``, default ``../TurboMACE-data-store``) unless ``TM_BENCH_OUT`` names another directory (the competitor matrix
 uses ``bench/baselines/compete-2026-11``); ``TM_BENCH_DEVICE`` labels the device (default ``A100-80``).
 Every record also has ``setup_s`` (building the calculator/model) and ``first_call_s`` (the first evaluation,
 including JIT compilation and table builds).
@@ -46,7 +48,9 @@ os.environ.setdefault("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", "1")
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]  # worktree root
-OUT_DIR = Path(os.environ.get("TM_BENCH_OUT") or ROOT / "bench" / "baselines" / "plan-2026-11")
+# results go to a TurboMACE-data-store clone beside the checkout (TM_DATA_STORE names another one)
+DATA_STORE = Path(os.environ.get("TM_DATA_STORE") or ROOT.parent / "TurboMACE-data-store")
+OUT_DIR = Path(os.environ.get("TM_BENCH_OUT") or DATA_STORE / "bench" / "baselines" / "plan-2026-11")
 DEVICE = os.environ.get("TM_BENCH_DEVICE", "A100-80")
 ENVS = ROOT / "scripts" / "cluster" / "envs"
 CACHE = HERE / "cache"
@@ -63,19 +67,44 @@ MODELS = {
                   tm="program", sx=CACHE / "sxjson/mp0b3.json", elements=(38, 22, 8)),
     "off23s": dict(mt=TM / "models/MACE-OFF23_small.model", tm=TM / "models/off_small.tmace", sx=CACHE / "sxjson/off23s.json", elements=(1, 6, 8)),
     "off23m": dict(mt=TM / "models/MACE-OFF23_medium.model", tm=TM / "models/off_medium.tmace", sx=CACHE / "sxjson/off23m.json", elements=(1, 6, 8)),
+    # MACE-MP-0a small (the 2023-12-10 "small" checkpoint of mace-foundations); exported to a program at load time
+    "mp0a-s": dict(mt=TM / "models/2023-12-10-mace-128-L0_energy_epoch-249.model", tm="program",
+                   sx=CACHE / "sxjson/mp0a-s.json", elements=(29,)),
 }
 ENV = {"tm": "tm", "mt": "tm", "ref": "tm", "mt-cueq": "cueq", "sx-cap": "sx", "sx-thr": "sx",
        "ase-tm": "tm", "ase-mt": "tm", "ts-tm": "tm", "ts-mt": "tm",
        "mt-cueq13": "cueq13", "mt-oeq": "cueq13", "ts-mt-cueq13": "cueq13", "sx012-cap": "sx012", "sx012-thr": "sx012",
+       "sx020-cap": "sx020", "sx020-thr": "sx020",
        "tm-tiled": "tm"}  # package -> scripts/cluster/envs/<env>.sh, for every plan driver (common, drv, kernels, capacity)
-SX_PACKAGES = ("sx-cap", "sx-thr", "sx012-cap", "sx012-thr")
+SX_PACKAGES = ("sx-cap", "sx-thr", "sx012-cap", "sx012-thr", "sx020-cap", "sx020-thr")
 MT_PACKAGES = ("mt", "mt-cueq", "mt-cueq13", "mt-oeq")
 KEYS = ("row", "package", "model", "device", "precision", "structure", "spec", "atoms", "batch", "outputs", "scope",
         "threads", "variant")
 
 
+def affinity_cpus() -> int:
+    """CPUs this process may run on: the affinity mask on Linux; os.cpu_count() where there is none (macOS)."""
+    try:
+        return len(os.sched_getaffinity(0))
+    except AttributeError:
+        return os.cpu_count() or 1
+
+
 class Unsupported(Exception):
     pass
+
+
+def add_capacity_workload(parser):
+    """Select jittered calls or a continuous velocity-Verlet trajectory."""
+    def positive_count(value):
+        n = int(value)
+        if n < 1:
+            raise argparse.ArgumentTypeError("must be a positive integer")
+        return n
+
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--calls", type=positive_count, default=3, help="number of jittered E/F/S evaluations (default 3)")
+    mode.add_argument("--md-steps", type=positive_count, help="consecutive NVE steps after the initial E/F/S call")
 
 
 def is_oom(msg):
@@ -145,7 +174,53 @@ def make_structure(kind: str, spec, seed: int = 1, rattle: float = 0.02):
         at.rattle(0.05, seed=seed)
         at.set_atomic_numbers(np.random.default_rng(seed).choice([1, 6, 8], size=len(at)))
         return at
+    if kind == "cupoly":
+        return cu_polycrystal(int(spec), seed=seed, rattle=rattle)
     raise ValueError(kind)
+
+
+def cu_polycrystal(n: int, seed: int = 1, rattle: float = 0.02, a0: float = 3.615, dmin: float = 2.0):
+    """Periodic Voronoi polycrystal of fcc Cu in a cubic box of edge ``n * a0`` (about 4 n^3 atoms), #495.
+
+    Our own test structure (no competitor defines one): ``max(4, min(64, 4 n^3 // 10000))`` grains, about 10,000
+    atoms each, seeded uniformly at random with random orientations. Each grain keeps its lattice sites whose nearest
+    seed (periodic) is its own; of two atoms closer than ``dmin`` across a boundary, the later one is dropped."""
+    import numpy as np
+    from ase import Atoms
+    from scipy.spatial import cKDTree
+    from scipy.spatial.transform import Rotation
+
+    rng = np.random.default_rng(seed)
+    L = n * a0
+    grains = max(4, min(64, 4 * n**3 // 10000))
+    seeds = rng.uniform(0, L, size=(grains, 3))
+    rots = Rotation.random(grains, random_state=seed).as_matrix()
+    tree = cKDTree(seeds, boxsize=L)
+    # radius of each Voronoi cell, from a coarse sample grid (plus a lattice-cell margin)
+    g = (np.arange(48) + 0.5) * (L / 48)
+    grid = np.stack(np.meshgrid(g, g, g, indexing="ij"), -1).reshape(-1, 3)
+    d, owner = tree.query(grid)
+    radius = np.array([d[owner == i].max() if np.any(owner == i) else L / 2 for i in range(grains)]) + 2 * a0
+    basis = np.array([[0, 0, 0], [0, .5, .5], [.5, 0, .5], [.5, .5, 0]]) * a0
+    pos = []
+    for i in range(grains):
+        k = int(np.ceil(radius[i] / a0)) + 1
+        r = np.arange(-k, k + 1) * a0
+        cells = np.stack(np.meshgrid(r, r, r, indexing="ij"), -1).reshape(-1, 1, 3)
+        p = (cells + basis).reshape(-1, 3)
+        p = p[np.linalg.norm(p, axis=1) <= radius[i]] @ rots[i].T + seeds[i]
+        p %= L
+        p[p >= L] = 0.0  # float rounding of the modulo; cKDTree's periodic box needs [0, L)
+        p = p[tree.query(p)[1] == i]
+        pos.append(p)
+    pos = np.concatenate(pos)
+    drop = np.zeros(len(pos), bool)
+    for a, b in sorted(cKDTree(pos, boxsize=L).query_pairs(dmin)):
+        if not drop[a] and not drop[b]:
+            drop[b] = True
+    at = Atoms(numbers=np.full(int((~drop).sum()), 29), positions=pos[~drop], cell=[L] * 3, pbc=True)
+    at.rattle(rattle, seed=seed)
+    return at
 
 
 def structure_batch(case):
@@ -166,12 +241,14 @@ def provenance(pkg):
 
     p = {"git_rev": sh(f"git -C {ROOT} rev-parse --short HEAD"), "node": socket.gethostname(),
          "python": platform.python_version(), "torch": torch.__version__, "cuda": torch.version.cuda,
-         "affinity_cpus": len(os.sched_getaffinity(0)), "omp_num_threads": os.environ.get("OMP_NUM_THREADS"),
+         "affinity_cpus": affinity_cpus(), "omp_num_threads": os.environ.get("OMP_NUM_THREADS"),
          "cuda_visible_devices": os.environ.get("CUDA_VISIBLE_DEVICES")}
     if torch.cuda.is_available():
         p["gpu"] = torch.cuda.get_device_name(0)
         p["driver"] = sh("nvidia-smi --query-gpu=driver_version,clocks.sm,clocks.mem --format=csv,noheader | head -1")
-    for name in ("mace-torch", "symmetrix-xl", "cuequivariance", "cuequivariance-torch", "openequivariance", "e3nn"):
+    if os.environ.get("SYMMETRIX_BACKEND"):
+        p["symmetrix_backend"] = os.environ["SYMMETRIX_BACKEND"]
+    for name in ("mace-torch", "symmetrix-xl", "symmetrix-xl-cuda12-sm80", "cuequivariance", "cuequivariance-torch", "openequivariance", "e3nn"):
         try:
             p[name] = md.version(name)
         except Exception:
@@ -428,15 +505,23 @@ def build_sx(case, profile):
     import numpy as np
 
     m = resolve(case["model"])
-    # each Symmetrix release extracts its own JSON (sxjson012/<model>.json for 0.1.2, see bench/plan/sx_extract.sh)
-    sx = CACHE / "sxjson012" / f"{case['model']}.json" if case["package"].startswith("sx012") else m["sx"]
+    # each Symmetrix release extracts its own JSON (sxjson012/<model>.json for 0.1.2, made by bench/plan/sx_extract.sh, archived in TurboMACE-data-store under archive/bench-retired-2026-11/)
+    v = case.get("variant") or {}
+    if case["package"].startswith("sx020"):
+        sx = CACHE / "sxjson020" / f"{v.get('sx_json') or case['model']}.json"
+    else:
+        sx = CACHE / "sxjson012" / f"{case['model']}.json" if case["package"].startswith("sx012") else m["sx"]
     if sx is None or not Path(sx).exists():
         raise Unsupported(f"Symmetrix JSON not available for this model ({sx})")
     from symmetrix import Symmetrix
 
-    kw = (case.get("variant") or {}).get("sx_kw") or {}
-    calc = Symmetrix(str(sx), dtype="float32" if case["precision"] == "fp32" else "float64", use_kokkos=True,
-                     execution_profile=profile, **kw)
+    kw = v.get("sx_kw") or {}
+    dtype = "float32" if case["precision"] == "fp32" else "float64"
+    if case["package"].startswith("sx020"):
+        # 0.2.0 rejects use_kokkos (retired); literal "direct" keeps the requested profile (its aliases switch to speed)
+        calc = Symmetrix(str(sx), dtype=dtype, streamed_edges="direct", execution_profile=profile, **kw)
+    else:
+        calc = Symmetrix(str(sx), dtype=dtype, use_kokkos=True, execution_profile=profile, **kw)
     ats = structure_batch(case)
     want_f, want_s = outputs_flags(case)
     if case["scope"] != "ase":
@@ -587,7 +672,7 @@ def worker(case):
 
     rec = {k: case[k] for k in KEYS if k in case}
     rec.update(status="ok", reason="", metric=None, samples=0, fidelity=None)
-    print("affinity cpus:", len(os.sched_getaffinity(0)), flush=True)
+    print("affinity cpus:", affinity_cpus(), flush=True)
     try:
         resolve(case["model"])
         t0 = time.perf_counter()
@@ -658,6 +743,9 @@ def run_case(case, timeout=900):
 
 
 def append(rec):
+    if not os.environ.get("TM_BENCH_OUT") and not DATA_STORE.is_dir():
+        raise SystemExit(f"no TurboMACE-data-store clone at {DATA_STORE}: clone it there, or set TM_DATA_STORE "
+                         "(or TM_BENCH_OUT) to say where results go")
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     f = OUT_DIR / f"{rec['row']}-{rec['package']}.jsonl"
     with open(f, "a") as fh:

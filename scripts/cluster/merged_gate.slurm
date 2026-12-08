@@ -133,8 +133,12 @@ print('child ok')" > "$log" 2>&1
     sanc $tool fp32 0 symcon3_fp32 TM_SYMCON_ATOMS=3 TM_SYMCON_ATOMS_BWD=3 TM_SYMCON_ATOMS_N=0
   done
   TL=tests/backends/cuda/test_cuda_tiling.py
-  san memcheck  1 0 "(host_offload_is_bit_identical or host_keep_is_bit_identical) and residual" $TL
-  san racecheck 1 0 "(host_offload_is_bit_identical or host_keep_is_bit_identical) and residual" $TL
+  # the host offload test takes no parameters now and the host keep test runs three_layers and agnesi_zbl (a4bb77f8
+  # dropped the residual variant, so the old "... and residual" selected nothing and pytest exited 5); three_layers
+  # stands for the plain layers
+  SEL="host_offload_is_bit_identical or (host_keep_is_bit_identical and three_layers)"
+  san memcheck  1 0 "$SEL" $TL
+  san racecheck 1 0 "$SEL" $TL
 fi
 if has bench; then
   CAND=$OUT/bench-candidate.json BASEJ=$OUT/bench-base.json

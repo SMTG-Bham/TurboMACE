@@ -1,11 +1,13 @@
-# HIP runtime preparation: validation record
+---
+orphan: true
+---
 
-This record covers the local preparation of the experimental #208/#220/#209 paths
-and the subsequent ARCHER2 MI210 checks on 20 November 2026. Revisions and hardware
-are recorded with each set of results. The selected GPU checks do not establish
-support for every stream or schedule, or a general performance benefit; the remaining
-work is listed below. Defaults remain generic and eager. For current controls, see
-{doc}`../guide/hip-runtime-preparation`.
+# HIP runtime preparation: local completion and GPU handoff
+
+PR #279 (merged 20 November 2026) implemented experimental #208/#220/#209 paths on main `87c2308`.
+#208 and #220 were closed with it. #209 (graph capture and replay) remains open: local implementation,
+compiler and failure tests are complete for the current scope, but GPU accuracy, lifetime and performance
+qualification is still required. Defaults remain generic and eager.
 
 ## Implemented scope
 

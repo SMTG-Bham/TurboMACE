@@ -19,16 +19,25 @@ import numpy as np
 __all__ = ["CONFIG_SCHEMA", "CONFIG_VERSION", "PIMDConfig", "array_digest", "model_identity"]
 
 CONFIG_SCHEMA = "turbomace.pimd.config"
-CONFIG_VERSION = 1
+CONFIG_VERSION = 2
 
 # fields a restart must keep: they define the ensemble, the dynamics or the noise
 _FIXED = ("beads", "temperature", "timestep", "thermostat", "seed", "noise", "structure_ids", "numbers", "masses",
-          "cells", "pbc", "model", "bias",
+          "cells", "pbc", "model", "bias", "dispersion", "walker_inputs",
           "beads_in_trajectory",  # the frame files' layout (#102)
           "initial_beads", "freeze_centroid",  # digests of the starting paths and frozen-coordinate masks (#144)
           "free_ring", "splitting",  # the free ring-polymer step and the order of a step's parts (#139)
           "constrain_centroid",  # the centroid's collective-variable constraint (#66)
-          "contraction")  # ring-polymer contraction of a correction: P2 and the full model (#137)
+          "contraction",  # ring-polymer contraction of a correction: P2 and the full model (#137)
+          "path_integral", "omega_max", "fd_epsilon",  # the spring frequencies: Trotter or Eco and its cutoff (#373)
+          "kinetic_cv_tensors",  # the frame files' kinetic-energy tensors (#525)
+          "fixed",  # digest of the fixed coordinates (FixAtoms, FixCartesian; #527)
+          "log_stress",  # the model's strain derivative at every step (#524)
+          "barostat",  # the path-integral barostat (#65)
+          "exchange",  # replica exchange: its interval, kind and groups (#526)
+          "fix_com")  # the structure ids with a fixed centroid centre of mass (FixCom; #527)
+# ``frequencies`` (the Eco tables a run fitted) is not compared: a restart takes the saved tables instead of fitting
+# again, since a refit need not reproduce them bit for bit on another machine (turbomace.pimd.eco)
 
 
 def array_digest(*arrays) -> str:
@@ -61,6 +70,14 @@ def model_identity(tm) -> dict:
                spline_tol=getattr(tm, "spline_tol", None), atomic_numbers=list(getattr(tm, "atomic_numbers", [])),
                program_sha256=h.hexdigest())
     return out
+
+
+def dispersion_identity(tm):
+    """The resolved additive correction (including numerical cutoffs), apart from walker-specific charges."""
+    disp = getattr(tm, "dispersion", None)
+    if disp is None:
+        return None
+    return dict(model=disp.model, parameters=disp.resolved_parameters, ewald=disp.ewald, skin=disp.skin)
 
 
 def _versions():
@@ -104,6 +121,18 @@ class PIMDConfig:
     freeze_centroid: Optional[str] = None
     constrain_centroid: Optional[dict] = None
     contraction: Optional[dict] = None
+    path_integral: str = "trotter"
+    omega_max: Optional[float] = None
+    fd_epsilon: Optional[float] = None
+    frequencies: Optional[list] = None
+    kinetic_cv_tensors: bool = False
+    fixed: Optional[str] = None
+    log_stress: bool = False
+    barostat: Optional[dict] = None
+    exchange: Optional[dict] = None
+    fix_com: Optional[list] = None
+    dispersion: Optional[dict] = None
+    walker_inputs: Optional[list] = None
     noise: str = "counter-based (structure id, mode, atom, step)"
     units: str = "Angstrom, eV, amu, fs (timestep), K"
     versions: dict = field(default_factory=_versions)
@@ -120,7 +149,9 @@ class PIMDConfig:
         if int(d.get("version", 0)) > CONFIG_VERSION:
             raise ValueError(f"configuration version {d['version']} is newer than this TurboMACE reads "
                              f"({CONFIG_VERSION})")
-        return cls(**d)
+        if d.get("version") == 2 and not {"dispersion", "walker_inputs"}.issubset(d):
+            raise ValueError("version-2 PIMD configuration is missing dispersion or walker input provenance")
+        return cls(**{"version": 1, **d})
 
     def mismatches(self, other: "PIMDConfig") -> list:
         """Names of the fields that differ and that a restart must keep."""

@@ -28,11 +28,19 @@ For units, geometry conventions and supported backends, start with :doc:`../../g
 .. autoclass:: Dispersion
    :members:
 
+.. autoclass:: FourierD3
+   :members:
+
 .. autoclass:: SumModel
+   :members: compute
+
+.. autoclass:: Committee
    :members: compute
 
 .. autoclass:: Electrostatics
    :members: compute
+
+.. autofunction:: set_cuda_allocator
 
 .. autoexception:: TurboMACEWarning
 

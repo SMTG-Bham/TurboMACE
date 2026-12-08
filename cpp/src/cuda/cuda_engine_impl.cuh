@@ -31,6 +31,9 @@
 #include <cub/device/device_radix_sort.cuh>
 #include <cub/device/device_scan.cuh>
 #include <cub/device/device_segmented_radix_sort.cuh>
+#ifdef CUB_WRAPPED_NAMESPACE  // CMake wraps CUB in a private namespace (#483); `cub::` names that copy
+namespace cub = CUB_NS_QUALIFIER;
+#endif
 #include <exception>
 #include <stdexcept>
 #include <thread>
@@ -53,6 +56,7 @@
 #include "cuda_math.cuh"
 #include "cuda_math_source.hpp"
 #include "turbomace/env.hpp"
+#include "turbomace/subnormal.hpp"
 
 #ifndef TM_REAL
 #define TM_REAL double
@@ -61,6 +65,24 @@
 #endif
 
 namespace turbomace {
+// Shares of the room near the capacity limit that the tile growth may use: estimated on the first call
+// (TM_TILE_GROW_SHARE), measured at the end of a call on the next (TM_TILE_REGROW_SHARE). 0.9 each (#500; 0.5 before:
+// 25.44M atoms fp32 then ran 4k-row tiles where 8k fit, 89.6 instead of 84.6 s per call; the capacity is unchanged).
+inline double tile_grow_share() {
+  static const double v = [] {
+    const char* e = std::getenv("TM_TILE_GROW_SHARE");
+    return e && *e ? std::atof(e) : 0.9;
+  }();
+  return v;
+}
+inline double tile_regrow_share() {
+  static const double v = [] {
+    const char* e = std::getenv("TM_TILE_REGROW_SHARE");
+    return e && *e ? std::atof(e) : 0.9;
+  }();
+  return v;
+}
+
 namespace TM_NS {
 using fp = TM_REAL;  // feature / activation type of this build (geometry and outputs stay float64)
 
@@ -256,6 +278,7 @@ struct CudaEngineImpl {
   int device = 0;
   int sh_lmax = 0, n_elements = 0;
   fp r_max = 0;
+  double r_max_d = 0;  // the cutoff as given (mace-torch's box around an open system, #511)
   Options opt;
   std::vector<int32_t> present;
   double spline_err = 0;
@@ -265,6 +288,7 @@ struct CudaEngineImpl {
       if (n == m) return;
     notices.push_back(m);
   }
+  int64_t subnormal_params = 0;  // subnormal parameter values kept by add_op (TM_FLUSH_SUBNORMAL=0), for the notice
   std::vector<DValue> values;
   std::vector<int> out_values;  // add_output: graph-sized data live to the end of the call
   bool outputs_ready = false;   // the last call's outputs can be read (node_output)
@@ -292,10 +316,15 @@ struct CudaEngineImpl {
   int64_t version = -1;
   int64_t graph_epoch = 0;  // incremented on every graph rebuild (the fused conv sender pass checks symmetry per epoch)
   bool prepared = false;
-  bool poisoned = false;
+  // Why the engine refuses calls (#490; require_usable, checked once per call as before): kFaultContext, a sticky CUDA
+  // error lost this process's CUDA context (only a new process recovers); kFaultHalo, set_halo failed part way (set the
+  // halo again or clear it). Every other failure is rolled back (fail) and leaves 0.
+  enum { kFaultNone = 0, kFaultContext = 1, kFaultHalo = 2 };
+  int fault = kFaultNone;
   cudaStream_t stream = nullptr;
   cublasHandle_t blas = nullptr;
   DBuf<double> g_vec, vir_part, final_node_energy;
+  DBuf<unsigned> tail_fin;  // the last-block counter of k_forces_virial_small (TM_TAIL_FOLD, #502)
   DBuf<int> geometry_error;  // reset and written on the compute stream; checked only on request
   DBuf<fp> scratch;
   int Y_id = 0, r_id = 1, E_id = 2;
@@ -423,6 +452,13 @@ struct CudaEngineImpl {
   bool energy_tiled = false;
   // every conv is tiled and nothing else reads Y: harmonics and dE/dY live per tile only (#26)
   bool y_tiled = false;
+  // Alchemical weights (#546, set_alchemical_weights): alch_on while set (caller order, device: alch_uwn [N],
+  // alch_uwe [E]); alch is this call's flag, read by the ops (weighted edge_sum and ZBL kernels, no node_div fusion,
+  // no fused conv sender pass). Per call, internal order: alch_wn, alch_we, dE/dedge_w alch_ge (the weighted kernels
+  // add to it in the backward pass), and the weighted node energies alch_en.
+  bool alch_on = false, alch = false, alch_grad_ready = false;
+  int64_t alch_N = 0, alch_E = 0;
+  DBuf<double> alch_uwn, alch_uwe, alch_wn, alch_we, alch_ge, alch_en;
   int64_t tile_max_edges = 0;
   DBuf<int32_t> tile_rcv;  // receivers of the current tile's edges when the graph-sized array is dropped
   DBuf<fp> tile_y, tile_gy;
@@ -447,6 +483,8 @@ struct CudaEngineImpl {
     return e && *e ? std::max(0, std::min(2, std::atoi(e))) : 1;
   }();
   bool choose_regen_once(int64_t N, int64_t Ne, bool grads, int64_t rows);
+  bool regen_once_fits(int64_t N, int64_t Ne, bool grads, int64_t rows, double room, bool debug);
+  bool regen_once_possible(int64_t Ne, bool grads, int64_t rows) const;
   bool regen_want = false;  // this call: regenerate if the plan is fully tiled
   bool regen_active = false;
   int64_t cells_version = -1;
@@ -654,6 +692,7 @@ struct CudaEngineImpl {
   DBuf<fp> tile_gr;
   // per-edge spline locations of the NVRTC conv passes (TM_CONV_LOC, cuda_conv.cu): row index and (t, 1/h) pairs of
   // the current view's edges; graph-sized untiled, tile-sized tiled (conv_loc_prepare)
+  DBuf<double> zbl_dv;  // ZBL dV/dr per edge from the forward, read by its backward (TM_ZBL_DV, #502)
   DBuf<int32_t> loc_q;
   DBuf<fp> loc_t;
   int64_t loc_held() const { return int64_t(loc_q.n * sizeof(int32_t) + loc_t.n * sizeof(fp)); }
@@ -748,7 +787,7 @@ struct CudaEngineImpl {
   // set while the forward pass runs a tiled layer's ops tile by tile (not replays): exact radial views then compute
   // the weights only, without dW/dr, which only the backward passes read (TM_REX_VALUES, #113)
   bool rex_values = false;
-  int64_t keep_key[5] = {-1, -1, -1, -1, -1};
+  int64_t keep_key[6] = {-1, -1, -1, -1, -1, -1};  // N, Ne, grads, rows, checkpoint, regen wanted (TM_KEEP_REGEN)
   uint32_t keep_chosen = 0;
   std::vector<fp*> keep_glob;  // per value: its graph-sized kept copy
   uint32_t choose_keep(int64_t N, int64_t Ne, bool grads, int64_t rows);
@@ -903,6 +942,16 @@ struct CudaEngineImpl {
   bool h_host_reg = false;           // made by posix_memalign + cudaHostRegister (hk_pinned_alloc), not cudaHostAlloc
   fp* h_host_dev = nullptr;          // its address on the device
   size_t h_host_n = 0;
+  // TM_H_CHUNKED (default on, #499/#500; 0: one allocation and registration before the call, as before): h_host is
+  // zero-filled and registered (mapped) chunk by chunk on h_prog beside the call, as the host keep's progressive
+  // preparation; each device-to-host copy waits for its chunks (h_wait), the backward's row copies for all of it
+  std::thread h_prog;
+  std::atomic<size_t> h_ready{0};  // bytes from h_host registered (all of it once h_prog failed or finished)
+  std::atomic<bool> h_prog_stop{false}, h_prog_failed{false};
+  bool h_chunked = false;
+  double h_touch_s = 0, h_reg_s = 0, h_wait_s = 0;  // TM_DEBUG
+  std::vector<std::pair<void*, size_t>> h_regs;   // registered chunks (written by h_prog, read after it is joined)
+  void h_wait(size_t end_bytes);                  // until [0, end_bytes) of h_host is registered
   DBuf<int32_t> h_slot, h_owner, h_stamp, h_miss, h_midx, h_free, h_fidx, h_flist, h_csp, h_csnd, h_cnt, h_head;
   DBuf<int32_t> h_mrow;             // the current assignment's misses (rows), k-th miss -> slot h_flist[k]
   DBuf<unsigned long long> h_stat;  // rows fetched in the current block (TM_DEBUG)
@@ -951,6 +1000,12 @@ struct CudaEngineImpl {
   bool lr = false;
   bool sh_yzx = false;
   double* atom_vir_out = nullptr;  // set_atom_virial_output: [N][9], caller order (#429)
+  std::function<void(int)> stage_hook;  // set_stage_hook (#669): phase marks, each after a stream synchronisation
+  void stage_mark(int phase) {
+    if (!stage_hook) return;
+    CK(cudaStreamSynchronize(stream));
+    stage_hook(phase);
+  }
   DBuf<double> atom_w;             // its internal-order sums when tiles add them (geo_tiled)
   struct SysIn {
     std::vector<double> cells, pbc, charge, spin, field;
@@ -965,6 +1020,16 @@ struct CudaEngineImpl {
   int lr_handling = 0;
   SysIn lr_seen;
   int64_t lr_epoch = 0;
+  // MACEField models (#545, #641): the field_input op sets field_model. field_prepare (cuda_node_ops.cu) stages each
+  // system's external field (sysin.field, zero when absent) in field_dev before the pipeline, outside any graph capture,
+  // so a replayed graph reads the current field; a new buffer address advances lr_epoch (part of the graph key).
+  // grad_out_values (add_grad_output): node values whose gradient the plan keeps to the end of a call with a backward
+  // pass (last_grads), for grad_system_sums (the field input's: dE/dfield).
+  bool field_model = false;
+  DBuf<double> field_dev;
+  std::vector<double> field_host;
+  std::vector<int> grad_out_values;
+  bool last_grads = false;
   // Per-edge dE/dH rows of the conv sender pass (TM_CONV_GHBUF, W3): the receiver pass writes each edge's
   // contribution to dE/dH[sender] ([E][nci * C]) and the sender pass only sums them per sender. gh_mode -1 auto
   // (calls with gradients whose plan plus the buffer fits under the chooser's margin, untiled or, away from the capacity
@@ -1007,9 +1072,54 @@ struct CudaEngineImpl {
   int64_t gh_chunk_chosen = 0, gh_rows_chosen = 0;  // choose_ghbuf's for its key
   bool choose_ghbuf(int64_t N, int64_t Ne, bool grads);
 
-  void require_usable() const {
-    if (poisoned)
-      throw std::runtime_error("CUDA engine is unusable after an allocation or runtime failure; reload the model");
+  static constexpr const char* kContextLostText =
+      "a sticky CUDA error (an illegal address, a failed kernel, ...) lost this process's CUDA context: every later "
+      "CUDA call in the process fails, so the engine is unusable; start a new process (reloading the model in this "
+      "process is not enough)";
+  // call: an evaluation (compute), which also needs a valid halo; set_halo and clear_halo repair that
+  void require_usable(bool call = false) const {
+    if (fault == kFaultNone || (fault == kFaultHalo && !call)) return;
+    if (fault == kFaultContext) throw std::runtime_error(std::string("CUDA engine is unusable: ") + kContextLostText);
+    throw std::runtime_error("CUDA engine has no valid domain halo: an earlier set_halo failed part way; call set_halo "
+                             "again (or clear_halo) before the next call");
+  }
+  // Error path only (never on a successful call), on the engine's device: can CUDA still run work? A sticky error is
+  // returned by every later call, so after clearing the last error a device-wide sync either succeeds or reports it.
+  // A stream being captured by the caller cannot be probed this way (the sync would invalidate the capture): the error
+  // code alone decides then.
+  static bool context_ok(cudaStream_t user) noexcept {
+    cudaStreamCaptureStatus capturing = cudaStreamCaptureStatusNone;
+    if (cudaStreamIsCapturing(user, &capturing) == cudaSuccess && capturing != cudaStreamCaptureStatusNone) {
+      (void)cudaGetLastError();
+      return true;
+    }
+    (void)cudaGetLastError();
+    cudaError_t s = cudaDeviceSynchronize();
+    if (s == cudaSuccess) return true;
+    if (cuda_detail::is_sticky(s)) return false;
+    (void)cudaGetLastError();
+    s = cudaDeviceSynchronize();
+    (void)cudaGetLastError();
+    return s == cudaSuccess;
+  }
+  // Called from inside a catch handler (#490): roll the call back as for an out-of-memory error (abort_compute: no
+  // graph, graph version, prepared tables, plan or memory-based choices survive it, so the next call rebuilds them as a
+  // freshly loaded engine does; grown buffers are kept) and rethrow. The engine stays usable unless the CUDA context is
+  // lost (a sticky code, or CUDA still failing after the rollback): then it refuses every later call and the error says
+  // so. `sticky`: the failure was a sticky error (cuda_detail::ContextLost). Out-of-memory errors and host exceptions
+  // (std::bad_alloc, rejected inputs) take abort_compute alone: they say nothing about the context, and a sticky
+  // error behind them is reported by the next call's first CUDA check.
+  [[noreturn]] void fail(cudaStream_t user, bool sticky = false) {
+    abort_compute(user);
+    if (!sticky && context_ok(user)) throw;
+    fault = kFaultContext;
+    try {
+      throw;
+    } catch (const std::exception& e) {
+      throw cuda_detail::ContextLost(std::string(e.what()) + " (" + kContextLostText + ")");
+    } catch (...) {
+      throw cuda_detail::ContextLost(kContextLostText);
+    }
   }
   // Every choice made from the free device memory (tile rows and host offload, checkpointing, offload at fixed tile
   // rows, keep, tiled geometry, host keep, the conv gH buffer) is decided again on the next call. The choosers cache
@@ -1128,10 +1238,15 @@ std::unique_ptr<COp> make_cuda_symcon_op(const std::string& kind, const Params& 
 std::unique_ptr<COp> make_cuda_polar_op(const std::string& kind, const Params& p);   // cuda_polar.cu
 // cuda_polar.cu: positions of the call in internal order (forward), zeroed position / strain gradients (backward),
 // bytes of the shared long-range geometry
-void lr_prepare(CudaEngineImpl& E);
+void lr_prepare(CudaEngineImpl& E, const double* pos);  // pos: positions in input order (device)
+bool lr_boxed(const CudaEngineImpl& E);                 // a system runs in mace-torch's box: no graph (#511)
 void lr_begin(CudaEngineImpl& E, const double* pos);
 void lr_backward_begin(CudaEngineImpl& E);
 size_t lr_geom_bytes(const CudaEngineImpl& E);
+// cuda_node_ops.cu, MACEField models (#641): stage the S systems' fields in field_dev (before the pipeline, outside any
+// capture); after a call with a backward pass, the per-system sums of the gradient of node value id into out [S, width]
+void field_prepare(CudaEngineImpl& E, int64_t S);
+void grad_system_sums(const CudaEngineImpl& E, int id, int64_t S, double* out);
 // k_act (cuda_node_ops.cu), also run by the attention edge MLP's original path (TM_ATT_MLP=0)
 void launch_act(int64_t n, int fn, fp cst, const fp* x, fp* y, cudaStream_t st);
 // cuda_node_ops.cu: C = A B (row-major, A [m, k], B [k, n], C row stride ldc) on the 3xTF32 kernel; false: not
@@ -1152,12 +1267,15 @@ void rex_register(CudaRadial& R, int64_t c0, int64_t c1);
 // cuda_conv.cu: the edge-weight input of a conv whose receiver pass writes every column of its gradient
 // (CConv::gw_full, the Att block), else -1
 int conv_gw_full_input(const COp& op);
+// the edge value whose gradient may share its data buffer this call (TM_ATT_ALIAS, #498), or -1
+int conv_alias_input(CudaEngineImpl& E, const COp& op);
 // cuda_conv.cu, per-edge spline locations (TM_CONV_LOC): on (env); bytes of the buffer for edges (0: not used by
 // this model); size it for this call before the plan (graph-sized untiled, tile-sized with tile rows)
 bool conv_loc_env();
 bool conv_ghskip_env();  // TM_CONV_GHSKIP: no per-edge dE/dH rows past the cutoff (default on)
 int64_t conv_loc_bytes(const CudaEngineImpl& E, int64_t edges);
 void conv_loc_prepare(CudaEngineImpl& E, int64_t Ne, bool tiled);
+void zbl_dv_prepare(CudaEngineImpl& E, int64_t N, int64_t Ne, bool tiled);  // (TM_ZBL_DV, cuda_radial.cu)
 
 }  // namespace TM_NS
 

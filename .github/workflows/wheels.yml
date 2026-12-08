@@ -1,7 +1,16 @@
 name: wheels
 on:
   workflow_dispatch:
-  release: {types: [published]}
+  # publish.yml calls this on a published release and uploads what it builds to PyPI.
+  workflow_call:
+    inputs:
+      checkout-ref:
+        description: Git ref to build; defaults to the triggering event's ref.
+        required: false
+        type: string
+        default: ""
+permissions:
+  contents: read
 jobs:
   build:
     strategy:
@@ -10,6 +19,35 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.checkout-ref }}
       - uses: pypa/cibuildwheel@v2.22
       - uses: actions/upload-artifact@v4
-        with: {name: "wheels-${{ matrix.os }}", path: wheelhouse/*.whl}
+        with:
+          name: "python-package-distributions-wheels-${{ matrix.os }}"
+          path: wheelhouse/*.whl
+          if-no-files-found: error
+          retention-days: 7
+
+  sdist:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.checkout-ref }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build source distribution
+        run: python -m pip install --upgrade build twine && python -m build --sdist
+      - name: Validate distribution metadata
+        run: python -m twine check --strict dist/*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: python-package-distributions-sdist
+          path: dist/*.tar.gz
+          if-no-files-found: error
+          retention-days: 7

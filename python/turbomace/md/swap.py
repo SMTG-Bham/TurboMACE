@@ -32,10 +32,14 @@ class SwapMonteCarlo:
     draws fresh Maxwell momenta; this samples configurations, not a continuous trajectory.
     """
 
-    def __init__(self, model, *, seed=0, max_atoms=None):
-        from ..model import as_model
+    def __init__(self, model, *, seed=0, max_atoms=None, device=None, precision=None, radial=None, spline_tol=None,
+                 dispersion=None, elements=None, spline_mem_budget=None, num_threads=None, head=None):
+        from ..model import resolve_potential
 
-        self.model = model if hasattr(model, "compute") else as_model(model)
+        # a path takes the options of turbomace.load (#474); a loaded model must match them
+        self.model = resolve_potential(model, "SwapMonteCarlo", needs=("compute",), device=device, precision=precision,
+                                       radial=radial, spline_tol=spline_tol, dispersion=dispersion, elements=elements,
+                                       spline_mem_budget=spline_mem_budget, num_threads=num_threads, head=head)
         self.seed = operator.index(seed)
         if self.seed < 0:
             raise ValueError("seed must be nonnegative")

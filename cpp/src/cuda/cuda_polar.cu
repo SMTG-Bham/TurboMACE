@@ -7,16 +7,50 @@
 // sincos. Per-atom inputs of the k-space sums (charges, feature gradients) are converted once into float64 columns
 // in the order of the per-system atom lists (sys_nodes), so the k-space kernels read them coalesced. Forces go to
 // E.g_pos (internal order), strain derivatives to E.g_strain (per system), as on the CPU.
+#include <cufft.h>
+
+#include <memory>
+
 #include "cuda_engine_impl.cuh"
 #include "cuda_kernels_common.cuh"
+#include "../fourier_d3/fd3_math.hpp"
+#include "../mesh/les_mesh.hpp"
 #include "../polar_common.hpp"
 
 namespace turbomace {
 namespace TM_NS {
 
+// a cuFFT plan, destroyed with its owner
+struct CufftPlan {
+  cufftHandle h = 0;
+  bool ok = false;
+  CufftPlan() = default;
+  CufftPlan(const CufftPlan&) = delete;
+  CufftPlan& operator=(const CufftPlan&) = delete;
+  ~CufftPlan() {
+    if (ok) cufftDestroy(h);
+  }
+};
+
+// One system of the call on the opt-in particle-mesh path of lr_les (#544; mesh/les_mesh.hpp has the formulation):
+// its mesh, cuFFT plans and buffers, built with the geometry (before any graph capture)
+struct LesMeshC {
+  int64_t s = 0;              // system
+  int K[3] = {0, 0, 0}, order = 0;
+  double rc[9] = {}, vol = 0;
+  std::unique_ptr<CufftPlan> r2c, c2r;
+  DBuf<double> grid, bmod, part;  // [K0 K1 K2] (Q, then Psi), [K0 + K1 + K2], per-block partial sums [blocks x 7]
+  DBuf<double2> spec;             // [K0 K1 (K2 / 2 + 1)]
+  size_t bytes() const { return (grid.n + bmod.n + part.n) * 8 + spec.n * 16; }
+};
+
 // per-call geometry shared by the polar ops (built by the first one to run, cached while the graph, cells and
 // periodic flags are unchanged)
 struct LrGeomC {
+  lesmesh::Options mesh_opt;               // lr_les: the particle-mesh option (set by the op when declared)
+  std::vector<LesMeshC> mesh;              // lr_les: the systems on the mesh path (their k-vector ranges are empty)
+  DBuf<double> mesh_w;                     // [S, 9] their strain derivatives at gamma 1 (forward)
+  double mesh_key[3] = {-1, -1, -1};       // the option the mesh list was built for
   int64_t call_id = -1, epoch = -1;
   double kc = 0;
   int handling = -1;
@@ -24,6 +58,9 @@ struct LrGeomC {
   std::vector<int64_t> sys_ptr;             // host copy of g.sys_node_ptr
   std::vector<int64_t> k0, nk;              // per system
   std::vector<int32_t> mode;
+  std::vector<double> box;                  // [3S] mace-torch's box lengths of the systems that take it (0: the given cell)
+  bool any_box = false;                     // some system runs in that box: the k-vectors follow the positions (#511)
+  bool any_mol = false;                     // some system takes the molecule-in-box corrections (S_KMOL)
   std::vector<int32_t> nm;                  // [S,3] power-table extents (polar::KCell::nmax)
   std::vector<int64_t> t0;                  // [S] power-table offsets
   int64_t K = 0, T = 0;                     // k-vectors, power-table entries
@@ -32,12 +69,15 @@ struct LrGeomC {
   std::vector<double> h_field;              // host copy of what field holds
   DBuf<int32_t> ksys, dmode, kn, dnm;       // [K], [S], [K,3] integer triplets, [S,3]
   DBuf<int64_t> dk0, dnk, dt0;              // [S]
+  DBuf<double> ext;                         // [3S] atoms' extent of the call (mace-torch's box)
   DBuf<double2> tab;                        // [T] (cos, sin)(m b_a.r) of every k-space atom (k_pow_tab)
   DBuf<double> part;                        // chunk partial sums of a per-atom k-space sum (kchunk), shared:
                                             // each op folds and reads them right after writing them
   size_t bytes() const {
-    return (kv.n + k2.n + vol.n + bary.n + field.n + rb.n + part.n) * 8 + (ksys.n + dmode.n + kn.n + dnm.n) * 4 +
-           (dk0.n + dnk.n + dt0.n) * 8 + tab.n * 16;
+    size_t b = (kv.n + k2.n + vol.n + bary.n + field.n + rb.n + part.n + mesh_w.n) * 8 +
+               (ksys.n + dmode.n + kn.n + dnm.n) * 4 + (dk0.n + dnk.n + dt0.n) * 8 + tab.n * 16;
+    for (const auto& m : mesh) b += m.bytes();
+    return b;
   }
 };
 
@@ -103,6 +143,20 @@ struct SysDev {  // per-system geometry of the call
 };
 
 __device__ __forceinline__ bool is_ghost(const SysDev& D, int64_t n) { return D.ghost && D.ghost[n]; }
+
+// graph_longrange's corrections of a molecule in a periodic box (polar_common.hpp: mol_coeffs, mol_field, #511)
+__device__ __forceinline__ void mol_coef(double C, double vol, double e, double& a, double& b) {
+  const double Cp = C / (4 * polar::kPi);
+  a = polar::kCubicMadelung * Cp / pow(vol, e);
+  b = Cp / (3 * vol);
+}
+// m = [Qt, D_x, D_y, D_z, T]; out = [V, x, y, z] at r
+__device__ __forceinline__ void mol_fld(const double* m, double a, double b, const double* r, double* out) {
+  const double r2 = r[0] * r[0] + r[1] * r[1] + r[2] * r[2];
+  const double Dr = m[1] * r[0] + m[2] * r[1] + m[3] * r[2];
+  out[0] = a * m[0] + b * (4 * polar::kPi * Dr - 2 * polar::kPi * m[4] - 2 * polar::kPi * m[0] * r2);
+  for (int k = 0; k < 3; ++k) out[1 + k] = 4 * polar::kPi * b * (m[1 + k] - m[0] * r[k]);
+}
 
 __device__ __forceinline__ void load_q(const BLay& L, int64_t N, const fp* x, int nchan, int ld, int64_t n, double* q) {
   const int nd = (ld + 1) * (ld + 1);
@@ -357,7 +411,7 @@ __global__ void k_feat_ksum(int64_t N, int f2, SysDev D, const double* A, const 
 // features of every node: k-space projection (fk) or the real-space sums (rs_sc), then self-interaction, slab and
 // external field, normalised, into the output blocks
 __global__ void k_feat_node(int64_t N, LrK K, SysDev D, BLay Lq, BLay Lo, const fp* x, const double* fk,
-                            const double* Ez, const double* rs_sc, fp* out) {
+                            const double* Ez, const double* rs_sc, const double* momf, fp* out) {
   const int64_t q0 = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (q0 >= N) return;
   const int64_t n = D.nodes[q0];
@@ -390,10 +444,17 @@ __global__ void k_feat_node(int64_t N, LrK K, SysDev D, BLay Lq, BLay Lo, const 
         for (int w = 0; w < K.nw; ++w)
           for (int m = 0; m < 2 * l + 1; ++m) fi[K.fcol(l, w, m)] += si_sign * K.si_feat[l][w] * q[c * K.nd + l * l + m];
     const double ez = mode == polar::S_KSLAB ? Ez[2 * s + c] : 0.0;
+    double mf[4] = {0, 0, 0, 0};  // molecule in a box: [V, x, y, z] of graph_longrange's feature correction (V^0.333333)
+    if (mode == polar::S_KMOL) {
+      double ma, mb;
+      mol_coef(K.C, D.vol[s], 0.333333, ma, mb);
+      mol_fld(momf + 10 * s + 5 * c, ma, mb, r, mf);
+    }
     for (int col = 0; col < F; ++col) {
       const double* M = K.ext[col];
       double v = 0.5 * (M[0] * V + M[1] * E[2] + M[2] * E[0] + M[3] * E[1]);
       v += M[0] * ez * r[2] + M[1] * ez;
+      if (mode == polar::S_KMOL) v += M[0] * mf[0] + M[1] * mf[3] + M[2] * mf[1] + M[3] * mf[2];
       fi[col] = (fi[col] + v) / K.norms[col];
     }
     for (int l = 0; l <= K.lf; ++l)
@@ -436,6 +497,60 @@ __global__ void k_gather_pos(int64_t N, const int64_t* perm, const double* pos, 
   const int64_t j = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (j >= N) return;
   for (int c = 0; c < 3; ++c) out[3 * j + c] = pos[3 * perm[j] + c];
+}
+
+// ---------------------------------------------------------------- molecule in a box (#511)
+// extent (max - min) of the atoms of every system along x, y, z, from the positions in input order: ext[3 s + c]
+__global__ void k_extent(SysDev D, const int64_t* perm, const double* pos, double* ext) {
+  extern __shared__ double sh[];
+  const int s = blockIdx.x;
+  double lo[3] = {1e300, 1e300, 1e300}, hi[3] = {-1e300, -1e300, -1e300};
+  for (int64_t q = D.ptr[s] + threadIdx.x; q < D.ptr[s + 1]; q += blockDim.x) {
+    const double* r = pos + 3 * perm[D.nodes[q]];
+    for (int c = 0; c < 3; ++c) {
+      lo[c] = fmin(lo[c], r[c]);
+      hi[c] = fmax(hi[c], r[c]);
+    }
+  }
+  // fixed-order reduction of the minima and maxima through shared memory (exact: min and max do not round)
+  for (int c = 0; c < 3; ++c) {
+    sh[threadIdx.x * 6 + c] = lo[c];
+    sh[threadIdx.x * 6 + 3 + c] = hi[c];
+  }
+  __syncthreads();
+  if (threadIdx.x == 0) {
+    for (int t = 1; t < blockDim.x; ++t)
+      for (int c = 0; c < 3; ++c) {
+        lo[c] = fmin(lo[c], sh[t * 6 + c]);
+        hi[c] = fmax(hi[c], sh[t * 6 + 3 + c]);
+      }
+    for (int c = 0; c < 3; ++c) ext[3 * s + c] = D.ptr[s + 1] > D.ptr[s] ? hi[c] - lo[c] : 0.0;
+  }
+}
+// moments [Qt, D, T] of each of nchan channels of a molecule-in-box system (block per system): mom[(s nchan + c) 5]
+__global__ void k_mol_moments(SysDev D, BLay L, int64_t N, const fp* x, int nchan, int ld, double* mom) {
+  extern __shared__ double sh[];
+  const int s = blockIdx.x;
+  if (D.mode[s] != polar::S_KMOL) return;  // uniform over the block
+  double v[10] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+  const int nd = (ld + 1) * (ld + 1);
+  for (int64_t q = D.ptr[s] + threadIdx.x; q < D.ptr[s + 1]; q += blockDim.x) {
+    const int64_t n = D.nodes[q];
+    const double* r = D.pos + 3 * n;
+    double qq[8];
+    load_q(L, N, x, nchan, ld, n, qq);
+    for (int c = 0; c < nchan; ++c) {
+      const double* qi = qq + c * nd;
+      const double p[3] = {ld ? qi[3] : 0.0, ld ? qi[1] : 0.0, ld ? qi[2] : 0.0};
+      double* w = v + 5 * c;
+      w[0] += qi[0];
+      for (int k = 0; k < 3; ++k) w[1 + k] += qi[0] * r[k] + p[k];
+      w[4] += qi[0] * (r[0] * r[0] + r[1] * r[1] + r[2] * r[2]) + 2 * (p[0] * r[0] + p[1] * r[1] + p[2] * r[2]);
+    }
+  }
+  block_sum<10>(v, sh);
+  if (threadIdx.x == 0)
+    for (int i = 0; i < 5 * nchan; ++i) mom[int64_t(s) * 5 * nchan + i] = v[i];
 }
 
 // ---------------------------------------------------------------- lr_feat backward
@@ -566,6 +681,60 @@ __global__ void k_feat_sys_bwd(SysDev D, LrK K, int64_t N, const double* G, cons
     out[5 * s + 3] = Ez[2 * s];
     out[5 * s + 4] = Ez[2 * s + 1];
   }
+}
+// molecule-in-box feature correction, backward (polar::mol_backward on the CPU), block per system: from the gradient
+// columns G and the forward moments momf, per channel [dQt, dT, dD_x, dD_y, dD_z] into momb[(s 2 + c) 5] and the
+// volume term (a ~ V^-e, b ~ 1/V) summed over the channels into xv[s]
+__global__ void k_mol_feat_bwd_sys(SysDev D, LrK K, int64_t N, const double* G, const double* momf, double* momb,
+                                   double* xv) {
+  extern __shared__ double sh[];
+  const int s = blockIdx.x;
+  if (D.mode[s] != polar::S_KMOL) return;
+  // per channel: G0, R2, Gr, Rg[3], GE[3]
+  double v[18];
+  for (int i = 0; i < 18; ++i) v[i] = 0;
+  for (int64_t q = D.ptr[s] + threadIdx.x; q < D.ptr[s + 1]; q += blockDim.x) {
+    const double* r = D.pos + 3 * D.nodes[q];
+    for (int c = 0; c < 2; ++c) {
+      double e[4] = {0, 0, 0, 0};
+      for (int col = 0; col < K.F; ++col) {
+        const double g = G[(c * K.F + col) * N + q];
+        for (int j = 0; j < 4; ++j) e[j] += g * K.ext[col][j];
+      }
+      const double g4[4] = {e[0], e[2], e[3], e[1]};
+      double* w = v + 9 * c;
+      w[0] += g4[0];
+      w[1] += g4[0] * (r[0] * r[0] + r[1] * r[1] + r[2] * r[2]);
+      for (int k = 0; k < 3; ++k) {
+        w[3 + k] += g4[0] * r[k];
+        w[6 + k] += g4[1 + k];
+        w[2] += g4[1 + k] * r[k];
+      }
+    }
+  }
+  block_sum<18>(v, sh);
+  if (threadIdx.x != 0) return;
+  const double ex = 0.333333;
+  double x = 0;
+  for (int c = 0; c < 2; ++c) {
+    const double* M = momf + 10 * s + 5 * c;
+    const double* w = v + 9 * c;
+    double ma, mb;
+    mol_coef(K.C, D.vol[s], ex, ma, mb);
+    const double fpb = 4 * polar::kPi * mb, tp = 2 * polar::kPi * mb;
+    const double G0 = w[0], R2 = w[1], Gr = w[2];
+    const double DRg = M[1] * w[3] + M[2] * w[4] + M[3] * w[5];
+    const double DGE = M[1] * w[6] + M[2] * w[7] + M[3] * w[8];
+    const double LA = ma * M[0] * G0;
+    const double LB = mb * (4 * polar::kPi * DRg - 2 * polar::kPi * M[4] * G0 - 2 * polar::kPi * M[0] * R2) +
+                      fpb * (DGE - M[0] * Gr);
+    double* o = momb + 10 * s + 5 * c;
+    o[0] = ma * G0 - tp * R2 - fpb * Gr;
+    o[1] = -tp * G0;
+    for (int k = 0; k < 3; ++k) o[2 + k] = fpb * (w[3 + k] + w[6 + k]);
+    x += ex * LA + LB;
+  }
+  xv[s] = x;
 }
 // real-space receiver weights dE/d(scalar feature) per node: dsc[n][c][point][w]
 __global__ void k_feat_dsc(int64_t N, LrK K, SysDev D, BLay Lo, const fp* go, double* dsc) {
@@ -703,8 +872,8 @@ __global__ void k_feat_ksum_bwd(int64_t N, int f2, SysDev D, const double* A, co
 }
 // per node: dq into the input gradient, dE/dpos into g_pos, non-phase dE/dpos into gp (virial r (x) gp)
 __global__ void k_feat_node_bwd(int64_t N, LrK K, SysDev D, BLay Lq, BLay Lo, const fp* x, const fp* go,
-                                const double* kb, const double* sysb, const double* rs_bwd, fp* gx, double* gpos,
-                                double* gp_np) {
+                                const double* kb, const double* sysb, const double* rs_bwd, const double* momf,
+                                const double* momb, fp* gx, double* gpos, double* gp_np) {
   const int64_t q0 = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (q0 >= N) return;
   const int64_t n = D.nodes[q0];
@@ -741,6 +910,30 @@ __global__ void k_feat_node_bwd(int64_t N, LrK K, SysDev D, BLay Lq, BLay Lo, co
       dq[c * nd] += dmz * r[2];
       if (K.ld) dq[c * nd + 2] += dmz;
       gp[2] += dmz * q[c * nd] + ez * az;
+    }
+  if (mode == polar::S_KMOL)  // molecule in a box: graph_longrange's feature correction (k_mol_feat_bwd_sys)
+    for (int c = 0; c < 2; ++c) {
+      double ma, mb;
+      mol_coef(K.C, D.vol[s], 0.333333, ma, mb);
+      const double fpb = 4 * polar::kPi * mb;
+      const double* M = momf + 10 * s + 5 * c;
+      const double* o = momb + 10 * s + 5 * c;
+      double e[4] = {0, 0, 0, 0};
+      for (int col = 0; col < F; ++col)
+        for (int j = 0; j < 4; ++j) e[j] += g[c * F + col] * K.ext[col][j];
+      const double g4[4] = {e[0], e[2], e[3], e[1]};
+      const double* qc = q + c * nd;
+      const double pp[3] = {K.ld ? qc[3] : 0.0, K.ld ? qc[1] : 0.0, K.ld ? qc[2] : 0.0};
+      const double r2 = r[0] * r[0] + r[1] * r[1] + r[2] * r[2];
+      dq[c * nd] += o[0] + o[2] * r[0] + o[3] * r[1] + o[4] * r[2] + o[1] * r2;
+      if (K.ld) {
+        dq[c * nd + 3] += o[2] + 2 * o[1] * r[0];
+        dq[c * nd + 1] += o[3] + 2 * o[1] * r[1];
+        dq[c * nd + 2] += o[4] + 2 * o[1] * r[2];
+      }
+      for (int k = 0; k < 3; ++k)
+        gp[k] += g4[0] * fpb * (M[1 + k] - M[0] * r[k]) - fpb * M[0] * g4[1 + k] + o[2 + k] * qc[0] +
+                 2 * o[1] * (qc[0] * r[k] + pp[k]);
     }
   if (mode == polar::S_REAL) {
     const double* rb = rs_bwd + n * 11;  // dE/d(displaced charges) [2][4] and dE/dr [3] of the pair sums
@@ -783,10 +976,11 @@ __global__ void k_lr_strain(SysDev D, const double* Wk, const double* gp_np, con
     for (int i = 0; i < 9; ++i) g_strain[9 * s + i] += W[i] - ((i % 4 == 0) ? v : 0.0);
   }
 }
-__global__ void k_feat_vterm(int64_t S, const double* sysb, const int32_t* mode, double* v) {
+__global__ void k_feat_vterm(int64_t S, const double* sysb, const int32_t* mode, const double* molx, double* v) {
   const int64_t s = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (s >= S) return;
-  v[s] = mode[s] == polar::S_KSLAB ? sysb[5 * s + 1] * sysb[5 * s + 3] + sysb[5 * s + 2] * sysb[5 * s + 4] : 0.0;
+  v[s] = mode[s] == polar::S_KSLAB ? sysb[5 * s + 1] * sysb[5 * s + 3] + sysb[5 * s + 2] * sysb[5 * s + 4]
+                                   : (mode[s] == polar::S_KMOL ? molx[s] : 0.0);
 }
 
 // ---------------------------------------------------------------- lr_energy
@@ -864,7 +1058,7 @@ __global__ void k_en_ksum(int64_t N, SysDev D, const double* dSr, const double* 
 }
 // potential P_n = dE/dq_n (quadratic form) and the per-atom energy 0.5 q.P + E.(q r + p)
 __global__ void k_en_node(int64_t N, LrK K, SysDev D, BLay Lq, const fp* x, const double* pk, const double* Ez,
-                          const double* rs_phi, double* P, fp* out) {
+                          const double* rs_phi, const double* mome, double* P, fp* out) {
   const int64_t q0 = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (q0 >= N) return;
   const int64_t n = D.nodes[q0];
@@ -888,6 +1082,17 @@ __global__ void k_en_node(int64_t N, LrK K, SysDev D, BLay Lq, const fp* x, cons
     if (mode == polar::S_KSLAB) {
       p[0] += Ez[s] * r[2];
       if (K.ld) p[2] += Ez[s];
+    }
+    if (mode == polar::S_KMOL) {  // molecule in a box: graph_longrange's energy correction (V^0.3333)
+      double ma, mb, mf[4];
+      mol_coef(K.C, D.vol[s], 0.3333, ma, mb);
+      mol_fld(mome + 5 * s, ma, mb, r, mf);
+      p[0] += mf[0];
+      if (K.ld) {
+        p[3] += mf[1];
+        p[1] += mf[2];
+        p[2] += mf[3];
+      }
     }
     for (int d = 0; d < nd; ++d) p[d] += pk[d * N + q0];
   }
@@ -967,8 +1172,8 @@ __global__ void k_en_ksum_bwd(int64_t N, SysDev D, const double* dSr, const doub
 }
 // backward per node, gamma = dE/de of the system's first atom (the energy op seeds every atom alike)
 __global__ void k_en_node_bwd(int64_t N, LrK K, SysDev D, BLay Lq, const fp* x, const fp* go, const double* P,
-                              const double* gk, const double* Ez, const double* rs_g, const double* gamma, fp* gx,
-                              double* gpos, double* gp_np) {
+                              const double* gk, const double* Ez, const double* rs_g, const double* gamma,
+                              const double* mome, fp* gx, double* gpos, double* gp_np) {
   const int64_t q0 = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (q0 >= N) return;
   const int64_t n = D.nodes[q0];
@@ -996,6 +1201,14 @@ __global__ void k_en_node_bwd(int64_t N, LrK K, SysDev D, BLay Lq, const fp* x, 
     for (int k = 0; k < 3; ++k) gp[k] += rs_g[n * 3 + k];
   } else {
     if (mode == polar::S_KSLAB) gp[2] += Ez[s] * q[0];
+    if (mode == polar::S_KMOL) {  // dE/dr = q (field) - 4 pi b Qt p at fixed multipoles
+      double ma, mb, mf[4];
+      mol_coef(K.C, D.vol[s], 0.3333, ma, mb);
+      const double* M = mome + 5 * s;
+      mol_fld(M, ma, mb, r, mf);
+      const double pp[3] = {K.ld ? q[3] : 0.0, K.ld ? q[1] : 0.0, K.ld ? q[2] : 0.0};
+      for (int k = 0; k < 3; ++k) gp[k] += q[0] * mf[1 + k] - 4 * polar::kPi * mb * M[0] * pp[k];
+    }
     for (int c = 0; c < 3; ++c) gph[c] = gk[c * N + q0];
   }
   if (gx)
@@ -1037,7 +1250,8 @@ __global__ void k_en_kstrain(int64_t Kt, LrK K, SysDev D, const double* Sre, con
     for (int b = 0; b < 3; ++b) Wk[9 * k + 3 * a + b] = -kv[a] * Dv[b] - (a == b ? gam * Ek : 0.0);
 }
 // gamma per system and the slab volume term gamma 0.5 Ez mz (mz from Ez)
-__global__ void k_en_sys_bwd(int64_t S, SysDev D, const fp* go, const double* Ez, double C, double* gamma, double* v) {
+__global__ void k_en_sys_bwd(int64_t S, SysDev D, const fp* go, const double* Ez, const double* mome, double C,
+                             double* gamma, double* v) {
   const int64_t s = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (s >= S) return;
   // dE/d(node energy) is the same for every atom of a system: read it at its first atom that is not a domain's
@@ -1050,6 +1264,299 @@ __global__ void k_en_sys_bwd(int64_t S, SysDev D, const fp* go, const double* Ez
     }
   gamma[s] = gam;
   v[s] = D.mode[s] == polar::S_KSLAB ? gam * 0.5 * Ez[s] * Ez[s] * D.vol[s] / C : 0.0;
+  if (D.mode[s] == polar::S_KMOL) {  // molecule in a box: gamma dE/dV of the correction (a ~ V^-e, b ~ 1/V)
+    const double* M = mome + 5 * s;
+    double ma, mb;
+    const double ex = 0.3333;
+    mol_coef(C, D.vol[s], ex, ma, mb);
+    const double D2 = M[1] * M[1] + M[2] * M[2] + M[3] * M[3];
+    const double EV = -ex * 0.5 * ma * M[0] * M[0] - 2 * polar::kPi * mb * (D2 - M[0] * M[4]);
+    v[s] = -gam * EV;  // the strain adds gamma EV on the diagonal: k_lr_strain subtracts v
+  }
+}
+
+// ---------------------------------------------------------------- lr_les (MACELES, #544; cpu/polar.cpp LesOp)
+// Charges Q are float64 columns in system-list order (k_load_q); P, rs_phi and rs_g are in that order too.
+struct LesK {
+  double sigma, C, cs, ra;  // width, Coulomb constant, self coefficient C / (sqrt(2 pi) sigma), 1 / (sqrt(2) sigma)
+};
+// per k (half space): (dSr, dSi) = w (Sre, Sim), w = 8 pi C exp(-sigma^2 k^2 / 2) / (k^2 V)
+__global__ void k_les_coeff(int64_t Kt, LesK K, SysDev D, const double* Sre, const double* Sim, double* dSr,
+                            double* dSi) {
+  const int64_t k = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (k >= Kt) return;
+  const double k2 = D.k2[k];
+  const double w = 8 * polar::kPi * K.C * exp(-0.5 * K.sigma * K.sigma * k2) / (k2 * D.vol[D.ksys[k]]);
+  dSr[k] = w * Sre[k];
+  dSi[k] = w * Sim[k];
+}
+// open system: phi of the atom at system-list place q0 (block per atom, fixed-order reduction)
+__global__ void k_les_rs_phi(int64_t N, LesK K, SysDev D, const double* Q, double* rs_phi) {
+  extern __shared__ double sh[];
+  const int64_t q0 = blockIdx.x;
+  const int64_t n = D.nodes[q0];
+  const int s = D.system[n];
+  if (D.mode[s] != polar::S_REAL) return;
+  const double* r = D.pos + 3 * n;
+  double v[1] = {0};
+  for (int64_t qj = D.ptr[s] + threadIdx.x; qj < D.ptr[s + 1]; qj += blockDim.x) {
+    if (qj == q0) continue;
+    const double* rj = D.pos + 3 * D.nodes[qj];
+    const double dx = r[0] - rj[0], dy = r[1] - rj[1], dz = r[2] - rj[2];
+    const double d = sqrt(dx * dx + dy * dy + dz * dz);
+    v[0] += Q[qj] * erf(K.ra * d) / d;
+  }
+  block_sum<1>(v, sh);
+  if (threadIdx.x == 0) rs_phi[q0] = K.C * v[0];
+}
+// the atom's potential P (system-list order) and energy q phi / 2 - c_s q^2 (c_s: periodic systems only)
+__global__ void k_les_node(int64_t N, LesK K, SysDev D, const double* Q, const double* pk, const double* rs_phi,
+                           double* P, fp* out) {
+  const int64_t q0 = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (q0 >= N) return;
+  const int64_t n = D.nodes[q0];
+  const bool real_space = D.mode[D.system[n]] == polar::S_REAL;
+  const double q = Q[q0], phi = real_space ? rs_phi[q0] : pk[q0];
+  P[q0] = phi;
+  out[n] = fp(0.5 * q * phi - (real_space ? 0.0 : K.cs * q * q));
+}
+// open system: dE/dr of the atom at fixed charges (block per atom)
+__global__ void k_les_rs_force(int64_t N, LesK K, SysDev D, const double* Q, double* rs_g) {
+  extern __shared__ double sh[];
+  const int64_t q0 = blockIdx.x;
+  const int64_t n = D.nodes[q0];
+  const int s = D.system[n];
+  if (D.mode[s] != polar::S_REAL) return;
+  const double* r = D.pos + 3 * n;
+  double g[3] = {0, 0, 0};
+  for (int64_t qj = D.ptr[s] + threadIdx.x; qj < D.ptr[s + 1]; qj += blockDim.x) {
+    if (qj == q0) continue;
+    const double* rj = D.pos + 3 * D.nodes[qj];
+    const double dx = r[0] - rj[0], dy = r[1] - rj[1], dz = r[2] - rj[2];
+    const double d = sqrt(dx * dx + dy * dy + dz * dz);
+    const double ar = K.ra * d;
+    const double t = Q[qj] * (2 * K.ra / sqrt(polar::kPi) * exp(-ar * ar) - erf(ar) / d) / (d * d);
+    g[0] += t * dx;
+    g[1] += t * dy;
+    g[2] += t * dz;
+  }
+  block_sum<3>(g, sh);
+  if (threadIdx.x == 0)
+    for (int c = 0; c < 3; ++c) rs_g[3 * q0 + c] = K.C * Q[q0] * g[c];
+}
+// gamma per system: dE/d(node energy) at its first atom that is not a domain's ghost (the energy op seeds all alike)
+__global__ void k_les_gamma(int64_t S, SysDev D, const fp* go, double* gamma) {
+  const int64_t s = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (s >= S) return;
+  double gam = 0.0;
+  for (int64_t q = D.ptr[s]; q < D.ptr[s + 1]; ++q)
+    if (!is_ghost(D, D.nodes[q])) {
+      gam = double(go[D.nodes[q]]);
+      break;
+    }
+  gamma[s] = gam;
+}
+// backward per atom: dE/dq into the charge readout, dE/dr (k-space phase part gk, or the open pair sum rs_g) into
+// gpos, and the part that strains as r (x) dE/dr (open systems) into gp_np
+__global__ void k_les_node_bwd(int64_t N, LesK K, SysDev D, BLay Lq, const double* Q, const double* P,
+                               const double* gk, const double* rs_g, const double* gamma, fp* gx, double* gpos,
+                               double* gp_np) {
+  const int64_t q0 = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (q0 >= N) return;
+  const int64_t n = D.nodes[q0];
+  if (is_ghost(D, n)) {
+    for (int c = 0; c < 3; ++c) gp_np[3 * n + c] = 0;
+    return;
+  }
+  const int s = D.system[n];
+  const bool real_space = D.mode[s] == polar::S_REAL;
+  const double gam = gamma[s];
+  if (gx) gx[bidx(Lq, N, 0, 0, n, 0, 0)] += fp(gam * (P[q0] - (real_space ? 0.0 : 2 * K.cs * Q[q0])));
+  for (int c = 0; c < 3; ++c) {
+    const double g = real_space ? rs_g[3 * q0 + c] : gk[int64_t(c) * N + q0];
+    gpos[3 * n + c] += gam * g;
+    gp_np[3 * n + c] = real_space ? gam * g : 0.0;
+  }
+}
+// strain per k (gamma-scaled): -k (x) dE_k/dk - delta E_k, E_k = 4 pi C g(k) |S|^2 / V (k and -k),
+// dE_k/dk = E_k (-sigma^2 - 2/k^2) k
+__global__ void k_les_kstrain(int64_t Kt, LesK K, SysDev D, const double* Sre, const double* Sim, const double* gamma,
+                              double* Wk) {
+  const int64_t k = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (k >= Kt) return;
+  const double* kv = D.kv + 3 * k;
+  const double k2 = D.k2[k], gam = gamma[D.ksys[k]];
+  const double Ek = 4 * polar::kPi * K.C * exp(-0.5 * K.sigma * K.sigma * k2) / (k2 * D.vol[D.ksys[k]]) *
+                    (Sre[k] * Sre[k] + Sim[k] * Sim[k]);
+  const double c = gam * Ek * (-K.sigma * K.sigma - 2.0 / k2);
+  for (int a = 0; a < 3; ++a)
+    for (int b = 0; b < 3; ++b) Wk[9 * k + 3 * a + b] = -kv[a] * c * kv[b] - (a == b ? gam * Ek : 0.0);
+}
+
+// ---------------------------------------------------------------- lr_les particle mesh (#544; mesh/les_mesh.hpp)
+// One mesh system per launch. The spreading adds with float64 atomics, so its sums are not reproducible bit for bit
+// run to run (rounding level); the k-space sums are fixed-order block reductions.
+struct MeshK {
+  int K0, K1, K2, H, p;
+  int64_t q0, n;  // the system's atoms: system-list places [q0, q0 + n)
+  double inv[9];  // rows rc_a / (2 pi): u_a = K_a inv_a . r
+  double rc[9];   // reciprocal rows b_a
+  double vol, sigma, C, k2max;
+};
+__device__ __forceinline__ long long mesh_mod(long long a, long long n) {
+  const long long r = a % n;
+  return r < 0 ? r + n : r;
+}
+// base indices and spline weights (and derivatives, dw non-null) of the atom at r along each axis:
+// w[a * kMaxOrder + k] = M_p(u_a - (base_a - k))
+__device__ __forceinline__ void mesh_weights(const MeshK& M, const double* r, long long* base, double* w, double* dw) {
+  const int Ks[3] = {M.K0, M.K1, M.K2};
+  for (int a = 0; a < 3; ++a) {
+    const double* b = M.inv + 3 * a;
+    const double u = (b[0] * r[0] + b[1] * r[1] + b[2] * r[2]) * Ks[a];
+    const double fl = floor(u);
+    base[a] = (long long)fl;
+    fd3::spline_weights(u - fl, M.p, w + a * lesmesh::kMaxOrder, dw ? dw + a * lesmesh::kMaxOrder : nullptr);
+  }
+}
+// thread (atom i, plane offset k0 = blockIdx.y): Q(g) += q_i M(u_i - g) on the p x p rows of plane base_0 - k0
+__global__ void k_mesh_spread(MeshK M, SysDev D, const double* Q, double* grid) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i >= M.n) return;
+  const int64_t q = M.q0 + i;
+  const double c = Q[q];
+  if (c == 0.0) return;
+  long long base[3];
+  double w[3 * lesmesh::kMaxOrder];
+  mesh_weights(M, D.pos + 3 * D.nodes[q], base, w, nullptr);
+  const double* w1 = w + lesmesh::kMaxOrder;
+  const double* w2 = w1 + lesmesh::kMaxOrder;
+  const int k0 = blockIdx.y;
+  const long long i0 = mesh_mod(base[0] - k0, M.K0);
+  int i2s[lesmesh::kMaxOrder];
+  for (int k2 = 0; k2 < M.p; ++k2) i2s[k2] = int(mesh_mod(base[2] - k2, M.K2));
+  for (int k1 = 0; k1 < M.p; ++k1) {
+    const long long i1 = mesh_mod(base[1] - k1, M.K1);
+    const double w01 = (w[k0] * w1[k1]) * c;
+    double* row = grid + (i0 * M.K1 + i1) * M.K2;
+    for (int k2 = 0; k2 < M.p; ++k2) atomicAdd(row + i2s[k2], w01 * w2[k2]);
+  }
+}
+// per half-spectrum entry: T(m) = 4 pi C g(k) B(m) / V inside the sphere (else 0); spec *= T; block partial sums of
+// the energy and the strain derivative (xx yy zz yz xz xy) into part[block * 7 + c]
+__global__ void k_mesh_kspace(MeshK M, const double* bmod, double2* spec, double* part) {
+  extern __shared__ double sh[];
+  const int64_t idx = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  const int64_t Mh = int64_t(M.K0) * M.K1 * M.H;
+  double acc[7] = {0, 0, 0, 0, 0, 0, 0};
+  if (idx < Mh) {
+    const int m2 = int(idx % M.H), m1 = int((idx / M.H) % M.K1), m0 = int(idx / (int64_t(M.H) * M.K1));
+    const double h0 = fd3::fftfreq(m0, M.K0), h1 = fd3::fftfreq(m1, M.K1), h2 = fd3::fftfreq(m2, M.K2);
+    double kv[3];
+    for (int c = 0; c < 3; ++c) kv[c] = h0 * M.rc[c] + h1 * M.rc[3 + c] + h2 * M.rc[6 + c];
+    const double k2 = kv[0] * kv[0] + kv[1] * kv[1] + kv[2] * kv[2];
+    double2 f = spec[idx];
+    if (k2 <= M.k2max && idx != 0) {
+      const double b = (bmod[m0] * bmod[M.K0 + m1]) * bmod[M.K0 + M.K1 + m2];
+      const double t = 4 * polar::kPi * M.C * exp(-0.5 * M.sigma * M.sigma * k2) / (k2 * M.vol) * b;
+      const double em = (m2 == 0 ? 0.5 : 1.0) * t * (f.x * f.x + f.y * f.y);
+      const double c = em * (-M.sigma * M.sigma - 2.0 / k2);
+      acc[0] = em;
+      acc[1] = -c * kv[0] * kv[0];
+      acc[2] = -c * kv[1] * kv[1];
+      acc[3] = -c * kv[2] * kv[2];
+      acc[4] = -c * kv[1] * kv[2];
+      acc[5] = -c * kv[0] * kv[2];
+      acc[6] = -c * kv[0] * kv[1];
+      f.x *= t;
+      f.y *= t;
+    } else {
+      f.x = f.y = 0.0;
+    }
+    spec[idx] = f;
+  }
+  block_sum<7>(acc, sh);
+  if (threadIdx.x == 0)
+    for (int c = 0; c < 7; ++c) part[int64_t(blockIdx.x) * 7 + c] = acc[c];
+}
+// W[9 s ..] = the strain derivative of the system's mesh energy (gamma 1): the block partial sums in block order
+__global__ void k_mesh_reduce(int64_t nb, const double* part, int64_t s, double* W) {
+  __shared__ double sum[7];
+  const int c = threadIdx.x;
+  if (c < 7) {
+    double v = 0.0;
+    for (int64_t b = 0; b < nb; ++b) v += part[b * 7 + c];
+    sum[c] = v;
+  }
+  __syncthreads();
+  if (c == 0) {
+    const int map[9] = {1, 6, 5, 6, 2, 4, 5, 4, 3};
+    for (int i = 0; i < 9; ++i) W[9 * s + i] = sum[map[i]] - (i % 4 == 0 ? sum[0] : 0.0);
+  }
+}
+// phi of the system's atoms (the mesh potential Psi gathered with the spline weights) into pk (system-list order)
+__global__ void k_mesh_phi(MeshK M, SysDev D, const double* psi, double* pk) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i >= M.n) return;
+  const int64_t q = M.q0 + i;
+  long long base[3];
+  double w[3 * lesmesh::kMaxOrder];
+  mesh_weights(M, D.pos + 3 * D.nodes[q], base, w, nullptr);
+  const double* w1 = w + lesmesh::kMaxOrder;
+  const double* w2 = w1 + lesmesh::kMaxOrder;
+  int i2s[lesmesh::kMaxOrder];
+  for (int k2 = 0; k2 < M.p; ++k2) i2s[k2] = int(mesh_mod(base[2] - k2, M.K2));
+  double v = 0.0;
+  for (int k0 = 0; k0 < M.p; ++k0) {
+    const long long i0 = mesh_mod(base[0] - k0, M.K0);
+    for (int k1 = 0; k1 < M.p; ++k1) {
+      const long long i1 = mesh_mod(base[1] - k1, M.K1);
+      const double* row = psi + (i0 * M.K1 + i1) * M.K2;
+      double r = 0.0;
+      for (int k2 = 0; k2 < M.p; ++k2) r += w2[k2] * row[i2s[k2]];
+      v += (w[k0] * w1[k1]) * r;
+    }
+  }
+  pk[q] = v;
+}
+// dE/dr at fixed charges of the system's atoms into gk[c N + q] (the layout of the per-atom k-space sums)
+__global__ void k_mesh_grad(MeshK M, SysDev D, int64_t N, const double* Q, const double* psi, double* gk) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i >= M.n) return;
+  const int64_t q = M.q0 + i;
+  long long base[3];
+  double w[3 * lesmesh::kMaxOrder], dw[3 * lesmesh::kMaxOrder];
+  mesh_weights(M, D.pos + 3 * D.nodes[q], base, w, dw);
+  const double* w1 = w + lesmesh::kMaxOrder;
+  const double* w2 = w1 + lesmesh::kMaxOrder;
+  const double* d1 = dw + lesmesh::kMaxOrder;
+  const double* d2 = d1 + lesmesh::kMaxOrder;
+  int i2s[lesmesh::kMaxOrder];
+  for (int k2 = 0; k2 < M.p; ++k2) i2s[k2] = int(mesh_mod(base[2] - k2, M.K2));
+  double g0 = 0.0, g1 = 0.0, g2 = 0.0;
+  for (int k0 = 0; k0 < M.p; ++k0) {
+    const long long i0 = mesh_mod(base[0] - k0, M.K0);
+    for (int k1 = 0; k1 < M.p; ++k1) {
+      const long long i1 = mesh_mod(base[1] - k1, M.K1);
+      const double* row = psi + (i0 * M.K1 + i1) * M.K2;
+      double r = 0.0, rd = 0.0;
+      for (int k2 = 0; k2 < M.p; ++k2) {
+        r += w2[k2] * row[i2s[k2]];
+        rd += d2[k2] * row[i2s[k2]];
+      }
+      g0 += (dw[k0] * w1[k1]) * r;
+      g1 += (w[k0] * d1[k1]) * r;
+      g2 += (w[k0] * w1[k1]) * rd;
+    }
+  }
+  const double du[3] = {g0 * M.K0, g1 * M.K1, g2 * M.K2};
+  for (int c = 0; c < 3; ++c)
+    gk[int64_t(c) * N + q] = Q[q] * (du[0] * M.inv[c] + du[1] * M.inv[3 + c] + du[2] * M.inv[6 + c]);
+}
+// gamma times the mesh systems' strain derivatives into g_strain (one block of 9 threads per mesh system)
+__global__ void k_mesh_strain(int64_t s, const double* gamma, const double* W, double* g_strain) {
+  const int i = threadIdx.x;
+  if (i < 9) g_strain[9 * s + i] += gamma[s] * W[9 * s + i];
 }
 
 // --------------------------------------------------------------------------------------------- fukui
@@ -1277,7 +1784,45 @@ void lr_allreduce(CudaEngineImpl& E, double* p, int64_t n) {
 }
 double lr_once(const CudaEngineImpl& E) { return E.halo.on && !E.halo.lr_first ? 0.0 : 1.0; }
 
-LrGeomC& geometry_host(CudaEngineImpl& E, double kc, int handling);
+LrGeomC& geometry_host(CudaEngineImpl& E, double kc, int handling, const double* pos = nullptr);
+
+// --------------------------------------------------------------------------------------------- lr_les mesh (#544)
+void cufft_check(cufftResult r, const char* what) {
+  if (r == CUFFT_SUCCESS) return;
+  const std::string msg = std::string("lr_les mesh: cuFFT ") + what + " failed (cufftResult " + std::to_string(int(r)) + ")";
+  if (r == CUFFT_ALLOC_FAILED) throw cuda_detail::OutOfMemory(msg);
+  throw cuda_detail::RuntimeError(msg);
+}
+constexpr int kMeshT = 256;  // threads per block of the mesh's k-space kernel
+// the plans, spline moduli and buffers of mesh m: taken over from the last call's mesh of the same size, else made
+void les_mesh_buffers(LesMeshC& m, std::vector<LesMeshC>& old) {
+  for (auto& o : old)
+    if (o.r2c && o.K[0] == m.K[0] && o.K[1] == m.K[1] && o.K[2] == m.K[2] && o.order == m.order) {
+      m.r2c = std::move(o.r2c);
+      m.c2r = std::move(o.c2r);
+      m.grid = std::move(o.grid);
+      m.bmod = std::move(o.bmod);
+      m.part = std::move(o.part);
+      m.spec = std::move(o.spec);
+      return;
+    }
+  const size_t M = size_t(m.K[0]) * m.K[1] * m.K[2], Mh = size_t(m.K[0]) * m.K[1] * (m.K[2] / 2 + 1);
+  m.r2c = std::make_unique<CufftPlan>();
+  cufft_check(cufftPlan3d(&m.r2c->h, m.K[0], m.K[1], m.K[2], CUFFT_D2Z), "plan (D2Z)");
+  m.r2c->ok = true;
+  m.c2r = std::make_unique<CufftPlan>();
+  cufft_check(cufftPlan3d(&m.c2r->h, m.K[0], m.K[1], m.K[2], CUFFT_Z2D), "plan (Z2D)");
+  m.c2r->ok = true;
+  std::vector<double> b;
+  for (int a = 0; a < 3; ++a) {
+    const auto v = lesmesh::euler_moduli(m.K[a], m.order);
+    b.insert(b.end(), v.begin(), v.end());
+  }
+  m.bmod.upload(b);
+  m.grid.ensure_exact(M);
+  m.spec.ensure_exact(Mh);
+  m.part.ensure_exact(7 * size_t(nblocks(int64_t(Mh), kMeshT)));
+}
 
 LrGeomC& geometry(CudaEngineImpl& E, double kc, int handling) {
   if (!E.lr_geom) E.lr_geom = std::make_shared<LrGeomC>();
@@ -1298,19 +1843,55 @@ LrGeomC& geometry(CudaEngineImpl& E, double kc, int handling) {
 // The host part of the call's geometry: the k-vectors and per-system data, rebuilt and uploaded (synchronously) only
 // when the graph, cells, periodicity, cutoff or handling changed, and the field uploaded when it changed. lr_prepare
 // runs it before a call's pipeline, so a captured CUDA graph never contains these uploads (#427).
-LrGeomC& geometry_host(CudaEngineImpl& E, double kc, int handling) {
+LrGeomC& geometry_host(CudaEngineImpl& E, double kc, int handling, const double* pos) {
   if (!E.lr_geom) E.lr_geom = std::make_shared<LrGeomC>();
   LrGeomC& G = *static_cast<LrGeomC*>(E.lr_geom.get());
   const int64_t S = E.g.S;
   const auto& in = E.sysin;
+  // mace-torch's box of the open systems that take it (#511): the atoms' extent plus 2 r_max + 1 along x, y, z, so the
+  // k-vectors follow the positions. Only lr_prepare (given the positions) reads them back and rebuilds; the ops'
+  // geometry() uses what it built. That is a device-to-host copy (3 S doubles) per call, only for such systems.
+  std::vector<double> box(size_t(3 * std::max<int64_t>(S, 1)), 0.0);
+  bool want_box = false;
+  std::vector<char> in_box(size_t(std::max<int64_t>(S, 1)), 0);
+  for (int64_t s = 0; s < S; ++s) {
+    bool p[3] = {false, false, false};
+    if (!in.pbc.empty())
+      for (int i = 0; i < 3; ++i) p[i] = in.pbc[size_t(3 * s + i)] != 0;
+    bool ib = false;
+    polar::system_mode(handling, p, true, &ib);
+    in_box[size_t(s)] = ib;
+    want_box = want_box || ib;
+  }
+  if (want_box && pos && S) {
+    G.ext.ensure(size_t(3 * S));
+    k_extent<<<unsigned(S), 128, 6 * 128 * sizeof(double), E.stream>>>(sysdev(E, G), E.g.node_perm.p, pos, G.ext.p);
+    CK(cudaMemcpyAsync(box.data(), G.ext.p, sizeof(double) * size_t(3 * S), cudaMemcpyDeviceToHost, E.stream));
+    CK(cudaStreamSynchronize(E.stream));
+    for (int64_t s = 0; s < S; ++s)
+      for (int c = 0; c < 3; ++c)
+        box[size_t(3 * s + c)] = in_box[size_t(s)] ? box[size_t(3 * s + c)] + 2 * E.r_max_d + 1 : 0.0;
+  } else if (want_box) {
+    box = G.box;  // the ops' geometry(): the box lengths this call's lr_prepare built
+    box.resize(size_t(3 * std::max<int64_t>(S, 1)), 0.0);
+  }
+  if (want_box && E.halo.on)
+    throw std::invalid_argument(
+        "polar: mace-torch's box around an open system (an open system under pbc_handling 'mixed_periodic' or "
+        "'molecule_in_box', or under 'pbc' / 'slab' without polar_open_cell='given') is not supported with a domain "
+        "decomposition");
   const bool same = G.epoch == E.graph_epoch && G.kc == kc && G.handling == handling && G.cells == in.cells &&
-                    G.pbc == in.pbc && int64_t(G.mode.size()) == S;
+                    G.pbc == in.pbc && int64_t(G.mode.size()) == S && (!want_box || box == G.box) &&
+                    G.mesh_key[0] == double(G.mesh_opt.min_atoms) && G.mesh_key[1] == G.mesh_opt.order &&
+                    G.mesh_key[2] == G.mesh_opt.oversample;
   if (!same) {
-    G.epoch = E.graph_epoch;
+    G.epoch = -1;  // set when rebuilt: a system refused below (system_mode, kvectors) must not leave a valid cache
     G.kc = kc;
     G.handling = handling;
     G.cells = in.cells;
     G.pbc = in.pbc;
+    G.box = box;
+    G.any_box = want_box;
     G.sys_ptr.assign(size_t(S + 1), 0);
     if (S) CK(cudaMemcpy(G.sys_ptr.data(), E.g.sys_node_ptr.p, sizeof(int64_t) * size_t(S + 1), cudaMemcpyDeviceToHost));
     G.mode.assign(size_t(S), 0);
@@ -1321,16 +1902,42 @@ LrGeomC& geometry_host(CudaEngineImpl& E, double kc, int handling) {
     G.T = 0;
     std::vector<double> kv, k2, vol(size_t(S), 0.0), rb(size_t(9 * std::max<int64_t>(S, 1)), 0.0);
     std::vector<int32_t> ksys, kn;
+    std::vector<LesMeshC> old_mesh = std::move(G.mesh);  // plans and buffers are reused when a mesh is unchanged
+    G.mesh.clear();
     for (int64_t s = 0; s < S; ++s) {
       bool p[3] = {false, false, false};
       if (!in.pbc.empty())
         for (int i = 0; i < 3; ++i) p[i] = in.pbc[size_t(3 * s + i)] != 0;
-      G.mode[size_t(s)] = polar::system_mode(handling, p);
+      bool ib = false;
+      G.mode[size_t(s)] = polar::system_mode(handling, p, true, &ib);
       G.k0[size_t(s)] = int64_t(k2.size());
       G.t0[size_t(s)] = G.T;
       if (G.mode[size_t(s)] == polar::S_REAL || G.sys_ptr[size_t(s + 1)] == G.sys_ptr[size_t(s)]) continue;
-      if (in.cells.empty()) throw std::invalid_argument("polar: periodic systems need their cells (set_system_inputs)");
-      const polar::KCell c = polar::kvectors(in.cells.data() + 9 * s, kc, kv, k2, kn, s);
+      double bcell[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
+      if (ib)  // mace-torch's box, not the given cell
+        for (int a = 0; a < 3; ++a) bcell[4 * a] = box[size_t(3 * s + a)];
+      else if (in.cells.empty())
+        throw std::invalid_argument("polar: periodic systems need their cells (set_system_inputs)");
+      const int64_t natoms = G.sys_ptr[size_t(s + 1)] - G.sys_ptr[size_t(s)];
+      if (handling == polar::H_LES && G.mode[size_t(s)] == polar::S_K && !ib && G.mesh_opt.use(natoms)) {
+        if (E.halo.on)
+          throw std::invalid_argument("lr_les: the particle-mesh path (TM_LES_MESH) does not support a domain "
+                                      "decomposition");
+        LesMeshC m;
+        m.s = s;
+        const double* cell = in.cells.data() + 9 * s;
+        m.vol = std::abs(polar::reciprocal_rows(cell, m.rc, s, p));
+        vol[size_t(s)] = m.vol;
+        std::copy(m.rc, m.rc + 9, rb.begin() + 9 * s);
+        const auto d = lesmesh::mesh_dims(cell, m.rc, kc, G.mesh_opt.oversample);
+        m.order = G.mesh_opt.order;
+        for (int a = 0; a < 3; ++a) m.K[a] = d[size_t(a)];
+        les_mesh_buffers(m, old_mesh);
+        G.mesh.push_back(std::move(m));
+        continue;  // no k-vectors
+      }
+      const polar::KCell c = polar::kvectors(ib ? bcell : in.cells.data() + 9 * s, kc, kv, k2, kn, s, p,
+                                             handling == polar::H_LES ? polar::kLesSphereTol : -1.0);
       vol[size_t(s)] = c.vol;
       std::copy(c.rc, c.rc + 9, rb.begin() + 9 * s);
       G.nk[size_t(s)] = int64_t(k2.size()) - G.k0[size_t(s)];
@@ -1339,6 +1946,7 @@ LrGeomC& geometry_host(CudaEngineImpl& E, double kc, int handling) {
         G.T += int64_t(c.nmax[0] + c.nmax[1] + c.nmax[2]) * (G.sys_ptr[size_t(s + 1)] - G.sys_ptr[size_t(s)]);
       ksys.resize(k2.size(), int32_t(s));
     }
+    G.any_mol = std::any_of(G.mode.begin(), G.mode.end(), [](int32_t m) { return m == polar::S_KMOL; });
     G.K = int64_t(k2.size());
     if (G.K == 0) {  // keep valid pointers
       kv.assign(3, 0.0);
@@ -1357,6 +1965,11 @@ LrGeomC& geometry_host(CudaEngineImpl& E, double kc, int handling) {
     G.dnk.upload(G.nk);
     G.dnm.upload(G.nm);
     G.dt0.upload(G.t0);
+    G.mesh_w.ensure(size_t(9 * std::max<int64_t>(S, 1)));
+    G.mesh_key[0] = double(G.mesh_opt.min_atoms);
+    G.mesh_key[1] = G.mesh_opt.order;
+    G.mesh_key[2] = G.mesh_opt.oversample;
+    G.epoch = E.graph_epoch;
   }
   upload_cached(in.field, 0.0, 3 * S, G.h_field, G.field);
   G.bary.ensure(size_t(std::max<int64_t>(3 * S, 1)));
@@ -1561,6 +2174,134 @@ struct CUvu : COp {
   }
 };
 
+// --------------------------------------------------------------------------------------------- field_tp
+// A MACEField field block's coupling of the node features to the field, any l (#641 part 2b; cpu/polar.cpp has the
+// formulation). The coupling M_n = C . E_n is formed in the kernels from the field_input value on the device, so a
+// replayed CUDA graph reads the field of the call. Sums in double.
+__device__ inline double ftp_m(const double* C, const fp* e, int a, int b, int dd) {
+  const double* c = C + size_t(a) * 3 * dd + b;
+  return c[0] * double(e[0]) + c[dd] * double(e[1]) + c[2 * dd] * double(e[2]);
+}
+// t[n, b, u] = sum_a M_n[a, b] h[n, a, u]
+__global__ void k_ftp_contract(int64_t N, int di, int dd, int mi, const fp* h, const fp* f, const double* C, fp* t) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i >= N * dd * mi) return;
+  const int64_t n = i / (int64_t(dd) * mi);
+  const int b = int((i / mi) % dd), u = int(i % mi);
+  double acc = 0;
+  for (int a = 0; a < di; ++a) acc += ftp_m(C, f + 3 * n, a, b, dd) * double(h[(n * di + a) * mi + u]);
+  t[i] = fp(acc);
+}
+// gh[n, a, u] += sum_b M_n[a, b] gt[n, b, u]; G[n, a, b] = sum_u h[n, a, u] gt[n, b, u]
+__global__ void k_ftp_bwd_h(int64_t N, int di, int dd, int mi, const fp* f, const double* C, const fp* gt, fp* gh) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i >= N * di * mi) return;
+  const int64_t n = i / (int64_t(di) * mi);
+  const int a = int((i / mi) % di), u = int(i % mi);
+  double acc = 0;
+  for (int b = 0; b < dd; ++b) acc += ftp_m(C, f + 3 * n, a, b, dd) * double(gt[(n * dd + b) * mi + u]);
+  gh[i] += fp(acc);
+}
+__global__ void k_ftp_bwd_g(int64_t N, int di, int dd, int mi, const fp* h, const fp* gt, double* G) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i >= N * di * dd) return;
+  const int64_t n = i / (int64_t(di) * dd);
+  const int a = int((i / dd) % di), b = int(i % dd);
+  const fp* ha = h + (n * di + a) * mi;
+  const fp* tb = gt + (n * dd + b) * mi;
+  double acc = 0;
+  for (int u = 0; u < mi; ++u) acc += double(ha[u]) * double(tb[u]);
+  G[i] = acc;
+}
+// gE[n, mu] += sum_{a, b} C[a, mu, b] G[n, a, b]
+__global__ void k_ftp_bwd_e(int64_t N, int di, int dd, const double* C, const double* G, fp* gf) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i >= N * 3) return;
+  const int64_t n = i / 3;
+  const int mu = int(i % 3);
+  const double* g = G + n * di * dd;
+  double acc = 0;
+  for (int a = 0; a < di; ++a)
+    for (int b = 0; b < dd; ++b) acc += C[size_t((a * 3 + mu) * dd + b)] * g[a * dd + b];
+  gf[i] += fp(acc);
+}
+
+struct CFieldTp : COp {
+  struct Path {
+    int i = 0, o = 0, di = 0, dd = 0, mi = 0, mo = 0;
+    DBuf<fp> K;
+    DBuf<double> C;
+  };
+  Irreps iri, iro;
+  std::vector<Path> P;
+  DBuf<fp> t, gt;
+  DBuf<double> G;
+  explicit CFieldTp(const Params& p) : iri(Irreps::from(p.ints("irreps_in"))), iro(Irreps::from(p.ints("irreps_out"))) {
+    const auto& pp = p.ints("paths");
+    P.resize(pp.size() / 2);
+    for (size_t k = 0; k < P.size(); ++k) {
+      Path& q = P[k];
+      q.i = int(pp[2 * k]);
+      q.o = int(pp[2 * k + 1]);
+      if (q.i < 0 || size_t(q.i) >= iri.b.size() || q.o < 0 || size_t(q.o) >= iro.b.size())
+        throw std::runtime_error("field_tp: path block index out of range");
+      const auto& Bi = iri.b[size_t(q.i)];
+      const auto& Bo = iro.b[size_t(q.o)];
+      q.di = 2 * Bi.l + 1;
+      q.dd = 2 * Bo.l + 1;
+      q.mi = Bi.mul;
+      q.mo = Bo.mul;
+      const auto& K = p.reals("w" + std::to_string(k));
+      const auto& C = p.reals("c" + std::to_string(k));
+      if (int64_t(K.size()) != int64_t(q.mi) * q.mo || int64_t(C.size()) != int64_t(q.di) * 3 * q.dd)
+        throw std::runtime_error("field_tp: weight sizes do not match the path's blocks");
+      q.K.upload(K);
+      q.C.upload(C);
+    }
+  }
+  void declare(CudaEngineImpl& E) override {
+    E.val(out).kind = Kind::NodeFeat;
+    E.val(out).ir = iro;
+  }
+  void bwd_reads(std::vector<int>& v) const override { v.insert(v.end(), in.begin(), in.end()); }
+  size_t workspace_bytes() const override { return (t.n + gt.n) * sizeof(fp) + G.n * sizeof(double); }
+  void forward(CudaEngineImpl& E) override {
+    const int64_t N = E.gv.N;
+    const fp* x = E.val(in[0]).data.p;
+    const fp* f = E.val(in[1]).data.p;
+    fp* o = E.val(out).data.p;
+    if (N * iro.dim) CK(cudaMemsetAsync(o, 0, sizeof(fp) * size_t(N * iro.dim), E.stream));
+    for (auto& q : P) {
+      const int64_t n = N * q.dd * q.mi;
+      t.ensure(size_t(std::max<int64_t>(n, 1)));
+      if (n)
+        k_ftp_contract<<<nblocks(n, 256), 256, 0, E.stream>>>(N, q.di, q.dd, q.mi, x + N * iri.b[size_t(q.i)].off, f,
+                                                              q.C.p, t.p);
+      E.gemm(false, false, N * q.dd, q.mo, q.mi, 1.0, t.p, q.mi, q.K.p, q.mo, 1.0, o + N * iro.b[size_t(q.o)].off, q.mo);
+    }
+  }
+  void backward(CudaEngineImpl& E) override {
+    const int64_t N = E.gv.N;
+    DValue& X = E.val(in[0]);
+    DValue& F = E.val(in[1]);
+    const fp* go = E.val(out).grad.p;
+    for (auto& q : P) {
+      const fp* h = X.data.p + N * iri.b[size_t(q.i)].off;
+      gt.ensure(size_t(std::max<int64_t>(N * q.dd * q.mi, 1)));
+      E.gemm(false, true, N * q.dd, q.mi, q.mo, 1.0, go + N * iro.b[size_t(q.o)].off, q.mo, q.K.p, q.mo, 0.0, gt.p,
+             q.mi);
+      if (X.needs_grad && N * q.di * q.mi)
+        k_ftp_bwd_h<<<nblocks(N * q.di * q.mi, 256), 256, 0, E.stream>>>(N, q.di, q.dd, q.mi, F.data.p, q.C.p, gt.p,
+                                                                         X.grad.p + N * iri.b[size_t(q.i)].off);
+      if (F.needs_grad && N) {
+        G.ensure(size_t(std::max<int64_t>(N * q.di * q.dd, 1)));
+        k_ftp_bwd_g<<<nblocks(N * q.di * q.dd, 256), 256, 0, E.stream>>>(N, q.di, q.dd, q.mi, h, gt.p, G.p);
+        k_ftp_bwd_e<<<nblocks(N * 3, 256), 256, 0, E.stream>>>(N, q.di, q.dd, q.C.p, G.p, F.grad.p);
+      }
+    }
+  }
+};
+
 struct CNodeMlp : COp {
   std::vector<int64_t> widths;
   struct Layer {
@@ -1671,9 +2412,12 @@ struct CLrFeat : COp {
   Irreps ir_in, ir_out;
   DBuf<double> Sre, Sim, A, B, gA, gB, dSr, dSi, Wk, Ez, sysb, vterm, dsc, gp_np, rs_sc, rs_bwd;
   DBuf<double> Qc, Gc;  // charges and feature gradients in columns
+  DBuf<double> momf, momb, molx;  // molecule in a box: moments [S,2,5], their gradients [S,2,5], volume term [S]
   explicit CLrFeat(const Params& p)
       : ir_in(Irreps::from(p.ints("irreps_in"))), ir_out(Irreps::from(p.ints("irreps_out"))) {
     K = read_consts(p, kc, handling);
+    polar::check_lr_irreps("lr_feat", "irreps_in", ir_in, 2, K.ld, 1);  // layout() reads at most 8 block offsets
+    polar::check_lr_irreps("lr_feat", "irreps_out", ir_out, 2, K.lf, K.nw);
   }
   void declare(CudaEngineImpl& E) override {
     E.val(out).kind = Kind::NodeFeat;
@@ -1687,7 +2431,7 @@ struct CLrFeat : COp {
   size_t workspace_bytes() const override {
     size_t b = 0;
     for (auto* d : {&Sre, &Sim, &A, &B, &gA, &gB, &dSr, &dSi, &Wk, &Ez, &sysb, &vterm, &dsc, &gp_np, &rs_sc, &rs_bwd,
-                    &Qc, &Gc})
+                    &Qc, &Gc, &momf, &momb, &molx})
       b += d->n * 8;
     return b;
   }
@@ -1696,6 +2440,7 @@ struct CLrFeat : COp {
     LrGeomC& G = geometry(E, kc, handling);
     const SysDev D = sysdev(E, G);
     const BLay Lq = layout(ir_in, K.ld + 1), Lo = layout(ir_out, K.lf + 1);
+    momf.ensure(size_t(std::max<int64_t>(10 * S, 1)));
     const fp* x = E.val(in[0]).data.p;
     const int64_t Kt = G.K, nc = 2 * K.nd, F2 = 2 * K.F;
     for (auto* d : {&Sre, &Sim}) d->ensure(size_t(std::max<int64_t>(Kt * nc, 1)));
@@ -1709,10 +2454,14 @@ struct CLrFeat : COp {
     if (S) {
       k_bary<<<unsigned(S), 128, 3 * 128 * sizeof(double), E.stream>>>(D, G.bary.p);
       k_slab_ez<<<unsigned(S), 128, 2 * 128 * sizeof(double), E.stream>>>(D, Lq, N, x, 2, K.ld, K.C, Ez.p);
+      if (G.any_mol)  // (no extra launch in a graph that was captured without molecule-in-box systems)
+        k_mol_moments<<<unsigned(S), 128, 10 * 128 * sizeof(double), E.stream>>>(D, Lq, N, x, 2, K.ld, momf.p);
     }
     if (N) k_load_q<<<nblocks(N, 128), 128, 0, E.stream>>>(N, D, Lq, x, 2, K.ld, Qc.p);
+    E.mark("lr_feat: S_k sums");  // (TM_PROFILE only)
     if (K.nd == 1) launch_sfac<2>(Kt, D, N, Qc.p, Sre.p, Sim.p, E.stream);
     else launch_sfac<8>(Kt, D, N, Qc.p, Sre.p, Sim.p, E.stream);
+    E.unmark();
     lr_allreduce(E, Sre.p, Kt * nc);  // over a domain decomposition's ranks (#427)
     lr_allreduce(E, Sim.p, Kt * nc);
     if (Kt) k_feat_coeff<<<nblocks(Kt, 64), 64, 0, E.stream>>>(Kt, K, D, Sre.p, Sim.p, A.p, B.p);
@@ -1721,11 +2470,14 @@ struct CLrFeat : COp {
       k_rs_feat<<<unsigned(N), kRsT, 8 * kRsW * kRsT * sizeof(double), E.stream>>>(N, K, D, Lq, x, rs_sc.p);
     if (N) {  // every k-space atom, also of systems without k-vectors (zeros)
       const int f2 = int(F2);
+      E.mark("lr_feat: per-(k, atom) A_k B_k sum");
       if (F2 <= 8) k_feat_ksum<8><<<kg, 128, 0, E.stream>>>(N, f2, D, A.p, B.p, fk);
       else if (F2 <= 16) k_feat_ksum<16><<<kg, 128, 0, E.stream>>>(N, f2, D, A.p, B.p, fk);
       else k_feat_ksum<32><<<kg, 128, 0, E.stream>>>(N, f2, D, A.p, B.p, fk);
       chunk_sum(N, f2, kg, fk, E.stream);
-      k_feat_node<<<nblocks(N, 64), 64, 0, E.stream>>>(N, K, D, Lq, Lo, x, fk, Ez.p, rs_sc.p, E.val(out).data.p);
+      E.unmark();
+      k_feat_node<<<nblocks(N, 64), 64, 0, E.stream>>>(N, K, D, Lq, Lo, x, fk, Ez.p, rs_sc.p, momf.p,
+                                                           E.val(out).data.p);
     }
   }
   void backward(CudaEngineImpl& E) override {
@@ -1751,16 +2503,25 @@ struct CLrFeat : COp {
     const int f2 = int(F2);
     if (N) k_load_g<<<nblocks(N, 128), 128, 0, E.stream>>>(N, K, D, Lo, go, Gc.p);
     if (Kt) {
+      E.mark("lr_feat bwd: gA gB sums (per k, over atoms)");
       if (F2 <= 8) k_feat_gsum<8><<<unsigned(Kt), 64, 2 * 8 * 64 * sizeof(double), E.stream>>>(D, f2, N, Gc.p, gA.p, gB.p);
       else if (F2 <= 16) k_feat_gsum<16><<<unsigned(Kt), 64, 2 * 16 * 64 * sizeof(double), E.stream>>>(D, f2, N, Gc.p, gA.p, gB.p);
       else k_feat_gsum<32><<<unsigned(Kt), 32, 2 * 32 * 32 * sizeof(double), E.stream>>>(D, f2, N, Gc.p, gA.p, gB.p);
+      E.unmark();
       lr_allreduce(E, gA.p, Kt * F2);  // over a domain decomposition's ranks (#427)
       lr_allreduce(E, gB.p, Kt * F2);
+      E.mark("lr_feat bwd: per-k coefficients");
       k_feat_kback<<<nblocks(Kt, 64), 64, 0, E.stream>>>(Kt, K, D, Sre.p, Sim.p, gA.p, gB.p, A.p, B.p, dSr.p, dSi.p, Wk.p);
+      E.unmark();
     }
+    momb.ensure(size_t(std::max<int64_t>(10 * S, 1)));
+    molx.ensure(size_t(std::max<int64_t>(S, 1)));
     if (S) {
       k_feat_sys_bwd<<<unsigned(S), 128, 3 * 128 * sizeof(double), E.stream>>>(D, K, N, Gc.p, Ez.p, sysb.p);
-      k_feat_vterm<<<nblocks(S, 64), 64, 0, E.stream>>>(S, sysb.p, G.dmode.p, vterm.p);
+      if (G.any_mol)
+        k_mol_feat_bwd_sys<<<unsigned(S), 128, 18 * 128 * sizeof(double), E.stream>>>(D, K, N, Gc.p, momf.p, momb.p,
+                                                                                       molx.p);
+      k_feat_vterm<<<nblocks(S, 64), 64, 0, E.stream>>>(S, sysb.p, G.dmode.p, molx.p, vterm.p);
     }
     rs_bwd.ensure(size_t(std::max<int64_t>(N * 11, 1)));
     if (N && any_real(G)) {
@@ -1768,6 +2529,7 @@ struct CLrFeat : COp {
       k_rs_feat_bwd<<<unsigned(N), kRsT, 11 * kRsT * sizeof(double), E.stream>>>(N, K, D, Lq, X.data.p, dsc.p, rs_bwd.p);
     }
     if (N) {
+      E.mark("lr_feat bwd: per-(k, atom) sums");
       const auto ksum = [&](auto f2c, auto ncc) {
         k_feat_ksum_bwd<decltype(f2c)::value, decltype(ncc)::value><<<kg, 128, 0, E.stream>>>(
             N, f2, D, A.p, B.p, dSr.p, dSi.p, Qc.p, Gc.p, kb);
@@ -1780,8 +2542,10 @@ struct CLrFeat : COp {
       else if (F2 <= 16) with_nc(std::integral_constant<int, 16>{});
       else with_nc(std::integral_constant<int, 32>{});
       chunk_sum(N, int(nc + 3), kg, kb, E.stream);
+      E.unmark();
       k_feat_node_bwd<<<nblocks(N, 64), 64, 0, E.stream>>>(N, K, D, Lq, Lo, X.data.p, go, kb, sysb.p, rs_bwd.p,
-                                                           X.needs_grad ? X.grad.p : nullptr, E.g_pos.p, gp_np.p);
+                                                           momf.p, momb.p, X.needs_grad ? X.grad.p : nullptr,
+                                                           E.g_pos.p, gp_np.p);
     }
     if (S)
       k_lr_strain<<<unsigned(S), 128, 9 * 128 * sizeof(double), E.stream>>>(D, Kt ? Wk.p : nullptr, gp_np.p, vterm.p,
@@ -1795,8 +2559,12 @@ struct CLrEnergy : COp {
   int handling = 0;
   Irreps ir_in;
   DBuf<double> Sre, Sim, dSr, dSi, Ez, P, Wk, gamma, vterm, gp_np, rs_phi, rs_g;
-  DBuf<double> Qc;  // charges in columns
-  explicit CLrEnergy(const Params& p) : ir_in(Irreps::from(p.ints("irreps_in"))) { K = read_consts(p, kc, handling); }
+  DBuf<double> Qc;    // charges in columns
+  DBuf<double> mome;  // molecule in a box: the moments [S,5]
+  explicit CLrEnergy(const Params& p) : ir_in(Irreps::from(p.ints("irreps_in"))) {
+    K = read_consts(p, kc, handling);
+    polar::check_lr_irreps("lr_energy", "irreps_in", ir_in, 1, K.ld, 1);
+  }
   void declare(CudaEngineImpl& E) override {
     E.val(out).kind = Kind::NodeScalar;
     E.val(out).cols = 1;
@@ -1808,7 +2576,7 @@ struct CLrEnergy : COp {
   void bwd_reads(std::vector<int>& v) const override { v.push_back(in[0]); }
   size_t workspace_bytes() const override {
     size_t b = 0;
-    for (auto* d : {&Sre, &Sim, &dSr, &dSi, &Ez, &P, &Wk, &gamma, &vterm, &gp_np, &rs_phi, &rs_g, &Qc})
+    for (auto* d : {&Sre, &Sim, &dSr, &dSi, &Ez, &P, &Wk, &gamma, &vterm, &gp_np, &rs_phi, &rs_g, &Qc, &mome})
       b += d->n * 8;
     return b;
   }
@@ -1821,6 +2589,7 @@ struct CLrEnergy : COp {
     const int64_t Kt = G.K, nd = K.nd;
     for (auto* d : {&Sre, &Sim, &dSr, &dSi}) d->ensure(size_t(std::max<int64_t>(Kt * nd, 1)));
     Ez.ensure(size_t(std::max<int64_t>(S, 1)));
+    mome.ensure(size_t(std::max<int64_t>(5 * S, 1)));
     P.ensure(size_t(std::max<int64_t>(N * nd, 1)));
     Qc.ensure(size_t(std::max<int64_t>(N * nd, 1)));
     const dim3 kg = kgrid(N, G);
@@ -1830,6 +2599,8 @@ struct CLrEnergy : COp {
     if (S) {
       k_bary<<<unsigned(S), 128, 3 * 128 * sizeof(double), E.stream>>>(D, G.bary.p);
       k_slab_ez<<<unsigned(S), 128, 2 * 128 * sizeof(double), E.stream>>>(D, Lq, N, x, 1, K.ld, K.C, Ez.p);
+      if (G.any_mol)
+        k_mol_moments<<<unsigned(S), 128, 10 * 128 * sizeof(double), E.stream>>>(D, Lq, N, x, 1, K.ld, mome.p);
     }
     if (N) k_load_q<<<nblocks(N, 128), 128, 0, E.stream>>>(N, D, Lq, x, 1, K.ld, Qc.p);
     if (nd == 1) launch_sfac<1>(Kt, D, N, Qc.p, Sre.p, Sim.p, E.stream);
@@ -1841,10 +2612,13 @@ struct CLrEnergy : COp {
     if (N && any_real(G))
       k_rs_en_phi<<<unsigned(N), kRsT, 4 * kRsT * sizeof(double), E.stream>>>(N, K, D, Lq, x, rs_phi.p);
     if (N) {
+      E.mark("lr_energy: per-(k, atom) sum");
       if (nd == 1) k_en_ksum<1><<<kg, 128, 0, E.stream>>>(N, D, dSr.p, dSi.p, pk);
       else k_en_ksum<4><<<kg, 128, 0, E.stream>>>(N, D, dSr.p, dSi.p, pk);
       chunk_sum(N, int(nd), kg, pk, E.stream);
-      k_en_node<<<nblocks(N, 64), 64, 0, E.stream>>>(N, K, D, Lq, x, pk, Ez.p, rs_phi.p, P.p, E.val(out).data.p);
+      E.unmark();
+      k_en_node<<<nblocks(N, 64), 64, 0, E.stream>>>(N, K, D, Lq, x, pk, Ez.p, rs_phi.p, mome.p, P.p,
+                                                       E.val(out).data.p);
     }
   }
   void backward(CudaEngineImpl& E) override {
@@ -1863,22 +2637,166 @@ struct CLrEnergy : COp {
     const int nch = int(kg.y);
     G.part.ensure(size_t(std::max<int64_t>(nch * 3 * N, 1)));
     double* gk = G.part.p;
-    if (S) k_en_sys_bwd<<<nblocks(S, 64), 64, 0, E.stream>>>(S, D, go, Ez.p, K.C, gamma.p, vterm.p);
+    if (S) k_en_sys_bwd<<<nblocks(S, 64), 64, 0, E.stream>>>(S, D, go, Ez.p, mome.p, K.C, gamma.p, vterm.p);
     rs_g.ensure(size_t(std::max<int64_t>(N * 3, 1)));
     if (N && any_real(G))
       k_rs_en_force<<<unsigned(N), kRsT, 3 * kRsT * sizeof(double), E.stream>>>(N, K, D, Lq, X.data.p, rs_g.p);
     if (N) {
+      E.mark("lr_energy bwd: per-(k, atom) phase forces");
       if (K.nd == 1) k_en_ksum_bwd<1><<<kg, 128, 0, E.stream>>>(N, D, dSr.p, dSi.p, Qc.p, gk);
       else k_en_ksum_bwd<4><<<kg, 128, 0, E.stream>>>(N, D, dSr.p, dSi.p, Qc.p, gk);
       chunk_sum(N, 3, kg, gk, E.stream);
+      E.unmark();
       k_en_node_bwd<<<nblocks(N, 64), 64, 0, E.stream>>>(N, K, D, Lq, X.data.p, go, P.p, gk, Ez.p, rs_g.p,
-                                                         gamma.p, X.needs_grad ? X.grad.p : nullptr, E.g_pos.p,
-                                                         gp_np.p);
+                                                         gamma.p, mome.p, X.needs_grad ? X.grad.p : nullptr,
+                                                         E.g_pos.p, gp_np.p);
     }
     if (Kt) k_en_kstrain<<<nblocks(Kt, 64), 64, 0, E.stream>>>(Kt, K, D, Sre.p, Sim.p, gamma.p, Wk.p);
     if (S)
       k_lr_strain<<<unsigned(S), 128, 9 * 128 * sizeof(double), E.stream>>>(D, Kt ? Wk.p : nullptr, gp_np.p, vterm.p,
                                                                              lr_once(E), E.g_strain.p);
+  }
+};
+
+// MACELES latent Ewald summation (#544): the CPU op's formulation (cpu/polar.cpp LesOp) on the polar ops' geometry,
+// power tables, structure factors and per-atom k-space sums, with handling polar::H_LES (fully periodic: k-space,
+// fully open: the erf pair sum, else refused when the geometry is built, before any capture)
+// Opt-in particle-mesh path (TM_LES_MESH, read when the op is built): the periodic systems it selects have no
+// k-vectors; their potentials, k-space forces and strain derivatives come from their meshes (LesMeshC), written over
+// the per-atom k-space sums' (zero) results for their atoms.
+struct CLrLes : COp {
+  LesK K{};
+  double kc = 0;
+  DBuf<double> Sre, Sim, dSr, dSi, P, Wk, gamma, gp_np, rs_phi, rs_g, Qc;
+  lesmesh::Options mopt = lesmesh::Options::from_env();
+  // the kernel constants of mesh system m of the call
+  MeshK mesh_consts(const CudaEngineImpl& E, const LrGeomC& G, const LesMeshC& m) const {
+    MeshK M{};
+    M.K0 = m.K[0];
+    M.K1 = m.K[1];
+    M.K2 = m.K[2];
+    M.H = m.K[2] / 2 + 1;
+    M.p = m.order;
+    M.q0 = G.sys_ptr[size_t(m.s)];
+    M.n = G.sys_ptr[size_t(m.s + 1)] - M.q0;
+    for (int c = 0; c < 9; ++c) {
+      M.rc[c] = m.rc[c];
+      M.inv[c] = m.rc[c] / (2 * polar::kPi);
+    }
+    M.vol = m.vol;
+    M.sigma = K.sigma;
+    M.C = K.C;
+    M.k2max = kc * kc * (1.0 + polar::kLesSphereTol);
+    return M;
+  }
+  explicit CLrLes(const Params& p) {
+    const double sigma = p.f("sigma"), dl = p.f("dl"), C = p.f("coulomb");
+    if (!(std::isfinite(sigma) && sigma > 0 && std::isfinite(dl) && dl > 0 && std::isfinite(C)))
+      throw std::runtime_error("lr_les: sigma and dl must be finite and positive, the Coulomb constant finite");
+    K.sigma = sigma;
+    K.C = C;
+    K.cs = C / (std::sqrt(2 * polar::kPi) * sigma);
+    K.ra = 1.0 / (std::sqrt(2.0) * sigma);
+    kc = 2 * polar::kPi / dl;
+  }
+  void declare(CudaEngineImpl& E) override {
+    if (E.val(in[0]).width() != 1)
+      throw std::runtime_error("lr_les: the latent charges must be one scalar per atom (1x0e), got width " +
+                               std::to_string(E.val(in[0]).width()));
+    E.val(out).kind = Kind::NodeScalar;
+    E.val(out).cols = 1;
+    E.val(out).needs_grad = true;
+    E.val(in[0]).needs_grad = true;  // backward runs also for charges independent of the positions (as on the CPU)
+    E.lr = true;
+    E.lr_kc = kc;
+    E.lr_handling = polar::H_LES;
+    if (!E.lr_geom) E.lr_geom = std::make_shared<LrGeomC>();
+    static_cast<LrGeomC*>(E.lr_geom.get())->mesh_opt = mopt;
+  }
+  void bwd_reads(std::vector<int>& v) const override { v.push_back(in[0]); }
+  size_t workspace_bytes() const override {
+    size_t b = 0;
+    for (auto* d : {&Sre, &Sim, &dSr, &dSi, &P, &Wk, &gamma, &gp_np, &rs_phi, &rs_g, &Qc}) b += d->n * 8;
+    return b;
+  }
+  void forward(CudaEngineImpl& E) override {
+    const int64_t N = E.gv.N;
+    LrGeomC& G = geometry(E, kc, polar::H_LES);
+    const SysDev D = sysdev(E, G);
+    const BLay Lq = layout(E.val(in[0]).ir, 1);
+    const int64_t Kt = G.K;
+    for (auto* d : {&Sre, &Sim, &dSr, &dSi}) d->ensure(size_t(std::max<int64_t>(Kt, 1)));
+    for (auto* d : {&P, &Qc, &rs_phi}) d->ensure(size_t(std::max<int64_t>(N, 1)));
+    const dim3 kg = kgrid(N, G);
+    G.part.ensure(size_t(std::max<int64_t>(int64_t(kg.y) * N, 1)));
+    double* pk = G.part.p;
+    if (N) k_load_q<<<nblocks(N, 128), 128, 0, E.stream>>>(N, D, Lq, E.val(in[0]).data.p, 1, 0, Qc.p);
+    launch_sfac<1>(Kt, D, N, Qc.p, Sre.p, Sim.p, E.stream);
+    lr_allreduce(E, Sre.p, Kt);
+    lr_allreduce(E, Sim.p, Kt);
+    if (Kt) k_les_coeff<<<nblocks(Kt, 64), 64, 0, E.stream>>>(Kt, K, D, Sre.p, Sim.p, dSr.p, dSi.p);
+    if (N && any_real(G)) k_les_rs_phi<<<unsigned(N), kRsT, kRsT * sizeof(double), E.stream>>>(N, K, D, Qc.p, rs_phi.p);
+    if (N) {
+      E.mark("lr_les: per-(k, atom) sum");
+      k_en_ksum<1><<<kg, 128, 0, E.stream>>>(N, D, dSr.p, dSi.p, pk);
+      chunk_sum(N, 1, kg, pk, E.stream);
+      E.unmark();
+      for (auto& m : G.mesh) {  // the mesh systems' potentials (their k-space sums above are empty)
+        const MeshK M = mesh_consts(E, G, m);
+        if (M.n == 0) continue;
+        E.mark("lr_les: particle mesh");
+        const int64_t Mh = int64_t(M.K0) * M.K1 * M.H;
+        CK(cudaMemsetAsync(m.grid.p, 0, sizeof(double) * size_t(M.K0) * M.K1 * M.K2, E.stream));
+        k_mesh_spread<<<dim3(nblocks(M.n, 128), unsigned(M.p)), 128, 0, E.stream>>>(M, D, Qc.p, m.grid.p);
+        cufft_check(cufftSetStream(m.r2c->h, E.stream), "set stream");
+        cufft_check(cufftExecD2Z(m.r2c->h, m.grid.p, reinterpret_cast<cufftDoubleComplex*>(m.spec.p)), "D2Z");
+        const unsigned nb = nblocks(Mh, kMeshT);
+        k_mesh_kspace<<<nb, kMeshT, 7 * kMeshT * sizeof(double), E.stream>>>(M, m.bmod.p, m.spec.p, m.part.p);
+        k_mesh_reduce<<<1, 32, 0, E.stream>>>(int64_t(nb), m.part.p, m.s, G.mesh_w.p);
+        cufft_check(cufftSetStream(m.c2r->h, E.stream), "set stream");
+        cufft_check(cufftExecZ2D(m.c2r->h, reinterpret_cast<cufftDoubleComplex*>(m.spec.p), m.grid.p), "Z2D");
+        k_mesh_phi<<<nblocks(M.n, 128), 128, 0, E.stream>>>(M, D, m.grid.p, pk);
+        E.unmark();
+      }
+      k_les_node<<<nblocks(N, 64), 64, 0, E.stream>>>(N, K, D, Qc.p, pk, rs_phi.p, P.p, E.val(out).data.p);
+    }
+  }
+  void backward(CudaEngineImpl& E) override {
+    const int64_t N = E.gv.N, S = E.g.S;
+    LrGeomC& G = geometry(E, kc, polar::H_LES);
+    const SysDev D = sysdev(E, G);
+    DValue& X = E.val(in[0]);
+    const BLay Lq = layout(X.ir, 1);
+    const int64_t Kt = G.K;
+    Wk.ensure(size_t(std::max<int64_t>(9 * Kt, 1)));
+    gamma.ensure(size_t(std::max<int64_t>(S, 1)));
+    gp_np.ensure(size_t(std::max<int64_t>(3 * N, 1)));
+    rs_g.ensure(size_t(std::max<int64_t>(3 * N, 1)));
+    const dim3 kg = kgrid(N, G);
+    G.part.ensure(size_t(std::max<int64_t>(int64_t(kg.y) * 3 * N, 1)));
+    double* gk = G.part.p;
+    if (S) k_les_gamma<<<nblocks(S, 64), 64, 0, E.stream>>>(S, D, E.val(out).grad.p, gamma.p);
+    if (N && any_real(G))
+      k_les_rs_force<<<unsigned(N), kRsT, 3 * kRsT * sizeof(double), E.stream>>>(N, K, D, Qc.p, rs_g.p);
+    if (N) {
+      E.mark("lr_les bwd: per-(k, atom) phase forces");
+      k_en_ksum_bwd<1><<<kg, 128, 0, E.stream>>>(N, D, dSr.p, dSi.p, Qc.p, gk);
+      chunk_sum(N, 3, kg, gk, E.stream);
+      E.unmark();
+      for (auto& m : G.mesh) {  // the mesh systems' k-space forces at fixed charges (the mesh potential of forward)
+        const MeshK M = mesh_consts(E, G, m);
+        if (M.n) k_mesh_grad<<<nblocks(M.n, 128), 128, 0, E.stream>>>(M, D, N, Qc.p, m.grid.p, gk);
+      }
+      k_les_node_bwd<<<nblocks(N, 64), 64, 0, E.stream>>>(N, K, D, Lq, Qc.p, P.p, gk, rs_g.p, gamma.p,
+                                                          X.needs_grad ? X.grad.p : nullptr, E.g_pos.p, gp_np.p);
+    }
+    if (Kt) k_les_kstrain<<<nblocks(Kt, 64), 64, 0, E.stream>>>(Kt, K, D, Sre.p, Sim.p, gamma.p, Wk.p);
+    if (S)
+      k_lr_strain<<<unsigned(S), 128, 9 * 128 * sizeof(double), E.stream>>>(D, Kt ? Wk.p : nullptr, gp_np.p, nullptr,
+                                                                             lr_once(E), E.g_strain.p);
+    for (auto& m : G.mesh)
+      if (G.sys_ptr[size_t(m.s + 1)] > G.sys_ptr[size_t(m.s)])
+        k_mesh_strain<<<1, 32, 0, E.stream>>>(m.s, gamma.p, G.mesh_w.p, E.g_strain.p);
   }
 };
 
@@ -1888,15 +2806,23 @@ std::unique_ptr<COp> make_cuda_polar_op(const std::string& kind, const Params& p
   if (kind == "fukui") return std::make_unique<CFukui>(p);
   if (kind == "dot_uvu") return std::make_unique<CUvu>(p, true);
   if (kind == "scale_uvu") return std::make_unique<CUvu>(p, false);
+  if (kind == "field_tp") return std::make_unique<CFieldTp>(p);
   if (kind == "node_mlp") return std::make_unique<CNodeMlp>(p);
   if (kind == "lr_feat") return std::make_unique<CLrFeat>(p);
   if (kind == "lr_energy") return std::make_unique<CLrEnergy>(p);
+  if (kind == "lr_les") return std::make_unique<CLrLes>(p);
   return nullptr;
 }
 
 // before a call's pipeline (direct or captured): the host part of the long-range geometry (#427)
-void lr_prepare(CudaEngineImpl& E) {
-  if (E.lr) geometry_host(E, E.lr_kc, E.lr_handling);
+// (pos: the call's positions in input order, on the device, for mace-torch's box around an open system, #511)
+void lr_prepare(CudaEngineImpl& E, const double* pos) {
+  if (E.lr) geometry_host(E, E.lr_kc, E.lr_handling, pos);
+}
+// some system of the call runs in mace-torch's box (its k-vectors follow the positions): no CUDA graph, whose
+// captured k-vector count and phase tables would be stale on replay
+bool lr_boxed(const CudaEngineImpl& E) {
+  return E.lr_geom && static_cast<const LrGeomC*>(E.lr_geom.get())->any_box;
 }
 
 // positions in internal order (forward) and the zeroed position / strain gradients (backward)

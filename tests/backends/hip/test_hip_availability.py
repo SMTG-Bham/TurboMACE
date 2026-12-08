@@ -26,6 +26,8 @@ def test_loader_reports_missing_extension(monkeypatch, loader):
         calls.append(name)
         raise error
 
+    monkeypatch.setattr(loader, "sys", SimpleNamespace(modules={}))
+    monkeypatch.setattr(loader, "find_spec", lambda name: object() if name == "torch" else None)
     monkeypatch.setattr(loader, "import_module", missing)
     with pytest.raises(RuntimeError, match="HIP extension is not installed") as caught:
         loader.load_backend()
@@ -61,10 +63,14 @@ def test_loader_rejects_inconsistent_inference_metadata(monkeypatch, loader):
         loader.load_backend()
 
 
-def test_loader_returns_the_native_backend(monkeypatch, loader):
+def test_loader_returns_the_native_backend_and_imports_available_torch_first(monkeypatch, loader):
     extension = SimpleNamespace(has_inference=True, HipEngine=object, HipEngineF32=object)
-    monkeypatch.setattr(loader, "import_module", lambda name: extension)
+    calls = []
+    monkeypatch.setattr(loader, "sys", SimpleNamespace(modules={}))
+    monkeypatch.setattr(loader, "find_spec", lambda name: object())
+    monkeypatch.setattr(loader, "import_module", lambda name: calls.append(name) or extension)
     assert loader.load_backend() is extension
+    assert calls == ["torch", "turbomace._hip"]
 
 
 @pytest.fixture
@@ -91,6 +97,12 @@ def test_explicit_hip_request_reports_absent_extension(monkeypatch, frontend):
     def missing(name):
         raise ModuleNotFoundError(name=name)
 
+    def wrong_runtime():
+        pytest.fail("the missing-extension path tried to initialize a ROCm device")
+
+    torch = SimpleNamespace(version=SimpleNamespace(hip="6.3"), cuda=SimpleNamespace(init=wrong_runtime))
+    monkeypatch.setattr(backend, "sys", SimpleNamespace(modules={"torch": torch}))
+    monkeypatch.setattr(backend, "find_spec", lambda name: None)
     monkeypatch.setattr(backend, "import_module", missing)
     with pytest.raises(RuntimeError, match="HIP extension is not installed"):
         model.load(program, device="hip")

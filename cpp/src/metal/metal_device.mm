@@ -58,6 +58,7 @@ void MetalEngine::compute_device(int64_t N, int64_t Ne, int64_t S, MetalBufferRe
                                  MetalBufferRef node_energy) {
   auto& E = *impl;
   MGraph& g = E.g;
+  if (E.halo.on) fail("compute_device does not run with a halo (set_halo): use compute");
   @autoreleasepool {
     static const bool prof = env_flag("TM_PROFILE");
     auto buf = [&](MetalBufferRef r, const char* what, size_t bytes, bool required) -> id<MTLBuffer> {
@@ -87,12 +88,25 @@ void MetalEngine::compute_device(int64_t N, int64_t Ne, int64_t S, MetalBufferRe
     id<MTLBuffer> bfo = need_forces ? buf(forces, "forces", size_t(N) * 12, true) : nil;
     id<MTLBuffer> bvi = need_virial ? buf(virial, "virial", size_t(S) * 36, true) : nil;
     id<MTLBuffer> bne = buf(node_energy, "node_energy", size_t(N) * 4, false);
+    id<MTLBuffer> bav = buf(E.atom_vir_dev, "per-atom virial", size_t(N) * 36, false);
+    if (bav && !(need_forces || need_virial)) bav = nil;  // written by calls with forces or the virial only
 
-    if (E.polar || E.sh_yzx) {  // polar models: float64 host geometry, forces and virial (metal_polar.mm)
+    if (E.polar || E.sh_yzx) {
+      if (bav && polar_long_range(E))
+        fail("per-atom virials are not available for polar models: the long-range strain terms belong to no atom");  // polar models: float64 host geometry, forces and virial (metal_polar.mm)
       const float* fp = reinterpret_cast<const float*>(hostp(bpos, positions));
       const float* fs = reinterpret_cast<const float*>(hostp(bsh, shifts));
       std::vector<double> pos(fp, fp + 3 * N), sh(fs ? fs : fp, fs ? fs + 3 * Ne : fp), en(static_cast<size_t>(S)),
-          fo(need_forces ? size_t(3 * N) : 0), vi(need_virial ? size_t(9 * S) : 0), ne(bne ? size_t(N) : 0);
+          fo(need_forces ? size_t(3 * N) : 0), vi(need_virial ? size_t(9 * S) : 0), ne(bne ? size_t(N) : 0),
+          av(bav ? size_t(9 * N) : 0);
+      // per-atom virials of a model whose host ops read no positions (MACEField, #641): the host compute() forms
+      // them in float64 (set_atom_virial_output), here into av for the device buffer
+      struct AtomVir {
+        double*& slot;
+        double* kept;
+        AtomVir(double*& s, double* v) : slot(s), kept(s) { if (v) slot = v; }
+        ~AtomVir() { slot = kept; }
+      } atom_vir(E.atom_vir, bav ? av.data() : nullptr);
       compute(N, Ne, S, pos.data(), reinterpret_cast<const int32_t*>(hostp(bsp, species)),
               reinterpret_cast<const int32_t*>(hostp(bsy, system)), reinterpret_cast<const int32_t*>(hostp(bsn, sender)),
               reinterpret_cast<const int32_t*>(hostp(brc, receiver)), owned ? nullptr : sh.data(), nl_version,
@@ -108,6 +122,7 @@ void MetalEngine::compute_device(int64_t N, int64_t Ne, int64_t S, MetalBufferRe
       put(bfo, forces, fo);
       put(bvi, virial, vi);
       put(bne, node_energy, ne);
+      put(bav, E.atom_vir_dev, av);
       return;
     }
 
@@ -148,7 +163,7 @@ void MetalEngine::compute_device(int64_t N, int64_t Ne, int64_t S, MetalBufferRe
         R.loc_t.ensure(size_t(Ne));
         R.loc_ih.ensure(size_t(Ne));
         E.run_1d(E.pso("k_locate", E.dlib), Ne, L(Ne), R.sploc, R.pair_table, g.sender, g.receiver, g.species, rv,
-                 R.loc_idx, R.loc_t, R.loc_ih);
+                 R.loc_idx, R.loc_t, R.loc_ih, R.pseg);
       }
 
     std::vector<std::pair<std::string, double>> times;
@@ -168,9 +183,13 @@ void MetalEngine::compute_device(int64_t N, int64_t Ne, int64_t S, MetalBufferRe
       if (need_virial)
         E.run_groups(E.pso("k_sys_virial", E.dlib), S, 256, 0, g.sys_edge_ptr, g.sys_edges, E.dvec, E.dgvec,
                      sl(bvi, virial));
+      if (bav)  // per-atom virials (#513), float32 on the GPU
+        E.run_1d(E.pso("k_atom_virial", E.dlib), N, L(N), g.row_ptr, g.send_ptr, g.send_edges, g.node_perm32,
+                 E.dvec, E.dgvec, sl(bav, E.atom_vir_dev));
     } else {  // energy independent of positions
       if (need_forces) E.run_1d(E.pso("k_zero"), 3 * N, sl(bfo, forces), L(3 * N));
       if (need_virial) E.run_1d(E.pso("k_zero"), 9 * S, sl(bvi, virial), L(9 * S));
+      if (bav) E.run_1d(E.pso("k_zero"), 9 * N, sl(bav, E.atom_vir_dev), L(9 * N));
     }
     const auto t_gpu0 = std::chrono::steady_clock::now();
     E.flush();

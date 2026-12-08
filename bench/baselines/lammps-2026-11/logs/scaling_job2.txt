@@ -1,9 +1,0 @@
-013132b LAMMPS: ghbuf keyword for the per-edge dE/dH rows #121
-bear-pg0102u04a bear-pg0102u31a 
-NVIDIA A100-SXM4-80GB
-w2 ranks 2   975560 atoms | Loop time of 51.9515 on 2 procs for 50 steps with 975560 atoms
-   first:         10   199.34943     -7781561.7      0             -7756423.6      53560.246    
-   last:          60   140.32426     -7774134        0             -7756439        57867.232    
-w2d ranks 2   975560 atoms | Loop time of 51.9839 on 2 procs for 50 steps with 975560 atoms
-   first:         10   199.34943     -7781561.7      0             -7756423.6      53560.246    
-   last:          60   140.32426     -7774134        0             -7756439        57867.232    

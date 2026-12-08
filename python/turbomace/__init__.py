@@ -21,11 +21,14 @@ TurboMACEWarning
     Warning category for slower fallbacks and unmet spline-accuracy targets.
 next_graph_version
     Process-wide source of neighbour-graph versions, for code that builds graphs itself and reuses them.
+set_cuda_allocator
+    Allocate the CUDA engines' device buffers with ``cudaMalloc`` (default) or PyTorch's caching allocator.
 """
 
 import atexit as _atexit
 import sys as _sys
 
+from ._cuda_alloc import set_cuda_allocator
 from ._graph_version import next_graph_version
 from ._warn import TurboMACEWarning
 from .dispersion import Dispersion
@@ -45,7 +48,8 @@ def _drain_nvrtc():
 _atexit.register(_drain_nvrtc)
 
 __all__ = ["Dispersion", "Graph", "MultiGPU", "Program", "TurboMACE", "TurboMACEWarning", "load", "next_graph_version",
-           "SumModel", "Electrostatics", "Vibrations", "VibrationResult", "VibrationStats", "Phonons", "PhononResult", "PhononStats"]
+           "set_cuda_allocator",
+           "SumModel", "Committee", "Electrostatics", "FourierD3", "Vibrations", "VibrationResult", "VibrationStats", "Phonons", "PhononResult", "PhononStats"]
 __version__ = "0.1.0"
 
 
@@ -54,9 +58,15 @@ def __getattr__(name):
     if name == "Electrostatics":
         from .electrostatics import Electrostatics
         return Electrostatics
+    if name == "FourierD3":
+        from .fourier_d3 import FourierD3
+        return FourierD3
     if name == "SumModel":
         from .composition import SumModel
         return SumModel
+    if name == "Committee":
+        from .committee import Committee
+        return Committee
     if name in ("Vibrations", "VibrationResult", "VibrationStats"):
         from . import vibrations
         return getattr(vibrations, name)

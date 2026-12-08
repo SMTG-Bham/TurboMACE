@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from bench.plan import common, drv, kernels
+from bench.plan import common
 
 
 def test_ase_runner_keeps_measurement_outputs_separate_from_fidelity():
@@ -53,10 +53,6 @@ def test_cuda_sampling_preserves_each_warmup_and_sample_policy(monkeypatch):
     assert common.time_cuda(call) == [2.0, 2.0]
     assert events[:6] == ["call", "call", "call", "device-sync", "call", "device-sync"]
     assert events[6:] == ["record", "call", "record", "event-sync"] * 2
-    events.clear()
-    assert drv.cuda_ms(call, n=2) == 2.0
-    assert events[:4] == ["call", "call", "call", "device-sync"]
-    assert events[4:] == ["record", "call", "record", "event-sync"] * 2
 
 
 def test_worker_captures_exit_status_and_environment():
@@ -75,18 +71,16 @@ def test_worker_timeout_drains_descendants():
     assert time.monotonic() - start < 3
 
 
-def test_drivers_preserve_last_record_versus_all_records(monkeypatch):
+def test_driver_keeps_the_last_record(monkeypatch):
     rows = [{"status": "ok", "kernel": "first"}, {"status": "ok", "kernel": "second"}]
     output = "noise\n" + "\n".join("RESULT " + json.dumps(row) for row in rows)
     monkeypatch.setattr(common, "run_worker_process", lambda *args: (0, output, ""))
     assert common.run_case({"package": "tm"}) == rows[-1]
-    seen = []
-    monkeypatch.setattr(kernels, "run_worker_process", lambda *args: seen.append(args[2]) or (0, output, ""))
-    assert kernels.run_case({"package": "tm", "env": {"TM_GRAPH": "1"}}, 5) == rows
-    assert seen[0]["TM_PROFILE"] == "1" and seen[0]["TM_GRAPH"] == "1"
 
 
-def test_cluster_fetch_skips_existing_and_keeps_failure_nonfatal(tmp_path):
+def test_cluster_fetch_skips_existing_and_fails_without_a_partial_file(tmp_path):
+    """A checkpoint that exists is not fetched again. A failed fetch fails the call (the cluster jobs stop at it, #496:
+    tests/bench/test_cluster_comparison_jobs.py) and publishes no file."""
     helper = Path(__file__).resolve().parents[2] / "scripts/cluster/fetch_model.sh"
     existing = tmp_path / "existing.model"
     existing.touch()
@@ -96,4 +90,5 @@ def test_cluster_fetch_skips_existing_and_keeps_failure_nonfatal(tmp_path):
     assert result.returncode == 0 and result.stdout == result.stderr == ""
     result = subprocess.run(["bash", "-c", script, "bash", str(helper), str(tmp_path / "missing.model")],
                             capture_output=True, text=True)
-    assert result.returncode == 0 and result.stdout == "could not fetch medium\n" and result.stderr == "called\n"
+    assert result.returncode != 0 and result.stdout == "" and result.stderr == "called\n"
+    assert not (tmp_path / "missing.model").exists()

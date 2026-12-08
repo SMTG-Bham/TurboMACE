@@ -1,8 +1,0 @@
-round 0 done
-round 1 done
-round 2 done
-case                                  base           new
-aff/16                               0.000         0.000
-cuda/fp32/64/torch                   1.643         1.244
-cuda/fp32/64/ase                     2.606         2.179
-{"aff/16": {"base": [0.0, 0.0, 0.0], "new": [0.0, 0.0, 0.0]}, "cuda/fp32/64/torch": {"base": [1.6539, 1.6426, 1.6415], "new": [1.2402, 1.2438, 1.247]}, "cuda/fp32/64/ase": {"base": [2.6058, 2.6107, 2.6004], "new": [2.1789, 2.1749, 2.1925]}}

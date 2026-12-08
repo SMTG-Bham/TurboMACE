@@ -44,8 +44,31 @@ cudaError_t cudaFree(void* ptr) {
   return cudaSuccess;
 }
 
+size_t syncs = 0;
+cudaError_t cudaDeviceSynchronize() {
+  ++syncs;
+  return cudaSuccess;
+}
+
+// An external allocator (device_allocator(), e.g. PyTorch's caching allocator, #501): its own pool
+std::unordered_map<void*, size_t> ext_blocks;
+size_t ext_allocs = 0, ext_frees = 0;
+bool ext_fail = false;
+void* ext_alloc(size_t bytes) {
+  ++ext_allocs;
+  if (ext_fail) return nullptr;
+  void* p = std::malloc(bytes);
+  ext_blocks.emplace(p, bytes);
+  return p;
+}
+void ext_free(void* p) {
+  ++ext_frees;
+  assert(ext_blocks.erase(p) == 1);
+  std::free(p);
+}
+
 cudaError_t cudaMemcpy(void* dst, const void* src, size_t bytes, cudaMemcpyKind) {
-  assert(allocations.at(dst) >= bytes);
+  assert((allocations.count(dst) ? allocations.at(dst) : ext_blocks.at(dst)) >= bytes);
   std::memcpy(dst, src, bytes);
   return cudaSuccess;
 }
@@ -139,4 +162,63 @@ int main() {
   // The arena uses exact growth and must reject byte-count overflow before releasing live storage.
   check_overflow_preserves_buffer<int>(maximum / sizeof(int) + 1, true);
   assert(allocations.empty());
+  // Error classes (#490): an allocation failure is OutOfMemory, a sticky error (the context is lost) ContextLost,
+  // anything else a plain RuntimeError; each clears the runtime's last error.
+  using turbomace::cuda_detail::ContextLost;
+  using turbomace::cuda_detail::OutOfMemory;
+  using turbomace::cuda_detail::RuntimeError;
+  assert(turbomace::cuda_detail::is_sticky(cudaErrorIllegalAddress));
+  assert(turbomace::cuda_detail::is_sticky(cudaErrorLaunchFailure));
+  assert(!turbomace::cuda_detail::is_sticky(cudaErrorInvalidValue));
+  assert(!turbomace::cuda_detail::is_sticky(cudaErrorMemoryAllocation));
+  assert(!turbomace::cuda_detail::is_sticky(cudaSuccess));
+  auto thrown = [](cudaError_t code) -> int {  // 0 RuntimeError, 1 OutOfMemory, 2 ContextLost
+    last_error = code;
+    try {
+      turbomace::cuda_detail::throw_cuda_error(code, "injected");
+    } catch (const OutOfMemory&) {
+      return 1;
+    } catch (const ContextLost&) {
+      return 2;
+    } catch (const RuntimeError&) {
+      return 0;
+    }
+    return -1;
+  };
+  assert(thrown(cudaErrorMemoryAllocation) == 1 && last_error == cudaSuccess);
+  assert(thrown(cudaErrorIllegalAddress) == 2 && last_error == cudaSuccess);
+  assert(thrown(cudaErrorLaunchFailure) == 2);
+  assert(thrown(cudaErrorInvalidValue) == 0 && last_error == cudaSuccess);
+
+  // The external allocator: blocks come from it while it is set, each block goes back to the allocator it came
+  // from (also after the allocator changes), the device is synchronized before a block is given back, and a failed
+  // allocation is an out-of-memory error that leaves the buffer empty.
+  using turbomace::cuda_detail::device_allocator;
+  {
+    DeviceBuffer<int> own, ext;
+    own.ensure(8);  // cudaMalloc
+    device_allocator() = {ext_alloc, ext_free};
+    ext.upload(std::vector<int>{1, 2, 3});
+    assert(ext_allocs == 1 && ext_blocks.count(ext.p) && allocations.size() == 1 && ext.p[2] == 3);
+    const size_t s0 = syncs;
+    ext.ensure_exact(ext.n + 100);  // grows through the external allocator
+    assert(ext_allocs == 2 && ext_frees == 1 && syncs == s0 + 1 && ext_blocks.size() == 1);
+    own.ensure(64);  // the cudaMalloc block goes back to cudaFree, the new one comes from the allocator
+    assert(allocations.empty() && ext_blocks.size() == 2 && ext_allocs == 3);
+    ext_fail = true;
+    bool oom = false;
+    try {
+      ext.ensure(100000);
+    } catch (const turbomace::cuda_detail::OutOfMemory&) {
+      oom = true;
+    }
+    ext_fail = false;
+    assert(oom && ext.p == nullptr && ext.n == 0 && ext_blocks.size() == 1);
+    ext.ensure(4);
+    device_allocator() = {};  // unset: new blocks from cudaMalloc, the held ones still go back to the allocator
+    DeviceBuffer<int> moved(std::move(ext));
+    moved.ensure(moved.n + 1000);
+    assert(allocations.size() == 1 && ext_blocks.size() == 1);  // (own's block is still external)
+  }
+  assert(allocations.empty() && ext_blocks.empty() && ext_allocs == ext_frees + 1);  // (+1: the failed allocation)
 }

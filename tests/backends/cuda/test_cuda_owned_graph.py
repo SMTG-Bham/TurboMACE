@@ -221,6 +221,53 @@ def test_device_graph_build_is_bit_identical_to_host_build(tmp_path):
         assert np.array_equal(scratch[k], host[k]), k
 
 
+TINY_SCRIPT = r'''
+import sys
+import numpy as np
+import torch
+from support.helpers import make_model
+from turbomace import load
+from turbomace._graph_version import next_graph_version
+from turbomace.export.mace_export import export_model
+from turbomace.neighbors import batched_neighbor_list, image_shifts
+
+out = {}
+dev = torch.device("cuda")
+rng = np.random.default_rng(3)
+for precision in ("fp64", "fp32"):
+    tm = load(export_model(make_model()), device="cuda", precision=precision)
+    for N, L in ((2, 3.0), (3, 3.2), (6, 4.0)):
+        pos = torch.as_tensor(rng.uniform(0, L, size=(N, 3)), device=dev).contiguous()
+        cell = torch.as_tensor(np.eye(3) * L, device=dev)[None].contiguous()
+        pbc = torch.ones(1, 3, dtype=torch.bool, device=dev)
+        system = torch.zeros(N, dtype=torch.int64, device=dev)
+        species = torch.zeros(N, dtype=torch.int32, device=dev)
+        snd, rcv, esys, sh = batched_neighbor_list(pos, cell, pbc, tm.r_max, system, 1, compact=True)
+        assert snd.numel() < 256
+        for rep in range(2):
+            r = tm.compute_torch(pos, species, system.to(torch.int32), snd, rcv, image_shifts(sh, cell, esys), 1,
+                                 next_graph_version())
+            for k in ("energy", "forces", "dE_dstrain"):
+                out[f"{precision}/{N}/{rep}/{k}"] = r[k].cpu().numpy()
+np.savez(sys.argv[1], **out)
+'''
+
+
+def test_graphs_under_256_edges_are_built_on_the_device_with_the_same_bits(tmp_path):
+    """#507: the default (device build from 1 edge) against the host build, for graphs of fewer than 256 edges."""
+    from support.process_helpers import ROOT, python_env, run_python
+
+    _need_cuda()
+    res = {}
+    for tag, over in (("default", {}), ("host", {"TM_DEVICE_GRAPH_EDGES": str(1 << 40)})):
+        path = tmp_path / f"{tag}.npz"
+        run_python(TINY_SCRIPT, path, cwd=ROOT, env=python_env(over), timeout=900)
+        res[tag] = dict(np.load(path))
+    assert res["default"].keys() == res["host"].keys()
+    for k in res["default"]:
+        assert np.array_equal(res["default"][k], res["host"][k]), k
+
+
 def test_tiled_runs_agree_under_nvrtc_and_the_generic_path(tmp_path):
     """NVRTC kernels and ``TM_JIT=0`` (precompiled generic kernels), tiled and untiled, are each deterministic
     (checked inside the script) and agree to rounding."""

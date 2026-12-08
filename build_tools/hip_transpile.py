@@ -20,7 +20,7 @@ STAGES = ("engine", "plan", "graph", "offload", "node_ops", "radial", "conv", "s
 # Op kinds of make_cuda_polar_op (cuda_polar.cu). Polar (long-range) models are not part of the generic HIP port, so
 # cuda_polar.cu is not a stage; the generated factory rejects these kinds by name. generate() checks this list
 # against the canonical factory, so a new polar op cannot fall through to a less clear error.
-POLAR_KINDS = ("fukui", "dot_uvu", "scale_uvu", "node_mlp", "lr_feat", "lr_energy")
+POLAR_KINDS = ("fukui", "dot_uvu", "scale_uvu", "field_tp", "node_mlp", "lr_feat", "lr_energy", "lr_les")
 
 
 def once(source: str, old: str, new: str) -> str:
@@ -100,9 +100,10 @@ def adapt(name: str, source: str) -> str:
         source = source[:a] + linear + source[b:]
         for backward in (False, True):
             x, y, acc = ("gy", "gx", "!ovw(0)") if backward else ("x", "y", "false")
-            for path, extra in (("tc", ", true"), ("small", "")):
+            for path, extra in (("tc", ", true"), ("small", ""), ("narrow", ", false, true")):
+                call = f"use_{path}(E)" if path == "narrow" else f"use_{path}(E, {x}, {y})"
                 source = once(source,
-                    f"    if (N > 0 && use_{path}(E, {x}, {y})) {{\n"
+                    f"    if (N > 0 && {call}) {{\n"
                     f"      run_small(E, {'true' if backward else 'false'}, {x}, {y}, {acc}{extra});\n"
                     "      return;\n    }\n", "")
     if name == "cuda_engine.cu":
@@ -187,6 +188,11 @@ def adapt(name: str, source: str) -> str:
         # linear region removed from cuda_node_ops.cu: the exact radial MLP's
         # GEMMs take hipBLAS, the path TM_REX_TC=0 selects on CUDA.
         source = once(source, "    if (!tc_gemm(E, m, n, k, A, B, C, ldc)) E.gemm(", "    E.gemm(")
+        # The GPU table build (cuda_table_device.cuh, #507) is CUDA only (cuBLAS DGEMMs and device kernels): HIP
+        # always builds the tables on the host.
+        source = once(source, '#include "cuda_table_device.cuh"\n\n', "")
+        source = region(source, "    // The tables are built on the GPU by default",
+                        "    // incremental (#295/#507)", "    const bool dev = false;  // the GPU table build is CUDA only\n")
     if name == "cuda_engine_impl.cuh":
         # No HIP definition exists; without the declaration a remaining call fails to compile.
         source = once(source,
@@ -199,7 +205,8 @@ def adapt(name: str, source: str) -> str:
                       "std::unique_ptr<COp> make_cuda_polar_op(const std::string& kind, const Params& p);   // cuda_polar.cu\n"
                       "// cuda_polar.cu: positions of the call in internal order (forward), zeroed position / strain gradients (backward),\n"
                       "// bytes of the shared long-range geometry\n"
-                      "void lr_prepare(CudaEngineImpl& E);\n"
+                      "void lr_prepare(CudaEngineImpl& E, const double* pos);  // pos: positions in input order (device)\n"
+                      "bool lr_boxed(const CudaEngineImpl& E);                 // a system runs in mace-torch's box: no graph (#511)\n"
                       "void lr_begin(CudaEngineImpl& E, const double* pos);\n"
                       "void lr_backward_begin(CudaEngineImpl& E);\n"
                       "size_t lr_geom_bytes(const CudaEngineImpl& E);\n",
@@ -224,12 +231,12 @@ def adapt(name: str, source: str) -> str:
       hip_replay->invalidate();  // checked drain before any storage-changing drop
       if (drop) { hip_replay.reset(); hip_graph_drop_deferred = false; }
     }
-    catch (const hip_detail::RuntimeError&) { poisoned = true; throw; }
+    catch (const hip_detail::RuntimeError&) { fault = kFaultContext; throw; }
   }
   void hip_graph_abort() noexcept {
     if (!hip_replay) return;
     try { hip_replay->invalidate(); }
-    catch (...) { poisoned = true; }  // a failed drain must never permit engine reuse
+    catch (...) { fault = kFaultContext; }  // a failed drain must never permit engine reuse
     hip_replay.reset();
     hip_graph_drop_deferred = false;
   }

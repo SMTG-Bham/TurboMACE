@@ -2,8 +2,7 @@
 
 TurboMACE plugs into three Python ecosystems: an ASE calculator, a torch-sim model and a
 differentiable PyTorch op. All three use the same loaded model, so load it once with the device and
-precision you want ({doc}`compute`) and pass it in. Check {doc}`../reference/capabilities` for
-backend limits; the HIP backend supports ASE and autograd but rejects `TorchSimModel`.
+precision you want ({doc}`compute`) and pass it in.
 
 ## ASE calculator
 
@@ -22,16 +21,27 @@ print(atoms.get_stress())                  # Voigt 6-vector, eV/Å³
 print(atoms.get_potential_energies()[:3])  # per-atom energies, eV
 ```
 
-The calculator provides `energy`, `free_energy`, `forces`, `stress` and `energies` (per-atom), and for polar
-models `charges` and `dipole` ({doc}`polar`). Use it with any ASE tool: optimisers, filters, MD integrators, NEB,
-phonons.
+The calculator provides `energy`, `free_energy`, `forces`, `stress`, `energies` (per-atom) and `stresses`
+(per-atom), and for polar models `charges` and `dipole` ({doc}`polar`). Use it with any ASE tool: optimisers,
+filters, MD integrators, NEB, phonons.
+
+**Per-atom stresses.** `atoms.get_stresses()` returns ASE's per-atom stress, shape `(N, 6)` in Voigt order,
+eV/Å³: each atom's share of the virial divided by the cell volume, so the atoms sum to `atoms.get_stress()`. This is
+the convention of ASE's Lennard-Jones calculator and of mace-torch's `stresses`. Each bond's virial
+`vec ⊗ dE/dvec` (symmetrised) goes half to each of its two atoms, as in LAMMPS `compute stress/atom`; any such split
+is a choice, so only the sum is physical. They are computed only when asked for, and only for structures periodic
+in all three directions (otherwise ASE raises its "property not implemented" error). Polar models (the long-range
+strain terms belong to no atom), models with a dispersion correction and HIP models do not list
+`stresses`. The same values come from `compute(atoms, atom_virial=True)["atom_virial"]` divided by the volume
+({doc}`compute`).
 
 | Argument | Default | Meaning |
 | --- | --- | --- |
-| `model` | | A loaded `TurboMACE`, or a path to a `.tmace` file |
+| `model` | | A loaded `TurboMACE`, or a path to a `.tmace` file (a `SumModel`, `Electrostatics` term or `MultiGPU` raises `TypeError`: those run in `MD` and `Relaxation`) |
 | `skin` | `"auto"` | Verlet skin (Å) for reusing the neighbour list between calls: `"auto"` is 1.0 for a structure of under 1024 atoms on a CUDA model and 0.5 otherwise; `0` builds a fresh list every call |
-| `neighbor_backend` | `"cuda"` on a CUDA model, else `"native"` | Neighbour-list builder: `"native"`, `"cuda"` or `"vesin"` |
-| `device`, `radial`, `spline_tol`, `dispersion` | | Only when `model` is a path: how to load it |
+| `neighbor_backend` | `"cuda"` on a GPU model, else `"native"` | Neighbour-list builder: `"native"`, `"cuda"` or `"vesin"` (another name raises `ValueError`) |
+| `device`, `precision`, `radial`, `spline_tol`, `dispersion`, `elements`, `spline_mem_budget`, `num_threads`, `head` | as `tm.load` | The options of `tm.load`: how to load a path (`head`: one head of a multi-head file, #549) |
+| `restart`, `ignore_bad_restart_file`, `label`, `atoms`, `directory` | | ASE's own; any other keyword raises `TypeError` |
 
 **Change detection.** `check_state` returns the same list of changed properties as ASE's `compare_atoms`
 (`positions`, `numbers`, `cell`, `pbc`, `initial_charges`, `initial_magmoms`, an array present on one side only),
@@ -42,18 +52,20 @@ node, 5 to 216 atoms, ASE 3.29).
 `TM_ASE_CHECK=0` uses ASE's own comparison. ASE lists the changed arrays in set order; this one lists `cell` and
 `pbc` first, then the arrays in ASE's `all_changes` order.
 
-With a path, the model is loaded on the CPU in fp64 unless you pass `device`. To control precision,
-load the model yourself. Passing `radial` or `spline_tol` that differ from an already loaded model
-raises `ValueError`.
+With a path, the model is loaded with these options: on the CPU unless you pass `device`, in fp64
+unless you pass `precision` (fp32 on `device="metal"`). With an already loaded model, an option
+that differs from its configuration raises `ValueError` (`device="cuda"` matches any CUDA device;
+`elements` only prepares a model while loading). The torch-sim model follows the same rule.
 
-**Stress.** Stress is computed only for structures periodic in all three directions; for others,
-asking for it raises ASE's usual "property not implemented" error. When the structure is fully
-periodic, the stress is computed together with the forces, so a barostat that asks for both costs
-one evaluation.
+**Stress.** Stress is computed for any structure whose cell spans a positive volume: fully periodic
+structures and also vacuum-padded slabs, wires and molecules in a box (the virial over the cell volume, as
+`compute` returns it, {doc}`compute`). Without such a cell, or for a polar model that is not periodic in all three
+directions, asking for it raises ASE's usual "property not implemented" error. When it is computed, it comes
+together with the forces, so a barostat that asks for both costs one evaluation.
 
 **Neighbour lists.** The list is built out to `r_max + skin` and reused while no atom pair can have
 entered the cutoff, also when the cell changes, so MD and cell relaxations rebuild it only now and
-then. Results agree with a fresh list to rounding; extra zero-weight edges can change summation order. For single-point calculations on unrelated
+then. The results are the same as with a fresh list. For single-point calculations on unrelated
 structures, `skin=0` avoids the small cost of the extra edges.
 
 An NPT run with ASE, for example:
@@ -89,8 +101,8 @@ from ase.build import bulk
 import turbomace as tm
 from turbomace.torchsim import TorchSimModel
 
-device = torch.device("cuda" if torch.cuda.is_available() and torch.version.hip is None else "cpu")
-model = TorchSimModel(tm.load("model.tmace", device=device.type), skin=0.5)
+device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+model = TorchSimModel(tm.load("model.tmace", device=device.type))
 
 systems = [bulk("Cu", cubic=True) * (3, 3, 3) for _ in range(4)]      # four systems, one call per step
 state = ts.io.atoms_to_state(systems, device=device, dtype=torch.float64)
@@ -104,21 +116,47 @@ torch-sim-atomistic 0.5; torch-sim's own API can change between releases.
 
 | Argument | Default | Meaning |
 | --- | --- | --- |
-| `model` | | A loaded `TurboMACE`, or a `.tmace` path (loaded on `device`) |
-| `device` | the model's device | torch device of the state; must match the model's device type (`mps` for a Metal model) |
+| `model` | | A loaded `TurboMACE`, or a `.tmace` path (loaded on `device`); other potentials raise `TypeError`, as in the ASE calculator |
+| `device` | the model's device | torch device of the state; must match the model's device (`mps` for a Metal model, loaded in fp32 from a path) |
+| `precision`, `radial`, `spline_tol`, `dispersion`, `elements`, `spline_mem_budget`, `num_threads`, `head` | as `tm.load` | How to load a path; for a loaded model, a different value raises `ValueError` |
 | `dtype` | `torch.float64` | dtype of the returned tensors; must be `torch.float32` on `mps` |
 | `compute_forces`, `compute_stress` | `True` | What to return; can be changed later as attributes |
-| `skin` | `0.5` | Verlet skin (Å); `0` rebuilds the neighbour list every call |
-| `neighbor_list_fn` | GPU cell list on CUDA, torch-sim's on the CPU | A neighbour-list function with torch-sim's signature |
+| `skin` | `"auto"` | Verlet skin (Å), as for the ASE calculator: `"auto"` is 1.0 for a call of under 1024 atoms on a CUDA model and 0.5 otherwise; `0` rebuilds the neighbour list every call |
+| `neighbor_backend` | `"cuda"` on a GPU model, else `"native"` | Neighbour-list builder by the ASE calculator's names: `"native"`, `"vesin"` or `"cuda"` (CUDA models only) |
+| `neighbor_list_fn` | the `neighbor_backend` default | A neighbour-list function with torch-sim's signature (not together with `neighbor_backend`). torch-sim 0.5's `torchsim_nl` falls back, without vesin's torch module or a working nvalchemiops, to a list that misses the periodic images of slabs and wires |
+| `per_atom_energies` | `False` | Also return per-atom energies as `"energies"` |
+| `per_atom_stresses` | `False` | Also return per-atom stresses as `"stresses"` (CPU and CUDA; polar models and dispersion raise `ValueError`, Metal `NotImplementedError`) |
+| `polar_open_cell` | `"given"` | Polar models exported with `pbc_handling` `"pbc"` or `"slab"`: an open structure's k-space sum in the state's cell (`"given"`, as mace-torch's torch-sim model), in mace-torch's box around the atoms (`"box"`, as `compute` and the ASE calculator by default; on CUDA too since #511), or `None` for the model's own choice. A loaded model with another choice is not changed: the adapter wraps a copy built from its program ({doc}`polar`) |
 
 The neighbour list is reused under the same rule as the ASE calculator, including under a changing
-cell. Charge and spin, for models that use them, are read from the state's `charge` and `spin`.
-Stress is zero for systems that are not periodic in all three directions.
+cell. A change to `atomic_numbers` or `system_idx` rebuilds the cached graph, including when a
+CPU state is edited through a NumPy view. Charge and spin, for models that use them, are read
+from the state's `charge` and `spin`.
+Stress is the virial over the cell volume for any cell with a positive volume (slabs and molecules in a box too,
+{doc}`compute`); it is zero for a singular cell and, for polar models, for systems not periodic in all three
+directions.
 
-A system periodic in some directions only whose cell is singular (ASE's slab cell `[a, b, 0]`, #490) raises
-`ValueError` with torch-sim's neighbour list (the default on the CPU and Metal), which returned wrong pairs for it (a 4.5% energy
-error on a test slab); give the non-periodic directions a cell vector, or pass a `neighbor_list_fn` that takes such
-cells. TurboMACE's own searches do (CUDA's default, and {func}`turbomace.neighbors.batched_neighbor_list`).
+A system periodic in some directions only whose cell is singular (ASE's slab cell `[a, b, 0]`, #490) is searched
+by the default lists, as in `compute()`. With torch-sim's `torchsim_nl` passed as `neighbor_list_fn` it raises
+`ValueError`, since that list returned wrong pairs for it (a 4.5% energy error on a test slab); give the
+non-periodic directions a cell vector there. A fully periodic system with a singular cell raises `RuntimeError`
+with the default lists.
+
+The output dictionary holds:
+
+| Key | Shape | Unit | When |
+| --- | --- | --- | --- |
+| `energy` | `(S,)` | eV | always |
+| `forces` | `(N, 3)` | eV/Å | `compute_forces` |
+| `stress` | `(S, 3, 3)` | eV/Å³ | `compute_stress` |
+| `energies` | `(N,)` | eV | `per_atom_energies`; sum to `energy` per system |
+| `stresses` | `(N, 3, 3)` | eV/Å³ | `per_atom_stresses`; each atom's virial share over its system's volume, summing to `stress` per system (zero where `stress` is), as the ASE calculator's `stresses` |
+| `charges`, `dipoles`, `dipole` | `(N,)`, `(N, 3)`, `(S, 3)` | e, e Å | polar models, on every call (the engine reads them back on every call anyway); as `compute` returns them ({doc}`polar`) |
+
+torch-sim's `ModelInterface` documents only `energy`, `forces` and `stress` (and "model-specific outputs");
+`energies`, `stresses`, `per_atom_energies` and `per_atom_stresses` are the names its own pair-potential models use.
+`energies` and `stresses` cost nothing unless asked for; a polar model's outputs are always returned, since the
+engine call reads them back anyway (with a `dtype` other than float64 they are cast like the other outputs).
 
 ### Species-swap Monte Carlo
 
@@ -181,18 +219,14 @@ e.sum().backward()
 forces = -pos.grad                     # equals model.compute(atoms)["forces"]
 ```
 
-Inputs must be on the model's device. The op converts positions to contiguous float64 for
-CPU/CUDA/ROCm evaluation, or float32 on `mps`; returned energies and position gradients follow
-the input positions' dtype. Shifts must already have the engine's real dtype and indices must be
-contiguous int32. Shifts are fixed Cartesian vectors: rebuild the graph and shifts when necessary,
-and advance `version` whenever topology, species or system assignments change.
-
-For embedding models pass `features=`, or `total_charges=` / `total_spins=`. Polar models also
-need cells and periodic flags ({doc}`polar`). Resident ROCm stream and ownership rules are in {doc}`hip`.
+The tensors must be on the model's device and contiguous: positions and shifts float64 (float32 on
+`mps`), the index tensors int32. The shifts are fixed Cartesian vectors, so keep moves small or
+rebuild the graph when atoms move far.
 
 :::{warning}
-Only first derivatives with respect to positions are available. `create_graph=True`, Hessians and
-gradients through model weights are not provided, so the op cannot be used for training.
-Cells, shifts, total charges and external fields must be fixed inputs; tensors requesting
-those gradients raise `ValueError`. For stress, use `compute` or `compute_graph`.
+Only first derivatives with respect to positions come from the engine. `create_graph=True` and Hessians are
+evaluated by the (much slower) training path for a CPU or CUDA float64 model loaded with `radial="exact"` (on the
+model's device) and raise `RuntimeError` for any other model; gradients with respect to the model weights are not provided, so the op
+cannot be used for training. For stress, use `compute` or `compute_graph`. For second derivatives and
+weight gradients, use the (much slower) training path, {doc}`training`.
 :::

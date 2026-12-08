@@ -1,8 +1,16 @@
 /* LAMMPS pair style for TurboMACE (#40).
 
-   pair_style turbomace model.tmace [precision fp32|fp64] [chunk N] [device cuda|metal|cpu|auto]
+   pair_style turbomace model.tmace [head NAME] [precision fp32|fp64] [chunk N] [device cuda|metal|cpu|auto]
               [gpu_aware yes|no|auto] [ghbuf yes|no|auto] [charge Q] [spin S]
-   pair_coeff * * El1 El2 ...      (one element symbol per atom type)
+   pair_coeff * * El1 El2 ...      (one element symbol per atom type; NULL for a type another style of pair_style
+                                    hybrid handles: it has no edges and no energy here)
+   Needs units metal.
+
+   Opt-in FourierD3 (#551), the reciprocal-space D3(BJ) of arXiv:2607.15103 for boxes periodic in all three
+   directions, added to the model: fourier_d3 S6 S8 A1 A2 (the BJ parameters, atomic units, a2 in bohr; PBE is
+   1.0 0.7875 0.4289 4.4407) [fd3_mesh N | fd3_mesh N0 N1 N2 | fd3_spacing DX] [fd3_cn_cutoff R] [fd3_order P].
+   Rank 0 evaluates it on its device for every atom (gathered by atom ID) and scatters the forces; not with
+   pair_style turbomace/kk.
 
    charge and spin (the whole structure's total charge and spin multiplicity) are for polar models (#429), which
    run on CUDA in a box periodic in all three directions, without an external field; the box is read every step.
@@ -11,8 +19,8 @@
    CUDA engine on the rank's owned and ghost atoms through the C table of turbomace/lammps_api.h. Before every
    interaction layer after the first the ghosts' features arrive from their owners (periodic images of the
    rank's own atoms are copied on the GPU, other ranks' rows go by MPI) and their gradients go back after that
-   layer's backward. On macOS, device metal runs the Metal engine on one rank (ghosts folded onto their owners, no
-   exchange). pair_turbomace_kokkos.h is the device-resident variant (turbomace/kk). */
+   layer's backward. On macOS, device metal runs the Metal engine: on one rank the ghosts folded onto their owners
+   (no exchange), on several the same exchange through host memory (#513). pair_turbomace_kokkos.h is the device-resident variant (turbomace/kk). */
 #ifdef PAIR_CLASS
 // clang-format off
 PairStyle(turbomace,PairTurboMACE);
@@ -24,6 +32,7 @@ PairStyle(turbomace,PairTurboMACE);
 
 #include "pair.h"
 
+#include <chrono>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -49,17 +58,38 @@ class PairTurboMACE : public Pair {
   // a polar model's long-range sums over the ranks (#429): MPI_Allreduce in place (host, or device with gpu_aware)
   void allreduce(double *buf, int64_t n);
 
+  // compute turbomace/timing (#669): this rank's sums since the last call, in ms (TimingSlot order, kTimingSlots
+  // values), then cleared; returns the number of pair calls they cover. Zeros while no such compute is defined.
+  enum TimingSlot { TmTotal, TmGraph, TmH2D, TmForward, TmBackward, TmD2H, TmCommFwd, TmCommRev, kTimingSlots };
+  int64_t take_timing(double *ms);
+
  protected:
+  // compute turbomace/timing (#669): on while one is defined (init_style looks at every run); the pair call's total
+  // and its edge and halo build, timed only then
+  struct Timing {
+    using clk = std::chrono::steady_clock;
+    bool on = false;
+    double total = 0.0, graph = 0.0;
+    int64_t calls = 0;
+    clk::time_point t0, tg;
+    static double ms(clk::time_point a) { return std::chrono::duration<double, std::milli>(clk::now() - a).count(); }
+  } timing;
+  void apply_timing();
+
   void allocate();
   void load_model();
+  void remap_species();
   int64_t chunk_width() const;
 
-  std::string model_path, precision = "fp32", device_kind = "auto", gpu_aware_opt = "no", ghbuf_opt = "auto";
+  std::string model_path, model_head, precision = "fp32", device_kind = "auto", gpu_aware_opt = "no", ghbuf_opt = "auto";
   bool on_cpu = false, on_metal = false, gpu_aware = false;
   bool kokkos_variant = false;  // turbomace/kk: the exchange follows -pk kokkos gpu/aware
-  bool long_range = false;      // a polar model (#429): set_polar every step, CUDA, periodic box
+  bool long_range = false;      // a polar model (#429): set_polar every step (any engine; CPU and Metal on one rank)
+  bool field_model = false;     // a MACEField model (#545): set_field every step (CPU, any number of ranks)
+  bool les = false;             // a MACELES model (#544): long_range too; refused by turbomace/kk
   double total_charge = 0.0, total_spin = 1.0;  // the structure's, for polar models (charge, spin keywords)
-  bool charge_given = false;
+  double efield[3] = {0.0, 0.0, 0.0};           // the external field, V/Angstrom (efield keyword, #554)
+  bool charge_given = false, field_given = false;
   int64_t chunk = 256;     // columns per message, at most (exchange buffers hold rows x chunk)
   double r_max = 0.0;
   int64_t halo_cols = 1;   // widest exchanged layer input
@@ -85,6 +115,17 @@ class PairTurboMACE : public Pair {
   MPI_Comm halo_comm = MPI_COMM_NULL;
   int discovering = 0;  // 2: carry (owner rank, owner row) to the ghosts
   void build_halo();
+
+  // opt-in FourierD3 (fourier_d3 keyword, #551): reciprocal-space D3(BJ) of the whole periodic box, added to the
+  // model. Rank 0 gathers every mapped atom (in atom-ID order), evaluates it and scatters the forces back.
+  bool fd3_on = false;
+  double fd3_real[7] = {0, 0, 0, 0, 6.0, 0.0, 1e-4};  // s6 s8 a1 a2 cn_cutoff mesh_spacing rank_tol
+  int32_t fd3_int[5] = {0, 0, 0, 6, 0};               // mesh0 mesh1 mesh2 order max_rank
+  void *fd3 = nullptr;
+  std::vector<tagint> fd3_tags;    // atom IDs of the context's atoms (rank 0), ascending
+  std::vector<int32_t> fd3_z;      // their atomic numbers
+  void compute_fourier_d3(int eflag, int vflag);
+  void parse_fourier_d3(int narg, char **arg, int &i);
 };
 
 }    // namespace LAMMPS_NS

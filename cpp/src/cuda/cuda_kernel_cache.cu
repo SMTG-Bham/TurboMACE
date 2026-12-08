@@ -1,4 +1,6 @@
-// On-disk NVRTC cubin cache: the test hooks declared in turbomace/cuda_engine.hpp (compiled once, no f32 twin).
+// On-disk NVRTC cubin cache: the test hooks declared in turbomace/cuda_engine.hpp (compiled once, no f32 twin); the
+// process-wide device allocator and libnvrtc (#501).
+#include "cuda_buffer.hpp"
 #include "cuda_compile.hpp"
 #include "turbomace/cuda_engine.hpp"
 
@@ -22,12 +24,22 @@ std::string cuda_kernel_cache_key(const std::string& source, const std::string& 
 
 void cuda_nvrtc_drain() { cuda_detail::NvrtcPrefetch::get().drain(); }
 
+void cuda_set_device_allocator(void* (*alloc)(size_t), void (*free)(void*)) {
+  cuda_detail::device_allocator() = alloc && free ? cuda_detail::DeviceAllocator{alloc, free} : cuda_detail::DeviceAllocator{};
+}
+
+std::string cuda_nvrtc_library() {
+  const cuda_detail::NvrtcApi* api = cuda_detail::nvrtc_api();
+  return api ? api->provider : std::string();
+}
+
 std::map<std::string, long> cuda_kernel_cache_stats() {
   using namespace cuda_detail;
   return {{"hits", kernel_cache_counter(kc_hits).load()},
           {"compiles", kernel_cache_counter(kc_compiles).load()},
           {"stores", kernel_cache_counter(kc_stores).load()},
-          {"reloads", kernel_cache_counter(kc_reloads).load()}};
+          {"reloads", kernel_cache_counter(kc_reloads).load()},
+          {"helpers", kernel_cache_counter(kc_helpers).load()}};
 }
 
 }  // namespace turbomace

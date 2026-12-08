@@ -1,4 +1,10 @@
-# Development builds
+# Conda development builds
+MI210 validation scope and measured costs: [integrated qualification report](https://github.com/SMTG-Bham/TurboMACE-data-store/blob/main/bench/baselines/hip-resident-tiling-dispersion-2026-11/REPORT.md).
+
+
+The isolated HIP receiver-tiling candidate (#214/#228/#230) is generated from the existing canonical CUDA sources with conservative HIP-only policy defaults and an exception-safe exact-upload publication adaptation. Offline gfx90a SDK 7.16 compilation does not qualify ARCHER ROCm 6.3 execution. Independent host/native fault tests and the MI210 host-array matrix pass; resident-stream safety has separate cached untiled evidence.
+
+Candidate #215 HIP host dispersion requires `TURBOMACE_DISPERSION=ON` in the selected CPU extension as well as a HIP inference build. Its correction uses host float64/OpenMP after HIP output readback; no AMD dispersion kernel or extra HIP target is introduced. Missing compiled support fails at construction. MI210 combined accuracy/performance qualification is recorded in the integrated report.
 
 Run these commands from the repository root on Linux or Apple Silicon macOS. Install
 [Miniforge](https://github.com/conda-forge/miniforge) or an existing Conda distribution
@@ -86,6 +92,8 @@ benchmark reports and dependency snapshots when comparing revisions.
 
 ## CUDA development
 
+The [Intel GPU feasibility inventory](INTEL_GPU.md) indexes CUDA constructs in the engine and dispersion sources and identifies reusable parts of the HIP port.
+
 The CPU setup needs no GPU. A CUDA build additionally needs a working NVIDIA
 driver, CUDA development toolkit (including `nvcc`, cuBLAS and NVRTC), and a host
 compiler supported by that toolkit. PyTorch wheels include runtime libraries, not
@@ -169,35 +177,65 @@ TM_IPI=$PWD/.conda/ref/bin/i-pi TM_PIMD_MODEL=~/.cache/mace/MACE-OFF23_small.tma
 
 ## AMD HIP development
 
-The experimental HIP backend is a separate `turbomace._hip` extension on Linux, enabled only by
-`TURBOMACE_HIP=ON`. Ordinary builds do not discover or link ROCm. Both feature precisions use
-float64 geometry/outputs and shared host spline preparation.
+The HIP backend implements experimental generic inference (#125). `TURBOMACE_HIP=ON`
+builds a separate `_hip` module on Linux; the default is `OFF`, with no AMD
+dependency discovery or linkage in ordinary builds. The module reports build
+and device information and exposes `HipEngine`/`HipEngineF32`. Host `compute`,
+Cartesian `compute_graph`, CPU-tensor staging and default ASE evaluation are
+implemented. The synthetic-model numerical suite passed on ARCHER2 MI210
+(`gfx90a`, wave64, ROCm 6.3.4) on 11 November 2026. Radeon/wave32 execution remains unqualified.
+The [controlled MI210 host-workflow comparison](https://github.com/SMTG-Bham/TurboMACE-data-store/blob/main/bench/baselines/hip-host-workflows-2026-11/REPORT.md)
+passes its 124-case 3% timing gate.
+The [trained-model investigation](https://github.com/SMTG-Bham/TurboMACE-data-store/blob/main/archive/reports/hip-foundation-2026-11.md) passes the selected
+OFF23-small cases but leaves MP-0/OMAT spline and fp32 failures open. Its offline runner requires a trusted
+checkpoint, verified SHA256, native HIP hardware and the float64 MACE oracle; it never accepts skipped prerequisites.
 
-The [AMD guide](../docs/guide/hip.md) is the user-facing source for supported workflows,
-resident stream/buffer contracts and limitations. MI210 (`gfx90a`, wave64) has scoped numerical
-and performance qualification; Radeon/wave32 remains unqualified. MD, relaxation and domain
-decomposition remain gated on HIP. Synthetic engine parity and one-versus-two-device scaling
-do not resolve the trained-model accuracy findings in the
-[foundation-model investigation](../archive/reports/hip-foundation-2026-11.md).
+The resident cluster requires ROCm Torch with the same HIP major/minor runtime and a rebuilt `_hip`
+exporting the versioned capability flags. When ROCm Torch is imported, initialize it before native
+engine ownership; do not route its `cuda:N` pointers to `_core` NVIDIA helpers. The qualified host-only
+route still loads without Torch. Offline build/host mocks are not resident execution acceptance.
+Pointer guards use HIP allocation ranges plus Python logical storage checks; stream/event resources
+are device-owned and allocation/record failures retain safe cleanup. See the compute guide for the
+caller-stream and direct-control serialization contract.
 
-Host-array inference does not need ROCm PyTorch. Resident tensors require ROCm PyTorch with the
-same HIP major/minor runtime and an extension exposing the current versioned capability flags.
-Import and initialise ROCm PyTorch before constructing a resident model. Do not send its
-`cuda:N` pointers to NVIDIA helpers in `_core`.
+Host-batched Vibrations is supported on HIP (#235), including both precisions/radial modes,
+constraints, rebatching and restart on synthetic MI210 cases. Geometry and ASE analysis stay on
+the host; trained-model convergence and Radeon qualification remain open. MD/relaxation stay gated.
 
-Receiver tiling, kept/replayed tiles, lazy tile lists and checkpoint controls are exposed, but
-automatic tiling and checkpointing remain off by default. Host offload is unavailable.
-Use the [configuration reference](../docs/reference/configuration.md) for current defaults.
-Host D3/D4 additionally requires `TURBOMACE_DISPERSION=ON` in the selected CPU extension;
-it runs on the host after HIP readback, without an AMD dispersion kernel.
+Host-batched Phonons is supported on HIP (#236); synthetic carbon-cell MI210 checks cover force
+constants, bands, DOS, acoustic correction, rebatching and restart in both precisions/radial modes.
+ASE analysis stays on the host and the existing supercell embedding/constraint restrictions remain.
+The shared displacement benchmark records throughput and memory; Radeon and trained-model
+convergence remain open.
 
-The build generates an isolated HIP view of the repository's canonical generic CUDA operators.
-Checked source anchors reject unreviewed structural changes; generated inputs are hashed in
-`hip-generated/source-manifest.json`. NVIDIA PTX, CUDA JIT and CUDA graph replay are excluded from
-that generated view. Optional HIP runtime preparation and staged replay are separate experimental
-paths; see [runtime preparation](../docs/guide/hip-runtime-preparation.md) for their controls and
-pending acceptance gates. Generated inputs are build artifacts, not a separate hand-maintained
-implementation.
+Host batches honour `max_atoms` and retry smaller chunks on native allocation failure (#219).
+The optional extension exposes `mem_get_info(index)` as `(free_bytes, total_bytes)` and a typed
+`OutOfMemoryError` subclass of `RuntimeError`; rebuild older HIP extensions before using automatic
+batching. Device queries restore the caller's selected device. Native memory budgeting is independent
+of the PyTorch allocator. See [per-call contracts](../docs/reference/configuration.md#per-call).
+
+The native foundation supplies device-owned grow-only buffers, nonblocking
+streams, hipBLAS handles with atomics disabled, float/double GEMM wrappers and
+logical-32 shuffles/masks. `hip_transpile.py` builds an isolated HIP view of this
+repository's generic CUDA operators and planner; checked source anchors reject
+unreviewed structural changes. It strips NVIDIA PTX, JIT and graph replay and
+selects the block-based convolution sender to avoid divergent warp barriers.
+Generated inputs are hashed in `hip-generated/source-manifest.json`. Both feature
+precisions retain float64 geometry/outputs and reuse host spline preparation.
+Type-independent graph/parameter definitions moved unchanged to `common/graph.cpp`.
+No existing numerical kernel is changed. Tiling/offload remain disabled and their
+setters are not exposed. Interaction-layer checkpoint controls are opt-in (#213):
+`checkpointing=False`, `auto_checkpoint=0` remain the HIP defaults; `-1` opts into
+memory-based selection and `1` forces it for gradient calls. `checkpoint_active`
+reports the selected mode. Host-wrapper setters and getters restore the caller's
+HIP device, and workspace release refreshes cached automatic decisions. The generic
+port retains canonical backward-read declarations and pure replay scheduling; density
+forward fusion is disabled during replay. The
+[MI210 checkpoint report](https://github.com/SMTG-Bham/TurboMACE-data-store/blob/main/bench/baselines/hip-checkpoint-2026-11/REPORT.md) passes native24,
+default warm124, pressure4 and profile8 checks; enabled replay cost and arena/total-owned savings
+are explicit. Pressure recovery is qualified for typed allocation failures with calibrated bounds
+and a 512 MiB runtime reserve, not an HSA process abort at near-zero free memory.
+Resident inference/streams/prepared graphs have a separate experimental capability-gated implementation; MI210 qualification is recorded in the integrated report. Distributed workflows remain rejected.
 
 On a Linux development system with an AMD HIP-Clang SDK, hipBLAS and hipCUB installed,
 use an explicit target list. This general recipe must be adapted to the installed
@@ -216,7 +254,7 @@ The targets above are examples for compiling wave64 and wave32 code, not a
 claim of support for those devices. Select architectures supported by the pinned
 SDK and eventual validation hardware. CMake's HIP language takes the Clang
 compiler, not the `hipcc` wrapper. Native Windows is rejected explicitly.
-HIPRTC is not needed for the default generic path. Spline preparation is an ordinary C++ object compiled with
+HIPRTC is not needed. Spline preparation is an ordinary C++ object compiled with
 the host compiler and its OpenMP runtime. GNU builds therefore use the same
 libgomp dependency as `_core`, without enabling OpenMP in HIP translation units
 or adding libomp. `OMP_NUM_THREADS` controls table construction; disabling
@@ -227,11 +265,12 @@ changes can alter coefficient rounding; require thread determinism within each b
 and the unchanged numerical oracle gates, while recording cross-compiler differences.
 See [ROCm CMake guidance](https://rocm.docs.amd.com/en/docs-6.4.1/conceptual/cmake-packages.html).
 
-The [host-table report](../bench/baselines/hip-host-tables-2026-11/REPORT.md) records the qualified
-compiler/runtime setup and cold/warm tradeoffs, including increased host RSS in some faster cases.
-Its accepted workers preload the actual Torch-bundled GNU libgomp process-locally. Preserve the
-recorded runtime and BLAS provenance when reproducing it; arbitrary import orders or a changed
-compiler/runtime need fresh validation.
+The [integrated MI210 report](https://github.com/SMTG-Bham/TurboMACE-data-store/blob/main/bench/baselines/hip-host-tables-2026-11/REPORT.md) records native54,
+cold108/table36/profile36 passes and a fresh 124-case warm 3% gate. Cold first-call medians improve
+0.921–94.244%; the worst measured host-RSS increase is 11.687% (+286.234 MiB), paired with an 11.09x
+first-call improvement. Accepted workers preload the actual Torch-bundled GNU libgomp process-locally;
+this one-runtime audit covers their actual import order, not arbitrary permutations. Keep the recorded
+runtime/BLAS provenance when reproducing; do not silently substitute the older timing environment.
 
 Hardware-independent checks, after building the ordinary CPU extension:
 
@@ -258,28 +297,39 @@ use `scripts/hip/validate.py` for acceptance, because its preflight rejects thos
 missing prerequisites. That suite compares the actual GPU with CPU and mace-torch,
 checks repeated execution, workspace release, optional outputs and derivatives.
 
-After an actual HIP build, record its provenance before benchmarking:
+Local development uses the existing WSL `scanlon` distribution with an isolated
+worktree `.venv-hip-host`, GCC 11.4 and CPU-only `_core`; logs and exact commands
+are under `build/hip-foundation/`. The existing Anaconda environments remain
+unchanged. The original foundation passed 117 host checks; subsequent inference
+checks and compiler logs are recorded separately there. An isolated SDK under
+`build/hip-toolchain/` supports real compiler checks without installing a driver.
+There is no local AMD device; these local checks did not execute GPU inference. Follow
+the acceptance matrix in [AMD_PLAN.md](AMD_PLAN.md) before claiming hardware support.
 
-```bash
-python build_tools/record_build.py --build-dir build/hip
-python -c 'from turbomace import _hip; print(_hip.build_info()); print(_hip.device_count())'
-python scripts/hip/validate.py
-```
-
-Use the exact build directory that produced the installed extension. No-device compilation,
-host stand-ins and skipped hardware tests do not establish numerical or performance support.
-The [AMD plan](AMD_PLAN.md) tracks remaining qualification, while the
-[integrated MI210 report](../bench/baselines/hip-resident-tiling-dispersion-2026-11/REPORT.md)
-and [benchmark guide](../bench/README.md#experimental-hip-measurements) describe retained
-evidence and measurement procedures.
+The full `gfx90a` extension has compiled, linked and imported locally with the
+isolated ROCm SDK package 10.1.0 (AMD Clang 24, HIP build/runtime version 71626385).
+The full `gfx1100` extension also compiled and linked; its device images contain
+wave32 kernels. Neither result includes AMD device execution.
+The native/host/Python contract checks passed: 205 tests, with 29 hardware/optional
+checks skipped. The benchmark routing/provenance checks passed separately (118
+passed, one optional oracle check skipped); two later native-output cases also
+skipped for lack of hardware. Real CUDA 12.3 compiled both graph precision
+variants, and the extracted CPU graph helper passed linkage/ordering checks.
+Runtime discovery reported zero devices. The CPU extension has no
+HIP dependencies. These records describe the local compiler environment; the
+separate native ARCHER2 build is recorded below.
 
 ### ARCHER2 MI210 validation
 
-The recorded ARCHER2 environment uses MI210 (`gfx90a`, wave64), ROCm 6.3.4,
-direct GNU `g++`, Python 3.11 and PyTorch 2.9.1+rocm6.3. Exact compiler, package,
-library and device identities belong to each report; use those pins when reproducing a result.
-The [controlled host-workflow comparison](../bench/baselines/hip-host-workflows-2026-11/REPORT.md)
-and integrated report above describe the validated scope.
+On 11 November 2026, ARCHER2 MI210 (`gfx90a`, wave64) passed all 30 native HIP
+acceptance tests (66 unrelated tests deselected). The suite covers all 24 synthetic
+model variants/all heads in fp64/fp32 and exact/spline modes, optional outputs/ASE,
+force/stress finite differences, deterministic repeats/workspace release and
+empty/invalid graphs. The environment used ROCm 6.3.4 (HIP compile/runtime
+60342134), direct GCC 14 `g++`, CMake 4.4.4, nanobind 3.1.0, Python 3.11.7,
+PyTorch 2.9.1+rocm6.3 and mace-torch 0.3.16. Radeon/wave32 execution remains unqualified.
+The later [controlled host-workflow comparison](https://github.com/SMTG-Bham/TurboMACE-data-store/blob/main/bench/baselines/hip-host-workflows-2026-11/REPORT.md)
+passes its 124-case MI210 timing gate.
 
 Use the direct GNU compiler and explicit CPU LibSci paths below. With GPU modules
 loaded, the Cray `CC` wrapper injected `libamdhip64`, `libmpi_gtl_hsa` and MPI
@@ -356,9 +406,7 @@ python -m pip install --no-index --no-build-isolation --no-deps -e . \
 python scripts/hip/validate.py
 ```
 
-The example omits extra CPU ISA modules and host dispersion to reduce compilation time. Set
-`-Ccmake.define.TURBOMACE_DISPERSION=ON` when testing HIP host D3/D4, and rebuild the CPU
-extension as well as `_hip`. When done,
+The first build omits extra CPU ISA modules to reduce compilation time. When done,
 exit the GPU shell and run `scancel "$TM_JOB"` on the login node to release the
 holding allocation immediately.
 
@@ -369,9 +417,10 @@ for `CMAKE_PREFIX_PATH`/`BLAS_LIBRARIES`; do not substitute a different GPU stac
 The recorded ARCHER2 run used `/opt/cray/pe/gcc-native/14/bin/g++` and
 `CRAY_LIBSCI_PREFIX_DIR=/opt/cray/pe/libsci/25.09.0/GNU/12.3/x86_64`.
 Build, device discovery and the synthetic-model numerical suite passed.
-The controlled comparisons linked above use otherwise idle allocations and matched build/runtime
-provenance. Earlier shared-allocation measurements are historical diagnostics, not their timing
-reference. See [Performance](../docs/performance.md) for current measurement guidance.
+Initial shared-allocation graph benchmarks passed accuracy/repeat checks in all
+four precision/radial combinations; [the performance page](../docs/performance.md#initial-mi210-measurements)
+records those initial measurements and memory scope. The later controlled comparison linked above
+passes the 3% gate; shared-allocation timings are not used as its reference.
 
 For later test runs, submit from the checkout on `/work`:
 
@@ -395,12 +444,15 @@ checksum, installs that wheel in the pinned ROCm container, verifies the device 
 the numerical matrix. Pull requests use the hosted compile job. Hardware qualification requires
 the `hip-mi210-results` artifact from a completed MI210 job. A local cross-build found a missing
 `node_columns` symbol at import and verified the fix. The
-[local build record](../bench/baselines/hip-rocm634-compile-2026-11-20/build.json) includes both
+[local build record](https://github.com/SMTG-Bham/TurboMACE-data-store/blob/main/bench/baselines/hip-rocm634-compile-2026-11-20/build.json) includes both
 precisions' code-object targets and the wheel and runtime library hashes.
 
 The test job records results under `build/hip-validation/<job-id>`. The validator saves pytest's JUnit XML
 beside the log and records outcome counts in `environment.json`. It requires the all-variants numerical
 comparison to pass in fp32 and fp64 with both exact and spline radial evaluation. Skips for optional capabilities,
 such as a second GPU, remain visible in the report.
+Reusing an output directory starts a new attempt and clears its previous pytest log and XML. The JSON records
+`running` before preflight and ends in `passed` or `failed`, including when a required runtime, device or oracle
+is missing. Concurrent jobs need separate output directories.
 It uses a shared development allocation; timing acceptance requires a separate
 exclusive idle allocation and the same-hardware 3% gate after numerical success.

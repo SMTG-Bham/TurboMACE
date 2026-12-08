@@ -1,0 +1,277 @@
+"""Prepared periodic water and recovery of the Eco/PIGLET/Suzuki-Chin sweep."""
+
+import json
+from pathlib import Path
+import sys
+
+import numpy as np
+import pytest
+from ase import Atoms
+from ase.geometry import find_mic
+from ase.io import write
+
+from support.pimd_helpers import HarmonicTrap
+
+
+def water():
+    cell = [[7, 0, 0], [2.5, 6, 0], [0.3, 0.1, 7.0]]
+    return Atoms("O2H4", positions=[[.3, 1.0, 1], [2.7, 1.2, 1], [6.45, 1.0, 1], [.4, 1.9, 1],
+                                    [3.65, 1.2, 1], [2.65, .25, 1]], cell=cell, pbc=True)
+
+
+def test_prepared_water_triclinic_rdf(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "examples/pimd"))
+    from _common import prepared_water, water_rdf, water_rdf_radius
+
+    box = prepared_water(water())
+    assert list(box.numbers) == [8, 1, 1, 8, 1, 1]
+    positions = box.positions + np.arange(6)[:, None] * np.asarray(box.cell)[1]
+    edges = np.linspace(0, water_rdf_radius(box.cell), 21)
+    o, h = np.where(box.numbers == 8)[0], np.where(box.numbers == 1)[0]
+    displacements = [positions[i] - positions[j] for i in o for j in h if i // 3 != j // 3]
+    _, distances = find_mic(displacements, box.cell)
+    shells = 4 * np.pi * np.diff(edges ** 3) / 3
+    expected = np.histogram(distances, edges)[0] * box.get_volume() / (len(distances) * shells)
+    np.testing.assert_allclose(water_rdf(positions[None], o, h, box.cell.array, edges), expected)
+    with pytest.raises(ValueError, match="radius"):
+        water_rdf(positions[None], o, h, box.cell.array, 2 * edges)
+
+
+def test_resume_sweep_after_partial_case(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "examples/pimd"))
+    import eco_water
+
+    path = tmp_path / "water.traj"
+    write(path, water())
+    common = ["eco_water", "--synthetic", "--structure", str(path), "--walkers", "1", "--steps", "8",
+              "--beads", "4", "--reference", "4", "8", "--suzuki-chin", "--checkpoint-interval", "2"]
+    report = tmp_path / "result.json"
+    monkeypatch.setattr(sys, "argv", [*common, "--out", str(report)])
+    monkeypatch.setattr(eco_water, "load_model", lambda args: HarmonicTrap(0.2))
+    original = eco_water.pimd
+
+    def interrupt(*args, **kwargs):
+        if kwargs["path_integral"] == "suzuki-chin":
+            original(*args, **dict(kwargs, steps=4))
+            raise RuntimeError("interrupted case")
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(eco_water, "pimd", interrupt)
+    with pytest.raises(RuntimeError, match="interrupted"):
+        eco_water.main()
+    partial = json.loads(report.read_text())
+    assert [r["scheme"] for r in partial["runs"]] == ["trotter", "eco"]
+    assert partial["reference"]["beads"] == 8 and partial["reference_check"]["beads"] == 4
+    monkeypatch.setattr(eco_water, "pimd", original)
+    eco_water.main()
+    resumed = json.loads(report.read_text())
+    assert resumed["runs"][:2] == partial["runs"]
+    sc = resumed["runs"][2]
+    assert sc["resumed_trajectory"] and sc["wall_s"] is None
+
+    full = tmp_path / "full.json"
+    monkeypatch.setattr(sys, "argv", [*common, "--out", str(full)])
+    eco_water.main()
+    direct = json.loads(full.read_text())["runs"][2]
+    for field in ("seed", "potential", "kinetic_cv", "rgyr_H", "rgyr_O", "rdf"):
+        assert sc[field] == direct[field]
+
+    monkeypatch.setattr(sys, "argv", [*common, "--out", str(report), "--temperature", "280"])
+    with pytest.raises(SystemExit):
+        eco_water.main()
+    assert json.loads(report.read_text()) == resumed
+
+
+def test_assess_cost_at_matched_energy_tolerance(tmp_path, monkeypatch, capsys):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "examples/pimd"))
+    import eco_water
+
+    def case(scheme, beads, wall, potential, kinetic):
+        return dict(scheme=scheme, beads=beads, wall_s=wall, potential=[potential, 0.1], kinetic_cv=[kinetic, 0.1])
+
+    reference = case("trotter", 64, 10., -100., 25.)
+    trotter = case("trotter", 8, 3., -96., 26.)
+    trotter.update(potential_ti=[-100.3, .12], kinetic_cv_ti=[25.1, .09])
+    report = dict(reference=reference, reference_check=case("trotter", 32, 8., -99.5, 24.8),
+                  runs=[trotter, case("eco", 8, None, -100.1, 25.1),
+                        case("piglet", 6, 1., -99.1, 25.7), case("suzuki-chin", 8, 4., -100.2, 24.7)])
+    path = tmp_path / "sweep.json"
+    path.write_text(json.dumps(report))
+    monkeypatch.setattr(sys, "argv", ["eco_water", "--assess", str(path), "--energy-tolerance", "1"])
+    monkeypatch.setattr(eco_water, "load_model", lambda *_: pytest.fail("assessment ran a simulation"))
+    eco_water.main()
+    result = json.loads(capsys.readouterr().out)
+    assert result["fastest_measured"] == dict(scheme="trotter-ti", beads=8, wall_s=3.)
+    assert [row["within_tolerance"] for row in result["candidates"]] == [False, True, True, False, True]
+    report["reference_check"]["potential"][1] = np.nan
+    assert eco_water.assess_energies(report, 1.)["fastest_measured"] is None
+    del report["reference_check"]
+    assert eco_water.assess_energies(report, 1.)["fastest_measured"] is None
+
+
+def test_water_fractionation_resumes_after_gas_analysis(tmp_path, monkeypatch):
+    from ase.build import molecule
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "examples/pimd"))
+    import water_fractionation as example
+
+    args = ["water_fractionation", "--run-dir", str(tmp_path), "--checkpoint-interval", "2", "--steps", "4",
+            "--interval", "1", "--beads", "2", "--replicas", "1", "--gas-replicas", "1", "--mass-ti-points", "1",
+            "--method", "both"]
+    monkeypatch.setattr(sys, "argv", args)
+    monkeypatch.setattr(example, "load_model", lambda _: HarmonicTrap(0.1))
+    monkeypatch.setattr(example, "water_box", lambda *a, **kw: molecule("H2O"))
+    original = example.isotope_fep
+    calls = []
+
+    def interrupt(*args, **kw):
+        calls.append(kw["run_dir"].parent.name)
+        if calls == ["gas", "liquid"]:
+            original(*args, **kw)  # a native liquid sampling checkpoint exists, but no completed FEP archive
+            raise RuntimeError("interrupted liquid")
+        return original(*args, **kw)
+
+    monkeypatch.setattr(example, "isotope_fep", interrupt)
+    with pytest.raises(RuntimeError, match="interrupted liquid"):
+        example.main()
+    gas = (tmp_path / "gas-fep.npz").read_bytes()
+    monkeypatch.setattr(example, "water_box", lambda *a, **kw: pytest.fail("repeated water preparation"))
+    monkeypatch.setattr(sys, "argv", [*args, "--checkpoint-interval", "3"])
+    example.main()
+    assert calls == ["gas", "liquid", "liquid"]
+    assert (tmp_path / "gas-fep.npz").read_bytes() == gas
+    for phase in ("gas", "liquid"):
+        with np.load(tmp_path / f"{phase}-fep.npz") as stats:
+            assert 0 < stats["td_kish"] <= stats["td_frames"]
+            assert stats["sc_single_H"].shape == stats["paired"].shape == (2,)
+        for calculation in ("mass-ti", "fep"):
+            assert (tmp_path / phase / calculation / "sampling" / "latest").is_file()
+    monkeypatch.setattr(sys, "argv", [*args, "--seed", "3"])
+    with pytest.raises(ValueError, match="other settings"):
+        example.main()
+
+
+def test_sweep_walker_scatter_seed_base_and_independent_boxes(tmp_path, monkeypatch):
+    """#373: per-walker means and their scatter, --seed-base, --discard-ps and --independent-boxes; the defaults
+    keep the archived seeds and settings."""
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "examples/pimd"))
+    import eco_water
+    from _common import prepared_water
+
+    from turbomace.pimd.noise import stage_seed
+
+    path = tmp_path / "water.traj"
+    write(path, water())
+    monkeypatch.setattr(eco_water, "load_model", lambda args: HarmonicTrap(0.2))
+    run = ["eco_water", "--synthetic", "--walkers", "2", "--steps", "8", "--beads", "4", "--reference", "8"]
+
+    def sweep(*extra):
+        out = tmp_path / f"sweep{len(list(tmp_path.glob('sweep*.json')))}.json"
+        monkeypatch.setattr(sys, "argv", [*run, *extra, "--out", str(out)])
+        eco_water.main()
+        return json.loads(out.read_text())
+
+    default = sweep("--structure", str(path))
+    assert not {"seed_base", "independent_boxes", "discard_fs"} & set(default["settings"])
+    assert default["reference"]["seed"] == stage_seed(11, 8 * 8)
+    for name in ("potential", "kinetic_cv"):
+        means = default["reference"][name + "_walker_means"]
+        assert len(means) == 2 and np.isclose(np.mean(means), default["reference"][name][0])
+        assert np.isclose(default["reference"][name + "_walker_sem"], np.std(means, ddof=1) / np.sqrt(2))
+        row = default["runs"][0]
+        assert np.isclose(row[name + "_minus_reference_walker"][1],
+                          np.hypot(row[name + "_walker_sem"], default["reference"][name + "_walker_sem"]))
+    assessed = eco_water.assess_energies(default, 5.0, walker_sem=True)
+    assert assessed["sem"] == "walker scatter"
+    first = assessed["candidates"][0]["difference_meV_per_molecule"]["potential"]["sem"]
+    assert np.isclose(first, default["runs"][0]["potential_minus_reference_walker"][1])
+
+    other = sweep("--structure", str(path), "--seed-base", "12", "--discard-ps", "0.0005")
+    assert other["settings"]["seed_base"] == 12 and other["settings"]["discard_fs"] == 0.5
+    assert other["reference"]["seed"] == stage_seed(12, 8 * 8)
+
+    seeds = []
+
+    def box(model, n, temperature, seed=0, equilibration=4000):
+        seeds.append(seed)
+        atoms = prepared_water(water())
+        atoms.positions += 0.01 * (seed % 100)
+        return atoms
+
+    monkeypatch.setattr(eco_water, "water_box", box)
+    independent = sweep("--independent-boxes")
+    assert seeds == [1100, 1101] and independent["settings"]["independent_boxes"] is True
+    first, second = (np.array(b["positions"]) for b in independent["generated_boxes"])
+    assert not np.allclose(first, second)
+    monkeypatch.setattr(sys, "argv", [*run, "--independent-boxes", "--structure", str(path)])
+    with pytest.raises(SystemExit):
+        eco_water.main()
+
+
+def _piglet_xml(path, P, temperature, scale=1.0):
+    A = np.tile([[0.04, 0.1], [-0.1, 0.2]], (P, 1, 1)) * scale
+    C = np.tile([[1, 0.07], [0.07, 1.2]], (P, 1, 1)) * temperature * P
+
+    def text(array):
+        return "[" + ", ".join(f"{x:.17g}" for x in array.ravel()) + "]"
+
+    path.write_text(f"<thermostat mode='nm_gle'><A shape='({P},2,2)' units='inversefemtosecond'>{text(A)}</A>"
+                    f"<C shape='({P},2,2)' units='kelvin'>{text(C)}</C></thermostat>")
+    return path
+
+
+def test_sweep_runs_several_piglet_fits_against_one_reference(tmp_path, monkeypatch):
+    """#135: several --piglet-xml fits share the reference and the Trotter/Eco runs; each run records its fit, fits
+    at one bead count share the seed, and a sweep saved with one fit (settings ``piglet_sha256``) resumes with more."""
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "examples/pimd"))
+    import eco_water
+
+    path = tmp_path / "water.traj"
+    write(path, water())
+    first, second = _piglet_xml(tmp_path / "a.xml", 4, 300.), _piglet_xml(tmp_path / "b.xml", 4, 300., scale=2.)
+    calls = []
+    original = eco_water.pimd
+
+    def counted(*args, **kwargs):
+        calls.append((kwargs["beads"], type(kwargs["thermostat"]).__name__))
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(eco_water, "pimd", counted)
+    monkeypatch.setattr(eco_water, "load_model", lambda args: HarmonicTrap(0.2))
+    run = ["eco_water", "--synthetic", "--structure", str(path), "--walkers", "1", "--steps", "8", "--beads", "4",
+           "--reference", "8", "--checkpoint-interval", "4"]
+    single = tmp_path / "single.json"
+    monkeypatch.setattr(sys, "argv", [*run, "--piglet-xml", str(first), "--out", str(single)])
+    eco_water.main()
+    saved = json.loads(single.read_text())
+    assert [r["scheme"] for r in saved["runs"]] == ["trotter", "eco", "piglet"]
+    assert "piglet_sha256" not in saved["settings"]
+    # A sweep written before several fits were allowed stored the one fit in its settings.
+    saved["settings"]["piglet_sha256"] = saved["runs"][2]["fit"]["sha256"]
+    single.write_text(json.dumps(saved))
+    calls.clear()
+    monkeypatch.setattr(sys, "argv", [*run, "--piglet-xml", str(first), str(second), "--out", str(single)])
+    eco_water.main()
+    assert calls == [(4, "PIGLET")]  # only the new fit ran
+    both = json.loads(single.read_text())
+    assert both["runs"][:3] == saved["runs"]
+    a, b = both["runs"][2:]
+    assert (Path(a["fit"]["source"]).name, Path(b["fit"]["source"]).name) == ("a.xml", "b.xml")
+    assert a["seed"] == b["seed"] and a["kinetic_cv"] != b["kinetic_cv"]
+    checkpoints = sorted(p.name for p in (tmp_path / "single.json.checkpoints").iterdir())
+    assert checkpoints == sorted(["reference-8", "trotter-4", "eco-4", f"piglet-4-{a['fit']['sha256'][:12]}",
+                                  f"piglet-4-{b['fit']['sha256'][:12]}"])
+
+    fresh = tmp_path / "fresh.json"
+    monkeypatch.setattr(sys, "argv", [*run, "--piglet-xml", str(second), str(first), str(second), "--out", str(fresh)])
+    eco_water.main()
+    direct = json.loads(fresh.read_text())["runs"]
+    assert [Path(r["fit"]["source"]).name for r in direct[2:]] == ["b.xml", "a.xml"]  # duplicates run once
+    for field in ("seed", "potential", "kinetic_cv", "rdf"):
+        assert direct[2][field] == b[field] and direct[3][field] == a[field]
+    rows = eco_water.assess_energies(both, 1e6)["candidates"]
+    assert [row.get("fit") for row in rows] == [None, None, "a.xml", "b.xml"]
+    eighth = _piglet_xml(tmp_path / "c.xml", 8, 300.)
+    monkeypatch.setattr(sys, "argv", [*run, "--piglet-xml", str(first), str(eighth), "--out", str(fresh)])
+    with pytest.raises(SystemExit):
+        eco_water.main()

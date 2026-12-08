@@ -15,7 +15,15 @@
 #include "turbomace/tmace_reader.hpp"
 #ifdef TURBOMACE_HOST_DISPERSION
 #include "dispersion_binding.hpp"
+#include "fourier_d3_binding.hpp"
 #endif
+#include "turbomace_build_info.h"
+
+// Build provenance (#556): the string stays in the binary between its markers, where turbomace_doctor finds it
+// without importing the module (`used`: the compiler keeps it although nothing refers to the array).
+// (exported, so the linker's section collection keeps it)
+extern "C" __attribute__((visibility("default"), used)) const char tm_build_info_marker[] =
+    "TURBOMACE_BUILD_INFO_BEGIN" TM_BUILD_INFO_JSON "TURBOMACE_BUILD_INFO_END";
 
 using namespace turbomace;
 
@@ -228,8 +236,40 @@ void bind_cuda_engine(nb::module_& m, const char* name) {
           nb::arg("n_systems"), nb::arg("cells"), nb::arg("pbc"), nb::arg("total_charge"), nb::arg("total_spin"),
           nb::arg("external_field"))
       .def("set_sh_frame", &Engine::set_sh_frame, nb::arg("yzx"))
+      .def(
+          "set_alchemical_weights",
+          [](Engine& e, F64 node_w, F64 edge_w) {
+            // alchemical weights (#546): host node_w [N] and edge_w [E] in the caller's order; two empty arrays clear
+            if (node_w.ndim() != 1 || edge_w.ndim() != 1)
+              throw nb::value_error("node_w and edge_w must be one-dimensional");
+            e.set_alchemical_weights(node_w.data(), int64_t(node_w.size()), edge_w.data(), int64_t(edge_w.size()));
+          },
+          nb::arg("node_w"), nb::arg("edge_w"))
+      .def_prop_ro("alchemical", &Engine::alchemical)
+      .def(
+          "alchemical_edge_grad",
+          [](Engine& e, nb::ndarray<double, nb::c_contig, nb::device::cpu> out) {
+            // dE/dedge_w of the last call with a backward pass into the host array out [E] (float64, caller's order)
+            if (out.ndim() != 1) throw nb::value_error("out must be one-dimensional");
+            nb::gil_scoped_release release;
+            e.alchemical_edge_grad(out.data(), int64_t(out.size()));
+          },
+          nb::arg("out"))
       .def_prop_ro("long_range", &Engine::long_range)
       .def("add_output", &Engine::add_output, nb::arg("id"))
+      .def("add_grad_output", &Engine::add_grad_output, nb::arg("id"))
+      .def(
+          "grad_system_sums",
+          [](Engine& e, int id, int64_t S, nb::ndarray<double, nb::c_contig, nb::device::cpu> out) {
+            // sums over each system's atoms of the gradient (kept by add_grad_output) of a node value of the last call
+            // with a backward pass, into the host array out [S, width] (float64; MACEField's dE/dfield, #641)
+            if (S < 0) throw nb::value_error("grad_system_sums: negative system count");
+            if (out.ndim() != 2 || int64_t(out.shape(0)) != S || int64_t(out.shape(1)) != e.value_width(id))
+              throw nb::value_error("grad_system_sums: out must have shape [S, value_width]");
+            nb::gil_scoped_release release;
+            e.grad_system_sums(id, S, out.data());
+          },
+          nb::arg("id"), nb::arg("n_systems"), nb::arg("out"))
       .def("value_width", &Engine::value_width, nb::arg("id"))
       // an output of the last call into the device array out [N, value_width] (float64, user atom order), or its
       // columns cols into out [N, len(cols)]
@@ -338,8 +378,8 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
   // The native .tmace reader (#40, used by the LAMMPS library): its lowering, for tests against
   // turbomace.lowering.lower. Returns (meta, ops), ops = [(kind, inputs, output, ints, reals)] with
   // {name: (values, shape)}.
-  m.def("_read_tmace", [](const std::string& path) {
-    const tmace::Lowered L = tmace::read(path);
+  m.def("_read_tmace", [](const std::string& path, nb::object head) {
+    const tmace::Lowered L = head.is_none() ? tmace::read(path) : tmace::read(path, nb::cast<std::string>(head).c_str());
     nb::dict meta;
     meta["n_values"] = L.n_values;
     meta["n_elements"] = L.n_elements;
@@ -374,10 +414,17 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
       ops.append(nb::make_tuple(op.kind, in, op.out, ints, reals));
     }
     return nb::make_tuple(meta, ops);
-  });
+  }, nb::arg("path"), nb::arg("head").none() = nb::none());
 #ifdef TURBOMACE_HOST_DISPERSION
   m.attr("has_host_dispersion") = true;
   bind_host_dispersion(m);
+  bind_host_fourier_d3(m);  // native FourierD3 (#551)
+#ifdef TURBOMACE_FOURIER_D3_CUDA
+  m.attr("has_cuda_fourier_d3") = true;
+  bind_cuda_fourier_d3(m);
+#else
+  m.attr("has_cuda_fourier_d3") = false;
+#endif
 #else
   m.attr("has_host_dispersion") = false;
 #endif
@@ -389,6 +436,7 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
 #endif
 #ifdef TURBOMACE_CUDA
   m.attr("has_cuda") = true;
+  m.attr("nl_extent_mb") = true;  // nl_extent takes any number of atoms (multi-block above 4096, #502)
 #else
   m.attr("has_cuda") = false;
 #endif
@@ -397,6 +445,9 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
 #else
   m.attr("has_metal") = false;
 #endif
+  m.attr("build_info_json") = std::string(tm_build_info_marker + sizeof("TURBOMACE_BUILD_INFO_BEGIN") - 1,
+                                         sizeof(tm_build_info_marker) - sizeof("TURBOMACE_BUILD_INFO_BEGIN") -
+                                             sizeof("TURBOMACE_BUILD_INFO_END") + 1);
   m.def("num_threads", &tm_max_threads);
   // The calling thread's OpenMP count for the length of a `with` block (#505): turbomace.model runs the neighbour
   // search and the host dispersion of a model with `num_threads` set inside it, as the engine's ThreadScope does for
@@ -597,5 +648,45 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
         nb::arg("header_name"), nb::arg("header_source"), nb::arg("extra_options") = std::vector<std::string>());
   m.def("_kernel_cache_stats", &cuda_kernel_cache_stats);
   m.def("_nvrtc_drain", &cuda_nvrtc_drain, nb::call_guard<nb::gil_scoped_release>());
+  m.def("_nvrtc_library", &cuda_nvrtc_library);
+  // The engines' device allocator (#501): alloc(nbytes) -> int pointer (0 or an exception: out of memory) and
+  // free(pointer), e.g. PyTorch's caching allocator (turbomace.set_cuda_allocator); None, None: cudaMalloc/cudaFree.
+  m.def("_set_device_allocator", [](nb::object alloc, nb::object free) {
+    if (alloc.is_none() || free.is_none()) {
+      cuda_set_device_allocator(nullptr, nullptr);
+      return;
+    }
+    // held for the process lifetime (a block may be freed after the module's objects are gone; see py_free)
+    static nb::object* fa = new nb::object();
+    static nb::object* ff = new nb::object();
+    *fa = alloc;
+    *ff = free;
+    struct T {
+      static void* py_alloc(size_t bytes) {
+        nb::gil_scoped_acquire gil;
+        try {
+          return reinterpret_cast<void*>(nb::cast<uintptr_t>((*fa)(bytes)));
+        } catch (...) {
+          return nullptr;  // (PyTorch's OutOfMemoryError, or anything else: reported as out of memory)
+        }
+      }
+      static void py_free(void* p) {
+        if (!Py_IsInitialized() || tm_py_finalizing()) return;  // (at exit the CUDA context goes with the process)
+        nb::gil_scoped_acquire gil;
+        try {
+          (*ff)(reinterpret_cast<uintptr_t>(p));
+        } catch (...) {
+        }
+      }
+      static bool tm_py_finalizing() {
+#if PY_VERSION_HEX >= 0x030D0000
+        return Py_IsFinalizing();
+#else
+        return _Py_IsFinalizing();
+#endif
+      }
+    };
+    cuda_set_device_allocator(&T::py_alloc, &T::py_free);
+  }, nb::arg("alloc").none(), nb::arg("free").none());
 #endif
 }

@@ -40,8 +40,9 @@ inline kernel_cache::Key nvrtc_cache_key(const std::string& source, const char* 
                                 header ? 1 : 0, opt.v, NvrtcOptions::n);
 }
 
-// Process-wide counters of the cubin cache (read by tests through _core._kernel_cache_stats).
-enum KernelCacheCounter { kc_hits, kc_compiles, kc_stores, kc_reloads, kc_count };
+// Process-wide counters of the cubin cache (read by tests through _core._kernel_cache_stats); kc_helpers: NVRTC
+// helper processes started (cuda_nvrtc_helper.hpp).
+enum KernelCacheCounter { kc_hits, kc_compiles, kc_stores, kc_reloads, kc_helpers, kc_count };
 inline std::atomic<long>& kernel_cache_counter(int i) {
   static std::atomic<long> c[kc_count];
   return c[i];
@@ -54,9 +55,11 @@ inline std::atomic<long>& kernel_cache_counter(int i) {
 // Compilation is independent of the calling thread's CUDA context. In
 // particular, Symcon compiles parts concurrently and loads all resulting
 // modules later on the engine thread, only after every part has succeeded.
+// `known` (optional): the program's cache key (nvrtc_cache_key of the same arguments), when the caller has it already
+// (hashing the multi-node symcon sources, 0.2-0.4 MB each, is not free).
 inline bool compile_nvrtc_run(const std::string& source, const char* name, const std::string& architecture,
                               std::vector<char>& cubin, const char* diagnostic_name, const NvrtcHeader* header,
-                              bool* cached, bool refresh) {
+                              bool* cached, bool refresh, const kernel_cache::Key* known = nullptr) {
   const auto t0 = std::chrono::steady_clock::now();
   const bool profile = env_flag("TM_PROFILE");
   if (profile) prof_mark(std::string("nvrtc begin ") + diagnostic_name + " " + std::to_string(source.size()));
@@ -68,30 +71,35 @@ inline bool compile_nvrtc_run(const std::string& source, const char* name, const
               source.size());
   };
   if (cached) *cached = false;
-  const kernel_cache::Key key = nvrtc_cache_key(source, name, architecture, header);
+  const kernel_cache::Key key = known ? *known : nvrtc_cache_key(source, name, architecture, header);
   if (!refresh && kernel_cache::load(key, cubin)) {
     kernel_cache_counter(kc_hits)++;
     if (cached) *cached = true;
     report("cache hit");
     return true;
   }
+  const NvrtcApi* api = nvrtc_api();  // (dlopen, #501: none without libnvrtc, and the caller uses its generic kernel)
+  if (!api) {
+    report("no libnvrtc");
+    return false;
+  }
   const NvrtcOptions opt(architecture);
   NvrtcProgram program;
-  if (nvrtcCreateProgram(&program.handle, source.c_str(), name, header ? 1 : 0,
-                         header ? &header->source : nullptr, header ? &header->name : nullptr) != NVRTC_SUCCESS)
+  if (api->create(&program.handle, source.c_str(), name, header ? 1 : 0, header ? &header->source : nullptr,
+                  header ? &header->name : nullptr) != NVRTC_SUCCESS)
     return false;
-  if (nvrtcCompileProgram(program, NvrtcOptions::n, opt.v) != NVRTC_SUCCESS) {
+  if (api->compile(program, NvrtcOptions::n, opt.v) != NVRTC_SUCCESS) {
     size_t size = 0;
-    nvrtcGetProgramLogSize(program, &size);
+    api->log_size(program, &size);
     std::string log(size, '\0');
-    nvrtcGetProgramLog(program, log.data());
+    api->log(program, log.data());
     fprintf(stderr, "turbomace: NVRTC %s failed (using the generic kernel):\n%s\n", diagnostic_name, log.c_str());
     return false;
   }
   size_t size = 0;
-  nvrtcGetCUBINSize(program, &size);
+  api->cubin_size(program, &size);
   cubin.resize(size);
-  nvrtcGetCUBIN(program, cubin.data());
+  api->cubin(program, cubin.data());
   kernel_cache_counter(kc_compiles)++;
   if (kernel_cache::store(key, cubin)) kernel_cache_counter(kc_stores)++;
   report(refresh ? "compiled (cached cubin did not load)" : "compiled");
@@ -134,11 +142,13 @@ class NvrtcPrefetch {
     snprintf(buf, sizeof buf, "|%p|", owner);
     return key.hex() + buf + kernel_cache::directory();
   }
-  // queue one program (not started until flush); a program already queued for this owner is skipped
+  // queue one program (not started until flush); a program already queued for this owner is skipped. `known`: its
+  // cache key, when the caller has it (see compile_nvrtc_run)
   void submit(const void* owner, const std::string& source, const char* name, const std::string& architecture,
-              const NvrtcHeader* header, const char* diagnostic_name, int priority = 0) {
+              const NvrtcHeader* header, const char* diagnostic_name, int priority = 0,
+              const kernel_cache::Key* known = nullptr) {
     if (threads() <= 1) return;
-    const kernel_cache::Key ck = nvrtc_cache_key(source, name, architecture, header);
+    const kernel_cache::Key ck = known ? *known : nvrtc_cache_key(source, name, architecture, header);
     // a program on disk is read by whoever asks for it (milliseconds): worker threads reading and checking
     // cubins beside the OpenMP table build only slowed it
     if (kernel_cache::exists(ck)) return;
@@ -148,10 +158,10 @@ class NvrtcPrefetch {
     const NvrtcHeader hdr = header ? *header : NvrtcHeader{nullptr, nullptr};
     const bool has_header = header != nullptr;
     auto task = std::make_shared<std::packaged_task<Prefetched()>>(
-        [source, name = std::string(name), architecture, hdr, has_header, dn = std::string(diagnostic_name)] {
+        [source, name = std::string(name), architecture, hdr, has_header, dn = std::string(diagnostic_name), ck] {
           Prefetched r;
           r.ok = compile_nvrtc_run(source, name.c_str(), architecture, r.cubin, dn.c_str(), has_header ? &hdr : nullptr,
-                                   &r.cached, false);
+                                   &r.cached, false, &ck);
           return r;
         });
     entries_[fk] = {owner, task->get_future().share()};
@@ -263,15 +273,17 @@ class NvrtcPrefetch {
   bool stop_ = false;
 };
 
-// compile_nvrtc_run, or the cubin a prefetch of this owner has already built (or is building)
+// compile_nvrtc_run, or the cubin a prefetch of this owner has already built (or is building). The key is hashed once
+// (`known`: the caller's).
 inline bool compile_nvrtc(const std::string& source, const char* name, const std::string& architecture,
                           std::vector<char>& cubin, const char* diagnostic_name,
                           const NvrtcHeader* header = nullptr, bool* cached = nullptr, bool refresh = false,
-                          const void* owner = NvrtcPrefetch::current_owner()) {
+                          const void* owner = NvrtcPrefetch::current_owner(), const kernel_cache::Key* known = nullptr) {
+  const kernel_cache::Key key = known ? *known : nvrtc_cache_key(source, name, architecture, header);
   if (!refresh && owner) {
     Prefetched p;
     const auto t0 = std::chrono::steady_clock::now();
-    if (NvrtcPrefetch::get().take(owner, nvrtc_cache_key(source, name, architecture, header), p)) {
+    if (NvrtcPrefetch::get().take(owner, key, p)) {
       if (env_flag("TM_PROFILE"))
         fprintf(stderr, "nvrtc %-18s %9.3f ms  waited for the prefetch\n", diagnostic_name,
                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
@@ -281,22 +293,28 @@ inline bool compile_nvrtc(const std::string& source, const char* name, const std
       return true;
     }
   }
-  return compile_nvrtc_run(source, name, architecture, cubin, diagnostic_name, header, cached, refresh);
+  return compile_nvrtc_run(source, name, architecture, cubin, diagnostic_name, header, cached, refresh, &key);
 }
 
 // Compile (or fetch) and load: `load(cubin)` loads the module and its functions and returns true when they are
 // ready. A cached cubin that does not load is recompiled once and its cache entry overwritten.
 template <class Load>
 bool compile_and_load(const std::string& source, const char* name, const std::string& architecture,
-                      const char* diagnostic_name, const NvrtcHeader* header, Load&& load) {
+                      const char* diagnostic_name, const NvrtcHeader* header, Load&& load,
+                      const kernel_cache::Key* known = nullptr) {
   std::vector<char> cubin;
   bool cached = false;
-  if (!compile_nvrtc(source, name, architecture, cubin, diagnostic_name, header, &cached)) return false;
+  const kernel_cache::Key key = known ? *known : nvrtc_cache_key(source, name, architecture, header);
+  if (!compile_nvrtc(source, name, architecture, cubin, diagnostic_name, header, &cached, false,
+                     NvrtcPrefetch::current_owner(), &key))
+    return false;
   if (load(cubin)) return true;
   if (!cached) return false;
   kernel_cache_counter(kc_reloads)++;
   kernel_cache::debug("cached cubin did not load, recompiling", diagnostic_name);
-  return compile_nvrtc(source, name, architecture, cubin, diagnostic_name, header, nullptr, true) && load(cubin);
+  return compile_nvrtc(source, name, architecture, cubin, diagnostic_name, header, nullptr, true,
+                       NvrtcPrefetch::current_owner(), &key) &&
+         load(cubin);
 }
 
 }  // namespace turbomace::cuda_detail

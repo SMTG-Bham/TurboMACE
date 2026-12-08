@@ -422,6 +422,33 @@ def _peak_rss_bytes():
         return None
 
 
+def _peak_footprint_bytes():
+    """This process's lifetime peak physical footprint in bytes on macOS, else None. Metal buffers count towards the
+    footprint but barely towards ``ru_maxrss`` (unified memory), so Metal memory peaks need this figure."""
+    if sys.platform != "darwin":
+        return None
+    import ctypes
+
+    fields = ["user_time", "system_time", "pkg_idle_wkups", "interrupt_wkups", "pageins", "wired_size",
+              "resident_size", "phys_footprint", "proc_start_abstime", "proc_exit_abstime", "child_user_time",
+              "child_system_time", "child_pkg_idle_wkups", "child_interrupt_wkups", "child_pageins",
+              "child_elapsed_abstime", "diskio_bytesread", "diskio_byteswritten", "cpu_time_qos_default",
+              "cpu_time_qos_maintenance", "cpu_time_qos_background", "cpu_time_qos_utility", "cpu_time_qos_legacy",
+              "cpu_time_qos_user_initiated", "cpu_time_qos_user_interactive", "billed_system_time",
+              "serviced_system_time", "logical_writes", "lifetime_max_phys_footprint"]
+
+    class RusageInfoV4(ctypes.Structure):  # <sys/resource.h> rusage_info_v4, padded for the fields after ours
+        _fields_ = [("uuid", ctypes.c_uint8 * 16)] + [(name, ctypes.c_uint64) for name in fields] + [
+            ("tail", ctypes.c_uint64 * 64)]
+
+    info = RusageInfoV4()
+    try:
+        status = ctypes.CDLL("/usr/lib/libSystem.B.dylib").proc_pid_rusage(os.getpid(), 4, ctypes.byref(info))
+    except OSError:
+        return None
+    return int(info.lifetime_max_phys_footprint) if status == 0 else None
+
+
 FOREIGN_CORES_LIMIT = 0.5  # CPU time of other processes (in cores) above which a CPU run is flagged as on a busy node
 
 
@@ -514,7 +541,9 @@ class _EnvironmentWatch:
             load = list(os.getloadavg())
         except (OSError, AttributeError):
             load = None
-        return {"checked": True, "controlled": not warnings, "warnings": warnings, "threads": self.case["threads"],
+        checked = affinity is not None and all(cores is not None for cores in self.foreign.values())
+        return {"checked": checked, "controlled": checked and not warnings, "warnings": warnings,
+                "threads": self.case["threads"],
                 "affinity_cpus": affinity, "node_cpus": os.cpu_count(), "load_average": load,
                 "foreign_cores": {k: None if v is None else round(v, 3) for k, v in self.foreign.items()},
                 **environment, "slurm_job_id": os.environ.get("SLURM_JOB_ID")}
@@ -905,6 +934,18 @@ def _environment_warnings_of(*rows):
     return warnings
 
 
+def _environment_controlled(row):
+    check = row.get("environment_check") or {}
+    return bool(check.get("checked") is True and check.get("controlled") is True
+                and not check.get("warnings")
+                and ("rounds" not in row or row["rounds"] == check.get("rounds_checked")))
+
+
+def _report_controlled(rows):
+    measured = [row for row in rows if row.get("status") == "success"]
+    return bool(measured) and all(_environment_controlled(row) for row in measured)
+
+
 def compare_reports(baseline, candidate, threshold=0.03, require_controlled=False, strict=False):
     """Fail closed on missing cases, failed accuracy or changed benchmark inputs.
 
@@ -914,7 +955,7 @@ def compare_reports(baseline, candidate, threshold=0.03, require_controlled=Fals
     at p = 1/20); with overlapping rounds the case is `inconclusive` and must be rerun with more rounds. A case whose
     rounds spread by more than the threshold is flagged `noisy`: too noisy to gate on a 3% limit. `strict=True`, and
     reports without rounds (a single process per case), use the plain median rule. `require_controlled` makes a case
-    whose run reported an uncontrolled environment (unset pinning, oversubscription, busy node) incomparable.
+    without a confirmed controlled environment (including for every interleaved round) incomparable.
     """
     if not math.isfinite(threshold) or threshold < 0:
         raise ValueError("threshold must be finite and nonnegative")
@@ -949,8 +990,10 @@ def compare_reports(baseline, candidate, threshold=0.03, require_controlled=Fals
             reason = _provenance_problem(left) or _provenance_problem(right)
         elif not left.get("provenance") or _comparable_provenance(left) != _comparable_provenance(right):
             reason = "model, fixture, dependencies, hardware or build/runtime settings changed"
-        elif require_controlled and _environment_warnings_of(left, right):
-            reason = "run environment not controlled: " + "; ".join(_environment_warnings_of(left, right))
+        elif require_controlled and not all(_environment_controlled(item) for item in (left, right)):
+            warnings = _environment_warnings_of(left, right)
+            reason = ("run environment not controlled: " + "; ".join(warnings) if warnings
+                      else "controlled run environment was not verified for both cases")
         if reason:
             row.update(status="incomparable", reason=reason)
             incomparable = True
@@ -1066,8 +1109,7 @@ def run_suite(config, output, timeout=300, require_all=False, require_controlled
     failed = any(status in {"error", "timeout"} for status in statuses) or (require_all and "skipped" in statuses)
     # A run containing no measured cases cannot establish a baseline.
     failed |= "success" not in statuses
-    # CPU rows say whether the pinning and the node were controlled (#283); --require-controlled makes that a failure
-    report["controlled"] = not any((row.get("environment_check") or {}).get("warnings") for row in report["results"])
+    report["controlled"] = _report_controlled(report["results"])
     failed |= require_controlled and not report["controlled"]
     report["status"] = "fail" if failed else "pass"
     report["finished_utc"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
@@ -1087,15 +1129,22 @@ def main(argv=None):
             sub.add_argument("--timeout", type=float, default=300, help="seconds per isolated case")
             sub.add_argument("--require-all", action="store_true", help="fail on unsupported/skipped cases too")
             sub.add_argument("--require-controlled", action="store_true",
-                             help="fail when a CPU case ran with unset pinning, oversubscribed threads or on a busy node")
+                             help="require observation of controlled pinning and node load for every measured case")
             sub.add_argument("--profile-calls", type=int, default=3,
                              help="CPU engine calls with the per-op time record on, after the timed samples (0: none)")
+    if __package__:
+        from . import qtb_water
+    else:
+        import qtb_water
+
+    qtb_water.add_arguments(commands.add_parser("qtb-water", help="time quantum thermal baths and compare water observables"))
     compare = commands.add_parser("compare")
     compare.add_argument("baseline")
     compare.add_argument("candidate")
     compare.add_argument("--threshold", type=float, default=0.03, help="maximum median slowdown fraction (default 0.03)")
     compare.add_argument("--strict", action="store_true", help="plain median rule: ignore the round medians of cpu_gate reports")
-    compare.add_argument("--require-controlled", action="store_true", help="cases from uncontrolled runs are incomparable")
+    compare.add_argument("--require-controlled", action="store_true",
+                         help="require verified control for both measurements of each case")
     compare.add_argument("--output")
     worker = commands.add_parser("_worker", help=argparse.SUPPRESS)
     worker.add_argument("input")
@@ -1111,6 +1160,9 @@ def main(argv=None):
         _write_json(args.output, result)
         return 1 if result["status"] == "error" else 0
     try:
+        if args.command == "qtb-water":
+            qtb_water.run(args)
+            return 0
         if args.command == "compare":
             result = compare_reports(json.loads(Path(args.baseline).read_text()),
                                      json.loads(Path(args.candidate).read_text()), args.threshold,

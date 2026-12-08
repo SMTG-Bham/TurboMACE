@@ -208,6 +208,14 @@ void check_packed_table() {
   std::vector<double> from_packed;
   sample(from_packed);
   assert(from_packed == from_table);  // the packed rows hold exactly the rounded table
+  {  // #505: the fill writes the same packed rows itself, without ever holding the double table
+    Radial direct(parameters());
+    double e3 = 0;
+    direct.prepare_tables(1, opt, {0}, e3, false, false, false, true, true);
+    assert(direct.hi_float_used && direct.table.empty() && e3 == reported);
+    assert(direct.packed_stride == radial.packed_stride && direct.packed_rows == radial.packed_rows);
+    assert(direct.packed == radial.packed);  // padding included
+  }
   double jump_y = 0, jump_d = 0, err = 0;
   for (size_t k = 0; k < knots.size(); ++k) {
     jump_y = std::max(jump_y, std::abs(from_packed[4 * k] - from_packed[4 * k + 2]) / scale);

@@ -67,6 +67,17 @@ nvrtcResult nvrtcVersion(int* major, int* minor) {  // part of the on-disk cache
 int main() {
   setenv("TM_KERNEL_CACHE", "0", 1);  // every call must reach NVRTC: no hits from (or writes to) the user's cache
   using namespace turbomace::cuda_detail;
+  NvrtcApi api;  // the entry points the engine would load with dlopen (cuda_nvrtc.hpp, #501)
+  api.version = nvrtcVersion;
+  api.create = nvrtcCreateProgram;
+  api.destroy = nvrtcDestroyProgram;
+  api.compile = nvrtcCompileProgram;
+  api.log_size = nvrtcGetProgramLogSize;
+  api.log = nvrtcGetProgramLog;
+  api.cubin_size = nvrtcGetCUBINSize;
+  api.cubin = nvrtcGetCUBIN;
+  assert(api.complete());
+  nvrtc_api_override() = &api;
   std::vector<char> cubin;
   auto compile = [&] { return compile_nvrtc("kernel source", "kernel.cu", "--gpu-architecture=sm_80",
                                            cubin, "test kernel", expected_header); };

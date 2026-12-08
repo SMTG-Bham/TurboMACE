@@ -1,62 +1,74 @@
 # Installation
 
-TurboMACE is installed from source with pip. Use an isolated Python environment and choose the
-backend for the machine where you will run calculations. A `.tmace` model can be exported on a
-different machine; exporting needs mace-torch, but loading an existing program does not.
-
-## Requirements
-
-- Python 3.10 or newer, with development headers.
-- A C++20 compiler and CMake 3.24 or newer. pip installs the Python build tools
-  (scikit-build-core and nanobind) in an isolated build environment.
-- BLAS development libraries and CBLAS headers on Linux, normally OpenBLAS; macOS uses Accelerate.
-- OpenMP for multithreaded CPU execution. A build without OpenMP runs the CPU engine on one thread.
-
-The supported development recipes below target Linux and Apple Silicon macOS. On Windows, use a
-Linux environment such as WSL for these recipes; there is no documented native Windows build.
-The shell examples use Bash. If you need compilers and BLAS installed into the environment for you,
-start with the [Conda development environment](#conda-development-environment).
+TurboMACE is installed from source with pip. The build compiles a C++ extension (scikit-build-core
+and nanobind), so you need Python 3.10 or newer, a C++20 compiler, CMake and a BLAS library
+(OpenBLAS on Linux; Accelerate on macOS). Install into a virtual environment or a Conda environment.
 
 ## With pip
 
 ```bash
 git clone https://github.com/SMTG-Bham/TurboMACE.git
 cd TurboMACE
-python -m pip install .
+pip install .
 ```
 
 This builds the CPU backend, the CUDA backend if `nvcc` is found, and the Metal backend on macOS.
-The base package needs only NumPy 2.0 or newer and safetensors. Optional extras add the parts that need other
+The base package needs only NumPy (2.0 or newer) and safetensors. Optional extras add the parts that need other
 packages:
 
 | Extra | Installs | Needed for |
 | --- | --- | --- |
 | `export` | torch, mace-torch | `turbomace-export` (converting models) |
-| `ase` | ase | the ASE calculator, `compute()` on `ase.Atoms`, and structure/analysis tools |
+| `ase` | ase | the ASE calculator, `compute()` on `ase.Atoms`, `relax`, `md` |
 | `torchsim` | torch, torch-sim-atomistic | the torch-sim model |
-| `symmetry` | moyopy | optional space-group identification and result labels |
-| `test` | pytest, ase, vesin, torch, mace-torch | repository tests and the synthetic benchmark fixtures |
+| `symmetry` | moyopy | `turbomace.constraints.space_group` and the `space_group_start` / `space_group_end` of `FixSymmetry` runs; `FixSymmetry` itself needs no extra |
 
 ```bash
-python -m pip install '.[export,ase]'   # export, ASE, relaxation and MD
-python -m pip install '.[ase,torchsim]' # add the torch-sim interface
+pip install '.[export,ase]'            # convert models and use the Python API
+pip install '.[ase,torchsim]'          # run with torch-sim as well
 ```
 
-The simulation drivers (`Relaxation`, `MD` and `pimd`) and the displacement workflows
-(`Vibrations`, `Phonons`) need both ASE and PyTorch. The `ase` extra alone does not install PyTorch;
-use `export,ase` above, or install a suitable PyTorch build separately. On a cluster, retain the
-module-provided PyTorch instead of replacing it with a pip wheel.
+The batched drivers (`turbomace.relax`, `turbomace.md`) also need PyTorch, which
+the `export` and `torchsim` extras install. Use `pip install -e .` instead of `pip install .` if you
+want to edit the Python code.
 
-Use `python -m pip install -e .` for an editable installation. Python edits then take effect
-immediately; C++ edits still require a rebuild. To force a CPU build even when CUDA is installed:
+Check what was built and that it works (#556):
 
 ```bash
-TURBOMACE_CUDA=OFF python -m pip install '.[export,ase]'
+turbomace version          # version, source commit, build options: reads the files, does not import the extension
+turbomace doctor           # backends, devices, BLAS and OpenMP, NVRTC cache, and a parity smoke test per backend
+turbomace doctor --json    # the same as JSON, for a bug report
 ```
 
-On macOS this still includes Metal. Add `-Ccmake.define.TURBOMACE_METAL=OFF` if you also want to omit it.
+`turbomace version` prints the commit the extension was built from, whether the tracked files had uncommitted changes
+at configure time (`with uncommitted changes`; an edit made after the last CMake configure is not seen), and the build
+options (CUDA toolkit and architectures, Metal, HIP, OpenMP, dispersion, the CPU modules, the BLAS it was built
+against). It works when `import turbomace` fails, and warns when the extension files disagree with each other or with
+the Python sources (a stale build). In an editable install it reads both package directories, the source tree and
+the compiled files. `turbomace doctor` also loads the extension, in a subprocess per backend, and
+evaluates a small bundled model on each: the CPU in float64 against a stored mace-torch result, and the other backends
+and precisions against the CPU float64 result. With HIP installed, the report includes the native runtime
+version and every visible AMD device's logical index, name and gfx architecture. Doctor tests `hip:0` in
+fp64 and fp32. An accelerator build with no visible device reports a warning. A broken HIP runtime,
+failed Metal or HIP device enumeration, or a failed smoke test on a visible device gives exit status 1.
+`--no-smoke` still probes the installed runtimes and devices. The wheel installation test runs
+`turbomace doctor --require-smoke` so that missing bundled test data fails the build. Both evaluations
+of the bundled model must return a finite energy per structure and three finite force components per atom.
+`turbomace bench engine --device auto` selects Metal when a device is visible and the requested precision is fp32.
+`turbomace bench engine MODEL.tmace` times the engine on a SrTiO3
+supercell with a model you give it (`--cells 4` is 320 atoms; use MACE-OMAT-0 medium for numbers comparable with
+{doc}`../performance`); it downloads nothing. Add `--reference MODEL.model` to compare the timed outputs with
+the corresponding trusted local mace-torch checkpoint (requires the `export` and `ase` extras). The reference
+runs once on the CPU in fp64 with the same structure and model head. For a multihead file, `--head NAME`
+selects the head for both evaluators. The JSON report records the timed head. The benchmark checks the
+dimensions and finiteness of its final energy, forces and virial before reporting. The report gives the absolute energy error
+per atom, maximum force and stress component errors, and the limits for the timed precision. A failed parity
+check exits with status 1. Add `--check` to `--reference` to make the comparison opt-in: when mace-torch, torch
+or ASE cannot be imported, the benchmark prints why the check was skipped (`parity_skipped` in the JSON report) and
+exits with status 0 instead of stopping with an error. Without `--reference` and `--check` the output is unchanged.
+Use `--json` for machine-readable results.
 
-Check what was built:
+The older one-liner still works:
 
 ```bash
 python -c "import turbomace, turbomace._core as c; print(turbomace.__version__, 'CUDA:', c.has_cuda, 'Metal:', c.has_metal)"
@@ -70,34 +82,37 @@ wheels are not enough to build. CUDA 12 and 13 both work. Use the same major ver
 PyTorch build, because both provide libraries with the same names.
 
 ```bash
-TURBOMACE_CUDA=ON python -m pip install . -Ccmake.define.CMAKE_CUDA_ARCHITECTURES="80;90"
+TURBOMACE_CUDA=ON pip install . -Ccmake.define.CMAKE_CUDA_ARCHITECTURES="80;90"
 python -c "import turbomace._core as c; assert c.has_cuda"
 ```
 
+A CUDA wheel is one wheel for all supported GPUs: cubins for sm_80, 86, 89 and 90 plus compute_90 PTX
+(`CMAKE_CUDA_ARCHITECTURES="80-real;86-real;89-real;90"`). GPUs older than sm_80 are not supported:
+V100 (sm_70) and T4 (sm_75) will not run.
+
 `TURBOMACE_CUDA=ON` makes the build fail if CUDA is not found instead of silently skipping it.
 `80;90` targets A100 and H100 GPUs; without it, CMake builds for the GPU it can see. The CUDA
-backend loads `libnvrtc` and the CUDA driver library when TurboMACE is imported, so both must be
-available at run time too.
+backend loads the CUDA driver library when TurboMACE is imported, so it must be available at run time
+too. `libnvrtc`, which compiles the model-specialised kernels, is loaded when the first one is compiled
+(a copy PyTorch already loaded is reused); without it the engine runs its generic kernels, several times
+slower, and says so once (`TM_NVRTC_LIBRARY` in {doc}`../reference/configuration`).
 
-The first CUDA evaluation can build spline tables and compile specialised kernels. Startup cost
-depends on the model, host thread count and kernel cache; warm up before measuring throughput.
-See {doc}`../performance` and {doc}`../faq`.
+The first evaluation of a model on a GPU compiles kernels specialised for that model, which takes a
+second or two; later calls are fast. See {doc}`../faq`.
 
-## AMD GPUs (experimental HIP)
+## AMD GPUs (development only)
 
 `TURBOMACE_HIP=ON` builds an experimental, separate `turbomace._hip` extension on Linux with an AMD
 HIP-Clang toolchain, hipBLAS and hipCUB. Set explicit `CMAKE_HIP_ARCHITECTURES` values; the build does not choose
-a GPU target automatically. The default is `OFF`, and ordinary builds do not discover or link ROCm.
+a GPU target automatically. After installation, `turbomace version --json` reads the HIP compiler, HIP package
+version and compiled gfx targets from the installed binaries, including on machines with no AMD device. The default is `OFF`, and ordinary builds do not discover or link ROCm.
 
-The engine supports host-array and ROCm tensor inference in fp64/fp32, with exact or spline radial
-evaluation. MI210 (`gfx90a`, wave64) has scoped numerical and performance qualification;
-Radeon/wave32 remains unqualified. Batched MD, relaxation and distributed execution are not enabled
-on HIP. Consult {doc}`../guide/hip` for supported workflows and validation limits.
-
-Use the [HIP development recipe](https://github.com/SMTG-Bham/TurboMACE/blob/main/build_tools/README.md#amd-hip-development)
-to build and verify the extension. Resident tensors additionally need a compatible ROCm PyTorch
-installation; host-array inference does not. `device="hip"` or `"hip:N"` raises an error if the
-extension is absent or cannot load. Native Windows HIP builds are unsupported.
+The experimental engine implements generic host-array inference in fp64/fp32 with spline/exact radial
+evaluation. Its synthetic-model numerical suite passed on ARCHER2 MI210 (`gfx90a`, wave64, ROCm 6.3.4)
+on 11 November 2026. Controlled MI210 host-workflow/table comparisons pass their scoped 3% gates; Radeon/wave32 remains unqualified. `device="hip"` or `"hip:N"`
+raises `RuntimeError` if the extension is absent or cannot load. Native Windows HIP builds are unsupported.
+See [the development recipe](https://github.com/SMTG-Bham/TurboMACE/blob/main/build_tools/README.md#amd-hip-development). A successful host test
+or build is not AMD numerical or performance validation.
 
 ## Apple GPUs (Metal)
 
@@ -115,7 +130,7 @@ model = tm.load("model.tmace", device="metal", precision="fp32")
 
 Pass build options as `-Ccmake.define.<NAME>=<VALUE>`. `TURBOMACE_CUDA`, `TURBOMACE_HIP`,
 `TURBOMACE_OPENMP`, `TURBOMACE_NATIVE` and `TURBOMACE_DISPERSION` also accept an environment
-variable of the same name, as in `TURBOMACE_CUDA=OFF python -m pip install .`.
+variable of the same name, as in `TURBOMACE_CUDA=OFF pip install .`.
 
 | Option | Values | Effect |
 | --- | --- | --- |
@@ -123,17 +138,13 @@ variable of the same name, as in `TURBOMACE_CUDA=OFF python -m pip install .`.
 | `TURBOMACE_HIP` | `OFF` (default), `ON` | Experimental Linux AMD inference; needs explicit gfx targets and ROCm; MI210 synthetic numerics and scoped host-workflow timing qualified; wave32 unqualified |
 | `TURBOMACE_OPENMP` | `ON` (default), `OFF` | OpenMP threads on the CPU and for HIP host spline preparation |
 | `TURBOMACE_DISPERSION` | `ON` (default), `OFF` | Include D3/D4 dispersion ({doc}`../guide/dispersion`) |
-| `TURBOMACE_NATIVE` | `ON`, `OFF` (default) | Compile with `-march=native` (`-mcpu=native` on arm64); machine-specific and not portable; Apple Clang already targets the M1 by default |
+| `TURBOMACE_NATIVE` | `ON`, `OFF` (default) | Compile with `-march=native`, `-mcpu=native` on arm64 (not portable to other machines; no effect with Apple Clang on an M1, which Apple Clang targets by default) |
 | `TURBOMACE_METAL` | `AUTO` (default), `ON`, `OFF` | Build the Metal backend (macOS) |
-| `TURBOMACE_PROFILE_CONV` | `OFF` (default), `ON` | Diagnostic CPU convolution substage timings; adds overhead, so exclude these builds from performance gates |
-| `TURBOMACE_ISA_VARIANTS` | `AUTO` (default), `ON`, `OFF` | Build additional x86-64 CPU modules when the compiler supports them |
-| `TURBOMACE_LAMMPS_LIB` | `ON` (default), `OFF` | Build the LAMMPS support library on non-macOS platforms; the plugin is a separate build ({doc}`../guide/lammps`) |
-| `TURBOMACE_LAMMPS_MARCH` | CPU architecture, or empty (default) | Optional `-march` target for the LAMMPS library's CPU engine |
+| `TURBOMACE_LAMMPS_LIB` | `ON` (default), `OFF` | Build the library the LAMMPS plugin links ({doc}`../guide/lammps`) |
 
-On x86-64 Linux, portable builds can include baseline, AVX2 and AVX-512 modules. The best supported
-module is selected at import time; `TURBOMACE_NATIVE=ON` disables automatic variant builds.
-See {doc}`../reference/configuration` for runtime settings such as `TM_ISA`, and
-{doc}`../performance` for measurements of the modules on specific CPUs.
+On x86-64 Linux the CPU code is built for several instruction sets (baseline, AVX2 and AVX-512),
+and the best one your CPU supports is chosen at import time; {doc}`../performance` gives the time of each module
+on the Xeons measured.
 
 ## Conda development environment
 
@@ -148,8 +159,7 @@ make test                             # CPU tests
 make build                            # rebuild after changing C++ code
 ```
 
-See the [development build guide](https://github.com/SMTG-Bham/TurboMACE/blob/main/build_tools/README.md)
-for exact environment snapshots, rebuilds, CUDA/HIP recipes and benchmark build provenance.
+See `build_tools/README.md` in the repository for the details and for CUDA development builds.
 
 ## HPC clusters
 

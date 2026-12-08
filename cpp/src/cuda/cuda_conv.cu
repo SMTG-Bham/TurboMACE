@@ -230,14 +230,15 @@ __global__ void k_conv_bwd_recv(int64_t N, int64_t NH, ConvDev c, DSpline sp, WS
     if (!active) continue;  // uniform across the block
     for (int k = 0; k < nv; ++k) col[k * B] = 0;
     fp grp = 0;
-    if (u < C) {
+    // one pass when the block covers every channel (B >= C); narrower blocks (gen_rthreads, #486) loop
+    for (int uc = u; uc < C; uc += B) {
       const fp* Ye = Y + e * nY;
       for (int k = 0; k < c.n_ins; ++k) {
-        const int64_t wc = c.wcol[k] + u;
+        const int64_t wc = c.wcol[k] + uc;
         const fp w = ws.Wm ? ws.Wm[e * ws.wstride + wc] : sp.val(row, t, wc);
         const fp dw = ws.Wm ? (ws.dWm ? ws.dWm[e * ws.wstride + wc] : fp(0)) : sp.der(row, t, ih, wc);
-        const fp* hb = H + NH * c.in_off[k] + s * c.d1[k] * C + u;
-        const fp* gob = GO + N * c.out_off[k] + n * c.d2[k] * C + u;
+        const fp* hb = H + NH * c.in_off[k] + s * c.d1[k] * C + uc;
+        const fp* gob = GO + N * c.out_off[k] + n * c.d2[k] * C + uc;
         fp gw = 0;
         for (int q = c.q0[k]; q < c.q0[k + 1]; ++q) {
           const fp hg = hb[int64_t(c.em1[q]) * C] * gob[int64_t(c.eM[q]) * C];
@@ -413,11 +414,13 @@ struct CConv : COp {
   bool jit_wm_tried = false;
   bool fwd_bounds_off[2] = {false, false};  // [wm]: the forward kernels spilled under their launch bounds (#359)
   bool recv_wide[2] = {false, false};       // [wm]: one channel per thread did not fit a block, two instead (recv_cpt)
+  bool recv_wider[2] = {false, false};      // [wm]: two channels per thread did not fit either, four instead (#486)
   // receiver passes that also write each edge's dE/dH row for the summing sender pass (TM_CONV_GHBUF)
   CUfunction jit_recv_gh = nullptr, jit_recv_gh_wm = nullptr;
   DBuf<int32_t> comp_ptr, grp_k, grp_t0, grp_t1, ic_d, ic_m, oc_d, oc_m;
   DBuf<int64_t> ic_off, oc_off;
   int threads = 32;
+  int gen_rthreads = 32;  // generic receiver (k_conv_bwd_recv) block: threads, halved until a block fits an SM (#486)
   int n_groups_fwd = 0;
   explicit CConv(const Params& p) : host(p) {
     std::vector<int64_t> vin, vout, vw, vob, vib;
@@ -552,13 +555,27 @@ struct CConv : COp {
     static const int env = int(env_int("TM_RECV_CPT", 0));
     return env;
   }
-  // the auto rule chose one channel per thread where two were possible (the case recv_wide undoes)
+  // the auto rule chose one channel per thread where two were possible (the case recv_wide undoes). Only for convs
+  // whose input has l >= 1 components (TM_RECV_NARROW_L0=1: every conv, the rule before): the register pressure one
+  // channel per thread relieves comes from them, and a conv on scalar features alone runs faster with two (MP-0a/b
+  // small, 128x0e, fp64 102k atoms: 205.7 -> 190.2 and 223.3 -> 207.2 ms per call; MP-0 medium's l = 1 layer keeps
+  // one, 432.9 -> 387.4 ms; bench/baselines/cuda-split-l0-2026-11-25)
   bool recv_narrowed(bool wm) const {
+    static const bool l0_too = env_flag("TM_RECV_NARROW_L0");
     return recv_cpt_env() <= 0 && !recv_wide[wm ? 1 : 0] && pick_cpt(2) == 2 && split_env() == 2 &&
-           std::is_same_v<fp, double>;
+           std::is_same_v<fp, double> && (l0_too || input_has_l());
   }
+  bool input_has_l() const {
+    for (const auto& B : host.ir_in.b)
+      if (B.l > 0) return true;
+    return false;
+  }
+  // Four channels per thread only as the second fallback (recv_wider): where two per thread still needs more registers
+  // than a block has (MACE-OMOL-0 extra large, 1024 channels in fp64: 512 threads x 164-226 registers, #486). It needs C
+  // a multiple of 128, so each thread's channels u + k C/4 start whole warps.
   int recv_cpt(bool wm) const {
     if (recv_cpt_env() > 0) return pick_cpt(recv_cpt_env());
+    if (recv_wider[wm ? 1 : 0]) return 4;
     return recv_narrowed(wm) ? 1 : pick_cpt(2);
   }
   // receiver-pass block size: whole warps covering C / CPT channels (threads is C rounded up to a power of two)
@@ -1104,12 +1121,12 @@ using turbomace::cuda_detail::csr_row;
   std::vector<CUfunction> gk[2][3];       // their kernels, [wm][pass]
   bool split_auto[2][3] = {};             // auto mode: split this pass ([wm][pass])
   // split kernels for this pass and call?
-  bool split_on(CudaEngineImpl& E, char pass) const {
+  bool split_on(CudaEngineImpl& E, char pass, int64_t rows = -1) const {  // rows: the view's (default E.gv.N)
     const int m = split_env(), p = pass_index(pass);
     if (m == 0 || !split_built(pass)) return false;
     if (m == 1) return true;
     static const int64_t min_rows = [] { const char* v = std::getenv("TM_CONV_SPLIT_MIN"); return v ? std::atoll(v) : int64_t(4096); }();
-    return split_auto[spline_w(E) ? 0 : 1][p] && E.gv.N >= min_rows;
+    return split_auto[spline_w(E) ? 0 : 1][p] && (rows < 0 ? E.gv.N : rows) >= min_rows;
   }
   // the NVRTC program of the conv passes for materialised (wm) or spline weights (sets `grp`, the path groups)
   std::string jit_src(CudaEngineImpl& E, bool wm) {
@@ -1140,17 +1157,28 @@ using turbomace::cuda_detail::csr_row;
     if (en && std::string(en) == "0") return;
     const bool wm = !(E.val(in[2]).provider && E.opt.spline);
     if (wm ? (jit_wm_tried || !jit_materialised()) : jit_tried) return;
-    const std::string src = jit_src(E, wm);
+    // kept for build_jit_recv (the same program: generated and hashed once per first call)
+    kept_src[wm] = jit_src(E, wm);
+    kept_arch[wm] = nvrtc_architecture(E.device);
     const cuda_detail::NvrtcHeader header{"cuda_math.cuh", cuda_detail::cuda_math_source};
-    cuda_detail::NvrtcPrefetch::get().submit(&E, src, "conv_recv.cu", nvrtc_architecture(E.device), &header,
-                                             "receiver kernel");
+    kept_key[wm] = cuda_detail::nvrtc_cache_key(kept_src[wm], "conv_recv.cu", kept_arch[wm], &header);
+    cuda_detail::NvrtcPrefetch::get().submit(&E, kept_src[wm], "conv_recv.cu", kept_arch[wm], &header,
+                                             "receiver kernel", 0, &kept_key[wm]);
   }
+  // prefetch_jit's program per wm (empty: none kept) and its cache key and architecture
+  std::string kept_src[2], kept_arch[2];
+  cuda_detail::kernel_cache::Key kept_key[2] = {};
   void build_jit_recv(CudaEngineImpl& E, bool wm) {
     const char* en = std::getenv("TM_JIT");
     if (en && std::string(en) == "0") return;
     const bool want_fused = !wm && conv_fuse_env() == 1;
     const bool want_gh = E.gh_mode != 0;
-    std::string src = jit_src(E, wm);
+    const std::string arch = nvrtc_architecture(E.device);
+    // prefetch_jit's program of this call (it also set `grp`), else generated here
+    const bool kept = !kept_src[wm].empty() && kept_arch[wm] == arch;
+    std::string src = kept ? std::move(kept_src[wm]) : jit_src(E, wm);
+    const cuda_detail::kernel_cache::Key src_key = kept_key[wm];
+    for (auto& s : kept_src) std::string().swap(s);
     CUfunction& f_gh = wm ? jit_recv_gh_wm : jit_recv_gh;
     static const char* kname[3] = {"conv_fwd_jit", "conv_recv_jit", "conv_send_jit"};
     cuda_detail::DriverModule& mod = wm ? jit_mod_wm : jit_mod;
@@ -1159,7 +1187,6 @@ using turbomace::cuda_detail::csr_row;
     CUfunction& f_send = wm ? jit_send_wm : jit_send;
     auto& gkw = gk[wm ? 1 : 0];
     const std::string sfx = wm ? "_wm" : "";
-    const std::string arch = nvrtc_architecture(E.device);
     const char* conv_notice =
         "a convolution layer could not use the NVRTC-specialised kernels (see the NVRTC message on "
         "standard error, if any; check that libnvrtc is available): using the generic CUDA kernels, "
@@ -1189,7 +1216,8 @@ using turbomace::cuda_detail::csr_row;
       }
       return !load_failed;
     };
-    bool built = cuda_detail::compile_and_load(src, "conv_recv.cu", arch, "receiver kernel", &header, load);
+    bool built = cuda_detail::compile_and_load(src, "conv_recv.cu", arch, "receiver kernel", &header, load,
+                                               kept ? &src_key : nullptr);
     // forward kernels that spill under their launch bounds (a register cap below what they need): without bounds
     auto spills = [](CUfunction f) {
       int l = 0;
@@ -1219,6 +1247,14 @@ using turbomace::cuda_detail::csr_row;
         fprintf(stderr, "conv: receiver kernels do not fit %d threads per block: two channels per thread\n",
                 recv_threads(wm));
       recv_wide[wm ? 1 : 0] = true;
+      src = jit_src(E, wm);
+      built = cuda_detail::compile_and_load(src, "conv_recv.cu", arch, "receiver kernel", &header, load);
+    }
+    if (built && !recv_fits() && recv_cpt_env() <= 0 && recv_cpt(wm) == 2 && host.C % 128 == 0) {
+      if (env_flag("TM_DEBUG"))
+        fprintf(stderr, "conv: receiver kernels do not fit %d threads per block: four channels per thread\n",
+                recv_threads(wm));
+      recv_wider[wm ? 1 : 0] = true;
       src = jit_src(E, wm);
       built = cuda_detail::compile_and_load(src, "conv_recv.cu", arch, "receiver kernel", &header, load);
     }
@@ -1321,21 +1357,46 @@ using turbomace::cuda_detail::csr_row;
     if ((wm ? jit_recv_gh_wm : jit_recv_gh) && E.val(in[0]).needs_grad)  // what the gh buffer holds per edge
       E.gh_cols = std::max<int64_t>(E.gh_cols, c.in_dim);
     {
-      const size_t sh_r = sizeof(fp) * size_t(E.values[0].cols + 1) * (threads + 2 * (threads / 32));
-      if (sh_r > 48 * 1024) {
-        CK(cudaFuncSetAttribute(k_conv_bwd_recv<1>, cudaFuncAttributeMaxDynamicSharedMemorySize, int(sh_r)));
-        CK(cudaFuncSetAttribute(k_conv_bwd_recv<2>, cudaFuncAttributeMaxDynamicSharedMemorySize, int(sh_r)));
-        CK(cudaFuncSetAttribute(k_conv_bwd_recv<4>, cudaFuncAttributeMaxDynamicSharedMemorySize, int(sh_r)));
-        CK(cudaFuncSetAttribute(k_conv_bwd_recv<8>, cudaFuncAttributeMaxDynamicSharedMemorySize, int(sh_r)));
-      }
+      // the generic receiver gives each channel a thread (threads = C rounded up to a power of two); where such a
+      // block cannot run on an SM (registers or shared memory: 1024 channels, #486) it is halved, and each thread
+      // then loops over channels u, u + B, ... (one pass, the same arithmetic, whenever the block covers C)
+      auto sh_of = [&](int t) { return sizeof(fp) * size_t(E.values[0].cols + 1) * (t + 2 * (t / 32)); };
+      auto fits = [&](int t) {
+        const size_t sh = sh_of(t);
+        bool ok = true;
+        auto one = [&](auto kern) {
+          if (sh > 48 * 1024 && cudaFuncSetAttribute(kern, cudaFuncAttributeMaxDynamicSharedMemorySize, int(sh)) !=
+                                    cudaSuccess) {
+            cudaGetLastError();
+            ok = false;
+            return;
+          }
+          int nb = 0;
+          if (cudaOccupancyMaxActiveBlocksPerMultiprocessor(&nb, kern, t, sh) != cudaSuccess) {
+            cudaGetLastError();
+            nb = 0;
+          }
+          ok = ok && nb > 0;
+        };
+        one(k_conv_bwd_recv<1>);
+        one(k_conv_bwd_recv<2>);
+        one(k_conv_bwd_recv<4>);
+        one(k_conv_bwd_recv<8>);
+        return ok;
+      };
+      gen_rthreads = threads;
+      while (gen_rthreads > 32 && !fits(gen_rthreads)) gen_rthreads /= 2;
+      if (gen_rthreads != threads && env_flag("TM_DEBUG"))
+        fprintf(stderr, "conv: generic receiver blocks of %d threads do not fit an SM: %d threads, %d channels each\n",
+                threads, gen_rthreads, (c.C + gen_rthreads - 1) / gen_rthreads);
     }
     if (env_flag("TM_DEBUG")) {
       int nb_f = 0, nb_s = 0, nb_r = 0;
-      const size_t sh_r = sizeof(fp) * size_t(E.values[0].cols + 1) * (threads + 2 * (threads / 32));
+      const size_t sh_r = sizeof(fp) * size_t(E.values[0].cols + 1) * (gen_rthreads + 2 * (gen_rthreads / 32));
       CK(cudaFuncSetAttribute(k_conv_bwd_recv<1>, cudaFuncAttributeMaxDynamicSharedMemorySize, int(sh_r)));
       CK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&nb_f, k_conv_fwd, 128, sh_f));
       CK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&nb_s, k_conv_bwd_send, 128, sh_b));
-      CK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&nb_r, k_conv_bwd_recv<1>, threads, sh_r));
+      CK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&nb_r, k_conv_bwd_recv<1>, gen_rthreads, sh_r));
       fprintf(stderr,
               "conv: n_ins %d Q %zu nT %d groups %d C %d in_dim %lld out_dim %lld threads %d | smem fwd %zu send %zu recv %zu "
               "| blocks/SM fwd %d send %d recv %d\n",
@@ -1385,6 +1446,33 @@ using turbomace::cuda_detail::csr_row;
   }
   CUfunction k_fwd(CudaEngineImpl& E) const { return spline_w(E) ? jit_fwd : jit_fwd_wm; }
   CUfunction k_recv(CudaEngineImpl& E) const { return spline_w(E) ? jit_recv : jit_recv_wm; }
+  // the receiver pass writes per-edge dE/dH rows that the sender sums add up (TM_CONV_GHBUF): one receiver kernel,
+  // the planner's buffer, no fused reverse-edge pass; rows: the view's receiver count
+  bool gh_path(CudaEngineImpl& E, const DValue& Hv, bool fz, int64_t rows) const {
+    const CUfunction kgh = spline_w(E) ? jit_recv_gh : jit_recv_gh_wm;
+    return E.gh_active && kgh && Hv.needs_grad && !fz && k_recv(E) && !split_on(E, 'r', rows);
+  }
+  // TM_ATT_ALIAS (#498): dE/dR may share R's buffer (one [E, K] buffer less, ~10 KB per edge in fp64) when this conv
+  // is R's only reader and writes every element of dE/dR (gw_full), and nothing reads R after its receiver pass:
+  // materialised weights with no sender pass (H needs no gradient) or on the per-edge dE/dH path, whose sender
+  // sums never read R, for the whole untiled graph.
+  // Each R element is read by the receiver thread that then writes its gradient (a thread-exclusive column).
+  // compute() calls this after the tiling, chunk and dE/dH buffer choices; backward() re-checks the path.
+  bool alias_ok(CudaEngineImpl& E) const {
+    const DValue& Wv = E.val(in[2]);
+    if (!gw_full || Wv.provider || !Wv.needs_grad || spline_w(E)) return false;
+    const DValue& Hv = E.val(in[0]);
+    if (!Hv.needs_grad) return true;  // no sender pass at all (e.g. a first layer on the species embedding)
+    if (!gh_path(E, Hv, false, E.g.N)) return false;
+    if (E.row_ptr_h.size() != size_t(E.g.N + 1)) return false;
+    int64_t ne = 0;  // the largest block of receiver rows the pass runs (as backward() forms them)
+    if (!E.chunks.empty())
+      for (const auto& ch : E.chunks)
+        ne = std::max(ne, E.row_ptr_h[size_t(ch.n1)] - E.row_ptr_h[size_t(ch.n0)]);
+    else
+      ne = E.row_ptr_h[size_t(E.g.N)] - E.row_ptr_h[0];
+    return E.gh_edge.n >= size_t(ne) * size_t(c.in_dim);
+  }
   CUfunction k_send(CudaEngineImpl& E) const { return spline_w(E) ? jit_send : jit_send_wm; }
   // the kernels of a pass for this call: the split group kernels (TM_CONV_SPLIT) or the one kernel f
   std::vector<CUfunction> pass_kernels(CudaEngineImpl& E, char pass, CUfunction f) const {
@@ -1490,6 +1578,7 @@ using turbomace::cuda_detail::csr_row;
     // three (MACE-OFF23 small) it was not faster than opt-base in alternating rounds (fp32 8.63 vs 8.28 ms,
     // fp64 8.27 vs 7.17 ms at 12288 / 5184 atoms of water).
     if (conv_fuse_env() != 1) return false;
+    if (E.alch) return false;  // alchemical edge weights (#546) scale Y per edge: an edge and its reverse can differ
     if (!jit_recv_fused || !Hv.needs_grad || !spline_w(E)) return false;
     if (E.gv.n0 != 0 || E.gv.N != E.g.N || E.gv.NH != E.g.N || E.geo_tiled || !E.g.receiver.p || !E.g.vec.p) return false;
     if (pair_sym < 0) {
@@ -1508,7 +1597,7 @@ using turbomace::cuda_detail::csr_row;
     DValue& Hv = E.val(in[0]);
     DValue& Yv = E.val(in[1]);
     const int nY = int(Yv.cols);
-    const size_t sh_recv = sizeof(fp) * size_t(nY + 1) * (threads + 2 * (threads / 32));
+    const size_t sh_recv = sizeof(fp) * size_t(nY + 1) * (gen_rthreads + 2 * (gen_rthreads / 32));
     (void)sh_recv;
     // edge chunks per receiver: enough blocks for about 32 per SM, so small tiles do not leave a part-empty wave
     int J = 1;
@@ -1539,7 +1628,7 @@ using turbomace::cuda_detail::csr_row;
       int64_t sb = 0;  // added to the ids in se (lazy tile lists: tile-local ids, #112)
     };
     std::vector<GhBlock> ghb;
-    bool gh = E.gh_active && kgh && Hv.needs_grad && !fz && k_recv(E) && !split_on(E, 'r');
+    bool gh = gh_path(E, Hv, fz, E.gv.N);
     if (gh) {
       const bool whole = E.gv.n0 == 0 && E.gv.N == E.g.N;
       const bool rp = E.row_ptr_h.size() == size_t(E.g.N + 1);
@@ -1570,6 +1659,11 @@ using turbomace::cuda_detail::csr_row;
         if (ne < 0 || E.gh_edge.n < size_t(ne) * size_t(c.in_dim)) gh = false;  // (sized for other blocks: as before)
       }
     }
+    // dE/dR in R's own buffer (TM_ATT_ALIAS, #498): compute() aliased them because alias_ok predicted this path; the
+    // sender kernels would read weights the receiver pass has overwritten
+    if (const DValue& Wv = E.val(in[2]); Wv.grad.p && Wv.grad.p == Wv.data.p && Hv.needs_grad && !gh)
+      throw std::logic_error("conv: dE/dR shares R's buffer (TM_ATT_ALIAS) but this call's receiver pass cannot take "
+                             "the per-edge dE/dH path; set TM_ATT_ALIAS=0 and report this");
     const auto loc = loc_run(E, hi.snd, hi.sp);  // (TM_CONV_LOC) for the receiver and sender passes
     // TM_CONV_GHSKIP (default on): with the location buffer, no dE/dH rows for edges past the cutoff (skin lists)
     const bool ghskip = gh && loc.first && conv_ghskip_env();
@@ -1673,7 +1767,7 @@ using turbomace::cuda_detail::csr_row;
     } else {
     const int Jp = J >= 8 ? 8 : J >= 4 ? 4 : J >= 2 ? 2 : 1;  // template instances
 #define TM_RECV(JJ)                                                                                       \
-  k_conv_bwd_recv<JJ><<<unsigned(E.gv.N * JJ), threads, sh_recv, E.stream>>>(                              \
+  k_conv_bwd_recv<JJ><<<unsigned(E.gv.N * JJ), gen_rthreads, sh_recv, E.stream>>>(                              \
       E.gv.N, hi.NH, c, spl(E), wsrc(E), E.gv.row_ptr.p, hi.snd, hi.sp, E.gv.species.p, \
       E.gv.r.p, Yv.data.p, nY, hi.H, E.val(out).grad.p, Yv.grad.p, E.val(E.r_id).grad.p)
     if (Jp == 8) TM_RECV(8);
@@ -1749,6 +1843,11 @@ using turbomace::cuda_detail::csr_row;
 int conv_gw_full_input(const COp& op) {
   const auto* cv = dynamic_cast<const CConv*>(&op);
   return cv && cv->gw_full ? cv->in[2] : -1;
+}
+
+int conv_alias_input(CudaEngineImpl& E, const COp& op) {
+  const auto* cv = dynamic_cast<const CConv*>(&op);
+  return cv && cv->alias_ok(E) ? cv->in[2] : -1;
 }
 
 bool conv_loc_env() {

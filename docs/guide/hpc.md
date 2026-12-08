@@ -15,6 +15,11 @@ source scripts/cluster/env.sh          # module load CUDA, CMake, OpenBLAS, PyTo
 bash scripts/cluster/build.sh          # venv .venv-cluster + mace-torch, torch-sim, ase; CPU + CUDA build
 ```
 
+For CPU speed, build with GCC 14.3 or newer where the cluster offers it (4-11% faster than GCC 13.3, the BEAR Apps
+2024a default, with rounding-level differences in the AVX2 and AVX-512 modules; {doc}`../performance`, "Choosing
+settings for speed"). Set `CXX` to it before the first build, in a fresh build directory, and load the same
+compiler module in the jobs too: the extension then needs its newer `libstdc++`.
+
 `build.sh` creates the environment in `.venv-cluster` (or `$TURBOMACE_VENV`) with `--system-site-packages`,
 installs the Python dependencies, builds the CPU and CUDA backends for `$TURBOMACE_CUDA_ARCH` (default
 `80;90`: A100 and H100) and prints whether CUDA was built. Run it on a node where the modules (and `nvcc`)
@@ -26,8 +31,8 @@ TURBOMACE_CUDA=ON pip install --no-build-isolation -e . \
     -Ccmake.define.BLAS_LIBRARIES="$EBROOTOPENBLAS/lib/libopenblas.so"
 ```
 
-The CUDA build needs `libnvrtc` and `libcuda` when it is imported, so load the CUDA module in every job that
-uses it. See {doc}`../getting-started/installation` for the build options. `libcuda` comes with the NVIDIA
+The CUDA build needs `libcuda` when it is imported and `libnvrtc` for its model-specialised kernels (without it,
+the generic kernels run, several times slower), so load the CUDA module in every job that uses it. See {doc}`../getting-started/installation` for the build options. `libcuda` comes with the NVIDIA
 driver, which CPU-only nodes do not have: to use a CUDA build there (for CPU runs or the CPU tests), add the
 toolkit's stub directory (`$EBROOTCUDA/lib64/stubs` on BlueBEAR, `$CUDA_HOME/lib64/stubs` elsewhere) to
 `LD_LIBRARY_PATH`, or install a CPU build. Without either, the test suite stops with a one-line message.

@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <numeric>
 #include <stdexcept>
 
 #include "linear_kernel.hpp"
@@ -39,6 +40,8 @@ struct EmbedOp : Op {
 };
 
 // ---------------------------------------------------------------- linear
+struct NlGateOp;
+
 struct LinearOp : Op {
   Irreps ir_in, ir_out;
   std::vector<std::pair<int, int>> paths;
@@ -77,6 +80,33 @@ struct LinearOp : Op {
       for (size_t i = 0; i < bias.size(); ++i)
         lin::pack_bias(bias[i].second.data(), ir_out.b[size_t(bias[i].first)].mul, bias_pk_[i]);
     }
+    gate_load_on_ = env_on("TM_NL_GATE_LOAD");
+  }
+  // Gate applied in the A-operand load (#507, TM_NL_GATE_LOAD, read at load; default on). When this linear is the
+  // only reader of an nl_gate's output (the NonLinear block's linear_2) and runs on the packed kernel, the engine
+  // pairs them (Op::fuse_input): the nl_gate stores nothing and each task (cut at whole nodes) forms its A rows chunk
+  // by chunk (whole nodes, about kMC rows, in L1) with the nl_gate's own arithmetic (load_rows) and
+  // multiplies them at once. The kernel's sums do not depend on how the rows are split, so the results are the same
+  // bits as the stored gate output (tests/backends/test_kernel_nonlinear_gate.py). The 2048-wide gate output of a
+  // 128-channel l <= 3 model is then neither written nor read back, and has no buffer. OpenBLAS (TM_LIN_KERNEL=0,
+  // the base build's default) keeps the stored output.
+  NlGateOp* gate_ = nullptr;
+  bool gate_load_on_ = true;
+  size_t gws_need_ = 0, gws_stride_ = 0;       // per-thread workspace of the gated loads: reals needed, stride
+  std::vector<real, AlignedAlloc<real>> gws_;  // [threads][stride]: the gate's node scratch, then A chunks
+  bool fuse_input(Op& producer) override;
+  void unfuse_input() override {
+    gate_ = nullptr;
+    tl_[1] = TaskList{};  // forward tasks are cut at whole nodes while paired
+  }
+  size_t workspace_bytes() const override { return gws_.capacity() * sizeof(real); }
+  void release_workspace() override { decltype(gws_)().swap(gws_); }
+  // nodes per chunk of a block with d = 2l + 1 rows per node: a whole number of kMR-row tiles, at least kMC rows
+  static int64_t gate_chunk_nodes(int64_t d) {
+    const int64_t step = lin::kMR / std::gcd<int64_t>(lin::kMR, d);
+    int64_t n = step;
+    while (n * d < lin::kMC) n += step;
+    return n;
   }
   // Packed-weight kernel (linear_kernel.hpp, #302; TM_LIN_KERNEL=0: the OpenBLAS paths below). Each task of the
   // task list writes its rows with one lin::gemm call over every path into its block: zero start, paths in order,
@@ -223,9 +253,12 @@ struct LinearOp : Op {
     const double target = nt > 1 ? total / (3.0 * nt) : total + 1.0;
     for (const auto& G : grp) {
       const int64_t rows = G.b - G.a;
+      // paired with an nl_gate (#507): cut at whole nodes (G.a is a node's first row); each task loads its rows in
+      // chunks of whole nodes from its first row
+      const int64_t qg = fwd && gate_ ? 2 * ir.b[size_t(G.blk)].l + 1 : q;
       int64_t nc = target > 0 ? int64_t(std::ceil(rows * G.w / target)) : 1;
-      nc = std::max<int64_t>(1, std::min(nc, rows / kMinRows));
-      auto cut = [&](int64_t c) { return c == nc ? rows : rows * c / nc / q * q; };
+      nc = std::max<int64_t>(1, std::min(nc, rows / std::max(kMinRows, qg)));
+      auto cut = [&](int64_t c) { return c == nc ? rows : rows * c / nc / qg * qg; };
       for (int64_t c = 0; c < nc; ++c) tasks_.push_back({G.blk, G.e, G.a + cut(c), G.a + cut(c + 1)});
     }
   }
@@ -320,11 +353,13 @@ struct LinearOp : Op {
       lin::gemm(s, ns, t.r1 - t.r0, Bi.mul, nullptr, gx + N * Bi.off + t.r0 * Bi.mul, Bi.mul, !overwrite);
     });
   }
+  void kernel_fwd_gate(Engine& eng, const std::vector<LinTask>& tasks_, real* y, int64_t N);  // after NlGateOp
   // OpenBLAS: the fixed task split (TM_LIN_FIXED); with TM_LIN_FIXED=0, at one thread or TM_LIN_TASKS=0 the per-path
   // loop below
   void forward(Engine& eng, const Graph& g) override {
     if (kern_) {
       pack_used(g, true);
+      if (gate_) return kernel_fwd_gate(eng, tasks(g, true), eng.val(out).data.data(), g.N);
       return kernel_fwd(tasks(g, true), eng.val(in[0]).data.data(), eng.val(out).data.data(), g.N);
     }
     if (!fixed_on() && (!tasks_on() || tm_max_threads() == 1)) return forward_rows(eng, g);
@@ -753,6 +788,19 @@ struct NlGateOp : GateOp {
     for (auto& gk : gated) cov[size_t(gk[0])] = 1;
     if (ir_in.b[0].l != 0 || !std::all_of(cov.begin(), cov.end(), [](char c) { return c != 0; }))
       throw std::runtime_error("nl_gate: every non-scalar input block must be gated");
+    gate_of_out.assign(ir_out.b.size(), -1);
+    for (size_t k = 0; k < gated.size(); ++k)
+      if (gated[k][1] > 0 && gated[k][1] < int64_t(ir_out.b.size())) gate_of_out[size_t(gated[k][1])] = int(k);
+  }
+  // every output block is the scalars (block 0, ns channels) or one gated block: what load_rows can produce
+  bool loads_every_block() const {
+    if (ir_out.b.empty() || ir_out.b[0].l != 0 || ir_out.b[0].mul != ns) return false;
+    for (size_t ob = 1; ob < ir_out.b.size(); ++ob) {
+      if (gate_of_out[ob] < 0) return false;
+      const auto& Bi = ir_in.b[size_t(gated[size_t(gate_of_out[ob])][0])];
+      if (Bi.mul != ir_out.b[ob].mul || Bi.l != ir_out.b[ob].l) return false;
+    }
+    return true;
   }
   std::string name() const override { return "nl_gate"; }
   void bwd_reads(std::vector<int>& v) const override { v.insert(v.end(), in.begin(), in.end()); }
@@ -767,8 +815,37 @@ struct NlGateOp : GateOp {
       ok = ir.b[j].mul == ir_in.b[size_t(res_blocks[j])].mul && ir.b[j].l == ir_in.b[size_t(res_blocks[j])].l;
     if (!ok) throw std::runtime_error("nl_gate: input irreps do not match the gate");
   }
+  // forward()'s arithmetic for load_rows (#507), expression for expression, so that the compiler forms (and contracts)
+  // the same operations per element; forward() is the code before #507, kept as it was. The test compares the two
+  // bit for bit in every ISA module.
+  // 1 / (a rho + b) of node n
+  real inv_of(const real* rho, int64_t n) const { return real(1) / (a * rho[n] + b); }
+  // x = m1 / (a rho + b) + res for cnt contiguous channels of x's scalar block (q0: res's, or null)
+  static void x_scalars(const real* m0, const real* q0, real inv, real* xs, int64_t cnt) {
+    if (q0)
+      for (int64_t u = 0; u < cnt; ++u) xs[u] = m0[u] * inv + q0[u];
+    else
+      for (int64_t u = 0; u < cnt; ++u) xs[u] = m0[u] * inv;
+  }
+  // one row (component m) of a gated block: y = x gate, x = m1 / (a rho + b) + res (qr: res's row, or null)
+  static void gated_row(const real* xr, const real* qr, real inv, const real* gb, real* yr, int64_t mul) {
+    if (qr)
+      for (int64_t u = 0; u < mul; ++u) yr[u] = (xr[u] * inv + qr[u]) * gb[u];
+    else
+      for (int64_t u = 0; u < mul; ++u) yr[u] = (xr[u] * inv) * gb[u];
+  }
+  // pointers of x's block k: m1's rows, res's rows (null when res has no such block)
+  const real* m1_block(Engine& eng, int64_t N, int k) const {
+    return eng.val(in[0]).data.data() + N * ir_in.b[size_t(k)].off;
+  }
+  const real* res_block(Engine& eng, int64_t N, int k) const {
+    const int rj = rmap[size_t(k)];
+    const Value& Rs = eng.val(in[2]);
+    return rj >= 0 ? Rs.data.data() + N * Rs.ir.b[size_t(rj)].off : nullptr;
+  }
   // rows of x block k for node n: m1 + N off + n w, res likewise (nullptr when res has no such block)
   void forward(Engine& eng, const Graph& g) override {
+    if (out_unstored) return;  // a fused linear computes the output while it loads it (load_rows, #507)
     const Value& M = eng.val(in[0]);
     const Value& Rs = eng.val(in[2]);
     const real* rho = eng.val(in[1]).data.data();
@@ -809,6 +886,38 @@ struct NlGateOp : GateOp {
       }
     }
   }
+  // Fused linear (#507): rows of nodes [n0, n1) of the output's block ob (node-major, rows of the block's width, as
+  // forward() stores them at y + N off + n0 w) into dst, with forward()'s arithmetic: the same bits. Only the gates
+  // of block ob are evaluated (each element on its own, as forward()'s pass over all of them does). scr: load_scratch()
+  // reals.
+  int64_t load_scratch() const { return ir_in.b[0].mul; }
+  void load_rows(Engine& eng, int64_t N, int ob, int64_t n0, int64_t n1, real* dst, real* scr) const {
+    const real* rho = eng.val(in[1]).data.data();
+    const int64_t S0 = ir_in.b[0].mul;
+    const real* m1s = m1_block(eng, N, 0);
+    const real* q0s = res_block(eng, N, 0);
+    if (ob == 0) {  // the activated scalars
+      for (int64_t n = n0; n < n1; ++n) {
+        x_scalars(m1s + n * S0, q0s ? q0s + n * S0 : nullptr, inv_of(rho, n), scr, ns);
+        act_eval(fs, cs, scr, dst + (n - n0) * ns, (real*)nullptr, ns);
+      }
+      return;
+    }
+    const auto& gk = gated[size_t(gate_of_out[size_t(ob)])];
+    const auto& Bi = ir_in.b[size_t(gk[0])];
+    const int64_t d = 2 * Bi.l + 1, mul = Bi.mul, w = d * mul, c0 = ns + gk[2];
+    const real* xb = m1_block(eng, N, int(gk[0]));
+    const real* qb = res_block(eng, N, int(gk[0]));
+    for (int64_t n = n0; n < n1; ++n) {
+      const real inv = inv_of(rho, n);
+      x_scalars(m1s + n * S0 + c0, q0s ? q0s + n * S0 + c0 : nullptr, inv, scr, mul);
+      act_eval(fg, cg, scr, scr, (real*)nullptr, mul);  // this block's gates
+      real* yb = dst + (n - n0) * w;
+      for (int64_t m = 0; m < d; ++m)
+        gated_row(xb + n * w + m * mul, qb ? qb + n * w + m * mul : nullptr, inv, scr, yb + m * mul, mul);
+    }
+  }
+  std::vector<int> gate_of_out;  // output block -> index into gated (-1: the scalar block 0)
   void backward(Engine& eng, const Graph& g) override {
     Value& M = eng.val(in[0]);
     Value& Rh = eng.val(in[1]);
@@ -889,6 +998,60 @@ struct NlGateOp : GateOp {
   }
 };
 
+// ---------------------------------------------------------------- linear with the gate in its loads (#507)
+bool LinearOp::fuse_input(Op& producer) {
+  auto* gp = dynamic_cast<NlGateOp*>(&producer);
+  if (!gp || !kern_ || !gate_load_on_ || !gp->loads_every_block()) return false;
+  const Irreps& yo = gp->ir_out;  // the gate output this linear reads
+  if (yo.b.size() != ir_in.b.size()) return false;
+  for (size_t k = 0; k < yo.b.size(); ++k)
+    if (yo.b[k].mul != ir_in.b[k].mul || yo.b[k].l != ir_in.b[k].l) return false;
+  for (const auto& pq : paths)  // a path maps rows of node n to rows of node n
+    if (ir_in.b[size_t(pq.first)].l != ir_out.b[size_t(pq.second)].l) return false;
+  size_t chunks = 0;  // the A chunks of the widest output block
+  for (size_t bo = 0; bo < ir_out.b.size(); ++bo) {
+    const int64_t d = 2 * ir_out.b[bo].l + 1, rows = gate_chunk_nodes(d) * d;
+    size_t s = 0;
+    for (int k : by_out[bo]) s += size_t(rows * ir_in.b[size_t(paths[size_t(k)].first)].mul);
+    chunks = std::max(chunks, s);
+  }
+  gws_need_ = ((size_t(gp->load_scratch()) + 15) & ~size_t(15)) + chunks;
+  gate_ = gp;
+  tl_[1] = TaskList{};
+  return true;
+}
+
+void LinearOp::kernel_fwd_gate(Engine& eng, const std::vector<LinTask>& tasks_, real* y, int64_t N) {
+  const int ne = n_w();
+  const size_t off_a = (size_t(gate_->load_scratch()) + 15) & ~size_t(15);
+  gws_stride_ = (gws_need_ + 15) & ~size_t(15);
+  const size_t need = gws_stride_ * size_t(tm_max_threads());
+  if (gws_.size() < need) gws_.resize(need);  // grows once: the per-thread need is fixed by the model
+  real* const base = gws_.data();
+  for_tasks(int64_t(tasks_.size()), [&](int64_t i) {
+    const LinTask& t = tasks_[size_t(i)];
+    const auto& Bo = ir_out.b[size_t(t.blk)];
+    const int64_t d = 2 * Bo.l + 1, step = gate_chunk_nodes(d) * d;
+    real* const ws = base + gws_stride_ * size_t(tm_thread_id());
+    const int bx = bias_of[size_t(t.blk)];
+    const real* bias_p = bx >= 0 ? bias_pk_[size_t(bx)].data() : nullptr;
+    for (int64_t r = t.r0; r < t.r1; r += step) {  // task bounds are whole nodes (make_tasks)
+      const int64_t re = std::min(t.r1, r + step);
+      lin::Src s[lin::kMaxSrc];
+      int ns = 0;
+      real* buf = ws + off_a;
+      for (int k : by_out[size_t(t.blk)]) {
+        const int bi = paths[size_t(k)].first;
+        const int64_t mi = ir_in.b[size_t(bi)].mul;
+        gate_->load_rows(eng, N, bi, r / d, re / d, buf, ws);
+        s[ns++] = {buf, mi, pk_[1][size_t(k) * size_t(ne) + size_t(t.e)].data(), mi};
+        buf += (re - r) * mi;
+      }
+      lin::gemm(s, ns, re - r, Bo.mul, bias_p, y + N * Bo.off + r * Bo.mul, Bo.mul, false);
+    }
+  });
+}
+
 // ---------------------------------------------------------------- edge_sum / node_div
 struct EdgeSumOp : Op {
   int64_t col;
@@ -909,12 +1072,38 @@ struct EdgeSumOp : Op {
     static const bool on = [] { const char* v = std::getenv("TM_NODE_DIV"); return !(v && std::string(v) == "0"); }();
     return on;
   }
-  size_t workspace_bytes() const override { return dv.capacity() * sizeof(real); }
+  size_t workspace_bytes() const override { return (dv.capacity() + av.capacity() + ad.capacity()) * sizeof(real); }
   void release_workspace() override {
     std::vector<real>().swap(dv);
+    std::vector<real>().swap(av);
+    std::vector<real>().swap(ad);
     dv_ok = false;
+    alch_fwd = false;
+  }
+  // Alchemical edge weights (#546): rho_n = sum_e w_e R_e. The forward keeps R_e and dR_e/dr for the backward,
+  // which adds w_e go dR/dr to dE/dr and go R_e to dE/dw_e.
+  std::vector<real> av, ad;
+  bool alch_fwd = false;
+  void forward_alch(Engine& eng, const Graph& g) {
+    const RadialFn* R = get_radial(eng, in[0]);
+    real* o = eng.val(out).data.data();
+    if (int64_t(av.size()) < g.E) av.resize(size_t(g.E)), ad.resize(size_t(g.E));
+    const double* w = eng.alch_we.data();
+    TM_PARALLEL_FOR
+    for (int64_t n = 0; n < g.NA; ++n) {
+      real s = 0;
+      for (int64_t e = g.row_ptr[n]; e < g.row_ptr[n + 1]; ++e) {
+        R->eval(g, e, col, 1, &av[size_t(e)], &ad[size_t(e)]);
+        s += real(w[e]) * av[size_t(e)];
+      }
+      o[n] = s;
+    }
+    alch_fwd = true;
+    dv_na = g.NA;
   }
   void forward(Engine& eng, const Graph& g) override {
+    alch_fwd = false;
+    if (eng.alchemical()) return forward_alch(eng, g);
     const RadialFn* R = get_radial(eng, in[0]);
     real* o = eng.val(out).data.data();
     dv_ok = keep_dv();
@@ -947,6 +1136,19 @@ struct EdgeSumOp : Op {
     const RadialFn* R = get_radial(eng, in[0]);
     const real* go = eng.val(out).grad.data();
     real* gr = eng.val(eng.r_id).grad.data();
+    if (alch_fwd) {
+      if (dv_na != g.NA) throw std::runtime_error("edge_sum: alchemical backward over other rows than the forward");
+      alch_fwd = false;
+      const double* w = eng.alch_we.data();
+      double* ga = eng.alch_ge.data();
+      TM_PARALLEL_FOR
+      for (int64_t n = 0; n < g.NA; ++n)
+        for (int64_t e = g.row_ptr[n]; e < g.row_ptr[n + 1]; ++e) {
+          gr[e] += go[n] * (real(w[e]) * ad[size_t(e)]);
+          ga[e] += double(go[n]) * double(av[size_t(e)]);
+        }
+      return;
+    }
     if (dv_ok && dv_na == g.NA) {
       dv_ok = false;
       const real* d = dv.data();
@@ -1142,17 +1344,41 @@ struct ZblOp : Op {
   std::vector<double> dvs;
   bool dv_ok = false;
   int64_t dv_na = -1;  // the rows the forward evaluated (the backward must see the same)
-  size_t workspace_bytes() const override { return dvs.capacity() * sizeof(double); }
+  size_t workspace_bytes() const override { return (dvs.capacity() + avs.capacity()) * sizeof(double); }
   void release_workspace() override {
     std::vector<double>().swap(dvs);
-    dv_ok = false;
+    std::vector<double>().swap(avs);
+    dv_ok = alch_fwd = false;
   }
+  // Alchemical edge weights (#546): each edge's pair energy times w_e; the forward keeps the unweighted energies
+  // for dE/dw_e and folds w_e into the kept dV/dr.
+  std::vector<double> avs;
+  bool alch_fwd = false;
   void forward(Engine& eng, const Graph& g) override {
     real* o = eng.val(out).data.data();
     if (int64_t(dvs.size()) < g.E) dvs.resize(size_t(g.E));
     double* dd = dvs.data();
     dv_ok = true;
     dv_na = g.NA;
+    alch_fwd = eng.alchemical();
+    if (alch_fwd) {
+      if (int64_t(avs.size()) < g.E) avs.resize(size_t(g.E));
+      const double* w = eng.alch_we.data();
+      double* av = avs.data();
+      TM_PARALLEL_FOR_DYN_GRAIN(tm_dyn_grain(g.NA, 16))
+      for (int64_t n = 0; n < g.NA; ++n) {
+        double s = 0;
+        for (int64_t e = g.row_ptr[n]; e < g.row_ptr[n + 1]; ++e) {
+          double V, dV;
+          edge(g.species[g.sender[e]], g.species[n], g.r[e], V, dV);
+          av[e] = V;
+          dd[e] = w[e] * dV;
+          s += w[e] * V;
+        }
+        o[n] = real(s);
+      }
+      return;
+    }
     // nodes are sorted by species: the short-range pairs cluster in a few blocks
     TM_PARALLEL_FOR_DYN_GRAIN(tm_dyn_grain(g.NA, 16))
     for (int64_t n = 0; n < g.NA; ++n) {
@@ -1169,6 +1395,20 @@ struct ZblOp : Op {
   void backward(Engine& eng, const Graph& g) override {
     const real* go = eng.val(out).grad.data();
     Value& rv = eng.val(in[0]);
+    if (alch_fwd) {
+      if (!dv_ok || dv_na != g.NA) throw std::runtime_error("zbl: alchemical backward over other rows than the forward");
+      dv_ok = alch_fwd = false;
+      const double* dd = dvs.data();
+      const double* av = avs.data();
+      double* ga = eng.alch_ge.data();
+      TM_PARALLEL_FOR
+      for (int64_t n = 0; n < g.NA; ++n)
+        for (int64_t e = g.row_ptr[n]; e < g.row_ptr[n + 1]; ++e) {
+          rv.grad[e] += real(go[n] * dd[e]);
+          ga[e] += double(go[n]) * av[e];
+        }
+      return;
+    }
     if (dv_ok && dv_na == g.NA) {
       dv_ok = false;
       const double* dd = dvs.data();

@@ -178,6 +178,59 @@ def test_node_virial_switch(precision):
             assert np.array_equal(per_sys[k], per_atom[k]), k
 
 
+@pytest.mark.parametrize("n_sys", [63, 96])  # per-system sums (S <= 64) and the per-atom buffer above 64 systems
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_many_system_tiled_virials(n_sys, precision):
+    """Per-system virials of a large multi-system tiled batch (#500): tiles of a few rows that span system
+    boundaries, systems larger than a tile, and more systems than the per-system virial sums take (S <= 64; above
+    that the per-atom buffer and k_sys_virial_nodes). Each system's virial matches the untiled batch and the system
+    computed on its own, both node_virial modes agree, and repeated calls give the same bits."""
+    skip_unless_cuda()
+    from support.helpers import make_model, sample_structures
+    from turbomace import load
+    from turbomace.export.mace_export import export_model
+    from turbomace.neighbors import build_graph
+
+    tm = load(export_model(make_model()), device="cuda", precision=precision)
+    atoms = []
+    for i in range(n_sys // 3):
+        diamond, triclinic, molecule = sample_structures(seed=i)
+        atoms += [diamond * (1, 1, 1 + i % 3), triclinic * (1 + i % 2, 1, 1), molecule]  # 16-48, 2-4 and 4 atoms
+    assert len(atoms) == n_sys
+    g, _, _ = build_graph(atoms, tm.r_max, tm.species_of)
+    e = tm.engine
+    ref = tm.compute_graph(g, node_energy=True)
+    assert ref["dE_dstrain"].shape[0] == n_sys
+    tol = 1e-12 if precision == "fp64" else 2e-5
+    # each system against its own virial (a floor of 1% of the batch's largest: fp32 rounding of a tiny virial)
+    vmax = np.abs(ref["dE_dstrain"]).max(axis=(1, 2))
+    vscale = np.maximum(vmax, 1e-2 * vmax.max()) + 1e-30
+    # each system on its own (untiled): the per-system rows of the batch are in system order
+    for s in range(0, n_sys, 7):
+        gs, _, _ = build_graph([atoms[s]], tm.r_max, tm.species_of)
+        one = tm.compute_graph(gs)["dE_dstrain"][0]
+        assert np.abs(one - ref["dE_dstrain"][s]).max() <= tol * vscale[s], s
+    e.tile_geometry = 1  # the per-tile force and virial kernels (auto keeps a small graph's geometry graph-sized)
+    outs = {}
+    for rows in (7, 40):
+        e.tile_rows = rows
+        for nv in (1, 0, -1):
+            e.node_virial = nv
+            out = tm.compute_graph(g, node_energy=True)
+            again = tm.compute_graph(g, node_energy=True)
+            assert e.geometry_tiled
+            for k in ref:
+                assert np.array_equal(out[k], again[k]), (rows, nv, k)
+            dv = np.abs(out["dE_dstrain"] - ref["dE_dstrain"]).max(axis=(1, 2))
+            assert (dv <= tol * vscale).all(), (rows, nv, int(dv.argmax()), float((dv / vscale).max()))
+            for k in ("energy", "forces"):
+                assert np.abs(out[k] - ref[k]).max() <= tol * (np.abs(ref[k]).max() + 1e-30), (rows, nv, k)
+            outs[rows, nv] = out
+        if n_sys > 64:  # no per-system sums: every mode takes the per-atom buffer, the same bits
+            for nv in (0, -1):
+                assert np.array_equal(outs[rows, nv]["dE_dstrain"], outs[rows, 1]["dE_dstrain"]), (rows, nv)
+
+
 def test_host_offload_is_bit_identical():
     """engine.host_offload: tiled layers' conv inputs go to pinned host memory for their backward pass and each tile
     fetches its senders' rows into a device cache. At a fixed tile size the outputs are the same bits as without
@@ -216,6 +269,50 @@ def test_host_offload_is_bit_identical():
     e.host_offload = 1
     tm.compute_graph(g, node_energy=True)
     assert not e.host_offload_active  # untiled: nothing to offload
+
+
+_CHUNKED_CHILD = r"""
+import sys
+import numpy as np
+sys.path.insert(0, "tests")
+from support.helpers import make_model, sample_structures
+from support.model_cases import VARIANTS
+from turbomace import load
+from turbomace.export.mace_export import export_model
+from turbomace.neighbors import build_graph
+
+out = {}
+for precision in ("fp64", "fp32"):
+    tm = load(export_model(make_model(**VARIANTS["three_layers"])), device="cuda", precision=precision)
+    g, _, _ = build_graph(sample_structures() * 3, tm.r_max, tm.species_of)
+    e = tm.engine
+    e.host_offload = 1
+    for rows in (7, 40):
+        e.tile_rows = rows
+        for c in range(2):
+            res = tm.compute_graph(g, node_energy=True)
+            assert e.host_offload_active and e.memory_report()["host_offload_pinned"] > 0
+            for k, v in res.items():
+                out[f"{precision}/{rows}/{c}/{k}"] = np.asarray(v)
+np.savez(sys.argv[1], **out)
+"""
+
+
+def test_host_offload_chunked_registration_is_bit_identical(tmp_path):
+    """TM_H_CHUNKED (default on, #499/#500): the host offload's pinned buffer is registered chunk by chunk beside the
+    call, its copies split at the chunk boundaries (64 KB chunks here, so every copy spans several). The same bits as
+    one registration before the call (TM_H_CHUNKED=0)."""
+    skip_unless_cuda()
+    from support.process_helpers import ROOT, python_env, run_python
+
+    res = {}
+    for tag, env in (("one", {"TM_H_CHUNKED": "0"}), ("chunked", {"TM_H_CHUNKED": "1", "TM_H_CHUNK_KB": "64"})):
+        path = tmp_path / f"{tag}.npz"
+        run_python(_CHUNKED_CHILD, path, cwd=ROOT, env=python_env(env), timeout=900)
+        res[tag] = dict(np.load(path))
+    assert res["one"].keys() == res["chunked"].keys()
+    for k in res["one"]:
+        assert np.array_equal(res["one"][k], res["chunked"][k]), k
 
 
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])

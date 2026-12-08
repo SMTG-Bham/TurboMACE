@@ -1,5 +1,0 @@
-== {"neighbor_skin":0.0}
-PROBE_JSON {"package": "sx-cap", "atoms_requested": 2000000, "precision": "fp32", "model": "omat0", "affinity_cores": 7, "versions": {"torch": "2.7.1", "mace-torch": "0.3.16", "symmetrix-xl": "0.1.1", "e3nn": "0.4.4", "ase": "3.29.0"}, "atoms": 2026120, "scope": "ase", "load_s": 16.652062337845564, "status": "oom", "reason": "RuntimeError('Kokkos ERROR: Cuda memory space failed to allocate 38.65 GiB (label=\"MH0 Phi1 forward state\").')", "wall_s": 76.10005225613713, "host_rss_gb": 11.112213134765625}
-== {"allow_fixed_workspace":true}
-(cuda_instance->cuda_func_get_attributes_wrapper(&attr, func)) error( cudaErrorIllegalAddress): an illegal memory access was encountered /rds/projects/s/scanlodo-sse-workflows/TurboMACE/sxl/symmetrix-xl/libsymmetrix/external/kokkos/core/src/Cuda/Kokkos_Cuda_KernelLaunch.hpp:153
-Backtrace:

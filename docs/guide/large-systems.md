@@ -29,6 +29,9 @@ run faster. For many independent structures, use {doc}`multi-gpu`.
   all-reduced over the ranks, a few small all-reduces per layer call. Their total charge and spin come from the
   `ase.Atoms` input as above; an external field is refused (`NotImplementedError`), as its energy depends on how
   each rank wraps its atoms.
+- MACELES models run too (#544): the latent Ewald op sums the structure factors of each rank's own atoms and
+  all-reduces them over the ranks, as for the polar models. The structure must be fully periodic, as for any model
+  under `domains=`.
 - On newly allocated nodes the first `import torch` and `import turbomace` from a slow shared file system can take
   minutes. `init_from_slurm` waits up to 30 minutes for every rank to start (`TM_DD_CONNECT_TIMEOUT`, in seconds, or
   `init_from_slurm(connect_timeout_s=...)`); collectives later in the run keep torch.distributed's 10 minutes.
@@ -72,9 +75,16 @@ number of GPUs.
 
 | `domains=` | Meaning |
 | --- | --- |
-| `"auto"` | Pick the grid with the most cube-like domains for the number of ranks. |
+| `"auto"` | Pick the grid whose domains hold the fewest ghost atoms per owned atom: the halo (cutoff plus skin) counts only on split axes, since an axis with one domain needs no exchange. |
 | `(px, py, pz)` | This grid; `px * py * pz` must equal the number of ranks. |
 | a {class}`~turbomace.domain_decomposition.Grid` | A grid you built, with its own cut planes. |
+
+`"auto"` gives each domain the fewest ghost atoms, which is not always the fastest grid: which grid is fastest
+depends on how much of the step the halo exchange takes, and so on the atoms per GPU, the links between GPUs and
+the GPUs per node. On Sulis (three PCIe GPUs per node) a 345k-atom system ran 5-7% faster on 12 and 18 GPUs with a
+grid that cut no axis in two (1x3x4, 1x3x6) than on the automatic one, while at 1M atoms per GPU the automatic grid
+was as fast or faster ({doc}`../performance`). For a small system over many GPUs, time a few steps on two or three
+grids and keep the fastest.
 
 Options that only apply with `domains`:
 
@@ -242,20 +252,23 @@ log = run_md(system, steps=1000, timestep=2.0, ensemble=NVT(Langevin(friction=0.
 
 ## Speed and capacity
 
-Results agree with one GPU to rounding (checked on up to eight ranks; on 1, 2, 3 and 9 GPUs the potential energy of
-345k atoms agrees to 2e-10). On two A100 80 GB GPUs with MACE-OMAT-0 medium in fp32, 10 million atoms of SrTiO3
-take 17 s per step and the largest tested system, 31 million atoms, 69 s.
+Results agree with one GPU to rounding (checked on up to eight ranks; on Sulis, runs of one structure agree in potential
+energy on every count from 1 to 30 GPUs to 3e-9 eV per atom). On two A100 80 GB GPUs with MACE-OMAT-0 medium in fp32, 10
+million atoms of SrTiO3 take 17 s per step and the largest tested system, 31 million atoms, 69 s.
 
 On Sulis (three A100 40 GB per node over PCIe, InfiniBand between nodes; {doc}`../performance` has the tables):
 
-- **Strong scaling** to 9 GPUs over 3 nodes: 97% at 6.66M atoms, 77% at 345k (38k atoms per GPU, where the halo
-  transfer between nodes is larger than the work that can hide it). Keep at least a few hundred thousand atoms per
-  GPU when the domains span nodes.
-- **Weak scaling** at 1M atoms per GPU: 91-96% to 9 GPUs.
+- **Strong scaling** to 30 GPUs over 10 nodes: 98.7% at 6.66M atoms (222k atoms per GPU), 93.5% at 2.03M against
+  12 GPUs, but 46% at 345k atoms (11.5k per GPU, where 11-17 ms per step of halo transfer between nodes stays
+  exposed whatever the count). Keep at least a few hundred thousand atoms per GPU when the domains span nodes.
+- **Weak scaling** at 1M atoms per GPU: 91-96% to 9 GPUs, 87-95% from 12 to 30 GPUs.
 - **Capacity** per 40 GB GPU: 6.8M atoms tiled, 8.6M with host offload, 10.5M with host offload and the counts-only
-  graph; per GPU it stays within a few % of that up to 9 GPUs. The engine turns tiling, host offload and the
+  graph; with more GPUs about 9M per GPU (270M atoms on 30 GPUs). The engine turns tiling, host offload and the
   counts-only graph on by itself when a rank's atoms need them; host offload takes pinned host memory (about
   2.5 KB per atom) shared between the ranks of a node (`TM_HOST_RANKS`).
+- **Host offload's cost** at 1M atoms per GPU is 6-8% per step on every count from 6 to 30 GPUs, 15-18% on 2.03M
+  atoms over 12-30 GPUs; most of it is the halo overlap, which offload turns off (1-5% against tiled runs with the
+  overlap off too). Below the size that needs it the engine does not offload.
 
 **Halo exchange.** Each layer's exchange runs beside the work on the atoms that have no ghost neighbour (on by
 default; `TM_HALO_OVERLAP=0`, or `DomainSystem(..., halo_overlap=False)` with the lower-level interface, exchanges

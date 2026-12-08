@@ -8,9 +8,7 @@ Efficiency and speed are the top priority. Only correctness against the accuracy
 - **Benchmarks.** Every PR that touches the engine runs `bench/` and reports wall time, atoms·steps/s and peak memory. A regression of more than 3% must be justified.
 - **Profiling.** Profile before and after any non-trivial change (perf/Instruments/VTune on CPU; Nsight Systems/Compute on GPU).
 - **Competing designs.** Implement both behind a switch, benchmark them, and keep the winner per backend.
-- **Keep validation outside timed inference.** The torch reference executor and mace-torch oracle
-  are validation tools. Exact radial evaluation is also a supported runtime option and a
-  documented fallback when spline tables exceed their budget.
+- **Validation code stays off the default path.** That means the exact radial-MLP mode and the torch reference executor.
 
 Use `make dev` for the local Conda environment and `make test` for CPU validation.
 Run `make bench-smoke` to check the benchmarking pipeline, then `make bench-cpu`
@@ -48,13 +46,12 @@ minimal A/B case per environment switch. Parametrize only over values that
 select different code: not every model and precision for a check made on the
 host, and not every invalid value of one validation branch. A/B tests that need
 a fresh process run one subprocess per switch value and compute every model and
-precision inside it. Statistical tests keep a clear margin over several seeds.
-
-The `slow` marker includes extended dynamics qualification as well as tests needing
-foundation models; run those explicitly for full qualification. They find
+precision inside it. Statistical tests keep a clear margin over several seeds. The `slow` marker includes extended dynamics qualification as well as
+tests needing foundation models; run those explicitly for full qualification. They find
 the checkpoints through environment variables and skip with the variable to set when it is
 missing: `TM_OMAT_TMACE` (MACE-OMAT-0 medium `.tmace`, `tests.support.helpers.omat_checkpoint`),
-`TM_MACE_OFF_DIR` (MACE-OFF23 small and medium) and `TM_MPA0_MODEL` (MACE-MPA-0 medium).
+`TM_MACE_OFF_DIR` (MACE-OFF23 small and medium), `TM_MPA0_MODEL` (MACE-MPA-0 medium) and `TM_MACEFIELD_MH1`
+(MACEField-MH-1, `tests/parity/test_macefield_mh1.py`).
 
 Keep same-environment determinism checks exact. Historical trajectory fixtures
 also need fixed input atom identities and a documented allowance for platform
@@ -63,40 +60,35 @@ evidence and limits for the MD/relaxation recordings are in
 `tests/fixtures/ensembles_golden/README.md`. Engine accuracy gates are separate
 and must not be weakened to accommodate a fixture portability problem.
 
-## 2. Documentation
-
-Keep documentation changes with the behaviour they describe. Use the public API and the current
-implementation/tests as the source of truth; historical benchmark reports describe their recorded
-revisions and do not establish current support.
-
-- Getting-started pages cover installation and a first complete calculation.
-- Task guides explain workflows, working examples, outputs and relevant limitations.
-- The configuration reference owns option names, defaults and environment variables; link to it
-  rather than repeating large option tables in guides.
-- Accuracy and performance pages explain validation and measurement. Retain detailed timing
-  history in `bench/baselines/<set>/` and link to it; do not prepend issue-status logs to user guides.
-- Keep `archive/` frozen. Do not edit generated benchmark tables or plots by hand: use
-  `python -m bench.report` and verify with `python -m bench.report --check`.
-
-Build the documentation in a Python 3.12 environment. The native extension and heavy optional
-dependencies are mocked for autodoc; a documentation build does not need a GPU or a model download:
-
-```bash
-python -m pip install -r docs/requirements.txt
-python -m sphinx -W --keep-going -b html docs docs/_build/html
-```
-
-Open `docs/_build/html/index.html` and check navigation, examples, tables and the changed pages.
-Use `{doc}` links between documentation pages. For files outside `docs/`, use repository URLs so
-the links also work on the published site; ordinary repository READMEs can use relative links.
-Keep existing page paths/anchors where practical when reorganising material. External links can
-be checked separately with `python -m sphinx -b linkcheck docs docs/_build/linkcheck`.
-
-## 3. Clean-room provenance
+## 2. Clean-room provenance
 TurboMACE is written only from:
-- the retained design/performance notes (`archive/PERF_NOTES-2026-10.md`) and the user documentation in `docs/` (usage and configuration, not a derivation of the model);
+- the design notes kept in the repository (`archive/PERF_NOTES-2026-10.md` in [TurboMACE-data-store](https://github.com/SMTG-Bham/TurboMACE-data-store)) and the user documentation in `docs/` (usage and configuration, not a derivation of the model);
 - the MACE and e3nn papers;
-- the public mace-torch and e3nn model APIs, which the exporter calls.
+- the public mace-torch and e3nn model APIs, which the exporter calls;
+- for MACEField models (#545 part B): the public API of mace-field (https://github.com/mdi-group/mace-field, MIT
+  licence, distribution `mace-field-torch`) as the export-time API and, as a black box, the numerical oracle in tests
+  (Oskar's decision, 27 Nov 2026). Its source code is not read to design TurboMACE's field blocks.
+
+Feature-specific sources, agreed by the maintainer on 27 November 2026. Each is used as mace-torch is: through its
+public API (at export time where it reads a model format) and as a black-box oracle in tests, with pinned fixtures
+where the package is not installed. Do not copy their implementations. Test-only packages are never runtime
+dependencies of TurboMACE.
+- metatrain and metatomic (BSD-3-Clause): reading metatrain `.ckpt` and metatomic `.pt` MACE models at export time,
+  and their predictions as the oracle (#548).
+- J. Nam, J. Peng and R. Gómez-Bombarelli, arXiv:2404.10746 (2024), for the alchemical formulation, with its public
+  code, `learningmatter-mit/alchemical-mlip` (MIT), as a black-box test oracle (#546).
+- mace-field (`mdi-group/mace-field`, MIT) and its paper (Martin, Ganose, Kapil, Li and Butler, "General learning of
+  the electric response of inorganic materials"): its public model API at export time and as the test oracle for
+  MACEField models (#545). Its released MACEField-MH-1 foundation checkpoint (release 1.1.0, MIT, sha256
+  `3e654f1c...`) is downloaded as a test fixture, outside the repository (Oskar's approval, 2 Dec 2026; #641). So are
+  its other released checkpoints, for inspection: MACEField-MH-0-omat-dielectric (release 1.0.2) and the v1.0
+  `MACE-field-dielectric`, `-ferroelectrics` and `-mp-0b3-medium-mh` models (Oskar's approval, 3 Dec 2026; #641).
+  Each is checked against the sha256 that GitHub publishes for the release asset.
+- X. Gonze and C. Lee, Phys. Rev. B 55, 10355 (1997), for the non-analytic (dipole-dipole) correction of the phonon
+  dynamical matrix, and phonopy (BSD-3-Clause) as a black-box test oracle for it: used only as an installed package
+  (its Gonze method selected explicitly), its outputs compared, its source never read (Oskar, 2 Dec 2026; #641).
+- simple-dftd3 (D3 variants, #550) and the `les` package with mace-torch's `MACELES` (#544): black-box test oracles
+  only.
 
 The native D3/D4 component in `cpp/dispersion` was explicitly migrated from
 Vanderfast. Its original revision and file hashes are in `UPSTREAM.json` in
@@ -108,7 +100,7 @@ third-party notices. This exception applies to dispersion, not to MACE operators
 - use torch-sim's public `ModelInterface` and neighbour-list signatures;
 - benchmark other implementations as black boxes.
 
-## 4. Accuracy
+## 3. Accuracy
 **Exact mode vs mace-torch (fp64), absolute tolerances:**
 - Interaction energy within 1e-10 eV/atom.
 - Forces within 1e-9 eV/Å.

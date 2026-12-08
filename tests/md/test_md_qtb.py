@@ -1,0 +1,175 @@
+"""Quantum thermal bath spectrum, oscillator energies, adaptation and continuation (#532)."""
+
+import numpy as np
+import pytest
+import torch
+from ase import Atoms, units
+from ase.io import read, write
+
+from support.pimd_helpers import HarmonicTrap
+from turbomace.md import AdaptiveQTB, MD, NVT, QTB, ensemble_from_dict
+from turbomace.md.stepper import MDState
+
+
+def bath_state(bath, temperature, atoms=1, timestep=0.5):
+    state = MDState()
+    state.timestep, state.dt = timestep, timestep * units.fs
+    state.kt = torch.tensor([temperature * units.kB], dtype=torch.float64)
+    state.keys = torch.arange(atoms)
+    state.system = torch.zeros(atoms, dtype=torch.long)
+    state.mass = torch.ones(atoms, dtype=torch.float64)
+    state.inv_mass = state.mass
+    state.vel = torch.zeros((atoms, 3), dtype=torch.float64)
+    state.n_per_atom = torch.full_like(state.keys, atoms)
+    state.S, state.seed, state.fix_com = 1, 17, False
+    state.cstate = bath.init_state(state)
+    state.comp_state = [state.cstate]
+    return state
+
+
+@pytest.mark.parametrize("bath_type, temperature", [(QTB, 20.), (QTB, 2500.), (AdaptiveQTB, 20.)])
+def test_harmonic_mode_energy(bath_type, temperature):
+    """Three frequencies spanning the phonon band, independently replicated and weakly damped."""
+    bath = bath_type(friction=0.006, segment=256, cutoff=4200)
+    n = 36
+    st = bath_state(bath, temperature, atoms=n)
+    omega = np.array([900., 1700., 3000.]) * 2*np.pi * units._c * 1e-13  # rad/fs
+    k = torch.tensor((omega / units.fs)**2)
+    expected = 0.5 * omega * units._hbar * units.J * 1e15
+    expected /= np.tanh(expected / (units.kB * temperature))
+    x = torch.zeros_like(st.vel)
+    energies = []
+    for st.nstep in range(1, 3073):
+        st.vel -= (0.5 * st.dt) * k * x
+        x += (0.5 * st.dt) * st.vel
+        bath.apply(st, None)
+        x += (0.5 * st.dt) * st.vel
+        st.vel -= (0.5 * st.dt) * k * x
+        if st.nstep > 1200 and st.nstep % 16 == 0:
+            energies.append(0.5 * (st.vel.square() + k*x.square()).numpy())
+    means = np.mean(energies, axis=0)
+    np.testing.assert_array_less(abs(means.mean(0) - expected), 4*means.std(0)/np.sqrt(n) + 0.03 * expected)
+
+
+def test_fdt_update_scales_noise_by_frequency():
+    bath = AdaptiveQTB(friction=0.05, cutoff=15000, segment=32, memory=0, rate=0.1)
+    st = bath_state(bath, 300.)
+    t = torch.arange(bath.segment, dtype=torch.float64)
+    modes = torch.stack([torch.cos(2*np.pi*k*t/bath.segment) for k in (1, 3, 6)])
+    st.cstate["velocity"][0] = modes
+    # R/sqrt(m) is respectively twice, once, and half gamma * v * sqrt(m).
+    st.cstate["noise"][0] = (bath.friction * np.sqrt(st.timestep/(2*bath.friction))
+                             * modes * modes.new_tensor([2., 1., 0.5])[:, None])
+    bath._adapt(st)
+    ratio = st.cstate["coupling"][0, [1, 3, 6]].numpy()
+    np.testing.assert_allclose(ratio, np.exp(bath.rate * np.array([1/3, 0, -1/3])), atol=1e-14)
+    assert 0 < bath.deviation(st)[0] <= 1
+
+
+@pytest.mark.parametrize("bath, split", [(QTB(segment=16), 19), (AdaptiveQTB(segment=16), 3),
+                                         (AdaptiveQTB(segment=16), 19)])
+def test_single_device_restart_and_batch_independence(tmp_path, bath, split):
+    atoms = Atoms("HHe", positions=[[.14, .07, .23], [.78, -.02, -.15]])
+    md = MD(HarmonicTrap(2.0), ensemble=NVT(bath), timestep=0.4, seed=11, log_interval=2, fix_com=False)
+    assert ensemble_from_dict(md.ensemble.to_dict()) == md.ensemble
+    whole = md.run([atoms, atoms.copy()], steps=37, temperature=[200, 300], structure_ids=[8, 20])[1]
+    first = md.run(atoms, steps=split, temperature=300, structure_ids=[20])
+    target = tmp_path / "qtb.traj"
+    write(target, first.atoms)
+    resumed = md.run(read(target), first_step=split, steps=37-split, temperature=300, structure_ids=[20])
+    np.testing.assert_array_equal(whole.atoms.positions, resumed.atoms.positions)
+    np.testing.assert_array_equal(whole.atoms.get_momenta(), resumed.atoms.get_momenta())
+    if bath.adaptive:
+        fdt = resumed.log["qtb_fdt"]
+        assert np.isnan(fdt[resumed.log["step"] < bath.segment]).all()
+        assert np.isfinite(fdt[resumed.log["step"] >= bath.segment]).all() and fdt[-1] > 0
+        np.testing.assert_array_equal(fdt, whole.log["qtb_fdt"][whole.log["step"] > split])
+        corrupted = read(target)
+        residual = corrupted.info[bath.restart_key]["bath"]["residual"]
+        residual[0, 0] = 0. if split < bath.segment else np.nan
+        with pytest.raises(ValueError, match="checkpoint residual"):
+            md.run(corrupted, first_step=split, steps=1, temperature=300, structure_ids=[20])
+    with pytest.raises(ValueError, match="matching saved bath"):
+        md.run(read(target), first_step=split-1, steps=1, temperature=300, structure_ids=[20])
+
+
+def test_invalid_spectral_parameters():
+    with pytest.raises(ValueError, match="even"):
+        QTB(segment=5)
+    with pytest.raises(ValueError, match="Nyquist"):
+        bath_state(QTB(cutoff=10000), 300, timestep=5.)
+
+
+def test_anharmonic_benchmark_quantum_reference(monkeypatch):
+    """The uncoupled limit has exact oscillator energies and a Maxwell distribution of pair distances."""
+    from scipy.stats import maxwell
+    from bench import qtb_anharmonic as bench
+
+    monkeypatch.setattr(bench, "COUPLING", 0.)
+    thermal = 1 / np.tanh(bench.QUANTA / (2 * units.kB * bench.TEMPERATURE))
+    kinetic = 0.25 * bench.QUANTA * thermal
+    scale = np.sqrt(0.5 * (bench.LENGTHS**2 * thermal).sum())
+    expected = np.r_[kinetic, kinetic.sum(), maxwell.cdf(bench.RADII, scale=scale)]
+    np.testing.assert_allclose(bench.harmonic_reference(), expected, rtol=1e-14)
+    ref = bench.quantum_reference(basis=10)
+    np.testing.assert_allclose(ref[:3], expected[:3], rtol=5e-14)
+    np.testing.assert_allclose(ref[3:], expected[3:], atol=3e-5)
+
+    monkeypatch.setattr(bench, "COUPLING", 0.08)
+    exact = bench.quantum_reference(basis=10)
+    coarse = bench.quantum_reference(basis=10, beads=64)
+    fine = bench.quantum_reference(basis=10, beads=128)
+    # The symmetric primitive trace approaches the exact trace with second-order error.
+    np.testing.assert_array_less(abs(fine - exact), 0.32 * abs(coarse - exact))
+
+
+def test_resonant_pimd_reference_uses_same_potential_and_bead_distances():
+    from bench import qtb_anharmonic as bench
+
+    pos = torch.tensor([[.13, -.12, .024], [.08, .05, -.04]], dtype=torch.float64, requires_grad=True)
+    length = pos.new_tensor(bench.LENGTHS)[None, :, None]
+    energy, force = bench.potential_force(pos.reshape(1, 2, 3) / length, length)
+    np.testing.assert_allclose(torch.autograd.grad(energy.sum(), pos)[0].numpy(),
+                               -force.detach().numpy().reshape(2, 3), rtol=1e-12)
+    values = bench.sample_pimd(beads=4, replicas=3, steps=64, seed=17)
+    assert values.shape == (3, len(bench.FIELDS))
+    assert np.isfinite(values).all()
+    assert np.all((values[:, 3:] >= 0) & (values[:, 3:] <= 1))
+    assert np.all(np.diff(values[:, 3:], axis=1) >= 0)
+
+
+def test_harmonic_bath_control_pairs_noise_and_removes_only_the_interaction():
+    from bench import qtb_anharmonic as bench
+
+    bath = AdaptiveQTB(friction=.01, cutoff=3000., segment=32)
+    coupled = bench.sample(bath, 3, 128, seed=17)
+    control = bench.sample(bath, 3, 128, seed=17, coupling=0.)
+    np.testing.assert_array_equal(control, bench.sample(bath, 3, 128, seed=17, coupling=0.))
+    assert not np.allclose(coupled[:, :3], control[:, :3])
+    q = torch.ones(1, 2, 3, dtype=torch.float64)
+    length = torch.tensor(bench.LENGTHS)[None, :, None]
+    _, f = bench.potential_force(q, length, coupling=0.)
+    np.testing.assert_allclose(f * length, -q * torch.tensor(bench.QUANTA)[None, :, None])
+
+
+def test_finite_friction_position_correction_against_harmonic_impulse_response():
+    from bench.qtb_anharmonic import correct_position_spectrum
+
+    segment, dt, gamma = 128, 0.5, 0.03
+    theta = np.maximum(0.01, np.arange(segment // 2 + 1) * 0.003)
+    theta[15:] = 0.
+    corrected = correct_position_spectrum(theta, gamma, dt)
+    impulse = np.roll(np.fft.irfft(np.sqrt(corrected)), segment // 2)
+    # Drive the actual staggered update with one impulse of filtered unit white noise.
+    # The sum of the squared response is its stationary thermal position variance.
+    phase = 2 * np.pi * np.arange(1, 15) / segment
+    gd = gamma * dt
+    q, v, variance = np.zeros_like(phase), np.zeros_like(phase), np.zeros_like(phase)
+    for noise in np.pad(impulse, (0, 8192)):
+        v -= phase * q / 2
+        q += phase * v / 2
+        v = ((1 - gd / 2) * v + np.sqrt(2 * gd) * noise) / (1 + gd / 2)
+        q += phase * v / 2
+        v -= phase * q / 2
+        variance += q**2
+    np.testing.assert_allclose(variance, theta[1:15], rtol=2e-7)

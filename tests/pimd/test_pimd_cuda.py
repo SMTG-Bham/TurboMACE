@@ -180,3 +180,256 @@ def test_cuda_bcocb_follows_the_cpu_engine(synthetic):
     cpu = pimd(mol, load(synthetic, device="cpu", precision="fp64"), **kw)
     np.testing.assert_allclose(gpu.trajectory, cpu.trajectory, atol=1e-8)
     np.testing.assert_allclose(gpu.log["kinetic_cv"], cpu.log["kinetic_cv"], rtol=1e-8)
+
+
+@pytest.mark.parametrize("free_ring, splitting", [("exact", "obabo"), ("cayley", "bcocb")])
+def test_cuda_eco_follows_the_cpu_engine(synthetic, free_ring, splitting):
+    """Eco springs (#373) on CUDA, with its tables in the captured half steps and speculative chunks: fp64 CUDA
+    follows the CPU engine step by step for a crystal and a molecule at two walker temperatures (one Eco table each),
+    with both free ring-polymer steps and splittings."""
+    from turbomace import load
+
+    kw = dict(beads=8, temperature=[300.0, 250.0], timestep=0.25, steps=40, seed=4, log_interval=5, init="free",
+              thermostat=PILE(tau=50.0), path_integral="eco", omega_max=4000.0, free_ring=free_ring,
+              splitting=splitting)
+    cpu = pimd(_walkers(), load(synthetic), **kw)
+    gpu = pimd(_walkers(), load(synthetic, device="cuda"), **kw)
+    for a, b in zip(cpu, gpu):
+        np.testing.assert_allclose(b.beads, a.beads, rtol=0, atol=1e-8)
+        scale = max(1.0, float(np.abs(a.log["potential"]).max()))
+        np.testing.assert_allclose(b.log["potential"], a.log["potential"], rtol=0, atol=1e-9 * scale)
+        np.testing.assert_allclose(b.log["kinetic_cv"], a.log["kinetic_cv"], rtol=1e-7)
+        np.testing.assert_allclose(b.log["kinetic_prim"], a.log["kinetic_prim"], rtol=1e-7)
+
+
+def test_cuda_kinetic_cv_tensors_follow_the_cpu_engine(synthetic):
+    """The per-atom kinetic-energy tensors (#525) of an fp64 CUDA run agree with the CPU run's, and their traces are
+    the per-atom kinetic energies."""
+    from turbomace import load
+
+    kw = dict(beads=4, temperature=300.0, timestep=0.25, steps=10, seed=1, trajectory_interval=5, init="free",
+              thermostat=PILE(tau=50.0), kinetic_cv_tensors=True)
+    cpu = pimd(_walkers(), load(synthetic), **kw)
+    gpu = pimd(_walkers(), load(synthetic, device="cuda"), **kw)
+    for a, b in zip(cpu, gpu):
+        np.testing.assert_allclose(b.kinetic_cv_tensors, a.kinetic_cv_tensors, rtol=0, atol=1e-8)
+        np.testing.assert_allclose(np.trace(b.kinetic_cv_tensors, axis1=2, axis2=3), b.kinetic_cv_atoms, rtol=1e-12,
+                                   atol=1e-14)
+
+
+def test_cuda_fixed_atoms_stay_and_follow_the_cpu_engine(synthetic):
+    """Fixed atoms (#527) stay at their input positions on every bead of a CUDA run, which agrees with the CPU
+    run."""
+    from ase.constraints import FixAtoms, FixCartesian
+
+    from turbomace import load
+
+    walkers = _walkers()
+    for w in walkers:
+        w.set_constraint([FixAtoms([0, 1]), FixCartesian(2, mask=(False, False, True))])
+    kw = dict(beads=4, temperature=300.0, timestep=0.25, steps=20, seed=1, log_interval=5, init="free",
+              thermostat=PILE(tau=50.0))
+    cpu = pimd([w.copy() for w in walkers], load(synthetic), **kw)
+    gpu = pimd([w.copy() for w in walkers], load(synthetic, device="cuda"), **kw)
+    for w, a, b in zip(walkers, cpu, gpu):
+        np.testing.assert_array_equal(b.beads[:, :2], np.broadcast_to(w.positions[:2], (4, 2, 3)))
+        np.testing.assert_array_equal(b.beads[:, 2, 2], np.full(4, w.positions[2, 2]))
+        np.testing.assert_allclose(b.beads, a.beads, rtol=0, atol=1e-8)
+        np.testing.assert_allclose(b.log["kinetic_cv"], a.log["kinetic_cv"], rtol=1e-7)
+
+
+def test_cuda_pressure_follows_the_cpu_engine(synthetic):
+    """The centroid-virial pressure and stress (#524) of an fp64 CUDA run of a periodic crystal agree with the CPU
+    run's."""
+    from turbomace import load
+    from turbomace._testing import bulk_structures
+
+    crystal = bulk_structures(16, 1, (1, 6, 8), seed=2)[0]
+    kw = dict(beads=4, temperature=300.0, timestep=0.25, steps=10, seed=1, log_interval=5, init="free",
+              thermostat=PILE(tau=50.0), log_stress=True)
+    cpu = pimd(crystal.copy(), load(synthetic), **kw)
+    gpu = pimd(crystal.copy(), load(synthetic, device="cuda"), **kw)
+    for name in ("pressure_cv", "stress_cv_xx", "stress_cv_yz"):
+        np.testing.assert_allclose(gpu.log[name], cpu.log[name], rtol=1e-7, atol=1e-6)
+
+
+def test_cuda_pile_g_follows_the_cpu_engine(synthetic):
+    """PILE-G (#530) on CUDA, in the captured half steps, follows the CPU run."""
+    from turbomace import load
+
+    kw = dict(beads=4, temperature=300.0, timestep=0.25, steps=20, seed=1, log_interval=5, init="free",
+              thermostat=PILE(tau=10.0, centroid="global"))
+    cpu = pimd(_walkers(), load(synthetic), **kw)
+    gpu = pimd(_walkers(), load(synthetic, device="cuda"), **kw)
+    for a, b in zip(cpu, gpu):
+        np.testing.assert_allclose(b.beads, a.beads, rtol=0, atol=1e-8)
+        np.testing.assert_allclose(b.log["conserved"], a.log["conserved"], rtol=1e-9)
+
+
+@pytest.mark.parametrize("biased", [False, True])
+def test_cuda_barostat_follows_the_cpu_engine(synthetic, biased):
+    """Constant-pressure runs (#65) on CUDA, with the barostat's step inside the captured half steps and the cell
+    changing under the neighbour lists, follow the CPU run; with a centroid restraint, the step reads the bias's
+    strain derivative."""
+    from turbomace import load
+    from turbomace._testing import bulk_structures
+    from turbomace.pimd import CentroidBarostat
+
+    crystal = bulk_structures(16, 1, (1, 6, 8), seed=2)[0]
+    kw = dict(beads=4, temperature=300.0, timestep=0.25, steps=40, seed=1, log_interval=5, init="free",
+              thermostat=PILE(tau=50.0), barostat=CentroidBarostat(pressure=1.0, compressibility=0.5, tau=100.0))
+    if biased:
+        r01 = crystal.get_distance(0, 1, mic=True)
+        kw["bias"] = DistanceRestraint(0, 1, r01 + 0.3, 5.0, pbc=True)
+    cpu = pimd(crystal.copy(), load(synthetic), **kw)
+    gpu = pimd(crystal.copy(), load(synthetic, device="cuda"), **kw)
+    np.testing.assert_allclose(gpu.log["volume"], cpu.log["volume"], rtol=1e-9)
+    np.testing.assert_allclose(gpu.beads, cpu.beads, rtol=0, atol=1e-7)
+    assert np.ptp(cpu.log["volume"]) > 0
+
+
+def test_cuda_replica_exchange_follows_the_cpu_engine(synthetic):
+    """A temperature ladder with replica exchange (#526) on CUDA makes the same swaps as on the CPU."""
+    from turbomace import load
+    from turbomace.pimd import ReplicaExchange
+
+    mol = _walkers()[1]
+    kw = dict(beads=4, temperature=[250.0, 300.0, 360.0], timestep=0.25, steps=40, seed=1, log_interval=5,
+              init="free", thermostat=PILE(tau=50.0), exchange=ReplicaExchange(interval=10))
+    cpu = pimd([mol.copy() for _ in range(3)], load(synthetic), **kw)
+    gpu = pimd([mol.copy() for _ in range(3)], load(synthetic, device="cuda"), **kw)
+    for a, b in zip(cpu, gpu):
+        assert b.exchanges == a.exchanges
+        np.testing.assert_allclose(b.beads, a.beads, rtol=0, atol=1e-7)
+
+
+def test_cuda_exchange_graph_replay_and_restart(synthetic, tmp_path, monkeypatch):
+    from ase.constraints import FixAtoms
+    from turbomace import load
+    from turbomace.pimd import ReplicaExchange
+
+    atoms = _walkers()[1]
+    atoms.set_constraint(FixAtoms(indices=[0]))
+    model = load(synthetic, device="cuda")
+    walkers = [atoms.copy() for _ in range(3)]
+    opts = dict(beads=4, temperature=300., timestep=0.2, steps=32, seed=71, log_interval=4,
+                trajectory_interval=4, bias=DistanceRestraint(0, 1, [1.2, 1.3, 1.4], [1., 2., 3.]),
+                exchange=ReplicaExchange(interval=6))
+    monkeypatch.setenv("TM_PIMD_GRAPH", "0")
+    monkeypatch.setenv("TM_PIMD_SYNC", "1")
+    direct = pimd(walkers, model, **opts)
+    monkeypatch.setenv("TM_PIMD_GRAPH", "1")
+    monkeypatch.setenv("TM_PIMD_SYNC", "8")
+    captured, stats = pimd(walkers, model, return_stats=True, **opts)
+    pimd(walkers, model, checkpoint_dir=tmp_path, **dict(opts, steps=16))
+    restart = pimd(walkers, model, checkpoint_dir=tmp_path, **opts)
+    assert stats.chunks > 0
+    assert sum(r.exchanges[1] for r in direct) > 0
+    for ordinary, graphed, resumed in zip(direct, captured, restart):
+        for r in (graphed, resumed):
+            assert r.exchanges == ordinary.exchanges
+            np.testing.assert_array_equal(r.beads, ordinary.beads)
+            np.testing.assert_array_equal(r.bead_momenta, ordinary.bead_momenta)
+
+
+def test_cuda_fix_com_follows_the_cpu_engine(synthetic):
+    """A fixed centroid centre of mass (FixCom, #527) on CUDA, with PILE-G in the captured half steps: the centre of
+    mass stays put and the run follows the CPU run."""
+    from ase.constraints import FixCom
+
+    from turbomace import load
+
+    walkers = _walkers()
+    for w in walkers:
+        w.set_constraint(FixCom())
+    kw = dict(beads=4, temperature=300.0, timestep=0.25, steps=20, seed=1, log_interval=5, init="free",
+              thermostat=PILE(tau=10.0, centroid="global"), trajectory_interval=5)
+    cpu = pimd([w.copy() for w in walkers], load(synthetic), **kw)
+    gpu = pimd([w.copy() for w in walkers], load(synthetic, device="cuda"), **kw)
+    for w, a, b in zip(walkers, cpu, gpu):
+        m = w.get_masses()[:, None]
+        com = (m * b.trajectory).sum(1) / m.sum()
+        np.testing.assert_allclose(com, np.broadcast_to(w.get_center_of_mass(), com.shape), atol=1e-10)
+        np.testing.assert_allclose(b.beads, a.beads, rtol=0, atol=1e-8)
+        np.testing.assert_allclose(b.log["kinetic_cv"], a.log["kinetic_cv"], rtol=1e-7)
+
+
+def test_two_devices_follow_one_device_and_restart(synthetic, tmp_path):
+    """Walkers split over two physical CUDA devices (#67) follow the same walkers on one device, keep their
+    structure IDs, and resume from the per-device checkpoints exactly as an uninterrupted two-device run."""
+    from turbomace import load
+    from turbomace.multi_gpu import MultiGPU
+
+    if torch.cuda.device_count() < 2:
+        pytest.skip("needs two CUDA devices")
+    from turbomace._testing import bulk_structures
+
+    walkers = [*_walkers(), *bulk_structures(8, 2, (1, 6, 8), seed=7)]
+    ids = [40 + 3 * k for k in range(len(walkers))]
+    kw = dict(beads=4, temperature=[300.0, 250.0, 320.0, 280.0], timestep=0.25, steps=20, seed=6, log_interval=5,
+              trajectory_interval=10, init="free", structure_ids=ids, bias=DistanceRestraint(0, 1, 1.5, 2.0))
+    one = pimd(walkers, load(synthetic, device="cuda:0"), **kw)
+    pool = MultiGPU.load(synthetic, devices=["cuda:0", "cuda:1"])
+    two, stats = pimd(walkers, pool, return_stats=True, **kw)
+    assert set(stats) == {"cuda:0", "cuda:1"}
+    for i, (a, b) in enumerate(zip(one, two)):
+        assert b.structure_id == ids[i]
+        # another batch composition per device: GEMM rounding only (fp64)
+        np.testing.assert_allclose(b.beads, a.beads, rtol=0, atol=1e-9)
+        np.testing.assert_allclose(b.log["kinetic_cv"], a.log["kinetic_cv"], rtol=1e-8)
+    pool.pimd(walkers, checkpoint_dir=tmp_path, **dict(kw, steps=10))
+    assert (tmp_path / "cuda_0" / "latest").exists() and (tmp_path / "cuda_1" / "latest").exists()
+    again, s2 = pool.pimd(walkers, checkpoint_dir=tmp_path, return_stats=True, **kw)
+    assert {s.restarted_from for s in s2.values()} == {10}
+    for a, b in zip(two, again):
+        np.testing.assert_array_equal(b.beads, a.beads)
+        np.testing.assert_array_equal(b.trajectory, a.trajectory)
+
+
+class _FailsWalker:
+    """A CUDA model whose systems with ``atoms`` atoms get a NaN energy from call ``after`` on: one walker of a batch
+    fails after the half steps have been captured as CUDA graphs."""
+
+    def __init__(self, inner, atoms, after):
+        self.inner, self.atoms, self.after, self.calls = inner, atoms, after, 0
+
+    def __getattr__(self, name):
+        return getattr(self.inner, name)
+
+    def compute_torch(self, positions, species, system, *a, **kw):
+        out = self.inner.compute_torch(positions, species, system, *a, **kw)
+        self.calls += 1
+        if self.calls >= self.after:
+            counts = torch.bincount(system.long(), minlength=out["energy"].shape[0])
+            out["energy"] = torch.where(counts == self.atoms, float("nan"), out["energy"])
+        return out
+
+
+def test_cuda_dropped_walker_recaptures_the_step_graphs(synthetic, monkeypatch):
+    """A walker that fails after the half-step graphs were captured is dropped and the others continue in new
+    graphs (#67): the rebind destroys every graph, so the next capture needs a fresh memory pool (torch asserts
+    ``use_count > 0`` on the old one). The survivors follow the run without the failing walker, which stops at the
+    failure."""
+    from ase.build import molecule
+
+    from turbomace import load
+    from turbomace._testing import bulk_structures
+
+    walkers = [bulk_structures(8, 1, (1, 6, 8), seed=5)[0], molecule("CH3OH"),
+               bulk_structures(64, 1, (1, 6, 8), seed=6)[0]]
+    assert len({len(w) for w in walkers}) == 3
+    kw = dict(beads=4, temperature=300.0, timestep=0.25, steps=12, seed=3, log_interval=4, init="free",
+              structure_ids=[0, 1, 2])
+    model = load(synthetic, device="cuda")
+    for sync in ("1", None):  # single checked steps, then the default speculative chunks
+        if sync:
+            monkeypatch.setenv("TM_PIMD_SYNC", sync)
+        else:
+            monkeypatch.delenv("TM_PIMD_SYNC", raising=False)
+        runs = pimd(walkers, _FailsWalker(model, len(walkers[1]), after=4), **kw)
+        assert [r.failed for r in runs] == [False, True, False]
+        assert runs[0].steps == runs[2].steps == 12 and runs[1].steps < 12
+        alone = pimd([walkers[0], walkers[2]], model, **dict(kw, structure_ids=[0, 2]))
+        for a, b in zip(alone, (runs[0], runs[2])):
+            # another batch composition before the drop: GEMM rounding only (fp64)
+            np.testing.assert_allclose(b.beads, a.beads, rtol=0, atol=1e-9)

@@ -49,6 +49,15 @@ class HostDispersionContext {
   std::unique_ptr<Impl> impl_;
 };
 
+// The embedded D3 reference tables of the elements ``numbers`` (#551), in atomic units: reference counts, reference
+// coordination numbers [S x 7], D3-scaled covalent radii (bohr), r4r2 (Q_Z) and the reference C6 [S x S x 7 x 7]
+// (zero beyond the references of an element). Used by the reciprocal-space FourierD3.
+struct D3ReferenceTables {
+  std::vector<std::int32_t> nref;
+  std::vector<double> ref_cn, rcov, r4r2, c6;
+};
+D3ReferenceTables host_d3_reference_tables(const std::vector<std::int32_t>& numbers);
+
 // Testing hook: the vector cube root of the host ATM kernel on ``n`` values.
 void host_dispersion_testing_cbrt(const double* x, double* out, std::size_t n);
 

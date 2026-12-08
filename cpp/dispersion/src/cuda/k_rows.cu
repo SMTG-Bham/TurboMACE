@@ -87,15 +87,26 @@ __global__ void pair_items_kernel(GeometryView g, ModelView m, GraphView graph,
       if constexpr (Derivatives) dc6_i += cv.du[ubase + sj * kRefPad + b] * wj[b];
       if constexpr (Derivatives && Charges) dc6q_i += cv.dq[ubase + sj * kRefPad + b] * wj[b];
     }
-    const double r4 = r2 * r2;
-    const double t6 = 1.0 / (r4 * r2 + pc.r0_6);
-    const double t8 = 1.0 / (r4 * r4 + pc.r0_8);
-    const double edisp = m.s6 * t6 + m.s8 * pc.kappa * t8;
+    double edisp, galt = 0.0;
+    if (m.damping == 0) {
+      const double r4 = r2 * r2;
+      const double t6 = 1.0 / (r4 * r2 + pc.r0_6);
+      const double t8 = 1.0 / (r4 * r4 + pc.r0_8);
+      edisp = m.s6 * t6 + m.s8 * pc.kappa * t8;
+    } else {
+      edisp = damped_pair(m, pc, r2, galt);
+    }
     energy += -0.5 * c6 * edisp;
     if constexpr (Derivatives) {
-      const double d6 = -6.0 * r4 * t6 * t6;
-      const double d8 = -8.0 * r4 * r2 * t8 * t8;
-      const double gdisp = m.s6 * d6 + m.s8 * pc.kappa * d8;
+      double gdisp = galt;
+      if (m.damping == 0) {
+        const double r4 = r2 * r2;
+        const double t6 = 1.0 / (r4 * r2 + pc.r0_6);
+        const double t8 = 1.0 / (r4 * r4 + pc.r0_8);
+        const double d6 = -6.0 * r4 * t6 * t6;
+        const double d8 = -8.0 * r4 * r2 * t8 * t8;
+        gdisp = m.s6 * d6 + m.s8 * pc.kappa * d8;
+      }
       const double scale = -0.5 * c6 * gdisp;
       const math::Vec3 de{scale * d.x, scale * d.y, scale * d.z};
       vir.add_outer(d, de);

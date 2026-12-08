@@ -94,3 +94,27 @@ def test_constrained_cell_runs_eagerly():
     filt = ExpCell(mask=[1, 1, 1, 0, 0, 0])
     x = torch.zeros((2, 3, 3), device="cuda")
     assert not filt._graph_systems(x) and ExpCell()._graph_systems(x) == padding_on(x)
+
+
+@pytest.mark.cuda
+@needs_cuda
+def test_graphed_recaptures_after_a_device_loses_its_last_graph():
+    """The graph cache is shared by every device, so evictions for one device can destroy all the graphs of another
+    (#67). A capture into the old pool would then hit torch's ``use_count > 0`` allocator assert; a device without
+    a cached graph captures into a fresh pool. Emptying the cache reproduces that state on one device."""
+    from turbomace._graphed import graphed
+
+    @graphed(max_entries=2)
+    def step(x, y):
+        return (x * 2 + y).sin()
+
+    dev = torch.device("cuda")
+    x, y = torch.rand(64, device=dev), torch.rand(64, device=dev)
+    ref = (x * 2 + y).sin()
+    for _ in range(3):  # run, capture, replay
+        close(step(x, y), ref)
+    step.cache.clear()  # the device's last graph is gone, its pool's blocks are still cached
+    for n in (64, 32, 16):  # captures again, then evicts on later shapes
+        a, b = x[:n].clone(), y[:n].clone()
+        for _ in range(3):
+            close(step(a, b), ref[:n])

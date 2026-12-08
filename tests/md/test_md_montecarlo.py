@@ -94,6 +94,44 @@ def test_ideal_gas_with_position_constraints_follows_the_constrained_distributio
             assert np.abs(d - np.round(d)).max() < 1e-9  # equal up to a lattice vector (wrapping)
 
 
+def _dimer_gas(n_dimers, n_free, length=10.0, bond=1.2, seed=0):
+    """``n_dimers`` rigid dimers (atoms 2k, 2k+1, ``bond`` apart) and ``n_free`` single atoms in a cubic cell."""
+    rng = np.random.default_rng(seed)
+    pos = []
+    for _ in range(n_dimers):
+        c, v = rng.uniform(0, length, size=3), rng.normal(size=3)
+        v *= bond / np.linalg.norm(v)
+        pos += [c, c + v]
+    pos += list(rng.uniform(0, length, size=(n_free, 3)))
+    return Atoms("Ar" * (2 * n_dimers + n_free), positions=np.array(pos), cell=np.eye(3) * length, pbc=True)
+
+
+@pytest.mark.parametrize("n_dimers,n_free", [(4, 0), (2, 4)], ids=["dimers", "dimers_and_atoms"])
+def test_ideal_gas_of_rigid_molecules_scales_the_centres_of_mass(n_dimers, n_free):
+    """#514: a volume move scales the centre of mass of every bonded cluster and carries its atoms rigidly, so the
+    volume of an ideal gas of rigid dimers follows a Gamma law of shape (clusters + free atoms) + 1 (not atoms + 1),
+    and the bonds keep their lengths exactly (up to rounding). A wrong count moves the mean by kT/P per missing unit."""
+    from turbomace.constraints import FixBondLengths
+
+    systems, temp = 48, 300.0
+    centres = n_dimers + n_free
+    shape = centres + 1
+    kt = units.kB * temp
+    p_ev = shape * kt / 1000.0  # <V> = 1000 A^3
+    baro = MonteCarloBarostat(pressure=p_ev / units.GPa, interval=1, max_dv=0.3, adapt=False)
+    sim = MD(IdealGasModel(), ensemble=NPT(Langevin(0.05), baro), timestep=1.0, seed=3, skin=0.5, log_interval=5,
+             noise="hash", constraints=[FixBondLengths([(2 * k, 2 * k + 1) for k in range(n_dimers)])])
+    gases = [_dimer_gas(n_dimers, n_free, seed=s) for s in range(systems)]
+    res = sim.run([a.copy() for a in gases], steps=1500, temperature=temp)
+    vols = np.concatenate([r.log["volume"][50:] for r in res])
+    assert not any(r.failed for r in res)
+    assert abs(vols.mean() / 1000.0 - 1) < 0.02, (vols.mean(), 1000.0)
+    assert abs(vols.var() / (shape * (kt / p_ev) ** 2) - 1) < 0.08, (vols.var(), shape * (kt / p_ev) ** 2)
+    for r in res:
+        for k in range(n_dimers):
+            assert abs(r.atoms.get_distance(2 * k, 2 * k + 1, mic=True) - 1.2) < 1e-8
+
+
 def test_trial_energy_includes_the_pair_restraint():
     """#514: a stiff spring between two gas atoms (3 A apart, rest length 0) makes a volume increase of a few percent
     cost tens of kT in the trial energy, so over 24 systems the volume falls (about -0.25 in ln V after 20 moves)

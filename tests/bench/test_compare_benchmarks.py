@@ -27,6 +27,43 @@ def test_compare_serial_reports_speedup_and_throughput(tmp_path, capsys):
     assert json.loads(out.read_text())["baseline"] == "mace:cpu:fp64"
 
 
+def test_batched_comparison_without_its_reference(tmp_path, capsys, monkeypatch):
+    from bench import compare_batched
+
+    run = compare_batched.make_runner
+
+    def fail_baseline(spec, *args, **kwargs):
+        if spec["tool"] == "mace-serial":
+            raise RuntimeError("baseline unavailable")
+        return run(spec, *args, **kwargs)
+
+    monkeypatch.setattr(compare_batched, "make_runner", fail_baseline)
+    out = tmp_path / "batched.json"
+    compare_batched.main(["--model", "synthetic:small", "--tools", "mace-serial,turbomace-batch",
+                          "--baseline", "mace-serial", "--sizes", "8", "--batches", "1", "--steps", "1",
+                          "--warmup", "0", "--device", "cpu", "--output", str(out)])
+    failed, measured = json.loads(out.read_text())["results"]
+    assert "failed" in failed["status"]
+    assert measured["status"] == "ok" and measured["atom_steps_per_s"] > 0
+    assert measured["agreement_reference"] is None
+    assert {"max_abs_force", "max_abs_energy_per_atom", "max_abs_stress", "speedup_vs_baseline"}.isdisjoint(measured)
+    assert "unavailable" in capsys.readouterr().out.split("Agreement with mace-serial@cpu")[1]
+
+
+def test_batched_comparison_uses_this_runs_checkpoint(monkeypatch):
+    from bench import compare_batched, compare_common
+
+    model = compare_common.load_mace_model("synthetic:small")
+    monkeypatch.setattr(compare_common, "load_mace_model", lambda _: model)
+    args = ["--model", "synthetic:small", "--tools", "mace-serial,turbomace-batch", "--baseline", "mace-serial",
+            "--sizes", "8", "--batches", "2", "--steps", "1", "--warmup", "0", "--device", "cpu"]
+    for offset in (0., 3.):
+        model.atomic_energies_fn.atomic_energies.add_(offset)
+        _, candidate = compare_batched.main(args)["results"]
+        assert candidate["status"] == "ok" and candidate["agreement_reference"] == "mace-serial@cpu"
+        assert candidate["max_abs_energy_per_atom"] < 1e-6 and candidate["max_abs_stress"] < 1e-7
+
+
 def test_compare_batched_sweeps_cell_and_batch_sizes(tmp_path, capsys):
     pytest.importorskip("torch_sim")
     from bench import compare_batched
@@ -43,7 +80,7 @@ def test_compare_batched_sweeps_cell_and_batch_sizes(tmp_path, capsys):
     for r in rows:
         assert r["status"] == "ok", r
         assert r["atoms_per_call"] == r["atoms"] * r["batch"]
-        assert r["max_abs_force"] < 1e-5  # every tool agrees with batched mace-torch
+        assert r["max_abs_force"] < 1e-5 and r["max_abs_stress"] < 1e-7
     assert json.loads(out.read_text())["baseline"] == "mace-torchsim@cpu"
 
 
@@ -81,7 +118,23 @@ def test_sweep_md_runs_sizes_and_variants(tmp_path):
 
 
 def test_published_benchmark_tables_match_the_archived_results():
-    """README and docs tables are generated from bench/baselines by bench/report.py, never edited by hand."""
+    """README and docs tables are generated from tests/fixtures/benchmarks by bench/report.py, never edited by hand."""
     from bench import report
 
     assert report.main(["--check"]) == 0
+
+
+def test_driver_benchmarks_use_requested_file_head_and_elements(tmp_path):
+    from bench.compare_relax import build_parser, model_factory
+    from bench.sweep_relax import structures_of
+    from support.helpers import make_model
+    from turbomace.export.mace_export import export_model
+
+    model = make_model(zs=(1, 6), heads=["a", "b"], hidden="4x0e", num_interactions=1, correlation=2)
+    path = str(tmp_path / "multi.tmace")
+    export_model(model).save(path)
+    make, elements = model_factory(build_parser().parse_args(["--model", path, "--head", "b"]))
+    assert make().available_heads == ["b"]
+    assert elements == [1, 6]
+    atoms, = structures_of(8, 1, 0, elements)
+    assert set(atoms.numbers) == {1, 6}

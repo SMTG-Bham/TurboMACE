@@ -28,8 +28,12 @@ def _device():
     return torch.device("cuda", torch.cuda.current_device())
 
 
-def _model(model, dev, precision="fp64"):
+def _model(model, dev, precision="fp64", **load_options):
     if hasattr(model, "compute_torch"):
+        if load_options:  # a loaded model takes no other configuration (#474)
+            from ..model import as_model
+
+            model = as_model(model, **load_options)
         if not getattr(model, "is_cuda", False):
             raise ValueError(
                 "domains= needs the model on this rank's GPU (load(..., device='cuda:<local rank>'))"
@@ -37,7 +41,7 @@ def _model(model, dev, precision="fp64"):
         return model
     from ..model import load
 
-    return load(str(model), device=str(dev), precision=precision)
+    return load(str(model), device=str(dev), precision=precision or "fp64", **load_options)
 
 
 def _grid(domains, cell, P, cutoff):
@@ -91,7 +95,11 @@ def _polar_inputs(tm, at):
     """A polar model's total charge and spin multiplicity of the structure, read from ``at.info`` as ``compute`` reads
     them (#427), or ``None`` for other models. A ``DistributedAtoms`` input (``at`` ``None``) has the defaults, charge 0
     and spin 1. An external field is refused: its energy depends on the positions relative to the structure's
-    barycentre, which the ranks see wrapped differently."""
+    barycentre, which the ranks see wrapped differently. A MACELES model (#544) gets the defaults, which it ignores:
+    its latent Ewald op takes the structure's cell and all-reduces its structure factors over the ranks as the polar
+    ops do."""
+    if getattr(tm, "is_les", False):
+        return {"total_charge": 0.0, "total_spin": 1.0}
     if not getattr(tm, "is_polar", False):
         return None
     if at is None:

@@ -23,7 +23,7 @@ from ..program import Irreps, Program, block_offsets, irreps_dim
 
 log = logging.getLogger(__name__)
 
-SUPPORTED_MODELS = ("MACE", "ScaleShiftMACE", "PolarMACE")
+SUPPORTED_MODELS = ("MACE", "ScaleShiftMACE", "PolarMACE", "MACELES", "MACEField")
 RESIDUAL_BLOCKS = (
     "RealAgnosticResidualInteractionBlock",
     "RealAgnosticDensityResidualInteractionBlock",
@@ -114,19 +114,21 @@ def _activation_spec(act_module) -> Dict:
 class Exporter:
     """Translate one mace-torch model into a :class:`~turbomace.program.Program`.
 
-    The model is converted to float64, switched to eval mode and its parameters are frozen (this
-    modifies the model object that is passed in). Use :func:`export_model` for the common case;
+    The model is moved to the CPU, converted to float64, switched to eval mode and its parameters are frozen
+    (this modifies the model object that is passed in). Use :func:`export_model` for the common case;
     call :meth:`export` to run the conversion. The ``emit_*`` methods are the building blocks
     used by :meth:`export` and append ops to ``self.prog``.
 
     Parameters
     ----------
     model : torch.nn.Module
-        A mace-torch ``MACE``, ``ScaleShiftMACE`` or ``PolarMACE`` model.
+        A mace-torch ``MACE``, ``ScaleShiftMACE``, ``MACELES`` (monopole latent charges, #544) or ``PolarMACE``
+        model.
     head : str, optional
-        Head to export for a multihead model. If omitted, the head named ``"Default"``
-        (case-insensitive) is used if present, else the first head, with a warning. Ignored
-        for single-head models.
+        Head to export for a multihead model: a single-head program. If omitted (and ``heads`` too), every head is
+        exported into one program (#549; ``heads="all"``) with the head named ``"Default"`` (case-insensitive), else
+        the first, as its default head; a ``PolarMACE`` or ``MACELES`` exports that head alone, with a warning.
+        Ignored for single-head models.
     polar_pair_repulsion : bool, optional
         For a ``PolarMACE`` trained with ``pair_repulsion=True``: whether the energy includes the ZBL pair
         repulsion, scaled with the interaction energy as in ``ScaleShiftMACE``. The default, ``False``, matches
@@ -136,7 +138,7 @@ class Exporter:
         Several heads in one program (#516): ``"all"`` or a list of head names. Each structure of a call is then
         evaluated with its own head (``atoms.info["head"]``, or ``features={"head": ...}``), and ``head`` (default
         as above, without the warning) is the head of structures that name none. With one head this is the
-        ordinary single-head export. CPU only; not for ``PolarMACE``.
+        ordinary single-head export. CPU only; not for ``PolarMACE`` or ``MACELES``.
 
     Attributes
     ----------
@@ -154,8 +156,9 @@ class Exporter:
     Raises
     ------
     UnsupportedModelError
-        If the model class is not ``MACE``, ``ScaleShiftMACE`` or ``PolarMACE``, or several heads are asked of a
-        ``PolarMACE``.
+        If the model class is not ``MACE``, ``ScaleShiftMACE``, ``MACELES`` or ``PolarMACE``, a ``MACELES`` uses
+        latent dipoles, quadrupoles, induced charges or dipoles, Born charges or another option of ``les`` than
+        monopole charges, or several heads are asked of a ``PolarMACE`` or ``MACELES``.
     ValueError
         If ``head`` or one of ``heads`` is not one of the model's heads, ``head`` is not one of ``heads``, or
         ``polar_pair_repulsion`` is given for a model class other than ``PolarMACE``.
@@ -171,8 +174,17 @@ class Exporter:
                              "repulsion, as in mace-torch")
         if polar_pair_repulsion is not None and not isinstance(polar_pair_repulsion, (bool, np.bool_)):
             raise TypeError("polar_pair_repulsion must be True, False or None")
+        if cls == "MACEField":
+            # several heads (#641): the field blocks act on the shared node features (one block per layer for every
+            # head), and the heads differ only in their readouts, E0 and scale/shift, which the exporter reads as for
+            # other multi-head models
+            if len(model.field_feats) != len(model.interactions) - 1:
+                raise UnsupportedModelError("MACEField: only field blocks between the interaction layers (one fewer "
+                                            "than the layers) are supported")
         self.polar_pair_repulsion = bool(polar_pair_repulsion)
-        self.model = model.double().eval()
+        # #621: a model on a GPU, or split between devices after a GPU checkpoint was loaded with
+        # map_location="cpu" (e3nn's TorchScript modules keep their saved device), is probed on the CPU.
+        self.model = model.to("cpu").double().eval()
         for p in self.model.parameters():
             p.requires_grad_(False)
         self.cls = cls
@@ -180,6 +192,8 @@ class Exporter:
         self.n_el = len(model.atomic_numbers)
         heads_all = list(getattr(model, "heads", ["Default"]) or ["Default"])
         chosen = None  # the heads of a multi-head program (#516)
+        if heads is None and head is None and len(heads_all) > 1 and cls not in ("PolarMACE", "MACELES"):
+            heads = "all"  # #549: a multi-head model exports every head unless one is named
         if heads is not None:
             chosen = list(heads_all) if isinstance(heads, str) and heads == "all" else \
                 [heads] if isinstance(heads, str) else list(heads)
@@ -203,8 +217,8 @@ class Exporter:
                 head = pool[0]
         if head not in heads_all:
             raise ValueError(f"head {head!r} not in {heads_all}")
-        if chosen is not None and len(chosen) > 1 and cls == "PolarMACE":
-            raise UnsupportedModelError("several heads in one program are not supported for PolarMACE; "
+        if chosen is not None and len(chosen) > 1 and cls in ("PolarMACE", "MACELES"):
+            raise UnsupportedModelError(f"several heads in one program are not supported for {cls}; "
                                         "export one head per file")
         self.heads = heads_all
         self.head = head
@@ -399,6 +413,162 @@ class Exporter:
         warnings.warn(msg, TurboMACEWarning, stacklevel=3)
         return self.polar_pair_repulsion
 
+    # ------------------------------------------------------------------ field block (MACEField)
+    def after_product(self, i: int, h: str, h_irreps: Irreps) -> str:
+        """The node features that follow the product basis of layer ``i``: a MACEField's field block (when it has one
+        there) acts on them before the readout and the next interaction layer, which both read the result."""
+        if self.cls == "MACEField" and i < len(self.model.field_feats):
+            return self.emit_field_block(i, h, h_irreps)
+        return h
+
+    def emit_field_block(self, i: int, h: str, h_irreps: Irreps) -> str:
+        """The field-coupled block after interaction layer ``i`` of a ``MACEField`` (#545): ``h' = h - T(h, E)`` for the
+        node features ``h`` and the system's uniform external field ``E`` (the mace-field model's
+        ``field_linear[i](field_feats[i](h, E))``, bilinear in ``h`` and ``E``).
+
+        The two modules' composite map is read by probing them (public API only) at the three unit fields. For hidden
+        features of ``0e`` and ``1o`` blocks it has two paths, ``0e x 1o -> 1o`` and ``1o x 1o -> 0e``, each a channel
+        mixing ``K`` times a fixed coupling to ``E``; they are lowered to ``dot_uvu`` / ``scale_uvu`` / ``linear`` ops
+        of the engine. The reconstruction is checked against the module on random ``h`` and ``E``. Other layouts
+        (features with ``l >= 2``, both parities, repeated irreps) go to :meth:`emit_field_block_tp` (#641).
+        """
+        m, P = self.model, self.prog
+        ff, fl = m.field_feats[i], m.field_linear[i]
+        if _irreps(ff.irreps_in1) != h_irreps or _irreps(ff.irreps_in2) != [[1, 1, -1]] \
+                or _irreps(fl.irreps_in) != _irreps(ff.irreps_out) or _irreps(fl.irreps_out) != h_irreps:
+            raise UnsupportedModelError("MACEField: the field blocks' irreps are not 'features x 1o -> features'")
+        blocks = {(l, p): b for b, (_, l, p) in enumerate(h_irreps)}
+        if len(blocks) != len(h_irreps) or set(blocks) != {(0, 1), (1, -1)}:
+            return self.emit_field_block_tp(i, h, h_irreps)
+        bs, bv = blocks[(0, 1)], blocks[(1, -1)]
+        ms, mv = h_irreps[bs][0], h_irreps[bv][0]
+        D = irreps_dim(h_irreps)
+        off = block_offsets(h_irreps)
+        rs = off[bs] + np.arange(ms)  # scalar channels
+        rv = off[bv] + np.arange(mv) * 3  # vector channels, component 0 (x)
+
+        def comp(x, field):
+            return _np(fl(ff(x, field)))
+
+        with torch.no_grad():
+            eye = torch.eye(D, dtype=torch.float64)
+            X = []
+            for mu in range(3):
+                field = torch.zeros(D, 3, dtype=torch.float64)
+                field[:, mu] = 1.0
+                X.append(comp(eye, field))  # X[mu][a, b] = d out_b / d h_a at E = e_mu
+        K01 = X[0][np.ix_(rs, rv)]  # [ms, mv]: 0e channel u -> 1o channel v, component x
+        K10 = X[0][np.ix_(rv, rs)]  # [mv, ms]: 1o channel u (component x) -> 0e channel v
+        pred = [np.zeros((D, D)) for _ in range(3)]
+        for mu in range(3):
+            pred[mu][np.ix_(rs, rv + mu)] = K01
+            pred[mu][np.ix_(rv + mu, rs)] = K10
+        err = max(np.abs(pred[mu] - X[mu]).max() for mu in range(3))
+        if err > 1e-11 * max(np.abs(X[0]).max(), 1.0):
+            raise UnsupportedModelError(f"MACEField: the field block of layer {i} is not of the supported form "
+                                        f"(reconstruction error {err:.2e})")
+        gen = torch.Generator().manual_seed(7)
+        xr = torch.randn(5, D, dtype=torch.float64, generator=gen)
+        fr = torch.randn(5, 3, dtype=torch.float64, generator=gen)
+        with torch.no_grad():
+            want = comp(xr, fr)
+        got = sum(_np(fr)[:, mu, None] * (_np(xr) @ pred[mu]) for mu in range(3))
+        if np.abs(got - want).max() > 1e-10 * max(np.abs(want).max(), 1.0):
+            raise UnsupportedModelError(f"MACEField: the field block of layer {i} is not bilinear in (features, field)")
+        if not getattr(self, "_field_input", False):
+            P.add_op("field_input", [], "fld", {"irreps_out": [[1, 1, -1]]})
+            self._field_input = True
+        ones = lambda r, c: P.add_tensor("uvu_w", np.ones((r, c)))  # noqa: E731
+        fb = P.add_op("linear", ["fld"], f"fldb{i}", {"irreps_in": [[1, 1, -1]], "irreps_out": [[mv, 1, -1]],
+                                                     "paths": [[0, 0]]}, {"w0": P.add_tensor("linear_w", np.ones((1, mv)))})
+        s0 = P.add_op("dot_uvu", [h, "fld"], f"fa{i}", {"irreps_in1": h_irreps, "irreps_in2": [[1, 1, -1]],
+                                                       "irreps_out": [[mv, 0, 1]], "paths": [[bv, 0, 0]]},
+                      {"w0": ones(1, mv)})
+        s0 = P.add_op("linear", [s0], f"fb{i}", {"irreps_in": [[mv, 0, 1]], "irreps_out": h_irreps,
+                                                 "paths": [[0, bs]]}, {"w0": P.add_tensor("linear_w", -K10)})
+        s1 = P.add_op("scale_uvu", [fb, h], f"fc{i}", {"irreps_in1": [[mv, 1, -1]], "irreps_in2": h_irreps,
+                                                      "irreps_out": h_irreps, "paths": [[0, bs, bv]]},
+                      {"w0": P.add_tensor("uvu_w", -K01)})
+        ha = P.add_op("add", [h, s0], f"ha{i}", {})
+        return P.add_op("add", [ha, s1], f"hf{i}", {})
+
+    def _field_probe(self, i: int, D: int):
+        """``X[mu][a, b] = d out_b / d h_a`` of field block ``i`` at the unit field ``e_mu``, and the composite map."""
+        m = self.model
+        ff, fl = m.field_feats[i], m.field_linear[i]
+
+        def comp(x, field):
+            return _np(fl(ff(x, field)))
+
+        with torch.no_grad():
+            eye = torch.eye(D, dtype=torch.float64)
+            X = []
+            for mu in range(3):
+                field = torch.zeros(D, 3, dtype=torch.float64)
+                field[:, mu] = 1.0
+                X.append(comp(eye, field))
+        return np.stack(X), comp
+
+    def emit_field_block_tp(self, i: int, h: str, h_irreps: Irreps) -> str:
+        """The field block of layer ``i`` for hidden features other than one ``0e`` and one ``1o`` block (``l >= 2``,
+        both parities, repeated irreps; #641 part 2b), lowered to one ``field_tp`` op and an ``add``.
+
+        The probed map restricted to an input block ``i`` and an output block ``o`` is, for a tensor product with the
+        ``1o`` field, a channel mixing times the one coupling of ``(l_i, 1, l_o)``: ``X[mu, (u, a), (w, b)] =
+        K[u, w] C[a, mu, b]`` (rank one in ``(u, w) x (a, mu, b)``). ``K`` and ``C`` are its leading singular pair,
+        with ``C`` of unit norm and its largest entry positive (a fixed sign for most couplings; where entries of equal
+        magnitude tie, rounding may pick either, which ``K`` absorbs, so the results do not depend on it); the sign of
+        the block (``h' = h - T``) goes into ``K``. The factorisation and the reconstruction on
+        random features and fields are checked as for the ``0e`` / ``1o`` lowering."""
+        P = self.prog
+        D = irreps_dim(h_irreps)
+        off = block_offsets(h_irreps)
+        X, comp = self._field_probe(i, D)  # [3, D, D]
+        scale = max(np.abs(X).max(), 1.0)
+        paths, params, pred = [], {}, np.zeros_like(X)
+        for bi, (mi, li, _) in enumerate(h_irreps):
+            di = 2 * li + 1
+            for bo, (mo, lo, _) in enumerate(h_irreps):
+                do = 2 * lo + 1
+                sub = X[:, off[bi]:off[bi] + mi * di, off[bo]:off[bo] + mo * do].reshape(3, mi, di, mo, do)
+                if np.abs(sub).max() <= 1e-13 * scale:
+                    continue
+                A = sub.transpose(1, 3, 2, 0, 4).reshape(mi * mo, di * 3 * do)  # [(u, w), (a, mu, b)]
+                U, s, Vt = np.linalg.svd(A, full_matrices=False)
+                if len(s) > 1 and s[1] > 1e-11 * s[0]:
+                    raise UnsupportedModelError(f"MACEField: the field block of layer {i} is not of the supported form "
+                                                f"(path {bi} -> {bo} has rank > 1: {s[1] / s[0]:.2e})")
+                c = Vt[0]
+                sign = 1.0 if c[np.argmax(np.abs(c))] > 0 else -1.0
+                C = (sign * c).reshape(di, 3, do)
+                K = (sign * s[0] * U[:, 0]).reshape(mi, mo)
+                k = len(paths)
+                paths.append([bi, bo])
+                params[f"w{k}"] = P.add_tensor("field_tp_w", -K)
+                params[f"c{k}"] = P.add_tensor("field_tp_c", C)
+                pred[:, off[bi]:off[bi] + mi * di, off[bo]:off[bo] + mo * do] = \
+                    np.einsum("uw,amb->muawb", K, C).reshape(3, mi * di, mo * do)
+        if not paths:
+            raise UnsupportedModelError(f"MACEField: the field block of layer {i} couples nothing")
+        err = np.abs(pred - X).max()
+        if err > 1e-11 * scale:
+            raise UnsupportedModelError(f"MACEField: the field block of layer {i} is not of the supported form "
+                                        f"(reconstruction error {err:.2e})")
+        gen = torch.Generator().manual_seed(7)
+        xr = torch.randn(5, D, dtype=torch.float64, generator=gen)
+        fr = torch.randn(5, 3, dtype=torch.float64, generator=gen)
+        with torch.no_grad():
+            want = comp(xr, fr)
+        got = np.einsum("nm,mab,na->nb", _np(fr), pred, _np(xr))
+        if np.abs(got - want).max() > 1e-10 * max(np.abs(want).max(), 1.0):
+            raise UnsupportedModelError(f"MACEField: the field block of layer {i} is not bilinear in (features, field)")
+        if not getattr(self, "_field_input", False):
+            P.add_op("field_input", [], "fld", {"irreps_out": [[1, 1, -1]]})
+            self._field_input = True
+        t = P.add_op("field_tp", [h, "fld"], f"ft{i}", {"irreps_in": h_irreps, "irreps_out": h_irreps,
+                                                       "paths": paths}, params)
+        return P.add_op("add", [h, t], f"hf{i}", {})
+
     # ------------------------------------------------------------------ conv
     def emit_conv(self, h: str, out: str, tp, w: str, w_off: int, sh_lmax: int):
         """Append the ops of the convolution tensor product ``tp`` and return the output name."""
@@ -544,7 +714,7 @@ class Exporter:
         # mace stores E0 as [n_el] or [n_heads, n_el] (it uses atleast_2d(.).T)
         e0_all = np.atleast_2d(_np(m.atomic_energies_fn.atomic_energies)).T
         s_all = t_all = None
-        if self.cls in ("ScaleShiftMACE", "PolarMACE"):
+        if self.cls in ("ScaleShiftMACE", "PolarMACE", "MACELES", "MACEField"):
             s_all = np.atleast_1d(_np(m.scale_shift.scale))
             t_all = np.atleast_1d(_np(m.scale_shift.shift))
 
@@ -673,12 +843,14 @@ class Exporter:
                 msg, target, sc = self.emit_att_block(i, inter, h, node_irreps, radial, sh_lmax,
                                                       pair_col=(layer_cols[i] or {}).get("w"))
                 h, h_irreps = self.emit_product(i, prod, msg, target, sc)
+                h = self.after_product(i, h, h_irreps)
                 feats.append((h, h_irreps))
                 continue
             if cname in NONLINEAR_BLOCKS:
                 msg, target, sc = self.emit_nonlinear_block(i, inter, h, node_irreps,
                                                             layer_cols[i], sh_lmax)
                 h, h_irreps = self.emit_product(i, prod, msg, target, sc)
+                h = self.after_product(i, h, h_irreps)
                 feats.append((h, h_irreps))
                 continue
             sc = None
@@ -702,6 +874,7 @@ class Exporter:
                 msg = self.emit_elem_linear(msg, f"msgs{i}", inter.skip_tp, target,
                                             _irreps(inter.skip_tp.irreps_out), self.n_el)
             h, h_irreps = self.emit_product(i, prod, msg, target, sc)
+            h = self.after_product(i, h, h_irreps)
             feats.append((h, h_irreps))
 
         # readouts
@@ -741,12 +914,17 @@ class Exporter:
             for i, ro in enumerate(m.readouts):
                 fh, f_irreps = feats[-1] if len(m.readouts) == 1 else feats[i]
                 energy_terms.append(self.emit_readout(ro, fh, f_irreps, f"e{i}"))
+            if self.cls == "MACELES":  # the latent charges and their Ewald energy, outside scale and shift (#544)
+                from .les import LesExporter
+
+                unscaled += LesExporter(self).emit(feats)
 
         if not multi:
             P.add_op("energy", energy_terms + unscaled, "E",
                      {"scale": scale, "shift": shift, "n_scaled": len(energy_terms)},
                      {"e0": P.add_tensor("e0", e0)})
         polar_meta = P.meta.get("polar")
+        les_meta = P.meta.get("les")
         P.meta = {
             "model_class": self.cls,
             "atomic_numbers": Z,
@@ -757,8 +935,12 @@ class Exporter:
             "num_interactions": len(m.interactions),
             "embedding": embedding_meta,
         }
+        if self.cls == "MACEField":  # #545: the program reads the system's external field (field_input op)
+            P.meta["field"] = {"input": "fld", "units": "V/A"}
         if multi:  # heads selectable per structure (#516); "head" is the default head
             P.meta["program_heads"] = [self.heads[hi] for hi in self.program_heads]
+        if les_meta is not None:
+            P.meta["les"] = les_meta
         if polar_meta is not None:
             P.meta["polar"] = polar_meta
             if hasattr(m, "pair_repulsion"):  # #384: which of the two conventions the program follows
@@ -766,6 +948,7 @@ class Exporter:
             # PolarMACE evaluates the edge harmonics of (y, z, x) (graph_longrange's real-harmonic order), so its
             # l >= 1 features are in that frame: the engines do the same
             P.meta["sh_frame"] = "yzx"
+        _flush_subnormal(P)
         return P
 
     def _head_suffixes(self):
@@ -1027,6 +1210,44 @@ def _np_gate(x: np.ndarray, a: Dict) -> np.ndarray:
     return y
 
 
+def _flush_subnormal(prog: Program) -> int:
+    """Set every float64 weight and float attribute of ``prog`` with ``0 < |x| <`` the smallest normal float64 to zero
+    (#505, follow-up of #303). MACE-MPA-0 medium carries 3217 such values; x86 arithmetic on them takes a slow path.
+    Every engine also sets the values that are subnormal in its own precision to zero when it loads a model, so for
+    the engines this changes nothing; it keeps them out of new ``.tmace`` files. ``TM_FLUSH_SUBNORMAL=0`` (any value
+    starting with ``0``, as in the engines) keeps them. Returns the number of values set to zero."""
+    if os.environ.get("TM_FLUSH_SUBNORMAL", "").startswith("0"):
+        return 0
+    tiny = float(np.finfo(np.float64).tiny)
+    n = 0
+    for v in prog.tensors.values():
+        if v.dtype == np.float64:
+            sub = (v != 0) & (np.abs(v) < tiny)
+            c = int(np.count_nonzero(sub))
+            if c:
+                v[sub] = 0.0
+                n += c
+
+    def walk(x):
+        nonlocal n
+        if isinstance(x, float):
+            if x != 0 and abs(x) < tiny:
+                n += 1
+                return 0.0
+            return x
+        if isinstance(x, list):
+            return [walk(y) for y in x]
+        if isinstance(x, dict):
+            return {k: walk(y) for k, y in x.items()}
+        return x
+
+    for op in prog.ops:
+        op.attrs = walk(op.attrs)
+    if n:
+        log.info("export: %d float64-subnormal weight values set to zero", n)
+    return n
+
+
 def export_model(model, head: Optional[str] = None, polar_pair_repulsion: Optional[bool] = None,
                  heads=None) -> Program:
     """Compile a mace-torch model into a TurboMACE op program.
@@ -1034,12 +1255,13 @@ def export_model(model, head: Optional[str] = None, polar_pair_repulsion: Option
     Parameters
     ----------
     model : torch.nn.Module
-        A ``MACE``, ``ScaleShiftMACE`` or ``PolarMACE`` model. It is converted to float64, set to eval mode
-        and its parameters are frozen in place.
+        A ``MACE``, ``ScaleShiftMACE`` or ``PolarMACE`` model. It is moved to the CPU, converted to float64, set
+        to eval mode and its parameters are frozen in place.
     head : str, optional
-        Head to export for a multihead model. Defaults to the head named ``"Default"`` if
-        there is one, otherwise the first head (a warning is logged). With ``heads``: the default head of
-        structures that name none.
+        Head to export for a multihead model, as a single-head program. Without ``head`` and ``heads`` every head
+        goes into one program (#549), with the head named ``"Default"`` if there is one, otherwise the first, as
+        the default head (``PolarMACE``: that head alone, with a warning); choose a head on the GPU with
+        ``turbomace.load(..., head=)``. With ``heads``: the default head of structures that name none.
     polar_pair_repulsion : bool, optional
         ``PolarMACE`` trained with ``pair_repulsion=True`` only: ``False`` (the default) leaves the ZBL pair
         repulsion out of the energy, matching mace-torch through 0.3.17 (ACEsuit/mace#1776). ``True`` includes
@@ -1047,7 +1269,8 @@ def export_model(model, head: Optional[str] = None, polar_pair_repulsion: Option
     heads : str or sequence of str, optional
         ``"all"`` or a list of head names: one program in which every structure of a batch is evaluated with its
         own head (``atoms.info["head"]``), each giving the same bits as the single-head export of that head on
-        the CPU (#516). CPU only. See :class:`Exporter`.
+        the CPU (#516). Per-structure heads run on the CPU; ``turbomace.load(..., head=)`` reduces the program to
+        one head on any device (#549). See :class:`Exporter`.
 
     Returns
     -------

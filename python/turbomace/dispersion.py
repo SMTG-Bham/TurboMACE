@@ -28,6 +28,9 @@ _BOHR = 0.5291772105638411
 _INT32_MAX = np.iinfo(np.int32).max
 _D3_FIELDS = ("s6", "s8", "a1", "a2", "s9", "alp")
 _D4_FIELDS = _D3_FIELDS + ("ga", "gc", "wf")
+_ZERO_FIELDS = ("s6", "s8", "rs6", "rs8", "s9", "alp")
+_ZEROM_FIELDS = _ZERO_FIELDS + ("bet",)
+_D2_FIELDS = ("s6", "d")
 
 
 def _finite(value, name: str) -> float:
@@ -65,10 +68,16 @@ def _method_key(name: str, model: str) -> str:
 class Dispersion:
     """Configure an additive correction (CUDA, CPU, or HIP host-array models).
 
-    ``model`` is ``"d3"`` (BJ damping) or ``"d4"``. Supply a functional
-    ``method``, or a complete ``parameters`` mapping in atomic units. With a
-    method, ``atm=None`` selects False for D3 and True for D4. Explicit
-    parameters include their own ``s9`` and cannot be mixed with ``atm``.
+    ``model`` is ``"d3"``, ``"d4"`` or ``"d2"`` (DFT-D2, Grimme 2006). D3 takes ``damping="bj"`` (default,
+    Becke-Johnson), ``"zero"`` (zero damping, Grimme 2010), ``"zerom"`` (D3M(0)) or ``"bjm"`` (D3M(BJ); Smith et
+    al. 2016); D4 has BJ damping only, D2 its own Fermi damping.
+    Supply a functional ``method``, or a complete ``parameters`` mapping in atomic units: ``s6, s8, a1, a2, s9,
+    alp`` (BJ and ``bjm``), ``s6, s8, rs6, rs8, s9, alp`` (zero damping: ``rs6`` and ``rs8`` scale the reference
+    radii, the exponents are ``alp`` and ``alp + 2``), the same plus ``bet`` (``zerom``: the damping argument is
+    ``r / (rs R0) + bet R0``) or ``s6, d`` (D2). With a method, ``atm=None`` selects False for D3
+    and True for D4; D2 has no three-body term. Explicit parameters include their own ``s9`` and cannot be
+    mixed with ``atm``. The BJ tables are the pinned ones; the zero, D3M and D2 tables are in
+    ``turbomace._dispersion_tables`` (D3M for b2plyp, b3lyp, b97d, blyp, bp86, lcwpbe, pbe, pbe0).
 
     ``cutoff`` optionally overrides ``cn``, ``disp2`` and ``disp3`` in
     Angstrom; ``skin`` is also in Angstrom. D4 ``charge=None`` takes explicit
@@ -87,11 +96,28 @@ class Dispersion:
     skin: float = 0.5
     charge: Optional[float] = None
     ewald: str = "upstream"
+    damping: Optional[str] = None
     _resolved: Mapping[str, float] = field(init=False, repr=False, compare=False)
 
     def __post_init__(self):
-        if self.model not in ("d3", "d4"):
-            raise ValueError("dispersion model must be 'd3' or 'd4'")
+        if self.model not in ("d2", "d3", "d4"):
+            raise ValueError("dispersion model must be 'd2', 'd3' or 'd4'")
+        damping = self.damping
+        if self.model == "d3":
+            damping = "bj" if damping is None else damping
+            if damping not in ("bj", "zero", "zerom", "bjm"):
+                raise ValueError("D3 damping must be 'bj', 'zero', 'zerom' or 'bjm'")
+        elif self.model == "d4":
+            if damping not in (None, "bj"):
+                raise ValueError("D4 has BJ damping only")
+            damping = "bj"
+        else:
+            if damping not in (None, "d2"):
+                raise ValueError("DFT-D2 has its own damping: leave damping unset")
+            damping = "d2"
+            if self.atm:
+                raise ValueError("DFT-D2 has no three-body term")
+        object.__setattr__(self, "damping", damping)
         if self.atm is not None and not isinstance(self.atm, bool):
             raise ValueError("atm must be True, False or None")
         if self.ewald not in ("upstream", "converged"):
@@ -102,11 +128,17 @@ class Dispersion:
         object.__setattr__(self, "skin", skin)
         if self.charge is not None:
             object.__setattr__(self, "charge", _finite(self.charge, "charge"))
-            if self.model == "d3":
+            if self.model != "d4":
                 raise ValueError("charge is only meaningful for D4")
-        if self.model == "d3" and self.ewald != "upstream":
+        if self.model != "d4" and self.ewald != "upstream":
             raise ValueError("ewald is only meaningful for D4")
-        fields = _D3_FIELDS if self.model == "d3" else _D4_FIELDS
+        fields = {"d3": _D3_FIELDS, "d4": _D4_FIELDS, "d2": _D2_FIELDS}[self.model]
+        if damping == "zero":
+            fields = _ZERO_FIELDS
+        elif damping == "zerom":
+            fields = _ZEROM_FIELDS
+        extra = {"d2": {"damping": 2.0, "s8": 0.0, "s9": 0.0, "alp": 14.0}, "zero": {"damping": 1.0},
+                 "zerom": {"damping": 3.0}}.get("d2" if self.model == "d2" else damping, {})
         if self.parameters is not None:
             if self.method is not None or self.atm is not None:
                 raise ValueError("pass either method/atm or explicit parameters, not both")
@@ -114,31 +146,62 @@ class Dispersion:
                 raise ValueError(f"{self.model} parameters must contain exactly {', '.join(fields)}")
             values = {k: _finite(self.parameters[k], k) for k in fields}
             object.__setattr__(self, "parameters", MappingProxyType(values.copy()))
+            values.update(extra)
         else:
             if not isinstance(self.method, str) or not self.method:
                 raise ValueError("dispersion requires a method name or explicit parameters")
-            table = _methods(self.model)
-            canonical = table["aliases"].get(_method_key(self.method, self.model))
             atm = (self.model == "d4") if self.atm is None else self.atm
-            if self.model == "d3":
-                entry = table["methods"].get(canonical)
+            if self.model == "d2" or damping in ("zero", "zerom", "bjm"):
+                from . import _dispersion_tables as tables
+
+                name = tables.key(self.method)
+                if self.model == "d2":
+                    if name not in tables.D2_S6:
+                        raise ValueError(f"unknown d2 dispersion method {self.method!r}")
+                    values = {"s6": tables.D2_S6[name], "d": 20.0}
+                elif damping == "zerom":
+                    if name not in tables.D3M_ZERO:
+                        raise ValueError(f"unknown d3 zerom-damping dispersion method {self.method!r}")
+                    s6, rs6, s8, bet = tables.D3M_ZERO[name]
+                    values = {"s6": s6, "s8": s8, "rs6": rs6, "rs8": 1.0, "s9": 1.0 if atm else 0.0, "alp": 14.0,
+                              "bet": bet}
+                elif damping == "bjm":
+                    if name not in tables.D3M_BJ:
+                        raise ValueError(f"unknown d3 bjm-damping dispersion method {self.method!r}")
+                    s6, s8, a1, a2 = tables.D3M_BJ[name]
+                    values = {"s6": s6, "s8": s8, "a1": a1, "a2": a2, "s9": 1.0 if atm else 0.0, "alp": 14.0}
+                else:
+                    if name not in tables.D3_ZERO:
+                        raise ValueError(f"unknown d3 zero-damping dispersion method {self.method!r}")
+                    rs6, s8 = tables.D3_ZERO[name]
+                    values = {"s6": 1.0, "s8": s8, "rs6": rs6, "rs8": 1.0, "s9": 1.0 if atm else 0.0, "alp": 14.0}
+                values.update(extra)
             else:
-                order = ("bjatm", "bj") if atm else ("bj", "bjatm")
-                entry = next(
-                    (table["tables"][name][canonical] for name in order
-                     if canonical in table["tables"][name]),
-                    None,
-                )
-            if entry is None:
-                raise ValueError(f"unknown {self.model} dispersion method {self.method!r}")
-            values = {key: float(entry[key]) for key in _D3_FIELDS if key != "s9"}
-            values["s9"] = 1.0 if atm else 0.0
-            if self.model == "d4":
-                values.update(ga=3.0, gc=2.0, wf=6.0)
+                table = _methods(self.model)
+                canonical = table["aliases"].get(_method_key(self.method, self.model))
+                if self.model == "d3":
+                    entry = table["methods"].get(canonical)
+                else:
+                    order = ("bjatm", "bj") if atm else ("bj", "bjatm")
+                    entry = next(
+                        (table["tables"][name][canonical] for name in order
+                         if canonical in table["tables"][name]),
+                        None,
+                    )
+                if entry is None:
+                    raise ValueError(f"unknown {self.model} dispersion method {self.method!r}")
+                values = {key: float(entry[key]) for key in _D3_FIELDS if key != "s9"}
+                values["s9"] = 1.0 if atm else 0.0
+                if self.model == "d4":
+                    values.update(ga=3.0, gc=2.0, wf=6.0)
             object.__setattr__(self, "atm", atm)
         if values["alp"] <= 0 or (self.model == "d4" and values["wf"] <= 0):
             raise ValueError("dispersion alp and D4 wf must be positive")
-        cutoffs = {"cn": 40.0 if self.model == "d3" else 30.0, "disp2": 60.0, "disp3": 40.0}
+        if damping in ("zero", "zerom") and (values["rs6"] <= 0 or (values["s8"] != 0 and values["rs8"] <= 0)):
+            raise ValueError("zero-damping rs6 and rs8 must be positive")
+        if self.model == "d2" and values["d"] <= 0:
+            raise ValueError("D2 steepness d must be positive")
+        cutoffs = {"cn": 30.0 if self.model == "d4" else 40.0, "disp2": 60.0, "disp3": 40.0}
         if self.cutoff is not None:
             if not set(self.cutoff) <= set(cutoffs):
                 raise ValueError("cutoff keys must be cn, disp2 or disp3")
@@ -163,6 +226,7 @@ class Dispersion:
         from . import _core
 
         host = isinstance(device, str)
+        native_model = "d4" if self.model == "d4" else "d3"  # DFT-D2 and the D3 dampings share the D3 context
         if host and device != "cpu":
             raise ValueError("device must be 'cpu' or a nonnegative int32-sized CUDA device index")
         native = _host_module() if host else _core
@@ -201,10 +265,10 @@ class Dispersion:
                 TurboMACEWarning, stacklevel=2)
         if host:
             return native.HostDispersionContext(
-                np.ascontiguousarray(numbers, dtype=np.int32), self.model, self.resolved_parameters,
+                np.ascontiguousarray(numbers, dtype=np.int32), native_model, self.resolved_parameters,
                 self.skin, total_charge, self.ewald, indices=indices)
         return _core.DispersionContext(
-            np.ascontiguousarray(numbers, dtype=np.int32), self.model, self.resolved_parameters,
+            np.ascontiguousarray(numbers, dtype=np.int32), native_model, self.resolved_parameters,
             device_index, self.skin, total_charge, self.ewald, indices=indices)
 
     def total_charges(self, n_systems, supplied=None):
@@ -225,7 +289,7 @@ class Dispersion:
         return np.ascontiguousarray(values)
 
     def charges_from_atoms(self, atoms_list):
-        if self.model == "d3":
+        if self.model != "d4":
             return None
         from .embedding import ALIASES, system_inputs_from_atoms
 

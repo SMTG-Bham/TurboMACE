@@ -23,7 +23,7 @@ from pathlib import Path
 
 import numpy as np
 
-__all__ = ["SCHEMA", "VERSION", "latest", "load", "save", "truncate_outputs"]
+__all__ = ["SCHEMA", "VERSION", "latest", "load", "read_meta", "save", "truncate_outputs"]
 
 SCHEMA = "turbomace.pimd.checkpoint"
 VERSION = 1
@@ -103,8 +103,8 @@ def latest(directory):
     return path
 
 
-def load(path):
-    """``(arrays, meta)`` of a checkpoint directory, after checking its schema and version."""
+def read_meta(path) -> dict:
+    """``meta.json`` of a checkpoint directory, after checking its schema and version (no arrays are read)."""
     path = Path(path)
     with open(path / "meta.json") as f:
         meta = json.load(f)
@@ -112,6 +112,13 @@ def load(path):
         raise ValueError(f"{path} is not a path-integral checkpoint (schema {meta.get('schema')!r})")
     if int(meta.get("version", 0)) > VERSION:
         raise ValueError(f"{path} has checkpoint version {meta['version']}; this TurboMACE reads up to {VERSION}")
+    return meta
+
+
+def load(path):
+    """``(arrays, meta)`` of a checkpoint directory, after checking its schema and version."""
+    path = Path(path)
+    meta = read_meta(path)
     arrays = {p.stem: np.load(p, allow_pickle=False) for p in path.glob("*.npy")}
     return arrays, meta
 
@@ -152,7 +159,7 @@ def _plain_record(v):
     return {"array": array_digest(np.asarray(v, dtype=np.float64))}
 
 
-def driver_record(run_dir, driver: str, args: dict):
+def driver_record(run_dir, driver: str, args: dict, *, mutable=()):
     """Write ``run_dir/driver.json`` for a multi-stage driver (#144), or check that a resumed call has the same
     arguments (``ValueError`` naming the ones that differ). Returns ``run_dir`` as a path."""
     run_dir = Path(run_dir).absolute()
@@ -163,7 +170,7 @@ def driver_record(run_dir, driver: str, args: dict):
         old = json.loads(path.read_text())
         if old.get("driver") != driver:
             raise ValueError(f"{run_dir} holds a {old.get('driver')} run, not {driver}; use a new run_dir")
-        bad = sorted(k for k in set(old["args"]) | set(record["args"])
+        bad = sorted(k for k in (set(old["args"]) | set(record["args"])).difference(mutable)
                      if old["args"].get(k) != record["args"].get(k))
         if bad:
             raise ValueError(f"{run_dir} was run with other {', '.join(bad)}; resume with the same arguments or "

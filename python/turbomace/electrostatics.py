@@ -8,6 +8,7 @@ import torch
 
 from ._batching import _structure_list, _validate_batch_limits
 from ._evaluation import BatchedEvaluator
+from ._stress import stress_volume
 from .neighbors import build_graph
 
 # e²/(4 pi epsilon_0), eV Å.
@@ -134,8 +135,8 @@ class Electrostatics:
             if forces:
                 gradients.append(result["forces"].cpu().numpy())
             if stress:
-                stresses.append(result["dE_dstrain"][0].cpu().numpy() / at.get_volume()
-                                if at.pbc.all() and abs(np.linalg.det(at.cell)) > 1e-10 else np.zeros((3, 3)))
+                vol = stress_volume(at.cell.array, at.pbc)  # any cell with a positive volume (#552)
+                stresses.append(result["dE_dstrain"][0].cpu().numpy() / vol if vol else np.zeros((3, 3)))
             if node_energy:
                 nodes.append(result["node_energy"].cpu().numpy())
         result = {"energy": energies[0] if single else np.asarray(energies)}

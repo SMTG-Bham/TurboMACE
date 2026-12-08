@@ -94,8 +94,10 @@ def _dispersion_inputs(tm, charges, cell, pbc, items, polar=None):
 
 
 def _polar_inputs(tm, structures):
-    """A polar model's per-structure charge, spin multiplicity and external field (``None`` otherwise)."""
-    if not getattr(tm, "is_polar", False):
+    """A polar model's per-structure charge, spin multiplicity and external field (``None`` otherwise). A MACELES
+    model (#544) takes them too (the defaults, which it ignores), so that its cells and periodic flags reach it, and a
+    MACEField model (#545; #641) reads its external field from them."""
+    if not getattr(tm, "takes_system_inputs", False):  # is_polar, is_les or is_field
         return None
     from .polar import inputs_from_atoms
 
@@ -165,8 +167,10 @@ def _tables_fit(tm, dev, elements):
     tm.engine.set_present_elements(list(elements))
     f64 = dict(dtype=torch.float32 if dev.type == "mps" else torch.float64, device=dev)  # (MPS: no float64)
     i32 = dict(dtype=torch.int32, device=dev)
-    # a dispersion-corrected model needs a cell for the probe too: one isolated atom
-    extra = {} if getattr(tm, "dispersion", None) is None else dict(
+    # a dispersion-corrected model, or one that reads per-system inputs (polar, MACELES), needs a cell for the probe
+    # too: one isolated atom
+    plain = getattr(tm, "dispersion", None) is None and not getattr(tm, "takes_system_inputs", False)
+    extra = {} if plain else dict(
         cells=torch.zeros((1, 3, 3), **f64), pbc=torch.zeros((1, 3), dtype=torch.bool, device=dev))
     try:  # one atom, no edges: prepares the tables only
         tm.compute_torch(torch.zeros((1, 3), **f64), torch.tensor([elements[0]], **i32),

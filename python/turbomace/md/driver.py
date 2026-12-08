@@ -33,6 +33,7 @@ import torch
 from .._batching import (_atom_budget, _element_groups, _halved_budget,
                          _is_cuda_oom, _set_present_elements, _structure_list, _validate_batch_limits)
 from .._driver_graph import EngineReserve
+from .._env import env_off
 from .._evaluation import make_evaluator
 from .._segsum import Segments
 from .._threads import omp_threads
@@ -45,6 +46,8 @@ from .stepper import MDState, MDStepper
 from .schedule import KtSchedule, resolve as resolve_schedule, target_at, warn_unfollowed
 from ._stepgraph import StepGraph
 from .thermostats import Langevin
+from .qtb import AdaptiveQTB, BathState, QTB
+from .component import RestartableBath
 
 LOG_DTYPE = np.dtype([("step", np.int64), ("energy", np.float64), ("kinetic", np.float64),
                       ("temperature", np.float64), ("pressure", np.float64), ("volume", np.float64),
@@ -54,21 +57,28 @@ LOG_DTYPE = np.dtype([("step", np.int64), ("energy", np.float64), ("kinetic", np
 LOG_STRESS_DTYPE = np.dtype(LOG_DTYPE.descr + [("stress", np.float64, (3, 3))])
 
 
-def _log_array(rows, stress, hma=False):
-    """The structured log of ``rows`` (step then the logged values, with ``stress`` nine more, then with ``hma`` the
-    three HMA fields)."""
+def _is_committee(model):
+    """Whether the run's potential is a :class:`turbomace.committee.Committee` (its log has ``force_dev``, #547)."""
+    from ..committee import Committee
+
+    return isinstance(model, Committee)
+
+
+def _log_array(rows, stress, hma=False, qtb=False, force_dev=False):
+    """Restore the stress tensor and optional estimator columns in the structured log."""
+    dtype = LOG_STRESS_DTYPE if stress else LOG_DTYPE
     if hma:
         from .hma import HMA_FIELDS
 
-        dtype = np.dtype((LOG_STRESS_DTYPE if stress else LOG_DTYPE).descr + list(HMA_FIELDS))
-        if stress:
-            return np.array([tuple(r[:8]) + (np.reshape(np.asarray(r[8:17], dtype=np.float64), (3, 3)),)
-                             + tuple(r[17:20]) for r in rows], dtype=dtype)
-        return np.array([tuple(r) for r in rows], dtype=dtype)
-    if not stress:
-        return np.array([tuple(r) for r in rows], dtype=LOG_DTYPE)
-    return np.array([tuple(r[:8]) + (np.reshape(np.asarray(r[8:17], dtype=np.float64), (3, 3)),) for r in rows],
-                    dtype=LOG_STRESS_DTYPE)
+        dtype = np.dtype(dtype.descr + list(HMA_FIELDS))
+    if qtb:
+        dtype = np.dtype(dtype.descr + [("qtb_fdt", np.float64)])
+    if force_dev:  # a Committee (#547): the largest per-atom force deviation of the members
+        dtype = np.dtype(dtype.descr + [("force_dev", np.float64)])
+    if stress:
+        return np.array([tuple(r[:8]) + (np.reshape(np.asarray(r[8:17], dtype=np.float64), (3, 3)),)
+                         + tuple(r[17:]) for r in rows], dtype=dtype)
+    return np.array([tuple(r) for r in rows], dtype=dtype)
 
 
 @dataclass
@@ -101,10 +111,12 @@ class MDResult:
         ``stress`` (3x3, GPa: ``(W - sum m v v^T)/V`` with ``W = dE/dstrain``, the bond constraints' virial included
         under a barostat; ``-trace/3`` is ``pressure``; NaN where the pressure is). With ``MD(model, hma=HMA(...))``
         also ``energy_hma`` (eV), ``pressure_hma`` (GPa) and ``hma_fdr`` (eV), the harmonically mapped averaging
-        estimators for crystals (:class:`turbomace.md.HMA`).
+        estimators for crystals (:class:`turbomace.md.HMA`). With :class:`turbomace.md.AdaptiveQTB`,
+        ``qtb_fdt`` is the RMS fluctuation-dissipation residual of the latest completed noise segment. With a
+        :class:`turbomace.committee.Committee` as the model, ``force_dev`` (eV/Angstrom) is the largest per-atom
+        deviation of the members' forces (#547).
     trajectory : numpy.ndarray or None
         Positions ``(frames, n, 3)`` every ``trajectory_interval`` steps, or ``None``.
-        Per-frame cells are not stored; this array alone cannot reconstruct an NPT trajectory.
     trajectory_steps : numpy.ndarray or None
         The step of every frame.
     domain : turbomace.domain_decomposition.DomainSystem or None
@@ -139,7 +151,7 @@ class MDResult:
 
 @dataclass
 class MDStats:
-    """Counters of one :meth:`MD.run` call (for benchmarks)."""
+    """Counters of one :func:`md` call (for benchmarks)."""
 
     steps: int = 0
     atom_steps: int = 0
@@ -303,7 +315,10 @@ class _Batch(MDState):
 
     def set_cell(self, cell, volume):
         self.cell.copy_(cell)
-        self.volume = volume
+        if self.static_cell:  # the volume is a step graph's static buffer (#503)
+            self.volume.copy_(volume)
+        else:
+            self.volume = volume
 
     def trial_energy(self, pos, cell):
         return self._trial(self, pos, cell)  # set by the driver (_BatchedMDRun.run_batch)
@@ -334,9 +349,7 @@ class MD(_SimulationConfig):
     Parameters
     ----------
     model : TurboMACE or str or path-like
-        A loaded CPU, CUDA or Metal model, or a ``.tmace`` path (loaded on the CPU for ordinary runs,
-        on this rank's CUDA device with ``domains``). Native HIP MD is not implemented;
-        an ASE integrator can use the HIP ASE calculator for host-driven simulations.
+        A loaded model or a ``.tmace`` path (loaded with the load options below: CPU fp64 by default).
     ensemble : turbomace.md.Ensemble, optional
         The dynamics, built from the classes of :mod:`turbomace.md`: ``NVE()`` (velocity Verlet),
         ``NVT(thermostat)`` with ``Langevin(friction)`` (BAOAB; the default is ``NVT(Langevin(friction=0.01))``),
@@ -391,13 +404,11 @@ class MD(_SimulationConfig):
     domains : None, "auto", tuple or turbomace.domain_decomposition.Grid, optional
         Run one structure over the ranks of a ``torch.distributed`` job with
         :mod:`turbomace.domain_decomposition` (one GPU per rank, the model loaded on it): ``"auto"`` picks a grid
-        of domains, ``(px, py, pz)`` sets it. Launch the distributed job first; every rank calls
-        ``MD(...).run(...)`` with the same arguments. ``structures`` is
+        of domains, ``(px, py, pz)`` sets it. Every rank calls ``md`` with the same arguments. ``structures`` is
         one fully periodic ``ase.Atoms`` (the same on every rank) or a
         :class:`turbomace.domain_decomposition.DistributedAtoms` (each rank's part, for systems too large to
-        replicate). ``MonteCarloBarostat`` is not supported. Logs and results follow the single-GPU API.
-        ``noise="hash"`` (the default here) makes the noise independent of rank count; reductions over
-        different domains can still change floating-point rounding. See the MD guide (``docs/guide/md.md``).
+        replicate). Integrators, logs and results are those of the single-GPU path, and with ``noise="hash"``
+        (the default here) the trajectory is the single-GPU one to rounding. See the MD guide (``docs/guide/md.md``).
     gather : bool or "auto", optional
         With ``domains``: gather the final structure (and trajectory frames) on every rank (``True``), keep
         per-rank results only (``False``: ``result.atoms`` is ``None``, ``result.domain`` holds this rank's
@@ -409,6 +420,11 @@ class MD(_SimulationConfig):
         With ``domains``: balance the domains by work
         (:meth:`turbomace.domain_decomposition.DomainSystem.rebalance`) at the start and whenever the measured
         imbalance passes this threshold at a neighbour-list rebuild (e.g. 1.1).
+    device, precision, radial, spline_tol, dispersion, elements, spline_mem_budget, num_threads, head : optional
+        Options of :func:`turbomace.load` for a model given as a path (#474; ``head`` picks one head of a multi-head
+        file, #549; ``precision`` defaults to ``"fp32"``
+        on Metal, ``"fp64"`` elsewhere). With a loaded model an option that differs from its configuration raises
+        ``ValueError``, and with another potential (``SumModel``, ``Electrostatics``, ``MultiGPU``) any option does.
     """
 
     def __init__(
@@ -432,6 +448,15 @@ class MD(_SimulationConfig):
         constraints="auto",
         log_stress=False,
         hma=None,
+        device=None,
+        precision=None,
+        radial=None,
+        spline_tol=None,
+        dispersion=None,
+        elements=None,
+        spline_mem_budget=None,
+        num_threads=None,
+        head=None,
     ):
         ensemble = as_ensemble(ensemble)
         if hma is not None:
@@ -471,6 +496,15 @@ class MD(_SimulationConfig):
             constraints=constraints,
             log_stress=bool(log_stress),
             hma=hma,
+            device=device,
+            precision=precision,
+            radial=radial,
+            spline_tol=spline_tol,
+            dispersion=dispersion,
+            elements=elements,
+            spline_mem_budget=spline_mem_budget,
+            num_threads=num_threads,
+            head=head,
         )
         self._configure(model, options)
 
@@ -506,8 +540,8 @@ class MD(_SimulationConfig):
     ):
         """Run dynamics on fresh inputs using this configuration.
 
-        Every call creates fresh component state, random streams, graphs and statistics;
-        supplied velocities are retained. ASE inputs are never modified; distributed owned
+        Every call creates independent velocities, component state, random streams,
+        graphs and statistics. ASE inputs are never modified; distributed owned
         buffers retain their existing in-place execution semantics.
         An explicit existing checkpoint directory resumes saved state. Reusing the object
         never resumes the preceding call implicitly.
@@ -515,8 +549,7 @@ class MD(_SimulationConfig):
         Parameters
         ----------
         structures : ase.Atoms or sequence of ase.Atoms
-            Structures to run (not modified); periodic, partially periodic or not for fixed-cell ensembles.
-            NPT changes the cell and requires full periodicity.
+            Structures to run (not modified), at fixed cells; periodic, partially periodic or not.
             Results come back in the same order; a single ``ase.Atoms`` gives a single result. Pass
             copies of one structure for independent replicas.
         temperature : float, Ramp, or a sequence of either, optional
@@ -541,10 +574,10 @@ class MD(_SimulationConfig):
             the target temperature of step ``first_step``. A ramp continued this way needs its ``steps`` (not
             ``None``). Use ``noise="hash"``: the ``noise="torch"`` generator is seeded from ``seed`` in each call,
             so a continued call would draw the first call's noise again. Component state (Nose-Hoover chains,
-            barostat momenta, Monte Carlo step sizes) starts again with each call. With ``noise="hash"`` and the
-            stateless thermostats in NVT (Langevin, Bussi, Berendsen, Andersen, GJF, VEC Langevin), at the same
-            numerical settings and batch layout, two calls give the trajectory of one up to rounding:
-            bit for bit on the CPU engine when the velocities pass through ``ase.Atoms`` unchanged, which stores
+            barostat momenta, Monte Carlo step sizes) starts again with each call. Single-device NVT with GLE, QTB or
+            AdaptiveQTB retains the bath state in the endpoint atoms when using counter-based noise. With ``noise="hash"`` and the
+            stateless thermostats (Langevin, Bussi, Berendsen, Andersen, GJF, VEC Langevin) two calls give the
+            trajectory of one: bit for bit on the CPU engine when the velocities pass through ``ase.Atoms`` unchanged, which stores
             momenta (mass times velocity; for most masses a velocity can change in the last bit, and the runs then
             agree to rounding). The logged pressure may differ in the last bit (its virial is summed over the second
             call's fresh neighbour list). Not with ``exchange`` or ``domains`` (which resume from ``checkpoint_dir``).
@@ -558,7 +591,7 @@ class MD(_SimulationConfig):
             Also return an :class:`MDStats`.
         checkpoint_dir, checkpoint_interval : optional
             With ``domains``: checkpoint every ``checkpoint_interval`` steps and at the end
-            (:func:`turbomace.domain_decomposition.checkpoint`, one part directory per rank, with ``ensemble.to_dict()`` and
+            (:func:`turbomace.domain_decomposition.checkpoint`, one file per rank, with ``ensemble.to_dict()`` and
             the components' per-system state and the temperature schedule in ``ensemble.json``). If
             ``checkpoint_dir`` already holds a checkpoint the run resumes from it (any number of ranks) and runs to
             ``steps`` in total, so the same call can be repeated in a chain of jobs (``ValueError`` if the saved or
@@ -647,6 +680,17 @@ class MD(_SimulationConfig):
 
         from .. import constraints as cons_mod
 
+        if isinstance(ensemble.thermostat, QTB):
+            if len(ensemble.components) != 1 or exchange is not None:
+                raise ValueError("QTB supports constant-temperature NVT without replica exchange")
+            if noise == "torch":
+                raise ValueError("QTB requires counter-based noise; use noise='auto' or 'hash'")
+            noise = "hash"
+        elif isinstance(ensemble.thermostat, RestartableBath):
+            if first_step and (len(ensemble.components) != 1 or noise == "torch"):
+                raise ValueError("continued GLE needs single-device NVT and counter-based noise")
+            if noise == "auto":
+                noise = "hash"
         if domains is not None and self.hma is not None:
             raise NotImplementedError("hma with domains= is not implemented (single device and MultiGPU only)")
         if domains is not None:
@@ -748,6 +792,8 @@ class MD(_SimulationConfig):
                     hma_ref=hma_refs[i],
                 )
             )
+            if first_step and isinstance(ensemble.thermostat, RestartableBath):
+                ensemble.thermostat.restore(items[-1], at, timestep, seed, fix_com)
         rex = None
         if exchange is not None:  # replica exchange (#362): groups in one batch, the exchanger in the ensemble
             from . import exchange as rex_mod
@@ -782,6 +828,7 @@ class MD(_SimulationConfig):
             hash_noise=noise == "hash",
             log_stress=self.log_stress,
             hma=self.hma,
+            force_dev=_is_committee(tm),  # (#547)
         )
         stats = MDStats()
         results: list = [None] * len(items)
@@ -812,8 +859,8 @@ def _mps_unsupported(tm, ensemble, bound, hma, exchange):
     or ``None``. The float32 device state covers the components marked ``mps_state`` (NVE; the Langevin, Bussi,
     Berendsen, Andersen, GJF and VEC thermostats; the CRescale and Berendsen barostats); components with extended
     coordinates whose integrals enter the conserved energy (Nose-Hoover chains, MTK, the Langevin piston,
-    Melchionna), trial evaluations (MonteCarloBarostat), constraints, replica exchange, HMA and polar models keep
-    the float64 host state."""
+    Melchionna), trial evaluations (MonteCarloBarostat), constraints, replica exchange, HMA, polar and MACELES models
+    keep the float64 host state."""
     bad = [type(c).__name__ for c in ensemble.components if not getattr(c, "mps_state", False)]
     if bad:
         return ", ".join(dict.fromkeys(bad))
@@ -825,6 +872,8 @@ def _mps_unsupported(tm, ensemble, bound, hma, exchange):
         return "hma"
     if getattr(tm, "is_polar", False):
         return "polar models"
+    if getattr(tm, "is_les", False):  # its latent Ewald op runs on the host in float64, as the polar ops (#544)
+        return "MACELES models"
     return None
 
 
@@ -889,8 +938,12 @@ class _BatchedMDRun:
         self.stateful = any(
             tag != "step" for c in self.cfg["ensemble"].components for tag in c.state_tags.values()
         )
-        # components that evaluate trial geometries inside a step (MonteCarloBarostat, #117): one sync per step
+        # components that evaluate trial geometries inside a step (MonteCarloBarostat, #117): one sync per step,
+        # or (#503) speculative chunks that end before each of their move steps, which run alone
         self.evaluates = any(getattr(c, "evaluates", False) for c in self.cfg["ensemble"].components)
+        self.movers = [c for c in self.cfg["ensemble"].components if getattr(c, "evaluates", False)]
+        if not self.movers or not all(hasattr(c, "next_move") for c in self.movers) or env_off("TM_MD_MC_CHUNKS"):
+            self.movers = None
         self.traj_every = self.cfg["traj_interval"]
         sync_max = _sync_interval(self.sync_kind)
         # CUDA: ask for the virial of periodic systems on every step, not only on log steps, so the engine's captured
@@ -988,14 +1041,18 @@ class _BatchedMDRun:
         # rebuild or met a non-finite value, the state before step j comes back and step j is taken again as a single
         # step (the rebuild or the drop of a non-finite structure happens there), so trajectories are those of one
         # sync per step bit for bit. k is planned from the margin left to the skin (_plan_chunk).
-        speculate = sync_max > 1 and self.cfg["skin"] > 0 and b.constraints is None and not self.evaluates
+        speculate = (sync_max > 1 and self.cfg["skin"] > 0 and b.constraints is None
+                     and (not self.evaluates or self.movers is not None))
         single = True   # the next step syncs on its own (the first step, and a step that undid a chunk)
         plan_k = 1      # chunk length planned at the last sync
         last_sync = (b.step, 0.0, b.step)  # (step, bound) at the last sync, and the last rebuild step
         # chunk length limited by the device memory its snapshots need (large systems: 16M atoms had 1 GiB free)
         kcap = _snapshot_cap(b, sync_max, self.res_steps if self.reserve.active(b.n_atoms) else 0) if speculate else 1
         graph_single = _graph_single_on()
-        sg, sg_on = None, (speculate and _step_graph_on(self.kind) and not self.varies_cell and not self.stateful
+        # #503: a moving cell (TM_MD_GRAPH_NPT) and components with state (TM_MD_GRAPH_STATE) on the step graphs too
+        sg, sg_on = None, (speculate and _step_graph_on(self.kind)
+                           and (not self.varies_cell or not env_off("TM_MD_GRAPH_NPT"))
+                           and (not self.stateful or not env_off("TM_MD_GRAPH_STATE"))
                            and all(c.graph_safe for c in self.cfg["ensemble"].components))
         sg_on = sg_on and kcap > 1
         # #382: an atom faster than _RUNAWAY_STEP per step, read with the skin check at each sync (vmax). A chunk whose
@@ -1005,13 +1062,17 @@ class _BatchedMDRun:
         replay_to = 0
         while b.step < steps:
             k = 1
-            if speculate and not single and b.step >= replay_to:
+            # a step with a Monte-Carlo move (#503) is taken alone and eagerly (it evaluates trial geometries)
+            move = self.movers is not None and any(c.moves_at(b.step + 1) for c in self.movers)
+            if speculate and not single and b.step >= replay_to and not move:
                 k = min(plan_k, sync_max, steps - b.step)
                 k = min(k, kcap)
                 if self.cfg["callback"] is not None:  # callbacks sync anyway: end chunks there, on verified steps
                     k = min(k, log_every - b.step % log_every)
+                if self.movers is not None:  # end the chunk before the next move
+                    k = min(k, min(c.next_move(b.step + 1) for c in self.movers) - b.step - 1)
             single = False
-            if k == 1 and sg_on and graph_single:
+            if k == 1 and sg_on and graph_single and not move:
                 # one step on the captured graphs, the sync before its evaluation as in the eager single step below,
                 # but with the whole integrator half in a graph launch; a rebuild (the step's skin bound is out) is
                 # done right here from the positions the graph just produced (no undo, no second integrator half)
@@ -1074,7 +1135,7 @@ class _BatchedMDRun:
                 b.bad = None
             if k == 1:  # one step, one sync
                 rng_before_step = b.gen.get_state()
-                eval_before_step = (b.energy, b.forces, b.W, b.volume) if self.varies_cell else None
+                eval_before_step = (b.energy, b.forces, b.W, b.volume.clone()) if self.varies_cell else None
                 b.x0.copy_(b.pos)
                 _keep_lo(b)
                 b.v0.copy_(b.vel)
@@ -1406,7 +1467,8 @@ class _BatchedMDRun:
         k = integ.kinetic_energy(b.vel, b.mass, b.segments, b.S)
         temp = integ.temperature(k, b.dof, self.cfg["kB"])
         if b.W is not None:
-            pressure = integ.pressure(k, b.W.diagonal(dim1=1, dim2=2).sum(1), b.volume) / self.cfg["GPa"]
+            km = b.kinetic_molecular() if self.stepper.molecular else k  # the molecular virial pairs with the centres'
+            pressure = integ.pressure(km, b.W.diagonal(dim1=1, dim2=2).sum(1), b.volume) / self.cfg["GPa"]
         else:
             pressure = torch.full_like(k, float("nan"))
         ext = self.stepper.extended_energy(b)
@@ -1415,12 +1477,18 @@ class _BatchedMDRun:
         )
         if self.cfg["log_stress"]:
             if b.W is not None:
-                stress = integ.stress(b.W, b.kinetic_tensor(), b.volume[:, None, None]) / self.cfg["GPa"]
+                kt_ = b.kinetic_tensor_molecular() if self.stepper.molecular else b.kinetic_tensor()
+                stress = integ.stress(b.W, kt_, b.volume[:, None, None]) / self.cfg["GPa"]
             else:
                 stress = torch.full((b.S, 3, 3), float("nan"), dtype=row.dtype, device=row.device)
             row = torch.cat([row, stress.reshape(b.S, 9)], 1)
         if self.cfg.get("hma") is not None:
             row = torch.cat([row, self.cfg["hma"].columns(b, self.cfg["kB"], self.cfg["GPa"])], 1)
+        bath = self.cfg["ensemble"].thermostat
+        if isinstance(bath, AdaptiveQTB):
+            row = torch.cat([row, bath.deviation(b)[:, None]], 1)
+        if self.cfg.get("force_dev"):  # a Committee (#547): kept on the batch by its evaluator at the last evaluation
+            row = torch.cat([row, b.force_dev.to(row.dtype)[:, None]], 1)
         if b.pos_lo is not None:  # float32 state (Metal): the energy columns are summed in float64 on the host
             ke = 0.5 * b.mass * (b.vel * b.vel).sum(1)
             atoms = ke[None] if b.node_energy is None else torch.stack([ke, b.node_energy])
@@ -1505,7 +1573,14 @@ class _BatchedMDRun:
             if stress is not None:
                 props["stress"] = stress
             at.calc = SinglePointCalculator(at, **props)
-        log = _log_array(it.log, self.cfg["log_stress"], self.cfg.get("hma") is not None)
+        bath = self.cfg["ensemble"].thermostat
+        if isinstance(bath, RestartableBath):
+            at.info.pop(bath.restart_key, None)
+            if not failed and self.cfg["hash_noise"] and len(self.cfg["ensemble"].components) == 1:
+                at.info[bath.restart_key] = bath.restart_record(it, self.cfg["timestep"], self.cfg["seed"],
+                                                               self.cfg["fix_com"])
+        log = _log_array(it.log, self.cfg["log_stress"], self.cfg.get("hma") is not None,
+                         isinstance(bath, AdaptiveQTB), self.cfg.get("force_dev", False))
         traj = np.stack(it.frames) if it.frames else None
         self.results[it.index] = MDResult(
             at,
@@ -1684,7 +1759,8 @@ def _host_row(b, row, atoms, ext, kB):
 
 
 def _clone_state(comp_state):
-    return [{k: v.clone() for k, v in st.items()} for st in comp_state]
+    return [BathState(st) if isinstance(st, BathState) else {k: v.clone() for k, v in st.items()}
+            for st in comp_state]
 
 
 class _Runaway(RuntimeError):
@@ -1732,8 +1808,9 @@ def _cell_refused_of(b, cell):
         return None, None
     return (torch.as_tensor(bad, device=cell.device),
             "a cell singular along its non-periodic directions, which the neighbour searches take but this model's "
-            "sums over images along all three cell vectors (polar k-space, D4 charges) do not: give the vacuum a "
-            "cell vector")
+            "sums over images along all three cell vectors (polar k-space, D4 charges) do not: give each non-periodic "
+            "direction a cell vector with vacuum beyond the atoms (in ASE, for example atoms.center(vacuum=10.0, "
+            "axis=2) for a slab periodic along x and y)")
 
 
 def _cpu_point_limit(thin: bool = False) -> int:
@@ -2020,31 +2097,48 @@ def check_npt_constraints(ensemble, bound, domains=False):
 
     from .montecarlo import MonteCarloBarostat
 
-    if any(isinstance(c, MonteCarloBarostat) for c in ensemble.components):
+    # barostats that scale the bonded clusters as rigid bodies: the Monte-Carlo move and the time-stepping barostats
+    # with molecular=True (#514)
+    scaling = [type(c).__name__ for c in ensemble.components
+               if isinstance(c, MonteCarloBarostat) or getattr(c, "molecular", False)]
+    if scaling:
+        from ..constraints import FixAtoms, FixCartesian, FixCom, FixedLine, FixedPlane
+
+        name = scaling[0]
         for cons in bound:
+            kinds = {type(c) for c, _ in cons}
+            if kinds & {FixBondLengths, FixInternals} and kinds & {FixAtoms, FixCartesian, FixCom, FixedLine,
+                                                                    FixedPlane}:
+                raise NotImplementedError(
+                    "bond or internal-coordinate constraints with fixed atoms, lines, planes or FixCom and "
+                    f"{name} (molecular scaling) are not implemented: the cell move scales the centres of the "
+                    "bonded clusters, which a fixed atom inside a cluster would contradict; use another barostat "
+                    "(without molecular=True)")
+            if domains and kinds & {FixBondLengths, FixInternals}:
+                raise NotImplementedError(f"bond constraints with {name} (molecular scaling) and domains= are not "
+                                          "implemented")
             for c, _ in cons:
-                if isinstance(c, (FixBondLengths, FixInternals)):
-                    raise NotImplementedError(
-                        f"{type(c).__name__} with MonteCarloBarostat is not implemented: scaling every atom stretches "
-                        "the bonds, and the exact volume move of rigid molecules scales their centres of mass "
-                        "(molecular scaling, not available); use another barostat")
                 if isinstance(c, FixSymmetry):
-                    raise NotImplementedError("FixSymmetry with MonteCarloBarostat is not implemented (not tested with "
-                                              "the volume move); use another barostat")
+                    if name == "MonteCarloBarostat":
+                        raise NotImplementedError("FixSymmetry with MonteCarloBarostat is not implemented (not tested "
+                                                  "with the volume move); use another barostat")
+                    raise NotImplementedError(f"FixSymmetry with {name}(molecular=True) is not implemented; use "
+                                              "atomic scaling")
     for cons in bound:
         for c, _ in cons:
             if domains and isinstance(c, (Hookean, ExternalForce)):
                 raise NotImplementedError(f"{type(c).__name__} with a barostat and domains= is not implemented (its "
                                           "virial is added on one device only)")
-            if isinstance(c, Hookean) and not c.variable_cell:
+            if isinstance(c, Hookean) and c.to_point:
                 raise NotImplementedError("Hookean to a point with a barostat is not implemented: the point does not "
                                           "move with the cell, so its virial depends on the origin; spring two atoms "
                                           "instead")
     kinds = {type(c) for cons in bound for c, _ in cons}
     if FixSymmetry in kinds:
         for comp in ensemble.components:
-            if (isinstance(comp, LangevinPiston) and comp.anisotropic) or isinstance(comp, MaskedMTK) or \
+            if (isinstance(comp, LangevinPiston) and comp.anisotropic) or \
                     (isinstance(comp, Melchionna) and comp.mask is not None):
                 raise NotImplementedError(f"FixSymmetry with {comp!r} is not implemented: its per-axis state would "
-                                          "break the symmetry; use CRescale, BerendsenBarostat, MTK, an isotropic "
-                                          "barostat or Melchionna without a mask")
+                                          "break the symmetry; use CRescale, BerendsenBarostat, MTK, MaskedMTK with "
+                                          "a mask the space group leaves invariant, an isotropic barostat or "
+                                          "Melchionna without a mask")

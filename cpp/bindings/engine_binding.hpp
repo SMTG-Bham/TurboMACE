@@ -209,7 +209,39 @@ inline void bind_engine(nb::module_& m, const char* name) {
              e.set_input(id, std::vector<double>(a.data(), a.data() + a.size()), per_system);
            },
            nb::arg("id"), nb::arg("values"), nb::arg("per_system") = false)
+      .def(
+          "set_alchemical_weights",
+          [](Engine& e, F64 node_w, F64 edge_w) {
+            // alchemical weights (#546): node_w [N] and edge_w [E] in the caller's order; two empty arrays clear them
+            if (node_w.ndim() != 1 || edge_w.ndim() != 1)
+              throw nb::value_error("node_w and edge_w must be one-dimensional");
+            e.set_alchemical_weights(std::vector<double>(node_w.data(), node_w.data() + node_w.size()),
+                                     std::vector<double>(edge_w.data(), edge_w.data() + edge_w.size()));
+          },
+          nb::arg("node_w"), nb::arg("edge_w"))
+      .def_prop_ro("alchemical", &Engine::alchemical)
+      .def(
+          "alchemical_edge_grad",
+          [](Engine& e, nb::object out) {
+            // dE/dedge_w of the last call with a backward pass, into out [E] (float64, the caller's edge order)
+            F64 o = require_output(out, {size_t(e.graph_edges())}, "out", "[E]");
+            nb::gil_scoped_release release;
+            e.alchemical_edge_grad(o.data());
+          },
+          nb::arg("out"))
       .def("add_output", &Engine::add_output, nb::arg("id"))
+      .def("add_grad_output", &Engine::add_grad_output, nb::arg("id"))
+      .def(
+          "grad_system_sums",
+          [](Engine& e, int id, int64_t S, nb::object out) {
+            // sums over each system's atoms of the gradient (kept by add_grad_output) of a node value, into out
+            // [S, width] (float64)
+            if (S < 0) throw nb::value_error("grad_system_sums: negative system count");
+            F64 o = require_output(out, {size_t(S), size_t(e.val(id).width())}, "out", "[S, width]");
+            nb::gil_scoped_release release;
+            e.grad_system_sums(id, S, o.data());
+          },
+          nb::arg("id"), nb::arg("n_systems"), nb::arg("out"))
       .def("value_width", [](Engine& e, int id) { return e.val(id).width(); }, nb::arg("id"))
       .def(
           "node_output",

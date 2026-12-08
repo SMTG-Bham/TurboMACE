@@ -8,6 +8,7 @@
 #include <mutex>
 #include <string>
 
+#include "../core/d2_data.hpp"
 #include "../core/lattice.hpp"
 #include "../common/d3_math.hpp"
 #include "device_model.cuh"
@@ -49,6 +50,14 @@ struct D3Context::Impl {
         fail(ErrorCode::UnsupportedElement, "atomic number " + std::to_string(z) +
                                                 " is not supported (1.." +
                                                 std::to_string(reference->max_z()) + ")");
+      }
+    }
+    if (parameters.damping == D3Parameters::kD2) {
+      for (std::int32_t z : numbers) {
+        if (z > d2::kMaxZ) {
+          fail(ErrorCode::UnsupportedElement, "DFT-D2 supports the elements H to Xe: atomic number " +
+                                                  std::to_string(z) + " has no parameters");
+        }
       }
     }
     std::vector<int> unique(numbers.begin(), numbers.end());
@@ -172,7 +181,7 @@ struct D3Context::Impl {
     // Neighbour graph: reuse under a conservative displacement/strain bound
     // relative to the last build, preserving each edge's integer image shift.
     const std::array<double, cuda::kViewCount> radius{
-        parameters.cutoffs.cn + options.skin,
+        parameters.damping == D3Parameters::kD2 ? 0.0 : parameters.cutoffs.cn + options.skin,
         parameters.pair_active() ? parameters.cutoffs.disp2 + options.skin : 0.0,
         parameters.atm_active() ? parameters.cutoffs.disp3 + options.skin : 0.0};
     timer.mark("upload");

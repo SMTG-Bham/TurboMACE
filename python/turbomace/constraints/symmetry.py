@@ -246,7 +246,7 @@ class FixSymmetry(Constraint):
     _optional = ("angle_tolerance", "rotations", "translations")  # left out of repr and to_dict when not set
     order = 60
     in_md = True
-    variable_cell = True
+    cell_frame = "reference"
 
     def __init__(self, symprec=0.01, adjust_positions=True, adjust_cell=True, angle_tolerance=None, rotations=None,
                  translations=None):
@@ -358,6 +358,19 @@ class _PackedSymmetry(_Packed):
             return
         delta = x_new - x_old
         x_new[self.pos_atoms] = x_old[self.pos_atoms] + self._average(delta)[self.pos_atoms]
+
+    def axes_invariant(self, ctx, e, mask, tol=1e-6):
+        """Per system ``(S,)`` bool: whether every operation maps each cell axis selected by ``mask`` (three bools)
+        onto a selected axis, up to sign. ``e`` ``(S, 3, 3)`` holds the unit vectors of the axes (rows). Then the
+        strain subspace spanned by ``e_c e_c^T`` (``c`` selected) is invariant under ``Q^T . Q``, so the group average
+        of a deformation inside it is the deformation itself (:class:`turbomace.md.MaskedMTK` keeps its state)."""
+        es = e[self.osys]
+        # |e_c . Q e_k| = 1 iff Q maps axis k onto +-axis c (the axes in question are orthonormal)
+        hit = (torch.einsum("gci,gij,gkj->gck", es, self.rot, es).abs() - 1.0).abs() < tol
+        sel = torch.as_tensor(mask, dtype=torch.bool, device=e.device)
+        ok = (hit & sel[None, None, :]).any(-1)[:, sel].all(-1)  # every selected c is reached from a selected k
+        bad = torch.zeros(e.shape[0], dtype=torch.int64, device=e.device).index_add_(0, self.osys, (~ok).to(torch.int64))
+        return bad == 0
 
     def cell(self, ctx, g):
         if not len(self.cell_sys):

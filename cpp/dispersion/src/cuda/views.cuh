@@ -46,6 +46,8 @@ struct ModelView {
   double alp3;                 // alp_eff / 3
   double cn_cutoff2, disp2_cutoff2, disp3_cutoff2;
   double atm_c6_floor;         // ATM triangles with any |C6| below this are skipped
+  int damping;                 // pair damping (#550): 0 rational (BJ), 1 zero, 2 DFT-D2
+  double alpha6, alpha8, steep;  // zero damping exponents; D2 steepness
 };
 
 struct GeometryView {

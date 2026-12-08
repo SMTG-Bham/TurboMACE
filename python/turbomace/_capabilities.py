@@ -64,16 +64,43 @@ FEATURES = (
         cpu=_c("yes"), cuda=_c("yes"), hip=_c("yes"),
         metal=_c("yes", "also the fallback, with a warning, when the spline tables exceed `spline_mem_budget`"))),
     dict(id="polar", group="model", label="Polar models (long-range electrostatics)", cells=dict(
-        cpu=_c("yes", "also a molecule in a box (`mixed_periodic`, `molecule_in_box`, #511)"),
-        cuda=_c("yes", "tiled up to the long-range stage; a molecule in a box raises `ValueError`"),
+        cpu=_c("yes", "also mace-torch's box around an open structure (`mixed_periodic`, `molecule_in_box`, "
+                      "and `pbc`, `slab` by default, #511)"),
+        cuda=_c("yes", "tiled up to the long-range stage; also mace-torch's box around an open structure (as on the CPU, "
+                       "#511): its k-vectors follow the positions, so such a call reads the positions back, rebuilds "
+                       "them and runs no CUDA graph; refused under a domain decomposition"),
         hip=_c("no", "not in the HIP build; loading a polar model raises `ValueError` naming the first polar op (#355)",
                _src("build_tools/hip_transpile.py", "polar (long-range) models are not supported by the HIP backend")),
         metal=_c("yes", "the six polar ops run on the host in fp64, synchronising the GPU before each"))),
+    dict(id="macefield", group="model", label="MACEField models (uniform electric field: polarisation, Born charges, susceptibility; #545)",
+         cells=dict(
+        cpu=_c("yes", "the field blocks between the interaction layers on any hidden irreps (0e and 1o: the tutorial "
+                      "checkpoints and MACEField-MH-1; l >= 2 through the `field_tp` op, #641); `compute(response=True)`, "
+                      "the ASE properties, `FieldContributionCalculator`"),
+        cuda=_c("yes", "as on the CPU, single device: `domains=` and LAMMPS refuse it (#641)"),
+        hip=_c("no", "`NotImplementedError` at load: the field blocks have no kernels on this backend yet (#641)",
+               _src(_M, "MACEField models (#545) run on the CPU, CUDA and Metal engines so far")),
+        metal=_c("yes", "fp32, 0e and 1o hidden features (l >= 2, the `field_tp` op, is refused at load): the field "
+                        "blocks' `dot_uvu` / `scale_uvu` on the host in fp64, as the polar ops; "
+                        "`compute(response=True)`, the ASE properties, MD and relaxation; per-atom virials; LAMMPS "
+                        "on any number of ranks (#641)"))),
+    dict(id="maceles", group="model", label="MACELES models (latent Ewald long-range energy, monopole charges)", cells=dict(
+        cpu=_c("yes", "native `lr_les` op (direct k-sum, erf pair sum for open structures): `compute`, the ASE calculator "
+                      "(`charges`), MD, relaxation, torch-sim, path-integral MD, committees and LAMMPS (CUDA, the CPU "
+                      "and Metal on any number of ranks in a periodic box, #641; open boxes on one rank; not "
+                      "`turbomace/kk`); slabs raise (#544)"),
+        cuda=_c("yes", "as on the CPU, and `domains=` (the structure factors all-reduced over the ranks, #544)"),
+        hip=_c("no", "`NotImplementedError` at load: the latent Ewald op has no HIP kernels yet (#544)",
+               _src(_M, "Ewald op has no HIP kernels yet")),
+        metal=_c("yes", "fp32: the `lr_les` op on the host in fp64, as the polar ops; run on an M1 Max: the pinned "
+                        "kernel rows, a synthetic model and the trained MACELES-OFF small checkpoint against the "
+                        "reference evaluation (#671), the MD and relaxation drivers against the CPU engine, and LAMMPS "
+                        "on 1, 2 and 4 ranks (#641)"))),
     dict(id="sum_model", group="model", label="Sum of independent potentials (compute, MD, relaxation)", cells=dict(
         cpu=_c("yes"), cuda=_c("yes", "single device"),
         hip=_c("no", "CPU and CUDA only", _src("python/turbomace/composition.py", "SumModel supports CPU and CUDA")),
         metal=_c("no", "CPU and CUDA only", _src("python/turbomace/composition.py", "SumModel supports CPU and CUDA")))),
-    dict(id="fixed_charges", group="model", label="Fixed-charge Ewald, PME and DSF potentials", cells=dict(
+    dict(id="fixed_charges", group="model", label="Fixed-charge Ewald, PME and DSF potentials (compute, MD, relaxation)", cells=dict(
         cpu=_c("yes"), cuda=_c("yes", "single device"),
         hip=_c("no", "CPU and CUDA only", _src("python/turbomace/electrostatics.py", "Electrostatics supports CPU and CUDA")),
         metal=_c("no", "CPU and CUDA only", _src("python/turbomace/electrostatics.py", "Electrostatics supports CPU and CUDA")))),
@@ -82,21 +109,27 @@ FEATURES = (
         hip=_c("partial", "host fp64 correction on host-array and CPU-tensor calls; resident tensors raise",
                _src("python/turbomace/_hip_torch.py", "HIP resident dispersion is not implemented")),
         metal=_c("yes", "host fp64 correction, also for `mps` tensors"))),
+    dict(id="fourier_d3", group="model", label="FourierD3 (reciprocal-space D3(BJ), opt-in, fully periodic)", cells=dict(
+        cpu=_c("yes", "native host fp64"), cuda=_c("yes", "native, cuFFT"),
+        hip=_c("no", "CPU, CUDA and Metal (host) models",
+               _src("python/turbomace/fourier_d3.py", "native FourierD3 runs on CPU, CUDA and Metal (host) models")),
+        metal=_c("yes", "host fp64 correction"))),
     dict(id="export_limits", group="model",
-         label="Models outside the exporter's set: harmonics above l = 6, classes other than MACE, ScaleShiftMACE and "
-               "PolarMACE, polar multipoles above l = 1, splined GTO integrals", cells={
+         label="Models outside the exporter's set: harmonics above l = 6, classes other than MACE, ScaleShiftMACE, MACELES, "
+               "PolarMACE and MACEField, polar multipoles above l = 1, splined GTO integrals", cells={
              b: _c("no", "the exporter raises", _src("python/turbomace/export/polar.py",
                                                     "splined GTO radial integrals are not supported"))
              for b in BACKENDS}),
     dict(id="embedding", group="model", label="Joint embeddings (charge, spin)", cells=dict(
         cpu=_c("yes", "per-atom features from `atoms.arrays` (#431)"),
         cuda=_c("yes", "per-atom features from `atoms.arrays` (#431), not with `domains=`"),
-        hip=_c("yes"), metal=_c("yes", "per-atom rows"))),
+        hip=_c("yes"), metal=_c("yes", "per-system rows gathered by the engine (#508)"))),
     dict(id="mixed_heads", group="model", label="Mixed heads in one batch (a head per structure)", cells=dict(
         cpu=_c("yes", "programs exported with `heads=`; the head from `atoms.info['head']`, torch-sim's `state.system_extras['head']` "
                       "(#516)"),
-        **{b: _c("no", "`NotImplementedError` on loading a program with several heads; export one head per file",
-                 _src(_M, "a program with several heads (a head per structure, #516) runs on the CPU only"))
+        **{b: _c("no", "a program with several heads runs its default head for every structure, with a warning; "
+                      "`load(..., head=...)` chooses one (#549)",
+                 _src(_M, "evaluates one head per structure on the CPU only"))
            for b in ("cuda", "hip", "metal")})),
     dict(id="blocks", group="model", label="NonLinear (fused `nl_gate`) and attention blocks, ZBL", cells=dict(
         cpu=_c("yes"), cuda=_c("yes"), hip=_c("yes"), metal=_c("yes"))),
@@ -144,6 +177,14 @@ FEATURES = (
     # ---- frontends and workflows
     dict(id="ase", group="frontends", label="ASE calculator, `compute(atoms)`", cells=dict(
         cpu=_c("yes"), cuda=_c("yes"), hip=_c("yes", "host neighbour lists"), metal=_c("yes"))),
+    dict(id="atom_virial", group="frontends",
+         label="Per-atom virials: `compute(atom_virial=True)`, ASE `stresses`, torch-sim `per_atom_stresses` (#477)",
+         cells=dict(
+             cpu=_c("partial", "polar models and dispersion corrections raise `ValueError`"),
+             cuda=_c("partial", "as on the CPU"),
+             hip=_c("no", "`NotImplementedError`; the ASE calculator does not list `stresses`",
+                    _src(_M, "per-atom virials are not implemented on the HIP backend")),
+             metal=_c("partial", "as on the CPU (#513): float64 from host arrays, float32 on resident `mps` tensors"))),
     dict(id="md_relax", group="frontends", label="Batched MD and relaxation", cells=dict(
         cpu=_c("yes"), cuda=_c("yes", "state on the GPU"),
         hip=_c("no", "`NotImplementedError`; use the ASE calculator", _HIP_SIM),
@@ -152,7 +193,7 @@ FEATURES = (
         cpu=_c("yes"), cuda=_c("yes"),
         hip=_c("no", "`NotImplementedError`: not qualified on AMD (#269)",
                _src("python/turbomace/pimd/forces.py", "path-integral runs do not support HIP models yet")),
-        metal=_c("yes", "state on the host; polar models rejected on every backend"))),
+        metal=_c("yes", "state on the host"))),
     dict(id="vibrations", group="frontends", label="Vibrations and phonons", cells=dict(
         cpu=_c("yes"), cuda=_c("yes"), hip=_c("yes", "host-batched forces"), metal=_c("yes"))),
     dict(id="vibrations_constraints", group="frontends",
@@ -165,11 +206,25 @@ FEATURES = (
     dict(id="torch_op", group="frontends", label="Autograd op `torch_op.energy` (first derivatives)", cells=dict(
         cpu=_c("yes"), cuda=_c("yes"), hip=_c("yes", "resident ROCm tensors"),
         metal=_c("yes", "`mps` tensors in fp32"))),
-    dict(id="higher_order", group="frontends", label="Second derivatives (`create_graph=True`, Hessians)", cells=dict(
-        cpu=_c("no", "`RuntimeError`", ("probe", "create_graph_rejected")),
-        cuda=_c("no", "`RuntimeError`", _src("python/turbomace/torch_op.py", "supports only first-order derivatives")),
-        hip=_c("no", "`RuntimeError`", _src("python/turbomace/torch_op.py", "supports only first-order derivatives")),
-        metal=_c("no", "`RuntimeError`", ("probe", "create_graph_rejected")))),
+    dict(id="higher_order", group="frontends",
+         label="Second derivatives through `torch_op.energy` (`create_graph=True`, Hessians)", cells=dict(
+             cpu=_c("partial", "served by the training path (slow) for `radial=\"exact\"` fp64 models; `RuntimeError` "
+                               "for the default spline radial", ("probe", "create_graph_rejected")),
+             cuda=_c("partial", "served by the training path on the model's GPU for `radial=\"exact\"` fp64 models "
+                                "(#516); `RuntimeError` for the spline radial or fp32",
+                     _src("python/turbomace/torch_op.py", "the training path runs on the CPU or on CUDA")),
+             hip=_c("no", "`RuntimeError`", _src("python/turbomace/torch_op.py",
+                                                 "supports only first-order derivatives")),
+             metal=_c("no", "`RuntimeError`", ("probe", "create_graph_rejected")))),
+    dict(id="training", group="frontends",
+         label="Training path `training.TrainableProgram` (any-order derivatives, weight gradients)", cells=dict(
+             cpu=_c("partial", "pure torch in float64 with the exact radial MLP, much slower than the engine; no "
+                               "polar models or dispersion"),
+             cuda=_c("partial", "the same pure-torch path on CUDA tensors (`.to(\"cuda\", dtype)`, fp64 or fp32)",
+                     _src("python/turbomace/training.py", "the dtype of the weights")),
+             **{b: _c("no", "not supported; `ValueError` unless the tensors are on the weights' device",
+                      _src("python/turbomace/training.py", "the weights are on"))
+                for b in ("hip", "metal")})),
     dict(id="other_gradients", group="frontends",
          label="`torch_op` gradients with respect to shifts, cells, total charges or external fields", cells={
              b: _c("no", "`ValueError`: positions only; model weights are not torch parameters",
@@ -189,12 +244,20 @@ FEATURES = (
                                                     "the HIP backend does not support TorchSimModel yet")),
         metal=_c("yes", "`mps` tensors in fp32; the neighbour list is built on the host"))),
     dict(id="lammps", group="frontends", label="LAMMPS `pair_style turbomace`", cells=dict(
-        cpu=_c("yes", "polar models need CUDA"),
-        cuda=_c("yes", "also KOKKOS; polar models with `pair_style turbomace` in a box periodic in all three "
-                       "directions, with `charge` and `spin` keywords and no field (#429)"),
+        cpu=_c("yes", "polar models with `charge`, `spin` and `efield` keywords and MACELES models: fully periodic "
+                      "boxes on any number of ranks (#641), open and slab boxes and a field on one rank (#554, #544)"),
+        cuda=_c("yes", "also KOKKOS; polar models with `pair_style turbomace` with `charge`, `spin` and `efield` "
+                       "keywords: fully periodic boxes on any number of ranks (#429), open and slab boxes on one "
+                       "rank (#554); MACELES models in periodic boxes on any number of ranks, open boxes on one "
+                       "rank, not with KOKKOS (#544)"),
         hip=_c("no", "`device` takes cuda, metal, cpu or auto",
                _src("lammps/pair_turbomace.cpp", "device must be cuda, metal, cpu or auto")),
-        metal=_c("partial", "one MPI rank, fp32; polar models need CUDA"))),
+        metal=_c("partial", "fp32; any number of MPI ranks, the layer features exchanged through host memory (#513); "
+                         "polar and MACELES models as on the CPU (#554, #544, #641; tested on an M1 Max on 1, 2 and 4 "
+                         "ranks in a periodic box, polar models also in slab and open boxes, with and without a "
+                         "field); "
+                            "MACEField models on any number of ranks; `device auto` takes Metal on several ranks "
+                            "too (#641)"))),
     dict(id="lammps_inputs", group="frontends",
          label="LAMMPS with per-atom virials, dispersion or per-atom input features", cells=dict(
              cpu=_c("partial", "per-atom virials (`compute stress/atom`) work; per-atom input features raise (fix a "
@@ -204,13 +267,23 @@ FEATURES = (
              cuda=_c("partial", "as on the CPU; `pair_style turbomace/kk` raises for per-atom virials",
                      _src("lammps/pair_turbomace_kokkos.cpp", "does not compute per-atom virials")),
              hip=_c("n/a", "no HIP device in LAMMPS"),
-             metal=_c("no", "per-atom virials and per-atom features raise; no D4 (#429); fix a charge and spin at "
-                            "export",
-                      _src("cpp/bindings/lammps_api.cpp", "per-atom virials are not available on the Metal engine")))),
+             metal=_c("partial", "per-atom virials (`compute stress/atom`) work on one and several ranks (#513); "
+                                "per-atom input features raise (fix a charge and spin at export); no D4 (#429)",
+                      _src("lammps/pair_turbomace.cpp", "needs per-atom input features, which LAMMPS does not provide")))),
+    dict(id="lammps_timing", group="frontends", label="LAMMPS `compute turbomace/timing` (time per pair call by stage)",
+         cells=dict(
+             cpu=_c("yes", "graph, forward, backward and halo exchange; the slowest rank's breakdown and the imbalance "
+                           "(#669)"),
+             cuda=_c("yes", "also KOKKOS; adds the host-device copies; synchronises the GPU at each stage boundary "
+                            "only while the compute is defined (#669)"),
+             hip=_c("n/a", "no HIP device in LAMMPS"),
+             metal=_c("partial", "the engine's whole pass is reported as forward (no forward/backward split); not "
+                                 "tested on a Mac (#669)"))),
     # ---- several devices
     dict(id="domains", group="scale", label="Domain decomposition (`domains=`)", cells=dict(
         cpu=_c("no", "`ValueError`: needs CUDA", ("probe", "domains_need_cuda")),
-        cuda=_c("yes", "fully periodic structures"),
+        cuda=_c("yes", "fully periodic structures; polar (#427) and MACELES (#544) models with their long-range sums "
+                       "all-reduced over the ranks"),
         hip=_c("no", "`NotImplementedError`", _src("python/turbomace/domain_decomposition/driver.py",
                                                     "HIP domain decomposition and halo exchange are not implemented")),
         metal=_c("no", "`ValueError`: needs CUDA", ("probe", "domains_need_cuda")))),

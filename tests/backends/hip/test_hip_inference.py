@@ -1,5 +1,6 @@
 """AMD hardware acceptance for generic HIP inference; never emulated on the CPU."""
 
+from contextlib import nullcontext
 from importlib import import_module
 import os
 from pathlib import Path
@@ -173,7 +174,7 @@ def test_grouped_retry_restores_native_outputs_and_features(
 def test_all_variants_against_cpu_and_oracle(hip_native, variant_cases, precision, radial):
     # Imports stay after the HIP fixture so CPU-only discovery needs neither
     # mace-torch nor a numerical stand-in for the native AMD implementation.
-    from support.helpers import assert_spline_tables_used, load_spline_for_accuracy
+    from support.helpers import assert_spline_tables_used, gpu_spline_table, load_spline_for_accuracy
     from support.model_cases import VARIANTS, check, engine_on_oracle_graph
     from support.tolerances import FP32_CONTRACT
     from turbomace import load
@@ -191,7 +192,11 @@ def test_all_variants_against_cpu_and_oracle(hip_native, variant_cases, precisio
                 assert_spline_tables_used(model)
             try:
                 if precision == "fp64":
-                    reference = engine_on_oracle_graph(cpu, oracle)
+                    # HIP uploads double coefficients. Build the CPU reference with the same spline grid (#456).
+                    with gpu_spline_table() if radial == "spline" else nullcontext():
+                        reference = engine_on_oracle_graph(cpu, oracle)
+                    if radial == "spline":
+                        assert_spline_tables_used(cpu)
                     for key in ("energy", "forces", "stress"):
                         relative = np.abs(actual[key] - reference[key]).max() / max(1.0, np.abs(reference[key]).max())
                         assert relative <= 1e-9, (key, relative)

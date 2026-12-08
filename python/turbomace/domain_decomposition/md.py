@@ -394,6 +394,11 @@ class _DomainMDRun:
         if writer is not None:
             writer.close()
         stats.wall = time.perf_counter() - t_start
+        from ..md.qtb import AdaptiveQTB
+
+        log_dtype = LOG_STRESS_DTYPE if self.log_stress else LOG_DTYPE
+        if isinstance(self.ensemble.thermostat, AdaptiveQTB):
+            log_dtype = np.dtype(log_dtype.descr + [("qtb_fdt", np.float64)])
         result = _result(
             at_in,
             self.dom,
@@ -406,7 +411,7 @@ class _DomainMDRun:
             frames,
             frame_steps,
             gathering,
-            LOG_STRESS_DTYPE if self.log_stress else LOG_DTYPE,
+            log_dtype,
             MDResult,
             velocities=True,
         )
@@ -466,6 +471,10 @@ class _DomainMDRun:
             else:
                 stress = np.full((3, 3), np.nan)
             row += (stress,)
+        from ..md.qtb import AdaptiveQTB
+
+        if isinstance(self.ensemble.thermostat, AdaptiveQTB):
+            row += (float(self.ensemble.thermostat.deviation(self.st)[0]),)
         self.log.append(row)
         if self.callback is not None:
             self.callback(

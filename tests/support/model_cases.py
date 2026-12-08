@@ -1,6 +1,7 @@
 """Architecture cases and assertions shared by backend and qualification tests."""
 
 import numpy as np
+import torch
 
 from support.helpers import FEATURES, make_model, mace_oracle, sample_structures
 from turbomace import Graph
@@ -53,13 +54,20 @@ FP32_VARIANTS = ["residual", "density", "agnesi_zbl", "corr4", "three_layers", "
 def make_variant_cases(name):
     """Export every head and evaluate its MACE oracle once for this architecture."""
     kw = VARIANTS[name]
-    model = make_model(**kw)
-    cases = []
-    for head in kw.get("heads") or [None]:
-        program = export_model(model, head=head)
-        oracle = mace_oracle(model, sample_structures(), head=head,
-                             features=FEATURES if kw.get("embedding") else None)
-        cases.append((program, oracle))
+    # The cases are built once per session, by whichever test asks first, and the model and oracle take torch's
+    # global default dtype: pin float64 so an earlier test cannot change them (#518).
+    old = torch.get_default_dtype()
+    torch.set_default_dtype(torch.float64)
+    try:
+        model = make_model(**kw)
+        cases = []
+        for head in kw.get("heads") or [None]:
+            program = export_model(model, head=head)
+            oracle = mace_oracle(model, sample_structures(), head=head,
+                                 features=FEATURES if kw.get("embedding") else None)
+            cases.append((program, oracle))
+    finally:
+        torch.set_default_dtype(old)
     return cases
 
 

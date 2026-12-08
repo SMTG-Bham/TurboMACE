@@ -36,6 +36,11 @@ struct J {
     if (!v) throw std::runtime_error("tmace: missing key '" + k + "'");
     return *v;
   }
+  J& at(const std::string& k) {
+    for (auto& kv : obj)
+      if (kv.first == k) return kv.second;
+    throw std::runtime_error("tmace: missing key '" + k + "'");
+  }
   const J& operator[](size_t i) const { return arr.at(i); }
   bool has(const std::string& k) const { return find(k) != nullptr; }
   bool is_null() const { return t == Null; }
@@ -381,6 +386,69 @@ TensorLookup tensor_lookup(const std::map<std::string, TensorView>& tensors) {
 
 Lowered lower_parsed(const J& program, const TensorLookup& tensor, bool fuse);
 
+// File-load counterpart of turbomace.embedding.select_head. Resolve names against the heads the file
+// actually contains (meta.heads can also list heads omitted by a single-head export).
+void select_head(J& prog, std::map<std::string, TensorView>& views, const std::string& head) {
+  const J& meta = prog.at("meta");
+  const std::string file_default = meta.has("head") ? meta.at("head").s() : "Default";
+  const std::string& selected = head.empty() ? file_default : head;
+  std::vector<std::string> names;
+  if (const J* heads = meta.find("program_heads"))
+    for (const auto& h : heads->arr) names.push_back(h.s());
+  if (names.empty()) names.push_back(file_default);
+  const auto it = std::find(names.begin(), names.end(), selected);
+  if (it == names.end()) {
+    std::string choices;
+    for (const auto& name : names) choices += (choices.empty() ? "" : ", ") + name;
+    throw std::runtime_error("tmace: unknown head '" + selected + "'; available heads: " + choices);
+  }
+  if (names.size() == 1) return;
+  const size_t h = size_t(it - names.begin()), nh = names.size();
+  auto& ops = prog.at("ops").arr;
+  std::set<std::string> live;
+  for (auto& op : ops) {
+    if (op.at("op").s() != "energy" || !op.at("attrs").has("n_heads")) continue;
+    auto& inputs = op.at("inputs").arr;
+    auto& attrs = op.at("attrs");
+    if (!live.empty() || attrs.at("n_heads").i() != int64_t(nh) || inputs.empty() ||
+        inputs.back().s() != "head_index" || (inputs.size() - 1) % nh ||
+        attrs.at("scales").arr.size() != nh || attrs.at("shifts").arr.size() != nh)
+      throw std::runtime_error("tmace: inconsistent multi-head energy op");
+    const size_t per = (inputs.size() - 1) / nh;
+    if (attrs.at("n_scaled").i() < 0 || attrs.at("n_scaled").i() > int64_t(per))
+      throw std::runtime_error("tmace: invalid number of scaled terms per head");
+    const auto first = inputs.begin() + h * per;
+    inputs = std::vector<J>(first, first + per);
+    attrs.obj = {{"n_scaled", attrs.at("n_scaled")}, {"scale", attrs.at("scales")[h]}, {"shift", attrs.at("shifts")[h]}};
+
+    // The row is a view of the original tensor. Other ops may still reference the full tensor.
+    auto& key = op.at("params").at("e0").str;
+    TensorView row = views.at(key);
+    const size_t elements = meta.at("atomic_numbers").arr.size();
+    if (row.shape != std::vector<int64_t>{int64_t(nh), int64_t(elements)})
+      throw std::runtime_error("tmace: expected per-head per-element energy offsets");
+    row.shape = {int64_t(elements)};
+    row.size = elements;
+    if (row.size) {
+      if (row.is_int) row.i += h * elements;
+      else row.f += h * elements;
+    }
+    do { key += "#head"; } while (views.count(key));
+    views.emplace(key, std::move(row));
+    live.insert(op.at("output").s());
+  }
+  if (live.empty()) throw std::runtime_error("tmace: missing multi-head energy op");
+  // Keep the dependencies of the chosen energy, preserving op order for canonical lowering and fusion.
+  std::vector<J> kept;
+  for (auto op = ops.rbegin(); op != ops.rend(); ++op) {
+    if (!live.count(op->at("output").s())) continue;
+    for (const auto& input : op->at("inputs").arr) live.insert(input.s());
+    kept.push_back(std::move(*op));
+  }
+  std::reverse(kept.begin(), kept.end());
+  ops = std::move(kept);
+}
+
 }  // namespace
 
 void materialize(OpCall& op) {
@@ -499,7 +567,9 @@ void fuse_nl_gate(Lowered& L) {
   ops = std::move(kept);
 }
 
-Lowered read(const std::string& path) {
+Lowered read(const std::string& path) { return read(path, nullptr); }
+
+Lowered read(const std::string& path, const char* head) {
   std::ifstream in(path, std::ios::binary);
   if (!in) throw std::runtime_error("tmace: cannot open " + path);
   uint64_t hlen = 0;
@@ -514,7 +584,7 @@ Lowered read(const std::string& path) {
 
   const J* md = header.find("__metadata__");
   if (!md || !md->has("turbomace")) throw std::runtime_error("tmace: " + path + " has no turbomace metadata");
-  const J prog = parse(md->at("turbomace").s());
+  J prog = parse(md->at("turbomace").s());
   if (prog.at("format_version").i() > kFormatVersion)
     throw std::runtime_error("tmace: " + path + " uses format version " + std::to_string(prog.at("format_version").i()) +
                              ", this reader supports <= " + std::to_string(kFormatVersion));
@@ -556,6 +626,7 @@ Lowered read(const std::string& path) {
   std::map<std::string, TensorView> views;
   for (const auto& [name, t] : T)
     views.emplace(name, TensorView{t.f.data(), t.i.data(), t.is_int ? t.i.size() : t.f.size(), t.shape, t.is_int});
+  if (head) select_head(prog, views, head);
   auto lowered = lower_parsed(prog, tensor_lookup(views), default_fusion());
   materialize(lowered);
   return lowered;
@@ -808,6 +879,9 @@ Lowered lower_parsed(const J& prog, const TensorLookup& lookup, bool fuse) {
     } else if (k == "node_input") {
       B.flat_irreps("irreps_out", a.at("irreps_out"));
       L.node_inputs = true;
+    } else if (k == "field_input") {
+      L.field_model = true;
+      B.flat_irreps("irreps_out", a.at("irreps_out"));  // 1x1o: the system's external field at each atom (#545)
     } else if (k == "fukui") {
       B.flat_irreps("irreps", a.at("irreps"));
     } else if (k == "dot_uvu" || k == "scale_uvu") {
@@ -817,6 +891,14 @@ Lowered lower_parsed(const J& prog, const TensorLookup& lookup, bool fuse) {
       B.Ij("paths", a.at("paths"), true);
       for (size_t j = 0; j < a.at("paths").arr.size(); ++j)
         B.weight("w" + std::to_string(j), tensor(prm, "w" + std::to_string(j)));
+    } else if (k == "field_tp") {  // a MACEField field block's coupling, any l (#641): per path K [mi, mo], C [di, 3, do]
+      B.flat_irreps("irreps_in", a.at("irreps_in"));
+      B.flat_irreps("irreps_out", a.at("irreps_out"));
+      B.Ij("paths", a.at("paths"), true);
+      for (size_t j = 0; j < a.at("paths").arr.size(); ++j) {
+        B.weight("w" + std::to_string(j), tensor(prm, "w" + std::to_string(j)));
+        B.weight("c" + std::to_string(j), tensor(prm, "c" + std::to_string(j)));
+      }
     } else if (k == "node_mlp") {
       B.Ij("widths", a.at("widths"), true);
       std::vector<int64_t> acts, flags;
@@ -849,7 +931,13 @@ Lowered lower_parsed(const J& prog, const TensorLookup& lookup, bool fuse) {
           {"auto", 0}, {"realspace", 1}, {"pbc", 2}, {"slab", 3}, {"mixed_periodic", 4}, {"molecule_in_box", 5}};
       const auto mode = kModes.find(a.at("mode").s());
       if (mode == kModes.end()) throw std::runtime_error("tmace: unknown pbc_handling " + a.at("mode").s());
-      B.i1("mode", mode->second);
+      // the cell of an open system under 'pbc' / 'slab' (#511): "box" (mace-torch's box around the atoms; also when
+      // the attribute is missing, as in files written before) or "given" (the structure's cell): flag 8 of the code
+      // (polar::H_OPEN_BOX)
+      const std::string open_cell = a.has("open_cell") ? a.at("open_cell").s() : std::string("box");
+      if (open_cell != "box" && open_cell != "given")
+        throw std::runtime_error("tmace: polar open_cell must be 'box' or 'given', not " + open_cell);
+      B.i1("mode", mode->second | (open_cell == "box" ? 8 : 0));
       B.i1("multipoles_l", a.at("multipoles_l").i());
       B.i1("field_l", a.at("field_l").i());
       for (const char* key : {"kspace_cutoff", "field_constant", "density_width", "rs_feat_offset",
@@ -873,6 +961,11 @@ Lowered lower_parsed(const J& prog, const TensorLookup& lookup, bool fuse) {
         flatten(a.at(key), v, shape, 0);
         B.F(key, v);
       }
+    } else if (k == "lr_les") {
+      // MACELES latent Ewald summation (#544): the constants of the model's Les module; output_scale is in the
+      // program's linear les_q already
+      L.les = true;
+      for (const char* key : {"sigma", "dl", "coulomb"}) B.f1(key, a.at(key).d());
     } else if (k == "energy") {
       if (a.has("n_heads")) {
         // several heads in one program (#516): inputs are each head's terms (n_scaled scaled, then the unscaled ones)
