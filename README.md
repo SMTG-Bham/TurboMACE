@@ -9,60 +9,37 @@
 <p align="center">
   <a href="https://github.com/SMTG-Bham/TurboMACE/actions/workflows/ci.yml"><img src="https://github.com/SMTG-Bham/TurboMACE/actions/workflows/ci.yml/badge.svg?branch=main" alt="Tests"></a>
   <a href="https://codecov.io/gh/SMTG-Bham/TurboMACE"><img src="https://codecov.io/gh/SMTG-Bham/TurboMACE/branch/main/graph/badge.svg" alt="Coverage"></a>
-  <a href="https://pypi.org/project/turbomace/"><img src="https://img.shields.io/pypi/v/turbomace?cacheSeconds=300&amp;logo=pypi&amp;logoColor=white" alt="PyPI version"></a>
-  <a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&amp;logoColor=white" alt="Python 3.10 or newer"></a>
-  <a href="https://turbomace.readthedocs.io/"><img src="https://img.shields.io/badge/Docs-Read%20the%20Docs-8CA1AF?logo=readthedocs&amp;logoColor=white" alt="Documentation"></a>
+  <a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&amp;logoColor=white" alt="Python requirement: 3.10 or newer"></a>
+  <a href="https://github.com/SMTG-Bham/TurboMACE/blob/main/docs/index.md"><img src="https://img.shields.io/badge/Docs-User%20guide-8CA1AF?logo=readthedocs&amp;logoColor=white" alt="Documentation"></a>
 </p>
 
 # TurboMACE
 
-Fast, standalone inference for [MACE](https://github.com/ACEsuit/mace) interatomic potentials. A C++ engine
-evaluates energies, forces and stresses of MACE models on CPUs, NVIDIA GPUs (CUDA) and Apple GPUs (Metal),
-without mace-torch at run time. You use it from Python, ASE, torch-sim, PyTorch or LAMMPS, and it comes with
-batched relaxation and molecular dynamics that run many structures at once on one or many
-GPUs.
+TurboMACE evaluates the energy, forces and stress of trained [MACE](https://github.com/ACEsuit/mace) interatomic potentials. Its C++ engine runs on CPUs, NVIDIA GPUs, Apple GPUs and experimental AMD HIP devices. See [backend capabilities](docs/reference/capabilities.md) to check support for a particular workflow.
 
-## Install
+## Install and run
+
+Build on Linux or macOS with Python 3.10–3.13 (tested), a C++20 compiler and BLAS. The [installation guide](docs/getting-started/installation.md) covers the toolchains for each device.
 
 ```bash
 git clone https://github.com/SMTG-Bham/TurboMACE.git
 cd TurboMACE
-pip install ".[ase,export]"      # builds the C++ engine; CUDA if nvcc is found, Metal on macOS
+python -m pip install ".[ase,export]"
+turbomace doctor
 ```
 
-See the [installation guide](docs/getting-started/installation.md) for CUDA, Metal, Conda and cluster builds,
-and for the experimental AMD GPU (HIP) build. Run `turbomace doctor` to check which devices the installation
-can use and compare their predictions on a bundled structure.
-
-## Quick example
-
-Convert a mace-torch model once, then load the `.tmace` file:
-
-```bash
-turbomace-export mace.model -o model.tmace
-```
+Export a trusted checkpoint that supports Cu with `turbomace-export copper.model -o copper.tmace`. Then evaluate a copper crystal on the CPU.
 
 ```python
 from ase.build import bulk
-
 import turbomace as tm
-from turbomace.ase import TurboMACECalculator
-from turbomace.md import NVT, Langevin, MD
-from turbomace.relax import Relaxation
 
-model = tm.load("model.tmace", device="cuda", precision="fp32")   # or device="cpu"
-
-atoms = bulk("Cu", "fcc", a=3.6, cubic=True) * (3, 3, 3)
-res = model.compute(atoms)                     # energy, forces, stress
-atoms.calc = TurboMACECalculator(model)        # or as an ASE calculator
-
-structures = [atoms.copy() for _ in range(64)]
-for i, s in enumerate(structures):
-    s.rattle(0.05, seed=i)
-relaxed = Relaxation(model).run(structures, fmax=0.01)             # all 64 relaxed together
-runs = MD(model, ensemble=NVT(Langevin(friction=0.01))).run(structures, temperature=300, steps=1000)
-print(relaxed[0].energy, runs[0].log["temperature"][-1])
+model = tm.load("copper.tmace", device="cpu")
+result = model.compute(bulk("Cu", "fcc", a=3.6, cubic=True))
+print(result["energy"], result["forces"].shape, result["stress"].shape)
 ```
+
+The [user guide](docs/guide/index.md) covers interfaces, simulation methods and GPU scaling. Start with [relaxation](docs/guide/relax.md), [molecular dynamics](docs/guide/md.md), or [ASE and PyTorch integration](docs/guide/interfaces.md).
 
 ## Features
 
@@ -87,11 +64,7 @@ The native relaxation, MD and PIMD drivers run on CPU, CUDA and Metal. For suppo
 
 ## Performance
 
-Energy, forces and stress of SrTiO3 with MACE-OMAT-0 medium on one A100-80GB, on a prepared graph, against
-mace-torch with cuEquivariance or OpenEquivariance. Against Symmetrix-XL 0.2.0, TurboMACE's whole calls (neighbour
-list included) are 2.0-2.2x faster from 1,080 to 975,560 atoms in fp32, and in LAMMPS (one GPU) it runs 507k-518k
-atom-steps/s at 40,000-975,560 atoms, 1.9-2.0x Symmetrix-XL in the same `lmp`
-([typical speed](docs/performance.md#typical-speed), #369).
+On one A100-80GB, fp32 MACE-OMAT-0 medium evaluated energy, forces and stress for 40,000 SrTiO₃ atoms at 547,000 atom-steps/s on a prepared graph and 508,000 including neighbour construction. The full call was 2.03× the rate of Symmetrix-XL 0.2.0 through ASE. In a 100-step LAMMPS run, TurboMACE reached 507,000 atom-steps/s, 1.94× the same comparator. See the [benchmark protocols](docs/performance.md#typical-speed).
 
 <img src="https://github.com/SMTG-Bham/TurboMACE/raw/main/docs/_static/paper/throughput.svg" alt="Atom-steps per second on a prepared graph against cell size for TurboMACE and mace-torch with cuEquivariance or OpenEquivariance, in fp32 and fp64" width="100%">
 
@@ -112,17 +85,15 @@ Batched relaxation and MD of 512-atom rattled MgO cells with MACE-OMAT-0 medium 
 On the CPU, one 16-thread socket evaluates 1,080 atoms of SrTiO3 (MACE-OMAT-0 medium, prebuilt graph) in 33.3-37.8 ms in fp32 and 55.1-64.6 ms in fp64 (Ice Lake, Sapphire Rapids, Emerald Rapids).
 <!-- benchmarks:end -->
 
-[Performance](docs/performance.md) has fp64, Metal and the other sizes, how each figure was measured, the
-comparison with other codes on the CPU and how to choose settings.
+[Performance](docs/performance.md) describes the benchmark workloads, capacity by precision, CPU comparisons and how to time your own run.
 
 ## Documentation
 
-The documentation is in [`docs/`](docs/index.md): getting started, a user guide for every task, accuracy and
-performance, the API reference and an FAQ. Build it locally with:
+Browse the [documentation](docs/index.md) in the repository. To build the searchable HTML manual and full API reference, run these commands with Python 3.12 and open `docs/_build/html/index.html`.
 
 ```bash
-pip install -r docs/requirements.txt
-make -C docs html            # docs/_build/html/index.html
+python -m pip install -r docs/requirements.txt
+python -m sphinx -W --keep-going -b html docs docs/_build/html
 ```
 
 ## Provenance and citation
@@ -142,5 +113,3 @@ papers for the models you run.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the development set-up, tests, benchmarks and rules, and
 [CHANGELOG.md](CHANGELOG.md) for changes.
-
-Experimental HIP runtime compilation and graph replay are opt-in development features; generic execution remains the default. Local compilation and failure tests do not qualify GPU accuracy or speed. See [runtime preparation](docs/guide/hip-runtime-preparation.md).

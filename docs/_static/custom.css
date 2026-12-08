@@ -1,16 +1,59 @@
 .bd-main .bd-content .bd-article-container {
-  max-width: 60rem;
+  max-width: 58rem;
+  min-width: 0;
 }
 
-.hero-tagline {
-  color: var(--pst-color-text-muted);
-  font-size: 1.2rem;
-  margin-bottom: 2rem;
+.bd-article > p,
+.bd-article section > p {
+  max-width: 76ch;
 }
 
-@media (max-width: 576px) {
-  .mermaid-container > pre > svg,
-  pre.mermaid > svg {
-    height: auto !important;
+.bd-header .navbar-brand img {
+  max-width: 9.5rem;
+  height: auto;
+}
+
+.bd-article .pst-scrollable-table-container,
+.bd-article div.highlight {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.bd-article dl.py dt.sig {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.bd-article dl.py dd {
+  min-width: 0;
+}
+
+.bd-article details {
+  margin-block: 0.8rem;
+  padding: 0.4rem 0.8rem;
+  border-inline-start: 2px solid var(--pst-color-border);
+}
+
+.bd-article details > summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+@media (min-width: 1200px) {
+  #capability-matrix table {
+    width: 100%;
+    table-layout: fixed;
+  }
+
+  #capability-matrix td,
+  #capability-matrix code .pre {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}
+
+@media (max-width: 575px) {
+  .bd-article dl.py dd {
+    margin-inline-start: 0.65rem;
   }
 }

@@ -151,7 +151,7 @@ class MDResult:
 
 @dataclass
 class MDStats:
-    """Counters of one :func:`md` call (for benchmarks)."""
+    """Performance counters from one :meth:`MD.run` call."""
 
     steps: int = 0
     atom_steps: int = 0

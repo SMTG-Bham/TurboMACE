@@ -1,10 +1,8 @@
 """Batches of independent structures on several GPUs (#37).
 
-:class:`MultiGPU` holds one loaded model per CUDA or HIP device and splits a list of structures across them: the
-largest structures first, each to the device with the least work so far (atoms as the measure of work). Every
-device runs its share in its own thread (the engine releases the GIL while it computes), with the same
-single-device code paths as :meth:`TurboMACE.compute`, :func:`turbomace.relax` and :func:`turbomace.md`.
-Results come back in input order.
+:class:`MultiGPU` assigns independent structures to CUDA or HIP devices by atom count.
+Each device evaluates its share in one thread and the caller receives results in
+input order. CUDA also supports batched relaxation, MD and path-integral MD.
 
 A structure gets the same result on any device as on one GPU up to batching, which the single-device paths
 already vary with ``max_atoms``: energies, forces and stresses agree to rounding (a smaller batch can take
@@ -48,7 +46,7 @@ class MultiGPU:
     ----------
     models : sequence of TurboMACE
         Loaded models, one per device (``cuda:<k>`` or ``hip:<k>``), all of the same
-        backend, potential and precision. HIP supports inference only.
+        backend, potential and precision. On HIP use :meth:`compute` for batched inference.
     """
 
     def __init__(self, models: Sequence):
@@ -67,8 +65,9 @@ class MultiGPU:
 
     @classmethod
     def load(cls, path_or_program, devices: Optional[Sequence] = None, **load_kwargs) -> "MultiGPU":
-        """Load ``path_or_program`` on each of ``devices`` (default: every visible CUDA device).
+        """Load ``path_or_program`` on each device (default: every PyTorch-visible GPU, including ROCm).
 
+        Explicit ``devices=["hip:0", "hip:1"]`` selects HIP without requiring PyTorch discovery.
         ``load_kwargs`` are passed to :func:`turbomace.load` (``precision``, ``radial``, ...)."""
         from .model import load
 
@@ -196,7 +195,9 @@ class MultiGPU:
         return (out, stats) if return_stats else out
 
     def relax(self, structures, **kwargs):
-        """:func:`turbomace.relax` with the structures split across the devices; results in input order.
+        """:class:`~turbomace.relax.Relaxation` across CUDA devices, with results in input order.
+
+        One ``ase.Atoms`` returns one result; an iterable returns a list. HIP raises ``NotImplementedError``.
 
         With ``return_stats=True`` the statistics come back per device (a dict keyed by device)."""
         if self.is_hip:
@@ -206,7 +207,9 @@ class MultiGPU:
         return Relaxation._run_with_options(structures, self, **kwargs)
 
     def md(self, structures, **kwargs):
-        """:func:`turbomace.md` with the structures split across the devices; results in input order.
+        """:class:`~turbomace.md.MD` across CUDA devices, with results in input order.
+
+        One ``ase.Atoms`` returns one result; an iterable returns a list. HIP raises ``NotImplementedError``.
 
         A per-structure ``temperature`` sequence is split with them. ``callback`` runs in the devices'
         threads. With ``return_stats=True`` the statistics come back per device."""

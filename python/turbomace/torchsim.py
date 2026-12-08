@@ -6,8 +6,8 @@ and reused while atoms remain within the Verlet skin, also under a changing cell
 strain-aware bound of :func:`turbomace.neighbors.skin_bound`). A change of the PBC flags
 rebuilds the list. Edges beyond ``r_max`` contribute exactly zero, so reuse is exact.
 
-Positions and cell are evaluated in float64; the returned tensors are cast to the ``dtype`` of
-the model. On the Apple GPU (``device="mps"``, a Metal model) the state tensors are float32 and are
+The loaded model sets the engine precision. The adapter casts outputs to its requested ``dtype``.
+On the Apple GPU (``device="mps"``, a Metal model) the state tensors are float32 and are
 read in place by the engine; the neighbour list, the skin test and a configured D3/D4 dispersion correction run on
 the host in float64. Energies are in eV, forces in eV/Angstrom and stresses in eV/Angstrom^3.
 """
@@ -70,7 +70,7 @@ class TorchSimModel(ModelInterface):
         the model's device.
     dtype : torch.dtype, optional
         Floating dtype of the returned energy, forces and stress (default ``torch.float64``).
-        The calculation itself is always float64.
+        Use ``torch.float32`` on Metal. On CPU and CUDA, the loaded model sets the calculation precision.
     compute_forces : bool, optional
         Return forces (default ``True``). Can be changed later through the property of the same
         name.
@@ -103,7 +103,7 @@ class TorchSimModel(ModelInterface):
         potential models.
     per_atom_stresses : bool, optional
         Also return per-atom stresses as ``"stresses"`` (default ``False``; #477; torch-sim's name). CPU, CUDA and
-        Metal models without polar terms or dispersion: others raise here.
+        Metal support this for models without polar terms, latent Ewald terms or a dispersion correction.
     polar_open_cell : str, optional
         Polar models exported with ``pbc_handling`` ``"pbc"`` or ``"slab"``: the cell of the k-space sum of an open
         structure (no periodic flag), as for :func:`~turbomace.model.load`. ``"given"`` (default) uses the state's
@@ -134,12 +134,12 @@ class TorchSimModel(ModelInterface):
         finite non-negative number, if a load option conflicts with an already loaded model, if
         ``neighbor_backend`` is unknown (or ``"cuda"`` on another device), if both
         ``neighbor_backend`` and ``neighbor_list_fn`` are given, or if ``per_atom_stresses`` is asked of a polar
-        model or one with a dispersion correction, or if ``polar_open_cell`` is not ``"given"``, ``"box"`` or
+        model, a MACELES model or one with a dispersion correction, or if ``polar_open_cell`` is not ``"given"``, ``"box"`` or
         ``None``. On a call, with torch-sim's ``torchsim_nl`` passed as
         ``neighbor_list_fn``, for a structure periodic in some directions only whose cell is singular (ASE's slab cell
         ``[a, b, 0]``): that list gave wrong pairs for it (#490).
     NotImplementedError
-        If ``per_atom_stresses`` is asked of a HIP model.
+        If a HIP device or a HIP model is supplied.
     TypeError
         If ``model`` is not a TurboMACE model or a path (``SumModel``, ``Electrostatics`` and ``MultiGPU`` run in
         ``MD`` and ``Relaxation``, not in this adapter).

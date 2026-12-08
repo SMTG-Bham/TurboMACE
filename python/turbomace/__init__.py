@@ -13,7 +13,8 @@ Program
 TurboMACE
     A loaded model that evaluates energies, forces and stresses.
 MultiGPU
-    One model per CUDA device; batches of structures split across them (``compute``, ``relax``, ``md``).
+    Batch independent structures across CUDA or HIP devices with ``compute``.
+    CUDA also supports ``relax``, ``md`` and ``pimd``.
 load
     Load a ``.tmace`` file or :class:`Program` into a :class:`TurboMACE`.
 TurboMACEWarning

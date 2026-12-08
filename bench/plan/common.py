@@ -18,8 +18,8 @@ Packages (key -> environment script in ``scripts/cluster/envs/``):
            ``variant`` ``{"sx_json": "<name>"}`` picks ``cache/sxjson020/<name>.json`` (default: the model key)
   ref     mace-torch fp64 reference (not timed): writes the fidelity reference arrays
 
-Output: ``bench/baselines/plan-2026-11`` of the TurboMACE-data-store clone (``TM_DATA_STORE``, default ``../TurboMACE-data-store``) unless ``TM_BENCH_OUT`` names another directory (the competitor matrix
-uses ``bench/baselines/compete-2026-11``); ``TM_BENCH_DEVICE`` labels the device (default ``A100-80``).
+Set ``TM_BENCH_OUT`` to the directory for new result files and ``TM_BENCH_DEVICE`` to the device label
+(default ``A100-80``).
 Every record also has ``setup_s`` (building the calculator/model) and ``first_call_s`` (the first evaluation,
 including JIT compilation and table builds).
 
@@ -48,7 +48,6 @@ os.environ.setdefault("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", "1")
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]  # worktree root
-# results go to a TurboMACE-data-store clone beside the checkout (TM_DATA_STORE names another one)
 DATA_STORE = Path(os.environ.get("TM_DATA_STORE") or ROOT.parent / "TurboMACE-data-store")
 OUT_DIR = Path(os.environ.get("TM_BENCH_OUT") or DATA_STORE / "bench" / "baselines" / "plan-2026-11")
 DEVICE = os.environ.get("TM_BENCH_DEVICE", "A100-80")
@@ -505,7 +504,7 @@ def build_sx(case, profile):
     import numpy as np
 
     m = resolve(case["model"])
-    # each Symmetrix release extracts its own JSON (sxjson012/<model>.json for 0.1.2, made by bench/plan/sx_extract.sh, archived in TurboMACE-data-store under archive/bench-retired-2026-11/)
+    # Each Symmetrix release needs its own JSON export (sxjson012/<model>.json for 0.1.2).
     v = case.get("variant") or {}
     if case["package"].startswith("sx020"):
         sx = CACHE / "sxjson020" / f"{v.get('sx_json') or case['model']}.json"

@@ -2,8 +2,6 @@
 # Build the docs without compiling the C++ extension: autodoc mocks the native
 # module and the heavy optional dependencies (see conf.py).
 numpy>=2
-myst-nb>=1.2,<2
+myst-parser>=4,<6
 pydata-sphinx-theme>=0.16,<0.21
 sphinx>=8,<10
-sphinx-design>=0.6,<1
-sphinxcontrib-mermaid>=1,<2

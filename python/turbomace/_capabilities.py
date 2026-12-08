@@ -104,7 +104,7 @@ FEATURES = (
         cpu=_c("yes"), cuda=_c("yes", "single device"),
         hip=_c("no", "CPU and CUDA only", _src("python/turbomace/electrostatics.py", "Electrostatics supports CPU and CUDA")),
         metal=_c("no", "CPU and CUDA only", _src("python/turbomace/electrostatics.py", "Electrostatics supports CPU and CUDA")))),
-    dict(id="dispersion", group="model", label="D3(BJ) / D4 dispersion", cells=dict(
+    dict(id="dispersion", group="model", label="D2, D3 and D4 dispersion", cells=dict(
         cpu=_c("yes", "host, fp64"), cuda=_c("yes", "on the GPU"),
         hip=_c("partial", "host fp64 correction on host-array and CPU-tensor calls; resident tensors raise",
                _src("python/turbomace/_hip_torch.py", "HIP resident dispersion is not implemented")),
@@ -169,10 +169,10 @@ FEATURES = (
         cpu=_c("no", "no such engine option", ("probe", "no_checkpointing_option")),
         cuda=_c("yes"), hip=_c("yes", "opt-in"),
         metal=_c("no", "no such engine option", ("probe", "no_checkpointing_option")))),
-    dict(id="graph_replay", group="engine", label="CUDA-graph replay", cells=dict(
+    dict(id="graph_replay", group="engine", label="GPU graph replay", cells=dict(
         cpu=_c("n/a", "a CUDA feature"),
         cuda=_c("yes", "small systems, `TM_GRAPH`"),
-        hip=_c("no", "eager execution", _src("cpp/src/cuda/cuda_engine.cu", "TM_GRAPH=1 forces it on")),
+        hip=_c("partial", "eager by default; experimental opt-in with `TM_HIP_EXPERIMENTAL_GRAPH=1`"),
         metal=_c("no", "not implemented", _src("cpp/src/cuda/cuda_engine.cu", "TM_GRAPH=1 forces it on")))),
     # ---- frontends and workflows
     dict(id="ase", group="frontends", label="ASE calculator, `compute(atoms)`", cells=dict(
@@ -180,7 +180,7 @@ FEATURES = (
     dict(id="atom_virial", group="frontends",
          label="Per-atom virials: `compute(atom_virial=True)`, ASE `stresses`, torch-sim `per_atom_stresses` (#477)",
          cells=dict(
-             cpu=_c("partial", "polar models and dispersion corrections raise `ValueError`"),
+             cpu=_c("partial", "polar models, MACELES and dispersion corrections raise `ValueError`"),
              cuda=_c("partial", "as on the CPU"),
              hip=_c("no", "`NotImplementedError`; the ASE calculator does not list `stresses`",
                     _src(_M, "per-atom virials are not implemented on the HIP backend")),
@@ -188,7 +188,7 @@ FEATURES = (
     dict(id="md_relax", group="frontends", label="Batched MD and relaxation", cells=dict(
         cpu=_c("yes"), cuda=_c("yes", "state on the GPU"),
         hip=_c("no", "`NotImplementedError`; use the ASE calculator", _HIP_SIM),
-        metal=_c("yes", "float32 `mps` state from 1024 atoms per call (MD), 6144 (relaxation) and 192 (BFGS); float64 host state below that, for polar models and for the components without an `mps` path (`TM_METAL_STATE`)"))),
+        metal=_c("yes", "float32 `mps` state from 1024 atoms per call (MD), 6144 (relaxation) and 192 (BFGS); float64 host state below that, for polar models and MACELES and for the components without an `mps` path (`TM_METAL_STATE`)"))),
     dict(id="pimd", group="frontends", label="Path-integral MD", cells=dict(
         cpu=_c("yes"), cuda=_c("yes"),
         hip=_c("no", "`NotImplementedError`: not qualified on AMD (#269)",
@@ -218,7 +218,7 @@ FEATURES = (
              metal=_c("no", "`RuntimeError`", ("probe", "create_graph_rejected")))),
     dict(id="training", group="frontends",
          label="Training path `training.TrainableProgram` (any-order derivatives, weight gradients)", cells=dict(
-             cpu=_c("partial", "pure torch in float64 with the exact radial MLP, much slower than the engine; no "
+             cpu=_c("partial", "pure torch in float64 or float32 with the exact radial MLP, much slower than the engine; no "
                                "polar models or dispersion"),
              cuda=_c("partial", "the same pure-torch path on CUDA tensors (`.to(\"cuda\", dtype)`, fp64 or fp32)",
                      _src("python/turbomace/training.py", "the dtype of the weights")),
@@ -261,14 +261,14 @@ FEATURES = (
     dict(id="lammps_inputs", group="frontends",
          label="LAMMPS with per-atom virials, dispersion or per-atom input features", cells=dict(
              cpu=_c("partial", "per-atom virials (`compute stress/atom`) work; per-atom input features raise (fix a "
-                               "charge and spin at export); D3 through LAMMPS's own pair style; no D4, whose EEQ "
+                               "charge and spin at export); `fourier_d3` for fully periodic cells; no D4, whose EEQ "
                                "charges are a global solve (#429)",
                     _src("lammps/pair_turbomace.cpp", "needs per-atom input features, which LAMMPS does not provide")),
-             cuda=_c("partial", "as on the CPU; `pair_style turbomace/kk` raises for per-atom virials",
+             cuda=_c("partial", "as on the CPU; `pair_style turbomace/kk` rejects per-atom virials and FourierD3",
                      _src("lammps/pair_turbomace_kokkos.cpp", "does not compute per-atom virials")),
              hip=_c("n/a", "no HIP device in LAMMPS"),
              metal=_c("partial", "per-atom virials (`compute stress/atom`) work on one and several ranks (#513); "
-                                "per-atom input features raise (fix a charge and spin at export); no D4 (#429)",
+                                "per-atom input features raise (fix a charge and spin at export where applicable); `fourier_d3` for fully periodic cells; no D4",
                       _src("lammps/pair_turbomace.cpp", "needs per-atom input features, which LAMMPS does not provide")))),
     dict(id="lammps_timing", group="frontends", label="LAMMPS `compute turbomace/timing` (time per pair call by stage)",
          cells=dict(

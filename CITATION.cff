@@ -8,13 +8,13 @@ repository-code: "https://github.com/SMTG-Bham/TurboMACE"
 authors:
   - given-names: Oskar G.
     family-names: Soulas
-    email: ogs353@student.bham.ac.uk
+    email: ogs353@bham.ac.uk
     affiliation: University of Birmingham
   - given-names: Louie
     family-names: Slocombe
     email: l.slocombe@bham.ac.uk
     affiliation: University of Birmingham
-  - given-names: George
+  - given-names: George E. H.
     family-names: Smith
     affiliation: University of Birmingham
   - given-names: David O.
