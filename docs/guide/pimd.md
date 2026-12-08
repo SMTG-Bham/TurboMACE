@@ -47,7 +47,7 @@ Pass `checkpoint_dir="water-run"` and `checkpoint_interval=500` to save bead pos
 | Reduce finite-bead error in equilibrium sampling | Compare the Trotter baseline with [Suzuki–Chin path integrals](suzuki-chin.md), Eco springs (`path_integral="eco"` with `omega_max` in cm⁻¹), or fitted [PIGLET thermostats](piglet.md). Check the observable at the intended temperature. |
 | Compute a velocity spectrum | Call `rpmd(..., method="rpmd")` or `rpmd(..., method="trpmd")` on canonically prepared Trotter paths. PIMD sampling time alone has no real-time interpretation. |
 | Change isotope or estimate free energies | Use `masses` for a substitution, `isotope_free_energy` for mass integration, or [Crystal free energies](crystal-free-energy.md) for a localized solid. |
-| Reduce the cost of dispersion | Use `Contraction(full, beads=...)` to evaluate the difference between a full and a base potential on fewer beads for a fixed cell. Compare with all-bead results. |
+| Reduce the cost of dispersion | Import `Contraction` from `turbomace.pimd.forces`. Use `contraction=Contraction(full, beads=...)` to evaluate the difference between a full and a base potential on fewer beads for a fixed cell. Compare with all-bead results. |
 | Fit a classical model to centroid forces | Follow [Centroid force matching for water](pimd-coarse-graining.md). |
 | Bias a centroid or sample rare events | Use `umbrella` for windows or `rpmd_rate` for equilibrium and shooting stages. Use `instanton_rate` for semiclassical rates and `instanton_splitting` for ground-state tunnelling splittings. |
 

@@ -117,15 +117,16 @@ class TurboMACECalculator(Calculator):
         ASE results after a calculation. ``"energy"`` and ``"free_energy"`` are floats in eV,
         ``"forces"`` has shape ``(N, 3)`` in eV/Angstrom, ``"energies"`` (per-atom energies, shape
         ``(N,)``, eV) is stored only when requested, and ``"stress"`` (Voigt, shape ``(6,)``,
-        eV/Angstrom^3) is stored only when requested and the cell spans a positive volume (#552: also slabs,
+        eV/Angstrom^3) is cached with forces when the cell spans a positive volume (#552: also slabs,
         wires and molecules in a box; polar models only when periodic in all three directions). ``"stresses"`` (per-atom stresses, Voigt, shape ``(N, 6)``, eV/Angstrom^3) is stored only when
         requested when ``"stress"`` is (#477): ASE's convention (that of its
         Lennard-Jones calculator and of mace-torch's), each atom's virial share divided by the cell volume, so the
-        atoms sum to ``"stress"`` (``atoms.get_stresses().sum(0) == atoms.get_stress()``). Polar models, models with
+        atoms sum to ``"stress"`` (``atoms.get_stresses().sum(0) == atoms.get_stress()``). Polar models, MACELES models, models with
         a dispersion correction and HIP models do not list it. Polar models also store ``"charges"``
         (atomic charges, shape ``(N,)``, e) and ``"dipole"`` (the total dipole ``sum_i (q_i r_i + p_i)``, shape
         ``(3,)``, e Angstrom) on every evaluation, so ``atoms.get_charges()`` and ``atoms.get_dipole_moment()``
-        work; other models do not list these properties.
+        work. MACELES returns its latent charges as ``"charges"``. MACEField returns a field-derived dipole.
+        Polar and MACEField models also accept requests for ``"becs"`` and ``"polarizability"``.
 
     Raises
     ------
@@ -349,7 +350,7 @@ class FieldContributionCalculator(Calculator):
     Subtract the zero-field prediction at the same geometry (and, for polar models, charge and spin) from the
     prediction at the field: ``atoms.info["external_field"]`` (V/Angstrom), or ``electric_field`` when given. The
     difference can be added to another zero-field potential with ASE's ``SumCalculator``, for a field acting on a model
-    that has no field input of its own. Stress follows the polar calculator's fully periodic cell convention.
+    that has no field input of its own. Stress requires a cell of positive volume. Polar models also require full periodicity.
 
     Parameters
     ----------
@@ -365,8 +366,8 @@ class FieldContributionCalculator(Calculator):
     Notes
     -----
     ``results`` holds ``"energy"`` (= ``"free_energy"``), ``"forces"`` and, for a cell of positive volume, ``"stress"``
-    (Voigt, eV/Angstrom^3): all of them differences ``X(field) - X(0)``. A MACEField model's dipole, polarisation, Born
-    charges and susceptibility belong to the model itself: ``TurboMACECalculator`` returns them.
+    (Voigt, eV/Angstrom^3): all of them differences ``X(field) - X(0)``. Use ``TurboMACECalculator`` to request a MACEField
+    dipole, Born effective charges or polarizability.
     """
 
     implemented_properties = ["energy", "free_energy", "forces", "stress"]

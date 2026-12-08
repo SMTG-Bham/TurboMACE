@@ -7,12 +7,16 @@ Batched path-integral molecular dynamics (:doc:`../../guide/pimd`).
    :members:
    :show-inheritance:
 
+.. currentmodule:: turbomace.pimd
+
+.. py:data:: LOG_DTYPE
+
+   NumPy record layout for a standard fixed-cell PIMD log.
+
 Building blocks
 ---------------
 
-Not part of the top-level namespace (#101); import them from their submodules.
-
-.. currentmodule:: turbomace.pimd
+Import these helpers from their listed submodules.
 
 .. autofunction:: turbomace.pimd.analysis.mbar
 .. autofunction:: turbomace.pimd.analysis.wham
@@ -24,7 +28,8 @@ Not part of the top-level namespace (#101); import them from their submodules.
 .. autofunction:: turbomace.pimd.rpmd.langevin_kernel
 .. autofunction:: turbomace.pimd.rpmd.deconvolve
 
-The public :class:`turbomace.pimd.PlumedBias` and :class:`turbomace.pimd.Contraction` are documented above.
+.. autoclass:: turbomace.pimd.forces.Contraction
+   :members:
 
 Other implementation helpers live in the corresponding
 `PIMD source modules <https://github.com/SMTG-Bham/TurboMACE/tree/main/python/turbomace/pimd>`_.

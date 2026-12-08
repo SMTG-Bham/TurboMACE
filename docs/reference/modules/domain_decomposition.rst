@@ -10,6 +10,12 @@ One periodic structure over many GPUs (:doc:`../../guide/large-systems`). Most r
 
 .. autofunction:: turbomace.domain_decomposition.run_md
 
+.. currentmodule:: turbomace.domain_decomposition
+
+.. py:data:: DIRECTIONS
+
+   The 26 integer offsets to neighbouring domains in the three-dimensional grid.
+
 Structure files
 ---------------
 

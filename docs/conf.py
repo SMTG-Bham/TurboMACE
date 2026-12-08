@@ -108,6 +108,15 @@ html_context = {
 }
 
 
+def _constructor_signature(app, what, name, obj, options, signature, return_annotation):
+    """Use the package constructor when autodoc picks a mocked base class's generic signature."""
+    if what == "class" and signature == "(*args, **kwargs)" and "__init__" in vars(obj):
+        from sphinx.util.inspect import signature as inspect_signature, stringify_signature
+
+        init = inspect_signature(obj.__init__, bound_method=True)
+        return stringify_signature(init, show_annotation=False), return_annotation
+
+
 def _public_api_source_targets(app, doctree):
     """Keep viewcode backlinks valid for objects re-exported by turbomace.
 
@@ -157,5 +166,6 @@ def _repository_links(app, docname, source):
 
 
 def setup(app):
+    app.connect("autodoc-process-signature", _constructor_signature)
     app.connect("source-read", _repository_links)
     app.connect("doctree-read", _public_api_source_targets)
