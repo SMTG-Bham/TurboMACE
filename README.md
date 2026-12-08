@@ -1,8 +1,8 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/_static/logo/turbomace-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="docs/_static/logo/turbomace.svg">
-    <img src="docs/_static/logo/turbomace.svg" alt="TurboMACE logo" width="640">
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/SMTG-Bham/TurboMACE/main/docs/_static/logo/turbomace-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/SMTG-Bham/TurboMACE/main/docs/_static/logo/turbomace.svg">
+    <img src="https://raw.githubusercontent.com/SMTG-Bham/TurboMACE/main/docs/_static/logo/turbomace.svg" alt="TurboMACE logo" width="640">
   </picture>
 </p>
 
