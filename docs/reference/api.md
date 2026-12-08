@@ -4,7 +4,7 @@ Each public module has its own page. Names starting with `_` are internal and no
 
 | Module | Contents |
 | --- | --- |
-| {doc}`modules/turbomace` | `load`, `TurboMACE`, `Graph`, `Program`, `MultiGPU`, `Dispersion`, `SumModel`, `Electrostatics`, `TurboMACEWarning` |
+| {doc}`modules/turbomace` | `load`, `TurboMACE`, `Graph`, `Program`, `MultiGPU`, `Dispersion`, `FourierD3`, `SumModel`, `Committee`, `Electrostatics`, `set_cuda_allocator`, `TurboMACEWarning` |
 | {doc}`modules/model` | Model loading helpers and spline budgets |
 | {doc}`modules/ase` | ASE calculator |
 | {doc}`modules/torchsim` | torch-sim model |
@@ -19,6 +19,13 @@ Each public module has its own page. Names starting with `_` are internal and no
 | {doc}`modules/phonons` | Periodic phonons, bands and DOS, with ASE analysis |
 | {doc}`modules/constraints` | Constraints and restraints |
 | {doc}`modules/dispersion` | D3/D4 dispersion |
+| {doc}`modules/fourier_d3` | Reciprocal-space D3(BJ) for periodic cells |
+| {doc}`modules/committee` | Committees of models: mean and variance |
+| {doc}`modules/alchemical` | Training-free alchemical mixing |
+| {doc}`modules/response` | Field response of polar and MACEField models |
+| {doc}`modules/sscha` | Stochastic self-consistent harmonic approximation |
+| {doc}`modules/ipi` | i-PI socket client (`turbomace-ipi`) |
+| {doc}`modules/reference` | Pure-torch reference executor |
 | {doc}`modules/polar` | Inputs of polar (long-range electrostatic) models |
 | {doc}`modules/multi_gpu` | Batches over several GPUs |
 | {doc}`modules/domain_decomposition` | One structure over many GPUs |
@@ -44,6 +51,13 @@ modules/vibrations
 modules/phonons
 modules/constraints
 modules/dispersion
+modules/fourier_d3
+modules/committee
+modules/alchemical
+modules/response
+modules/sscha
+modules/ipi
+modules/reference
 modules/polar
 modules/multi_gpu
 modules/domain_decomposition

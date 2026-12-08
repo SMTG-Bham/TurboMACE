@@ -1,7 +1,7 @@
 # Optional HIP runtime preparation contracts
 
-Draft PR279 contains Linux preparation helpers and an experimental generated
-node-add forward kernel for #208/#220. The engine uses its existing generic kernels
+PR #279 (merged 20 November 2026, closing #208 and #220) added Linux preparation helpers and an
+experimental generated node-add forward kernel. The engine uses its existing generic kernels
 by default. Graph replay
 (#209), generated-model integration and Radeon/wave32 execution remain unqualified.
 

@@ -2,6 +2,14 @@
 
 Unreleased updates:
 
+- `device="metal"` on a Mac with no visible Metal device (a GPU-less VM or runner) now raises
+  `no Metal device is visible on this machine; use device='cpu'` instead of
+  `RuntimeError: Metal backend: device index out of range` (#482). CPU runs are unchanged, and nothing picks Metal
+  automatically there; `turbomace doctor` reports the missing device and skips its Metal smoke test.
+- macOS wheels and `pip install .` outside Conda are multi-threaded again (#482). Homebrew's libomp is keg-only and
+  CMake looked for OpenMP only under `CONDA_PREFIX`, so those builds were single-threaded ("OpenMP not found";
+  `turbomace doctor` warned "built without OpenMP"). Outside Conda, with no `OpenMP_ROOT` set, CMake now asks
+  `brew --prefix libomp`; delocate bundles the library into the wheel. Conda builds are unchanged.
 - MD with a dispersion correction no longer copies the periodic flags, nor a fixed cell, from the GPU at every force
   call (#479). `_DispersionState.prepare` read both with `.cpu()`, two host syncs per MD step on CUDA, on top of the
   dispersion context's own movement check: 3.2 extra `cudaStreamSynchronize` per step with D3 (torch.profiler, NaCl

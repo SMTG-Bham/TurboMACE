@@ -4,9 +4,9 @@ orphan: true
 
 # HIP runtime preparation: local completion and GPU handoff
 
-Draft PR279 implements experimental #208/#220/#209 paths on merged main `87c2308`.
-All three issues remain open: local implementation, compiler and failure tests are
-complete for the current scope, but actual GPU accuracy, lifetime and performance
+PR #279 (merged 20 November 2026) implemented experimental #208/#220/#209 paths on main `87c2308`.
+#208 and #220 were closed with it. #209 (graph capture and replay) remains open: local implementation,
+compiler and failure tests are complete for the current scope, but GPU accuracy, lifetime and performance
 qualification is still required. Defaults remain generic and eager.
 
 ## Implemented scope

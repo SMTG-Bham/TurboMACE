@@ -55,7 +55,8 @@ python examples/pimd/eco_water.py --assess build/water_sc.json --energy-toleranc
 ```
 
 The tolerance is in meV per molecule. An energy passes when its absolute difference from the
-high-bead reference plus two combined standard errors fits within that tolerance. The report
+high-bead reference plus two combined standard errors fits within that tolerance (add `--walker-sem` to take the
+standard errors from the scatter of the walker means, as {doc}`pimd` recommends). The report
 names the shortest measured run for which both energies pass, provided a second independent
 reference count also passes. Unknown uncertainty precludes a pass. A resumed trajectory has
 unknown elapsed time. Trotter and its TI reweighting share one simulation timing, which excludes
