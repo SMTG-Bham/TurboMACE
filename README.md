@@ -63,20 +63,6 @@ print(relaxed[0].energy, runs[0].log["temperature"][-1])
 | Capability matrix | [Which feature works on which backend](docs/reference/capabilities.md) (precisions, radial modes, polar, dispersion, MD/relaxation/PIMD, LAMMPS, torch-sim, MultiGPU, domain decomposition), checked by a test |
 | Models | mace-torch `MACE`, `ScaleShiftMACE`, `PolarMACE`, `MACELES` and `MACEField`, including MACE-MP-0, MACE-OMAT-0, MACE-MPA-0, MACE-MH-1, MACE-OMOL-0, MACE-OFF23 and MACE-POLAR-1 |
 
-## Status
-
-TurboMACE is tested against mace-torch as the reference: in float64 it agrees to about 1e-10 eV/atom and
-3e-7 eV/Å (exact radial mode: rounding level), in float32 to about 1e-7 eV/atom and 3e-6 eV/Å. Trained
-foundation models (MACE-MP-0, MACE-OMAT-0, MACE-MPA-0, MACE-MH-1, MACE-OMOL-0, MACE-OFF23) and synthetic models
-of every supported architecture are covered on CPU and CUDA, and on Metal in fp32. Polar models with long-range
-electrostatics (MACE-POLAR-1-S and synthetic `PolarMACE` models) agree with mace-torch at rounding level in
-float64 with the exact radial MLP, on the CPU and CUDA, and on Metal in fp32 as closely as the CPU fp32 engine. See
-[accuracy and validation](docs/accuracy.md) for the details and known limits.
-
-The AMD HIP backend is experimental: it is qualified on one GPU type (MI210) with synthetic models, runs
-inference only (no MD or relaxation), and is not built by default. Its status is in the
-[FAQ](docs/faq.md) and the [HIP development guide](build_tools/README.md#amd-hip-development).
-
 ## Performance
 
 Single-structure energy, forces and stress on one A100-SXM4-80GB, MACE-OMAT-0 medium on SrTiO3, every code in a
