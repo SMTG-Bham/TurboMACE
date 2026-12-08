@@ -11,7 +11,7 @@ python examples/pimd/tepigs_water.py --model water.tmace --seed 17 --labels trai
 python examples/pimd/tepigs_water.py --model water.tmace --seed 81 --labels valid.xyz
 ```
 
-For an existing run, use `export_centroid_forces(path, results, model, discard=...)` from `turbomace.pimd.coarse_graining`. Set `trajectory_interval` when sampling and give `discard` in fs. The extended XYZ file stores the residual in `REF_forces` in eV/Å. Use unconstrained bead coordinates and full forces for this export. A centroid bias changes the distribution of sampled geometries.
+For an existing run, use `export_centroid_forces(path, results, model, discard=...)` from `turbomace.pimd.coarse_graining`. See {py:func}`turbomace.pimd.coarse_graining.export_centroid_forces` for the accepted results and output fields. Set `trajectory_interval` when sampling and give `discard` in fs. The extended XYZ file stores the residual in `REF_forces` in eV/Å. Use unconstrained bead coordinates and full forces for this export. A centroid bias changes the distribution of sampled geometries.
 
 ## Fit and compare the spectrum
 

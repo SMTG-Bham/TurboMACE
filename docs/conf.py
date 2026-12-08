@@ -5,9 +5,13 @@ from pathlib import Path
 import re
 import sys
 
+from sphinx.ext.viewcode import viewcode_anchor
+from sphinx.transforms.post_transforms import SphinxPostTransform
+
 # The package lives under python/; the documentation build does not need the
 # compiled extension because autodoc mocks it below.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "python"))
+sys.path.insert(0, str(Path(__file__).resolve().parent / "_ext"))
 
 project = "TurboMACE"
 author = "TurboMACE contributors"
@@ -23,6 +27,7 @@ except PackageNotFoundError:  # not installed (Read the Docs): read pyproject.to
 version = release
 
 extensions = [
+    "api_coverage",
     "myst_parser",
     "sphinx.ext.autodoc",
     "sphinx.ext.autosummary",
@@ -117,35 +122,22 @@ def _constructor_signature(app, what, name, obj, options, signature, return_anno
         return stringify_signature(init, show_annotation=False), return_annotation
 
 
-def _public_api_source_targets(app, doctree):
-    """Keep viewcode backlinks valid for objects re-exported by turbomace.
+class SourceBacklinks(SphinxPostTransform):
+    """Give each API signature the backlink used by its highlighted source page."""
 
-    The API uses the convenient top-level names, while a source module can also
-    document helpers under its defining name. Sphinx viewcode uses one module
-    prefix for all backlinks in that source page. Expose both anchor spellings
-    on the same API signature, without duplicating the object documentation.
-    """
-    from sphinx import addnodes
+    # Run after all modules have been read, before Sphinx turns the source anchors into links.
+    default_priority = 99
 
-    for signature in doctree.findall(addnodes.desc_signature):
-        module = signature.get("module", "")
-        fullname = signature.get("fullname", "")
-        target = None
-        if module == "turbomace":
-            # Only API pages need the package, which autodoc has already imported.
-            import turbomace
-
-            obj = getattr(turbomace, fullname.partition(".")[0], None)
-            defining_module = getattr(obj, "__module__", None)
-            if defining_module and defining_module != module:
-                target = f"{defining_module}.{fullname}"
-        elif module.startswith("turbomace.pimd."):
-            # A source module can include public re-exports and helpers documented
-            # under their submodule. Viewcode can use the public prefix for both.
-            target = f"turbomace.pimd.{fullname}"
-        if target and target not in signature["ids"] and target not in doctree.ids:
-            signature["ids"].append(target)
-            doctree.ids[target] = signature
+    def run(self, **kwargs):
+        for link in self.document.findall(viewcode_anchor):
+            module = link["reftarget"].removeprefix("_modules/").replace("/", ".")
+            # Viewcode chooses a single import path for all objects in a source file,
+            # even when some of them are documented through public re-exports.
+            _, _, _, prefix = self.env._viewcode_modules[module]
+            target = f"{prefix}.{link['refid']}"
+            if target not in self.document.ids:
+                link.parent["ids"].append(target)
+                self.document.ids[target] = link.parent
 
 
 def _repository_links(app, docname, source):
@@ -168,4 +160,4 @@ def _repository_links(app, docname, source):
 def setup(app):
     app.connect("autodoc-process-signature", _constructor_signature)
     app.connect("source-read", _repository_links)
-    app.connect("doctree-read", _public_api_source_targets)
+    app.add_post_transform(SourceBacklinks)

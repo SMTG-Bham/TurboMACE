@@ -7,7 +7,7 @@ from .forces import BeadForces, _twin
 
 
 class SuzukiChinForces:
-    """Even beads have potential 2V/3. Odd beads have 4V/3 + sum_i |F_i|²/(9 m_i omega_P²).
+    """Even beads have potential 2V/3. Odd beads have ``4V/3 + sum_i |F_i|²/(9 m_i omega_P²)``.
 
     The spring and thermostat steps are the ordinary free-ring steps. A symmetric finite difference
     along F/m gives the derivative of the odd-bead correction without model Hessians. Each odd

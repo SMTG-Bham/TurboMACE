@@ -4,6 +4,8 @@ turbomace.domain_decomposition
 One periodic structure over many GPUs (:doc:`../../guide/large-systems`). Most runs only need
 ``MD(..., domains=...).run(...)`` or ``Relaxation(..., domains=...).run(...)`` and :func:`init_from_slurm`.
 
+See :doc:`domain-internals` for lower-level operations.
+
 .. automodule:: turbomace.domain_decomposition
    :members:
    :show-inheritance:

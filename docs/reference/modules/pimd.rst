@@ -31,8 +31,7 @@ Import these helpers from their listed submodules.
 .. autoclass:: turbomace.pimd.forces.Contraction
    :members:
 
-Other implementation helpers live in the corresponding
-`PIMD source modules <https://github.com/SMTG-Bham/TurboMACE/tree/main/python/turbomace/pimd>`_.
+For more building blocks see :doc:`pimd-sampling`, :doc:`pimd-analysis` and :doc:`pimd-restarts`.
 
 turbomace.units
 ---------------
