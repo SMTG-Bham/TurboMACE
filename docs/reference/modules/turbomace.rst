@@ -9,27 +9,21 @@ modules are on the module pages.
 their canonical documentation is on :doc:`vibrations` and :doc:`phonons`.
 For units, geometry conventions and supported backends, start with :doc:`../../guide/compute`.
 
+.. contents:: On this page
+   :local:
+   :depth: 1
+
 .. currentmodule:: turbomace
+
+Load and evaluate a model
+-------------------------
 
 .. autofunction:: load
 
 .. autoclass:: TurboMACE
-   :members:
 
-.. autoclass:: Graph
-   :members:
-
-.. autoclass:: Program
-   :members:
-
-.. autoclass:: MultiGPU
-   :members:
-
-.. autoclass:: Dispersion
-   :members:
-
-.. autoclass:: FourierD3
-   :members:
+Combine models and corrections
+------------------------------
 
 .. autoclass:: SumModel
    :members: compute
@@ -37,11 +31,26 @@ For units, geometry conventions and supported backends, start with :doc:`../../g
 .. autoclass:: Committee
    :members: compute
 
+.. autoclass:: Dispersion
+
+.. autoclass:: FourierD3
+
 .. autoclass:: Electrostatics
-   :members: compute
+
+GPU execution
+-------------
+
+.. autoclass:: MultiGPU
 
 .. autofunction:: set_cuda_allocator
 
-.. autoexception:: TurboMACEWarning
+Graphs, programs and warnings
+-----------------------------
+
+.. autoclass:: Graph
+
+.. autoclass:: Program
 
 .. autofunction:: next_graph_version
+
+.. autoexception:: TurboMACEWarning

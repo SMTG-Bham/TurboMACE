@@ -6,13 +6,36 @@ One periodic structure over many GPUs (:doc:`../../guide/large-systems`). Most r
 
 See :doc:`domain-internals` for lower-level operations.
 
+.. contents:: On this page
+   :local:
+   :depth: 1
+
 .. automodule:: turbomace.domain_decomposition
-   :members:
-   :show-inheritance:
+   :no-members:
 
-.. autofunction:: turbomace.domain_decomposition.run_md
+Start and resume distributed dynamics
+-------------------------------------
 
-.. currentmodule:: turbomace.domain_decomposition
+.. autofunction:: init_from_slurm
+
+.. autofunction:: run_md
+
+.. autofunction:: checkpoint
+
+.. autofunction:: restart
+
+Domain grids and communication
+------------------------------
+
+.. autofunction:: choose_grid
+
+.. autoclass:: Grid
+
+.. autoclass:: Comm
+
+.. autoclass:: DomainSystem
+
+.. autoclass:: DistributedAtoms
 
 .. py:data:: DIRECTIONS
 
