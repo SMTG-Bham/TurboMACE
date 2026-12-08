@@ -10,9 +10,9 @@ readme = "README.md"
 license = "MIT AND LGPL-3.0-or-later AND Apache-2.0"
 license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md", "cpp/dispersion/LICENSE", "cpp/dispersion/THIRD_PARTY_NOTICES.md"]
 authors = [
-    { name = "Oskar Soulas" },
+    { name = "Oskar G. Soulas", email = "ogs353@bham.ac.uk" },
     { name = "Louie Slocombe", email = "l.slocombe@bham.ac.uk" },
-    { name = "George Smith" },
+    { name = "George E. H. Smith" },
     { name = "David O. Scanlon" },
 ]
 keywords = ["MACE", "interatomic potentials", "machine learning", "molecular dynamics", "CUDA", "Metal", "ASE", "LAMMPS"]
