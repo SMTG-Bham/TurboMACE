@@ -1,11 +1,8 @@
 """Batches of independent structures on several GPUs (#37).
 
-:class:`MultiGPU` holds one loaded model per CUDA or HIP device and splits a list of structures across them: the
-largest structures first, each to the device with the least work so far (atoms as the measure of work). Every
-device runs its share in its own thread (the engine releases the GIL while it computes), with the same
-single-device code paths as :meth:`TurboMACE.compute`, :class:`turbomace.relax.Relaxation` and :class:`turbomace.md.MD`.
-HIP models support inference only.
-Results come back in input order.
+:class:`MultiGPU` assigns independent structures to CUDA or HIP devices by atom count.
+Each device evaluates its share in one thread and the caller receives results in
+input order. CUDA also supports batched relaxation, MD and path-integral MD.
 
 A structure gets the same result on any device as on one GPU up to batching, which the single-device paths
 already vary with ``max_atoms``: energies, forces and stresses agree to rounding (a smaller batch can take
@@ -49,7 +46,7 @@ class MultiGPU:
     ----------
     models : sequence of TurboMACE
         Loaded models, one per device (``cuda:<k>`` or ``hip:<k>``), all of the same
-        backend, potential and precision. HIP supports inference only.
+        backend, potential and precision. On HIP use :meth:`compute` for batched inference.
     """
 
     def __init__(self, models: Sequence):

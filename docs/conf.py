@@ -2,6 +2,7 @@
 
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
+import re
 import sys
 
 # The package lives under python/; the documentation build does not need the
@@ -22,19 +23,16 @@ except PackageNotFoundError:  # not installed (Read the Docs): read pyproject.to
 version = release
 
 extensions = [
-    "myst_nb",
+    "myst_parser",
     "sphinx.ext.autodoc",
     "sphinx.ext.autosummary",
     "sphinx.ext.napoleon",
     "sphinx.ext.viewcode",
-    "sphinx_design",
-    "sphinxcontrib.mermaid",
 ]
 
 source_suffix = {
     ".rst": "restructuredtext",
-    ".md": "myst-nb",
-    ".ipynb": "myst-nb",
+    ".md": "markdown",
 }
 exclude_patterns = ["_build", "Thumbs.db", ".DS_Store", "_generated"]  # _generated: included pages
 
@@ -46,7 +44,6 @@ myst_enable_extensions = [
     "substitution",
     "tasklist",
 ]
-nb_execution_mode = "off"
 
 autosummary_generate = True
 autodoc_default_options = {
@@ -77,6 +74,11 @@ html_static_path = ["_static"]
 html_css_files = ["custom.css"]
 html_title = f"TurboMACE {release}"
 html_theme_options = {
+    "logo": {
+        "image_light": "_static/logo/turbomace.svg",
+        "image_dark": "_static/logo/turbomace-dark.svg",
+        "alt_text": "TurboMACE home",
+    },
     "navbar_start": ["navbar-logo"],
     "navbar_center": ["navbar-nav"],
     "navbar_end": ["theme-switcher", "navbar-icon-links"],
@@ -102,8 +104,6 @@ html_context = {
     "github_version": "main",
     "doc_path": "docs",
 }
-
-mermaid_version = "11.4.1"
 
 
 def _public_api_source_targets(app, doctree):
@@ -133,5 +133,23 @@ def _public_api_source_targets(app, doctree):
                 doctree.ids[target] = signature
 
 
+def _repository_links(app, docname, source):
+    """Render report links inline and use the index pages' lists for navigation."""
+    # The same relative links open the checked-in benchmark tables on GitHub.
+    source[0] = re.sub(
+        r"^\[[^\]]+\]\(((?:\.\./)?_generated/[\w-]+\.md)\)$",
+        r"```{include} \1\n:relative-images:\n```",
+        source[0],
+        flags=re.M,
+    )
+    if docname.rsplit("/", 1)[-1] != "index" and docname != "reference/api":
+        return
+    entries = re.findall(r"^- \[([^\]]+)\]\(([^()#:]+)\.(?:md|rst)\)$", source[0], re.M)
+    if entries:
+        targets = "\n".join(f"{title} <{path}>" for title, path in entries)
+        source[0] += f"\n```{{toctree}}\n:hidden:\n:maxdepth: 1\n\n{targets}\n```\n"
+
+
 def setup(app):
+    app.connect("source-read", _repository_links)
     app.connect("doctree-read", _public_api_source_targets)

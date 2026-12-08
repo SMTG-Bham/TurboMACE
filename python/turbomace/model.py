@@ -357,7 +357,7 @@ class TurboMACE:
     is_cuda : bool
         Whether the model runs on a CUDA device.
     is_hip : bool
-        Whether the model runs on an AMD HIP device through host-array staging.
+        Whether the model uses the AMD HIP backend.
     radial : str
         Radial mode, ``"spline"`` or ``"exact"``.
     spline_tol : float
@@ -2437,8 +2437,9 @@ def load(path_or_program, device: str = "cpu", radial: str = "spline",
     device : str, optional
         ``"cpu"`` (default), ``"cuda"``, ``"cuda:<index>"`` or ``"metal"`` (Apple GPU; needs
         ``precision="fp32"``; NumPy arrays and CPU tensors are used directly through unified memory).
-        ``"hip"`` / ``"hip:<index>"`` selects experimental AMD inference with host-array
-        inputs and outputs. Resident GPU tensors are not supported.
+        ``"hip"`` / ``"hip:<index>"`` selects experimental AMD inference. Host arrays
+        are supported directly. With ROCm PyTorch and a resident-capable HIP extension,
+        :meth:`TurboMACE.compute_torch` also accepts tensors on the selected GPU.
     radial : str, optional
         ``"spline"`` (default) or ``"exact"``.
     spline_tol : float, optional

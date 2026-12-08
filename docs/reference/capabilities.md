@@ -1,20 +1,6 @@
 # Capability matrix
 
-What works on which backend. Rows are features, columns are backends. The table is the single place where the
-boundaries are written down; the guide pages explain each feature, and {doc}`configuration` lists the options.
-The source of the table is `python/turbomace/_capabilities.py`, and `tests/interfaces/test_capabilities.py` keeps it
-honest (see "How the table is checked").
-
-| Cell | Meaning |
-| --- | --- |
-| **yes** | Supported. |
-| **partial** | Supported with the limit named in the cell. |
-| **no** | Rejected: the request raises, or the option does not exist on that backend. |
-| **gap** | Not supported, and nothing rejects the request. A defect or an unchecked path, tracked in the issue named in the cell. |
-| **n/a** | The question does not arise on that backend. |
-
-The HIP backend is experimental (qualified on one GPU type, the MI210, with synthetic models; see {doc}`../accuracy`).
-Hardware evidence for CUDA and HIP is recorded in the qualification reports, not here.
+Find the feature in the left column and read across to your backend. **Yes** means supported, **partial** lists the supported subset, and **no** marks an unavailable feature. **N/a** means the feature does not apply. HIP qualification covers specific MI210 workloads. See [Run on AMD GPUs with HIP](../guide/hip.md) and [Accuracy and validation](../accuracy.md).
 
 <!-- capability-matrix:begin -->
 ## Model options
@@ -78,70 +64,4 @@ Hardware evidence for CUDA and HIP is recorded in the qualification reports, not
 | `MultiGPU` (batches over devices) | **no**: `MultiGPU` raises `ValueError` at construction | **yes** | **partial**: inference only: its MD and relaxation raise | **no**: `MultiGPU` raises `ValueError` at construction |
 <!-- capability-matrix:end -->
 
-## Intentional boundaries
-
-These are limits of the hardware or of the design, not work waiting to be done.
-
-- **Metal is fp32 only.** Apple GPUs have no fp64 arithmetic. `load(..., device="metal", precision="fp64")` raises
-  `ValueError`. Positions, cells and the host-side long-range and dispersion sums stay in float64; the network values
-  and the engine's outputs on the GPU are float32.
-- **Domain decomposition and `MultiGPU` are CUDA features** (`MultiGPU` also runs HIP inference). One structure over
-  several devices needs the halo exchange between ranks, which exists for CUDA only. `MultiGPU` raises `ValueError` at construction
-  for CPU and Metal models.
-- **Metal has no tiling, checkpointing, counts-only graphs or graph replay.** Tiling and checkpointing exist for the
-  memory of very large systems on CUDA and HIP; counts-only graphs exist so that a fully tiled CUDA plan can
-  regenerate every tile's edges. Metal's engine is not tiled, so `prepare_graph_counts` and `set_cell_list` raise
-  `NotImplementedError`; the GPU cell-list search (`prepare_graph_search`) builds a stored graph without host edge
-  arrays instead.
-- **Metal's polar and dispersion corrections run on the host in float64**, so each polar op waits for the GPU
-  ({doc}`../guide/polar`, {doc}`../guide/dispersion`).
-- **LAMMPS on several ranks with Metal exchanges through host memory** (Apple GPUs have no GPU-aware MPI): each
-  exchange waits for the GPU, and the ranks of one Mac share its GPU ({doc}`../guide/lammps`).
-- **The engines provide first derivatives only.** `torch_op.energy` has a hand-written first-order VJP;
-  `create_graph=True` and Hessians are served by the slow training path for float64 `radial="exact"` models on the
-  CPU or CUDA (on the model's device, #516) and raise `RuntimeError` otherwise ({doc}`../guide/compute`). The VJP is with respect to the
-  positions only: shifts, cells, total charges and external fields that require gradients raise `ValueError`, and the
-  exported weights are fixed. Second derivatives and weight gradients (training) come from
-  `turbomace.training.TrainableProgram` ({doc}`../guide/training`), which evaluates the program in plain torch on
-  the CPU or on CUDA tensors, much more slowly than the engines.
-- **The exporter supports a fixed set of models**: MACE, ScaleShiftMACE, MACELES (monopole latent charges; CPU,
-  CUDA and Metal engines, {doc}`../guide/maceles`), PolarMACE and MACEField ({doc}`../guide/macefield`), spherical harmonics up to
-  l = 6 (the generated native kernels), polar multipoles and field features up to l = 1, and analytic GTO radial
-  integrals. Anything else raises at export ({doc}`../guide/export`).
-- **HIP runs inference from the host or from ROCm tensors.** It has no MD or relaxation drivers, torch-sim model,
-  LAMMPS device, domain decomposition or device neighbour list, and the path-integral driver rejects a HIP model
-  until it is qualified on AMD (#269).
-
-## Known gaps
-
-Rows marked **gap** are not boundaries. Nothing rejects the request, so it is easy to run it and get a wrong or
-unqualified result.
-
-None at present. The last one, PIMD with a HIP model, now raises `NotImplementedError` (#355).
-
-## Simulation state on Metal
-
-Metal MD and relaxation keep their state (positions, velocities, forces, cells, thermostat, barostat and optimiser
-state) as float32 `mps` tensors that the engine reads in place, with the GPU cell-list search building the graph,
-once an engine call has at least 1024 atoms (MD), 6144 (relaxation) or 192 (the dense-Hessian BFGS and
-CellAwareBFGS). Below that, and for polar models, constraints, replica exchange, HMA and the components without an
-`mps` path, the state stays in float64 on the host and only the model evaluation runs on the GPU.
-`TM_METAL_STATE=auto` (default), `mps` (any size; raises for runs it does not cover) or `cpu` selects it. Logged and
-final energies are summed in float64 either way. PIMD keeps its state on the host. On CUDA the state lives on the GPU.
-
-## How the table is checked
-
-`tests/interfaces/test_capabilities.py` runs in a few seconds and checks four things.
-
-- **The page equals the table.** The tables between the markers above are exactly what
-  `python -m turbomace._capabilities` prints; after changing `_capabilities.py`, paste its output there.
-- **Every "no" and "gap" cell names evidence.** CPU and Metal cells (Metal only on a Mac) are probes that call
-  the API on a tiny model and check that it raises, or that the engine has no such option. CUDA and HIP cells are
-  source checks: the message or marker of the guard must still be in the code. A "gap" probe or source check
-  fails when the gap is closed, so the cell has to be updated.
-- **Probe names resolve**, and CUDA and HIP cells never rely on a probe that needs the device.
-- **The page is linked** from the reference index and the README.
-
-The test does not run CUDA or HIP code, and a **yes** cell is not tested beyond the few that fit in seconds (fp32
-and the exact radial MLP on CPU and Metal). The parity and qualification tests under `tests/` and the reports in
-{doc}`../accuracy` are the evidence for the numerical claims.
+The [capability tests](https://github.com/SMTG-Bham/TurboMACE/blob/main/tests/interfaces/test_capabilities.py) check this table against the feature registry and its recorded support checks.

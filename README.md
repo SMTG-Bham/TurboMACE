@@ -9,75 +9,37 @@
 <p align="center">
   <a href="https://github.com/SMTG-Bham/TurboMACE/actions/workflows/ci.yml"><img src="https://github.com/SMTG-Bham/TurboMACE/actions/workflows/ci.yml/badge.svg?branch=main" alt="Tests"></a>
   <a href="https://codecov.io/gh/SMTG-Bham/TurboMACE"><img src="https://codecov.io/gh/SMTG-Bham/TurboMACE/branch/main/graph/badge.svg" alt="Coverage"></a>
-  <a href="https://pypi.org/project/turbomace/"><img src="https://img.shields.io/pypi/v/turbomace?cacheSeconds=300&amp;logo=pypi&amp;logoColor=white" alt="PyPI version"></a>
   <a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&amp;logoColor=white" alt="Python 3.10 or newer"></a>
-  <a href="https://turbomace.readthedocs.io/"><img src="https://img.shields.io/badge/Docs-Read%20the%20Docs-8CA1AF?logo=readthedocs&amp;logoColor=white" alt="Documentation"></a>
+  <a href="https://github.com/SMTG-Bham/TurboMACE/blob/main/docs/index.md"><img src="https://img.shields.io/badge/Docs-User%20guide-8CA1AF?logo=readthedocs&amp;logoColor=white" alt="Documentation"></a>
 </p>
 
 # TurboMACE
 
-Fast, standalone inference for [MACE](https://github.com/ACEsuit/mace) interatomic potentials. A C++ engine
-evaluates energies, forces and stresses of MACE models on CPUs, NVIDIA GPUs (CUDA) and Apple GPUs (Metal),
-without mace-torch at run time. You use it from Python, ASE, torch-sim, PyTorch or LAMMPS, and it comes with
-batched relaxation and molecular dynamics that run many structures at once on one or many
-GPUs.
+TurboMACE evaluates the energy, forces and stress of trained [MACE](https://github.com/ACEsuit/mace) interatomic potentials. Its C++ engine runs on CPUs, NVIDIA GPUs, Apple GPUs and experimental AMD HIP devices. See [backend capabilities](docs/reference/capabilities.md) to check support for a particular workflow.
 
-## Install
+## Install and run
+
+Build on Linux or macOS with Python 3.10+, a C++20 compiler and BLAS. The [installation guide](docs/getting-started/installation.md) covers the toolchains for each device.
 
 ```bash
 git clone https://github.com/SMTG-Bham/TurboMACE.git
 cd TurboMACE
-pip install ".[ase,export]"      # builds the C++ engine; CUDA if nvcc is found, Metal on macOS
+python -m pip install ".[ase,export]"
+turbomace doctor
 ```
 
-See the [installation guide](docs/getting-started/installation.md) for CUDA, Metal, Conda and cluster builds,
-and for the experimental AMD GPU (HIP) build. Run `turbomace doctor` to check which devices the installation
-can use and compare their predictions on a bundled structure.
-
-## Quick example
-
-Convert a mace-torch model once, then load the `.tmace` file:
-
-```bash
-turbomace-export mace.model -o model.tmace
-```
+Export a trusted checkpoint that supports Cu with `turbomace-export copper.model -o copper.tmace`. Then evaluate a copper crystal on the CPU.
 
 ```python
 from ase.build import bulk
-
 import turbomace as tm
-from turbomace.ase import TurboMACECalculator
-from turbomace.md import NVT, Langevin, MD
-from turbomace.relax import Relaxation
 
-model = tm.load("model.tmace", device="cuda", precision="fp32")   # or device="cpu"
-
-atoms = bulk("Cu", "fcc", a=3.6, cubic=True) * (3, 3, 3)
-res = model.compute(atoms)                     # energy, forces, stress
-atoms.calc = TurboMACECalculator(model)        # or as an ASE calculator
-
-structures = [atoms.copy() for _ in range(64)]
-for i, s in enumerate(structures):
-    s.rattle(0.05, seed=i)
-relaxed = Relaxation(model).run(structures, fmax=0.01)             # all 64 relaxed together
-runs = MD(model, ensemble=NVT(Langevin(friction=0.01))).run(structures, temperature=300, steps=1000)
-print(relaxed[0].energy, runs[0].log["temperature"][-1])
+model = tm.load("copper.tmace", device="cpu")
+result = model.compute(bulk("Cu", "fcc", a=3.6, cubic=True))
+print(result["energy"], result["forces"].shape, result["stress"].shape)
 ```
 
-## Features
-
-| | |
-| --- | --- |
-| Backends | CPU (OpenMP, fp64 and fp32, AVX2/AVX-512 builds chosen at import), CUDA (fp64, fp32, optional TF32), Metal (fp32); experimental: AMD GPUs through HIP (inference only) |
-| Interfaces | Python API, ASE calculator, torch-sim model, PyTorch autograd op, LAMMPS `pair_style turbomace` (CPU, CUDA, KOKKOS and Metal, on any number of MPI ranks), i-PI socket client (`turbomace-ipi`); a slower [training path](docs/guide/training.md) gives second derivatives and weight gradients |
-| Simulation | On CPU, CUDA and Metal: batched relaxation (FIRE, L-BFGS, BFGS, line searches, preconditioned and more; fixed or variable cell), batched MD (NVE, Langevin, Bussi, Nose-Hoover chains, quantum thermal baths, NPT with stochastic cell rescaling, MTK and more), constraints, batched path-integral MD (PILE-L, PILE-G or PIGLET, Trotter, Suzuki-Chin or economised (Eco) springs, isotropic constant pressure (CPU and CUDA), replica exchange, fixed atoms and centre of mass, isotopes, centroid-virial estimators, restartable; optional shared centroid neighbour searches) |
-| Sampling and composition | Fixed-composition swaps and hybrid Langevin MD. Scan shared or site-specific fractions and compute their energy derivatives with the native CPU or CUDA engine, or on CPU with the [alchemical reference](docs/guide/compute.md#scan-continuous-composition-on-the-cpu). On CPU and CUDA, sum independent potentials or add fixed-charge Ewald, PME or DSF electrostatics. |
-| Vibrations | [Molecular vibrations and periodic phonons](docs/guide/vibrations.md): native batched displacement forces, ASE analysis, bands and DOS, and inputs for ASE thermochemistry |
-| Extras | D3(BJ) and D4 dispersion (CUDA on the GPU; CPU, Metal and HIP on the host in float64) and opt-in reciprocal-space FourierD3, long-range electrostatics of polar models (charges, spin, external field), [MACELES](docs/guide/maceles.md) latent Ewald models and [MACEField](docs/guide/macefield.md) models in a uniform electric field (polarisation, Born charges) on CPU, CUDA and Metal, charge and spin conditioned models, multihead models |
-| Scale | Batches over several GPUs (`MultiGPU`, CUDA and HIP inference); one structure over many GPUs with domain decomposition (CUDA); 25 million atoms on one 80 GB GPU (MACE-OMAT-0 medium, fp32) |
-| Nuclear quantum methods | [PIMD guide](docs/guide/pimd.md), [crystal free energies](docs/guide/crystal-free-energy.md) and [issue-by-issue qualification](docs/development/pimd-handover-wip.md) |
-| Capability matrix | [Which feature works on which backend](docs/reference/capabilities.md) (precisions, radial modes, polar, dispersion, MD/relaxation/PIMD, LAMMPS, torch-sim, MultiGPU, domain decomposition), checked by a test |
-| Models | mace-torch `MACE`, `ScaleShiftMACE`, `PolarMACE`, `MACELES` and `MACEField`, including MACE-MP-0, MACE-OMAT-0, MACE-MPA-0, MACE-MH-1, MACE-OMOL-0, MACE-OFF23 and MACE-POLAR-1 |
+The [user guide](docs/guide/index.md) covers interfaces, simulation methods and GPU scaling. Start with [relaxation](docs/guide/relax.md), [molecular dynamics](docs/guide/md.md), or [ASE and PyTorch integration](docs/guide/interfaces.md).
 
 ## Performance
 
@@ -111,12 +73,11 @@ comparison with other codes on the CPU and how to choose settings.
 
 ## Documentation
 
-The documentation is in [`docs/`](docs/index.md): getting started, a user guide for every task, accuracy and
-performance, the API reference and an FAQ. Build it locally with:
+Browse the [documentation](docs/index.md) in the repository. To build the searchable HTML manual and full API reference, run these commands with Python 3.12 and open `docs/_build/html/index.html`.
 
 ```bash
-pip install -r docs/requirements.txt
-make -C docs html            # docs/_build/html/index.html
+python -m pip install -r docs/requirements.txt
+python -m sphinx -W --keep-going -b html docs docs/_build/html
 ```
 
 ## Provenance and citation
@@ -136,5 +97,3 @@ papers for the models you run.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the development set-up, tests, benchmarks and rules, and
 [CHANGELOG.md](CHANGELOG.md) for changes.
-
-Experimental HIP runtime compilation and graph replay are opt-in development features; generic execution remains the default. Local compilation and failure tests do not qualify GPU accuracy or speed. See [runtime preparation](docs/guide/hip-runtime-preparation.md).

@@ -1,60 +1,39 @@
 # User guide
 
-Each page of the guide starts from a task, shows the code, and then lists the options that matter.
-All examples assume a model converted with `turbomace-export` and saved as `model.tmace`
-({doc}`export`), and that the model contains the elements the example uses.
+Choose the calculation you want to run. The examples assume an exported model that supports the elements in your structure.
 
-```{mermaid}
-:alt: Convert a mace-torch model once, load it on a device, then compute directly, through ASE, torch-sim, PyTorch or LAMMPS, or with the batched relax and MD drivers.
-:align: center
+## Models and interfaces
 
-flowchart LR
-    A("Convert<br/>turbomace-export") --> B[(".tmace")]
-    B --> C("Load<br/>tm.load")
-    C --> D("Compute<br/>compute · ASE · torch-sim<br/>torch op · LAMMPS")
-    C --> E("Simulate<br/>relax · md")
-```
+- [Export a model](export.md)
+- [Calculate energies, forces and stress](compute.md)
+- [Use ASE, torch-sim or PyTorch](interfaces.md)
+- [Run LAMMPS](lammps.md)
+- [Polar models](polar.md)
+- [MACEField](macefield.md)
+- [MACELES](maceles.md)
+- [Train weights and calculate second derivatives](training.md)
 
-**Computing:** {doc}`compute` covers loading a model and evaluating structures; {doc}`interfaces`
-and {doc}`lammps` cover using TurboMACE from other software. {doc}`training` gives second derivatives and weight
-gradients (training and fine-tuning) through a slower pure-torch path.
+## Simulation and analysis
 
-**Simulating:** {doc}`relax` and {doc}`md` are TurboMACE's own batched drivers. They
-run many structures at once on one device, without ASE or torch-sim in the loop.
-{doc}`constraints` and {doc}`dispersion` work with all of them; {doc}`polar` covers models with long-range
-electrostatics (MACE-POLAR) and {doc}`maceles` those with a latent Ewald term (MACELES, on the CPU, CUDA and Metal
-engines). {doc}`pimd` adds nuclear quantum effects with batched path-integral MD.
+- [Relax structures](relax.md)
+- [Run molecular dynamics](md.md)
+- [Apply constraints](constraints.md)
+- [Add dispersion](dispersion.md)
+- [Calculate vibrations and phonons](vibrations.md)
 
-**Vibrational analysis:** {doc}`vibrations` batches molecular and periodic displacement forces through
-TurboMACE, uses ASE for the analysis, and passes the results to ASE thermochemistry.
+## Nuclear quantum methods
 
-**Scaling up:** {doc}`multi-gpu` spreads many structures over several GPUs; {doc}`large-systems`
-splits one very large structure across GPUs; {doc}`hpc` shows Slurm job scripts.
+- [Path-integral molecular dynamics](pimd.md)
+- [Crystal free energies](crystal-free-energy.md)
+- [Coarse graining](pimd-coarse-graining.md)
+- [PIGLET thermostats](piglet.md)
+- [Suzuki–Chin sampling](suzuki-chin.md)
+- [Quantum thermal baths](quantum-thermal-bath.md)
 
-```{toctree}
-:maxdepth: 1
+## Hardware and scaling
 
-compute
-interfaces
-training
-lammps
-relax
-md
-pimd
-crystal-free-energy
-pimd-coarse-graining
-piglet
-suzuki-chin
-quantum-thermal-bath
-vibrations
-constraints
-dispersion
-polar
-macefield
-maceles
-multi-gpu
-large-systems
-hpc
-export
-hip-runtime-preparation
-```
+- [Distribute a batch over GPUs](multi-gpu.md)
+- [Distribute one structure over GPUs](large-systems.md)
+- [Run on a Slurm cluster](hpc.md)
+- [Run on AMD GPUs](hip.md)
+- [Test experimental HIP execution modes](hip-runtime-preparation.md)

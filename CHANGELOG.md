@@ -2391,7 +2391,7 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
   separately from CUDA engine and Torch allocation scopes.
 - 129 CPU and 15 CUDA PIMD checks pass. Rebuild probes improve by up to 82%, but full water runs show no
   reliable net speedup; keep the option disabled by default. The
-  [report](bench/baselines/pimd-neighbors-2026-11/REPORT.md) records 8/32-bead time, throughput and memory.
+  [report](https://github.com/SMTG-Bham/TurboMACE-data-store/blob/main/bench/baselines/pimd-neighbors-2026-11/REPORT.md) records 8/32-bead time, throughput and memory.
 
 ### Path-integral and polar merge integration (#193)
 
@@ -2409,7 +2409,7 @@ notes up to early November are in `archive/PERF_NOTES-2026-10.md`.
 - CPU CI explicitly installs the compatible polar oracle after the ordinary suite and fails if it cannot run,
   instead of silently skipping it under the standard mace-torch 0.3.16 development pin.
 - The CPU fp32 accuracy fix costs 15–48% in four local MACE-POLAR-1-S exact-mode cases; fp64 timings are similar.
-  The [measurement report](bench/baselines/cpu-polar-2026-11/REPORT.md) records time, throughput, memory and scope.
+  The [measurement report](https://github.com/SMTG-Bham/TurboMACE-data-store/blob/main/bench/baselines/cpu-polar-2026-11/REPORT.md) records time, throughput, memory and scope.
 
 ### CPU: controlled timing gate and benchmark matrix (#283)
 
@@ -2817,7 +2817,7 @@ and virial, `v4` build, three interleaved rounds against main 43d2fdf, median of
 - Pressure qualification retains a 512 MiB reserve and proves typed OOM, same-allocation automatic
   success, same-model decision refresh and recovery. An earlier zero-free-memory HSA process abort
   remains a limitation; universal exhaustion recovery is not claimed. See the
-  [archived report](bench/baselines/hip-checkpoint-2026-11/REPORT.md).
+  [archived report](https://github.com/SMTG-Bham/TurboMACE-data-store/blob/main/bench/baselines/hip-checkpoint-2026-11/REPORT.md).
 
 ### HIP host spline preparation (#210)
 
@@ -2832,7 +2832,7 @@ and virial, `v4` build, three interleaved rounds against main 43d2fdf, median of
   124-case warm comparison passes the 3% gate. All 18 cold first-call medians improve (0.921–94.244%).
   Worst pre-validation host RSS grows 11.687% (+286.234 MiB) for OMAT fp32 at 16 threads, alongside
   an 11.09x shorter first call; owned GPU peaks match. This measured host-memory tradeoff is explicit.
-  See [the report](bench/baselines/hip-host-tables-2026-11/REPORT.md); Radeon remains unqualified.
+  See [the report](https://github.com/SMTG-Bham/TurboMACE-data-store/blob/main/bench/baselines/hip-host-tables-2026-11/REPORT.md); Radeon remains unqualified.
 
 ### HIP host supercell phonons (#236)
 
@@ -2852,7 +2852,7 @@ and virial, `v4` build, three interleaved rounds against main 43d2fdf, median of
 - Synthetic constrained-water MI210 checks cover Hessians, squared frequencies, modes, constraints,
   rebatching and persistent restart in fp64/fp32 and exact/spline modes. Saved-force checkpoints
   fingerprint the HIP extension build. Trained-model displacement convergence and Radeon remain unqualified.
-- The shared [workflow archive](bench/baselines/hip-host-workflows-2026-11/REPORT.md) records serial/batched
+- The shared [workflow archive](https://github.com/SMTG-Bham/TurboMACE-data-store/blob/main/bench/baselines/hip-host-workflows-2026-11/REPORT.md) records serial/batched
   throughput and host/device memory for these synthetic cases; MD/relaxation remain rejected.
 
 ### HIP host batching and allocation recovery (#219)
@@ -2868,7 +2868,7 @@ and virial, `v4` build, three interleaved rounds against main 43d2fdf, median of
   not query or clear Torch's CUDA allocator. Rebuild the optional extension for the new memory query
   and `OutOfMemoryError` type.
 - MI210 qualification passes real allocation-failure/recovery checks in fp64/fp32 and exact/spline
-  modes. The [archived comparison](bench/baselines/hip-host-workflows-2026-11/REPORT.md) passes the
+  modes. The [archived comparison](https://github.com/SMTG-Bham/TurboMACE-data-store/blob/main/bench/baselines/hip-host-workflows-2026-11/REPORT.md) passes the
   3% gate across 124 cases using the complete matrix and scoped reruns after the budget adjustment.
   Radeon execution and the separate trained-model accuracy findings remain open.
 
