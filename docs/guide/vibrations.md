@@ -25,6 +25,8 @@ For infrared intensities, use `vib.get_ir_intensities(becs, units="km/mol")` wit
 
 ## Periodic phonons
 
+For a complete example that builds its own crystal and saves the dispersion plot, follow [Plot the phonon bands of copper](../tutorials/copper-phonons.md).
+
 ```python
 from ase.io import read
 from turbomace.phonons import Phonons

@@ -149,15 +149,26 @@ def _repository_links(app, docname, source):
         source[0],
         flags=re.M,
     )
-    if docname.rsplit("/", 1)[-1] != "index" and docname != "reference/api":
+    if docname == "reference/api":
+        prefix = r"^## "
+    elif docname.rsplit("/", 1)[-1] == "index":
+        prefix = r"^- "
+    else:
         return
-    entries = re.findall(r"^- \[([^\]]+)\]\(([^()#:]+)\.(?:md|rst)\)$", source[0], re.M)
+    entries = re.findall(prefix + r"\[([^\]]+)\]\(([^()#:]+)\.(?:md|rst)\)$", source[0], re.M)
     if entries:
         targets = "\n".join(f"{title} <{path}>" for title, path in entries)
         source[0] += f"\n```{{toctree}}\n:hidden:\n:maxdepth: 1\n\n{targets}\n```\n"
 
 
+def _api_page_navigation(app, pagename, templatename, context, doctree):
+    # Keep the current class's methods available as the reader scrolls.
+    if pagename.startswith("reference/modules/"):
+        context["theme_show_toc_level"] = 1
+
+
 def setup(app):
+    app.connect("html-page-context", _api_page_navigation)
     app.connect("autodoc-process-signature", _constructor_signature)
     app.connect("source-read", _repository_links)
     app.add_post_transform(SourceBacklinks)

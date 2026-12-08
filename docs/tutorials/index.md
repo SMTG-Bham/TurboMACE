@@ -1,7 +1,7 @@
 # Tutorials
 
-- [Relax a copper crystal and run MD](copper.md)
-- [Compare classical and quantum water](quantum-water.md)
-- [Calculate phonon bands](../guide/vibrations.md)
+The copper workflows share the exported model from the [quickstart](../getting-started/quickstart.md). The water tutorial uses a molecular potential and includes its export command.
 
-Start with [Installation](../getting-started/installation.md) so that the engine, ASE and PyTorch are available. Each tutorial identifies the model and inputs it needs.
+- [Relax a batch of copper crystals and run MD](copper.md)
+- [Compare classical and quantum water](quantum-water.md)
+- [Plot the phonon bands of copper](copper-phonons.md)

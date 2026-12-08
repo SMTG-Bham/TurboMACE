@@ -1,29 +1,42 @@
 # TurboMACE
 
-TurboMACE calculates energies, forces and stress from trained MACE interatomic potentials. Export a checkpoint once, then use the same `.tmace` file for single calculations, structure relaxation and molecular dynamics.
+TurboMACE runs trained MACE interatomic potentials on CPUs and GPUs. Export a checkpoint once and reuse it across calculations and simulations.
 
-[Install TurboMACE](getting-started/installation.md) and [run a first calculation](getting-started/quickstart.md) on a copper crystal.
+## Run your first calculation
 
-## Choose a task
+[Install TurboMACE](getting-started/installation.md), then [calculate the energy and forces of copper](getting-started/quickstart.md). The quickstart links to a suitable checkpoint, shows how to export it and evaluates two crystal structures in one call.
 
-| I want to… | Start here |
-| --- | --- |
-| Evaluate structures in Python or another simulation package | [Python](guide/compute.md), [ASE and PyTorch](guide/interfaces.md), [LAMMPS](guide/lammps.md) |
-| Find a minimum or run a trajectory | [Relaxation](guide/relax.md), [molecular dynamics](guide/md.md), [path-integral MD](guide/pimd.md) |
-| Calculate modes or free energies | [Vibrations and phonons](guide/vibrations.md), [crystal free energies](guide/crystal-free-energy.md) |
-| Choose a device for a workflow | [Backend support](reference/capabilities.md), [GPU scaling](guide/multi-gpu.md) |
+## What can I do with TurboMACE?
 
-## Documentation
+- [Calculate energies, forces and stress](guide/compute.md) for one structure or a batch.
+- [Relax atomic positions and cell dimensions](guide/relax.md) or [run molecular dynamics](guide/md.md) for several structures at once.
+- Calculate [molecular vibrations and crystal phonons](guide/vibrations.md), or estimate [anharmonic crystal free energies](guide/crystal-free-energy.md).
+- Use [path-integral molecular dynamics](guide/pimd.md) to study nuclear quantum effects, isotope substitution and reaction rates.
+- [Add dispersion corrections](guide/dispersion.md) or use a compatible model to predict [electric-field response](guide/macefield.md).
+- On NVIDIA GPUs, [distribute independent structures](guide/multi-gpu.md) or [split one fully periodic simulation across devices](guide/large-systems.md).
+
+Check [support for your device and model](reference/capabilities.md) or compare [measured GPU performance](performance.md#typical-speed).
+
+## Try a worked example
+
+- [Relax three copper crystals and run molecular dynamics](tutorials/copper.md). Compare convergence at three volumes and save the final configuration from a 300 K run.
+- [Plot the phonon bands of copper](tutorials/copper-phonons.md). Reuse the quickstart model and compare your plot with the three acoustic branches in the tutorial.
+- [Compare classical and quantum water](tutorials/quantum-water.md). See how the kinetic energy of a water molecule changes when you include nuclear quantum effects.
+
+## Use TurboMACE in your own workflow
+
+[Export your model](guide/export.md), connect it to [ASE or PyTorch](guide/interfaces.md), or [run it in LAMMPS](guide/lammps.md). For function signatures and options, go directly to the [Python API](reference/api.md).
+
+<details>
+<summary>Browse all documentation sections</summary>
 
 - [Getting started](getting-started/index.md)
+- [Tutorials](tutorials/index.md)
 - [User guide](guide/index.md)
 - [Reference](reference/index.md)
-- [Accuracy](accuracy.md)
 - [Performance](performance.md)
+- [Accuracy](accuracy.md)
 - [Troubleshooting](faq.md)
-- [Tutorials](tutorials/index.md)
-- [Developer guide](development/index.md)
-- [Changelog](changelog.md)
 - [Citation](citation.md)
 
-Links to project source, examples and issue history on GitHub require access to the TurboMACE repository.
+</details>
