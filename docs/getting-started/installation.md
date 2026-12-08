@@ -21,6 +21,7 @@ packages:
 | `export` | torch, mace-torch | `turbomace-export` (converting models) |
 | `ase` | ase | the ASE calculator, `compute()` on `ase.Atoms`, `relax`, `md` |
 | `torchsim` | torch, torch-sim-atomistic | the torch-sim model |
+| `symmetry` | moyopy | `turbomace.constraints.space_group` and the `space_group_start` / `space_group_end` of `FixSymmetry` runs; `FixSymmetry` itself needs no extra |
 
 ```bash
 pip install '.[export,ase]'            # convert models and use the Python API

@@ -6,7 +6,7 @@ when to change them.
 ## Loading a model
 
 `turbomace.load(path_or_program, device="cpu", radial="spline", spline_tol=1e-7, elements=None,
-precision="fp64", dispersion=None, spline_mem_budget=None, num_threads=None)`
+precision="fp64", dispersion=None, spline_mem_budget=None, num_threads=None, polar_open_cell=None, head=None)`
 
 | Option | Values | Default | Effect |
 | --- | --- | --- | --- |
@@ -18,6 +18,8 @@ precision="fp64", dispersion=None, spline_mem_budget=None, num_threads=None)`
 | `elements` | atomic numbers | none | Prepare for these elements in advance. Tables are always built for the elements present, so this only avoids a rebuild when a new element appears later; extra elements cost table memory. |
 | `dispersion` | `None`, `turbomace.Dispersion(...)`, `turbomace.FourierD3(...)` | `None` | D3(BJ) or D4 correction on CPU/CUDA models, and on the host (float64) with Metal and HIP (MI210-qualified) models. `FourierD3` (opt-in, #551) adds the native reciprocal-space D3(BJ) of fully periodic systems instead (CPU, CUDA; host with Metal) ({doc}`../guide/dispersion`). |
 | `num_threads` | `None`, `0`, positive int | `None` | CPU: OpenMP threads of this model's engine calls (also `model.num_threads`, settable at any time). `None` / `0`: `OMP_NUM_THREADS`. See "Threads" below. |
+| `polar_open_cell` | `None`, `"box"`, `"given"` | `None` | Polar models under `pbc_handling` `"pbc"` or `"slab"`: the cell of an open structure's k-space sum, `"box"` (mace-torch's box around the atoms) or `"given"` (the structure's cell, as before #511). `None` keeps the program's choice. |
+| `head` | `None`, head name or index | `None` | Multi-head files (#549): keep the shared backbone and this head's readouts only, on any device. `None` keeps every head: each structure picks its head from `atoms.info["head"]` (CPU only, #516), and a GPU model needs `head`. A single-head file's `head` must name its head. |
 
 Invalid values raise `ValueError`; a CUDA device in a build without CUDA raises `RuntimeError`.
 
@@ -51,7 +53,8 @@ build. Existing constraint and model-feature restrictions apply. See {doc}`../gu
 
 ## Per call
 
-`model.compute(atoms, forces=True, stress=True, node_energy=False, max_atoms=None, atom_virial=False)`, and the
+`model.compute(atoms, forces=True, stress=True, node_energy=False, max_atoms=None, skin=0.0, atom_virial=False,
+response=False)`, and the
 graph-level `compute_graph(..., forces=True, virial=True, node_energy=False, features=None, *, ..., atom_virial=False)`
 and `compute_torch(..., forces=True, virial=True, node_energy=False, features=None, *, check_geometry=False, ...,
 atom_virial=False, host_cells=None)`:
@@ -62,6 +65,8 @@ atom_virial=False, host_cells=None)`:
 | `node_energy` | Also return per-atom energies, in input atom order. |
 | `atom_virial` | Also return per-atom virials `(N, 3, 3)` in eV, in input atom order, summing to `dE/dstrain` per system (CPU and CUDA; not for polar models or with dispersion; not with `compute_torch(out=...)`). |
 | `max_atoms` | CUDA/HIP `compute`: atoms per engine call (default estimated from free GPU memory; reduced after an out-of-memory error). HIP applies it at every batch size; CUDA uses it from 128 atoms (the atoms of structures with a non-periodic axis count half; smaller calls take the host neighbour list and one engine call). A larger single structure is evaluated alone. |
+| `skin` | `compute`: Verlet skin in Å (default `0`: a fresh list every call). With `skin > 0` (one structure on a CPU model; #507) the model keeps the last list, built out to `r_max + skin`, and reuses it while no pair can have entered the cutoff. |
+| `response` | `compute` on polar and MACEField models (#545): also return `becs`, `polarizability`, `polarization` and `susceptibility`, by central finite differences in the field (six extra evaluations; see `turbomace.response`). |
 | `features` | Per-system features (total charge, spin) for models that use them; `compute` reads them from `atoms.info`. |
 | `check_geometry` | CUDA `compute_torch`: synchronise and raise geometry errors (default asynchronous and trusting). |
 | `host_cells` | `compute_torch` with a dispersion correction or a polar model: a float64 host copy `(S, 3, 3)` of `cells` with the same values, read on the host instead of copying `cells` from the GPU at every call (a host sync; #479). The MD driver passes it while the cell is fixed, and so does a relaxation without a cell filter (`NoCell`). |
@@ -236,7 +241,8 @@ warnings.simplefilter("ignore", turbomace.TurboMACEWarning)
 
 ## Environment variables
 
-Set these before starting Python (they are read once per process).
+Set these before starting Python. The native switches are read once per process, at first use; rows that say
+"Read at every call" can also be changed between calls.
 
 | Variable | Effect |
 | --- | --- |
@@ -427,13 +433,17 @@ Set these before starting Python (they are read once per process).
 | `PLUMED_KERNEL=path` | `turbomace.pimd.PlumedBias`: the PLUMED kernel library (`libplumedKernel.so`) the Python binding loads; default `<sys.prefix>/lib/libplumedKernel.so`. `build_tools/install_plumed.sh` builds PLUMED 2.10.2 into `.conda/plumed`. |
 | `TM_TORCHSIM_QUAL_MODEL=path`, `TM_TORCHSIM_QUAL_STEPS=n` | Tests only: a trained water `.tmace` for the torch-sim autobatching qualification on CUDA, and its number of steps (`tests/qualification/test_torchsim_skin.py`, #492). |
 | `TM_IPI=path`, `TM_PIMD_MODEL=path` | Tests only: the `i-pi` executable of a reference environment, and a `.tmace` model, for statistical and fixed-configuration comparisons with i-PI (water estimators, Suzuki–Chin and replica exchange in `tests/pimd/`). |
+| `TM_METAL_STATE=cpu\|mps` | Metal MD and relaxation: `cpu` always keeps the integrator state on the host; `mps` keeps it on the GPU at any size and raises `NotImplementedError` for a run the GPU state does not cover. Default: chosen by batch size ({doc}`../guide/md`, {doc}`../guide/relax`). |
+| `TM_GPU_FORCES=1` | Metal: compute forces and the virial on the GPU in float32 instead of float64 sums on the host (no measurable gain up to 14k atoms; polar models keep the host sums). |
+| `TM_LAMMPS_DEVICE=n` | LAMMPS on CUDA: the GPU every rank uses, instead of `local rank % visible GPUs` ({doc}`../guide/lammps`). |
+| `TM_DD_CONS_SPARSE=1` | `domains=` with constraints (#514, opt-in): exchange only the rows of the atoms the constraints touch (`C x 3` instead of `N x 3`); not with `FixCom` or `FixSymmetry`, and not bit-identical in general ({doc}`../guide/constraints`). |
 
 Flags such as `TM_PROFILE` and `TM_DEBUG` are on for any value except empty or `0`.
 
 ## Build options
 
-Pass CMake options to pip with `-Ccmake.define.NAME=VALUE`. `TURBOMACE_CUDA`, `TURBOMACE_DISPERSION`,
-`TURBOMACE_OPENMP` and `TURBOMACE_NATIVE` can also be set as environment variables, for example
+Pass CMake options to pip with `-Ccmake.define.NAME=VALUE`. `TURBOMACE_CUDA`, `TURBOMACE_HIP`,
+`TURBOMACE_DISPERSION`, `TURBOMACE_OPENMP` and `TURBOMACE_NATIVE` can also be set as environment variables, for example
 `TURBOMACE_CUDA=OFF pip install .`.
 
 | Option | Values | Default | Effect |
@@ -441,10 +451,13 @@ Pass CMake options to pip with `-Ccmake.define.NAME=VALUE`. `TURBOMACE_CUDA`, `T
 | `TURBOMACE_CUDA` | `AUTO`, `ON`, `OFF` | `AUTO` | Build the CUDA backend (`AUTO`: when `nvcc` is found). |
 | `CMAKE_CUDA_ARCHITECTURES` | e.g. `80;90` | | GPU architectures to compile for (80 A100, 89 RTX 40xx, 90 H100). |
 | `TURBOMACE_METAL` | `AUTO`, `ON`, `OFF` | `AUTO` | Build the Metal backend (`AUTO`: on macOS). |
+| `TURBOMACE_HIP` | `ON`, `OFF` | `OFF` | Build the experimental AMD HIP backend (Linux; needs ROCm, hipBLAS, hipCUB and `CMAKE_HIP_ARCHITECTURES`; see "HIP (AMD GPUs)" above). |
 | `TURBOMACE_DISPERSION` | `ON`, `OFF` | `ON` | Include the D3/D4 dispersion code. |
 | `TURBOMACE_OPENMP` | `ON`, `OFF` | `ON` | OpenMP threads on the CPU and for HIP host spline preparation. |
 | `TURBOMACE_NATIVE` | `ON`, `OFF` | `OFF` | `-march=native` (`-mcpu=native` on arm64 when the compiler accepts it), for builds used only on the build machine. Apple Clang targets `apple-m1` by default, so on an M1 it changes nothing (identical machine code; later Apple chips not measured). |
 | `TURBOMACE_ISA_VARIANTS` | `AUTO`, `ON`, `OFF` | `AUTO` | Also build AVX2 and AVX-512 CPU modules and pick the best at import (`AUTO`: portable x86-64 builds off macOS). |
+| `TURBOMACE_LAMMPS_LIB` | `ON`, `OFF` | `ON` | Build `libturbomace_lammps` for the LAMMPS pair styles ({doc}`../guide/lammps`). |
+| `TURBOMACE_LAMMPS_MARCH` | e.g. `native`, `x86-64-v3` | | `-march` for the LAMMPS library's CPU engine ({doc}`../guide/lammps`). |
 | `TURBOMACE_PROFILE_CONV` | `ON`, `OFF` | `OFF` | Diagnostic: per-thread clocks in the CPU convolution split its time in the engine's time record into spline evaluation, receiver groups, dE/dY scatter and sender part. Slows the convolution; never for timing runs. |
 
 See {doc}`../getting-started/installation` for complete build commands.

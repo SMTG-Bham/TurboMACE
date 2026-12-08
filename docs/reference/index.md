@@ -14,5 +14,6 @@ capabilities
 - {doc}`configuration`: options of `load` and the engine, environment variables, the warnings for slower
   fallbacks, and build options.
 
+The `turbomace` command (`version`, `doctor`, `bench`) is described in {doc}`../getting-started/installation`.
 The command-line tool `turbomace-export` is described in {doc}`../guide/export`; `turbomace-ipi`, the i-PI socket
 client, in the path-integral guide ("Driving i-PI with TurboMACE forces").

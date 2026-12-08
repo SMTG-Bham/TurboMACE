@@ -245,7 +245,7 @@ only the translations every rotation keeps (none with an inversion centre). With
 deformation is averaged over the group too, so the cell keeps its shape class (anisotropic barostats included).
 
 Results of runs with `FixSymmetry` carry `symmetry_kept` (whether the starting operations still map the final
-structure within `symprec`) and, when moyopy is installed (`pip install moyopy`), `space_group_start` and
+structure within `symprec`) and, when moyopy is installed (`pip install moyopy`, or the `symmetry` extra), `space_group_start` and
 `space_group_end` as `(number, symbol)`; `turbomace.constraints.space_group(atoms, symprec)` gives the same
 for any structure. Without `FixSymmetry` these fields stay `None`.
 

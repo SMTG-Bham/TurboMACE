@@ -433,7 +433,10 @@ res = pimd(water, model, beads=32, temperature=300, timestep=0.25, steps=20000,
   give ΔK_cv −0.9 ± 0.5 meV/molecule and 128 Trotter beads −0.5 ± 0.6, while 64 Trotter beads are 3.2 ± 0.5 low
   (`bench/baselines/pimd-water-schemes-a100-2026-11-29/water-250K.*`; the 256-bead run and the walker analysis are
   on [#373](https://github.com/SMTG-Bham/TurboMACE/issues/373)). For new sweeps, take V errors from the walkers
-  (`--assess ... --walker-sem`) and start them from separate boxes (`--independent-boxes`).
+  (`--assess ... --walker-sem`) and start them from separate boxes (`--independent-boxes`; box seed 100 × seed base +
+  walker). `--seed-base` replaces the base 11 of every case's PIMD seed (11 reproduces the archived runs), and
+  `--discard-ps` sets the equilibration discarded from each walker (default 1 ps, or half of a shorter run). Both are
+  stored in a sweep's settings only when set, so older sweeps still resume.
 - **The fit:** one per walker temperature, through `x_max = beta hbar omega_max`, in under a second for most `P`
   (`turbomace.pimd.eco.eco_fit`). It is the paper's regularised Newton method, which stops when a step no longer
   helps, when the rms fractional error in `R^2` reaches 1e-7, or after 10 000 steps. Above about `3 x_max`

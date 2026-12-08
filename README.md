@@ -126,7 +126,8 @@ torch-sim internals, cuEquivariance or openEquivariance; those projects were use
 comparison. The rules are in [CONTRIBUTING.md](CONTRIBUTING.md) (section 2). The D3/D4 dispersion code was
 migrated from Vanderfast and keeps its own licences ([THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)).
 
-TurboMACE is MIT licensed ([LICENSE](LICENSE)). To cite it, use [CITATION.cff](CITATION.cff), and cite the MACE
+TurboMACE's code is MIT licensed ([LICENSE](LICENSE)); the D3/D4 reference tables it ships derive from LGPL-3.0-or-later
+and Apache-2.0 projects, so the package as a whole is `MIT AND LGPL-3.0-or-later AND Apache-2.0`. To cite it, use [CITATION.cff](CITATION.cff), and cite the MACE
 papers for the models you run.
 
 ## Contributing

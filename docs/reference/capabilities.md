@@ -98,13 +98,14 @@ These are limits of the hardware or of the design, not work waiting to be done.
 - **LAMMPS on several ranks with Metal exchanges through host memory** (Apple GPUs have no GPU-aware MPI): each
   exchange waits for the GPU, and the ranks of one Mac share its GPU ({doc}`../guide/lammps`).
 - **The engines provide first derivatives only.** `torch_op.energy` has a hand-written first-order VJP;
-  `create_graph=True` and Hessians are served by the slow training path for CPU float64 `radial="exact"` models and raise `RuntimeError` otherwise ({doc}`../guide/compute`). The VJP is with respect to the
+  `create_graph=True` and Hessians are served by the slow training path for float64 `radial="exact"` models on the
+  CPU or CUDA (on the model's device, #516) and raise `RuntimeError` otherwise ({doc}`../guide/compute`). The VJP is with respect to the
   positions only: shifts, cells, total charges and external fields that require gradients raise `ValueError`, and the
   exported weights are fixed. Second derivatives and weight gradients (training) come from
   `turbomace.training.TrainableProgram` ({doc}`../guide/training`), which evaluates the program in plain torch on
-  the CPU, much more slowly than the engines.
+  the CPU or on CUDA tensors, much more slowly than the engines.
 - **The exporter supports a fixed set of models**: MACE, ScaleShiftMACE, MACELES (monopole latent charges; CPU,
-  CUDA and Metal engines, {doc}`../guide/maceles`) and PolarMACE, spherical harmonics up to
+  CUDA and Metal engines, {doc}`../guide/maceles`), PolarMACE and MACEField ({doc}`../guide/macefield`), spherical harmonics up to
   l = 6 (the generated native kernels), polar multipoles and field features up to l = 1, and analytic GTO radial
   integrals. Anything else raises at export ({doc}`../guide/export`).
 - **HIP runs inference from the host or from ROCm tensors.** It has no MD or relaxation drivers, torch-sim model,

@@ -6,11 +6,12 @@ npj Comput. Mater. 11, 80 (2025); Kim et al., J. Chem. Theory Comput. 21, 12709 
 include the dependence of the charges on the positions.
 
 ```{note}
-**Status (#544): CPU and CUDA engines.** `load` runs MACELES on the CPU and CUDA engines (a native `lr_les` op), with
-`compute`, the ASE calculator, MD, relaxation, `TorchSimModel`, path-integral MD, committees, LAMMPS
-({doc}`lammps`) and, on CUDA, domain decomposition (`domains=`). On the Metal engine the `lr_les` op runs on the
-host in float64, as the polar ops do; only its pinned kernel rows are tested there (macOS CI), the drivers and LAMMPS
-not on a Mac yet. HIP does not run MACELES and raises `NotImplementedError`. See
+**Status (#544): CPU, CUDA and Metal engines.** `load` runs MACELES on the CPU and CUDA engines (a native `lr_les`
+op), with `compute`, the ASE calculator, MD, relaxation, `TorchSimModel`, path-integral MD, committees, LAMMPS
+({doc}`lammps`) and, on CUDA, domain decomposition (`domains=`). On the Metal engine (fp32) the `lr_les` op runs on
+the host in float64, as the polar ops do; it was run on an M1 Max against the reference evaluation with a synthetic
+model and the trained MACELES-OFF small checkpoint (#671), the MD and relaxation drivers against the CPU engine, and
+LAMMPS on 1, 2 and 4 ranks (#641). HIP does not run MACELES and raises `NotImplementedError`. See
 {doc}`../reference/capabilities`.
 ```
 
@@ -155,7 +156,8 @@ their largest entries); see "Tests" below for the model-level checks. Consequenc
   only between such points.
 - On CUDA the charges are spread with float64 atomic additions, so mesh results can differ at rounding level from run
   to run. The CPU mesh path is deterministic and independent of the thread count.
-- A domain decomposition (`domains=`, and LAMMPS on CUDA) refuses the mesh path: it runs the direct sum only.
+- A domain decomposition (`domains=`, LAMMPS on CUDA, and LAMMPS on several CPU or Metal ranks) refuses the mesh
+  path: it runs the direct sum only.
 
 Where it pays: the table gives the time of one call (energy, forces, stress) of the synthetic two-layer MACELES
 (`turbomace._testing.make_les_model`: `16x0e + 16x1o`, cutoff 4 A, `sigma = 1`, `dl = 2`; default mesh settings)

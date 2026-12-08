@@ -282,8 +282,9 @@ engine to the rounding of the differences (`tests/backends/cuda/test_cuda_polar_
   [Metal: GPU waits](#metal-gpu-waits) below. Forces and the virial of a polar model are float64 host sums, also with
   `TM_GPU_FORCES=1`; `compute_torch` on MPS tensors copies the float32 inputs to the host and writes float32
   outputs back.
-- In `pair_style turbomace` on CUDA only, in a box periodic in all three directions, with the total charge and spin
-  as keywords and no external field (#448; {doc}`lammps`). With `domains=` (CUDA, fully periodic) they run without
+- In `pair_style turbomace` (not `turbomace/kk`), with the total charge and spin as keywords: on CUDA, the CPU and
+  Metal, fully periodic boxes run on any number of ranks (#429, #641); open and slab boxes and an external field run
+  on one rank (#554; {doc}`lammps`). With `domains=` (CUDA, fully periodic) they run without
   an external field (#427; see {doc}`large-systems`).
 - Multipoles and field features beyond l = 1 are not supported (graph_longrange's real-space evaluator stops
   there too).

@@ -44,7 +44,7 @@ the default ASE path, in fp64/fp32 with exact or spline radial evaluation. Its s
 suite passed on ARCHER2 MI210 (`gfx90a`, ROCm 6.3.4) on 11 November 2026. Radeon/wave32 execution
 remains unqualified. The [MI210 host-workflow comparison](https://github.com/SMTG-Bham/TurboMACE-data-store/blob/main/bench/baselines/hip-host-workflows-2026-11/REPORT.md)
 passes its 124-case 3% timing gate. GPU neighbour search, MD/relax, torch-sim,
-domain decomposition is explicitly rejected for now; independent multi-GPU inference is being qualified separately.
+domain decomposition is explicitly rejected for now; independent multi-GPU inference is qualified on MI210 (#246).
 HIP interaction-layer checkpointing is opt-in (`model.engine.checkpointing=True`, or
 `auto_checkpoint=-1` for memory-based selection); its default remains off. Its
 [MI210 report](https://github.com/SMTG-Bham/TurboMACE-data-store/blob/main/bench/baselines/hip-checkpoint-2026-11/REPORT.md) records replay cost, arena versus
@@ -72,7 +72,8 @@ budget. Native allocation failures release temporary workspace, group remaining 
 and retry smaller chunks with only their own species tables. Results return in their original order.
 A single structure gets one retry after discarding unused species. A structure
 that still cannot fit raises `turbomace._hip.OutOfMemoryError`; other runtime errors are not retried.
-There is no receiver tiling yet, so reducing a batch cannot make an oversized individual structure fit.
+Automatic receiver tiling is off (explicit `engine.tile_rows` is opt-in, see above), so reducing a batch alone
+cannot make an oversized individual structure fit.
 
 HIP spline tables are built on host OpenMP threads, including with a GNU C++
 compiler. Set `OMP_NUM_THREADS` to the reserved CPU count. A build with
@@ -93,7 +94,7 @@ relaxations on GPUs and works on the CPU too. Metal supports only fp32. See {doc
 
 Evaluating the radial network for every pair of atoms is a large part of the cost, so TurboMACE tabulates it
 once, to a relative accuracy of `spline_tol` (default `1e-7`). `radial="exact"` evaluates the network
-directly (CPU and CUDA): slower, but identical to mace-torch to rounding. Use it to check results, or for
+directly (every backend; float32 on Metal): slower, but identical to mace-torch to rounding. Use it to check results, or for
 finite-difference second derivatives.
 
 ### `turbomace.relax` / `turbomace.md`, ASE or torch-sim?
@@ -235,7 +236,7 @@ MD that the time step is too large.
 ### Exporting fails
 
 Only `MACE`, `ScaleShiftMACE`, `MACELES` (monopole latent charges, run by the CPU, CUDA and Metal engines, see
-{doc}`guide/maceles`) and `PolarMACE` models with the supported blocks can be exported; the error names
+{doc}`guide/maceles`), `PolarMACE` and `MACEField` ({doc}`guide/macefield`) models with the supported blocks can be exported; the error names
 the part that is not supported. Loading a `PolarMACE` checkpoint (and so exporting it) needs graph_longrange and
 a mace-torch whose `PolarMACE` runs with it, see {doc}`guide/polar`. Models converted to cuEquivariance must be converted back to e3nn first. With torch 2.6
 or later some checkpoints also need `TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1`, which `turbomace-export` sets for
@@ -262,7 +263,7 @@ allocation) gives the process more than one core.
 
 ### How often is the neighbour list rebuilt?
 
-The front ends build the list out to the cutoff plus `skin` (by default 1.0 Å for GPU calls of under 1024 atoms in
+The front ends build the list out to the cutoff plus `skin` (by default 1.0 Å for CUDA calls of under 1024 atoms in
 `turbomace.md`, `turbomace.relax` and the ASE calculator, 0.5 Å otherwise) and reuse it while no pair can
 have entered the cutoff, also when the cell changes in NPT or a cell relaxation. If it is rebuilt every step,
 the skin is too small for how far atoms move per step; `skin=0` rebuilds every call on purpose.

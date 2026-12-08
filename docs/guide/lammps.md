@@ -173,8 +173,8 @@ combination. There is no D4 for LAMMPS (#429).
 
 ### Polar models
 
-Polar models (MACE-POLAR, {doc}`polar`) run with `pair_style turbomace` on CUDA (#429), and on the CPU and Metal
-on one rank (#554). Give the whole structure's total charge and spin multiplicity, and optionally an external
+Polar models (MACE-POLAR, {doc}`polar`) run with `pair_style turbomace` on CUDA (#429), and on the CPU and Metal:
+on one rank (#554), and on several in a fully periodic box (#641). Give the whole structure's total charge and spin multiplicity, and optionally an external
 electric field in V/Angstrom, as keywords; the box is read from LAMMPS every step, so NPT works:
 
 ```
@@ -249,7 +249,7 @@ forces and the virial in float64 on the host.
 
 ```bash
 mpirun -np 1 lmp -in in.water -var ...     # with "pair_style turbomace model.tmace device metal"
-mpirun -np 4 lmp -in in.water -var ...     # the same on four ranks (device metal: auto would take the CPU)
+mpirun -np 4 lmp -in in.water -var ...     # the same on four ranks (auto takes Metal here too, #641)
 ```
 
 Energies, forces, per-atom energies and the virial agree with `turbomace.compute` on the Metal GPU to
@@ -384,7 +384,6 @@ practice `turbomace/kk` is about as fast as the plain plugin, because the engine
 
 LAMMPS results match `turbomace.compute` on the same configuration to rounding, on any number of
 ranks (in fp64, energies within 1e-10 eV/atom and forces within 1e-10 eV/Å). Not available yet:
-per-atom virials with KOKKOS, polar (long-range
-electrostatic) models with KOKKOS, on several ranks on the CPU or Metal, or in open and slab boxes on several ranks,
-D4 dispersion, and models with per-atom input features. For speed, see
+per-atom virials with KOKKOS, polar (long-range electrostatic), MACELES and MACEField models with KOKKOS, polar
+models with an `efield` or in open and slab boxes on several ranks, D4 dispersion, and models with per-atom input features. For speed, see
 {doc}`../performance`; for building on a cluster with modules, see {doc}`hpc`.

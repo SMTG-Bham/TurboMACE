@@ -144,6 +144,12 @@ def _euler_moduli(mesh, order, dtype, device):
 class FourierD3:
     """Reciprocal-space D3(BJ) of fully periodic cells (the method of arXiv:2607.15103, see the module docstring).
 
+    As a model correction, pass an instance as ``turbomace.load(..., dispersion=FourierD3(...))`` (or to any driver
+    that takes ``dispersion=``): the model then adds the native FourierD3 of every fully periodic system instead of
+    real-space D3 (#551). Real-space :class:`turbomace.Dispersion` stays the default; this is opt-in only. Native
+    evaluation uses mesh summation and ignores ``device``, ``skin``, ``k_cut`` (the model's device decides) and
+    supports B-spline orders up to 12 and at most 32 elements per system.
+
     Parameters
     ----------
     method : str, optional
@@ -176,12 +182,6 @@ class FourierD3:
     backend : {"torch", "native"}, optional
         What :meth:`compute` runs: the torch autograd reference (default) or the native kernels (host OpenMP or
         CUDA, mesh summation only), which match it to float64 rounding.
-
-    As a model correction, pass an instance as ``turbomace.load(..., dispersion=FourierD3(...))`` (or to any driver
-    that takes ``dispersion=``): the model then adds the native FourierD3 of every fully periodic system instead of
-    real-space D3 (#551). Real-space :class:`turbomace.Dispersion` stays the default; this is opt-in only. Native
-    evaluation uses mesh summation and ignores ``device``, ``skin``, ``k_cut`` (the model's device decides) and
-    supports B-spline orders up to 12 and at most 32 elements per system.
 
     Attributes
     ----------

@@ -43,7 +43,7 @@ def serve(model, atoms, unixsocket=None, host: str = "localhost", port=None, tim
 
     Parameters
     ----------
-    model : TurboMACE or path
+    model : TurboMACE or str
         The potential (a loaded model, or a ``.tmace`` path loaded with the load options below: CPU fp64 by
         default).
     atoms : ase.Atoms
