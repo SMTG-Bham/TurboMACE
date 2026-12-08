@@ -1,10 +1,21 @@
 # TurboMACE
 
-TurboMACE runs trained MACE interatomic potentials on CPUs and GPUs. Export a checkpoint once, then use the same model to calculate energies, forces and stress for one structure or a batch, relax crystals or run molecular dynamics.
+TurboMACE runs trained MACE interatomic potentials on CPUs and GPUs. Export a checkpoint once and reuse it across calculations and simulations.
 
 ## Run your first calculation
 
 [Install TurboMACE](getting-started/installation.md), then [calculate the energy and forces of copper](getting-started/quickstart.md). The quickstart links to a suitable checkpoint, shows how to export it and evaluates two crystal structures in one call.
+
+## What can I do with TurboMACE?
+
+- [Calculate energies, forces and stress](guide/compute.md) for one structure or a batch.
+- [Relax atomic positions and cell dimensions](guide/relax.md) or [run molecular dynamics](guide/md.md) for several structures at once.
+- Calculate [molecular vibrations and crystal phonons](guide/vibrations.md), or estimate [anharmonic crystal free energies](guide/crystal-free-energy.md).
+- Use [path-integral molecular dynamics](guide/pimd.md) to study nuclear quantum effects, isotope substitution and reaction rates.
+- [Add dispersion corrections](guide/dispersion.md) or use a compatible model to predict [electric-field response](guide/macefield.md).
+- On NVIDIA GPUs, [distribute independent structures](guide/multi-gpu.md) or [split one fully periodic simulation across devices](guide/large-systems.md).
+
+Check [support for your device and model](reference/capabilities.md) or compare [measured GPU performance](performance.md#typical-speed).
 
 ## Try a worked example
 
@@ -15,8 +26,6 @@ TurboMACE runs trained MACE interatomic potentials on CPUs and GPUs. Export a ch
 ## Use TurboMACE in your own workflow
 
 [Export your model](guide/export.md), connect it to [ASE or PyTorch](guide/interfaces.md), or [run it in LAMMPS](guide/lammps.md). For function signatures and options, go directly to the [Python API](reference/api.md).
-
-Choosing hardware? Check [which calculations your device supports](reference/capabilities.md) and the [GPU benchmarks](performance.md#typical-speed).
 
 <details>
 <summary>Browse all documentation sections</summary>
