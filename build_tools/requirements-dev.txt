@@ -4,6 +4,7 @@ mace-torch==0.3.16
 nanobind>=2.4,<3
 scikit-build-core>=0.10,<0.12
 pytest>=8,<9
+pytest-cov>=6,<8
 ase>=3.23,<4
 vesin>=0.3,<0.5
 safetensors>=0.4,<1
