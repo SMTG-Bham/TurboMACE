@@ -26,4 +26,11 @@ print(result["forces"].shape)  # (4, 3), one force vector per atom in eV/Å
 print(result["stress"].shape)  # (3, 3), stress tensor in eV/Å³
 ```
 
-To evaluate several structures together, pass a list to `model.compute`. For a simulation, reuse the loaded model with the [ASE calculator](../guide/interfaces.md), [relaxation driver](../guide/relax.md) or [MD driver](../guide/md.md).
+To compare two cell sizes, pass both structures in one call. The two total energies come back in input order, in eV.
+
+```python
+expanded = bulk("Cu", "fcc", a=3.7, cubic=True)
+print(model.compute([atoms, expanded])["energy"])
+```
+
+Continue with [batched relaxation and molecular dynamics](../tutorials/copper.md) using the same model. To use an existing ASE optimizer or dynamics script, attach the [TurboMACE ASE calculator](../guide/interfaces.md) to your atoms.
