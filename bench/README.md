@@ -909,8 +909,9 @@ Rapids and Emerald Rapids sets `tests/fixtures/benchmarks/*-cpu-controlled-2026-
 `scripts/cluster/cpu_gate.slurm` with its `base.json`, and a `manifest.json` that names the runs, the ISA module of
 each (`modules`), the run of the main table (`table_run`), the `radial="exact"` run (`exact_run`) and an optional
 `reference` report of an earlier set to compare with. A set that is absent gives no figures and a sentence that it
-follows. They become `docs/_generated/cpu.md` (included by `docs/performance.md`, "CPU engine") and the CPU table at
-the end of the README block. `--codes-set` (rows of the comparison with other codes) gives
+follows. They become `docs/_generated/cpu.md` (included by `docs/performance.md`, "CPU engine") and the CPU sentence at
+the end of the README block. The README block itself is a summary: the batched drivers in fp32 at one size
+(`README_ATOMS`) and the CPU engine at one size (`README_CPU_ATOMS`), over the CPU types. `--codes-set` (rows of the comparison with other codes) gives
 `docs/_generated/cpu_codes.md`, `--dispersion-set` the dispersion table `docs/_generated/cpu_dispersion.md`, and
 `--cpu-relax` replaces the CPU rows of the relax/MD set. `--check` fails if the committed tables do not match the archives.
 

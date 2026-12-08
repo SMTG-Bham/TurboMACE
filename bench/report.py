@@ -11,7 +11,10 @@ An archived set is a directory under ``bench/baselines/`` of TurboMACE-data-stor
 A second set (``--cpu-set``) holds the CPU engine: one ``bench.suite`` report (``<run>/base.json``) per run of
 ``scripts/cluster/cpu_gate.slurm`` and a ``manifest.json`` that names the runs, the ISA module of each, the run
 the main table comes from and an optional reference report (an earlier set) to compare with. It becomes
-``docs/_generated/cpu.md`` (included by ``docs/performance.md``) and the CPU table of the README block.
+``docs/_generated/cpu.md`` (included by ``docs/performance.md``) and the CPU line of the README block.
+
+The README block is a summary: one fp32 table of the batched drivers at ``README_ATOMS`` and one sentence on the CPU
+engine at ``README_CPU_ATOMS``; every other size and precision is in the generated docs pages.
 
 Nothing is copied by hand, so the README, the docs and the archived data cannot drift apart.
 Regenerate after archiving a new set; ``--check`` fails if the committed Markdown is out of date.
@@ -512,23 +515,25 @@ def generate_cpu(paths):
     return "".join(parts), sets
 
 
+README_CPU_ATOMS = 1080
+
+
 def readme_cpu(sets):
-    """The CPU table of the README block: 16-thread calls of the default module on every CPU type."""
-    head = ["Atoms"] + [f"{m['cpu_short']} (ms, fp64 / fp32)" for m, _ in sets]
-    first = sets[0][0]
-    mains = [runs[m["table_run"]] for m, runs in sets]
-    rows = []
-    for atoms in sorted({k[1] for k in mains[0]}):
-        if atoms < 135:
-            continue
-        cells = [atoms]
-        for main in mains:
-            a, b = main.get(("fp64", atoms, 16)), main.get(("fp32", atoms, 16))
-            cells.append(f"{ms(a['s'])} / {ms(b['s'])}" if a and b else "–")
-        rows.append(cells)
-    return (f"\nCPU engine on one socket, 16 threads, default module, MACE-OMAT-0 medium on SrTiO3, energy, forces and "
-            f"stress on a prebuilt graph (main `{first['commit'][:8]}`, {first['date']}, three interleaved rounds on an "
-            "exclusive node per CPU type):\n\n" + table(head, rows))
+    """The CPU line of the README block: one 16-thread call of the default module at one size, over the CPU types."""
+    mains = [(m["cpu_short"], runs[m["table_run"]]) for m, runs in sets]
+    found = [(name, main.get(("fp32", README_CPU_ATOMS, 16)), main.get(("fp64", README_CPU_ATOMS, 16)))
+             for name, main in mains]
+    found = [(name, a, b) for name, a, b in found if a and b]
+    if not found:
+        return ""
+
+    def span(rows):
+        lo, hi = min(r["s"] for r in rows), max(r["s"] for r in rows)
+        return f"{ms(lo)} ms" if ms(lo) == ms(hi) else f"{ms(lo)}-{ms(hi)} ms"
+
+    return (f"\nOn the CPU, one 16-thread socket evaluates {README_CPU_ATOMS:,} atoms of SrTiO3 (MACE-OMAT-0 medium, "
+            f"prebuilt graph) in {span([a for _, a, _ in found])} in fp32 and {span([b for _, _, b in found])} in fp64 "
+            f"({', '.join(name for name, _, _ in found)}).\n")
 
 
 # ---------------------------------------------------------------- other codes on the CPU (xcode_cpu.py rows)
@@ -706,34 +711,31 @@ def generate(path, cpu_relax=None):
     return "".join(parts), data
 
 
-def readme_block(data, cpu=None):
-    """A short headline table for the README (fp64 / fp32 multiples at three sizes per driver), then the CPU one."""
-    def ratios(kind, tools, key, sizes):
-        sets = {d["prec"]: per_size(d["rows"], key) for d in data.get(kind, [])}
-        rows = []
-        for atoms in sizes:
-            ours = {p: s.get(atoms, {}).get("turbomace") for p, s in sets.items()}
-            if not all(ours.values()):
-                continue
-            cells = [atoms, " / ".join(sec(ours[p][key]) for p in ("fp64", "fp32"))]
-            for tool, _ in tools[1:]:
-                vals = []
-                for p in ("fp64", "fp32"):
-                    r = sets[p].get(atoms, {}).get(tool)
-                    vals.append(times(r[key] / ours[p][key]) if r else "fails")
-                cells.append(" / ".join(vals))
-            rows.append(cells)
-        return rows
+README_ATOMS = 512
+README_OTHERS = [("turbomace-torchsim", "torch-sim + TurboMACE"), ("mace-torchsim", "torch-sim + mace-torch"),
+                 ("turbomace-ase", "ASE + TurboMACE"), ("mace-ase", "ASE + mace-torch")]
 
-    relax = ratios("relax_tools", RELAX_TOOLS, "s_per_structure", (8, 512, 1728))
-    md = ratios("md_tools", MD_TOOLS, "s_per_structure_1000", (8, 512, 13824))
-    return ("Batched drivers on one A100-80GB, MACE-OMAT-0 medium, rattled MgO supercells (fp64 / fp32). The first "
-            "data column is seconds per structure (relaxation: FIRE to 0.02 eV/Å with the cell; MD: per 1000 "
-            "Langevin steps); the others are how many times longer each tool takes. Single runs on a shared "
-            "cluster: indicative. Full tables, plots and method: `docs/performance.md` "
-            "(generated by `python -m bench.report`).\n\n"
-            + table(["Atoms", "turbomace.relax (s)"] + [l for _, l in RELAX_TOOLS[1:]], relax) + "\n"
-            + table(["Atoms", "turbomace.md (s)"] + [l for _, l in MD_TOOLS[1:]], md)
+
+def readme_block(data, cpu=None):
+    """The README's batched-driver table (fp32, one size: TurboMACE's seconds and how many times longer each other
+    tool takes), then a one-line CPU summary. The full tables are in docs/_generated/benchmarks.md."""
+    rows = []
+    for kind, label, key in (("relax_tools", "Relaxation", "s_per_structure"),
+                             ("md_tools", "MD, 1000 steps", "s_per_structure_1000")):
+        sizes = next((per_size(d["rows"], key) for d in data.get(kind, []) if d["prec"] == "fp32"), {})
+        at = sizes.get(README_ATOMS, {})
+        ours = at.get("turbomace")
+        if not ours:
+            continue
+        cells = [label, sec(ours[key])]
+        for tool, _ in README_OTHERS:
+            r = at.get(tool)
+            cells.append(times(r[key] / ours[key]) if r else "–")
+        rows.append(cells)
+    return (f"Batched relaxation and MD of {README_ATOMS}-atom rattled MgO cells with MACE-OMAT-0 medium on one "
+            "A100-80GB (fp32): seconds per structure with TurboMACE's own drivers, and how many times longer the same "
+            "work takes through other tools (single runs on a shared cluster: indicative).\n\n"
+            + table(["Driver", "TurboMACE (s)"] + [l for _, l in README_OTHERS], rows)
             + (readme_cpu(cpu) if cpu else ""))
 
 

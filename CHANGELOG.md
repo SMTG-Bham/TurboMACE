@@ -2,6 +2,12 @@
 
 Unreleased updates:
 
+- The README's Performance section is a summary: the paper's throughput and capacity figures (SVG copies in
+  `docs/_static/paper/`, provenance in `PROVENANCE.txt` there), one sentence on LAMMPS against Symmetrix-XL 0.2.0,
+  and a generated block that `python -m bench.report` now writes as
+  one fp32 table of the batched drivers at 512 atoms and one sentence on the CPU engine at 1,080 atoms
+  (`README_ATOMS`, `README_CPU_ATOMS`). The fp64 columns, the other sizes and the per-CPU table stay in
+  `docs/performance.md`.
 - `device="metal"` on a Mac with no visible Metal device (a GPU-less VM or runner) now raises
   `no Metal device is visible on this machine; use device='cpu'` instead of
   `RuntimeError: Metal backend: device index out of range` (#482). CPU runs are unchanged, and nothing picks Metal
