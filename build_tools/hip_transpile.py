@@ -286,6 +286,7 @@ def adapt(name: str, source: str) -> str:
     source = source.replace("cudaErrorMemoryAllocation", "hipErrorOutOfMemory")
     source = source.replace("cudaDevAttrMaxSharedMemoryPerBlockOptin", "hipDeviceAttributeMaxSharedMemoryPerBlock")
     source = source.replace("cudaDevAttrMultiProcessorCount", "hipDeviceAttributeMultiprocessorCount")
+    source = re.sub(r'\bcudaDevAttr(\w+)', r'hipDeviceAttribute\1', source)  # HIP's name for the rest
     source = re.sub(r'\bcublas([A-Za-z0-9_]+)', r'hipblas\1', source)
     source = source.replace("CUBLAS_", "HIPBLAS_")
     source = re.sub(r'\bcuda([A-Z][A-Za-z0-9_]*)', r'hip\1', source)

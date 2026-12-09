@@ -36,6 +36,7 @@ def test_generated_engine_has_no_nvidia_execution_paths(tmp_path, translator):
     assert "__syncwarp" not in compiled
     assert not re.search(r"\b__shfl\w*_sync\b", compiled)
     assert "hipGraphLaunch(" not in compiled
+    assert "hipDevAttr" not in compiled  # HIP spells device attributes hipDeviceAttribute*
     node = (tmp_path / "hip_node_ops.hip").read_text()
     assert "E.gemm(" in node and "lsm::" not in node
     assert "k_conv_bwd_send_blk" in (tmp_path / "hip_conv.hip").read_text()
