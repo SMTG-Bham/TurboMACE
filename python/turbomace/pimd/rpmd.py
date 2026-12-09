@@ -1,4 +1,4 @@
-"""Ring-polymer molecular dynamics: RPMD and thermostatted RPMD (#63).
+"""Ring-polymer molecular dynamics: RPMD and thermostatted RPMD.
 
 RPMD (Craig and Manolopoulos, J. Chem. Phys. 121, 3368 (2004)) approximates the Kubo-transformed quantum
 correlation function of position-dependent operators by classical correlation functions of the ring-polymer
@@ -53,7 +53,7 @@ def autocorrelation(series, max_lag: int):
 
 
 def spectrum(times, correlation, temperature=None, window: str = "hann", padding: int = 4):
-    """Spectrum of a Kubo-transformed autocorrelation, such as :attr:`RPMDCorrelation.velocity` (#141).
+    """Spectrum of a Kubo-transformed autocorrelation, such as :attr:`RPMDCorrelation.velocity`.
 
     ``I(w) = int C(t) W(t) exp(-i w t) dt`` over ``-t_max .. t_max`` for an even ``C``, that is
     ``2 int_0^t_max C(t) W(t) cos(w t) dt`` (trapezoid rule), with the window ``W`` falling from 1 at ``t = 0`` to 0
@@ -111,7 +111,7 @@ def spectrum(times, correlation, temperature=None, window: str = "hann", padding
 
 
 def langevin_kernel(wavenumbers, friction: float):
-    """The broadening of a Langevin thermostat on a power spectrum (#531), as a matrix ``K`` ``[n, n]`` on a uniform
+    """The broadening of a Langevin thermostat on a power spectrum, as a matrix ``K`` ``[n, n]`` on a uniform
     grid of ``wavenumbers`` from 0 (cm^-1): ``y = K f`` is the spectrum (in :func:`spectrum`'s normalisation) of a
     system whose unthermostatted spectrum is ``f``, when every degree of freedom feels the friction ``friction``
     (1/fs).
@@ -142,7 +142,7 @@ def langevin_kernel(wavenumbers, friction: float):
 
 
 def deconvolve(wavenumbers, intensity, friction: float, iterations: int = 2000):
-    """The unthermostatted spectrum behind a Langevin-thermostatted one (#531): ``(intensity, residuals)``.
+    """The unthermostatted spectrum behind a Langevin-thermostatted one: ``(intensity, residuals)``.
 
     Solves ``y = K f`` for ``f >= 0`` with ``K`` = :func:`langevin_kernel` by the image space reconstruction
     algorithm, ``f <- f (K^T y) / (K^T K f)`` from ``f = y`` (Daube-Witherspoon and Muehllehner, IEEE Trans. Med.
@@ -206,7 +206,7 @@ class RPMDCorrelation:
     runs: list
 
     def infrared_spectrum(self, window: str = "hann", padding: int = 4):
-        """Relative IR absorption from the centroid total dipole, averaged over trajectories (#140).
+        """Relative IR absorption from the centroid total dipole, averaged over trajectories.
 
         Returns wavenumbers (cm^-1) and omega^2 times the Kubo dipole spectrum per Cartesian axis.
         Volume, temperature and electromagnetic prefactors for absolute absorption are omitted.
@@ -221,7 +221,7 @@ class RPMDCorrelation:
 
 
 def check_trotter(driver: str, pimd_kwargs):
-    """Refuse Eco springs in a dynamics driver (#373): the paper validates Eco for static sampling (and
+    """Refuse Eco springs in a dynamics driver: the paper validates Eco for static sampling (and
     elevated-temperature centroid dynamics), not for RPMD, TRPMD or their rates."""
     if pimd_kwargs.get("path_integral", "trotter") != "trotter" or pimd_kwargs.get("omega_max") is not None:
         raise ValueError(f"{driver} runs Trotter springs only: RPMD and TRPMD require the Trotter action")
@@ -229,7 +229,7 @@ def check_trotter(driver: str, pimd_kwargs):
 
 def _stages(run_dir, driver, args, *, mutable=()):
     """``stage(name)``: the checkpoint directory of a stage under ``run_dir`` (``None`` without one), after
-    recording or checking the driver's arguments (#144)."""
+    recording or checking the driver's arguments."""
     if run_dir is None:
         return lambda name: None
     from .checkpoint import driver_record
@@ -276,7 +276,7 @@ def rpmd(atoms, model, beads: int, temperature: float = 300.0, trajectories: int
         Seed of the equilibration; the dynamics uses a seed hashed from it
         (:func:`turbomace.pimd.noise.stage_seed`).
     run_dir : str or os.PathLike, optional
-        Checkpoint the two stages under ``run_dir/equilibration`` and ``run_dir/dynamics`` (#144). Called again
+        Checkpoint the two stages under ``run_dir/equilibration`` and ``run_dir/dynamics``. Called again
         with the same arguments, ``rpmd`` restores a finished stage, resumes an unfinished one and gives the
         uninterrupted result; ``run_dir/driver.json`` refuses other arguments (``max_lag`` and ``select`` may
         change, since they only shape the analysis). Pass ``checkpoint_interval`` for checkpoints within a stage.
@@ -287,7 +287,7 @@ def rpmd(atoms, model, beads: int, temperature: float = 300.0, trajectories: int
     **pimd_kwargs
         Passed to both :func:`~turbomace.pimd.pimd` calls (``masses``, ``max_atoms``, ``skin``,
         ``checkpoint_interval``, ...). ``bias``, ``checkpoint_dir`` (use ``run_dir``) and ``thermostat`` are not
-        accepted, nor ``path_integral="eco"``: RPMD and TRPMD with Eco springs are not validated (#373).
+        accepted, nor ``path_integral="eco"``: RPMD and TRPMD with Eco springs are not validated.
     """
     from .driver import pimd
     from .state import resolve_masses

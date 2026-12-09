@@ -53,7 +53,7 @@ inline T act_df(int fn, T x) {
   }
 }
 
-// Activation loops of the CPU ops (#304): f[i] = c f(x[i]) and df[i] = c f'(x[i]) for n contiguous elements
+// Activation loops of the CPU ops: f[i] = c f(x[i]) and df[i] = c f'(x[i]) for n contiguous elements
 // (f or df may be null; f may be x), with the switch on fn outside the loop. The default evaluates whole
 // vectors with simd.hpp's exp / sigmoid / SiLU / tanh, value and derivative from one exponential; results differ
 // from act_f / act_df at rounding level (a few ulp; the derivatives of SiLU, sigmoid and tanh far from 0 are more
@@ -188,10 +188,10 @@ struct RadialFn {
                      std::vector<double>& out, std::vector<double>& dout) const = 0;
   // A consumer that calls eval edge by edge says here that its edges come grouped by sender (g.send_edges, the conv's
   // sender pass) until it resets the flag; otherwise they come by receiver, in edge order. A provider that evaluates
-  // a block of edges at once (the exact radial MLP, #296) chooses the block from it. Set outside parallel regions.
+  // a block of edges at once (the exact radial MLP) chooses the block from it. Set outside parallel regions.
   virtual void sender_order(bool) const {}
   // The weights of edge e, columns [col0, col0 + ncol), in place in the calling thread's block of a provider that
-  // evaluates blocks of edges (#296), and their d/dr in *drow when want_d; valid until the thread asks the provider
+  // evaluates blocks of edges, and their d/dr in *drow when want_d; valid until the thread asks the provider
   // for another edge. Null when there is no such block (no blocks, an edge past the cutoff, columns of more than
   // one block): the consumer then calls eval.
   virtual const real* block_row(const Graph&, int64_t /*e*/, int64_t /*col0*/, int64_t /*ncol*/, bool /*want_d*/,
@@ -204,14 +204,14 @@ struct RadialFn {
   virtual bool direction_symmetric() const { return false; }
   // edges with r >= cutoff() have zero weights and zero dE/dr (Verlet-skin edges): consumers may skip them
   virtual double cutoff() const { return std::numeric_limits<double>::infinity(); }
-  // Weights of every edge of graph g stored by this call, or null (#291): edge e's row is rows + e * stride (all
+  // Weights of every edge of graph g stored by this call, or null: edge e's row is rows + e * stride (all
   // columns, what eval would copy out), its d/dr row drows + e * stride (*drows null when d/dr was not stored).
   // Consumers read them in place instead of calling eval.
   virtual const real* materialised_rows(const Graph& g, int64_t& stride, const real** drows) const {
     (void)g, (void)stride, (void)drows;
     return nullptr;
   }
-  // Spline-table rows for a consumer that evaluates the cubic itself (the conv's edge-tiled forward kernel, #316).
+  // Spline-table rows for a consumer that evaluates the cubic itself (the conv's edge-tiled forward kernel).
   // spline_layout: 0 when eval does not read a spline table (exact MLP); 1 packed fp64 rows (double A, B, then float
   // C, D: 24 bytes per column, RadialOp::build_packed); 2 rows of four real arrays A, B, C, D. *n_out: columns per row.
   virtual int spline_layout(int64_t* n_out) const {

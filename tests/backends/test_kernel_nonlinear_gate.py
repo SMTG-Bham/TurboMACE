@@ -1,4 +1,4 @@
-"""The NonLinear interaction block's fused gate (#23): ``lower`` turns gate(node_div(m1, rho) + res) into one
+"""The NonLinear interaction block's fused gate: ``lower`` turns gate(node_div(m1, rho) + res) into one
 ``nl_gate`` op (``TM_NL_FUSE=0`` or ``lower(..., fuse=False)`` keeps the three ops) and narrows the res linear to
 the blocks it writes. Results must match the unfused ops on both engines, tiled and untiled."""
 
@@ -91,7 +91,7 @@ def test_cpu_fused_matches_unfused(name, precision, monkeypatch):
     _check(_both(name, "cpu", precision, monkeypatch), 1e-12 if precision == "fp64" else 2e-6)
 
 
-# The gate in the A-operand load of the following linear (#507, TM_NL_GATE_LOAD, CPU packed kernel): the nl_gate
+# The gate in the A-operand load of the following linear (TM_NL_GATE_LOAD, CPU packed kernel): the nl_gate
 # stores nothing and linear_2 forms its rows chunk by chunk with the nl_gate's own arithmetic. Switches are read once
 # per process or at load, and the ISA module is chosen at import, so each run is a fresh process.
 _GATE_SCRIPT = r"""

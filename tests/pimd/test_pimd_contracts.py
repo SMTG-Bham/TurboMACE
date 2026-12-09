@@ -1,4 +1,4 @@
-"""Stage 0 contracts of the path-integral code (#58): units, normal modes, noise and the bead force adapter."""
+"""Stage 0 contracts of the path-integral code: units, normal modes, noise and the bead force adapter."""
 
 import math
 
@@ -269,7 +269,7 @@ def test_force_only_retry_after_oom():
 
 
 def test_hip_models_are_rejected():
-    """A HIP model raises instead of falling through to the CPU-tensor path, unqualified (#355, #269)."""
+    """A HIP model raises instead of falling through to the CPU-tensor path, unqualified."""
     from ase.build import molecule
 
     trap = HarmonicTrap(1.0)
@@ -301,7 +301,7 @@ def test_bead_forces_cuda_tiled_match_cpu(synthetic):
 
 
 def test_top_level_namespace_is_the_user_api():
-    """``turbomace.pimd`` exports the user API only; building blocks stay in their submodules (#101)."""
+    """``turbomace.pimd`` exports the user API only; building blocks stay in their submodules."""
     import turbomace.pimd as tp
 
     assert set(tp.__all__) == {
@@ -323,7 +323,7 @@ def test_top_level_namespace_is_the_user_api():
 
 def test_cayley_free_ring_step_is_a_slower_rotation():
     """The Cayley step rotates each internal mode by ``2 atan(omega dt/2)`` instead of ``omega dt``, so it keeps the
-    mode's energy, stays below a half turn however stiff the mode, and moves the centroid like the exact step (#139)."""
+    mode's energy, stays below a half turn however stiff the mode, and moves the centroid like the exact step."""
     P, dt = 8, 0.7
     omega = torch.as_tensor(np.outer(frequencies(P), [0.5, 30.0]))  # a soft and a very stiff ring
     mass = torch.tensor([1.008, 2.014])
@@ -346,7 +346,7 @@ def test_cayley_free_ring_step_is_a_slower_rotation():
 
 
 def test_ipi_client_arguments():
-    """``turbomace.ipi.serve`` needs exactly one of a UNIX socket name and a port, and the CLI parses (#145)."""
+    """``turbomace.ipi.serve`` needs exactly one of a UNIX socket name and a port, and the CLI parses."""
     from ase import Atoms
 
     from turbomace.ipi import main, serve
@@ -361,7 +361,7 @@ def test_ipi_client_arguments():
 
 def test_ipi_stress_is_the_name_and_virial_its_alias(monkeypatch):
     """``serve(stress=)`` is ``compute``'s name for the option; ``virial=`` stays as an alias, and the two may not
-    disagree (#477)."""
+    disagree."""
     import ase.calculators.socketio as socketio
     from ase import Atoms
 
@@ -397,7 +397,7 @@ def test_ipi_stress_is_the_name_and_virial_its_alias(monkeypatch):
 
 
 def test_pimd_auto_skin_is_the_default_skin():
-    """``pimd(skin="auto")`` takes the same type as every other front end and gives the bead-aware 1.0 (#476)."""
+    """``pimd(skin="auto")`` takes the same type as every other front end and gives the bead-aware 1.0."""
     from turbomace.pimd import pimd
 
     auto = pimd(argon_cluster(), LJModel(), beads=2, steps=3, timestep=1.0, log_interval=1, skin="auto")

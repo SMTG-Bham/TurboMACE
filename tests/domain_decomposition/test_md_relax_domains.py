@@ -1,10 +1,10 @@
-"""turbomace.md and turbomace.relax over many GPUs (#44, ``domains=``) against the single-GPU path.
+"""turbomace.md and turbomace.relax over many GPUs (``domains=``) against the single-GPU path.
 
 Eight ranks (2x2x2 domains) share the available GPUs through gloo, as in
 tests/domain_decomposition/test_domain_decomposition.py. With counter-based
 noise (``noise="hash"``) MD on one GPU and over the domains follows the same trajectory to rounding for NVE,
 Langevin (with fresh Maxwell-Boltzmann velocities), Bussi, a Nose-Hoover chain, Andersen, NpT with isotropic and
-anisotropic stochastic cell rescaling, NpT with the G-JF thermostat and Langevin piston (#45; its in-step per-atom
+anisotropic stochastic cell rescaling, NpT with the G-JF thermostat and Langevin piston (its in-step per-atom
 scratch migrates with the atoms), full-cell MTK and with load balancing; FIRE, L-BFGS, BFGS, CellAwareBFGS and
 L-BFGS with a line search, at fixed and variable cell, take the same steps to the same positions. A run
 checkpointed and resumed through md(...) equals an unbroken one, and per-rank trajectory files hold the gathered
@@ -44,7 +44,7 @@ def _md_cases():
         "npt_gjf": dict(ensemble=NPT(GJF(friction=0.02), LangevinPiston(pressure=2.0, compressibility=0.05, tau=1000.0,
                                                                           friction=0.02)), temperature=600.0),
         "nve_balanced": dict(ensemble=NVE(), balance=1.0),  # domains only (rebalance at every rebuild)
-        # MTK (#45): the cell moves between the half drifts (MID), sums of the kinetic tensor over the ranks
+        # MTK: the cell moves between the half drifts (MID), sums of the kinetic tensor over the ranks
         "npt_mtk_full": dict(ensemble=NPT(Langevin(friction=0.02), MTK(pressure=-1.0, tau=100.0)),
                              temperature=600.0),
     }
@@ -54,7 +54,7 @@ MD_CASES = ("nve", "langevin", "bussi", "nhc", "npt_bussi", "npt_aniso", "anders
             "npt_mtk_full")
 # steps per optimiser: L-BFGS amplifies rounding on this rough synthetic landscape (one GPU alone: a 1e-12 A
 # perturbation grows to 3e-7 A in 40 steps and to 28 eV in 80), FIRE does not.
-# #45: line searches branch on energy comparisons, so they are kept short like L-BFGS; they stop at the step
+# line searches branch on energy comparisons, so they are kept short like L-BFGS; they stop at the step
 # limit, so the retreat to the best point of the line runs on both paths
 RELAX_CASES = {"fire": 80, "lbfgs": 20, "lbfgs_cell": 20, "bfgs": 20, "lbfgsls_cell": 12, "cabfgs_cell": 20}
 LOG_FIELDS = ("step", "energy", "kinetic", "temperature", "pressure", "volume", "conserved")
@@ -111,7 +111,7 @@ def _worker(rank, size, port, model_path, out_dir):
     save = {}
     for case in MD_CASES:
         at, kw = _md_args(case)
-        # 2x2x2: every axis split, so edges and corners exchange too (domains="auto" picks 1x2x4 here, #678; the
+        # 2x2x2: every axis split, so edges and corners exchange too (domains="auto" picks 1x2x4 here; the
         # runs below keep "auto")
         r = MD._run_with_options(at, tm, domains=(2, 2, 2), **kw, **MD_KW)
         assert r.domain.grid.dims == (2, 2, 2) and not r.failed

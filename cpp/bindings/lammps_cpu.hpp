@@ -1,4 +1,4 @@
-// The CPU engines behind the LAMMPS C table (#40; turbomace/lammps_api.h). lammps_cpu.cpp is compiled twice
+// The CPU engines behind the LAMMPS C table (turbomace/lammps_api.h). lammps_cpu.cpp is compiled twice
 // (lammps_cpu_f32.cpp defines TM_CPU_F32 first), like the CPU engine itself: *_64 drive turbomace::Engine,
 // *_32 turbomace::f32::Engine.
 #pragma once
@@ -15,7 +15,7 @@
 #include "turbomace/lammps_api.h"
 #include "turbomace/tmace_reader.hpp"
 
-// LAMMPS compute turbomace/timing (#669): a state's time record while timing is on (turbomace_lammps_set_timing), in
+// LAMMPS compute turbomace/timing: a state's time record while timing is on (turbomace_lammps_set_timing), in
 // ms summed over the compute calls since the last read. A lap clock charges each interval of a call to one stage: the
 // glue's own laps (lap), the engine's phase marks (mark: 0 the graph is ready, 1 the energies are) and the end of the
 // engine's work (engine_done). The halo callbacks add their time to comm by direction; it is taken out of the forward
@@ -89,7 +89,7 @@ void tm_stage_hook(Eng& e, TmStageTiming& t) {
 
 // Per-state host data of a CPU engine and the halo of its current graph version.
 struct TmLammpsCpu {
-  // a polar or MACELES model on several ranks (#641): the structure's cell, pbc, charge and spin for every call, and
+  // a polar or MACELES model on several ranks: the structure's cell, pbc, charge and spin for every call, and
   // the long-range sums over the ranks (Engine::set_halo_allreduce; first: the rank that counts the per-k terms)
   struct Polar {
     bool on = false;
@@ -104,12 +104,12 @@ struct TmLammpsCpu {
   std::vector<double> shifts, node_e;
   tm_exchange_fn exchange = nullptr;  // this call's
   void* user = nullptr;
-  // polar models (#554): one rank, the ghosts folded onto their owners (tm_fold_graph); fold_version moves with the
+  // polar models: one rank, the ghosts folded onto their owners (tm_fold_graph); fold_version moves with the
   // folded shifts, which follow the box
   std::vector<int32_t> fold_owner, fold_sender, fold_system;
   std::vector<double> fold_shifts, fold_shifts_prev;
   int64_t fold_version = 0;
-  // TM_LAMMPS_FOLD (#513, default on): the ghosts that are periodic images of this rank's own atoms are folded onto
+  // TM_LAMMPS_FOLD (default on): the ghosts that are periodic images of this rank's own atoms are folded onto
   // their owners (the bond keeps its vector as a shift), so the engine's rows are the owned atoms, then the ghosts
   // of other ranks (compact rows, LAMMPS order) and its halo has MPI peers only (none on one rank). tm_fold_images.
   bool fold = false;
@@ -120,10 +120,10 @@ struct TmLammpsCpu {
   std::vector<int64_t> img_edge;              // folded edges: edge index, its ghost sender and the owner
   std::vector<int32_t> img_ghost, img_owner;
   std::vector<double> c_x, c_forces, c_avir;
-  // TM_LAMMPS_PROFILE=1 (#312): calls, graph builds and glue time since the first call
+  // TM_LAMMPS_PROFILE=1: calls, graph builds and glue time since the first call
   int64_t n_calls = 0, n_builds = 0, n_local = 0, n_engine_rows = 0;
   double setup_ms = 0.0, outside_ms = 0.0;
-  TmStageTiming timing;  // compute turbomace/timing (#669); the state's record for every engine kind
+  TmStageTiming timing;  // compute turbomace/timing; the state's record for every engine kind
 };
 
 // The halo spec of a new graph version: offsets, the number of image peers (rank -1, first), checks.
@@ -149,8 +149,8 @@ inline void tm_take_halo(const tm_halo_spec* halo, std::vector<int64_t>& send_of
 // One MPI rank, every ghost a periodic image of an owned atom (halo peers with peer_rank -1 only): fold each ghost
 // onto its owner. An edge from ghost g to owned atom i becomes an edge from owner(g) with the shift
 // x[owner(g)] - x[g] (the engines' bond vector is x[i] - x[sender] + shift = x[i] - x[g]), so the engine sees an
-// ordinary periodic structure of the owned atoms (what a model with long-range sums needs, #554; the Metal engine
-// does the same, #40). `who` names the engine in the error. Call on a new graph version, then tm_fold_shifts on
+// ordinary periodic structure of the owned atoms (what a model with long-range sums needs; the Metal engine
+// does the same). `who` names the engine in the error. Call on a new graph version, then tm_fold_shifts on
 // every call.
 inline void tm_fold_graph(const tm_halo_spec* halo, std::vector<int64_t>& send_off, std::vector<int64_t>& recv_off,
                           int64_t& n_self, int64_t& n_peers, int64_t nlocal, int64_t nghost, int64_t E,
@@ -185,7 +185,7 @@ inline void tm_fold_graph(const tm_halo_spec* halo, std::vector<int64_t>& send_o
   shifts.resize(size_t(std::max<int64_t>(E, 1)) * 3);
 }
 
-// Any number of MPI ranks (#513, TM_LAMMPS_FOLD): fold the ghosts that are images of this rank's own rows (image
+// Any number of MPI ranks (TM_LAMMPS_FOLD): fold the ghosts that are images of this rank's own rows (image
 // peers, peer_rank -1) onto their owners, as tm_fold_graph does on one rank, and keep the ghosts of other ranks as
 // rows of the engine's halo. Engine rows: 0 .. nlocal-1 the owned atoms, then the other ranks' ghosts in LAMMPS order
 // (c_row maps them back). The halo keeps the MPI peers only, in the caller's order, with their ghost rows renumbered,
@@ -279,7 +279,7 @@ inline void tm_fold_shifts(const std::vector<int32_t>& fold_sender, int64_t E, c
 TM_LAMMPS_CPU_DECL(64)
 TM_LAMMPS_CPU_DECL(32)
 
-// The CPU engines' entry points as a table (#513). libturbomace_lammps holds the portable build of the CPU engines; on
+// The CPU engines' entry points as a table. libturbomace_lammps holds the portable build of the CPU engines; on
 // x86-64 Linux the same sources are also built for x86-64-v3 and x86-64-v4 into libturbomace_lammps_v3.so and
 // libturbomace_lammps_v4.so (beside it), which export turbomace_lammps_cpu_table(). tm_cpu() picks the newest one this
 // CPU runs at the first load (TM_ISA=base|v3|v4 forces one, as for the Python package's _core modules) and the C

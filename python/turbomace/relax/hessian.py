@@ -1,4 +1,4 @@
-"""Optimisers with a dense model Hessian per system (#45): :class:`RFO` and :class:`TrustRegionQuasiNewton`.
+"""Optimisers with a dense model Hessian per system: :class:`RFO` and :class:`TrustRegionQuasiNewton`.
 
 Both keep the Hessian ``B`` itself (not its inverse) of every system as a dense ``[3 n, 3 n]`` matrix over its padded
 rows (``n`` the largest number of rows in the batch), start it at ``alpha I`` and update it with the BFGS formula

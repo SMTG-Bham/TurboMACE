@@ -1,4 +1,4 @@
-"""Harmonically mapped averaging (HMA) of the potential energy and the pressure of crystals (#363).
+"""Harmonically mapped averaging (HMA) of the potential energy and the pressure of crystals.
 
 ``MD(model, ensemble=NVT(...), hma=HMA(reference)).run(crystal)`` adds three per-system fields to the log:
 ``energy_hma`` (eV), ``pressure_hma`` (GPa) and ``hma_fdr`` (eV, the sum ``F . dr`` below). Their means are those of

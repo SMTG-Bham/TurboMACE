@@ -1,4 +1,4 @@
-"""Fourth-order direct isotope estimators for a finite-P isotropic oscillator (#528)."""
+"""Fourth-order direct isotope estimators for a finite-P isotropic oscillator."""
 
 from types import SimpleNamespace
 

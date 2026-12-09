@@ -1,4 +1,4 @@
-"""Single-bead generalised Langevin equation for quantum thermostat sampling (#135)."""
+"""Single-bead generalised Langevin equation for quantum thermostat sampling."""
 
 import numpy as np
 import torch

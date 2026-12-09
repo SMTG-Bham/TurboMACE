@@ -202,7 +202,7 @@ class NoseHooverChain(Thermostat):
     stages = (Stage.PRE_STEP, Stage.POST_STEP)
     params = ("tau", "chain_length", "n_respa", "n_yoshida")
     state_tags = {"xi": "sys", "p_xi": "sys"}
-    graph_safe = True  # the chain state is carried in the step graphs' ring (#503)
+    graph_safe = True  # the chain state is carried in the step graphs' ring
 
     def __init__(self, tau: float = 100.0, chain_length: int = 3, n_respa: int = 1, n_yoshida: int = 3):
         self.tau = positive("tau", tau)
@@ -211,7 +211,7 @@ class NoseHooverChain(Thermostat):
         self.n_yoshida = count("n_yoshida", n_yoshida, (1, 3, 5, 7))
 
     def init_state(self, st):
-        # its chain masses Q = N_f kT tau^2 follow the target: 0 K would divide by zero (#127)
+        # its chain masses Q = N_f kT tau^2 follow the target: 0 K would divide by zero
         check_positive(st, "NoseHooverChain", "")
         z = torch.zeros((st.S, self.chain_length), dtype=torch.float64, device=st.kt.device)
         return {"xi": z, "p_xi": z.clone()}

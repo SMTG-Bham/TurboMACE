@@ -1,5 +1,5 @@
 """Element-pair spline tables with per-pair grids (TM_PAIR_GRID, TM_GRID_STEPS, TM_PAIR_SEGS) and the ZBL
-early return (TM_ZBL_SKIP), #23.
+early return (TM_ZBL_SKIP).
 
 Per-pair grids choose the interval counts of every pair table separately (the Agnesi and Soft transforms
 move each pair's rough short-range part to its own r0), so the tables are smaller for the same tolerance
@@ -7,7 +7,7 @@ and the results stay within the spline tolerance of the exact radial MLP. The ZB
 results bit-identical.
 
 Models with apply_cutoff=False and no element-pair inputs get one CPU table in the transformed distance instead
-(TM_XTABLE, #491): it serves every pair, is far smaller, and meets the same tolerance against the exact MLP.
+(TM_XTABLE): it serves every pair, is far smaller, and meets the same tolerance against the exact MLP.
 """
 
 import re
@@ -60,7 +60,7 @@ def _close(x, ref, tol):
 
 
 def _table_mb(text):
-    # the host build prints "radial: ...", the CUDA device build (the CUDA default, #507) "radial (device build): ..."
+    # the host build prints "radial:...", the CUDA device build (the CUDA default) "radial (device build):..."
     found = re.findall(r"radial(?: \(device build\))?: \d+ pair tables x .* ([0-9.]+) MB", text)
     assert found, text[-2000:]
     return float(found[-1])
@@ -75,7 +75,7 @@ def test_pair_grids_are_smaller_and_accurate(program, device, monkeypatch, capfd
     err = capfd.readouterr().err
     mb_pair = _table_mb(err)
     assert "per-pair grids" in err
-    assert "x-table" not in err  # apply_cutoff=True: the MLP input carries the envelope (#491)
+    assert "x-table" not in err  # apply_cutoff=True: the MLP input carries the envelope
     assert mb_pair < 0.8 * mb_shared, (mb_pair, mb_shared)
     _, exact = _run(program, device, monkeypatch, {}, radial="exact")
     capfd.readouterr()
@@ -147,7 +147,7 @@ def test_pairs_with_equal_radii_share_a_table(device, monkeypatch, capfd):
         assert np.array_equal(x, y), k
 
 
-# ---------------------------------------------------------------- one table in the transformed distance (#491)
+# ---------------------------------------------------------------- one table in the transformed distance
 XZ = (1, 6, 8, 16)  # covalent radii 0.31, 0.76, 0.66, 1.05: ten distinct radius sums
 
 

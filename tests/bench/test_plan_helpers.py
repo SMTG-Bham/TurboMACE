@@ -79,7 +79,7 @@ def test_driver_keeps_the_last_record(monkeypatch):
 
 
 def test_cluster_fetch_skips_existing_and_fails_without_a_partial_file(tmp_path):
-    """A checkpoint that exists is not fetched again. A failed fetch fails the call (the cluster jobs stop at it, #496:
+    """A checkpoint that exists is not fetched again. A failed fetch fails the call (the cluster jobs stop at it, see
     tests/bench/test_cluster_comparison_jobs.py) and publishes no file."""
     helper = Path(__file__).resolve().parents[2] / "scripts/cluster/fetch_model.sh"
     existing = tmp_path / "existing.model"

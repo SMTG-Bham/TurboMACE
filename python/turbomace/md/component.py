@@ -84,7 +84,7 @@ class Component(Params):
     inner = False
     graph_safe = False  # apply() is pure device work (no host reads, no state beyond torch ops): may be CUDA-graphed
     evaluates = False  # apply() calls state.trial_energy / state.request_forces (the driver then syncs every step)
-    mps_state = False  # runs on the float32 state of a Metal model on mps (#391; others keep the float64 host state)
+    mps_state = False  # runs on the float32 state of a Metal model on mps (others keep the float64 host state)
     state_tags: dict = {}
 
     def __init_subclass__(cls, **kw):
@@ -175,9 +175,9 @@ class Barostat(Component):
     kind = "barostat"
     needs_virial = True
     varies_cell = True
-    molecular = False  # True: the bonded clusters (rigid molecules) scale as wholes (#514), see :meth:`_set_molecular`
+    molecular = False  # True: the bonded clusters (rigid molecules) scale as wholes, see :meth:`_set_molecular`
 
-    # ---- molecular scaling (``molecular=True``, #514): the time-stepping barostats scale the centres of mass of the
+    # ---- molecular scaling (``molecular=True``): the time-stepping barostats scale the centres of mass of the
     # clusters that bond or internal-coordinate constraints hold rigid, and the pressure is the molecular one (the
     # virial of the molecules' forces and the kinetic energy of their centres of mass). Off (the default), nothing here
     # is used and the barostat's atomic scaling and its output are those of earlier versions.

@@ -1,4 +1,4 @@
-"""Biases on the ring-polymer centroid (#60).
+"""Biases on the ring-polymer centroid.
 
 A physical bias ``B`` on the Cartesian centroids ``qbar = (1/P) sum_s q_s`` enters the path-integral Hamiltonian
 as ``H_P + P B(qbar)``. Sampled at ``exp(-beta H_P / P)`` this weights the centroid by ``exp(-beta B(qbar))``, the
@@ -52,7 +52,7 @@ class CentroidBias:
     def setup(self, state, timestep_fs: float, restart: bool = False, alive=None) -> None:
         """Prepare a run over ``state``'s walkers. ``alive`` (a restart after failures) is a boolean mask over the
         call's original walkers, whose ``True`` entries are ``state``'s walkers in order; per-walker data given to
-        the constructor are indexed by the original walkers (#96). The constructor's arguments are not changed,
+        the constructor are indexed by the original walkers. The constructor's arguments are not changed,
         so one bias can drive several calls."""
 
     def evaluate(self, step: int, state, checkpoint: bool = False, centroids=None):

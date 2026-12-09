@@ -1,4 +1,4 @@
-"""FourierD3 on CUDA (#551): the torch class on CUDA tensors against the CPU, and the native CUDA kernels against the
+"""FourierD3 on CUDA: the torch class on CUDA tensors against the CPU, and the native CUDA kernels against the
 torch reference and inside a CUDA model (the opt-in ``load(..., dispersion=FourierD3(...))``)."""
 
 import numpy as np

@@ -1,4 +1,4 @@
-"""PLUMED biases on the ring-polymer centroid (#60; well-tempered metadynamics #62).
+"""PLUMED biases on the ring-polymer centroid (well-tempered metadynamics).
 
 :class:`PlumedBias` gives every walker its own PLUMED context (never shared, never called concurrently) fed with
 the walker's centroids, isotope masses, cell and physical ``kB T``. It returns PLUMED's bias and forces; the driver
@@ -275,7 +275,7 @@ class _Context:
 
 
 def _default_log(path: Path) -> Path:
-    """The default PLUMED log of input ``path``: the same name with the suffix ``.log`` (#100)."""
+    """The default PLUMED log of input ``path``: the same name with the suffix ``.log``."""
     return path.with_name(path.name + ".log") if path.suffix == ".log" else path.with_suffix(".log")
 
 
@@ -305,7 +305,7 @@ class PlumedBias(CentroidBias):
         self.kernel_path = kernel or plumed_kernel()
         self.contexts = []
         self.files = []
-        self._inputs, self._logs = [], []  # this run's walkers; drop() leaves inputs and logs as given (#96)
+        self._inputs, self._logs = [], []  # this run's walkers; drop() leaves inputs and logs as given
         self.pending = None
         self.bad = []
         self.last_update = None
@@ -401,7 +401,7 @@ class PlumedBias(CentroidBias):
         if self.pending is not None:
             raise RuntimeError(f"PLUMED step {self.pending} was evaluated but not committed")
         cent = state.centroid().detach().cpu().numpy() if centroids is None else centroids
-        if any(ctx.cell is not None for ctx in self.contexts):  # a barostat moves the cells (#65)
+        if any(ctx.cell is not None for ctx in self.contexts):  # a barostat moves the cells
             cells = state.cells.detach().cpu().numpy()
             for w, ctx in enumerate(self.contexts):
                 if ctx.cell is not None:

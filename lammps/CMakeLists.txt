@@ -1,4 +1,4 @@
-# LAMMPS plugin for TurboMACE (#40): builds turbomaceplugin.so, loaded with `plugin load turbomaceplugin.so`.
+# LAMMPS plugin for TurboMACE: builds turbomaceplugin.so, loaded with `plugin load turbomaceplugin.so`.
 #
 #   cmake -S lammps -B build/lammps -DLAMMPS_HEADER_DIR=<lammps>/src \
 #         -DTURBOMACE_LAMMPS_LIBRARY=<turbomace build>/libturbomace_lammps.so

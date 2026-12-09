@@ -8,7 +8,7 @@ import warnings
 
 @contextlib.contextmanager
 def _jit_load_on_cpu(torch):
-    """Make ``torch.jit.load`` default to ``map_location="cpu"`` while a checkpoint is unpickled (#621).
+    """Make ``torch.jit.load`` default to ``map_location="cpu"`` while a checkpoint is unpickled.
 
     e3nn's code-generated modules (``CodeGenMixin``) rebuild themselves in ``__setstate__`` with
     ``torch.jit.load(buffer)``, which ignores ``torch.load``'s ``map_location``. Their tensors would come back on
@@ -37,7 +37,7 @@ def export_model_file(path, head=None, polar_pair_repulsion=None, heads=None):
     """Export a local mace-torch model, metatrain MACE training checkpoint or metatomic MACE archive.
 
     Only load files you trust. This function unpickles the model on the CPU, including the TorchScript modules
-    that e3nn generates, so a model saved on a GPU loads and exports on a machine without one (#621). A
+    that e3nn generates, so a model saved on a GPU loads and exports on a machine without one. A
     metatrain checkpoint (``.ckpt``) or a scripted metatomic archive written by
     metatrain's ``experimental.mace`` export (``.pt``) requires the optional
     ``metatrain[mace]`` package at conversion time. The other arguments follow

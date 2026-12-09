@@ -1,7 +1,7 @@
 """Historical trajectory parity and exact same-environment reproducibility.
 
 The fixtures were recorded with the code before the classes (``tests/fixtures/ensembles_golden/record.py``, which
-lists the old arguments of every case); the inputs are in ``golden_cases``. The FIRE variants, changed in #45, are
+lists the old arguments of every case); the inputs are in ``golden_cases``. The FIRE variants, which were later changed to follow the published algorithms, are
 compared with ``relax_45.npz`` (``record_45.py``) instead. Cross-environment
 recordings admit FP64 roundoff; repeated runs remain exactly equal (the md repeat runs in speculative chunks,
 ``TM_MD_SYNC=8``, against one sync per step). A subset of the recorded cases is replayed (``MD_NAMES``,
@@ -78,17 +78,17 @@ def test_md_matches_recording_and_repeats_exactly(name, monkeypatch):
     repeated, st = run(8)
     _compare(md_record(name, repeated), md_record(name, res), name, exact=True)
     assert st.host_syncs < st.steps
-    for r, x in zip(res, repeated):  # no extended variables: the logged conserved quantity is E + K (#45)
+    for r, x in zip(res, repeated):  # no extended variables: the logged conserved quantity is E + K
         assert x.log.tobytes() == r.log.tobytes()
         assert np.array_equal(r.log["conserved"], r.log["energy"] + r.log["kinetic"], equal_nan=True)
 
 
-# FIRE, FIRE 2.0 and ABC-FIRE were brought in line with Algorithms 1 and 2 of Guenole et al. (2020) in #45 (N(P>0)
+# FIRE, FIRE 2.0 and ABC-FIRE were brought in line with Algorithms 1 and 2 of Guenole et al. (2020) (N(P>0)
 # counts the current step; FIRE 2.0's initial delay, first iteration and dt_min rule), so they no longer follow the
-# recorded string API: their cases are replayed against relax_45.npz, recorded with the classes of #45
+# recorded string API: their cases are replayed against relax_45.npz, recorded with the changed classes
 # (fixtures/ensembles_golden/record_45.py). Their minima and step counts are also checked against ASE in
-# test_relax.py and the rules in test_relax_cellaware.py. The fire2_ cases were recorded again in #517 (FIRE 2.0
-# evaluates the forces after its half step back); the others are the recordings of #45.
+# test_relax.py and the rules in test_relax_cellaware.py. The fire2_ cases were recorded again after FIRE 2.0 was changed to
+# evaluate the forces after its half step back; the others are the first recordings of the changed classes.
 CHANGED_IN_45 = ("fire_", "fire2_", "abc_fire_")
 
 

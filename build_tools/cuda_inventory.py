@@ -1,4 +1,4 @@
-"""List CUDA porting sites in the native engine and dispersion sources (issue #126)."""
+"""List CUDA porting sites in the native engine and dispersion sources."""
 
 import argparse
 import re

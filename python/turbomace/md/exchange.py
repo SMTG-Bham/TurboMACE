@@ -1,4 +1,4 @@
-"""Replica exchange for :class:`turbomace.md.MD` (#362).
+"""Replica exchange for :class:`turbomace.md.MD`.
 
 ``MD(model, ensemble=NVT(Langevin())).run(replicas, temperature=ladder, exchange=ReplicaExchange(interval=100))`` runs
 copies of a structure at a ladder of temperatures in one batch (one engine call per step for all of them) and every

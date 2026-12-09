@@ -50,7 +50,7 @@ cudaError_t cudaDeviceSynchronize() {
   return cudaSuccess;
 }
 
-// An external allocator (device_allocator(), e.g. PyTorch's caching allocator, #501): its own pool
+// An external allocator (device_allocator(), e.g. PyTorch's caching allocator): its own pool
 std::unordered_map<void*, size_t> ext_blocks;
 size_t ext_allocs = 0, ext_frees = 0;
 bool ext_fail = false;
@@ -162,7 +162,7 @@ int main() {
   // The arena uses exact growth and must reject byte-count overflow before releasing live storage.
   check_overflow_preserves_buffer<int>(maximum / sizeof(int) + 1, true);
   assert(allocations.empty());
-  // Error classes (#490): an allocation failure is OutOfMemory, a sticky error (the context is lost) ContextLost,
+  // Error classes: an allocation failure is OutOfMemory, a sticky error (the context is lost) ContextLost,
   // anything else a plain RuntimeError; each clears the runtime's last error.
   using turbomace::cuda_detail::ContextLost;
   using turbomace::cuda_detail::OutOfMemory;

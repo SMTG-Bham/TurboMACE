@@ -1,4 +1,4 @@
-/* A BLAS TurboMACE does not recognise (#314, tests/backends/test_fallback_warnings.py): preloaded with LD_PRELOAD, it
+/* A BLAS TurboMACE does not recognise (tests/backends/test_fallback_warnings.py): preloaded with LD_PRELOAD, it
    provides cblas_dgemm and cblas_sgemm and forwards them to the library named by TM_SHIM_BLAS, so the engine's GEMMs
    resolve to this file, which has none of the thread-control functions of OpenBLAS, MKL, BLIS or FlexiBLAS. */
 #define _GNU_SOURCE

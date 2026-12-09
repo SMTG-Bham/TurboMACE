@@ -1,4 +1,4 @@
-"""Walker dispatch, random streams, umbrella bias ownership and restart on the multi-device path (#67)."""
+"""Walker dispatch, random streams, umbrella bias ownership and restart on the multi-device path."""
 
 from contextlib import nullcontext
 
@@ -104,7 +104,7 @@ def test_exchange_group_dispatch_and_restart(exchange_pool, tmp_path, window):
     assert all(s.restarted_from == 13 for s in stats.values())
     assert all(r.exchanges == (0, 0) for r in (new[2], new[4]))
     assert sum(r.exchanges[1] for r in new) > 0
-    for a, b in zip(expected, new):  # batched differently on the workers: on macOS to rounding (#480)
+    for a, b in zip(expected, new):  # batched differently on the workers: on macOS to rounding
         assert a.structure_id == b.structure_id and a.exchanges == b.exchanges
         assert_batch_equal(a.beads, b.beads)
         assert_batch_equal(a.log, b.log)

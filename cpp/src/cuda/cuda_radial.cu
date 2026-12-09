@@ -47,7 +47,7 @@ __global__ void k_node_div_bwd(int64_t N, int nb, const int64_t* boff, const int
   }
 }
 
-// Vectorised node_div (#23 density follow-up, TM_NODE_DIV=0 for the kernels above): the block table is a
+// Vectorised node_div (density follow-up, TM_NODE_DIV=0 for the kernels above): the block table is a
 // kernel argument (no int64 loads per block), and the node's features move as 16-byte vectors (float4 / double2)
 // when every block offset and width is a multiple of the vector width and the buffers are 16-byte aligned.
 // The per-node sum of the backward is reduced in the same fixed order as k_node_div_bwd (per-thread partials,
@@ -190,7 +190,7 @@ __device__ __forceinline__ fp warp_sum(fp s) {
   for (int o = 16; o > 0; o >>= 1) s += __shfl_down_sync(0xffffffffu, s, o);
   return s;
 }
-// Wm/dWm (exact radial MLP, #23): materialised [E, sp.n_out] values and d/dr instead of the table
+// Wm/dWm (exact radial MLP): materialised [E, sp.n_out] values and d/dr instead of the table
 __global__ void k_edge_sum(int64_t N, DSpline sp, const fp* Wm, const fp* dWm, int64_t col, const int64_t* row_ptr,
                            const int32_t* snd, const int32_t* species, const int32_t* species_r,
                            const double* r, const fp* go, fp* rho, fp* gr) {
@@ -216,7 +216,7 @@ __global__ void k_edge_sum(int64_t N, DSpline sp, const fp* Wm, const fp* dWm, i
     if (lane == 0) rho[n] = s;
   }
 }
-// Alchemical edge weights w (#546): rho_n = sum_e w_e R_e (forward, go null; the lanes' order of k_edge_sum); the
+// Alchemical edge weights w: rho_n = sum_e w_e R_e (forward, go null; the lanes' order of k_edge_sum); the
 // backward adds go w_e dR_e/dr to dE/dr and go R_e to dE/dw_e (ga, float64; each edge has one receiver: no race)
 __global__ void k_edge_sum_alch(int64_t N, DSpline sp, const fp* Wm, const fp* dWm, int64_t col,
                                 const int64_t* row_ptr, const int32_t* snd, const int32_t* species,
@@ -252,7 +252,7 @@ __global__ void k_edge_sum_alch(int64_t N, DSpline sp, const fp* Wm, const fp* d
   }
 }
 
-// Per species pair (TM_ZBL_TABLE, #502): the screening length (two pow per active edge before), the radii sum and the
+// Per species pair (TM_ZBL_TABLE): the screening length (two pow per active edge before), the radii sum and the
 // prefactor, computed once by k_zbl_pairs with the expressions d_zbl evaluated per edge, so the same bits.
 struct ZblPair {
   double a, rs, pre;
@@ -323,7 +323,7 @@ __global__ void k_zbl(int64_t N, ZblParams z, const int64_t* row_ptr, const int3
     if (lane == 0) o[n] = s;
   }
 }
-// Alchemical edge weights w (#546): each edge's pair energy times w_e, summed in float64 (forward, go null); the
+// Alchemical edge weights w: each edge's pair energy times w_e, summed in float64 (forward, go null); the
 // backward adds go w_e dV/dr to dE/dr and go V_e to dE/dw_e (ga). One warp per node, fixed order.
 __global__ void k_zbl_alch(int64_t N, ZblParams z, const int64_t* row_ptr, const int32_t* snd, const int32_t* species,
                            const int32_t* species_r, const double* r, const double* __restrict__ w, const fp* go,
@@ -354,7 +354,7 @@ __global__ void k_zbl_alch(int64_t N, ZblParams z, const int64_t* row_ptr, const
 // rounds, each as slow as its slowest lane, were ~18 us at 135 atoms). The forward adds the values in the order of the
 // warp kernel (lane l: its edges l, l + 32, ... in sequence, then the same shuffle tree), through shared memory: same bits.
 constexpr int ZB = 128;
-// dv (TM_ZBL_DV, #502): the forward stores every edge's dV/dr and the backward reads it instead of evaluating the
+// dv (TM_ZBL_DV): the forward stores every edge's dV/dr and the backward reads it instead of evaluating the
 // potential again (the same values, so the same bits)
 __global__ void __launch_bounds__(ZB) k_zbl_blk(int64_t N, ZblParams z, const int64_t* row_ptr, const int32_t* snd,
                                                 const int32_t* species, const int32_t* species_r, const double* r,
@@ -511,7 +511,7 @@ __global__ void k_mlp_gr(int64_t E, int nb, const fp* gF, const fp* dF, fp* gr) 
   for (int k = 0; k < nb; ++k) acc += gF[e * nb + k] * dF[e * nb + k];
   gr[e] += acc;
 }
-// ---- lean edge MLP (#23 att, TM_ATT_MLP=0 disables): the output layer's GEMM writes R directly. The output mask
+// ---- lean edge MLP (att, TM_ATT_MLP=0 disables): the output layer's GEMM writes R directly. The output mask
 // m_e (0 past r_max, cut(r) when the cutoff multiplies the output) scales the last hidden activation's rows
 // instead of the [E, K] output, so neither the [E, K] pre-activation, its copy nor the [E, K] gradients exist.
 __device__ __forceinline__ fp mlp_mask(double r, fp r_max, int apply_cutoff, fp c) {
@@ -560,7 +560,7 @@ __global__ void k_mlp_gact_last(int64_t E, int w, int fn, fp cst, fp r_max, int 
 }
 // gA[n] += sum over edges sent by n; gB[n] += sum over edges received by n
 __global__ void k_mlp_gnodes(int64_t N, int64_t H, const int64_t* send_ptr, const int32_t* send_edges, int64_t sbase,
-                             const int64_t* row_ptr, const fp* G, fp* gA, fp* gB) {  // sbase: #112
+                             const int64_t* row_ptr, const fp* G, fp* gA, fp* gB) {
   const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (i >= N * H) return;
   const int64_t n = i / H, k = i % H;
@@ -575,7 +575,7 @@ __global__ void k_mlp_gnodes(int64_t N, int64_t H, const int64_t* send_ptr, cons
     gB[i] += b;
   }
 }
-// ---------------------------------------------------------------- exact radial MLP (#23)
+// ---------------------------------------------------------------- exact radial MLP
 // radial="exact", or the fallback when the spline tables exceed the budget: the radial MLP of RadialOp::exact
 // evaluated per edge on the device, in forward mode in r. A [2 Ne, w] activation holds the values in rows
 // [0, Ne) and their d/dr in rows [Ne, 2 Ne), so one GEMM per layer carries both. The result is materialised
@@ -592,7 +592,7 @@ __global__ void k_rex_in(int64_t Ne, BasisDev B, const int32_t* snd, const int32
                          const int64_t* row_ptr, int64_t nrow, const int32_t* species_r, int64_t ebase) {
   const int64_t e = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (e >= Ne) return;
-  // without a receiver array (tiled geometry, #113): the receiver is the view row holding global edge ebase + e
+  // without a receiver array (tiled geometry): the receiver is the view row holding global edge ebase + e
   const int s = species[snd[e]], t = rcv ? species[rcv[e]] : species_r[csr_row(row_ptr, nrow, ebase + e)];
   fp* h = X + e * w;
   fp* d = X + (Ne + e) * w;
@@ -609,7 +609,7 @@ struct RexLayerDev {
   int act;
 };
 // The output cutoff folded into the input rows of a group's last (plain linear) layer, so that its GEMM writes the
-// final weights (#23 follow-up): fold 1 zeroes rows past r_cut (the basis carries the cutoff), fold 2 multiplies by
+// final weights: fold 1 zeroes rows past r_cut (the basis carries the cutoff), fold 2 multiplies by
 // the cutoff c(r) in forward mode (x' = c x, dx' = c dx + c' x), as k_rex_out does after the layer.
 struct RexFold {
   const double* r = nullptr;
@@ -629,7 +629,7 @@ __device__ __forceinline__ void rex_fold(const RexFold& F, int64_t e, fp& v, fp&
   }
 }
 // bias and activation (no LayerNorm) with their forward-mode derivatives, in place on Z: one thread per element
-// (der 0: the values only, rows [Ne, 2 Ne) are neither read nor written; TM_REX_VALUES, #113)
+// (der 0: the values only, rows [Ne, 2 Ne) are neither read nor written; TM_REX_VALUES)
 __global__ void k_rex_act(int64_t Ne, int w, RexLayerDev L, RexFold F, fp* Z, int der) {
   const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (i >= Ne * w) return;
@@ -733,8 +733,7 @@ struct CRadial : COp {
   explicit CRadial(const Params& p) : R(p) { R.owner = this; }
   size_t workspace_bytes() const override { return (R.Wm.n + R.dWm.n + R.Vm.n + R.dVm.n) * sizeof(fp); }
   // edges per chunk of the forward: the two activation buffers stay within 1 GiB (TM_REX_CHUNK: edges, for tests).
-  // OMAT-0 medium, 1080 atoms of SrTiO3 on an A100: unchunked 14.1/20.0 ms (fp32/fp64), 1 GiB 14.3/20.4 ms,
-  // 256 MiB 15.0/22.0 ms
+  // 1 GiB chunks cost a few percent at most against none; smaller chunks cost more.
   static int64_t chunk_edges(int64_t mw) {
     static const int64_t env = env_int("TM_REX_CHUNK", 0);
     if (env > 0) return env;
@@ -781,13 +780,13 @@ struct CRadial : COp {
         D.L.act = L.act;
       }
     }
-    uploaded = true;  // only after every upload that can throw: a failed upload leaves the next call to retry (#355)
+    uploaded = true;  // only after every upload that can throw: a failed upload leaves the next call to retry
   }
   void prepare(CudaEngineImpl& E) override {
     // fp64 planes (TM_SPLINE_PLANES, default on; W3): row q holds [n_out] (a, b) pairs, then [n_out] (c, d) pairs
     static const bool planes_env = env_on("TM_SPLINE_PLANES");
     const bool planes = std::is_same_v<fp, double> && planes_env;
-    // The tables are built on the GPU by default, straight into the device layout (#507; cuda_table_device.cuh; not
+    // The tables are built on the GPU by default, straight into the device layout (cuda_table_device.cuh; not
     // bit-identical to the host build). TM_TABLE_DEVICE=0: the host build (A/B and fallback). Read at every
     // preparation, so a test can build both in one process.
     bool dev = false;
@@ -800,7 +799,7 @@ struct CRadial : COp {
         if (env_flag("TM_DEBUG")) fprintf(stderr, "radial: device table build out of memory, building on the host\n");
       }
     }
-    // incremental (#295/#507): a larger element set reuses the host rows of the pairs it has (R.host.table stays on
+    // incremental: a larger element set reuses the host rows of the pairs it has (R.host.table stays on
     // the host after the upload; a device build above empties it); the whole table is still laid out and uploaded again
     if (!dev)
       R.host.prepare_tables(E.n_elements, E.opt, E.present, E.spline_err, std::is_same_v<fp, float>,
@@ -895,7 +894,7 @@ struct CRadial : COp {
       s.nsp = R.host.nsp;
     }
   }
-  // A group is "direct" (#23 follow-up; TM_REX_DIRECT=0 disables) when it has at least two layers, its last layer is
+  // A group is "direct" (TM_REX_DIRECT=0 disables) when it has at least two layers, its last layer is
   // a plain linear map (no bias, LayerNorm or activation) and it has no post function: the output cutoff is folded
   // into the previous layer's rows (RexFold) and the last GEMM writes straight into Wm/dWm, so neither the
   // [2 chunk, ncol] layer output in the scratch nor the k_rex_out pass over it remain, and the scratch only holds
@@ -957,7 +956,7 @@ struct CRadial : COp {
       hi = std::max(hi, gs[g].col + gs[g].ncol);
     }
   }
-  // per-view weights (#113): columns [c0, c1) widened to whole groups, for the edges of the current view
+  // per-view weights: columns [c0, c1) widened to whole groups, for the edges of the current view
   WSrc view(CudaEngineImpl& E, int64_t c0, int64_t c1) {
     size_t g0, g1;
     int64_t lo, hi;
@@ -989,7 +988,7 @@ struct CRadial : COp {
     ws.wstride = w;
     return ws;
   }
-  // the MLP's GEMMs: fp32 on the 3xTF32 tensor-core kernel (tc_gemm, TM_REX_TC; #113), else cuBLAS
+  // the MLP's GEMMs: fp32 on the 3xTF32 tensor-core kernel (tc_gemm, TM_REX_TC), else cuBLAS
   static void rgemm(CudaEngineImpl& E, int64_t m, int64_t n, int64_t k, const fp* A, const fp* B, fp* C, int64_t ldc) {
     if (!tc_gemm(E, m, n, k, A, B, C, ldc)) E.gemm(false, false, m, n, k, 1.0, A, k, B, n, 0.0, C, ldc);
   }
@@ -1071,7 +1070,7 @@ struct CEdgeSum : COp {
   const CudaRadial& rad(CudaEngineImpl& E) const { return *static_cast<CudaRadial*>(E.val(in[0]).provider); }
   const fp* wm(CudaEngineImpl& E) const { return rad(E).exact ? rad(E).Wm.p : nullptr; }
   const fp* dwm(CudaEngineImpl& E) const { return rad(E).exact ? rad(E).dWm.p : nullptr; }
-  // the weights k_edge_sum reads: graph-sized Wm/dWm (untiled), this view's (TM_REX_VIEW, #113; the table's n_out
+  // the weights k_edge_sum reads: graph-sized Wm/dWm (untiled), this view's (TM_REX_VIEW; the table's n_out
   // is the row stride), or none (spline)
   std::pair<DSpline, WSrc> weights(CudaEngineImpl& E) const {
     auto& R = *static_cast<CudaRadial*>(E.val(in[0]).provider);
@@ -1098,7 +1097,7 @@ struct CEdgeSum : COp {
       return;
     }
     const auto ew = weights(E);
-    if (E.alch) {  // alchemical edge weights (#546)
+    if (E.alch) {  // alchemical edge weights
       k_edge_sum_alch<<<nblocks(E.gv.N * 32, 128), 128, 0, E.stream>>>(
           E.gv.N, ew.first, ew.second.Wm, ew.second.dWm, col, E.gv.row_ptr.p, E.gv.sender.p, E.gv.species_all.p,
           E.gv.species.p, E.gv.r.p, E.alch_we.p, E.val(out).grad.p, nullptr, E.val(E.r_id).grad.p, E.alch_ge.p);
@@ -1212,7 +1211,7 @@ struct CNodeDiv : COp {
 
 CEdgeSum* CNodeDiv::fused_edge_sum(CudaEngineImpl& E) {
   static const bool on = [] { const char* v = std::getenv("TM_NODE_DIV"); return !v || std::string(v) != "1"; }();
-  // (alchemical edge weights, #546: the edge_sum op runs its weighted kernels itself)
+  // (alchemical edge weights: the edge_sum op runs its weighted kernels itself)
   if (!on || !E.tsegs.empty() || E.alch) return nullptr;
   CEdgeSum* es = nullptr;
   int uses = 0;
@@ -1228,7 +1227,7 @@ void CEdgeSum::forward(CudaEngineImpl& E) {
   for (auto& op : E.ops)  // the consuming node_div computes rho itself (TM_NODE_DIV=2)
     if (auto* nd = dynamic_cast<CNodeDiv*>(op.get()); nd && nd->in[1] == out && nd->fuse_fwd(E) == this) return;
   const auto ew = weights(E);
-  if (E.alch) {  // alchemical edge weights (#546)
+  if (E.alch) {  // alchemical edge weights
     k_edge_sum_alch<<<nblocks(E.gv.N * 32, 128), 128, 0, E.stream>>>(
         E.gv.N, ew.first, ew.second.Wm, ew.second.dWm, col, E.gv.row_ptr.p, E.gv.sender.p, E.gv.species_all.p,
         E.gv.species.p, E.gv.r.p, E.alch_we.p, nullptr, E.val(out).data.p, nullptr, nullptr);
@@ -1255,7 +1254,7 @@ struct CZbl : COp {
     z.radii = radii.p;
     z.Z = Z.p;
     z.nel = int(p.reals("Z").size());
-    if (env_on("TM_ZBL_TABLE") && z.nel > 0) {  // the per-pair table (#502; TM_ZBL_TABLE=0: per edge, A/B, same bits)
+    if (env_on("TM_ZBL_TABLE") && z.nel > 0) {  // the per-pair table (TM_ZBL_TABLE=0: per edge, A/B, same bits)
       pairs.ensure(size_t(z.nel) * size_t(z.nel));
       k_zbl_pairs<<<unsigned((z.nel * z.nel + 127) / 128), 128>>>(z, pairs.p);
       CK(cudaGetLastError());
@@ -1282,7 +1281,7 @@ struct CZbl : COp {
     return full && E.g.E > 0 && int64_t(E.zbl_dv.n) >= E.g.E ? E.zbl_dv.p : nullptr;
   }
   void forward(CudaEngineImpl& E) override {
-    if (E.alch) {  // alchemical edge weights (#546)
+    if (E.alch) {  // alchemical edge weights
       if (E.gv.N > 0)
         k_zbl_alch<<<nblocks(E.gv.N * 32, 128), 128, 0, E.stream>>>(E.gv.N, z, E.gv.row_ptr.p, E.gv.sender.p,
                                                                     E.gv.species_all.p, E.gv.species.p, E.gv.r.p,
@@ -1367,7 +1366,7 @@ struct CEdgeMlp : COp {
     E.val(out).kind = Kind::Edge;
     E.val(out).cols = K;
   }
-  // lean path (#23 att): last layer linear and at least one hidden layer; TM_ATT_MLP=0 keeps the old path (A/B)
+  // lean path (att): last layer linear and at least one hidden layer; TM_ATT_MLP=0 keeps the old path (A/B)
   DBuf<fp> Hb;  // the current hidden activation (masked for the last hidden layer)
   bool lean() const {
     static const bool on = env_on("TM_ATT_MLP");
@@ -1540,7 +1539,7 @@ void rex_register(CudaRadial& R, int64_t c0, int64_t c1) {
   R.span = std::max(R.span, hi - lo);
 }
 
-// TM_ZBL_DV (#502): ZBL's per-edge dV/dr buffer for untiled graphs on the block kernel's sizes (before the arena,
+// TM_ZBL_DV: ZBL's per-edge dV/dr buffer for untiled graphs on the block kernel's sizes (before the arena,
 // outside capture; a new address makes the captured graph stale)
 void zbl_dv_prepare(CudaEngineImpl& E, int64_t N, int64_t Ne, bool tiled) {
   static const bool on = env_on("TM_ZBL_DV");

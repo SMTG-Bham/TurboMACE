@@ -12,8 +12,8 @@ namespace TM_NS {
 namespace {
 
 // Arrays whose values are global edge ids (sender transpose, per-system edge lists, kept tile lists, receiver chunks)
-// are int32: a graph beyond 2^31 edges must run fully tiled with lazy lists, whose ids are tile-local (#112)
-// (#490: Ne == INT32_MAX is refused too, since the callers' cub scans take int(Ne + 1) items)
+// are int32: a graph beyond 2^31 edges must run fully tiled with lazy lists, whose ids are tile-local
+// (Ne == INT32_MAX is refused too, since the callers' cub scans take int(Ne + 1) items)
 void require_int32_edges(int64_t Ne, const char* what) {
   if (Ne >= int64_t(std::numeric_limits<int32_t>::max()))
     throw std::invalid_argument("the graph has " + std::to_string(Ne) + " edges, more than " + what +
@@ -23,7 +23,7 @@ void require_int32_edges(int64_t Ne, const char* what) {
 
 // ============================================================================ kernels
 
-// ---------------------------------------------------------------- per-tile geometry (#29)
+// ---------------------------------------------------------------- per-tile geometry
 // vec and r of edges [e0, e0 + n) into tile buffers (row e - e0): the arithmetic and error flags of k_geom
 __global__ void k_geom_tile(int64_t e0, int64_t n, const double* __restrict__ pos, const double* __restrict__ shifts,
                             const int32_t* __restrict__ ishifts, const double* __restrict__ cells,
@@ -59,7 +59,7 @@ __global__ void k_geom_tile(int64_t e0, int64_t n, const double* __restrict__ po
   r[i] = sqrt(r2);
 }
 
-// ---------------------------------------------------------------- graph build on the device (#28)
+// ---------------------------------------------------------------- graph build on the device
 __global__ void k_graph_check(int64_t N, int64_t E, int64_t S, int n_el, const int32_t* __restrict__ species,
                               const int32_t* __restrict__ system, const int32_t* __restrict__ snd,
                               const int32_t* __restrict__ rcv, int* err, const int32_t* __restrict__ sh = nullptr) {
@@ -69,7 +69,7 @@ __global__ void k_graph_check(int64_t N, int64_t E, int64_t S, int n_el, const i
     const int32_t s = snd[i], r = rcv[i];
     if (s < 0 || s >= N || r < 0 || r >= N) atomicOr(err, 2);
     else if (system[s] != system[r]) atomicOr(err, 4);
-    if (sh) {  // prepare_graph (#118): the width of the image indices, read with the check's flags
+    if (sh) {  // prepare_graph: the width of the image indices, read with the check's flags
       int w = 0;
       for (int k = 0; k < 3; ++k) {
         const int32_t v = sh[3 * i + k];
@@ -95,7 +95,7 @@ __global__ void k_sorted_offsets(int64_t n, int64_t K, const int32_t* __restrict
   const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (i > n) return;
   // (clamped to [-1, K]: the same offsets for keys in [0, K), and no write out of range when a graph with invalid
-  // indices is built before its check is read, #118 round 2)
+  // indices is built before its check is read)
   const int64_t prev = i == 0 ? -1 : max(int64_t(-1), min(int64_t(key[i - 1]), K));
   const int64_t cur = i == n ? K : max(int64_t(-1), min(int64_t(key[i]), K));
   for (int64_t k = prev + 1; k <= cur; ++k) ptr[k] = i;
@@ -113,7 +113,7 @@ __global__ void k_gather32(int64_t n, const int32_t* __restrict__ idx, const int
   if (i < n) o[i] = src[idx[i]];
 }
 // o[k] = inv[x[perm[k]]] (perm == nullptr: o[k] = inv[x[k]]); an index x outside [0, nx) reads inv[0] (a graph with
-// invalid indices is built before its check is read and then discarded, #118 round 2)
+// invalid indices is built before its check is read and then discarded)
 __global__ void k_remap32(int64_t n, const int32_t* __restrict__ perm, const int32_t* __restrict__ x,
                           const int32_t* __restrict__ inv, int32_t* o, int64_t nx) {
   const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
@@ -125,7 +125,7 @@ __global__ void k_remap32(int64_t n, const int32_t* __restrict__ perm, const int
 // tile sender lists: a run starts at every change of sender and at every tile start
 // receiver block of each edge of a sender-grouped edge list (seg: the blocks' first edges, T + 1 entries)
 __global__ void k_block_of(int64_t n, const int32_t* __restrict__ edges, const int64_t* __restrict__ seg, int64_t T,
-                           uint16_t* blk, int64_t base = 0) {  // base: added to the ids (#112)
+                           uint16_t* blk, int64_t base = 0) {  // base: added to the ids
   const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (i >= n) return;
   const int64_t e = base + edges[i];
@@ -163,8 +163,8 @@ __global__ void k_gather64(int64_t n, const int64_t* __restrict__ idx, const int
   if (i < n) o[i] = src[idx[i]];
 }
 
-// harmonics of edges [e0, e0 + n) into Y[(e - e0) * nY], for one receiver tile (#26); yzx: of (y, z, x), as k_geom
-// (PolarMACE, #445)
+// harmonics of edges [e0, e0 + n) into Y[(e - e0) * nY], for one receiver tile; yzx: of (y, z, x), as k_geom
+// (PolarMACE)
 __global__ void k_sph_edges(int64_t e0, int64_t n, const double* __restrict__ vec, const double* __restrict__ r,
                             fp* Y, int L, int nY, int yzx) {
   const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
@@ -199,7 +199,7 @@ template <class Impl> void CudaEngineT<Impl>::set_halo(const std::vector<int64_t
   const int64_t N = E.g.N, ns = send_off.back(), nr = recv_off.back();
   if (!N) throw std::invalid_argument("set_halo needs the prepared graph of this rank (prepare_graph)");
   // A failure from here on may have replaced some index buffers (growth frees the old one first) while the earlier
-  // halo's offsets stay: the engine then has no halo and refuses calls until set_halo succeeds or clear_halo (#490),
+  // halo's offsets stay: the engine then has no halo and refuses calls until set_halo succeeds or clear_halo,
   // rather than run with a mixed halo or none.
   try {
   auto local = [&](DBuf<int32_t>& dst, uintptr_t src, int64_t n) {  // input order -> internal order
@@ -279,7 +279,7 @@ template <class Impl> void CudaEngineT<Impl>::set_cell_list(int64_t N, int64_t S
     throw std::invalid_argument("set_cell_list: more than 2^31 atoms, systems or bins");
   (void)positions;
   // the copies below replace the cell list in place: until they have all finished it belongs to no graph, so a
-  // failure part way leaves the graph without one (as before any set_cell_list) instead of a mixed one (#490)
+  // failure part way leaves the graph without one (as before any set_cell_list) instead of a mixed one
   E.cells_version = -1;
   auto narrow = [&](DBuf<int32_t>& dst, uintptr_t src, int64_t n) {
     dst.ensure_exact(size_t(std::max<int64_t>(n, 1)));
@@ -368,11 +368,11 @@ void key_offsets_sorted(cudaStream_t st, int64_t n, const int32_t* sorted_key, i
 }
 }  // namespace
 
-// The internal graph on the device (#28): the same orders as build_graph_host's stable counting sorts (nodes
+// The internal graph on the device: the same orders as build_graph_host's stable counting sorts (nodes
 // by species, edges by internal receiver, the sender transpose, per-system node and edge lists), so results
 // are bit-identical. Returns false when an index or system is invalid; the caller then uses the host path,
 // which reports the exact error.
-// Rows the receiver tiles cover. A domain's ghost rows (set_owned_rows, #40) sort after the owned ones and receive
+// Rows the receiver tiles cover. A domain's ghost rows (set_owned_rows) sort after the owned ones and receive
 // no edges; when the halo exchange fills their layer inputs and every conv starts a tiled segment, nothing reads
 // their tiled-layer outputs, so the tiles stop at the owned rows.
 int64_t CudaEngineImpl::tile_cover() const {
@@ -382,17 +382,17 @@ int64_t CudaEngineImpl::tile_cover() const {
   return NA;
 }
 
-// node sort keys: species, ghosts (rows from owned on, input order) after the owned rows (#40)
+// node sort keys: species, ghosts (rows from owned on, input order) after the owned rows
 static __global__ void k_split_key(int64_t n, int64_t owned, int n_el, const int32_t* __restrict__ sp, int32_t* key) {
   const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (i < n) key[i] = sp[i] + (i >= owned ? n_el : 0);
 }
-// TM_HALO_OVERLAP (#120): an owned receiver with a ghost sender is a boundary row (input order)
+// TM_HALO_OVERLAP: an owned receiver with a ghost sender is a boundary row (input order)
 static __global__ void k_mark_boundary(int64_t ne, int64_t owned, const int32_t* __restrict__ snd,
                                        const int32_t* __restrict__ rcv, uint8_t* flag) {
   const int64_t e = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (e >= ne) return;
-  const int32_t r = rcv[e];  // (the index check runs after the build since #118: no write for an invalid index)
+  const int32_t r = rcv[e];  // (the index check runs after the build: no write for an invalid index)
   if (snd[e] >= owned && r >= 0 && r < owned) flag[r] = 1;
 }
 // key = species + n_el * class, class 0 interior owned, 1 boundary owned, 2 ghost
@@ -406,7 +406,7 @@ static __global__ void k_mod32(int64_t n, int m, int32_t* p) {
   if (i < n) p[i] %= m;
 }
 
-// ---- spatial node order (TM_MORTON, #109). Nodes are sorted by species, and within a species they kept the input
+// ---- spatial node order (TM_MORTON). Nodes are sorted by species, and within a species they kept the input
 // order, so atoms given in a random order (after diffusion, from a packing tool) read their neighbours' rows from all
 // over memory: +5% per call at 102k atoms and +12.6% at 1M (fp64). Before the species sort, the nodes are ordered by
 // (system, Morton key of the position in the batch's bounding box, 10 bits per axis); the stable species sort keeps
@@ -523,10 +523,10 @@ bool build_graph_device(CudaEngineImpl& E, int64_t N, int64_t Ne, int64_t S, con
   cudaStream_t st = E.stream;
   DGraph& g = E.g;
   GS gs = graph_scratch(g, N, Ne, st);
-  // #118 round 2: the check's flags are read with the host copies at the end of the build (one synchronisation
-  // instead of two); the build kernels are safe on invalid indices (clamped reads and offsets), and a graph whose check
-  // fails is discarded there, so the caller's host path reports the exact error as before. TM_GRAPH_CHECK=0 reads the
-  // flags first (the old order, A/B). Graphs that keep their scratch only: larger ones free it per build.
+  // The check's flags are read with the host copies at the end of the build (one synchronisation instead of two);
+  // the build kernels are safe on invalid indices (clamped reads and offsets), and a graph whose check fails is
+  // discarded there, so the caller's host path reports the exact error. TM_GRAPH_CHECK=0 reads the flags first
+  // (A/B). Graphs that keep their scratch only: larger ones free it per build.
   static const bool fold_check = env_on_prefix("TM_GRAPH_CHECK");
   const bool fold = fold_check && gs.g;
   int* err = nullptr;
@@ -547,12 +547,12 @@ bool build_graph_device(CudaEngineImpl& E, int64_t N, int64_t Ne, int64_t S, con
   DBuf<int32_t> iota_l, perm_l, inv_l, k1_l;
   int32_t* iota = gs.get(1, iota_l, size_t(std::max(N, Ne)));
   k_iota32<<<nblocks(std::max(N, Ne), 256), 256, 0, st>>>(std::max(N, Ne), iota);
-  // nodes: stable by species; owned rows set (#40): by (ghost, species)
+  // nodes: stable by species; owned rows set: by (ghost, species)
   int32_t* perm = gs.get(2, perm_l, size_t(N));
   int32_t* inv = gs.get(3, inv_l, size_t(N));
   g.species.ensure(size_t(N));
   const bool split = E.split_rows(N);
-  const bool split3 = split && E.hx > 0;  // TM_HALO_OVERLAP: (interior, boundary, ghost) x species (#120)
+  const bool split3 = split && E.hx > 0;  // TM_HALO_OVERLAP: (interior, boundary, ghost) x species
   const int n_keys = split3 ? 3 * E.n_elements : split ? 2 * E.n_elements : E.n_elements;
   DBuf<int32_t> skey_l;
   int32_t* skey = nullptr;
@@ -568,7 +568,7 @@ bool build_graph_device(CudaEngineImpl& E, int64_t N, int64_t Ne, int64_t S, con
     skey = gs.get(5, skey_l, size_t(N));
     k_split_key<<<nblocks(N, 256), 256, 0, st>>>(N, E.owned_rows, E.n_elements, species, skey);
   }
-  DBuf<char> mort_l;  // (#109: spatial order within each species)
+  DBuf<char> mort_l;  // (spatial order within each species)
   int32_t *perm0 = nullptr, *sp0 = nullptr;
   if (!split && morton_wanted(E, N)) morton_order(E, gs, mort_l, N, S, species, system, iota, perm0, sp0);
   sort_pairs(st, N, n_keys - 1, split ? skey : (sp0 ? sp0 : species), g.species.p, perm0 ? perm0 : iota, perm, gs);
@@ -590,7 +590,7 @@ bool build_graph_device(CudaEngineImpl& E, int64_t N, int64_t Ne, int64_t S, con
   // allocated, so the build peaks at 16 bytes per edge instead of 32 (W1 follow-up; the same stable sort).
   int32_t* k1 = gs.get(4, k1_l, size_t(std::max<int64_t>(Ne, 1)));
   g.receiver.ensure(size_t(std::max<int64_t>(Ne, 1)));
-  if (!g.edge_perm.p && g.edge_perm_keep.p) g.edge_perm = std::move(g.edge_perm_keep);  // (#118: no cudaMalloc)
+  if (!g.edge_perm.p && g.edge_perm_keep.p) g.edge_perm = std::move(g.edge_perm_keep);  // (no cudaMalloc)
   g.edge_perm.ensure(size_t(std::max<int64_t>(Ne, 1)));
   if (Ne) {
     k_remap32<<<nblocks(Ne, 256), 256, 0, st>>>(Ne, nullptr, receiver, inv, k1, N);
@@ -649,12 +649,12 @@ bool build_graph_device(CudaEngineImpl& E, int64_t N, int64_t Ne, int64_t S, con
 // counts[node_perm] (the search's per-atom degree is the receiver degree of a symmetric list). No pair arrays and
 // no edge sort: the edges are regenerated per tile from the cell list (tile_edges) or materialised (materialise_edges).
 static __global__ void k_counts_gather(int64_t N, const int64_t* __restrict__ perm, const int64_t* __restrict__ counts,
-                                       int64_t* o) {  // (int64: the scan below sums in its input type, #112)
+                                       int64_t* o) {  // (int64: the scan below sums in its input type)
   const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (i < N) o[i] = counts[perm[i]];
   else if (i == N) o[N] = 0;
 }
-// A domain's node keys without edge arrays (#120): ghosts (rows from owned on) after the owned rows; with the halo
+// A domain's node keys without edge arrays: ghosts (rows from owned on) after the owned rows; with the halo
 // overlap's three classes, an owned atom with a ghost neighbour (ghost_counts > 0; the pair test is symmetric, so it
 // has a ghost sender) is a boundary row, as k_mark_boundary finds from the stored edges. Without ghost_counts every
 // owned row counts as boundary (no interior rows: the overlap does not split).
@@ -666,8 +666,8 @@ static __global__ void k_split_key3_counts(int64_t n, int64_t owned, int n_el, c
 bool build_graph_counts_device(CudaEngineImpl& E, int64_t N, int64_t Ne, int64_t S, const int32_t* species,
                                const int32_t* system, const int64_t* counts, const int64_t* ghost_counts) {
   const int64_t max_index = std::numeric_limits<int32_t>::max();
-  // (no int32 bound on Ne: row_ptr is int64 and the tiles regenerate their edges with tile-local ids, #112;
-  // N < INT32_MAX: the row_ptr scan below takes int(N + 1) items, #490)
+  // (no int32 bound on Ne: row_ptr is int64 and the tiles regenerate their edges with tile-local ids;
+  // N < INT32_MAX: the row_ptr scan below takes int(N + 1) items)
   if (N <= 0 || Ne < 0 || S <= 0 || N >= max_index || S > max_index) return false;
   cudaStream_t st = E.stream;
   DGraph& g = E.g;
@@ -687,7 +687,7 @@ bool build_graph_counts_device(CudaEngineImpl& E, int64_t N, int64_t Ne, int64_t
   k_iota32<<<nblocks(N, 256), 256, 0, st>>>(N, iota);
   int32_t* perm = gs.get(2, perm_l, size_t(N));
   g.species.ensure(size_t(N));
-  // nodes: stable by species; a domain's owned rows (set_owned_rows, #40/#120): by (ghost, species) or, with the halo
+  // nodes: stable by species; a domain's owned rows (set_owned_rows): by (ghost, species) or, with the halo
   // overlap, (interior, boundary, ghost) x species, the keys of build_graph_device
   const bool split = E.split_rows(N);
   const bool split3 = split && E.hx > 0;
@@ -701,7 +701,7 @@ bool build_graph_counts_device(CudaEngineImpl& E, int64_t N, int64_t Ne, int64_t
     skey = gs.get(5, skey_l, size_t(N));
     k_split_key<<<nblocks(N, 256), 256, 0, st>>>(N, E.owned_rows, E.n_elements, species, skey);
   }
-  DBuf<char> mort_l;  // (#109: spatial order within each species; not with a domain's owned rows, morton_wanted)
+  DBuf<char> mort_l;  // (spatial order within each species; not with a domain's owned rows, morton_wanted)
   int32_t *perm0 = nullptr, *sp0 = nullptr;
   if (!split && morton_wanted(E, N)) morton_order(E, gs, mort_l, N, S, species, system, iota, perm0, sp0);
   sort_pairs(st, N, n_keys - 1, split ? skey : (sp0 ? sp0 : species), g.species.p, perm0 ? perm0 : iota, perm, gs);
@@ -759,13 +759,13 @@ bool build_graph_counts_device(CudaEngineImpl& E, int64_t N, int64_t Ne, int64_t
   return true;
 }
 
-// receiver of every internal edge from row_ptr (tiled plans drop the array, #33)
+// receiver of every internal edge from row_ptr (tiled plans drop the array)
 static __global__ void k_expand_rows(int64_t N, const int64_t* __restrict__ row_ptr, int32_t* rcv) {
   const int64_t n = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (n >= N) return;
   for (int64_t e = row_ptr[n]; e < row_ptr[n + 1]; ++e) rcv[e] = int32_t(n);
 }
-// receivers of one tile's edges [e0, ...): out[e - e0] (#34: no binary search per edge in the tile's kernels)
+// receivers of one tile's edges [e0,...): out[e - e0] (no binary search per edge in the tile's kernels)
 static __global__ void k_tile_rcv(int64_t nt, const int64_t* __restrict__ row_ptr, int64_t n0, int64_t e0,
                                   int32_t* out) {
   const int64_t n = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
@@ -787,7 +787,7 @@ void ensure_receiver(CudaEngineImpl& E) {
   g.has_receiver = true;
 }
 
-// the sender transpose of a device-built graph: internal edge ids stable by sender, as build_graph_host (#30)
+// the sender transpose of a device-built graph: internal edge ids stable by sender, as build_graph_host
 void ensure_transpose(CudaEngineImpl& E) {
   DGraph& g = E.g;
   if (g.has_transpose) return;
@@ -805,7 +805,7 @@ void ensure_transpose(CudaEngineImpl& E) {
   else scratch_done(g, E.stream);
   g.has_transpose = true;
 }
-// per-system edge lists of a device-built graph (internal edge ids stable by the receiver's system) (#30)
+// per-system edge lists of a device-built graph (internal edge ids stable by the receiver's system)
 void ensure_sys_edges(CudaEngineImpl& E) {
   DGraph& g = E.g;
   if (g.has_sys_edges) return;
@@ -829,7 +829,7 @@ void ensure_sys_edges(CudaEngineImpl& E) {
 }
 
 void CudaEngineImpl::build_tiles() {
-  const int64_t NA = tile_cover();  // the owned rows only when the ghosts are skipped (#40)
+  const int64_t NA = tile_cover();  // the owned rows only when the ghosts are skipped
   if (tile_key[0] == version && tile_key[1] == active_tile_rows && tile_key[2] == int64_t(lazy_lists) &&
       tile_key[3] == NA && !tiles.empty())
     return;
@@ -936,13 +936,13 @@ static __global__ void k_iota32_from(int64_t n, int64_t base, int32_t* o) {
 }
 static __global__ void k_set64(int64_t* p, int64_t v) { *p = v; }
 // lazy tile lists with tile-local edge ids (GView::send_base = the tile's first edge), so that they stay within int32
-// beyond 2^31 edges (#112); TM_TILE_LOCAL_IDS=0: global ids as before (A/B; the same addresses, bit-identical)
+// beyond 2^31 edges; TM_TILE_LOCAL_IDS=0: global ids as before (A/B; the same addresses, bit-identical)
 static bool local_ids() {
   static const bool on = env_on_prefix("TM_TILE_LOCAL_IDS");
   return on;
 }
 
-// Edge regeneration (#35). The neighbour search emits, for each sender i (one warp), its neighbours lane by lane
+// Edge regeneration. The neighbour search emits, for each sender i (one warp), its neighbours lane by lane
 // in bin-offset order; the graph keeps them stable-sorted by receiver. A receiver j's edges are rebuilt from j's
 // own neighbourhood: the pair test is symmetric, and each candidate i is tested exactly as i's warp tested it
 // (mirrored bin wrap, nl_pair_r2), then keyed by (i, lane, offset) as i's warp emitted it.
@@ -1017,7 +1017,7 @@ static __global__ void k_regen_edges(int64_t n0, int64_t nt, const int64_t* __re
   const int64_t r = int64_t(blockIdx.x) * (blockDim.x >> 5) + (threadIdx.x >> 5);
   if (r >= nt) return;
   const int64_t n = n0 + r, j = node_perm[n];
-  if (row_ptr[n + 1] == row_ptr[n]) return;  // no edges to rebuild (also a domain's ghost rows, #38)
+  if (row_ptr[n + 1] == row_ptr[n]) return;  // no edges to rebuild (also a domain's ghost rows)
   const NlSys& T = tab[sys[j]];
   const int64_t mine = regen_lane<false>(j, lane, T, bin_id[j], wrap, xw, order, bin_start, rc2, self_inter, 0,
                                          key, val, osnd, osh);
@@ -1053,7 +1053,7 @@ static __global__ void k_regen_warp(int64_t n0, int64_t nt, const int64_t* __res
   const int64_t r = int64_t(blockIdx.x) * 4 + w;
   if (r >= nt) return;
   const int64_t n = n0 + r, j = node_perm[n], L = row_ptr[n + 1] - row_ptr[n];
-  if (L == 0) return;  // no edges to rebuild (also a domain's ghost rows, #38)
+  if (L == 0) return;  // no edges to rebuild (also a domain's ghost rows)
   if (lane == 0) scnt[w] = 0;
   __syncwarp();
   const NlSys& T = tab[sys[j]];
@@ -1182,8 +1182,8 @@ static __global__ void k_regen_cmp(int64_t ne, int64_t e0, const int32_t* __rest
 }
 
 
-// halo rows (#38): row k of the packed buffer is node idx[k] of a NodeFeat/Node value (blocks of `dim` columns at
-// N * off; up to 8 blocks; `width` = sum of dims), columns q0 .. q0 + cw of the row (#39: the exchange runs in column
+// halo rows: row k of the packed buffer is node idx[k] of a NodeFeat/Node value (blocks of `dim` columns at
+// N * off; up to 8 blocks; `width` = sum of dims), columns q0 .. q0 + cw of the row (the exchange runs in column
 // chunks that fit the buffers)
 struct HaloBlocks {
   int nb;
@@ -1331,7 +1331,7 @@ void CudaEngineImpl::tile_edges(const Tile& t, int b) {
   DBuf<int32_t>& tile_snd = b ? tile_snd1 : this->tile_snd;  // (the edge set this call fills)
   DBuf<int32_t>& tile_sh = b ? tile_sh1 : this->tile_sh;
   const int64_t n0 = t.n0, nt = t.n1 - t.n0, e0 = row_ptr_h[size_t(n0)], ne = row_ptr_h[size_t(t.n1)] - e0;
-  // the regeneration keeps tile-local int32 edge ids and its segmented sort takes int counts (#490: a counts-only
+  // the regeneration keeps tile-local int32 edge ids and its segmented sort takes int counts (a counts-only
   // graph has no int32 bound on its edges, so one tile could exceed it); checked before anything is launched
   if (ne >= int64_t(std::numeric_limits<int32_t>::max()))
     throw std::invalid_argument("a tile has " + std::to_string(ne) + " edges, more than its regenerated edge lists "
@@ -1505,7 +1505,7 @@ void CudaEngineImpl::materialise_edges() {
 }
 
 // One tile's edges stable-sorted by sender (the same order build_tiles gives), its senders and where their
-// edges start, in tile-sized buffers; costs a sort and one host sync per tile and pass (#35).
+// edges start, in tile-sized buffers; costs a sort and one host sync per tile and pass.
 void CudaEngineImpl::tile_lists(const Tile& t, int b, const int32_t* snd) {
   if (!lazy_lists) return;
   if (!snd) snd = gv.sender.p;

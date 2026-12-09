@@ -54,7 +54,7 @@ __global__ void k_geom(int64_t N, int64_t E, const double* __restrict__ pos, con
   const double len = sqrt(r2);
   for (int k = 0; k < 3; ++k) vec[3 * e + k] = v[k];
   r[e] = len;
-  if (!Y) return;  // harmonics computed per tile instead (#26)
+  if (!Y) return;  // harmonics computed per tile instead
   const double inv = 1.0 / len;
   const double uv[3] = {v[0] * inv, v[1] * inv, v[2] * inv};
   if (yzx) {  // PolarMACE: harmonics of (y, z, x)
@@ -129,7 +129,7 @@ __global__ void k_tile_send_forces(int64_t ns, const int32_t* __restrict__ snode
   const int64_t s = fperm ? fperm[snodes[b]] : snodes[b];
   for (int a = 0; a < 3; ++a) f[3 * s + a] += fs[a];
 }
-// Per-atom virial (set_atom_virial_output, #429): half of each edge's symmetrised vec (x) dE/dvec to each end, summed
+// Per-atom virial (set_atom_virial_output): half of each edge's symmetrised vec (x) dE/dvec to each end, summed
 // per atom in a fixed order (its receiver edges, then its sender edges)
 __device__ __forceinline__ void add_half_sym(double* W, const double* v, const double* g) {
   for (int a = 0; a < 3; ++a)
@@ -192,7 +192,7 @@ __global__ void k_scatter3(int64_t N, const int64_t* __restrict__ perm, const do
   for (int a = 0; a < 3; ++a) out[3 * u + a] = f[3 * j + a];
 }
 
-// engine-owned image indices packed into one byte per edge when every component is in [-1, 1] (#33)
+// engine-owned image indices packed into one byte per edge when every component is in [-1, 1]
 __global__ void k_own_shifts_packed(int64_t n, const int32_t* __restrict__ edge_perm, const int32_t* __restrict__ src,
                                     uint8_t* o, int* wide) {
   const int64_t e = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
@@ -200,12 +200,12 @@ __global__ void k_own_shifts_packed(int64_t n, const int32_t* __restrict__ edge_
   const int64_t ue = edge_perm[e];
   const int32_t a = src[3 * ue], b = src[3 * ue + 1], c = src[3 * ue + 2];
   if (a < -1 || a > 1 || b < -1 || b > 1 || c < -1 || c > 1) {
-    if (wide) atomicOr(wide, 1);  // (null: the width is known from the graph check, #118)
+    if (wide) atomicOr(wide, 1);  // (null: the width is known from the graph check)
   } else
     o[e] = uint8_t((a + 1) * 9 + (b + 1) * 3 + (c + 1));
 }
 
-// engine-owned image indices in internal edge order (#32); flags an index that does not fit int8
+// engine-owned image indices in internal edge order; flags an index that does not fit int8
 __global__ void k_own_shifts(int64_t n, const int32_t* __restrict__ edge_perm, const int32_t* __restrict__ src,
                              int8_t* o8, int32_t* o32, int* wide) {
   const int64_t e = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
@@ -221,7 +221,7 @@ __global__ void k_own_shifts(int64_t n, const int32_t* __restrict__ edge_perm, c
   }
 }
 
-// add dE/dY of edges [e0, e0 + n) (tile buffer, row e - e0) to dE/dvec (#26)
+// add dE/dY of edges [e0, e0 + n) (tile buffer, row e - e0) to dE/dvec
 __global__ void k_dvec_add(int64_t e0, int64_t n, const double* __restrict__ vec, const double* __restrict__ r,
                            const fp* __restrict__ gY, double* gvec, int L, int nY, int yzx) {
   const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
@@ -235,7 +235,7 @@ __global__ void k_dvec_add(int64_t e0, int64_t n, const double* __restrict__ vec
   for (int k = 0; k < 3; ++k) gvec[3 * e + k] += out[k];
 }
 
-// gY == nullptr: dE/dY was already added to gvec per tile (#26); add only the dE/dr part. yzx: harmonics of
+// gY == nullptr: dE/dY was already added to gvec per tile; add only the dE/dr part. yzx: harmonics of
 // (y, z, x) (PolarMACE), their gradient mapped back to (x, y, z)
 __global__ void k_dvec(int64_t E, const double* __restrict__ vec, const double* __restrict__ r,
                        const fp* __restrict__ gY, const fp* __restrict__ gr, double* gvec,
@@ -305,7 +305,7 @@ __device__ void block_reduce(double (&v)[NV], double* sh) {
   }
   for (int k = 0; k < NV; ++k) v[k] = sh[k * B];
 }
-// one tile's receiver virials (wt, [nt][9]) added to their systems' sums (block per system, fixed order, #35)
+// one tile's receiver virials (wt, [nt][9]) added to their systems' sums (block per system, fixed order)
 __global__ void k_tile_sys_virial(int64_t nt, int64_t n0, const int32_t* __restrict__ system,
                                   const double* __restrict__ wt, double* acc) {
   extern __shared__ double sh[];
@@ -318,7 +318,7 @@ __global__ void k_tile_sys_virial(int64_t nt, int64_t n0, const int32_t* __restr
   if (threadIdx.x == 0)
     for (int k = 0; k < 9; ++k) acc[9 * s + k] += W[k];
 }
-// the long-range (polar) ops' dE/dpos (internal order) taken from forces in user order, after a tiled call (#427)
+// the long-range (polar) ops' dE/dpos (internal order) taken from forces in user order, after a tiled call
 __global__ void k_sub_perm3(int64_t N, const int64_t* __restrict__ perm, const double* __restrict__ g, double* out) {
   const int64_t j = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (j >= N) return;
@@ -326,7 +326,7 @@ __global__ void k_sub_perm3(int64_t N, const int64_t* __restrict__ perm, const d
   for (int a = 0; a < 3; ++a) out[3 * u + a] -= g[3 * j + a];
 }
 
-// the long-range ops' strain derivatives, symmetrised, added to a system's virial after a tiled call (#427)
+// the long-range ops' strain derivatives, symmetrised, added to a system's virial after a tiled call
 __global__ void k_add_sym9(int64_t S, const double* __restrict__ g, double* virial) {
   const int64_t s = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (s >= S) return;
@@ -468,7 +468,7 @@ __device__ void sys_virial_fin_all(int64_t S, int chunks, const volatile double*
     virial[9 * s + 3 * a + b] = 0.5 * (wab + wba);
   }
 }
-// fin (TM_TAIL_FOLD, #502): the virial block that finishes last (a counter the kernel resets for the next call) also
+// fin (TM_TAIL_FOLD): the virial block that finishes last (a counter the kernel resets for the next call) also
 // sums the partials into the virial, instead of a k_sys_virial_fin launch
 __global__ void k_forces_virial_small(int64_t N, int nfb, const int64_t* __restrict__ row_ptr,
                                       const int64_t* __restrict__ send_ptr, const int32_t* __restrict__ send_edges,
@@ -526,7 +526,7 @@ __global__ void k_sys_virial_fin(int chunks, const double* __restrict__ part, do
   virial[9 * s + 3 * a + b] = 0.5 * (wab + wba);
 }
 
-// virial per system from per-atom accumulators w (#29): fixed-order sum over the system's atoms, symmetrised
+// virial per system from per-atom accumulators w: fixed-order sum over the system's atoms, symmetrised
 __global__ void k_sys_virial_nodes(const int64_t* __restrict__ ptr, const int32_t* __restrict__ nodes,
                                    const double* __restrict__ w, double* virial) {
   extern __shared__ double sh[];
@@ -563,7 +563,7 @@ __global__ void k_node_cols(int64_t N, int64_t nc, int64_t c0, int64_t n, NodeCo
   dst[perm[j] * nc + c0 + c] = double(src[m.base[c] + j * m.stride[c]]);
 }
 // zero many buffers with one launch (gradient buffers are cleared at the start of every backward pass). TM_TAIL_FOLD
-// (#502): a region may be set to another value (the energy gradient's seed of 1, k_fill before), and the launch at
+// a region may be set to another value (the energy gradient's seed of 1, k_fill before), and the launch at
 // the start of the backward pass may carry the per-system energies (k_sys_energy's blocks as its last grid row: the
 // same sums, so the same bits; it then needs blockDim 256 and 256 doubles of shared memory).
 struct ZeroRegion {
@@ -608,7 +608,7 @@ __global__ void k_fill(int64_t n, fp v, fp* y) {
   if (i < n) y[i] = v;
 }
 
-// ---------------------------------------------------------------- alchemical weights (#546)
+// ---------------------------------------------------------------- alchemical weights
 // the caller-order weights in internal order (wn[j] = uwn[node_perm[j]], we[e] = uwe[edge_perm[e]]); dE/dw_e zeroed
 __global__ void k_alch_gather(int64_t N, int64_t E, const int64_t* __restrict__ node_perm,
                               const int32_t* __restrict__ edge_perm, const double* __restrict__ uwn,
@@ -792,7 +792,7 @@ template <class Impl> CudaEngineT<Impl>::~CudaEngineT() {
   if (previous >= 0) cudaSetDevice(previous);
 }
 
-// Subnormal parameters (subnormal.hpp, #505): as the CPU engine, every real-valued parameter subnormal in this
+// Subnormal parameters (subnormal.hpp): as the CPU engine, every real-valued parameter subnormal in this
 // engine's precision is set to zero before the op is built (TM_FLUSH_SUBNORMAL=0 keeps them, with a notice).
 template <class Impl> void CudaEngineT<Impl>::add_op(const std::string& kind, std::vector<int> in, int out, const Params& p) {
   CK(cudaSetDevice(impl->device));
@@ -848,7 +848,7 @@ static void prepare_ops(CudaEngineImpl& E) {
   cuda_detail::NvrtcPrefetch::get().drop(&E);
   E.prepared = true;
 }
-// Prepare for the present elements now instead of in the first compute (load(..., elements=), #115): the spline
+// Prepare for the present elements now instead of in the first compute (load(..., elements=)): the spline
 // tables and kernels then cost nothing in the first call. A call whose graph adds an element prepares again.
 template <class Impl> void CudaEngineT<Impl>::prepare() {
   auto& E = *impl;
@@ -866,7 +866,7 @@ template <class Impl> void CudaEngineT<Impl>::prepare() {
     CK(cudaDeviceSynchronize());
   } catch (const cuda_detail::ContextLost&) {  // (prepared stays false: the next call prepares again)
     E.fail(E.stream, true);
-  } catch (const cuda_detail::RuntimeError&) {  // out of memory too (was: unusable, #490)
+  } catch (const cuda_detail::RuntimeError&) {  // out of memory too (was: unusable)
     E.fail(E.stream);
   } catch (...) {
     E.abort_compute(E.stream);
@@ -1207,12 +1207,12 @@ template <class Impl> std::map<std::string, int64_t> CudaEngineT<Impl>::memory_r
   for (const auto& op : E.ops)
     if (op->out >= 0 && size_t(op->out) < producer.size()) producer[size_t(op->out)] = op->tag;
   // per value: the size of its data and gradient; node_values: what is allocated, i.e. the planned arena
-  // (whose buffers overlap by lifetime, #22) plus any node value in its own buffer
+  // (whose buffers overlap by lifetime) plus any node value in its own buffer
   m["node_values"] = bytes(E.arena);
-  // TM_HALO_OVERLAP (#120): exchanges the conv overlapped with its interior rows (counts, not bytes)
+  // TM_HALO_OVERLAP: exchanges the conv overlapped with its interior rows (counts, not bytes)
   m["halo_overlap_fwd"] = E.hx_calls[0];
   m["halo_overlap_bwd"] = E.hx_calls[1];
-  // TM_HALO_TIME (#120): totals since the engine was made, microseconds (GPU wait per direction, callback wall time)
+  // TM_HALO_TIME: totals since the engine was made, microseconds (GPU wait per direction, callback wall time)
   E.hxt_drain();
   m["halo_gap_fwd_us"] = int64_t(1e3 * E.hxt_gap_ms[0]);
   m["halo_gap_bwd_us"] = int64_t(1e3 * E.hxt_gap_ms[1]);
@@ -1221,7 +1221,7 @@ template <class Impl> std::map<std::string, int64_t> CudaEngineT<Impl>::memory_r
   m["node_arena_used"] = E.arena_used * int64_t(sizeof(fp));
   for (size_t i = 0; i < E.values.size(); ++i) {
     const DValue& v = E.values[i];
-    // dE/dR in R's buffer (TM_ATT_ALIAS, #498); node values may share arena ranges by lifetime, which is not this
+    // dE/dR in R's buffer (TM_ATT_ALIAS); node values may share arena ranges by lifetime, which is not this
     const bool shared = v.kind == Kind::Edge && v.grad.p && v.grad.p == v.data.p;
     const int64_t b = bytes(v.data) + (shared ? 0 : bytes(v.grad));
     const int64_t owned = bytes(v.data.own) + bytes(v.grad.own);
@@ -1273,7 +1273,7 @@ template <class Impl> std::map<std::string, int64_t> CudaEngineT<Impl>::memory_r
   m["host_offload_pinned"] = int64_t(E.h_host_n * sizeof(*E.h_host));  // host memory, not device
   m["tile_host_keep_pinned"] = int64_t(E.hk_host_n * sizeof(*E.hk_host));  // host keep (W2): host memory, not device
   m["tile_host_keep_tiles"] = E.hk_copied;  // tiles copied to host memory in the last call (all layers)
-  m["tile_device_keep"] = bytes(E.hk_dev);  // device keep (TM_TILE_DEV_KEEP, #105 round 2): device memory
+  m["tile_device_keep"] = bytes(E.hk_dev);  // device keep (TM_TILE_DEV_KEEP round 2): device memory
   m["tile_device_keep_tiles"] = E.hk_run ? E.hk_dev_tiles : 0;  // tiles kept there in the last call (all layers)
   m["graph_edges_kept"] = bytes(g.sender_keep) + bytes(g.ishp_keep);  // (TM_REGEN_ONCE: between calls)
   size_t free_b = 0, total_b = 0;
@@ -1315,7 +1315,7 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
                          uintptr_t forces, uintptr_t virial, uintptr_t node_energy,
                          uintptr_t stream) {
   auto& E = *impl;
-  struct OrderPos {  // the spatial order's positions (#109) serve this call's graph build only
+  struct OrderPos {  // the spatial order's positions serve this call's graph build only
     CudaEngineImpl& e;
     ~OrderPos() { e.order_pos = nullptr; }
   } order_guard{E};
@@ -1331,7 +1331,7 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
     }
   } ready{E};
   try {
-  E.alch = false;  // this call's alchemical flag (#546), set below once the graph is known
+  E.alch = false;  // this call's alchemical flag, set below once the graph is known
   E.alch_grad_ready = false;
   CK(cudaSetDevice(E.device));
   E.stream = user;
@@ -1353,11 +1353,11 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
   }
   // ------------------------------------------------ graph (host sort on NL change)
   const auto t_graph0 = std::chrono::steady_clock::now();
-  {  // halo overlap (#120), read per call: TM_HALO_OVERLAP when set, else halo_overlap (default off); 0 off, 1 overlap,
+  {  // halo overlap, read per call: TM_HALO_OVERLAP when set, else halo_overlap (default off); 0 off, 1 overlap,
      // 2 its node order only
     const char* v = std::getenv("TM_HALO_OVERLAP");
     E.hx = v && *v ? std::max(0, std::min(2, std::atoi(v))) : std::max(0, E.hx_user);
-    // a polar model's long-range sums go through the halo's all-reduce (set_halo_allreduce, #427) from inside the
+    // a polar model's long-range sums go through the halo's all-reduce (set_halo_allreduce) from inside the
     // ops: with the overlap it could run while the transfer thread is in NCCL, and the ranks' collectives would
     // interleave in different orders. Keep the overlap's order and tiles (mode 2, the same bits) without the overlap.
     if (E.hx == 1 && E.halo.allreduce) E.hx = 2;
@@ -1370,14 +1370,11 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
                        (E.split_rows(N) ? E.owned_rows : -1) != g.owned_built ||
                        (E.split_rows(N) && E.hx > 0) != g.split3;
   if (rebuild || !E.prepared) E.stale_graph();
-  g.shift_width = -1;  // set by this call's device build when it checks the image indices (prepare_graph, #118)
+  g.shift_width = -1;  // set by this call's device build when it checks the image indices (prepare_graph)
   if (rebuild) g.counts_only = g.counts_built = false;
-  // graphs from TM_DEVICE_GRAPH_EDGES (256; was 4096, and 2^18 before) edges are built on the device (#28; W3: with the
-  // scratch kept between builds the device build is faster from about 60 atoms, 1080 atoms fp32 compute() 6.9 -> 5.8
-  // ms; #118: since prepare_graph lost its own synchronisation the device build is 0.13 ms at any small size against
-  // 0.22-0.30 ms on the host: an MD step 2% faster at 40-64 atoms and 7% at 5 (8 atoms: even), compute() 3-4% at 40-64);
-  // #507: from 1 edge (was 256): at 64-250 edges a rebuilding call is 0.39 against 0.41-0.43 ms with the device build
-  // (A100, same bits); only an empty list and any graph the device check rejects (for the host path's exact error)
+  // graphs from TM_DEVICE_GRAPH_EDGES (default 1) edges are built on the device: with its scratch kept between
+  // builds and no synchronisation of its own the device build is at least as fast as the host build at every size,
+  // with the same bits; only an empty list and any graph the device check rejects (for the host path's exact error)
   // go to the host
   static const int64_t device_graph_edges = [] {
     const char* v = std::getenv("TM_DEVICE_GRAPH_EDGES");
@@ -1386,14 +1383,14 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
   bool built = false;
   const bool counts_build = rebuild && E.counts_in;  // prepare_graph_counts: no edge arrays at all
   // a graph from the caller's edge arrays is sorted with int32 edge ids (edge_perm, transposes); beyond 2^31 edges
-  // only the counts-only graph (tiles regenerate their edges with tile-local ids) is possible (#112)
+  // only the counts-only graph (tiles regenerate their edges with tile-local ids) is possible
   if (rebuild && !counts_build && Ne > int64_t(std::numeric_limits<int32_t>::max()))
     throw std::invalid_argument("a graph given as edge arrays must have fewer than 2^31 edges (" + std::to_string(Ne) +
                                 "); larger graphs need the counts-only graph (prepare_graph_counts)");
   if (rebuild && !counts_build && Ne >= device_graph_edges) {
     // The device build needs about 20 bytes per edge of scratch (sort keys, values, CUB temporaries). The
     // node arena and the tile buffers are not used during a rebuild and are sized again by the plan, so give
-    // them back first when free memory is short (large tiled systems, #30).
+    // them back first when free memory is short (large tiled systems).
     // (cudaMemGetInfo synchronises the device, which stalls a small call behind its own queue: only ask for lists
     // whose scratch could matter, 2^20 edges = 30 MB)
     if (Ne >= (int64_t(1) << 20)) {
@@ -1432,10 +1429,10 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
       CK(cudaMemcpyAsync(rc.data(), (const void*)receiver, Ne * 4, cudaMemcpyDeviceToHost, E.stream));
     }
     CK(cudaStreamSynchronize(E.stream));
-    // owned rows set (#40): sort by (ghost, species); only valid species are keyed (the host build reports others)
+    // owned rows set: sort by (ghost, species); only valid species are keyed (the host build reports others)
     bool split = E.split_rows(N);
     for (int64_t i = 0; split && i < N; ++i) split = sp[size_t(i)] >= 0 && sp[size_t(i)] < E.n_elements;
-    // TM_HALO_OVERLAP (#120): (interior, boundary, ghost) x species; a boundary row has a ghost sender
+    // TM_HALO_OVERLAP: (interior, boundary, ghost) x species; a boundary row has a ghost sender
     const bool split3 = split && E.hx > 0;
     if (split3) {
       std::vector<uint8_t> bnd(size_t(N), 0);
@@ -1501,13 +1498,13 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
   prof_mark("compute: graph built");
   if (rebuild && detail::extend_present_elements(E.present, g.elem_ptr_h, E.n_elements)) E.prepared = false;
   if (rebuild) g.internal_shifts = counts_build;  // rebuilt from caller arrays: the caller's shifts are read (counts-only: regenerated)
-  if (E.graph_only) {  // prepare_graph (#32): keep the image shifts in internal order, then stop
+  if (E.graph_only) {  // prepare_graph: keep the image shifts in internal order, then stop
     // TM_GRAPH_PREP=0: read the width flag after packing (one more synchronisation) and free edge_perm every rebuild
     static const bool fast_prep = env_on_prefix("TM_GRAPH_PREP");
     const int w = fast_prep ? g.shift_width : -1;
     g.shift_width = -1;
     if (rebuild && shifts && Ne && w >= 0) {
-      // #118: the device build's check already read the indices' width with its flags, so the packing needs no flag,
+      // the device build's check already read the indices' width with its flags, so the packing needs no flag,
       // no synchronisation and no allocation of its own (same kernels and bits as below)
       if (w == 0) {
         g.ish32 = DBuf<int32_t>();
@@ -1570,8 +1567,8 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
     return;
   }
   if (g.internal_shifts && Ne && !E.image_cells)
-    throw std::invalid_argument("a graph prepared with image shifts needs the cells of every call (#32)");
-  if (E.alch_on) {  // alchemical weights (#546): the untiled plan of a graph from the caller's edge arrays
+    throw std::invalid_argument("a graph prepared with image shifts needs the cells of every call");
+  if (E.alch_on) {  // alchemical weights: the untiled plan of a graph from the caller's edge arrays
     if (E.alch_N != N || E.alch_E != Ne)
       throw std::invalid_argument("alchemical weights: one node weight per atom and one edge weight per edge needed");
     if (E.halo.on || E.lr || E.atom_vir_out || E.split_rows(N))
@@ -1591,12 +1588,12 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
     prof_mark("compute: prepare ops end");
   }
   for (auto& op : E.ops) op->poll_jit(E, N);
-  // (per-view weights, TM_REX_VIEW #113: a call whose untiled plan does not fit tiles, and its tiles hold the weights
+  // (per-view weights, TM_REX_VIEW: a call whose untiled plan does not fit tiles, and its tiles hold the weights
   // of their own edges; the tile chooser then reports what does not fit)
   const bool rex_tiles = rex_view_on() && (E.auto_tile || E.tile_rows > 0);
   if (const int64_t rex = rex_tiles ? 0 : rex_need(E, Ne); rex > 0) {
     // The exact radial MLP (radial="exact" or the spline-budget fallback) keeps its weights for every edge in an
-    // untiled call: say so up front instead of failing inside its forward (#23)
+    // untiled call: say so up front instead of failing inside its forward
     size_t free_b = 0, total_b = 0;
     CK(cudaMemGetInfo(&free_b, &total_b));
     const double room = double(free_b) + double(rex_held(E));
@@ -1621,24 +1618,24 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
     E.est_f_given = forces && need_forces;  // tiled plans then keep no per-atom force buffer (tiled_need)
     E.est_S = S;
     E.hk_plan = false;  // the choices below estimate plans without the host keep (choose_hkeep decides it last)
-    int64_t rows = E.tile_rows;  // fixed by the user, or chosen when the untiled plan does not fit (#27)
-    const bool chooser_rows = rows == 0 && E.auto_tile && !E.alch;  // (alchemical weights: untiled, #546)
+    int64_t rows = E.tile_rows;  // fixed by the user, or chosen when the untiled plan does not fit
+    const bool chooser_rows = rows == 0 && E.auto_tile && !E.alch;  // (alchemical weights: untiled)
     if (E.alch) rows = 0;
     if (chooser_rows) rows = E.choose_tile_rows(N, Ne, grads);  // (also decides the host offload)
     // checkpointing replays only pure ops (the polar geometry is cached per call), receiver tiles leave the layers that
     // hold a polar op whole (they are not row-local), and over domains the polar sums are all-reduced over the ranks
-    // (set_halo_allreduce), so polar models take all three (#427)
+    // (set_halo_allreduce), so polar models take all three
     if (E.lr && ((E.halo.on && !E.halo.allreduce) || (E.split_rows(N) && !E.halo.on)))
       throw std::invalid_argument("long-range (polar) models over domains need the ranks' all-reduce "
                                   "(set_halo_allreduce)");
-    // MACEField (#641): the field's gradient is read back per system over the whole graph, which has no ghosts
+    // MACEField: the field's gradient is read back per system over the whole graph, which has no ghosts
     if (E.field_model && (E.halo.on || E.split_rows(N)))
-      throw std::invalid_argument("MACEField models do not run over domains on CUDA yet (#641)");
-    // a domain's ghosts (#40): tiled layers cover only the owned rows; untiled, one tile of them
-    // (not for polar models: their long-range stage reads every node, ghosts included, #427)
+      throw std::invalid_argument("MACEField models do not run over domains on CUDA yet");
+    // a domain's ghosts: tiled layers cover only the owned rows; untiled, one tile of them
+    // (not for polar models: their long-range stage reads every node, ghosts included)
     const bool skip_ghosts = !E.cover_full && !E.lr && E.tile_cover() < N;
     if (rows <= 0 && skip_ghosts) rows = E.tile_cover();
-    // TM_HALO_OVERLAP (#120): instead of one tile of the owned rows, tiles of the interior rows' count, so the first
+    // TM_HALO_OVERLAP: instead of one tile of the owned rows, tiles of the interior rows' count, so the first
     // tile is the interior rows ([0, n_interior)) and the others hold the boundary rows (two tiles when the interior is
     // the larger part); hx_tiled overlaps the exchanges with the interior tile
     if (skip_ghosts && rows == E.tile_cover() && E.hx > 0 && g.split3 && g.n_interior > 0 && g.n_interior < rows)
@@ -1646,8 +1643,8 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
     E.active_tile_rows = rows > 0 && rows < N ? rows : 0;
     if (!E.active_tile_rows || !grads) E.h_offload = false;
     else if (!chooser_rows || E.chosen_rows <= 0) E.h_offload = E.choose_offload(N, Ne, grads, E.active_tile_rows);
-    // untiled and the plan does not fit (tiling off, or the user's tile rows 0): checkpoint this call (W1; polar
-    // models too since #427)
+    // untiled and the plan does not fit (tiling off, or the user's tile rows 0): checkpoint this call (polar
+    // models too)
     // (when the tile chooser picked untiled, the same estimate already found that it fits)
     const bool chooser_ran = E.tile_rows == 0 && E.auto_tile && !skip_ghosts && !E.alch;
     if (!E.checkpoint && !E.active_tile_rows && (E.ckpt_mode == 1 || !chooser_ran) &&
@@ -1657,9 +1654,9 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
     E.tile_keep = 0;
     const bool lazy = E.choose_lazy(N, Ne, grads, E.active_tile_rows);
     // a graph built counts-only regenerates even after materialise_edges filled its edges in for the host offload's
-    // sender count (#123: otherwise kept tile lists, chosen when there is room, held the 8 GiB of stored edges and the
-    // 10 GiB of lists that the lazy estimate does not count, and the second MD run at 19.7M atoms ran out of memory)
-    // TM_COUNTS_REGEN=0: the earlier rule (only a graph still without edges regenerates by itself; A/B)
+    // sender count (otherwise kept tile lists, chosen when there is room, can hold stored edges and lists that the
+    // lazy estimate does not count, and a later call runs out of memory)
+    // TM_COUNTS_REGEN=0: only a graph still without edges regenerates by itself (A/B)
     static const bool counts_regen = env_on("TM_COUNTS_REGEN");
     const bool counts = g.counts_only || (g.counts_built && counts_regen);
     E.regen_want = E.regen_mode != 0 && (E.regen_mode == 1 || lazy || counts) && E.active_tile_rows &&
@@ -1673,11 +1670,11 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
               (long long)E.version, int(g.internal_shifts), int(E.cl_xw.p != nullptr));
     E.tile_keep = E.choose_keep(N, Ne, grads, E.active_tile_rows);  // keep instead of replay when it fits
     if (const bool off = E.choose_geo(N, Ne, grads, E.active_tile_rows); off != E.geo_off) {
-      E.geo_off = off;  // graph-sized geometry when it fits, after keep (#39)
+      E.geo_off = off;  // graph-sized geometry when it fits, after keep
       E.plan_key[0] = -1;
     }
     E.hk_plan = E.choose_hkeep(N, Ne, grads, E.active_tile_rows);  // host keep of replaying layers (W2)
-    // regenerate once (TM_REGEN_ONCE, #105 round 2): the edges materialised here instead of regenerated in every pass;
+    // regenerate once (TM_REGEN_ONCE round 2): the edges materialised here instead of regenerated in every pass;
     // the tile lists stay lazy (the plan was chosen for them)
     if (E.regen_want && g.counts_only && E.choose_regen_once(N, Ne, grads, E.active_tile_rows)) {
       E.materialise_edges();
@@ -1686,10 +1683,10 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
       g.sender_keep = DBuf<int32_t>();
       g.ishp_keep = DBuf<uint8_t>();
     }
-    // device keep (TM_TILE_DEV_KEEP, #105 round 2): device memory for the tiles the host keep's budget leaves to replay
+    // device keep (TM_TILE_DEV_KEEP round 2): device memory for the tiles the host keep's budget leaves to replay
     E.hk_dev_budget = E.hk_plan ? E.choose_hk_dev(N, Ne, grads, E.active_tile_rows) : 0;
     host_mark(1);
-    if (E.active_tile_rows) E.build_tiles();  // receiver tiles of tiled layers (#25)
+    if (E.active_tile_rows) E.build_tiles();  // receiver tiles of tiled layers
     // per-edge dE/dH rows for the conv sender pass (TM_CONV_GHBUF, W3): decided after the tiling and checkpoint
     // choices, which never count it, so it is used only when there is room beside the plan they chose (untiled
     // calls whose whole rows do not fit run it in receiver blocks of gh_chunk rows); freed before the sender
@@ -1719,7 +1716,7 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
     host_mark(2);
     conv_loc_prepare(E, Ne, E.active_tile_rows > 0);  // per-edge spline locations (TM_CONV_LOC), before the arena
     zbl_dv_prepare(E, N, Ne, E.active_tile_rows > 0);
-    E.plan(N, grads, E.active_tile_rows);   // node values: arena offsets by lifetime (#22)
+    E.plan(N, grads, E.active_tile_rows);   // node values: arena offsets by lifetime
     if (E.gh_active && !E.gh_edge.p) {
       try {
         E.gh_edge.ensure_exact(gh_n);
@@ -1769,11 +1766,10 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
     throw std::invalid_argument("per-atom virials (set_atom_virial_output) are not available for polar models: the "
                                 "long-range strain terms belong to no atom");
   const int nYc = int(E.values[E.Y_id].cols);
-  // TM_ATT_ALIAS=1 (opt-in, #498): an Att conv's dE/dR shares R's buffer when its receiver pass overwrites R in
+  // TM_ATT_ALIAS=1 (opt-in): an Att conv's dE/dR shares R's buffer when its receiver pass overwrites R in
   // place (CConv::alias_ok), under the same conditions as the gradient overwrite below, and no other op reads R
   // in its backward. It halves the edge MLP's per-edge memory but the NVRTC receiver pass runs about 3.5x slower
-  // writing over the lines it has just read (A100-80, 128 channels: 1.35 -> 4.92 ms at 1080 atoms fp32, the call
-  // +17-29%; streaming stores 4.73 ms), so it is for memory-limited runs only
+  // writing over the lines it has just read (streaming stores do not help), so it is for memory-limited runs only
   std::vector<char> alias(E.values.size(), 0);
   {
     static const bool alias_on = env_flag("TM_ATT_ALIAS");
@@ -1792,7 +1788,7 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
   for (size_t k = 0; k < E.values.size(); ++k) {
     DValue& v = E.values[k];
     if (v.kind != Kind::Edge) continue;
-    if ((int(k) == E.Y_id && E.y_tiled) || (int(k) == E.r_id && E.geo_tiled)) {  // per tile only (#26, #29)
+    if ((int(k) == E.Y_id && E.y_tiled) || (int(k) == E.r_id && E.geo_tiled)) {  // per tile only
       v.data.own = DBuf<fp>();
       v.grad.own = DBuf<fp>();
       v.data.view(nullptr, 0);
@@ -1809,8 +1805,8 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
     }
     if (was_alias != bool(alias[k])) E.stale_graph();  // a captured graph holds the other gradient address
   }
-  if (E.geo_tiled) {  // tiles carry their own sender lists and accumulate forces and virial (#30)
-    g.receiver = DBuf<int32_t>();  // tiled kernels find an edge's receiver in row_ptr (#33)
+  if (E.geo_tiled) {  // tiles carry their own sender lists and accumulate forces and virial
+    g.receiver = DBuf<int32_t>();  // tiled kernels find an edge's receiver in row_ptr
     g.has_receiver = false;
     g.send_edges32 = DBuf<int32_t>();
     g.send_ptr = DBuf<int64_t>();
@@ -1822,7 +1818,7 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
     ensure_transpose(E);
     if (need_virial) ensure_sys_edges(E);
   }
-  if (E.geo_tiled) {  // geometry per tile only (#29)
+  if (E.geo_tiled) {  // geometry per tile only
     g.vec = DBuf<double>();
     g.r = DBuf<double>();
     E.g_vec = DBuf<double>();
@@ -1862,15 +1858,15 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
   prof.host_graph_ms =
       std::chrono::duration<fp, std::milli>(std::chrono::steady_clock::now() - t_graph0).count();
 
-  const bool ishift = E.image_cells != nullptr;  // integer image shifts this call (#31)
+  const bool ishift = E.image_cells != nullptr;  // integer image shifts this call
   auto pipeline = [&](uintptr_t pos_p, uintptr_t shifts_p, uintptr_t cells_p, uintptr_t en_p, uintptr_t fo_p, uintptr_t vi_p,
                       uintptr_t ne_p) {
   // ------------------------------------------------ forward
-  E.stage_mark(0);  // compute turbomace/timing (#669): the graph is ready
+  E.stage_mark(0);  // compute turbomace/timing: the graph is ready
   E.full_view();
   const int nY = int(E.values[0].cols);
   E.data_cur = E.data_fwd;
-  for (size_t k = 0; k < E.data_fwd.size(); ++k)  // a replay (#24) left these on their replay buffers
+  for (size_t k = 0; k < E.data_fwd.size(); ++k)  // a replay left these on their replay buffers
     if (E.data_fwd[k]) E.values[k].data.p = E.data_fwd[k];
   prof.begin("geom");
   CK(cudaMemsetAsync(E.geometry_error.p, 0, sizeof(int), E.stream));
@@ -1878,7 +1874,7 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
   E.cur_shifts = (const double*)shifts_p;
   E.cur_ishifts = ishift ? (const int32_t*)shifts_p : nullptr;
   E.cur_cells = ishift ? (const double*)cells_p : nullptr;
-  const int64_t Ng = E.geo_tiled ? 0 : Ne;  // per-tile geometry: only the positions are checked here (#29)
+  const int64_t Ng = E.geo_tiled ? 0 : Ne;  // per-tile geometry: only the positions are checked here
   if (N || Ng)
     k_geom<<<nblocks(std::max(N, Ng), 128), 128, 0, E.stream>>>(
         N, Ng, (const double*)pos_p, (const double*)shifts_p, E.cur_ishifts, E.cur_cells, g.system.p,
@@ -1888,7 +1884,7 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
         g.sender.p, g.receiver.p, g.vec.p, g.r.p, E.y_tiled ? nullptr : E.values[0].data.p, E.sh_lmax, nY,
         E.geometry_error.p, int(E.sh_yzx));
   if (Ng) k_cvt<<<nblocks(Ng, 256), 256, 0, E.stream>>>(Ng, g.r.p, E.values[1].data.p);
-  if (E.alch) {  // alchemical weights (#546) in internal order; the edge weights scale the harmonics
+  if (E.alch) {  // alchemical weights in internal order; the edge weights scale the harmonics
     if (N || Ne)
       k_alch_gather<<<nblocks(std::max(N, Ne), 256), 256, 0, E.stream>>>(N, Ne, g.node_perm.p, g.edge_perm.p,
                                                                        E.alch_uwn.p, E.alch_uwe.p, E.alch_wn.p,
@@ -1911,12 +1907,12 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
   if (E.hx > 0 && E.halo.on && g.split3) E.hx_ran = true;  // TM_HALO_OVERLAP warm-up: later calls may overlap
   for (int i = 0; i < int(E.ops.size());) {
     const int ti = E.tseg_first[size_t(i)];
-    // TM_HALO_OVERLAP (#120): untiled, the conv runs this exchange itself beside its interior rows; tiled (a domain's
+    // TM_HALO_OVERLAP: untiled, the conv runs this exchange itself beside its interior rows; tiled (a domain's
     // owned rows), the exchange runs beside the interior tile (below)
     E.hx_now = E.hx_delegate(i);
     const bool hx_t = E.hx_tiled(i);
     if (!E.hx_now && !hx_t)
-      for (int hv : E.halo_values(i)) {  // this layer's inputs at ghosts from their owners (#38)
+      for (int hv : E.halo_values(i)) {  // this layer's inputs at ghosts from their owners
         prof.begin("halo forward");
         E.halo_exchange(hv, false);
         prof.end();
@@ -1931,7 +1927,7 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
       ++i;
       continue;
     }
-    const auto& ts = E.tsegs[size_t(ti)];  // a tiled layer (#25): all its ops, tile by tile
+    const auto& ts = E.tsegs[size_t(ti)];  // a tiled layer: all its ops, tile by tile
     const bool hk = E.hk_run && !ts.hkeep.empty();
     auto tile_fwd = [&](const auto& t) {
       const size_t tid = size_t(&t - E.tiles.data());
@@ -1950,7 +1946,7 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
       for (int v : ts.fwd_gather)
         E.tile_rows_copy(v, t, E.data_cur[size_t(v)], E.tile_arena.p + ts.d_off[size_t(v)], true);
       prof.end();
-      E.rex_values = true;  // exact radial views without dW/dr in this pass (#113)
+      E.rex_values = true;  // exact radial views without dW/dr in this pass
       for (int j = ts.first; j <= ts.last; ++j) {
         prof.begin("tile fwd " + E.ops[size_t(j)]->tag + "@" + std::to_string(ti));
         E.ops[size_t(j)]->forward(E);
@@ -1969,7 +1965,7 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
           const int v = ts.hkeep[q];
           const int64_t w = E.values[size_t(v)].width();
           fp* const hp = E.hk_at(size_t(ti), tid, ts.hk_off[q], t.n1 - t.n0);
-          E.hk_wait(hp + (t.n1 - t.n0) * w);  // its slice is prepared (#115)
+          E.hk_wait(hp + (t.n1 - t.n0) * w);  // its slice is prepared
           E.hk_copy(hp, E.keep_glob[size_t(v)] + int64_t(tid & 1) * E.hk_rows * w, size_t((t.n1 - t.n0) * w) * sizeof(fp), true);
         }
         CK(cudaEventRecord(E.hk_ev[tid & 1], E.hk_stream));
@@ -1993,12 +1989,12 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
   }
   prof.begin("sys_energy");
   const double* node_e = E.final_node_energy.p;
-  if (const int64_t na = E.active_tile_rows && !E.tiles.empty() ? E.tiles.back().n1 : N; na < N)  // skipped ghosts carry no energy (#40)
+  if (const int64_t na = E.active_tile_rows && !E.tiles.empty() ? E.tiles.back().n1 : N; na < N)  // skipped ghosts carry no energy
     CK(cudaMemsetAsync(E.final_node_energy.p + na, 0, sizeof(double) * size_t(N - na), E.stream));
-  // TM_TAIL_FOLD (#502): with a backward pass the energies are summed by its first zeroing launch (below)
+  // TM_TAIL_FOLD: with a backward pass the energies are summed by its first zeroing launch (below)
   static const bool tail_fold = env_on("TM_TAIL_FOLD");
   const bool fold_e = tail_fold && S && (need_forces || need_virial) && !E.alch;
-  if (E.alch && S) {  // alchemical weights (#546): the energy is sum_j w_j E_j
+  if (E.alch && S) {  // alchemical weights: the energy is sum_j w_j E_j
     if (N) k_alch_energy<<<nblocks(N, 256), 256, 0, E.stream>>>(N, E.alch_wn.p, node_e, E.alch_en.p);
     k_sys_energy<<<unsigned(S), 256, 256 * sizeof(double), E.stream>>>(g.sys_node_ptr.p, g.sys_nodes.p,
                                                                        E.alch_en.p, (double*)en_p);
@@ -2009,7 +2005,7 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
     k_node_scatter<<<nblocks(N, 256), 256, 0, E.stream>>>(N, g.node_perm.p, node_e,
                                                           (double*)ne_p);
   prof.end();
-  E.stage_mark(1);  // (#669) the forward pass is done
+  E.stage_mark(1);  // the forward pass is done
   if (!need_forces && !need_virial) return;
   prof.begin("bwd init");
   bool seed_folded = false;
@@ -2074,10 +2070,10 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
     return;
   }
   if (E.lr) lr_backward_begin(E);
-  if (N && E.alch)  // alchemical weights (#546): dE/dE_j is the node's weight
+  if (N && E.alch)  // alchemical weights: dE/dE_j is the node's weight
     k_alch_seed<<<nblocks(N, 256), 256, 0, E.stream>>>(N, E.alch_wn.p, E.values[E.E_id].grad.p);
   else if (N && !E.energy_tiled && !seed_folded) {
-    if (E.halo.on)  // ghosts carry no energy (#38)
+    if (E.halo.on)  // ghosts carry no energy
       k_fill_owned<<<nblocks(N, 256), 256, 0, E.stream>>>(N, 1.0, E.values[E.E_id].grad.p, E.halo.ghost.p);
     else
       k_fill<<<nblocks(N, 256), 256, 0, E.stream>>>(N, 1.0, E.values[E.E_id].grad.p);
@@ -2087,11 +2083,11 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
   // the same additions in the same order as through f_int and k_scatter3
   const int64_t* f_perm = E.geo_tiled && need_forces && fo_p && !E.f_int.p ? g.node_perm.p : nullptr;
   double* const f_acc = f_perm ? (double*)fo_p : E.f_int.p;
-  if (E.geo_tiled) {  // tiles add forces and the per-atom virial (#29)
+  if (E.geo_tiled) {  // tiles add forces and the per-atom virial
     if (N) CK(cudaMemsetAsync(f_acc, 0, 3 * N * sizeof(double), E.stream));
     if (N && !E.vir_per_sys) CK(cudaMemsetAsync(E.w_node.p, 0, 9 * N * sizeof(double), E.stream));
     if (S && E.vir_per_sys) CK(cudaMemsetAsync(E.vir_acc.p, 0, 9 * S * sizeof(double), E.stream));
-    if (E.atom_vir_out && N) {  // per-atom virials (#429): the tiles add both halves, internal order
+    if (E.atom_vir_out && N) {  // per-atom virials: the tiles add both halves, internal order
       E.atom_w.ensure(size_t(9 * N));
       CK(cudaMemsetAsync(E.atom_w.p, 0, 9 * N * sizeof(double), E.stream));
     }
@@ -2100,9 +2096,9 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
   }
   prof.end();
   for (int i = int(E.ops.size()) - 1; i >= 0; --i) {
-    if (const int ti = E.tseg_last[size_t(i)]; ti >= 0) {  // a tiled layer (#25)
+    if (const int ti = E.tseg_last[size_t(i)]; ti >= 0) {  // a tiled layer
       const auto& ts = E.tsegs[size_t(ti)];
-      for (int j : E.replay_before[size_t(i)]) {  // graph-sized inputs recomputed from graph inputs (#35)
+      for (int j : E.replay_before[size_t(i)]) {  // graph-sized inputs recomputed from graph inputs
         COp& rop = *E.ops[size_t(j)];
         E.values[size_t(rop.out)].data.p = E.data_cur[size_t(rop.out)] = E.data_rep[size_t(rop.out)];
         prof.begin("replay " + rop.tag);
@@ -2196,7 +2192,7 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
           for (int k : op.in) any = any || E.val(k).needs_grad;
           if (any) {
             prof.begin("tile bwd " + op.tag + "@" + std::to_string(ti));
-            if (auto z = ts.zero_at.find(j); z != ts.zero_at.end()) {  // local gradients start here (#34)
+            if (auto z = ts.zero_at.find(j); z != ts.zero_at.end()) {  // local gradients start here
               local_grads.clear();
               for (const auto& [off, w] : z->second) local_grads.push_back({E.tile_arena.p + off, nt * w});
               zero(local_grads);
@@ -2216,7 +2212,7 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
           if (ts.g_off[size_t(v)] >= 0)
             E.tile_rows_copy(v, t, E.grad_glob[size_t(v)], E.tile_arena.p + ts.g_off[size_t(v)], false);
         const int64_t e0 = E.row_ptr_h[size_t(t.n0)], ne = E.row_ptr_h[size_t(t.n1)] - e0;
-        if (E.geo_tiled) {  // this tile's dE/dvec straight into forces and the per-atom virial (#29)
+        if (E.geo_tiled) {  // this tile's dE/dvec straight into forces and the per-atom virial
           if (ne)
             k_tile_dvec<<<nblocks(ne, 128), 128, 0, E.stream>>>(ne, E.tile_vec.p, E.tile_r.p, E.tile_gy.p,
                                                                 E.tile_gr.p, E.tile_dvec.p, E.sh_lmax, nY,
@@ -2231,8 +2227,8 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
           if (E.gv.n_snd)
             k_tile_send_forces<<<nblocks(E.gv.n_snd, 128), 128, 0, E.stream>>>(
                 E.gv.n_snd, E.gv.snodes.p, E.gv.send_ptr.p, E.gv.send_edges32.p, e0 - E.gv.send_base, E.tile_dvec.p, f_acc,
-                f_perm);  // (row of id q: q + send_base - e0, #112)
-          if (E.atom_vir_out) {  // per-atom virials (#429): this tile's receivers' and senders' halves
+                f_perm);  // (row of id q: q + send_base - e0)
+          if (E.atom_vir_out) {  // per-atom virials: this tile's receivers' and senders' halves
             if (t.n1 > t.n0)
               k_tile_atom_virial_recv<<<nblocks(t.n1 - t.n0, 128), 128, 0, E.stream>>>(
                   t.n1 - t.n0, t.n0, g.row_ptr.p, e0, E.tile_vec.p, E.tile_dvec.p, E.atom_w.p);
@@ -2241,14 +2237,14 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
                   E.gv.n_snd, E.gv.snodes.p, E.gv.send_ptr.p, E.gv.send_edges32.p, e0 - E.gv.send_base, E.tile_vec.p,
                   E.tile_dvec.p, E.atom_w.p);
           }
-        } else if (E.y_tiled && ne) {  // fold this tile's dE/dY into dE/dvec (#26)
+        } else if (E.y_tiled && ne) {  // fold this tile's dE/dY into dE/dvec
           k_dvec_add<<<nblocks(ne, 128), 128, 0, E.stream>>>(e0, ne, g.vec.p, g.r.p, E.tile_gy.p, E.g_vec.p,
                                                              E.sh_lmax, nY, int(E.sh_yzx));
         }
         prof.end();
         if (hkk) CK(cudaEventRecord(E.hk_ev[4 + (me & 1)], E.stream));  // its ring slot may be refilled
       };
-      // TM_HALO_OVERLAP (#120): the tiles with boundary rows first (every edge of a ghost sender is in them, so after
+      // TM_HALO_OVERLAP: the tiles with boundary rows first (every edge of a ghost sender is in them, so after
       // them the ghost rows' dE/dH is complete), then the interior tiles, beside the return of those rows (mode 1;
       // mode 2 keeps this order and returns them after all tiles, the same bits). Otherwise in tile order.
       bool hx_back = false;
@@ -2276,7 +2272,7 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
       E.h_bound = -1;
       if (hk >= 0) E.h_end(hk);
       if (!hx_back)
-      for (int hv : E.halo_values(ts.first)) {  // ghost rows' gradients to their owners (#38)
+      for (int hv : E.halo_values(ts.first)) {  // ghost rows' gradients to their owners
         prof.begin("halo reverse");
         E.halo_exchange(hv, true);
         prof.end();
@@ -2284,7 +2280,7 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
       i = ts.first;  // the loop's --i continues before the layer
       continue;
     }
-    for (int j : E.replay_before[size_t(i)]) {  // recompute this layer's internals (#24)
+    for (int j : E.replay_before[size_t(i)]) {  // recompute this layer's internals
       COp& rop = *E.ops[size_t(j)];
       E.values[size_t(rop.out)].data.p = E.data_cur[size_t(rop.out)] = E.data_rep[size_t(rop.out)];
       prof.begin("replay " + rop.tag);
@@ -2294,7 +2290,7 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
     COp& op = *E.ops[size_t(i)];
     bool any = false;
     for (int k : op.in) any = any || E.val(k).needs_grad;
-    // TM_HALO_OVERLAP: the conv may return its ghost rows' gradients itself, beside its interior rows (#120)
+    // TM_HALO_OVERLAP: the conv may return its ghost rows' gradients itself, beside its interior rows
     E.hx_done = false;
     if (any) {
       prof.begin("bwd " + op.tag);
@@ -2313,7 +2309,7 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
     E.hx_done = false;
   }
   prof.begin("bwd final");
-  if (E.geo_tiled) {  // forces and virial were accumulated per tile (#29)
+  if (E.geo_tiled) {  // forces and virial were accumulated per tile
     if (need_forces && fo_p && N && !f_perm)
       k_scatter3<<<nblocks(N, 128), 128, 0, E.stream>>>(N, g.node_perm.p, E.f_int.p, (double*)fo_p);
     if (need_virial && vi_p && S && E.vir_per_sys)
@@ -2321,7 +2317,7 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
     else if (need_virial && vi_p && S)
       k_sys_virial_nodes<<<unsigned(S), 128, 9 * 128 * sizeof(double), E.stream>>>(g.sys_node_ptr.p, g.sys_nodes.p,
                                                                                  E.w_node.p, (double*)vi_p);
-    if (E.lr) {  // the long-range ops' dE/dpos and strain derivatives, as k_forces and k_sys_virial_fin add them (#427)
+    if (E.lr) {  // the long-range ops' dE/dpos and strain derivatives, as k_forces and k_sys_virial_fin add them
       if (need_forces && fo_p && N)
         k_sub_perm3<<<nblocks(N, 128), 128, 0, E.stream>>>(N, g.node_perm.p, E.g_pos.p, (double*)fo_p);
       if (need_virial && vi_p && S) k_add_sym9<<<nblocks(S, 64), 64, 0, E.stream>>>(S, E.g_strain.p, (double*)vi_p);
@@ -2329,14 +2325,14 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
     if (E.atom_vir_out && N)
       k_scatter9<<<nblocks(N, 128), 128, 0, E.stream>>>(N, g.node_perm.p, E.atom_w.p, E.atom_vir_out);
     prof.end();
-    if (E.chosen_fallback && !E.regrown) {  // with every buffer of this call allocated: what is left (#35)
+    if (E.chosen_fallback && !E.regrown) {  // with every buffer of this call allocated: what is left
       size_t f = 0, t = 0;
       CK(cudaMemGetInfo(&f, &t));
       E.last_free_after = int64_t(f);
     }
     return;
   }
-  if (Ne && E.alch)  // alchemical weights (#546): dE/dvec through w Y, and dE/dw_e += gY . Y
+  if (Ne && E.alch)  // alchemical weights: dE/dvec through w Y, and dE/dw_e += gY. Y
     k_dvec_alch<<<nblocks(Ne, 128), 128, 0, E.stream>>>(Ne, g.vec.p, g.r.p, E.values[0].grad.p, E.values[1].grad.p,
                                                         E.g_vec.p, E.sh_lmax, nY, int(E.sh_yzx), E.alch_we.p,
                                                         E.alch_ge.p);
@@ -2344,7 +2340,7 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
     k_dvec<<<nblocks(Ne, 128), 128, 0, E.stream>>>(Ne, g.vec.p, g.r.p, E.y_tiled ? nullptr : E.values[0].grad.p,
                                                    E.values[1].grad.p, E.g_vec.p, E.sh_lmax, nY, int(E.sh_yzx));
   E.alch_grad_ready = E.alch;
-  if (E.atom_vir_out && N)  // per-atom virials (#429)
+  if (E.atom_vir_out && N)  // per-atom virials
     k_atom_virial<<<nblocks(N, 128), 128, 0, E.stream>>>(N, g.row_ptr.p, g.send_ptr.p, g.send_edges32.p,
                                                          g.node_perm.p, g.vec.p, E.g_vec.p, E.atom_vir_out);
   // small graphs: forces and virial partials in one launch (k_forces_virial_small, TM_TAIL_SMALL=0 off, 1 any size;
@@ -2361,7 +2357,7 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
     const int chunks = int(std::max<int64_t>(1, std::min<int64_t>(64, (Ne / std::max<int64_t>(S, 1)) / 256)));
     if (vir) E.vir_part.ensure(size_t(S) * chunks * 9);
     const int nfb = int((N + 3) / 4);
-    static const bool tail_fold = env_on("TM_TAIL_FOLD");  // (#502; =0: the k_sys_virial_fin launch, A/B, same bits)
+    static const bool tail_fold = env_on("TM_TAIL_FOLD");  // (=0: the k_sys_virial_fin launch, A/B, same bits)
     unsigned* fin = nullptr;
     if (vir && tail_fold) {
       if (!E.tail_fin.p) {
@@ -2392,11 +2388,9 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
   prof.end();
   };
   // Graph replay removes per-kernel launch cost; it pays off while the CPU cannot launch the ~150-200 kernels
-  // faster than the GPU runs them. TM_GRAPH=1 forces it on, TM_GRAPH=0 off; default: N < TM_GRAPH_MAX (1280; was
-  // 256: with today's kernels the host is the limit up to about a thousand atoms, W3: 320 atoms fp32 2.10 -> 1.94
-  // ms, 8 x 60 atoms 2.31 -> 2.10 fp32 and 3.50 -> 3.33 ms fp64, 1080 atoms 3.84 -> 3.71 fp32, 6.56 -> 6.39 ms
-  // fp64; no gain at 3840 atoms). A call with a new graph version runs directly and only the second call of a
-  // version captures, so compute() with a new neighbour list every call never captures.
+  // faster than the GPU runs them. TM_GRAPH=1 forces it on, TM_GRAPH=0 off; default: N < TM_GRAPH_MAX (1280: the
+  // host is the limit up to about a thousand atoms). A call with a new graph version runs directly and only the
+  // second call of a version captures, so compute() with a new neighbour list every call never captures.
   static const int graph_mode = [] {
     const char* v = std::getenv("TM_GRAPH");
     return v ? std::atoi(v) : -1;
@@ -2406,9 +2400,9 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
     return v && *v ? int64_t(std::atoll(v)) : int64_t(1280);
   }();
   // no host callbacks in a graph; the long-range ops' host-side geometry is prepared before the pipeline (lr_prepare)
-  // and their per-system inputs are part of the key (lr_epoch), so polar models replay too (#427)
+  // and their per-system inputs are part of the key (lr_epoch), so polar models replay too
   const bool graphs_on = !E.halo.on && (graph_mode == 1 || (graph_mode < 0 && N < graph_max));
-  // node inputs (the joint embedding) are staged like the positions, so their models replay graphs too (#23;
+  // node inputs (the joint embedding) are staged like the positions, so their models replay graphs too (
   // TM_INPUT_GRAPH=0: no graphs with node inputs, as before, A/B)
   static const bool input_graphs = env_on_prefix("TM_INPUT_GRAPH");
   if (E.lr) {  // a polar model: a change of its per-system inputs is a new graph key; host geometry outside any capture
@@ -2421,12 +2415,12 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
     }
     lr_prepare(E, (const double*)positions);
   }
-  // a MACEField's field (#641): staged here, outside any capture; a replayed graph reads the buffer's current values
+  // a MACEField's field: staged here, outside any capture; a replayed graph reads the buffer's current values
   if (E.field_model) field_prepare(E, S);
   E.last_grads = (need_forces || need_virial) && E.values[E.E_id].needs_grad;
   // (a system in mace-torch's box around an open structure has k-vectors that follow the positions: never a graph)
-  // (alchemical weights, #546: run directly; a captured graph of the unweighted pipeline stays valid for later calls)
-  // (phase marks, #669: they synchronise the stream, which a capture forbids)
+  // (alchemical weights: run directly; a captured graph of the unweighted pipeline stays valid for later calls)
+  // (phase marks: they synchronise the stream, which a capture forbids)
   const bool graph_eligible = graphs_on && (E.inputs.empty() || input_graphs) && !prof.on && N > 0 &&
                               !E.atom_vir_out && !(E.lr && lr_boxed(E)) && !E.alch && !E.stage_hook;
   // Lazy sender lists and per-tile receiver blocks read list sizes back to the host during backward.
@@ -2488,7 +2482,7 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
   E.stream = E.gstream;
   CB(cublasSetStream(E.blas, E.stream));
   if (!sio) CK(cudaMemcpyAsync(E.st_pos.p, (const void*)positions, 3 * N * 8, cudaMemcpyDeviceToDevice, E.stream));
-  // integer image indices are 4 bytes each and come with the cells, which are staged too (#31)
+  // integer image indices are 4 bytes each and come with the cells, which are staged too
   if (Ne && !g.internal_shifts)
     CK(cudaMemcpyAsync(E.st_shift.p, (const void*)shifts, 3 * Ne * (ishift ? 4 : 8), cudaMemcpyDeviceToDevice,
                        E.stream));
@@ -2536,7 +2530,7 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
     std::copy(io, io + 5, E.gio);
     std::copy(key, key + 9, E.gwarm);
     // what the executable graph now reads (set after it is instantiated or updated in place, whichever path
-    // made it; a stale st_in_cap would recapture every call, #23)
+    // made it; a stale st_in_cap would recapture every call)
     E.st_in_cap = E.inputs;
     if (env_flag("TM_DEBUG") && !E.inputs.empty()) fprintf(stderr, "cuda graph: captured with node inputs\n");
   }
@@ -2552,15 +2546,15 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
   CK(cudaGetLastError());
   } catch (const cuda_detail::OutOfMemory&) {
     // abort_compute drops the graph, the cached graph version, the prepared tables and every memory-based
-    // choice (forget_choices, #371), so the next call rebuilds and chooses them like a freshly loaded engine;
+    // choice (forget_choices), so the next call rebuilds and chooses them like a freshly loaded engine;
     // buffers that did grow are kept for reuse.
     E.abort_compute(user);
     throw;
-  } catch (const cuda_detail::ContextLost&) {  // a sticky error: only a new process recovers (#490)
+  } catch (const cuda_detail::ContextLost&) {  // a sticky error: only a new process recovers
     E.fail(user, true);
   } catch (const cuda_detail::RuntimeError&) {
     // any other CUDA or cuBLAS failure: the same rollback (fail), and the engine stays usable unless CUDA still fails
-    // after it (#490)
+    // after it
     E.fail(user);
   } catch (...) {  // a host exception (std::bad_alloc, a rejected input, ...): the same rollback
     E.abort_compute(user);

@@ -1,4 +1,4 @@
-"""Process set-up and neighbour-only communication for the distributed driver (#39).
+"""Process set-up and neighbour-only communication for the distributed driver.
 
 :func:`init_from_slurm` starts ``torch.distributed`` with one process per GPU (under ``srun`` or ``torchrun``).
 
@@ -42,8 +42,7 @@ def init_from_slurm(backend: str = "nccl", connect_timeout_s: Optional[float] = 
     The ranks first meet at ``MASTER_ADDR:MASTER_PORT`` (rank 0 hosts the store). On newly allocated nodes the first
     ``import torch``/``turbomace`` from a slow shared file system can take minutes, so they wait up to
     ``connect_timeout_s`` (default ``TM_DD_CONNECT_TIMEOUT``, else 30 minutes) for each other, instead of
-    ``torch.distributed``'s 10 minutes (#120: 6 GPUs on two Sulis nodes gave up with "client socket has timed out after
-    600000ms"). The timeout of later collectives stays torch's default, so a hang in the run is still reported after
+    ``torch.distributed``'s 10 minutes. The timeout of later collectives stays torch's default, so a hang in the run is still reported after
     10 minutes. Under torchrun (``TORCHELASTIC_RUN_ID``) its agent hosts the store and this does not apply."""
     import datetime
 

@@ -1,4 +1,4 @@
-"""Molecular dynamics of one structure over the ranks of a ``torch.distributed`` job (#44).
+"""Molecular dynamics of one structure over the ranks of a ``torch.distributed`` job.
 
 ``MD(model, domains="auto").run(structure)`` uses :class:`_DomainMDRun`: the structure is split
 over a grid of domains (:mod:`turbomace.domain_decomposition`, one GPU per rank) and integrated with the same step as
@@ -9,7 +9,7 @@ single-GPU stream of the structure (``default_rng([seed, id])``) and the thermos
 (``noise="hash"``), so a run does not depend on the number of GPUs and agrees with the single-GPU
 ``md(..., noise="hash")`` to rounding. Results come back as an :class:`MDResult`, gathered on every rank when they fit.
 
-:func:`run_md` is the lower-level loop (#39) on a :class:`~turbomace.domain_decomposition.DomainSystem` the caller
+:func:`run_md` is the lower-level loop on a :class:`~turbomace.domain_decomposition.DomainSystem` the caller
 built: ``NVE()`` or ``NVT(Langevin())``, steps numbered from an explicit ``first_step``, per-rank trajectories with
 velocities or in fp64. Both loops share :func:`_refresh` (migration, rebuild, rebalance) and :func:`checkpoint`.
 """
@@ -58,7 +58,7 @@ def _refresh(dom, st, rule, balance):
 
 class CellRejected(ValueError):
     """The barostat moved the cell beyond what the domains allow (a slab thinner than the halo; a cell that is not
-    finite, singular or collapsed, #493)."""
+    finite, singular or collapsed)."""
 
 
 def _cell_rejected(step, exc):
@@ -77,7 +77,7 @@ class _DomainState(MDState):
 
     def __init__(self, dom, comps, n_total, dof, kt, sid, seed, fix_com, dt, timestep, cell_ref, kt_schedule=None):
         f64 = torch.float64
-        self.kt_schedule = kt_schedule  # before the components' init_state, which may check the ramp's end (#127)
+        self.kt_schedule = kt_schedule  # before the components' init_state, which may check the ramp's end
         self.dom, self.comm = dom, dom.comm
         dev = dom.atoms.device
         self.n_total, self.ndof = int(n_total), int(dof)
@@ -211,10 +211,10 @@ class _DomainMDRun:
             if len(vals) != 1:
                 raise ValueError("domains= runs one structure: give one temperature")
             temp = vals[0]
-        # a float or a Ramp (#127): the run starts at the schedule's start; the domains' state follows it by step
+        # a float or a Ramp: the run starts at the schedule's start; the domains' state follows it by step
         (t0, t1, hold, length), = resolve(temp, 1, int(self.steps))[0]
         warn_unfollowed(t1 != t0, self.ensemble)
-        self.schedule = checkpoint_record((t0, t1, hold, length))  # saved with checkpoints, checked on resume (#519)
+        self.schedule = checkpoint_record((t0, t1, hold, length))  # saved with checkpoints, checked on resume
         self.temperature = float(t0)
         self.kt_schedule_args = None if t1 == t0 else (float(self.units.kB * t1), hold, length)
         self.sid = 0 if self.structure_ids is None else int(list(self.structure_ids)[0])
@@ -279,7 +279,7 @@ class _DomainMDRun:
             self.dom.rebalance("edges")
             self.dom.reset_timing()
         kt_schedule = None
-        if self.kt_schedule_args is not None:  # a moving target temperature (#127)
+        if self.kt_schedule_args is not None:  # a moving target temperature
             from ..md.schedule import KtSchedule
 
             kt1, hold, length = self.kt_schedule_args
@@ -316,7 +316,7 @@ class _DomainMDRun:
                             self.st.comp_state[k][name] = torch.as_tensor(
                                 v, dtype=self.st.comp_state[k][name].dtype, device=self.dev
                             )
-                    # per-atom state (#430): saved with each rank's atoms, it followed them through the first
+                    # per-atom state: saved with each rank's atoms, it followed them through the first
                     # build's migration, so its rows are this rank's atoms in their current order
                     for (k, name), v in self._saved_atom_state().items():
                         ref = self.st.comp_state[k][name]
@@ -348,7 +348,7 @@ class _DomainMDRun:
                 break
             try:
                 rebuilt, _ = _refresh(self.dom, self.st, rule, self.balance)
-            except RunawayStep as exc:  # every rank at this step (the reduced maximum, #387)
+            except RunawayStep as exc:  # every rank at this step (the reduced maximum)
                 warnings.warn(f"MD: the structure blew up at step {step + 1} ({exc}) and finishes as failed")
                 failed = True
                 break
@@ -449,7 +449,7 @@ class _DomainMDRun:
                 out["w"] = self.st.W[0]
                 out["tr_w"] = float(torch.diagonal(out["w"]).sum())
         # the potential energy of the structure (with restraint energies), as the single-device state holds it;
-        # ContourExploration reads it (#430)
+        # ContourExploration reads it
         self.st.energy = torch.tensor([float(out["energy"])], dtype=self.f64, device=self.dev)
         return out, bool(bad.item() > 0)
 
@@ -463,7 +463,7 @@ class _DomainMDRun:
             pres = float("nan")
         ext = self.stepper.extended_energy(self.st)
         conserved = out["energy"] + k + (0.0 if ext is None else float(ext[0]))
-        target = float(self.st.kt[0]) / self.units.kB  # the thermostat target of this step (#127)
+        target = float(self.st.kt[0]) / self.units.kB  # the thermostat target of this step
         row = (step, out["energy"], k, temp, pres, vol, conserved, target)
         if self.log_stress:
             if "w" in out:
@@ -500,7 +500,7 @@ class _DomainMDRun:
             }
             for k, c in enumerate(self.ensemble.components)
         ]
-        # per-atom state (e.g. ContourExploration's directions) is written with each rank's atoms (#430)
+        # per-atom state (e.g. ContourExploration's directions) is written with each rank's atoms
         self.at.extra = {f"{k}.{name}": self.st.comp_state[k][name]
                          for k, c in enumerate(self.ensemble.components)
                          for name, tag in c.state_tags.items() if tag == "atom"}
@@ -526,14 +526,14 @@ class _DomainMDRun:
 
 def _ensemble_file(ensemble, sys_state, schedule):
     """The ``ensemble.json`` of a checkpoint: the ensemble, its per-system state and the run's temperature schedule
-    (:func:`turbomace.md.schedule.checkpoint_record`, #519)."""
+    (:func:`turbomace.md.schedule.checkpoint_record`)."""
     return {"ensemble": ensemble.to_dict(), "state": sys_state, "temperature": schedule}
 
 
 def _resumed_ensemble(directory, schedule):
     """The ``ensemble.json`` of the latest checkpoint in ``directory`` (or ``None``). Raises ``ValueError`` when the
     resuming run's temperature ``schedule`` differs from the saved one and either moves
-    (:func:`turbomace.md.schedule.check_resumed`); checkpoints written before #519 hold none and are not checked."""
+    (:func:`turbomace.md.schedule.check_resumed`); checkpoints without one are not checked."""
     from ..md.schedule import check_resumed
 
     saved = read_checkpoint_ensemble(directory)
@@ -579,7 +579,7 @@ def _result(at_in, dom, n_total, comm, out, failed, step, log, frames, frame_ste
 
 def _blowup(step: int, what: str, checkpoint_dir, reason=None):
     where = f"; the last checkpoint in {checkpoint_dir} is intact (restart from it)" if checkpoint_dir else ""
-    if reason is not None:  # finite values, atoms too fast (#387): the batched driver's reason
+    if reason is not None:  # finite values, atoms too fast: the batched driver's reason
         raise FloatingPointError(f"MD step {step}: the simulation blew up ({reason}){where}")
     raise FloatingPointError(f"non-finite {what} at MD step {step} (the simulation blew up: check the timestep, "
                              f"masses and structure){where}")
@@ -589,7 +589,7 @@ def run_md(dom, steps: int, timestep: float = 1.0, ensemble=None, temperature: f
            log_interval: int = 10, callback=None, first_step: int = 0,
            checkpoint_dir=None, checkpoint_interval: int = 0, trajectory=None, trajectory_interval: int = 0,
            trajectory_velocities: bool = False, trajectory_precision: str = "fp32", balance=None):
-    """Molecular dynamics of a :class:`~turbomace.domain_decomposition.DomainSystem` (#39; all ranks call it
+    """Molecular dynamics of a :class:`~turbomace.domain_decomposition.DomainSystem` (all ranks call it
     together).
 
     ``ensemble``: ``turbomace.md.NVE()`` (velocity Verlet, the default) or ``turbomace.md.NVT(Langevin(friction))``
@@ -609,7 +609,7 @@ def run_md(dom, steps: int, timestep: float = 1.0, ensemble=None, temperature: f
     steps and after the last; :func:`~turbomace.domain_decomposition.restart` reads the latest.
 
     A non-finite energy or displacement, or an atom moving more than 10 Angstrom in one step (``|v| dt``, the
-    limit of :class:`turbomace.md.MD`, #387), stops the run on every rank with ``FloatingPointError`` before
+    limit of :class:`turbomace.md.MD`), stops the run on every rank with ``FloatingPointError`` before
     anything is written for that step (checkpoints and trajectory frames stay at the last good step).
 
     Trajectory: with ``trajectory`` (a directory) and ``trajectory_interval``, every rank appends its atoms'
@@ -617,7 +617,7 @@ def run_md(dom, steps: int, timestep: float = 1.0, ensemble=None, temperature: f
     ``trajectory_interval`` steps and at step 0 of a fresh run (:mod:`turbomace.domain_decomposition.traj`; a
     restart cuts frames after ``first_step`` first).
 
-    Load balance (#43): with ``balance`` (a threshold such as ``1.1``), at each neighbour-list rebuild the
+    Load balance: with ``balance`` (a threshold such as ``1.1``), at each neighbour-list rebuild the
     measured compute-time imbalance since the previous rebuild (max / mean over the ranks) is checked, and above
     the threshold the cut planes move (:meth:`DomainSystem.rebalance`). ``dom.stats`` then holds
     ``rebalances`` and the last ``time_imbalance``."""
@@ -673,7 +673,7 @@ def run_md(dom, steps: int, timestep: float = 1.0, ensemble=None, temperature: f
         stepper.before_forces(st)
         try:
             rebuilt, rebalanced = _refresh(dom, st, rule, balance)
-        except RunawayStep as exc:  # every rank at this step (the reduced maximum, #387)
+        except RunawayStep as exc:  # every rank at this step (the reduced maximum)
             _blowup(step, "positions", checkpoint_dir, reason=str(exc))
         except FloatingPointError:
             _blowup(step, "positions", checkpoint_dir)

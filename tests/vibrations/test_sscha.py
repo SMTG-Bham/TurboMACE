@@ -1,4 +1,4 @@
-"""Finite harmonic and anharmonic quantum Gaussian variational problems (#537)."""
+"""Finite harmonic and anharmonic quantum Gaussian variational problems."""
 
 import numpy as np
 import pytest

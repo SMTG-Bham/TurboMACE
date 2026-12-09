@@ -1,4 +1,4 @@
-"""Nose-Hoover chain thermostat (turbomace.md.NoseHooverChain, #45).
+"""Nose-Hoover chain thermostat (turbomace.md.NoseHooverChain).
 
 Checks the class contract (validation, repr, to_dict/from_dict), the Suzuki-Yoshida weights, the conserved quantity
 of the extended system (its formula, with the second-order dt^2 error of the reversible integrator of Martyna,

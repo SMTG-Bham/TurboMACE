@@ -47,14 +47,14 @@ void cuda_nl_prep_small(int64_t n_atoms, uintptr_t pos, uintptr_t system, uintpt
                         uintptr_t status, uintptr_t stream);
 void cuda_nl_scan(int64_t n_atoms, uintptr_t counts, uintptr_t starts, uintptr_t status, uintptr_t stream);
 
-// Up to 262144 atoms: the fractional extent of every system's atoms in one block (#104). ``cinv`` is float64
+// Up to 262144 atoms: the fractional extent of every system's atoms in one block. ``cinv`` is float64
 // [n_systems, 9] (frac = pos @ cinv), ``out`` uint64 [7 n_systems + 1]: minima and maxima per system and axis as
 // float64 bit patterns, the atom counts, and a flag for a nonfinite coordinate.
 void cuda_nl_extent(int64_t n_atoms, uintptr_t pos, uintptr_t system, uintptr_t cinv, int64_t n_systems,
                     uintptr_t out, uintptr_t stream);
 
 #ifdef __CUDACC__
-// The pair test of the search, shared with the engine's per-tile edge regeneration (#35): explicit rounding
+// The pair test of the search, shared with the engine's per-tile edge regeneration: explicit rounding
 // (no contraction into FMAs), so both evaluate it bit for bit alike. ``q`` is the bin wrap seen from the
 // sender ``i``, ``xi``/``xj`` the wrapped positions; returns |xj + q @ cell - xi|^2.
 __device__ __forceinline__ double nl_pair_r2(const NlSys& T, int q0, int q1, int q2, const double* xj,

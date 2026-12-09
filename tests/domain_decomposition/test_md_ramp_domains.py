@@ -1,7 +1,7 @@
-"""A target-temperature ramp (#127) over domains, also resumed from a checkpoint in the middle of the ramp: two gloo
+"""A target-temperature ramp over domains, also resumed from a checkpoint in the middle of the ramp: two gloo
 ranks (sharing the GPUs, one is enough) against the single-GPU run with counter-based noise. The domain driver installs
 the same schedule from the step number, so the trajectories agree to rounding and the logged targets are equal. The
-checkpoint stores the schedule, and resuming it with another ramp raises (#519)."""
+checkpoint stores the schedule, and resuming it with another ramp raises."""
 
 import os
 
@@ -39,7 +39,7 @@ def _worker(rank, size, port, model_path, out_dir):
     ck = os.path.join(out_dir, "ck")
     MD(tm, domains="auto", **cfg).run(water_lattice(), **dict(run, steps=15), checkpoint_dir=ck, checkpoint_interval=10)
     rr = MD(tm, domains="auto", **cfg).run(water_lattice(), **run, checkpoint_dir=ck, checkpoint_interval=10)
-    # the checkpoint stores the schedule (#519): resuming it with another ramp is refused on every rank
+    # the checkpoint stores the schedule: resuming it with another ramp is refused on every rank
     from turbomace.md import Ramp
 
     other = dict(run, temperature=Ramp(300.0, 900.0, steps=20, hold=5))

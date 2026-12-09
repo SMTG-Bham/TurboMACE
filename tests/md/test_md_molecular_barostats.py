@@ -1,4 +1,4 @@
-"""Molecular scaling for the time-stepping barostats (``molecular=True``, #514).
+"""Molecular scaling for the time-stepping barostats (``molecular=True``).
 
 Rigid molecules (clusters held by FixBondLengths) scale by their centres of mass, their atoms move rigidly with them,
 only the centre-of-mass velocity is rescaled, and the pressure is the molecular one.

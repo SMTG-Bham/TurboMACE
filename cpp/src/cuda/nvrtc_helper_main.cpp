@@ -1,4 +1,4 @@
-// turbomace-nvrtc-helper (#507): compiles the NVRTC programs of a job file into the on-disk kernel cache and exits
+// turbomace-nvrtc-helper: compiles the NVRTC programs of a job file into the on-disk kernel cache and exits
 // (cuda_nvrtc_helper.hpp starts it and describes the protocol).
 //
 // usage: turbomace-nvrtc-helper <job file>
@@ -109,7 +109,7 @@ int main(int argc, char** argv) {
     fprintf(stderr, "turbomace-nvrtc-helper: cannot load %s: %s\n", job.nvrtc.c_str(), lib ? "symbols" : dlerror());
     return 3;
   }
-  // the shared compile code reaches NVRTC through nvrtc_api() (cuda_nvrtc.hpp, #501): this library, the parent's
+  // the shared compile code reaches NVRTC through nvrtc_api() (cuda_nvrtc.hpp): this library, the parent's
   static NvrtcApi loaded;
   loaded.version = api.version;
   loaded.create = api.create;

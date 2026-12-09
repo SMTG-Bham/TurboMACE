@@ -130,7 +130,7 @@ def test_dispersion_rss_keeps_its_mib_unit(monkeypatch):
     assert dispersion_cpu._maxrss_mb() != dispersion_cpu._maxrss_mb()  # NaN without the resource module
 
 
-# Every allocation-failure message the plan drivers have recorded (bench/baselines/**/*.jsonl reasons) or can see,
+# Every allocation-failure message the plan drivers have recorded or can see,
 # and messages that must stay "failed". The rule in bench.plan.common is the union of the old drv rule ("failed to
 # allocate", Symmetrix-XL's Kokkos) and the old kernels rule (a bare "oom" token).
 OOM_MESSAGES = [

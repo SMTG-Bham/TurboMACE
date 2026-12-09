@@ -1,4 +1,4 @@
-// The packed-weight kernel of the CPU linear layers (lin::gemm in cpp/src/cpu/linear_kernel.hpp, #302) against a
+// The packed-weight kernel of the CPU linear layers (lin::gemm in cpp/src/cpu/linear_kernel.hpp) against a
 // plain reference in long double, for every row tail of the register tile, panel widths with a partial last panel,
 // zero to three sources (one packed from a transposed matrix, as the backward pass packs), with and without bias and
 // accumulation; and the bit identity of the same rows computed in other splits (the claim that makes the linear

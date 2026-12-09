@@ -1,9 +1,9 @@
-"""Edge order of the native neighbour list (#311).
+"""Edge order of the native neighbour list.
 
 The engine sums edge contributions in edge order, so the native list must return the same edges in the same
 order at every thread count, the earlier path (``TM_NL_PAR=0``) the same edges as the default one, and batches
 the same as one system at a time. ``GOLDEN`` holds the SHA-256 of the edge arrays (sender, receiver and shifts as
-little-endian int32) recorded with the list as it was before #311 (origin/main 43d2fdf); the inputs are in
+little-endian int32) recorded with the list by the per-structure list (commit 43d2fdf); the inputs are in
 ``support/nl_order_cases.py``. Errors (coincident atoms, also through a periodic image; non-finite positions;
 wrap overflow) must name the same atoms as the earlier path, whatever the thread count.
 """
@@ -19,7 +19,7 @@ import pytest
 from support import nl_order_cases as nlc
 from turbomace import _core
 
-# recorded at 43d2fdf (before #311) with OMP_NUM_THREADS=1, 4 and 16 (identical at each count)
+# recorded at commit 43d2fdf with OMP_NUM_THREADS=1, 4 and 16 (identical at each count)
 GOLDEN = {
     "batch_66": "8ef5e250b3833803f4de93399c5243ef13ee37dfcc963e41e00ddbe8867e052a",
     "cubic_1024": "fa7726e7a2ffc4e219f2cd2b35a191461cedbade677d26ab688c94ec73ed3695",
@@ -76,7 +76,7 @@ def _random_small(rng, kind):
 
 @pytest.mark.parametrize("kind", ["cubic", "skewed", "thin", "partial"])
 def test_small_cells_match_previous_path(kind, monkeypatch):
-    """The serial setup of small systems (one candidate vector and one search buffer, #507) returns the earlier
+    """The serial setup of small systems (one candidate vector and one search buffer) returns the earlier
     path's edges in its order, alone and in a batch."""
     rng = np.random.default_rng(["cubic", "skewed", "thin", "partial"].index(kind) + 507)
     cases = [_random_small(rng, kind) for _ in range(30)]
@@ -98,7 +98,7 @@ def test_small_cells_match_previous_path(kind, monkeypatch):
 
 
 def test_mixed_serial_and_threaded_setups_match_previous_path(monkeypatch):
-    """The other combinations of the default path (#507): a 40-atom cell with over 16384 image points (threaded
+    """The other combinations of the default path: a 40-atom cell with over 16384 image points (threaded
     points, one search chunk) and a 150-atom slab (serial points, threaded search), alone and in a batch (where both
     are searched serially, one system per thread)."""
     rng = np.random.default_rng(5070)

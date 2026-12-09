@@ -1,4 +1,4 @@
-"""Exact radial MLP on CUDA (#23): ``radial="exact"`` and the fallback when the spline tables exceed the budget.
+"""Exact radial MLP on CUDA: ``radial="exact"`` and the fallback when the spline tables exceed the budget.
 
 The exact MLP is evaluated per edge on the device (value and d/dr in forward mode) and fed to the conv as
 materialised weights, so it must agree with the CPU exact engine to rounding in fp64 and with mace-torch to
@@ -111,10 +111,10 @@ np.savez({out!r}, **out)
                                        ("TM_REX_DIRECT=0", ("no_apply_cutoff", "density")),
                                        ("TM_REX_TC=0", ("residual", "att", "agnesi_zbl"))])
 def test_cuda_exact_chunked_forward_matches(env, names, tmp_path, variant_cases):
-    """The exact MLP runs in chunks of edges through one shared scratch (#23): tiny chunks (TM_REX_CHUNK, read
+    """The exact MLP runs in chunks of edges through one shared scratch: tiny chunks (TM_REX_CHUNK, read
     once per process, so in a subprocess) give the single-chunk result. The last layer writing straight into the
-    weights with the cutoff folded into its input (#23 follow-up) matches the old layer path (TM_REX_DIRECT=0).
-    The fp32 MLP GEMMs on the 3xTF32 tensor-core kernel (#113) match cuBLAS (TM_REX_TC=0); fp64 is unaffected."""
+    weights with the cutoff folded into its input matches the old layer path (TM_REX_DIRECT=0).
+    The fp32 MLP GEMMs on the 3xTF32 tensor-core kernel match cuBLAS (TM_REX_TC=0); fp64 is unaffected."""
     import os
     import subprocess
     import sys
@@ -169,7 +169,7 @@ np.savez({out!r}, **out)
 
 
 def test_cuda_exact_per_tile_weights_match_graph_sized(tmp_path):
-    """Tiled calls compute the exact radial weights per tile, only the groups each conv or edge_sum reads (#113;
+    """Tiled calls compute the exact radial weights per tile, only the groups each conv or edge_sum reads (
     TM_REX_VIEW=0: graph-sized, as before, read once per process, so in subprocesses), replaying or keeping the
     tiled layers: same result to rounding (the GEMMs see other row counts), and the weights held are a tile's, not
     the graph's."""
@@ -199,9 +199,9 @@ def test_cuda_exact_per_tile_weights_match_graph_sized(tmp_path):
 
 @pytest.mark.slow
 def test_cuda_exact_large_system_runs_in_tiles():
-    """A system whose graph-sized exact radial weights exceed the GPU runs in tiles that compute them per tile
-    (#113): it agrees with the spline radial on the same structure. With TM_REX_VIEW=0 (graph-sized weights) it
-    still fails up front with an out-of-memory error naming the remedies, and the engine stays usable (#23)."""
+    """A system whose graph-sized exact radial weights exceed the GPU runs in tiles that compute them per tile:
+    it agrees with the spline radial on the same structure. With TM_REX_VIEW=0 (graph-sized weights) it
+    still fails up front with an out-of-memory error naming the remedies, and the engine stays usable."""
     import os
     import subprocess
     import sys

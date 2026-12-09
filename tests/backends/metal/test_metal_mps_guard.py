@@ -1,9 +1,8 @@
-"""MPS GEMM results near 2 GiB-aligned GPU addresses (#508).
+"""MPS GEMM results near 2 GiB-aligned GPU addresses.
 
 MPSMatrixMultiplication writes NaN into about 4 MiB of a large result in the 8 MiB below a 2 GiB-aligned GPU virtual
-address when the result covers it (macOS 27.2, M1 Max). A 1728-atom attention model hit it whenever its 121 MB
-edge-MLP activations happened to cover one: NaN energy and forces from the first engine built after a large residual
-call. The engine computes such results into a scratch buffer away from those addresses and blits them into place
+address when the result covers it (seen on macOS 27.2). An attention model hits it whenever its edge-MLP activations happen to cover one: NaN energy
+and forces. The engine computes such results into a scratch buffer away from those addresses and blits them into place
 (MetalEngineImpl::kMpsBoundary)."""
 
 import numpy as np
@@ -60,8 +59,8 @@ def test_gemm_guard_gives_the_same_bits(name, replay, monkeypatch):
 
 
 def test_attention_engine_after_a_large_residual_call():
-    """The case that found it: a residual model's 1728-atom call, then attention-model engines on the same structure.
-    Each is finite and they agree bitwise (the first one gave NaN energy and forces on an M1 Max). Whether a result
+    """A residual model's 1728-atom call, then attention-model engines on the same structure.
+    Each is finite and they agree bitwise. Whether a result
     lands on a boundary depends on what the process allocated before: without the guard this fails after the other
     Metal tests but passes alone; test_mps_gemm_result_across_a_2gib_boundary is the deterministic test."""
     from support.lammps_helpers import lammps_structure

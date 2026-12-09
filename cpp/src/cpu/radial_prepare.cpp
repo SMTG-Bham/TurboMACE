@@ -6,7 +6,7 @@
 #include <string>
 
 #ifdef __linux__
-#include <sys/mman.h>  // madvise: the old rows of an incremental rebuild go back page by page (#507)
+#include <sys/mman.h>  // madvise: the old rows of an incremental rebuild go back page by page
 #endif
 
 #ifdef TM_HIP_HOST_TABLES
@@ -20,10 +20,10 @@ namespace turbomace {
 
 #ifdef TM_HIP_HOST_TABLES
 namespace {
-// LibSci 25.09's overlapping host DGEMMs faulted with private, valid buffers on
-// ARCHER2. Guard only cold HIP table evaluation, across both engines and OMP
-// workers. Inspect the resolved symbol, not BLA_VENDOR or an unrelated loaded
-// library. Static/unknown providers and other backends keep their existing path.
+// LibSci 25.09's overlapping host DGEMMs fault with private, valid buffers.
+// Guard only cold HIP table evaluation, across both engines and OMP workers.
+// Inspect the resolved symbol, not BLA_VENDOR or an unrelated loaded library.
+// Static/unknown providers and other backends keep their existing path.
 bool libsci_host_tables() {
   static const bool required = [] {
     Dl_info info{};
@@ -43,11 +43,11 @@ TM_PREC_BEGIN
 void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vector<int32_t>& present,
                              double& last_err, bool store_float, bool pair_grid, bool incremental, bool hi_float,
                              bool pack_rows) {
-  // hi_float (#294, the packed fp64 CPU table): C and D are rounded to float, A and B stay double; the grid search
+  // hi_float (the packed fp64 CPU table): C and D are rounded to float, A and B stay double; the grid search
   // and the stored-table error include that rounding
   hi_float = hi_float && !store_float;
   hi_float_used = false;
-  // pack_rows (#505): the fill writes the packed rows (RadialOp::packed) itself, so the double table never exists
+  // pack_rows: the fill writes the packed rows (RadialOp::packed) itself, so the double table never exists
   const bool fill_packed = std::is_same_v<real, double> && pack_rows && hi_float;
   struct {
     int n_elements;
@@ -126,7 +126,7 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
   // column scale: max |R| over the physical range, per column
   std::vector<double> colmax(n_out, double(0));
   const double rmin = eng.opt.spline_rmin;
-  // The table build evaluates the MLP in batches (exact_rows, GEMMs per layer; #23 follow-up) instead of one
+  // The table build evaluates the MLP in batches (exact_rows, GEMMs per layer) instead of one
   // distance at a time. TM_TABLE_BATCH=0 keeps the per-distance evaluation (A/B).
   static const bool batched = env_on("TM_TABLE_BATCH");
   // value and d/dr of n distances for pair (s, t): rows of Y/D [n, n_out]
@@ -143,7 +143,7 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
     }
   };
   auto knot_r = [&](double r) { return std::min<double>(std::max<double>(r, 1e-4), cut_rmax * (1 - 1e-12)); };
-  // Reuse of the earlier build (#295, TM_TABLE_INCR=0 disables): the tables of pairs the engine already had keep
+  // Reuse of the earlier build (TM_TABLE_INCR=0 disables): the tables of pairs the engine already had keep
   // their grids and rows when everything the search reads is the same. A pair's grid depends only on its own MLP
   // values and on the column scale colmax, so a larger element set changes it only through colmax.
   static const bool incr_env = env_on("TM_TABLE_INCR");
@@ -293,7 +293,7 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
           const double A = y0[c], m1 = hh * d1[c];
           double B = hh * d0[c];
           double C = 3 * (y1[c] - A) - 2 * B - m1, Dd = 2 * (A - y1[c]) + B + m1;
-          if (hi_float) {  // the packed table's float C, D (#294): the grid must meet the tolerance with them
+          if (hi_float) {  // the packed table's float C, D: the grid must meet the tolerance with them
             C = double(float(C));
             Dd = double(float(Dd));
           }
@@ -412,7 +412,7 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
     throw std::runtime_error("radial spline preparation encountered nonfinite values or derivatives");
   if (n_reused > 0 && std::any_of(capped.begin(), capped.end(), [](int c) { return c != 0; })) {
     // the notice of a capped segment quotes the errors of all segments at the new scale: build everything (with the
-    // same float C, D request as the full build: before #505 this rebuild dropped it and kept a double table)
+    // same float C, D request as the full build)
     table_cache.valid = false;
     return prepare_tables(n_elements, opt, present, last_err, store_float, pair_grid, incremental, hi_float,
                           pack_rows);
@@ -529,7 +529,7 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
     for (int64_t gs = 0; gs < int64_t(P) * NS; ++gs)
       if (old_of[size_t(gs / NS)] >= 0 && !build[size_t(gs)]) kept.push_back(gs);
     std::sort(kept.begin(), kept.end(), [&](int64_t x, int64_t y) { return old_seg0[size_t(x)] < old_seg0[size_t(y)]; });
-    // Release of the old rows (#507; TM_TABLE_RELEASE=0: the old rows stay resident until all are copied, as before).
+    // Release of the old rows (TM_TABLE_RELEASE=0: the old rows stay resident until all are copied).
     // The segments are copied in groups of about kGroup bytes of old rows, in the order of the old rows, and after
     // each group the whole pages of old rows below the next kept segment go back to the system (MADV_DONTNEED; Linux
     // only, and only for old tables of at least kGroup bytes, which the allocator maps by themselves). So the old and
@@ -896,7 +896,7 @@ void RadialOp::xg_rows(int64_t n, const double* xs, double* out, double* dout, R
   }
 }
 
-// One table of G in the transformed distance x for every element pair (#491). The grid is chosen in x, segment by
+// One table of G in the transformed distance x for every element pair. The grid is chosen in x, segment by
 // segment, against the error the table makes in R and dR/dr of the pairs: an error (eG, eG') of G at x is an error
 // eG cut(r) of R and eG' x'(r) cut(r) + eG cut'(r) of dR/dr at every (pair, r) with x_st(r) = x. Per segment of x the
 // search bounds these with the largest cut, |x'| cut and |cut'| over the pairs' distances r >= spline_rmin that fall
@@ -1128,7 +1128,7 @@ bool RadialOp::prepare_xtable(int n_elements, const Options& opt, const std::vec
   const auto t_fill0 = clk::now();
   table.clear();
   table.shrink_to_fit();
-  drop_packed();  // packed rows of an earlier per-pair build (#505): prepare() packs this table afterwards
+  drop_packed();  // packed rows of an earlier per-pair build: prepare() packs this table afterwards
   table.resize(size_t(rows_all * 4 * n_out));
   // fill: one task per (segment, block of up to 128 intervals); the stored polynomial is measured as in the search
   // (both knots and the sampled quarter/midpoints), in the same weighted measure

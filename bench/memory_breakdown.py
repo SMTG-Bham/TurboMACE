@@ -28,7 +28,7 @@ def measure(model_path: str, n: int, precision: str, spline_budget: int, checkpo
     torch.cuda.empty_cache()
     torch.cuda.reset_peak_memory_stats()
     tm = load(model_path, device="cuda", precision=precision)
-    tm.engine.set_options(True, tm.spline_tol, int(spline_budget))  # see #21: OMAT tables exceed 512 MB
+    tm.engine.set_options(True, tm.spline_tol, int(spline_budget))  # OMAT tables exceed 512 MB
     tm.engine.checkpointing = checkpoint
     tm.engine.tile_rows = tile_rows
     at = perovskite(n)
@@ -54,8 +54,8 @@ def main(argv=None) -> int:
     ap.add_argument("--sizes", type=int, nargs="+", default=[6, 12, 20], help="supercell repeats per axis")
     ap.add_argument("--precision", nargs="+", default=["fp32", "fp64"])
     ap.add_argument("--spline-budget", type=float, default=4.0, help="spline table budget in GB")
-    ap.add_argument("--checkpoint", action="store_true", help="recompute layer internals in the backward (#24)")
-    ap.add_argument("--tile-rows", type=int, default=0, help="run layers over receiver tiles of this size (#25)")
+    ap.add_argument("--checkpoint", action="store_true", help="recompute layer internals in the backward")
+    ap.add_argument("--tile-rows", type=int, default=0, help="run layers over receiver tiles of this size")
     ap.add_argument("--output", help="write the results as JSON")
     args = ap.parse_args(argv)
     rows = []

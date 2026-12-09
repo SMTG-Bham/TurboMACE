@@ -1,4 +1,4 @@
-"""CPU ``compute(atoms)``: int32 indices and integer image indices from the neighbour list to the engine (#310).
+"""CPU ``compute(atoms)``: int32 indices and integer image indices from the neighbour list to the engine.
 
 ``build_graph(..., images=True)`` keeps the native list's int32 arrays and hands the engine image indices with
 the cells, so the engine forms each shift as ``n0 c0 + n1 c1 + n2 c2`` (float64) instead of Python forming

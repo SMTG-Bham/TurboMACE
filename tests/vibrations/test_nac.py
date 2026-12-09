@@ -1,4 +1,4 @@
-"""LO-TO splitting away from Gamma (#641): the Gonze-Lee non-analytic correction of ``PhononResult.band_structure``.
+"""LO-TO splitting away from Gamma: the Gonze-Lee non-analytic correction of ``PhononResult.band_structure``.
 
 - A rigid-ion crystal (fixed point charges, TurboMACE's own direct-Ewald ``Electrostatics``, independent of the
   dipole-dipole code under test): a small supercell with the correction (Z = Q I, eps = I) gives the larger supercell's

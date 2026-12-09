@@ -1,4 +1,4 @@
-"""Line-search quasi-Newton optimisers and MDMin (#45) in turbomace.relax.
+"""Line-search quasi-Newton optimisers and MDMin in turbomace.relax.
 
 ASE's ``LBFGSLineSearch``, ``BFGSLineSearch`` and ``MDMin`` are black-box oracles (public API only): the batched
 optimisers must reach the same minima on the Lennard-Jones stand-in model, at fixed cell (crystals and a cluster)

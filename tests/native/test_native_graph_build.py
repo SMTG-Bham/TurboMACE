@@ -1,4 +1,4 @@
-"""The parallel host graph build (#299): the same arrays and errors as the serial build at several thread counts."""
+"""The parallel host graph build: the same arrays and errors as the serial build at several thread counts."""
 
 from support.process_helpers import run_native_test
 

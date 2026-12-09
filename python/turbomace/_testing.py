@@ -124,7 +124,7 @@ def make_polar_model(
     with it, 0.3.17 or later).
 
     Parameters are randomised as in :func:`make_model`, so no path of the electrostatic stage is trivially zero.
-    ``pair_repulsion=True`` enables the ZBL module used to test both PolarMACE training conventions (#384).
+    ``pair_repulsion=True`` enables the ZBL module used to test both PolarMACE training conventions.
     """
     import numpy as np
     import torch

@@ -23,7 +23,7 @@ struct MetalBufferRef {
   size_t offset = 0;
 };
 
-// One batched cell-list search on the GPU (metal_graph.mm, #391). The bin table is built on the host by
+// One batched cell-list search on the GPU (metal_graph.mm). The bin table is built on the host by
 // turbomace.neighbors (one turbomace::NlSys row of 240 bytes per system: frame, inverse, bins, reach); the
 // assignment to bins, the sort of the atoms by bin, the pair test and the edge arrays run on the GPU, in float32
 // (Apple GPUs have no float64). The pair test is the engine's geometry: |pos[r] - pos[s] + n @ cell| < cutoff from
@@ -73,7 +73,7 @@ class MetalEngine {
   double spline_error() const;
   std::vector<std::string> notices() const;  // fallbacks taken (see TurboMACEWarning)
   // inputs for node_input ops, keyed by value id: per-atom rows (user order), or with per_system one row per
-  // system that the op gathers to the atoms through the graph's system index (#23, the joint embedding)
+  // system that the op gathers to the atoms through the graph's system index (the joint embedding)
   void set_input(int value_id, const std::vector<double>& v, bool per_system = false);
   std::string device_name() const;
 
@@ -85,7 +85,7 @@ class MetalEngine {
                          const double* spin, const double* field);
   void set_sh_frame(bool yzx);
   void add_output(int value_id);
-  // MACEField (#641), as the CPU Engine's: keep the gradient of node value id (MACEField's field input) to the end of
+  // MACEField, as the CPU Engine's: keep the gradient of node value id (MACEField's field input) to the end of
   // a call with forces or the virial; grad_system_sums then writes its rows summed over each system to out
   // [S, width] (float64): dE/dfield. It throws when the last call ran no backward pass.
   void add_grad_output(int value_id);
@@ -102,7 +102,7 @@ class MetalEngine {
                const double* shifts, int64_t nl_version, bool need_forces, bool need_virial,
                double* energy, double* forces, double* virial, double* node_energy);
 
-  // Per-atom virials (#513, as Engine::set_atom_virial_output): while set, every compute() with forces or the virial
+  // Per-atom virials (as Engine::set_atom_virial_output): while set, every compute() with forces or the virial
   // writes [N][9] (row-major, symmetrised, float64, the caller's atom order) to p: half of each edge's
   // vec (x) dE/dvec to its sender and half to its receiver, so the atoms sum to the virial (with a halo, the ghost
   // rows hold their halves, which LAMMPS sums back to the owners). Formed on the host from the float64 geometry and
@@ -112,7 +112,7 @@ class MetalEngine {
   // float32 geometry; an unset handle turns it off.
   void set_atom_virial_output_device(MetalBufferRef r);
 
-  // Domain decomposition (#513, the Metal twin of Engine::set_halo, with the same contract): the graph of compute()
+  // Domain decomposition (the Metal twin of Engine::set_halo, with the same contract): the graph of compute()
   // holds this rank's owned atoms (the only receivers) and its ghosts; send_off / recv_off are per-peer prefix offsets
   // into send_rows (owned rows each peer needs) and recv_rows (ghost rows each peer owns), rows in input order. Before
   // every interaction layer after the first the engine waits for the GPU, packs those owned rows of the layer's
@@ -129,7 +129,7 @@ class MetalEngine {
   void set_halo(const std::vector<int64_t>& send_off, const int32_t* send_rows, const std::vector<int64_t>& recv_off,
                 const int32_t* recv_rows, int64_t max_cols, HaloFn callback);
   void clear_halo();
-  // Polar and MACELES models under a halo (#641, as CudaEngine::set_halo_allreduce, #427): callback(p, n) sums n float64
+  // Polar and MACELES models under a halo (as CudaEngine::set_halo_allreduce): callback(p, n) sums n float64
   // values over the ranks in place (host memory); the rank with first counts the per-k-vector strain terms. Without it
   // a halo refuses these models.
   void set_halo_allreduce(std::function<void(double*, int64_t)> callback, bool first);
@@ -146,7 +146,7 @@ class MetalEngine {
                       MetalBufferRef energy, MetalBufferRef forces, MetalBufferRef virial,
                       MetalBufferRef node_energy);
 
-  // Engine-owned graph (#391, as CUDA's prepare_graph): later compute / compute_device calls with
+  // Engine-owned graph (as CUDA's prepare_graph): later compute / compute_device calls with
   // nl_version == version (and the same atom and system counts) may pass no sender, receiver and shifts; the
   // engine forms each edge's shift from its integer image indices and the cells of set_cells. Arrays are
   // host-visible (host memory, or the contents of a Metal buffer: contents()). prepare_graph sorts the given
@@ -161,7 +161,7 @@ class MetalEngine {
   void set_cells_f32(int64_t S, const float* cells);
   bool owns_graph(int64_t version) const;
   void release_graph();
-  // Per-call buffers (#508, as Engine::release_workspace / memory_report): release_workspace frees the values and
+  // Per-call buffers (as Engine::release_workspace / memory_report): release_workspace frees the values and
   // their gradients, the edge MLP's and the exact radial's scratch, the edge locations, the geometry and force
   // buffers of the resident path, the per-edge dE/dh rows, the halo staging buffers and the cached MPS matrices
   // (which hold those buffers); the next call reallocates them. Weights, spline tables, compiled kernels and the
@@ -170,7 +170,7 @@ class MetalEngine {
   // inputs, spline_tables) plus one "value <id> <op>" entry per allocated value and n_nodes / n_edges.
   void release_workspace();
   std::map<std::string, int64_t> memory_report() const;
-  // Test hook (#508): a GEMM whose result covers a 2 GiB-aligned GPU address (see MetalEngineImpl::kMpsBoundary)
+  // Test hook: a GEMM whose result covers a 2 GiB-aligned GPU address (see MetalEngineImpl::kMpsBoundary)
   // with the result guard off, on near the boundaries (the default) and on for every GEMM: nonfinite values and the
   // largest difference from a plain kernel, relative to its largest value; found = 0 when no such buffer was found.
   std::map<std::string, double> mps_boundary_selftest();

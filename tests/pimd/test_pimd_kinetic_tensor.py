@@ -1,4 +1,4 @@
-"""Per-atom centroid-virial kinetic-energy tensors (#525).
+"""Per-atom centroid-virial kinetic-energy tensors.
 
 In an anisotropic harmonic trap ``sum_a k_a/2 x_a^2`` each Cartesian component is a one-dimensional oscillator, so
 the tensor's principal components have exact finite-P values: with ``omega_a^2 = k_a/m`` and the free ring-polymer

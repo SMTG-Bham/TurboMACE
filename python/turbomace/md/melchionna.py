@@ -190,7 +190,7 @@ class Melchionna(Barostat):
 
     def __init__(self, pressure: float = 0.0, compressibility: float = 0.01, tau: float = 75.0, mask=None,
                  molecular: bool = False):
-        if molecular:  # the other barostats take molecular=True (#514); this one scales every atom
+        if molecular:  # the other barostats take molecular=True; this one scales every atom
             raise NotImplementedError("Melchionna(molecular=True) is not implemented: its scaling of every atom "
                                       "with the strain-rate velocity cannot be restricted to the centres of mass; "
                                       "use CRescale, BerendsenBarostat, MTK, MaskedMTK, LangevinPiston or "

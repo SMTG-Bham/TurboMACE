@@ -1,4 +1,4 @@
-"""Harmonically mapped averaging (HMA) log fields of turbomace.md (#363).
+"""Harmonically mapped averaging (HMA) log fields of turbomace.md.
 
 A translation-invariant harmonic crystal (springs between lattice neighbours on the displacements from the lattice,
 force constants that scale with the volume with one Grueneisen parameter) is the case where the HMA estimators are

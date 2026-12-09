@@ -1,4 +1,4 @@
-"""Finite displacements beyond one rank and one device, and charged supercells (#431).
+"""Finite displacements beyond one rank and one device, and charged supercells.
 
 * Replicated phonons give the N-cell supercell an extensive total charge (N q) and the spin multiplicity of every
   cell's unpaired spins aligned (N (M - 1) + 1); a neutral closed-shell cell is unchanged.

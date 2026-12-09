@@ -1,4 +1,4 @@
-"""CPU linear layers: the packed-weight kernel (#302; the default in the v3 and v4 builds, TM_LIN_KERNEL=1 forces it)
+"""CPU linear layers: the packed-weight kernel (the default in the v3 and v4 builds, TM_LIN_KERNEL=1 forces it)
 and the OpenBLAS paths (the default in the base build, TM_LIN_KERNEL=0 forces them).
 
 OpenBLAS: the task loop (TM_LIN_TASKS, default on with more than one thread) against the earlier loop

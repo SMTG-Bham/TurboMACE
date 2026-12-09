@@ -1,4 +1,4 @@
-"""D4 with partial periodicity (#428): slabs and wires.
+"""D4 with partial periodicity: slabs and wires.
 
 The pair, three-body and coordination-number sums run only along the periodic directions; the charge model's
 Ewald sum treats any periodic cell as periodic in all three (as dftd4/multicharge). dftd4 4.2.0 itself treats a
@@ -128,7 +128,7 @@ def test_forces_are_the_energy_derivative(make):
 
 
 def test_singular_open_cell_vectors():
-    """#490: D3 takes a slab or wire whose cell is zero along its open directions (ASE's ``[a, b, 0]``) and gives the
+    """D3 takes a slab or wire whose cell is zero along its open directions (ASE's ``[a, b, 0]``) and gives the
     result of any vacuum vector (its sums run along the periodic directions only). D4's charge model sums the images
     along all three cell vectors (as dftd4), so it needs a cell of non-zero volume and says so."""
     d3_row = next(json.loads(l) for l in (FIXTURES / "dftd3-1.6.0" / "partial_pbc.jsonl").read_text().splitlines()

@@ -1,4 +1,4 @@
-"""Replica exchange in ``MD(...).run(..., exchange=ReplicaExchange(...))`` (#362).
+"""Replica exchange in ``MD(...).run(..., exchange=ReplicaExchange(...))``.
 
 The statistical tests run toy potentials through the real driver: every atom sits in its own well (a harmonic
 oscillator, an asymmetric double well, or a flat potential with a fixed energy), 6 A from its neighbours, so no

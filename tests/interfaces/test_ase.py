@@ -27,7 +27,7 @@ def test_ase_calculator_matches_mace():
 
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_ase_per_atom_stresses(precision):
-    """``"stresses"`` (#477): ASE's per-atom stress, Voigt ``(N, 6)``, ``compute``'s per-atom virials over the cell
+    """``"stresses"``: ASE's per-atom stress, Voigt ``(N, 6)``, ``compute``'s per-atom virials over the cell
     volume, summing to ``get_stress()`` (the convention of ASE's Lennard-Jones calculator) and equal to mace-torch's
     ``stresses``; asking for them leaves the other results unchanged; an open structure has none."""
     from ase.calculators.calculator import PropertyNotImplementedError
@@ -61,7 +61,7 @@ def test_ase_per_atom_stresses(precision):
         theirs.calc = MACECalculator(models=[model], device="cpu", default_dtype="float64",
                                      compute_atomic_stresses=True)
         np.testing.assert_allclose(s, theirs.get_stresses(), rtol=0, atol=1e-10 * scale)
-    open_ = sample_structures()[2].copy()  # a molecule in a 40 A box: stress over the box volume (#552)
+    open_ = sample_structures()[2].copy()  # a molecule in a 40 A box: stress over the box volume
     open_.calc = TurboMACECalculator(tm)
     np.testing.assert_allclose(open_.get_stresses().sum(0), open_.get_stress(), rtol=0, atol=1e-14)
     open_.cell = np.zeros((3, 3))  # no cell: no stress
@@ -127,7 +127,7 @@ def test_ase_removed_feature_reverts_to_default(embedded_tm):
 
 def test_ase_reads_features_once_per_calculation(embedded_tm, monkeypatch):
     """A step that moves the atoms reads the features from ``atoms.info`` twice (the calculation, then the check of
-    the cached result), not four times; features changed together with the positions are still used (#522)."""
+    the cached result), not four times; features changed together with the positions are still used."""
     import turbomace.ase as tase
     import turbomace.embedding as emb
 
@@ -156,7 +156,7 @@ def test_ase_reads_features_once_per_calculation(embedded_tm, monkeypatch):
 
 
 def test_ase_snapshot_refreshed_in_place_equals_a_copy(monkeypatch):
-    """The calculator's copy of the atoms (#104) is refreshed in place while the layout is unchanged; it holds what
+    """The calculator's copy of the atoms is refreshed in place while the layout is unchanged; it holds what
     ``atoms.copy()`` would, and the results do not depend on it."""
     from ase.constraints import FixAtoms
 
@@ -219,9 +219,9 @@ def test_ase_snapshot_refreshed_in_place_equals_a_copy(monkeypatch):
 
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_ase_partial_pbc_singular_cell(precision):
-    """#490: the ASE calculator takes a slab or wire whose cell is singular along its open directions (ASE's
+    """The ASE calculator takes a slab or wire whose cell is singular along its open directions (ASE's
     ``Atoms(pbc=[1, 1, 0], cell=[a, b, 0])``), through its skin list too: the results are bit for bit those of the same
-    structure with the search's frame written out. The stress is not available: the singular cell has no volume (#552)."""
+    structure with the search's frame written out. The stress is not available: the singular cell has no volume."""
     from ase.calculators.calculator import PropertyNotImplementedError
 
     from support.helpers import open_cell_cases
@@ -241,7 +241,7 @@ def test_ase_partial_pbc_singular_cell(precision):
             assert np.array_equal(a, b), name
 
 
-# ---- check_state returns ASE's change list, 10x cheaper (#505) ----
+# ---- check_state returns ASE's change list, 10x cheaper ----
 
 
 @pytest.fixture(scope="module")

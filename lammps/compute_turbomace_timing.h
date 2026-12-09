@@ -1,4 +1,4 @@
-/* compute ID group turbomace/timing (#669): where the time of pair_style turbomace (or turbomace/kk, also as a
+/* compute ID group turbomace/timing: where the time of pair_style turbomace (or turbomace/kk, also as a
    sub-style of pair_style hybrid) goes, as a global vector for thermo_style and fix ave/time.
 
    Milliseconds per pair call, averaged over the pair calls since the compute was last evaluated (from the start of

@@ -87,7 +87,7 @@ def test_relax_uses_dispersion(program, kind, relax_cell):
 
 @pytest.mark.parametrize("relax_cell", [False, True])
 def test_relax_hands_dispersion_a_fixed_cell_once_per_list(program, relax_cell, monkeypatch):
-    """#479: a fixed-cell relaxation hands the dispersion host copies of the cells taken once per neighbour list (a
+    """A fixed-cell relaxation hands the dispersion host copies of the cells taken once per neighbour list (a
     refill starts a new list) instead of copying them from the device at every force call; a cell filter still copies
     them per call. The relaxation is the one with the per-call copies, bit for bit (D3 without ATM)."""
     import torch
@@ -159,7 +159,7 @@ def test_md_nve_matches_ase_with_dispersion(program):
 
 @pytest.mark.parametrize("ensemble", ["nvt", "npt"])
 def test_md_hands_dispersion_host_cells_and_pbc(program, ensemble, monkeypatch):
-    """#479: MD reads the periodic flags, and a fixed cell, from host copies taken once per neighbour list instead
+    """MD reads the periodic flags, and a fixed cell, from host copies taken once per neighbour list instead
     of copying them from the device at every step (one host sync each); a moving cell is still copied per call.
     The trajectory is the one with the per-call copies, bit for bit (D3 without ATM is reproducible on CUDA)."""
     import torch

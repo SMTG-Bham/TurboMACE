@@ -219,7 +219,7 @@ class Phonons(_SimulationConfig):
 
     Requires ASE and PyTorch. Cells must be fully periodic and unconstrained.
     The N-cell supercell carries the total charge N q and the spin multiplicity
-    N (M - 1) + 1 of the cell's q and M (#431). No automatic relaxation is done.
+    N (M - 1) + 1 of the cell's q and M. No automatic relaxation is done.
     """
 
     _run_options = frozenset(("return_stats", "checkpoint_dir"))
@@ -276,7 +276,7 @@ def _lattice_points(cell, radius):
 
 
 def _dipole_dipole(atoms, z, eps, q_cart, lam=None, tol=36.0):
-    """Dipole-dipole force constants of the Born charges in ASE's lattice convention (#641).
+    """Dipole-dipole force constants of the Born charges in ASE's lattice convention.
 
     Returns the complex (3N, 3N) matrix ``sum_R Phi(a 0, b R) exp(-i q.R)`` (eV / Angstrom^2) of point dipoles
     ``p = Z u`` (``z[a, field, displacement]``) in a medium of relative permittivity ``eps``, by Ewald summation
@@ -345,7 +345,7 @@ def _dipole_dipole(atoms, z, eps, q_cart, lam=None, tol=36.0):
 
 
 class _NacAnalysis:
-    """ASE phonon analysis with the non-analytic dipole-dipole correction of Gonze and Lee (#641).
+    """ASE phonon analysis with the non-analytic dipole-dipole correction of Gonze and Lee.
 
     The supercell's dipole-dipole force constants (the Ewald sum sampled on the supercell's commensurate q-points and
     transformed back to its lattice vectors) are subtracted from the force constants; the remainder is interpolated

@@ -145,11 +145,11 @@ def check_multipoles(o, res, tol):
     p = dc[:, [3, 1, 2]] if dc.shape[1] == 4 else np.zeros((len(dc), 3))  # [q, p_y, p_z, p_x]
     assert res["dipoles"].shape == p.shape
     for k, ref in (("charges", o["charges"]), ("dipoles", p), ("dipole", o["dipole"]), ("spins", o["spins"]),
-                   ("spin_charge_density", o["spin_charge_density"])):  # spins: #511
+                   ("spin_charge_density", o["spin_charge_density"])):
         assert np.shape(res[k]) == np.shape(ref), k
         scale = max(1.0, float(np.abs(ref).max()))
         # the spin outputs are differences of the two spin channels' charges: in fp32 up to 5.8e-5 of the magnitudes from
-        # mace-torch on the A100 (CUDA fp32, job 63106956), where the charges themselves stay within 1.2e-5
+        # mace-torch on the A100 (CUDA fp32), where the charges themselves stay within 1.2e-5
         ktol = tol * 4 if (k in ("spins", "spin_charge_density") and tol > 1e-8) else tol
         assert float(np.abs(res[k] - ref).max()) <= ktol * scale, (k, float(np.abs(res[k] - ref).max()), scale)
 

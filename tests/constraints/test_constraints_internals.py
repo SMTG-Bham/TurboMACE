@@ -1,4 +1,4 @@
-"""FixInternals (#45, item 15): bond lengths, angles, dihedrals and bond combinations held fixed in relax and MD.
+"""FixInternals (item 15): bond lengths, angles, dihedrals and bond combinations held fixed in relax and MD.
 
 * The internal coordinates and their analytic gradients: finite differences, and the values against ASE's
   ``get_angle`` / ``get_dihedral`` (black box).

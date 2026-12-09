@@ -3,7 +3,7 @@
 Pins what the shared parser (polar_common.hpp, read_lr_params) must keep for the CPU engine: at most 8 GTO widths
 per basis with the CPU's message, the widths checked before later parameters are read, and a missing parameter
 rejected when the op is added. The ops' irreps must have the layout the exporter writes (two spin channels of
-l = 0..l_max, the features one copy per width; #478): any other layout is refused when the op is added instead of
+l = 0..l_max, the features one copy per width): any other layout is refused when the op is added instead of
 being read and written out of bounds, and so is a parameter array of another size than the exporter writes.
 """
 
@@ -101,7 +101,7 @@ BAD_SIZES = [("si_feat", 3, "expected 4"), ("si_energy", 1, "expected 2"), ("rs_
 @pytest.mark.parametrize("name,size,msg", BAD_SIZES)
 @pytest.mark.parametrize("kind", ["lr_feat", "lr_energy"])
 def test_wrong_array_size_rejected(kind, name, size, msg):
-    """The ops index these arrays by (l, width) and feature column without bounds checks (#478)."""
+    """The ops index these arrays by (l, width) and feature column without bounds checks."""
     ints, reals = _params(kind=kind)
     reals[name] = np.ones(size)
     with pytest.raises(RuntimeError, match=f"polar: {name} has {size} values; {msg}"):

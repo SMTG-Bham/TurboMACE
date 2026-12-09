@@ -1,4 +1,4 @@
-"""The rigid-body partitions of bound and gas-phase molecular instantons (#143)."""
+"""The rigid-body partitions of bound and gas-phase molecular instantons."""
 
 import numpy as np
 import pytest

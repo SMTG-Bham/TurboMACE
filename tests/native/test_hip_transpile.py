@@ -51,7 +51,7 @@ def test_generic_port_preserves_all_operator_factories(tmp_path, translator):
     # Factory dispatch is the actual lowered op contract, including fused ops.
     kinds = lambda text: set(re.findall(r'kind\s*==\s*"([a-z_]+)"', text))
     assert kinds(source) and kinds(source) == kinds(target)
-    # Every canonical op kind is either ported or rejected by name: the polar ops (not compiled for HIP, #355).
+    # Every canonical op kind is either ported or rejected by name: the polar ops (not compiled for HIP).
     polar = kinds((ROOT / "cpp/src/cuda/cuda_polar.cu").read_text())
     assert polar == set(translator.POLAR_KINDS) and not polar & kinds(source)
     rejected = re.search(r"for \(const char\* polar : \{([^}]*)\}\)", (tmp_path / "hip_engine.hip").read_text())
@@ -88,7 +88,7 @@ int main(int argc, char** argv) {
 
 
 def test_generated_factory_rejects_polar_ops_by_name(tmp_path, translator):
-    """Host stand-in for the generated HIP op factory (#355): a polar model fails at load with a clear error.
+    """Host stand-in for the generated HIP op factory: a polar model fails at load with a clear error.
 
     The generated make_cuda_op is extracted and compiled with stub stage factories; not a HIP build."""
     from hip_generic_ops import _function
@@ -166,7 +166,7 @@ def _referenced(name, code):
     return re.search(rf"(?<![\w.])(?<!->){re.escape(name)}\s*[(<]", code) is not None
 
 
-# Definitions the HIP build omits that the generated code used to reference (#355): tc_gemm (the removed NVIDIA
+# Definitions the HIP build omits that the generated code used to reference: tc_gemm (the removed NVIDIA
 # linear region) and the polar factory and long-range entry points (cuda_polar.cu, not compiled for HIP).
 OMITTED_HIP_DEFINITIONS = ("tc_gemm", "make_cuda_polar_op", "lr_begin", "lr_backward_begin", "lr_geom_bytes")
 
@@ -202,13 +202,13 @@ def _missing_definitions(generated):
 
 def test_generated_sources_reference_no_missing_definition(tmp_path, translator):
     """A call into a function whose definition transpilation removed (or never ported) fails here, not at link
-    time on a ROCm host (#355: tc_gemm, defined in the removed NVIDIA linear region, called by the exact radial MLP)."""
+    time on a ROCm host (tc_gemm, defined in the removed NVIDIA linear region, called by the exact radial MLP)."""
     missing = _missing_definitions(_generated(tmp_path, translator))
     assert not missing, missing
 
 
 def test_generated_sources_do_not_name_omitted_definitions(tmp_path, translator):
-    """Not even a declaration: a call reintroduced by a canonical change must fail to compile, not to link (#355)."""
+    """Not even a declaration: a call reintroduced by a canonical change must fail to compile, not to link."""
     generated = _generated(tmp_path, translator)
     for name in OMITTED_HIP_DEFINITIONS:
         users = sorted(file for file, text in generated.items() if re.search(rf"\b{name}\b", _code(text)))

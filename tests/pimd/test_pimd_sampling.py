@@ -1,4 +1,4 @@
-"""Stage 1 of the path-integral code (#59): PILE-L sampling, estimators, isotopes, restarts.
+"""Stage 1 of the path-integral code: PILE-L sampling, estimators, isotopes, restarts.
 
 The harmonic trap has exact finite-P answers. With ``omega^2 = k/m`` and ``omega_k = 2 omega_P sin(pi k/P)``, each
 Cartesian component of a bead has ``<q^2> = sum_k 1/(beta m (omega^2 + omega_k^2))``; the potential and the
@@ -96,7 +96,7 @@ def test_isotope_masses():
 
 def test_per_atom_kinetic_energy_of_mixed_isotopes():
     """The per-atom centroid-virial kinetic energy at the trajectory frames separates H from D in the same walker
-    (each at its exact finite-P value), and every frame's atoms sum to the logged ``kinetic_cv`` of that step (#64)."""
+    (each at its exact finite-P value), and every frame's atoms sum to the logged ``kinetic_cv`` of that step."""
     T, P, W, n = 300.0, 8, 16, 8
     md = 2.01410178
     masses = np.where(np.arange(n) % 2 == 0, 1.008, md)  # H, D, H, D, ...
@@ -116,7 +116,7 @@ def test_per_atom_kinetic_energy_of_mixed_isotopes():
 def test_initial_beads_and_centroid_momenta():
     """``initial_beads`` starts every walker on the given paths (frame 0 is their centroid, bead for bead with
     ``beads_in_trajectory``) with fresh momenta: the centroid momenta at step 0 have the classical variance ``m kB T``
-    per component (#63). Wrong shapes are rejected."""
+    per component. Wrong shapes are rejected."""
     T, P, W, n = 300.0, 8, 32, 8
     prep = pimd(hydrogens(W, n), HarmonicTrap(K_TRAP), beads=P, temperature=T, timestep=0.5, steps=200,
                 thermostat=PILE(tau=20.0), seed=1, init="free")
@@ -140,7 +140,7 @@ def test_frozen_centroid_coordinates(tmp_path):
     """``freeze_centroid`` keeps the frozen centroid coordinates fixed while the internal modes and the other
     coordinates are sampled; in a harmonic trap the bead-averaged force along a frozen coordinate is exactly
     ``-k x0`` at every frame (the centroid free-energy gradient), and the free components keep the classical centroid
-    variance (#66)."""
+    variance."""
     T, P, W, n, x0 = 300.0, 8, 16, 4, 0.3
     starts = []
     for w in range(W):
@@ -162,7 +162,7 @@ def test_frozen_centroid_coordinates(tmp_path):
     pimd(hydrogens(1, n)[0], HarmonicTrap(K_TRAP), beads=P, steps=2, freeze_centroid=[mask], checkpoint_dir=tmp_path)
     other = mask.copy()
     other[0, 1] = True
-    with pytest.raises(ValueError, match="freeze_centroid"):  # the masks are part of the configuration (#144)
+    with pytest.raises(ValueError, match="freeze_centroid"):  # the masks are part of the configuration
         pimd(hydrogens(1, n)[0], HarmonicTrap(K_TRAP), beads=P, steps=4, freeze_centroid=[other],
              checkpoint_dir=tmp_path)
     with pytest.raises(ValueError, match="shape"):
@@ -280,7 +280,7 @@ def test_non_finite_walker_stops_alone():
     assert [r.failed for r in res] == [False, True, False]
     assert res[1].steps == 9 and res[0].steps == res[2].steps == 30
     assert np.isfinite(res[1].beads).all()
-    # MDResult conventions (#95): input geometry and NaN energy for the failed walker, the potential for the others
+    # MDResult conventions: input geometry and NaN energy for the failed walker, the potential for the others
     np.testing.assert_array_equal(res[1].atoms.positions, walkers[1].positions)
     assert np.isnan(res[1].energy) and res[1].atoms.calc is None
     for r in (res[0], res[2]):
@@ -298,7 +298,7 @@ def _failing_walkers():
 
 def test_restart_after_a_failed_walker(tmp_path):
     """A walker that failed before a checkpoint stays failed with its failure paths after a restart, and a
-    per-walker bias keeps its values on the surviving walkers: the run then follows the uninterrupted one (#96)."""
+    per-walker bias keeps its values on the surviving walkers: the run then follows the uninterrupted one."""
     from turbomace.pimd import DistanceRestraint
 
     walkers = _failing_walkers()
@@ -346,14 +346,14 @@ def test_argument_checks():
         pimd(at, HarmonicTrap(1.0), beads=2, steps=1, init="ring")
     with pytest.raises(ValueError, match="distinct"):
         pimd([at, at], HarmonicTrap(1.0), beads=2, steps=1, structure_ids=[3, 3])
-    with pytest.raises(ValueError, match="log_interval"):  # as turbomace.md.md (#95)
+    with pytest.raises(ValueError, match="log_interval"):  # as turbomace.md.md
         pimd(at, HarmonicTrap(1.0), beads=2, steps=1, log_interval=0)
     with pytest.raises(TypeError):
         pimd(at, HarmonicTrap(1.0), beads=2, steps=1, walker_ids=[0])
 
 
 def test_argument_checks_for_masses_temperatures_and_options(tmp_path):
-    """Masses, temperatures, batch limits, checkpoint options and flags are checked before a run (#98)."""
+    """Masses, temperatures, batch limits, checkpoint options and flags are checked before a run."""
     from turbomace.pimd import DistanceRestraint
 
     at = Atoms("H2", positions=[[0, 0, 0], [0.7, 0, 0]])
@@ -379,8 +379,8 @@ def test_argument_checks_for_masses_temperatures_and_options(tmp_path):
 
 
 def test_constraints_raise_and_input_momenta_warn():
-    """Path-integral runs refuse ASE constraints other than FixAtoms and FixCartesian (#527), naming the structure
-    and the constraint, and warn that input momenta are not used (#97)."""
+    """Path-integral runs refuse ASE constraints other than FixAtoms and FixCartesian, naming the structure
+    and the constraint, and warn that input momenta are not used."""
     from ase.constraints import FixBondLengths
 
     from turbomace import TurboMACEWarning
@@ -408,7 +408,7 @@ def test_constraints_raise_and_input_momenta_warn():
 
 
 def test_mean_discards_by_time_and_stage_seeds_differ():
-    """``PIMDResult.mean(field, discard)`` drops the rows before ``discard`` fs (#95); the stage seeds of the
+    """``PIMDResult.mean(field, discard)`` drops the rows before ``discard`` fs; the stage seeds of the
     multi-stage drivers are hashed, so neighbouring seeds share no stream."""
     from turbomace.pimd.noise import stage_seed
     from turbomace.pimd.statistics import mean_and_error
@@ -423,7 +423,7 @@ def test_mean_discards_by_time_and_stage_seeds_differ():
 
 def test_trajectories_survive_restarts_on_disk(tmp_path):
     """With a checkpoint directory the frames go to per-walker files, cut back to the checkpoint on restart, so the
-    result holds the whole run's frames as the uninterrupted run does (#102)."""
+    result holds the whole run's frames as the uninterrupted run does."""
     from turbomace.pimd import read_trajectory
 
     walkers = hydrogens(2, 3, spacing=0.4)
@@ -447,7 +447,7 @@ def test_trajectories_survive_restarts_on_disk(tmp_path):
 
 
 def test_callback_at_log_steps_and_replica_mean():
-    """The callback gets every log step in order with the walkers' log rows and centroids (#102); ``replica_mean``
+    """The callback gets every log step in order with the walkers' log rows and centroids; ``replica_mean``
     averages walkers with their errors in quadrature."""
     from turbomace.pimd import replica_mean
 
@@ -465,7 +465,7 @@ def test_callback_at_log_steps_and_replica_mean():
 
 
 def test_crash_before_the_first_checkpoint_starts_anew(tmp_path):
-    """Logs and frames left by a run that died before its first checkpoint are not appended to (#144)."""
+    """Logs and frames left by a run that died before its first checkpoint are not appended to."""
     walkers = hydrogens(2, 3, spacing=0.4)
     kw = dict(beads=3, temperature=250.0, steps=20, seed=4, log_interval=2, trajectory_interval=2,
               checkpoint_interval=15)
@@ -479,7 +479,7 @@ def test_crash_before_the_first_checkpoint_starts_anew(tmp_path):
 
 
 def test_bcocb_splitting(tmp_path):
-    """``splitting="bcocb"`` (#139): with the Cayley step it samples the exact finite-P energies of the harmonic trap
+    """``splitting="bcocb"``: with the Cayley step it samples the exact finite-P energies of the harmonic trap
     at 2 fs; without a thermostat it is the same velocity Verlet as OBABO, to rounding; centroid constraints hold
     through its two half drifts; a restart refuses the other splitting."""
     from turbomace.pimd import DistanceCV
@@ -509,7 +509,7 @@ def test_bcocb_splitting(tmp_path):
 
 
 def test_cayley_step_configuration(tmp_path):
-    """The Cayley free ring step is recorded in the configuration and a restart refuses the other step (#139; its
+    """The Cayley free ring step is recorded in the configuration and a restart refuses the other step (its
     sampling of the harmonic trap is checked with the BCOCB splitting above)."""
     res = pimd(hydrogens(1, 2)[0], HarmonicTrap(K_TRAP), beads=4, steps=2, free_ring="cayley")
     assert res.config["free_ring"] == "cayley"

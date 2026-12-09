@@ -1,4 +1,4 @@
-"""The capability matrix (docs/reference/capabilities.md) against the code (#391, #205, #23).
+"""The capability matrix (docs/reference/capabilities.md) against the code.
 
 ``turbomace._capabilities`` is the source of the page. These tests keep three things in agreement: the page and the
 table (the page embeds the rendered tables verbatim), the table and the guards (every "no" and "gap" cell names

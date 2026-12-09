@@ -55,7 +55,7 @@ inline T hsum(typename Vec<T>::v x) {
   return t[0];
 }
 
-// ---------------------------------------------------------------- exp and activations (#304)
+// ---------------------------------------------------------------- exp and activations
 // Whole-vector exp, sigmoid, SiLU and tanh, each activation returning its value and derivative from one
 // exponential, for the activation loops of the CPU ops (act_eval in ops_common.hpp). Plain IEEE operations only
 // (no -ffast-math, no approximate reciprocals), so the code is the same in the base, v3 and v4 builds up to FMA
@@ -64,10 +64,9 @@ inline T hsum(typename Vec<T>::v x) {
 //   whose product with n is exact, and a tail); expm1(r) from its Taylor polynomial, degree 13 in fp64 and 7 in
 //   fp32 (truncation error below 0.1 ulp); then 2^n applied as two exact powers of two, so that overflow gives
 //   +inf. Results that would be subnormal (t < lo = log of the smallest normal number, -708.39 in fp64, -87.33
-//   in fp32) are flushed to 0: subnormal operands and results cost x86 cores a microcode assist each (on
-//   a randomised synthetic attention model with large pre-activations subnormal SiLU outputs fed to the next
-//   SGEMM made fp32 calls 40-75% slower, job 61595201); the C library's fp32 1 / (1 + exp(-x)) is 0 from
-//   x = -88.7 on as well (exp overflows).
+//   in fp32) are flushed to 0: subnormal operands and results cost x86 cores a microcode assist each (subnormal
+//   SiLU outputs fed to the next SGEMM can make fp32 calls much slower); the C library's fp32 1 / (1 + exp(-x))
+//   is 0 from x = -88.7 on as well (exp overflows).
 //   sigmoid / SiLU use e = exp(-|x|) in (0, 1] only: s(x) = (x >= 0 ? 1 : e) / (1 + e) and
 //   1 - s(x) = s(-x) = (x >= 0 ? e : 1) / (1 + e), so neither the value nor the derivative s (1 + x s(-x)) /
 //   s s(-x) cancels. tanh |x| = -expm1(-2|x|) / (2 + expm1(-2|x|)) and tanh' = 4 exp(-2|x|) / (2 + expm1)^2,

@@ -1,5 +1,5 @@
 """GPMin, the Gaussian-process minimiser of E. Garijo del Rio, J. J. Mortensen and K. W. Jacobsen, Phys. Rev. B 100,
-104103 (2019) (arXiv:1808.08588), batched per system (#45).
+104103 (2019) (arXiv:1808.08588), batched per system.
 
 Every evaluated point ``x_i`` of a system (its rows flattened, ``D = 3 n`` numbers) gives an observation of the
 objective and its gradient, ``(E_i, g_i = -f_i)``. They are modelled as a Gaussian process with a constant prior

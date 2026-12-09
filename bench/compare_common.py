@@ -274,7 +274,7 @@ def time_calculator(atoms, calc, steps: int, warmup: int, jitter: float = 0.002,
         step()
     times = []
     for _ in range(steps):
-        perturb()  # drawn outside the timed step (#108: 4 ms of the 210 ms call at 102k atoms)
+        perturb()  # drawn outside the timed step (4 ms of the 210 ms call at 102k atoms)
         t0 = time.perf_counter()
         step()
         times.append(time.perf_counter() - t0)

@@ -119,7 +119,7 @@ def _run_wide(tmp_path, env_extra):
 
 
 def test_receiver_channels_per_conv_input(tmp_path):
-    """The fp64 receiver takes one channel per thread only for convs whose input has l >= 1 components (#501
+    """The fp64 receiver takes one channel per thread only for convs whose input has l >= 1 components (
     follow-up): a 64-channel scalar model keeps two per thread in every layer, an l = 1 model one in its second layer.
     The default, the earlier rule (TM_RECV_NARROW_L0=1: one channel per thread for every conv) and the previous kernels
     (TM_CONV_SPLIT=0) agree to rounding."""

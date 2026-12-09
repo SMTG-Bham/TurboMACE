@@ -1,5 +1,5 @@
 #pragma once
-// NUMA-split dynamic schedule of the CPU conv node loops (#298, TM_CONV_NUMA).
+// NUMA-split dynamic schedule of the CPU conv node loops (TM_CONV_NUMA).
 //
 // The conv's node loops hand out chunks of rows (nodes, or senders in the sender pass) to the threads as they
 // become free, which balances the uneven cost per row. When the team spans several NUMA nodes (a run over both

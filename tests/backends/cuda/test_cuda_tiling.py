@@ -1,5 +1,5 @@
-"""Receiver tiling of interaction layers (#25-#34): tiled results match the untiled path, are deterministic,
-and keeping the tile values the backward reads (#34) gives the same bits as recomputing them per tile."""
+"""Receiver tiling of interaction layers (-): tiled results match the untiled path, are deterministic,
+and keeping the tile values the backward reads gives the same bits as recomputing them per tile."""
 
 import numpy as np
 import pytest
@@ -64,7 +64,7 @@ def test_tiling_switch_defaults_and_validation():
 
 @pytest.mark.parametrize("precision", ["fp32"])
 def test_tradeoff_switches_keep_results(precision):
-    """Each memory/speed trade-off of tiled runs (#35) is its own switch and changes only memory and time:
+    """Each memory/speed trade-off of tiled runs is its own switch and changes only memory and time:
     building tile sender lists on demand, keeping narrow values instead of replaying them, recomputing
     graph-input-derived layer inputs. Same tile size, so every combination must give the same bits."""
     import itertools
@@ -98,7 +98,7 @@ def test_tradeoff_switches_keep_results(precision):
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_tile_geometry_switch(name, precision):
     """Tiled layers with edge geometry and harmonics graph-sized (computed once) or per tile (recomputed per
-    tile and layer) agree with the untiled run, in either order on the same graph (#39)."""
+    tile and layer) agree with the untiled run, in either order on the same graph."""
     skip_unless_cuda()
     from support.helpers import make_model, sample_structures
     from support.model_cases import VARIANTS
@@ -129,7 +129,7 @@ def test_tile_geometry_switch(name, precision):
 
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_sender_chunks_match_one_pass(precision):
-    """Untiled runs can do the conv sender pass in receiver blocks (#36): the same terms summed per block, so
+    """Untiled runs can do the conv sender pass in receiver blocks: the same terms summed per block, so
     results agree to rounding and are deterministic."""
     skip_unless_cuda()
     from support.helpers import make_model, sample_structures
@@ -152,7 +152,7 @@ def test_sender_chunks_match_one_pass(precision):
 
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_node_virial_switch(precision):
-    """Tiled runs can add each tile's virials to per-system sums instead of keeping a per-atom buffer (#35):
+    """Tiled runs can add each tile's virials to per-system sums instead of keeping a per-atom buffer:
     energies and forces unchanged, the virial equal to rounding and deterministic."""
     skip_unless_cuda()
     from support.helpers import make_model, sample_structures
@@ -181,7 +181,7 @@ def test_node_virial_switch(precision):
 @pytest.mark.parametrize("n_sys", [63, 96])  # per-system sums (S <= 64) and the per-atom buffer above 64 systems
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_many_system_tiled_virials(n_sys, precision):
-    """Per-system virials of a large multi-system tiled batch (#500): tiles of a few rows that span system
+    """Per-system virials of a large multi-system tiled batch: tiles of a few rows that span system
     boundaries, systems larger than a tile, and more systems than the per-system virial sums take (S <= 64; above
     that the per-atom buffer and k_sys_virial_nodes). Each system's virial matches the untiled batch and the system
     computed on its own, both node_virial modes agree, and repeated calls give the same bits."""
@@ -299,7 +299,7 @@ np.savez(sys.argv[1], **out)
 
 
 def test_host_offload_chunked_registration_is_bit_identical(tmp_path):
-    """TM_H_CHUNKED (default on, #499/#500): the host offload's pinned buffer is registered chunk by chunk beside the
+    """TM_H_CHUNKED (default on): the host offload's pinned buffer is registered chunk by chunk beside the
     call, its copies split at the chunk boundaries (64 KB chunks here, so every copy spans several). The same bits as
     one registration before the call (TM_H_CHUNKED=0)."""
     skip_unless_cuda()
@@ -545,7 +545,7 @@ def test_host_keep_budget(precision, monkeypatch):
 @pytest.mark.parametrize("name", ["three_layers", "agnesi_zbl"])
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_device_keep_is_bit_identical(name, precision, monkeypatch):
-    """Device keep (TM_TILE_DEV_KEEP, on by default, #105 round 2): the tiles of a host-keep layer that the pinned
+    """Device keep (TM_TILE_DEV_KEEP, on by default round 2): the tiles of a host-keep layer that the pinned
     budget leaves to replay keep the same values in free device memory instead (written and read in place), and skip
     the conv chain in their replay. With half the tiles kept on the host and the rest on the device, the results are
     the same bits as replaying every tile."""
@@ -597,7 +597,7 @@ def test_device_keep_is_bit_identical(name, precision, monkeypatch):
 
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_regen_once_is_bit_identical(precision, monkeypatch):
-    """Regenerate once (TM_REGEN_ONCE, #105 round 2): a fully tiled call on a counts-only graph materialises the edges
+    """Regenerate once (TM_REGEN_ONCE round 2): a fully tiled call on a counts-only graph materialises the edges
     once (1 when they fit, the default; 2 always) instead of regenerating them in every pass (0). The same edges in
     the same order, so the results are the same bits; later calls reuse the buffers of the materialised edges."""
     skip_unless_cuda()
@@ -785,7 +785,7 @@ np.savez({out!r}, pinned=rep["tile_host_keep_pinned"],
 
 @pytest.mark.parametrize("precision", ["fp32"])
 def test_host_keep_prepared_beside_the_call_is_bit_identical(precision, tmp_path):
-    """#115: the host keep's pinned buffer is reserved at once and touched and registered chunk by chunk beside the
+    """The host keep's pinned buffer is reserved at once and touched and registered chunk by chunk beside the
     call (TM_HK_CHUNK_MB, here 1 MiB so a 16k-atom graph takes that path); each copy waits for its slice. 384-row tiles
     put slices across chunk boundaries (512 rows filled the chunks exactly; across a boundary the copy is split per
     registration, or it fails with an invalid argument). Same bits

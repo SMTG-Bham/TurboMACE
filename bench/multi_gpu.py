@@ -1,4 +1,4 @@
-"""Throughput of turbomace.MultiGPU against one GPU (#37): a batch of SrTiO3 cells of mixed sizes.
+"""Throughput of turbomace.MultiGPU against one GPU: a batch of SrTiO3 cells of mixed sizes.
 
 python bench/multi_gpu.py model.tmace [--precision fp32] [--count 24] [--relax-steps 20]
 """
@@ -45,7 +45,7 @@ def main():
 
     one = load(args.model, device="cuda:0", precision=args.precision)
     multi = MultiGPU.load(args.model, precision=args.precision)
-    for m in [one] + multi.models:  # MACE-OMAT-0's spline tables exceed the default budget (#21)
+    for m in [one] + multi.models:  # MACE-OMAT-0's spline tables exceed the default budget
         m.engine.set_options(True, m.spline_tol, 4 << 30)
     print(f"devices: {[str(m.device) for m in multi.models]}", flush=True)
     t1 = timed(lambda: one.compute(atoms))

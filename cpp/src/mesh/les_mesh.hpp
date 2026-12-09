@@ -1,5 +1,5 @@
 #pragma once
-// Opt-in particle-mesh path of the MACELES k-space sum (lr_les, #544), host part. Built into the turbomace_mesh library
+// Opt-in particle-mesh path of the MACELES k-space sum (lr_les), host part. Built into the turbomace_mesh library
 // (CMakeLists.txt) with the shared FFT; the CPU engine (cpu/polar.cpp, LesOp) runs whole systems on it, the CUDA engine
 // (cuda/cuda_les_mesh.cu) uses the option parsing, mesh sizes and spline moduli.
 //

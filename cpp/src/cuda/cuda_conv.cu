@@ -8,7 +8,7 @@ namespace TM_NS {
 namespace {
 
 // ============================================================================ kernels
-// Fused conv sender pass (#23 residual): flag[0] stays nonzero when every edge e = s->n has exactly one edge
+// Fused conv sender pass: flag[0] stays nonzero when every edge e = s->n has exactly one edge
 // n->s with the exactly negated vector in row s (a full, symmetric neighbour list)
 __global__ void k_sym_check(int64_t E, const int64_t* __restrict__ row_ptr, const int32_t* __restrict__ snd,
                             const int32_t* __restrict__ rcv, const double* __restrict__ vec, int* flag) {
@@ -79,7 +79,7 @@ struct ConvDev {
   const int32_t *sk_ptr, *sm1, *sg_ptr, *sord_t, *sord_M;  // sender pass: groups (path, m1) -> (t, M)
 };
 
-// TM_HALO_OVERLAP (#120): sender ids 0 .. n-1, so a range of senders runs from the whole transpose
+// TM_HALO_OVERLAP: sender ids 0.. n-1, so a range of senders runs from the whole transpose
 static __global__ void k_hx_iota(int64_t n, int32_t* p) {
   const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (i < n) p[i] = int32_t(i);
@@ -138,7 +138,7 @@ __device__ __forceinline__ void conv_stage_T(const ConvDev& c, const fp* __restr
 
 // Weights come from the spline table, or (Wm != nullptr) from a materialised
 // [E, wstride] edge value: feature-dependent radial weights of the Att block (gradient gWm), or the exact
-// radial MLP (#23; dWm = dW/dr, so the receiver pass adds dE/dr directly).
+// radial MLP (dWm = dW/dr, so the receiver pass adds dE/dr directly).
 
 
 // Forward convolution. A block is (node n, 32-channel slab); lane = channel, warp = owner of a subset of
@@ -230,7 +230,7 @@ __global__ void k_conv_bwd_recv(int64_t N, int64_t NH, ConvDev c, DSpline sp, WS
     if (!active) continue;  // uniform across the block
     for (int k = 0; k < nv; ++k) col[k * B] = 0;
     fp grp = 0;
-    // one pass when the block covers every channel (B >= C); narrower blocks (gen_rthreads, #486) loop
+    // one pass when the block covers every channel (B >= C); narrower blocks (gen_rthreads) loop
     for (int uc = u; uc < C; uc += B) {
       const fp* Ye = Y + e * nY;
       for (int k = 0; k < c.n_ins; ++k) {
@@ -402,25 +402,25 @@ struct CConv : COp {
   DBuf<fp> pcg;
   cuda_detail::DriverModule jit_mod;  // NVRTC-specialised receiver backward (paths and CG baked in)
   CUfunction jit_recv = nullptr, jit_fwd = nullptr, jit_send = nullptr;
-  CUfunction jit_recv_fused = nullptr;  // receiver pass that also forms dE/dH through reverse edges (#23 residual)
+  CUfunction jit_recv_fused = nullptr;  // receiver pass that also forms dE/dH through reverse edges
   DBuf<int> symf;                       // device flag: the graph of epoch sym_epoch is symmetric
   int64_t sym_epoch = -1;
   DBuf<fp> ghp;                         // per-chunk dE/dH partials of the fused pass (J > 1)
   int pair_sym = -1;                    // spline tables do not depend on the edge direction
   bool jit_tried = false;
-  // the same kernels for materialised weights (WSrc: Att block, exact radial MLP; #23), built when first needed
+  // the same kernels for materialised weights (WSrc: Att block, exact radial MLP), built when first needed
   cuda_detail::DriverModule jit_mod_wm;
   CUfunction jit_recv_wm = nullptr, jit_fwd_wm = nullptr, jit_send_wm = nullptr;
   bool jit_wm_tried = false;
-  bool fwd_bounds_off[2] = {false, false};  // [wm]: the forward kernels spilled under their launch bounds (#359)
+  bool fwd_bounds_off[2] = {false, false};  // [wm]: the forward kernels spilled under their launch bounds
   bool recv_wide[2] = {false, false};       // [wm]: one channel per thread did not fit a block, two instead (recv_cpt)
-  bool recv_wider[2] = {false, false};      // [wm]: two channels per thread did not fit either, four instead (#486)
+  bool recv_wider[2] = {false, false};      // [wm]: two channels per thread did not fit either, four instead
   // receiver passes that also write each edge's dE/dH row for the summing sender pass (TM_CONV_GHBUF)
   CUfunction jit_recv_gh = nullptr, jit_recv_gh_wm = nullptr;
   DBuf<int32_t> comp_ptr, grp_k, grp_t0, grp_t1, ic_d, ic_m, oc_d, oc_m;
   DBuf<int64_t> ic_off, oc_off;
   int threads = 32;
-  int gen_rthreads = 32;  // generic receiver (k_conv_bwd_recv) block: threads, halved until a block fits an SM (#486)
+  int gen_rthreads = 32;  // generic receiver (k_conv_bwd_recv) block: threads, halved until a block fits an SM
   int n_groups_fwd = 0;
   explicit CConv(const Params& p) : host(p) {
     std::vector<int64_t> vin, vout, vw, vob, vib;
@@ -497,7 +497,7 @@ struct CConv : COp {
   // ---- NVRTC specialisation of the receiver backward: every path, CG entry and component index becomes a
   // compile-time constant, so h / gout / Y live in registers and gY[m2] accumulate in registers.
   // an edge's harmonics y0..y{NY-1} from Ye: 16-byte vector loads when the row allows (rows start at
-  // multiples of NY elements of a 256-byte aligned buffer), else one load per component (#34)
+  // multiples of NY elements of a 256-byte aligned buffer), else one load per component
   static void gen_y_loads(std::ostringstream& o, int NY, const char* ind) {
     const bool f32 = std::is_same_v<fp, float>;
     const int vw = f32 ? 4 : 2;
@@ -523,12 +523,12 @@ struct CConv : COp {
     return host.C % 96 == 0 ? 3 : 1;
   }
   int fwd_cpt() const {  // 2 measured no faster for the forward pass on 64k-channel models (more accumulators), so 1
-    // there; 3 for 96k channels (MACE-OFF23 small: 1.5% faster per call)
+    // there; 3 for 96k channels (slightly faster per call)
     static const int env = int(env_int("TM_FWD_CPT", 0));
     if (env > 0) return pick_cpt(env);
     return host.C % 64 != 0 && host.C % 96 == 0 ? 3 : 1;
   }
-  // forward kernels' __launch_bounds__(128, blocks per SM) (#359): 4 in fp32, 2 in fp64 (OMAT-0 medium layer 2 had
+  // forward kernels' __launch_bounds__(128, blocks per SM): 4 in fp32, 2 in fp64 (OMAT-0 medium layer 2 had
   // 108 / 174 registers, which already give that occupancy), TM_CONV_FWD_BOUNDS=n sets it, 0 = no bounds. A layer
   // whose forward kernel then spills is compiled again without them (fwd_bounds_off).
   static int fwd_min_blocks() {
@@ -540,26 +540,23 @@ struct CConv : COp {
     return pick_cpt(env > 0 ? env : 2);
   }
   // receiver-pass channels per thread: a thread handles u, u + C/CPT, ... (E22), sharing the per-edge work
-  // TM_CONV_FUSE (#23 residual): 1 = fused sender pass (opt-in), 0 or unset = separate sender kernel
+  // TM_CONV_FUSE: 1 = fused sender pass (opt-in), 0 or unset = separate sender kernel
   static int conv_fuse_env() {
     static const int env = [] { const char* v = std::getenv("TM_CONV_FUSE"); return v && *v ? std::atoi(v) : 0; }();
     return env;
   }
-  // auto (TM_CONV_SPLIT unset, W3 follow-up): fp64 receivers take one channel per thread where the default is two
-  // (C a multiple of 64): fewer live registers (OMAT-0 medium layer 2: 255 + spills -> 254, layer 1 214 -> 128) and
-  // faster at every size measured (MPA-0, OMAT-0, OFF23 medium, OMAT-0 exact radial; 135 atoms to 1M); three per thread
-  // (C = 96, OFF23 small) stays, one was 35% slower there. One channel per thread is C threads (rounded up to a power
-  // of two) per block: where the compiled receiver then needs more registers than a block has (MACE-POLAR-1, 257-512
-  // channels: 512 threads x 134 registers), the program is compiled again with two (recv_wide, wm: its program)
+  // auto (TM_CONV_SPLIT unset): fp64 receivers take one channel per thread where the default is two (C a multiple
+  // of 64): fewer live registers and faster at every size measured; three per thread (C = 96) stays, since one is
+  // slower there. One channel per thread is C threads (rounded up to a power of two) per block: where the compiled
+  // receiver then needs more registers than a block has (MACE-POLAR-1, 257-512 channels: 512 threads x 134
+  // registers), the program is compiled again with two (recv_wide, wm: its program)
   static int recv_cpt_env() {
     static const int env = int(env_int("TM_RECV_CPT", 0));
     return env;
   }
   // the auto rule chose one channel per thread where two were possible (the case recv_wide undoes). Only for convs
-  // whose input has l >= 1 components (TM_RECV_NARROW_L0=1: every conv, the rule before): the register pressure one
-  // channel per thread relieves comes from them, and a conv on scalar features alone runs faster with two (MP-0a/b
-  // small, 128x0e, fp64 102k atoms: 205.7 -> 190.2 and 223.3 -> 207.2 ms per call; MP-0 medium's l = 1 layer keeps
-  // one, 432.9 -> 387.4 ms; bench/baselines/cuda-split-l0-2026-11-25)
+  // whose input has l >= 1 components (TM_RECV_NARROW_L0=1: every conv): the register pressure one channel per
+  // thread relieves comes from them, and a conv on scalar features alone runs faster with two
   bool recv_narrowed(bool wm) const {
     static const bool l0_too = env_flag("TM_RECV_NARROW_L0");
     return recv_cpt_env() <= 0 && !recv_wide[wm ? 1 : 0] && pick_cpt(2) == 2 && split_env() == 2 &&
@@ -571,7 +568,7 @@ struct CConv : COp {
     return false;
   }
   // Four channels per thread only as the second fallback (recv_wider): where two per thread still needs more registers
-  // than a block has (MACE-OMOL-0 extra large, 1024 channels in fp64: 512 threads x 164-226 registers, #486). It needs C
+  // than a block has (MACE-OMOL-0 extra large, 1024 channels in fp64: 512 threads x 164-226 registers). It needs C
   // a multiple of 128, so each thread's channels u + k C/4 start whole warps.
   int recv_cpt(bool wm) const {
     if (recv_cpt_env() > 0) return pick_cpt(recv_cpt_env());
@@ -584,10 +581,10 @@ struct CConv : COp {
     if (k == 3) return int((host.C / 3 + 31) / 32 * 32);
     return std::max(32, threads / k);
   }  // receiver-pass edges per barrier (JIT kernel)
-  // wm: the variant for materialised weights (WSrc: the Att block's edge_mlp output, or the exact radial MLP,
-  // #23) reads Wm[e * ws + col] instead of evaluating the spline; prelude: emit the shared definitions
+  // wm: the variant for materialised weights (WSrc: the Att block's edge_mlp output, or the exact radial MLP)
+  // reads Wm[e * ws + col] instead of evaluating the spline; prelude: emit the shared definitions
   // paths: the instructions this kernel handles (empty: all of them); gname: kernel-name suffix of a path group
-  // (TM_CONV_SPLIT, W3: one kernel per group of paths, so each kernel holds only its paths' dE/dout and weights)
+  // (TM_CONV_SPLIT: one kernel per group of paths, so each kernel holds only its paths' dE/dout and weights)
   std::vector<int> all_paths() const {
     std::vector<int> v(host.ins.size());
     for (size_t i = 0; i < v.size(); ++i) v[i] = int(i);
@@ -633,7 +630,7 @@ using turbomace::cuda_detail::csr_row;
     if (gh) o << ", fp* __restrict__ GE, long long gn0, int ghz";  // per-edge dE/dH rows [E][nci * C] (TM_CONV_GHBUF)
     o << R"SRC() {
   // Warp partials of RB edges go to one half of a ring; one barrier then sums and writes all of them, while
-  // the next RB edges fill the other half (#34: one barrier per RB edges instead of per edge).
+  // the next RB edges fill the other half (one barrier per RB edges instead of per edge).
   extern __shared__ char smraw[];
   long long* eids = reinterpret_cast<long long*>(smraw);  // [2][RB] edge of each slot
   fp* part = reinterpret_cast<fp*>(smraw + sizeof(long long) * 2 * RB);  // [2][RB][(NY+1) * nw]
@@ -657,7 +654,7 @@ using turbomace::cuda_detail::csr_row;
     cnt = 0;
   };
 )SRC";
-    {  // dE/dout of the block's receiver, loaded once for all its edges (#34)
+    {  // dE/dout of the block's receiver, loaded once for all its edges
       std::set<std::pair<int, int>> gos;
       for (int ii : sel) {
         const auto& I = host.ins[size_t(ii)];
@@ -671,7 +668,7 @@ using turbomace::cuda_detail::csr_row;
       }
     }
     const int nci = int(host.ir_in.dim / host.C);
-    if (fused)  // dE/dH of this node through the reverse edges (#23 residual): fz is uniform (graph symmetric)
+    if (fused)  // dE/dH of this node through the reverse edges: fz is uniform (graph symmetric)
       o << "  const bool fz = *symf != 0;\n  fp hacc[CPT][" << nci << "];\n#pragma unroll\n  for (int cc = 0; cc < CPT; ++cc)\n"
            "#pragma unroll\n    for (int k = 0; k < " << nci << "; ++k) hacc[cc][k] = 0;\n";
     o << R"SRC(  for (long long e = row_ptr[n] + chunk; e < row_ptr[n + 1]; e += J) {
@@ -871,7 +868,7 @@ using turbomace::cuda_detail::csr_row;
     o << "#define NCO " << nco << "\n#define FCPT " << cpt << "\n";
     o << R"SRC(
 )SRC";
-    // launch bounds (#359): the same occupancy as before, but ptxas may then use the registers that occupancy leaves
+    // launch bounds: the same occupancy as before, but ptxas may then use the registers that occupancy leaves
     // free (it kept them unused and interleaved the edge's loads with the arithmetic)
     const int lb = fwd_bounds_off[wm ? 1 : 0] ? 0 : fwd_min_blocks();
     o << "extern \"C\" __global__ void ";
@@ -887,7 +884,7 @@ using turbomace::cuda_detail::csr_row;
   const int lane = threadIdx.x & 31;
   const int jj = (int)(wid % J);
   const int slabs = (C + 32 * FCPT - 1) / (32 * FCPT);
-  const long long n = n_beg + (wid / J) / slabs;  // (rows n_beg .. N: TM_HALO_OVERLAP runs a range, #120)
+  const long long n = n_beg + (wid / J) / slabs;  // (rows n_beg .. N: TM_HALO_OVERLAP runs a range)
   if (J == 1 && n >= N) return;
   const int u = (int)((wid / J) % slabs) * 32 * FCPT + lane;
   if (J == 1 && u >= C) return;
@@ -898,7 +895,7 @@ using turbomace::cuda_detail::csr_row;
 #pragma unroll
     for (int k = 0; k < NCO; ++k) acc[cc][k] = 0;
   const long long e_end = valid ? row_ptr[n + 1] : 0;
-  // the next edge's sender and spline location are loaded while this edge computes (#359)
+  // the next edge's sender and spline location are loaded while this edge computes
   const long long e_beg = valid ? row_ptr[n] + jj : 0;
   long long s_nx = 0;
   int q_nx = 0;
@@ -923,7 +920,7 @@ using turbomace::cuda_detail::csr_row;
            "      t = v_c.x;\n      ih = v_c.y;\n    } else if (!sp.locate(species[s], species_r[n], r[e], row, t, ih)) continue;\n";
     o << "    const fp* Ye = Y + e * NY;\n";
     for (int k = 0; k < NY; ++k) o << "    const fp y" << k << " = Ye[" << k << "];\n";
-    // every load of the edge first: the weights of each path, then each (input block, component) once (#359)
+    // every load of the edge first: the weights of each path, then each (input block, component) once
     std::set<std::pair<int, int>> hs;
     for (int ii : sel) {
       const auto& I = host.ins[size_t(ii)];
@@ -1006,7 +1003,7 @@ using turbomace::cuda_detail::csr_row;
     const int* __restrict__ species,
     const double* __restrict__ r, const fp* __restrict__ Y, const fp* __restrict__ GO, fp* __restrict__ GH,
     const int* __restrict__ skip, const int* __restrict__ lq, const fp2* __restrict__ lt, long long sbase) {
-  if (skip && *skip) return;  // the fused receiver pass formed dE/dH (#23 residual)
+  if (skip && *skip) return;  // the fused receiver pass formed dE/dH
   const long long wid = ((long long)blockIdx.x * blockDim.x + threadIdx.x) >> 5;
   const int lane = threadIdx.x & 31;
   const int slabs = (C + 32 * SCPT - 1) / (32 * SCPT);
@@ -1059,16 +1056,15 @@ using turbomace::cuda_detail::csr_row;
     o << "}\n";
     return o.str();
   }
-  // ---- TM_CONV_SPLIT (W3): a pass as one NVRTC kernel per group of paths instead of one kernel for all paths, so
+  // ---- TM_CONV_SPLIT: a pass as one NVRTC kernel per group of paths instead of one kernel for all paths, so
   // each kernel holds only its paths' dE/dout, weights and accumulators in registers; the per-edge work (spline
   // location, harmonics, the receiver's reduction and gY/gr update) is repeated per group. 0 off (and the
-  // receiver's previous channels per thread, see recv_cpt); 1 on for the passes in TM_CONV_SPLIT_PASSES (default
-  // "frs": forward, receiver, sender); auto (default): the sender pass of fp64 layers whose one-kernel version needs
-  // TM_CONV_SPLIT_REGS registers or more (default 0: all), from TM_CONV_SPLIT_MIN receiver rows in the call or tile
-  // (default 4096; at 135-1080 atoms the split sender was 1-46% slower). Sender split from 10k atoms: OMAT-0 / MPA-0
-  // / OFF23 medium layer 2 (174 registers) 143 -> 130 ms at 100k atoms, OFF23 small (70) 25.8 -> 22.2 ms. Split
-  // receivers lost to one channel per thread (C = 128) and to the three-channel kernel (OFF23 small, +24%); fp32
-  // and the forward pass were slower split in every case measured (see docs/performance.md).
+  // receiver's channels per thread without the auto rule, see recv_cpt); 1 on for the passes in
+  // TM_CONV_SPLIT_PASSES (default "frs": forward, receiver, sender); auto (default): the sender pass of fp64 layers
+  // whose one-kernel version needs TM_CONV_SPLIT_REGS registers or more (default 0: all), from TM_CONV_SPLIT_MIN
+  // receiver rows in the call or tile (default 4096: on small graphs the split sender is slower; from about 10k atoms
+  // it is faster). Split receivers lose to one channel per thread (C = 128) and to the three-channel kernel; fp32
+  // and the forward pass are slower split in every case measured (see docs/performance.md).
   static int split_env() {
     static const int env = [] {
       const char* v = std::getenv("TM_CONV_SPLIT");
@@ -1296,7 +1292,7 @@ using turbomace::cuda_detail::csr_row;
     return sizeof(fp) * (4 * (2 * size_t(c.nT) + size_t(c.n_ins) * 32) + 4 * size_t(c.nci) * 32);
   }
   // the receiver pass writes every column of every edge of a materialised edge value that only this conv
-  // reads (Att block), so its gradient needs no zeroing (#23 att)
+  // reads (Att block), so its gradient needs no zeroing (att)
   bool gw_full = false;
   // Per-edge spline location (TM_CONV_LOC, W3): before the forward pass, and once before the receiver and sender
   // passes, k_conv_loc writes every edge's row index and (t, 1/h) of the view into the engine's edge buffer
@@ -1346,7 +1342,7 @@ using turbomace::cuda_detail::csr_row;
     if (std::max(sh_f, sh_b) > E.max_shared)
       throw std::runtime_error("conv: per-node accumulator exceeds shared memory");
     CK(cudaFuncSetAttribute(k_conv_fwd, cudaFuncAttributeMaxDynamicSharedMemorySize, int(sh_f)));
-    const bool wm = !spline_w(E);  // materialised weights: edge_mlp output or the exact radial MLP (#23)
+    const bool wm = !spline_w(E);  // materialised weights: edge_mlp output or the exact radial MLP
     if (wm && !jit_wm_tried && jit_materialised()) {
       jit_wm_tried = true;
       build_jit_recv(E, true);
@@ -1358,7 +1354,7 @@ using turbomace::cuda_detail::csr_row;
       E.gh_cols = std::max<int64_t>(E.gh_cols, c.in_dim);
     {
       // the generic receiver gives each channel a thread (threads = C rounded up to a power of two); where such a
-      // block cannot run on an SM (registers or shared memory: 1024 channels, #486) it is halved, and each thread
+      // block cannot run on an SM (registers or shared memory: 1024 channels) it is halved, and each thread
       // then loops over channels u, u + B, ... (one pass, the same arithmetic, whenever the block covers C)
       auto sh_of = [&](int t) { return sizeof(fp) * size_t(E.values[0].cols + 1) * (t + 2 * (t / 32)); };
       auto fits = [&](int t) {
@@ -1424,10 +1420,10 @@ using turbomace::cuda_detail::csr_row;
       w.wstride = v.cols;
       w.ovw = v.grad_overwrite ? 1 : 0;
     } else if (auto* R = static_cast<CudaRadial*>(v.provider); R->exact && R->lazy) {
-      const auto [lo, hi] = w_cols();  // this view's weights of the conv's columns (TM_REX_VIEW, #113)
+      const auto [lo, hi] = w_cols();  // this view's weights of the conv's columns (TM_REX_VIEW)
       w = rex_view(E, *R, lo, hi);
     } else if (R->exact) {
-      w.Wm = R->Wm.p;  // exact radial MLP (#23): materialised weights and dW/dr
+      w.Wm = R->Wm.p;  // exact radial MLP: materialised weights and dW/dr
       w.dWm = R->dWm.p;
       w.wstride = R->host.n_out;
     }
@@ -1439,7 +1435,7 @@ using turbomace::cuda_detail::csr_row;
     const void* p = E.val(in[2]).provider;
     return p && !static_cast<const CudaRadial*>(p)->exact;
   }
-  // NVRTC kernels for materialised weights (#23 O1); TM_JIT_WM=0 keeps the generic kernels for them (A/B)
+  // NVRTC kernels for materialised weights (O1); TM_JIT_WM=0 keeps the generic kernels for them (A/B)
   static bool jit_materialised() {
     static const bool on = env_on("TM_JIT_WM");
     return on;
@@ -1452,7 +1448,7 @@ using turbomace::cuda_detail::csr_row;
     const CUfunction kgh = spline_w(E) ? jit_recv_gh : jit_recv_gh_wm;
     return E.gh_active && kgh && Hv.needs_grad && !fz && k_recv(E) && !split_on(E, 'r', rows);
   }
-  // TM_ATT_ALIAS (#498): dE/dR may share R's buffer (one [E, K] buffer less, ~10 KB per edge in fp64) when this conv
+  // TM_ATT_ALIAS: dE/dR may share R's buffer (one [E, K] buffer less, ~10 KB per edge in fp64) when this conv
   // is R's only reader and writes every element of dE/dR (gw_full), and nothing reads R after its receiver pass:
   // materialised weights with no sender pass (H needs no gradient) or on the per-edge dE/dH path, whose sender
   // sums never read R, for the whole untiled graph.
@@ -1501,8 +1497,7 @@ using turbomace::cuda_detail::csr_row;
   // untiled calls and checkpoint replays use the same J; J > 1 sums each node's edges as J partial sums.
   int fwd_split(const CudaEngineImpl& E) const {
     static const int force = int(env_int("TM_FWD_J", 0));
-    // default warps per SM: fp32 40, fp64 32 (A100, OMAT-0 medium: J = 4 at 64-135 atoms, J = 2 for 8 x 60 atoms in
-    // fp32; 512 Si atoms in fp64 lost 1.3% with J = 2)
+    // default warps per SM: fp32 40, fp64 32
     static const int per_sm = [] {
       const char* v = std::getenv("TM_FWD_JW");
       return v ? std::max(1, std::atoi(v)) : (sizeof(fp) == 4 ? 40 : 32);
@@ -1515,7 +1510,7 @@ using turbomace::cuda_detail::csr_row;
   }
   bool halo_delegate() const override { return true; }
   void forward(CudaEngineImpl& E) override {
-    // TM_HALO_OVERLAP (#120): the engine left this layer's exchange of H to this op (hx_now)
+    // TM_HALO_OVERLAP: the engine left this layer's exchange of H to this op (hx_now)
     const bool hx = E.hx_now;
     E.hx_now = false;
     if (E.gv.N == 0) {
@@ -1569,16 +1564,14 @@ using turbomace::cuda_detail::csr_row;
         E.gv.N, hi.NH, c, spl(E), wsrc(E), E.gv.row_ptr.p, hi.snd, hi.sp, E.gv.species.p,
         E.gv.r.p, Yv.data.p, int(Yv.cols), hi.H, E.val(out).data.p);
   }
-  // Fused sender pass (opt-in with TM_CONV_FUSE=1, #23 residual): spline weights that do not depend on the edge
+  // Fused sender pass (opt-in with TM_CONV_FUSE=1): spline weights that do not depend on the edge
   // direction, the whole graph (untiled, no tile view), dE/dH wanted. Whether the graph is symmetric is decided
   // on the device (symf); without it the receiver kernel skips the extra work and the sender kernel runs.
   bool fused_ok(CudaEngineImpl& E, const DValue& Hv) {
-    // opt-in (TM_CONV_FUSE=1): with two channels per receiver thread (C = 128) the extra registers made the
-    // receiver pass slower than the two passes it replaces (OMAT-0 medium 1080 atoms 4.14 -> 4.52 ms); with
-    // three (MACE-OFF23 small) it was not faster than opt-base in alternating rounds (fp32 8.63 vs 8.28 ms,
-    // fp64 8.27 vs 7.17 ms at 12288 / 5184 atoms of water).
+    // opt-in (TM_CONV_FUSE=1): with two channels per receiver thread (C = 128) the extra registers make the
+    // receiver pass slower than the two passes it replaces, and with three (C = 96) it is not faster.
     if (conv_fuse_env() != 1) return false;
-    if (E.alch) return false;  // alchemical edge weights (#546) scale Y per edge: an edge and its reverse can differ
+    if (E.alch) return false;  // alchemical edge weights scale Y per edge: an edge and its reverse can differ
     if (!jit_recv_fused || !Hv.needs_grad || !spline_w(E)) return false;
     if (E.gv.n0 != 0 || E.gv.N != E.g.N || E.gv.NH != E.g.N || E.geo_tiled || !E.g.receiver.p || !E.g.vec.p) return false;
     if (pair_sym < 0) {
@@ -1591,7 +1584,7 @@ using turbomace::cuda_detail::csr_row;
     return pair_sym == 1;
   }
   void backward(CudaEngineImpl& E) override {
-    const bool hx = E.hx_now;  // TM_HALO_OVERLAP: this op may return the ghost rows' dE/dH itself (#120)
+    const bool hx = E.hx_now;  // TM_HALO_OVERLAP: this op may return the ghost rows' dE/dH itself
     E.hx_now = false;
     if (E.gv.N == 0) return;
     DValue& Hv = E.val(in[0]);
@@ -1625,7 +1618,7 @@ using turbomace::cuda_detail::csr_row;
       const int64_t* sptr;
       const int32_t* se;
       int64_t e0;
-      int64_t sb = 0;  // added to the ids in se (lazy tile lists: tile-local ids, #112)
+      int64_t sb = 0;  // added to the ids in se (lazy tile lists: tile-local ids)
     };
     std::vector<GhBlock> ghb;
     bool gh = gh_path(E, Hv, fz, E.gv.N);
@@ -1659,7 +1652,7 @@ using turbomace::cuda_detail::csr_row;
         if (ne < 0 || E.gh_edge.n < size_t(ne) * size_t(c.in_dim)) gh = false;  // (sized for other blocks: as before)
       }
     }
-    // dE/dR in R's own buffer (TM_ATT_ALIAS, #498): compute() aliased them because alias_ok predicted this path; the
+    // dE/dR in R's own buffer (TM_ATT_ALIAS): compute() aliased them because alias_ok predicted this path; the
     // sender kernels would read weights the receiver pass has overwritten
     if (const DValue& Wv = E.val(in[2]); Wv.grad.p && Wv.grad.p == Wv.data.p && Hv.needs_grad && !gh)
       throw std::logic_error("conv: dE/dR shares R's buffer (TM_ATT_ALIAS) but this call's receiver pass cannot take "
@@ -1722,7 +1715,7 @@ using turbomace::cuda_detail::csr_row;
       if (gh) {
         void* args_gh[] = {&Nn, &NHn, &Ci, &Ji, &sp, &ws, &a_row, &a_snd, &a_sp, &a_spr, &a_r, &a_Y, &a_H, &a_GO, &a_gY,
                            &a_gr, &a_lq, &a_lt, &a_GE, &a_gn0, &a_ghz};
-        // TM_HALO_OVERLAP (#120): the boundary receivers' rows, then the ghost senders' sums (every edge of a ghost
+        // TM_HALO_OVERLAP: the boundary receivers' rows, then the ghost senders' sums (every edge of a ghost
         // sender has a boundary receiver); their reverse exchange runs while the interior receivers' rows and the
         // owned senders' sums compute. Each sender's sum keeps its order, so the bits are those of one block.
         const bool hxb = hx && ghb.size() == 1 && ghb[0].n0 == 0 && ghb[0].n1 == E.gv.N && E.gv.n0 == 0 &&
@@ -1799,7 +1792,7 @@ using turbomace::cuda_detail::csr_row;
       const void* a_GO = E.val(out).grad.p; void* a_GH = Hv.grad.p;
       const void* a_skip = fz ? symf.p : nullptr;  // the fused receiver pass did this (if the graph is symmetric)
       const void* a_lq = loc.first; const void* a_lt = loc.second;
-      long long sb = E.gv.send_base;  // (#112: tile-local ids of lazy lists)
+      long long sb = E.gv.send_base;  // (tile-local ids of lazy lists)
       void* args[] = {&Nn, &NHn, &n0, &NS, &a_sn, &Ci, &sp, &ws, &a_sptr, &a_se, &a_rcv, &a_vrow, &a_sp, &a_r, &a_Y, &a_GO,
                       &a_GH, &a_skip, &a_lq, &a_lt, &sb};
       const int slabs = int((c.C + 32 * send_cpt() - 1) / (32 * send_cpt()));
@@ -1811,7 +1804,7 @@ using turbomace::cuda_detail::csr_row;
                            CUDA_SUCCESS)
             throw cuda_detail::RuntimeError("NVRTC sender kernel launch failed");
       };
-      if (!E.chunks.empty() && E.gv.n0 == 0 && E.gv.N == E.g.N) {  // untiled, in receiver blocks (#36)
+      if (!E.chunks.empty() && E.gv.n0 == 0 && E.gv.N == E.g.N) {  // untiled, in receiver blocks
         for (const auto& ch : E.chunks) {
           NS = ch.nsnd;
           a_sn = E.c_snodes.p + ch.snode_off;

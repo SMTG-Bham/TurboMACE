@@ -349,7 +349,7 @@ class MaskedMTK(_MTKBase):
         if cons is not None and cons.has_cell and not bool(cons.axes_invariant(e, self.mask).all()):
             raise ValueError(f"MaskedMTK(mask={self.mask}) with FixSymmetry: an operation of the space group maps a "
                              "fluctuating cell axis onto a fixed one, so the symmetrised cell move would not be the "
-                             "barostat's own; choose a mask the group leaves invariant (#514)")
+                             "barostat's own; choose a mask the group leaves invariant")
 
     def _force(self, st, p0):
         e = self._axes(st)

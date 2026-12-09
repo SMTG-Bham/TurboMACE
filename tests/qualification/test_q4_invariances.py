@@ -94,7 +94,7 @@ def test_wrapped_coordinates_with_images_match_unwrapped(exact, bulk_atoms, qual
     qual.check("4 wrapped offset", "wrapped after 1e5 A shift", _diff(ref, exact.compute(far)), 1e-9, "eV, eV/A")
 
 
-# Metal (#486): float32 on the GPU with float64 geometry on the host. Relative vectors are formed in float64, so
+# Metal: float32 on the GPU with float64 geometry on the host. Relative vectors are formed in float64, so
 # translations and offsets stay near float64 levels; rotation and permutation change the float32 summation order
 # (about 1e-7 eV, eV/A for this model, measured on an M1 Max), held to 1e-6.
 @pytest.mark.metal

@@ -1,4 +1,4 @@
-"""Second derivatives through ``torch_op.energy`` on CUDA (#516): a float64 ``radial="exact"`` CUDA model serves
+"""Second derivatives through ``torch_op.energy`` on CUDA: a float64 ``radial="exact"`` CUDA model serves
 ``create_graph=True`` from the training path on its own device. The first derivative stays the engine's forces; the
 Hessian-vector products and Hessians are those of the CPU path; other CUDA models still refuse."""
 

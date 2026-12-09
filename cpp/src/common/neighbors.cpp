@@ -45,7 +45,7 @@ void inv3(const double* A, double* B) {
   B[8] = (A[0] * A[4] - A[1] * A[3]) * id;
 }
 
-// The frame the search inverts (#490). It is the cell itself, except for a cell that inv3 rejects as singular (finite
+// The frame the search inverts. It is the cell itself, except for a cell that inv3 rejects as singular (finite
 // |det| below 1e-12) while some direction is not periodic (an ASE slab with a zero c vector, a wire): there every
 // non-periodic row is replaced by a unit vector orthogonal to the periodic rows (a slab: the unit normal of its two
 // periodic rows; a wire: two unit vectors orthogonal to its periodic row and to each other), as the dispersion's
@@ -125,7 +125,7 @@ void for_tasks(int64_t n, bool par, F&& body) {
     if (err[c]) std::rethrow_exception(err[c]);
 }
 
-// The image enumeration (#490): every periodic image within the cutoff is a candidate point, so a thin or skewed
+// The image enumeration: every periodic image within the cutoff is a candidate point, so a thin or skewed
 // cell with a large cutoff can ask for a huge (valid) enumeration. It is admitted only up to `limits.bulk` image
 // points (images x atoms), or `limits.thin` when a direction needs more than one image on each side (nearly every
 // point is then kept in the search box), checked in 64-bit integers before anything is allocated (no product can
@@ -241,7 +241,7 @@ struct Grid {
     return !(b[0] < 0 || b[1] < 0 || b[2] < 0 || b[0] >= nb[0] || b[1] >= nb[1] || b[2] >= nb[2]);
   }
   // bin_of followed by inside, the flat bin index when inside: the same error and the same bins, but a point
-  // outside the box costs no division (most image points of a small cell are outside, #507)
+  // outside the box costs no division (most image points of a small cell are outside)
   bool bin_in(const double* p, int64_t& bin) const {
     for (int k = 0; k < 3; ++k)
       if (!std::isfinite(p[k])) throw std::runtime_error("neighbour list: nonfinite wrapped or image position");
@@ -428,7 +428,7 @@ void neighbor_list_v0(int64_t N, const double* pos, const double* cell, const bo
 // - each search chunk's edges written into the output at their offset in parallel, instead of a serial
 //   concatenation;
 // - serially (small systems, and every system of a batch under 256 atoms) one candidate vector and one search
-//   buffer instead of one per image and per chunk, and no division for a point outside the box (#507).
+//   buffer instead of one per image and per chunk, and no division for a point outside the box.
 // Parallel thresholds only change who computes what, never the order.
 constexpr int64_t kParWrap = 4096;     // atoms
 constexpr int64_t kParPoints = 16384;  // image points
@@ -478,8 +478,8 @@ void neighbor_list_v1(int64_t N, const double* pos, const double* cell, const bo
   make_grid(N, x.data(), cutoff, npts, g);
   const int64_t nbins = g.nbins;
   // In-box points, per task over a fixed split of the (image, atom) range, in that order. Serially the tasks run in
-  // order and append to one vector (a vector per task cost a few allocations per image: 3.8 of the 13.3 us of this
-  // phase in an 8-atom cell with 125 images, #507; most of the rest is the arithmetic of its 1000 points).
+  // order and append to one vector (a vector per task costs a few allocations per image, a large share of this phase
+  // for a small cell with many images).
   struct Cand {
     Hot h;
     int64_t bin;

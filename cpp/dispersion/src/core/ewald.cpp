@@ -23,8 +23,8 @@ using Mat = std::array<double, 9>;
 inline double at(const Mat& a, int i, int j) { return a[static_cast<std::size_t>(i + 3 * j)]; }
 
 // The EEQ Ewald sum takes the images of a periodic cell along all three of its vectors (as multicharge does), so
-// it needs a cell of non-zero volume, also for a slab or a wire (#490: an ASE slab cell [a, b, 0] made the charge
-// equations singular, a reported failure that did not name the cause).
+// it needs a cell of non-zero volume, also for a slab or a wire (a slab cell [a, b, 0] makes the charge equations
+// singular; this check names the cause).
 void check_volume(double volume) {
   if (!(volume > 1e-12))
     fail(ErrorCode::InvalidGeometry,

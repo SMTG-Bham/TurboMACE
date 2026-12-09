@@ -1,4 +1,4 @@
-"""Functional parameters of the D3 zero damping and of DFT-D2 (#550).
+"""Functional parameters of the D3 zero damping and of DFT-D2.
 
 D3 zero damping (Grimme, Antony, Ehrlich and Krieg, J. Chem. Phys. 132, 154104 (2010), Table of fitted values):
 ``s6 = 1``, ``rs8 = 1`` and, per functional, ``rs6`` (the radii scaling ``s_r,6``) and ``s8``.
@@ -25,7 +25,7 @@ D3_ZERO = {
 
 # D3M (Smith, Burns, Patkowski and Sherrill, J. Phys. Chem. Lett. 7, 2197 (2016)): the modified zero damping D3M(0)
 # and the reparametrised rational damping D3M(BJ). The values were read through the public interface of simple-dftd3
-# 1.7.0 (a black-box oracle, #550) and are pinned in tests/fixtures/dispersion/d3m_parameters.json; energies,
+# 1.7.0 (a black-box oracle) and are pinned in tests/fixtures/dispersion/d3m_parameters.json; energies,
 # gradients and virials agree with that implementation (tests/dispersion/test_dispersion_d3m.py).
 # functional -> (s6, rs6, s8, bet) of D3M(0); ``rs8 = 1``, alpha = 14
 D3M_ZERO = {

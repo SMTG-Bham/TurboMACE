@@ -467,7 +467,7 @@ def _cpu_busy_seconds():
 
 
 def _environment_warnings(threads, affinity_cpus, node_cpus, environment, foreign_cores):
-    """Reasons a CPU timing is not controlled: pinning unset, oversubscription, other work on the node (#283)."""
+    """Reasons a CPU timing is not controlled: pinning unset, oversubscription, other work on the node."""
     warnings = []
     if threads > 1:
         if (environment.get("OMP_PROC_BIND") or "false").lower() == "false":
@@ -550,7 +550,7 @@ class _EnvironmentWatch:
 
 
 def profile_table(record, wall_ns, calls):
-    """Per-call means of an engine time record (``Engine.profile()``) over ``calls`` profiled run() calls (#284).
+    """Per-call means of an engine time record (``Engine.profile()``) over ``calls`` profiled run() calls.
 
     ``coverage`` is the recorded stages and ops over the wall time of run() measured here; the rest of a call is
     Python, binding and output allocation outside the engine (``outside_engine_ms``).
@@ -949,7 +949,7 @@ def _report_controlled(rows):
 def compare_reports(baseline, candidate, threshold=0.03, require_controlled=False, strict=False):
     """Fail closed on missing cases, failed accuracy or changed benchmark inputs.
 
-    Noise rule (#283). Reports from bench/cpu_gate.py carry the median of every interleaved round
+    Noise rule. Reports from bench/cpu_gate.py carry the median of every interleaved round
     (`timing.round_medians_seconds`). For such cases a median slowdown above the threshold is a `regression` only when
     every candidate round is slower than every baseline round (for 3 + 3 rounds that is a one-sided permutation test
     at p = 1/20); with overlapping rounds the case is `inconclusive` and must be rerun with more rounds. A case whose

@@ -1,4 +1,4 @@
-"""Thermodynamic free-energy perturbation of isotopes and direct fractionation estimators (#528, items 1 and 2).
+"""Thermodynamic free-energy perturbation of isotopes and direct fractionation estimators (items 1 and 2).
 
 At fixed bead positions a mass change enters the path-integral weight only through the spring energy (linear in
 the mass, for Trotter and Eco springs) and the kinetic prefactor ``(m1/m0)^(d P/2)`` (``d`` free Cartesian

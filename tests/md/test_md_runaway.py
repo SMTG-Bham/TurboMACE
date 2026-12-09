@@ -1,4 +1,4 @@
-"""A structure that blows up in MD finishes as failed instead of stopping the run (#42 validation).
+"""A structure that blows up in MD finishes as failed instead of stopping the run (validation).
 
 Water at 2 fs without constraints with MACE-OFF threw its atoms so far that the neighbour search raised
 ``RuntimeError: neighbour list: periodic wrap count exceeds int32 range`` before any energy was computed, and the
@@ -6,7 +6,7 @@ whole ``MD.run`` stopped. Here a Lennard-Jones argon cell given absurd velocitie
 it must come back with ``failed=True`` while the structure batched with it runs to the end as it does alone, with one
 sync per step and with speculative chunks.
 
-#493: the same for blow-ups whose positions stay finite and in range: an NpT cell that collapses (singular, or so thin
+the same for blow-ups whose positions stay finite and in range: an NpT cell that collapses (singular, or so thin
 that the list cutoff spans more periodic images than the search takes), coincident atoms, and a barostat that raises
 on a structure whose virial went non-finite.
 """
@@ -98,7 +98,7 @@ def test_runaway_mid_run_keeps_the_others_state(monkeypatch, sync):
     from turbomace.md import Bussi
 
     monkeypatch.setenv("TM_MD_SYNC", sync)
-    # the velocity test of #382 would stop this structure at its first step; this test is about the neighbour search
+    # the velocity test would stop this structure at its first step; this test is about the neighbour search
     monkeypatch.setattr("turbomace.md.driver._RUNAWAY_STEP", float("inf"))
     md = MD(LJModel(), ensemble=NVT(Bussi(100.0)), timestep=4.0, log_interval=1, seed=3, noise="hash")
     from ase import units
@@ -122,7 +122,7 @@ def test_runaway_mid_run_keeps_the_others_state(monkeypatch, sync):
     assert np.allclose(res[0].log["temperature"], alone.log["temperature"], rtol=1e-10, atol=0)
 
 
-# ---------------------------------------------------------------- blow-ups with finite positions (#493)
+# ---------------------------------------------------------------- blow-ups with finite positions
 
 class _Collapse(Barostat):
     """Test barostat: after step ``at`` it squashes the cell of structure ``sid`` along c by ``factor`` (its atoms
@@ -181,7 +181,7 @@ def test_collapsed_cell_image_count_fails_alone(monkeypatch, sync):
 
 
 def test_coincident_atoms_fail_alone_beside_an_open_singular_cell():
-    """#490: beside a slab whose c vector is zero (periodic along a and b only), a structure with coincident atoms fails
+    """Beside a slab whose c vector is zero (periodic along a and b only), a structure with coincident atoms fails
     alone (the failure path judges the slab's cell by the search's frame); the slab runs to the end exactly as it does
     alone."""
     md = MD(LJModel(), ensemble=NVT(Langevin(0.02)), timestep=4.0, log_interval=5, seed=3, noise="hash")
@@ -221,7 +221,7 @@ def _cell_refusing_model(kind):
 
 @pytest.mark.parametrize("kind", ["polar", "d4"])
 def test_cell_refused_by_the_model_fails_alone(kind):
-    """#490: the searches take a slab whose c vector is zero, but polar k-space and D4's charge model need a cell of
+    """The searches take a slab whose c vector is zero, but polar k-space and D4's charge model need a cell of
     non-zero volume and raise. In a batch only that slab fails (as when the search refused it); the proper slab
     beside it runs to the end exactly as it does alone."""
     from support.helpers import open_cell_cases
@@ -234,7 +234,7 @@ def test_cell_refused_by_the_model_fails_alone(kind):
     md = MD(tm, ensemble=NVT(Langevin(0.02)), timestep=0.5, log_interval=2, seed=3, noise="hash")
     with pytest.warns(UserWarning, match=r"structure\(s\) \[1\] blew up \(a cell singular along its non-periodic") as rec:
         res = md.run(ats, temperature=300.0, steps=6, structure_ids=[0, 1])
-    # the warning says what to do, and for polar models quotes the engine's message, which says it too (#511)
+    # the warning says what to do, and for polar models quotes the engine's message, which says it too
     msg = " ".join(str(w.message) for w in rec if "blew up" in str(w.message))
     assert "give each non-periodic direction a cell vector with vacuum" in msg, msg
     assert "atoms.center(vacuum=10.0, axis=2)" in msg, msg
@@ -248,9 +248,9 @@ def test_cell_refused_by_the_model_fails_alone(kind):
 
 
 def test_collapsed_cell_point_limit_fails_alone(monkeypatch):
-    """#490: squashed to a 1.05e-6 A plane spacing, the cell spans about 1.7e7 images along c, within the CPU search's
+    """Squashed to a 1.05e-6 A plane spacing, the cell spans about 1.7e7 images along c, within the CPU search's
     per-direction and total image limits, but 32 atoms in 9 x 1.7e7 images are about 5e9 candidate points, beyond its
-    admission limit for a thin cell, 2^28. The search refuses it before allocating (it ran out of memory before) and
+    admission limit for a thin cell, 2^28. The search refuses it before allocating and
     the structure fails alone with that reason."""
     msg = _collapse_run(1e-7, monkeypatch, "1")
     assert "the cell collapsed" in msg and "more than the CPU search admits (268435456 image points)" in msg, msg
@@ -258,7 +258,7 @@ def test_collapsed_cell_point_limit_fails_alone(monkeypatch):
 
 
 def test_collapsed_cell_thin_point_limit_fails_alone(monkeypatch):
-    """#490: squashed to a 1.05e-5 A plane spacing, 32 atoms in 9 x 1.7e6 images are about 4.9e8 candidate points:
+    """Squashed to a 1.05e-5 A plane spacing, 32 atoms in 9 x 1.7e6 images are about 4.9e8 candidate points:
     below the 2^31 - 1 limit of a bulk cell (which would have admitted a search of tens of GB) but above the 2^28 of
     a thin one, so the structure fails alone before anything is allocated."""
     msg = _collapse_run(1e-6, monkeypatch, "1")

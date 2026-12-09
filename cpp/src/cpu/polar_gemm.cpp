@@ -61,8 +61,8 @@ void PolarGemm::run(bool trans, int64_t m, int64_t n, int64_t k, const double* a
           e.data[size_t((j / 16) * k * 16 + p * 16 + j % 16)] = trans ? b[j * ldb + p] : b[p * ldb + j];
       e.cols = n; e.inner = k; e.stride = ldb; e.source = b;
     }
-    // Tasks: a column block and a group of whole 3-row tiles, about two per thread (#505: with the column blocks
-    // alone, 128 columns gave 8 tasks, and at 16 threads the packed path was slower than OpenBLAS's row split).
+    // Tasks: a column block and a group of whole 3-row tiles, about two per thread (column blocks alone give too
+    // few tasks, 8 for 128 columns, and on 16 threads the packed path would be slower than OpenBLAS's row split).
     // Every row sits in the same tile shape as with one group: the same bits. TM_POLAR_ROWS=0: one group.
     static const bool row_groups = env_on("TM_POLAR_ROWS");
     const int64_t tiles = (m + 2) / 3;

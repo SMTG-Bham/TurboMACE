@@ -1,4 +1,4 @@
-"""CPU symmetric contraction kernels (#23): the depth-first walk in channel chunks (default), the whole-row
+"""CPU symmetric contraction kernels: the depth-first walk in channel chunks (default), the whole-row
 per-block kernel (TM_SYMCON_DFS=0) and the opt-in chunked per-block kernel (TM_SYMCON_DFS=0 TM_SYMCON_CHUNK=32)
 agree.
 The switches are read once per process, so each variant runs in its own process."""
@@ -85,7 +85,7 @@ def test_cpu_symcon_task_split_is_bit_identical():
     ],
 )
 def test_cpu_symcon_chunk_table_is_bit_identical(case):
-    """The walk's chunk-major coefficient table (#305, default) holds the same values as the shared [slot][P][C]
+    """The walk's chunk-major coefficient table (default) holds the same values as the shared [slot][P][C]
     table (TM_SYMCON_TABLE=0) in another order and is read in the same arithmetic order: the same bits."""
     ref = _run(CASES[case], {"TM_SYMCON_TABLE": "0"})
     out = _run(CASES[case], {})
@@ -99,7 +99,7 @@ C128 = dict(hidden="128x0e+128x1o", max_ell=3, correlation=[3, 2])
 
 
 def test_cpu_symcon_chunk_width_is_bit_identical():
-    """The walk's chunk width (TM_SYMCON_CHUNK=8/16/32/64, #306) only changes how many channels one task carries:
+    """The walk's chunk width (TM_SYMCON_CHUNK=8/16/32/64) only changes how many channels one task carries:
     every channel's products and sums are lane-wise and in the same order, so all widths give the same bits."""
     ref = _run(C128, {"TM_SYMCON_CHUNK": "32"})
     for w in ("8", "16", "64"):
@@ -118,7 +118,7 @@ def test_cpu_symcon_chunk_width_is_bit_identical():
     ],
 )
 def test_cpu_symcon_register_accumulators_are_bit_identical(case):
-    """The forward walk's register accumulators (#306, default) add each output's pairs in the same walk order as
+    """The forward walk's register accumulators (default) add each output's pairs in the same walk order as
     the accumulator rows in memory (TM_SYMCON_REGACC=0): the same bits, also when forced on (=1)."""
     ref = _run(CASES[case], {"TM_SYMCON_REGACC": "0"})
     for ra in (None, "1"):
@@ -140,7 +140,7 @@ def test_cpu_symcon_register_accumulators_are_bit_identical(case):
     ids=["c96", "corr4_l2", "hidden_l2", "c128_w8", "c128_w64"],
 )
 def test_cpu_symcon_aligned_buffers_are_bit_identical(kw, env):
-    """The walk's scratch rows and chunk-major coefficient table start on 64-byte lines (TM_SYMCON_ALIGN, #505;
+    """The walk's scratch rows and chunk-major coefficient table start on 64-byte lines (TM_SYMCON_ALIGN;
     default 3 = both). Only addresses change, so every setting gives the same bits as the plain addresses (=0)."""
     ref = _run(kw, dict(env, TM_SYMCON_ALIGN="0"))
     for al in (None, "1", "2"):

@@ -1,4 +1,4 @@
-"""Graphs beyond 2^31 edges on CUDA (#112): the counts-only graph sums its degrees in int64 and the lazily built tile
+"""Graphs beyond 2^31 edges on CUDA: the counts-only graph sums its degrees in int64 and the lazily built tile
 sender lists hold tile-local edge ids (GView::send_base), so a fully tiled call or an MD batch can exceed the int32
 edge range; stored graphs and the lists of global edge ids refuse it with a clear error."""
 

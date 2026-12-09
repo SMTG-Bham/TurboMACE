@@ -80,7 +80,7 @@ def test_graphed_lbfgs_step_is_bit_identical():
 
 
 def _lbfgs_shifted(lay, state, x, f, live, p):
-    """The L-BFGS step before #499 (history shifted newest first by torch.cat every step), kept as the reference
+    """The earlier L-BFGS step (history shifted newest first by torch.cat every step), kept as the reference
     for the ring-buffer step."""
     from turbomace.relax.optimizers import CURVATURE_EPS, cap_rows
 
@@ -119,7 +119,7 @@ def _lbfgs_shifted(lay, state, x, f, live, p):
     not torch.cuda.is_available(), reason="needs a CUDA device")])])
 @pytest.mark.parametrize("lean", ["0", "1"])
 def test_lbfgs_ring_matches_shifted_history(monkeypatch, device, lean):
-    """#499: the ring-buffer L-BFGS step (graphed, or in place with TM_LBFGS_LEAN=1) gives the same steps bit for bit
+    """The ring-buffer L-BFGS step (graphed, or in place with TM_LBFGS_LEAN=1) gives the same steps bit for bit
     as the shifted history it replaced, through wrap-around, systems that stop and a merged batch whose systems'
     rings start at different slots."""
     from turbomace.relax.optimizers import LBFGS, Layout
@@ -671,10 +671,9 @@ def test_timed_rule_runs(monkeypatch):
 @pytest.mark.parametrize("optimizer,precision", [("lbfgs", "fp32"), ("fire", "fp64")])
 def test_cuda_relax_counts_only_graph_matches_stored_edges(monkeypatch, precision, optimizer):
     """Relaxation (with the cell, so the virial is on and the cell moves) rebuilds with a counts-only graph under
-    ``TM_MD_REGEN=1`` (#88 follow-up: only the fixed-cell NVT MD run was tested) and follows the stored-edge list
-    (``TM_MD_REGEN=0``) bit for bit at a fixed tile size, rebuilds included; with L-BFGS and FIRE (#122: only
-    L-BFGS was run). With ``TM_REGEN_ONCE=0`` (the edges regenerated in every pass) and with its default (materialised
-    once per call, #105)."""
+    ``TM_MD_REGEN=1`` and follows the stored-edge list
+    (``TM_MD_REGEN=0``) bit for bit at a fixed tile size, rebuilds included; with L-BFGS and FIRE. With ``TM_REGEN_ONCE=0`` (the edges regenerated in every pass) and with its default (materialised
+    once per call)."""
     from support.helpers import make_model, regen_cases, regen_env, sample_structures
     from turbomace import load
     from turbomace.export.mace_export import export_model
@@ -702,8 +701,7 @@ def test_cuda_relax_counts_only_graph_matches_stored_edges(monkeypatch, precisio
 
 
 def test_optimizer_step_out_of_memory_releases_the_engine_and_repeats_the_step(monkeypatch):
-    """The optimiser step runs out of memory beside a large engine's workspace (2.1M atoms: the L-BFGS graph capture,
-    #88 follow-up): the driver gives the workspace back once and takes the same (pure) step again."""
+    """The optimiser step runs out of memory beside a large engine's workspace (2.1M atoms: the L-BFGS graph capture): the driver gives the workspace back once and takes the same (pure) step again."""
     import turbomace.relax.driver as drv
 
     released = []
@@ -730,7 +728,7 @@ def test_optimizer_step_out_of_memory_releases_the_engine_and_repeats_the_step(m
 
 @pytest.mark.parametrize("lean", ["0", "1"])
 def test_out_of_memory_after_the_optimizer_step_repeats_the_whole_step(monkeypatch, lean):
-    """#499: an allocation failure later in the step (here the cell update, after the optimiser has written its
+    """An allocation failure later in the step (here the cell update, after the optimiser has written its
     state; L-BFGS's history ring in place with TM_LBFGS_LEAN=1) restores the batch and the optimiser state, gives the
     workspace back and takes the whole step again: the same relaxation bit for bit."""
     import turbomace.relax.driver as drv

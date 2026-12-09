@@ -1,4 +1,4 @@
-"""Target-temperature ramps in turbomace.md (#127): ``temperature=Ramp(start, end, steps, hold)``.
+"""Target-temperature ramps in turbomace.md: ``temperature=Ramp(start, end, steps, hold)``.
 
 The target of step n is start + (end - start) clamp((n - hold) / steps, 0, 1), a function of the step number alone.
 Checks: the schedule arithmetic and its argument checks; a flat ramp reproduces a constant temperature bit for bit;
@@ -10,7 +10,7 @@ speculative chunks (TM_MD_SYNC) replay ramped steps bit for bit;
 a ramp to 0 K is refused where masses scale with kT (Nose-Hoover chain, MTK) and runs under Langevin; the plateau is
 exactly ``end``; NumPy scalars are accepted and bools refused; a ramp under NVE warns.
 
-Continuation (#519): a run split into two calls (``first_step``) is the unbroken run bit for bit for the stateless
+Continuation: a run split into two calls (``first_step``) is the unbroken run bit for bit for the stateless
 thermostats with counter-based noise (also at a constant temperature) when the masses let the velocities pass through
 ASE's momenta unchanged: on the CPU engine at the default skin (the logged pressure to rounding), with the stand-in at
 skin=0 (it sums forces in the neighbour list's order); to rounding with a skin and argon's mass, and speculative chunks
@@ -339,7 +339,7 @@ def test_domains_checkpoint_stores_and_checks_the_schedule(tmp_path):
     _resumed_ensemble(str(tmp_path), rec(350.0, 30))
     with pytest.raises(ValueError, match="same constant temperature"):
         _resumed_ensemble(str(tmp_path), rec(Ramp(300.0, 600.0), 30))
-    write({"ensemble": ens.to_dict(), "state": [{}]})  # written before #519
+    write({"ensemble": ens.to_dict(), "state": [{}]})  # written by a version that stored no temperature record
     assert _resumed_ensemble(str(tmp_path), rec(Ramp(300.0, 900.0), 30))["ensemble"] == ens.to_dict()
 
 

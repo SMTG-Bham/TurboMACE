@@ -1,4 +1,4 @@
-"""Spline tables of a growing element set: the build that reuses the tables of earlier calls (TM_TABLE_INCR, #295)
+"""Spline tables of a growing element set: the build that reuses the tables of earlier calls (TM_TABLE_INCR)
 against the full rebuild (TM_TABLE_INCR=0). The tables themselves (TM_TABLE_HASH: a hash of the table bytes, the
 pair index and the grids, with the stored-table error) and every result must be bit-identical.
 """
@@ -60,9 +60,8 @@ def test_incremental_tables_bit_identical(variant, precision):
 
 @pytest.mark.parametrize("variant", ["agnesi_zbl", "nonlinear"])
 def test_packed_fill_bit_identical(variant):
-    """#505: the fp64 build writes the packed rows during its fill and a larger element set copies the packed rows it
-    keeps; TM_TABLE_PACK_FILL=0 fills the double table, packs it after and unpacks it before the next build (before
-    #505). The hash covers the rows as the double table holds them, so both must give the same hashes and results."""
+    """The fp64 build writes the packed rows during its fill and a larger element set copies the packed rows it
+    keeps; TM_TABLE_PACK_FILL=0 fills the double table, packs it after and unpacks it before the next build. The hash covers the rows as the double table holds them, so both must give the same hashes and results."""
     ref, ref_hashes, ref_reused = run(variant, "fp64", {"TM_TABLE_PACK_FILL": "0"})
     new, new_hashes, new_reused = run(variant, "fp64", {})
     assert len(new_hashes) == len(STAGES) and new_hashes == ref_hashes

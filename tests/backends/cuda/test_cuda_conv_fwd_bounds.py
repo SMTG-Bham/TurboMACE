@@ -1,4 +1,4 @@
-"""Launch bounds of the NVRTC conv forward kernels (TM_CONV_FWD_BOUNDS, #359).
+"""Launch bounds of the NVRTC conv forward kernels (TM_CONV_FWD_BOUNDS).
 
 The bounds change register allocation and instruction order only, so results must be bit-identical with and without
 them, in both precisions, for spline and materialised weights (attention block, exact radial MLP) and for the split

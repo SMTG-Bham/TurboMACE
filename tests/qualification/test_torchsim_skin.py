@@ -1,4 +1,4 @@
-"""Energy, force and configurational-pressure parity across live torch-sim cell and batch changes (#492).
+"""Energy, force and configurational-pressure parity across live torch-sim cell and batch changes.
 
 Set TM_TORCHSIM_QUAL_STEPS to extend the CUDA runs on qualification hardware.
 """
@@ -105,7 +105,7 @@ def _water(n_molecules, seed, density=0.95):
 @pytest.mark.parametrize("workflow", ["npt", "cell-filter"])
 @pytest.mark.filterwarnings("ignore:Optimize has reached max steps:UserWarning")
 def test_trained_water_autobatched_runs_match_fresh_graphs(workflow):
-    """The same check as above with a trained model on liquid-density water boxes (#492): three boxes of 27, 27
+    """The same check as above with a trained model on liquid-density water boxes: three boxes of 27, 27
     (strained) and 64 molecules, a memory budget that fits one large or two small boxes, so the autobatchers
     regroup them, and every call's energy, forces, stress and pressure against a separately loaded zero-skin
     model. ``TM_TORCHSIM_QUAL_STEPS`` sets the length (default 200)."""

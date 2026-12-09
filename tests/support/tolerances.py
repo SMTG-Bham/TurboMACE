@@ -9,7 +9,7 @@ import numpy as np
 # magnitudes above 1). bench.suite's accuracy gate keeps its own copy: it is part of the report schema.
 FP32_CONTRACT = (2e-5, 2e-4, 2e-5)
 
-# Batch independence (#480). On Linux a structure gets the same bits whatever else is in its batch. On macOS it gets
+# Batch independence. On Linux a structure gets the same bits whatever else is in its batch. On macOS it gets
 # them to rounding only: Accelerate, the BLAS of TurboMACE's macOS builds and of PyTorch's macOS wheels, rounds a row
 # of a matrix product differently with the number of rows in the call (an M1 Max: a 16x16 float64 product differed
 # from the same rows of a larger call in 15 of 30 sub-batches, OpenBLAS in none), and clang on arm64 contracts to

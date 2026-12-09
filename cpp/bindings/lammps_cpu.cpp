@@ -1,4 +1,4 @@
-// CPU engines for the LAMMPS C table (#40); see lammps_cpu.hpp. Compiled twice (lammps_cpu_f32.cpp).
+// CPU engines for the LAMMPS C table; see lammps_cpu.hpp. Compiled twice (lammps_cpu_f32.cpp).
 #include "lammps_cpu.hpp"
 
 #include <algorithm>
@@ -26,7 +26,7 @@ constexpr const char* kPrecision = "fp64";
 
 namespace {
 
-// TM_LAMMPS_PROFILE=1 (#312): the engine's time record from the second call on (the first builds the spline
+// TM_LAMMPS_PROFILE=1: the engine's time record from the second call on (the first builds the spline
 // tables), printed per rank to stderr when the pair style is destroyed (tm_cpu_report). Timers only: results
 // are unchanged.
 bool glue_profile() {
@@ -89,7 +89,7 @@ void TM_SFX(tm_cpu_report)(void* engine, const TmLammpsCpu& s) {
   std::fwrite(line.data(), 1, line.size(), stderr);
 }
 
-// A polar (long-range) model on one rank (#554): the ghosts are folded onto their owners, so the engine runs an
+// A polar (long-range) model on one rank: the ghosts are folded onto their owners, so the engine runs an
 // ordinary structure of the owned atoms (cell, pbc, charge, spin and field as compute(atoms) takes them) and the
 // long-range sums need no halo. Forces on the ghost rows are zero; the virial is the engine's dE/dstrain.
 void TM_SFX(tm_cpu_run_polar)(void* engine, TmLammpsCpu& s, int64_t nlocal, int64_t nghost, int64_t E,
@@ -149,7 +149,7 @@ void profile_call(TmCpuEngine& e, TmLammpsCpu& s, clk::time_point t0, clk::time_
   }
 }
 
-// TM_LAMMPS_FOLD (#513, the default): the images of own rows folded onto their owners (tm_fold_images). On one rank
+// TM_LAMMPS_FOLD (the default): the images of own rows folded onto their owners (tm_fold_images). On one rank
 // the engine runs the periodic structure of the owned atoms with no halo, as the bare engine does: no ghost shell
 // in the first layer and the conv sender passes, no image copies, the fused conv. With other ranks the engine keeps
 // their ghosts as halo rows (MPI peers only). Forces and per-atom virials go to the owners' rows directly, so the
@@ -169,7 +169,7 @@ void run_folded(TmCpuEngine& e, TmLammpsCpu& s, int64_t nlocal, int64_t nghost, 
                  [sp](int kind, int64_t w, const auto* sb, auto* rb) {  // MPI peers only, in the caller's layout
                    using T = std::remove_const_t<std::remove_pointer_t<decltype(sb)>>;
                    if (!sp->exchange) throw std::invalid_argument("ghosts owned by other ranks need an exchange");
-                   const bool timed = sp->timing.on;  // compute turbomace/timing (#669)
+                   const bool timed = sp->timing.on;  // compute turbomace/timing
                    const clk::time_point c0 = timed ? clk::now() : clk::time_point{};
                    sp->exchange(sp->user, kind, w, int(sizeof(T)), sb, rb);
                    if (timed) sp->timing.comm[kind != 0] += std::chrono::duration<double, std::milli>(clk::now() - c0).count();
@@ -213,13 +213,13 @@ void run_folded(TmCpuEngine& e, TmLammpsCpu& s, int64_t nlocal, int64_t nghost, 
       av = s.c_avir.data();
     }
   }
-  struct Unset {  // the per-atom virial output (#429) only for this call
+  struct Unset {  // the per-atom virial output only for this call
     TmCpuEngine& e;
     ~Unset() { e.set_atom_virial_output(nullptr); }
   } unset{e};
   e.set_atom_virial_output(av);
-  if (field) e.set_system_inputs(1, nullptr, nullptr, nullptr, nullptr, field);  // a MACEField model's field (#545)
-  if (s.polar.on) {  // a polar or MACELES model on several ranks (#641): the halo's ghosts take no part in its sums
+  if (field) e.set_system_inputs(1, nullptr, nullptr, nullptr, nullptr, field);  // a MACEField model's field
+  if (s.polar.on) {  // a polar or MACELES model on several ranks: the halo's ghosts take no part in its sums
     e.set_system_inputs(1, s.polar.cell, s.polar.pbc, &s.polar.charge, &s.polar.spin, nullptr);
     e.set_halo_allreduce(s.polar.reduce, s.polar.first);
   }
@@ -290,7 +290,7 @@ void TM_SFX(tm_cpu_run)(void* engine, TmLammpsCpu& s, int64_t nlocal, int64_t ng
                std::max<int64_t>(chunk, 1), [sp](int kind, int64_t w, const auto* sb, auto* rb) {
                  using T = std::remove_const_t<std::remove_pointer_t<decltype(sb)>>;
                  const TmLammpsCpu& st = *sp;
-                 struct Comm {  // compute turbomace/timing (#669): the whole exchange, image copies included
+                 struct Comm {  // compute turbomace/timing: the whole exchange, image copies included
                    TmStageTiming& t;
                    int k;
                    bool timed = t.on;
@@ -301,7 +301,7 @@ void TM_SFX(tm_cpu_run)(void* engine, TmLammpsCpu& s, int64_t nlocal, int64_t ng
                  } comm{sp->timing, kind != 0};
                  const std::vector<int64_t>& from = kind == 0 ? st.send_off : st.recv_off;  // layout packed
                  const std::vector<int64_t>& to = kind == 0 ? st.recv_off : st.send_off;    // layout unpacked
-                 if (turbomace::detail::halo_par()) {  // TM_HALO_PAR=0: one thread. Images of own rows: a copy, in blocks of rows over the threads (#312)
+                 if (turbomace::detail::halo_par()) {  // TM_HALO_PAR=0: one thread. Images of own rows: a copy, in blocks of rows over the threads
                    const int64_t n0 = from[0], n1 = from[size_t(st.n_self)], blk = 64;
                    const int64_t nb = (n1 - n0 + blk - 1) / blk;
 #ifdef TURBOMACE_OPENMP
@@ -331,13 +331,13 @@ void TM_SFX(tm_cpu_run)(void* engine, TmLammpsCpu& s, int64_t nlocal, int64_t ng
   double energy = 0.0, vir[9] = {0};
   s.node_e.resize(size_t(N));
   const clk::time_point t1 = prof ? clk::now() : clk::time_point{};
-  struct Unset {  // the per-atom virial output (#429) only for this call
+  struct Unset {  // the per-atom virial output only for this call
     TmCpuEngine& e;
     ~Unset() { e.set_atom_virial_output(nullptr); }
   } unset{e};
   e.set_atom_virial_output(atom_virial9);
-  if (field) e.set_system_inputs(1, nullptr, nullptr, nullptr, nullptr, field);  // a MACEField model's field (#545)
-  if (s.polar.on) {  // a polar or MACELES model on several ranks (#641): the halo's ghosts take no part in its sums
+  if (field) e.set_system_inputs(1, nullptr, nullptr, nullptr, nullptr, field);  // a MACEField model's field
+  if (s.polar.on) {  // a polar or MACELES model on several ranks: the halo's ghosts take no part in its sums
     e.set_system_inputs(1, s.polar.cell, s.polar.pbc, &s.polar.charge, &s.polar.spin, nullptr);
     e.set_halo_allreduce(s.polar.reduce, s.polar.first);
   }

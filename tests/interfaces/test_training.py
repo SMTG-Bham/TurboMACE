@@ -1,4 +1,4 @@
-"""The training path (#516): ``TrainableProgram`` evaluates a program in torch with its weights as parameters.
+"""The training path: ``TrainableProgram`` evaluates a program in torch with its weights as parameters.
 
 Weight gradients of energy and force losses are checked against mace-torch's own through the exporter (directional
 derivatives: the mace parameters move along V, the program tensors along the exporter's derivative), position

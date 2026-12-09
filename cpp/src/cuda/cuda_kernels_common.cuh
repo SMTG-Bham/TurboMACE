@@ -12,7 +12,7 @@ namespace turbomace {
 namespace TM_NS {
 
 // image shift of edge ue: float64 vectors, or (ishifts != nullptr) integer image indices times the cell of
-// the receiver's system (#31)
+// the receiver's system
 __device__ __forceinline__ double edge_shift(const double* __restrict__ shifts, const int32_t* __restrict__ ishifts,
                                              const double* __restrict__ cells, const int32_t* __restrict__ gsys,
                                              int32_t rint, int64_t ue, int k) {
@@ -23,7 +23,7 @@ __device__ __forceinline__ double edge_shift(const double* __restrict__ shifts, 
 }
 
 // shift of internal edge e from engine-owned image indices (int8 or int32, internal order), same arithmetic
-// as edge_shift (#32)
+// as edge_shift
 __device__ __forceinline__ double own_shift(const uint8_t* __restrict__ isp, const int8_t* __restrict__ is8,
                                             const int32_t* __restrict__ is32, const double* __restrict__ cells,
                                             const int32_t* __restrict__ gsys, int32_t rint, int64_t e, int k) {

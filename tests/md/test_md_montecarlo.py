@@ -1,10 +1,10 @@
-"""MonteCarloBarostat (#117): isotropic Monte-Carlo volume moves inside turbomace.md.
+"""MonteCarloBarostat: isotropic Monte-Carlo volume moves inside turbomace.md.
 
 * The acceptance rule against an exact result: an ideal gas (zero potential) of N atoms at pressure P samples
   ``p(V) ~ V^N exp(-P V/kT)``, a Gamma distribution of shape N + 1, so <V> = (N + 1) kT/P and Var V = (N + 1)(kT/P)^2.
   A wrong Jacobian (N instead of N + 1, or none) moves the mean by kT/P per missing unit (11% here).
 * With position constraints (fixed atoms, a plane, the centre of mass) the same law with N replaced by the position
-  degrees of freedom left over three; a stiff atom-pair spring is in the trial energy (#514).
+  degrees of freedom left over three; a stiff atom-pair spring is in the trial energy.
 * Lennard-Jones argon: the same mean volume as stochastic cell rescaling (CRescale) at the same pressure.
 * Bookkeeping: trial evaluations are energy-only (forces=False, virial=False), one per move; batch invariance with
   hash noise; validation and serialisation.
@@ -59,7 +59,7 @@ def test_ideal_gas_volume_follows_the_exact_distribution():
 
 @pytest.mark.parametrize("name", ["fixed_atoms", "fixed_plane", "fixed_line", "fixed_components", "fixed_com"])
 def test_ideal_gas_with_position_constraints_follows_the_constrained_distribution(name):
-    """#514: position constraints hold in the reference frame of the cell under a volume move, so the volume of an ideal
+    """Position constraints hold in the reference frame of the cell under a volume move, so the volume of an ideal
     gas follows a Gamma law of shape (3 N - removed)/3 + 1 (not N + 1): three fixed atoms, one atom in a plane or on a
     line, two fixed components, a fixed centre of mass. A wrong exponent moves the mean by kT/P per missing unit
     (6-33% here). The constrained coordinates keep their fractional values."""
@@ -108,7 +108,7 @@ def _dimer_gas(n_dimers, n_free, length=10.0, bond=1.2, seed=0):
 
 @pytest.mark.parametrize("n_dimers,n_free", [(4, 0), (2, 4)], ids=["dimers", "dimers_and_atoms"])
 def test_ideal_gas_of_rigid_molecules_scales_the_centres_of_mass(n_dimers, n_free):
-    """#514: a volume move scales the centre of mass of every bonded cluster and carries its atoms rigidly, so the
+    """A volume move scales the centre of mass of every bonded cluster and carries its atoms rigidly, so the
     volume of an ideal gas of rigid dimers follows a Gamma law of shape (clusters + free atoms) + 1 (not atoms + 1),
     and the bonds keep their lengths exactly (up to rounding). A wrong count moves the mean by kT/P per missing unit."""
     from turbomace.constraints import FixBondLengths
@@ -133,7 +133,7 @@ def test_ideal_gas_of_rigid_molecules_scales_the_centres_of_mass(n_dimers, n_fre
 
 
 def test_trial_energy_includes_the_pair_restraint():
-    """#514: a stiff spring between two gas atoms (3 A apart, rest length 0) makes a volume increase of a few percent
+    """A stiff spring between two gas atoms (3 A apart, rest length 0) makes a volume increase of a few percent
     cost tens of kT in the trial energy, so over 24 systems the volume falls (about -0.25 in ln V after 20 moves)
     while the free gas does an unbiased walk (mean ln V within about 0.05 of zero)."""
     from turbomace.constraints import Hookean

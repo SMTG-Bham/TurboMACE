@@ -1,4 +1,4 @@
-"""PILE-G: global stochastic velocity rescaling of the centroid (#530).
+"""PILE-G: global stochastic velocity rescaling of the centroid.
 
 ``PILE(tau, centroid="global")`` keeps PILE's Langevin thermostats on the internal modes and rescales each walker's
 centroid momenta together (Bussi, Donadio and Parrinello, J. Chem. Phys. 126, 014101 (2007); Ceriotti et al.,

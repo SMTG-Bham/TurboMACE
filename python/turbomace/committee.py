@@ -1,4 +1,4 @@
-"""A committee of models: the mean, each member's value and the variance (#547).
+"""A committee of models: the mean, each member's value and the variance.
 
 The members run back to back on one neighbour graph per structure set: the graph is built once at the largest
 cutoff, and each member drops the edges beyond its own (the engines skip an edge past ``r_max``). In the MD and
@@ -14,7 +14,7 @@ from ._evaluation import make_evaluator
 
 #: The additive outputs a committee averages (``compute``'s keys).
 _KEYS = ("energy", "forces", "stress", "node_energy")
-#: MACELES outputs (#544), averaged when every member returns them (a committee of MACELES models).
+#: MACELES outputs, averaged when every member returns them (a committee of MACELES models).
 _LES_KEYS = ("latent_charges", "les_energy", "les_node_energy")
 
 
@@ -38,7 +38,7 @@ class Committee:
     -----
     For a property ``x`` :meth:`compute` returns ``x`` (the mean over the members), ``x_comm`` (the members'
     values, stacked on a new first axis) and ``x_var`` (the population variance over the members, ``ddof=0``),
-    for the energy, forces, stress and per-atom energies, and, when every member is a MACELES model (#544), for
+    for the energy, forces, stress and per-atom energies, and, when every member is a MACELES model, for
     ``latent_charges``, ``les_energy`` and ``les_node_energy``; ``force_dev`` is the per-atom force deviation
     ``sqrt(sum_c var(F_c))`` (eV/Angstrom, shape ``(N,)``).
     """
@@ -174,7 +174,7 @@ def _results_from(res):
         out["energies"] = res["node_energy"]
         out["energies_comm"] = res["node_energy_comm"]
         out["energies_var"] = res["node_energy_var"]
-    if "latent_charges" in res:  # a committee of MACELES models (#544): the mean latent charges as ASE's charges
+    if "latent_charges" in res:  # a committee of MACELES models: the mean latent charges as ASE's charges
         out["charges"] = res["latent_charges"]
         out["charges_comm"] = res["latent_charges_comm"]
         out["charges_var"] = res["latent_charges_var"]
@@ -184,8 +184,8 @@ def _results_from(res):
 def CommitteeCalculator(committee, **kwargs):
     """An ASE calculator of a :class:`Committee` (``turbomace.committee.CommitteeCalculator(Committee([...]))``).
 
-    ``results`` holds the means under ASE's names (``energy``, ``forces``, ``stress`` (when the cell spans a volume,
-    #552), ``energies`` when asked, and for a committee of MACELES models the latent ``charges``, #544), each member's
+    ``results`` holds the means under ASE's names (``energy``, ``forces``, ``stress`` (when the cell spans a volume),
+    ``energies`` when asked, and for a committee of MACELES models the latent ``charges``), each member's
     values under ``<name>_comm`` and the population variances under ``<name>_var``, and the per-atom force deviation
     ``force_dev``. ``kwargs`` are ASE's own calculator keywords.
     """

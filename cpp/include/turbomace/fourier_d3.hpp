@@ -1,5 +1,5 @@
 #pragma once
-// Native FourierD3 (#551): the reciprocal-space D3(BJ) of V. Valeeva et al., arXiv:2607.15103, for fully periodic
+// Native FourierD3: the reciprocal-space D3(BJ) of V. Valeeva et al., arXiv:2607.15103, for fully periodic
 // cells. The torch class turbomace.FourierD3 (python/turbomace/fourier_d3.py) is the reference this code matches;
 // the formulas are those of its module docstring. Mesh (smooth particle mesh) summation only.
 //

@@ -1,4 +1,4 @@
-// Mixed-radix FFT of the host mesh codes (FourierD3 #551, MACELES mesh #544); see fft.hpp.
+// Mixed-radix FFT of the host mesh codes (FourierD3 MACELES mesh); see fft.hpp.
 
 #include "fft.hpp"
 

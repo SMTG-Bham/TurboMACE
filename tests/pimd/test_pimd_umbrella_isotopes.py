@@ -1,4 +1,4 @@
-"""Saved-window PI-FEP/UM (#536), against finite-bead integration and a resumed PLUMED run."""
+"""Saved-window PI-FEP/UM, against finite-bead integration and a resumed PLUMED run."""
 
 from pathlib import Path
 

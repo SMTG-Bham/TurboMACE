@@ -266,7 +266,7 @@ def test_d4_minres_charge_update_and_resident_parity():
 
 
 def test_d4_resident_partial_periodicity_matches_the_host():
-    """A slab through the resident (device) path equals the host evaluation (#428)."""
+    """A slab through the resident (device) path equals the host evaluation."""
     row = _fixture("d4", "molecules", "water", "Q1")
     positions, _, _ = _geometry(row)
     cell, pbc = np.eye(3) * 15, [True, True, False]

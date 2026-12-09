@@ -7,7 +7,6 @@ environment script (``scripts/cluster/envs/``).
 
 Packages: tm (untiled), tm-tiled (automatic tiling), mt, mt-cueq, mt-cueq13, mt-oeq, sx-cap/sx-thr (Symmetrix-XL
 0.1.1), sx012-cap/sx012-thr (0.1.2; ``--sx-kw '{"allow_fixed_workspace": true}'`` for its tiled capacity mode).
-Restored from archive/bench-plan-2026-11/probe.py for the competitor matrix (compete-2026-11).
 """
 from __future__ import annotations
 

@@ -19,7 +19,7 @@ struct D3Parameters {
   double s9 = 0.0;   // zero disables ATM
   double alp = 14.0; // public exponent; the BJ ATM kernel uses alp + 2
   Cutoffs cutoffs{};
-  // Pair damping (#550): rational (BJ, a1/a2; D3M(BJ) is this form with its own parameters), zero (rs6/rs8,
+  // Pair damping: rational (BJ, a1/a2; D3M(BJ) is this form with its own parameters), zero (rs6/rs8,
   // exponents alp and alp + 2), modified zero (D3M(0): the zero damping with the argument r / (s_r,n R0) + bet R0)
   // or DFT-D2 (fixed C6 and R0 per element, Fermi damping of steepness d, s6 only, no coordination numbers and no
   // ATM).

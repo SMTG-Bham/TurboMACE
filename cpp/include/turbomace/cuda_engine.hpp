@@ -33,7 +33,7 @@ class CudaEngineT {
   void add_op(const std::string& kind, std::vector<int> in, int out, const Params& p);
   void set_options(const Options& o);
   void set_present_elements(const std::vector<int32_t>& els);
-  void prepare();  // per-element preparation now instead of in the first compute (#115)
+  void prepare();  // per-element preparation now instead of in the first compute
   double spline_error() const;
   std::vector<std::string> notices() const;  // fallbacks taken (see TurboMACEWarning)
   // device bytes by category (edge/node values, graph, geometry, workspaces, device used/total) and
@@ -55,7 +55,7 @@ class CudaEngineT {
   void set_host_offload(int mode);
   int host_offload() const;
   bool host_offload_active() const;
-  // Domain halo (set_halo, #120): overlap each layer's halo exchange with the work that does not need the ghost rows.
+  // Domain halo (set_halo): overlap each layer's halo exchange with the work that does not need the ghost rows.
   // -1 (default) and 0 off, 1 overlap, 2 the overlap's node order and tiles without it (A/B, bit-identical to 1).
   // TM_HALO_OVERLAP, when set, overrides it. With 1 the exchange callback runs on a thread of its own while the engine
   // queues the interior work, so a callback that may not run off the calling thread (MPI without
@@ -82,25 +82,25 @@ class CudaEngineT {
   int keep_tiles() const;
   // Edge geometry and spherical harmonics when every layer is tiled: -1 graph-sized (computed once per call)
   // when the plan with them fits after keep_tiles, else per tile and layer (default); 0 always graph-sized;
-  // 1 always per tile (#39). geometry_tiled: what the last call did.
+  // 1 always per tile. geometry_tiled: what the last call did.
   void set_tile_geometry(int mode);
   int tile_geometry() const;
   bool geometry_tiled() const;
   // Per-atom virial: [N][9] float64 (row-major, symmetrised) in the caller's atom order, written to device memory p
   // by the calls with forces or the virial while it is set (0: off). Each edge's vec (x) dE/dvec, symmetrised, goes
   // half to its sender and half to its receiver, so the atoms sum to the virial output. For LAMMPS per-atom virials
-  // (#429); not for polar models; no CUDA-graph replay while set.
+  // not for polar models; no CUDA-graph replay while set.
   void set_atom_virial_output(uintptr_t p);
-  // Phase marks of the compute calls (#669, LAMMPS compute turbomace/timing): while set, the engine synchronises its
+  // Phase marks of the compute calls (LAMMPS compute turbomace/timing): while set, the engine synchronises its
   // stream and calls hook(0) when the graph is ready (the forward pass starts) and hook(1) when the energies are (the
   // backward pass starts). No CUDA-graph replay while set. Empty: off (no synchronisation).
   void set_stage_hook(std::function<void(int)> hook);
-  // Dense layers (cuBLAS GEMMs) on TF32 tensor cores: about 11-15% faster for MACE-OFF23 on an A100, with
+  // Dense layers (cuBLAS GEMMs) on TF32 tensor cores: about 11-15% faster for MACE-OFF23, with
   // energies about 1e-5 eV/atom and forces about 3e-3 eV/A from the float32 results (opt-in; default off; no
   // effect on the float64 engine)
   void set_tf32(bool on);
   bool tf32() const;
-  // Memory/speed trade-offs for large systems, each on its own switch (#35):
+  // Memory/speed trade-offs for large systems, each on its own switch:
   // lazy_tile_lists: build each tile's sender lists in the backward pass instead of keeping them for every
   //   tile (-1 when the plan with kept lists would not fit, the default; 0 keep them; 1 always build);
   //   tile_lists_lazy(): what the last call did.
@@ -128,11 +128,11 @@ class CudaEngineT {
   // when tile lists are built lazily, 0 always per-system, 1 always per-atom.
   void set_node_virial(int mode);
   int node_virial() const;
-  // Regenerated edges (#35): drop the stored senders and image shifts of fully tiled plans and rebuild each
+  // Regenerated edges: drop the stored senders and image shifts of fully tiled plans and rebuild each
   // tile's from the cell list of the neighbour search that built the graph (same order, same bits; about 2%
   // slower). -1 (default) when tile lists are built lazily, 0 never, 1 always (needs set_cell_list).
   // set_cell_list hands that cell list over after prepare_graph (turbomace.neighbors returns it).
-  // Domain decomposition (#38). The prepared graph holds this rank's owned atoms (the only receivers) and its
+  // Domain decomposition. The prepared graph holds this rank's owned atoms (the only receivers) and its
   // ghosts (the recv_idx rows; no energy gradient, so callers sum the owned node energies). send_off/recv_off: per-peer prefix offsets into send_idx/recv_idx
   // (int32 device arrays of node indices in input order: owned rows each peer needs, ghost rows each peer
   // owns). Before every interaction layer after the first, the engine packs those owned rows of the layer's
@@ -140,19 +140,19 @@ class CudaEngineT {
   // order), and fills the ghost rows; after that layer's backward it packs the ghost rows' gradients, calls
   // callback(1, width) and adds what arrives to the owned rows. capacity: elements of each buffer; when the
   // rows times the layer width do not fit, the exchange runs in column chunks (callback width = chunk width,
-  // buffers then hold rows x chunk), so the buffers need only one column per row (#39).
+  // buffers then hold rows x chunk), so the buffers need only one column per row.
   void set_halo(const std::vector<int64_t>& send_off, uintptr_t send_idx, const std::vector<int64_t>& recv_off,
                 uintptr_t recv_idx, uintptr_t sendbuf, uintptr_t recvbuf, int64_t capacity,
                 std::function<void(int, int64_t)> callback);
   void clear_halo();
-  // polar models over domains (#427): callback(pointer, count) sums count device doubles over the ranks in place
+  // polar models over domains: callback(pointer, count) sums count device doubles over the ranks in place
   // (the engine has synchronised its stream); first: this rank adds the terms all ranks compute alike. Set after
   // set_halo, cleared by clear_halo.
   void set_halo_allreduce(std::function<void(uintptr_t, int64_t)> callback, bool first);
   int64_t halo_width() const;  // floats per row of the widest exchanged layer input (buffer sizing)
   void set_regen_edges(int mode);
   int regen_edges() const;
-  // A domain's owned rows (#40): a graph of n_total rows prepared after this holds owned atoms in rows
+  // A domain's owned rows: a graph of n_total rows prepared after this holds owned atoms in rows
   // [0, n_owned) and ghosts after them (input order). With a halo set, tiled layers then skip the ghost rows
   // (their layer inputs come from the exchange). n_owned < 0 clears it. Takes effect at the next graph build.
   void set_owned_rows(int64_t n_owned, int64_t n_total);
@@ -164,7 +164,7 @@ class CudaEngineT {
   // float64 shift vectors. The cells must outlive compute().
   void set_image_cells(uintptr_t cells);
   // Device float64 positions [N, 3] (input order) for the next prepare_graph/prepare_graph_counts: from
-  // TM_MORTON_MIN atoms (16384) the graph orders the nodes along a Morton curve within each species (#109); compute()
+  // TM_MORTON_MIN atoms (16384) the graph orders the nodes along a Morton curve within each species; compute()
   // uses its own positions. Read by that build only.
   void set_order_positions(uintptr_t positions);
   // Build the internal graph of this neighbour list without evaluating, keeping the int32 image indices
@@ -176,7 +176,7 @@ class CudaEngineT {
   // int64 degree of every atom in input order (its receiver degree too, the list being symmetric): row_ptr comes from
   // counts[node_perm] with no pair arrays and no sort. Needs set_cell_list for the same version next; fully tiled
   // plans regenerate each tile's edges from it, any other plan materialises the edges by regeneration first.
-  // A domain (set_owned_rows, #120): counts are the receiver degrees (0 for ghosts) and ghost_counts (int64, or 0)
+  // A domain (set_owned_rows): counts are the receiver degrees (0 for ghosts) and ghost_counts (int64, or 0)
   // each owned atom's ghost neighbours, which make it a boundary row of the halo overlap's node order.
   void prepare_graph_counts(int64_t N, int64_t E, int64_t S, uintptr_t species, uintptr_t system, uintptr_t counts,
                             int64_t nl_version, uintptr_t stream, uintptr_t ghost_counts = 0);
@@ -189,19 +189,19 @@ class CudaEngineT {
   // Free the node arena and tile buffers (synchronizes); the next compute() allocates them again. For large
   // systems before building a new neighbour list, which would otherwise not fit next to them.
   void release_workspace();
-  // Device bytes the caller will use between calls beside this engine (an optimiser's state, MD snapshots, #114):
+  // Device bytes the caller will use between calls beside this engine (an optimiser's state, MD snapshots):
   // every memory chooser (tile size, checkpointing, offload, keep, geometry, host keep, gH buffer, tile growth)
   // plans as if that much less were free, instead of the caller releasing the workspace. 0 by default.
   void set_reserve_external(int64_t bytes);
   int64_t reserve_external() const;
   // device buffer [N, D] (user atom order) for a node_input op, or with per_system [S, D] (one row per
-  // system, gathered to the atoms by the graph's system index, #23); must outlive compute()
+  // system, gathered to the atoms by the graph's system index); must outlive compute()
   void set_input_ptr(int value_id, uintptr_t ptr, int64_t n, bool per_system = false);
   // Long-range (polar) models: per-system host inputs of the next calls (copied; null = default): cells [S,3,3],
   // pbc [S,3] (0/1), total charge [S], spin multiplicity [S], external field [S,3] (see Engine::set_system_inputs)
   void set_system_inputs(int64_t S, const double* cells, const double* pbc, const double* charge,
                          const double* spin, const double* field);
-  // Alchemical weights (#546; as Engine::set_alchemical_weights): host arrays node_w [n_nodes] and edge_w [n_edges] in
+  // Alchemical weights (as Engine::set_alchemical_weights): host arrays node_w [n_nodes] and edge_w [n_edges] in
   // the caller's atom and edge order (copied to the device). The energy is then sum_j node_w[j] E_j (node_energy
   // still returns E_j, which is dE/dnode_w), and each edge's message, learned neighbour density and pair repulsion
   // are multiplied by edge_w[e]. Calls with a backward pass also form dE/dedge_w, read back with
@@ -225,7 +225,7 @@ class CudaEngineT {
   // Per-system sums of a device array x [N, w] (float64, user atom order) into out [S, w] over the graph of the
   // last call, one block per system and column in a fixed order (no atomics: the same bits every run)
   void system_sums(uintptr_t x, int64_t w, uintptr_t out, uintptr_t stream) const;
-  // Gradient readback (as Engine::add_grad_output / grad_system_sums; a MACEField's field input, #641): the planner
+  // Gradient readback (as Engine::add_grad_output / grad_system_sums; a MACEField's field input): the planner
   // keeps the gradient of node value id to the end of a call with a backward pass, and grad_system_sums writes the sums
   // of its rows over each system's atoms to the host array out [S, width] (float64), synchronizing the stream.
   void add_grad_output(int value_id);
@@ -262,11 +262,11 @@ std::string cuda_kernel_cache_key(const std::string& source, const std::string& 
 std::map<std::string, long> cuda_kernel_cache_stats();
 // Wait for NVRTC compiles running on background threads and drop the queued ones (call before the process exits).
 void cuda_nvrtc_drain();
-// The device allocator of every engine's buffers (#501): alloc(bytes) returns a device pointer or nullptr when it cannot
+// The device allocator of every engine's buffers: alloc(bytes) returns a device pointer or nullptr when it cannot
 // allocate, free(pointer) gives a block back (called after the device has finished with it). Both null: cudaMalloc and
 // cudaFree (the default). Blocks already held go back to the allocator they came from.
 void cuda_set_device_allocator(void* (*alloc)(size_t), void (*free)(void*));
-// The name of the libnvrtc the JIT kernels use, or "" when none could be loaded (TM_NVRTC_LIBRARY, #501).
+// The name of the libnvrtc the JIT kernels use, or "" when none could be loaded (TM_NVRTC_LIBRARY).
 std::string cuda_nvrtc_library();
 
 }  // namespace turbomace

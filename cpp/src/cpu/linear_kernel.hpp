@@ -1,5 +1,5 @@
 #pragma once
-// Packed-weight small-GEMM kernel of the CPU linear layers (#302). One call writes rows [0, m) of one block:
+// Packed-weight small-GEMM kernel of the CPU linear layers. One call writes rows [0, m) of one block:
 //
 //   C[r][j] = (C[r][j] +) ((sum over sources q, in order, of sum over k = 0..K_q-1, in order, of A_q[r][k] P_q[k][j])
 //                          + bias[j])
@@ -32,10 +32,9 @@ TM_PREC_BEGIN
 namespace lin {
 
 // Own vector type: 64 bytes in the v4 build (AVX-512), simd.hpp's 32 bytes elsewhere. With 32-byte vectors the
-// kernel reaches the 256-bit FMA peak but OpenBLAS's AVX-512 kernels stay 25-35% faster from 64 rows on (single-core
-// microbenchmark, Ice Lake, 128 x 128); with 64-byte vectors it is the faster at every row count measured. The rest
-// of the v4 module keeps 256-bit vectors (512-bit ones were slower there, #315); OpenBLAS already ran 512-bit FMAs
-// in these layers.
+// kernel reaches the 256-bit FMA peak but OpenBLAS's AVX-512 kernels stay faster from 64 rows on; with 64-byte
+// vectors it is the faster at every row count measured. The rest of the v4 module keeps 256-bit vectors (512-bit
+// ones are slower there); OpenBLAS already runs 512-bit FMAs in these layers.
 #if defined(__AVX512F__)
 #define TM_LIN_VBYTES 64
 constexpr int kMR = 6, kNV = 4;  // 24 accumulators of the 32 vector registers
@@ -175,9 +174,8 @@ constexpr int64_t kWideBytes = int64_t(1) << 20;
 // Rows are taken in blocks of kMC so that the A rows of a block stay in L1 across the panels. Every panel of the
 // packed weights is read once per block of rows, so weights larger than L2 (the attention edge MLP's 256 x 1280
 // output layer and its transpose, 2.6 MB in fp64) are streamed from L3 once per kMC rows; above kWideBytes the blocks
-// are kMCWide rows (#505: single-core Ice Lake, fp64 v4, 1760 x 256 x 1280 63 -> 71 GFLOP/s, 1760 x 1280 x 256 65 ->
-// 75, against OpenBLAS's 70-71; 24-row blocks stay faster for weights up to 512 KB). Only the order in which tiles
-// are visited changes: every output element takes the same operations, so the bits are the same.
+// are kMCWide rows (fewer passes over the weights; kMC-row blocks stay faster for weights up to 512 KB). Only the
+// order in which tiles are visited changes: every output element takes the same operations, so the bits are the same.
 inline void gemm(const Src* s, int ns, int64_t m, int64_t n, const real* bias, real* C, int64_t ldc, bool acc) {
   const int64_t np = n_panels(n);
   int64_t wbytes = 0;
@@ -185,7 +183,7 @@ inline void gemm(const Src* s, int ns, int64_t m, int64_t n, const real* bias, r
   const int64_t mc = wbytes > kWideBytes ? kMCWide : kMC;
   // Wide blocks also prefetch each tile's output lines for writing at the tile's start (TM_LIN_PREFETCH=0: not):
   // the edge MLP's output layer writes [E, 1280] rows far larger than the caches, and its 6 x kPW tiles stalled on
-  // the stores' cache misses after only 256 products each (#505, that layer in the att128 model at 320 atoms, Ice
+  // the stores' cache misses after only 256 products each (that layer in the att128 model at 320 atoms, Ice
   // Lake v4, one thread: fp64 57 -> 62 GFLOP/s, fp32 122 -> 135; +13% at 16 threads). Values are untouched: the
   // same bits.
   const bool pf = mc == kMCWide && lin_prefetch();

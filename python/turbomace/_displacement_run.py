@@ -56,12 +56,12 @@ def _inputs(structures, kind, indices):
         if kind == "phonons":
             if not periodic.all():
                 raise ValueError("Phonons requires a fully periodic cell")
-            if atoms.constraints:  # a supercell's displacements break the cells' translational equivalence (#431)
+            if atoms.constraints:  # a supercell's displacements break the cells' translational equivalence
                 raise ValueError("Phonons does not support constrained structures: phonons are the periodic "
                                  "crystal's modes, with every atom free")
             selected = bases = None
         else:
-            # FixAtoms, FixCartesian, FixedPlane, FixedLine (#431): each atom's free directions; none = fixed
+            # FixAtoms, FixCartesian, FixedPlane, FixedLine: each atom's free directions; none = fixed
             bases = free_bases(atoms)
             fixed = {i for i, b in enumerate(bases) if b.shape[1] == 0}
             if indices is None:
@@ -100,7 +100,7 @@ def _phonon_kwargs(config):
 
 
 def _supercell_info(info, repeats):
-    """The ``info`` of an N-cell supercell (#431): the total charge is extensive (N q) and the spin multiplicity
+    """The ``info`` of an N-cell supercell: the total charge is extensive (N q) and the spin multiplicity
     that of every cell's unpaired spins aligned (N (M - 1) + 1), so a neutral closed-shell cell (q = 0, M = 1) is
     unchanged. Read by the joint embedding and by D4 (``total_charge`` or ``charge``, ``total_spin`` or ``spin``)."""
     from .embedding import ALIASES
@@ -131,7 +131,7 @@ def _phonon_geometries(atoms, repeats, delta):
                 yield f"{atom}{'xyz'[axis]}{'+' if sign > 0 else '-'}", displaced
 
 
-GATHER_JOBS = 256  # displacements per all-reduce when the results are gathered over MPI ranks (#431)
+GATHER_JOBS = 256  # displacements per all-reduce when the results are gathered over MPI ranks
 
 
 def run_displacements(config, structures, *, kind, indices=None, return_stats=False, checkpoint_dir=None,
@@ -139,7 +139,7 @@ def run_displacements(config, structures, *, kind, indices=None, return_stats=Fa
     """Run the displacements of ``structures`` and assemble the ASE analyses.
 
     Under several ASE MPI ranks (``ase.parallel.world``, or ``_comm`` with ``rank``, ``size`` and an in-place
-    ``sum``) rank ``r`` evaluates displacements ``r, r + size, ...`` and every rank gathers all of them (#431),
+    ``sum``) rank ``r`` evaluates displacements ``r, r + size,...`` and every rank gathers all of them,
     so each returns the same results."""
     import ase
     from ase.calculators.singlepoint import SinglePointCalculator
@@ -157,14 +157,14 @@ def run_displacements(config, structures, *, kind, indices=None, return_stats=Fa
         return ([], stats) if return_stats else []
     extra = _phonon_kwargs(config) if kind == "phonons" else {}
     from .multi_gpu import MultiGPU
-    if isinstance(config.model, MultiGPU):  # batches split over its devices (#431)
+    if isinstance(config.model, MultiGPU):  # batches split over its devices
         model = config.model
         reference_model = model.models[0]
     else:
         model = config._resolve_model()
         reference_model = model
     # embedding features of every input read up front (a missing one fails before any evaluation): per-system ones
-    # from atoms.info, per-atom ones from atoms.arrays (#431), which displaced copies and atoms.repeat supercells
+    # from atoms.info, per-atom ones from atoms.arrays, which displaced copies and atoms.repeat supercells
     # carry along
     program = getattr(reference_model, "program", None)
     if (getattr(program, "meta", None) or {}).get("embedding"):
@@ -185,7 +185,7 @@ def run_displacements(config, structures, *, kind, indices=None, return_stats=Fa
             # ASE uses this name for its cache identity; the read-only adapter
             # below supplies force records without creating an ASE cache tree.
             name = str(store.directory / "analysis" / str(i))
-            if bases is not None:  # partly constrained atoms: displaced along their free directions only (#431)
+            if bases is not None:  # partly constrained atoms: displaced along their free directions only
                 from ._constrained_vibrations import ConstrainedPlan
 
                 analysis = ConstrainedPlan(working, selected, bases, config.delta, config.nfree)
@@ -285,7 +285,7 @@ def run_displacements(config, structures, *, kind, indices=None, return_stats=Fa
             analysis.cache = ASEForceCache(store, records[parent], store.directory)
             atoms.calc = SinglePointCalculator(atoms, energy=energy, forces=forces)
             try:
-                if hasattr(analysis, "assemble"):  # ConstrainedPlan: the reduced Hessian (#431)
+                if hasattr(analysis, "assemble"):  # ConstrainedPlan: the reduced Hessian
                     def forces_of(label, records=records[parent]):
                         got = store.get_by_key(*records[label]) if label in records else None
                         return None if got is None else got[1]

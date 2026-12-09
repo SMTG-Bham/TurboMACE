@@ -5,7 +5,7 @@ power of two). With 257-512 channels and more than 128 registers per thread that
 and the launch failed (MACE-POLAR-1: 512 threads x 134 registers, CUDA_ERROR_LAUNCH_OUT_OF_RESOURCES). Such a layer is
 now compiled again with two channels per thread, giving results that agree with TM_RECV_CPT=2 and with the CPU engine.
 Where two channels per thread still do not fit (MACE-OMOL-0 extra large, 1024 channels: 512 threads x 164-226
-registers, #486), a layer whose C is a multiple of 128 is compiled once more with four (recv_wider), and the generic
+registers), a layer whose C is a multiple of 128 is compiled once more with four (recv_wider), and the generic
 receiver (TM_JIT=0) runs in narrower blocks whose threads loop over channels.
 Spline and materialised (exact radial) weights. Each run is a fresh process (the switches are read once).
 """

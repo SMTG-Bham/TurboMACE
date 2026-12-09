@@ -1,4 +1,4 @@
-"""Stage 2 of the path-integral code (#60): biases on the centroid, PLUMED's lifecycle and restarts.
+"""Stage 2 of the path-integral code: biases on the centroid, PLUMED's lifecycle and restarts.
 
 ``H_P + P B(qbar)`` sampled at ``exp(-beta H_P / P)`` weights the centroid by ``exp(-beta B)``: a harmonic restraint
 on the centroid distance of two free particles gives the classical distance distribution ``r^2 exp(-beta B(r))``
@@ -327,7 +327,7 @@ PRINT ARG=d1 FILE={tmp_path}/COLVAR
 @needs_plumed
 def test_plumed_restart_after_a_failed_walker_and_reuse(tmp_path):
     """After a walker fails, a restart gives PLUMED the surviving walkers' own inputs, and one PlumedBias drives
-    several calls: dropping a failed walker leaves the inputs it was given unchanged (#96)."""
+    several calls: dropping a failed walker leaves the inputs it was given unchanged."""
     walkers = [Atoms("H2", positions=[[0, 0, 0], [0.5, 0, 0]]), Atoms("HeH", positions=[[0, 0, 0], [0.5, 0, 0]]),
                Atoms("H2", positions=[[0, 0, 0], [0, 0.5, 0]])]
     kw = dict(beads=3, seed=1, log_interval=5)
@@ -354,7 +354,7 @@ def test_plumed_rejects_shared_files_and_counts_inputs(tmp_path):
         pimd([pair(), pair()], HarmonicTrap(0.1), beads=2, steps=2, bias=PlumedBias(paths))
     with pytest.raises(ValueError, match="inputs for"):
         pimd([pair(), pair()], HarmonicTrap(0.1), beads=2, steps=2, bias=PlumedBias(paths[:1]))
-    # inputs side by side get their own default logs (#100)
+    # inputs side by side get their own default logs
     side = []
     for k, at in enumerate((1.9, 2.1)):
         p = tmp_path / f"w{k}.dat"

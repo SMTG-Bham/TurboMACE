@@ -68,7 +68,7 @@ def test_prepare_failure_keeps_edges_for_retry(monkeypatch):
 
 
 def test_rebuild_releases_after_an_out_of_memory_rebuild(monkeypatch):
-    """#499: once an engine call right after a skin rebuild ran out of memory, later rebuilds of batches that large
+    """Once an engine call right after a skin rebuild ran out of memory, later rebuilds of batches that large
     release the workspace before the search instead of keeping it by the list-size rule (TM_REBUILD_LEARN=0: the
     rule alone)."""
     import turbomace._driver_graph as dg

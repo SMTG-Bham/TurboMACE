@@ -1,4 +1,4 @@
-"""Export of the latent-charge stage of mace-torch's ``MACELES`` (latent Ewald summation, #544).
+"""Export of the latent-charge stage of mace-torch's ``MACELES`` (latent Ewald summation).
 
 A ``MACELES`` is a ``ScaleShiftMACE`` with one extra readout per interaction layer, a copy of the energy readout that
 predicts a latent charge per atom. The charges, ``q_i = les_output_scale * sum over layers of les_readout_l(h_i^l)``,
@@ -64,7 +64,7 @@ class LesExporter:
             refused.append("remove_self_interaction=False")
         if refused:
             raise UnsupportedModelError("MACELES: " + ", ".join(refused) + " are not supported (monopole latent "
-                                        "charges only, #544)")
+                                        "charges only)")
         if len(m.les_readouts) != len(m.readouts):
             raise UnsupportedModelError("MACELES: the number of latent-charge readouts differs from the energy readouts")
 

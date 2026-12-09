@@ -1,11 +1,11 @@
 """dd.py REPS STEPS [--prof] [--tag TAG] -- md over domains (NCCL, one rank per GPU) on SrTiO3 REPS^3 x 5 atoms,
-MACE-OMAT-0 medium fp32, NVT Langevin (0.01/fs), 2 fs, skin 0.5 A, rattle 0.02 A (the #120 set-up).
+MACE-OMAT-0 medium fp32, NVT Langevin (0.01/fs), 2 fs, skin 0.5 A, rattle 0.02 A.
 
 The rate runs from the step-10 log to the last log (start-up and NVRTC compiles excluded, neighbour-list rebuilds
 included). Rank 0 prints one ``DD {json}`` line. With --prof every rank also wraps DomainSystem.compute /
 update_ghosts / build with synchronised timers (from step 10 on) and prints ``DDPROF {json}``; the syncs perturb the
-step slightly, so --prof runs are not used for the rates. Based on dd.py / dd_prof.py in issue #120's hand-off. The Sulis runs of November 2026 used this file
-(bench/baselines/sulis-dd-2026-11); bench/domain/README.md has the modes and the job scripts."""
+step slightly, so --prof runs are not used for the rates.
+bench/domain/README.md has the modes and the job scripts."""
 import argparse, json, os, time
 
 
@@ -32,7 +32,7 @@ ap.add_argument("--grid", default="",
                 help="domain grid PxxPyxPz, e.g. 1x3x6 (default: choose_grid, the fewest ghost atoms per owned atom)")
 a = ap.parse_args()
 
-# #120 fixed memory modes, so every GPU count runs the same algorithm per atom (a mode that does not fit fails with
+# Fixed memory modes, so every GPU count runs the same algorithm per atom (a mode that does not fit fails with
 # out of memory instead of switching). Engine settings; TM_TILE_HOST (host keep) is read when the engine is made.
 MODES = {
     "untiled": dict(auto_tile=False, tile_rows=0, auto_checkpoint=0, checkpointing=False, keep_tiles=1,
@@ -40,11 +40,11 @@ MODES = {
     "tiled": dict(auto_tile=False, tile_rows=None, auto_checkpoint=0, checkpointing=False, keep_tiles=0,
                   host_offload=0, regen_edges=1, lazy_tile_lists=1, tile_geometry=1, conv_ghbuf=0),
     # tiled, keeping what each tile's backward reads instead of recomputing it, with the stored edges and tile lists:
-    # the automatic mode's own choices at 1M atoms per A100 40GB (2604 against 3406 ms per step for "tiled", job
-    # 2293445: keep_tiles -20%, stored edges -3%); fits about 1.2M rows per GPU at most (check: tiled_keep_fit.slurm)
+    # the automatic mode's own choices at 1M atoms per A100 40GB; fits about 1.2M rows per GPU at most (check:
+    # tiled_keep_fit.slurm)
     "tiled-keep": dict(auto_tile=False, tile_rows=None, auto_checkpoint=0, checkpointing=False, keep_tiles=1,
                        host_offload=0, regen_edges=0, lazy_tile_lists=0, tile_geometry=1, conv_ghbuf=0),
-    # tiled with the conv inputs in pinned host memory for the backward (#120: with a domain halo since halo-offload);
+    # tiled with the conv inputs in pinned host memory for the backward (with a domain halo since halo-offload);
     # the halo overlap needs the offload off, so these runs exchange without it
     "offload": dict(auto_tile=False, tile_rows=None, auto_checkpoint=0, checkpointing=False, keep_tiles=0,
                     host_offload=1, regen_edges=1, lazy_tile_lists=1, tile_geometry=1, conv_ghbuf=0),
@@ -100,7 +100,7 @@ if a.prof:
     # Split each per-layer halo round into waiting for the slowest rank to arrive (a one-element all-reduce as a
     # barrier) and the transfer itself, so load imbalance is not counted as communication. The barrier time is
     # added to the system's wait, so the engine time stays this rank's own work. Every rank runs the same rounds
-    # (#120 chunk fix), so the extra all-reduce is matched on all ranks.
+    # (chunk fix), so the extra all-reduce is matched on all ranks.
     _set_halo = system._set_halo
     esize = 4  # fp32 features
 
@@ -136,7 +136,7 @@ halo0 = {}
 
 
 def halo_report():
-    """TM_HALO_TIME (#120, the halo-overlap build): the engine's halo totals; {} on builds without them."""
+    """TM_HALO_TIME (the halo-overlap build): the engine's halo totals; {} on builds without them."""
     rep = tm.engine.memory_report()
     return {k: rep[k] for k in HALO_KEYS if k in rep}
 
@@ -147,7 +147,7 @@ energies = []  # (step, potential energy eV, kinetic eV): compared across GPU co
 def cb(step, energy, ke, temp):
     marks.append((step, time.perf_counter()))
     energies.append((int(step), float(energy), float(ke)))
-    # HX_OVERLAP_FROM=n (#120 warm-up test): switch TM_HALO_OVERLAP to 1 at log step n (every rank at the same step;
+    # HX_OVERLAP_FROM=n (warm-up test): switch TM_HALO_OVERLAP to 1 at log step n (every rank at the same step;
     # the engine and DomainSystem read it per call), e.g. after a start in mode 2 (same node order, no overlap)
     if step == int(os.environ.get("HX_OVERLAP_FROM", "-1")):
         os.environ["TM_HALO_OVERLAP"] = "1"

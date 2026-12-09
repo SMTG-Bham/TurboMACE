@@ -1,4 +1,4 @@
-"""Harmonic timestep and force-count study for on-the-fly Te-PIGS (#539).
+"""Harmonic timestep and force-count study for on-the-fly Te-PIGS.
 
 One exact, two-dimensional covariance solve per internal mode; no trajectories or GPU.
 python -m bench.pimd_adiabatic_cost

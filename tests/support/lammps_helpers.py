@@ -46,7 +46,7 @@ def lammps_variant(name):
 
 def reference_device(variant=None):
     """The device turbomace.compute runs on as the reference for a LAMMPS `variant`: the CPU engine for the cpu
-    variant (CPU and CUDA fp64 sum in different orders and differ at 1e-10 relative, #440), else CUDA when a device is
+    variant (CPU and CUDA fp64 sum in different orders and differ at 1e-10 relative), else CUDA when a device is
     visible."""
     if variant == "cpu":
         return "cpu"
@@ -118,7 +118,7 @@ def check_single_point(tmp_path, variant, precision, model, ranks=(1, 2), more="
     p_ref = -np.array([S[0, 0], S[1, 1], S[2, 2], S[0, 1], S[0, 2], S[1, 2]]) * BAR
     # pressure: an absolute floor (bar) and a relative bound; fp64 1e-11 relative, as the synthetic att model's
     # 7e9 bar virial differs between the CPU pair style and the CPU engine's stress by 1.4e-12 relative (summation
-    # order, #440; CPU and CUDA engine stresses differ by 1.5e-10 and both match finite differences)
+    # order; CPU and CUDA engine stresses differ by 1.5e-10 and both match finite differences)
     tol_e, tol_f, tol_p, rel_p = (1e-10, 1e-10, 1e-6, 1e-11) if precision == "fp64" else (1e-6, 1e-5, 2.0, 2e-6)
     for n in ranks:
         out = run_lammps(tmp_path, n, f"""units metal

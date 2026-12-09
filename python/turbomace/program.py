@@ -18,7 +18,7 @@ from typing import Any, Dict, List
 import numpy as np
 
 FORMAT_VERSION = 2  # the newest format version load() accepts
-# save() writes version 1 unless the program needs a newer reader: 2 for several heads in one program (#516), so
+# save() writes version 1 unless the program needs a newer reader: 2 for several heads in one program, so
 # older readers refuse such a file with a clear message instead of failing on its energy op.
 
 # Irreps are lists of [mul, l, parity] triples.

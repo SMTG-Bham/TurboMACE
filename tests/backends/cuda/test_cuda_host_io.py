@@ -58,7 +58,7 @@ def test_compute_packed_io_is_bit_identical(model, monkeypatch, nl_threshold):
 
 def test_compute_picks_the_list_by_size_and_periodicity(model, monkeypatch):
     """compute() takes the GPU list from _CUDA_NL_MIN_ATOMS atoms, the atoms of a structure with a non-periodic axis
-    counting 1 / _CUDA_NL_OPEN_FACTOR (#104: there the host list is faster for longer)."""
+    counting 1 / _CUDA_NL_OPEN_FACTOR (there the host list is faster for longer)."""
     import turbomace.model as M
 
     assert (M._CUDA_NL_MIN_ATOMS, M._CUDA_NL_OPEN_FACTOR) == (128, 2)
@@ -86,7 +86,7 @@ def test_compute_picks_the_list_by_size_and_periodicity(model, monkeypatch):
 
 def test_host_extent_gives_the_device_search_edges(model, monkeypatch):
     """A structure with a non-periodic axis: the search takes the extent of the atoms from the caller's host positions,
-    or from one kernel when the positions are on the device only, where that is exact (#104), with the edges of the
+    or from one kernel when the positions are on the device only, where that is exact, with the edges of the
     torch read bit for bit; a tilted slab keeps the torch read."""
     import turbomace.model as M
     import turbomace.neighbors as nb

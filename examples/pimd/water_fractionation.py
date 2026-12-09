@@ -1,4 +1,4 @@
-"""Liquid-vapour D/H fractionation of water from one PIMD run per phase (free-energy perturbation, #142).
+"""Liquid-vapour D/H fractionation of water from one PIMD run per phase (free-energy perturbation).
 
 Each H of the liquid box and of the gas-phase molecule is substituted by D on its own (``isotope_fep(...,
 per_atom=True)``), so one run per phase gives every site's ``Delta F = F(D) - F(H)``. The fractionation factor of D
@@ -6,12 +6,9 @@ between liquid and vapour is the ratio of their mean site substitution partition
 ``1000 ln alpha = 76`` at 298 K (Horita and Wesolowski 1994: the liquid is enriched in D). The classical parts of
 ``Delta F`` cancel between the phases. Site-group ratios average the substitution weights over equivalent H sites; errors include their correlations.
 
-Earlier per-site free-energy averages (11 November 2026, A100, MACE-OFF23 small fp64, P = 32, 32 molecules; liquid 8 x 3 ps, gas 64 x 3 ps):
-liquid -0.09198 +- 0.00013 eV, gas -0.08955 +- 0.00022 eV per site, Delta Delta F = -2.43 +- 0.25 meV, so
-``1000 ln alpha = 95 +- 10`` against 76: the sign and magnitude of experiment. On 29 November (A100, ``--method both``,
-same defaults) P = 32 gave 98 +- 11 and P = 64 86 +- 10: no resolved P dependence (-12 +- 15, as large as the gap to
-experiment), and P = 64 within one error of experiment (``bench/baselines/pimd-water-fractionation-a100-2026-11-29/``). The TD estimator's weights collapse here
-(a few effective frames), so use the default scaled-coordinate one. Box size was not checked.
+With the defaults (MACE-OFF23 small fp64, P = 32) the result is ``1000 ln alpha`` of about 95 +- 10 against 76, with no
+resolved dependence on P. The TD estimator's weights collapse here (a few effective frames), so use the default
+scaled-coordinate one. Box size was not checked.
 
     python examples/pimd/water_fractionation.py                     # about 20 min on an A100 (fp64)
     python examples/pimd/water_fractionation.py --method both      # paired TD and SC on the same sampled paths

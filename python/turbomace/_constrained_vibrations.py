@@ -1,4 +1,4 @@
-"""Vibrations of structures with partial constraints (#431): FixCartesian, FixedPlane and FixedLine.
+"""Vibrations of structures with partial constraints: FixCartesian, FixedPlane and FixedLine.
 
 ASE's Vibrations moves whole atoms (``indices``; FixAtoms removes atoms) along x, y and z. An atom under a
 partial constraint keeps only some directions: FixCartesian the unfixed axes, FixedPlane the plane normal to its

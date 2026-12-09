@@ -1,4 +1,4 @@
-"""Replica exchange for path-integral runs (#526): a temperature ladder, or umbrella windows.
+"""Replica exchange for path-integral runs: a temperature ladder, or umbrella windows.
 
 Walkers of one structure (same atoms, masses and cell) form a group; every ``interval`` steps neighbours in the
 group try to swap their configurations (bead positions and momenta), so each walker keeps its temperature or window

@@ -34,7 +34,7 @@ using NlVec = std::vector<int32_t, NoInitAlloc<int32_t>>;
 // input) does not depend on the number of threads. TM_NL_PAR=0 selects the earlier implementation (serial
 // setup and concatenation), which returns the same edges in the same order. A periodic cell must be invertible,
 // except that a partially periodic one may be singular along its non-periodic directions (a zero c vector of a
-// slab, #490): the search then completes those rows with unit vectors orthogonal to the periodic ones; the shifts
+// slab): the search then completes those rows with unit vectors orthogonal to the periodic ones; the shifts
 // along them are zero, so the edges do not depend on those rows.
 void neighbor_list(int64_t N, const double* pos, const double* cell, const bool* pbc,
                    double cutoff, NlVec& sender, NlVec& receiver, NlVec& shift);
@@ -49,7 +49,7 @@ void neighbor_list_batch(int64_t nsys, const int64_t* atom_off, const double* po
                          const uint8_t* pbc, double cutoff, NlVec& sender, NlVec& receiver, NlVec& shift,
                          std::vector<int64_t>& edge_off);
 
-// Resource admission of the image enumeration (#490). The search takes every periodic image within the cutoff
+// Resource admission of the image enumeration. The search takes every periodic image within the cutoff
 // (ceil(cutoff / plane spacing) on each side of each periodic direction) of every atom as a candidate point. Before
 // it allocates anything it raises std::runtime_error ("neighbour list: periodic image count exceeds ...") when the
 // image count does not fit int32 ("... integer range") or images x atoms exceeds nl_point_limit(thin) ("... the

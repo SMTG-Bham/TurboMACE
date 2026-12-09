@@ -1,4 +1,4 @@
-"""RPMD and TRPMD centroid correlation functions (#63).
+"""RPMD and TRPMD centroid correlation functions.
 
 **Harmonic** (exact for RPMD at any P, for linear operators): per Cartesian component of an atom in a trap ``k``,
 ``<x(0) x(t)> = kB T/k cos(omega t)`` and ``<v(0) v(t)> = kB T/m cos(omega t)``. The centroid of a harmonic ring
@@ -147,7 +147,7 @@ def test_argument_checks():
 @pytest.mark.parametrize("crash", [12, 45])  # in the equilibration (31 force calls), in the dynamics
 def test_rpmd_resumes_from_its_run_directory(tmp_path, crash):
     """Interrupted in either stage and called again, rpmd gives the uninterrupted result bit for bit; other
-    arguments are refused (#144)."""
+    arguments are refused."""
     kw = dict(beads=4, temperature=T, trajectories=4, steps=24, timestep=0.5, sample_interval=2, equilibration=30,
               seed=1, method="trpmd")
     ref = rpmd(atoms_at_origin(2), HarmonicTrap(K_TRAP), **kw)
@@ -166,7 +166,7 @@ def test_rpmd_resumes_from_its_run_directory(tmp_path, crash):
 
 
 def test_spectrum_of_a_cosine_has_its_line_and_area():
-    """``spectrum`` of ``C(t) = c0 cos(w t)`` (#141): the line is at ``w`` within one grid step, its area
+    """``spectrum`` of ``C(t) = c0 cos(w t)``: the line is at ``w`` within one grid step, its area
     ``int I dw / pi`` is ``c0`` for both windows, the quantum factor is ``beta hbar w / (1 - exp(-beta hbar w))`` at
     the line and 1 at zero frequency, and trailing axes transform independently."""
     from turbomace.pimd import spectrum
@@ -195,7 +195,7 @@ def test_spectrum_of_a_cosine_has_its_line_and_area():
 
 
 def test_anharmonic_cost_gate_against_exact_harmonic_centroid(monkeypatch):
-    """The PMFs, modified springs and internal masses all leave a harmonic centroid unchanged (#539)."""
+    """The PMFs, modified springs and internal masses all leave a harmonic centroid unchanged."""
     from bench import pimd_adiabatic_anharmonic as gate
 
     monkeypatch.setattr(gate, "polynomial", lambda x: 0.5 * x**2)

@@ -1,4 +1,4 @@
-"""Spline tables built on the GPU (#507, the default; ``TM_TABLE_DEVICE=0`` for the host build,``cuda_table_device.cuh``).
+"""Spline tables built on the GPU (the default; ``TM_TABLE_DEVICE=0`` for the host build,``cuda_table_device.cuh``).
 
 The device build runs the host build's algorithm (column scale, level-synchronous interval search, 5/8-3/4-7/8 steps,
 fill, stored-table error, budget and notices) with the radial MLP on cuBLAS and device kernels. Its values differ from

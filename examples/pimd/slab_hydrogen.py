@@ -1,4 +1,4 @@
-"""Hydrogen on a Cu(100) slab with its bottom layers fixed (#527): path-integral MD with fixed atoms.
+"""Hydrogen on a Cu(100) slab with its bottom layers fixed: path-integral MD with fixed atoms.
 
 The two bottom layers are fixed with ASE's ``FixAtoms``: every bead of a fixed atom stays at its input position. The
 run reports the adsorbed hydrogen's quantum kinetic energy against the classical ``3 kB T/2``, split into the parts

@@ -431,7 +431,7 @@ def test_cpu_fp32_benchmark_runs_and_records_active_engine(tmp_path, benchmark_c
     assert runtime["cpu_isa"] == _isa.name
     assert runtime["cpu_extension_sha256"] == suite._file_hash(_isa.cpu.__file__)
     assert {"TM_ISA", "TM_PLAN"} <= runtime["environment"].keys()
-    # the profile pass after the timed samples (#284): per-op and per-stage means of 3 calls
+    # the profile pass after the timed samples: per-op and per-stage means of 3 calls
     profile = row["profile"]
     assert profile["calls"] == 3 and profile["engine_calls"] == 3
     assert {"graph", "geometry", "harmonics", "zero_grad", "dE_dvec", "forces", "virial"} <= profile["stages_ms"].keys()

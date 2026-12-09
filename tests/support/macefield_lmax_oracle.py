@@ -1,4 +1,4 @@
-"""mace-field oracle for synthetic MACEField models with ``l >= 2`` hidden features (#641 part 2b), run as a separate
+"""mace-field oracle for synthetic MACEField models with ``l >= 2`` hidden features, run as a separate
 process like ``macefield_oracle.py``.
 
 Builds a ``MACEField`` with the given hidden irreps through mace-field's public constructor (fixed seed, its own

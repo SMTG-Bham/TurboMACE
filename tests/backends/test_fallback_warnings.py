@@ -41,7 +41,7 @@ def test_spline_budget_fallback_warns_once_and_stays_correct(case):
 
 
 def test_packed_spline_table_refusal_warns_once(case):
-    """fp64 CPU (#294): a spline_tol below the float floor of the packed table's C and D planes rebuilds the table in
+    """fp64 CPU: a spline_tol below the float floor of the packed table's C and D planes rebuilds the table in
     double (slower) with a notice; the default tolerance keeps the packed table silently (test_normal_run_is_silent)."""
     prog, o = case
     tm = load(prog, precision="fp64", spline_tol=1e-12)
@@ -122,19 +122,19 @@ def test_subnormal_weights_notice_and_flush(case, monkeypatch, precision, value,
 
 @pytest.mark.parametrize("precision,value,other", [("fp64", 3e-310, "fp32"), ("fp32", 3e-40, "fp64")])
 def test_cuda_subnormal_weights_notice_and_flush(case, monkeypatch, precision, value, other):
-    """#505: the CUDA engine (and the HIP engine generated from it) sets subnormal weights to zero as the CPU does."""
+    """The CUDA engine (and the HIP engine generated from it) sets subnormal weights to zero as the CPU does."""
     skip_unless_cuda()
     _check_subnormal_flush(case, monkeypatch, precision, value, other, device="cuda")
 
 
 @requires_metal
 def test_metal_subnormal_weights_notice_and_flush(case, monkeypatch):
-    """#505: the Metal engine (fp32 only) sets fp32-subnormal weights to zero as the CPU does."""
+    """The Metal engine (fp32 only) sets fp32-subnormal weights to zero as the CPU does."""
     _check_subnormal_flush(case, monkeypatch, "fp32", 3e-40, None, device="metal")
 
 
 def test_export_sets_float64_subnormal_values_to_zero(monkeypatch):
-    """#505: the exporter writes no float64-subnormal values (weight tensors and float attributes), so new `.tmace`
+    """The exporter writes no float64-subnormal values (weight tensors and float attributes), so new `.tmace`
     files carry none for any backend; TM_FLUSH_SUBNORMAL=0 keeps them. A subnormal E0 stands in for a weight."""
     import torch
 
@@ -173,7 +173,7 @@ def test_exact_radial_is_a_choice_not_a_fallback(case):
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 @pytest.mark.parametrize("hidden", ["12x0e+12x1o", "24x0e+24x1o+24x2e"])
 def test_cpu_conv_any_channel_count_is_not_a_fallback(hidden, precision):
-    """#292: the CPU convolution has no slower path for particular channel counts, so none records a notice.
+    """The CPU convolution has no slower path for particular channel counts, so none records a notice.
     Every count runs the same receiver, forward and sender kernels; 128, 64 and 32 channels differ only by a
     compile-time count that was worth 0.1-2.7% of a call at 96-192 channels (`TM_CONV_CC` in
     docs/reference/configuration.md). 12 channels leave a scalar tail in fp32, 24 an odd number of vectors."""
@@ -207,7 +207,7 @@ def test_cuda_normal_run_is_silent(case):
 
 @pytest.mark.cuda
 def test_cuda_spline_budget_fallback_warns_once_and_stays_correct(case):
-    """Over the budget CUDA falls back to the exact radial MLP on the GPU (#23) with the CPU's notice."""
+    """Over the budget CUDA falls back to the exact radial MLP on the GPU with the CPU's notice."""
 
     skip_unless_cuda()
     prog, o = case
@@ -425,7 +425,7 @@ print("@@" + json.dumps(out))
 
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_unrecognised_blas_warns_once_and_stays_correct(tmp_path, precision):
-    """A BLAS whose threads TurboMACE cannot control (#314): one notice, the same results. The engine's GEMMs are
+    """A BLAS whose threads TurboMACE cannot control: one notice, the same results. The engine's GEMMs are
     sent through a preloaded shim library (tests/native/blas_shim.c) that forwards them to the linked BLAS."""
     import shutil
     import subprocess
@@ -492,7 +492,7 @@ def test_halo_ghost_receiver_turns_overwrite_off_with_a_notice(variant_cases):
 
 @pytest.mark.cuda
 def test_multi_head_file_on_a_gpu_takes_its_default_head_and_warns():
-    """A multi-head program (the default export of a multihead model, #549) loaded on CUDA without ``head=`` runs its
+    """A multi-head program (the default export of a multihead model) loaded on CUDA without ``head=`` runs its
     default head with a warning; with ``head=`` it does not warn."""
     skip_unless_cuda()
     model = make_model(heads=["a", "b"])

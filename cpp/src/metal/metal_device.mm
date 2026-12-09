@@ -99,7 +99,7 @@ void MetalEngine::compute_device(int64_t N, int64_t Ne, int64_t S, MetalBufferRe
       std::vector<double> pos(fp, fp + 3 * N), sh(fs ? fs : fp, fs ? fs + 3 * Ne : fp), en(static_cast<size_t>(S)),
           fo(need_forces ? size_t(3 * N) : 0), vi(need_virial ? size_t(9 * S) : 0), ne(bne ? size_t(N) : 0),
           av(bav ? size_t(9 * N) : 0);
-      // per-atom virials of a model whose host ops read no positions (MACEField, #641): the host compute() forms
+      // per-atom virials of a model whose host ops read no positions (MACEField): the host compute() forms
       // them in float64 (set_atom_virial_output), here into av for the device buffer
       struct AtomVir {
         double*& slot;
@@ -183,7 +183,7 @@ void MetalEngine::compute_device(int64_t N, int64_t Ne, int64_t S, MetalBufferRe
       if (need_virial)
         E.run_groups(E.pso("k_sys_virial", E.dlib), S, 256, 0, g.sys_edge_ptr, g.sys_edges, E.dvec, E.dgvec,
                      sl(bvi, virial));
-      if (bav)  // per-atom virials (#513), float32 on the GPU
+      if (bav)  // per-atom virials, float32 on the GPU
         E.run_1d(E.pso("k_atom_virial", E.dlib), N, L(N), g.row_ptr, g.send_ptr, g.send_edges, g.node_perm32,
                  E.dvec, E.dgvec, sl(bav, E.atom_vir_dev));
     } else {  // energy independent of positions

@@ -401,7 +401,7 @@ kernel void k_node_div_bwd(constant long& N [[buffer(0)]], constant int& nb [[bu
   }
 }
 
-// Vectorised node_div (#497, as the CUDA engine's; TM_NODE_DIV=0 for the kernels above): the block table is a kernel
+// Vectorised node_div (as the CUDA engine's; TM_NODE_DIV=0 for the kernels above): the block table is a kernel
 // argument, and the node's features move as float4 when every block offset and width is a multiple of 4 and the
 // buffers are 16-byte aligned. The forward is the same arithmetic per element. The backward's per-node sum is
 // reduced in the same fixed order (per-thread partials, simdgroup tree, simdgroups in order), but each thread's
@@ -699,7 +699,7 @@ kernel void k_mlp_out(constant long& E [[buffer(0)]], constant long& K [[buffer(
   const fp m = r[e] < r_max ? (apply_cutoff ? 1.0f : cut[e]) : 0.0f;
   R[gi] = m * Hl[gi];
 }
-// the lean edge MLP (#508): the cutoff mask on the last hidden layer, X [E, H] -> Y, so that the last GEMM writes
+// the lean edge MLP: the cutoff mask on the last hidden layer, X [E, H] -> Y, so that the last GEMM writes
 // R = (m * H) W straight into the edge value
 kernel void k_mlp_mask(constant long& E [[buffer(0)]], constant long& H [[buffer(1)]],
                        constant fp& r_max [[buffer(2)]], constant int& apply_cutoff [[buffer(3)]],
@@ -1254,7 +1254,7 @@ struct SplineLoc {
   int seg_start[33];
   int seg_n[32];
   float seg_inv_h[32];
-  int nsp;  // per-pair grids (#508): segments per pair, 0 = the shared grid
+  int nsp;  // per-pair grids: segments per pair, 0 = the shared grid
   float pseg_len, inv_pseg_len;
 };
 struct PairSegF {  // [ordered pair][segment]: 1/h, first row, intervals
@@ -1366,7 +1366,7 @@ kernel void k_forces(constant long& N [[buffer(0)]], device const int* row_ptr [
   for (int k = 0; k < 3; ++k) forces[3 * u + k] = f[k];
 }
 
-// Per-atom virials (#513, as the CPU engine): half of each edge's symmetrised vec (x) dE/dvec to its sender and half
+// Per-atom virials (as the CPU engine): half of each edge's symmetrised vec (x) dE/dvec to its sender and half
 // to its receiver, [N][9] in user order; the atoms sum to the virial.
 inline void atom_virial_half(thread float* W, device const float* vec, device const float* gvec, int e) {
   for (int a = 0; a < 3; ++a)

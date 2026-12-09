@@ -1,4 +1,4 @@
-"""Umbrella sampling with independent path-integral windows (#61).
+"""Umbrella sampling with independent path-integral windows.
 
 :class:`UmbrellaWindows` writes one PLUMED input per window from a template, each with absolute paths into its own
 directory; :func:`umbrella` runs every window as a walker of one batched :func:`turbomace.pimd.pimd` call (one GPU,
@@ -190,7 +190,7 @@ class UmbrellaWindows:
     @classmethod
     def load(cls, run_dir):
         """The windows described by ``run_dir/windows.json``, template included, so that :func:`umbrella` can
-        resume them and :func:`umbrella_pmf` analyse them from the run directory alone (#99)."""
+        resume them and :func:`umbrella_pmf` analyse them from the run directory alone."""
         run_dir = Path(run_dir).absolute()
         meta = json.loads((run_dir / _WINDOWS_FILE).read_text())
         obj = cls.__new__(cls)

@@ -1,4 +1,4 @@
-"""Structure files to distributed atoms (#39): turbomace.domain_decomposition.io.convert, then
+"""Structure files to distributed atoms: turbomace.domain_decomposition.io.convert, then
 DistributedAtoms.load per rank."""
 
 import numpy as np
@@ -102,7 +102,7 @@ def _masses_by_id(directory, L):
 
 
 def test_per_atom_masses_through_the_out_of_core_path(tmp_path):
-    """#514: read_gro, read_pdb and convert take per-atom masses (here hydrogen mass repartitioning of the waters,
+    """read_gro, read_pdb and convert take per-atom masses (here hydrogen mass repartitioning of the waters,
     from an in-memory ase.Atoms, as the docs recommend); the default stays the per-element masses."""
     from ase import Atoms
     from ase.data import atomic_masses

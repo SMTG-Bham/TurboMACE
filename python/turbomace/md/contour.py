@@ -1,4 +1,4 @@
-"""Energy contour exploration (#45, item 8): M. J. Waters and J. M. Rondinelli, "Energy contour exploration with
+"""Energy contour exploration (item 8): M. J. Waters and J. M. Rondinelli, "Energy contour exploration with
 potentiostatic kinematics", arXiv:2103.08054 (2021), Algorithm 1 (the counterpart of ASE's ``ContourExploration``).
 
 The atoms walk along the iso-energy surface ``U(x) = U_target`` of each structure instead of following Newtonian

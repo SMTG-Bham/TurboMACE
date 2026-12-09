@@ -1,4 +1,4 @@
-"""Stage 2 workflow (#61): WHAM/MBAR free-energy profiles and batched, restartable umbrella windows."""
+"""Stage 2 workflow: WHAM/MBAR free-energy profiles and batched, restartable umbrella windows."""
 
 import numpy as np
 import pytest
@@ -52,7 +52,7 @@ def test_profile_recovers_an_analytic_free_energy(method):
 
 
 def test_wham_takes_a_temperature():
-    """``wham`` takes the temperature in K, like ``free_energy_profile`` (#95)."""
+    """``wham`` takes the temperature in K, like ``free_energy_profile``."""
     from turbomace.pimd.analysis import wham
 
     centres = np.linspace(-0.8, 0.8, 9)
@@ -135,7 +135,7 @@ def test_windows_write_absolute_inputs(tmp_path):
         other.write()
     with pytest.raises(ValueError, match="placeholder"):
         UmbrellaWindows("RESTRAINT ARG=x AT=1 KAPPA=1", [0.0], 1.0, tmp_path)
-    # argument checks (#98)
+    # argument checks
     with pytest.raises(ValueError, match="stride"):
         UmbrellaWindows.proton_transfer(0, 1, 2, [0.0], 4.0, tmp_path / "s", stride=0)
     with pytest.raises(ValueError, match="finite"):
@@ -182,9 +182,9 @@ def test_umbrella_windows_run_restart_and_reconstruct(tmp_path):
     assert all(r.steps == 1500 for r in first)
     assert win.run == {"temperature": T, "beads": 4, "timestep": 0.5,
                        "checkpoint_dir": str(tmp_path / "run" / "checkpoint")}
-    with pytest.raises(ValueError, match="beads=4"):  # resuming with other values (#99)
+    with pytest.raises(ValueError, match="beads=4"):  # resuming with other values
         umbrella(mol, Traps(1.0), win, steps=3000, **dict(kw, beads=8))
-    loaded = UmbrellaWindows.load(tmp_path / "run")  # resumes from the run directory alone (#99)
+    loaded = UmbrellaWindows.load(tmp_path / "run")  # resumes from the run directory alone
     assert loaded.template == win.template
     again = umbrella(mol, Traps(1.0), loaded, steps=3000, **kw)
     assert all(r.steps == 3000 for r in again)

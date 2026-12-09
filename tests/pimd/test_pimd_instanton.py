@@ -1,4 +1,4 @@
-"""Ring-polymer instanton rates (#143) on the symmetric Eckart barrier (``tests/support/eckart.py``, crossover 283 K for
+"""Ring-polymer instanton rates on the symmetric Eckart barrier (``tests/support/eckart.py``, crossover 283 K for
 hydrogen and 200 K for deuterium), whose exact quantum rate follows from the transmission probability, and on a
 bound double well.
 """

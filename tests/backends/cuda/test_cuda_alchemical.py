@@ -1,4 +1,4 @@
-"""Alchemical mixing on the CUDA engine (#546) against the native CPU engine (tests/parity/test_alchemical_native.py
+"""Alchemical mixing on the CUDA engine against the native CPU engine (tests/parity/test_alchemical_native.py
 checks the CPU engine against the reference executor).
 
 fp64 with exact radial functions matches the CPU to rounding (the summation orders differ); fp64 with spline tables

@@ -123,7 +123,7 @@ def maxwell_boltzmann(masses, kt, rng, fix_com=True):
     return vel
 
 
-# ---------------------------------------------------------------- counter-based noise (#44)
+# ---------------------------------------------------------------- counter-based noise
 # With ``noise="hash"`` the random numbers depend only on (seed, atom key, step), not on how atoms are batched or
 # distributed: a run of one structure on one GPU and over many GPUs (``domains=``) draws the same numbers. An
 # atom's key is ``(structure id << 32) + atom index``; the normals come from

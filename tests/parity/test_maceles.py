@@ -1,4 +1,4 @@
-"""MACELES (latent Ewald summation) against mace-torch with the ``les`` package as the oracle (#544).
+"""MACELES (latent Ewald summation) against mace-torch with the ``les`` package as the oracle.
 
 The oracle needs mace-torch >= 0.3.17 (``mace.modules.extensions.MACELES``) and the ``les`` package (ChengUCB/les);
 without them the model-level tests skip, and the pinned kernel rows (``tests/fixtures/les/kernel.json``, written
@@ -346,7 +346,7 @@ def test_partially_periodic_systems_are_refused():
                      torch.zeros(2, dtype=torch.long), 1)
 
 
-# ---------------------------------------------------------------------------------------- native engines (#544)
+# ---------------------------------------------------------------------------------------- native engines
 
 DEVICES = ["cpu", pytest.param("cuda", marks=pytest.mark.cuda)]
 
@@ -562,7 +562,7 @@ def test_native_trained_maceles_off(device):
     _close(res["stress"][1], ref["stress"][1], 1e-10, "stress")
 
 
-# --------------------------------------------------------------------------- drivers: torch-sim, committees, PIMD (#544)
+# --------------------------------------------------------------------------- drivers: torch-sim, committees, PIMD
 
 
 def _kcount(cell, dl):
@@ -758,7 +758,7 @@ def test_native_pimd_runs_maceles(les_program, device):
             scale = max(1.0, float(np.abs(a.log["potential"]).max()))
             np.testing.assert_allclose(b.log["potential"], a.log["potential"], rtol=0, atol=1e-9 * scale)
 
-# ------------------------------------------------------------------------- Metal: the op on the host in fp64 (#544)
+# ------------------------------------------------------------------------- Metal: the op on the host in fp64
 
 
 @pytest.mark.metal
@@ -812,8 +812,8 @@ def test_native_metal_matches_reference():
 @pytest.mark.metal
 def test_native_metal_md_and_relaxation():
     """The MD and relaxation drivers with a MACELES model on Metal (fp32; the drivers keep the float64 host state for
-    these models, #544) follow the CPU engine in fp64: NVE energies to fp32 rounding per atom over 10 steps, the same
-    trajectory to 1e-4 A, and a relaxation that ends at the CPU's energy to fp32 rounding (#641)."""
+    these models) follow the CPU engine in fp64: NVE energies to fp32 rounding per atom over 10 steps, the same
+    trajectory to 1e-4 A, and a relaxation that ends at the CPU's energy to fp32 rounding."""
     from support.devices import skip_unless_metal
 
     from turbomace import load

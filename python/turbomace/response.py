@@ -1,4 +1,4 @@
-"""Field response of polar models: Born effective charges, polarisability and polarisation (#545, part A).
+"""Field response of polar models: Born effective charges, polarisability and polarisation (part A).
 
 A polar model (mace-torch's ``PolarMACE``) takes a uniform external electric field ``E`` (``atoms.info["external_field"]``,
 V/Angstrom) and returns forces and the total dipole ``mu = sum_i (q_i r_i + p_i)`` (e Angstrom) with it. The response

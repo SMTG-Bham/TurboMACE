@@ -37,7 +37,7 @@ def load_spline_for_accuracy(program, *, device="cpu", precision="fp64"):
 def gpu_spline_table():
     """CPU fp64 tables built inside this block are the double table the GPU backends upload (TM_SPLINE_PACK=0).
 
-    The CPU fp64 engine reads a packed table by default (#294) whose grid also meets spline_tol with float C and D
+    The CPU fp64 engine reads a packed table by default whose grid also meets spline_tol with float C and D
     coefficients, so its results differ from the GPU's at the level of the spline tolerance (a relative 1e-10 to
     1e-9 on the synthetic models). Tests that compare a GPU engine with a CPU reference at a tighter tolerance than
     that build the reference here, so both engines read the same table. The tables are built at the first call,
@@ -63,7 +63,7 @@ def regen_cases(counts="1"):
     """(TM_MD_REGEN, TM_REGEN_ONCE) cases of the drivers' counts-only-graph tests: stored edges; the counts-only graph
     with every tile's edges regenerated in each pass (``TM_REGEN_ONCE=0``, the path of calls with no room for the
     edges); and the counts-only graph with the default ``TM_REGEN_ONCE``, which materialises the edges once per call
-    when they fit (#105), so the engine reports a counts-only graph only until that call."""
+    when they fit, so the engine reports a counts-only graph only until that call."""
     return (("0", "0"), (counts, "0"), (counts, None))
 
 
@@ -120,7 +120,7 @@ def _open_wire(axis, rest):
 
 
 def open_cell_cases():
-    """Partially periodic structures whose cell is singular along the open directions (#490), as
+    """Partially periodic structures whose cell is singular along the open directions, as
     ``name -> (singular, frame, proper)``: the structure with the singular cell (ASE's slab cell ``[a, b, 0]``, a c
     vector in the plane or of 1e-14 A, a wire with zero or partly zero open rows), the same structure with the frame
     the searches complete such a cell with written out (the periodic rows are axis-aligned, so the completion is exact
@@ -141,7 +141,7 @@ def open_cell_cases():
 
 def mace_batch(model, atoms_list, head=None, features=None):
     """Construct the reference graph through the public MACE data API. ``head`` is one head for every structure or
-    a list with one head per structure (#516)."""
+    a list with one head per structure."""
     from mace import data as mdata
     from mace.tools import torch_geometric, utils
 
@@ -183,7 +183,7 @@ def mace_oracle(model, atoms_list, head=None, features=None):
 @contextlib.contextmanager
 def _mps_double_as_float():
     """mace-torch sums node energies after ``.double()`` (``ScaleShiftMACE.forward``), which MPS cannot do: keep
-    tensors on ``mps`` in float32 for the duration (#510). CPU tensors are unaffected."""
+    tensors on ``mps`` in float32 for the duration. CPU tensors are unaffected."""
     double = torch.Tensor.double
 
     def as_float_on_mps(self, *args, **kwargs):
@@ -197,7 +197,7 @@ def _mps_double_as_float():
 
 
 def mace_on_mps(model, atoms_list, head=None):
-    """Energies/forces/stresses of mace-torch itself on the Apple GPU in float32 (#510). MPS has no float64, so a
+    """Energies/forces/stresses of mace-torch itself on the Apple GPU in float32. MPS has no float64, so a
     float32 copy of the model and graph is moved there (a checkpoint must be loaded on the CPU first: unpickling
     float64 storage onto ``mps`` fails), the forward runs under a float32 default dtype, and the single ``.double()`` of the
     energy sum stays in float32."""

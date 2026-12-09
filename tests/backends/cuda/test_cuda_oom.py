@@ -22,7 +22,7 @@ def test_neighbor_list_and_engine_work_after_engine_oom():
     is freed, and the next neighbour list and engine call on a small system give the same results as
     before the OOM.
 
-    What the engine guarantees after the failure (#371): the next call chooses its plan (tile rows,
+    What the engine guarantees after the failure: the next call chooses its plan (tile rows,
     host offload, checkpointing, kept tiles, tiled geometry, the conv gH buffer) from the memory free
     at that call, as a freshly loaded engine does, not the plan chosen while memory was short. With the
     same plan the results are bit-identical; different plans agree only to rounding (the 1024-row
@@ -84,8 +84,8 @@ def test_neighbor_list_and_engine_work_after_engine_oom():
     del fresh_model
     torch.cuda.empty_cache()
     again = tm.compute_torch(*big_args, version=failed)
-    # (tile rows, host offload, checkpoint, lazy tile lists, tiled geometry, gH buffer): before #371 the
-    # recovered engine kept (1024, True, ...) from the failed call
+    # (tile rows, host offload, checkpoint, lazy tile lists, tiled geometry, gH buffer): the recovered
+    # engine must not keep the failed call's plan
     assert plan(tm) == fresh_plan
     for key in ("energy", "forces", "dE_dstrain"):
         assert torch.equal(again[key], fresh[key]), key

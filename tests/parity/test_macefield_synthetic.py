@@ -1,4 +1,4 @@
-"""Synthetic MACEField models (#641) against mace-field's own forward pass: shapes that the tutorial checkpoints of
+"""Synthetic MACEField models against mace-field's own forward pass: shapes that the tutorial checkpoints of
 ``test_macefield.py`` do not cover.
 
 - Several heads: a two-head ``MACEField`` built through mace-field's public constructor (the field blocks are shared by
@@ -71,7 +71,7 @@ def test_two_head_program(oracle):
     ref, at = oracle["ref"], oracle["at"]
     tm = load(oracle["all"], radial="exact")
     assert tm.is_field and sorted(tm.available_heads) == ["a", "b"]
-    # 0e + 1o hidden features keep the dot_uvu / scale_uvu lowering (no field_tp, #641), so Metal runs them
+    # 0e + 1o hidden features keep the dot_uvu / scale_uvu lowering (no field_tp), so Metal runs them
     assert "field_tp" not in [op.op for op in tm.program.ops]
     field = tuple(ref["field"])
     for h in ("a", "b"):

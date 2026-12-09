@@ -85,7 +85,7 @@ def lower(program: Program, engine_cls=None, spline: bool = True, spline_tol: fl
     frame = program.meta.get("sh_frame", "xyz")
     if frame != "xyz":
         if frame != "yzx" or not hasattr(eng, "set_sh_frame"):
-            # An engine that also rejects one of the ops (HIP and the polar ops of PolarMACE, #355) names
+            # An engine that also rejects one of the ops (HIP and the polar ops of PolarMACE) names
             # that op, which says more than the frame: let it see them before reporting the frame.
             for kind, inputs, output, ints, reals in calls:
                 eng.add_op(kind, inputs, output, ints, reals)
@@ -118,7 +118,7 @@ def _nl_fuse_enabled() -> bool:
 
 
 def fuse_nl_gate(calls, ids):
-    """Fuse the NonLinear interaction block's ``node_div -> add -> gate`` chain into one op (#23).
+    """Fuse the NonLinear interaction block's ``node_div -> add -> gate`` chain into one op.
 
     ``gate(node_div(m1, rho) + res)`` becomes ``nl_gate(m1, rho, res)``: the engines form
     ``x = m1 / (a rho + b) + res`` per node inside the gate kernel, so the two intermediate node values

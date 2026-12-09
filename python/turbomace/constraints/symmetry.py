@@ -16,7 +16,7 @@ from .base import Constraint, _Packed, _cat, _number
 
 # ---------------------------------------------------------------- space-group symmetry
 
-# The most lattice points the lattice-rotation search lists (#490): 2^26, about 7 GB at its peak. The box is
+# The most lattice points the lattice-rotation search lists: 2^26, about 7 GB at its peak. The box is
 # (2 n_k + 1) along each lattice direction k, n_k = ceil((longest cell vector + symprec) / plane spacing k): about
 # 3 x 3 x 3 for a compact cell, 669 x 669 x 5 for a 1000 A slab of a 3 A surface cell.
 _MAX_LATTICE_POINTS = 1 << 26
@@ -32,7 +32,7 @@ def _lattice_rotations(cell, symprec, angle_tolerance=None):
     lengths = np.linalg.norm(cell, axis=1)
     rmax = lengths.max() + symprec
     reach = np.ceil(rmax * np.linalg.norm(inv, axis=0))  # |n_k| <= |v| |inv[:, k]|
-    # #490: the search lists every lattice point of that box (about 100 bytes each at its peak); a thin or skewed
+    # the search lists every lattice point of that box (about 100 bytes each at its peak); a thin or skewed
     # cell makes it huge. Counted in floats before anything is allocated.
     points = float(np.prod(2.0 * reach + 1.0))
     if not points <= _MAX_LATTICE_POINTS:

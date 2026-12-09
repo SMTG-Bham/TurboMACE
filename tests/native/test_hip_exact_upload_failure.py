@@ -1,7 +1,7 @@
 """Execute the exact-upload body with failure at every upload stage.
 
 Covers the canonical CUDA function and the generated HIP one, in both feature
-precisions (#355). Host stand-in only: this tests publication/retry of
+precisions. Host stand-in only: this tests publication/retry of
 device-buffer metadata, not GPU execution or inference. The production function
 is extracted, not copied.
 """
@@ -194,7 +194,7 @@ def test_every_exact_upload_failure_retries_complete_state(tmp_path, backend, fe
 
 
 def test_harness_detects_publication_before_upload(tmp_path):
-    """Negative control: the CUDA function with completion published first (main before #355) fails."""
+    """Negative control: the CUDA function with completion published first (the earlier behaviour) fails."""
     function = production_function('cuda', tmp_path)
     guard = '    if (uploaded) return;\n'
     assert function.count(guard) == 1 and function.count('uploaded = true;') == 1

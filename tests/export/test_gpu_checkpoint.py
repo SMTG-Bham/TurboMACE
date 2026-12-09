@@ -1,4 +1,4 @@
-"""A mace-torch checkpoint saved on a GPU exports to the same bytes as the model saved on the CPU (#621).
+"""A mace-torch checkpoint saved on a GPU exports to the same bytes as the model saved on the CPU.
 
 e3nn's code-generated modules rebuild themselves with ``torch.jit.load``, which ignores ``torch.load``'s
 ``map_location``: the checkpoint loaded split between the CPU and the GPU (device mismatch in the export) or,

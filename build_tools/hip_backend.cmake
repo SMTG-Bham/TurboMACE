@@ -80,7 +80,7 @@ target_compile_options(turbomace_hip PRIVATE $<$<COMPILE_LANGUAGE:HIP>:-O3>)
 # C++ sources in some ROCm releases. CMake already owns the HIP language here;
 # consume the header-only interfaces without that compiler-driver workaround.
 target_include_directories(turbomace_hip PRIVATE $<TARGET_PROPERTY:hip::hipcub,INTERFACE_INCLUDE_DIRECTORIES>)
-# ${CMAKE_DL_LIBS}: blas.cpp finds the BLAS library at run time with dladdr/dlsym (#314)
+# ${CMAKE_DL_LIBS}: blas.cpp finds the BLAS library at run time with dladdr/dlsym
 target_link_libraries(turbomace_hip PUBLIC hip::host roc::hipblas BLAS::BLAS ${CMAKE_DL_LIBS}
   PRIVATE roc::rocprim turbomace_hip_host_tables)
 if(TURBOMACE_OPENMP AND OpenMP_CXX_FOUND AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")

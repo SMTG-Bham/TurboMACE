@@ -1,5 +1,5 @@
 #pragma once
-// libnvrtc as an optional run-time dependency (#501): the CUDA backend calls NVRTC only through the entry points
+// libnvrtc as an optional run-time dependency: the CUDA backend calls NVRTC only through the entry points
 // here, loaded with dlopen on first use. Without the library the JIT kernels are not compiled and the engine runs its
 // generic kernels (as with TM_JIT=0), with one notice on standard error.
 //
@@ -67,7 +67,7 @@ inline const NvrtcApi* nvrtc_api() {
     const char* env = std::getenv("TM_NVRTC_LIBRARY");
     const bool named = env && *env;  // a library the user named: its own entry points, nothing else
     for (const std::string& name : nvrtc_library_candidates()) {
-      // The default library is loaded as linking it did (#490's fault injection and other LD_PRELOAD interposers
+      // The default library is loaded as linking it did (fault injection and other LD_PRELOAD interposers
       // still see the calls): global scope, entry points looked up there first, then in the library itself.
       void* h = dlopen(name.c_str(), RTLD_NOW | (named ? RTLD_LOCAL : RTLD_GLOBAL));
       if (!h) {

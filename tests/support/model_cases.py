@@ -55,7 +55,7 @@ def make_variant_cases(name):
     """Export every head and evaluate its MACE oracle once for this architecture."""
     kw = VARIANTS[name]
     # The cases are built once per session, by whichever test asks first, and the model and oracle take torch's
-    # global default dtype: pin float64 so an earlier test cannot change them (#518).
+    # global default dtype: pin float64 so an earlier test cannot change them.
     old = torch.get_default_dtype()
     torch.set_default_dtype(torch.float64)
     try:

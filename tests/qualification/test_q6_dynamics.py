@@ -162,7 +162,7 @@ def test_langevin_independent_ensembles(program, qual):
 
 @pytest.mark.parametrize("barostat", ["isotropic", "anisotropic"])
 def test_md_npt_reuse_matches_fresh_lists(program, qual, barostat):
-    """E20 for turbomace.md's own NpT (stochastic cell rescaling, #41): the neighbour lists are reused under the
+    """E20 for turbomace.md's own NpT (stochastic cell rescaling): the neighbour lists are reused under the
     changing cell by the strain-aware skin rule; with the same counter-based noise, a run that rebuilds every step
     (skin 0) follows the same trajectory and pressure series."""
 

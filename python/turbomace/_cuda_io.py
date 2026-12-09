@@ -43,7 +43,7 @@ class CudaIO:
         self._in_host = self._in_dev = self._out_host = self._out_dev = None
         self._in_np = self._out_np = None
         self._ev = None  # recorded after each host-to-device copy: the staging buffer is rewritten only after it
-        # #104: the views of the last layout. Consecutive calls on structures of one size (an ASE run, a loop over
+        # the views of the last layout. Consecutive calls on structures of one size (an ASE run, a loop over
         # compute()) ask for the same dtypes and shapes, and making the views again was most of the host time of
         # stage() and outputs() (about 15 small tensor operations per call). TM_IO_VIEWS=0 makes them every call (A/B).
         self._stage_key = self._stage_views = None

@@ -1,10 +1,10 @@
-"""Fused conv sender pass (#23, residual kernels).
+"""Fused conv sender pass (residual kernels).
 
 With a symmetric neighbour list (every edge s->n has the reverse edge n->s with the negated vector) and radial
 weights that do not depend on the edge direction, the conv receiver pass also forms dE/dH through the reverse
 edges and the separate sender pass is skipped (TM_CONV_FUSE=0 disables it). It changes only the summation
 order: results must agree with the reference switch to rounding. On an asymmetric graph (one edge removed, a
-domain halo) every edge that has a reverse edge stays fused and a residual sender pass takes the others (#293);
+domain halo) every edge that has a reverse edge stays fused and a residual sender pass takes the others;
 with TM_CONV_FUSE_PART=0 such a graph falls back to the separate sender pass as a whole, as before.
 """
 
@@ -75,7 +75,7 @@ NAMES = ["residual", "plain_first", "agnostic", "three_layers", "agnesi_zbl", "d
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_cpu_fused_sender_matches(tmp_path, precision):
     """The fused sender pass agrees with TM_CONV_FUSE=0 to rounding, on symmetric lists and with one edge removed
-    (the partial fusion, #293; its fallback with TM_CONV_FUSE_PART=0 is test_cpu_conv_partial_fusion)."""
+    (the partial fusion; its fallback with TM_CONV_FUSE_PART=0 is test_cpu_conv_partial_fusion)."""
     ref = _run(tmp_path, NAMES, "cpu", precision, {"TM_CONV_FUSE": "0"}, drop=["residual"])
     _close(_run(tmp_path, NAMES, "cpu", precision, {}, drop=["residual"]), ref, precision)
 
@@ -170,7 +170,7 @@ def _run_recv(tmp_path, cases, precision, env_extra):
 
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_cpu_conv_recv_blocks_match_group_kernels(tmp_path, recv_programs, precision):
-    """TM_CONV_RECV (default on, #287): the instruction-level receiver kernel (blocks of hubs, dE/dweights in a
+    """TM_CONV_RECV (default on): the instruction-level receiver kernel (blocks of hubs, dE/dweights in a
     register, no zero fill per edge) against one recv_group call per output component (TM_CONV_RECV=0). The
     pairs are grouped and summed in another order, so results agree to rounding, not bit for bit. The ISA module
     of the process, one and four threads, the fused sender pass and an asymmetric list (separate sender pass);
@@ -245,7 +245,7 @@ def _run_revt(tmp_path, cases, precision, env_extra):
 
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_cpu_conv_reverse_t_parity_bit_identical(tmp_path, revt_programs, precision):
-    """TM_CONV_REVT (default on, #289): the fused sender pass forms the reverse edge's T from the edge's T by the
+    """TM_CONV_REVT (default on): the fused sender pass forms the reverse edge's T from the edge's T by the
     parity of the harmonic's l (Y(-v) = (-1)^l Y(v) exactly for the engine's Y) and the conv ops share one
     reverse-edge map, verified once per call. Byte-identical outputs to the previous path (TM_CONV_REVT=0):
     the ISA module of the process, both precisions, four threads, one engine over a symmetric list (periodic
@@ -354,7 +354,7 @@ def _run_part(tmp_path, cases, precision, env_extra):
 @pytest.mark.parametrize("isa", ["auto", "base", "v3"])
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_cpu_conv_partial_fusion(tmp_path, part_programs, precision, isa):
-    """Partial fusion (#293, TM_CONV_FUSE_PART, default on): on a list with edges that have no reverse edge (a
+    """Partial fusion (TM_CONV_FUSE_PART, default on): on a list with edges that have no reverse edge (a
     domain halo: the edges sent by ghost rows; a thinned list; a duplicated edge) the receiver pass fuses every
     paired edge and a residual sender pass takes the others.
     - Against the two passes (TM_CONV_FUSE=0) it changes the order of the dE/dH sums, so results agree to
@@ -399,9 +399,8 @@ def test_cpu_conv_partial_fusion(tmp_path, part_programs, precision, isa):
                 assert same(part[f"{name}/{graph}/{q}"], part[f"{name}/fresh_{graph}/{q}"]), (name, graph, q)
 
 
-# The exact radial network (#296: last layer per block of edges) on the lists of PART_SCRIPT, with channel counts
-# that are a compile-time constant (16) or not (12), l = 2, and max_ell = 4 (sender groups of more than 8 pairs,
-# #292).
+# The exact radial network (last layer per block of edges) on the lists of PART_SCRIPT, with channel counts
+# that are a compile-time constant (16) or not (12), l = 2, and max_ell = 4 (sender groups of more than 8 pairs).
 XPART_CASES = [
     ("exact", {}, dict(radial="exact")),
     ("exact_c12", dict(hidden="12x0e+12x1o"), dict(radial="exact")),
@@ -439,9 +438,9 @@ def _run_xpart(tmp_path, cases, precision, env_extra):
 @pytest.mark.parametrize("isa", ["auto", "base", "v3"])
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_cpu_exact_radial_partial_fusion(tmp_path, xpart_programs, precision, isa):
-    """The blocked exact radial weights (#296) with the partial fusion (#293) on a domain halo, a thinned list with a
-    duplicated edge and a symmetric list (the calls of PART_SCRIPT), read in place (#291), at 16 and 12 channels and
-    with sender groups of more than 8 pairs (#292).
+    """The blocked exact radial weights with the partial fusion on a domain halo, a thinned list with a
+    duplicated edge and a symmetric list (the calls of PART_SCRIPT), read in place, at 16 and 12 channels and
+    with sender groups of more than 8 pairs.
     - Old against new through the switches: the default against TM_REX_BLOCK=0 with TM_CONV_FUSE_PART=0 (the
       materialised weights and the whole-graph fallback to two passes), and against each switch alone, to rounding.
     - TM_CONV_FUSE_PART=0 runs the two passes of TM_CONV_FUSE=0 on every list with an unpaired edge (byte-identical)
@@ -461,7 +460,7 @@ def test_cpu_exact_radial_partial_fusion(tmp_path, xpart_programs, precision, is
         for k in got:
             # not exact_c12 in the base module: there main (c6f5b6b) already depends on the thread count, with the
             # spline tables too and on the periodic list (its linear layers through OpenBLAS in row chunks per
-            # thread; 12 channels only, the 8- and 16-channel models do not; conv group lead, job 61761350)
+            # thread; 12 channels only, the 8- and 16-channel models do not)
             if isa == "base" and k.startswith("exact_c12/"):
                 continue
             assert same(other[k], got[k]), (t, k)
@@ -525,12 +524,12 @@ def test_cpu_conv_recv_block_kernels_native(tmp_path, precision, isa):
 
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_cpu_conv_fwd_blocks_bit_identical(tmp_path, recv_programs, precision):
-    """TM_CONV_FWD (default on, #288): the instruction-level forward kernel (weighted inputs in registers, blocks
+    """TM_CONV_FWD (default on): the instruction-level forward kernel (weighted inputs in registers, blocks
     of output or input components) keeps the sums of the previous loops (TM_CONV_FWD=0) term for term, so
     energies, forces and virials are bit-identical. The ISA module of the process, four threads; l = 2 hidden
     features (output components with 4 and 5 pairs), max_ell=4 (a hub with 9 pairs, split), channel counts with a
     scalar tail, materialised weights and the exact radial path."""
-    env = {"OMP_NUM_THREADS": "4", "TM_CONV_TILE": "1"}  # the order-keeping kernels (the v3/v4 default is 2, #506)
+    env = {"OMP_NUM_THREADS": "4", "TM_CONV_TILE": "1"}  # the order-keeping kernels (the v3/v4 default is 2)
     ref = _run_recv(tmp_path, recv_programs, precision, dict(env, TM_CONV_FWD="0"))
     got = _run_recv(tmp_path, recv_programs, precision, env)
     assert ref.keys() == got.keys()
@@ -572,7 +571,7 @@ def test_cpu_conv_fwd_block_kernels_native(tmp_path, precision, isa):
 
 @pytest.mark.parametrize("isa", ["base", "v3", "v4"])
 def test_cpu_sph_parity_native(tmp_path, isa):
-    """#289: the engine's harmonics of the exactly negated unit vector are (-1)^l times the edge's, bit for bit, and
+    """The engine's harmonics of the exactly negated unit vector are (-1)^l times the edge's, bit for bit, and
     a CG-weighted sum of them (pair_T) is 0 - T, in float64 and float32, compiled with the flags of each ISA build
     (v3/v4: FMA contraction). Random directions, axis-aligned ones (zero components) and tiny components."""
     compiler = shutil.which(os.environ.get("CXX", "c++"))
@@ -651,7 +650,7 @@ np.savez(sys.argv[1], **out)
 
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_cpu_fused_sender_skin_pair_dependent(tmp_path, precision):
-    """Review of #23: a pair-dependent radial (NonLinear block, ordered element-pair inputs) must never take the
+    """A pair-dependent radial (NonLinear block, ordered element-pair inputs) must never take the
     fused pass. With skin edges (r >= r_max) checked first, a sampled weight comparison saw zero weights in both
     directions and passed wrongly (forces off by up to 13 eV/A). Also checks fusion with a skin list on a
     direction-symmetric radial."""
@@ -673,12 +672,12 @@ def test_cpu_fused_sender_skin_pair_dependent(tmp_path, precision):
             assert np.abs(a - b).max() <= tol * max(1.0, float(np.abs(b).max())), (name, k)
 
 
-# The edge-tiled forward kernel (#316, TM_CONV_TILE) on the lists of PART_SCRIPT (a domain halo, a periodic list, a
+# The edge-tiled forward kernel (TM_CONV_TILE) on the lists of PART_SCRIPT (a domain halo, a periodic list, a
 # thinned one with a duplicated edge, moved atoms). residual, three_layers, agnesi_zbl (per-pair grids), hidden_l2_c16
 # (l = 2 features: the run-time pattern kernels): spline rows read by the kernel; att: materialised weights in place;
 # exact: blocked exact rows copied into the tile's scratch; hidden_l2 (8 channels: tiled in fp64, not a multiple of two
 # fp32 vectors), c12 (never two whole vectors) and lmax4 (an l = 4 output block): the per-edge path. c32: whole chunks of
-# two 64-byte vectors in fp32 too (#505; in fp64 also hidden_l2_c16, while hidden_l2 keeps 32-byte vectors there).
+# two 64-byte vectors in fp32 too (in fp64 also hidden_l2_c16, while hidden_l2 keeps 32-byte vectors there).
 TILE_CASES = [c for c in RECV_CASES if c[0] in ("residual", "hidden_l2", "att", "c12", "lmax4", "exact")] + [
     ("hidden_l2_c16", dict(hidden="16x0e+16x1o+16x2e", max_ell=2), {}),
     ("c32", dict(hidden="32x0e+32x1o"), {})] + [
@@ -741,9 +740,9 @@ def _run_tile(tmp_path, cases, precision, env_extra):
 @pytest.mark.parametrize("isa", ["auto", "base", "v3"])
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_cpu_conv_tile_bit_identical(tmp_path, tile_programs, precision, isa):
-    """TM_CONV_TILE (#316): the edge-tiled forward kernel with the per-edge path's sums (TM_CONV_TILE=1) gives energy,
+    """TM_CONV_TILE: the edge-tiled forward kernel with the per-edge path's sums (TM_CONV_TILE=1) gives energy,
     forces, virial and per-atom energies byte for byte equal to the per-edge path (TM_CONV_TILE=0). The build's default
-    is that kernel in the base module and TM_CONV_TILE=2 in the v3 and v4 modules (#506), byte for byte.
+    is that kernel in the base module and TM_CONV_TILE=2 in the v3 and v4 modules, byte for byte.
     - Each ISA module (an unsupported one falls back to base; =1 forces the kernel in base, whose fp64 default is off),
       both precisions, 1, 4 and 16 threads, on a domain halo, a periodic list, a thinned list and moved atoms.
     - Spline rows read by the kernel (fp64 packed table, fp32 table), materialised attention weights in place, blocked
@@ -753,7 +752,7 @@ def test_cpu_conv_tile_bit_identical(tmp_path, tile_programs, precision, isa):
       every edge evaluated (TM_CONV_SKIP=0), each against TM_CONV_TILE=0 under the same switch.
     - The cases that keep the per-edge path (l = 4 output blocks, channel counts that are not two whole vectors) say so
       under TM_DEBUG, and the tiled paths ran.
-    - v4 module: the kernel on 64-byte vectors (TM_CONV_TILE_ZMM=1, #505) and on 32-byte vectors give the same bytes.
+    - v4 module: the kernel on 64-byte vectors (TM_CONV_TILE_ZMM=1) and on 32-byte vectors give the same bytes.
     - TM_CONV_TILE=2 (one term at a time) agrees to rounding."""
     run = lambda **kw: _run_tile(tmp_path, tile_programs, precision, dict(kw, TM_ISA=isa, TM_DEBUG="1"))  # noqa: E731
     same = lambda a, b: a.dtype == b.dtype and a.tobytes() == b.tobytes()  # noqa: E731
@@ -775,7 +774,7 @@ def test_cpu_conv_tile_bit_identical(tmp_path, tile_programs, precision, isa):
         default, _ = run(OMP_NUM_THREADS=threads)
         if _module_of(isa) == "base":
             check(default, ref, f"default t{threads}")
-        else:  # one term at a time by default (#506)
+        else:  # one term at a time by default
             check(default, run(OMP_NUM_THREADS=threads, TM_CONV_TILE="2")[0], f"default t{threads}")
     extras = [dict(TM_CONV_TILE_EDGES="3"), dict(TM_REX_BLOCK="0"), dict(TM_CONV_SKIP="0")]
     if precision == "fp64":
@@ -787,7 +786,7 @@ def test_cpu_conv_tile_bit_identical(tmp_path, tile_programs, precision, isa):
         if "TM_CONV_TILE_EDGES" not in extra:  # every weight source through scratch or in place
             assert "tiled" in log, (extra, log)
     ref, _ = run(OMP_NUM_THREADS="4", TM_CONV_TILE="0")
-    if isa == "auto":  # 64-byte vectors in the v4 module (#505; elsewhere the switch is ignored): the same bytes
+    if isa == "auto":  # 64-byte vectors in the v4 module (elsewhere the switch is ignored): the same bytes
         for zmm in ("0", "1"):
             got, log = run(OMP_NUM_THREADS="4", TM_CONV_TILE="1", TM_CONV_TILE_ZMM=zmm)
             check(got, ref, f"TM_CONV_TILE_ZMM={zmm}")

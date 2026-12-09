@@ -1,4 +1,4 @@
-"""Fixed atoms in path-integral runs (#527): ``FixAtoms`` and ``FixCartesian`` read from ``atoms.constraints``.
+"""Fixed atoms in path-integral runs: ``FixAtoms`` and ``FixCartesian`` read from ``atoms.constraints``.
 
 A fixed atom (or Cartesian component) is classical and immobile: every bead stays at the input position. In a
 harmonic trap the atoms move independently, so the free components give the exact finite-P values of the free

@@ -34,7 +34,7 @@ typedef float fp;
 R"MSL()MSL";
 
 // Receiver backward, forward and sender backward kernels. Spline weights (table rows located per edge), or with
-// wm materialised weights (#508: the attention block's edge_mlp output): the kernels keep their buffer slots, but
+// wm materialised weights (the attention block's edge_mlp output): the kernels keep their buffer slots, but
 // `table` is then Wm [E, n_out] (n_out = its row stride), the location buffers are unused, and the receiver pass
 // writes dE/dWm through the `gr` slot when `write_he` is set (no dE/dr term: edge_mlp's backward forms it).
 inline std::string gen_conv_src(const ConvOp& host, int NY, bool fuse, bool wm = false) {
@@ -71,7 +71,7 @@ kernel void conv_recv_jit(constant long& N [[buffer(0)]], constant int& C [[buff
   const long n = long(bid) / J;
   const int chunk = int(bid) % J;
   // channels [u0, u0 + Bu): one dispatch covers every channel unless the pipeline's thread limit is below the
-  // channel count (MACE-OMOL-0's 1024-channel first layer, #486); then ordered dispatches each add their share
+  // channel count (MACE-OMOL-0's 1024-channel first layer); then ordered dispatches each add their share
   const int ul = int(u_), u = u0 + ul, lane = ul & 31, wid = ul >> 5, nw = int(Bu) >> 5;
   int par = 0;
 )MSL";
@@ -258,12 +258,12 @@ kernel void conv_send_jit(constant long& N [[buffer(0)]], constant int& C [[buff
 
 // Symmetric contraction forward / backward with the monomials, entries and component indices baked in.
 //
-// The coefficient table is the same for every atom of an element, so re-reading it for every atom made the
-// kernel bound by cache bandwidth. A threadgroup now handles a tile of up to 4 atoms of one element (one
+// The coefficient table is the same for every atom of an element, so re-reading it for every atom would make the
+// kernel bound by cache bandwidth. A threadgroup handles a tile of up to 4 atoms of one element (one
 // simdgroup per atom) for one 32-channel slab, and the coefficients of 64 entries at a time are staged in
 // threadgroup memory (double buffered, one barrier per chunk) and shared by the 4 atoms. Large blocks are
 // register-limited to 384 threads per threadgroup on an M1 Max: 128-thread groups fill that in threes, where
-// 256-thread groups left a third idle (4 atoms instead of 8: layer 0 of MACE-MP-0 medium 1.2x faster).
+// 256-thread groups leave a third idle (hence 4 atoms, not 8).
 inline constexpr int kSymTile = 4;    // atoms per threadgroup
 inline constexpr int kSymChunk = 64;  // staged coefficient entries per chunk
 
@@ -444,8 +444,7 @@ inline std::string gen_symcon_src(const SymconOp& host) {
   };
 
   // One kernel per output block (same arguments; dispatched in turn, so the backward ones accumulate into GX).
-  // Combining the blocks in one kernel made a large block's register use apply to all of them: layer 0 of
-  // MACE-MP-0 medium (L=0 and L=1 outputs) ran 1.4x slower forward and 1.25x backward on an M1 Max.
+  // Combining the blocks in one kernel makes a large block's register use apply to all of them, which is slower.
   for (int b = 0; b < nb; ++b) {
     o << head(("symcon_fwd_jit_b" + std::to_string(b)).c_str(), false);
     emit_block(b, false);

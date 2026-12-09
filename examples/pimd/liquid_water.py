@@ -1,4 +1,4 @@
-"""Liquid-water qualification of turbomace.pimd (#146): kinetic energies, radial distribution functions, the D2O
+"""Liquid-water qualification of turbomace.pimd: kinetic energies, radial distribution functions, the D2O
 isotope effect, and convergence in P and timestep, with throughput.
 
 A box of water at 1 g/cm^3 and 300 K (built and relaxed with the same model) is run classically (P = 1) and as ring

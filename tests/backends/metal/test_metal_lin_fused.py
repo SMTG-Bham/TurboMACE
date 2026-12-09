@@ -1,4 +1,4 @@
-"""One launch per linear layer on Metal (#391, ``TM_METAL_LIN_FUSED``): the linear and element-linear layers as one
+"""One launch per linear layer on Metal (``TM_METAL_LIN_FUSED``): the linear and element-linear layers as one
 ``k_lin_fused`` dispatch per layer and pass (every irreps block, element range and path) against the per-block GEMMs
 (``TM_METAL_LIN_FUSED=0``), on every synthetic architecture and on a larger mixed-element graph whose blocks span
 several partial tiles. The switch is read at every call, so one engine runs both paths; sums are reassociated, so the

@@ -78,7 +78,7 @@ inline bool compile_nvrtc_run(const std::string& source, const char* name, const
     report("cache hit");
     return true;
   }
-  const NvrtcApi* api = nvrtc_api();  // (dlopen, #501: none without libnvrtc, and the caller uses its generic kernel)
+  const NvrtcApi* api = nvrtc_api();  // (dlopen: none without libnvrtc, and the caller uses its generic kernel)
   if (!api) {
     report("no libnvrtc");
     return false;

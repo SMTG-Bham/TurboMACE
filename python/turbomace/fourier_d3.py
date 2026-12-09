@@ -1,4 +1,4 @@
-"""Reciprocal-space DFT-D3(BJ) for fully periodic cells: FourierD3 (#551).
+"""Reciprocal-space DFT-D3(BJ) for fully periodic cells: FourierD3.
 
 Implements the method of V. Valeeva, C. H. Ho, M. Geiger, F. Pellegrini, G. Csanyi, E. Kucukbenli and C. Ortner,
 "A fast summation method for the DFT-D3 dispersion correction", arXiv:2607.15103 (2026), from the paper:
@@ -146,7 +146,7 @@ class FourierD3:
 
     As a model correction, pass an instance as ``turbomace.load(..., dispersion=FourierD3(...))`` (or to any driver
     that takes ``dispersion=``): the model then adds the native FourierD3 of every fully periodic system instead of
-    real-space D3 (#551). Real-space :class:`turbomace.Dispersion` stays the default; this is opt-in only. Native
+    real-space D3. Real-space :class:`turbomace.Dispersion` stays the default; this is opt-in only. Native
     evaluation uses mesh summation and ignores ``device``, ``skin``, ``k_cut`` (the model's device decides) and
     supports B-spline orders up to 12 and at most 32 elements per system.
 
@@ -268,7 +268,7 @@ class FourierD3:
                 return (size,) * 3
         return (128,) * 3
 
-    # ------------------------------------------------------------------------------------------ native (#551)
+    # ------------------------------------------------------------------------------------------ native
     def _native_options(self):
         return dict(self.parameters, cn_cutoff=self.cn_cutoff, mesh=None if self.mesh is None else list(self.mesh),
                     mesh_spacing=self.mesh_spacing, order=self.order, rank_tol=self.rank_tol, max_rank=self.max_rank)

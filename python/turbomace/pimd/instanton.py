@@ -1,4 +1,4 @@
-"""Ring-polymer instanton rates below the crossover temperature (#143).
+"""Ring-polymer instanton rates below the crossover temperature.
 
 Ring-polymer instanton theory (Richardson and Althorpe, J. Chem. Phys. 131, 214106 (2009); the rate expression below
 is Eq. 22 of J. O. Richardson, J. Chem. Phys. 144, 114106 (2016), arXiv:1512.04292) gives deep-tunnelling rates from

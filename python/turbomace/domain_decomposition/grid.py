@@ -1,8 +1,8 @@
-"""3D domain grid over a periodic cell (#39).
+"""3D domain grid over a periodic cell.
 
 Ranks form a ``Px x Py x Pz`` grid in fractional coordinates (rank = (ix * Py + iy) * Pz + iz); rank ``(i, j, k)``
 owns ``[cuts[0][i], cuts[0][i+1]) x [cuts[1][j], ...) x [cuts[2][k], ...)``. The cut planes are even (``i/Px``) by
-default; :meth:`Grid.balance` moves them so every slab of ranks along an axis has the same work (#43). The grid
+default; :meth:`Grid.balance` moves them so every slab of ranks along an axis has the same work. The grid
 stays a tensor product, so the neighbours of a domain are the same 26 for any cuts. Direction ``d`` (26 of them, every offset in {-1, 0, 1}^3
 but zero) points at the neighbouring domain ``coords + d`` (wrapped); ``image[d]`` is how many periods that
 wraps per axis. A rank sends direction ``d`` the owned atoms within one cutoff of that neighbour's domain,
@@ -37,9 +37,8 @@ def choose_grid(P: int, lengths, halo: float = 0.0) -> tuple:
 
     ``lengths`` are the cell's plane spacings and ``halo`` the halo width (cutoff plus skin), both in Angstrom. A
     domain's ghosts fill a shell ``halo`` thick on the axes that are split; an axis with one domain stays periodic on
-    the rank and has no ghosts or exchanges, so its faces cost nothing (#678: the earlier cost, the surface of one
-    domain over all three axes, charged them and picked 2x2x3 over 1x3x4 for a cube on 12 ranks, which has more
-    ghosts). The cost is the ghost volume over the domain volume, ``prod(d + 2 halo [split]) / prod(d) - 1``, so the
+    the rank and has no ghosts or exchanges, so its faces cost nothing. The cost is the ghost volume over the domain
+    volume, ``prod(d + 2 halo [split]) / prod(d) - 1``, so the
     shell's edges and corners count; with ``halo=0`` it is the first-order term, the area of the exchanged faces
     over the volume. Grids whose split axes are thinner than ``halo`` are skipped while another fits (``Grid``
     raises for one that does not). Ties go to the first in order of increasing Px, then Py."""
@@ -136,7 +135,7 @@ class Grid:
         """A deformed cell (NpT, variable-cell relaxation): the domains keep their fractional bounds; the halo in
         fractional units follows the new plane spacings. Raises if a domain becomes thinner than the halo, or if the
         cell is not finite, singular (``|det| <= 1e-12``) or so thin that the cutoff spans more than 2^20 lattice
-        planes, which the neighbour search would reject (#493: a collapsed NpT cell)."""
+        planes, which the neighbour search would reject (a collapsed NpT cell)."""
         cell = np.asarray(cell, dtype=np.float64)
         with np.errstate(all="ignore"):
             det = np.linalg.det(cell)

@@ -225,7 +225,7 @@ struct EdgeMlpOp : Op {
     }
   }
 
-  // Lean path (#23 att; TM_ATT_MLP=0 keeps the original one for A/B): with a linear output layer and at least one
+  // Lean path (att; TM_ATT_MLP=0 keeps the original one for A/B): with a linear output layer and at least one
   // hidden layer, the output GEMM writes R directly and the output mask m_e (0 past r_max, cut(r) when the cutoff
   // multiplies the output) scales the rows of the last hidden activation instead, so no [E, K] pre-activation,
   // copy or gradient exists; hidden activations share one buffer (backward needs only the pre-activations).
@@ -236,10 +236,10 @@ struct EdgeMlpOp : Op {
   real mask(const Graph& g, int64_t e) const {
     return g.r[e] < r_max ? (basis.apply_cutoff ? real(1) : cut[e]) : real(0);
   }
-  // Fused lean path (#505; TM_ATT_FUSE=0 keeps the separate passes below): every elementwise pass runs as mm_epi's
+  // Fused lean path (TM_ATT_FUSE=0 keeps the separate passes below): every elementwise pass runs as mm_epi's
   // epilogue on the rows the GEMM has just written, and the forward stores c act'(z) over z, so the backward
-  // evaluates no activation (a SiLU pass over [E, 256] took 70-85% of the time of a 256 x 256 GEMM in fp64, about
-  // 50% in fp32; Ice Lake). Each element takes the same
+  // evaluates no activation (a SiLU pass over [E, 256] takes 50-85% of the time of a 256 x 256 GEMM). Each element
+  // takes the same
   // operations as in the separate passes (act_eval gives the same value and derivative whether or not it also
   // writes the other): the same bits. Not for the last hidden layer when the cutoff multiplies the output
   // (apply_cutoff false): its backward also needs c act(z), so it keeps z.
@@ -603,7 +603,7 @@ struct NodeInputOp : Op {
     const auto& perm = eng.internal_to_user_nodes();
     const int64_t D = ir.dim;
     real* o = eng.val(out).data.data();
-    if (eng.input_per_system(out)) {  // one row per system, gathered by the graph's system index (#23)
+    if (eng.input_per_system(out)) {  // one row per system, gathered by the graph's system index
       if (int64_t(src.size()) != g.S * D) throw std::runtime_error("node_input: missing or wrong-size input");
       for (int64_t j = 0; j < g.N; ++j)
         std::memcpy(o + j * D, src.data() + int64_t(g.system[size_t(j)]) * D, size_t(D) * sizeof(real));
@@ -616,7 +616,7 @@ struct NodeInputOp : Op {
 };
 
 // The uniform external electric field of each atom's system as a 1x1o vector per atom (V/Angstrom, from
-// Engine::set_system_inputs; none: zero), the input of a MACEField model's field blocks (#545). The value always
+// Engine::set_system_inputs; none: zero), the input of a MACEField model's field blocks. The value always
 // needs a gradient: Engine::add_grad_output keeps it, and the sum of its rows over a system is dE/dfield.
 struct FieldInputOp : Op {
   explicit FieldInputOp(const Params&) {}

@@ -1,4 +1,4 @@
-"""The drivers' neighbour-list rebuild on CUDA (#118 round 2): each change gives the bits of the path it replaces.
+"""The drivers' neighbour-list rebuild on CUDA (round 2): each change gives the bits of the path it replaces.
 
 - ``TM_SKIN_TABLE``: the skin reference keeps views of the search's bin table instead of copies.
 - ``TM_GRAPH_CHECK``: the device graph build reads its index check with its final copies (one synchronisation)."""

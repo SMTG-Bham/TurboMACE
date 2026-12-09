@@ -34,8 +34,8 @@ class HostDispersionContext {
                             bool forces, bool virial, bool node_energy);
 
   std::map<std::string, std::int64_t> stats() const;
-  // Diagnostics of the last evaluation (#317): the ATM path (atm_simd, atm_kernel: 0 the scalar loop, 1 the
-  // vector kernel of #317, 2 that of #512; c6_cache_bytes, atm_candidates, atm_accepted, atm_c6_skipped)
+  // Diagnostics of the last evaluation: the ATM path (atm_simd, atm_kernel: 0 the scalar loop, 1 the
+  // plain vector kernel, 2 the rescheduled one; c6_cache_bytes, atm_candidates, atm_accepted, atm_c6_skipped)
   // and, for D4, the charge solver (eeq_minres, eeq_iterations,
   // eeq_adjoint_iterations, eeq_restarts, eeq_backward_error, eeq_matrix_bytes). Empty before the first one.
   std::map<std::string, double> info() const;
@@ -49,7 +49,7 @@ class HostDispersionContext {
   std::unique_ptr<Impl> impl_;
 };
 
-// The embedded D3 reference tables of the elements ``numbers`` (#551), in atomic units: reference counts, reference
+// The embedded D3 reference tables of the elements ``numbers``, in atomic units: reference counts, reference
 // coordination numbers [S x 7], D3-scaled covalent radii (bohr), r4r2 (Q_Z) and the reference C6 [S x S x 7 x 7]
 // (zero beyond the references of an element). Used by the reciprocal-space FourierD3.
 struct D3ReferenceTables {
@@ -61,7 +61,7 @@ D3ReferenceTables host_d3_reference_tables(const std::vector<std::int32_t>& numb
 // Testing hook: the vector cube root of the host ATM kernel on ``n`` values.
 void host_dispersion_testing_cbrt(const double* x, double* out, std::size_t n);
 
-// The host paths a context created now would take (#317), from the environment: atm_simd and atm_kernel
+// The host paths a context created now would take, from the environment: atm_simd and atm_kernel
 // (TM_ATM_SIMD), c6_cache_bytes (TM_C6_CACHE_MB) and minres_atoms (TM_EEQ_MINRES). Throws std::invalid_argument for a
 // value that is not a whole nonnegative number.
 std::map<std::string, double> host_dispersion_options();

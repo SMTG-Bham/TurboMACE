@@ -1,6 +1,6 @@
-/* LAMMPS plugin registration for pair_style turbomace (#40): `plugin load turbomaceplugin.so`. A build with
+/* LAMMPS plugin registration for pair_style turbomace: `plugin load turbomaceplugin.so`. A build with
    KOKKOS (TURBOMACE_KOKKOS=ON) also registers turbomace/kk and turbomace/kk/device. Both register compute
-   turbomace/timing (#669). */
+   turbomace/timing. */
 #include "lammpsplugin.h"
 #include "version.h"
 
@@ -47,7 +47,7 @@ extern "C" void lammpsplugin_init(void *lmp, void *handle, void *regfunc)
     (*register_plugin)(&plugin, lmp);
   }
 #endif
-  plugin.style = "compute";  // compute turbomace/timing (#669)
+  plugin.style = "compute";  // compute turbomace/timing
   plugin.name = "turbomace/timing";
   plugin.info = "Wall time per call of pair_style turbomace by stage (graph, transfers, forward, backward, halo "
                 "exchange), slowest rank";

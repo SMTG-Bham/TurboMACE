@@ -1,4 +1,4 @@
-"""Symmetric contraction on CUDA (#23): the depth-first NVRTC kernels (split into parts) and the generic
+"""Symmetric contraction on CUDA: the depth-first NVRTC kernels (split into parts) and the generic
 depth-first walk kernels that large monomial sets fall back to (CLAUDE.md NEEDS TESTING 6)."""
 
 import warnings
@@ -20,7 +20,7 @@ def big():
     """Correlation 4 on 16 input components (max_ell 3): 2652 walk nodes and 2091 coefficient entries in the
     first layer (968 stored monomials), formerly beyond the NVRTC limits (160 stored monomials, 4000 in total)."""
     prog = export_model(make_model(hidden="4x0e+4x1o", max_ell=3, correlation=4))
-    with gpu_spline_table():  # fp64 CPU reference on the GPU's double spline table (#294), compared at 1e-10
+    with gpu_spline_table():  # fp64 CPU reference on the GPU's double spline table, compared at 1e-10
         ref = {p: load(prog, precision=p).compute(sample_structures()) for p in ("fp64", "fp32")}
     return prog, ref
 

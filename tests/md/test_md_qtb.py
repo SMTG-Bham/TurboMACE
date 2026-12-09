@@ -1,4 +1,4 @@
-"""Quantum thermal bath spectrum, oscillator energies, adaptation and continuation (#532)."""
+"""Quantum thermal bath spectrum, oscillator energies, adaptation and continuation."""
 
 import numpy as np
 import pytest

@@ -1,4 +1,4 @@
-"""Replica exchange in path-integral runs (#526): a temperature ladder and umbrella windows.
+"""Replica exchange in path-integral runs: a temperature ladder and umbrella windows.
 
 Checks: a harmonic ladder keeps every temperature's exact finite-P averages with exchange on (Trotter and Eco springs);
 the internal-mode rescaling keeps the acceptance high as the bead number grows; umbrella windows with exchange give

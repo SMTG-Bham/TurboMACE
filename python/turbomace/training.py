@@ -1,4 +1,4 @@
-"""Differentiable evaluation of a TurboMACE program for training (#516).
+"""Differentiable evaluation of a TurboMACE program for training.
 
 :class:`TrainableProgram` evaluates a :class:`~turbomace.program.Program` with plain torch operations (the
 reference executor, :mod:`turbomace.reference`) and holds the program's weights as ``torch.nn.Parameter``.
@@ -48,7 +48,7 @@ def _nonlinear_node_divs(program: Program) -> set:
 
 
 def _buffer_name(name: str) -> str:
-    """A module attribute name for the program tensor ``name`` (``"linear_w#12"`` -> ``"linear_w_12"``)."""
+    """A module attribute name for the program tensor ``name`` (``"linear_w "`` -> ``"linear_w_12"``)."""
     return re.sub(r"\W", "_", name)
 
 

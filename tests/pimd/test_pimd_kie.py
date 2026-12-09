@@ -1,4 +1,4 @@
-"""Kinetic isotope effects by path-integral free-energy perturbation (#536).
+"""Kinetic isotope effects by path-integral free-energy perturbation.
 
 Benchmark: hydrogen and deuterium on the symmetric Eckart barrier of ``tests/pimd/test_pimd_rates.py`` (a reactant
 free along the coordinate), whose exact quantum rates follow from the transmission probability. Along a collective

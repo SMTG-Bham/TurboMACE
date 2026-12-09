@@ -1,6 +1,6 @@
-"""MD with ``domains=`` stops a run whose atoms outrun the integrator while energies and forces stay finite (#387).
+"""MD with ``domains=`` stops a run whose atoms outrun the integrator while energies and forces stay finite.
 
-The limit is the batched driver's (``turbomace.md.driver._RUNAWAY_STEP``, 10 A of ``|v| dt`` in one step, #382). The
+The limit is the batched driver's (``turbomace.md.driver._RUNAWAY_STEP``, 10 A of ``|v| dt`` in one step). The
 ranks reduce the largest ``|v| dt`` together with the skin check they already reduce every step, so all of them stop at
 the same step: ``MD(..., domains=)`` returns ``failed=True`` with a warning, ``run_md`` raises ``FloatingPointError``.
 Before, 216 H2O with MACE-MP-0 at 3 fs with hydrogen mass repartitioning ran over one and two domains to 1e13-1e17 K
@@ -69,7 +69,7 @@ def _failing_step(limit=None, monkeypatch=None):
 
 def test_run_md_stops_a_fast_run(monkeypatch):
     """run_md raises at the step whose atoms first move more than the batched driver's limit; with the limit off the
-    same run goes on with finite energies (the hole of #387)."""
+    same run goes on with finite energies."""
     step = _failing_step()
     assert 3 < step < 50
     later = _failing_step(10 * drv._RUNAWAY_STEP, monkeypatch)  # the domain driver reads the shared constant

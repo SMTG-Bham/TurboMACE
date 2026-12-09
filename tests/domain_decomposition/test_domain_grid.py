@@ -54,7 +54,7 @@ def test_invalid_cut_updates_preserve_previous_partition():
 
 @pytest.mark.parametrize("dims", [(1, 1, 1), (1, 1, 2)])
 def test_neighbour_images_are_rows_of_three(dims):
-    """One domain has no directions; its image array must still be (0, 3) so ``image @ cell`` works (#120)."""
+    """One domain has no directions; its image array must still be (0, 3) so ``image @ cell`` works."""
     cell = np.eye(3) * 70.0
     grid = Grid(cell, int(np.prod(dims)), 6.5, dims=dims)
     for rank in range(grid.P):
@@ -68,7 +68,7 @@ def test_neighbour_images_are_rows_of_three(dims):
 
 @pytest.mark.parametrize("dims", [(1, 1, 1), (2, 1, 1)])
 def test_collapsed_cell_is_rejected(dims):
-    """``set_cell`` refuses a cell the neighbour search would reject (#493), also along an axis with one domain,
+    """``set_cell`` refuses a cell the neighbour search would reject, also along an axis with one domain,
     where the halo test does not apply: ``MD(..., domains=)`` then ends as failed (``CellRejected``) instead of
     raising in the search. The grid keeps its last cell."""
     cell = np.eye(3) * 70.0
@@ -96,7 +96,7 @@ def _factorisations(P):
 @pytest.mark.parametrize("P, length", [(12, 41 * 3.905), (18, 41 * 3.905), (12, 134 * 3.905), (18, 153 * 3.905),
                                        (24, 41 * 3.905), (30, 41 * 3.905), (8, 60.0), (6, 30.0)])
 def test_choose_grid_takes_the_fewest_ghosts(P, length):
-    # #678: an axis with one domain has no ghosts, so 1x3x4 (64.7% ghosts at 160 A, 6.5 A halo) beats 2x2x3 (68.0%),
+    # an axis with one domain has no ghosts, so 1x3x4 (64.7% ghosts at 160 A, 6.5 A halo) beats 2x2x3 (68.0%),
     # which the old surface-of-one-domain cost preferred
     lengths, halo = [length] * 3, 6.5
     dims = choose_grid(P, lengths, halo)
@@ -107,7 +107,7 @@ def test_choose_grid_takes_the_fewest_ghosts(P, length):
 
 
 def test_choose_grid_on_sulis_cubes():
-    # the grids measured fastest on Sulis at 12 GPUs (job 2307082), and choose_grid's earlier 18-GPU choice
+    # the grids that are fastest at 12 GPUs on cubic systems, and choose_grid's 18-GPU choice
     assert choose_grid(12, [41 * 3.905] * 3, 6.5) == (1, 3, 4)
     assert choose_grid(12, [134 * 3.905] * 3, 6.5) == (1, 3, 4)
     assert choose_grid(18, [153 * 3.905] * 3, 6.5) == (2, 3, 3)

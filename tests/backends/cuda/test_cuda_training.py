@@ -1,4 +1,4 @@
-"""The training path on CUDA tensors (#516): ``TrainableProgram`` moved with ``.to(device, dtype)`` gives the CPU float64
+"""The training path on CUDA tensors: ``TrainableProgram`` moved with ``.to(device, dtype)`` gives the CPU float64
 module's energies, forces, weight gradients through the forces and Hessian-vector products (float64 to rounding,
 float32 to single precision), and refuses tensors on another device or dtype than its weights."""
 
