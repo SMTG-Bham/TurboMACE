@@ -11,16 +11,16 @@
   <a href="https://codecov.io/gh/SMTG-Bham/TurboMACE"><img src="https://codecov.io/gh/SMTG-Bham/TurboMACE/branch/main/graph/badge.svg" alt="Coverage"></a>
   <a href="https://pypi.org/project/turbomace/"><img src="https://img.shields.io/pypi/v/turbomace?cacheSeconds=300&amp;logo=pypi&amp;logoColor=white" alt="PyPI version"></a>
   <a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&amp;logoColor=white" alt="Python requirement: 3.10 or newer"></a>
-  <a href="https://github.com/SMTG-Bham/TurboMACE/blob/main/docs/index.md"><img src="https://img.shields.io/badge/Docs-User%20guide-8CA1AF?logo=readthedocs&amp;logoColor=white" alt="Documentation"></a>
+  <a href="https://turbomace.readthedocs.io/en/latest/"><img src="https://img.shields.io/badge/Docs-User%20guide-8CA1AF?logo=readthedocs&amp;logoColor=white" alt="Documentation"></a>
 </p>
 
 # TurboMACE
 
-TurboMACE evaluates the energy, forces and stress of trained [MACE](https://github.com/ACEsuit/mace) interatomic potentials. Its C++ engine runs on CPUs, NVIDIA GPUs, Apple GPUs and experimental AMD HIP devices. See [backend capabilities](docs/reference/capabilities.md) to check support for a particular workflow.
+TurboMACE evaluates the energy, forces and stress of trained [MACE](https://github.com/ACEsuit/mace) interatomic potentials. Its C++ engine runs on CPUs, NVIDIA GPUs, Apple GPUs and experimental AMD HIP devices. See [backend capabilities](https://turbomace.readthedocs.io/en/latest/reference/capabilities.html) to check support for a particular workflow.
 
 ## Install
 
-Build on Linux or macOS with Python 3.10–3.13 (tested), a C++20 compiler and BLAS. The [installation guide](docs/getting-started/installation.md) covers the toolchains for each device.
+Build on Linux or macOS with Python 3.10–3.13 (tested), a C++20 compiler and BLAS. The [installation guide](https://turbomace.readthedocs.io/en/latest/getting-started/installation.html) covers the toolchains for each device.
 
 ```bash
 git clone https://github.com/SMTG-Bham/TurboMACE.git
@@ -59,32 +59,32 @@ runs = MD(model, ensemble=NVT(Langevin(friction=0.01))).run(structures, temperat
 print(relaxed[0].energy, runs[0].log["temperature"][-1])
 ```
 
-The [user guide](docs/guide/index.md) covers interfaces, simulation methods and GPU scaling. Start with [relaxation](docs/guide/relax.md), [molecular dynamics](docs/guide/md.md), or [ASE and PyTorch integration](docs/guide/interfaces.md).
+The [user guide](https://turbomace.readthedocs.io/en/latest/guide/) covers interfaces, simulation methods and GPU scaling. Start with [relaxation](https://turbomace.readthedocs.io/en/latest/guide/relax.html), [molecular dynamics](https://turbomace.readthedocs.io/en/latest/guide/md.html), or [ASE and PyTorch integration](https://turbomace.readthedocs.io/en/latest/guide/interfaces.html).
 
 ## Features
 
 | Feature | What TurboMACE supports |
 | --- | --- |
-| Supported models | Export MACE and ScaleShiftMACE checkpoints such as MACE-MP-0, MACE-OMAT-0 and MACE-OFF23, including models with multiple heads, charge and spin inputs, attention or ZBL repulsion. The exporter also converts supported metatrain MACE checkpoints and archives. [Model export](docs/guide/export.md) |
+| Supported models | Export MACE and ScaleShiftMACE checkpoints such as MACE-MP-0, MACE-OMAT-0 and MACE-OFF23, including models with multiple heads, charge and spin inputs, attention or ZBL repulsion. The exporter also converts supported metatrain MACE checkpoints and archives. [Model export](https://turbomace.readthedocs.io/en/latest/guide/export.html) |
 | Hardware and precision | CPU, NVIDIA CUDA and experimental AMD HIP (tested on MI210) support fp32 and fp64. Apple Metal uses fp32. CUDA also offers TF32. All four engines support spline or exact radial evaluation. |
-| Predictions and model committees | Compute energies, forces and stress for one structure or a batch. Request per-atom energies and, for supported short-range models, per-atom virials. CPU and CUDA model committees report means, variances and per-atom force disagreement. [Calculations](docs/guide/compute.md) |
-| Charges and electric fields | PolarMACE predicts atomic charges and dipoles. MACELES predicts latent charges and their long-range energy. PolarMACE and MACEField support applied fields, Born effective charges and polarizability. [PolarMACE](docs/guide/polar.md) · [MACELES](docs/guide/maceles.md) · [MACEField](docs/guide/macefield.md) |
-| Dispersion and electrostatics | DFT-D2 (H through Xe), D3 with standard or modified damping, charge-dependent D4, and FourierD3 for fully periodic cells. D3 and D4 support a three-body term. CPU and CUDA can sum potentials or add fixed-charge Ewald, particle-mesh Ewald or damped shifted-force electrostatics. [Dispersion](docs/guide/dispersion.md) |
-| Interfaces and training | Python (including prepared graphs and device-resident tensors), ASE, torch-sim, PyTorch autograd, i-PI and LAMMPS with MPI or CUDA KOKKOS. A separate CPU/CUDA PyTorch path supports energy and force fitting, weight gradients and position Hessians. [Interfaces](docs/guide/interfaces.md) · [LAMMPS](docs/guide/lammps.md) · [Training](docs/guide/training.md) |
-| Geometry relaxation | Relax positions, the cell or both in batches. Choose FIRE, L-BFGS, BFGS, line searches or preconditioned optimizers. MD and relaxation accept per-structure constraints and restraints. [Relaxation](docs/guide/relax.md) · [Constraints](docs/guide/constraints.md) |
-| Classical dynamics and sampling | Run batched NVE, NVT or NPT trajectories with a choice of thermostats and barostats. Exchange replicas across temperatures or explore constant-energy contours. [Molecular dynamics](docs/guide/md.md) |
-| Composition sampling | Sample fixed-composition Monte Carlo swaps alone or between Langevin MD steps. Scan shared or site-specific fractions and compute their energy derivatives on CPU (fp64) or CUDA (fp32 or fp64). [Swap Monte Carlo](docs/guide/md.md#fixed-composition-swap-monte-carlo) · [Alchemical mixing](docs/guide/compute.md#scan-continuous-composition-on-the-cpu) |
-| Nuclear quantum dynamics | Run batched path-integral MD with PIGLET thermostats, Suzuki–Chin or Eco path integrals, or use quantum thermal baths. Compute spectra with RPMD or TRPMD and export centroid forces for coarse-graining. [PIMD](docs/guide/pimd.md) · [Quantum thermal baths](docs/guide/quantum-thermal-bath.md) · [Centroid force matching](docs/guide/pimd-coarse-graining.md) |
-| Free-energy profiles and reaction rates | Use centroid umbrella sampling, replica exchange and optional PLUMED biasing. Calculate isotope free energies, kinetic isotope effects, RPMD or instanton reaction rates, and ground-state tunnelling splittings. [Path-integral methods](docs/guide/pimd.md) |
-| Vibrations and phonons | Compute molecular modes, phonon bands and densities of states from batched displacements. Use the results in ASE thermochemistry. Born effective charges give infrared intensities and, with a dielectric tensor, LO–TO splitting in polar crystals. [Vibrations](docs/guide/vibrations.md) |
-| Crystal thermodynamics | Calculate anharmonic Helmholtz and isotropic Gibbs free energies with nuclear quantum corrections, or estimate heat capacity. Obtain variational free energies and auxiliary phonons with the stochastic self-consistent harmonic approximation (SSCHA). [Crystal free energies](docs/guide/crystal-free-energy.md) · [SSCHA](docs/reference/modules/sscha.rst) |
-| GPU scaling | On one CUDA GPU, tiling and host offload fit larger structures. Across CUDA GPUs, distribute independent calculations or PIMD walkers, or split one fully periodic structure for MD or relaxation. HIP distributes independent inference calls. [Multi-GPU batches](docs/guide/multi-gpu.md) · [Large structures](docs/guide/large-systems.md) |
+| Predictions and model committees | Compute energies, forces and stress for one structure or a batch. Request per-atom energies and, for supported short-range models, per-atom virials. CPU and CUDA model committees report means, variances and per-atom force disagreement. [Calculations](https://turbomace.readthedocs.io/en/latest/guide/compute.html) |
+| Charges and electric fields | PolarMACE predicts atomic charges and dipoles. MACELES predicts latent charges and their long-range energy. PolarMACE and MACEField support applied fields, Born effective charges and polarizability. [PolarMACE](https://turbomace.readthedocs.io/en/latest/guide/polar.html) · [MACELES](https://turbomace.readthedocs.io/en/latest/guide/maceles.html) · [MACEField](https://turbomace.readthedocs.io/en/latest/guide/macefield.html) |
+| Dispersion and electrostatics | DFT-D2 (H through Xe), D3 with standard or modified damping, charge-dependent D4, and FourierD3 for fully periodic cells. D3 and D4 support a three-body term. CPU and CUDA can sum potentials or add fixed-charge Ewald, particle-mesh Ewald or damped shifted-force electrostatics. [Dispersion](https://turbomace.readthedocs.io/en/latest/guide/dispersion.html) |
+| Interfaces and training | Python (including prepared graphs and device-resident tensors), ASE, torch-sim, PyTorch autograd, i-PI and LAMMPS with MPI or CUDA KOKKOS. A separate CPU/CUDA PyTorch path supports energy and force fitting, weight gradients and position Hessians. [Interfaces](https://turbomace.readthedocs.io/en/latest/guide/interfaces.html) · [LAMMPS](https://turbomace.readthedocs.io/en/latest/guide/lammps.html) · [Training](https://turbomace.readthedocs.io/en/latest/guide/training.html) |
+| Geometry relaxation | Relax positions, the cell or both in batches. Choose FIRE, L-BFGS, BFGS, line searches or preconditioned optimizers. MD and relaxation accept per-structure constraints and restraints. [Relaxation](https://turbomace.readthedocs.io/en/latest/guide/relax.html) · [Constraints](https://turbomace.readthedocs.io/en/latest/guide/constraints.html) |
+| Classical dynamics and sampling | Run batched NVE, NVT or NPT trajectories with a choice of thermostats and barostats. Exchange replicas across temperatures or explore constant-energy contours. [Molecular dynamics](https://turbomace.readthedocs.io/en/latest/guide/md.html) |
+| Composition sampling | Sample fixed-composition Monte Carlo swaps alone or between Langevin MD steps. Scan shared or site-specific fractions and compute their energy derivatives on CPU (fp64) or CUDA (fp32 or fp64). [Swap Monte Carlo](https://turbomace.readthedocs.io/en/latest/guide/md.html#fixed-composition-swap-monte-carlo) · [Alchemical mixing](https://turbomace.readthedocs.io/en/latest/guide/compute.html#scan-continuous-composition-on-the-cpu) |
+| Nuclear quantum dynamics | Run batched path-integral MD with PIGLET thermostats, Suzuki–Chin or Eco path integrals, or use quantum thermal baths. Compute spectra with RPMD or TRPMD and export centroid forces for coarse-graining. [PIMD](https://turbomace.readthedocs.io/en/latest/guide/pimd.html) · [Quantum thermal baths](https://turbomace.readthedocs.io/en/latest/guide/quantum-thermal-bath.html) · [Centroid force matching](https://turbomace.readthedocs.io/en/latest/guide/pimd-coarse-graining.html) |
+| Free-energy profiles and reaction rates | Use centroid umbrella sampling, replica exchange and optional PLUMED biasing. Calculate isotope free energies, kinetic isotope effects, RPMD or instanton reaction rates, and ground-state tunnelling splittings. [Path-integral methods](https://turbomace.readthedocs.io/en/latest/guide/pimd.html) |
+| Vibrations and phonons | Compute molecular modes, phonon bands and densities of states from batched displacements. Use the results in ASE thermochemistry. Born effective charges give infrared intensities and, with a dielectric tensor, LO–TO splitting in polar crystals. [Vibrations](https://turbomace.readthedocs.io/en/latest/guide/vibrations.html) |
+| Crystal thermodynamics | Calculate anharmonic Helmholtz and isotropic Gibbs free energies with nuclear quantum corrections, or estimate heat capacity. Obtain variational free energies and auxiliary phonons with the stochastic self-consistent harmonic approximation (SSCHA). [Crystal free energies](https://turbomace.readthedocs.io/en/latest/guide/crystal-free-energy.html) · [SSCHA](https://turbomace.readthedocs.io/en/latest/reference/modules/sscha.html) |
+| GPU scaling | On one CUDA GPU, tiling and host offload fit larger structures. Across CUDA GPUs, distribute independent calculations or PIMD walkers, or split one fully periodic structure for MD or relaxation. HIP distributes independent inference calls. [Multi-GPU batches](https://turbomace.readthedocs.io/en/latest/guide/multi-gpu.html) · [Large structures](https://turbomace.readthedocs.io/en/latest/guide/large-systems.html) |
 
-For support by device, model and workflow, see the [backend capability matrix](docs/reference/capabilities.md).
+For support by device, model and workflow, see the [backend capability matrix](https://turbomace.readthedocs.io/en/latest/reference/capabilities.html).
 
 ## Performance
 
-On one A100-80GB, fp32 MACE-OMAT-0 medium evaluated energy, forces and stress for 40,000 SrTiO₃ atoms at 547,000 atom-steps/s on a prepared graph and 508,000 including neighbour construction. The full call was 2.03× the rate of Symmetrix-XL 0.2.0 through ASE. In a 100-step LAMMPS run, TurboMACE reached 507,000 atom-steps/s, 1.94× the same comparator. See the [benchmark protocols](docs/performance.md#typical-speed).
+On one A100-80GB, fp32 MACE-OMAT-0 medium evaluated energy, forces and stress for 40,000 SrTiO₃ atoms at 547,000 atom-steps/s on a prepared graph and 508,000 including neighbour construction. The full call was 2.03× the rate of Symmetrix-XL 0.2.0 through ASE. In a 100-step LAMMPS run, TurboMACE reached 507,000 atom-steps/s, 1.94× the same comparator. See the [benchmark protocols](https://turbomace.readthedocs.io/en/latest/performance.html#typical-speed).
 
 <img src="https://github.com/SMTG-Bham/TurboMACE/raw/main/docs/_static/paper/throughput.svg" alt="Atom-steps per second on a prepared graph against cell size for TurboMACE and mace-torch with cuEquivariance or OpenEquivariance, in fp32 and fp64" width="100%">
 
@@ -95,11 +95,11 @@ which we could not reproduce: our run of that test also stopped at 8.86 million.
 
 <img src="https://github.com/SMTG-Bham/TurboMACE/raw/main/docs/_static/paper/capacity.svg" alt="Largest SrTiO3 cell on one 80 GB A100 in fp32 and fp64: TurboMACE tiled 25.74 and 13.05 million atoms, untiled 1.60 and 0.847 million; Symmetrix-XL 0.2.0 tiled 8.86 and 5.46 million, untiled 1.35 and 0.541 million; mace-torch with cuEquivariance 0.0608 and 0.0292 million, with OpenEquivariance 0.0343 and 0.0169 million" width="100%">
 
-[Performance](docs/performance.md) describes the benchmark workloads, capacity by precision, CPU comparisons and how to time your own run.
+[Performance](https://turbomace.readthedocs.io/en/latest/performance.html) describes the benchmark workloads, capacity by precision, CPU comparisons and how to time your own run.
 
 ## Documentation
 
-Browse the [documentation](docs/index.md) in the repository. To build the searchable HTML manual and full API reference, run these commands with Python 3.12 and open `docs/_build/html/index.html`.
+Browse the [documentation](https://turbomace.readthedocs.io/en/latest/) in the repository. To build the searchable HTML manual and full API reference, run these commands with Python 3.12 and open `docs/_build/html/index.html`.
 
 ```bash
 python -m pip install -r docs/requirements.txt
