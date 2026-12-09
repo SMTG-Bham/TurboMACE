@@ -185,8 +185,9 @@ def test_host_neighbor_list_reads_mps_positions(backend):
 
 
 @mps
-def test_partly_periodic_mps_cell_with_proper_vectors_is_accepted():
+def test_torchsim_partly_periodic_mps_cell_with_proper_vectors_is_accepted():
     """A slab cell on mps with a proper third vector is not mistaken for a singular one."""
+    pytest.importorskip("torch_sim")
     from turbomace.torchsim import TorchSimModel
 
     cell = torch.diag(torch.tensor([5.0, 5.0, 20.0], dtype=torch.float32)).reshape(1, 3, 3).to("mps")
