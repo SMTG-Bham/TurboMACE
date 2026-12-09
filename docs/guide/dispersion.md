@@ -1,40 +1,69 @@
 # Dispersion corrections
 
-Add a dispersion correction when the potential was trained on energies **without** that correction. Choose the functional and damping convention used for the reference data. For a PBE model of MgO, enable D3 with Becke–Johnson damping at load time.
+Many DFT functionals miss the London dispersion (van der Waals) attraction, so DFT calculations often add an empirical correction such as Grimme's D3. A MACE model reproduces only what its training energies contained. If those energies were computed **without** a dispersion correction, add one here. Do not add one if the training data already included it.
+
+Choose the functional and damping convention of the reference data. For a PBE model of MgO, enable D3 with Becke–Johnson (BJ) damping at load time.
 
 ```python
 from ase.build import bulk
 import turbomace as tm
 
 atoms = bulk("MgO", "rocksalt", a=4.21)
-model = tm.load("model.tmace", dispersion=tm.Dispersion(model="d3", method="pbe"))
+model = tm.load("model.tmace", device="cuda", dispersion=tm.Dispersion(model="d3", method="pbe"))
 result = model.compute(atoms)
-print(result["energy"], result["forces"])
+print(result["energy"], result["forces"], result["stress"])  # eV, eV/Å, eV/Å³
 ```
 
-The corrected model returns total energies, forces and stress through the usual interfaces. To measure the correction itself, subtract the energy of the same model loaded without `dispersion` on the same geometry.
+The corrected model returns total energies, forces and stress through the usual interfaces. `dispersion` is a load option, so `TurboMACECalculator` and the drivers also accept it with a model path. To measure the correction itself, subtract the energy of the same model loaded without `dispersion` on the same geometry.
 
 ## Choose a correction
 
 | Correction | Settings and scope |
 | --- | --- |
-| D2 | `model="d2"`. Pairwise correction for elements H through Xe. |
-| D3 | `model="d3"`. Choose `damping="bj"`, `"zero"`, `"bjm"` or `"zerom"`. With bundled method parameters, the three-body term is off by default. |
-| D4 | `model="d4"`. Charge-dependent correction with BJ damping. With bundled method parameters, the three-body term is on by default. |
+| D2 | `model="d2"`. Grimme's pairwise DFT-D2 for elements H through Xe, with its own damping. No three-body term. |
+| D3 | `model="d3"`. Choose `damping="bj"` (default), `"zero"`, or the modified D3M forms `"bjm"` and `"zerom"`. With bundled method parameters, the three-body term is off by default. |
+| D4 | `model="d4"`. Charge-dependent correction with BJ damping only. With bundled method parameters, the three-body term is on by default. |
 
-`atm` controls the three-body term for D3 and D4. Set `method` from the bundled functional tables or give explicit `parameters`. Shorter cutoffs change the energy and forces. The MACE and dispersion neighbour lists have independent skins.
+Set `method` to a functional name from the bundled tables. BJ damping covers the most functionals; D2, zero and D3M damping cover fewer, and an unknown name raises `ValueError`. Otherwise give explicit damping `parameters` in atomic units, with `a2` in bohr. `resolved_parameters` shows the values in use.
+
+`atm=True` or `False` switches the three-body Axilrod–Teller–Muto term of D3 and D4. It costs much more than the pairwise term. Explicit `parameters` set it through their own `s9`, so do not combine them with `atm`.
+
+`cutoff={"disp2": ..., "disp3": ..., "cn": ...}` overrides the pairwise, three-body and coordination-number cutoffs in Å. The defaults are 31.8 Å, 21.2 Å and 21.2 Å (15.9 Å for D4 coordination numbers). Shorter cutoffs change the energy and forces. `skin` (Å, default 0.5) is the dispersion neighbour-list skin, independent of the MACE skin.
 
 ## Total charge for D4
 
-Set `atoms.info["total_charge"]` on each charged structure. The ASE path reads that field first, then `atoms.info["charge"]`, and otherwise assumes zero. Per-atom initial charges do not supply the system total. A fixed `Dispersion(charge=q)` applies to every structure.
+D4 uses atomic charges from a charge-equilibration model, so it needs each structure's total charge. Set `atoms.info["total_charge"]` on each charged structure. For ASE structures, TurboMACE reads that field first, then `atoms.info["charge"]`, and otherwise assumes zero. Per-atom initial charges do not supply the system total. A fixed `Dispersion(charge=q)` applies to every structure and rejects a conflicting value.
 
-Real-space terms use images along each periodic axis. D4’s charge equilibration uses a three-dimensional Ewald sum for any periodic system. Give slabs and wires a nonzero-volume cell and check convergence with vacuum thickness. The host D4 solver also needs memory proportional to the square of the atom count.
+Real-space terms use images along each periodic axis. D4's charge equilibration uses a three-dimensional Ewald sum for any periodic system. Give slabs and wires a nonzero-volume cell and check convergence with vacuum thickness. By default this sum follows the reference dftd4 implementation. `ewald="converged"` uses fully converged lattice sums instead. The host D4 solver needs memory proportional to the square of the atom count, so use CUDA or D3 for large systems.
 
 ## Devices and graph inputs
 
-CUDA evaluates the correction on device. The CPU, Metal and HIP host-array paths use a float64 host correction. Consult the [capabilities](../reference/capabilities.md) before using a resident tensor interface. With an explicit MACE graph, also pass the full cells and periodicity to `compute_graph` or `compute_torch`, plus `total_charges` for charged D4 systems.
+CUDA evaluates the correction on the GPU. CPU, Metal and HIP models add it on the host. The correction is computed in float64 for both model precisions. HIP models support dispersion with host arrays and CPU tensors, not resident GPU tensors. Per-atom virials (`atom_virial=True`) are unavailable with a dispersion correction. See the [capabilities](../reference/capabilities.md) for details.
 
-For fully periodic cells, `dispersion=tm.FourierD3("pbe")` selects a reciprocal-space D3 variant on CPU, CUDA or the host path of a Metal model. Its coordination function and long-range sum differ from finite-cutoff D3(BJ), and it omits the ATM term. See the [FourierD3 API](../reference/modules/fourier_d3.rst).
+With an explicit MACE graph, also pass the full cells and periodicity to `compute_graph` or `compute_torch`, plus `total_charges` for charged D4 systems.
+
+## FourierD3 for periodic cells
+
+For fully periodic cells, `dispersion=tm.FourierD3("pbe")` selects a reciprocal-space variant of D3(BJ). It sums the pairwise term on a mesh, with no real-space cutoff. Its coordination numbers also use a different counting function, so its energies differ from `Dispersion(model="d3")`. It has no three-body term.
+
+```python
+model = tm.load("model.tmace", device="cuda", dispersion=tm.FourierD3("pbe"))
+```
+
+It runs on CPU, CUDA and Metal models, not HIP. Structures that are not fully periodic raise `ValueError`. Inside a model it supports at most 32 elements per structure. The LAMMPS pair style offers FourierD3 only, through its `fourier_d3` keyword; see [LAMMPS](lammps.md). See the [FourierD3 API](../reference/modules/fourier_d3.rst) for the mesh options.
+
+## Fixed-charge electrostatics
+
+For a Coulomb term between fixed point charges, add `tm.Electrostatics` to the model with `tm.SumModel`. Choose `"ewald"`, `"pme"` (particle-mesh Ewald) or `"dsf"` (damped shifted force). Ewald and PME need a fully periodic cell. DSF also works for open systems. This continues the MgO example above, with formal charges of +2 and −2.
+
+```python
+atoms.set_initial_charges([2.0 if s == "Mg" else -2.0 for s in atoms.get_chemical_symbols()])  # e
+coulomb = tm.Electrostatics("pme", cutoff=10.0, alpha=0.35, device="cuda")
+total = tm.SumModel(model, coulomb)
+result = total.compute(atoms)
+```
+
+`cutoff` is in Å and `alpha` in Å⁻¹. `SumModel` runs on CPU and CUDA, with every component on the same device. Use it with `compute`, MD and relaxation. See the [potential API](../reference/modules/turbomace.rst).
 
 ## CPU performance
 
