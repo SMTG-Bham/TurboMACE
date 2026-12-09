@@ -21,7 +21,7 @@ TurboMACE runs trained MACE interatomic potentials on CPUs and GPUs. Export a ch
 - Calculate [molecular vibrations and crystal phonons](guide/vibrations.md), or estimate [anharmonic crystal free energies](guide/crystal-free-energy.md).
 - Use [path-integral molecular dynamics](guide/pimd.md) to study nuclear quantum effects, isotope substitution and reaction rates.
 - [Add dispersion corrections](guide/dispersion.md) or use a compatible model to predict [electric-field response](guide/macefield.md).
-- On NVIDIA GPUs, [distribute independent structures](guide/multi-gpu.md) or [split one fully periodic simulation across devices](guide/large-systems.md).
+- On NVIDIA GPUs, [run millions of atoms on one GPU](guide/large-systems.md), [distribute independent structures](guide/multi-gpu.md) or [split one fully periodic simulation across devices](guide/large-systems.md#run-distributed-dynamics).
 
 Check [support for your device and model](reference/capabilities.md) or compare [measured GPU performance](performance.md#typical-speed).
 

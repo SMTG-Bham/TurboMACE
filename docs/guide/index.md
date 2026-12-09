@@ -33,7 +33,7 @@ Choose the calculation you want to run. The examples assume an exported model th
 ## Hardware and scaling
 
 - [Distribute a batch over GPUs](multi-gpu.md)
-- [Distribute one structure over GPUs](large-systems.md)
+- [Simulate very large systems](large-systems.md)
 - [Run on a Slurm cluster](hpc.md)
 - [Run on AMD GPUs](hip.md)
 - [Test experimental HIP execution modes](hip-runtime-preparation.md)

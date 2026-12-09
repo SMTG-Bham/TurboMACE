@@ -1,8 +1,38 @@
-# Distribute one structure across GPUs
+# Simulate very large systems
 
-Use domain decomposition for MD or relaxation of one fully periodic structure on several NVIDIA GPUs. Each MPI-style rank owns atoms in part of the cell and exchanges neighbouring atom features through NCCL. For batches of independent structures, use [Split independent structures across GPUs](multi-gpu.md).
+One NVIDIA GPU can evaluate a structure of millions of atoms: the CUDA engine splits the calculation into tiles when it does not fit in device memory. For a structure that is larger still, or to make one large run faster, distribute it across several GPUs with domain decomposition. For batches of independent structures, use [Split independent structures across GPUs](multi-gpu.md).
+
+## Run millions of atoms on one GPU
+
+Tiling is automatic on CUDA. Before each call the engine estimates the memory the whole structure needs. If that does not fit on the device, it evaluates the interaction layers in blocks of atoms (tiles) and, when device memory is still short, keeps tiled inputs in pinned host memory. Your script does not change: `compute`, the ASE calculator, `MD` and `Relaxation` all use it.
+
+```python
+import turbomace as tm
+from ase.build import bulk
+
+model = tm.load("model.tmace", device="cuda", precision="fp32")
+atoms = bulk("Cu", cubic=True) * (100, 100, 100)  # 4 million atoms
+res = model.compute(atoms)
+print(model.engine.memory_report()["tile_rows_active"])  # 0: untiled
+```
+
+Measured on one 80 GB A100 (SrTiO₃, MACE-OMAT-0 medium, energy, forces and stress):
+
+| Precision | Untiled | Tiled |
+| --- | --- | --- |
+| fp32 | 1.60 million atoms | 25.7 million atoms |
+| fp64 | 0.85 million atoms | 13.1 million atoms |
+
+Near the limit, a tiled call keeps about 2.6 KB per atom in pinned host memory (65.9 GB at 25.7 million atoms), so the node needs that much free RAM as well. See [Performance](../performance.md#single-gpu-capacity-and-multi-gpu-scaling) for the protocol.
+
+- Only CUDA tiles automatically. On AMD GPUs, set a positive `model.engine.tile_rows`; see [Run on AMD GPUs with HIP](hip.md). CPU and Metal engines do not tile.
+- Polar models tile up to the long-range stage, which handles the whole structure at once.
+- Alchemical composition scans run untiled.
+- To check or override the choice, use `auto_tile`, `tile_rows`, `keep_tiles` and `host_offload` in [Engine settings](../reference/configuration.md#engine-settings).
 
 ## Run distributed dynamics
+
+Use domain decomposition for MD or relaxation of one fully periodic structure on several NVIDIA GPUs. Each MPI-style rank owns atoms in part of the cell and exchanges neighbouring atom features through NCCL.
 
 Save this as `run_md.py`. Every rank executes the same script and calls `init_from_slurm()` to get its local CUDA device.
 
