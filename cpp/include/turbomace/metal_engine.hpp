@@ -174,8 +174,9 @@ class MetalEngine {
   // with the result guard off, on near the boundaries (the default) and on for every GEMM: nonfinite values and the
   // largest difference from a plain kernel, relative to its largest value; found = 0 when no such buffer was found.
   std::map<std::string, double> mps_boundary_selftest();
-  // host address of a buffer region of at least `bytes` (Apple GPUs share memory with the host)
-  static void* contents(MetalBufferRef r, size_t bytes);
+  // host address of a buffer region of at least `bytes`: in place in a shared buffer (Apple GPUs share memory with
+  // the host), else a copy in `keep` (a private buffer: torch MPS tensors under PyTorch 2.8); null for no buffer
+  static const void* contents(MetalBufferRef r, size_t bytes, std::vector<char>& keep);
 
   static std::vector<std::string> list_devices();
 

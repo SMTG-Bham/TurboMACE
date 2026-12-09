@@ -25,6 +25,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <initializer_list>
 #include <map>
 #include <mutex>
 #include <memory>
@@ -711,6 +712,18 @@ void halo_exchange(MetalEngineImpl& E, int v, bool reverse);
 std::vector<int> halo_values(const MetalEngineImpl& E, size_t op);
 // metal_device.mm
 void ensure_device_graph(MetalEngineImpl& E, int64_t N, int64_t Ne, int64_t S);
+// Host access to regions of a caller's MTLBuffer (a torch MPS tensor). Recent PyTorch allocates MPS tensors in
+// shared buffers, read and written in place; PyTorch 2.8 allocates them in private buffers, whose
+// `contents` is no host address (nil or a small heap offset), so a region of any non-shared buffer goes through a
+// shared staging copy (a blit on the GPU, completed before the call returns).
+struct HostRegion {
+  id<MTLBuffer> b = nil;
+  size_t off = 0, bytes = 0;
+  const char* p = nullptr;  // set by host_read: the region's host address (null for a nil buffer or no bytes)
+};
+// sets p of each region: in place in a shared buffer, the others copied into `stage` (one command buffer)
+void host_read(std::initializer_list<HostRegion*> regions, id<MTLBuffer> __strong& stage);
+void host_write(id<MTLBuffer> b, size_t off, const void* src, size_t bytes);  // src (host) into the region
 // metal_graph.mm
 void ensure_host_edges(MetalEngineImpl& E);  // the edges of a GPU-built graph, copied into the host Graph
 void owned_shift(const MetalEngineImpl& E, int64_t e, double out[3]);  // float64 shift of internal edge e

@@ -122,12 +122,14 @@ void bind_metal_engine(nb::module_& m) {
 
   // ---- Metal device graph: engine-owned graphs and the GPU neighbour search (metal_graph.mm). Index arrays
   // are NumPy int32 arrays or (buffer handle, byte offset) pairs of MPS tensors, read in place (unified memory).
-  auto host_i32 = [](nb::handle h, size_t n, const char* what) -> const int32_t* {
+  // keep: the host copy of an MPS tensor in a private buffer (MetalEngine::contents)
+  auto host_i32 = [](nb::handle h, size_t n, const char* what, std::vector<char>& keep) -> const int32_t* {
     if (h.is_none()) {
       if (n) throw nb::value_error((std::string(what) + ": missing array").c_str());
       return nullptr;
     }
-    if (nb::isinstance<nb::tuple>(h)) return static_cast<const int32_t*>(MetalEngine::contents(buffer_ref(h), n * 4));
+    if (nb::isinstance<nb::tuple>(h))
+      return static_cast<const int32_t*>(MetalEngine::contents(buffer_ref(h), n * 4, keep));
     I32 a = nb::cast<I32>(h, false);
     if (a.size() != n) throw nb::value_error((std::string(what) + ": wrong size").c_str());
     return a.data();
@@ -164,11 +166,12 @@ void bind_metal_engine(nb::module_& m) {
                                      nb::handle system, nb::handle sender, nb::handle receiver,
                                      nb::handle image_shifts, int64_t version) {
     if (N < 0 || E < 0 || S < 0) throw nb::value_error("sizes must be nonnegative");
-    const int32_t* sp = host_i32(species, size_t(N), "species");
-    const int32_t* sy = host_i32(system, size_t(N), "system");
-    const int32_t* sn = host_i32(sender, size_t(E), "sender");
-    const int32_t* rc = host_i32(receiver, size_t(E), "receiver");
-    const int32_t* im = host_i32(image_shifts, size_t(3 * E), "image_shifts");
+    std::vector<char> keep[5];
+    const int32_t* sp = host_i32(species, size_t(N), "species", keep[0]);
+    const int32_t* sy = host_i32(system, size_t(N), "system", keep[1]);
+    const int32_t* sn = host_i32(sender, size_t(E), "sender", keep[2]);
+    const int32_t* rc = host_i32(receiver, size_t(E), "receiver", keep[3]);
+    const int32_t* im = host_i32(image_shifts, size_t(3 * E), "image_shifts", keep[4]);
     nb::gil_scoped_release release;
     e.prepare_graph(N, E, S, sp, sy, sn, rc, im, version);
   });
@@ -176,7 +179,8 @@ void bind_metal_engine(nb::module_& m) {
                                                       nb::handle positions, I32 system, U8 table, double cutoff,
                                                       nb::handle species, int64_t version) {
     MetalNlInput in = nl_input(N, S, total_bins, positions, system, table, cutoff, false);
-    const int32_t* sp = host_i32(species, size_t(N), "species");
+    std::vector<char> keep;
+    const int32_t* sp = host_i32(species, size_t(N), "species", keep);
     nb::gil_scoped_release release;
     return e.prepare_graph_search(in, sp, version);
   });
@@ -186,7 +190,8 @@ void bind_metal_engine(nb::module_& m) {
   });
   method("set_cells_f32", [](MetalEngine& e, int64_t S, nb::handle cells) {
     if (S < 0) throw nb::value_error("n_systems must be nonnegative");
-    e.set_cells_f32(S, static_cast<const float*>(MetalEngine::contents(buffer_ref(cells), size_t(36 * S))));
+    std::vector<char> keep;
+    e.set_cells_f32(S, static_cast<const float*>(MetalEngine::contents(buffer_ref(cells), size_t(36 * S), keep)));
   });
   method("owns_graph", [](const MetalEngine& e, int64_t version) { return e.owns_graph(version); });
   method("release_graph", [](MetalEngine& e) { e.release_graph(); });
