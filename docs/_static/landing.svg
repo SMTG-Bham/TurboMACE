@@ -1,0 +1,436 @@
+<svg class="tm-landing" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 610" role="img" aria-labelledby="tm-landing-title tm-landing-desc">
+<title id="tm-landing-title">What TurboMACE can do</title>
+<desc id="tm-landing-desc">The TurboMACE engine runs on CPU, CUDA and Metal and is used for relaxation, molecular dynamics, path-integral MD, phonons and vibrations, free energies, batched screening, million-atom MD and electric-field response.</desc>
+<style>
+.tm-landing { --tm-ink:#0d4a2e; --tm-accent:#23883f; --tm-light:#4cc27a; --tm-card:#f3f9f5; --tm-card-line:#cfe3d6;
+  --tm-text:#14261b; --tm-muted:#7d9086; --tm-hub:#0d4a2e; --tm-hub-text:#ffffff; --tm-warm:#e0742c; --tm-cool:#2f78c4;
+  --tm-paper:#ffffff; font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; }
+html[data-theme="dark"] .tm-landing { --tm-ink:#bfeccf; --tm-accent:#3fae64; --tm-light:#6fd496; --tm-card:#15211a;
+  --tm-card-line:#2b4334; --tm-text:#e4efe8; --tm-muted:#89a094; --tm-hub:#23883f; --tm-warm:#f08a43; --tm-cool:#5b9ee6;
+  --tm-paper:#1b2a21; }
+@media (prefers-color-scheme: dark) { html:not([data-theme]) .tm-landing { --tm-ink:#bfeccf; --tm-accent:#3fae64;
+  --tm-light:#6fd496; --tm-card:#15211a; --tm-card-line:#2b4334; --tm-text:#e4efe8; --tm-muted:#89a094; --tm-hub:#23883f;
+  --tm-warm:#f08a43; --tm-cool:#5b9ee6; --tm-paper:#1b2a21; } }
+.tm-landing .tm-card { fill: var(--tm-card); stroke: var(--tm-card-line); stroke-width: 2; transition: stroke .15s; }
+.tm-landing a:hover .tm-card, .tm-landing a:focus .tm-card { stroke: var(--tm-accent); stroke-width: 3; }
+.tm-landing .tm-label { fill: var(--tm-text); font-size: 26px; font-weight: 600; text-anchor: middle; }
+.tm-landing .hub { fill: var(--tm-hub); }
+.tm-landing .hub-title { fill: var(--tm-hub-text); font-size: 38px; font-weight: 700; text-anchor: middle; letter-spacing: .5px; }
+.tm-landing .chip { fill: var(--tm-hub-text); fill-opacity: .14; stroke: var(--tm-hub-text); stroke-opacity: .55; stroke-width: 1.5; }
+.tm-landing .chip-text { fill: var(--tm-hub-text); font-size: 19px; font-weight: 600; text-anchor: middle; }
+.tm-landing .tm-link { stroke: var(--tm-card-line); stroke-width: 3; }
+.tm-landing a { text-decoration: none; }
+.tm-landing [class*="ln-"] { fill: none; stroke-linecap: round; }
+.tm-landing .ln-ink { stroke: var(--tm-ink); } .tm-landing .ln-accent { stroke: var(--tm-accent); }
+.tm-landing .ln-light { stroke: var(--tm-light); } .tm-landing .ln-muted { stroke: var(--tm-muted); }
+.tm-landing .fill-ink { fill: var(--tm-ink); } .tm-landing .fill-accent { fill: var(--tm-accent); }
+.tm-landing .fill-light { fill: var(--tm-light); } .tm-landing .fill-warm { fill: var(--tm-warm); }
+.tm-landing .fill-cool { fill: var(--tm-cool); }
+.tm-landing .bead { stroke: var(--tm-card); stroke-width: 2; }
+.tm-landing .cell { fill: var(--tm-paper); stroke: var(--tm-muted); stroke-linejoin: round; }
+.tm-landing .cell.front { stroke: var(--tm-ink); }
+.tm-landing .therm { fill: var(--tm-paper); stroke: var(--tm-ink); }
+.tm-landing .sign { fill: #ffffff; font-size: 28px; font-weight: 700; text-anchor: middle; }
+.tm-landing .lbl-e { fill: var(--tm-muted); font-size: 22px; font-style: italic; font-weight: 600; font-family: Georgia, serif; }
+.tm-landing .arrowhead { fill: var(--tm-ink); } .tm-landing .arrowhead-m { fill: var(--tm-muted); }
+.tm-landing .o15 { opacity: .15; } .tm-landing .o22 { opacity: .22; } .tm-landing .o25 { opacity: .25; }
+.tm-landing .o30 { opacity: .3; } .tm-landing .o35 { opacity: .35; } .tm-landing .o50 { opacity: .5; }
+.tm-landing .o70 { opacity: .7; }
+</style>
+<defs>
+<marker id="tm-arrow" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="4" markerHeight="4" orient="auto-start-reverse"><path class="arrowhead" d="M0 0 L10 5 L0 10 z"/></marker>
+<marker id="tm-arrow-m" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="4" markerHeight="4" orient="auto-start-reverse"><path class="arrowhead-m" d="M0 0 L10 5 L0 10 z"/></marker>
+</defs>
+<line class="tm-link" x1="450" y1="305" x2="150" y2="105"/>
+<line class="tm-link" x1="450" y1="305" x2="450" y2="105"/>
+<line class="tm-link" x1="450" y1="305" x2="750" y2="105"/>
+<line class="tm-link" x1="450" y1="305" x2="150" y2="305"/>
+<line class="tm-link" x1="450" y1="305" x2="750" y2="305"/>
+<line class="tm-link" x1="450" y1="305" x2="150" y2="505"/>
+<line class="tm-link" x1="450" y1="305" x2="450" y2="505"/>
+<line class="tm-link" x1="450" y1="305" x2="750" y2="505"/>
+<a href="guide/relax.html"><title>Relaxation</title><g transform="translate(15 15)">
+<rect class="tm-card" width="270" height="180" rx="16"/>
+<path class="ln-ink" stroke-width="3.5" d="M42 28 C 85 128, 185 128, 228 38"/>
+<circle class="fill-accent o25" cx="74.1" cy="55.5" r="12"/>
+<circle class="fill-accent o50" cx="100.3" cy="79.3" r="12"/>
+<circle class="fill-accent" cx="135.5" cy="90.3" r="12"/>
+<text class="tm-label" x="135" y="166">Relaxation</text>
+</g></a>
+<a href="guide/md.html"><title>Dynamics</title><g transform="translate(315 15)">
+<rect class="tm-card" width="270" height="180" rx="16"/>
+<path class="ln-light" stroke-width="3" stroke-dasharray="1 7" stroke-linecap="round" d="M40 84 C 62 50, 80 104, 104 74 S 140 44, 164 66"/>
+<circle class="fill-ink" cx="88" cy="34" r="11"/>
+<line class="ln-ink" x1="101" y1="30" x2="130" y2="20" stroke-width="3" marker-end="url(#tm-arrow)"/>
+<circle class="fill-light" cx="104" cy="108" r="14"/>
+<line class="ln-ink" x1="89" y1="116" x2="64" y2="126" stroke-width="3" marker-end="url(#tm-arrow)"/>
+<circle class="fill-accent" cx="186" cy="70" r="19"/>
+<line class="ln-ink" x1="208" y1="62" x2="236" y2="48" stroke-width="3" marker-end="url(#tm-arrow)"/>
+<circle class="fill-light" cx="208" cy="116" r="10"/>
+<line class="ln-ink" x1="219" y1="120" x2="240" y2="128" stroke-width="3" marker-end="url(#tm-arrow)"/>
+<text class="tm-label" x="135" y="166">Dynamics</text>
+</g></a>
+<a href="guide/pimd.html"><title>Path integrals</title><g transform="translate(615 15)">
+<rect class="tm-card" width="270" height="180" rx="16"/>
+<path class="ln-muted" stroke-width="2" stroke-linejoin="round" d="M207 72 L201.4 72.5 L205.2 80.6 L196.5 78.6 L200.3 86.7 L191.6 84.7 L195.4 92.8 L186.8 90.8 L187.4 96.3 M187.4 96.3 L181.4 95.9 L182.6 105 L174.2 101.4 L175.4 110.5 L167 106.9 L168.2 116 L159.8 112.4 L158.6 118.4 M158.6 118.4 L153.5 113.7 L147 121 L142.4 112.4 L135.9 119.7 L131.2 111.1 L124.7 118.4 L120.1 109.8 L114.1 113.1 M114.1 113.1 L110.4 107.7 L102.9 113.7 L100.5 104.4 L93 110.4 L90.5 101.2 L83.1 107.2 L80.6 97.9 L74.4 100.1 M74.4 100.1 L77.8 96 L69.4 93.7 L76.8 89 L68.4 86.7 L75.7 82 L67.3 79.6 L74.7 74.9 L70.2 72 M70.2 72 L74.6 68.8 L67 64.4 L75.3 61.7 L67.8 57.2 L76.1 54.5 L68.5 50.1 L76.9 47.3 L73.3 43.3 M73.3 43.3 L79.6 45.5 L82.1 36.2 L89.7 42.1 L92.2 32.9 L99.8 38.8 L102.3 29.5 L109.8 35.5 L113.6 30 M113.6 30 L119.8 33.3 L124.5 24.7 L131.1 32 L135.9 23.4 L142.5 30.7 L147.2 22.1 L153.8 29.4 L159 24.8 M159 24.8 L160.3 30.7 L168.8 27.2 L167.7 36.3 L176.2 32.7 L175.1 41.9 L183.6 38.3 L182.5 47.5 L188.6 47.1 M188.6 47.1 L187.7 52.6 L196.4 51 L192.3 58.8 L201 57.2 L196.9 65.1 L205.6 63.4 L201.5 71.3 L207 72"/>
+<circle class="fill-accent bead" cx="207" cy="72" r="9"/>
+<circle class="fill-accent bead" cx="187.4" cy="96.3" r="9"/>
+<circle class="fill-accent bead" cx="158.6" cy="118.4" r="9"/>
+<circle class="fill-accent bead" cx="114.1" cy="113.1" r="9"/>
+<circle class="fill-accent bead" cx="74.4" cy="100.1" r="9"/>
+<circle class="fill-accent bead" cx="70.2" cy="72" r="9"/>
+<circle class="fill-accent bead" cx="73.3" cy="43.3" r="9"/>
+<circle class="fill-accent bead" cx="113.6" cy="30" r="9"/>
+<circle class="fill-accent bead" cx="159" cy="24.8" r="9"/>
+<circle class="fill-accent bead" cx="188.6" cy="47.1" r="9"/>
+<circle class="ln-muted" cx="135" cy="72" r="18" stroke-width="2" stroke-dasharray="3 4"/>
+<circle class="fill-ink" cx="135" cy="72" r="7"/>
+<text class="tm-label" x="135" y="166">Path integrals</text>
+</g></a>
+<a href="guide/vibrations.html"><title>Phonons</title><g transform="translate(15 215)">
+<rect class="tm-card" width="270" height="180" rx="16"/>
+<circle class="fill-accent" cx="50" cy="66" r="15"/>
+<circle class="fill-light" cx="124" cy="66" r="15"/>
+<path class="ln-ink" stroke-width="2.5" stroke-linejoin="round" d="M65 66 L70.5 75 L76 57 L81.5 75 L87 57 L92.5 75 L98 57 L103.5 75 L109 66"/>
+<line class="ln-muted" x1="36" y1="98" x2="64" y2="98" stroke-width="2.5" marker-start="url(#tm-arrow-m)" marker-end="url(#tm-arrow-m)"/>
+<line class="ln-muted" x1="110" y1="98" x2="138" y2="98" stroke-width="2.5" marker-start="url(#tm-arrow-m)" marker-end="url(#tm-arrow-m)"/>
+<line class="ln-muted" x1="158" y1="20" x2="158" y2="122" stroke-width="2"/>
+<line class="ln-muted" x1="158" y1="122" x2="244" y2="122" stroke-width="2"/>
+<path class="ln-accent" stroke-width="3" d="M158 121 Q 190 64 244 70"/>
+<path class="ln-light" stroke-width="3" d="M158 121 Q 196 96 244 94"/>
+<path class="ln-ink" stroke-width="3" d="M158 30 Q 204 32 244 50"/>
+<text class="tm-label" x="135" y="166">Phonons</text>
+</g></a>
+<a href="guide/crystal-free-energy.html"><title>Free energies</title><g transform="translate(615 215)">
+<rect class="tm-card" width="270" height="180" rx="16"/>
+<ellipse class="fill-light o35" cx="46" cy="28" rx="17" ry="9" transform="rotate(20 46 28)"/>
+<circle class="fill-accent" cx="46" cy="28" r="7"/>
+<ellipse class="fill-light o35" cx="88" cy="28" rx="17" ry="9" transform="rotate(-35 88 28)"/>
+<circle class="fill-accent" cx="88" cy="28" r="7"/>
+<ellipse class="fill-light o35" cx="130" cy="28" rx="17" ry="9" transform="rotate(60 130 28)"/>
+<circle class="fill-accent" cx="130" cy="28" r="7"/>
+<ellipse class="fill-light o35" cx="46" cy="70" rx="17" ry="9" transform="rotate(-10 46 70)"/>
+<circle class="fill-accent" cx="46" cy="70" r="7"/>
+<ellipse class="fill-light o35" cx="88" cy="70" rx="17" ry="9" transform="rotate(40 88 70)"/>
+<circle class="fill-accent" cx="88" cy="70" r="7"/>
+<ellipse class="fill-light o35" cx="130" cy="70" rx="17" ry="9" transform="rotate(-60 130 70)"/>
+<circle class="fill-accent" cx="130" cy="70" r="7"/>
+<ellipse class="fill-light o35" cx="46" cy="112" rx="17" ry="9" transform="rotate(15 46 112)"/>
+<circle class="fill-accent" cx="46" cy="112" r="7"/>
+<ellipse class="fill-light o35" cx="88" cy="112" rx="17" ry="9" transform="rotate(75 88 112)"/>
+<circle class="fill-accent" cx="88" cy="112" r="7"/>
+<ellipse class="fill-light o35" cx="130" cy="112" rx="17" ry="9" transform="rotate(-25 130 112)"/>
+<circle class="fill-accent" cx="130" cy="112" r="7"/>
+<rect class="therm" x="200" y="16" width="20" height="92" rx="10" stroke-width="3"/>
+<circle class="therm" cx="210" cy="114" r="15" stroke-width="3"/>
+<rect class="fill-warm" x="205" y="52" width="10" height="62" rx="5"/>
+<circle class="fill-warm" cx="210" cy="114" r="10"/>
+<line class="ln-muted" x1="222" y1="32" x2="232" y2="32" stroke-width="2"/>
+<line class="ln-muted" x1="222" y1="48" x2="232" y2="48" stroke-width="2"/>
+<line class="ln-muted" x1="222" y1="64" x2="232" y2="64" stroke-width="2"/>
+<line class="ln-muted" x1="222" y1="80" x2="232" y2="80" stroke-width="2"/>
+<text class="tm-label" x="135" y="166">Free energies</text>
+</g></a>
+<a href="guide/multi-gpu.html"><title>Screening</title><g transform="translate(15 415)">
+<rect class="tm-card" width="270" height="180" rx="16"/>
+<polygon class="cell" stroke-width="2.5" points="38,80 60,14 172,14 150,80"/>
+<circle class="fill-light" cx="70.3" cy="25" r="5"/>
+<circle class="fill-accent" cx="98.3" cy="25" r="5"/>
+<circle class="fill-light" cx="126.3" cy="25" r="5"/>
+<circle class="fill-accent" cx="154.3" cy="25" r="5"/>
+<circle class="fill-accent" cx="63" cy="47" r="5"/>
+<circle class="fill-light" cx="91" cy="47" r="5"/>
+<circle class="fill-accent" cx="119" cy="47" r="5"/>
+<circle class="fill-light" cx="147" cy="47" r="5"/>
+<circle class="fill-light" cx="55.7" cy="69" r="5"/>
+<circle class="fill-accent" cx="83.7" cy="69" r="5"/>
+<circle class="fill-light" cx="111.7" cy="69" r="5"/>
+<circle class="fill-accent" cx="139.7" cy="69" r="5"/>
+<polygon class="cell" stroke-width="2.5" points="60,94 82,28 194,28 172,94"/>
+<circle class="fill-light" cx="92.3" cy="39" r="5"/>
+<circle class="fill-accent" cx="120.3" cy="39" r="5"/>
+<circle class="fill-light" cx="148.3" cy="39" r="5"/>
+<circle class="fill-accent" cx="176.3" cy="39" r="5"/>
+<circle class="fill-accent" cx="85" cy="61" r="5"/>
+<circle class="fill-light" cx="113" cy="61" r="5"/>
+<circle class="fill-accent" cx="141" cy="61" r="5"/>
+<circle class="fill-light" cx="169" cy="61" r="5"/>
+<circle class="fill-light" cx="77.7" cy="83" r="5"/>
+<circle class="fill-accent" cx="105.7" cy="83" r="5"/>
+<circle class="fill-light" cx="133.7" cy="83" r="5"/>
+<circle class="fill-accent" cx="161.7" cy="83" r="5"/>
+<polygon class="cell" stroke-width="2.5" points="82,108 104,42 216,42 194,108"/>
+<circle class="fill-light" cx="114.3" cy="53" r="5"/>
+<circle class="fill-accent" cx="142.3" cy="53" r="5"/>
+<circle class="fill-light" cx="170.3" cy="53" r="5"/>
+<circle class="fill-accent" cx="198.3" cy="53" r="5"/>
+<circle class="fill-accent" cx="107" cy="75" r="5"/>
+<circle class="fill-light" cx="135" cy="75" r="5"/>
+<circle class="fill-accent" cx="163" cy="75" r="5"/>
+<circle class="fill-light" cx="191" cy="75" r="5"/>
+<circle class="fill-light" cx="99.7" cy="97" r="5"/>
+<circle class="fill-accent" cx="127.7" cy="97" r="5"/>
+<circle class="fill-light" cx="155.7" cy="97" r="5"/>
+<circle class="fill-accent" cx="183.7" cy="97" r="5"/>
+<polygon class="cell front" stroke-width="2.5" points="104,122 126,56 238,56 216,122"/>
+<circle class="fill-light" cx="136.3" cy="67" r="5"/>
+<circle class="fill-accent" cx="164.3" cy="67" r="5"/>
+<circle class="fill-light" cx="192.3" cy="67" r="5"/>
+<circle class="fill-accent" cx="220.3" cy="67" r="5"/>
+<circle class="fill-accent" cx="129" cy="89" r="5"/>
+<circle class="fill-light" cx="157" cy="89" r="5"/>
+<circle class="fill-accent" cx="185" cy="89" r="5"/>
+<circle class="fill-light" cx="213" cy="89" r="5"/>
+<circle class="fill-light" cx="121.7" cy="111" r="5"/>
+<circle class="fill-accent" cx="149.7" cy="111" r="5"/>
+<circle class="fill-light" cx="177.7" cy="111" r="5"/>
+<circle class="fill-accent" cx="205.7" cy="111" r="5"/>
+<text class="tm-label" x="135" y="166">Screening</text>
+</g></a>
+<a href="guide/large-systems.html"><title>Million atoms</title><g transform="translate(315 415)">
+<rect class="tm-card" width="270" height="180" rx="16"/>
+<rect class="fill-accent o15" x="40" y="14" width="63.3" height="56"/>
+<rect class="fill-accent o30" x="103.3" y="14" width="63.3" height="56"/>
+<rect class="fill-accent o22" x="166.7" y="14" width="63.3" height="56"/>
+<rect class="fill-accent o30" x="40" y="70" width="63.3" height="56"/>
+<rect class="fill-accent o15" x="103.3" y="70" width="63.3" height="56"/>
+<rect class="fill-accent o22" x="166.7" y="70" width="63.3" height="56"/>
+<circle class="fill-ink o70" cx="45" cy="19.1" r="2.6"/>
+<circle class="fill-ink o70" cx="55" cy="19.1" r="2.6"/>
+<circle class="fill-ink o70" cx="65" cy="19.1" r="2.6"/>
+<circle class="fill-ink o70" cx="75" cy="19.1" r="2.6"/>
+<circle class="fill-ink o70" cx="85" cy="19.1" r="2.6"/>
+<circle class="fill-ink o70" cx="95" cy="19.1" r="2.6"/>
+<circle class="fill-ink o70" cx="105" cy="19.1" r="2.6"/>
+<circle class="fill-ink o70" cx="115" cy="19.1" r="2.6"/>
+<circle class="fill-ink o70" cx="125" cy="19.1" r="2.6"/>
+<circle class="fill-ink o70" cx="135" cy="19.1" r="2.6"/>
+<circle class="fill-ink o70" cx="145" cy="19.1" r="2.6"/>
+<circle class="fill-ink o70" cx="155" cy="19.1" r="2.6"/>
+<circle class="fill-ink o70" cx="165" cy="19.1" r="2.6"/>
+<circle class="fill-ink o70" cx="175" cy="19.1" r="2.6"/>
+<circle class="fill-ink o70" cx="185" cy="19.1" r="2.6"/>
+<circle class="fill-ink o70" cx="195" cy="19.1" r="2.6"/>
+<circle class="fill-ink o70" cx="205" cy="19.1" r="2.6"/>
+<circle class="fill-ink o70" cx="215" cy="19.1" r="2.6"/>
+<circle class="fill-ink o70" cx="225" cy="19.1" r="2.6"/>
+<circle class="fill-ink o70" cx="45" cy="29.3" r="2.6"/>
+<circle class="fill-ink o70" cx="55" cy="29.3" r="2.6"/>
+<circle class="fill-ink o70" cx="65" cy="29.3" r="2.6"/>
+<circle class="fill-ink o70" cx="75" cy="29.3" r="2.6"/>
+<circle class="fill-ink o70" cx="85" cy="29.3" r="2.6"/>
+<circle class="fill-ink o70" cx="95" cy="29.3" r="2.6"/>
+<circle class="fill-ink o70" cx="105" cy="29.3" r="2.6"/>
+<circle class="fill-ink o70" cx="115" cy="29.3" r="2.6"/>
+<circle class="fill-ink o70" cx="125" cy="29.3" r="2.6"/>
+<circle class="fill-ink o70" cx="135" cy="29.3" r="2.6"/>
+<circle class="fill-ink o70" cx="145" cy="29.3" r="2.6"/>
+<circle class="fill-ink o70" cx="155" cy="29.3" r="2.6"/>
+<circle class="fill-ink o70" cx="165" cy="29.3" r="2.6"/>
+<circle class="fill-ink o70" cx="175" cy="29.3" r="2.6"/>
+<circle class="fill-ink o70" cx="185" cy="29.3" r="2.6"/>
+<circle class="fill-ink o70" cx="195" cy="29.3" r="2.6"/>
+<circle class="fill-ink o70" cx="205" cy="29.3" r="2.6"/>
+<circle class="fill-ink o70" cx="215" cy="29.3" r="2.6"/>
+<circle class="fill-ink o70" cx="225" cy="29.3" r="2.6"/>
+<circle class="fill-ink o70" cx="45" cy="39.5" r="2.6"/>
+<circle class="fill-ink o70" cx="55" cy="39.5" r="2.6"/>
+<circle class="fill-ink o70" cx="65" cy="39.5" r="2.6"/>
+<circle class="fill-ink o70" cx="75" cy="39.5" r="2.6"/>
+<circle class="fill-ink o70" cx="85" cy="39.5" r="2.6"/>
+<circle class="fill-ink o70" cx="95" cy="39.5" r="2.6"/>
+<circle class="fill-ink o70" cx="105" cy="39.5" r="2.6"/>
+<circle class="fill-ink o70" cx="115" cy="39.5" r="2.6"/>
+<circle class="fill-ink o70" cx="125" cy="39.5" r="2.6"/>
+<circle class="fill-ink o70" cx="135" cy="39.5" r="2.6"/>
+<circle class="fill-ink o70" cx="145" cy="39.5" r="2.6"/>
+<circle class="fill-ink o70" cx="155" cy="39.5" r="2.6"/>
+<circle class="fill-ink o70" cx="165" cy="39.5" r="2.6"/>
+<circle class="fill-ink o70" cx="175" cy="39.5" r="2.6"/>
+<circle class="fill-ink o70" cx="185" cy="39.5" r="2.6"/>
+<circle class="fill-ink o70" cx="195" cy="39.5" r="2.6"/>
+<circle class="fill-ink o70" cx="205" cy="39.5" r="2.6"/>
+<circle class="fill-ink o70" cx="215" cy="39.5" r="2.6"/>
+<circle class="fill-ink o70" cx="225" cy="39.5" r="2.6"/>
+<circle class="fill-ink o70" cx="45" cy="49.6" r="2.6"/>
+<circle class="fill-ink o70" cx="55" cy="49.6" r="2.6"/>
+<circle class="fill-ink o70" cx="65" cy="49.6" r="2.6"/>
+<circle class="fill-ink o70" cx="75" cy="49.6" r="2.6"/>
+<circle class="fill-ink o70" cx="85" cy="49.6" r="2.6"/>
+<circle class="fill-ink o70" cx="95" cy="49.6" r="2.6"/>
+<circle class="fill-ink o70" cx="105" cy="49.6" r="2.6"/>
+<circle class="fill-ink o70" cx="115" cy="49.6" r="2.6"/>
+<circle class="fill-ink o70" cx="125" cy="49.6" r="2.6"/>
+<circle class="fill-ink o70" cx="135" cy="49.6" r="2.6"/>
+<circle class="fill-ink o70" cx="145" cy="49.6" r="2.6"/>
+<circle class="fill-ink o70" cx="155" cy="49.6" r="2.6"/>
+<circle class="fill-ink o70" cx="165" cy="49.6" r="2.6"/>
+<circle class="fill-ink o70" cx="175" cy="49.6" r="2.6"/>
+<circle class="fill-ink o70" cx="185" cy="49.6" r="2.6"/>
+<circle class="fill-ink o70" cx="195" cy="49.6" r="2.6"/>
+<circle class="fill-ink o70" cx="205" cy="49.6" r="2.6"/>
+<circle class="fill-ink o70" cx="215" cy="49.6" r="2.6"/>
+<circle class="fill-ink o70" cx="225" cy="49.6" r="2.6"/>
+<circle class="fill-ink o70" cx="45" cy="59.8" r="2.6"/>
+<circle class="fill-ink o70" cx="55" cy="59.8" r="2.6"/>
+<circle class="fill-ink o70" cx="65" cy="59.8" r="2.6"/>
+<circle class="fill-ink o70" cx="75" cy="59.8" r="2.6"/>
+<circle class="fill-ink o70" cx="85" cy="59.8" r="2.6"/>
+<circle class="fill-ink o70" cx="95" cy="59.8" r="2.6"/>
+<circle class="fill-ink o70" cx="105" cy="59.8" r="2.6"/>
+<circle class="fill-ink o70" cx="115" cy="59.8" r="2.6"/>
+<circle class="fill-ink o70" cx="125" cy="59.8" r="2.6"/>
+<circle class="fill-ink o70" cx="135" cy="59.8" r="2.6"/>
+<circle class="fill-ink o70" cx="145" cy="59.8" r="2.6"/>
+<circle class="fill-ink o70" cx="155" cy="59.8" r="2.6"/>
+<circle class="fill-ink o70" cx="165" cy="59.8" r="2.6"/>
+<circle class="fill-ink o70" cx="175" cy="59.8" r="2.6"/>
+<circle class="fill-ink o70" cx="185" cy="59.8" r="2.6"/>
+<circle class="fill-ink o70" cx="195" cy="59.8" r="2.6"/>
+<circle class="fill-ink o70" cx="205" cy="59.8" r="2.6"/>
+<circle class="fill-ink o70" cx="215" cy="59.8" r="2.6"/>
+<circle class="fill-ink o70" cx="225" cy="59.8" r="2.6"/>
+<circle class="fill-ink o70" cx="45" cy="70" r="2.6"/>
+<circle class="fill-ink o70" cx="55" cy="70" r="2.6"/>
+<circle class="fill-ink o70" cx="65" cy="70" r="2.6"/>
+<circle class="fill-ink o70" cx="75" cy="70" r="2.6"/>
+<circle class="fill-ink o70" cx="85" cy="70" r="2.6"/>
+<circle class="fill-ink o70" cx="95" cy="70" r="2.6"/>
+<circle class="fill-ink o70" cx="105" cy="70" r="2.6"/>
+<circle class="fill-ink o70" cx="115" cy="70" r="2.6"/>
+<circle class="fill-ink o70" cx="125" cy="70" r="2.6"/>
+<circle class="fill-ink o70" cx="135" cy="70" r="2.6"/>
+<circle class="fill-ink o70" cx="145" cy="70" r="2.6"/>
+<circle class="fill-ink o70" cx="155" cy="70" r="2.6"/>
+<circle class="fill-ink o70" cx="165" cy="70" r="2.6"/>
+<circle class="fill-ink o70" cx="175" cy="70" r="2.6"/>
+<circle class="fill-ink o70" cx="185" cy="70" r="2.6"/>
+<circle class="fill-ink o70" cx="195" cy="70" r="2.6"/>
+<circle class="fill-ink o70" cx="205" cy="70" r="2.6"/>
+<circle class="fill-ink o70" cx="215" cy="70" r="2.6"/>
+<circle class="fill-ink o70" cx="225" cy="70" r="2.6"/>
+<circle class="fill-ink o70" cx="45" cy="80.2" r="2.6"/>
+<circle class="fill-ink o70" cx="55" cy="80.2" r="2.6"/>
+<circle class="fill-ink o70" cx="65" cy="80.2" r="2.6"/>
+<circle class="fill-ink o70" cx="75" cy="80.2" r="2.6"/>
+<circle class="fill-ink o70" cx="85" cy="80.2" r="2.6"/>
+<circle class="fill-ink o70" cx="95" cy="80.2" r="2.6"/>
+<circle class="fill-ink o70" cx="105" cy="80.2" r="2.6"/>
+<circle class="fill-ink o70" cx="115" cy="80.2" r="2.6"/>
+<circle class="fill-ink o70" cx="125" cy="80.2" r="2.6"/>
+<circle class="fill-ink o70" cx="135" cy="80.2" r="2.6"/>
+<circle class="fill-ink o70" cx="145" cy="80.2" r="2.6"/>
+<circle class="fill-ink o70" cx="155" cy="80.2" r="2.6"/>
+<circle class="fill-ink o70" cx="165" cy="80.2" r="2.6"/>
+<circle class="fill-ink o70" cx="175" cy="80.2" r="2.6"/>
+<circle class="fill-ink o70" cx="185" cy="80.2" r="2.6"/>
+<circle class="fill-ink o70" cx="195" cy="80.2" r="2.6"/>
+<circle class="fill-ink o70" cx="205" cy="80.2" r="2.6"/>
+<circle class="fill-ink o70" cx="215" cy="80.2" r="2.6"/>
+<circle class="fill-ink o70" cx="225" cy="80.2" r="2.6"/>
+<circle class="fill-ink o70" cx="45" cy="90.4" r="2.6"/>
+<circle class="fill-ink o70" cx="55" cy="90.4" r="2.6"/>
+<circle class="fill-ink o70" cx="65" cy="90.4" r="2.6"/>
+<circle class="fill-ink o70" cx="75" cy="90.4" r="2.6"/>
+<circle class="fill-ink o70" cx="85" cy="90.4" r="2.6"/>
+<circle class="fill-ink o70" cx="95" cy="90.4" r="2.6"/>
+<circle class="fill-ink o70" cx="105" cy="90.4" r="2.6"/>
+<circle class="fill-ink o70" cx="115" cy="90.4" r="2.6"/>
+<circle class="fill-ink o70" cx="125" cy="90.4" r="2.6"/>
+<circle class="fill-ink o70" cx="135" cy="90.4" r="2.6"/>
+<circle class="fill-ink o70" cx="145" cy="90.4" r="2.6"/>
+<circle class="fill-ink o70" cx="155" cy="90.4" r="2.6"/>
+<circle class="fill-ink o70" cx="165" cy="90.4" r="2.6"/>
+<circle class="fill-ink o70" cx="175" cy="90.4" r="2.6"/>
+<circle class="fill-ink o70" cx="185" cy="90.4" r="2.6"/>
+<circle class="fill-ink o70" cx="195" cy="90.4" r="2.6"/>
+<circle class="fill-ink o70" cx="205" cy="90.4" r="2.6"/>
+<circle class="fill-ink o70" cx="215" cy="90.4" r="2.6"/>
+<circle class="fill-ink o70" cx="225" cy="90.4" r="2.6"/>
+<circle class="fill-ink o70" cx="45" cy="100.5" r="2.6"/>
+<circle class="fill-ink o70" cx="55" cy="100.5" r="2.6"/>
+<circle class="fill-ink o70" cx="65" cy="100.5" r="2.6"/>
+<circle class="fill-ink o70" cx="75" cy="100.5" r="2.6"/>
+<circle class="fill-ink o70" cx="85" cy="100.5" r="2.6"/>
+<circle class="fill-ink o70" cx="95" cy="100.5" r="2.6"/>
+<circle class="fill-ink o70" cx="105" cy="100.5" r="2.6"/>
+<circle class="fill-ink o70" cx="115" cy="100.5" r="2.6"/>
+<circle class="fill-ink o70" cx="125" cy="100.5" r="2.6"/>
+<circle class="fill-ink o70" cx="135" cy="100.5" r="2.6"/>
+<circle class="fill-ink o70" cx="145" cy="100.5" r="2.6"/>
+<circle class="fill-ink o70" cx="155" cy="100.5" r="2.6"/>
+<circle class="fill-ink o70" cx="165" cy="100.5" r="2.6"/>
+<circle class="fill-ink o70" cx="175" cy="100.5" r="2.6"/>
+<circle class="fill-ink o70" cx="185" cy="100.5" r="2.6"/>
+<circle class="fill-ink o70" cx="195" cy="100.5" r="2.6"/>
+<circle class="fill-ink o70" cx="205" cy="100.5" r="2.6"/>
+<circle class="fill-ink o70" cx="215" cy="100.5" r="2.6"/>
+<circle class="fill-ink o70" cx="225" cy="100.5" r="2.6"/>
+<circle class="fill-ink o70" cx="45" cy="110.7" r="2.6"/>
+<circle class="fill-ink o70" cx="55" cy="110.7" r="2.6"/>
+<circle class="fill-ink o70" cx="65" cy="110.7" r="2.6"/>
+<circle class="fill-ink o70" cx="75" cy="110.7" r="2.6"/>
+<circle class="fill-ink o70" cx="85" cy="110.7" r="2.6"/>
+<circle class="fill-ink o70" cx="95" cy="110.7" r="2.6"/>
+<circle class="fill-ink o70" cx="105" cy="110.7" r="2.6"/>
+<circle class="fill-ink o70" cx="115" cy="110.7" r="2.6"/>
+<circle class="fill-ink o70" cx="125" cy="110.7" r="2.6"/>
+<circle class="fill-ink o70" cx="135" cy="110.7" r="2.6"/>
+<circle class="fill-ink o70" cx="145" cy="110.7" r="2.6"/>
+<circle class="fill-ink o70" cx="155" cy="110.7" r="2.6"/>
+<circle class="fill-ink o70" cx="165" cy="110.7" r="2.6"/>
+<circle class="fill-ink o70" cx="175" cy="110.7" r="2.6"/>
+<circle class="fill-ink o70" cx="185" cy="110.7" r="2.6"/>
+<circle class="fill-ink o70" cx="195" cy="110.7" r="2.6"/>
+<circle class="fill-ink o70" cx="205" cy="110.7" r="2.6"/>
+<circle class="fill-ink o70" cx="215" cy="110.7" r="2.6"/>
+<circle class="fill-ink o70" cx="225" cy="110.7" r="2.6"/>
+<circle class="fill-ink o70" cx="45" cy="120.9" r="2.6"/>
+<circle class="fill-ink o70" cx="55" cy="120.9" r="2.6"/>
+<circle class="fill-ink o70" cx="65" cy="120.9" r="2.6"/>
+<circle class="fill-ink o70" cx="75" cy="120.9" r="2.6"/>
+<circle class="fill-ink o70" cx="85" cy="120.9" r="2.6"/>
+<circle class="fill-ink o70" cx="95" cy="120.9" r="2.6"/>
+<circle class="fill-ink o70" cx="105" cy="120.9" r="2.6"/>
+<circle class="fill-ink o70" cx="115" cy="120.9" r="2.6"/>
+<circle class="fill-ink o70" cx="125" cy="120.9" r="2.6"/>
+<circle class="fill-ink o70" cx="135" cy="120.9" r="2.6"/>
+<circle class="fill-ink o70" cx="145" cy="120.9" r="2.6"/>
+<circle class="fill-ink o70" cx="155" cy="120.9" r="2.6"/>
+<circle class="fill-ink o70" cx="165" cy="120.9" r="2.6"/>
+<circle class="fill-ink o70" cx="175" cy="120.9" r="2.6"/>
+<circle class="fill-ink o70" cx="185" cy="120.9" r="2.6"/>
+<circle class="fill-ink o70" cx="195" cy="120.9" r="2.6"/>
+<circle class="fill-ink o70" cx="205" cy="120.9" r="2.6"/>
+<circle class="fill-ink o70" cx="215" cy="120.9" r="2.6"/>
+<circle class="fill-ink o70" cx="225" cy="120.9" r="2.6"/>
+<line class="ln-accent" x1="103.3" y1="14" x2="103.3" y2="126" stroke-width="2.5" stroke-dasharray="6 4"/>
+<line class="ln-accent" x1="166.7" y1="14" x2="166.7" y2="126" stroke-width="2.5" stroke-dasharray="6 4"/>
+<line class="ln-accent" x1="40" y1="70" x2="230" y2="70" stroke-width="2.5" stroke-dasharray="6 4"/>
+<rect class="ln-ink" x="40" y="14" width="190" height="112" rx="4" stroke-width="3"/>
+<text class="tm-label" x="135" y="166">Million atoms</text>
+</g></a>
+<a href="guide/macefield.html"><title>Electric fields</title><g transform="translate(615 415)">
+<rect class="tm-card" width="270" height="180" rx="16"/>
+<line class="ln-muted" x1="34" y1="22" x2="232" y2="22" stroke-width="2.5" marker-end="url(#tm-arrow)"/>
+<line class="ln-muted" x1="34" y1="122" x2="232" y2="122" stroke-width="2.5" marker-end="url(#tm-arrow)"/>
+<line class="ln-muted" x1="34" y1="72" x2="232" y2="72" stroke-width="2.5" marker-end="url(#tm-arrow)"/>
+<text class="lbl-e" x="30" y="56">E</text>
+<line class="ln-ink" x1="104" y1="72" x2="168" y2="72" stroke-width="6"/>
+<circle class="fill-cool" cx="100" cy="72" r="21"/>
+<circle class="fill-warm" cx="172" cy="72" r="21"/>
+<text class="sign" x="100" y="81">−</text>
+<text class="sign" x="172" y="81">+</text>
+<text class="tm-label" x="135" y="166">Electric fields</text>
+</g></a>
+<g transform="translate(315 215)">
+<rect class="hub" width="270" height="180" rx="16"/>
+<text class="hub-title" x="135" y="84">TurboMACE</text>
+<rect class="chip" x="17" y="108" width="64" height="34" rx="8"/>
+<text class="chip-text" x="49" y="132">CPU</text>
+<rect class="chip" x="91" y="108" width="76" height="34" rx="8"/>
+<text class="chip-text" x="129" y="132">CUDA</text>
+<rect class="chip" x="177" y="108" width="76" height="34" rx="8"/>
+<text class="chip-text" x="215" y="132">Metal</text>
+</g>
+</svg>
