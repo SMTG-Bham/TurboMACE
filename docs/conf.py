@@ -39,7 +39,7 @@ source_suffix = {
     ".rst": "restructuredtext",
     ".md": "markdown",
 }
-exclude_patterns = ["_build", "Thumbs.db", ".DS_Store", "_generated", "development/*-wip.md"]  # _generated: included pages
+exclude_patterns = ["_build", "Thumbs.db", ".DS_Store", "_generated"]  # _generated: included pages
 
 myst_heading_anchors = 3
 myst_enable_extensions = [
