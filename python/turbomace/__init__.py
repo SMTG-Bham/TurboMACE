@@ -28,6 +28,10 @@ set_cuda_allocator
 import atexit as _atexit
 import sys as _sys
 
+from ._openmp import share_torch_openmp as _share_torch_openmp
+
+_share_torch_openmp()  # before anything loads _core
+
 from ._cuda_alloc import set_cuda_allocator
 from ._graph_version import next_graph_version
 from ._warn import TurboMACEWarning
