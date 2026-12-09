@@ -1,6 +1,10 @@
 # Split independent structures across GPUs
 
-Use `MultiGPU` when a batch contains multiple independent structures. One process on one node loads the same potential on each device, splits the batch by atom count and returns results in input order. See [Distribute one structure across GPUs](large-systems.md) to distribute a single periodic structure.
+Use `MultiGPU` to spread a batch of independent structures over the GPUs of one node. Each structure runs whole on one GPU. To simulate one structure that is too large or too slow for a single GPU, see [Simulate very large systems](large-systems.md) instead.
+
+## Evaluate a batch
+
+`MultiGPU.load` loads the same potential on each device. `compute` splits the batch by atom count, runs the devices in parallel and returns the results in input order, in the same format as `model.compute`.
 
 ```python
 from ase.build import bulk
@@ -12,9 +16,13 @@ out = multi.compute(structures)
 print(out["energy"])  # one value per input structure
 ```
 
-Omit `devices` to discover PyTorch-visible GPUs. CUDA PyTorch selects CUDA; ROCm PyTorch selects HIP. On AMD, specify distinct `hip:N` devices explicitly. HIP supports `multi.compute`. Each structure must fit on its assigned device. Small batches can leave GPUs idle.
+One Python process drives all the GPUs, so start the script with `python`, not `torchrun`. Omit `devices` to use every GPU that PyTorch can see. Each structure must fit on its device, and a batch with fewer structures than GPUs leaves some GPUs idle.
+
+On AMD GPUs, ROCm PyTorch finds the devices. Without it, pass `devices=["hip:0", "hip:1"]`. HIP supports `multi.compute` only. See [Run on AMD GPUs with HIP](hip.md).
 
 ## Relaxation, MD and PIMD on CUDA
+
+Pass `multi` wherever the drivers take a model. This continues the script above.
 
 ```python
 from turbomace.md import Langevin, MD, NVT
@@ -25,6 +33,8 @@ dynamics = MD(multi, ensemble=NVT(Langevin(friction=0.01)), seed=7, noise="hash"
 runs = dynamics.run(structures, steps=1000, temperature=300)
 ```
 
-Per-structure temperatures and constraints follow the structures. `noise="hash"` makes MD noise depend on the seed, atom and step, allowing comparisons across device splits. An MD callback runs on each device's worker thread.
+Each result list is in input order. A per-structure `temperature` list and per-structure constraints follow their structures to the device. `noise="hash"` draws the thermostat noise from the seed, atom and step, so a run does not depend on how the batch is split. An MD `callback` runs in each device's worker thread. With `return_stats=True`, the statistics come back as a dictionary keyed by device.
 
-For [Path-integral molecular dynamics](pimd.md), pass the CUDA `MultiGPU` model or call `multi.pimd(structures, beads=16, ...)`. A walker's beads and checkpoint stay together on one device. A replica-exchange group also stays together. Specify indices into the original input when constructing its groups.
+For [path-integral molecular dynamics](pimd.md), pass `multi` as the model or call `multi.pimd(structures, beads=16, ...)`. Each walker keeps its beads and checkpoint on one device, and a replica-exchange group stays on one device. Give the exchange groups as indices into the full input list.
+
+See the [`MultiGPU` API](../reference/modules/turbomace.rst) for all options.
