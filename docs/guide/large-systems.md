@@ -1,6 +1,6 @@
 # Simulate very large systems
 
-One NVIDIA GPU can evaluate a structure of millions of atoms: the CUDA engine splits the calculation into tiles when it does not fit in device memory. For a structure that is larger still, or to make one large run faster, distribute it across several GPUs with domain decomposition. For batches of independent structures, use [Split independent structures across GPUs](multi-gpu.md).
+Use this page for one structure that is too large or too slow for an ordinary run. One NVIDIA GPU can evaluate millions of atoms: the CUDA engine splits the calculation into tiles when it does not fit in device memory. For a structure that is larger still, or to make one large run faster, distribute it across several GPUs with domain decomposition. For batches of independent structures, use [Split independent structures across GPUs](multi-gpu.md).
 
 ## Run millions of atoms on one GPU
 
@@ -13,7 +13,7 @@ from ase.build import bulk
 model = tm.load("model.tmace", device="cuda", precision="fp32")
 atoms = bulk("Cu", cubic=True) * (100, 100, 100)  # 4 million atoms
 res = model.compute(atoms)
-print(model.engine.memory_report()["tile_rows_active"])  # 0: untiled
+print(model.engine.memory_report()["tile_rows_active"])  # atoms per tile; 0 if untiled
 ```
 
 Measured on one 80 GB A100 (SrTiO₃, MACE-OMAT-0 medium, energy, forces and stress):
@@ -32,13 +32,13 @@ Near the limit, a tiled call keeps about 2.6 KB per atom in pinned host memory (
 
 ## Run distributed dynamics
 
-Use domain decomposition for MD or relaxation of one fully periodic structure on several NVIDIA GPUs. Each MPI-style rank owns atoms in part of the cell and exchanges neighbouring atom features through NCCL.
+Domain decomposition runs MD or relaxation of one fully periodic structure on several NVIDIA GPUs. It divides the cell into a grid of regions called domains, one per GPU. Each GPU is driven by its own process, called a rank, which owns the atoms in its domain. A rank also holds ghost atoms: copies of the neighbouring domains' atoms within the cutoff. Ranks exchange ghost data through NCCL, NVIDIA's GPU-to-GPU communication library. Each rank's engine still tiles its own atoms automatically when they do not fit on its GPU.
 
-Save this as `run_md.py`. Every rank executes the same script and calls `init_from_slurm()` to get its local CUDA device.
+Save this as `run_md.py`. Every rank runs the same script. `init_from_slurm()` starts the communication and returns this rank's number, the number of ranks and its local CUDA device.
 
 ```python
-from ase.build import bulk
 import turbomace as tm
+from ase.build import bulk
 from turbomace.domain_decomposition import init_from_slurm
 from turbomace.md import Langevin, MD, NVT
 
@@ -51,36 +51,77 @@ if rank == 0:
     print(result.log["temperature"][-1])
 ```
 
-On one four-GPU node, run `torchrun --standalone --nproc-per-node=4 run_md.py`. For several nodes see [Run a Slurm job](hpc.md). Each domain must span at least the cutoff plus the skin along each split axis. `domains="auto"` chooses a grid. To specify one, pass `(px, py, pz)` whose product equals the number of ranks.
+On one four-GPU node, run `torchrun --standalone --nproc-per-node=4 run_md.py`. Under Slurm, `srun` with one task per GPU also works. For several nodes, see [Run a Slurm job](hpc.md).
 
-For relaxation, replace the MD driver with `Relaxation(model, optimizer=FIRE(), domains="auto")` from `turbomace.relax` and call `.run(atoms, fmax=0.02)` on every rank. FIRE and L-BFGS avoid the dense Hessian required by BFGS. See [Structure relaxation](relax.md) for supported optimisers.
+`domains="auto"` chooses the grid with the fewest ghost atoms. To set it yourself, pass `(px, py, pz)` whose product equals the number of ranks. Each domain must be at least the model cutoff plus the neighbour-list skin (0.5 Å by default) thick along every split axis, so a small cell limits the number of ranks.
+
+Every rank returns a result with the same log. By default (`gather="auto"`) the final structure is also gathered into `result.atoms` on every rank when it has at most 20 million atoms.
+
+## Relax across GPUs
+
+To relax instead, replace the last four lines of `run_md.py` with a `Relaxation` that has `domains` set. Every rank calls `run`.
+
+```python
+from turbomace.relax import FIRE, Relaxation
+
+relaxed = Relaxation(model, optimizer=FIRE(), domains="auto").run(atoms, fmax=0.02)
+```
+
+The default cell filter also relaxes the cell; pass `cell=NoCell()`, also from `turbomace.relax`, to keep it fixed. The supported optimisers are `FIRE`, `FIRE2`, `LBFGS`, `LBFGSLineSearch`, `MDMin`, `BFGS`, `BFGSLineSearch` and `CellAwareBFGS`. The BFGS family collects a dense matrix over all atoms on every rank, so use `FIRE` or `LBFGS` for large structures. `balance=True` moves the domain boundaries to even out the work before relaxing. See [Structure relaxation](relax.md) for the optimisers and cell filters.
 
 ## Keep inputs and outputs distributed
 
-The example above constructs the full input on each rank. To generate a crystal using only the local atoms, build a distributed input from a unit cell.
+The examples above build the whole structure on every rank. For larger systems, each rank can build only its own atoms from a unit cell and keep its results local. `Grid` takes the cell, the number of ranks and the halo width (cutoff plus skin).
 
 ```python
-from turbomace.domain_decomposition import DistributedAtoms, Grid
+import turbomace as tm
+from ase.build import bulk
+from turbomace.domain_decomposition import DistributedAtoms, Grid, init_from_slurm
+from turbomace.md import Langevin, MD, NVT
+
+rank, size, device = init_from_slurm()
+model = tm.load("model.tmace", device=device, precision="fp32")
 
 unit = bulk("Cu", cubic=True)
-reps = (100, 100, 100)
-skin = 0.5
-grid = Grid(unit.cell.array * 100, size, model.r_max + skin)
-local = DistributedAtoms.from_unit_cell(unit, reps, grid, rank, device)
-md = MD(model, ensemble=NVT(Langevin(friction=0.01)), domains=grid,
-        skin=skin, gather=False, timestep=2.0)
-result = md.run(local, steps=10000, temperature=300, checkpoint_dir="ckpt",
-                checkpoint_interval=1000)
+n, skin = 100, 0.5  # 100 x 100 x 100 unit cells, 4 million atoms
+grid = Grid(unit.cell.array * n, size, model.r_max + skin)
+local = DistributedAtoms.from_unit_cell(unit, (n, n, n), grid, rank, device)
+
+md = MD(model, ensemble=NVT(Langevin(friction=0.01)), timestep=2.0,
+        domains=grid, skin=skin, gather=False)
+result = md.run(local, temperature=300, steps=10000,
+                checkpoint_dir="ckpt", checkpoint_interval=1000)
+mine = result.domain.atoms  # this rank's atoms; result.atoms is None
 ```
 
-For a large GRO or PDB file, import `convert` and `read_gro` or `read_pdb` from `turbomace.domain_decomposition.io`. Convert the input to spatial blocks once with `convert(read_gro(path), directory)` or `convert(read_pdb(path), directory)`. Call `restart(directory, grid, rank, device)` on each rank to read only overlapping blocks. With `gather=False` the final local atoms are in `result.domain.atoms`. `trajectory_dir` writes frame data per rank, and `read_frames` in `turbomace.domain_decomposition.traj` gathers frames by atom ID.
+`mine.ids`, `mine.positions` and `mine.velocities` are tensors on the GPU. Positions are wrapped into the cell.
 
-Submitting the same checkpoint directory again resumes the last complete step and runs to `steps` in total. The new job can use a different number of ranks. Set `balance` to an imbalance threshold such as 1.1 to move domain boundaries when work becomes uneven.
+To start from a large GROMACS or PDB file, convert it once, in a single process, into spatial blocks. In the script above, replace the lines that build `grid` and `local`: each rank then reads only the blocks that overlap its domain. `restart` returns the atoms and the saved step.
+
+```python
+from turbomace.domain_decomposition import restart
+from turbomace.domain_decomposition.io import convert, read_gro
+
+convert(read_gro("system.gro"), "system.tmd")  # once; read_pdb works the same way
+
+# in the MD script, on every rank (skin = 0.5 as above)
+grid = Grid(read_gro("system.gro").cell, size, model.r_max + skin)
+local, _ = restart("system.tmd", grid, rank, device)
+```
+
+To save trajectories without gathering, set `trajectory_interval` on `MD` and pass `trajectory_dir` to `run`. Each rank writes its own file. `read_frames(directory)` from `turbomace.domain_decomposition.traj` yields `(step, positions, velocities)` with the atoms in ID order, for systems that fit in host memory.
+
+## Checkpoint and balance long runs
+
+With `checkpoint_dir`, MD saves every `checkpoint_interval` steps and at the end. Running the same script again with the same directory resumes from the last complete checkpoint and continues to `steps` in total, so one script can be resubmitted as a chain of jobs. The new job can use a different number of ranks.
+
+For MD, set `balance` on `MD` to an imbalance threshold such as 1.1. The domain boundaries then move at the start and whenever the slowest rank's compute time exceeds the mean by that factor.
 
 ## Check model and memory limits
 
-- Distributed MD excludes replica exchange, HMA, the Monte Carlo barostat and molecular barostat scaling. Use `checkpoint_dir` for continuation.
-- Constraints can require whole-structure gathering. Check [Constraints and restraints](constraints.md) before using them at large scale.
-- A replicated ASE input supplies charge and spin from `atoms.info`. A `DistributedAtoms` input uses the neutral singlet defaults.
-- Polar models support periodic, field-free domain decomposition. MACELES uses the direct reciprocal sum. MACEField and per-atom embedding inputs are unsupported.
-- Memory depends on the local atoms, ghosts, exchange buffers and available host memory. Use [Performance](../performance.md) for measured capacity and scaling.
+- Domain decomposition needs one NVIDIA GPU per rank and a single loaded model. `MultiGPU`, `SumModel`, `Committee` and `Electrostatics` are not supported.
+- Distributed MD excludes replica exchange, HMA, the Monte Carlo barostat and molecular barostat scaling. Use `checkpoint_dir` instead of `first_step` to continue a run.
+- Constraints gather the positions of the whole structure on every rank at every step. Check [Constraints and restraints](constraints.md) before using them at large scale.
+- A replicated ASE input supplies charge and spin from `atoms.info`. A `DistributedAtoms` input uses the defaults: charge 0, spin multiplicity 1.
+- Polar and MACELES models are supported, with their long-range sums combined over the ranks, but not with an external field. MACEField models and per-atom embedding inputs are not supported.
+- Memory depends on the local atoms, ghosts, two exchange buffers (`halo_buffer_mb`, 256 MB each by default) and available host memory. Use [Performance](../performance.md) for measured capacity and scaling.
