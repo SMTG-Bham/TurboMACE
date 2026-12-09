@@ -81,7 +81,7 @@ def test_cuda_atomic_energy_output_modes(precision, variant_cases):
     structures = sample_structures()[::-1]
     graph, _, _ = build_graph(structures, gpu.r_max, gpu.species_of)
     graph.version = 19
-    with gpu_spline_table():  # fp64 compared at 1e-11: the CPU reference reads the GPU's double table (#294)
+    with gpu_spline_table():  # fp64 compared at 1e-11: the CPU reference reads the GPU's double table
         expected = cpu.compute_graph(graph, node_energy=True)
     # The third consecutive call exercises replay when CUDA graphs are enabled:
     # the first call changes the key, and the second captures and launches.
@@ -152,7 +152,7 @@ def test_cuda_compute_matches_host_graph(variant_cases):
             assert got[k].shape == expected[k].shape, k
             tol = 1e-9 * max(1.0, np.abs(expected[k]).max())
             assert np.abs(got[k] - expected[k]).max() < tol, (max_atoms, k)
-    # a stress only where the cell spans a volume (open structures too, #552)
+    # a stress only where the cell spans a volume (open structures too)
     assert not np.any(got["stress"][[i for i, a in enumerate(structures) if abs(np.linalg.det(a.cell.array)) < 1e-10]])
     one = gpu.compute(structures[0], node_energy=True)
     assert np.ndim(one["energy"]) == 0 and one["stress"].shape == (3, 3)
@@ -189,7 +189,7 @@ def test_cuda_compute_backs_off_on_out_of_memory(monkeypatch, variant_cases):
 
 def test_cuda_compute_small_calls_use_host_neighbour_list(monkeypatch, variant_cases):
     """Under 128 atoms per call the host list is faster, so compute() does not take the GPU path; the atoms of
-    structures with a non-periodic axis count half (#104)."""
+    structures with a non-periodic axis count half."""
     (prog, _), = variant_cases()
     gpu = load(prog, device="cuda")
     structures = _mixed_structures(0)  # 18 atoms in periodic cells, 36 in a molecule and a slab

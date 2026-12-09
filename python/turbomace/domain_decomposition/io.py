@@ -1,4 +1,4 @@
-"""Large structures from files, for the distributed driver (#39).
+"""Large structures from files, for the distributed driver.
 
 A structure of a billion atoms cannot be loaded by one process (nor by ``ase.io``). :func:`convert` streams a
 file once, in chunks, and writes it as spatial blocks in the checkpoint layout of

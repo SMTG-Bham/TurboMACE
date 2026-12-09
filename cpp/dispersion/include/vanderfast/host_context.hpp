@@ -16,12 +16,12 @@
 
 namespace vanderfast {
 
-// Host-only evaluation paths (#317). The defaults are the fast paths; the other values keep the previous
+// Host-only evaluation paths. The defaults are the fast paths; the other values keep the previous
 // code for A/B (TM_ATM_SIMD, TM_C6_CACHE_MB and TM_EEQ_MINRES in the TurboMACE adapter).
 struct HostOptions {
   // ATM triangles in the vector kernel; false: the scalar triangle loop.
   bool atm_simd = true;
-  // The vector kernel: 2 that of #512, 1 that of #317 (A/B; TM_ATM_SIMD=1). On one thread they give the
+  // The vector kernel: 2 the rescheduled kernel, 1 the plain one (A/B; TM_ATM_SIMD=1). On one thread they give the
   // same energies, virials and atomic energies bit for bit, and forces to about 1e-15 of the largest.
   int atm_kernel = 2;
   // Largest per-atom-pair C6 table of the vector ATM kernel in bytes (8 n^2 for energies, 24 n^2 with
@@ -76,7 +76,7 @@ class D4HostContext {
   D4HostContext& operator=(const D4HostContext&) = delete;
 
   // Any periodic flag makes the EEQ Ewald sum periodic in all three directions (as dftd4);
-  // the coordination, pair and three-body sums keep the flags (TurboMACE #428).
+  // the coordination, pair and three-body sums keep the flags (TurboMACE).
   D4Result evaluate(const Geometry& geometry, unsigned properties);
   void set_charge(double total_charge);
   void invalidate_neighbors() noexcept;

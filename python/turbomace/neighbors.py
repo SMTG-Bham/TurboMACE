@@ -88,7 +88,7 @@ def torchsim_neighbor_list(backend: str):
 
         dev = positions.device
         # Copy to the host before widening: PyTorch 2.14 returns wrong values for an mps tensor converted to the CPU and
-        # float64 in one ``to`` (#510).
+        # float64 in one ``to``.
         pos = positions.detach().cpu().to(torch.float64).contiguous()
         cells = torch.as_tensor(cell).detach().cpu().to(torch.float64).reshape(-1, 3, 3)
         pbcs = torch.as_tensor(pbc).detach().cpu().to(torch.bool).reshape(-1, 3)
@@ -163,7 +163,7 @@ def _nl_table_numpy(frame, cinv, pbc_np, fmin_h, fmax_h, used, cutoff: float, N:
     with np.errstate(over="ignore", divide="ignore", invalid="ignore"):
         reach = np.where(width > 0, np.ceil(cutoff / width), 1.0)
     reach = np.where(pbc_np, np.maximum(reach, 1.0), np.clip(reach, 1.0, n))
-    # at most 2^20 bins on each side, and (#490) at most 2^31 - 1 bin offsets scanned per atom, (2 reach + 1) per
+    # at most 2^20 bins on each side, and at most 2^31 - 1 bin offsets scanned per atom, (2 reach + 1) per
     # direction multiplied (the Metal kernel counts them in int)
     if (reach > (1 << 20)).any() or ((2.0 * reach + 1.0).prod(axis=1) > 2**31 - 1).any():
         raise RuntimeError("neighbour list: periodic image count exceeds integer range")
@@ -183,7 +183,7 @@ def _nl_table(frame, cinv, pbc_np, fmin_h, fmax_h, used, cutoff: float, N: int):
     """``(tab, total_bins)``: one ``_NLSYS`` row per system and the number of bins.
 
     ``frame``/``cinv`` (S, 3, 3), ``pbc_np`` (S, 3) bool, ``fmin_h``/``fmax_h`` (S, 3) the fractional extent of the atoms
-    on non-periodic axes, ``used`` (S,) bool: systems with atoms. Built by ``_core.nl_table`` in one call (#118: about
+    on non-periodic axes, ``used`` (S,) bool: systems with atoms. Built by ``_core.nl_table`` in one call (about
     40 small numpy operations cost 0.15-0.25 ms per rebuild), operation for operation the numpy code of
     :func:`_nl_table_numpy`, so the table is bit-identical; ``TM_NL_TABLE=0`` uses the numpy code (A/B)."""
     from . import _core
@@ -208,12 +208,10 @@ def _nl_table(frame, cinv, pbc_np, fmin_h, fmax_h, used, cutoff: float, N: int):
 
 
 _HOST_EXTENT_MAX_ATOMS = 16384  # the host pass is O(N); the device read it replaces costs about 0.5 ms at any size
-# ``_core.nl_extent`` is one block (it takes up to 2^18 atoms). Measured per search (A100, cutoff 6.5 A, job 61921111):
-# 16 clusters of 40 atoms 0.86 -> 0.49 ms, 64 C60 (3840 atoms) 1.13 -> 0.83, 8 slabs of 320 atoms 0.95 -> 0.66, but
-# 256 C60 (15360 atoms) 1.12 -> 1.13: one block no longer beats torch's parallel reductions there, so it is used for
-# the sizes of the one-block search.
+# ``_core.nl_extent`` is one block (it takes up to 2^18 atoms). It beats torch's parallel reductions for searches of a
+# few thousand atoms (clusters, C60 crystals, slabs) and no longer does at about 15000, so it is used for the small sizes.
 _KERNEL_EXTENT_MAX_ATOMS = 4096
-# #502: above 4096 atoms ``nl_extent`` runs a multi-block kernel (TM_NL_EXTENT_MB, default on), which serves any size
+# above 4096 atoms ``nl_extent`` runs a multi-block kernel (TM_NL_EXTENT_MB, default on), which serves any size
 _KERNEL_EXTENT_MB_MAX_ATOMS = 1 << 30
 
 
@@ -233,7 +231,7 @@ def _extent_exact(cinv, pbc_np) -> bool:
 
 
 def _host_extent(host_extent, cinv, pbc_np, N: int, S: int):
-    """``(fmin, fmax, used)`` of the GPU search's non-periodic branch, taken from host positions (#104), or ``None``.
+    """``(fmin, fmax, used)`` of the GPU search's non-periodic branch, taken from host positions, or ``None``.
 
     ``host_extent`` is ``(positions (N, 3) float64, counts (S,))`` with the atoms grouped by system in order, as
     :meth:`TurboMACE.compute` has them. The search read this extent on the device: about seven small launches and a
@@ -284,7 +282,7 @@ _DEPENDENT = "neighbour list: singular cell (the periodic cell vectors are linea
 
 def _det(cells):
     """``np.linalg.det`` of a cell or stack of cells, NaN where a cell has a nonfinite entry: some LAPACKs (OpenBLAS
-    0.3.34 on arm64) return 0.0 for a matrix holding a NaN, which would make a nonfinite cell look singular (#480)."""
+    0.3.34 on arm64) return 0.0 for a matrix holding a NaN, which would make a nonfinite cell look singular."""
     cells = np.asarray(cells)
     with np.errstate(over="ignore", invalid="ignore"):
         det = np.linalg.det(cells)
@@ -292,7 +290,7 @@ def _det(cells):
 
 
 def _open_frame(cell, pbc):
-    """The search frame of one partially periodic cell that is singular (#490): ``cell`` (3, 3) with every non-periodic
+    """The search frame of one partially periodic cell that is singular: ``cell`` (3, 3) with every non-periodic
     row replaced by a unit vector orthogonal to the periodic rows (a slab: the unit normal of its two periodic rows; a
     wire: two unit vectors orthogonal to its periodic row and to each other), as the native search (``neighbors.cpp``
     ``open_frame``) completes it. The searches use it only for the fractional coordinates of the wrap and the bins: the
@@ -334,7 +332,7 @@ def _open_frame(cell, pbc):
 def _open_frames(cell_h, pbc_h):
     """Host cells ``(S, 3, 3)`` with every partially periodic one that the searches find singular replaced by its search
     frame (:func:`_open_frame`), where it has one; ``cell_h`` itself when none is. For the MD driver's failure paths,
-    which judge a structure's cell as the searches do (#490)."""
+    which judge a structure's cell as the searches do."""
     pbc_h = np.asarray(pbc_h, dtype=bool).reshape(-1, 3)
     det = _det(cell_h)
     out = cell_h
@@ -354,7 +352,7 @@ def _search_frames(cell_np, pbc_np, lin=None, per_system=False):
     and the inverse of that frame.
 
     The determinants and inverses are stacked LAPACK calls (the same per-matrix results as one call per system); ``lin``
-    gives the caller's ``(det, cinv)`` of every cell instead (CUDA drivers, #118), ``per_system`` one call per system
+    gives the caller's ``(det, cinv)`` of every cell instead (CUDA drivers), ``per_system`` one call per system
     (CUDA's ``TM_NL_PREP=0`` A/B path).
     """
     S = int(cell_np.shape[0])
@@ -387,7 +385,7 @@ def _search_frames(cell_np, pbc_np, lin=None, per_system=False):
         bad = nonfinite | ~(np.abs(det) > 1e-12)
         if bad.any():
             # in system order: a nonfinite determinant or a singular cell periodic in all three directions raises; a
-            # partially periodic singular cell takes its open frame (#490)
+            # partially periodic singular cell takes its open frame
             idx = np.flatnonzero(per)
             for k in np.flatnonzero(bad):
                 if nonfinite[k]:
@@ -462,17 +460,17 @@ def _cuda_nl_search(pos, cell_np, pbc_np, cutoff: float, sysidx, self_interactio
     ``counts_only`` (needs ``cells``; a bool, or a callable of the edge count that returns one): skip the fill pass and the edge arrays, return ``(None, None, None)`` and put the
     search's per-atom degree (``counts``, int64, input order: also the receiver degree of this symmetric list) and the
     edge count (``n_edges``) in ``cells``; the engine builds its graph from them (``prepare_graph_counts``) and
-    regenerates every edge from the cell list. With ``receiver_limit`` (a domain's owned atoms first, #120)
+    regenerates every edge from the cell list. With ``receiver_limit`` (a domain's owned atoms first)
     ``counts`` holds the receiver degrees (all neighbours of an owned atom, 0 for the rest) and ``ghost_counts`` each
     owned atom's neighbours past the limit (one more count pass).
 
     ``lin``: ``(det, cinv)``, the caller's stacked ``np.linalg.det`` and ``np.linalg.inv`` of every cell in ``cell_np``
-    (#118: the drivers' rebuilds share them with the skin reference); LAPACK gives each matrix the same result in any
+    (the drivers' rebuilds share them with the skin reference); LAPACK gives each matrix the same result in any
     stack, so the edges are those of a search without it.
 
     ``ws``: a dict that receives the uploaded bin table of this search as ``ws["tab_out"]`` (``None`` until it
-    exists), so the drivers' skin reference can keep views of its frames and inverses (#118 round 2,
-    ``_skin_reference_host``).
+    exists), so the drivers' skin reference can keep views of its frames and inverses
+    (``_skin_reference_host``).
 
     ``pos`` is a float64 CUDA tensor ``(N, 3)``, ``cell_np`` the row-vector cells ``(S, 3, 3)`` and
     ``pbc_np`` the periodic flags ``(S, 3)`` as host numpy arrays, ``sysidx`` the system of every atom
@@ -523,12 +521,12 @@ def _cuda_nl_search(pos, cell_np, pbc_np, cutoff: float, sysidx, self_interactio
                 used = np.ones(S, dtype=bool)
             else:  # non-periodic axes are binned over the extent of the atoms
                 ext = _host_extent(host_extent, cinv, pbc_np, N, S) if host_extent is not None else None
-                if ext is not None:  # the caller's host positions give the same values without the device (#104)
+                if ext is not None:  # the caller's host positions give the same values without the device
                     fmin_h, fmax_h, used = ext
                 elif (N <= _kernel_extent_max(_core) and hasattr(_core, "nl_extent") and _extent_exact(cinv, pbc_np)
                       and os.environ.get("TM_NL_EXTENT_KERNEL", "") != "0"):
                     # positions that live on the device (the drivers' rebuilds): one kernel and one read instead of
-                    # the torch chain below, with its values where each coordinate is a single product (#104)
+                    # the torch chain below, with its values where each coordinate is a single product
                     cinv_t = torch.from_numpy(cinv).to(dev)
                     ext_t = torch.empty(7 * S + 1, dtype=torch.int64, device=dev)
                     _core.nl_extent(N, pos.data_ptr(), safe.data_ptr(), cinv_t.data_ptr(), S, ext_t.data_ptr(), stream)
@@ -627,7 +625,7 @@ def _cuda_nl_search(pos, cell_np, pbc_np, cutoff: float, sysidx, self_interactio
                 raise ValueError("counts_only needs a cells dict")
             extra = {}
             if 0 <= receiver_limit < N:
-                # A domain (#120): the pass above counted each atom's neighbours below the limit, its edges as a
+                # A domain: the pass above counted each atom's neighbours below the limit, its edges as a
                 # sender. A receiver's edges come from all its neighbours (the pair test is symmetric), so count again
                 # without the limit: owned atoms receive that many, ghosts none, and an owned atom with neighbours
                 # past the limit has a ghost sender (a boundary row). The edge count is the same sum either way.
@@ -741,7 +739,7 @@ def _cuda_nl_numpy(atoms, cutoff: float):
             shift.cpu().numpy().astype(np.float64))
 
 
-# ------------------------------------------------------------------ Metal (Apple GPU) cell-list search (#391)
+# ------------------------------------------------------------------ Metal (Apple GPU) cell-list search
 _METAL_SEARCH = {}
 
 
@@ -899,7 +897,7 @@ def skin_reference(pos, cell, pbc, system, cache=None, host=None, tab=None):
         Building it synchronises with the device a few times; it is meant for rebuild steps only.
 
     ``host``: ``(cell, pbc[, lin])``: float64 ``(S, 3, 3)`` and bool ``(S, 3)`` numpy copies of ``cell`` and ``pbc``, which
-    the caller already holds (the drivers' rebuilds, #118). The determinants and inverses are then taken on the host
+    the caller already holds (the drivers' rebuilds). The determinants and inverses are then taken on the host
     with stacked LAPACK calls (as the neighbour search does) and uploaded: no device synchronisation and two copies and
     one ``einsum`` instead of about 37 small launches. The inverses round differently from ``torch.linalg.inv_ex``,
     so the skin bound (and a rebuild decision at an exact tie) can differ at rounding level; ``TM_SKIN_HOST=0`` keeps
@@ -929,7 +927,7 @@ def skin_reference(pos, cell, pbc, system, cache=None, host=None, tab=None):
 
 def _host_cell_lin(cell_h):
     """``(det, cinv)`` of host cells ``(S, 3, 3)`` with stacked LAPACK calls; ``cinv`` is ``None`` when one is exactly
-    singular. Shared by the search and the skin reference of a rebuild (#118)."""
+    singular. Shared by the search and the skin reference of a rebuild."""
     with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
         det = np.linalg.det(cell_h)
         try:
@@ -944,7 +942,7 @@ def _skin_reference_host(pos, cell, system, cell_h, pbc_h, lin=None, tab=None):
     ``lin``: :func:`_host_cell_lin` of ``cell_h`` when the caller has it.
 
     ``tab``: the neighbour search's bin table on the device (``_NLSYS`` rows), uploaded by the search of this rebuild
-    from the same host cells and inverses (#118 round 2). When every system is periodic its rows hold exactly ``cell``
+    from the same host cells and inverses (round 2). When every system is periodic its rows hold exactly ``cell``
     and the inverses of ``lin``, so the reference keeps views of them: no copy of the positions or the cells and no
     upload of the inverses, only the ``einsum`` of the fractional positions. The values are those of the other path bit
     for bit; ``pos`` is ``None`` then (the strain rule does not read it). ``TM_SKIN_TABLE=0`` copies as before (A/B)."""
@@ -1181,7 +1179,7 @@ def batched_neighbor_list(positions, cell, pbc, cutoff: float, system_idx, n_sys
             and pos.dtype == np.float64 and pos.ndim == 2 and pos.shape[1] == 3
             and cells.dtype == np.float64 and cells.ndim == 3 and cells.shape[1:] == (3, 3)
             and cells.shape[0] >= n_systems and pbcs.shape[0] >= n_systems and pbcs.dtype.kind in "bui"):
-        # One native call: systems under 256 atoms are searched in parallel, one per thread (#311). The same
+        # One native call: systems under 256 atoms are searched in parallel, one per thread. The same
         # edges in the same order and the same error (the lowest failing system) as the loop below
         # (TM_NL_PAR=0), which other inputs also take.
         i, j, S, eoff = _core.neighbor_list_batch(
@@ -1281,7 +1279,7 @@ def build_graph(atoms_list: Sequence, cutoff: float, species_of: Callable, backe
 
 
 def _native_batch_nl(atoms_list, cutoff):
-    """The native lists of a batch of two or more structures in one ``_core.neighbor_list_batch`` call (#311).
+    """The native lists of a batch of two or more structures in one ``_core.neighbor_list_batch`` call.
 
     Returns ``(positions, cells, i, j, S, edge_offsets)`` (int32 ``i``, ``j`` indexing the concatenated
     positions, int32 image indices ``S``), or ``None`` when the per-structure loop of :func:`build_graph` should
@@ -1369,11 +1367,11 @@ def _build_graph_images(atoms_list, cutoff, species_of, backend, Graph):
     return g, cells, pbcs
 
 
-# ``skin="auto"`` (#118), the default of turbomace.md, turbomace.relax and the ASE calculator. A wider skin means fewer
+# ``skin="auto"``, the default of turbomace.md, turbomace.relax and the ASE calculator. A wider skin means fewer
 # list rebuilds and more pairs in every evaluation. On CUDA an engine call of under about a thousand atoms is limited
 # by its launches, not by its pairs, so the wider skin is nearly free there and saves the rebuilds: with MACE-OMAT-0
-# medium on an A100, 1.0 A against 0.5 A is 4-22% faster per MD step for crystals of 64-512 atoms, even at 1080 atoms
-# and 1.6% slower at 5000 (jobs 61923912, 61925331). Other devices keep 0.5 A: their evaluation time follows the pairs.
+# medium on an A100, 1.0 A against 0.5 A is faster per MD step up to about 1000 atoms and slower beyond.
+# Other devices keep 0.5 A: their evaluation time follows the pairs.
 AUTO_SKIN_ATOMS = 1024
 AUTO_SKIN_SMALL, AUTO_SKIN_LARGE = 1.0, 0.5
 
@@ -1423,7 +1421,7 @@ class SkinGraphBuilder:
 
     The list is also rebuilt when the number of atoms, the atomic numbers or the periodic flags
     change, when ``skin <= 0``, and when the cell is singular and any direction is periodic (a slab's
-    zero c vector, #490) and the cell changed, because the rule needs ``C0^-1``; while such a cell
+    zero c vector) and the cell changed, because the rule needs ``C0^-1``; while such a cell
     stays exactly the same the rule is ``2 max|x - x0| < skin``. Without periodic directions the cell
     is ignored and the rule reduces to ``2 max|x - x0| < skin``.
 
@@ -1481,7 +1479,7 @@ class SkinGraphBuilder:
         pos = np.asarray(atoms.positions, dtype=np.float64)
         if ref["cinv"] is None:  # nothing periodic: the cell does not matter
             disp, eps = pos - ref["pos"], 0.0
-        elif ref["cinv"] is False:  # periodic with a singular cell (#490: a slab's zero c): the cell must not change
+        elif ref["cinv"] is False:  # periodic with a singular cell (a slab's zero c): the cell must not change
             if not np.array_equal(atoms.cell.array, ref["cell"]):
                 return False
             disp, eps = pos - ref["pos"], 0.0

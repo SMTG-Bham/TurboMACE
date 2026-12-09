@@ -1,6 +1,6 @@
 // Metal backend, long-range (polar) ops of mace-torch's PolarMACE (MACE-POLAR): fukui, dot_uvu, scale_uvu,
 // node_mlp, lr_feat, lr_energy (semantics in cpu/polar.cpp and python/turbomace/export/polar.py), and the latent Ewald
-// op lr_les of MACELES (#544; cpu/polar.cpp LesOp), which runs the same way.
+// op lr_les of MACELES (cpu/polar.cpp LesOp), which runs the same way.
 //
 // Apple GPUs have no float64, and the CPU (float32 build included) and CUDA engines run the whole electrostatic
 // stage in float64: the k-space and real-space sums, and also the field-update MLP and tensor products, because
@@ -14,7 +14,7 @@
 // Every op submits the work encoded so far and waits for it (flush) before it reads the float32 buffers, in the
 // forward and the backward pass: the gradient arena is cleared and the upstream backward ops are only encoded. A
 // polar op that follows another one with no GPU work encoded in between finds nothing to wait for, so the ops run
-// in an order that groups them (#478, polar_order): from the first polar op on, every GPU op that is ready runs,
+// in an order that groups them (polar_order): from the first polar op on, every GPU op that is ready runs,
 // then every polar op that is ready, and so on; the backward pass runs the reverse of that order. The element
 // tables (embed) and the field-update linears that do not depend on the latest charges move ahead of the polar ops,
 // and lr_energy joins the local-electron-energy group. Two-step model with the local electron energy (15 polar ops,
@@ -45,7 +45,7 @@ namespace {
 using namespace metal_impl;
 
 // float32 value buffer (data or gradient) of N rows -> the host value (float64), or back. Under a halo whose ghosts
-// skip the later layers (E.NA < N: the owned rows, #641), only the first NA rows of each column are live: the host
+// skip the later layers (E.NA < N: the owned rows), only the first NA rows of each column are live: the host
 // copy zero-fills the others (stale ghost rows never enter a host op, so no NaN or stale value reaches the owned rows
 // or the halo exchange) and the copy back writes the live rows only.
 void columns(const Eng& E, const MValue& m, std::vector<int64_t>& base, std::vector<int64_t>& stride) {
@@ -124,7 +124,7 @@ struct MPolarOp : MOp {
     v.ir = h.ir;
     v.cols = h.cols;
     v.needs_grad = v.needs_grad || h.needs_grad;  // lr_feat / lr_energy / lr_les depend on the positions
-    // lr_les (#544) runs its backward also for charges that do not depend on the positions (the CPU op sets its
+    // lr_les runs its backward also for charges that do not depend on the positions (the CPU op sets its
     // input's needs_grad, as the CUDA op does): the device value gets a gradient buffer for the host op to fill
     if (op->name() == "lr_les")
       for (int i : in) E.val(i).needs_grad = E.val(i).needs_grad || H.val(i).needs_grad;
@@ -284,7 +284,7 @@ const double* polar_field(const MetalEngineImpl& E) { return E.polar ? E.polar->
 
 bool polar_long_range(const MetalEngineImpl& E) { return E.polar && E.polar->host.need_positions; }
 
-// Over a domain decomposition (#641, with a halo and set_halo_allreduce): the host engine's long-range ops sum this
+// Over a domain decomposition (with a halo and set_halo_allreduce): the host engine's long-range ops sum this
 // rank's owned atoms (the halo's ghost rows masked, internal order as the host graph) over the ranks, the per-k terms
 // on the first rank (Engine::lr_domain, as the CPU engine's halo); without a halo, the whole structure.
 void polar_domain(MetalEngineImpl& E, bool halo) {

@@ -1,4 +1,4 @@
-// Every shape of the instruction-level conv forward kernel (fwd_block in cpp/src/cpu/conv_host.hpp, #288), all
+// Every shape of the instruction-level conv forward kernel (fwd_block in cpp/src/cpu/conv_host.hpp), all
 // three modes (output or input components as hubs, shared partner rows), against (1) the previous forward loops
 // (weighted inputs through a scratch row, then the same expressions per output component), which it must match
 // bit for bit, and (2) a plain reference in long double.

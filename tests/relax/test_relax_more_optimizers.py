@@ -1,4 +1,4 @@
-"""The remaining optimisers of #45 (item 13): ConjugateGradient, GradientDescent, RFO, TrustRegionQuasiNewton and
+"""The remaining optimisers: ConjugateGradient, GradientDescent, RFO, TrustRegionQuasiNewton and
 GPMin.
 
 * Construction: validated arguments, ``repr`` and ``to_dict`` round trips.

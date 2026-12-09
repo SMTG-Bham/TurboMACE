@@ -13,8 +13,7 @@ in ``last_ok_atoms``. Each successful probe completes ``--calls`` evaluations wi
 Use ``--md-steps 100`` to require an initial E/F/S evaluation and 100 consecutive velocity-Verlet steps.
 
 Each probe runs inside its package's environment script (``scripts/cluster/envs/<env>.sh``, as
-``bench.plan.common`` workers do), so one driver process can bisect every package. Restored from
-archive/bench-plan-2026-11/capacity.py for the competitor matrix.
+``bench.plan.common`` workers do), so one driver process can bisect every package.
 """
 from __future__ import annotations
 

@@ -1,11 +1,11 @@
-"""The MACEField-MH-1 foundation checkpoint (mace-field release 1.1.0, #641) against mace-field's own calculator, for
+"""The MACEField-MH-1 foundation checkpoint (mace-field release 1.1.0) against mace-field's own calculator, for
 each of its four heads: energy, forces, stress and polarisation at zero and at a general field on the CPU engine
 (fp64 and fp32, one program with every head) and the CUDA engine (fp64 and fp32, one program per head), and the Born
 effective charges and susceptibility in fp64.
 
 MH-1's hidden features are ``512x0e+512x1o`` (then ``512x0e``) and its field block couples 0e and 1o only, so it runs
-on the field ops of #545; it is the real-model check of the exporter's multi-head field programs (#675), the CUDA
-field path (#676) and the 512-channel interaction and readout blocks.
+on the field ops; it is the real-model check of the exporter's multi-head field programs, the CUDA
+field path and the 512-channel interaction and readout blocks.
 
 Slow (a foundation model). Set ``TM_MACEFIELD_MH1`` to the checkpoint (``MACEField-MH-1.model``, sha256 3e654f1c...;
 its e3nn TorchScript needs an NVIDIA driver to unpickle, so on a machine without one point it to a copy re-saved with

@@ -1,7 +1,7 @@
-"""A structure whose atoms outrun the integrator while its energies and forces stay finite finishes as failed (#382).
+"""A structure whose atoms outrun the integrator while its energies and forces stay finite finishes as failed.
 
-In #364, 216 H2O with MACE-MP-0 medium (fp32) at 3 fs with hydrogen mass repartitioning heated from 300 K to about
-1e7 K in 60 steps and to 1e13 K in 80, with finite energies throughout, and ran its 50 ps with ``failed=False``. The
+A real case: 216 H2O with MACE-MP-0 medium (fp32) at 3 fs with hydrogen mass repartitioning heated from 300 K to
+about 1e7 K in 60 steps and to 1e13 K in 80, with finite energies throughout, and ran to the end with ``failed=False``. The
 stand-in here is an inverted oscillator: every atom of one element is pushed away from its site by a negative spring,
 so positions and velocities grow as ``exp(t sqrt(|k|/m))`` while energy and forces stay finite. The driver marks a
 structure failed when an atom moves more than ``_RUNAWAY_STEP`` (10 A) in one step. On CUDA a MACE engine's structure
@@ -80,7 +80,7 @@ def _no_failure_warning(record):
 
 
 def test_without_the_check_the_run_ends_unflagged(monkeypatch):
-    """The hole of #382: with the velocity test off, the neon structure ends 'healthy' with finite energies."""
+    """With the velocity test off, the neon structure ends 'healthy' with finite energies."""
     monkeypatch.setattr(drv, "_RUNAWAY_STEP", float("inf"))
     (r,), _ = _run("nve", [sites(8, "Ne")], [1], steps=40)
     assert not r.failed and np.isfinite(r.log["energy"]).all()

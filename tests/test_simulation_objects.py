@@ -19,7 +19,7 @@ from turbomace.relax import FIRE, NoCell, Relaxation
 @pytest.mark.parametrize("device", ["cpu", pytest.param("metal", marks=[pytest.mark.metal, requires_metal])])
 @pytest.mark.parametrize("driver", [MD, Relaxation])
 def test_native_simulation_object_reuse(device, driver, record_property):
-    """Reusing a native model after a different batch must reproduce a fresh run on the same backend (#484)."""
+    """Reusing a native model after a different batch must reproduce a fresh run on the same backend."""
     from turbomace import load
 
     data = files("turbomace_doctor") / "data"

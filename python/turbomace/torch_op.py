@@ -20,7 +20,7 @@ def _second_order_unavailable(model, positions) -> str:
 
     It can when the training path computes the same function as the engine: a CPU or CUDA float64 model with the
     exact radial MLP (``radial="exact"``; splines differ at their tolerance), no dispersion correction and no polar
-    ops, evaluated on float64 positions on the model's device (the training path runs there, #516).
+    ops, evaluated on float64 positions on the model's device (the training path runs there).
     """
     program = getattr(model, "program", None)
     if program is None:
@@ -119,8 +119,8 @@ def _embedding_features(model, features, total_charges, total_spins):
     """``features`` completed from ``total_charges``/``total_spins`` for the joint embedding's charge and spin.
 
     ``compute`` feeds the embedding, D4 and polar inputs from the same ``atoms.info`` charge and spin; the op
-    takes them as ``total_charges``/``total_spins``, so they must not be dropped by a nonpolar joint embedding
-    (#355). Values given both ways must agree.
+    takes them as ``total_charges``/``total_spins``, so they must not be dropped by a nonpolar joint embedding.
+    Values given both ways must agree.
     """
     import numpy as np
 

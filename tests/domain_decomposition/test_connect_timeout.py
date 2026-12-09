@@ -1,6 +1,6 @@
-"""init_from_slurm waits for late ranks (#120): the start-up connect has its own timeout (TM_DD_CONNECT_TIMEOUT,
+"""init_from_slurm waits for late ranks: the start-up connect has its own timeout (TM_DD_CONNECT_TIMEOUT,
 default 30 min) instead of torch.distributed's 10 minutes, which ranks on freshly allocated nodes ran out of while the
-first rank was still importing from a slow shared file system (Sulis, 6 GPUs on two nodes)."""
+first rank was still importing from a slow shared file system."""
 
 import os
 

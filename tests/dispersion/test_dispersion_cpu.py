@@ -201,7 +201,7 @@ def test_host_large_cell_bins_agree_with_brute_force_cell():
 
 
 def test_host_refuses_huge_image_enumeration_before_allocating(monkeypatch):
-    """#490: one atom in a 0.01 A cube with a 12 A pair cutoff (plus the default skin) is within 32000 images along
+    """One atom in a 0.01 A cube with a 12 A pair cutoff (plus the default skin) is within 32000 images along
     each direction but spans about 1e10 images, more image sites than the neighbour search's limit for thin cells,
     2^28: the builder refuses it before it allocates (the binned builder's per-image lists alone were hundreds of GB)."""
     monkeypatch.delenv("TM_NL_MAX_POINTS", raising=False)
@@ -247,7 +247,7 @@ def test_host_rejects_invalid_geometry_and_recovers(model):
         context.evaluate(coincident, cell, [False] * 3, True, False, False)
     again = context.evaluate(positions, cell, [False] * 3, True, False, False)
     np.testing.assert_array_equal(again["forces"], good["forces"])
-    partial = context.evaluate(positions, cell, [True, False, False], True, False, False)  # a wire (#428 for D4)
+    partial = context.evaluate(positions, cell, [True, False, False], True, False, False)  # a wire (for D4)
     assert np.isfinite(partial["energy"]) and np.isfinite(partial["forces"]).all()
     empty = Dispersion(model=model, method="pbe").create_context(np.zeros(0, np.int32), device="cpu")
     result = empty.evaluate(np.zeros((0, 3)), cell, [False] * 3, True, True, True)

@@ -1,4 +1,4 @@
-"""A fixed centroid centre of mass (ASE's ``FixCom``, #527) in path-integral runs.
+"""A fixed centroid centre of mass (ASE's ``FixCom``) in path-integral runs.
 
 A pair of atoms joined by a harmonic spring separates into a free centre of mass and a relative oscillator of the
 reduced mass, whose finite-P averages are exact. With ``FixCom`` the centroid centre of mass stays put, the kinetic
@@ -141,7 +141,7 @@ def test_no_pressure_from_a_fixed_molecule():
 
 def test_dynamics_conserve_and_repeat(tmp_path, monkeypatch):
     """Without a thermostat the conserved quantity stays flat and the centroid centre of mass still; a walker
-    without ``FixCom`` run beside one with it gives its bits alone (on macOS to rounding, #480); a crashed run
+    without ``FixCom`` run beside one with it gives its bits alone (on macOS to rounding); a crashed run
     restarts bit for bit, and speculative chunks give the single-step bits."""
     nve = pimd(pairs(2), PairSpring(), beads=8, temperature=T, timestep=0.25, steps=2000, seed=5, init="free",
                masses=[MASSES] * 2, thermostat=None, log_interval=5, trajectory_interval=50)

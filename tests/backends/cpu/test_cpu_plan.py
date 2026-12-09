@@ -1,4 +1,4 @@
-"""CPU lifetime-planned arena (#23, F8): node and edge values share one buffer by lifetime.
+"""CPU lifetime-planned arena (F8): node and edge values share one buffer by lifetime.
 
 The plan changes only where buffers live: every output must equal TM_PLAN=0 (each value in its own vectors)
 bit for bit, in both precisions, with gradients and energy-only, and the arena must be smaller than the values.
@@ -50,7 +50,7 @@ np.savez(sys.argv[1], **out)
 
 # TM_PLAN=0: every value in its own vectors (and no first-writer overwrite); TM_OVERWRITE=0: the planned arena
 # with every gradient zeroed and accumulated (both for every variant: each op declares its own backward reads and
-# overwrites); TM_ALIGN=0: the allocator of the arena, the tables and owned buffers changes addresses only (#297),
+# overwrites); TM_ALIGN=0: the allocator of the arena, the tables and owned buffers changes addresses only,
 # whatever the variant, so one group
 GROUPS = [list(VARIANTS)[i::4] for i in range(4)]
 CASES = [pytest.param(names, switch, id=f"{switch}-{names[0]}")
@@ -113,7 +113,7 @@ def test_arena_and_tables_are_64_byte_aligned():
 
 
 def test_cpu_rebuild_keeps_the_workspace_when_the_list_fits(monkeypatch):
-    """#505: the MD and relaxation drivers' rebuilds from 2^20 atoms on the CPU release the engine's workspace before
+    """The MD and relaxation drivers' rebuilds from 2^20 atoms on the CPU release the engine's workspace before
     the next neighbour list only when the list (160 bytes per edge, estimated from the last graph, plus 1 GiB) would not
     fit in the free host memory (MemAvailable capped by the cgroup limit), as on CUDA; a released arena is faulted in
     again by the next call. No estimate releases; TM_NL_RELEASE=1 always releases; below 2^20 atoms nothing is."""
@@ -158,7 +158,7 @@ def test_cpu_rebuild_keeps_the_workspace_when_the_list_fits(monkeypatch):
     assert kept.released == 0
 
 def test_cpu_arena_regrows_with_headroom():
-    """#505: an arena that a larger graph outgrows is reallocated with 1/32 headroom, so the next rebuilds of a
+    """An arena that a larger graph outgrows is reallocated with 1/32 headroom, so the next rebuilds of a
     similar graph keep it (the drivers keep the workspace across rebuilds); a first allocation, and one after
     release_workspace, is exact. Results do not depend on it (the same bits from a fresh engine)."""
     from support.helpers import make_model, sample_structures

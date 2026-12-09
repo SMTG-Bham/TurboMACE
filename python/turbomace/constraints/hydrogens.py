@@ -1,4 +1,4 @@
-"""Bonds to hydrogen (#42): the pairs that :class:`FixBondLengths` constrains and that hydrogen mass repartitioning
+"""Bonds to hydrogen: the pairs that :class:`FixBondLengths` constrains and that hydrogen mass repartitioning
 (:func:`turbomace.md.repartition_masses`) moves mass along.
 
 Each hydrogen is bonded to its nearest non-hydrogen atom within ``scale * (r_H + r_X)`` (ASE covalent radii;
@@ -7,7 +7,7 @@ A hydrogen with several such neighbours (bridging hydrogens as in B2H6, metal hy
 paired with the nearest one, with a warning: the pair is then a modelling choice, not a covalent X-H bond.
 
 Default equilibrium X-H lengths (:data:`XH_LENGTHS`, AMBER force field values) are available for rigid bonds without a
-relaxed starting geometry (#514).
+relaxed starting geometry.
 """
 
 from __future__ import annotations

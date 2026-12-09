@@ -193,7 +193,7 @@ def _close(a, b):
 
 
 def test_compute_skin_reuses_the_list_and_matches_fresh_lists(model):
-    """compute(atoms, skin=...) (#507): one list kept by the model, reused while the skin rule holds, rebuilt when
+    """compute(atoms, skin=...): one list kept by the model, reused while the skin rule holds, rebuilt when
     an atom moves beyond it, the cell strains, the numbers or the periodic flags change; results agree with fresh
     lists to rounding throughout, including a two-atom cell with many images."""
     rng = np.random.default_rng(7)
@@ -238,7 +238,7 @@ def test_non_periodic_structures_still_work(model):
 
 
 def test_auto_skin_follows_size_and_device():
-    """``skin="auto"`` (#118): 1.0 for calls of under 1024 atoms on CUDA, 0.5 otherwise; a number is itself."""
+    """``skin="auto"``: 1.0 for calls of under 1024 atoms on CUDA, 0.5 otherwise; a number is itself."""
     from turbomace.neighbors import AUTO_SKIN_ATOMS, call_atoms, check_skin, resolve_skin
 
     assert AUTO_SKIN_ATOMS == 1024

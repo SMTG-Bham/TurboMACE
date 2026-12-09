@@ -155,7 +155,7 @@ def main(argv=None):
         ("bussi 2x2x2 tau100 dt1 1ps", big, b100, 1.0, 1000, {}),
         ("langevin 2x2x2 g0.01 dt1 1ps", big, lang, 1.0, 1000, {}),
     ]
-    if args.long:  # #489: equilibrated runs, the first half discarded as in every setting
+    if args.long:  # equilibrated runs, the first half discarded as in every setting
         runs = [
             ("bussi tau100 dt1 20ps", structures, b100, 1.0, 20000, {}),
             ("langevin g0.01 dt1 20ps", structures, lang, 1.0, 20000, {}),

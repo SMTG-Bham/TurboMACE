@@ -141,7 +141,7 @@ void bind_host_dispersion(nb::module_& m) {
           nb::arg("positions"), nb::arg("cell"), nb::arg("pbc"), nb::arg("forces") = true,
           nb::arg("virial") = false, nb::arg("node_energy") = false);
   m.def("_host_dispersion_options", &turbomace::host_dispersion_options);
-  // The D3 reference tables of some elements (#551), for the reciprocal-space FourierD3.
+  // The D3 reference tables of some elements, for the reciprocal-space FourierD3.
   m.def("_d3_reference_tables", [](DispersionI32 numbers) {
     std::vector<int32_t> z(numbers.data(), numbers.data() + numbers.size());
     auto t = turbomace::host_d3_reference_tables(z);
@@ -154,7 +154,7 @@ void bind_host_dispersion(nb::module_& m) {
     out["c6"] = as_array(std::move(t.c6), {s, s, 7, 7});
     return out;
   });
-  // Testing hook (#317): the vector cube root of the host ATM kernel, as built for this module.
+  // Testing hook: the vector cube root of the host ATM kernel, as built for this module.
   m.def("_host_dispersion_cbrt", [](DispersionF64 x) {
     std::vector<double> out(x.size());
     turbomace::host_dispersion_testing_cbrt(x.data(), out.data(), out.size());

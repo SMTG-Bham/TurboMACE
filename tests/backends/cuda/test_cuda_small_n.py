@@ -1,4 +1,4 @@
-"""Small-system switches of #502, each against its switch at ``0`` (environment switches are read once per process: one
+"""Small-system switches, each against its switch at ``0`` (environment switches are read once per process: one
 subprocess per configuration), with and without CUDA-graph replay:
 
 - bit for bit: the ZBL per-pair table (TM_ZBL_TABLE) and stored dV/dr (TM_ZBL_DV), gradients set by their first writer

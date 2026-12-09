@@ -1,4 +1,4 @@
-"""Metal backend: the grouped execution order of the polar ops (#478, metal_polar.mm, polar_order).
+"""Metal backend: the grouped execution order of the polar ops (metal_polar.mm, polar_order).
 
 The polar ops run on the host and wait for the GPU work before them; the engine runs them in an order that groups
 them, so fewer of them wait. ``TM_METAL_POLAR_GROUP=0`` (read at every call) keeps the program order. Checked on a

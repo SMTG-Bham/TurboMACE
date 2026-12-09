@@ -1,4 +1,4 @@
-"""Metatrain checkpoints and their exported metatomic oracles (#548)."""
+"""Metatrain checkpoints and their exported metatomic oracles."""
 
 import subprocess
 import sys
@@ -131,7 +131,7 @@ def test_checkpoint_matches_metatomic(checkpoint, stem, formula, source):
     from turbomace import load
     from turbomace.ase import TurboMACECalculator
 
-    # The training checkpoint and the standalone scripted archive (#548) both convert.
+    # The training checkpoint and the standalone scripted archive both convert.
     output = checkpoint / f"{stem}-{source}.tmace"
     main([str(checkpoint / f"{stem}.{source}"), "-o", str(output)])
     reference = MetatomicCalculator(checkpoint / f"{stem}.pt")
@@ -150,7 +150,7 @@ def test_checkpoint_matches_metatomic(checkpoint, stem, formula, source):
             expected = (atoms.get_potential_energy(), atoms.get_forces(), atoms.get_stress())
         atoms.calc = candidate
         actual = (atoms.get_potential_energy(), atoms.get_forces(), atoms.get_stress())
-        print(f"#548 {stem}.{source} {len(atoms)} atoms: |dE| {abs(actual[0] - expected[0]):.3g} eV, "
+        print(f"{stem}.{source} {len(atoms)} atoms: |dE| {abs(actual[0] - expected[0]):.3g} eV, "
               f"max |dF| {np.abs(actual[1] - expected[1]).max():.3g} eV/A, "
               f"max |dS| {np.abs(actual[2] - expected[2]).max():.3g} eV/A^3")
         assert actual[0] == pytest.approx(expected[0], rel=0, abs=1e-10 * len(atoms))

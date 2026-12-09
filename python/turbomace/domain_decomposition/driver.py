@@ -1,4 +1,4 @@
-"""Distributed evaluation of one structure over a 3D domain grid (#39).
+"""Distributed evaluation of one structure over a 3D domain grid.
 
 Per rank: the owned atoms (:class:`~turbomace.domain_decomposition.system.DistributedAtoms`) and ghosts, the
 owned atoms of the neighbouring domains within one halo (cutoff plus skin) of this one, received from the 26
@@ -27,7 +27,7 @@ _RELEASE_ATOMS = 1 << 20
 
 
 def _halo_overlap(tm=None) -> bool:
-    """Whether the CUDA engine overlaps its halo exchanges with the work that does not need the ghost rows (#120), so
+    """Whether the CUDA engine overlaps its halo exchanges with the work that does not need the ghost rows, so
     the exchange callback runs on a thread of its own: ``TM_HALO_OVERLAP`` when set (``1``; ``0`` off, ``2`` the
     overlap's node order without it), else the engine's ``halo_overlap`` (DomainSystem sets 1). Read per exchange, as
     the engine reads it per call."""
@@ -55,9 +55,9 @@ class DomainSystem:
     features : dict of str to array_like, optional
         Joint-embedding features of the structure (e.g. ``total_charge``, ``total_spin``), one row each, as
         :func:`turbomace.embedding.driver_features` returns them for it. Every rank passes the same row, so owned
-        atoms and ghosts get the structure's values (#355). ``None``: the defaults (charge 0, spin multiplicity 1).
+        atoms and ghosts get the structure's values. ``None``: the defaults (charge 0, spin multiplicity 1).
     polar : dict, optional
-        A polar model's ``total_charge`` and ``total_spin`` of the structure (#427): every rank evaluates its atoms with
+        A polar model's ``total_charge`` and ``total_spin`` of the structure: every rank evaluates its atoms with
         them, and the long-range sums over the structure's atoms are all-reduced over the ranks. ``None``: not a polar
         model.
     halo_overlap : bool, optional
@@ -155,7 +155,7 @@ class DomainSystem:
         system = torch.zeros(N, dtype=torch.int64, device=dev)
         mode = int(getattr(tm.engine, "regen_edges", 0))
         cells = {} if (mode == 1 or (mode < 0 and large)) else None
-        # Counts-only graph (#120): when the engine regenerates edges from the cell list anyway, the search keeps only
+        # Counts-only graph: when the engine regenerates edges from the cell list anyway, the search keeps only
         # each atom's degree and no edge arrays (20 bytes per edge in the search, 16 in the engine's build), and the
         # engine rebuilds every tile's edges (or, for a plan that is not fully tiled, all of them once). TM_DD_COUNTS:
         # 0 = stored edges (A/B), 1 = always (with the cell list).
@@ -170,7 +170,7 @@ class DomainSystem:
         self.species = torch.as_tensor(tm.species_of(numbers.cpu().numpy()), device=dev)
         self.system32 = system.to(torch.int32)
         self.version = next_graph_version()
-        tm.engine.set_owned_rows(n_own, N)  # ghosts after the owned atoms: tiled layers skip them (#40)
+        tm.engine.set_owned_rows(n_own, N)  # ghosts after the owned atoms: tiled layers skip them
         if snd is None:  # counts-only (an empty list falls back to the arrays)
             tm.prepare_graph_counts(self.species, self.system32, cells, 1, self.version)  # (and its cell list)
             n_edges = int(cells["n_edges"])
@@ -228,7 +228,7 @@ class DomainSystem:
         if self.halo_buffer_mb > 0:  # column chunks that fit the budget (at least one column per row)
             # Every rank must exchange the same column chunks: a message round per chunk, and each segment's
             # size is rows x chunk width on both sides. Chunks sized from this rank's rows alone gave ranks with
-            # more halo rows an extra round, and the run hung in NCCL (#120, 6.0M atoms on 6 GPUs).
+            # more halo rows an extra round, and the run hung in NCCL (6.0M atoms on 6 GPUs).
             rows_all = rows
             if self.comm.size > 1:
                 t = torch.tensor([rows], dtype=torch.int64, device=dev)
@@ -253,7 +253,7 @@ class DomainSystem:
         side = torch.cuda.Stream(device=dev) if comm.nccl else None
 
         def exchange(kind: int, w: int):
-            # TM_HALO_OVERLAP (#120): the engine has waited for its pack only and calls this on a thread of its own
+            # TM_HALO_OVERLAP: the engine has waited for its pack only and calls this on a thread of its own
             # while it queues the interior rows; the transfer goes on a stream of its own (on this rank's device: the
             # thread's current device may be another) and only that stream is waited for (a device synchronisation
             # would wait for the interior rows too)
@@ -289,7 +289,7 @@ class DomainSystem:
         for r, b in zip(recvs, bufs):
             r.copy_(b)
 
-    # ---------------------------------------------------------------- load balance (#43)
+    # ---------------------------------------------------------------- load balance
     def reset_timing(self):
         self._busy, self._calls = 0.0, 0
 
@@ -353,7 +353,7 @@ class DomainSystem:
     # ---------------------------------------------------------------- evaluation
     def _allreduce(self, ptr, n):
         """Sum ``n`` float64 values at device address ``ptr`` over the ranks in place: the engine's long-range sums of
-        a polar model (#427), called with its stream synchronised."""
+        a polar model, called with its stream synchronised."""
         import torch
 
         t = torch.as_tensor(_DeviceDoubles(int(ptr), int(n)), device=self.pos.device)
@@ -375,7 +375,7 @@ class DomainSystem:
                            self._recv_idx.data_ptr(), sendbuf.data_ptr(), recvbuf.data_ptr(), int(self._halo_cap),
                            self._exchange)
         polar = {}
-        if self.polar is not None:  # the long-range sums over the ranks (#427)
+        if self.polar is not None:  # the long-range sums over the ranks
             tm.engine.set_halo_allreduce(self._allreduce, self.comm.rank == 0)
             polar = dict(pbc=[True, True, True], total_charges=[self.polar["total_charge"]],
                          total_spins=[self.polar["total_spin"]], external_fields=[[0.0, 0.0, 0.0]])
@@ -460,7 +460,7 @@ def _migrate(dom, extra=None):
     tensors = {name: getattr(at, name) for name in fields}
     for k, v in (extra or {}).items():
         tensors[("extra", k)] = v
-    for k, v in getattr(at, "extra", {}).items():  # the atoms' own extra arrays (#430)
+    for k, v in getattr(at, "extra", {}).items():  # the atoms' own extra arrays
         tensors[("atom_extra", k)] = v
     got = {}
     for name, v in tensors.items():
@@ -494,7 +494,7 @@ def _redistribute(dom, extra=None):
                if getattr(at, name) is not None}
     for k, v in (extra or {}).items():
         tensors[("extra", k)] = v
-    for k, v in getattr(at, "extra", {}).items():  # the atoms' own extra arrays (#430)
+    for k, v in getattr(at, "extra", {}).items():  # the atoms' own extra arrays
         tensors[("atom_extra", k)] = v
     got = {}
     for name, v in tensors.items():

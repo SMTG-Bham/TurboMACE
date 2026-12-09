@@ -107,7 +107,7 @@ class _Graphed:
         if pool is None or not live:
             # The cache is shared by every device: evictions for another device can destroy this device's last
             # graph, and torch refuses a capture into a pool with no live graph while its blocks are still cached
-            # (``use_count > 0``). A device without a cached graph starts a fresh pool (#67).
+            # (``use_count > 0``). A device without a cached graph starts a fresh pool.
             pool = self.pools[device] = torch.cuda.graph_pool_handle()
         result = []
         # once per stream, a warm-up call: lazy per-stream state such as cuBLAS workspaces
@@ -159,7 +159,6 @@ def pad0(t: torch.Tensor, total: int, fill=None, dim: int = 0) -> torch.Tensor:
 
 
 # buckets per octave of the padded relaxation shapes: rows (at most 50% padding) and systems (at most 2x, tiny
-# tensors); coarse buckets need few captures per run (job 61204438: 256 relaxations with L-BFGS captured 111 graphs
-# with 8 row and system buckets per octave, 23 with 2 and 1, 3% more structure steps per second)
+# tensors); coarse buckets need few captures per run
 ROW_STEPS = 2
 SYS_STEPS = 1

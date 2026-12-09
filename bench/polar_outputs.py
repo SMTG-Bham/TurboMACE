@@ -1,4 +1,4 @@
-"""Polar models on CUDA (#511): the cost of the charge/dipole/spin outputs end to end, and the per-op times of a call.
+"""Polar models on CUDA: the cost of the charge/dipole/spin outputs end to end, and the per-op times of a call.
 
 python -m bench.polar_outputs ab   [--atoms 64 216] [--precision fp64 fp32] [--repeat 60]
 TM_PROFILE=1 python -m bench.polar_outputs prof [--atoms 64]       (per-op CUDA-event times on stderr)

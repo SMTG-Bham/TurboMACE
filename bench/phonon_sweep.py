@@ -1,4 +1,4 @@
-"""Compare trained-model finite-displacement phonons with an fp64 exact-radial reference (#487)."""
+"""Compare trained-model finite-displacement phonons with an fp64 exact-radial reference."""
 from __future__ import annotations
 
 import argparse

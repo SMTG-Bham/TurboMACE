@@ -1,4 +1,4 @@
-"""Centroid quantum transition-state isotope effects by scaled-coordinate FEP of umbrella windows (#536)."""
+"""Centroid quantum transition-state isotope effects by scaled-coordinate FEP of umbrella windows."""
 
 from __future__ import annotations
 

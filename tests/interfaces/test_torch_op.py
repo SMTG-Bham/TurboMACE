@@ -178,7 +178,7 @@ def test_energy_op_second_derivatives_refused_where_the_training_path_differs(ex
 
 
 def test_energy_op_never_runs_the_training_path(exact_model, monkeypatch):
-    """The op's forward and backward are the engine's: the torch reference executor (the training path, #516) is
+    """The op's forward and backward are the engine's: the torch reference executor (the training path) is
     not reached."""
     from turbomace.reference.executor import ReferenceExecutor
 

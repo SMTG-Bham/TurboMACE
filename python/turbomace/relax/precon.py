@@ -200,7 +200,7 @@ class Exp(Preconditioner):
         cut = _NN_START
         from ..neighbors import batched_neighbor_list
         while pending.any():
-            with omp_threads(getattr(ctx, "model", None)):  # a CPU model's num_threads (#505)
+            with omp_threads(getattr(ctx, "model", None)):  # a CPU model's num_threads
                 snd, rcv, esys, sh = batched_neighbor_list(ctx.positions, ctx.cell, ctx.pbc, cut, ctx.system, S)
             snd, rcv, esys = snd.long().to(ctx.positions.device), rcv.long().to(ctx.positions.device), \
                 esys.long().to(ctx.positions.device)
@@ -237,7 +237,7 @@ class Exp(Preconditioner):
         S = ctx.cell.shape[0]
         from ..neighbors import batched_neighbor_list
         dev = ctx.positions.device
-        with omp_threads(getattr(ctx, "model", None)):  # a CPU model's num_threads (#505)
+        with omp_threads(getattr(ctx, "model", None)):  # a CPU model's num_threads
             snd, rcv, esys, sh = batched_neighbor_list(ctx.positions, ctx.cell, ctx.pbc, float(rcut.max()),
                                                        ctx.system, S)
         snd, rcv, esys = snd.long().to(dev), rcv.long().to(dev), esys.long().to(dev)

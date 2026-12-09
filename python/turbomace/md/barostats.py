@@ -68,7 +68,7 @@ class CRescale(Barostat):
 
     @property
     def graph_safe(self):
-        """Isotropic: pure device work, captured in the MD step graphs (#503); anisotropic takes ``torch.linalg.inv``,
+        """Isotropic: pure device work, captured in the MD step graphs; anisotropic takes ``torch.linalg.inv``,
         which reads its status on the host, and molecular scaling indexes the clusters."""
         return not self.anisotropic and not self.molecular
 
@@ -171,7 +171,7 @@ class BerendsenBarostat(Barostat):
 
     @property
     def graph_safe(self):
-        """Isotropic: pure device work (#503); the other modes take ``torch.linalg.det``; molecular scaling indexes
+        """Isotropic: pure device work; the other modes take ``torch.linalg.det``; molecular scaling indexes
         the clusters."""
         return self.mode == "isotropic" and not self.molecular
 
@@ -277,7 +277,7 @@ class LangevinPiston(Barostat):
 
     @property
     def graph_safe(self):
-        """Isotropic: pure device work, its state in the step graphs' ring (#503); anisotropic takes
+        """Isotropic: pure device work, its state in the step graphs' ring; anisotropic takes
         ``torch.linalg.inv``, and molecular scaling indexes the clusters."""
         return not self.anisotropic and not self.molecular
 

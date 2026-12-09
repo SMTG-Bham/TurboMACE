@@ -48,7 +48,7 @@ def test_metal_conv_compile_failure_warns_once_and_uses_generic_kernels(variant_
 
 @pytest.mark.parametrize("name", ["att", "att_mixed"])
 def test_metal_materialised_weight_conv_kernels_match_generic(name, variant_cases, monkeypatch, capfd):
-    """The attention block's edge_mlp weights run the model-specialised conv kernels (#508); they agree with the
+    """The attention block's edge_mlp weights run the model-specialised conv kernels; they agree with the
     generic kernels (TM_METAL_CONV_WM=0) to fp32 rounding, energies, forces and stress (dE/dWm reaches dE/dr)."""
     for prog, o in variant_cases(name):
         monkeypatch.setenv("TM_METAL_CONV_WM", "0")
@@ -67,7 +67,7 @@ def test_metal_materialised_weight_conv_kernels_match_generic(name, variant_case
 
 @pytest.mark.parametrize("name", ["att", "att_mixed"])
 def test_metal_lean_edge_mlp_matches_previous_passes(name, variant_cases, monkeypatch):
-    """The lean attention edge MLP (#508: the cutoff mask on the last hidden layer, the last GEMM straight into the
+    """The lean attention edge MLP (the cutoff mask on the last hidden layer, the last GEMM straight into the
     edge value) agrees with the previous passes (TM_METAL_MLP_LEAN=0) to fp32 rounding; att_mixed (no cutoff in the
     radial basis) covers the mask's dE/dr term."""
     for prog, o in variant_cases(name):
@@ -84,8 +84,8 @@ def test_metal_lean_edge_mlp_matches_previous_passes(name, variant_cases, monkey
 @pytest.mark.parametrize("block", ["RealAgnosticResidualNonLinearInteractionBlock",
                                    "RealAgnosticAttResidualInteractionBlock"])
 def test_metal_conv_receiver_in_channel_slices_matches_one_dispatch(block, monkeypatch, capfd):
-    """The specialised receiver pass split over channel slices (#486: a pipeline thread limit below the channel
-    count, MACE-OMOL-0's 1024-channel first layer) adds the same gradients as one dispatch, to fp32 rounding, for
+    """The specialised receiver pass split over channel slices (for a pipeline thread limit below the channel
+    count, as in a 1024-channel first layer) adds the same gradients as one dispatch, to fp32 rounding, for
     spline weights (NonLinear block) and materialised ones (attention block). 64 channels: two slices of 32."""
     from support.helpers import mace_oracle
 
@@ -117,8 +117,8 @@ def wide_model():
 
 
 def test_metal_runs_a_1024_channel_conv_with_the_specialised_kernels(wide_model):
-    """A 1024-channel layer loads and matches mace-torch (#486: prepare rejected it for the generic kernels' needs
-    although the specialised ones ran, then the specialised receiver exceeded the pipeline's thread limit)."""
+    """A 1024-channel layer loads and matches mace-torch (the specialised kernels must be used and
+    the receiver must stay within the pipeline's thread limit)."""
     from support.helpers import mace_oracle
 
     at = sample_structures(seed=2)[:1]
@@ -140,7 +140,7 @@ def test_metal_1024_channel_conv_without_specialised_kernels_names_the_cause(wid
 @mps
 @pytest.mark.parametrize("name", ["residual", "density", "agnesi_zbl", "three_layers", "nonlinear", "att"])
 def test_metal_matches_mace_torch_on_mps(name):
-    """Both float32 on the Apple GPU: mace-torch on ``mps`` and TurboMACE's Metal engine, on the same graph (#510).
+    """Both float32 on the Apple GPU: mace-torch on ``mps`` and TurboMACE's Metal engine, on the same graph.
     mace-torch on ``mps`` is first held to the fp32 contract against itself in fp64 on the CPU, so a failure of the
     second comparison points at the engine, not the GPU reference. Two fp32 results may each sit a full contract
     from fp64, so they are compared at twice the contract."""
@@ -165,7 +165,7 @@ def test_metal_matches_mace_torch_on_mps(name):
 @pytest.mark.parametrize("backend", ["native", "vesin"])
 def test_host_neighbor_list_reads_mps_positions(backend):
     """The host neighbour lists copy mps positions and cells to the CPU before widening them to float64: in one
-    ``to(device="cpu", dtype=torch.float64)`` PyTorch 2.14 returns wrong values for an mps tensor (#510)."""
+    ``to(device="cpu", dtype=torch.float64)`` PyTorch 2.14 returns wrong values for an mps tensor."""
     if backend == "vesin":
         pytest.importorskip("vesin")
     from turbomace.neighbors import torchsim_neighbor_list
@@ -186,7 +186,7 @@ def test_host_neighbor_list_reads_mps_positions(backend):
 
 @mps
 def test_partly_periodic_mps_cell_with_proper_vectors_is_accepted():
-    """A slab cell on mps with a proper third vector is not mistaken for a singular one (#510, #490)."""
+    """A slab cell on mps with a proper third vector is not mistaken for a singular one."""
     from turbomace.torchsim import TorchSimModel
 
     cell = torch.diag(torch.tensor([5.0, 5.0, 20.0], dtype=torch.float32)).reshape(1, 3, 3).to("mps")
@@ -344,7 +344,7 @@ def test_metal_torchsim_matches_cpu_model_and_reuses_skin():
         rebuilds += ours._cache["version"] != v_before
     assert rebuilds < 6  # the skin was actually reused
 
-    # torch-sim's integer comparisons use the default floating dtype, which must be supported on MPS (#510).
+    # torch-sim's integer comparisons use the default floating dtype, which must be supported on MPS.
     default_dtype = torch.get_default_dtype()
     try:
         torch.set_default_dtype(torch.float32)

@@ -5,7 +5,7 @@
 #SBATCH --mem=64G
 #SBATCH --time=06:00:00
 #SBATCH --output=turbomace-gate-%j.out
-# The merged-main gate in one job (#122): build, CUDA suite, generic kernels, q1 parity, MD/relax/torch-sim,
+# The merged-main gate in one job: build, CUDA suite, generic kernels, q1 parity, MD/relax/torch-sim,
 # compute-sanitizer, and the CUDA benchmark matrix against a baseline built and run in the same job.
 #   sbatch --account=<proj> [--qos=<gpu qos>] [--export=ALL,BASE=<git ref>,STAGES="build cuda ..."] \
 #     scripts/cluster/merged_gate.slurm
@@ -100,11 +100,11 @@ if has sanitizer; then
   san racecheck 1 1 "fp32_against_mace and corr4"
   san memcheck  1 0 "fp32_against_mace and corr4"
   san racecheck 0 0 "fp32_against_mace and corr4"
-  # kernels the q1 cases do not reach (#122): the tensor-core linears k_lin_tc/k_lin_tc2 (forced on small graphs),
+  # kernels the q1 cases do not reach: the tensor-core linears k_lin_tc/k_lin_tc2 (forced on small graphs),
   # the multi-node symmetric contraction (TM_SYMCON_ATOMS > 1), and the pinned host buffers of the host offload and
   # host keep (device reads and copies of mapped host memory)
-  # test_cuda_lin_small runs every configuration in a child process, which the sanitizer did not follow (one summary,
-  # the parent's, in jobs 61415995 and 61424174), so its child program (_CHILD: five variants, three calls each)
+  # test_cuda_lin_small runs every configuration in a child process, which the sanitizer did not follow (it reported only the
+  # parent's summary), so its child program (_CHILD: five variants, three calls each)
   # runs here in the checked process itself, once per configuration
   sanc() {  # sanc <tool> <precision> <tile_rows> <label> [VAR=value ...]
     local tool=$1 prec=$2 tr=$3 log="$OUT/san-$1-child-$4.txt"; shift 4

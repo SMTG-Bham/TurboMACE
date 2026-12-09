@@ -152,7 +152,7 @@ def drivers():
 
 
 def torchsim_batching(R):
-    """torch-sim (mace-torch MaceModel) and torch-sim driving TurboMACE, from the plan's P2 rows (A100-80, 7 Nov, earlier TurboMACE build)."""
+    """torch-sim (mace-torch MaceModel) and torch-sim driving TurboMACE, from the plan's P2 rows (an earlier TurboMACE build)."""
     P = Path(D).parents[0] / "plan-2026-11"
     old = {}
     for pkg in ("ts-mt", "ts-tm"):
@@ -174,7 +174,7 @@ def torchsim_batching(R):
 def before_after():
     old = load(D / "prev-tm-2026-11-06")
     new = load(D)
-    print("\n### TurboMACE before (6 Nov build, before #71-#88) and after (main 6f4caaf), atom-steps/s\n")
+    print("\n### TurboMACE before (an earlier build) and after (main 6f4caaf), atom-steps/s\n")
     print("| row | scope | prec | atoms | batch | before | after | after / before |")
     print("|---|---|---|---|---|---|---|---|")
     for k in sorted(old):

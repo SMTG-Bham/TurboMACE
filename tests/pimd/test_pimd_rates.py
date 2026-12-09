@@ -1,4 +1,4 @@
-"""RPMD rate constants by the Bennett-Chandler factorisation (#66).
+"""RPMD rate constants by the Bennett-Chandler factorisation.
 
 Benchmark: a hydrogen atom on the symmetric Eckart barrier ``V = V0 sech^2(x/a)`` (V0 = 0.425 eV, a = 0.388 A,
 crossover temperature ``hbar omega_b/(2 pi kB)`` = 283 K), the system of Craig and Manolopoulos, J. Chem. Phys. 122,
@@ -135,7 +135,7 @@ def test_argument_checks():
 @pytest.mark.parametrize("crash", [20, 60, 88])  # in the profile, on the dividing surface, while shooting
 def test_rpmd_rate_resumes_from_its_run_directory(tmp_path, crash):
     """Interrupted in any of its three stages and called again, rpmd_rate gives the uninterrupted result bit for
-    bit (#144); the constrained stages restart with their frozen-coordinate masks."""
+    bit; the constrained stages restart with their frozen-coordinate masks."""
     kw = dict(atom=0, axis=0, x_reactant=-6 * A, x_barrier=0.0, beads=2, temperature=600.0, points=3, replicas=1,
               sampling_steps=40, discard=2.5, shooting=4, shooting_steps=10, seed=2)
     ref = rpmd_rate(hydrogen(), Eckart(), **kw)

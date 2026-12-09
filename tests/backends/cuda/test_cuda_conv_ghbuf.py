@@ -68,7 +68,7 @@ def test_ghbuf_matches_sender_kernels(precision, monkeypatch):
         for k in ref:
             assert np.array_equal(out[k], again[k]), (name, k)
         _close(out, ref, precision, (name, radial))
-        # the sender pass in receiver blocks (#36) sums the same rows over the chunks' sender lists
+        # the sender pass in receiver blocks sums the same rows over the chunks' sender lists
         tm.engine.sender_chunk_rows = 7
         _close(tm.compute_graph(g, node_energy=True), ref, precision, (name, radial, "chunks"))
 
@@ -199,7 +199,7 @@ def test_ghbuf_tile_receiver_blocks(precision, monkeypatch):
 
 @pytest.mark.parametrize("precision", ["fp64"])
 def test_ghbuf_engine_property(precision, monkeypatch):
-    """`engine.conv_ghbuf` (the LAMMPS `ghbuf` keyword, #121) overrides TM_CONV_GHBUF: 0 frees the rows and gives the
+    """`engine.conv_ghbuf` (the LAMMPS `ghbuf` keyword) overrides TM_CONV_GHBUF: 0 frees the rows and gives the
     sender kernels' bits, -1/1 use them again (the receiver variant was compiled since the initial mode was auto)."""
     _setup()
     from support.helpers import sample_structures

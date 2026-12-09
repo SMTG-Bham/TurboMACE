@@ -1,4 +1,4 @@
-"""Molecular scaling primitives of BatchConstraints (#514): rigid-body cell moves of the bonded clusters.
+"""Molecular scaling primitives of BatchConstraints: rigid-body cell moves of the bonded clusters.
 
 * ``scale_molecules`` with a deformation matrix keeps every bond length (also across the cell boundary) and moves
   the centre of mass by the deformation; atoms in no cluster scale as they are;

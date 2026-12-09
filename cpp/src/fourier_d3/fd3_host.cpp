@@ -1,4 +1,4 @@
-// Host (OpenMP, float64) FourierD3 (#551). The steps and the analytic derivatives:
+// Host (OpenMP, float64) FourierD3. The steps and the analytic derivatives:
 //
 //   theta_i = sum_j f(r_ij)                         coordination numbers (cell list, no stored edges)
 //   C_li = sum_p softmax_p(-4 (theta_i - cn_p)^2) v_l,Z(p)          rank factors, dC/dtheta

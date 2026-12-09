@@ -1,4 +1,4 @@
-// Metal backend: the device graph (#391).
+// Metal backend: the device graph.
 //
 //   * MetalNlState: a batched cell-list neighbour search on the GPU (kernels in graph_kernels.hpp). The host builds
 //     the bin table (turbomace.neighbors, one NlSys row per system); the GPU assigns the atoms to bins, sorts them
@@ -46,7 +46,7 @@ id<MTLLibrary> graph_library(id<MTLDevice> dev) {
 
 id<MTLDevice> device_at(int index) {
   NSArray<id<MTLDevice>>* all = MTLCopyAllDevices();
-  if ([all count] == 0)  // a VM or CI runner without a GPU: the build has Metal, the machine has none (#482)
+  if ([all count] == 0)  // a VM or CI runner without a GPU: the build has Metal, the machine has none
     fail("no Metal device is visible on this machine; use device='cpu'");
   if (index < 0 || size_t(index) >= size_t([all count])) fail("device index out of range");
   id<MTLDevice> d = all[size_t(index)];

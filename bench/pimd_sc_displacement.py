@@ -1,4 +1,4 @@
-"""Fixed-water-path Suzuki–Chin odd-bead force error versus displacement (#529).
+"""Fixed-water-path Suzuki–Chin odd-bead force error versus displacement.
 
 python -m bench.pimd_sc_displacement --model ~/.cache/mace/MACE-OFF23_small.tmace
 """

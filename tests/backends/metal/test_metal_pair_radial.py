@@ -1,4 +1,4 @@
-"""Element-pair radial functions on Metal (#508): per-pair spline grids (as the CPU and CUDA engines; TM_PAIR_GRID=0
+"""Element-pair radial functions on Metal: per-pair spline grids (as the CPU and CUDA engines; TM_PAIR_GRID=0
 keeps one grid shared by every pair) and the first attention layer exported as an element-pair radial (TM_ATT_PAIR,
 the exporter's default for every backend)."""
 

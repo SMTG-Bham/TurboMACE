@@ -165,7 +165,7 @@ struct NlGateDev {
   int ns, S0, n_g, fs, fg, r0off, gm, gr, grho;
   float cs, cg, a, b;
 };
-struct NdBlocksDev {  // vectorised node_div (#497): the block table in float4 vectors
+struct NdBlocksDev {  // vectorised node_div: the block table in float4 vectors
   static constexpr int kMax = 8;
   int nb;
   int off[kMax], w[kMax];
@@ -200,7 +200,7 @@ struct SplineLoc {
   int seg_start[RadialOp::kSeg + 1];
   int seg_n[RadialOp::kSeg];
   float seg_inv_h[RadialOp::kSeg];
-  // per-pair grids (#508, RadialOp::per_pair): nsp > 0, segments of pseg_len, records in the pseg buffer
+  // per-pair grids (RadialOp::per_pair): nsp > 0, segments of pseg_len, records in the pseg buffer
   int nsp;
   float pseg_len, inv_pseg_len;
 };
@@ -264,7 +264,7 @@ struct MetalNlState {
 
 struct MOp;
 struct MPolarHost;  // metal_polar.mm
-// The halo of a domain decomposition (MetalEngine::set_halo, #513): the caller's rows, the internal rows of the
+// The halo of a domain decomposition (MetalEngine::set_halo): the caller's rows, the internal rows of the
 // current graph epoch (halo_map), and the host staging buffers of the exchange.
 struct MHalo {
   bool on = false;
@@ -352,11 +352,11 @@ struct MetalEngineImpl {
   bool sh_yzx = false;
   std::vector<int> out_values;
   bool outputs_ready = false;  // the last call completed (node_output)
-  // node values whose gradient is read back after a call (add_grad_output, grad_system_sums: MACEField's field input,
-  // #641), and whether the last completed call ran the backward pass that wrote it
+  // node values whose gradient is read back after a call (add_grad_output, grad_system_sums: MACEField's field
+  // input), and whether the last completed call ran the backward pass that wrote it
   std::vector<int> grad_out_values;
   bool grad_ready = false;
-  // the long-range sums of polar and MACELES models over a domain decomposition (#641, set_halo_allreduce): the host
+  // the long-range sums of polar and MACELES models over a domain decomposition (set_halo_allreduce): the host
   // engine's (metal_polar.mm, polar_domain) while a halo is on
   std::function<void(double*, int64_t)> lr_reduce;
   bool lr_first = false;
@@ -368,8 +368,8 @@ struct MetalEngineImpl {
   std::unique_ptr<MetalNlState> nl;
   MBuf<int32_t> geo_bad;  // [0] smallest invalid edge, [1] smallest nonfinite atom of the owned geometry
 
-  MHalo halo;  // set_halo (#513)
-  double* atom_vir = nullptr;   // set_atom_virial_output: [N][9] float64, host compute() (#513)
+  MHalo halo;  // set_halo
+  double* atom_vir = nullptr;   // set_atom_virial_output: [N][9] float64, host compute()
   MetalBufferRef atom_vir_dev;  // set_atom_virial_output_device: [N][9] float32, compute_device
   // Ghost rows skipped after the first interaction layer (as the CPU engine's skip_ghosts, TM_SKIP_GHOSTS): with a
   // halo the host graph sorts the ghosts (its receive rows) after the owned rows (split_built; elem_ptr then has
@@ -404,13 +404,12 @@ struct MetalEngineImpl {
   bool replay = true;
   // TM_METAL_FAST_GEMM=0 turns off (read at the start of every call): GEMMs with at most kSmallGemm output columns
   // (any row count: MPS takes 113 us for one column at 64-4096 rows), or at most kSmallGemm inner dimension and
-  // kTransposedRows rows (above that MPS is faster: 3% slower exact-radial calls at 512-1000 atoms without the row
-  // cap), run in k_gemm_small instead of MPS; and the linear backward uses pre-transposed weights at up to
-  // kTransposedRows rows (MPS is twice as slow with a transposed right operand there, 40 against 20 us at 64-448
-  // rows, and as fast or faster above). Results may then differ from the MPS ones at float32 rounding level.
+  // kTransposedRows rows (above that MPS is faster), run in k_gemm_small instead of MPS; and the linear backward
+  // uses pre-transposed weights at up to kTransposedRows rows (MPS is twice as slow with a transposed right operand
+  // there, and as fast or faster above). Results may then differ from the MPS ones at float32 rounding level.
   bool fast_gemm = true;
   static constexpr int64_t kSmallGemm = 16, kTransposedRows = 2048;
-  // MPS result guard (#508): MPSMatrixMultiplication writes NaN into about 4 MiB of the result in the 8 MiB below a
+  // MPS result guard: MPSMatrixMultiplication writes NaN into about 4 MiB of the result in the 8 MiB below a
   // 2 GiB-aligned GPU virtual address (and up to a few rows above it) when a large result matrix (58 MiB and more in
   // our tests; not 32 MiB) covers that address, whatever the inputs (macOS 27.2, M1 Max; reproduced outside
   // TurboMACE). The inputs may lie there, and our own kernels write there correctly. A result that comes within
@@ -435,9 +434,9 @@ struct MetalEngineImpl {
   // TM_METAL_LIN_FUSED (read at the start of every call): the linear and element-linear layers run as one
   // k_lin_fused launch per layer and pass (every block, element and path) instead of one GEMM per block, path and
   // element (about 50 per MACE-MP-0 medium call, each with an MPS fixed cost of 20-40 us of GPU time). 0 off,
-  // 1 at any size; default (-1) while the graph has at most kLinFusedMaxN nodes (MACE-MP-0 medium, M1 Max: 3-4%
-  // faster per call at 512 atoms; forced, 0.7-1.4% slower at 1000 and 1.0-1.1% at 1728, where the MPS GEMMs are
-  // efficient). Single-GEMM layers with a short inner dimension stay on k_gemm_small (MLinear::run_fused).
+  // 1 at any size; default (-1) while the graph has at most kLinFusedMaxN nodes (faster there; on larger graphs the
+  // MPS GEMMs are efficient and the fused kernel is slower). Single-GEMM layers with a short inner dimension stay
+  // on k_gemm_small (MLinear::run_fused).
   int lin_fused = -1;
   // output tile of k_lin_fused: 32 x 32 up to kLinTile64N nodes (more threadgroups for small graphs), else 64 x 32
   // (fewer operand loads per multiply-add; 64 x 64 spills registers and is 1.5x slower per call);
@@ -509,8 +508,8 @@ struct MetalEngineImpl {
   }
 
   // row-major C[m,n] = alpha op(A)[m,k] op(B)[k,n] + beta C (leading dimensions in elements), via MPS. A custom
-  // simdgroup-matrix GEMM inside the compute encoder was tried twice: 20% slower than MPS at 512-1728 atoms and
-  // within noise of it at 64 atoms, so the encoder switches around MPS calls are not the small-system floor.
+  // simdgroup-matrix GEMM inside the compute encoder is slower than MPS on large graphs and no faster on small
+  // ones, so the encoder switches around MPS calls are not the small-system floor.
   void gemm(bool tA, bool tB, int64_t m, int64_t n, int64_t k, float alpha, Slice A, int64_t lda, Slice B,
             int64_t ldb, float beta, Slice C, int64_t ldc) {
     if (m == 0 || n == 0 || k == 0) return;
@@ -538,7 +537,7 @@ struct MOp {
   virtual void forward(MetalEngineImpl&) = 0;
   virtual void backward(MetalEngineImpl&) {}
   // per-call buffers the op keeps between calls (sized by the graph and reallocated by the next call): reported by
-  // memory_report, freed by release_workspace (#508)
+  // memory_report, freed by release_workspace
   virtual int64_t workspace_bytes() const { return 0; }
   virtual void release_workspace() {}
 };
@@ -647,7 +646,7 @@ struct MRadialOp : MOp {
     v.provider = &R;
   }
   void prepare(Eng& E) override {
-    // per-pair grids as on the CPU and CUDA (#508; TM_PAIR_GRID=0: one grid shared by every pair); a larger
+    // per-pair grids as on the CPU and CUDA (TM_PAIR_GRID=0: one grid shared by every pair); a larger
     // element set reuses the tables of the pairs it has (TM_TABLE_INCR)
     R.host.prepare_tables(E.n_elements, E.opt, E.present, E.spline_err, true, RadialOp::pair_grid_enabled(), true);
     if (!R.host.accuracy_notice.empty()) E.notify(R.host.accuracy_notice);
@@ -694,7 +693,7 @@ void polar_set_system_inputs(MetalEngineImpl& E, int64_t S, const double* cells,
 void polar_host_ensure(MetalEngineImpl& E);  // the host float64 engine (E.polar), created on first use
 const double* polar_field(const MetalEngineImpl& E);  // external field [S,3] of set_system_inputs (null: none)
 bool polar_long_range(const MetalEngineImpl& E);  // a long-range op reads the positions (lr_feat, lr_energy, lr_les)
-void polar_domain(MetalEngineImpl& E, bool halo);  // the host engine's domain context (#641): ghost mask, sums
+void polar_domain(MetalEngineImpl& E, bool halo);  // the host engine's domain context: ghost mask, sums
 // metal_engine.mm
 // owned: no edge arrays, the graph the engine owns for nl_version (stage_owned says whether there is one)
 void stage_graph(MetalEngineImpl& E, int64_t N, int64_t Ne, int64_t S, const int32_t* species,

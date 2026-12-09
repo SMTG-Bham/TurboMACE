@@ -212,7 +212,7 @@ inline void bind_engine(nb::module_& m, const char* name) {
       .def(
           "set_alchemical_weights",
           [](Engine& e, F64 node_w, F64 edge_w) {
-            // alchemical weights (#546): node_w [N] and edge_w [E] in the caller's order; two empty arrays clear them
+            // alchemical weights: node_w [N] and edge_w [E] in the caller's order; two empty arrays clear them
             if (node_w.ndim() != 1 || edge_w.ndim() != 1)
               throw nb::value_error("node_w and edge_w must be one-dimensional");
             e.set_alchemical_weights(std::vector<double>(node_w.data(), node_w.data() + node_w.size()),
@@ -313,7 +313,7 @@ inline void bind_engine(nb::module_& m, const char* name) {
           "set_halo",
           [](Engine& e, const std::vector<int64_t>& send_off, I32 send_rows, const std::vector<int64_t>& recv_off,
              I32 recv_rows, int64_t max_cols, nb::callable callback) {
-            // the domain-decomposition halo (#40; Engine::set_halo): callback(reverse, cols, send, recv) gets
+            // the domain-decomposition halo (Engine::set_halo): callback(reverse, cols, send, recv) gets
             // NumPy views of the engine's buffers ([rows * cols] of the feature type) and fills recv
             if (send_off.empty() || recv_off.size() != send_off.size())
               throw nb::value_error("send_off and recv_off need one prefix offset per peer plus one");
@@ -343,14 +343,14 @@ inline void bind_engine(nb::module_& m, const char* name) {
       .def_prop_ro("notices", [](Engine& e) { return e.notices; })
       .def("release_workspace", &Engine::release_workspace, nb::call_guard<nb::gil_scoped_release>())
       .def("memory_report", &Engine::memory_report)
-      // per-call time record (#284): set_profiling(True) starts accumulating, profile() returns the sums since
+      // per-call time record: set_profiling(True) starts accumulating, profile() returns the sums since
       // the last reset_profile(); TM_PROFILE=1 turns it on as well
-      // OpenMP threads of this engine's calls (#314): 0 = OMP_NUM_THREADS (the calling thread's count)
+      // OpenMP threads of this engine's calls: 0 = OMP_NUM_THREADS (the calling thread's count)
       .def_prop_rw("num_threads", &Engine::num_threads, &Engine::set_num_threads)
       .def("set_profiling", &Engine::set_profiling, nb::arg("on"))
       .def_prop_ro("profiling", &Engine::profiling)
       .def("reset_profile", &Engine::reset_profile)
-      // per-atom virials (#429): [N][9] float64 at host address ptr (0: off), written by the calls while set
+      // per-atom virials: [N][9] float64 at host address ptr (0: off), written by the calls while set
       .def(
           "set_atom_virial_output",
           [](Engine& e, uintptr_t ptr) { e.set_atom_virial_output(reinterpret_cast<double*>(ptr)); }, nb::arg("ptr"))

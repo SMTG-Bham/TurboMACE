@@ -1,4 +1,4 @@
-"""Exact radial MLP on Metal (#391): ``radial="exact"`` and the fallback when the spline tables exceed the budget.
+"""Exact radial MLP on Metal: ``radial="exact"`` and the fallback when the spline tables exceed the budget.
 
 The Metal engine evaluates the radial MLP per edge in float32 on the GPU (value and d/dr in forward mode) and hands
 the convolutions and edge_sum per-edge rows they read like spline rows, so the model-specialised and the generic

@@ -19,7 +19,7 @@
 #endif
 #include "turbomace_build_info.h"
 
-// Build provenance (#556): the string stays in the binary between its markers, where turbomace_doctor finds it
+// Build provenance: the string stays in the binary between its markers, where turbomace_doctor finds it
 // without importing the module (`used`: the compiler keeps it although nothing refers to the array).
 // (exported, so the linker's section collection keeps it)
 extern "C" __attribute__((visibility("default"), used)) const char tm_build_info_marker[] =
@@ -113,7 +113,7 @@ static int nl_table_host(int64_t S, int64_t N, const double* frame, const double
     if (r > double(1 << 20)) return 2;
     reach[i] = r;
   }
-  // #490: the bin offsets each atom scans, (2 reach + 1) per direction multiplied, must fit int (the Metal kernel's
+  // the bin offsets each atom scans, (2 reach + 1) per direction multiplied, must fit int (the Metal kernel's
   // n_off; the CUDA kernel counts them in int64 but more than 2^31 per atom is no usable search): as the numpy code
   for (int64_t s = 0; s < S; ++s) {
     double w = 1.0;
@@ -189,7 +189,7 @@ void bind_cuda_engine(nb::module_& m, const char* name) {
       .def_prop_rw("node_virial", &Engine::node_virial, &Engine::set_node_virial)
       .def_prop_rw("regen_edges", &Engine::regen_edges, &Engine::set_regen_edges)
       .def("set_owned_rows", &Engine::set_owned_rows, nb::arg("n_owned"), nb::arg("n_total"))
-      // per-atom virials (#429): [N][9] float64 at device address ptr (0: off), written by the calls while set
+      // per-atom virials: [N][9] float64 at device address ptr (0: off), written by the calls while set
       .def("set_atom_virial_output", &Engine::set_atom_virial_output, nb::arg("ptr"))
       .def(
           "set_halo",
@@ -239,7 +239,7 @@ void bind_cuda_engine(nb::module_& m, const char* name) {
       .def(
           "set_alchemical_weights",
           [](Engine& e, F64 node_w, F64 edge_w) {
-            // alchemical weights (#546): host node_w [N] and edge_w [E] in the caller's order; two empty arrays clear
+            // alchemical weights: host node_w [N] and edge_w [E] in the caller's order; two empty arrays clear
             if (node_w.ndim() != 1 || edge_w.ndim() != 1)
               throw nb::value_error("node_w and edge_w must be one-dimensional");
             e.set_alchemical_weights(node_w.data(), int64_t(node_w.size()), edge_w.data(), int64_t(edge_w.size()));
@@ -262,7 +262,7 @@ void bind_cuda_engine(nb::module_& m, const char* name) {
           "grad_system_sums",
           [](Engine& e, int id, int64_t S, nb::ndarray<double, nb::c_contig, nb::device::cpu> out) {
             // sums over each system's atoms of the gradient (kept by add_grad_output) of a node value of the last call
-            // with a backward pass, into the host array out [S, width] (float64; MACEField's dE/dfield, #641)
+            // with a backward pass, into the host array out [S, width] (float64; MACEField's dE/dfield)
             if (S < 0) throw nb::value_error("grad_system_sums: negative system count");
             if (out.ndim() != 2 || int64_t(out.shape(0)) != S || int64_t(out.shape(1)) != e.value_width(id))
               throw nb::value_error("grad_system_sums: out must have shape [S, value_width]");
@@ -375,7 +375,7 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
     auto owner = lowering_binding::own(std::move(program));
     return nb::make_tuple(lowering_binding::calls(owner), lowering_binding::ids(lowering_binding::get(owner)));
   });
-  // The native .tmace reader (#40, used by the LAMMPS library): its lowering, for tests against
+  // The native .tmace reader (used by the LAMMPS library): its lowering, for tests against
   // turbomace.lowering.lower. Returns (meta, ops), ops = [(kind, inputs, output, ints, reals)] with
   // {name: (values, shape)}.
   m.def("_read_tmace", [](const std::string& path, nb::object head) {
@@ -418,7 +418,7 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
 #ifdef TURBOMACE_HOST_DISPERSION
   m.attr("has_host_dispersion") = true;
   bind_host_dispersion(m);
-  bind_host_fourier_d3(m);  // native FourierD3 (#551)
+  bind_host_fourier_d3(m);  // native FourierD3
 #ifdef TURBOMACE_FOURIER_D3_CUDA
   m.attr("has_cuda_fourier_d3") = true;
   bind_cuda_fourier_d3(m);
@@ -436,7 +436,7 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
 #endif
 #ifdef TURBOMACE_CUDA
   m.attr("has_cuda") = true;
-  m.attr("nl_extent_mb") = true;  // nl_extent takes any number of atoms (multi-block above 4096, #502)
+  m.attr("nl_extent_mb") = true;  // nl_extent takes any number of atoms (multi-block above 4096)
 #else
   m.attr("has_cuda") = false;
 #endif
@@ -449,7 +449,7 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
                                          sizeof(tm_build_info_marker) - sizeof("TURBOMACE_BUILD_INFO_BEGIN") -
                                              sizeof("TURBOMACE_BUILD_INFO_END") + 1);
   m.def("num_threads", &tm_max_threads);
-  // The calling thread's OpenMP count for the length of a `with` block (#505): turbomace.model runs the neighbour
+  // The calling thread's OpenMP count for the length of a `with` block: turbomace.model runs the neighbour
   // search and the host dispersion of a model with `num_threads` set inside it, as the engine's ThreadScope does for
   // the engine calls (the BLAS is not touched: neither of them calls it). n <= 0 or a build without OpenMP: nothing.
   struct OmpThreads {
@@ -481,7 +481,7 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
 #endif
         return false;
       });
-  // the linked BLAS as detected at run time and how its threads are kept to one during engine calls (#314)
+  // the linked BLAS as detected at run time and how its threads are kept to one during engine calls
   m.def("blas_info", [] {
     const turbomace::blas::Info i = turbomace::blas::info();
     nb::dict d;
@@ -511,7 +511,7 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
     return std::make_tuple(own_array(std::move(s), {size_t(0)}), own_array(std::move(r), {size_t(0)}),
                            own_array(std::move(sh), {size_t(0), size_t(3)}));
   });
-  // the native search's image-point admission limit (#490, neighbors.hpp): images x atoms per system, the lower one
+  // the native search's image-point admission limit (neighbors.hpp): images x atoms per system, the lower one
   // when thin (a periodic direction needs more than one image on each side)
   m.def("nl_point_limit", &nl_point_limit, nb::arg("thin") = false);
   // Neighbour lists of a batch of systems (see neighbor_list_batch); used by
@@ -587,10 +587,10 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
     nb::gil_scoped_release release;
     cuda_nl_extent(n, pos, system, cinv, n_systems, out, stream);
   });
-  // The search's per-system bin table (#118) in one host call instead of ~40 small numpy operations (0.15-0.25 ms
+  // The search's per-system bin table in one host call instead of ~40 small numpy operations (0.15-0.25 ms
   // per relaxation rebuild), written into the caller's zeroed NlSys rows. Returns (code, total_bins): code 1 = no
   // finite search box, 2 = periodic image count beyond 2^20 along a direction or more than 2^31 - 1 bin offsets per
-  // atom (#490), 3 = call again with ``shrink`` = np.cbrt(max_bins /
+  // atom, 3 = call again with ``shrink`` = np.cbrt(max_bins /
   // total_bins). TM_NL_TABLE=0 keeps the numpy code (A/B).
   m.def("nl_table", [](F64 frame, F64 cinv, nb::ndarray<const uint8_t, nb::c_contig, nb::device::cpu> pbc, F64 fmin,
                        F64 fmax, nb::ndarray<const uint8_t, nb::c_contig, nb::device::cpu> used, double cutoff,
@@ -649,7 +649,7 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
   m.def("_kernel_cache_stats", &cuda_kernel_cache_stats);
   m.def("_nvrtc_drain", &cuda_nvrtc_drain, nb::call_guard<nb::gil_scoped_release>());
   m.def("_nvrtc_library", &cuda_nvrtc_library);
-  // The engines' device allocator (#501): alloc(nbytes) -> int pointer (0 or an exception: out of memory) and
+  // The engines' device allocator: alloc(nbytes) -> int pointer (0 or an exception: out of memory) and
   // free(pointer), e.g. PyTorch's caching allocator (turbomace.set_cuda_allocator); None, None: cudaMalloc/cudaFree.
   m.def("_set_device_allocator", [](nb::object alloc, nb::object free) {
     if (alloc.is_none() || free.is_none()) {

@@ -1,4 +1,4 @@
-"""Exact normal-mode generalised Langevin thermostat for PIGLET static sampling (#135)."""
+"""Exact normal-mode generalised Langevin thermostat for PIGLET static sampling."""
 
 from __future__ import annotations
 

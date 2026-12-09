@@ -15,8 +15,8 @@ def pytest_sessionstart(session):
     """Stop at once when a CUDA build runs where there is no NVIDIA driver.
 
     A CUDA build of `_core` links `libcuda.so.1`, which a CPU-only node does not have, so `turbomace` cannot be
-    imported there at all: every test file that imports it fails to collect (93 errors on a BlueBEAR CPU node) and
-    the tests that import it inside the test fail (8 in `tests/bench`, #122). One clear line is more useful than
+    imported there at all: every test file that imports it fails to collect and
+    the tests that import it inside the test fail (in `tests/bench`). One clear line is more useful than
     that. Other import errors (no build, a broken CPU build) are left to the tests, which report them.
     """
     try:

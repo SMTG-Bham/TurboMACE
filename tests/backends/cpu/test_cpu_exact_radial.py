@@ -1,5 +1,5 @@
-"""CPU exact radial MLP: the last layer per block of edges (#296), the weights materialised by batched GEMMs
-(#23 follow-up, TM_REX_BLOCK=0), and the batched spline-table build.
+"""CPU exact radial MLP: the last layer per block of edges, the weights materialised by batched GEMMs
+(TM_REX_BLOCK=0), and the batched spline-table build.
 
 The switches (TM_REX, TM_REX_BLOCK, TM_REX_ROWS, TM_REX_KERNEL, TM_REX_MB, TM_CONV_INPLACE, TM_TABLE_BATCH,
 TM_TABLE_LEVEL, TM_TABLE_PAR, TM_TABLE_SIMD) are read once per process, so each setting runs in its own subprocess (every model and precision of that setting in one process, each model exported once
@@ -91,7 +91,7 @@ def close(a, b, tol_e, tol_f):
 @pytest.mark.parametrize("variant", EXACT)
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_materialised_exact_matches_per_edge(results, variant, precision):
-    """The blocked last layer (default, #296) and the materialised weights (TM_REX_BLOCK=0) against the per-edge
+    """The blocked last layer (default) and the materialised weights (TM_REX_BLOCK=0) against the per-edge
     evaluation (TM_REX=0)."""
     # fp32: the batched MLP runs in float (as CUDA fp32), the per-edge path in float64 rounded to float; the
     # fp32 contract against mace-torch is 2e-5 eV/atom and 2e-4 eV/A (these are whole-structure energies)
@@ -103,7 +103,7 @@ def test_materialised_exact_matches_per_edge(results, variant, precision):
 
 
 
-# The blocked path (#296). Each model is exported once; every switch setting gets one fresh process that runs all
+# The blocked path. Each model is exported once; every switch setting gets one fresh process that runs all
 # models on a plain neighbour list and on one with a 0.6 A skin (edges past the cutoff, which the blocks leave out).
 BLOCK_CASES = ["residual", "density", "agnesi_zbl", "no_apply_cutoff", "nonlinear_mixed", "chebyshev_basis"]
 
@@ -209,8 +209,8 @@ def test_blocked_exact_against_materialised(tmp_path, block_programs, precision,
 @pytest.mark.parametrize("variant", INPLACE)
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_conv_reads_materialised_weights_in_place(results, variant, precision):
-    """The conv reads the exact weights where they are (#291; TM_CONV_INPLACE=0 copies each edge's row into
-    scratch): the materialised arrays (TM_REX_BLOCK=0) or, by default, the thread's block of the last layer (#296).
+    """The conv reads the exact weights where they are (TM_CONV_INPLACE=0 copies each edge's row into
+    scratch): the materialised arrays (TM_REX_BLOCK=0) or, by default, the thread's block of the last layer.
     The same values, so bit-identical; the spline path keeps its copy."""
     for radial, base, copy in (("exact", "default", "inplace_copy"),
                                ("exact", "materialised", "materialised_inplace_copy"),

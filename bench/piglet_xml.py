@@ -1,4 +1,4 @@
-"""Write a PIGLET or single-bead quantum-thermostat i-PI section from the GLE4MD library (#135), as its generator does.
+"""Write a PIGLET or single-bead quantum-thermostat i-PI section from the GLE4MD library, as its generator does.
 
 The generator at gle4md.org (``ingen/gle_piglet.html`` and ``ingen/out_ipi.html``, client-side JavaScript) takes the
 fitted bead-mode matrices ``piglet/pigle-<P>_<hw/kT>_8_t.[ac]`` and the centroid's optimal-sampling matrix

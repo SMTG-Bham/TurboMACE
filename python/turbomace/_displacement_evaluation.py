@@ -115,7 +115,7 @@ def evaluate_displacements(model, jobs, *, max_atoms=None, max_batch=None, stats
     _validate_batch_limits(max_atoms=max_atoms, max_batch=max_batch)
     if not callable(getattr(model, "compute", None)):
         raise TypeError("finite-displacement calculations require a native model with compute()")
-    # a MultiGPU model (#431) splits each batch over its devices: the budget is per device, a batch fills them all
+    # a MultiGPU model splits each batch over its devices: the budget is per device, a batch fills them all
     members = list(getattr(model, "models", None) or [model])
     ref = members[0]
 

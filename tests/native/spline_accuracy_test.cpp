@@ -170,7 +170,7 @@ void check_pair_grids(bool rounded_float) {
 }
 
 #ifndef TM_CPU_F32
-// The packed fp64 CPU table (#294): float C and D in the grid search, the stored table and the 24-byte rows.
+// The packed fp64 CPU table: float C and D in the grid search, the stored table and the 24-byte rows.
 void check_packed_table() {
   Options opt;  // the default spline_tol
   Radial radial(parameters());
@@ -208,7 +208,7 @@ void check_packed_table() {
   std::vector<double> from_packed;
   sample(from_packed);
   assert(from_packed == from_table);  // the packed rows hold exactly the rounded table
-  {  // #505: the fill writes the same packed rows itself, without ever holding the double table
+  {  // the fill writes the same packed rows itself, without ever holding the double table
     Radial direct(parameters());
     double e3 = 0;
     direct.prepare_tables(1, opt, {0}, e3, false, false, false, true, true);

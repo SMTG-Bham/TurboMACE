@@ -1,7 +1,7 @@
-"""CUDA-graph replay of the integrator half of an MD step inside a speculative chunk (round 6, ``TM_MD_GRAPH``).
+"""CUDA-graph replay of the integrator half of an MD step inside a speculative chunk (``TM_MD_GRAPH``).
 
 A small system's MD step is bound by the host: the integrator, the skin check and the chunk's snapshot are ~60
-tiny kernels issued from Python (0.4-0.6 ms per step, against 0.04-0.1 ms of GPU time), next to the engine call
+tiny kernels issued from Python (host time well above the GPU time), next to the engine call
 (itself a graph replay). :class:`StepGraph` captures the two halves of a step around the force evaluation:
 
 * ``pre`` (graph): copy the state into the chunk's snapshot ring, ``before_forces`` (pre-step components, half kick,
@@ -35,9 +35,9 @@ class StepGraph:
         N, S = b.pos.shape[0], b.S
         z = lambda *shape, dt=_F64: torch.zeros(shape, dtype=dt, device=dev)  # noqa: E731
         # the state a step reads and a chunk may undo (positions, velocities, forces, energy, virial; with a barostat
-        # the cell and volume, #503; the components' float64 state, #503) lives in one buffer, so a snapshot is one
+        # the cell and volume; the components' float64 state) lives in one buffer, so a snapshot is one
         # copy; the batch keeps views of it. Components' state of other dtypes has a ring of its own.
-        # a periodic batch always gets the virial buffer: MonteCarloBarostat asks for the virial at log steps only (#503)
+        # a periodic batch always gets the virial buffer: MonteCarloBarostat asks for the virial at log steps only
         nW = 9 * S if (b.W is not None or b.any_periodic) else 0
         self.var_cell = bool(stepper.varies_cell)
         shapes = [(N, 3), (N, 3), (N, 3), (S,)] + ([(S, 3, 3)] if nW else [])
@@ -100,7 +100,7 @@ class StepGraph:
         self.fused_pre = self.fused_post = False
         self.args = None
         if not _fused_on() or b.constraints is not None or b.kt_schedule is not None:
-            return  # (a moving target temperature, #127: the torch kernels recompute the noise scale each step)
+            return  # (a moving target temperature: the torch kernels recompute the noise scale each step)
         try:
             from .. import _core
             from .thermostats import Langevin

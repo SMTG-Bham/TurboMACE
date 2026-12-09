@@ -1,4 +1,4 @@
-"""mace-field oracle for synthetic MACEField models (#641), run as a separate process like ``macefield_oracle.py``.
+"""mace-field oracle for synthetic MACEField models, run as a separate process like ``macefield_oracle.py``.
 
 Builds a small two-head ``MACEField`` through mace-field's public constructor (fixed seed, the weights of its own
 initialisation, then perturbed so that every parameter is non-trivial), evaluates it with its own forward pass on a
@@ -77,7 +77,7 @@ def main(out):
                 res[f"{head}_{tag}_{k}"] = np.asarray(v)
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
-    export_model(m).save(str(out / "program.tmace"))  # every head (#516, #549)
+    export_model(m).save(str(out / "program.tmace"))  # every head
     export_model(m, head="b").save(str(out / "program_b.tmace"))  # one named head
     np.savez(out / "oracle.npz", numbers=at.numbers, positions=at.positions, cell=at.cell.array,
              field=np.asarray(FIELD), heads=np.array(list(m.heads)), **res)

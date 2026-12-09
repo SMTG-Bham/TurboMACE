@@ -161,7 +161,7 @@ def adapt(name: str, source: str) -> str:
                         "  const int64_t device_graph_edges = std::numeric_limits<int64_t>::max();\n")
         source = once(source, "  CB(cublasSetMathMode(E.blas, on ? CUBLAS_TF32_TENSOR_OP_MATH : CUBLAS_DEFAULT_MATH));",
                       '  if (on) throw std::invalid_argument("HIP TF32 is not implemented");')
-        # cuda_polar.cu is not compiled for HIP: no reference to its definitions may remain (#355). Polar ops are
+        # cuda_polar.cu is not compiled for HIP: no reference to its definitions may remain. Polar ops are
         # rejected when the model is loaded (add_op); E.lr, which only polar ops set, stays false, so the
         # long-range position/gradient set-up and its geometry bytes are dead code here. The text below passes the
         # renames that follow, so it does not name the NVIDIA backend.
@@ -188,16 +188,16 @@ def adapt(name: str, source: str) -> str:
         # linear region removed from cuda_node_ops.cu: the exact radial MLP's
         # GEMMs take hipBLAS, the path TM_REX_TC=0 selects on CUDA.
         source = once(source, "    if (!tc_gemm(E, m, n, k, A, B, C, ldc)) E.gemm(", "    E.gemm(")
-        # The GPU table build (cuda_table_device.cuh, #507) is CUDA only (cuBLAS DGEMMs and device kernels): HIP
+        # The GPU table build (cuda_table_device.cuh) is CUDA only (cuBLAS DGEMMs and device kernels): HIP
         # always builds the tables on the host.
         source = once(source, '#include "cuda_table_device.cuh"\n\n', "")
         source = region(source, "    // The tables are built on the GPU by default",
-                        "    // incremental (#295/#507)", "    const bool dev = false;  // the GPU table build is CUDA only\n")
+                        "    // incremental", "    const bool dev = false;  // the GPU table build is CUDA only\n")
     if name == "cuda_engine_impl.cuh":
         # No HIP definition exists; without the declaration a remaining call fails to compile.
         source = once(source,
                       "// cuda_node_ops.cu: C = A B (row-major, A [m, k], B [k, n], C row stride ldc) on the 3xTF32 kernel; false: not\n"
-                      "// applicable (fp64, TM_REX_TC=0, shapes/alignment), use E.gemm (#113)\n"
+                      "// applicable (fp64, TM_REX_TC=0, shapes/alignment), use E.gemm\n"
                       "bool tc_gemm(CudaEngineImpl& E, int64_t m, int64_t n, int64_t k, const fp* A, const fp* B, fp* C, int64_t ldc);\n",
                       "")
         # Polar ops and the long-range entry points are defined only in cuda_polar.cu, which HIP does not compile.
@@ -206,7 +206,7 @@ def adapt(name: str, source: str) -> str:
                       "// cuda_polar.cu: positions of the call in internal order (forward), zeroed position / strain gradients (backward),\n"
                       "// bytes of the shared long-range geometry\n"
                       "void lr_prepare(CudaEngineImpl& E, const double* pos);  // pos: positions in input order (device)\n"
-                      "bool lr_boxed(const CudaEngineImpl& E);                 // a system runs in mace-torch's box: no graph (#511)\n"
+                      "bool lr_boxed(const CudaEngineImpl& E);                 // a system runs in mace-torch's box: no graph\n"
                       "void lr_begin(CudaEngineImpl& E, const double* pos);\n"
                       "void lr_backward_begin(CudaEngineImpl& E);\n"
                       "size_t lr_geom_bytes(const CudaEngineImpl& E);\n",

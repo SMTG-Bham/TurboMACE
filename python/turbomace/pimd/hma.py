@@ -1,4 +1,4 @@
-"""Normal-mode harmonic mapping estimators for a fixed-cell crystal (#533).
+"""Normal-mode harmonic mapping estimators for a fixed-cell crystal.
 
 The normal modes of the reference Hessian and the bead Laplacian diagonalize the reference action. For a
 physical mode with frequency w and a bead mode with spring frequency nu, the reference variance in a

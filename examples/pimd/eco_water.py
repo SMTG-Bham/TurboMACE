@@ -1,4 +1,4 @@
-"""Eco against Trotter path integrals for liquid water (#373): bead sweeps of the energies, the bead spread and the
+"""Eco against Trotter path integrals for liquid water: bead sweeps of the energies, the bead spread and the
 radial distribution functions against a converged Trotter reference, with wall times.
 
 A box of water at 1 g/cm^3 (built and relaxed with the same model) is run with Trotter and Eco springs
@@ -25,7 +25,7 @@ Use ``--assess saved.json --energy-tolerance 1`` to compare measured costs at a 
 energy accuracy (meV per molecule), including the TI-reweighted estimates; add ``--walker-sem`` to take the standard
 errors from the scatter of the walker means (saved per run as ``<energy>_walker_means`` and ``<energy>_walker_sem``).
 The walkers share one generated box and fixed seeds by default. ``--independent-boxes`` prepares a box per walker,
-``--seed-base`` changes every case's seed and ``--discard-ps`` the equilibration discarded from each walker (#373).
+``--seed-base`` changes every case's seed and ``--discard-ps`` the equilibration discarded from each walker.
 
     python examples/pimd/eco_water.py --beads 6 --reference 64 --timestep 0.1 --piglet-xml fit.xml
     python examples/pimd/eco_water.py --beads 6 8 --reference 64 --timestep 0.1 --piglet-xml 6t.xml 6k.xml 8k.xml
@@ -162,7 +162,7 @@ def main():
 
 def sweep(args, p):
     T, dt = args.temperature, args.timestep
-    fits = {}  # sha256 -> (PIGLET, record); several fits share the reference and the Trotter/Eco runs (#135)
+    fits = {}  # sha256 -> (PIGLET, record); several fits share the reference and the Trotter/Eco runs
     for xml in args.piglet_xml:
         from io import BytesIO
         from xml.etree.ElementTree import ParseError

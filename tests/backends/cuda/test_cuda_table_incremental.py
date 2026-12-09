@@ -1,5 +1,5 @@
-"""Spline tables of a growing element set on CUDA (#507; run with TM_TABLE_DEVICE=0, the host build): the host build reuses the rows of the pairs it has, as on the
-CPU (#295, tests/backends/cpu/test_cpu_table_incremental.py), and must give the tables (TM_TABLE_HASH: the host table
+"""Spline tables of a growing element set on CUDA (run with TM_TABLE_DEVICE=0, the host build): the host build reuses the rows of the pairs it has, as on the
+CPU (tests/backends/cpu/test_cpu_table_incremental.py), and must give the tables (TM_TABLE_HASH: the host table
 bytes, the pair index and the grids, with the stored-table error) and the results of the full rebuild
 (TM_TABLE_INCR=0) bit for bit.
 """

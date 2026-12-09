@@ -1,4 +1,4 @@
-"""What can be learned about an installation without importing the ``turbomace`` extension modules (#556).
+"""What can be learned about an installation without importing the ``turbomace`` extension modules.
 
 Everything here uses the standard library only: it finds the installed package with ``importlib.util.find_spec``
 (which does not import it), reads the build provenance that CMake compiled into each extension file as a marker
@@ -53,7 +53,7 @@ def package_dir() -> Optional[str]:
 
 def read_build_info(path: str) -> Optional[Dict[str, Any]]:
     """The provenance compiled into an extension file (commit, dirty flag, build options), or None if the file has
-    none (a build from before #556) or cannot be read."""
+    none (an older build) or cannot be read."""
     try:
         with open(path, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as m:
             hit = _BLOB.search(m)
@@ -65,7 +65,7 @@ def read_build_info(path: str) -> Optional[Dict[str, Any]]:
 
 
 def extension_files(pkg: str) -> List[Dict[str, Any]]:
-    """The compiled files of the package: the extension modules, the LAMMPS library (and its ISA variants, #513) and
+    """The compiled files of the package: the extension modules, the LAMMPS library (and its ISA variants) and
     the NVRTC helper, each with its size and provenance."""
     out = []
     patterns = ["_core*.so", "_core*.pyd", "_core*.dylib", "_hip*.so", "libturbomace_lammps.*",

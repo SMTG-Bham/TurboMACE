@@ -1,4 +1,4 @@
-"""The md ensemble, thermostat and barostat classes and the relax optimiser and cell-filter classes (#48):
+"""The md ensemble, thermostat and barostat classes and the relax optimiser and cell-filter classes:
 validation, repr, to_dict/from_dict, the extension point (a new thermostat is one class), the Berendsen step,
 per-system component state across requeues, and the ExpCell constraints.
 

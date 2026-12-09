@@ -169,7 +169,7 @@ def main(argv=None):
                         run()
                     times = []
                     for _ in range(args.steps):
-                        run.perturb()  # the displacements are drawn outside the timed call (#108)
+                        run.perturb()  # the displacements are drawn outside the timed call
                         t0 = time.perf_counter()
                         run(perturb_first=False)
                         times.append(time.perf_counter() - t0)

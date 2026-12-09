@@ -1,4 +1,4 @@
-/* C interface between the TurboMACE engines and the LAMMPS pair styles (#40).
+/* C interface between the TurboMACE engines and the LAMMPS pair styles.
  *
  * libturbomace_lammps.so (.dylib on macOS) exports turbomace_lammps_api(), a table of plain C functions. The pair
  * style loads a .tmace file through it (native reader, no Python) onto a CUDA device, the Metal GPU (macOS, one
@@ -67,7 +67,7 @@ typedef struct tm_model_info {
   int on_metal;                /* loaded on the Metal GPU (v6): host arrays only (flags 0), one MPI rank */
   int long_range;              /* a polar (long-range electrostatic) model (v8): needs set_polar */
   int field_model;             /* a MACEField model (v11): takes the external field through set_field; CPU only */
-  int les;                     /* a MACELES model (v13, #544): long_range is set too, and set_polar takes its box (cell,
+  int les;                     /* a MACELES model (v13): long_range is set too, and set_polar takes its box (cell,
                                   pbc); charge, spin and field are not inputs of the model and must be 0, 1, 0 */
 } tm_model_info;
 
@@ -122,7 +122,7 @@ typedef struct tm_lammps_api {
      next compute calls; zero until it is set. The model is node-local (no long-range sums), so any number of ranks
      runs it with the ordinary halo. Returns 0, or nonzero with a message in err. */
   int (*set_field)(void* state, const double* field, char* err, int errlen);
-  /* FourierD3 (v12, #551): the opt-in reciprocal-space D3(BJ) of a whole fully periodic structure, independent of the
+  /* FourierD3 (v12): the opt-in reciprocal-space D3(BJ) of a whole fully periodic structure, independent of the
      model. fd3_create makes a context for the atomic numbers of the n atoms (in the order compute will pass them):
      real_params [7] = s6, s8, a1, a2 (atomic units, a2 in bohr), cn_cutoff (Angstrom), mesh_spacing (Angstrom, 0:
      none), rank_tol; int_params [5] = mesh0, mesh1, mesh2 (all 0: from the spacing or by atom count), order,
@@ -145,7 +145,7 @@ const tm_lammps_api* turbomace_lammps_api(void);
    declare it weak, so they also run with a library from before it. */
 const char* turbomace_lammps_cpu_isa(void);
 
-/* Stage timing for the LAMMPS compute turbomace/timing (#669), outside the table too (the pair styles declare them
+/* Stage timing for the LAMMPS compute turbomace/timing, outside the table too (the pair styles declare them
    weak). turbomace_lammps_set_timing turns a state's time record on (1) or off (0) and clears it; off is the default,
    and then compute() times nothing and the engines synchronise nothing extra. While on, the engines mark the end of
    the graph and of the forward pass (CUDA: after a stream synchronisation; no CUDA-graph replay) and the halo

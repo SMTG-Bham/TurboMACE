@@ -1,4 +1,4 @@
-"""A synthetic polar program without the PolarMACE oracle (#478).
+"""A synthetic polar program without the PolarMACE oracle.
 
 The backbone of :func:`turbomace._testing.make_model` (mace-torch's ScaleShiftMACE, no graph_longrange) and an
 electrostatic stage with the op graph :meth:`turbomace.export.polar.PolarExporter.emit` writes for a two-step model

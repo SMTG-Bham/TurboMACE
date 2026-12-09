@@ -1,4 +1,4 @@
-"""A single-bead GLE quantum thermostat in classical MD against path-integral water (#135).
+"""A single-bead GLE quantum thermostat in classical MD against path-integral water.
 
 Reads a saved ``examples/pimd/eco_water.py`` report (its prepared water box, model settings and the Trotter/PILE
 reference at many beads) and runs ``turbomace.md`` on the same box with ``GLE.from_xml`` (a GLE4MD quantum

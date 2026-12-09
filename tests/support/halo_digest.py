@@ -1,4 +1,4 @@
-"""Child process of tests/backends/cpu/test_cpu_halo.py (#312): one model with a domain halo, run after a larger
+"""Child process of tests/backends/cpu/test_cpu_halo.py: one model with a domain halo, run after a larger
 periodic call has left stale data in the engine's arena (nothing may rely on zeroed memory), then a second time
 on the same graph. Prints a JSON line with the SHA-256 of the outputs' bytes (energy, forces, virial, per-atom
 energies, both calls) and their deviation from the same engine on the periodic graph.
@@ -36,7 +36,7 @@ def main():
 
     path, precision = sys.argv[1], sys.argv[2]
     tm = turbomace.load(path, device="cpu", precision=precision)
-    if os.environ.get("TM_DIGEST_THREADS"):  # the model's own thread count (#314) instead of OMP_NUM_THREADS
+    if os.environ.get("TM_DIGEST_THREADS"):  # the model's own thread count instead of OMP_NUM_THREADS
         tm.num_threads = int(os.environ["TM_DIGEST_THREADS"])
     eng = tm.engine
     # a larger periodic call first: its values stay in the arena the halo call reuses

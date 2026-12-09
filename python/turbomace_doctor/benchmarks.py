@@ -63,13 +63,13 @@ BENCHMARKS: Dict[str, Benchmark] = {
                          ("--check", "bench.domain.check_energies", "energies of one structure agree on every GPU count")),
                         needs="several CUDA GPUs, NCCL"),
     # ---- physics studies (accuracy, not speed)
-    "qtb-anharmonic": Benchmark("bench.qtb_anharmonic", STUDY, "QTB leakage in a resonant anharmonic two-atom trap (#532)"),
-    "qt-gle-water": Benchmark("bench.qt_gle_water", STUDY, "single-bead GLE quantum thermostat against path-integral water (#135)"),
+    "qtb-anharmonic": Benchmark("bench.qtb_anharmonic", STUDY, "QTB leakage in a resonant anharmonic two-atom trap"),
+    "qt-gle-water": Benchmark("bench.qt_gle_water", STUDY, "single-bead GLE quantum thermostat against path-integral water"),
     "gle-harmonic": Benchmark("bench.pimd_gle_harmonic", STUDY, "exact finite-timestep harmonic check of a GLE4MD/i-PI thermostat XML"),
-    "pimd-adiabatic": Benchmark("bench.pimd_adiabatic_anharmonic", STUDY, "two-bead anharmonic centroid spectra against the adiabatic limit (#539)",
+    "pimd-adiabatic": Benchmark("bench.pimd_adiabatic_anharmonic", STUDY, "two-bead anharmonic centroid spectra against the adiabatic limit",
                                 (("--cost", "bench.pimd_adiabatic_cost", "harmonic timestep and force-count study for Te-PIGS"),)),
-    "pimd-exchange": Benchmark("bench.pimd_exchange", STUDY, "MBAR barrier precision at matched force cost (#526)"),
-    "suzuki-chin": Benchmark("bench.pimd_sc_displacement", STUDY, "Suzuki-Chin odd-bead force error against displacement (#529)"),
+    "pimd-exchange": Benchmark("bench.pimd_exchange", STUDY, "MBAR barrier precision at matched force cost"),
+    "suzuki-chin": Benchmark("bench.pimd_sc_displacement", STUDY, "Suzuki-Chin odd-bead force error against displacement"),
     "md-thermostat": Benchmark("bench.diagnose_md_thermostat", STUDY, "where a mean temperature away from the target comes from"),
     # ---- tools
     "report": Benchmark("bench.report", TOOL, "regenerate the benchmark tables and plots of the docs from archived result sets"),

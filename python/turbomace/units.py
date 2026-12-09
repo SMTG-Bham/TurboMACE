@@ -1,4 +1,4 @@
-"""Physical constants and unit conversions in the convention of :mod:`ase.units` (#58).
+"""Physical constants and unit conversions in the convention of :mod:`ase.units`.
 
 Lengths are in Angstrom, energies in eV and masses in atomic mass units; time is ASE's internal unit
 ``Angstrom * sqrt(amu / eV)`` (about 10.18 fs), in which a force in eV/Angstrom divided by a mass in amu is an

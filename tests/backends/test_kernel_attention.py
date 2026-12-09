@@ -1,4 +1,4 @@
-"""Attention blocks (RealAgnosticAttResidualInteractionBlock, #23 att): the first layer's radial MLP exported as an
+"""Attention blocks (RealAgnosticAttResidualInteractionBlock att): the first layer's radial MLP exported as an
 element-pair radial (TM_ATT_PAIR=0 keeps the per-edge edge_mlp op) and the lean edge MLP (TM_ATT_MLP=0 keeps the
 original path). Parity of the default export with mace-torch is tests/qualification/test_q1_parity.py."""
 
@@ -155,7 +155,7 @@ np.savez({out!r}, **out)
 @pytest.mark.cuda
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_att_conv_weight_gradient_shares_the_weights_buffer_cuda(tmp_path, precision):
-    """TM_ATT_ALIAS=1 (#498, opt-in): the Att conv's dE/dR is written over R itself (the receiver pass reads each weight
+    """TM_ATT_ALIAS=1 (opt-in): the Att conv's dE/dR is written over R itself (the receiver pass reads each weight
     before it writes its gradient, the per-edge dE/dH sender sums never read R), so the edge MLP's two [E, K]
     layers share one buffer each: the same bits as separate buffers (TM_ATT_ALIAS=0) and as the zeroed, added
     gradient (TM_ATT_OVW=0, which also turns the alias off), with and without graph replay; off by default."""
@@ -278,7 +278,7 @@ def test_att_results_do_not_depend_on_thread_count(tmp_path, att_programs, preci
 @pytest.mark.parametrize("isa", ["auto", "base", "v3"])
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_att_fused_mlp_same_bits_cpu(tmp_path, att_programs, precision, isa):
-    """TM_ATT_FUSE (#505): the lean edge MLP runs its elementwise passes as epilogues of the GEMM row blocks and
+    """TM_ATT_FUSE: the lean edge MLP runs its elementwise passes as epilogues of the GEMM row blocks and
     stores c act'(z) in the forward instead of evaluating the activation again in the backward. Energy, forces,
     virial and node energies are the same bits as the separate passes (TM_ATT_FUSE=0) at 1 and 16 threads, in each
     ISA module (the baseline module multiplies through OpenBLAS: epilogue as a pass after the product), for att
@@ -311,7 +311,7 @@ def att_wide_program(tmp_path_factory):
 
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_att_wide_mlp_same_bits_cpu(tmp_path, att_wide_program, precision):
-    """#505 at the width where the packed kernel takes 96-row blocks and prefetches its output lines: the fused
+    """At the width where the packed kernel takes 96-row blocks and prefetches its output lines: the fused
     edge MLP (TM_ATT_FUSE) and the write prefetch (TM_LIN_PREFETCH=0: none) give the same bits as the separate
     passes, at 1 and 16 threads."""
     runs = {}
@@ -331,7 +331,7 @@ def test_att_conv_weight_gradient_overwrite_cpu(tmp_path, precision):
 
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_att_conv_weights_in_place_cpu(tmp_path, precision):
-    """CPU: the Att conv reads the edge MLP's weights in place (#291; TM_CONV_INPLACE=0 copies each edge's row and
+    """CPU: the Att conv reads the edge MLP's weights in place (TM_CONV_INPLACE=0 copies each edge's row and
     zero-fills an unused d/dr row), bit-identical."""
     a, b = _run(tmp_path, "cpu", {}), _run(tmp_path, "cpu", {"TM_CONV_INPLACE": "0"})
     for key in a:

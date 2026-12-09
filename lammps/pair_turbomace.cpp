@@ -1,4 +1,4 @@
-/* LAMMPS pair style for TurboMACE (#40); see pair_turbomace.h. */
+/* LAMMPS pair style for TurboMACE; see pair_turbomace.h. */
 #include "pair_turbomace.h"
 
 #include "atom.h"
@@ -32,9 +32,9 @@
 
 using namespace LAMMPS_NS;
 
-// weak: a libturbomace_lammps from before #513 lacks it
+// weak: an older libturbomace_lammps (without the ISA variants) lacks it
 extern "C" __attribute__((weak)) const char *turbomace_lammps_cpu_isa(void);
-// weak: one from before #669 lacks them (compute turbomace/timing then has the pair style's own times only)
+// weak: an older one lacks them (compute turbomace/timing then has the pair style's own times only)
 extern "C" __attribute__((weak)) int turbomace_lammps_set_timing(void *state, int on);
 extern "C" __attribute__((weak)) int turbomace_lammps_read_timing(void *state, double *out, int n);
 
@@ -66,7 +66,7 @@ void allreduce_trampoline(void *user, double *buf, int64_t n, int)
   static_cast<PairTurboMACE *>(user)->allreduce(buf, n);
 }
 
-// The build of the CPU engines libturbomace_lammps runs on x86-64 (#513: x86-64-v4, x86-64-v3 or portable, chosen
+// The build of the CPU engines libturbomace_lammps runs on x86-64 (x86-64-v4, x86-64-v3 or portable, chosen
 // when the library loads them, or a -march build), for the start-up line; empty elsewhere and with a library from
 // before the ISA variants (weak symbol)
 std::string cpu_isa_note()
@@ -117,7 +117,7 @@ void PairTurboMACE::settings(int narg, char **arg)
                       "[charge Q] [spin S] [efield EX EY EZ]");
   model_path = arg[0];
   model_head.clear();  // a re-issued pair_style without a head takes the new file's default
-  fd3_on = false;      // and FourierD3 only when asked again (#551)
+  fd3_on = false;      // and FourierD3 only when asked again
   const double real_defaults[7] = {0, 0, 0, 0, 6.0, 0.0, 1e-4};
   const int32_t int_defaults[5] = {0, 0, 0, 6, 0};
   std::copy(real_defaults, real_defaults + 7, fd3_real);
@@ -129,7 +129,7 @@ void PairTurboMACE::settings(int narg, char **arg)
     if (i + 1 >= narg) error->all(FLERR, "pair_style turbomace: missing value for {}", arg[i]);
     if (std::strncmp(arg[i], "fourier_d3", 10) == 0 || std::strncmp(arg[i], "fd3_", 4) == 0) {
       parse_fourier_d3(narg, arg, i);
-    } else if (std::strcmp(arg[i], "efield") == 0) {  // a polar model's external electric field (V/Angstrom), #554
+    } else if (std::strcmp(arg[i], "efield") == 0) {  // a polar model's external electric field (V/Angstrom),
       if (i + 3 >= narg) error->all(FLERR, "pair_style turbomace: efield needs three values (EX EY EZ, V/Angstrom)");
       for (int k = 0; k < 3; ++k) efield[k] = utils::numeric(FLERR, arg[i + 1 + k], false, lmp);
       field_given = true;
@@ -154,10 +154,10 @@ void PairTurboMACE::settings(int narg, char **arg)
     } else if (std::strcmp(arg[i], "chunk") == 0) {
       chunk = utils::inumeric(FLERR, arg[i + 1], false, lmp);
       if (chunk < 1) error->all(FLERR, "pair_style turbomace: chunk must be positive");
-    } else if (std::strcmp(arg[i], "charge") == 0) {  // a polar model's total charge (e), default 0 (#429)
+    } else if (std::strcmp(arg[i], "charge") == 0) {  // a polar model's total charge (e), default 0
       total_charge = utils::numeric(FLERR, arg[i + 1], false, lmp);
       charge_given = true;
-    } else if (std::strcmp(arg[i], "spin") == 0) {  // its spin multiplicity, default 1 (#429)
+    } else if (std::strcmp(arg[i], "spin") == 0) {  // its spin multiplicity, default 1
       total_spin = utils::numeric(FLERR, arg[i + 1], false, lmp);
       if (total_spin < 1.0) error->all(FLERR, "pair_style turbomace: spin is a multiplicity, at least 1");
       charge_given = true;
@@ -173,7 +173,7 @@ void PairTurboMACE::settings(int narg, char **arg)
   remap_species();
 }
 
-// fourier_d3 S6 S8 A1 A2, fd3_mesh N | N0 N1 N2, fd3_spacing DX, fd3_cn_cutoff R, fd3_order P (#551). On return i
+// fourier_d3 S6 S8 A1 A2, fd3_mesh N | N0 N1 N2, fd3_spacing DX, fd3_cn_cutoff R, fd3_order P. On return i
 // points at the last value used minus one (the settings loop adds 2).
 void PairTurboMACE::parse_fourier_d3(int narg, char **arg, int &i)
 {
@@ -318,7 +318,7 @@ void PairTurboMACE::compute_fourier_d3(int /*eflag*/, int /*vflag*/)
 }
 
 // A re-issued pair_style keeps the pair_coeff but loads a model whose element order may differ: the species of each
-// type follow its element (#553).
+// type follow its element.
 void PairTurboMACE::remap_species()
 {
   last_rows = -1;  // the new model has seen no graph
@@ -351,7 +351,7 @@ void PairTurboMACE::load_model()
   const int ngpu = device_kind == "cuda" || device_kind == "auto" ? api->cuda_devices() : 0;
   // Failures every rank reports alike end the run with error->all; error->one would abort the MPI job (fatal to a
   // library caller such as Python, and the other ranks would wait). A failure that may be rank-local (a device that
-  // is missing on one node, a file one rank cannot read) is agreed on first, so every rank reaches error->all (#553).
+  // is missing on one node, a file one rank cannot read) is agreed on first, so every rank reaches error->all.
   auto agree = [&](bool failed, const std::string &msg) {
     int bad = failed ? 1 : 0, any = 0;
     MPI_Allreduce(&bad, &any, 1, MPI_INT, MPI_MAX, world);
@@ -360,9 +360,8 @@ void PairTurboMACE::load_model()
                                                            "another rank"));
   };
   agree(device_kind == "cuda" && ngpu == 0, "pair_style turbomace: no CUDA device (device cuda)");
-  // Metal: fp32 (Apple GPUs have no float64). Several ranks exchange the layer features through host memory
-  // (#513). They share the one GPU of a Mac, so one rank is fastest, but several Metal ranks still beat several CPU
-  // ranks (M1 Max, MACE-MP-0 medium, 1728 Cu atoms, ms/step on 2 and 4 ranks: Metal 65 and 154, the CPU 261 and 297),
+  // Metal: fp32 (Apple GPUs have no float64). Several ranks exchange the layer features through host memory.
+  // They share the one GPU of a Mac, so one rank is fastest, but several Metal ranks still beat several CPU ranks,
   // so auto takes Metal on any number of ranks in fp32. Every rank must choose alike: auto uses Metal only when every
   // rank sees a Metal device.
   int nmetal = ngpu == 0 && (device_kind == "metal" || device_kind == "auto") ? api->metal_devices() : 0;
@@ -409,14 +408,14 @@ void PairTurboMACE::load_model()
                "total charge and spin, fix them at export (turbomace-export --total-charge Q --total-spin S, or "
                "turbomace.embedding.fix_features)", model_path);
   long_range = info.long_range != 0;
-  les = info.les != 0;  // a MACELES model (#544): long_range too (set_polar's box every step)
+  les = info.les != 0;  // a MACELES model: long_range too (set_polar's box every step)
   if (les && kokkos_variant)
     error->all(FLERR, "pair_style turbomace/kk does not run MACELES (latent Ewald) models; use pair_style turbomace");
   if (long_range && kokkos_variant)
     error->all(FLERR, "pair_style turbomace/kk does not run polar (long-range electrostatic) models; use "
                       "pair_style turbomace");
   if (les && (charge_given || field_given))
-    error->all(FLERR, "pair_style turbomace: {} is a MACELES model, which takes no charge, spin or efield (#544)",
+    error->all(FLERR, "pair_style turbomace: {} is a MACELES model, which takes no charge, spin or efield",
                model_path);
   field_model = info.field_model != 0;
   if (field_model && kokkos_variant)
@@ -426,13 +425,13 @@ void PairTurboMACE::load_model()
                       "{} is not one (fix a joint embedding's charge and spin at export: turbomace-export "
                       "--total-charge Q --total-spin S)",
                model_path);
-  // A field acts on every atom a rank sees, ghost images included: it runs on one rank, the ghosts folded (#554)
+  // A field acts on every atom a rank sees, ghost images included: it runs on one rank, the ghosts folded
   if (long_range && comm->nprocs > 1 && (efield[0] != 0.0 || efield[1] != 0.0 || efield[2] != 0.0))
     error->all(FLERR, "pair_style turbomace: a polar model with an efield runs on one MPI rank ({} ranks here)",
                comm->nprocs);
-  // The CPU and Metal engines run a polar or MACELES model on one rank with the ghosts folded onto their owners (#554),
+  // The CPU and Metal engines run a polar or MACELES model on one rank with the ghosts folded onto their owners,
   // and on several in a fully periodic box with each rank's owned atoms in the long-range sums, summed over the ranks
-  // (#641, as CUDA's #429); open and slab boxes and a field stay on one rank (the checks above and in init_style)
+  // (as CUDA's); open and slab boxes and a field stay on one rank (the checks above and in init_style)
   r_max = info.r_max;
   halo_cols = std::max<int64_t>(info.halo_width, 1);
   model_z.assign(info.atomic_numbers, info.atomic_numbers + info.n_elements);
@@ -471,7 +470,7 @@ void PairTurboMACE::coeff(int narg, char **arg)
   species_of_type.assign(n + 1, -1);
   int mapped = 0;
   for (int t = 1; t <= n; ++t) {
-    // NULL: pair_style hybrid gives this type to another style; it has no edges and no energy here (#553)
+    // NULL: pair_style hybrid gives this type to another style; it has no edges and no energy here
     if (std::strcmp(arg[1 + t], "NULL") == 0) continue;
     const int z = atomic_number(arg[1 + t]);
     if (z < 0) error->all(FLERR, "pair_coeff: unknown element {}", arg[1 + t]);
@@ -499,7 +498,7 @@ void PairTurboMACE::init_style()
   // the halo discovery's forward communication: two doubles per atom (owner rank, owner row)
   comm_forward = 2;
   comm_reverse = 0;
-  // compute turbomace/timing (#669): timed while one is defined, looked up at every run (computes are initialised
+  // compute turbomace/timing: timed while one is defined, looked up at every run (computes are initialised
   // after the pair style, and an uncompute between runs turns the timers off again)
   timing.on = false;
   for (const Compute *c : modify->get_compute_list())
@@ -541,7 +540,7 @@ double PairTurboMACE::init_one(int, int)
 
 void PairTurboMACE::compute(int eflag, int vflag)
 {
-  const bool timed = timing.on;  // compute turbomace/timing (#669)
+  const bool timed = timing.on;  // compute turbomace/timing
   if (timed) timing.t0 = Timing::clk::now();
   ev_init(eflag, vflag);
   const int nlocal = atom->nlocal, nghost = atom->nghost;
@@ -554,7 +553,7 @@ void PairTurboMACE::compute(int eflag, int vflag)
     for (int k = 0; k < 3; ++k) pos[size_t(3 * i + k)] = x[i][k];
   // the graph changes only when LAMMPS rebuilds its lists (or the atom count changes): the skin pairs stay
   // in the graph (zero beyond the cutoff), so positions alone change between rebuilds. The types may change
-  // without one (fix sgcmc sets them and forward-communicates them from post_force, #553): they are compared on
+  // without one (fix sgcmc sets them and forward-communicates them from post_force): they are compared on
   // every call, and a change refreshes the species and the version but not the halo. NULL types (pair_style
   // hybrid) have no edges; they take species 0 and are left out of the energies.
   const bool rebuild = neighbor->ago == 0 || N != last_rows;
@@ -592,9 +591,9 @@ void PairTurboMACE::compute(int eflag, int vflag)
   node_e.resize(size_t(std::max(nlocal, 1)));
   frc.resize(size_t(N) * 3);
   char err[1024] = {0};
-  if (long_range) {  // a polar model (#429): this step's box, the charge and spin; the long-range sums over the ranks
+  if (long_range) {  // a polar model: this step's box, the charge and spin; the long-range sums over the ranks
     // A box open in some direction (open and slab boxes): the real-space and slab-corrected sums need every atom
-    // on the rank, so one rank (#554). The ghosts of a slab are images across its periodic directions.
+    // on the rank, so one rank. The ghosts of a slab are images across its periodic directions.
     const bool periodic3 = domain->xperiodic && domain->yperiodic && domain->zperiodic;
     if (!periodic3 && comm->nprocs > 1)
       error->all(FLERR, "pair_style turbomace: {} models in a box that is not periodic in all three directions "
@@ -608,14 +607,14 @@ void PairTurboMACE::compute(int eflag, int vflag)
                        err, sizeof(err)) != 0)
       error->all(FLERR, "pair_style turbomace: {}", err);
   }
-  if (field_model && api->set_field(state, efield, err, sizeof(err)) != 0)  // a MACEField model's field (#545)
+  if (field_model && api->set_field(state, efield, err, sizeof(err)) != 0)  // a MACEField model's field
     error->all(FLERR, "pair_style turbomace: {}", err);
   double vir[9] = {0};
   if (vflag_atom) avir.resize(size_t(N) * 6);
   tm_halo_spec halo{int64_t(peer_rank.size()), peer_rank.data(), send_off.data(), send_rows.data(),
                     recv_off.data(), recv_rows.data()};
   // A rank with no edges (no owned atoms, or only ghosts) has empty vectors, whose data() may be null: the engine
-  // reads a null edge list as "not given", so hand it a valid pointer (#553)
+  // reads a null edge list as "not given", so hand it a valid pointer
   static const int32_t none_edge = 0;
   const int32_t *snd = sender.empty() ? &none_edge : sender.data(), *rcv = receiver.empty() ? &none_edge : receiver.data();
   const int rc = api->compute(state, gpu_aware ? TM_DEVICE_EXCHANGE : 0, nlocal, nghost, int64_t(sender.size()), pos.data(), species.data(),
@@ -633,7 +632,7 @@ void PairTurboMACE::compute(int eflag, int vflag)
   if (eflag_atom)
     for (int i = 0; i < nlocal; ++i)
       if (species_of_type[type[i]] >= 0) eatom[i] += node_e[size_t(i)];
-  if (vflag_atom)  // each edge's half at its sender and its receiver, ghosts too: newton pair sums them back (#429)
+  if (vflag_atom)  // each edge's half at its sender and its receiver, ghosts too: newton pair sums them back
     for (int64_t i = 0; i < N; ++i)
       for (int k = 0; k < 6; ++k) vatom[i][k] -= avir[size_t(6 * i + k)];
   if (vflag_global) {  // this rank's edges (LAMMPS sums the ranks): W = -dE/dstrain, xx yy zz xy xz yz
@@ -778,7 +777,7 @@ void PairTurboMACE::exchange(int reverse, int64_t w, int elem_size, const void *
 }
 
 // A polar model's long-range partial sums (structure factors, Fukui totals and their gradients), summed in place
-// over all ranks (#429). The engine passes host memory, or device memory when the exchange is GPU-aware.
+// over all ranks. The engine passes host memory, or device memory when the exchange is GPU-aware.
 void PairTurboMACE::allreduce(double *buf, int64_t n)
 {
   MPI_Allreduce(MPI_IN_PLACE, buf, int(n), MPI_DOUBLE, MPI_SUM, world);

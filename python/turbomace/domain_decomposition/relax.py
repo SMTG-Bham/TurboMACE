@@ -1,4 +1,4 @@
-"""Relaxation of one structure over the ranks of a ``torch.distributed`` job (#44).
+"""Relaxation of one structure over the ranks of a ``torch.distributed`` job.
 
 ``Relaxation(model, domains="auto").run(structure)`` lands here. Every rank holds its domain's atoms
 (:mod:`turbomace.domain_decomposition`). As in the single-GPU path, the optimiser's rows are the atoms' positions
@@ -193,7 +193,7 @@ class _DomainRelaxRun:
                 vol = out["volume"]
                 w = out["dE_dstrain"][0]  # dE/dstrain over all ranks
                 stress = out["stress"]
-                if self.linear:  # UnitCell, StrainCell (#430): the filter's own batched algebra, one system
+                if self.linear:  # UnitCell, StrainCell: the filter's own batched algebra, one system
                     cell_now = torch.as_tensor(self.dom.grid.cell, dtype=self.f64, device=self.dev)
                     system = torch.zeros(len(self.at), dtype=torch.int64, device=self.dev)
                     cell_f, f_atoms, _ = self.cellf.gradients(self.x_cell[None], self.cf, cell_now[None], forces,

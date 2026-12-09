@@ -1,4 +1,4 @@
-"""MACEField models (#545, part B) against mace-field's own calculator: energy, forces, stress, polarisation, Born
+"""MACEField models (part B) against mace-field's own calculator: energy, forces, stress, polarisation, Born
 effective charges and susceptibility of the example checkpoints that mace-field's tutorial repository ships
 (BaTiO3 and SiO2), at zero and at a general field.
 
@@ -141,7 +141,7 @@ def test_ase_calculator(case):
 
 @needs_oracle
 def test_unsupported_devices_and_models_are_refused(case):
-    """The field blocks have CPU, CUDA and Metal kernels only (#641): a HIP MACEField model fails when it is loaded (a
+    """The field blocks have CPU, CUDA and Metal kernels only: a HIP MACEField model fails when it is loaded (a
     build without HIP fails earlier, for that reason)."""
     from turbomace import load
 
@@ -161,7 +161,7 @@ def _metal(case):
 @needs_oracle
 @pytest.mark.metal
 def test_metal_engine(case):
-    """The Metal engine (#641; float32, the field blocks' dot_uvu / scale_uvu on the host in float64) against the
+    """The Metal engine (float32, the field blocks' dot_uvu / scale_uvu on the host in float64) against the
     float64 oracle, to the gates of the float32 CPU engine (test_fp32_engine): energy and forces at zero and at a
     field, the polarisation from the field input's gradient, and no dipole from a call without a backward pass."""
     tm, ref, at = _metal(case), case["ref"], case["at"]
@@ -216,7 +216,7 @@ def test_metal_batch_changed_fields_and_atom_virials(case):
 
 def _check_mps_tensors(tm, a, want, scale):
     """compute_torch on resident mps tensors (the engine's device-array path): the per-atom virials (formed on the
-    host and written to the device buffer, #641) in the caller's atom order, and the dipole, on mps in float32 like
+    host and written to the device buffer) in the caller's atom order, and the dipole, on mps in float32 like
     the other outputs, equal the CPU engine's to float32 rounding."""
     import torch
 
@@ -258,8 +258,8 @@ def test_metal_response(case):
 
 @needs_oracle
 def test_md_and_relaxation_read_the_field(case):
-    """MD and relaxation on the CPU engine pass ``atoms.info["external_field"]`` to a MACEField model (#641: the
-    drivers passed it no system inputs, and a run raised): the first MD energy is the energy at that field, not at
+    """MD and relaxation on the CPU engine pass ``atoms.info["external_field"]`` to a MACEField model (the
+    drivers must pass it as a system input): the first MD energy is the energy at that field, not at
     zero field, and a relaxation ends below it."""
     from turbomace.md import MD, NVE
     from turbomace.relax import NoCell, Relaxation
@@ -276,7 +276,7 @@ def test_md_and_relaxation_read_the_field(case):
 @pytest.mark.metal
 @pytest.mark.parametrize("state", ["cpu", "mps"])
 def test_metal_md_and_relaxation_read_the_field(case, monkeypatch, state):
-    """MD and relaxation pass ``atoms.info["external_field"]`` to a MACEField model (#641; they passed no system
+    """MD and relaxation pass ``atoms.info["external_field"]`` to a MACEField model (they passed no system
     inputs to it before, and raised): the first MD energy is the energy at the field, and the host and GPU-resident
     Metal states (TM_METAL_STATE) follow the CPU engine's run."""
     import torch
@@ -353,8 +353,8 @@ def test_fp32_engine(case):
 @pytest.mark.parametrize("ranks", [1, 2])
 @pytest.mark.parametrize("field", [(0.0, 0.0, 0.0), FIELD], ids=["nofield", "field"])
 def test_lammps_cpu_matches_turbomace(case, tmp_path, field, ranks):
-    """pair_style turbomace on the CPU engine with the ``efield`` keyword (V/Angstrom, shared with the polar models,
-    #554): total and per-atom energies, forces and pressure of a MACEField model equal ``compute`` on the structure as
+    """pair_style turbomace on the CPU engine with the ``efield`` keyword (V/Angstrom, shared with the polar models):
+    total and per-atom energies, forces and pressure of a MACEField model equal ``compute`` on the structure as
     LAMMPS reads it, on one and two ranks (the model is node-local: the ordinary halo, the field at the ghosts)."""
     from support.lammps_helpers import reference_device
 
@@ -367,7 +367,7 @@ def test_lammps_cpu_matches_turbomace(case, tmp_path, field, ranks):
 @pytest.mark.parametrize("ranks", [1, 2, 4])
 @pytest.mark.parametrize("field", [(0.0, 0.0, 0.0), FIELD], ids=["nofield", "field"])
 def test_lammps_metal_matches_turbomace(case, tmp_path, field, ranks):
-    """pair_style turbomace on the Metal engine (#641; fp32) with the ``efield`` keyword: energies, forces and pressure
+    """pair_style turbomace on the Metal engine (fp32) with the ``efield`` keyword: energies, forces and pressure
     equal ``compute`` on Metal to the fp32 bounds of the other Metal LAMMPS tests (lammps_helpers.check_single_point),
     on one rank (the ghosts folded onto their owners) and on two and four (the halo exchange; the field blocks run on
     the host engine on the owned rows)."""
@@ -394,7 +394,7 @@ def test_lammps_metal_halo_variants(case, tmp_path, monkeypatch, path):
 @pytest.mark.metal
 def test_lammps_metal_md_on_two_ranks(case, tmp_path):
     """100 NVE steps at a field with neighbour-list rebuilds and atoms migrating between the subdomains, device metal
-    on two ranks against one (#641): the runs differ only by float32 rounding (the bound of
+    on two ranks against one: the runs differ only by float32 rounding (the bound of
     tests/interfaces/test_lammps_metal.py's two-rank MD, 2e-5 eV/atom)."""
     from ase.data import atomic_numbers
     from ase.io import write
@@ -528,7 +528,7 @@ run 0
     assert rc != 0 and "unknown head" in out, out[-2000:]
 
 
-# ---------------------------------------------------------------------------------------------------- CUDA (#641)
+# ---------------------------------------------------------------------------------------------------- CUDA
 def _cuda(case, precision="fp64", **kw):
     from support.devices import cuda_available
 
@@ -543,7 +543,7 @@ def _cuda(case, precision="fp64", **kw):
 @pytest.mark.cuda
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_cuda_against_mace_field(case, precision):
-    """The CUDA engine (#641) against mace-field's calculator at zero and at a general field: energy, forces, stress
+    """The CUDA engine against mace-field's calculator at zero and at a general field: energy, forces, stress
     and the polarisation ``-dE/dE / V`` from the backward pass; an energy-only call has no dipole."""
     from ase.stress import full_3x3_to_voigt_6_stress
 
@@ -648,7 +648,7 @@ np.save({out!r}, np.array(out))
 @needs_oracle
 @pytest.mark.cuda
 def test_cuda_graph_replay_reads_the_current_field(case, tmp_path):
-    """CUDA-graph replay (#641): the field is staged before the pipeline, so a replayed graph at a new field gives that
+    """CUDA-graph replay: the field is staged before the pipeline, so a replayed graph at a new field gives that
     field's results (the field response changes only the field). The same call sequence with ``TM_GRAPH=1`` (graphs
     captured, checked in the debug log), ``TM_GRAPH=0`` and on the CPU engine gives the same numbers."""
     from ase.io import write

@@ -1,4 +1,4 @@
-"""Ring-polymer state of a path-integral run (#58).
+"""Ring-polymer state of a path-integral run.
 
 All walkers of a run share the bead count ``P``. Positions ``q`` and momenta ``p`` are ``[P, A, 3]`` float64 on the
 model's device, bead-major, where ``A`` counts the atoms of all walkers concatenated (walkers may differ in size;

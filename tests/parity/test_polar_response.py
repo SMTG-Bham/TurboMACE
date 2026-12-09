@@ -1,4 +1,4 @@
-"""Field response of polar models (#545, part A): Born effective charges and polarisability by central finite
+"""Field response of polar models (part A): Born effective charges and polarisability by central finite
 differences in the external field, against mace-torch's autograd through ``external_field`` (double backward of the
 forces for the BECs, the derivative of the dipole readout for the polarisability, as mace-torch's own
 ``get_polarizability``), the acoustic sum rule, the ASE calculator properties and the IR intensities of a vibration

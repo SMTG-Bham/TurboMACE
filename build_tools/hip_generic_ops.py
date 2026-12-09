@@ -92,7 +92,7 @@ def _conv(source: str) -> str:
     kernels = source[:_index(source, "// sender pass of the backward: dE/dH (gather over edges grouped by sender).")]
     kernels = _replace(kernels, _span(kernels, "// Fused conv sender pass", "// ---------------------------------------------------------------- convolution"), "")
     # (the halo overlap's sender ids serve only the NVRTC receiver pass)
-    kernels = _replace(kernels, _span(kernels, "// TM_HALO_OVERLAP (#120): sender ids", "// Sender pass from the per-edge"), "")
+    kernels = _replace(kernels, _span(kernels, "// TM_HALO_OVERLAP: sender ids", "// Sender pass from the per-edge"), "")
     kernels = _replace(kernels, _span(kernels, "// Sender pass from the per-edge", "__device__ __forceinline__ void conv_stage_T("), "")
     kernels = kernels[kernels.index('#include "cuda_engine_impl.cuh"'):]
     fields = _span(source, "struct CConv : COp {", "  explicit CConv(")
@@ -116,8 +116,8 @@ def _conv(source: str) -> str:
     forward = _remove_scope(forward, "    if (kf) {")
     backward = _function(source, "  void backward(")
     # (the reverse exchange of dE/dH stays with the engine: hx_done is never set)
-    backward = _replace(backward, "    const bool hx = E.hx_now;  // TM_HALO_OVERLAP: this op may return the ghost rows' dE/dH itself (#120)\n"
-                        "    E.hx_now = false;\n", "    E.hx_now = false;  // (TM_HALO_OVERLAP, #120)\n")
+    backward = _replace(backward, "    const bool hx = E.hx_now;  // TM_HALO_OVERLAP: this op may return the ghost rows' dE/dH itself\n"
+                        "    E.hx_now = false;\n", "    E.hx_now = false;  // (TM_HALO_OVERLAP)\n")
     recv = _span(backward, "    const int Jp = J >= 8", "#undef TM_RECV") + "#undef TM_RECV\n"
     sender = _span(backward, "        k_conv_bwd_send_blk<<<", "    }\n  }")
     backward = backward[:_index(backward, "    const bool fz = fused_ok(E, Hv);")] + """    const HIn hi = h_in(E);
@@ -143,7 +143,7 @@ def _conv(source: str) -> str:
 // The generic kernels locate splines directly. These planner hooks reserve no
 // location cache, which is consumed only by runtime-specialised CUDA kernels.
 bool conv_loc_env() { return false; }
-// TM_ATT_ALIAS (#498) shares an Att conv's dE/dR with R where the NVRTC receiver pass overwrites R in place; the
+// TM_ATT_ALIAS shares an Att conv's dE/dR with R where the NVRTC receiver pass overwrites R in place; the
 // generic receiver pass never does, so no conv input is aliased.
 int conv_alias_input(CudaEngineImpl&, const COp&) { return -1; }
 int64_t conv_loc_bytes(const CudaEngineImpl&, int64_t) { return 0; }

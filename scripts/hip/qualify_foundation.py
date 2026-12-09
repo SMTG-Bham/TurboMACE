@@ -65,7 +65,7 @@ def preflight(device):
         raise ValueError("qualification requires device hip or hip:<index>")
     from turbomace._hip_backend import load_backend
 
-    hip = load_backend()  # share ROCm PyTorch's runtime before the native device query (#457)
+    hip = load_backend()  # share ROCm PyTorch's runtime before the native device query
     index = int(match[1] or 0)
     if index >= hip.device_count():
         raise RuntimeError(f"AMD GPU {index} is unavailable; run inside a GPU allocation")

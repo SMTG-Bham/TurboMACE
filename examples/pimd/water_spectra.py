@@ -1,4 +1,4 @@
-"""TRPMD against classical power spectra of liquid water: the quantum red shift of the O-H stretch (#141).
+"""TRPMD against classical power spectra of liquid water: the quantum red shift of the O-H stretch.
 
 The velocity autocorrelation of the H centroids gives the power spectrum (``turbomace.pimd.spectrum``); TRPMD at
 P = 32 and classical MD (one bead) run on the same equilibrated box. Rossi, Liu, Paesani, Bowman and Ceriotti

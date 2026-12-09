@@ -27,12 +27,12 @@ class BatchedEvaluator:
         self.model, self.r_list, self.stats = model, r_list, stats
         self.fixed_cell = fixed_cell
         # the cell cannot change while a graph lives, so the dispersion may read it from a host copy taken once per
-        # graph (#479); a fixed-cell relaxation sets it without fixed_cell, which also selects build_graph's caching
+        # graph; a fixed-cell relaxation sets it without fixed_cell, which also selects build_graph's caching
         self.host_fixed_cell = fixed_cell
-        self.nl_ws = {}  # receives the search's bin table at each rebuild (build_graph, #118 round 2)
+        self.nl_ws = {}  # receives the search's bin table at each rebuild (build_graph round 2)
         self.charges = _dispersion_charges(model, structures)
         self.polar = _polar_inputs(model, structures)  # charge, spin and field of polar models
-        # joint-embedding features (charge, spin) of every structure, read as compute() reads them (#355)
+        # joint-embedding features (charge, spin) of every structure, read as compute() reads them
         self.features = driver_features(model, structures)
 
     def model_inputs(self, batch, cell):
@@ -51,7 +51,7 @@ class BatchedEvaluator:
     def host_geometry(self, batch, cell, graph):
         """Host copies of the periodic flags and, with a fixed cell, of the cells, read by the dispersion correction
         on the host. They are copied once per graph, at the evaluation after its rebuild (which synchronises anyway),
-        instead of from the device at every call (#479). The flags of a batch never change; nor does a fixed cell
+        instead of from the device at every call. The flags of a batch never change; nor does a fixed cell
         between rebuilds (the list's shifts and skin bound rely on that too). Batches that change their systems
         (relaxation compaction, MD requeues) start from a new graph."""
         host = graph.get("host_geometry")
@@ -102,12 +102,12 @@ class BatchedEvaluator:
                 *edges,
                 len(batch.counts),
                 graph["version"],
-                forces=forces,  # False: energy only (MonteCarloBarostat trials, #117)
+                forces=forces,  # False: energy only (MonteCarloBarostat trials)
                 virial=virial,
                 **kw,
             )
         except RuntimeError as exc:
-            if rebuilt and _is_oom(exc):  # the caller backs off as before; later rebuilds release first (#499)
+            if rebuilt and _is_oom(exc):  # the caller backs off as before; later rebuilds release first
                 note_rebuild_oom(tm, batch.n_atoms)
             raise
 

@@ -1,4 +1,4 @@
-"""Harmonic detailed balance for two-site isotope-exchange proposals (#528)."""
+"""Harmonic detailed balance for two-site isotope-exchange proposals."""
 
 from types import SimpleNamespace
 

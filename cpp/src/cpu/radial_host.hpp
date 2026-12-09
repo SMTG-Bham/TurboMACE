@@ -45,8 +45,8 @@ struct Group {
 enum Basis { BASIS_BESSEL = 0, BASIS_GAUSSIAN = 1, BASIS_CHEBYSHEV = 2 };
 enum Transform { TRANSFORM_NONE = 0, TRANSFORM_AGNESI = 1, TRANSFORM_SOFT = 2 };
 
-// The packed-weight kernel of the linear layers (linear_kernel.hpp, #302) for the last layer of the blocked exact
-// MLP (#296). radial.cpp, a CPU engine source, registers it when the module is loaded; builds without that source
+// The packed-weight kernel of the linear layers (linear_kernel.hpp) for the last layer of the blocked exact
+// MLP. radial.cpp, a CPU engine source, registers it when the module is loaded; builds without that source
 // (the HIP host, the native test harnesses) leave it empty and the layer runs through blas::gemm.
 typedef std::vector<real, AlignedAlloc<real>> RexPacked;
 struct RexKernel {
@@ -55,7 +55,7 @@ struct RexKernel {
   void (*gemm)(const real* P, int64_t K, const real* X, int64_t ldx, int64_t m, int64_t n, real* C,
                int64_t ldc) = nullptr;
   bool dflt = false;  // on by default in this ISA build (TM_REX_KERNEL=0 / 1 forces)
-  // A layer's bias, LayerNorm and activation for n rows with the activation through act_eval (#304), for the hidden
+  // A layer's bias, LayerNorm and activation for n rows with the activation through act_eval, for the hidden
   // layers of the blocked path (RadialOp::rex_layer_v). Registered by radial.cpp too, so that the GPU hosts, which
   // compile this header but never run the op's forward, see the same inline functions as the CPU sources.
   void (*act_layer)(const Layer& L, int64_t n, real* zv, int64_t ldv, real* zd, int64_t ldd) = nullptr;
@@ -87,8 +87,7 @@ struct RadialOp : Op, RadialFn {
   // trained radial MLPs are far rougher at short range than near r_max).
   static constexpr int kSeg = 32;
   // the CPU exact MLP's cost in the fallback notice, text only (CUDA replaces this part of the message with its own,
-  // found by this text up to the next ')', so it holds none). Measured on main 30d33575: 1.83-2.27x the spline path at
-  // 320-10985 atoms, fp32 and fp64, 1 and 16 threads, one Ice Lake socket (icelake-cpu-controlled-2026-11-15)
+  // found by this text up to the next ')', so it holds none)
   static constexpr const char* kExactCostCpu = "about 1.8-2.3x on MACE-OMAT-0 medium on the CPU";
   bool use_spline = false;
   int64_t n_int = 0;                 // total intervals per table
@@ -100,15 +99,15 @@ struct RadialOp : Op, RadialFn {
   // in the double host copy before converting them on upload.
   // Non-initialising resize: the table build's parallel fill tasks write (and first-touch) every entry, instead of
   // one thread zeroing up to 1.8 GB first (TM_TABLE_PAR=0 zeroes, A/B). AlignedAlloc (turbomace/aligned_alloc.hpp):
-  // 64-byte aligned memory (#297); TM_ALIGN=0: plain.
+  // 64-byte aligned memory; TM_ALIGN=0: plain.
   std::vector<real, AlignedAlloc<real, true>> table;  // [n_tables][n_int][4][n_out]
-  // Packed fp64 CPU table (#294, TM_SPLINE_PACK=0: the double table above, as main). The rows of `table` are
+  // Packed fp64 CPU table (TM_SPLINE_PACK=0: the double table above, as main). The rows of `table` are
   // [A, B, C, D] in the interval's own variable t = (r - r_i) / h, so B, C and D already carry the factors h, h^2
   // and h^3. The fp64 CPU engine (prepare() only; the GPU backends call prepare_tables and keep `table`) builds
   // its rows with C and D rounded to float (prepare_tables' hi_float: the grid search and the stored-table error
   // both measure that rounding) and stores each row in `packed` as [double A][double B][float C][float D] (24 bytes
   // per column instead of 32). The per-pair build writes the packed rows during its fill and never holds `table`
-  // (#505; a rebuild for a larger element set copies the packed rows it keeps); TM_TABLE_PACK_FILL=0 fills `table`
+  // (a rebuild for a larger element set copies the packed rows it keeps); TM_TABLE_PACK_FILL=0 fills `table`
   // first and packs it after, as before. Packing is lossless (unpack_table gives the same `table` back), so the
   // values, and every result, are the same either way. B stays double: its float rounding is a relative 6e-8 of dR/dr
   // at every knot, which used up most of the default spline_tol (MACE-OMAT-0 medium: 1.04e-7 > 1e-7); C and D are
@@ -143,8 +142,8 @@ struct RadialOp : Op, RadialFn {
     std::decay_t<decltype(packed)>().swap(packed);
     packed_stride = packed_rows = 0;
   }
-  // The packed copy of a filled `table` (TM_TABLE_PACK_FILL=0, and the transformed-distance table of #491). By
-  // default the per-pair build writes the packed rows during its fill and never holds the double table (#505).
+  // The packed copy of a filled `table` (TM_TABLE_PACK_FILL=0, and the transformed-distance table). By
+  // default the per-pair build writes the packed rows during its fill and never holds the double table.
   void build_packed() {
     drop_packed();
     if (!use_spline || table.empty() || n_out <= 0) return;
@@ -170,7 +169,7 @@ struct RadialOp : Op, RadialFn {
       unpack_row(packed.data() + size_t(q) * size_t(packed_stride), n_out, table.data() + size_t(q) * 4 * size_t(n_out));
     drop_packed();
   }
-  // TM_TABLE_PACK_FILL=0 (A/B, #505): the fp64 CPU build fills the double table, then packs it (both are held for a
+  // TM_TABLE_PACK_FILL=0 (A/B): the fp64 CPU build fills the double table, then packs it (both are held for a
   // moment) and unpacks it again before a rebuild for a larger element set, as before. Read at every table build.
   static bool pack_fill_enabled() { return env_on("TM_TABLE_PACK_FILL"); }
   std::vector<int32_t> pair_table;   // [n_el*n_el] -> table id (or -1)
@@ -194,12 +193,12 @@ struct RadialOp : Op, RadialFn {
     int32_t start, n;
   };
   std::vector<PairSeg> pseg_rec;  // [n_el * n_el][nsp]
-  // One table in the transformed distance (#491; CPU only). With apply_cutoff=False and no element-pair inputs,
+  // One table in the transformed distance (CPU only). With apply_cutoff=False and no element-pair inputs,
   // R_st(r) = G(x_st(r)) cut(r): the MLP and its post-function G are the same for every pair, which enters only
   // through the distance transform x_st. So one table of G over the x range of the present pairs serves every pair,
   // and eval forms R = G cut and dR/dr = G' x' cut + G cut' per edge. It is 20-35x smaller than the per-pair tables
   // but up to 20% slower per call (the transform per edge and consumer, worst for the one-column density sums, and no
-  // in-place rows for the conv; jobs 62789346, 62798888), so by default it replaces only the exact-MLP fallback of
+  // in-place rows for the conv), so by default it replaces only the exact-MLP fallback of
   // per-pair tables over the memory budget. Layout: the per-pair fields with
   // one table (per_pair, table 0) in u = x - xt0, segments of pseg_len. The GPU backends keep the per-pair tables.
   bool xtab = false;
@@ -215,7 +214,7 @@ struct RadialOp : Op, RadialFn {
   bool xtable_eligible() const {
     return !pair_dependent && transform != TRANSFORM_NONE && !apply_cutoff && !groups.empty();
   }
-  // What the last per-pair table build left behind (CPU, #295): one entry per table with its grid, errors, column
+  // What the last per-pair table build left behind (CPU): one entry per table with its grid, errors, column
   // maxima and rows. A later build for a larger element set reuses the entries of the pairs it already has when
   // every input of their grids is unchanged (the stored column scale, tolerance, rmin, precision), so only the new
   // pairs are searched and filled; the old rows are copied to their place in the new layout (TM_TABLE_INCR=0: always
@@ -490,7 +489,7 @@ struct RadialOp : Op, RadialFn {
     }
   }
 
-  // ------------------------------------------------------------ batched exact (#23 follow-up)
+  // ------------------------------------------------------------ batched exact
   // The radial MLP of exact() for n distances at once, in forward mode in r: a [2n, w] activation per layer
   // (values in rows [0, n), d/dr in rows [n, 2n); only the values when dout is null), so one GEMM per layer carries
   // both, and the last layer's GEMM writes straight into out/dout. Species of row i: sp[i * sst], tp[i * sst]
@@ -662,16 +661,16 @@ struct RadialOp : Op, RadialFn {
 
   // ------------------------------------------------------------ spline tables
   void prepare(Engine& eng, const Graph&) override {
-    // fp64: the packed table (#294); fp32 stores float coefficients and reads `table` as before
+    // fp64: the packed table; fp32 stores float coefficients and reads `table` as before
     const bool pack = std::is_same_v<real, double> && spline_pack_enabled();
-    // the per-pair build writes the packed rows itself and reuses packed rows of an earlier build (#505); else
+    // the per-pair build writes the packed rows itself and reuses packed rows of an earlier build; else
     // (TM_TABLE_PACK_FILL=0, TM_SPLINE_PACK=0) a rebuild reuses the rows of the double table
     const bool pack_rows = pack && pack_fill_enabled();
     if (!pack_rows) unpack_table();
     pack_notice.clear();
     xtab = false;
     xtab_notice.clear();
-    // one table in the transformed distance where it serves every pair (#491): forced by TM_XTABLE=1, else in place
+    // one table in the transformed distance where it serves every pair: forced by TM_XTABLE=1, else in place
     // of the exact MLP when the per-pair tables exceed the memory budget
     const int xmode = eng.opt.spline && xtable_eligible() ? xtable_mode() : 0;
     const bool forced = xmode == 1 && prepare_xtable(eng.n_elements, eng.opt, eng.present, eng.last_spline_error,
@@ -685,8 +684,8 @@ struct RadialOp : Op, RadialFn {
                            pack)) {
           const size_t cut = over.find(": falling back");
           xtab_notice = over.substr(0, cut) +
-                        ": using one table in the transformed distance for every element pair instead (TM_XTABLE, "
-                        "#491), smaller and slower per call than the per-pair tables, faster than the exact MLP.";
+                        ": using one table in the transformed distance for every element pair instead (TM_XTABLE), "
+                        "smaller and slower per call than the per-pair tables, faster than the exact MLP.";
         } else {
           fallback_notice = over;
           use_spline = false;
@@ -718,12 +717,12 @@ struct RadialOp : Op, RadialFn {
     return env_on("TM_PAIR_GRID");
   }
 
-  // pack_rows (fp64 CPU with hi_float, #505): write the rows straight into `packed` during the fill (no double table)
+  // pack_rows (fp64 CPU with hi_float): write the rows straight into `packed` during the fill (no double table)
   void prepare_tables(int n_elements, const Options& opt, const std::vector<int32_t>& present,
                       double& last_err, bool store_float = std::is_same_v<real, float>,
                       bool pair_grid = false, bool incremental = false, bool hi_float = false,
                       bool pack_rows = false);
-  // The table of G in the transformed distance (#491, xtab). False, with nothing kept, when it does not apply (fewer
+  // The table of G in the transformed distance (xtab). False, with nothing kept, when it does not apply (fewer
   // than two distinct pair transforms), would exceed the memory budget, has a segment capped at 4096 intervals, or its
   // check in r exceeds 1.5x the tolerance: the caller then keeps (or builds) the per-pair tables or the exact fallback.
   bool prepare_xtable(int n_elements, const Options& opt, const std::vector<int32_t>& present, double& last_err,
@@ -733,7 +732,7 @@ struct RadialOp : Op, RadialFn {
   void xg_rows(int64_t n, const double* xs, double* out, double* dout, RexBuf<double>& buf) const;
 
   // the row of table tab that holds r (r < cut_rmax), t = s - i in the interval's own variable (double), and 1 / h:
-  // the steps of spline_eval below, for the conv's edge-tiled forward kernel (#316; spline_eval keeps its own copy,
+  // the steps of spline_eval below, for the conv's edge-tiled forward kernel (spline_eval keeps its own copy,
   // so its code is the code of main)
   inline void spline_locate(int tab, double r, int64_t& row, double& ts, double& inv_h) const {
     int sgi;
@@ -770,7 +769,7 @@ struct RadialOp : Op, RadialFn {
     }
     spline_at(tab, r, col0, ncol, out, dout);
   }
-  // R and dR/dr of pair (s, t) at r from the table in the transformed distance (#491): G and dG/dx at x_st(r),
+  // R and dR/dr of pair (s, t) at r from the table in the transformed distance: G and dG/dx at x_st(r),
   // then R = G cut and dR/dr = G' x' cut + G cut'
   template <class O>
   __attribute__((noinline)) void xspline_eval(int s, int t, double r, int64_t col0, int64_t ncol, O* out,
@@ -828,7 +827,7 @@ struct RadialOp : Op, RadialFn {
     const O t = O(s - double(i));
     const O ih = O(inv_h);
     if constexpr (std::is_same_v<real, double>) {
-      if (packed_stride) {  // packed fp64 rows (#294): double A, B, float C, D (same values as the rounded table)
+      if (packed_stride) {  // packed fp64 rows: double A, B, float C, D (same values as the rounded table)
         const unsigned char* P = packed.data() + size_t(base + i) * size_t(packed_stride);
         const double* A = reinterpret_cast<const double*>(P) + col0;
         const double* B = A + n_out;
@@ -860,7 +859,7 @@ struct RadialOp : Op, RadialFn {
     }
     eval_exact(g, e, s, t, col0, ncol, out, dout);
   }
-  // the spline rows read in place by the conv's edge-tiled forward kernel (#316): the layouts spline_eval reads
+  // the spline rows read in place by the conv's edge-tiled forward kernel: the layouts spline_eval reads
   // (none for the transformed-distance table, whose rows hold G, not R: the conv then evaluates through eval)
   int spline_layout(int64_t* n) const override {
     if (!use_spline || xtab) return 0;
@@ -894,7 +893,7 @@ struct RadialOp : Op, RadialFn {
       if (dout) std::fill(dout, dout + ncol, double(0));
       return;
     }
-    if (rex_hrows == g.E && (rex_hd || !dout)) {  // the last layer per block of edges (#296)
+    if (rex_hrows == g.E && (rex_hd || !dout)) {  // the last layer per block of edges
       rex_eval_blocked(g, e, col0, ncol, out, dout);
       return;
     }
@@ -907,7 +906,7 @@ struct RadialOp : Op, RadialFn {
     if (dout) std::copy(d.begin() + col0, d.begin() + col0 + ncol, dout);
   }
 
-  // the exact weights materialised by forward() (Wm, dWm), read in place by the CPU conv (#291)
+  // the exact weights materialised by forward() (Wm, dWm), read in place by the CPU conv
   const real* materialised_rows(const Graph& g, int64_t& stride, const real** drows) const override {
     if (use_spline || rex_rows != g.E) return nullptr;
     stride = n_out;
@@ -919,11 +918,11 @@ struct RadialOp : Op, RadialFn {
   bool direction_symmetric() const override { return !pair_dependent; }
   double cutoff() const override { return cut_rmax; }
 
-  // ------------------------------------------------------------ materialised exact weights (#23 follow-up)
-  // Exact mode on the CPU before #296, now TM_REX_BLOCK=0: forward() evaluates the radial MLP of every edge with
+  // ------------------------------------------------------------ materialised exact weights
+  // TM_REX_BLOCK=0: forward() evaluates the radial MLP of every edge with
   // exact_rows (blocks of kRexRows edges per task, GEMMs per layer) into Wm/dWm [E, n_out], which eval() then copies.
   // Memory 2 E n_out values per radial op (OMAT-0 medium: 30 KB per edge fp64); above TM_REX_MB (default: a quarter
-  // of the physical memory) the blocked path below runs instead (before #296: the per-edge path). TM_REX=0: every
+  // of the physical memory) the blocked path below runs instead. TM_REX=0: every
   // consumer evaluates the whole MLP of one edge per call in float64 (conv forward, receiver and sender passes and
   // edge_sum: 4-6 times per edge and call), the reference.
   static constexpr int64_t kRexRows = 64;
@@ -957,7 +956,7 @@ struct RadialOp : Op, RadialFn {
     rex_hrows = -1;
   }
 
-  // ------------------------------------------------------------ blocked exact weights (#296)
+  // ------------------------------------------------------------ blocked exact weights
   // Exact mode on the CPU, the default: forward() runs the MLP up to the input of each group's last layer and keeps
   // that for every edge (rex_h: values and d/dr, [E, w] each; w = 64 on OMAT-0 medium, 2 KB per edge in fp64 for its
   // two groups against 30 KB of weights), in the 64-edge GEMM blocks of the materialised path. The last layer, which
@@ -970,7 +969,7 @@ struct RadialOp : Op, RadialFn {
   //   Rounding: the stored input is the materialised path's, GEMM call for GEMM call, when the activations are
   //   scalar (TM_ACT_SIMD=0); the last layer is one GEMM over the block's rows instead of two over a 64-edge block,
   //   so the weights are bit-identical to the materialised ones when the BLAS rounds a row independently of the
-  //   other rows of the call. By default the hidden activations run through act_eval (#304), a few ulp from the
+  //   other rows of the call. By default the hidden activations run through act_eval, a few ulp from the
   //   scalar ones.
   struct RexHidden {
     std::vector<real, AlignedAlloc<real, true>> x, dx;  // [E, w]: input of the last layer, and its d/dr
@@ -992,7 +991,7 @@ struct RadialOp : Op, RadialFn {
   // Edges per block of the last layer: its matrix product has at most TM_REX_ROWS rows, one per edge, or two where
   // d/dr is asked for (0: all of a node's edges in one block). Default 48 rows on the packed-weight kernel, which
   // sweeps the packed weights once per 48 rows with the rows' inputs in L1; 128 through the BLAS, whose calls each
-  // pack the weights again (16 edges per block were 5-20% slower per call than 64, job 61730771).
+  // pack the weights again (16 edges per block are slower than 64).
   static int64_t rex_rows_max(bool want_d) {
     static const int64_t n = [] {
       const long long x = env_int("TM_REX_ROWS", rex_kernel_on() ? 48 : 128);
@@ -1316,7 +1315,7 @@ struct RadialOp : Op, RadialFn {
     const bool need_d = eng.val(eng.r_id).needs_grad;
     if (rex_blocked()) return rex_forward_hidden(g, need_d);
     const int64_t bytes = (need_d ? 2 : 1) * E * n_out * int64_t(sizeof(real));
-    if (bytes > rex_budget()) {  // over TM_REX_MB: the blocked path (before #296: the per-edge one)
+    if (bytes > rex_budget()) {  // over TM_REX_MB: the blocked path
       rex_free_weights();
       return rex_forward_hidden(g, need_d);
     }

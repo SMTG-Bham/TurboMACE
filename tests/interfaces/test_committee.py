@@ -1,4 +1,4 @@
-"""A committee of models (#547): mean, per-member values and variance; one graph; MD logs and the threshold stop."""
+"""A committee of models: mean, per-member values and variance; one graph; MD logs and the threshold stop."""
 
 import numpy as np
 import pytest

@@ -1,4 +1,4 @@
-"""Centroid-virial pressure and stress estimators (#524).
+"""Centroid-virial pressure and stress estimators.
 
 The estimator: the volume derivative of the path-integral partition function (bead positions scaled with the cell)
 gives the primitive pressure tensor ``(1/V) [N P kB T delta - (2/P) S + (1/P) sum_s W_s]``, ``S`` the spring
@@ -170,8 +170,7 @@ def test_restarts_and_refusals(tmp_path):
 
 
 def test_checkpoints_written_before_the_new_fields_restart(tmp_path):
-    """A checkpoint whose configuration predates ``kinetic_cv_tensors``, fixed atoms and ``log_stress`` (#525, #527,
-    #524) reads them as off and restarts, continuing the uninterrupted run bit for bit."""
+    """A checkpoint whose configuration predates ``kinetic_cv_tensors``, fixed atoms and ``log_stress`` reads them as off and restarts, continuing the uninterrupted run bit for bit."""
     import json
 
     from turbomace.pimd.checkpoint import latest

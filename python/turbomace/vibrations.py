@@ -49,7 +49,7 @@ class VibrationResult:
         return self._require_data().get_energies_and_modes(all_atoms=all_atoms)[1].copy()
 
     def get_ir_intensities(self, becs, units="km/mol"):
-        """Infrared intensities of the modes from Born effective charges (#545).
+        """Infrared intensities of the modes from Born effective charges.
 
         ``becs`` is ``(N, 3, 3)`` with ``becs[i, a, b] = dF_{i,b}/dE_a`` (``compute(atoms, response=True)["becs"]``, or
         ``calc.get_property("becs")``), for all N atoms of the structure, at the equilibrium geometry. The intensity of
@@ -126,8 +126,8 @@ class Vibrations(_SimulationConfig):
         ``indices`` selects the same atom indices in each input; by default all
         atoms not fixed by constraints are active. FixAtoms removes atoms;
         FixCartesian, FixedPlane and FixedLine keep an atom's free directions
-        only: it is displaced along them and has one mode per free direction
-        (#431). Other constraints and overlap with fixed atoms are rejected.
+        only: it is displaced along them and has one mode per free direction.
+        Other constraints and overlap with fixed atoms are rejected.
         ``return_stats`` returns ``(results, stats)``.
         ``checkpoint_dir`` retains validated native force records for resume;
         changing the model, input or physical settings requires a new directory.

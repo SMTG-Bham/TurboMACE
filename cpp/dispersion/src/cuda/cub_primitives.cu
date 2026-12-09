@@ -2,7 +2,7 @@
 
 #include <cub/device/device_radix_sort.cuh>
 #include <cub/device/device_scan.cuh>
-#ifdef CUB_WRAPPED_NAMESPACE  // CMake wraps CUB in a private namespace (#483); `cub::` names that copy
+#ifdef CUB_WRAPPED_NAMESPACE  // CMake wraps CUB in a private namespace; `cub::` names that copy
 namespace cub = CUB_NS_QUALIFIER;
 #endif
 

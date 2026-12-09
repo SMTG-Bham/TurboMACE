@@ -1,4 +1,4 @@
-"""The Andersen thermostat and the Berendsen barostat of turbomace.md (#45).
+"""The Andersen thermostat and the Berendsen barostat of turbomace.md.
 
 Andersen: H. C. Andersen, J. Chem. Phys. 72, 2384 (1980). Checks: the collision probability per atom and step,
 the canonical kinetic-energy distribution (Gamma with dof/2 shape) with and without ``fix_com`` and with either

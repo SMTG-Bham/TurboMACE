@@ -1,4 +1,4 @@
-"""Fewer host syncs (#67): speculative chunks give the trajectories of single checked steps bit for bit.
+"""Fewer host syncs: speculative chunks give the trajectories of single checked steps bit for bit.
 
 ``TM_PIMD_SYNC`` (read at each ``pimd`` call) forces chunks on the CPU, where they are otherwise off; the CUDA twin
 (with CUDA-graph replay of the half steps) is in ``test_pimd_cuda.py``.
@@ -79,8 +79,8 @@ def test_sync_interval_must_be_positive(monkeypatch):
 
 
 def test_chunks_with_stress_fixed_atoms_and_pile_g(monkeypatch):
-    """Speculative chunks give the single-step run bit for bit with the centroid-virial stress (#524), fixed atoms
-    (#527) and PILE-G (#530), whose per-step work is on the device."""
+    """Speculative chunks give the single-step run bit for bit with the centroid-virial stress, fixed atoms
+    and PILE-G, whose per-step work is on the device."""
     from ase.constraints import FixAtoms
 
     from support.pimd_helpers import VolumeEinstein

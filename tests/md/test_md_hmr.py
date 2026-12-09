@@ -1,4 +1,4 @@
-"""Hydrogen mass repartitioning and bonds to hydrogen (#42): ``turbomace.md.repartition_masses`` and
+"""Hydrogen mass repartitioning and bonds to hydrogen: ``turbomace.md.repartition_masses`` and
 ``turbomace.constraints.hydrogen_bonds``.
 
 Checks: the X-H pairs of water, methane and a periodic cell (bonds across the boundary by minimum image); H2 and
@@ -126,7 +126,7 @@ def test_hydrogen_bonds_vectorised_pairing_and_ambiguous_hydrogens():
 
 
 def test_default_xh_lengths_and_overrides():
-    """#514: tabulated AMBER X-H lengths (C 1.090, N 1.010, O 0.960, S 1.336) for hydrogen_bonds(return_lengths=True);
+    """Tabulated AMBER X-H lengths (C 1.090, N 1.010, O 0.960, S 1.336) for hydrogen_bonds(return_lengths=True);
     the default call is unchanged; per-element overrides win; elements without a length raise or take the current one."""
     from turbomace.constraints import XH_LENGTHS, hydrogen_bond_lengths
 

@@ -1,4 +1,4 @@
-"""Batches of independent structures on several GPUs (#37).
+"""Batches of independent structures on several GPUs.
 
 :class:`MultiGPU` assigns independent structures to CUDA or HIP devices by atom count.
 Each device evaluates its share in one thread and the caller receives results in
@@ -161,7 +161,7 @@ class MultiGPU:
         if is_per_structure(kwargs.get("constraints"), n):  # one constraint list per structure: split with them
             split_kw["constraints"] = list(kwargs["constraints"])
         return_stats = bool(kwargs.get("return_stats", False))
-        exchange = kwargs.get("exchange")  # MD replica groups (#362) stay on one device
+        exchange = kwargs.get("exchange")  # MD replica groups stay on one device
         units = exchange._units(n) if exchange is not None else None
 
         def fn(model, sub, idx):

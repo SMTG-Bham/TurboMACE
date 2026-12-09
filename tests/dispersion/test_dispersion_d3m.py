@@ -1,4 +1,4 @@
-"""D3 zero damping, D3M(0) and D3M(BJ) against pinned simple-dftd3 1.7.0 results (#550).
+"""D3 zero damping, D3M(0) and D3M(BJ) against pinned simple-dftd3 1.7.0 results.
 
 simple-dftd3 was used as a black-box oracle (its public interface only): ``tests/fixtures/dispersion/
 simple-dftd3-1.7.0/damping.jsonl`` holds its energies, gradients, virials and per-atom energies (row sums of its

@@ -1,4 +1,4 @@
-"""Per-atom virials of the CPU and CUDA engines (#429, for LAMMPS compute stress/atom).
+"""Per-atom virials of the CPU and CUDA engines (for LAMMPS compute stress/atom).
 
 engine.set_atom_virial_output(ptr) makes the calls write [N][9] float64: each edge's vec (x) dE/dvec, symmetrised,
 half at its sender and half at its receiver, in the caller's atom order. That is mace-torch's convention
@@ -143,7 +143,7 @@ def test_polar_models_refuse_atom_virials(device):
     tm = load(program, device=device, precision="fp64", radial="exact")
     with pytest.raises((ValueError, RuntimeError), match="not available for polar models"):
         _atom_virials(tm, atoms, device)
-    # the front ends (#477) refuse before the engine runs
+    # the front ends refuse before the engine runs
     with pytest.raises(ValueError, match="not available for polar models"):
         tm.compute(atoms, atom_virial=True)
     from turbomace.ase import TurboMACECalculator
@@ -151,7 +151,7 @@ def test_polar_models_refuse_atom_virials(device):
     assert "stresses" not in TurboMACECalculator(tm).implemented_properties
 
 
-# ---------------------------------------------------------------- the front ends' atom_virial (#477)
+# ---------------------------------------------------------------- the front ends' atom_virial
 
 def _per_system(W, counts):
     return np.stack([w.sum(0) for w in np.split(W, np.cumsum(counts)[:-1])])
@@ -221,7 +221,7 @@ def test_graph_and_torch_atom_virials_agree_and_sum_per_system(models, precision
     np.testing.assert_allclose(out["atom_virial"], W, rtol=0, atol=(1e-12 if precision == "fp64" else 1e-5) * scale)
     vol = np.array([abs(np.linalg.det(a.cell.array)) for a in ats])
     sums = _per_system(out["atom_virial"], counts)
-    for s in range(len(ats)):  # every cell here has a volume, open ones too (#552): the atoms sum to the stress
+    for s in range(len(ats)):  # every cell here has a volume, open ones too: the atoms sum to the stress
         np.testing.assert_allclose(sums[s], out["stress"][s] * vol[s], rtol=0, atol=1e-9 * scale)
     with pytest.raises(ValueError, match="out="):
         tm.compute_torch(t(g.positions, torch.float64), t(g.species, torch.int32), t(g.system, torch.int32),
@@ -265,7 +265,7 @@ def test_atom_virial_output_is_unset_after_every_call(models, monkeypatch):
 
 def test_front_ends_refuse_atom_virials_of_a_polar_stand_in(models, monkeypatch):
     """Needs no graph_longrange: a model marked polar is refused before any engine state is set, and the ASE
-    calculator does not list ``stresses`` for it (#477)."""
+    calculator does not list ``stresses`` for it."""
     from turbomace import load
     from turbomace.ase import TurboMACECalculator
     from turbomace.neighbors import build_graph

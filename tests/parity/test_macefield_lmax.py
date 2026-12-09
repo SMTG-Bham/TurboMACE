@@ -1,4 +1,4 @@
-"""MACEField models with ``l >= 2`` hidden features (#641 part 2b): the ``field_tp`` op on the CPU engine (fp64, fp32),
+"""MACEField models with ``l >= 2`` hidden features: the ``field_tp`` op on the CPU engine (fp64, fp32),
 the CUDA engine (fp64, fp32) and the reference executor, against mace-field's own calculator.
 
 No released mace-field checkpoint inspected so far has ``l >= 2`` hidden features (MACEField-MH-1 and the tutorial's

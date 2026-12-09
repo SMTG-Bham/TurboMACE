@@ -63,7 +63,7 @@ def test_cpu_against_mace(name, mode, tols, qual, variant_cases):
 
 
 def test_variant_cases_do_not_depend_on_the_default_dtype():
-    """The session-cached oracle is built by whichever test asks first (#518): it must not follow torch's default dtype."""
+    """The session-cached oracle is built by whichever test asks first: it must not follow torch's default dtype."""
     import torch
     from support.model_cases import make_variant_cases
 
@@ -102,7 +102,7 @@ FP32_CASES = ([pytest.param(name, "exact", id=f"{name}-exact") for name in VARIA
 @pytest.mark.parametrize("name,radial", FP32_CASES)
 def test_cpu_fp32_against_mace(name, radial, qual, variant_cases):
     """The float32 CPU engine against mace-torch, every variant and head with the exact radial MLP and the radial
-    variants with spline tables (#23, V1). The tolerances scale with the outputs (2e-5 eV/atom, 2e-4 eV/A, 2e-5
+    variants with spline tables (V1). The tolerances scale with the outputs (2e-5 eV/atom, 2e-4 eV/A, 2e-5
     eV/A^3 times max(1, |reference|)), as for CUDA fp32; chebyshev's forces and stress come from the
     finite-difference-checked reference executor (mace-torch's Chebyshev basis has no autograd)."""
     for head, (prog, o) in zip(VARIANTS[name].get("heads") or [None], variant_cases(name, reference_forces=True)):
@@ -132,7 +132,7 @@ def test_cuda_fp64_against_cpu_and_fp32_against_mace(name, qual, variant_cases):
     for head, (prog, o) in zip(kw.get("heads") or [None], variant_cases(name, reference_forces=True)):
         cpu = load_spline_for_accuracy(prog)
         gpu = load_spline_for_accuracy(prog, device="cuda")
-        with gpu_spline_table():  # the CPU reads the GPU's double table, not its packed fp64 table (#294)
+        with gpu_spline_table():  # the CPU reads the GPU's double table, not its packed fp64 table
             a = engine_on_oracle_graph(cpu, o)
         b = engine_on_oracle_graph(gpu, o)
         assert_spline_tables_used(cpu)
@@ -224,7 +224,7 @@ def test_graph_replay_matches_eager_bitwise(precision, qual):
 @pytest.mark.metal
 @pytest.mark.parametrize("name", list(VARIANTS))
 def test_metal_fp32_against_mace(name, qual, variant_cases):
-    """The fp32 contract on the Apple GPU for every architecture variant (#486)."""
+    """The fp32 contract on the Apple GPU for every architecture variant."""
     kw = VARIANTS[name]
     for head, (prog, o) in zip(kw.get("heads") or [None], variant_cases(name, reference_forces=True)):
         tm = load(prog, device="metal", precision="fp32", spline_tol=1e-7)
@@ -286,7 +286,7 @@ def test_spline_on_a_foundation_model(qual, foundation_checkpoint):
 @pytest.mark.cuda
 @requires_cuda
 def test_cuda_on_a_foundation_model(qual, foundation_checkpoint):
-    """A real checkpoint on CUDA (#486): the fp64 spline against mace-torch at the CPU test's tolerance and against
+    """A real checkpoint on CUDA: the fp64 spline against mace-torch at the CPU test's tolerance and against
     the CPU engine on the same double table (relative 1e-9, as the synthetic variants), fp32 at the fp32 contract."""
     from ase.build import bulk
     from turbomace.embedding import features_from_atoms
@@ -298,7 +298,7 @@ def test_cuda_on_a_foundation_model(qual, foundation_checkpoint):
     o = mace_oracle(model, [at], head=head, features=features_from_atoms(program, [at]))
     gpu = load(program, device="cuda", radial="spline", spline_tol=1e-7)
     cpu = load(program, radial="spline", spline_tol=1e-7)
-    with gpu_spline_table():  # the CPU reads the GPU's double table, not its packed fp64 table (#294)
+    with gpu_spline_table():  # the CPU reads the GPU's double table, not its packed fp64 table
         a = engine_on_oracle_graph(cpu, o)
     b = engine_on_oracle_graph(gpu, o)
     assert_spline_tables_used(cpu)
@@ -320,7 +320,7 @@ def test_cuda_on_a_foundation_model(qual, foundation_checkpoint):
 @pytest.mark.metal
 @requires_metal
 def test_metal_on_a_foundation_model(qual, foundation_checkpoint):
-    """A real checkpoint on the Apple GPU in fp32 against mace-torch in fp64: the fp32 contract (#486)."""
+    """A real checkpoint on the Apple GPU in fp32 against mace-torch in fp64: the fp32 contract."""
     from ase.build import bulk
     from turbomace.embedding import features_from_atoms
 
@@ -381,7 +381,7 @@ def foundation_bond_curve(request, foundation_checkpoint, qual):
     pytest.param("cuda", "exact", "fp64", 1e-10, 1e-9, marks=[pytest.mark.cuda, requires_cuda]),
     pytest.param("cuda", "spline", "fp64", 1e-7, 1e-5, marks=[pytest.mark.cuda, requires_cuda]),
     # fp32 rounding floor, not a Metal property: the CPU engine in fp32 misses MP-0 small's Si dimer scan by
-    # 1.9e-6 eV/atom and 5.4e-6 eV/A; Metal by up to 1.6e-6 and 1.3e-5 over four checkpoints (M1 Max, #486).
+    # 1.9e-6 eV/atom and 5.4e-6 eV/A; Metal by up to 1.6e-6 and 1.3e-5 over four checkpoints (M1 Max).
     # The bound rises to 3x the CPU engine's own fp32 error on the same scan where that is larger (see the test).
     pytest.param("metal", "spline", "fp32", 5e-6, 5e-5, marks=[pytest.mark.metal, requires_metal]),
 ], ids=["cpu-exact", "cpu-spline", "cuda-exact", "cuda-spline", "metal-spline"])
@@ -402,7 +402,7 @@ def test_foundation_model_bond_scan(qual, foundation_checkpoint, foundation_bond
     if precision == "fp32":
         # Measured fp32 floor: on MACE-OMOL-0 and MH-1's omol head (Si dimer at -7873 eV/atom) the CPU engine in
         # fp32 misses by up to 7.3e-6 eV/atom and 2.1e-4 eV/A (crowded, r = 1.5 A), and Metal by 1.1-1.3x that,
-        # above the fixed bounds that the other checkpoints meet (#486). So fp32 must stay within 3x the CPU
+        # above the fixed bounds that the other checkpoints meet. So fp32 must stay within 3x the CPU
         # engine's own fp32 error on this scan, or within the fixed bound when that is larger.
         floor = load(program, device="cpu", radial=radial, precision="fp32").compute(atoms, stress=False)
         floor_de = np.abs(floor["energy"] - source["energy"]).max() / len(atoms[0])

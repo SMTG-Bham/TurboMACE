@@ -32,7 +32,7 @@
 #endif
 
 namespace turbomace::simd {
-// Helpers of the instruction-level receiver kernel (recv_block, #287).
+// Helpers of the instruction-level receiver kernel (recv_block).
 // Broadcast from a vector initialiser: one broadcast instruction (splat's element loop compiles to a chain of
 // inserts, five shuffles per value).
 template <class T>
@@ -73,7 +73,7 @@ __attribute__((always_inline)) inline Vv in_reg(Vv x) {
 namespace turbomace {
 TM_PREC_BEGIN
 
-// Materialised weights read in place (#291). TM_CONV_INPLACE=0: copy each edge's row into scratch (and zero-fill
+// Materialised weights read in place. TM_CONV_INPLACE=0: copy each edge's row into scratch (and zero-fill
 // the unused d/dr row of an edge value) as before; bit-identical, the kernels read the same values.
 inline bool conv_inplace() {
   static const bool v = env_on_prefix("TM_CONV_INPLACE");
@@ -87,11 +87,11 @@ struct WeightSource {
   Value* V = nullptr;
   int64_t col0, ncol;
   double rcut = std::numeric_limits<double>::infinity();  // edges with r >= rcut have zero weights (skin): skipped
-  // in-place rows (#291): edge e's weights are W0 + e * ws, its d/dr dW0 + e * ws (null: not stored)
+  // in-place rows: edge e's weights are W0 + e * ws, its d/dr dW0 + e * ws (null: not stored)
   const real* W0 = nullptr;
   const real* dW0 = nullptr;
   int64_t ws = 0;
-  bool blk = false;  // the radial function keeps blocks of edges (exact radial MLP, #296): rows read in its block
+  bool blk = false;  // the radial function keeps blocks of edges (exact radial MLP): rows read in its block
   WeightSource(Engine& eng, int id, int64_t c0, int64_t nc, const Graph* g = nullptr) : col0(c0), ncol(nc) {
     Value& v = eng.val(id);
     if (v.provider) {
@@ -146,7 +146,7 @@ struct WeightSource {
     }
   }
   // dE/dweights of edge e: chain to dE/dr (radial) or store (materialised; `set`: the gradient was not zeroed and
-  // this writes every column, #23 att)
+  // this writes every column)
   inline void add_grad(int64_t e, const real* gw, const real* dw, real* gr, bool set = false) const {
     if (R) {
       gr[e] += dot8(gw, dw, ncol);
@@ -158,7 +158,7 @@ struct WeightSource {
     }
   }
   // The sender pass holds one of these: a radial function that evaluates a block of edges at once (exact radial
-  // MLP, #296) then takes its blocks from the sender's edge list instead of the receiver's row
+  // MLP) then takes its blocks from the sender's edge list instead of the receiver's row
   struct SenderOrder {
     const RadialFn* R;
     explicit SenderOrder(const RadialFn* r) : R(r) {
@@ -172,12 +172,12 @@ struct WeightSource {
   };
 };
 
-// Chunk of nodes per dynamic-schedule grab in the conv node loops (TM_CONV_CHUNK, #23 residual; was 16, then 4).
+// Chunk of nodes per dynamic-schedule grab in the conv node loops (TM_CONV_CHUNK).
 // Default: about 16 chunks per thread, between 1 and 4 nodes (n / (16 threads)). Small graphs (40-320 atoms on
 // 16 threads) take one node per grab, so no thread waits on a short tail (chunks of 4 left 40 nodes as 10 chunks
-// for 16 threads); large graphs keep 4, since one node per grab was 1-3.5% slower on a 10k-atom water box
-// (MACE-OFF23, 16 threads; not in every run). TM_CONV_CHUNK=n > 0 forces n nodes. The schedule never changes results.
-// The loops hand out the chunks with TM_CONV_LOOP (conv_numa.hpp, #298): over several NUMA nodes each node's threads
+// for 16 threads); large graphs keep 4, since one node per grab is slightly slower there. TM_CONV_CHUNK=n > 0
+// forces n nodes. The schedule never changes results.
+// The loops hand out the chunks with TM_CONV_LOOP (conv_numa.hpp): over several NUMA nodes each node's threads
 // take the chunks of their own node's share of the rows first.
 inline int conv_chunk(int64_t n_nodes) {
   static const int forced = [] {
@@ -189,7 +189,7 @@ inline int conv_chunk(int64_t n_nodes) {
   return int(c < 1 ? 1 : c > 4 ? 4 : c);
 }
 
-// TURBOMACE_PROFILE_CONV builds (TM_PROFILE_CONV, #284; a diagnostic, it slows the conv): per-thread lap clocks
+// TURBOMACE_PROFILE_CONV builds (TM_PROFILE_CONV; a diagnostic, it slows the conv): per-thread lap clocks
 // in the node loops split the conv's time into spline evaluation, receiver groups, dE/dY scatter and the sender
 // part; at the end of a parallel loop each part's thread time / threads is added to the engine profile
 // (Engine::add_profile_part) and the rest of the loop's wall time (idle threads, scheduling) as "other".
@@ -287,7 +287,7 @@ inline void send_group(const real* const* gq, const real* t, const real* __restr
 }
 
 // The same for an input component with more than 8 pairs (an output block with l >= 4, e.g. max_ell = 4), the
-// number of pairs at run time: one pass over the channels with the sum in a register, in pair order (#292).
+// number of pairs at run time: one pass over the channels with the sum in a register, in pair order.
 // TM_CONV_SENDN=0: the previous path for those components (the sum formed in a scratch row, one pass over the
 // channels per pair, then a pass that adds it; A/B, bit-identical).
 inline bool conv_sendn() {
@@ -373,7 +373,7 @@ inline void recv_group(const real* __restrict go, const real* const* h, const re
   for (int i = 0; i < NP; ++i) gt[i] = r[i];
 }
 
-// Instruction-level receiver kernel (#287). TM_CONV_RECV=0: one recv_group call per output component and a zero
+// Instruction-level receiver kernel. TM_CONV_RECV=0: one recv_group call per output component and a zero
 // fill of dE/dweights per edge, as before (A/B; results differ at rounding level).
 inline bool conv_recv() {
   static const bool v = env_on_prefix("TM_CONV_RECV");
@@ -506,7 +506,7 @@ inline RecvFn recv_block_fn(int nh, int np) {
   }
 }
 
-// Instruction-level forward kernel (#288). TM_CONV_FWD=0: the previous loops (weighted inputs h * w written to a
+// Instruction-level forward kernel. TM_CONV_FWD=0: the previous loops (weighted inputs h * w written to a
 // scratch row per input component, then one auto-vectorised pass over the channels per output component; A/B,
 // bit-identical).
 inline bool conv_fwd() {
@@ -656,13 +656,13 @@ inline FwdFn fwd_block_fn(int nh, int np) {
   }
 }
 
-// ---------------------------------------------------------------- edge-tiled forward kernel (#316)
-// The forward pass in tiles of a node's edges (archive/cpu-conv-tiles/README.md, "Design for the engine"). Per
+// ---------------------------------------------------------------- edge-tiled forward kernel
+// The forward pass in tiles of a node's edges. Per
 // instruction and channel chunk (two vectors) the accumulator rows of the instruction's output block stay in
 // registers across the tile's edges, loaded and stored once per tile instead of once per edge; the weights of an
 // edge on the spline path are evaluated from its table row in registers where they are used (no scratch row), and
 // the pair coefficients T of the tile are formed for all its edges at once.
-// TM_CONV_TILE: 0 the per-edge fwd_block path (#288); 1 the tiled kernel with the per-edge path's sums: an output
+// TM_CONV_TILE: 0 the per-edge fwd_block path; 1 the tiled kernel with the per-edge path's sums: an output
 // row with 2 or 3 pairs adds their sum, formed first (as fwd_block and the loops before it), every other row adds
 // one term at a time, so results are bit-identical; 2 the tiled kernel adding one term at a time everywhere
 // (rounding-level against 0 and 1). Unset: the build's default (kConvTileDefault). TM_CONV_TILE_EDGES=n: edges per tile
@@ -673,18 +673,15 @@ inline FwdFn fwd_block_fn(int nh, int np) {
 #define TM_CONV_TILE_UNROLL
 #endif
 #if defined(__x86_64__) && defined(__AVX2__) && defined(__FMA__)
-// v3 and v4 builds: one term at a time (#316, #506), 0.1-1.4% faster per call than the order-keeping kernel (1)
-// in the same job (Ice Lake 8360Y, MACE-OMAT-0 medium, conv forward at 1080 atoms 12.2 -> 11.7 ms fp64,
-// 6.2 -> 6.0 ms fp32); results differ from TM_CONV_TILE=0/1 at rounding level
+// v3 and v4 builds: one term at a time, slightly faster per call than the order-keeping kernel (1); results
+// differ from TM_CONV_TILE=0/1 at rounding level
 constexpr int kConvTileDefault = 2;
 #elif defined(__x86_64__)
-// base build (a 32-byte vector is two SSE registers): on in fp32 (3.7-4.1% faster per call, job 61814599); in fp64
-// since tile_f2d converts the packed rows with cvtps2pd (#505; before 6-7% slower, so off) 1.0-2.6% faster per call
-// (MACE-OMAT-0 medium SrTiO3 320/1080 atoms, 1 and 16 threads, jobs 62868784 and 62870593)
+// base build (a 32-byte vector is two SSE registers): faster per call in fp32, and in fp64 as tile_f2d converts the
+// packed rows with cvtps2pd
 constexpr int kConvTileDefault = 1;
 #elif defined(__aarch64__)
-// arm64 (NEON with FMA; Apple M1 Max, MACE-MP-0 medium, 64-1000 atoms, 10 threads, interleaved A/B): the forward
-// conv 5-12% faster per call in fp32 and 5-7% in fp64, so on in both
+// arm64 (NEON with FMA): the forward conv is faster per call in fp32 and fp64, so on in both
 constexpr int kConvTileDefault = 1;
 #else
 constexpr int kConvTileDefault = 0;  // other targets: not measured
@@ -720,20 +717,19 @@ struct TileArgs {
   int64_t Cn;
   int ne;
   bool first;   // the accumulators start from zero (the first instruction that writes the block)
-  bool packed;  // kTileSpline in fp64: packed rows (#294), else rows of four real arrays (TM_SPLINE_PACK=0)
+  bool packed;  // kTileSpline in fp64: packed rows, else rows of four real arrays (TM_SPLINE_PACK=0)
 };
 using TileFn = void (*)(const TileArgs&);
 
-// W floats from p as a vector of doubles (D = double). With AVX one vcvtps2pd from memory: GCC 13's
-// __builtin_convertvector of a may_alias vector made the fp64 kernel 17% slower per call in the v3 build and took
-// half its gain in v4 (jobs 61810971, 61812179)
+// W floats from p as a vector of doubles (D = double). With AVX one vcvtps2pd from memory (GCC 13's
+// __builtin_convertvector of a may_alias vector makes the fp64 kernel markedly slower)
 template <class D>
 __attribute__((always_inline)) inline typename simd::Vec<D>::v tile_f2d(const float* p) {
 #if defined(__AVX__) && TM_SIMD_BYTES == 32 && !defined(__CUDACC__)
   return (typename simd::Vec<D>::v)_mm256_cvtps_pd(_mm_loadu_ps(p));  // one vcvtps2pd from memory
 #elif defined(__SSE2__) && defined(__GNUC__) && TM_SIMD_BYTES == 32 && !defined(__CUDACC__)
   // base build (SSE2): two cvtps2pd of two floats each, loaded as 8 bytes (no read past p[3]); the conversion is
-  // exact, so the values are those of the other branches (#505)
+  // exact, so the values are those of the other branches
   const __m128d lo = _mm_cvtps_pd(_mm_castsi128_ps(_mm_loadl_epi64(reinterpret_cast<const __m128i*>(p))));
   const __m128d hi = _mm_cvtps_pd(_mm_castsi128_ps(_mm_loadl_epi64(reinterpret_cast<const __m128i*>(p + 2))));
   return (typename simd::Vec<D>::v)__builtin_shufflevector(lo, hi, 0, 1, 2, 3);
@@ -746,7 +742,7 @@ __attribute__((always_inline)) inline typename simd::Vec<D>::v tile_f2d(const fl
   return r;
 #endif
 }
-// Vector types of the tiled kernel. TileY: the build's vectors (simd::Vec, 32 bytes). TileZ (#505, builds with
+// Vector types of the tiled kernel. TileY: the build's vectors (simd::Vec, 32 bytes). TileZ (builds with
 // AVX-512, i.e. the v4 module): 64-byte vectors. The kernel has no operation across lanes, so every lane does the
 // same operations with either type and the results are the same bits.
 template <class T>
@@ -787,15 +783,14 @@ using TileZ = TileZT<real>;
 #endif
 // TM_CONV_TILE_ZMM (v4 module only): 1 the tiled forward on chunks of two 64-byte vectors, 0 two of the build's 32-byte
 // vectors. An op whose channel count is not a multiple of the 64-byte chunk (16 in fp64, 32 in fp32) keeps the 32-byte
-// kernel. Default 1 in fp64, 0 in fp32 (Ice Lake 8360Y, MACE-OMAT-0 medium SrTiO3, 1 and 16 threads: in fp64 2.6-5.7%
-// faster per call at 40-320 atoms, job 62875420, and 2.6-3.0% at 1080, job 62870593; in fp32 0.7-1.8% faster at 16
-// threads, 0.4-0.6% slower at one; one 64-byte vector per chunk, tried in job 62868784, was no faster than two)
+// kernel. Default 1 in fp64 (a few percent faster per call), 0 in fp32 (a little faster on many threads, slower on
+// one). One 64-byte vector per chunk is no faster than two.
 inline bool conv_tile_zmm() {
   static const bool v = env_int("TM_CONV_TILE_ZMM", sizeof(real) == 8 ? 1 : 0) != 0;
   return v;
 }
 
-// the cubic from a packed fp64 row (#294): double A, B; float C, D (only instantiated in fp64)
+// the cubic from a packed fp64 row: double A, B; float C, D (only instantiated in fp64)
 template <int NV, class VT>
 __attribute__((always_inline)) inline void tile_w_packed(const TileArgs& a, int j, int64_t o, typename VT::v* w) {
   constexpr int W = VT::W;
@@ -985,7 +980,7 @@ struct Instr {
   std::vector<int32_t> mm_ptr, mm_pairs;  // pair ids with input component m1: mm_pairs[mm_ptr[m1]..)
 };
 
-// Partial reverse-edge map (#293): edges are paired where they can be and the rest is listed by sender. Edge e and
+// Partial reverse-edge map: edges are paired where they can be and the rest is listed by sender. Edge e and
 // rev[e] are a pair when each is the other's only edge with the ends swapped and the exactly negated vector, so the
 // pairing is an involution; every other edge has rev[e] = -1 and is "unpaired" (in a domain halo: the edges whose
 // sender is a ghost row, which receives no edges). The fused pass forms a paired edge's sender term in the receiver
@@ -997,7 +992,7 @@ struct ConvRevPart {
   int64_t E = -1;                   // edge count the map was built for (-1: none)
   int64_t n_paired = 0;             // edges with a partner
 };
-// Reverse-edge map shared by the conv ops of one engine (#289; Engine::conv_rev): built once per graph and verified
+// Reverse-edge map shared by the conv ops of one engine (Engine::conv_rev): built once per graph and verified
 // once per compute call (the first conv op's forward starts a call) instead of once per op. TM_CONV_REVT=0: each op
 // keeps and verifies its own map and forms the reverse edge's T from that edge's harmonics, as before.
 struct ConvRevMap {
@@ -1005,7 +1000,7 @@ struct ConvRevMap {
   int64_t bad_e = -1, bad_E = 0;   // an edge without a unique reverse edge in the last failed scan
   uint64_t call = 0, checked = 0;  // compute calls started; the call the map was last verified in (0: none)
   bool ok = false;                 // the result of that verification
-  ConvRevPart part;                // the partial map (#293), verified once per call as well
+  ConvRevPart part;                // the partial map, verified once per call as well
   uint64_t part_checked = 0;
   bool part_ok = false;            // it has at least one pair
 };
@@ -1013,7 +1008,7 @@ inline bool conv_revt() {
   static const bool v = env_on_prefix("TM_CONV_REVT");
   return v;
 }
-// Partial fusion (#293). TM_CONV_FUSE_PART=0: one edge without a unique reverse edge sends the whole graph to the
+// Partial fusion. TM_CONV_FUSE_PART=0: one edge without a unique reverse edge sends the whole graph to the
 // separate sender pass, as before (A/B). On a symmetric list both give the same fused pass, bit for bit.
 inline bool conv_fuse_part() {
   static const bool v = env_on_prefix("TM_CONV_FUSE_PART");
@@ -1029,17 +1024,17 @@ struct ConvOp : Op {
   int64_t n_pairs_total = 0;
   std::vector<int64_t> t_off;  // offset of each instruction's pairs in the per-edge T buffer
 
-  // Fused sender pass (TM_CONV_FUSE=0 disables, #23 residual): when every edge e = s->n has a reverse edge
+  // Fused sender pass (TM_CONV_FUSE=0 disables): when every edge e = s->n has a reverse edge
   // rev[e] = n->s with exactly the negated vector (so the same r) and the radial weights do not depend on the
   // direction (radial function, not pair-ordered), the receiver pass of node n also forms dE/dH[n] from the
   // reverse edges of its incoming edges: same weights, so the separate sender pass and its spline evaluations go.
-  // Since #293 an edge without a reverse edge no longer stops this: see ConvRevPart (TM_CONV_FUSE_PART=0 for the
-  // rule above).
+  // An edge without a reverse edge does not stop this: see ConvRevPart (TM_CONV_FUSE_PART=0: every edge needs its
+  // reverse, as above).
   std::vector<int64_t> rev;
   int64_t bad_e = -1, bad_E = 0;  // an edge without a unique reverse edge in the last failed scan
   std::shared_ptr<ConvRevMap> rmap_;  // the engine's shared map (TM_CONV_REVT); null for host-only copies
   bool rmap_first_ = false;           // the engine's first conv op: its forward starts a compute call
-  // Reverse edge's T by parity (#289): per instruction +1 (even l of the harmonic) or -1 (odd l), 0 when its
+  // Reverse edge's T by parity: per instruction +1 (even l of the harmonic) or -1 (odd l), 0 when its
   // harmonic components are not one whole l block of the engine's Y layout (offset l * l, 2l + 1 components)
   std::vector<int8_t> sh_par;
   bool sh_par_ok = false;  // every instruction has a parity
@@ -1061,11 +1056,11 @@ struct ConvOp : Op {
   bool reverse_map(const Graph& g, const WeightSource& R) {
     // The weights must not depend on the direction: decided from the radial's structure (no element-pair
     // inputs), not by sampling edges; skin edges (r >= r_max) give zero weights both ways even for
-    // pair-dependent radials, so a sampled check passed wrongly (review of #23).
+    // pair-dependent radials, so a sampled check could pass wrongly.
     if (!R.R || !R.R->direction_symmetric()) return false;
     return rev_scan(g, rev, bad_e, bad_E);
   }
-  // the same from the engine's shared map, verified at most once per compute call (#289)
+  // the same from the engine's shared map, verified at most once per compute call
   bool shared_reverse_map(const Graph& g, const WeightSource& R) {
     if (!R.R || !R.R->direction_symmetric()) return false;
     ConvRevMap& M = *rmap_;
@@ -1123,7 +1118,7 @@ struct ConvOp : Op {
     return true;
   }
 
-  // Partial fusion (#293): the partial map of this graph, or null when the op cannot fuse (weights that depend on
+  // Partial fusion: the partial map of this graph, or null when the op cannot fuse (weights that depend on
   // the direction, or no pair at all). `shared`: the engine's map, verified at most once per compute call.
   ConvRevPart part_;  // this op's own map (TM_CONV_REVT=0)
   const ConvRevPart* partial_map(const Graph& g, const WeightSource& R, bool shared) {
@@ -1279,7 +1274,7 @@ struct ConvOp : Op {
       max_d1 = std::max(max_d1, d1);
       t_off.push_back(n_pairs_total);
       n_pairs_total += int64_t(I.pM.size());
-      // One channel count for the whole op (#292): every kernel, row offset and weight column uses C for the
+      // One channel count for the whole op: every kernel, row offset and weight column uses C for the
       // input block, the output block and the weights of every instruction. Before, C was the multiplicity of
       // the last instruction's input block and nothing compared the others with it.
       const int64_t mul_in = ir_in.b[I.in_block].mul, mul_out = ir_out.b[I.out_block].mul;
@@ -1378,7 +1373,7 @@ struct ConvOp : Op {
         }
       }
       // blocks: runs of hubs with the same number of partners, split evenly into blocks of at most
-      // kRecvMaxPairs pairs (blocks of up to 16 pairs in the v4 module were no faster, #505)
+      // kRecvMaxPairs pairs (blocks of up to 16 pairs in the v4 module were no faster)
       bool first = true;
       for (size_t a = 0; a < hubs.size();) {
         const int np = int(hubs[a].part.size());
@@ -1408,7 +1403,7 @@ struct ConvOp : Op {
     }
   }
 
-  // Blocks of the instruction-level forward kernel (fwd_block, #288; CPU schedule, built once per op).
+  // Blocks of the instruction-level forward kernel (fwd_block; CPU schedule, built once per op).
   struct FwdBlock {
     FwdFn fn;
     int32_t hub_off, pair_off;  // into fb_hub; into fb_part and fb_pid
@@ -1522,7 +1517,7 @@ struct ConvOp : Op {
       fb_ptr.push_back(int32_t(fblk.size()));
     }
   }
-  // Plan of the edge-tiled forward kernel (#316; CPU schedule, built once per op). Per instruction its kernels
+  // Plan of the edge-tiled forward kernel (CPU schedule, built once per op). Per instruction its kernels
   // ([weight source][fused accumulation]), the offset of its D1 x D2 coefficients in the tile's T block and of its
   // run-time pattern in tl_rows; per pair of every instruction the T row it writes and its triples (tile pair_T).
   struct TileIns {
@@ -1599,7 +1594,7 @@ struct ConvOp : Op {
       tl_ndense += I.d1 * I.d2;
       tl.push_back(t);
     }
-    // whole chunks only (a scalar tail in the kernel, tried in #505, was not bit-identical to the per-edge path with
+    // whole chunks only (a scalar tail in the kernel is not bit-identical to the per-edge path with
     // every weight source; the 64-byte kernel falls back to the 32-byte one above)
     if (C % (kTileNV * TileY::W) != 0) tile_plan_why = "channels not a multiple of two vectors";
   }
@@ -1614,7 +1609,7 @@ struct ConvOp : Op {
   int tile_dbg_ = -1;  // the path last reported under TM_DEBUG
 
   // materialised weights (Att block): the receiver pass writes every column of every edge when the paths cover
-  // the whole edge value, so it may overwrite that gradient (#23 att; TM_ATT_OVW=0 disables)
+  // the whole edge value, so it may overwrite that gradient (att; TM_ATT_OVW=0 disables)
   bool w_cover = false;
   Engine* eng_ = nullptr;
   std::string name() const override { return "conv"; }
@@ -1628,7 +1623,7 @@ struct ConvOp : Op {
   void bwd_reads(std::vector<int>& v) const override { v.insert(v.end(), in.begin(), in.end()); }  // not its output
   void declare(Engine& eng) override {
     eng_ = &eng;
-    if (!eng.conv_rev) {  // the engine's first conv op creates the shared reverse-edge map (#289)
+    if (!eng.conv_rev) {  // the engine's first conv op creates the shared reverse-edge map
       eng.conv_rev = std::make_shared<ConvRevMap>();
       rmap_first_ = true;
     }
@@ -1674,7 +1669,7 @@ struct ConvOp : Op {
           case 7: send_group<7>(gq, tq, wb, gm, Cn); break;
           default: send_group<8>(gq, tq, wb, gm, Cn); break;
         }
-      } else if (np <= 32 && simd_on && conv_sendn()) {  // 9 or more pairs (#292)
+      } else if (np <= 32 && simd_on && conv_sendn()) {  // 9 or more pairs
         const real* gq[32];
         real tq[32];
         for (int q = 0; q < np; ++q) {
@@ -1711,19 +1706,18 @@ struct ConvOp : Op {
     }
   }
 
-  // Channel dispatch (#292). forward_impl and backward_impl take the channel count as a template constant for
-  // C = 16, 32, 64, 96, 128 and 192 (before #292: 32, 64 and 128) and as a run-time value (CC = 0) for every other
+  // Channel dispatch. forward_impl and backward_impl take the channel count as a template constant for
+  // C = 16, 32, 64, 96, 128 and 192 and as a run-time value (CC = 0) for every other
   // count. The block kernels (recv_block, fwd_block) are reached through function pointers and take the count at
   // run time for every model, so the constant only reaches the row offsets and the sender kernels (send_instr,
-  // send_group); the results are the same bytes either way. Measured per call (Ice Lake, SrTiO3 320-1080 atoms,
-  // CHANGELOG #292): the constant is worth 3.4-5.9% at 16 channels, 0.1-2.7% at 96, 0.3-2.0% at 128 and 0.5-1.5%
-  // at 192. TM_CONV_CC=0: the run-time count for every model (A/B).
+  // send_group); the results are the same bytes either way. The constant is worth a few percent per call, most at
+  // 16 channels. TM_CONV_CC=0: the run-time count for every model (A/B).
   static bool conv_cc() {
     static const bool v = env_on_prefix("TM_CONV_CC");
     return v;
   }
   void forward(Engine& eng, const Graph& g) override {
-    if (rmap_first_) ++rmap_->call;  // a compute call starts: the shared reverse map is verified again (#289)
+    if (rmap_first_) ++rmap_->call;  // a compute call starts: the shared reverse map is verified again
     switch (conv_cc() ? C : 0) {
       case 192: return forward_impl<192>(eng, g);
       case 128: return forward_impl<128>(eng, g);
@@ -1746,7 +1740,7 @@ struct ConvOp : Op {
     }
   }
 
-  // The edge-tiled forward pass (#316). False when this call keeps the per-edge path; TM_DEBUG prints the path of
+  // The edge-tiled forward pass. False when this call keeps the per-edge path; TM_DEBUG prints the path of
   // each op (and why it is not tiled) when it changes.
   bool forward_tiled(Engine& eng, const Graph& g, const WeightSource& R) {
     const int mode = conv_tile_mode();
@@ -1754,7 +1748,7 @@ struct ConvOp : Op {
     // TM_SPLINE_PACK=0, the float table in fp32), or rows of weights: materialised rows in place (attention,
     // TM_REX_BLOCK=0), otherwise evaluated into the tile's scratch (the per-edge exact MLP, TM_CONV_INPLACE=0,
     // TM_CONV_SKIP=0) or copied there
-    // (blocked exact rows, #296: a pointer into a thread's block is valid only until the block changes)
+    // (blocked exact rows: a pointer into a thread's block is valid only until the block changes)
     int64_t n_out = 0;
     const int layout = R.R ? R.R->spline_layout(&n_out) : 0;
     const bool spline = layout != 0 && R.rcut <= R.R->cutoff();
@@ -1879,7 +1873,7 @@ struct ConvOp : Op {
     const real* H = eng.val(in[0]).data.data();
     const Value& Yv = eng.val(in[1]);
     const WeightSource R(eng, in[2], wcol0, wncol, &g);
-    if (forward_tiled(eng, g, R)) return;  // edge-tiled kernel (#316)
+    if (forward_tiled(eng, g, R)) return;  // edge-tiled kernel
     real* O = eng.val(out).data.data();
     const int64_t nY = Yv.cols;
     const int64_t odim = ir_out.dim;
@@ -1993,8 +1987,8 @@ struct ConvOp : Op {
     const int64_t nY = Yv.cols;
     real* gr = eng.val(eng.r_id).grad.data();
     static const bool fuse_env = [] { const char* v = std::getenv("TM_CONV_FUSE"); return !(v && std::string(v) == "0"); }();
-    const bool revt = conv_revt() && rmap_;  // shared map and the reverse edge's T by parity (#289)
-    // Partial fusion (#293): every paired edge is fused, the unpaired ones (`resid`) take a residual sender pass
+    const bool revt = conv_revt() && rmap_;  // shared map and the reverse edge's T by parity
+    // Partial fusion: every paired edge is fused, the unpaired ones (`resid`) take a residual sender pass
     const ConvRevPart* const part =
         fuse_env && Hv.needs_grad && conv_fuse_part() ? partial_map(g, R, revt) : nullptr;
     const bool fuse = part || (fuse_env && Hv.needs_grad && !conv_fuse_part() &&
@@ -2005,7 +1999,7 @@ struct ConvOp : Op {
     // requires vec[rev] == -vec bit for bit and both rows divide by the same r), as a sum of degree-l monomials: so
     // Y[rev] = (-1)^l Y with the same magnitudes, and pair_T of the reverse edge is 0 - T (with FMA contraction an
     // exactly zero sum can come out -0 there; a zero T adds nothing, so at most the sign of an exact zero differs).
-    // Alchemical edge weights (#546) scale Y per edge, and an edge and its reverse can differ: no parity shortcut.
+    // Alchemical edge weights scale Y per edge, and an edge and its reverse can differ: no parity shortcut.
     const bool par = revt && sh_par_ok && in[1] == eng.Y_id && !eng.alchemical();
     real* GHf = fuse ? Hv.grad.data() : nullptr;
     const bool setf = ovw(0);
@@ -2137,12 +2131,12 @@ struct ConvOp : Op {
     TM_PC_REGION_END(false);
     if (fuse && !resid) return;
 
-    // sender pass: dE/dH (gathers over edges grouped by sender; deterministic). After a partial fusion (#293) it
+    // sender pass: dE/dH (gathers over edges grouped by sender; deterministic). After a partial fusion it
     // is the residual pass: only the senders with unpaired edges, over those edges, added to the rows the fused
     // pass has written (so the order of a row's sum is fixed: its paired edges, then its unpaired ones).
     if (!Hv.needs_grad) return;
     real* GH = Hv.grad.data();
-    // blocked exact weights (#296) are taken in blocks of the sender's whole edge list (g.send_edges), also in the
+    // blocked exact weights are taken in blocks of the sender's whole edge list (g.send_edges), also in the
     // residual pass, which visits only some of a sender's edges: a row's value depends on the graph alone
     const WeightSource::SenderOrder by_sender(R.R);
     const bool set = setf && !resid;  // every sender row is written

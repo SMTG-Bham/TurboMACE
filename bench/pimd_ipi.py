@@ -1,4 +1,4 @@
-"""Path-integral force throughput: i-PI served by ``turbomace-ipi`` clients against ``turbomace.pimd`` (#145, #368).
+"""Path-integral force throughput: i-PI served by ``turbomace-ipi`` clients against ``turbomace.pimd``.
 
 i-PI sends one configuration (one bead) per socket request, so its rate is limited by its server loop and the
 per-request cost of a small force call. ``turbomace.pimd`` evaluates every bead of every walker in one engine call.

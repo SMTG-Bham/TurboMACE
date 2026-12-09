@@ -1,4 +1,4 @@
-"""Layer checkpointing (#24) for polar models on CUDA (#427, step 1).
+"""Layer checkpointing for polar models on CUDA (step 1).
 
 A checkpointed call replays a middle layer's ops before its backward; the polar ops are pure functions of their
 inputs and of the call's cached k-space geometry, so forced checkpointing gives the plain results (to the rounding

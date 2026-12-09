@@ -1,4 +1,4 @@
-"""Force matching of the centroid potential of mean force (Te-PIGS, #534)."""
+"""Force matching of the centroid potential of mean force (Te-PIGS)."""
 
 from __future__ import annotations
 

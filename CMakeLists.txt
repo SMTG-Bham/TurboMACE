@@ -33,8 +33,8 @@ nanobind_add_module(_core NB_STATIC cpp/bindings/module.cpp cpp/bindings/engine_
 target_include_directories(_core PRIVATE cpp/include)
 target_compile_options(_core PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-O3 -Wall -Wno-unknown-pragmas>)
 # On arm64 -mcpu=native sets the instruction set and the tuning (GCC's -march=native there sets the instruction set
-# only, and older Clang rejects it). Apple Clang already targets apple-m1 by default on arm64 macOS: base,
-# -march=native and -mcpu=native builds of _core had identical machine code on an M1 Max.
+# only, and older Clang rejects it). Apple Clang already targets apple-m1 by default on arm64 macOS: on an M1,
+# base, -march=native and -mcpu=native builds of _core have identical machine code.
 set(TM_NATIVE_FLAG -march=native)
 if(TURBOMACE_NATIVE AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm64|aarch64|ARM64)$")
   include(CheckCXXCompilerFlag)
@@ -57,7 +57,7 @@ else()
   set(BLA_VENDOR_SAVE ${BLA_VENDOR})
   find_package(BLAS REQUIRED)
   # FindBLAS gives libraries, not headers. Conda puts cblas.h on the default include path, but EL8's
-  # openblas-devel (the manylinux_2_28 image that cibuildwheel builds the Linux wheels in, #482) puts it in
+  # openblas-devel (the manylinux_2_28 image that cibuildwheel builds the Linux wheels in) puts it in
   # include/openblas/. Look there only when the compiler cannot find it, so other builds are unchanged.
   include(CheckIncludeFileCXX)
   check_include_file_cxx(cblas.h TM_HAVE_CBLAS_H)
@@ -70,7 +70,7 @@ else()
     set_property(TARGET BLAS::BLAS APPEND PROPERTY INTERFACE_INCLUDE_DIRECTORIES ${TM_CBLAS_INCLUDE_DIR})
   endif()
   target_link_libraries(_core PRIVATE BLAS::BLAS)
-  target_link_libraries(_core PRIVATE ${CMAKE_DL_LIBS})  # blas.cpp: dladdr/dlsym find the BLAS at run time (#314)
+  target_link_libraries(_core PRIVATE ${CMAKE_DL_LIBS})  # blas.cpp: dladdr/dlsym find the BLAS at run time
 endif()
 
 # ---------------------------------------------------------------- OpenMP
@@ -80,7 +80,7 @@ if(TURBOMACE_OPENMP)
   endif()
   # Apple clang has no libomp of its own, and Homebrew's (`brew install libomp`, the macOS wheel build's before-all)
   # is keg-only, off the default search paths: without this a wheel or `pip install .` outside Conda built
-  # single-threaded (#482). OpenMP_ROOT, as a CMake or an environment variable, still takes precedence.
+  # single-threaded. OpenMP_ROOT, as a CMake or an environment variable, still takes precedence.
   if(APPLE AND NOT OpenMP_ROOT AND NOT DEFINED ENV{OpenMP_ROOT})
     find_program(TM_BREW brew)
     if(TM_BREW)
@@ -103,7 +103,7 @@ if(TURBOMACE_OPENMP)
 endif()
 
 # ---------------------------------------------------------------- shared host mesh code
-# cpp/src/mesh: the host FFT (FourierD3, #551) and the opt-in particle-mesh path of the MACELES lr_les op (#544). One
+# cpp/src/mesh: the host FFT (FourierD3) and the opt-in particle-mesh path of the MACELES lr_les op. One
 # static library per CPU module flavour (baseline and the ISA variants below), compiled with the flags the FourierD3
 # FFT always had (default visibility too: hidden symbols let GCC inline across the FFT passes, which changed the
 # FourierD3 forces at rounding level, so the flags stay exactly those of the library it came from).
@@ -145,7 +145,7 @@ if(TM_ISA_BUILD)
     nanobind_add_module(_core_${isa} NB_STATIC NB_DOMAIN turbomace_${isa}
                         cpp/bindings/module.cpp cpp/bindings/engine_f32_binding.cpp ${TM_CPU_SOURCES})
     target_include_directories(_core_${isa} PRIVATE cpp/include)
-    # 256-bit vectors: wider auto-vectorised loops were slower on Ice Lake
+    # 256-bit vectors: wider auto-vectorised loops are slower on Ice Lake
     target_compile_options(_core_${isa} PRIVATE
       $<$<COMPILE_LANGUAGE:CXX>:-O3 -Wall -Wno-unknown-pragmas -march=x86-64-${isa} -mprefer-vector-width=256>)
     target_compile_definitions(_core_${isa} PRIVATE TM_MODULE_NAME=_core_${isa})
@@ -191,14 +191,14 @@ if(TM_WITH_CUDA)
                         POSITION_INDEPENDENT_CODE ON CUDA_SEPARABLE_COMPILATION OFF)
   target_include_directories(turbomace_cuda PRIVATE cpp/include "${CMAKE_CURRENT_BINARY_DIR}/generated")
   target_compile_options(turbomace_cuda PRIVATE -O3 --expt-relaxed-constexpr -lineinfo)
-  # CUB in a private namespace (#483): CUB's cached device count is a function-local static whose guard variable is a
+  # CUB in a private namespace: CUB's cached device count is a function-local static whose guard variable is a
   # GNU unique symbol, shared with any other CUB of the same CCCL version and architectures in the process (a CUDA
   # KOKKOS LAMMPS loading libturbomace_lammps.so). The other copy's guard marked ours initialised, so every CUB call
   # saw zero devices ("invalid device ordinal"). cuda_engine_impl.cuh aliases `cub` to the wrapped namespace.
   target_compile_definitions(turbomace_cuda PRIVATE CUB_WRAPPED_NAMESPACE=turbomace_cub)
-  # libnvrtc is loaded at run time (cuda_nvrtc.hpp, #501): without it the engine runs its generic kernels
+  # libnvrtc is loaded at run time (cuda_nvrtc.hpp): without it the engine runs its generic kernels
   target_link_libraries(turbomace_cuda PUBLIC CUDA::cudart CUDA::cublas CUDA::cuda_driver ${CMAKE_DL_LIBS})
-  # the opt-in particle-mesh path of lr_les (#544): cuFFT and the host mesh code (option parsing, mesh sizes)
+  # the opt-in particle-mesh path of lr_les: cuFFT and the host mesh code (option parsing, mesh sizes)
   target_link_libraries(turbomace_cuda PUBLIC CUDA::cufft turbomace_mesh)
   if(OpenMP_CXX_FOUND)
     # host helpers shared with the CPU backend must be compiled identically (ODR)
@@ -208,7 +208,7 @@ if(TM_WITH_CUDA)
   endif()
   target_compile_definitions(_core PRIVATE TURBOMACE_CUDA)
   target_link_libraries(_core PRIVATE turbomace_cuda)
-  # NVRTC helper process (#507, cuda_nvrtc_helper.hpp): compiles the background NVRTC programs into the kernel cache,
+  # NVRTC helper process (cuda_nvrtc_helper.hpp): compiles the background NVRTC programs into the kernel cache,
   # so a process need not wait for them at exit. Host code only; it loads the caller's libnvrtc with dlopen and
   # links no CUDA library. Installed beside _core and libturbomace_lammps, where the engine looks for it.
   if(NOT WIN32)
@@ -245,7 +245,7 @@ if(TURBOMACE_DISPERSION)
     target_compile_definitions(_core PRIVATE TURBOMACE_DISPERSION)
     target_link_libraries(_core PRIVATE turbomace_dispersion)
   endif()
-  # Native FourierD3 (#551, opt-in reciprocal-space D3): new sources only, in cpp/src/fourier_d3. The host part is
+  # Native FourierD3 (opt-in reciprocal-space D3): new sources only, in cpp/src/fourier_d3. The host part is
   # built for each CPU module (baseline and the ISA variants); the CUDA part, with cuFFT, joins _core. Its FFT is the
   # shared mesh library's (turbomace_mesh above).
   file(GLOB TM_FD3_HOST_SOURCES CONFIGURE_DEPENDS cpp/src/fourier_d3/*.cpp)
@@ -284,7 +284,7 @@ if(TURBOMACE_DISPERSION)
 endif()
 
 # ---------------------------------------------------------------- LAMMPS library
-# libturbomace_lammps.so (#40; .dylib on macOS): the C table of turbomace/lammps_api.h with the native .tmace
+# libturbomace_lammps.so (.dylib on macOS): the C table of turbomace/lammps_api.h with the native .tmace
 # reader, for the LAMMPS pair styles; CPU engines always, the CUDA engine with the CUDA backend, the Metal engine
 # with the Metal backend (added in the Metal section below); no Python.
 option(TURBOMACE_LAMMPS_LIB "Build libturbomace_lammps (LAMMPS pair styles)" ON)
@@ -299,7 +299,7 @@ if(TURBOMACE_LAMMPS_LIB)
     target_compile_options(turbomace_lammps PRIVATE -march=${TURBOMACE_LAMMPS_MARCH} -mprefer-vector-width=256)
     target_compile_definitions(turbomace_lammps PRIVATE TM_LAMMPS_MARCH_NAME="${TURBOMACE_LAMMPS_MARCH}")
   endif()
-  # ISA variants of the CPU engines (#513): libturbomace_lammps_v3.so and _v4.so beside the library, built from the
+  # ISA variants of the CPU engines: libturbomace_lammps_v3.so and _v4.so beside the library, built from the
   # same sources for x86-64-v3 / -v4; the library loads the newest one the CPU runs at the first CPU load
   # (cpp/bindings/lammps_cpu_isa.cpp; TM_ISA forces one). Built when the _core ISA variants are (x86-64, not macOS,
   # not TURBOMACE_NATIVE) and no TURBOMACE_LAMMPS_MARCH is set. Hidden symbols and -Bsymbolic: a variant's engine code
@@ -345,7 +345,7 @@ if(TURBOMACE_LAMMPS_LIB)
     target_compile_definitions(turbomace_lammps PRIVATE TURBOMACE_CUDA)
     target_link_libraries(turbomace_lammps PRIVATE turbomace_cuda)
   endif()
-  if(TURBOMACE_DISPERSION)  # the opt-in FourierD3 of pair_style turbomace (fourier_d3 keyword, #551)
+  if(TURBOMACE_DISPERSION)  # the opt-in FourierD3 of pair_style turbomace (fourier_d3 keyword)
     target_compile_definitions(turbomace_lammps PRIVATE TURBOMACE_LAMMPS_FD3)
     target_link_libraries(turbomace_lammps PRIVATE turbomace_fourier_d3_host)
     if(TM_WITH_CUDA)
@@ -404,7 +404,7 @@ if(TM_WITH_METAL)
   message(STATUS "turbomace: Metal backend enabled")
 endif()
 
-# ---------------------------------------------------------------- build provenance (#556)
+# ---------------------------------------------------------------- build provenance
 # The source commit, whether the tree had uncommitted changes to tracked files, and the build options are compiled
 # into every extension module as a marker string (turbomace_doctor reads it from the file without importing the
 # module, so a stale environment can be identified). Read at configure time: edit-only rebuilds keep the old dirty

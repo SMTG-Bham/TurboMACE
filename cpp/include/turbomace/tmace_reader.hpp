@@ -1,4 +1,4 @@
-// Native reader of .tmace files (#40): the safetensors container written by turbomace.Program.save and the
+// Native reader of .tmace files: the safetensors container written by turbomace.Program.save and the
 // canonical lowering of its ops to engine add_op calls. Both Python and C++ hosts use this lowering; the
 // LAMMPS pair style reads files without Python.
 #pragma once
@@ -45,8 +45,8 @@ struct Lowered {
   std::vector<int> atomic_numbers;  // per model species
   bool node_inputs = false;         // the model reads per-atom input features (node_input ops)
   bool long_range = false;          // polar model: long-range ops that need cells, pbc, charge, spin, field
-  bool field_model = false;         // MACEField model (#545): a field_input op reads the external field
-  bool les = false;                 // MACELES (#544): an lr_les op reads the cells and pbc (not long_range: no charge)
+  bool field_model = false;         // MACEField model: a field_input op reads the external field
+  bool les = false;                 // MACELES: an lr_les op reads the cells and pbc (not long_range: no charge)
   bool sh_yzx = false;              // edge harmonics of (y, z, x) (meta sh_frame "yzx", PolarMACE); add_ops sets it
   std::vector<std::pair<std::string, int>> value_ids;  // names in first-appearance order, including aliases
   std::vector<OpCall> ops;
@@ -77,7 +77,7 @@ Lowered read(const std::string& path, const char* head);
 
 template <class Engine>
 void add_ops(Engine& e, const Lowered& L) {
-  if (L.sh_yzx) e.set_sh_frame(true);  // before the ops: PolarMACE's harmonics frame (#429)
+  if (L.sh_yzx) e.set_sh_frame(true);  // before the ops: PolarMACE's harmonics frame
   for (const auto& op : L.ops) e.add_op(op.kind, op.in, op.out, op.params);
 }
 

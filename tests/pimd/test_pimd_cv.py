@@ -1,4 +1,4 @@
-"""Collective-variable dividing surfaces for RPMD rates (#66): ``CartesianCV``, ``DistanceCV``,
+"""Collective-variable dividing surfaces for RPMD rates: ``CartesianCV``, ``DistanceCV``,
 ``pimd(..., constrain_centroid=...)`` and ``rpmd_rate(..., cv=...)``.
 
 References are exact because every model here is harmonic in each atom's position: the ring polymer's centroid

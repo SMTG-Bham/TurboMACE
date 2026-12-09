@@ -1,4 +1,4 @@
-"""libnvrtc is an optional run-time dependency of the CUDA backend (#501): it is loaded with dlopen, the extension does
+"""libnvrtc is an optional run-time dependency of the CUDA backend: it is loaded with dlopen, the extension does
 not link it, and without it the engine runs its generic kernels, giving the same bits as ``TM_JIT=0``."""
 
 import shutil

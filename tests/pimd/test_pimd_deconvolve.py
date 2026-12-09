@@ -1,4 +1,4 @@
-"""Deconvolution of Langevin thermostat broadening from power spectra (#531).
+"""Deconvolution of Langevin thermostat broadening from power spectra.
 
 A harmonic mode of frequency ``w0`` under Langevin friction ``gamma`` has the velocity spectrum
 ``(kB T/m) 2 gamma w^2 / ((w0^2 - w^2)^2 + gamma^2 w^2)``; :func:`turbomace.pimd.rpmd.langevin_kernel` builds it for

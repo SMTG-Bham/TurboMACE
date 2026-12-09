@@ -30,7 +30,7 @@ def _device():
 
 def _model(model, dev, precision="fp64", **load_options):
     if hasattr(model, "compute_torch"):
-        if load_options:  # a loaded model takes no other configuration (#474)
+        if load_options:  # a loaded model takes no other configuration
             from ..model import as_model
 
             model = as_model(model, **load_options)
@@ -93,9 +93,9 @@ def _resume(directory, comm, tm, skin, dev):
 
 def _polar_inputs(tm, at):
     """A polar model's total charge and spin multiplicity of the structure, read from ``at.info`` as ``compute`` reads
-    them (#427), or ``None`` for other models. A ``DistributedAtoms`` input (``at`` ``None``) has the defaults, charge 0
+    them, or ``None`` for other models. A ``DistributedAtoms`` input (``at`` ``None``) has the defaults, charge 0
     and spin 1. An external field is refused: its energy depends on the positions relative to the structure's
-    barycentre, which the ranks see wrapped differently. A MACELES model (#544) gets the defaults, which it ignores:
+    barycentre, which the ranks see wrapped differently. A MACELES model gets the defaults, which it ignores:
     its latent Ewald op takes the structure's cell and all-reduces its structure factors over the ranks as the polar
     ops do."""
     if getattr(tm, "is_les", False):
@@ -115,14 +115,14 @@ def _polar_inputs(tm, at):
 
 def _embedding_features(tm, at):
     """Joint-embedding features (charge, spin) of the structure, one row each, read from ``at.info`` as
-    ``compute(at)`` reads them and checked before the first evaluation (#355); ``None`` when the model has no joint
+    ``compute(at)`` reads them and checked before the first evaluation; ``None`` when the model has no joint
     embedding or the atoms come without an ``ase.Atoms`` (a :class:`DistributedAtoms` input, or a checkpoint resumed
     without the structure), which carry no ``info``: the model then sees the defaults (charge 0, spin
     multiplicity 1)."""
     from ..embedding import driver_features, per_atom_names
 
     per_atom = per_atom_names(getattr(tm, "program", None))
-    if per_atom:  # their rows would have to migrate with the atoms between the ranks (#431)
+    if per_atom:  # their rows would have to migrate with the atoms between the ranks
         raise NotImplementedError(f"domains= does not support per-atom embedding features ({sorted(per_atom)}); run "
                                   "without domains=")
     if at is None:
@@ -230,7 +230,7 @@ class SkinRule:
     ranks. With a fixed cell it is ``u >= skin / 2``.
 
     ``dt`` (MD, ASE time units): the same reduction also carries the largest ``|v| dt`` over the ranks, and above
-    :data:`turbomace.md.driver._RUNAWAY_STEP` :meth:`due` raises :class:`RunawayStep` on every rank (#387)."""
+    :data:`turbomace.md.driver._RUNAWAY_STEP` :meth:`due` raises :class:`RunawayStep` on every rank."""
 
     def __init__(self, dom, r_list, dt=None):
         self.dom, self.r_list = dom, float(r_list)
@@ -251,7 +251,7 @@ class SkinRule:
             if len(at)
             else torch.zeros(1, dtype=torch.float64, device=at.device)
         )
-        if self.dt is not None:  # the step's largest displacement |v| dt, in the same reduction (#387)
+        if self.dt is not None:  # the step's largest displacement |v| dt, in the same reduction
             s = (
                 torch.linalg.vector_norm(at.velocities, dim=-1).max().reshape(1) * self.dt
                 if len(at)
@@ -274,7 +274,7 @@ class SkinRule:
 
 class RunawayStep(FloatingPointError):
     """An atom moved more than :data:`turbomace.md.driver._RUNAWAY_STEP` in one step (``|v| dt``, the largest over
-    the ranks, so every rank raises it at the same step); the message is the batched driver's reason (#387)."""
+    the ranks, so every rank raises it at the same step); the message is the batched driver's reason."""
 
     def __init__(self, step_length):
         from ..md.driver import _fast_reason

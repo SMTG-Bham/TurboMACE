@@ -1,4 +1,4 @@
-"""Fixed-cell stochastic self-consistent harmonic approximation for a finite crystal supercell (#537).
+"""Fixed-cell stochastic self-consistent harmonic approximation for a finite crystal supercell.
 
 The Gaussian variational functional is F_h + <V - V_h>. In mass-weighted internal coordinates its
 gradients with respect to the centroid and position covariance C are -<f> and (<H_V> - D)/2, where

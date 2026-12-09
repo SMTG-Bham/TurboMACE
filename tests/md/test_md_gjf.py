@@ -1,4 +1,4 @@
-"""The G-JF Langevin thermostat and the Langevin piston barostat (#45).
+"""The G-JF Langevin thermostat and the Langevin piston barostat.
 
 * :class:`turbomace.md.GJF`: N. Gronbech-Jensen and O. Farago, Mol. Phys. 111, 983 (2013), eqs. 19-20. One step
   against the paper's equations; on harmonic forces the configurational average is exact at any stable time step

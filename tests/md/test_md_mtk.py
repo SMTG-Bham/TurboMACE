@@ -1,4 +1,4 @@
-"""The Martyna-Tobias-Klein barostats (#45): IsotropicMTK, MTK (full cell) and MaskedMTK.
+"""The Martyna-Tobias-Klein barostats: IsotropicMTK, MTK (full cell) and MaskedMTK.
 
 Lennard-Jones argon (``relax_helpers.LJModel``) stands in for a MACE model. Checks: argument validation, repr and
 to_dict round trips; the conserved quantity (Tuckerman et al. 2006; Shinohara 2026, eq. 17) with a deterministic

@@ -1,4 +1,4 @@
-"""Share of a path-integral step spent in the D3/D4 dispersion correction (#137, "measure first").
+"""Share of a path-integral step spent in the D3/D4 dispersion correction ("measure first").
 
 Ring-polymer contraction (Markland and Manolopoulos 2008) would evaluate the dispersion on fewer beads than MACE.
 Whether that pays depends on how much of a step the dispersion costs when it is evaluated on every bead, as

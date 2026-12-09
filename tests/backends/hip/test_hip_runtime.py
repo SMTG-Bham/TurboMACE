@@ -9,7 +9,7 @@ import pytest
 def hip_module():
     from turbomace._hip_backend import _import_torch_first
 
-    _import_torch_first()  # as load_backend does; importing _hip first would leave PyTorch no GPU (#457)
+    _import_torch_first()  # as load_backend does; importing _hip first would leave PyTorch no GPU
     try:
         return import_module("turbomace._hip")
     except ModuleNotFoundError as error:
@@ -53,7 +53,7 @@ def test_hip_device_discovery(hip_module):
 
 
 def test_backend_before_torch_shares_one_hip_runtime(hip_module):
-    """#457: loading the backend and using the device before PyTorch initializes must leave PyTorch a GPU."""
+    """Loading the backend and using the device before PyTorch initializes must leave PyTorch a GPU."""
     torch = pytest.importorskip("torch")
     if not getattr(torch.version, "hip", None):
         pytest.skip("needs a ROCm PyTorch")

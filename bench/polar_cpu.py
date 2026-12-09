@@ -1,4 +1,4 @@
-"""One fresh-process MACE-POLAR-1-S CPU full-call measurement for #333.
+"""One fresh-process MACE-POLAR-1-S CPU full-call measurement.
 
 Set OMP/MKL/OpenBLAS thread counts and affinity before starting Python. Use the same
 export and this worker with each build; TM_BENCH_ENGINE_ROOT identifies its checkout.

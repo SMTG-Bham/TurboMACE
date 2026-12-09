@@ -302,8 +302,8 @@ def _settled(cache, want, timeout=300):
 
 
 def test_helper_process_compiles_the_background_programs(tmp_path):
-    """The multi-node kernels a second large call asks for are compiled by turbomace-nvrtc-helper (TM_NVRTC_HELPER,
-    #507), not by the process, which exits without waiting for them: the helper fills the cache with the entries the
+    """The multi-node kernels a second large call asks for are compiled by turbomace-nvrtc-helper (TM_NVRTC_HELPER),
+    not by the process, which exits without waiting for them: the helper fills the cache with the entries the
     in-process path (TM_NVRTC_HELPER=0) writes, and the next process compiles nothing and takes the multi-node kernels
     from the cache at its first call. Same bits throughout."""
     ref_dir, new_dir = tmp_path / "ref", tmp_path / "new"

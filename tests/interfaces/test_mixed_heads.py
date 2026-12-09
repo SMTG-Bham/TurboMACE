@@ -1,4 +1,4 @@
-"""Mixed heads in one batch (#516): a program exported with several heads evaluates each structure with its own head.
+"""Mixed heads in one batch: a program exported with several heads evaluates each structure with its own head.
 
 Each structure must get the bits the single-head program of its head gives it in the same batch: the backbone is
 shared, every head's readout is the single-head export's, and the energy op takes each atom's head's terms in the
@@ -65,7 +65,7 @@ def _head_of(program, at):
 def test_mixed_batch_equals_single_head_programs_bit_for_bit(case, precision):
     """Every structure of a mixed batch has the bits of its head's single-head program (energy, forces, stress, node
     energies; also without forces): that program run on the same batch, and on the structures of that head alone
-    (the CPU engine's results do not depend on the other structures of a batch). On macOS to rounding (#480,
+    (the CPU engine's results do not depend on the other structures of a batch). On macOS to rounding (
     ``tolerances.BATCH_BITS``)."""
     structures = _structures(case["heads"])
     rows = _rows(structures)
@@ -226,7 +226,7 @@ def test_ase_calculator_recomputes_when_the_head_changes(case):
 @pytest.mark.parametrize("device", ["cuda", "cuda:0", "hip", "metal"])
 def test_gpu_backends_take_the_default_head_of_a_multi_head_program(device):
     """CUDA, HIP and Metal have no per-atom head selection: loading a multi-head program warns and reduces it to its
-    default head before any backend is touched (#549; without that device here the load then fails)."""
+    default head before any backend is touched (without that device here the load then fails)."""
     from turbomace import TurboMACEWarning
 
     program = export_model(make_model(heads=["a", "b"]), heads="all")
@@ -279,7 +279,7 @@ def test_pimd_with_mixed_heads_follows_each_heads_run():
 
 def test_vibrations_with_mixed_heads_match_each_molecule_alone():
     """Vibrations of molecules with different heads in one run (their displaced copies batched together): each
-    result has the bits of its molecule's run alone with its head's single-head program (on macOS to rounding, #480)."""
+    result has the bits of its molecule's run alone with its head's single-head program (on macOS to rounding)."""
     from turbomace.vibrations import Vibrations
 
     model = make_model(heads=["a", "b"])
@@ -313,7 +313,7 @@ def test_relax_with_mixed_heads_matches_each_structure_alone():
         # bit of a position (5.6e-17 A here; a single-head program relaxed batched and alone differs as much), so
         # the trajectories agree to rounding
         assert out[s].steps == alone.steps and out[s].converged == alone.converged
-        # on macOS the engine's batched and single results differ in the last bits too (#480): 300 FIRE steps grow
+        # on macOS the engine's batched and single results differ in the last bits too: 300 FIRE steps grow
         # them to 2e-11 eV
         tol = 1e-12 if BATCH_BITS else 1e-9
         assert abs(out[s].energy - alone.energy) <= tol * max(1.0, abs(alone.energy))

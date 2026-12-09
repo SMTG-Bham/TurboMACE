@@ -1,4 +1,4 @@
-"""``turbomace version`` / ``doctor`` / ``bench`` (turbomace_doctor, #556): provenance read without importing the
+"""``turbomace version`` / ``doctor`` / ``bench`` (turbomace_doctor): provenance read without importing the
 extension, the checks of a healthy installation (CPU, and CUDA when a device is visible), and what a broken or stale
 installation looks like."""
 
@@ -40,7 +40,7 @@ def test_version_reads_the_provenance_without_importing_the_extension():
 
 
 def test_every_compiled_file_carries_the_same_provenance():
-    """The extension modules, the LAMMPS library and its ISA variants (#513) all embed the build's provenance: the
+    """The extension modules, the LAMMPS library and its ISA variants all embed the build's provenance: the
     variants lacked it, so `turbomace doctor` warned on every Linux x86-64 build."""
     prov = info.provenance()
     files = [e for e in prov["extensions"] if e["file"].startswith(("_core", "_hip", "libturbomace_lammps"))]

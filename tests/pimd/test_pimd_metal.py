@@ -1,4 +1,4 @@
-"""Path-integral runs with a Metal model (#391): the bead forces are evaluated in float32 on the Apple GPU, the
+"""Path-integral runs with a Metal model: the bead forces are evaluated in float32 on the Apple GPU, the
 ring-polymer state stays in float64 on the CPU, and the run follows the CPU engine within fp32 error."""
 
 import numpy as np

@@ -1,4 +1,4 @@
-"""One structure over a 3D grid of ranks (#39): DomainSystem against one GPU.
+"""One structure over a 3D grid of ranks: DomainSystem against one GPU.
 
 Eight ranks (2x2x2) share the available GPUs through gloo (NCCL needs one GPU per rank), so this runs on two.
 """
@@ -46,7 +46,7 @@ def _worker(rank, size, port, model_path, out_dir):
     comm = Comm()
     for t in (F, X, V):
         comm.allreduce(t)
-    # the public entry points on one rank (#120): md(domains=), relax(domains=) at fixed and free cell
+    # the public entry points on one rank: md(domains=), relax(domains=) at fixed and free cell
     from turbomace.md import MD
     from turbomace.relax import FIRE, ExpCell, NoCell, Relaxation
 
@@ -71,7 +71,7 @@ SINGLE_RELAX = dict(fmax=0.05, skin=SKIN, steps=15)
 
 
 def test_domain_grid_matches_one_gpu(tmp_path):
-    """A single rank (no neighbours, the 1-GPU baseline of strong scaling, #120) against the plain engine and MD, and
+    """A single rank (no neighbours, the 1-GPU baseline of strong scaling) against the plain engine and MD, and
     md(domains=) and relax(domains=) on it against the plain paths (eight ranks against one GPU:
     test_load_balance_moves_cuts_and_keeps_results)."""
     import torch.multiprocessing as mp
@@ -285,7 +285,7 @@ def test_md_stops_on_every_rank_when_it_blows_up(tmp_path):
 
 def _voided():
     """The test structure with the atoms beyond 60% of the first axis removed: dense on one side, empty on the
-    other, so an even grid puts most of the work on half of the ranks (#43)."""
+    other, so an even grid puts most of the work on half of the ranks."""
     at = domain_structure()
     keep = at.get_scaled_positions(wrap=True)[:, 0] < 0.6
     return at[keep]
@@ -305,7 +305,7 @@ def _balance_worker(rank, size, port, model_path, out_dir):
     at = _voided()
     N = len(at)
     comm = Comm()
-    # 2x2x2, so the first axis, half empty, is split (choose_grid's fewest-ghost grid for this cell is 1x2x4, #678)
+    # 2x2x2, so the first axis, half empty, is split (choose_grid's fewest-ghost grid for this cell is 1x2x4)
     grid = Grid(at.cell.array, size, tm.r_max + SKIN, dims=(2, 2, 2))
     da = DistributedAtoms.from_replicated(at, grid, rank, dev)
     dom = DomainSystem(tm, da, comm, skin=SKIN)
@@ -318,7 +318,7 @@ def _balance_worker(rank, size, port, model_path, out_dir):
     assert small._bufs[0].numel() < small.send_off[-1] * tm.engine.halo_width
     assert chunked["energy"] == even["energy"]
     assert torch.equal(chunked["forces"], even["forces"]) and torch.equal(chunked["stress"], even["stress"])
-    # ranks with different halo rows exchange the same column chunks (#120): sized from each rank's own rows, a rank
+    # ranks with different halo rows exchange the same column chunks: sized from each rank's own rows, a rank
     # with fewer rows took wider chunks, so fewer message rounds, and the run hung. A buffer of 2.5 columns of the
     # largest rank's rows gives 2 columns per round on every rank; the old rule would have differed between ranks.
     rows = torch.tensor([max(dom.send_off[-1], dom.recv_off[-1], 1)], dtype=torch.float64, device=dev)
@@ -331,7 +331,7 @@ def _balance_worker(rank, size, port, model_path, out_dir):
     assert uneven._halo_cap // int(rows[0]) == 2
     assert uchunk["energy"] == even["energy"]
     assert torch.equal(uchunk["forces"], even["forces"]) and torch.equal(uchunk["stress"], even["stress"])
-    # TM_HALO_OVERLAP (#120): owned rows sorted (interior, boundary), the conv's exchanges beside its interior rows.
+    # TM_HALO_OVERLAP: owned rows sorted (interior, boundary), the conv's exchanges beside its interior rows.
     # The overlap (1) gives the bits of its node order without it (2), whole and chunked; the order itself changes
     # sums at rounding level against the default (0)
     res = {}
@@ -384,7 +384,7 @@ def _balance_worker(rank, size, port, model_path, out_dir):
 
 
 def test_load_balance_moves_cuts_and_keeps_results(tmp_path):
-    """Cut planes weighted by work (#43) on a half-empty cell: the edge imbalance drops, energy, forces and
+    """Cut planes weighted by work on a half-empty cell: the edge imbalance drops, energy, forces and
     stress equal the even grid's and one GPU's to rounding (and the even grid's bit for bit with the halo exchanged
     in column chunks), every atom is owned once, a balanced checkpoint restarts on an even grid, and MD that
     rebalances at every rebuild follows the one-GPU trajectory."""
@@ -501,7 +501,7 @@ def _counts_worker(rank, size, port, model_path, out_dir):
 
 
 def test_counts_only_graph_matches_stored_edges(tmp_path):
-    """A domain's counts-only graph (#120, TM_DD_COUNTS): the search keeps only each atom's receiver degree (owned
+    """A domain's counts-only graph (TM_DD_COUNTS): the search keeps only each atom's receiver degree (owned
     atoms' neighbours, ghosts none) and its ghost neighbours (boundary rows of the halo overlap's node order), and the
     engine regenerates every edge from the cell list. Energy, forces, stress, per-atom edges, overlapped exchanges and
     an MD trajectory across rebuilds equal those of the stored edges in the same plan (edges regenerated per tile,

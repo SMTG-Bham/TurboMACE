@@ -1,4 +1,4 @@
-"""bench/domain/check_energies.py (#120): domain-decomposition runs of one structure agree in energy on every GPU
+"""bench/domain/check_energies.py: domain-decomposition runs of one structure agree in energy on every GPU
 count, and the check fails on a difference a halo error would make."""
 import json
 from pathlib import Path

@@ -1,4 +1,4 @@
-"""Common harness of the comprehensive benchmark set (archive/reports/benchmark-plan.md).
+"""Common harness of the comprehensive benchmark set.
 
 One fresh subprocess per (package, case); every record is one JSON line in
 ``bench/baselines/plan-2026-11/<row>-<package>.jsonl``.
@@ -12,9 +12,9 @@ Packages (key -> environment script in ``scripts/cluster/envs/``):
   mt-cueq  mace-torch + cuEquivariance (enable_cueq); same scopes as mt
   sx-cap, sx-thr  Symmetrix-XL 0.1.1, execution_profile capacity / speed; scope ``ase`` only (no graph entry point)
   mt-cueq13, mt-oeq  mace-torch 0.3.17 + cuEquivariance 0.13 / OpenEquivariance 0.8 (pip torch, env ``cueq13``)
-  ts-mt-cueq13  torch-sim 0.6.2 driving that mace-torch model converted to cuEquivariance (env ``cueq13``; #123)
+  ts-mt-cueq13 torch-sim 0.6.2 driving that mace-torch model converted to cuEquivariance (env ``cueq13``)
   sx012-cap, sx012-thr  Symmetrix-XL 0.1.2 (env ``sx012``), as sx-cap / sx-thr
-  sx020-cap, sx020-thr  Symmetrix-XL 0.2.0 PyPI wheels, CUDA sm80 backend (env ``sx020``; #369), as sx-cap / sx-thr;
+  sx020-cap, sx020-thr Symmetrix-XL 0.2.0 PyPI wheels, CUDA sm80 backend (env ``sx020``), as sx-cap / sx-thr;
            ``variant`` ``{"sx_json": "<name>"}`` picks ``cache/sxjson020/<name>.json`` (default: the model key)
   ref     mace-torch fp64 reference (not timed): writes the fidelity reference arrays
 
@@ -179,7 +179,7 @@ def make_structure(kind: str, spec, seed: int = 1, rattle: float = 0.02):
 
 
 def cu_polycrystal(n: int, seed: int = 1, rattle: float = 0.02, a0: float = 3.615, dmin: float = 2.0):
-    """Periodic Voronoi polycrystal of fcc Cu in a cubic box of edge ``n * a0`` (about 4 n^3 atoms), #495.
+    """Periodic Voronoi polycrystal of fcc Cu in a cubic box of edge ``n * a0`` (about 4 n^3 atoms).
 
     Our own test structure (no competitor defines one): ``max(4, min(64, 4 n^3 // 10000))`` grains, about 10,000
     atoms each, seeded uniformly at random with random orientations. Each grain keeps its lattice sites whose nearest
@@ -531,7 +531,7 @@ def build_sx(case, profile):
             a.calc = calc
     base = [a.positions.copy() for a in ats]
     rng = np.random.default_rng(0)
-    # a new configuration every call without timing the random draw (#108: about 40 ns per atom, which the
+    # a new configuration every call without timing the random draw (which the
     # TurboMACE runners do not pay): one displacement per member, drawn here, its sign flipped each call
     noise = [1e-3 * rng.normal(size=b.shape) for b in base]
     sign = [1.0]

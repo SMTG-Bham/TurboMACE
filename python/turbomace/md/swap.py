@@ -36,7 +36,7 @@ class SwapMonteCarlo:
                  dispersion=None, elements=None, spline_mem_budget=None, num_threads=None, head=None):
         from ..model import resolve_potential
 
-        # a path takes the options of turbomace.load (#474); a loaded model must match them
+        # a path takes the options of turbomace.load; a loaded model must match them
         self.model = resolve_potential(model, "SwapMonteCarlo", needs=("compute",), device=device, precision=precision,
                                        radial=radial, spline_tol=spline_tol, dispersion=dispersion, elements=elements,
                                        spline_mem_budget=spline_mem_budget, num_threads=num_threads, head=head)

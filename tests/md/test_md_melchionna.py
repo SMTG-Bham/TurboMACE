@@ -1,4 +1,4 @@
-"""Melchionna NpT (#45): Melchionna, Ciccotti and Holian, Mol. Phys. 78, 533 (1993); Melchionna, PRE 61, 6165
+"""Melchionna NpT: Melchionna, Ciccotti and Holian, Mol. Phys. 78, 533 (1993); Melchionna, PRE 61, 6165
 (2000). Classes, the conserved quantity (second order in dt), the triangular cell and its orientation, the mask,
 batching, the mean pressure, and the mean volume against ASE's MelchionnaNPT as a black-box oracle.
 

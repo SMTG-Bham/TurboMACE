@@ -20,14 +20,13 @@ References
   is cut only if ``dt f_dec >= dt_min`` (lines 23-25), and neither ``dt`` nor ``alpha`` is reset
   during the first ``N_delay`` iterations (line 22). The half step back (line 28) is bounded by the
   step actually taken (the velocity can exceed the step cap). The MD step after it (line 31, Algorithm 4)
-  takes ``F(x(t))`` at the corrected positions, so the forces are evaluated there first (#517; also the
+  takes ``F(x(t))`` at the corrected positions, so the forces are evaluated there first (also the
   order of operations of the authors' LAMMPS ``min_style fire``): an uphill iteration costs two
   evaluations. The paper's stop after ``N(P<=0)_max`` (2000) consecutive uphill steps is not
   implemented: the driver's ``steps`` bounds a run.
 * ABC-FIRE: S. Echeverri Restrepo and P. Andric, Comput. Mater. Sci. 218, 111978 (2023). FIRE 2.0
   with a bias-corrected mixing and a per-component velocity cap; by default without the evaluation after
-  the half step back (as LAMMPS's ABC-FIRE; with it, ABC-FIRE took up to 33% more evaluations on most of
-  the #517 sets and at most 4% fewer on the others).
+  the half step back (as LAMMPS's ABC-FIRE; with it, ABC-FIRE usually took more evaluations).
 * L-BFGS: J. Nocedal and S. J. Wright, *Numerical Optimization*, 2nd ed., Springer 2006,
   Algorithm 7.4 (two-loop recursion) with the scaling of eq. 7.20.
 * BFGS: same book, inverse-Hessian update eq. 6.17; a pair with ``s.y <= eps`` is skipped, which
@@ -221,7 +220,7 @@ class Optimizer:
     needs_energy = False  # True: step() also takes energy= (per-system objective at x)
     uses_cell_scale = False  # True: reads Layout.cell_scale (the driver builds it only then)
     uses_context: bool = False
-    mps_state = False  # runs on the float32 state of a Metal model on mps (#391; others keep the float64 host state)
+    mps_state = False  # runs on the float32 state of a Metal model on mps (others keep the float64 host state)
 
     def __init_subclass__(cls, **kw):
         super().__init_subclass__(**kw)
@@ -345,11 +344,10 @@ class FIRE2(Optimizer):
     step returns only the step back; the next call, with the new forces, takes the MD step and starts no new
     iteration). ``RelaxResult.steps`` counts evaluations, so an uphill iteration counts two; the first
     iteration (``v = 0``) has nothing to step back and costs one. ``False`` takes the MD step with the forces of
-    the point before the step back, in the same displacement (one evaluation per iteration: the behaviour before
-    #517, bit for bit). Measured in #517 (MACE-OMAT-0 medium, fmax 0.01 and 0.001, 340 structures): with it
-    FIRE 2.0 took 2-12% more evaluations on bulk, vacancy and slab relaxations (about two uphill iterations per
-    structure) and 4-20% fewer on molecules, whose stiff bonds otherwise turn uphill again after a step back
-    (half as many uphill iterations); every structure converged to the same minimum either way."""
+    the point before the step back, in the same displacement (one evaluation per iteration, bit for bit the earlier
+    behaviour). The step back costs 2-12% more evaluations on bulk, vacancy and slab relaxations and saves 4-20% on
+    molecules, whose stiff bonds otherwise turn uphill again after a step back; every structure converges to the same
+    minimum either way."""
 
     mps_state = True
     tags = {"v": "row", "dt": "sys", "a": "sys", "n": "sys", "fresh": "sys", "last": "row", "i": "sys", "pend": "sys"}
@@ -455,7 +453,7 @@ class LBFGS(Optimizer):
     def step(self, st, lay, x, f, live):
         # the history is a ring per system (slot head - 1 newest); every step writes its pair into the oldest slot,
         # so the step is the same computation every time and can replay as a CUDA graph (W4). Large batches
-        # (_lbfgs_lean) write the ring in place and run directly: no graph copies of the history (#499)
+        # (_lbfgs_lean) write the ring in place and run directly: no graph copies of the history
         keys = ("s", "y", "rho", "gamma", "valid", "head", "prev_x", "prev_g", "has_prev")
         state = tuple(st[k] for k in keys)
         if _lbfgs_lean(x.shape[0]):
@@ -467,17 +465,17 @@ class LBFGS(Optimizer):
 
     def work_vectors(self, rows):
         """Row vectors of device memory the state and a step take (:func:`turbomace._driver_graph.
-        optimizer_work_bytes`), or ``None`` for the generic estimate: the lean step (#499) keeps the 2 m history
+        optimizer_work_bytes`), or ``None`` for the generic estimate: the lean step keeps the 2 m history
         vectors, prev_x and prev_g, and up to 16 vectors of temporaries and step inputs at its peak."""
         return 2 * self.m + 2 + _LBFGS_LEAN_TEMPS if _lbfgs_lean(rows) else None
 
 
-# L-BFGS steps on this many rows or more write the history ring in place and run without a CUDA graph (#499): the
+# L-BFGS steps on this many rows or more write the history ring in place and run without a CUDA graph: the
 # graph's static copies of the history, its outputs and their clones were ~130 row vectors per step beside the 2 m
 # of history (6.75 GB at 2.16M atoms), and at this size the step's ~400 launches are a few ms against seconds of
 # engine time. TM_LBFGS_LEAN=0: never (the graphed path at every size), =1: at every size (tests).
 _LBFGS_LEAN_ROWS = 1 << 20
-_LBFGS_LEAN_TEMPS = 16  # measured at 2.16M rows: peak 58.5 row vectors with the 42 of state (job 62856706)
+_LBFGS_LEAN_TEMPS = 16  # peak of 58.5 row vectors at 2.16M rows, with the 42 of state
 
 
 def _lbfgs_lean(rows):
@@ -549,7 +547,7 @@ def _graphed_core(core, row_sys, n_sys, *args):
 def _lbfgs_ring(lay, state, x, f, live, p, inplace):
     """One L-BFGS step on per-system history rings: the new state and the step. The step's pair goes into each
     system's oldest slot (``head``) and the two-loop recursion (:func:`_two_loop`) reads the slots newest first, the
-    same sums in the same order as the shifted history before #499, so the same bits. ``inplace``: the ring is
+    same sums in the same order as a shifted history, so the same bits. ``inplace``: the ring is
     written in place (the write is the same on a retry of the same step, so a retry after running out of memory
     stays correct); otherwise the state is copied first and the function is pure (graph replay)."""
     hs, hy, hrho, hgamma, hvalid, head, prev_x, prev_g, has_prev = state

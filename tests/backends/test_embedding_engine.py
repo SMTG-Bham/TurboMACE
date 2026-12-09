@@ -1,4 +1,4 @@
-"""Per-system joint-embedding rows gathered by the engines, the cached rows and CUDA graph replay (#23)."""
+"""Per-system joint-embedding rows gathered by the engines, the cached rows and CUDA graph replay."""
 
 import os
 
@@ -124,7 +124,7 @@ def test_cuda_graph_with_node_inputs_replays_without_recapture(program, monkeypa
 @pytest.mark.metal
 @requires_metal
 def test_metal_embedding_rows_match_per_atom_rows_and_cpu(program):
-    """Metal gathers the per-system rows itself (#508): the same outputs as the per-atom rows, through cache hits,
+    """Metal gathers the per-system rows itself: the same outputs as the per-atom rows, through cache hits,
     changed features and layout switches, and within fp32 tolerance of the CPU."""
     cpu = load(program)
     metal = load(program, device="metal", precision="fp32")

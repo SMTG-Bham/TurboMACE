@@ -1,4 +1,4 @@
-"""Native FourierD3 (#551) on the host: the FFT, the decomposition, parity with the torch reference
+"""Native FourierD3 on the host: the FFT, the decomposition, parity with the torch reference
 (``turbomace.FourierD3``, backend="torch") to the float64 accuracy targets, and the opt-in model correction."""
 
 import numpy as np

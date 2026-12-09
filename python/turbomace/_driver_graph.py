@@ -20,7 +20,7 @@ def _image_shift_engine(tm, shifts_idx):
 
 
 def _metal_search(tm):
-    """Metal models build their skin graph with the GPU neighbour search (``prepare_graph_search``, #391);
+    """Metal models build their skin graph with the GPU neighbour search (``prepare_graph_search``);
     ``TM_METAL_GRAPH=0`` keeps the host list and the host-sorted ``prepare_graph``."""
     from .model import TurboMACE
 
@@ -32,8 +32,7 @@ def _release_for_rebuild(tm, n_atoms, per_atom=0):
 
     A CUDA engine keeps its workspace when the list fits beside it (W2), unless an evaluation after an earlier
     rebuild of a batch this large ran out of memory (``tm._rebuild_release_atoms``, set by :func:`note_rebuild_oom`):
-    then every later rebuild from that size releases it (#499: 19.7M atoms fp32 MD kept it with 10.2 GiB free, and
-    the engine call after the search failed with 0.96 GiB free, twice in 8 steps; each failure requeued the structure).
+    then every later rebuild from that size releases it.
     ``TM_REBUILD_LEARN=0`` keeps the rule of the list size alone (A/B)."""
     from .model import _CUDA_RELEASE_CACHE_ATOMS, TurboMACE, _release_cpu_for_list, _release_for_list
 
@@ -47,7 +46,7 @@ def _release_for_rebuild(tm, n_atoms, per_atom=0):
         elif getattr(tm, "is_hip", False):
             tm.engine.release_workspace()
         else:
-            _release_cpu_for_list(tm.engine, n_atoms)  # the same rule in host memory (#505)
+            _release_cpu_for_list(tm.engine, n_atoms)  # the same rule in host memory
 
 
 def note_rebuild_oom(tm, n_atoms):
@@ -81,12 +80,12 @@ _RESERVE_QUANTUM = 256 << 20  # the reservation moves in these steps, so small c
 
 
 def optimizer_work_bytes(opt, rows, n_sys=1, dense_rows=0):
-    """Device bytes a relaxation optimiser's state and step temporaries take on ``rows`` packed rows (#114), from its
+    """Device bytes a relaxation optimiser's state and step temporaries take on ``rows`` packed rows, from its
     state tags; measured at 2.16M atoms (one row vector = 24 bytes per row): the graph-captured L-BFGS step with
     ``memory=20`` grew torch's pool by about 400 row vectors over its first two steps (~130 vectors of temporaries
     besides the 2 x 20 history), FIRE by 8 and FIRE 2.0 by 6. Here: 6 + 4 per ``row`` tag + 10 m per ``hist_row`` tag,
     and a dense Hessian (BFGS) three times over; an optimiser's ``work_vectors(rows)``, when it gives a number,
-    replaces the row-vector count (the lean L-BFGS step from 2^20 rows, #499)."""
+    replaces the row-vector count (the lean L-BFGS step from 2^20 rows)."""
     tags = list(opt.tags.values())
     m = int(getattr(opt, "m", 0) or getattr(opt, "memory", 0) or 0)
     own = getattr(opt, "work_vectors", None)
@@ -98,7 +97,7 @@ def optimizer_work_bytes(opt, rows, n_sys=1, dense_rows=0):
 
 
 class EngineReserve:
-    """Keeps a large CUDA engine's memory choosers clear of what the driver will still allocate (#114): before each
+    """Keeps a large CUDA engine's memory choosers clear of what the driver will still allocate: before each
     evaluation of a batch, ``engine.reserve_external`` is what the driver expects to need (``need``) less what torch's
     pool has grown since the batch started (what the driver has already taken is no longer in the free memory the
     engine measures, so it is not counted twice). The first evaluation of a batch plans around the whole need; once
@@ -164,9 +163,8 @@ def _counts_only(tm, n_atoms):
     """The ``counts_only`` argument of the skin search: ``False`` (stored edges), ``True`` or a callable of the edge
     count (decided after the count pass). ``TM_MD_REGEN=1`` always, ``0`` never, ``TM_COUNTS_GRAPH=0`` never;
     default: from 2^21 atoms (always tiled) always, from 2^20 as :meth:`TurboMACE.compute` decides (the last call
-    was tiled, or the stored list and graph, 36 bytes per edge, would not fit). 10.0M atoms fp32 per MD step: stored
-    edges 30.83 s, counts-only 28.91 s (the stored list is no faster than regenerating it, and the arena stays
-    allocated beside the search); the stored path cannot run MD beyond about 16M atoms (W1)."""
+    was tiled, or the stored list and graph, 36 bytes per edge, would not fit). The stored list is no faster than
+    regenerating it, and its arena stays allocated beside the search; the stored path cannot run MD beyond about 16M atoms (W1)."""
     if not _regen_cells(tm, n_atoms) or env_off("TM_COUNTS_GRAPH"):
         return False
     if env_is("TM_MD_REGEN", "1") or n_atoms >= _MD_COUNTS_ATOMS:
@@ -194,7 +192,7 @@ def build_graph(tm, pos, cell, pbc, system, n_systems, r_list, *, fixed_cell=Fal
     call, as in one MD batch) keeps the host-side preparation of the search and of the skin reference between rebuilds.
 
     ``ws`` (a dict; the drivers' :class:`~turbomace._evaluation.BatchedEvaluator` passes one): receives the search's
-    uploaded bin table, so the skin reference keeps views of its frames and inverses instead of copies (#118 round 2).
+    uploaded bin table, so the skin reference keeps views of its frames and inverses instead of copies (round 2).
     """
     from .model import _COUNTS_SEARCH_BYTES_PER_ATOM, TurboMACE
 
@@ -209,7 +207,7 @@ def build_graph(tm, pos, cell, pbc, system, n_systems, r_list, *, fixed_cell=Fal
     _release_for_rebuild(tm, len(pos), _COUNTS_SEARCH_BYTES_PER_ATOM if counts_only is True else 0)
     engine_graph = isinstance(tm, TurboMACE) and tm.is_cuda  # the engine takes image indices: no per-edge system
     ws = ws if engine_graph else None  # (edges that the engine copies at once; anything else keeps its own arrays)
-    # #118: one host copy of the cells and flags serves the search and the skin reference (the reference took its
+    # one host copy of the cells and flags serves the search and the skin reference (the reference took its
     # determinants and inverses on the device: ~37 launches and a sync; TM_SKIN_HOST=0); fixed-cell MD keeps both in
     # ``cache`` instead. The drivers build ``system`` themselves, so the search skips its range check, which also lets
     # batches up to 4096 atoms take its fused path (4 launches and one sync instead of ~30 and two; TM_NL_TRUSTED=0).
@@ -228,7 +226,7 @@ def build_graph(tm, pos, cell, pbc, system, n_systems, r_list, *, fixed_cell=Fal
         cell_h = np.ascontiguousarray(cell_h.reshape(S, 3, 3))
         lin = _host_cell_lin(cell_h)
         host = (cell_h, np.broadcast_to(pbc_h.reshape(-1, 3), (S, 3)).copy(), lin)
-    with omp_threads(tm):  # a CPU model's num_threads (#505); a shared no-op otherwise
+    with omp_threads(tm):  # a CPU model's num_threads; a shared no-op otherwise
         snd, rcv, esys, images = batched_neighbor_list(pos, cell if host is None else host[0],
                                                        pbc if host is None else host[1], r_list, system, n_systems,
                                                        compact=True, cells=cells, with_system=not engine_graph,
@@ -257,7 +255,7 @@ def build_graph(tm, pos, cell, pbc, system, n_systems, r_list, *, fixed_cell=Fal
 
 
 def _order_kw(tm, positions):
-    """``positions=`` for a CUDA engine's spatial node order (#109); nothing for other engines or stand-ins, whose
+    """``positions=`` for a CUDA engine's spatial node order; nothing for other engines or stand-ins, whose
     ``prepare_graph`` need not take the keyword."""
     return {"positions": positions} if positions is not None and getattr(tm, "is_cuda", False) else {}
 
@@ -265,7 +263,7 @@ def _order_kw(tm, positions):
 def graph_inputs(tm, graph, species, system, cell, n_systems, own=True, positions=None):
     """``(edges, extra kwargs)`` for ``compute_torch``, preparing engine ownership at most once per graph.
 
-    ``positions`` (the list's positions) let a CUDA engine order the atoms spatially (#109).
+    ``positions`` (the list's positions) let a CUDA engine order the atoms spatially.
     ``own=False`` keeps the edges with the caller: the engine holds one prepared graph, so a caller alternating
     between several graphs on one model (the path-integral force microbatches) passes them explicitly."""
     if "metal_search" in graph:  # Metal: the GPU search at the positions of the rebuild

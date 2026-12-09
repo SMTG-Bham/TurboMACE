@@ -1,4 +1,4 @@
-"""Vibrations with partial constraints (#431): FixCartesian, FixedPlane and FixedLine.
+"""Vibrations with partial constraints: FixCartesian, FixedPlane and FixedLine.
 
 An atom under a partial constraint is displaced only along its free directions (the unfixed axes for FixCartesian,
 two in-plane directions for FixedPlane, the line for FixedLine; several constraints intersect), and has one mode per

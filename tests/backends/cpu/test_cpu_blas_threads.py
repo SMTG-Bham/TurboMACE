@@ -1,11 +1,11 @@
-"""CPU threads (#314): the BLAS stays single-threaded inside engine calls, and a model's own thread count.
+"""CPU threads: the BLAS stays single-threaded inside engine calls, and a model's own thread count.
 
 Oversubscription: a fresh process runs a model whose calls go through the BLAS (exact radial MLP, TM_LIN_KERNEL=0)
 with T OpenMP threads (up to 16, as many as this process may use) and the BLAS's own thread variables unset, while a
 Python thread counts the process's threads in /proc/self/task. The engine's OpenMP team adds T - 1 threads; a BLAS
 that starts threads of its own inside the engine's (MKL's Intel threading layer under GNU OpenMP, a pthreads BLIS or
-OpenBLAS) adds up to T (T - 1) more. Run this file against each BLAS build to check that build (the per-BLAS job of
-#314 does it for OpenBLAS, MKL with both threading layers, BLIS and FlexiBLAS).
+OpenBLAS) adds up to T (T - 1) more. Run this file against each BLAS build to check that build (OpenBLAS, MKL with both
+threading layers, BLIS and FlexiBLAS).
 
 Thread-count API (TurboMACE.num_threads, Engine.num_threads): a model set to n threads in a process started with
 OMP_NUM_THREADS=1 gives the same bits as the default in a process started with OMP_NUM_THREADS=n, the calling
@@ -79,7 +79,7 @@ def _threads():
 
 def _run(mode, precision, omp, engine_threads=-1, extra=None, remove=()):
     # BLAS thread variables unset: inherited MKL_NUM_THREADS=1 (conftest) left the OpenMP count at 1 before any engine
-    # call (seen in job 61720327; presumably torch, which the export imports, applies it)
+    # call (presumably torch, which the export imports, applies it)
     env = python_env(dict(extra or {}, OMP_NUM_THREADS=str(omp), TM_LIN_KERNEL="0"),
                      remove=("TM_PROFILE", "TM_BLAS_SCOPE", "TM_LIN_KERNEL") + BLAS_VARS + tuple(remove))
     r = run_python(SCRIPT, mode, precision, engine_threads, env=env)
@@ -163,9 +163,9 @@ np.savez(out, **res)
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 @pytest.mark.parametrize("isa", ["auto", "base"])
 def test_polar_results_do_not_depend_on_thread_count(tmp_path, precision, isa):
-    """Polar models (#494): energies, forces, stress, charges and dipoles of a 216-atom cell and of the five small
+    """Polar models: energies, forces, stress, charges and dipoles of a 216-atom cell and of the five small
     polar structures are the same bits at 1, 2, 4 and 16 threads (the k-space products and the multipole mixing
-    GEMMs, exact and spline radial). Measured on Ice Lake: bit-identical in fp64 and fp32 for every ISA module."""
+    GEMMs, exact and spline radial)."""
     from support.polar_cases import oracle_skip
 
     reason = oracle_skip()
@@ -192,7 +192,7 @@ def test_polar_results_do_not_depend_on_thread_count(tmp_path, precision, isa):
             assert runs[t][k].tobytes() == runs[1][k].tobytes(), (t, k)
 
 
-# ---- the host neighbour search and the host dispersion follow the model's num_threads (#505) ----
+# ---- the host neighbour search and the host dispersion follow the model's num_threads ----
 
 
 def test_omp_threads_scope_sets_and_restores():
@@ -339,7 +339,7 @@ print("@@" + json.dumps({"omp_after": _core.num_threads(),
 
 @pytest.mark.parametrize("kind", ["d3", "d4"])
 def test_model_threads_give_the_dispersion_bits_of_that_omp_count(kind):
-    """What is guaranteed (#505). The D3/D4 sums add per-thread partial results in thread order (ATM term, EEQ
+    """What is guaranteed. The D3/D4 sums add per-thread partial results in thread order (ATM term, EEQ
     gradient), so a result depends on the thread count: a model set to n threads in a process started with
     OMP_NUM_THREADS=1 gives the same bits (search, dispersion and engine) as the default model in a process
     started with OMP_NUM_THREADS=n, and the calling thread's count is put back. Against another thread count the
@@ -363,7 +363,7 @@ def test_model_threads_give_the_dispersion_bits_of_that_omp_count(kind):
 
 def test_drivers_run_their_searches_on_the_models_threads(monkeypatch):
     """The relaxation preconditioner's searches (``StepContext.model``) and the MD close-contact check
-    (``_rejected_of``) also run on the model's ``num_threads`` (#505); without a model they keep the caller's count.
+    (``_rejected_of``) also run on the model's ``num_threads``; without a model they keep the caller's count.
     PIMD's centroid search and graph builds go through the same ``omp_threads(self.tm)`` scope."""
     import types
 

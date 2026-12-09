@@ -58,7 +58,7 @@ def test_search_frames_matches_per_system_and_caller_inverses():
 
 def _open_batch(c_slab):
     """A crystal, a slab with c vector ``c_slab``, a molecule with a zero cell, a wire along x with zero b and c, and a
-    slab whose c lies in its plane (#490)."""
+    slab whose c lies in its plane."""
     rng = np.random.default_rng(2)
     cells = np.stack([rng.normal(size=(3, 3)) + 4 * np.eye(3),
                       np.array([[7.0, 0, 0], [0.5, 6.5, 0], c_slab]),
@@ -75,7 +75,7 @@ OPEN_ROWS = {1: {2: [0, 0, 1.0]}, 3: {1: [0, 0, 1.0], 2: [0, -1.0, 0]}, 4: {2: [
 
 @pytest.mark.parametrize("c_slab", [[0.0, 0.0, 0.0], [0.0, 0.0, 1e-14]])
 def test_search_frames_open_singular_cells(c_slab):
-    """GPU searches' host preparation (CUDA and Metal): a partially periodic singular cell takes its open frame (#490),
+    """GPU searches' host preparation (CUDA and Metal): a partially periodic singular cell takes its open frame,
     in every mode (stacked, per system, the caller's ``lin``: here with garbage inverses for the near-singular slab);
     the other systems keep exactly their frames and inverses."""
     cells, pbc = _open_batch(c_slab)

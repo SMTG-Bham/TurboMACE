@@ -31,17 +31,14 @@ them saves the per-atom work, not the fixed part). The same model decides batchi
 in one batch cost ``a + b sum(n_i)`` per step against ``sum(a + b n_i)`` alone, so batching saves
 ``(k - 1) a`` per step and the refill rule bounds what frozen atoms cost. ``batching="auto"`` therefore
 batches whatever fits the atom budget together; a structure runs alone when nothing else fits next to
-it (on an A100, batching was never slower than serial, 1.1x faster at 4096 atoms per structure and
-equal from 8000, where one structure fills the budget; see ``PERF_NOTES.md``).
+it (batching is never slower than serial, and ties once one structure fills the budget).
 
 **Neighbour lists** are TurboMACE's own (:func:`turbomace.neighbors.batched_neighbor_list`), built
 at ``r_max + skin`` and reused under the strain-aware rule of
 :func:`turbomace.neighbors.skin_bound`, so a changing cell does not force rebuilds. A refill rebuilds the
-whole batch's list. Splicing the kept structures' lists in and searching only the admitted ones was measured
-and not kept (#517): on the CPU (Ice Lake, 16 threads, MACE-OMAT-0 medium, 1024 structures of 1-16 atoms,
-batches of 32-256) the search a splice would skip was 0.5-1.4% of the run, and the results are not
-bit-identical to the rebuild (a kept list built at older positions has a different skin shell: 1e-14 eV,
-4e-15 eV/Angstrom), while splicing lists built at the same positions is.
+whole batch's list: splicing the kept structures' lists in and searching only the admitted ones saves little (the
+search it would skip is a small share of the run) and is not bit-identical to the rebuild (a kept list built at older
+positions has a different skin shell), while splicing lists built at the same positions is.
 """
 
 from __future__ import annotations
@@ -155,7 +152,7 @@ class _Batch:
 
     def __init__(self, items, dev, cellf, species_of, opt, max_rows, fast=False, finish=True, real=torch.float64):
         relax_cell = cellf.variable_cell
-        self.real = real  # float32 on mps (Metal, #391)
+        self.real = real  # float32 on mps (Metal)
         geometry = BatchGeometry(items, dev, species_of, real)
         self.items, self.counts = geometry.items, geometry.counts
         self.n_atoms = geometry.n_atoms
@@ -533,17 +530,17 @@ class Relaxation(_SimulationConfig):
         equivalent), ``None`` or ``[]`` uses none, a list applies to every structure and a list of lists (one per
         structure) gives each its own. Forces are projected before the convergence test (a fixed atom's force does
         not count) and every step is moved back onto the constraints. With a variable cell every constraint works as
-        in ASE's cell filters (#514): each step first moves the atoms with the cell, then the constraints act on the
+        in ASE's cell filters: each step first moves the atoms with the cell, then the constraints act on the
         rest of the step in Cartesian coordinates (``FixAtoms``, ``FixCom`` and ``FixSymmetry``, which also
         symmetrises the cell, hold in the reference frame of the cell). The cell force has no constraint term, as in
         ASE, but unlike ASE it includes the virial of the atom-pair restraints (``Hookean`` between two atoms and
-        ``ExternalForce``, #559), whose energy is part of the one minimised; ``TM_RELAX_RESTRAINT_VIRIAL=0`` leaves
+        ``ExternalForce``), whose energy is part of the one minimised; ``TM_RELAX_RESTRAINT_VIRIAL=0`` leaves
         it out, as ASE's cell filters do. ``StrainCell`` refuses
         ``FixBondLengths`` and ``FixInternals``; with ``domains`` and a variable cell only ``FixAtoms``, ``FixCom``
         and ``FixSymmetry`` are implemented. With ``domains``, constraint fields are gathered on every rank.
     device, precision, radial, spline_tol, dispersion, elements, spline_mem_budget, num_threads, head : optional
-        Options of :func:`turbomace.load` for a model given as a path (#474; ``head`` picks one head of a multi-head
-        file, #549; ``precision`` defaults to ``"fp32"``
+        Options of :func:`turbomace.load` for a model given as a path (``head`` picks one head of a multi-head
+        file; ``precision`` defaults to ``"fp32"``
         on Metal, ``"fp64"`` elsewhere). With a loaded model an option that differs from its configuration raises
         ``ValueError``, and with another potential (``SumModel``, ``Electrostatics``, ``MultiGPU``) any option does.
     """
@@ -782,12 +779,10 @@ class Relaxation(_SimulationConfig):
         return (out, stats) if return_stats else out
 
 
-# Metal (#391): from this many atoms per engine call the float32 state on mps is faster than the host state. An
+# Metal: from this many atoms per engine call the float32 state on mps is faster than the host state. An
 # optimiser step is many small operations (FIRE with ExpCell: about 300 kernels, 6 ms on mps against 1 ms on the
-# host); MACE-MP-0 medium, M1 Max, ms/step host vs mps: FIRE + ExpCell 1728 atoms 22.4 vs 26.5, 4096 48.7 vs 49.9,
-# 8000 99.1 vs 96.9; 8000 atoms L-BFGS 98.6 vs 93.5, L-BFGS + ExpCell 102.7 vs 100.3, FIRE 96.4 vs 91.3. The dense
-# inverse Hessian of BFGS and CellAwareBFGS is a GPU workload of its own (BFGS: 216 atoms 7.6 vs 6.9, 512 15.2 vs
-# 10.5, 1728 101.8 vs 32.3, 4096 651 vs 105), so those take the mps state from MPS_STATE_ATOMS_DENSE.
+# host). The dense inverse Hessian of BFGS and CellAwareBFGS is a GPU workload of its own, so those take the mps state
+# from MPS_STATE_ATOMS_DENSE.
 # TM_METAL_STATE=mps uses it at any size.
 MPS_STATE_ATOMS = 6144
 MPS_STATE_ATOMS_DENSE = 192
@@ -806,7 +801,7 @@ def _mps_unsupported(tm, optimizer, cell, bound):
         return "constraints"
     if getattr(tm, "is_polar", False):
         return "polar models"
-    if getattr(tm, "is_les", False):  # its latent Ewald op runs on the host in float64, as the polar ops (#544)
+    if getattr(tm, "is_les", False):  # its latent Ewald op runs on the host in float64, as the polar ops
         return "MACELES models"
     return None
 
@@ -815,7 +810,7 @@ def _as_optimizer(optimizer) -> Optimizer:
     if isinstance(optimizer, Optimizer):
         return optimizer
     raise ValueError(f"optimizer must be an optimizer object such as LBFGS(), FIRE(), FIRE2() or BFGS() from "
-                     f"turbomace.relax, got {optimizer!r} (the names and optimizer_kwargs were replaced in #48)")
+                     f"turbomace.relax, got {optimizer!r} (the optimizer names and optimizer_kwargs are no longer accepted)")
 
 
 # Modelled costs of ``refill="auto"`` (seconds; A100, MACE-OMAT-0 medium, 256 mixed structures, ExpCell): a step takes
@@ -863,7 +858,7 @@ class _BatchedRelaxRun:
         opt = self.optimizer.fresh()
         reserve = EngineReserve(self.tm, self.dev)
         self.relax_cell = self.cellf.variable_cell
-        # the atom-pair restraints' virial in the cell gradient (#559); =0 leaves it out, as ASE's cell filters (#514)
+        # the atom-pair restraints' virial in the cell gradient; =0 leaves it out, as ASE's cell filters
         restraint_virial = os.environ.get("TM_RELAX_RESTRAINT_VIRIAL", "") != "0"
         self.queue = deque(self.items)
         fast = os.environ.get("TM_REFILL_FAST", "") != "0"  # cheaper refills (A/B)
@@ -877,14 +872,14 @@ class _BatchedRelaxRun:
         )
         self.budget = _atom_budget(self.max_atoms, self.dev, self.kind, self.tm)
         self.stats.max_atoms = self.budget
-        # skin="auto" (#118): by the atoms of an engine call of this run (all of them, or a batch within the limits)
+        # skin="auto": by the atoms of an engine call of this run (all of them, or a batch within the limits)
         n_call = call_atoms((it.n for it in self.items), self.budget, self.max_systems)
         self.skin = resolve_skin(self.skin, n_call, self.kind == "cuda")
         self.stats.skin = self.skin
         self.bfgs = any(tag == "dense" for tag in opt.tags.values())
         r_list = self.tm.r_max + self.skin
         evaluator = make_evaluator(self.tm, self.structures, r_list, self.stats)
-        if not self.relax_cell:  # the dispersion reads the fixed cell from the host once per graph (#479)
+        if not self.relax_cell:  # the dispersion reads the fixed cell from the host once per graph
             evaluator.host_fixed_cell = True
         batch: Optional[_Batch] = None
         warm = None  # the batch whose optimiser has taken its first step (_release_for_optimizer)
@@ -1159,7 +1154,7 @@ def _geometry(b: _Batch):
     return b.cellf.geometry(b.s, b.x_cell, b.ref_cell, b.cf, b.system)
 
 
-# the batch fields _advance_once replaces (it never writes into them): what a retry restores (#499)
+# the batch fields _advance_once replaces (it never writes into them): what a retry restores
 _ADVANCE_FIELDS = ("s", "x_cell", "steps", "done", "converged", "failed", "retreated", "energy", "forces", "node_e",
                    "stress")
 
@@ -1170,7 +1165,7 @@ def _advance(b: _Batch, res, pos, cell, opt, lay, fmax, max_steps, on_oom=None, 
     ``on_oom``: when anything in the step runs out of device memory (the optimiser step, the cell algebra, the
     constraints; a large engine holds what the neighbour-list rebuild left free), the batch fields and the
     optimiser state go back to what they were, ``on_oom()`` gives the engine's workspace back, and the whole step
-    is taken again (#499; before, only the optimiser step was repeated). The batch fields are replaced, not written
+    is taken again (before, only the optimiser step was repeated). The batch fields are replaced, not written
     into, and the optimisers that write their state in place (the history rings of L-BFGS and the line searches)
     write the same values to the same slots when the step is repeated from the restored state."""
     if on_oom is None:
@@ -1200,10 +1195,10 @@ def _advance_once(b: _Batch, res, pos, cell, opt, lay, fmax, max_steps, model=No
         if not b.relax_cell:
             cons.forces(b, pos, forces, energy)
         elif restraint_virial and cons.has_restraint_virial:
-            # the atom-pair restraints' virial joins the engine's (#559; TM_RELAX_RESTRAINT_VIRIAL=0 leaves it out)
+            # the atom-pair restraints' virial joins the engine's (TM_RELAX_RESTRAINT_VIRIAL=0 leaves it out)
             w_strain = w_strain.clone()
             cons.forces(b, pos, forces, energy, virial=w_strain, cell=cell, bond_virial=False)
-        else:  # as ASE's cell filters (#514): the forces at the current cell; no constraint or restraint term in the
+        else:  # as ASE's cell filters: the forces at the current cell; no constraint or restraint term in the
             # cell force
             cons.forces(b, pos, forces, energy, cell=cell)
     fa = forces.new_zeros(S).scatter_reduce(0, b.system, torch.linalg.vector_norm(forces, dim=-1),
@@ -1265,7 +1260,7 @@ def _advance_once(b: _Batch, res, pos, cell, opt, lay, fmax, max_steps, model=No
         dx[:n] = 0.0  # fractional coordinates fixed (their force rows are zero already)
     s_old = b.s
     s_new = s_old + dx[:n]
-    # a variable cell with constraints that act in Cartesian coordinates: after the cell's step (#514)
+    # a variable cell with constraints that act in Cartesian coordinates: after the cell's step
     cartesian = cons is not None and relax_cell and cons.cartesian_steps and b.cellf.relax_positions
     if cons is not None and not cartesian:  # the step back onto the constraints (SHAKE for bonds, projections,
         cons.adjust_positions(b, s_old, s_new)  # symmetrisation); with a variable cell in its reference frame
@@ -1284,13 +1279,12 @@ def _advance_once(b: _Batch, res, pos, cell, opt, lay, fmax, max_steps, model=No
 
 def _constrain_cartesian(b: _Batch, cons, s_old, s_new):
     """The step of a variable cell back onto constraints that act in Cartesian coordinates, as ASE's cell filters
-    (``UnitCellFilter``, ``FrechetCellFilter``) do it (#514): ``set_cell(..., scale_atoms=True)`` moves every atom
+    (``UnitCellFilter``, ``FrechetCellFilter``) do it: ``set_cell(..., scale_atoms=True)`` moves every atom
     with the new cell, to ``x_old = F s_old``, then ``set_positions(F s_new)`` applies the constraints to the rest of
     the step, from ``x_old`` at the new cell. ``b.x_cell`` is the new cell variable; returns the reference-frame
     positions with the Cartesian correction mapped back, ``s_new + F^-1 (x - F s_new)``. Costs a deformation gradient
     and its inverse per system, two ``N x 3 x 3`` gathers, three ``N x 3`` products and a few ``N x 3`` temporaries per
-    step, only for batches with such constraints (Lennard-Jones argon, ExpCell, FIRE, 16 Ice Lake threads: 5.65
-    against 5.03 ms per step at 256 atoms, 11.85 against 11.02 at 2048, with FixCartesian instead of FixAtoms)."""
+    step, only for batches with such constraints."""
     f_def = b.cellf.deformation(b.x_cell, b.cf)
     cell = b.ref_cell @ f_def.transpose(-1, -2)
     f_atoms = f_def[b.system]

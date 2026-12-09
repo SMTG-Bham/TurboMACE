@@ -1,4 +1,4 @@
-"""Isotropic constant-pressure path-integral MD by stochastic cell rescaling of the centroids (#65).
+"""Isotropic constant-pressure path-integral MD by stochastic cell rescaling of the centroids.
 
 Checks that hold exactly:
 

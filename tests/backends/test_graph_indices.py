@@ -1,5 +1,5 @@
 """Invalid graph rebuilds fail before indexing and preserve the previous cache; a rebuild that fails after it
-started changing the cache (an allocation failure) drops it instead (#490)."""
+started changing the cache (an allocation failure) drops it instead."""
 
 from dataclasses import replace
 import os
@@ -188,7 +188,7 @@ def test_cpu_allocation_failure_drops_cached_graph(tmp_path):
     """A std::bad_alloc in the middle of a CPU graph rebuild (compute) or of prepare_graph's image indices, injected
     with an LD_PRELOAD malloc, leaves the engine without a cached graph instead of a mixed one: the next call under
     the old version rebuilds, an owned graph without its image indices is refused, and the results then equal a fresh
-    engine's bit for bit (#490)."""
+    engine's bit for bit."""
 
     compiler = shutil.which(os.environ.get("CC", "cc"))
     if sys.platform != "linux" or compiler is None:

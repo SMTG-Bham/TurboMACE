@@ -109,7 +109,7 @@ def graph_embedding(program, n_systems: int,
                     features: Optional[Dict[str, np.ndarray]] = None) -> Optional[np.ndarray]:
     """Evaluate a joint embedding whose features are all per system, one row per system.
 
-    The rows equal those :func:`joint_embedding` gives the atoms of each system (#23: the
+    The rows equal those :func:`joint_embedding` gives the atoms of each system (the
     engines gather them to the atoms, so the per-call work and upload scale with the number of
     systems instead of atoms).
 
@@ -196,7 +196,7 @@ def joint_embedding(program, system: np.ndarray, n_systems: int,
         raise ValueError(f"system indices must be in [0, {n_systems})")
     system = system.astype(np.int64, copy=False)
     rows = _validated_features(program, spec, n_systems, len(system), features)
-    if per_system(program):  # embed each system once, then gather its row to the atoms (#23)
+    if per_system(program):  # embed each system once, then gather its row to the atoms
         return np.ascontiguousarray(_embed_rows(program, spec, rows, n_systems)[system])
     for f in spec["features"]:  # per-atom rows: broadcast the per-system features first
         if f["per"] == "graph":
@@ -246,14 +246,14 @@ def system_inputs_from_atoms(atoms_list, keys, defaults, *, keep_none=False):
 
 
 def program_heads(program) -> list:
-    """The heads of a program that selects its head per structure (#516), in program order; empty for an ordinary
+    """The heads of a program that selects its head per structure, in program order; empty for an ordinary
     single-head program (``export_model(..., heads=...)`` makes the former)."""
     names = list(((getattr(program, "meta", None) or {}).get("program_heads")) or ())
     return names if len(names) > 1 else []
 
 
 def available_heads(program) -> list:
-    """The heads a program (or a ``.tmace`` path) can evaluate (#549): every head of a multi-head program, else its one
+    """The heads a program (or a ``.tmace`` path) can evaluate: every head of a multi-head program, else its one
     head (``meta["head"]``; ``["Default"]`` for a program without head metadata)."""
     if not hasattr(program, "meta"):
         from .program import Program
@@ -263,7 +263,7 @@ def available_heads(program) -> list:
 
 
 def select_head(program, head):
-    """The single-head program of one head of ``program`` (#549).
+    """The single-head program of one head of ``program``.
 
     A multi-head program (:func:`program_heads`) evaluates every head's readouts and picks per structure; the program
     returned keeps the shared backbone and only ``head``'s readouts, energy scale, shift and E0, as the single-head
@@ -346,7 +346,7 @@ def _head_index(names, value):
 
 
 def head_rows(program, n_systems: int, value=None) -> np.ndarray:
-    """Program-head index of every system (#516), as the engine's ``head`` input takes it.
+    """Program-head index of every system, as the engine's ``head`` input takes it.
 
     Parameters
     ----------
@@ -391,7 +391,7 @@ def head_rows(program, n_systems: int, value=None) -> np.ndarray:
 
 
 def heads_from_atoms(program, atoms_list) -> Optional[np.ndarray]:
-    """Program-head index of every structure from ``atoms.info["head"]`` (#516; mace-torch's key), the default head
+    """Program-head index of every structure from ``atoms.info["head"]`` (mace-torch's key), the default head
     for a structure without one; ``None`` for a single-head program (which ignores ``atoms.info["head"]``)."""
     names = program_heads(program)
     if not names:
@@ -407,8 +407,8 @@ def _atoms_value(store, name):
 
 
 def _per_atom_parts(feature, atoms_list):
-    """One float64 array per structure, ``(len(atoms), width)``, of a per-atom feature from ``atoms.arrays``
-    (#431); a missing array takes the feature's default on every atom when it has one."""
+    """One float64 array per structure, ``(len(atoms), width)``, of a per-atom feature from ``atoms.arrays``;
+    a missing array takes the feature's default on every atom when it has one."""
     name = feature["name"]
     parts = []
     for at in atoms_list:
@@ -429,7 +429,7 @@ def _per_atom_parts(feature, atoms_list):
 
 def features_from_atoms(program, atoms_list) -> Dict[str, np.ndarray]:
     """Collect the embedding features of ASE structures: per-system ones from ``atoms.info``, per-atom ones from
-    ``atoms.arrays`` (#431).
+    ``atoms.arrays``.
 
     Each feature is looked up by its name and then by its aliases (see :data:`ALIASES`); a
     missing ``total_charge`` or ``total_spin`` takes its value from :data:`DEFAULTS` (on every atom for a per-atom
@@ -448,7 +448,7 @@ def features_from_atoms(program, atoms_list) -> Dict[str, np.ndarray]:
     dict of str to numpy.ndarray
         Float64 array for every feature, keyed by feature name: one row per structure for a per-system feature,
         one row per atom (the structures' atoms in batch order) for a per-atom feature. For a program with several
-        heads (#516) also ``"head"``: the program-head index of each structure (int64, :func:`heads_from_atoms`).
+        heads also ``"head"``: the program-head index of each structure (int64, :func:`heads_from_atoms`).
         Empty if the model has no joint embedding and one head.
 
     Raises
@@ -484,7 +484,7 @@ def features_from_atoms(program, atoms_list) -> Dict[str, np.ndarray]:
 
 
 class PerAtom(list):
-    """A per-atom feature of a workflow run (#431): one ``(n_atoms, width)`` float64 array per structure, in the
+    """A per-atom feature of a workflow run: one ``(n_atoms, width)`` float64 array per structure, in the
     run's structure order. :func:`select_features` concatenates the arrays of the selected structures."""
 
 
@@ -514,8 +514,8 @@ def driver_features(model, structures) -> Dict[str, np.ndarray]:
     -------
     dict
         One row per structure (a numpy array) for every per-system feature, and a :class:`PerAtom` (one array per
-        structure) for every per-atom feature (#431); for a program with several heads also ``"head"``, the
-        program-head index of each structure (#516). Empty if the model has no joint embedding and one head.
+        structure) for every per-atom feature; for a program with several heads also ``"head"``, the
+        program-head index of each structure. Empty if the model has no joint embedding and one head.
 
     Raises
     ------
@@ -557,7 +557,7 @@ class _GraphOnly:
 def select_features(features: Dict[str, np.ndarray], index) -> Optional[Dict[str, np.ndarray]]:
     """The features of structures ``index`` (``None`` when there are none, for stand-in models): their rows of
     every per-structure feature, and their atoms' rows, concatenated in ``index`` order, of every per-atom feature
-    (:class:`PerAtom`, #431)."""
+    (:class:`PerAtom`)."""
     if not features:
         return None
     out = {}
@@ -572,7 +572,7 @@ def select_features(features: Dict[str, np.ndarray], index) -> Optional[Dict[str
 
 
 def fix_features(program, **features):
-    """A copy of ``program`` with its per-system joint-embedding features fixed (#429).
+    """A copy of ``program`` with its per-system joint-embedding features fixed.
 
     The joint embedding of a model whose features are all per system (total charge, spin) adds one row to every
     atom's first-layer features. For fixed values that row is a constant, and as the first layer is a table

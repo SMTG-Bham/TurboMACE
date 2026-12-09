@@ -15,7 +15,7 @@
 namespace turbomace::tmace {
 namespace {
 
-constexpr int kFormatVersion = 2;  // turbomace.program.FORMAT_VERSION (2: several heads in one program, #516)
+constexpr int kFormatVersion = 2;  // turbomace.program.FORMAT_VERSION (2: several heads in one program)
 
 // ---------------------------------------------------------------- a small JSON reader
 struct J {
@@ -881,7 +881,7 @@ Lowered lower_parsed(const J& prog, const TensorLookup& lookup, bool fuse) {
       L.node_inputs = true;
     } else if (k == "field_input") {
       L.field_model = true;
-      B.flat_irreps("irreps_out", a.at("irreps_out"));  // 1x1o: the system's external field at each atom (#545)
+      B.flat_irreps("irreps_out", a.at("irreps_out"));  // 1x1o: the system's external field at each atom
     } else if (k == "fukui") {
       B.flat_irreps("irreps", a.at("irreps"));
     } else if (k == "dot_uvu" || k == "scale_uvu") {
@@ -891,7 +891,7 @@ Lowered lower_parsed(const J& prog, const TensorLookup& lookup, bool fuse) {
       B.Ij("paths", a.at("paths"), true);
       for (size_t j = 0; j < a.at("paths").arr.size(); ++j)
         B.weight("w" + std::to_string(j), tensor(prm, "w" + std::to_string(j)));
-    } else if (k == "field_tp") {  // a MACEField field block's coupling, any l (#641): per path K [mi, mo], C [di, 3, do]
+    } else if (k == "field_tp") {  // a MACEField field block's coupling, any l: per path K [mi, mo], C [di, 3, do]
       B.flat_irreps("irreps_in", a.at("irreps_in"));
       B.flat_irreps("irreps_out", a.at("irreps_out"));
       B.Ij("paths", a.at("paths"), true);
@@ -931,7 +931,7 @@ Lowered lower_parsed(const J& prog, const TensorLookup& lookup, bool fuse) {
           {"auto", 0}, {"realspace", 1}, {"pbc", 2}, {"slab", 3}, {"mixed_periodic", 4}, {"molecule_in_box", 5}};
       const auto mode = kModes.find(a.at("mode").s());
       if (mode == kModes.end()) throw std::runtime_error("tmace: unknown pbc_handling " + a.at("mode").s());
-      // the cell of an open system under 'pbc' / 'slab' (#511): "box" (mace-torch's box around the atoms; also when
+      // the cell of an open system under 'pbc' / 'slab': "box" (mace-torch's box around the atoms; also when
       // the attribute is missing, as in files written before) or "given" (the structure's cell): flag 8 of the code
       // (polar::H_OPEN_BOX)
       const std::string open_cell = a.has("open_cell") ? a.at("open_cell").s() : std::string("box");
@@ -962,13 +962,13 @@ Lowered lower_parsed(const J& prog, const TensorLookup& lookup, bool fuse) {
         B.F(key, v);
       }
     } else if (k == "lr_les") {
-      // MACELES latent Ewald summation (#544): the constants of the model's Les module; output_scale is in the
+      // MACELES latent Ewald summation: the constants of the model's Les module; output_scale is in the
       // program's linear les_q already
       L.les = true;
       for (const char* key : {"sigma", "dl", "coulomb"}) B.f1(key, a.at(key).d());
     } else if (k == "energy") {
       if (a.has("n_heads")) {
-        // several heads in one program (#516): inputs are each head's terms (n_scaled scaled, then the unscaled ones)
+        // several heads in one program: inputs are each head's terms (n_scaled scaled, then the unscaled ones)
         // head after head, then the per-atom head index; per-head scales, shifts and e0 [n_heads, n_el]. No scalar
         // scale/shift, so an engine whose energy op knows no heads (CUDA, HIP, Metal) fails to build instead of
         // summing every head's terms.

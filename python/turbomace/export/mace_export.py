@@ -122,11 +122,11 @@ class Exporter:
     Parameters
     ----------
     model : torch.nn.Module
-        A mace-torch ``MACE``, ``ScaleShiftMACE``, ``MACELES`` (monopole latent charges, #544) or ``PolarMACE``
+        A mace-torch ``MACE``, ``ScaleShiftMACE``, ``MACELES`` (monopole latent charges) or ``PolarMACE``
         model.
     head : str, optional
         Head to export for a multihead model: a single-head program. If omitted (and ``heads`` too), every head is
-        exported into one program (#549; ``heads="all"``) with the head named ``"Default"`` (case-insensitive), else
+        exported into one program (``heads="all"``) with the head named ``"Default"`` (case-insensitive), else
         the first, as its default head; a ``PolarMACE`` or ``MACELES`` exports that head alone, with a warning.
         Ignored for single-head models.
     polar_pair_repulsion : bool, optional
@@ -135,7 +135,7 @@ class Exporter:
         the energy used in training by mace-torch through 0.3.17 (ACEsuit/mace#1776). Set ``True`` for models
         trained with ACEsuit/mace#1799. A :class:`~turbomace.TurboMACEWarning` records the convention on export.
     heads : str or sequence of str, optional
-        Several heads in one program (#516): ``"all"`` or a list of head names. Each structure of a call is then
+        Several heads in one program: ``"all"`` or a list of head names. Each structure of a call is then
         evaluated with its own head (``atoms.info["head"]``, or ``features={"head": ...}``), and ``head`` (default
         as above, without the warning) is the head of structures that name none. With one head this is the
         ordinary single-head export. CPU only; not for ``PolarMACE`` or ``MACELES``.
@@ -175,14 +175,14 @@ class Exporter:
         if polar_pair_repulsion is not None and not isinstance(polar_pair_repulsion, (bool, np.bool_)):
             raise TypeError("polar_pair_repulsion must be True, False or None")
         if cls == "MACEField":
-            # several heads (#641): the field blocks act on the shared node features (one block per layer for every
+            # several heads: the field blocks act on the shared node features (one block per layer for every
             # head), and the heads differ only in their readouts, E0 and scale/shift, which the exporter reads as for
             # other multi-head models
             if len(model.field_feats) != len(model.interactions) - 1:
                 raise UnsupportedModelError("MACEField: only field blocks between the interaction layers (one fewer "
                                             "than the layers) are supported")
         self.polar_pair_repulsion = bool(polar_pair_repulsion)
-        # #621: a model on a GPU, or split between devices after a GPU checkpoint was loaded with
+        # a model on a GPU, or split between devices after a GPU checkpoint was loaded with
         # map_location="cpu" (e3nn's TorchScript modules keep their saved device), is probed on the CPU.
         self.model = model.to("cpu").double().eval()
         for p in self.model.parameters():
@@ -191,9 +191,9 @@ class Exporter:
         self.prog = Program(meta={}, ops=[], tensors={})
         self.n_el = len(model.atomic_numbers)
         heads_all = list(getattr(model, "heads", ["Default"]) or ["Default"])
-        chosen = None  # the heads of a multi-head program (#516)
+        chosen = None  # the heads of a multi-head program
         if heads is None and head is None and len(heads_all) > 1 and cls not in ("PolarMACE", "MACELES"):
-            heads = "all"  # #549: a multi-head model exports every head unless one is named
+            heads = "all"  # a multi-head model exports every head unless one is named
         if heads is not None:
             chosen = list(heads_all) if isinstance(heads, str) and heads == "all" else \
                 [heads] if isinstance(heads, str) else list(heads)
@@ -422,7 +422,7 @@ class Exporter:
         return h
 
     def emit_field_block(self, i: int, h: str, h_irreps: Irreps) -> str:
-        """The field-coupled block after interaction layer ``i`` of a ``MACEField`` (#545): ``h' = h - T(h, E)`` for the
+        """The field-coupled block after interaction layer ``i`` of a ``MACEField``: ``h' = h - T(h, E)`` for the
         node features ``h`` and the system's uniform external field ``E`` (the mace-field model's
         ``field_linear[i](field_feats[i](h, E))``, bilinear in ``h`` and ``E``).
 
@@ -430,7 +430,7 @@ class Exporter:
         features of ``0e`` and ``1o`` blocks it has two paths, ``0e x 1o -> 1o`` and ``1o x 1o -> 0e``, each a channel
         mixing ``K`` times a fixed coupling to ``E``; they are lowered to ``dot_uvu`` / ``scale_uvu`` / ``linear`` ops
         of the engine. The reconstruction is checked against the module on random ``h`` and ``E``. Other layouts
-        (features with ``l >= 2``, both parities, repeated irreps) go to :meth:`emit_field_block_tp` (#641).
+        (features with ``l >= 2``, both parities, repeated irreps) go to :meth:`emit_field_block_tp`.
         """
         m, P = self.model, self.prog
         ff, fl = m.field_feats[i], m.field_linear[i]
@@ -511,7 +511,7 @@ class Exporter:
 
     def emit_field_block_tp(self, i: int, h: str, h_irreps: Irreps) -> str:
         """The field block of layer ``i`` for hidden features other than one ``0e`` and one ``1o`` block (``l >= 2``,
-        both parities, repeated irreps; #641 part 2b), lowered to one ``field_tp`` op and an ``add``.
+        both parities, repeated irreps), lowered to one ``field_tp`` op and an ``add``.
 
         The probed map restricted to an input block ``i`` and an output block ``o`` is, for a tensor product with the
         ``1o`` field, a channel mixing times the one coupling of ``(l_i, 1, l_o)``: ``X[mu, (u, a), (w, b)] =
@@ -710,7 +710,7 @@ class Exporter:
             raise UnsupportedModelError("unnormalised spherical harmonics")
         radial = self.emit_radial_basis()
 
-        # E0, scale/shift for the selected head (a multi-head program: for each of its heads, #516)
+        # E0, scale/shift for the selected head (a multi-head program: for each of its heads)
         # mace stores E0 as [n_el] or [n_heads, n_el] (it uses atleast_2d(.).T)
         e0_all = np.atleast_2d(_np(m.atomic_energies_fn.atomic_energies)).T
         s_all = t_all = None
@@ -888,7 +888,7 @@ class Exporter:
                 ro = m.readouts[-1 if n_ro == 1 else min(i, n_ro - 1)]
                 energy_terms.append(self.emit_readout(ro, fh, f_irreps, f"e{i}"))
             unscaled += polar.emit(feats)
-        elif multi:  # every head's readouts (each as a single-head export emits it), selected per atom (#516)
+        elif multi:  # every head's readouts (each as a single-head export emits it), selected per atom
             shared = list(energy_terms)  # the pair repulsion, scaled with every head's readouts
             terms, e0s, scales, shifts = [], [], [], []
             for j, (hi, sfx) in enumerate(self._head_suffixes()):
@@ -914,7 +914,7 @@ class Exporter:
             for i, ro in enumerate(m.readouts):
                 fh, f_irreps = feats[-1] if len(m.readouts) == 1 else feats[i]
                 energy_terms.append(self.emit_readout(ro, fh, f_irreps, f"e{i}"))
-            if self.cls == "MACELES":  # the latent charges and their Ewald energy, outside scale and shift (#544)
+            if self.cls == "MACELES":  # the latent charges and their Ewald energy, outside scale and shift
                 from .les import LesExporter
 
                 unscaled += LesExporter(self).emit(feats)
@@ -935,15 +935,15 @@ class Exporter:
             "num_interactions": len(m.interactions),
             "embedding": embedding_meta,
         }
-        if self.cls == "MACEField":  # #545: the program reads the system's external field (field_input op)
+        if self.cls == "MACEField":  # the program reads the system's external field (field_input op)
             P.meta["field"] = {"input": "fld", "units": "V/A"}
-        if multi:  # heads selectable per structure (#516); "head" is the default head
+        if multi:  # heads selectable per structure; "head" is the default head
             P.meta["program_heads"] = [self.heads[hi] for hi in self.program_heads]
         if les_meta is not None:
             P.meta["les"] = les_meta
         if polar_meta is not None:
             P.meta["polar"] = polar_meta
-            if hasattr(m, "pair_repulsion"):  # #384: which of the two conventions the program follows
+            if hasattr(m, "pair_repulsion"):  # which of the two conventions the program follows
                 P.meta["polar"]["pair_repulsion"] = "included" if zbl else "omitted"
             # PolarMACE evaluates the edge harmonics of (y, z, x) (graph_longrange's real-harmonic order), so its
             # l >= 1 features are in that frame: the engines do the same
@@ -1019,7 +1019,7 @@ class Exporter:
 
         When block ``i`` reads the bare species embedding (the first layer, no joint embedding),
         ``down[node]`` is a row of this ``[n_el, n_down]`` table, so the block's radial MLP is a function of
-        (r, Z_s, Z_t) and can be splined as an element-pair radial (#23 att). ``TM_ATT_PAIR=0`` at export
+        (r, Z_s, Z_t) and can be splined as an element-pair radial (att). ``TM_ATT_PAIR=0`` at export
         time keeps the per-edge ``edge_mlp`` op instead (A/B).
         """
         if i != 0 or hasattr(self.model, "joint_embedding") or os.environ.get("TM_ATT_PAIR", "1") == "0":
@@ -1212,7 +1212,7 @@ def _np_gate(x: np.ndarray, a: Dict) -> np.ndarray:
 
 def _flush_subnormal(prog: Program) -> int:
     """Set every float64 weight and float attribute of ``prog`` with ``0 < |x| <`` the smallest normal float64 to zero
-    (#505, follow-up of #303). MACE-MPA-0 medium carries 3217 such values; x86 arithmetic on them takes a slow path.
+    Models such as MACE-MPA-0 medium carry thousands of such values; x86 arithmetic on them takes a slow path.
     Every engine also sets the values that are subnormal in its own precision to zero when it loads a model, so for
     the engines this changes nothing; it keeps them out of new ``.tmace`` files. ``TM_FLUSH_SUBNORMAL=0`` (any value
     starting with ``0``, as in the engines) keeps them. Returns the number of values set to zero."""
@@ -1259,7 +1259,7 @@ def export_model(model, head: Optional[str] = None, polar_pair_repulsion: Option
         to eval mode and its parameters are frozen in place.
     head : str, optional
         Head to export for a multihead model, as a single-head program. Without ``head`` and ``heads`` every head
-        goes into one program (#549), with the head named ``"Default"`` if there is one, otherwise the first, as
+        goes into one program, with the head named ``"Default"`` if there is one, otherwise the first, as
         the default head (``PolarMACE``: that head alone, with a warning); choose a head on the GPU with
         ``turbomace.load(..., head=)``. With ``heads``: the default head of structures that name none.
     polar_pair_repulsion : bool, optional
@@ -1269,8 +1269,8 @@ def export_model(model, head: Optional[str] = None, polar_pair_repulsion: Option
     heads : str or sequence of str, optional
         ``"all"`` or a list of head names: one program in which every structure of a batch is evaluated with its
         own head (``atoms.info["head"]``), each giving the same bits as the single-head export of that head on
-        the CPU (#516). Per-structure heads run on the CPU; ``turbomace.load(..., head=)`` reduces the program to
-        one head on any device (#549). See :class:`Exporter`.
+        the CPU. Per-structure heads run on the CPU; ``turbomace.load(..., head=)`` reduces the program to
+        one head on any device. See :class:`Exporter`.
 
     Returns
     -------

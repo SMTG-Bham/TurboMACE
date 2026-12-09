@@ -1,4 +1,4 @@
-// Python bindings of the native FourierD3 (#551). Host contexts go into every CPU module (_core and the ISA
+// Python bindings of the native FourierD3. Host contexts go into every CPU module (_core and the ISA
 // variants), the CUDA context into _core of a CUDA build. compute_ptr has the signature of the dispersion
 // contexts' compute_ptr, so turbomace.dispersion._DispersionState drives both.
 

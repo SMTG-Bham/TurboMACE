@@ -1,4 +1,4 @@
-"""Parallel host graph build (#299): engine results bit-identical to the serial build (TM_PARALLEL_GRAPH=0)
+"""Parallel host graph build: engine results bit-identical to the serial build (TM_PARALLEL_GRAPH=0)
 with every pass forced parallel (TM_PARALLEL_GRAPH=1), on a periodic graph, a domain with
 explicit ghost atoms (halo: ghosts sorted last by a (ghost, species) key) and an engine-owned graph
 (prepare_graph with integer image shifts). The graph arrays themselves are compared in

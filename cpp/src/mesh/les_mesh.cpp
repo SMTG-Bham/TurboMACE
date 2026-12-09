@@ -1,4 +1,4 @@
-// Opt-in particle-mesh path of the MACELES k-space sum (#544), host part: see les_mesh.hpp.
+// Opt-in particle-mesh path of the MACELES k-space sum, host part: see les_mesh.hpp.
 
 #include "les_mesh.hpp"
 

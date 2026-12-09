@@ -1,4 +1,4 @@
-"""Isotope free energies by mass thermodynamic integration (#64).
+"""Isotope free energies by mass thermodynamic integration.
 
 Per Cartesian component, a P-bead ring polymer in a harmonic trap ``k`` has ``Z_P = prod_k omega_P /
 sqrt(omega^2 + omega_k^2)`` with ``omega^2 = k/m``; ``omega_P`` and ``omega_k`` do not depend on the mass, so the
@@ -115,7 +115,7 @@ def test_argument_checks():
 
 
 def test_isotope_free_energy_resumes_from_its_run_directory(tmp_path):
-    """Interrupted and called again, isotope_free_energy gives the uninterrupted result bit for bit (#144)."""
+    """Interrupted and called again, isotope_free_energy gives the uninterrupted result bit for bit."""
     atoms = Atoms("H2", positions=[[0, 0, 0], [0.7, 0, 0]])
     kw = dict(beads=4, temperature=T, points=2, replicas=2, steps=60, discard=5.0, trajectory_interval=5, seed=3)
     ref = isotope_free_energy(atoms, HarmonicTrap(K_TRAP), {"H": MD}, **kw)
@@ -130,7 +130,7 @@ def test_isotope_free_energy_resumes_from_its_run_directory(tmp_path):
 
 
 def test_isotope_fep_matches_the_exact_harmonic_result_and_ti():
-    """Free-energy perturbation (#142): at P = 1 there are no internal modes, so ``dV = 0`` and FEP is the classical
+    """Free-energy perturbation: at P = 1 there are no internal modes, so ``dV = 0`` and FEP is the classical
     value exactly; at P = 8 one run at the H mass gives the H -> D substitution of two trapped atoms within four
     standard errors of the exact finite-P value (as mass TI does above); ``per_atom`` gives each atom's own
     substitution (half of it, the traps being independent)."""

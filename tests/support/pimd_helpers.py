@@ -69,7 +69,7 @@ class AnisotropicTrap(HarmonicTrap):
 
 
 class VolumeEinstein(HarmonicTrap):
-    """A periodic Einstein crystal (#524): every atom tethered to its lattice site ``R_i`` by
+    """A periodic Einstein crystal: every atom tethered to its lattice site ``R_i`` by
     ``k(V)/2 |r_i - R_i|^2`` with ``k(V) = k0 (V0/V)^gamma``, so the energy depends on the volume.
 
     The sites move affinely with a strain, so the strain derivative at fixed fractional coordinates is

@@ -146,7 +146,7 @@ __global__ void __launch_bounds__(kSmallBlock)
   for (int64_t i = tid; i < N; i += bd) order[bin_start[sb[i]] + rk[i]] = i;
 }
 
-// Extent of the atoms of every system in its search frame (#104): f = pos @ cinv per atom, its minimum and maximum
+// Extent of the atoms of every system in its search frame: f = pos @ cinv per atom, its minimum and maximum
 // per system and axis and the atom count per system, in ONE block, in place of torch's einsum, two scatter
 // reductions and a bincount (about seven launches per search of a batch with a non-periodic axis). ``out``
 // (uint64[7 S + 1]): [0, 3 S) the minima and [3 S, 6 S) the maxima as float64 bit patterns (+inf and -inf where a
@@ -196,7 +196,7 @@ __global__ void __launch_bounds__(kSmallBlock)
   }
 }
 
-// Multi-block extent (TM_NL_EXTENT_MB, #502): the one-block kernel above stops paying between 3840 and 15360 atoms.
+// Multi-block extent (TM_NL_EXTENT_MB): the one-block kernel above stops paying between 3840 and 15360 atoms.
 // An init kernel writes the identities, then every warp reduces its 32 atoms in registers when they belong to one
 // system (atoms are grouped by system) and its lane 0 does the atomics; mixed warps take the per-atom atomics.
 // Minima, maxima, counts and the flag do not depend on the order, so the values are those of the one-block kernel.
@@ -337,7 +337,7 @@ __device__ int64_t lane_pairs(int64_t i, int lane, int64_t N, const double* __re
     const double xiv[3] = {xi, yi, zi};
     for (int64_t t = bin_start[cell_id]; t < bin_start[cell_id + 1]; ++t) {
       const int64_t j = order[t];
-      if (j >= rcv_limit) continue;  // receivers past the limit are not wanted (a domain's ghosts, #39)
+      if (j >= rcv_limit) continue;  // receivers past the limit are not wanted (a domain's ghosts)
       if (!(nl_pair_r2(T, q0, q1, q2, xw + 3 * j, xiv) < rc2)) continue;
       if (j == i && q0 == 0 && q1 == 0 && q2 == 0 && !self_inter) continue;
       // shift for the unwrapped input positions
@@ -468,7 +468,7 @@ void cuda_nl_prep_small(int64_t n_atoms, uintptr_t pos, uintptr_t system, uintpt
 void cuda_nl_extent(int64_t n_atoms, uintptr_t pos, uintptr_t system, uintptr_t cinv, int64_t n_systems,
                     uintptr_t out, uintptr_t stream) {
   static const bool mb = env_on("TM_NL_EXTENT_MB");
-  if (mb && n_atoms > kExtentMbMin && n_systems > 0) {  // (#502; TM_NL_EXTENT_MB=0: one block up to 2^18 atoms)
+  if (mb && n_atoms > kExtentMbMin && n_systems > 0) {  // (TM_NL_EXTENT_MB=0: one block up to 2^18 atoms)
     const auto st = reinterpret_cast<cudaStream_t>(stream);
     k_nl_extent_init<<<unsigned(std::min<int64_t>((7 * n_systems + 256) / 256, 1024)), 256, 0, st>>>(
         n_systems, ptr<unsigned long long>(out));

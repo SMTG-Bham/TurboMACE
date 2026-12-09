@@ -1,4 +1,4 @@
-"""Quasi-Newton optimisers with a strong-Wolfe line search, batched per system (#45).
+"""Quasi-Newton optimisers with a strong-Wolfe line search, batched per system.
 
 :class:`LBFGSLineSearch` and :class:`BFGSLineSearch` choose a search direction ``p = -H g`` from an inverse-Hessian
 approximation ``H`` (limited-memory or dense) and step along it to a point that satisfies the strong Wolfe

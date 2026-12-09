@@ -1,5 +1,5 @@
 // BLAS wrappers shared by the float64 and float32 CPU engines (compiled once per ISA module), and the control of
-// the BLAS library's own threads during engine calls (#314).
+// the BLAS library's own threads during engine calls.
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
@@ -126,7 +126,7 @@ Lib detect() {
         if (void* p = dlsym(h, s)) return p;
     return nullptr;
   };
-  // MKL: the C names (the lower-case mkl_set_num_threads_local, taken by value, crashed: job 61730756; presumably
+  // MKL: the C names (the lower-case mkl_set_num_threads_local, taken by value, crashes; presumably
   // the Fortran interface, which takes its argument by reference)
   if (void* p = sym("MKL_Set_Num_Threads_Local")) {
     L.name = "mkl";
@@ -150,7 +150,7 @@ Lib detect() {
     }
     L.get = flexi_get;
     // an OpenBLAS OpenMP backend needs nothing (see OpenBLAS below); setting and restoring it through FlexiBLAS on
-    // every call made 40-atom fp64 calls with TM_LIN_KERNEL=0 0.8% slower at one thread (0.3 ms, job 61720395)
+    // every call costs about 1% on small single-threaded calls
     std::string backend = L.version;
     std::transform(backend.begin(), backend.end(), backend.begin(), [](unsigned char c) { return char(std::toupper(c)); });
     L.threading = backend.find("OPENBLAS") != std::string::npos ? loaded_openblas_threading() : -1;
@@ -347,7 +347,7 @@ template <class T>
 void rows_impl(bool tB, int64_t m, int64_t n, int64_t k, double alpha, const T* A, int64_t lda,
                const T* B, int64_t ldb, double beta, T* C, int64_t ldc) {
   // our own threads do the splitting; the BLAS is kept single-threaded by the engine call's ThreadScope
-  // (TM_BLAS_SCOPE=0: openblas_set_num_threads(1) here, once for the process, as before #314)
+  // (TM_BLAS_SCOPE=0: openblas_set_num_threads(1) here, once for the process)
   if (legacy()) legacy_once();
   const int64_t nchunk = std::min<int64_t>(tm_max_threads(), m / 64);
   if (nchunk <= 1) return gemm(false, tB, m, n, k, alpha, A, lda, B, ldb, beta, C, ldc);

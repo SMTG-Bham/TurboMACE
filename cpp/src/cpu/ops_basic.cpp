@@ -82,7 +82,7 @@ struct LinearOp : Op {
     }
     gate_load_on_ = env_on("TM_NL_GATE_LOAD");
   }
-  // Gate applied in the A-operand load (#507, TM_NL_GATE_LOAD, read at load; default on). When this linear is the
+  // Gate applied in the A-operand load (TM_NL_GATE_LOAD, read at load; default on). When this linear is the
   // only reader of an nl_gate's output (the NonLinear block's linear_2) and runs on the packed kernel, the engine
   // pairs them (Op::fuse_input): the nl_gate stores nothing and each task (cut at whole nodes) forms its A rows chunk
   // by chunk (whole nodes, about kMC rows, in L1) with the nl_gate's own arithmetic (load_rows) and
@@ -108,7 +108,7 @@ struct LinearOp : Op {
     while (n * d < lin::kMC) n += step;
     return n;
   }
-  // Packed-weight kernel (linear_kernel.hpp, #302; TM_LIN_KERNEL=0: the OpenBLAS paths below). Each task of the
+  // Packed-weight kernel (linear_kernel.hpp; TM_LIN_KERNEL=0: the OpenBLAS paths below). Each task of the
   // task list writes its rows with one lin::gemm call over every path into its block: zero start, paths in order,
   // then the bias (forward), or the old gradient added last unless this op is its first writer (backward). The
   // arithmetic per output element does not depend on the row split, so the tasks are cut at any multiple of the
@@ -198,7 +198,7 @@ struct LinearOp : Op {
   // count: OpenBLAS rounds a row differently depending on the call it is in, so the per-thread split (TM_LIN_FIXED=0:
   // tasks cut per thread count, one gemm_rows call per path at one thread) changed the last bits with the thread
   // count. The packed kernel's results never depend on the split; its tasks still follow the thread count.
-  static constexpr int kSplitThreads = 8;  // 8 and 16 measured (job 61776447): 8 costs less at one thread
+  static constexpr int kSplitThreads = 8;  // 8 costs less than 16 at one thread
   static bool fixed_on() {
     static const bool on = env_on("TM_LIN_FIXED");
     return on;
@@ -253,7 +253,7 @@ struct LinearOp : Op {
     const double target = nt > 1 ? total / (3.0 * nt) : total + 1.0;
     for (const auto& G : grp) {
       const int64_t rows = G.b - G.a;
-      // paired with an nl_gate (#507): cut at whole nodes (G.a is a node's first row); each task loads its rows in
+      // paired with an nl_gate: cut at whole nodes (G.a is a node's first row); each task loads its rows in
       // chunks of whole nodes from its first row
       const int64_t qg = fwd && gate_ ? 2 * ir.b[size_t(G.blk)].l + 1 : q;
       int64_t nc = target > 0 ? int64_t(std::ceil(rows * G.w / target)) : 1;
@@ -461,7 +461,7 @@ struct PolarLinearOp : LinearOp {
     mixes.resize(paths.size() * size_t(per_elem ? n_el : 1));
     decltype(W)().swap(W);
     decltype(bias)().swap(bias);
-    // forward/backward below always run the double GEMMs: no packed-weight kernel (#302), drop its packed bias
+    // forward/backward below always run the double GEMMs: no packed-weight kernel, drop its packed bias
     kern_ = false;
     decltype(bias_pk_)().swap(bias_pk_);
   }
@@ -769,7 +769,7 @@ struct GateOp : Op {
 };
 
 // ---------------------------------------------------------------- nl_gate
-// The NonLinear interaction block's node_div -> add -> gate chain in one pass (#23, turbomace.lowering.fuse_nl_gate):
+// The NonLinear interaction block's node_div -> add -> gate chain in one pass (turbomace.lowering.fuse_nl_gate):
 // y = gate(x), x = m1 / (a rho + b) + res; in = [m1, rho, res]. res may hold only some of x's blocks
 // (res_blocks[j] = the x block res block j adds to); x is never stored, the backward recomputes it.
 struct NlGateOp : GateOp {
@@ -815,8 +815,8 @@ struct NlGateOp : GateOp {
       ok = ir.b[j].mul == ir_in.b[size_t(res_blocks[j])].mul && ir.b[j].l == ir_in.b[size_t(res_blocks[j])].l;
     if (!ok) throw std::runtime_error("nl_gate: input irreps do not match the gate");
   }
-  // forward()'s arithmetic for load_rows (#507), expression for expression, so that the compiler forms (and contracts)
-  // the same operations per element; forward() is the code before #507, kept as it was. The test compares the two
+  // forward()'s arithmetic for load_rows, expression for expression, so that the compiler forms (and contracts)
+  // the same operations per element; forward() is the reference. The test compares the two
   // bit for bit in every ISA module.
   // 1 / (a rho + b) of node n
   real inv_of(const real* rho, int64_t n) const { return real(1) / (a * rho[n] + b); }
@@ -845,7 +845,7 @@ struct NlGateOp : GateOp {
   }
   // rows of x block k for node n: m1 + N off + n w, res likewise (nullptr when res has no such block)
   void forward(Engine& eng, const Graph& g) override {
-    if (out_unstored) return;  // a fused linear computes the output while it loads it (load_rows, #507)
+    if (out_unstored) return;  // a fused linear computes the output while it loads it (load_rows)
     const Value& M = eng.val(in[0]);
     const Value& Rs = eng.val(in[2]);
     const real* rho = eng.val(in[1]).data.data();
@@ -886,7 +886,7 @@ struct NlGateOp : GateOp {
       }
     }
   }
-  // Fused linear (#507): rows of nodes [n0, n1) of the output's block ob (node-major, rows of the block's width, as
+  // Fused linear: rows of nodes [n0, n1) of the output's block ob (node-major, rows of the block's width, as
   // forward() stores them at y + N off + n0 w) into dst, with forward()'s arithmetic: the same bits. Only the gates
   // of block ob are evaluated (each element on its own, as forward()'s pass over all of them does). scr: load_scratch()
   // reals.
@@ -998,7 +998,7 @@ struct NlGateOp : GateOp {
   }
 };
 
-// ---------------------------------------------------------------- linear with the gate in its loads (#507)
+// ---------------------------------------------------------------- linear with the gate in its loads
 bool LinearOp::fuse_input(Op& producer) {
   auto* gp = dynamic_cast<NlGateOp*>(&producer);
   if (!gp || !kern_ || !gate_load_on_ || !gp->loads_every_block()) return false;
@@ -1063,7 +1063,7 @@ struct EdgeSumOp : Op {
     eng.val(out).cols = 1;
   }
   // d(column)/dr per edge, evaluated in the forward pass with the value (same table row, same arithmetic as the
-  // backward's own evaluation), so the backward is a streaming pass (#23 density follow-up; TM_NODE_DIV=0: the
+  // backward's own evaluation), so the backward is a streaming pass (TM_NODE_DIV=0: the
   // backward evaluates the table again)
   std::vector<real> dv;
   bool dv_ok = false;
@@ -1080,7 +1080,7 @@ struct EdgeSumOp : Op {
     dv_ok = false;
     alch_fwd = false;
   }
-  // Alchemical edge weights (#546): rho_n = sum_e w_e R_e. The forward keeps R_e and dR_e/dr for the backward,
+  // Alchemical edge weights: rho_n = sum_e w_e R_e. The forward keeps R_e and dR_e/dr for the backward,
   // which adds w_e go dR/dr to dE/dr and go R_e to dE/dw_e.
   std::vector<real> av, ad;
   bool alch_fwd = false;
@@ -1181,7 +1181,7 @@ struct NodeDivOp : Op {
     eng.val(out).ir = eng.val(in[0]).ir;
   }
   // TM_NODE_DIV=0: the per-block loops below (one parallel region per irreps block, a scratch vector for
-  // dE/drho); otherwise one parallel region over nodes doing every block (#23 density follow-up), same arithmetic
+  // dE/drho); otherwise one parallel region over nodes doing every block (density follow-up), same arithmetic
   static bool fused() {
     static const bool on = [] { const char* v = std::getenv("TM_NODE_DIV"); return !(v && std::string(v) == "0"); }();
     return on;
@@ -1350,7 +1350,7 @@ struct ZblOp : Op {
     std::vector<double>().swap(avs);
     dv_ok = alch_fwd = false;
   }
-  // Alchemical edge weights (#546): each edge's pair energy times w_e; the forward keeps the unweighted energies
+  // Alchemical edge weights: each edge's pair energy times w_e; the forward keeps the unweighted energies
   // for dE/dw_e and folds w_e into the kept dV/dr.
   std::vector<double> avs;
   bool alch_fwd = false;
@@ -1433,7 +1433,7 @@ struct EnergyOp : Op {
   double scale = 1, shift = 0;
   std::vector<double> e0;
   int64_t n_scaled;  // inputs [0, n_scaled) are scaled; the rest added as is
-  // Several heads in one program (#516): n_heads > 1, the inputs are each head's n_terms terms (n_scaled scaled,
+  // Several heads in one program: n_heads > 1, the inputs are each head's n_terms terms (n_scaled scaled,
   // then the unscaled ones) head after head, and last the head index of every atom; per-head scales, shifts and
   // e0 [n_heads][n_el]. Each atom takes its head's terms and offsets in the single-head order, so its energy has
   // the bits of that head's single-head program; the other heads' terms get zero gradient.
@@ -1453,7 +1453,7 @@ struct EnergyOp : Op {
   bool may_overwrite(int q) const override {  // each input written once (width 1)
     return std::count(in.begin(), in.end(), in[size_t(q)]) == 1;
   }
-  void bwd_reads(std::vector<int>& v) const override {  // backward reads no forward data but the heads (#516)
+  void bwd_reads(std::vector<int>& v) const override {  // backward reads no forward data but the heads
     if (n_heads > 1) v.push_back(in.back());
   }
   void declare(Engine& eng) override {
@@ -1467,7 +1467,7 @@ struct EnergyOp : Op {
         throw std::runtime_error("energy: inconsistent heads");
     }
   }
-  // per atom: its head's terms, offsets and scale (#516); same arithmetic as the single-head forward below
+  // per atom: its head's terms, offsets and scale; same arithmetic as the single-head forward below
   void forward_heads(Engine& eng, const Graph& g) {
     real* o = eng.val(out).data.data();
     const int64_t NA = g.NA;
@@ -1483,7 +1483,7 @@ struct EnergyOp : Op {
       const real hr = hx[n];
       const int64_t h = int64_t(hr);
       if (!(hr >= 0) || h >= n_heads || real(h) != hr)
-        throw std::runtime_error("energy: head index out of range (#516)");
+        throw std::runtime_error("energy: head index out of range");
       const real* const* x = xs.data() + size_t(h) * nt;
       real acc = 0;
       for (size_t k = 0; k < ns; ++k) acc += x[k][n];
@@ -1510,7 +1510,7 @@ struct EnergyOp : Op {
     }
   }
   // One pass over the nodes (each node's sums in the order of the inputs, as the separate passes took them).
-  // Kept serial: it is under 0.4% of a call (#299), so a parallel region would cost more than it saves.
+  // Kept serial: it is under 0.4% of a call, so a parallel region would cost more than it saves.
   void forward(Engine& eng, const Graph& g) override {
     if (n_heads > 1) return forward_heads(eng, g);
     real* o = eng.val(out).data.data();

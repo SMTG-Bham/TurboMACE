@@ -45,7 +45,7 @@ def qualify(args, record, report, lock):
     record["git_status"] = subprocess.check_output(["git", "status", "--short"], text=True)
     from turbomace._hip_backend import load_backend
 
-    hip = load_backend()  # share ROCm PyTorch's runtime before the native device query (#457)
+    hip = load_backend()  # share ROCm PyTorch's runtime before the native device query
     record["build"] = hip.build_info()
     record["runtime_version"] = hip.runtime_version()
     devices = record["devices"] = []

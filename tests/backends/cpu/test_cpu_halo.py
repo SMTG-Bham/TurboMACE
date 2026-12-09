@@ -1,4 +1,4 @@
-"""The CPU engine's domain-decomposition halo (#40, Engine.set_halo; used by the LAMMPS pair style on the CPU), with
+"""The CPU engine's domain-decomposition halo (Engine.set_halo; used by the LAMMPS pair style on the CPU), with
 the ghost rows sorted last and skipped by the row-local ops after the first layer.
 
 One domain holding a whole periodic cell: the periodic images within the cutoff become explicit ghost atoms (no
@@ -91,7 +91,7 @@ _SWITCH_CASES = {  # name: (environment, thread counts)
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 @pytest.mark.parametrize("name", ["residual", "att", "density", "three_layers"])
 def test_cpu_halo_switches_byte_identical(tmp_path, name, precision, variant_cases):
-    """#312: the parallel halo exchange (TM_HALO_PAR) and first-writer overwrite under a halo (TM_HALO_OVW) give
+    """The parallel halo exchange (TM_HALO_PAR) and first-writer overwrite under a halo (TM_HALO_OVW) give
     the same bytes as the serial exchange with every gradient zeroed, at 1, 4 and 16 threads, each switch alone
     and both, also without skipped ghosts (TM_SKIP_GHOSTS=0); each run starts from an arena a larger call left
     stale, so a gradient row that is neither written nor zeroed shows. Every run also matches the periodic graph.
@@ -134,7 +134,7 @@ def test_cpu_halo_switches_byte_identical(tmp_path, name, precision, variant_cas
 
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_cpu_halo_model_num_threads(tmp_path, precision, variant_cases):
-    """#314 with #312: a model given its own thread count (TurboMACE.num_threads) in a process started with
+    """A model given its own thread count (TurboMACE.num_threads) in a process started with
     OMP_NUM_THREADS=1 runs the halo call, including the parallel halo exchange, with that many threads and gives
     the bytes of a process started with OMP_NUM_THREADS equal to it."""
     import json

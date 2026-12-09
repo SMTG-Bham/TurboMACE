@@ -1,4 +1,4 @@
-"""Isotope free energies by mass thermodynamic integration (#64).
+"""Isotope free energies by mass thermodynamic integration.
 
 The free energy of the quantum canonical ensemble depends on the nuclear masses through
 ``dF/dm_i = -<K_i>/m_i``, with ``K_i`` the centroid-virial kinetic energy of atom ``i`` (Ceriotti and Markland,
@@ -15,12 +15,12 @@ one walker of a single batched :func:`~turbomace.pimd.pimd` call.
 **Target.** The result is the substitution free energy ``F(m1) - F(m0)`` of one system at fixed temperature,
 including the classical kinetic part ``-(3/2) kB T sum_i ln(m1_i/m0_i)`` (which depends only on the masses and is
 reported separately as ``delta_f_classical``; an atom with fixed Cartesian components, ``FixAtoms`` or
-``FixCartesian``, counts ``kB T/2`` per free one, #527). The quantum part is ``quantum_excess``. An exchange or
+``FixCartesian``, counts ``kB T/2`` per free one). The quantum part is ``quantum_excess``. An exchange or
 fractionation equilibrium is a difference of two substitutions, for example D in site A versus site B:
 ``Delta Delta F = Delta F_A - Delta F_B`` (the classical parts cancel when the same atoms change), and the
 fractionation factor is ``alpha = exp(-Delta Delta F / (kB T))``. Each substitution is one call.
 
-**Free-energy perturbation** (:func:`isotope_fep`, #142). Scaling the internal-mode displacements of the changed
+**Free-energy perturbation** (:func:`isotope_fep`). Scaling the internal-mode displacements of the changed
 atoms, ``q_j -> q_c + sqrt(m0/m1) (q_j - q_c)``, maps the ring polymer at ``m1`` onto the one at ``m0`` with the
 same spring energy; the Jacobian and the kinetic prefactor leave the classical factor ``(m1/m0)^(3/2)`` per atom, so
 
@@ -52,7 +52,7 @@ __all__ = ["IsotopeFEP", "IsotopeFEPComparison", "IsotopeTI", "QuantumExcess", "
 
 def _classical(atoms, m0, m1, temperature):
     """The classical substitution free energy of every atom, ``-(d_i/2) kB T ln(m1_i/m0_i)`` with ``d_i`` its free
-    Cartesian components (3, less those fixed by ``FixAtoms`` or ``FixCartesian``, #527) (eV)."""
+    Cartesian components (3, less those fixed by ``FixAtoms`` or ``FixCartesian``) (eV)."""
     from .driver import fixed_coordinates
 
     kt = units.kB * float(temperature)
@@ -71,7 +71,7 @@ def _check_frames(steps, timestep, trajectory_interval, discard):
 
 def _refuse_com(atoms, name):
     """The isotope drivers' estimators and classical parts count every atom's centre-of-mass motion: not with
-    ``FixCom`` (#527)."""
+    ``FixCom``."""
     from .driver import com_fixed
 
     if com_fixed([atoms]) is not None:
@@ -81,7 +81,7 @@ def _refuse_com(atoms, name):
 
 def _mode_frequencies(config, P: int, temperature: float):
     """The free ring-polymer frequencies ``omega_k`` ``[P]`` (internal units) of a run's configuration: Trotter, or
-    the Eco table it recorded for ``temperature`` (#373)."""
+    the Eco table it recorded for ``temperature``."""
     from .normal_modes import frequencies
 
     wP = P * units.kB * float(temperature) / units.hbar
@@ -176,7 +176,7 @@ def isotope_free_energy(atoms, model, masses, beads: int, temperature: float = 3
     init : str
         Initial bead positions, as in :func:`~turbomace.pimd.pimd` (default ``"free"``).
     run_dir : str or os.PathLike, optional
-        Checkpoint the batched run under ``run_dir/sampling`` (#144); called again with the same arguments, the
+        Checkpoint the batched run under ``run_dir/sampling``; called again with the same arguments, the
         run resumes and gives the uninterrupted result. ``run_dir/driver.json`` refuses other arguments
         (``discard`` may change). Pass ``checkpoint_interval`` for checkpoints within the run.
     **pimd_kwargs
@@ -267,7 +267,7 @@ class IsotopeFEP:
         With ``per_atom=True``: ``dV`` of each changed atom alone, one ``[frames, changed atoms]`` array per replica
         (for errors of site averages from the spread over replicas).
     method : str
-        ``"sc"`` (scaled coordinates) or ``"td"`` (thermodynamic, #528).
+        ``"sc"`` (scaled coordinates) or ``"td"`` (thermodynamic).
     temperature : float or None
         The temperature (K).
     ti_reference : list of numpy.ndarray or None
@@ -293,7 +293,7 @@ class IsotopeFEP:
     delta_v_atoms: Optional[list] = None
     method: str = "sc"
     temperature: Optional[float] = None
-    ti_reference: Optional[list] = None  # sampling-mass TI potential per frame, eV (#528)
+    ti_reference: Optional[list] = None  # sampling-mass TI potential per frame, eV
     analysis_seconds: float = 0.0
     bead_evaluations: int = 0
 
@@ -473,7 +473,7 @@ def quantum_excess_free_energy(atoms, model, beads: int, temperature: float = 30
                                trajectory_interval: int = 10, masses=None, init: str = "free", run_dir=None,
                                **pimd_kwargs) -> QuantumExcess:
     """The nuclear quantum part of the free energy, ``F_quantum - F_classical``, of ``atoms`` at the masses
-    ``masses`` by mass thermodynamic integration from the classical limit (#535).
+    ``masses`` by mass thermodynamic integration from the classical limit.
 
     :func:`isotope_free_energy` starts from finite masses; its classical term ``-(3/2) kB T ln(m1/m0)`` diverges for
     an infinite starting mass. Integrating the excess instead converges: along ``m_i(lambda) = m_i / lambda^2``
@@ -616,11 +616,11 @@ def isotope_fep(atoms, model, masses, beads: int, temperature: float = 300.0, re
 
     Parameters are those of :func:`isotope_free_energy` without ``points``: ``replicas`` independent walkers at
     ``m0``; every ``trajectory_interval`` steps after ``discard`` (fs) a frame's beads are scaled and evaluated.
-    ``run_dir`` checkpoints the sampling under ``run_dir/sampling`` and resumes it (#144 conventions).
+    ``run_dir`` checkpoints the sampling under ``run_dir/sampling`` and resumes it (conventions).
     With ``per_atom=True``, the estimator substitutes each changed atom individually and records
     its free energy in ``delta_f_atoms``. Use :meth:`IsotopeFEP.fractionation` to compare two sites.
 
-    ``method="td"`` uses the thermodynamic perturbation instead (#528; Ceriotti and Markland, J. Chem. Phys. 138,
+    ``method="td"`` uses the thermodynamic perturbation instead (Ceriotti and Markland, J. Chem. Phys. 138,
     014112 (2013)): at fixed bead positions the mass enters only through the spring energy, linear in it for Trotter
     and Eco springs, and the kinetic prefactor ``(m1/m0)^(d P/2)`` (``d`` free Cartesian components), so
     ``F(m1) - F(m0) = -(d P/2) kB T ln(m1/m0) - kB T ln <exp(-(beta/P) sum_i (m1_i/m0_i - 1) U_i)>``. It needs no

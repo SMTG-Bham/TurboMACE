@@ -1,5 +1,5 @@
 #pragma once
-// Parallel O(N + E) passes of the host graph build (#299). Defined in common/graph.cpp, once per extension
+// Parallel O(N + E) passes of the host graph build. Defined in common/graph.cpp, once per extension
 // module (non-inline functions, no shared header-only state).
 
 #include <cstdint>

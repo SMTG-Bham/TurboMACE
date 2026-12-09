@@ -488,7 +488,7 @@ def test_invalid_options_reject_before_model_loading(monkeypatch, kind, options)
 
 def test_unsupported_constraints_and_empty_selection_are_explicit():
     atoms = molecule()
-    atoms.set_constraint(FixBondLength(0, 1))  # FixCartesian, FixedPlane, FixedLine are supported (#431)
+    atoms.set_constraint(FixBondLength(0, 1))  # FixCartesian, FixedPlane, FixedLine are supported
     with pytest.raises((ValueError, NotImplementedError), match="constraint|FixBondLength"):
         Vibrations(HarmonicModel()).run(atoms)
     atoms.set_constraint(FixAtoms(indices=[0, 1]))

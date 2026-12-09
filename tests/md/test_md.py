@@ -227,10 +227,9 @@ def test_engine_matches_ase_with_turbomace_calculator(synthetic):
 
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_partial_pbc_singular_cells_run(synthetic, precision):
-    """#490: slabs and wires whose cell is singular along their open directions (ASE's ``[a, b, 0]``) run, in a batch
+    """Slabs and wires whose cell is singular along their open directions (ASE's ``[a, b, 0]``) run, in a batch
     with a crystal, with trajectories bit for bit those of the same structures with the search's frame written out;
-    the pressure is NaN (not periodic in all three directions), as for any slab. Before, the neighbour search raised
-    and each such structure failed at step 0."""
+    the pressure is NaN (not periodic in all three directions), as for any slab."""
     from support.helpers import open_cell_cases, sample_structures
     from turbomace import load
 
@@ -401,7 +400,7 @@ def test_cuda_step_graph_is_bit_identical(synthetic, monkeypatch, name, noise):
 @requires_cuda
 @pytest.mark.parametrize("name", ["crescale", "crescale_hash", "berendsen", "piston", "nhc", "nhc_crescale", "mc"])
 def test_cuda_step_graph_npt_and_state_bit_identical(synthetic, monkeypatch, name):
-    """#503: step graphs with the cell, volume and components' state as static buffers (snapshotted in the chunk's
+    """Step graphs with the cell, volume and components' state as static buffers (snapshotted in the chunk's
     ring) give the eager trajectory bit for bit: NpT with CRescale (fused pre half, the batch generator's noise, and
     hash noise on the torch kernels), the Berendsen barostat, the Langevin piston (state, a pre-step cell move),
     Nose-Hoover chains (state at two stages), and Monte-Carlo volume moves, whose chunks end before every move step.
@@ -456,7 +455,7 @@ def test_cuda_md_counts_only_graph_matches_stored_edges(synthetic, monkeypatch):
     """MD rebuilds with a counts-only graph (``TM_MD_REGEN=1``, W1: no edge arrays, the engine regenerates each tile's
     edges from the search's cell list) follow the trajectory of the stored-edge list (``TM_MD_REGEN=0``) at a fixed
     tile size, rebuilds included, and the engine reports the counts-only graph. With ``TM_REGEN_ONCE=0`` (the edges
-    regenerated in every pass) and with its default (materialised once per call, #105)."""
+    regenerated in every pass) and with its default (materialised once per call)."""
     from support.helpers import regen_cases, regen_env, sample_structures
     from turbomace import load
 
@@ -481,7 +480,7 @@ def test_cuda_md_counts_only_graph_matches_stored_edges(synthetic, monkeypatch):
 @pytest.mark.cuda
 @requires_cuda
 def test_cuda_npt_counts_only_graph_matches_stored_edges(synthetic, monkeypatch):
-    """The same for NpT (the cell moves, so the rebuilds take a moving cell and the skin rule uses the strain; #88
+    """The same for NpT (the cell moves, so the rebuilds take a moving cell and the skin rule uses the strain;
     follow-up: only the fixed-cell NVT run was tested): ``TM_MD_REGEN=1`` follows ``TM_MD_REGEN=0`` bit for bit at a
     fixed tile size, with rebuilds."""
     from support.helpers import regen_cases, regen_env, sample_structures
@@ -566,7 +565,7 @@ def test_cuda_md_chunks_follow_the_free_memory(synthetic, monkeypatch):
 @requires_cuda
 @pytest.mark.parametrize("at_call", [1, 6])
 def test_cuda_md_single_structure_retries_an_out_of_memory_call(synthetic, monkeypatch, at_call):
-    """A batch of one structure that runs out of memory (#114: 15.9M atoms fp32 at its first skin rebuild, 3 GiB free
+    """A batch of one structure that runs out of memory (at its first skin rebuild, with little free memory
     beside the engine's workspace) is not reported failed: the driver frees the workspace and takes the structure again
     from its last completed step, so NpT (thermostat noise and a moving cell) ends bit for bit with an uninterrupted
     run (every ensemble is checked on the CPU in test_md_oom.py). A second out-of-memory error at the same step still

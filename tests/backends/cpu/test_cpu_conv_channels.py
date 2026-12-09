@@ -1,9 +1,8 @@
-"""CPU convolution: channel-count dispatch, sender groups of more than 8 pairs and mixed multiplicities (#292).
+"""CPU convolution: channel-count dispatch, sender groups of more than 8 pairs and mixed multiplicities.
 
-The convolution takes the channel count C as a template constant for C = 16, 32, 64, 96, 128 and 192 (16, 96 and
-192 since #292) and at run time for every other count. Since #287 and #288 the receiver and forward block kernels
+The convolution takes the channel count C as a template constant for C = 16, 32, 64, 96, 128 and 192 and at run time for every other count. The receiver and forward block kernels
 take C at run time for every model, so the constant only reaches the row offsets and the sender kernels:
-``TM_CONV_CC=0`` (the run-time count for every model, the path of 16, 96 and 192 channels before #292) must give
+``TM_CONV_CC=0`` (the run-time count for every model) must give
 the same bytes. Input components with more than 8 pairs (output blocks with l >= 4) run a one-pass
 sender kernel; ``TM_CONV_SENDN=0`` keeps the previous scratch-row path, again with the same bytes.
 """
@@ -40,7 +39,7 @@ for name, program in CASES:
 np.savez(sys.argv[1], **out)
 '''
 
-# Every channel count with a template constant (16, 96 and 192 are new in #292; 32, 64, 128) and one without (12:
+# Every channel count with a template constant (16, 32, 64, 96, 128, 192) and one without (12:
 # the run-time count in both runs, a scalar tail in fp32); l = 2 hidden features; materialised weights (att: the
 # weight gradient is stored per edge)
 CC_CASES = [
@@ -122,8 +121,7 @@ def _pairs_per_input_component(program):
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_cpu_conv_channel_dispatch_bit_identical(tmp_path, cc_programs, precision, isa):
     """The default dispatch (the channel count a template constant for 16, 32, 64, 96, 128 and 192 channels)
-    gives the bytes of TM_CONV_CC=0 (the count at run time for every model; for 16, 96 and 192 channels the path
-    before #292): each ISA build (an unsupported one falls back to base), both precisions, one and four threads,
+    gives the bytes of TM_CONV_CC=0 (the count at run time for every model): each ISA build (an unsupported one falls back to base), both precisions, one and four threads,
     the fused and the separate sender pass."""
     for threads in ("1", "4"):
         env = {"TM_ISA": isa, "OMP_NUM_THREADS": threads}

@@ -137,7 +137,7 @@ def _worker(rank, size, port, model_path, out_dir):
 
 @pytest.mark.parametrize("sparse", [False, True], ids=["gathered", "sparse"])
 def test_constraints_over_domains_match_one_gpu(tmp_path, monkeypatch, sparse):
-    """``sparse``: ``TM_DD_CONS_SPARSE=1``, only the constrained atoms' rows are exchanged (#514). The structure has a
+    """``sparse``: ``TM_DD_CONS_SPARSE=1``, only the constrained atoms' rows are exchanged. The structure has a
     bonded pair split over two ranks and atoms that change rank during the run, so the sparse exchange follows both."""
     import torch
 

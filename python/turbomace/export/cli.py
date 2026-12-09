@@ -16,8 +16,8 @@ def main(argv=None):
         Command line arguments (default: ``sys.argv[1:]``). They are the positional ``model``
         (mace-torch ``.model``, metatrain ``.ckpt`` or metatomic ``.pt`` file), the required ``-o``/``--output``
         (``.tmace`` file to write), the optional ``--head`` (head to export alone from a multihead model; without it and ``--heads``
-        every head goes into one file, #549), ``--heads`` (``all`` or a
-        comma-separated list: several heads in one program, each structure evaluated with its own, #516; ``--head``
+        every head goes into one file), ``--heads`` (``all`` or a
+        comma-separated list: several heads in one program, each structure evaluated with its own; ``--head``
         is then the default head) and ``--total-charge`` /
         ``--total-spin``, which fix a joint embedding's per-system features
         (:func:`turbomace.embedding.fix_features`; the default of a feature left out), and
@@ -60,7 +60,7 @@ def main(argv=None):
     heads = None if a.heads is None else a.heads if a.heads == "all" else [h for h in a.heads.split(",") if h]
     prog = export_model_file(a.model, head=a.head, polar_pair_repulsion=ppr, heads=heads)
     fixed = {k: v for k, v in (("total_charge", a.total_charge), ("total_spin", a.total_spin)) if v is not None}
-    if fixed:  # #429: the constant embedding row folded into the element table
+    if fixed:  # the constant embedding row folded into the element table
         from ..embedding import fix_features
 
         prog = fix_features(prog, **fixed)

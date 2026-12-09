@@ -1,4 +1,4 @@
-"""Choosing one head of a multi-head file at load (#549)."""
+"""Choosing one head of a multi-head file at load."""
 
 import os
 
@@ -96,7 +96,7 @@ def test_unknown_head_and_single_head_files():
 
 @pytest.mark.slow
 def test_trained_mh1_heads_match_single_exports_and_mace(tmp_path):
-    """Evaluate every trained MH-1 head from one saved file (#549, #486) on the same three-atom cell."""
+    """Evaluate every trained MH-1 head from one saved file on the same three-atom cell."""
     checkpoint = os.environ.get("TM_MH1_MODEL", "")
     if not os.path.isfile(checkpoint):
         pytest.skip("set TM_MH1_MODEL to the MACE-MH-1 checkpoint")

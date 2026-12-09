@@ -55,7 +55,7 @@ void bind_metal_engine(nb::module_& m) {
           nb::arg("n_systems"), nb::arg("cells"), nb::arg("pbc"), nb::arg("total_charge"), nb::arg("total_spin"),
           nb::arg("external_field"))
       .def("set_sh_frame", &MetalEngine::set_sh_frame, nb::arg("yzx"))
-      // per-atom virials (#513): [N][9] float64 at host address ptr (0: off) for compute(); (buffer, offset) of a
+      // per-atom virials: [N][9] float64 at host address ptr (0: off) for compute(); (buffer, offset) of a
       // float32 [N][9] Metal buffer (None: off) for compute_device
       .def("set_atom_virial_output",
            [](MetalEngine& e, uintptr_t p) { e.set_atom_virial_output(reinterpret_cast<double*>(p)); }, nb::arg("ptr"))
@@ -70,7 +70,7 @@ void bind_metal_engine(nb::module_& m) {
           "grad_system_sums",
           [](MetalEngine& e, int id, int64_t S, nb::object out) {
             // sums over each system's atoms of the gradient (kept by add_grad_output) of a node value, into out
-            // [S, width] (float64): MACEField's dE/dfield (#641)
+            // [S, width] (float64): MACEField's dE/dfield
             if (S < 0) throw nb::value_error("grad_system_sums: negative system count");
             F64 o = require_output(out, {size_t(S), size_t(e.value_width(id))}, "out", "[S, width]");
             nb::gil_scoped_release release;
@@ -120,7 +120,7 @@ void bind_metal_engine(nb::module_& m) {
           nb::arg("need_forces"), nb::arg("need_virial"), nb::arg("energy").noconvert(),
           nb::arg("forces").none(), nb::arg("virial").none(), nb::arg("node_energy").none());
 
-  // ---- Metal device graph (#391): engine-owned graphs and the GPU neighbour search (metal_graph.mm). Index arrays
+  // ---- Metal device graph: engine-owned graphs and the GPU neighbour search (metal_graph.mm). Index arrays
   // are NumPy int32 arrays or (buffer handle, byte offset) pairs of MPS tensors, read in place (unified memory).
   auto host_i32 = [](nb::handle h, size_t n, const char* what) -> const int32_t* {
     if (h.is_none()) {

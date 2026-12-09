@@ -1,4 +1,4 @@
-"""Host dispersion paths of #317 against the paths they replace: the vector ATM kernel and its cube root
+"""Host dispersion paths against the paths they replace: the vector ATM kernel and its cube root
 (``TM_ATM_SIMD``), the per-atom-pair C6 table (``TM_C6_CACHE_MB``) and MINRES on the packed charge-model
 matrix (``TM_EEQ_MINRES``). The switches are read when a context is created."""
 
@@ -113,17 +113,17 @@ def test_atm_vector_kernel_and_c6_table_against_scalar_loop(monkeypatch, model, 
         vector, vector_info = run({"TM_C6_CACHE_MB": "0"})
         both, both_info = run({})
         k317, k317_info = run({"TM_ATM_SIMD": "1"})
-        # the scalar loop is the path before #317 and takes no table
+        # the scalar loop is the old path and takes no table
         assert old_info["atm_simd"] == 0 and old_info["c6_cache_bytes"] == 0 and old_info["atm_kernel"] == 0
         assert vector_info["atm_simd"] == 1 and vector_info["c6_cache_bytes"] == 0
         assert both_info["atm_simd"] == 1 and both_info["c6_cache_bytes"] == (24 if derivatives else 8) * n * n
-        # the vector kernel of #512 by default, that of #317 with TM_ATM_SIMD=1
+        # the newer vector kernel by default, the earlier one with TM_ATM_SIMD=1
         assert vector_info["atm_kernel"] == both_info["atm_kernel"] == 2 and k317_info["atm_kernel"] == 1
         # the table holds the products the kernel forms without it: the same bits
         _same_bits(both, vector, keys)
         # the vector kernel sums the scalar loop's terms in another order
         _close(both, old, keys, rtol=1e-12, atol=1e-12)
-        # the #512 kernel sums those of #317 in the same order; this process's threads group them differently
+        # the newer kernel sums those of the earlier one in the same order; this process's threads group them differently
         # (test_atm_kernel_512_against_317_kernel compares the bits on one thread)
         _close(both, k317, keys, rtol=1e-12, atol=1e-12)
         # the same triangles
@@ -204,7 +204,7 @@ def test_atm_vector_kernel_is_deterministic_per_thread_count(model, tmp_path):
         runs[tag] = _in_process(tmp_path, tag, model, True, geometry, {"OMP_NUM_THREADS": str(threads)})
     _same_bits(runs["t1"], runs["t1b"], KEYS)
     _same_bits(runs["t3"], runs["t3b"], KEYS)
-    # a second call of a context (the anchor plan kept from the first, #512) gives the first call's bits
+    # a second call of a context (the anchor plan kept from the first) gives the first call's bits
     for run in runs.values():
         _same_bits(run, {key: run["again_" + key] for key in KEYS}, KEYS)
     for tag in ("t3", "t16"):
@@ -239,7 +239,7 @@ np.savez(sys.argv[3], **res)
 @pytest.mark.parametrize("kernel", ["512", "317", "scalar"])
 @pytest.mark.parametrize("model", ["d3", "d4"])
 def test_atm_scatter_buffers_kept_by_the_context_give_the_bits_of_a_fresh_one(model, kernel, tmp_path):
-    """The per-thread scatter buffers of the ATM term live in the context (#512) and are reset on every call.
+    """The per-thread scatter buffers of the ATM term live in the context and are reset on every call.
     Calls that alternate with and without gradients and atomic energies, at other positions, on one context give
     the bits of the same call on a fresh context, whatever the thread count (also more threads than atoms: some
     threads own no anchor and their buffers must not add what an earlier call left)."""
@@ -262,9 +262,9 @@ def test_atm_scatter_buffers_kept_by_the_context_give_the_bits_of_a_fresh_one(mo
 
 @pytest.mark.parametrize("model", ["d3", "d4"])
 def test_atm_kernel_512_against_317_kernel(model, tmp_path):
-    """The vector kernel of #512 (default) against that of #317 (TM_ATM_SIMD=1). On one thread it forms the
+    """The vector kernel (default) against the earlier one (TM_ATM_SIMD=1). On one thread it forms the
     same terms and sums them in the same order: energies, virials and atomic energies keep their bits. Its
-    force sums add their products unfused; in the #317 kernel the compiler fused one of them into a fused
+    force sums add their products unfused; in the earlier kernel the compiler fused one of them into a fused
     multiply-add, so with hardware FMA the forces differ at the last bits (about 1e-15 of the largest force;
     builds without FMA keep every bit). On several threads it assigns the anchors by cost, which groups the
     per-thread buffers differently: rounding-level differences, the energy (summed per anchor) excepted."""

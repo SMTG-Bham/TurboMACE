@@ -1,4 +1,4 @@
-"""The ``turbomace`` command: ``version``, ``doctor`` and ``bench <name>`` (#556; benchmarks.py has the names).
+"""The ``turbomace`` command: ``version``, ``doctor`` and ``bench <name>`` (benchmarks.py has the names).
 
 ``version`` and the first half of ``doctor`` use only the standard library (see :mod:`turbomace_doctor.info`), so
 they work when ``import turbomace`` fails. The probes that load the extension each run in a subprocess.

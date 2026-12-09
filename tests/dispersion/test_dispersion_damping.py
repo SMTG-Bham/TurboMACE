@@ -1,4 +1,4 @@
-"""DFT-D2 and the D3 zero damping on the host (#550).
+"""DFT-D2 and the D3 zero damping on the host.
 
 No reference implementation was installed, so the checks are the papers' formulas written out in NumPy (D2), the zero
 damping factors recovered from undamped runs of the same code (D3: the C6 of a geometry does not depend on the damping,
@@ -268,11 +268,10 @@ def test_configuration_rules_and_tables():
 
 
 def test_d3_bj_results_are_bit_identical_to_before_the_damping_options():
-    """The BJ branch is the code of before #550: the stored results (hex floats of the pre-change build) are
-    reproduced exactly on x86-64, where they were stored; elsewhere to 1e-14 (arm64 builds contract to FMA: 1 ulp on an
-    M1 Max, #480). Rows with the three-body term are compared to 1e-12 only: its sum reduces per thread, so its bits
+    """The BJ branch is unchanged by the damping options: the stored results (hex floats recorded before they existed) are
+    reproduced exactly on x86-64, where they were stored; elsewhere to 1e-14 (arm64 builds contract to FMA: 1 ulp). Rows with the three-body term are compared to 1e-12 only: its sum reduces per thread, so its bits
     depend on the thread count of the machine. Values that cancel to zero by symmetry are rounding noise, so 1e-15
-    absolute is allowed too (the forces of the graphene slab, 1e-17 eV/A, differ by 6e-18 on an M1 Max)."""
+    absolute is allowed too (the forces of the graphene slab, 1e-17 eV/A)."""
     from support.dispersion_helpers import fixture_config, fixture_geometry
 
     stored = json.loads((FIXTURES / "bj_bits_cpu.json").read_text())

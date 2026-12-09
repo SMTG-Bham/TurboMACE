@@ -1,4 +1,4 @@
-"""NpT molecular dynamics (#41): isotropic stochastic cell rescaling (Bernetti and Bussi 2020) in turbomace.md.
+"""NpT molecular dynamics: isotropic stochastic cell rescaling (Bernetti and Bussi 2020) in turbomace.md.
 
 The multi-GPU path is compared with this one in tests/domain_decomposition/test_md_relax_domains.py."""
 

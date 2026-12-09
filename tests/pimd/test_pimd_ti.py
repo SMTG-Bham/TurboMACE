@@ -1,4 +1,4 @@
-"""Takahashi-Imada reweighted estimators (#136).
+"""Takahashi-Imada reweighted estimators.
 
 For a harmonic trap ``k/2 q^2`` the Takahashi-Imada (TI) bead potential ``V + (eps^2 hbar^2/24) |F|^2/m``
 (``eps = beta/P``) is again harmonic, with ``k_TI = k + eps^2 hbar^2 k^2/(12 m)``, so the TI partition function per

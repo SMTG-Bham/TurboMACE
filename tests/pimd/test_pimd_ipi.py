@@ -1,4 +1,4 @@
-"""Statistical agreement with i-PI for the same potential (#59, NPT #65).
+"""Statistical agreement with i-PI for the same potential (NPT).
 
 i-PI is a black-box reference: we write its documented XML input, run its ``i-pi`` executable and serve its force
 requests with ASE's socket client and an ASE calculator of the same potential. Set ``TM_IPI`` to the ``i-pi``
@@ -177,7 +177,7 @@ def test_harmonic_trap_agrees_with_ipi(tmp_path):
 @needs_ipi
 @pytest.mark.skipif(not os.environ.get("TM_PIMD_MODEL"), reason="set TM_PIMD_MODEL to a .tmace model")
 def test_turbomace_ipi_client_serves_the_model_energy(tmp_path):
-    """``turbomace-ipi`` answers i-PI with the model (#145): i-PI starts every bead on the input geometry, so its
+    """``turbomace-ipi`` answers i-PI with the model: i-PI starts every bead on the input geometry, so its
     potential at step 0 is the model's energy there (to the unit conversions and i-PI's printed digits)."""
     from ase.build import molecule
 
@@ -193,7 +193,7 @@ def test_turbomace_ipi_client_serves_the_model_energy(tmp_path):
 @needs_ipi
 @pytest.mark.skipif(not os.environ.get("TM_PIMD_MODEL"), reason="set TM_PIMD_MODEL to a .tmace model")
 def test_water_agrees_with_ipi(tmp_path):
-    """A water molecule with a MACE model at P = 32 and 300 K: i-PI served by four ``turbomace-ipi`` clients (#145)
+    """A water molecule with a MACE model at P = 32 and 300 K: i-PI served by four ``turbomace-ipi`` clients
     and ``turbomace.pimd`` agree on the potential and the centroid-virial kinetic energy."""
     from ase.build import molecule
 
@@ -211,7 +211,7 @@ def test_water_agrees_with_ipi(tmp_path):
 
 @needs_ipi
 def test_npt_argon_agrees_with_ipi(tmp_path):
-    """LJ argon (32 atoms, 60 K, 0.2 GPa) at P = 4 (#65): ``CentroidBarostat`` (stochastic cell rescaling of the
+    """LJ argon (32 atoms, 60 K, 0.2 GPa) at P = 4: ``CentroidBarostat`` (stochastic cell rescaling of the
     centroids) and i-PI's Bussi-Zykova-Parrinello path-integral barostat sample the same isothermal-isobaric
     ensemble, so the mean volume, potential and centroid-virial pressure agree."""
     T, P, dt, tau, p0 = 60.0, 4, 4.0, 100.0, 0.2
@@ -232,7 +232,7 @@ def test_npt_argon_agrees_with_ipi(tmp_path):
 @pytest.mark.skipif(not os.environ.get("TM_PIMD_MODEL"), reason="set TM_PIMD_MODEL to a water .tmace model")
 @pytest.mark.parametrize("fix_oxygen", [False, True])
 def test_water_estimators_on_ipi_paths(tmp_path, fix_oxygen):
-    """Compare the instantaneous estimators on identical noncollapsed P=32 water paths (#524, #525, #528)."""
+    """Compare the instantaneous estimators on identical noncollapsed P=32 water paths."""
     from ase.build import molecule
     from ase.constraints import FixAtoms
     from ase.io import read
@@ -289,7 +289,7 @@ def test_water_estimators_on_ipi_paths(tmp_path, fix_oxygen):
 @needs_ipi
 @pytest.mark.skipif(not os.environ.get("TM_PIMD_MODEL"), reason="set TM_PIMD_MODEL to a water .tmace model")
 def test_periodic_water_pressure_in_independent_ensembles(tmp_path):
-    """Short 32-bead fixed-volume pressure comparison for four periodic waters at 1 g/cm³ (#524)."""
+    """Short 32-bead fixed-volume pressure comparison for four periodic waters at 1 g/cm³."""
     from ase.build import molecule
 
     import turbomace
@@ -321,7 +321,7 @@ def test_periodic_water_pressure_in_independent_ensembles(tmp_path):
 @needs_ipi
 @pytest.mark.skipif(not os.environ.get("TM_PIMD_MODEL"), reason="set TM_PIMD_MODEL to a water .tmace model")
 def test_water_tensor_in_independent_ensembles(tmp_path):
-    """Independent finite-P water ensembles, compared in the rotating H-O-H frame (#525)."""
+    """Independent finite-P water ensembles, compared in the rotating H-O-H frame."""
     from ase.build import molecule
     from ase.io import read
 
@@ -351,7 +351,7 @@ def test_water_tensor_in_independent_ensembles(tmp_path):
 
 @needs_ipi
 def test_fixed_atoms_in_independent_ensembles(tmp_path):
-    """The mobile H in a fixed H + mobile H harmonic system agrees with i-PI fixatoms (#527)."""
+    """The mobile H in a fixed H + mobile H harmonic system agrees with i-PI fixatoms."""
     from ase.constraints import FixAtoms
 
     atoms = Atoms("H2", positions=[[0.3, 0., 0.], [0., 0., 0.]])

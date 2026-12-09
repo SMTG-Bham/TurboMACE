@@ -1,4 +1,4 @@
-"""The CUDA engines' device allocator (#501): with ``set_cuda_allocator("torch")`` (or ``TM_CUDA_ALLOCATOR=torch``) the
+"""The CUDA engines' device allocator: with ``set_cuda_allocator("torch")`` (or ``TM_CUDA_ALLOCATOR=torch``) the
 engines' buffers come from PyTorch's caching allocator and go back to it; results are the same bits as with
 cudaMalloc, and buffers allocated before a switch go back to the allocator they came from."""
 

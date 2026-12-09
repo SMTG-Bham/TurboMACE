@@ -1,4 +1,4 @@
-"""The nuclear quantum part of the free energy from the classical limit (#535, the quantum step).
+"""The nuclear quantum part of the free energy from the classical limit (the quantum step).
 
 For a trapped atom the finite-P partition function is ``prod_k P / (beta hbar sqrt(omega^2 + omega_k^2))`` per
 component and the classical one ``1 / (beta hbar omega)``, so

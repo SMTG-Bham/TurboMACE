@@ -33,7 +33,7 @@ __global__ void k_act(int64_t n, int fn, fp cst, const fp* x, fp* y) {
   const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (i < n) y[i] = cst * d_act(fn, x[i]);
 }
-// ow (TM_ZERO_FOLD, #502): the first writer of a gradient sets it, from a zero in a register instead of a zeroing
+// ow (TM_ZERO_FOLD): the first writer of a gradient sets it, from a zero in a register instead of a zeroing
 // launch before it (the same fma with a zero addend: the same bits)
 __global__ void k_act_bwd(int64_t n, int fn, fp cst, const fp* x, const fp* gy,
                           fp* gx, int ow) {
@@ -88,7 +88,7 @@ __global__ void k_gate(int64_t N, GateDev G, const fp* x, const fp* gy, fp* y,
   }
 }
 
-// nl_gate (#23): the NonLinear block's node_div -> add -> gate in one pass, y = gate(x) with
+// nl_gate: the NonLinear block's node_div -> add -> gate in one pass, y = gate(x) with
 // x = m1 / (a rho + b) + res; res holds only some of x's blocks (r_off: its block offset per gated block, -1 none;
 // r0: for x's scalar block 0). One thread block per node, threads over channels as k_gate.
 struct NlGateDev {
@@ -198,7 +198,7 @@ __global__ void k_energy_add(int64_t N, const fp* x, fp* o, double* final) {
 // TM_ENERGY_FUSE: the energy op in one kernel each way (the same per-element arithmetic as the launches it replaces:
 // memset 0, one axpy (y += 1 * x, an fma with an exact product) per scaled input in order, k_energy_final, one
 // k_energy_add per further input; backward: all inputs' axpy). The residual add's backward (two axpy) is not fused: fusing it
-// made the NVRTC symcon kernels 8-36% slower at 1000 atoms fp32 for a reason not found (call +4.5%), so those stay.
+// makes the NVRTC symcon kernels slower (cause unknown), so those stay.
 constexpr int kEnergyMaxIn = 8;
 // TM_ENERGY_FUSE=0: the separate axpy / energy launches (A/B, bit-identical)
 inline int energy_fuse_mask() {  // bit 0 forward, 1 the energy op's backward
@@ -245,14 +245,14 @@ __global__ void k_node_input(int64_t N, int64_t D, const int64_t* node_perm, con
   const int64_t j = i / D, k = i % D;
   dst[i] = src[node_perm[j] * D + k];
 }
-// a MACEField's field input (#641): node j's 1x1o row is its system's external field (V/Angstrom)
+// a MACEField's field input: node j's 1x1o row is its system's external field (V/Angstrom)
 __global__ void k_field_input(int64_t N, const int32_t* system, const double* field, fp* dst) {
   const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (i >= 3 * N) return;
   const int64_t j = i / 3, c = i % 3;
   dst[i] = fp(field[3 * int64_t(system[j]) + c]);
 }
-// one row per system (the joint embedding of per-system features, #23): row of node j is src[system[j]]
+// one row per system (the joint embedding of per-system features): row of node j is src[system[j]]
 __global__ void k_node_input_sys(int64_t N, int64_t D, const int32_t* system, const double* src, fp* dst) {
   const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (i >= N * D) return;
@@ -476,7 +476,7 @@ __global__ void __launch_bounds__(lsm::NT) k_lin_small(const __grid_constant__ l
     }
 }
 
-// ---------------------------------------------------------------- narrow linear (TM_LIN_NARROW, #502)
+// ---------------------------------------------------------------- narrow linear (TM_LIN_NARROW)
 // Linears with a multiplicity that is not a multiple of the 16-byte vector width (the readouts' 1x0e outputs: 128 -> 1
 // and 16 -> 1, cuBLAS's gemv / dot + reduce / k = 1 gemm launches before), small graphs: the segments and terms of
 // k_lin_small, L lanes per output element. Lane l sums k = l, l + L, ... of every term in term order, then an xor
@@ -861,7 +861,7 @@ __global__ void __launch_bounds__(lsm::T2THREADS, 2) k_lin_tc2(const __grid_cons
 
 }  // namespace (tc_gemm has external linkage: cuda_radial.cu calls it)
 
-// Plain row-major fp32 GEMM C[m, n] (row stride ldc) = A[m, k] B[k, n] on k_lin_tc2 (3xTF32, #113: the exact radial
+// Plain row-major fp32 GEMM C[m, n] (row stride ldc) = A[m, k] B[k, n] on k_lin_tc2 (3xTF32, for the exact radial
 // MLP). False when it does not apply (fp64, TM_REX_TC=0, engine.tf32, k or n not a multiple of 4, unaligned
 // pointers, more rows than one segment holds); the caller then uses cuBLAS.
 bool tc_gemm(CudaEngineImpl& E, int64_t m, int64_t n, int64_t k, const fp* A, const fp* B, fp* C, int64_t ldc) {
@@ -980,7 +980,7 @@ struct CLinear : COp {
     if (!ls_ok || ls_mode == 0 || ((uintptr_t(x) | uintptr_t(y)) & 15)) return false;
     return ls_mode == 1 || E.g.N <= ls_max_n;
   }
-  // TM_LIN_NARROW (#502): linears the small-row kernel cannot take for their multiplicities (the readouts' 1x0e), on
+  // TM_LIN_NARROW: linears the small-row kernel cannot take for their multiplicities (the readouts' 1x0e), on
   // the graphs it would take: 0 off (cuBLAS), 1 any size, default up to TM_LIN_SMALL_N nodes
   bool nw_ok = false;
   int nw_mode = -1;
@@ -998,7 +998,7 @@ struct CLinear : COp {
       rng.push_back({0, N});
       rel.push_back(0);
     } else {
-      const auto& ep = E.gv.elem_ptr_h;  // range e holds element e % n_elements (ghost ranges follow, #40)
+      const auto& ep = E.gv.elem_ptr_h;  // range e holds element e % n_elements (ghost ranges follow)
       for (size_t e = 0; e + 1 < ep.size(); ++e)
         if (ep[e + 1] > ep[e]) {
           rng.push_back({ep[e], ep[e + 1]});
@@ -1143,7 +1143,7 @@ struct CLinear : COp {
         E.gemm(false, false, N * d, Bo.mul, Bi.mul, 1.0, x + N * Bi.off, Bi.mul, W[k].p, Bo.mul,
                beta, y + N * Bo.off, Bo.mul);
       } else {
-        const auto& ep = E.gv.elem_ptr_h;  // range e holds element e % n_elements (ghost ranges follow, #40)
+        const auto& ep = E.gv.elem_ptr_h;  // range e holds element e % n_elements (ghost ranges follow)
         for (size_t e = 0; e + 1 < ep.size(); ++e) {
           const int64_t a = ep[e], b = ep[e + 1];
           if (b == a) continue;
@@ -1196,7 +1196,7 @@ struct CLinear : COp {
         E.gemm(false, true, N * d, Bi.mul, Bo.mul, 1.0, gy + N * Bo.off, Bo.mul, W[k].p, Bo.mul,
                beta, gx + N * Bi.off, Bi.mul);
       } else {
-        const auto& ep = E.gv.elem_ptr_h;  // range e holds element e % n_elements (ghost ranges follow, #40)
+        const auto& ep = E.gv.elem_ptr_h;  // range e holds element e % n_elements (ghost ranges follow)
         for (size_t e = 0; e + 1 < ep.size(); ++e) {
           const int64_t a = ep[e], b = ep[e + 1];
           if (b == a) continue;
@@ -1207,7 +1207,7 @@ struct CLinear : COp {
       }
     }
   }
-  // every input block is the source of some path, or (TM_ZERO_FOLD, #502) the backward zeroes the others itself
+  // every input block is the source of some path, or (TM_ZERO_FOLD) the backward zeroes the others itself
   bool may_overwrite(int q) const override {
     if (q != 0) return false;
     return zero_fold() || all_hit();
@@ -1442,7 +1442,7 @@ struct CNodeInput : COp {
 };
 
 // The uniform external electric field of each atom's system as a 1x1o vector per atom, the input of a MACEField model's
-// field blocks (#545 on the CPU, #641 here). The field is staged in E.field_dev by field_prepare before the pipeline.
+// field blocks (on the CPU here). The field is staged in E.field_dev by field_prepare before the pipeline.
 // The value always needs a gradient: add_grad_output keeps it, and its sum over a system's atoms is dE/dfield.
 struct CFieldInput : COp {
   explicit CFieldInput(const Params&) {}

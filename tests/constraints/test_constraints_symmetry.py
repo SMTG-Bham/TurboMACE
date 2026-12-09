@@ -229,9 +229,9 @@ def test_angle_tolerance_accepts_a_slightly_sheared_square_cell():
 
 
 def test_symmetry_search_refuses_a_huge_lattice_box_before_allocating():
-    """#490: the lattice-rotation search lists every lattice point within the longest cell vector. A needle cell
+    """The lattice-rotation search lists every lattice point within the longest cell vector. A needle cell
     (1000 A along c, 0.1 A across) spans 20003 x 20003 x 5 = 2.0e9 points (about 200 GB at the search's peak): refused
-    with a clear error before anything is allocated (it raised MemoryError or ran out of memory before). A 1000 A slab
+    with a clear error before anything is allocated. A 1000 A slab
     of a 3 A surface cell (669 x 669 x 5) is searched as before."""
     pos, num = np.zeros((1, 3)), np.array([18])
     with pytest.raises(ValueError, match=r"symmetry search: the cell's longest vector spans 2e\+09 lattice points "
@@ -309,7 +309,7 @@ def test_npt_keeps_the_space_group_and_the_cell_shape(barostat):
 
 @pytest.mark.parametrize("mask", [(False, False, True), (True, True, False)], ids=["z", "xy"])
 def test_masked_mtk_with_fixsymmetry_keeps_the_group_and_only_the_masked_axes_move(mask):
-    """A mask the group leaves invariant (#514): ``z`` alone, or the ``x`` and ``y`` axes the 4-fold axis exchanges.
+    """A mask the group leaves invariant: ``z`` alone, or the ``x`` and ``y`` axes the 4-fold axis exchanges.
     The cell moves only along the masked axes, stays tetragonal and the atoms keep the symmetry."""
     at = tetragonal_two_atoms()
     order = len(find_symmetry(at.cell.array, at.positions, at.numbers, 1e-8)[0])
@@ -375,7 +375,7 @@ def test_npt_with_rigid_dimers_keeps_the_bonds():
     r = MD(
         LJModel(),
         ensemble=NPT(
-            # 0.5 GPa: the volume falls by a third in 80 steps; at 50 GPa the gas blew up (1e14 K, #382)
+            # 0.5 GPa: the volume falls by a third in 80 steps; at 50 GPa the gas blew up (1e14 K)
             Bussi(tau=50.0), CRescale(pressure=0.5, compressibility=0.5, tau=100.0)
         ),
         timestep=2.0,
@@ -497,7 +497,7 @@ def test_barostat_refusals():
     from turbomace.md import LangevinPiston, MaskedMTK, MonteCarloBarostat
 
     at = tetragonal_argon()
-    with pytest.raises(NotImplementedError, match="Hookean"):  # a spring to a point has no virial (#514)
+    with pytest.raises(NotImplementedError, match="Hookean"):  # a spring to a point has no virial
         MD(
             LJModel(),
             ensemble=NPT(Bussi(), CRescale()),
@@ -555,7 +555,7 @@ def test_monte_carlo_barostat_rejects_constraints_before_evaluation():
         MD(
             "unused.tmace",
             ensemble=NPT(Bussi(), MonteCarloBarostat()),
-            constraints=[FixBondLengths([(0, 1)]), FixAtoms([2])],  # a cluster and a fixed atom (#514)
+            constraints=[FixBondLengths([(0, 1)]), FixAtoms([2])],  # a cluster and a fixed atom
         ).run(tetragonal_argon(), steps=1)
 
 

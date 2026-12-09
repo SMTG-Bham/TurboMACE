@@ -1,4 +1,4 @@
-// Spline tables built on the GPU (#507; TM_TABLE_DEVICE=1). Included by cuda_radial.cu inside its anonymous namespace
+// Spline tables built on the GPU (TM_TABLE_DEVICE=1). Included by cuda_radial.cu inside its anonymous namespace
 // (both precisions; everything here is float64).
 //
 // RadialOp::prepare_tables (radial_prepare.cpp) builds the tables on the host: the radial MLP evaluated by OpenBLAS in
@@ -11,7 +11,7 @@
 // powers of two, the 5/8, 3/4, 7/8 steps, the cap at 4096, the column scale, the memory budget and the notices) in the
 // order and with the rules of the host build. It mirrors the host default path: per-pair grids (TM_PAIR_GRID),
 // TM_GRID_STEPS, TM_PAIR_DEDUP, TM_PAIR_SEGS; the host-only switches (TM_TABLE_LEVEL, TM_TABLE_BATCH, TM_TABLE_SIMD,
-// TM_TABLE_PAR) do not apply, and there is no incremental reuse of an earlier build (#295).
+// TM_TABLE_PAR) do not apply, and there is no incremental reuse of an earlier build.
 //
 // Not bit-identical to the host build: the MLP's sums run in another order (cuBLAS against OpenBLAS) and the device's
 // exp/sin/tanh/pow round differently from glibc's, so the table values differ at rounding level, and a segment whose

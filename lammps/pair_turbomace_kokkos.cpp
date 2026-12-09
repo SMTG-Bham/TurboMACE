@@ -1,4 +1,4 @@
-/* LAMMPS pair style for TurboMACE, KOKKOS variant (#40); see pair_turbomace_kokkos.h. */
+/* LAMMPS pair style for TurboMACE, KOKKOS variant; see pair_turbomace_kokkos.h. */
 #include "pair_turbomace_kokkos.h"
 
 #include "atom_kokkos.h"
@@ -61,7 +61,7 @@ void PairTurboMACEKokkos<DeviceType>::init_style()
   auto ha = Kokkos::create_mirror_view(d_active_of_type);
   for (int t = 0; t <= n; ++t) {
     const int sp = t < int(species_of_type.size()) ? species_of_type[size_t(t)] : -1;
-    h(t) = std::max(sp, 0);  // NULL types (pair_style hybrid, #553) take species 0, have no edges, and no energy
+    h(t) = std::max(sp, 0);  // NULL types (pair_style hybrid) take species 0, have no edges, and no energy
     ha(t) = sp >= 0 ? 1 : 0;
   }
   Kokkos::deep_copy(d_species_of_type, h);
@@ -69,7 +69,7 @@ void PairTurboMACEKokkos<DeviceType>::init_style()
 }
 
 // Compare the species of every row with its type's (the types can change without a neighbour-list rebuild, fix
-// sgcmc, #553) and refresh the rows that differ. True if any did.
+// sgcmc) and refresh the rows that differ. True if any did.
 template <class DeviceType>
 bool PairTurboMACEKokkos<DeviceType>::refresh_species(int64_t N)
 {
@@ -77,7 +77,7 @@ bool PairTurboMACEKokkos<DeviceType>::refresh_species(int64_t N)
   auto sp = d_species;
   auto sot = d_species_of_type;
   // A sum counts the refreshed rows: its identity is 0. Kokkos::Max's identity is INT_MIN, which read as "changed"
-  // on every step without a rebuild and so rebuilt the engine's graph on every step (#687).
+  // on every step without a rebuild and so rebuilt the engine's graph on every step.
   int64_t changed = 0;
   Kokkos::parallel_reduce(
       "turbomace:species_check", Kokkos::RangePolicy<DeviceType>(0, N),
@@ -144,7 +144,7 @@ void PairTurboMACEKokkos<DeviceType>::build_edges(int64_t N)
 template <class DeviceType>
 void PairTurboMACEKokkos<DeviceType>::compute(int eflag, int vflag)
 {
-  // compute turbomace/timing (#669): KOKKOS fences only while it is defined, so the times are the kernels'
+  // compute turbomace/timing: KOKKOS fences only while it is defined, so the times are the kernels'
   const bool timed = timing.on;
   if (timed) {
     Kokkos::fence();

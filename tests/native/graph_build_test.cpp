@@ -1,4 +1,4 @@
-// The parallel host graph build (#299) against the serial one: identical node_perm, node_inv, elem_ptr, species,
+// The parallel host graph build against the serial one: identical node_perm, node_inv, elem_ptr, species,
 // system, row_ptr, edge_perm, sender, receiver and the sender transpose at several thread counts, on plain and
 // halo-keyed graphs (ghosts sorted last by a (ghost, species) key), and the same error for the same bad input.
 #include "graph_build.hpp"
@@ -32,7 +32,7 @@ struct Case {
   std::vector<int32_t> species, system, sender, receiver;
 };
 
-// The build as it was before #299 (serial stable counting sorts), kept here as the reference.
+// The earlier build (serial stable counting sorts), kept here as the reference.
 void reference(Built& b, const Case& c) {
   Graph& g = b.g;
   const int64_t N = c.N, E = int64_t(c.sender.size());

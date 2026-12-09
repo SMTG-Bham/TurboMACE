@@ -152,7 +152,7 @@ def test_water_fractionation_resumes_after_gas_analysis(tmp_path, monkeypatch):
 
 
 def test_sweep_walker_scatter_seed_base_and_independent_boxes(tmp_path, monkeypatch):
-    """#373: per-walker means and their scatter, --seed-base, --discard-ps and --independent-boxes; the defaults
+    """Per-walker means and their scatter, --seed-base, --discard-ps and --independent-boxes; the defaults
     keep the archived seeds and settings."""
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "examples/pimd"))
     import eco_water
@@ -221,7 +221,7 @@ def _piglet_xml(path, P, temperature, scale=1.0):
 
 
 def test_sweep_runs_several_piglet_fits_against_one_reference(tmp_path, monkeypatch):
-    """#135: several --piglet-xml fits share the reference and the Trotter/Eco runs; each run records its fit, fits
+    """Several --piglet-xml fits share the reference and the Trotter/Eco runs; each run records its fit, fits
     at one bead count share the seed, and a sweep saved with one fit (settings ``piglet_sha256``) resumes with more."""
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "examples/pimd"))
     import eco_water

@@ -1,4 +1,4 @@
-"""Stage 3 (#62): restricted well-tempered metadynamics on the centroid, and its coordinated restart.
+"""Stage 3: restricted well-tempered metadynamics on the centroid, and its coordinated restart.
 
 PLUMED 2.10.2's METAD deposits no hill on its first update. A fresh run therefore has hills at steps PACE, 2 PACE,
 ..., and a restart (HILLS restored from the checkpoint's snapshot, a non-propagating update at the checkpoint

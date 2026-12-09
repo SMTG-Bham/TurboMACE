@@ -1,4 +1,4 @@
-"""FourierD3, the reciprocal-space D3(BJ) of arXiv:2607.15103 (#551).
+"""FourierD3, the reciprocal-space D3(BJ) of arXiv:2607.15103.
 
 No reference code was used: the checks are an independent real-space lattice sum with a continuum tail (exact C6 of
 the paper's Eq. 13, no decomposition, no mesh), numerical quadrature of the Fourier transform of the potential, the

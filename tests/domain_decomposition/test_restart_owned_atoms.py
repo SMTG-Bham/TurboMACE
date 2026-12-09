@@ -1,4 +1,4 @@
-"""A checkpoint restored on the same grid keeps every atom (found with a temperature ramp, #127).
+"""A checkpoint restored on the same grid keeps every atom (found with a temperature ramp).
 
 Between neighbour-list rebuilds an owned atom may sit up to half a skin outside its domain. ``DistributedAtoms.load``
 on the same grid reads only the rank's own saved part, and it used to keep only the rows whose position lies in the

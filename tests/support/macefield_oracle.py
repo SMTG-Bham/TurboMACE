@@ -1,4 +1,4 @@
-"""mace-field oracle for the MACEField tests (#545), run as a separate process.
+"""mace-field oracle for the MACEField tests, run as a separate process.
 
 mace-field's distribution (``mace-field-torch``) provides the ``mace`` namespace, like mace-torch, so it cannot share a
 process with the polar oracle. ``tests/parity/test_macefield.py`` runs this script with the mace-field overlay first on

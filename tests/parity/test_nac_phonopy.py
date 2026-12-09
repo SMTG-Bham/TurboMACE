@@ -1,8 +1,7 @@
-"""LO-TO splitting at finite q (#641) against phonopy's Gonze method (black box, CONTRIBUTING section 2).
+"""LO-TO splitting at finite q against phonopy's Gonze method (black box, CONTRIBUTING section 2).
 
 phonopy receives the force constants of the same TurboMACE phonon run, the Born charges and epsilon_inf, with its
-Gonze method and the e^2/(4 pi eps0) factor in eV Angstrom selected explicitly. Findings that set the tolerances
-(issue #641):
+Gonze method and the e^2/(4 pi eps0) factor in eV Angstrom selected explicitly. Findings that set the tolerances:
 
 - NAC off at commensurate q, phonopy equals ASE to its unit constants (checks the force-constant mapping).
 - Rigid ions (point charges, TurboMACE's direct-Ewald ``Electrostatics``) have an exact answer at the points of a

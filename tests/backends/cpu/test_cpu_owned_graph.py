@@ -1,4 +1,4 @@
-"""CPU engine-owned graph (prepare_graph, integer image shifts with cells) and workspace release (#23).
+"""CPU engine-owned graph (prepare_graph, integer image shifts with cells) and workspace release.
 
 The CPU twin of the CUDA API: after ``prepare_graph`` a ``compute_torch`` call may pass
 ``sender = receiver = shifts = None`` with the current ``cells``; int32 image indices with ``cells`` work

@@ -160,7 +160,7 @@ def test_singular_periodic_cells_are_rejected():
 
 
 def test_partial_pbc_singular_cells_match_the_cpu_list():
-    """#490: slabs and wires whose cell is singular along their open directions take the search frame the CPU list
+    """Slabs and wires whose cell is singular along their open directions take the search frame the CPU list
     uses: the same edges as the CPU list and as the structure with that frame written out."""
     from support.helpers import open_cell_cases
 
@@ -304,7 +304,7 @@ def test_stacked_host_preparation_matches_the_per_system_loop(monkeypatch):
 
 
 def test_driver_rebuild_host_reference_and_trusted_search(monkeypatch):
-    """#118: the drivers' rebuild (``_driver_graph.build_graph``) takes one host copy of the cells for the search and the
+    """The drivers' rebuild (``_driver_graph.build_graph``) takes one host copy of the cells for the search and the
     skin reference and marks ``system`` as trusted (fused search up to 4096 atoms). The edges are bit for bit those of
     the untrusted search with the device reference (TM_NL_TRUSTED=0, TM_SKIN_HOST=0); the reference has the same mode
     and inverses equal to rounding; the modes of singular, molecular and empty batches match."""
@@ -366,7 +366,7 @@ def _table_inputs(rng, S, kind):
 
 @pytest.mark.parametrize("kind", ["periodic", "mixed", "sparse", "skewed"])
 def test_host_bin_table_matches_numpy(kind):
-    """#118: ``_core.nl_table`` builds the search's bin table bit for bit as the numpy code it replaced
+    """``_core.nl_table`` builds the search's bin table bit for bit as the numpy code it replaced
     (``TM_NL_TABLE=0``), including the bin cap by atom count (sparse systems: numpy's cube root) and its errors."""
     from turbomace.neighbors import _nl_table, _nl_table_numpy
 

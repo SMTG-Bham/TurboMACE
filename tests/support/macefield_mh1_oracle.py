@@ -1,4 +1,4 @@
-"""mace-field oracle for the MACEField-MH-1 foundation checkpoint (#641), run as a separate process like
+"""mace-field oracle for the MACEField-MH-1 foundation checkpoint, run as a separate process like
 ``macefield_oracle.py``.
 
 Evaluates the checkpoint through mace-field's public ``MACECalculator(model_type="MACEField", head=...)`` for each of

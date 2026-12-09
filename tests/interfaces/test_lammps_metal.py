@@ -1,5 +1,5 @@
-"""pair_style turbomace with the Metal engine (device metal, macOS, #391): fp32; on one MPI rank the ghosts folded onto
-their owners, on several the engine's halo exchange through host memory (#513). Against turbomace.compute on the Metal
+"""pair_style turbomace with the Metal engine (device metal, macOS): fp32; on one MPI rank the ghosts folded onto
+their owners, on several the engine's halo exchange through host memory. Against turbomace.compute on the Metal
 GPU and against the plugin's CPU engine (device cpu): single points on 1, 2 and 4 ranks, NVE and NPT runs with
 neighbour-list rebuilds, and the device selection and its errors.
 
@@ -61,7 +61,7 @@ def test_lammps_metal_matches_turbomace(tmp_path, model_path, kind, reference):
 @pytest.mark.parametrize("kind", ["residual", "att", "plain_mace", "three_layers"])
 @pytest.mark.parametrize("reference", [("metal", "fp32"), ("cpu", "fp32")])
 def test_lammps_metal_several_ranks_match_turbomace(tmp_path, model_path, kind, reference):
-    """device metal on 2 and 4 ranks (#513): the layer features of the ghosts come from their owners through the halo
+    """device metal on 2 and 4 ranks: the layer features of the ghosts come from their owners through the halo
     exchange (host-staged MPI). Energy, per-atom energies, forces and the virial pressure against turbomace.compute
     on the Metal GPU and on the CPU, within the fp32 tolerances of the one-rank test. The 10.7 A box on 4 ranks has
     ghosts several subdomains away and several images of one atom per rank; the attention model exchanges its sender
@@ -136,7 +136,7 @@ def test_lammps_metal_skip_ghosts(tmp_path, model_path, kind, kernels, monkeypat
 
 @pytest.mark.parametrize("kind", ["residual", "att"])
 def test_lammps_metal_per_atom_virials(tmp_path, model_path, kind, monkeypatch):
-    """compute stress/atom with device metal (#513): each edge's symmetrised vec (x) dE/dvec half at its sender and half
+    """compute stress/atom with device metal: each edge's symmetrised vec (x) dE/dvec half at its sender and half
     at its receiver. One rank folds the ghosts (a folded edge's half goes to the owner), the halo path (one rank with
     TM_LAMMPS_METAL_HALO=1, and 2 and 4 ranks, with and without the ghost skip) leaves the ghosts' halves on the ghost
     rows, which newton pair sums back: the same per-atom values. Against the CPU engine's fp64 per-atom virials
@@ -174,7 +174,7 @@ run 0
 
 @pytest.mark.parametrize("ranks,half", [(1, False), (2, False), (4, False), (2, True)])
 def test_lammps_metal_box_created_without_atoms(tmp_path, model_path, ranks, half):
-    """device metal on a box with no atoms (zero energy), then 48 atoms created in it and a second run (#513); the
+    """device metal on a box with no atoms (zero energy), then 48 atoms created in it and a second run; the
     energy equals turbomace.compute on the Metal GPU. half: the atoms in the lower half of x on 2 ranks split along x,
     so rank 1 owns none and holds only ghosts, but still takes part in every exchange (a rank that skipped one would
     hang its peer)."""
@@ -279,7 +279,7 @@ def test_lammps_metal_md_matches_cpu(tmp_path, model_path, ensemble):
 
     Measured on an M1 Max: potential energies within 4e-6 eV/atom over the run, NVE total energy drift 3e-5 eV/atom
     on both engines, NPT volumes within 1e-5 (relative); the bounds below have about 5x headroom. NPT from the
-    relaxation the CPU pair style gives since #513 (the images folded onto their owners, the same minimum to
+    relaxation the CPU pair style gives (the images folded onto their owners, the same minimum to
     rounding): potential energies within 2.2e-6 eV/atom to step 275 and 2.2e-5 at step 300, as the trajectory
     separates, the same with the CPU's old path (TM_LAMMPS_FOLD=0; the two CPU paths within 5e-7 eV/atom), so the NPT
     bound is 1e-4."""
@@ -314,7 +314,7 @@ def test_lammps_metal_md_matches_cpu(tmp_path, model_path, ensemble):
 @pytest.mark.parametrize("ensemble", ["nve", "npt"])
 def test_lammps_metal_md_on_two_ranks(tmp_path, model_path, ensemble):
     """150 steps with neighbour-list rebuilds (and, under NPT, a changing box) and atoms migrating between the
-    subdomains, device metal on 2 ranks against 1 rank (#513): the halo is rebuilt with every list and the runs
+    subdomains, device metal on 2 ranks against 1 rank: the halo is rebuilt with every list and the runs
     differ only by float32 rounding (the summation orders differ)."""
     PLUGIN, RUN, _ = lammps_variant("metal")
     model = model_path("plain_mace")
@@ -365,7 +365,7 @@ def test_lammps_metal_rejects(tmp_path, model_path, keywords, ranks, expect):
 
 
 def test_lammps_metal_auto_on_two_ranks_uses_metal(tmp_path, model_path):
-    """device auto on two ranks in fp32 runs on the Metal GPU, as device metal does (#641: several Metal ranks beat
+    """device auto on two ranks in fp32 runs on the Metal GPU, as device metal does (several Metal ranks beat
     several CPU ranks, though they share the GPU); fp64 and device cpu run on the CPU."""
     PLUGIN, RUN, _ = lammps_variant("metal")
     _write_data(tmp_path)

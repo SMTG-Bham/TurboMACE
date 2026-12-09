@@ -1,4 +1,4 @@
-// Whole-vector helpers of the host ATM kernel (#317), on the 32-byte vectors of the CPU engine
+// Whole-vector helpers of the host ATM kernel, on the 32-byte vectors of the CPU engine
 // (cpp/src/cpu/simd.hpp: GCC/Clang vector extensions, 4 doubles; targets without 256-bit registers lower
 // them to narrower instructions). The host dispersion library is float64 only and is built once per CPU
 // module (baseline, x86-64-v3, x86-64-v4 with 256-bit vectors preferred), so everything here is compiled
@@ -264,7 +264,7 @@ inline void two_prod(vd a, vd b, vd& p, vd& e) {
 // Plain IEEE operations only; q comes from the exponent bits through exact float arithmetic (no 64-bit
 // integer division or conversion, which SSE2 and AVX2 lack).
 //
-// The work is split in two stages (#512): vcbrt_start up to the Newton steps (z, y and the power-of-two
+// The work is split in two stages: vcbrt_start up to the Newton steps (z, y and the power-of-two
 // scale) and vcbrt_finish (the correction and the scaling). vcbrt_normal is the one after the other, the same
 // operations in the same order, so a loop over many values may run the stages in separate passes: each pass
 // then has a shorter chain of dependent operations, and more of its iterations fit in the processor's

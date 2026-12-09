@@ -1,4 +1,4 @@
-"""NUMA-split schedule of the CPU conv node loops (#298, TM_CONV_NUMA, `cpp/src/cpu/conv_numa.hpp`).
+"""NUMA-split schedule of the CPU conv node loops (TM_CONV_NUMA, `cpp/src/cpu/conv_numa.hpp`).
 
 Each NUMA node's threads take the chunks of their own share of the rows first and then help with the others'
 shares. Which thread computes a row never changes the row, so the results must be bit-identical to one shared
@@ -57,7 +57,7 @@ def test_numa_split_schedule_bit_identical(variant, precision, fuse, threads):
 @pytest.mark.parametrize("variant", ["residual", "att_mixed"])
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_numa_split_with_tiled_forward_bit_identical(variant, precision):
-    """The edge-tiled forward kernel (#316, TM_CONV_TILE=1, bit-identical to the per-edge kernel) runs its node loop
+    """The edge-tiled forward kernel (TM_CONV_TILE=1, bit-identical to the per-edge kernel) runs its node loop
     on the same schedule: TM_CONV_TILE=0/1 crossed with TM_CONV_NUMA=0/default/2, 16 threads, all the same bytes."""
     out = {}
     for tile in ("0", "1"):

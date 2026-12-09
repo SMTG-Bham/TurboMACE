@@ -1,4 +1,4 @@
-/* compute turbomace/timing (#669); see compute_turbomace_timing.h. */
+/* compute turbomace/timing; see compute_turbomace_timing.h. */
 #include "compute_turbomace_timing.h"
 
 #include "comm.h"

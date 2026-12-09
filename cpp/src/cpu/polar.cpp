@@ -2,7 +2,7 @@
 //   fukui      Fukui-weighted charge equilibration of the two spin channels to each system's charge and spin
 //   dot_uvu    sparse uvu tensor product l x l -> 0 (per-channel dot products)
 //   scale_uvu  sparse uvu tensor product l x 0 -> l (per-channel scaling by mixed scalars)
-//   field_tp   a MACEField field block's coupling of the node features to the uniform field, any l (#641)
+//   field_tp a MACEField field block's coupling of the node features to the uniform field, any l
 //   node_mlp   per-atom MLP (Linear + LayerNorm + activation stacks) on concatenated scalar inputs
 //   lr_feat    GTO potential features of the spin-resolved multipoles (k-space, or displaced point charges for
 //              open systems), slab correction, external field and normalisation
@@ -43,7 +43,7 @@ struct LrSys {
   double rc[9] = {};       // reciprocal rows b_a
   int32_t nm[3] = {0, 0, 0};  // power-table extents (polar::KCell::nmax)
   double bary[3] = {0, 0, 0};
-  bool mesh = false;       // lr_les: the particle-mesh path (#544; no k-vectors), with the cell below
+  bool mesh = false;       // lr_les: the particle-mesh path (no k-vectors), with the cell below
   double cell[9] = {};
 };
 
@@ -89,7 +89,7 @@ int64_t lr_budget(Engine& eng) {
 }
 
 // deterministic per-system sums of ncol columns: fixed chunks (independent of the thread count), partials added
-// in chunk order. Over a domain decomposition (#641, Engine::lr_domain): this rank's owned atoms (ghosts masked),
+// in chunk order. Over a domain decomposition (Engine::lr_domain): this rank's owned atoms (ghosts masked),
 // then summed over the ranks.
 template <class F>
 void system_sums(const Engine& eng, const Graph& g, int ncol, F&& val, std::vector<double>& out) {
@@ -110,7 +110,7 @@ void system_sums(const Engine& eng, const Graph& g, int ncol, F&& val, std::vect
   eng.lr_allreduce(out.data(), S * ncol);
 }
 
-// The rows of system s (w doubles each, in its node order) with a domain decomposition's ghost rows zeroed (#641): the
+// The rows of system s (w doubles each, in its node order) with a domain decomposition's ghost rows zeroed: the
 // charges of the sums over this rank's owned atoms. Without one, Q itself.
 const double* owned_rows(const Engine& eng, const LrGeom& G, int64_t s, const std::vector<double>& Q, int64_t w,
                          std::vector<double>& buf) {
@@ -174,7 +174,7 @@ void phase_row(const LrGeom& G, const LrSys& Y, const double* r, double* c, doub
 }
 
 // The geometry the polar ops share in one call: built by the first of them to run.
-// mesh (lr_les only): the opt-in particle-mesh path, for the periodic systems it selects (#544)
+// mesh (lr_les only): the opt-in particle-mesh path, for the periodic systems it selects
 LrGeom& geometry(Engine& eng, const Graph& g, double kc, int mode, const lesmesh::Options* mesh = nullptr) {
   if (!eng.lr) eng.lr = std::make_shared<LrGeom>();
   LrGeom& G = *eng.lr;
@@ -200,7 +200,7 @@ LrGeom& geometry(Engine& eng, const Graph& g, double kc, int mode, const lesmesh
   G.k2.clear();
   G.kn.clear();
   const SystemData& D = eng.systems;
-  // a domain decomposition (#641, as CUDA's #427): fully periodic k-space systems only (their sums are over each rank's
+  // a domain decomposition (as CUDA's): fully periodic k-space systems only (their sums are over each rank's
   // owned atoms, summed over the ranks), every rank with every system's k-vectors (the same sums), no field (its
   // energy depends on the positions relative to the structure's barycentre, which the ranks see wrapped differently)
   const bool split = eng.lr_split(N);
@@ -232,7 +232,7 @@ LrGeom& geometry(Engine& eng, const Graph& g, double kc, int mode, const lesmesh
     if (in_box) {
       // an open system (molecule in a box, or under 'pbc' / 'slab' by default): mace-torch's box (its
       // get_neighborhood, the cell its AtomicData carries), the atoms' extent along x, y, z plus 2 r_max + 1; the
-      // given cell is not used (#511). Forces are at a fixed box; a strain strains it with the atoms.
+      // given cell is not used. Forces are at a fixed box; a strain strains it with the atoms.
       for (int c = 0; c < 3; ++c) {
         double lo = eng.pos[size_t(3 * G.nodes[size_t(a)] + c)], hi = lo;
         for (int64_t i = a; i < b; ++i) {
@@ -263,7 +263,7 @@ LrGeom& geometry(Engine& eng, const Graph& g, double kc, int mode, const lesmesh
     G.sys[size_t(s)].t0 = cells;
     cells += G.sys[size_t(s)].nk * (G.ptr[size_t(s + 1)] - G.ptr[size_t(s)]);
   }
-  // (2 cells doubles within the budget, compared without multiplying: cells can reach about 2^62, #490)
+  // (2 cells doubles within the budget, compared without multiplying: cells can reach about 2^62)
   const int64_t budget = lr_budget(eng);
   G.cached = budget >= 0 && cells <= budget / int64_t(2 * sizeof(double));
   if (!G.cached) {
@@ -410,7 +410,7 @@ struct FukuiOp : Op {
       for (int64_t i = 0; i < N * ir.dim; ++i) gx[i] += go[i];
       TM_PARALLEL_FOR
       for (int64_t n = 0; n < N; ++n) {
-        if (eng.lr_ghost(n)) continue;  // a domain's ghost took no part in the sums (#641)
+        if (eng.lr_ghost(n)) continue;  // a domain's ghost took no part in the sums
         for (int c = 0; c < 2; ++c) gx[N * ir.b[size_t(b0(c))].off + n] -= real(H[size_t(2 * g.system[size_t(n)] + c)]);
       }
     }
@@ -599,7 +599,7 @@ struct UvuOp : Op {
 };
 
 // --------------------------------------------------------------------------------------------- field_tp
-// A MACEField field block's coupling of the node features h to the system's uniform field E (#641 part 2b), for
+// A MACEField field block's coupling of the node features h to the system's uniform field E, for
 // any hidden irreps: for each path p = (input block i, output block o),
 //   y_o[n, m_o, w] += sum_u K_p[u, w] sum_{m_i, mu} C_p[m_i, mu, m_o] h_i[n, m_i, u] E[n, mu]
 // with K_p [mul_i, mul_o] (the path's channel mixing) and C_p [2 l_i + 1, 3, 2 l_o + 1] (its fixed coupling to the
@@ -1071,7 +1071,7 @@ struct LrFeatOp : Op {
     Sim.assign(size_t(2 * nd * G.k2.size()), 0.0);
     std::vector<double> Q, f, Ab, Bb, Qm;
     Phases P;
-    const bool split = eng.lr_split(N);  // a domain decomposition (#641): every rank sums every system
+    const bool split = eng.lr_split(N);  // a domain decomposition: every rank sums every system
     for (int64_t s = 0; s < S; ++s) {
       const LrSys& Y = G.sys[size_t(s)];
       const int64_t a = G.ptr[size_t(s)], n = G.ptr[size_t(s + 1)] - a;
@@ -1091,7 +1091,7 @@ struct LrFeatOp : Op {
           tgemm(i1 - i0, Y.nk, 2 * nd, 1.0, P.c, Qo + i0 * 2 * nd, 1.0, sre);
           tgemm(i1 - i0, Y.nk, 2 * nd, -1.0, P.s, Qo + i0 * 2 * nd, 1.0, sim);
         }
-        eng.lr_allreduce(sre, 2 * nd * Y.nk);  // over a domain decomposition's ranks (#641)
+        eng.lr_allreduce(sre, 2 * nd * Y.nk);  // over a domain decomposition's ranks
         eng.lr_allreduce(sim, 2 * nd * Y.nk);
         Ab.resize(size_t(Y.nk * 2 * F));
         Bb.resize(size_t(Y.nk * 2 * F));
@@ -1211,7 +1211,7 @@ struct LrFeatOp : Op {
     const real* go = eng.val(out).grad.data();
     std::vector<double> Q, Gf, dq, Ab, Bb, gA, gB, dSr, dSi;
     Phases P;
-    const bool split = eng.lr_split(N);  // a domain decomposition (#641): every rank sums every system
+    const bool split = eng.lr_split(N);  // a domain decomposition: every rank sums every system
     const double once = eng.lr_once();   // the per-k strain terms, alike on every rank, count on one
     for (int64_t s = 0; s < S; ++s) {
       const LrSys& Y = G.sys[size_t(s)];
@@ -1309,7 +1309,7 @@ struct LrFeatOp : Op {
           tgemm(i1 - i0, nk, 2 * F, 1.0, P.c, Gf.data() + i0 * 2 * F, 1.0, gA.data());
           tgemm(i1 - i0, nk, 2 * F, -1.0, P.s, Gf.data() + i0 * 2 * F, 1.0, gB.data());
         }
-        eng.lr_allreduce(gA.data(), nk * 2 * F);  // over a domain decomposition's ranks (#641)
+        eng.lr_allreduce(gA.data(), nk * 2 * F);  // over a domain decomposition's ranks
         eng.lr_allreduce(gB.data(), nk * 2 * F);
         dSr.assign(size_t(nk * 2 * nd), 0.0);
         dSi.assign(size_t(nk * 2 * nd), 0.0);
@@ -1383,7 +1383,7 @@ struct LrFeatOp : Op {
         }
       }
       // scatter dq into the input gradient, positions into g_pos (and r (x) g of non-phase terms); none at a
-      // domain's ghost (#641: its owner's rank adds it)
+      // domain's ghost (its owner's rank adds it)
       if (X.needs_grad) {
         real* gx = X.grad.data();
         for (int64_t i = 0; i < n; ++i) {
@@ -1670,7 +1670,7 @@ struct LrEnergyOp : Op {
     Phases P;
     if (save) {
       std::vector<double> Qm;
-      const double* Qo = owned_rows(eng, G, s, Q, nd, Qm);  // a domain decomposition's owned atoms (#641)
+      const double* Qo = owned_rows(eng, G, s, Q, nd, Qm);  // a domain decomposition's owned atoms
       for (int64_t i0 = 0; i0 < n; i0 += nbk) {
         const int64_t i1 = std::min(n, i0 + nbk);
         phases(eng, G, s, i0, i1, P);
@@ -1708,7 +1708,7 @@ struct LrEnergyOp : Op {
     Sre.assign(size_t(nd * G.k2.size()), 0.0);
     Sim.assign(size_t(nd * G.k2.size()), 0.0);
     std::vector<double> Q, Pn;
-    const bool split = eng.lr_split(N);  // a domain decomposition (#641): every rank sums every system
+    const bool split = eng.lr_split(N);  // a domain decomposition: every rank sums every system
     for (int64_t s = 0; s < S; ++s) {
       const int64_t a = G.ptr[size_t(s)], n = G.ptr[size_t(s + 1)] - a;
       if (n == 0 && !split) continue;
@@ -1734,7 +1734,7 @@ struct LrEnergyOp : Op {
     Value& X = eng.val(in[0]);
     const real* go = eng.val(out).grad.data();
     std::vector<double> Q, Pn;
-    const double once = eng.lr_once();  // a domain decomposition (#641): the per-k strain terms count on one rank
+    const double once = eng.lr_once();  // a domain decomposition: the per-k strain terms count on one rank
     for (int64_t s = 0; s < S; ++s) {
       const LrSys& Y = G.sys[size_t(s)];
       const int64_t a = G.ptr[size_t(s)], n = G.ptr[size_t(s + 1)] - a;
@@ -1819,7 +1819,7 @@ struct LrEnergyOp : Op {
           }
         }
       }
-      if (X.needs_grad) {  // none at a domain's ghost (#641: its owner's rank adds it)
+      if (X.needs_grad) {  // none at a domain's ghost (its owner's rank adds it)
         real* gx = X.grad.data();
         for (int64_t i = 0; i < n; ++i) {
           const int64_t node = G.nodes[size_t(a + i)];
@@ -1879,7 +1879,7 @@ struct LrEnergyOp : Op {
 };
 
 // --------------------------------------------------------------------------------------------- lr_les
-// Latent Ewald summation of mace-torch's MACELES (#544; the formula of turbomace.reference's op_lr_les, from the paper
+// Latent Ewald summation of mace-torch's MACELES (the formula of turbomace.reference's op_lr_les, from the paper
 // and fitted to the les package as a black box): per-atom latent charges q (one scalar per atom), each a Gaussian of
 // width sigma,
 //   periodic: E = (1/V) sum over the half space 0 < |k| <= 2 pi / dl of 4 pi C g(k) |S(k)|^2 - c_s sum_i q_i^2,
@@ -1991,7 +1991,7 @@ struct LesOp : Op {
     Phases P;
     if (save) {
       std::vector<double> Qm;
-      const double* Qo = owned_rows(eng, G, s, Q, 1, Qm);  // a domain decomposition's owned atoms (#641)
+      const double* Qo = owned_rows(eng, G, s, Q, 1, Qm);  // a domain decomposition's owned atoms
       for (int64_t i0 = 0; i0 < n; i0 += nbk) {
         const int64_t i1 = std::min(n, i0 + nbk);
         phases(eng, G, s, i0, i1, P);
@@ -2021,7 +2021,7 @@ struct LesOp : Op {
       mW.resize(size_t(S));
     }
     std::vector<double> Q, phi, dSr, dSi, R;
-    const bool split = eng.lr_split(g.N);  // a domain decomposition (#641): every rank sums every system
+    const bool split = eng.lr_split(g.N);  // a domain decomposition: every rank sums every system
     for (int64_t s = 0; s < S; ++s) {
       const int64_t a = G.ptr[size_t(s)], n = G.ptr[size_t(s + 1)] - a;
       if (n == 0 && !split) continue;
@@ -2048,7 +2048,7 @@ struct LesOp : Op {
     Value& X = eng.val(in[0]);
     const real* go = eng.val(out).grad.data();
     std::vector<double> Q, phi, dSr, dSi;
-    const double once = eng.lr_once();  // a domain decomposition (#641): the per-k strain terms count on one rank
+    const double once = eng.lr_once();  // a domain decomposition: the per-k strain terms count on one rank
     for (int64_t s = 0; s < S; ++s) {
       const LrSys& Y = G.sys[size_t(s)];
       const int64_t a = G.ptr[size_t(s)], n = G.ptr[size_t(s + 1)] - a;
@@ -2124,7 +2124,7 @@ struct LesOp : Op {
       real* gx = X.needs_grad ? X.grad.data() : nullptr;
       for (int64_t i = 0; i < n; ++i) {
         const int64_t node = G.nodes[size_t(a + i)];
-        if (eng.lr_ghost(node)) continue;  // none at a domain's ghost (#641: its owner's rank adds it)
+        if (eng.lr_ghost(node)) continue;  // none at a domain's ghost (its owner's rank adds it)
         if (gx) gx[node] += real(gam * (phi[size_t(i)] - self2 * Q[size_t(i)]));
         for (int k = 0; k < 3; ++k) eng.g_pos[size_t(3 * node + k)] += gam * gp[size_t(3 * i + k)];
       }

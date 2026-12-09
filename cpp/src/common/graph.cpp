@@ -162,7 +162,7 @@ void stable_counting_sort(int64_t n, int64_t K, const int32_t* key, int64_t* ptr
 
 namespace {
 
-// The serial build (TM_PARALLEL_GRAPH=0, and graphs below the parallel minimum), as before #299; the counts are
+// The serial build (TM_PARALLEL_GRAPH=0, and graphs below the parallel minimum); the counts are
 // checked by the caller.
 void build_graph_serial(Graph& g, std::vector<int64_t>& node_perm, std::vector<int64_t>& node_inv,
                         std::vector<int64_t>& edge_perm, int n_elements, int64_t N, int64_t E,
@@ -240,7 +240,7 @@ void build_graph_serial(Graph& g, std::vector<int64_t>& node_perm, std::vector<i
   g.unit.resize(3 * E);
 }
 
-// The same arrays as build_graph_serial, with the O(N) and O(E) passes on all threads (#299). Validation is a
+// The same arrays as build_graph_serial, with the O(N) and O(E) passes on all threads. Validation is a
 // min-reduction of the first offending atom or edge, then the serial checks of that one: the same error.
 void build_graph_parallel(Graph& g, std::vector<int64_t>& node_perm, std::vector<int64_t>& node_inv,
                           std::vector<int64_t>& edge_perm, int n_elements, int64_t N, int64_t E, int64_t S,

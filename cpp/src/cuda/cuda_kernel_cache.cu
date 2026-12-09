@@ -1,5 +1,5 @@
 // On-disk NVRTC cubin cache: the test hooks declared in turbomace/cuda_engine.hpp (compiled once, no f32 twin); the
-// process-wide device allocator and libnvrtc (#501).
+// process-wide device allocator and libnvrtc.
 #include "cuda_buffer.hpp"
 #include "cuda_compile.hpp"
 #include "turbomace/cuda_engine.hpp"

@@ -1,4 +1,4 @@
-"""i-PI socket client backed by TurboMACE (#145).
+"""i-PI socket client backed by TurboMACE.
 
 i-PI (https://ipi-code.org) runs the path-integral (and other) dynamics and asks clients for energy, forces and
 virial over a socket, one configuration per request. :func:`serve` answers those requests with a TurboMACE model,
@@ -59,10 +59,10 @@ def serve(model, atoms, unixsocket=None, host: str = "localhost", port=None, tim
         The older name of ``stress``, kept as an alias; a value that differs from ``stress`` raises ``ValueError``.
     stress : bool, optional
         Compute the stress and send i-PI the virial derived from it (default: when ``atoms`` is periodic), the
-        name ``compute(stress=)`` uses (#477). i-PI needs it for constant pressure and for its pressure estimators.
+        name ``compute(stress=)`` uses. i-PI needs it for constant pressure and for its pressure estimators.
     device, precision, radial, spline_tol, dispersion, elements, spline_mem_budget, num_threads, head : optional
-        Options of :func:`turbomace.load` for a model given as a path (#474; ``head`` picks one head of a multi-head
-        file, #549; ``precision`` defaults to ``"fp32"``
+        Options of :func:`turbomace.load` for a model given as a path (``head`` picks one head of a multi-head
+        file; ``precision`` defaults to ``"fp32"``
         on Metal, ``"fp64"`` elsewhere). With a loaded model an option that differs from its configuration raises
         ``ValueError``, and with another potential any option does (the ASE calculator's rule).
 

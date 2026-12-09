@@ -5,7 +5,7 @@
 // neighbour-reuse rule and radius bands) comes from src/core; the neighbour
 // builders, the term loops and the charge solvers are separate host code, so
 // the host-vs-CUDA parity tests compare independent implementations of those
-// (for partial PBC, #428, that parity is the only cross-check). Rows of the
+// (for partial PBC, that parity is the only cross-check). Rows of the
 // directed neighbour graph are owned by
 // their centre: the pair term, coordination numbers and their reverse passes
 // give the centre the full-weight partials and rely on the exact reverse edge
@@ -14,14 +14,14 @@
 // into per-thread buffers that are reduced in thread order. EEQ assembles the
 // dense bordered matrix and solves it with a blocked LU with partial pivoting.
 //
-// Host-only paths (#317, HostOptions): the ATM triangles of one (anchor, site)
+// Host-only paths (HostOptions): the ATM triangles of one (anchor, site)
 // pair are evaluated four at a time on the CPU engine's vectors (atm_term_simd),
 // that kernel reads each pair's C6 from a per-atom-pair table when it is small
 // enough (C6Table), and large D4 systems solve the charge equations by
 // preconditioned MINRES on a packed symmetric matrix (PackedEeq, minres_solve).
 // The scalar triangle loop and the dense LU are unchanged and remain selectable.
-// #512 rescheduled the vector ATM kernel (shorter dependency chains, record scatter, C6-table prefetch,
-// anchors by cost; see atm_term_simd); HostOptions::atm_kernel = 1 keeps that of #317.
+// The default vector ATM kernel is rescheduled (shorter dependency chains, record scatter, C6-table prefetch,
+// anchors by cost; see atm_term_simd); HostOptions::atm_kernel = 1 runs the plain vector kernel.
 #include "vanderfast/host_context.hpp"
 #include "../core/d2_data.hpp"
 
@@ -150,7 +150,7 @@ struct Model {
   std::vector<PairConst> pair;    // [S * S]
   double s6 = 0, s8 = 0, s9 = 0, alp_eff = 0, alp3 = 0;
   double cn_cutoff2 = 0, disp2_cutoff2 = 0, disp3_cutoff2 = 0, c6_floor = 0;
-  // pair damping (#550): 0 rational (BJ), 1 zero, 2 DFT-D2; zero damping exponents and the D2 steepness
+  // pair damping: 0 rational (BJ), 1 zero, 2 DFT-D2; zero damping exponents and the D2 steepness
   int damping = 0;
   double alpha6 = 0, alpha8 = 0, steep = 0;
 };
@@ -194,7 +194,7 @@ inline Vec3 edge_displacement(const double* x, Vec3 xi, const Edge& e, const dou
 
 constexpr long long kBruteForceLimit = 1LL << 22;
 
-// The image-site admission limit (#490), the rule of the neighbour search's (turbomace::nl_point_limit): 2^31 - 1,
+// The image-site admission limit, the rule of the neighbour search's (turbomace::nl_point_limit): 2^31 - 1,
 // or 2^28 when the cell is thin for the cutoff (a direction needs more than one image on each side), or
 // TM_NL_MAX_POINTS when that is a larger whole number (smaller or malformed values are ignored).
 long long image_site_limit(bool thin) {
@@ -228,7 +228,7 @@ double build_graph(const Lattice& lattice, const double* x, std::size_t n,
   }
   long long images = 1;  // at most 64001^3 after the check above: no overflow
   for (int k = 0; k < 3; ++k) images *= 2LL * range[static_cast<std::size_t>(k)] + 1;
-  // #490: the image sites (images x atoms) the builders visit are admitted before anything is allocated, with the
+  // the image sites (images x atoms) the builders visit are admitted before anything is allocated, with the
   // neighbour search's limit; the brute-force candidate count (sites x atoms) saturates instead of overflowing.
   long long sites = 0;
   const long long sites_limit = image_site_limit(range[0] > 1 || range[1] > 1 || range[2] > 1);
@@ -523,7 +523,7 @@ void contract(const Model& m, const std::vector<int>& species, const std::vector
   }
 }
 
-// The pair dispersion factor of the zero and D2 dampings (#550): the sum over the damped terms in place of
+// The pair dispersion factor of the zero and D2 dampings: the sum over the damped terms in place of
 // s6 / (r^6 + r0^6) + s8 kappa / (r^8 + r0^8), with ``g`` = (1 / r) d(edisp)/dr.
 inline double damped_pair(const Model& m, const PairConst& pc, double r2, double& g) {
   const double r = std::sqrt(r2);
@@ -653,7 +653,7 @@ void c6_products(const double* u, const double* du, const double* w, const doubl
   }
 }
 
-// The C6 products of every ordered atom pair (#317), [n][n][stride] with stride 1 (energies) or 3
+// The C6 products of every ordered atom pair, [n][n][stride] with stride 1 (energies) or 3
 // (derivatives). A triangle (i; u, v) needs them for the pairs (i, u), (i, v) and (u, v); the pair (u, v)
 // is the same for every anchor and periodic image, so one table per evaluation replaces three dot products
 // per triangle of the vector kernel. The entries are those of c6_products, so reading them changes no
@@ -704,7 +704,7 @@ void build_c6_table(const Model& m, const std::vector<int>& species, const std::
   table.active = true;
 }
 
-// The anchors of each thread for the vector ATM kernel's cost-ordered schedule (kAtmBalance, #512), kept by
+// The anchors of each thread for the vector ATM kernel's cost-ordered schedule (kAtmBalance), kept by
 // the context. The kernel writes this call's costs to ``next``; build() assigns the anchors from them (and
 // keeps them in ``cost``) when they or the thread count changed. Every buffer only grows: after the first
 // calls no evaluation allocates for the plan.
@@ -749,7 +749,7 @@ struct AtmPlan {
 };
 
 // Per-thread scatter targets of the ATM loops for the two non-anchor vertices, and their reduction.
-// ``records`` (#512, the vector kernel): one record of four doubles per atom, the gradient and dE/dCN
+// ``records`` (the vector kernel): one record of four doubles per atom, the gradient and dE/dCN
 // together (t_grad holds 4 n + 4 doubles and t_records points at its first 32-byte boundary), so that the
 // kernel updates an atom with one vector; otherwise t_grad holds 3 n and t_g n doubles. Either layout
 // receives the same additions in the same order and reduces to the same bits.
@@ -848,7 +848,7 @@ struct AtmPassTimes {
 
 // ATM triangles, each once at its canonical anchor (cuda atm_canonical_kernel).
 // ``w``/``dw`` are the weights of its C6 and ``u``/``du`` their contractions.
-// The scalar triangle loop: the path before #317, kept unchanged for A/B (HostOptions::atm_simd = false).
+// The scalar triangle loop, kept unchanged for A/B (HostOptions::atm_simd = false).
 AtmCounts atm_term(const Model& m, const Graph& graph, const double* x, const double* cell,
                    const std::vector<int>& species, const std::vector<double>& w, const std::vector<double>& dw,
                    const std::vector<double>& u, const std::vector<double>& du, AtmScatter& scatter,
@@ -1029,12 +1029,12 @@ struct AtmWork {
   alignas(64) double x[kAtmBlock], y[kAtmBlock], z[kAtmBlock], r2v[kAtmBlock], c6v[kAtmBlock], r0v[kAtmBlock];
   alignas(64) double rp[kAtmBlock], cuv[kAtmBlock], cuu[kAtmBlock], cvv[kAtmBlock], dci[kAtmBlock], dcu[kAtmBlock];
   alignas(64) double ir1[kAtmBlock], qd[kAtmBlock], fd[kAtmBlock], pre[kAtmBlock], ip[kAtmBlock];
-  alignas(64) double cz[kAtmBlock], cy[kAtmBlock], cs[kAtmBlock];  // the cube root between its two passes (#512)
+  alignas(64) double cz[kAtmBlock], cy[kAtmBlock], cs[kAtmBlock];  // the cube root between its two passes
   std::int32_t j[kAtmBlock];
-  std::uint8_t special[kAtmBlock];  // per vector (#512): a lane the two cube-root passes do not take
+  std::uint8_t special[kAtmBlock];  // per vector: a lane the two cube-root passes do not take
 };
 
-// The ATM term with a vector inner loop (#317, HostOptions::atm_simd): the sums of atm_term, four
+// The ATM term with a vector inner loop (HostOptions::atm_simd): the sums of atm_term, four
 // triangles at a time on the CPU engine's 32-byte vectors.
 //
 // For an anchor i with its sites 0..k-1 (built exactly as in atm_term) and a site p (vertex u):
@@ -1047,12 +1047,10 @@ struct AtmWork {
 //      loop's formulas run over those arrays in four short vector passes: 1 / r and (r0 / r)^4; the damping
 //      with hsimd::vcbrt for (r0 / r)^(16/3) (std::pow per lane for any other exponent); the C9 prefactor;
 //      then energies, gradients and the scatter. The passes are separate because one loop body with all of
-//      it was slower (40 atoms on one Ice Lake core: 2.9 s for the scalar loop, 0.97 s with one vector loop
-//      body, 0.76 s with the same arithmetic in passes; our reading: a triangle's chain square root ->
-//      division -> cube root -> division is long and the single body holds more instructions than the
-//      processor's reorder window, so consecutive vectors could not overlap and the chain's latency set
-//      the pace). Lanes beyond the end of the list repeat its last triangle and are masked, as are
-//      triangles below the C6 floor.
+//      it is slower: a triangle's chain square root -> division -> cube root -> division is long and the
+//      single body holds more instructions than the processor's reorder window, so consecutive vectors
+//      cannot overlap and the chain's latency sets the pace. Lanes beyond the end of the list repeat its last
+//      triangle and are masked, as are triangles below the C6 floor.
 //   3. Sums over q stay in vector accumulators and are added to the anchor and to u once per p; the
 //      gradient of g_iu is formed from the sum of its scalar factors (r_iu is common to the group). The
 //      scatter to v runs lane by lane in q order into the same per-thread buffers as atm_term.
@@ -1061,37 +1059,35 @@ struct AtmWork {
 // bit. The schedule, the per-thread buffers and their reduction are those of atm_term, so a fixed thread
 // count gives the same bits on every run.
 //
-// #512 (atm_term_simd<kAtm512>, the default; HostOptions::atm_kernel = 1 runs atm_term_simd<0>, the kernel
-// of #317) keeps the triangles, their formulas and the order of every sum over triangles, and changes the
-// schedule around them. One Ice Lake core spent about 20 ns per triangle (320 atoms: screening 9%, gather
-// 19%, 1 / r 9%, damping 21%, prefactor 9%, energies and gradients 32%), bound by the latency of long chains
-// of dependent operations more than by arithmetic. Together 1.17x on one core at 40-320 atoms, 1.25x at
-// 2560 (A/B in one process, job 62804156; each part from jobs 62801097 and 62803182):
+// The rescheduled kernel (atm_term_simd<kAtm512>, the default; HostOptions::atm_kernel = 1 runs
+// atm_term_simd<0>, the plain vector kernel) keeps the triangles, their formulas and the order of every sum over
+// triangles, and changes the schedule around them. The plain kernel is bound by the latency of long chains of
+// dependent operations more than by arithmetic:
 //   - kAtmSplitRoot: pass B as two passes, the two stages of the cube root (hsimd::vcbrt_start: exponent,
 //     seed and Newton steps; hsimd::vcbrt_finish: the correction from exact products), with pass C in the
 //     second. Shorter chains per pass let more vectors overlap; the same operations, so the same bits.
 //   - kAtmSplitMain: with derivatives, pass D as two passes: D1 the energy and the three gradient factors
 //     s_iu, s_iv, s_uv of each triangle, D2 the gradients, the virial and the scatter. What crosses from D1
 //     to D2 are selections, not products, so no product is fused into an addition differently.
-//     The two splits: 1.12x on one core (320 atoms), bit for bit.
+//     Both splits keep every bit.
 //   - kAtmRecords: the per-thread scatter buffers as one record of four doubles per atom (gradient and
 //     dE/dCN, AtmScatter::records); a vector's four lanes are transposed and each lane updates its atom with
-//     one vector add, in lane order, so every entry receives the same additions in the same order (4%).
+//     one vector add, in lane order, so every entry receives the same additions in the same order.
 //   - kAtmUnfused: the products in the force sums (g_iu with g_iv and g_uv, g_iv + g_uv per lane) are
 //     added unfused (hsimd::opaque). Under -ffp-contract=fast the compiler fused one of them into a
-//     fused multiply-add in the kernel of #317 and not in others, depending on the code around it; pinning
+//     fused multiply-add in the plain kernel and not in others, depending on the code around it; pinning
 //     the sums makes the forces independent of that choice. Forces in builds with hardware FMA therefore
-//     differ from the #317 kernel's by up to about 2e-15 of the largest force (energies, virials and atomic
+//     differ from the plain kernel's by up to about 2e-15 of the largest force (energies, virials and atomic
 //     energies keep their bits; builds without FMA keep every bit).
 //   - kAtmLaneBits: the C6-floor counts from the lanes' sign bits (one instruction instead of a loop).
 //   - kAtmPrefetch: a C6 table of at least kAtmPrefetchBytes comes from memory: the gather prefetches the
-//     entries of the triangles kAtmAhead ahead (2560 atoms, 157 MB table: 8-11% on 16 threads). A table in the
-//     caches is slower with it (3-4% at 40-320 atoms), so run_atm takes the instance without it for those.
+//     entries of the triangles kAtmAhead ahead. A table in the caches is slower with it, so run_atm takes the
+//     instance without it for those.
 //   - kAtmBalance: anchors to threads by cost (longest first) instead of round-robin; a thread count still
-//     gives the same bits on every run, and one thread takes every anchor in order (40 atoms on 16 threads:
-//     1.36x, 320 atoms 5%). Several threads group the scatter buffers differently from #317, so their
-//     results change at rounding level (energies keep their bits: they are summed per anchor).
-// Not kept: the gather and passes A-C in one loop (0.76x: the latency of the long chains again).
+//     gives the same bits on every run, and one thread takes every anchor in order. Several threads group the
+//     scatter buffers differently from the plain kernel, so their results change at rounding level (energies
+//     keep their bits: they are summed per anchor).
+// The gather and passes A-C in one loop are slower (the latency of the long chains again).
 enum AtmVariant : unsigned {
   kAtmSplitRoot = 1u,
   kAtmSplitMain = 2u,
@@ -1703,7 +1699,7 @@ AtmCounts atm_term_simd(const Model& m, const Graph& graph, const double* x, con
 }
 #undef VF_ATM_INLINE
 
-// The ATM term on the configured path: the vector kernel (that of #512, or that of #317 with
+// The ATM term on the configured path: the vector kernel (the rescheduled one, or the plain one with
 // HostOptions::atm_kernel = 1), with the C6 table while it fits, or the scalar loop.
 AtmCounts run_atm(const HostOptions& host, const Model& m, const Graph& graph, const double* x, const double* cell,
                   const std::vector<int>& species, const std::vector<double>& w, const std::vector<double>& dw,
@@ -1854,7 +1850,7 @@ void lu_solve(const double* lu, std::int64_t np, const std::vector<std::int64_t>
   }
 }
 
-// ------------------------------------------------------------------ packed matrix and MINRES (#317)
+// ------------------------------------------------------------------ packed matrix and MINRES
 
 // The symmetric EEQ matrix A (n x n) for the iterative solver: the lower triangle in row blocks of kB rows,
 // each row stored from column 0 to the end of its diagonal block ("padded packed rows"; the entries right
@@ -2388,8 +2384,8 @@ struct D3HostContext::Impl {
   std::vector<double> w, dw, u, du;
   HostOptions host;
   C6Table c6;
-  AtmPlan atm_plan;  // the vector ATM kernel's anchors per thread (#512), reused across calls
-  AtmScatter atm_scatter;  // the ATM term's per-thread scatter buffers, reused across calls (#512)
+  AtmPlan atm_plan;  // the vector ATM kernel's anchors per thread, reused across calls
+  AtmScatter atm_scatter;  // the ATM term's per-thread scatter buffers, reused across calls
   HostPathInfo path;
   ContextStats stats;
   std::mutex mutex;
@@ -2728,7 +2724,7 @@ struct D4HostContext::Impl {
     }
     // The charge model's Ewald sum treats any periodic cell as periodic in all three directions, as dftd4
     // (multicharge) does. The neighbour lattice of the coordination numbers, the pair and the three-body sums
-    // keeps the input's periodicity, so a slab or wire has no images across its vacuum (TurboMACE #428).
+    // keeps the input's periodicity, so a slab or wire has no images across its vacuum (TurboMACE).
     Geometry geometry = input;
     const bool periodic = input.pbc[0] || input.pbc[1] || input.pbc[2];
     geometry.pbc = {periodic, periodic, periodic};
@@ -2744,7 +2740,7 @@ struct D4HostContext::Impl {
     stats.evaluations += 1;
     if (n == 0) return result;
     const std::size_t np = n + 1;
-    // The charge solver (#317): MINRES on the packed matrix from HostOptions::minres_min_atoms, else the
+    // The charge solver: MINRES on the packed matrix from HostOptions::minres_min_atoms, else the
     // dense LU; EeqOptions::solver forces either.
     const bool iterative = eeq.solver == ChargeSolver::Iterative ||
                            (eeq.solver == ChargeSolver::Auto && host.minres_min_atoms > 0 &&
@@ -3152,8 +3148,8 @@ struct D4HostContext::Impl {
   std::vector<double> w, dw, dwq, w0, dw0, u, du, duq, u0, du0;
   HostOptions host;
   C6Table c6;
-  AtmPlan atm_plan;  // the vector ATM kernel's anchors per thread (#512), reused across calls
-  AtmScatter atm_scatter;  // the ATM term's per-thread scatter buffers, reused across calls (#512)
+  AtmPlan atm_plan;  // the vector ATM kernel's anchors per thread, reused across calls
+  AtmScatter atm_scatter;  // the ATM term's per-thread scatter buffers, reused across calls
   HostPathInfo path;
   PackedEeq packed;
   MinresSetup minres;

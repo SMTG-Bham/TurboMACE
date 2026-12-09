@@ -56,7 +56,7 @@ def test_torchsim_adapter_options(program, path):
 
 
 def test_ase_neighbor_backend_is_checked(program):
-    """A misspelt neighbour-list backend raises instead of silently selecting vesin (#476)."""
+    """A misspelt neighbour-list backend raises instead of silently selecting vesin."""
     tm = load(program)
     with pytest.raises(ValueError, match="neighbor_backend must be one of"):
         TurboMACECalculator(tm, neighbor_backend="nativ")
@@ -64,7 +64,7 @@ def test_ase_neighbor_backend_is_checked(program):
 
 
 def test_every_load_option_reaches_a_model_loaded_from_a_path(path, program):
-    """``as_model`` and the adapters take every option of ``load`` (#474): fp32 from a path, among others."""
+    """``as_model`` and the adapters take every option of ``load``: fp32 from a path, among others."""
     z = int(program.meta["atomic_numbers"][0])
     tm = as_model(path, precision="fp32", spline_mem_budget=2**28, num_threads=2, elements=[z])
     assert (tm.precision, tm.spline_mem_budget, tm.num_threads) == ("fp32", 2**28, 2)
@@ -90,7 +90,7 @@ def test_loaded_model_rejects_every_conflicting_option(program):
 
 
 def test_ase_calculator_rejects_unknown_keywords(program):
-    """A misspelt option raises instead of landing in ``calc.parameters``; ASE's own keywords still pass (#474)."""
+    """A misspelt option raises instead of landing in ``calc.parameters``; ASE's own keywords still pass."""
     tm = load(program)
     with pytest.raises(TypeError, match="'splin_tol'"):
         TurboMACECalculator(tm, splin_tol=1e-9)
@@ -120,7 +120,7 @@ def test_torchsim_load_options(program, path):
 
 def test_drivers_take_the_load_options(program, path):
     """MD, Relaxation, pimd, ipi.serve and SwapMonteCarlo load a path with every option of ``load`` and check a loaded
-    model against them, by the adapters' rule (#474)."""
+    model against them, by the adapters' rule."""
     from turbomace.md import MD
     from turbomace.md.swap import SwapMonteCarlo
     from turbomace.relax import Relaxation
@@ -139,7 +139,7 @@ def test_drivers_take_the_load_options(program, path):
 
 def test_drivers_refuse_load_options_for_other_potentials(program):
     """A composite potential is built from loaded models: load options given with one raise instead of being
-    ignored (#474)."""
+    ignored."""
     from turbomace.composition import SumModel
     from turbomace.md import MD
     from turbomace.relax import Relaxation

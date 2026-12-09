@@ -1,4 +1,4 @@
-"""Field response of polar models on CUDA (#545): Born effective charges, polarisability and polarisation from
+"""Field response of polar models on CUDA: Born effective charges, polarisability and polarisation from
 ``compute(..., response=True)`` and the ASE ``FieldContributionCalculator`` follow the CPU engine. The CPU path is
 checked against mace-torch's autograd in ``tests/parity/test_polar_response.py``; both engines take the same central
 differences in the field, so in fp64 they agree to the rounding of the differenced energies and forces."""
