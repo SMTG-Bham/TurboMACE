@@ -1,16 +1,16 @@
 <svg class="tm-landing" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 610" role="img" aria-labelledby="tm-landing-title tm-landing-desc">
 <title id="tm-landing-title">What TurboMACE can do</title>
-<desc id="tm-landing-desc">The TurboMACE engine runs on CPU, CUDA and Metal and is used for relaxation, molecular dynamics, path-integral MD, phonons and vibrations, free energies, batched screening, million-atom MD and electric-field response.</desc>
+<desc id="tm-landing-desc">The TurboMACE engine runs on CPU, CUDA and Metal and is used for relaxation, molecular dynamics, path-integral MD, phonons and vibrations, free energies, batched screening, simulations of millions of atoms and dispersion corrections.</desc>
 <style>
 .tm-landing { --tm-ink:#0d4a2e; --tm-accent:#23883f; --tm-light:#4cc27a; --tm-card:#f3f9f5; --tm-card-line:#cfe3d6;
-  --tm-text:#14261b; --tm-muted:#7d9086; --tm-hub:#0d4a2e; --tm-hub-line:#0d4a2e; --tm-hub-text:#ffffff; --tm-warm:#e0742c; --tm-cool:#2f78c4;
+  --tm-text:#14261b; --tm-muted:#7d9086; --tm-hub:#0d4a2e; --tm-hub-line:#0d4a2e; --tm-hub-text:#ffffff; --tm-warm:#e0742c;
   --tm-paper:#ffffff; font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; }
 html[data-theme="dark"] .tm-landing { --tm-ink:#bfeccf; --tm-accent:#3fae64; --tm-light:#6fd496; --tm-card:#15211a;
-  --tm-card-line:#2b4334; --tm-text:#e4efe8; --tm-muted:#89a094; --tm-hub:#0d4a2e; --tm-hub-line:#3fae64; --tm-warm:#f08a43; --tm-cool:#5b9ee6;
+  --tm-card-line:#2b4334; --tm-text:#e4efe8; --tm-muted:#89a094; --tm-hub:#0d4a2e; --tm-hub-line:#3fae64; --tm-warm:#f08a43;
   --tm-paper:#1b2a21; }
 @media (prefers-color-scheme: dark) { html:not([data-theme]) .tm-landing { --tm-ink:#bfeccf; --tm-accent:#3fae64;
   --tm-light:#6fd496; --tm-card:#15211a; --tm-card-line:#2b4334; --tm-text:#e4efe8; --tm-muted:#89a094; --tm-hub:#0d4a2e; --tm-hub-line:#3fae64;
-  --tm-warm:#f08a43; --tm-cool:#5b9ee6; --tm-paper:#1b2a21; } }
+  --tm-warm:#f08a43; --tm-paper:#1b2a21; } }
 .tm-landing .tm-card { fill: var(--tm-card); stroke: var(--tm-card-line); stroke-width: 2; transition: stroke .15s; }
 .tm-landing a:hover .tm-card, .tm-landing a:focus .tm-card { stroke: var(--tm-accent); stroke-width: 3; }
 .tm-landing .tm-label { fill: var(--tm-text); font-size: 26px; font-weight: 600; text-anchor: middle; }
@@ -25,13 +25,10 @@ html[data-theme="dark"] .tm-landing { --tm-ink:#bfeccf; --tm-accent:#3fae64; --t
 .tm-landing .ln-light { stroke: var(--tm-light); } .tm-landing .ln-muted { stroke: var(--tm-muted); }
 .tm-landing .fill-ink { fill: var(--tm-ink); } .tm-landing .fill-accent { fill: var(--tm-accent); }
 .tm-landing .fill-light { fill: var(--tm-light); } .tm-landing .fill-warm { fill: var(--tm-warm); }
-.tm-landing .fill-cool { fill: var(--tm-cool); }
 .tm-landing .bead { stroke: var(--tm-card); stroke-width: 2; }
 .tm-landing .cell { fill: var(--tm-paper); stroke: var(--tm-muted); stroke-linejoin: round; }
 .tm-landing .cell.front { stroke: var(--tm-ink); }
 .tm-landing .therm { fill: var(--tm-paper); stroke: var(--tm-ink); }
-.tm-landing .sign { fill: #ffffff; font-size: 28px; font-weight: 700; text-anchor: middle; }
-.tm-landing .lbl-e { fill: var(--tm-muted); font-size: 22px; font-style: italic; font-weight: 600; font-family: Georgia, serif; }
 .tm-landing .arrowhead { fill: var(--tm-ink); } .tm-landing .arrowhead-m { fill: var(--tm-muted); }
 .tm-landing .o15 { opacity: .15; } .tm-landing .o22 { opacity: .22; } .tm-landing .o25 { opacity: .25; }
 .tm-landing .o30 { opacity: .3; } .tm-landing .o35 { opacity: .35; } .tm-landing .o50 { opacity: .5; }
@@ -55,7 +52,7 @@ html[data-theme="dark"] .tm-landing { --tm-ink:#bfeccf; --tm-accent:#3fae64; --t
 <circle class="fill-accent o25" cx="74.1" cy="55.5" r="12"/>
 <circle class="fill-accent o50" cx="100.3" cy="79.3" r="12"/>
 <circle class="fill-accent" cx="135.5" cy="90.3" r="12"/>
-<text class="tm-label" x="135" y="166">Relaxation</text>
+<text class="tm-label"><tspan x="135" y="166">Relaxation</tspan></text>
 </g></a>
 <a href="guide/md.html"><title>Dynamics</title><g transform="translate(315 15)">
 <rect class="tm-card" width="270" height="180" rx="16"/>
@@ -68,7 +65,7 @@ html[data-theme="dark"] .tm-landing { --tm-ink:#bfeccf; --tm-accent:#3fae64; --t
 <line class="ln-ink" x1="208" y1="62" x2="236" y2="48" stroke-width="3" marker-end="url(#tm-arrow)"/>
 <circle class="fill-light" cx="208" cy="116" r="10"/>
 <line class="ln-ink" x1="219" y1="120" x2="240" y2="128" stroke-width="3" marker-end="url(#tm-arrow)"/>
-<text class="tm-label" x="135" y="166">Dynamics</text>
+<text class="tm-label"><tspan x="135" y="166">Dynamics</tspan></text>
 </g></a>
 <a href="guide/pimd.html"><title>Path integrals</title><g transform="translate(615 15)">
 <rect class="tm-card" width="270" height="180" rx="16"/>
@@ -85,7 +82,7 @@ html[data-theme="dark"] .tm-landing { --tm-ink:#bfeccf; --tm-accent:#3fae64; --t
 <circle class="fill-accent bead" cx="188.6" cy="47.1" r="9"/>
 <circle class="ln-muted" cx="135" cy="72" r="18" stroke-width="2" stroke-dasharray="3 4"/>
 <circle class="fill-ink" cx="135" cy="72" r="7"/>
-<text class="tm-label" x="135" y="166">Path integrals</text>
+<text class="tm-label"><tspan x="135" y="166">Path integrals</tspan></text>
 </g></a>
 <a href="guide/vibrations.html"><title>Phonons</title><g transform="translate(15 215)">
 <rect class="tm-card" width="270" height="180" rx="16"/>
@@ -99,7 +96,7 @@ html[data-theme="dark"] .tm-landing { --tm-ink:#bfeccf; --tm-accent:#3fae64; --t
 <path class="ln-accent" stroke-width="3" d="M158 121 Q 190 64 244 70"/>
 <path class="ln-light" stroke-width="3" d="M158 121 Q 196 96 244 94"/>
 <path class="ln-ink" stroke-width="3" d="M158 30 Q 204 32 244 50"/>
-<text class="tm-label" x="135" y="166">Phonons</text>
+<text class="tm-label"><tspan x="135" y="166">Phonons</tspan></text>
 </g></a>
 <a href="guide/crystal-free-energy.html"><title>Free energies</title><g transform="translate(615 215)">
 <rect class="tm-card" width="270" height="180" rx="16"/>
@@ -129,7 +126,7 @@ html[data-theme="dark"] .tm-landing { --tm-ink:#bfeccf; --tm-accent:#3fae64; --t
 <line class="ln-muted" x1="222" y1="48" x2="232" y2="48" stroke-width="2"/>
 <line class="ln-muted" x1="222" y1="64" x2="232" y2="64" stroke-width="2"/>
 <line class="ln-muted" x1="222" y1="80" x2="232" y2="80" stroke-width="2"/>
-<text class="tm-label" x="135" y="166">Free energies</text>
+<text class="tm-label"><tspan x="135" y="166">Free energies</tspan></text>
 </g></a>
 <a href="guide/multi-gpu.html"><title>Screening</title><g transform="translate(15 415)">
 <rect class="tm-card" width="270" height="180" rx="16"/>
@@ -185,9 +182,9 @@ html[data-theme="dark"] .tm-landing { --tm-ink:#bfeccf; --tm-accent:#3fae64; --t
 <circle class="fill-accent" cx="149.7" cy="111" r="5"/>
 <circle class="fill-light" cx="177.7" cy="111" r="5"/>
 <circle class="fill-accent" cx="205.7" cy="111" r="5"/>
-<text class="tm-label" x="135" y="166">Screening</text>
+<text class="tm-label"><tspan x="135" y="166">Screening</tspan></text>
 </g></a>
-<a href="guide/large-systems.html"><title>Million atoms</title><g transform="translate(315 415)">
+<a href="guide/large-systems.html"><title>Millions of atoms</title><g transform="translate(315 415)">
 <rect class="tm-card" width="270" height="180" rx="16"/>
 <rect class="fill-accent o15" x="40" y="14" width="63.3" height="56"/>
 <rect class="fill-accent o30" x="103.3" y="14" width="63.3" height="56"/>
@@ -408,20 +405,18 @@ html[data-theme="dark"] .tm-landing { --tm-ink:#bfeccf; --tm-accent:#3fae64; --t
 <line class="ln-accent" x1="166.7" y1="14" x2="166.7" y2="126" stroke-width="2.5" stroke-dasharray="6 4"/>
 <line class="ln-accent" x1="40" y1="70" x2="230" y2="70" stroke-width="2.5" stroke-dasharray="6 4"/>
 <rect class="ln-ink" x="40" y="14" width="190" height="112" rx="4" stroke-width="3"/>
-<text class="tm-label" x="135" y="166">Million atoms</text>
+<text class="tm-label"><tspan x="135" y="166">Millions of atoms</tspan></text>
 </g></a>
-<a href="guide/macefield.html"><title>Electric fields</title><g transform="translate(615 415)">
+<a href="guide/dispersion.html"><title>Dispersion corrections</title><g transform="translate(615 415)">
 <rect class="tm-card" width="270" height="180" rx="16"/>
-<line class="ln-muted" x1="34" y1="22" x2="232" y2="22" stroke-width="2.5" marker-end="url(#tm-arrow)"/>
-<line class="ln-muted" x1="34" y1="122" x2="232" y2="122" stroke-width="2.5" marker-end="url(#tm-arrow)"/>
-<line class="ln-muted" x1="34" y1="72" x2="232" y2="72" stroke-width="2.5" marker-end="url(#tm-arrow)"/>
-<text class="lbl-e" x="30" y="56">E</text>
-<line class="ln-ink" x1="104" y1="72" x2="168" y2="72" stroke-width="6"/>
-<circle class="fill-cool" cx="100" cy="72" r="21"/>
-<circle class="fill-warm" cx="172" cy="72" r="21"/>
-<text class="sign" x="100" y="81">−</text>
-<text class="sign" x="172" y="81">+</text>
-<text class="tm-label" x="135" y="166">Electric fields</text>
+<ellipse class="fill-light o35" cx="80" cy="50" rx="44" ry="34"/>
+<circle class="fill-accent" cx="68" cy="50" r="12"/>
+<ellipse class="fill-light o35" cx="200" cy="50" rx="44" ry="34"/>
+<circle class="fill-accent" cx="188" cy="50" r="12"/>
+<line class="ln-muted" x1="128" y1="50" x2="148" y2="50" stroke-width="2.5" stroke-dasharray="3 5"/>
+<line class="ln-ink" x1="50" y1="102" x2="94" y2="102" stroke-width="3" marker-end="url(#tm-arrow)"/>
+<line class="ln-ink" x1="222" y1="102" x2="178" y2="102" stroke-width="3" marker-end="url(#tm-arrow)"/>
+<text class="tm-label"><tspan x="135" y="135">Dispersion</tspan><tspan x="135" y="166">corrections</tspan></text>
 </g></a>
 <g transform="translate(315 215)">
 <rect class="hub" width="270" height="180" rx="16"/>

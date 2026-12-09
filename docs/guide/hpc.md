@@ -34,7 +34,7 @@ For independent structures on several GPUs in the same node, increase `--gpus` a
 
 ## Run one structure across nodes
 
-Allocate one task per GPU. Set a common rendezvous address and port, then launch the same script on every rank. The Python example in [Distribute one structure across GPUs](large-systems.md) calls `init_from_slurm()` to select the local device.
+Allocate one task per GPU. Set a common rendezvous address and port, then launch the same script on every rank. The Python example in [Run distributed dynamics](large-systems.md#run-distributed-dynamics) calls `init_from_slurm()` to select the local device.
 
 ```bash
 export MASTER_ADDR=$(scontrol show hostnames "$SLURM_JOB_NODELIST" | head -n 1)
