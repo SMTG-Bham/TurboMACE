@@ -237,4 +237,4 @@ def test_page_embeds_the_rendered_tables():
 def test_page_is_linked_from_the_reference_index_and_the_readme():
     # Standalone Markdown links in the index also generate the Sphinx navigation.
     assert re.search(r"^- \[[^\]]+\]\(capabilities\.md\)$", (ROOT / "docs/reference/index.md").read_text(), re.M)
-    assert "docs/reference/capabilities.md" in (ROOT / "README.md").read_text()
+    assert "turbomace.readthedocs.io/en/latest/reference/capabilities.html" in (ROOT / "README.md").read_text()
