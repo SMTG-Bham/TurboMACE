@@ -69,3 +69,40 @@
   height: auto;
   margin-inline: auto;
 }
+
+/* TurboMACE logo palette, applied to the documentation theme. */
+html:not([data-theme]),
+html[data-theme="light"] {
+  --pst-color-primary: #23883f;
+  --pst-color-primary-highlight: #196730;
+  --pst-color-primary-bg: #e4f2e8;
+  --pst-color-secondary: #0d4a2e;
+  --pst-color-secondary-highlight: #093823;
+  --pst-color-secondary-bg: #deece4;
+  --pst-color-accent: #0d4a2e;
+  --pst-color-accent-bg: #deece4;
+  --pst-color-inline-code: #0d4a2e;
+  --pst-color-link-higher-contrast: #196730;
+  --pst-color-table-row-hover-bg: #deece4;
+}
+
+html[data-theme="dark"] {
+  --pst-color-primary: #4cc27a;
+  --pst-color-primary-highlight: #62cf8e;
+  --pst-color-primary-bg: #183524;
+  --pst-color-secondary: #bfeccf;
+  --pst-color-secondary-highlight: #d8f4e2;
+  --pst-color-secondary-highlight-text: #14181e;
+  --pst-color-secondary-bg: #213d30;
+  --pst-color-accent: #bfeccf;
+  --pst-color-accent-bg: #213d30;
+  --pst-color-inline-code: #bfeccf;
+  --pst-color-link-higher-contrast: #bfeccf;
+  --pst-color-table-row-hover-bg: #294437;
+}
+
+html:not([data-theme]),
+html[data-theme] {
+  --sd-color-primary-bg: var(--pst-color-primary-bg);
+  --sd-color-secondary-bg: var(--pst-color-secondary-bg);
+}
