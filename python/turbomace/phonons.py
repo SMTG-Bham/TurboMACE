@@ -86,6 +86,8 @@ class PhononResult:
         supercell unchanged. At exactly Gamma (or a reciprocal lattice vector) the direction is undefined and the
         analytic result is returned: use :meth:`gamma_limit` for the directional limit.
         """
+        # ASE 3.30 reads ``path_kc.shape``: q-points must be an array, not a list
+        qpoints = np.asarray(qpoints, dtype=float)
         return self._nac(becs, dielectric).band_structure(qpoints, modes=modes, verbose=verbose)
 
     def gamma_limit(self, direction, *, becs, dielectric, modes=False):
@@ -359,8 +361,17 @@ class _NacAnalysis:
         if len(self.indices) != len(result.atoms):
             raise NotImplementedError("the non-analytic correction needs the force constants of every atom")
         self._atoms, self._z, self._eps = result.atoms, z, eps
-        lattice = getattr(analysis, "_lattice_vectors_array", None)
-        self._R = np.asarray(lattice if lattice is not None else analysis.compute_lattice_vectors())  # (3, cells)
+        if hasattr(analysis, "get_lattice_vectors"):  # ASE >= 3.30: (cells, 3)
+            lattice = analysis.get_lattice_vectors().T
+        else:
+            lattice = getattr(analysis, "_lattice_vectors_array", None)
+            lattice = lattice if lattice is not None else analysis.compute_lattice_vectors()
+        self._R = np.asarray(lattice)  # (3, cells)
+        # ASE >= 3.30 Fourier-sums over atom-to-atom vectors, exp(+2 pi i q.(R + s_b - s_a)) in scaled coordinates,
+        # where earlier releases used exp(-2 pi i q.R): the same energies, modes conjugated and rephased per atom.
+        # Follow the installed ASE so that the corrected modes are ASE's: s_b - s_a is the vector to the reference cell.
+        vectors = getattr(analysis, "atom2atom_vectors", None)
+        self._relative = None if vectors is None else np.asarray(vectors[:, analysis.refcell_offset], dtype=float)
         self._C = result._force_constant_blocks()
         self._supercell = tuple(int(x) for x in np.asarray(analysis.supercell if hasattr(analysis, "supercell")
                                                            else analysis.N_c))
@@ -381,8 +392,16 @@ class _NacAnalysis:
         return _dipole_dipole(self._atoms, self._z, self._eps, np.asarray(q_c, dtype=float) @ self._recip)
 
     def dynamical_matrix(self, q_c):
-        """The mass-weighted dynamical matrix (eV / Angstrom^2 / amu) at scaled q, with the correction."""
+        """The mass-weighted dynamical matrix (eV / Angstrom^2 / amu) at scaled q, with the correction, in the
+        installed ASE's phase convention."""
         q_c = np.asarray(q_c, dtype=float)
+        if self._relative is None:
+            return self._lattice_sum(q_c)
+        phase = np.repeat(np.repeat(np.exp(2j * np.pi * (self._relative @ q_c)), 3, axis=0), 3, axis=1)
+        return self._lattice_sum(-q_c) * phase
+
+    def _lattice_sum(self, q_c):
+        """The dynamical matrix in the convention of ASE before 3.30, sum_R D(R) exp(-2 pi i q.R)."""
         phase = np.exp(-2j * np.pi * (q_c @ self._R))
         c = np.einsum("n,nij->ij", phase, self._short) + self._dd(q_c)
         # (not symmetrised: as ASE, band_structure reads the upper triangle; the lattice sum of an even supercell is

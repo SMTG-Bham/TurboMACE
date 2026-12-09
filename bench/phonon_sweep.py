@@ -33,7 +33,8 @@ def calculate(atoms, model, delta, repeats, max_batch, frontend, directory):
         unit.calc = TurboMACECalculator(model)
         energy = unit.get_potential_energy()  # native Phonons also evaluates the original input cell
         unit.info = _supercell_info(unit.info, repeats)
-        phonons = ASEPhonons(unit, unit.calc, supercell=repeats, delta=delta, name=str(directory / "forces"))
+        # ASE 3.30 keeps supercell as given and adds it to a tuple: pass a tuple, not the argparse list
+        phonons = ASEPhonons(unit, unit.calc, supercell=tuple(repeats), delta=delta, name=str(directory / "forces"))
         phonons.run()
         phonons.read(**CORRECTIONS)
         result = PhononResult(atoms, energy, False, _analysis=phonons)

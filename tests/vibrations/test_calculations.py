@@ -266,7 +266,7 @@ def test_mean_image_option_matches_ase_when_available(tmp_path):
                            delta=0.01, use_mean_minimum_images=True, name=str(tmp_path / "images"))
     reference.run()
     reference.read(method="Frederiksen", symmetrize=3, acoustic=True)
-    qpoints = [[0.17, 0.29, 0.08], [0.31, -0.19, 0.23]]
+    qpoints = np.array([[0.17, 0.29, 0.08], [0.31, -0.19, 0.23]])  # ASE 3.30 needs an array
     np.testing.assert_allclose(result.band_structure(qpoints), reference.band_structure(qpoints), atol=2e-12)
 
 
