@@ -27,11 +27,30 @@ execute_process(
   OUTPUT_STRIP_TRAILING_WHITESPACE OUTPUT_VARIABLE nanobind_ROOT)
 find_package(nanobind CONFIG REQUIRED)
 
+# ---------------------------------------------------------------- ISA variants: whether they are built
+# The ISA variants (section below) are built on x86-64, not on macOS and not for -march=native builds. When they are,
+# _core and its libraries are the baseline modules that turbomace/_isa.py falls back to on CPUs without x86-64-v3, so
+# they are compiled for x86-64 itself: a compiler whose default target is newer (some distributions default to
+# x86-64-v2 or -v3) would otherwise put AVX2 and FMA into the fallback module.
+set(TURBOMACE_ISA_VARIANTS "AUTO" CACHE STRING "Extra x86-64 CPU modules _core_v3/_core_v4 (ON/OFF/AUTO)")
+set(TM_ISA_BUILD OFF)
+if(TURBOMACE_ISA_VARIANTS STREQUAL "AUTO")
+  if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64" AND NOT APPLE AND NOT TURBOMACE_NATIVE)
+    set(TM_ISA_BUILD ON)
+  endif()
+elseif(TURBOMACE_ISA_VARIANTS)
+  set(TM_ISA_BUILD ON)
+endif()
+set(TM_BASE_ISA_FLAGS "")
+if(TM_ISA_BUILD)
+  set(TM_BASE_ISA_FLAGS -march=x86-64 -mtune=generic)
+endif()
+
 # ---------------------------------------------------------------- core sources
 file(GLOB TM_CPU_SOURCES CONFIGURE_DEPENDS cpp/src/common/*.cpp cpp/src/cpu/*.cpp)
 nanobind_add_module(_core NB_STATIC cpp/bindings/module.cpp cpp/bindings/engine_f32_binding.cpp ${TM_CPU_SOURCES})
 target_include_directories(_core PRIVATE cpp/include)
-target_compile_options(_core PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-O3 -Wall -Wno-unknown-pragmas>)
+target_compile_options(_core PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-O3 -Wall -Wno-unknown-pragmas ${TM_BASE_ISA_FLAGS}>)
 # On arm64 -mcpu=native sets the instruction set and the tuning (GCC's -march=native there sets the instruction set
 # only, and older Clang rejects it). Apple Clang already targets apple-m1 by default on arm64 macOS: on an M1,
 # base, -march=native and -mcpu=native builds of _core have identical machine code.
@@ -117,7 +136,7 @@ function(tm_mesh_lib target)
     target_link_libraries(${target} PUBLIC OpenMP::OpenMP_CXX)
   endif()
 endfunction()
-tm_mesh_lib(turbomace_mesh)
+tm_mesh_lib(turbomace_mesh ${TM_BASE_ISA_FLAGS})
 target_link_libraries(_core PRIVATE turbomace_mesh)
 
 # ---------------------------------------------------------------- ISA variants (x86-64)
@@ -125,15 +144,6 @@ target_link_libraries(_core PRIVATE turbomace_mesh)
 # modules (_core_v3, _core_v4); turbomace/_isa.py imports the best one this CPU supports. Separate
 # modules, not separate namespaces: inline functions compiled with different -march flags must never
 # be merged by the linker. Not built for -march=native builds, on macOS or on non-x86 targets.
-set(TURBOMACE_ISA_VARIANTS "AUTO" CACHE STRING "Extra x86-64 CPU modules _core_v3/_core_v4 (ON/OFF/AUTO)")
-set(TM_ISA_BUILD OFF)
-if(TURBOMACE_ISA_VARIANTS STREQUAL "AUTO")
-  if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64" AND NOT APPLE AND NOT TURBOMACE_NATIVE)
-    set(TM_ISA_BUILD ON)
-  endif()
-elseif(TURBOMACE_ISA_VARIANTS)
-  set(TM_ISA_BUILD ON)
-endif()
 if(TM_ISA_BUILD)
   include(CheckCXXCompilerFlag)
   foreach(isa v3 v4)
@@ -259,7 +269,7 @@ if(TURBOMACE_DISPERSION)
       target_link_libraries(${target} PUBLIC OpenMP::OpenMP_CXX)
     endif()
   endfunction()
-  tm_fourier_d3_host(turbomace_fourier_d3_host turbomace_dispersion_host turbomace_mesh)
+  tm_fourier_d3_host(turbomace_fourier_d3_host turbomace_dispersion_host turbomace_mesh ${TM_BASE_ISA_FLAGS})
   target_sources(_core PRIVATE cpp/bindings/fourier_d3_binding.cpp)
   target_link_libraries(_core PRIVATE turbomace_fourier_d3_host)
   foreach(isa v3 v4)
@@ -295,6 +305,9 @@ if(TURBOMACE_LAMMPS_LIB)
   target_include_directories(turbomace_lammps PRIVATE cpp/include)
   target_compile_options(turbomace_lammps PRIVATE -O3 -Wall -Wno-unknown-pragmas)
   target_link_libraries(turbomace_lammps PRIVATE turbomace_mesh)
+  if(NOT TURBOMACE_LAMMPS_MARCH)
+    target_compile_options(turbomace_lammps PRIVATE ${TM_BASE_ISA_FLAGS})  # the portable library its variants back
+  endif()
   if(TURBOMACE_LAMMPS_MARCH)
     target_compile_options(turbomace_lammps PRIVATE -march=${TURBOMACE_LAMMPS_MARCH} -mprefer-vector-width=256)
     target_compile_definitions(turbomace_lammps PRIVATE TM_LAMMPS_MARCH_NAME="${TURBOMACE_LAMMPS_MARCH}")
