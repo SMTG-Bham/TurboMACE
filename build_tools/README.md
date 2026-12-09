@@ -92,7 +92,7 @@ benchmark reports and dependency snapshots when comparing revisions.
 
 ## CUDA development
 
-The [Intel GPU feasibility inventory](INTEL_GPU.md) indexes CUDA constructs in the engine and dispersion sources and identifies reusable parts of the HIP port.
+`build_tools/cuda_inventory.py` indexes CUDA constructs in the engine and dispersion sources; the Intel porting notes built on it are in [#126](https://github.com/SMTG-Bham/TurboMACE/issues/126).
 
 The CPU setup needs no GPU. A CUDA build additionally needs a working NVIDIA
 driver, CUDA development toolkit (including `nvcc`, cuBLAS and NVRTC), and a host
@@ -303,7 +303,7 @@ unchanged. The original foundation passed 117 host checks; subsequent inference
 checks and compiler logs are recorded separately there. An isolated SDK under
 `build/hip-toolchain/` supports real compiler checks without installing a driver.
 There is no local AMD device; these local checks did not execute GPU inference. Follow
-the acceptance matrix in [AMD_PLAN.md](AMD_PLAN.md) before claiming hardware support.
+the [acceptance matrix](https://github.com/SMTG-Bham/TurboMACE/issues/198#issuecomment-7550411445) before claiming hardware support.
 
 The full `gfx90a` extension has compiled, linked and imported locally with the
 isolated ROCm SDK package 10.1.0 (AMD Clang 24, HIP build/runtime version 71626385).

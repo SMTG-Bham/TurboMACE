@@ -2,10 +2,10 @@
 
 Unreleased updates:
 
-- The work-in-progress notes in `docs/development/` are removed. The MI210 runtime-preparation
-  results move into `build_tools/AMD_PLAN.md`, which now opens with the HIP status on 9 December
-  2026 and groups the open work under #198; `build_tools/INTEL_GPU.md` records the current
-  inventory counts and the new cuFFT use.
+- The work-in-progress notes in `docs/development/` and the AMD and Intel plans in `build_tools/` are
+  removed. Their content is now in the issue tracker: the HIP status, design notes, CUDA audits and
+  acceptance matrix under #198, the MI210 runtime-preparation results under #209, and the Intel
+  porting inventory under #126 (`build_tools/cuda_inventory.py` stays).
 - The README's capacity figure is redrawn from the paper's current figure: tiled Symmetrix-XL 0.2.0 is now its
   LAMMPS pair style under the same three-call test as every other bar (8.86 million atoms in fp32, 5.46 million in
   fp64), in place of a hatched bar for the 11.2 million its authors report under a lighter test.

@@ -1,6 +1,6 @@
 # Test experimental HIP execution modes
 
-The default HIP engine uses eager execution and generic kernels. The following opt-ins produced correct outputs in scoped MI210 tests. Replay gave at most a 1% gain across the tested sizes. Radeon and wave32 remain unqualified. See [Run on AMD GPUs with HIP](hip.md) for supported inference and the [MI210 measurement notes](https://github.com/SMTG-Bham/TurboMACE/blob/main/build_tools/AMD_PLAN.md#runtime-preparation-on-the-mi210-20-november-2026) for test conditions. The MI210 tests passed for fp64 and fp32, each with exact and spline radials. Generated add was 2.8–3.2% slower in the measured cases. Peak-memory qualification remains pending.
+The default HIP engine uses eager execution and generic kernels. The following opt-ins produced correct outputs in scoped MI210 tests. Replay gave at most a 1% gain across the tested sizes. Radeon and wave32 remain unqualified. See [Run on AMD GPUs with HIP](hip.md) for supported inference and the [MI210 measurement notes](https://github.com/SMTG-Bham/TurboMACE/issues/209#issuecomment-7550407168) for test conditions. The MI210 tests passed for fp64 and fp32, each with exact and spline radials. Generated add was 2.8–3.2% slower in the measured cases. Peak-memory qualification remains pending.
 
 ## Try a generated node-add kernel
 
