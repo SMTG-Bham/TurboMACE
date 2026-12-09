@@ -1,7 +1,7 @@
 # AMD engine development plan
 
 #218 candidate is a narrow synchronous HostEngine upload cache keyed by mapped owned host generation and dimensions. Publish readiness only after successful completion; geometry always uploads, and errors/release/path changes invalidate it. No resident implementation or kernel changes. Host contracts, four MI210 lifecycle cases, direct-copy tracing and strict124 pass. Minimal reversed-order warmed graph/ASE confirmation also passes; whole-call timing claims stay limited to the measured small synthetic fixture.
-See the [HIP guide](../docs/guide/hip.md) for MI210 support and qualification scope.
+See the [HIP guide](https://turbomace.readthedocs.io/en/latest/guide/hip.html) for MI210 support and qualification scope.
 
 
 Local receiver-tiling candidate (#214/#228/#230): retain generic GView receiver/sender-subset operations and uniform-barrier block sender; expose explicit rows, keep/replay and eager/lazy lists only. Disable automatic rows, narrow keep, input recomputation, grow/regrow, regeneration/offload and tiled geometry/virials. Exact radial allocations remain full-graph; HIP-only upload publication is exception safe. Host mocks and offline SDK compilation are readiness checks, not MI210 acceptance; ARCHER ROCm 6.3 must rebuild the candidate compiled locally with SDK 7.16.
@@ -369,7 +369,7 @@ CPU/CUDA regression evidence; no AMD speed claim is possible from compile checks
   repeats/workspace release and empty/invalid graphs. Radeon/wave32 execution remains unqualified.
 - Initial graph-scope timings on the shared MI210 allocation passed accuracy and
   bitwise-repeat checks for all four precision/radial cases of a 512-atom synthetic
-  residual model. [The performance page](../docs/performance.md#initial-mi210-measurements)
+  residual model. [The performance page](https://turbomace.readthedocs.io/en/latest/performance.html#initial-mi210-measurements)
   records wall time, throughput and memory scope. The later
   controlled host-workflow comparison
   passes the 3% gate for 124 cases, independently of those initial shared-allocation timings.

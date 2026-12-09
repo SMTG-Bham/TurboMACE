@@ -39,7 +39,7 @@ make test
 records its build provenance. Python edits take effect immediately. Run `make build`
 after editing native code. For CUDA, Metal, experimental Linux HIP or a cluster toolchain,
 follow the instructions for that backend. [Development builds](build_tools/README.md) ·
-[Installation](docs/getting-started/installation.md)
+[Installation](https://turbomace.readthedocs.io/en/latest/getting-started/installation.html)
 
 The [exporter](python/turbomace/export) converts a mace-torch model into a `.tmace`
 program. The [native engine](cpp/src) executes that program and its backward passes.
@@ -113,7 +113,7 @@ provenance of each installed extension. For a manual editable build, run
 build directory. `make bench-smoke` checks the pipeline. Use the configuration that exercises
 your change for the performance comparison, and resolve skipped cases or incompatible
 build records before drawing conclusions. [Benchmark suite](bench/README.md) ·
-[Measurement guide](docs/performance.md)
+[Measurement guide](https://turbomace.readthedocs.io/en/latest/performance.html)
 
 <a id="clean-room-rules"></a>
 
@@ -166,7 +166,7 @@ Use the same structure, checkpoint, head and physical settings for the reference
 candidate. The synthetic CPU parity test scales its limits by the larger of one and the
 reference magnitude for each quantity. Trained models and lower precisions have their
 own test limits. `spline_tol` controls interpolation of the radial tables. [Accuracy and
-validation](docs/accuracy.md) · [Architecture parity tests](tests/qualification/test_q1_parity.py)
+validation](https://turbomace.readthedocs.io/en/latest/accuracy.html) · [Architecture parity tests](tests/qualification/test_q1_parity.py)
 
 ## Documentation
 
@@ -177,8 +177,8 @@ and replace the marked tables in the capability matrix with the output of
 `python -m turbomace._capabilities`. Update the README, FAQ, changelog and benchmark
 instructions where the behaviour they describe changes. Give new public Python functions
 NumPy-style docstrings with their inputs, units and return values, and include them in the API reference.
-[User guide](docs/guide/index.md) · [Configuration](docs/reference/configuration.md) ·
-[Backend capabilities](docs/reference/capabilities.md) · [Python API](docs/reference/api.md)
+[User guide](https://turbomace.readthedocs.io/en/latest/guide/) · [Configuration](https://turbomace.readthedocs.io/en/latest/reference/configuration.html) ·
+[Backend capabilities](https://turbomace.readthedocs.io/en/latest/reference/capabilities.html) · [Python API](https://turbomace.readthedocs.io/en/latest/reference/api.html)
 
 Build the manual with Python 3.12. The build treats warnings as errors and checks the
 reference against public Python objects and methods.

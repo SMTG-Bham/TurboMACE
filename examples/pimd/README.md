@@ -1,6 +1,6 @@
 # Path-integral MD examples
 
-Runnable examples of `turbomace.pimd` (see the [path-integral MD guide](../../docs/guide/pimd.md)):
+Runnable examples of `turbomace.pimd` (see the [path-integral MD guide](https://turbomace.readthedocs.io/en/latest/guide/pimd.html)):
 
 | Script | Shows |
 | --- | --- |
