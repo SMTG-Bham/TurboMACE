@@ -2,6 +2,9 @@
 
 Unreleased updates:
 
+- The README's capacity figure is redrawn from the paper's current figure: tiled Symmetrix-XL 0.2.0 is now its
+  LAMMPS pair style under the same three-call test as every other bar (8.86 million atoms in fp32, 5.46 million in
+  fp64), in place of a hatched bar for the 11.2 million its authors report under a lighter test.
 - The README's Performance section is a summary: the paper's throughput and capacity figures (SVG copies in
   `docs/_static/paper/`, provenance in `PROVENANCE.txt` there), one sentence on LAMMPS against Symmetrix-XL 0.2.0,
   and a generated block that `python -m bench.report` now writes as

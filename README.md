@@ -88,11 +88,12 @@ On one A100-80GB, fp32 MACE-OMAT-0 medium evaluated energy, forces and stress fo
 
 <img src="https://github.com/SMTG-Bham/TurboMACE/raw/main/docs/_static/paper/throughput.svg" alt="Atom-steps per second on a prepared graph against cell size for TurboMACE and mace-torch with cuEquivariance or OpenEquivariance, in fp32 and fp64" width="100%">
 
-Largest SrTiO3 cell that completes three consecutive energy, force and stress calls on one 80 GB A100. The hatched
-Symmetrix-XL bar is the 11.2 million atoms reported by its authors under a lighter test (one initial and one timed
-evaluation in LAMMPS); the solid part, 8.86 million, is our tiled Symmetrix-XL 0.2.0 run under that same test.
+Largest SrTiO3 cell that completes three consecutive energy, force and stress calls on one 80 GB A100. Every bar
+uses that test; tiled Symmetrix-XL 0.2.0 is its LAMMPS pair style, which reached 8.86 million atoms in fp32 and 5.46
+million in fp64. Its authors report 11.2 million in fp32 under a lighter test (one initial and one timed evaluation),
+which we could not reproduce: our run of that test also stopped at 8.86 million.
 
-<img src="https://github.com/SMTG-Bham/TurboMACE/raw/main/docs/_static/paper/capacity.svg" alt="Largest SrTiO3 cell on one 80 GB A100 in fp32 and fp64: TurboMACE tiled 25.74 and 13.05 million atoms, untiled 1.60 and 0.847 million, against Symmetrix-XL and mace-torch" width="100%">
+<img src="https://github.com/SMTG-Bham/TurboMACE/raw/main/docs/_static/paper/capacity.svg" alt="Largest SrTiO3 cell on one 80 GB A100 in fp32 and fp64: TurboMACE tiled 25.74 and 13.05 million atoms, untiled 1.60 and 0.847 million; Symmetrix-XL 0.2.0 tiled 8.86 and 5.46 million, untiled 1.35 and 0.541 million; mace-torch with cuEquivariance 0.0608 and 0.0292 million, with OpenEquivariance 0.0343 and 0.0169 million" width="100%">
 
 <!-- benchmarks:start -->
 Batched relaxation and MD of 512-atom rattled MgO cells with MACE-OMAT-0 medium on one A100-80GB (fp32): seconds per structure with TurboMACE's own drivers, and how many times longer the same work takes through other tools (single runs on a shared cluster: indicative).
