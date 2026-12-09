@@ -80,7 +80,7 @@ The [user guide](docs/guide/index.md) covers interfaces, simulation methods and 
 | Crystal thermodynamics | Calculate anharmonic Helmholtz and isotropic Gibbs free energies with nuclear quantum corrections, or estimate heat capacity. Obtain variational free energies and auxiliary phonons with the stochastic self-consistent harmonic approximation (SSCHA). [Crystal free energies](docs/guide/crystal-free-energy.md) · [SSCHA](docs/reference/modules/sscha.rst) |
 | GPU scaling | On one CUDA GPU, tiling and host offload fit larger structures. Across CUDA GPUs, distribute independent calculations or PIMD walkers, or split one fully periodic structure for MD or relaxation. HIP distributes independent inference calls. [Multi-GPU batches](docs/guide/multi-gpu.md) · [Large structures](docs/guide/large-systems.md) |
 
-The native relaxation, MD and PIMD drivers run on CPU, CUDA and Metal. For support by device, model and workflow, see the [backend capability matrix](docs/reference/capabilities.md).
+For support by device, model and workflow, see the [backend capability matrix](docs/reference/capabilities.md).
 
 ## Performance
 
@@ -94,17 +94,6 @@ million in fp64. Its authors report 11.2 million in fp32 under a lighter test (o
 which we could not reproduce: our run of that test also stopped at 8.86 million.
 
 <img src="https://github.com/SMTG-Bham/TurboMACE/raw/main/docs/_static/paper/capacity.svg" alt="Largest SrTiO3 cell on one 80 GB A100 in fp32 and fp64: TurboMACE tiled 25.74 and 13.05 million atoms, untiled 1.60 and 0.847 million; Symmetrix-XL 0.2.0 tiled 8.86 and 5.46 million, untiled 1.35 and 0.541 million; mace-torch with cuEquivariance 0.0608 and 0.0292 million, with OpenEquivariance 0.0343 and 0.0169 million" width="100%">
-
-<!-- benchmarks:start -->
-Batched relaxation and MD of 512-atom rattled MgO cells with MACE-OMAT-0 medium on one A100-80GB (fp32): seconds per structure with TurboMACE's own drivers, and how many times longer the same work takes through other tools (single runs on a shared cluster: indicative).
-
-| Driver | TurboMACE (s) | torch-sim + TurboMACE | torch-sim + mace-torch | ASE + TurboMACE | ASE + mace-torch |
-|---|---|---|---|---|---|
-| Relaxation | 0.668 | 6.9× | 28× | – | 66× |
-| MD, 1000 steps | 2.13 | 4.9× | 32× | 5.2× | 52× |
-
-On the CPU, one 16-thread socket evaluates 1,080 atoms of SrTiO3 (MACE-OMAT-0 medium, prebuilt graph) in 33.3-37.8 ms in fp32 and 55.1-64.6 ms in fp64 (Ice Lake, Sapphire Rapids, Emerald Rapids).
-<!-- benchmarks:end -->
 
 [Performance](docs/performance.md) describes the benchmark workloads, capacity by precision, CPU comparisons and how to time your own run.
 
