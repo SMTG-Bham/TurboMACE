@@ -2,6 +2,10 @@
 
 Unreleased updates:
 
+- The work-in-progress notes in `docs/development/` are removed. The MI210 runtime-preparation
+  results move into `build_tools/AMD_PLAN.md`, which now opens with the HIP status on 9 December
+  2026 and groups the open work under #198; `build_tools/INTEL_GPU.md` records the current
+  inventory counts and the new cuFFT use.
 - The README's capacity figure is redrawn from the paper's current figure: tiled Symmetrix-XL 0.2.0 is now its
   LAMMPS pair style under the same three-call test as every other bar (8.86 million atoms in fp32, 5.46 million in
   fp64), in place of a hatched bar for the 11.2 million its authors report under a lighter test.
@@ -758,13 +762,13 @@ reports projected wall time to a target kinetic-energy uncertainty.
 Unreleased (PIMD, #47). Polar TRPMD retains correct centroid correlations when saving full beads.
 Molecular instanton splittings support free rotation at $J=0$. Replica exchange keeps its acceptance
 decisions on the device. Saved umbrella windows support heavy-isotope MBAR reweighting and QTST rate
-ratios. SSCHA relaxes cell shape and volume. The updated [issue inventory](docs/development/pimd-handover-wip.md)
-records independent i-PI and crystal estimator checks, the quantum-bath structural bias, and the
+ratios. SSCHA relaxes cell shape and volume. The updated issue inventory
+recorded independent i-PI and crystal estimator checks, the quantum-bath structural bias, and the
 water cost assessment for adiabatic centroid spectra.
 
 Unreleased (#120): the Sulis multi-GPU benchmarks reach 30 A100s over 10 nodes (jobs 2297407-13, 24-26 Nov; records, manifest and notes in `bench/baselines/sulis-dd-2026-11`, tables in `docs/performance.md`). Strong scaling: 6.66M atoms 98.7% on 30 GPUs, 2.03M atoms 93.5% against 12, 345k atoms 45.9% (11-17 ms of halo per step stays exposed between nodes whatever the count). Weak scaling levels off at 85-92% from 12 GPUs. Capacity: 270M atoms on 30 GPUs with host offload and the counts-only graph (9.0M per GPU), 180M tiled. Runs of one structure agree in potential energy on every count from 1 to 30 GPUs to 3.0e-9 eV/atom (`check_energies.py`). The dip of the untiled series at 2 GPUs is the halo overlap's interior/boundary tile cut, which costs 13.6 ms per step on 2 GPUs and nothing on 3 (job 2297806). `bench/domain/dd.py --grid` sets the domain grid; new job scripts `capacity_multi.slurm`, `overlap_ab.slurm`, `grid_ab.slurm` and `offload_speed.slurm`; `plot_scale30.py` and `plot_nodes.py` draw the figures from the records through `dd_records.py`.
 
-Unreleased (#47): equilibrium PIMD adds the Suzuki–Chin action, fitted PIGLET thermostats, fourth-order isotope estimators and generated PLUMED window exchange. Independent walkers can be dispatched across CUDA devices. Polar trajectories, centroid force-matching data, paired RPMD transmission coefficients and instanton splittings extend the dynamics workflows. Fixed-cell crystal calculations add harmonically mapped estimators, anharmonic and quantum free energies, isotropic Gibbs integration and SSCHA. Classical MD gains fitted GLE, QTB and adaptive QTB thermostats. The [issue inventory](docs/development/pimd-handover-wip.md) records the CPU and i-PI checks and outstanding hardware and sampling requirements.
+Unreleased (#47): equilibrium PIMD adds the Suzuki–Chin action, fitted PIGLET thermostats, fourth-order isotope estimators and generated PLUMED window exchange. Independent walkers can be dispatched across CUDA devices. Polar trajectories, centroid force-matching data, paired RPMD transmission coefficients and instanton splittings extend the dynamics workflows. Fixed-cell crystal calculations add harmonically mapped estimators, anharmonic and quantum free energies, isotropic Gibbs integration and SSCHA. Classical MD gains fitted GLE, QTB and adaptive QTB thermostats. The issue inventory recorded the CPU and i-PI checks and outstanding hardware and sampling requirements.
 
 Unreleased (#140): PIMD passes each walker's charge, spin and field to its polar bead systems. Polar trajectories record the bead-averaged total dipole on continuous coordinates across restarts. RPMD and TRPMD results provide a relative infrared spectrum. CPU tests cover a charged periodic cell, an isolated molecule, microbatching and energy conservation.
 
@@ -944,7 +948,7 @@ Unreleased (#466, #471): `build_tools/build.sh` takes `--source`, `--build-dir`,
 
 Unreleased (#461-#472): shared helpers replace duplicated code across MD, PIMD, domain decomposition, relaxation, the Python front end, the C++ engine (one `CudaEngineT` template for fp64 and fp32), dispersion, bench tooling and the tests, from a duplication audit of main 3709d177. Results are unchanged: bit-identity pins where code moved, the CPU/Metal suite on an M1 Max, and on an A100 the full suite and the 3% CUDA bench gate (worst case +1.4%).
 
-Unreleased, experimental (#208/#220/#209): add optional HIPRTC ownership, identity-keyed disk and bounded in-memory caching, and generated node-add integration. Add opt-in graph capture/replay with staged inputs, checked invalidation and recovery. Defaults remain generic; On an MI210 both pass with positive dispatch counters and neither is faster (`docs/development/hip-runtime-preparation-wip.md`).
+Unreleased, experimental (#208/#220/#209): add optional HIPRTC ownership, identity-keyed disk and bounded in-memory caching, and generated node-add integration. Add opt-in graph capture/replay with staged inputs, checked invalidation and recovery. Defaults remain generic; On an MI210 both pass with positive dispatch counters and neither is faster.
 
 Unreleased (#457): loading the HIP backend imports an installed PyTorch before `turbomace._hip`. With the
 native extension loaded first, ROCm PyTorch's bundled HIP runtime and the system ROCm runtime were both in
