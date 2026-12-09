@@ -833,7 +833,10 @@ struct RadialOp : Op, RadialFn {
         const double* B = A + n_out;
         const float* C = reinterpret_cast<const float*>(P + 16 * n_out) + col0;
         const float* D = C + n_out;
-        for (int64_t c = 0; c < ncol; ++c) out[c] = A[c] + t * (B[c] + t * (O(C[c]) + t * O(D[c])));
+        using CT = std::common_type_t<double, O>;  // the type the expression was evaluated in
+        for (int64_t c = 0; c < ncol; ++c)
+          out[c] = O(simd::madd<CT>(CT(t), simd::madd<CT>(CT(t), simd::madd<CT>(CT(t), CT(O(D[c])), CT(O(C[c]))), CT(B[c])),
+                                    CT(A[c])));
         if (dout)
           for (int64_t c = 0; c < ncol; ++c) dout[c] = (B[c] + t * (2 * O(C[c]) + 3 * t * O(D[c]))) * ih;
         return;
@@ -844,7 +847,11 @@ struct RadialOp : Op, RadialFn {
     const real* B = T + n_out;
     const real* C = T + 2 * n_out;
     const real* D = T + 3 * n_out;
-    for (int64_t c = 0; c < ncol; ++c) out[c] = A[c] + t * (B[c] + t * (C[c] + t * D[c]));
+    // A + t (B + t (C + t D)) with explicit multiply-adds, as the tiled conv kernel evaluates it (tile_w)
+    using CT = std::common_type_t<real, O>;
+    for (int64_t c = 0; c < ncol; ++c)
+      out[c] = O(simd::madd<CT>(CT(t), simd::madd<CT>(CT(t), simd::madd<CT>(CT(t), CT(D[c]), CT(C[c])), CT(B[c])),
+                                CT(A[c])));
     if (dout)
       for (int64_t c = 0; c < ncol; ++c) dout[c] = (B[c] + t * (2 * C[c] + 3 * t * D[c])) * ih;
   }

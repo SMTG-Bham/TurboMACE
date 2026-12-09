@@ -299,15 +299,16 @@ inline void send_group_n(const real* const* gq, const real* t, int np, const rea
   using V = simd::Vec<real>;
   constexpr int W = V::W;
   int64_t u = 0;
+  // The scratch-row path's operations exactly: the sum from zero, one explicit multiply-add per pair (simd::madd)
   for (; u + W <= Cn; u += W) {
-    auto sum = simd::bcast<real>(t[0]) * simd::load(gq[0] + u);
-    for (int i = 1; i < np; ++i) sum += simd::bcast<real>(t[i]) * simd::load(gq[i] + u);
-    simd::store(gm + u, simd::load(gm + u) + simd::load(wb + u) * sum);
+    auto sum = simd::zero<real>();
+    for (int i = 0; i < np; ++i) sum = simd::vmadd(simd::bcast<real>(t[i]), simd::load(gq[i] + u), sum);
+    simd::store(gm + u, simd::vmadd(simd::load(wb + u), sum, simd::load(gm + u)));
   }
   for (; u < Cn; ++u) {
-    real sum = t[0] * gq[0][u];
-    for (int i = 1; i < np; ++i) sum += t[i] * gq[i][u];
-    gm[u] += wb[u] * sum;
+    real sum = 0;
+    for (int i = 0; i < np; ++i) sum = simd::madd(t[i], gq[i][u], sum);
+    gm[u] = simd::madd(wb[u], sum, gm[u]);
   }
 }
 
@@ -526,10 +527,9 @@ inline bool conv_fwd() {
 //  MODE kFwdByM: hubs are output components (rows of the accumulator ab), partners input components (rows of hb):
 //    s = t0 x0, s += t1 x1 (, s += t2 x2), a[M] += s   NP = 2, 3: the sum of the previous loops, in the same order
 //    a[M] += t_i x_i, i = 0, 1, ...                    NP = 1 or >= 4: one term at a time, as the previous loops
-//  so results are bit-identical to the previous loops. Both write each sum in the same statements: Clang's default
-//  FMA contraction (-ffp-contract=on, arm64 and x86 v3/v4) fuses a product only into the addition of its own
-//  expression, so "a + t x" fuses while "s = t x; a + s" does not; GCC contracts the same SSA form either way. An
-//  input row used by several hubs is weighted once per
+//  so results are bit-identical to the previous loops. Both write each step with simd::vmadd/madd ("a + t x", fused
+//  in the x86 FMA builds) or a plain addition ("s = t x; a + s", not fused), so they do not depend on where a compiler
+//  would contract (GCC 15 fused the two kernels differently). An input row used by several hubs is weighted once per
 //  hub (one multiplication more per pair, against two loads and a store per row saved).
 //  MODE kFwdShared: the same sums, but every hub of the block has the same partner rows (given once, part[0..NP)):
 //  each weighted input is formed once per chunk and kept in a register across the hubs.
@@ -571,11 +571,11 @@ void fwd_block(const real* hb, real* ab, const int32_t* hub, const int32_t* part
         if constexpr (NP == 2 || NP == 3) {
           vec s = tv[h * NP] * xs[0];
           TM_CONV_FWD_UNROLL
-          for (int i = 1; i < NP; ++i) s = s + tv[h * NP + i] * xs[i];
+          for (int i = 1; i < NP; ++i) s = simd::vmadd(tv[h * NP + i], xs[i], s);
           a = a + s;
         } else {
           TM_CONV_FWD_UNROLL
-          for (int i = 0; i < NP; ++i) a = a + tv[h * NP + i] * xs[i];
+          for (int i = 0; i < NP; ++i) a = simd::vmadd(tv[h * NP + i], xs[i], a);
         }
         simd::store(p, a);
       }
@@ -588,7 +588,7 @@ void fwd_block(const real* hb, real* ab, const int32_t* hub, const int32_t* part
         TM_CONV_FWD_UNROLL
         for (int i = 0; i < NP; ++i) {
           real* p = const_cast<real*>(y[h * NP + i]) + o;
-          simd::store(p, simd::load(p) + tv[h * NP + i] * xv);
+          simd::store(p, simd::vmadd(tv[h * NP + i], xv, simd::load(p)));
         }
       } else {
         real* p = const_cast<real*>(x[h]) + o;
@@ -596,11 +596,11 @@ void fwd_block(const real* hb, real* ab, const int32_t* hub, const int32_t* part
         if constexpr (NP == 2 || NP == 3) {
           vec s = tv[h * NP] * (simd::load(y[h * NP] + o) * wv);
           TM_CONV_FWD_UNROLL
-          for (int i = 1; i < NP; ++i) s = s + tv[h * NP + i] * (simd::load(y[h * NP + i] + o) * wv);
+          for (int i = 1; i < NP; ++i) s = simd::vmadd(tv[h * NP + i], simd::load(y[h * NP + i] + o) * wv, s);
           a = a + s;
         } else {
           TM_CONV_FWD_UNROLL
-          for (int i = 0; i < NP; ++i) a = a + tv[h * NP + i] * (simd::load(y[h * NP + i] + o) * wv);
+          for (int i = 0; i < NP; ++i) a = simd::vmadd(tv[h * NP + i], simd::load(y[h * NP + i] + o) * wv, a);
         }
         simd::store(p, a);
       }
@@ -615,7 +615,7 @@ void fwd_block(const real* hb, real* ab, const int32_t* hub, const int32_t* part
         TM_CONV_FWD_UNROLL
         for (int i = 0; i < NP; ++i) {
           real* p = const_cast<real*>(y[h * NP + i]) + u;
-          *p = *p + ts[h * NP + i] * xu;
+          *p = simd::madd(ts[h * NP + i], xu, *p);
         }
       } else {
         real* p = const_cast<real*>(x[h]) + u;
@@ -623,11 +623,11 @@ void fwd_block(const real* hb, real* ab, const int32_t* hub, const int32_t* part
         if constexpr (NP == 2 || NP == 3) {
           real s = ts[h * NP] * (y[h * NP][u] * wu);
           TM_CONV_FWD_UNROLL
-          for (int i = 1; i < NP; ++i) s = s + ts[h * NP + i] * (y[h * NP + i][u] * wu);
+          for (int i = 1; i < NP; ++i) s = simd::madd(ts[h * NP + i], y[h * NP + i][u] * wu, s);
           a = a + s;
         } else {
           TM_CONV_FWD_UNROLL
-          for (int i = 0; i < NP; ++i) a = a + ts[h * NP + i] * (y[h * NP + i][u] * wu);
+          for (int i = 0; i < NP; ++i) a = simd::madd(ts[h * NP + i], y[h * NP + i][u] * wu, a);
         }
         *p = a;
       }
@@ -801,12 +801,13 @@ __attribute__((always_inline)) inline void tile_w_packed(const TileArgs& a, int 
   const float* Cf = reinterpret_cast<const float*>(P + 16 * n) + a.woff + o;
   TM_CONV_TILE_UNROLL
   for (int v = 0; v < NV; ++v)
-    w[v] = VT::load(A + v * W) +
-           tv * (VT::load(A + n + v * W) + tv * (VT::f2d(Cf + v * W) + tv * VT::f2d(Cf + n + v * W)));
+    w[v] = simd::vmadd(tv, simd::vmadd(tv, simd::vmadd(tv, VT::f2d(Cf + n + v * W), VT::f2d(Cf + v * W)),
+                                       VT::load(A + n + v * W)),
+                       VT::load(A + v * W));
 }
 
 // Edge j's weights at channel o of the instruction, NV vectors: loaded (kTileRows), or the cubic of spline_eval
-// from the table row, A + t (B + t (C + t D)) with the same operations, so the same values
+// from the table row, A + t (B + t (C + t D)) with the same explicit multiply-adds, so the same values
 template <int NV, int WSRC, class VT>
 __attribute__((always_inline)) inline void tile_w(const TileArgs& a, int j, int64_t o, typename VT::v* w) {
   constexpr int W = VT::W;
@@ -821,8 +822,9 @@ __attribute__((always_inline)) inline void tile_w(const TileArgs& a, int j, int6
       const real* A = static_cast<const real*>(a.wp[j]) + a.woff + o;
       TM_CONV_TILE_UNROLL
       for (int v = 0; v < NV; ++v)
-        w[v] = VT::load(A + v * W) +
-               tv * (VT::load(A + n + v * W) + tv * (VT::load(A + 2 * n + v * W) + tv * VT::load(A + 3 * n + v * W)));
+        w[v] = simd::vmadd(tv, simd::vmadd(tv, simd::vmadd(tv, VT::load(A + 3 * n + v * W), VT::load(A + 2 * n + v * W)),
+                                           VT::load(A + n + v * W)),
+                           VT::load(A + v * W));
     }
   } else {
     const real* q = static_cast<const real*>(a.wp[j]) + a.woff + o;
@@ -875,7 +877,7 @@ __attribute__((noinline)) void tile_instr(const TileArgs& a) {
               if ((MASK >> (M * D1 + m1)) & 1) {
                 const vec tb = VT::bcast(Tj[(M * D1 + m1) * tep]);
                 TM_CONV_TILE_UNROLL
-                for (int v = 0; v < NV; ++v) s[v] = any ? s[v] + tb * x[m1][v] : tb * x[m1][v];
+                for (int v = 0; v < NV; ++v) s[v] = any ? simd::vmadd(tb, x[m1][v], s[v]) : tb * x[m1][v];
                 any = true;
               }
             }
@@ -888,7 +890,7 @@ __attribute__((noinline)) void tile_instr(const TileArgs& a) {
             if ((MASK >> (M * D1 + m1)) & 1) {
               const vec tb = VT::bcast(Tj[(M * D1 + m1) * tep]);
               TM_CONV_TILE_UNROLL
-              for (int v = 0; v < NV; ++v) acc[M][v] = acc[M][v] + tb * x[m1][v];
+              for (int v = 0; v < NV; ++v) acc[M][v] = simd::vmadd(tb, x[m1][v], acc[M][v]);
             }
           }
         }
@@ -903,7 +905,7 @@ __attribute__((noinline)) void tile_instr(const TileArgs& a) {
             TM_CONV_TILE_UNROLL
             for (int v = 0; v < NV; ++v) {
               vec s = t0 * x[r[1]][v];
-              s = s + t1 * x[r[2]][v];
+              s = simd::vmadd(t1, x[r[2]][v], s);
               acc[M][v] = acc[M][v] + s;
             }
           } else if (ORD && npm == 3) {
@@ -912,15 +914,15 @@ __attribute__((noinline)) void tile_instr(const TileArgs& a) {
             TM_CONV_TILE_UNROLL
             for (int v = 0; v < NV; ++v) {
               vec s = t0 * x[r[1]][v];
-              s = s + t1 * x[r[2]][v];
-              s = s + t2 * x[r[3]][v];
+              s = simd::vmadd(t1, x[r[2]][v], s);
+              s = simd::vmadd(t2, x[r[3]][v], s);
               acc[M][v] = acc[M][v] + s;
             }
           } else {
             for (int k = 0; k < npm; ++k) {
               const vec tb = VT::bcast(Tr[r[1 + k] * tep]);
               TM_CONV_TILE_UNROLL
-              for (int v = 0; v < NV; ++v) acc[M][v] = acc[M][v] + tb * x[r[1 + k]][v];
+              for (int v = 0; v < NV; ++v) acc[M][v] = simd::vmadd(tb, x[r[1 + k]][v], acc[M][v]);
             }
           }
         }
@@ -1636,7 +1638,7 @@ struct ConvOp : Op {
     const int np = int(I.pM.size());
     for (int p = 0; p < np; ++p) {
       real t = 0;
-      for (int k = I.pair_k[p]; k < I.pair_k[p + 1]; ++k) t += I.tcg[k] * Y[I.sh_off + I.tm2[k]];
+      for (int k = I.pair_k[p]; k < I.pair_k[p + 1]; ++k) t = simd::madd(I.tcg[k], Y[I.sh_off + I.tm2[k]], t);
       T[p] = t;
     }
   }
@@ -1699,9 +1701,9 @@ struct ConvOp : Op {
         for (int q = 0; q < np; ++q) {
           const real tq = T[pp[q]];
           const real* __restrict gq = gob + int64_t(I.pM[pp[q]]) * Cn;
-          for (int64_t u = 0; u < Cn; ++u) tp[u] += tq * gq[u];
+          for (int64_t u = 0; u < Cn; ++u) tp[u] = simd::madd(tq, gq[u], tp[u]);
         }
-        for (int64_t u = 0; u < Cn; ++u) gm[u] += wb[u] * tp[u];
+        for (int64_t u = 0; u < Cn; ++u) gm[u] = simd::madd(wb[u], tp[u], gm[u]);
       }
     }
   }
@@ -1835,7 +1837,7 @@ struct ConvOp : Op {
           for (int k = tl_pt_k[p]; k < tl_pt_k[p + 1]; ++k) {
             const real c = tl_cg[size_t(k)];
             const real* __restrict yp = Ys.p + int64_t(tl_ym[size_t(k)]) * TEP;
-            for (int j = 0; j < TEP; ++j) tr[j] += c * yp[j];
+            for (int j = 0; j < TEP; ++j) tr[j] = simd::madd(c, yp[j], tr[j]);  // pair_T's multiply-adds
           }
         }
         a.ne = ne;
@@ -1928,18 +1930,18 @@ struct ConvOp : Op {
           for (int gi = 0; gi < ng; ++gi) {
             real* __restrict a = ab + int64_t(I.grp_M[gi]) * Cn;
             const int p0 = I.grp_p[gi], np = I.grp_p[gi + 1] - p0;
-            // the sums of fwd_block in the same statements (its comment: Clang contracts within an expression)
+            // the sums of fwd_block, with its explicit multiply-adds
             if (np == 1) {
               const real t0 = T[p0];
               const real* __restrict x0 = hw.p + I.pm1[p0] * Cn;
-              for (int64_t u = 0; u < Cn; ++u) a[u] += t0 * x0[u];
+              for (int64_t u = 0; u < Cn; ++u) a[u] = simd::madd(t0, x0[u], a[u]);
             } else if (np == 2) {
               const real t0 = T[p0], t1 = T[p0 + 1];
               const real* __restrict x0 = hw.p + I.pm1[p0] * Cn;
               const real* __restrict x1 = hw.p + I.pm1[p0 + 1] * Cn;
               for (int64_t u = 0; u < Cn; ++u) {
                 real sum = t0 * x0[u];
-                sum = sum + t1 * x1[u];
+                sum = simd::madd(t1, x1[u], sum);
                 a[u] += sum;
               }
             } else if (np == 3) {
@@ -1949,15 +1951,15 @@ struct ConvOp : Op {
               const real* __restrict x2 = hw.p + I.pm1[p0 + 2] * Cn;
               for (int64_t u = 0; u < Cn; ++u) {
                 real sum = t0 * x0[u];
-                sum = sum + t1 * x1[u];
-                sum = sum + t2 * x2[u];
+                sum = simd::madd(t1, x1[u], sum);
+                sum = simd::madd(t2, x2[u], sum);
                 a[u] += sum;
               }
             } else {
               for (int q = p0; q < p0 + np; ++q) {
                 const real tq = T[q];
                 const real* __restrict xq = hw.p + I.pm1[q] * Cn;
-                for (int64_t u = 0; u < Cn; ++u) a[u] += tq * xq[u];
+                for (int64_t u = 0; u < Cn; ++u) a[u] = simd::madd(tq, xq[u], a[u]);
               }
             }
           }
