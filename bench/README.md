@@ -33,9 +33,9 @@ code.
 
 ## PIMD exchange, quantum baths and centroid spectra
 
-- `python -m bench.pimd_exchange --gated --n-windows 15` compares the MBAR barrier uncertainty at equal force work, with independent initial ring polymers and a finite-bead reference. The [PIMD guide](../docs/guide/pimd.md) gives the independent confirmation run.
-- `python -m bench.qtb_anharmonic --help` lists sampling and finite-friction controls for comparing the two bath variants against PIMD. The [bath guide](../docs/guide/quantum-thermal-bath.md) gives the parameters and uncertainties.
-- `python -m bench.pimd_adiabatic_anharmonic` compares the two-bead anharmonic spectra with quadrature. The [centroid-potential guide](../docs/guide/pimd-coarse-graining.md) gives the water force and corrected-dynamics timing command.
+- `python -m bench.pimd_exchange --gated --n-windows 15` compares the MBAR barrier uncertainty at equal force work, with independent initial ring polymers and a finite-bead reference. The [PIMD guide](https://turbomace.readthedocs.io/en/latest/guide/pimd.html) gives the independent confirmation run.
+- `python -m bench.qtb_anharmonic --help` lists sampling and finite-friction controls for comparing the two bath variants against PIMD. The [bath guide](https://turbomace.readthedocs.io/en/latest/guide/quantum-thermal-bath.html) gives the parameters and uncertainties.
+- `python -m bench.pimd_adiabatic_anharmonic` compares the two-bead anharmonic spectra with quadrature. The [centroid-potential guide](https://turbomace.readthedocs.io/en/latest/guide/pimd-coarse-graining.html) gives the water force and corrected-dynamics timing command.
 
 ## Domain decomposition over many GPUs (#120)
 
@@ -82,7 +82,7 @@ Do not describe the saved Torch force tensors as native arena memory or claim hi
 HIP multi-GPU qualification (#246, MI210-qualified) compares one and two devices on the same otherwise idle node, with identical models, precision, radial modes, outputs and structures. The measured scaling factors on MI210 were 1.800x and 2.066x. Measure whole-call latency/throughput plus per-device and aggregate native memory; retain raw reports locally and publish a compact scoped result.
 
 Run a genuinely cold parallel first call before warming any shard: dynamic LibSci HIP table evaluation now shares a narrow host lock. Report cold preparation separately, then measure cached-table scaling with the same source and runtime for both device counts. Include a multi-thread host OpenMP cold build; warming the reference engine first misses concurrent preparation failures.
-See the [HIP guide](../docs/guide/hip.md) for the tested hardware and supported workflows.
+See the [HIP guide](https://turbomace.readthedocs.io/en/latest/guide/hip.html) for the tested hardware and supported workflows.
 
 
 Receiver-tiling #214/#228/#230 has scoped MI210 evidence, separately from resident tensors: host-array parity for all 27 heads across four precision/radial modes, irregular receiver tiles with keep/replay and eager/lazy lists, with representative enabled timing/profiles and one calibrated physical fp64/exact capacity case. Record actual tiled segments, exact full-graph weights, logical retained bytes separately from native-owned peak, host RSS, atom-steps/s and wall/event times. Use calibrated fresh-prepare typed-OOM bounds with reserve; retain failures and enforce the 3% comparison gate.
@@ -95,7 +95,7 @@ need a foundation-model download.
 
 The experimental HIP backend has a host-array benchmark route. Its synthetic-model numerical suite
 passed on ARCHER2 MI210 (`gfx90a`, ROCm 6.3.4) on 11 November 2026. Initial shared-allocation
-[measurements](../docs/performance.md#initial-mi210-measurements) are recorded; later controlled MI210
+[measurements](https://turbomace.readthedocs.io/en/latest/performance.html#initial-mi210-measurements) are recorded; later controlled MI210
 host-workflow and host-table comparisons pass their scoped 3% gates. Radeon/wave32 remains unqualified.
 HIP reports include their own native build/runtime metadata;
 CUDA timings are not HIP results.
@@ -382,7 +382,7 @@ OMP_NUM_THREADS=16 python -m bench.dispersion_cpu --sizes 2 4 8 --cases d3 d3_at
   three-body term, `d4_noatm` does not), the context's diagnostics (`<case>_info`: triangle count, C6 table
   bytes, charge solver, its iterations and matrix bytes) and the process's peak resident memory.
 - A/B of the host paths (#317): run one process per setting of `TM_ATM_SIMD=0`, `TM_C6_CACHE_MB=n` and
-  `TM_EEQ_MINRES=n` (listed in the [configuration reference](../docs/reference/configuration.md)), interleaved, on an
+  `TM_EEQ_MINRES=n` (listed in the [configuration reference](https://turbomace.readthedocs.io/en/latest/reference/configuration.html)), interleaved, on an
   otherwise idle node with one socket pinned.
 - `TM_PROFILE=1` prints the stage times of every call and, for the vector three-body kernel, the time of its
   passes summed over the threads.
@@ -910,4 +910,4 @@ Notes for reading the numbers:
   list every step), as in MD. Timings on a busy laptop vary by up to 2x: use more `--steps` and compare minima.
 
 
-For experimental HIP runtime compilation and graph replay, preserve a generic reference and require positive optional dispatch/replay counters. Compare identical hardware, model, outputs and streams with unchanged accuracy/3% gates; record wall time, atom-steps/s, peak native/Torch/host memory and cold preparation separately. Include cold/warm cache, topology/output changes, caller-stream lifetimes and failure recovery. Local build/fault tests are not GPU benchmark evidence; see [runtime preparation](../docs/guide/hip-runtime-preparation.md).
+For experimental HIP runtime compilation and graph replay, preserve a generic reference and require positive optional dispatch/replay counters. Compare identical hardware, model, outputs and streams with unchanged accuracy/3% gates; record wall time, atom-steps/s, peak native/Torch/host memory and cold preparation separately. Include cold/warm cache, topology/output changes, caller-stream lifetimes and failure recovery. Local build/fault tests are not GPU benchmark evidence; see [runtime preparation](https://turbomace.readthedocs.io/en/latest/guide/hip-runtime-preparation.html).

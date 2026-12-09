@@ -1,10 +1,10 @@
 # Conda development builds
-See the [HIP guide](../docs/guide/hip.md) for MI210 support and qualification scope.
+See the [HIP guide](https://turbomace.readthedocs.io/en/latest/guide/hip.html) for MI210 support and qualification scope.
 
 
 The isolated HIP receiver-tiling candidate (#214/#228/#230) is generated from the existing canonical CUDA sources with conservative HIP-only policy defaults and an exception-safe exact-upload publication adaptation. Offline gfx90a SDK 7.16 compilation does not qualify ARCHER ROCm 6.3 execution. Independent host/native fault tests and the MI210 host-array matrix pass; resident-stream safety has separate cached untiled evidence.
 
-Candidate #215 HIP host dispersion requires `TURBOMACE_DISPERSION=ON` in the selected CPU extension as well as a HIP inference build. Its correction uses host float64/OpenMP after HIP output readback; no AMD dispersion kernel or extra HIP target is introduced. Missing compiled support fails at construction. See the [HIP guide](../docs/guide/hip.md) for the qualified configurations.
+Candidate #215 HIP host dispersion requires `TURBOMACE_DISPERSION=ON` in the selected CPU extension as well as a HIP inference build. Its correction uses host float64/OpenMP after HIP output readback; no AMD dispersion kernel or extra HIP target is introduced. Missing compiled support fails at construction. See the [HIP guide](https://turbomace.readthedocs.io/en/latest/guide/hip.html) for the qualified configurations.
 
 Run these commands from the repository root on Linux or Apple Silicon macOS. Install
 [Miniforge](https://github.com/conda-forge/miniforge) or an existing Conda distribution
@@ -212,7 +212,7 @@ Host batches honour `max_atoms` and retry smaller chunks on native allocation fa
 The optional extension exposes `mem_get_info(index)` as `(free_bytes, total_bytes)` and a typed
 `OutOfMemoryError` subclass of `RuntimeError`; rebuild older HIP extensions before using automatic
 batching. Device queries restore the caller's selected device. Native memory budgeting is independent
-of the PyTorch allocator. See [per-call contracts](../docs/reference/configuration.md#per-call).
+of the PyTorch allocator. See [per-call contracts](https://turbomace.readthedocs.io/en/latest/reference/configuration.html#per-call).
 
 The native foundation supplies device-owned grow-only buffers, nonblocking
 streams, hipBLAS handles with atomics disabled, float/double GEMM wrappers and
@@ -417,7 +417,7 @@ The recorded ARCHER2 run used `/opt/cray/pe/gcc-native/14/bin/g++` and
 `CRAY_LIBSCI_PREFIX_DIR=/opt/cray/pe/libsci/25.09.0/GNU/12.3/x86_64`.
 Build, device discovery and the synthetic-model numerical suite passed.
 Initial shared-allocation graph benchmarks passed accuracy/repeat checks in all
-four precision/radial combinations; [the performance page](../docs/performance.md#initial-mi210-measurements)
+four precision/radial combinations; [the performance page](https://turbomace.readthedocs.io/en/latest/performance.html#initial-mi210-measurements)
 records those initial measurements and memory scope. The later controlled comparison linked above
 passes the 3% gate; shared-allocation timings are not used as its reference.
 

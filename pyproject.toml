@@ -36,7 +36,7 @@ dependencies = ["numpy>=2", "safetensors>=0.4"]
 
 [project.urls]
 Repository = "https://github.com/SMTG-Bham/TurboMACE"
-Documentation = "https://github.com/SMTG-Bham/TurboMACE/tree/main/docs"
+Documentation = "https://turbomace.readthedocs.io/en/latest/"
 Issues = "https://github.com/SMTG-Bham/TurboMACE/issues"
 
 [project.optional-dependencies]
