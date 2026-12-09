@@ -80,7 +80,9 @@ def _threads():
 def _run(mode, precision, omp, engine_threads=-1, extra=None, remove=()):
     # BLAS thread variables unset: inherited MKL_NUM_THREADS=1 (conftest) left the OpenMP count at 1 before any engine
     # call (presumably torch, which the export imports, applies it)
-    env = python_env(dict(extra or {}, OMP_NUM_THREADS=str(omp), TM_LIN_KERNEL="0"),
+    # MKL_DYNAMIC=FALSE: pip torch shares its libgomp with _core and at import sets the OpenMP count to MKL's, which
+    # by default counts physical cores (1 on a 2-vCPU hyperthreaded CI runner), not OMP_NUM_THREADS
+    env = python_env(dict(extra or {}, OMP_NUM_THREADS=str(omp), TM_LIN_KERNEL="0", MKL_DYNAMIC="FALSE"),
                      remove=("TM_PROFILE", "TM_BLAS_SCOPE", "TM_LIN_KERNEL") + BLAS_VARS + tuple(remove))
     r = run_python(SCRIPT, mode, precision, engine_threads, env=env)
     return json.loads(r.stdout.split("@@", 1)[1])
@@ -351,7 +353,8 @@ def test_model_threads_give_the_dispersion_bits_of_that_omp_count(kind):
     n = 4
 
     def run(omp, engine_threads=-1):
-        env = python_env({"OMP_NUM_THREADS": str(omp)}, remove=("TM_PROFILE", "TM_NL_PAR") + BLAS_VARS)
+        env = python_env({"OMP_NUM_THREADS": str(omp), "MKL_DYNAMIC": "FALSE"},  # MKL_DYNAMIC: as in _run
+                         remove=("TM_PROFILE", "TM_NL_PAR") + BLAS_VARS)
         out = run_python(DISPERSION_THREADS, kind, engine_threads, env=env, timeout=900)
         return json.loads(out.stdout.split("@@", 1)[1])
 
