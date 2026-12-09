@@ -2,6 +2,14 @@
 
 TurboMACE runs trained MACE interatomic potentials on CPUs and GPUs. Export a checkpoint once and reuse it across calculations and simulations.
 
+<div class="landing-figure">
+
+```{raw} html
+:file: _static/landing.svg
+```
+
+</div>
+
 ## Run your first calculation
 
 [Install TurboMACE](getting-started/installation.md), then [calculate the energy and forces of copper](getting-started/quickstart.md). The quickstart links to a suitable checkpoint, shows how to export it and evaluates two crystal structures in one call.
