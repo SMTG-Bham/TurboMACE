@@ -71,10 +71,10 @@ jobs:
           python -m pytest -q -W ignore tests/parity/test_polar_response.py tests/parity/test_polar_pair_repulsion.py
           tests/parity/test_maceles.py -m "not cuda and not slow and not metal" --durations=20
           --cov=turbomace --cov-append --cov-report=
-      # metatrain needs a newer vesin than the dev pin, so it goes in after every suite that uses the pin
+      # Install the multi-head metatrain release after the oracles: its MACE extra uses mace-torch 0.3.14 and vesin 0.6.x.
       - name: metatrain checkpoint export
         run: |
-          pip install "metatrain[mace]==2026.1"
+          pip install "metatrain[mace]==2026.4.1"
           python -m pytest -q -W ignore tests/export/test_metatrain.py --durations=20 --cov=turbomace --cov-append --cov-report=
       # The earlier CPU suite exercises torch 2.8; newer macOS wheels use a different libomp install name.
       - name: Two-thread CPU inference with PyTorch 2.15
