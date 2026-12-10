@@ -1430,7 +1430,7 @@ class TurboMACE:
                 else (positions, system)
             q, p = torch.from_numpy(q), torch.from_numpy(p)
             out = {"charges": q, "dipoles": p, "dipole": torch.from_numpy(
-                _system_sums(torch.addcmul(p, q[:, None], pos).numpy(), sys_.numpy(), S))}
+                _system_sums((p + q[:, None] * pos).numpy(), sys_.numpy(), S))}
             out.update({k: torch.from_numpy(v) for k, v in self._spin_outputs(N).items()})
             if positions.device.type == "mps":
                 out = {k: v.to(device=positions.device, dtype=positions.dtype) for k, v in out.items()}
@@ -1444,7 +1444,7 @@ class TurboMACE:
             self.engine.node_output_ptr(self._rho_id, p.data_ptr(), stream, _DIPOLE_COLS)
         else:
             p = torch.zeros((N, 3), **f64)
-        moments = torch.addcmul(p, q[:, None], positions)
+        moments = p + q[:, None] * positions
         self.engine.system_sums_ptr(moments.data_ptr(), 3, D.data_ptr(), stream)  # deterministic, unlike index_add_
         out = {"charges": q, "dipoles": p, "dipole": D}
         if self._spin_id is not None:  #

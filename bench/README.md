@@ -324,13 +324,12 @@ graph replay, keep a generic reference and require positive dispatch counters; s
 ## Publishing results
 
 Put the result JSON files and their `manifest.json` in one directory, then run `python -m bench.report --set <dir>`.
-It regenerates `docs/_generated/benchmarks.md`, the plots in `docs/_static/benchmarks/` and the README benchmark
-block; `python -m bench.report --check` fails if the committed tables do not match the archives.
+It regenerates `docs/_generated/benchmarks.md`, and the plots in `docs/_static/benchmarks/`;
+`python -m bench.report --check` fails if the committed tables do not match the archives.
 
 The CPU engine tables come from one `cpu_gate.slurm` run per CPU type (`--cpu-set`, repeatable; default the
 `tests/fixtures/benchmarks/*-cpu-controlled-2026-11-15/` sets). Each set's `manifest.json` names its runs, the ISA
 module of each (`modules`), the main-table run (`table_run`), the exact-radial run (`exact_run`) and an optional
-`reference` set. They become `docs/_generated/cpu.md` and the README's CPU sentence. `--codes-set` gives
+`reference` set. They become `docs/_generated/cpu.md`. `--codes-set` gives
 `docs/_generated/cpu_codes.md`, `--dispersion-set` gives `docs/_generated/cpu_dispersion.md`, and `--cpu-relax`
-replaces the CPU rows of the relax/MD set. The README block shows the batched drivers in fp32 at `README_ATOMS` and
-the CPU engine at `README_CPU_ATOMS`.
+replaces the CPU rows of the relax/MD set.

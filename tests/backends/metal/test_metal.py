@@ -8,7 +8,7 @@ import pytest
 from support.helpers import assert_spline_tables_used, make_model, sample_structures
 from support.model_cases import VARIANTS, check, engine_on_oracle_graph
 from support.tolerances import FP32_CONTRACT
-from support.devices import requires_metal
+from support.devices import requires_metal, virtual_metal_gpu
 from turbomace import TurboMACEWarning, load
 from turbomace.export.mace_export import export_model
 
@@ -138,6 +138,11 @@ def test_metal_1024_channel_conv_without_specialised_kernels_names_the_cause(wid
 
 
 @mps
+# On the macOS runners' virtual M1 GPU (macOS 26.7, torch 2.8) torch's MPS ``linear`` returns wrong values for
+# mace-torch's radial MLP (input 1290x38, weight 16x38: 56% off), so the mace-torch reference itself is wrong there.
+# TurboMACE's Metal engine does not use torch's kernels and is checked against the CPU elsewhere in this file.
+@pytest.mark.skipif(virtual_metal_gpu(), reason="torch MPS linear gives wrong results on a virtual GPU, so the "
+                    "mace-torch reference on mps cannot be trusted")
 @pytest.mark.parametrize("name", ["residual", "density", "agnesi_zbl", "three_layers", "nonlinear", "att"])
 def test_metal_matches_mace_torch_on_mps(name):
     """Both float32 on the Apple GPU: mace-torch on ``mps`` and TurboMACE's Metal engine, on the same graph.
@@ -185,8 +190,9 @@ def test_host_neighbor_list_reads_mps_positions(backend):
 
 
 @mps
-def test_partly_periodic_mps_cell_with_proper_vectors_is_accepted():
+def test_torchsim_partly_periodic_mps_cell_with_proper_vectors_is_accepted():
     """A slab cell on mps with a proper third vector is not mistaken for a singular one."""
+    pytest.importorskip("torch_sim")
     from turbomace.torchsim import TorchSimModel
 
     cell = torch.diag(torch.tensor([5.0, 5.0, 20.0], dtype=torch.float32)).reshape(1, 3, 3).to("mps")

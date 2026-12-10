@@ -138,7 +138,7 @@ class _MTKBase(Barostat):
         p0 = self.pressure * units.GPa
         if stage is Stage.PRE_STEP:
             self._chain_half(st, cs, wb, nb, q)
-            cs["p"].add_(self._force(st, p0), alpha=half)
+            cs["p"].add_(self._force(st, p0) * half)  # no fused add: batch-independent bits
             self._scale_velocities(st, self._cell_velocity(st, cs["p"], wb), half)
         elif stage is Stage.MID:
             vg = self._cell_velocity(st, cs["p"], wb)
@@ -148,7 +148,7 @@ class _MTKBase(Barostat):
             st.set_cell(self._orient(st, cs, st.cell @ m), st.volume * torch.exp(tr * st.dt))
         else:
             self._scale_velocities(st, self._cell_velocity(st, cs["p"], wb), half)
-            cs["p"].add_(self._force(st, p0), alpha=half)
+            cs["p"].add_(self._force(st, p0) * half)
             self._chain_half(st, cs, wb, nb, q)
 
     def _expm_cell(self, st, p, wb, vg):

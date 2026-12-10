@@ -49,6 +49,82 @@ void ensure_device_graph(MetalEngineImpl& E, int64_t N, int64_t Ne, int64_t S) {
     }
 }
 
+namespace {
+
+// the queue of the staging blits (one device per process)
+id<MTLCommandQueue> staging_queue(id<MTLDevice> dev) {
+  static std::mutex m;
+  static id<MTLDevice> qdev = nil;
+  static id<MTLCommandQueue> q = nil;
+  std::lock_guard<std::mutex> lock(m);
+  if (!q || qdev != dev) {
+    q = [dev newCommandQueue];
+    qdev = dev;
+    if (!q) fail("staging command queue creation failed");
+  }
+  return q;
+}
+
+void finish(id<MTLCommandBuffer> cb) {
+  [cb commit];
+  [cb waitUntilCompleted];
+  if ([cb status] == MTLCommandBufferStatusError) {
+    NSString* d = [[cb error] localizedDescription];
+    fail(std::string("staging copy failed: ") + (d ? [d UTF8String] : "unknown error"));
+  }
+}
+
+bool host_visible(id<MTLBuffer> b) { return [b storageMode] == MTLStorageModeShared; }
+
+}  // namespace
+
+void host_read(std::initializer_list<HostRegion*> regions, id<MTLBuffer> __strong& stage) {
+  auto align = [](size_t x) { return (x + 15) & ~size_t(15); };
+  size_t total = 0;
+  id<MTLDevice> dev = nil;
+  for (HostRegion* r : regions) {
+    r->p = nullptr;
+    if (!r->b) continue;
+    if (host_visible(r->b)) {
+      r->p = static_cast<const char*>([r->b contents]) + r->off;
+    } else if (r->bytes) {
+      total = align(total) + r->bytes;
+      dev = [r->b device];
+    }
+  }
+  if (!total) return;
+  stage = [dev newBufferWithLength:total options:MTLResourceStorageModeShared];
+  if (!stage) fail("staging buffer allocation failed");
+  id<MTLCommandBuffer> cb = [staging_queue(dev) commandBuffer];
+  id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
+  size_t at = 0;
+  for (HostRegion* r : regions) {
+    if (!r->b || !r->bytes || host_visible(r->b)) continue;
+    at = align(at);
+    [blit copyFromBuffer:r->b sourceOffset:r->off toBuffer:stage destinationOffset:at size:r->bytes];
+    r->p = static_cast<const char*>([stage contents]) + at;
+    at += r->bytes;
+  }
+  [blit endEncoding];
+  finish(cb);
+}
+
+void host_write(id<MTLBuffer> b, size_t off, const void* src, size_t bytes) {
+  if (!b || !bytes) return;
+  if (host_visible(b)) {
+    std::memcpy(static_cast<char*>([b contents]) + off, src, bytes);
+    return;
+  }
+  id<MTLDevice> dev = [b device];
+  id<MTLBuffer> stage = [dev newBufferWithBytes:src length:bytes options:MTLResourceStorageModeShared];
+  if (!stage) fail("staging buffer allocation failed");
+  id<MTLCommandBuffer> cb = [staging_queue(dev) commandBuffer];
+  id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
+  [blit copyFromBuffer:stage sourceOffset:0 toBuffer:b destinationOffset:off size:bytes];
+  [blit endEncoding];
+  finish(cb);
+}
+
 }  // namespace metal_impl
 
 void MetalEngine::compute_device(int64_t N, int64_t Ne, int64_t S, MetalBufferRef positions, MetalBufferRef species,
@@ -72,9 +148,6 @@ void MetalEngine::compute_device(int64_t N, int64_t Ne, int64_t S, MetalBufferRe
       return b;
     };
     auto sl = [](id<MTLBuffer> b, MetalBufferRef r) { return Slice{b, r.offset}; };
-    auto hostp = [](id<MTLBuffer> b, MetalBufferRef r) -> const char* {
-      return b ? static_cast<const char*>([b contents]) + r.offset : nullptr;  // nil: an empty edge list
-    };
     if (N > INT32_MAX || Ne > INT32_MAX) fail("graph exceeds the int32 index range");
     // no edge arrays: the engine-owned graph of this version (prepare_graph*, metal_graph.mm)
     const bool owned = !sender.handle && !receiver.handle && !shifts.handle && Ne > 0;
@@ -90,12 +163,20 @@ void MetalEngine::compute_device(int64_t N, int64_t Ne, int64_t S, MetalBufferRe
     id<MTLBuffer> bne = buf(node_energy, "node_energy", size_t(N) * 4, false);
     id<MTLBuffer> bav = buf(E.atom_vir_dev, "per-atom virial", size_t(N) * 36, false);
     if (bav && !(need_forces || need_virial)) bav = nil;  // written by calls with forces or the virial only
+    // the inputs the host reads (graph sort, geometry validation, polar models): in place, or staged copies of
+    // private buffers (HostRegion); null for a nil buffer (an empty edge list)
+    const bool polar = E.polar || E.sh_yzx;
+    id<MTLBuffer> stage = nil;
+    HostRegion hpos{bpos, positions.offset, size_t(N) * 12}, hsp{bsp, species.offset, size_t(N) * 4},
+        hsy{bsy, system.offset, size_t(N) * 4}, hsn{bsn, sender.offset, size_t(Ne) * 4},
+        hrc{brc, receiver.offset, size_t(Ne) * 4}, hsh{bsh, shifts.offset, size_t(Ne) * 12};
+    if (polar || !owned) host_read({&hpos, &hsp, &hsy, &hsn, &hrc, &hsh}, stage);
 
-    if (E.polar || E.sh_yzx) {
+    if (polar) {
       if (bav && polar_long_range(E))
         fail("per-atom virials are not available for polar models: the long-range strain terms belong to no atom");  // polar models: float64 host geometry, forces and virial (metal_polar.mm)
-      const float* fp = reinterpret_cast<const float*>(hostp(bpos, positions));
-      const float* fs = reinterpret_cast<const float*>(hostp(bsh, shifts));
+      const float* fp = reinterpret_cast<const float*>(hpos.p);
+      const float* fs = reinterpret_cast<const float*>(hsh.p);
       std::vector<double> pos(fp, fp + 3 * N), sh(fs ? fs : fp, fs ? fs + 3 * Ne : fp), en(static_cast<size_t>(S)),
           fo(need_forces ? size_t(3 * N) : 0), vi(need_virial ? size_t(9 * S) : 0), ne(bne ? size_t(N) : 0),
           av(bav ? size_t(9 * N) : 0);
@@ -107,16 +188,15 @@ void MetalEngine::compute_device(int64_t N, int64_t Ne, int64_t S, MetalBufferRe
         AtomVir(double*& s, double* v) : slot(s), kept(s) { if (v) slot = v; }
         ~AtomVir() { slot = kept; }
       } atom_vir(E.atom_vir, bav ? av.data() : nullptr);
-      compute(N, Ne, S, pos.data(), reinterpret_cast<const int32_t*>(hostp(bsp, species)),
-              reinterpret_cast<const int32_t*>(hostp(bsy, system)), reinterpret_cast<const int32_t*>(hostp(bsn, sender)),
-              reinterpret_cast<const int32_t*>(hostp(brc, receiver)), owned ? nullptr : sh.data(), nl_version,
+      compute(N, Ne, S, pos.data(), reinterpret_cast<const int32_t*>(hsp.p),
+              reinterpret_cast<const int32_t*>(hsy.p), reinterpret_cast<const int32_t*>(hsn.p),
+              reinterpret_cast<const int32_t*>(hrc.p), owned ? nullptr : sh.data(), nl_version,
               need_forces, need_virial,
               en.data(), need_forces ? fo.data() : nullptr, need_virial ? vi.data() : nullptr,
               bne ? ne.data() : nullptr);
       auto put = [&](id<MTLBuffer> b, MetalBufferRef r, const std::vector<double>& v) {
-        if (!b) return;
-        float* d = reinterpret_cast<float*>(static_cast<char*>([b contents]) + r.offset);
-        for (size_t i = 0; i < v.size(); ++i) d[i] = float(v[i]);
+        const std::vector<float> f(v.begin(), v.end());
+        host_write(b, r.offset, f.data(), f.size() * sizeof(float));
       };
       put(ben, energy, en);
       put(bfo, forces, fo);
@@ -128,15 +208,13 @@ void MetalEngine::compute_device(int64_t N, int64_t Ne, int64_t S, MetalBufferRe
 
     static const bool timing = env_flag("TM_TIMING");
     const auto t_host0 = std::chrono::steady_clock::now();
-    stage_graph(E, N, Ne, S, reinterpret_cast<const int32_t*>(hostp(bsp, species)),
-                reinterpret_cast<const int32_t*>(hostp(bsy, system)),
-                reinterpret_cast<const int32_t*>(hostp(bsn, sender)),
-                reinterpret_cast<const int32_t*>(hostp(brc, receiver)), nl_version, owned);
+    stage_graph(E, N, Ne, S, reinterpret_cast<const int32_t*>(hsp.p), reinterpret_cast<const int32_t*>(hsy.p),
+                reinterpret_cast<const int32_t*>(hsn.p), reinterpret_cast<const int32_t*>(hrc.p), nl_version, owned);
     // explicit edges: validated on the host; an owned graph's geometry is checked on the GPU (k_geom_img) and an
     // invalid edge or atom raises the host validation's message after the call (check_owned_geometry)
     if (!owned)
-      validate_geometry(E, N, Ne, reinterpret_cast<const float*>(hostp(bpos, positions)),
-                        reinterpret_cast<const float*>(hostp(bsh, shifts)), true);
+      validate_geometry(E, N, Ne, reinterpret_cast<const float*>(hpos.p), reinterpret_cast<const float*>(hsh.p),
+                        true);
     ensure_device_graph(E, N, Ne, S);
     const int nY = int(E.values[0].cols);
     const int L_ = E.sh_lmax;
@@ -193,7 +271,10 @@ void MetalEngine::compute_device(int64_t N, int64_t Ne, int64_t S, MetalBufferRe
     }
     const auto t_gpu0 = std::chrono::steady_clock::now();
     E.flush();
-    if (owned) check_owned_geometry(E, N, reinterpret_cast<const float*>(hostp(bpos, positions)));
+    if (owned) {  // the host positions only for the message of an invalid edge or atom
+      if (E.geo_bad.p()[0] != INT32_MAX || E.geo_bad.p()[1] != INT32_MAX) host_read({&hpos}, stage);
+      check_owned_geometry(E, N, reinterpret_cast<const float*>(hpos.p));
+    }
     if (timing)
       fprintf(stderr, "metal device timing: host-prep %.2f ms (%s graph) | commit+wait %.2f ms (GPU busy %.2f ms)\n",
               host_ms, owned ? "owned" : "explicit",

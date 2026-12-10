@@ -38,7 +38,9 @@ def _phonopy(result, atoms, sc):
                               scaled_positions=atoms.get_scaled_positions(), masses=atoms.get_masses()),
                  supercell_matrix=np.diag(sc), primitive_matrix=None)
     spos = ph.supercell.scaled_positions * np.array(sc)  # in units of the input cell
-    lattice = np.asarray(result._require_analysis()._lattice_vectors_array).T
+    analysis = result._require_analysis()  # ASE >= 3.30: get_lattice_vectors() is (cells, 3)
+    lattice = (analysis.get_lattice_vectors() if hasattr(analysis, "get_lattice_vectors")
+               else np.asarray(analysis._lattice_vectors_array).T)
     blocks = result.get_force_constants()  # (cells, 3N, 3N): Phi(atom a in cell 0, atom b in cell R)
     cell_of = {tuple(np.mod(r, sc)): n for n, r in enumerate(lattice)}
     frac = atoms.get_scaled_positions()

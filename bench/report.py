@@ -5,18 +5,14 @@ A benchmark set is a directory with the result JSONs of
 ``manifest.json`` that gives every file its kind, job, commit and hardware. This script turns it into
 
 * ``docs/_generated/benchmarks.md``: every table, included by ``docs/performance.md``;
-* ``docs/_static/benchmarks/{relax,md}_vs_size.svg``: time per structure against size, per tool;
-* the block between ``<!-- benchmarks:start -->`` and ``<!-- benchmarks:end -->`` in ``README.md``.
+* ``docs/_static/benchmarks/{relax,md}_vs_size.svg``: time per structure against size, per tool.
 
 A second set (``--cpu-set``) holds the CPU engine: one ``bench.suite`` report (``<run>/base.json``) per run of
 ``scripts/cluster/cpu_gate.slurm`` and a ``manifest.json`` that names the runs, the ISA module of each, the run
 the main table comes from and an optional reference report (an earlier set) to compare with. It becomes
-``docs/_generated/cpu.md`` (included by ``docs/performance.md``) and the CPU line of the README block.
+``docs/_generated/cpu.md`` (included by ``docs/performance.md``).
 
-The README block is a summary: one fp32 table of the batched drivers at ``README_ATOMS`` and one sentence on the CPU
-engine at ``README_CPU_ATOMS``; every other size and precision is in the generated docs pages.
-
-Nothing is copied by hand, so the README, the docs and the archived data cannot drift apart.
+Nothing is copied by hand, so the docs and the archived data cannot drift apart.
 Regenerate after archiving a new set; ``--check`` fails if the committed Markdown is out of date.
 The check reads the published sets from ``tests/fixtures/benchmarks/`` by default.
 
@@ -31,7 +27,6 @@ import argparse
 import json
 import math
 import os
-import re
 import statistics
 import sys
 
@@ -52,8 +47,6 @@ CODES_GENERATED = os.path.join(ROOT, "docs", "_generated", "cpu_codes.md")
 DISP_GENERATED = os.path.join(ROOT, "docs", "_generated", "cpu_dispersion.md")
 DEFAULT_DISPERSION_SET = os.path.join(BL, "icelake-cpu-dispersion-2026-11-24")
 FIGURES = os.path.join(ROOT, "docs", "_static", "benchmarks")
-README = os.path.join(ROOT, "README.md")
-MARK = ("<!-- benchmarks:start -->", "<!-- benchmarks:end -->")
 
 RELAX_TOOLS = [("turbomace", "turbomace.relax"), ("turbomace-torchsim", "torch-sim + TurboMACE"),
                ("mace-torchsim", "torch-sim + mace-torch"), ("mace-ase", "ASE + mace-torch")]
@@ -514,27 +507,6 @@ def generate_cpu(paths):
     return "".join(parts), sets
 
 
-README_CPU_ATOMS = 1080
-
-
-def readme_cpu(sets):
-    """The CPU line of the README block: one 16-thread call of the default module at one size, over the CPU types."""
-    mains = [(m["cpu_short"], runs[m["table_run"]]) for m, runs in sets]
-    found = [(name, main.get(("fp32", README_CPU_ATOMS, 16)), main.get(("fp64", README_CPU_ATOMS, 16)))
-             for name, main in mains]
-    found = [(name, a, b) for name, a, b in found if a and b]
-    if not found:
-        return ""
-
-    def span(rows):
-        lo, hi = min(r["s"] for r in rows), max(r["s"] for r in rows)
-        return f"{ms(lo)} ms" if ms(lo) == ms(hi) else f"{ms(lo)}-{ms(hi)} ms"
-
-    return (f"\nOn the CPU, one 16-thread socket evaluates {README_CPU_ATOMS:,} atoms of SrTiO3 (MACE-OMAT-0 medium, "
-            f"prebuilt graph) in {span([a for _, a, _ in found])} in fp32 and {span([b for _, _, b in found])} in fp64 "
-            f"({', '.join(name for name, _, _ in found)}).\n")
-
-
 # ---------------------------------------------------------------- other codes on the CPU (xcode_cpu.py rows)
 
 CODE_LABELS = {"tm": "TurboMACE", "sxc": "Symmetrix-XL capacity", "sxs": "Symmetrix-XL speed", "mt": "mace-torch"}
@@ -710,34 +682,6 @@ def generate(path, cpu_relax=None):
     return "".join(parts), data
 
 
-README_ATOMS = 512
-README_OTHERS = [("turbomace-torchsim", "torch-sim + TurboMACE"), ("mace-torchsim", "torch-sim + mace-torch"),
-                 ("turbomace-ase", "ASE + TurboMACE"), ("mace-ase", "ASE + mace-torch")]
-
-
-def readme_block(data, cpu=None):
-    """The README's batched-driver table (fp32, one size: TurboMACE's seconds and how many times longer each other
-    tool takes), then a one-line CPU summary. The full tables are in docs/_generated/benchmarks.md."""
-    rows = []
-    for kind, label, key in (("relax_tools", "Relaxation", "s_per_structure"),
-                             ("md_tools", "MD, 1000 steps", "s_per_structure_1000")):
-        sizes = next((per_size(d["rows"], key) for d in data.get(kind, []) if d["prec"] == "fp32"), {})
-        at = sizes.get(README_ATOMS, {})
-        ours = at.get("turbomace")
-        if not ours:
-            continue
-        cells = [label, sec(ours[key])]
-        for tool, _ in README_OTHERS:
-            r = at.get(tool)
-            cells.append(times(r[key] / ours[key]) if r else "–")
-        rows.append(cells)
-    return (f"Batched relaxation and MD of {README_ATOMS}-atom rattled MgO cells with MACE-OMAT-0 medium on one "
-            "A100-80GB (fp32): seconds per structure with TurboMACE's own drivers, and how many times longer the same "
-            "work takes through other tools (single runs on a shared cluster: indicative).\n\n"
-            + table(["Driver", "TurboMACE (s)"] + [l for _, l in README_OTHERS], rows)
-            + (readme_cpu(cpu) if cpu else ""))
-
-
 def figures(data, out):
     import matplotlib
 
@@ -772,13 +716,6 @@ def figures(data, out):
         plt.close(fig)
 
 
-def update_readme(text, block):
-    start, end = MARK
-    if start not in text or end not in text:
-        raise SystemExit(f"README.md has no {start} ... {end} block")
-    return re.sub(re.escape(start) + ".*?" + re.escape(end), lambda _: f"{start}\n{block}{end}", text, flags=re.S)
-
-
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--set", default=DEFAULT_SET, help="archived result set (default: %(default)s)")
@@ -798,15 +735,12 @@ def main(argv=None):
     cpu_sets = args.cpu_set or DEFAULT_CPU_SETS
     page, data = generate(os.path.abspath(args.set), None if args.cpu_relax == "none" else args.cpu_relax)
     outputs = [(GENERATED, page)]
-    cpu = None
     if cpu_sets != ["none"]:
-        cpu_page, cpu = generate_cpu(cpu_sets)
+        cpu_page, _ = generate_cpu(cpu_sets)
         outputs.append((CPU_GENERATED, cpu_page))
     if args.codes_set != "none":
         outputs.append((CODES_GENERATED, generate_codes(args.codes_set)))
     outputs.append((DISP_GENERATED, generate_dispersion(args.dispersion_set)))
-    readme = update_readme(open(README, encoding="utf-8").read(), readme_block(data, cpu))
-    outputs.append((README, readme))
     if args.check:
         stale = [f for f, new in outputs if not os.path.exists(f) or open(f, encoding="utf-8").read() != new]
         if stale:

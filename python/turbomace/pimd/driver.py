@@ -1186,12 +1186,14 @@ class _Run:
     # ------------------------------------------------------------------ the half steps (captured on CUDA)
     def _o_fn(self, p, heat, counter):
         Pm = to_modes(self.C, p, self.blocks)
-        heat.addcmul_((Pm * Pm).sum(-1).sum(0), self.half_inv_mass)  # kinetic energy before ...
+        # Plain multiply then add, not torch's fused add_(alpha=)/addcmul_/lerp: on arm64 those round differently in
+        # their vector loop and scalar tail, so an atom's bits would depend on the batch it runs in.
+        heat.add_((Pm * Pm).sum(-1).sum(0) * self.half_inv_mass)  # kinetic energy before ...
         tag = counter_tag(self.seedtag, counter)
         xi = normals_tagged(self.keys, tag, THERMOSTAT)
         if self.gle is None:
             c, sigma = self.ocoeff
-            Pm.mul_(c).addcmul_(xi, sigma)
+            Pm.mul_(c).add_(xi * sigma)
         else:
             heat.add_(self.gle.aux_kinetic())
             Pm = self.gle.apply(Pm, xi, self.keys, tag)
@@ -1202,7 +1204,7 @@ class _Run:
             Pm.mul_(self.free)  # the fixed coordinates' noise is drawn and discarded
         if self.com_w is not None:  # FixCom: the centroid mode's total momentum (its noise) is removed
             Pm[0].sub_(self.com_w[:, None] * self.state.walker_sum(Pm[0])[self.state.walker])
-        heat.addcmul_((Pm * Pm).sum(-1).sum(0), self.half_inv_mass, value=-1.0)  # ... minus after
+        heat.sub_((Pm * Pm).sum(-1).sum(0) * self.half_inv_mass)  # ... minus after
         p.copy_(from_modes(self.C, Pm, self.blocks))
 
     def _rescale_centroid(self, Pm, xi):
@@ -1244,9 +1246,9 @@ class _Run:
             return
         if self.thermostat is not None:
             self._o_fn(p, heat, 2 * n_t)
-        p.add_(F, alpha=self.h)
+        p.add_(F * self.h)
         if self.bias is not None:
-            p.add_(Fb[None], alpha=self.h)  # the full centroid force on every bead
+            p.add_(Fb[None] * self.h)  # the full centroid force on every bead
         self._no_com(p)
         if self.fmask is not None:
             p.sub_(self.fmask * p.mean(0))  # no centroid momentum along frozen coordinates
@@ -1291,9 +1293,9 @@ class _Run:
     def _kick(self, q, p, F, Fb):
         """B(dt/2), then no momentum along fixed coordinates, no centroid centre-of-mass momentum (FixCom) and no
         centroid momentum along frozen coordinates."""
-        p.add_(F, alpha=self.h)
+        p.add_(F * self.h)
         if self.bias is not None:
-            p.add_(Fb[None], alpha=self.h)
+            p.add_(Fb[None] * self.h)
         if self.free is not None:
             p.mul_(self.free)
         self._no_com(p)
@@ -1307,9 +1309,9 @@ class _Run:
             if self.cv is not None:
                 self._cv_project(q, p)
             return
-        p.add_(F, alpha=self.h)
+        p.add_(F * self.h)
         if self.bias is not None:
-            p.add_(Fb[None], alpha=self.h)
+            p.add_(Fb[None] * self.h)
         if self.free is not None:
             p.mul_(self.free)  # before the O step counts the kinetic energy
         self._no_com(p)
@@ -1445,7 +1447,7 @@ class _Run:
             w = torch.where(self.omega > 0, self.omega, torch.ones_like(self.omega))
             sd = torch.sqrt(self.P * kt[None, :] / (m[None, :] * w * w))
             sd[0] = 0.0
-            Q.addcmul_(xi, sd[..., None])
+            Q.add_(xi * sd[..., None])
             st.q.copy_(from_modes(self.C, Q, self.blocks))
         xi = normals(self.keys, self.config.seed, INIT_MOMENTA, 0, hashed=True)
         if self.gle is None:

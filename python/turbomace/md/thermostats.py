@@ -343,7 +343,7 @@ class GJF(Thermostat):
         else:
             xi = torch.randn(st.vel.shape, dtype=st.vel.dtype, device=st.vel.device, generator=st.gen)
         w = st.vel.clone()
-        st.vel.addcmul_(xi, sigma, value=0.5).mul_(b)  # u = b (w + beta/(2m))
+        st.vel.add_(xi * sigma * 0.5).mul_(b)  # u = b (w + beta/(2m)); no fused addcmul_: batch-independent bits
         if st.fix_com:
             st.remove_com_velocity()
         st.cstate["dv"] = st.vel - w

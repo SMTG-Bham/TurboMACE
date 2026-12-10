@@ -2,10 +2,15 @@
 // Portable explicit SIMD (GCC/Clang vector extensions) for the CPU kernels whose inner loops the
 // auto-vectoriser cannot handle (fused reductions). 32-byte vectors: 8 floats or 4 doubles. Targets
 // without 256-bit registers lower them to narrower instructions.
+#include <cmath>
 #include <cstdint>
+#include <type_traits>
 
 #ifndef TM_SIMD_BYTES
 #define TM_SIMD_BYTES 32
+#endif
+#if defined(__FMA__) && defined(__AVX__)
+#include <immintrin.h>
 #endif
 
 namespace turbomace::simd {
@@ -42,6 +47,46 @@ inline typename Vec<T>::v splat(T x) {
 template <class T>
 inline typename Vec<T>::v zero() {
   return splat<T>(T(0));
+}
+// a * b + c as one explicit step, for paths that must give the same bits. x86 builds with FMA: always fused (one
+// rounding), whatever GCC would contract; GCC 15 fused two such paths differently (in t0 x0 + t1 x1 it may fuse either
+// product). x86 base: two roundings. Other targets: the plain expression, which Clang's default contraction
+// (-ffp-contract=on, arm64) fuses in every call alike.
+template <class T>
+__attribute__((always_inline)) inline T madd(T a, T b, T c) {
+#if defined(__FMA__)
+  return std::fma(a, b, c);
+#else
+  return a * b + c;
+#endif
+}
+// the same for a vector (16, 32 or 64 bytes of float or double)
+template <class V>
+__attribute__((always_inline)) inline V vmadd(V a, V b, V c) {
+#if defined(__FMA__) && defined(__AVX__)
+  using E = std::remove_cv_t<std::remove_reference_t<decltype(a[0])>>;
+  if constexpr (sizeof(V) == 16 && sizeof(E) == 8) {
+    return (V)_mm_fmadd_pd((__m128d)a, (__m128d)b, (__m128d)c);
+  } else if constexpr (sizeof(V) == 16) {
+    return (V)_mm_fmadd_ps((__m128)a, (__m128)b, (__m128)c);
+  } else if constexpr (sizeof(V) == 32 && sizeof(E) == 8) {
+    return (V)_mm256_fmadd_pd((__m256d)a, (__m256d)b, (__m256d)c);
+  } else if constexpr (sizeof(V) == 32) {
+    return (V)_mm256_fmadd_ps((__m256)a, (__m256)b, (__m256)c);
+#if defined(__AVX512F__)
+  } else if constexpr (sizeof(V) == 64 && sizeof(E) == 8) {
+    return (V)_mm512_fmadd_pd((__m512d)a, (__m512d)b, (__m512d)c);
+  } else if constexpr (sizeof(V) == 64) {
+    return (V)_mm512_fmadd_ps((__m512)a, (__m512)b, (__m512)c);
+#endif
+  } else {
+    V r;
+    for (int i = 0; i < int(sizeof(V) / sizeof(E)); ++i) r[i] = std::fma(a[i], b[i], c[i]);
+    return r;
+  }
+#else
+  return a * b + c;
+#endif
 }
 // fixed-order horizontal sum (deterministic)
 template <class T>

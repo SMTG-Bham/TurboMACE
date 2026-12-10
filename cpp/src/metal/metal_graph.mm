@@ -502,13 +502,18 @@ bool MetalEngine::owns_graph(int64_t version) const { return impl->g.owned && ve
 
 void MetalEngine::release_graph() { impl->g.owned = false; }
 
-void* MetalEngine::contents(MetalBufferRef r, size_t bytes) {
+const void* MetalEngine::contents(MetalBufferRef r, size_t bytes, std::vector<char>& keep) {
   if (!r.handle) return nullptr;
-  id<MTLBuffer> b = (__bridge id<MTLBuffer>)reinterpret_cast<void*>(r.handle);
-  if (r.offset + bytes > [b length]) fail("buffer is smaller than the array");
-  char* p = static_cast<char*>([b contents]);
-  if (!p) fail("buffer is not visible to the host (private storage)");
-  return p + r.offset;
+  @autoreleasepool {
+    id<MTLBuffer> b = (__bridge id<MTLBuffer>)reinterpret_cast<void*>(r.handle);
+    if (r.offset + bytes > [b length]) fail("buffer is smaller than the array");
+    id<MTLBuffer> stage = nil;
+    HostRegion h{b, r.offset, bytes};
+    host_read({&h}, stage);
+    if (!stage) return h.p;  // shared: in place
+    keep.assign(h.p, h.p + bytes);
+    return keep.data();
+  }
 }
 
 }  // namespace turbomace

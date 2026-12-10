@@ -130,7 +130,9 @@ def compensated_drift(st, h):
     pos, lo = st.pos, st.pos_lo
     if pos._version != st.pos_ver:
         lo.zero_()
-    y = torch.add(lo, st.vel, alpha=h)
+    # Plain multiply then add, not torch's fused add_(alpha=)/addcmul_/lerp: on arm64 those round differently in
+    # their vector loop and scalar tail, so an atom's bits would depend on the batch it runs in.
+    y = lo + st.vel * h
     t = pos + y
     lo.copy_(y - (t - pos))
     pos.copy_(t)
@@ -216,16 +218,16 @@ class MDStepper:
             if st.pos_lo is not None:
                 compensated_drift(st, h)
                 return
-            st.pos.add_(st.vel, alpha=h)
+            st.pos.add_(st.vel * h)
             return
         x_old = st.pos.clone()
-        st.pos.add_(st.vel, alpha=h)
+        st.pos.add_(st.vel * h)
         x_free = st.pos.clone()
         if self.varies_cell and c.has_bonds and not self.molecular:  # a barostat sees the bond constraints' centripetal forces too
             w = c.shake_virial(st, x_old, x_free, h, st.dt)
             st.w_shake = w if getattr(st, "w_shake", None) is None else st.w_shake + w
         c.adjust_positions(st, x_old, st.pos)
-        st.vel.add_(st.pos - x_free, alpha=1.0 / h)  # RATTLE: the constraint impulse of the position correction
+        st.vel.add_((st.pos - x_free) * (1.0 / h))  # RATTLE: the constraint impulse of the position correction
 
     def constrain_forces(self, st):
         """Add restraint forces and energies and project the forces (after every force evaluation). With a barostat

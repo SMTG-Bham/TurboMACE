@@ -43,7 +43,7 @@ function(turbomace_dispersion_host target)
     target_link_libraries(${target} PUBLIC OpenMP::OpenMP_CXX)
   endif()
 endfunction()
-turbomace_dispersion_host(turbomace_dispersion_host)
+turbomace_dispersion_host(turbomace_dispersion_host ${TM_BASE_ISA_FLAGS})  # x86-64 when the variants are built
 foreach(isa v3 v4)
   if(TARGET _core_${isa})
     turbomace_dispersion_host(turbomace_dispersion_host_${isa} -march=x86-64-${isa} -mprefer-vector-width=256)
