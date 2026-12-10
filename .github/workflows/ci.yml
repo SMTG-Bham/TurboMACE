@@ -146,6 +146,8 @@ jobs:
           retention-days: 7
   codecov:
     needs: [cpu-tests, metal-tests]
+    # Upload even when a test fails; the report check below still requires all three reports
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
