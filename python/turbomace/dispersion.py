@@ -1,4 +1,4 @@
-"""Optional D3(BJ)/D4 corrections (CUDA, or host OpenMP float64 with CPU/HIP inference).
+"""Optional DFT-D2, D3 and D4 corrections (CUDA, or host OpenMP float64 with CPU/HIP inference).
 
 Public geometry and cutoffs use Angstrom. Damping parameters retain the
 published atomic-unit convention (in particular, ``a2`` is in bohr).
@@ -85,7 +85,11 @@ class Dispersion:
     charge fixes the charge of every system and rejects conflicting inputs.
     ASE supplies charges from ``atoms.info['total_charge']`` or ``['charge']``;
     atomic initial charges are not interpreted as a total charge. D4 accepts
-    only fully periodic or fully nonperiodic systems.
+    any periodicity: the pair, coordination and three-body sums take images
+    along the periodic axes only, but its charge model (EEQ) uses a
+    three-dimensional Ewald sum for any periodic system, so give a slab or
+    wire a cell of non-zero volume (a vacuum vector along each open axis) and
+    check convergence with the vacuum thickness.
     """
 
     model: str = "d3"

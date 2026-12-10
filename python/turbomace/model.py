@@ -330,7 +330,8 @@ class TurboMACE:
         (float32 node features and spline tables). Positions, shifts and outputs remain
         float64 on CPU/CUDA/HIP and the Metal host-array path; resident MPS tensors are float32.
     dispersion : Dispersion, optional
-        Optional D3(BJ) or D4 correction (CUDA, or float64 OpenMP on the host for CPU/HIP/Metal).
+        Optional DFT-D2, D3 (BJ, zero, D3M) or D4 correction (CUDA, or float64 OpenMP on the host for
+        CPU/HIP/Metal).
         Geometry and outputs remain in Angstrom/eV. CUDA adds the correction
         within its native evaluation call. HIP completes output readback, then
         adds the host correction synchronously before returning the combined result.
@@ -1085,7 +1086,8 @@ class TurboMACE:
             tensor ``(S, 3, 3)`` on the model's device (CUDA or CPU; on Metal float64 on the CPU or float32 on
             ``mps``). Required with dispersion:
             row-vector cells in Angstrom, shape ``(S, 3, 3)``, and boolean periodic flags ``(S, 3)`` or ``(3,)``. Host arrays avoid an extra
-            device-to-host transfer. D4 requires all or no periodic directions per system. Metal and HIP models add the
+            device-to-host transfer. D4 takes slabs and wires in a cell of non-zero volume (its charge model sums
+            images in three dimensions for any periodic system). Metal and HIP models add the
             correction on the host in float64; with resident MPS tensors it is computed from the float32 positions
             and added to the float32 outputs.
         atomic_numbers : array_like, optional

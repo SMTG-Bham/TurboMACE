@@ -7,6 +7,9 @@ Unreleased updates:
   `latent_charges`, `les_node_energy`) for per-structure ones, so any batch with a multi-atom structure raised
   `ValueError: shape mismatch`. The per-atom outputs are now one list, `model._PER_ATOM_OUTPUTS`, shared with the
   HIP batch reordering of `TurboMACE.compute`; a CPU test checks every output's rows against one device.
+- The `Dispersion`, `TurboMACE` and `compute_torch` docstrings now list DFT-D2 and the D3 zero and D3M dampings
+  besides D3(BJ) and D4, and no longer say D4 needs a fully periodic or fully open system: slabs and wires work in
+  a cell of non-zero volume, as `docs/guide/dispersion.md` already said.
 - The work-in-progress notes in `docs/development/` and the AMD and Intel plans in `build_tools/` are
   removed. Their content is now in the issue tracker: the HIP status, design notes, CUDA audits and
   acceptance matrix under #198, the MI210 runtime-preparation results under #209, and the Intel
