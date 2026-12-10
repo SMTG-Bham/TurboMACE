@@ -81,6 +81,34 @@ def test_system_count_does_not_read_device_tensor_data(model, inputs):
         model.compute_torch(**inputs)
 
 
+def test_sender_must_be_one_dimensional(model, inputs):
+    inputs["sender"] = torch.zeros((2, 1), dtype=torch.int32)
+    with pytest.raises(ValueError, match=r"sender must have shape \(E,\)"):
+        model.compute_torch(**inputs)
+
+
+def test_atom_virial_checks_its_inputs_first(model, inputs):
+    with pytest.raises(ValueError, match="atom_virial cannot be combined with out="):
+        model.compute_torch(**inputs, atom_virial=True, out=(torch.empty(1), None, None))
+    inputs["positions"] = np.zeros((2, 3))
+    with pytest.raises(TypeError, match="positions must be a torch.Tensor"):
+        model.compute_torch(**inputs, atom_virial=True)
+
+
+def test_out_buffers_are_for_cuda_models_only(model, inputs):
+    model._head_id = None
+    out = (torch.empty(1, dtype=torch.float64), torch.empty((2, 3), dtype=torch.float64), None)
+    with pytest.raises(ValueError, match="out must be CUDA float64 contiguous tensors"):
+        model.compute_torch(**inputs, virial=False, out=out)
+
+
+@pytest.mark.parametrize("value", [-1, 1.5, True, "2"])
+def test_num_threads_must_be_a_count(model, value):
+    model.is_hip = model.is_metal = False
+    with pytest.raises(ValueError, match=r"num_threads must be 0 \(OMP_NUM_THREADS\) or a positive integer"):
+        model.num_threads = value
+
+
 def test_lazy_negative_view_is_not_read_as_unnegated_storage(model, inputs):
     inputs["positions"] = torch._neg_view(torch.ones((2, 3), dtype=torch.float64))
     assert inputs["positions"].is_contiguous()

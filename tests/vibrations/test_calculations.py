@@ -486,6 +486,22 @@ def test_invalid_options_reject_before_model_loading(monkeypatch, kind, options)
         kind("missing.tmace", **options)
 
 
+@pytest.mark.parametrize("options, message", [
+    ({"supercell": 2}, "supercell must be three positive integers"),
+    ({"supercell": (2, 2, 0)}, "supercell must be three positive integers"),
+    ({"supercell": (2, True, 2)}, "supercell must be three positive integers"),
+    ({"supercell": (2, 2, 2.0)}, "supercell must be three positive integers"),
+    ({"supercell": (2, 2, 2), "symmetrize": -1}, "symmetrize must be a nonnegative integer"),
+    ({"supercell": (2, 2, 2), "symmetrize": True}, "symmetrize must be a nonnegative integer"),
+    ({"supercell": (2, 2, 2), "acoustic": 1}, "acoustic and use_mean_minimum_images must be booleans"),
+    ({"supercell": (2, 2, 2), "use_mean_minimum_images": "yes"}, "acoustic and use_mean_minimum_images must be"),
+])
+def test_invalid_phonon_options_name_the_option(monkeypatch, options, message):
+    monkeypatch.setattr("turbomace.model.as_model", lambda *args: pytest.fail("unexpected model loading"))
+    with pytest.raises(ValueError, match=message):
+        Phonons("missing.tmace", **options)
+
+
 def test_unsupported_constraints_and_empty_selection_are_explicit():
     atoms = molecule()
     atoms.set_constraint(FixBondLength(0, 1))  # FixCartesian, FixedPlane, FixedLine are supported

@@ -734,6 +734,34 @@ def test_rejected_arguments():
         MD(model, domains=(1, 1, 1)).run(at, exchange=ReplicaExchange(5), **ok)
 
 
+@pytest.mark.parametrize("groups, message", [
+    ([5], "groups must be a sequence of sequences of structure indices"),
+    ([[0, 1.5]], "groups must hold integer structure indices"),
+    ([[0, True]], "groups must hold integer structure indices"),
+    ([[-1, 0]], "structure indices in groups must be non-negative"),
+])
+def test_rejected_groups(groups, message):
+    with pytest.raises(ValueError, match=message):
+        ReplicaExchange(5, groups)
+
+
+def test_repr_names_the_groups():
+    assert repr(ReplicaExchange(7, [(0, 2), [1, 3]])) == "ReplicaExchange(interval=7, groups=[[0, 2], [1, 3]])"
+    assert repr(ReplicaExchange(7)) == "ReplicaExchange(interval=7, groups=None)"
+
+
+def test_rejected_restartable_baths():
+    """QTB and GLE keep per-atom bath state, which a swap of temperatures would need its own rule for."""
+    from turbomace.md import GLE, QTB
+
+    at = [sites(1, "H") for _ in range(2)]
+    ok = dict(temperature=[100, 200], steps=2, exchange=ReplicaExchange(5))
+    with pytest.raises(ValueError, match="QTB supports constant-temperature NVT without replica exchange"):
+        MD(Harmonic(1.0), ensemble=NVT(QTB(segment=16))).run(at, **ok)
+    with pytest.raises(NotImplementedError, match=r"replica exchange with GLE\(.*\) \(per-atom thermostat state\)"):
+        MD(Harmonic(1.0), ensemble=NVT(GLE([[0.1]], [[300.0]], 300.0))).run(at, **ok)
+
+
 def test_a_group_shares_a_batch_beyond_max_systems():
     """max_systems=2 still runs the group of four in one batch; the structure outside the group gets its own."""
     at = [sites(1, "H") for _ in range(5)]

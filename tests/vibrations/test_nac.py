@@ -102,6 +102,22 @@ def test_inputs_are_validated(spring):
         spring.band_structure([[.1, 0, 0]], becs=np.ones((2, 3, 3)), dielectric=EPS)
     with pytest.raises(ValueError, match="symmetric"):
         spring.band_structure([[.1, 0, 0]], becs=np.zeros((2, 3, 3)), dielectric=[[1, 1, 0], [0, 1, 0], [0, 0, 1]])
+    with pytest.raises(ValueError, match="born=True is ASE's own correction; this analysis applies Gonze and Lee's"):
+        spring._nac(**_nac(spring)).band_structure(np.array([[.1, 0, 0]]), born=True)
+
+
+def test_correction_refuses_mean_minimum_images_and_failed_results(spring):
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    mean_images = replace(spring, _analysis=SimpleNamespace(use_mean_minimum_images=True))
+    with pytest.raises(NotImplementedError, match="not available for results run with use_mean_minimum_images=True"):
+        mean_images.band_structure([[.1, 0, 0]], **_nac(spring))
+    failed = replace(spring, failed=True, error="injected failure", _analysis=None)
+    with pytest.raises(RuntimeError, match="phonon calculation failed: injected failure"):
+        failed.band_structure([[.1, 0, 0]])
+    with pytest.raises(RuntimeError, match="phonon calculation failed: incomplete result"):
+        replace(spring, _analysis=None).band_structure([[.1, 0, 0]])
 
 
 # ------------------------------------------------------------------------------------------------ rigid ions

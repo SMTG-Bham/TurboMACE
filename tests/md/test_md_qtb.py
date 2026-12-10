@@ -93,6 +93,35 @@ def test_single_device_restart_and_batch_independence(tmp_path, bath, split):
         md.run(read(target), first_step=split-1, steps=1, temperature=300, structure_ids=[20])
 
 
+def test_restart_needs_the_whole_saved_state(tmp_path):
+    atoms = Atoms("HHe", positions=[[.14, .07, .23], [.78, -.02, -.15]])
+    md = MD(HarmonicTrap(2.0), ensemble=NVT(QTB(segment=16)), timestep=0.4, seed=11, fix_com=False)
+    target = tmp_path / "qtb.traj"
+    write(target, md.run(atoms, steps=5, temperature=300, structure_ids=[3]).atoms)
+    key = QTB.restart_key
+    incomplete = read(target)
+    del incomplete.info[key]["bath"][next(iter(QTB.state_tags))]
+    with pytest.raises(ValueError, match="incomplete QTB checkpoint state"):
+        md.run(incomplete, first_step=5, steps=1, temperature=300, structure_ids=[3])
+    kicked = read(target)
+    kicked.set_momenta(1.5 * kicked.get_momenta())
+    with pytest.raises(ValueError, match="QTB continuation needs the saved endpoint momenta"):
+        md.run(kicked, first_step=5, steps=1, temperature=300, structure_ids=[3])
+
+
+def test_restartable_baths_need_counter_based_noise():
+    from turbomace.md import GLE, NPT, CRescale
+
+    atoms = Atoms("HHe", positions=[[.14, .07, .23], [.78, -.02, -.15]])
+    with pytest.raises(ValueError, match="QTB requires counter-based noise; use noise='auto' or 'hash'"):
+        MD(HarmonicTrap(2.0), ensemble=NVT(QTB(segment=16)), noise="torch").run(atoms, steps=1, temperature=300)
+    with pytest.raises(ValueError, match="QTB supports constant-temperature NVT without replica exchange"):
+        MD(HarmonicTrap(2.0), ensemble=NPT(QTB(segment=16), CRescale())).run(atoms, steps=1, temperature=300)
+    with pytest.raises(ValueError, match="continued GLE needs single-device NVT and counter-based noise"):
+        MD(HarmonicTrap(2.0), ensemble=NVT(GLE([[0.1]], [[300.0]], 300.0)), noise="torch").run(
+            atoms, first_step=4, steps=1, temperature=300)
+
+
 def test_invalid_spectral_parameters():
     with pytest.raises(ValueError, match="even"):
         QTB(segment=5)

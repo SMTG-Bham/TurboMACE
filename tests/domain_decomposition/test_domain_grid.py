@@ -124,3 +124,141 @@ def test_choose_grid_without_halo_counts_only_split_faces():
     # first order in the halo: exchanged face area over volume; the long axis is split, the short ones are not
     assert choose_grid(4, [10.0, 10.0, 100.0]) == (1, 1, 4)
     assert choose_grid(1, [10.0, 10.0, 10.0]) == (1, 1, 1)
+
+
+_SHEARED = np.array([[30.0, 0.0, 0.0], [8.0, 28.0, 0.0], [-5.0, 6.0, 26.0]])
+
+
+def _distance_to_box(r, cell, lo, hi):
+    """Exact distance from Cartesian points ``r`` (N, 3) to the parallelepiped ``{g @ cell : lo <= g <= hi}``: the
+    nearest point has each fractional coordinate at a bound or free (least squares over the free ones); every
+    candidate that stays inside the box is a point of it, and the minimiser is one of them."""
+    best = np.full(len(r), np.inf)
+    for fix in itertools.product((None, 0, 1), repeat=3):
+        free = [a for a in range(3) if fix[a] is None]
+        g_fix = np.array([0.0 if fix[a] is None else (lo[a], hi[a])[fix[a]] for a in range(3)])
+        rhs = r - g_fix @ cell
+        g = np.tile(g_fix, (len(r), 1))
+        if free:
+            sol = np.linalg.lstsq(cell[free].T, rhs.T, rcond=None)[0].T  # (N, len(free))
+            g[:, free] = sol
+        ok = np.all((g >= lo - 1e-12) & (g <= hi + 1e-12), axis=1)
+        d = np.linalg.norm(g @ cell - r, axis=1)
+        best = np.where(ok, np.minimum(best, d), best)
+    return best
+
+
+@pytest.mark.parametrize("dims,cuts", [((2, 3, 2), [[0, 0.45, 1], [0, 0.3, 0.62, 1], [0, 0.55, 1]]),
+                                       ((3, 1, 2), None)])
+def test_send_mask_covers_every_atom_within_the_cutoff_of_a_neighbour(dims, cuts):
+    """For a sheared cell, uneven cuts and the edge and corner directions: an owned atom within one cutoff of the
+    neighbouring domain (exact distance to that parallelepiped, its periodic image included) is sent there, and the
+    mask is exactly the atoms within one cutoff of the faces shared with that neighbour (Cartesian plane
+    distances)."""
+    import torch
+
+    cutoff = 3.0
+    grid = Grid(_SHEARED, int(np.prod(dims)), cutoff, dims=dims, cuts=cuts)
+    assert len(grid.directions) == (26 if min(dims) > 1 else 8)
+    rng = np.random.default_rng(5)
+    normals = np.array([np.cross(_SHEARED[(a + 1) % 3], _SHEARED[(a + 2) % 3]) for a in range(3)])
+    normals /= np.linalg.norm(normals, axis=1)[:, None]
+    sent_corner = 0
+    for rank in range(grid.P):
+        lo, hi = grid.bounds(rank)
+        frac = lo + rng.uniform(size=(600, 3)) * (hi - lo)
+        r = frac @ _SHEARED
+        masks = grid.send_mask(rank, torch.as_tensor(frac))
+        assert len(masks) == len(grid.directions)
+        c = grid.coords(rank)
+        # distances to the planes of the domain's lower and upper faces (face a passes through lo[a] * cell[a])
+        height = np.einsum("ak,ak->a", _SHEARED, normals)
+        to_lo = np.abs(r @ normals.T - lo * height)
+        to_hi = np.abs(r @ normals.T - hi * height)
+        for d, m in zip(grid.directions, masks):
+            m = m.numpy()
+            to = c + d
+            nlo, nhi = grid.bounds(grid.rank_of(to))
+            shift = np.floor_divide(to, grid.dims)
+            near = _distance_to_box(r, _SHEARED, nlo + shift, nhi + shift) < cutoff
+            assert not np.any(near & ~m), (rank, d)
+            planes = np.ones(len(r), dtype=bool)
+            for a in range(3):
+                if d[a] < 0:
+                    planes &= to_lo[:, a] < cutoff
+                elif d[a] > 0:
+                    planes &= to_hi[:, a] < cutoff
+            assert np.array_equal(m, planes), (rank, d)
+            if np.count_nonzero(d) == 3:
+                sent_corner += int(near.sum())
+    assert sent_corner > 0 or min(dims) == 1
+
+
+def test_owner_agrees_with_bounds_for_numpy_and_torch():
+    import torch
+
+    rng = np.random.default_rng(2)
+    frac = rng.uniform(size=(500, 3))
+    for cuts in (None, [[0, 0.3, 1], [0, 1], [0, 0.2, 0.6, 1]]):
+        grid = Grid(np.eye(3) * 100, 6, 1.0, dims=(2, 1, 3), cuts=cuts)
+        want = np.full(len(frac), -1)
+        for rank in range(grid.P):
+            lo, hi = grid.bounds(rank)
+            want[np.all((frac >= lo) & (frac < hi), axis=1)] = rank
+        assert (want >= 0).all()
+        assert np.array_equal(grid.owner(frac), want)
+        assert np.array_equal(grid.owner(torch.as_tensor(frac)).numpy(), want)
+
+
+def test_balanced_cuts_split_the_work_evenly():
+    rng = np.random.default_rng(0)
+    hist = rng.uniform(size=64) * np.linspace(0.1, 3.0, 64)  # more work towards the top of the axis
+    cuts = balanced_cuts(hist, 4, 0.05)
+    assert cuts[0] == 0.0 and cuts[-1] == 1.0 and np.all(np.diff(cuts) >= 0.05)
+    cdf = np.concatenate([[0.0], np.cumsum(hist)])
+    work = np.diff(np.interp(cuts, np.linspace(0, 1, 65), cdf))  # work spread evenly inside a bin
+    np.testing.assert_allclose(work, hist.sum() / 4, rtol=1e-12)
+    assert np.diff(cuts)[-1] < np.diff(cuts)[0]  # the heavy end gets the thin slab
+
+    # all the work in one bin: the cuts would collapse there; each slab keeps one halo
+    hist = np.zeros(32)
+    hist[10] = 1.0
+    cuts = balanced_cuts(hist, 4, 0.1)
+    assert cuts[0] == 0.0 and cuts[-1] == 1.0
+    assert np.all(np.diff(cuts) >= 0.1)
+    np.testing.assert_allclose(np.diff(cuts)[1:3], 0.1 + 1e-9, rtol=0, atol=1e-15)
+    # no work: even planes
+    np.testing.assert_array_equal(balanced_cuts(np.zeros(16), 4, 0.1), [0, 0.25, 0.5, 0.75, 1])
+
+
+def test_balance_moves_cuts_towards_the_work():
+    import torch
+
+    grid = Grid(np.eye(3) * 40, 4, 3.0, dims=(4, 1, 1))
+    rng = np.random.default_rng(1)
+    frac = torch.as_tensor(np.column_stack([rng.uniform(size=4000) ** 1.5, rng.uniform(size=(4000, 2))]))
+    weights = torch.ones(4000)
+    cuts = grid.balance(frac, weights, bins=512)
+    np.testing.assert_array_equal(cuts[1], [0.0, 1.0])
+    np.testing.assert_array_equal(cuts[2], [0.0, 1.0])
+    grid.set_cuts(cuts)
+    assert not grid.uniform
+    counts = np.bincount(grid.owner(frac).numpy(), minlength=4)
+    assert counts.min() > 960 and counts.max() < 1040  # 1000 each, to the histogram resolution
+    assert np.diff(cuts[0])[0] < 0.25 - 0.05
+
+
+def test_grid_rejects_bad_shapes_and_thin_domains():
+    with pytest.raises(ValueError, match="does not have 6 ranks"):
+        Grid(np.eye(3) * 50, 6, 2.0, dims=(2, 2, 2))
+    with pytest.raises(ValueError, match="thinner than"):
+        Grid(np.eye(3) * 20, 4, 6.0, dims=(4, 1, 1))  # 5 A domains, 6 A halo
+    grid = Grid(np.eye(3) * 20, 2, 6.0, dims=(2, 1, 1))
+    with pytest.raises(ValueError, match="thinner than the halo"):
+        grid.set_cuts([[0.0, 0.2, 1.0], [0.0, 1.0], [0.0, 1.0]])  # a 4 A slab
+    assert grid.uniform
+    grid.set_cell(np.diag([13.0, 20.0, 20.0]))  # 6.5 A domains still fit
+    with pytest.raises(ValueError, match="shrank"):
+        grid.set_cell(np.diag([11.0, 20.0, 20.0]))
+    np.testing.assert_array_equal(grid.cell, np.diag([13.0, 20.0, 20.0]))
+    grid.set_cell(np.diag([13.0, 2.0, 20.0]))  # an axis with one domain has no halo test

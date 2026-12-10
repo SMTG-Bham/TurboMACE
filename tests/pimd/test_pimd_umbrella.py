@@ -145,6 +145,66 @@ def test_windows_write_absolute_inputs(tmp_path):
         UmbrellaWindows(template, [0.0], 4.0, tmp_path / "cv", cv="x").write()
 
 
+def _colvar_text(times, x, centre, kappa):
+    rows = "".join(f"{float(t)!r} {float(v)!r} {float(0.5 * kappa * (v - centre) ** 2)!r}\n" for t, v in zip(times, x))
+    return "#! FIELDS time pt umbrella.bias\n#! SET min_pt -pi\n\n" + rows
+
+
+def test_read_colvar_drops_the_bootstrap_records_of_a_restart(tmp_path):
+    import json
+
+    from turbomace.pimd.analysis import read_colvar
+
+    path = tmp_path / "COLVAR"
+    head = _colvar_text([0.0, 1.0, 2.0], [0.1, 0.2, 0.3], 0.0, 1.0)
+    # a restart repeats the FIELDS line and writes the checkpoint step again (the bootstrap) before going on
+    restart = "#! FIELDS time pt umbrella.bias\n"
+    boot = "2.0 0.3 0.045\n"
+    tail = "3.0 0.4 0.08\n"
+    path.write_text(head + restart + boot + tail)
+    start = len((head + restart).encode())
+    (tmp_path / "COLVAR.continuation.json").write_text(json.dumps({"bootstrap": [{"start": start,
+                                                                                  "end": start + len(boot)}]}))
+    col = read_colvar(path)
+    assert col.dtype.names == ("time", "pt", "umbrella.bias")
+    np.testing.assert_array_equal(col["time"], [0.0, 1.0, 2.0, 3.0])
+    np.testing.assert_array_equal(col["pt"], [0.1, 0.2, 0.3, 0.4])
+    every = read_colvar(path, exclude_bootstrap=False)
+    np.testing.assert_array_equal(every["time"], [0.0, 1.0, 2.0, 2.0, 3.0])
+    path.write_text(head + "#! FIELDS time pt\n" + tail)
+    with pytest.raises(ValueError, match="the FIELDS line changes"):
+        read_colvar(path)
+    path.write_text("0.0 0.1\n")
+    with pytest.raises(ValueError, match="has no '#! FIELDS' line"):
+        read_colvar(path)
+
+
+def test_umbrella_pmf_of_saved_windows(tmp_path):
+    """umbrella_pmf reads each window's COLVAR (after ``discard``) and its centres and stiffness from the run
+    directory, as free_energy_profile of the same samples; the temperature is the recorded run's."""
+    centres, kappa = np.linspace(-0.8, 0.8, 5), 2.0
+    win = UmbrellaWindows.proton_transfer(0, 1, 2, centres, kappa, tmp_path)
+    win.write()
+    x_k = sample_windows(centres, kappa, 300, seed=4)
+    times = 10.0 * np.arange(300)
+    for k, x in enumerate(x_k):
+        win.colvar(k).write_text(_colvar_text(times, x, centres[k], kappa))
+    with pytest.raises(ValueError, match="records no run; pass the temperature"):
+        umbrella_pmf(tmp_path)
+    bins = np.linspace(-1.0, 1.0, 11)
+    pmf = umbrella_pmf(tmp_path, T, bins=bins, discard=500.0, n_bootstrap=0)
+    kept = [x[times >= 500.0] for x in x_k]
+    direct = free_energy_profile(kept, harmonic_bias(centres, kappa), T, bins=bins, n_bootstrap=0)
+    np.testing.assert_array_equal(pmf.free_energy, direct.free_energy)
+    assert pmf.label == "centroid PMF of pt" and pmf.samples.sum() <= 5 * 250
+    win._record_run({"temperature": T, "beads": 4, "timestep": 0.5, "checkpoint_dir": str(tmp_path / "checkpoint")})
+    loaded = UmbrellaWindows.load(tmp_path)
+    np.testing.assert_array_equal(umbrella_pmf(loaded, bins=bins, discard=500.0, n_bootstrap=0).free_energy,
+                                  pmf.free_energy)
+    with pytest.raises(ValueError, match="differs from the run's"):
+        umbrella_pmf(tmp_path, T + 10)
+
+
 def _has_plumed():
     from pathlib import Path
 

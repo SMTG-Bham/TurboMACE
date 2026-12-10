@@ -83,6 +83,84 @@ def test_invalid_constraints_are_rejected(make):
         make()
 
 
+@pytest.mark.parametrize("make, message", [
+    (lambda: FixAtoms(), "FixAtoms needs indices or mask"),
+    (lambda: FixAtoms([0], mask=[True]), "FixAtoms needs indices or mask"),
+    (lambda: FixAtoms(mask=[0, 1]), "mask must be booleans"),
+    (lambda: FixCartesian([0], (True, False)), "mask must be 3 booleans"),
+    (lambda: FixCartesian([0], (2, 0, 0)), "mask must be 3 booleans"),
+    (lambda: Hookean(0, 0, k=1.0), "a1 and a2 must be different atoms"),
+    (lambda: Hookean(0, 1.5, k=1.0), "a2 must be an atom index or a point"),
+    (lambda: Hookean(0, (1.0, 0.0, 0.0, 2.0), k=1.0), "Hookean to a plane"),
+    (lambda: ExternalForce(2, 2, 0.1), "a1 and a2 must be different atoms"),
+    (lambda: FixBondLengths([(0, 1), (2,)]), "pairs must be a sequence of atom index pairs"),
+    (lambda: FixBondLengths([(0, 0)]), "a pair joins an atom to itself"),
+    (lambda: FixBondLengths([(0, 1)], bondlengths=[1.0, 2.0]), "bondlengths must be one positive length per pair"),
+    (lambda: FixBondLengths([(0, 1)], bondlengths=[-1.0]), "bondlengths must be one positive length per pair"),
+    (lambda: FixSymmetry(adjust_positions=1), "adjust_positions must be True or False"),
+    (lambda: FixSymmetry(rotations=[np.eye(3, dtype=int)]), "rotations and translations go together"),
+    (lambda: FixSymmetry(rotations="abc", translations=[(0, 0, 0)]), "rotations must be integer 3x3 matrices"),
+    (lambda: FixSymmetry(rotations=[0.5 * np.eye(3)], translations=[(0, 0, 0)]),
+     "rotations must be a sequence of integer 3x3 matrices"),
+    (lambda: FixSymmetry(rotations=np.eye(4, dtype=int), translations=[(0, 0, 0)]),
+     "rotations must be a sequence of integer 3x3 matrices"),
+    (lambda: FixSymmetry(rotations=[np.eye(3, dtype=int)], translations="abc"),
+     "translations must be one fractional 3-vector per rotation, got"),
+    (lambda: FixSymmetry(rotations=[np.eye(3, dtype=int)], translations=[(0, 0, 0), (0.5, 0, 0)]),
+     r"translations must be one finite fractional 3-vector per rotation \(1\)"),
+    (lambda: FixSymmetry(rotations=[np.eye(3, dtype=int)], translations=[(float("nan"), 0, 0)]),
+     "translations must be one finite fractional 3-vector"),
+    (lambda: FixInternals(bondcombos=[(1.0, ())]), "bondcombos: invalid terms"),
+    (lambda: FixInternals(bondcombos=[(1.0, ((0, 1, float("nan")),))]), "bondcombos: invalid terms"),
+    (lambda: FixInternals(angles_deg=[(100.0, 5)]), "angles_deg entries are"),
+])
+def test_invalid_constraints_name_the_problem(make, message):
+    with pytest.raises(ValueError, match=message):
+        make()
+
+
+def test_binding_refuses_structures_a_constraint_cannot_hold():
+    from turbomace.constraints import symmetrize
+
+    with pytest.raises(ValueError, match="FixBondLengths: a pair of atoms sits at the same position"):
+        FixBondLengths([(0, 1)]).bind(Atoms("Ar2", positions=[[1.0, 1.0, 1.0]] * 2))
+    cluster = Atoms("Ar2", positions=[[0, 0, 0], [0, 0, 3.7]], cell=[10, 10, 10], pbc=(True, True, False))
+    with pytest.raises(ValueError, match="FixSymmetry needs a structure periodic in all three directions"):
+        FixSymmetry().bind(cluster)
+    with pytest.raises(ValueError, match="symmetrize needs a structure periodic in all three directions"):
+        symmetrize(cluster)
+    with pytest.raises(ValueError, match="rotations and translations go together"):
+        symmetrize(argon(), translations=[(0, 0, 0)])
+
+
+def test_constraints_argument_and_driver_flags_are_checked():
+    from turbomace.constraints import bind_all
+    from turbomace.constraints.batch import per_structure
+
+    with pytest.raises(ValueError, match="constraints must be a list of turbomace constraints, got 5"):
+        per_structure(5, [argon()])
+
+    class _RelaxOnlyForTest(Constraint):
+        in_md = False
+
+    class _MDOnlyForTest(Constraint):
+        in_relax = False
+
+    class _FixedCellOnlyForTest(Constraint):
+        variable_cell = False
+
+    at = argon()
+    with pytest.raises(NotImplementedError, match="_RelaxOnlyForTest is implemented for relax only, not md"):
+        bind_all([[_RelaxOnlyForTest()]], [at], "md")
+    with pytest.raises(NotImplementedError, match="_MDOnlyForTest is implemented for md only, not relax"):
+        bind_all([[_MDOnlyForTest()]], [at], "relax")
+    message = r"_FixedCellOnlyForTest with a variable cell is not implemented; use cell=NoCell\(\) \(structure 0\)"
+    with pytest.raises(NotImplementedError, match=message):
+        bind_all([[_FixedCellOnlyForTest()]], [at], "relax", variable_cell=True)
+    (bound,), = bind_all([[_RelaxOnlyForTest()]], [at], "relax")
+    assert isinstance(bound[0], _RelaxOnlyForTest) and bound[1] == {}
+
+
 def test_indices_are_checked_against_the_structure():
     with pytest.raises(ValueError, match="structure 1.*out of range"):
         MD(LJModel(), constraints=[FixAtoms([10])]).run([argon(), argon((1, 1, 1))], steps=1)
