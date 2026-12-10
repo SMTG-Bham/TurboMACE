@@ -33,6 +33,9 @@ def ext() -> dict:
     out["has_metal"] = bool(_core.has_metal)
     out["has_dispersion"] = bool(_core.has_dispersion)
     out["has_host_dispersion"] = bool(getattr(_core, "has_host_dispersion", False))
+    if sys.platform == "darwin":
+        from turbomace._openmp import loaded_openmp_images
+        out["openmp_images"] = loaded_openmp_images()
     out["num_threads"] = int(_core.num_threads())
     out["blas"] = dict(_core.blas_info())
     out["hip_module"] = find_spec("turbomace._hip") is not None

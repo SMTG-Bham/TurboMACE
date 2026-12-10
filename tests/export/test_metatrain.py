@@ -110,6 +110,52 @@ def test_eager_file_with_broken_metatomic(tmp_path, monkeypatch):
         export_model_file(path)
 
 
+def test_checkpoints_of_other_architectures_and_heads_are_refused(tmp_path, monkeypatch):
+    """A metatrain checkpoint is checked before metatrain is imported; without metatrain the error says what to
+    install."""
+    import torch
+
+    path = tmp_path / "model.ckpt"
+    torch.save({"architecture_name": "soap_bpnn"}, path)
+    with pytest.raises(UnsupportedModelError, match="unsupported metatrain architecture 'soap_bpnn'"):
+        export_model_file(path)
+    torch.save({"architecture_name": "experimental.mace"}, path)
+    with pytest.raises(UnsupportedModelError, match="metatrain supports only the energy head, got head='a'"):
+        export_model_file(path, head="a")
+    with pytest.raises(UnsupportedModelError, match=r"heads=\['energy', 'b'\]"):
+        export_model_file(path, heads=["energy", "b"])
+    with pytest.raises(ValueError, match="polar_pair_repulsion applies to PolarMACE only"):
+        export_model_file(path, heads="energy", polar_pair_repulsion=True)
+    monkeypatch.setitem(sys.modules, "metatrain", None)  # as if metatrain were not installed
+    with pytest.raises(ImportError, match=r"Install metatrain\[mace\] to read a metatrain MACE checkpoint"):
+        export_model_file(path, head="energy", heads="all")
+
+
+def test_metatomic_files_without_metatrain(tmp_path, monkeypatch):
+    """A file that needs metatomic's native classes, and a metatomic archive, without a working metatrain."""
+    from types import SimpleNamespace
+
+    import torch
+    from turbomace.export import checkpoint
+
+    def unregistered(torch_module, path):
+        raise RuntimeError("Tried to deserialize class __torch__.torch.classes.metatomic.System, but it is unknown")
+
+    monkeypatch.setattr(checkpoint, "_load_on_cpu", unregistered)
+    monkeypatch.setitem(sys.modules, "metatomic", None)
+    monkeypatch.setitem(sys.modules, "metatomic.torch", None)
+    with pytest.raises(ImportError, match=r"Install a working metatrain\[mace\] to read a metatrain MACE checkpoint"):
+        export_model_file(tmp_path / "model.pt")
+    archive = torch.jit.script(torch.nn.Identity())
+    monkeypatch.setattr(checkpoint, "_load_on_cpu", lambda torch_module, path: archive)
+    monkeypatch.setitem(sys.modules, "metatomic.torch", SimpleNamespace(is_atomistic_model=lambda m: m is archive))
+    monkeypatch.setitem(sys.modules, "metatrain", None)
+    with pytest.raises(UnsupportedModelError, match="metatrain supports only the energy head"):
+        export_model_file(tmp_path / "model.pt", heads=["a", "b"])
+    with pytest.raises(ImportError, match=r"Install metatrain\[mace\] to read a metatomic MACE archive"):
+        export_model_file(tmp_path / "model.pt")
+
+
 def _dense_cell(formula):
     """Twice ``formula`` in a triclinic cell close to the 3 Å cutoff: many periodic images and short bonds."""
     rng = np.random.default_rng(548)

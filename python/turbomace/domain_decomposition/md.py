@@ -447,6 +447,7 @@ class _DomainMDRun:
             out["energy"] = out["energy"] + float(self.st.energy.item())
             if self.st.W is not None:
                 out["w"] = self.st.W[0]
+                out["stress"] = out["w"] / out["volume"]
                 out["tr_w"] = float(torch.diagonal(out["w"]).sum())
         # the potential energy of the structure (with restraint energies), as the single-device state holds it;
         # ContourExploration reads it

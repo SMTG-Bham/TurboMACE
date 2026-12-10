@@ -53,7 +53,9 @@ def constraints_from_ase(atoms, index=0) -> List[Constraint]:
             out.append(ExternalForce(kw["a1"], kw["a2"], kw["f_ext"]))
             continue
         elif name == "FixSymmetry":
-            out.append(FixSymmetry(symprec=kw.get("symprec", 0.01)))
+            out.append(FixSymmetry(symprec=kw.get("symprec", 0.01),
+                                   adjust_positions=bool(kw.get("adjust_positions", True)),
+                                   adjust_cell=bool(kw.get("adjust_cell", True))))
             continue
         elif name == "FixInternals":
             out.append(FixInternals(bonds=kw.get("bonds"), angles_deg=kw.get("angles_deg"),

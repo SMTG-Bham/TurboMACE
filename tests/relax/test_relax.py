@@ -500,6 +500,21 @@ def test_invalid_arguments():
         Relaxation(LJModel(), skin=-1.0).run(argon(1))
 
 
+@pytest.mark.parametrize("kw, message", [
+    (dict(fmax=0.0), "fmax must be positive and finite"), (dict(fmax=float("nan")), "fmax must be positive"),
+    (dict(steps=0), "steps must be a positive integer"), (dict(steps=2.5), "steps must be a positive integer"),
+    (dict(steps=float("inf")), "steps must be a positive integer"),
+])
+def test_invalid_run_arguments(kw, message):
+    with pytest.raises(ValueError, match=message):
+        Relaxation(LJModel()).run(argon(1), **kw)
+
+
+def test_batch_limits_are_refused_with_domains():
+    with pytest.raises(ValueError, match="batch limits; domains= runs one structure"):
+        Relaxation(LJModel(), max_atoms=100, domains=(1, 1, 1)).run(argon(1))
+
+
 # ---------------------------------------------------------------- the real engine (synthetic MACE)
 
 @pytest.fixture(scope="module")

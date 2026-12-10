@@ -145,8 +145,12 @@ def run_doctor(smoke: bool = True, timeout: float = 180.0, *, require_smoke: boo
     check("blas", OK if blas.get("name") else WARN,
           f"{blas.get('name') or 'not identified'} {blas.get('version') or ''} {blas.get('path') or ''}".strip())
     omp = prov.get("build", {}) and prov["build"].get("openmp")
-    check("openmp", OK if omp or ext["num_threads"] > 1 else WARN,
-          f"{ext['num_threads']} thread(s) by default" + ("" if omp else "; built without OpenMP"))
+    images = ext.get("openmp_images", [])
+    if len(images) > 1:
+        check("openmp", FAIL, "multiple OpenMP runtimes loaded: " + ", ".join(images))
+    else:
+        check("openmp", OK if omp or ext["num_threads"] > 1 else WARN,
+              f"{ext['num_threads']} thread(s) by default" + ("" if omp else "; built without OpenMP"))
     check("dispersion", OK if ext["has_host_dispersion"] else WARN,
           "host D3/D4 built" if ext["has_host_dispersion"] else "dispersion not built (TURBOMACE_DISPERSION=OFF)")
     gpu = report["gpus"]

@@ -177,3 +177,52 @@ def test_pimd_and_ipi_pass_the_load_options(program, path, monkeypatch):
         ipi.serve(path, molecule("H2O"), port=1, precision="fp32", num_threads=3)
     assert seen[0][1]["precision"] == "fp32" and seen[0][1]["radial"] == "exact"
     assert seen[1][1]["precision"] == "fp32" and seen[1][1]["num_threads"] == 3
+
+
+def test_ipi_serve_counts_the_requests_until_exit(program, monkeypatch):
+    """``ipi.serve`` answers every request of ASE's socket client (stood in for here) and closes it."""
+    from ase.build import molecule
+    from ase.calculators import socketio
+
+    from turbomace import ipi
+
+    seen = []
+
+    class Client:
+        def __init__(self, **kw):
+            seen.append(kw)
+
+        def irun(self, atoms, use_stress):
+            seen.append(use_stress)
+            for _ in range(3):
+                yield
+
+        def close(self):
+            seen.append("closed")
+
+    monkeypatch.setattr(socketio, "SocketClient", Client)
+    stats = ipi.serve(load(program), molecule("H2O"), unixsocket="tm", timeout=2.0)
+    assert stats.requests == 3 and stats.seconds >= 0.0
+    assert seen[0]["unixsocket"] == "tm" and seen[0]["timeout"] == 2.0 and seen[1:] == [False, "closed"]
+
+
+@pytest.mark.parametrize("seconds, rate", [(1.5, "2.0"), (0.0, "0.0")])
+def test_ipi_command_loads_the_model_and_serves_the_structure(tmp_path, monkeypatch, capsys, seconds, rate):
+    from ase.build import molecule
+    from ase.io import write
+
+    import turbomace
+    from turbomace import ipi
+
+    xyz = tmp_path / "init.xyz"
+    write(xyz, molecule("H2O"))
+    loaded, served = [], []
+    monkeypatch.setattr(turbomace, "load", lambda path, **kw: loaded.append((path, kw)) or "model")
+    monkeypatch.setattr(ipi, "serve", lambda model, atoms, **kw: served.append((model, atoms, kw))
+                        or ipi.ClientStats(requests=3, seconds=seconds))
+    ipi.main(["--model", "m.tmace", "--structure", str(xyz), "--port", "31415", "--precision", "fp32"])
+    assert loaded == [("m.tmace", {"device": "cpu", "precision": "fp32"})]
+    (model, atoms, kw), = served
+    assert model == "model" and atoms.get_chemical_formula() == "H2O"
+    assert kw == {"unixsocket": None, "host": "localhost", "port": 31415, "timeout": None}
+    assert f"turbomace-ipi: 3 requests in {seconds:.6f} s ({rate} per second)" in capsys.readouterr().out

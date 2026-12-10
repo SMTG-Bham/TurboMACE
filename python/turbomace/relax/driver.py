@@ -62,7 +62,7 @@ from .._simulation import BatchGeometry, _SimulationConfig, state_device
 from .._stress import voigt6
 from ..neighbors import AUTO_SKIN_ATOMS, call_atoms, check_skin, resolve_skin, skin_bound
 from .cell import inv33
-from .filters import ExpCell, as_cell_filter
+from .filters import ExpCell, _LinearCell, as_cell_filter
 from .optimizers import BFGS, LBFGS, Layout, Optimizer, StepContext
 
 LOOKAHEAD = 64           # queued structures examined past one that does not fit
@@ -1207,7 +1207,11 @@ def _advance_once(b: _Batch, res, pos, cell, opt, lay, fmax, max_steps, model=No
     if relax_cell:
         cell_f, f_atoms, vol = b.cellf.gradients(b.x_cell, b.cf, cell, forces, w_strain, b.system)
         if cons is not None and cons.has_cell:
-            cell_f = b.cellf.project(cons.cell(b, cell_f))
+            cell_f = cons.cell(b, cell_f)
+            if isinstance(b.cellf, _LinearCell):
+                cell_f = b.cellf.project(cell_f, b.cellf.deformation(b.x_cell, b.cf))
+            else:
+                cell_f = b.cellf.project(cell_f)
         fc = torch.linalg.vector_norm(cell_f, dim=-1).amax(-1)
         if not b.cellf.relax_positions:  # the atoms follow the cell: only the cell forces converge
             fa = torch.where(torch.isfinite(fa), torch.zeros_like(fa), fa)

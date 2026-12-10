@@ -492,6 +492,33 @@ def test_symmetry_dof_with_other_constraints_is_counted_in_the_symmetric_subspac
     )  # symmetric displacements already keep the centre of mass (inversion)
 
 
+def test_symmetry_dof_counts_bond_rows_and_refuses_what_it_cannot_count():
+    from turbomace.constraints import FixCom, FixInternals, bind_all
+    from turbomace.constraints.batch import SYMMETRY_DOF_MAX_ATOMS, _removed_with_symmetry
+
+    at = orthorhombic(temperature=0)  # symmetric subspace: one z parameter per orbit
+    m = at.get_masses()
+
+    def bound(*cons):
+        return bind_all([[FixSymmetry(), *cons]], [at], "md")[0]
+
+    # a bond between the orbits ties the two z parameters together; the symmetric images of the same bond add nothing,
+    # and the centre of mass is already kept by the inversion
+    assert _removed_with_symmetry(bound(FixBondLengths([(0, 4)])), m) == 3 * len(at) - 1
+    assert _removed_with_symmetry(bound(FixBondLengths([(0, 4), (1, 5)])), m) == 3 * len(at) - 1
+    assert _removed_with_symmetry(bound(FixBondLengths([(0, 4)]), FixCom()), m) == 3 * len(at) - 1
+    with pytest.raises(NotImplementedError, match="FixSymmetry with FixCom needs the masses"):
+        _removed_with_symmetry(bound(FixCom()), None)
+    with pytest.raises(NotImplementedError, match="FixInternals together with FixSymmetry in MD is not implemented"):
+        _removed_with_symmetry(bound(FixInternals(bonds=[(None, (0, 1))])), m)
+    with pytest.raises(NotImplementedError, match="more than one FixSymmetry on a structure in MD"):
+        _removed_with_symmetry(bound(FixSymmetry(symprec=0.02)), m)
+    n = SYMMETRY_DOF_MAX_ATOMS + 1
+    big = [(FixSymmetry(), {"rot": np.eye(3)[None], "perm": np.arange(n)[None]})]
+    with pytest.raises(NotImplementedError, match=f"dense {3 * n} x {3 * n} projector; up to "):
+        _removed_with_symmetry(big, None)
+
+
 def test_barostat_refusals():
     from turbomace.constraints import Hookean
     from turbomace.md import LangevinPiston, MaskedMTK, MonteCarloBarostat

@@ -162,6 +162,51 @@ def test_heads_through_features_and_defaults(case):
         tm.compute([bad])
 
 
+@pytest.mark.parametrize("case", ["embedding2"], indirect=True)
+def test_export_cli_writes_several_heads_with_fixed_features(case, tmp_path, capsys):
+    """turbomace-export --heads a,b --total-charge 1: one program with both heads and the charge folded into the
+    element table, which evaluates as the multi-head program with that charge (and the default spin)."""
+    import torch
+
+    from turbomace.export.cli import main
+
+    path, out = tmp_path / "embedding.model", tmp_path / "embedding.tmace"
+    torch.save(case["model"], path)
+    main([str(path), "-o", str(out), "--heads", "a,b", "--total-charge", "1"])
+    assert f"wrote {out}: " in capsys.readouterr().out
+    prog = Program.load(str(out))
+    assert prog.meta["program_heads"] == ["a", "b"] and prog.meta["head"] == "a"
+    assert prog.meta["fixed_features"]["total_charge"] == 1.0 and "embedding" not in prog.meta
+    structures = _structures(["a", "b"])[:3]
+    for at in structures:
+        at.info["total_charge"] = 1.0
+        del at.info["total_spin"]
+    np.testing.assert_allclose(load(prog).compute(structures)["energy"],
+                               load(case["multi"]).compute(structures)["energy"], rtol=1e-12)
+
+
+def test_head_rows_reads_names_indices_and_integral_floats():
+    """The per-system head input from names (str or bytes), integer indices, tensors and indices that went through a
+    float array; non-integral and non-index values raise."""
+    import torch
+
+    from turbomace.embedding import head_rows
+
+    prog = Program({"program_heads": ["a", "b", "c"], "head": "b"}, [], {})
+    assert head_rows(prog, 2).tolist() == [1, 1]
+    assert head_rows(prog, 3, np.array([2.0, 0.0, 1.0])).tolist() == [2, 0, 1]
+    assert head_rows(prog, 2, torch.tensor([1, 2])).tolist() == [1, 2]
+    assert head_rows(prog, 2, b"c").tolist() == [2, 2]
+    assert head_rows(prog, 2, 2.0).tolist() == [2, 2]
+    assert head_rows(prog, 2, [b"a", "c"]).tolist() == [0, 2]
+    for value in (np.array([0.5, 1.0]), np.array([np.nan, 1.0])):
+        with pytest.raises(ValueError, match="head indices must be integers"):
+            head_rows(prog, 2, value)
+    for value in (1.5, float("inf"), True, object()):
+        with pytest.raises(ValueError, match="a head must be a head name or an integer index into"):
+            head_rows(prog, 1, value)
+
+
 def test_reference_executor_selects_heads(case):
     """The reference executor evaluates a multi-head program like the engine (the per-atom head selection)."""
     from support.model_cases import engine_on_oracle_graph

@@ -71,6 +71,28 @@ TURBOMACE_DISPERSION = { env = "TURBOMACE_DISPERSION", default = "ON" }
 [tool.coverage.run]
 # Paths relative to the checkout, so Codecov maps python/turbomace/... onto the repository
 relative_files = true
+# Measure the fresh interpreters the tests start (support.process_helpers.run_python and others) too
+patch = ["subprocess"]
+# CUDA-graph replay of the MD step and the packed CUDA transfers: no CPU path, and CI has no NVIDIA GPU
+omit = ["*/turbomace/md/_stepgraph.py", "*/turbomace/_cuda_io.py"]
+
+[tool.coverage.report]
+# Code that runs only on a CUDA device, which the CPU and Metal CI jobs cannot reach (the cuda-marked tests cover it
+# on GPU machines). A pattern on a def, class or if line leaves out that whole block.
+exclude_also = [
+    "def _compute_chunk_cuda_once\\(",  # model.py: compute() with the neighbour list built on the GPU
+    "def _compute_skin_cuda\\(",  # model.py: the ASE calculator's CUDA skin-list fast path
+    "def _counts_graph\\(",  # model.py: whether a large CUDA call builds a counts-only graph
+    "def _release_for_list\\(",  # model.py: releasing a large CUDA engine's workspace before a list build
+    "def _cuda_nl_core\\(",  # neighbors.py: the GPU cell-list search
+    "def _cuda_nl_search\\(",
+    "def _cuda_nl_numpy\\(",
+    "def capture\\(fn, side, pool",  # _graphed.py: CUDA-graph capture (CPU tensors run the function directly)
+    "def _capture\\(self, key, args, device\\)",
+    "class _StepGraphs\\b",  # pimd/driver.py: CUDA-graph replay of the PIMD step
+    "if k == 1 and sg_on and graph_single",  # md/driver.py: steps on the captured step graphs
+    "if sg_on and k > 1:",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

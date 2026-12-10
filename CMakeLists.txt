@@ -492,6 +492,10 @@ foreach(tgt _core _core_v3 _core_v4 _hip turbomace_lammps turbomace_lammps_v3 tu
   endif()
 endforeach()
 
+if(APPLE AND OpenMP_CXX_FOUND)
+  include(build_tools/macos_openmp.cmake)
+endif()
+
 install(TARGETS _core LIBRARY DESTINATION turbomace)
 # Parameter tables ship on CPU-only builds too, so their notices always ship.
 install(FILES cpp/dispersion/LICENSE cpp/dispersion/THIRD_PARTY_NOTICES.md

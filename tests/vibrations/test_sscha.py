@@ -280,3 +280,83 @@ def test_full_cell_relaxation_recovers_an_elastic_crystals_metric(tmp_path):
     np.testing.assert_allclose(run.stresses[-1], -np.eye(3) * p, atol=.0001)
     fresh = relax_sscha_cell(ref, model, **opts)
     np.testing.assert_array_equal(run.cells, fresh.cells)
+
+
+@pytest.mark.parametrize("kw, error, message", [
+    (dict(population=1), ValueError, "population must be at least two to estimate an error"),
+    (dict(stress=1), TypeError, "stress must be a boolean"),
+    (dict(seed=-1), ValueError, "seed must be a nonnegative integer"),
+    (dict(seed=True), ValueError, "seed must be a nonnegative integer"),
+    (dict(seed=1.5), ValueError, "seed must be a nonnegative integer"),
+    (dict(mixing=1.5), ValueError, "mixing and reuse_fraction must be at most one"),
+    (dict(reuse_fraction=2.), ValueError, "mixing and reuse_fraction must be at most one"),
+])
+def test_invalid_arguments(kw, error, message):
+    with pytest.raises(error, match=message):
+        sscha(crystal(), PairCrystal(), 100., **kw)
+
+
+def test_drivers_need_a_harmonic_crystal_and_own_the_stress_request():
+    from turbomace.sscha import relax_sscha_cell, relax_sscha_volume
+
+    ref, tm = crystal(), PairCrystal()
+    for call in (lambda: sscha(ref.atoms, tm), lambda: relax_sscha_volume(ref.atoms, tm, [900., 1100.]),
+                 lambda: relax_sscha_cell(ref.atoms, tm)):
+        with pytest.raises(TypeError, match="reference must be a HarmonicCrystal"):
+            call()
+    for bounds in ([1100., 900.], [0., 900.], [900., float("inf")], [900.]):
+        with pytest.raises(ValueError, match="volume_bounds must be two increasing positive finite volumes"):
+            relax_sscha_volume(ref, tm, bounds)
+    with pytest.raises(ValueError, match="max_steps must allow both volume bounds"):
+        relax_sscha_volume(ref, tm, [900., 1100.], max_steps=1)
+    with pytest.raises(ValueError, match="relax_sscha_volume requests stress at each trial volume"):
+        relax_sscha_volume(ref, tm, [900., 1100.], stress=True)
+    with pytest.raises(ValueError, match="relax_sscha_cell requests stress at every cell"):
+        relax_sscha_cell(ref, tm, stress=True)
+
+
+def test_starting_force_constants_must_respect_the_requested_symmetry(monkeypatch):
+    from ase.spacegroup import symmetrize
+    from turbomace.pimd.crystal import HarmonicCrystal
+
+    ref = crystal()
+    anisotropic = HarmonicCrystal(ref.atoms, np.kron([[1., -1.], [-1., 1.]], np.diag([1., 2., 3.])), energy=-1.0)
+    swap_yz = np.array([[1., 0., 0.], [0., 0., 1.], [0., 1., 0.]])
+    # the identity, the y <-> z swap (which the force constants break) and an operation that exchanges the two
+    # isotopes (dropped: not in the subgroup of the isotope pattern)
+    monkeypatch.setattr(symmetrize, "prep_symmetry", lambda atoms, symprec:
+                        ([np.eye(3), swap_yz, -np.eye(3)], [np.zeros(3)] * 3, [[0, 1], [0, 1], [1, 0]]))
+    with pytest.raises(ValueError, match="the starting force constants break the requested space-group symmetry"):
+        sscha(anisotropic, PairCrystal(), population=8, symprec=1e-5)
+    assert sscha(ref, PairCrystal(), 200., population=8, iterations=1, symprec=1e-5).converged
+
+
+def test_resume_refuses_a_population_that_differs_from_the_trial(tmp_path):
+    ref, tm = crystal(), PairCrystal()
+    sscha(ref, tm, 200., seed=5, population=8, run_dir=tmp_path)
+    saved = sorted(tmp_path.rglob("population-*.npz"))
+    assert saved
+    with np.load(saved[0]) as f:
+        arrays = dict(f)
+    arrays["coordinates"] = arrays["coordinates"] + 1e-3
+    np.savez(saved[0], **arrays)
+    with pytest.raises(ValueError, match="SSCHA population in .* differs from the trial distribution"):
+        sscha(ref, tm, 200., seed=5, population=8, run_dir=tmp_path)
+
+
+def test_non_finite_population_results_are_refused():
+    import torch
+
+    class NaNStress(PairCrystal):
+        def compute_torch(self, positions, species, system, sender, receiver, shifts, n_systems, version=-1,
+                          forces=True, virial=True, **kw):
+            out = super().compute_torch(positions, species, system, sender, receiver, shifts, n_systems, version,
+                                        forces, virial, **kw)
+            if virial:
+                out["dE_dstrain"] = torch.full((n_systems, 3, 3), float("nan"), dtype=positions.dtype)
+            return out
+
+    with pytest.raises(ValueError, match="non-finite SSCHA population energy or force"):
+        sscha(crystal(), PairCrystal(quartic=float("nan")), 200., population=8)
+    with pytest.raises(ValueError, match="non-finite SSCHA population stress"):
+        sscha(crystal(), NaNStress(), 200., population=8, stress=True)
