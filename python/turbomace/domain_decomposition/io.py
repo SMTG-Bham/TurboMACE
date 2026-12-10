@@ -138,7 +138,8 @@ def _element_from_names(resname: str, atomname: str, elements: Optional[dict]) -
     """Element of a GROMACS atom: explicit map, then ions by residue name, then the atom name (leading digits
     dropped; one letter H/C/N/O/S/P/F/I, or a known two-letter element when the residue is a single atom)."""
     if elements:
-        for key in ((resname, atomname), atomname):
+        residue, atom = resname.strip(), atomname.strip()
+        for key in ((residue, atom), (resname, atomname), atom, atomname):
             if key in elements:
                 return elements[key]
     r, a = resname.strip().upper(), atomname.strip().upper()

@@ -253,6 +253,18 @@ def test_ase_constraints_convert():
     MD(LJModel(), constraints=None).run(at, steps=1)  # ignored on request
 
 
+@pytest.mark.parametrize("positions, cell", [(False, True), (True, False)])
+def test_ase_symmetry_conversion_preserves_flags(positions, cell):
+    from ase.constraints import FixSymmetry as AseFixSymmetry
+
+    pytest.importorskip("spglib")
+    atoms = bulk("Ar", "fcc", a=5.3, cubic=True)
+    atoms.set_constraint(AseFixSymmetry(atoms, symprec=0.005, adjust_positions=positions, adjust_cell=cell))
+    constraint, = constraints_from_ase(atoms)
+    assert isinstance(constraint, FixSymmetry)
+    assert (constraint.symprec, constraint.adjust_positions, constraint.adjust_cell) == (0.005, positions, cell)
+
+
 def test_md_rejects_unsupported_combinations():
     at = argon()
     MD(LJModel(), ensemble=NPT(Bussi(), CRescale()), constraints=[FixAtoms([0])]).run(at, steps=1)
