@@ -51,8 +51,12 @@ jobs:
         run: |
           pip install --no-deps plumed==2.10.0
           echo "PLUMED_KERNEL=$HOME/plumed/lib/libplumedKernel.so" >> "$GITHUB_ENV"
-      # CUDA tests need a GPU, slow tests download foundation models, Metal tests run in their own job below
-      - run: python -m pytest -q -W ignore tests/ -m "not cuda and not slow and not metal" --durations=20 --cov=turbomace --cov-report=
+      # CUDA tests need a GPU, slow tests download foundation models, Metal tests run in their own job below.
+      # One worker per runner core: OMP_NUM_THREADS=1 above leaves the other cores idle in a serial run.
+      - name: CPU test suite
+        run: >-
+          python -m pytest -q -W ignore tests/ -m "not cuda and not slow and not metal" -n auto --dist worksteal
+          --durations=20 --cov=turbomace --cov-report=
       - name: Benchmark smoke and accuracy checks
         run: python -m bench.suite run --config bench/configs/smoke.json --output bench/results/ci-smoke.json
       # Keep the ordinary suite on its pinned MACE API; the polar and MACELES oracles need a newer one.
@@ -88,6 +92,8 @@ jobs:
       - name: Coverage report
         if: ${{ !cancelled() && hashFiles('.coverage') != '' }}
         run: |
+          # fold in any subprocess data files the pytest runs left uncombined (none is not an error)
+          python -m coverage combine --append || true
           python -m coverage xml
           python -m coverage report --sort=miss | tail -30
       # Python line coverage of the CPU suite and the oracle checks; the C++ engines are not measured
