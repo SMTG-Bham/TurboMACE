@@ -360,7 +360,7 @@ class LangevinPiston(Barostat):
             lam = lam.pow(1.0 / 3.0)
             c = 2 * lam / (1 + lam)
             lam_a, c_a = lam[st.system], c[st.system]
-            st.pos.mul_(lam_a).add_(st.vel * (c_a - 1), alpha=dt)  # eq. 32; the drift adds dt u
+            st.pos.mul_(lam_a).add_(st.vel * (c_a - 1) * dt)  # eq. 32; the drift adds dt u (no fused add: batch-independent bits)
             st.set_cell(st.cell * lam[:, :, None], st.volume * lam[:, 0] ** 3)
             return
         cell = st.cell

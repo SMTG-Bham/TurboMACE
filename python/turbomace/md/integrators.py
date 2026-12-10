@@ -73,14 +73,16 @@ def stress(w, kinetic_tensor, volume):
 
 def half_kick(vel, forces, inv_mass, h):
     """``v += h f / m`` in place (``h`` is half a time step)."""
-    vel.addcmul_(forces, inv_mass[:, None], value=h)
+    # Plain multiply then add, not torch's fused add_(alpha=)/addcmul_/lerp: on arm64 those round differently in
+    # their vector loop and scalar tail, so an atom's bits would depend on the batch it runs in.
+    vel.add_(forces * inv_mass[:, None] * h)
 
 
 def langevin_o(vel, c1, sigma, generator):
     """Exact Ornstein-Uhlenbeck step ``v <- c1 v + sigma xi`` in place, with ``sigma`` per atom
     ``(N, 1)`` (``sqrt((1 - c1^2) kT/m)``)."""
     noise = torch.randn(vel.shape, dtype=vel.dtype, device=vel.device, generator=generator)
-    vel.mul_(c1).addcmul_(noise, sigma)
+    vel.mul_(c1).add_(noise * sigma)
 
 
 def bussi_rescale(vel, mass, system, n_systems, dof, kt, c, chi_mask, generator):
@@ -155,7 +157,7 @@ def bussi_streams(seed: int):
 
 def langevin_o_hash(vel, c1, sigma, keys, step, seed):
     """:func:`langevin_o` with counter-based noise."""
-    vel.mul_(c1).addcmul_(hashed_normals(keys, step, langevin_stream(seed)), sigma)
+    vel.mul_(c1).add_(hashed_normals(keys, step, langevin_stream(seed)) * sigma)
 
 
 def bussi_alpha(k, dof, kt, c, chi, r1):

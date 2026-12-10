@@ -91,7 +91,9 @@ class QTB(RestartableBath, Thermostat):
         impulse = sample * (2 * gd * st.inv_mass[:, None]).sqrt()
         if self.adaptive:
             centre = st.vel.clone()
-        st.vel.mul_((1 - gd / 2) / (1 + gd / 2)).add_(impulse, alpha=1 / (1 + gd / 2))
+        # A separate multiply and add, not add_(alpha=): torch's fused form rounds differently in its vector loop and
+        # its scalar tail on arm64, so a structure's bits would depend on the batch it runs in.
+        st.vel.mul_((1 - gd / 2) / (1 + gd / 2)).add_(impulse * (1 / (1 + gd / 2)))
         if st.fix_com:
             st.remove_com_velocity()
         if self.adaptive:
@@ -141,8 +143,9 @@ class AdaptiveQTB(QTB):
         # u = sqrt(m) v and r = R/sqrt(m); the common FFT normalisation cancels in the residual.
         u = torch.fft.rfft(data["velocity"] * window)
         r = torch.fft.rfft(data["noise"] * window) * math.sqrt(2 * self.friction / st.timestep)
-        data["cross"] = data["cross"].lerp((u.conj() * r).real.mean(1), 1 - self.memory)
-        data["power"] = data["power"].lerp(u.abs().square().mean(1), 1 - self.memory)
+        # Exponential averages written out: torch's lerp, like add_(alpha=), is batch-dependent on arm64.
+        data["cross"] = data["cross"] + ((u.conj() * r).real.mean(1) - data["cross"]) * (1 - self.memory)
+        data["power"] = data["power"] + (u.abs().square().mean(1) - data["power"]) * (1 - self.memory)
         loss = self.friction * data["coupling"] * data["power"]
         # Dimensionless FDT imbalance. A positive value means too little energy at this frequency.
         denom = data["cross"].abs() + loss
