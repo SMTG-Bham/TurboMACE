@@ -81,6 +81,20 @@ def test_doctor_passes_on_this_machine():
     assert human.returncode == 0 and "all checks passed" in human.stdout
 
 
+def test_doctor_fails_when_two_openmp_runtimes_are_loaded(monkeypatch):
+    from turbomace_doctor import cli
+
+    images = ["/torch/lib/libomp.dylib", "/homebrew/lib/libomp.dylib"]
+    extension = dict(version="test", cpu_module="_core", cpu_isa="base", cpu_modules_built=["_core"],
+                     blas={}, num_threads=1, has_host_dispersion=True, has_cuda=False, has_metal=False,
+                     hip_module=False, openmp_images=images)
+    monkeypatch.setattr(cli, "_probe", lambda args, timeout: extension)
+    report = cli.run_doctor(smoke=False)
+    check = next(c for c in report["checks"] if c["name"] == "openmp")
+    assert not report["ok"] and check["status"] == "fail"
+    assert all(path in check["detail"] for path in images)
+
+
 def test_doctor_checks_the_cuda_backend_when_a_device_is_visible():
     from support.devices import cuda_available
 

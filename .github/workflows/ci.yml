@@ -46,6 +46,12 @@ jobs:
         run: >-
           python -m pytest -q -W ignore tests/parity/test_polar.py -m "not cuda and not slow" --durations=20
           --cov=turbomace --cov-append --cov-report=xml --cov-report=term
+      # The earlier CPU suite exercises torch 2.8; newer macOS wheels use a different libomp install name.
+      - name: Two-thread CPU inference with PyTorch 2.15
+        if: runner.os == 'macOS'
+        run: |
+          python -m pip install --target "$RUNNER_TEMP/torch215" torch==2.15.0
+          PYTHONPATH="$RUNNER_TEMP/torch215" python -m pytest -q tests/backends/cpu/test_macos_openmp.py --cov=turbomace --cov-append --cov-report=
       # Python line coverage of the CPU suite and the polar checks; the C++ engines are not measured
       - name: Upload coverage report artifact
         if: ${{ !cancelled() && hashFiles('coverage.xml') != '' }}
