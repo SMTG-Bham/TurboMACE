@@ -29,9 +29,9 @@ __device__ __forceinline__ double max_nan(double a, double b) {
 
 // One block per system. The sequence is that of MDStepper.before_forces plus the step graph's snapshot and skin
 // bound (md/_stepgraph.py _pre), each torch kernel's rounding kept:
-//   ring[slot] = state; v += half f invm (addcmul: fma(half, f invm, v)); x += half v (add with alpha: fma);
-//   Langevin: v = v c1; v = v + xi sigma (addcmul with value 1); fix_com: v -= (sum_rows m v) / M (rows in order, one thread per
-//   column, products rounded); x += half v (or x += dt v for the unsplit step); bound = 2 max |x - anchor| + extra.
+//   Save the state, then round the products and sums in the kick and drifts separately, as in the Python stepper.
+//   Langevin scales the velocity before adding noise. If requested, remove the mass-weighted mean velocity
+//   in row order before the final drift. The skin bound is twice the maximum displacement plus extra.
 __global__ void __launch_bounds__(kBlock) k_md_pre(MdPreArgs a) {
   const int64_t s = blockIdx.x;
   const int64_t* off = P<const int64_t>(a.offsets);
@@ -72,13 +72,13 @@ __global__ void __launch_bounds__(kBlock) k_md_pre(MdPreArgs a) {
     const double im = invm[i];
     for (int k = 0; k < 3; ++k) {
       const int64_t e = 3 * i + k;
-      double v = __fma_rn(half, __dmul_rn(F[e], im), vel[e]);
+      double v = __dadd_rn(vel[e], __dmul_rn(__dmul_rn(F[e], im), half));
       if (a.langevin) {
-        pos[e] = __fma_rn(half, v, pos[e]);
+        pos[e] = __dadd_rn(pos[e], __dmul_rn(v, half));
         v = __dmul_rn(v, a.c1);
         v = __dadd_rn(v, __dmul_rn(P<const double>(a.noise)[e], P<const double>(a.sigma)[i]));
       } else {
-        pos[e] = __fma_rn(a.dt, v, pos[e]);
+        pos[e] = __dadd_rn(pos[e], __dmul_rn(v, a.dt));
       }
       vel[e] = v;
     }
@@ -102,7 +102,7 @@ __global__ void __launch_bounds__(kBlock) k_md_pre(MdPreArgs a) {
           v = __dsub_rn(v, q[k]);
           vel[e] = v;
         }
-        pos[e] = __fma_rn(half, v, pos[e]);
+        pos[e] = __dadd_rn(pos[e], __dmul_rn(v, half));
       }
     }
     __syncthreads();
@@ -154,7 +154,7 @@ __global__ void __launch_bounds__(kBlock) k_md_pre(MdPreArgs a) {
 __global__ void k_md_post(int64_t n3, double half, double* __restrict__ vel, const double* __restrict__ F,
                           const double* __restrict__ invm, int64_t* __restrict__ nstep) {
   const int64_t e = blockIdx.x * int64_t(blockDim.x) + threadIdx.x;
-  if (e < n3) vel[e] = __fma_rn(half, __dmul_rn(F[e], invm[e / 3]), vel[e]);
+  if (e < n3) vel[e] = __dadd_rn(vel[e], __dmul_rn(__dmul_rn(F[e], invm[e / 3]), half));
   if (e == 0) *nstep += 1;
 }
 

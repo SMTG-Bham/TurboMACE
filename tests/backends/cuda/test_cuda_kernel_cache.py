@@ -352,14 +352,15 @@ def test_helper_executable(tmp_path):
     whose key does not match its inputs is refused, the job file is deleted, a bad job fails cleanly."""
     exe = os.path.join(os.path.dirname(core.__file__), "turbomace-nvrtc-helper")
     assert os.access(exe, os.X_OK)
-    nvrtc = [ln.split()[-1] for ln in open("/proc/self/maps") if os.path.basename(ln.split()[-1]).startswith("libnvrtc.so")]
+    # The NVRTC version is part of the cache key. Torch can map additional versions.
+    nvrtc = core._nvrtc_library()
     assert nvrtc
     cache = tmp_path / "kc"
     src = 'extern "C" __global__ void k(float* x) { x[threadIdx.x] *= 2.0f; }'
     arch = "--gpu-architecture=sm_80"
     good = core._kernel_cache_key(src, "k.cu", arch, "", "")
     job = tmp_path / "job"
-    job.write_bytes(_job_file(str(cache), nvrtc[0], [("k.cu", src, arch, good), ("k2.cu", src, arch, "00" * 32)]))
+    job.write_bytes(_job_file(str(cache), nvrtc, [("k.cu", src, arch, good), ("k2.cu", src, arch, "00" * 32)]))
     p = subprocess.run([exe, str(job)], capture_output=True, text=True, timeout=300)
     assert p.returncode == 1 and "key mismatch" in p.stderr, p.stderr
     assert not job.exists()
@@ -368,7 +369,7 @@ def test_helper_executable(tmp_path):
     magic, fmt, _, size, key, sha = HEADER.unpack_from(data)
     assert magic == b"TMKCUBN\0" and key.hex() == good and size == len(data) - HEADER.size > 0
     assert hashlib.sha256(data[HEADER.size:]).digest() == sha
-    job.write_bytes(_job_file(str(cache), nvrtc[0], [("k.cu", src, arch, good)]))  # on disk already
+    job.write_bytes(_job_file(str(cache), nvrtc, [("k.cu", src, arch, good)]))  # on disk already
     assert subprocess.run([exe, str(job)], timeout=300).returncode == 0
     assert (cache / (good + ".cubin")).read_bytes() == data
     job.write_bytes(b"not a job")
