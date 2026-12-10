@@ -55,6 +55,11 @@ def _cuda_gpu_list(atoms_list) -> bool:
 # a polar model's total multipoles per atom are [q, p_y, p_z, p_x] (l = 1 in the order of the harmonics of (y, z, x),
 # PolarMACE's frame; charge-only models have column 0 alone): the columns of the charges and Cartesian dipoles
 _CHARGE_COLS, _DIPOLE_COLS = [0], [3, 1, 2]
+# compute()'s per-atom outputs, rows in the order of the concatenated atoms; every other output has one row per
+# structure. Whatever splits a batch and puts the results back (the HIP species regrouping, MultiGPU.compute) moves
+# these structure by structure: a new per-atom output must be added here.
+_PER_ATOM_OUTPUTS = ("forces", "node_energy", "atom_virial", "charges", "dipoles", "spins", "spin_charge_density",
+                     "latent_charges", "les_node_energy")
 _CUDA_RELEASE_CACHE_ATOMS = 1 << 20  # compute(): free torch's cached neighbour-list blocks before larger engine calls
 _PACKED_IO_MAX_ATOMS = 1 << 18  # packed host transfers (_cuda_io) up to this many atoms per call; larger calls copy per array
 # compute_graph(atom_virial=...) of the inner call that runs with the per-atom virial output already set
@@ -325,7 +330,8 @@ class TurboMACE:
         (float32 node features and spline tables). Positions, shifts and outputs remain
         float64 on CPU/CUDA/HIP and the Metal host-array path; resident MPS tensors are float32.
     dispersion : Dispersion, optional
-        Optional D3(BJ) or D4 correction (CUDA, or float64 OpenMP on the host for CPU/HIP/Metal).
+        Optional DFT-D2, D3 (BJ, zero, D3M) or D4 correction (CUDA, or float64 OpenMP on the host for
+        CPU/HIP/Metal).
         Geometry and outputs remain in Angstrom/eV. CUDA adds the correction
         within its native evaluation call. HIP completes output readback, then
         adds the host correction synchronously before returning the combined result.
@@ -1080,7 +1086,8 @@ class TurboMACE:
             tensor ``(S, 3, 3)`` on the model's device (CUDA or CPU; on Metal float64 on the CPU or float32 on
             ``mps``). Required with dispersion:
             row-vector cells in Angstrom, shape ``(S, 3, 3)``, and boolean periodic flags ``(S, 3)`` or ``(3,)``. Host arrays avoid an extra
-            device-to-host transfer. D4 requires all or no periodic directions per system. Metal and HIP models add the
+            device-to-host transfer. D4 takes slabs and wires in a cell of non-zero volume (its charge model sums
+            images in three dimensions for any periodic system). Metal and HIP models add the
             correction on the host in float64; with resident MPS tensors it is computed from the float32 positions
             and added to the float32 outputs.
         atomic_numbers : array_like, optional
@@ -1975,8 +1982,7 @@ class TurboMACE:
             # system permutation. Empty structures own an empty slice.
             offsets = np.zeros(len(original_atoms) + 1, dtype=np.int64)
             np.cumsum([len(atoms) for atoms in original_atoms], out=offsets[1:])
-            for key in ("forces", "node_energy", "charges", "dipoles", "spins", "spin_charge_density",  # per atom
-                        "latent_charges", "les_node_energy"):
+            for key in _PER_ATOM_OUTPUTS:
                 if key not in result:
                     continue
                 grouped, restored, cursor = result[key], np.empty_like(result[key]), 0
