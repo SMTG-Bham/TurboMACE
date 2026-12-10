@@ -3,7 +3,8 @@
 PyTorch's macOS wheels bundle their own ``libomp.dylib`` (``torch/lib``) with the install name of Homebrew's
 libomp, which a TurboMACE build from source links. Imported in the order turbomace, then torch, the process holds two
 copies, and the second to start aborts it ("OMP: Error #15"). Loading torch's copy before the extension makes dyld
-resolve the extension's libomp to it, so both use one runtime. torch is located, not imported.
+resolve the extension's libomp to it, so both use one runtime. torch is located on ``sys.path`` by its files, without
+the import system, so it is neither imported nor looked up as a module.
 """
 
 import sys
@@ -14,18 +15,13 @@ def share_torch_openmp():
     if sys.platform != "darwin" or "turbomace._core" in sys.modules:
         return
     import ctypes
-    import importlib.util
     import os
 
-    try:
-        spec = importlib.util.find_spec("torch")
-    except (ImportError, ValueError):
-        return
-    if spec is None or not spec.submodule_search_locations:
-        return
-    for root in spec.submodule_search_locations:
-        lib = os.path.join(root, "lib", "libomp.dylib")
-        if os.path.exists(lib):
+    for entry in sys.path:
+        if not isinstance(entry, str):
+            continue
+        lib = os.path.join(entry or os.curdir, "torch", "lib", "libomp.dylib")
+        if os.path.isfile(lib):
             try:
                 ctypes.CDLL(lib, mode=ctypes.RTLD_GLOBAL)
             except OSError:
