@@ -20,6 +20,9 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: {python-version: "3.12"}
+      # Which CPU the runner has: results compared across code paths in fp32, and some bit checks, depend on it
+      - name: Runner CPU
+        run: lscpu 2>/dev/null || sysctl -n machdep.cpu.brand_string hw.ncpu hw.memsize
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libopenblas-dev
       - if: runner.os == 'macOS'

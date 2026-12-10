@@ -18,12 +18,13 @@ BATCH_BITS = sys.platform != "darwin"
 BATCH_ROUNDING = {"fp64": (1e-12, 1e-12), "fp32": (1e-5, 1e-6)}
 
 
-def assert_batch_equal(actual, desired, precision="fp64", err_msg=""):
+def assert_batch_equal(actual, desired, precision="fp64", err_msg="", bits=None):
     """``actual`` (a structure's results from one batch) equals ``desired`` (from another) bit for bit where the
-    results do not depend on the batch (:data:`BATCH_BITS`), else to :data:`BATCH_ROUNDING` of ``precision``, or
-    ``(rtol, atol)`` given directly. Structured arrays (logs) are compared field by field."""
+    results do not depend on the batch (:data:`BATCH_BITS`, or ``bits`` given directly), else to
+    :data:`BATCH_ROUNDING` of ``precision``, or ``(rtol, atol)`` given directly. Structured arrays (logs) are compared
+    field by field."""
     actual, desired = np.asarray(actual), np.asarray(desired)
-    if BATCH_BITS:
+    if BATCH_BITS if bits is None else bits:
         np.testing.assert_array_equal(actual, desired, err_msg=err_msg)
         return
     rtol, atol = BATCH_ROUNDING[precision] if isinstance(precision, str) else precision
