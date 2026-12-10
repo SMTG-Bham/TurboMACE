@@ -18,6 +18,15 @@ from turbomace import load
 from turbomace.torchsim import TorchSimModel
 
 
+def _integrate_crescale(inputs, model, seed, **kwargs):
+    if hasattr(ts.Integrator, "npt_crescale_isotropic"):
+        state = ts.initialize_state(inputs, model.device, model.dtype)
+        state.rng = seed
+        return ts.integrate(state, model, integrator=ts.Integrator.npt_crescale_isotropic, **kwargs)
+    return ts.integrate(inputs, model, integrator=ts.Integrator.npt_isotropic_crescale,
+                        init_kwargs={"seed": seed}, **kwargs)
+
+
 class CheckedSkin(TorchSimModel):
     def __init__(self, model, fresh):
         super().__init__(model, skin=0.5)
@@ -66,8 +75,8 @@ def test_autobatched_changing_cells_match_fresh_graphs(device, workflow):
     budget = dict(memory_scales_with="n_atoms", max_memory_scaler=3)
     if workflow == "npt":
         batches = ts.BinningAutoBatcher(model, **budget)
-        final = ts.integrate(inputs, model, integrator=ts.Integrator.npt_isotropic_crescale, n_steps=steps,
-                             temperature=100., timestep=.0005, autobatcher=batches, init_kwargs={"seed": 157},
+        final = _integrate_crescale(inputs, model, seed=157, n_steps=steps,
+                             temperature=100., timestep=.0005, autobatcher=batches,
                              external_pressure=0.0)
     else:
         batches = ts.InFlightAutoBatcher(model, **budget)
@@ -123,8 +132,8 @@ def test_trained_water_autobatched_runs_match_fresh_graphs(workflow):
     budget = dict(memory_scales_with="n_atoms", max_memory_scaler=len(c))
     if workflow == "npt":
         batches = ts.BinningAutoBatcher(model, **budget)
-        final = ts.integrate(inputs, model, integrator=ts.Integrator.npt_isotropic_crescale, n_steps=steps,
-                             temperature=300., timestep=.0005, autobatcher=batches, init_kwargs={"seed": 492},
+        final = _integrate_crescale(inputs, model, seed=492, n_steps=steps,
+                             temperature=300., timestep=.0005, autobatcher=batches,
                              external_pressure=0.0)
     else:
         batches = ts.InFlightAutoBatcher(model, **budget)

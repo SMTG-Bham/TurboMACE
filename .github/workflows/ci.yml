@@ -1,5 +1,8 @@
 name: ci
-on: [push, pull_request]
+on:
+  pull_request:
+  push:
+    branches: [main]
 concurrency:  # a newer push to the same branch supersedes a running check
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -48,8 +51,12 @@ jobs:
         run: |
           pip install --no-deps plumed==2.10.0
           echo "PLUMED_KERNEL=$HOME/plumed/lib/libplumedKernel.so" >> "$GITHUB_ENV"
-      # CUDA tests need a GPU, slow tests download foundation models, Metal tests run in their own job below
-      - run: python -m pytest -q -W ignore tests/ -m "not cuda and not slow and not metal" --durations=20 --cov=turbomace --cov-report=
+      # CUDA tests need a GPU, slow tests download foundation models, Metal tests run in their own job below.
+      # One worker per runner core: OMP_NUM_THREADS=1 above leaves the other cores idle in a serial run.
+      - name: CPU test suite
+        run: >-
+          python -m pytest -q -W ignore tests/ -m "not cuda and not slow and not metal" -n auto --dist worksteal
+          --durations=20 --cov=turbomace --cov-report=
       - name: Benchmark smoke and accuracy checks
         run: python -m bench.suite run --config bench/configs/smoke.json --output bench/results/ci-smoke.json
       # Keep the ordinary suite on its pinned MACE API; the polar and MACELES oracles need a newer one.
@@ -71,10 +78,10 @@ jobs:
           python -m pytest -q -W ignore tests/parity/test_polar_response.py tests/parity/test_polar_pair_repulsion.py
           tests/parity/test_maceles.py -m "not cuda and not slow and not metal" --durations=20
           --cov=turbomace --cov-append --cov-report=
-      # metatrain needs a newer vesin than the dev pin, so it goes in after every suite that uses the pin
+      # Install the multi-head metatrain release after the oracles: its MACE extra uses mace-torch 0.3.14 and vesin 0.6.x.
       - name: metatrain checkpoint export
         run: |
-          pip install "metatrain[mace]==2026.1"
+          pip install "metatrain[mace]==2026.4.1"
           python -m pytest -q -W ignore tests/export/test_metatrain.py --durations=20 --cov=turbomace --cov-append --cov-report=
       # The earlier CPU suite exercises torch 2.8; newer macOS wheels use a different libomp install name.
       - name: Two-thread CPU inference with PyTorch 2.15
@@ -85,6 +92,8 @@ jobs:
       - name: Coverage report
         if: ${{ !cancelled() && hashFiles('.coverage') != '' }}
         run: |
+          # fold in any subprocess data files the pytest runs left uncombined (none is not an error)
+          python -m coverage combine --append || true
           python -m coverage xml
           python -m coverage report --sort=miss | tail -30
       # Python line coverage of the CPU suite and the oracle checks; the C++ engines are not measured
@@ -96,15 +105,6 @@ jobs:
           path: coverage.xml
           if-no-files-found: error
           retention-days: 7
-      - name: Upload coverage to Codecov
-        if: ${{ !cancelled() && hashFiles('coverage.xml') != '' }}
-        uses: codecov/codecov-action@v5
-        with:
-          token: ${{ secrets.CODECOV_TOKEN }}
-          files: coverage.xml
-          flags: cpu-${{ runner.os }}
-          disable_search: true
-          fail_ci_if_error: false
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -142,13 +142,42 @@ jobs:
       - name: Metal coverage report
         if: ${{ !cancelled() && hashFiles('.coverage') != '' }}
         run: python -m coverage xml
-      - name: Upload Metal coverage to Codecov
+      - name: Upload Metal coverage report artifact
         if: ${{ !cancelled() && hashFiles('coverage.xml') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-xml-metal-macOS
+          path: coverage.xml
+          if-no-files-found: error
+          retention-days: 7
+  codecov:
+    needs: [cpu-tests, metal-tests]
+    # Upload even when a test fails; the report check below still requires all three reports
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: coverage-xml-*
+          path: reports
+      - name: Verify all three coverage reports
+        id: reports
+        run: |
+          files=(reports/coverage-xml-{ubuntu-latest,macos-latest,metal-macOS}/coverage.xml)
+          for file in "${files[@]}"; do
+            if [[ ! -s "$file" ]]; then
+              echo "::error::Missing or empty coverage report $file"
+              exit 1
+            fi
+          done
+          IFS=,
+          echo "files=${files[*]}" >> "$GITHUB_OUTPUT"
+      - name: Upload complete coverage to Codecov
         uses: codecov/codecov-action@v5
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: coverage.xml
-          flags: metal-macOS
+          files: ${{ steps.reports.outputs.files }}
           disable_search: true
           fail_ci_if_error: false
   cuda-compile:

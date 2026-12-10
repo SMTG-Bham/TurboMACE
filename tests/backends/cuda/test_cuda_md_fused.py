@@ -44,7 +44,7 @@ def test_fused_md_halves_match_torch(mode):
         noise = rnd(N, 3)
         anchor = pos0 + rnd(N, 3) * 0.01
         # second half kick and the step counter
-        v = vel0.clone().addcmul_(F, inv[:, None], value=half)
+        v = vel0.clone().add_(F * inv[:, None] * half)
         v2, ns = vel0.clone(), torch.zeros((), dtype=torch.int64, device=dev)
         core.md_post(N, half, v2.data_ptr(), F.data_ptr(), inv.data_ptr(), ns.data_ptr(), stream)
         assert _bits(v, v2) == 0 and int(ns) == 1
@@ -73,15 +73,15 @@ def test_fused_md_halves_match_torch(mode):
         a.chk, a.scratch, a.ticket = chk.data_ptr(), scratch.data_ptr(), ticket.data_ptr()
         core.md_pre(a, stream)
         p, v = pos0.clone(), vel0.clone()
-        v.addcmul_(F, inv[:, None], value=half)
+        v.add_(F * inv[:, None] * half)
         if lang:
-            p.add_(v, alpha=half)
-            v.mul_(c1).addcmul_(noise, sigma)
+            p.add_(v * half)
+            v.mul_(c1).add_(noise * sigma)
             if com:
                 v.sub_((seg.sum(mass[:, None] * v) / total[:, None])[system])
-            p.add_(v, alpha=half)
+            p.add_(v * half)
         else:
-            p.add_(v, alpha=dt)
+            p.add_(v * dt)
         bound = 2.0 * torch.linalg.vector_norm(p - anchor, dim=-1).amax() + extra
         assert _bits(p, pv) == 0 and _bits(v, vv) == 0
         assert abs(float(chk[1, 0]) - float(bound)) <= 4e-16 * float(bound) and float(chk[1, 1]) == 0.0
