@@ -2,6 +2,11 @@
 
 Unreleased updates:
 
+- `MultiGPU.compute` no longer fails on polar and MACELES models. It put back only `forces`, `node_energy`,
+  `charges` and `dipoles` atom by atom and took the other per-atom outputs (`spins`, `spin_charge_density`,
+  `latent_charges`, `les_node_energy`) for per-structure ones, so any batch with a multi-atom structure raised
+  `ValueError: shape mismatch`. The per-atom outputs are now one list, `model._PER_ATOM_OUTPUTS`, shared with the
+  HIP batch reordering of `TurboMACE.compute`; a CPU test checks every output's rows against one device.
 - The work-in-progress notes in `docs/development/` and the AMD and Intel plans in `build_tools/` are
   removed. Their content is now in the issue tracker: the HIP status, design notes, CUDA audits and
   acceptance matrix under #198, the MI210 runtime-preparation results under #209, and the Intel
