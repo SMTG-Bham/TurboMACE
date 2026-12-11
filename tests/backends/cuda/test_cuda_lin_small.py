@@ -51,7 +51,7 @@ def _run_cached(precision, env_items, tile_rows):
     tests = str(Path(__file__).resolve().parents[2])
     with tempfile.TemporaryDirectory() as d:
         out = os.path.join(d, "r.npy")
-        env = python_env(dict(env_items), remove=("TM_PROFILE", "TM_LIN_SMALL_N"))
+        env = python_env(dict(env_items), remove=("TM_PROFILE", "TM_LIN_SMALL_N", "TM_LIN_SMALL_ELEM_ROWS"))
         src = _CHILD.format(tests=tests, precision=precision, variants=VARIANTS, out=out, tile_rows=tile_rows)
         run_python(src, env=env, options=("-W", "ignore"))
         return np.load(out)
@@ -96,6 +96,25 @@ def test_lin_small_tile_variants(precision):
         outs[name] = _run(precision, {**base, **extra})
         rel = np.abs(outs[name] - ref) / np.maximum(1.0, np.abs(ref))
         assert rel.max() <= tol, (name, rel.max())
+
+
+def test_lin_small_elem_rows_fp64():
+    """fp64 elem_linear above TM_LIN_SMALL_N takes the small-row kernel while the whole graph has at most
+    TM_LIN_SMALL_ELEM_ROWS rows per non-empty element range. With the size rule off (TM_LIN_SMALL_N=0) the
+    default runs it on the elem_linear ops only: it agrees with cuBLAS to rounding, gives the same bits with graph
+    replay, and a tiled call agrees with the untiled one. TM_LIN_SMALL_ELEM_ROWS=0 is cuBLAS throughout."""
+    cublas = _run("fp64", {"TM_LIN_SMALL": "0", "TM_GRAPH": "0"})
+    off = _run("fp64", {"TM_LIN_SMALL_N": "0", "TM_LIN_SMALL_ELEM_ROWS": "0", "TM_GRAPH": "0"})
+    assert np.array_equal(off, cublas)
+    on = _run("fp64", {"TM_LIN_SMALL_N": "0", "TM_GRAPH": "0"})
+    assert np.array_equal(on, _run("fp64", {"TM_LIN_SMALL_N": "0", "TM_GRAPH": "1"}))
+    rel = np.abs(on - cublas) / np.maximum(1.0, np.abs(cublas))
+    assert rel.max() <= 1e-11, rel.max()
+    assert not np.array_equal(on, cublas)  # the kernel did run
+    every = _run("fp64", {"TM_LIN_SMALL": "1", "TM_GRAPH": "0"})
+    assert not np.array_equal(on, every)  # on the elem_linear ops only
+    tiled = _run("fp64", {"TM_LIN_SMALL_N": "0", "TM_GRAPH": "0"}, tile_rows=16)
+    assert (np.abs(tiled - on) / np.maximum(1.0, np.abs(on))).max() <= 1e-12
 
 
 def test_lin_tc_matches_cublas_fp32():

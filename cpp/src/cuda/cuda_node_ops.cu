@@ -945,6 +945,7 @@ struct CLinear : COp {
     ls_mode = v ? std::atoi(v) : -1;
     const char* vn = std::getenv("TM_LIN_SMALL_N");
     ls_max_n = vn ? int64_t(std::atoll(vn)) : int64_t(sizeof(fp) == 4 ? 1280 : 512);
+    le_rows = env_int("TM_LIN_SMALL_ELEM_ROWS", 1024);
     const char* vc = std::getenv("TM_LIN_SMALL_CTA");
     ls_cta = vc ? std::max(1, std::atoi(vc)) : 2;
     const char* vk = std::getenv("TM_LIN_SMALL_KCD");
@@ -978,7 +979,21 @@ struct CLinear : COp {
   }
   bool use_small(const CudaEngineImpl& E, const void* x, const void* y) const {
     if (!ls_ok || ls_mode == 0 || ((uintptr_t(x) | uintptr_t(y)) & 15)) return false;
-    return ls_mode == 1 || E.g.N <= ls_max_n;
+    return ls_mode == 1 || E.g.N <= ls_max_n || short_ranges(E);
+  }
+  // fp64 elem_linear above TM_LIN_SMALL_N (TM_LIN_SMALL_ELEM_ROWS, default 1024; 0 off): cuBLAS runs one GEMM per
+  // path and element range, the small-row kernel one launch per op and direction, which is faster while the ranges
+  // are short. The test is the whole graph's mean rows per non-empty range (E.g, so tiles and checkpoint replays take
+  // the path of an untiled call). On a B200 (MACE-OMAT-0 medium) the small-row kernel was faster in both directions
+  // at 171-853 mean rows and slower at 2667-2880. fp32 above TM_LIN_SMALL_N takes the tensor-core kernel, which
+  // also runs every element range in one launch.
+  int64_t le_rows = 1024;
+  bool short_ranges(const CudaEngineImpl& E) const {
+    if (!per_elem || sizeof(fp) != 8 || le_rows <= 0) return false;
+    const auto& ep = E.g.elem_ptr_h;
+    int64_t ranges = 0;
+    for (size_t e = 0; e + 1 < ep.size(); ++e) ranges += ep[e + 1] > ep[e];
+    return ranges > 0 && E.g.N <= le_rows * ranges;
   }
   // TM_LIN_NARROW: linears the small-row kernel cannot take for their multiplicities (the readouts' 1x0e), on
   // the graphs it would take: 0 off (cuBLAS), 1 any size, default up to TM_LIN_SMALL_N nodes
