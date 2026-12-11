@@ -12,6 +12,7 @@
   <a href="https://pypi.org/project/turbomace/"><img src="https://img.shields.io/pypi/v/turbomace?cacheSeconds=300&amp;logo=pypi&amp;logoColor=white" alt="PyPI version"></a>
   <a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&amp;logoColor=white" alt="Python requirement: 3.10 or newer"></a>
   <a href="https://turbomace.readthedocs.io/en/latest/"><img src="https://img.shields.io/badge/Docs-User%20guide-8CA1AF?logo=readthedocs&amp;logoColor=white" alt="Documentation"></a>
+  <a href="https://arxiv.org/abs/2612.15932"><img src="https://img.shields.io/badge/arXiv-2612.15932-B31B1B?logo=arxiv&amp;logoColor=white" alt="arXiv paper 2612.15932"></a>
 </p>
 
 # TurboMACE
