@@ -11,7 +11,7 @@ source scripts/cluster/env.sh
 bash scripts/cluster/build.sh
 ```
 
-Load the same runtime and compiler modules in each job. Use a GPU compute node to test the CUDA build. See [Installation](../getting-started/installation.md) for a manual build.
+Load the same runtime and compiler modules in each job. Use a GPU compute node to test the CUDA build. See [Build from source](../getting-started/installation.md#build-from-source) for a manual build.
 
 ## Submit a single-node job
 

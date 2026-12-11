@@ -32,7 +32,7 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Physics",
 ]
 requires-python = ">=3.10"
-dependencies = ["numpy>=2", "safetensors>=0.4"]
+dependencies = ["numpy>=2", "safetensors>=0.4", "ase>=3.23"]
 
 [project.urls]
 Repository = "https://github.com/SMTG-Bham/TurboMACE"
@@ -41,6 +41,7 @@ Issues = "https://github.com/SMTG-Bham/TurboMACE/issues"
 
 [project.optional-dependencies]
 export = ["torch>=2.3", "mace-torch>=0.3.10"]
+# ase is a core dependency; the extra is kept so that existing `turbomace[ase,...]` installs still resolve.
 ase = ["ase>=3.23"]
 torchsim = ["torch>=2.3", "torch-sim-atomistic>=0.5"]
 symmetry = ["moyopy>=0.4"]

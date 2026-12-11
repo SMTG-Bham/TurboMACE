@@ -1,42 +1,54 @@
 # Installation
 
-Build from source on Linux or macOS with Python 3.10–3.13 (the tested versions), a C++20 compiler, CMake 3.24 or newer and BLAS development libraries. On Linux, GCC 13 is a tested compiler choice. Install OpenBLAS and its CBLAS headers. For example, on Ubuntu 24.04 use `sudo apt install build-essential cmake libopenblas-dev python3-venv python3-dev`. On macOS, install the Xcode Command Line Tools for Accelerate and Metal.
+Install TurboMACE from PyPI with Python 3.10–3.13. The `export` extra installs everything needed for the [first calculation](quickstart.md).
 
-## Install and check the engine
+```bash
+pip install "turbomace[export]"
+```
 
-Run the following from a terminal. The `ase` and `export` extras install everything needed for the [first calculation](quickstart.md).
+Then run `turbomace doctor` to list the available devices and run a calculation with a bundled test model. Use `turbomace version` to inspect the compiled options even when the extension fails to load.
+
+The `export` extra installs PyTorch's default build if PyTorch is missing, which on Linux is a CUDA build of several GB. For a CPU-only build, a particular CUDA version or your cluster's own PyTorch, install it first by following the [PyTorch instructions](https://pytorch.org/get-started/locally/), for example `pip install torch --index-url https://download.pytorch.org/whl/cpu`. pip keeps an existing PyTorch 2.3 or newer.
+
+## What the PyPI wheels include
+
+| Platform | Backends |
+| --- | --- |
+| Linux x86_64 (glibc 2.28 or newer) | CPU |
+| macOS on Apple Silicon (macOS 14 or newer) | CPU and Apple Metal. Select Metal at load time with `device="metal", precision="fp32"`. |
+
+For NVIDIA CUDA or AMD HIP, [build from source](#build-from-source). On other platforms, such as Linux on ARM or Intel macOS, pip compiles the source distribution instead, which needs the toolchain described below.
+
+## Install only the interfaces you use
+
+The base installation (`pip install turbomace`) includes NumPy, safetensors and ASE. Add `export` to convert checkpoints, `torchsim` to run torch-sim, and `symmetry` for space-group identification. The torch-sim versions supported by the extra require Python 3.12 or newer. The built-in MD and relaxation drivers also require PyTorch. For a converted model, you can install PyTorch without installing mace-torch.
+
+## Build from source
+
+Build from source for GPU backends other than Metal, or to change compile options. You need Linux or macOS with a C++20 compiler, CMake 3.24 or newer and BLAS development libraries. On Linux, GCC 13 is a tested compiler choice. Install OpenBLAS and its CBLAS headers. For example, on Ubuntu 24.04 use `sudo apt install build-essential cmake libopenblas-dev python3-venv python3-dev`. On macOS, install the Xcode Command Line Tools for Accelerate and Metal.
 
 ```bash
 git clone https://github.com/SMTG-Bham/TurboMACE.git
 cd TurboMACE
-python -m venv .venv
-source .venv/bin/activate
-python -m pip install ".[ase,export]"
-turbomace doctor
+pip install ".[export]"
 ```
 
-`turbomace doctor` lists available devices and runs a calculation with a bundled test model. Use `turbomace version` to inspect the compiled options even when the extension fails to load.
-
-## Build for your device
-
-Run these commands from the cloned repository.
+Run the device-specific commands below from the cloned repository.
 
 | Device | Build |
 | --- | --- |
 | CPU | Set `TURBOMACE_CUDA=OFF` to skip CUDA detection on a Linux host with a toolkit installed. |
-| NVIDIA CUDA | Use compute capability 8.0 or newer. Install a full CUDA 12 or 13 toolkit with `nvcc`, cuBLAS and NVRTC, and a compatible host compiler. Use `TURBOMACE_CUDA=ON python -m pip install ".[ase,export]"` to require CUDA. |
-| Apple Metal | The macOS build enables Metal when available. Homebrew’s `libomp` enables CPU OpenMP. Select Metal at load time with `device="metal", precision="fp32"`. |
+| NVIDIA CUDA | Use compute capability 8.0 or newer. Install a full CUDA 12 or 13 toolkit with `nvcc`, cuBLAS and NVRTC, and a compatible host compiler. Use `TURBOMACE_CUDA=ON pip install ".[export]"` to require CUDA. |
+| Apple Metal | The macOS build enables Metal when available. Homebrew’s `libomp` enables CPU OpenMP. |
 | AMD HIP (experimental) | On a Linux ROCm host with HIP-Clang, hipBLAS and hipCUB, select your GPU architecture explicitly. For MI210 use the command below. Check [AMD workflow support](../guide/hip.md) before choosing a simulation driver. |
 
 ```bash
-TURBOMACE_CUDA=OFF TURBOMACE_HIP=ON python -m pip install ".[ase,export]" \
+TURBOMACE_CUDA=OFF TURBOMACE_HIP=ON pip install ".[export]" \
     -Ccmake.define.CMAKE_HIP_ARCHITECTURES=gfx90a
 ```
 
 On a CUDA login node, pass the compute-node target explicitly, for example `-Ccmake.define.CMAKE_CUDA_ARCHITECTURES="80;90"` for A100 and H100.
 
-For other toolchains and build flags, see the [developer build recipes](https://github.com/SMTG-Bham/TurboMACE/blob/main/build_tools/README.md) or the [Slurm guide](../guide/hpc.md).
+For other toolchains and build flags, see the [developer build recipes](https://github.com/SMTG-Bham/TurboMACE/blob/main/build_tools/README.md) or the [Slurm guide](../guide/hpc.md). The [LAMMPS plugin](../guide/lammps.md) also needs a source build.
 
-## Install only the interfaces you use
-
-The base installation (`python -m pip install .`) includes NumPy and safetensors. Add `ase` to evaluate ASE structures, `export` to convert checkpoints, `torchsim` to run torch-sim, and `symmetry` for space-group identification. The torch-sim versions supported by the extra require Python 3.12 or newer. The built-in MD and relaxation drivers also require PyTorch. For a converted model, you can install ASE and PyTorch without installing mace-torch.
+To work on TurboMACE itself, follow the [development set-up](https://github.com/SMTG-Bham/TurboMACE/blob/main/CONTRIBUTING.md), which builds an editable extension with `make dev`. The `test` extra installs the dependencies of the test suite.

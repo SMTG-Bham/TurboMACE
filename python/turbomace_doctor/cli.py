@@ -268,7 +268,7 @@ def _bench_parity(checkpoint, atoms, tm, result, precision, skip_if_unavailable=
         except ImportError as exc:
             if skip_if_unavailable:
                 return {"skipped": f"mace-torch, torch and ase must be importable for the parity check ({exc})"}
-            raise SystemExit(f"--reference requires the TurboMACE export and ase extras ({exc})") from exc
+            raise SystemExit(f"--reference requires the TurboMACE export extra ({exc})") from exc
         reference = torch.load(checkpoint, map_location="cpu", weights_only=False)
         head = tm.head
         heads = list(getattr(reference, "heads", None) or ["Default"])
