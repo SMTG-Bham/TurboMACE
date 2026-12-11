@@ -6,11 +6,7 @@ Install TurboMACE from PyPI with Python 3.10–3.14. The `export` extra installs
 pip install "turbomace[export]"
 ```
 
-On Linux with an NVIDIA GPU, add the `cuda12` extra, which installs the CUDA libraries the wheel's CUDA engine loads. A CUDA build of PyTorch already brings them.
-
-```bash
-pip install "turbomace[export,cuda12]"
-```
+On Linux with an NVIDIA GPU, the same command installs the CUDA engine: it uses the CUDA 13 libraries of PyPI's default PyTorch, and needs an NVIDIA driver for CUDA 13 (580 or newer).
 
 Then run `turbomace doctor` to list the available devices and run a calculation with a bundled test model. Use `turbomace version` to inspect the compiled options even when the extension fails to load.
 
@@ -20,10 +16,10 @@ The `export` extra installs PyTorch's default build if PyTorch is missing, which
 
 | Platform | Backends |
 | --- | --- |
-| Linux x86_64 (glibc 2.28 or newer) | CPU, and NVIDIA CUDA on compute capability 8.0 or newer (A100, A10, L4, L40, RTX 30 and 40 series, H100). CUDA needs the NVIDIA driver and the `cuda12` extra (or a CUDA build of PyTorch); without them the wheel runs on the CPU. |
+| Linux x86_64 (glibc 2.28 or newer) | CPU, and NVIDIA CUDA 13 on compute capability 8.0 or newer (A100, A10, L4, L40, RTX 30 and 40 series, H100). CUDA needs an NVIDIA driver for CUDA 13 (580 or newer) and a CUDA 13 build of PyTorch, PyPI's default on Linux; otherwise the wheel runs on the CPU. |
 | macOS on Apple Silicon (macOS 15 or newer) | CPU and Apple Metal. Select Metal at load time with `device="metal", precision="fp32"`. |
 
-For older NVIDIA GPUs, CUDA 13, the LAMMPS plugin on CUDA or AMD HIP, [build from source](#build-from-source). On other platforms, such as Linux on ARM or Intel macOS, pip compiles the source distribution instead, which needs the toolchain described below.
+For older NVIDIA GPUs or drivers, a CUDA 12 PyTorch, or AMD HIP, [build from source](#build-from-source). On other platforms, such as Linux on ARM or Intel macOS, pip compiles the source distribution instead, which needs the toolchain described below.
 
 ## Install only the interfaces you use
 
