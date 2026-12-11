@@ -156,7 +156,10 @@ def run_doctor(smoke: bool = True, timeout: float = 180.0, *, require_smoke: boo
     gpu = report["gpus"]
     if ext["has_cuda"]:
         dev = gpu["devices"]
-        check("cuda build", OK, "built with CUDA " + str((prov.get("build") or {}).get("cuda_toolkit", "")))
+        # The provenance of the module that was loaded: in the wheels, _core_cuda13 or the add-on's _core_cuda12
+        build = (info.read_build_info(ext["core_file"]) if ext.get("core_file") else None) or prov.get("build") or {}
+        check("cuda build", OK, "built with CUDA " + str(build.get("cuda_toolkit", ""))
+              + (f" ({ext['core_module']})" if ext.get("core_module", "turbomace._core") != "turbomace._core" else ""))
         if dev:
             check("cuda device", OK, "; ".join(f"{d['name']} (driver {d['driver']}, {d['memory']}, "
                                                f"cc {d['compute_capability']})" for d in dev))
@@ -166,6 +169,10 @@ def run_doctor(smoke: bool = True, timeout: float = 180.0, *, require_smoke: boo
         check("nvrtc", OK if nv and "unavailable" not in str(nv) else WARN,
               f"library: {nv or 'not loaded until the first CUDA call (or none found: generic kernels)'}; "
               f"kernel cache: {ext.get('kernel_cache_dir') or 'disabled'}")
+    elif ext.get("cuda_unavailable_reason"):
+        reason = ext["cuda_unavailable_reason"]
+        check("cuda build", SKIP if "driver" in reason or "TM_CUDA_MODULE" in reason else WARN,
+              "the CUDA module is installed but was not loaded: " + reason)
     else:
         check("cuda build", SKIP, "this installation has no CUDA backend")
     if ext["has_metal"]:

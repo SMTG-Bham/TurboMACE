@@ -40,3 +40,27 @@ jobs:
 
       - name: Publish distributions to PyPI
         uses: pypa/gh-action-pypi-publish@release/v1
+
+  # The turbomace-cuda12 add-on: its own PyPI project, so its own job and environment (its trusted publisher names
+  # this workflow and the environment pypi-cuda12). After turbomace, which it requires.
+  publish-cuda12:
+    name: Publish turbomace-cuda12 to PyPI
+    needs: [build, publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: pypi-cuda12
+      url: https://pypi.org/p/turbomace-cuda12
+    permissions:
+      id-token: write
+
+    steps:
+      - name: Download distributions
+        uses: actions/download-artifact@v8
+        with:
+          pattern: cuda12-distributions-*
+          merge-multiple: true
+          path: dist/
+
+      - name: Publish distributions to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1

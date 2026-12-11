@@ -6,6 +6,12 @@ Install TurboMACE from PyPI with Python 3.10–3.14. The `export` extra installs
 pip install "turbomace[export]"
 ```
 
+On Linux with an NVIDIA GPU, the same command installs the CUDA engine: it uses the CUDA 13 libraries of PyPI's default PyTorch, and needs an NVIDIA driver for CUDA 13 (580 or newer). If your PyTorch is a CUDA 12 build (for example from `https://download.pytorch.org/whl/cu126`), add the CUDA 12 engine, the `turbomace-cuda12` package:
+
+```bash
+pip install "turbomace[export,cuda12]"
+```
+
 Then run `turbomace doctor` to list the available devices and run a calculation with a bundled test model. Use `turbomace version` to inspect the compiled options even when the extension fails to load.
 
 The `export` extra installs PyTorch's default build if PyTorch is missing, which on Linux is a CUDA build of several GB. For a CPU-only build, a particular CUDA version or your cluster's own PyTorch, install it first by following the [PyTorch instructions](https://pytorch.org/get-started/locally/), for example `pip install torch --index-url https://download.pytorch.org/whl/cpu`. pip keeps an existing PyTorch 2.3 or newer.
@@ -14,18 +20,18 @@ The `export` extra installs PyTorch's default build if PyTorch is missing, which
 
 | Platform | Backends |
 | --- | --- |
-| Linux x86_64 (glibc 2.28 or newer) | CPU |
+| Linux x86_64 (glibc 2.28 or newer) | CPU, and NVIDIA CUDA 13 on compute capability 8.0 or newer (A100, A10, L4, L40, RTX 30 and 40 series, H100). CUDA needs an NVIDIA driver for CUDA 13 (580 or newer) and a CUDA 13 build of PyTorch, PyPI's default on Linux; with a CUDA 12 PyTorch, the `cuda12` extra adds the CUDA 12 engine. Otherwise the wheel runs on the CPU. The LAMMPS library in the wheel is CPU-only. |
 | macOS on Apple Silicon (macOS 15 or newer) | CPU and Apple Metal. Select Metal at load time with `device="metal", precision="fp32"`. |
 
-For NVIDIA CUDA or AMD HIP, [build from source](#build-from-source). On other platforms, such as Linux on ARM or Intel macOS, pip compiles the source distribution instead, which needs the toolchain described below.
+For older NVIDIA GPUs or drivers, LAMMPS on the GPU, or AMD HIP, [build from source](#build-from-source). On other platforms, such as Linux on ARM or Intel macOS, pip compiles the source distribution instead, which needs the toolchain described below.
 
 ## Install only the interfaces you use
 
-The base installation (`pip install turbomace`) includes NumPy, safetensors and ASE. Add `export` to convert checkpoints, `torchsim` to run torch-sim, and `symmetry` for space-group identification. The torch-sim versions supported by the extra require Python 3.12 or newer. The built-in MD and relaxation drivers also require PyTorch. For a converted model, you can install PyTorch without installing mace-torch.
+The base installation (`pip install turbomace`) includes NumPy, safetensors and ASE. Add `export` to convert checkpoints, `torchsim` to run torch-sim, `symmetry` for space-group identification, and `cuda12` (Linux x86_64) for the CUDA 12 engine. The torch-sim versions supported by the extra require Python 3.12 or newer. The built-in MD and relaxation drivers also require PyTorch. For a converted model, you can install PyTorch without installing mace-torch.
 
 ## Build from source
 
-Build from source for GPU backends other than Metal, or to change compile options. You need Linux or macOS with a C++20 compiler, CMake 3.24 or newer and BLAS development libraries. On Linux, GCC 13 is a tested compiler choice. Install OpenBLAS and its CBLAS headers. For example, on Ubuntu 24.04 use `sudo apt install build-essential cmake libopenblas-dev python3-venv python3-dev`. On macOS, install the Xcode Command Line Tools for Accelerate and Metal.
+Build from source for AMD HIP, NVIDIA GPUs older than compute capability 8.0, or to change compile options. You need Linux or macOS with a C++20 compiler, CMake 3.24 or newer and BLAS development libraries. On Linux, GCC 13 is a tested compiler choice. Install OpenBLAS and its CBLAS headers. For example, on Ubuntu 24.04 use `sudo apt install build-essential cmake libopenblas-dev python3-venv python3-dev`. On macOS, install the Xcode Command Line Tools for Accelerate and Metal.
 
 ```bash
 git clone https://github.com/SMTG-Bham/TurboMACE.git
