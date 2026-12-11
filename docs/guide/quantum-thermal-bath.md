@@ -25,7 +25,7 @@ For a reproducible leakage check, run `python -m bench.qtb_anharmonic` from the 
 
 ## Liquid water: check against path integrals
 
-In liquid water, neither bath reproduced path-integral MD at the settings tried. The comparison used 32 waters with MACE-OFF23 small (fp32) at 300 K with a 0.25 fs timestep. Each run was 30 ps with the first 5 ps discarded, and the reference was 64-bead PIMD.
+In liquid water, neither bath reproduced path-integral MD at the settings tried. The comparison used 32 waters with MACE-OFF23 small (fp32) at 300 K with a 0.25 fs timestep. Runs were 30 ps with the first 5 ps discarded (the 4096-step run 50 ps), and the reference was 64-bead PIMD.
 
 - **`QTB` leaks.** The total kinetic energy is right, but the potential energy is 20–34 meV per molecule too high and the radial distribution functions are washed out.
 - **`AdaptiveQTB` restores most of the structure but loses kinetic energy.** With 256- or 1024-step segments the kinetic energy is 8–26% low. With 4096-step segments it is 5% low, but the structure moves back towards plain QTB's.
