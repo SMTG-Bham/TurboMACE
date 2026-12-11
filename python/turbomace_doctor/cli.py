@@ -165,10 +165,18 @@ def run_doctor(smoke: bool = True, timeout: float = 180.0, *, require_smoke: boo
                                                f"cc {d['compute_capability']})" for d in dev))
         else:
             check("cuda device", WARN, gpu.get("error") or "no NVIDIA GPU found (nvidia-smi missing or empty)")
+        # _nvrtc_library() loads libnvrtc: empty means none could be, and the engine runs its generic kernels
         nv = ext.get("nvrtc_library")
-        check("nvrtc", OK if nv and "unavailable" not in str(nv) else WARN,
-              f"library: {nv or 'not loaded until the first CUDA call (or none found: generic kernels)'}; "
-              f"kernel cache: {ext.get('kernel_cache_dir') or 'disabled'}")
+        cache = f"kernel cache: {ext.get('kernel_cache_dir') or 'disabled'}"
+        if nv and "unavailable" not in str(nv):
+            check("nvrtc", OK, f"library: {nv}; {cache}")
+        elif os.environ.get("TM_NVRTC_LIBRARY") in ("0", "none"):
+            check("nvrtc", WARN, f"disabled by TM_NVRTC_LIBRARY: the CUDA engine uses its generic kernels; {cache}")
+        else:
+            # several times slower than the JIT kernels: a failure when the run must be as installed
+            check("nvrtc", FAIL if require_smoke else WARN,
+                  f"{nv or 'no libnvrtc could be loaded'}: the CUDA engine uses its generic kernels, several times "
+                  "slower (set TM_NVRTC_LIBRARY to the path of libnvrtc.so.<CUDA major>); " + cache)
     elif ext.get("cuda_unavailable_reason"):
         reason = ext["cuda_unavailable_reason"]
         check("cuda build", SKIP if "driver" in reason or "TM_CUDA_MODULE" in reason else WARN,
@@ -367,7 +375,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     d.add_argument("--json", action="store_true", help="machine-readable output, for bug reports")
     smoke = d.add_mutually_exclusive_group()
     smoke.add_argument("--no-smoke", action="store_true", help="probe available runtimes and devices without loading a model")
-    smoke.add_argument("--require-smoke", action="store_true", help="fail if the bundled parity test is missing")
+    smoke.add_argument("--require-smoke", action="store_true", help="fail if the bundled parity test is missing or the CUDA engine has no "
+                       "NVRTC (generic kernels)")
     d.add_argument("--timeout", type=float, default=180.0, help="seconds allowed to each probe (default 180)")
     b = sub.add_parser("bench", add_help=False, help="run a benchmark by name: 'turbomace bench --list' lists them, "
                        "'turbomace bench engine MODEL.tmace' times the engine on a SrTiO3 supercell")

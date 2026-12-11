@@ -107,6 +107,43 @@ def test_doctor_checks_the_cuda_backend_when_a_device_is_visible():
     assert any("kernel cache" in c["detail"] for c in rep["checks"] if c["name"] == "nvrtc")
 
 
+
+@pytest.mark.parametrize("library,setting,require_smoke,expected", [
+    ("libnvrtc.so.13", None, True, "ok"),
+    ("", None, False, "warn"),
+    ("", None, True, "fail"),  # the CUDA 13 wheel ran its generic kernels while doctor --require-smoke passed
+    ("", "none", True, "warn"),  # generic kernels on request
+])
+def test_doctor_reports_the_cuda_engine_without_nvrtc(monkeypatch, library, setting, require_smoke, expected):
+    from turbomace_doctor import cli
+
+    reference = json.loads((Path(cli.DATA) / "doctor.json").read_text())
+    good = dict(status="ran", energy=reference["energy"], forces=reference["forces"],
+                first_call_s=.1, second_call_s=.01, repeatable=True)
+
+    def probe(args, timeout):
+        if args == ["ext"]:
+            return dict(version="test", cpu_module="_core", cpu_isa="base", cpu_modules_built=["_core"], blas={},
+                        num_threads=1, has_host_dispersion=True, has_cuda=True, has_metal=False, hip_module=False,
+                        nvrtc_library=library, kernel_cache_dir="/cache")
+        assert args[0] == "smoke"
+        return good
+
+    if setting is None:
+        monkeypatch.delenv("TM_NVRTC_LIBRARY", raising=False)
+    else:
+        monkeypatch.setenv("TM_NVRTC_LIBRARY", setting)
+    monkeypatch.setattr(cli, "_probe", probe)
+    monkeypatch.setattr(info, "provenance", lambda: dict(installed=True, package_dir="wheel", build={}))
+    monkeypatch.setattr(info, "gpus", lambda: {"devices": []})
+    report = cli.run_doctor(require_smoke=require_smoke)
+    check = next(c for c in report["checks"] if c["name"] == "nvrtc")
+    assert check["status"] == expected, check
+    assert "kernel cache: /cache" in check["detail"]
+    assert (library in check["detail"]) if library else ("generic kernels" in check["detail"])
+    assert report["ok"] == (expected != "fail")
+
+
 _HIP_DEVICES = [
     dict(index=0, name="Instinct", architecture="gfx90a:xnack-", wave_size=64, total_memory=64 << 30),
     dict(index=1, name="Radeon", architecture="gfx1100", wave_size=32, total_memory=24 << 30),

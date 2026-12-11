@@ -1,4 +1,5 @@
 #pragma once
+#define CUDA_VERSION 13020  // a CUDA 13 toolkit: cuda_nvrtc.hpp loads libnvrtc.so.13 first
 using CUmodule = void*;
 using CUcontext = void*;
 using CUresult = int;

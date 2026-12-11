@@ -10,8 +10,13 @@
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE  // RTLD_DEFAULT
 #endif
+#include <cuda.h>  // CUDA_VERSION: here, not left to the includer (nvrtc_api() is inline, and one copy is linked)
 #include <dlfcn.h>
 #include <nvrtc.h>
+
+#ifndef CUDA_VERSION
+#error "cuda_nvrtc.hpp needs CUDA_VERSION (cuda.h) for the versioned libnvrtc name"
+#endif
 
 #include <cstdio>
 #include <cstdlib>
@@ -49,12 +54,9 @@ inline std::vector<std::string> nvrtc_library_candidates() {
     if (s == "0" || s == "none") return {};
     return {s};
   }
-  std::vector<std::string> names;
-#ifdef CUDA_VERSION
-  names.push_back("libnvrtc.so." + std::to_string(CUDA_VERSION / 1000));
-#endif
-  names.push_back("libnvrtc.so");
-  return names;
+  // The versioned name first: the pip packages (nvidia/cu13/lib) ship only libnvrtc.so.<major>, which
+  // turbomace._core_loader preloads by path, and the loader finds that copy by this soname.
+  return {"libnvrtc.so." + std::to_string(CUDA_VERSION / 1000), "libnvrtc.so"};
 }
 
 // The loaded entry points, or nullptr when no complete libnvrtc could be loaded. Loaded once per process and never
@@ -72,7 +74,7 @@ inline const NvrtcApi* nvrtc_api() {
       void* h = dlopen(name.c_str(), RTLD_NOW | (named ? RTLD_LOCAL : RTLD_GLOBAL));
       if (!h) {
         const char* e = dlerror();
-        why = e ? e : name;
+        why += (why.empty() ? "" : "; ") + (e ? std::string(e) : name);
         continue;
       }
       NvrtcApi a;
@@ -91,7 +93,7 @@ inline const NvrtcApi* nvrtc_api() {
       TM_NVRTC_BIND(cubin, nvrtcGetCUBIN);
 #undef TM_NVRTC_BIND
       if (!a.complete()) {
-        why = name + " lacks NVRTC entry points";
+        why += (why.empty() ? "" : "; ") + name + " lacks NVRTC entry points";
         dlclose(h);
         continue;
       }
