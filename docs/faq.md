@@ -4,7 +4,7 @@
 
 Run `turbomace version` to see which backends were compiled, then `turbomace doctor` on the machine where the calculation will run. On a cluster, run the latter inside a compute job with a GPU allocation.
 
-- **CUDA** needs the NVIDIA driver at run time. The Linux wheels include CUDA 13 for compute capability 8.0 or newer. It needs an NVIDIA driver for CUDA 13 (580 or newer) and a CUDA 13 build of PyTorch, PyPI's default on Linux; `turbomace doctor` says why CUDA was not loaded. For older GPUs or drivers, [build from source](getting-started/installation.md#build-from-source) with `TURBOMACE_CUDA=ON` and a full toolkit. If specialised kernels fail to compile, check NVRTC and the [library settings](reference/configuration.md).
+- **CUDA** needs the NVIDIA driver at run time. The Linux wheels include CUDA 13 for compute capability 8.0 or newer. It needs an NVIDIA driver for CUDA 13 (580 or newer) and a CUDA 13 build of PyTorch, PyPI's default on Linux. With a CUDA 12 build of PyTorch, install the CUDA 12 engine with `pip install "turbomace[cuda12]"`. `turbomace doctor` says why CUDA was not loaded. For older GPUs or drivers, [build from source](getting-started/installation.md#build-from-source) with `TURBOMACE_CUDA=ON` and a full toolkit. If specialised kernels fail to compile, check NVRTC and the [library settings](reference/configuration.md).
 - **Apple GPUs** use `device="metal", precision="fp32"` when loading a model. PyTorch uses `mps` for its tensors.
 - **AMD GPUs** use a separate Linux HIP build. Check the compiled architecture and the [HIP workflow guide](guide/hip.md).
 

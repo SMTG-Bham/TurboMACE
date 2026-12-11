@@ -6,7 +6,11 @@ Install TurboMACE from PyPI with Python 3.10–3.14. The `export` extra installs
 pip install "turbomace[export]"
 ```
 
-On Linux with an NVIDIA GPU, the same command installs the CUDA engine: it uses the CUDA 13 libraries of PyPI's default PyTorch, and needs an NVIDIA driver for CUDA 13 (580 or newer).
+On Linux with an NVIDIA GPU, the same command installs the CUDA engine: it uses the CUDA 13 libraries of PyPI's default PyTorch, and needs an NVIDIA driver for CUDA 13 (580 or newer). If your PyTorch is a CUDA 12 build (for example from `https://download.pytorch.org/whl/cu126`), add the CUDA 12 engine, the `turbomace-cuda12` package:
+
+```bash
+pip install "turbomace[export,cuda12]"
+```
 
 Then run `turbomace doctor` to list the available devices and run a calculation with a bundled test model. Use `turbomace version` to inspect the compiled options even when the extension fails to load.
 
@@ -16,14 +20,14 @@ The `export` extra installs PyTorch's default build if PyTorch is missing, which
 
 | Platform | Backends |
 | --- | --- |
-| Linux x86_64 (glibc 2.28 or newer) | CPU, and NVIDIA CUDA 13 on compute capability 8.0 or newer (A100, A10, L4, L40, RTX 30 and 40 series, H100). CUDA needs an NVIDIA driver for CUDA 13 (580 or newer) and a CUDA 13 build of PyTorch, PyPI's default on Linux; otherwise the wheel runs on the CPU. |
+| Linux x86_64 (glibc 2.28 or newer) | CPU, and NVIDIA CUDA 13 on compute capability 8.0 or newer (A100, A10, L4, L40, RTX 30 and 40 series, H100). CUDA needs an NVIDIA driver for CUDA 13 (580 or newer) and a CUDA 13 build of PyTorch, PyPI's default on Linux; with a CUDA 12 PyTorch, the `cuda12` extra adds the CUDA 12 engine. Otherwise the wheel runs on the CPU. The LAMMPS library in the wheel is CPU-only. |
 | macOS on Apple Silicon (macOS 15 or newer) | CPU and Apple Metal. Select Metal at load time with `device="metal", precision="fp32"`. |
 
-For older NVIDIA GPUs or drivers, a CUDA 12 PyTorch, or AMD HIP, [build from source](#build-from-source). On other platforms, such as Linux on ARM or Intel macOS, pip compiles the source distribution instead, which needs the toolchain described below.
+For older NVIDIA GPUs or drivers, LAMMPS on the GPU, or AMD HIP, [build from source](#build-from-source). On other platforms, such as Linux on ARM or Intel macOS, pip compiles the source distribution instead, which needs the toolchain described below.
 
 ## Install only the interfaces you use
 
-The base installation (`pip install turbomace`) includes NumPy, safetensors and ASE. Add `export` to convert checkpoints, `torchsim` to run torch-sim, and `symmetry` for space-group identification. The torch-sim versions supported by the extra require Python 3.12 or newer. The built-in MD and relaxation drivers also require PyTorch. For a converted model, you can install PyTorch without installing mace-torch.
+The base installation (`pip install turbomace`) includes NumPy, safetensors and ASE. Add `export` to convert checkpoints, `torchsim` to run torch-sim, `symmetry` for space-group identification, and `cuda12` (Linux x86_64) for the CUDA 12 engine. The torch-sim versions supported by the extra require Python 3.12 or newer. The built-in MD and relaxation drivers also require PyTorch. For a converted model, you can install PyTorch without installing mace-torch.
 
 ## Build from source
 
