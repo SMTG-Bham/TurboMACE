@@ -1,0 +1,66 @@
+# turbomace-cuda12: the CUDA 12 build of turbomace's extension module (_core_cuda12) and its NVRTC helper, in the
+# package turbomace_cuda12, built from the repository's CMakeLists.txt (cmake.source-dir) and installed beside a
+# turbomace of the same version. turbomace/_core_loader.py loads it when PyTorch is a CUDA 12 build. Linux x86_64
+# wheels only (.github/workflows/wheels.yml, job cuda12): no sdist.
+[build-system]
+requires = ["scikit-build-core>=0.10", "nanobind>=2.4"]
+build-backend = "scikit_build_core.build"
+
+[project]
+name = "turbomace-cuda12"
+version = "0.1.0"
+description = "CUDA 12 GPU engine for TurboMACE (install with turbomace[cuda12])"
+readme = "README.md"
+license = "MIT AND LGPL-3.0-or-later AND Apache-2.0"
+authors = [
+    { name = "Oskar G. Soulas", email = "ogs353@bham.ac.uk" },
+    { name = "Louie Slocombe", email = "l.slocombe@bham.ac.uk" },
+    { name = "George E. H. Smith" },
+    { name = "David O. Scanlon" },
+]
+classifiers = [
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Environment :: GPU :: NVIDIA CUDA",
+]
+requires-python = ">=3.10"
+# Exactly this turbomace: the module replaces turbomace's own extension module, so the two must be one build
+dependencies = ["turbomace==0.1.0"]
+
+[project.urls]
+Repository = "https://github.com/SMTG-Bham/TurboMACE"
+Documentation = "https://turbomace.readthedocs.io/en/latest/"
+
+[tool.scikit-build]
+minimum-version = "build-system.requires"
+cmake.build-type = "Release"
+cmake.source-dir = "../.."
+build.targets = ["_core_cuda12", "turbomace-nvrtc-helper"]
+install.components = ["cuda_module"]
+wheel.packages = ["turbomace_cuda12"]
+build-dir = "build/{wheel_tag}"
+
+[tool.scikit-build.cmake.define]
+TURBOMACE_CUDA = "ON"
+TURBOMACE_CUDA_MODULE = "ON"
+TURBOMACE_CUDA_MODULE_NAME = "_core_cuda12"
+TURBOMACE_CUDA_MODULE_DESTINATION = "turbomace_cuda12"
+TURBOMACE_LAMMPS_LIB = "OFF"
+
+[tool.cibuildwheel]
+build = "cp310-* cp311-* cp312-* cp313-* cp314-*"
+skip = "*-musllinux_* *-win32 *_i686"
+archs = ["x86_64"]
+# No test here: the wheel requires turbomace==0.1.0 from PyPI (tested on a GPU machine with the turbomace wheel)
+
+[tool.cibuildwheel.linux]
+manylinux-x86_64-image = "manylinux_2_28"
+# OpenBLAS and the CUDA 12.8 toolkit (12.8 is the oldest CUDA 12 whose nvcc accepts the image's GCC 14)
+before-all = """
+yum install -y openblas-devel dnf-plugins-core &&
+dnf config-manager --add-repo https://developer.download.nvidia.com/compute/cuda/repos/rhel8/x86_64/cuda-rhel8.repo &&
+dnf install -y cuda-nvcc-12-8 cuda-cudart-devel-12-8 cuda-cccl-12-8 cuda-driver-devel-12-8 cuda-nvrtc-devel-12-8 libcublas-devel-12-8 libcufft-devel-12-8
+"""
+# One build directory for every CPython: the CUDA objects do not depend on Python, so only the first wheel compiles them
+environment = { SKBUILD_BUILD_DIR = "/project/build/cibw-linux-cuda12", CUDACXX = "/usr/local/cuda-12.8/bin/nvcc", CUDAToolkit_ROOT = "/usr/local/cuda-12.8", CMAKE_ARGS = "-DCMAKE_CUDA_ARCHITECTURES=80-real;86-real;89-real;90" }
+repair-wheel-command = "bash /project/build_tools/wheel_repair_linux.sh {wheel} {dest_dir}"

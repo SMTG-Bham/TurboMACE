@@ -1,12 +1,13 @@
 """Choose the baseline extension module of a wheel built with ``TURBOMACE_CUDA_MODULE``.
 
-The Linux wheels carry a CPU-only ``_core`` and the same module with the CUDA engine for each CUDA major:
-``_core_cuda13`` and ``_core_cuda12``. The CUDA engine needs PyTorch, and a CUDA module needs the NVIDIA driver
-(``libcuda.so.1``) and the runtime, cuBLAS and cuFFT of its CUDA major, which come with a CUDA build of PyTorch
-(the ``nvidia`` packages it depends on) or from a toolkit on the library path. The module that matches the installed
-PyTorch's CUDA major is tried first. When one imports, it is registered as ``turbomace._core``, so every
-``from . import _core`` gets the CUDA build; otherwise the CPU-only ``_core`` is used and the reason is kept in
-:data:`cuda_unavailable_reason`. Source builds have no CUDA module of this kind and are unaffected.
+The Linux wheel carries a CPU-only ``_core`` and ``_core_cuda13``, the same module with the CUDA 13 engine; the
+``turbomace-cuda12`` add-on (``turbomace[cuda12]``) adds ``turbomace_cuda12._core_cuda12``, the CUDA 12 build. The
+CUDA engine needs PyTorch, and a CUDA module needs the NVIDIA driver (``libcuda.so.1``) and the runtime, cuBLAS and
+cuFFT of its CUDA major, which come with a CUDA build of PyTorch (the ``nvidia`` packages it depends on) or from a
+toolkit on the library path. Only the module of the installed PyTorch's CUDA major is tried (any, without PyTorch).
+When one imports, it is registered as ``turbomace._core``, so every ``from . import _core`` gets the CUDA build;
+otherwise the CPU-only ``_core`` is used and the reason is kept in :data:`cuda_unavailable_reason`. Source builds have
+no CUDA module of this kind and are unaffected.
 
 Only one of these modules is ever loaded in a process: they define the same nanobind types.
 """
@@ -14,6 +15,7 @@ Only one of these modules is ever loaded in a process: they define the same nano
 import ctypes
 import glob
 import importlib
+import importlib.metadata
 import importlib.util
 import os
 import re
@@ -28,6 +30,24 @@ _NVIDIA_LIBS = {
     "13": ("libcudart.so.13", "libcublasLt.so.13", "libcublas.so.13", "libcufft.so.12", "libnvrtc.so.13"),
     "12": ("libcudart.so.12", "libcublasLt.so.12", "libcublas.so.12", "libcufft.so.11", "libnvrtc.so.12"),
 }
+
+
+# The CUDA module of each CUDA major: (module, distribution that installs it)
+_MODULES = {"13": ("turbomace._core_cuda13", "turbomace"), "12": ("turbomace_cuda12._core_cuda12", "turbomace-cuda12")}
+
+
+def _find(name):
+    try:
+        return importlib.util.find_spec(name) is not None
+    except (ImportError, ValueError):
+        return False
+
+
+def _version(dist):
+    try:
+        return importlib.metadata.version(dist)
+    except importlib.metadata.PackageNotFoundError:
+        return None
 
 
 def _nvidia_lib_dirs():
@@ -85,19 +105,28 @@ def load_core():
     global cuda_unavailable_reason
     if "turbomace._core" in sys.modules:
         return
-    majors = [m for m in ("13", "12") if importlib.util.find_spec("turbomace._core_cuda" + m) is not None]
+    majors = [m for m in ("13", "12") if _find(_MODULES[m][0])]
     if not majors:
         return
     if os.environ.get("TM_CUDA_MODULE", "1") == "0":
         cuda_unavailable_reason = "TM_CUDA_MODULE=0 is set"
         return
     torch_major = _torch_cuda_major()
+    if torch_major is not None and torch_major != "13" and torch_major not in majors:
+        cuda_unavailable_reason = (f"PyTorch is a CUDA {torch_major} build and this turbomace's GPU engine is CUDA 13"
+                                   + (": install turbomace[cuda12] for the CUDA 12 engine" if torch_major == "12"
+                                      else ""))
+        return
     if torch_major in majors:
         majors = [torch_major]  # never pair the engine with another CUDA major than PyTorch's
     dirs = _nvidia_lib_dirs()
     errors = []
     for major in majors:
-        name = "turbomace._core_cuda" + major
+        name, dist = _MODULES[major]
+        if dist != "turbomace" and _version(dist) != _version("turbomace"):
+            errors.append(f"CUDA {major}: {dist} {_version(dist)} does not match turbomace {_version('turbomace')}"
+                          f" (pip install \"turbomace[cuda12]=={_version('turbomace')}\")")
+            continue
         _preload(major, dirs)
         try:
             mod = importlib.import_module(name)
