@@ -33,6 +33,8 @@ def ext() -> dict:
     from turbomace import _core_loader
 
     out["cuda_unavailable_reason"] = _core_loader.cuda_unavailable_reason
+    out["core_module"] = _core.__name__  # the wheels' CUDA module (turbomace._core_cuda13, turbomace_cuda12._core_cuda12)
+    out["core_file"] = getattr(_core, "__file__", None)
     out["has_metal"] = bool(_core.has_metal)
     out["has_dispersion"] = bool(_core.has_dispersion)
     out["has_host_dispersion"] = bool(getattr(_core, "has_host_dispersion", False))
