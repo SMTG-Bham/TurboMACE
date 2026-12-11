@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- CUDA domain decomposition stores each rank's edges instead of a counts-only graph when every rank has room
+  (between 2^20 and 2^21 rows per rank), which is 2–3% faster per step at 1M atoms per GPU on 2–8 B200 GPUs (#120).
+  `TM_DD_COUNTS=0/1` still forces either graph.
+
 ## 0.1.0 (2026-12-11)
 
 First public release, published on PyPI as `turbomace`. The wheels cover CPython 3.10–3.14 on Linux x86_64 (CPU, and
