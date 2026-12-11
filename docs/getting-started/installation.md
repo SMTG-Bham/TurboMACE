@@ -1,6 +1,6 @@
 # Installation
 
-Install TurboMACE from PyPI with Python 3.10–3.13. The `export` extra installs everything needed for the [first calculation](quickstart.md).
+Install TurboMACE from PyPI with Python 3.10–3.14. The `export` extra installs everything needed for the [first calculation](quickstart.md).
 
 ```bash
 pip install "turbomace[export]"

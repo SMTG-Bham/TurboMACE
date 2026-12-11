@@ -3,6 +3,7 @@ message: "If you use TurboMACE, please cite it as below, together with the MACE 
 title: "TurboMACE: fast standalone inference for MACE interatomic potentials"
 type: software
 version: 0.1.0
+date-released: 2026-12-11
 license: MIT
 repository-code: "https://github.com/SMTG-Bham/TurboMACE"
 authors:
@@ -26,6 +27,23 @@ keywords:
   - molecular dynamics
   - CUDA
   - Metal
+preferred-citation:
+  type: article
+  title: "TurboMACE: Fast and Memory-Efficient Inference for MACE Interatomic Potentials"
+  authors:
+    - given-names: Oskar G.
+      family-names: Soulas
+    - given-names: Louie
+      family-names: Slocombe
+    - given-names: George E. H.
+      family-names: Smith
+    - given-names: David O.
+      family-names: Scanlon
+  journal: arXiv
+  year: 2026
+  month: 12
+  doi: 10.48550/arXiv.2612.15932
+  url: "https://arxiv.org/abs/2612.15932"
 references:
   - type: conference-paper
     title: "MACE: Higher Order Equivariant Message Passing Neural Networks for Fast and Accurate Force Fields"

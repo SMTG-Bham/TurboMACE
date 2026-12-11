@@ -21,7 +21,7 @@ TurboMACE evaluates the energy, forces and stress of trained [MACE](https://gith
 
 ## Install
 
-Install from PyPI with Python 3.10–3.13:
+Install from PyPI with Python 3.10–3.14:
 
 ```bash
 pip install "turbomace[export]"
@@ -118,7 +118,8 @@ comparison. The rules are in [CONTRIBUTING.md](CONTRIBUTING.md) (section 2). The
 migrated from Vanderfast and keeps its own licences ([THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)).
 
 TurboMACE's code is MIT licensed ([LICENSE](LICENSE)); the D3/D4 reference tables it ships derive from LGPL-3.0-or-later
-and Apache-2.0 projects, so the package as a whole is `MIT AND LGPL-3.0-or-later AND Apache-2.0`. To cite it, use [CITATION.cff](CITATION.cff), and cite the MACE
+and Apache-2.0 projects, so the package as a whole is `MIT AND LGPL-3.0-or-later AND Apache-2.0`. To cite it, cite the
+[TurboMACE paper](https://arxiv.org/abs/2612.15932) ([CITATION.cff](CITATION.cff) has the entry), and cite the MACE
 papers for the models you run.
 
 ## Contributing
