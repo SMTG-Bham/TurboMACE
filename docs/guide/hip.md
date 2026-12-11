@@ -1,6 +1,6 @@
 # Run on AMD GPUs with HIP
 
-The experimental Linux HIP backend supports fp64 and fp32 MACE inference with spline or exact radial functions. Generic eager execution is the default. Explicit tiling and optional runtime specialisation or graph replay have separate controls and qualification scope. The tested hardware is the MI210 (gfx90a, wave64, ROCm 6.3.4). Trained-model exceptions and compiler-dependent errors are listed in [Accuracy and validation](../accuracy.md). Radeon and wave32 remain unqualified. See [Installation](../getting-started/installation.md) to build the extension.
+The experimental Linux HIP backend supports fp64 and fp32 MACE inference with spline or exact radial functions. Generic eager execution is the default. Explicit tiling and optional runtime specialisation or graph replay have separate controls and qualification scope. The tested hardware is the MI210 (gfx90a, wave64, ROCm 6.3.4). Trained-model exceptions and compiler-dependent errors are listed in [Accuracy and validation](../accuracy.md). Radeon and wave32 remain unqualified. The PyPI wheels do not include HIP. [Build from source](../getting-started/installation.md#build-from-source) to compile the extension.
 
 ## Compute from ASE structures
 

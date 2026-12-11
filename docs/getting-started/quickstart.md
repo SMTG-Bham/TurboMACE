@@ -1,6 +1,6 @@
 # Run a first calculation
 
-This example needs [TurboMACE with the ASE and export extras](installation.md) and a trusted local mace-torch checkpoint trained for copper. The [MACE-MP-0 medium checkpoint](https://github.com/ACEsuit/mace-foundations/releases/download/mace_mp_0/2023-12-03-mace-128-L1_epoch-199.model) works. Save it as `copper.model` next to your script. If you already have a `.tmace` file for Cu, go straight to the Python example.
+This example needs [TurboMACE with the export extra](installation.md) and a trusted local mace-torch checkpoint trained for copper. The [MACE-MP-0 medium checkpoint](https://github.com/ACEsuit/mace-foundations/releases/download/mace_mp_0/2023-12-03-mace-128-L1_epoch-199.model) works. Save it as `copper.model` next to your script. If you already have a `.tmace` file for Cu, go straight to the Python example.
 
 ## Export the checkpoint
 

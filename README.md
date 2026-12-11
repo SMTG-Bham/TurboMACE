@@ -20,14 +20,15 @@ TurboMACE evaluates the energy, forces and stress of trained [MACE](https://gith
 
 ## Install
 
-Build on Linux or macOS with Python 3.10–3.13 (tested), a C++20 compiler and BLAS. The [installation guide](https://turbomace.readthedocs.io/en/latest/getting-started/installation.html) covers the toolchains for each device.
+Install from PyPI with Python 3.10–3.13:
 
 ```bash
-git clone https://github.com/SMTG-Bham/TurboMACE.git
-cd TurboMACE
-python -m pip install ".[ase,export]"
-turbomace doctor
+pip install "turbomace[export]"
 ```
+
+The wheels run on the CPU on Linux x86_64, and on the CPU or Metal on Apple Silicon macOS. For NVIDIA CUDA or AMD HIP, [build from source](https://turbomace.readthedocs.io/en/latest/getting-started/installation.html#build-from-source).
+
+If you need a particular PyTorch build (CPU-only, a specific CUDA version or your cluster's), [install PyTorch](https://pytorch.org/get-started/locally/) first: pip keeps an existing PyTorch 2.3 or newer.
 
 ## Quick example
 
@@ -45,7 +46,7 @@ from turbomace.ase import TurboMACECalculator
 from turbomace.md import NVT, Langevin, MD
 from turbomace.relax import Relaxation
 
-model = tm.load("model.tmace", device="cuda", precision="fp32")   # or device="cpu"
+model = tm.load("model.tmace", device="cpu")   # GPU: device="cuda" or "metal", precision="fp32"
 
 atoms = bulk("Cu", "fcc", a=3.6, cubic=True) * (3, 3, 3)
 res = model.compute(atoms)                     # energy, forces, stress

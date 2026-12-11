@@ -4,7 +4,7 @@
 
 Run `turbomace version` to see which backends were compiled, then `turbomace doctor` on the machine where the calculation will run. On a cluster, run the latter inside a compute job with a GPU allocation.
 
-- **CUDA** needs the NVIDIA driver at run time. If the build omitted CUDA, rebuild with `TURBOMACE_CUDA=ON` and a full toolkit. If specialised kernels fail to compile, check NVRTC and the [library settings](reference/configuration.md).
+- **CUDA** needs the NVIDIA driver at run time. The PyPI wheels do not include CUDA. [Build from source](getting-started/installation.md#build-from-source) with `TURBOMACE_CUDA=ON` and a full toolkit. If specialised kernels fail to compile, check NVRTC and the [library settings](reference/configuration.md).
 - **Apple GPUs** use `device="metal", precision="fp32"` when loading a model. PyTorch uses `mps` for its tensors.
 - **AMD GPUs** use a separate Linux HIP build. Check the compiled architecture and the [HIP workflow guide](guide/hip.md).
 

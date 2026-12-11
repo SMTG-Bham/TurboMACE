@@ -32,7 +32,7 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Physics",
 ]
 requires-python = ">=3.10"
-dependencies = ["numpy>=2", "safetensors>=0.4"]
+dependencies = ["numpy>=2", "safetensors>=0.4", "ase>=3.23"]
 
 [project.urls]
 Repository = "https://github.com/SMTG-Bham/TurboMACE"
@@ -41,6 +41,7 @@ Issues = "https://github.com/SMTG-Bham/TurboMACE/issues"
 
 [project.optional-dependencies]
 export = ["torch>=2.3", "mace-torch>=0.3.10"]
+# ase is a core dependency; the extra is kept so that existing `turbomace[ase,...]` installs still resolve.
 ase = ["ase>=3.23"]
 torchsim = ["torch>=2.3", "torch-sim-atomistic>=0.5"]
 symmetry = ["moyopy>=0.4"]
@@ -124,8 +125,8 @@ before-all = "yum install -y openblas-devel || (apt-get update && apt-get instal
 environment = { TURBOMACE_CUDA = "OFF", CMAKE_ARGS = "-DCMAKE_CUDA_ARCHITECTURES=80-real;86-real;89-real;90" }
 
 [tool.cibuildwheel.macos]
-# CMakeLists.txt finds Homebrew's keg-only libomp; delocate bundles it and tags the wheel with the macOS version the
-# bottle was built for (the build host's: 14.0 on the macos-14 runner), above MACOSX_DEPLOYMENT_TARGET. A
-# libomp built for 13.3 would be needed to keep the lower tag.
+# CMakeLists.txt finds Homebrew's keg-only libomp and delocate bundles it. The bottle is built for the runner's macOS
+# (15.0 on macos-15) and delocate refuses a deployment target below it, so the wheels need macOS 15. A libomp built
+# for an older target would be needed to lower it.
 before-all = "brew install libomp"
-environment = { TURBOMACE_CUDA = "OFF", MACOSX_DEPLOYMENT_TARGET = "13.3" }
+environment = { TURBOMACE_CUDA = "OFF", MACOSX_DEPLOYMENT_TARGET = "15.0" }
