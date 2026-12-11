@@ -32,6 +32,10 @@ from ._openmp import share_torch_openmp as _share_torch_openmp
 
 _share_torch_openmp()  # before anything loads _core
 
+from ._core_loader import load_core as _load_core
+
+_load_core()  # wheels: the CUDA build of _core when the NVIDIA driver and libraries load
+
 from ._cuda_alloc import set_cuda_allocator
 from ._graph_version import next_graph_version
 from ._warn import TurboMACEWarning

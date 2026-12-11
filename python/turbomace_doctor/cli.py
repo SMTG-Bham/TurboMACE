@@ -166,6 +166,10 @@ def run_doctor(smoke: bool = True, timeout: float = 180.0, *, require_smoke: boo
         check("nvrtc", OK if nv and "unavailable" not in str(nv) else WARN,
               f"library: {nv or 'not loaded until the first CUDA call (or none found: generic kernels)'}; "
               f"kernel cache: {ext.get('kernel_cache_dir') or 'disabled'}")
+    elif ext.get("cuda_unavailable_reason"):
+        reason = ext["cuda_unavailable_reason"]
+        check("cuda build", SKIP if "driver" in reason or "TM_CUDA_MODULE" in reason else WARN,
+              "the CUDA module is installed but was not loaded: " + reason)
     else:
         check("cuda build", SKIP, "this installation has no CUDA backend")
     if ext["has_metal"]:

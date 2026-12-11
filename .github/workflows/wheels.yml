@@ -1,6 +1,17 @@
 name: wheels
 on:
   workflow_dispatch:
+    inputs:
+      build:
+        description: cibuildwheel build selector (e.g. "cp311-*"); empty builds every wheel.
+        required: false
+        type: string
+        default: ""
+      os:
+        description: Runners as a JSON list.
+        required: false
+        type: string
+        default: '["ubuntu-latest", "macos-15"]'
   # publish.yml calls this on a published release and uploads what it builds to PyPI.
   workflow_call:
     inputs:
@@ -15,13 +26,19 @@ jobs:
   build:
     strategy:
       matrix:
-        os: [ubuntu-latest, macos-15]
+        os: ${{ fromJSON(inputs.os || '["ubuntu-latest", "macos-15"]') }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 360
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
           ref: ${{ inputs.checkout-ref }}
+      - name: Limit the build to the requested wheels
+        if: ${{ inputs.build }}
+        env:
+          BUILD: ${{ inputs.build }}
+        run: echo "CIBW_BUILD=$BUILD" >> "$GITHUB_ENV"
       - uses: pypa/cibuildwheel@v4.4.0
       - uses: actions/upload-artifact@v4
         with:

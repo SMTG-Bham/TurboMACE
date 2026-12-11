@@ -46,6 +46,13 @@ export = ["torch>=2.3", "mace-torch>=0.3.10"]
 ase = ["ase>=3.23"]
 torchsim = ["torch>=2.3", "torch-sim-atomistic>=0.5"]
 symmetry = ["moyopy>=0.4"]
+# The CUDA libraries the Linux wheel's CUDA module (_core_cuda) loads; a CUDA build of PyTorch installs them too.
+cuda12 = [
+    "nvidia-cuda-runtime-cu12; sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "nvidia-cublas-cu12; sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "nvidia-cufft-cu12; sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "nvidia-cuda-nvrtc-cu12; sys_platform == 'linux' and platform_machine == 'x86_64'",
+]
 test = ["pytest", "ase>=3.23", "vesin>=0.3", "torch>=2.3", "mace-torch>=0.3.10"]
 
 [project.scripts]
@@ -112,6 +119,7 @@ test-command = [
     "turbomace-export --help",
     "turbomace-ipi --help",
     "turbomace doctor --require-smoke",
+    "python -c \"import importlib.util, sys; assert sys.platform != 'linux' or importlib.util.find_spec('turbomace._core_cuda')\"",
 ]
 
 [tool.cibuildwheel.linux]
@@ -119,11 +127,18 @@ test-command = [
 # (torch 2.8.0 is tagged manylinux_2_28_x86_64). It is cibuildwheel's default since v3; naming it keeps the floor
 # fixed if that default moves.
 manylinux-x86_64-image = "manylinux_2_28"
-before-all = "yum install -y openblas-devel || (apt-get update && apt-get install -y libopenblas-dev)"
-# The published wheels are CPU only. A CUDA wheel is one fat wheel for sm_80 and newer
-# (cubins for 80, 86, 89, 90 plus compute_90 PTX); V100 (sm_70) and T4 (sm_75) are not supported. The architecture
-# list is inert while TURBOMACE_CUDA is OFF: set TURBOMACE_CUDA=ON to build the CUDA wheel.
-environment = { TURBOMACE_CUDA = "OFF", CMAKE_ARGS = "-DCMAKE_CUDA_ARCHITECTURES=80-real;86-real;89-real;90" }
+# OpenBLAS, and the CUDA 12.8 toolkit from NVIDIA's EL8 repository (12.8 is the first 12.x whose nvcc accepts the
+# image's GCC 14). The CUDA engine is one fat module for sm_80 and newer (cubins for 80, 86, 89, 90 plus compute_90
+# PTX); V100 (sm_70) and T4 (sm_75) are not supported. TURBOMACE_CUDA_MODULE puts it in _core_cuda beside a CPU-only
+# _core (turbomace/_core_loader.py), so the wheel imports without the NVIDIA driver; the LAMMPS library stays CPU-only.
+before-all = """
+yum install -y openblas-devel dnf-plugins-core &&
+dnf config-manager --add-repo https://developer.download.nvidia.com/compute/cuda/repos/rhel8/x86_64/cuda-rhel8.repo &&
+dnf install -y cuda-nvcc-12-8 cuda-cudart-devel-12-8 cuda-cccl-12-8 cuda-driver-devel-12-8 cuda-nvrtc-devel-12-8 libcublas-devel-12-8 libcufft-devel-12-8
+"""
+environment = { TURBOMACE_CUDA = "ON", CUDACXX = "/usr/local/cuda-12.8/bin/nvcc", CUDAToolkit_ROOT = "/usr/local/cuda-12.8", CMAKE_ARGS = "-DTURBOMACE_CUDA_MODULE=ON -DCMAKE_CUDA_ARCHITECTURES=80-real;86-real;89-real;90" }
+# The NVIDIA libraries come from the cuda12 extra (or PyTorch) and the driver from the host, so they are not bundled.
+repair-wheel-command = "auditwheel repair -w {dest_dir} {wheel} --exclude libcuda.so.1 --exclude libcudart.so.12 --exclude libcublas.so.12 --exclude libcublasLt.so.12 --exclude libcufft.so.11 --exclude libnvrtc.so.12"
 
 [tool.cibuildwheel.macos]
 # CMakeLists.txt finds Homebrew's keg-only libomp and delocate bundles it. The bottle is built for the runner's macOS

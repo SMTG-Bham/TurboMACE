@@ -30,6 +30,9 @@ def ext() -> dict:
     out["cpu_isa"] = _isa.name
     out["cpu_modules_built"] = [n for n in ("_core", "_core_v3", "_core_v4") if find_spec("turbomace." + n) is not None]
     out["has_cuda"] = bool(_core.has_cuda)
+    from turbomace import _core_loader
+
+    out["cuda_unavailable_reason"] = _core_loader.cuda_unavailable_reason
     out["has_metal"] = bool(_core.has_metal)
     out["has_dispersion"] = bool(_core.has_dispersion)
     out["has_host_dispersion"] = bool(getattr(_core, "has_host_dispersion", False))
