@@ -130,8 +130,9 @@ yum install -y openblas-devel dnf-plugins-core &&
 dnf config-manager --add-repo https://developer.download.nvidia.com/compute/cuda/repos/rhel8/x86_64/cuda-rhel8.repo &&
 dnf install -y cuda-nvcc-13-0 cuda-cudart-devel-13-0 cuda-cccl-13-0 cuda-driver-devel-13-0 cuda-nvrtc-devel-13-0 libcublas-devel-13-0 libcufft-devel-13-0 cuda-nvcc-12-8 cuda-cudart-devel-12-8 cuda-cccl-12-8 cuda-driver-devel-12-8 cuda-nvrtc-devel-12-8 libcublas-devel-12-8 libcufft-devel-12-8
 """
-environment = { TURBOMACE_CUDA = "ON", CUDACXX = "/usr/local/cuda-13.0/bin/nvcc", CUDAToolkit_ROOT = "/usr/local/cuda-13.0", CMAKE_ARGS = "-DTURBOMACE_CUDA_MODULE=ON -DTURBOMACE_CUDA_MODULE_NAME=_core_cuda13 -DCMAKE_CUDA_ARCHITECTURES=80-real;86-real;89-real;90" }
-# Adds _core_cuda12 (the CUDA 12 build of the module) and runs auditwheel without bundling the NVIDIA libraries.
+environment = { SKBUILD_BUILD_DIR = "/project/build/cibw-linux", TURBOMACE_CUDA = "ON", CUDACXX = "/usr/local/cuda-13.0/bin/nvcc", CUDAToolkit_ROOT = "/usr/local/cuda-13.0", CMAKE_ARGS = "-DTURBOMACE_CUDA_MODULE=ON -DTURBOMACE_CUDA_MODULE_NAME=_core_cuda13 -DCMAKE_CUDA_ARCHITECTURES=80-real;86-real;89-real;90" }
+# One build directory for every CPython (SKBUILD_BUILD_DIR): the CUDA objects do not depend on Python, so only the
+# first wheel compiles them. Adds _core_cuda12 (the CUDA 12 build of the module) and runs auditwheel without bundling the NVIDIA libraries.
 repair-wheel-command = "bash /project/build_tools/wheel_repair_linux.sh {wheel} {dest_dir} /project"
 
 [tool.cibuildwheel.macos]

@@ -11,18 +11,21 @@ dest=$2
 project=$3
 cuda12=${TM_WHEEL_CUDA12_ROOT:-/usr/local/cuda-12.8}
 work=$(mktemp -d)
+build12=${TM_WHEEL_CUDA12_BUILD:-$project/build/cibw-linux-cuda12}  # kept across CPythons: CUDA objects are reused
 
 if [ -x "$cuda12/bin/nvcc" ]; then
   python -m pip install -q nanobind wheel cmake
-  env -u CUDACXX -u CUDAToolkit_ROOT -u CMAKE_ARGS cmake -S "$project" -B "$work/build12" -DCMAKE_BUILD_TYPE=Release -DPython_EXECUTABLE="$(command -v python)" \
+  env -u CUDACXX -u CUDAToolkit_ROOT -u CMAKE_ARGS cmake -S "$project" -B "$build12" -DCMAKE_BUILD_TYPE=Release -DPython_EXECUTABLE="$(command -v python)" \
+    -DPython_INCLUDE_DIR="$(python -c 'import sysconfig; print(sysconfig.get_paths()["include"])')" \
+    -DPython_SOABI="$(python -c 'import sysconfig; print(sysconfig.get_config_var("SOABI"))')" \
     -DCMAKE_CUDA_COMPILER="$cuda12/bin/nvcc" -DCUDAToolkit_ROOT="$cuda12" -DTURBOMACE_CUDA=ON \
     -DTURBOMACE_CUDA_MODULE=ON -DTURBOMACE_CUDA_MODULE_NAME=_core_cuda12 \
     "-DCMAKE_CUDA_ARCHITECTURES=${TM_WHEEL_CUDA_ARCHITECTURES:-80-real;86-real;89-real;90}" > "$work/configure.log" ||
     { cat "$work/configure.log"; exit 1; }
-  cmake --build "$work/build12" --target _core_cuda12 -j "$(nproc)"
+  cmake --build "$build12" --target _core_cuda12 -j "$(nproc)"
   python -m wheel unpack -d "$work/unpacked" "$wheel"
   pkg=$(echo "$work"/unpacked/*/turbomace)
-  cp "$work"/build12/_core_cuda12*.so "$pkg/"
+  cp "$build12/_core_cuda12$(python -c 'import sysconfig; print(sysconfig.get_config_var("EXT_SUFFIX"))')" "$pkg/"
   mkdir -p "$work/packed"
   python -m wheel pack -d "$work/packed" "$work"/unpacked/*
   wheel=$(echo "$work"/packed/*.whl)
