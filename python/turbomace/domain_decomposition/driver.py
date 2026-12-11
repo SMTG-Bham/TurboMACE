@@ -57,9 +57,10 @@ class DomainSystem:
         :func:`turbomace.embedding.driver_features` returns them for it. Every rank passes the same row, so owned
         atoms and ghosts get the structure's values. ``None``: the defaults (charge 0, spin multiplicity 1).
     polar : dict, optional
-        A polar model's ``total_charge`` and ``total_spin`` of the structure: every rank evaluates its atoms with
-        them, and the long-range sums over the structure's atoms are all-reduced over the ranks. ``None``: not a polar
-        model.
+        A polar, MACELES or MACEField model's ``total_charge`` and ``total_spin`` of the structure, and a MACEField
+        model's ``external_field`` (V/Angstrom; zero when absent): every rank evaluates its atoms with them. The
+        long-range sums of polar and MACELES models over the structure's atoms are all-reduced over the ranks; a
+        MACEField model's field blocks act on each atom's own features. ``None``: none of these models.
     halo_overlap : bool, optional
         CUDA: overlap each layer's halo exchange with the work on the atoms that have no ghost neighbour (default; the
         engine's ``halo_overlap = 1``). ``TM_HALO_OVERLAP`` overrides it (``0`` off). Results agree with the
@@ -375,10 +376,12 @@ class DomainSystem:
                            self._recv_idx.data_ptr(), sendbuf.data_ptr(), recvbuf.data_ptr(), int(self._halo_cap),
                            self._exchange)
         polar = {}
-        if self.polar is not None:  # the long-range sums over the ranks
-            tm.engine.set_halo_allreduce(self._allreduce, self.comm.rank == 0)
+        if self.polar is not None:
+            if getattr(tm, "is_polar", False) or getattr(tm, "is_les", False):  # the long-range sums over the ranks
+                tm.engine.set_halo_allreduce(self._allreduce, self.comm.rank == 0)
             polar = dict(pbc=[True, True, True], total_charges=[self.polar["total_charge"]],
-                         total_spins=[self.polar["total_spin"]], external_fields=[[0.0, 0.0, 0.0]])
+                         total_spins=[self.polar["total_spin"]],
+                         external_fields=[list(self.polar.get("external_field", (0.0, 0.0, 0.0)))])
         dev = self.pos.device
         torch.cuda.synchronize(dev)
         self._wait, t0 = 0.0, time.perf_counter()

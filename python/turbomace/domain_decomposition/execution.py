@@ -92,25 +92,34 @@ def _resume(directory, comm, tm, skin, dev):
 
 
 def _polar_inputs(tm, at):
-    """A polar model's total charge and spin multiplicity of the structure, read from ``at.info`` as ``compute`` reads
-    them, or ``None`` for other models. A ``DistributedAtoms`` input (``at`` ``None``) has the defaults, charge 0
-    and spin 1. An external field is refused: its energy depends on the positions relative to the structure's
-    barycentre, which the ranks see wrapped differently. A MACELES model gets the defaults, which it ignores:
-    its latent Ewald op takes the structure's cell and all-reduces its structure factors over the ranks as the polar
-    ops do."""
+    """A polar or MACEField model's per-system inputs of the structure, read from ``at.info`` as ``compute`` reads
+    them, or ``None`` for other models: the total charge and spin multiplicity, and for a MACEField model the external
+    field. A ``DistributedAtoms`` input (``at`` ``None``) has the defaults: charge 0, spin 1, no field.
+
+    A polar model refuses an external field: its energy depends on the positions relative to the structure's
+    barycentre, which the ranks see wrapped differently. A MACEField model's field blocks act on each atom's own
+    features, so every rank evaluates its atoms with the structure's field. A MACELES model gets the defaults, which
+    it ignores: its latent Ewald op takes the structure's cell and all-reduces its structure factors over the ranks
+    as the polar ops do."""
     if getattr(tm, "is_les", False):
         return {"total_charge": 0.0, "total_spin": 1.0}
-    if not getattr(tm, "is_polar", False):
+    polar = getattr(tm, "is_polar", False)
+    field = getattr(tm, "is_field", False) and not polar
+    if not polar and not field:
         return None
     if at is None:
-        return {"total_charge": 0.0, "total_spin": 1.0}
+        out = {"total_charge": 0.0, "total_spin": 1.0}
+        return {**out, "external_field": [0.0, 0.0, 0.0]} if field else out
     from ..polar import inputs_from_atoms
 
     p = inputs_from_atoms([at])
+    out = {"total_charge": float(p["total_charge"][0]), "total_spin": float(p["total_spin"][0])}
+    if field:
+        return {**out, "external_field": [float(x) for x in p["external_field"][0]]}
     if np.any(np.asarray(p["external_field"]) != 0):
         raise NotImplementedError("domains= runs polar models without an external field: its energy depends on the "
                                   "positions relative to the barycentre, which the ranks wrap differently")
-    return {"total_charge": float(p["total_charge"][0]), "total_spin": float(p["total_spin"][0])}
+    return out
 
 
 def _embedding_features(tm, at):

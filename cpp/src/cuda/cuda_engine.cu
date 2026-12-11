@@ -1628,9 +1628,12 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
     if (E.lr && ((E.halo.on && !E.halo.allreduce) || (E.split_rows(N) && !E.halo.on)))
       throw std::invalid_argument("long-range (polar) models over domains need the ranks' all-reduce "
                                   "(set_halo_allreduce)");
-    // MACEField: the field's gradient is read back per system over the whole graph, which has no ghosts
-    if (E.field_model && (E.halo.on || E.split_rows(N)))
-      throw std::invalid_argument("MACEField models do not run over domains on CUDA yet");
+    // MACEField: the field blocks are row-local, so a domain's rows (owned and ghosts, the ghosts' features exchanged
+    // per layer) take the structure's field like any other input. The per-system sum of the field input's gradient
+    // then covers this rank's rows, ghosts included: it is no dipole, and DomainSystem reports none. Owned rows
+    // without a halo (no exchange) stay refused.
+    if (E.field_model && E.split_rows(N) && !E.halo.on)
+      throw std::invalid_argument("MACEField models do not run on owned rows without a halo on CUDA");
     // a domain's ghosts: tiled layers cover only the owned rows; untiled, one tile of them
     // (not for polar models: their long-range stage reads every node, ghosts included)
     const bool skip_ghosts = !E.cover_full && !E.lr && E.tile_cover() < N;

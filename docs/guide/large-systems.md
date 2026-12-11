@@ -123,5 +123,5 @@ For MD, set `balance` on `MD` to an imbalance threshold such as 1.1. The domain 
 - Distributed MD excludes replica exchange, HMA, the Monte Carlo barostat and molecular barostat scaling. Use `checkpoint_dir` instead of `first_step` to continue a run.
 - Constraints gather the positions of the whole structure on every rank at every step. Check [Constraints and restraints](constraints.md) before using them at large scale.
 - A replicated ASE input supplies charge and spin from `atoms.info`. A `DistributedAtoms` input uses the defaults: charge 0, spin multiplicity 1.
-- Polar and MACELES models are supported, with their long-range sums combined over the ranks, but not with an external field. MACEField models and per-atom embedding inputs are not supported.
+- Polar and MACELES models are supported, with their long-range sums combined over the ranks, but not with an external field. MACEField models run at the structure's field (`atoms.info["external_field"]`) without a dipole or response. Per-atom embedding inputs are not supported.
 - Memory depends on the local atoms, ghosts, two exchange buffers (`halo_buffer_mb`, 256 MB each by default) and available host memory. Use [Performance](../performance.md) for measured capacity and scaling.

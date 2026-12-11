@@ -77,7 +77,8 @@ FEATURES = (
         cpu=_c("yes", "the field blocks between the interaction layers on any hidden irreps (0e and 1o: the tutorial "
                       "checkpoints and MACEField-MH-1; l >= 2 through the `field_tp` op); `compute(response=True)`, "
                       "the ASE properties, `FieldContributionCalculator`"),
-        cuda=_c("yes", "as on the CPU, single device: `domains=` and LAMMPS refuse it"),
+        cuda=_c("yes", "as on the CPU; also `domains=` (the field from `atoms.info`; energy, forces and stress, no "
+                        "dipole or response); LAMMPS refuses it"),
         hip=_c("no", "`NotImplementedError` at load: the field blocks have no kernels on this backend yet",
                _src(_M, "MACEField models run on the CPU, CUDA and Metal engines so far")),
         metal=_c("yes", "fp32, 0e and 1o hidden features (l >= 2, the `field_tp` op, is refused at load): the field "
@@ -283,7 +284,7 @@ FEATURES = (
     dict(id="domains", group="scale", label="Domain decomposition (`domains=`)", cells=dict(
         cpu=_c("no", "`ValueError`: needs CUDA", ("probe", "domains_need_cuda")),
         cuda=_c("yes", "fully periodic structures; polar and MACELES models with their long-range sums "
-                       "all-reduced over the ranks"),
+                       "all-reduced over the ranks; MACEField models at the structure's field"),
         hip=_c("no", "`NotImplementedError`", _src("python/turbomace/domain_decomposition/driver.py",
                                                     "HIP domain decomposition and halo exchange are not implemented")),
         metal=_c("no", "`ValueError`: needs CUDA", ("probe", "domains_need_cuda")))),
