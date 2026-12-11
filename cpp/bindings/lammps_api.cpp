@@ -82,7 +82,7 @@ struct State {
   bool node_inputs = false;
   // polar models (set_polar): the structure's inputs and the all-reduce over the ranks
   bool long_range = false, polar_set = false, polar_first = false;
-  bool field_model = false;  // a MACEField model (set_field): the CPU and Metal engines
+  bool field_model = false;  // a MACEField model (set_field): the CPU, CUDA and Metal engines
   // a MACELES model: long_range too, so it takes the polar models' paths (set_polar's box; the CUDA engine's
   // latent Ewald op all-reduces its structure factors over the ranks, the CPU engines fold the ghosts on one rank)
   bool les = false;
@@ -371,6 +371,9 @@ void run(State& s, int flags, int64_t nlocal, int64_t nghost, int64_t E, const d
         },
         s.polar_first);
   }
+  // a MACEField model: the structure's external field (set_field) on every row, owned and ghost (the field blocks
+  // are row-local, so the ghosts' layer inputs, exchanged per layer, see the field their owners do)
+  if (s.field_model) e.set_system_inputs(1, nullptr, nullptr, nullptr, nullptr, s.field);
   tm_stage_hook(e, tt);
   e.compute(N, E, 1, pos, s.species.u(), s.system.u(), 0, 0, 0, version, true, virial != nullptr,
             s.energy.u(), s.forces.u(), s.virial.u(), s.node_e.u(), 0);
@@ -526,8 +529,6 @@ void* tm_load_program(const char* path, const char* head, int fp32, int device, 
     s->long_range = L.long_range || L.les;
     s->les = L.les;
     s->field_model = L.field_model;
-    if (L.field_model && device >= 0)  // the Metal engine runs them on one rank (the pair style checks ranks)
-      throw std::invalid_argument("MACEField models run on the CPU and Metal engines so far (device cpu or metal)");
     if (device == TM_LOAD_METAL) {
 #ifdef TURBOMACE_METAL
       if (!fp32)

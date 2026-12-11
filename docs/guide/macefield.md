@@ -23,6 +23,6 @@ With ASE, `TurboMACECalculator` reads the same `external_field` key. See [Add a 
 
 ## Device and model coverage
 
-CPU and single-device CUDA support fp32 and fp64, including higher angular orders. Metal supports fp32 with scalar-even and vector-odd hidden features. HIP and CUDA domain decomposition are unavailable for MACEField. The LAMMPS plugin supports CPU or Metal ranks with `efield EX EY EZ`. See [Run a model in LAMMPS](lammps.md).
+CPU and single-device CUDA support fp32 and fp64, including higher angular orders. Metal supports fp32 with scalar-even and vector-odd hidden features. CUDA domain decomposition (`domains=`) runs MD and relaxation at the field in `atoms.info["external_field"]`, with energies, forces and stress; it reports no dipole or response. HIP is unavailable for MACEField. The LAMMPS plugin supports CPU, CUDA or Metal ranks with `efield EX EY EZ`; the KOKKOS style does not. See [Run a model in LAMMPS](lammps.md).
 
 For multihead checkpoints, use `head=` when loading one head, or select the head per structure in a CPU batch. See [Export a model](export.md).

@@ -77,7 +77,9 @@ FEATURES = (
         cpu=_c("yes", "the field blocks between the interaction layers on any hidden irreps (0e and 1o: the tutorial "
                       "checkpoints and MACEField-MH-1; l >= 2 through the `field_tp` op); `compute(response=True)`, "
                       "the ASE properties, `FieldContributionCalculator`"),
-        cuda=_c("yes", "as on the CPU, single device: `domains=` and LAMMPS refuse it"),
+        cuda=_c("yes", "as on the CPU; also `domains=` (the field from `atoms.info`; energy, forces and stress, no "
+                        "dipole or response) and `pair_style turbomace` with `efield` on any number of ranks "
+                        "(not `turbomace/kk`)"),
         hip=_c("no", "`NotImplementedError` at load: the field blocks have no kernels on this backend yet",
                _src(_M, "MACEField models run on the CPU, CUDA and Metal engines so far")),
         metal=_c("yes", "fp32, 0e and 1o hidden features (l >= 2, the `field_tp` op, is refused at load): the field "
@@ -249,7 +251,8 @@ FEATURES = (
         cuda=_c("yes", "also KOKKOS; polar models with `pair_style turbomace` with `charge`, `spin` and `efield` "
                        "keywords: fully periodic boxes on any number of ranks, open and slab boxes on one "
                        "rank; MACELES models in periodic boxes on any number of ranks, open boxes on one "
-                       "rank, not with KOKKOS"),
+                       "rank, not with KOKKOS; MACEField models with `efield` on any number of ranks, not with "
+                       "KOKKOS"),
         hip=_c("no", "`device` takes cuda, metal, cpu or auto",
                _src("lammps/pair_turbomace.cpp", "device must be cuda, metal, cpu or auto")),
         metal=_c("partial", "fp32; any number of MPI ranks, the layer features exchanged through host memory; "
@@ -283,7 +286,7 @@ FEATURES = (
     dict(id="domains", group="scale", label="Domain decomposition (`domains=`)", cells=dict(
         cpu=_c("no", "`ValueError`: needs CUDA", ("probe", "domains_need_cuda")),
         cuda=_c("yes", "fully periodic structures; polar and MACELES models with their long-range sums "
-                       "all-reduced over the ranks"),
+                       "all-reduced over the ranks; MACEField models at the structure's field"),
         hip=_c("no", "`NotImplementedError`", _src("python/turbomace/domain_decomposition/driver.py",
                                                     "HIP domain decomposition and halo exchange are not implemented")),
         metal=_c("no", "`ValueError`: needs CUDA", ("probe", "domains_need_cuda")))),

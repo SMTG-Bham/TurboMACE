@@ -5,6 +5,8 @@
   the heads, which differ in their readouts, E0 and scale/shift). One program with every head (the head from
   ``atoms.info["head"]``) and a program exported for one named head give each head's energy, forces, stress and dipole
   ``-dE/dE`` at zero and at a general field.
+- LAMMPS: the one-head program in ``pair_style turbomace`` with ``efield``, on the CUDA and the CPU engine, against
+  ``compute`` (needs the LAMMPS variables of ``tests/interfaces/test_lammps.py``).
 
 The oracle runs in a subprocess (``tests/support/macefield_synthetic_oracle.py``) with mace-field's package first on
 the path, as in ``test_macefield.py``; set ``TM_MACEFIELD_OVERLAY`` (``TM_MACEFIELD_DIR`` is not needed here).
@@ -111,3 +113,20 @@ def test_response_of_a_head(oracle):
     assert np.abs(res["becs"].sum(0)).max() <= 1e-6 * max(1.0, np.abs(res["becs"]).max())
     alpha = res["polarizability"]
     assert np.abs(alpha - alpha.T).max() <= 1e-5 * max(1.0, np.abs(alpha).max())
+
+
+@needs_oracle
+@pytest.mark.parametrize("ranks", [1, 2])
+@pytest.mark.parametrize("variant", [pytest.param("staged", marks=pytest.mark.cuda), "cpu"])
+@pytest.mark.parametrize("field", [(0.0, 0.0, 0.0), (0.125, -0.25, 0.375)], ids=["nofield", "field"])
+def test_lammps_matches_turbomace(oracle, tmp_path, field, variant, ranks):
+    """pair_style turbomace with a one-head program and the ``efield`` keyword, on the CUDA engine (halo staged through
+    the host) and on the CPU engine, on one and two ranks: total and per-atom energies, forces and pressure equal
+    ``compute`` on the same device (``test_macefield.py``'s LAMMPS check, without the tutorial checkpoints)."""
+    from parity.test_macefield import _lammps_single_point
+    from support.lammps_helpers import reference_device
+    from turbomace import load
+
+    case = dict(tm=load(oracle["b"], precision="fp64"), at=oracle["at"].repeat((2, 2, 2)))
+    _lammps_single_point(case, tmp_path, field, ranks, variant, "fp64", dict(device=reference_device(variant)),
+                         tol_e=1e-9, tol_f=1e-8, tol_p=(1e-6, 1e-8))

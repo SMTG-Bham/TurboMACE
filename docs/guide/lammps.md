@@ -52,7 +52,7 @@ For CUDA KOKKOS, use a double-precision KOKKOS LAMMPS build. The plugin has been
 | --- | --- |
 | Charge/spin embeddings | Freeze the values at export with `--total-charge` and `--total-spin`. Per-atom embedding inputs are unsupported. |
 | [Run a MACE-POLAR model](polar.md) | Use `charge Q spin M`. Fully periodic, field-free calculations support several ranks. Open systems, slabs or `efield EX EY EZ` require one rank. |
-| [Apply a uniform electric field with MACEField](macefield.md) | Choose `device cpu` or `device metal` and set `efield EX EY EZ` in V/Å. Both support multiple ranks. |
+| [Apply a uniform electric field with MACEField](macefield.md) | Choose `device cpu`, `device cuda` or `device metal` and set `efield EX EY EZ` in V/Å. All three support multiple ranks. `pair_style turbomace/kk` refuses MACEField models. |
 | [Evaluate latent charges with MACELES](maceles.md) | Use a fully periodic box on any supported rank count or an open box on one rank. Distributed runs use the direct sum. |
 | [Dispersion corrections](dispersion.md) | `fourier_d3 S6 S8 A1 A2` enables FourierD3 on a fully periodic box with the plain pair style. Python dispersion settings are external to the file. This option cannot return per-atom virials. D4 is unavailable here. |
 
