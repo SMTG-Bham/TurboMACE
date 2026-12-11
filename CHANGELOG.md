@@ -1,7 +1,18 @@
 # Changelog
 
-Unreleased updates:
+## 0.1.0 (2026-12-11)
 
+First public release, published on PyPI as `turbomace`. The wheels cover CPython 3.10–3.14 on Linux x86_64 (CPU)
+and on Apple Silicon with macOS 15 or newer (CPU and Metal). CUDA and the experimental HIP engine need a build from
+source. The README's Features table lists what this release supports, and the paper is
+[arXiv:2612.15932](https://arxiv.org/abs/2612.15932).
+
+The rest of this file is the development log that led to 0.1.0, newest first.
+
+## December 2026 (development)
+
+- The wheels are built with cibuildwheel v4.4 in place of v2.22, which adds CPython 3.14 wheels. `CITATION.cff`
+  names the paper as the preferred citation and gives the release date.
 - `MultiGPU.compute` no longer fails on polar and MACELES models. It put back only `forces`, `node_energy`,
   `charges` and `dipoles` atom by atom and took the other per-atom outputs (`spins`, `spin_charge_density`,
   `latent_charges`, `les_node_energy`) for per-structure ones, so any batch with a multi-atom structure raised
@@ -4912,7 +4923,7 @@ Old experiment output and reports moved to a new, frozen `archive/` (see
 - `turbomace.export` and `turbomace.reference` export their entry points (`export_model`,
   `Exporter`, `UnsupportedModelError`; `ReferenceExecutor`, `compute`), imported lazily.
 
-## November
+## November 2026 (development)
 
 ### Batched MD and relaxation (#41, #43, #44)
 - NpT MD (#41): isotropic and anisotropic (full-cell) stochastic cell rescaling in
@@ -4966,7 +4977,7 @@ Old experiment output and reports moved to a new, frozen `archive/` (see
   CPU ISA module, checked against the pinned simple-dftd3/dftd4 fixtures and the CUDA
   contexts.
 
-## October
+## October 2026 (development)
 
 ### Many structures and batched drivers
 - `TurboMACE.compute` for many structures on CUDA: GPU neighbour list from 128 atoms per
