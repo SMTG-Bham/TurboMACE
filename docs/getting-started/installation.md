@@ -15,7 +15,7 @@ The `export` extra installs PyTorch's default build if PyTorch is missing, which
 | Platform | Backends |
 | --- | --- |
 | Linux x86_64 (glibc 2.28 or newer) | CPU |
-| macOS on Apple Silicon (macOS 14 or newer) | CPU and Apple Metal. Select Metal at load time with `device="metal", precision="fp32"`. |
+| macOS on Apple Silicon (macOS 15 or newer) | CPU and Apple Metal. Select Metal at load time with `device="metal", precision="fp32"`. |
 
 For NVIDIA CUDA or AMD HIP, [build from source](#build-from-source). On other platforms, such as Linux on ARM or Intel macOS, pip compiles the source distribution instead, which needs the toolchain described below.
 
