@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0 (2026-12-11)
+## 0.1.0 (unreleased)
 
 First public release, published on PyPI as `turbomace`. The wheels cover CPython 3.10–3.14 on Linux x86_64 (CPU)
 and on Apple Silicon with macOS 15 or newer (CPU and Metal). CUDA and the experimental HIP engine need a build from
