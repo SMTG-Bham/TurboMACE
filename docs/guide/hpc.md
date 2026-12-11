@@ -2,6 +2,10 @@
 
 The examples assume NVIDIA GPUs and the BlueBEAR modules. Use your site's module names, GPU partition or QoS, account and GPU resource syntax. Put scripts, models and output directories on a filesystem visible to the compute nodes. For AMD jobs, see [Run on AMD GPUs with HIP](hip.md).
 
+## Install from PyPI
+
+On Linux x86_64 nodes with GPUs of compute capability 8.0 or newer, the PyPI wheels may be enough: `pip install "turbomace[export]"` in a virtual environment. If the site's PyTorch is a CUDA 12 build, which is common on clusters, add the CUDA 12 engine with `pip install "turbomace[cuda12]"`. Run `turbomace doctor` on a GPU node to check which engine loads. Build from source, as below, to link the site's own CUDA and BLAS, for older GPUs or drivers, or for LAMMPS on the GPU.
+
 ## Build against the cluster environment
 
 From the checkout on BlueBEAR, load BEAR Apps and build the virtual environment against its PyTorch, CUDA and BLAS packages.
