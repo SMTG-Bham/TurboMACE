@@ -27,7 +27,7 @@ Install from PyPI with Python 3.10–3.14:
 pip install "turbomace[export]"
 ```
 
-The wheels run on the CPU on Linux x86_64, and on the CPU or Metal on Apple Silicon macOS. For NVIDIA CUDA or AMD HIP, [build from source](https://turbomace.readthedocs.io/en/latest/getting-started/installation.html#build-from-source).
+The wheels run on the CPU or NVIDIA CUDA (compute capability 8.0 or newer) on Linux x86_64, and on the CPU or Metal on Apple Silicon macOS. For CUDA, add the `cuda12` extra (`pip install "turbomace[export,cuda12]"`) unless a CUDA build of PyTorch is installed. For AMD HIP or older NVIDIA GPUs, [build from source](https://turbomace.readthedocs.io/en/latest/getting-started/installation.html#build-from-source).
 
 If you need a particular PyTorch build (CPU-only, a specific CUDA version or your cluster's), [install PyTorch](https://pytorch.org/get-started/locally/) first: pip keeps an existing PyTorch 2.3 or newer.
 
