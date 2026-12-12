@@ -959,6 +959,7 @@ struct CLinear : COp {
   std::vector<DBuf<fp>> W;
   std::vector<std::pair<int, DBuf<fp>>> bias;
   bool per_elem;
+  std::function<bool(CudaEngineImpl&, bool)> fold_hook;  // (linear_fold) true: a conv did this call's work
   CLinear(const Params& p, bool elem) : per_elem(elem) {
     ir_in = Irreps::from(p.ints("irreps_in"));
     ir_out = Irreps::from(p.ints("irreps_out"));
@@ -1189,6 +1190,7 @@ struct CLinear : COp {
     v.push_back(fold->rho);
   }
   void forward(CudaEngineImpl& E) override {
+    if (fold_hook && fold_hook(E, false)) return;
     const int64_t N = E.gv.N;
     const fp* x = E.val(in[0]).data.p;
     fp* y = E.val(out).data.p;
@@ -1246,6 +1248,7 @@ struct CLinear : COp {
     }
   }
   void backward(CudaEngineImpl& E) override {
+    if (fold_hook && fold_hook(E, true)) return;
     DValue& X = E.val(in[0]);
     const int64_t N = E.gv.N;
     const fp* gy = E.val(out).grad.p;
@@ -1563,6 +1566,30 @@ struct CFieldInput : COp {
 };
 
 }  // namespace
+
+// a node_div folded into the linear (CLinear::fold, fold_node_divs; absent before #751): its output is scaled, so a
+// conv must not compute it in the linear's place
+template <class T, class = void>
+struct lin_has_div_fold : std::false_type {};
+template <class T>
+struct lin_has_div_fold<T, std::void_t<decltype(std::declval<const T&>().fold)>> : std::true_type {};
+template <class T>
+bool lin_div_folded(const T& L) {
+  if constexpr (lin_has_div_fold<T>::value) return bool(L.fold);
+  else return false;
+}
+bool linear_fold(COp& op, LinearFoldView& f, std::function<bool(CudaEngineImpl&, bool)> hook) {
+  auto* L = dynamic_cast<CLinear*>(&op);
+  if (!L || L->per_elem || !L->bias.empty() || L->in.size() != 1 || lin_div_folded(*L)) return false;
+  f.taken = [L] { return lin_div_folded(*L) || L->in.size() != 1; };
+  f.ir_in = &L->ir_in;
+  f.ir_out = &L->ir_out;
+  f.paths = L->paths;
+  f.W.clear();
+  for (const auto& w : L->W) f.W.push_back(w.p);
+  L->fold_hook = std::move(hook);
+  return true;
+}
 
 void field_prepare(CudaEngineImpl& E, int64_t S) {
   std::vector<double> h = E.sysin.field;

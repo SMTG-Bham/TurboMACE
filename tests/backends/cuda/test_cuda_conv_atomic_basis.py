@@ -9,7 +9,8 @@ TM_CONV_BASIS (on by default in fp64, off in fp32; 0 off, 1 on): a first conv on
 columns that span all its weight columns, sums col_k(r) Y(r) over each receiver's edges by sender species, and
 finishes with dense products. It is exact up to the basis fit (checked per column at load) and rounding, and
 deterministic. In fp32 its dense products and edge sums (fp32 sums over the basis terms) round more than the
-default path, which is why it is off there unless asked for. Models where it does not apply (attention block: materialised weights; the exact radial MLP) keep
+default path, which is why it is off there unless asked for. The linear that alone reads the conv's output is
+folded into the path's products (fp64; TM_CONV_BASIS_FOLD=0 keeps it apart, 1 folds in fp32 too). Models where it does not apply (attention block: materialised weights; the exact radial MLP) keep
 the default path, as do calls outside its limits (TM_CONV_BASIS_MIN nodes, TM_CONV_BASIS_ZMAX elements). The runs
 here set TM_CONV_BASIS_MIN=0: the sample structures are smaller than the default minimum.
 
@@ -58,6 +59,7 @@ NAMES = [("residual", ""), ("corr2_lmax2", ""), ("lmax4", ""), ("three_layers", 
 
 SPAN = "columns span the first layer's weights"
 USED = "conv basis: in use"
+FOLDED = "conv basis: linear folded"
 ATOMIC = "adds dE/dH to the senders atomically"
 
 
@@ -113,6 +115,7 @@ def test_conv_basis_matches_default(tmp_path, precision):
     assert "conv basis: not used (weight columns do not have a low-rank basis" in err, err
     assert "conv basis: not used (weights are not spline tables)" in err, err
     assert err.count(USED) == 7, err
+    assert err.count(FOLDED) == (7 if precision == "fp64" else 0), err
     _close(got, ref, 1e-11 if precision == "fp64" else 2e-5, err)
     # (and the path ran: its sums are in another order)
     assert any(not np.array_equal(got[k], ref[k]) for k in ref if k.startswith("residual/"))
@@ -137,6 +140,19 @@ def test_conv_basis_limits_keep_default(tmp_path, env):
         assert np.array_equal(got[k], ref[k]), k
 
 
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_conv_basis_fold_matches_unfolded(tmp_path, precision):
+    """The linear after the conv inside the basis products (default) against the conv output and the linear apart:
+    the same sums in another order."""
+    _cuda()
+    on = {} if precision == "fp64" else {**ON, "TM_CONV_BASIS_FOLD": "1"}
+    ref, err0 = _run(tmp_path, precision, {**on, "TM_CONV_BASIS_FOLD": "0"})
+    assert err0.count(USED) == 7 and FOLDED not in err0, err0
+    got, err = _run(tmp_path, precision, on)
+    assert err.count(FOLDED) == 7, err
+    _close(got, ref, 1e-12 if precision == "fp64" else 2e-5, err)
+
+
 # MACE-MPA-0-like blocks (density normalisation; Agnesi transform and ZBL) and a plain residual model
 ACC_NAMES = [("density", ""), ("agnesi_zbl", ""), ("residual", "")]
 
@@ -157,13 +173,16 @@ def test_conv_basis_fp32_accuracy(tmp_path):
     dflt, err = _run(tmp_path, "fp32", {}, ACC_NAMES)
     on, err_on = _run(tmp_path, "fp32", ON, ACC_NAMES)
     assert err_on.count(USED) == len(ACC_NAMES), err_on
-    e_off, e_dflt, e_on = _errors(off, ref), _errors(dflt, ref), _errors(on, ref)
+    fold, _ = _run(tmp_path, "fp32", {**ON, "TM_CONV_BASIS_FOLD": "1"}, ACC_NAMES)
+    e_off, e_dflt, e_on, e_fold = _errors(off, ref), _errors(dflt, ref), _errors(on, ref), _errors(fold, ref)
     worst_on = max(e_on[k] / max(e_off[k], 1e-9) for k in e_off)
     for k in e_off:
         assert e_dflt[k] <= 1.5 * e_off[k] + 1e-9, (k, e_dflt[k], e_off[k], f"forced on: {worst_on:.1f}x")
     assert USED not in err and "fp32: off unless TM_CONV_BASIS=1" in err, err
     print("fp32 error, path forced on / off, worst output:", f"{worst_on:.2f}",
           {k: round(e_on[k] / max(e_off[k], 1e-9), 2) for k in e_off})
+    print("fp32 error, path forced on, folded / unfolded:",
+          {k: round(e_fold[k] / max(e_on[k], 1e-9), 2) for k in e_off})
 
 
 def test_conv_atomic_and_basis_together(tmp_path):

@@ -648,6 +648,25 @@ __global__ void k_basis_q(int np, int Z, int K, int Kp, int64_t ncol, int C, con
   Qt[p * ZK * C + int64_t(c) * ZK + zk] = v;
 }
 
+// TM_CONV_BASIS_FOLD: per (conv path, linear path) pair, G[z Kp + k][o] = cg sum_c X[k][woff + c] h_z[c] W[c][o]
+// (double sums; zero for k >= K) and its transpose Gt[o][z Kp + k]: the linear after the conv inside its products
+__global__ void k_basis_g(int Z, int K, int Kp, int64_t ncol, int C, int M, const fp* __restrict__ X,
+                          const fp* __restrict__ hz, int64_t woff, double cg, const fp* __restrict__ W,
+                          fp* __restrict__ G, fp* __restrict__ Gt) {
+  const int64_t ZK = int64_t(Z) * Kp;
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i >= ZK * M) return;
+  const int64_t zk = i / M;
+  const int o = int(i - zk * M);
+  const int z = int(zk / Kp), k = int(zk - int64_t(z) * Kp);
+  double v = 0;
+  if (k < K)
+    for (int c = 0; c < C; ++c)
+      v += double(X[int64_t(k) * ncol + woff + c]) * double(hz[int64_t(z) * C + c]) * double(W[int64_t(c) * M + o]);
+  G[i] = fp(cg * v);
+  Gt[int64_t(o) * ZK + zk] = fp(cg * v);
+}
+
 // ============================================================================ ops
 
 struct CConv : COp {
@@ -714,6 +733,17 @@ struct CConv : COp {
     int64_t calls = 0;
     std::vector<double> cgh;       // per path: its one coupling coefficient
     std::string why;               // why not (TM_DEBUG)
+    std::vector<int32_t> zmap_h;   // [n_elements] element -> present index (host)
+    std::vector<char> zset;        // present elements whose h_z, Q (and G) are set
+    // TM_CONV_BASIS_FOLD: the linear that alone reads this conv's output, done by the products P G (its hook)
+    COp* lin = nullptr;
+    LinearFoldView lf;
+    std::vector<std::array<int, 2>> fpairs;  // (conv path, linear path) through one block
+    std::vector<int64_t> goff;     // per pair: offset into G and Gt
+    DBuf<fp> G, Gt;                // per pair: [Z Kp][mul_out] and transposed
+    bool folded = false;           // this call's forward left the linear's output to the hook
+    bool dp_ready = false;         // this call's backward: the hook set dE/dP
+    int64_t fold_calls = 0;
   } bs;
   // TM_CONV_BASIS=0 turns the path off; TM_CONV_BASIS_MIN (nodes) and TM_CONV_BASIS_ZMAX (present elements) bound
   // where it is used. On an A100 (Si, MACE-MP-0 medium and MACE-MPA-0) the path's dozen extra launches cost ~0.14 ms
@@ -1004,6 +1034,8 @@ struct CConv : COp {
     if (Z == 0) Z = 1;
     bs.zmap.ensure_exact(zm.size());
     CK(cudaMemcpy(bs.zmap.p, zm.data(), zm.size() * sizeof(int32_t), cudaMemcpyHostToDevice));
+    bs.zmap_h = zm;
+    bs.zset.assign(size_t(Z), 0);
     bs.Z = Z;
     bs.nY = nY;
     // h_z rows of elements without a node in a call keep their last value (zero at first): their P columns are zero,
@@ -1013,6 +1045,7 @@ struct CConv : COp {
     const size_t nq = host.ins.size() * size_t(Z) * size_t(bs.Kp) * size_t(host.C);
     bs.Qf.ensure(nq);
     bs.Qt.ensure(nq);
+    basis_fold_prepare(E);
     bs.ok = true;
     bs.why.clear();
     if (env_flag("TM_DEBUG"))
@@ -1084,18 +1117,141 @@ struct CConv : COp {
     if (!acc && tc_gemm(E, m, n, k, A, B, C, n)) return;
     E.gemm(false, false, m, n, k, fp(1), A, k, B, n, acc ? fp(1) : fp(0), C, n);
   }
-  // forward: P from the edges, Q from this call's H, then out[block of path] = P[rows of l] Qf[path]
-  bool basis_forward(CudaEngineImpl& E, bool hx) {
-    bs.fwd = false;
-    if (!basis_now(E, hx)) return false;
+  // h_z, Q and the folded G for the elements with nodes in this call, when one of them has none yet (h_z is a
+  // per-element constant: the input is embed -> linear of the species)
+  void basis_hzq(CudaEngineImpl& E) {
     const int64_t N = E.gv.N, C = host.C, ZK = int64_t(bs.Z) * bs.Kp;
+    const auto& ep = E.gv.elem_ptr_h;  // range e holds element e % n_elements
+    bool fresh = ep.size() < 2;
+    for (size_t e = 0; e + 1 < ep.size(); ++e)
+      if (ep[e + 1] > ep[e]) {
+        const size_t z = size_t(bs.zmap_h[e % bs.zmap_h.size()]);
+        if (!bs.zset[z]) fresh = true, bs.zset[z] = 1;
+      }
+    if (!fresh) return;
     const int np = int(host.ins.size());
     k_basis_hz<<<unsigned((N + 7) / 8), 256, 0, E.stream>>>(N, int(C), E.val(in[0]).data.p, E.gv.species.p, bs.zmap.p,
                                                            bs.hz.p);
     const int64_t nq = int64_t(np) * ZK * C;
     k_basis_q<<<unsigned((nq + 255) / 256), 256, 0, E.stream>>>(np, bs.Z, bs.K, bs.Kp, bs.ncol, int(C), bs.X.p,
                                                               bs.hz.p, bs.woff.p, bs.cg.p, bs.Qf.p, bs.Qt.p);
+    for (size_t q = 0; q < bs.fpairs.size(); ++q) {
+      const auto [p, k] = bs.fpairs[q];
+      const int M = bs.lf.ir_out->b[size_t(bs.lf.paths[size_t(k)].second)].mul;
+      k_basis_g<<<nblocks(ZK * M, 256), 256, 0, E.stream>>>(bs.Z, bs.K, bs.Kp, bs.ncol, int(C), M, bs.X.p, bs.hz.p,
+                                                           host.ins[size_t(p)].w_off - bs.lo, bs.cgh[size_t(p)],
+                                                           bs.lf.W[size_t(k)], bs.G.p + bs.goff[q], bs.Gt.p + bs.goff[q]);
+    }
+    CK(cudaGetLastError());
+  }
+  // TM_CONV_BASIS_FOLD (default on in fp64; 0 off, 1 on): when this conv's output is read by one plain linear alone (and is no
+  // output of the call), out[block] W of that linear is P[rows of l] G with G = Qf W (k_basis_g), so the conv
+  // output and the linear's own products are skipped; the linear's hook runs those products in its place
+  void basis_fold_prepare(CudaEngineImpl& E) {
+    // (unset: on in fp64, off in fp32, where G's sums over the basis terms cancel more than the two products'
+    // apart: MACE-MPA-0 energy ~2x, stress ~1.7x the unfolded error against fp64)
+    static const bool on = [] {
+      const char* e = std::getenv("TM_CONV_BASIS_FOLD");
+      return !e || !*e ? sizeof(fp) == sizeof(double) : std::string(e) != "0";
+    }();
+    if (bs.lin) {  // (the previous preparation's linear: hook off)
+      LinearFoldView f;
+      linear_fold(*bs.lin, f, {});
+    }
+    bs.lin = nullptr;
+    bs.fpairs.clear();
+    bs.goff.clear();
+    if (!on) return;
+    COp* L = nullptr;
+    int readers = 0;
+    for (const auto& op : E.ops)
+      if (std::find(op->in.begin(), op->in.end(), out) != op->in.end()) ++readers, L = op.get();
+    if (readers != 1 || L->tag != "linear" || L->in.size() != 1 || L->in[0] != out) return;
+    LinearFoldView f;
+    if (!linear_fold(*L, f, {})) return;
+    const auto& bo = host.ir_out.b;
+    if (f.ir_in->b.size() != bo.size()) return;
+    for (size_t b = 0; b < bo.size(); ++b)
+      if (f.ir_in->b[b].l != bo[b].l || f.ir_in->b[b].mul != bo[b].mul) return;
+    const int64_t ZK = int64_t(bs.Z) * bs.Kp;
+    int64_t n = 0;
+    for (size_t p = 0; p < host.ins.size(); ++p)
+      for (size_t k = 0; k < f.paths.size(); ++k)
+        if (f.paths[k].first == host.ins[p].out_block) {
+          if (f.ir_out->b[size_t(f.paths[k].second)].l != bo[size_t(host.ins[p].out_block)].l) return;
+          bs.fpairs.push_back({int(p), int(k)});
+          bs.goff.push_back(n);
+          n += ZK * f.ir_out->b[size_t(f.paths[k].second)].mul;
+        }
+    if (bs.fpairs.empty()) return;
+    bs.G.ensure(size_t(n));
+    bs.Gt.ensure(size_t(n));
+    bs.lf = f;
+    bs.lin = L;
+    linear_fold(*L, f, [this](CudaEngineImpl& Ex, bool bwd) { return bwd ? basis_fold_bwd(Ex) : basis_fold_fwd(Ex); });
+  }
+  // the linear's forward: its output blocks from P (blocks no pair writes: zero; the first pair into one overwrites)
+  bool basis_fold_fwd(CudaEngineImpl& E) {
+    if (!bs.fwd || !bs.folded) return false;
+    const int64_t N = E.gv.N, ZK = int64_t(bs.Z) * bs.Kp;
+    const Irreps& io = *bs.lf.ir_out;
+    fp* Yo = E.val(bs.lin->out).data.p;
+    std::vector<char> first(io.b.size(), 1);
+    for (const auto& pk : bs.fpairs) first[size_t(bs.lf.paths[size_t(pk[1])].second)] = 2;
+    for (size_t b = 0; b < io.b.size(); ++b)
+      if (first[b] == 1) CK(cudaMemsetAsync(Yo + N * io.b[b].off, 0, sizeof(fp) * size_t(N * io.block_dim(int(b))), E.stream));
+    for (size_t q = 0; q < bs.fpairs.size(); ++q) {
+      const auto& I = host.ins[size_t(bs.fpairs[q][0])];
+      const int ob = bs.lf.paths[size_t(bs.fpairs[q][1])].second;
+      const auto& B = io.b[size_t(ob)];
+      basis_gemm(E, N * (2 * B.l + 1), B.mul, ZK, bs.P.p + int64_t(I.sh_off) * N * ZK, bs.G.p + bs.goff[q],
+                 Yo + N * B.off, first[size_t(ob)] == 0);
+      first[size_t(ob)] = 0;
+    }
+    if (bs.fold_calls++ == 0 && env_flag("TM_DEBUG")) fprintf(stderr, "conv basis: linear folded (%zu products)\n", bs.fpairs.size());
+    return true;
+  }
+  // the linear's backward: dE/dP = dE/dout_linear Gt into P's buffer (harmonic blocks no pair reads: zero)
+  bool basis_fold_bwd(CudaEngineImpl& E) {
+    if (!bs.fwd || !bs.folded) return false;
+    const int64_t N = E.gv.N, ZK = int64_t(bs.Z) * bs.Kp;
+    const Irreps& io = *bs.lf.ir_out;
+    const fp* GY = E.val(bs.lin->out).grad.p;
+    std::vector<int> hits(size_t(bs.nY), 0);  // pairs per harmonic block (index l^2)
+    for (const auto& pk : bs.fpairs) ++hits[size_t(host.ins[size_t(pk[0])].sh_off)];
+    const bool once = std::none_of(hits.begin(), hits.end(), [](int h) { return h > 1; });
+    if (!once) CK(cudaMemsetAsync(bs.P.p, 0, size_t(N * bs.nY * ZK) * sizeof(fp), E.stream));
+    else
+      for (int l = 0; l * l < bs.nY; ++l)
+        if (hits[size_t(l * l)] == 0)
+          CK(cudaMemsetAsync(bs.P.p + int64_t(l * l) * N * ZK, 0, size_t(N * (2 * l + 1) * ZK) * sizeof(fp), E.stream));
+    for (size_t q = 0; q < bs.fpairs.size(); ++q) {
+      const auto& I = host.ins[size_t(bs.fpairs[q][0])];
+      const auto& B = io.b[size_t(bs.lf.paths[size_t(bs.fpairs[q][1])].second)];
+      basis_gemm(E, N * (2 * B.l + 1), ZK, B.mul, GY + N * B.off, bs.Gt.p + bs.goff[q],
+                 bs.P.p + int64_t(I.sh_off) * N * ZK, !once);
+    }
+    bs.dp_ready = true;
+    return true;
+  }
+  // forward: P from the edges, Q from this call's H, then out[block of path] = P[rows of l] Qf[path]
+  bool basis_forward(CudaEngineImpl& E, bool hx) {
+    bs.fwd = false;
+    if (!basis_now(E, hx)) return false;
+    const int64_t N = E.gv.N, C = host.C, ZK = int64_t(bs.Z) * bs.Kp;
+    const int np = int(host.ins.size());
+    basis_hzq(E);
     basis_edges(E, false);
+    bs.folded = bs.lin && !bs.lf.taken() &&
+                std::find(E.out_values.begin(), E.out_values.end(), out) == E.out_values.end() &&
+                std::find(E.grad_out_values.begin(), E.grad_out_values.end(), out) == E.grad_out_values.end();
+    if (bs.folded) {  // (the linear's hook does the products, into its output)
+      bs.fwd = true;
+      if (bs.calls++ == 0 && env_flag("TM_DEBUG"))
+        fprintf(stderr, "conv basis: in use (%lld nodes, %d elements), the linear after it folded in\n", (long long)N,
+                bs.Z);
+      return true;
+    }
     fp* O = E.val(out).data.p;
     if (!bs.out_once) CK(cudaMemsetAsync(O, 0, size_t(N * host.ir_out.dim) * sizeof(fp), E.stream));
     for (int i = 0; i < np; ++i) {  // rows (n, m) of the path's block: one product
@@ -1112,6 +1268,13 @@ struct CConv : COp {
   }
   // backward: dE/dP = dE/dout Qt into P's buffer, then dE/dY and dE/dr per edge
   void basis_backward(CudaEngineImpl& E) {
+    if (bs.folded) {  // dE/dP from the linear's hook
+      if (!bs.dp_ready) throw std::runtime_error("conv basis: the folded linear's backward did not run");
+      bs.dp_ready = false;
+      basis_edges(E, true);
+      bs.fwd = false;
+      return;
+    }
     const int64_t N = E.gv.N, C = host.C, ZK = int64_t(bs.Z) * bs.Kp, nY = bs.nY;
     const fp* GO = E.val(out).grad.p;
     if (!bs.y_once) CK(cudaMemsetAsync(bs.P.p, 0, size_t(N * nY * ZK) * sizeof(fp), E.stream));
