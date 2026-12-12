@@ -292,10 +292,13 @@ inline bool build(const Input& in, Tree& T, std::string* why = nullptr, size_t m
         return r;
       };
       std::vector<std::vector<double>> V(ks.size(), std::vector<double>(dim, 0.0));
+      std::vector<std::vector<size_t>> vnz(ks.size());  // each column's nonzero positions
       for (size_t q = 0; q < B.uval.size(); ++q) {
         const int kp = kpos[size_t(B.uk[q])];
         if (kp < 0) continue;
-        V[size_t(kp)][size_t(B.uM[q]) * nm + size_t(index.at(ukey[q]))] += B.uval[q];
+        const size_t at = size_t(B.uM[q]) * nm + size_t(index.at(ukey[q]));
+        V[size_t(kp)][at] += B.uval[q];
+        vnz[size_t(kp)].push_back(at);
       }
       double vn = 0, vmax = 0;
       for (const auto& v : V)
@@ -307,47 +310,55 @@ inline bool build(const Input& in, Tree& T, std::string* why = nullptr, size_t m
       if (vn == 0) continue;
       std::vector<std::vector<double>> rows;
       for (int ci : pool) rows.push_back(row(ci));
-      std::vector<std::vector<double>> Q, Vr = V;
+      // greedy, with every candidate's residual (its row less its projection on the chosen ones, rn) and its overlaps
+      // with the weight columns' residual (G[k][pi] = Vr_k . rn_pi) updated once per choice (Gram-Schmidt), until no
+      // candidate adds to the span of the columns; the least-squares residual below checks that they are spanned
+      const size_t np = pool.size(), nk = ks.size();
+      std::vector<std::vector<double>> rn = rows;
+      std::vector<double> r0(np), G(nk * np);
+      for (auto& z : vnz) {
+        std::sort(z.begin(), z.end());
+        z.erase(std::unique(z.begin(), z.end()), z.end());
+      }
+      for (size_t pi = 0; pi < np; ++pi) {
+        r0[pi] = std::sqrt(dot(rows[pi], rows[pi]));
+        for (size_t k = 0; k < nk; ++k) {
+          double g = 0;
+          for (size_t at : vnz[k]) g += V[k][at] * rows[pi][at];
+          G[k * np + pi] = g;
+        }
+      }
+      std::vector<char> taken(np, 0);
       std::vector<int> chosen;  // pool positions
-      auto res_norm = [&] {
-        double s = 0;
-        for (const auto& v : Vr) s += dot(v, v);
-        return std::sqrt(s);
-      };
-      while (res_norm() > 1e-10 * vn) {
+      for (;;) {
         int best = -1, best_cost = 0;
-        std::vector<double> best_rn;
-        for (size_t pi = 0; pi < pool.size(); ++pi) {
-          if (std::find(chosen.begin(), chosen.end(), int(pi)) != chosen.end()) continue;
-          std::vector<double> rn = rows[pi];
-          const double r0 = std::sqrt(dot(rn, rn));
-          for (int pass = 0; pass < 2; ++pass)
-            for (const auto& q : Q) {
-              const double s = dot(q, rn);
-              for (size_t i = 0; i < dim; ++i) rn[i] -= s * q[i];
-            }
-          const double rnn = std::sqrt(dot(rn, rn));
-          if (rnn <= 1e-8 * r0) continue;
+        double best_n = 0;
+        for (size_t pi = 0; pi < np; ++pi) {
+          if (taken[pi]) continue;
+          const double rnn = std::sqrt(dot(rn[pi], rn[pi]));
+          if (rnn <= 1e-8 * r0[pi]) continue;
           double gain = 0;
-          for (const auto& v : Vr) {
-            const double s = dot(v, rn) / rnn;
-            gain += s * s;
-          }
-          if (std::sqrt(gain) <= 1e-9 * vn) continue;
+          for (size_t k = 0; k < nk; ++k) gain += G[k * np + pi] * G[k * np + pi];
+          if (std::sqrt(gain) / rnn <= 1e-9 * vn) continue;
           const int c = cost(pool[pi]);
           if (best < 0 || c < best_cost) {
             best = int(pi);
             best_cost = c;
-            for (auto& x : rn) x /= rnn;
-            best_rn = std::move(rn);
+            best_n = rnn;
           }
         }
-        if (best < 0) return fail("the coupling trees do not span the contraction's basis");
-        for (auto& v : Vr) {
-          const double s = dot(v, best_rn);
-          for (size_t i = 0; i < dim; ++i) v[i] -= s * best_rn[i];
+        if (best < 0) break;
+        taken[size_t(best)] = 1;
+        std::vector<double> q = rn[size_t(best)];
+        for (auto& x : q) x /= best_n;
+        std::vector<double> a(nk);  // Vr_k . q
+        for (size_t k = 0; k < nk; ++k) a[k] = G[k * np + size_t(best)] / best_n;
+        for (size_t pi = 0; pi < np; ++pi) {
+          if (taken[pi]) continue;
+          const double b = dot(q, rn[pi]);
+          for (size_t i = 0; i < dim; ++i) rn[pi][i] -= b * q[i];
+          for (size_t k = 0; k < nk; ++k) G[k * np + pi] -= a[k] * b;
         }
-        Q.push_back(std::move(best_rn));
         chosen.push_back(best);
         for (int ci = pool[size_t(best)]; ci >= 0 && cs[size_t(ci)].parent >= 0; ci = cs[size_t(ci)].parent) used[size_t(ci)] = 1;
       }
@@ -372,7 +383,10 @@ inline bool build(const Input& in, Tree& T, std::string* why = nullptr, size_t m
       std::vector<std::vector<double>> R(n, std::vector<double>(ks.size(), 0.0));
       for (size_t k = 0; k < ks.size(); ++k) {
         std::vector<double> y(n);
-        for (size_t i = 0; i < n; ++i) y[i] = dot(Qo[i], V[k]);
+        for (size_t i = 0; i < n; ++i) {
+          y[i] = 0;
+          for (size_t at : vnz[k]) y[i] += Qo[i][at] * V[k][at];
+        }
         for (size_t ii = n; ii-- > 0;) {
           double s = y[ii];
           for (size_t j = ii + 1; j < n; ++j) s -= Tm[ii * n + j] * R[j][k];
