@@ -165,6 +165,7 @@ def _symcon(source: str) -> str:
     fields = _replace(fields, "NVRTC code generation and the generic walk kernels.", "generic walk kernels.")
     prepare = _function(source, "  void prepare(")
     prepare = _remove_scope(prepare, "    if (!jit_tried)")
+    prepare = _remove_scope(prepare, "    if (tree_live) {")
     prepare = _replace(prepare, "if (dfs && walk_ok && !jit_fwd)", "if (dfs && walk_ok)")
     forward = _remove_scope(_function(source, "  void forward("), "    if (jit_fwd)")
     backward = _remove_scope(_function(source, "  void backward("), "    if (jit_bwd)")
