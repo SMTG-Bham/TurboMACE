@@ -5,10 +5,11 @@ buffer and no sender pass. The order of those additions varies from run to run, 
 deterministic path to rounding but are not bit-identical. It is the fp32 default unless TM_DETERMINISTIC=1 (which
 tests/conftest.py sets for the suite; the reference runs here set it explicitly).
 
-TM_CONV_BASIS (on by default; TM_CONV_BASIS=0 turns it off): a first conv on species-only input reads K spline
+TM_CONV_BASIS (on by default in fp64, off in fp32; 0 off, 1 on): a first conv on species-only input reads K spline
 columns that span all its weight columns, sums col_k(r) Y(r) over each receiver's edges by sender species, and
 finishes with dense products. It is exact up to the basis fit (checked per column at load) and rounding, and
-deterministic. Models where it does not apply (attention block: materialised weights; the exact radial MLP) keep
+deterministic. In fp32 its dense products and edge sums (fp32 sums over the basis terms) round more than the
+default path, which is why it is off there unless asked for. Models where it does not apply (attention block: materialised weights; the exact radial MLP) keep
 the default path, as do calls outside its limits (TM_CONV_BASIS_MIN nodes, TM_CONV_BASIS_ZMAX elements). The runs
 here set TM_CONV_BASIS_MIN=0: the sample structures are smaller than the default minimum.
 
@@ -35,7 +36,7 @@ from turbomace.neighbors import build_graph
 precision = sys.argv[2]
 out = {}
 EXTRA = {"lmax4": dict(max_ell=4, correlation=2), "wide": dict(hidden="64x0e+64x1o", radial_MLP=(64, 64, 64))}
-for name, radial in NAMES:
+for name, radial in NAMES:  # (replaced by the list a test runs)
     model = make_model(**dict(VARIANTS[name] if name in VARIANTS else EXTRA[name]))
     kw = dict(radial="exact") if radial else {}
     tm = load(export_model(model), device="cuda", precision=precision, **kw)
@@ -65,7 +66,7 @@ def _cuda():
     skip_unless_cuda()
 
 
-def _run(tmp_path, precision, env_extra):
+def _run(tmp_path, precision, env_extra, names=NAMES):
     tag = "_".join(f"{k}{v}" for k, v in sorted(env_extra.items())) or "default"
     path = tmp_path / f"{precision}_{tag}.npz"
     env = python_env()
@@ -75,7 +76,7 @@ def _run(tmp_path, precision, env_extra):
     env["TM_CONV_BASIS_MIN"] = "0"  # (the sample structures are far below the default minimum)
     env.update(env_extra)
     env["TM_DEBUG"] = "1"
-    result = run_python(SCRIPT.replace("NAMES", repr(NAMES)), path, precision, cwd=ROOT, env=env, timeout=1800)
+    result = run_python(SCRIPT.replace("NAMES", repr(names)), path, precision, cwd=ROOT, env=env, timeout=1800)
     return dict(np.load(path)), result.stderr
 
 
@@ -98,6 +99,7 @@ def test_conv_atomic_matches_default(tmp_path, precision):
 
 
 OFF = {"TM_CONV_BASIS": "0"}
+ON = {"TM_CONV_BASIS": "1"}
 
 
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
@@ -105,7 +107,7 @@ def test_conv_basis_matches_default(tmp_path, precision):
     _cuda()
     ref, err0 = _run(tmp_path, precision, OFF)
     assert "conv basis" not in err0, err0
-    got, err = _run(tmp_path, precision, {})  # (on by default)
+    got, err = _run(tmp_path, precision, {} if precision == "fp64" else ON)  # (on by default in fp64)
     # one basis per model it applies to (seven), and the others refused for their reasons
     assert err.count(SPAN) == 7, err
     assert "conv basis: not used (weight columns do not have a low-rank basis" in err, err
@@ -133,6 +135,35 @@ def test_conv_basis_limits_keep_default(tmp_path, env):
     assert SPAN in err and USED not in err
     for k in ref:
         assert np.array_equal(got[k], ref[k]), k
+
+
+# MACE-MPA-0-like blocks (density normalisation; Agnesi transform and ZBL) and a plain residual model
+ACC_NAMES = [("density", ""), ("agnesi_zbl", ""), ("residual", "")]
+
+
+def _errors(got, ref):
+    """Per output, the largest fp32 deviation from the fp64 result relative to the output's largest entry."""
+    return {k: float(np.abs(got[k] - ref[k]).max() / max(np.abs(ref[k]).max(), 1e-30))
+            for k in ref if "/run" not in k and np.abs(ref[k]).max() > 0}
+
+
+def test_conv_basis_fp32_accuracy(tmp_path):
+    """fp32 against fp64, the default against TM_CONV_BASIS=0: no worse than 1.5x. With the path on in fp32
+    (TM_CONV_BASIS=1) the error was several times the default's (MACE-MPA-0: forces 6x, energy 8x), the reason it
+    is off there by default; that run is checked to still take the path, and its ratio is in the failure note."""
+    _cuda()
+    ref, _ = _run(tmp_path, "fp64", OFF, ACC_NAMES)
+    off, _ = _run(tmp_path, "fp32", OFF, ACC_NAMES)
+    dflt, err = _run(tmp_path, "fp32", {}, ACC_NAMES)
+    on, err_on = _run(tmp_path, "fp32", ON, ACC_NAMES)
+    assert err_on.count(USED) == len(ACC_NAMES), err_on
+    e_off, e_dflt, e_on = _errors(off, ref), _errors(dflt, ref), _errors(on, ref)
+    worst_on = max(e_on[k] / max(e_off[k], 1e-9) for k in e_off)
+    for k in e_off:
+        assert e_dflt[k] <= 1.5 * e_off[k] + 1e-9, (k, e_dflt[k], e_off[k], f"forced on: {worst_on:.1f}x")
+    assert USED not in err and "fp32: off unless TM_CONV_BASIS=1" in err, err
+    print("fp32 error, path forced on / off, worst output:", f"{worst_on:.2f}",
+          {k: round(e_on[k] / max(e_off[k], 1e-9), 2) for k in e_off})
 
 
 def test_conv_atomic_and_basis_together(tmp_path):

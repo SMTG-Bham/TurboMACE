@@ -691,7 +691,7 @@ struct CConv : COp {
   bool alch_tried[2] = {false, false}, alch_k_off[2] = {false, false}, alch_k_nobounds[2] = {false, false};
   // generation and launch context: the alchemical receiver variant (recv_kmode, recv_k_bounds and gen_recv_k read it)
   mutable bool gen_y00 = false;
-  // ------------------------------------------------ first layer through a radial basis (TM_CONV_BASIS, default on)
+  // ------------------------------------------------ first layer through a radial basis (TM_CONV_BASIS, default on in fp64)
   struct BasisState {
     bool ok = false;               // usable for the present elements (basis_prepare)
     const void* table = nullptr;   // the spline table the basis was found for
@@ -701,6 +701,7 @@ struct CConv : COp {
     double err = 0;                // reconstruction error on held-out table rows, relative per column
     double xmax = 0;               // largest |X| (TM_DEBUG)
     double eloc = 0;               // the same error relative to each row's own size (TM_DEBUG)
+    double fit_ms = 0;             // host time of the fit and its check (TM_DEBUG)
     DBuf<int32_t> cols, zmap;      // [K] table columns J_b, [n_elements] element -> present index
     DBuf<double> Wb;               // [K][K]: basis function k = sum_b Wb[b][k] column J_b
     DBuf<int64_t> woff;            // [paths] first column of the path, relative to lo
@@ -719,9 +720,15 @@ struct CConv : COp {
   // at 64 atoms; it breaks even near 1000 atoms in fp32 and 300 in fp64. Every edge kernel warp scans its
   // receiver's edges for one sender element, so the scan grows with the elements: per call, a 13 500-atom fcc alloy
   // (fp32, 29 ms) gains 3.1 ms with one element, 2.2 ms with four and 0.7 ms with eight (more: not measured).
-  static bool conv_basis_env() {
-    static const bool on = env_on("TM_CONV_BASIS");
-    return on;
+  // TM_CONV_BASIS: 0 off, any other value on; unset or empty: on in fp64, off in fp32 (there its dense products
+  // and edge sums, fp32 sums over the basis terms, round more than the default path: MACE-MPA-0 forces and stress
+  // ~6x, energy ~8x main's fp32 error against fp64; fp64 sums in both would cost most of the gain)
+  static int conv_basis_env() {
+    static const int v = [] {
+      const char* e = std::getenv("TM_CONV_BASIS");
+      return !e || !*e ? -1 : std::string(e) == "0" ? 0 : 1;
+    }();
+    return v;
   }
   // smallest row size the basis fit weights by, relative to the largest (TM_CONV_BASIS_FLOOR, default 1e-3; a value
   // of 1 or more is an unweighted fit, the A/B for the weighting)
@@ -743,11 +750,12 @@ struct CConv : COp {
   // sample of the rows finds that span, and the reconstruction is checked on the other rows.
   void basis_prepare(CudaEngineImpl& E) {
     bs.ok = false;
-    if (!conv_basis_env()) return;
+    if (conv_basis_env() == 0) return;
     auto no = [&](const std::string& w) {
       bs.why = w;
       if (env_flag("TM_DEBUG")) fprintf(stderr, "conv basis: not used (%s)\n", w.c_str());
     };
+    if (conv_basis_env() < 0 && sizeof(fp) == sizeof(float)) return no("fp32: off unless TM_CONV_BASIS=1");
     const DValue& Hv = E.val(in[0]);
     auto* R = static_cast<CudaRadial*>(E.val(in[2]).provider);
     if (!R || R->exact || R->lazy || !R->table.p) return no("weights are not spline tables");
@@ -792,6 +800,7 @@ struct CConv : COp {
         if (sizeof(fp) == sizeof(float)) return double(row[c * 4 + i]);
         return double(i < 2 ? row[c * cs + i] : row[c * cs + cd + (i - 2)]);
       };
+      const auto t_fit = std::chrono::steady_clock::now();
       // fit rows: every other table row (value and first coefficients); check rows: the rest
       const int64_t stride = std::max<int64_t>(2, rows / 2048 * 2);
       std::vector<int64_t> fit, chk;
@@ -868,6 +877,9 @@ struct CConv : COp {
         for (int64_t i = 0; i < m; ++i) qv[size_t(i)] = A[size_t(p * m + i)] * inv;
         const size_t k0 = Rm.size();
         Rm.resize(k0 + size_t(ncol));
+#ifdef TURBOMACE_OPENMP
+#pragma omp parallel for schedule(static)  // (columns independent: the same sums in any thread count)
+#endif
         for (int64_t j = 0; j < ncol; ++j) {
           double d = 0;
           for (int64_t i = 0; i < m; ++i) d += qv[size_t(i)] * A[size_t(j * m + i)];
@@ -913,30 +925,40 @@ struct CConv : COp {
       // held-out rows, all four coefficients, with the basis rounded as the device table holds it; error relative to
       // each column's own size
       std::vector<double> emax(static_cast<size_t>(ncol), 0.0), cmax(static_cast<size_t>(ncol), 0.0);
-      std::vector<double> b(static_cast<size_t>(K)), bk(static_cast<size_t>(K));
-      double eloc = 0;  // error relative to the row's own size (sq), for TM_DEBUG
-      for (int64_t q : chk)
-        for (int i = 0; i < 4; ++i) {
-          for (int k = 0; k < K; ++k) b[size_t(k)] = coef(q, lo + J[size_t(k)], i);
-          for (int k = 0; k < K; ++k) {
-            double v = 0;
-            for (int c = 0; c <= k; ++c) v += Wb[size_t(c) * size_t(K) + size_t(k)] * b[size_t(c)];
-            bk[size_t(k)] = double(fp(v));
-          }
-          for (int64_t j = 0; j < ncol; ++j) {
-            double v = 0;
-            for (int k = 0; k < K; ++k) v += X[size_t(k) * size_t(ncol) + size_t(j)] * bk[size_t(k)];
-            const double t = coef(q, lo + j, i);
-            emax[size_t(j)] = std::max(emax[size_t(j)], std::abs(v - t));
-            cmax[size_t(j)] = std::max(cmax[size_t(j)], std::abs(t));
-            if (cm[size_t(j)] > 0) eloc = std::max(eloc, std::abs(v - t) / (cm[size_t(j)] * sq[size_t(q)]));
-          }
+      const size_t nb = chk.size() * 4;
+      std::vector<double> bk(nb * size_t(K));  // [check row, coefficient][k]: the basis as the device holds it
+      for (size_t qi = 0; qi < nb; ++qi) {
+        const int64_t q = chk[qi / 4];
+        const int i = int(qi % 4);
+        for (int k = 0; k < K; ++k) {
+          double v = 0;
+          for (int c = 0; c <= k; ++c) v += Wb[size_t(c) * size_t(K) + size_t(k)] * coef(q, lo + J[size_t(c)], i);
+          bk[qi * size_t(K) + size_t(k)] = double(fp(v));
+        }
+      }
+      std::vector<double> eloc_j(static_cast<size_t>(ncol), 0.0);  // error relative to the row's own size (sq)
+#ifdef TURBOMACE_OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+      for (int64_t j = 0; j < ncol; ++j)
+        for (size_t qi = 0; qi < nb; ++qi) {
+          const int64_t q = chk[qi / 4];
+          double v = 0;
+          for (int k = 0; k < K; ++k) v += X[size_t(k) * size_t(ncol) + size_t(j)] * bk[qi * size_t(K) + size_t(k)];
+          const double t = coef(q, lo + j, int(qi % 4));
+          emax[size_t(j)] = std::max(emax[size_t(j)], std::abs(v - t));
+          cmax[size_t(j)] = std::max(cmax[size_t(j)], std::abs(t));
+          if (cm[size_t(j)] > 0) eloc_j[size_t(j)] = std::max(eloc_j[size_t(j)], std::abs(v - t) / (cm[size_t(j)] * sq[size_t(q)]));
         }
       bs.err = 0;
-      for (int64_t j = 0; j < ncol; ++j)
+      double eloc = 0;
+      for (int64_t j = 0; j < ncol; ++j) {
         if (cmax[size_t(j)] > 0) bs.err = std::max(bs.err, emax[size_t(j)] / cmax[size_t(j)]);
+        eloc = std::max(eloc, eloc_j[size_t(j)]);
+      }
       bs.xmax = xmax;
       bs.eloc = eloc;
+      bs.fit_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_fit).count();
       const double etol = sizeof(fp) == sizeof(float) ? 2e-6 : 1e-12;  // (MACE-MP-0, MPA-0: 6e-7 and 3e-14)
       if (!(bs.err <= etol)) return no("basis reconstruction error " + std::to_string(bs.err));
       std::vector<int32_t> cols_h(static_cast<size_t>(K));
@@ -996,8 +1018,8 @@ struct CConv : COp {
     if (env_flag("TM_DEBUG"))
       fprintf(stderr,
               "conv basis: %d of %lld columns span the first layer's weights (rel. error %.2e, local %.2e, max |X| %.2e), "
-              "%d elements\n",
-              bs.K, (long long)bs.ncol, bs.err, bs.eloc, bs.xmax, Z);
+              "%d elements, fit %.0f ms\n",
+              bs.K, (long long)bs.ncol, bs.err, bs.eloc, bs.xmax, Z, bs.fit_ms);
   }
   // this call: the whole untiled graph, H in place, no halo, no alchemical edge weights, enough nodes, not too many
   // elements, and room for P (an allocation that fails leaves the default path)
