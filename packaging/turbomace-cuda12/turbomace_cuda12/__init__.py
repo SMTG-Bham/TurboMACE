@@ -4,4 +4,4 @@ Installed with ``pip install "turbomace[cuda12]"``; ``import turbomace`` picks `
 (``turbomace/_core_loader.py``). Nothing here is meant to be imported directly.
 """
 
-__version__ = "0.1.0"
+__version__ = "0.1.1"
