@@ -500,6 +500,32 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
     if (reads && tseg_of[size_t(i)] < 0) geo_tiled = false;
   }
   if (grads && E_id < n_val && values[size_t(E_id)].needs_grad && !energy_tiled) g[size_t(E_id)].add(T0);
+  // small graphs (#756): a gradient whose first writer adds into it (no overwrite) lives from the start of the backward
+  // pass, so the launch that zeroes the gradients there zeroes it too, instead of a zeroing launch of its own before
+  // that writer (a little more arena at these sizes; TM_ZERO_EARLY=0: as before)
+  static const bool zero_early_on = env_on("TM_ZERO_EARLY");
+  if (grads && zero_early_on && N <= 1280)
+    for (int k = 0; k < n_val; ++k) {
+      const int lo = g[size_t(k)].lo;
+      if (!planned(k) || producer[size_t(k)] < 0 || local_any[size_t(k)] || !values[size_t(k)].needs_grad ||
+          g[size_t(k)].hi < 0 || lo <= T0)
+        continue;
+      bool early = true;
+      for (const TSeg& ts : tsegs)
+        if (b_lo[size_t(ts.first)] >= 0 && lo >= b_lo[size_t(ts.first)] && lo <= b_hi[size_t(ts.first)]) early = false;
+      for (int i = 0; i < n_ops && early; ++i)
+        if (t_bwd[size_t(i)] == lo) {  // (try_overwrite's test)
+          const COp& op = *ops[size_t(i)];
+          int q = -1, uses = 0;
+          for (size_t j = 0; j < op.in.size(); ++j)
+            if (op.in[j] == k) {
+              q = int(j);
+              ++uses;
+            }
+          if (tseg_of[size_t(i)] >= 0 || (uses == 1 && op.may_overwrite(q))) early = false;
+        }
+      if (early) g[size_t(k)].add(T0);
+    }
 
   struct Buf {
     fp** dst;
