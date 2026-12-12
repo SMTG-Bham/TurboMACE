@@ -1403,6 +1403,15 @@ def call_atoms(sizes, budget: int, max_systems=None) -> int:
     return min(sum(ns if max_systems is None else ns[:max_systems]), budget)
 
 
+def _same_flags(a, b) -> bool:
+    """``np.array_equal(a, b)``; for integer or boolean arrays of one dtype and shape, by their bytes (a few times
+    cheaper at small sizes: the skin list checks the atomic numbers and periodic flags on every call)."""
+    a = np.asarray(a)
+    if a.shape == b.shape and a.dtype == b.dtype and a.dtype.kind in "biu":
+        return a.tobytes() == b.tobytes()
+    return bool(np.array_equal(a, b))
+
+
 class SkinGraphBuilder:
     """Reuse one neighbour list across calls while no pair can have entered the cutoff (Verlet skin).
 
@@ -1473,8 +1482,8 @@ class SkinGraphBuilder:
         ref = self._ref
         if ref is None or self.skin <= 0:
             return False
-        if (len(atoms) != ref["n"] or not np.array_equal(atoms.numbers, ref["numbers"])
-                or not np.array_equal(atoms.pbc, ref["pbc"])):
+        if (len(atoms) != ref["n"] or not _same_flags(atoms.numbers, ref["numbers"])
+                or not _same_flags(atoms.pbc, ref["pbc"])):
             return False
         pos = np.asarray(atoms.positions, dtype=np.float64)
         if ref["cinv"] is None:  # nothing periodic: the cell does not matter

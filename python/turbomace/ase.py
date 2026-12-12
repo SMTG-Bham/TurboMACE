@@ -55,10 +55,18 @@ def _differs(a, b, tol) -> bool:
     ``equal`` is ``np.allclose(a, b, rtol=0, atol=tol)``: 4 to 5 array temporaries and a ``float(any)`` per call, 30-40 us
     each. Identical arrays are equal; float64 arrays with one finite largest difference are equal exactly when that
     difference is within ``tol`` (``|a - b| <= tol``, the test ``isclose`` makes for finite values); anything else
-    (other dtypes, NaN or infinity involved: ``isclose`` treats equal infinities as close) is left to ``equal``."""
+    (other dtypes, NaN or infinity involved: ``isclose`` treats equal infinities as close) is left to ``equal``.
+    Integer and boolean arrays of one dtype are equal exactly when their bytes are; float64 arrays are compared with
+    ``==`` (``np.array_equal`` without its argument handling: this runs 8 times per ASE force-and-stress call)."""
     if a.shape != b.shape:
         return True
-    if a.size == 0 or np.array_equal(a, b):
+    if a.dtype == b.dtype and a.dtype.kind in "biu":
+        if a.tobytes() == b.tobytes():
+            return False
+    elif a.dtype == np.float64 and b.dtype == np.float64:
+        if (a == b).all():  # also an empty array
+            return False
+    elif a.size == 0 or np.array_equal(a, b):
         return False
     if a.dtype == np.float64 and b.dtype == np.float64:
         m = np.abs(a - b).max()
