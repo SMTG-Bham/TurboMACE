@@ -26,7 +26,8 @@ __global__ void k_geom(int64_t N, int64_t E, const double* __restrict__ pos, con
                        const int8_t* __restrict__ is8, const int32_t* __restrict__ is32,
                        const int64_t* __restrict__ node_perm, const int32_t* __restrict__ edge_perm,
                        const int32_t* __restrict__ snd, const int32_t* __restrict__ rcv,
-                       double* vec, double* r, fp* Y, int L, int nY, int* error, int yzx, double r_dead) {
+                       double* vec, double* r, fp* Y, int L, int nY, int* error, int yzx, double r_dead,
+                       fp* rf) {
   const int64_t e = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (e < N && (!isfinite(pos[3 * e]) || !isfinite(pos[3 * e + 1]) || !isfinite(pos[3 * e + 2])))
     atomicOr(error, 1);
@@ -53,6 +54,7 @@ __global__ void k_geom(int64_t N, int64_t E, const double* __restrict__ pos, con
   }
   const double len = sqrt(r2);
   r[e] = len;
+  if (rf) rf[e] = fp(len);  // the distance value in the feature precision (k_cvt before, #756)
   if (len >= r_dead) return;  // a dead skin slot (edge_dead_radius): no op reads its vec or Y row
   for (int k = 0; k < 3; ++k) vec[3 * e + k] = v[k];
   if (!Y) return;  // harmonics computed per tile instead
@@ -559,10 +561,6 @@ __global__ void k_sys_virial_nodes(const int64_t* __restrict__ ptr, const int32_
       for (int b = 0; b < 3; ++b) virial[9 * s + 3 * a + b] = 0.5 * (W[3 * a + b] + W[3 * b + a]);
 }
 
-__global__ void k_cvt(int64_t n, const double* x, fp* y) {
-  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
-  if (i < n) y[i] = fp(x[i]);
-}
 __global__ void k_node_scatter(int64_t N, const int64_t* __restrict__ perm, const double* src,
                                double* dst) {
   const int64_t j = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
@@ -1928,8 +1926,7 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
         g.internal_shifts ? g.ish32.p : nullptr, g.node_perm.p,
         g.edge_perm.p,
         g.sender.p, g.receiver.p, g.vec.p, g.r.p, E.y_tiled ? nullptr : E.values[0].data.p, E.sh_lmax, nY,
-        E.geometry_error.p, int(E.sh_yzx), E.r_dead);
-  if (Ng) k_cvt<<<nblocks(Ng, 256), 256, 0, E.stream>>>(Ng, g.r.p, E.values[1].data.p);
+        E.geometry_error.p, int(E.sh_yzx), E.r_dead, Ng ? E.values[1].data.p : nullptr);
   if (E.alch) {  // alchemical weights in internal order; the edge weights scale the harmonics
     if (N || Ne)
       k_alch_gather<<<nblocks(std::max(N, Ne), 256), 256, 0, E.stream>>>(N, Ne, g.node_perm.p, g.edge_perm.p,
