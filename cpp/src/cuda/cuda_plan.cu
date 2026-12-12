@@ -681,6 +681,7 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
     gr.sys_edge_ptr = DBuf<int64_t>();
     gr.has_transpose = gr.has_sys_edges = false;
     gr.vec = DBuf<double>();
+    dead_zeroed[0] = nullptr;
     gr.r = DBuf<double>();
     g_vec = DBuf<double>();
     if (regen_want) {  // senders and image shifts are rebuilt per tile: drop them before the arena

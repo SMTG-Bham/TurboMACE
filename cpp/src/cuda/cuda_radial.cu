@@ -4,6 +4,8 @@
 #include "cuda_engine_impl.cuh"
 #include "cuda_kernels_common.cuh"
 
+#include <limits>
+
 namespace turbomace {
 namespace TM_NS {
 namespace {
@@ -1632,6 +1634,28 @@ void rex_register(CudaRadial& R, int64_t c0, int64_t c1) {
   int64_t lo, hi;
   static_cast<const CRadial*>(R.owner)->groups_of(c0, c1, g0, g1, lo, hi);
   R.span = std::max(R.span, hi - lo);
+}
+
+// The distance from which every edge op of the model gives exactly zero, values and derivatives (#756): the radial
+// functions' cutoffs (spline tables and the exact MLP), the edge MLPs' and ZBL's, and the model's. Skin-list slots at
+// or past it are dead: k_geom leaves their vec and Y rows (finite, from an earlier call or the zeroed allocation) and
+// k_dvec writes zero dE/dvec. Convs read Y only through weights from one of these ops; +inf when another op reads
+// r or Y (nothing is skipped).
+double edge_dead_radius(const CudaEngineImpl& E) {
+  double r = std::max(E.r_max_d, double(E.r_max));
+  for (const auto& op : E.ops) {
+    if (const auto* p = dynamic_cast<const CRadial*>(op.get())) {
+      r = std::max({r, p->R.host.cut_rmax, p->R.sp.r_cut});
+    } else if (const auto* m = dynamic_cast<const CEdgeMlp*>(op.get())) {
+      r = std::max({r, double(m->r_max), m->host.cut_rmax});
+    } else if (const auto* z = dynamic_cast<const CZbl*>(op.get())) {
+      r = std::max(r, z->z.r_cut);
+    } else if (!dynamic_cast<const CEdgeSum*>(op.get()) && op->tag != "conv") {
+      for (int v : op->in)
+        if (v == E.r_id || v == E.Y_id) return std::numeric_limits<double>::infinity();
+    }
+  }
+  return r;
 }
 
 // TM_ZBL_DV: ZBL's per-edge dV/dr buffer for untiled graphs on the block kernel's sizes (before the arena,

@@ -26,7 +26,7 @@ __global__ void k_geom(int64_t N, int64_t E, const double* __restrict__ pos, con
                        const int8_t* __restrict__ is8, const int32_t* __restrict__ is32,
                        const int64_t* __restrict__ node_perm, const int32_t* __restrict__ edge_perm,
                        const int32_t* __restrict__ snd, const int32_t* __restrict__ rcv,
-                       double* vec, double* r, fp* Y, int L, int nY, int* error, int yzx) {
+                       double* vec, double* r, fp* Y, int L, int nY, int* error, int yzx, double r_dead) {
   const int64_t e = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (e < N && (!isfinite(pos[3 * e]) || !isfinite(pos[3 * e + 1]) || !isfinite(pos[3 * e + 2])))
     atomicOr(error, 1);
@@ -52,8 +52,9 @@ __global__ void k_geom(int64_t N, int64_t E, const double* __restrict__ pos, con
     v[0] = 1; v[1] = v[2] = 0; r2 = 1;
   }
   const double len = sqrt(r2);
-  for (int k = 0; k < 3; ++k) vec[3 * e + k] = v[k];
   r[e] = len;
+  if (len >= r_dead) return;  // a dead skin slot (edge_dead_radius): no op reads its vec or Y row
+  for (int k = 0; k < 3; ++k) vec[3 * e + k] = v[k];
   if (!Y) return;  // harmonics computed per tile instead
   const double inv = 1.0 / len;
   const double uv[3] = {v[0] * inv, v[1] * inv, v[2] * inv};
@@ -236,13 +237,18 @@ __global__ void k_dvec_add(int64_t e0, int64_t n, const double* __restrict__ vec
 }
 
 // gY == nullptr: dE/dY was already added to gvec per tile; add only the dE/dr part. yzx: harmonics of
-// (y, z, x) (PolarMACE), their gradient mapped back to (x, y, z)
+// (y, z, x) (PolarMACE), their gradient mapped back to (x, y, z). Dead skin slots (r >= r_dead, set gY only): their
+// dE/dY and dE/dr are zero, so is dE/dvec, written without reading the rows (their vec is stale)
 __global__ void k_dvec(int64_t E, const double* __restrict__ vec, const double* __restrict__ r,
                        const fp* __restrict__ gY, const fp* __restrict__ gr, double* gvec,
-                       int L, int nY, int yzx) {
+                       int L, int nY, int yzx, double r_dead) {
   const int64_t e = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (e >= E) return;
   double out[3] = {0, 0, 0};
+  if (gY && r[e] >= r_dead) {
+    for (int k = 0; k < 3; ++k) gvec[3 * e + k] = 0;
+    return;
+  }
   if (r[e] > 0) {
     double u[3];
     edge_unit(vec, r, e, u);
@@ -1812,6 +1818,7 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
     DValue& v = E.values[k];
     if (v.kind != Kind::Edge) continue;
     if ((int(k) == E.Y_id && E.y_tiled) || (int(k) == E.r_id && E.geo_tiled)) {  // per tile only
+      if (int(k) == E.Y_id) E.dead_zeroed[1] = nullptr;
       v.data.own = DBuf<fp>();
       v.grad.own = DBuf<fp>();
       v.data.view(nullptr, 0);
@@ -1843,6 +1850,7 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
   }
   if (E.geo_tiled) {  // geometry per tile only
     g.vec = DBuf<double>();
+    E.dead_zeroed[0] = nullptr;
     g.r = DBuf<double>();
     E.g_vec = DBuf<double>();
     double* const v0 = E.tile_vec.p;
@@ -1876,6 +1884,21 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
     if (need_forces || need_virial) E.tile_gy.ensure_exact(size_t(std::max<int64_t>(E.tile_max_edges * nYc, 1)));
     if (E.tile_y.p != y0 || E.tile_gy.p != g0) E.stale_graph();
   }
+  // dead skin slots (#756): graph-sized geometry and harmonics, not with alchemical weights (they scale every Y row in
+  // place) or long-range ops; TM_GEO_DEAD=0 computes every slot (A/B)
+  static const bool dead_on = env_on("TM_GEO_DEAD");
+  E.r_dead = dead_on && !E.geo_tiled && !E.y_tiled && !E.alch && !E.lr && Ne ? edge_dead_radius(E)
+                                                                             : std::numeric_limits<double>::infinity();
+  if (std::isfinite(E.r_dead)) {  // the rows k_geom leaves must hold finite values: zero each new block once
+    const void* p[2] = {g.vec.p, E.values[size_t(E.Y_id)].data.own.p};
+    const size_t n[2] = {g.vec.n * sizeof(double), E.values[size_t(E.Y_id)].data.own.n * sizeof(fp)};
+    for (int k = 0; k < 2; ++k)
+      if (p[k] && (p[k] != E.dead_zeroed[k] || n[k] != E.dead_zeroed_n[k])) {
+        CK(cudaMemsetAsync(const_cast<void*>(p[k]), 0, n[k], E.stream));
+        E.dead_zeroed[k] = p[k];
+        E.dead_zeroed_n[k] = n[k];
+      }
+  }
   E.final_node_energy.ensure(size_t(N));
   E.geometry_error.ensure(1);
   prof.host_graph_ms =
@@ -1905,7 +1928,7 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
         g.internal_shifts ? g.ish32.p : nullptr, g.node_perm.p,
         g.edge_perm.p,
         g.sender.p, g.receiver.p, g.vec.p, g.r.p, E.y_tiled ? nullptr : E.values[0].data.p, E.sh_lmax, nY,
-        E.geometry_error.p, int(E.sh_yzx));
+        E.geometry_error.p, int(E.sh_yzx), E.r_dead);
   if (Ng) k_cvt<<<nblocks(Ng, 256), 256, 0, E.stream>>>(Ng, g.r.p, E.values[1].data.p);
   if (E.alch) {  // alchemical weights in internal order; the edge weights scale the harmonics
     if (N || Ne)
@@ -2361,7 +2384,8 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
                                                         E.alch_ge.p);
   else if (Ne)
     k_dvec<<<nblocks(Ne, 128), 128, 0, E.stream>>>(Ne, g.vec.p, g.r.p, E.y_tiled ? nullptr : E.values[0].grad.p,
-                                                   E.values[1].grad.p, E.g_vec.p, E.sh_lmax, nY, int(E.sh_yzx));
+                                                   E.values[1].grad.p, E.g_vec.p, E.sh_lmax, nY, int(E.sh_yzx),
+                                                   E.r_dead);
   E.alch_grad_ready = E.alch;
   if (E.atom_vir_out && N)  // per-atom virials
     k_atom_virial<<<nblocks(N, 128), 128, 0, E.stream>>>(N, g.row_ptr.p, g.send_ptr.p, g.send_edges32.p,

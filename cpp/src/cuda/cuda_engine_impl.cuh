@@ -712,6 +712,11 @@ struct CudaEngineImpl {
   DBuf<int32_t> loc_q;
   DBuf<fp> loc_t;
   int64_t loc_held() const { return int64_t(loc_q.n * sizeof(int32_t) + loc_t.n * sizeof(fp)); }
+  // dead skin slots (#756, edge_dead_radius): k_geom writes no vec or Y row for them, so those buffers are zeroed once
+  // per allocation (block address and size; [0] g.vec, [1] Y's data), and forgotten where they are freed
+  const void* dead_zeroed[2] = {nullptr, nullptr};
+  size_t dead_zeroed_n[2] = {0, 0};
+  double r_dead = 0;  // this call's: +inf when no slot is skipped
   const double* cur_pos = nullptr;
   const double* cur_shifts = nullptr;
   // integer image shifts: set per call; shifts are then int32 indices and the vectors are
@@ -1293,6 +1298,7 @@ bool conv_ghskip_env();  // TM_CONV_GHSKIP: no per-edge dE/dH rows past the cuto
 int64_t conv_loc_bytes(const CudaEngineImpl& E, int64_t edges);
 void conv_loc_prepare(CudaEngineImpl& E, int64_t Ne, bool tiled);
 void zbl_dv_prepare(CudaEngineImpl& E, int64_t N, int64_t Ne, bool tiled);  // (TM_ZBL_DV, cuda_radial.cu)
+double edge_dead_radius(const CudaEngineImpl& E);  // cuda_radial.cu: skin slots from it are dead (#756)
 // cuda_radial.cu (TM_LIN_DIV, default on): fold every node_div whose input is a linear's output read by nothing
 // else into that linear, before the first plan (idempotent; the node_div's output value is left unused)
 void fold_node_divs(CudaEngineImpl& E);
