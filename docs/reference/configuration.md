@@ -216,6 +216,7 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | `TM_ENERGY_FUSE=0` | Use separate CUDA kernels for readout and energy terms. |
 | `TM_FWD_J=1/2/4`, `TM_FWD_JW=n` | Choose 1, 2 or 4 CUDA warps per node and channel slab. `TM_FWD_JW` sets the automatic warp target per SM (40 fp32, 32 fp64). |
 | `TM_GRAPH_MAX=n` | Set the upper atom-count threshold for automatic CUDA graph replay (default 1280, exclusive). |
+| `TM_LIN_DIV=0/1` | Keep CUDA density normalisation (`node_div`) as its own pass (0) instead of folding it into the linear layer before it, or fold only its forward pass (1). |
 | `TM_LIN_NARROW=0/1` | Select the CUDA small-row kernel for narrow linear layers. |
 | `TM_LIN_SMALL=0/1`, `TM_LIN_SMALL_N=n`, `TM_LIN_SMALL_CTA=n`, `TM_LIN_SMALL_RM=2/4`, `TM_LIN_SMALL_KCD=1/2` | Select the small-graph CUDA linear kernel. Automatic size limits are 768 fp32 and 512 fp64 atoms. CTA, RM and KCD tune block occupancy, rows per thread and splitting. |
 | `TM_LIN_TC=0/1`, `TM_LIN_TC_CHAIN=1/2/4` | Select compensated TF32 tensor-core linears in CUDA fp32. The default uses them above the small-graph cutoff on eligible layers. CHAIN sets the accumulation-chain count. |

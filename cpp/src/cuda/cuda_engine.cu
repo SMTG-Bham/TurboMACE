@@ -800,6 +800,10 @@ template <class Impl> void CudaEngineT<Impl>::add_op(const std::string& kind, st
   int64_t kept = 0;
   const bool flushed = flush_subnormal_params<TM_REAL>(p, q, kept);
   if (!flushed) note_subnormal_params<TM_REAL>(impl->notices, impl->subnormal_params, kept);
+  for (int i : in)
+    if (impl->values.at(size_t(i)).folded)
+      throw std::runtime_error("add_op: input " + std::to_string(i) + " is the output of a node_div folded into its "
+                               "linear by an earlier call (TM_LIN_DIV=0 keeps it)");
   auto op = make_cuda_op(kind, flushed ? q : p);
   op->tag = kind;
   op->in = std::move(in);
@@ -858,6 +862,7 @@ template <class Impl> void CudaEngineT<Impl>::prepare() {
   E.stream = nullptr;  // uploads and kernels on the legacy stream, finished before the first call's own stream
   CB(cublasSetStream(E.blas, E.stream));
   try {
+    fold_node_divs(E);
     if (cuda_detail::NvrtcPrefetch::threads() > 1) {  // compile the NVRTC programs beside the spline tables
       for (auto& op : E.ops) op->prefetch_jit(E, 0);
       cuda_detail::NvrtcPrefetch::get().flush();
@@ -1029,6 +1034,8 @@ template <class Impl> bool CudaEngineT<Impl>::long_range() const { return impl->
 template <class Impl> void CudaEngineT<Impl>::add_output(int value_id) {
   impl->require_usable();
   if (impl->values.at(size_t(value_id)).kind == Kind::Edge) throw std::invalid_argument("add_output: not a node value");
+  if (impl->values[size_t(value_id)].folded)
+    throw std::runtime_error("add_output: the value was folded away by an earlier call (TM_LIN_DIV=0 keeps it)");
   auto& o = impl->out_values;
   if (std::find(o.begin(), o.end(), value_id) != o.end()) return;
   o.push_back(value_id);
@@ -1039,6 +1046,8 @@ template <class Impl> void CudaEngineT<Impl>::add_grad_output(int value_id) {
   impl->require_usable();
   if (impl->values.at(size_t(value_id)).kind == Kind::Edge)
     throw std::invalid_argument("add_grad_output: not a node value");
+  if (impl->values[size_t(value_id)].folded)
+    throw std::runtime_error("add_grad_output: the value was folded away by an earlier call (TM_LIN_DIV=0 keeps it)");
   auto& o = impl->grad_out_values;
   if (std::find(o.begin(), o.end(), value_id) != o.end()) return;
   o.push_back(value_id);
@@ -1347,6 +1356,7 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
   }
 
   prof_mark("compute: begin");
+  if (!E.prepared) fold_node_divs(E);  // (before the first plan; idempotent)
   if (!E.prepared && cuda_detail::NvrtcPrefetch::threads() > 1) {  // compile the NVRTC programs beside the graph build and the spline tables
     for (auto& op : E.ops) op->prefetch_jit(E, N);
     cuda_detail::NvrtcPrefetch::get().flush();
