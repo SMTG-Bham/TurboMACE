@@ -12,6 +12,8 @@
   kernel's error, about 4e-7 eV per atom against fp64 (`TM_LIN_SMALL_N=1280` restores the old choice) (#751).
 - CUDA: the symmetric contraction evaluates coupling trees, 1.9x faster (BaTiO3 20,480 atoms: 1.44 -> 0.75 ms fp32);
   `TM_SYMCON_TREE=0` keeps the monomial walk (#752).
+- CUDA fp32: the layer-2 backward receiver pass is about 20% faster (K-form contraction, staged edge records); fp64
+  unchanged and bit-identical (#748).
 
 ## 0.1.1 (2026-12-12)
 
