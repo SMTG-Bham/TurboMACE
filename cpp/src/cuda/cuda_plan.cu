@@ -1164,6 +1164,7 @@ bool CudaEngineImpl::choose_ghbuf(int64_t N, int64_t Ne, bool grads) {
   gh_chunk = 0;
   gh_rows = rows ? tile_max_edges : user_chunk ? block_edges(user_chunk) : Ne;
   if (gh_mode == 0 || !grads || gh_cols <= 0 || checkpoint || Ne <= 0 || gh_rows <= 0) return false;
+  if (!rows && conv_atomic_on()) return false;  // untiled calls add dE/dH with atomics (TM_CONV_ATOMIC): no rows
   if (rows && chosen_fallback) return false;  // near the limit: the tiles take the headroom (grow_tiles, regrow)
   // TM_CONV_GHBUF_SUB=R (tests, A/B): tiled calls always run in receiver blocks of R rows inside each tile
   const int64_t sub_force = [] {  // (read per call: the tests set it)

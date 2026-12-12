@@ -417,6 +417,9 @@ struct CConv : COp {
   bool recv_wider[2] = {false, false};      // [wm]: two channels per thread did not fit either, four instead
   // receiver passes that also write each edge's dE/dH row for the summing sender pass (TM_CONV_GHBUF)
   CUfunction jit_recv_gh = nullptr, jit_recv_gh_wm = nullptr;
+  // receiver passes that add each edge's dE/dH contribution into dE/dH[sender] with atomics (TM_CONV_ATOMIC=1)
+  CUfunction jit_recv_ga = nullptr, jit_recv_ga_wm = nullptr;
+  int64_t ga_calls = 0;  // backward passes that took the atomic path (tests)
   DBuf<int32_t> comp_ptr, grp_k, grp_t0, grp_t1, ic_d, ic_m, oc_d, oc_m;
   DBuf<int64_t> ic_off, oc_off;
   int threads = 32;
@@ -541,6 +544,9 @@ struct CConv : COp {
   }
   // receiver-pass channels per thread: a thread handles u, u + C/CPT, ... (E22), sharing the per-edge work
   // TM_CONV_FUSE: 1 = fused sender pass (opt-in), 0 or unset = separate sender kernel
+  // TM_CONV_ATOMIC=1 (opt-in): the receiver pass adds dE/dH[sender] with atomics instead of per-edge rows and a
+  // sender pass; faster, but the sums' order (so the last bits) varies between runs
+  static bool conv_atomic_env() { return conv_atomic_on(); }
   static int conv_fuse_env() {
     static const int env = [] { const char* v = std::getenv("TM_CONV_FUSE"); return v && *v ? std::atoi(v) : 0; }();
     return env;
@@ -597,8 +603,10 @@ struct CConv : COp {
            "      row = sp.table + (long long)q * 4 * sp.n_out;\n      t = v.x;\n      ih = v.y;\n"
            "    } else if (!sp.locate(species[s], " + rsp + ", r[e], row, t, ih)) " + miss + "\n";
   }
+  // ga (TM_CONV_ATOMIC=1): the gh variant's per-edge dE/dH contribution added straight into dE/dH[sender] with
+  // atomics (no per-edge rows, no sender pass; the sums' order, so the bits, vary between runs)
   std::string gen_recv_src(int NY, bool wm, bool prelude, bool fused = false, std::vector<int> sel = {},
-                           const std::string& gname = "", bool gh = false) const {
+                           const std::string& gname = "", bool gh = false, bool ga = false) const {
     if (sel.empty()) sel = all_paths();
     std::ostringstream o;
     o.precision(17);
@@ -621,13 +629,15 @@ using turbomace::cuda_detail::csr_row;
 )SRC";
     }
     o << "#undef GN0\n#define GN0 " << (gh ? "gn0" : "0LL") << "\n";
-    o << "extern \"C\" __global__ void conv_recv" << (fused ? "_fused" : "") << (gh ? "_gh" : "") << "_jit" << K << R"SRC((long long N, long long NH, int C, int J, DSpline sp,
+    o << "extern \"C\" __global__ void conv_recv" << (fused ? "_fused" : "") << (gh ? "_gh" : "") << (ga ? "_ga" : "")
+      << "_jit" << K << R"SRC((long long N, long long NH, int C, int J, DSpline sp,
     WSrc wm, const long long* __restrict__ row_ptr, const int* __restrict__ snd, const int* __restrict__ species,
     const int* __restrict__ species_r, const double* __restrict__ r, const fp* __restrict__ Y, const fp* __restrict__ H,
     const fp* __restrict__ GO, fp* __restrict__ gY, fp* __restrict__ gr, const int* __restrict__ lq,
     const fp2* __restrict__ lt)SRC";
     if (fused) o << ", fp* __restrict__ GH, fp* __restrict__ GHp, const int* __restrict__ symf";
     if (gh) o << ", fp* __restrict__ GE, long long gn0, int ghz";  // per-edge dE/dH rows [E][nci * C] (TM_CONV_GHBUF)
+    if (ga) o << ", fp* __restrict__ GH";  // dE/dH, laid out as H ([block off * NH + (s * d + m) * C + c])
     o << R"SRC() {
   // Warp partials of RB edges go to one half of a ring; one barrier then sums and writes all of them, while
   // the next RB edges fill the other half (one barrier per RB edges instead of per edge).
@@ -693,7 +703,7 @@ using turbomace::cuda_detail::csr_row;
 )SRC";
     gen_y_loads(o, NY, "      ");
     o << "#pragma unroll\n      for (int cc = 0; cc < CPT; ++cc) {\n      const int uc = u + cc * UC;\n";
-    if (gh) {  // this edge's dE/dH[s] contribution: acc[m1] = sum_paths w sum_M c(m1,M) g_M, as the sender pass forms it
+    if (gh || ga) {  // this edge's dE/dH[s] contribution: acc[m1] = sum_paths w sum_M c(m1,M) g_M, as the sender pass forms it
       o << "      fp acc[" << nci_gh << "];\n";
       for (int k = 0; k < nci_gh; ++k) o << "      acc[" << k << "] = 0;\n";
     }
@@ -728,7 +738,7 @@ using turbomace::cuda_detail::csr_row;
       if (wm)
         o << "        if (wm.gWm) { fp* q = wm.gWm + e * wm.wstride + col; if (wm.ovw) *q = gw; else *q += gw; }\n";
       o << "        grp += gw * dw;\n";
-      if (gh) gen_contract(o, I, true, int(host.ir_in.b[I.in_block].off / host.C));
+      if (gh || ga) gen_contract(o, I, true, int(host.ir_in.b[I.in_block].off / host.C));
       if (fused) {  // reverse edge n -> s: the same weight, Y(-x) = (-1)^l Y(x), dE/dout of s
         int lsh = 0;
         while ((lsh + 1) * (lsh + 1) <= I.sh_off) ++lsh;  // sh block l from its offset l^2
@@ -758,6 +768,13 @@ using turbomace::cuda_detail::csr_row;
     if (gh)  // coalesced: lanes hold consecutive channels
       for (int k = 0; k < nci_gh; ++k)
         o << "      GE[e * (" << nci_gh << "LL * C) + " << k << "LL * C + uc] = acc[" << k << "];\n";
+    if (ga)  // coalesced atomics: lanes hold consecutive channels of sender s
+      for (const auto& B : host.ir_in.b) {
+        const int d = 2 * B.l + 1;
+        for (int m = 0; m < d; ++m)
+          o << "      atomicAdd(GH + NH * " << B.off << "LL + (s * " << d << "LL + " << m << ") * C + uc, acc["
+            << B.off / host.C + m << "]);\n";
+      }
     o << "      }\n";  // channels of this thread
     o << "    }\n    fp* pp = part + (par * RB + cnt) * ((NY + 1) * nw);\n";
     if (nyp) {
@@ -1131,7 +1148,8 @@ using turbomace::cuda_detail::csr_row;
     const bool want_gh = E.gh_mode != 0;                // per-edge dE/dH receiver variant (TM_CONV_GHBUF)
     std::string src = gen_recv_src(NY, wm, true) + gen_fwd_kernel(NY, wm) + gen_send_kernel(NY, wm) +
                       (want_fused ? gen_recv_src(NY, false, false, true) : std::string()) +
-                      (want_gh ? gen_recv_src(NY, wm, false, false, {}, "", true) : std::string());
+                      (want_gh ? gen_recv_src(NY, wm, false, false, {}, "", true) : std::string()) +
+                      (conv_atomic_env() ? gen_recv_src(NY, wm, false, false, {}, "", false, true) : std::string());
     for (int p = 0; p < 3; ++p) {
       grp[p].clear();
       if (!split_built("frs"[p])) continue;
@@ -1176,6 +1194,8 @@ using turbomace::cuda_detail::csr_row;
     const cuda_detail::kernel_cache::Key src_key = kept_key[wm];
     for (auto& s : kept_src) std::string().swap(s);
     CUfunction& f_gh = wm ? jit_recv_gh_wm : jit_recv_gh;
+    CUfunction& f_ga = wm ? jit_recv_ga_wm : jit_recv_ga;
+    const bool want_ga = conv_atomic_env();
     static const char* kname[3] = {"conv_fwd_jit", "conv_recv_jit", "conv_send_jit"};
     cuda_detail::DriverModule& mod = wm ? jit_mod_wm : jit_mod;
     CUfunction& f_recv = wm ? jit_recv_wm : jit_recv;
@@ -1197,7 +1217,8 @@ using turbomace::cuda_detail::csr_row;
                       cuModuleGetFunction(&f_send, mod, ("conv_send_jit" + sfx).c_str()) == CUDA_SUCCESS &&
                       (!want_fused ||
                        cuModuleGetFunction(&jit_recv_fused, mod, "conv_recv_fused_jit") == CUDA_SUCCESS) &&
-                      (!want_gh || cuModuleGetFunction(&f_gh, mod, ("conv_recv_gh_jit" + sfx).c_str()) == CUDA_SUCCESS));
+                      (!want_gh || cuModuleGetFunction(&f_gh, mod, ("conv_recv_gh_jit" + sfx).c_str()) == CUDA_SUCCESS) &&
+                      (!want_ga || cuModuleGetFunction(&f_ga, mod, ("conv_recv_ga_jit" + sfx).c_str()) == CUDA_SUCCESS));
       for (int p = 0; p < 3; ++p) {
         gkw[p].assign(grp[p].size(), nullptr);
         for (size_t g = 0; !load_failed && g < grp[p].size(); ++g)
@@ -1205,7 +1226,7 @@ using turbomace::cuda_detail::csr_row;
                         CUDA_SUCCESS;
       }
       if (load_failed) {
-        f_recv = f_fwd = f_send = f_gh = nullptr;
+        f_recv = f_fwd = f_send = f_gh = f_ga = nullptr;
         if (!wm) jit_recv_fused = nullptr;
         for (auto& v : gkw) v.clear();
         mod.reset();
@@ -1621,7 +1642,12 @@ using turbomace::cuda_detail::csr_row;
       int64_t sb = 0;  // added to the ids in se (lazy tile lists: tile-local ids)
     };
     std::vector<GhBlock> ghb;
-    bool gh = gh_path(E, Hv, fz, E.gv.N);
+    // TM_CONV_ATOMIC=1: one receiver pass that also adds dE/dH[sender] with atomics, for the whole untiled graph read
+    // from H itself (no tile view, no host offload cache, no halo overlap)
+    const CUfunction kga = spline_w(E) ? jit_recv_ga : jit_recv_ga_wm;
+    const bool ga = conv_atomic_env() && kga && Hv.needs_grad && !fz && !hx && k_recv(E) && !split_on(E, 'r') &&
+                    E.gv.n0 == 0 && E.gv.N == E.g.N && !E.geo_tiled && hi.H == Hv.data.p && Hv.grad.p;
+    bool gh = !ga && gh_path(E, Hv, fz, E.gv.N);
     if (gh) {
       const bool whole = E.gv.n0 == 0 && E.gv.N == E.g.N;
       const bool rp = E.row_ptr_h.size() == size_t(E.g.N + 1);
@@ -1654,7 +1680,7 @@ using turbomace::cuda_detail::csr_row;
     }
     // dE/dR in R's own buffer (TM_ATT_ALIAS): compute() aliased them because alias_ok predicted this path; the
     // sender kernels would read weights the receiver pass has overwritten
-    if (const DValue& Wv = E.val(in[2]); Wv.grad.p && Wv.grad.p == Wv.data.p && Hv.needs_grad && !gh)
+    if (const DValue& Wv = E.val(in[2]); Wv.grad.p && Wv.grad.p == Wv.data.p && Hv.needs_grad && !gh && !ga)
       throw std::logic_error("conv: dE/dR shares R's buffer (TM_ATT_ALIAS) but this call's receiver pass cannot take "
                              "the per-edge dE/dH path; set TM_ATT_ALIAS=0 and report this");
     const auto loc = loc_run(E, hi.snd, hi.sp);  // (TM_CONV_LOC) for the receiver and sender passes
@@ -1712,6 +1738,15 @@ using turbomace::cuda_detail::csr_row;
             std::to_string(regs) + " registers, " + std::to_string(sh) + " bytes of shared memory, NY " +
             std::to_string(nY) + ", " + (std::is_same_v<fp, double> ? "fp64" : "fp32") + ")");
       };
+      if (ga) {
+        void* args_ga[] = {&Nn, &NHn, &Ci, &Ji, &sp, &ws, &a_row, &a_snd, &a_sp, &a_spr, &a_r, &a_Y, &a_H, &a_GO, &a_gY,
+                           &a_gr, &a_lq, &a_lt, &a_GH};
+        launch(kga, unsigned(E.gv.N * J), args_ga);
+        if (ga_calls++ == 0 && env_flag("TM_DEBUG"))
+          fprintf(stderr, "conv: receiver pass adds dE/dH to the senders atomically (TM_CONV_ATOMIC)\n");
+        E.unmark();
+        return;  // dE/dH is complete: no sender pass
+      }
       if (gh) {
         void* args_gh[] = {&Nn, &NHn, &Ci, &Ji, &sp, &ws, &a_row, &a_snd, &a_sp, &a_spr, &a_r, &a_Y, &a_H, &a_GO, &a_gY,
                            &a_gr, &a_lq, &a_lt, &a_GE, &a_gn0, &a_ghz};
@@ -1848,6 +1883,10 @@ bool conv_loc_env() {
   return on;
 }
 
+bool conv_atomic_on() {
+  static const bool on = [] { const char* v = std::getenv("TM_CONV_ATOMIC"); return v && std::atoi(v) == 1; }();
+  return on;
+}
 bool conv_ghskip_env() {
   static const bool on = env_on("TM_CONV_GHSKIP");
   return on;
