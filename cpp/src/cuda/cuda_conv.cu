@@ -565,6 +565,15 @@ struct CConv : COp {
   // receiver passes that add each edge's dE/dH contribution into dE/dH[sender] with atomics (TM_CONV_ATOMIC=1)
   CUfunction jit_recv_ga = nullptr, jit_recv_ga_wm = nullptr;
   int64_t ga_calls = 0;  // backward passes that took the atomic path (tests)
+  // K-form receivers of alchemical calls (#748), [wm]: they keep dE/dY_00 (the edge weights scale Y_00), which the
+  // default receivers drop at compile time. Their own module, built at the first alchemical backward; the same
+  // fallbacks as the default receivers (without launch bounds, then the previous generator)
+  cuda_detail::DriverModule alch_mod[2];
+  CUfunction alch_recv[2] = {}, alch_gh[2] = {}, alch_ga[2] = {};
+  std::vector<CUfunction> alch_grp[2];
+  bool alch_tried[2] = {false, false}, alch_k_off[2] = {false, false}, alch_k_nobounds[2] = {false, false};
+  // generation and launch context: the alchemical receiver variant (recv_kmode, recv_k_bounds and gen_recv_k read it)
+  mutable bool gen_y00 = false;
   // ------------------------------------------------ first layer through a radial basis (TM_CONV_BASIS=1, opt-in)
   struct BasisState {
     bool ok = false;               // usable for the present elements (basis_prepare)
@@ -1078,7 +1087,7 @@ struct CConv : COp {
     return n;
   }
   int recv_kmode(bool wm) const {
-    if (!input_has_l() || recv_k_off[wm ? 1 : 0]) return 0;
+    if (!input_has_l() || (gen_y00 ? alch_k_off : recv_k_off)[wm ? 1 : 0]) return 0;
     const int env = recv_k_env();
     if (env >= 0) return env == 1 || env == 2 ? env : 0;
     // fp32 only by default: K in registers where it fits one channel per thread (up to 96 values, 256 channels), else
@@ -1091,8 +1100,23 @@ struct CConv : COp {
   // 5-10% slower for MACE-MP-0 medium. Compiled again without them where they make the kernel spill.
   int recv_k_bounds(bool wm) const {
     static const int env = int(env_int("TM_RECV_REGS", 128));
-    if (env <= 0 || recv_k_nobounds[wm ? 1 : 0]) return 0;
+    if (env <= 0 || (gen_y00 ? alch_k_nobounds : recv_k_nobounds)[wm ? 1 : 0]) return 0;
     return std::max(1, 65536 / (recv_threads(wm) * env));
+  }
+  // TM_RECV_Y00=1: the default K-form receivers keep dE/dY_00 too (one receiver variant for every call, as before
+  // the alchemical variant); otherwise they drop it at compile time and alchemical calls take their own kernels
+  static bool recv_y00_env() {
+    static const bool on = env_flag("TM_RECV_Y00");
+    return on;
+  }
+  // this call's receivers are the alchemical variant: K-form receivers (of the default module) and alchemical weights
+  bool alch_variant(CudaEngineImpl& E) const {
+    if (!E.alch || recv_y00_env()) return false;
+    const bool s = gen_y00;
+    gen_y00 = false;
+    const int k = recv_kmode(!spline_w(E));
+    gen_y00 = s;
+    return k != 0;
   }
   std::string gen_recv_k(int NY, bool wm, std::vector<int> sel, const std::string& gname, bool gh, bool ga) const {
     std::ostringstream o;
@@ -1104,11 +1128,17 @@ struct CConv : COp {
     int nyp = 16;
     while (nyp < NY) nyp *= 2;
     if (nyp > 32) nyp = 0;
-    // dE/dr is reduced in a free slot of the harmonics' transpose-reduce: slot NY where NYP > NY, else slot 0. Y_00
-    // is constant, so dE/dY_00 is needed only when the harmonics carry alchemical edge weights (y00, per call); its
-    // terms go to gz, which then takes the plain reduce that dE/dr took before
-    const int rslot = nyp && NY < nyp ? NY : nyp ? 0 : -1;
-    o << "#undef GN0\n#define GN0 " << (gh ? "gn0" : "0LL") << "\n#undef RSLOT\n#define RSLOT " << rslot << "\n";
+    // Y_00 is constant, so dE/dY_00 is needed only when the harmonics carry alchemical edge weights (y00: the
+    // alchemical variant, gen_y00, or TM_RECV_Y00=1); the other kernels drop its terms at compile time. dE/dr is
+    // reduced in a free slot of the harmonics' transpose-reduce: slot 0 (dE/dY_00's) without y00; with it slot NY
+    // where NYP > NY, else slot 0 with dE/dY_00's terms in gz, which takes a plain reduce into slot NY. The flush
+    // sums NV slots per edge, slot RK being dE/dr.
+    const bool y00 = gen_y00 || recv_y00_env();
+    const int rslot = !nyp ? -1 : !y00 ? 0 : NY < nyp ? NY : 0;
+    const bool gz = y00 && rslot == 0;
+    const int nv = rslot == 0 && !y00 ? NY : NY + 1, rk = rslot >= 0 ? rslot : NY;
+    o << "#undef GN0\n#define GN0 " << (gh ? "gn0" : "0LL") << "\n#undef NV\n#define NV " << nv << "\n#undef RK\n#define RK "
+      << rk << "\n#undef GZ_DECL\n#define GZ_DECL " << (gz ? "fp gz = 0;" : "") << "\n";
     o << "extern \"C\" __global__ void ";
     if (const int lb = recv_k_bounds(wm)) o << "__launch_bounds__(" << recv_threads(wm) << ", " << lb << ") ";
     o << "conv_recv" << (gh ? "_gh" : "") << (ga ? "_ga" : "") << "_jit" << K
@@ -1119,7 +1149,6 @@ struct CConv : COp {
     const fp2* __restrict__ lt)SRC";
     if (gh) o << ", fp* __restrict__ GE, long long gn0, int ghz";
     if (ga) o << ", fp* __restrict__ GH";
-    o << ", int y00";
     o << R"SRC() {
   extern __shared__ char smraw[];
   long long* eids = reinterpret_cast<long long*>(smraw);  // [2][RB] edge of each slot
@@ -1132,15 +1161,15 @@ struct CConv : COp {
   auto flush = [&]() {
     __syncthreads();
     const fp* pb = part + par * RB * ((NY + 1) * nw);
-    for (int q = u; q < cnt * (NY + 1); q += blockDim.x) {
-      const int slot = q / (NY + 1), k = q - slot * (NY + 1);
+    for (int q = u; q < cnt * NV; q += blockDim.x) {
+      const int slot = q / NV, k = q - slot * NV;
       const fp* ps = pb + slot * ((NY + 1) * nw);
       fp v = 0;
       for (int w_ = 0; w_ < nw; ++w_) v += ps[k * nw + w_];
       const long long ee = eids[par * RB + slot];
-      if (k == (RSLOT < 0 ? NY : RSLOT)) gr[ee] += v;
+      if (k == RK) gr[ee] += v;
       else if (k < NY) gY[ee * NY + k] += v;
-      else if (y00) gY[ee * NY] += v;  // (RSLOT 0: dE/dY_00 in slot NY)
+      else gY[ee * NY] += v;  // (dE/dY_00 from gz)
     }
     par ^= 1;
     cnt = 0;
@@ -1254,7 +1283,8 @@ struct CConv : COp {
     fp gyl[NYP];
 #pragma unroll
     for (int k = 0; k < NYP; ++k) gyl[k] = 0;
-    fp grp = 0, gz = 0;
+    fp grp = 0;
+    GZ_DECL
     if (u < UC) {
       const fp* Ye = sy + i * NY;
 )SRC";
@@ -1268,7 +1298,8 @@ struct CConv : COp {
       o << R"SRC(    fp gyl[NYP];
 #pragma unroll
     for (int k = 0; k < NYP; ++k) gyl[k] = 0;
-    fp grp = 0, gz = 0;
+    fp grp = 0;
+    GZ_DECL
     if (u < UC) {
       const fp* Ye = Y + e * NY;
 )SRC";
@@ -1338,8 +1369,9 @@ struct CConv : COp {
       for (int m1 : m1s) o << "        const fp wh" << m1 << " = w * h" << ib << "_" << m1 << ";\n";
       for (const auto& [m2, is] : by_m2)
         for (size_t i : is)
-          o << "        " << (m2 == 0 && rslot == 0 ? std::string("gz") : "gyl[" + std::to_string(m2) + "]") << " += wh"
-            << pp[i].m1 << " * K" << pp[i].m1 << "_" << m2 << ";\n";
+          if (m2 != 0 || y00)  // (dE/dY_00: only with y00)
+            o << "        " << (m2 == 0 && gz ? std::string("gz") : "gyl[" + std::to_string(m2) + "]") << " += wh"
+              << pp[i].m1 << " * K" << pp[i].m1 << "_" << m2 << ";\n";
       o << "      }\n";
     }
     if (gh)
@@ -1357,8 +1389,8 @@ struct CConv : COp {
     if (rslot >= 0) {
       o << "    gyl[" << rslot << "] = grp;\n";
       gen_recv_reduce(o, NY, nyp, rslot == NY ? 1 : 0);
-      if (rslot == 0)
-        o << R"SRC(    if (y00) {
+      if (gz)
+        o << R"SRC(    {
       fp v = gz;
 #pragma unroll
       for (int o = 16; o > 0; o >>= 1) v += __shfl_down_sync(0xffffffffu, v, o);
@@ -2141,6 +2173,81 @@ using turbomace::cuda_detail::csr_row;
       if (f_ga) regs("recv_ga_jit", f_ga, nullptr, -1);
     }
   }
+  // the alchemical receiver variant (gen_y00) of the default module's receivers: plain, per-edge dE/dH rows, atomic and
+  // the split receiver groups, as that module has them. Without launch bounds where they spill under them, then the
+  // previous generator; none (the generic receiver) where it does not compile.
+  void build_alch(CudaEngineImpl& E, bool wm) {
+    const int w = wm ? 1 : 0;
+    alch_tried[w] = true;
+    const char* en = std::getenv("TM_JIT");
+    if (en && std::string(en) == "0") return;
+    const bool s = gen_y00;
+    gen_y00 = true;
+    const int NY = int(E.values[0].cols);
+    const bool want_gh = (wm ? jit_recv_gh_wm : jit_recv_gh) != nullptr;
+    const bool want_ga = (wm ? jit_recv_ga_wm : jit_recv_ga) != nullptr;
+    const std::string sfx = wm ? "_wm" : "";
+    auto src_of = [&] {
+      std::string src = gen_recv_src(NY, wm, true) +
+                        (want_gh ? gen_recv_src(NY, wm, false, false, {}, "", true) : std::string()) +
+                        (want_ga ? gen_recv_src(NY, wm, false, false, {}, "", false, true) : std::string());
+      for (size_t g = 0; g < grp[1].size(); ++g) src += gen_recv_src(NY, wm, false, false, grp[1][g], "_g" + std::to_string(g));
+      return src;
+    };
+    const std::string arch = nvrtc_architecture(E.device);
+    const cuda_detail::NvrtcHeader header{"cuda_math.cuh", cuda_detail::cuda_math_source};
+    auto load = [&](const std::vector<char>& cubin) {
+      cudaFree(nullptr);
+      bool ok = alch_mod[w].load(cubin.data()) == CUDA_SUCCESS &&
+                cuModuleGetFunction(&alch_recv[w], alch_mod[w], ("conv_recv_jit" + sfx).c_str()) == CUDA_SUCCESS &&
+                (!want_gh || cuModuleGetFunction(&alch_gh[w], alch_mod[w], ("conv_recv_gh_jit" + sfx).c_str()) == CUDA_SUCCESS) &&
+                (!want_ga || cuModuleGetFunction(&alch_ga[w], alch_mod[w], ("conv_recv_ga_jit" + sfx).c_str()) == CUDA_SUCCESS);
+      alch_grp[w].assign(grp[1].size(), nullptr);
+      for (size_t g = 0; ok && g < grp[1].size(); ++g)
+        ok = cuModuleGetFunction(&alch_grp[w][g], alch_mod[w], ("conv_recv_jit" + sfx + "_g" + std::to_string(g)).c_str()) ==
+             CUDA_SUCCESS;
+      if (!ok) {
+        alch_recv[w] = alch_gh[w] = alch_ga[w] = nullptr;
+        alch_grp[w].clear();
+        alch_mod[w].reset();
+      }
+      return ok;
+    };
+    auto bad = [&] {
+      const int need = recv_threads(wm);
+      auto one = [&](CUfunction f) {
+        int l = 0, m = 0;
+        return f && ((cuFuncGetAttribute(&l, CU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES, f) == CUDA_SUCCESS && l > 0) ||
+                     (cuFuncGetAttribute(&m, CU_FUNC_ATTRIBUTE_MAX_THREADS_PER_BLOCK, f) == CUDA_SUCCESS && m < need));
+      };
+      bool b = one(alch_recv[w]) || one(alch_gh[w]) || one(alch_ga[w]);
+      for (CUfunction f : alch_grp[w]) b = b || one(f);
+      return b;
+    };
+    bool built = cuda_detail::compile_and_load(src_of(), "conv_recv.cu", arch, "receiver kernel", &header, load);
+    if (built && recv_kmode(wm) && recv_k_bounds(wm) && bad()) {
+      alch_k_nobounds[w] = true;
+      built = cuda_detail::compile_and_load(src_of(), "conv_recv.cu", arch, "receiver kernel", &header, load);
+    }
+    if (built && recv_kmode(wm) && bad()) {
+      alch_k_off[w] = true;
+      built = cuda_detail::compile_and_load(src_of(), "conv_recv.cu", arch, "receiver kernel", &header, load);
+    }
+    if (env_flag("TM_DEBUG") && alch_recv[w]) {
+      fprintf(stderr, "conv: alchemical receiver kernels%s ready, receiver K mode %d%s\n",
+              wm ? " (materialised weights)" : "", recv_kmode(wm), alch_k_nobounds[w] ? " (no launch bounds)" : "");
+      auto regs = [](const char* name, CUfunction f) {
+        int r = 0, l = 0;
+        cuFuncGetAttribute(&r, CU_FUNC_ATTRIBUTE_NUM_REGS, f);
+        cuFuncGetAttribute(&l, CU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES, f);
+        fprintf(stderr, "conv regs: %-16s %4d registers, %5d local bytes\n", name, r, l);
+      };
+      regs("recv_alch", alch_recv[w]);
+      if (alch_gh[w]) regs("recv_gh_alch", alch_gh[w]);
+      if (alch_ga[w]) regs("recv_ga_alch", alch_ga[w]);
+    }
+    gen_y00 = s;
+  }
   size_t sh_send_blk() const { return sizeof(fp) * (size_t(c.in_dim) + 2 * size_t(c.nT)); }
   size_t sh_send() const {
     return sizeof(fp) * (4 * (2 * size_t(c.nT) + size_t(c.n_ins) * 32) + 4 * size_t(c.nci) * 32);
@@ -2296,12 +2403,23 @@ using turbomace::cuda_detail::csr_row;
     return on;
   }
   CUfunction k_fwd(CudaEngineImpl& E) const { return spline_w(E) ? jit_fwd : jit_fwd_wm; }
-  CUfunction k_recv(CudaEngineImpl& E) const { return spline_w(E) ? jit_recv : jit_recv_wm; }
+  // the receiver kernels: plain, with per-edge dE/dH rows, atomic (the alchemical variant's in its context, gen_y00)
+  CUfunction k_recv(CudaEngineImpl& E) const {
+    const bool wm = !spline_w(E);
+    return gen_y00 ? alch_recv[wm ? 1 : 0] : wm ? jit_recv_wm : jit_recv;
+  }
+  CUfunction k_recv_gh(CudaEngineImpl& E) const {
+    const bool wm = !spline_w(E);
+    return gen_y00 ? alch_gh[wm ? 1 : 0] : wm ? jit_recv_gh_wm : jit_recv_gh;
+  }
+  CUfunction k_recv_ga(CudaEngineImpl& E) const {
+    const bool wm = !spline_w(E);
+    return gen_y00 ? alch_ga[wm ? 1 : 0] : wm ? jit_recv_ga_wm : jit_recv_ga;
+  }
   // the receiver pass writes per-edge dE/dH rows that the sender sums add up (TM_CONV_GHBUF): one receiver kernel,
   // the planner's buffer, no fused reverse-edge pass; rows: the view's receiver count
   bool gh_path(CudaEngineImpl& E, const DValue& Hv, bool fz, int64_t rows) const {
-    const CUfunction kgh = spline_w(E) ? jit_recv_gh : jit_recv_gh_wm;
-    return E.gh_active && kgh && Hv.needs_grad && !fz && k_recv(E) && !split_on(E, 'r', rows);
+    return E.gh_active && k_recv_gh(E) && Hv.needs_grad && !fz && k_recv(E) && !split_on(E, 'r', rows);
   }
   // TM_ATT_ALIAS: dE/dR may share R's buffer (one [E, K] buffer less, ~10 KB per edge in fp64) when this conv
   // is R's only reader and writes every element of dE/dR (gw_full), and nothing reads R after its receiver pass:
@@ -2328,7 +2446,7 @@ using turbomace::cuda_detail::csr_row;
   // the kernels of a pass for this call: the split group kernels (TM_CONV_SPLIT) or the one kernel f
   std::vector<CUfunction> pass_kernels(CudaEngineImpl& E, char pass, CUfunction f) const {
     if (f && split_on(E, pass)) {
-      const auto& g = gk[spline_w(E) ? 0 : 1][pass_index(pass)];
+      const auto& g = pass == 'r' && gen_y00 ? alch_grp[spline_w(E) ? 0 : 1] : gk[spline_w(E) ? 0 : 1][pass_index(pass)];
       if (!g.empty()) return g;
     }
     return {f};
@@ -2457,6 +2575,15 @@ using turbomace::cuda_detail::csr_row;
     while (J < 8 && E.gv.N * J < int64_t(E.n_sm) * 32) J *= 2;
     E.mark("  conv recv pass");
     const bool fz = fused_ok(E, Hv);
+    // alchemical calls: the receivers that keep dE/dY_00 (their module built at the first such call); the receiver
+    // geometry (recv_threads, recv_shmem) and kernels below are then the variant's
+    const bool av = alch_variant(E);
+    if (av && !alch_tried[spline_w(E) ? 0 : 1]) build_alch(E, !spline_w(E));
+    struct Y00Ctx {
+      const CConv& c;
+      ~Y00Ctx() { c.gen_y00 = false; }
+    } y00ctx{*this};
+    gen_y00 = av;
     if (fz && sym_epoch != E.graph_epoch) {  // once per graph: is every edge paired with its reverse?
       symf.ensure(1);
       CK(cudaMemsetAsync(symf.p, 1, sizeof(int), E.stream));
@@ -2471,7 +2598,7 @@ using turbomace::cuda_detail::csr_row;
     // held from the buffer's row 0 (pointer shifted by e0 rows, as tile_y for the harmonics): the whole view (untiled
     // call or tile), or the receiver blocks of the sender lists in chunks (sender_chunk_rows, or gh_chunk when the
     // whole call's rows do not fit), each block's receiver pass followed by its sums
-    CUfunction kgh = spline_w(E) ? jit_recv_gh : jit_recv_gh_wm;
+    CUfunction kgh = k_recv_gh(E);
     struct GhBlock {
       int64_t n0, n1, ns;  // view rows and senders
       const int32_t* sn;
@@ -2483,7 +2610,7 @@ using turbomace::cuda_detail::csr_row;
     std::vector<GhBlock> ghb;
     // TM_CONV_ATOMIC=1: one receiver pass that also adds dE/dH[sender] with atomics, for the whole untiled graph read
     // from H itself (no tile view, no host offload cache, no halo overlap)
-    const CUfunction kga = spline_w(E) ? jit_recv_ga : jit_recv_ga_wm;
+    const CUfunction kga = k_recv_ga(E);
     const bool ga = conv_atomic_env() && kga && Hv.needs_grad && !fz && !hx && k_recv(E) && !split_on(E, 'r') &&
                     E.gv.n0 == 0 && E.gv.N == E.g.N && !E.geo_tiled && hi.H == Hv.data.p && Hv.grad.p;
     bool gh = !ga && gh_path(E, Hv, fz, E.gv.N);
@@ -2557,12 +2684,8 @@ using turbomace::cuda_detail::csr_row;
       long long a_gn0 = 0;
       int a_ghz = ghskip ? 0 : 1;
       const void* a_lq = loc.first; const void* a_lt = loc.second;
-      // K-form receivers take y00 last: dE/dY_00 wanted (alchemical edge weights scale the harmonics); the previous
-      // generator's kernels ignore a trailing argument
-      int a_y00 = E.alch ? 1 : 0;
-      const bool kform = !fz && recv_kmode(!spline_w(E)) != 0;
       void* args[] = {&Nn, &NHn, &Ci, &Ji, &sp, &ws, &a_row, &a_snd, &a_sp, &a_spr, &a_r, &a_Y, &a_H, &a_GO, &a_gY, &a_gr,
-                      &a_lq, &a_lt, kform ? static_cast<void*>(&a_y00) : &a_GH, &a_GHp, &a_sym};
+                      &a_lq, &a_lt, &a_GH, &a_GHp, &a_sym};
       const int rthreads = recv_threads(!spline_w(E));
       const unsigned sh = unsigned(recv_shmem(!spline_w(E), nY));
       auto launch = [&](CUfunction f, unsigned grid, void** a) {
@@ -2583,7 +2706,7 @@ using turbomace::cuda_detail::csr_row;
       };
       if (ga) {
         void* args_ga[] = {&Nn, &NHn, &Ci, &Ji, &sp, &ws, &a_row, &a_snd, &a_sp, &a_spr, &a_r, &a_Y, &a_H, &a_GO, &a_gY,
-                           &a_gr, &a_lq, &a_lt, &a_GH, &a_y00};
+                           &a_gr, &a_lq, &a_lt, &a_GH};
         launch(kga, unsigned(E.gv.N * J), args_ga);
         if (ga_calls++ == 0 && env_flag("TM_DEBUG"))
           fprintf(stderr, "conv: receiver pass adds dE/dH to the senders atomically (TM_CONV_ATOMIC)\n");
@@ -2592,7 +2715,7 @@ using turbomace::cuda_detail::csr_row;
       }
       if (gh) {
         void* args_gh[] = {&Nn, &NHn, &Ci, &Ji, &sp, &ws, &a_row, &a_snd, &a_sp, &a_spr, &a_r, &a_Y, &a_H, &a_GO, &a_gY,
-                           &a_gr, &a_lq, &a_lt, &a_GE, &a_gn0, &a_ghz, &a_y00};
+                           &a_gr, &a_lq, &a_lt, &a_GE, &a_gn0, &a_ghz};
         // TM_HALO_OVERLAP: the boundary receivers' rows, then the ghost senders' sums (every edge of a ghost
         // sender has a boundary receiver); their reverse exchange runs while the interior receivers' rows and the
         // owned senders' sums compute. Each sender's sum keeps its order, so the bits are those of one block.

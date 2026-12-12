@@ -118,3 +118,71 @@ def test_recv_k_modes_agree(tmp_path, env, tile):
     got, err = _run(tmp_path, "fp64", env, tile)
     assert any(m != "0" for m in _modes(err)), _modes(err)
     _close(got, ref, 1e-11)
+
+
+# Alchemical calls (#748): the default K-form receivers drop dE/dY_00 at compile time; alchemical calls, whose edge
+# weights scale Y_00, take a second variant that keeps it (built at the first such call). max_ell 3 (NY 16: dE/dY_00
+# in its own reduce) and 2 (NY 9: dE/dr in slot NY), between ordinary calls.
+ALCH_SCRIPT = r'''
+import sys
+import numpy as np
+import torch
+from ase import Atoms
+from turbomace import TurboMACE
+from turbomace._testing import make_model
+from turbomace.alchemical import Alchemical
+from turbomace.export.mace_export import export_model
+
+torch.set_default_dtype(torch.float64)
+precision = sys.argv[2]
+atoms = Atoms("HOHOCH", positions=[[0, 0, 0], [1.1, 0.1, 0], [2, 1, 0.2], [0.2, 1.7, 0.5], [1.4, 2.2, 1.6],
+                                   [2.6, 0.4, 1.9]], cell=[[3.7, 0, 0], [0.3, 4.1, 0], [0.4, 0.1, 4.3]], pbc=True)
+out = {}
+for lmax in (2, 3):
+    program = export_model(make_model(hidden="8x0e+8x1o", max_ell=lmax, correlation=2, r_max=3.1, seed=5))
+    tm = TurboMACE(program, device="cuda", precision=precision)
+    al = Alchemical(tm, atoms, reference_element="H", candidates=["H", "C"])
+    plain = lambda: tm.compute([atoms])
+    for k, v in plain().items():
+        out[f"l{lmax}/before/{k}"] = np.asarray(v)
+    for i, f in enumerate(([0.35, 0.65], [1.0, 0.0])):
+        for k, v in al.compute(f).items():
+            out[f"l{lmax}/alch{i}/{k}"] = np.asarray(v)
+    for k, v in plain().items():
+        out[f"l{lmax}/after/{k}"] = np.asarray(v)
+np.savez(sys.argv[1], **out)
+'''
+
+
+def _run_alch(tmp_path, precision, env_extra):
+    tag = "_".join(f"{k}{v}" for k, v in sorted(env_extra.items())) or "default"
+    path = tmp_path / f"alch_{precision}_{tag}.npz"
+    env = python_env()
+    for k in list(env):
+        if k.startswith(("TM_CONV_", "TM_RECV_", "TM_DEBUG", "TM_GRAPH")):
+            env.pop(k)
+    env.update(env_extra)
+    env["TM_DEBUG"] = "1"
+    result = run_python(ALCH_SCRIPT, path, precision, cwd=ROOT, env=env, timeout=1800)
+    return dict(np.load(path)), result.stderr
+
+
+def test_recv_k_alchemical_variant(tmp_path):
+    _cuda()
+    got, err = _run_alch(tmp_path, "fp32", {})
+    assert "alchemical receiver kernels ready" in err, err[-2000:]
+    one, err1 = _run_alch(tmp_path, "fp32", {"TM_RECV_Y00": "1"})  # one variant that keeps dE/dY_00 for every call
+    assert "alchemical receiver kernels ready" not in err1
+    ref, _ = _run_alch(tmp_path, "fp32", {"TM_RECV_K": "0"})
+    ref64, _ = _run_alch(tmp_path, "fp64", {"TM_RECV_K": "0"})
+    for k in got:
+        if "/alch" in k:  # the same generated kernel in both runs
+            assert np.array_equal(got[k], one[k]), k
+        else:  # ordinary calls are unchanged by the alchemical ones in between
+            assert np.array_equal(got[k], got[k.replace("/after/", "/before/")]), k
+        scale = max(1.0, float(np.abs(ref64[k]).max()))
+        assert np.abs(got[k] - ref[k]).max() <= 2e-5 * scale, (k, float(np.abs(got[k] - ref[k]).max()))
+        # no less accurate against fp64 than the previous generator (to rounding)
+        e_new = float(np.abs(got[k] - ref64[k]).max())
+        e_old = float(np.abs(ref[k] - ref64[k]).max())
+        assert e_new <= 2 * e_old + 1e-6 * scale, (k, e_new, e_old)

@@ -13,7 +13,8 @@
 - CUDA: the symmetric contraction evaluates coupling trees, 1.9x faster (BaTiO3 20,480 atoms: 1.44 -> 0.75 ms fp32);
   `TM_SYMCON_TREE=0` keeps the monomial walk (#752).
 - CUDA fp32: the layer-2 backward receiver pass is about 25% faster (K-form contraction, staged edge records, 128
-  registers, dE/dr reduced in the dE/dY_00 slot); fp64 unchanged and bit-identical (#748).
+  registers, dE/dr reduced in the dE/dY_00 slot, whose terms only alchemical calls keep, in a variant compiled on
+  first use); fp64 unchanged and bit-identical (#748).
 
 ## 0.1.1 (2026-12-12)
 
