@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Changed
+
+- CUDA fp32: the layer-2 backward adds dE/dH with atomics by default, about 2 ms faster per call at 20,000 atoms;
+  results then vary in the last bits between runs. `TM_DETERMINISTIC=1` restores identical runs; fp64 unchanged
+  (#757).
+
 ### Performance
 
 - ASE calculator on CUDA: about 0.1 ms less host time per call on small structures (15% at 64 atoms, 7% at 512 on an

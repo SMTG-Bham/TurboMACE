@@ -186,3 +186,11 @@ def test_recv_k_alchemical_variant(tmp_path):
         e_new = float(np.abs(got[k] - ref64[k]).max())
         e_old = float(np.abs(ref[k] - ref64[k]).max())
         assert e_new <= 2 * e_old + 1e-6 * scale, (k, e_new, e_old)
+    # the atomic dE/dH pass of both variants (the fp32 default without TM_DETERMINISTIC=1, #757): to rounding
+    at, err2 = _run_alch(tmp_path, "fp32", {"TM_CONV_ATOMIC": "1"})
+    assert "alchemical receiver kernels ready" in err2 and "atomically" in err2, err2[-2000:]
+    for k in got:
+        scale = max(1.0, float(np.abs(ref64[k]).max()))
+        assert np.abs(at[k] - got[k]).max() <= 2e-5 * scale, (k, float(np.abs(at[k] - got[k]).max()))
+        e_at = float(np.abs(at[k] - ref64[k]).max())
+        assert e_at <= 2 * float(np.abs(ref[k] - ref64[k]).max()) + 1e-6 * scale, (k, e_at)

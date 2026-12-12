@@ -1,9 +1,9 @@
-"""Opt-in conv paths: TM_CONV_ATOMIC (#748) and TM_CONV_BASIS (#747).
+"""Conv paths: atomic dE/dH (TM_CONV_ATOMIC, #748; the fp32 default since #757) and TM_CONV_BASIS (#747).
 
-TM_CONV_ATOMIC: the receiver pass adds each edge's dE/dH to its sender with atomics, so there is no per-edge gH
-buffer and no sender pass. The order of those additions varies from run to run, so results agree with the default
-path to rounding but are not bit-identical (the reason the switch is opt-in; the bit-identity tests elsewhere in
-this folder assume it is off).
+TM_CONV_ATOMIC=1: the receiver pass adds each edge's dE/dH to its sender with atomics, so there is no per-edge gH
+buffer and no sender pass. The order of those additions varies from run to run, so results agree with the
+deterministic path to rounding but are not bit-identical. It is the fp32 default unless TM_DETERMINISTIC=1 (which
+tests/conftest.py sets for the suite; the reference runs here set it explicitly).
 
 TM_CONV_BASIS: a first conv on species-only input reads K spline columns that span its weight columns, sums
 col_k(r) Y(r) over each receiver's edges by sender species, and finishes with dense products. It is exact up to
@@ -83,8 +83,9 @@ def _close(a, b, rtol):
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_conv_atomic_matches_default(tmp_path, precision):
     _cuda()
-    ref, _ = _run(tmp_path, precision, {})
-    got, err = _run(tmp_path, precision, {"TM_CONV_ATOMIC": "1"})
+    ref, err0 = _run(tmp_path, precision, {"TM_DETERMINISTIC": "1"})
+    assert ATOMIC not in err0
+    got, err = _run(tmp_path, precision, {"TM_CONV_ATOMIC": "1", "TM_DETERMINISTIC": "1"})  # (overrides it)
     assert ATOMIC in err
     _close(got, ref, 1e-11 if precision == "fp64" else 2e-5)
 
