@@ -241,15 +241,14 @@ __global__ void k_dvec_add(int64_t e0, int64_t n, const double* __restrict__ vec
 // gY == nullptr: dE/dY was already added to gvec per tile; add only the dE/dr part. yzx: harmonics of
 // (y, z, x) (PolarMACE), their gradient mapped back to (x, y, z). Dead skin slots (r >= r_dead, set gY only): their
 // dE/dY and dE/dr are zero, so is dE/dvec, written without reading the rows (their vec is stale)
-__global__ void k_dvec(int64_t E, const double* __restrict__ vec, const double* __restrict__ r,
-                       const fp* __restrict__ gY, const fp* __restrict__ gr, double* gvec,
-                       int L, int nY, int yzx, double r_dead) {
-  const int64_t e = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
-  if (e >= E) return;
-  double out[3] = {0, 0, 0};
+// one edge of k_dvec; returns false for a dead slot (its dE/dvec written as zero)
+__device__ __forceinline__ bool dvec_edge(int64_t e, const double* __restrict__ vec, const double* __restrict__ r,
+                                          const fp* __restrict__ gY, const fp* __restrict__ gr, double* gvec, int L,
+                                          int nY, int yzx, double r_dead, double out[3]) {
+  out[0] = out[1] = out[2] = 0;
   if (gY && r[e] >= r_dead) {
     for (int k = 0; k < 3; ++k) gvec[3 * e + k] = 0;
-    return;
+    return false;
   }
   if (r[e] > 0) {
     double u[3];
@@ -258,6 +257,15 @@ __global__ void k_dvec(int64_t E, const double* __restrict__ vec, const double* 
     for (int k = 0; k < 3; ++k) out[k] += gr[e] * u[k];
   }
   for (int k = 0; k < 3; ++k) gvec[3 * e + k] = gY ? out[k] : gvec[3 * e + k] + out[k];
+  return true;
+}
+__global__ void k_dvec(int64_t E, const double* __restrict__ vec, const double* __restrict__ r,
+                       const fp* __restrict__ gY, const fp* __restrict__ gr, double* gvec,
+                       int L, int nY, int yzx, double r_dead) {
+  const int64_t e = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (e >= E) return;
+  double out[3];
+  dvec_edge(e, vec, r, gY, gr, gvec, L, nY, yzx, r_dead, out);
 }
 
 __global__ void k_forces(int64_t N, const int64_t* __restrict__ row_ptr,
@@ -313,6 +321,48 @@ __device__ void block_reduce(double (&v)[NV], double* sh) {
   }
   for (int k = 0; k < NV; ++k) v[k] = sh[k * B];
 }
+// k_dvec and the virial of a graph of one system (TM_DVEC_VIR, #756): each thread also sums vec (x) dE/dvec over its
+// edges (a grid-stride partition fixed by the edge count: at most kDvecVirBlocks blocks), the block's threads in
+// block_reduce's order into part[block], and the block that finishes last sums the blocks' partials (a fixed
+// partition and order again) and symmetrises, resetting the counter fin for the next call. k_sys_virial_part and
+// k_sys_virial_fin read vec and dE/dvec back in another order: the virial changes at rounding level, run to run it
+// is the same; dE/dvec (and so the forces) has the same bits.
+constexpr int kDvecVirBlocks = 2048;
+__global__ void __launch_bounds__(128) k_dvec_vir(int64_t E, const double* __restrict__ vec,
+                                                  const double* __restrict__ r, const fp* __restrict__ gY,
+                                                  const fp* __restrict__ gr, double* gvec, int L, int nY, int yzx,
+                                                  double r_dead, double* part, unsigned* fin, double* virial) {
+  extern __shared__ double sh[];
+  double W[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
+  for (int64_t e = int64_t(blockIdx.x) * blockDim.x + threadIdx.x; e < E; e += int64_t(gridDim.x) * blockDim.x) {
+    double out[3];
+    if (!dvec_edge(e, vec, r, gY, gr, gvec, L, nY, yzx, r_dead, out)) continue;
+    for (int a = 0; a < 3; ++a) {
+      const double x = vec[3 * e + a];
+      for (int b = 0; b < 3; ++b) W[3 * a + b] += x * out[b];
+    }
+  }
+  block_reduce<9>(W, sh);
+  if (threadIdx.x == 0)
+    for (int k = 0; k < 9; ++k) part[9 * int64_t(blockIdx.x) + k] = W[k];
+  __shared__ bool last;
+  __threadfence();  // this block's partials before its count
+  if (threadIdx.x == 0) last = atomicAdd(fin, 1u) == gridDim.x - 1;
+  __syncthreads();
+  if (!last) return;
+  __threadfence();
+  const volatile double* q = part;  // (other blocks' partials: volatile, past every cache)
+  double V[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
+  for (int b = threadIdx.x; b < int(gridDim.x); b += blockDim.x)
+    for (int k = 0; k < 9; ++k) V[k] += q[9 * b + k];
+  block_reduce<9>(V, sh);
+  if (threadIdx.x == 0) {
+    for (int a = 0; a < 3; ++a)
+      for (int b = 0; b < 3; ++b) virial[3 * a + b] = 0.5 * (V[3 * a + b] + V[3 * b + a]);
+    *fin = 0;
+  }
+}
+
 // one tile's receiver virials (wt, [nt][9]) added to their systems' sums (block per system, fixed order)
 __global__ void k_tile_sys_virial(int64_t nt, int64_t n0, const int32_t* __restrict__ system,
                                   const double* __restrict__ wt, double* acc) {
@@ -2375,18 +2425,6 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
     }
     return;
   }
-  if (Ne && E.alch)  // alchemical weights: dE/dvec through w Y, and dE/dw_e += gY. Y
-    k_dvec_alch<<<nblocks(Ne, 128), 128, 0, E.stream>>>(Ne, g.vec.p, g.r.p, E.values[0].grad.p, E.values[1].grad.p,
-                                                        E.g_vec.p, E.sh_lmax, nY, int(E.sh_yzx), E.alch_we.p,
-                                                        E.alch_ge.p);
-  else if (Ne)
-    k_dvec<<<nblocks(Ne, 128), 128, 0, E.stream>>>(Ne, g.vec.p, g.r.p, E.y_tiled ? nullptr : E.values[0].grad.p,
-                                                   E.values[1].grad.p, E.g_vec.p, E.sh_lmax, nY, int(E.sh_yzx),
-                                                   E.r_dead);
-  E.alch_grad_ready = E.alch;
-  if (E.atom_vir_out && N)  // per-atom virials
-    k_atom_virial<<<nblocks(N, 128), 128, 0, E.stream>>>(N, g.row_ptr.p, g.send_ptr.p, g.send_edges32.p,
-                                                         g.node_perm.p, g.vec.p, E.g_vec.p, E.atom_vir_out);
   // small graphs: forces and virial partials in one launch (k_forces_virial_small, TM_TAIL_SMALL=0 off, 1 any size;
   // default: N <= 1280 atoms)
   static const int tail_mode = [] {
@@ -2396,6 +2434,33 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
   // not with long-range (polar) ops, whose dE/dpos and strain terms the unfused kernels add
   const bool tail_small = need_forces && fo_p && N && Ne && !E.lr &&
                           (tail_mode == 1 || (tail_mode < 0 && N <= 1280));
+  // larger graphs of one system: the virial summed by the dE/dvec kernel (k_dvec_vir, TM_DVEC_VIR=0: k_sys_virial_part)
+  static const bool dvec_vir_on = env_on("TM_DVEC_VIR");
+  const bool dvec_vir = dvec_vir_on && !tail_small && need_virial && vi_p && S == 1 && Ne && !E.alch && !E.lr &&
+                        !E.y_tiled;
+  if (Ne && E.alch)  // alchemical weights: dE/dvec through w Y, and dE/dw_e += gY. Y
+    k_dvec_alch<<<nblocks(Ne, 128), 128, 0, E.stream>>>(Ne, g.vec.p, g.r.p, E.values[0].grad.p, E.values[1].grad.p,
+                                                        E.g_vec.p, E.sh_lmax, nY, int(E.sh_yzx), E.alch_we.p,
+                                                        E.alch_ge.p);
+  else if (dvec_vir) {
+    const unsigned nb = unsigned(std::min<int64_t>((Ne + 127) / 128, kDvecVirBlocks));
+    E.vir_part.ensure(size_t(nb) * 9);
+    if (!E.dvec_fin.p) {
+      E.dvec_fin.ensure(1);
+      CK(cudaMemsetAsync(E.dvec_fin.p, 0, sizeof(unsigned), E.stream));
+    }
+    k_dvec_vir<<<nb, 128, 9 * 128 * sizeof(double), E.stream>>>(Ne, g.vec.p, g.r.p, E.values[0].grad.p,
+                                                                E.values[1].grad.p, E.g_vec.p, E.sh_lmax, nY,
+                                                                int(E.sh_yzx), E.r_dead, E.vir_part.p, E.dvec_fin.p,
+                                                                (double*)vi_p);
+  } else if (Ne)
+    k_dvec<<<nblocks(Ne, 128), 128, 0, E.stream>>>(Ne, g.vec.p, g.r.p, E.y_tiled ? nullptr : E.values[0].grad.p,
+                                                   E.values[1].grad.p, E.g_vec.p, E.sh_lmax, nY, int(E.sh_yzx),
+                                                   E.r_dead);
+  E.alch_grad_ready = E.alch;
+  if (E.atom_vir_out && N)  // per-atom virials
+    k_atom_virial<<<nblocks(N, 128), 128, 0, E.stream>>>(N, g.row_ptr.p, g.send_ptr.p, g.send_edges32.p,
+                                                         g.node_perm.p, g.vec.p, E.g_vec.p, E.atom_vir_out);
   if (tail_small) {  // forces never depend on whether the virial is asked for (same kernel either way)
     const bool vir = need_virial && vi_p && S;
     const int chunks = int(std::max<int64_t>(1, std::min<int64_t>(64, (Ne / std::max<int64_t>(S, 1)) / 256)));
@@ -2419,7 +2484,7 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
     k_forces<<<nblocks(3 * N, 64), 64, 0, E.stream>>>(N, g.row_ptr.p, g.send_ptr.p, g.send_edges32.p,
                                                     g.node_perm.p, E.g_vec.p, (double*)fo_p,
                                                     E.lr ? E.g_pos.p : nullptr);
-  if (need_virial && vi_p && S)
+  if (need_virial && vi_p && S && !dvec_vir)
   {
     const int chunks = int(std::max<int64_t>(1, std::min<int64_t>(64, (Ne / std::max<int64_t>(S, 1)) / 2048)));
     E.vir_part.ensure(size_t(S) * chunks * 9);

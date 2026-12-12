@@ -341,6 +341,7 @@ struct CudaEngineImpl {
   cublasHandle_t blas = nullptr;
   DBuf<double> g_vec, vir_part, final_node_energy;
   DBuf<unsigned> tail_fin;  // the last-block counter of k_forces_virial_small (TM_TAIL_FOLD)
+  DBuf<unsigned> dvec_fin;  // and of k_dvec_vir (TM_DVEC_VIR, #756)
   DBuf<int> geometry_error;  // reset and written on the compute stream; checked only on request
   DBuf<fp> scratch;
   int Y_id = 0, r_id = 1, E_id = 2;
