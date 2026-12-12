@@ -45,6 +45,16 @@ def _refresh_atoms(target, atoms) -> bool:
     return True
 
 
+def _voigt(s):
+    """ASE's ``full_3x3_to_voigt_6_stress`` (``[xx, yy, zz, yz, xz, xy]``, off-diagonal pairs averaged), with the same
+    bits: for one float64 3x3 matrix the same IEEE additions and halvings on its elements as Python floats, in a
+    quarter of the time (ASE's builds six indexed views and transposes a list of them)."""
+    if type(s) is np.ndarray and s.shape == (3, 3) and s.dtype == np.float64:
+        (xx, xy, xz), (yx, yy, yz), (zx, zy, zz) = s.tolist()
+        return np.array([xx, yy, zz, (yz + zy) / 2, (xz + zx) / 2, (xy + yx) / 2])
+    return full_3x3_to_voigt_6_stress(s)
+
+
 _ARRAY_CHANGES = tuple(c for c in all_changes if c not in ("cell", "pbc"))
 _INF = float("inf")
 
@@ -323,7 +333,7 @@ class TurboMACECalculator(Calculator):
         if want_energies:
             self.results["energies"] = res["node_energy"]
         if want_stress:
-            self.results["stress"] = full_3x3_to_voigt_6_stress(res["stress"])
+            self.results["stress"] = _voigt(res["stress"])
         if want_stresses:  # ASE's per-atom stress: the atom's virial share over the cell volume, summing to "stress"
             vol = abs(np.linalg.det(self.atoms.cell.array))
             w = res["atom_virial"] / vol if vol > 1e-10 else np.zeros_like(res["atom_virial"])  # as compute's stress
