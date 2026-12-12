@@ -215,12 +215,22 @@ def test_ase_owned_graph_path_matches_the_cartesian_path(model, monkeypatch):
             np.testing.assert_allclose(fast.results[k], slow.results[k], rtol=1e-12, atol=1e-12, err_msg=k)
 
 
-def test_ase_fast_path_launch_gives_the_bits_of_compute_torch(model, monkeypatch):
+@pytest.mark.parametrize("embedding", [False, True])
+def test_ase_fast_path_launch_gives_the_bits_of_compute_torch(model, monkeypatch, embedding):
     """The ASE fast path launches the engine without compute_torch's argument checks (#749). Sent through
-    compute_torch instead (the route of buffers on another device), the same calls give the same bits."""
+    compute_torch instead (the route of buffers on another device), the same calls give the same bits; also with a
+    joint embedding (total charge and spin from atoms.info)."""
     from turbomace.ase import TurboMACECalculator
 
+    if embedding:
+        from support.helpers import make_model
+        from turbomace import load
+        from turbomace.export.mace_export import export_model
+
+        model = load(export_model(make_model(seed=3, embedding=True)), device="cuda", precision="fp32")
     a, _, _ = _structures()
+    if embedding:
+        a.info.update(total_charge=1, total_spin=2.0)
     trusted, checked = TurboMACECalculator(model), TurboMACECalculator(model)
     x, y = a.copy(), a.copy()
     calls = []
@@ -237,6 +247,8 @@ def test_ase_fast_path_launch_gives_the_bits_of_compute_torch(model, monkeypatch
         if step == 2:
             x.set_cell(x.cell * 1.001, scale_atoms=True)
             y.set_cell(y.cell * 1.001, scale_atoms=True)
+        if embedding and step == 4:
+            x.info["total_charge"] = y.info["total_charge"] = -2
         route["checked"] = False
         trusted.calculate(x, ["energy", "forces", "stress"])
         assert not calls
