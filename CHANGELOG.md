@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Performance
+
+- ASE calculator on CUDA: about 0.1 ms less host time per call on small structures (15% at 64 atoms, 7% at 512 on an
+  A100), with the same results (#749).
+
 ## 0.1.1 (2026-12-12)
 
 ### Fixes
