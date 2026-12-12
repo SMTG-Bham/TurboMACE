@@ -2,8 +2,8 @@ cff-version: 1.2.0
 message: "If you use TurboMACE, please cite it as below, together with the MACE papers for the models you run."
 title: "TurboMACE: fast standalone inference for MACE interatomic potentials"
 type: software
-version: 0.1.0
-date-released: 2026-12-11
+version: 0.1.1
+date-released: 2026-12-12
 license: MIT
 repository-code: "https://github.com/SMTG-Bham/TurboMACE"
 authors:

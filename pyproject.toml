@@ -4,7 +4,7 @@ build-backend = "scikit_build_core.build"
 
 [project]
 name = "turbomace"
-version = "0.1.0"
+version = "0.1.1"
 description = "Fast standalone inference for MACE interatomic potentials on CPU, CUDA, Metal, and experimental AMD HIP"
 readme = "README.md"
 license = "MIT AND LGPL-3.0-or-later AND Apache-2.0"
@@ -47,7 +47,7 @@ ase = ["ase>=3.23"]
 torchsim = ["torch>=2.3", "torch-sim-atomistic>=0.5"]
 symmetry = ["moyopy>=0.4"]
 # The CUDA 12 GPU engine (Linux x86_64), for a CUDA 12 build of PyTorch; the turbomace wheel's engine is CUDA 13
-cuda12 = ["turbomace-cuda12==0.1.0; sys_platform == 'linux' and platform_machine == 'x86_64'"]
+cuda12 = ["turbomace-cuda12==0.1.1; sys_platform == 'linux' and platform_machine == 'x86_64'"]
 test = ["pytest", "ase>=3.23", "vesin>=0.3", "torch>=2.3", "mace-torch>=0.3.10"]
 
 [project.scripts]
