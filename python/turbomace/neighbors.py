@@ -1495,14 +1495,16 @@ class SkinGraphBuilder:
         else:
             cell = np.asarray(atoms.cell.array, dtype=np.float64)
             disp = pos - ref["frac"] @ cell
-            dm = ref["cinv"] @ (cell - ref["cell"])
+            same_cell = cell.tobytes() == ref["cell"].tobytes()  # (finite: cinv exists) so dm below is exactly zero
+            dm = None if same_cell else ref["cinv"] @ (cell - ref["cell"])
             # the Frobenius norm bounds the spectral norm from above: when even it passes, so does the exact rule
             # (same decision, no 3x3 SVD per call); otherwise decide with the spectral norm
-            eps = float(np.sqrt((dm * dm).sum()))
+            eps = 0.0 if same_cell else float(np.sqrt((dm * dm).sum()))
             u2 = 2.0 * np.sqrt((disp ** 2).sum(axis=1).max(initial=0.0))
             if u2 + eps * (self.cutoff + self.skin) < self.skin:
                 return True
-            eps = float(np.linalg.norm(dm, 2))
+            if not same_cell:
+                eps = float(np.linalg.norm(dm, 2))
         bound = 2.0 * np.sqrt((disp ** 2).sum(axis=1).max(initial=0.0)) + eps * (self.cutoff + self.skin)
         return bool(bound < self.skin)  # False for NaN, so a non-finite state always rebuilds
 

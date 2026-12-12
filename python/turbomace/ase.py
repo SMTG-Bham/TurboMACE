@@ -311,7 +311,15 @@ class TurboMACECalculator(Calculator):
         if getattr(self, "_directory_seen", None) != self._directory:
             os.makedirs(self._directory, exist_ok=True)
             self._directory_seen = self._directory
-        volume = stress_volume(self.atoms.cell.array, self.atoms.pbc, self.model.is_polar)
+        # the stress volume (a 3x3 determinant) changes only with the cell, the periodic flags or the model: kept
+        cell_array, pbc = self.atoms.cell.array, self.atoms.pbc
+        key = (cell_array.tobytes(), pbc.tobytes(), cell_array.dtype, pbc.dtype, self.model.is_polar)
+        held = getattr(self, "_volume_held", None)
+        if held is not None and held[0] == key:
+            volume = held[1]
+        else:
+            volume = stress_volume(cell_array, pbc, self.model.is_polar)
+            self._volume_held = (key, volume)
         want_stress = volume > 0
         want_energies = "energies" in properties
         want_stresses = want_stress and "stresses" in properties  # per-atom stresses
