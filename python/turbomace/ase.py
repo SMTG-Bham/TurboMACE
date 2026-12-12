@@ -305,42 +305,32 @@ class TurboMACECalculator(Calculator):
             Changes since the last calculation, as given by ASE.
         """
         # ASE's Calculator.calculate: keep a copy of the atoms and make sure the directory exists (the directory is
-        # looked at once per value rather than on every step). The CUDA fast path reads the structure as given and
-        # takes the copy while the GPU evaluates it; every other path takes it first.
-        src = self.atoms if atoms is None else atoms
-        snapped = [atoms is None]
-
-        def snapshot():
-            if not snapped[0]:
-                snapped[0] = True
-                self._snapshot(atoms)
-
-        try:
-            if getattr(self, "_directory_seen", None) != self._directory:
-                os.makedirs(self._directory, exist_ok=True)
-                self._directory_seen = self._directory
-            # the stress volume (a 3x3 determinant) changes only with the cell, the periodic flags or the model: kept
-            cell_array, pbc = src.cell.array, src.pbc
-            key = (cell_array.tobytes(), pbc.tobytes(), cell_array.dtype, pbc.dtype, self.model.is_polar)
-            held = getattr(self, "_volume_held", None)
-            if held is not None and held[0] == key:
-                volume = held[1]
-            else:
-                volume = stress_volume(cell_array, pbc, self.model.is_polar)
-                self._volume_held = (key, volume)
-            want_stress = volume > 0
-            want_energies = "energies" in properties
-            want_stresses = want_stress and "stresses" in properties  # per-atom stresses
-            # the features are read from atoms.info once per calculation: for the engine and as the state compared by
-            # check_state (features_from_atoms returns new arrays, never views of atoms.info or atoms.arrays)
-            features = features_from_atoms(self.model.program, [src])
-            res = None
-            if self.model.is_cuda and self.neighbors.skin > 0 and not want_stresses:
-                ref, cell, pbc, pos = self.neighbors.topology(src)
-                res = self.model._compute_skin_cuda(src, ref, cell, pbc, pos, want_stress, want_energies,
-                                                    features=features, volume=volume, after_launch=snapshot)
-        finally:  # (also when the evaluation or a check before it raises, as ASE's copy comes first)
-            snapshot()
+        # looked at once per value rather than on every step)
+        if atoms is not None:
+            self._snapshot(atoms)
+        if getattr(self, "_directory_seen", None) != self._directory:
+            os.makedirs(self._directory, exist_ok=True)
+            self._directory_seen = self._directory
+        # the stress volume (a 3x3 determinant) changes only with the cell, the periodic flags or the model: kept
+        cell_array, pbc = self.atoms.cell.array, self.atoms.pbc
+        key = (cell_array.tobytes(), pbc.tobytes(), cell_array.dtype, pbc.dtype, self.model.is_polar)
+        held = getattr(self, "_volume_held", None)
+        if held is not None and held[0] == key:
+            volume = held[1]
+        else:
+            volume = stress_volume(cell_array, pbc, self.model.is_polar)
+            self._volume_held = (key, volume)
+        want_stress = volume > 0
+        want_energies = "energies" in properties
+        want_stresses = want_stress and "stresses" in properties  # per-atom stresses
+        # the features are read from atoms.info once per calculation: for the engine and as the state compared by
+        # check_state (features_from_atoms returns new arrays, never views of atoms.info or atoms.arrays)
+        features = features_from_atoms(self.model.program, [self.atoms])
+        res = None
+        if self.model.is_cuda and self.neighbors.skin > 0 and not want_stresses:
+            ref, cell, pbc, pos = self.neighbors.topology(self.atoms)
+            res = self.model._compute_skin_cuda(self.atoms, ref, cell, pbc, pos, want_stress, want_energies,
+                                                features=features, volume=volume)
         if res is None:
             with omp_threads(self.model):  # the model's num_threads
                 g, cells, pbcs = self.neighbors(self.atoms)
