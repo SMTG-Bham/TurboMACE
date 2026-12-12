@@ -44,6 +44,14 @@ __global__ void k_axpy_ow(int64_t n, fp a, const fp* x, fp* y, int ow) {
   const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (i < n) y[i] = (ow ? fp(0) : y[i]) + a * x[i];
 }
+// add's backward, both input gradients in one pass (TM_ADD_BWD2): each as k_axpy_ow with a = 1, so the same bits
+__global__ void k_add_bwd(int64_t n, const fp* gy, fp* g0, int ow0, fp* g1, int ow1) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i >= n) return;
+  const fp v = gy[i];
+  g0[i] = (ow0 ? fp(0) : g0[i]) + v;
+  g1[i] = (ow1 ? fp(0) : g1[i]) + v;
+}
 // TM_ZERO_FOLD=0: add and activation gradients are zeroed before their first writer as before (A/B, same bits)
 bool zero_fold() {
   static const bool on = env_on("TM_ZERO_FOLD");
@@ -1318,6 +1326,13 @@ struct CAdd : COp {
   }
   void backward(CudaEngineImpl& E) override {
     const int64_t n = size(E);
+    static const bool two = env_on("TM_ADD_BWD2");
+    if (two && in[0] != in[1] && E.val(in[0]).needs_grad && E.val(in[1]).needs_grad) {
+      if (n)
+        k_add_bwd<<<nblocks(n, 256), 256, 0, E.stream>>>(n, E.val(out).grad.p, E.val(in[0]).grad.p, ovw(0) ? 1 : 0,
+                                                         E.val(in[1]).grad.p, ovw(1) ? 1 : 0);
+      return;
+    }
     for (int k = 0; k < 2; ++k)
       if (E.val(in[k]).needs_grad)
         k_axpy_ow<<<nblocks(n, 256), 256, 0, E.stream>>>(n, 1.0, E.val(out).grad.p,
