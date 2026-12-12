@@ -213,3 +213,36 @@ def test_ase_owned_graph_path_matches_the_cartesian_path(model, monkeypatch):
         assert fast.neighbors.n_builds == slow.neighbors.n_builds
         for k in ("energy", "forces", "stress"):
             np.testing.assert_allclose(fast.results[k], slow.results[k], rtol=1e-12, atol=1e-12, err_msg=k)
+
+
+def test_ase_fast_path_launch_gives_the_bits_of_compute_torch(model, monkeypatch):
+    """The ASE fast path launches the engine without compute_torch's argument checks (#749). Sent through
+    compute_torch instead (the route of buffers on another device), the same calls give the same bits."""
+    from turbomace.ase import TurboMACECalculator
+
+    a, _, _ = _structures()
+    trusted, checked = TurboMACECalculator(model), TurboMACECalculator(model)
+    x, y = a.copy(), a.copy()
+    calls = []
+    compute_torch = model.compute_torch
+    monkeypatch.setattr(model, "compute_torch", lambda *args, **kw: calls.append(1) or compute_torch(*args, **kw))
+    route, index = {"checked": False}, model._cuda_index
+    # not the buffers' device: the call goes through compute_torch
+    monkeypatch.setattr(model, "_cuda_index", lambda: -1 if route["checked"] else index())
+    rng = np.random.default_rng(7)
+    base = a.positions.copy()
+    for step in range(8):  # list reuse, a strain under the skin rule, then rebuilds
+        d = rng.normal(scale=0.004 if step < 5 else 0.15, size=base.shape)
+        x.positions = y.positions = base + d
+        if step == 2:
+            x.set_cell(x.cell * 1.001, scale_atoms=True)
+            y.set_cell(y.cell * 1.001, scale_atoms=True)
+        route["checked"] = False
+        trusted.calculate(x, ["energy", "forces", "stress"])
+        assert not calls
+        route["checked"] = True
+        checked.calculate(y, ["energy", "forces", "stress"])
+        assert len(calls) == 1
+        calls.clear()
+        for k in ("energy", "forces", "stress"):
+            np.testing.assert_array_equal(trusted.results[k], checked.results[k], err_msg=k)
