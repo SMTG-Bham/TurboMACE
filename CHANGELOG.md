@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.1 (unreleased)
+
+### Fixes
+
+- CUDA 13 wheel: the engine now finds the NVRTC library of PyPI's PyTorch, instead of falling back to its generic
+  kernels (about 5x slower). `turbomace doctor --require-smoke` fails on that fallback (#724).
+
 ## 0.1.0 (2026-12-11)
 
 First public release, published on PyPI as `turbomace`. The wheels cover CPython 3.10–3.14 on Linux x86_64 (CPU, and
