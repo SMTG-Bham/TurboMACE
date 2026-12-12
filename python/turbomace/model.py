@@ -1701,7 +1701,8 @@ class TurboMACE:
             idx = self._cuda_device_index = int(self.device.split(":")[1]) if ":" in self.device else 0
         return idx
 
-    def _compute_skin_cuda(self, atoms, ref, cell, pbc, pos, stress, node_energy, features=None, volume=None):
+    def _compute_skin_cuda(self, atoms, ref, cell, pbc, pos, stress, node_energy, features=None, volume=None,
+                           after_launch=None):
         """ASE calculator fast path on CUDA: one structure on a Verlet-skin list kept by the engine.
 
         ``ref`` is :meth:`SkinGraphBuilder.topology`'s record. The list (species, system, edges, int32 image shifts) is
@@ -1710,7 +1711,8 @@ class TurboMACE:
         cell, so no per-call shift update or Cartesian-shift copy) with persistent buffers so that the engine's
         captured graph reads and writes them directly (static IO), and reads energy, forces and virial back in one
         copy. Returns the dict of :meth:`_finish`, or ``None`` when the fast path does not apply. ``volume``:
-        ``stress_volume(cell, pbc, self.is_polar)`` when the caller has it already.
+        ``stress_volume(cell, pbc, self.is_polar)`` when the caller has it already. ``after_launch``: called with no
+        arguments once the evaluation is queued, before waiting for it (host work that overlaps the GPU's).
         """
         import torch
 
@@ -1750,6 +1752,8 @@ class TurboMACE:
                                stress, e.data_ptr(), f.data_ptr(), 0 if w is None else w.data_ptr(), 0, st.cuda_stream),
                               cell_t.data_ptr(), os.environ.get("TM_STATIC_IO", "").strip() != "0")
             self._flush_notices()
+        if after_launch is not None:
+            after_launch()
         res = self._fetch_io(st, cached)
         return self._finish(res, [cell], [pbc], True, stress, False, True,
                             volumes=None if volume is None else [volume])
