@@ -1721,9 +1721,10 @@ class TurboMACE:
                 or self.takes_system_inputs or N > _PACKED_IO_MAX_ATOMS):
             return None
         io = self._io()
-        # one stream lookup and one read of TM_IO_VIEWS for the call: the engine's device and its current stream
-        dev_index, cached = self._cuda_index(), _cuda_io._views_cached()
-        st = torch.cuda.current_stream(dev_index)
+        # one stream lookup and one read of TM_IO_VIEWS for the call (the staging buffers' stream, as stage and fetch
+        # take it; the launch takes the inputs' device's, the same one unless a caller switched devices)
+        cached = _cuda_io._views_cached()
+        st = torch.cuda.current_stream(io.device)
         td = getattr(self, "_topo_dev", None)
         if td is None or td[0] != ver or self._prepared != (ver, N, E, 1):
             sp, sy, sn, rc, sh = io.stage([ref["species"], ref["system"], ref["i32"], ref["j32"], ref["S32"]], st,
@@ -1738,7 +1739,7 @@ class TurboMACE:
 
             features = features_from_atoms(self.program, [atoms])
         e, f, w = views["e"], views["f"], views.get("w")
-        if pos_t.device.index != dev_index or getattr(torch.version, "hip", None):
+        if pos_t.device.index != self._cuda_index() or getattr(torch.version, "hip", None):
             # buffers on another device than the engine's (or ROCm torch): compute_torch's checks report it
             self.compute_torch(pos_t, td[1], td[2], None, None, None, 1, ver, forces=True, virial=stress,
                                features=features, cells=cell_t, out=(e, f, w))
@@ -1749,7 +1750,9 @@ class TurboMACE:
             # the model has no dispersion or per-system inputs (checked above)
             _keep = self._set_features(ref["system"], 1, features)  # noqa: F841 (td[2]'s host copy: no device read)
             self._cuda_launch((N, E, 1, pos_t.data_ptr(), td[1].data_ptr(), td[2].data_ptr(), 0, 0, 0, ver, True,
-                               stress, e.data_ptr(), f.data_ptr(), 0 if w is None else w.data_ptr(), 0, st.cuda_stream),
+                               stress, e.data_ptr(), f.data_ptr(), 0 if w is None else w.data_ptr(), 0,
+                               (st if st.device_index == pos_t.device.index
+                                else torch.cuda.current_stream(pos_t.device)).cuda_stream),
                               cell_t.data_ptr(), os.environ.get("TM_STATIC_IO", "").strip() != "0")
             self._flush_notices()
         if after_launch is not None:
