@@ -391,92 +391,125 @@ __global__ void k_conv_bwd_send(int64_t N, int64_t NH, int64_t n0, const int32_t
 // ---------------------------------------------------------------- first layer through a radial basis (TM_CONV_BASIS)
 // A first conv whose input is a per-species constant (embedding -> linear, scalars only) reads K spline columns
 // cols[k] that span all its weight columns (column lo + j = sum_k X[k][j] col_k, see CConv::basis_prepare). Per
-// receiver n the edges are summed once into P[n][l][z][k] = sum_{edges, sender species z} col_k(r) Y_l; the conv
-// output and its gradient are then dense products with Q[z][k][j] = X[k][j] h_z[channel of j] (cuBLAS).
-// One warp per receiver; the warp's [nY][Z * K] slab lives in shared memory, lane k owning columns k, k + 32, ...
-template <int nY>  // spherical-harmonic components (4, 9, 16, 25: lmax 1-4)
-__global__ void k_basis_sum(int64_t N, DSpline sp, const int64_t* __restrict__ row_ptr,
+// receiver n and sender species z the edges are summed once into P = sum col_k(r) Y_lm(r); the conv output and its
+// gradient are then dense products with Q[z][k][j] = X[k][j] h_z[channel of j] (cuBLAS, one per path).
+// P is stored by harmonic block so that a path's rows are one matrix: row (l^2 N + n (2l + 1) + m), column z K + k.
+// A warp owns one (receiver, sender species) pair and scans the receiver's edges, skipping other species.
+__device__ __forceinline__ int64_t basis_row(int64_t N, int64_t n, int lm) {
+  int l = 0;
+  while ((l + 1) * (l + 1) <= lm) ++l;  // (unrolled callers: folded at compile time)
+  return int64_t(l * l) * N + n * (2 * l + 1) + (lm - l * l);
+}
+// forward: lane owns columns lane + 32 j (j < KPL), accumulating nY harmonics of each in registers
+template <int nY, int KPL>
+__global__ void k_basis_sum(int64_t N, int Z, DSpline sp, const int64_t* __restrict__ row_ptr,
                             const int32_t* __restrict__ snd, const int32_t* __restrict__ species,
                             const int32_t* __restrict__ species_r, const double* __restrict__ r,
                             const fp* __restrict__ Y, const int32_t* __restrict__ zmap,
-                            const int32_t* __restrict__ cols, int K, int ZK, fp* __restrict__ P) {
-  extern __shared__ unsigned char bs_raw[];
-  fp* a = reinterpret_cast<fp*>(bs_raw);  // [nY][ZK]
-  const int64_t n = blockIdx.x;
-  const int lane = threadIdx.x;
-  if (n >= N) return;
-  for (int i = lane; i < nY * ZK; i += 32) a[i] = fp(0);
-  __syncwarp();
+                            const int32_t* __restrict__ cols, int K, fp* __restrict__ P) {
+  const int64_t w = (int64_t(blockIdx.x) * blockDim.x + threadIdx.x) >> 5;
+  const int lane = threadIdx.x & 31;
+  if (w >= N * Z) return;  // (whole warps)
+  const int64_t n = w / Z;
+  const int z = int(w - n * Z);
+  fp acc[KPL][nY];
+  int64_t col[KPL];
+#pragma unroll
+  for (int j = 0; j < KPL; ++j) {
+    const int k = lane + 32 * j;
+    col[j] = cols[k < K ? k : 0];
+#pragma unroll
+    for (int l = 0; l < nY; ++l) acc[j][l] = fp(0);
+  }
+  const int32_t zr = species_r[n];
   for (int64_t e = row_ptr[n]; e < row_ptr[n + 1]; ++e) {
+    const int32_t zs = species[snd[e]];
+    if (zmap[zs] != z) continue;
     const fp* row = nullptr;
     fp t = 0, ih = 0;
-    const int32_t zs = species[snd[e]];
-    if (!sp.locate(zs, species_r[n], r[e], row, t, ih)) continue;  // (uniform over the warp)
+    if (!sp.locate(zs, zr, r[e], row, t, ih)) continue;
     fp y[nY];
 #pragma unroll
     for (int l = 0; l < nY; ++l) y[l] = Y[e * nY + l];
-    fp* az = a + zmap[zs] * K;
-    for (int k = lane; k < K; k += 32) {
-      const fp v = sp.val(row, t, cols[k]);
 #pragma unroll
-      for (int l = 0; l < nY; ++l) az[l * ZK + k] += v * y[l];
+    for (int j = 0; j < KPL; ++j) {
+      const fp v = sp.val(row, t, col[j]);
+#pragma unroll
+      for (int l = 0; l < nY; ++l) acc[j][l] += v * y[l];
     }
   }
-  __syncwarp();
-  fp* pn = P + n * int64_t(nY) * ZK;
-  for (int i = lane; i < nY * ZK; i += 32) pn[i] = a[i];
+  const int64_t ZK = int64_t(Z) * K;
+#pragma unroll
+  for (int j = 0; j < KPL; ++j) {
+    const int k = lane + 32 * j;
+    if (k >= K) continue;
+#pragma unroll
+    for (int l = 0; l < nY; ++l) P[basis_row(N, n, l) * ZK + int64_t(z) * K + k] = acc[j][l];
+  }
 }
-// The reverse: with D[n][l][z][k] = dE/dP, dE/dY_l += sum_k col_k D[l][z][k] and dE/dr += sum_k col_k'(r) sum_l
-// Y_l D[l][z][k] per edge (z its sender's species); the receiver's D is staged in shared memory once.
-template <int nY>
-__global__ void k_basis_grad(int64_t N, DSpline sp, const int64_t* __restrict__ row_ptr,
+// The reverse, with D = dE/dP (same layout): per edge dE/dY_l += sum_k col_k D[l][k] and dE/dr += sum_k col_k'(r)
+// sum_l Y_l D[l][k]. The warp stages its (n, z) slice of D transposed in shared memory ([k][l], padded); per edge
+// the lanes evaluate the columns into shared memory, then lane l < nY forms its harmonic's two sums over k: one
+// reduction per edge, coalesced writes of dE/dY. Each edge has one receiver and one sender species, so one warp
+// writes it: no atomics. (Tried and slower on an A100: batching edges four at a time over lane groups, 4.4 ms
+// against 4.1 at BaTiO3 20480 fp32; D in registers with a warp reduce-scatter, 4.9 ms.)
+template <int nY, int KPL>
+__global__ void k_basis_grad(int64_t N, int Z, DSpline sp, const int64_t* __restrict__ row_ptr,
                              const int32_t* __restrict__ snd, const int32_t* __restrict__ species,
                              const int32_t* __restrict__ species_r, const double* __restrict__ r,
                              const fp* __restrict__ Y, const int32_t* __restrict__ zmap,
-                             const int32_t* __restrict__ cols, int K, int ZK, const fp* __restrict__ D,
+                             const int32_t* __restrict__ cols, int K, const fp* __restrict__ D,
                              fp* __restrict__ gY, fp* __restrict__ gr) {
+  constexpr int nYp = nY + 1;
   extern __shared__ unsigned char bs_raw[];
-  fp* d = reinterpret_cast<fp*>(bs_raw);  // [nY][ZK]
-  const int64_t n = blockIdx.x;
-  const int lane = threadIdx.x;
-  if (n >= N) return;
-  const fp* dn = D + n * int64_t(nY) * ZK;
-  for (int i = lane; i < nY * ZK; i += 32) d[i] = dn[i];
-  __syncwarp();
-  for (int64_t e = row_ptr[n]; e < row_ptr[n + 1]; ++e) {
-    const fp* row = nullptr;
-    fp t = 0, ih = 0;
-    const int32_t zs = species[snd[e]];
-    if (!sp.locate(zs, species_r[n], r[e], row, t, ih)) continue;
-    fp y[nY], gy[nY];
+  const int wib = threadIdx.x >> 5, lane = threadIdx.x & 31;
+  fp* dt = reinterpret_cast<fp*>(bs_raw) + size_t(wib) * size_t(32 * KPL * (nYp + 2));  // [K][nYp]
+  fp* vb = dt + 32 * KPL * nYp;                                                          // [K]
+  fp* db = vb + 32 * KPL;                                                                // [K]
+  const int64_t w = (int64_t(blockIdx.x) * blockDim.x + threadIdx.x) >> 5;
+  if (w >= N * Z) return;  // (whole warps)
+  const int64_t n = w / Z;
+  const int z = int(w - n * Z);
+  const int64_t ZK = int64_t(Z) * K;
+  int64_t col[KPL];
 #pragma unroll
-    for (int l = 0; l < nY; ++l) {
-      y[l] = Y[e * nY + l];
-      gy[l] = fp(0);
-    }
-    const fp* dz = d + zmap[zs] * K;
-    fp g = 0;
-    for (int k = lane; k < K; k += 32) {
-      const int64_t col = cols[k];
-      const fp v = sp.val(row, t, col), dv = sp.der(row, t, ih, col);
-      fp dot = 0;
-#pragma unroll
-      for (int l = 0; l < nY; ++l) {
-        const fp x = dz[l * ZK + k];
-        dot += y[l] * x;
-        gy[l] += v * x;
-      }
-      g += dv * dot;
-    }
-    for (int o = 16; o > 0; o >>= 1) g += __shfl_down_sync(0xffffffffu, g, o);
+  for (int j = 0; j < KPL; ++j) {
+    const int k = lane + 32 * j;
+    col[j] = cols[k < K ? k : 0];
 #pragma unroll
     for (int l = 0; l < nY; ++l)
-      for (int o = 16; o > 0; o >>= 1) gy[l] += __shfl_down_sync(0xffffffffu, gy[l], o);
-    if (lane == 0) {
+      dt[k * nYp + l] = k < K ? D[basis_row(N, n, l) * ZK + int64_t(z) * K + k] : fp(0);
+  }
+  __syncwarp();
+  const int32_t zr = species_r[n];
+  const int Kr = 32 * KPL;
+  for (int64_t e = row_ptr[n]; e < row_ptr[n + 1]; ++e) {
+    const int32_t zs = species[snd[e]];
+    if (zmap[zs] != z) continue;
+    const fp* row = nullptr;
+    fp t = 0, ih = 0;
+    if (!sp.locate(zs, zr, r[e], row, t, ih)) continue;
 #pragma unroll
-      for (int l = 0; l < nY; ++l) gY[e * nY + l] += gy[l];
-      gr[e] += g;
+    for (int j = 0; j < KPL; ++j) {
+      const int k = lane + 32 * j;
+      vb[k] = k < K ? sp.val(row, t, col[j]) : fp(0);
+      db[k] = k < K ? sp.der(row, t, ih, col[j]) : fp(0);
     }
+    __syncwarp();
+    fp gy = 0, g = 0;
+    if (lane < nY) {
+      fp q = 0;
+      for (int k = 0; k < Kr; ++k) {
+        const fp x = dt[k * nYp + lane];
+        gy += vb[k] * x;
+        q += db[k] * x;
+      }
+      g = Y[e * nY + lane] * q;
+      gY[e * nY + lane] += gy;
+    }
+    for (int o = 16; o > 0; o >>= 1) g += __shfl_down_sync(0xffffffffu, g, o);
+    if (lane == 0) gr[e] += g;
+    __syncwarp();  // vb, db are rewritten by the next edge
   }
 }
 // h_z: the input row of any receiver of species z (the input is a per-species constant); every such row is equal
@@ -543,6 +576,7 @@ struct CConv : COp {
     DBuf<fp> X, hz, Q, P;          // [K][ncol], [Z][C], [Z * K][ncol], [N][nY][Z * K] (P, then dE/dP)
     bool fwd = false;              // this call's forward took the path (its backward follows)
     int64_t calls = 0;
+    std::vector<double> cg;        // per path: its one coupling coefficient
     std::string why;               // why not (TM_DEBUG)
   } bs;
   static bool conv_basis_env() {
@@ -574,9 +608,18 @@ struct CConv : COp {
     if (!lin || lin->tag != "linear" || !emb || emb->tag != "embed") return no("input is not embed -> linear");
     const int nY = int(E.val(in[1]).cols);
     if (nY != 4 && nY != 9 && nY != 16 && nY != 25) return no("lmax outside 1-4");
-    for (const auto& I : host.ins)
-      for (int32_t m1 : I.m1)
-        if (m1 != 0) return no("unexpected path");
+    // each path: scalar input times Y_l into an l output block, entries (M = m2 = m) with one coefficient, so that
+    // its product is one GEMM over the rows (n, m)
+    bs.cg.clear();
+    for (const auto& I : host.ins) {
+      const auto& B = host.ir_out.b[size_t(I.out_block)];
+      const int d = 2 * B.l + 1;
+      bool ok = int(I.cg.size()) == d && I.sh_off == B.l * B.l;
+      for (size_t q = 0; ok && q < I.cg.size(); ++q)
+        ok = I.m1[q] == 0 && I.M[q] == I.m2[q] && std::abs(I.cg[q] - I.cg[0]) <= 1e-12 * std::abs(I.cg[0]);
+      if (!ok) return no("unexpected path");
+      bs.cg.push_back(double(I.cg[0]));
+    }
     const auto [lo, hi] = w_cols();
     const int64_t ncol = hi - lo, n_out = R->sp.n_out;
     const int64_t rows = int64_t(R->table.n / size_t(4 * n_out));
@@ -708,13 +751,12 @@ struct CConv : COp {
       bs.ncol = ncol;
     }
     // present elements -> dense index
-    std::vector<int32_t> zm(size_t(std::max(E.n_elements, 1)), 0);
+    std::vector<int32_t> zm(static_cast<size_t>(std::max(E.n_elements, 1)), 0);
     int Z = 0;
     for (int32_t z : E.present)
       if (z >= 0 && z < int32_t(zm.size())) zm[size_t(z)] = Z++;
     if (Z == 0) Z = 1;
-    const size_t sh = sizeof(fp) * size_t(nY) * size_t(Z) * size_t(bs.K);
-    if (sh > 48 * 1024) return no("too many elements for one warp's shared slab");
+    if (bs.K > 96) return no("more than 96 basis columns");
     bs.zmap.ensure_exact(zm.size());
     CK(cudaMemcpy(bs.zmap.p, zm.data(), zm.size() * sizeof(int32_t), cudaMemcpyHostToDevice));
     bs.Z = Z;
@@ -739,26 +781,36 @@ struct CConv : COp {
     }();
     return E.gv.N * int64_t(bs.nY) * bs.Z * bs.K * int64_t(sizeof(fp)) <= budget;
   }
-  template <int NYT>
-  void basis_sum_launch(CudaEngineImpl& E, const DSpline& sp, bool grad) {
+  template <int NYT, int KPL>
+  void basis_launch(CudaEngineImpl& E, const DSpline& sp, bool grad) {
     const DValue& Yv = E.val(in[1]);
-    const int ZK = bs.Z * bs.K;
-    const size_t sh = sizeof(fp) * size_t(NYT) * size_t(ZK);
-    if (!grad)
-      k_basis_sum<NYT><<<unsigned(E.gv.N), 32, sh, E.stream>>>(E.gv.N, sp, E.gv.row_ptr.p, E.gv.sender.p,
-          E.gv.species_all.p, E.gv.species.p, E.gv.r.p, Yv.data.p, bs.zmap.p, bs.cols.p, bs.K, ZK, bs.P.p);
-    else
-      k_basis_grad<NYT><<<unsigned(E.gv.N), 32, sh, E.stream>>>(E.gv.N, sp, E.gv.row_ptr.p, E.gv.sender.p,
-          E.gv.species_all.p, E.gv.species.p, E.gv.r.p, Yv.data.p, bs.zmap.p, bs.cols.p, bs.K, ZK, bs.P.p,
-          Yv.grad.p, E.val(E.r_id).grad.p);
+    const int64_t warps = E.gv.N * bs.Z;
+    if (!grad) {
+      constexpr int wpb = 4;
+      k_basis_sum<NYT, KPL><<<unsigned((warps + wpb - 1) / wpb), 32 * wpb, 0, E.stream>>>(
+          E.gv.N, bs.Z, sp, E.gv.row_ptr.p, E.gv.sender.p, E.gv.species_all.p, E.gv.species.p, E.gv.r.p, Yv.data.p,
+          bs.zmap.p, bs.cols.p, bs.K, bs.P.p);
+    } else {
+      const size_t per_warp = sizeof(fp) * size_t(32 * KPL) * size_t(NYT + 3);
+      const int wpb = int(std::max<size_t>(1, std::min<size_t>(4, (48 * 1024) / per_warp)));
+      k_basis_grad<NYT, KPL><<<unsigned((warps + wpb - 1) / wpb), 32 * wpb, per_warp * wpb, E.stream>>>(
+          E.gv.N, bs.Z, sp, E.gv.row_ptr.p, E.gv.sender.p, E.gv.species_all.p, E.gv.species.p, E.gv.r.p, Yv.data.p,
+          bs.zmap.p, bs.cols.p, bs.K, bs.P.p, Yv.grad.p, E.val(E.r_id).grad.p);
+    }
+  }
+  template <int NYT>
+  void basis_launch_k(CudaEngineImpl& E, const DSpline& sp, bool grad) {
+    if (bs.K <= 32) basis_launch<NYT, 1>(E, sp, grad);
+    else if (bs.K <= 64) basis_launch<NYT, 2>(E, sp, grad);
+    else basis_launch<NYT, 3>(E, sp, grad);
   }
   void basis_edges(CudaEngineImpl& E, bool grad) {
     const DSpline sp = spl(E);
     switch (bs.nY) {
-      case 4: basis_sum_launch<4>(E, sp, grad); break;
-      case 9: basis_sum_launch<9>(E, sp, grad); break;
-      case 16: basis_sum_launch<16>(E, sp, grad); break;
-      default: basis_sum_launch<25>(E, sp, grad); break;
+      case 4: basis_launch_k<4>(E, sp, grad); break;
+      case 9: basis_launch_k<9>(E, sp, grad); break;
+      case 16: basis_launch_k<16>(E, sp, grad); break;
+      default: basis_launch_k<25>(E, sp, grad); break;
     }
     CK(cudaGetLastError());
   }
@@ -776,12 +828,12 @@ struct CConv : COp {
     basis_edges(E, false);
     fp* O = E.val(out).data.p;
     CK(cudaMemsetAsync(O, 0, size_t(N * host.ir_out.dim) * sizeof(fp), E.stream));
-    for (const auto& I : host.ins) {
+    for (size_t i = 0; i < host.ins.size(); ++i) {  // rows (n, m) of the path's block: one product
+      const auto& I = host.ins[i];
       const auto& B = host.ir_out.b[size_t(I.out_block)];
       const int64_t d = 2 * B.l + 1;
-      for (size_t q = 0; q < I.cg.size(); ++q)
-        E.gemm(false, false, N, C, ZK, fp(I.cg[q]), bs.P.p + (I.sh_off + I.m2[q]) * ZK, nY * ZK,
-               bs.Q.p + (I.w_off - bs.lo), bs.ncol, fp(1), O + N * B.off + I.M[q] * C, d * C);
+      E.gemm(false, false, N * d, C, ZK, fp(bs.cg[i]), bs.P.p + int64_t(I.sh_off) * N * ZK, ZK,
+             bs.Q.p + (I.w_off - bs.lo), bs.ncol, fp(1), O + N * B.off, C);
     }
     bs.fwd = true;
     ++bs.calls;
@@ -792,12 +844,12 @@ struct CConv : COp {
     const int64_t N = E.gv.N, C = host.C, ZK = int64_t(bs.Z) * bs.K, nY = bs.nY;
     const fp* GO = E.val(out).grad.p;
     CK(cudaMemsetAsync(bs.P.p, 0, size_t(N * nY * ZK) * sizeof(fp), E.stream));
-    for (const auto& I : host.ins) {
+    for (size_t i = 0; i < host.ins.size(); ++i) {
+      const auto& I = host.ins[i];
       const auto& B = host.ir_out.b[size_t(I.out_block)];
       const int64_t d = 2 * B.l + 1;
-      for (size_t q = 0; q < I.cg.size(); ++q)
-        E.gemm(false, true, N, ZK, C, fp(I.cg[q]), GO + N * B.off + I.M[q] * C, d * C, bs.Q.p + (I.w_off - bs.lo),
-               bs.ncol, fp(1), bs.P.p + (I.sh_off + I.m2[q]) * ZK, nY * ZK);
+      E.gemm(false, true, N * d, ZK, C, fp(bs.cg[i]), GO + N * B.off, C, bs.Q.p + (I.w_off - bs.lo), bs.ncol, fp(1),
+             bs.P.p + int64_t(I.sh_off) * N * ZK, ZK);
     }
     basis_edges(E, true);
     bs.fwd = false;
