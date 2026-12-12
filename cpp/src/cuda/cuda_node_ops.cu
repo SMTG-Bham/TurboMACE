@@ -944,7 +944,8 @@ struct CLinear : COp {
     const char* v = std::getenv("TM_LIN_SMALL");
     ls_mode = v ? std::atoi(v) : -1;
     const char* vn = std::getenv("TM_LIN_SMALL_N");
-    ls_max_n = vn ? int64_t(std::atoll(vn)) : int64_t(sizeof(fp) == 4 ? 1280 : 512);
+    // (fp32: 768, the TF32 kernel from there; 1280 before #751, 6% slower per call at 1000 atoms)
+    ls_max_n = vn ? int64_t(std::atoll(vn)) : int64_t(sizeof(fp) == 4 ? 768 : 512);
     const char* vc = std::getenv("TM_LIN_SMALL_CTA");
     ls_cta = vc ? std::max(1, std::atoi(vc)) : 2;
     const char* vk = std::getenv("TM_LIN_SMALL_KCD");
@@ -964,7 +965,7 @@ struct CLinear : COp {
   // at most TM_LIN_SMALL_N nodes (E.g.N, so tiles and checkpoint replays take the same path as an untiled call)
   bool ls_ok = false;
   int ls_mode = -1;
-  int64_t ls_max_n = 1280;
+  int64_t ls_max_n = 768;
   int ls_cta = 2;  // CTAs per SM the k split aims for (TM_LIN_SMALL_CTA)
   int ls_kcd = 2;  // K chunk divisor (TM_LIN_SMALL_KCD)
   int ls_rm = 4;   // rows per thread, fp32 (TM_LIN_SMALL_RM)
