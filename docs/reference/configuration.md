@@ -226,6 +226,7 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | `TM_NVRTC_LIBRARY=path` | Choose the CUDA runtime compiler library. By default the loader tries the matching major version and then libnvrtc.so. Use 0 or none for generic kernels. |
 | `TM_NVRTC_THREADS=n` | Set parallel CUDA compilation threads (default the smaller of 8 and available cores). Values 0 or 1 compile serially. |
 | `TM_PREPARE_AT_LOAD=0` | Defer CUDA preparation from load time to the first call when elements were supplied. |
+| `TM_RECV_K=0/1/2`, `TM_RECV_RB=n`, `TM_RECV_STAGE=n` | Choose the CUDA receiver passes of convolutions on l > 0 input: 0 the CG form (the fp64 default), 1 per-receiver K products in registers, 2 K products per edge. fp32 uses 1 where it fits and 2 otherwise. RB sets edges per barrier (default 8 for the K form, 4 otherwise). STAGE sets how many edge records a block stages in shared memory (default 32; 0 disables staging). |
 | `TM_REX_TC=0` | Use cuBLAS fp32 for exact radial products on CUDA. |
 | `TM_REX_VALUES=0` | Compute exact radial derivatives during the tiled CUDA forward pass. |
 | `TM_REX_VIEW=0` | Keep full-graph exact radial weights in tiled CUDA calls. |

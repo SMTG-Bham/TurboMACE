@@ -558,6 +558,7 @@ struct CConv : COp {
   bool fwd_bounds_off[2] = {false, false};  // [wm]: the forward kernels spilled under their launch bounds
   bool recv_wide[2] = {false, false};       // [wm]: one channel per thread did not fit a block, two instead (recv_cpt)
   bool recv_wider[2] = {false, false};      // [wm]: two channels per thread did not fit either, four instead
+  bool recv_k_off[2] = {false, false};      // [wm]: the K-form receiver spilt, so the previous generator is used
   // receiver passes that also write each edge's dE/dH row for the summing sender pass (TM_CONV_GHBUF)
   CUfunction jit_recv_gh = nullptr, jit_recv_gh_wm = nullptr;
   // receiver passes that add each edge's dE/dH contribution into dE/dH[sender] with atomics (TM_CONV_ATOMIC=1)
@@ -950,6 +951,24 @@ struct CConv : COp {
     }
   }
   static constexpr int kRecvBatch = 4;
+  // receiver passes' edges per barrier: kRecvBatch, 8 in the K form (TM_RECV_RB)
+  int recv_rb(bool wm) const {
+    static const int env = int(env_int("TM_RECV_RB", 0));
+    return env > 0 ? env : recv_kmode(wm) ? 8 : kRecvBatch;
+  }
+  // K-form receivers: each block stages its edges' records (sender, spline row, t, 1/h, harmonics) in shared memory,
+  // SB at a time (TM_RECV_STAGE, default 32, rounded up to even; 0: every thread loads them)
+  int recv_stage(bool wm) const {
+    static const int env = int(env_int("TM_RECV_STAGE", 32));
+    return recv_kmode(wm) && env > 0 ? (env + 1) / 2 * 2 : 0;
+  }
+  // dynamic shared memory of the receiver passes: the partial-sum ring, plus the K-form staging
+  size_t recv_shmem(bool wm, int nY) const {
+    const int nw = recv_threads(wm) / 32;
+    size_t b = sizeof(long long) * 2 * recv_rb(wm) + sizeof(fp) * 2 * recv_rb(wm) * (nY + 1) * nw;
+    if (const int sb = recv_stage(wm)) b += size_t(sb) * (sizeof(fp) * (nY + 2) + sizeof(int) + sizeof(long long));
+    return b;
+  }
   // Channels per thread (E22): "want" 2 means several channels per thread where the channel count allows it:
   // 2 when C is a multiple of 64 (u and u + 32 in a 64-channel slab), else 3 when C is a multiple of 96 (one
   // warp covers 96 channels, e.g. MACE-OFF23 small); 3 or 1 can also be forced with TM_*_CPT.
@@ -1012,6 +1031,7 @@ struct CConv : COp {
   // a multiple of 128, so each thread's channels u + k C/4 start whole warps.
   int recv_cpt(bool wm) const {
     if (recv_cpt_env() > 0) return pick_cpt(recv_cpt_env());
+    if (recv_kmode(wm) == 1) return 1;  // K in registers per channel
     if (recv_wider[wm ? 1 : 0]) return 4;
     return recv_narrowed(wm) ? 1 : pick_cpt(2);
   }
@@ -1037,6 +1057,320 @@ struct CConv : COp {
            "      row = sp.table + (long long)q * 4 * sp.n_out;\n      t = v.x;\n      ih = v.y;\n"
            "    } else if (!sp.locate(species[s], " + rsp + ", r[e], row, t, ih)) " + miss + "\n";
   }
+  // ---- K-form receiver (#748). For path p the receiver's dE/dout g is fixed over its edges, so per channel
+  // K_p[m1][m2] = sum_M cg(m1,m2,M) g_M is formed once per receiver (kmode 1, registers) or once per edge and path
+  // from g (kmode 2). Per edge, v[m1] = sum_m2 y_m2 K[m1][m2] gives both the dE/dH contribution (w v[m1]) and
+  // dE/dw = h . v, and dE/dY[m2] += sum_m1 (w h_m1) K[m1][m2]: two products per (m1, m2) pair instead of the CG
+  // contraction twice per edge. Same kernel names, arguments and block shapes as gen_recv_src; for convs whose input
+  // has l > 0 (TM_RECV_K=0: the previous generator, 1 / 2: force a mode).
+  static int recv_k_env() {
+    static const int env = [] { const char* v = std::getenv("TM_RECV_K"); return v && *v ? std::atoi(v) : -1; }();
+    return env;
+  }
+  int recv_npairs() const {  // distinct (path, m1, m2) of all paths: K values per channel
+    int n = 0;
+    for (const auto& I : host.ins) {
+      std::set<std::pair<int, int>> pr;
+      for (size_t q = 0; q < I.cg.size(); ++q) pr.insert({I.m1[q], I.m2[q]});
+      n += int(pr.size());
+    }
+    return n;
+  }
+  int recv_kmode(bool wm) const {
+    if (!input_has_l() || recv_k_off[wm ? 1 : 0]) return 0;
+    const int env = recv_k_env();
+    if (env >= 0) return env == 1 || env == 2 ? env : 0;
+    // fp32 only by default: K in registers where it fits one channel per thread (up to 96 values, 256 channels), else
+    // per edge. fp64 keeps the previous generator (bit-identical results; the K form gains little there)
+    if (!std::is_same_v<fp, float>) return 0;
+    return recv_npairs() <= 96 && host.C <= 256 ? 1 : 2;
+  }
+  std::string gen_recv_k(int NY, bool wm, std::vector<int> sel, const std::string& gname, bool gh, bool ga) const {
+    std::ostringstream o;
+    o.precision(17);
+    const int kmode = recv_kmode(wm);
+    const std::string K = std::string(wm ? "_wm" : "") + gname;
+    const int64_t Cc = host.C;
+    const int nci = int(host.ir_in.dim / Cc);
+    int nyp = 16;
+    while (nyp < NY) nyp *= 2;
+    if (nyp > 32) nyp = 0;
+    o << "#undef GN0\n#define GN0 " << (gh ? "gn0" : "0LL") << "\n";
+    o << "extern \"C\" __global__ void ";
+    o << "conv_recv" << (gh ? "_gh" : "") << (ga ? "_ga" : "") << "_jit" << K
+      << R"SRC((long long N, long long NH, int C, int J, DSpline sp,
+    WSrc wm, const long long* __restrict__ row_ptr, const int* __restrict__ snd, const int* __restrict__ species,
+    const int* __restrict__ species_r, const double* __restrict__ r, const fp* __restrict__ Y, const fp* __restrict__ H,
+    const fp* __restrict__ GO, fp* __restrict__ gY, fp* __restrict__ gr, const int* __restrict__ lq,
+    const fp2* __restrict__ lt)SRC";
+    if (gh) o << ", fp* __restrict__ GE, long long gn0, int ghz";
+    if (ga) o << ", fp* __restrict__ GH";
+    o << R"SRC() {
+  extern __shared__ char smraw[];
+  long long* eids = reinterpret_cast<long long*>(smraw);  // [2][RB] edge of each slot
+  fp* part = reinterpret_cast<fp*>(smraw + sizeof(long long) * 2 * RB);  // [2][RB][(NY+1) * nw]
+  const long long n = GN0 + blockIdx.x / J;
+  const int chunk = blockIdx.x % J;
+  const int u = threadIdx.x, lane = u & 31, wid = u >> 5, nw = blockDim.x >> 5;
+  const int UC = C / CPT;
+  int par = 0, cnt = 0;
+  auto flush = [&]() {
+    __syncthreads();
+    const fp* pb = part + par * RB * ((NY + 1) * nw);
+    for (int q = u; q < cnt * (NY + 1); q += blockDim.x) {
+      const int slot = q / (NY + 1), k = q - slot * (NY + 1);
+      const fp* ps = pb + slot * ((NY + 1) * nw);
+      fp v = 0;
+      for (int w_ = 0; w_ < nw; ++w_) v += ps[k * nw + w_];
+      const long long ee = eids[par * RB + slot];
+      if (k < NY) gY[ee * NY + k] += v; else gr[ee] += v;
+    }
+    par ^= 1;
+    cnt = 0;
+  };
+)SRC";
+    // per path: its (m1, m2) pairs with their (M, cg) entries, in entry order
+    struct PP {
+      int m1, m2;  // m2: harmonic index (sh_off + m2)
+      std::vector<std::pair<int, double>> e;
+    };
+    auto pairs_of = [&](int ii) {
+      const auto& I = host.ins[size_t(ii)];
+      std::vector<PP> v;
+      std::map<std::pair<int, int>, size_t> at;
+      for (size_t q = 0; q < I.cg.size(); ++q) {
+        const std::pair<int, int> key{I.m1[q], I.sh_off + I.m2[q]};
+        auto it = at.find(key);
+        if (it == at.end()) {
+          at[key] = v.size();
+          v.push_back({key.first, key.second, {}});
+          it = at.find(key);
+        }
+        v[it->second].e.push_back({I.M[q], I.cg[q]});
+      }
+      return v;
+    };
+    auto kname = [](int ii, const PP& p) { return "k" + std::to_string(ii) + "_" + std::to_string(p.m1) + "_" + std::to_string(p.m2); };
+    auto kval = [&](const PP& p, const std::string& gpre, const char* gsfx) {  // cg g_M + ...
+      std::ostringstream s;
+      s.precision(17);
+      for (size_t i = 0; i < p.e.size(); ++i)
+        s << (i ? " + " : "") << "(fp)" << p.e[i].second << " * " << gpre << p.e[i].first << gsfx;
+      return s.str();
+    };
+    if (kmode == 1) {  // K per receiver and channel, in registers
+      for (int ii : sel) {
+        const auto& I = host.ins[size_t(ii)];
+        const auto& B = host.ir_out.b[size_t(I.out_block)];
+        const auto pp = pairs_of(ii);
+        for (const auto& p : pp) o << "  fp " << kname(ii, p) << "[CPT];\n";
+        std::set<int> Ms;
+        for (const auto& p : pp)
+          for (const auto& [M, cg] : p.e) Ms.insert(M);
+        o << "#pragma unroll\n  for (int cc = 0; cc < CPT; ++cc) {\n    const fp* gb = GO + N * " << B.off << "LL + n * "
+          << 2 * B.l + 1 << "LL * C + u + cc * UC;\n";
+        for (int M : Ms) o << "    const fp g" << M << " = u < UC ? gb[" << M << "LL * C] : (fp)0;\n";
+        for (const auto& p : pp) o << "    " << kname(ii, p) << "[cc] = " << kval(p, "g", "") << ";\n";
+        o << "  }\n";
+      }
+    } else {  // dE/dout of the receiver in registers; K per edge and path
+      std::set<std::pair<int, int>> gos;
+      for (int ii : sel) {
+        const auto& I = host.ins[size_t(ii)];
+        for (size_t q = 0; q < I.cg.size(); ++q) gos.insert({I.out_block, I.M[q]});
+      }
+      for (const auto& [b, m] : gos) {
+        const auto& B = host.ir_out.b[b];
+        o << "  fp go" << b << "_" << m << "[CPT];\n#pragma unroll\n  for (int cc = 0; cc < CPT; ++cc) go" << b << "_" << m
+          << "[cc] = u < UC ? GO[N * " << B.off << "LL + n * " << 2 * B.l + 1 << "LL * C + " << m
+          << "LL * C + u + cc * UC] : (fp)0;\n";
+      }
+    }
+    std::ostringstream zr;  // an edge past the cutoff: a zero dE/dH row where the sender sums read every edge
+    if (!wm && gh)
+      zr << "      if (u < UC && (ghz || !lq))\n#pragma unroll\n        for (int cc = 0; cc < CPT; ++cc)\n#pragma unroll\n"
+            "          for (int k = 0; k < " << nci << "; ++k) GE[e * (" << nci << "LL * C) + k * C + u + cc * UC] = (fp)0;\n";
+    const int sb = recv_stage(wm);
+    if (sb) {  // edge records of SB edges at a time in shared memory, read by every thread from there
+      o << "#define SB " << sb << "\n";
+      o << R"SRC(  fp* sy = reinterpret_cast<fp*>(smraw + sizeof(long long) * 2 * RB + sizeof(fp) * 2 * RB * (NY + 1) * nw);
+  fp* st = sy + SB * NY;  // [SB][2] t, 1/h
+  long long* sq = reinterpret_cast<long long*>(st + 2 * SB);  // [SB] spline row (-1: past the cutoff)
+  int* ss = reinterpret_cast<int*>(sq + SB);  // [SB] sender
+  const long long eb = row_ptr[n] + chunk, ee = row_ptr[n + 1];
+  const int ne = eb < ee ? (int)((ee - eb + J - 1) / J) : 0;
+  for (int i0 = 0; i0 < ne; i0 += SB) {
+    const int nb = min(SB, ne - i0);
+    __syncthreads();  // the previous records are read
+    for (int k = u; k < nb; k += blockDim.x) {
+      const long long e = eb + (long long)(i0 + k) * J;
+      const int s_ = snd[e];
+      ss[k] = s_;
+)SRC";
+      if (wm) o << "      sq[k] = 0;\n";
+      else
+        o << R"SRC(      long long q = -1;
+      fp t_ = 0, ih_ = 0;
+      if (lq) {
+        q = lq[e];
+        const fp2 v = lt[e];
+        t_ = v.x;
+        ih_ = v.y;
+      } else if (!sp.locate_q(species[s_], species_r[n], r[e], q, t_, ih_)) q = -1;
+      sq[k] = q;
+      st[2 * k] = t_;
+      st[2 * k + 1] = ih_;
+)SRC";
+      o << R"SRC(    }
+    for (int k = u; k < nb * NY; k += blockDim.x) {
+      const int i = k / NY;
+      sy[k] = Y[(eb + (long long)(i0 + i) * J) * NY + (k - i * NY)];
+    }
+    __syncthreads();
+  for (int i = 0; i < nb; ++i) {
+    const long long e = eb + (long long)(i0 + i) * J;
+    if (sq[i] < 0) {
+)SRC";
+      o << zr.str() << "      continue;\n    }\n";
+      if (!wm) o << "    const fp* row = sp.table + sq[i] * 4 * sp.n_out;\n    const fp t = st[2 * i], ih = st[2 * i + 1];\n";
+      o << R"SRC(    const long long s = ss[i];
+    fp gyl[NYP];
+#pragma unroll
+    for (int k = 0; k < NYP; ++k) gyl[k] = 0;
+    fp grp = 0;
+    if (u < UC) {
+      const fp* Ye = sy + i * NY;
+)SRC";
+    } else {
+      o << R"SRC(  for (long long e = row_ptr[n] + chunk; e < row_ptr[n + 1]; e += J) {
+    const fp* row = nullptr;
+    fp t = 0, ih = 0;
+    const long long s = snd[e];
+)SRC";
+      if (!wm) o << gen_locate("species_r[n]", zr.str().empty() ? "continue;" : "{\n" + zr.str() + "      continue;\n    }");
+      o << R"SRC(    fp gyl[NYP];
+#pragma unroll
+    for (int k = 0; k < NYP; ++k) gyl[k] = 0;
+    fp grp = 0;
+    if (u < UC) {
+      const fp* Ye = Y + e * NY;
+)SRC";
+    }
+    gen_y_loads(o, NY, "      ");
+    if (!wm) o << "      const fp t2 = t * t, t3 = t2 * t, d2 = t + t, d3 = (fp)3 * t2;\n";
+    std::set<int> blocks_used;
+    for (int ii : sel) blocks_used.insert(host.ins[size_t(ii)].in_block);
+    o << "#pragma unroll\n      for (int cc = 0; cc < CPT; ++cc) {\n      const int uc = u + cc * UC;\n";
+    if (gh || ga) {
+      o << "      fp acc[" << nci << "];\n";
+      for (int k = 0; k < nci; ++k) o << "      acc[" << k << "] = 0;\n";
+    }
+    for (int b : blocks_used) {
+      const auto& B = host.ir_in.b[size_t(b)];
+      const int d = 2 * B.l + 1;
+      o << "      const fp* hb" << b << " = H + NH * " << B.off << "LL + s * " << d << "LL * C + uc;\n";
+      for (int m = 0; m < d; ++m) o << "      const fp h" << b << "_" << m << " = hb" << b << "[" << m << "LL * C];\n";
+    }
+    for (int ii : sel) {
+      const auto& I = host.ins[size_t(ii)];
+      const int ib = I.in_block, ibase = int(host.ir_in.b[size_t(ib)].off / Cc);
+      const auto pp = pairs_of(ii);
+      std::set<int> m1s;
+      std::map<int, std::vector<size_t>> by_m2;
+      for (size_t i = 0; i < pp.size(); ++i) {
+        m1s.insert(pp[i].m1);
+        by_m2[pp[i].m2].push_back(i);
+      }
+      o << "      {\n        const long long col = " << I.w_off << "LL + uc;\n";
+      if (wm)
+        o << "        const fp w = wm.Wm[e * wm.wstride + col], dw = wm.dWm ? wm.dWm[e * wm.wstride + col] : (fp)0;\n";
+      else
+        o << "        fp a_, b_, c_, d_;\n        sp.coef(row, col, a_, b_, c_, d_);\n"
+             "        const fp w = a_ + t * b_ + t2 * c_ + t3 * d_, dw = b_ + d2 * c_ + d3 * d_;\n";
+      for (const auto& p : pp) {
+        if (kmode == 1)
+          o << "        const fp K" << p.m1 << "_" << p.m2 << " = " << kname(ii, p) << "[cc];\n";
+        else
+          o << "        const fp K" << p.m1 << "_" << p.m2 << " = " << kval(p, "go" + std::to_string(I.out_block) + "_", "[cc]")
+            << ";\n";
+      }
+      for (int m1 : m1s) {
+        o << "        const fp v" << m1 << " = ";
+        bool first = true;
+        for (const auto& p : pp)
+          if (p.m1 == m1) {
+            o << (first ? "" : " + ") << "y" << p.m2 << " * K" << p.m1 << "_" << p.m2;
+            first = false;
+          }
+        o << ";\n";
+      }
+      o << "        const fp gw = ";
+      {
+        bool first = true;
+        for (int m1 : m1s) {
+          o << (first ? "" : " + ") << "h" << ib << "_" << m1 << " * v" << m1;
+          first = false;
+        }
+      }
+      o << ";\n";
+      if (wm)
+        o << "        if (wm.gWm) { fp* q = wm.gWm + e * wm.wstride + col; if (wm.ovw) *q = gw; else *q += gw; }\n";
+      o << "        grp += gw * dw;\n";
+      if (gh || ga)
+        for (int m1 : m1s) o << "        acc[" << ibase + m1 << "] += w * v" << m1 << ";\n";
+      for (int m1 : m1s) o << "        const fp wh" << m1 << " = w * h" << ib << "_" << m1 << ";\n";
+      for (const auto& [m2, is] : by_m2)
+        for (size_t i : is) o << "        gyl[" << m2 << "] += wh" << pp[i].m1 << " * K" << pp[i].m1 << "_" << m2 << ";\n";
+      o << "      }\n";
+    }
+    if (gh)
+      for (int k = 0; k < nci; ++k) o << "      GE[e * (" << nci << "LL * C) + " << k << "LL * C + uc] = acc[" << k << "];\n";
+    if (ga)
+      for (const auto& B : host.ir_in.b) {
+        const int d = 2 * B.l + 1;
+        for (int m = 0; m < d; ++m)
+          o << "      atomicAdd(GH + NH * " << B.off << "LL + (s * " << d << "LL + " << m << ") * C + uc, acc["
+            << B.off / Cc + m << "]);\n";
+      }
+    o << "      }\n";  // channels
+    if (!wm) o << "      grp *= ih;\n";
+    o << "    }\n    fp* pp = part + (par * RB + cnt) * ((NY + 1) * nw);\n";
+    gen_recv_reduce(o, NY, nyp);
+    o << R"SRC(    if (u == 0) eids[par * RB + cnt] = e;
+    if (++cnt == RB) flush();
+  }
+)SRC";
+    if (sb) o << "  }\n#undef SB\n";
+    o << R"SRC(  if (cnt) flush();
+}
+)SRC";
+    return o.str();
+  }
+  // dE/dY and dE/dr of the edge: lane-sums into this warp's slot pp (transpose-reduce), as the receiver passes do
+  static void gen_recv_reduce(std::ostringstream& o, int NY, int nyp) {
+    if (nyp) {
+      for (int ob = nyp / 2; ob >= 1; ob >>= 1) {
+        o << "    {\n      const bool up = (lane & " << ob << ") != 0;\n";
+        for (int i = 0; i < ob; ++i)
+          o << "      { const fp snd = up ? gyl[" << i << "] : gyl[" << i + ob << "]; const fp keep = up ? gyl[" << i + ob
+            << "] : gyl[" << i << "]; gyl[" << i << "] = keep + __shfl_xor_sync(0xffffffffu, snd, " << ob << "); }\n";
+        o << "    }\n";
+      }
+      if (nyp == 16) o << "    gyl[0] += __shfl_xor_sync(0xffffffffu, gyl[0], 16);\n";
+      o << "    if (lane < NY) pp[lane * nw + wid] = gyl[0];\n";
+    } else {
+      o << "#pragma unroll\n    for (int k = 0; k < NY; ++k) {\n      fp v = gyl[k];\n#pragma unroll\n"
+           "      for (int o = 16; o > 0; o >>= 1) v += __shfl_down_sync(0xffffffffu, v, o);\n"
+           "      if (lane == 0) pp[k * nw + wid] = v;\n    }\n";
+    }
+    o << R"SRC(    {
+      fp v = grp;
+#pragma unroll
+      for (int o = 16; o > 0; o >>= 1) v += __shfl_down_sync(0xffffffffu, v, o);
+      if (lane == 0) pp[NY * nw + wid] = v;
+    }
+)SRC";
+  }
   // ga (TM_CONV_ATOMIC=1): the gh variant's per-edge dE/dH contribution added straight into dE/dH[sender] with
   // atomics (no per-edge rows, no sender pass; the sums' order, so the bits, vary between runs)
   std::string gen_recv_src(int NY, bool wm, bool prelude, bool fused = false, std::vector<int> sel = {},
@@ -1054,13 +1388,17 @@ struct CConv : COp {
     o << "typedef " << (std::is_same_v<fp, float> ? "float2" : "double2") << " fp2;\n";
     o << "#define FP32 " << (std::is_same_v<fp, float> ? 1 : 0) << "\n";
     o << "#define NY " << NY << "\n#define NYP " << (nyp ? nyp : NY) << "\n#define KSEG " << RadialOp::kSeg << "\n";
-    o << "#define RB " << kRecvBatch << "\n#define CPT " << recv_cpt(wm) << "\n";
+    o << "#define RB " << recv_rb(wm) << "\n#define CPT " << recv_cpt(wm) << "\n";
     o << R"SRC(
 #include "cuda_math.cuh"
 using DSpline = turbomace::cuda_detail::DeviceSpline<fp, KSEG>;
 using WSrc = turbomace::cuda_detail::DeviceWeights<fp>;
 using turbomace::cuda_detail::csr_row;
 )SRC";
+    }
+    if (!fused && recv_kmode(wm)) {  // K-form receivers (#748)
+      o << gen_recv_k(NY, wm, sel, gname, gh, ga);
+      return o.str();
     }
     o << "#undef GN0\n#define GN0 " << (gh ? "gn0" : "0LL") << "\n";
     o << "extern \"C\" __global__ void conv_recv" << (fused ? "_fused" : "") << (gh ? "_gh" : "") << (ga ? "_ga" : "")
@@ -1674,6 +2012,24 @@ using turbomace::cuda_detail::csr_row;
       int l = 0;
       return f && cuFuncGetAttribute(&l, CU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES, f) == CUDA_SUCCESS && l > 0;
     };
+    // K-form receivers (#748) that spill or cannot launch their block: the previous generator
+    auto k_bad = [&] {
+      const int need = recv_threads(wm);
+      auto bad = [&](CUfunction f) {
+        int m = 0;
+        return f && (spills(f) || (cuFuncGetAttribute(&m, CU_FUNC_ATTRIBUTE_MAX_THREADS_PER_BLOCK, f) == CUDA_SUCCESS &&
+                                   m < need));
+      };
+      bool b = bad(f_recv) || bad(f_gh) || bad(f_ga);
+      for (CUfunction f : gkw[1]) b = b || bad(f);
+      return b;
+    };
+    if (built && recv_kmode(wm) && k_bad()) {
+      recv_k_off[wm ? 1 : 0] = true;
+      if (env_flag("TM_DEBUG")) fprintf(stderr, "conv: K-form receiver spills or does not fit: previous generator\n");
+      src = jit_src(E, wm);
+      built = cuda_detail::compile_and_load(src, "conv_recv.cu", arch, "receiver kernel", &header, load);
+    }
     bool fwd_spill = spills(f_fwd);
     for (CUfunction f : gkw[0]) fwd_spill = fwd_spill || spills(f);
     if (built && fwd_spill && !fwd_bounds_off[wm ? 1 : 0] && fwd_min_blocks() > 0) {
@@ -1724,7 +2080,8 @@ using turbomace::cuda_detail::csr_row;
     const CUfunction one[3] = {f_fwd, f_recv, f_send};
     for (int p = 0; p < 3; ++p) split_auto[wm ? 1 : 0][p] = !gkw[p].empty() && regs_of(one[p]) >= min_regs;
     if (env_flag("TM_DEBUG") && f_recv) {
-      fprintf(stderr, "conv: NVRTC kernels%s ready (%zu bytes of source)\n", wm ? " (materialised weights)" : "", src.size());
+      fprintf(stderr, "conv: NVRTC kernels%s ready (%zu bytes of source), receiver K mode %d, %d channels per thread\n",
+              wm ? " (materialised weights)" : "", src.size(), recv_kmode(wm), recv_cpt(wm));
       auto regs = [&](const std::string& name, CUfunction f, const std::vector<int>* sel, int p) {
         int l = 0;
         cuFuncGetAttribute(&l, CU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES, f);
@@ -1740,6 +2097,7 @@ using turbomace::cuda_detail::csr_row;
           regs(std::string(kname[p] + 5) + "_g" + std::to_string(g), gkw[p][g], &grp[p][g], -1);
       }
       if (f_gh) regs("recv_gh_jit", f_gh, nullptr, -1);
+      if (f_ga) regs("recv_ga_jit", f_ga, nullptr, -1);
     }
   }
   size_t sh_send_blk() const { return sizeof(fp) * (size_t(c.in_dim) + 2 * size_t(c.nT)); }
@@ -2161,7 +2519,7 @@ using turbomace::cuda_detail::csr_row;
       void* args[] = {&Nn, &NHn, &Ci, &Ji, &sp, &ws, &a_row, &a_snd, &a_sp, &a_spr, &a_r, &a_Y, &a_H, &a_GO, &a_gY, &a_gr,
                       &a_lq, &a_lt, &a_GH, &a_GHp, &a_sym};
       const int rthreads = recv_threads(!spline_w(E));
-      const unsigned sh = unsigned(sizeof(long long) * 2 * kRecvBatch + sizeof(fp) * 2 * kRecvBatch * (nY + 1) * (rthreads / 32));
+      const unsigned sh = unsigned(recv_shmem(!spline_w(E), nY));
       auto launch = [&](CUfunction f, unsigned grid, void** a) {
         if (sh > 48 * 1024) cuFuncSetAttribute(f, CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES, int(sh));
         const CUresult rc = cuLaunchKernel(f, grid, 1, 1, unsigned(rthreads), 1, 1, sh, E.stream, a, nullptr);
