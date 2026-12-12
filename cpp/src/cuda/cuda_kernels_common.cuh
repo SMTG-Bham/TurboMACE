@@ -69,11 +69,21 @@ template <> struct SphVec<float> {
   using V = float4;
   static constexpr int W = 4;
   __device__ static V make(const double* y) { return make_float4(float(y[0]), float(y[1]), float(y[2]), float(y[3])); }
+  __device__ static void split(V v, float* o) {
+    o[0] = v.x;
+    o[1] = v.y;
+    o[2] = v.z;
+    o[3] = v.w;
+  }
 };
 template <> struct SphVec<double> {
   using V = double2;
   static constexpr int W = 2;
   __device__ static V make(const double* y) { return make_double2(y[0], y[1]); }
+  __device__ static void split(V v, double* o) {
+    o[0] = v.x;
+    o[1] = v.y;
+  }
 };
 // Y[k] = fp(harmonic k of the unit vector u) for k < nY (nY == (L + 1)^2)
 __device__ __forceinline__ void sph_store(int L, int nY, const double u[3], fp* __restrict__ Y) {
@@ -102,6 +112,23 @@ __device__ __forceinline__ void sph_dvec(int L, int nY, const double u[3], doubl
     constexpr int LL = decltype(lc)::value, NY = (LL + 1) * (LL + 1);
     double Yb[NY], G[3 * NY];
     sph::eval_grad<double>(LL, u[0], u[1], u[2], inv_r, Yb, G);
+    using SV = SphVec<fp>;
+    if constexpr (NY % SV::W == 0) {  // a whole row: 16-byte loads (the same values, so the same sums)
+      if (nY == NY && (reinterpret_cast<uintptr_t>(gY) & 15) == 0) {
+        fp g[NY];
+        const typename SV::V* gv = reinterpret_cast<const typename SV::V*>(gY);
+#pragma unroll
+        for (int k = 0; k < NY / SV::W; ++k) SV::split(gv[k], g + SV::W * k);
+#pragma unroll
+        for (int k = 0; k < NY; ++k) {
+          const double w = g[k];
+          out[0] += w * G[3 * k];
+          out[1] += w * G[3 * k + 1];
+          out[2] += w * G[3 * k + 2];
+        }
+        return;
+      }
+    }
 #pragma unroll
     for (int k = 0; k < NY; ++k)
       if (k < nY) {
