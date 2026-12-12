@@ -230,8 +230,10 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | `TM_REX_VALUES=0` | Compute exact radial derivatives during the tiled CUDA forward pass. |
 | `TM_REX_VIEW=0` | Keep full-graph exact radial weights in tiled CUDA calls. |
 | `TM_SPLINE_PLANES=0` | Use interleaved fp64 CUDA spline coefficients. |
-| `TM_SYMCON_ATOMS=n`, `TM_SYMCON_ATOMS_BWD=n`, `TM_SYMCON_ATOMS_N=n` | Tune nodes per CUDA symmetric-contraction thread (1–8) and minimum graph size (default 8192 nodes). Defaults are 4 forward, 4 fp32 backward and 2 fp64 backward. |
+| `TM_SYMCON_ATOMS=n`, `TM_SYMCON_ATOMS_BWD=n`, `TM_SYMCON_ATOMS_N=n` | Tune nodes per thread (1–8) and minimum graph size (default 8192 nodes) of CUDA's depth-first symmetric-contraction kernels. Defaults are 4 forward, 4 fp32 backward and 2 fp64 backward. The coupling-tree kernels run one node per thread. |
 | `TM_SYMCON_JIT_MAX=n` | Set the largest specialised CUDA symmetric contraction (default 20,000 terms). |
+| `TM_SYMCON_TREE=0` | Use the depth-first monomial walk for CUDA symmetric contractions instead of coupling trees. |
+| `TM_SYMCON_TREE_MAX=n` | Set the largest coupling tree in product terms (default 4000). Larger trees use the depth-first walk. |
 | `TM_TABLE_DEVICE=0` | Build CUDA spline tables on the host. The default uses the GPU and falls back to the host if GPU scratch allocation fails. |
 | `TM_TAIL_FOLD=0` | Run CUDA final per-system reductions separately. |
 | `TM_TAIL_SMALL=0/1` | Select the small CUDA force/virial reduction (automatic through 1280 atoms). |

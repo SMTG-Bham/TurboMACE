@@ -101,7 +101,7 @@ if has sanitizer; then
   san memcheck  1 0 "fp32_against_mace and corr4"
   san racecheck 0 0 "fp32_against_mace and corr4"
   # kernels the q1 cases do not reach: the tensor-core linears k_lin_tc/k_lin_tc2 (forced on small graphs),
-  # the multi-node symmetric contraction (TM_SYMCON_ATOMS > 1), and the pinned host buffers of the host offload and
+  # the multi-node symmetric contraction (TM_SYMCON_ATOMS > 1, depth-first walk: TM_SYMCON_TREE=0), and the pinned host buffers of the host offload and
   # host keep (device reads and copies of mapped host memory)
   # test_cuda_lin_small runs every configuration in a child process, which the sanitizer did not follow (it reported only the
   # parent's summary), so its child program (_CHILD: five variants, three calls each)
@@ -128,9 +128,9 @@ print('child ok')" > "$log" 2>&1
     sanc $tool fp32 0  lin_tc2    TM_LIN_SMALL=0 TM_LIN_TC=1 TM_LIN_TC2=1
     sanc $tool fp32 16 lin_tc2_t16 TM_LIN_SMALL=0 TM_LIN_TC=1 TM_LIN_TC2=1
     for p in fp64 fp32; do
-      sanc $tool $p 0 symcon4_$p TM_SYMCON_ATOMS=4 TM_SYMCON_ATOMS_BWD=4 TM_SYMCON_ATOMS_N=0
+      sanc $tool $p 0 symcon4_$p TM_SYMCON_TREE=0 TM_SYMCON_ATOMS=4 TM_SYMCON_ATOMS_BWD=4 TM_SYMCON_ATOMS_N=0
     done
-    sanc $tool fp32 0 symcon3_fp32 TM_SYMCON_ATOMS=3 TM_SYMCON_ATOMS_BWD=3 TM_SYMCON_ATOMS_N=0
+    sanc $tool fp32 0 symcon3_fp32 TM_SYMCON_TREE=0 TM_SYMCON_ATOMS=3 TM_SYMCON_ATOMS_BWD=3 TM_SYMCON_ATOMS_N=0
   done
   TL=tests/backends/cuda/test_cuda_tiling.py
   # the host offload test takes no parameters now and the host keep test runs three_layers and agnesi_zbl (a4bb77f8
