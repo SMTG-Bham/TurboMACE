@@ -114,7 +114,10 @@ def _conv(source: str) -> str:
     forward = _replace(forward, _span(forward, "    CUfunction kf = k_fwd(E);", "    if (hx && !ov) E.halo_exchange"), "")
     forward = _replace(forward, "    if (hx && !ov) E.halo_exchange", "    if (hx) E.halo_exchange")
     forward = _remove_scope(forward, "    if (kf) {")
+    # (the first-layer radial basis path, TM_CONV_BASIS, uses the CUDA tensor-core GEMM and is not ported)
+    forward = _replace(forward, "    if (basis_forward(E, hx)) return;  // TM_CONV_BASIS\n", "")
     backward = _function(source, "  void backward(")
+    backward = _remove_scope(backward, "    if (bs.fwd && !hx) {")
     # (the reverse exchange of dE/dH stays with the engine: hx_done is never set)
     backward = _replace(backward, "    const bool hx = E.hx_now;  // TM_HALO_OVERLAP: this op may return the ghost rows' dE/dH itself\n"
                         "    E.hx_now = false;\n", "    E.hx_now = false;  // (TM_HALO_OVERLAP)\n")

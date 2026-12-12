@@ -5,10 +5,12 @@ buffer and no sender pass. The order of those additions varies from run to run, 
 deterministic path to rounding but are not bit-identical. It is the fp32 default unless TM_DETERMINISTIC=1 (which
 tests/conftest.py sets for the suite; the reference runs here set it explicitly).
 
-TM_CONV_BASIS: a first conv on species-only input reads K spline columns that span its weight columns, sums
-col_k(r) Y(r) over each receiver's edges by sender species, and finishes with dense products. It is exact up to
-the basis fit (checked per column at load) and deterministic. Models where it does not apply (attention block:
-materialised weights; the exact radial MLP) keep the default path.
+TM_CONV_BASIS (on by default; TM_CONV_BASIS=0 turns it off): a first conv on species-only input reads K spline
+columns that span all its weight columns, sums col_k(r) Y(r) over each receiver's edges by sender species, and
+finishes with dense products. It is exact up to the basis fit (checked per column at load) and rounding, and
+deterministic. Models where it does not apply (attention block: materialised weights; the exact radial MLP) keep
+the default path, as do calls outside its limits (TM_CONV_BASIS_MIN nodes, TM_CONV_BASIS_ZMAX elements). The runs
+here set TM_CONV_BASIS_MIN=0: the sample structures are smaller than the default minimum.
 
 Each run is a fresh process (the switches are read once).
 """
@@ -32,8 +34,9 @@ from turbomace.neighbors import build_graph
 
 precision = sys.argv[2]
 out = {}
+EXTRA = {"lmax4": dict(max_ell=4, correlation=2), "wide": dict(hidden="64x0e+64x1o", radial_MLP=(64, 64, 64))}
 for name, radial in NAMES:
-    model = make_model(**dict(VARIANTS[name]))
+    model = make_model(**dict(VARIANTS[name] if name in VARIANTS else EXTRA[name]))
     kw = dict(radial="exact") if radial else {}
     tm = load(export_model(model), device="cuda", precision=precision, **kw)
     g, _, _ = build_graph(sample_structures(), tm.r_max, tm.species_of)
@@ -45,13 +48,15 @@ for name, radial in NAMES:
 np.savez(sys.argv[1], **out)
 '''
 
-# spline weights at lmax 1 and 2, three layers, a radial transform, a plain first block: five the basis path takes;
-# then three it must refuse (hidden_l2: 24 weight columns of rank above half of them, not worth a basis; attention;
-# the exact radial MLP: no spline tables)
-NAMES = [("residual", ""), ("corr2_lmax2", ""), ("three_layers", ""), ("agnesi_zbl", ""), ("plain_first", ""),
-         ("hidden_l2", ""), ("att", ""), ("residual", "exact")]
+# spline weights at lmax 3 (the default), 2 and 4 (correlation 2: mace-torch has no higher CG), three layers, a
+# radial transform, a plain first block, and a 64-wide radial MLP (64 basis columns, two per lane): seven the basis
+# path takes; then three it must refuse (hidden_l2: 24 weight columns of rank above half of them, not worth a basis;
+# attention; the exact radial MLP: no spline tables)
+NAMES = [("residual", ""), ("corr2_lmax2", ""), ("lmax4", ""), ("three_layers", ""), ("agnesi_zbl", ""),
+         ("plain_first", ""), ("wide", ""), ("hidden_l2", ""), ("att", ""), ("residual", "exact")]
 
 SPAN = "columns span the first layer's weights"
+USED = "conv basis: in use"
 ATOMIC = "adds dE/dH to the senders atomically"
 
 
@@ -67,17 +72,19 @@ def _run(tmp_path, precision, env_extra):
     for k in list(env):
         if k.startswith(("TM_CONV_", "TM_DEBUG", "TM_GRAPH")):
             env.pop(k)
+    env["TM_CONV_BASIS_MIN"] = "0"  # (the sample structures are far below the default minimum)
     env.update(env_extra)
     env["TM_DEBUG"] = "1"
     result = run_python(SCRIPT.replace("NAMES", repr(NAMES)), path, precision, cwd=ROOT, env=env, timeout=1800)
     return dict(np.load(path)), result.stderr
 
 
-def _close(a, b, rtol):
+def _close(a, b, rtol, err=""):
     assert a.keys() == b.keys()
+    note = [line for line in err.splitlines() if "conv basis" in line]
     for k in a:
         scale = max(1.0, float(np.abs(b[k]).max()))
-        assert np.abs(a[k] - b[k]).max() <= rtol * scale, (k, float(np.abs(a[k] - b[k]).max()))
+        assert np.abs(a[k] - b[k]).max() <= rtol * scale, (k, float(np.abs(a[k] - b[k]).max()), note)
 
 
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
@@ -90,16 +97,23 @@ def test_conv_atomic_matches_default(tmp_path, precision):
     _close(got, ref, 1e-11 if precision == "fp64" else 2e-5)
 
 
+OFF = {"TM_CONV_BASIS": "0"}
+
+
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_conv_basis_matches_default(tmp_path, precision):
     _cuda()
-    ref, _ = _run(tmp_path, precision, {})
-    got, err = _run(tmp_path, precision, {"TM_CONV_BASIS": "1"})
-    # one basis per model it applies to (five), and the others refused for their reasons
-    assert err.count(SPAN) == 5, err
+    ref, err0 = _run(tmp_path, precision, OFF)
+    assert "conv basis" not in err0, err0
+    got, err = _run(tmp_path, precision, {})  # (on by default)
+    # one basis per model it applies to (seven), and the others refused for their reasons
+    assert err.count(SPAN) == 7, err
     assert "conv basis: not used (weight columns do not have a low-rank basis" in err, err
     assert "conv basis: not used (weights are not spline tables)" in err, err
-    _close(got, ref, 1e-9 if precision == "fp64" else 2e-5)
+    assert err.count(USED) == 7, err
+    _close(got, ref, 1e-11 if precision == "fp64" else 2e-5, err)
+    # (and the path ran: its sums are in another order)
+    assert any(not np.array_equal(got[k], ref[k]) for k in ref if k.startswith("residual/"))
     # deterministic: a second process gives the same bits, and replay the same as the direct call
     (tmp_path / "again").mkdir()
     again, _ = _run(tmp_path / "again", precision, {"TM_CONV_BASIS": "1"})
@@ -109,9 +123,21 @@ def test_conv_basis_matches_default(tmp_path, precision):
             assert np.array_equal(got[k], got[k.rsplit("/run", 1)[0]]), k
 
 
+@pytest.mark.parametrize("env", [{"TM_CONV_BASIS_ZMAX": "2"}, {"TM_CONV_BASIS_MIN": "100000"}])
+def test_conv_basis_limits_keep_default(tmp_path, env):
+    """Calls outside the path's limits (the sample structures have three elements; far fewer nodes than the
+    minimum) take the default path: the same bits as with the path off, though the basis was prepared."""
+    _cuda()
+    ref, _ = _run(tmp_path, "fp64", OFF)
+    got, err = _run(tmp_path, "fp64", env)
+    assert SPAN in err and USED not in err
+    for k in ref:
+        assert np.array_equal(got[k], ref[k]), k
+
+
 def test_conv_atomic_and_basis_together(tmp_path):
     _cuda()
-    ref, _ = _run(tmp_path, "fp64", {})
-    got, err = _run(tmp_path, "fp64", {"TM_CONV_ATOMIC": "1", "TM_CONV_BASIS": "1"})
-    assert ATOMIC in err and SPAN in err
-    _close(got, ref, 1e-9)
+    ref, _ = _run(tmp_path, "fp64", OFF)
+    got, err = _run(tmp_path, "fp64", {"TM_CONV_ATOMIC": "1"})
+    assert ATOMIC in err and USED in err
+    _close(got, ref, 1e-11)
