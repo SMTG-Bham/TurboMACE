@@ -559,6 +559,7 @@ struct CConv : COp {
   bool recv_wide[2] = {false, false};       // [wm]: one channel per thread did not fit a block, two instead (recv_cpt)
   bool recv_wider[2] = {false, false};      // [wm]: two channels per thread did not fit either, four instead
   bool recv_k_off[2] = {false, false};      // [wm]: the K-form receiver spilt, so the previous generator is used
+  bool recv_k_nobounds[2] = {false, false}; // [wm]: the K-form receiver spilt under its launch bounds: without them
   // receiver passes that also write each edge's dE/dH row for the summing sender pass (TM_CONV_GHBUF)
   CUfunction jit_recv_gh = nullptr, jit_recv_gh_wm = nullptr;
   // receiver passes that add each edge's dE/dH contribution into dE/dH[sender] with atomics (TM_CONV_ATOMIC=1)
@@ -1085,6 +1086,14 @@ struct CConv : COp {
     if (!std::is_same_v<fp, float>) return 0;
     return recv_npairs() <= 96 && host.C <= 256 ? 1 : 2;
   }
+  // K-form receivers' __launch_bounds__: blocks per SM for at most TM_RECV_REGS registers per thread (default 128,
+  // 0: no bounds). In fp32 kmode 1 they otherwise take ~160 registers, 3 blocks of 128 threads per SM instead of 4:
+  // 5-10% slower for MACE-MP-0 medium. Compiled again without them where they make the kernel spill.
+  int recv_k_bounds(bool wm) const {
+    static const int env = int(env_int("TM_RECV_REGS", 128));
+    if (env <= 0 || recv_k_nobounds[wm ? 1 : 0]) return 0;
+    return std::max(1, 65536 / (recv_threads(wm) * env));
+  }
   std::string gen_recv_k(int NY, bool wm, std::vector<int> sel, const std::string& gname, bool gh, bool ga) const {
     std::ostringstream o;
     o.precision(17);
@@ -1095,8 +1104,13 @@ struct CConv : COp {
     int nyp = 16;
     while (nyp < NY) nyp *= 2;
     if (nyp > 32) nyp = 0;
-    o << "#undef GN0\n#define GN0 " << (gh ? "gn0" : "0LL") << "\n";
+    // dE/dr is reduced in a free slot of the harmonics' transpose-reduce: slot NY where NYP > NY, else slot 0. Y_00
+    // is constant, so dE/dY_00 is needed only when the harmonics carry alchemical edge weights (y00, per call); its
+    // terms go to gz, which then takes the plain reduce that dE/dr took before
+    const int rslot = nyp && NY < nyp ? NY : nyp ? 0 : -1;
+    o << "#undef GN0\n#define GN0 " << (gh ? "gn0" : "0LL") << "\n#undef RSLOT\n#define RSLOT " << rslot << "\n";
     o << "extern \"C\" __global__ void ";
+    if (const int lb = recv_k_bounds(wm)) o << "__launch_bounds__(" << recv_threads(wm) << ", " << lb << ") ";
     o << "conv_recv" << (gh ? "_gh" : "") << (ga ? "_ga" : "") << "_jit" << K
       << R"SRC((long long N, long long NH, int C, int J, DSpline sp,
     WSrc wm, const long long* __restrict__ row_ptr, const int* __restrict__ snd, const int* __restrict__ species,
@@ -1105,6 +1119,7 @@ struct CConv : COp {
     const fp2* __restrict__ lt)SRC";
     if (gh) o << ", fp* __restrict__ GE, long long gn0, int ghz";
     if (ga) o << ", fp* __restrict__ GH";
+    o << ", int y00";
     o << R"SRC() {
   extern __shared__ char smraw[];
   long long* eids = reinterpret_cast<long long*>(smraw);  // [2][RB] edge of each slot
@@ -1123,7 +1138,9 @@ struct CConv : COp {
       fp v = 0;
       for (int w_ = 0; w_ < nw; ++w_) v += ps[k * nw + w_];
       const long long ee = eids[par * RB + slot];
-      if (k < NY) gY[ee * NY + k] += v; else gr[ee] += v;
+      if (k == (RSLOT < 0 ? NY : RSLOT)) gr[ee] += v;
+      else if (k < NY) gY[ee * NY + k] += v;
+      else if (y00) gY[ee * NY] += v;  // (RSLOT 0: dE/dY_00 in slot NY)
     }
     par ^= 1;
     cnt = 0;
@@ -1237,7 +1254,7 @@ struct CConv : COp {
     fp gyl[NYP];
 #pragma unroll
     for (int k = 0; k < NYP; ++k) gyl[k] = 0;
-    fp grp = 0;
+    fp grp = 0, gz = 0;
     if (u < UC) {
       const fp* Ye = sy + i * NY;
 )SRC";
@@ -1251,7 +1268,7 @@ struct CConv : COp {
       o << R"SRC(    fp gyl[NYP];
 #pragma unroll
     for (int k = 0; k < NYP; ++k) gyl[k] = 0;
-    fp grp = 0;
+    fp grp = 0, gz = 0;
     if (u < UC) {
       const fp* Ye = Y + e * NY;
 )SRC";
@@ -1320,7 +1337,9 @@ struct CConv : COp {
         for (int m1 : m1s) o << "        acc[" << ibase + m1 << "] += w * v" << m1 << ";\n";
       for (int m1 : m1s) o << "        const fp wh" << m1 << " = w * h" << ib << "_" << m1 << ";\n";
       for (const auto& [m2, is] : by_m2)
-        for (size_t i : is) o << "        gyl[" << m2 << "] += wh" << pp[i].m1 << " * K" << pp[i].m1 << "_" << m2 << ";\n";
+        for (size_t i : is)
+          o << "        " << (m2 == 0 && rslot == 0 ? std::string("gz") : "gyl[" + std::to_string(m2) + "]") << " += wh"
+            << pp[i].m1 << " * K" << pp[i].m1 << "_" << m2 << ";\n";
       o << "      }\n";
     }
     if (gh)
@@ -1335,7 +1354,19 @@ struct CConv : COp {
     o << "      }\n";  // channels
     if (!wm) o << "      grp *= ih;\n";
     o << "    }\n    fp* pp = part + (par * RB + cnt) * ((NY + 1) * nw);\n";
-    gen_recv_reduce(o, NY, nyp);
+    if (rslot >= 0) {
+      o << "    gyl[" << rslot << "] = grp;\n";
+      gen_recv_reduce(o, NY, nyp, rslot == NY ? 1 : 0);
+      if (rslot == 0)
+        o << R"SRC(    if (y00) {
+      fp v = gz;
+#pragma unroll
+      for (int o = 16; o > 0; o >>= 1) v += __shfl_down_sync(0xffffffffu, v, o);
+      if (lane == 0) pp[NY * nw + wid] = v;
+    }
+)SRC";
+    } else
+      gen_recv_reduce(o, NY, nyp);
     o << R"SRC(    if (u == 0) eids[par * RB + cnt] = e;
     if (++cnt == RB) flush();
   }
@@ -1347,7 +1378,9 @@ struct CConv : COp {
     return o.str();
   }
   // dE/dY and dE/dr of the edge: lane-sums into this warp's slot pp (transpose-reduce), as the receiver passes do
-  static void gen_recv_reduce(std::ostringstream& o, int NY, int nyp) {
+  // extra >= 0: the caller put dE/dr in a transpose slot (slot NY when extra is 1, so lane NY writes it too), so no
+  // separate dE/dr reduce
+  static void gen_recv_reduce(std::ostringstream& o, int NY, int nyp, int extra = -1) {
     if (nyp) {
       for (int ob = nyp / 2; ob >= 1; ob >>= 1) {
         o << "    {\n      const bool up = (lane & " << ob << ") != 0;\n";
@@ -1357,13 +1390,14 @@ struct CConv : COp {
         o << "    }\n";
       }
       if (nyp == 16) o << "    gyl[0] += __shfl_xor_sync(0xffffffffu, gyl[0], 16);\n";
-      o << "    if (lane < NY) pp[lane * nw + wid] = gyl[0];\n";
+      o << "    if (lane < " << (extra > 0 ? "NY + 1" : "NY") << ") pp[lane * nw + wid] = gyl[0];\n";
     } else {
       o << "#pragma unroll\n    for (int k = 0; k < NY; ++k) {\n      fp v = gyl[k];\n#pragma unroll\n"
            "      for (int o = 16; o > 0; o >>= 1) v += __shfl_down_sync(0xffffffffu, v, o);\n"
            "      if (lane == 0) pp[k * nw + wid] = v;\n    }\n";
     }
-    o << R"SRC(    {
+    if (extra < 0)
+      o << R"SRC(    {
       fp v = grp;
 #pragma unroll
       for (int o = 16; o > 0; o >>= 1) v += __shfl_down_sync(0xffffffffu, v, o);
@@ -2012,7 +2046,8 @@ using turbomace::cuda_detail::csr_row;
       int l = 0;
       return f && cuFuncGetAttribute(&l, CU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES, f) == CUDA_SUCCESS && l > 0;
     };
-    // K-form receivers (#748) that spill or cannot launch their block: the previous generator
+    // K-form receivers (#748) that spill or cannot launch their block: without launch bounds, then the previous
+    // generator
     auto k_bad = [&] {
       const int need = recv_threads(wm);
       auto bad = [&](CUfunction f) {
@@ -2024,6 +2059,12 @@ using turbomace::cuda_detail::csr_row;
       for (CUfunction f : gkw[1]) b = b || bad(f);
       return b;
     };
+    if (built && recv_kmode(wm) && recv_k_bounds(wm) && k_bad()) {
+      recv_k_nobounds[wm ? 1 : 0] = true;
+      if (env_flag("TM_DEBUG")) fprintf(stderr, "conv: K-form receiver spills under launch bounds: compiled without\n");
+      src = jit_src(E, wm);
+      built = cuda_detail::compile_and_load(src, "conv_recv.cu", arch, "receiver kernel", &header, load);
+    }
     if (built && recv_kmode(wm) && k_bad()) {
       recv_k_off[wm ? 1 : 0] = true;
       if (env_flag("TM_DEBUG")) fprintf(stderr, "conv: K-form receiver spills or does not fit: previous generator\n");
@@ -2516,8 +2557,12 @@ using turbomace::cuda_detail::csr_row;
       long long a_gn0 = 0;
       int a_ghz = ghskip ? 0 : 1;
       const void* a_lq = loc.first; const void* a_lt = loc.second;
+      // K-form receivers take y00 last: dE/dY_00 wanted (alchemical edge weights scale the harmonics); the previous
+      // generator's kernels ignore a trailing argument
+      int a_y00 = E.alch ? 1 : 0;
+      const bool kform = !fz && recv_kmode(!spline_w(E)) != 0;
       void* args[] = {&Nn, &NHn, &Ci, &Ji, &sp, &ws, &a_row, &a_snd, &a_sp, &a_spr, &a_r, &a_Y, &a_H, &a_GO, &a_gY, &a_gr,
-                      &a_lq, &a_lt, &a_GH, &a_GHp, &a_sym};
+                      &a_lq, &a_lt, kform ? static_cast<void*>(&a_y00) : &a_GH, &a_GHp, &a_sym};
       const int rthreads = recv_threads(!spline_w(E));
       const unsigned sh = unsigned(recv_shmem(!spline_w(E), nY));
       auto launch = [&](CUfunction f, unsigned grid, void** a) {
@@ -2538,7 +2583,7 @@ using turbomace::cuda_detail::csr_row;
       };
       if (ga) {
         void* args_ga[] = {&Nn, &NHn, &Ci, &Ji, &sp, &ws, &a_row, &a_snd, &a_sp, &a_spr, &a_r, &a_Y, &a_H, &a_GO, &a_gY,
-                           &a_gr, &a_lq, &a_lt, &a_GH};
+                           &a_gr, &a_lq, &a_lt, &a_GH, &a_y00};
         launch(kga, unsigned(E.gv.N * J), args_ga);
         if (ga_calls++ == 0 && env_flag("TM_DEBUG"))
           fprintf(stderr, "conv: receiver pass adds dE/dH to the senders atomically (TM_CONV_ATOMIC)\n");
@@ -2547,7 +2592,7 @@ using turbomace::cuda_detail::csr_row;
       }
       if (gh) {
         void* args_gh[] = {&Nn, &NHn, &Ci, &Ji, &sp, &ws, &a_row, &a_snd, &a_sp, &a_spr, &a_r, &a_Y, &a_H, &a_GO, &a_gY,
-                           &a_gr, &a_lq, &a_lt, &a_GE, &a_gn0, &a_ghz};
+                           &a_gr, &a_lq, &a_lt, &a_GE, &a_gn0, &a_ghz, &a_y00};
         // TM_HALO_OVERLAP: the boundary receivers' rows, then the ghost senders' sums (every edge of a ghost
         // sender has a boundary receiver); their reverse exchange runs while the interior receivers' rows and the
         // owned senders' sums compute. Each sender's sum keeps its order, so the bits are those of one block.
