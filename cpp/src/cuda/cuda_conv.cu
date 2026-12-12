@@ -388,6 +388,116 @@ __global__ void k_conv_bwd_send(int64_t N, int64_t NH, int64_t n0, const int32_t
   }
 }
 
+// ---------------------------------------------------------------- first layer through a radial basis (TM_CONV_BASIS)
+// A first conv whose input is a per-species constant (embedding -> linear, scalars only) reads K spline columns
+// cols[k] that span all its weight columns (column lo + j = sum_k X[k][j] col_k, see CConv::basis_prepare). Per
+// receiver n the edges are summed once into P[n][l][z][k] = sum_{edges, sender species z} col_k(r) Y_l; the conv
+// output and its gradient are then dense products with Q[z][k][j] = X[k][j] h_z[channel of j] (cuBLAS).
+// One warp per receiver; the warp's [nY][Z * K] slab lives in shared memory, lane k owning columns k, k + 32, ...
+template <int nY>  // spherical-harmonic components (4, 9, 16, 25: lmax 1-4)
+__global__ void k_basis_sum(int64_t N, DSpline sp, const int64_t* __restrict__ row_ptr,
+                            const int32_t* __restrict__ snd, const int32_t* __restrict__ species,
+                            const int32_t* __restrict__ species_r, const double* __restrict__ r,
+                            const fp* __restrict__ Y, const int32_t* __restrict__ zmap,
+                            const int32_t* __restrict__ cols, int K, int ZK, fp* __restrict__ P) {
+  extern __shared__ unsigned char bs_raw[];
+  fp* a = reinterpret_cast<fp*>(bs_raw);  // [nY][ZK]
+  const int64_t n = blockIdx.x;
+  const int lane = threadIdx.x;
+  if (n >= N) return;
+  for (int i = lane; i < nY * ZK; i += 32) a[i] = fp(0);
+  __syncwarp();
+  for (int64_t e = row_ptr[n]; e < row_ptr[n + 1]; ++e) {
+    const fp* row = nullptr;
+    fp t = 0, ih = 0;
+    const int32_t zs = species[snd[e]];
+    if (!sp.locate(zs, species_r[n], r[e], row, t, ih)) continue;  // (uniform over the warp)
+    fp y[nY];
+#pragma unroll
+    for (int l = 0; l < nY; ++l) y[l] = Y[e * nY + l];
+    fp* az = a + zmap[zs] * K;
+    for (int k = lane; k < K; k += 32) {
+      const fp v = sp.val(row, t, cols[k]);
+#pragma unroll
+      for (int l = 0; l < nY; ++l) az[l * ZK + k] += v * y[l];
+    }
+  }
+  __syncwarp();
+  fp* pn = P + n * int64_t(nY) * ZK;
+  for (int i = lane; i < nY * ZK; i += 32) pn[i] = a[i];
+}
+// The reverse: with D[n][l][z][k] = dE/dP, dE/dY_l += sum_k col_k D[l][z][k] and dE/dr += sum_k col_k'(r) sum_l
+// Y_l D[l][z][k] per edge (z its sender's species); the receiver's D is staged in shared memory once.
+template <int nY>
+__global__ void k_basis_grad(int64_t N, DSpline sp, const int64_t* __restrict__ row_ptr,
+                             const int32_t* __restrict__ snd, const int32_t* __restrict__ species,
+                             const int32_t* __restrict__ species_r, const double* __restrict__ r,
+                             const fp* __restrict__ Y, const int32_t* __restrict__ zmap,
+                             const int32_t* __restrict__ cols, int K, int ZK, const fp* __restrict__ D,
+                             fp* __restrict__ gY, fp* __restrict__ gr) {
+  extern __shared__ unsigned char bs_raw[];
+  fp* d = reinterpret_cast<fp*>(bs_raw);  // [nY][ZK]
+  const int64_t n = blockIdx.x;
+  const int lane = threadIdx.x;
+  if (n >= N) return;
+  const fp* dn = D + n * int64_t(nY) * ZK;
+  for (int i = lane; i < nY * ZK; i += 32) d[i] = dn[i];
+  __syncwarp();
+  for (int64_t e = row_ptr[n]; e < row_ptr[n + 1]; ++e) {
+    const fp* row = nullptr;
+    fp t = 0, ih = 0;
+    const int32_t zs = species[snd[e]];
+    if (!sp.locate(zs, species_r[n], r[e], row, t, ih)) continue;
+    fp y[nY], gy[nY];
+#pragma unroll
+    for (int l = 0; l < nY; ++l) {
+      y[l] = Y[e * nY + l];
+      gy[l] = fp(0);
+    }
+    const fp* dz = d + zmap[zs] * K;
+    fp g = 0;
+    for (int k = lane; k < K; k += 32) {
+      const int64_t col = cols[k];
+      const fp v = sp.val(row, t, col), dv = sp.der(row, t, ih, col);
+      fp dot = 0;
+#pragma unroll
+      for (int l = 0; l < nY; ++l) {
+        const fp x = dz[l * ZK + k];
+        dot += y[l] * x;
+        gy[l] += v * x;
+      }
+      g += dv * dot;
+    }
+    for (int o = 16; o > 0; o >>= 1) g += __shfl_down_sync(0xffffffffu, g, o);
+#pragma unroll
+    for (int l = 0; l < nY; ++l)
+      for (int o = 16; o > 0; o >>= 1) gy[l] += __shfl_down_sync(0xffffffffu, gy[l], o);
+    if (lane == 0) {
+#pragma unroll
+      for (int l = 0; l < nY; ++l) gY[e * nY + l] += gy[l];
+      gr[e] += g;
+    }
+  }
+}
+// h_z: the input row of any receiver of species z (the input is a per-species constant); every such row is equal
+__global__ void k_basis_hz(int64_t N, int C, const fp* __restrict__ H, const int32_t* __restrict__ species_r,
+                           const int32_t* __restrict__ zmap, fp* __restrict__ hz) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i >= N * C) return;
+  const int64_t n = i / C;
+  const int c = int(i - n * C);
+  hz[int64_t(zmap[species_r[n]]) * C + c] = H[i];
+}
+// Q[z * K + k][j] = X[k][j] h_z[ch[j]]
+__global__ void k_basis_q(int Z, int K, int64_t ncol, int C, const fp* __restrict__ X, const fp* __restrict__ hz,
+                          const int32_t* __restrict__ ch, fp* __restrict__ Q) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i >= int64_t(Z) * K * ncol) return;
+  const int64_t zk = i / ncol, j = i - zk * ncol;
+  const int z = int(zk / K), k = int(zk - int64_t(z) * K);
+  Q[i] = X[int64_t(k) * ncol + j] * hz[int64_t(z) * C + ch[j]];
+}
+
 // ============================================================================ ops
 
 struct CConv : COp {
@@ -420,6 +530,278 @@ struct CConv : COp {
   // receiver passes that add each edge's dE/dH contribution into dE/dH[sender] with atomics (TM_CONV_ATOMIC=1)
   CUfunction jit_recv_ga = nullptr, jit_recv_ga_wm = nullptr;
   int64_t ga_calls = 0;  // backward passes that took the atomic path (tests)
+  // ------------------------------------------------ first layer through a radial basis (TM_CONV_BASIS=1, opt-in)
+  struct BasisState {
+    bool ok = false;               // usable for the present elements (basis_prepare)
+    const void* table = nullptr;   // the spline table the basis was found for
+    size_t table_n = 0;
+    int K = 0, Z = 0, nY = 0;      // basis columns, present elements, harmonic components
+    int64_t lo = 0, ncol = 0;      // the conv's weight columns [lo, lo + ncol)
+    double err = 0;                // reconstruction error on held-out table rows, relative per column
+    double xmax = 0;               // largest |X| (how much the reconstruction can amplify rounding)
+    DBuf<int32_t> cols, zmap, ch;  // [K] table columns, [n_elements] element -> present index, [ncol] channel
+    DBuf<fp> X, hz, Q, P;          // [K][ncol], [Z][C], [Z * K][ncol], [N][nY][Z * K] (P, then dE/dP)
+    bool fwd = false;              // this call's forward took the path (its backward follows)
+    int64_t calls = 0;
+    std::string why;               // why not (TM_DEBUG)
+  } bs;
+  static bool conv_basis_env() {
+    static const bool on = [] { const char* v = std::getenv("TM_CONV_BASIS"); return v && std::atoi(v) == 1; }();
+    return on;
+  }
+  const COp* producer(const CudaEngineImpl& E, int id) const {
+    for (const auto& op : E.ops)
+      if (op->out == id) return op.get();
+    return nullptr;
+  }
+  // Once per table (present elements): choose K of the conv's weight columns that span all of them and the
+  // coefficients X expressing each column in them. The table's coefficient rows are samples of every column on a
+  // common grid, so the columns span at most the radial MLP's last hidden width; pivoted Gram-Schmidt in fp64 on a
+  // sample of the rows finds that span, and the reconstruction is checked on the other rows.
+  void basis_prepare(CudaEngineImpl& E) {
+    bs.ok = false;
+    if (!conv_basis_env()) return;
+    auto no = [&](const std::string& w) {
+      bs.why = w;
+      if (env_flag("TM_DEBUG")) fprintf(stderr, "conv basis: not used (%s)\n", w.c_str());
+    };
+    const DValue& Hv = E.val(in[0]);
+    auto* R = static_cast<CudaRadial*>(E.val(in[2]).provider);
+    if (!R || R->exact || R->lazy || !R->table.p) return no("weights are not spline tables");
+    if (host.ir_in.b.size() != 1 || host.ir_in.b[0].l != 0 || Hv.needs_grad) return no("input is not species-only scalars");
+    const COp* lin = producer(E, in[0]);
+    const COp* emb = lin && !lin->in.empty() ? producer(E, lin->in[0]) : nullptr;
+    if (!lin || lin->tag != "linear" || !emb || emb->tag != "embed") return no("input is not embed -> linear");
+    const int nY = int(E.val(in[1]).cols);
+    if (nY != 4 && nY != 9 && nY != 16 && nY != 25) return no("lmax outside 1-4");
+    for (const auto& I : host.ins)
+      for (int32_t m1 : I.m1)
+        if (m1 != 0) return no("unexpected path");
+    const auto [lo, hi] = w_cols();
+    const int64_t ncol = hi - lo, n_out = R->sp.n_out;
+    const int64_t rows = int64_t(R->table.n / size_t(4 * n_out));
+    if (ncol <= 0 || rows <= 0) return no("empty table");
+    if (bs.table == R->table.p && bs.table_n == R->table.n && bs.K > 0) {
+      bs.ok = true;  // (same table: the elements may have changed, the basis has not)
+    } else {
+      std::vector<fp> tab(R->table.n);
+      CK(cudaMemcpy(tab.data(), R->table.p, R->table.n * sizeof(fp), cudaMemcpyDeviceToHost));
+      const int64_t cs = R->sp.cstride, cd = R->sp.cdoff;
+      auto coef = [&](int64_t q, int64_t c, int i) -> double {  // the layout DeviceSpline::coef reads
+        const fp* row = tab.data() + q * 4 * n_out;
+        if (sizeof(fp) == sizeof(float)) return double(row[c * 4 + i]);
+        return double(i < 2 ? row[c * cs + i] : row[c * cs + cd + (i - 2)]);
+      };
+      // fit rows: every other table row (value and first coefficients); check rows: the rest
+      const int64_t stride = std::max<int64_t>(2, rows / 2048 * 2);
+      std::vector<int64_t> fit, chk;
+      for (int64_t q = 0; q < rows; ++q) (q % stride == 0 ? fit : (q % stride == stride / 2 ? chk : fit)).push_back(q);
+      if (fit.size() > 4096) {
+        std::vector<int64_t> f2;
+        for (size_t i = 0; i < fit.size(); i += fit.size() / 2048 + 1) f2.push_back(fit[i]);
+        fit.swap(f2);
+      }
+      const int64_t m = int64_t(fit.size()) * 2;
+      std::vector<double> A(static_cast<size_t>(m * ncol));  // column-major: column j at A[j * m]
+      for (int64_t j = 0; j < ncol; ++j)
+        for (size_t i = 0; i < fit.size(); ++i) {
+          A[size_t(j * m + 2 * int64_t(i))] = coef(fit[i], lo + j, 0);
+          A[size_t(j * m + 2 * int64_t(i) + 1)] = coef(fit[i], lo + j, 1);
+        }
+      // each column scaled to unit length (sc[j]), so the stopping test and the check below are per column: a
+      // small column is reproduced to the same relative accuracy as a large one
+      std::vector<double> nrm(static_cast<size_t>(ncol), 0.0), sc(static_cast<size_t>(ncol), 0.0);
+      for (int64_t j = 0; j < ncol; ++j) {
+        double a = 0;
+        for (int64_t i = 0; i < m; ++i) a += A[size_t(j * m + i)] * A[size_t(j * m + i)];
+        if (a > 0) {
+          sc[size_t(j)] = std::sqrt(a);
+          for (int64_t i = 0; i < m; ++i) A[size_t(j * m + i)] /= sc[size_t(j)];
+          nrm[size_t(j)] = 1;
+        }
+      }
+      // above the table's own rounding (fp32 tables: ~6e-8 relative), below anything a force would notice
+      const double tol = sizeof(fp) == sizeof(float) ? 3e-7 : 1e-11;
+      const int kmax = int(std::min<int64_t>(96, ncol / 2));
+      std::vector<int> J;
+      std::vector<double> Rm;  // [k][ncol]: q_k . column j (before deflation)
+      while (int(J.size()) < kmax) {
+        int p = -1;
+        double best = tol * tol;
+        for (int64_t j = 0; j < ncol; ++j)
+          if (nrm[size_t(j)] > best) best = nrm[size_t(j)], p = int(j);
+        if (p < 0) break;
+        double s2 = 0;
+        for (int64_t i = 0; i < m; ++i) s2 += A[size_t(p * m + i)] * A[size_t(p * m + i)];
+        const double inv = 1.0 / std::sqrt(s2);
+        std::vector<double> qv(static_cast<size_t>(m));
+        for (int64_t i = 0; i < m; ++i) qv[size_t(i)] = A[size_t(p * m + i)] * inv;
+        const size_t k0 = Rm.size();
+        Rm.resize(k0 + size_t(ncol));
+        for (int64_t j = 0; j < ncol; ++j) {
+          double d = 0;
+          for (int64_t i = 0; i < m; ++i) d += qv[size_t(i)] * A[size_t(j * m + i)];
+          Rm[k0 + size_t(j)] = d;
+          double a = 0;
+          for (int64_t i = 0; i < m; ++i) {
+            A[size_t(j * m + i)] -= d * qv[size_t(i)];
+            a += A[size_t(j * m + i)] * A[size_t(j * m + i)];
+          }
+          nrm[size_t(j)] = a;
+        }
+        J.push_back(p);
+      }
+      const int K = int(J.size());
+      if (K == 0 || K >= kmax) return no("weight columns do not have a low-rank basis (rank >= " + std::to_string(kmax) + ")");
+      // X = Rj^-1 Rm, Rj[a][b] = Rm[a][J[b]] upper triangular in selection order
+      std::vector<double> X(static_cast<size_t>(K) * static_cast<size_t>(ncol));
+      for (int64_t j = 0; j < ncol; ++j)
+        for (int a = K - 1; a >= 0; --a) {
+          double v = Rm[size_t(a) * size_t(ncol) + size_t(j)];
+          for (int b = a + 1; b < K; ++b) v -= Rm[size_t(a) * size_t(ncol) + size_t(J[size_t(b)])] * X[size_t(b) * size_t(ncol) + size_t(j)];
+          X[size_t(a) * size_t(ncol) + size_t(j)] = v / Rm[size_t(a) * size_t(ncol) + size_t(J[size_t(a)])];
+        }
+      // back to the unscaled columns: col_j = sc_j sum_k X[k][j] col_{J_k} / sc_{J_k}
+      double xmax = 0;
+      for (int k = 0; k < K; ++k)
+        for (int64_t j = 0; j < ncol; ++j) {
+          double& x = X[size_t(k) * size_t(ncol) + size_t(j)];
+          x *= sc[size_t(j)] / sc[size_t(J[size_t(k)])];
+          xmax = std::max(xmax, std::abs(x));
+        }
+      // held-out rows, all four coefficients; error relative to each column's own size
+      std::vector<double> emax(static_cast<size_t>(ncol), 0.0), cmax(static_cast<size_t>(ncol), 0.0);
+      std::vector<double> b(static_cast<size_t>(K));
+      for (int64_t q : chk)
+        for (int i = 0; i < 4; ++i) {
+          for (int k = 0; k < K; ++k) b[size_t(k)] = coef(q, lo + J[size_t(k)], i);
+          for (int64_t j = 0; j < ncol; ++j) {
+            double v = 0;
+            for (int k = 0; k < K; ++k) v += X[size_t(k) * size_t(ncol) + size_t(j)] * b[size_t(k)];
+            const double t = coef(q, lo + j, i);
+            emax[size_t(j)] = std::max(emax[size_t(j)], std::abs(v - t));
+            cmax[size_t(j)] = std::max(cmax[size_t(j)], std::abs(t));
+          }
+        }
+      bs.err = 0;
+      for (int64_t j = 0; j < ncol; ++j)
+        if (cmax[size_t(j)] > 0) bs.err = std::max(bs.err, emax[size_t(j)] / cmax[size_t(j)]);
+      bs.xmax = xmax;
+      const double etol = sizeof(fp) == sizeof(float) ? 2e-6 : 1e-9;
+      if (!(bs.err <= etol)) return no("basis reconstruction error " + std::to_string(bs.err));
+      std::vector<int32_t> cols_h(static_cast<size_t>(K)), ch_h(static_cast<size_t>(ncol), 0);
+      for (int k = 0; k < K; ++k) cols_h[size_t(k)] = int32_t(lo + J[size_t(k)]);
+      for (const auto& I : host.ins)
+        for (int64_t u = 0; u < host.C; ++u) ch_h[size_t(I.w_off - lo + u)] = int32_t(u);
+      std::vector<fp> X_h(X.size());
+      for (size_t i = 0; i < X.size(); ++i) X_h[i] = fp(X[i]);
+      bs.cols.ensure_exact(size_t(K));
+      bs.ch.ensure_exact(size_t(ncol));
+      bs.X.ensure_exact(X_h.size());
+      CK(cudaMemcpy(bs.cols.p, cols_h.data(), cols_h.size() * sizeof(int32_t), cudaMemcpyHostToDevice));
+      CK(cudaMemcpy(bs.ch.p, ch_h.data(), ch_h.size() * sizeof(int32_t), cudaMemcpyHostToDevice));
+      CK(cudaMemcpy(bs.X.p, X_h.data(), X_h.size() * sizeof(fp), cudaMemcpyHostToDevice));
+      bs.table = R->table.p;
+      bs.table_n = R->table.n;
+      bs.K = K;
+      bs.lo = lo;
+      bs.ncol = ncol;
+    }
+    // present elements -> dense index
+    std::vector<int32_t> zm(size_t(std::max(E.n_elements, 1)), 0);
+    int Z = 0;
+    for (int32_t z : E.present)
+      if (z >= 0 && z < int32_t(zm.size())) zm[size_t(z)] = Z++;
+    if (Z == 0) Z = 1;
+    const size_t sh = sizeof(fp) * size_t(nY) * size_t(Z) * size_t(bs.K);
+    if (sh > 48 * 1024) return no("too many elements for one warp's shared slab");
+    bs.zmap.ensure_exact(zm.size());
+    CK(cudaMemcpy(bs.zmap.p, zm.data(), zm.size() * sizeof(int32_t), cudaMemcpyHostToDevice));
+    bs.Z = Z;
+    bs.nY = nY;
+    bs.hz.ensure(size_t(Z) * size_t(host.C));
+    bs.Q.ensure(size_t(Z) * size_t(bs.K) * size_t(bs.ncol));
+    bs.ok = true;
+    bs.why.clear();
+    if (env_flag("TM_DEBUG"))
+      fprintf(stderr,
+              "conv basis: %d of %lld columns span the first layer's weights (rel. error %.2e, max |X| %.2e), %d elements\n",
+              bs.K, (long long)bs.ncol, bs.err, bs.xmax, Z);
+  }
+  // this call: the whole untiled graph, H in place, no halo, no alchemical edge weights, the slab within budget
+  bool basis_now(CudaEngineImpl& E, bool hx) const {
+    if (!bs.ok || hx || E.alch || E.halo.on || E.gv.n0 != 0 || E.gv.N != E.g.N || E.gv.NH != E.g.N) return false;
+    if (E.geo_tiled || E.y_tiled || !E.tsegs.empty() || E.regen_active || E.g.counts_only || E.h_bound == in[0])
+      return false;
+    static const int64_t budget = [] {
+      const char* v = std::getenv("TM_CONV_BASIS_MB");
+      return int64_t(v ? std::atoll(v) : 4096) << 20;
+    }();
+    return E.gv.N * int64_t(bs.nY) * bs.Z * bs.K * int64_t(sizeof(fp)) <= budget;
+  }
+  template <int NYT>
+  void basis_sum_launch(CudaEngineImpl& E, const DSpline& sp, bool grad) {
+    const DValue& Yv = E.val(in[1]);
+    const int ZK = bs.Z * bs.K;
+    const size_t sh = sizeof(fp) * size_t(NYT) * size_t(ZK);
+    if (!grad)
+      k_basis_sum<NYT><<<unsigned(E.gv.N), 32, sh, E.stream>>>(E.gv.N, sp, E.gv.row_ptr.p, E.gv.sender.p,
+          E.gv.species_all.p, E.gv.species.p, E.gv.r.p, Yv.data.p, bs.zmap.p, bs.cols.p, bs.K, ZK, bs.P.p);
+    else
+      k_basis_grad<NYT><<<unsigned(E.gv.N), 32, sh, E.stream>>>(E.gv.N, sp, E.gv.row_ptr.p, E.gv.sender.p,
+          E.gv.species_all.p, E.gv.species.p, E.gv.r.p, Yv.data.p, bs.zmap.p, bs.cols.p, bs.K, ZK, bs.P.p,
+          Yv.grad.p, E.val(E.r_id).grad.p);
+  }
+  void basis_edges(CudaEngineImpl& E, bool grad) {
+    const DSpline sp = spl(E);
+    switch (bs.nY) {
+      case 4: basis_sum_launch<4>(E, sp, grad); break;
+      case 9: basis_sum_launch<9>(E, sp, grad); break;
+      case 16: basis_sum_launch<16>(E, sp, grad); break;
+      default: basis_sum_launch<25>(E, sp, grad); break;
+    }
+    CK(cudaGetLastError());
+  }
+  // forward: P from the edges, Q from this call's H, then out[block of path, M] = sum cg P[l = sh_off + m2] Q[path]
+  bool basis_forward(CudaEngineImpl& E, bool hx) {
+    bs.fwd = false;
+    if (!basis_now(E, hx)) return false;
+    const int64_t N = E.gv.N, C = host.C, ZK = int64_t(bs.Z) * bs.K, nY = bs.nY;
+    bs.P.ensure(size_t(N * nY * ZK));
+    k_basis_hz<<<unsigned((N * C + 255) / 256), 256, 0, E.stream>>>(N, int(C), E.val(in[0]).data.p, E.gv.species.p,
+                                                                   bs.zmap.p, bs.hz.p);
+    const int64_t nq = ZK * bs.ncol;
+    k_basis_q<<<unsigned((nq + 255) / 256), 256, 0, E.stream>>>(bs.Z, bs.K, bs.ncol, int(C), bs.X.p, bs.hz.p, bs.ch.p,
+                                                              bs.Q.p);
+    basis_edges(E, false);
+    fp* O = E.val(out).data.p;
+    CK(cudaMemsetAsync(O, 0, size_t(N * host.ir_out.dim) * sizeof(fp), E.stream));
+    for (const auto& I : host.ins) {
+      const auto& B = host.ir_out.b[size_t(I.out_block)];
+      const int64_t d = 2 * B.l + 1;
+      for (size_t q = 0; q < I.cg.size(); ++q)
+        E.gemm(false, false, N, C, ZK, fp(I.cg[q]), bs.P.p + (I.sh_off + I.m2[q]) * ZK, nY * ZK,
+               bs.Q.p + (I.w_off - bs.lo), bs.ncol, fp(1), O + N * B.off + I.M[q] * C, d * C);
+    }
+    bs.fwd = true;
+    ++bs.calls;
+    return true;
+  }
+  // backward: dE/dP = sum cg dE/dout Q^T into P's buffer, then dE/dY and dE/dr per edge
+  void basis_backward(CudaEngineImpl& E) {
+    const int64_t N = E.gv.N, C = host.C, ZK = int64_t(bs.Z) * bs.K, nY = bs.nY;
+    const fp* GO = E.val(out).grad.p;
+    CK(cudaMemsetAsync(bs.P.p, 0, size_t(N * nY * ZK) * sizeof(fp), E.stream));
+    for (const auto& I : host.ins) {
+      const auto& B = host.ir_out.b[size_t(I.out_block)];
+      const int64_t d = 2 * B.l + 1;
+      for (size_t q = 0; q < I.cg.size(); ++q)
+        E.gemm(false, true, N, ZK, C, fp(I.cg[q]), GO + N * B.off + I.M[q] * C, d * C, bs.Q.p + (I.w_off - bs.lo),
+               bs.ncol, fp(1), bs.P.p + (I.sh_off + I.m2[q]) * ZK, nY * ZK);
+    }
+    basis_edges(E, true);
+    bs.fwd = false;
+  }
   DBuf<int32_t> comp_ptr, grp_k, grp_t0, grp_t1, ic_d, ic_m, oc_d, oc_m;
   DBuf<int64_t> ic_off, oc_off;
   int threads = 32;
@@ -1422,6 +1804,7 @@ using turbomace::cuda_detail::csr_row;
     }
     CK(cudaFuncSetAttribute(k_conv_bwd_send, cudaFuncAttributeMaxDynamicSharedMemorySize, int(sh_b)));
     CK(cudaFuncSetAttribute(k_conv_bwd_send_blk, cudaFuncAttributeMaxDynamicSharedMemorySize, int(sh_send_blk())));
+    basis_prepare(E);
   }
   // the radial-weight columns the conv reads
   std::pair<int64_t, int64_t> w_cols() const {
@@ -1538,6 +1921,7 @@ using turbomace::cuda_detail::csr_row;
       if (hx) E.halo_exchange(in[0], false);
       return;
     }
+    if (basis_forward(E, hx)) return;  // TM_CONV_BASIS
     const DValue& Yv = E.val(in[1]);
     const HIn hi = h_in(E);
     CUfunction kf = k_fwd(E);
@@ -1608,6 +1992,10 @@ using turbomace::cuda_detail::csr_row;
     const bool hx = E.hx_now;  // TM_HALO_OVERLAP: this op may return the ghost rows' dE/dH itself
     E.hx_now = false;
     if (E.gv.N == 0) return;
+    if (bs.fwd && !hx) {  // TM_CONV_BASIS: this call's forward took the basis path
+      basis_backward(E);
+      return;
+    }
     DValue& Hv = E.val(in[0]);
     DValue& Yv = E.val(in[1]);
     const int nY = int(Yv.cols);
