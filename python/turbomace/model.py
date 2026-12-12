@@ -1718,20 +1718,24 @@ class TurboMACE:
                 or self.takes_system_inputs or N > _PACKED_IO_MAX_ATOMS):
             return None
         io = self._io()
+        # one stream lookup and one read of TM_IO_VIEWS for the call: the engine's device and its current stream
+        dev_index, cached = self._cuda_index(), _cuda_io._views_cached()
+        st = torch.cuda.current_stream(dev_index)
         td = getattr(self, "_topo_dev", None)
         if td is None or td[0] != ver or self._prepared != (ver, N, E, 1):
-            sp, sy, sn, rc, sh = io.stage([ref["species"], ref["system"], ref["i32"], ref["j32"], ref["S32"]])
+            sp, sy, sn, rc, sh = io.stage([ref["species"], ref["system"], ref["i32"], ref["j32"], ref["S32"]], st,
+                                          cached)
             sp, sy = sp.clone(), sy.clone()
             self.prepare_graph(sp, sy, sn, rc, sh, 1, ver)
             self._topo_dev = td = (ver, sp, sy)
-        pos_t, cell_t = io.stage([np.ascontiguousarray(pos), np.ascontiguousarray(cell).reshape(1, 3, 3)])
-        views = io.outputs(N, 1, True, stress)
+        pos_t, cell_t = io.stage([np.ascontiguousarray(pos), np.ascontiguousarray(cell).reshape(1, 3, 3)], st, cached)
+        views = io.outputs(N, 1, True, stress, cached=cached)
         if features is None:
             from .embedding import features_from_atoms
 
             features = features_from_atoms(self.program, [atoms])
         e, f, w = views["e"], views["f"], views.get("w")
-        if pos_t.device.index != self._cuda_index() or getattr(torch.version, "hip", None):
+        if pos_t.device.index != dev_index or getattr(torch.version, "hip", None):
             # buffers on another device than the engine's (or ROCm torch): compute_torch's checks report it
             self.compute_torch(pos_t, td[1], td[2], None, None, None, 1, ver, forces=True, virial=stress,
                                features=features, cells=cell_t, out=(e, f, w))
@@ -1741,17 +1745,16 @@ class TurboMACE:
             # on the engine's device, of the prepared shapes), the graph is the one prepared for (ver, N, E, 1) and
             # the model has no dispersion or per-system inputs (checked above)
             _keep = self._set_features(ref["system"], 1, features)  # noqa: F841 (td[2]'s host copy: no device read)
-            stream = torch.cuda.current_stream(pos_t.device).cuda_stream
             self._cuda_launch((N, E, 1, pos_t.data_ptr(), td[1].data_ptr(), td[2].data_ptr(), 0, 0, 0, ver, True,
-                               stress, e.data_ptr(), f.data_ptr(), 0 if w is None else w.data_ptr(), 0, stream),
+                               stress, e.data_ptr(), f.data_ptr(), 0 if w is None else w.data_ptr(), 0, st.cuda_stream),
                               cell_t.data_ptr(), os.environ.get("TM_STATIC_IO", "").strip() != "0")
             self._flush_notices()
-        res = self._fetch_io()
+        res = self._fetch_io(st, cached)
         return self._finish(res, [cell], [pbc], True, stress, False, True)
 
-    def _fetch_io(self):
+    def _fetch_io(self, stream=None, cached=None):
         """Outputs of the last packed call as the dict of :meth:`compute_graph` (one copy, geometry checked)."""
-        res = self._io().fetch()
+        res = self._io().fetch(stream, cached)
         self.engine.check_geometry()
         names = {"e": "energy", "f": "forces", "w": "dE_dstrain"}
         return {names[k]: v for k, v in res.items()}

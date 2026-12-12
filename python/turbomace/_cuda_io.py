@@ -61,22 +61,24 @@ class CudaIO:
             self._in_dev = torch.empty(cap, dtype=torch.uint8, device=self.device)
             self._stage_key = self._stage_views = None  # (views of the old buffers)
 
-    def stage(self, arrays):
+    def stage(self, arrays, stream=None, cached=None):
         """Copy host arrays to the device in one transfer; return one device tensor per array (same dtype and shape).
 
         ``arrays`` is a sequence of NumPy arrays (``None`` entries give ``None``). The tensors are views of one
-        persistent buffer that the next call overwrites: use them within the call.
+        persistent buffer that the next call overwrites: use them within the call. ``stream`` is the current stream
+        of the device and ``cached`` the value of ``_views_cached()``, when the caller has them already.
         """
         torch = self.torch
         key = tuple(None if a is None else (a.dtype, a.shape) for a in arrays)
-        if key == self._stage_key and _views_cached():  # the last call's layout: its views (same buffers, same bytes)
+        if key == self._stage_key and (_views_cached() if cached is None else cached):
+            # the last call's layout: its views (same buffers, same bytes)
             host_views, src, dst, out = self._stage_views
             self._ev.synchronize()
             for a, h in zip(arrays, host_views):
                 if h is not None:
                     h[...] = a
             dst.copy_(src, non_blocking=True)
-            self._ev.record(torch.cuda.current_stream(self.device))
+            self._ev.record(torch.cuda.current_stream(self.device) if stream is None else stream)
             return list(out)
         offs, pos = [], 0
         for a in arrays:
@@ -100,7 +102,7 @@ class CudaIO:
         if self._ev is None:
             self._ev = torch.cuda.Event()
         # A caller may have switched devices since this model's previous upload.
-        self._ev.record(torch.cuda.current_stream(self.device))
+        self._ev.record(torch.cuda.current_stream(self.device) if stream is None else stream)
         out = []
         for a, o in zip(arrays, offs):
             if a is None:
@@ -119,12 +121,12 @@ class CudaIO:
 
     # ---- outputs ---------------------------------------------------------------------------------------------------
 
-    def outputs(self, N: int, S: int, forces: bool, virial: bool, node_energy: bool = False):
+    def outputs(self, N: int, S: int, forces: bool, virial: bool, node_energy: bool = False, cached=None):
         """Device views ``(energy (S,), forces (N, 3) or None, virial (S, 3, 3) or None)`` of the persistent output
         buffer, plus the element count that :meth:`fetch` reads back."""
         torch = self.torch
         key = (N, S, forces, virial, node_energy)
-        if key == self._out_key and _views_cached():
+        if key == self._out_key and (_views_cached() if cached is None else cached):
             return dict(self._out_views)
         parts = [("e", S, (S,))]
         if forces:
@@ -149,13 +151,14 @@ class CudaIO:
         self._out_key, self._out_views = key, views
         return dict(views)
 
-    def fetch(self):
-        """One device-to-host copy of the outputs of the last :meth:`outputs`; returns ``{name: ndarray}`` (copies)."""
+    def fetch(self, stream=None, cached=None):
+        """One device-to-host copy of the outputs of the last :meth:`outputs`; returns ``{name: ndarray}`` (copies).
+        ``stream`` and ``cached`` as in :meth:`stage`."""
         torch = self.torch
         n = self._total
-        if n != self._fetch_n or not _views_cached():
+        if n != self._fetch_n or not (_views_cached() if cached is None else cached):
             self._fetch_n, self._fetch_slices = n, (self._out_host[:n], self._out_dev[:n])
         dst, src = self._fetch_slices
         dst.copy_(src, non_blocking=True)
-        torch.cuda.current_stream(self.device).synchronize()
+        (torch.cuda.current_stream(self.device) if stream is None else stream).synchronize()
         return {k: self._out_np[o:o + c].reshape(shape).copy() for k, (o, c, shape) in self._layout.items()}
