@@ -293,7 +293,8 @@ class TurboMACECalculator(Calculator):
         if getattr(self, "_directory_seen", None) != self._directory:
             os.makedirs(self._directory, exist_ok=True)
             self._directory_seen = self._directory
-        want_stress = stress_volume(self.atoms.cell.array, self.atoms.pbc, self.model.is_polar) > 0  #
+        volume = stress_volume(self.atoms.cell.array, self.atoms.pbc, self.model.is_polar)
+        want_stress = volume > 0
         want_energies = "energies" in properties
         want_stresses = want_stress and "stresses" in properties  # per-atom stresses
         # the features are read from atoms.info once per calculation: for the engine and as the state compared by
@@ -303,7 +304,7 @@ class TurboMACECalculator(Calculator):
         if self.model.is_cuda and self.neighbors.skin > 0 and not want_stresses:
             ref, cell, pbc, pos = self.neighbors.topology(self.atoms)
             res = self.model._compute_skin_cuda(self.atoms, ref, cell, pbc, pos, want_stress, want_energies,
-                                                features=features)
+                                                features=features, volume=volume)
         if res is None:
             with omp_threads(self.model):  # the model's num_threads
                 g, cells, pbcs = self.neighbors(self.atoms)

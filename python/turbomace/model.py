@@ -1701,7 +1701,7 @@ class TurboMACE:
             idx = self._cuda_device_index = int(self.device.split(":")[1]) if ":" in self.device else 0
         return idx
 
-    def _compute_skin_cuda(self, atoms, ref, cell, pbc, pos, stress, node_energy, features=None):
+    def _compute_skin_cuda(self, atoms, ref, cell, pbc, pos, stress, node_energy, features=None, volume=None):
         """ASE calculator fast path on CUDA: one structure on a Verlet-skin list kept by the engine.
 
         ``ref`` is :meth:`SkinGraphBuilder.topology`'s record. The list (species, system, edges, int32 image shifts) is
@@ -1709,7 +1709,8 @@ class TurboMACE:
         positions and the cell (one copy), passes ``sender=receiver=shifts=None`` (the engine forms the shifts from the
         cell, so no per-call shift update or Cartesian-shift copy) with persistent buffers so that the engine's
         captured graph reads and writes them directly (static IO), and reads energy, forces and virial back in one
-        copy. Returns the dict of :meth:`_finish`, or ``None`` when the fast path does not apply.
+        copy. Returns the dict of :meth:`_finish`, or ``None`` when the fast path does not apply. ``volume``:
+        ``stress_volume(cell, pbc, self.is_polar)`` when the caller has it already.
         """
         import torch
 
@@ -1750,7 +1751,8 @@ class TurboMACE:
                               cell_t.data_ptr(), os.environ.get("TM_STATIC_IO", "").strip() != "0")
             self._flush_notices()
         res = self._fetch_io(st, cached)
-        return self._finish(res, [cell], [pbc], True, stress, False, True)
+        return self._finish(res, [cell], [pbc], True, stress, False, True,
+                            volumes=None if volume is None else [volume])
 
     def _fetch_io(self, stream=None, cached=None):
         """Outputs of the last packed call as the dict of :meth:`compute_graph` (one copy, geometry checked)."""
@@ -2215,8 +2217,9 @@ class TurboMACE:
                                  node_energy=node_energy, cells=cells, pbc=pbcs, atom_virial=atom_virial, **inputs)
         return self._finish(res, cells, pbcs, forces, stress, node_energy, single)
 
-    def _finish(self, res, cells, pbcs, forces, stress, node_energy, single):
-        """Turn engine outputs (NumPy) into the result of :meth:`compute` (stress from the virial)."""
+    def _finish(self, res, cells, pbcs, forces, stress, node_energy, single, volumes=None):
+        """Turn engine outputs (NumPy) into the result of :meth:`compute` (stress from the virial). ``volumes``: the
+        ``stress_volume`` of each system, when the caller has them already."""
         out = {"energy": res["energy"]}
         if node_energy:
             out["node_energy"] = res["node_energy"]
@@ -2225,7 +2228,8 @@ class TurboMACE:
         if stress:
             st = np.zeros((len(cells), 3, 3))
             for s, (cell, pbc) in enumerate(zip(cells, pbcs)):
-                vol = stress_volume(cell, pbc, self.is_polar)  # any cell with a positive volume
+                # any cell with a positive volume
+                vol = stress_volume(cell, pbc, self.is_polar) if volumes is None else volumes[s]
                 if vol:
                     st[s] = res["dE_dstrain"][s] / vol
             out["stress"] = st
