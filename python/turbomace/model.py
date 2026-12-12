@@ -1323,11 +1323,9 @@ class TurboMACE:
             args = (N, E, S, ptr(positions), ptr(species), ptr(system), ptr(sender),
                     ptr(receiver), ptr(shifts), int(version), forces, virial,
                     ptr(energy), ptr(F), ptr(W), ptr(NE), stream)
-            self.engine.set_image_cells(cells.data_ptr() if image_shifts else 0)
-            self.engine.set_static_io(out is not None and self.dispersion is None
-                                      and os.environ.get("TM_STATIC_IO", "").strip() != "0")
-            try:
-                if self.dispersion is not None:
+            run = None
+            if self.dispersion is not None:
+                def run():
                     contexts, host_cells, host_pbc = self._dispersion_state.prepare(
                         species, system, S, int(version), hcells, pbc, atomic_numbers, total_charges)
                     if self.dispersion.model == "fourier_d3":  # the engine, then each system on the same stream
@@ -1338,17 +1336,9 @@ class TurboMACE:
                                                 ptr(NE), 0, stream, True)
                     else:
                         self.engine.compute_dispersion_ptr(*args, contexts, host_cells, host_pbc)
-                else:
-                    self.engine.compute_ptr(*args)
-            except RuntimeError as exc:
-                # Raise torch's own type so callers that back off on OOM (torch-sim's autobatchers,
-                # turbomace.relax) recognise it; the engine reallocates on the next call.
-                if _is_oom(exc) and not isinstance(exc, torch.cuda.OutOfMemoryError):
-                    raise torch.cuda.OutOfMemoryError(f"CUDA out of memory in the TurboMACE engine ({exc})") from exc
-                raise
-            finally:
-                self.engine.set_image_cells(0)
-                self.engine.set_static_io(False)
+            self._cuda_launch(args, cells.data_ptr() if image_shifts else 0,
+                              out is not None and self.dispersion is None
+                              and os.environ.get("TM_STATIC_IO", "").strip() != "0", run)
             if check_geometry:
                 self.engine.check_geometry()
         else:
@@ -1388,6 +1378,29 @@ class TurboMACE:
         if self.is_les:
             out.update(self._les_outputs_torch(system, N, S, node_energy))
         return out
+
+    def _cuda_launch(self, args, image_cells: int, static_io: bool, run=None):
+        """The CUDA engine call of :meth:`compute_torch`: ``engine.compute_ptr(*args)`` (or ``run()``) with the image
+        cells and static IO set for the call and reset after it, and the engine's out-of-memory errors raised as
+        torch's."""
+        import torch
+
+        self.engine.set_image_cells(image_cells)
+        self.engine.set_static_io(static_io)
+        try:
+            if run is None:
+                self.engine.compute_ptr(*args)
+            else:
+                run()
+        except RuntimeError as exc:
+            # Raise torch's own type so callers that back off on OOM (torch-sim's autobatchers,
+            # turbomace.relax) recognise it; the engine reallocates on the next call.
+            if _is_oom(exc) and not isinstance(exc, torch.cuda.OutOfMemoryError):
+                raise torch.cuda.OutOfMemoryError(f"CUDA out of memory in the TurboMACE engine ({exc})") from exc
+            raise
+        finally:
+            self.engine.set_image_cells(0)
+            self.engine.set_static_io(False)
 
     def _les_outputs(self, system, N, S, node_energy):
         """CPU engines, MACELES: ``latent_charges`` ``(N,)``, ``les_energy`` ``(S,)`` and, with ``node_energy``,
@@ -1681,6 +1694,13 @@ class TurboMACE:
             io = self._cuda_io = _cuda_io.CudaIO(self.device)
         return io
 
+    def _cuda_index(self) -> int:
+        """The index of the CUDA device this model's engine runs on (``"cuda"`` is device 0, as in compute_torch)."""
+        idx = getattr(self, "_cuda_device_index", None)
+        if idx is None:
+            idx = self._cuda_device_index = int(self.device.split(":")[1]) if ":" in self.device else 0
+        return idx
+
     def _compute_skin_cuda(self, atoms, ref, cell, pbc, pos, stress, node_energy, features=None):
         """ASE calculator fast path on CUDA: one structure on a Verlet-skin list kept by the engine.
 
@@ -1710,9 +1730,22 @@ class TurboMACE:
             from .embedding import features_from_atoms
 
             features = features_from_atoms(self.program, [atoms])
-        self.compute_torch(pos_t, td[1], td[2], None, None, None, 1, ver, forces=True, virial=stress,
-                           features=features, cells=cell_t,
-                           out=(views["e"], views["f"], views.get("w")))
+        e, f, w = views["e"], views["f"], views.get("w")
+        if pos_t.device.index != self._cuda_index() or getattr(torch.version, "hip", None):
+            # buffers on another device than the engine's (or ROCm torch): compute_torch's checks report it
+            self.compute_torch(pos_t, td[1], td[2], None, None, None, 1, ver, forces=True, virial=stress,
+                               features=features, cells=cell_t, out=(e, f, w))
+        else:
+            # compute_torch's CUDA path for the engine-owned graph without its argument checks, which cost about as
+            # much host time as the rest of this call: every tensor here was made above (float64/int32, contiguous,
+            # on the engine's device, of the prepared shapes), the graph is the one prepared for (ver, N, E, 1) and
+            # the model has no dispersion or per-system inputs (checked above)
+            _keep = self._set_features(ref["system"], 1, features)  # noqa: F841 (td[2]'s host copy: no device read)
+            stream = torch.cuda.current_stream(pos_t.device).cuda_stream
+            self._cuda_launch((N, E, 1, pos_t.data_ptr(), td[1].data_ptr(), td[2].data_ptr(), 0, 0, 0, ver, True,
+                               stress, e.data_ptr(), f.data_ptr(), 0 if w is None else w.data_ptr(), 0, stream),
+                              cell_t.data_ptr(), os.environ.get("TM_STATIC_IO", "").strip() != "0")
+            self._flush_notices()
         res = self._fetch_io()
         return self._finish(res, [cell], [pbc], True, stress, False, True)
 
