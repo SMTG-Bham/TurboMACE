@@ -1649,16 +1649,20 @@ struct CConv : COp {
     if (!input_has_l() || (gen_y00 ? alch_k_off : recv_k_off)[wm ? 1 : 0]) return 0;
     const int env = recv_k_env();
     if (env >= 0) return env == 1 || env == 2 ? env : 0;
-    // fp32 only by default: K in registers where it fits one channel per thread (up to 96 values, 256 channels), else
-    // per edge. fp64 keeps the previous generator (bit-identical results; the K form gains little there)
-    if (!std::is_same_v<fp, float>) return 0;
-    return recv_npairs() <= 96 && host.C <= 256 ? 1 : 2;
+    // K in registers where it fits one channel per thread (up to 96 values, 256 channels), else per edge (fp32).
+    // fp64 (#758): K in registers within that size, under launch bounds of 255 registers (recv_k_bounds); elsewhere,
+    // and where three channels per thread are the default (C a multiple of 96), the previous generator (not measured)
+    const bool fits = recv_npairs() <= 96 && host.C <= 256;
+    if (!std::is_same_v<fp, float>) return fits && pick_cpt(2) != 3 ? 1 : 0;
+    return fits ? 1 : 2;
   }
-  // K-form receivers' __launch_bounds__: blocks per SM for at most TM_RECV_REGS registers per thread (default 128,
-  // 0: no bounds). In fp32 kmode 1 they otherwise take ~160 registers, 3 blocks of 128 threads per SM instead of 4:
-  // 5-10% slower for MACE-MP-0 medium. Compiled again without them where they make the kernel spill.
+  // K-form receivers' __launch_bounds__: blocks per SM for at most TM_RECV_REGS registers per thread (default 128
+  // in fp32, 255 in fp64; 0: no bounds). In fp32 kmode 1 they otherwise take ~160 registers, 3 blocks of 128 threads
+  // per SM instead of 4: 5-10% slower for MACE-MP-0 medium. fp64 kmode 1 needs 255 (2 blocks): under 170 (3 blocks)
+  // it spills ~470 bytes and is 70% slower, and without bounds it spills. Compiled again without them where they make
+  // the kernel spill.
   int recv_k_bounds(bool wm) const {
-    static const int env = int(env_int("TM_RECV_REGS", 128));
+    static const int env = int(env_int("TM_RECV_REGS", std::is_same_v<fp, float> ? 128 : 255));
     if (env <= 0 || (gen_y00 ? alch_k_nobounds : recv_k_nobounds)[wm ? 1 : 0]) return 0;
     return std::max(1, 65536 / (recv_threads(wm) * env));
   }
@@ -2639,14 +2643,30 @@ using turbomace::cuda_detail::csr_row;
     };
     // K-form receivers (#748) that spill or cannot launch their block: without launch bounds, then the previous
     // generator
+    // (TM_RECV_SPILL_OK=1: a spill is accepted, for measurements; TM_DEBUG: each attempt's registers)
     auto k_bad = [&] {
+      static const bool spill_ok = env_flag("TM_RECV_SPILL_OK");
       const int need = recv_threads(wm);
-      auto bad = [&](CUfunction f) {
+      auto bad = [&](CUfunction f, bool spill = true) {
         int m = 0;
-        return f && (spills(f) || (cuFuncGetAttribute(&m, CU_FUNC_ATTRIBUTE_MAX_THREADS_PER_BLOCK, f) == CUDA_SUCCESS &&
-                                   m < need));
+        return f && ((spill && !spill_ok && spills(f)) ||
+                     (cuFuncGetAttribute(&m, CU_FUNC_ATTRIBUTE_MAX_THREADS_PER_BLOCK, f) == CUDA_SUCCESS && m < need));
       };
-      bool b = bad(f_recv) || bad(f_gh) || bad(f_ga);
+      if (env_flag("TM_DEBUG"))
+        for (const auto& [nm, f] : std::vector<std::pair<const char*, CUfunction>>{{"recv", f_recv}, {"recv_gh", f_gh},
+                                                                                     {"recv_ga", f_ga}})
+          if (f) {
+            int r = 0, l = 0;
+            cuFuncGetAttribute(&r, CU_FUNC_ATTRIBUTE_NUM_REGS, f);
+            cuFuncGetAttribute(&l, CU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES, f);
+            fprintf(stderr, "conv: K-form %s (bounds %d blocks): %d registers, %d local bytes\n", nm, recv_k_bounds(wm), r,
+                    l);
+          }
+      // fp64: spills judged by the plain receiver (and its path groups) alone, which every module compiles, so the
+      // receiver form, and the plain receiver's bits, do not depend on which variants a call needs (the per-edge rows
+      // of a 16-channel model spill 64 bytes where its plain receiver does not); fp32: by every variant, as before
+      const bool all = std::is_same_v<fp, float>;
+      bool b = bad(f_recv) || bad(f_gh, all) || bad(f_ga, all);
       for (CUfunction f : gkw[1]) b = b || bad(f);
       return b;
     };
@@ -2774,12 +2794,16 @@ using turbomace::cuda_detail::csr_row;
     };
     auto bad = [&] {
       const int need = recv_threads(wm);
-      auto one = [&](CUfunction f) {
+      static const bool spill_ok = env_flag("TM_RECV_SPILL_OK");
+      auto one = [&](CUfunction f, bool spill = true) {
         int l = 0, m = 0;
-        return f && ((cuFuncGetAttribute(&l, CU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES, f) == CUDA_SUCCESS && l > 0) ||
+        const bool sp = f && spill && !spill_ok &&
+                        cuFuncGetAttribute(&l, CU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES, f) == CUDA_SUCCESS && l > 0;
+        return f && (sp ||
                      (cuFuncGetAttribute(&m, CU_FUNC_ATTRIBUTE_MAX_THREADS_PER_BLOCK, f) == CUDA_SUCCESS && m < need));
       };
-      bool b = one(alch_recv[w]) || one(alch_gh[w]) || one(alch_ga[w]);
+      const bool all = std::is_same_v<fp, float>;  // (fp64: spills of the plain receiver alone, as k_bad)
+      bool b = one(alch_recv[w]) || one(alch_gh[w], all) || one(alch_ga[w], all);
       for (CUfunction f : alch_grp[w]) b = b || one(f);
       return b;
     };
@@ -3285,8 +3309,8 @@ using turbomace::cuda_detail::csr_row;
                            &a_gr, &a_lq, &a_lt, &a_GH};
         launch(kga, unsigned(E.gv.N * J), args_ga);
         if (ga_calls++ == 0 && env_flag("TM_DEBUG"))
-          fprintf(stderr, "conv: receiver pass adds dE/dH to the senders atomically (fp32 default; identical runs: "
-                          "TM_DETERMINISTIC=1)\n");
+          fprintf(stderr, "conv: receiver pass adds dE/dH to the senders atomically (fp32 default, fp64 with "
+                          "TM_CONV_ATOMIC=1; identical runs: TM_DETERMINISTIC=1)\n");
         E.unmark();
         return;  // dE/dH is complete: no sender pass
       }
