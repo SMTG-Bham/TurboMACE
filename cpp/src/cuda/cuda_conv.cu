@@ -748,8 +748,10 @@ struct CConv : COp {
     int64_t fold_calls = 0;
   } bs;
   // TM_CONV_BASIS=0 turns the path off; TM_CONV_BASIS_MIN (nodes) and TM_CONV_BASIS_ZMAX (present elements) bound
-  // where it is used. On an A100 (Si, MACE-MP-0 medium and MACE-MPA-0) the path's dozen extra launches cost ~0.14 ms
-  // at 64 atoms; it breaks even near 1000 atoms in fp32 and 300 in fp64. Every edge kernel warp scans its
+  // where it is used. On an A100 (Si, MACE-MP-0 medium and MACE-MPA-0, ASE calls) the path's extra launches cost
+  // 0.02-0.06 ms at 64 atoms in fp64 and it breaks even near 150 (128 atoms: even; 216: 3% faster; 300: 7%; 1000:
+  // 13%), so the fp64 floor is 200; with TM_CONV_BASIS=1 in fp32 it costs 0.06-0.14 ms at 64 atoms and breaks even
+  // near 250 (MP-0) to 400 (MPA-0) atoms; the fp32 floor stays 1000. Every edge kernel warp scans its
   // receiver's edges for one sender element, so the scan grows with the elements: per call, a 13 500-atom fcc alloy
   // (fp32, 29 ms) gains 3.1 ms with one element, 2.2 ms with four and 0.7 ms with eight (more: not measured).
   // TM_CONV_BASIS: 0 off, any other value on; unset or empty: on in fp64, off in fp32, where its fp32 sums over the
@@ -1152,7 +1154,7 @@ struct CConv : COp {
     if (E.geo_tiled || E.y_tiled || !E.tsegs.empty() || E.regen_active || E.g.counts_only || E.h_bound == in[0])
       return false;
     static const int64_t budget = env_int("TM_CONV_BASIS_MB", 4096) << 20;
-    static const int64_t nmin = env_int("TM_CONV_BASIS_MIN", sizeof(fp) == sizeof(float) ? 1000 : 300);
+    static const int64_t nmin = env_int("TM_CONV_BASIS_MIN", sizeof(fp) == sizeof(float) ? 1000 : 200);
     static const int64_t zmax = env_int("TM_CONV_BASIS_ZMAX", 8);
     if (E.gv.N < nmin || bs.Z > zmax) return false;
     const size_t nP = size_t(E.gv.N) * size_t(bs.nY) * size_t(bs.Z) * size_t(bs.Kp);
