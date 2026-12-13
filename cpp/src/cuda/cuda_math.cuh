@@ -65,7 +65,15 @@ struct DeviceSpline {
   }
   __device__ __forceinline__ void coef(const Real* row, long long c, Real& a, Real& b, Real& cc, Real& d) const {
     if constexpr (sizeof(Real) == sizeof(float)) {
-      if (h16) {
+      // the NVRTC conv kernels know the layout when generated (TM_SPLINE_H16 or TM_SPLINE_F4); others test h16
+#if defined(TM_SPLINE_H16)
+      constexpr bool hl = true;
+#elif defined(TM_SPLINE_F4)
+      constexpr bool hl = false;
+#else
+      const bool hl = h16 != 0;
+#endif
+      if (hl) {
         const float2 ab = reinterpret_cast<const float2*>(row)[c];
         const unsigned h = reinterpret_cast<const unsigned*>(row + 2 * n_out)[c];
         a = ab.x; b = ab.y;  // fp16 -> float: sign, exponent and mantissa shifted into place, rebiased by the multiply
