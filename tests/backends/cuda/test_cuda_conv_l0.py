@@ -8,7 +8,8 @@ channel sums within one warp (no barriers). The sums are in a different order fr
 under graph replay, and the receiver's results do not depend on how many warps split a receiver's edges.
 
 The kernels need C a multiple of 32: the models here have 32, 64, 96 and 160 channels (one, two, one and one
-channels per lane; TM_CONV_L0_CPT=3 gives c96 three). Each run is a fresh process (the switches are read once).
+channels per lane; TM_CONV_L0_CPT=3 gives c96 three). Each run is a fresh process (the switches are read once),
+with TM_CONV_BASIS=0: in fp64 the conv basis path (#747) takes these first-layer convs at every size.
 """
 
 import numpy as np
@@ -66,6 +67,7 @@ def _run(tmp_path, precision, env_extra, tile=0):
     for k in list(env):
         if k.startswith(("TM_CONV_", "TM_RECV_", "TM_FWD_", "TM_DEBUG", "TM_GRAPH", "TM_DETERMINISTIC")):
             env.pop(k)
+    env["TM_CONV_BASIS"] = "0"  # (the first-layer convs take the basis path by default in fp64, #747)
     env.update(env_extra)
     env["TM_DEBUG"] = "1"
     result = run_python(SCRIPT.replace("CASES", repr(CASES)), path, precision, str(tile), cwd=ROOT, env=env,

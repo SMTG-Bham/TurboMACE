@@ -769,14 +769,15 @@ struct CConv : COp {
     int64_t fold_calls = 0;
   } bs;
   // TM_CONV_BASIS=0 turns the path off; TM_CONV_BASIS_MIN (nodes) and TM_CONV_BASIS_ZMAX (present elements) bound
-  // where it is used. On an A100 (Si, MACE-MP-0 medium and MACE-MPA-0, ASE calls) the path's extra launches cost
-  // 0.02-0.06 ms at 64 atoms in fp64 and it breaks even near 150 (128 atoms: even; 216: 3% faster; 300: 7%; 1000:
-  // 13%), so the fp64 floor is 200. (With its backward split over more warps on small graphs, #767, a floor of 100
-  // is 2-10% faster per call at 128-144 atoms and even at 64, but a batch above it and its systems computed one per
-  // call would then take different paths, about 1e-13 apart: not changed.) In fp32 it costs
-  // 0.06-0.14 ms at 64 atoms and breaks even near 250 (MP-0) to 400 (MPA-0) atoms; the fp32 floor stays 1000. Every edge kernel warp scans its
+  // where it is used. On an A100 (MACE-MP-0 medium and MACE-MPA-0; Si and BaTiO3, each structure in its own process,
+  // direct and ASE calls; #747, with the products in one launch) in fp64 it is never slower: 40 atoms even, 64-128
+  // 1-9% faster, 1000 14%; so there is no fp64 floor (a batch and its systems computed one per call then take the same
+  // path). In fp32 its extra launches cost 0.01-0.04 ms per call: 3-11% slower at 40-135 atoms, even at 128, 5-7%
+  // faster at 216 and 10-13% at 512-1000 (BaTiO3 320: 3-4%), so the fp32 floor is 200. Every edge kernel warp scans its
   // receiver's edges for one sender element, so the scan grows with the elements: per call, a 13 500-atom fcc alloy
   // (fp32, 29 ms) gains 3.1 ms with one element, 2.2 ms with four and 0.7 ms with eight (more: not measured).
+  // The present elements are every element the engine's calls have had so far: after a BaTiO3 call a Si call scans
+  // for four, and at 512-1000 atoms then gains nothing.
   // TM_CONV_BASIS: 0 off, any other value on; unset or empty: on (in fp32 too since #747, basis_fp32_default). In
   // fp32 Q and the folded G are formed in double from the radial MLP's unrounded last weights and rounded once, and
   // the forward products run on cuBLAS SGEMM (basis_gemm). With the hidden-layer basis and the linear folded in the
@@ -1182,7 +1183,7 @@ struct CConv : COp {
     if (E.geo_tiled || E.y_tiled || !E.tsegs.empty() || E.regen_active || E.g.counts_only || E.h_bound == in[0])
       return false;
     static const int64_t budget = env_int("TM_CONV_BASIS_MB", 4096) << 20;
-    static const int64_t nmin = env_int("TM_CONV_BASIS_MIN", sizeof(fp) == sizeof(float) ? 1000 : 200);
+    static const int64_t nmin = env_int("TM_CONV_BASIS_MIN", sizeof(fp) == sizeof(float) ? 200 : 0);
     static const int64_t zmax = env_int("TM_CONV_BASIS_ZMAX", 8);
     if (E.gv.N < nmin || bs.Z > zmax) return false;
     const size_t nP = size_t(E.gv.N) * size_t(bs.nY) * size_t(bs.Z) * size_t(bs.Kp);

@@ -15,7 +15,7 @@ apart unless FOLD=1). Its fp32 error against fp64 is checked against the path of
 (test_conv_basis_fp32_accuracy). Models where it does not apply (attention block: materialised
 weights; the exact radial MLP) keep the default path, as do calls outside its limits (TM_CONV_BASIS_MIN nodes,
 TM_CONV_BASIS_ZMAX elements). The runs here set TM_CONV_BASIS_MIN=0: the sample structures are smaller than the
-default minimum.
+fp32 default minimum (200 nodes; fp64 has none).
 
 Each run is a fresh process (the switches are read once).
 """
@@ -83,8 +83,10 @@ def _run(tmp_path, precision, env_extra, names=NAMES, seeds=1):
     for k in list(env):
         if k.startswith(("TM_CONV_", "TM_DEBUG", "TM_GRAPH")):
             env.pop(k)
-    env["TM_CONV_BASIS_MIN"] = "0"  # (the sample structures are far below the default minimum)
+    env["TM_CONV_BASIS_MIN"] = "0"  # (the sample structures are far below fp32's default minimum)
     env.update(env_extra)
+    for k in [k for k, v in env.items() if v is None]:  # (None: unset, the default)
+        env.pop(k)
     env["TM_DEBUG"] = "1"
     source = SCRIPT.replace("NAMES", repr(names)).replace("SEEDS", str(seeds))
     result = run_python(source, path, precision, cwd=ROOT, env=env, timeout=1800)
@@ -159,6 +161,16 @@ def test_conv_basis_limits_keep_default(tmp_path, env):
     assert SPAN in err and USED not in err
     for k in ref:
         assert np.array_equal(got[k], ref[k]), k
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_conv_basis_default_minimum(tmp_path, precision):
+    """TM_CONV_BASIS_MIN unset: no minimum in fp64 (the path is never slower there, and a batch and its systems
+    computed one per call take the same path), 200 nodes in fp32, so the sample structures take it in fp64 only."""
+    _cuda()
+    _, err = _run(tmp_path, precision, {"TM_CONV_BASIS_MIN": None})
+    assert SPAN in err
+    assert (err.count(USED) == 7) if precision == "fp64" else (USED not in err), err
 
 
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
