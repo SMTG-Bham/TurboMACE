@@ -9,6 +9,7 @@ Find the feature in the left column and read across to your backend. **Yes** mea
 | --- | --- | --- | --- | --- |
 | fp64 network values | **yes** | **yes** | **yes** | **no**: Apple GPUs have no fp64; `load` raises `ValueError` |
 | fp32 network values | **yes** | **yes**: optional TF32 | **yes** | **yes**: the only precision |
+| Mixed precision (`precision="mixed"`) | **no**: `ValueError` | **yes**: fp32 values, split-fp16 tensor-core linears, fp64 energy sum | **no**: `ValueError` | **no**: `ValueError` |
 | Splined radial functions | **yes** | **yes** | **yes** | **yes** |
 | Exact radial MLP | **yes** | **yes** | **yes** | **yes**: also the fallback, with a warning, when the spline tables exceed `spline_mem_budget` |
 | Polar models (long-range electrostatics) | **yes**: also mace-torch's box around an open structure (`mixed_periodic`, `molecule_in_box`, and `pbc`, `slab` by default) | **yes**: tiled up to the long-range stage; also mace-torch's box around an open structure (as on the CPU): its k-vectors follow the positions, so such a call reads the positions back, rebuilds them and runs no CUDA graph; refused under a domain decomposition | **no**: not in the HIP build; loading a polar model raises `ValueError` naming the first polar op | **yes**: the six polar ops run on the host in fp64, synchronising the GPU before each |

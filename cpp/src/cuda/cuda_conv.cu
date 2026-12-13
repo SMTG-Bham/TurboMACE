@@ -862,7 +862,131 @@ struct CConv : COp {
     bool folded = false;           // this call's forward left the linear's output to the hook
     bool dp_ready = false;         // this call's backward: the hook set dE/dP
     int64_t fold_calls = 0;
+    // mixed precision (#746): the forward products on k_lin_mx (mx_basis_split, mx_basis_fwd): Qf per path (slot
+    // i), then G per pair and receiver element as G holds them (at paths Z Kp C + goff, slot mx_gslot), as split-fp16
+    // weights, the low halves mxoff later; their exponents mxs
+    DBuf<uint16_t> mxw;
+    DBuf<unsigned> mxa;
+    DBuf<int> mxs;
+    int64_t mxoff = 0;
+    bool mx = false;               // the halves hold this preparation's Qf and G
+    DBuf<uint16_t> mxbw;           // the backward's: Qt per path, then Gt per pair (TM_MX_BBWD=0: not used)
+    DBuf<int> mxbs;
+    int64_t mxboff = 0;
+    bool mxb = false;
   } bs;
+  // TM_MX_BFWD=0: the forward products stay on cuBLAS in mixed precision too
+  static bool mx_bfwd_on() {  // (TM_LIN_TC=0: no tensor cores in mixed precision either)
+    static const bool on = env_int("TM_MX_BFWD", 1) != 0 && env_int("TM_LIN_TC", -1) != 0;
+    return on;
+  }
+  void mx_basis_split(CudaEngineImpl& E) {
+    bs.mx = false;
+    if (sizeof(fp) != 4 || !E.mixed || !mx_bfwd_on()) return;
+    const int64_t C = host.C, ZK = int64_t(bs.Z) * bs.Kp;
+    const int np = int(host.ins.size());
+    const int64_t zr_n = bs.lf.per_elem ? bs.Z : 1;  // (an elem_linear folded in: G per receiver element)
+    std::vector<int64_t> gm, zrs;
+    for (const auto& pk : bs.fpairs) gm.push_back(bs.lf.ir_out->b[size_t(bs.lf.paths[size_t(pk[1])].second)].mul);
+    if (!bs.lf.per_elem) zrs.push_back(0);
+    else  // (the receiver elements basis_hzq formed G for)
+      for (int32_t el : E.present)
+        if (el >= 0 && el < int32_t(bs.zmap_h.size())) zrs.push_back(bs.zmap_h[size_t(el)]);
+    int64_t total = int64_t(np) * ZK * C;
+    for (int64_t m : gm) total += zr_n * ZK * m;
+    bs.mxoff = total;
+    bs.mxw.ensure_exact(size_t(2 * total));
+    bs.mxa.ensure_exact(1);
+    bs.mxs.ensure_exact(size_t(np + int64_t(gm.size()) * zr_n));
+    for (int i = 0; i < np; ++i)
+      mx_split_b(E, bs.Qf.p + int64_t(i) * ZK * C, ZK, C, bs.mxw.p + int64_t(i) * ZK * C, total, bs.mxa.p, bs.mxs.p + i);
+    const int64_t g0 = int64_t(np) * ZK * C;
+    for (size_t q = 0; q < gm.size(); ++q)
+      for (int64_t zr : zrs) {
+        const int64_t go = bs.goff[q] + zr * ZK * gm[q];
+        mx_split_b(E, bs.G.p + go, ZK, gm[q], bs.mxw.p + g0 + go, total, bs.mxa.p, bs.mxs.p + mx_gslot(q, zr));
+      }
+    bs.mx = true;
+    static const bool bwd = env_int("TM_MX_BBWD", 1) != 0;
+    bs.mxb = false;
+    if (!bwd) return;
+    bs.mxboff = total;
+    bs.mxbw.ensure_exact(size_t(2 * total));
+    bs.mxbs.ensure_exact(size_t(np + int64_t(gm.size()) * zr_n));
+    for (int i = 0; i < np; ++i)
+      mx_split_b(E, bs.Qt.p + int64_t(i) * ZK * C, C, ZK, bs.mxbw.p + int64_t(i) * ZK * C, total, bs.mxa.p,
+                 bs.mxbs.p + i);
+    for (size_t q = 0; q < gm.size(); ++q)
+      for (int64_t zr : zrs) {
+        const int64_t go = bs.goff[q] + zr * ZK * gm[q];
+        mx_split_b(E, bs.Gt.p + go, gm[q], ZK, bs.mxbw.p + g0 + go, total, bs.mxa.p, bs.mxbs.p + mx_gslot(q, zr));
+      }
+    bs.mxb = true;
+  }
+  // the exponent slot of pair q's G for receiver element zr (zmap; 0 without an elem_linear)
+  int mx_gslot(size_t q, int64_t zr) const {
+    return int(int64_t(host.ins.size()) + int64_t(q) * (bs.lf.per_elem ? bs.Z : 1) + zr);
+  }
+  // the backward products dE/dP = dE/dout Qt (dE/dy Gt: fold), into P's blocks (those of one harmonic block summed),
+  // on k_lin_mx; false: not taken (nothing launched)
+  bool mx_basis_bwd(CudaEngineImpl& E, bool fold, const fp* go) {
+    if (!bs.mxb || !E.mixed) return false;
+    const int64_t N = E.gv.N, C = host.C, ZK = int64_t(bs.Z) * bs.Kp;
+    const int np = int(host.ins.size());
+    std::vector<MxGemm> g;
+    if (fold) {  // (per element range with that element's Gt, as basis_fold_bwd)
+      const Irreps& io = *bs.lf.ir_out;
+      const int64_t g0 = int64_t(np) * ZK * C;
+      for (size_t q = 0; q < bs.fpairs.size(); ++q) {
+        const auto& I = host.ins[size_t(bs.fpairs[q][0])];
+        const auto& B = io.b[size_t(bs.lf.paths[size_t(bs.fpairs[q][1])].second)];
+        const int64_t d = 2 * B.l + 1;
+        basis_ranges(E, B.mul, [&](int64_t n0, int64_t nn, int64_t gs) {
+          g.push_back({go + N * B.off + n0 * d * B.mul, bs.mxbw.p + g0 + bs.goff[q] + gs,
+                       bs.P.p + int64_t(I.sh_off) * N * ZK + n0 * d * ZK, nn * d, ZK, B.mul,
+                       mx_gslot(q, gs / (ZK * B.mul))});
+        });
+      }
+    } else {
+      for (int i = 0; i < np; ++i) {
+        const auto& I = host.ins[size_t(i)];
+        const auto& B = host.ir_out.b[size_t(I.out_block)];
+        g.push_back({go + N * B.off, bs.mxbw.p + int64_t(i) * ZK * C, bs.P.p + int64_t(I.sh_off) * N * ZK,
+                     N * (2 * B.l + 1), ZK, C, i});
+      }
+    }
+    return mx_gemms(E, g, bs.mxboff, bs.mxbs.p);
+  }
+  // the forward products, out (C) = sum of P[rows of l] times Qf / G, on k_lin_mx; false: not taken (nothing launched)
+  bool mx_basis_fwd(CudaEngineImpl& E, bool fold) {
+    if (!bs.mx || !E.mixed) return false;
+    const int64_t N = E.gv.N, C = host.C, ZK = int64_t(bs.Z) * bs.Kp;
+    const int np = int(host.ins.size());
+    std::vector<MxGemm> g;
+    if (fold) {  // (per element range with that element's G, as basis_fold_fwd)
+      const Irreps& io = *bs.lf.ir_out;
+      fp* Yo = E.val(bs.lin->out).data.p;
+      const int64_t g0 = int64_t(np) * ZK * C;
+      for (size_t q = 0; q < bs.fpairs.size(); ++q) {
+        const auto& I = host.ins[size_t(bs.fpairs[q][0])];
+        const auto& B = io.b[size_t(bs.lf.paths[size_t(bs.fpairs[q][1])].second)];
+        const int64_t d = 2 * B.l + 1;
+        basis_ranges(E, B.mul, [&](int64_t n0, int64_t nn, int64_t gs) {
+          g.push_back({bs.P.p + int64_t(I.sh_off) * N * ZK + n0 * d * ZK, bs.mxw.p + g0 + bs.goff[q] + gs,
+                       Yo + N * B.off + n0 * d * B.mul, nn * d, B.mul, ZK, mx_gslot(q, gs / (ZK * B.mul))});
+        });
+      }
+    } else {
+      fp* O = E.val(out).data.p;
+      for (int i = 0; i < np; ++i) {
+        const auto& I = host.ins[size_t(i)];
+        const auto& B = host.ir_out.b[size_t(I.out_block)];
+        g.push_back({bs.P.p + int64_t(I.sh_off) * N * ZK, bs.mxw.p + int64_t(i) * ZK * C, O + N * B.off,
+                     N * (2 * B.l + 1), C, ZK, i});
+      }
+    }
+    return mx_gemms(E, g, bs.mxoff, bs.mxs.p);
+  }
   // TM_CONV_BASIS=0 turns the path off; TM_CONV_BASIS_MIN (nodes) and TM_CONV_BASIS_ZMAX (present elements) bound
   // where it is used. On an A100 (MACE-MP-0 medium and MACE-MPA-0; Si and BaTiO3, each structure in its own process,
   // direct and ASE calls; #747, with the products in one launch) in fp64 it is never slower: 40 atoms even, 64-128
@@ -932,7 +1056,7 @@ struct CConv : COp {
       bs.why = w;
       if (env_flag("TM_DEBUG")) fprintf(stderr, "conv basis: not used (%s)\n", w.c_str());
     };
-    if (conv_basis_env() < 0 && sizeof(fp) == sizeof(float) && !basis_fp32_default)
+    if (conv_basis_env() < 0 && sizeof(fp) == sizeof(float) && !basis_fp32_default && !E.mixed)
       return no("fp32: off unless TM_CONV_BASIS=1");
     const DValue& Hv = E.val(in[0]);
     auto* R = static_cast<CudaRadial*>(E.val(in[2]).provider);
@@ -1288,8 +1412,9 @@ struct CConv : COp {
       return false;
     static const int64_t budget = env_int("TM_CONV_BASIS_MB", 4096) << 20;
     static const int64_t nmin = env_int("TM_CONV_BASIS_MIN", sizeof(fp) == sizeof(float) ? 200 : 0);
+    static const int64_t mx_nmin = env_int("TM_MX_BASIS_MIN", 300);  // mixed precision (#746): from this many nodes
     static const int64_t zmax = env_int("TM_CONV_BASIS_ZMAX", 8);
-    if (E.gv.N < nmin || bs.Z > zmax) return false;
+    if (E.gv.N < (E.mixed ? mx_nmin : nmin) || bs.Z > zmax) return false;
     const size_t nP = size_t(E.gv.N) * size_t(bs.nY) * size_t(bs.Z) * size_t(bs.Kp);
     if (int64_t(nP * sizeof(fp)) > budget) return false;
     bs.seg_now = basis_seg_now(E);
@@ -1460,6 +1585,7 @@ struct CConv : COp {
       }
     }
     CK(cudaGetLastError());
+    mx_basis_split(E);
   }
   // TM_CONV_BASIS_FOLD (default on in fp64 and with the hidden-layer basis; 0 off, 1 on): when this conv's output is read by one plain linear alone (and is no
   // output of the call), out[block] W of that linear is P[rows of l] G with G = Qf W (k_basis_g), so the conv
@@ -1548,9 +1674,10 @@ struct CConv : COp {
                       Yo + N * B.off + n0 * d * B.mul, nn * d, B.mul, ZK, n0, nn});
       });
     }
-    LinScale sc;
-    const bool scf = basis_div(E, sc, 1);
-    const bool one = basis_fwd_gemms(E, lg, scf ? &sc : nullptr);
+    LinScale sc;  // (mixed, #746: the split-fp16 products do not scale; the node_div then runs as a pass)
+    const bool mx = mx_basis_fwd(E, true);
+    const bool scf = !mx && basis_div(E, sc, 1);
+    const bool one = mx || basis_fwd_gemms(E, lg, scf ? &sc : nullptr);
     for (size_t q = 0; q < bs.fpairs.size() && !one; ++q) {
       const auto& I = host.ins[size_t(bs.fpairs[q][0])];
       const int ob = bs.lf.paths[size_t(bs.fpairs[q][1])].second;
@@ -1586,10 +1713,12 @@ struct CConv : COp {
                       bs.P.p + int64_t(I.sh_off) * N * ZK + n0 * d * ZK, nn * d, ZK, B.mul, n0, nn});
       });
     }
-    LinScale sc;  // (TM_BASIS_DIV: the products scale dE/dy's rows as they read them, when they run in one launch)
-    const bool scb = basis_div(E, sc, 2) && lin_gemms(E, lg, &sc, true);
+    LinScale sc;  // (TM_BASIS_DIV: the products scale dE/dy's rows as they read them, when they run in one launch;
+                  // not the split-fp16 products of mixed precision, #746: dE/dy is scaled in place for them)
+    const bool mx = bs.mxb && E.mixed;
+    const bool scb = !mx && basis_div(E, sc, 2) && lin_gemms(E, lg, &sc, true);
     bs.lf.div_bwd(E, !scb);  // (a folded node_div: dE/drho, and dE/dy scaled in place to what the products read)
-    const bool one = lin_gemms(E, lg, scb ? &sc : nullptr);
+    const bool one = (mx && mx_basis_bwd(E, true, GY)) || lin_gemms(E, lg, scb ? &sc : nullptr);
     if (scb && !one) throw std::runtime_error("conv basis: the products refused the node_div scale they accepted");
     if (scb) basis_div_said(2);
     const bool once = one || std::none_of(hits.begin(), hits.end(), [](int h) { return h > 1; });
@@ -1637,7 +1766,7 @@ struct CConv : COp {
       hit[size_t(I.out_block)] = 1;
       lg.push_back({bs.P.p + int64_t(I.sh_off) * N * ZK, bs.Qf.p + int64_t(i) * ZK * C, O + N * B.off, N * (2 * B.l + 1), C, ZK});
     }
-    if (basis_fwd_gemms(E, lg)) {
+    if (mx_basis_fwd(E, false) || basis_fwd_gemms(E, lg)) {
       for (size_t b = 0; b < hit.size(); ++b)
         if (!hit[b])
           CK(cudaMemsetAsync(O + N * host.ir_out.b[b].off, 0, sizeof(fp) * size_t(N * host.ir_out.block_dim(int(b))), E.stream));
@@ -1673,7 +1802,7 @@ struct CConv : COp {
       const auto& B = host.ir_out.b[size_t(I.out_block)];
       lg.push_back({GO + N * B.off, bs.Qt.p + int64_t(i) * ZK * C, bs.P.p + int64_t(I.sh_off) * N * ZK, N * (2 * B.l + 1), ZK, C});
     }
-    const bool one = lin_gemms(E, lg);
+    const bool one = mx_basis_bwd(E, false, GO) || lin_gemms(E, lg);
     if (!bs.y_once && !one) CK(cudaMemsetAsync(bs.P.p, 0, size_t(N * nY * ZK) * sizeof(fp), E.stream));
     else
       for (int l : bs.y_unused)

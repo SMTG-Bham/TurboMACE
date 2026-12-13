@@ -766,6 +766,18 @@ int tm_set_polar(void* state, const double* cell, const int* pbc, double total_c
 int tm_set_option(void* state, const char* name, int64_t value, char* err, int errlen) {
   auto& s = *static_cast<State*>(state);
   try {
+    if (name && std::string(name) == "mixed") {  // mixed precision: the CUDA float32 engine only
+      if (value < 0 || value > 1) throw std::invalid_argument("mixed must be 0 or 1");
+#ifdef TURBOMACE_CUDA
+      if (s.kind == kCuda32) {
+        cudaSetDevice(s.device);
+        static_cast<turbomace::CudaEngineF32*>(s.engine)->set_mixed(value != 0);
+        return 0;
+      }
+#endif
+      if (value) throw std::invalid_argument("mixed precision runs on the CUDA float32 engine only");
+      return 0;
+    }
     if (!name || std::string(name) != "conv_ghbuf")
       throw std::invalid_argument(std::string("unknown option ") + (name ? name : "(null)"));
     if (value < -1 || value > 1) throw std::invalid_argument("conv_ghbuf must be -1 (auto), 0 or 1");

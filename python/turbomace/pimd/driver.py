@@ -1515,7 +1515,7 @@ class _Run:
             if self.virial and "strain" in arrays:
                 old += (arrays["strain"],)
             # Compare absolute differences: an arbitrary energy offset must not hide a changed correction.
-            atol = 1e-5 if getattr(self.tm, "precision", "fp64") == "fp32" else 1e-9
+            atol = 1e-5 if getattr(self.tm, "precision", "fp64") in ("fp32", "mixed") else 1e-9
             if any(not np.allclose(got.detach().cpu().numpy(), expected, atol=atol, rtol=0)
                    for expected, got in zip(old, fresh)):
                 raise ValueError("legacy checkpoint model or walker inputs differ at the saved bead positions; "

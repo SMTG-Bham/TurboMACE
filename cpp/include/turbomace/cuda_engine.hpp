@@ -100,6 +100,11 @@ class CudaEngineT {
   // effect on the float64 engine)
   void set_tf32(bool on);
   bool tf32() const;
+  // Mixed precision (load(..., precision="mixed"); float32 engine only, opt-in): float32 values with the large
+  // dense products on tensor cores (split-fp16 or 3xTF32 linears), the first layer through its radial basis at
+  // every size, and the per-atom energy summed in float64. Takes effect at the next preparation.
+  void set_mixed(bool on);
+  bool mixed() const;
   // Memory/speed trade-offs for large systems, each on its own switch:
   // lazy_tile_lists: build each tile's sender lists in the backward pass instead of keeping them for every
   //   tile (-1 when the plan with kept lists would not fit, the default; 0 keep them; 1 always build);
