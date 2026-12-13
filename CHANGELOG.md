@@ -8,12 +8,13 @@
   results then vary in the last bits between runs. `TM_DETERMINISTIC=1` restores identical runs; fp64 unchanged
   (#757).
 - CUDA fp32: linears and the first-layer basis path's backward products no longer use TF32 tensor cores by default.
-  From 4,096 atoms their truncating sums raised the error against fp64 (MACE-MP-0 Si: energy 4x, stress 2x;
-  MACE-MPA-0 BaTiO3: stress 20x). `TM_LIN_TC=1` and `TM_REX_TC=1` restore them, 4-8% faster per call there (A100,
-  ASE, Si 32,768 atoms: MACE-MP-0 27.3 -> 25.7 ms, MACE-MPA-0 32.1 -> 29.8 ms) (#746).
+  From 4,096 atoms their truncating sums raised the error against fp64 (MACE-MP-0 Si: energy 2x, stress 8x;
+  MACE-MPA-0 BaTiO3: energy 30x, stress 2.5x). `TM_LIN_TC=1` and `TM_REX_TC=1` restore them, 6-8% faster per call there (A100,
+  ASE, Si 32,768 atoms: MACE-MP-0 26.9 -> 25.1 ms, MACE-MPA-0 31.5 -> 29.1 ms) (#746).
 - CUDA fp32: the first layer's species input is a per-species float64 table rounded once (`TM_LIN_EMBED`, as in
-  fp64), not a GEMM whose rounding changed at 768 atoms: MACE-MPA-0 Si energy error against fp64 1.9e-7 -> 7e-8
-  eV/atom from 4,096 atoms, MACE-MP-0 stress error 5-9x lower; `TM_LIN_EMBED=0` restores the GEMM (#746).
+  fp64), not a GEMM. Against fp64 from 4,096 atoms: MACE-MP-0 stress error 6-8x lower (Si) and MACE-MPA-0 BaTiO3
+  energy error 10x lower; MACE-MPA-0 Si energy error 1.7e-8 -> 7e-8 eV/atom and BaTiO3 stress error 8e-8 -> 3e-7,
+  all within symmetrix's fp32 stress and force errors. `TM_LIN_EMBED=0` restores the GEMM (#746).
 
 ### Performance
 
