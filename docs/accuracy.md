@@ -25,16 +25,21 @@ faster arithmetic in two places, each compensated so the error stays at float32 
 
 - **Linears** on tensor cores: each float32 operand is split into two fp16 halves (scaled per row and per weight
   block), three half-precision products per tile are summed in float32, and the products' round-toward-zero bias is
-  corrected.
-- **First-layer convolution**: the basis path at every size, its products on the same split-fp16 kernel. Energies
-  are summed in float64.
+  corrected. The linear of the species embedding stays in float32: its rows are the same for every atom of an
+  element, so its rounding would not average out.
+- **First-layer convolution**: the basis path from 300 atoms, its products on the same split-fp16 kernel.
+
+Energies are summed in float64.
 
 Measured against fp64 of the same model, worst over the structures below (Si 64-32,768 atoms, BaTiO₃ 20,480 atoms
 and two close-contact cells, A100): relative force and stress errors and energy per atom.
 
 | Model | Precision | Force | Stress | Energy (eV/atom) |
 | --- | --- | ---: | ---: | ---: |
-MXTABLE
+| MACE-MP-0 | fp32 | 1.6 × 10⁻⁶ | 3.6 × 10⁻⁶ | 3.1 × 10⁻⁷ |
+| MACE-MP-0 | mixed | 1.1 × 10⁻⁶ | 1.2 × 10⁻⁶ | 1.4 × 10⁻⁷ |
+| MACE-MPA-0 | fp32 | 1.5 × 10⁻⁶ | 2.0 × 10⁻⁶ | 2.7 × 10⁻⁷ |
+| MACE-MPA-0 | mixed | 9.6 × 10⁻⁷ | 4.4 × 10⁻⁷ | 8.5 × 10⁻⁸ |
 
 The plain float32 rows are for comparison. Plain fp32 and fp64 results are unchanged by the mode. `TM_LIN_TC=0`
 keeps the linears and the basis products off tensor cores. Results are identical between
