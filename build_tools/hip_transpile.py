@@ -115,6 +115,8 @@ def adapt(name: str, source: str) -> str:
         source = once(source,
                       "    const bool sc_rows = fold && rows_bwd && X.needs_grad && N > 0 && use_tc(E, gy, gx) && tc2_on(E);\n",
                       "    const bool sc_rows = false;\n    (void)rows_bwd;\n")
+        # (compose_linears: the small-row eligibility it refreshes is CUDA-only)
+        source = once(source, "        R->set_ok();\n", "")
     if name == "cuda_engine.cu":
         source = once(source,
                       '               "%.2f GiB for %lld edges, with %.2f GiB available, and receiver tiling (which computes them per tile) is "\n'

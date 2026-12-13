@@ -1313,6 +1313,7 @@ struct CLinear : COp {
   std::vector<std::pair<int, DBuf<fp>>> bias;
   bool per_elem;
   std::function<bool(CudaEngineImpl&, bool)> fold_hook;  // (linear_fold) true: a conv did this call's work
+  std::vector<std::vector<double>> W_h;  // the program's float64 weights (compose_linears; then freed)
   CLinear(const Params& p, bool elem) : per_elem(elem) {
     ir_in = Irreps::from(p.ints("irreps_in"));
     ir_out = Irreps::from(p.ints("irreps_out"));
@@ -1322,6 +1323,7 @@ struct CLinear : COp {
       DBuf<fp> w;
       w.upload(p.reals("w" + std::to_string(k)));
       W.push_back(std::move(w));
+      W_h.push_back(p.reals("w" + std::to_string(k)));
     }
     if (p.has("bias_blocks"))
       for (auto bo : p.ints("bias_blocks")) {
@@ -1330,15 +1332,7 @@ struct CLinear : COp {
         bias.push_back({int(bo), std::move(b)});
       }
     // the small-row kernel needs every multiplicity a multiple of its 16-byte vector width (the narrow kernel not)
-    ls_ok = nw_ok = true;
-    for (const Irreps* ir : {&ir_in, &ir_out})
-      for (const auto& B : ir->b) ls_ok = ls_ok && B.mul % lsm::VW == 0;
-    for (size_t b = 0; b < std::max(ir_in.b.size(), ir_out.b.size()); ++b) {  // paths per block within one launch
-      int ni = 0, no = 0;
-      for (const auto& pq : paths) ni += pq.first == int(b), no += pq.second == int(b);
-      nw_ok = nw_ok && ni <= lsm::MAXTERM && no <= lsm::MAXTERM;
-    }
-    ls_ok = ls_ok && nw_ok;
+    set_ok();
     nw_mode = int(env_int("TM_LIN_NARROW", -1));
     const char* v = std::getenv("TM_LIN_SMALL");
     ls_mode = v ? std::atoi(v) : -1;
@@ -1361,6 +1355,17 @@ struct CLinear : COp {
     tc2_min_n = v2n ? int64_t(std::atoll(v2n)) : int64_t(0);
     big_mode = int(env_int("TM_LIN_BIG", -1));
     big_bn = int(env_int("TM_LIN_BIG_BN", 0));
+  }
+  void set_ok() {  // (also after compose_linears changed the irreps and paths)
+    ls_ok = nw_ok = true;
+    for (const Irreps* ir : {&ir_in, &ir_out})
+      for (const auto& B : ir->b) ls_ok = ls_ok && B.mul % lsm::VW == 0;
+    for (size_t b = 0; b < std::max(ir_in.b.size(), ir_out.b.size()); ++b) {  // paths per block within one launch
+      int ni = 0, no = 0;
+      for (const auto& pq : paths) ni += pq.first == int(b), no += pq.second == int(b);
+      nw_ok = nw_ok && ni <= lsm::MAXTERM && no <= lsm::MAXTERM;
+    }
+    ls_ok = ls_ok && nw_ok;
   }
   // Small-row path (TM_LIN_SMALL, k_lin_small). TM_LIN_SMALL=0 off, 1 forced; default: while the whole graph has
   // at most TM_LIN_SMALL_N nodes (E.g.N, so tiles and checkpoint replays take the same path as an untiled call)
@@ -1966,6 +1971,118 @@ bool linear_fold(COp& op, LinearFoldView& f, std::function<bool(CudaEngineImpl&,
   for (const auto& w : L->W) f.W.push_back(w.p);
   L->fold_hook = std::move(hook);
   return true;
+}
+
+// TM_LIN_COMPOSE (#763; 0 off): a plain linear P (no per-element weights, bias, folded node_div or hook) whose
+// output is read only by linears and elem_linears (as their one input) and is no output of the call is composed
+// into them: each reader R reads P's input instead, with the weights W_P W_R of every path pair through P's output
+// blocks (float64 products of the program's weights, rounded once; per element for an elem_linear), and P goes.
+// P's products and its pass over the features are saved, forward and backward (MACE-MPA-0: the first layer's
+// product linear into the second layer's up and skip linears and the first readout). In program order, before any
+// plan and before the convs' preparation (which may fold a composed linear into the conv basis).
+// a per-element bias on the linear's output (#760's CLinear::ebias, none on this branch): never composed, as P or R
+static bool elem_bias(const CLinear&) { return false; }
+
+void compose_linears(CudaEngineImpl& E) {
+  static const bool on = env_int("TM_LIN_COMPOSE", 1) != 0;
+  auto& ops = E.ops;
+  auto listed = [](const std::vector<int>& v, int k) { return std::find(v.begin(), v.end(), k) != v.end(); };
+  auto readers = [&](int v) {
+    std::vector<int> r;
+    for (int i = 0; i < int(ops.size()); ++i)
+      if (listed(ops[size_t(i)]->in, v)) r.push_back(i);
+    return r;
+  };
+  auto lin = [&](int i) {  // a linear with nothing folded into it, reading one value, its float64 weights kept
+    auto* L = dynamic_cast<CLinear*>(ops[size_t(i)].get());
+    return L && !L->fold && !L->fold_hook && !elem_bias(*L) && L->in.size() == 1 && L->W_h.size() == L->paths.size()
+               ? L
+               : nullptr;
+  };
+  auto candidate = [&](int j) {  // P = ops[j] composes into its readers
+    CLinear* P = lin(j);
+    if (!P || P->per_elem || !P->bias.empty() || P->in[0] == P->out || listed(E.out_values, P->out) ||
+        listed(E.grad_out_values, P->out))
+      return false;
+    const auto rs = readers(P->out);
+    if (rs.empty()) return false;
+    for (int i : rs) {
+      CLinear* R = lin(i);
+      if (!R) return false;
+      for (size_t k = 0; k < R->paths.size(); ++k) {  // (an elem_linear: [elements][mul_in][mul_out] per path)
+        const size_t mm = size_t(R->ir_in.b[size_t(R->paths[k].first)].mul) *
+                          size_t(R->ir_out.b[size_t(R->paths[k].second)].mul);
+        if (!mm || R->W_h[k].size() % mm || (!R->per_elem && R->W_h[k].size() != mm)) return false;
+      }
+    }
+    return true;
+  };
+  bool any = false;
+  for (int j = 0; on && !any && j < int(ops.size()); ++j) any = candidate(j);
+  if (any) {
+    E.reorder_ops(false);  // program order (a tiled plan may have moved ops); the next plan orders them again
+    for (int j = 0; j < int(ops.size()); ++j) {
+      if (!candidate(j)) continue;
+      CLinear* P = lin(j);
+      const int v = P->out, x = P->in[0];
+      for (int i : readers(v)) {
+        CLinear* R = lin(i);
+        std::vector<std::pair<int, int>> np;
+        std::vector<std::vector<double>> nw;
+        for (size_t kp = 0; kp < P->paths.size(); ++kp)
+          for (size_t kr = 0; kr < R->paths.size(); ++kr) {
+            const auto [bi, bm] = P->paths[kp];
+            if (R->paths[kr].first != bm) continue;
+            const int bo = R->paths[kr].second;
+            const size_t MI = size_t(P->ir_in.b[size_t(bi)].mul), MM = size_t(P->ir_out.b[size_t(bm)].mul),
+                         MO = size_t(R->ir_out.b[size_t(bo)].mul);
+            const size_t ne = R->W_h[kr].size() / (MM * MO);
+            size_t q = 0;
+            while (q < np.size() && np[q] != std::make_pair(bi, bo)) ++q;
+            if (q == np.size()) {
+              np.push_back({bi, bo});
+              nw.emplace_back(ne * MI * MO, 0.0);
+            }
+            const double* wp = P->W_h[kp].data();
+            for (size_t e = 0; e < ne; ++e) {
+              const double* wr = R->W_h[kr].data() + e * MM * MO;
+              double* o = nw[q].data() + e * MI * MO;
+              for (size_t a = 0; a < MI; ++a)
+                for (size_t m = 0; m < MM; ++m) {
+                  const double f = wp[a * MM + m];
+                  for (size_t c = 0; c < MO; ++c) o[a * MO + c] += f * wr[m * MO + c];
+                }
+            }
+          }
+        R->ir_in = P->ir_in;
+        R->paths = np;
+        R->W_h = nw;
+        R->W.clear();
+        for (const auto& w : nw) {
+          DBuf<fp> d;
+          d.upload(w);
+          R->W.push_back(std::move(d));
+        }
+        R->set_ok();
+        R->in[0] = x;
+      }
+      DValue& V = E.val(v);  // never computed (as a folded node_div's output)
+      V.folded = true;
+      V.needs_grad = false;
+      V.kind = Kind::NodeFeat;
+      V.ir = Irreps{};
+      V.data = Slot{};
+      V.grad = Slot{};
+      ops.erase(ops.begin() + j);
+      --j;
+      if (env_flag("TM_DEBUG")) fprintf(stderr, "linears: a linear composed into its readers\n");
+    }
+    for (size_t i = 0; i < ops.size(); ++i) ops[i]->order = int(i);
+    E.plan_key[0] = -1;
+    E.stale_graph();
+  }
+  for (auto& op : ops)  // (the float64 weights serve only this pass)
+    if (auto* L = dynamic_cast<CLinear*>(op.get())) std::vector<std::vector<double>>().swap(L->W_h);
 }
 
 void field_prepare(CudaEngineImpl& E, int64_t S) {

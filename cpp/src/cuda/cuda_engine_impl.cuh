@@ -1312,6 +1312,9 @@ double edge_dead_radius(const CudaEngineImpl& E);  // cuda_radial.cu: skin slots
 // cuda_radial.cu (TM_LIN_DIV, default on): fold every node_div whose input is a linear's output read by nothing
 // else into that linear, before the first plan (idempotent; the node_div's output value is left unused)
 void fold_node_divs(CudaEngineImpl& E);
+// cuda_node_ops.cu: a plain linear read only by linears composed into them (TM_LIN_COMPOSE, #763); in program order,
+// before any plan, after fold_node_divs
+void compose_linears(CudaEngineImpl& E);
 // cuda_node_ops.cu: a plain linear (shared weights, no bias) whose work a first conv's basis path takes over
 // (TM_CONV_BASIS_FOLD, cuda_conv.cu): fills f with its blocks, paths and weights and sets its hook (an empty hook
 // clears it). The linear's forward and backward call the hook first; true means the conv did that work this call.

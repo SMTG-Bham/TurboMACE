@@ -930,6 +930,7 @@ template <class Impl> void CudaEngineT<Impl>::prepare() {
   CB(cublasSetStream(E.blas, E.stream));
   try {
     fold_node_divs(E);
+    compose_linears(E);
     if (cuda_detail::NvrtcPrefetch::threads() > 1) {  // compile the NVRTC programs beside the spline tables
       for (auto& op : E.ops) op->prefetch_jit(E, 0);
       cuda_detail::NvrtcPrefetch::get().flush();
@@ -1424,6 +1425,7 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
 
   prof_mark("compute: begin");
   if (!E.prepared) fold_node_divs(E);  // (before the first plan; idempotent)
+  if (!E.prepared) compose_linears(E);  // (idem)
   if (!E.prepared && cuda_detail::NvrtcPrefetch::threads() > 1) {  // compile the NVRTC programs beside the graph build and the spline tables
     for (auto& op : E.ops) op->prefetch_jit(E, N);
     cuda_detail::NvrtcPrefetch::get().flush();
