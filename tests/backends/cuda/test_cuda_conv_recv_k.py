@@ -131,6 +131,31 @@ def test_recv_k_modes_agree(tmp_path, env, tile):
     _close(got, ref, 1e-11)
 
 
+FIXED = "adds dE/dH to the senders in fixed point"
+
+
+def test_recv_k_fp64_fixed_point(tmp_path):
+    """#766: untiled fp64 calls add the K-form receiver's dE/dH to the senders as fixed-point integers (identical
+    runs without the per-edge rows): the rows' results (TM_CONV_FIXED=0) to 1e-11, the same bits from a second
+    process and under graph replay; forced past a spill (TM_RECV_SPILL_OK=1) where the variant would fall back."""
+    _cuda()
+    got, err = _run(tmp_path, "fp64", {"TM_RECV_SPILL_OK": "1"})
+    assert FIXED in err, err[-2000:]
+    rows, err_r = _run(tmp_path, "fp64", {"TM_CONV_FIXED": "0"})
+    assert FIXED not in err_r
+    _close(got, rows, 1e-11)
+    tiled, _ = _run(tmp_path, "fp64", {"TM_RECV_SPILL_OK": "1"}, 7)  # (tiles keep the rows)
+    _close(got, tiled, 1e-11)
+    (tmp_path / "again").mkdir()
+    again, _ = _run(tmp_path / "again", "fp64", {"TM_RECV_SPILL_OK": "1"})
+    for k in got:
+        assert np.array_equal(got[k], again[k]), k
+        if "/run" in k:
+            assert np.array_equal(got[k], got[k.rsplit("/run", 1)[0]]), k
+    default, _ = _run(tmp_path, "fp64", {})  # (fixed point, or the rows where the variant spills)
+    _close(default, rows, 1e-11)
+
+
 # Alchemical calls (#748): the default K-form receivers drop dE/dY_00 at compile time; alchemical calls, whose edge
 # weights scale Y_00, take a second variant that keeps it (built at the first such call). max_ell 3 (NY 16: dE/dY_00
 # in its own reduce) and 2 (NY 9: dE/dr in slot NY), between ordinary calls.

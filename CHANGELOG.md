@@ -65,6 +65,10 @@
   stream and read repeated edge-array buffers in place (MACE-MP-0 Si 64 atoms fp32: 0.46 -> 0.31 ms per device-graph
   call, 0.47 -> 0.43 ms per ASE call; same bits). `TM_CG_LEAN=0`, `TM_SIO_EDGES=0` and `TM_GRAPH_USER_STREAM=0`
   restore the old steps (#765).
+- CUDA fp64: the layer-2 backward receiver pass adds dE/dH to the senders as fixed-point integers instead of writing
+  per-edge rows for a summing pass; runs stay identical, results change by about 5e-16 relative (ASE call, MACE-MP-0
+  medium on an A100: BaTiO3 20,480 atoms 55.7 -> 53.3 ms, Si 32,768 58.8 -> 56.5 ms; MACE-MPA-0 62.0 -> 60.0 and
+  67.3 -> 65.0 ms). `TM_CONV_FIXED=0` restores the rows (#766).
 
 ### Fixes
 
