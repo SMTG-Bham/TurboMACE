@@ -5,14 +5,14 @@ buffer and no sender pass. The order of those additions varies from run to run, 
 deterministic path to rounding but are not bit-identical. It is the fp32 default unless TM_DETERMINISTIC=1 (which
 tests/conftest.py sets for the suite; the reference runs here set it explicitly).
 
-TM_CONV_BASIS (on by default in fp64, off in fp32; 0 off, 1 on): a first conv on species-only input writes its
+TM_CONV_BASIS (on by default, in fp32 too since #747; 0 off, 1 on): a first conv on species-only input writes its
 weight columns as w_j(r) = sum_k X[k][j] b_k(r), sums b_k(r) Y(r) over each receiver's edges by sender species, and
 finishes with dense products. The basis b_k is the radial MLP's last hidden layer (X its last weights), or where
 that does not apply (or TM_CONV_BASIS_KIND=gs) a Gram-Schmidt fit to the columns. It is exact up to the basis
 (checked per column at load) and rounding, and deterministic. The linear that alone reads the conv's output is
 folded into the path's products (TM_CONV_BASIS_FOLD=0 keeps it apart; with the Gram-Schmidt basis in fp32 it is
-apart unless FOLD=1). In fp32 it is off unless asked for; its error there against fp64 is checked against the
-default path's (test_conv_basis_fp32_accuracy). Models where it does not apply (attention block: materialised
+apart unless FOLD=1). Its fp32 error against fp64 is checked against the path off's
+(test_conv_basis_fp32_accuracy). Models where it does not apply (attention block: materialised
 weights; the exact radial MLP) keep the default path, as do calls outside its limits (TM_CONV_BASIS_MIN nodes,
 TM_CONV_BASIS_ZMAX elements). The runs here set TM_CONV_BASIS_MIN=0: the sample structures are smaller than the
 default minimum.
@@ -118,7 +118,7 @@ def test_conv_basis_matches_default(tmp_path, precision):
     _cuda()
     ref, err0 = _run(tmp_path, precision, OFF)
     assert "conv basis" not in err0, err0
-    got, err = _run(tmp_path, precision, {} if precision == "fp64" else ON)  # (on by default in fp64)
+    got, err = _run(tmp_path, precision, {})  # (on by default)
     # one basis per model it applies to (seven: the hidden layer, the linear folded in), and the others refused for
     # their reasons (hidden_l2: no hidden layer narrower than half its 24 columns, nor a Gram-Schmidt fit)
     assert err.count(SPAN) == 7 and err.count(HIDDEN) == 7, err
@@ -140,10 +140,10 @@ def test_conv_basis_matches_default(tmp_path, precision):
 
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_conv_basis_gs_matches_default(tmp_path, precision):
-    """The Gram-Schmidt basis (TM_CONV_BASIS_KIND=gs; in fp32 only with TM_CONV_BASIS=1)."""
+    """The Gram-Schmidt basis (TM_CONV_BASIS_KIND=gs)."""
     _cuda()
     ref, _ = _run(tmp_path, precision, OFF)
-    got, err = _run(tmp_path, precision, {**ON, "TM_CONV_BASIS_KIND": "gs"})
+    got, err = _run(tmp_path, precision, {"TM_CONV_BASIS_KIND": "gs"})
     assert err.count(SPAN) == 7 and HIDDEN not in err and err.count(USED) == 7, err
     assert err.count(FOLDED) == (7 if precision == "fp64" else 0), err
     _close(got, ref, 1e-11 if precision == "fp64" else 2e-5, err)
@@ -182,7 +182,7 @@ def test_conv_basis_fold_matches_unfolded(tmp_path, precision):
     the same sums in another order. With density normalisation (MACE-MPA-0) the linear has taken the node_div's
     scale (#751), which the folded products apply after them."""
     _cuda()
-    on = ON  # (in fp32 the path is off by default)
+    on = {}  # (on by default)
     names = NAMES + [("density", "")]
     ref, err0 = _run(tmp_path, precision, {**on, "TM_CONV_BASIS_FOLD": "0"}, names)
     assert err0.count(USED) == 8 and FOLDED not in err0, err0
@@ -197,16 +197,10 @@ ACC_NAMES = [("density", ""), ("agnesi_zbl", ""), ("residual", ""), ("corr2_lmax
 ACC_SEEDS = 30  # structure sets (sample_structures' seeds) the pooled statistic runs over
 
 
-def _errors(got, ref):
-    """Per output, the largest fp32 deviation from the fp64 result relative to the output's largest entry."""
-    return {k: float(np.abs(got[k] - ref[k]).max() / max(np.abs(ref[k]).max(), 1e-30))
-            for k in ref if "/run" not in k and np.abs(ref[k]).max() > 0}
-
-
 def _pooled(got, ref):
     """Per model and quantity, the RMS of the fp32 deviations from the fp64 results over every structure set, each set
     scaled by its largest entry: errors the path adds in the same direction everywhere grow in it, and rounding
-    noise averages out, which on three small structures (_errors) it does not (run to run, with the same path, up
+    noise averages out, which on three small structures it does not (run to run, with the same path, up
     to ~1.3x there)."""
     dev = {}
     for k in ref:
@@ -217,21 +211,24 @@ def _pooled(got, ref):
 
 
 def test_conv_basis_fp32_accuracy(tmp_path):
-    """fp32 against fp64, over ACC_SEEDS structure sets: the path on (TM_CONV_BASIS=1: the hidden-layer basis, the
-    linear folded in) no worse than 2x the path off (_pooled; up to ~1.7x on an A100: the fused readout tail, #760,
-    and the composed linears, #763/#764, take up to 40% off the path off's error, little off the path on's; up to
-    ~1.3x before them), and the fp32 default (off) no worse than 1.5x the path off (_errors). The ratios of the
+    """fp32 against fp64, over ACC_SEEDS structure sets: the path on (the fp32 default since #747: the hidden-layer
+    basis, the linear folded in) no worse than 2x the path off (TM_CONV_BASIS=0; _pooled; up to ~1.7x on an A100: the
+    fused readout tail, #760, and the composed linears, #763/#764, take up to 40% off the path off's error, little
+    off the path on's; up to ~1.3x before them), and TM_CONV_BASIS=1 the same bits as the default. The ratios of the
     linear kept apart and of the Gram-Schmidt basis (forces and stress up to ~3.3x) are printed."""
     _cuda()
     acc = dict(names=ACC_NAMES, seeds=ACC_SEEDS)
     ref, _ = _run(tmp_path, "fp64", OFF, **acc)
-    off, _ = _run(tmp_path, "fp32", OFF, **acc)
-    dflt, err = _run(tmp_path, "fp32", {}, **acc)
-    on, err_on = _run(tmp_path, "fp32", ON, **acc)
+    off, err_off = _run(tmp_path, "fp32", OFF, **acc)
+    assert USED not in err_off, err_off
+    on, err_on = _run(tmp_path, "fp32", {}, **acc)
     assert err_on.count(USED) == len(ACC_NAMES) and err_on.count(FOLDED) == len(ACC_NAMES), err_on
     assert err_on.count(HIDDEN) == len(ACC_NAMES), err_on
-    unf, _ = _run(tmp_path, "fp32", {**ON, "TM_CONV_BASIS_FOLD": "0"}, **acc)
-    gs, err_gs = _run(tmp_path, "fp32", {**ON, "TM_CONV_BASIS_KIND": "gs"}, **acc)
+    forced, _ = _run(tmp_path, "fp32", ON, **acc)
+    for k in on:
+        assert np.array_equal(on[k], forced[k]), k
+    unf, _ = _run(tmp_path, "fp32", {"TM_CONV_BASIS_FOLD": "0"}, **acc)
+    gs, err_gs = _run(tmp_path, "fp32", {"TM_CONV_BASIS_KIND": "gs"}, **acc)
     assert err_gs.count(USED) == len(ACC_NAMES) and HIDDEN not in err_gs, err_gs
     p_off = _pooled(off, ref)
     ratio = {}
@@ -242,10 +239,6 @@ def test_conv_basis_fp32_accuracy(tmp_path):
     p_on = _pooled(on, ref)
     for k in p_off:
         assert p_on[k] <= 2.0 * p_off[k] + 1e-12, (k, p_on[k], p_off[k], ratio["on"])
-    e_off, e_dflt = _errors(off, ref), _errors(dflt, ref)
-    for k in e_off:
-        assert e_dflt[k] <= 1.5 * e_off[k] + 1e-9, (k, e_dflt[k], e_off[k])
-    assert USED not in err and "fp32: off unless TM_CONV_BASIS=1" in err, err
 
 
 def test_conv_atomic_and_basis_together(tmp_path):

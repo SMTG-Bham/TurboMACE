@@ -772,22 +772,21 @@ struct CConv : COp {
   // 0.02-0.06 ms at 64 atoms in fp64 and it breaks even near 150 (128 atoms: even; 216: 3% faster; 300: 7%; 1000:
   // 13%), so the fp64 floor is 200. (With its backward split over more warps on small graphs, #767, a floor of 100
   // is 2-10% faster per call at 128-144 atoms and even at 64, but a batch above it and its systems computed one per
-  // call would then take different paths, about 1e-13 apart: not changed.) With TM_CONV_BASIS=1 in fp32 it costs
+  // call would then take different paths, about 1e-13 apart: not changed.) In fp32 it costs
   // 0.06-0.14 ms at 64 atoms and breaks even near 250 (MP-0) to 400 (MPA-0) atoms; the fp32 floor stays 1000. Every edge kernel warp scans its
   // receiver's edges for one sender element, so the scan grows with the elements: per call, a 13 500-atom fcc alloy
   // (fp32, 29 ms) gains 3.1 ms with one element, 2.2 ms with four and 0.7 ms with eight (more: not measured).
-  // TM_CONV_BASIS: 0 off, any other value on; unset or empty: on in fp64, off in fp32 (basis_fp32_default). In fp32
-  // Q and the folded G are formed in double from the radial MLP's unrounded last weights and rounded once, and the
-  // forward products run on cuBLAS (basis_gemm). With the hidden-layer basis and the linear folded in (what
-  // TM_CONV_BASIS=1 gives there) the largest errors against fp64 over Si 64-4096 and BaTiO3 135 are then within
-  // 1.11x of the default path's (MACE-MP-0 medium and MPA-0: energy 1.01x, forces 1.04-1.11x, stress 0.45-0.67x;
-  // before, with X rounded to fp32 and 3xTF32 products, MPA-0's energy was 1.9x and its stress per structure up to
-  // 4.4x the default's), and on small random models the RMS error over 30 structure sets within 1.3x (the
+  // TM_CONV_BASIS: 0 off, any other value on; unset or empty: on (in fp32 too since #747, basis_fp32_default). In
+  // fp32 Q and the folded G are formed in double from the radial MLP's unrounded last weights and rounded once, and
+  // the forward products run on cuBLAS SGEMM (basis_gemm). With the hidden-layer basis and the linear folded in the
+  // largest errors against fp64 over Si 64-32 768 and BaTiO3 20 480 (MACE-MP-0 medium and MPA-0, A100) are within
+  // 1.2x of the path off's (energy 0.5-1.2x, forces 0.9-1.0x, stress 0.8-0.85x; before, with X rounded to fp32
+  // and 3xTF32 products, MPA-0's energy was 1.9x and its stress per structure up to 4.4x the path off's), and on
+  // small random models the RMS error over 30 structure sets within 2x (test_conv_basis_fp32_accuracy; the
   // Gram-Schmidt basis: forces and stress up to 3.3x). Per structure the ratios move by up to 2.5x with the
   // summation order alone (TM_DETERMINISTIC=0) on cells whose error is far below the largest.
-  // TM_CONV_BASIS unset in fp32: the basis path's default there (the one switch to flip; the tests that expect it
-  // off in fp32 read TM_DEBUG's "not used (fp32: ...)")
-  static constexpr bool basis_fp32_default = false;
+  // basis_fp32_default: the default with TM_CONV_BASIS unset in fp32 (false: off unless TM_CONV_BASIS=1)
+  static constexpr bool basis_fp32_default = true;
   static int conv_basis_env() {
     static const int v = [] {
       const char* e = std::getenv("TM_CONV_BASIS");

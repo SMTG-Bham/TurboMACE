@@ -49,11 +49,12 @@
   unchanged); fp32 keeps the previous kernel, `TM_FWD_STAGE=0/1` chooses (#759).
 - CUDA fp64: the first interaction layer sums the radial MLP's hidden layer over each atom's edges and finishes
   with dense products that include the following linear, about 13% off a 32 768-atom Si call (MACE-MP-0 medium
-  83.6 to 72.4 ms, MACE-MPA-0 91.5 to 79.8 ms; A100); `TM_CONV_BASIS=0` turns it off, `1` on in fp32 (40.2 and
-  43.7 ms against 46.4 and 50.4), where it is off by default; used from 200 atoms in fp64, 1000 in fp32
-  (`TM_CONV_BASIS_MIN`) (#747).
-- CUDA fp32 with `TM_CONV_BASIS=1`: the basis path's largest errors against fp64 are now within 1.1x of the default
-  path's on MACE-MP-0 and MPA-0 (MPA-0's energy error was 1.9x), at 2-5% of its speed-up (#747).
+  83.6 to 72.4 ms, MACE-MPA-0 91.5 to 79.8 ms; A100); `TM_CONV_BASIS=0` turns it off; used from 200 atoms in fp64,
+  1000 in fp32 (`TM_CONV_BASIS_MIN`) (#747).
+- CUDA fp32: the basis path's largest errors against fp64 on MACE-MP-0 and MPA-0 are within 1.2x of the path off's
+  (MPA-0's energy error was 1.9x), at 2-5% of its speed-up (#747).
+- CUDA fp32: the first-layer basis path is on by default, as in fp64 (Si 32,768 atoms, ASE call on an A100:
+  MACE-MP-0 31.8 -> 25.6 ms, MACE-MPA-0 36.1 -> 29.9 ms) (#747).
 - CUDA: the first interaction layer's convolution has kernels for its scalar input (32 768 Si atoms, MACE-MP-0 fp32:
   6.8 -> 5.3 ms, 32.8 -> 31.4 ms per call; `TM_CONV_L0=0` turns them off), and the fp64 basis path's backward
   splits small graphs' edges over more warps (64 atoms: 64 -> 21 us, same bits) (#767).

@@ -88,6 +88,7 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | Setting | Effect |
 | --- | --- |
 | `OMP_NUM_THREADS` | Use this many OpenMP threads unless a model sets its own count. |
+| `TM_CONV_BASIS=0` | Turn off the CUDA first-layer basis path, which sums the radial MLP's hidden layer over each atom's edges and finishes with dense products. It is on from 200 atoms in fp64 and 1,000 in fp32 (13-20% faster per call at 32,768 atoms); results differ at the level of rounding. |
 | `TM_CUDA_ALLOCATOR=torch` | Use the PyTorch caching allocator for CUDA engine buffers. Set before loading the first CUDA model. |
 | `TM_DEBUG=1` | Print spline table sizes, kernel choices and memory plans. Unset the variable to disable all debug output. Even `TM_DEBUG=0` enables Python debug messages. |
 | `TM_DETERMINISTIC=1` | Make CUDA fp32 model evaluations identical bit for bit between runs. By default the fp32 backward adds some gradients with atomic operations, whose order varies, so forces and stress differ in the last bits between runs (about 2 ms faster per call at 20,000 atoms). fp64 runs are identical by default. |
