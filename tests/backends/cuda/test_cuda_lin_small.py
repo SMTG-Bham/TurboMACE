@@ -194,6 +194,23 @@ def test_lin_compose_elem_bias(precision):
     assert (np.abs(tiled - eager) / np.maximum(1.0, np.abs(eager))).max() <= (1e-12 if precision == "fp64" else 1e-5)
 
 
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_lin_big_sum(precision):
+    """Above TM_LIN_BIG_N (forced to 0 here, with no small-row range), a direction that sums several paths into a block
+    takes the large-tile kernel (TM_LIN_BIG_SUM, #764, default in fp64) and the others cuBLAS: to rounding of all-cuBLAS, which
+    TM_LIN_BIG_SUM=0 gives bit for bit; deterministic and the same under graph replay."""
+    tc = {} if precision == "fp64" else {"TM_LIN_TC": "0"}
+    on = {**tc, "TM_LIN_SMALL_N": "0", "TM_LIN_BIG_N": "0", "TM_LIN_BIG_SUM": "1", "TM_GRAPH": "0",
+          "TM_DETERMINISTIC": "1"}  # (fp32: off unless set)
+    ref = _run(precision, {**on, "TM_LIN_BIG": "0"}, variants=BIG_VARIANTS)
+    eager = _run(precision, on, variants=BIG_VARIANTS)
+    assert np.array_equal(ref, _run(precision, {**on, "TM_LIN_BIG_SUM": "0"}, variants=BIG_VARIANTS))
+    assert np.array_equal(eager, _run(precision, {**on, "TM_GRAPH": "1"}, variants=BIG_VARIANTS))
+    rel = np.abs(eager - ref) / np.maximum(1.0, np.abs(ref))
+    assert rel.max() <= (1e-11 if precision == "fp64" else 1e-4), rel.max()
+    assert not np.array_equal(eager, ref)  # (some message linear sums several paths)
+
+
 def test_sorted_offsets_bit_identical():
     """The CSR offsets of the device graph from the sorted keys (TM_SORTED_OFFSETS) equal the counted ones: same bits."""
     on = {"TM_GRAPH": "0", "TM_SORTED_OFFSETS": "1", "TM_DEVICE_GRAPH_EDGES": "1"}

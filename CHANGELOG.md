@@ -20,6 +20,10 @@
 - CUDA: MACE-MP-0's first product linear, with its skip connection as a per-element bias, is composed into the
   linears that read it, and the first readout's per-element constant joins the float64 energy shifts (about 0.6 ms of
   GPU time per 32,768-atom fp64 call; rounding-level change, `TM_LIN_COMPOSE=0` restores it) (#764).
+- CUDA linears, fp64: above 16,384 atoms too, a linear direction that sums several paths into a block (the second
+  layer's message linear forward) runs as one large-tile launch instead of one cuBLAS GEMM per path: 0.45 ms of GPU
+  time off a 32,768-atom MACE-MP-0 call, MACE-MPA-0 about 1% per call (`TM_LIN_BIG_SUM=0` restores it; fp32 keeps
+  the GEMMs unless `TM_LIN_BIG_SUM=1`) (#764).
 - ASE calculator on CUDA: about 0.1 ms less host time per call on small structures (15% at 64 atoms, 7% at 512 on an
   A100), with the same results (#749).
 - CUDA: density normalisation is folded into the linear layer before it, and several small kernels are merged or

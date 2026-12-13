@@ -1369,15 +1369,19 @@ struct CLinear : COp {
     big_mode = int(env_int("TM_LIN_BIG", -1));
     big_bn = int(env_int("TM_LIN_BIG_BN", 0));
     big_max_n = env_int("TM_LIN_BIG_N", 16384);
+    big_sum = int(env_int("TM_LIN_BIG_SUM", sizeof(fp) == 8 ? 1 : 0));
   }
   void set_ok() {  // (also after compose_linears changed the irreps and paths)
     ls_ok = nw_ok = true;
+    sum_fwd = sum_bwd = false;
     for (const Irreps* ir : {&ir_in, &ir_out})
       for (const auto& B : ir->b) ls_ok = ls_ok && B.mul % lsm::VW == 0;
     for (size_t b = 0; b < std::max(ir_in.b.size(), ir_out.b.size()); ++b) {  // paths per block within one launch
       int ni = 0, no = 0;
       for (const auto& pq : paths) ni += pq.first == int(b), no += pq.second == int(b);
       nw_ok = nw_ok && ni <= lsm::MAXTERM && no <= lsm::MAXTERM;
+      sum_bwd = sum_bwd || ni > 1;
+      sum_fwd = sum_fwd || no > 1;
     }
     ls_ok = ls_ok && nw_ok;
   }
@@ -1398,12 +1402,21 @@ struct CLinear : COp {
   // 1 forced at any size, default from TM_LIN_SMALL_N to TM_LIN_BIG_N nodes (16384: on A100 they are ~10% faster
   // than the GEMMs at 4096 atoms, as fast at 20480 and up to 4% slower at 32768, where cuBLAS keeps them).
   // TM_LIN_BIG_BN: their output columns per CTA (64, the default, faster in both precisions on A100; or 128)
-  int big_mode = -1, big_bn = 0;
+  // TM_LIN_BIG_SUM (#764; 0 off, 1 on; default on in fp64): above TM_LIN_BIG_N too, a direction in which some block
+  // sums more than one path (the second layer's message linear forward: ten paths into four output blocks) takes the
+  // large-tile kernel, which sums the paths in one pass as symmetrix's one GEMM per l over the stacked blocks, where
+  // cuBLAS reads and writes the output once per path; a direction with one path per block (that linear's backward)
+  // keeps cuBLAS there. (fp32 with TM_LIN_TC=0: as fast as the GEMMs at 32,768 atoms on an A100 and a ~10% larger
+  // force error against fp64, its longer fp32 sums: off by default)
+  int big_mode = -1, big_bn = 0, big_sum = 1;
   int64_t big_max_n = 16384;
+  bool sum_fwd = false, sum_bwd = false;  // (set_ok) some output (input) block is written by more than one path
   bool big() const { return sizeof(fp) == 8 || tc_mode == 0; }  // the "tc" path runs the kernels without TF32
-  bool use_tc(const CudaEngineImpl& E, const void* x, const void* y) const {
+  bool use_tc(const CudaEngineImpl& E, const void* x, const void* y, bool bwd = false) const {
     if (!ls_ok || ((uintptr_t(x) | uintptr_t(y)) & 15)) return false;
-    if (big()) return big_mode != 0 && (big_mode == 1 || (E.g.N > ls_max_n && E.g.N <= big_max_n));
+    if (big())
+      return big_mode != 0 && (big_mode == 1 || (E.g.N > ls_max_n && (E.g.N <= big_max_n ||
+                                                                       (big_sum && (bwd ? sum_bwd : sum_fwd)))));
     if (fp32_exact) return false;  // (TF32 below: the big kernels above run without it)
     return tc_mode == 1 || E.g.N > ls_max_n;
   }
@@ -1662,10 +1675,10 @@ struct CLinear : COp {
     // the folded node_div's backward first: dE/drho, and dE/dy scaled to the dE/dx this linear reads, in place, or
     // (TM_LIN_DIV unset or 2, the 128 x 64 TF32 kernel) as that kernel reads it, saving the pass that writes it
     static const bool rows_bwd = env_int("TM_LIN_DIV", 2) >= 2;
-    const bool sc_rows = fold && rows_bwd && X.needs_grad && N > 0 && use_tc(E, gy, gx) && tc2_on(E);
+    const bool sc_rows = fold && rows_bwd && X.needs_grad && N > 0 && use_tc(E, gy, gx, true) && tc2_on(E);
     if (fold) fold->backward(E, E.val(out).data.p, E.val(out).grad.p, X.needs_grad && !sc_rows, ovw(1));
     if (!X.needs_grad) return;
-    if (N > 0 && use_tc(E, gy, gx)) {
+    if (N > 0 && use_tc(E, gy, gx, true)) {
       run_small(E, true, gy, gx, !ovw(0), true, false, sc_rows ? E.val(fold->rho).data.p : nullptr);
       return;
     }

@@ -101,7 +101,8 @@ def adapt(name: str, source: str) -> str:
         for backward in (False, True):
             x, y, acc = ("gy", "gx", "!ovw(0)") if backward else ("x", "y", "false")
             for path in ("tc", "small", "narrow"):
-                call = f"use_{path}(E)" if path == "narrow" else f"use_{path}(E, {x}, {y})"
+                call = (f"use_{path}(E)" if path == "narrow" else
+                        f"use_{path}(E, {x}, {y}{', true' if backward and path == 'tc' else ''})")
                 # the call's trailing arguments (path flags, the folded density scale) are free
                 pattern = (re.escape(f"    if (N > 0 && {call}) {{\n"
                                      f"      run_small(E, {'true' if backward else 'false'}, {x}, {y}, {acc}")
@@ -113,7 +114,7 @@ def adapt(name: str, source: str) -> str:
         # the folded density scale rides on the small-row kernels only: HIP's generic linear scales separately
         source = once(source, "    const fp* rs = fold ? E.val(fold->rho).data.p : nullptr;\n", "")
         source = once(source,
-                      "    const bool sc_rows = fold && rows_bwd && X.needs_grad && N > 0 && use_tc(E, gy, gx) && tc2_on(E);\n",
+                      "    const bool sc_rows = fold && rows_bwd && X.needs_grad && N > 0 && use_tc(E, gy, gx, true) && tc2_on(E);\n",
                       "    const bool sc_rows = false;\n    (void)rows_bwd;\n")
         # (compose_linears: the small-row eligibility it refreshes is CUDA-only)
         source = once(source, "        R->set_ok();\n", "")
