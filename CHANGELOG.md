@@ -50,6 +50,13 @@
 
 ### Performance
 
+- **fp32 CPU spline table rows are interleaved**: each row stores its columns in chunks of 16 as `[A, B, C, D][16]`,
+  so a column's four coefficients share one 64-byte line instead of sitting in four arrays a row apart. Values and
+  arithmetic are unchanged: results are bit-identical. `TM_SPLINE_ILV=0` keeps the old layout.
+  - Grace, LAMMPS, c-LLZO 1536 atoms, fp32, ms per step: MACE-MP-0 medium -13.6% at 18 x 8 ranks x threads and
+    -4.6% at 1 x 144, MACE-MPA-0 medium -12.4% and -2.3%, with 16-byte vectors (job 5994848). With the spline
+    tables also shared between ranks: MP-0 -8.6% and -4.7%, MPA-0 -5.3% and -4.4% (job 6001080).
+  - Apple M-series, 8 threads: MPA-0 2-4% faster, MP-0 within the spread. fp64 is unaffected.
 - CUDA mixed (#746; default since, see Changed): `TM_MX_K32=1` gives the split-fp16 linears one row scale and fragment per 32-wide K
   chunk (bias correction +2 ulp, `TM_MX_FIX`), and the compact fp16 spline rows (`TM_MX_H16`) run their forward
   two channels per thread. With `TM_MX_K32=1 TM_MX_H16=2`, A100 native calls, MACE-MP-0 BaTiO3 20,480 atoms
