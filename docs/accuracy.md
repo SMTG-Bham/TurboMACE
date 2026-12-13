@@ -40,8 +40,11 @@ and two close-contact cells, A100): relative force and stress errors and energy 
 | MACE-MP-0 | mixed | 8.9 × 10⁻⁷ | 3.3 × 10⁻⁷ | 1.0 × 10⁻⁷ |
 | MACE-MPA-0 | fp32 | 1.5 × 10⁻⁶ | 4.1 × 10⁻⁷ | 1.3 × 10⁻⁷ |
 | MACE-MPA-0 | mixed | 1.1 × 10⁻⁶ | 6.2 × 10⁻⁷ | 1.1 × 10⁻⁷ |
+| MACE-MP-0 | mixed, `TM_MX_H16=1` | 1.0 × 10⁻⁶ | 6.2 × 10⁻⁷ | 1.0 × 10⁻⁷ |
+| MACE-MPA-0 | mixed, `TM_MX_H16=1` | 1.3 × 10⁻⁶ | 6.2 × 10⁻⁷ | 1.1 × 10⁻⁷ |
 
-The plain float32 rows are for comparison. Plain fp32 and fp64 results are unchanged by the mode. `TM_LIN_TC=0`
+The plain float32 rows are for comparison. `TM_MX_H16=1` (opt-in) reads the layer convolutions' radial spline
+coefficients from a compact table with the quadratic and cubic terms in fp16 (see the configuration reference). Plain fp32 and fp64 results are unchanged by the mode. `TM_LIN_TC=0`
 keeps the linears and the basis products off tensor cores. Results are identical between
 runs with `TM_DETERMINISTIC=1`, as for fp32. Use fp64 for Hessians, phonons and other finite-difference work.
 

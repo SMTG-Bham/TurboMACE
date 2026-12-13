@@ -45,7 +45,7 @@ np.save({out!r}, np.stack(out))
 VARIANTS = ("corr4", "hidden_l2", "bias_readout_multihead")
 _REMOVE = ("TM_PROFILE", "TM_LIN_SMALL_N", "TM_LIN_BIG", "TM_LIN_BIG_BN", "TM_LIN_BIG_N", "TM_LIN_BIG_SUM",
            "TM_LIN_COMPOSE", "TM_LIN_EMBED", "TM_FUSE", "TM_MX_LIN", "TM_MX_BN", "TM_MX_E64", "TM_MX_BASIS_MIN",
-           "TM_CONV_BASIS", "TM_CONV_BASIS_MIN", "TM_LIN_TC", "TM_DETERMINISTIC", "TM_GRAPH",
+           "TM_CONV_BASIS", "TM_CONV_BASIS_MIN", "TM_LIN_TC", "TM_DETERMINISTIC", "TM_GRAPH", "TM_MX_H16",
            "TM_MX_BFWD", "TM_MX_FIX", "TM_MX_BBWD", "TM_CONV_BASIS_FOLD", "TM_CONV_BASIS_ELEM", "TM_LIN_COMPOSE_DIV")
 
 
@@ -66,13 +66,16 @@ def _run(precision, env=None, variants=VARIANTS):
 
 # the small graph (216 nodes) takes the small-row kernel by default: TM_LIN_TC=1 puts every linear on the mixed one
 _FORCED = {"TM_LIN_SMALL": "0", "TM_LIN_TC": "1"}
+# the compact fp16 spline rows of the layer convs' forward and K-form receivers (opt-in; 2: the forward only)
+_H16 = {"TM_MX_H16": "1"}
 
 
 def _rel(a, ref):  # per run and quantity: |a - ref| relative to the largest |ref| of that quantity
     return np.abs(a - ref).max() / max(np.abs(ref).max(), 1e-30)
 
 
-@pytest.mark.parametrize("env", [{}, _FORCED], ids=["default", "forced"])
+@pytest.mark.parametrize("env", [{}, _FORCED, _H16, {"TM_MX_H16": "2"}],
+                         ids=["default", "forced", "fp16_tables", "fp16_tables_forward"])
 def test_mixed_error_bound(env):
     ref = _run("fp64", {"TM_GRAPH": "0"})
     mixed = _run("mixed", {**env, "TM_GRAPH": "0"})
@@ -91,7 +94,13 @@ def test_mixed_kernels_ran():
     assert not np.array_equal(plain, mixed)
 
 
-@pytest.mark.parametrize("env", [{}, _FORCED], ids=["default", "forced"])
+def test_mixed_fp16_tables_ran():
+    plain = _run("mixed", {"TM_DETERMINISTIC": "1", "TM_GRAPH": "0"})
+    h16 = _run("mixed", {**_H16, "TM_DETERMINISTIC": "1", "TM_GRAPH": "0"})
+    assert not np.array_equal(plain, h16)
+
+
+@pytest.mark.parametrize("env", [{}, _FORCED, _H16], ids=["default", "forced", "fp16_tables"])
 def test_mixed_deterministic_and_graph_replay(env):
     eager = _run("mixed", {**env, "TM_DETERMINISTIC": "1", "TM_GRAPH": "0"})
     again = _run("mixed", {**env, "TM_DETERMINISTIC": "1", "TM_GRAPH": "0", "TM_MX_BN": "0"})  # another process
@@ -107,9 +116,11 @@ def test_mixed_tile_width_same_bits():
     assert np.array_equal(a, b)
 
 
-def test_mixed_engine_switch():
+@pytest.mark.parametrize("env", [{}, _H16], ids=["default", "fp16_tables"])
+def test_mixed_engine_switch(env):
     """engine.mixed can be set on the float32 engine and back (plain fp32 again: its bits), not on the fp64 one; a
-    new element set in mixed precision (new radial tables) stays within the bound of fp64."""
+    new element set in mixed precision (new radial tables; fp16_tables: their compact rows again) stays within the
+    bound of fp64."""
     tests = str(Path(__file__).resolve().parents[2])
     src = f"""
 import sys, dataclasses, numpy as np
@@ -152,8 +163,8 @@ try:
 except ValueError:
     pass
 """
-    run_python(src, env=python_env({"TM_LIN_SMALL": "0", "TM_LIN_TC": "1", "TM_DETERMINISTIC": "1"}, remove=_REMOVE),
-               options=("-W", "ignore"))
+    run_python(src, env=python_env({"TM_LIN_SMALL": "0", "TM_LIN_TC": "1", "TM_DETERMINISTIC": "1", **env},
+                                   remove=_REMOVE), options=("-W", "ignore"))
 
 
 _DENSITY = r"""
