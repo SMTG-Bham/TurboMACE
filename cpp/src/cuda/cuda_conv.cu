@@ -2611,9 +2611,9 @@ using turbomace::cuda_detail::csr_row;
     auto k_bad = [&] {
       static const bool spill_ok = env_flag("TM_RECV_SPILL_OK");
       const int need = recv_threads(wm);
-      auto bad = [&](CUfunction f) {
+      auto bad = [&](CUfunction f, bool spill = true) {
         int m = 0;
-        return f && ((!spill_ok && spills(f)) ||
+        return f && ((spill && !spill_ok && spills(f)) ||
                      (cuFuncGetAttribute(&m, CU_FUNC_ATTRIBUTE_MAX_THREADS_PER_BLOCK, f) == CUDA_SUCCESS && m < need));
       };
       if (env_flag("TM_DEBUG"))
@@ -2626,7 +2626,11 @@ using turbomace::cuda_detail::csr_row;
             fprintf(stderr, "conv: K-form %s (bounds %d blocks): %d registers, %d local bytes\n", nm, recv_k_bounds(wm), r,
                     l);
           }
-      bool b = bad(f_recv) || bad(f_gh) || bad(f_ga);
+      // fp64: spills judged by the plain receiver (and its path groups) alone, which every module compiles, so the
+      // receiver form, and the plain receiver's bits, do not depend on which variants a call needs (the per-edge rows
+      // of a 16-channel model spill 64 bytes where its plain receiver does not); fp32: by every variant, as before
+      const bool all = std::is_same_v<fp, float>;
+      bool b = bad(f_recv) || bad(f_gh, all) || bad(f_ga, all);
       for (CUfunction f : gkw[1]) b = b || bad(f);
       return b;
     };
@@ -2755,12 +2759,15 @@ using turbomace::cuda_detail::csr_row;
     auto bad = [&] {
       const int need = recv_threads(wm);
       static const bool spill_ok = env_flag("TM_RECV_SPILL_OK");
-      auto one = [&](CUfunction f) {
+      auto one = [&](CUfunction f, bool spill = true) {
         int l = 0, m = 0;
-        return f && ((!spill_ok && cuFuncGetAttribute(&l, CU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES, f) == CUDA_SUCCESS && l > 0) ||
+        const bool sp = f && spill && !spill_ok &&
+                        cuFuncGetAttribute(&l, CU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES, f) == CUDA_SUCCESS && l > 0;
+        return f && (sp ||
                      (cuFuncGetAttribute(&m, CU_FUNC_ATTRIBUTE_MAX_THREADS_PER_BLOCK, f) == CUDA_SUCCESS && m < need));
       };
-      bool b = one(alch_recv[w]) || one(alch_gh[w]) || one(alch_ga[w]);
+      const bool all = std::is_same_v<fp, float>;  // (fp64: spills of the plain receiver alone, as k_bad)
+      bool b = one(alch_recv[w]) || one(alch_gh[w], all) || one(alch_ga[w], all);
       for (CUfunction f : alch_grp[w]) b = b || one(f);
       return b;
     };
