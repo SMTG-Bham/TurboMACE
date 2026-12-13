@@ -10,6 +10,9 @@
 
 ### Performance
 
+- ASE calculator on CUDA: a neighbour-list rebuild keeps the GPU list on the device instead of copying it to the host
+  and back, about 4 ms instead of 42-50 ms per rebuild at 20,000-33,000 atoms (Langevin MD at 1000 K 6-15% faster
+  on an A100), with the same results (#762).
 - ASE calculator on CUDA: about 0.1 ms less host time per call on small structures (15% at 64 atoms, 7% at 512 on an
   A100), with the same results (#749).
 - CUDA: density normalisation is folded into the linear layer before it, and several small kernels are merged or
