@@ -2505,8 +2505,8 @@ bool linear_fold(COp& op, LinearFoldView& f, std::function<bool(CudaEngineImpl&,
 // into them: each reader R reads P's input instead, with the weights W_P W_R of every path pair through P's output
 // blocks (float64 products of the program's weights, rounded once; per element for an elem_linear), and P goes.
 // P's products and its pass over the features are saved, forward and backward (MACE-MPA-0: the first layer's
-// product linear into the second layer's up and skip linears and the first readout). In program order, before any
-// plan and before the convs' preparation (which may fold a composed linear into the conv basis).
+// product linear into the second layer's up and skip linears and the first readout). A linear of a conv's output
+// stays (the conv basis may fold it). In program order, before any plan and before the convs' preparation.
 // a per-element bias on the linear's output (#760's CLinear::ebias): never composed, as P or R
 static bool elem_bias(const CLinear& L) { return L.ebias.p != nullptr; }
 
@@ -2531,6 +2531,8 @@ void compose_linears(CudaEngineImpl& E) {
     if (!P || P->per_elem || !P->bias.empty() || P->in[0] == P->out || listed(E.out_values, P->out) ||
         listed(E.grad_out_values, P->out))
       return false;
+    for (const auto& op : ops)  // (a conv's output: the conv basis folds the linear reading it, TM_CONV_BASIS_FOLD)
+      if (op->out == P->in[0] && op->tag == "conv") return false;
     const auto rs = readers(P->out);
     if (rs.empty()) return false;
     for (int i : rs) {

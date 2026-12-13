@@ -13,9 +13,10 @@
 - CUDA: fewer kernels per call: the last layer's tail and both readouts in one kernel, the first skip folded into a
   bias, spline rows located once (MACE-MP-0 Si 64 atoms: 45 -> 27 kernels, 0.55 -> 0.48 ms per ASE call fp32, 0.73 ->
   0.66 fp64; 7% at 512 atoms). Same results to rounding; `TM_FUSE=0` restores the separate ops (#760).
-- CUDA linears (fp64, and fp32 with `TM_LIN_TC=0`): one launch per linear between 512/768 and 16,384 atoms (2.5% off
-  a 4,096-atom fp64 call), and the conv-basis products in one launch; MACE-MPA-0's first product linear is composed
-  into the linears that read it, ~1% per call, rounding-level change (`TM_LIN_COMPOSE=0` restores it) (#763).
+- CUDA linears (fp64, and fp32 with `TM_LIN_TC=0`): one launch per linear between 512/768 and 16,384 atoms, and the
+  conv-basis products in one launch: 1-4% off 512-4,096-atom fp64 calls on an A100, the same above. MACE-MPA-0's
+  first product linear is composed into the linears that read it, ~1% per call, rounding-level change
+  (`TM_LIN_COMPOSE=0` restores it) (#763).
 - ASE calculator on CUDA: about 0.1 ms less host time per call on small structures (15% at 64 atoms, 7% at 512 on an
   A100), with the same results (#749).
 - CUDA: density normalisation is folded into the linear layer before it, and several small kernels are merged or
