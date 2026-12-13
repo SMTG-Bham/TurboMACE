@@ -191,6 +191,21 @@ def test_conv_basis_fold_matches_unfolded(tmp_path, precision):
     _close(got, ref, 1e-12 if precision == "fp64" else 2e-5, err)
 
 
+@pytest.mark.parametrize("env", [{"TM_LIN_BIG": "0"}, {"TM_REX_TC": "1"}])
+def test_conv_basis_fp32_products(tmp_path, env):
+    """fp32: the basis products in one launch each way on the plain-FMA large-tile kernel (k_lin_simt, the default
+    since #747) against one cuBLAS GEMM per path (TM_LIN_BIG=0) and the backward on 3xTF32 (TM_REX_TC=1): the same
+    sums in another order."""
+    _cuda()
+    ref, err0 = _run(tmp_path, "fp32", env)
+    assert err0.count(USED) == 7, err0
+    (tmp_path / "default").mkdir()
+    got, err = _run(tmp_path / "default", "fp32", {})
+    assert err.count(USED) == 7 and err.count(FOLDED) == 7, err
+    _close(got, ref, 2e-5, err)
+    assert any(not np.array_equal(got[k], ref[k]) for k in ref if k.startswith("residual/"))
+
+
 # MACE-MPA-0-like blocks (density normalisation; Agnesi transform and ZBL), then the other models the path takes
 ACC_NAMES = [("density", ""), ("agnesi_zbl", ""), ("residual", ""), ("corr2_lmax2", ""), ("lmax4", ""),
              ("three_layers", ""), ("plain_first", ""), ("wide", "")]

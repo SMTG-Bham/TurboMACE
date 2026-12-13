@@ -403,8 +403,9 @@ __global__ void k_conv_bwd_send(int64_t N, int64_t NH, int64_t n0, const int32_t
 // A first conv whose input is a per-species constant (embedding -> linear, scalars only) reads K spline columns
 // cols[k] that span all its weight columns (column lo + j = sum_k X[k][j] col_k, see CConv::basis_prepare). Per
 // receiver n and sender species z the edges are summed once into P = sum col_k(r) Y_lm(r); the conv output and its
-// gradient are then dense products with Q[z][k][j] = cg X[k][j] h_z[channel of j] (one per path; in fp32 cuBLAS,
-// the backward on 3xTF32 tensor cores with TM_REX_TC=1, see basis_gemm). P is stored by harmonic block so that a path's rows are one matrix: row (l^2 N + n (2l + 1) + m), column
+// gradient are then dense products with Q[z][k][j] = cg X[k][j] h_z[channel of j] (one per path, in one launch: in
+// fp32 plain FMAs, the backward on 3xTF32 tensor cores with TM_REX_TC=1, see basis_gemm). P is stored by harmonic
+// block so that a path's rows are one matrix: row (l^2 N + n (2l + 1) + m), column
 // z Kp + k, with K padded to Kp = 32 KPL (zero columns).
 // The K columns are copied once into a compact table bt (row q of the radial table -> Kp columns, fp32 [Kp][4], fp64
 // [2][Kp][2]), so that a warp's coefficient loads of 32 columns are one contiguous 512-byte span.
@@ -1241,27 +1242,30 @@ struct CConv : COp {
     }
     CK(cudaGetLastError());
   }
-  // C[m, n] (= or +=) A[m, k] B[k, n], all row-major and dense: fp32 on the 3xTF32 tensor-core kernel (tc_gemm),
-  // or (sgemm) on cuBLAS. The forward products take cuBLAS: their sums over the basis terms cancel, and 3xTF32's
-  // rounding there is biased enough to show in sums over all atoms (fp32 against fp64, with Q and G from unrounded
-  // X: MACE-MPA-0 energy 1.9x the path off's, compressed Si stress 3.2x; cuBLAS: 1.0x and 1.8x), at ~0.1 ms per call
-  // on Si 32 768 and ~0.2 ms on BaTiO3 20 480 (A100). The backward's products (dE/dP) take cuBLAS too since #747
-  // (TF32 is opt-in in fp32): 3xTF32 there (TM_REX_TC=1) changes no error above the run-to-run spread and saves
-  // ~0.2 ms on BaTiO3.
+  // C[m, n] (= or +=) A[m, k] B[k, n], all row-major and dense, where lin_gemms does not apply: fp32 on the 3xTF32
+  // tensor-core kernel (tc_gemm, TM_REX_TC=1), or (sgemm) on cuBLAS. In fp32 the products take lin_gemms' plain-FMA
+  // kernel since #747 (one launch each way; TM_LIN_BIG=0: one cuBLAS GEMM per path). Never 3xTF32 in the forward:
+  // its sums over the basis terms cancel, and 3xTF32's rounding there is biased enough to show in sums over all atoms
+  // (fp32 against fp64, with Q and G from unrounded X: MACE-MPA-0 energy 1.9x the path off's, compressed Si stress
+  // 3.2x; cuBLAS: 1.0x and 1.8x). 3xTF32 in the backward (TM_REX_TC=1) changes no error above the run-to-run spread.
   void basis_gemm(CudaEngineImpl& E, int64_t m, int64_t n, int64_t k, const fp* A, const fp* B, fp* C, bool acc,
                   bool sgemm = false) {
     if (!acc && !sgemm && tc_gemm(E, m, n, k, A, B, C, n)) return;
     E.gemm(false, false, m, n, k, fp(1), A, k, B, n, acc ? fp(1) : fp(0), C, n);
   }
-  // the forward products in one launch (lin_gemms, #763): fp64 only; in fp32 it would run them on 3xTF32
-  // (k_lin_tc2), which the forward avoids (basis_gemm), so they stay one cuBLAS GEMM per path there
+  // the forward products in one launch (lin_gemms, #763): fp64, and fp32 on its plain-FMA kernel (#747); with
+  // TM_REX_TC=1 fp32 would run them on 3xTF32 (k_lin_tc2), which the forward avoids (basis_gemm): one cuBLAS GEMM
+  // per path there
   static bool basis_fwd_gemms(CudaEngineImpl& E, const std::vector<LinGemm>& lg, const LinScale* sc = nullptr) {
-    return std::is_same_v<fp, double> && lin_gemms(E, lg, sc);
+    static const bool rex = env_flag("TM_REX_TC");
+    return (std::is_same_v<fp, double> || !rex) && lin_gemms(E, lg, sc);
   }
   // TM_BASIS_DIV (0 off): a node_div folded into the basis path's folded linear scales in the products' kernels (its
   // outputs forward, the dE/dy rows as they are read backward; the node_div's arithmetic, so the same bits) instead of
-  // passes over y and dE/dy in place
+  // passes over y and dE/dy in place. fp64 only: lin_gemms scales only there, and an fp32 scale would move the products
+  // off its one launch (plain FMAs) to one cuBLAS GEMM per path, other bits than with TM_BASIS_DIV=0
   bool basis_div(CudaEngineImpl& E, LinScale& sc, int mode) {
+    if constexpr (!std::is_same_v<fp, double>) return false;
     static const bool on = env_on("TM_BASIS_DIV");
     if (!on || !bs.lf.div_scale || !bs.lf.div_scale(E, sc)) return false;
     sc.mode = mode;

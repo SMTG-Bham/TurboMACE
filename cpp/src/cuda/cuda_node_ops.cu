@@ -1218,14 +1218,15 @@ bool tc_gemm(CudaEngineImpl& E, int64_t m, int64_t n, int64_t k, const fp* A, co
 
 // Row-major GEMMs in one launch (the conv basis products, #763): each distinct C[m, n] (row stride n) is overwritten by
 // the sum over the entries naming it of A[m, k] B[k, n], those entries' products summed in registers in entry order.
-// fp32 on k_lin_tc2 where tc_gemm applies (an entry alone in its C: tc_gemm's bits), fp64 on k_lin_dmma (unless
-// TM_LIN_BIG=0). False when it does not apply (nothing launched); the caller then makes its own GEMMs.
+// fp64 on k_lin_dmma; fp32 on k_lin_simt (plain FMAs, #747), or k_lin_tc2 with TM_REX_TC=1 (an entry alone in its C:
+// tc_gemm's bits); TM_LIN_BIG=0: neither (cuBLAS). False when it does not apply (nothing launched); the caller then
+// makes its own GEMMs.
 bool lin_gemms(CudaEngineImpl& E, const std::vector<LinGemm>& g, const LinScale* sc, bool dry) {
   static const bool rex = env_flag("TM_REX_TC");
   static const int big = int(env_int("TM_LIN_BIG", -1));
   constexpr bool F64 = sizeof(fp) == 8;
   constexpr int Q = F64 ? 2 : 4;  // k and n in whole 16-byte vectors
-  if (F64 ? big == 0 : !rex || E.tf32) return false;
+  if (F64 ? big == 0 : E.tf32 || (!rex && big == 0)) return false;
   if (sc && (!F64 || sc->N <= 0 || !sc->rs || (sc->mode != 1 && sc->mode != 2))) return false;  // (scale: fp64 only)
   for (const auto& e : g)
     if (sc && e.m % sc->N) return false;
@@ -1240,7 +1241,7 @@ bool lin_gemms(CudaEngineImpl& E, const std::vector<LinGemm>& g, const LinScale*
     for (const auto& e : g)
       for (const auto& f : g)
         if (e.C == c && f.C == c && (e.m != f.m || e.n != f.n)) return false;
-  constexpr int TMr = F64 ? lsm::DM : lsm::T2M, TNc = F64 ? 64 : lsm::T2N;
+  const int TMr = F64 ? lsm::DM : rex ? lsm::T2M : lsm::SM_, TNc = F64 || !rex ? 64 : lsm::T2N;
   lsm::Args a{};
   int64_t ncta = 0;
   auto flush = [&]() {
@@ -1254,9 +1255,11 @@ bool lin_gemms(CudaEngineImpl& E, const std::vector<LinGemm>& g, const LinScale*
       }
       CK(cudaFuncSetAttribute(kf, cudaFuncAttributeMaxDynamicSharedMemorySize, lsm::d_smem<64>()));
       kf<<<unsigned(ncta), 128, size_t(lsm::d_smem<64>()), E.stream>>>(a);
-    } else {
+    } else if (rex) {
       CK(cudaFuncSetAttribute(k_lin_tc2<true>, cudaFuncAttributeMaxDynamicSharedMemorySize, lsm::T2_SMEM));
       k_lin_tc2<true><<<unsigned(ncta), lsm::T2THREADS, lsm::T2_SMEM, E.stream>>>(a);
+    } else {
+      k_lin_simt<64, 0><<<unsigned(ncta), 128, 0, E.stream>>>(a);
     }
     a = lsm::Args{};
     ncta = 0;

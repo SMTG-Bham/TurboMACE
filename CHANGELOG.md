@@ -16,6 +16,9 @@
 
 - CUDA: faster elementwise kernels (geometry, harmonics gradients, readout, gradient zeroing; fp64 density scale in
   the basis products): 32,768-atom MACE-MP-0 1.01 -> 0.67 ms fp32, 1.88 -> 0.97 ms fp64 of GPU time. Same bits (#746).
+- CUDA fp32: the first-layer basis path's products run in one launch each way on the plain-FMA large-tile kernel,
+  as in fp64, instead of one cuBLAS GEMM per path (MACE-MP-0 on an A100, direct call: Si 512 atoms 0.79 -> 0.71 ms,
+  1,000 atoms 1.17 -> 1.14 ms); `TM_LIN_BIG=0` restores cuBLAS (#747).
 - CUDA: fewer kernels per call: the last layer's tail and both readouts in one kernel, the first skip folded into a
   bias, spline rows located once (MACE-MP-0 Si 64 atoms: 45 -> 27 kernels, 0.55 -> 0.48 ms per ASE call fp32, 0.73 ->
   0.66 fp64; 7% at 512 atoms). Same results to rounding; `TM_FUSE=0` restores the separate ops (#760).
