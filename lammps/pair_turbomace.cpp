@@ -22,6 +22,7 @@
 #endif
 
 #include <algorithm>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <map>
@@ -29,6 +30,12 @@
 #include <set>
 #include <string>
 #include <unordered_map>
+#include <vector>
+
+#ifdef __linux__
+#include <dirent.h>
+#include <sched.h>
+#endif
 
 using namespace LAMMPS_NS;
 
@@ -37,6 +44,10 @@ extern "C" __attribute__((weak)) const char *turbomace_lammps_cpu_isa(void);
 // weak: an older one lacks them (compute turbomace/timing then has the pair style's own times only)
 extern "C" __attribute__((weak)) int turbomace_lammps_set_timing(void *state, int on);
 extern "C" __attribute__((weak)) int turbomace_lammps_read_timing(void *state, double *out, int n);
+// weak: an older one lacks them (each rank then keeps its own spline tables)
+extern "C" __attribute__((weak)) int turbomace_lammps_table_buffers(void *state, const void **p, size_t *n, int cap);
+extern "C" __attribute__((weak)) int turbomace_lammps_adopt_tables(void *state, const void *const *p, const size_t *n,
+                                                                    int count);
 
 namespace {
 
@@ -93,6 +104,8 @@ PairTurboMACE::~PairTurboMACE()
   if (halo_comm != MPI_COMM_NULL) MPI_Comm_free(&halo_comm);
   if (api && fd3) api->fd3_destroy(fd3);
   if (api && state) api->destroy(state);
+  state = nullptr;
+  free_shared_tables();  // after the engine that reads it
   if (allocated) {
     memory->destroy(setflag);
     memory->destroy(cutsq);
@@ -396,6 +409,9 @@ void PairTurboMACE::load_model()
   if (on_cuda && gpu_aware_opt == "auto") gpu_aware = MPIX_Query_cuda_support() == 1;
 #endif
   if (api && state) api->destroy(state);
+  state = nullptr;
+  free_shared_tables();
+  tables_tried = false;
   char err[1024] = {0};
   state = api->load_head(model_path.c_str(), model_head.c_str(), precision != "fp64", device, 0.0, 0, err, sizeof(err));
   agree(!state, fmt::format("pair_style turbomace: loading {} failed: {}", model_path, err));
@@ -636,6 +652,7 @@ void PairTurboMACE::compute(int eflag, int vflag)
                               node_e.data(), frc.data(), vflag_global ? vir : nullptr,
                               vflag_atom ? avir.data() : nullptr, err, sizeof(err));
   if (rc) error->one(FLERR, "pair_style turbomace: {}", err);
+  if (!tables_tried) share_tables();  // the first call has built the spline tables
 
   for (int64_t i = 0; i < N; ++i)
     for (int k = 0; k < 3; ++k) f[i][k] += frc[size_t(3 * i + k)];  // ghosts too: newton pair sums them back
@@ -805,4 +822,129 @@ int PairTurboMACE::pack_forward_comm(int n, int *list, double *buf, int, int *)
 void PairTurboMACE::unpack_forward_comm(int n, int first, double *buf)
 {
   std::memcpy(feat.data() + int64_t(first) * width, buf, size_t(int64_t(n) * width) * sizeof(double));
+}
+
+namespace {
+
+// The NUMA node of the CPUs this rank may run on (Linux: the nodeK entry of each CPU in its affinity mask), or -1
+// when they span several nodes or it cannot be told (another OS, an unbound rank on a multi-node machine)
+int rank_numa_node()
+{
+#ifdef __linux__
+  cpu_set_t set;
+  CPU_ZERO(&set);
+  if (sched_getaffinity(0, sizeof(set), &set) != 0) return -1;
+  int node = -1;
+  for (int c = 0; c < CPU_SETSIZE; ++c) {
+    if (!CPU_ISSET(c, &set)) continue;
+    const std::string dir = "/sys/devices/system/cpu/cpu" + std::to_string(c);
+    DIR *d = opendir(dir.c_str());
+    if (!d) return -1;
+    int found = -1;
+    while (const dirent *e = readdir(d))
+      if (std::strncmp(e->d_name, "node", 4) == 0 && e->d_name[4] >= '0' && e->d_name[4] <= '9') {
+        found = std::atoi(e->d_name + 4);
+        break;
+      }
+    closedir(d);
+    if (found < 0 || (node >= 0 && found != node)) return -1;
+    node = found;
+  }
+  return node;
+#else
+  return -1;
+#endif
+}
+
+int64_t bytes_total(int count, const size_t *n)
+{
+  int64_t t = 0;
+  for (int k = 0; k < count; ++k) t += int64_t(n[k]);
+  return t;
+}
+
+}  // namespace
+
+// One copy of the spline tables per NUMA node, after the first compute has built them. The tables depend on the model,
+// the precision and the elements present, not on the atoms, so the ranks of a node build the same rows (checked:
+// identical bytes on every rank of 18x8 runs); each rank's private copy then competes for the same last-level cache
+// (MACE-MPA-0: 330 MB in fp32 per rank). The ranks of a node (MPI_COMM_TYPE_SHARED), split by the NUMA node they are
+// bound to (ranks bound to no single node form one group per machine), allocate an MPI shared-memory window; the
+// group's first rank copies its rows in (first touch: on its NUMA node) and every rank of the group hands the window
+// to its engine, which takes it only where it holds the same bytes (else it keeps its own rows: results never change)
+// and frees its own copy. A group whose ranks report different layouts shares nothing. TM_SHARE_TABLES=0: off.
+void PairTurboMACE::share_tables()
+{
+  tables_tried = true;
+  if (!turbomace_lammps_table_buffers || !turbomace_lammps_adopt_tables || comm->nprocs == 1) return;
+  const char *env = std::getenv("TM_SHARE_TABLES");
+  if (env && std::strcmp(env, "0") == 0) return;  // the same on every rank (one job environment)
+  constexpr int kCap = 64;
+  const void *own[kCap];
+  size_t n[kCap];
+  int count = turbomace_lammps_table_buffers(state, own, n, kCap);
+  if (count > kCap) count = -1;
+
+  MPI_Comm node;
+  MPI_Comm_split_type(world, MPI_COMM_TYPE_SHARED, comm->me, MPI_INFO_NULL, &node);
+  MPI_Comm_split(node, rank_numa_node() + 1, comm->me, &table_comm);
+  MPI_Comm_free(&node);
+  int gsize = 1, grank = 0;
+  MPI_Comm_size(table_comm, &gsize);
+  MPI_Comm_rank(table_comm, &grank);
+
+  // the group's layout (its first rank's): every rank must hold tables with the same count and sizes
+  std::vector<uint64_t> lay(size_t(kCap) + 1, 0);
+  if (grank == 0) {
+    lay[0] = count > 0 ? uint64_t(count) : 0;
+    for (int k = 0; k < count; ++k) lay[size_t(k) + 1] = n[k];
+  }
+  MPI_Bcast(lay.data(), kCap + 1, MPI_UINT64_T, 0, table_comm);
+  int same = count > 0 && uint64_t(count) == lay[0] ? 1 : 0;
+  for (int k = 0; same && k < count; ++k) same = lay[size_t(k) + 1] == n[k];
+  int all = 0;
+  MPI_Allreduce(&same, &all, 1, MPI_INT, MPI_MIN, table_comm);
+  int64_t taken = 0, bytes = 0;
+  if (all && gsize > 1) {
+    // segments 4096-byte aligned (the engine's rows need 64)
+    std::vector<size_t> off(static_cast<size_t>(count));
+    size_t total = 0;
+    for (int k = 0; k < count; ++k) {
+      off[size_t(k)] = total;
+      total += (n[k] + 4095) / 4096 * 4096;
+    }
+    void *own_base = nullptr;
+    MPI_Win_allocate_shared(MPI_Aint(grank == 0 ? total : 0), 1, MPI_INFO_NULL, table_comm, &own_base, &table_win);
+    MPI_Aint qsize = 0;
+    int qdisp = 1;
+    unsigned char *base = nullptr;
+    MPI_Win_shared_query(table_win, 0, &qsize, &qdisp, &base);
+    MPI_Win_lock_all(MPI_MODE_NOCHECK, table_win);
+    if (grank == 0)
+      for (int k = 0; k < count; ++k) std::memcpy(base + off[size_t(k)], own[k], n[k]);
+    MPI_Win_sync(table_win);
+    MPI_Barrier(table_comm);
+    MPI_Win_sync(table_win);
+    MPI_Win_unlock_all(table_win);
+    std::vector<const void *> p(static_cast<size_t>(count));
+    for (int k = 0; k < count; ++k) p[size_t(k)] = base + off[size_t(k)];
+    taken = turbomace_lammps_adopt_tables(state, p.data(), n, count);
+    if (taken < 0) taken = 0;
+    for (int k = 0; k < count && taken == count; ++k) bytes += int64_t(n[k]);
+  }
+  // report: the ranks whose engine reads a shared copy, the copies and the memory saved (private rows freed less
+  // the copies)
+  const int64_t window = grank == 0 && all && gsize > 1 ? bytes_total(count, n) : 0;
+  int64_t mine[3] = {taken == count && count > 0 ? 1 : 0, window ? 1 : 0, bytes - window}, sum[3];
+  MPI_Allreduce(mine, sum, 3, MPI_INT64_T, MPI_SUM, world);
+  if (comm->me == 0 && sum[0] > 0)
+    utils::logmesg(lmp, "TurboMACE: spline tables shared: {} of {} ranks read one copy per NUMA node ({} copies), "
+                        "{:.0f} MB less memory\n",
+                   sum[0], comm->nprocs, sum[1], double(sum[2]) / 1e6);
+}
+
+void PairTurboMACE::free_shared_tables()
+{
+  if (table_win != MPI_WIN_NULL) MPI_Win_free(&table_win);
+  if (table_comm != MPI_COMM_NULL) MPI_Comm_free(&table_comm);
 }

@@ -75,6 +75,14 @@
 
 ### Performance
 
+- **LAMMPS on the CPU keeps one copy of the spline tables per NUMA node** instead of one per rank. After the first
+  step the ranks of each NUMA node open an MPI-3 shared-memory window, one rank copies its table rows in, and each
+  rank adopts the shared rows only if they are byte-identical to its own, then frees its copy. Ranks bound to more
+  than one NUMA node share among themselves. Results are bit-identical; `TM_SHARE_TABLES=0` keeps a copy per rank.
+  The LAMMPS C API gains `turbomace_lammps_table_buffers` and `turbomace_lammps_adopt_tables` (CPU table version 2).
+  - Grace, c-LLZO 1536 atoms, 18 x 8 ranks x threads, ms per step (job 5995875): MACE-MPA-0 medium fp32 -22.8% and
+    fp64 -20.8%, MACE-MP-0 medium fp32 -6.5% and fp64 -8.2%, MPA-0 fp32 at 41,472 atoms -19.9%; 3.4-7.8 GB less
+    memory per node. Table checksums were identical on all 18 ranks (job 5995499).
 - **fp32 CPU spline table rows are interleaved**: each row stores its columns in chunks of 16 as `[A, B, C, D][16]`,
   so a column's four coefficients share one 64-byte line instead of sitting in four arrays a row apart. Values and
   arithmetic are unchanged: results are bit-identical. `TM_SPLINE_ILV=0` keeps the old layout.

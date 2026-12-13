@@ -9,6 +9,7 @@
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/vector.h>
 
+#include <algorithm>
 #include <initializer_list>
 #include <limits>
 
@@ -343,6 +344,25 @@ inline void bind_engine(nb::module_& m, const char* name) {
       .def_prop_ro("notices", [](Engine& e) { return e.notices; })
       .def("release_workspace", &Engine::release_workspace, nb::call_guard<nb::gil_scoped_release>())
       .def("memory_report", &Engine::memory_report)
+      // shared spline tables (Engine::table_buffers / adopt_tables), for tests: the byte sizes of the read-only table
+      // rows, and adopting another engine's rows in place of this engine's own (the other engine must stay alive and
+      // must not prepare again while this one reads them; Python keeps it alive)
+      .def("_table_bytes",
+           [](const Engine& e) {
+             const void* p[64];
+             size_t n[64];
+             const int k = std::min(e.table_buffers(p, n, 64), 64);
+             return std::vector<size_t>(n, n + k);
+           })
+      .def(
+          "_adopt_tables_of",
+          [](Engine& e, const Engine& src) {
+            const void* p[64];
+            size_t n[64];
+            const int k = std::min(src.table_buffers(p, n, 64), 64);
+            return e.adopt_tables(p, n, k);
+          },
+          nb::arg("src"), nb::keep_alive<1, 2>())
       // per-call time record: set_profiling(True) starts accumulating, profile() returns the sums since
       // the last reset_profile(); TM_PROFILE=1 turns it on as well
       // OpenMP threads of this engine's calls: 0 = OMP_NUM_THREADS (the calling thread's count)

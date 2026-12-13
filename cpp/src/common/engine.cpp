@@ -646,6 +646,29 @@ void Engine::release_workspace() {
   std::vector<double>().swap(g_strain);
 }
 
+int Engine::table_buffers(const void** p, size_t* n, int cap) const {
+  int k = 0;
+  for (const auto& op : ops) {
+    const void* q = nullptr;
+    const size_t m = op->table_rows(&q);
+    if (!m) continue;
+    if (k < cap) p[k] = q, n[k] = m;
+    ++k;
+  }
+  return k;
+}
+
+int Engine::adopt_tables(const void* const* p, const size_t* n, int count) {
+  int k = 0, taken = 0;
+  for (auto& op : ops) {
+    const void* q = nullptr;
+    if (!op->table_rows(&q)) continue;
+    if (k < count && p[k] && op->adopt_table_rows(p[k], n[k])) ++taken;
+    ++k;
+  }
+  return taken;
+}
+
 std::map<std::string, int64_t> Engine::memory_report() const {
   std::map<std::string, int64_t> m;
   auto bytes = [](const auto& v) { return int64_t(v.capacity() * sizeof(v[0])); };
