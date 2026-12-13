@@ -146,6 +146,8 @@ def _conv(source: str) -> str:
 // The generic kernels locate splines directly. These planner hooks reserve no
 // location cache, which is consumed only by runtime-specialised CUDA kernels.
 bool conv_loc_env() { return false; }
+// The generic receiver pass has no atomic dE/dH variant (the NVRTC one, #748/#757): the planner keeps its rows.
+bool conv_atomic_on() { return false; }
 // TM_ATT_ALIAS shares an Att conv's dE/dR with R where the NVRTC receiver pass overwrites R in place; the
 // generic receiver pass never does, so no conv input is aliased.
 int conv_alias_input(CudaEngineImpl&, const COp&) { return -1; }
