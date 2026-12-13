@@ -46,6 +46,8 @@ np.savez(sys.argv[1], **out)
 
 ATOMIC = "adds dE/dH to the senders atomically"
 FIXED = "adds dE/dH to the senders in fixed point"
+# fp64 identical runs on the fixed-point pass, also where its variant would spill and fall back to the rows (#766)
+DET64 = {"TM_DETERMINISTIC": "1", "TM_RECV_SPILL_OK": "1"}
 
 
 def _run(tmp_path, precision, env_extra, tag, tile=0):
@@ -94,9 +96,9 @@ def test_fp64_default_is_atomic_and_deterministic_runs_are_identical(tmp_path):
     point and the same bits from another process and under graph replay; TM_CONV_ATOMIC overrides it either way."""
     default, err = _run(tmp_path, "fp64", {}, "default")
     assert ATOMIC in err and FIXED not in err, err[-2000:]
-    det, err = _run(tmp_path, "fp64", {"TM_DETERMINISTIC": "1"}, "det")
+    det, err = _run(tmp_path, "fp64", {**DET64}, "det")
     assert ATOMIC not in err and FIXED in err, err[-2000:]
-    det2, _ = _run(tmp_path, "fp64", {"TM_DETERMINISTIC": "1"}, "det2")
+    det2, _ = _run(tmp_path, "fp64", {**DET64}, "det2")
     for k in det:
         assert np.array_equal(det[k], det2[k]), k
         if "/run" in k:
@@ -104,7 +106,7 @@ def test_fp64_default_is_atomic_and_deterministic_runs_are_identical(tmp_path):
     _close(default, det, 1e-11)
     _, err = _run(tmp_path, "fp64", {"TM_DETERMINISTIC": "1", "TM_CONV_ATOMIC": "1"}, "det_atomic")
     assert ATOMIC in err
-    off, err = _run(tmp_path, "fp64", {"TM_CONV_ATOMIC": "0"}, "atomic0")
+    off, err = _run(tmp_path, "fp64", {"TM_CONV_ATOMIC": "0", "TM_RECV_SPILL_OK": "1"}, "atomic0")
     assert ATOMIC not in err and FIXED in err
     for k in det:
         assert np.array_equal(off[k], det[k]), k
