@@ -179,19 +179,23 @@ out = {}
 for copies in (1, 60):
     for skin in (0.0, 1.0):
         g, gc, gp = build_graph(sample_structures() * copies, tm.r_max + skin, tm.species_of)
+        print(f"CALL c{copies}/s{skin}", file=sys.stderr, flush=True)
         for k, v in tm.compute_graph(g, node_energy=True, cells=gc, pbc=gp).items():
             out[f"c{copies}/s{skin}/{k}"] = np.asarray(v)
 np.savez(sys.argv[1], **out)
 '''
 
 
+OVER = "fixed-point dE/dH out of range"
+
+
 def test_recv_k_fp64_fixed_point_large_contributions(tmp_path):
-    """#766: the unscaled Chebyshev radial basis (r_max 3) gives dE/dH contributions of 2^47 and more, past the
-    fixed-point pass's two-word range; they add their rounded part to the high word directly, so the forces are
-    finite and equal the rows' (TM_CONV_FIXED=0) to rounding, with the same bits from a second process. (They were
-    all NaN before.)"""
+    """#766: the unscaled Chebyshev radial basis (r_max 3) gives dE/dH contributions far past the fixed-point pass's
+    range (forces about 1e29). The pass flags them, and compute recomputes that first call with those convs on the
+    per-edge rows, which they keep: the forces are finite and equal the rows' (TM_CONV_FIXED=0) bit for bit, with the
+    same bits from a second process, and only the first call falls back. (They were all NaN before.)"""
     _cuda()
-    res = {}
+    res, errs = {}, {}
     for tag, extra in (("fixed", {"TM_RECV_SPILL_OK": "1"}), ("again", {"TM_RECV_SPILL_OK": "1"}),
                        ("rows", {"TM_CONV_FIXED": "0"})):
         env = python_env()
@@ -202,11 +206,15 @@ def test_recv_k_fp64_fixed_point_large_contributions(tmp_path):
         path = tmp_path / f"cheb_{tag}.npz"
         r = run_python(CHEB_SCRIPT, path, cwd=ROOT, env=env, timeout=1800)
         assert (FIXED in r.stderr) == (tag != "rows"), r.stderr[-2000:]
-        res[tag] = dict(np.load(path))
+        res[tag], errs[tag] = dict(np.load(path)), r.stderr
+    calls = errs["fixed"].split("CALL ")
+    assert OVER in calls[1], errs["fixed"][-2000:]  # (the first call falls back)
+    assert all(OVER not in c for c in calls[2:]), errs["fixed"][-2000:]  # (and its convs keep the rows)
+    assert OVER not in errs["rows"]
     for k, v in res["fixed"].items():
         assert np.isfinite(v).all(), k
         assert np.array_equal(v, res["again"][k]), k
-    _close(res["fixed"], res["rows"], 1e-13)
+        assert np.array_equal(v, res["rows"][k]), k
 
 
 def _mem(err):

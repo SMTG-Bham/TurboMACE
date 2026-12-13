@@ -736,12 +736,11 @@ struct CudaEngineImpl {
   } loc_key;
   int64_t loc_held() const { return int64_t(loc_q.n * sizeof(int32_t) + loc_t.n * sizeof(fp)); }
   // fixed-point dE/dH sums of the conv receiver passes (#766, cuda_conv.cu): one buffer for every conv,
-  // [H rows * in_dim][2], and its out-of-range flag; sized by conv_gx_prepare for untiled calls whose convs all take
-  // that pass (gx_plan), which then need no per-edge dE/dH rows (choose_ghbuf)
+  // [H rows * in_dim][2] (each conv keeps its out-of-range flag, CConv::gx_bad); sized by conv_gx_prepare for untiled
+  // calls whose convs all take that pass (gx_plan), which then need no per-edge dE/dH rows (choose_ghbuf)
   DBuf<unsigned long long> gx_sum;
-  DBuf<int> gx_flag;
   bool gx_plan = false;
-  int64_t gx_held() const { return int64_t(gx_sum.n * sizeof(unsigned long long) + gx_flag.n * sizeof(int)); }
+  int64_t gx_held() const { return int64_t(gx_sum.n * sizeof(unsigned long long)); }
   // dead skin slots (#756, edge_dead_radius): k_geom writes no vec or Y row for them, so those buffers are zeroed once
   // per allocation (block address and size; [0] g.vec, [1] Y's data), and forgotten where they are freed
   const void* dead_zeroed[2] = {nullptr, nullptr};
@@ -1354,6 +1353,7 @@ int64_t conv_loc_bytes(const CudaEngineImpl& E, int64_t edges);
 bool conv_fixed_all(CudaEngineImpl& E);
 int64_t conv_gx_bytes(CudaEngineImpl& E, int64_t N);
 void conv_gx_prepare(CudaEngineImpl& E, int64_t N);
+bool conv_gx_overflow(CudaEngineImpl& E);  // after a call: a conv's fixed-point pass out of range (then the rows)
 void conv_loc_prepare(CudaEngineImpl& E, int64_t Ne, bool tiled);
 void zbl_dv_prepare(CudaEngineImpl& E, int64_t N, int64_t Ne, bool tiled);  // (TM_ZBL_DV, cuda_radial.cu)
 int64_t zbl_dv_bytes(const CudaEngineImpl& E, int64_t N, int64_t Ne);       // its bytes for an untiled graph

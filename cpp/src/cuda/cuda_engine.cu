@@ -1524,7 +1524,34 @@ template <class Impl> void CudaEngineT<Impl>::finish_io(uintptr_t stream) const 
   }
   check_geometry_synced();
 }
-template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, uintptr_t species,
+// fp64 fixed-point dE/dH (#766): a conv whose pass flagged a contribution it cannot hold (dE/dH NaN) takes the
+// per-edge rows from then on, and the call is computed again (identical runs either way: never the float atomics).
+// Only calls that may have taken that pass wait for the stream here (conv_gx_overflow).
+template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions,
+                                                     uintptr_t species, uintptr_t system, uintptr_t sender,
+                                                     uintptr_t receiver, uintptr_t shifts, int64_t nl_version,
+                                                     bool need_forces, bool need_virial, uintptr_t energy,
+                                                     uintptr_t forces, uintptr_t virial, uintptr_t node_energy,
+                                                     uintptr_t stream) {
+  auto& E = *impl;
+  for (;;) {  // (ends: each repeat takes at least one more conv off the fixed point)
+    compute_once(N, Ne, S, positions, species, system, sender, receiver, shifts, nl_version, need_forces, need_virial,
+                 energy, forces, virial, node_energy, stream);
+    if (E.graph_only || !E.outputs_ready) return;
+    const cudaStream_t user = reinterpret_cast<cudaStream_t>(stream);
+    bool again = false;
+    try {
+      E.stream = user;
+      again = conv_gx_overflow(E);
+    } catch (const cuda_detail::ContextLost&) {
+      E.fail(user, true);
+    } catch (const cuda_detail::RuntimeError&) {
+      E.fail(user);
+    }
+    if (!again) return;
+  }
+}
+template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, uintptr_t species,
                          uintptr_t system, uintptr_t sender, uintptr_t receiver, uintptr_t shifts,
                          int64_t nl_version, bool need_forces, bool need_virial, uintptr_t energy,
                          uintptr_t forces, uintptr_t virial, uintptr_t node_energy,

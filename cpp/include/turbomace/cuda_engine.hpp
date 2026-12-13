@@ -256,6 +256,11 @@ class CudaEngineT {
   void finish_io(uintptr_t stream) const;
 
  private:
+  // one evaluation; compute() repeats it when a conv's fixed-point dE/dH pass went out of range (#766)
+  void compute_once(int64_t N, int64_t E, int64_t S, uintptr_t positions, uintptr_t species, uintptr_t system,
+                    uintptr_t sender, uintptr_t receiver, uintptr_t shifts, int64_t nl_version, bool need_forces,
+                    bool need_virial, uintptr_t energy, uintptr_t forces, uintptr_t virial, uintptr_t node_energy,
+                    uintptr_t stream);
   std::unique_ptr<Impl> impl;
 };
 
