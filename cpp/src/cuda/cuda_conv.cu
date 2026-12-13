@@ -3834,13 +3834,15 @@ using turbomace::cuda_detail::csr_row;
   void mx_h16(CudaEngineImpl& E) {
     static const bool on = env_int("TM_MX_H16", 1) != 0;
     auto* R = static_cast<CudaRadial*>(E.val(in[2]).provider);
-    if (sizeof(fp) != 4 || !E.mixed || !on || !R || R->exact || R->lazy || !R->table.p || R->sp.h16 || bs.ok ||
-        fwd_staged() || !R->sp.n_out)
-      return;
+    if (sizeof(fp) != 4 || !E.mixed || !on) return;
     int readers = 0;
     for (const auto& op : E.ops)
       for (int k : op->in) readers += k == in[2];
-    if (readers != 1) return;
+    const char* why = !R ? "no radial table" : R->exact ? "exact radial" : R->lazy ? "per-view weights"
+                    : !R->table.p || !R->sp.n_out ? "no table yet" : R->sp.h16 ? nullptr : bs.ok ? "basis path"
+                    : fwd_staged() ? "staged forward" : readers != 1 ? "the table has other readers" : "";
+    if (why && *why && env_flag("TM_DEBUG")) fprintf(stderr, "conv: radial table kept in fp32 (%s)\n", why);
+    if (!why || *why) return;
     const int64_t n_out = R->sp.n_out, rows = int64_t(R->table.n / size_t(4 * n_out));
     if (rows <= 0) return;
     DBuf<unsigned> mx;
