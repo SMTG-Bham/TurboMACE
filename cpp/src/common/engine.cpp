@@ -146,8 +146,11 @@ void Engine::set_halo(const std::vector<int64_t>& send_off, const int32_t* send_
   h.max_cols = max_cols;
   h.cb = std::move(callback);
   h.on = true;
+  const bool same_rows = split_built && h.recv_user == split_rows;
   halo = std::move(h);
-  graph_version = -1;  // the ghost rows decide the node order (skip_ghosts): rebuild on the next compute
+  // the ghost rows decide the node order (skip_ghosts): rebuild on the next compute unless the graph's order holds
+  const bool want = skip_ghosts();
+  if (want != split_built || (want && !same_rows)) graph_version = -1;
 }
 
 int64_t Engine::halo_width() const {
@@ -362,7 +365,7 @@ void Engine::prepare_graph(int64_t N, int64_t E, int64_t S, const int32_t* speci
   blas::ThreadScope threads(num_threads_);
   build_graph(N, E, S, species, system, sender, receiver);  // validates; a rejected build keeps the old graph
   outputs_ready = false;  // the node order changed
-  split_built = skip_ghosts();
+  note_split();
   // no graph until the image indices below are in place: a failed resize must not leave an owned graph without
   // them under this version
   graph_version = -1;
@@ -783,7 +786,7 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
     throw std::invalid_argument("integer image shifts need cells (set_image_cells)");
   if (!use_owned && (rebuild || want_split != split_built)) {
     build_graph(N, E, S, species, system, sender, receiver);
-    split_built = want_split;
+    note_split();  // (want_split)
     graph_version = nl_version;
     halo.mapped_version = -2;
     owned = false;  // these edge arrays replace the graph prepare_graph built

@@ -183,6 +183,22 @@ def test_init_from_slurm_reads_slurm_tasks(fake_init, monkeypatch):
     assert backend == "gloo" and kw == dict(store="store", rank=5, world_size=8, device_id=torch.device("cuda:1"))
 
 
+def test_init_from_slurm_cpu_ranks(fake_init, monkeypatch):
+    """device="cpu": gloo ranks on the CPU (#577): no GPU selected, no device_id for the process group."""
+    from turbomace.domain_decomposition import init_from_slurm
+
+    monkeypatch.setenv("SLURM_PROCID", "1")
+    monkeypatch.setenv("SLURM_NTASKS", "2")
+    assert init_from_slurm("gloo", device="cpu") == (1, 2, "cpu")
+    assert fake_init.device is None
+    backend, kw = fake_init.init
+    assert backend == "gloo" and kw == dict(store="store", rank=1, world_size=2)
+    with pytest.raises(ValueError, match="gloo"):
+        init_from_slurm("nccl", device="cpu")
+    with pytest.raises(ValueError, match="device"):
+        init_from_slurm("gloo", device="cuda:0")
+
+
 def test_init_from_slurm_prefers_explicit_ranks(fake_init, monkeypatch):
     from turbomace.domain_decomposition import init_from_slurm
 

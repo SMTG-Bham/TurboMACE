@@ -210,3 +210,55 @@ def test_cpu_halo_rejects_bad_rows(variant_cases):
         _run(eng, dom, 1)
     with pytest.raises(ValueError):
         eng.set_halo([0, 2], dom["send_rows"], [0], dom["recv_rows"], 0, lambda *a: None)
+
+
+def test_cpu_halo_keeps_prepared_graph(variant_cases):
+    """A graph prepared under a halo survives clear_halo and the same halo set again (the Python domain driver
+    installs its halo for each call, #577), with the results of the edge-array path; without a halo, or under other
+    receive rows, compute refuses it."""
+    import torch
+    from turbomace.model import TurboMACE
+
+    prog, _ = variant_cases("att")[0]
+    tm = TurboMACE(prog, device="cpu", precision="fp64")
+    atoms = _cell()
+    _, dom = _graphs(atoms, tm.r_max, tm.species_of)
+
+    def exchange(reverse, cols, send, recv):  # every peer's rows are images of own rows: send layout = recv layout
+        recv[:] = send
+
+    halo = (dom["off"], dom["send_rows"], dom["off"], dom["recv_rows"], 0, exchange)
+    ref = _engine(prog, "fp64")
+    ref.set_halo(*halo)
+    _, ref_f, ref_v, ref_ne = _run(ref, dom, 1)
+
+    N, E = dom["N"], len(dom["sender"])
+    species = torch.from_numpy(np.ascontiguousarray(dom["species"]))
+    system = torch.zeros(N, dtype=torch.int32)
+    tm.engine.set_halo(*halo)
+    tm.prepare_graph(species, system, torch.from_numpy(dom["sender"]), torch.from_numpy(dom["receiver"]),
+                     torch.zeros((E, 3), dtype=torch.int32), 1, 7)
+    tm.engine.clear_halo()
+    pos = torch.from_numpy(np.ascontiguousarray(dom["pos"]))
+    cells = torch.as_tensor(atoms.cell.array, dtype=torch.float64)[None].contiguous()
+
+    def call():
+        return tm.compute_torch(pos, species, system, None, None, None, 1, 7, node_energy=True, cells=cells)
+
+    for _ in range(2):  # the same halo for each call: the prepared graph holds
+        tm.engine.set_halo(*halo)
+        try:
+            res = call()
+        finally:
+            tm.engine.clear_halo()
+        np.testing.assert_allclose(res["node_energy"].numpy(), ref_ne, rtol=0, atol=1e-12 * np.abs(ref_ne).max())
+        np.testing.assert_allclose(res["forces"].numpy(), ref_f, rtol=0, atol=1e-12 * np.abs(ref_f).max())
+        np.testing.assert_allclose(res["dE_dstrain"].numpy().reshape(3, 3), ref_v.reshape(3, 3), rtol=0,
+                                   atol=1e-12 * np.abs(ref_v).max())
+    if os.environ.get("TM_SKIP_GHOSTS", "1") != "0":  # the graph sorted the ghosts last: it needs its halo
+        with pytest.raises(ValueError):
+            call()
+        tm.engine.set_halo(dom["off"], dom["send_rows"], dom["off"], dom["recv_rows"][::-1].copy(), 0, exchange)
+        with pytest.raises(ValueError):  # other receive rows: the graph was dropped
+            call()
+        tm.engine.clear_halo()
