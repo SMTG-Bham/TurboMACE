@@ -14,6 +14,9 @@
   layer-2 receivers (slower: +0.26 ms fp32, +0.6 ms fp64 there). MACE-MP-0 BaTiO3 20,480 atoms on an A100, kernel
   sum: mixed 19.71 -> 19.49 ms, fp64 43.76 -> 43.58 ms; rounding-level change, deterministic mode reproducible (#746).
 - `TM_CONV_BWD_FUSE`: a call where no conv fuses (below the basis path's size) keeps the rows' path (#746); its test expects that.
+- CUDA: the K-form conv receivers add each warp's dE/dY and dE/dr sums with atomics instead of a block-wide
+  partial-sum ring (`TM_RECV_WARP_ATOMIC=0` restores it; not in deterministic mode). MACE-MP-0 BaTiO3 20,480 atoms,
+  A100: receiver 19.35 -> 18.10 ms fp64, 8.18 -> 7.67 ms mixed; rounding-level change (#746).
 
 ### Changed
 

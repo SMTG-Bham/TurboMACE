@@ -2004,7 +2004,8 @@ struct CConv : COp {
     const int nw = recv_threads(wm) / 32;
     size_t b = sizeof(long long) * 2 * recv_rb(wm) + sizeof(fp) * 2 * recv_rb(wm) * (nY + 1) * nw;
     if (const int sb = recv_stage(wm)) b += size_t(sb) * (sizeof(fp) * (nY + 2) + sizeof(int) + sizeof(long long));
-    if (dv_gen(wm, nY)) b += size_t(recv_stage(wm)) * 4 * sizeof(double);  // (su: unit vectors and 1 / r)
+    // (dv: sD, the harmonics' gradients (warp-atomic receivers), and su, unit vectors and 1 / r (the others))
+    if (dv_gen(wm, nY)) b += size_t(recv_stage(wm)) * (size_t(nY) * 3 * sizeof(fp) + 4 * sizeof(double));
     return b;
   }
   // Channels per thread (E22): "want" 2 means several channels per thread where the channel count allows it:
@@ -2187,6 +2188,10 @@ struct CConv : COp {
   }
   // TM_RECV_Y00=1: the default K-form receivers keep dE/dY_00 too (one receiver variant for every call, as before
   // the alchemical variant); otherwise they drop it at compile time and alchemical calls take their own kernels
+  static bool recv_warp_atomic_env() {
+    static const bool on = env_on("TM_RECV_WARP_ATOMIC");
+    return on;
+  }
   static bool recv_y00_env() {
     static const bool on = env_flag("TM_RECV_Y00");
     return on;
@@ -2245,6 +2250,10 @@ struct CConv : COp {
     o << "extern \"C\" __global__ void ";
     if (const int lb = recv_k_bounds(wm)) o << "__launch_bounds__(" << recv_threads(wm) << ", " << lb << ") ";
     const bool gx = ga && ga_fixed(wm);  // (the same kernel name: one ga variant per process)
+    // TM_RECV_WARP_ATOMIC (default on; atomics variant, not fixed point, dE/dr in slot 0): each warp adds its sums
+    // straight to the edge's dE/dY / dE/dr rows (atomics, one per warp and value), or with dv its dE/dvec part
+    // (atomics of 3 values, from the staged gradients sD), with no partial-sum ring, barrier or flush
+    const bool wa = ga && !gx && rslot == 0 && !y00 && nyp && recv_warp_atomic_env();
     o << "conv_recv" << (gh ? "_gh" : "") << (ga ? "_ga" : "") << "_jit" << K
       << R"SRC((long long N, long long NH, int C, int J, DSpline sp,
     WSrc wm, const long long* __restrict__ row_ptr, const int* __restrict__ snd, const int* __restrict__ species,
@@ -2278,7 +2287,8 @@ struct CConv : COp {
 )SRC";
     if (dv)
       o << "      if (gvec) {\n        reinterpret_cast<fp*>(smraw + sizeof(long long) * 2 * RB + sizeof(fp) * 2 * RB * (NY + 1) * "
-           "nw + sizeof(double) * 4 * " << recv_stage(wm) << ")[ee * NY + k] = v;\n        continue;\n      }\n";
+           "nw + (sizeof(fp) * NY * 3 + sizeof(double) * 4) * " << recv_stage(wm)
+        << ")[ee * NY + k] = v;\n        continue;\n      }\n";
     o << R"SRC(      if (k == RK) gr[ee] += v;
       else if (k < NY) gY[ee * NY + k] += v;
       else gY[ee * NY] += v;  // (dE/dY_00 from gz)
@@ -2353,8 +2363,9 @@ struct CConv : COp {
       o << "#define SB " << sb << "\n";
       // (dv: su [SB][4], each edge's unit vector and 1 / r for its dE/dvec, ahead of the records)
       if (dv)
-        o << "  double* su = reinterpret_cast<double*>(smraw + sizeof(long long) * 2 * RB + sizeof(fp) * 2 * RB * (NY + 1) * "
-             "nw);\n  fp* sy = reinterpret_cast<fp*>(su + 4 * SB);\n";
+        o << "  fp* sD = reinterpret_cast<fp*>(smraw + sizeof(long long) * 2 * RB + sizeof(fp) * 2 * RB * (NY + 1) * "
+             "nw);\n  double* su = reinterpret_cast<double*>(sD + SB * NY * 3);\n"
+             "  fp* sy = reinterpret_cast<fp*>(su + 4 * SB);\n";
       else
         o << "  fp* sy = reinterpret_cast<fp*>(smraw + sizeof(long long) * 2 * RB + sizeof(fp) * 2 * RB * (NY + 1) * nw);\n";
       o << R"SRC(  fp* st = sy + SB * NY;  // [SB][2] t, 1/h
@@ -2385,7 +2396,16 @@ struct CConv : COp {
       st[2 * k + 1] = ih_;
 )SRC";
       o << "    }\n";
-      if (dv)  // (the block's last threads, beside the records' first)
+      if (dv && wa) {  // (the block's last threads, beside the records' first)
+        int L = 0;
+        while ((L + 1) * (L + 1) < NY) ++L;
+        o << "    if (gvec)\n      for (int k = blockDim.x - 1 - u; k < nb; k += blockDim.x) {\n"
+             "        const long long e = eb + (long long)(i0 + k) * J;\n"
+             "        const double rr = r[e], ir = rr > 0 ? 1.0 / rr : 0.0;\n"
+             "        turbomace::cuda_detail::sph_dY<" << L
+          << ", fp>((fp)(vec[3 * e] * ir), (fp)(vec[3 * e + 1] * ir), (fp)(vec[3 * e + 2] * ir), (fp)ir, "
+             "sD + k * (NY * 3));\n      }\n";
+      } else if (dv)  // (the block's last threads, beside the records' first)
         o << R"SRC(    if (gvec)
       for (int k = blockDim.x - 1 - u; k < nb; k += blockDim.x) {
         const long long e = eb + (long long)(i0 + k) * J;
@@ -2534,7 +2554,39 @@ struct CConv : COp {
     o << "      }\n";  // channels
     if (!wm) o << "      grp *= ih;\n";
     o << "    }\n    fp* pp = part + (par * RB + cnt) * ((NY + 1) * nw);\n";
-    if (rslot >= 0) {
+    // TM_RECV_WARP_ATOMIC=1 (atomics variant, not fixed point, dE/dr in slot 0): each warp adds its sums straight
+    // to the edge's dE/dY / dE/dr rows (atomics, 4 warps), with no partial-sum ring, barrier or flush
+    if (wa) {
+      o << "    gyl[0] = grp;\n";
+      std::ostringstream rr;
+      gen_recv_reduce(rr, NY, nyp, 0);
+      std::string t = rr.str();
+      const std::string w = "    if (lane < NY) pp[lane * nw + wid] = gyl[0];\n";
+      const size_t at = t.find(w);
+      if (at == std::string::npos) throw std::runtime_error("conv: receiver reduce text changed (warp atomics)");
+      std::string put =
+          "    if (lane == 0) atomicAdd(gr + e, gyl[0]);\n    else if (lane < NY) atomicAdd(gY + e * NY + lane, gyl[0]);\n";
+      if (dv)  // (lane k < NY: this warp's dE/dY_k, lane 0 dE/dr; sD row 0 is the unit vector)
+        put = R"SRC(    if (gvec) {
+      const fp* d_ = sD + i * (NY * 3) + 3 * (lane < NY ? lane : 0);
+      const fp g_ = lane < NY ? gyl[0] : (fp)0;
+      fp f0 = g_ * d_[0], f1 = g_ * d_[1], f2 = g_ * d_[2];
+#pragma unroll
+      for (int o = 16; o > 0; o >>= 1) {
+        f0 += __shfl_xor_sync(0xffffffffu, f0, o);
+        f1 += __shfl_xor_sync(0xffffffffu, f1, o);
+        f2 += __shfl_xor_sync(0xffffffffu, f2, o);
+      }
+      if (lane == 0) {
+        atomicAdd(gvec + 3 * e, (double)f0);
+        atomicAdd(gvec + 3 * e + 1, (double)f1);
+        atomicAdd(gvec + 3 * e + 2, (double)f2);
+      }
+    } else
+)SRC" + put;
+      t.replace(at, w.size(), put);
+      o << t << "  }\n";
+    } else if (rslot >= 0) {
       o << "    gyl[" << rslot << "] = grp;\n";
       gen_recv_reduce(o, NY, nyp, rslot == NY ? 1 : 0);
       if (gz)
@@ -2547,11 +2599,14 @@ struct CConv : COp {
 )SRC";
     } else
       gen_recv_reduce(o, NY, nyp);
-    o << (dv ? "    if (u == 0) eids[par * RB + cnt] = gvec ? (long long)i : e;\n" : "    if (u == 0) eids[par * RB + cnt] = e;\n");
-    o << R"SRC(    if (++cnt == RB) flush();
+    if (!wa) {
+      o << (dv ? "    if (u == 0) eids[par * RB + cnt] = gvec ? (long long)i : e;\n"
+               : "    if (u == 0) eids[par * RB + cnt] = e;\n");
+      o << R"SRC(    if (++cnt == RB) flush();
   }
 )SRC";
-    if (dv) {  // the chunk's dE/dvec: one thread per edge from its sums (row i of sy: dE/dr in slot 0, dE/dY_k in k)
+    }
+    if (dv && !wa) {  // the chunk's dE/dvec: one thread per edge from its sums (row i of sy: dE/dr in slot 0, dY_k in k)
       int L = 0;
       while ((L + 1) * (L + 1) < NY) ++L;
       const char* R = dv_f64() ? "double" : "float";

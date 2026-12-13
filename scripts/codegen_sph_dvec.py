@@ -1,4 +1,4 @@
-"""Generate sph_dvec_g in cpp/src/cuda/cuda_math.cuh (between its BEGIN/END markers).
+"""Generate sph_dvec_g and sph_dY in cpp/src/cuda/cuda_math.cuh (between its BEGIN/END markers).
 
 The harmonics' polynomial coefficients are read from the generated sph_harm_gen.hpp (`eval`), so both use the same
 numbers. For the gradient g = dE/dY of one edge, Q(v) = sum_k g_k P_k(v) (P_k: the homogeneous polynomial of Y_k)
@@ -100,6 +100,61 @@ def main():
         "  out[0] = (gx - s * x) * inv_r + gr * x;",
         "  out[1] = (gy - s * y) * inv_r + gr * y;",
         "  out[2] = (gz - s * z) * inv_r + gr * z;",
+        "}",
+        "// Each harmonic's dY_k/dvec for the unit vector (x, y, z) and 1 / r: D[3 k + c], k in [1, (L+1)^2), with row 0",
+        "// the unit vector itself (dr/dvec), so that sum_k g_k D_k with g_0 = dE/dr is the edge's dE/dvec.",
+        "template <int L, class R, class T>",
+        "__device__ __forceinline__ void sph_dY(R x, R y, R z, R inv_r, T* D) {",
+        "  D[0] = T(x);",
+        "  D[1] = T(y);",
+        "  D[2] = T(z);",
+    ]
+    for d in range(1, lmax):
+        for a_ in range(d, -1, -1):
+            for b_ in range(d - a_, -1, -1):
+                c_ = d - a_ - b_
+                if a_ > 0:
+                    prev, f = (a_ - 1, b_, c_), "x"
+                elif b_ > 0:
+                    prev, f = (a_, b_ - 1, c_), "y"
+                else:
+                    prev, f = (a_, b_, c_ - 1), "z"
+                pm = mname(*prev)
+                o.append(f"  [[maybe_unused]] const R m{a_}{b_}{c_} = " + (f if pm == "1.0" else f"{pm} * {f}") + ";")
+    for l in range(1, lmax + 1):
+        o.append(f"  if constexpr (L >= {l}) {{")
+        for m in range(2 * l + 1):
+            k = l * l + m
+            comps = []
+            for idx in range(3):
+                terms = []
+                for mono, cv in sorted(coef[k].items(), reverse=True):
+                    e = mono[idx]
+                    if e == 0:
+                        continue
+                    low = list(mono)
+                    low[idx] -= 1
+                    mn = mname(*low)
+                    neg = cv.startswith("-")
+                    t = f"R({float(cv.lstrip('-')) * e!r})"
+                    t = t if mn == "1.0" else f"{t} * {mn}"
+                    terms.append(("-" if neg else "+", t))
+                if not terms:
+                    comps.append("R(0)")
+                    continue
+                ex = ("-" if terms[0][0] == "-" else "") + terms[0][1]
+                for sg, t in terms[1:]:
+                    ex += f" {sg} {t}"
+                comps.append(ex)
+            o.append("    {")
+            o.append(f"      const R gx = {comps[0]}, gy = {comps[1]}, gz = {comps[2]};")
+            o.append("      const R s = x * gx + y * gy + z * gz;")
+            o.append(f"      D[{3 * k}] = T((gx - s * x) * inv_r);")
+            o.append(f"      D[{3 * k + 1}] = T((gy - s * y) * inv_r);")
+            o.append(f"      D[{3 * k + 2}] = T((gz - s * z) * inv_r);")
+            o.append("    }")
+        o.append("  }")
+    o += [
         "}",
         END,
     ]

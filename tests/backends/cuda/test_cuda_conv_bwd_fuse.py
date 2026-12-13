@@ -48,7 +48,8 @@ np.save({out!r}, np.concatenate(out))
 
 VARIANTS = [("residual", ""), ("corr4", ""), ("att", ""), ("hidden_l2", ""), ("residual", "exact")]
 _STRIP = ("TM_PROFILE", "TM_CONV_BWD_FUSE", "TM_DETERMINISTIC", "TM_CONV_ATOMIC", "TM_CONV_FIXED", "TM_CONV_GHBUF",
-          "TM_CONV_BASIS", "TM_CONV_BASIS_MIN", "TM_RECV_K", "TM_RECV_STAGE", "TM_DEBUG", "TM_CONV_SPLIT")
+          "TM_CONV_BASIS", "TM_CONV_BASIS_MIN", "TM_RECV_K", "TM_RECV_STAGE", "TM_DEBUG", "TM_CONV_SPLIT",
+          "TM_RECV_WARP_ATOMIC")
 
 
 def _run(precision, env_overrides):
@@ -88,3 +89,11 @@ def test_bwd_fuse_deterministic(dedh, fuse):
     b, _ = _run("fp64", {"TM_CONV_BWD_FUSE": fuse, **env})
     assert a.tobytes() == b.tobytes()  # identical runs
     _close(a, old, 1e-12)
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_recv_warp_atomics_match_ring(precision):
+    """The receivers' per-warp dE/dY atomics (TM_RECV_WARP_ATOMIC, default) agree with the partial-sum ring."""
+    old, _ = _run(precision, {"TM_RECV_WARP_ATOMIC": "0"})
+    new, _ = _run(precision, {})
+    _close(new, old, 1e-12 if precision == "fp64" else 1e-4)
