@@ -1544,8 +1544,9 @@ void mx_split_b(CudaEngineImpl& E, const fp* B, int64_t k, int64_t n, uint16_t* 
   if constexpr (sizeof(fp) == 4) {
     CK(cudaMemsetAsync(amax, 0, sizeof(unsigned), E.stream));
     const int64_t kn = k * n;
-    k_mx_bmax<<<unsigned(std::min<int64_t>((kn + 255) / 256, 2 * int64_t(E.n_sm))), 256, 0, E.stream>>>(kn, B, amax);
-    k_mx_bsplit<<<unsigned((kn + 255) / 256), 256, 0, E.stream>>>(k, n, B, amax, w, hoff, sh);
+    const float* Bf = reinterpret_cast<const float*>(B);  // (fp is float here; the fp64 engine compiles this too)
+    k_mx_bmax<<<unsigned(std::min<int64_t>((kn + 255) / 256, 2 * int64_t(E.n_sm))), 256, 0, E.stream>>>(kn, Bf, amax);
+    k_mx_bsplit<<<unsigned((kn + 255) / 256), 256, 0, E.stream>>>(k, n, Bf, amax, w, hoff, sh);
     CK(cudaGetLastError());
   }
 }
