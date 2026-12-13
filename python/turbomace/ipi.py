@@ -111,7 +111,7 @@ def main(argv=None):
     g.add_argument("--port", type=int, help="i-PI's TCP port (<ffsocket mode='inet'>)")
     p.add_argument("--host", default="localhost")
     p.add_argument("--device", default="cpu", help="cpu or cuda (default cpu)")
-    p.add_argument("--precision", default="fp64", choices=["fp64", "fp32"])
+    p.add_argument("--precision", default="fp64", choices=["fp64", "fp32", "mixed"])
     p.add_argument("--timeout", type=float, default=None)
     args = p.parse_args(argv)
 

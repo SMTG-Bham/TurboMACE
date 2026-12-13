@@ -337,8 +337,10 @@ class TurboMACE:
         tables and kernels for these elements are then built during loading instead of in the
         first call (``TM_PREPARE_AT_LOAD=0`` defers them to the first call).
     precision : str, optional
-        ``"fp64"`` (default) or ``"fp32"``. ``"fp32"`` uses the single-precision engine
-        (float32 node features and spline tables). Positions, shifts and outputs remain
+        ``"fp64"`` (default), ``"fp32"`` or ``"mixed"``. ``"fp32"`` uses the single-precision engine
+        (float32 node features and spline tables). ``"mixed"`` (CUDA only) is that engine with faster
+        arithmetic where it keeps the fp32 accuracy: tensor-core linears and the first interaction layer
+        through its radial basis (see the accuracy documentation). Positions, shifts and outputs remain
         float64 on CPU/CUDA/HIP and the Metal host-array path; resident MPS tensors are float32.
     dispersion : Dispersion, optional
         Optional DFT-D2, D3 (BJ, zero, D3M) or D4 correction (CUDA, or float64 OpenMP on the host for
@@ -416,10 +418,13 @@ class TurboMACE:
                              "'hip' or 'hip:<nonnegative index>'")
         if radial not in ("exact", "spline"):
             raise ValueError("radial must be 'exact' or 'spline'")
-        if precision not in ("fp64", "fp32"):
-            raise ValueError("precision must be 'fp64' or 'fp32'")
+        if precision not in ("fp64", "fp32", "mixed"):
+            raise ValueError("precision must be 'fp64', 'fp32' or 'mixed'")
         self.is_hip = self.device.startswith("hip")
         self.is_cuda = self.device.startswith("cuda")
+        if precision == "mixed" and not self.is_cuda:
+            raise ValueError("precision='mixed' runs on CUDA only; use 'fp32' on this device")
+        engine_precision = "fp32" if precision == "mixed" else precision
         if program is not None and len(program.meta.get("program_heads") or ()) > 1 and self.device != "cpu":
             # a head per structure runs on the CPU only: elsewhere the file's default head alone
             from .embedding import select_head
@@ -479,7 +484,7 @@ class TurboMACE:
             from ._cuda_alloc import allocator_from_env
 
             allocator_from_env()  # TM_CUDA_ALLOCATOR
-            cls = {"fp64": "CudaEngine", "fp32": "CudaEngineF32"}[precision]
+            cls = {"fp64": "CudaEngine", "fp32": "CudaEngineF32"}[engine_precision]
             engine_cls = functools.partial(getattr(_core, cls), device=idx)
         elif self.is_hip:
             import functools
@@ -516,6 +521,8 @@ class TurboMACE:
         self.engine, self.value_ids = lower(program, engine_cls=engine_cls,
                                             spline=(radial == "spline"), spline_tol=spline_tol,
                                             spline_mem_budget=self.spline_mem_budget)
+        if precision == "mixed":  # before the first preparation, which chooses its kernels and tables
+            self.engine.mixed = True
         self._hx_id = self.value_ids.get("hx")
         # several heads in one program: the program-head index of every system, one row per system that the
         # engine gathers to the atoms; set again only when the rows change
@@ -2729,7 +2736,7 @@ def as_model(model, radial: Optional[str] = None, spline_tol: Optional[float] = 
     dispersion : Dispersion, optional
         Dispersion correction.
     precision : str, optional
-        ``"fp64"`` or ``"fp32"``.
+        ``"fp64"``, ``"fp32"`` or ``"mixed"`` (CUDA).
     elements : sequence of int, optional
         Atomic numbers to prepare a model loaded from a path for.
     spline_mem_budget : int, optional
@@ -2818,7 +2825,8 @@ def load(path_or_program, device: str = "cpu", radial: str = "spline",
     spline_mem_budget : int, optional
         Spline-table memory budget in bytes (default: per device, see :class:`TurboMACE`).
     precision : str, optional
-        ``"fp64"`` (default) or ``"fp32"`` (float32 features and spline tables).
+        ``"fp64"`` (default), ``"fp32"`` (float32 features and spline tables) or ``"mixed"`` (CUDA:
+        ``"fp32"`` with tensor-core linears and the first layer's radial basis at fp32 accuracy, opt-in).
         Geometry and outputs stay float64 except for resident MPS tensors, which are float32.
     dispersion : Dispersion, optional
         Add native D2, D3 or D4 energy, forces and strain derivatives. For example,

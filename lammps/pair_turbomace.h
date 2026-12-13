@@ -1,6 +1,6 @@
 /* LAMMPS pair style for TurboMACE.
 
-   pair_style turbomace model.tmace [head NAME] [precision fp32|fp64] [chunk N] [device cuda|metal|cpu|auto]
+   pair_style turbomace model.tmace [head NAME] [precision fp32|fp64|mixed] [chunk N] [device cuda|metal|cpu|auto]
               [gpu_aware yes|no|auto] [ghbuf yes|no|auto] [charge Q] [spin S]
    pair_coeff * * El1 El2 ...      (one element symbol per atom type; NULL for a type another style of pair_style
                                     hybrid handles: it has no edges and no energy here)

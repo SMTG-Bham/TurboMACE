@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Added
+
+- CUDA `precision="mixed"` (LAMMPS `precision mixed`): the fp32 engine with its linears and first-layer basis
+  products on fp16 tensor cores, each operand split into two fp16 halves, with the rounding bias corrected. Errors
+  against fp64 stay at fp32 level (MACE-MP-0: forces 1.1e-6 relative, energy 1.4e-7 eV/atom; see
+  docs/accuracy.md). ASE calls on an A100 are 18-21% faster than fp32 from 4,096 atoms: MACE-MP-0 Si 32,768 atoms
+  30.0 -> 23.8 ms, BaTiO3 20,480 atoms 25.6 -> 22.2 ms. `TM_LIN_TC=0` keeps it off tensor cores (#746).
+
 ### Changed
 
 - CUDA fp32: the layer-2 backward adds dE/dH with atomics by default, about 2 ms faster per call at 20,000 atoms;

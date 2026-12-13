@@ -1260,6 +1260,16 @@ template <class Impl> void CudaEngineT<Impl>::set_tf32(bool on) {  // dense laye
   E.drop_graph();  // a captured graph holds the old GEMM kernels
 }
 template <class Impl> bool CudaEngineT<Impl>::tf32() const { return impl->tf32; }
+template <class Impl> void CudaEngineT<Impl>::set_mixed(bool on) {
+  impl->require_usable();
+  if (on && sizeof(fp) != sizeof(float)) throw std::invalid_argument("mixed precision needs the float32 engine");
+  if (impl->mixed == on) return;
+  CK(cudaSetDevice(impl->device));
+  impl->mixed = on;
+  impl->prepared = false;  // the conv's basis path and the linears' weight halves are set at preparation
+  impl->drop_graph();      // a captured graph holds the other kernels
+}
+template <class Impl> bool CudaEngineT<Impl>::mixed() const { return impl->mixed; }
 template <class Impl> void CudaEngineT<Impl>::set_tile_geometry(int mode) {
   if (mode < -1 || mode > 1) throw std::invalid_argument("tile_geometry must be -1 (auto), 0 or 1");
   impl->geo_mode = mode;
