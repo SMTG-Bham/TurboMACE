@@ -4,7 +4,8 @@ For convs whose input has l > 0 the NVRTC receiver kernels (plain, per-edge dE/d
 K[m1][m2] = sum_M cg g_M once per receiver (or per edge and path) and contract it with Y and with w h, instead of
 the CG contraction twice per edge. The sums are in a different order from the previous generator (TM_RECV_K=0), so
 results agree with it to rounding, not bit for bit; they are deterministic from run to run and under graph replay.
-The K form is the fp32 default; fp64 keeps the previous generator unless TM_RECV_K forces it.
+The K form is the default in both precisions (fp64 since #758, under launch bounds of 255 registers);
+TM_RECV_K=0 restores the previous generator.
 
 Each run is a fresh process (the switches are read once).
 """
@@ -97,13 +98,22 @@ def test_recv_k_fp32_matches_previous_generator(tmp_path, tile):
             assert np.array_equal(got[k], got[k.rsplit("/run", 1)[0]]), k
 
 
-def test_recv_k_fp64_default_is_previous_generator(tmp_path):
+@pytest.mark.parametrize("tile", [0, 7])
+def test_recv_k_fp64_default(tmp_path, tile):
+    """fp64 takes the K form too (#758): the previous generator's results to 1e-11, deterministic between processes
+    and under graph replay."""
     _cuda()
-    ref, _ = _run(tmp_path, "fp64", {"TM_RECV_K": "0"}, 7)
-    got, err = _run(tmp_path, "fp64", {}, 7)
-    assert _modes(err) == ["0"], _modes(err)
+    ref, err0 = _run(tmp_path, "fp64", {"TM_RECV_K": "0"}, tile)
+    assert _modes(err0) == ["0"], _modes(err0)
+    got, err = _run(tmp_path, "fp64", {}, tile)
+    assert any(m != "0" for m in _modes(err)), _modes(err)
+    _close(got, ref, 1e-11)
+    (tmp_path / "again").mkdir()
+    again, _ = _run(tmp_path / "again", "fp64", {}, tile)
     for k in got:
-        assert np.array_equal(got[k], ref[k]), k
+        assert np.array_equal(got[k], again[k]), k
+        if "/run" in k:
+            assert np.array_equal(got[k], got[k.rsplit("/run", 1)[0]]), k
 
 
 # the K form forced in fp64 (where it agrees with the previous generator to 1e-11), with its switches
@@ -194,3 +204,23 @@ def test_recv_k_alchemical_variant(tmp_path):
         assert np.abs(at[k] - got[k]).max() <= 2e-5 * scale, (k, float(np.abs(at[k] - got[k]).max()))
         e_at = float(np.abs(at[k] - ref64[k]).max())
         assert e_at <= 2 * float(np.abs(ref[k] - ref64[k]).max()) + 1e-6 * scale, (k, e_at)
+
+
+def test_recv_k_alchemical_variant_fp64(tmp_path):
+    """fp64 (#758): the alchemical K-form variant against the previous generator to 1e-11, deterministic, and the
+    ordinary calls around the alchemical ones unchanged; the same with atomic dE/dH (TM_CONV_ATOMIC=1)."""
+    _cuda()
+    got, err = _run_alch(tmp_path, "fp64", {})
+    assert "alchemical receiver kernels ready" in err, err[-2000:]
+    ref, _ = _run_alch(tmp_path, "fp64", {"TM_RECV_K": "0"})
+    (tmp_path / "again").mkdir()
+    again, _ = _run_alch(tmp_path / "again", "fp64", {})
+    at, err2 = _run_alch(tmp_path, "fp64", {"TM_CONV_ATOMIC": "1"})
+    assert "atomically" in err2, err2[-2000:]
+    for k in got:
+        assert np.array_equal(got[k], again[k]), k
+        if "/after/" in k:
+            assert np.array_equal(got[k], got[k.replace("/after/", "/before/")]), k
+        scale = max(1.0, float(np.abs(ref[k]).max()))
+        assert np.abs(got[k] - ref[k]).max() <= 1e-11 * scale, (k, float(np.abs(got[k] - ref[k]).max()))
+        assert np.abs(at[k] - ref[k]).max() <= 1e-11 * scale, (k, float(np.abs(at[k] - ref[k]).max()))
