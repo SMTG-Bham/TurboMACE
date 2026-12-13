@@ -3260,8 +3260,8 @@ using turbomace::cuda_detail::csr_row;
                            &a_gr, &a_lq, &a_lt, &a_GH};
         launch(kga, unsigned(E.gv.N * J), args_ga);
         if (ga_calls++ == 0 && env_flag("TM_DEBUG"))
-          fprintf(stderr, "conv: receiver pass adds dE/dH to the senders atomically (fp32 default; identical runs: "
-                          "TM_DETERMINISTIC=1)\n");
+          fprintf(stderr, "conv: receiver pass adds dE/dH to the senders atomically (fp32 default, fp64 with "
+                          "TM_CONV_ATOMIC=1; identical runs: TM_DETERMINISTIC=1)\n");
         E.unmark();
         return;  // dE/dH is complete: no sender pass
       }

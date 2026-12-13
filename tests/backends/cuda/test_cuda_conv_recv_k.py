@@ -107,6 +107,7 @@ def test_recv_k_fp64_default(tmp_path, tile):
     assert _modes(err0) == ["0"], _modes(err0)
     got, err = _run(tmp_path, "fp64", {}, tile)
     assert any(m != "0" for m in _modes(err)), _modes(err)
+    assert "previous generator" not in err, err[-2000:]  # no layer fell back
     _close(got, ref, 1e-11)
     (tmp_path / "again").mkdir()
     again, _ = _run(tmp_path / "again", "fp64", {}, tile)
@@ -211,7 +212,8 @@ def test_recv_k_alchemical_variant_fp64(tmp_path):
     ordinary calls around the alchemical ones unchanged; the same with atomic dE/dH (TM_CONV_ATOMIC=1)."""
     _cuda()
     got, err = _run_alch(tmp_path, "fp64", {})
-    assert "alchemical receiver kernels ready" in err, err[-2000:]
+    assert "alchemical receiver kernels ready, receiver K mode 1" in err, err[-2000:]
+    assert "previous generator" not in err, err[-2000:]
     ref, _ = _run_alch(tmp_path, "fp64", {"TM_RECV_K": "0"})
     (tmp_path / "again").mkdir()
     again, _ = _run_alch(tmp_path / "again", "fp64", {})
