@@ -1004,6 +1004,7 @@ template <class Impl> void CudaEngineT<Impl>::prepare() {
     fold_node_divs(E);
     fuse_node_ops(E);
     compose_linears(E);
+    fuse_edge_sums(E);
     if (cuda_detail::NvrtcPrefetch::threads() > 1) {  // compile the NVRTC programs beside the spline tables
       for (auto& op : E.ops) op->prefetch_jit(E, 0);
       cuda_detail::NvrtcPrefetch::get().flush();
@@ -1593,6 +1594,7 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
     fold_node_divs(E);
     fuse_node_ops(E);
     compose_linears(E);
+    fuse_edge_sums(E);
   }
   if (!E.prepared && cuda_detail::NvrtcPrefetch::threads() > 1) {  // compile the NVRTC programs beside the graph build and the spline tables
     for (auto& op : E.ops) op->prefetch_jit(E, N);
@@ -2629,12 +2631,19 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
     return v && *v ? std::atoi(v) : -1;
   }();
   // not with long-range (polar) ops, whose dE/dpos and strain terms the unfused kernels add
-  const bool tail_small = need_forces && fo_p && N && Ne && !E.lr &&
+  // TM_FORCES_WARP (#746; 0 off): a graph of one system whose virial the dE/dvec kernel can sum (k_dvec_vir) takes
+  // that path at every size, its forces by k_forces_virial_small's warp per node without virial blocks (at most 1280
+  // atoms that kernel's virial blocks re-read every edge; above, k_forces ran a thread per node and component, a
+  // long serial chain of loads for few threads). The forces keep their bits up to 1280 atoms and change at rounding
+  // level above; the virial changes at rounding level (another summation order).
+  static const bool fwarp_on = env_on("TM_FORCES_WARP");
+  static const bool dvec_vir_on = env_on("TM_DVEC_VIR");
+  const bool vir_by_dvec = dvec_vir_on && need_virial && vi_p && S == 1 && Ne && !E.alch && !E.lr && !E.y_tiled;
+  const bool fwarp = fwarp_on && tail_mode != 1 && !E.lr && (vir_by_dvec || !need_virial || !vi_p);
+  const bool tail_small = !fwarp && need_forces && fo_p && N && Ne && !E.lr &&
                           (tail_mode == 1 || (tail_mode < 0 && N <= 1280));
   // larger graphs of one system: the virial summed by the dE/dvec kernel (k_dvec_vir, TM_DVEC_VIR=0: k_sys_virial_part)
-  static const bool dvec_vir_on = env_on("TM_DVEC_VIR");
-  const bool dvec_vir = dvec_vir_on && !tail_small && need_virial && vi_p && S == 1 && Ne && !E.alch && !E.lr &&
-                        !E.y_tiled;
+  const bool dvec_vir = !tail_small && vir_by_dvec;
   if (Ne && E.alch)  // alchemical weights: dE/dvec through w Y, and dE/dw_e += gY. Y
     sph_launch_L(E.sh_lmax, [&](auto lf) {
       k_dvec_alch<decltype(lf)::value><<<nblocks(Ne, 128), 128, 0, E.stream>>>(
@@ -2682,7 +2691,11 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
         g.sys_edge_ptr.p, g.sys_edges.p, g.vec.p, chunks, E.vir_part.p, S, fin, (double*)vi_p);
     if (vir && !fin) k_sys_virial_fin<<<unsigned(S), 32, 0, E.stream>>>(chunks, E.vir_part.p, (double*)vi_p, nullptr);
   } else {
-  if (need_forces && fo_p && N)
+  if (need_forces && fo_p && N && fwarp)
+    k_forces_virial_small<<<unsigned((N + 3) / 4), 128, 0, E.stream>>>(
+        N, int((N + 3) / 4), g.row_ptr.p, g.send_ptr.p, g.send_edges32.p, g.node_perm.p, E.g_vec.p, (double*)fo_p,
+        nullptr, nullptr, nullptr, 1, nullptr);
+  else if (need_forces && fo_p && N)
     k_forces<<<nblocks(3 * N, 64), 64, 0, E.stream>>>(N, g.row_ptr.p, g.send_ptr.p, g.send_edges32.p,
                                                     g.node_perm.p, E.g_vec.p, (double*)fo_p,
                                                     E.lr ? E.g_pos.p : nullptr);

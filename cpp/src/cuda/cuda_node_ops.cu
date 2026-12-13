@@ -310,6 +310,7 @@ struct Args {
   // scale (a folded node_div): forward, the outputs times 1 / (sa rho + sb); backward (k_lin_tc2 only), the rows of
   // dE/dy as they are read
   int nseg, trans, acc, scale;
+  int wt, pad_wt;  // wt (TM_LIN_WT): a backward's weights already transposed, [K, cols] like a forward's (k_lin_small, big)
   fp sa, sb;
   Seg s[MAXSEG];
   Term t[MAXTERM];
@@ -319,6 +320,14 @@ template <> struct Vec<float> { using T = float4; };
 template <> struct Vec<double> { using T = double2; };
 using V = Vec<fp>::T;
 }  // namespace lsm
+
+// TM_LIN_WT: nb blocks of a [R, C] row-major weight transposed to [C, R] (a backward's B operand read like a forward's)
+__global__ void k_lin_wt(int64_t n, int R, int C, const fp* __restrict__ src, fp* __restrict__ dst) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i >= n) return;
+  const int64_t rc = int64_t(R) * C, b = i / rc, q = i % rc;
+  dst[b * rc + (q % C) * R + q / C] = src[i];
+}
 
 // one m8n8k4 fp64 tensor-core step (sm_80); the float overload is never called
 __device__ __forceinline__ void lsm_dmma(double& c0, double& c1, double a, double b) {
@@ -371,7 +380,7 @@ __global__ void __launch_bounds__(lsm::NT) k_lin_small(const __grid_constant__ l
       const int idx = tid + NT * j, row = idx / (KC / VW), k = k0 + idx % (KC / VW) * VW;
       ra[j] = (r0 + row < S.rows && k < T.K) ? *reinterpret_cast<const V*>(T.x + int64_t(r0 + row) * T.K + k) : vz;
     }
-    if (!a.trans) {
+    if (!a.trans || a.wt) {
 #pragma unroll
       for (int j = 0; j < BV; ++j) {  // B [K, cols]: k = idx / (TN/VW), column vector idx % (TN/VW)
         const int idx = tid + NT * j, k = k0 + idx / (TN / VW), c = c0 + idx % (TN / VW) * VW;
@@ -391,7 +400,7 @@ __global__ void __launch_bounds__(lsm::NT) k_lin_small(const __grid_constant__ l
       const int idx = tid + NT * j;
       *reinterpret_cast<V*>(&As[idx / (KC / VW)][idx % (KC / VW) * VW]) = ra[j];
     }
-    if (!a.trans) {
+    if (!a.trans || a.wt) {
 #pragma unroll
       for (int j = 0; j < BV; ++j) {
         const int idx = tid + NT * j;
@@ -483,17 +492,21 @@ __global__ void __launch_bounds__(lsm::NT) k_lin_small(const __grid_constant__ l
   }
   if (g != 0) return;
 #pragma unroll
-  for (int i = 0; i < RMA; ++i)
+  for (int i = 0; i < RMA; ++i) {
+    fp inv = fp(1);  // (SC: once per row, orow does not depend on j; the node_div's arithmetic)
+    if constexpr (SC)
+      if (r0 + orow(i, 0) < S.rows) inv = fp(1) / (a.sa * S.rs[(r0 + orow(i, 0)) / S.rd] + a.sb);
 #pragma unroll
     for (int j = 0; j < 4; ++j) {
       const int r = r0 + orow(i, j), c = c0 + ocol(i, j);
       if (r >= S.rows || c >= S.cols) continue;
       fp v = acc[i][j];
       if (S.bias) v += S.bias[c];
-      if constexpr (SC) v = v * (fp(1) / (a.sa * S.rs[r / S.rd] + a.sb));  // (the node_div's arithmetic)
+      if constexpr (SC) v = v * inv;
       fp* yp = S.y + int64_t(r) * S.cols + c;
       *yp = a.acc ? *yp + v : v;
     }
+  }
 }
 
 // ---------------------------------------------------------------- narrow linear (TM_LIN_NARROW)
@@ -943,7 +956,7 @@ __global__ void __launch_bounds__(BN * 2) k_lin_dmma(const __grid_constant__ lsm
     const int r0 = (b - S.cta0) / tiles_n * DM, c0 = (b - S.cta0) % tiles_n * BN;
     const int tid = int(threadIdx.x), lane = tid & 31, warp = tid >> 5;
     const int wm = warp / WN, wn = warp % WN, g = lane >> 2, t = lane & 3;
-    const bool tr = a.trans != 0;
+    const bool tr = a.trans != 0 && !a.wt;
     const int tend = S.t0 + S.nt;
     int nst = 0;
     for (int ti = S.t0; ti < tend; ++ti) nst += (a.t[ti].K + DK - 1) / DK;
@@ -1066,7 +1079,7 @@ __global__ void __launch_bounds__(BN * 2) k_lin_simt(const __grid_constant__ lsm
     const int tiles_n = (S.cols + BN - 1) / BN;
     const int r0 = (b - S.cta0) / tiles_n * SM_, c0 = (b - S.cta0) % tiles_n * BN;
     const int tid = int(threadIdx.x), tx = tid % TX, ty = tid / TX;
-    const bool tr = a.trans != 0;
+    const bool tr = a.trans != 0 && !a.wt;
     const int tend = S.t0 + S.nt;
     float acc[8][8];
 #pragma unroll
@@ -1227,7 +1240,8 @@ bool lin_gemms(CudaEngineImpl& E, const std::vector<LinGemm>& g, const LinScale*
   constexpr bool F64 = sizeof(fp) == 8;
   constexpr int Q = F64 ? 2 : 4;  // k and n in whole 16-byte vectors
   if (F64 ? big == 0 : E.tf32 || (!rex && big == 0)) return false;
-  if (sc && (!F64 || sc->N <= 0 || !sc->rs || (sc->mode != 1 && sc->mode != 2))) return false;  // (scale: fp64 only)
+  // (scale: k_lin_dmma, and k_lin_simt in fp32 (#746), not the 3xTF32 kernel)
+  if (sc && ((!F64 && rex) || sc->N <= 0 || !sc->rs || (sc->mode != 1 && sc->mode != 2))) return false;
   for (const auto& e : g)
     if (sc && (e.n0 < 0 || e.nodes < 0 || e.m % (e.nodes ? e.nodes : sc->N))) return false;
   std::vector<const fp*> cs;
@@ -1241,12 +1255,35 @@ bool lin_gemms(CudaEngineImpl& E, const std::vector<LinGemm>& g, const LinScale*
     for (const auto& e : g)
       for (const auto& f : g)
         if (e.C == c && f.C == c && (e.m != f.m || e.n != f.n)) return false;
-  const int TMr = F64 ? lsm::DM : rex ? lsm::T2M : lsm::SM_, TNc = F64 || !rex ? 64 : lsm::T2N;
+  // TM_BASIS_SMALL (#746; 0 off): fp32 small graphs (at most 768 nodes, the small-row linears' limit) take
+  // k_lin_small's 32-column tiles with a k split (more CTAs than k_lin_simt's 128 x 64 tiles: Si 512 has ~1 per SM)
+  static const bool small_on = env_on("TM_BASIS_SMALL");
+  const bool smk = !F64 && !rex && small_on && (!sc || sc->mode == 1) && E.g.N <= 768;
+  int ks = 1;
+  if (smk) {
+    int64_t c32 = 0;
+    for (const fp* c : cs) {
+      const auto& e = *std::find_if(g.begin(), g.end(), [&](const LinGemm& f) { return f.C == c; });
+      c32 += (e.m + 31) / 32 * ((e.n + lsm::TN - 1) / lsm::TN);
+    }
+    while (ks < 4 && c32 * ks * 2 / 4 <= int64_t(E.n_sm) * 2) ks *= 2;  // (run_small's choice, 4-row tiles)
+  }
+  const int TMr = smk ? 64 / ks : F64 ? lsm::DM : rex ? lsm::T2M : lsm::SM_;
+  const int TNc = smk ? lsm::TN : F64 || !rex ? 64 : lsm::T2N;
   lsm::Args a{};
   int64_t ncta = 0;
   auto flush = [&]() {
     if (!a.nseg) return;
-    if constexpr (F64) {
+    if (smk) {
+      if (sc) {
+        a.scale = 1;
+        a.sa = sc->a;
+        a.sb = sc->b;
+      }
+      auto kf = sc ? (ks == 4 ? k_lin_small<4, 2, 4, true> : ks == 2 ? k_lin_small<2, 2, 4, true> : k_lin_small<1, 2, 4, true>)
+                   : (ks == 4 ? k_lin_small<4, 2, 4, false> : ks == 2 ? k_lin_small<2, 2, 4, false> : k_lin_small<1, 2, 4, false>);
+      kf<<<unsigned(ncta), lsm::NT, 0, E.stream>>>(a);
+    } else if constexpr (F64) {
       auto kf = !sc ? k_lin_dmma<64, 0> : sc->mode == 1 ? k_lin_dmma<64, 1> : k_lin_dmma<64, 2>;
       if (sc) {
         a.scale = 1;
@@ -1259,7 +1296,13 @@ bool lin_gemms(CudaEngineImpl& E, const std::vector<LinGemm>& g, const LinScale*
       CK(cudaFuncSetAttribute(k_lin_tc2<true>, cudaFuncAttributeMaxDynamicSharedMemorySize, lsm::T2_SMEM));
       k_lin_tc2<true><<<unsigned(ncta), lsm::T2THREADS, lsm::T2_SMEM, E.stream>>>(a);
     } else {
-      k_lin_simt<64, 0><<<unsigned(ncta), 128, 0, E.stream>>>(a);
+      auto kf = !sc ? k_lin_simt<64, 0> : sc->mode == 1 ? k_lin_simt<64, 1> : k_lin_simt<64, 2>;
+      if (sc) {
+        a.scale = 1;
+        a.sa = sc->a;
+        a.sb = sc->b;
+      }
+      kf<<<unsigned(ncta), 128, 0, E.stream>>>(a);
     }
     a = lsm::Args{};
     ncta = 0;
@@ -1479,6 +1522,8 @@ struct CLinear : COp {
     A.trans = bwd ? 1 : 0;
     A.acc = accumulate ? 1 : 0;
     const bool bg = tc && big();             // k_lin_dmma / k_lin_simt
+    const bool use_wt = bwd && !narrow && (bg || !tc) && Wt.size() == W.size();  // (TM_LIN_WT)
+    A.wt = use_wt ? 1 : 0;
     const bool tc2 = tc && !bg && tc2_on(E);  // the 128 x 64 kernel
     const int bbn = big_bn == 128 ? 128 : 64;
     const int bbm = sizeof(fp) == 8 ? lsm::DM : lsm::SM_;
@@ -1601,13 +1646,35 @@ struct CLinear : COp {
           const auto& Bx = ir_x.b[size_t(bwd ? bo : bi)];
           lsm::Term& t = A.t[nterm++];
           t.x = x + N * Bx.off + a0 * d * Bx.mul;
-          t.w = W[k].p + (per_elem ? int64_t(rel[r]) * ir_in.b[size_t(bi)].mul * ir_out.b[size_t(bo)].mul : 0);
+          t.w = (use_wt ? Wt[k].p : W[k].p) +
+                (per_elem ? int64_t(rel[r]) * ir_in.b[size_t(bi)].mul * ir_out.b[size_t(bo)].mul : 0);
           t.K = Bx.mul;
           kmax = std::max(kmax, t.K);
         }
       }
     }
     flush();
+  }
+  // TM_LIN_WT (#746; 0 off): W transposed once in prepare, so the backward of the small-row and large-tile kernels
+  // reads its B operand rows along the output columns as the forward does (16-byte loads along a row of W^T, not
+  // one 16-byte piece from each of 32 rows): the same values in the same order, so the same bits
+  std::vector<DBuf<fp>> Wt;
+  void prepare(CudaEngineImpl& E) override {
+    static const bool wt_on = env_on("TM_LIN_WT");
+    Wt.clear();
+    if (!wt_on || !ls_ok) return;
+    Wt.resize(W.size());
+    for (size_t k = 0; k < W.size(); ++k) {
+      const int R = ir_in.b[size_t(paths[k].first)].mul, C = ir_out.b[size_t(paths[k].second)].mul;
+      const int64_t n = (per_elem ? int64_t(E.n_elements) : 1) * R * C;  // (W[k].n has upload's headroom)
+      if (!n || int64_t(W[k].n) < n) {
+        Wt.clear();
+        return;
+      }
+      Wt[k].ensure_exact(size_t(n));
+      k_lin_wt<<<nblocks(n, 256), 256, 0, E.stream>>>(n, R, C, W[k].p, Wt[k].p);
+    }
+    CK(cudaGetLastError());
   }
   void declare(CudaEngineImpl& E) override {
     E.val(out).kind = Kind::NodeFeat;
@@ -2183,9 +2250,17 @@ struct CReadout : COp {
       per_sm = std::max(per_sm, 1);
     }
     // more groups than one wave of CTAs (smaller graphs: one node per group, without the staging)
-    const bool sm = sm_on && smem <= 48 * 1024 && groups > int64_t(E.n_sm) * per_sm;
+    bool sm = sm_on && smem <= 48 * 1024 && groups > int64_t(E.n_sm) * per_sm;
+    int64_t grid = sm ? int64_t(E.n_sm) * per_sm : groups;
+    // TM_RO_SMALL_G: on smaller graphs A is staged once per CTA too, G node groups per CTA (default 2 for the fp64
+    // backward, 1.8x faster at Si 512 on an A100; slower in fp32 and in the forward); the same arithmetic per node
+    static const int64_t ro_g = env_int("TM_RO_SMALL_G", -1);
+    const int64_t g_small = ro_g >= 0 ? ro_g : (BWD && sizeof(fp) == 8 ? 2 : 0);
+    if (!sm && sm_on && smem <= 48 * 1024 && g_small > 1) {
+      sm = true;
+      grid = (groups + g_small - 1) / g_small;
+    }
     const K kf = sm ? ks : (hb() == 16 ? k_readout<16, BWD, false> : k_readout<32, BWD, false>);
-    const int64_t grid = sm ? int64_t(E.n_sm) * per_sm : groups;
     kf<<<unsigned(grid), kRoThreads, sm ? smem : 0, E.stream>>>(N, ra, E.gv.species.p, E.val(in[0]).data.p,
                                                                E.val(in[1]).data.p, o, final, BWD ? o_or_gE : nullptr,
                                                                gP, gU, owP, owU);
