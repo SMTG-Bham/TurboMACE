@@ -52,7 +52,8 @@ def _run_cached(precision, env_items, tile_rows, variants):
     with tempfile.TemporaryDirectory() as d:
         out = os.path.join(d, "r.npy")
         env = python_env(dict(env_items), remove=("TM_PROFILE", "TM_LIN_SMALL_N", "TM_LIN_BIG", "TM_LIN_BIG_BN",
-                                                    "TM_LIN_BIG_N", "TM_LIN_COMPOSE"))
+                                                    "TM_LIN_BIG_N", "TM_LIN_BIG_SUM", "TM_LIN_COMPOSE",
+                                                    "TM_LIN_EMBED", "TM_FUSE"))
         src = _CHILD.format(tests=tests, precision=precision, variants=list(variants), out=out, tile_rows=tile_rows)
         run_python(src, env=env, options=("-W", "ignore"))
         return np.load(out)
@@ -164,7 +165,33 @@ def test_lin_compose(precision):
     assert not np.array_equal(eager, ref)  # (composed)
     tiled = _run(precision, on, tile_rows=16, variants=COMPOSE_VARIANTS)
     assert (np.abs(tiled - eager) / np.maximum(1.0, np.abs(eager))).max() <= (1e-12 if precision == "fp64" else 1e-5)
-    assert np.array_equal(_run(precision, on, variants=("hidden_l2",)), _run(precision, off, variants=("hidden_l2",)))
+    # a residual first layer without TM_FUSE's per-element bias: its product linear feeds an add, nothing composes
+    unfused = {"TM_FUSE": "0"}
+    assert np.array_equal(_run(precision, {**on, **unfused}, variants=("hidden_l2",)),
+                          _run(precision, {**off, **unfused}, variants=("hidden_l2",)))
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_lin_compose_elem_bias(precision):
+    """A residual first layer (MACE-MP-0's): TM_FUSE folds its skip into the product linear as a per-element bias, and
+    that linear composes into the linears reading it with the bias pushed through their weights (#764, float64, one
+    rounding): it agrees with the uncomposed linears to rounding, is deterministic, the same under graph replay and on
+    receiver tiles, on the small-row and large-graph kernels and cuBLAS."""
+    variants = ("hidden_l2", "corr4")
+    on = {"TM_GRAPH": "0", "TM_DETERMINISTIC": "1"}
+    off = {**on, "TM_LIN_COMPOSE": "0"}
+    tol = 1e-11 if precision == "fp64" else 1e-4
+    for path in ({}, {"TM_LIN_SMALL": "0", "TM_LIN_BIG": "1", **({"TM_LIN_TC": "0"} if precision == "fp32" else {})},
+                 {"TM_LIN_SMALL": "0", "TM_LIN_BIG": "0"}):
+        ref = _run(precision, {**off, **path}, variants=variants)
+        eager = _run(precision, {**on, **path}, variants=variants)
+        rel = np.abs(eager - ref) / np.maximum(1.0, np.abs(ref))
+        assert rel.max() <= tol, (path, rel.max())
+        assert not np.array_equal(eager, ref), path  # (composed)
+        assert np.array_equal(eager, _run(precision, {**on, **path, "TM_GRAPH": "1"}, variants=variants)), path
+    tiled = _run(precision, on, tile_rows=16, variants=variants)
+    eager = _run(precision, on, variants=variants)
+    assert (np.abs(tiled - eager) / np.maximum(1.0, np.abs(eager))).max() <= (1e-12 if precision == "fp64" else 1e-5)
 
 
 def test_sorted_offsets_bit_identical():

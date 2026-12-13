@@ -17,6 +17,9 @@
   conv-basis products in one launch: 1-4% off 512-4,096-atom fp64 calls on an A100, the same above. MACE-MPA-0's
   first product linear is composed into the linears that read it, ~1% per call, rounding-level change
   (`TM_LIN_COMPOSE=0` restores it) (#763).
+- CUDA: MACE-MP-0's first product linear, with its skip connection as a per-element bias, is composed into the
+  linears that read it, and the first readout's per-element constant joins the float64 energy shifts (about 0.6 ms of
+  GPU time per 32,768-atom fp64 call; rounding-level change, `TM_LIN_COMPOSE=0` restores it) (#764).
 - ASE calculator on CUDA: about 0.1 ms less host time per call on small structures (15% at 64 atoms, 7% at 512 on an
   A100), with the same results (#749).
 - CUDA: density normalisation is folded into the linear layer before it, and several small kernels are merged or

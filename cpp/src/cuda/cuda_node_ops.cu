@@ -1321,6 +1321,7 @@ struct CLinear : COp {
   // added to this linear's output, folded in by fuse_node_ops (#760)
   DBuf<fp> ebias;
   int ebias_block = -1;
+  std::vector<double> ebias_h;  // its float64 table (compose_linears pushes it through the readers; then freed)
   // no TF32 (fuse_node_ops: the elem_linear that carries the linear readout, which the separate ops computed
   // in full fp32): cuBLAS above the small-row limit
   bool fp32_exact = false;
@@ -2460,6 +2461,7 @@ void fuse_node_ops(CudaEngineImpl& E) {
     fuse_flush(tab);
     P->ebias.upload(tab);
     P->ebias_block = ob;
+    P->ebias_h = tab;
     const int old_p = P->out, old_s = S->out, h0 = S->in[0];
     P->out = ad.out;
     std::set<int> drop = {ia, iS};
@@ -2507,12 +2509,18 @@ bool linear_fold(COp& op, LinearFoldView& f, std::function<bool(CudaEngineImpl&,
 // P's products and its pass over the features are saved, forward and backward (MACE-MPA-0: the first layer's
 // product linear into the second layer's up and skip linears and the first readout). A linear of a conv's output
 // stays (the conv basis may fold it). In program order, before any plan and before the convs' preparation.
-// a per-element bias on the linear's output (#760's CLinear::ebias): never composed, as P or R
+// A per-element bias on P's output (#760's CLinear::ebias: MACE-MP-0's first skip connection, after fuse_node_ops)
+// goes through the readers too (#764): each reader that takes a path out of P's bias block (at most one; its output
+// block is then a scalar block) gets the per-element bias b_P W_R on that output block, added to its own per-element
+// bias there (one per linear: a reader with one on another block keeps P) and its shared bias there (moved into the
+// table), all in float64 and rounded once. MACE-MP-0: the first product linear goes into the second layer's up
+// linear and the readout tail's elem_linear, as symmetrix composes them (its H1).
 static bool elem_bias(const CLinear& L) { return L.ebias.p != nullptr; }
 
 void compose_linears(CudaEngineImpl& E) {
   static const bool on = env_int("TM_LIN_COMPOSE", 1) != 0;
   auto& ops = E.ops;
+  const size_t nel = size_t(std::max(E.n_elements, 1));
   auto listed = [](const std::vector<int>& v, int k) { return std::find(v.begin(), v.end(), k) != v.end(); };
   auto readers = [&](int v) {
     std::vector<int> r;
@@ -2522,9 +2530,24 @@ void compose_linears(CudaEngineImpl& E) {
   };
   auto lin = [&](int i) {  // a linear with nothing folded into it, reading one value, its float64 weights kept
     auto* L = dynamic_cast<CLinear*>(ops[size_t(i)].get());
-    return L && !L->fold && !L->fold_hook && !elem_bias(*L) && L->in.size() == 1 && L->W_h.size() == L->paths.size()
-               ? L
-               : nullptr;
+    if (!L || L->fold || L->fold_hook || L->in.size() != 1 || L->W_h.size() != L->paths.size()) return (CLinear*)nullptr;
+    if (elem_bias(*L) && (L->ebias_block < 0 || L->ebias_block >= int(L->ir_out.b.size()) ||
+                          L->ebias_h.size() != nel * size_t(L->ir_out.b[size_t(L->ebias_block)].mul)))
+      return (CLinear*)nullptr;  // (a per-element bias without its float64 table)
+    return L;
+  };
+  // R's paths out of P's per-element bias block (ob), or -1 when R cannot take that bias
+  auto bias_path = [&](const CLinear& R, int ob, int& kr) {
+    kr = -1;
+    for (size_t k = 0; k < R.paths.size(); ++k)
+      if (R.paths[k].first == ob) {
+        if (kr >= 0) return false;  // (two output blocks: one per-element bias per linear)
+        kr = int(k);
+      }
+    if (kr < 0) return true;  // (no path out of it: nothing to add)
+    const int bo = R.paths[size_t(kr)].second;
+    if (R.ir_out.b[size_t(bo)].l != 0) return false;
+    return !elem_bias(R) || R.ebias_block == bo;
   };
   auto candidate = [&](int j) {  // P = ops[j] composes into its readers
     CLinear* P = lin(j);
@@ -2542,7 +2565,10 @@ void compose_linears(CudaEngineImpl& E) {
         const size_t mm = size_t(R->ir_in.b[size_t(R->paths[k].first)].mul) *
                           size_t(R->ir_out.b[size_t(R->paths[k].second)].mul);
         if (!mm || R->W_h[k].size() % mm || (!R->per_elem && R->W_h[k].size() != mm)) return false;
+        if (R->per_elem && R->W_h[k].size() != nel * mm && elem_bias(*P)) return false;
       }
+      int kr;
+      if (elem_bias(*P) && !bias_path(*R, P->ebias_block, kr)) return false;
     }
     return true;
   };
@@ -2556,20 +2582,44 @@ void compose_linears(CudaEngineImpl& E) {
       const int v = P->out, x = P->in[0];
       for (int i : readers(v)) {
         CLinear* R = lin(i);
+        // P's per-element bias through R (before R's paths change): b_P[e] W_R[e] on R's output block bo
+        int kb = -1, bo = -1;
+        std::vector<double> tab;
+        if (elem_bias(*P) && bias_path(*R, P->ebias_block, kb) && kb >= 0) {
+          bo = R->paths[size_t(kb)].second;
+          const size_t MM = size_t(P->ir_out.b[size_t(P->ebias_block)].mul), MO = size_t(R->ir_out.b[size_t(bo)].mul);
+          tab = elem_bias(*R) ? R->ebias_h : std::vector<double>(nel * MO, 0.0);
+          for (auto it = R->bias.begin(); it != R->bias.end(); ++it)
+            if (it->first == bo) {  // (the shared bias on that block joins the table: one bias per segment)
+              const std::vector<double> b = fuse_download(it->second.p, MO);
+              for (size_t e = 0; e < nel; ++e)
+                for (size_t c = 0; c < MO; ++c) tab[e * MO + c] += b[c];
+              R->bias.erase(it);
+              break;
+            }
+          for (size_t e = 0; e < nel; ++e) {
+            const double* bp = P->ebias_h.data() + e * MM;
+            const double* wr = R->W_h[size_t(kb)].data() + (R->per_elem ? e * MM * MO : 0);
+            double* t = tab.data() + e * MO;
+            for (size_t m = 0; m < MM; ++m)
+              for (size_t c = 0; c < MO; ++c) t[c] += bp[m] * wr[m * MO + c];
+          }
+          fuse_flush(tab);
+        }
         std::vector<std::pair<int, int>> np;
         std::vector<std::vector<double>> nw;
         for (size_t kp = 0; kp < P->paths.size(); ++kp)
           for (size_t kr = 0; kr < R->paths.size(); ++kr) {
             const auto [bi, bm] = P->paths[kp];
             if (R->paths[kr].first != bm) continue;
-            const int bo = R->paths[kr].second;
+            const int bo2 = R->paths[kr].second;
             const size_t MI = size_t(P->ir_in.b[size_t(bi)].mul), MM = size_t(P->ir_out.b[size_t(bm)].mul),
-                         MO = size_t(R->ir_out.b[size_t(bo)].mul);
+                         MO = size_t(R->ir_out.b[size_t(bo2)].mul);
             const size_t ne = R->W_h[kr].size() / (MM * MO);
             size_t q = 0;
-            while (q < np.size() && np[q] != std::make_pair(bi, bo)) ++q;
+            while (q < np.size() && np[q] != std::make_pair(bi, bo2)) ++q;
             if (q == np.size()) {
-              np.push_back({bi, bo});
+              np.push_back({bi, bo2});
               nw.emplace_back(ne * MI * MO, 0.0);
             }
             const double* wp = P->W_h[kp].data();
@@ -2592,6 +2642,11 @@ void compose_linears(CudaEngineImpl& E) {
           d.upload(w);
           R->W.push_back(std::move(d));
         }
+        if (bo >= 0) {
+          R->ebias.upload(tab);
+          R->ebias_block = bo;
+          R->ebias_h = std::move(tab);
+        }
         R->set_ok();
         R->in[0] = x;
       }
@@ -2602,16 +2657,49 @@ void compose_linears(CudaEngineImpl& E) {
       V.ir = Irreps{};
       V.data = Slot{};
       V.grad = Slot{};
+      if (env_flag("TM_DEBUG"))
+        fprintf(stderr, "linears: a linear composed into its readers%s\n", elem_bias(*P) ? " (with its per-element bias)" : "");
       ops.erase(ops.begin() + j);
       --j;
-      if (env_flag("TM_DEBUG")) fprintf(stderr, "linears: a linear composed into its readers\n");
     }
     for (size_t i = 0; i < ops.size(); ++i) ops[i]->order = int(i);
     E.plan_key[0] = -1;
     E.stale_graph();
   }
-  for (auto& op : ops)  // (the float64 weights serve only this pass)
-    if (auto* L = dynamic_cast<CLinear*>(op.get())) std::vector<std::vector<double>>().swap(L->W_h);
+  // the readout tail's elem_linear U with a per-element bias (the first product linear's, through U's weights): its
+  // column H, the first readout e0 = L0(h), then holds a per-element energy constant, which an fp32 table would round
+  // once for every node of the element (a bias in the energy that grows with N); it moves to CReadout's float64 e0s
+  for (auto& op : ops) {
+    auto* rb = dynamic_cast<CReadout*>(op.get());
+    if (!rb || rb->in.size() < 2) continue;
+    CLinear* U = nullptr;
+    for (auto& o2 : ops)
+      if (o2->out == rb->in[1]) U = dynamic_cast<CLinear*>(o2.get());
+    const size_t UW = size_t(rb->d.UW), H = size_t(rb->d.H);
+    if (!U || !elem_bias(*U) || U->ebias_block != 0 || U->ir_out.b.size() != 1 || size_t(U->ir_out.b[0].mul) != UW ||
+        U->ebias_h.size() != nel * UW || H >= UW)
+      continue;
+    int q0 = -1;
+    for (int k = 0; k < rb->d.n_in; ++k)
+      if (rb->d.kind[k] == 0) q0 = k;
+    if (q0 < 0) continue;
+    const double f = q0 < rb->d.n_scaled ? rb->d.scale : 1.0;
+    std::vector<double> e0(nel, 0.0);
+    const size_t have = std::min(rb->e0.n, nel);  // (DBuf.n: the capacity)
+    if (have) CK(cudaMemcpy(e0.data(), rb->e0.p, have * sizeof(double), cudaMemcpyDeviceToHost));
+    for (size_t e = 0; e < nel; ++e) {
+      e0[e] += f * U->ebias_h[e * UW + H];
+      U->ebias_h[e * UW + H] = 0.0;
+    }
+    rb->e0.upload(e0);
+    U->ebias.upload(U->ebias_h);
+    if (env_flag("TM_DEBUG")) fprintf(stderr, "linears: the first readout's per-element constant into the energy shifts\n");
+  }
+  for (auto& op : ops)  // (the float64 weights and bias tables serve only this pass)
+    if (auto* L = dynamic_cast<CLinear*>(op.get())) {
+      std::vector<std::vector<double>>().swap(L->W_h);
+      std::vector<double>().swap(L->ebias_h);
+    }
 }
 
 void field_prepare(CudaEngineImpl& E, int64_t S) {

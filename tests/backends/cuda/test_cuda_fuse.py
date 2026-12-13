@@ -5,7 +5,8 @@ only: every output matches TM_FUSE=0 to 1e-11 (fp64) and 2e-5 (fp32) relative, u
 the small-row, TF32 (fp32 above 768 nodes) and cuBLAS (fp64 above 512 nodes) linear paths, energy-only calls and the
 ASE calculator's replayed graphs included, and is the same from run to run (TM_DETERMINISTIC=1: fp32's atomic layer-2
 backward varies); bit 2 alone gives the same bits as no fusion. Models whose ops do not have the shapes keep their
-ops. The switch is read once per process, hence one subprocess per setting."""
+ops. With bit 1 the first product linear and its per-element bias compose into the linears reading it (#764), inside
+the same tolerances. The switch is read once per process, hence one subprocess per setting."""
 
 import numpy as np
 import pytest
@@ -73,6 +74,8 @@ def _fused(stderr):
             took[cur].add("readout")
         elif line.startswith("fuse: embedding linear as") and cur is not None:
             took[cur].add("bias")
+        elif line.startswith("linears: a linear composed into its readers (with its per-element bias)") and cur:
+            took[cur].add("compose_bias")
     return took
 
 
@@ -87,7 +90,9 @@ def test_cuda_fuse_matches_unfused(tmp_path):
         took[flag] = _fused(r.stderr)
     assert not any(took["0"].values()) and not any(took["4"].values())
     for p in ("fp64", "fp32"):  # MACE's residual first layer: both rewrites; the readout tail wherever the shapes fit
-        assert took["7"][("residual", p)] == {"readout", "bias"}
+        # (and the first product linear, its skip now a per-element bias, composed into its readers with that bias:
+        # TM_LIN_COMPOSE, #764)
+        assert took["7"][("residual", p)] == {"readout", "bias", "compose_bias"}
         assert took["7"][("plain_first", p)] >= {"readout"}
         assert took["7"][("agnesi_zbl", p)] >= {"readout"}  # (the pair repulsion: a third energy input)
     new, old = res["7"], res["0"]
