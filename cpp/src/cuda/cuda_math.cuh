@@ -24,6 +24,10 @@ struct DeviceSpline {
   // warp's 16-byte loads of 32 columns are each one contiguous 512-byte span. fp32 keeps [n_out][4] (one float4).
   int cstride = 4;
   long long cdoff = 2;
+  // fp32, mixed precision (#746, CConv::mx_h16): row q holds [n_out] (a, b) float pairs, then [n_out] (c, d) fp16
+  // pairs scaled by 2^h16s (the rest of the row unused): 12 of the 16 bytes per column read. 0: [n_out][4] floats.
+  int h16 = 0;
+  float h16u = 0;  // the unscale of the fp16 bits read as a float's low bits: 2^(112 - h16s)
 
   // q: the row's index in the table (row = table + q * 4 * n_out)
   __device__ __forceinline__ bool locate_q(int s, int t, double r, long long& q, Real& tt, Real& ih) const {
@@ -61,8 +65,16 @@ struct DeviceSpline {
   }
   __device__ __forceinline__ void coef(const Real* row, long long c, Real& a, Real& b, Real& cc, Real& d) const {
     if constexpr (sizeof(Real) == sizeof(float)) {
-      const float4 v = reinterpret_cast<const float4*>(row)[c];
-      a = v.x; b = v.y; cc = v.z; d = v.w;
+      if (h16) {
+        const float2 ab = reinterpret_cast<const float2*>(row)[c];
+        const unsigned h = reinterpret_cast<const unsigned*>(row + 2 * n_out)[c];
+        a = ab.x; b = ab.y;  // fp16 -> float: sign, exponent and mantissa shifted into place, rebiased by the multiply
+        cc = __uint_as_float(((h & 0x8000u) << 16) | ((h & 0x7fffu) << 13)) * h16u;
+        d = __uint_as_float((h & 0x80000000u) | ((h >> 3) & 0x0fffe000u)) * h16u;
+      } else {
+        const float4 v = reinterpret_cast<const float4*>(row)[c];
+        a = v.x; b = v.y; cc = v.z; d = v.w;
+      }
     } else {
       const double2 v0 = *reinterpret_cast<const double2*>(row + c * cstride);
       const double2 v1 = *reinterpret_cast<const double2*>(row + c * cstride + cdoff);

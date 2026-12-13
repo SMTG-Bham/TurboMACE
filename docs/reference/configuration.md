@@ -11,7 +11,7 @@ model = load("model.tmace", device="cpu", precision="fp64")
 | Option | Default | What to set |
 | --- | --- | --- |
 | `device` | `"cpu"` | Choose `"cpu"`, `"cuda"`, `"hip"` or `"metal"`. CUDA and HIP accept an index such as `"cuda:1"`, defaulting to 0. |
-| `precision` | `"fp64"` | `"fp32"` or `"fp64"` network values. Metal requires fp32. |
+| `precision` | `"fp64"` | `"fp32"` or `"fp64"` network values. Metal requires fp32. `"mixed"` (CUDA only) is fp32 with faster, compensated half-precision linears and a float64 energy sum; see [Accuracy and validation](../accuracy.md#mixed-precision-cuda). |
 | `radial` | `"spline"` | Use `"exact"` to evaluate the radial network directly. |
 | `spline_tol` | `1e-7` | Relative interpolation target for each spline column. |
 | `spline_mem_budget` | Device dependent | Table budget in bytes. CPU uses 4 GiB and Metal 512 MiB. CUDA and HIP use 1/16 of device memory, bounded to 512 MiB–4 GiB. |
@@ -46,6 +46,7 @@ Change settings on `model.engine`. Inspect [Capability matrix](capabilities.md) 
 | Setting | Default | Effect |
 | --- | --- | --- |
 | `tf32` | `False` | Enable TF32 dense products on CUDA fp32 models. See [Accuracy and validation](../accuracy.md). |
+| `mixed` | `False` | Mixed precision on a CUDA fp32 model: what `precision="mixed"` sets. Setting it rebuilds the engine's preparation. |
 | `checkpointing` | `False` | Recompute interaction-layer values during backward on CUDA or HIP. |
 | `auto_checkpoint` | CUDA `-1`, HIP `0` | Choose automatically (−1), never (0), or whenever eligible (1). `checkpoint_active` reports the last decision. |
 | `auto_tile`, `tile_rows` | CUDA `True`, `0` | Tile CUDA interactions when needed, or set a positive row count. On HIP, `auto_tile` is off and tiling requires an explicit size. |
@@ -224,6 +225,7 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | `TM_LIN_NARROW=0/1` | Select the CUDA small-row kernel for narrow linear layers. |
 | `TM_LIN_SMALL=0/1`, `TM_LIN_SMALL_N=n`, `TM_LIN_SMALL_CTA=n`, `TM_LIN_SMALL_RM=2/4`, `TM_LIN_SMALL_KCD=1/2` | Select the small-graph CUDA linear kernel. Automatic size limits are 768 fp32 and 512 fp64 atoms. CTA, RM and KCD tune block occupancy, rows per thread and splitting. |
 | `TM_LIN_TC=0/1`, `TM_LIN_TC_CHAIN=1/2/4` | Select compensated TF32 tensor-core linears in CUDA fp32. The default uses them above the small-graph cutoff on eligible layers. CHAIN sets the accumulation-chain count. |
+| `TM_MX_LIN=h/t/s...`, `TM_MX_BN=64/128`, `TM_MX_E64=0`, `TM_MX_BASIS_MIN=n` | Mixed precision only: the kernel of each linear above the small-graph cutoff, one letter per linear in op order (`h` split-fp16, `t` compensated TF32, `s` no tensor cores; the last letter covers the rest, `TM_DEBUG=1` lists them), the split-fp16 tile width, the float32 energy sum (0) and the atom count from which the first layer's convolution takes the basis path (default 0). |
 | `TM_LIN_TC2=0/1`, `TM_LIN_TC2_N=n` | Select the larger tile variant of CUDA's compensated tensor-core linear kernel and its size threshold. |
 | `TM_NVRTC_HELPER=0/1/path` | Use in-process compilation (0), the installed background helper (1), or a helper path. Background compilation requires a writable kernel cache. |
 | `TM_NVRTC_LIBRARY=path` | Choose the CUDA runtime compiler library. By default the loader tries the matching major version and then libnvrtc.so. Use 0 or none for generic kernels. |

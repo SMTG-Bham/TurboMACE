@@ -3,6 +3,8 @@
 
 #include "cuda_engine_impl.cuh"
 
+#include <cmath>
+
 namespace turbomace {
 namespace TM_NS {
 namespace {
@@ -423,6 +425,45 @@ __device__ __forceinline__ void basis_coef(const T* row, int Kp, int k, T& a, T&
     const double2 v1 = __ldg(reinterpret_cast<const double2*>(row + 2 * Kp) + k);
     a = v0.x; b = v0.y; c = v1.x; d = v1.y;
   }
+}
+// Mixed precision (#746, CConv::mx_h16): a spline table's (c, d) coefficients to fp16. k_mx_amax: the largest |c|,
+// |d| (as float bits: non-negative floats order as their bits); k_mx_h16: each row's [n_out][4] floats to [n_out]
+// (a, b) float pairs and [n_out] (c, d) fp16 pairs, c and d times 2^s first (round to nearest even)
+__global__ void k_mx_amax(int64_t n4, const float4* __restrict__ tab, unsigned* __restrict__ m) {
+  unsigned v = 0;
+  for (int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x; i < n4; i += int64_t(gridDim.x) * blockDim.x) {
+    const float4 x = tab[i];
+    v = max(v, max(__float_as_uint(fabsf(x.z)), __float_as_uint(fabsf(x.w))));
+  }
+  for (int o = 16; o > 0; o >>= 1) v = max(v, __shfl_xor_sync(0xffffffffu, v, o));
+  if ((threadIdx.x & 31) == 0) atomicMax(m, v);
+}
+__device__ __forceinline__ unsigned mx_f2h(float f) {  // fp16 bits, round to nearest even (|f| < 65520 here)
+  const unsigned x = __float_as_uint(f), sign = (x >> 16) & 0x8000u, ax = x & 0x7fffffffu;
+  if (ax < 0x33000001u) return sign;  // at most half the smallest fp16 subnormal: zero
+  const int e = int(ax >> 23);
+  const unsigned m = (ax & 0x7fffffu) | 0x800000u;
+  if (e < 113) {  // an fp16 subnormal, in units of 2^-24
+    const int sh = 126 - e;
+    unsigned r = m >> sh;
+    const unsigned rem = m & ((1u << sh) - 1u), hf = 1u << (sh - 1);
+    if (rem > hf || (rem == hf && (r & 1u))) ++r;
+    return sign | r;
+  }
+  unsigned r = (unsigned(e - 112) << 10) | ((m >> 13) & 0x3ffu);
+  const unsigned rem = m & 0x1fffu;
+  if (rem > 0x1000u || (rem == 0x1000u && (r & 1u))) ++r;
+  return sign | r;
+}
+__global__ void k_mx_h16(int64_t rows, int64_t n_out, float sc, const float4* __restrict__ tab, float* __restrict__ out) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i >= rows * n_out) return;
+  const int64_t q = i / n_out, c = i - q * n_out;
+  const float4 v = tab[i];
+  float* row = out + q * 4 * n_out;
+  reinterpret_cast<float2*>(row)[c] = make_float2(v.x, v.y);
+  reinterpret_cast<unsigned*>(row + 2 * n_out)[c] = mx_f2h(v.z * sc) | (mx_f2h(v.w * sc) << 16);
+  row[3 * n_out + c] = 0.f;
 }
 // the compact table: rows x Kp basis functions b_k = sum_b Wb[b][k] col_{J_b} over nb columns J (fp64 sums, one
 // rounding), from the radial table's layout (DeviceSpline::coef); zero past K
@@ -3720,6 +3761,58 @@ using turbomace::cuda_detail::csr_row;
     CK(cudaFuncSetAttribute(k_conv_bwd_send, cudaFuncAttributeMaxDynamicSharedMemorySize, int(sh_b)));
     CK(cudaFuncSetAttribute(k_conv_bwd_send_blk, cudaFuncAttributeMaxDynamicSharedMemorySize, int(sh_send_blk())));
     basis_prepare(E);
+    mx_h16(E);
+  }
+  // Mixed precision (#746): the (c, d) spline coefficients of this conv's radial table in fp16 (DeviceSpline::h16),
+  // scaled by one power of two that puts the largest in [2^14, 2^15), unless the table also serves another reader,
+  // the basis path (which reads the table itself) or the staged forward (TM_FWD_STAGE=1: its own float4 loads).
+  // TM_MX_H16=0 keeps the float table.
+  void mx_h16(CudaEngineImpl& E) {
+    static const bool on = env_int("TM_MX_H16", 1) != 0;
+    auto* R = static_cast<CudaRadial*>(E.val(in[2]).provider);
+    if (sizeof(fp) != 4 || !E.mixed || !on || !R || R->exact || R->lazy || !R->table.p || R->sp.h16 || bs.ok ||
+        fwd_staged() || !R->sp.n_out)
+      return;
+    int readers = 0;
+    for (const auto& op : E.ops)
+      for (int k : op->in) readers += k == in[2];
+    if (readers != 1) return;
+    const int64_t n_out = R->sp.n_out, rows = int64_t(R->table.n / size_t(4 * n_out));
+    if (rows <= 0) return;
+    DBuf<unsigned> mx;
+    mx.ensure(1);
+    CK(cudaMemsetAsync(mx.p, 0, sizeof(unsigned), E.stream));
+    const int64_t n4 = rows * n_out;
+    k_mx_amax<<<unsigned(std::min<int64_t>((n4 + 255) / 256, 4 * int64_t(E.n_sm))), 256, 0, E.stream>>>(
+        n4, reinterpret_cast<const float4*>(R->table.p), mx.p);
+    unsigned mb = 0;
+    CK(cudaMemcpyAsync(&mb, mx.p, sizeof(unsigned), cudaMemcpyDeviceToHost, E.stream));
+    CK(cudaStreamSynchronize(E.stream));
+    float m;
+    std::memcpy(&m, &mb, sizeof m);
+    if (!(m < 3.0e38f)) return;  // (non-finite coefficients: leave the table)
+    int ex = 0;
+    if (m > 0) std::frexp(m, &ex);  // m in [2^(ex - 1), 2^ex)
+    const int sh = m > 0 ? std::clamp(15 - ex, -14, 110) : 0;
+    DBuf<fp> t;
+    try {
+      t.ensure_exact(R->table.n);
+    } catch (const std::exception&) {  // (no room for the second copy: the float table stays)
+      cudaGetLastError();
+      return;
+    }
+    k_mx_h16<<<unsigned((n4 + 255) / 256), 256, 0, E.stream>>>(rows, n_out, std::ldexp(1.f, sh),
+                                                                reinterpret_cast<const float4*>(R->table.p),
+                                                                reinterpret_cast<float*>(t.p));
+    CK(cudaGetLastError());
+    std::swap(R->table, t);
+    R->sp.table = R->table.p;
+    R->sp.h16 = 1;
+    R->sp.h16u = std::ldexp(1.f, 112 - sh);
+    CK(cudaStreamSynchronize(E.stream));  // (t, the float table, is freed on return)
+    if (env_flag("TM_DEBUG"))
+      fprintf(stderr, "conv: radial table (c, d) in fp16, scale 2^%d, %.1f MB\n", sh,
+              double(R->table.n) * sizeof(fp) / 1048576.0);
   }
   // the radial-weight columns the conv reads
   std::pair<int64_t, int64_t> w_cols() const {

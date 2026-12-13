@@ -299,7 +299,7 @@ constexpr int MAXSEG = 24, MAXTERM = 48;
 struct Term {
   const fp* x;  // rows of K contiguous values
   const fp* w;  // forward: [K, cols] row-major; transposed (backward): [cols, K]
-  int K, pad;
+  int K, pad;  // pad: k_lin_mx (fp16 weight halves in w): the block's weight scale exponent
 };
 struct Seg {
   fp* y;  // rows x cols, row-major
