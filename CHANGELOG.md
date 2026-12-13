@@ -24,6 +24,8 @@
   layer's message linear forward) runs as one large-tile launch instead of one cuBLAS GEMM per path: 0.45 ms of GPU
   time off a 32,768-atom MACE-MP-0 call, MACE-MPA-0 about 1% per call (`TM_LIN_BIG_SUM=0` restores it; fp32 keeps
   the GEMMs unless `TM_LIN_BIG_SUM=1`) (#764).
+- CUDA, fp64: the first layer's up linear of the species embedding is a per-species table, gathered per node instead
+  of a GEMM (0.1 ms of GPU time per 32,768-atom call; `TM_LIN_EMBED=0` restores it, `=1` turns it on in fp32) (#764).
 - ASE calculator on CUDA: about 0.1 ms less host time per call on small structures (15% at 64 atoms, 7% at 512 on an
   A100), with the same results (#749).
 - CUDA: density normalisation is folded into the linear layer before it, and several small kernels are merged or

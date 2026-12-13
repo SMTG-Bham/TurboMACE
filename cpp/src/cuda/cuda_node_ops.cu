@@ -2708,6 +2708,83 @@ void compose_linears(CudaEngineImpl& E) {
     U->ebias.upload(U->ebias_h);
     if (env_flag("TM_DEBUG")) fprintf(stderr, "linears: the first readout's per-element constant into the energy shifts\n");
   }
+  // TM_LIN_EMBED (#764; 0 off, 1 on; default on in fp64): a linear of the species embedding (MACE's first up linear,
+  // scalars in and out) is a per-species constant: an embedding of the table T W (+ its biases; float64, rounded
+  // once), a gather per node in place of a GEMM over the nodes. The conv basis takes an embedding input as it takes
+  // embed -> linear. (fp32: ~0.03 ms at 32,768 atoms, and the other rounding of the layer-1 input moves the fp32
+  // errors against fp64 both ways, e.g. MACE-MPA-0 stress 1.6x up with TM_LIN_TC=0, MACE-MP-0's 4x down: off by default)
+  static const bool emb_on = env_int("TM_LIN_EMBED", sizeof(fp) == 8 ? 1 : 0) != 0;
+  bool emb_any = false;
+  for (int j = 0; emb_on && j < int(ops.size()); ++j) {
+    CLinear* L = lin(j);
+    if (!L || listed(E.out_values, L->out) || listed(E.grad_out_values, L->out) || L->ir_out.b.size() != 1 ||
+        L->ir_out.b[0].l != 0)
+      continue;
+    int ie = -1;
+    for (int i = 0; i < int(ops.size()); ++i)
+      if (ops[size_t(i)]->out == L->in[0]) ie = i;
+    auto* Em = ie >= 0 ? dynamic_cast<CEmbed*>(ops[size_t(ie)].get()) : nullptr;
+    if (!Em || Em->tag != "embed" || E.val(L->in[0]).needs_grad || Em->ir.b.size() != L->ir_in.b.size()) continue;
+    bool ok = int64_t(Em->table.n) >= int64_t(nel) * Em->ir.dim;  // (DBuf.n: the capacity)
+    for (size_t b = 0; ok && b < Em->ir.b.size(); ++b)
+      ok = Em->ir.b[b].mul == L->ir_in.b[b].mul && Em->ir.b[b].l == 0 && L->ir_in.b[b].l == 0;
+    for (size_t k = 0; ok && k < L->paths.size(); ++k)
+      ok = L->W_h[k].size() == size_t(L->ir_in.b[size_t(L->paths[k].first)].mul) * size_t(L->ir_out.b[0].mul) *
+                                   (L->per_elem ? nel : 1);
+    if (!ok) continue;
+    const size_t D = size_t(Em->ir.dim), MO = size_t(L->ir_out.b[0].mul);
+    const std::vector<double> T = fuse_download(Em->table.p, nel * D);
+    std::vector<double> tab(nel * MO, 0.0);
+    for (size_t e = 0; e < nel; ++e) {
+      double* t = tab.data() + e * MO;
+      for (size_t k = 0; k < L->paths.size(); ++k) {
+        const auto& Bi = L->ir_in.b[size_t(L->paths[k].first)];
+        const double* w = L->W_h[k].data() + (L->per_elem ? e * size_t(Bi.mul) * MO : 0);
+        for (int i = 0; i < Bi.mul; ++i) {
+          const double x = T[e * D + size_t(Bi.off) + size_t(i)];
+          for (size_t c = 0; c < MO; ++c) t[c] += x * w[size_t(i) * MO + c];
+        }
+      }
+      for (const auto& bb : L->bias) {
+        const std::vector<double> b = fuse_download(bb.second.p, MO);
+        for (size_t c = 0; c < MO; ++c) t[c] += b[c];
+      }
+      if (elem_bias(*L))
+        for (size_t c = 0; c < MO; ++c) t[c] += L->ebias_h[e * MO + c];
+    }
+    fuse_flush(tab);
+    Params pe;
+    pe.I["irreps_out"] = {int64_t(MO), 0, int64_t(L->ir_out.b[0].p)};
+    pe.F["table"] = tab;
+    auto g = make_cuda_node_op("embed", pe);
+    g->tag = "embed";
+    g->in = Em->in;
+    g->out = L->out;
+    g->order = L->order;
+    const int h0 = L->in[0];
+    ops[size_t(j)] = std::move(g);
+    int nr = 0;
+    for (auto& op : ops)
+      for (int u : op->in) nr += u == h0;
+    if (nr == 0 && !listed(E.out_values, h0) && !listed(E.grad_out_values, h0)) {  // (the embedding's only reader)
+      ops.erase(ops.begin() + ie);
+      DValue& V = E.val(h0);
+      V.folded = true;
+      V.needs_grad = false;
+      V.kind = Kind::NodeFeat;
+      V.ir = Irreps{};
+      V.data = Slot{};
+      V.grad = Slot{};
+      if (ie < j) --j;
+    }
+    if (env_flag("TM_DEBUG")) fprintf(stderr, "linears: a linear of the species embedding as an embedding (%d columns)\n", int(MO));
+    emb_any = true;
+  }
+  if (emb_any) {
+    for (size_t i = 0; i < ops.size(); ++i) ops[i]->order = int(i);
+    E.plan_key[0] = -1;
+    E.stale_graph();
+  }
   for (auto& op : ops)  // (the float64 weights and bias tables serve only this pass)
     if (auto* L = dynamic_cast<CLinear*>(op.get())) {
       std::vector<std::vector<double>>().swap(L->W_h);

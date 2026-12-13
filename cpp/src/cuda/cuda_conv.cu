@@ -817,7 +817,8 @@ struct CConv : COp {
     if (host.ir_in.b.size() != 1 || host.ir_in.b[0].l != 0 || Hv.needs_grad) return no("input is not species-only scalars");
     const COp* lin = producer(E, in[0]);
     const COp* emb = lin && !lin->in.empty() ? producer(E, lin->in[0]) : nullptr;
-    if (!lin || lin->tag != "linear" || !emb || emb->tag != "embed") return no("input is not embed -> linear");
+    const bool species = lin && (lin->tag == "embed" || (lin->tag == "linear" && emb && emb->tag == "embed"));
+    if (!species) return no("input is not embed -> linear");  // (or an embedding: TM_LIN_EMBED)
     const int nY = int(E.val(in[1]).cols);
     if (nY != 4 && nY != 9 && nY != 16 && nY != 25) return no("lmax outside 1-4");
     // each path: scalar input times Y_l into an l output block, entries (M = m2 = m) with one coefficient, so that
