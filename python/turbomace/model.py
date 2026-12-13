@@ -278,7 +278,9 @@ class Graph:
         Neighbour-list version. The engine reuses its cached graph metadata when the version
         is non-negative and equal to the previous call (and the atom, edge and system counts
         match); a negative value (default ``-1``) rebuilds it on every call. Change it whenever
-        the sender, receiver, species or system arrays change. Take new versions from
+        the sender, receiver, species or system arrays change (a CUDA model also keeps its device copy of
+        those arrays for the version). :meth:`TurboMACE.device_graph` gives a copy with a version and device
+        arrays, the fastest way to call ``compute_graph`` repeatedly on one topology. Take new versions from
         :func:`turbomace.next_graph_version`: the ASE calculator and the torch-sim model use the same
         process-wide counter, so one model can serve several front ends without them being handed each
         other's cached graph. Versions chosen by hand can collide with theirs.
@@ -547,6 +549,7 @@ class TurboMACE:
                                and os.environ.get("TM_EMB_SYSTEM", "1") not in ("0", ""))
         self._hx_cache = None  # (key, rows: numpy array (CPU, Metal) or device tensor (CUDA))
         self._prepared = None  # (version, N, E, S) of the graph the CUDA engine owns (prepare_graph)
+        self._graph_cache = _cuda_io.GraphIndexCache()  # compute_graph's device index arrays (CUDA)
         self._prepared_counts = False  # it was prepare_graph_counts (may exceed 2^31 edges)
         self._dispersion_state = None
         if dispersion is not None:
@@ -1546,7 +1549,10 @@ class TurboMACE:
         Parameters
         ----------
         g : Graph
-            Batched graph; arrays are converted to the required dtypes if necessary.
+            Batched graph; arrays are converted to the required dtypes if necessary. On a CUDA model they may also
+            be torch tensors on the model's device, read in place (:meth:`device_graph` makes such a copy for
+            repeated calls on one topology); host arrays are copied to the device every call, except that the
+            index arrays of a non-negative ``version`` are kept on the device after its first call.
         forces : bool, optional
             Return the forces (default ``True``).
         virial : bool, optional
@@ -1607,33 +1613,8 @@ class TurboMACE:
                                            atom_virial=_ATOM_VIRIAL_SET),
                 len(g.positions), virial, numpy=True)
         if self.is_cuda:
-            import torch
-
-            dev = torch.device(self.device)
-            if (_cuda_io.enabled() and self.dispersion is None and not node_energy and not self.takes_system_inputs
-                    and not atom_virial):
-                # packed transfers: one host-to-device copy of every input, one device-to-host copy of the outputs
-                io = self._io()
-                pos, sp, sy, sn, rc, sh = io.stage([
-                    np.ascontiguousarray(g.positions, dtype=np.float64),
-                    np.ascontiguousarray(g.species, dtype=np.int32), np.ascontiguousarray(g.system, dtype=np.int32),
-                    np.ascontiguousarray(g.sender, dtype=np.int32), np.ascontiguousarray(g.receiver, dtype=np.int32),
-                    np.ascontiguousarray(g.shifts, dtype=np.float64).reshape(-1, 3)])
-                views = io.outputs(len(g.positions), int(g.n_systems), forces, virial)
-                self.compute_torch(pos, sp, sy, sn, rc, sh, g.n_systems, g.version, forces, virial, features,
-                                   out=(views["e"], views.get("f"), views.get("w")))
-                return self._fetch_io()
-            t = lambda a, dt: torch.as_tensor(np.ascontiguousarray(a), dtype=dt, device=dev)  # noqa
-            res = self.compute_torch(
-                t(g.positions, torch.float64), t(g.species, torch.int32),
-                t(g.system, torch.int32), t(g.sender, torch.int32), t(g.receiver, torch.int32),
-                t(np.asarray(g.shifts).reshape(-1, 3), torch.float64), g.n_systems, g.version,
-                forces, virial, features, node_energy=node_energy, cells=cells, pbc=pbc,
-                atomic_numbers=atomic_numbers, total_charges=total_charges, total_spins=total_spins,
-                external_fields=external_fields)
-            out = {k: v.cpu().numpy() for k, v in res.items()}
-            self.engine.check_geometry()
-            return out
+            return self._compute_graph_cuda(g, forces, virial, node_energy, features, cells, pbc, atomic_numbers,
+                                            total_charges, total_spins, external_fields, atom_virial)
         if self.is_hip:
             self._prepared = None  # host topology replaces any resident-owned graph
         N, S = len(g.positions), int(g.n_systems)
@@ -1685,6 +1666,127 @@ class TurboMACE:
             out["dipole"] = self._field_dipole(S)
         if self.is_les:
             out.update(self._les_outputs(g.system, N, S, node_energy))
+        return out
+
+    def _compute_graph_cuda(self, g, forces, virial, node_energy, features, cells, pbc, atomic_numbers,
+                            total_charges, total_spins, external_fields, atom_virial):
+        """:meth:`compute_graph` on a CUDA model."""
+        import torch
+
+        dev = torch.device(self.device)
+        if (_cuda_io.enabled() and self.dispersion is None and not node_energy and not self.takes_system_inputs
+                and not atom_virial):
+            # packed transfers: one host-to-device copy of every input, one device-to-host copy of the outputs
+            io = self._io()
+            pos, sp, sy, sn, rc, sh = self._cuda_graph_inputs(g, io)
+            views = io.outputs(len(g.positions), int(g.n_systems), forces, virial)
+            try:
+                self.compute_torch(pos, sp, sy, sn, rc, sh, g.n_systems, g.version, forces, virial, features,
+                                   out=(views["e"], views.get("f"), views.get("w")))
+            except BaseException:
+                getattr(self, "_graph_cache", _cuda_io.GraphIndexCache()).clear()  # (out of memory: free it)
+                raise
+            return self._fetch_io()
+
+        def t(a, dt):  # device tensors of the graph are used in place (converted only when needed)
+            if isinstance(a, torch.Tensor):
+                return torch.as_tensor(a, dtype=dt, device=dev).contiguous()
+            return torch.as_tensor(np.ascontiguousarray(a), dtype=dt, device=dev)
+
+        res = self.compute_torch(
+            t(g.positions, torch.float64), t(g.species, torch.int32),
+            t(g.system, torch.int32), t(g.sender, torch.int32), t(g.receiver, torch.int32),
+            t(g.shifts, torch.float64).reshape(-1, 3), g.n_systems, g.version,
+            forces, virial, features, node_energy=node_energy, cells=cells, pbc=pbc,
+            atomic_numbers=atomic_numbers, total_charges=total_charges, total_spins=total_spins,
+            external_fields=external_fields)
+        out = {k: v.cpu().numpy() for k, v in res.items()}
+        self.engine.check_geometry()
+        return out
+
+    def device_graph(self, g: Graph) -> Graph:
+        """A copy of ``g`` for repeated :meth:`compute_graph` calls on one topology (an MD loop without ASE).
+
+        On a CUDA model the copy's arrays are torch tensors on the model's device (float64 positions and Cartesian
+        shifts, int32 indices), which :meth:`compute_graph` reads in place: a call copies only the host arrays
+        assigned to the copy since (typically the positions), and gives the bits of ``compute_graph(g)``. On the other
+        engines the arrays are contiguous host copies in the engine's dtypes. A negative ``g.version`` (as from
+        :func:`~turbomace.neighbors.build_graph`) is replaced by :func:`~turbomace.next_graph_version`, so the
+        engine keeps its graph metadata between calls instead of rebuilding it every call.
+
+        Typical loop::
+
+            graph, cells, pbc = build_graph([atoms], model.r_max, model.species_of)
+            dg = model.device_graph(graph)
+            for step in range(n_steps):
+                dg.positions = new_positions  # (N, 3) host array (one copy per call), or a CUDA tensor
+                out = model.compute_graph(dg, forces=True, virial=True)
+
+        Assign new ``positions`` (and new ``shifts``, after a cell change) to the copy, or overwrite its tensors in
+        place; build a new graph and call this again when the neighbour list changes.
+        """
+        version = int(g.version)
+        if version < 0:
+            version = next_graph_version()
+        dtypes = (np.float64, np.int32, np.int32, np.int32, np.int32)
+        fields = (g.positions, g.species, g.system, g.sender, g.receiver)
+        if self.is_cuda:
+            arrays = self._device_graph_cuda(fields + (g.shifts,), dtypes + (np.float64,))
+        else:
+            sh = np.asarray(g.shifts.cpu() if hasattr(g.shifts, "cpu") else g.shifts)
+            arrays = [np.array(a.cpu() if hasattr(a, "cpu") else a, dtype=dt, order="C", copy=True)
+                      for a, dt in zip(fields, dtypes)]
+            # integer image indices stay integers (the CPU engine forms n . cell with cells=)
+            arrays.append(np.array(sh, dtype=np.int32 if sh.dtype.kind in "iu" else np.float64, order="C",
+                                   copy=True).reshape(-1, 3))
+        return Graph(arrays[0], arrays[1], arrays[2], arrays[3], arrays[4], arrays[5], int(g.n_systems), version)
+
+    def _device_graph_cuda(self, fields, dtypes):
+        """:meth:`device_graph`'s arrays on a CUDA model: new contiguous allocations on the model's device (never views
+        of the caller's memory), the last one the ``(E, 3)`` shifts."""
+        import torch
+
+        dev = torch.device("cuda", self._cuda_index())
+        tdt = {np.float64: torch.float64, np.int32: torch.int32}
+
+        def own(a, dt):
+            if isinstance(a, torch.Tensor):
+                return a.detach().to(device=dev, dtype=tdt[dt], copy=True).contiguous()
+            return torch.as_tensor(np.ascontiguousarray(a, dtype=dt), device=dev).clone()
+
+        arrays = [own(a, dt) for a, dt in zip(fields, dtypes)]
+        arrays[-1] = arrays[-1].reshape(-1, 3)
+        return arrays
+
+    def _cuda_graph_inputs(self, g, io):
+        """The CUDA inputs of a packed :meth:`compute_graph` call (positions, species, system, sender, receiver, shifts)
+        as device tensors: the graph's torch tensors in place (converted only when needed), its host arrays staged in
+        one copy, except the index arrays of a non-negative version after its first call, which come from the
+        model's :class:`._cuda_io.GraphIndexCache` (that version promises they are unchanged)."""
+        import torch
+
+        dev = torch.device("cuda", self._cuda_index())
+        arrays = [g.positions, g.species, g.system, g.sender, g.receiver, g.shifts]
+        types = ((np.float64, torch.float64),) + ((np.int32, torch.int32),) * 4 + ((np.float64, torch.float64),)
+        on_dev = [isinstance(a, torch.Tensor) for a in arrays]
+        cache = getattr(self, "_graph_cache", None)
+        if cache is None:
+            cache = self._graph_cache = _cuda_io.GraphIndexCache()
+        key = None if any(on_dev[1:5]) else cache.make_key(g.version, len(g.positions), len(g.sender), g.n_systems)
+        held = cache.get(key)  # (a miss drops the old entry before this call stages its arrays)
+        stage = [None if on_dev[i] or (held is not None and 1 <= i <= 4) else np.ascontiguousarray(a, dtype=nt)
+                 for i, (a, (nt, _)) in enumerate(zip(arrays, types))]
+        if stage[5] is not None:
+            stage[5] = stage[5].reshape(-1, 3)
+        out = io.stage(stage) if any(a is not None for a in stage) else [None] * 6
+        for i, (a, (_, tt)) in enumerate(zip(arrays, types)):
+            if on_dev[i]:
+                x = torch.as_tensor(a, dtype=tt, device=dev)
+                out[i] = (x.reshape(-1, 3) if i == 5 else x).contiguous()
+            elif held is not None and 1 <= i <= 4:
+                out[i] = held[i - 1]
+        if held is None and key is not None:  # own copies: the next call's staging overwrites these views
+            cache.put(key, [t.clone() for t in out[1:5]])
         return out
 
     def _io(self):
