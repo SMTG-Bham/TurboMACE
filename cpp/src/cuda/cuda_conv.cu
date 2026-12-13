@@ -1224,6 +1224,11 @@ struct CConv : COp {
     if (!acc && !sgemm && tc_gemm(E, m, n, k, A, B, C, n)) return;
     E.gemm(false, false, m, n, k, fp(1), A, k, B, n, acc ? fp(1) : fp(0), C, n);
   }
+  // the forward products in one launch (lin_gemms, #763): fp64 only; in fp32 it would run them on 3xTF32
+  // (k_lin_tc2), which the forward avoids (basis_gemm), so they stay one cuBLAS GEMM per path there
+  static bool basis_fwd_gemms(CudaEngineImpl& E, const std::vector<LinGemm>& lg) {
+    return std::is_same_v<fp, double> && lin_gemms(E, lg);
+  }
   // h_z, Q and the folded G for the elements with nodes in this call, when one of them has none yet (h_z is a
   // per-element constant: the input is embed -> linear of the species)
   void basis_hzq(CudaEngineImpl& E) {
@@ -1315,7 +1320,7 @@ struct CConv : COp {
       const auto& B = io.b[size_t(bs.lf.paths[size_t(bs.fpairs[q][1])].second)];
       lg.push_back({bs.P.p + int64_t(I.sh_off) * N * ZK, bs.G.p + bs.goff[q], Yo + N * B.off, N * (2 * B.l + 1), B.mul, ZK});
     }
-    const bool one = lin_gemms(E, lg);
+    const bool one = basis_fwd_gemms(E, lg);
     for (size_t q = 0; q < bs.fpairs.size() && !one; ++q) {
       const auto& I = host.ins[size_t(bs.fpairs[q][0])];
       const int ob = bs.lf.paths[size_t(bs.fpairs[q][1])].second;
@@ -1386,7 +1391,7 @@ struct CConv : COp {
       hit[size_t(I.out_block)] = 1;
       lg.push_back({bs.P.p + int64_t(I.sh_off) * N * ZK, bs.Qf.p + int64_t(i) * ZK * C, O + N * B.off, N * (2 * B.l + 1), C, ZK});
     }
-    if (lin_gemms(E, lg)) {
+    if (basis_fwd_gemms(E, lg)) {
       for (size_t b = 0; b < hit.size(); ++b)
         if (!hit[b])
           CK(cudaMemsetAsync(O + N * host.ir_out.b[b].off, 0, sizeof(fp) * size_t(N * host.ir_out.block_dim(int(b))), E.stream));
