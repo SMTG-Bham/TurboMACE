@@ -275,10 +275,11 @@ __global__ void k_dvec_add(int64_t e0, int64_t n, const double* __restrict__ vec
 template <int LF>
 __device__ __forceinline__ bool dvec_edge(int64_t e, const double* __restrict__ vec, const double* __restrict__ r,
                                           const fp* __restrict__ gY, const fp* __restrict__ gr, double* gvec, int L,
-                                          int nY, int yzx, double r_dead, double out[3]) {
+                                          int nY, int yzx, double r_dead, double out[3], bool acc = false) {
   out[0] = out[1] = out[2] = 0;
   if (gY && r[e] >= r_dead) {
-    for (int k = 0; k < 3; ++k) gvec[3 * e + k] = 0;
+    if (!acc)
+      for (int k = 0; k < 3; ++k) gvec[3 * e + k] = 0;
     return false;
   }
   if (r[e] > 0) {
@@ -287,17 +288,18 @@ __device__ __forceinline__ bool dvec_edge(int64_t e, const double* __restrict__ 
     if (gY) add_angular_dvec<LF>(L, nY, u, 1.0 / r[e], gY + e * nY, out, yzx);
     for (int k = 0; k < 3; ++k) out[k] += gr[e] * u[k];
   }
-  for (int k = 0; k < 3; ++k) gvec[3 * e + k] = gY ? out[k] : gvec[3 * e + k] + out[k];
+  for (int k = 0; k < 3; ++k) gvec[3 * e + k] = gY && !acc ? out[k] : gvec[3 * e + k] + out[k];
   return true;
 }
+// acc (TM_CONV_BWD_FUSE): dE/dvec holds the fused convs' part; the rows' part is added to it
 template <int LF>
 __global__ void k_dvec(int64_t E, const double* __restrict__ vec, const double* __restrict__ r,
                        const fp* __restrict__ gY, const fp* __restrict__ gr, double* gvec,
-                       int L, int nY, int yzx, double r_dead) {
+                       int L, int nY, int yzx, double r_dead, int acc) {
   const int64_t e = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (e >= E) return;
   double out[3];
-  dvec_edge<LF>(e, vec, r, gY, gr, gvec, L, nY, yzx, r_dead, out);
+  dvec_edge<LF>(e, vec, r, gY, gr, gvec, L, nY, yzx, r_dead, out, acc != 0);
 }
 
 __global__ void k_forces(int64_t N, const int64_t* __restrict__ row_ptr,
@@ -364,12 +366,16 @@ template <int LF>
 __global__ void __launch_bounds__(128) k_dvec_vir(int64_t E, const double* __restrict__ vec,
                                                   const double* __restrict__ r, const fp* __restrict__ gY,
                                                   const fp* __restrict__ gr, double* gvec, int L, int nY, int yzx,
-                                                  double r_dead, double* part, unsigned* fin, double* virial) {
+                                                  double r_dead, double* part, unsigned* fin, double* virial,
+                                                  int acc) {
   extern __shared__ double sh[];
   double W[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
   for (int64_t e = int64_t(blockIdx.x) * blockDim.x + threadIdx.x; e < E; e += int64_t(gridDim.x) * blockDim.x) {
     double out[3];
-    if (!dvec_edge<LF>(e, vec, r, gY, gr, gvec, L, nY, yzx, r_dead, out)) continue;
+    if (acc && r[e] >= r_dead) continue;  // (a dead slot: its dE/dvec stays zero)
+    if (!dvec_edge<LF>(e, vec, r, gY, gr, gvec, L, nY, yzx, r_dead, out, acc != 0)) continue;
+    if (acc)  // (the whole dE/dvec: the fused convs' part with the rows')
+      for (int k = 0; k < 3; ++k) out[k] = gvec[3 * e + k];
     for (int a = 0; a < 3; ++a) {
       const double x = vec[3 * e + a];
       for (int b = 0; b < 3; ++b) W[3 * a + b] += x * out[b];
@@ -2343,6 +2349,17 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
       for (const auto& [p, n] : *fill) add(p, n, fp(1));
     flush();
   };
+  {  // TM_CONV_BWD_FUSE (#746): the convs add dE/dvec themselves (untiled calls of one process, degree <= 4); dE/dvec
+    // is zeroed with the other gradients, dE/dY only before its first writer's backward (dv_zero_y)
+    static const bool dv_env = env_int("TM_CONV_BWD_FUSE", 0) != 0;
+    E.dv_on = dv_env && Ne && !E.geo_tiled && !E.y_tiled && E.tsegs.empty() && !E.alch && !E.halo.on && !E.sh_yzx &&
+              E.sh_lmax <= 4;
+    E.dv_pend_y = E.dv_pend_r = false;
+    E.dv_y_zeroed = !E.dv_on;
+    E.dv_first = E.dv_on;
+    E.dv_y_n = Ne * E.values[size_t(E.Y_id)].cols;
+    if (E.dv_on) E.g_vec.ensure(3 * Ne);
+  }
   {
     static const bool ovw_on = env_on("TM_ATT_OVW");
     for (auto& v : E.values) v.grad_overwrite = false;
@@ -2351,8 +2368,11 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
         if (const int w = conv_gw_full_input(*op); w >= 0) E.val(w).grad_overwrite = true;
     std::vector<std::pair<fp*, int64_t>> regions = E.zero_init;
     for (auto& v : E.values)
-      if (v.needs_grad && v.grad.p && v.grad.p == v.grad.own.p && !v.grad_overwrite)
+      if (v.needs_grad && v.grad.p && v.grad.p == v.grad.own.p && !v.grad_overwrite) {
+        if (E.dv_on && &v == &E.values[size_t(E.Y_id)]) continue;  // (dv_zero_y)
         regions.push_back({v.grad.p, v.kind == Kind::Edge ? Ne * v.cols : N * v.width()});
+      }
+    if (E.dv_on) regions.push_back({reinterpret_cast<fp*>(E.g_vec.p), 3 * Ne * int64_t(sizeof(double) / sizeof(fp))});
     // the energy gradient's seed with the zeroing (TM_TAIL_FOLD; not with long-range ops, halos or energy tiles)
     seed_folded = fold_e && N && !E.energy_tiled && !E.halo.on && !E.lr && E.values[E.E_id].needs_grad &&
                   E.values[E.E_id].grad.p;
@@ -2598,6 +2618,11 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
       prof.begin("bwd " + op.tag);
       zero(E.zero_before[size_t(i)]);
       E.hx_now = E.hx_delegate(i);
+      if (E.dv_on && !op.dv_self())  // (an op reading the harmonics may write both rows, as the convs do)
+        for (int k : op.in) {
+          if (k == E.Y_id) E.dv_zero_y();
+          E.dv_pend_r = E.dv_pend_r || k == E.r_id;
+        }
       op.backward(E);
       E.hx_now = false;
       prof.end();
@@ -2653,7 +2678,12 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
   const bool tail_small = !fwarp && need_forces && fo_p && N && Ne && !E.lr &&
                           (tail_mode == 1 || (tail_mode < 0 && N <= 1280));
   // larger graphs of one system: the virial summed by the dE/dvec kernel (k_dvec_vir, TM_DVEC_VIR=0: k_sys_virial_part)
-  const bool dvec_vir = !tail_small && vir_by_dvec;
+  // (TM_CONV_BWD_FUSE: adding the rows other ops wrote, if any; else k_sys_virial_part)
+  const bool dv_rows = E.dv_on && (E.dv_pend_y || E.dv_pend_r);
+  const bool dvec_vir = !tail_small && vir_by_dvec && (!E.dv_on || dv_rows);
+  if (E.dv_on && env_flag("TM_DEBUG") && E.dv_calls++ == 0)
+    fprintf(stderr, "conv bwd fuse: dE/dvec from the convs' kernels; rows added after: dE/dY %d, dE/dr %d\n",
+            int(E.dv_pend_y), int(E.dv_pend_r));
   if (Ne && E.alch)  // alchemical weights: dE/dvec through w Y, and dE/dw_e += gY. Y
     sph_launch_L(E.sh_lmax, [&](auto lf) {
       k_dvec_alch<decltype(lf)::value><<<nblocks(Ne, 128), 128, 0, E.stream>>>(
@@ -2669,14 +2699,21 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
     }
     sph_launch_L(E.sh_lmax, [&](auto lf) {
       k_dvec_vir<decltype(lf)::value><<<nb, 128, 9 * 128 * sizeof(double), E.stream>>>(
-          Ne, g.vec.p, g.r.p, E.values[0].grad.p, E.values[1].grad.p, E.g_vec.p, E.sh_lmax, nY, int(E.sh_yzx),
-          E.r_dead, E.vir_part.p, E.dvec_fin.p, (double*)vi_p);
+          Ne, g.vec.p, g.r.p, E.dv_on && !E.dv_pend_y ? nullptr : E.values[0].grad.p, E.values[1].grad.p, E.g_vec.p,
+          E.sh_lmax, nY, int(E.sh_yzx), E.r_dead, E.vir_part.p, E.dvec_fin.p, (double*)vi_p, int(E.dv_on));
     });
+  } else if (Ne && E.dv_on) {  // (TM_CONV_BWD_FUSE) only the rows other ops wrote, added
+    if (E.dv_pend_y || E.dv_pend_r)
+      sph_launch_L(E.sh_lmax, [&](auto lf) {
+        k_dvec<decltype(lf)::value><<<nblocks(Ne, 128), 128, 0, E.stream>>>(
+            Ne, g.vec.p, g.r.p, E.dv_pend_y ? E.values[0].grad.p : nullptr, E.values[1].grad.p, E.g_vec.p, E.sh_lmax,
+            nY, int(E.sh_yzx), E.r_dead, 1);
+      });
   } else if (Ne)
     sph_launch_L(E.sh_lmax, [&](auto lf) {
       k_dvec<decltype(lf)::value><<<nblocks(Ne, 128), 128, 0, E.stream>>>(
           Ne, g.vec.p, g.r.p, E.y_tiled ? nullptr : E.values[0].grad.p, E.values[1].grad.p, E.g_vec.p, E.sh_lmax, nY,
-          int(E.sh_yzx), E.r_dead);
+          int(E.sh_yzx), E.r_dead, 0);
     });
   E.alch_grad_ready = E.alch;
   if (E.atom_vir_out && N)  // per-atom virials

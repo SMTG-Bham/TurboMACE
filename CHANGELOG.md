@@ -9,6 +9,10 @@
   against fp64 stay at fp32 level (MACE-MP-0: forces 8.9e-7 relative, energy 1.0e-7 eV/atom; see
   docs/accuracy.md). ASE calls on an A100 are 11-12% faster than fp32 from 4,096 atoms: MACE-MP-0 Si 32,768 atoms
   26.9 -> 23.7 ms, BaTiO3 20,480 atoms 24.8 -> 22.0 ms. `TM_LIN_TC=0` keeps it off tensor cores (#746).
+- CUDA `TM_CONV_BWD_FUSE=1` (opt-in): the first layer's basis-path conv backward turns each edge's dE/dY and dE/dr
+  into dE/dvec itself (generated `sph_dvec_g`), so its rows are neither zeroed nor read back; `=2` also fuses the
+  layer-2 receivers (slower: +0.26 ms fp32, +0.6 ms fp64 there). MACE-MP-0 BaTiO3 20,480 atoms on an A100, kernel
+  sum: mixed 19.71 -> 19.49 ms, fp64 43.76 -> 43.58 ms; rounding-level change, deterministic mode reproducible (#746).
 
 ### Changed
 

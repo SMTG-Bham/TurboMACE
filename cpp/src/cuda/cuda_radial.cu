@@ -770,6 +770,7 @@ __global__ void k_rex_out(int64_t Ne, int w, int ncol, int64_t col, int64_t n_ou
 // ============================================================================ ops
 
 struct CRadial : COp {
+  bool dv_self() const override { return true; }  // (no backward: the convs take the distances' gradient)
   CudaRadial R;
   // exact mode: device copies of the MLP and the basis. The forward-mode activations [2 chunk, max_width] (twice:
   // input and output of a layer) live in the engine's shared E.rex_scratch, evaluated chunk by chunk of edges

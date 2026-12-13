@@ -704,7 +704,9 @@ struct BasisReduce<0, OFF> {
 // columns' share of the nY sums and of dE/dr, and one transposed warp reduction (BasisReduce) gives each lane
 // one harmonic's total (two lanes per harmonic when nY <= 16). One warp writes each edge: no atomics, a fixed order.
 // On small graphs J warps share a (receiver, species), warp jj taking the runs of 32 / J edges jj, jj + J, ... (#767)
-template <int nY, int KPL, bool SEG>
+// DV (TM_CONV_BWD_FUSE, #746): an edge's sums go to its staged harmonics row instead (dE/dr in slot 0: Y_00 is
+// constant), and at the end of each run lane i adds edge i's dE/dvec to gvec (sph_dvec_g): no dE/dY, dE/dr rows
+template <int nY, int KPL, bool SEG, bool DV = false, class R = double>
 __global__ void __launch_bounds__(128) k_basis_bwd(int64_t N, int Z, int J, DSpline sp, const int64_t* __restrict__ row_ptr,
                                                    const int32_t* __restrict__ snd, const int32_t* __restrict__ species,
                                                    const int32_t* __restrict__ species_r, const double* __restrict__ r,
@@ -712,7 +714,8 @@ __global__ void __launch_bounds__(128) k_basis_bwd(int64_t N, int Z, int J, DSpl
                                                    const fp* __restrict__ bt, int Kp, const fp* __restrict__ D,
                                                    fp* __restrict__ gY, fp* __restrict__ gr,
                                                    const int32_t* __restrict__ seg, const int32_t* __restrict__ perm,
-                                                   const int32_t* __restrict__ zel) {
+                                                   const int32_t* __restrict__ zel, const double* __restrict__ vec,
+                                                   double* __restrict__ gvec) {
   constexpr int V = nY <= 4 ? 4 : nY <= 16 ? 16 : 32;  // sums per lane before the reduction
   __shared__ __align__(16) BasisStage<nY> stage[4];
   const int64_t w = (int64_t(blockIdx.x) * blockDim.x + threadIdx.x) >> 5;
@@ -763,9 +766,30 @@ __global__ void __launch_bounds__(128) k_basis_bwd(int64_t N, int Z, int J, DSpl
       BasisReduce<V / 2, 16>::run(g, lane);
 #pragma unroll
       for (int o = 16; o > 0; o >>= 1) s += __shfl_xor_sync(0xffffffffu, s, o);
-      const int64_t e = S.e[i];
-      if (writer) gY[e * nY + idx] += g[0];
-      if (lane == 0) gr[e] += s * S.ih[i];
+      if constexpr (DV) {
+        __syncwarp();  // (every lane has read the row)
+        if (lane == 0) S.Y[i][0] = s * S.ih[i];
+        else if (writer) S.Y[i][idx] = g[0];
+      } else {
+        const int64_t e = S.e[i];
+        if (writer) gY[e * nY + idx] += g[0];
+        if (lane == 0) gr[e] += s * S.ih[i];
+      }
+    }
+    if constexpr (DV) {
+      constexpr int L = nY == 4 ? 1 : nY == 9 ? 2 : nY == 16 ? 3 : 4;
+      __syncwarp();
+      if (lane < cnt) {
+        const int64_t e = S.e[lane];
+        const double rr = r[e];
+        if (rr > 0) {
+          const double ir = 1.0 / rr;
+          R o[3];
+          cuda_detail::sph_dvec_g<L, R>(R(vec[3 * e] * ir), R(vec[3 * e + 1] * ir), R(vec[3 * e + 2] * ir), R(ir),
+                                        &S.Y[lane][0], R(S.Y[lane][0]), o);
+          for (int k = 0; k < 3; ++k) gvec[3 * e + k] += o[k];
+        }
+      }
     }
     __syncwarp();  // the slots are rewritten by the next chunk
   }
@@ -1533,14 +1557,21 @@ struct CConv : COp {
     auto fwd = perm ? k_basis_fwd<NYT, KPL, true> : k_basis_fwd<NYT, KPL, false>;
     // (the backward reads the groups in fp64 only: in fp32 the grouped k_basis_bwd takes more registers, MACE-MP-0's
     // 77 -> 88, one block fewer per SM, and is 6-12% slower on Si 32 768 and BaTiO3 20 480 than the scan, A100)
-    auto bwd = perm && std::is_same_v<fp, double> ? k_basis_bwd<NYT, KPL, true> : k_basis_bwd<NYT, KPL, false>;
+    const bool dv = grad && E.dv_on && NYT == bs.nY;  // (TM_CONV_BWD_FUSE: dE/dvec straight into the engine's)
+    using RD = std::conditional_t<std::is_same_v<fp, double>, double, float>;  // (dv_f64: double)
+    auto bwd = perm && std::is_same_v<fp, double>
+                   ? (dv ? k_basis_bwd<NYT, KPL, true, true> : k_basis_bwd<NYT, KPL, true>)
+                   : (dv ? (dv_f64() ? k_basis_bwd<NYT, KPL, false, true> : k_basis_bwd<NYT, KPL, false, true, RD>)
+                         : k_basis_bwd<NYT, KPL, false>);
     if (!grad)
       fwd<<<nb, 128, 0, E.stream>>>(E.gv.N, bs.Z, sp, E.gv.row_ptr.p, E.gv.sender.p, E.gv.species_all.p, E.gv.species.p,
                                     E.gv.r.p, Yv.data.p, bs.zmap.p, bs.bt.p, bs.Kp, bs.P.p, bs.seg.p, perm, bs.zel.p);
     else
       bwd<<<nb, 128, 0, E.stream>>>(E.gv.N, bs.Z, J, sp, E.gv.row_ptr.p, E.gv.sender.p, E.gv.species_all.p,
                                     E.gv.species.p, E.gv.r.p, Yv.data.p, bs.zmap.p, bs.bt.p, bs.Kp, bs.P.p, Yv.grad.p,
-                                    E.val(E.r_id).grad.p, bs.seg.p, perm, bs.zel.p);
+                                    E.val(E.r_id).grad.p, bs.seg.p, perm, bs.zel.p, E.g.vec.p, dv ? E.g_vec.p : nullptr);
+    if (grad && !dv) E.dv_zero_y();
+    if (grad && dv) E.dv_first = false;  // (added to: a later fused writer must add too)
   }
   template <int NYT>
   void basis_launch_k(CudaEngineImpl& E, const DSpline& sp, bool grad) {
@@ -1973,6 +2004,7 @@ struct CConv : COp {
     const int nw = recv_threads(wm) / 32;
     size_t b = sizeof(long long) * 2 * recv_rb(wm) + sizeof(fp) * 2 * recv_rb(wm) * (nY + 1) * nw;
     if (const int sb = recv_stage(wm)) b += size_t(sb) * (sizeof(fp) * (nY + 2) + sizeof(int) + sizeof(long long));
+    if (dv_gen(wm, nY)) b += size_t(recv_stage(wm)) * 4 * sizeof(double);  // (su: unit vectors and 1 / r)
     return b;
   }
   // Channels per thread (E22): "want" 2 means several channels per thread where the channel count allows it:
@@ -2159,6 +2191,24 @@ struct CConv : COp {
     static const bool on = env_flag("TM_RECV_Y00");
     return on;
   }
+  // TM_CONV_BWD_FUSE (#746): the basis path's k_basis_bwd (1) and also the K-form receivers (2) turn each edge's
+  // dE/dY and dE/dr into dE/dvec themselves (sph_dvec_g, in the kernel's precision, added to the engine's dE/dvec),
+  // so those rows are not written and read back
+  static int bwd_fuse_env() {
+    static const int v = int(env_int("TM_CONV_BWD_FUSE", 0));
+    return v;
+  }
+  static bool dv_f64() { return std::is_same_v<fp, double>; }
+  // this program's K-form receiver text carries the fused dE/dvec (gen_recv_k): staged edge records and dE/dr in
+  // the harmonics' slot 0 (no dE/dY_00), so an edge's NY sums fit its staged harmonics' row. Taken per call when the
+  // kernel is passed a dE/dvec buffer (dv_args)
+  bool dv_gen(bool wm, int NY) const {
+    return bwd_fuse_env() >= 2 && recv_kmode(wm) && recv_stage(wm) > 0 && NY <= 32 && !gen_y00 && !recv_y00_env();
+  }
+  // this call's receiver pass adds dE/dvec itself (the engine's dvec_fuse for this call; the whole graph's view; not
+  // with the halo overlap, whose ghost rows run in their own launches)
+  bool dv_take(CudaEngineImpl& E) const { return E.dv_on && E.gv.n0 == 0 && E.gv.N == E.g.N && !E.geo_tiled; }
+  bool dv_self() const override { return true; }  // (backward zeroes dE/dY itself where it writes the rows)
   // this call's receivers are the alchemical variant: K-form receivers (of the default module) and alchemical weights
   bool alch_variant(CudaEngineImpl& E) const {
     if (!E.alch || recv_y00_env()) return false;
@@ -2187,6 +2237,7 @@ struct CConv : COp {
     const int rslot = !nyp ? -1 : !y00 ? 0 : NY < nyp ? NY : 0;
     const bool gz = y00 && rslot == 0;
     const int nv = rslot == 0 && !y00 ? NY : NY + 1, rk = rslot >= 0 ? rslot : NY;
+    const bool dv = dv_gen(wm, NY);  // (then nv == NY, rk == 0)
     o << "#undef GN0\n#define GN0 " << (gh ? "gn0" : "0LL") << "\n#undef NV\n#define NV " << nv << "\n#undef RK\n#define RK "
       << rk << "\n#undef GZ_DECL\n#define GZ_DECL " << (gz ? "fp gz = 0;" : "") << "\n";
     o << "extern \"C\" __global__ void ";
@@ -2201,6 +2252,9 @@ struct CConv : COp {
     if (gh) o << ", fp* __restrict__ GE, long long gn0, int ghz";
     if (gx) o << ", unsigned long long* __restrict__ GX, int* __restrict__ gxf";
     else if (ga) o << ", fp* __restrict__ GH";
+    // (dv: gvec null keeps the dE/dY / dE/dr rows; else each slot's sums go to its edge's staged harmonics row, and
+    // every chunk of SB edges ends with their dE/dvec added to gvec)
+    if (dv) o << ", const double* __restrict__ vec, double* __restrict__ gvec, int dvset";
     o << R"SRC() {
   extern __shared__ char smraw[];
   long long* eids = reinterpret_cast<long long*>(smraw);  // [2][RB] edge of each slot
@@ -2219,7 +2273,11 @@ struct CConv : COp {
       fp v = 0;
       for (int w_ = 0; w_ < nw; ++w_) v += ps[k * nw + w_];
       const long long ee = eids[par * RB + slot];
-      if (k == RK) gr[ee] += v;
+)SRC";
+    if (dv)
+      o << "      if (gvec) {\n        reinterpret_cast<fp*>(smraw + sizeof(long long) * 2 * RB + sizeof(fp) * 2 * RB * (NY + 1) * "
+           "nw + sizeof(double) * 4 * " << recv_stage(wm) << ")[ee * NY + k] = v;\n        continue;\n      }\n";
+    o << R"SRC(      if (k == RK) gr[ee] += v;
       else if (k < NY) gY[ee * NY + k] += v;
       else gY[ee * NY] += v;  // (dE/dY_00 from gz)
     }
@@ -2291,8 +2349,13 @@ struct CConv : COp {
     const int sb = recv_stage(wm);
     if (sb) {  // edge records of SB edges at a time in shared memory, read by every thread from there
       o << "#define SB " << sb << "\n";
-      o << R"SRC(  fp* sy = reinterpret_cast<fp*>(smraw + sizeof(long long) * 2 * RB + sizeof(fp) * 2 * RB * (NY + 1) * nw);
-  fp* st = sy + SB * NY;  // [SB][2] t, 1/h
+      // (dv: su [SB][4], each edge's unit vector and 1 / r for its dE/dvec, ahead of the records)
+      if (dv)
+        o << "  double* su = reinterpret_cast<double*>(smraw + sizeof(long long) * 2 * RB + sizeof(fp) * 2 * RB * (NY + 1) * "
+             "nw);\n  fp* sy = reinterpret_cast<fp*>(su + 4 * SB);\n";
+      else
+        o << "  fp* sy = reinterpret_cast<fp*>(smraw + sizeof(long long) * 2 * RB + sizeof(fp) * 2 * RB * (NY + 1) * nw);\n";
+      o << R"SRC(  fp* st = sy + SB * NY;  // [SB][2] t, 1/h
   long long* sq = reinterpret_cast<long long*>(st + 2 * SB);  // [SB] spline row (-1: past the cutoff)
   int* ss = reinterpret_cast<int*>(sq + SB);  // [SB] sender
   const long long eb = row_ptr[n] + chunk, ee = row_ptr[n + 1];
@@ -2319,8 +2382,19 @@ struct CConv : COp {
       st[2 * k] = t_;
       st[2 * k + 1] = ih_;
 )SRC";
-      o << R"SRC(    }
-    for (int k = u; k < nb * NY; k += blockDim.x) {
+      o << "    }\n";
+      if (dv)  // (the block's last threads, beside the records' first)
+        o << R"SRC(    if (gvec)
+      for (int k = blockDim.x - 1 - u; k < nb; k += blockDim.x) {
+        const long long e = eb + (long long)(i0 + k) * J;
+        const double rr = r[e], ir = rr > 0 ? 1.0 / rr : 0.0;
+        su[4 * k] = vec[3 * e] * ir;
+        su[4 * k + 1] = vec[3 * e + 1] * ir;
+        su[4 * k + 2] = vec[3 * e + 2] * ir;
+        su[4 * k + 3] = ir;
+      }
+)SRC";
+      o << R"SRC(    for (int k = u; k < nb * NY; k += blockDim.x) {
       const int i = k / NY;
       sy[k] = Y[(eb + (long long)(i0 + i) * J) * NY + (k - i * NY)];
     }
@@ -2471,10 +2545,27 @@ struct CConv : COp {
 )SRC";
     } else
       gen_recv_reduce(o, NY, nyp);
-    o << R"SRC(    if (u == 0) eids[par * RB + cnt] = e;
-    if (++cnt == RB) flush();
+    o << (dv ? "    if (u == 0) eids[par * RB + cnt] = gvec ? (long long)i : e;\n" : "    if (u == 0) eids[par * RB + cnt] = e;\n");
+    o << R"SRC(    if (++cnt == RB) flush();
   }
 )SRC";
+    if (dv) {  // the chunk's dE/dvec: one thread per edge from its sums (row i of sy: dE/dr in slot 0, dE/dY_k in k)
+      int L = 0;
+      while ((L + 1) * (L + 1) < NY) ++L;
+      const char* R = dv_f64() ? "double" : "float";
+      // (dvset: this pass is dE/dvec's first writer, and the only one of these edges: it sets them; the others stay
+      // zero)
+      o << "  if (gvec) {\n    if (cnt) flush();\n    __syncthreads();\n"
+           "    for (int i = u; i < nb; i += blockDim.x) {\n      const double ir = su[4 * i + 3];\n"
+           "      if (sq[i] < 0 || !(ir > 0)) continue;\n"
+           "      const long long e = eb + (long long)(i0 + i) * J;\n      const fp* g_ = sy + i * NY;\n"
+        << "      " << R << " o_[3];\n      turbomace::cuda_detail::sph_dvec_g<" << L << ", " << R << ">((" << R
+        << ")su[4 * i], (" << R << ")su[4 * i + 1], (" << R << ")su[4 * i + 2], (" << R << ")ir, g_, (" << R
+        << ")g_[0], o_);\n"
+           "      double* q_ = gvec + 3 * e;\n"
+           "      if (dvset) {\n        q_[0] = o_[0];\n        q_[1] = o_[1];\n        q_[2] = o_[2];\n      } else {\n"
+           "        q_[0] += o_[0];\n        q_[1] += o_[1];\n        q_[2] += o_[2];\n      }\n    }\n  }\n";
+    }
     if (sb) o << "  }\n#undef SB\n";
     o << R"SRC(  if (cnt) flush();
 }
@@ -3781,7 +3872,14 @@ using turbomace::cuda_detail::csr_row;
       // receiver form, and the plain receiver's bits, do not depend on which variants a call needs (the per-edge rows
       // of a 16-channel model spill 64 bytes where its plain receiver does not); fp32: by every variant, as before
       const bool all = std::is_same_v<fp, float>;
-      bool b = bad(f_recv) || bad(f_gh, all) || bad(f_ga, all);
+      // (TM_CONV_BWD_FUSE: the atomics and per-edge-row variants, whose dE/dvec text adds registers, may spill up to
+      // 32 bytes under the bounds, MACE-MP-0 medium 8-16 bytes, rather than every variant losing them)
+      const bool dvg = all && dv_gen(wm, int(E.values[0].cols));
+      auto small = [&](CUfunction f) {
+        int l = 0;
+        return dvg && f && cuFuncGetAttribute(&l, CU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES, f) == CUDA_SUCCESS && l <= 32;
+      };
+      bool b = bad(f_recv) || bad(f_gh, all && !small(f_gh)) || bad(f_ga, all && !small(f_ga));
       for (CUfunction f : gkw[1]) b = b || bad(f);
       return b;
     };
@@ -4441,6 +4539,7 @@ using turbomace::cuda_detail::csr_row;
 #undef TM_GHSUM
     };
     if (!fz && !gh && !ga && l0_recv_on(E, Hv)) {  // scalar-input receiver (TM_CONV_L0); H needs no gradient: no sender pass
+      E.dv_zero_y();
       long long Nn = E.gv.N, NHn = hi.NH;
       int Ci = int(c.C);
       // warps per receiver: about 48 warps per SM (each edge's sums stay in one warp, so J changes no result)
@@ -4483,6 +4582,16 @@ using turbomace::cuda_detail::csr_row;
       const void* a_lq = loc.first; const void* a_lt = loc.second;
       void* args[] = {&Nn, &NHn, &Ci, &Ji, &sp, &ws, &a_row, &a_snd, &a_sp, &a_spr, &a_r, &a_Y, &a_H, &a_GO, &a_gY, &a_gr,
                       &a_lq, &a_lt, &a_GH, &a_GHp, &a_sym};
+      // TM_CONV_BWD_FUSE: the K-form kernels then take (vec, gvec) last; gvec set: this call's dE/dvec straight into
+      // the engine's (dv_take), null: the dE/dY / dE/dr rows as before
+      const bool dvk = !fz && dv_gen(!spline_w(E), nY);
+      const void* a_vec = E.g.vec.p;
+      void* a_gvec = dvk && !hx && dv_take(E) ? E.g_vec.p : nullptr;
+      int a_dvset = a_gvec && E.dv_first ? 1 : 0;  // (the first fused writer sets dE/dvec: no read of the zeros)
+      if (a_gvec) E.dv_first = false;
+      void* args_dv[] = {&Nn, &NHn, &Ci, &Ji, &sp, &ws, &a_row, &a_snd, &a_sp, &a_spr, &a_r, &a_Y, &a_H, &a_GO, &a_gY,
+                         &a_gr, &a_lq, &a_lt, &a_vec, &a_gvec, &a_dvset};
+      if (!a_gvec) E.dv_zero_y();
       const int rthreads = recv_threads(!spline_w(E));
       const unsigned sh = unsigned(recv_shmem(!spline_w(E), nY));
       auto launch = [&](CUfunction f, unsigned grid, void** a) {
@@ -4518,7 +4627,7 @@ using turbomace::cuda_detail::csr_row;
         CK(cudaMemsetAsync(gxf.p, 0, sizeof(int), E.stream));
         void* a_GX = gxb.p; void* a_gxf = gxf.p;
         void* args_gx[] = {&Nn, &NHn, &Ci, &Ji, &sp, &ws, &a_row, &a_snd, &a_sp, &a_spr, &a_r, &a_Y, &a_H, &a_GO, &a_gY,
-                           &a_gr, &a_lq, &a_lt, &a_GX, &a_gxf};
+                           &a_gr, &a_lq, &a_lt, &a_GX, &a_gxf, &a_vec, &a_gvec, &a_dvset};
         launch(kga, unsigned(E.gv.N * J), args_gx);
         k_conv_gx_fin<<<nblocks(n, 256), 256, 0, E.stream>>>(n, gxb.p, gxf.p, Hv.grad.p, std::ldexp(1.0, -gx_k()),
                                                              std::ldexp(1.0, -gx_k() - 52));
@@ -4530,7 +4639,7 @@ using turbomace::cuda_detail::csr_row;
       }
       if (ga) {
         void* args_ga[] = {&Nn, &NHn, &Ci, &Ji, &sp, &ws, &a_row, &a_snd, &a_sp, &a_spr, &a_r, &a_Y, &a_H, &a_GO, &a_gY,
-                           &a_gr, &a_lq, &a_lt, &a_GH};
+                           &a_gr, &a_lq, &a_lt, &a_GH, &a_vec, &a_gvec, &a_dvset};
         launch(kga, unsigned(E.gv.N * J), args_ga);
         if (ga_calls++ == 0 && env_flag("TM_DEBUG"))
           fprintf(stderr, "conv: receiver pass adds dE/dH to the senders atomically (the default; "
@@ -4540,7 +4649,7 @@ using turbomace::cuda_detail::csr_row;
       }
       if (gh) {
         void* args_gh[] = {&Nn, &NHn, &Ci, &Ji, &sp, &ws, &a_row, &a_snd, &a_sp, &a_spr, &a_r, &a_Y, &a_H, &a_GO, &a_gY,
-                           &a_gr, &a_lq, &a_lt, &a_GE, &a_gn0, &a_ghz};
+                           &a_gr, &a_lq, &a_lt, &a_GE, &a_gn0, &a_ghz, &a_vec, &a_gvec, &a_dvset};
         // TM_HALO_OVERLAP: the boundary receivers' rows, then the ghost senders' sums (every edge of a ghost
         // sender has a boundary receiver); their reverse exchange runs while the interior receivers' rows and the
         // owned senders' sums compute. Each sender's sum keeps its order, so the bits are those of one block.
@@ -4578,12 +4687,16 @@ using turbomace::cuda_detail::csr_row;
           if (ghb.size() > 1) gh_sum(b);  // the next block reuses the rows
         }
       } else
-      for (CUfunction f : fz ? std::vector<CUfunction>{kr} : pass_kernels(E, 'r', kr)) launch(f, unsigned(E.gv.N * J), args);
+      for (CUfunction f : fz ? std::vector<CUfunction>{kr} : pass_kernels(E, 'r', kr)) {
+        launch(f, unsigned(E.gv.N * J), dvk ? args_dv : args);
+        a_dvset = 0;  // (split kernels: the later ones add their paths' part)
+      }
       if (fz && J > 1) {
         const int64_t nn = E.gv.N * c.in_dim;
         k_add_parts<<<nblocks(nn, 256), 256, 0, E.stream>>>(nn, J, ghp.p, Hv.grad.p, symf.p);
       }
     } else {
+    E.dv_zero_y();
     const int Jp = J >= 8 ? 8 : J >= 4 ? 4 : J >= 2 ? 2 : 1;  // template instances
 #define TM_RECV(JJ)                                                                                       \
   k_conv_bwd_recv<JJ><<<unsigned(E.gv.N * JJ), gen_rthreads, sh_recv, E.stream>>>(                              \

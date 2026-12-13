@@ -213,6 +213,7 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | --- | --- |
 | `TM_ADD_BWD2=0` | Write the two input gradients of a CUDA add in separate launches. |
 | `TM_ATT_ALIAS=1` | Reuse attention edge weights as their gradient buffer on CUDA, subject to compatible passes and `TM_ATT_OVW`. |
+| `TM_CONV_BWD_FUSE=1` | In the CUDA convolution backward, the basis path's kernel (the first layer's convolution where it takes that path, `TM_CONV_BASIS`) turns each edge's harmonics and distance gradients into its dE/dvec itself, instead of writing them for the dE/dvec pass; `=2` does the same in the layer-2 receiver kernels too (slower on an A100: their extra registers and syncs cost more than the rows they save). Rounding-level change; `TM_DETERMINISTIC=1` stays reproducible. |
 | `TM_CONV_FWD_BOUNDS=n` | Set the occupancy launch bound for specialised CUDA forward convolutions (default 4 fp32, 2 fp64). Use 0 to omit the bound. |
 | `TM_CONV_GHBUF=0/1` | Disable (0) or request (1) buffering of per-edge input gradients on CUDA. Automatic selection depends on free memory and checkpointing. `TM_CONV_GHBUF_MIN` and `TM_CONV_GHBUF_SUB` tune eligibility and subdivision. |
 | `TM_CONV_GHSKIP=0` | Store and sum the zero gradient rows of skin edges outside the cutoff in CUDA's buffered convolution. |

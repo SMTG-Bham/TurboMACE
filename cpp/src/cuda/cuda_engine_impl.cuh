@@ -287,6 +287,10 @@ struct COp {
   // Halo overlap (TM_HALO_OVERLAP): the op can run the halo exchange of its input 0 itself, overlapping it with
   // the work that does not need the ghost rows (CConv). The engine then leaves that exchange to it (hx_now).
   virtual bool halo_delegate() const { return false; }
+  // TM_CONV_BWD_FUSE (dv_on): backward calls dv_zero_y itself before it writes dE/dY and dE/dr rows, and writes
+  // none otherwise (else the engine does, before the backward of any op reading the harmonics, and takes an op
+  // reading the distances as writing their gradient)
+  virtual bool dv_self() const { return false; }
   // fold_node_divs: take over the node_div f that reads this op's output (true: taken, the caller rewires)
   virtual bool fold_node_div(std::unique_ptr<NodeDivFold>& /*f*/) { return false; }
   // the node_div folded into this op (fold_node_divs), if any
@@ -561,6 +565,20 @@ struct CudaEngineImpl {
   int hx = 0;
   int hx_user = -1;  // set_halo_overlap: the mode when TM_HALO_OVERLAP is not set (-1: off)
   bool hx_now = false;   // the op being run does this layer's exchange itself (set by the main loops, cleared by it)
+  // TM_CONV_BWD_FUSE (#746), per call: dv_on, the convs' backward kernels add each edge's dE/dvec to g_vec themselves
+  // (zeroed at the backward's start) instead of writing dE/dY and dE/dr; dv_pend_y / dv_pend_r, some op wrote dE/dY
+  // or dE/dr rows, which the dE/dvec pass then adds (dvec_edge's acc mode)
+  bool dv_on = false, dv_pend_y = false, dv_pend_r = false;
+  bool dv_first = false;  // no fused writer has run yet this call (the first may set dE/dvec, zeroed, instead of adding)
+  int64_t dv_calls = 0;
+  bool dv_y_zeroed = false;
+  int64_t dv_y_n = 0;  // dv_on: dE/dY is zeroed at its first writer's backward (dv_zero_y), not at the start
+  void dv_zero_y() {  // (once per call, before the first backward that writes the rows)
+    dv_pend_y = dv_pend_r = true;
+    if (dv_y_zeroed) return;
+    dv_y_zeroed = true;
+    if (fp* p = values[size_t(Y_id)].grad.p; p && dv_y_n) CK(cudaMemsetAsync(p, 0, sizeof(fp) * size_t(dv_y_n), stream));
+  }
   bool hx_done = false;  // backward: the op did the reverse exchange
   cudaEvent_t hx_ev = nullptr;
   DBuf<int32_t> hx_iota;
