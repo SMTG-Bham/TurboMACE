@@ -1255,8 +1255,24 @@ struct CConv : COp {
   }
   // the forward products in one launch (lin_gemms, #763): fp64 only; in fp32 it would run them on 3xTF32
   // (k_lin_tc2), which the forward avoids (basis_gemm), so they stay one cuBLAS GEMM per path there
-  static bool basis_fwd_gemms(CudaEngineImpl& E, const std::vector<LinGemm>& lg) {
-    return std::is_same_v<fp, double> && lin_gemms(E, lg);
+  static bool basis_fwd_gemms(CudaEngineImpl& E, const std::vector<LinGemm>& lg, const LinScale* sc = nullptr) {
+    return std::is_same_v<fp, double> && lin_gemms(E, lg, sc);
+  }
+  // TM_BASIS_DIV (0 off): a node_div folded into the basis path's folded linear scales in the products' kernels (its
+  // outputs forward, the dE/dy rows as they are read backward; the node_div's arithmetic, so the same bits) instead of
+  // passes over y and dE/dy in place
+  bool basis_div(CudaEngineImpl& E, LinScale& sc, int mode) {
+    static const bool on = env_on("TM_BASIS_DIV");
+    if (!on || !bs.lf.div_scale || !bs.lf.div_scale(E, sc)) return false;
+    sc.mode = mode;
+    sc.N = E.gv.N;
+    return true;
+  }
+  void basis_div_said(int mode) {
+    static bool said[3] = {};
+    if (!said[mode] && env_flag("TM_DEBUG"))
+      fprintf(stderr, "conv basis: the folded node_div scaled in the products (%s)\n", mode == 1 ? "forward" : "backward");
+    said[mode] = true;
   }
   // h_z, Q and the folded G for the elements with nodes in this call, when one of them has none yet (h_z is a
   // per-element constant: the input is embed -> linear of the species)
@@ -1349,7 +1365,9 @@ struct CConv : COp {
       const auto& B = io.b[size_t(bs.lf.paths[size_t(bs.fpairs[q][1])].second)];
       lg.push_back({bs.P.p + int64_t(I.sh_off) * N * ZK, bs.G.p + bs.goff[q], Yo + N * B.off, N * (2 * B.l + 1), B.mul, ZK});
     }
-    const bool one = basis_fwd_gemms(E, lg);
+    LinScale sc;
+    const bool scf = basis_div(E, sc, 1);
+    const bool one = basis_fwd_gemms(E, lg, scf ? &sc : nullptr);
     for (size_t q = 0; q < bs.fpairs.size() && !one; ++q) {
       const auto& I = host.ins[size_t(bs.fpairs[q][0])];
       const int ob = bs.lf.paths[size_t(bs.fpairs[q][1])].second;
@@ -1358,7 +1376,8 @@ struct CConv : COp {
                  Yo + N * B.off, first[size_t(ob)] == 0, true);
       first[size_t(ob)] = 0;
     }
-    bs.lf.div_fwd(E, Yo);  // (a node_div folded into the linear, #751: its scale, as the linear applies it)
+    if (!one || !scf) bs.lf.div_fwd(E, Yo);  // (a node_div folded into the linear, #751: its scale, as the linear applies it)
+    else basis_div_said(1);
     if (bs.fold_calls++ == 0 && env_flag("TM_DEBUG")) fprintf(stderr, "conv basis: linear folded (%zu products)\n", bs.fpairs.size());
     return true;
   }
@@ -1367,7 +1386,6 @@ struct CConv : COp {
     if (!bs.fwd || !bs.folded) return false;
     const int64_t N = E.gv.N, ZK = int64_t(bs.Z) * bs.Kp;
     const Irreps& io = *bs.lf.ir_out;
-    bs.lf.div_bwd(E);  // (a folded node_div: dE/drho, and dE/dy scaled in place to what the products read)
     const fp* GY = E.val(bs.lin->out).grad.p;
     std::vector<int> hits(size_t(bs.nY), 0);  // pairs per harmonic block (index l^2)
     for (const auto& pk : bs.fpairs) ++hits[size_t(host.ins[size_t(pk[0])].sh_off)];
@@ -1377,7 +1395,12 @@ struct CConv : COp {
       const auto& B = io.b[size_t(bs.lf.paths[size_t(bs.fpairs[q][1])].second)];
       lg.push_back({GY + N * B.off, bs.Gt.p + bs.goff[q], bs.P.p + int64_t(I.sh_off) * N * ZK, N * (2 * B.l + 1), ZK, B.mul});
     }
-    const bool one = lin_gemms(E, lg);
+    LinScale sc;  // (TM_BASIS_DIV: the products scale dE/dy's rows as they read them, when they run in one launch)
+    const bool scb = basis_div(E, sc, 2) && lin_gemms(E, lg, &sc, true);
+    bs.lf.div_bwd(E, !scb);  // (a folded node_div: dE/drho, and dE/dy scaled in place to what the products read)
+    const bool one = lin_gemms(E, lg, scb ? &sc : nullptr);
+    if (scb && !one) throw std::runtime_error("conv basis: the products refused the node_div scale they accepted");
+    if (scb) basis_div_said(2);
     const bool once = one || std::none_of(hits.begin(), hits.end(), [](int h) { return h > 1; });
     if (!once) CK(cudaMemsetAsync(bs.P.p, 0, size_t(N * bs.nY * ZK) * sizeof(fp), E.stream));
     else

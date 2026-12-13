@@ -1220,12 +1220,15 @@ bool tc_gemm(CudaEngineImpl& E, int64_t m, int64_t n, int64_t k, const fp* A, co
 // the sum over the entries naming it of A[m, k] B[k, n], those entries' products summed in registers in entry order.
 // fp32 on k_lin_tc2 where tc_gemm applies (an entry alone in its C: tc_gemm's bits), fp64 on k_lin_dmma (unless
 // TM_LIN_BIG=0). False when it does not apply (nothing launched); the caller then makes its own GEMMs.
-bool lin_gemms(CudaEngineImpl& E, const std::vector<LinGemm>& g) {
+bool lin_gemms(CudaEngineImpl& E, const std::vector<LinGemm>& g, const LinScale* sc, bool dry) {
   static const bool rex = env_on("TM_REX_TC");
   static const int big = int(env_int("TM_LIN_BIG", -1));
   constexpr bool F64 = sizeof(fp) == 8;
   constexpr int Q = F64 ? 2 : 4;  // k and n in whole 16-byte vectors
   if (F64 ? big == 0 : !rex || E.tf32) return false;
+  if (sc && (!F64 || sc->N <= 0 || !sc->rs || (sc->mode != 1 && sc->mode != 2))) return false;  // (scale: fp64 only)
+  for (const auto& e : g)
+    if (sc && e.m % sc->N) return false;
   std::vector<const fp*> cs;
   for (const auto& e : g) {
     if (e.m <= 0 || e.n <= 0 || e.k <= 0 || e.k % Q || e.n % Q || e.m > INT32_MAX || e.n > INT32_MAX ||
@@ -1243,8 +1246,14 @@ bool lin_gemms(CudaEngineImpl& E, const std::vector<LinGemm>& g) {
   auto flush = [&]() {
     if (!a.nseg) return;
     if constexpr (F64) {
-      CK(cudaFuncSetAttribute(k_lin_dmma<64, 0>, cudaFuncAttributeMaxDynamicSharedMemorySize, lsm::d_smem<64>()));
-      k_lin_dmma<64, 0><<<unsigned(ncta), 128, size_t(lsm::d_smem<64>()), E.stream>>>(a);
+      auto kf = !sc ? k_lin_dmma<64, 0> : sc->mode == 1 ? k_lin_dmma<64, 1> : k_lin_dmma<64, 2>;
+      if (sc) {
+        a.scale = 1;
+        a.sa = sc->a;
+        a.sb = sc->b;
+      }
+      CK(cudaFuncSetAttribute(kf, cudaFuncAttributeMaxDynamicSharedMemorySize, lsm::d_smem<64>()));
+      kf<<<unsigned(ncta), 128, size_t(lsm::d_smem<64>()), E.stream>>>(a);
     } else {
       CK(cudaFuncSetAttribute(k_lin_tc2<true>, cudaFuncAttributeMaxDynamicSharedMemorySize, lsm::T2_SMEM));
       k_lin_tc2<true><<<unsigned(ncta), lsm::T2THREADS, lsm::T2_SMEM, E.stream>>>(a);
@@ -1256,7 +1265,10 @@ bool lin_gemms(CudaEngineImpl& E, const std::vector<LinGemm>& g) {
     int nt = 0;
     for (const auto& e : g) nt += e.C == c;
     if (nt > lsm::MAXTERM) return false;  // (only before the first launch: checked for every C first)
+    const auto& e = *std::find_if(g.begin(), g.end(), [&](const LinGemm& f) { return f.C == c; });
+    if (dry && (e.m + TMr - 1) / TMr * ((e.n + TNc - 1) / TNc) > INT32_MAX) return false;
   }
+  if (dry) return true;
   for (const fp* c : cs) {
     int nt = 0;
     for (const auto& e : g) nt += e.C == c;
@@ -1276,7 +1288,8 @@ bool lin_gemms(CudaEngineImpl& E, const std::vector<LinGemm>& g) {
     sg.cta0 = int(ncta);
     sg.t0 = nterm;
     sg.nt = nt;
-    sg.rd = 1;
+    sg.rd = sc ? int(m / sc->N) : 1;
+    sg.rs = sc ? sc->rs : nullptr;
     for (const auto& e : g)
       if (e.C == c) {
         lsm::Term& t = a.t[nterm++];
@@ -1978,20 +1991,30 @@ template <int HB> __device__ __forceinline__ void ro_row(const fp* Ar, fp (&r)[H
     memcpy(&r[q], &t, sizeof(V));
   }
 }
+// row k of A from sA, A transposed in shared memory ([HB][K + 1]: lane l reads column k = l + 32 i, consecutive words),
+// else from global memory (16-byte loads of the row: 32 rows apart per warp, so HB * sizeof(fp) / 16 L1 wavefronts of
+// 32 lines each, which bound the kernel)
+template <int HB>
+__device__ __forceinline__ void ro_get(const fp* Ag, const fp* sA, int K, int k, fp (&r)[HB]) {
+  if (sA) {
+#pragma unroll
+    for (int q = 0; q < HB; ++q) r[q] = sA[q * (K + 1) + k];
+  } else {
+    ro_row<HB>(Ag + int64_t(k) * HB, r);
+  }
+}
+// one node of k_readout (lane l of its 32-lane group); sA: A transposed in shared memory, or null
 template <int HB, bool BWD>
-__global__ void __launch_bounds__(kRoThreads) k_readout(int64_t N, ReadoutDev a, const int32_t* species,
-                                                        const fp* P, const fp* U, fp* o, double* final,
-                                                        const fp* gE, fp* gP, fp* gU, int owP, int owU) {
-  const int j = int(threadIdx.x) / 32, l = int(threadIdx.x) % 32;
-  const int64_t n = int64_t(blockIdx.x) * kRoNodes + j;
-  if (n >= N) return;  // (whole 32-lane groups: no block-wide barrier follows)
+__device__ __forceinline__ void ro_node(int64_t n, int l, const ReadoutDev& a, const fp* sA, const int32_t* species,
+                                        const fp* P, const fp* U, fp* o, double* final, const fp* gE, fp* gP, fp* gU,
+                                        int owP, int owU) {
   fp v[HB];
 #pragma unroll
   for (int q = 0; q < HB; ++q) v[q] = 0;
   for (int k = l; k < a.K; k += 32) {
     const fp x = P[n * a.K + k];
     fp ar[HB];
-    ro_row<HB>(a.A + int64_t(k) * HB, ar);
+    ro_get<HB>(a.A, sA, a.K, k, ar);
 #pragma unroll
     for (int q = 0; q < HB; ++q) v[q] = fma(x, ar[q], v[q]);
   }
@@ -2070,12 +2093,35 @@ __global__ void __launch_bounds__(kRoThreads) k_readout(int64_t N, ReadoutDev a,
   for (int q = 0; q < HB; ++q) dz[q] = __shfl_sync(0xffffffffu, dzl, q * (32 / HB));
   for (int k = l; k < a.K; k += 32) {
     fp ar[HB];
-    ro_row<HB>(a.A + int64_t(k) * HB, ar);
+    ro_get<HB>(a.A, sA, a.K, k, ar);
     fp s = 0;
 #pragma unroll
     for (int q = 0; q < HB; ++q) s = fma(ar[q], dz[q], s);
     fp* g = gP + n * a.K + k;
     *g = owP ? s : *g + s;
+  }
+}
+// SM (TM_RO_SMEM, #746): A transposed into shared memory once per CTA and the CTA's groups loop over nodes (one wave
+// of CTAs); the same arithmetic per node, so the same bits. Else one node per group, A from global memory.
+template <int HB, bool BWD, bool SM>
+__global__ void __launch_bounds__(kRoThreads) k_readout(int64_t N, ReadoutDev a, const int32_t* species,
+                                                        const fp* P, const fp* U, fp* o, double* final,
+                                                        const fp* gE, fp* gP, fp* gU, int owP, int owU) {
+  const int j = int(threadIdx.x) / 32, l = int(threadIdx.x) % 32;
+  if constexpr (SM) {
+    extern __shared__ __align__(16) unsigned char ro_sm[];
+    fp* sA = reinterpret_cast<fp*>(ro_sm);
+#pragma unroll 4
+    for (int i = int(threadIdx.x); i < a.K * HB; i += int(blockDim.x))  // (row stride K + 1: no bank conflicts)
+      sA[(i % HB) * (a.K + 1) + i / HB] = a.A[i];
+    __syncthreads();
+    // (whole 32-lane groups per node: no block-wide barrier follows)
+    for (int64_t n = int64_t(blockIdx.x) * kRoNodes + j; n < N; n += int64_t(gridDim.x) * kRoNodes)
+      ro_node<HB, BWD>(n, l, a, sA, species, P, U, o, final, gE, gP, gU, owP, owU);
+  } else {
+    const int64_t n = int64_t(blockIdx.x) * kRoNodes + j;
+    if (n >= N) return;  // (whole 32-lane groups: no block-wide barrier follows)
+    ro_node<HB, BWD>(n, l, a, nullptr, species, P, U, o, final, gE, gP, gU, owP, owU);
   }
 }
 
@@ -2108,23 +2154,44 @@ struct CReadout : COp {
     return a;
   }
   int hb() const { return d.H <= 16 ? 16 : 32; }
+  mutable int ro_occ[2] = {0, 0};
+  // the kernel for this op and pass, its grid and its shared memory: with A in shared memory (TM_RO_SMEM, when it fits
+  // in 48 KB) one wave of CTAs, each looping over node groups
+  template <bool BWD>
+  void launch(CudaEngineImpl& E, int64_t N, const ReadoutDev& ra, const fp* o_or_gE, fp* o, double* final, fp* gP,
+              fp* gU, int owP, int owU) const {
+    static const bool sm_on = env_on("TM_RO_SMEM");
+    const size_t smem = size_t(d.K + 1) * size_t(hb()) * sizeof(fp);
+    const int64_t groups = (N + kRoNodes - 1) / kRoNodes;
+    using K = void (*)(int64_t, ReadoutDev, const int32_t*, const fp*, const fp*, fp*, double*, const fp*, fp*, fp*,
+                       int, int);
+    const K ks = hb() == 16 ? k_readout<16, BWD, true> : k_readout<32, BWD, true>;
+    int& per_sm = ro_occ[BWD ? 1 : 0];  // resident CTAs per SM of the shared-memory kernel
+    if (sm_on && smem <= 48 * 1024 && per_sm == 0) {
+      CK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&per_sm, ks, kRoThreads, smem));
+      per_sm = std::max(per_sm, 1);
+    }
+    // more groups than one wave of CTAs (smaller graphs: one node per group, without the staging)
+    const bool sm = sm_on && smem <= 48 * 1024 && groups > int64_t(E.n_sm) * per_sm;
+    const K kf = sm ? ks : (hb() == 16 ? k_readout<16, BWD, false> : k_readout<32, BWD, false>);
+    const int64_t grid = sm ? int64_t(E.n_sm) * per_sm : groups;
+    kf<<<unsigned(grid), kRoThreads, sm ? smem : 0, E.stream>>>(N, ra, E.gv.species.p, E.val(in[0]).data.p,
+                                                               E.val(in[1]).data.p, o, final, BWD ? o_or_gE : nullptr,
+                                                               gP, gU, owP, owU);
+  }
   void forward(CudaEngineImpl& E) override {
     const int64_t N = E.gv.N;
     if (!N) return;
-    auto kf = hb() == 16 ? k_readout<16, false> : k_readout<32, false>;
-    kf<<<unsigned((N + kRoNodes - 1) / kRoNodes), kRoThreads, 0, E.stream>>>(
-        N, args(E, false), E.gv.species.p, E.val(in[0]).data.p, E.val(in[1]).data.p, E.val(out).data.p,
-        E.final_node_energy.p + E.gv.n0, nullptr, nullptr, nullptr, 0, 0);
+    launch<false>(E, N, args(E, false), nullptr, E.val(out).data.p, E.final_node_energy.p + E.gv.n0, nullptr, nullptr,
+                  0, 0);
   }
   void backward(CudaEngineImpl& E) override {
     const int64_t N = E.gv.N;
     if (!N) return;
     if (!E.val(in[0]).needs_grad || !E.val(in[1]).needs_grad)
       throw std::runtime_error("fused readout: both inputs need gradients");
-    auto kf = hb() == 16 ? k_readout<16, true> : k_readout<32, true>;
-    kf<<<unsigned((N + kRoNodes - 1) / kRoNodes), kRoThreads, 0, E.stream>>>(
-        N, args(E, true), E.gv.species.p, E.val(in[0]).data.p, E.val(in[1]).data.p, nullptr, nullptr, E.val(out).grad.p,
-        E.val(in[0]).grad.p, E.val(in[1]).grad.p, ovw(0) ? 1 : 0, ovw(1) ? 1 : 0);
+    launch<true>(E, N, args(E, true), E.val(out).grad.p, nullptr, nullptr, E.val(in[0]).grad.p, E.val(in[1]).grad.p,
+                 ovw(0) ? 1 : 0, ovw(1) ? 1 : 0);
   }
   // x and U: every element, either way; the other energy inputs as the energy op
   bool may_overwrite(int q) const override { return q == 0 || q == 1 || zero_fold(); }
@@ -2503,8 +2570,15 @@ bool linear_fold(COp& op, LinearFoldView& f, std::function<bool(CudaEngineImpl&,
   f.div_fwd = [L](CudaEngineImpl& E, fp* y) {
     if (L->fold) L->fold->forward_inplace(E, y);
   };
-  f.div_bwd = [L](CudaEngineImpl& E) {  // (as CLinear::backward without the fused-scale kernel: g scaled in place)
-    if (L->fold) L->fold->backward(E, E.val(L->out).data.p, E.val(L->out).grad.p, true, L->ovw(1));
+  f.div_bwd = [L](CudaEngineImpl& E, bool scale_g) {  // (as CLinear::backward: g scaled in place, or by the products)
+    if (L->fold) L->fold->backward(E, E.val(L->out).data.p, E.val(L->out).grad.p, scale_g, L->ovw(1));
+  };
+  f.div_scale = [L](CudaEngineImpl& E, LinScale& sc) {
+    if (!L->fold) return false;
+    sc.rs = E.val(L->fold->rho).data.p;
+    sc.a = L->fold->a;
+    sc.b = L->fold->b;
+    return true;
   };
   f.ir_in = &L->ir_in;
   f.ir_out = &L->ir_out;

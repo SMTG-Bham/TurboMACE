@@ -219,7 +219,8 @@ def adapt(name: str, source: str) -> str:
                       "  fp* C;\n"
                       "  int64_t m, n, k;\n"
                       "};\n"
-                      "bool lin_gemms(CudaEngineImpl& E, const std::vector<LinGemm>& g);\n",
+                      "// (dry: only whether the call would take the products, nothing launched; sc: LinScale)\n"
+                      "bool lin_gemms(CudaEngineImpl& E, const std::vector<LinGemm>& g, const LinScale* sc = nullptr, bool dry = false);\n",
                       "")
         # Polar ops and the long-range entry points are defined only in cuda_polar.cu, which HIP does not compile.
         source = once(source,
