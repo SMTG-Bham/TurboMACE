@@ -29,6 +29,9 @@
 - CUDA: geometry and dE/dvec skip the skin-list slots past the cutoff, a one-system graph's virial is summed in the
   dE/dvec kernel, and two small launches are gone (BaTiO3 20,480 atoms: these kernels 0.98 -> 0.73 ms fp64, 0.68 ->
   0.56 ms fp32; 48 -> 46 kernels per call at 64 atoms). Same bits, except the stress (1e-15 relative) (#756).
+- CUDA fp64: the layer-2 backward receiver pass takes the K form too (BaTiO3 20,480 atoms: 25.6 -> 21.1 ms, ASE call
+  60.3 -> 55.9 ms; Si 32,768: 64.1 -> 59.4 ms; A100); results change by about 1e-15 relative, still deterministic.
+  `TM_CONV_ATOMIC=1` gives another 5 ms there (#758).
 
 ## 0.1.1 (2026-12-12)
 
