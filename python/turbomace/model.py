@@ -24,7 +24,7 @@ from . import _core
 from . import _isa
 from ._warn import TurboMACEWarning
 from . import _cuda_io
-from ._env import env_is, env_set, env_str
+from ._env import env_get, env_is, env_set, env_str
 from ._graph_version import next_graph_version
 from ._memory import _is_oom
 from ._threads import omp_threads
@@ -1737,7 +1737,8 @@ class TurboMACE:
         import torch
 
         engine = self.engine
-        if not hasattr(engine, "compute_io") or os.environ.get("TM_CG_LEAN", "").strip() == "0":
+        lean = env_get("TM_CG_LEAN")  # (the per-call switches by env_get: a tenth of os.environ.get's host time, #746)
+        if (lean is not None and lean.strip() == "0") or not hasattr(engine, "compute_io"):
             return None
         arrays = (g.species, g.system, g.sender, g.receiver, g.shifts)
         pos = g.positions
@@ -1749,9 +1750,14 @@ class TurboMACE:
             return None
         key = (S, version, bool(forces), bool(virial))
         io = getattr(self, "_cuda_io", None)
-        if (rec is None or rec["key"] != key or any(a is not r() for a, r in zip(arrays, rec["arrays"]))
-                or any(a.data_ptr() != p for a, p in zip(arrays, rec["ptrs"])) or io is None
-                or io._in_host is not rec["in_host"] or io._out_host is not rec["out_host"]):
+        hit = (rec is not None and rec["key"] == key and io is not None and io._in_host is rec["in_host"]
+               and io._out_host is rec["out_host"])
+        if hit:  # (the same arrays at the same addresses: one loop, no generator frames)
+            for a, r, p in zip(arrays, rec["arrays"], rec["ptrs"]):
+                if a is not r() or a.data_ptr() != p:
+                    hit = False
+                    break
+        if not hit:
             rec = self._device_graph_record(arrays, S, version, forces, virial)
             if rec is None:
                 return None
@@ -1761,6 +1767,7 @@ class TurboMACE:
                     or not pos.is_contiguous() or pos.is_neg()):
                 return None
             pos_ptr, in_bytes = pos.data_ptr(), 0
+            head = (N, rec["E"], S, pos_ptr, *rec["ptrs"], version, forces, virial, *rec["outs"])
         else:
             if getattr(pos, "shape", None) != (N, 3):  # (no broadcasting; lists take the packed path)
                 return None
@@ -1769,6 +1776,7 @@ class TurboMACE:
             except (TypeError, ValueError):
                 return None
             pos_ptr, in_bytes = rec["d_pos"], rec["in_bytes"]
+            head = rec["head"]  # (the arguments before the stream, made once per record, #746)
         self._prepared = None  # these edge arrays replace the graph the engine owned
         self._prepared_counts = False
         cache = getattr(self, "_graph_cache", None)
@@ -1776,10 +1784,9 @@ class TurboMACE:
             cache.clear()
         _keep = self._set_features(arrays[1], S, features)  # noqa: F841 (alive until the call returns)
         try:
-            engine.compute_io(N, rec["E"], S, pos_ptr, *rec["ptrs"], version, forces, virial, *rec["outs"],
-                              _raw_stream(torch, rec["index"]), rec["in_ptr"], rec["d_pos"],
+            engine.compute_io(*head, _raw_stream(torch, rec["index"]), rec["in_ptr"], rec["d_pos"],
                               in_bytes, rec["out_ptr"], rec["d_out"], rec["out_bytes"],
-                              os.environ.get("TM_STATIC_IO", "").strip() != "0", 0, True)
+                              (env_get("TM_STATIC_IO") or "").strip() != "0", 0, True)
         except RuntimeError as exc:
             self._dg_rec = None
             if _is_oom(exc) and not isinstance(exc, torch.cuda.OutOfMemoryError):
@@ -1822,6 +1829,7 @@ class TurboMACE:
                    outs=[views["e"].data_ptr(), views["f"].data_ptr() if forces else 0,
                          views["w"].data_ptr() if virial else 0],
                    in_host=io._in_host, out_host=io._out_host)
+        rec["head"] = (N, E, S, rec["d_pos"], *rec["ptrs"], version, forces, virial, *rec["outs"])
         self._dg_rec = rec
         return rec
 

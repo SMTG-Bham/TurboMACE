@@ -29,6 +29,8 @@
 
 ### Performance
 
+- CUDA native calls (`compute_graph` on a device graph): the per-call host path reads its switches through a
+  cached `os.environ` lookup and builds the engine's arguments once per record, about 4 µs less per call (#746).
 - CUDA, small and mid-size graphs: the linears' backward reads a transposed copy of the weights (`TM_LIN_WT`), one graph's
   forces by a warp per node with the virial in the dE/dvec kernel at every size (`TM_FORCES_WARP`), the fp32 basis
   path's density scale inside its products and its products on the small-row kernel up to 768 atoms, the fp64
