@@ -917,7 +917,7 @@ int64_t CudaEngineImpl::room_held(const char* who, size_t free_b, bool graph_arr
     if (v.kind == Kind::Edge) edge_vals += bytes(v.data.own) + bytes(v.grad.own);
   const int64_t node = bytes(arena) + bytes(tile_arena) + edge_vals + bytes(tile_y) + bytes(tile_gy) + bytes(hk_dev);
   const int64_t geo = bytes(g.vec) + bytes(g.r) + bytes(g_vec) + bytes(tile_vec) + bytes(tile_r) + bytes(tile_dvec) +
-                      rex_held(*this) + loc_held() + bytes(gh_edge) + bytes(f_int) + bytes(w_node) + bytes(tile_w) +
+                      rex_held(*this) + loc_held() + gx_held() + bytes(gh_edge) + bytes(f_int) + bytes(w_node) + bytes(tile_w) +
                       bytes(vir_acc) + bytes(tile_gr) + bytes(tile_rcv);  // (the last six: per-atom forces and virial, the tile's
                                                                          // gradients and receivers, which tiled_need counts)
   const int64_t off = h_held();
@@ -1011,7 +1011,7 @@ int64_t CudaEngineImpl::choose_tile_rows(int64_t N, int64_t Ne, bool grads) {
   const int64_t geometry = Ne * (56 + 2 * fsz);
   const int64_t untiled =
       plan(N, grads, 0, true) * fsz + Ne * nY * fsz * (grads ? 2 : 1) + geometry + rex_need(*this, Ne) +
-      conv_loc_bytes(*this, Ne) + lr_need_new(N);
+      conv_loc_bytes(*this, Ne) + (grads ? conv_gx_bytes(*this, N) : 0) + lr_need_new(N);
   chosen = 0;
   if (double(untiled) > avail) {
     chosen = 1024;
@@ -1150,7 +1150,7 @@ bool CudaEngineImpl::choose_checkpoint(int64_t N, int64_t Ne, bool grads) {
   const bool ck0 = checkpoint;
   checkpoint = false;
   const int64_t untiled = plan(N, grads, 0, true) * fsz + Ne * nY * fsz * 2 + Ne * (56 + 2 * fsz) + rex_need(*this, Ne) +
-                          conv_loc_bytes(*this, Ne) + lr_need_new(N);
+                          conv_loc_bytes(*this, Ne) + conv_gx_bytes(*this, N) + lr_need_new(N);
   checkpoint = ck0;
   ckpt_chosen = double(untiled) > avail;
   if (env_flag("TM_DEBUG"))
@@ -1194,6 +1194,8 @@ bool CudaEngineImpl::choose_ghbuf(int64_t N, int64_t Ne, bool grads) {
   // untiled calls add dE/dH with atomics (fp32 default): no rows; but not with the halo overlap or its order, which
   // run the layers in segments (the conv's atomic pass needs the whole graph), so those keep the rows
   if (!rows && conv_atomic_on() && !(halo.on && hx > 0)) return false;
+  // nor in fp64 where every conv takes the fixed-point receiver pass (#766: gx_plan, set by compute for this call)
+  if (!rows && gx_plan) return false;
   if (rows && chosen_fallback) return false;  // near the limit: the tiles take the headroom (grow_tiles, regrow)
   // TM_CONV_GHBUF_SUB=R (tests, A/B): tiled calls always run in receiver blocks of R rows inside each tile
   const int64_t sub_force = [] {  // (read per call: the tests set it)
@@ -1228,7 +1230,7 @@ bool CudaEngineImpl::choose_ghbuf(int64_t N, int64_t Ne, bool grads) {
   gh_room = int64_t(free_b) + held;  // reported (memory_report: conv_gh_room)
   const int64_t need = rows ? tiled_need(N, Ne, grads, rows)
                             : plan(N, grads, 0, true) * fsz + Ne * nY * fsz * 2 + Ne * (56 + 2 * fsz) + rex_need(*this, Ne) +
-                                  conv_loc_bytes(*this, Ne);
+                                  conv_loc_bytes(*this, Ne) + conv_gx_bytes(*this, N);
   gh_chosen = double(need + gh_rows * gh_cols * fsz) <= avail;
   if (!gh_chosen && !rows && !user_chunk && rp) {  // receiver blocks: one block's rows at a time
     for (int64_t R = int64_t(1) << 20; R >= 4096 && !gh_chosen; R >>= 1) {

@@ -64,7 +64,8 @@ def test_ghbuf_matches_sender_kernels(precision, monkeypatch):
         tm = _load(name, radial, precision, "auto", monkeypatch)
         out = tm.compute_graph(g, node_energy=True)
         again = tm.compute_graph(g, node_energy=True)
-        assert tm.engine.memory_report()["conv_gh_edge"] > 0, name  # small graph: always fits
+        rep = tm.engine.memory_report()  # small graph: always fits; in fp64 the fixed-point pass instead (#766)
+        assert rep["conv_gh_edge"] > 0 or (precision == "fp64" and rep["conv_gx"] > 0), name
         for k in ref:
             assert np.array_equal(out[k], again[k]), (name, k)
         _close(out, ref, precision, (name, radial))
@@ -211,7 +212,9 @@ def test_ghbuf_engine_property(precision, monkeypatch):
     tm = _load("residual", "", precision, "auto", monkeypatch)
     assert tm.engine.conv_ghbuf == -1
     tm.compute_graph(g, node_energy=True)
-    assert tm.engine.conv_ghbuf_active and tm.engine.memory_report()["conv_gh_edge"] > 0
+    rep = tm.engine.memory_report()  # the rows, or the fixed-point receiver pass that needs none (fp64, #766)
+    rows, fixed = rep["conv_gh_edge"] > 0, rep["conv_gx"] > 0
+    assert (tm.engine.conv_ghbuf_active and rows) or (fixed and not rows)
     tm.engine.conv_ghbuf = 0
     out = tm.compute_graph(g, node_energy=True)
     assert tm.engine.conv_ghbuf == 0 and not tm.engine.conv_ghbuf_active

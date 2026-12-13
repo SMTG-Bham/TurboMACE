@@ -724,6 +724,13 @@ struct CudaEngineImpl {
     const void *R = nullptr, *snd = nullptr, *sp = nullptr, *q = nullptr;
   } loc_key;
   int64_t loc_held() const { return int64_t(loc_q.n * sizeof(int32_t) + loc_t.n * sizeof(fp)); }
+  // fixed-point dE/dH sums of the conv receiver passes (#766, cuda_conv.cu): one buffer for every conv,
+  // [H rows * in_dim][2], and its out-of-range flag; sized by conv_gx_prepare for untiled calls whose convs all take
+  // that pass (gx_plan), which then need no per-edge dE/dH rows (choose_ghbuf)
+  DBuf<unsigned long long> gx_sum;
+  DBuf<int> gx_flag;
+  bool gx_plan = false;
+  int64_t gx_held() const { return int64_t(gx_sum.n * sizeof(unsigned long long) + gx_flag.n * sizeof(int)); }
   // dead skin slots (#756, edge_dead_radius): k_geom writes no vec or Y row for them, so those buffers are zeroed once
   // per allocation (block address and size; [0] g.vec, [1] Y's data), and forgotten where they are freed
   const void* dead_zeroed[2] = {nullptr, nullptr};
@@ -746,6 +753,7 @@ struct CudaEngineImpl {
     outputs_ready = false;
     arena = DBuf<fp>();
     gh_edge = DBuf<fp>();
+    gx_sum = DBuf<unsigned long long>();
     gh_sub_free();
     gh_key[0] = -1;
     tile_arena = DBuf<fp>();
@@ -1318,6 +1326,11 @@ bool conv_loc_env();
 bool conv_atomic_on();   // conv dE/dH by atomics in the receiver pass (untiled; fp32 unless TM_DETERMINISTIC=1)
 bool conv_ghskip_env();  // TM_CONV_GHSKIP: no per-edge dE/dH rows past the cutoff (default on)
 int64_t conv_loc_bytes(const CudaEngineImpl& E, int64_t edges);
+// cuda_conv.cu, fixed-point dE/dH (#766): every conv that needs dE/dH takes the fixed-point receiver pass on an
+// untiled call (so no per-edge rows); the bytes of its sums for N rows (0 where not); size them for this call
+bool conv_fixed_all(CudaEngineImpl& E);
+int64_t conv_gx_bytes(CudaEngineImpl& E, int64_t N);
+void conv_gx_prepare(CudaEngineImpl& E, int64_t N);
 void conv_loc_prepare(CudaEngineImpl& E, int64_t Ne, bool tiled);
 void zbl_dv_prepare(CudaEngineImpl& E, int64_t N, int64_t Ne, bool tiled);  // (TM_ZBL_DV, cuda_radial.cu)
 double edge_dead_radius(const CudaEngineImpl& E);  // cuda_radial.cu: skin slots from it are dead (#756)
