@@ -182,6 +182,10 @@ def _symcon(source: str) -> str:
     prepare = _replace(prepare, "if (dfs && walk_ok && !jit_fwd)", "if (dfs && walk_ok)")
     forward = _remove_scope(_function(source, "  void forward("), "    if (jit_fwd)")
     backward = _remove_scope(_function(source, "  void backward("), "    if (jit_bwd)")
+    # (TM_SYMCON_DIVF: the node_div's forward rides on the NVRTC tree kernels only, never asked for here)
+    forward = _replace(forward, "    fwd_div_now = false;\n", "")
+    forward = _remove_scope(forward, "    if (nd_op && nd_op->div_fold() && nd_op->div_fold()->fwd_by_consumer) {")
+    backward = _remove_scope(backward, "    if (fwd_div_now) {")
     backward = _remove_scope(backward, "    if (extra_ovw && !nd_now(E))")
     members = "".join(_function(source, sig) for sig in (
         "  explicit CSymcon(", "  void declare(", "  void build_walk()", "  void upload_walk()",

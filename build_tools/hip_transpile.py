@@ -112,7 +112,7 @@ def adapt(name: str, source: str) -> str:
                     raise ValueError(f"HIP adaptation expected one {path} linear path (backward={backward}), found {len(hits)}")
                 source = re.sub(pattern, "", source)
         # the folded density scale rides on the small-row kernels only: HIP's generic linear scales separately
-        source = once(source, "    const fp* rs = fold ? E.val(fold->rho).data.p : nullptr;\n", "")
+        source = once(source, "    const fp* rs = fold && !fold->fwd_by_consumer ? E.val(fold->rho).data.p : nullptr;\n", "")
         source = once(source,
                       "    const bool sc_rows = fold && !byc && rows_bwd && X.needs_grad && N > 0 && use_tc(E, gy, gx, true) && tc2_on(E);\n",
                       "    const bool sc_rows = false;\n    (void)rows_bwd;\n")
