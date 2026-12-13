@@ -1306,13 +1306,18 @@ void fold_node_divs(CudaEngineImpl& E);
 // cuda_node_ops.cu: a plain linear (shared weights, no bias) whose work a first conv's basis path takes over
 // (TM_CONV_BASIS_FOLD, cuda_conv.cu): fills f with its blocks, paths and weights and sets its hook (an empty hook
 // clears it). The linear's forward and backward call the hook first; true means the conv did that work this call.
-// False, with nothing set, when op is not such a linear.
+// False, with nothing set, when op is not such a linear. A node_div folded into the linear (fold_node_divs, #751)
+// stays the linear's: the hook applies its scale through div_fwd after the products and div_bwd before them.
 struct LinearFoldView {
   const Irreps* ir_in = nullptr;
   const Irreps* ir_out = nullptr;
   std::vector<std::pair<int, int>> paths;  // (input block, output block)
   std::vector<const fp*> W;                // per path: [mul_in][mul_out], row-major
-  std::function<bool()> taken;             // true once the linear has another fold (a node_div's scale, #751)
+  std::function<bool()> taken;             // true when the linear's inputs are no longer x (and a folded rho)
+  // the folded node_div (none: no-ops): its scale on the linear's output y in place; and its backward, dE/drho and
+  // dE/dy scaled in place to the dE/d(unscaled y) the products read
+  std::function<void(CudaEngineImpl&, fp*)> div_fwd;
+  std::function<void(CudaEngineImpl&)> div_bwd;
 };
 bool linear_fold(COp& op, LinearFoldView& f, std::function<bool(CudaEngineImpl&, bool)> hook);
 

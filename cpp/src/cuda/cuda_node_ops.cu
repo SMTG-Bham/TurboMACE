@@ -1567,21 +1567,16 @@ struct CFieldInput : COp {
 
 }  // namespace
 
-// a node_div folded into the linear (CLinear::fold, fold_node_divs; absent before #751): its output is scaled, so a
-// conv must not compute it in the linear's place
-template <class T, class = void>
-struct lin_has_div_fold : std::false_type {};
-template <class T>
-struct lin_has_div_fold<T, std::void_t<decltype(std::declval<const T&>().fold)>> : std::true_type {};
-template <class T>
-bool lin_div_folded(const T& L) {
-  if constexpr (lin_has_div_fold<T>::value) return bool(L.fold);
-  else return false;
-}
 bool linear_fold(COp& op, LinearFoldView& f, std::function<bool(CudaEngineImpl&, bool)> hook) {
   auto* L = dynamic_cast<CLinear*>(&op);
-  if (!L || L->per_elem || !L->bias.empty() || L->in.size() != 1 || lin_div_folded(*L)) return false;
-  f.taken = [L] { return lin_div_folded(*L) || L->in.size() != 1; };
+  if (!L || L->per_elem || !L->bias.empty() || L->in.size() != (L->fold ? 2u : 1u)) return false;
+  f.taken = [L] { return L->in.size() != (L->fold ? 2u : 1u); };
+  f.div_fwd = [L](CudaEngineImpl& E, fp* y) {
+    if (L->fold) L->fold->forward_inplace(E, y);
+  };
+  f.div_bwd = [L](CudaEngineImpl& E) {  // (as CLinear::backward without the fused-scale kernel: g scaled in place)
+    if (L->fold) L->fold->backward(E, E.val(L->out).data.p, E.val(L->out).grad.p, true, L->ovw(1));
+  };
   f.ir_in = &L->ir_in;
   f.ir_out = &L->ir_out;
   f.paths = L->paths;

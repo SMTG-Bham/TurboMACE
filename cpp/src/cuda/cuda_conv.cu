@@ -1255,7 +1255,7 @@ struct CConv : COp {
     int readers = 0;
     for (const auto& op : E.ops)
       if (std::find(op->in.begin(), op->in.end(), out) != op->in.end()) ++readers, L = op.get();
-    if (readers != 1 || L->tag != "linear" || L->in.size() != 1 || L->in[0] != out) return;
+    if (readers != 1 || L->tag != "linear" || L->in.empty() || L->in[0] != out) return;  // (in[1]: a folded rho)
     LinearFoldView f;
     if (!linear_fold(*L, f, {})) return;
     const auto& bo = host.ir_out.b;
@@ -1297,6 +1297,7 @@ struct CConv : COp {
                  Yo + N * B.off, first[size_t(ob)] == 0);
       first[size_t(ob)] = 0;
     }
+    bs.lf.div_fwd(E, Yo);  // (a node_div folded into the linear, #751: its scale, as the linear applies it)
     if (bs.fold_calls++ == 0 && env_flag("TM_DEBUG")) fprintf(stderr, "conv basis: linear folded (%zu products)\n", bs.fpairs.size());
     return true;
   }
@@ -1305,6 +1306,7 @@ struct CConv : COp {
     if (!bs.fwd || !bs.folded) return false;
     const int64_t N = E.gv.N, ZK = int64_t(bs.Z) * bs.Kp;
     const Irreps& io = *bs.lf.ir_out;
+    bs.lf.div_bwd(E);  // (a folded node_div: dE/drho, and dE/dy scaled in place to what the products read)
     const fp* GY = E.val(bs.lin->out).grad.p;
     std::vector<int> hits(size_t(bs.nY), 0);  // pairs per harmonic block (index l^2)
     for (const auto& pk : bs.fpairs) ++hits[size_t(host.ins[size_t(pk[0])].sh_off)];
