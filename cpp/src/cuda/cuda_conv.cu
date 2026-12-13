@@ -2265,8 +2265,320 @@ using turbomace::cuda_detail::csr_row;
       }
     return v;
   }
+  // ---- Staged forward (#759, TM_FWD_STAGE: default on in fp64, off in fp32; 0/1 force). Each warp (node, slab)
+  // takes its receiver's edges SB at a time (TM_FWD_SB, default 16): lane k loads edge k's record (sender, spline row
+  // and t), the edges past the cutoff (skin slots) are dropped with a ballot, and lane k forms its edge's coupling
+  // values T(path, M, m1) = sum_m2 cg y_m2 once into the warp's shared-memory rows, so a channel lane no longer forms
+  // them per edge. Per edge and channel: the spline weight of each path, wh(m1) = w h(m1), and acc[M] += T wh: about
+  // 130 multiply-adds instead of 230 for MACE-MP-0's second layer. The edges are summed in list order
+  // (deterministic). On an A100 this is up to 10% faster in fp64 (BaTiO3 20k atoms; Si 32k with MACE-MP-0: 0.5%)
+  // but 10-17% slower in fp32, where the spline-table loads bound the previous kernel and the coupling arithmetic
+  // was worth only about 3%. TM_FWD_PF=1 loads the next edge's spline coefficients and features while this edge
+  // computes (default off: slower in both precisions, and in fp32 it needs more registers than the launch bounds
+  // allow).
+  static bool fwd_stage_on() {
+    static const int v = int(env_int("TM_FWD_STAGE", -1));
+    return v < 0 ? std::is_same_v<fp, double> : v != 0;
+  }
+  static int fwd_sb() {
+    static const int v = [] {
+      const int k = int(env_int("TM_FWD_SB", 16));
+      return k >= 32 ? 32 : k >= 16 ? 16 : k >= 8 ? 8 : 4;
+    }();
+    return v;
+  }
+  static bool fwd_pf() {
+    static const bool on = env_int("TM_FWD_PF", 0) != 0;
+    return on;
+  }
+  // a warp's coupling-value row stride (values): nT padded so that the 8 lanes of a 16-byte store phase hit distinct
+  // banks (fp32: 4 mod 32; fp64: 2 mod 16)
+  static int fwd_ntp(int nt) {
+    const int m = std::is_same_v<fp, float> ? 32 : 16, r = std::is_same_v<fp, float> ? 4 : 2;
+    int v = std::max(nt, 1);
+    while (v % m != r) ++v;
+    return v;
+  }
+  int fwd_nt(const std::vector<int>& sel) const {  // coupling values (path, M, m1) of these paths
+    int n = 0;
+    for (int ii : sel) {
+      const auto& I = host.ins[size_t(ii)];
+      std::set<std::pair<int, int>> pr;
+      for (size_t q = 0; q < I.cg.size(); ++q) pr.insert({I.M[q], I.m1[q]});
+      n += int(pr.size());
+    }
+    return n;
+  }
+  // edges per chunk: TM_FWD_SB, halved while a block's coupling rows (4 warps) would pass 48 KB; 0 when even 4 edges
+  // would (wide hidden irreps: those layers keep the previous generator)
+  int fwd_sb_eff() const {
+    const size_t row = size_t(fwd_ntp(fwd_nt(all_paths()))) * sizeof(fp) * 4;
+    int sb = fwd_sb();
+    while (sb > 4 && size_t(sb) * row > 48 * 1024) sb /= 2;
+    return size_t(sb) * row > 48 * 1024 ? 0 : sb;
+  }
+  bool fwd_staged() const { return fwd_stage_on() && fwd_sb_eff() > 0; }
+  // the forward kernels' dynamic shared memory per 128-thread block: the staged kernels' 4 warps' coupling rows, the
+  // J > 1 sums
+  size_t fwd_shmem(int J) const {
+    const size_t red = J > 1 ? size_t(4 * fwd_cpt()) * size_t(host.ir_out.dim / host.C) * 32 * sizeof(fp) : 0;
+    if (!fwd_staged()) return red;
+    const size_t t = size_t(4) * size_t(fwd_sb_eff()) * size_t(fwd_ntp(fwd_nt(all_paths()))) * sizeof(fp);
+    return std::max(t, red);
+  }
+  std::string gen_fwd_staged(int NY, bool wm, std::vector<int> sel, const std::string& gname, bool own) const {
+    const bool full = sel.empty();
+    if (full) sel = all_paths();
+    std::ostringstream o;
+    o.precision(17);
+    const int64_t Cc = host.C;
+    const bool f32 = std::is_same_v<fp, float>;
+    const auto blocks = fwd_blocks(sel, own);
+    std::map<int, int> lbase;
+    int nco = 0;
+    for (const auto& [b, base] : blocks) {
+      lbase[b] = full ? int(host.ir_out.b[size_t(b)].off / Cc) : base;
+      nco = full ? int(host.ir_out.dim / Cc) : base + 2 * host.ir_out.b[size_t(b)].l + 1;
+    }
+    if (blocks.empty()) nco = full ? int(host.ir_out.dim / Cc) : 1;
+    const int cpt = fwd_cpt(), sb = fwd_sb_eff(), vw = f32 ? 4 : 2;
+    const bool pf = fwd_pf();
+    const bool cguard = Cc % (32 * cpt) != 0;  // lanes past C (load nothing, store nothing)
+    // coupling values in order (path, M, m1): each one's CG entries (cg, harmonic index)
+    struct TV {
+      int ii, M, m1;
+      std::vector<std::pair<double, int>> e;
+    };
+    std::vector<TV> tv;
+    for (int ii : sel) {
+      const auto& I = host.ins[size_t(ii)];
+      std::map<std::pair<int, int>, size_t> at;
+      std::vector<TV> mine;
+      for (size_t q = 0; q < I.cg.size(); ++q) {
+        const std::pair<int, int> key{I.M[q], I.m1[q]};
+        if (!at.count(key)) {
+          at[key] = mine.size();
+          mine.push_back({ii, I.M[q], I.m1[q], {}});
+        }
+        mine[at[key]].e.push_back({double(I.cg[q]), I.sh_off + I.m2[q]});
+      }
+      std::sort(mine.begin(), mine.end(), [](const TV& a, const TV& b) { return std::make_pair(a.M, a.m1) < std::make_pair(b.M, b.m1); });
+      tv.insert(tv.end(), mine.begin(), mine.end());
+    }
+    const int nt = int(tv.size()), ntp = fwd_ntp(nt), ng = (nt + vw - 1) / vw;
+    std::set<std::pair<int, int>> hs;  // (input block, m1) read
+    for (int ii : sel) {
+      const auto& I = host.ins[size_t(ii)];
+      for (size_t q = 0; q < I.cg.size(); ++q) hs.insert({int(I.in_block), I.m1[q]});
+    }
+    if (!full) o << "#undef NCO\n#undef FCPT\n#undef FSB\n#undef FNTP\n";
+    o << "#define NCO " << nco << "\n#define FCPT " << cpt << "\n#define FSB " << sb << "\n#define FNTP " << ntp << "\n";
+    const int lb = fwd_bounds_off[wm ? 1 : 0] ? 0 : fwd_min_blocks();
+    o << "extern \"C\" __global__ void ";
+    if (lb > 0) o << "__launch_bounds__(128, " << lb << ") ";
+    const char* fv = f32 ? "float4" : "double2";
+    o << "conv_fwd_jit" << (wm ? "_wm" : "") << gname << R"SRC((long long N, long long NH, int C, DSpline sp,
+    WSrc wm, const long long* __restrict__ row_ptr, const int* __restrict__ snd, const int* __restrict__ species,
+    const int* __restrict__ species_r, const double* __restrict__ r,
+    const fp* __restrict__ Y, const fp* __restrict__ H, fp* __restrict__ O, const int* __restrict__ lq,
+    const fp2* __restrict__ lt, int J, long long n_beg) {
+  extern __shared__ __align__(16) unsigned char tm_fwd_sm[];
+  const long long wid = ((long long)blockIdx.x * blockDim.x + threadIdx.x) >> 5;
+  const int lane = threadIdx.x & 31;
+  const int jj = (int)(wid % J);
+  const int slabs = (C + 32 * FCPT - 1) / (32 * FCPT);
+  const long long n = n_beg + (wid / J) / slabs;
+  if (J == 1 && n >= N) return;  // (whole warps)
+  const int u = (int)((wid / J) % slabs) * 32 * FCPT + lane;
+  const bool valid = n < N;
+  fp* Ts = (fp*)tm_fwd_sm + (threadIdx.x >> 5) * (FSB * FNTP);  // this warp's coupling rows [FSB][FNTP]
+  fp acc[FCPT][NCO];
+#pragma unroll
+  for (int cc = 0; cc < FCPT; ++cc)
+#pragma unroll
+    for (int k = 0; k < NCO; ++k) acc[cc][k] = 0;
+  const long long e_end = valid ? row_ptr[n + 1] : 0;
+  for (long long e0 = valid ? row_ptr[n] + jj : 0; e0 < e_end; e0 += (long long)FSB * J) {
+    const long long ek = e0 + (long long)lane * J;
+    int qk = -1, sk = 0;
+    fp tk = 0;
+    if (lane < FSB && ek < e_end) {
+      sk = snd[ek];
+)SRC";
+    if (wm)
+      o << "      qk = 0;\n";
+    else
+      o << R"SRC(      if (lq) {
+        qk = lq[ek];
+        tk = lt[ek].x;
+      } else {
+        long long q_ = 0;
+        fp ih_ = 0;
+        if (sp.locate_q(species[sk], species_r[n], r[ek], q_, tk, ih_)) qk = (int)q_;
+      }
+)SRC";
+    o << R"SRC(    }
+    const unsigned alive = __ballot_sync(0xffffffffu, qk >= 0);
+    if (!alive) continue;
+    __syncwarp();  // the previous chunk's rows are read
+    if (qk >= 0) {  // lane k: its edge's coupling values into row slot (live edges in list order)
+      const fp* Ye = Y + ek * NY;
+)SRC";
+    gen_y_loads(o, NY, "      ");
+    o << "      " << fv << "* tr = reinterpret_cast<" << fv << "*>(Ts + __popc(alive & ((1u << lane) - 1u)) * FNTP);\n";
+    auto texpr = [&](int t) {
+      if (t >= nt) return std::string("(fp)0");
+      std::ostringstream z;
+      z.precision(17);
+      for (size_t i = 0; i < tv[size_t(t)].e.size(); ++i)
+        z << (i ? " + " : "") << "(fp)" << tv[size_t(t)].e[i].first << " * y" << tv[size_t(t)].e[i].second;
+      return z.str();
+    };
+    for (int g = 0; g < ng; ++g) {
+      o << "      tr[" << g << "] = make_" << fv << "(";
+      for (int k = 0; k < vw; ++k) o << (k ? ", " : "") << texpr(g * vw + k);
+      o << ");\n";
+    }
+    o << "    }\n    __syncwarp();\n";
+    // the loads of one edge (current or next) into named registers (cst: const declarations); vars: their names
+    // without the suffix, for the prefetch rotation
+    std::vector<std::string> vars;
+    auto loads = [&](const std::string& sfx, const std::string& sv, const std::string& qv, const std::string& ev,
+                     const std::string& ind, bool cst) {
+      vars.clear();
+      const std::string q = cst ? "const " : "";
+      if (!wm) o << ind << "const fp* row" << sfx << " = sp.table + (long long)" << qv << " * 4 * sp.n_out;\n";
+      for (int ii : sel) {
+        const auto& I = host.ins[size_t(ii)];
+        for (int cc = 0; cc < cpt; ++cc) {
+          const std::string col = std::to_string(I.w_off) + "LL + u + " + std::to_string(32 * cc);
+          const std::string g = cguard ? "u + " + std::to_string(32 * cc) + " < C ? " : "";
+          const std::string nm = std::to_string(ii) + "_" + std::to_string(cc);
+          if (wm) {
+            o << ind << q << "fp wv" << nm << sfx << " = " << g << "wm.Wm[" << ev << " * wm.wstride + " << col << "]"
+              << (cguard ? " : (fp)0" : "") << ";\n";
+            vars.push_back("wv" + nm);
+          } else if (f32) {
+            o << ind << q << "float4 cf" << nm << sfx << " = " << g << "reinterpret_cast<const float4*>(row" << sfx << ")[" << col
+              << "]" << (cguard ? " : make_float4(0.f, 0.f, 0.f, 0.f)" : "") << ";\n";
+            vars.push_back("cf" + nm);
+          } else {
+            o << ind << "double2 cfa" << nm << sfx << " = make_double2(0., 0.), cfb" << nm << sfx << " = make_double2(0., 0.);\n";
+            o << ind << (cguard ? "if (u + " + std::to_string(32 * cc) + " < C) " : "") << "{ fp a_, b_, c_, d_; sp.coef(row" << sfx
+              << ", " << col << ", a_, b_, c_, d_); cfa" << nm << sfx << " = make_double2(a_, b_); cfb" << nm << sfx
+              << " = make_double2(c_, d_); }\n";
+            vars.push_back("cfa" + nm);
+            vars.push_back("cfb" + nm);
+          }
+        }
+      }
+      for (const auto& [b, m] : hs) {
+        const int in_off = int(host.ir_in.b[size_t(b)].off), d1 = 2 * host.ir_in.b[size_t(b)].l + 1;
+        for (int cc = 0; cc < cpt; ++cc) {
+          const std::string nm = "hv" + std::to_string(b) + "_" + std::to_string(m) + "_" + std::to_string(cc);
+          o << ind << q << "fp " << nm << sfx << " = " << (cguard ? "u + " + std::to_string(32 * cc) + " < C ? " : "") << "H[NH * "
+            << in_off << "LL + (long long)" << sv << " * " << d1 << "LL * C + u + " << m << "LL * C + " << 32 * cc << "]"
+            << (cguard ? " : (fp)0" : "") << ";\n";
+          vars.push_back(nm);
+        }
+      }
+    };
+    // the current edge (registers sfx): per path the weight w and wh(m1) = w h(m1) (weights), then acc[M] += T(M, m1)
+    // wh(m1) in (M, m1) order with its coupling row i, each 16-byte group of the row loaded once (contract)
+    auto weights = [&](const std::string& sfx, const std::string& tvar, const std::string& ind) {
+      for (int ii : sel) {
+        const auto& I = host.ins[size_t(ii)];
+        std::set<int> m1s;
+        for (size_t q = 0; q < I.cg.size(); ++q) m1s.insert(I.m1[q]);
+        for (int cc = 0; cc < cpt; ++cc) {
+          const std::string nm = std::to_string(ii) + "_" + std::to_string(cc);
+          const std::string c = "_" + std::to_string(cc);
+          if (wm)
+            o << ind << "const fp w" << nm << " = wv" << nm << sfx << ";\n";
+          else if (f32)
+            o << ind << "const fp w" << nm << " = cf" << nm << sfx << ".x + " << tvar << " * (cf" << nm << sfx << ".y + " << tvar
+              << " * (cf" << nm << sfx << ".z + " << tvar << " * cf" << nm << sfx << ".w));\n";
+          else
+            o << ind << "const fp w" << nm << " = cfa" << nm << sfx << ".x + " << tvar << " * (cfa" << nm << sfx << ".y + " << tvar
+              << " * (cfb" << nm << sfx << ".x + " << tvar << " * cfb" << nm << sfx << ".y));\n";
+          for (int m : m1s)
+            o << ind << "const fp wh" << ii << "_" << m << c << " = w" << nm << " * hv" << I.in_block << "_" << m << c << sfx << ";\n";
+        }
+      }
+    };
+    auto contract = [&](const std::string& ind) {
+      o << ind << "const " << fv << "* trow = reinterpret_cast<const " << fv << "*>(Ts + i * FNTP);\n";
+      const char* comp[] = {"x", "y", "z", "w"};
+      for (int g = 0; g < ng; ++g) o << ind << "const " << fv << " tg" << g << " = trow[" << g << "];\n";
+      for (int t = 0; t < nt; ++t) {
+        const int ii = tv[size_t(t)].ii, cbase = lbase.at(host.ins[size_t(ii)].out_block);
+        for (int cc = 0; cc < cpt; ++cc)
+          o << ind << "acc[" << cc << "][" << cbase + tv[size_t(t)].M << "] += tg" << t / vw << "." << comp[t % vw] << " * wh" << ii
+            << "_" << tv[size_t(t)].m1 << "_" << cc << ";\n";
+      }
+    };
+    o << "    unsigned rest = alive;\n    int src = __ffs(rest) - 1;\n";
+    o << "    int s_c = __shfl_sync(0xffffffffu, sk, src), q_c = __shfl_sync(0xffffffffu, qk, src);\n";
+    o << "    fp t_c = __shfl_sync(0xffffffffu, tk, src);\n";
+    if (wm) o << "    long long e_c = e0 + (long long)src * J;\n";
+    if (pf) loads("_c", "s_c", "q_c", "e_c", "    ", false);
+    o << "    for (int i = 0; rest; ++i) {\n";
+    o << "      const unsigned nxt = rest & (rest - 1u);\n";
+    if (pf) {
+      // the next live edge's records and loads (none past the chunk's last: it reloads this edge, unused)
+      o << "      const int src_n = nxt ? __ffs(nxt) - 1 : src;\n";
+      o << "      const int s_n = __shfl_sync(0xffffffffu, sk, src_n), q_n = __shfl_sync(0xffffffffu, qk, src_n);\n";
+      o << "      const fp t_n = __shfl_sync(0xffffffffu, tk, src_n);\n";
+      if (wm) o << "      const long long e_n = e0 + (long long)src_n * J;\n";
+      weights("_c", "t_c", "      ");  // (frees this edge's coefficient registers for the next edge's)
+      loads("_n", "s_n", "q_n", "e_n", "      ", true);
+      contract("      ");
+      o << "      src = src_n;\n      s_c = s_n;\n      q_c = q_n;\n      t_c = t_n;\n";
+      if (wm) o << "      e_c = e_n;\n";
+      for (const auto& v : vars) o << "      " << v << "_c = " << v << "_n;\n";
+    } else {
+      loads("_c", "s_c", "q_c", "e_c", "      ", true);
+      weights("_c", "t_c", "      ");
+      contract("      ");
+      o << "      src = nxt ? __ffs(nxt) - 1 : src;\n";
+      o << "      s_c = __shfl_sync(0xffffffffu, sk, src);\n      q_c = __shfl_sync(0xffffffffu, qk, src);\n";
+      o << "      t_c = __shfl_sync(0xffffffffu, tk, src);\n";
+      if (wm) o << "      e_c = e0 + (long long)src * J;\n";
+    }
+    o << "      rest = nxt;\n    }\n  }\n";
+    o << R"SRC(  if (J > 1) {
+    fp* red = (fp*)tm_fwd_sm;  // (the coupling rows, done with)
+    const int w = threadIdx.x >> 5;
+    __syncthreads();
+    if (jj != 0)
+#pragma unroll
+      for (int cc = 0; cc < FCPT; ++cc)
+#pragma unroll
+        for (int k = 0; k < NCO; ++k) red[((w * FCPT + cc) * NCO + k) * 32 + lane] = acc[cc][k];
+    __syncthreads();
+    if (jj != 0) return;
+    for (int q = 1; q < J; ++q)
+#pragma unroll
+      for (int cc = 0; cc < FCPT; ++cc)
+#pragma unroll
+        for (int k = 0; k < NCO; ++k) acc[cc][k] += red[(((w + q) * FCPT + cc) * NCO + k) * 32 + lane];
+  }
+  if (!valid) return;
+)SRC";
+    for (const auto& [b, base] : blocks) {
+      const auto& B = host.ir_out.b[size_t(b)];
+      const int d = 2 * B.l + 1;
+      for (int m = 0; m < d; ++m)
+        for (int cc = 0; cc < cpt; ++cc)
+          o << "  " << (cguard ? "if (u + " + std::to_string(32 * cc) + " < C) " : "") << "O[N * " << B.off << "LL + (n * " << d
+            << "LL + " << m << ") * C + u + " << 32 * cc << "] = acc[" << cc << "][" << lbase.at(b) + m << "];\n";
+    }
+    o << "}\n";
+    return o.str();
+  }
   std::string gen_fwd_kernel(int NY, bool wm, std::vector<int> sel = {}, const std::string& gname = "",
                              bool own = true) const {
+    if (fwd_staged()) return gen_fwd_staged(NY, wm, std::move(sel), gname, own);
     const bool full = sel.empty();
     if (full) sel = all_paths();
     std::ostringstream o;
@@ -2734,6 +3046,8 @@ using turbomace::cuda_detail::csr_row;
     if (env_flag("TM_DEBUG") && f_recv) {
       fprintf(stderr, "conv: NVRTC kernels%s ready (%zu bytes of source), receiver K mode %d, %d channels per thread\n",
               wm ? " (materialised weights)" : "", src.size(), recv_kmode(wm), recv_cpt(wm));
+      fprintf(stderr, "conv: forward %s (SB %d, %d coupling values, %zu shared bytes per block at J 1)\n",
+              fwd_staged() ? "staged" : "previous generator", fwd_sb_eff(), fwd_nt(all_paths()), fwd_shmem(1));
       auto regs = [&](const std::string& name, CUfunction f, const std::vector<int>* sel, int p) {
         int l = 0;
         cuFuncGetAttribute(&l, CU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES, f);
@@ -3110,7 +3424,7 @@ using turbomace::cuda_detail::csr_row;
       int Ji = fwd_split(E);
       void* args[] = {&Nn, &NHn, &Ci, &sp, &ws, &a_row, &a_snd, &a_sp, &a_spr, &a_r, &a_Y, &a_H, &a_O, &a_lq, &a_lt, &Ji,
                       &n_beg};
-      const unsigned shb = Ji > 1 ? unsigned(4 * fwd_cpt() * (host.ir_out.dim / c.C) * 32 * int64_t(sizeof(fp))) : 0u;
+      const unsigned shb = unsigned(fwd_shmem(Ji));  // (the staged kernels' coupling rows, the J > 1 sums)
       const std::vector<CUfunction> kfs = pass_kernels(E, 'f', kf);
       // rows [r0, r1); the last block's spare warps may compute rows past r1 (before N): a later range overwrites them
       auto launch = [&](int64_t r0, int64_t r1) {

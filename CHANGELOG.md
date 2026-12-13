@@ -37,6 +37,9 @@
 - CUDA fp32: the layer-2 backward receiver pass is about 25% faster (K-form contraction, staged edge records, 128
   registers, dE/dr reduced in the dE/dY_00 slot, whose terms only alchemical calls keep, in a variant compiled on
   first use); fp64 unchanged and bit-identical (#748).
+- CUDA fp64: the layer-2 conv forward stages each atom's edges and forms their coupling values once per edge instead
+  of per channel, up to 10% faster (BaTiO3 20,480 atoms: 13.6 -> 12.8 ms MACE-MP-0; Si with MACE-MP-0 about
+  unchanged); fp32 keeps the previous kernel, `TM_FWD_STAGE=0/1` chooses (#759).
 - CUDA fp64: the first interaction layer sums the radial MLP's hidden layer over each atom's edges and finishes
   with dense products that include the following linear, about 13% off a 32 768-atom Si call (MACE-MP-0 medium
   83.6 to 72.4 ms, MACE-MPA-0 91.5 to 79.8 ms; A100); `TM_CONV_BASIS=0` turns it off, `1` on in fp32 (40.2 and
