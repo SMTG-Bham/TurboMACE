@@ -316,6 +316,7 @@ struct Args {
   Seg s[MAXSEG];
   Term t[MAXTERM];
   int64_t hoff;  // k_lin_mx: the weights' low halves, this many halves after the high ones (Term::w)
+  const int* dsh;  // k_lin_mx: non-null, the weights' exponents on the device (Term::pad indexes it; mx_gemms)
 };
 template <class T> struct Vec;
 template <> struct Vec<float> { using T = float4; };
@@ -1300,7 +1301,7 @@ __global__ void __launch_bounds__(256, 2) k_lin_mx(const __grid_constant__ lsm::
       const float* A = As + (s % ST) * A_STAGE;
       const uint16_t* Bh = Bs + (s % ST) * 2 * B_STAGE;
       const uint16_t* Bl = Bh + B_STAGE;
-      const int wsh = a.t[ct].pad, kc = a.t[ct].K - ck;  // (k past the term's K: zeros in both tiles)
+      const int wsh = a.dsh ? a.dsh[a.t[ct].pad] : a.t[ct].pad, kc = a.t[ct].K - ck;  // (k past the term's K: zeros in both tiles)
       ck += MXK;
       if (ck >= a.t[ct].K) { ++ct; ck = 0; }
 #pragma unroll
@@ -1395,6 +1396,34 @@ __global__ void __launch_bounds__(256, 2) k_lin_mx(const __grid_constant__ lsm::
   }
 }
 
+// mx_split_b: a row-major B [k][n] as k_lin_mx's weights: [n][k] fp16 halves (high, then the low ones hoff halves
+// later), scaled by the power of two (*sh) that puts its largest |value| in [2^14, 2^15). k_mx_bmax: the largest |B|
+// as float bits; k_mx_bsplit: the halves, and the exponent (from that maximum, in every thread; one writes it)
+__global__ void k_mx_bmax(int64_t n, const float* __restrict__ B, unsigned* __restrict__ m) {
+  unsigned v = 0;
+  for (int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x; i < n; i += int64_t(gridDim.x) * blockDim.x)
+    v = max(v, __float_as_uint(fabsf(B[i])));
+  for (int o = 16; o > 0; o >>= 1) v = max(v, __shfl_xor_sync(0xffffffffu, v, o));
+  if ((threadIdx.x & 31) == 0) atomicMax(m, v);
+}
+__global__ void k_mx_bsplit(int64_t k, int64_t n, const float* __restrict__ B, const unsigned* __restrict__ m,
+                            uint16_t* __restrict__ w, int64_t hoff, int* __restrict__ sh) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;  // output index: column c, then k
+  const float mf = __uint_as_float(*m);
+  const int e = mf > 0 ? int((*m >> 23) & 0xffu) - 126 : 0;  // mf in [2^(e - 1), 2^e)
+  const int s = mf > 0 ? min(max(15 - e, -20), 25) : 0;
+  if (i == 0) *sh = s;
+  if (i >= k * n) return;
+  const int64_t c = i / k, kk = i - c * k;
+  const float v = B[kk * n + c] * mx_pow2(s);
+  unsigned short h, l;
+  asm("cvt.rn.f16.f32 %0, %1;" : "=h"(h) : "f"(v));
+  float hf;
+  asm("cvt.f32.f16 %0, %1;" : "=f"(hf) : "h"(h));
+  asm("cvt.rn.f16.f32 %0, %1;" : "=h"(l) : "f"(v - hf));
+  w[i] = h;
+  w[hoff + i] = l;
+}
 }  // namespace (tc_gemm has external linkage: cuda_radial.cu calls it)
 
 // Plain row-major fp32 GEMM C[m, n] (row stride ldc) = A[m, k] B[k, n] on k_lin_tc2 (3xTF32, for the exact radial
@@ -1508,6 +1537,81 @@ bool lin_gemms(CudaEngineImpl& E, const std::vector<LinGemm>& g, const LinScale*
   }
   flush();
   return true;
+}
+
+void mx_split_b(CudaEngineImpl& E, const fp* B, int64_t k, int64_t n, uint16_t* w, int64_t hoff, unsigned* amax,
+                int* sh) {
+  if constexpr (sizeof(fp) == 4) {
+    CK(cudaMemsetAsync(amax, 0, sizeof(unsigned), E.stream));
+    const int64_t kn = k * n;
+    k_mx_bmax<<<unsigned(std::min<int64_t>((kn + 255) / 256, 2 * int64_t(E.n_sm))), 256, 0, E.stream>>>(kn, B, amax);
+    k_mx_bsplit<<<unsigned((kn + 255) / 256), 256, 0, E.stream>>>(k, n, B, amax, w, hoff, sh);
+    CK(cudaGetLastError());
+  }
+}
+
+bool mx_gemms(CudaEngineImpl& E, const std::vector<MxGemm>& g, int64_t hoff, const int* dsh) {
+  if constexpr (sizeof(fp) != 4) {
+    return false;
+  } else {
+    std::vector<fp*> cs;
+    for (const auto& e : g) {
+      if (e.m <= 0 || e.n <= 0 || e.k <= 0 || e.k % 8 || e.n % 8 || e.m > INT32_MAX || e.n > INT32_MAX ||
+          e.k > INT32_MAX || ((uintptr_t(e.A) | uintptr_t(e.B)) & 15) || (uintptr_t(e.C) & 7))
+        return false;
+      if (std::find(cs.begin(), cs.end(), e.C) == cs.end()) cs.push_back(e.C);
+    }
+    for (fp* c : cs)  // the entries of one C agree on its shape
+      for (const auto& e : g)
+        for (const auto& f : g)
+          if (e.C == c && f.C == c && (e.m != f.m || e.n != f.n)) return false;
+    for (fp* c : cs) {
+      int nt = 0;
+      for (const auto& e : g) nt += e.C == c;
+      if (nt > lsm::MAXTERM) return false;
+    }
+    lsm::Args a{};
+    a.hoff = hoff;
+    a.dsh = dsh;
+    int64_t ncta = 0;
+    auto flush = [&]() {
+      if (!a.nseg) return;
+      CK(cudaFuncSetAttribute(k_lin_mx<64, 0>, cudaFuncAttributeMaxDynamicSharedMemorySize, lsm::mx_smem<64>()));
+      k_lin_mx<64, 0><<<unsigned(ncta), 256, size_t(lsm::mx_smem<64>()), E.stream>>>(a);
+      a.nseg = 0;
+      ncta = 0;
+    };
+    for (fp* c : cs) {
+      int nt = 0;
+      for (const auto& e : g) nt += e.C == c;
+      const auto& f = *std::find_if(g.begin(), g.end(), [&](const MxGemm& e) { return e.C == c; });
+      const int64_t nc = (f.m + lsm::MXM - 1) / lsm::MXM * ((f.n + 63) / 64);
+      int nterm = 0;
+      for (int i = 0; i < a.nseg; ++i) nterm += a.s[i].nt;
+      if (a.nseg == lsm::MAXSEG || nterm + nt > lsm::MAXTERM || ncta + nc > INT32_MAX) flush(), nterm = 0;
+      if (nc > INT32_MAX) return false;  // (only the first C can fail here: checked before anything launched)
+      lsm::Seg& sg = a.s[a.nseg++];
+      sg = lsm::Seg{};
+      sg.y = c;
+      sg.rows = int(f.m);
+      sg.cols = int(f.n);
+      sg.cta0 = int(ncta);
+      sg.t0 = nterm;
+      sg.nt = nt;
+      sg.rd = 1;
+      for (const auto& e : g)
+        if (e.C == c) {
+          lsm::Term& t = a.t[nterm++];
+          t.x = e.A;
+          t.w = reinterpret_cast<const fp*>(e.B);
+          t.K = int(e.k);
+          t.pad = e.slot;
+        }
+      ncta += nc;
+    }
+    flush();
+    return true;
+  }
 }
 
 namespace {

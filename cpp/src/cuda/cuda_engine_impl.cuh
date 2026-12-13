@@ -1313,6 +1313,20 @@ struct LinGemm {
 };
 // (dry: only whether the call would take the products, nothing launched; sc: LinScale)
 bool lin_gemms(CudaEngineImpl& E, const std::vector<LinGemm>& g, const LinScale* sc = nullptr, bool dry = false);
+// cuda_node_ops.cu, mixed precision (#746, fp32): mx_split_b writes B [k, n] (row-major) as split-fp16 weights for
+// k_lin_mx ([n][k] high halves at w, the low ones at w + hoff) and their exponent to *sh (amax: scratch), all on the
+// stream; mx_gemms: each distinct C (row stride n) = the sum of its entries' A B on k_lin_mx (B: such weights, their
+// exponent dsh[slot]); false: not applicable (nothing launched)
+struct MxGemm {
+  const fp* A;
+  const uint16_t* B;
+  fp* C;
+  int64_t m, n, k;
+  int slot;
+};
+void mx_split_b(CudaEngineImpl& E, const fp* B, int64_t k, int64_t n, uint16_t* w, int64_t hoff, unsigned* amax,
+                int* sh);
+bool mx_gemms(CudaEngineImpl& E, const std::vector<MxGemm>& g, int64_t hoff, const int* dsh);
 // exact radial MLP (cuda_radial.cu): is op an exact-mode radial; planned and held bytes (see rex_scratch)
 bool radial_exact(const COp& op);
 int64_t rex_need(const CudaEngineImpl& E, int64_t Ne);
