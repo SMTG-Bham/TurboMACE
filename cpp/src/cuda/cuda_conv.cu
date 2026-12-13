@@ -1545,9 +1545,10 @@ struct CConv : COp {
   // receiver-pass channels per thread: a thread handles u, u + C/CPT, ... (E22), sharing the per-edge work
   // TM_CONV_FUSE: 1 = fused sender pass (opt-in), 0 or unset = separate sender kernel
   // atomic dE/dH (default, #757/#746; conv_atomic_on): the receiver pass adds dE/dH[sender] with atomics instead
-  // of per-edge rows and a sender pass; faster, but the sums' order (so the last bits) varies between runs
+  // of per-edge rows and a sender pass; faster, but the sums' order (so the last bits) varies between runs. Without
+  // it (TM_DETERMINISTIC=1 or TM_CONV_ATOMIC=0) fp64 takes the fixed-point variant below, fp32 the rows
   static bool conv_atomic_env() { return conv_atomic_on(); }
-  // fixed-point dE/dH (#766; TM_CONV_FIXED=0/1, fp64 with TM_DETERMINISTIC=1 or TM_CONV_ATOMIC=0): the K-form receiver
+  // fixed-point dE/dH (#766; TM_CONV_FIXED=0/1, default on in fp64 unless TM_CONV_ATOMIC=1): the K-form receiver
   // pass (K in registers) adds each contribution to dE/dH[sender] as two 64-bit integers (units of 2^-20 and
   // 2^-72) with atomics, and one pass adds those sums to dE/dH. Integer sums do not depend on their order, so runs
   // are identical, without the per-edge rows and their sender sums. A contribution of 2^31 or more, or not finite,

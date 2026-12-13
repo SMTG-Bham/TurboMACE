@@ -146,15 +146,15 @@ def test_recv_k_fp64_fixed_point(tmp_path):
     results (TM_CONV_FIXED=0) to 1e-11, the same bits from a second process and under graph replay; forced past a
     spill (TM_RECV_SPILL_OK=1) where the variant would fall back."""
     _cuda()
-    got, err = _run(tmp_path, "fp64", {**DET, "TM_RECV_SPILL_OK": "1"})
+    got, err = _run(tmp_path, "fp64", {"TM_DETERMINISTIC": "1", "TM_RECV_SPILL_OK": "1"})
     assert FIXED in err, err[-2000:]
-    rows, err_r = _run(tmp_path, "fp64", {**DET, "TM_CONV_FIXED": "0"})
+    rows, err_r = _run(tmp_path, "fp64", {"TM_DETERMINISTIC": "1", "TM_CONV_FIXED": "0"})
     assert FIXED not in err_r
     _close(got, rows, 1e-11)
-    tiled, _ = _run(tmp_path, "fp64", {**DET, "TM_RECV_SPILL_OK": "1"}, 7)  # (tiles keep the rows)
+    tiled, _ = _run(tmp_path, "fp64", {"TM_DETERMINISTIC": "1", "TM_RECV_SPILL_OK": "1"}, 7)  # (tiles keep the rows)
     _close(got, tiled, 1e-11)
     (tmp_path / "again").mkdir()
-    again, _ = _run(tmp_path / "again", "fp64", {**DET, "TM_RECV_SPILL_OK": "1"})
+    again, _ = _run(tmp_path / "again", "fp64", {"TM_DETERMINISTIC": "1", "TM_RECV_SPILL_OK": "1"})
     for k in got:
         assert np.array_equal(got[k], again[k]), k
         if "/run" in k:
