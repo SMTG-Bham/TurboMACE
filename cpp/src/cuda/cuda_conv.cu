@@ -758,6 +758,9 @@ struct CConv : COp {
   // path's (MACE-MP-0, MPA-0), but per structure MACE-MPA-0's stress error is up to 5x the default's on cells of
   // 1000 atoms or fewer, and small random models' forces and stress 2-2.6x (the Gram-Schmidt basis: MACE-MPA-0
   // forces and stress ~5x, energy ~3x).
+  // TM_CONV_BASIS unset in fp32: the basis path's default there (the one switch to flip; the tests that expect it
+  // off in fp32 read TM_DEBUG's "not used (fp32: ...)")
+  static constexpr bool basis_fp32_default = false;
   static int conv_basis_env() {
     static const int v = [] {
       const char* e = std::getenv("TM_CONV_BASIS");
@@ -804,7 +807,8 @@ struct CConv : COp {
       bs.why = w;
       if (env_flag("TM_DEBUG")) fprintf(stderr, "conv basis: not used (%s)\n", w.c_str());
     };
-    if (conv_basis_env() < 0 && sizeof(fp) == sizeof(float)) return no("fp32: off unless TM_CONV_BASIS=1");
+    if (conv_basis_env() < 0 && sizeof(fp) == sizeof(float) && !basis_fp32_default)
+      return no("fp32: off unless TM_CONV_BASIS=1");
     const DValue& Hv = E.val(in[0]);
     auto* R = static_cast<CudaRadial*>(E.val(in[2]).provider);
     if (!R || R->exact || R->lazy || !R->table.p) return no("weights are not spline tables");

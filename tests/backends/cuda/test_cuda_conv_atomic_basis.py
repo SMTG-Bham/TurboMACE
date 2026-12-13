@@ -159,13 +159,15 @@ def test_conv_basis_limits_keep_default(tmp_path, env):
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_conv_basis_fold_matches_unfolded(tmp_path, precision):
     """The linear after the conv inside the basis products (default) against the conv output and the linear apart:
-    the same sums in another order."""
+    the same sums in another order. With density normalisation (MACE-MPA-0) the linear has taken the node_div's
+    scale (#751), which the folded products apply after them."""
     _cuda()
     on = ON  # (in fp32 the path is off by default)
-    ref, err0 = _run(tmp_path, precision, {**on, "TM_CONV_BASIS_FOLD": "0"})
-    assert err0.count(USED) == 7 and FOLDED not in err0, err0
-    got, err = _run(tmp_path, precision, on)
-    assert err.count(FOLDED) == 7, err
+    names = NAMES + [("density", "")]
+    ref, err0 = _run(tmp_path, precision, {**on, "TM_CONV_BASIS_FOLD": "0"}, names)
+    assert err0.count(USED) == 8 and FOLDED not in err0, err0
+    got, err = _run(tmp_path, precision, on, names)
+    assert err.count(FOLDED) == 8, err
     _close(got, ref, 1e-12 if precision == "fp64" else 2e-5, err)
 
 
