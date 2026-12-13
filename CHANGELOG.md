@@ -60,6 +60,11 @@
   `TM_CONV_ATOMIC=1` gives another 5 ms there (#758).
 - CUDA `compute_graph`: `model.device_graph(graph)` keeps a graph on the GPU for repeated calls (MD loops without
   ASE), and a versioned host graph keeps its index arrays there; same results, faster than the ASE calculator (#761).
+- CUDA `compute_graph` on a `device_graph`, and the ASE calculator: one engine call copies the inputs in, runs, copies
+  the outputs to pinned memory and checks the geometry from a pinned copy of its flag; replays launch on the caller's
+  stream and read repeated edge-array buffers in place (MACE-MP-0 Si 64 atoms fp32: 0.46 -> 0.31 ms per device-graph
+  call, 0.47 -> 0.43 ms per ASE call; same bits). `TM_CG_LEAN=0`, `TM_SIO_EDGES=0` and `TM_GRAPH_USER_STREAM=0`
+  restore the old steps (#765).
 
 ### Fixes
 

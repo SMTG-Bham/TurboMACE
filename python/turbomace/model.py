@@ -14,6 +14,7 @@ import os
 import re
 import sys
 import warnings
+import weakref
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Sequence
 
@@ -62,8 +63,16 @@ _PER_ATOM_OUTPUTS = ("forces", "node_energy", "atom_virial", "charges", "dipoles
                      "latent_charges", "les_node_energy")
 _CUDA_RELEASE_CACHE_ATOMS = 1 << 20  # compute(): free torch's cached neighbour-list blocks before larger engine calls
 _PACKED_IO_MAX_ATOMS = 1 << 18  # packed host transfers (_cuda_io) up to this many atoms per call; larger calls copy per array
+_INT32_MAX = int(np.iinfo(np.int32).max)
 # compute_graph(atom_virial=...) of the inner call that runs with the per-atom virial output already set
 _ATOM_VIRIAL_SET = object()
+
+
+def _raw_stream(torch, index: int) -> int:
+    """The current CUDA stream of device ``index`` as an address (torch's raw-stream query where it has one: a tenth
+    of ``torch.cuda.current_stream(index).cuda_stream``'s host time)."""
+    raw = getattr(torch._C, "_cuda_getCurrentRawStream", None)
+    return raw(index) if raw is not None else torch.cuda.current_stream(index).cuda_stream
 # The next neighbour list next to a large engine (W2): the search peaks at about 25 bytes per edge (OMAT-0 medium,
 # SrTiO3) and its 20-byte list stays alive while the engine builds its graph (24 bytes per edge at that peak), so
 # the engine's workspace is kept when this much per edge (estimated from its last graph) is free; otherwise it is
@@ -1673,16 +1682,23 @@ class TurboMACE:
         """:meth:`compute_graph` on a CUDA model."""
         import torch
 
+        packed = (_cuda_io.enabled() and self.dispersion is None and not node_energy and not self.takes_system_inputs
+                  and not atom_virial)
+        if packed:
+            out = self._compute_device_graph(g, forces, virial, features)
+            if out is not None:
+                return out
         dev = torch.device(self.device)
-        if (_cuda_io.enabled() and self.dispersion is None and not node_energy and not self.takes_system_inputs
-                and not atom_virial):
+        if packed:
             # packed transfers: one host-to-device copy of every input, one device-to-host copy of the outputs
             io = self._io()
             pos, sp, sy, sn, rc, sh = self._cuda_graph_inputs(g, io)
             views = io.outputs(len(g.positions), int(g.n_systems), forces, virial)
             try:
-                self.compute_torch(pos, sp, sy, sn, rc, sh, g.n_systems, g.version, forces, virial, features,
-                                   out=(views["e"], views.get("f"), views.get("w")))
+                if not self._lean_graph_launch(pos, sp, sy, sn, rc, sh, g.n_systems, g.version, forces, virial,
+                                               features, views):
+                    self.compute_torch(pos, sp, sy, sn, rc, sh, g.n_systems, g.version, forces, virial, features,
+                                       out=(views["e"], views.get("f"), views.get("w")))
             except BaseException:
                 getattr(self, "_graph_cache", _cuda_io.GraphIndexCache()).clear()  # (out of memory: free it)
                 raise
@@ -1703,6 +1719,136 @@ class TurboMACE:
         out = {k: v.cpu().numpy() for k, v in res.items()}
         self.engine.check_geometry()
         return out
+
+    def _compute_device_graph(self, g, forces, virial, features):
+        """:meth:`compute_graph` on a graph whose index arrays and shifts are this model's device tensors (as from
+        :meth:`device_graph`), with float64 positions on the host or the device: one engine call that copies the host
+        positions in, runs the model and copies energy, forces and virial back into pinned memory, then synchronizes
+        and checks the geometry (``compute_io``, #765). The arrays are checked once per graph (kept with their
+        addresses) instead of every call. ``None`` when the call does not qualify (the packed path takes it), and with
+        ``TM_CG_LEAN=0`` (A/B)."""
+        import torch
+
+        engine = self.engine
+        if not hasattr(engine, "compute_io") or os.environ.get("TM_CG_LEAN", "").strip() == "0":
+            return None
+        arrays = (g.species, g.system, g.sender, g.receiver, g.shifts)
+        pos = g.positions
+        rec = getattr(self, "_dg_rec", None)
+        try:
+            S = operator.index(g.n_systems)
+            version = operator.index(g.version)
+        except TypeError:
+            return None
+        key = (S, version, bool(forces), bool(virial))
+        io = getattr(self, "_cuda_io", None)
+        if (rec is None or rec["key"] != key or any(a is not r() for a, r in zip(arrays, rec["arrays"]))
+                or any(a.data_ptr() != p for a, p in zip(arrays, rec["ptrs"])) or io is None
+                or io._in_host is not rec["in_host"] or io._out_host is not rec["out_host"]):
+            rec = self._device_graph_record(arrays, S, version, forces, virial)
+            if rec is None:
+                return None
+        N = rec["N"]
+        if isinstance(pos, torch.Tensor):
+            if (pos.device != rec["dev"] or pos.dtype != torch.float64 or pos.shape != (N, 3)
+                    or not pos.is_contiguous() or pos.is_neg()):
+                return None
+            pos_ptr, in_bytes = pos.data_ptr(), 0
+        else:
+            if getattr(pos, "shape", None) != (N, 3):  # (no broadcasting; lists take the packed path)
+                return None
+            try:
+                np.copyto(rec["h_pos"], pos)  # float64, or a type that casts to it
+            except (TypeError, ValueError):
+                return None
+            pos_ptr, in_bytes = rec["d_pos"], rec["in_bytes"]
+        self._prepared = None  # these edge arrays replace the graph the engine owned
+        self._prepared_counts = False
+        cache = getattr(self, "_graph_cache", None)
+        if cache is not None and cache.key is not None:  # (as _cuda_graph_inputs with device index arrays)
+            cache.clear()
+        _keep = self._set_features(arrays[1], S, features)  # noqa: F841 (alive until the call returns)
+        try:
+            engine.compute_io(N, rec["E"], S, pos_ptr, *rec["ptrs"], version, forces, virial, *rec["outs"],
+                              _raw_stream(torch, rec["index"]), rec["in_ptr"], rec["d_pos"],
+                              in_bytes, rec["out_ptr"], rec["d_out"], rec["out_bytes"],
+                              os.environ.get("TM_STATIC_IO", "").strip() != "0", 0, True)
+        except RuntimeError as exc:
+            self._dg_rec = None
+            if _is_oom(exc) and not isinstance(exc, torch.cuda.OutOfMemoryError):
+                raise torch.cuda.OutOfMemoryError(f"CUDA out of memory in the TurboMACE engine ({exc})") from exc
+            raise
+        self._flush_notices()
+        hv = rec["h_out"]
+        out = {"energy": hv["e"].copy()}
+        if forces:
+            out["forces"] = hv["f"].copy()
+        if virial:
+            out["dE_dstrain"] = hv["w"].copy()
+        return out
+
+    def _device_graph_record(self, arrays, S, version, forces, virial):
+        """:meth:`_compute_device_graph`'s checks of a graph's device arrays and its pinned buffers, or ``None``."""
+        import torch
+
+        if (getattr(torch.version, "hip", None) or self.is_polar or self.is_field or self.is_les
+                or not all(isinstance(a, torch.Tensor) for a in arrays)):
+            return None
+        index = self._cuda_index()
+        dev = torch.device("cuda", index)
+        sp, sy, sn, rc, sh = arrays
+        N, E = sp.shape[0] if sp.ndim == 1 else -1, sn.shape[0] if sn.ndim == 1 else -1
+        if (not 0 < S <= N <= _INT32_MAX or not 0 <= E <= _INT32_MAX or sy.shape != (N,) or rc.shape != (E,)
+                or sh.shape != (E, 3) or sh.dtype != torch.float64
+                or any(a.device != dev or not a.is_contiguous() or a.is_neg() for a in arrays)
+                or any(a.dtype != torch.int32 for a in arrays[:4])):
+            return None
+        io = self._io()
+        views = io.outputs(N, S, forces, virial)
+        h_out, out_ptr, d_out, out_bytes = io.out_slots()
+        (h_pos,), (d_pos,), in_ptr, _, in_bytes = io.slots([((N, 3), np.float64)])
+        # (weak references: the record must not keep a dropped graph's device memory alive)
+        rec = dict(key=(S, version, bool(forces), bool(virial)), arrays=[weakref.ref(a) for a in arrays],
+                   ptrs=[a.data_ptr() for a in arrays],
+                   N=N, E=E, dev=dev, index=index, h_pos=h_pos, d_pos=d_pos.data_ptr(), in_ptr=in_ptr,
+                   in_bytes=in_bytes, h_out=h_out, out_ptr=out_ptr, d_out=d_out, out_bytes=out_bytes,
+                   outs=[views["e"].data_ptr(), views["f"].data_ptr() if forces else 0,
+                         views["w"].data_ptr() if virial else 0],
+                   in_host=io._in_host, out_host=io._out_host)
+        self._dg_rec = rec
+        return rec
+
+    def _lean_graph_launch(self, pos, sp, sy, sn, rc, sh, n_systems, version, forces, virial, features, views):
+        """:meth:`compute_torch`'s CUDA launch for the packed :meth:`compute_graph` path without its argument checks,
+        which cost about as much host time as the rest of a small call (#765). Every tensor here comes from
+        :meth:`_cuda_graph_inputs` (float64/int32, contiguous, on the engine's device), so only the shapes and counts are
+        checked; returns ``False`` (nothing done) where :meth:`compute_torch` must take the call: a ROCm torch, integer
+        image shifts, empty graphs, models with system inputs or extra outputs, or ``TM_CG_LEAN=0`` (A/B)."""
+        import torch
+
+        if (os.environ.get("TM_CG_LEAN", "").strip() == "0" or getattr(torch.version, "hip", None)
+                or self.is_polar or self.is_field or self.is_les or sh.dtype != torch.float64
+                or isinstance(n_systems, (bool, np.bool_, torch.Tensor))):
+            return False
+        try:
+            S = operator.index(n_systems)
+        except TypeError:
+            return False
+        N, E = pos.shape[0], sn.shape[0]
+        if (not 0 < S <= N <= _INT32_MAX or E > _INT32_MAX or pos.shape != (N, 3) or sp.shape != (N,)
+                or sy.shape != (N,) or rc.shape != (E,) or sh.shape != (E, 3) or sn.ndim != 1
+                or any(t.is_neg() for t in (pos, sp, sy, sn, rc, sh))):
+            return False
+        e, f, w = views["e"], views.get("f"), views.get("w")
+        self._prepared = None  # these edge arrays replace the graph the engine owned
+        self._prepared_counts = False
+        _keep = self._set_features(sy, S, features)  # noqa: F841 (alive until the launch is queued)
+        self._cuda_launch((N, E, S, pos.data_ptr(), sp.data_ptr(), sy.data_ptr(), sn.data_ptr(), rc.data_ptr(),
+                           sh.data_ptr(), int(version), forces, virial, e.data_ptr(), 0 if f is None else f.data_ptr(),
+                           0 if w is None else w.data_ptr(), 0, torch.cuda.current_stream(pos.device).cuda_stream),
+                          0, os.environ.get("TM_STATIC_IO", "").strip() != "0")
+        self._flush_notices()
+        return True
 
     def device_graph(self, g: Graph) -> Graph:
         """A copy of ``g`` for repeated :meth:`compute_graph` calls on one topology (an MD loop without ASE).
@@ -1833,7 +1979,8 @@ class TurboMACE:
         cached = _cuda_io._views_cached()
         st = torch.cuda.current_stream(io.device)
         td = getattr(self, "_topo_dev", None)
-        if td is None or td[0] != ver or self._prepared != (ver, N, E, 1):
+        restaged = td is None or td[0] != ver or self._prepared != (ver, N, E, 1)
+        if restaged:
             edges = ref.engine_edges(self._cuda_index())  # the GPU search's device arrays as they are (#762)
             host = [e for e in edges if isinstance(e, np.ndarray)]  # or host arrays: staged with the species
             sp, sy, *staged = io.stage([ref["species"], ref["system"]] + host, st, cached)
@@ -1841,6 +1988,31 @@ class TurboMACE:
             sp, sy = sp.clone(), sy.clone()
             self.prepare_graph(sp, sy, sn, rc, sh, 1, ver)
             self._topo_dev = td = (ver, sp, sy)
+        if features is None:
+            from .embedding import features_from_atoms
+
+            features = features_from_atoms(self.program, [atoms])
+        rec = self._skin_io_record(io, N, stress, st)
+        if rec is not None:
+            # (#765) the positions and the cell go into the pinned staging buffer here and the engine copies them in,
+            # runs, and copies the outputs back in one call; _collect_skin_cuda synchronizes (finish_io)
+            if restaged:
+                io._ev.synchronize()  # (the topology's copy out of the staging buffer)
+            np.copyto(rec["h_pos"], pos)
+            np.copyto(rec["h_cell"], np.reshape(cell, (3, 3)))
+            _keep = self._set_features(ref["system"], 1, features)  # (td[2]'s host copy: no device read)
+            try:
+                self.engine.compute_io(N, E, 1, rec["d_pos"], td[1].data_ptr(), td[2].data_ptr(), 0, 0, 0, ver, True,
+                                       stress, *rec["outs"], st.cuda_stream, rec["in_ptr"], rec["d_pos"],
+                                       rec["in_bytes"], rec["out_ptr"], rec["d_out"], rec["out_bytes"],
+                                       os.environ.get("TM_STATIC_IO", "").strip() != "0", rec["d_cell"], False)
+            except RuntimeError as exc:
+                self._skin_rec = None
+                if _is_oom(exc) and not isinstance(exc, torch.cuda.OutOfMemoryError):
+                    raise torch.cuda.OutOfMemoryError(f"CUDA out of memory in the TurboMACE engine ({exc})") from exc
+                raise
+            self._flush_notices()
+            return (st, cached, cell, pbc, stress, volume, _keep, rec)
         pos_t, cell_t = io.stage([np.ascontiguousarray(pos), np.ascontiguousarray(cell).reshape(1, 3, 3)], st, cached)
         views = io.outputs(N, 1, True, stress, cached=cached)
         if features is None:
@@ -1865,12 +2037,49 @@ class TurboMACE:
                                 else torch.cuda.current_stream(pos_t.device)).cuda_stream),
                               cell_t.data_ptr(), os.environ.get("TM_STATIC_IO", "").strip() != "0")
             self._flush_notices()
-        return (st, cached, cell, pbc, stress, volume, _keep)
+        return (st, cached, cell, pbc, stress, volume, _keep, None)
+
+    def _skin_io_record(self, io, N, stress, st):
+        """The pinned slots of :meth:`_launch_skin_cuda`'s ``compute_io`` call for ``N`` atoms, kept between calls while
+        the staging buffers are the same; ``None`` where the call stages through :meth:`._cuda_io.CudaIO.stage`
+        (``TM_CG_LEAN=0``, a ROCm torch, an engine without ``compute_io``, or buffers on another device)."""
+        import torch
+
+        rec = getattr(self, "_skin_rec", None)
+        if (rec is not None and rec["key"] == (N, bool(stress)) and io._in_host is rec["in_host"]
+                and io._out_host is rec["out_host"] and st.device_index == rec["index"] == self._cuda_index()):
+            return rec
+        self._skin_rec = None
+        if (os.environ.get("TM_CG_LEAN", "").strip() == "0" or getattr(torch.version, "hip", None)
+                or not hasattr(self.engine, "compute_io")):
+            return None
+        views = io.outputs(N, 1, True, stress)
+        (h_pos, h_cell), (d_pos, d_cell), in_ptr, _, in_bytes = io.slots([((N, 3), np.float64),
+                                                                          ((3, 3), np.float64)])
+        index = self._cuda_index()
+        if d_pos.device.index != index or st.device_index != index:
+            return None
+        h_out, out_ptr, d_out, out_bytes = io.out_slots()
+        rec = dict(key=(N, bool(stress)), index=index, h_pos=h_pos, h_cell=h_cell, d_pos=d_pos.data_ptr(),
+                   d_cell=d_cell.data_ptr(), in_ptr=in_ptr, in_bytes=in_bytes, h_out=h_out, out_ptr=out_ptr,
+                   d_out=d_out, out_bytes=out_bytes,
+                   outs=[views["e"].data_ptr(), views["f"].data_ptr(), views["w"].data_ptr() if stress else 0],
+                   in_host=io._in_host, out_host=io._out_host)
+        self._skin_rec = rec
+        return rec
 
     def _collect_skin_cuda(self, pending):
         """The results of a :meth:`_launch_skin_cuda` call: one copy back, the geometry check, and the dict of
         :meth:`_finish` (one structure; formed here directly, the same bits)."""
-        st, cached, cell, pbc, stress, volume, _ = pending
+        st, cached, cell, pbc, stress, volume, _, rec = pending
+        if rec is not None:  # compute_io: the outputs are in the pinned buffer once the stream is done
+            self.engine.finish_io(st.cuda_stream)
+            hv = rec["h_out"]
+            out = {"energy": hv["e"][0], "forces": hv["f"].copy()}
+            if stress:
+                vol = stress_volume(cell, pbc, self.is_polar) if volume is None else volume
+                out["stress"] = hv["w"][0] / vol if vol else np.zeros((3, 3))
+            return out
         res = self._fetch_io(st, cached)
         out = {"energy": res["energy"][0], "forces": res["forces"]}
         if stress:
@@ -1881,7 +2090,8 @@ class TurboMACE:
     def _fetch_io(self, stream=None, cached=None):
         """Outputs of the last packed call as the dict of :meth:`compute_graph` (one copy, geometry checked)."""
         res = self._io().fetch(stream, cached)
-        self.engine.check_geometry()
+        # (fetch synchronized the stream: the flag's host copy, written by the call's last node, is current; #765)
+        getattr(self.engine, "check_geometry_synced", self.engine.check_geometry)()
         names = {"e": "energy", "f": "forces", "w": "dE_dstrain"}
         return {names[k]: v for k, v in res.items()}
 

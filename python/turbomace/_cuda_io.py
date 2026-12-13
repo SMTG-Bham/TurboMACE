@@ -113,6 +113,32 @@ class CudaIO:
         self._stage_key, self._stage_views = key, (host_views, src, dst, out)
         return list(out)
 
+    def slots(self, arrays):
+        """Pinned host views of the staging buffer for the given ``(shape, dtype)`` entries, for an engine call that
+        copies them itself (``compute_io``): ``(host views, device tensors, host address, device address, bytes)``.
+        The views share the buffer that :meth:`stage` fills, so they are valid until the next :meth:`stage` or
+        :meth:`slots` (which may grow it); nothing is copied here."""
+        torch = self.torch
+        offs, pos = [], 0
+        for shape, dt in arrays:
+            offs.append(pos)
+            pos += _round(int(np.prod(shape)) * np.dtype(dt).itemsize)
+        if self._ev is not None:
+            self._ev.synchronize()  # (a stage() copy still reading the buffer)
+        self._grow_in(max(pos, 1))
+        host, dev = [], []
+        for (shape, dt), o in zip(arrays, offs):
+            n = int(np.prod(shape)) * np.dtype(dt).itemsize
+            host.append(self._in_np[o:o + n].view(dt).reshape(shape))
+            dev.append(self._in_dev[o:o + n].view(self._tdtype(dt)).view(shape))
+        return host, dev, self._in_host.data_ptr(), self._in_dev.data_ptr(), pos
+
+    def out_slots(self):
+        """The layout of the last :meth:`outputs` as pinned host views ``{name: ndarray}`` (read them after the engine's
+        copy back, see :meth:`slots`), with the host and device addresses and the bytes to copy."""
+        hv = {k: self._out_np[o:o + c].reshape(shape) for k, (o, c, shape) in self._layout.items()}
+        return hv, self._out_host.data_ptr(), self._out_dev.data_ptr(), 8 * self._total
+
     def _tdtype(self, dt):
         torch = self.torch
         return {np.dtype(np.float64): torch.float64, np.dtype(np.float32): torch.float32,
