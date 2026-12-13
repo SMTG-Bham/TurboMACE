@@ -100,12 +100,21 @@ def adapt(name: str, source: str) -> str:
         source = source[:a] + linear + source[b:]
         for backward in (False, True):
             x, y, acc = ("gy", "gx", "!ovw(0)") if backward else ("x", "y", "false")
-            for path, extra in (("tc", ", true"), ("small", ""), ("narrow", ", false, true")):
+            for path in ("tc", "small", "narrow"):
                 call = f"use_{path}(E)" if path == "narrow" else f"use_{path}(E, {x}, {y})"
-                source = once(source,
-                    f"    if (N > 0 && {call}) {{\n"
-                    f"      run_small(E, {'true' if backward else 'false'}, {x}, {y}, {acc}{extra});\n"
-                    "      return;\n    }\n", "")
+                # the call's trailing arguments (path flags, the folded density scale) are free
+                pattern = (re.escape(f"    if (N > 0 && {call}) {{\n"
+                                     f"      run_small(E, {'true' if backward else 'false'}, {x}, {y}, {acc}")
+                           + r"[^;\n]*\);\n      (?:if \(fold\) fold->forward_inplace\(E, y\);\n      )?return;\n    \}\n")
+                hits = re.findall(pattern, source)
+                if len(hits) != 1:
+                    raise ValueError(f"HIP adaptation expected one {path} linear path (backward={backward}), found {len(hits)}")
+                source = re.sub(pattern, "", source)
+        # the folded density scale rides on the small-row kernels only: HIP's generic linear scales separately
+        source = once(source, "    const fp* rs = fold ? E.val(fold->rho).data.p : nullptr;\n", "")
+        source = once(source,
+                      "    const bool sc_rows = fold && rows_bwd && X.needs_grad && N > 0 && use_tc(E, gy, gx) && tc2_on(E);\n",
+                      "    const bool sc_rows = false;\n    (void)rows_bwd;\n")
     if name == "cuda_engine.cu":
         source = once(source,
                       '               "%.2f GiB for %lld edges, with %.2f GiB available, and receiver tiling (which computes them per tile) is "\n'

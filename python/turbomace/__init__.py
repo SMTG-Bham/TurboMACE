@@ -58,7 +58,7 @@ _atexit.register(_drain_nvrtc)
 __all__ = ["Dispersion", "Graph", "MultiGPU", "Program", "TurboMACE", "TurboMACEWarning", "load", "next_graph_version",
            "set_cuda_allocator",
            "SumModel", "Committee", "Electrostatics", "FourierD3", "Vibrations", "VibrationResult", "VibrationStats", "Phonons", "PhononResult", "PhononStats"]
-__version__ = "0.1.0"
+__version__ = "0.1.1"
 
 
 def __getattr__(name):

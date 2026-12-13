@@ -380,19 +380,23 @@ __global__ void k_sys_virial(const int64_t* __restrict__ ptr, const int32_t* __r
       for (int b = 0; b < 3; ++b) virial[9 * s + 3 * a + b] = 0.5 * (W[3 * a + b] + W[3 * b + a]);
 }
 
+__device__ void sys_virial_fin_all(int64_t S, int chunks, const volatile double* part, double* virial);
 // virial in two stages so a single large system uses many blocks: partial sums per (system, chunk), then a
-// fixed-order sum over the chunks (deterministic; the chunk count depends only on the problem size)
+// fixed-order sum over the chunks (deterministic; the chunk count depends only on the problem size). fin
+// (TM_TAIL_FOLD): the block that finishes last does the second stage (k_sys_virial_fin's sums, the same order)
 __global__ void k_sys_virial_part(const int64_t* __restrict__ ptr, const int32_t* __restrict__ edges,
                                   const double* __restrict__ vec, const double* __restrict__ gvec,
-                                  int chunks, double* part) {
+                                  int chunks, double* part, int64_t S = 0, unsigned* fin = nullptr,
+                                  double* virial = nullptr) {
   extern __shared__ double sh[];
   const int64_t s = blockIdx.x / chunks;
   const int c = blockIdx.x % chunks;
   double W[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
-  // the same edges per thread in the same order (same bits); the loads of 4 edges are issued before their products
+  // the same edges per thread in the same order (same bits); the loads of 8 edges are issued before their products
+  // (few blocks for one large system: each thread a long chain of loads)
   const int64_t step = int64_t(chunks) * blockDim.x, q1 = ptr[s + 1];
   int64_t q = ptr[s] + int64_t(c) * blockDim.x + threadIdx.x;
-  constexpr int U = 4;
+  constexpr int U = 8;
   for (; q + (U - 1) * step < q1; q += U * step) {
     int32_t ix[U];
     double x[U][3], y[U][3];
@@ -417,6 +421,15 @@ __global__ void k_sys_virial_part(const int64_t* __restrict__ ptr, const int32_t
   block_reduce<9>(W, sh);
   if (threadIdx.x == 0)
     for (int k = 0; k < 9; ++k) part[blockIdx.x * 9 + k] = W[k];
+  if (!fin) return;
+  __shared__ bool last;
+  __threadfence();  // this block's partials before its count
+  if (threadIdx.x == 0) last = atomicAdd(fin, 1u) == gridDim.x - 1;
+  __syncthreads();
+  if (!last) return;
+  __threadfence();
+  sys_virial_fin_all(S, chunks, part, virial);
+  if (threadIdx.x == 0) *fin = 0;
 }
 // W3 round 6, small graphs: the per-node force sums and the per-system virial partials in ONE launch (they read the
 // same dE/dvec and write different outputs). Blocks [0, nfb) take a warp per node (the lanes stride over its receiver
@@ -800,6 +813,10 @@ template <class Impl> void CudaEngineT<Impl>::add_op(const std::string& kind, st
   int64_t kept = 0;
   const bool flushed = flush_subnormal_params<TM_REAL>(p, q, kept);
   if (!flushed) note_subnormal_params<TM_REAL>(impl->notices, impl->subnormal_params, kept);
+  for (int i : in)
+    if (impl->values.at(size_t(i)).folded)
+      throw std::runtime_error("add_op: input " + std::to_string(i) + " is the output of a node_div folded into its "
+                               "linear by an earlier call (TM_LIN_DIV=0 keeps it)");
   auto op = make_cuda_op(kind, flushed ? q : p);
   op->tag = kind;
   op->in = std::move(in);
@@ -858,6 +875,7 @@ template <class Impl> void CudaEngineT<Impl>::prepare() {
   E.stream = nullptr;  // uploads and kernels on the legacy stream, finished before the first call's own stream
   CB(cublasSetStream(E.blas, E.stream));
   try {
+    fold_node_divs(E);
     if (cuda_detail::NvrtcPrefetch::threads() > 1) {  // compile the NVRTC programs beside the spline tables
       for (auto& op : E.ops) op->prefetch_jit(E, 0);
       cuda_detail::NvrtcPrefetch::get().flush();
@@ -1029,6 +1047,8 @@ template <class Impl> bool CudaEngineT<Impl>::long_range() const { return impl->
 template <class Impl> void CudaEngineT<Impl>::add_output(int value_id) {
   impl->require_usable();
   if (impl->values.at(size_t(value_id)).kind == Kind::Edge) throw std::invalid_argument("add_output: not a node value");
+  if (impl->values[size_t(value_id)].folded)
+    throw std::runtime_error("add_output: the value was folded away by an earlier call (TM_LIN_DIV=0 keeps it)");
   auto& o = impl->out_values;
   if (std::find(o.begin(), o.end(), value_id) != o.end()) return;
   o.push_back(value_id);
@@ -1039,6 +1059,8 @@ template <class Impl> void CudaEngineT<Impl>::add_grad_output(int value_id) {
   impl->require_usable();
   if (impl->values.at(size_t(value_id)).kind == Kind::Edge)
     throw std::invalid_argument("add_grad_output: not a node value");
+  if (impl->values[size_t(value_id)].folded)
+    throw std::runtime_error("add_grad_output: the value was folded away by an earlier call (TM_LIN_DIV=0 keeps it)");
   auto& o = impl->grad_out_values;
   if (std::find(o.begin(), o.end(), value_id) != o.end()) return;
   o.push_back(value_id);
@@ -1347,6 +1369,7 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
   }
 
   prof_mark("compute: begin");
+  if (!E.prepared) fold_node_divs(E);  // (before the first plan; idempotent)
   if (!E.prepared && cuda_detail::NvrtcPrefetch::threads() > 1) {  // compile the NVRTC programs beside the graph build and the spline tables
     for (auto& op : E.ops) op->prefetch_jit(E, N);
     cuda_detail::NvrtcPrefetch::get().flush();
@@ -2379,10 +2402,21 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
   {
     const int chunks = int(std::max<int64_t>(1, std::min<int64_t>(64, (Ne / std::max<int64_t>(S, 1)) / 2048)));
     E.vir_part.ensure(size_t(S) * chunks * 9);
+    // TM_TAIL_FOLD: the last block sums the partials (not with long-range strain terms: k_sys_virial_fin adds them)
+    static const bool tail_fold = env_on("TM_TAIL_FOLD");
+    unsigned* fin = nullptr;
+    if (tail_fold && !E.lr) {
+      if (!E.tail_fin.p) {
+        E.tail_fin.ensure(1);
+        CK(cudaMemsetAsync(E.tail_fin.p, 0, sizeof(unsigned), E.stream));
+      }
+      fin = E.tail_fin.p;
+    }
     k_sys_virial_part<<<unsigned(S * chunks), 128, 9 * 128 * sizeof(double), E.stream>>>(
-        g.sys_edge_ptr.p, g.sys_edges.p, g.vec.p, E.g_vec.p, chunks, E.vir_part.p);
-    k_sys_virial_fin<<<unsigned(S), 32, 0, E.stream>>>(chunks, E.vir_part.p, (double*)vi_p,
-                                                       E.lr ? E.g_strain.p : nullptr);
+        g.sys_edge_ptr.p, g.sys_edges.p, g.vec.p, E.g_vec.p, chunks, E.vir_part.p, S, fin, (double*)vi_p);
+    if (!fin)
+      k_sys_virial_fin<<<unsigned(S), 32, 0, E.stream>>>(chunks, E.vir_part.p, (double*)vi_p,
+                                                         E.lr ? E.g_strain.p : nullptr);
   }
   }
   prof.end();

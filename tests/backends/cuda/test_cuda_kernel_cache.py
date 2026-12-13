@@ -235,8 +235,9 @@ def test_prefetched_compiles_give_the_same_cache_and_bits(tmp_path, precision):
     ref, _, _ = _worker(tmp_path, "ref", ref_dir, precision, TM_NVRTC_THREADS="1")
     new, _, err = _worker(tmp_path, "new", new_dir, precision, TM_NVRTC_THREADS="4", TM_PROFILE="1")
     assert np.array_equal(ref, new)
-    # (the multi-node symcon kernels are only compiled when a call needs them, the eager build has them too)
-    assert set(_entries(new_dir)) < set(_entries(ref_dir)) and _entries(new_dir)
+    # (the multi-node walk kernels of TM_SYMCON_TREE=0 are only compiled when a call needs them, the eager build has
+    # them too; the default coupling-tree kernels have no multi-node set)
+    assert set(_entries(new_dir)) <= set(_entries(ref_dir)) and _entries(new_dir)
     # every program was taken from the prefetch: none was compiled a second time by the op
     assert "waited for the prefetch" in err
     assert len(re.findall(r"ms  compiled \(", err)) == len(_entries(new_dir))
@@ -245,11 +246,12 @@ def test_prefetched_compiles_give_the_same_cache_and_bits(tmp_path, precision):
 def test_multi_node_kernels_are_compiled_late_and_agree(tmp_path):
     """A call of at least TM_SYMCON_ATOMS_N nodes runs the one-node kernels while the multi-node set compiles on
     background threads; a later call takes them up. Same bits before and after, and the same cache entries as the
-    eager TM_NVRTC_THREADS=1 build."""
+    eager TM_NVRTC_THREADS=1 build. (The multi-node kernels are those of the depth-first walk, TM_SYMCON_TREE=0.)"""
     ref_dir, new_dir = tmp_path / "ref", tmp_path / "new"
-    ref, _, _ = _worker(tmp_path, "ref", ref_dir, "fp32", TM_NVRTC_THREADS="1", TM_SYMCON_ATOMS_N="1")
+    ref, _, _ = _worker(tmp_path, "ref", ref_dir, "fp32", TM_NVRTC_THREADS="1", TM_SYMCON_ATOMS_N="1",
+                        TM_SYMCON_TREE="0")
     first, last, err = _worker(tmp_path, "new", new_dir, "fp32", len(_entries(ref_dir)), TM_NVRTC_THREADS="4",
-                               TM_SYMCON_ATOMS_N="1", TM_PROFILE="1")
+                               TM_SYMCON_ATOMS_N="1", TM_PROFILE="1", TM_SYMCON_TREE="0")
     assert np.array_equal(ref, first) and np.array_equal(first, last)
     assert _entries(ref_dir) == _entries(new_dir)
     assert "multi-node kernels adopted" in err
@@ -277,11 +279,12 @@ _EXIT_WORKER = textwrap.dedent("""
 
 
 def _exit_worker(tmp_path, name, cache, calls, sleep=0.0, **env):
-    """A fresh process that makes `calls` calls large enough for the multi-node kernels (TM_SYMCON_ATOMS_N=1), `sleep`
-    seconds apart, and exits at once: its results, kernel-cache counters and standard error."""
+    """A fresh process that makes `calls` calls large enough for the multi-node kernels (TM_SYMCON_ATOMS_N=1, those of
+    the depth-first walk: TM_SYMCON_TREE=0), `sleep` seconds apart, and exits at once: its results, kernel-cache
+    counters and standard error."""
     script = tmp_path / "exit_worker.py"
     script.write_text(_EXIT_WORKER.format(tests=os.path.join(os.path.dirname(__file__), "..", "..")))
-    e = dict(os.environ, TM_KERNEL_CACHE=str(cache), TM_SYMCON_ATOMS_N="1", **env)
+    e = dict(os.environ, TM_KERNEL_CACHE=str(cache), TM_SYMCON_ATOMS_N="1", TM_SYMCON_TREE="0", **env)
     p = subprocess.run([sys.executable, str(script), str(tmp_path / f"{name}.npy"), str(calls), str(sleep)],
                        env=e,
                        capture_output=True, text=True, timeout=900)  # (a helper must not hold the output pipes)

@@ -172,6 +172,7 @@ struct DValue {
   // edge value whose only reader (an Att conv's receiver pass) writes every element of its gradient: the
   // gradient is not zeroed and the conv writes instead of adding (att; set per call, TM_ATT_OVW=0 disables)
   bool grad_overwrite = false;
+  bool folded = false;  // the output of a node_div folded into its linear (fold_node_divs): never computed
   int64_t width() const { return kind == Kind::NodeFeat ? ir.dim : cols; }
 };
 
@@ -244,6 +245,19 @@ struct GView {
 
 struct CudaEngineImpl;
 
+// A node_div y = x / (a rho + b) folded into the linear that produces x (fold_node_divs, TM_LIN_DIV): the linear
+// writes y in place of x (its output kernels multiply by 1 / (a rho + b), or it calls forward_inplace), and its
+// backward first calls backward, which adds dE/drho (or does rho's edge_sum backward, as the node_div did) and
+// scales dE/dy in place to dE/dx. The same arithmetic as the separate op, so the same bits.
+struct NodeDivFold {
+  fp a = 0, b = 1;
+  int rho = -1;  // value id of rho (the linear's input 1)
+  virtual ~NodeDivFold() = default;
+  virtual void forward_inplace(CudaEngineImpl& E, fp* y) = 0;
+  // set_grho: dE/drho is set instead of added to (the linear's overwrite flag of input 1)
+  virtual void backward(CudaEngineImpl& E, const fp* y, fp* g, bool scale_g, bool set_grho) = 0;
+};
+
 struct COp {
   std::vector<int> in;
   int out = -1;
@@ -269,6 +283,8 @@ struct COp {
   // Halo overlap (TM_HALO_OVERLAP): the op can run the halo exchange of its input 0 itself, overlapping it with
   // the work that does not need the ghost rows (CConv). The engine then leaves that exchange to it (hx_now).
   virtual bool halo_delegate() const { return false; }
+  // fold_node_divs: take over the node_div f that reads this op's output (true: taken, the caller rewires)
+  virtual bool fold_node_div(std::unique_ptr<NodeDivFold>& /*f*/) { return false; }
   std::vector<char> overwrite;
   bool ovw(int q) const { return q < int(overwrite.size()) && overwrite[size_t(q)]; }
 };
@@ -1276,6 +1292,9 @@ bool conv_ghskip_env();  // TM_CONV_GHSKIP: no per-edge dE/dH rows past the cuto
 int64_t conv_loc_bytes(const CudaEngineImpl& E, int64_t edges);
 void conv_loc_prepare(CudaEngineImpl& E, int64_t Ne, bool tiled);
 void zbl_dv_prepare(CudaEngineImpl& E, int64_t N, int64_t Ne, bool tiled);  // (TM_ZBL_DV, cuda_radial.cu)
+// cuda_radial.cu (TM_LIN_DIV, default on): fold every node_div whose input is a linear's output read by nothing
+// else into that linear, before the first plan (idempotent; the node_div's output value is left unused)
+void fold_node_divs(CudaEngineImpl& E);
 
 }  // namespace TM_NS
 

@@ -136,8 +136,10 @@ def test_lin_tc2_bit_identical():
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_symcon_atoms_bit_identical(precision):
     """TM_SYMCON_ATOMS (nodes per thread of the depth-first symmetric-contraction kernels, one coefficient load for all of
-    them): the same arithmetic per node, so the same bits, also where neighbouring nodes have different elements."""
-    ref = _run(precision, {"TM_GRAPH": "0", "TM_SYMCON_ATOMS": "1"})
+    them; TM_SYMCON_TREE=0, the coupling-tree kernels run one node per thread): the same arithmetic per node, so the same
+    bits, also where neighbouring nodes have different elements."""
+    ref = _run(precision, {"TM_GRAPH": "0", "TM_SYMCON_ATOMS": "1", "TM_SYMCON_TREE": "0"})
     # 3 nodes per thread leave a remainder (from 0 nodes: by default graphs below 8192 nodes keep one node per thread)
-    env = {"TM_GRAPH": "0", "TM_SYMCON_ATOMS": "3", "TM_SYMCON_ATOMS_BWD": "3", "TM_SYMCON_ATOMS_N": "0"}
+    env = {"TM_GRAPH": "0", "TM_SYMCON_ATOMS": "3", "TM_SYMCON_ATOMS_BWD": "3", "TM_SYMCON_ATOMS_N": "0",
+           "TM_SYMCON_TREE": "0"}
     assert np.array_equal(ref, _run(precision, env))
