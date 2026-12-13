@@ -29,6 +29,11 @@
 
 ### Performance
 
+- CUDA fp32 and mixed, MACE-MPA-0: the symmetric contraction's tree kernels divide the density block's linear output
+  by a rho + b as they read it, forward and backward (`TM_SYMCON_DIVF`), so the separate node_div pass after the
+  cuBLAS product goes: about 0.35 ms less per call at Si 32,768 atoms and 0.2 ms at BaTiO3 20,480 (A100, nsys).
+  Same bits. Off by default in fp64, where the linear already scales in its own kernel; `TM_SYMCON_DIVF=1` turns it
+  on there (#746).
 - CUDA, small and mid-size graphs: the linears' backward reads a transposed copy of the weights (`TM_LIN_WT`), one graph's
   forces by a warp per node with the virial in the dE/dvec kernel at every size (`TM_FORCES_WARP`), the fp32 basis
   path's density scale inside its products and its products on the small-row kernel up to 768 atoms, the fp64

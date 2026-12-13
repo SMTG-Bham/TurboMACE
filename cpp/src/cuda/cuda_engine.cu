@@ -2193,6 +2193,7 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
     if (E.hk_run) E.hk_events();
   }
   if (E.hx > 0 && E.halo.on && g.split3) E.hx_ran = true;  // TM_HALO_OVERLAP warm-up: later calls may overlap
+  E.grads_now = need_forces || need_virial;
   for (int i = 0; i < int(E.ops.size());) {
     const int ti = E.tseg_first[size_t(i)];
     // TM_HALO_OVERLAP: untiled, the conv runs this exchange itself beside its interior rows; tiled (a domain's

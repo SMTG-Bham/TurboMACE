@@ -4,7 +4,9 @@
   reads it, one per-element linear of the conv output;
 - TM_CONV_BASIS_ELEM: the conv basis folds that per-element linear in (G per receiver element);
 - TM_SYMCON_DIV: the symmetric contraction's tree backward does the folded node_div's backward (dE/drho, dE/dx);
-- TM_ZBL_DV_WARP: the large-graph ZBL kernel's backward reads the dV/dr its forward stored.
+- TM_ZBL_DV_WARP: the large-graph ZBL kernel's backward reads the dV/dr its forward stored;
+- TM_SYMCON_DIVF: the tree kernels also do the node_div's forward, scaling the linear's unscaled output as they read
+  it (the same bits; default fp32 engines only).
 
 The model has MACE-MPA-0's structure (density first and residual blocks, Agnesi transform, ZBL) with 32 channels, so a
 node's channels fit in one CUDA block. Each setting runs in its own process (the switches are read once): fp64 within
@@ -100,3 +102,18 @@ def test_cuda_zbl_dv_warp_is_bit_identical(tmp_path):
     assert res["1"].keys() == res["0"].keys() and res["1"]
     for key in res["1"]:
         assert np.array_equal(res["1"][key], res["0"][key]), key
+
+
+def test_cuda_symcon_divf_is_bit_identical(tmp_path):
+    """TM_SYMCON_DIVF (#746): the linear writes x unscaled and the tree kernels read x / (a rho + b) with the node_div's
+    arithmetic, forward and backward: the same bits as the linear (or the in-place pass) scaling it, on the default
+    path and with the conv basis, untiled (fused), tiled, checkpointed and energy-only (not fused)."""
+    skip_unless_cuda()
+    for basis in ("0", "1"):
+        common = {"TM_CONV_BASIS": basis, "TM_CONV_BASIS_MIN": "1", "TM_DETERMINISTIC": "1"}  # (no atomics)
+        off, err0 = _run(tmp_path, f"divf0-{basis}", {**common, "TM_SYMCON_DIVF": "0"})
+        on, err1 = _run(tmp_path, f"divf1-{basis}", {**common, "TM_SYMCON_DIVF": "1"})  # (fp64 too)
+        assert "node_div forward in the tree kernel" in err1 and "node_div forward in the tree kernel" not in err0
+        assert on.keys() == off.keys() and on
+        for key in on:
+            assert np.array_equal(on[key], off[key]), (basis, key)

@@ -260,6 +260,13 @@ struct NodeDivFold {
   // dE/dy already scaled to dE/dx): backward and the linear's row scaling skip it; reset by the linear's backward
   bool by_consumer = false;
   int64_t consumer_calls = 0;  // (tests)
+  // TM_SYMCON_DIVF: y's one reader scales x as it reads it, forward and backward (consumer_fwd_ok, set by that reader,
+  // says whether it will this call); the linear asks consumer_fwd at the start of its forward and, when true
+  // (fwd_by_consumer), writes x unscaled: no forward_inplace, no scale in its products
+  std::function<bool(CudaEngineImpl&)> consumer_fwd_ok;
+  bool fwd_by_consumer = false;
+  int64_t consumer_fwd_calls = 0;  // (tests)
+  bool consumer_fwd(CudaEngineImpl& E) { return fwd_by_consumer = consumer_fwd_ok && consumer_fwd_ok(E); }
 };
 
 struct COp {
@@ -1082,6 +1089,7 @@ struct CudaEngineImpl {
   std::vector<double> field_host;
   std::vector<int> grad_out_values;
   bool last_grads = false;
+  bool grads_now = false;  // this call has a backward pass (set before its forward; TM_SYMCON_DIVF)
   // Per-edge dE/dH rows of the conv sender pass (TM_CONV_GHBUF, W3): the receiver pass writes each edge's
   // contribution to dE/dH[sender] ([E][nci * C]) and the sender pass only sums them per sender. gh_mode -1 auto
   // (calls with gradients whose plan plus the buffer fits under the chooser's margin, untiled or, away from the capacity

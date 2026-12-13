@@ -2164,11 +2164,12 @@ struct CLinear : COp {
     v.push_back(fold->rho);
   }
   void forward(CudaEngineImpl& E) override {
+    if (fold) fold->consumer_fwd(E);  // (TM_SYMCON_DIVF: when true, y's reader does the node_div; x written unscaled)
     if (fold_hook && fold_hook(E, false)) return;
     const int64_t N = E.gv.N;
     const fp* x = E.val(in[0]).data.p;
     fp* y = E.val(out).data.p;
-    const fp* rs = fold ? E.val(fold->rho).data.p : nullptr;
+    const fp* rs = fold && !fold->fwd_by_consumer ? E.val(fold->rho).data.p : nullptr;
     if (N > 0 && use_tc(E, x, y)) {
       run_small(E, false, x, y, false, true, false, rs);
       return;
@@ -3143,7 +3144,8 @@ bool linear_fold(COp& op, LinearFoldView& f, std::function<bool(CudaEngineImpl&,
     if (L->fold) L->fold->backward(E, E.val(L->out).data.p, E.val(L->out).grad.p, scale_g, L->ovw(1));
   };
   f.div_scale = [L](CudaEngineImpl& E, LinScale& sc) {
-    if (!L->fold || L->fold->by_consumer) return false;  // (TM_SYMCON_DIV: dE/dy already scaled, no second scale)
+    // (TM_SYMCON_DIV: dE/dy already scaled, no second scale; TM_SYMCON_DIVF: the forward leaves the scale to y's reader)
+    if (!L->fold || L->fold->by_consumer || L->fold->fwd_by_consumer) return false;
     sc.rs = E.val(L->fold->rho).data.p;
     sc.a = L->fold->a;
     sc.b = L->fold->b;

@@ -1310,6 +1310,7 @@ CEdgeSum* CNodeDiv::fused_edge_sum(CudaEngineImpl& E) {
 struct NdFold : NodeDivFold {
   std::unique_ptr<CNodeDiv> nd;
   void forward_inplace(CudaEngineImpl& E, fp* y) override {
+    if (fwd_by_consumer) return;  // (TM_SYMCON_DIVF: y's reader scales x as it reads it)
     if (E.gv.N > 0) nd->run_fwd(E, y, y, nullptr);
   }
   void backward(CudaEngineImpl& E, const fp* y, fp* g, bool scale_g, bool set_grho) override {
