@@ -1295,9 +1295,17 @@ struct CConv : COp {
     for (size_t q = 0; q < bs.fpairs.size(); ++q) {
       const auto [p, k] = bs.fpairs[q];
       const int M = bs.lf.ir_out->b[size_t(bs.lf.paths[size_t(k)].second)].mul;
-      k_basis_g<<<nblocks(ZK * M, 256), 256, 0, E.stream>>>(bs.Z, bs.K, bs.Kp, bs.ncol, int(C), M, bs.X.p, bs.hz.p,
-                                                           host.ins[size_t(p)].w_off - bs.lo, bs.cgh[size_t(p)],
-                                                           bs.lf.W[size_t(k)], bs.G.p + bs.goff[q], bs.Gt.p + bs.goff[q]);
+      // per receiver element (an elem_linear, TM_CONV_BASIS_ELEM): G_zr from that element's weights, zr = zmap[el]
+      for (int32_t el : bs.lf.per_elem ? E.present : std::vector<int32_t>{-1}) {
+        if (bs.lf.per_elem && (el < 0 || el >= int32_t(bs.zmap_h.size()))) continue;
+        const int64_t zr = bs.lf.per_elem ? bs.zmap_h[size_t(el)] : 0;
+        const int64_t Mi = bs.lf.ir_in->b[size_t(bs.lf.paths[size_t(k)].first)].mul;
+        const fp* W = bs.lf.W[size_t(k)] + (bs.lf.per_elem ? int64_t(el) * Mi * M : 0);
+        const int64_t go = bs.goff[q] + zr * ZK * M;
+        k_basis_g<<<nblocks(ZK * M, 256), 256, 0, E.stream>>>(bs.Z, bs.K, bs.Kp, bs.ncol, int(C), M, bs.X.p, bs.hz.p,
+                                                             host.ins[size_t(p)].w_off - bs.lo, bs.cgh[size_t(p)], W,
+                                                             bs.G.p + go, bs.Gt.p + go);
+      }
     }
     CK(cudaGetLastError());
   }
@@ -1325,9 +1333,11 @@ struct CConv : COp {
     int readers = 0;
     for (const auto& op : E.ops)
       if (std::find(op->in.begin(), op->in.end(), out) != op->in.end()) ++readers, L = op.get();
-    if (readers != 1 || L->tag != "linear" || L->in.empty() || L->in[0] != out) return;  // (in[1]: a folded rho)
+    if (readers != 1 || (L->tag != "linear" && L->tag != "elem_linear") || L->in.empty() || L->in[0] != out)
+      return;  // (in[1]: a folded rho)
     LinearFoldView f;
     if (!linear_fold(*L, f, {})) return;
+    const int64_t zr_n = f.per_elem ? bs.Z : 1;  // (G per receiver element of an elem_linear)
     const auto& bo = host.ir_out.b;
     if (f.ir_in->b.size() != bo.size()) return;
     for (size_t b = 0; b < bo.size(); ++b)
@@ -1340,7 +1350,7 @@ struct CConv : COp {
           if (f.ir_out->b[size_t(f.paths[k].second)].l != bo[size_t(host.ins[p].out_block)].l) return;
           bs.fpairs.push_back({int(p), int(k)});
           bs.goff.push_back(n);
-          n += ZK * f.ir_out->b[size_t(f.paths[k].second)].mul;
+          n += zr_n * ZK * f.ir_out->b[size_t(f.paths[k].second)].mul;
         }
     if (bs.fpairs.empty()) return;
     bs.G.ensure(size_t(n));
@@ -1348,6 +1358,23 @@ struct CConv : COp {
     bs.lf = f;
     bs.lin = L;
     linear_fold(*L, f, [this](CudaEngineImpl& Ex, bool bwd) { return bwd ? basis_fold_bwd(Ex) : basis_fold_fwd(Ex); });
+  }
+  // a pair's product in pieces (first node, nodes, offset into the pair's G of M columns): the whole block, or for an
+  // elem_linear (TM_CONV_BASIS_ELEM) one per element range of the nodes (E.gv.elem_ptr_h: range e holds element e %
+  // n_elements) with that element's G, as CLinear runs its per-element GEMMs
+  template <class F> void basis_ranges(CudaEngineImpl& E, int64_t M, F&& f) const {
+    const int64_t N = E.gv.N, ZK = int64_t(bs.Z) * bs.Kp;
+    if (!bs.lf.per_elem) {
+      f(int64_t(0), N, int64_t(0));
+      return;
+    }
+    const auto& ep = E.gv.elem_ptr_h;
+    for (size_t e = 0; e + 1 < ep.size(); ++e) {
+      const int64_t a = ep[e], b = std::min<int64_t>(ep[e + 1], N);
+      if (b <= a) continue;
+      const size_t el = e % size_t(std::max(E.n_elements, 1));
+      f(a, b - a, int64_t(bs.zmap_h[el]) * ZK * M);
+    }
   }
   // the linear's forward: its output blocks from P (blocks no pair writes: zero; the first pair into one overwrites)
   bool basis_fold_fwd(CudaEngineImpl& E) {
@@ -1363,7 +1390,11 @@ struct CConv : COp {
     for (size_t q = 0; q < bs.fpairs.size(); ++q) {
       const auto& I = host.ins[size_t(bs.fpairs[q][0])];
       const auto& B = io.b[size_t(bs.lf.paths[size_t(bs.fpairs[q][1])].second)];
-      lg.push_back({bs.P.p + int64_t(I.sh_off) * N * ZK, bs.G.p + bs.goff[q], Yo + N * B.off, N * (2 * B.l + 1), B.mul, ZK});
+      const int64_t d = 2 * B.l + 1;
+      basis_ranges(E, B.mul, [&](int64_t n0, int64_t nn, int64_t gs) {
+        lg.push_back({bs.P.p + int64_t(I.sh_off) * N * ZK + n0 * d * ZK, bs.G.p + bs.goff[q] + gs,
+                      Yo + N * B.off + n0 * d * B.mul, nn * d, B.mul, ZK, n0, nn});
+      });
     }
     LinScale sc;
     const bool scf = basis_div(E, sc, 1);
@@ -1372,13 +1403,17 @@ struct CConv : COp {
       const auto& I = host.ins[size_t(bs.fpairs[q][0])];
       const int ob = bs.lf.paths[size_t(bs.fpairs[q][1])].second;
       const auto& B = io.b[size_t(ob)];
-      basis_gemm(E, N * (2 * B.l + 1), B.mul, ZK, bs.P.p + int64_t(I.sh_off) * N * ZK, bs.G.p + bs.goff[q],
-                 Yo + N * B.off, first[size_t(ob)] == 0, true);
+      const int64_t d = 2 * B.l + 1;
+      basis_ranges(E, B.mul, [&](int64_t n0, int64_t nn, int64_t gs) {
+        basis_gemm(E, nn * d, B.mul, ZK, bs.P.p + int64_t(I.sh_off) * N * ZK + n0 * d * ZK, bs.G.p + bs.goff[q] + gs,
+                   Yo + N * B.off + n0 * d * B.mul, first[size_t(ob)] == 0, true);
+      });
       first[size_t(ob)] = 0;
     }
     if (!one || !scf) bs.lf.div_fwd(E, Yo);  // (a node_div folded into the linear, #751: its scale, as the linear applies it)
     else basis_div_said(1);
-    if (bs.fold_calls++ == 0 && env_flag("TM_DEBUG")) fprintf(stderr, "conv basis: linear folded (%zu products)\n", bs.fpairs.size());
+    if (bs.fold_calls++ == 0 && env_flag("TM_DEBUG"))
+      fprintf(stderr, "conv basis: linear folded (%zu products%s)\n", bs.fpairs.size(), bs.lf.per_elem ? ", per element" : "");
     return true;
   }
   // the linear's backward: dE/dP = dE/dout_linear Gt into P's buffer (harmonic blocks no pair reads: zero)
@@ -1393,7 +1428,11 @@ struct CConv : COp {
     for (size_t q = 0; q < bs.fpairs.size(); ++q) {
       const auto& I = host.ins[size_t(bs.fpairs[q][0])];
       const auto& B = io.b[size_t(bs.lf.paths[size_t(bs.fpairs[q][1])].second)];
-      lg.push_back({GY + N * B.off, bs.Gt.p + bs.goff[q], bs.P.p + int64_t(I.sh_off) * N * ZK, N * (2 * B.l + 1), ZK, B.mul});
+      const int64_t d = 2 * B.l + 1;
+      basis_ranges(E, B.mul, [&](int64_t n0, int64_t nn, int64_t gs) {
+        lg.push_back({GY + N * B.off + n0 * d * B.mul, bs.Gt.p + bs.goff[q] + gs,
+                      bs.P.p + int64_t(I.sh_off) * N * ZK + n0 * d * ZK, nn * d, ZK, B.mul, n0, nn});
+      });
     }
     LinScale sc;  // (TM_BASIS_DIV: the products scale dE/dy's rows as they read them, when they run in one launch)
     const bool scb = basis_div(E, sc, 2) && lin_gemms(E, lg, &sc, true);
@@ -1410,8 +1449,11 @@ struct CConv : COp {
     for (size_t q = 0; q < bs.fpairs.size() && !one; ++q) {
       const auto& I = host.ins[size_t(bs.fpairs[q][0])];
       const auto& B = io.b[size_t(bs.lf.paths[size_t(bs.fpairs[q][1])].second)];
-      basis_gemm(E, N * (2 * B.l + 1), ZK, B.mul, GY + N * B.off, bs.Gt.p + bs.goff[q],
-                 bs.P.p + int64_t(I.sh_off) * N * ZK, !once);
+      const int64_t d = 2 * B.l + 1;
+      basis_ranges(E, B.mul, [&](int64_t n0, int64_t nn, int64_t gs) {
+        basis_gemm(E, nn * d, ZK, B.mul, GY + N * B.off + n0 * d * B.mul, bs.Gt.p + bs.goff[q] + gs,
+                   bs.P.p + int64_t(I.sh_off) * N * ZK + n0 * d * ZK, !once);
+      });
     }
     bs.dp_ready = true;
     return true;

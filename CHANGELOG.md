@@ -15,6 +15,13 @@
 
 - CUDA: faster elementwise kernels (geometry, harmonics gradients, readout, gradient zeroing; fp64 density scale in
   the basis products): 32,768-atom MACE-MP-0 1.01 -> 0.67 ms fp32, 1.88 -> 0.97 ms fp64 of GPU time. Same bits (#746).
+- CUDA, MACE-MPA-0's density blocks: the first message linear is composed into its skip elem_linear (and, with the
+  conv basis, folded into it per element), and the node_div backward runs inside the symmetric contraction's backward
+  kernel; ZBL's backward reads the dV/dr its forward stored on large graphs too (BaTiO3 20,480 atoms: 0.28 -> 0.18 ms;
+  8 bytes per edge; same bits): 5-10% off MACE-MPA-0 calls of 4,096+ atoms on an A100 (Si 32,768 atoms, ASE: 35.4 ->
+  33.1 ms fp32, 31.6 -> 28.6 ms fp32 conv basis + TC off, 59.9 -> 55.7 ms fp64, 56.1 -> 51.9 ms fp64 atomic), MACE-MP-0
+  unchanged (`TM_LIN_COMPOSE_DIV=0`, `TM_CONV_BASIS_ELEM=0`, `TM_SYMCON_DIV=0`, `TM_ZBL_DV_WARP=0` restore each;
+  rounding-level change) (#746).
 - CUDA: fewer kernels per call: the last layer's tail and both readouts in one kernel, the first skip folded into a
   bias, spline rows located once (MACE-MP-0 Si 64 atoms: 45 -> 27 kernels, 0.55 -> 0.48 ms per ASE call fp32, 0.73 ->
   0.66 fp64; 7% at 512 atoms). Same results to rounding; `TM_FUSE=0` restores the separate ops (#760).
