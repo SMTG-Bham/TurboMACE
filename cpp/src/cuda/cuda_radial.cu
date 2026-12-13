@@ -1162,7 +1162,8 @@ struct CEdgeSum : COp {
       bwd_done = false;
       return;
     }
-    if (lead && lead->fused_now) {  // both backwards (the first's runs next: done)
+    // both backwards (the first's runs next: done), unless a folded node_div did the first's (bwd_done there)
+    if (lead && lead->fused_now && !lead->bwd_done) {
       lead->fused_now = false;
       const auto ew = weights(E);
       k_edge_sum2<<<nblocks(E.gv.N * 32, 128), 128, 0, E.stream>>>(
