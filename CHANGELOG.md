@@ -7,9 +7,9 @@
 - CUDA fp32: the layer-2 backward adds dE/dH with atomics by default, about 2 ms faster per call at 20,000 atoms;
   results then vary in the last bits between runs. `TM_DETERMINISTIC=1` restores identical runs; fp64 unchanged
   (#757).
-- CUDA fp64: the layer-2 backward adds dE/dH with atomics by default too (BaTiO3 20,480 atoms on an A100: 53.5 ->
-  50.6 ms MACE-MP-0, 59.5 -> 56.1 ms MPA-0; 11.8 -> 4.2 GB); results then vary in the last bits between runs.
-  `TM_DETERMINISTIC=1` keeps identical runs and the previous bits (#746).
+- CUDA fp64: the layer-2 backward adds dE/dH with atomics by default too, about 3 ms faster per call at 20,000 atoms
+  (BaTiO3 20,480 on an A100: 53.5 -> 50.6 ms MACE-MP-0, 59.5 -> 56.1 ms MPA-0); results then vary in the last bits
+  between runs. `TM_DETERMINISTIC=1` keeps identical runs (the fixed-point sums of #766) (#746).
 
 ### Performance
 
