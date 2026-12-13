@@ -113,6 +113,13 @@ class PairTurboMACE : public Pair {
   std::vector<int64_t> send_off, recv_off;
   int64_t n_self = 0;
   MPI_Comm halo_comm = MPI_COMM_NULL;
+  // one copy of the CPU engine's spline tables per NUMA node (share_tables, after the first compute): an MPI
+  // shared-memory window of the ranks of the node, which the engine reads in place of its own copy
+  MPI_Win table_win = MPI_WIN_NULL;
+  MPI_Comm table_comm = MPI_COMM_NULL;
+  bool tables_tried = false;
+  void share_tables();
+  void free_shared_tables();
   int discovering = 0;  // 2: carry (owner rank, owner row) to the ghosts
   void build_halo();
 

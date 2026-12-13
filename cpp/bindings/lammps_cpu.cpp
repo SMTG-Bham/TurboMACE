@@ -52,6 +52,14 @@ void TM_SFX(tm_cpu_destroy)(void* engine) { delete static_cast<TmCpuEngine*>(eng
 
 int64_t TM_SFX(tm_cpu_halo_width)(void* engine) { return static_cast<TmCpuEngine*>(engine)->halo_width(); }
 
+int TM_SFX(tm_cpu_tables)(void* engine, const void** p, size_t* n, int cap) {
+  return static_cast<TmCpuEngine*>(engine)->table_buffers(p, n, cap);
+}
+
+int TM_SFX(tm_cpu_adopt)(void* engine, const void* const* p, const size_t* n, int count) {
+  return static_cast<TmCpuEngine*>(engine)->adopt_tables(p, n, count);
+}
+
 void TM_SFX(tm_cpu_report)(void* engine, const TmLammpsCpu& s) {
   if (!glue_profile() || !engine) return;
   const auto& e = *static_cast<const TmCpuEngine*>(engine);

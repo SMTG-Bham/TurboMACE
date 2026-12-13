@@ -326,6 +326,7 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | `TM_LAMMPS_FOLD=0` | Keep local periodic images as separate CPU LAMMPS ghost rows. |
 | `TM_LAMMPS_METAL_HALO=1` | Use the Metal engine halo on a single LAMMPS rank. |
 | `TM_LAMMPS_PROFILE=1` | Print CPU LAMMPS per-rank engine timings on teardown. |
+| `TM_SHARE_TABLES=0` | Keep one copy of the CPU spline tables per LAMMPS rank instead of one per NUMA node. |
 | `TM_SKIP_GHOSTS=0` | Process ghost rows in every layer of CPU or Metal halo runs. |
 
 </details>

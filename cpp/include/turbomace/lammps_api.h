@@ -23,6 +23,7 @@
 #ifndef TURBOMACE_LAMMPS_API_H
 #define TURBOMACE_LAMMPS_API_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -168,6 +169,17 @@ enum {
 };
 int turbomace_lammps_set_timing(void* state, int on);
 int turbomace_lammps_read_timing(void* state, double* out, int n);
+
+/* One copy of the CPU engines' spline tables for several ranks, outside the table too (the pair styles declare them
+   weak). After the first compute() has built the tables, turbomace_lammps_table_buffers writes up to cap pointers to
+   the state's read-only table rows and their sizes in bytes, and returns how many there are (-1: not a CPU engine).
+   turbomace_lammps_adopt_tables hands the state copies of them, in the same order, in memory the caller keeps alive
+   until the state is destroyed (pair turbomace: an MPI shared-memory window per NUMA node). Each copy is compared
+   byte for byte with the state's own rows and taken only if equal, which frees the state's own, so results are
+   unchanged; returns the number taken. A state that must rebuild its tables later (a new element) copies the rows
+   back first and builds privately. */
+int turbomace_lammps_table_buffers(void* state, const void** p, size_t* n, int cap);
+int turbomace_lammps_adopt_tables(void* state, const void* const* p, const size_t* n, int count);
 
 #ifdef __cplusplus
 }

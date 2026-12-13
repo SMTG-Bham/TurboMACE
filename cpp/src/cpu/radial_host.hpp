@@ -202,6 +202,53 @@ struct RadialOp : Op, RadialFn {
       fprintf(stderr, "radial: interleaved fp32 rows, %lld rows x %lld reals (base mod 64 = %d)\n", (long long)ilv_rows,
               (long long)ilv_stride, int(reinterpret_cast<uintptr_t>(ilv.data()) % 64));
   }
+  // Shared rows (Engine::adopt_tables): spline_eval and spline_row read the active rows (`packed` when packed_stride,
+  // else `ilv` when ilv_stride, else `table`) at ext_rows when set, an identical copy the caller keeps alive, and the
+  // active vector is then empty. share_restore copies them back (prepare() starts with it). The transformed-distance
+  // table (xtab) is not shared.
+  const unsigned char* ext_rows = nullptr;
+  size_t ext_bytes = 0;
+  const unsigned char* active_rows(size_t* n) const {
+    if constexpr (std::is_same_v<real, double>)
+      if (packed_stride) return *n = packed.size(), packed.data();
+    if (ilv_stride) return *n = ilv.size() * sizeof(real), reinterpret_cast<const unsigned char*>(ilv.data());
+    return *n = table.size() * sizeof(real), reinterpret_cast<const unsigned char*>(table.data());
+  }
+  const unsigned char* packed_rd() const { return ext_rows ? ext_rows : packed.data(); }
+  const real* ilv_rd() const { return ext_rows ? reinterpret_cast<const real*>(ext_rows) : ilv.data(); }
+  const real* table_rd() const { return ext_rows ? reinterpret_cast<const real*>(ext_rows) : table.data(); }
+  size_t table_rows(const void** p) const override {
+    if (!use_spline || xtab) return 0;
+    if (ext_rows) return *p = ext_rows, ext_bytes;
+    size_t n = 0;
+    *p = active_rows(&n);
+    return n;
+  }
+  bool adopt_table_rows(const void* p, size_t n) override {
+    if (!use_spline || xtab || ext_rows || !p) return false;
+    size_t m = 0;
+    const unsigned char* own = active_rows(&m);
+    if (m == 0 || m != n || std::memcmp(own, p, n) != 0) return false;
+    ext_rows = static_cast<const unsigned char*>(p);
+    ext_bytes = n;
+    bool done = false;
+    if constexpr (std::is_same_v<real, double>)
+      if (packed_stride) std::decay_t<decltype(packed)>().swap(packed), done = true;
+    if (!done && ilv_stride) std::decay_t<decltype(ilv)>().swap(ilv), done = true;
+    if (!done) std::decay_t<decltype(table)>().swap(table);
+    return true;
+  }
+  void share_restore() {
+    if (!ext_rows) return;
+    bool done = false;
+    if constexpr (std::is_same_v<real, double>)
+      if (packed_stride) packed.resize(ext_bytes), std::memcpy(packed.data(), ext_rows, ext_bytes), done = true;
+    if (!done && ilv_stride)
+      ilv.resize(ext_bytes / sizeof(real)), std::memcpy(ilv.data(), ext_rows, ext_bytes), done = true;
+    if (!done) table.resize(ext_bytes / sizeof(real)), std::memcpy(table.data(), ext_rows, ext_bytes);
+    ext_rows = nullptr;
+    ext_bytes = 0;
+  }
   void unpack_ilv() {
     if (!ilv_stride) return;
     table.resize(size_t(ilv_rows * 4 * n_out));
@@ -714,6 +761,7 @@ struct RadialOp : Op, RadialFn {
     // the per-pair build writes the packed rows itself and reuses packed rows of an earlier build; else
     // (TM_TABLE_PACK_FILL=0, TM_SPLINE_PACK=0) a rebuild reuses the rows of the double table
     const bool pack_rows = pack && pack_fill_enabled();
+    share_restore();
     if (!pack_rows) unpack_table();
     unpack_ilv();
     pack_notice.clear();
@@ -878,7 +926,7 @@ struct RadialOp : Op, RadialFn {
     const O ih = O(inv_h);
     if constexpr (std::is_same_v<real, double>) {
       if (packed_stride) {  // packed fp64 rows: double A, B, float C, D (same values as the rounded table)
-        const unsigned char* P = packed.data() + size_t(base + i) * size_t(packed_stride);
+        const unsigned char* P = packed_rd() + size_t(base + i) * size_t(packed_stride);
         const double* A = reinterpret_cast<const double*>(P) + col0;
         const double* B = A + n_out;
         const float* C = reinterpret_cast<const float*>(P + 16 * n_out) + col0;
@@ -894,7 +942,7 @@ struct RadialOp : Op, RadialFn {
     }
     if (ilv_stride) {  // interleaved fp32 rows: the same values and expression as below, chunk by chunk (contiguous
                        // inner loops, which GCC vectorises; a per-column index does not)
-      const real* R = ilv.data() + size_t(base + i) * size_t(ilv_stride);
+      const real* R = ilv_rd() + size_t(base + i) * size_t(ilv_stride);
       using CT = std::common_type_t<real, O>;
       for (int64_t c0 = col0; c0 < col0 + ncol;) {
         const int64_t q = c0 % kIlvQ, n = std::min(kIlvQ - q, col0 + ncol - c0);
@@ -914,7 +962,7 @@ struct RadialOp : Op, RadialFn {
       }
       return;
     }
-    const real* T = table.data() + size_t(base + i) * 4 * n_out + col0;
+    const real* T = table_rd() + size_t(base + i) * 4 * n_out + col0;
     const real* A = T;
     const real* B = T + n_out;
     const real* C = T + 2 * n_out;
@@ -957,9 +1005,9 @@ struct RadialOp : Op, RadialFn {
     spline_locate(pair_table[s * n_el + u], r, row, ts, inv_h);
     *t = real(ts);
     if constexpr (std::is_same_v<real, double>)
-      if (packed_stride) return packed.data() + size_t(row) * size_t(packed_stride);
-    if (ilv_stride) return ilv.data() + size_t(row) * size_t(ilv_stride);
-    return table.data() + size_t(row) * 4 * size_t(n_out);
+      if (packed_stride) return packed_rd() + size_t(row) * size_t(packed_stride);
+    if (ilv_stride) return ilv_rd() + size_t(row) * size_t(ilv_stride);
+    return table_rd() + size_t(row) * 4 * size_t(n_out);
   }
   // exact mode, out of line so that eval's spline path stays as small as before
   __attribute__((noinline)) void eval_exact(const Graph& g, int64_t e, int s, int t, int64_t col0, int64_t ncol,
