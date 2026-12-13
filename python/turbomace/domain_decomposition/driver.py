@@ -377,7 +377,9 @@ class DomainSystem:
                            self._exchange)
         polar = {}
         if self.polar is not None:
-            if getattr(tm, "is_polar", False) or getattr(tm, "is_les", False):  # the long-range sums over the ranks
+            field_only = getattr(tm, "is_field", False) and not (getattr(tm, "is_polar", False)
+                                                                 or getattr(tm, "is_les", False))
+            if not field_only:  # the long-range sums over the ranks (a MACEField model's field blocks are per atom)
                 tm.engine.set_halo_allreduce(self._allreduce, self.comm.rank == 0)
             polar = dict(pbc=[True, True, True], total_charges=[self.polar["total_charge"]],
                          total_spins=[self.polar["total_spin"]],
