@@ -90,7 +90,7 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | `OMP_NUM_THREADS` | Use this many OpenMP threads unless a model sets its own count. |
 | `TM_CUDA_ALLOCATOR=torch` | Use the PyTorch caching allocator for CUDA engine buffers. Set before loading the first CUDA model. |
 | `TM_DEBUG=1` | Print spline table sizes, kernel choices and memory plans. Unset the variable to disable all debug output. Even `TM_DEBUG=0` enables Python debug messages. |
-| `TM_DETERMINISTIC=1` | Make CUDA fp32 model evaluations identical bit for bit between runs. By default the fp32 backward adds some gradients with atomic operations, whose order varies, so forces and stress differ in the last bits between runs (about 2 ms faster per call at 20,000 atoms). fp64 runs are identical by default. |
+| `TM_DETERMINISTIC=1` | Make CUDA model evaluations identical bit for bit between runs. By default the backward adds some gradients with atomic operations, whose order varies, so forces and stress differ in the last bits between runs, in fp32 and fp64 (about 2 ms faster per call in fp32 and 3 ms in fp64 at 20,000 atoms). `TM_CONV_ATOMIC=0` or `1` overrides the choice. |
 | `TM_GRAPH=0` / `TM_GRAPH=1` | Disable (0) or request (1) CUDA graph replay for eligible schedules. The default depends on atom count. |
 | `TM_ISA=base/v3/v4` | Force the baseline, AVX2 (v3) or AVX-512 (v4) CPU module. By default the best supported module loads. |
 | `TM_JIT=0` | Disable model-specialised CUDA or Metal kernels. |
