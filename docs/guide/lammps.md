@@ -36,7 +36,7 @@ mpirun -np 1 lmp -in lammps/examples/in.water \
     -var data data.water
 ```
 
-`device auto` prefers CUDA, then an available Metal GPU for fp32, then CPU. The default precision is fp32. `head NAME` selects one head for every rank. `compute pe/atom` reads per-atom energies. The ordinary pair style supports `compute stress/atom` on models with per-atom virials.
+`device auto` prefers CUDA, then an available Metal GPU for fp32, then CPU. The default precision is fp32. `precision mixed` (CUDA only) is fp32 with half-precision tensor-core products and fp16 spline coefficients, faster on large systems; see [mixed precision](../accuracy.md#mixed-precision-cuda) for its error. `head NAME` selects one head for every rank. `compute pe/atom` reads per-atom energies. The ordinary pair style supports `compute stress/atom` on models with per-atom virials.
 
 ## MPI, Metal and KOKKOS
 
