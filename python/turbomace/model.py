@@ -1804,6 +1804,12 @@ class TurboMACE:
         return idx
 
     def _compute_skin_cuda(self, atoms, ref, cell, pbc, pos, stress, node_energy, features=None, volume=None):
+        """:meth:`_launch_skin_cuda` then :meth:`_collect_skin_cuda`: the result dict, or ``None`` when the fast path
+        does not apply."""
+        pending = self._launch_skin_cuda(atoms, ref, cell, pbc, pos, stress, node_energy, features, volume)
+        return None if pending is None else self._collect_skin_cuda(pending)
+
+    def _launch_skin_cuda(self, atoms, ref, cell, pbc, pos, stress, node_energy, features=None, volume=None):
         """ASE calculator fast path on CUDA: one structure on a Verlet-skin list kept by the engine.
 
         ``ref`` is :meth:`SkinGraphBuilder.topology`'s record. The list (species, system, edges, int32 image shifts) is
@@ -1811,7 +1817,8 @@ class TurboMACE:
         positions and the cell (one copy), passes ``sender=receiver=shifts=None`` (the engine forms the shifts from the
         cell, so no per-call shift update or Cartesian-shift copy) with persistent buffers so that the engine's
         captured graph reads and writes them directly (static IO), and reads energy, forces and virial back in one
-        copy. Returns the dict of :meth:`_finish`, or ``None`` when the fast path does not apply. ``volume``:
+        copy. Returns, without waiting for the device, what :meth:`_collect_skin_cuda` takes to read the results back
+        (the dict of :meth:`_finish`), or ``None`` when the fast path does not apply. ``volume``:
         ``stress_volume(cell, pbc, self.is_polar)`` when the caller has it already.
         """
         import torch
@@ -1839,6 +1846,7 @@ class TurboMACE:
 
             features = features_from_atoms(self.program, [atoms])
         e, f, w = views["e"], views["f"], views.get("w")
+        _keep = None  # the joint embedding's device rows, kept alive until the results are read
         if pos_t.device.index != self._cuda_index() or getattr(torch.version, "hip", None):
             # buffers on another device than the engine's (or ROCm torch): compute_torch's checks report it
             self.compute_torch(pos_t, td[1], td[2], None, None, None, 1, ver, forces=True, virial=stress,
@@ -1848,16 +1856,25 @@ class TurboMACE:
             # much host time as the rest of this call: every tensor here was made above (float64/int32, contiguous,
             # on the engine's device, of the prepared shapes), the graph is the one prepared for (ver, N, E, 1) and
             # the model has no dispersion or per-system inputs (checked above)
-            _keep = self._set_features(ref["system"], 1, features)  # noqa: F841 (td[2]'s host copy: no device read)
+            _keep = self._set_features(ref["system"], 1, features)  # (td[2]'s host copy: no device read)
             self._cuda_launch((N, E, 1, pos_t.data_ptr(), td[1].data_ptr(), td[2].data_ptr(), 0, 0, 0, ver, True,
                                stress, e.data_ptr(), f.data_ptr(), 0 if w is None else w.data_ptr(), 0,
                                (st if st.device_index == pos_t.device.index
                                 else torch.cuda.current_stream(pos_t.device)).cuda_stream),
                               cell_t.data_ptr(), os.environ.get("TM_STATIC_IO", "").strip() != "0")
             self._flush_notices()
+        return (st, cached, cell, pbc, stress, volume, _keep)
+
+    def _collect_skin_cuda(self, pending):
+        """The results of a :meth:`_launch_skin_cuda` call: one copy back, the geometry check, and the dict of
+        :meth:`_finish` (one structure; formed here directly, the same bits)."""
+        st, cached, cell, pbc, stress, volume, _ = pending
         res = self._fetch_io(st, cached)
-        return self._finish(res, [cell], [pbc], True, stress, False, True,
-                            volumes=None if volume is None else [volume])
+        out = {"energy": res["energy"][0], "forces": res["forces"]}
+        if stress:
+            vol = stress_volume(cell, pbc, self.is_polar) if volume is None else volume
+            out["stress"] = res["dE_dstrain"][0] / vol if vol else np.zeros((3, 3))
+        return out
 
     def _fetch_io(self, stream=None, cached=None):
         """Outputs of the last packed call as the dict of :meth:`compute_graph` (one copy, geometry checked)."""

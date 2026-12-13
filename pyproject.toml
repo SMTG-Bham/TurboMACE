@@ -86,6 +86,8 @@ omit = ["*/turbomace/md/_stepgraph.py", "*/turbomace/_cuda_io.py"]
 exclude_also = [
     "def _compute_chunk_cuda_once\\(",  # model.py: compute() with the neighbour list built on the GPU
     "def _compute_skin_cuda\\(",  # model.py: the ASE calculator's CUDA skin-list fast path
+    "def _launch_skin_cuda\\(",  # model.py: its launch
+    "def _collect_skin_cuda\\(",  # model.py: its read-back
     "def _cuda_launch\\(",  # model.py: the CUDA engine call shared by compute_torch and the fast path
     "def _compute_graph_cuda\\(",  # model.py: compute_graph on CUDA
     "def _cuda_graph_inputs\\(",  # model.py: its device inputs (staged, cached or the graph's own tensors)

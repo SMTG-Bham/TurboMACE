@@ -258,3 +258,57 @@ def test_ase_fast_path_launch_gives_the_bits_of_compute_torch(model, monkeypatch
         calls.clear()
         for k in ("energy", "forces", "stress"):
             np.testing.assert_array_equal(trusted.results[k], checked.results[k], err_msg=k)
+
+
+def test_ase_launch_first_gives_the_bits_of_snapshot_first(model, monkeypatch):
+    """The ASE fast path launches the engine before it copies the atoms and reads the results back after
+    (TM_ASE_LAUNCH_FIRST); the copy-first order gives the same bits, the same list builds and the same snapshot."""
+    from turbomace.ase import TurboMACECalculator
+
+    a, _, _ = _structures()
+    first, later = TurboMACECalculator(model), TurboMACECalculator(model)
+    x, y = a.copy(), a.copy()
+    rng = np.random.default_rng(11)
+    base = a.positions.copy()
+    for step in range(10):  # list reuse, a strain under the skin rule, rebuilds
+        d = rng.normal(scale=0.004 if step < 6 else 0.15, size=base.shape)
+        x.positions = y.positions = base + d
+        if step == 3:
+            x.set_cell(x.cell * 1.001, scale_atoms=True)
+            y.set_cell(y.cell * 1.001, scale_atoms=True)
+        monkeypatch.setenv("TM_ASE_LAUNCH_FIRST", "1")
+        first.calculate(x, ["energy", "forces", "stress"])
+        monkeypatch.setenv("TM_ASE_LAUNCH_FIRST", "0")
+        later.calculate(y, ["energy", "forces", "stress"])
+        assert first.neighbors.n_builds == later.neighbors.n_builds
+        assert first.atoms is not x and np.array_equal(first.atoms.positions, x.positions)
+        assert np.array_equal(first.atoms.cell.array, x.cell.array)
+        for k in ("energy", "forces", "stress"):
+            np.testing.assert_array_equal(first.results[k], later.results[k], err_msg=k)
+
+
+def test_ase_calculators_sharing_a_model_alternate(model):
+    """Two ASE calculators on one model (a crystal with stress, a molecule without) called in turn replace each
+    other's prepared graph and staging layout; each gets the bits of its calls alone."""
+    from turbomace.ase import TurboMACECalculator
+
+    a, b, mol = _structures()
+
+    def run(structs, steps=4):
+        calcs = [TurboMACECalculator(model) for _ in structs]
+        out = [[] for _ in structs]
+        for k in range(steps):
+            for i, (s, c) in enumerate(zip(structs, calcs)):
+                x = s.copy()
+                x.positions = s.positions + 0.001 * k
+                c.calculate(x, ["energy", "forces", "stress"])
+                out[i].append({k: np.array(v) for k, v in c.results.items()})
+        return out
+
+    alone = [run([s])[0] for s in (a, mol, b)]
+    together = run([a, mol, b])
+    for want, got in zip(alone, together):
+        for w, g in zip(want, got):
+            assert w.keys() == g.keys()
+            for k in w:
+                np.testing.assert_array_equal(w[k], g[k], err_msg=k)
