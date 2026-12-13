@@ -712,6 +712,7 @@ struct TileArgs {
   int ne;
   bool first;   // the accumulators start from zero (the first instruction that writes the block)
   bool packed;  // kTileSpline in fp64: packed rows, else rows of four real arrays (TM_SPLINE_PACK=0)
+  bool ilv;     // kTileSpline in fp32: interleaved rows (RadialOp::build_ilv), chunks [4][16] of columns
 };
 using TileFn = void (*)(const TileArgs&);
 
@@ -810,6 +811,19 @@ __attribute__((always_inline)) inline void tile_w(const TileArgs& a, int j, int6
     if constexpr (std::is_same_v<real, double>) packed = a.packed;  // packed fp64 rows (else TM_SPLINE_PACK=0)
     if (packed) {
       if constexpr (std::is_same_v<real, double>) tile_w_packed<NV, VT>(a, j, o, w);
+    } else if (std::is_same_v<real, float> && a.ilv) {  // interleaved: column c's A at (c/16*4)*16 + c%16, B 16 on
+      constexpr int64_t Q = 16;
+      static_assert(Q % W == 0, "a vector must not straddle a chunk of the interleaved row");
+      const typename VT::v tv = VT::bcast(a.tf[j]);
+      const real* R = static_cast<const real*>(a.wp[j]);
+      TM_CONV_TILE_UNROLL
+      for (int v = 0; v < NV; ++v) {
+        const int64_t c = a.woff + o + v * W;
+        const real* A = R + (c / Q * 4) * Q + c % Q;
+        w[v] = simd::vmadd(tv, simd::vmadd(tv, simd::vmadd(tv, VT::load(A + 3 * Q), VT::load(A + 2 * Q)),
+                                           VT::load(A + Q)),
+                           VT::load(A));
+      }
     } else {
       const typename VT::v tv = VT::bcast(a.tf[j]);
       const int64_t n = a.n_out;
@@ -1736,6 +1750,15 @@ struct ConvOp : Op {
     }
   }
 
+  // The interleaved spline rows (layout 3) hold whole vectors (up to the 16 floats of TM_CONV_TILE_ZMM) only from a
+  // column that is a multiple of their chunk of 16: true when every instruction starts there (channels are a multiple
+  // of two vectors, see tile_plan_why)
+  bool ilv_aligned() const {
+    for (const Instr& I : ins)
+      if (I.w_off % 16 != 0) return false;
+    return true;
+  }
+
   // The edge-tiled forward pass. False when this call keeps the per-edge path; TM_DEBUG prints the path of
   // each op (and why it is not tiled) when it changes.
   bool forward_tiled(Engine& eng, const Graph& g, const WeightSource& R) {
@@ -1751,7 +1774,10 @@ struct ConvOp : Op {
     const char* why = mode == 0 ? (std::getenv("TM_CONV_TILE") ? "TM_CONV_TILE=0" : "off by default in this build")
                       : tile_plan_why                ? tile_plan_why
                       : !(conv_simd() && conv_fwd()) ? "TM_CONV_FWD=0 or TM_CONV_SIMD=0"
-                                                     : nullptr;
+                      : spline && layout == 3 && !ilv_aligned()
+                          ? "an instruction's first weight column is not a multiple of the vector width (interleaved "
+                            "spline rows)"
+                          : nullptr;
     const bool scratch = !spline && !R.W0;
     const int path = why ? 0 : spline ? 1 : scratch ? 2 : 3;
     if (path != tile_dbg_ && env_flag("TM_DEBUG")) {
@@ -1797,6 +1823,7 @@ struct ConvOp : Op {
       a.tf = tfb.p;
       a.n_out = n_out;
       a.packed = layout == 1;
+      a.ilv = layout == 3;
       a.tep = TEP;
       a.Cn = Cn;
       int64_t e = g.row_ptr[n];
