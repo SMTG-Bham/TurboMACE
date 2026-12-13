@@ -1702,6 +1702,7 @@ struct CLinear : COp {
     ls_rm = vr && std::atoi(vr) == 2 ? 2 : 4;
     const char* vt = std::getenv("TM_LIN_TC");
     tc_mode = vt ? std::atoi(vt) : -1;
+    mx_tc = vt ? std::atoi(vt) : -1;
     const char* vh = std::getenv("TM_LIN_TC_CHAIN");
     tc_chain = vh ? std::atoi(vh) : 1;
     const char* v2 = std::getenv("TM_LIN_TC2");
@@ -1774,7 +1775,7 @@ struct CLinear : COp {
       return std::string(v && *v ? v : "h");
     }();
     const char c = kinds[std::min(size_t(index), kinds.size() - 1)];
-    mx_kind = c == 't' ? 2 : c == 's' || tc_mode == 0 ? 3 : 1;  // (TM_LIN_TC=0: no tensor cores)
+    mx_kind = c == 't' ? 2 : c == 's' || mx_tc == 0 ? 3 : 1;  // (TM_LIN_TC=0 set: no tensor cores)
     // a linear of the species embedding: its rows are per-element constants, so a tensor-core product would make the
     // same rounding error on every atom of an element, and it would not average out (MACE-MPA-0 BaTiO3 energy error
     // 2.3e-7 -> 4.8e-8 eV/atom without). Unless TM_MX_LIN names it: the float32 kernels.
@@ -1849,6 +1850,9 @@ struct CLinear : COp {
   int ls_rm = 4;   // rows per thread, fp32 (TM_LIN_SMALL_RM)
   int tc_chain = 1;  // TM_LIN_TC_CHAIN: k8 steps per rounded fp32 add (1, 2, 4)
   int tc_mode = -1;  // TM_LIN_TC: 0 off, 1 forced (fp32), default: fp32 graphs above the small-row limit
+  // mixed precision (#746) reads TM_LIN_TC as set, not plain fp32's default: tensor cores on unless it is 0, and 1
+  // takes them on small graphs too (-1: unset). Mixed keeps its tensor cores whatever plain fp32's default is.
+  int mx_tc = -1;
   int tc2_mode = -1;      // TM_LIN_TC2: 0 the 64 x 64 tile kernel, 1 forced 128 x 64; default from tc2_min_n nodes
   int64_t tc2_min_n = 0;  // TM_LIN_TC2_N
   // TM_LIN_BIG (#763): the large-tile kernels without TF32 (k_lin_dmma in fp64, k_lin_simt in fp32 with TM_LIN_TC=0)
@@ -1868,7 +1872,7 @@ struct CLinear : COp {
   bool big() const { return sizeof(fp) == 8 || tc_mode == 0; }  // the "tc" path runs the kernels without TF32
   bool use_tc(const CudaEngineImpl& E, const void* x, const void* y, bool bwd = false) const {
     if (!ls_ok || ((uintptr_t(x) | uintptr_t(y)) & 15)) return false;
-    if (mx_kind) return !fp32_exact && (tc_mode == 1 || E.g.N > ls_max_n);  // mixed: its kernel (fp32_exact: cuBLAS)
+    if (mx_kind) return !fp32_exact && (mx_tc == 1 || E.g.N > ls_max_n);  // mixed: its kernel (fp32_exact: cuBLAS)
     if (big())
       return big_mode != 0 && (big_mode == 1 || (E.g.N > ls_max_n && (E.g.N <= big_max_n ||
                                                                        (big_sum && (bwd ? sum_bwd : sum_fwd)))));
