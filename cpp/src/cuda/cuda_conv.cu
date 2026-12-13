@@ -817,10 +817,14 @@ struct CConv : COp {
     DBuf<int> mxs;
     int64_t mxoff = 0;
     bool mx = false;               // the halves hold this preparation's Qf and G
+    DBuf<uint16_t> mxbw;           // the backward's: Qt per path, then Gt per pair (TM_MX_BBWD=0: not used)
+    DBuf<int> mxbs;
+    int64_t mxboff = 0;
+    bool mxb = false;
   } bs;
   // TM_MX_BFWD=0: the forward products stay on cuBLAS in mixed precision too
-  static bool mx_bfwd_on() {
-    static const bool on = env_int("TM_MX_BFWD", 1) != 0;
+  static bool mx_bfwd_on() {  // (TM_LIN_TC=0: no tensor cores in mixed precision either)
+    static const bool on = env_int("TM_MX_BFWD", 1) != 0 && env_int("TM_LIN_TC", -1) != 0;
     return on;
   }
   void mx_basis_split(CudaEngineImpl& E) {
@@ -844,6 +848,48 @@ struct CConv : COp {
       off += ZK * gm[q];
     }
     bs.mx = true;
+    static const bool bwd = env_int("TM_MX_BBWD", 1) != 0;
+    bs.mxb = false;
+    if (!bwd) return;
+    bs.mxboff = total;
+    bs.mxbw.ensure_exact(size_t(2 * total));
+    bs.mxbs.ensure_exact(size_t(np) + gm.size());
+    for (int i = 0; i < np; ++i)
+      mx_split_b(E, bs.Qt.p + int64_t(i) * ZK * C, C, ZK, bs.mxbw.p + int64_t(i) * ZK * C, total, bs.mxa.p,
+                 bs.mxbs.p + i);
+    off = int64_t(np) * ZK * C;
+    for (size_t q = 0; q < gm.size(); ++q) {
+      mx_split_b(E, bs.Gt.p + bs.goff[q], gm[q], ZK, bs.mxbw.p + off, total, bs.mxa.p, bs.mxbs.p + np + int(q));
+      off += ZK * gm[q];
+    }
+    bs.mxb = true;
+  }
+  // the backward products dE/dP = dE/dout Qt (dE/dy Gt: fold), into P's blocks (those of one harmonic block summed),
+  // on k_lin_mx; false: not taken (nothing launched)
+  bool mx_basis_bwd(CudaEngineImpl& E, bool fold, const fp* go) {
+    if (!bs.mxb || !E.mixed) return false;
+    const int64_t N = E.gv.N, C = host.C, ZK = int64_t(bs.Z) * bs.Kp;
+    const int np = int(host.ins.size());
+    std::vector<MxGemm> g;
+    if (fold) {
+      const Irreps& io = *bs.lf.ir_out;
+      int64_t off = int64_t(np) * ZK * C;
+      for (size_t q = 0; q < bs.fpairs.size(); ++q) {
+        const auto& I = host.ins[size_t(bs.fpairs[q][0])];
+        const auto& B = io.b[size_t(bs.lf.paths[size_t(bs.fpairs[q][1])].second)];
+        g.push_back({go + N * B.off, bs.mxbw.p + off, bs.P.p + int64_t(I.sh_off) * N * ZK, N * (2 * B.l + 1), ZK,
+                     B.mul, np + int(q)});
+        off += ZK * B.mul;
+      }
+    } else {
+      for (int i = 0; i < np; ++i) {
+        const auto& I = host.ins[size_t(i)];
+        const auto& B = host.ir_out.b[size_t(I.out_block)];
+        g.push_back({go + N * B.off, bs.mxbw.p + int64_t(i) * ZK * C, bs.P.p + int64_t(I.sh_off) * N * ZK,
+                     N * (2 * B.l + 1), ZK, C, i});
+      }
+    }
+    return mx_gemms(E, g, bs.mxboff, bs.mxbs.p);
   }
   // the forward products, out (C) = sum of P[rows of l] times Qf / G, on k_lin_mx; false: not taken (nothing launched)
   bool mx_basis_fwd(CudaEngineImpl& E, bool fold) {
@@ -1504,10 +1550,12 @@ struct CConv : COp {
       const auto& B = io.b[size_t(bs.lf.paths[size_t(bs.fpairs[q][1])].second)];
       lg.push_back({GY + N * B.off, bs.Gt.p + bs.goff[q], bs.P.p + int64_t(I.sh_off) * N * ZK, N * (2 * B.l + 1), ZK, B.mul});
     }
-    LinScale sc;  // (TM_BASIS_DIV: the products scale dE/dy's rows as they read them, when they run in one launch)
-    const bool scb = basis_div(E, sc, 2) && lin_gemms(E, lg, &sc, true);
+    LinScale sc;  // (TM_BASIS_DIV: the products scale dE/dy's rows as they read them, when they run in one launch;
+                  // not the split-fp16 products of mixed precision, #746: dE/dy is scaled in place for them)
+    const bool mx = bs.mxb && E.mixed;
+    const bool scb = !mx && basis_div(E, sc, 2) && lin_gemms(E, lg, &sc, true);
     bs.lf.div_bwd(E, !scb);  // (a folded node_div: dE/drho, and dE/dy scaled in place to what the products read)
-    const bool one = lin_gemms(E, lg, scb ? &sc : nullptr);
+    const bool one = (mx && mx_basis_bwd(E, true, GY)) || lin_gemms(E, lg, scb ? &sc : nullptr);
     if (scb && !one) throw std::runtime_error("conv basis: the products refused the node_div scale they accepted");
     if (scb) basis_div_said(2);
     const bool once = one || std::none_of(hits.begin(), hits.end(), [](int h) { return h > 1; });
@@ -1588,7 +1636,7 @@ struct CConv : COp {
       const auto& B = host.ir_out.b[size_t(I.out_block)];
       lg.push_back({GO + N * B.off, bs.Qt.p + int64_t(i) * ZK * C, bs.P.p + int64_t(I.sh_off) * N * ZK, N * (2 * B.l + 1), ZK, C});
     }
-    const bool one = lin_gemms(E, lg);
+    const bool one = mx_basis_bwd(E, false, GO) || lin_gemms(E, lg);
     if (!bs.y_once && !one) CK(cudaMemsetAsync(bs.P.p, 0, size_t(N * nY * ZK) * sizeof(fp), E.stream));
     else
       for (int l : bs.y_unused)
@@ -2705,15 +2753,17 @@ using turbomace::cuda_detail::csr_row;
             o << ind << q << "fp wv" << nm << sfx << " = " << g << "wm.Wm[" << ev << " * wm.wstride + " << col << "]"
               << (cguard ? " : (fp)0" : "") << ";\n";
             vars.push_back("wv" + nm);
-          } else if (f32) {
+          } else if (f32 && !h16_jit) {
             o << ind << q << "float4 cf" << nm << sfx << " = " << g << "reinterpret_cast<const float4*>(row" << sfx << ")[" << col
               << "]" << (cguard ? " : make_float4(0.f, 0.f, 0.f, 0.f)" : "") << ";\n";
             vars.push_back("cf" + nm);
           } else {
-            o << ind << "double2 cfa" << nm << sfx << " = make_double2(0., 0.), cfb" << nm << sfx << " = make_double2(0., 0.);\n";
+            // (fp64, and the fp16 (c, d) table of mixed precision: DeviceSpline::coef knows the layout)
+            const std::string v2 = f32 ? "float2" : "double2", z2 = f32 ? "(0.f, 0.f)" : "(0., 0.)";
+            o << ind << v2 << " cfa" << nm << sfx << " = make_" << v2 << z2 << ", cfb" << nm << sfx << " = make_" << v2 << z2 << ";\n";
             o << ind << (cguard ? "if (u + " + std::to_string(32 * cc) + " < C) " : "") << "{ fp a_, b_, c_, d_; sp.coef(row" << sfx
-              << ", " << col << ", a_, b_, c_, d_); cfa" << nm << sfx << " = make_double2(a_, b_); cfb" << nm << sfx
-              << " = make_double2(c_, d_); }\n";
+              << ", " << col << ", a_, b_, c_, d_); cfa" << nm << sfx << " = make_" << v2 << "(a_, b_); cfb" << nm << sfx
+              << " = make_" << v2 << "(c_, d_); }\n";
             vars.push_back("cfa" + nm);
             vars.push_back("cfb" + nm);
           }
@@ -2742,7 +2792,7 @@ using turbomace::cuda_detail::csr_row;
           const std::string c = "_" + std::to_string(cc);
           if (wm)
             o << ind << "const fp w" << nm << " = wv" << nm << sfx << ";\n";
-          else if (f32)
+          else if (f32 && !h16_jit)
             o << ind << "const fp w" << nm << " = cf" << nm << sfx << ".x + " << tvar << " * (cf" << nm << sfx << ".y + " << tvar
               << " * (cf" << nm << sfx << ".z + " << tvar << " * cf" << nm << sfx << ".w));\n";
           else
@@ -3843,6 +3893,7 @@ using turbomace::cuda_detail::csr_row;
   bool mx_h16_static(CudaEngineImpl& E) const {
     static const bool on = env_int("TM_MX_H16", 1) != 0;
     if (sizeof(fp) != 4 || !E.mixed || !on || !E.opt.spline || !E.val(in[2]).provider) return false;
+    if (static_cast<const CudaRadial*>(E.val(in[2]).provider)->exact) return false;  // (known once the radial prepared)
     for (const auto& op : E.ops) {
       if (std::find(op->in.begin(), op->in.end(), in[2]) == op->in.end()) continue;
       if (const auto* c = dynamic_cast<const CConv*>(op.get())) {
@@ -3855,14 +3906,15 @@ using turbomace::cuda_detail::csr_row;
   }
   void mx_h16(CudaEngineImpl& E) {
     auto* R = static_cast<CudaRadial*>(E.val(in[2]).provider);
-    if (!h16_jit || !R || R->exact || R->lazy || !R->table.p || !R->sp.n_out || R->sp.h16) return;
     const COp* last = nullptr;  // the last conv reading the table converts it
     for (const auto& op : E.ops)
       if (dynamic_cast<const CConv*>(op.get()) && std::find(op->in.begin(), op->in.end(), in[2]) != op->in.end())
         last = op.get();
-    if (last != this) return;
+    if (!h16_jit || last != this || R->sp.h16) return;
+    // every reader's NVRTC kernels expect the fp16 layout from here (they agree: mx_h16_static is per table)
+    if (R->exact || R->lazy || !R->table.p || !R->sp.n_out || R->table.n % size_t(4 * R->sp.n_out) != 0)
+      throw std::logic_error("mixed precision: the radial table cannot take the fp16 layout its kernels expect");
     const int64_t n_out = R->sp.n_out, rows = int64_t(R->table.n / size_t(4 * n_out));
-    if (rows <= 0) return;
     DBuf<unsigned> mx;
     mx.ensure(1);
     CK(cudaMemsetAsync(mx.p, 0, sizeof(unsigned), E.stream));

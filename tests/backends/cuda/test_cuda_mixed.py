@@ -45,7 +45,8 @@ np.save({out!r}, np.stack(out))
 VARIANTS = ("corr4", "hidden_l2", "bias_readout_multihead")
 _REMOVE = ("TM_PROFILE", "TM_LIN_SMALL_N", "TM_LIN_BIG", "TM_LIN_BIG_BN", "TM_LIN_BIG_N", "TM_LIN_BIG_SUM",
            "TM_LIN_COMPOSE", "TM_LIN_EMBED", "TM_FUSE", "TM_MX_LIN", "TM_MX_BN", "TM_MX_E64", "TM_MX_BASIS_MIN",
-           "TM_CONV_BASIS", "TM_CONV_BASIS_MIN", "TM_LIN_TC", "TM_DETERMINISTIC", "TM_GRAPH")
+           "TM_CONV_BASIS", "TM_CONV_BASIS_MIN", "TM_LIN_TC", "TM_DETERMINISTIC", "TM_GRAPH", "TM_MX_H16",
+           "TM_MX_BFWD", "TM_MX_FIX")
 
 
 @functools.cache
@@ -107,7 +108,8 @@ def test_mixed_tile_width_same_bits():
 
 
 def test_mixed_engine_switch():
-    """engine.mixed can be set on the float32 engine and back (plain fp32 again: its bits), not on the fp64 one."""
+    """engine.mixed can be set on the float32 engine and back (plain fp32 again: its bits), not on the fp64 one; a
+    new element set in mixed precision (new radial tables, in fp16 again) stays within the bound of fp64."""
     tests = str(Path(__file__).resolve().parents[2])
     src = f"""
 import sys, dataclasses, numpy as np
@@ -132,6 +134,18 @@ tm.engine.mixed = False
 f2 = run()
 assert not np.array_equal(f0, f1) and np.array_equal(f0, f2)
 t64 = load(prog, device="cuda", precision="fp64")
+b = a.copy()
+b.set_atomic_numbers(np.random.default_rng(4).choice([1, 6, 8], size=len(b)))
+tm.engine.mixed = True
+for t in (tm, t64):
+    gb, cb, pb = build_graph([b], t.r_max, t.species_of)
+    gb = dataclasses.replace(gb, version=next_graph_version())
+    if t is tm:
+        fm = t.compute_graph(gb, cells=cb, pbc=pb)["forces"].copy()
+    else:
+        fr = t.compute_graph(gb, cells=cb, pbc=pb)["forces"].copy()
+err = np.abs(fm - fr).max() / np.abs(fr).max()
+assert err <= 2e-5, err
 try:
     t64.engine.mixed = True
     raise SystemExit("fp64 engine accepted mixed")

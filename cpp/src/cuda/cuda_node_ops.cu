@@ -1774,7 +1774,7 @@ struct CLinear : COp {
       return std::string(v && *v ? v : "h");
     }();
     const char c = kinds[std::min(size_t(index), kinds.size() - 1)];
-    mx_kind = c == 't' ? 2 : c == 's' ? 3 : 1;
+    mx_kind = c == 't' ? 2 : c == 's' || tc_mode == 0 ? 3 : 1;  // (TM_LIN_TC=0: no tensor cores)
     for (const Irreps* ir : {&ir_in, &ir_out})
       for (const auto& B : ir->b)
         if (B.mul % 8) mx_kind = mx_kind == 1 ? 3 : mx_kind;  // (k_lin_mx loads its weights 8 halves at a time)
