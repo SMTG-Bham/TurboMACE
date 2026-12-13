@@ -355,6 +355,10 @@ struct CudaEngineImpl {
   DBuf<unsigned> dvec_fin;  // and of k_dvec_vir (TM_DVEC_VIR, #756)
   DBuf<int> geometry_error;  // reset and written on the compute stream; checked only on request
   int* geometry_error_h = nullptr;  // pinned host copy of the flag, written by the last node of every evaluation
+  // TM_GX_DEFER (#746): compute_io's fixed-point flags (#766), copied to pinned memory behind the call and read after
+  // its own synchronisation (conv_gx_flags_enqueue / conv_gx_flags_read); the convs they belong to
+  int* gx_flags_h = nullptr;
+  std::vector<void*> gx_pending;
   DBuf<fp> scratch;
   int Y_id = 0, r_id = 1, E_id = 2;
   size_t max_shared = 48 * 1024;
@@ -1240,6 +1244,7 @@ struct CudaEngineImpl {
     }
     if (gstream) cudaStreamDestroy(gstream);
     if (geometry_error_h) cudaFreeHost(geometry_error_h);
+    if (gx_flags_h) cudaFreeHost(gx_flags_h);
     // Buffer members are destroyed next, while this device is still current.
   }
 
@@ -1369,6 +1374,8 @@ bool conv_fixed_all(CudaEngineImpl& E);
 int64_t conv_gx_bytes(CudaEngineImpl& E, int64_t N);
 void conv_gx_prepare(CudaEngineImpl& E, int64_t N);
 bool conv_gx_overflow(CudaEngineImpl& E);  // after a call: a conv's fixed-point pass out of range (then the rows)
+int conv_gx_flags_enqueue(CudaEngineImpl& E);  // TM_GX_DEFER: the same flags to pinned memory, no synchronisation
+bool conv_gx_flags_read(CudaEngineImpl& E);    // after the caller's synchronisation: as conv_gx_overflow's result
 void conv_loc_prepare(CudaEngineImpl& E, int64_t Ne, bool tiled);
 void zbl_dv_prepare(CudaEngineImpl& E, int64_t N, int64_t Ne, bool tiled);  // (TM_ZBL_DV, cuda_radial.cu)
 int64_t zbl_dv_bytes(const CudaEngineImpl& E, int64_t N, int64_t Ne);       // its bytes for an untiled graph

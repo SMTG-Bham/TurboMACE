@@ -29,6 +29,8 @@
 
 ### Performance
 
+- CUDA native calls: the conv gather-overflow flags come back with the outputs, one sync instead of two per call;
+  a flagged call is computed again (`TM_GX_DEFER`, same bits, #746).
 - CUDA native calls (`compute_graph` on a device graph): the per-call host path reads its switches through a
   cached `os.environ` lookup and builds the engine's arguments once per record, about 4 µs less per call (#746).
 - CUDA, small and mid-size graphs: the linears' backward reads a transposed copy of the weights (`TM_LIN_WT`), one graph's
