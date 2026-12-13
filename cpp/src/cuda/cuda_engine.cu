@@ -2401,7 +2401,9 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
         COp& rop = *E.ops[size_t(j)];
         E.values[size_t(rop.out)].data.p = E.data_cur[size_t(rop.out)] = E.data_rep[size_t(rop.out)];
         prof.begin("replay " + rop.tag);
+        E.replaying = true;
         rop.forward(E);
+        E.replaying = false;
         prof.end();
       }
       prof.begin("tile bwd zero block");
@@ -2482,7 +2484,9 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
         for (int j : ts.replay) {
           if (hk_skip_here && std::find(ts.hk_skip.begin(), ts.hk_skip.end(), j) != ts.hk_skip.end()) continue;
           prof.begin("tile replay " + E.ops[size_t(j)]->tag + "@" + std::to_string(ti));
+          E.replaying = true;
           E.ops[size_t(j)]->forward(E);
+          E.replaying = false;
           prof.end();
         }
         for (int j = ts.last; j >= ts.first; --j) {
@@ -2586,7 +2590,9 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
       COp& rop = *E.ops[size_t(j)];
       E.values[size_t(rop.out)].data.p = E.data_cur[size_t(rop.out)] = E.data_rep[size_t(rop.out)];
       prof.begin("replay " + rop.tag);
+      E.replaying = true;
       rop.forward(E);
+      E.replaying = false;
       prof.end();
     }
     COp& op = *E.ops[size_t(i)];

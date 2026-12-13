@@ -262,6 +262,31 @@ struct NodeDivFold {
   int64_t consumer_calls = 0;  // (tests)
 };
 
+// TM_SYMLIN (#746): a fused readout (CReadout, TM_FUSE bit 0) whose passes the symmetric contraction producing its
+// input x does in its NVRTC tree kernels: the readout's fixed shape, and its arguments for one call and pass. The
+// kernels' generated source repeats SymRoArgs field for field (CSymcon::ro_text).
+constexpr int kSymRoMaxIn = 4;
+struct SymRoShape {
+  int K = 0, H = 0, UW = 0, HB = 0, fn = 0, n_in = 0, n_scaled = 0;
+  int kind[kSymRoMaxIn] = {0, 0, 0, 0};
+  bool e64 = false;  // (mixed precision) the forward's e1 and energy sum in double
+};
+struct SymRoArgs {
+  const fp *A, *b1, *w2, *U;
+  fp* o;
+  double* fin;
+  const double* e0;
+  const fp* gE;
+  fp* gU;
+  const fp* ex[kSymRoMaxIn];
+  fp* gx[kSymRoMaxIn];
+  fp a[kSymRoMaxIn];
+  fp b2, cst;
+  double scale, shift;
+  int ow[kSymRoMaxIn];
+  int owU, pad;
+};
+
 struct COp {
   std::vector<int> in;
   int out = -1;
@@ -295,6 +320,15 @@ struct COp {
   // the planner keeps it from this op's backward on; extra_ovw: this op is its first writer (no zeroing pass), and
   // backward must then set it, the whole of it, even when it does not do that work (zero it)
   virtual int bwd_grad_extra() const { return -1; }
+  // values other than its output whose *gradient* backward() reads (TM_SYMLIN: the node energy's), kept until then
+  virtual void bwd_grad_reads(std::vector<int>&) const {}
+  // TM_SYMLIN: a fused readout's shape (false: not one) and its arguments for this call and pass; ro_by: the symmetric
+  // contraction whose kernels may do its passes, which then skip when ro_by->ro_fused(E, pass) (a pure function of
+  // the plan: the readout's backward runs before the contraction's)
+  virtual bool ro_shape(CudaEngineImpl&, SymRoShape&) const { return false; }
+  virtual void ro_args(CudaEngineImpl&, bool /*bwd*/, SymRoArgs&) const {}
+  virtual bool ro_fused(CudaEngineImpl&, bool /*bwd*/) const { return false; }
+  COp* ro_by = nullptr;
   bool extra_ovw = false;
   std::vector<char> overwrite;
   bool ovw(int q) const { return q < int(overwrite.size()) && overwrite[size_t(q)]; }
@@ -958,6 +992,7 @@ struct CudaEngineImpl {
   // lazy tile lists), 0: always graph-sized, 1: per tile whenever every layer is tiled (the old behaviour).
   bool tf32 = false;  // cuBLAS TF32 tensor-core math for the dense layers (opt-in)
   bool mixed = false;  // mixed precision (set_mixed; float32 engine): see cuda_engine.hpp
+  bool replaying = false;  // the backward pass recomputes forward ops (checkpoint and tile replays; TM_SYMLIN)
   int geo_mode = -1;
   bool geo_off = false;  // this call: geometry and harmonics graph-sized although every layer is tiled
   int64_t geo_key[6] = {-1, -1, -1, -1, -1, -1};

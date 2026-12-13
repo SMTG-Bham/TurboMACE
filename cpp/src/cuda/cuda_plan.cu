@@ -469,6 +469,13 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
         g[size_t(x)].add(bl);
         g[size_t(x)].add(bh);
       }
+      std::vector<int> gr;  // (and reads these gradients: TM_SYMLIN)
+      op.bwd_grad_reads(gr);
+      for (int y : gr)
+        if (y >= 0 && !is_local(i, y) && values[size_t(y)].needs_grad) {
+          g[size_t(y)].add(bl);
+          g[size_t(y)].add(bh);
+        }
     }
   }
   for (const TSeg& ts : tsegs)  // inputs of a tile's replayed ops are read during the whole block
