@@ -413,9 +413,9 @@ __device__ __forceinline__ void basis_coef(const T* row, int Kp, int k, T& a, T&
     a = v0.x; b = v0.y; c = v1.x; d = v1.y;
   }
 }
-// the compact table: rows x Kp basis functions b_k = sum_b Wb[b][k] col_{J_b} (fp64 sums, one rounding), from the radial
-// table's layout (DeviceSpline::coef); zero past K
-__global__ void k_basis_table(int64_t rows, int64_t n_out, int K, int Kp, int cstride, long long cdoff,
+// the compact table: rows x Kp basis functions b_k = sum_b Wb[b][k] col_{J_b} over nb columns J (fp64 sums, one
+// rounding), from the radial table's layout (DeviceSpline::coef); zero past K
+__global__ void k_basis_table(int64_t rows, int64_t n_out, int K, int Kp, int nb, int cstride, long long cdoff,
                               const fp* __restrict__ tab, const int32_t* __restrict__ cols,
                               const double* __restrict__ Wb, fp* __restrict__ bt) {
   const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
@@ -425,7 +425,7 @@ __global__ void k_basis_table(int64_t rows, int64_t n_out, int K, int Kp, int cs
   double v[4] = {0, 0, 0, 0};
   if (k < K) {
     const fp* row = tab + q * 4 * n_out;
-    for (int b = 0; b <= k; ++b) {
+    for (int b = 0; b < nb; ++b) {  // (the Gram-Schmidt basis: Wb upper triangular, the rest zero)
       const int64_t c = cols[b];
       const double w = Wb[int64_t(b) * K + k];
       for (int j = 0; j < 4; ++j)
@@ -710,12 +710,14 @@ struct CConv : COp {
   bool alch_tried[2] = {false, false}, alch_k_off[2] = {false, false}, alch_k_nobounds[2] = {false, false};
   // generation and launch context: the alchemical receiver variant (recv_kmode, recv_k_bounds and gen_recv_k read it)
   mutable bool gen_y00 = false;
-  // ------------------------------------------------ first layer through a radial basis (TM_CONV_BASIS, default on in fp64)
+  // ------------------------------------------------ first layer through a radial basis (TM_CONV_BASIS)
   struct BasisState {
     bool ok = false;               // usable for the present elements (basis_prepare)
     const void* table = nullptr;   // the spline table the basis was found for
     size_t table_n = 0;
     int K = 0, Kp = 0, Z = 0, nY = 0;  // basis columns (padded to Kp = 32 KPL), present elements, harmonics
+    int nb = 0;                    // table columns the basis is made of (Gram-Schmidt: K; hidden: all)
+    bool hidden = false;           // the radial MLP's last hidden layer is the basis (else Gram-Schmidt's)
     int64_t lo = 0, ncol = 0;      // the conv's weight columns [lo, lo + ncol)
     double err = 0;                // reconstruction error on held-out table rows, relative per column
     double xmax = 0;               // largest |X| (TM_DEBUG)
@@ -750,13 +752,29 @@ struct CConv : COp {
   // at 64 atoms; it breaks even near 1000 atoms in fp32 and 300 in fp64. Every edge kernel warp scans its
   // receiver's edges for one sender element, so the scan grows with the elements: per call, a 13 500-atom fcc alloy
   // (fp32, 29 ms) gains 3.1 ms with one element, 2.2 ms with four and 0.7 ms with eight (more: not measured).
-  // TM_CONV_BASIS: 0 off, any other value on; unset or empty: on in fp64, off in fp32 (there its dense products
-  // and edge sums, fp32 sums over the basis terms, round more than the default path: MACE-MPA-0 forces and stress
-  // ~6x, energy ~8x main's fp32 error against fp64; fp64 sums in both would cost most of the gain)
+  // TM_CONV_BASIS: 0 off, any other value on; unset or empty: on in fp64, off in fp32, where its fp32 sums over the
+  // basis terms round more than the default path. With the hidden-layer basis and the linear folded in (what
+  // TM_CONV_BASIS=1 gives there) the largest errors against fp64 over Si 64-32 768 and BaTiO3 are the default
+  // path's (MACE-MP-0, MPA-0), but per structure MACE-MPA-0's stress error is up to 5x the default's on cells of
+  // 1000 atoms or fewer, and small random models' forces and stress 2-2.6x (the Gram-Schmidt basis: MACE-MPA-0
+  // forces and stress ~5x, energy ~3x).
   static int conv_basis_env() {
     static const int v = [] {
       const char* e = std::getenv("TM_CONV_BASIS");
       return !e || !*e ? -1 : std::string(e) == "0" ? 0 : 1;
+    }();
+    return v;
+  }
+  // TM_CONV_BASIS_KIND: hidden, the radial MLP's last hidden activations (symmetrix's first-layer basis): with
+  // w = U^T phi (U the last layer's weights and bias, K x ncol, full rank K), phi = M w with M = R^-1 Q^T from
+  // U^T = Q R, and X = U (|X| ~ 1 to 5 for MACE-MP-0 and MPA-0); gs, the orthonormal basis of a pivoted
+  // Gram-Schmidt fit to the columns, for radial MLPs without a linear last layer (|X| up to 2e4). Unset: hidden
+  // where it applies, else gs. 0 unset, 1 gs, 2 hidden.
+  static int basis_kind() {
+    static const int v = [] {
+      const char* e = std::getenv("TM_CONV_BASIS_KIND");
+      const std::string k = e ? e : "";
+      return k == "gs" ? 1 : k == "hidden" ? 2 : 0;
     }();
     return v;
   }
@@ -774,10 +792,11 @@ struct CConv : COp {
       if (op->out == id) return op.get();
     return nullptr;
   }
-  // Once per table (present elements): choose K of the conv's weight columns that span all of them and the
-  // coefficients X expressing each column in them. The table's coefficient rows are samples of every column on a
-  // common grid, so the columns span at most the radial MLP's last hidden width; pivoted Gram-Schmidt in fp64 on a
-  // sample of the rows finds that span, and the reconstruction is checked on the other rows.
+  // Once per table (present elements): K basis functions that span the conv's weight columns and the coefficients
+  // X expressing each column in them. The columns span at most the radial MLP's last hidden width: the hidden
+  // layer itself (X the last layer's weights, the functions recovered from the table's columns), or, where that
+  // layer is not linear, pivoted Gram-Schmidt in fp64 on a sample of the table's rows (which are samples of every
+  // column on a common grid). The reconstruction is checked on the other rows.
   void basis_prepare(CudaEngineImpl& E) {
     bs.ok = false;
     if (conv_basis_env() == 0) return;
@@ -857,25 +876,6 @@ struct CConv : COp {
                                       std::abs(coef(q, lo + j, 1)) / cm[size_t(j)]});
       const double sfloor = basis_row_floor();
       for (auto& v : sq) v = std::max(v, sfloor);
-      std::vector<double> A(static_cast<size_t>(m * ncol));  // column-major: column j at A[j * m]
-      for (int64_t j = 0; j < ncol; ++j)
-        for (size_t i = 0; i < fit.size(); ++i) {
-          const double w = 1.0 / sq[size_t(fit[i])];
-          A[size_t(j * m + 2 * int64_t(i))] = w * coef(fit[i], lo + j, 0);
-          A[size_t(j * m + 2 * int64_t(i) + 1)] = w * coef(fit[i], lo + j, 1);
-        }
-      // each column scaled to unit length (sc[j]), so the stopping test and the check below are per column: a
-      // small column is reproduced to the same relative accuracy as a large one
-      std::vector<double> nrm(static_cast<size_t>(ncol), 0.0), sc(static_cast<size_t>(ncol), 0.0);
-      for (int64_t j = 0; j < ncol; ++j) {
-        double a = 0;
-        for (int64_t i = 0; i < m; ++i) a += A[size_t(j * m + i)] * A[size_t(j * m + i)];
-        if (a > 0) {
-          sc[size_t(j)] = std::sqrt(a);
-          for (int64_t i = 0; i < m; ++i) A[size_t(j * m + i)] /= sc[size_t(j)];
-          nrm[size_t(j)] = 1;
-        }
-      }
       // The rank is at most the width into the radial MLP's last layer (plus one for a bias) when that layer is
       // linear: kcap. Up to kcap, the fit takes every direction above the table's own rounding (fp32 ~6e-8, fp64
       // ~1e-16 relative): a direction dropped at 3e-7 costs more accuracy than the rounding (MACE-MPA-0, one element:
@@ -883,86 +883,171 @@ struct CConv : COp {
       // near the rounding has a large T = Rj^-1 column, but its coefficients X are as small, so it adds no error.
       // Without a known kcap the stop stays above the rounding, so that noise does not add columns.
       int kcap = 1 << 30;
+      const std::decay_t<decltype(R->host.groups.front().layers.front())>* Lk = nullptr;  // that layer
+      int64_t gcol = 0;
       for (const auto& g : R->host.groups)
         if (g.col <= lo && hi <= g.col + g.ncol && !g.layers.empty() && g.post == 0) {
           const auto& L = g.layers.back();
-          if (L.act < 0 && L.ln_g.empty()) kcap = int(L.n_in) + (L.b.empty() ? 0 : 1);
+          if (L.act < 0 && L.ln_g.empty()) kcap = int(L.n_in) + (L.b.empty() ? 0 : 1), Lk = &L, gcol = g.col;
         }
       const bool f32 = sizeof(fp) == sizeof(float);
       const bool capped = kcap < (1 << 30);
       const double tol = f32 ? (capped ? 1e-8 : 3e-7) : (capped ? 1e-14 : 1e-11);
       const int kmax = int(std::min<int64_t>(96, ncol / 2));
-      std::vector<int> J;
-      std::vector<double> Rm;  // [k][ncol]: q_k . column j (before deflation)
-      while (int(J.size()) < std::min(kmax, kcap)) {
-        int p = -1;
-        double best = tol * tol;
+      std::vector<int> J;      // table columns (relative to lo) the basis is made of
+      std::vector<double> Wb;  // [b][k]: b_k = sum_b Wb[b][k] col_{J_b}
+      std::vector<double> X;   // [k][ncol]: col_j = sum_k X[k][j] b_k, as the device holds it
+      double xmax = 0;
+      int K = 0;
+      // the hidden-layer basis (TM_CONV_BASIS_KIND unset or hidden); "" when it applies, else why not
+      const int kind = basis_kind();
+      std::string hwhy = "TM_CONV_BASIS_KIND=gs";
+      if (kind != 1) hwhy = [&]() -> std::string {
+        if (!Lk || kcap >= kmax) return "no linear last layer of the radial MLP narrower than " + std::to_string(kmax);
+        K = kcap;
+        std::vector<double> U(size_t(K) * size_t(ncol));  // [k][j]: weight of hidden k (or the bias) in column j
+        for (int k = 0; k < K; ++k)
+          for (int64_t j = 0; j < ncol; ++j) {
+            const int64_t o = lo - gcol + j;
+            U[size_t(k) * size_t(ncol) + size_t(j)] = k < Lk->n_in ? Lk->W[size_t(k * Lk->n_out + o)] : Lk->b[size_t(o)];
+          }
+        // U^T = Qm Ru (modified Gram-Schmidt, twice), M = Ru^-1 Qm^T: phi_k = sum_j M[k][j] col_j
+        std::vector<double> Qm(U), Ru(size_t(K) * size_t(K), 0.0);  // Qm [k][j] (rows: the columns of U^T)
+        for (int k = 0; k < K; ++k) {
+          double* qk = Qm.data() + size_t(k) * size_t(ncol);
+          for (int pass = 0; pass < 2; ++pass)
+            for (int b = 0; b < k; ++b) {
+              const double* qb = Qm.data() + size_t(b) * size_t(ncol);
+              double d = 0;
+              for (int64_t j = 0; j < ncol; ++j) d += qb[j] * qk[j];
+              for (int64_t j = 0; j < ncol; ++j) qk[j] -= d * qb[j];
+              Ru[size_t(b) * size_t(K) + size_t(k)] += d;
+            }
+          double nr = 0;
+          for (int64_t j = 0; j < ncol; ++j) nr += qk[j] * qk[j];
+          nr = std::sqrt(nr);
+          if (!(nr > 1e-12 * std::sqrt(double(ncol)))) return "the last layer's weights are not of full rank";
+          for (int64_t j = 0; j < ncol; ++j) qk[j] /= nr;
+          Ru[size_t(k) * size_t(K) + size_t(k)] = nr;
+        }
+        std::vector<double> Ri(size_t(K) * size_t(K), 0.0);  // Ru^-1, upper triangular
+        for (int k = 0; k < K; ++k) {
+          Ri[size_t(k) * size_t(K) + size_t(k)] = 1.0 / Ru[size_t(k) * size_t(K) + size_t(k)];
+          for (int b = k - 1; b >= 0; --b) {
+            double v = 0;
+            for (int c = b + 1; c <= k; ++c) v += Ru[size_t(b) * size_t(K) + size_t(c)] * Ri[size_t(c) * size_t(K) + size_t(k)];
+            Ri[size_t(b) * size_t(K) + size_t(k)] = -v / Ru[size_t(b) * size_t(K) + size_t(b)];
+          }
+        }
+        J.resize(size_t(ncol));
+        for (int64_t j = 0; j < ncol; ++j) J[size_t(j)] = int(j);
+        Wb.assign(size_t(ncol) * size_t(K), 0.0);  // Wb[j][k] = M[k][j] = sum_c Ri[k][c] Qm[c][j]
+        for (int k = 0; k < K; ++k)
+          for (int c = k; c < K; ++c) {
+            const double r = Ri[size_t(k) * size_t(K) + size_t(c)];
+            for (int64_t j = 0; j < ncol; ++j) Wb[size_t(j) * size_t(K) + size_t(k)] += r * Qm[size_t(c) * size_t(ncol) + size_t(j)];
+          }
+        X.resize(U.size());
+        for (size_t i = 0; i < U.size(); ++i) X[i] = double(fp(U[i])), xmax = std::max(xmax, std::abs(X[i]));
+        return "";
+      }();
+      const bool hidden = hwhy.empty();
+      if (!hidden) {
+        if (kind == 2) return no("hidden basis: " + hwhy);
+        J.clear(), Wb.clear(), X.clear(), xmax = 0, K = 0;
+        std::vector<double> A(static_cast<size_t>(m * ncol));  // column-major: column j at A[j * m]
         for (int64_t j = 0; j < ncol; ++j)
-          if (nrm[size_t(j)] > best) best = nrm[size_t(j)], p = int(j);
-        if (p < 0) break;
-        double s2 = 0;
-        for (int64_t i = 0; i < m; ++i) s2 += A[size_t(p * m + i)] * A[size_t(p * m + i)];
-        const double inv = 1.0 / std::sqrt(s2);
-        std::vector<double> qv(static_cast<size_t>(m));
-        for (int64_t i = 0; i < m; ++i) qv[size_t(i)] = A[size_t(p * m + i)] * inv;
-        const size_t k0 = Rm.size();
-        Rm.resize(k0 + size_t(ncol));
+          for (size_t i = 0; i < fit.size(); ++i) {
+            const double w = 1.0 / sq[size_t(fit[i])];
+            A[size_t(j * m + 2 * int64_t(i))] = w * coef(fit[i], lo + j, 0);
+            A[size_t(j * m + 2 * int64_t(i) + 1)] = w * coef(fit[i], lo + j, 1);
+          }
+        // each column scaled to unit length (sc[j]), so the stopping test and the check below are per column: a
+        // small column is reproduced to the same relative accuracy as a large one
+        std::vector<double> nrm(static_cast<size_t>(ncol), 0.0), sc(static_cast<size_t>(ncol), 0.0);
+        for (int64_t j = 0; j < ncol; ++j) {
+          double a = 0;
+          for (int64_t i = 0; i < m; ++i) a += A[size_t(j * m + i)] * A[size_t(j * m + i)];
+          if (a > 0) {
+            sc[size_t(j)] = std::sqrt(a);
+            for (int64_t i = 0; i < m; ++i) A[size_t(j * m + i)] /= sc[size_t(j)];
+            nrm[size_t(j)] = 1;
+          }
+        }
+        std::vector<double> Rm;  // [k][ncol]: q_k . column j (before deflation)
+        while (int(J.size()) < std::min(kmax, kcap)) {
+          int p = -1;
+          double best = tol * tol;
+          for (int64_t j = 0; j < ncol; ++j)
+            if (nrm[size_t(j)] > best) best = nrm[size_t(j)], p = int(j);
+          if (p < 0) break;
+          double s2 = 0;
+          for (int64_t i = 0; i < m; ++i) s2 += A[size_t(p * m + i)] * A[size_t(p * m + i)];
+          const double inv = 1.0 / std::sqrt(s2);
+          std::vector<double> qv(static_cast<size_t>(m));
+          for (int64_t i = 0; i < m; ++i) qv[size_t(i)] = A[size_t(p * m + i)] * inv;
+          const size_t k0 = Rm.size();
+          Rm.resize(k0 + size_t(ncol));
 #ifdef TURBOMACE_OPENMP
 #pragma omp parallel for schedule(static)  // (columns independent: the same sums in any thread count)
 #endif
-        for (int64_t j = 0; j < ncol; ++j) {
-          double d = 0;
-          for (int64_t i = 0; i < m; ++i) d += qv[size_t(i)] * A[size_t(j * m + i)];
-          Rm[k0 + size_t(j)] = d;
-          double a = 0;
-          for (int64_t i = 0; i < m; ++i) {
-            A[size_t(j * m + i)] -= d * qv[size_t(i)];
-            a += A[size_t(j * m + i)] * A[size_t(j * m + i)];
+          for (int64_t j = 0; j < ncol; ++j) {
+            double d = 0;
+            for (int64_t i = 0; i < m; ++i) d += qv[size_t(i)] * A[size_t(j * m + i)];
+            Rm[k0 + size_t(j)] = d;
+            double a = 0;
+            for (int64_t i = 0; i < m; ++i) {
+              A[size_t(j * m + i)] -= d * qv[size_t(i)];
+              a += A[size_t(j * m + i)] * A[size_t(j * m + i)];
+            }
+            nrm[size_t(j)] = a;
           }
-          nrm[size_t(j)] = a;
+          J.push_back(p);
         }
-        J.push_back(p);
+        K = int(J.size());
+        if (K == 0 || K >= kmax) return no("weight columns do not have a low-rank basis (rank >= " + std::to_string(kmax) + ")");
+        // The basis functions are the orthonormal vectors of the elimination, as functions of r: with the scaled
+        // columns a_j = col_j / sc_j, a_J = Q Rj (Rj[a][b] = Rm[a][J[b]], upper triangular in selection order), so
+        // b_k = sum_b T[b][k] col_{J_b} / sc_{J_b} with T = Rj^-1, and col_j = sc_j sum_k Rm[k][j] b_k. Unlike the
+        // selected columns themselves (coefficients Rj^-1 Rm, up to ~1e3 when columns are close to dependent), the
+        // coefficients X[k][j] = sc_j Rm[k][j] are no larger than the columns, so the basis' rounding is not amplified.
+        std::vector<double> T(static_cast<size_t>(K) * static_cast<size_t>(K), 0.0);  // [b][k]
+        for (int k = 0; k < K; ++k) {
+          T[size_t(k) * size_t(K) + size_t(k)] = 1.0 / Rm[size_t(k) * size_t(ncol) + size_t(J[size_t(k)])];
+          for (int b = k - 1; b >= 0; --b) {
+            double v = 0;
+            for (int c = b + 1; c <= k; ++c)
+              v += Rm[size_t(b) * size_t(ncol) + size_t(J[size_t(c)])] * T[size_t(c) * size_t(K) + size_t(k)];
+            T[size_t(b) * size_t(K) + size_t(k)] = -v / Rm[size_t(b) * size_t(ncol) + size_t(J[size_t(b)])];
+          }
+        }
+        Wb.assign(T.size(), 0.0);
+        for (int b = 0; b < K; ++b)
+          for (int k = 0; k < K; ++k) Wb[size_t(b) * size_t(K) + size_t(k)] = T[size_t(b) * size_t(K) + size_t(k)] / sc[size_t(J[size_t(b)])];
+        X.resize(static_cast<size_t>(K) * static_cast<size_t>(ncol));
+        for (int k = 0; k < K; ++k)
+          for (int64_t j = 0; j < ncol; ++j) {
+            // X as the device holds it (rounded to the feature precision), for the check below
+            const double x = double(fp(sc[size_t(j)] * Rm[size_t(k) * size_t(ncol) + size_t(j)]));
+            X[size_t(k) * size_t(ncol) + size_t(j)] = x;
+            xmax = std::max(xmax, std::abs(x));
+          }
       }
-      const int K = int(J.size());
-      if (K == 0 || K >= kmax) return no("weight columns do not have a low-rank basis (rank >= " + std::to_string(kmax) + ")");
-      // The basis functions are the orthonormal vectors of the elimination, as functions of r: with the scaled
-      // columns a_j = col_j / sc_j, a_J = Q Rj (Rj[a][b] = Rm[a][J[b]], upper triangular in selection order), so
-      // b_k = sum_b T[b][k] col_{J_b} / sc_{J_b} with T = Rj^-1, and col_j = sc_j sum_k Rm[k][j] b_k. Unlike the
-      // selected columns themselves (coefficients Rj^-1 Rm, up to ~1e3 when columns are close to dependent), the
-      // coefficients X[k][j] = sc_j Rm[k][j] are no larger than the columns, so the basis' rounding is not amplified.
-      std::vector<double> T(static_cast<size_t>(K) * static_cast<size_t>(K), 0.0);  // [b][k]
-      for (int k = 0; k < K; ++k) {
-        T[size_t(k) * size_t(K) + size_t(k)] = 1.0 / Rm[size_t(k) * size_t(ncol) + size_t(J[size_t(k)])];
-        for (int b = k - 1; b >= 0; --b) {
-          double v = 0;
-          for (int c = b + 1; c <= k; ++c)
-            v += Rm[size_t(b) * size_t(ncol) + size_t(J[size_t(c)])] * T[size_t(c) * size_t(K) + size_t(k)];
-          T[size_t(b) * size_t(K) + size_t(k)] = -v / Rm[size_t(b) * size_t(ncol) + size_t(J[size_t(b)])];
-        }
-      }
-      std::vector<double> Wb(T.size());  // [b][k]: b_k = sum_b Wb[b][k] col_{J_b}
-      for (int b = 0; b < K; ++b)
-        for (int k = 0; k < K; ++k) Wb[size_t(b) * size_t(K) + size_t(k)] = T[size_t(b) * size_t(K) + size_t(k)] / sc[size_t(J[size_t(b)])];
-      std::vector<double> X(static_cast<size_t>(K) * static_cast<size_t>(ncol));
-      double xmax = 0;
-      for (int k = 0; k < K; ++k)
-        for (int64_t j = 0; j < ncol; ++j) {
-          // X as the device holds it (rounded to the feature precision), for the check below
-          const double x = double(fp(sc[size_t(j)] * Rm[size_t(k) * size_t(ncol) + size_t(j)]));
-          X[size_t(k) * size_t(ncol) + size_t(j)] = x;
-          xmax = std::max(xmax, std::abs(x));
-        }
+      const int nbc = int(J.size());
       // held-out rows, all four coefficients, with the basis rounded as the device table holds it; error relative to
       // each column's own size
       std::vector<double> emax(static_cast<size_t>(ncol), 0.0), cmax(static_cast<size_t>(ncol), 0.0);
       const size_t nb = chk.size() * 4;
       std::vector<double> bk(nb * size_t(K));  // [check row, coefficient][k]: the basis as the device holds it
+#ifdef TURBOMACE_OPENMP
+#pragma omp parallel for schedule(static)
+#endif
       for (size_t qi = 0; qi < nb; ++qi) {
         const int64_t q = chk[qi / 4];
         const int i = int(qi % 4);
         for (int k = 0; k < K; ++k) {
           double v = 0;
-          for (int c = 0; c <= k; ++c) v += Wb[size_t(c) * size_t(K) + size_t(k)] * coef(q, lo + J[size_t(c)], i);
+          for (int c = 0; c < nbc; ++c) v += Wb[size_t(c) * size_t(K) + size_t(k)] * coef(q, lo + J[size_t(c)], i);
           bk[qi * size_t(K) + size_t(k)] = double(fp(v));
         }
       }
@@ -991,11 +1076,11 @@ struct CConv : COp {
       bs.fit_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_fit).count();
       const double etol = sizeof(fp) == sizeof(float) ? 2e-6 : 1e-12;  // (MACE-MP-0, MPA-0: 6e-7 and 3e-14)
       if (!(bs.err <= etol)) return no("basis reconstruction error " + std::to_string(bs.err));
-      std::vector<int32_t> cols_h(static_cast<size_t>(K));
-      for (int k = 0; k < K; ++k) cols_h[size_t(k)] = int32_t(lo + J[size_t(k)]);
+      std::vector<int32_t> cols_h(static_cast<size_t>(nbc));
+      for (int b = 0; b < nbc; ++b) cols_h[size_t(b)] = int32_t(lo + J[size_t(b)]);
       std::vector<fp> X_h(X.size());
       for (size_t i = 0; i < X.size(); ++i) X_h[i] = fp(X[i]);
-      bs.cols.ensure_exact(size_t(K));
+      bs.cols.ensure_exact(size_t(nbc));
       bs.Wb.ensure_exact(Wb.size());
       bs.X.ensure_exact(X_h.size());
       CK(cudaMemcpy(bs.cols.p, cols_h.data(), cols_h.size() * sizeof(int32_t), cudaMemcpyHostToDevice));
@@ -1004,6 +1089,8 @@ struct CConv : COp {
       bs.table = R->table.p;
       bs.table_n = R->table.n;
       bs.K = K;
+      bs.nb = nbc;
+      bs.hidden = hidden;
       bs.Kp = (K + 31) / 32 * 32;
       bs.lo = lo;
       bs.ncol = ncol;
@@ -1011,7 +1098,7 @@ struct CConv : COp {
     if (bs.K > 96) return no("more than 96 basis columns");
     // the compact table, from the table as it is now (rebuilt on every prepare: the tables may have been refilled)
     bs.bt.ensure_exact(size_t(rows) * 4 * size_t(bs.Kp));
-    k_basis_table<<<nblocks(rows * bs.Kp, 256), 256, 0, E.stream>>>(rows, n_out, bs.K, bs.Kp, int(R->sp.cstride),
+    k_basis_table<<<nblocks(rows * bs.Kp, 256), 256, 0, E.stream>>>(rows, n_out, bs.K, bs.Kp, bs.nb, int(R->sp.cstride),
                                                                     R->sp.cdoff, R->table.p, bs.cols.p, bs.Wb.p,
                                                                     bs.bt.p);
     CK(cudaGetLastError());
@@ -1051,8 +1138,8 @@ struct CConv : COp {
     if (env_flag("TM_DEBUG"))
       fprintf(stderr,
               "conv basis: %d of %lld columns span the first layer's weights (rel. error %.2e, local %.2e, max |X| %.2e), "
-              "%d elements, fit %.0f ms\n",
-              bs.K, (long long)bs.ncol, bs.err, bs.eloc, bs.xmax, Z, bs.fit_ms);
+              "%d elements, fit %.0f ms%s\n",
+              bs.K, (long long)bs.ncol, bs.err, bs.eloc, bs.xmax, Z, bs.fit_ms, bs.hidden ? " (hidden layer)" : "");
   }
   // this call: the whole untiled graph, H in place, no halo, no alchemical edge weights, enough nodes, not too many
   // elements, and room for P (an allocation that fails leaves the default path)
@@ -1144,16 +1231,18 @@ struct CConv : COp {
     }
     CK(cudaGetLastError());
   }
-  // TM_CONV_BASIS_FOLD (default on in fp64; 0 off, 1 on): when this conv's output is read by one plain linear alone (and is no
+  // TM_CONV_BASIS_FOLD (default on in fp64 and with the hidden-layer basis; 0 off, 1 on): when this conv's output is read by one plain linear alone (and is no
   // output of the call), out[block] W of that linear is P[rows of l] G with G = Qf W (k_basis_g), so the conv
   // output and the linear's own products are skipped; the linear's hook runs those products in its place
   void basis_fold_prepare(CudaEngineImpl& E) {
-    // (unset: on in fp64, off in fp32, where G's sums over the basis terms cancel more than the two products'
-    // apart: MACE-MPA-0 energy ~2x, stress ~1.7x the unfolded error against fp64)
-    static const bool on = [] {
+    // (unset: on in fp64 and with the hidden-layer basis; off in fp32 with the Gram-Schmidt basis, where G's sums
+    // over the basis terms cancel more than the two products' apart: MACE-MPA-0 energy ~2x, stress ~1.7x the
+    // unfolded error against fp64; with the hidden-layer basis folding halves MACE-MPA-0's fp32 stress error)
+    static const int fenv = [] {
       const char* e = std::getenv("TM_CONV_BASIS_FOLD");
-      return !e || !*e ? sizeof(fp) == sizeof(double) : std::string(e) != "0";
+      return !e || !*e ? -1 : std::string(e) != "0" ? 1 : 0;
     }();
+    const bool on = fenv < 0 ? sizeof(fp) == sizeof(double) || bs.hidden : fenv == 1;
     if (bs.lin) {  // (the previous preparation's linear: hook off)
       LinearFoldView f;
       linear_fold(*bs.lin, f, {});
@@ -1240,11 +1329,11 @@ struct CConv : COp {
     if (!basis_now(E, hx)) return false;
     const int64_t N = E.gv.N, C = host.C, ZK = int64_t(bs.Z) * bs.Kp;
     const int np = int(host.ins.size());
-    basis_hzq(E);
-    basis_edges(E, false);
     bs.folded = bs.lin && !bs.lf.taken() &&
                 std::find(E.out_values.begin(), E.out_values.end(), out) == E.out_values.end() &&
                 std::find(E.grad_out_values.begin(), E.grad_out_values.end(), out) == E.grad_out_values.end();
+    basis_hzq(E);
+    basis_edges(E, false);
     if (bs.folded) {  // (the linear's hook does the products, into its output)
       bs.fwd = true;
       if (bs.calls++ == 0 && env_flag("TM_DEBUG"))

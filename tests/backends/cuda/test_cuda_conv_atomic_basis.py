@@ -5,14 +5,17 @@ buffer and no sender pass. The order of those additions varies from run to run, 
 deterministic path to rounding but are not bit-identical. It is the fp32 default unless TM_DETERMINISTIC=1 (which
 tests/conftest.py sets for the suite; the reference runs here set it explicitly).
 
-TM_CONV_BASIS (on by default in fp64, off in fp32; 0 off, 1 on): a first conv on species-only input reads K spline
-columns that span all its weight columns, sums col_k(r) Y(r) over each receiver's edges by sender species, and
-finishes with dense products. It is exact up to the basis fit (checked per column at load) and rounding, and
-deterministic. In fp32 its dense products and edge sums (fp32 sums over the basis terms) round more than the
-default path, which is why it is off there unless asked for. The linear that alone reads the conv's output is
-folded into the path's products (fp64; TM_CONV_BASIS_FOLD=0 keeps it apart, 1 folds in fp32 too). Models where it does not apply (attention block: materialised weights; the exact radial MLP) keep
-the default path, as do calls outside its limits (TM_CONV_BASIS_MIN nodes, TM_CONV_BASIS_ZMAX elements). The runs
-here set TM_CONV_BASIS_MIN=0: the sample structures are smaller than the default minimum.
+TM_CONV_BASIS (on by default in fp64, off in fp32; 0 off, 1 on): a first conv on species-only input writes its
+weight columns as w_j(r) = sum_k X[k][j] b_k(r), sums b_k(r) Y(r) over each receiver's edges by sender species, and
+finishes with dense products. The basis b_k is the radial MLP's last hidden layer (X its last weights), or where
+that does not apply (or TM_CONV_BASIS_KIND=gs) a Gram-Schmidt fit to the columns. It is exact up to the basis
+(checked per column at load) and rounding, and deterministic. The linear that alone reads the conv's output is
+folded into the path's products (TM_CONV_BASIS_FOLD=0 keeps it apart; with the Gram-Schmidt basis in fp32 it is
+apart unless FOLD=1). In fp32 the path's sums over the basis terms round more than the default path, which is
+why it is off there unless asked for. Models where it does not apply (attention block: materialised weights; the
+exact radial MLP) keep the default path, as do calls outside its limits (TM_CONV_BASIS_MIN nodes,
+TM_CONV_BASIS_ZMAX elements). The runs here set TM_CONV_BASIS_MIN=0: the sample structures are smaller than the
+default minimum.
 
 Each run is a fresh process (the switches are read once).
 """
@@ -60,6 +63,7 @@ NAMES = [("residual", ""), ("corr2_lmax2", ""), ("lmax4", ""), ("three_layers", 
 SPAN = "columns span the first layer's weights"
 USED = "conv basis: in use"
 FOLDED = "conv basis: linear folded"
+HIDDEN = "(hidden layer)"
 ATOMIC = "adds dE/dH to the senders atomically"
 
 
@@ -110,12 +114,13 @@ def test_conv_basis_matches_default(tmp_path, precision):
     ref, err0 = _run(tmp_path, precision, OFF)
     assert "conv basis" not in err0, err0
     got, err = _run(tmp_path, precision, {} if precision == "fp64" else ON)  # (on by default in fp64)
-    # one basis per model it applies to (seven), and the others refused for their reasons
-    assert err.count(SPAN) == 7, err
+    # one basis per model it applies to (seven: the hidden layer, the linear folded in), and the others refused for
+    # their reasons (hidden_l2: no hidden layer narrower than half its 24 columns, nor a Gram-Schmidt fit)
+    assert err.count(SPAN) == 7 and err.count(HIDDEN) == 7, err
     assert "conv basis: not used (weight columns do not have a low-rank basis" in err, err
     assert "conv basis: not used (weights are not spline tables)" in err, err
     assert err.count(USED) == 7, err
-    assert err.count(FOLDED) == (7 if precision == "fp64" else 0), err
+    assert err.count(FOLDED) == 7, err
     _close(got, ref, 1e-11 if precision == "fp64" else 2e-5, err)
     # (and the path ran: its sums are in another order)
     assert any(not np.array_equal(got[k], ref[k]) for k in ref if k.startswith("residual/"))
@@ -126,6 +131,17 @@ def test_conv_basis_matches_default(tmp_path, precision):
         assert np.array_equal(got[k], again[k]), k
         if "/run" in k:
             assert np.array_equal(got[k], got[k.rsplit("/run", 1)[0]]), k
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_conv_basis_gs_matches_default(tmp_path, precision):
+    """The Gram-Schmidt basis (TM_CONV_BASIS_KIND=gs; in fp32 only with TM_CONV_BASIS=1)."""
+    _cuda()
+    ref, _ = _run(tmp_path, precision, OFF)
+    got, err = _run(tmp_path, precision, {**ON, "TM_CONV_BASIS_KIND": "gs"})
+    assert err.count(SPAN) == 7 and HIDDEN not in err and err.count(USED) == 7, err
+    assert err.count(FOLDED) == (7 if precision == "fp64" else 0), err
+    _close(got, ref, 1e-11 if precision == "fp64" else 2e-5, err)
 
 
 @pytest.mark.parametrize("env", [{"TM_CONV_BASIS_ZMAX": "2"}, {"TM_CONV_BASIS_MIN": "100000"}])
@@ -145,7 +161,7 @@ def test_conv_basis_fold_matches_unfolded(tmp_path, precision):
     """The linear after the conv inside the basis products (default) against the conv output and the linear apart:
     the same sums in another order."""
     _cuda()
-    on = {} if precision == "fp64" else {**ON, "TM_CONV_BASIS_FOLD": "1"}
+    on = ON  # (in fp32 the path is off by default)
     ref, err0 = _run(tmp_path, precision, {**on, "TM_CONV_BASIS_FOLD": "0"})
     assert err0.count(USED) == 7 and FOLDED not in err0, err0
     got, err = _run(tmp_path, precision, on)
@@ -165,24 +181,28 @@ def _errors(got, ref):
 
 def test_conv_basis_fp32_accuracy(tmp_path):
     """fp32 against fp64, the default against TM_CONV_BASIS=0: no worse than 1.5x. With the path on in fp32
-    (TM_CONV_BASIS=1) the error was several times the default's (MACE-MPA-0: forces 6x, energy 8x), the reason it
-    is off there by default; that run is checked to still take the path, and its ratio is in the failure note."""
+    (TM_CONV_BASIS=1: the hidden-layer basis, the linear folded in) these models' forces and stress errors are up
+    to ~2.6x the default's (the Gram-Schmidt basis: ~2.9x), the reason it is off there by default; those runs are
+    checked to take the path, and their ratios printed."""
     _cuda()
     ref, _ = _run(tmp_path, "fp64", OFF, ACC_NAMES)
     off, _ = _run(tmp_path, "fp32", OFF, ACC_NAMES)
     dflt, err = _run(tmp_path, "fp32", {}, ACC_NAMES)
     on, err_on = _run(tmp_path, "fp32", ON, ACC_NAMES)
-    assert err_on.count(USED) == len(ACC_NAMES), err_on
-    fold, _ = _run(tmp_path, "fp32", {**ON, "TM_CONV_BASIS_FOLD": "1"}, ACC_NAMES)
-    e_off, e_dflt, e_on, e_fold = _errors(off, ref), _errors(dflt, ref), _errors(on, ref), _errors(fold, ref)
-    worst_on = max(e_on[k] / max(e_off[k], 1e-9) for k in e_off)
+    assert err_on.count(USED) == len(ACC_NAMES) and err_on.count(FOLDED) == len(ACC_NAMES), err_on
+    assert err_on.count(HIDDEN) == len(ACC_NAMES), err_on
+    unf, _ = _run(tmp_path, "fp32", {**ON, "TM_CONV_BASIS_FOLD": "0"}, ACC_NAMES)
+    gs, err_gs = _run(tmp_path, "fp32", {**ON, "TM_CONV_BASIS_KIND": "gs"}, ACC_NAMES)
+    assert err_gs.count(USED) == len(ACC_NAMES) and HIDDEN not in err_gs, err_gs
+    e_off, e_dflt = _errors(off, ref), _errors(dflt, ref)
+    note = {}
+    for name, got in (("on", on), ("hidden, linear apart", unf), ("Gram-Schmidt", gs)):
+        e = _errors(got, ref)
+        note[name] = {k: round(e[k] / max(e_off[k], 1e-9), 2) for k in e_off}
+        print(f"fp32 error / the path off's, {name}: worst {max(note[name].values()):.2f}", note[name])
     for k in e_off:
-        assert e_dflt[k] <= 1.5 * e_off[k] + 1e-9, (k, e_dflt[k], e_off[k], f"forced on: {worst_on:.1f}x")
+        assert e_dflt[k] <= 1.5 * e_off[k] + 1e-9, (k, e_dflt[k], e_off[k], note)
     assert USED not in err and "fp32: off unless TM_CONV_BASIS=1" in err, err
-    print("fp32 error, path forced on / off, worst output:", f"{worst_on:.2f}",
-          {k: round(e_on[k] / max(e_off[k], 1e-9), 2) for k in e_off})
-    print("fp32 error, path forced on, folded / unfolded:",
-          {k: round(e_fold[k] / max(e_on[k], 1e-9), 2) for k in e_off})
 
 
 def test_conv_atomic_and_basis_together(tmp_path):
