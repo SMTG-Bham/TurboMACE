@@ -930,6 +930,7 @@ template <class Impl> void CudaEngineT<Impl>::prepare() {
   CB(cublasSetStream(E.blas, E.stream));
   try {
     fold_node_divs(E);
+    fuse_node_ops(E);
     if (cuda_detail::NvrtcPrefetch::threads() > 1) {  // compile the NVRTC programs beside the spline tables
       for (auto& op : E.ops) op->prefetch_jit(E, 0);
       cuda_detail::NvrtcPrefetch::get().flush();
@@ -1423,7 +1424,10 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
   }
 
   prof_mark("compute: begin");
-  if (!E.prepared) fold_node_divs(E);  // (before the first plan; idempotent)
+  if (!E.prepared) {  // (before the first plan; idempotent)
+    fold_node_divs(E);
+    fuse_node_ops(E);
+  }
   if (!E.prepared && cuda_detail::NvrtcPrefetch::threads() > 1) {  // compile the NVRTC programs beside the graph build and the spline tables
     for (auto& op : E.ops) op->prefetch_jit(E, N);
     cuda_detail::NvrtcPrefetch::get().flush();
@@ -1958,6 +1962,7 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
   // ------------------------------------------------ forward
   E.stage_mark(0);  // compute turbomace/timing: the graph is ready
   E.full_view();
+  ++E.loc_seq;  // (new positions: the conv passes locate their edges again)
   const int nY = int(E.values[0].cols);
   E.data_cur = E.data_fwd;
   for (size_t k = 0; k < E.data_fwd.size(); ++k)  // a replay left these on their replay buffers

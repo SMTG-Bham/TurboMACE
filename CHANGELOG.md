@@ -10,6 +10,9 @@
 
 ### Performance
 
+- CUDA: fewer kernels per call: the last layer's tail and both readouts in one kernel, the first skip folded into a
+  bias, spline rows located once (MACE-MP-0 Si 64 atoms: 45 -> 27 kernels, 0.55 -> 0.48 ms per ASE call fp32, 0.73 ->
+  0.66 fp64; 7% at 512 atoms). Same results to rounding; `TM_FUSE=0` restores the separate ops (#760).
 - ASE calculator on CUDA: about 0.1 ms less host time per call on small structures (15% at 64 atoms, 7% at 512 on an
   A100), with the same results (#749).
 - CUDA: density normalisation is folded into the linear layer before it, and several small kernels are merged or

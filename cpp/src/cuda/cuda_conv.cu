@@ -2796,6 +2796,19 @@ using turbomace::cuda_detail::csr_row;
     if (ne <= 0 || int64_t(E.loc_q.n) < ne || int64_t(E.loc_t.n) < 2 * ne) return {nullptr, nullptr};
     int32_t* q = E.loc_q.p - e0;
     fp2* t = reinterpret_cast<fp2*>(E.loc_t.p) - e0;
+    static const bool once_env = (env_int("TM_FUSE", 7) & 4) != 0;  // (#760) once per call on the full view
+    if (once_env && full && !E.geo_tiled) {
+      auto& K = E.loc_key;
+      const void* R = E.val(in[2]).provider;
+      if (K.seq == E.loc_seq && K.R == R && K.snd == snd && K.sp == sp_all && K.q == E.loc_q.p) return {q, t};
+      K.seq = E.loc_seq;
+      K.R = R;
+      K.snd = snd;
+      K.sp = sp_all;
+      K.q = E.loc_q.p;
+    } else {
+      E.loc_key.seq = -1;  // (a view's locations overwrite the buffer)
+    }
     k_conv_loc<<<nblocks(E.gv.N * 32, 128), 128, 0, E.stream>>>(E.gv.N, spl(E), E.gv.row_ptr.p, snd, sp_all,
                                                               E.gv.species.p, E.gv.r.p, q, t);
     return {q, t};

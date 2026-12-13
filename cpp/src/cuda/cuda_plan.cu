@@ -9,7 +9,7 @@ using namespace TM_NS;
 // Ops a tiled layer can run row by row (besides its leading conv)
 static const std::set<std::string>& row_local_ops() {
   static const std::set<std::string> s = {"linear", "elem_linear", "add", "act", "gate", "nl_gate", "node_div",
-                                          "symcon", "edge_sum", "zbl", "energy"};
+                                          "symcon", "edge_sum", "zbl", "energy", "readout"};
   return s;
 }
 

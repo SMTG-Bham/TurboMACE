@@ -712,6 +712,13 @@ struct CudaEngineImpl {
   DBuf<double> zbl_dv;  // ZBL dV/dr per edge from the forward, read by its backward (TM_ZBL_DV)
   DBuf<int32_t> loc_q;
   DBuf<fp> loc_t;
+  // (#760, TM_FUSE bit 2) the full view's locations in loc_q/loc_t: pipeline run loc_seq (counted per pipeline), for
+  // spline provider R and sender arrays snd/sp; a conv pass that finds them current skips k_conv_loc
+  int64_t loc_seq = 0;
+  struct {
+    int64_t seq = -1;
+    const void *R = nullptr, *snd = nullptr, *sp = nullptr, *q = nullptr;
+  } loc_key;
   int64_t loc_held() const { return int64_t(loc_q.n * sizeof(int32_t) + loc_t.n * sizeof(fp)); }
   // dead skin slots (#756, edge_dead_radius): k_geom writes no vec or Y row for them, so those buffers are zeroed once
   // per allocation (block address and size; [0] g.vec, [1] Y's data), and forgotten where they are freed
@@ -1303,6 +1310,9 @@ double edge_dead_radius(const CudaEngineImpl& E);  // cuda_radial.cu: skin slots
 // cuda_radial.cu (TM_LIN_DIV, default on): fold every node_div whose input is a linear's output read by nothing
 // else into that linear, before the first plan (idempotent; the node_div's output value is left unused)
 void fold_node_divs(CudaEngineImpl& E);
+// cuda_node_ops.cu (TM_FUSE, #760): fold chains of node ops into fewer launches (the readout tail into an elem_linear and
+// one readout op, an embedding's linear into the next linear's per-element bias), after fold_node_divs (idempotent)
+void fuse_node_ops(CudaEngineImpl& E);
 // cuda_node_ops.cu: a plain linear (shared weights, no bias) whose work a first conv's basis path takes over
 // (TM_CONV_BASIS_FOLD, cuda_conv.cu): fills f with its blocks, paths and weights and sets its hook (an empty hook
 // clears it). The linear's forward and backward call the hook first; true means the conv did that work this call.

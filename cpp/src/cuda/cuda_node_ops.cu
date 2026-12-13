@@ -21,6 +21,11 @@ __global__ void k_bias(int64_t N, int mul, const fp* b, fp* y) {
   const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (i < N * mul) y[i] += b[i % mul];
 }
+// a bias per element (CLinear::ebias, #760): row n of an l = 0 block gets the row of its species
+__global__ void k_bias_elem(int64_t N, int mul, const fp* b, const int32_t* species, fp* y) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i < N * mul) y[i] += b[int64_t(species[i / mul]) * mul + i % mul];
+}
 __global__ void k_axpy(int64_t n, fp a, const fp* x, fp* y) {
   const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (i < n) y[i] += a * x[i];
@@ -959,6 +964,13 @@ struct CLinear : COp {
   std::vector<DBuf<fp>> W;
   std::vector<std::pair<int, DBuf<fp>>> bias;
   bool per_elem;
+  // a bias per element on output block ebias_block (l = 0), [n_elements][mul]: an elem_linear of the species embedding
+  // added to this linear's output, folded in by fuse_node_ops (#760)
+  DBuf<fp> ebias;
+  int ebias_block = -1;
+  // no TF32 (fuse_node_ops: the elem_linear that carries the linear readout, which the separate ops computed
+  // in full fp32): cuBLAS above the small-row limit
+  bool fp32_exact = false;
   std::function<bool(CudaEngineImpl&, bool)> fold_hook;  // (linear_fold) true: a conv did this call's work
   CLinear(const Params& p, bool elem) : per_elem(elem) {
     ir_in = Irreps::from(p.ints("irreps_in"));
@@ -1020,7 +1032,7 @@ struct CLinear : COp {
   int tc2_mode = -1;      // TM_LIN_TC2: 0 the 64 x 64 tile kernel, 1 forced 128 x 64; default from tc2_min_n nodes
   int64_t tc2_min_n = 0;  // TM_LIN_TC2_N
   bool use_tc(const CudaEngineImpl& E, const void* x, const void* y) const {
-    if (sizeof(fp) != 4 || !ls_ok || tc_mode == 0 || ((uintptr_t(x) | uintptr_t(y)) & 15)) return false;
+    if (sizeof(fp) != 4 || !ls_ok || fp32_exact || tc_mode == 0 || ((uintptr_t(x) | uintptr_t(y)) & 15)) return false;
     return tc_mode == 1 || E.g.N > ls_max_n;
   }
   bool tc2_on(const CudaEngineImpl& E) const {  // the TF32 path takes the 128 x 64 kernel
@@ -1045,10 +1057,10 @@ struct CLinear : COp {
     const int64_t N = E.gv.N;
     std::vector<std::pair<int64_t, int64_t>> rng;  // node ranges and their element
     std::vector<int> rel;
-    if (!per_elem) {
+    if (!per_elem && !(ebias.p && !bwd)) {
       rng.push_back({0, N});
       rel.push_back(0);
-    } else {
+    } else {  // (a per-element bias: segments per element range too, with the shared weights)
       const auto& ep = E.gv.elem_ptr_h;  // range e holds element e % n_elements (ghost ranges follow)
       for (size_t e = 0; e + 1 < ep.size(); ++e)
         if (ep[e + 1] > ep[e]) {
@@ -1147,7 +1159,7 @@ struct CLinear : COp {
         if (A.nseg == lsm::MAXSEG || nterm + np > lsm::MAXTERM) flush();
         lsm::Seg& s = A.s[A.nseg++];
         s.y = y + N * By.off + a0 * d * By.mul;
-        s.bias = bp;
+        s.bias = !bwd && ebias.p && int(by) == ebias_block ? ebias.p + int64_t(rel[r]) * By.mul : bp;
         s.rs = rs ? rs + a0 : nullptr;
         s.rd = int(d);
         s.rows = int(rows);
@@ -1165,7 +1177,7 @@ struct CLinear : COp {
           const auto& Bx = ir_x.b[size_t(bwd ? bo : bi)];
           lsm::Term& t = A.t[nterm++];
           t.x = x + N * Bx.off + a0 * d * Bx.mul;
-          t.w = W[k].p + int64_t(rel[r]) * ir_in.b[size_t(bi)].mul * ir_out.b[size_t(bo)].mul;
+          t.w = W[k].p + (per_elem ? int64_t(rel[r]) * ir_in.b[size_t(bi)].mul * ir_out.b[size_t(bo)].mul : 0);
           t.K = Bx.mul;
           kmax = std::max(kmax, t.K);
         }
@@ -1245,6 +1257,10 @@ struct CLinear : COp {
       const auto& Bo = ir_out.b[bb.first];
       k_bias<<<nblocks(N * Bo.mul, 256), 256, 0, E.stream>>>(N, Bo.mul, bb.second.p,
                                                              y + N * Bo.off);
+    }
+    if (ebias.p && N) {
+      const auto& Bo = ir_out.b[size_t(ebias_block)];
+      k_bias_elem<<<nblocks(N * Bo.mul, 256), 256, 0, E.stream>>>(N, Bo.mul, ebias.p, E.gv.species.p, y + N * Bo.off);
     }
   }
   void backward(CudaEngineImpl& E) override {
@@ -1521,6 +1537,196 @@ struct CEnergy : COp {
   bool may_overwrite(int) const override { return zero_fold(); }
 };
 
+// ---------------------------------------------------------------- fused readout (#760, TM_FUSE bit 0)
+// The last layer's tail and both readouts in one op (fuse_node_ops): a MACE program's
+//   h2 = P(x) + S(h),  e1 = W2 act(W1 h2 + b1) + b2,  e0 = L0(h),  E_node = e0s[z] + scale (e0 + e1) + shift
+// (P the product linear of the last layer, S its element-dependent skip linear, h the previous layer's features, L0 the
+// first readout) becomes U = [S W1 | L0](h) (an elem_linear, before the last layer's conv) and this op, which reads x
+// and U: z = x (P W1) + U[:H] + b1, e1 = sum_h w2[h] act(z_h) + b2, e0 = U[H]. Its backward writes dE/dx and dE/dU
+// (dz and dE/de0), from which the elem_linear's backward adds dE/dh. P W1 and S W1 are composed once in float64, so
+// the energy differs from the separate ops by rounding only. One 32-lane group per node (kRoNodes per CTA): lane l
+// holds x[k] for k = l, l + 32, ..., sums its share of z for every h (A padded to HB columns, HB = 16 or 32 >= H),
+// and a halving exchange (the values split between lane pairs at offsets 16, 8, ...) leaves z_h for h = l HB / 32
+// in lane l, in a fixed order (the same bits from run to run).
+constexpr int kRoMaxIn = 4;
+struct ReadoutDev {
+  const fp* A;   // [K][HB]: P W1, zero-padded
+  const fp* b1;  // [H] or null
+  const fp* w2;  // [H]
+  fp b2, cst;  // the second linear's bias, the activation's constant
+  int fn, K, H, UW;
+  // the energy op's inputs in its order (k_energy_fwd / k_energy_bwd): kind 0 e0 (U[H]), 1 e1, 2 another node
+  // value ex[k] (pair repulsion; its gradient gx[k], overwritten where ow[k]); the first n_scaled are scaled
+  int n_in, n_scaled, kind[kRoMaxIn], ow[kRoMaxIn];
+  fp a[kRoMaxIn];  // dE_node/d input (k_energy_bwd's factors: scale or 1)
+  const fp* ex[kRoMaxIn];
+  fp* gx[kRoMaxIn];
+  double scale, shift;
+  const double* e0;
+};
+constexpr int kRoNodes = 4, kRoThreads = 32 * kRoNodes;
+// a row of A (HB values, 16-byte aligned) into registers, 16 bytes per load
+template <int HB> __device__ __forceinline__ void ro_row(const fp* Ar, fp (&r)[HB]) {
+  using V = std::conditional_t<sizeof(fp) == 4, float4, double2>;
+  constexpr int W = int(sizeof(V) / sizeof(fp));
+#pragma unroll
+  for (int q = 0; q < HB; q += W) {
+    const V t = reinterpret_cast<const V*>(Ar)[q / W];
+    memcpy(&r[q], &t, sizeof(V));
+  }
+}
+template <int HB, bool BWD>
+__global__ void __launch_bounds__(kRoThreads) k_readout(int64_t N, ReadoutDev a, const int32_t* species,
+                                                        const fp* P, const fp* U, fp* o, double* final,
+                                                        const fp* gE, fp* gP, fp* gU, int owP, int owU) {
+  const int j = int(threadIdx.x) / 32, l = int(threadIdx.x) % 32;
+  const int64_t n = int64_t(blockIdx.x) * kRoNodes + j;
+  if (n >= N) return;  // (whole 32-lane groups: no block-wide barrier follows)
+  fp v[HB];
+#pragma unroll
+  for (int q = 0; q < HB; ++q) v[q] = 0;
+  for (int k = l; k < a.K; k += 32) {
+    const fp x = P[n * a.K + k];
+    fp ar[HB];
+    ro_row<HB>(a.A + int64_t(k) * HB, ar);
+#pragma unroll
+    for (int q = 0; q < HB; ++q) v[q] = fma(x, ar[q], v[q]);
+  }
+  constexpr int stages = HB == 32 ? 5 : 4;  // (log2 HB; constant bounds keep v in registers)
+#pragma unroll
+  for (int st = 0; st < stages; ++st) {
+    const int c = HB >> st, o = 16 >> st;
+    const bool up = (l & o) != 0;
+#pragma unroll
+    for (int i = 0; i < HB / 2; ++i)
+      if (i < c / 2) {
+        const fp send = up ? v[i] : v[i + c / 2], keep = up ? v[i + c / 2] : v[i];
+        v[i] = keep + __shfl_xor_sync(0xffffffffu, send, o);
+      }
+  }
+  constexpr int o_rest = HB == 32 ? 0 : 32 / HB;  // offsets still to sum (lanes holding the same h)
+#pragma unroll
+  for (int o = o_rest / 2; o > 0; o >>= 1) v[0] += __shfl_xor_sync(0xffffffffu, v[0], o);
+  const int h = l / (32 / HB);  // (the exchange leaves h's sum in lanes h * 32 / HB, ...)
+  const bool mine = h < a.H && (l & (o_rest ? o_rest - 1 : 0)) == 0;  // one lane per h
+  fp z = 0;
+  if (h < a.H) {
+    z = v[0] + U[n * a.UW + h];
+    if (a.b1) z += a.b1[h];
+  }
+  if (!BWD) {
+    fp t = mine ? a.cst * d_act(a.fn, z) * a.w2[h] : fp(0);
+#pragma unroll
+    for (int o = 16; o > 0; o >>= 1) t += __shfl_xor_sync(0xffffffffu, t, o);
+    if (l == 0) {
+      const fp e1 = t + a.b2;
+      const fp el = U[n * a.UW + a.H];
+      auto val = [&](int k) { return a.kind[k] == 0 ? el : a.kind[k] == 1 ? e1 : a.ex[k][n]; };
+      fp acc = 0;  // (as k_energy_fwd; constant indices keep the arguments out of local memory)
+#pragma unroll
+      for (int k = 0; k < kRoMaxIn; ++k)
+        if (k < a.n_scaled) acc += fp(1) * val(k);
+      double f = a.e0[species[n]] + a.scale * double(acc) + a.shift;
+      fp ov = fp(f);
+#pragma unroll
+      for (int k = 0; k < kRoMaxIn; ++k)
+        if (k >= a.n_scaled && k < a.n_in) {
+          f += double(val(k));
+          ov = fp(f);
+        }
+      final[n] = f;
+      o[n] = ov;
+    }
+    return;
+  }
+  fp a1 = 0, a0 = 0;  // e1's and e0's factors
+  const fp g = gE[n];
+#pragma unroll
+  for (int k = 0; k < kRoMaxIn; ++k)
+    if (k < a.n_in) {
+      if (a.kind[k] == 1) a1 = a.a[k];
+      if (a.kind[k] == 0) a0 = a.a[k];
+      if (a.kind[k] == 2 && a.gx[k] && l == k) {  // (k_energy_bwd)
+        fp* y = a.gx[k] + n;
+        *y = (a.ow[k] ? fp(0) : *y) + a.a[k] * g;
+      }
+    }
+  const fp ge = a1 * g;
+  const fp dzl = h < a.H ? ge * a.w2[h] * a.cst * d_dact(a.fn, z) : fp(0);
+  if (mine) {
+    fp* g = gU + n * a.UW + h;
+    *g = owU ? dzl : *g + dzl;
+  }
+  if (l >= a.H && l < a.UW) {  // dE/de0, then U's padding columns
+    const fp e = l == a.H ? a0 * g : fp(0);
+    fp* g = gU + n * a.UW + l;
+    *g = owU ? e : *g + e;
+  }
+  fp dz[HB];  // every h's dz, from lane h * 32 / HB
+#pragma unroll
+  for (int q = 0; q < HB; ++q) dz[q] = __shfl_sync(0xffffffffu, dzl, q * (32 / HB));
+  for (int k = l; k < a.K; k += 32) {
+    fp ar[HB];
+    ro_row<HB>(a.A + int64_t(k) * HB, ar);
+    fp s = 0;
+#pragma unroll
+    for (int q = 0; q < HB; ++q) s = fma(ar[q], dz[q], s);
+    fp* g = gP + n * a.K + k;
+    *g = owP ? s : *g + s;
+  }
+}
+
+struct CReadout : COp {
+  ReadoutDev d{};
+  DBuf<fp> A, b1, w2;
+  DBuf<double> e0;
+  void declare(CudaEngineImpl& E) override {
+    E.val(out).kind = Kind::NodeScalar;
+    E.val(out).cols = 1;
+  }
+  void bwd_reads(std::vector<int>& v) const override {
+    v.push_back(in[0]);
+    v.push_back(in[1]);
+  }
+  int slot[kRoMaxIn] = {-1, -1, -1, -1};  // the energy input k's position in in[] (kind 2)
+  ReadoutDev args(CudaEngineImpl& E, bool bwd) const {
+    ReadoutDev a = d;
+    for (int k = 0; k < d.n_in; ++k)
+      if (d.kind[k] == 2) {
+        DValue& V = E.val(in[size_t(slot[k])]);
+        a.ex[k] = V.data.p;
+        a.gx[k] = bwd && V.needs_grad ? V.grad.p : nullptr;
+        a.ow[k] = bwd && ovw(slot[k]) ? 1 : 0;
+      }
+    a.A = A.p;
+    a.b1 = b1.p;
+    a.w2 = w2.p;
+    a.e0 = e0.p;
+    return a;
+  }
+  int hb() const { return d.H <= 16 ? 16 : 32; }
+  void forward(CudaEngineImpl& E) override {
+    const int64_t N = E.gv.N;
+    if (!N) return;
+    auto kf = hb() == 16 ? k_readout<16, false> : k_readout<32, false>;
+    kf<<<unsigned((N + kRoNodes - 1) / kRoNodes), kRoThreads, 0, E.stream>>>(
+        N, args(E, false), E.gv.species.p, E.val(in[0]).data.p, E.val(in[1]).data.p, E.val(out).data.p,
+        E.final_node_energy.p + E.gv.n0, nullptr, nullptr, nullptr, 0, 0);
+  }
+  void backward(CudaEngineImpl& E) override {
+    const int64_t N = E.gv.N;
+    if (!N) return;
+    if (!E.val(in[0]).needs_grad || !E.val(in[1]).needs_grad)
+      throw std::runtime_error("fused readout: both inputs need gradients");
+    auto kf = hb() == 16 ? k_readout<16, true> : k_readout<32, true>;
+    kf<<<unsigned((N + kRoNodes - 1) / kRoNodes), kRoThreads, 0, E.stream>>>(
+        N, args(E, true), E.gv.species.p, E.val(in[0]).data.p, E.val(in[1]).data.p, nullptr, nullptr, E.val(out).grad.p,
+        E.val(in[0]).grad.p, E.val(in[1]).grad.p, ovw(0) ? 1 : 0, ovw(1) ? 1 : 0);
+  }
+  // x and U: every element, either way; the other energy inputs as the energy op
+  bool may_overwrite(int q) const override { return q == 0 || q == 1 || zero_fold(); }
+};
+
 struct CNodeInput : COp {
   Irreps ir;
   explicit CNodeInput(const Params& p) : ir(Irreps::from(p.ints("irreps_out"))) {}
@@ -1567,9 +1773,328 @@ struct CFieldInput : COp {
 
 }  // namespace
 
+// ============================================================================ op fusion (#760)
+namespace {
+std::vector<double> fuse_download(const fp* p, size_t n) {
+  std::vector<fp> h(n);
+  if (n) CK(cudaMemcpy(h.data(), p, n * sizeof(fp), cudaMemcpyDeviceToHost));
+  return std::vector<double>(h.begin(), h.end());
+}
+// composed weights that are subnormal in this precision are zero, as add_op flushes the program's parameters
+void fuse_flush(std::vector<double>& v) {
+  for (auto& x : v)
+    if (std::abs(x) < double(std::numeric_limits<fp>::min())) x = 0.0;
+}
+// a linear the rewrites can read as plain matrices: no folded node_div, no conv hook, one input
+CLinear* fuse_linear(COp* op) {
+  auto* L = dynamic_cast<CLinear*>(op);
+  if (!L || L->fold || L->fold_hook || L->ebias.p || L->in.size() != 1) return nullptr;
+  return L;
+}
+bool same_ir(const Irreps& a, const Irreps& b) {
+  if (a.b.size() != b.b.size()) return false;
+  for (size_t k = 0; k < a.b.size(); ++k)
+    if (a.b[k].mul != b.b[k].mul || a.b[k].l != b.b[k].l || a.b[k].p != b.b[k].p) return false;
+  return true;
+}
+bool scalar_block(const Irreps& ir, int b) { return b >= 0 && b < int(ir.b.size()) && ir.b[size_t(b)].l == 0; }
+// the weights of path k for element e, [mul_in][mul_out]
+std::vector<double> fuse_weights(const CLinear& L, size_t k, int e) {
+  const auto [bi, bo] = L.paths[k];
+  const size_t n = size_t(L.ir_in.b[size_t(bi)].mul) * size_t(L.ir_out.b[size_t(bo)].mul);
+  return fuse_download(L.W[k].p + (L.per_elem ? size_t(e) * n : 0), n);
+}
+}  // namespace
+
+// TM_FUSE (bit mask, default 3; 0 runs the program's ops as given, bit-identical to before #760):
+// bit 0, the last layer's tail and the readouts as one elem_linear and one fused readout op (CReadout);
+// bit 1, an element-dependent linear of the species embedding added to a linear's output (MACE's first skip
+// connection) as that linear's per-element bias (CLinear::ebias, a table computed once in float64).
+// Both remove launches and passes at every size; the results differ from the separate ops by rounding only.
+void fuse_node_ops(CudaEngineImpl& E) {
+  static const int mask = int(env_int("TM_FUSE", 7));
+  if (!(mask & 3)) return;
+  auto& ops = E.ops;
+  E.reorder_ops(false);  // program order
+  auto listed = [&](int v) {
+    const auto& a = E.out_values;
+    const auto& b = E.grad_out_values;
+    return std::find(a.begin(), a.end(), v) != a.end() || std::find(b.begin(), b.end(), v) != b.end();
+  };
+  auto producer = [&](int v) -> int {
+    for (int i = 0; i < int(ops.size()); ++i)
+      if (ops[size_t(i)]->out == v) return i;
+    return -1;
+  };
+  auto readers = [&](int v) {
+    int r = 0;
+    for (auto& op : ops)
+      for (int u : op->in) r += u == v;
+    return r;
+  };
+  auto drop_value = [&](int v) {  // as fold_node_divs leaves a folded value: never computed or planned
+    DValue& V = E.val(v);
+    V.folded = true;
+    V.needs_grad = false;
+    V.kind = Kind::NodeFeat;
+    V.ir = Irreps{};
+    V.data = Slot{};
+    V.grad = Slot{};
+  };
+  // the only reader of v is op i (and v is no requested output)
+  auto sole = [&](int v) { return v >= 0 && readers(v) == 1 && !listed(v); };
+  bool changed = false;
+
+  // ---- bit 0: the readout tail
+  for (int ie = 0; (mask & 1) && ie < int(ops.size()); ++ie) {
+    auto* En = dynamic_cast<CEnergy*>(ops[size_t(ie)].get());
+    if (!En || En->tag != "energy" || En->in.size() < 2 || En->in.size() > size_t(kRoMaxIn) || En->out != E.E_id)
+      continue;
+    if (std::set<int>(En->in.begin(), En->in.end()).size() != En->in.size()) break;
+    // which input is the linear readout (L0: h -> 1x0e) and which the MLP's (L2 act L1); others pass through
+    const int nin = int(En->in.size());
+    int il = -1, im = -1;
+    for (int q = 0; q < nin && il < 0; ++q) {
+      const int p = producer(En->in[size_t(q)]);
+      CLinear* L = p >= 0 ? fuse_linear(ops[size_t(p)].get()) : nullptr;
+      if (L && L->tag == "linear" && L->bias.empty() && L->paths.size() == 1 && L->ir_out.b.size() == 1 &&
+          L->ir_out.b[0].mul == 1 && L->ir_out.b[0].l == 0 && scalar_block(L->ir_in, L->paths[0].first)) {
+        // (the MLP's last linear has the same shape: the linear readout is the one whose input is not an act)
+        const int pa = producer(L->in[0]);
+        if (pa < 0 || ops[size_t(pa)]->tag != "act") il = q;
+      }
+    }
+    if (il < 0) break;
+    for (int q = 0; q < nin && im < 0; ++q) {
+      const int p = q == il ? -1 : producer(En->in[size_t(q)]);
+      CLinear* L = p >= 0 ? fuse_linear(ops[size_t(p)].get()) : nullptr;
+      const int pa = L ? producer(L->in[0]) : -1;
+      if (pa >= 0 && ops[size_t(pa)]->tag == "act") im = q;
+    }
+    if (im < 0) break;
+    const int iL0 = producer(En->in[size_t(il)]), iL2 = producer(En->in[size_t(im)]);
+    CLinear* L0 = fuse_linear(ops[size_t(iL0)].get());
+    CLinear* L2 = fuse_linear(ops[size_t(iL2)].get());
+    if (!L2 || L2->tag != "linear" || L2->paths.size() != 1 || L2->ir_out.b.size() != 1 || L2->ir_out.b[0].mul != 1 ||
+        L2->ir_in.b.size() != 1 || L2->ir_in.b[0].l != 0 || L2->ir_out.b[0].l != 0)
+      break;
+    const int iA = producer(L2->in[0]);
+    auto* Ac = iA >= 0 ? dynamic_cast<CAct*>(ops[size_t(iA)].get()) : nullptr;
+    if (!Ac || Ac->tag != "act") break;
+    const int iL1 = producer(Ac->in[0]);
+    CLinear* L1 = iL1 >= 0 ? fuse_linear(ops[size_t(iL1)].get()) : nullptr;
+    if (!L1 || L1->tag != "linear" || L1->paths.size() != 1 || L1->ir_out.b.size() != 1 || L1->ir_out.b[0].l != 0 ||
+        !scalar_block(L1->ir_in, L1->paths[0].first))
+      break;
+    const int H = L1->ir_out.b[0].mul, UW = (H + 1 + 3) / 4 * 4;
+    if (H < 1 || UW > 32 || L2->ir_in.b[0].mul != H) break;
+    const int iAdd = producer(L1->in[0]);
+    if (iAdd < 0 || ops[size_t(iAdd)]->tag != "add" || ops[size_t(iAdd)]->in.size() != 2) break;
+    // the add's inputs: P (a linear of x, the last layer's product) and S (a linear of h, L0's input)
+    const int h = L0->in[0];
+    int iP = -1, iS = -1;
+    for (int q = 0; q < 2; ++q) {
+      const int p = producer(ops[size_t(iAdd)]->in[size_t(q)]);
+      CLinear* L = p >= 0 ? fuse_linear(ops[size_t(p)].get()) : nullptr;
+      if (!L) continue;
+      if (L->in[0] == h && iS < 0) iS = p;
+      else if (L->in[0] != h && iP < 0) iP = p;
+    }
+    if (iP < 0 || iS < 0) break;
+    CLinear* P = fuse_linear(ops[size_t(iP)].get());
+    CLinear* S = fuse_linear(ops[size_t(iS)].get());
+    const int bh = L1->paths[0].first, b0 = L0->paths[0].first;  // h2's scalar block, h's scalar block
+    const int x = P->in[0];
+    if (P->tag != "linear" || P->per_elem || !P->bias.empty() || !S->bias.empty() || P->paths.size() != 1 ||
+        P->paths[0].second != bh || P->ir_in.b.size() != 1 || P->ir_in.b[0].l != 0 || S->paths.size() != 1 ||
+        S->paths[0].first != b0 || S->paths[0].second != bh || !same_ir(S->ir_in, L0->ir_in) ||
+        !same_ir(P->ir_out, L1->ir_in) || !same_ir(S->ir_out, L1->ir_in) || !same_ir(E.val(h).ir, L0->ir_in) ||
+        !same_ir(E.val(x).ir, P->ir_in))
+      break;
+    const int K = P->ir_in.b[0].mul, Kh = L1->ir_in.b[size_t(bh)].mul, Ks = L0->ir_in.b[size_t(b0)].mul;
+    if (K > 512 || !E.val(x).needs_grad || !E.val(h).needs_grad || x == h) break;
+    const int v_add = ops[size_t(iAdd)]->out, v_l1 = L1->out, v_a = Ac->out;
+    bool ok = sole(L0->out) && sole(L2->out) && sole(v_a) && sole(v_l1) && sole(v_add) && sole(P->out) &&
+              sole(S->out);
+    if (!ok) break;
+    // composed weights (float64)
+    const std::vector<double> wp = fuse_weights(*P, 0, 0), w1 = fuse_weights(*L1, 0, 0), wl0 = fuse_weights(*L0, 0, 0),
+                              w2 = fuse_weights(*L2, 0, 0);
+    const int HB = H <= 16 ? 16 : 32;  // (k_readout's padded row)
+    std::vector<double> A(size_t(K) * size_t(HB), 0.0);
+    for (int k = 0; k < K; ++k)
+      for (int c = 0; c < Kh; ++c)
+        for (int q = 0; q < H; ++q) A[size_t(k) * HB + q] += wp[size_t(k) * Kh + c] * w1[size_t(c) * H + q];
+    const int nel = E.n_elements;
+    std::vector<double> M(size_t(nel) * Ks * UW, 0.0);
+    for (int e = 0; e < nel; ++e) {
+      const std::vector<double> ws = fuse_weights(*S, 0, S->per_elem ? e : 0);
+      double* m = M.data() + size_t(e) * Ks * UW;
+      for (int k = 0; k < Ks; ++k) {
+        for (int c = 0; c < Kh; ++c)
+          for (int q = 0; q < H; ++q) m[size_t(k) * UW + q] += ws[size_t(k) * Kh + c] * w1[size_t(c) * H + q];
+        m[size_t(k) * UW + H] = wl0[size_t(k)];
+      }
+    }
+    fuse_flush(A);
+    fuse_flush(M);
+    // U = [S W1 | L0](h): an elem_linear on h's scalar block, in S's place (before the last layer's conv)
+    Params pu;
+    std::vector<int64_t> fl;
+    for (const auto& B : L0->ir_in.b) fl.insert(fl.end(), {int64_t(B.mul), int64_t(B.l), int64_t(B.p)});
+    pu.I["irreps_in"] = fl;
+    pu.I["irreps_out"] = {int64_t(UW), 0, 1};
+    pu.I["paths"] = {int64_t(b0), 0};
+    pu.F["w0"] = M;
+    auto ra = make_cuda_node_op("elem_linear", pu);
+    if (auto* rl = dynamic_cast<CLinear*>(ra.get())) rl->fp32_exact = true;
+    ra->tag = "elem_linear";
+    ra->in = {h};
+    ra->out = S->out;
+    const int rb_in_u = S->out;
+    auto rb = std::make_unique<CReadout>();
+    rb->tag = "readout";
+    rb->in = {x, S->out};
+    rb->d.n_in = nin;
+    rb->d.n_scaled = int(En->n_scaled);
+    for (int q = 0; q < nin; ++q) {
+      rb->d.kind[q] = q == il ? 0 : q == im ? 1 : 2;
+      rb->d.a[q] = fp(int64_t(q) < En->n_scaled ? En->scale : 1.0);
+      if (rb->d.kind[q] == 2) {
+        rb->slot[q] = int(rb->in.size());
+        rb->in.push_back(En->in[size_t(q)]);
+      }
+    }
+    rb->out = En->out;
+    rb->d.fn = Ac->fn;
+    rb->d.cst = Ac->cst;
+    rb->d.K = K;
+    rb->d.H = H;
+    rb->d.UW = UW;
+    rb->d.scale = En->scale;
+    rb->d.shift = En->shift;
+    rb->d.b2 = 0;
+    for (auto& bb : L2->bias) rb->d.b2 = fuse_download(bb.second.p, 1)[0];
+    for (auto& bb : L1->bias) rb->b1.upload(fuse_download(bb.second.p, size_t(H)));
+    rb->A.upload(A);
+    rb->w2.upload(w2);
+    {
+      std::vector<double> e0(std::min(En->e0.n, size_t(nel)));  // (DBuf.n: the capacity)
+      if (!e0.empty()) CK(cudaMemcpy(e0.data(), En->e0.p, e0.size() * sizeof(double), cudaMemcpyDeviceToHost));
+      rb->e0.upload(e0);
+    }
+    const std::vector<int> gone = {P->out, v_add, L0->out, v_l1, v_a, L2->out};
+    const std::set<int> drop = {iP, iAdd, iL0, iL1, iA, iL2};
+    ops[size_t(iS)] = std::move(ra);
+    ops[size_t(ie)] = std::move(rb);
+    std::vector<std::unique_ptr<COp>> kept;
+    for (int i = 0; i < int(ops.size()); ++i)
+      if (!drop.count(i)) kept.push_back(std::move(ops[size_t(i)]));
+    ops = std::move(kept);
+    for (int v : gone) drop_value(v);
+    const int u = rb_in_u;
+    E.val(u).ir = Irreps{};
+    for (auto& op : ops)
+      if (op->out == u || op->out == E.E_id) op->declare(E);  // U: UW x 0e
+    E.val(u).needs_grad = true;
+    if (env_flag("TM_DEBUG")) fprintf(stderr, "fuse: readout tail as one elem_linear and a fused readout (K %d, H %d)\n", K, H);
+    changed = true;
+    break;
+  }
+
+  // ---- bit 1: y = P(x) + S(embed) -> P(x) with a per-element bias S(embed row of the species)
+  for (int ia = 0; (mask & 2) && ia < int(ops.size()); ++ia) {
+    COp& ad = *ops[size_t(ia)];
+    if (ad.tag != "add" || ad.in.size() != 2 || ad.in[0] == ad.in[1] || listed(ad.out)) continue;
+    int iP = -1, iS = -1, iEm = -1;
+    for (int q = 0; q < 2; ++q) {
+      const int p = producer(ad.in[size_t(q)]);
+      CLinear* L = p >= 0 ? fuse_linear(ops[size_t(p)].get()) : nullptr;
+      if (!L) continue;
+      const int pe = producer(L->in[0]);
+      if (pe >= 0 && ops[size_t(pe)]->tag == "embed" && dynamic_cast<CEmbed*>(ops[size_t(pe)].get()) && iS < 0) {
+        iS = p;
+        iEm = pe;
+      } else if (L->tag == "linear" && !L->per_elem && iP < 0) {
+        iP = p;
+      }
+    }
+    if (iP < 0 || iS < 0) {
+      if (env_flag("TM_DEBUG")) {
+        std::string t;
+        for (int u : ad.in) {
+          const int p = producer(u);
+          t += p < 0 ? std::string(" -") : " " + ops[size_t(p)]->tag + (fuse_linear(ops[size_t(p)].get()) ? "" : "*");
+        }
+        fprintf(stderr, "fuse: add not folded (inputs from%s)\n", t.c_str());
+      }
+      continue;
+    }
+    CLinear* P = fuse_linear(ops[size_t(iP)].get());
+    CLinear* S = fuse_linear(ops[size_t(iS)].get());
+    auto* Em = static_cast<CEmbed*>(ops[size_t(iEm)].get());
+    const char* why = !sole(P->out) || !sole(S->out) ? "other readers" : !P->bias.empty() ? "the linear has a bias"
+                      : !same_ir(P->ir_out, S->ir_out) || !same_ir(E.val(ad.out).ir, P->ir_out) ? "irreps differ"
+                      : !same_ir(S->ir_in, Em->ir) || S->paths.empty() ? "not the embedding's linear" : nullptr;
+    if (why) {
+      if (env_flag("TM_DEBUG")) fprintf(stderr, "fuse: embedding linear not folded (%s)\n", why);
+      continue;
+    }
+    const int ob = S->paths[0].second;
+    bool ok = scalar_block(P->ir_out, ob);
+    for (const auto& [bi, bo] : S->paths) ok = ok && bo == ob && scalar_block(S->ir_in, bi);
+    for (const auto& bb : S->bias) ok = ok && bb.first == ob;
+    const int nel = E.n_elements, D = int(Em->ir.dim), mo = P->ir_out.b[size_t(ob)].mul;
+    if (!ok || int64_t(Em->table.n) < int64_t(nel) * D) {  // (DBuf.n: the capacity)
+      if (env_flag("TM_DEBUG"))
+        fprintf(stderr, "fuse: embedding linear not folded (%s)\n", ok ? "embedding table size" : "not scalar blocks");
+      continue;
+    }
+    const std::vector<double> T = fuse_download(Em->table.p, size_t(nel) * size_t(D));
+    std::vector<double> tab(size_t(nel) * mo, 0.0);
+    for (int e = 0; e < nel; ++e) {
+      double* t = tab.data() + size_t(e) * mo;
+      for (size_t k = 0; k < S->paths.size(); ++k) {
+        const auto& Bi = S->ir_in.b[size_t(S->paths[k].first)];
+        const std::vector<double> w = fuse_weights(*S, k, S->per_elem ? e : 0);
+        for (int c = 0; c < mo; ++c) {
+          double s = 0;
+          for (int i = 0; i < Bi.mul; ++i) s += T[size_t(e) * D + size_t(Bi.off) + size_t(i)] * w[size_t(i) * mo + c];
+          t[c] += s;
+        }
+      }
+      for (const auto& bb : S->bias) {
+        const std::vector<double> b = fuse_download(bb.second.p, size_t(mo));
+        for (int c = 0; c < mo; ++c) t[c] += b[size_t(c)];
+      }
+    }
+    fuse_flush(tab);
+    P->ebias.upload(tab);
+    P->ebias_block = ob;
+    const int old_p = P->out, old_s = S->out, h0 = S->in[0];
+    P->out = ad.out;
+    std::set<int> drop = {ia, iS};
+    if (readers(h0) == 1 && !listed(h0)) drop.insert(iEm);  // (S was the embedding's only reader)
+    std::vector<std::unique_ptr<COp>> kept;
+    for (int i = 0; i < int(ops.size()); ++i)
+      if (!drop.count(i)) kept.push_back(std::move(ops[size_t(i)]));
+    ops = std::move(kept);
+    drop_value(old_p);
+    drop_value(old_s);
+    if (drop.count(iEm)) drop_value(h0);
+    if (env_flag("TM_DEBUG")) fprintf(stderr, "fuse: embedding linear as a per-element bias (%d columns)\n", mo);
+    changed = true;
+    ia = -1;  // (indices moved: look again)
+  }
+  if (!changed) return;
+  for (size_t i = 0; i < ops.size(); ++i) ops[i]->order = int(i);
+  E.plan_key[0] = -1;
+  E.stale_graph();
+}
+
 bool linear_fold(COp& op, LinearFoldView& f, std::function<bool(CudaEngineImpl&, bool)> hook) {
   auto* L = dynamic_cast<CLinear*>(&op);
-  if (!L || L->per_elem || !L->bias.empty() || L->in.size() != (L->fold ? 2u : 1u)) return false;
+  if (!L || L->per_elem || !L->bias.empty() || L->ebias.p || L->in.size() != (L->fold ? 2u : 1u)) return false;
   f.taken = [L] { return L->in.size() != (L->fold ? 2u : 1u); };
   f.div_fwd = [L](CudaEngineImpl& E, fp* y) {
     if (L->fold) L->fold->forward_inplace(E, y);
