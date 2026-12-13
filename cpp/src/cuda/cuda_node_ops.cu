@@ -317,6 +317,7 @@ struct Args {
   Term t[MAXTERM];
   int64_t hoff;  // k_lin_mx: the weights' low halves, this many halves after the high ones (Term::w)
   const int* dsh;  // k_lin_mx: non-null, the weights' exponents on the device (Term::pad indexes it; mx_gemms)
+  int fix;         // k_lin_mx: each k16 fragment rounded up in magnitude when its last bit is odd (TM_MX_FIX)
 };
 template <class T> struct Vec;
 template <> struct Vec<float> { using T = float4; };
@@ -1202,7 +1203,9 @@ __global__ void __launch_bounds__(BN * 2) k_lin_simt(const __grid_constant__ lsm
 // scaled per k16 step by the power of two that puts its largest |x| there in [2^14, 2^15) (the quad of lanes
 // sharing the row finds it), so a row's precision follows its own size, not the system's largest value (one close
 // contact cannot coarsen the rest). Each k16 step's three products go into a fresh fragment, which is unscaled into
-// the fp32 sum with one rounded FMA: the tensor cores' truncating adds then see the sum of 16 products only. Tiles
+// the fp32 sum with one rounded FMA: the tensor cores' truncating adds then see the sum of 16 products only, and the
+// fragment is first rounded up in magnitude when its last bit is odd (TM_MX_FIX), which takes the truncation's bias
+// (about -0.7 ulp per fragment, toward zero: it adds up over atoms in the energy and over edges in the stress). Tiles
 // of 128 x BN outputs, 8 warps of 32 x BN/2, K chunks of 32 through a two-stage cp.async pipeline. Each output is
 // one sum in a fixed order (terms in order, k ascending) that depends on nothing but its row and column.
 // SC as k_lin_tc2's: 1, the outputs times 1 / (a rho + b) (forward); 2, the A rows times it as they are read.
@@ -1211,6 +1214,10 @@ constexpr int MXM = 128, MXK = 32, MXAS = MXK + 8, MXBS = MXK + 8;  // rows per 
 template <int BN> constexpr int mx_stage() { return MXM * MXAS * 4 + 2 * BN * MXBS * 2; }  // bytes per stage
 template <int BN> constexpr int mx_smem() { return 2 * mx_stage<BN>(); }
 }  // namespace lsm
+inline int mx_fix() {  // TM_MX_FIX=0: no rounding correction of the fragments (k_lin_mx)
+  static const int on = env_int("TM_MX_FIX", 1) != 0;
+  return on;
+}
 __device__ __forceinline__ void mx_split(float x0, float x1, unsigned& hi, unsigned& lo) {  // (x0 the low half)
   asm("cvt.rn.f16x2.f32 %0, %1, %2;" : "=r"(hi) : "f"(x1), "f"(x0));
   float h0, h1;
@@ -1353,6 +1360,15 @@ __global__ void __launch_bounds__(256, 2) k_lin_mx(const __grid_constant__ lsm::
           for (int mt = 0; mt < MT; ++mt) mx_mma(tmp[mt], ah[mt], bl0, bl1);
 #pragma unroll
           for (int mt = 0; mt < MT; ++mt) mx_mma(tmp[mt], ah[mt], bh0, bh1);
+          if (a.fix) {  // the MMAs truncate (toward zero): +1/2 ulp on average takes that bias out of the sums
+#pragma unroll
+            for (int mt = 0; mt < MT; ++mt)
+#pragma unroll
+              for (int q = 0; q < 4; ++q) {
+                const unsigned b = __float_as_uint(tmp[mt][q]);
+                tmp[mt][q] = __uint_as_float(b + (b & 1u));
+              }
+          }
 #pragma unroll
           for (int mt = 0; mt < MT; ++mt) {
             acc[mt][nt][0] = fmaf(tmp[mt][0], u[mt][0], acc[mt][nt][0]);
@@ -1574,6 +1590,7 @@ bool mx_gemms(CudaEngineImpl& E, const std::vector<MxGemm>& g, int64_t hoff, con
     lsm::Args a{};
     a.hoff = hoff;
     a.dsh = dsh;
+    a.fix = mx_fix();
     int64_t ncta = 0;
     auto flush = [&]() {
       if (!a.nseg) return;
@@ -1901,7 +1918,7 @@ struct CLinear : COp {
       for (const auto& B : (bwd ? ir_in : ir_out).b) c128 += (E.g.N * (2 * B.l + 1) + 127) / 128 * ((B.mul + 127) / 128);
       mbn = c128 >= 2 * int64_t(E.n_sm) ? 128 : 64;
     }
-    if (mx) A.hoff = mx_hoff;
+    if (mx) A.hoff = mx_hoff, A.fix = mx_fix();
     if (rs && (bwd ? tc2 || bg || mx : !narrow && !accumulate)) {
       A.scale = 1;
       A.sa = fold->a;
