@@ -727,6 +727,10 @@ struct CudaEngineImpl {
   DBuf<double> zbl_dv;  // ZBL dV/dr per edge from the forward, read by its backward (TM_ZBL_DV)
   DBuf<int32_t> loc_q;
   DBuf<fp> loc_t;
+  // (TM_CONV_ORDER) the forward's per-position records: each receiver's edges in spline-row order, [3][loc_q.n]
+  // (edge, sender, row) and their (t, 1/h) pairs
+  DBuf<int32_t> loc_o;
+  DBuf<fp> loc_ot;
   // (#760, TM_FUSE bit 2) the full view's locations in loc_q/loc_t: pipeline run loc_seq (counted per pipeline), for
   // spline provider R and sender arrays snd/sp; a conv pass that finds them current skips k_conv_loc
   int64_t loc_seq = 0;
@@ -734,7 +738,9 @@ struct CudaEngineImpl {
     int64_t seq = -1;
     const void *R = nullptr, *snd = nullptr, *sp = nullptr, *q = nullptr;
   } loc_key;
-  int64_t loc_held() const { return int64_t(loc_q.n * sizeof(int32_t) + loc_t.n * sizeof(fp)); }
+  int64_t loc_held() const {
+    return int64_t((loc_q.n + loc_o.n) * sizeof(int32_t) + (loc_t.n + loc_ot.n) * sizeof(fp));
+  }
   // fixed-point dE/dH sums of the conv receiver passes (#766, cuda_conv.cu): one buffer for every conv,
   // [H rows * in_dim][2], and its out-of-range flag; sized by conv_gx_prepare for untiled calls whose convs all take
   // that pass (gx_plan), which then need no per-edge dE/dH rows (choose_ghbuf)
@@ -777,6 +783,8 @@ struct CudaEngineImpl {
     tile_gr = DBuf<fp>();
     loc_q = DBuf<int32_t>();
     loc_t = DBuf<fp>();
+    loc_o = DBuf<int32_t>();
+    loc_ot = DBuf<fp>();
     for (auto& b : g.scr) b = DBuf<char>();
     g.scr_elem = DBuf<int64_t>();
     g.mscr = DBuf<char>();
@@ -1346,6 +1354,7 @@ int conv_alias_input(CudaEngineImpl& E, const COp& op);
 // cuda_conv.cu, per-edge spline locations (TM_CONV_LOC): on (env); bytes of the buffer for edges (0: not used by
 // this model); size it for this call before the plan (graph-sized untiled, tile-sized with tile rows)
 bool conv_loc_env();
+bool conv_order_env();  // the conv forward walks each receiver's edges in spline-row order (TM_CONV_ORDER)
 bool conv_atomic_on();   // conv dE/dH by atomics in the receiver pass (untiled; unless TM_DETERMINISTIC=1)
 bool conv_ghskip_env();  // TM_CONV_GHSKIP: no per-edge dE/dH rows past the cutoff (default on)
 int64_t conv_loc_bytes(const CudaEngineImpl& E, int64_t edges);
