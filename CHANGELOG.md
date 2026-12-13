@@ -12,6 +12,8 @@
 
 - ASE calculator on CUDA: about 0.1 ms less host time per call on small structures (15% at 64 atoms, 7% at 512 on an
   A100), with the same results (#749).
+- ASE calculator on CUDA: the Atoms copy is taken while the device runs, about 15 us less per call at 64 atoms
+  (`TM_ASE_LAUNCH_FIRST=0` restores the old order); same results.
 - CUDA: density normalisation is folded into the linear layer before it, and several small kernels are merged or
   faster (add backward, virial sums, dE/dY loads), with the same bits. fp32 linears switch to the TF32 kernel from
   768 atoms instead of 1280 (about 6% faster at 1000 atoms); fp32 energies in that range then carry the TF32

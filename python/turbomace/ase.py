@@ -55,6 +55,10 @@ def _voigt(s):
     return full_3x3_to_voigt_6_stress(s)
 
 
+def _launch_first() -> bool:
+    return os.environ.get("TM_ASE_LAUNCH_FIRST", "") != "0"
+
+
 _ARRAY_CHANGES = tuple(c for c in all_changes if c not in ("cell", "pbc"))
 _INF = float("inf")
 
@@ -304,15 +308,18 @@ class TurboMACECalculator(Calculator):
         system_changes : list of str, optional
             Changes since the last calculation, as given by ASE.
         """
-        # ASE's Calculator.calculate: keep a copy of the atoms and make sure the directory exists (the directory is
-        # looked at once per value rather than on every step)
-        if atoms is not None:
-            self._snapshot(atoms)
-        if getattr(self, "_directory_seen", None) != self._directory:
+        # ASE's Calculator.calculate keeps a copy of the atoms (self.atoms) and makes sure the directory exists. On the
+        # CUDA fast path the engine is launched first, from ``atoms`` itself (the copy has the same values), and the
+        # copy is made while the device runs (TM_ASE_LAUNCH_FIRST=0: the copy first, A/B)
+        src = self.atoms if atoms is None else atoms
+        if getattr(self, "_directory_seen", None) != self._directory:  # looked at once per value, not every step
             os.makedirs(self._directory, exist_ok=True)
             self._directory_seen = self._directory
+        if atoms is not None and not _launch_first():
+            self._snapshot(atoms)
+            atoms, src = None, self.atoms
         # the stress volume (a 3x3 determinant) changes only with the cell, the periodic flags or the model: kept
-        cell_array, pbc = self.atoms.cell.array, self.atoms.pbc
+        cell_array, pbc = src.cell.array, src.pbc
         key = (cell_array.tobytes(), pbc.tobytes(), cell_array.dtype, pbc.dtype, self.model.is_polar)
         held = getattr(self, "_volume_held", None)
         if held is not None and held[0] == key:
@@ -325,12 +332,18 @@ class TurboMACECalculator(Calculator):
         want_stresses = want_stress and "stresses" in properties  # per-atom stresses
         # the features are read from atoms.info once per calculation: for the engine and as the state compared by
         # check_state (features_from_atoms returns new arrays, never views of atoms.info or atoms.arrays)
-        features = features_from_atoms(self.model.program, [self.atoms])
-        res = None
-        if self.model.is_cuda and self.neighbors.skin > 0 and not want_stresses:
-            ref, cell, pbc, pos = self.neighbors.topology(self.atoms)
-            res = self.model._compute_skin_cuda(self.atoms, ref, cell, pbc, pos, want_stress, want_energies,
-                                                features=features, volume=volume)
+        features = features_from_atoms(self.model.program, [src])
+        res = pending = None
+        try:
+            if self.model.is_cuda and self.neighbors.skin > 0 and not want_stresses:
+                ref, cell, pbc, pos = self.neighbors.topology(src)
+                pending = self.model._launch_skin_cuda(src, ref, cell, pbc, pos, want_stress, want_energies,
+                                                       features=features, volume=volume)
+        finally:  # (while the device runs)
+            if atoms is not None:
+                self._snapshot(atoms)
+            if pending is not None:
+                res = self.model._collect_skin_cuda(pending)
         if res is None:
             with omp_threads(self.model):  # the model's num_threads
                 g, cells, pbcs = self.neighbors(self.atoms)

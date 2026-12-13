@@ -104,6 +104,7 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | Setting | Effect |
 | --- | --- |
 | `TM_ASE_CHECK=0` | Use ASE's check_state implementation for calculator change detection. |
+| `TM_ASE_LAUNCH_FIRST=0` | CUDA ASE fast path: copy the Atoms snapshot before the launch, not while the device runs. |
 | `TM_ASE_SNAPSHOT=0` | Copy the ASE Atoms snapshot afresh on each calculation. |
 | `TM_DEVICE_GRAPH_EDGES=n` | Build the CUDA engine graph on device from n edges (default 1). Smaller graphs use the host. |
 | `TM_GRAPH_CHECK=0` | Read CUDA graph validation flags in a separate synchronisation. |
