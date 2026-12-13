@@ -24,8 +24,10 @@
 - CUDA fp64: the first interaction layer sums the radial MLP's hidden layer over each atom's edges and finishes
   with dense products that include the following linear, about 13% off a 32 768-atom Si call (MACE-MP-0 medium
   83.6 to 72.4 ms, MACE-MPA-0 91.5 to 79.8 ms; A100); `TM_CONV_BASIS=0` turns it off, `1` on in fp32 (40.2 and
-  43.7 ms against 46.4 and 50.4), where it can cost accuracy; used from 200 atoms in fp64, 1000 in fp32
+  43.7 ms against 46.4 and 50.4), where it is off by default; used from 200 atoms in fp64, 1000 in fp32
   (`TM_CONV_BASIS_MIN`) (#747).
+- CUDA fp32 with `TM_CONV_BASIS=1`: the basis path's largest errors against fp64 are now within 1.1x of the default
+  path's on MACE-MP-0 and MPA-0 (MPA-0's energy error was 1.9x), at 2-5% of its speed-up (#747).
 - CUDA: geometry and dE/dvec skip the skin-list slots past the cutoff, a one-system graph's virial is summed in the
   dE/dvec kernel, and two small launches are gone (BaTiO3 20,480 atoms: these kernels 0.98 -> 0.73 ms fp64, 0.68 ->
   0.56 ms fp32; 48 -> 46 kernels per call at 64 atoms). Same bits, except the stress (1e-15 relative) (#756).

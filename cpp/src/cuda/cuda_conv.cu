@@ -392,8 +392,8 @@ __global__ void k_conv_bwd_send(int64_t N, int64_t NH, int64_t n0, const int32_t
 // A first conv whose input is a per-species constant (embedding -> linear, scalars only) reads K spline columns
 // cols[k] that span all its weight columns (column lo + j = sum_k X[k][j] col_k, see CConv::basis_prepare). Per
 // receiver n and sender species z the edges are summed once into P = sum col_k(r) Y_lm(r); the conv output and its
-// gradient are then dense products with Q[z][k][j] = cg X[k][j] h_z[channel of j] (one per path, 3xTF32 tensor cores
-// in fp32). P is stored by harmonic block so that a path's rows are one matrix: row (l^2 N + n (2l + 1) + m), column
+// gradient are then dense products with Q[z][k][j] = cg X[k][j] h_z[channel of j] (one per path; in fp32 cuBLAS
+// forward and 3xTF32 tensor cores backward, see basis_gemm). P is stored by harmonic block so that a path's rows are one matrix: row (l^2 N + n (2l + 1) + m), column
 // z Kp + k, with K padded to Kp = 32 KPL (zero columns).
 // The K columns are copied once into a compact table bt (row q of the radial table -> Kp columns, fp32 [Kp][4], fp64
 // [2][Kp][2]), so that a warp's coefficient loads of 32 columns are one contiguous 512-byte span.
@@ -632,9 +632,9 @@ __global__ void k_basis_hz(int64_t N, int C, const fp* __restrict__ H, const int
   fp* o = hz + int64_t(zmap[species_r[n]]) * C;
   for (int c = threadIdx.x & 31; c < C; c += 32) o[c] = H[n * C + c];
 }
-// per path p (columns w_off[p] - lo + [0, C)): Qf[p][z Kp + k][c] = cg[p] X[k][w_off[p] - lo + c] h_z[c] (zero for
-// k >= K) and its transpose Qt[p][c][z Kp + k]
-__global__ void k_basis_q(int np, int Z, int K, int Kp, int64_t ncol, int C, const fp* __restrict__ X,
+// per path p (columns w_off[p] - lo + [0, C)): Qf[p][z Kp + k][c] = cg[p] X[k][w_off[p] - lo + c] h_z[c] (X
+// unrounded, one rounding; zero for k >= K) and its transpose Qt[p][c][z Kp + k]
+__global__ void k_basis_q(int np, int Z, int K, int Kp, int64_t ncol, int C, const double* __restrict__ X,
                           const fp* __restrict__ hz, const int64_t* __restrict__ woff, const fp* __restrict__ cg,
                           fp* __restrict__ Qf, fp* __restrict__ Qt) {
   const int64_t ZK = int64_t(Z) * Kp;
@@ -643,14 +643,15 @@ __global__ void k_basis_q(int np, int Z, int K, int Kp, int64_t ncol, int C, con
   const int64_t p = i / (ZK * C), rem = i - p * ZK * C, zk = rem / C;
   const int c = int(rem - zk * C);
   const int z = int(zk / Kp), k = int(zk - int64_t(z) * Kp);
-  const fp v = k < K ? cg[p] * X[int64_t(k) * ncol + woff[p] + c] * hz[int64_t(z) * C + c] : fp(0);
+  const fp v = k < K ? fp(double(cg[p]) * X[int64_t(k) * ncol + woff[p] + c] * double(hz[int64_t(z) * C + c])) : fp(0);
   Qf[i] = v;
   Qt[p * ZK * C + int64_t(c) * ZK + zk] = v;
 }
 
 // TM_CONV_BASIS_FOLD: per (conv path, linear path) pair, G[z Kp + k][o] = cg sum_c X[k][woff + c] h_z[c] W[c][o]
-// (double sums; zero for k >= K) and its transpose Gt[o][z Kp + k]: the linear after the conv inside its products
-__global__ void k_basis_g(int Z, int K, int Kp, int64_t ncol, int C, int M, const fp* __restrict__ X,
+// (double sums of X unrounded; zero for k >= K) and its transpose Gt[o][z Kp + k]: the linear after the conv inside
+// its products
+__global__ void k_basis_g(int Z, int K, int Kp, int64_t ncol, int C, int M, const double* __restrict__ X,
                           const fp* __restrict__ hz, int64_t woff, double cg, const fp* __restrict__ W,
                           fp* __restrict__ G, fp* __restrict__ Gt) {
   const int64_t ZK = int64_t(Z) * Kp;
@@ -662,7 +663,7 @@ __global__ void k_basis_g(int Z, int K, int Kp, int64_t ncol, int C, int M, cons
   double v = 0;
   if (k < K)
     for (int c = 0; c < C; ++c)
-      v += double(X[int64_t(k) * ncol + woff + c]) * double(hz[int64_t(z) * C + c]) * double(W[int64_t(c) * M + o]);
+      v += X[int64_t(k) * ncol + woff + c] * double(hz[int64_t(z) * C + c]) * double(W[int64_t(c) * M + o]);
   G[i] = fp(cg * v);
   Gt[int64_t(o) * ZK + zk] = fp(cg * v);
 }
@@ -725,8 +726,9 @@ struct CConv : COp {
     double fit_ms = 0;             // host time of the fit and its check (TM_DEBUG)
     DBuf<int32_t> cols, zmap;      // [K] table columns J_b, [n_elements] element -> present index
     DBuf<double> Wb;               // [K][K]: basis function k = sum_b Wb[b][k] column J_b
+    DBuf<double> X;                // [K][ncol], unrounded: Q and the folded G are formed in double, rounded once
     DBuf<int64_t> woff;            // [paths] first column of the path, relative to lo
-    DBuf<fp> X, cg, hz, Qf, Qt, P; // [K][ncol], [paths], [Z][C], [paths][Z Kp][C] and transposed, [N nY][Z Kp]
+    DBuf<fp> cg, hz, Qf, Qt, P;    // [paths], [Z][C], [paths][Z Kp][C] and transposed, [N nY][Z Kp]
     DBuf<fp> bt;                   // compact table: [rows][4 Kp]
     bool out_once = false;         // every output block is written by exactly one path (products overwrite)
     bool y_once = false;           // no harmonic block is read by two paths (dE/dP products overwrite)
@@ -754,12 +756,15 @@ struct CConv : COp {
   // near 250 (MP-0) to 400 (MPA-0) atoms; the fp32 floor stays 1000. Every edge kernel warp scans its
   // receiver's edges for one sender element, so the scan grows with the elements: per call, a 13 500-atom fcc alloy
   // (fp32, 29 ms) gains 3.1 ms with one element, 2.2 ms with four and 0.7 ms with eight (more: not measured).
-  // TM_CONV_BASIS: 0 off, any other value on; unset or empty: on in fp64, off in fp32, where its fp32 sums over the
-  // basis terms round more than the default path. With the hidden-layer basis and the linear folded in (what
-  // TM_CONV_BASIS=1 gives there) the largest errors against fp64 over Si 64-32 768 and BaTiO3 are the default
-  // path's (MACE-MP-0, MPA-0), but per structure MACE-MPA-0's stress error is up to 5x the default's on cells of
-  // 1000 atoms or fewer, and small random models' forces and stress 2-2.6x (the Gram-Schmidt basis: MACE-MPA-0
-  // forces and stress ~5x, energy ~3x).
+  // TM_CONV_BASIS: 0 off, any other value on; unset or empty: on in fp64, off in fp32 (basis_fp32_default). In fp32
+  // Q and the folded G are formed in double from the radial MLP's unrounded last weights and rounded once, and the
+  // forward products run on cuBLAS (basis_gemm). With the hidden-layer basis and the linear folded in (what
+  // TM_CONV_BASIS=1 gives there) the largest errors against fp64 over Si 64-4096 and BaTiO3 135 are then within
+  // 1.11x of the default path's (MACE-MP-0 medium and MPA-0: energy 1.01x, forces 1.04-1.11x, stress 0.45-0.67x;
+  // before, with X rounded to fp32 and 3xTF32 products, MPA-0's energy was 1.9x and its stress per structure up to
+  // 4.4x the default's), and on small random models the RMS error over 30 structure sets within 1.3x (the
+  // Gram-Schmidt basis: forces and stress up to 3.3x). Per structure the ratios move by up to 2.5x with the
+  // summation order alone (TM_DETERMINISTIC=0) on cells whose error is far below the largest.
   // TM_CONV_BASIS unset in fp32: the basis path's default there (the one switch to flip; the tests that expect it
   // off in fp32 read TM_DEBUG's "not used (fp32: ...)")
   static constexpr bool basis_fp32_default = false;
@@ -902,7 +907,8 @@ struct CConv : COp {
       const int kmax = int(std::min<int64_t>(96, ncol / 2));
       std::vector<int> J;      // table columns (relative to lo) the basis is made of
       std::vector<double> Wb;  // [b][k]: b_k = sum_b Wb[b][k] col_{J_b}
-      std::vector<double> X;   // [k][ncol]: col_j = sum_k X[k][j] b_k, as the device holds it
+      std::vector<double> X;   // [k][ncol]: col_j = sum_k X[k][j] b_k, rounded to the feature precision (the check)
+      std::vector<double> Xd;  // the same unrounded (the device's)
       double xmax = 0;
       int K = 0;
       // the hidden-layer basis (TM_CONV_BASIS_KIND unset or hidden); "" when it applies, else why not
@@ -954,6 +960,7 @@ struct CConv : COp {
             for (int64_t j = 0; j < ncol; ++j) Wb[size_t(j) * size_t(K) + size_t(k)] += r * Qm[size_t(c) * size_t(ncol) + size_t(j)];
           }
         X.resize(U.size());
+        Xd = U;
         for (size_t i = 0; i < U.size(); ++i) X[i] = double(fp(U[i])), xmax = std::max(xmax, std::abs(X[i]));
         return "";
       }();
@@ -1031,10 +1038,12 @@ struct CConv : COp {
         for (int b = 0; b < K; ++b)
           for (int k = 0; k < K; ++k) Wb[size_t(b) * size_t(K) + size_t(k)] = T[size_t(b) * size_t(K) + size_t(k)] / sc[size_t(J[size_t(b)])];
         X.resize(static_cast<size_t>(K) * static_cast<size_t>(ncol));
+        Xd.resize(X.size());
         for (int k = 0; k < K; ++k)
           for (int64_t j = 0; j < ncol; ++j) {
-            // X as the device holds it (rounded to the feature precision), for the check below
-            const double x = double(fp(sc[size_t(j)] * Rm[size_t(k) * size_t(ncol) + size_t(j)]));
+            // X rounded to the feature precision for the check below (conservative: Q and G use it unrounded)
+            Xd[size_t(k) * size_t(ncol) + size_t(j)] = sc[size_t(j)] * Rm[size_t(k) * size_t(ncol) + size_t(j)];
+            const double x = double(fp(Xd[size_t(k) * size_t(ncol) + size_t(j)]));
             X[size_t(k) * size_t(ncol) + size_t(j)] = x;
             xmax = std::max(xmax, std::abs(x));
           }
@@ -1084,14 +1093,12 @@ struct CConv : COp {
       if (!(bs.err <= etol)) return no("basis reconstruction error " + std::to_string(bs.err));
       std::vector<int32_t> cols_h(static_cast<size_t>(nbc));
       for (int b = 0; b < nbc; ++b) cols_h[size_t(b)] = int32_t(lo + J[size_t(b)]);
-      std::vector<fp> X_h(X.size());
-      for (size_t i = 0; i < X.size(); ++i) X_h[i] = fp(X[i]);
       bs.cols.ensure_exact(size_t(nbc));
       bs.Wb.ensure_exact(Wb.size());
-      bs.X.ensure_exact(X_h.size());
+      bs.X.ensure_exact(Xd.size());
       CK(cudaMemcpy(bs.cols.p, cols_h.data(), cols_h.size() * sizeof(int32_t), cudaMemcpyHostToDevice));
       CK(cudaMemcpy(bs.Wb.p, Wb.data(), Wb.size() * sizeof(double), cudaMemcpyHostToDevice));
-      CK(cudaMemcpy(bs.X.p, X_h.data(), X_h.size() * sizeof(fp), cudaMemcpyHostToDevice));
+      CK(cudaMemcpy(bs.X.p, Xd.data(), Xd.size() * sizeof(double), cudaMemcpyHostToDevice));
       bs.table = R->table.p;
       bs.table_n = R->table.n;
       bs.K = K;
@@ -1205,9 +1212,15 @@ struct CConv : COp {
     }
     CK(cudaGetLastError());
   }
-  // C[m, n] (= or +=) A[m, k] B[k, n], all row-major and dense: fp32 on the 3xTF32 tensor-core kernel (tc_gemm)
-  void basis_gemm(CudaEngineImpl& E, int64_t m, int64_t n, int64_t k, const fp* A, const fp* B, fp* C, bool acc) {
-    if (!acc && tc_gemm(E, m, n, k, A, B, C, n)) return;
+  // C[m, n] (= or +=) A[m, k] B[k, n], all row-major and dense: fp32 on the 3xTF32 tensor-core kernel (tc_gemm),
+  // or (sgemm) on cuBLAS. The forward products take cuBLAS: their sums over the basis terms cancel, and 3xTF32's
+  // rounding there is biased enough to show in sums over all atoms (fp32 against fp64, with Q and G from unrounded
+  // X: MACE-MPA-0 energy 1.9x the path off's, compressed Si stress 3.2x; cuBLAS: 1.0x and 1.8x), at ~0.1 ms per call
+  // on Si 32 768 and ~0.2 ms on BaTiO3 20 480 (A100). The backward's products (dE/dP) take 3xTF32: cuBLAS there
+  // changes no error above the run-to-run spread and costs ~0.2 ms more on BaTiO3.
+  void basis_gemm(CudaEngineImpl& E, int64_t m, int64_t n, int64_t k, const fp* A, const fp* B, fp* C, bool acc,
+                  bool sgemm = false) {
+    if (!acc && !sgemm && tc_gemm(E, m, n, k, A, B, C, n)) return;
     E.gemm(false, false, m, n, k, fp(1), A, k, B, n, acc ? fp(1) : fp(0), C, n);
   }
   // h_z, Q and the folded G for the elements with nodes in this call, when one of them has none yet (h_z is a
@@ -1300,7 +1313,7 @@ struct CConv : COp {
       const int ob = bs.lf.paths[size_t(bs.fpairs[q][1])].second;
       const auto& B = io.b[size_t(ob)];
       basis_gemm(E, N * (2 * B.l + 1), B.mul, ZK, bs.P.p + int64_t(I.sh_off) * N * ZK, bs.G.p + bs.goff[q],
-                 Yo + N * B.off, first[size_t(ob)] == 0);
+                 Yo + N * B.off, first[size_t(ob)] == 0, true);
       first[size_t(ob)] = 0;
     }
     bs.lf.div_fwd(E, Yo);  // (a node_div folded into the linear, #751: its scale, as the linear applies it)
@@ -1356,7 +1369,7 @@ struct CConv : COp {
       const auto& B = host.ir_out.b[size_t(I.out_block)];
       const int64_t d = 2 * B.l + 1;
       basis_gemm(E, N * d, C, ZK, bs.P.p + int64_t(I.sh_off) * N * ZK, bs.Qf.p + int64_t(i) * ZK * C, O + N * B.off,
-                 !bs.out_once);
+                 !bs.out_once, true);
     }
     bs.fwd = true;
     if (bs.calls++ == 0 && env_flag("TM_DEBUG"))
