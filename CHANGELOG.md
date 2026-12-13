@@ -10,6 +10,9 @@
 
 ### Performance
 
+- CUDA linears (fp64, and fp32 with `TM_LIN_TC=0`): one launch per linear between 512/768 and 16,384 atoms (2.5% off
+  a 4,096-atom fp64 call), and the conv-basis products in one launch; MACE-MPA-0's first product linear is composed
+  into the linears that read it, ~1% per call, rounding-level change (`TM_LIN_COMPOSE=0` restores it) (#763).
 - ASE calculator on CUDA: about 0.1 ms less host time per call on small structures (15% at 64 atoms, 7% at 512 on an
   A100), with the same results (#749).
 - CUDA: density normalisation is folded into the linear layer before it, and several small kernels are merged or
