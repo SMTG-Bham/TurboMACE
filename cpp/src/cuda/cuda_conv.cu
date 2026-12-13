@@ -910,7 +910,8 @@ struct CConv : COp {
     bool dp_ready = false;         // this call's backward: the hook set dE/dP
     int64_t fold_calls = 0;
     // mixed precision (#746): the forward products on k_lin_mx (mx_basis_split, mx_basis_fwd): Qf per path (slot
-    // i), then G per pair (slot paths + q), as split-fp16 weights, the low halves mxoff later; their exponents mxs
+    // i), then G per pair and receiver element as G holds them (at paths Z Kp C + goff, slot mx_gslot), as split-fp16
+    // weights, the low halves mxoff later; their exponents mxs
     DBuf<uint16_t> mxw;
     DBuf<unsigned> mxa;
     DBuf<int> mxs;
@@ -931,37 +932,47 @@ struct CConv : COp {
     if (sizeof(fp) != 4 || !E.mixed || !mx_bfwd_on()) return;
     const int64_t C = host.C, ZK = int64_t(bs.Z) * bs.Kp;
     const int np = int(host.ins.size());
-    std::vector<int64_t> gm;
+    const int64_t zr_n = bs.lf.per_elem ? bs.Z : 1;  // (an elem_linear folded in: G per receiver element)
+    std::vector<int64_t> gm, zrs;
     for (const auto& pk : bs.fpairs) gm.push_back(bs.lf.ir_out->b[size_t(bs.lf.paths[size_t(pk[1])].second)].mul);
+    if (!bs.lf.per_elem) zrs.push_back(0);
+    else  // (the receiver elements basis_hzq formed G for)
+      for (int32_t el : E.present)
+        if (el >= 0 && el < int32_t(bs.zmap_h.size())) zrs.push_back(bs.zmap_h[size_t(el)]);
     int64_t total = int64_t(np) * ZK * C;
-    for (int64_t m : gm) total += ZK * m;
+    for (int64_t m : gm) total += zr_n * ZK * m;
     bs.mxoff = total;
     bs.mxw.ensure_exact(size_t(2 * total));
     bs.mxa.ensure_exact(1);
-    bs.mxs.ensure_exact(size_t(np) + gm.size());
+    bs.mxs.ensure_exact(size_t(np + int64_t(gm.size()) * zr_n));
     for (int i = 0; i < np; ++i)
       mx_split_b(E, bs.Qf.p + int64_t(i) * ZK * C, ZK, C, bs.mxw.p + int64_t(i) * ZK * C, total, bs.mxa.p, bs.mxs.p + i);
-    int64_t off = int64_t(np) * ZK * C;
-    for (size_t q = 0; q < gm.size(); ++q) {
-      mx_split_b(E, bs.G.p + bs.goff[q], ZK, gm[q], bs.mxw.p + off, total, bs.mxa.p, bs.mxs.p + np + int(q));
-      off += ZK * gm[q];
-    }
+    const int64_t g0 = int64_t(np) * ZK * C;
+    for (size_t q = 0; q < gm.size(); ++q)
+      for (int64_t zr : zrs) {
+        const int64_t go = bs.goff[q] + zr * ZK * gm[q];
+        mx_split_b(E, bs.G.p + go, ZK, gm[q], bs.mxw.p + g0 + go, total, bs.mxa.p, bs.mxs.p + mx_gslot(q, zr));
+      }
     bs.mx = true;
     static const bool bwd = env_int("TM_MX_BBWD", 1) != 0;
     bs.mxb = false;
     if (!bwd) return;
     bs.mxboff = total;
     bs.mxbw.ensure_exact(size_t(2 * total));
-    bs.mxbs.ensure_exact(size_t(np) + gm.size());
+    bs.mxbs.ensure_exact(size_t(np + int64_t(gm.size()) * zr_n));
     for (int i = 0; i < np; ++i)
       mx_split_b(E, bs.Qt.p + int64_t(i) * ZK * C, C, ZK, bs.mxbw.p + int64_t(i) * ZK * C, total, bs.mxa.p,
                  bs.mxbs.p + i);
-    off = int64_t(np) * ZK * C;
-    for (size_t q = 0; q < gm.size(); ++q) {
-      mx_split_b(E, bs.Gt.p + bs.goff[q], gm[q], ZK, bs.mxbw.p + off, total, bs.mxa.p, bs.mxbs.p + np + int(q));
-      off += ZK * gm[q];
-    }
+    for (size_t q = 0; q < gm.size(); ++q)
+      for (int64_t zr : zrs) {
+        const int64_t go = bs.goff[q] + zr * ZK * gm[q];
+        mx_split_b(E, bs.Gt.p + go, gm[q], ZK, bs.mxbw.p + g0 + go, total, bs.mxa.p, bs.mxbs.p + mx_gslot(q, zr));
+      }
     bs.mxb = true;
+  }
+  // the exponent slot of pair q's G for receiver element zr (zmap; 0 without an elem_linear)
+  int mx_gslot(size_t q, int64_t zr) const {
+    return int(int64_t(host.ins.size()) + int64_t(q) * (bs.lf.per_elem ? bs.Z : 1) + zr);
   }
   // the backward products dE/dP = dE/dout Qt (dE/dy Gt: fold), into P's blocks (those of one harmonic block summed),
   // on k_lin_mx; false: not taken (nothing launched)
@@ -970,15 +981,18 @@ struct CConv : COp {
     const int64_t N = E.gv.N, C = host.C, ZK = int64_t(bs.Z) * bs.Kp;
     const int np = int(host.ins.size());
     std::vector<MxGemm> g;
-    if (fold) {
+    if (fold) {  // (per element range with that element's Gt, as basis_fold_bwd)
       const Irreps& io = *bs.lf.ir_out;
-      int64_t off = int64_t(np) * ZK * C;
+      const int64_t g0 = int64_t(np) * ZK * C;
       for (size_t q = 0; q < bs.fpairs.size(); ++q) {
         const auto& I = host.ins[size_t(bs.fpairs[q][0])];
         const auto& B = io.b[size_t(bs.lf.paths[size_t(bs.fpairs[q][1])].second)];
-        g.push_back({go + N * B.off, bs.mxbw.p + off, bs.P.p + int64_t(I.sh_off) * N * ZK, N * (2 * B.l + 1), ZK,
-                     B.mul, np + int(q)});
-        off += ZK * B.mul;
+        const int64_t d = 2 * B.l + 1;
+        basis_ranges(E, B.mul, [&](int64_t n0, int64_t nn, int64_t gs) {
+          g.push_back({go + N * B.off + n0 * d * B.mul, bs.mxbw.p + g0 + bs.goff[q] + gs,
+                       bs.P.p + int64_t(I.sh_off) * N * ZK + n0 * d * ZK, nn * d, ZK, B.mul,
+                       mx_gslot(q, gs / (ZK * B.mul))});
+        });
       }
     } else {
       for (int i = 0; i < np; ++i) {
@@ -996,16 +1010,18 @@ struct CConv : COp {
     const int64_t N = E.gv.N, C = host.C, ZK = int64_t(bs.Z) * bs.Kp;
     const int np = int(host.ins.size());
     std::vector<MxGemm> g;
-    if (fold) {
+    if (fold) {  // (per element range with that element's G, as basis_fold_fwd)
       const Irreps& io = *bs.lf.ir_out;
       fp* Yo = E.val(bs.lin->out).data.p;
-      int64_t off = int64_t(np) * ZK * C;
+      const int64_t g0 = int64_t(np) * ZK * C;
       for (size_t q = 0; q < bs.fpairs.size(); ++q) {
         const auto& I = host.ins[size_t(bs.fpairs[q][0])];
         const auto& B = io.b[size_t(bs.lf.paths[size_t(bs.fpairs[q][1])].second)];
-        g.push_back({bs.P.p + int64_t(I.sh_off) * N * ZK, bs.mxw.p + off, Yo + N * B.off, N * (2 * B.l + 1), B.mul,
-                     ZK, np + int(q)});
-        off += ZK * B.mul;
+        const int64_t d = 2 * B.l + 1;
+        basis_ranges(E, B.mul, [&](int64_t n0, int64_t nn, int64_t gs) {
+          g.push_back({bs.P.p + int64_t(I.sh_off) * N * ZK + n0 * d * ZK, bs.mxw.p + g0 + bs.goff[q] + gs,
+                       Yo + N * B.off + n0 * d * B.mul, nn * d, B.mul, ZK, mx_gslot(q, gs / (ZK * B.mul))});
+        });
       }
     } else {
       fp* O = E.val(out).data.p;

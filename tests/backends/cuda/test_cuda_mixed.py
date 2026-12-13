@@ -12,7 +12,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from support.process_helpers import python_env, run_python
+from support.process_helpers import ROOT, python_env, run_python
 from support.devices import requires_cuda
 
 pytestmark = [pytest.mark.cuda, requires_cuda]
@@ -46,7 +46,7 @@ VARIANTS = ("corr4", "hidden_l2", "bias_readout_multihead")
 _REMOVE = ("TM_PROFILE", "TM_LIN_SMALL_N", "TM_LIN_BIG", "TM_LIN_BIG_BN", "TM_LIN_BIG_N", "TM_LIN_BIG_SUM",
            "TM_LIN_COMPOSE", "TM_LIN_EMBED", "TM_FUSE", "TM_MX_LIN", "TM_MX_BN", "TM_MX_E64", "TM_MX_BASIS_MIN",
            "TM_CONV_BASIS", "TM_CONV_BASIS_MIN", "TM_LIN_TC", "TM_DETERMINISTIC", "TM_GRAPH", "TM_MX_H16",
-           "TM_MX_BFWD", "TM_MX_FIX")
+           "TM_MX_BFWD", "TM_MX_FIX", "TM_MX_BBWD", "TM_CONV_BASIS_FOLD", "TM_CONV_BASIS_ELEM", "TM_LIN_COMPOSE_DIV")
 
 
 @functools.cache
@@ -154,3 +154,41 @@ except ValueError:
 """
     run_python(src, env=python_env({"TM_LIN_SMALL": "0", "TM_LIN_TC": "1", "TM_DETERMINISTIC": "1"}, remove=_REMOVE),
                options=("-W", "ignore"))
+
+
+_DENSITY = r"""
+import sys
+import numpy as np
+import torch
+from support.helpers import make_model, sample_structures
+from turbomace import load
+from turbomace.export.mace_export import export_model
+from turbomace.neighbors import build_graph
+torch.set_default_dtype(torch.float64)
+prog = export_model(make_model(block="RealAgnosticDensityResidualInteractionBlock",
+                               first_block="RealAgnosticDensityInteractionBlock", hidden="32x0e+32x1o",
+                               distance_transform="Agnesi", pair_repulsion=True))
+out = {}
+for precision in ("fp64", "mixed"):
+    tm = load(prog, device="cuda", precision=precision)
+    g, _, _ = build_graph(sample_structures() * 40, tm.r_max, tm.species_of)  # 880 nodes of H, C and O
+    for k, v in tm.compute_graph(g, forces=True, virial=True).items():
+        out[f"{precision}/{k}"] = np.asarray(v, dtype=np.float64)
+np.savez(sys.argv[1], **out)
+"""
+
+
+def test_mixed_density_blocks_multi_element(tmp_path):
+    """MACE-MPA-0's density blocks (the first message linear composed into its per-element skip linear, which the
+    conv basis folds in, G per receiver element: TM_CONV_BASIS_ELEM) in mixed precision on a graph of three elements:
+    each element's nodes take the split-fp16 basis products with their own element's G. (They took the first
+    element's for every node: MACE-MPA-0 forces off by up to 1.8x their size, #746.)"""
+    path = tmp_path / "density.npz"
+    env = python_env({"TM_DEBUG": "1", "TM_MX_BASIS_MIN": "1", "TM_CONV_BASIS_FOLD": "1"}, remove=_REMOVE)
+    r = run_python(_DENSITY, path, cwd=ROOT, env=env, timeout=1800, options=("-W", "ignore"))
+    assert r.stderr.count(", per element)") >= 2  # (the per-element fold was taken, fp64 and mixed)
+    res = dict(np.load(path))
+    keys = [k[len("fp64/"):] for k in res if k.startswith("fp64/")]
+    assert "forces" in keys and "energy" in keys
+    for k in keys:
+        assert _rel(res[f"mixed/{k}"], res[f"fp64/{k}"]) <= 2e-5, (k, _rel(res[f"mixed/{k}"], res[f"fp64/{k}"]))
