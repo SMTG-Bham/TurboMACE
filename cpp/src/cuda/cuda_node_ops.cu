@@ -1355,6 +1355,7 @@ struct CLinear : COp {
     tc2_min_n = v2n ? int64_t(std::atoll(v2n)) : int64_t(0);
     big_mode = int(env_int("TM_LIN_BIG", -1));
     big_bn = int(env_int("TM_LIN_BIG_BN", 0));
+    big_max_n = env_int("TM_LIN_BIG_N", 16384);
   }
   void set_ok() {  // (also after compose_linears changed the irreps and paths)
     ls_ok = nw_ok = true;
@@ -1381,13 +1382,15 @@ struct CLinear : COp {
   int64_t tc2_min_n = 0;  // TM_LIN_TC2_N
   // TM_LIN_BIG (#763): the large-tile kernels without TF32 (k_lin_dmma in fp64, k_lin_simt in fp32 with TM_LIN_TC=0)
   // take the graphs above the small-row limit, which ran one cuBLAS GEMM per path and element range: 0 off (cuBLAS),
-  // 1 forced at any size, default above TM_LIN_SMALL_N nodes. TM_LIN_BIG_BN: their output columns per CTA (64 or
-  // 128; default 64 in fp64, 128 in fp32 when an output block is wider than 64)
+  // 1 forced at any size, default from TM_LIN_SMALL_N to TM_LIN_BIG_N nodes (16384: on A100 they are ~10% faster
+  // than the GEMMs at 4096 atoms, as fast at 20480 and up to 4% slower at 32768, where cuBLAS keeps them).
+  // TM_LIN_BIG_BN: their output columns per CTA (64, the default, faster in both precisions on A100; or 128)
   int big_mode = -1, big_bn = 0;
+  int64_t big_max_n = 16384;
   bool big() const { return sizeof(fp) == 8 || tc_mode == 0; }  // the "tc" path runs the kernels without TF32
   bool use_tc(const CudaEngineImpl& E, const void* x, const void* y) const {
     if (!ls_ok || ((uintptr_t(x) | uintptr_t(y)) & 15)) return false;
-    if (big()) return big_mode != 0 && (big_mode == 1 || E.g.N > ls_max_n);
+    if (big()) return big_mode != 0 && (big_mode == 1 || (E.g.N > ls_max_n && E.g.N <= big_max_n));
     return tc_mode == 1 || E.g.N > ls_max_n;
   }
   bool tc2_on(const CudaEngineImpl& E) const {  // the TF32 path takes the 128 x 64 kernel (the large-tile ones: like it,
@@ -1429,9 +1432,7 @@ struct CLinear : COp {
     A.acc = accumulate ? 1 : 0;
     const bool bg = tc && big();             // k_lin_dmma / k_lin_simt
     const bool tc2 = tc && !bg && tc2_on(E);  // the 128 x 64 kernel
-    int maxc = 0;
-    for (const auto& B : (bwd ? ir_in : ir_out).b) maxc = std::max(maxc, B.mul);
-    const int bbn = big_bn == 64 || big_bn == 128 ? big_bn : sizeof(fp) == 8 || maxc <= 64 ? 64 : 128;
+    const int bbn = big_bn == 128 ? 128 : 64;
     const int bbm = sizeof(fp) == 8 ? lsm::DM : lsm::SM_;
     if (rs && (bwd ? tc2 || bg : !narrow && !accumulate)) {
       A.scale = 1;

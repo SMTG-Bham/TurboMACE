@@ -52,7 +52,7 @@ def _run_cached(precision, env_items, tile_rows, variants):
     with tempfile.TemporaryDirectory() as d:
         out = os.path.join(d, "r.npy")
         env = python_env(dict(env_items), remove=("TM_PROFILE", "TM_LIN_SMALL_N", "TM_LIN_BIG", "TM_LIN_BIG_BN",
-                                                    "TM_LIN_COMPOSE"))
+                                                    "TM_LIN_BIG_N", "TM_LIN_COMPOSE"))
         src = _CHILD.format(tests=tests, precision=precision, variants=list(variants), out=out, tile_rows=tile_rows)
         run_python(src, env=env, options=("-W", "ignore"))
         return np.load(out)
