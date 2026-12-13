@@ -1294,7 +1294,7 @@ int conv_alias_input(CudaEngineImpl& E, const COp& op);
 // cuda_conv.cu, per-edge spline locations (TM_CONV_LOC): on (env); bytes of the buffer for edges (0: not used by
 // this model); size it for this call before the plan (graph-sized untiled, tile-sized with tile rows)
 bool conv_loc_env();
-bool conv_atomic_on();   // conv dE/dH by atomics in the receiver pass (untiled; fp32 unless TM_DETERMINISTIC=1)
+bool conv_atomic_on();   // conv dE/dH by atomics in the receiver pass (untiled; unless TM_DETERMINISTIC=1)
 bool conv_ghskip_env();  // TM_CONV_GHSKIP: no per-edge dE/dH rows past the cutoff (default on)
 int64_t conv_loc_bytes(const CudaEngineImpl& E, int64_t edges);
 void conv_loc_prepare(CudaEngineImpl& E, int64_t Ne, bool tiled);
