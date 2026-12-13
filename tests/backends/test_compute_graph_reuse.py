@@ -94,3 +94,17 @@ def test_device_graph_gives_the_bits_of_fresh_calls(model):
     g.sender[:] = 0
     g.shifts[:] = 0.0
     _same(model.compute_graph(dg), want)
+
+
+def test_cuda_dispatch(model, monkeypatch):
+    """A CUDA model sends compute_graph and device_graph to their CUDA helpers (run on a GPU by the cuda tests)."""
+    g, _, _ = build_graph([_atoms()], model.r_max, model.species_of)
+    seen = []
+    monkeypatch.setattr(model, "is_cuda", True)
+    monkeypatch.setattr(model, "_compute_graph_cuda", lambda *args: seen.append(args) or {"energy": 0})
+    monkeypatch.setattr(model, "_device_graph_cuda", lambda fields, dtypes: seen.append(dtypes) or list(fields))
+    assert model.compute_graph(g, node_energy=True) == {"energy": 0}
+    assert seen[0][0] is g and seen[0][3] is True  # (g, forces, virial, node_energy, ...)
+    dg = model.device_graph(g)
+    assert seen[1] == (np.float64, np.int32, np.int32, np.int32, np.int32, np.float64)
+    assert dg.sender is g.sender and dg.version >= 0
