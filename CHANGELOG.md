@@ -17,6 +17,8 @@
 - CUDA: the K-form conv receivers add each warp's dE/dY and dE/dr sums with atomics instead of a block-wide
   partial-sum ring (`TM_RECV_WARP_ATOMIC=0` restores it; not in deterministic mode). MACE-MP-0 BaTiO3 20,480 atoms,
   A100: receiver 19.35 -> 18.10 ms fp64, 8.18 -> 7.67 ms mixed; rounding-level change (#746).
+- CUDA fp64 K-form receivers stage 128 edge records per barrier pair (was 32; `TM_RECV_STAGE`): BaTiO3 20,480 atoms
+  MACE-MP-0, A100, 18.15 -> 17.76 ms; same bits (#746).
 
 ### Changed
 

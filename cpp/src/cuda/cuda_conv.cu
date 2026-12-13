@@ -1994,9 +1994,11 @@ struct CConv : COp {
     return env > 0 ? env : recv_kmode(wm) ? 8 : kRecvBatch;
   }
   // K-form receivers: each block stages its edges' records (sender, spline row, t, 1/h, harmonics) in shared memory,
-  // SB at a time (TM_RECV_STAGE, default 32, rounded up to even; 0: every thread loads them)
+  // SB at a time (TM_RECV_STAGE, default 32 (fp64: 128), rounded up to even; 0: every thread loads them)
   int recv_stage(bool wm) const {
-    static const int env = int(env_int("TM_RECV_STAGE", 32));
+    // (fp64 128: one staging barrier pair per 128 edges, 2% faster receivers with the per-warp atomics, MACE-MP-0
+    // BaTiO3 20,480 atoms on an A100; fp32 and mixed stay at 32, 64 there being slower)
+    static const int env = int(env_int("TM_RECV_STAGE", std::is_same_v<fp, double> ? 128 : 32));
     return recv_kmode(wm) && env > 0 ? (env + 1) / 2 * 2 : 0;
   }
   // dynamic shared memory of the receiver passes: the partial-sum ring, plus the K-form staging
