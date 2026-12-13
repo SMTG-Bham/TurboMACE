@@ -1593,13 +1593,16 @@ class SkinGraphBuilder:
     def topology(self, atoms):
         """Like :meth:`__call__` for the CUDA fast path: ``(ref, cell, pbc, pos)`` where ``ref`` holds the current list
         (its edges for the engine from ``ref.engine_edges(device)``: the GPU search's device arrays, or host int32
-        arrays) and the host int32 ``species`` and ``system``; ``ref["version"]`` is the graph version. Nothing is copied
-        per call while the list is reused."""
+        arrays) and the host int32 ``species`` and ``system``; ``ref["version"]`` is the graph version of the engine-owned
+        graph (integer images), not :attr:`version` of :meth:`__call__`'s graph (Cartesian shifts): the engine keeps one
+        graph and rebuilds it only for a new version, so a call of the other path between two fast calls (per-atom
+        stresses or energies) must not reuse it (#762). Nothing is copied per call while the list is reused."""
         cell, pbc, pos = self._refresh(atoms)
         ref = self._ref
         if "system" not in ref:
             ref["system"] = np.zeros(len(atoms), dtype=np.int32)
-        ref["version"] = self.version
+        if "version" not in ref:
+            ref["version"] = next_graph_version() if self.skin > 0 else -1
         return ref, cell, pbc, pos
 
     def _refresh(self, atoms):

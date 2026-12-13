@@ -11,8 +11,8 @@
 ### Performance
 
 - ASE calculator on CUDA: a neighbour-list rebuild keeps the GPU list on the device instead of copying it to the host
-  and back, about 4 ms instead of 42-50 ms per rebuild at 20,000-33,000 atoms (Langevin MD at 1000 K 6-15% faster
-  on an A100), with the same results (#762).
+  and back, about 4 ms instead of 42-50 ms per rebuild at 20,000-33,000 atoms (Langevin MD at 1000 K on an A100:
+  10-14% faster in fp32, 4-7% in fp64), with the same results (#762).
 - ASE calculator on CUDA: about 0.1 ms less host time per call on small structures (15% at 64 atoms, 7% at 512 on an
   A100), with the same results (#749).
 - CUDA: density normalisation is folded into the linear layer before it, and several small kernels are merged or
@@ -32,6 +32,11 @@
 - CUDA: geometry and dE/dvec skip the skin-list slots past the cutoff, a one-system graph's virial is summed in the
   dE/dvec kernel, and two small launches are gone (BaTiO3 20,480 atoms: these kernels 0.98 -> 0.73 ms fp64, 0.68 ->
   0.56 ms fp32; 48 -> 46 kernels per call at 64 atoms). Same bits, except the stress (1e-15 relative) (#756).
+
+### Fixes
+
+- ASE calculator on CUDA: asking for per-atom stresses or energies between ordinary calls on the same neighbour
+  list no longer crashes the process with an illegal memory access (#762).
 
 ## 0.1.1 (2026-12-12)
 

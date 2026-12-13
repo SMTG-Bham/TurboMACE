@@ -215,14 +215,43 @@ def test_ase_owned_graph_path_matches_the_cartesian_path(model, monkeypatch):
             np.testing.assert_allclose(fast.results[k], slow.results[k], rtol=1e-12, atol=1e-12, err_msg=k)
 
 
+def test_ase_fast_path_survives_slow_calls_on_the_same_list(model, monkeypatch):
+    """Per-atom stresses or energies (the slow path: Cartesian edge arrays) between fast calls on one list: the engine
+    rebuilds its graph at each switch instead of taking the other path's graph for its own (an illegal address before
+    #762), and every call gives what the slow path alone gives. (One calculator's run at a time: calls of another
+    calculator in between would make the engine rebuild anyway.)"""
+    from turbomace.ase import TurboMACECalculator
+
+    a, _, _ = _structures()
+    # three fast calls on each list first (eager, capture, replay), then slow calls, then fast calls again
+    extra = {4: ["stresses"], 5: ["energies"], 12: ["stresses"]}
+    runs = {}
+    for packed in ("1", "0"):  # the fast path where it applies, then the slow path for every call
+        monkeypatch.setenv("TM_PACKED_IO", packed)
+        calc, x = TurboMACECalculator(model), a.copy()
+        rng = np.random.default_rng(11)
+        out = []
+        for step in range(16):
+            if step % 8 == 0:  # a large move: a new list
+                moved = a.positions + rng.normal(scale=0.2, size=a.positions.shape)
+            x.positions = moved + rng.normal(scale=0.004, size=moved.shape)  # (small moves keep it)
+            calc.calculate(x, ["energy", "forces", "stress"] + extra.get(step, []))
+            out.append({k: np.copy(v) for k, v in calc.results.items()})
+        runs[packed] = (calc.neighbors.n_builds, out)
+    assert runs["1"][0] == runs["0"][0] == 2
+    for got, want in zip(runs["1"][1], runs["0"][1]):
+        assert got.keys() == want.keys()
+        for k in got:
+            np.testing.assert_allclose(got[k], want[k], rtol=1e-12, atol=1e-12, err_msg=k)
+
+
 def test_ase_device_list_gives_the_bits_of_the_host_copy(model, monkeypatch):
     """The ASE calculator's GPU skin list goes to the engine as the search leaves it (#762); copied to the host and
     back (TM_ASE_DEVICE_LIST=0) it gives the same rebuilds and the same bits, also with the slow path's host arrays
     read from the device list (per-atom stresses) between fast calls."""
     from turbomace.ase import TurboMACECalculator
 
-    monkeypatch.setenv("TM_DETERMINISTIC", "1")  # fp32: the fixed-order backward, so equal inputs give equal bits
-    a, _, _ = _structures()
+    a, _, _ = _structures()  # (identical-run mode, tests/conftest.py: equal inputs give equal bits)
     calcs = {}
     for flag in ("1", "0"):
         monkeypatch.setenv("TM_ASE_DEVICE_LIST", flag)
