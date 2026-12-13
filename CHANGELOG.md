@@ -29,6 +29,8 @@
 
 ### Performance
 
+- CUDA: when the readout is the graph's last op and its buffers allow it, its forward also runs its backward in the
+  same launch (`TM_RO_FB`, same bits; the planner keeps the readout's inputs alive to the backward, #746).
 - CUDA native calls: the conv gather-overflow flags come back with the outputs, one sync instead of two per call;
   a flagged call is computed again (`TM_GX_DEFER`, same bits, #746).
 - CUDA native calls (`compute_graph` on a device graph): the per-call host path reads its switches through a

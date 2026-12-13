@@ -2554,7 +2554,9 @@ __device__ __forceinline__ void ro_get(const fp* Ag, const fp* sA, int K, int k,
 // one node of k_readout (lane l of its 32-lane group); sA: A transposed in shared memory, or null.
 // E64 (mixed precision, #746): the forward's e1 and the energy's sum of its scaled inputs in double, not fp32 (a
 // crystal's atoms share one rounding there, which does not average out over them)
-template <int HB, bool BWD, bool E64 = false>
+// MODE 0 the forward, 1 the backward, 2 both (TM_RO_FB, #746: the forward then its backward with the energy's seed
+// dE/dE_node = 1, z computed once; the same expressions, so the same bits as 0 then 1)
+template <int HB, int MODE, bool E64 = false>
 __device__ __forceinline__ void ro_node(int64_t n, int l, const ReadoutDev& a, const fp* sA, const int32_t* species,
                                         const fp* P, const fp* U, fp* o, double* final, const fp* gE, fp* gP, fp* gU,
                                         int owP, int owU) {
@@ -2590,7 +2592,7 @@ __device__ __forceinline__ void ro_node(int64_t n, int l, const ReadoutDev& a, c
     z = v[0] + U[n * a.UW + h];
     if (a.b1) z += a.b1[h];
   }
-  if (!BWD) {
+  if (MODE != 1) {
     using T = std::conditional_t<E64, double, fp>;
     T t = mine ? T(a.cst) * T(d_act(a.fn, z)) * T(a.w2[h]) : T(0);
 #pragma unroll
@@ -2614,10 +2616,10 @@ __device__ __forceinline__ void ro_node(int64_t n, int l, const ReadoutDev& a, c
       final[n] = f;
       o[n] = ov;
     }
-    return;
+    if (MODE == 0) return;
   }
   fp a1 = 0, a0 = 0;  // e1's and e0's factors
-  const fp g = gE[n];
+  const fp g = MODE == 2 ? fp(1) : gE[n];
 #pragma unroll
   for (int k = 0; k < kRoMaxIn; ++k)
     if (k < a.n_in) {
@@ -2654,7 +2656,7 @@ __device__ __forceinline__ void ro_node(int64_t n, int l, const ReadoutDev& a, c
 }
 // SM (TM_RO_SMEM, #746): A transposed into shared memory once per CTA and the CTA's groups loop over nodes (one wave
 // of CTAs); the same arithmetic per node, so the same bits. Else one node per group, A from global memory.
-template <int HB, bool BWD, bool SM, bool E64 = false>
+template <int HB, int MODE, bool SM, bool E64 = false>
 __global__ void __launch_bounds__(kRoThreads) k_readout(int64_t N, ReadoutDev a, const int32_t* species,
                                                         const fp* P, const fp* U, fp* o, double* final,
                                                         const fp* gE, fp* gP, fp* gU, int owP, int owU) {
@@ -2668,11 +2670,11 @@ __global__ void __launch_bounds__(kRoThreads) k_readout(int64_t N, ReadoutDev a,
     __syncthreads();
     // (whole 32-lane groups per node: no block-wide barrier follows)
     for (int64_t n = int64_t(blockIdx.x) * kRoNodes + j; n < N; n += int64_t(gridDim.x) * kRoNodes)
-      ro_node<HB, BWD, E64>(n, l, a, sA, species, P, U, o, final, gE, gP, gU, owP, owU);
+      ro_node<HB, MODE, E64>(n, l, a, sA, species, P, U, o, final, gE, gP, gU, owP, owU);
   } else {
     const int64_t n = int64_t(blockIdx.x) * kRoNodes + j;
     if (n >= N) return;  // (whole 32-lane groups: no block-wide barrier follows)
-    ro_node<HB, BWD, E64>(n, l, a, nullptr, species, P, U, o, final, gE, gP, gU, owP, owU);
+    ro_node<HB, MODE, E64>(n, l, a, nullptr, species, P, U, o, final, gE, gP, gU, owP, owU);
   }
 }
 
@@ -2687,6 +2689,13 @@ struct CReadout : COp {
   void bwd_reads(std::vector<int>& v) const override {
     v.push_back(in[0]);
     v.push_back(in[1]);
+    // TM_RO_FB: the forward may run the backward, so the planner keeps every value the forward reads or writes alive
+    // until the backward (no gradient this backward writes may then share its buffer; fb_ok checks it)
+    static const bool fb = env_on("TM_RO_FB");
+    if (fb) {
+      v.push_back(out);
+      for (size_t q = 2; q < in.size(); ++q) v.push_back(in[q]);
+    }
   }
   int slot[kRoMaxIn] = {-1, -1, -1, -1};  // the energy input k's position in in[] (kind 2)
   ReadoutDev args(CudaEngineImpl& E, bool bwd) const {
@@ -2705,10 +2714,11 @@ struct CReadout : COp {
     return a;
   }
   int hb() const { return d.H <= 16 ? 16 : 32; }
-  mutable int ro_occ[3] = {0, 0, 0};  // forward, backward, forward E64
+  mutable int ro_occ[5] = {0, 0, 0, 0, 0};  // forward, backward, forward E64, both, both E64
+  bool fb_done = false;  // TM_RO_FB: this call's forward ran the backward too
   // the kernel for this op and pass, its grid and its shared memory: with A in shared memory (TM_RO_SMEM, when it fits
-  // in 48 KB) one wave of CTAs, each looping over node groups
-  template <bool BWD, bool E64 = false>
+  // in 48 KB) one wave of CTAs, each looping over node groups. MODE as ro_node (2: grouped as the backward)
+  template <int MODE, bool E64 = false>
   void launch(CudaEngineImpl& E, int64_t N, const ReadoutDev& ra, const fp* o_or_gE, fp* o, double* final, fp* gP,
               fp* gU, int owP, int owU) const {
     static const bool sm_on = env_on("TM_RO_SMEM");
@@ -2716,8 +2726,9 @@ struct CReadout : COp {
     const int64_t groups = (N + kRoNodes - 1) / kRoNodes;
     using K = void (*)(int64_t, ReadoutDev, const int32_t*, const fp*, const fp*, fp*, double*, const fp*, fp*, fp*,
                        int, int);
-    const K ks = hb() == 16 ? k_readout<16, BWD, true, E64> : k_readout<32, BWD, true, E64>;
-    int& per_sm = ro_occ[BWD ? 1 : E64 ? 2 : 0];  // resident CTAs per SM of the shared-memory kernel
+    constexpr bool BWD = MODE != 0;
+    const K ks = hb() == 16 ? k_readout<16, MODE, true, E64> : k_readout<32, MODE, true, E64>;
+    int& per_sm = ro_occ[MODE == 2 ? (E64 ? 4 : 3) : BWD ? 1 : E64 ? 2 : 0];  // resident CTAs per SM of the shared-memory kernel
     if (sm_on && smem <= 48 * 1024 && per_sm == 0) {
       CK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&per_sm, ks, kRoThreads, smem));
       per_sm = std::max(per_sm, 1);
@@ -2733,28 +2744,104 @@ struct CReadout : COp {
       sm = true;
       grid = (groups + g_small - 1) / g_small;
     }
-    const K kf = sm ? ks : (hb() == 16 ? k_readout<16, BWD, false, E64> : k_readout<32, BWD, false, E64>);
+    const K kf = sm ? ks : (hb() == 16 ? k_readout<16, MODE, false, E64> : k_readout<32, MODE, false, E64>);
     kf<<<unsigned(grid), kRoThreads, sm ? smem : 0, E.stream>>>(N, ra, E.gv.species.p, E.val(in[0]).data.p,
-                                                               E.val(in[1]).data.p, o, final, BWD ? o_or_gE : nullptr,
+                                                               E.val(in[1]).data.p, o, final, MODE == 1 ? o_or_gE : nullptr,
                                                                gP, gU, owP, owU);
+  }
+  // TM_RO_FB (#746; 0 off): the forward also runs the backward when nothing comes between them: this op is the last
+  // forward and the first backward one, its gradient seed is the energy's plain 1 (no halo, long-range, alchemical,
+  // tiled or checkpointed call), and the backward overwrites every gradient it writes, none of which a zeroing pass
+  // clears before it (own gradient buffers, zero_init, zero_before). One launch less, z computed once, the same bits.
+  bool fb_ok(CudaEngineImpl& E) const {
+    static const bool on = env_on("TM_RO_FB");
+    if (!on || !E.last_grads || out != E.E_id || E.halo.on || E.lr || E.alch || E.active_tile_rows > 0 ||
+        E.checkpoint || E.energy_tiled || E.ops.empty() || E.ops.back().get() != this)
+      return false;
+    const size_t i = E.ops.size() - 1;
+    if (i >= E.zero_before.size() || !E.zero_before[i].empty() ||
+        (i < E.replay_before.size() && !E.replay_before[i].empty()))
+      return false;
+    auto planned = [&](int q) {  // gradient q: overwritten here, not an own buffer, outside every zero_init region
+      const DValue& V = E.val(in[size_t(q)]);
+      if (!ovw(q) || !V.grad.p || V.grad.p == V.grad.own.p) return false;
+      const fp* b = V.grad.p;
+      const fp* e = b + E.gv.N * V.width();
+      for (const auto& [p, n] : E.zero_init)
+        if (p < e && b < p + n) return false;
+      return true;
+    };
+    if (!E.val(in[0]).needs_grad || !E.val(in[1]).needs_grad || !planned(0) || !planned(1)) return false;
+    for (int k = 0; k < d.n_in; ++k)
+      if (d.kind[k] == 2 && E.val(in[size_t(slot[k])]).needs_grad && !planned(slot[k])) return false;
+    // planned buffers share arena ranges by lifetime: a gradient first written in the backward may lie where the
+    // forward's output or inputs were. One kernel writes both here, so every value the forward part reads or writes
+    // (the energy, x, U, the other energy inputs) must be apart from every gradient (a gradient on its own input's
+    // rows, as the backward alone allows, is apart from the other values too)
+    const int64_t N = E.gv.N;
+    struct R {
+      const fp* b;
+      const fp* e;
+      int q;  // the input (-1: the output)
+    };
+    std::vector<R> data, grads;
+    data.push_back({E.val(out).data.p, E.val(out).data.p + N, -1});
+    for (int q = 0; q < int(in.size()); ++q) {
+      const DValue& V = E.val(in[size_t(q)]);
+      data.push_back({V.data.p, V.data.p + N * V.width(), q});
+      if (V.needs_grad && V.grad.p) grads.push_back({V.grad.p, V.grad.p + N * V.width(), q});
+    }
+    for (const R& g : grads)
+      for (const R& x : data) {
+        const bool own_rows = x.q == g.q && x.b == g.b;  // (x and dE/dx in place, row for row)
+        if (!own_rows && x.b < g.e && g.b < x.e) {
+          static bool said = false;
+          if (!said && env_flag("TM_DEBUG")) {
+            said = true;
+            fprintf(stderr, "readout: the backward stays apart (TM_RO_FB: a gradient shares the forward's buffers)\n");
+          }
+          return false;
+        }
+      }
+    return true;
   }
   void forward(CudaEngineImpl& E) override {
     const int64_t N = E.gv.N;
+    fb_done = false;
     if (!N) return;
     static const bool e64 = env_int("TM_MX_E64", 1) != 0;
+    fb_done = fb_ok(E);
+    if (fb_done) {
+      static bool said = false;
+      if (!said && env_flag("TM_DEBUG")) {
+        said = true;
+        fprintf(stderr, "readout: the forward runs the backward (TM_RO_FB)\n");
+      }
+      if (E.mixed && e64)
+        launch<2, true>(E, N, args(E, true), nullptr, E.val(out).data.p, E.final_node_energy.p + E.gv.n0,
+                        E.val(in[0]).grad.p, E.val(in[1]).grad.p, 1, 1);
+      else
+        launch<2>(E, N, args(E, true), nullptr, E.val(out).data.p, E.final_node_energy.p + E.gv.n0,
+                  E.val(in[0]).grad.p, E.val(in[1]).grad.p, 1, 1);
+      return;
+    }
     if (E.mixed && e64)
-      launch<false, true>(E, N, args(E, false), nullptr, E.val(out).data.p, E.final_node_energy.p + E.gv.n0, nullptr,
-                          nullptr, 0, 0);
+      launch<0, true>(E, N, args(E, false), nullptr, E.val(out).data.p, E.final_node_energy.p + E.gv.n0, nullptr,
+                      nullptr, 0, 0);
     else
-      launch<false>(E, N, args(E, false), nullptr, E.val(out).data.p, E.final_node_energy.p + E.gv.n0, nullptr,
-                    nullptr, 0, 0);
+      launch<0>(E, N, args(E, false), nullptr, E.val(out).data.p, E.final_node_energy.p + E.gv.n0, nullptr,
+                nullptr, 0, 0);
   }
   void backward(CudaEngineImpl& E) override {
     const int64_t N = E.gv.N;
+    if (fb_done) {  // (the forward ran it: TM_RO_FB)
+      fb_done = false;
+      return;
+    }
     if (!N) return;
     if (!E.val(in[0]).needs_grad || !E.val(in[1]).needs_grad)
       throw std::runtime_error("fused readout: both inputs need gradients");
-    launch<true>(E, N, args(E, true), E.val(out).grad.p, nullptr, nullptr, E.val(in[0]).grad.p, E.val(in[1]).grad.p,
+    launch<1>(E, N, args(E, true), E.val(out).grad.p, nullptr, nullptr, E.val(in[0]).grad.p, E.val(in[1]).grad.p,
                  ovw(0) ? 1 : 0, ovw(1) ? 1 : 0);
   }
   // x and U: every element, either way; the other energy inputs as the energy op
