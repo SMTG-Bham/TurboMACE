@@ -26,6 +26,9 @@
   the GEMMs unless `TM_LIN_BIG_SUM=1`) (#764).
 - CUDA, fp64: the first layer's up linear of the species embedding is a per-species table, gathered per node instead
   of a GEMM (0.1 ms of GPU time per 32,768-atom call; `TM_LIN_EMBED=0` restores it, `=1` turns it on in fp32) (#764).
+- ASE calculator on CUDA: a neighbour-list rebuild keeps the GPU list on the device instead of copying it to the host
+  and back, about 4 ms instead of 42-50 ms per rebuild at 20,000-33,000 atoms (Langevin MD at 1000 K on an A100:
+  10-14% faster in fp32, 4-7% in fp64), with the same results (#762).
 - ASE calculator on CUDA: about 0.1 ms less host time per call on small structures (15% at 64 atoms, 7% at 512 on an
   A100), with the same results (#749).
 - ASE calculator on CUDA: the Atoms copy is taken while the device runs, about 15 us less per call at 64 atoms
@@ -57,6 +60,11 @@
   `TM_CONV_ATOMIC=1` gives another 5 ms there (#758).
 - CUDA `compute_graph`: `model.device_graph(graph)` keeps a graph on the GPU for repeated calls (MD loops without
   ASE), and a versioned host graph keeps its index arrays there; same results, faster than the ASE calculator (#761).
+
+### Fixes
+
+- ASE calculator on CUDA: asking for per-atom stresses or energies between ordinary calls on the same neighbour
+  list no longer crashes the process with an illegal memory access (#762).
 
 ## 0.1.1 (2026-12-12)
 

@@ -1823,7 +1823,7 @@ class TurboMACE:
         """
         import torch
 
-        N, E, ver = len(atoms), len(ref["i32"]), int(ref["version"])
+        N, E, ver = len(atoms), ref.n_edges(), int(ref["version"])
         if (not _cuda_io.enabled() or E == 0 or ver < 0 or self.dispersion is not None or node_energy
                 or self.takes_system_inputs or N > _PACKED_IO_MAX_ATOMS):
             return None
@@ -1834,8 +1834,10 @@ class TurboMACE:
         st = torch.cuda.current_stream(io.device)
         td = getattr(self, "_topo_dev", None)
         if td is None or td[0] != ver or self._prepared != (ver, N, E, 1):
-            sp, sy, sn, rc, sh = io.stage([ref["species"], ref["system"], ref["i32"], ref["j32"], ref["S32"]], st,
-                                          cached)
+            edges = ref.engine_edges(self._cuda_index())  # the GPU search's device arrays as they are (#762)
+            host = [e for e in edges if isinstance(e, np.ndarray)]  # or host arrays: staged with the species
+            sp, sy, *staged = io.stage([ref["species"], ref["system"]] + host, st, cached)
+            sn, rc, sh = staged or edges
             sp, sy = sp.clone(), sy.clone()
             self.prepare_graph(sp, sy, sn, rc, sh, 1, ver)
             self._topo_dev = td = (ver, sp, sy)
