@@ -6,7 +6,10 @@
 - TM_SYMCON_DIV: the symmetric contraction's tree backward does the folded node_div's backward (dE/drho, dE/dx);
 - TM_ZBL_DV_WARP: the large-graph ZBL kernel's backward reads the dV/dr its forward stored;
 - TM_SYMCON_DIVF: the tree kernels also do the node_div's forward, scaling the linear's unscaled output as they read
-  it (the same bits; default fp32 engines only).
+  it (the same bits; default fp32 engines only);
+- TM_ZBL_ES / TM_ZBL_BWD_ES: the ZBL op's forward (same bits) and backward (rounding level) in the density pair's
+  k_edge_sum2 launches; TM_ZBL_F32: fp32 engines evaluate the potential in float arithmetic, TM_ZBL_FAST the double
+  one with u^p by multiplications and r / a once (rounding level).
 
 The model has MACE-MPA-0's structure (density first and residual blocks, Agnesi transform, ZBL) with 32 channels, so a
 node's channels fit in one CUDA block. Each setting runs in its own process (the switches are read once): fp64 within
@@ -94,11 +97,13 @@ def test_cuda_density_fusions_match_unfused(tmp_path, basis):
 
 def test_cuda_zbl_dv_warp_is_bit_identical(tmp_path):
     """TM_ZBL_DV_WARP (#746): the warp-per-node ZBL kernel (forced: TM_ZBL_BLOCK=0) stores dV/dr in its forward and its
-    backward reads it, the same values, so the same bits as evaluating the potential again."""
+    backward reads it, the same values, so the same bits as evaluating the potential again (TM_ZBL_BWD_ES off: it needs
+    the stored dV/dr, so with TM_ZBL_DV_WARP=0 the backward is not fused and its sums run in another order)."""
     skip_unless_cuda()
     res = {}
     for flag in ("1", "0"):
-        res[flag], _ = _run(tmp_path, f"zbl{flag}", {"TM_ZBL_BLOCK": "0", "TM_ZBL_DV_WARP": flag})
+        env = {"TM_ZBL_BLOCK": "0", "TM_ZBL_DV_WARP": flag, "TM_ZBL_BWD_ES": "0", "TM_DETERMINISTIC": "1"}
+        res[flag], _ = _run(tmp_path, f"zbl{flag}", env)
     assert res["1"].keys() == res["0"].keys() and res["1"]
     for key in res["1"]:
         assert np.array_equal(res["1"][key], res["0"][key]), key
@@ -117,3 +122,36 @@ def test_cuda_symcon_divf_is_bit_identical(tmp_path):
         assert on.keys() == off.keys() and on
         for key in on:
             assert np.array_equal(on[key], off[key]), (basis, key)
+
+
+def test_cuda_zbl_in_edge_sum_pair(tmp_path):
+    """TM_ZBL_ES (#746): the ZBL forward inside the density pair's k_edge_sum2 launch gives the same bits (the warp
+    kernel forced, TM_ZBL_BLOCK=0, as on large graphs); TM_ZBL_BWD_ES adds its backward term in the pair's backward
+    launch, before the conv's terms instead of after: rounding level, the same bits run to run. TM_ZBL_F32 leaves fp64
+    alone and keeps fp32 near the double-arithmetic potential; TM_ZBL_FAST (rounding level) leaves fp32 (float
+    arithmetic) alone."""
+    skip_unless_cuda()
+    det = {"TM_DETERMINISTIC": "1"}  # (no atomics)
+    base = {**det, "TM_ZBL_BLOCK": "0", "TM_ZBL_F32": "0"}
+    off, err0 = _run(tmp_path, "zes0", {**base, "TM_ZBL_ES": "0", "TM_ZBL_BWD_ES": "0"})
+    fwd, err1 = _run(tmp_path, "zes1", {**base, "TM_ZBL_BWD_ES": "0"})
+    both, _ = _run(tmp_path, "zes2", base)
+    f32, _ = _run(tmp_path, "zf32", {**det, "TM_ZBL_BLOCK": "0"})
+    slow, _ = _run(tmp_path, "zfast0", {**det, "TM_ZBL_BLOCK": "0", "TM_ZBL_FAST": "0"})
+    note = "zbl: the forward in the edge_sum pair's launch"
+    assert note in err1 and note not in err0
+    assert fwd.keys() == off.keys() == both.keys() == f32.keys() and off
+    for key in off:
+        assert np.array_equal(fwd[key], off[key]), key
+        _close(both[key], off[key], key, 1e-12 if key.startswith("fp64") else 3e-5)
+        if key.startswith("fp64"):
+            assert np.array_equal(f32[key], both[key]), key
+        else:
+            _close(f32[key], both[key], key, 3e-5)
+        if key.startswith("fp64"):
+            _close(slow[key], f32[key], key, 1e-12)
+        else:
+            assert np.array_equal(slow[key], f32[key]), key
+        if "/0/" in key:
+            assert np.array_equal(both[key], both[key.replace("/0/", "/1/")]), key
+            assert np.array_equal(f32[key], f32[key.replace("/0/", "/1/")]), key

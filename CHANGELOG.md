@@ -34,6 +34,13 @@
   cuBLAS product goes: about 0.35 ms less per call at Si 32,768 atoms and 0.2 ms at BaTiO3 20,480 (A100, nsys).
   Same bits. Off by default in fp64, where the linear already scales in its own kernel; `TM_SYMCON_DIVF=1` turns it
   on there (#746).
+- CUDA, MACE-MPA-0 (ZBL pair repulsion) above 4,096 atoms: the ZBL energy and dV/dr are evaluated in the density pair's
+  `k_edge_sum2` forward launch (`TM_ZBL_ES`, same bits) and its backward term added in the pair's backward launch
+  from the stored dV/dr (`TM_ZBL_BWD_ES`); fp32 engines evaluate the potential in float arithmetic (`TM_ZBL_F32`) and
+  the double one forms u^p by multiplications with r / a once (`TM_ZBL_FAST`). ZBL plus density kernels per call (A100, nsys):
+  fp32 Si 32,768 atoms 175 -> 132 us, BaTiO3 20,480 269 -> 170 us; fp64 219 -> 170 us and 312 -> 206 us. The last
+  three change forces at rounding level (MPA-0 BaTiO3 fp32 2.4e-7 relative, against 1.5e-6 from fp64; fp64 7.5e-16);
+  each is on by default and `=0` restores the earlier bits (#746).
 - CUDA, small and mid-size graphs: the linears' backward reads a transposed copy of the weights (`TM_LIN_WT`), one graph's
   forces by a warp per node with the virial in the dE/dvec kernel at every size (`TM_FORCES_WARP`), the fp32 basis
   path's density scale inside its products and its products on the small-row kernel up to 768 atoms, the fp64
