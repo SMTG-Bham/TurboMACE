@@ -45,7 +45,7 @@ np.save({out!r}, np.stack(out))
 VARIANTS = ("corr4", "hidden_l2", "bias_readout_multihead")
 _REMOVE = ("TM_PROFILE", "TM_LIN_SMALL_N", "TM_LIN_BIG", "TM_LIN_BIG_BN", "TM_LIN_BIG_N", "TM_LIN_BIG_SUM",
            "TM_LIN_COMPOSE", "TM_LIN_EMBED", "TM_FUSE", "TM_MX_LIN", "TM_MX_BN", "TM_MX_E64", "TM_MX_BASIS_MIN",
-           "TM_CONV_BASIS", "TM_CONV_BASIS_MIN", "TM_LIN_TC", "TM_DETERMINISTIC", "TM_GRAPH", "TM_MX_H16",
+           "TM_CONV_BASIS", "TM_CONV_BASIS_MIN", "TM_LIN_TC", "TM_DETERMINISTIC", "TM_GRAPH",
            "TM_MX_BFWD", "TM_MX_FIX", "TM_MX_BBWD", "TM_CONV_BASIS_FOLD", "TM_CONV_BASIS_ELEM", "TM_LIN_COMPOSE_DIV")
 
 
@@ -72,7 +72,7 @@ def _rel(a, ref):  # per run and quantity: |a - ref| relative to the largest |re
     return np.abs(a - ref).max() / max(np.abs(ref).max(), 1e-30)
 
 
-@pytest.mark.parametrize("env", [{}, _FORCED, {"TM_MX_H16": "1"}], ids=["default", "forced", "fp16_tables"])
+@pytest.mark.parametrize("env", [{}, _FORCED], ids=["default", "forced"])
 def test_mixed_error_bound(env):
     ref = _run("fp64", {"TM_GRAPH": "0"})
     mixed = _run("mixed", {**env, "TM_GRAPH": "0"})
@@ -109,7 +109,7 @@ def test_mixed_tile_width_same_bits():
 
 def test_mixed_engine_switch():
     """engine.mixed can be set on the float32 engine and back (plain fp32 again: its bits), not on the fp64 one; a
-    new element set in mixed precision (new radial tables, in fp16 again) stays within the bound of fp64."""
+    new element set in mixed precision (new radial tables) stays within the bound of fp64."""
     tests = str(Path(__file__).resolve().parents[2])
     src = f"""
 import sys, dataclasses, numpy as np

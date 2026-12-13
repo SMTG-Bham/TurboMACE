@@ -3,8 +3,6 @@
 
 #include "cuda_engine_impl.cuh"
 
-#include <cmath>
-
 namespace turbomace {
 namespace TM_NS {
 namespace {
@@ -425,51 +423,6 @@ __device__ __forceinline__ void basis_coef(const T* row, int Kp, int k, T& a, T&
     const double2 v0 = __ldg(reinterpret_cast<const double2*>(row) + k);
     const double2 v1 = __ldg(reinterpret_cast<const double2*>(row + 2 * Kp) + k);
     a = v0.x; b = v0.y; c = v1.x; d = v1.y;
-  }
-}
-// Mixed precision (#746, CConv::mx_h16): a spline table's rows to the fp16 layout of DeviceSpline::h16, one warp per
-// row: the cubic about the interval's midpoint (in double, one rounding each), the row's (c, d) scaled by the power of
-// two that puts its largest |value| in [2^14, 2^15) and rounded to fp16, its unscale (2^(112 - shift)) at [3 n_out]
-__device__ __forceinline__ unsigned mx_f2h(float f) {  // fp16 bits, round to nearest even (|f| < 65520 here)
-  const unsigned x = __float_as_uint(f), sign = (x >> 16) & 0x8000u, ax = x & 0x7fffffffu;
-  if (ax < 0x33000001u) return sign;  // at most half the smallest fp16 subnormal: zero
-  const int e = int(ax >> 23);
-  const unsigned m = (ax & 0x7fffffu) | 0x800000u;
-  if (e < 113) {  // an fp16 subnormal, in units of 2^-24
-    const int sh = 126 - e;
-    unsigned r = m >> sh;
-    const unsigned rem = m & ((1u << sh) - 1u), hf = 1u << (sh - 1);
-    if (rem > hf || (rem == hf && (r & 1u))) ++r;
-    return sign | r;
-  }
-  unsigned r = (unsigned(e - 112) << 10) | ((m >> 13) & 0x3ffu);
-  const unsigned rem = m & 0x1fffu;
-  if (rem > 0x1000u || (rem == 0x1000u && (r & 1u))) ++r;
-  return sign | r;
-}
-__global__ void k_mx_h16(int64_t rows, int64_t n_out, const float4* __restrict__ src, float* __restrict__ tab) {
-  const int64_t q = (int64_t(blockIdx.x) * blockDim.x + threadIdx.x) >> 5;  // rows of src (a copy) into tab's
-  const int lane = int(threadIdx.x & 31);
-  if (q >= rows) return;
-  const float4* sr = src + q * n_out;
-  float* row = tab + q * 4 * n_out;
-  float m = 0.f;
-  for (int64_t c = lane; c < n_out; c += 32) {
-    const float4 v = sr[c];
-    m = fmaxf(m, fmaxf(fabsf(float(double(v.z) + 1.5 * double(v.w))), fabsf(v.w)));
-  }
-  for (int o = 16; o > 0; o >>= 1) m = fmaxf(m, __shfl_xor_sync(0xffffffffu, m, o));
-  int ex = 0;
-  if (m > 0.f) frexpf(m, &ex);  // m in [2^(ex - 1), 2^ex)
-  const int sh = m > 0.f ? min(max(15 - ex, -14), 125) : 0;
-  const double sc = ldexp(1.0, sh);
-  for (int64_t c = lane; c < n_out; c += 32) {
-    const float4 v = sr[c];
-    const double a = v.x, b = v.y, cc = v.z, d = v.w;
-    reinterpret_cast<float2*>(row)[c] = make_float2(float(a + 0.5 * b + 0.25 * cc + 0.125 * d), float(b + cc + 0.75 * d));
-    reinterpret_cast<unsigned*>(row + 2 * n_out)[c] =
-        mx_f2h(float((cc + 1.5 * d) * sc)) | (mx_f2h(float(d * sc)) << 16);
-    row[3 * n_out + c] = c == 0 ? ldexpf(1.f, 112 - sh) : 0.f;
   }
 }
 // the compact table: rows x Kp basis functions b_k = sum_b Wb[b][k] col_{J_b} over nb columns J (fp64 sums, one
@@ -2360,13 +2313,7 @@ struct CConv : COp {
 )SRC";
     }
     gen_y_loads(o, NY, "      ");
-    // (mixed precision's fp16 rows: the powers of s = t - 1/2, those of c and d times the row's unscale)
-    const bool hm = !wm && sizeof(fp) == 4 && h16_jit;
-    if (hm)
-      o << "      const fp t1 = t - 0.5f, hu = sp.h16_u(row), t2 = t1 * t1 * hu, t3 = t2 * t1, d2 = (t1 + t1) * hu, "
-           "d3 = (fp)3 * t1 * t1 * hu;\n";
-    else if (!wm)
-      o << "      const fp t1 = t, t2 = t * t, t3 = t2 * t, d2 = t + t, d3 = (fp)3 * t2;\n";
+    if (!wm) o << "      const fp t2 = t * t, t3 = t2 * t, d2 = t + t, d3 = (fp)3 * t2;\n";
     std::set<int> blocks_used;
     for (int ii : sel) blocks_used.insert(host.ins[size_t(ii)].in_block);
     o << "#pragma unroll\n      for (int cc = 0; cc < CPT; ++cc) {\n      const int uc = u + cc * UC;\n";
@@ -2394,8 +2341,8 @@ struct CConv : COp {
       if (wm)
         o << "        const fp w = wm.Wm[e * wm.wstride + col], dw = wm.dWm ? wm.dWm[e * wm.wstride + col] : (fp)0;\n";
       else
-        o << "        fp a_, b_, c_, d_;\n        sp." << (hm ? "h16_mid" : "coef") << "(row, col, a_, b_, c_, d_);\n"
-             "        const fp w = a_ + t1 * b_ + t2 * c_ + t3 * d_, dw = b_ + d2 * c_ + d3 * d_;\n";
+        o << "        fp a_, b_, c_, d_;\n        sp.coef(row, col, a_, b_, c_, d_);\n"
+             "        const fp w = a_ + t * b_ + t2 * c_ + t3 * d_, dw = b_ + d2 * c_ + d3 * d_;\n";
       for (const auto& p : pp) {
         if (kmode == 1)
           o << "        const fp K" << p.m1 << "_" << p.m2 << " = " << kname(ii, p) << "[cc];\n";
@@ -2536,7 +2483,6 @@ struct CConv : COp {
     o << "#define FP32 " << (std::is_same_v<fp, float> ? 1 : 0) << "\n";
     o << "#define NY " << NY << "\n#define NYP " << (nyp ? nyp : NY) << "\n#define KSEG " << RadialOp::kSeg << "\n";
     o << "#define RB " << recv_rb(wm) << "\n#define CPT " << recv_cpt(wm) << "\n";
-    o << "#define TM_SPLINE_" << (!wm && h16_jit ? "H16" : "F4") << " 1\n";  // (the table layout, DeviceSpline::coef)
     o << R"SRC(
 #include "cuda_math.cuh"
 using DSpline = turbomace::cuda_detail::DeviceSpline<fp, KSEG>;
@@ -2967,10 +2913,6 @@ using turbomace::cuda_detail::csr_row;
       vars.clear();
       const std::string q = cst ? "const " : "";
       if (!wm) o << ind << "const fp* row" << sfx << " = sp.table + (long long)" << qv << " * 4 * sp.n_out;\n";
-      if (!wm && f32 && h16_jit) {  // (mixed precision's fp16 rows: the row's unscale of (c, d))
-        o << ind << q << "fp hu" << sfx << " = sp.h16_u(row" << sfx << ");\n";
-        vars.push_back("hu");
-      }
       for (int ii : sel) {
         const auto& I = host.ins[size_t(ii)];
         for (int cc = 0; cc < cpt; ++cc) {
@@ -2981,24 +2923,15 @@ using turbomace::cuda_detail::csr_row;
             o << ind << q << "fp wv" << nm << sfx << " = " << g << "wm.Wm[" << ev << " * wm.wstride + " << col << "]"
               << (cguard ? " : (fp)0" : "") << ";\n";
             vars.push_back("wv" + nm);
-          } else if (f32 && !h16_jit) {
+          } else if (f32) {
             o << ind << q << "float4 cf" << nm << sfx << " = " << g << "reinterpret_cast<const float4*>(row" << sfx << ")[" << col
               << "]" << (cguard ? " : make_float4(0.f, 0.f, 0.f, 0.f)" : "") << ";\n";
             vars.push_back("cf" + nm);
-          } else if (f32 && h16_jit) {  // mixed precision: (a, b) and the (c, d) fp16 bits about the midpoint
-            o << ind << q << "float2 cfa" << nm << sfx << " = " << g << "reinterpret_cast<const float2*>(row" << sfx << ")[" << col
-              << "]" << (cguard ? " : make_float2(0.f, 0.f)" : "") << ";\n";
-            o << ind << q << "unsigned cfh" << nm << sfx << " = " << g << "reinterpret_cast<const unsigned*>(row" << sfx
-              << " + 2 * sp.n_out)[" << col << "]" << (cguard ? " : 0u" : "") << ";\n";
-            vars.push_back("cfa" + nm);
-            vars.push_back("cfh" + nm);
           } else {
-            // (fp64: DeviceSpline::coef knows the layout)
-            const std::string v2 = f32 ? "float2" : "double2", z2 = f32 ? "(0.f, 0.f)" : "(0., 0.)";
-            o << ind << v2 << " cfa" << nm << sfx << " = make_" << v2 << z2 << ", cfb" << nm << sfx << " = make_" << v2 << z2 << ";\n";
+            o << ind << "double2 cfa" << nm << sfx << " = make_double2(0., 0.), cfb" << nm << sfx << " = make_double2(0., 0.);\n";
             o << ind << (cguard ? "if (u + " + std::to_string(32 * cc) + " < C) " : "") << "{ fp a_, b_, c_, d_; sp.coef(row" << sfx
-              << ", " << col << ", a_, b_, c_, d_); cfa" << nm << sfx << " = make_" << v2 << "(a_, b_); cfb" << nm << sfx
-              << " = make_" << v2 << "(c_, d_); }\n";
+              << ", " << col << ", a_, b_, c_, d_); cfa" << nm << sfx << " = make_double2(a_, b_); cfb" << nm << sfx
+              << " = make_double2(c_, d_); }\n";
             vars.push_back("cfa" + nm);
             vars.push_back("cfb" + nm);
           }
@@ -3018,8 +2951,6 @@ using turbomace::cuda_detail::csr_row;
     // the current edge (registers sfx): per path the weight w and wh(m1) = w h(m1) (weights), then acc[M] += T(M, m1)
     // wh(m1) in (M, m1) order with its coupling row i, each 16-byte group of the row loaded once (contract)
     auto weights = [&](const std::string& sfx, const std::string& tvar, const std::string& ind) {
-      const bool hm = !wm && f32 && h16_jit;  // mixed precision's fp16 rows: w = a + s (b + s u (c + s d)), s = t - 1/2
-      if (hm) o << ind << "const fp sm" << sfx << " = " << tvar << " - 0.5f, su" << sfx << " = sm" << sfx << " * hu" << sfx << ";\n";
       for (int ii : sel) {
         const auto& I = host.ins[size_t(ii)];
         std::set<int> m1s;
@@ -3029,15 +2960,10 @@ using turbomace::cuda_detail::csr_row;
           const std::string c = "_" + std::to_string(cc);
           if (wm)
             o << ind << "const fp w" << nm << " = wv" << nm << sfx << ";\n";
-          else if (f32 && !h16_jit)
+          else if (f32)
             o << ind << "const fp w" << nm << " = cf" << nm << sfx << ".x + " << tvar << " * (cf" << nm << sfx << ".y + " << tvar
               << " * (cf" << nm << sfx << ".z + " << tvar << " * cf" << nm << sfx << ".w));\n";
-          else if (hm) {
-            const std::string h = "cfh" + nm + sfx;
-            o << ind << "const fp w" << nm << " = cfa" << nm << sfx << ".x + sm" << sfx << " * (cfa" << nm << sfx << ".y + su" << sfx
-              << " * (__uint_as_float(((" << h << " & 0x8000u) << 16) | ((" << h << " & 0x7fffu) << 13)) + sm" << sfx
-              << " * __uint_as_float((" << h << " & 0x80000000u) | ((" << h << " >> 3) & 0x0fffe000u))));\n";
-          } else
+          else
             o << ind << "const fp w" << nm << " = cfa" << nm << sfx << ".x + " << tvar << " * (cfa" << nm << sfx << ".y + " << tvar
               << " * (cfb" << nm << sfx << ".x + " << tvar << " * cfb" << nm << sfx << ".y));\n";
           for (int m : m1s)
@@ -3676,7 +3602,6 @@ using turbomace::cuda_detail::csr_row;
   }
   // the NVRTC program of the conv passes for materialised (wm) or spline weights (sets `grp`, the path groups)
   std::string jit_src(CudaEngineImpl& E, bool wm) {
-    if (!wm) h16_jit = mx_h16_static(E);
     const int NY = int(E.values[0].cols);
     const bool want_fused = !wm && conv_fuse_env() == 1;  // opt-in (TM_CONV_FUSE=1): only then compiled
     const bool want_gh = E.gh_mode != 0;                // per-edge dE/dH receiver variant (TM_CONV_GHBUF)
@@ -4066,9 +3991,8 @@ using turbomace::cuda_detail::csr_row;
     if (wm && !jit_wm_tried && jit_materialised()) {
       jit_wm_tried = true;
       build_jit_recv(E, true);
-    } else if (!wm && (!jit_tried || h16_jit != mx_h16_static(E))) {  // (mixed precision switched: the other layout)
+    } else if (!wm && !jit_tried) {
       jit_tried = true;
-      alch_tried[0] = false;
       build_jit_recv(E, false);
     }
     if ((wm ? jit_recv_gh_wm : jit_recv_gh) && E.val(in[0]).needs_grad)  // what the gh buffer holds per edge
@@ -4123,58 +4047,6 @@ using turbomace::cuda_detail::csr_row;
     CK(cudaFuncSetAttribute(k_conv_bwd_send, cudaFuncAttributeMaxDynamicSharedMemorySize, int(sh_b)));
     CK(cudaFuncSetAttribute(k_conv_bwd_send_blk, cudaFuncAttributeMaxDynamicSharedMemorySize, int(sh_send_blk())));
     basis_prepare(E);
-    mx_h16(E);
-  }
-  // Mixed precision (#746): the (c, d) spline coefficients of the radial table in fp16 (DeviceSpline::h16), scaled
-  // by one power of two that puts the largest in [2^14, 2^15), when its readers are convs without the staged forward
-  // (TM_FWD_STAGE=1: float4 loads of its own) and edge sums (whose kernels test the layout). The convs' NVRTC kernels
-  // are generated for the layout (h16_jit: mx_h16_static when generated); the last conv reading the table converts
-  // it, in place, at every preparation (the first layer's basis path has built its compact table from the floats by
-  // then). Opt-in (TM_MX_H16=1): on an A100 the NVRTC receivers ran ~4% slower per MACE-MP-0 call with it (the
-  // decode costs more than the bytes it saves) and the stress error against fp64 grew ~4x.
-  bool h16_jit = false;
-  bool mx_h16_static(CudaEngineImpl& E) const {
-    static const bool on = env_int("TM_MX_H16", 0) != 0;
-    if (sizeof(fp) != 4 || !E.mixed || !on || !E.opt.spline || !E.val(in[2]).provider) return false;
-    if (static_cast<const CudaRadial*>(E.val(in[2]).provider)->exact) return false;  // (known once the radial prepared)
-    for (const auto& op : E.ops) {
-      if (std::find(op->in.begin(), op->in.end(), in[2]) == op->in.end()) continue;
-      if (const auto* c = dynamic_cast<const CConv*>(op.get())) {
-        if (c->fwd_staged()) return false;
-      } else if (op->tag != "edge_sum") {
-        return false;
-      }
-    }
-    return true;
-  }
-  void mx_h16(CudaEngineImpl& E) {
-    auto* R = static_cast<CudaRadial*>(E.val(in[2]).provider);
-    const COp* last = nullptr;  // the last conv reading the table converts it
-    for (const auto& op : E.ops)
-      if (dynamic_cast<const CConv*>(op.get()) && std::find(op->in.begin(), op->in.end(), in[2]) != op->in.end())
-        last = op.get();
-    if (!h16_jit || last != this || R->sp.h16) return;
-    // every reader's NVRTC kernels expect the fp16 layout from here (they agree: mx_h16_static is per table)
-    if (R->exact || R->lazy || !R->table.p || !R->sp.n_out || R->table.n % size_t(4 * R->sp.n_out) != 0)
-      throw std::logic_error("mixed precision: the radial table cannot take the fp16 layout its kernels expect");
-    const int64_t n_out = R->sp.n_out, rows = int64_t(R->table.n / size_t(4 * n_out));
-    // in place, a chunk of rows at a time through a copy of them (at most 64 MB, or one row)
-    const int64_t chunk = std::max<int64_t>(1, std::min<int64_t>(rows, (int64_t(64) << 20) / (16 * n_out)));
-    DBuf<fp> tmp;
-    tmp.ensure_exact(size_t(chunk * 4 * n_out));
-    for (int64_t r0 = 0; r0 < rows; r0 += chunk) {
-      const int64_t nr = std::min(chunk, rows - r0);
-      fp* rp = R->table.p + r0 * 4 * n_out;
-      CK(cudaMemcpyAsync(tmp.p, rp, size_t(nr * 4 * n_out) * sizeof(fp), cudaMemcpyDeviceToDevice, E.stream));
-      k_mx_h16<<<unsigned((nr * 32 + 255) / 256), 256, 0, E.stream>>>(nr, n_out, reinterpret_cast<const float4*>(tmp.p),
-                                                                 reinterpret_cast<float*>(rp));
-      CK(cudaGetLastError());
-    }
-    CK(cudaStreamSynchronize(E.stream));  // (tmp is freed on return)
-    R->sp.h16 = 1;
-    if (env_flag("TM_DEBUG"))
-      fprintf(stderr, "conv: radial table (c, d) in fp16 about the midpoints, %.1f MB\n",
-              double(R->table.n) * sizeof(fp) / 1048576.0);
   }
   // the radial-weight columns the conv reads
   std::pair<int64_t, int64_t> w_cols() const {
