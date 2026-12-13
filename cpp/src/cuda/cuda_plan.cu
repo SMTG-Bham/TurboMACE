@@ -464,6 +464,11 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
         g[size_t(op.out)].add(bl);
         g[size_t(op.out)].add(bh);
       }
+      const int x = op.bwd_grad_extra();  // (and writes this gradient too)
+      if (x >= 0 && !is_local(i, x) && values[size_t(x)].needs_grad) {
+        g[size_t(x)].add(bl);
+        g[size_t(x)].add(bh);
+      }
     }
   }
   for (const TSeg& ts : tsegs)  // inputs of a tile's replayed ops are read during the whole block
@@ -522,7 +527,8 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
               q = int(j);
               ++uses;
             }
-          if (tseg_of[size_t(i)] >= 0 || (uses == 1 && op.may_overwrite(q))) early = false;
+          if (tseg_of[size_t(i)] >= 0 || (uses == 1 && op.may_overwrite(q)) || (runs[size_t(i)] && op.bwd_grad_extra() == k))
+            early = false;
         }
       if (early) g[size_t(k)].add(T0);
     }
@@ -583,7 +589,10 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
   // gradient that is zeroed when its lifetime starts; proxies keep one buffer for the whole tile.
   int64_t tile_total = 0;
   if (!dry)
-    for (auto& op : ops) op->overwrite.assign(op->in.size(), 0);
+    for (auto& op : ops) {
+      op->overwrite.assign(op->in.size(), 0);
+      op->extra_ovw = false;
+    }
   // the op whose backward first writes gradient k overwrites it instead of a zeroing pass, when it can
   auto try_overwrite = [&](int i, int k) {
     COp& op = *ops[size_t(i)];
@@ -827,7 +836,9 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
     if (done) continue;
     for (int i = 0; i < n_ops; ++i)
       if (t_bwd[size_t(i)] == lo) {
-        const bool ow = tseg_of[size_t(i)] < 0 && try_overwrite(i, k);
+        bool ow = tseg_of[size_t(i)] < 0 && try_overwrite(i, k);
+        if (!ow && !dry && tseg_of[size_t(i)] < 0 && runs[size_t(i)] && ops[size_t(i)]->bwd_grad_extra() == k)
+          ow = ops[size_t(i)]->extra_ovw = true;  // (bwd_grad_extra: the op sets it)
         if (!ow) zero_before[size_t(i)].push_back({grad_glob[size_t(k)], n});
         if (env_flag("TM_DEBUG"))
           fprintf(stderr, "grad %d (width %lld): first writer %s%s\n", k, (long long)v.width(),

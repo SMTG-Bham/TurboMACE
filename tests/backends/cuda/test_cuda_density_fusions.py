@@ -1,0 +1,89 @@
+"""MACE-MPA-0's density blocks with fewer passes (#746), each behind its own switch:
+
+- TM_LIN_COMPOSE_DIV: the first layer's message linear (with its folded node_div) composed into the elem_linear that
+  reads it, one per-element linear of the conv output;
+- TM_CONV_BASIS_ELEM: the conv basis folds that per-element linear in (G per receiver element);
+- TM_SYMCON_DIV: the symmetric contraction's tree backward does the folded node_div's backward (dE/drho, dE/dx).
+
+The model has MACE-MPA-0's structure (density first and residual blocks, Agnesi transform, ZBL) with 32 channels, so a
+node's channels fit in one CUDA block. Each setting runs in its own process (the switches are read once): fp64 within
+1e-11 of all switches off, fp32 near it, the same bits from call to call, untiled, tiled, checkpointed and energy-only,
+on the default path and with the conv basis; and the debug notes show each fusion was taken."""
+
+import numpy as np
+import pytest
+
+from support.devices import skip_unless_cuda
+from support.process_helpers import ROOT, python_env, run_python
+
+pytestmark = pytest.mark.cuda
+
+SCRIPT = r'''
+import sys
+import numpy as np
+import torch
+from support.helpers import make_model, sample_structures
+from turbomace import load
+from turbomace.export.mace_export import export_model
+from turbomace.neighbors import build_graph
+
+torch.set_default_dtype(torch.float64)
+prog = export_model(make_model(block="RealAgnosticDensityResidualInteractionBlock",
+                               first_block="RealAgnosticDensityInteractionBlock", hidden="32x0e+32x1o",
+                               distance_transform="Agnesi", pair_repulsion=True))
+out = {}
+for precision in ("fp64", "fp32"):
+    tm = load(prog, device="cuda", precision=precision)
+    for copies in (1, 40):  # 22 and 880 nodes (the small-row kernels, then TF32 / the large-tile kernels)
+        g, _, _ = build_graph(sample_structures() * copies, tm.r_max, tm.species_of)
+        for mode in ("plain", "tiled", "ckpt", "energy"):
+            tm.engine.tile_rows = 40 if mode == "tiled" else 0
+            tm.engine.checkpointing = mode == "ckpt"
+            for rep in range(2):
+                res = tm.compute_graph(g, forces=mode != "energy", virial=mode != "energy", node_energy=True)
+                for k, v in res.items():
+                    out[f"{precision}/{copies}/{mode}/{rep}/{k}"] = np.asarray(v, dtype=np.float64)
+        tm.engine.tile_rows = 0
+        tm.engine.checkpointing = False
+np.savez(sys.argv[1], **out)
+'''
+
+OFF = {"TM_LIN_COMPOSE_DIV": "0", "TM_SYMCON_DIV": "0", "TM_CONV_BASIS_ELEM": "0"}
+NOTES = {"TM_LIN_COMPOSE_DIV": "composed into its elem_linear", "TM_SYMCON_DIV": "node_div backward in the tree kernel",
+         "TM_CONV_BASIS_ELEM": ", per element)"}
+
+
+def _run(tmp_path, tag, env):
+    path = tmp_path / f"{tag}.npz"
+    r = run_python(SCRIPT, path, cwd=ROOT, env=python_env({"TM_DEBUG": "1", **env}), timeout=1800)
+    return dict(np.load(path)), r.stderr
+
+
+def _close(new, old, key, rtol):
+    scale = max(np.abs(old).max(), 1e-300)
+    assert np.abs(new - old).max() <= rtol * scale, (key, np.abs(new - old).max() / scale)
+
+
+@pytest.mark.parametrize("basis", ["0", "1"])
+def test_cuda_density_fusions_match_unfused(tmp_path, basis):
+    skip_unless_cuda()
+    common = {"TM_CONV_BASIS": basis, "TM_CONV_BASIS_MIN": "1"}  # (the basis on these small graphs too)
+    ref, _ = _run(tmp_path, "off", {**common, **OFF})
+    # (the per-element basis fold takes the composed linear: TM_CONV_BASIS_ELEM with TM_LIN_COMPOSE_DIV)
+    settings = {"all": {}, "compose": {**OFF, "TM_LIN_COMPOSE_DIV": "1"}, "symcon": {**OFF, "TM_SYMCON_DIV": "1"}}
+    if basis == "1":
+        settings["elem"] = {**OFF, "TM_LIN_COMPOSE_DIV": "1", "TM_CONV_BASIS_ELEM": "1"}
+    taken = {"all": set(NOTES), "compose": {"TM_LIN_COMPOSE_DIV"}, "symcon": {"TM_SYMCON_DIV"},
+             "elem": {"TM_LIN_COMPOSE_DIV", "TM_CONV_BASIS_ELEM"}}
+    for tag, env in settings.items():
+        new, err = _run(tmp_path, tag, {**common, **env})
+        for name, note in NOTES.items():
+            if name == "TM_CONV_BASIS_ELEM" and basis == "0":
+                assert note not in err, (tag, name)
+            else:
+                assert (note in err) == (name in taken[tag]), (tag, name, err[-3000:])
+        assert new.keys() == ref.keys() and new
+        for key in new:
+            _close(new[key], ref[key], (tag, key), 1e-11 if key.startswith("fp64") else 3e-5)
+            if "/0/" in key:  # run to run
+                assert np.array_equal(new[key], new[key.replace("/0/", "/1/")]), (tag, key)

@@ -168,12 +168,16 @@ def _symcon(source: str) -> str:
     fields = _replace(fields, _span(fields, "  cuda_detail::DriverModule jit_mod;", "  // depth-first walk of the union"), "")
     fields = _replace(fields, _span(fields, "  // nodes per thread of the NVRTC", "  SymWalkDev wd{};"), "")
     fields = _replace(fields, "NVRTC code generation and the generic walk kernels.", "generic walk kernels.")
+    # (TM_SYMCON_DIV: the node_div's backward rides on the NVRTC tree kernel only, never found here)
+    fields = _replace(fields, "  int bwd_grad_extra() const override {",
+                      "  COp* nd_op = nullptr;\n  int bwd_grad_extra() const override {")
     prepare = _function(source, "  void prepare(")
     prepare = _remove_scope(prepare, "    if (!jit_tried)")
     prepare = _remove_scope(prepare, "    if (tree_live) {")
     prepare = _replace(prepare, "if (dfs && walk_ok && !jit_fwd)", "if (dfs && walk_ok)")
     forward = _remove_scope(_function(source, "  void forward("), "    if (jit_fwd)")
     backward = _remove_scope(_function(source, "  void backward("), "    if (jit_bwd)")
+    backward = _remove_scope(backward, "    if (extra_ovw && !nd_now(E))")
     members = "".join(_function(source, sig) for sig in (
         "  explicit CSymcon(", "  void declare(", "  void build_walk()", "  void upload_walk()",
     ))

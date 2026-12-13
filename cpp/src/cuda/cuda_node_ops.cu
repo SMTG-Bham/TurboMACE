@@ -1228,7 +1228,7 @@ bool lin_gemms(CudaEngineImpl& E, const std::vector<LinGemm>& g, const LinScale*
   if (F64 ? big == 0 : !rex || E.tf32) return false;
   if (sc && (!F64 || sc->N <= 0 || !sc->rs || (sc->mode != 1 && sc->mode != 2))) return false;  // (scale: fp64 only)
   for (const auto& e : g)
-    if (sc && e.m % sc->N) return false;
+    if (sc && (e.n0 < 0 || e.nodes < 0 || e.m % (e.nodes ? e.nodes : sc->N))) return false;
   std::vector<const fp*> cs;
   for (const auto& e : g) {
     if (e.m <= 0 || e.n <= 0 || e.k <= 0 || e.k % Q || e.n % Q || e.m > INT32_MAX || e.n > INT32_MAX ||
@@ -1288,8 +1288,9 @@ bool lin_gemms(CudaEngineImpl& E, const std::vector<LinGemm>& g, const LinScale*
     sg.cta0 = int(ncta);
     sg.t0 = nterm;
     sg.nt = nt;
-    sg.rd = sc ? int(m / sc->N) : 1;
-    sg.rs = sc ? sc->rs : nullptr;
+    const LinGemm& e0 = *std::find_if(g.begin(), g.end(), [&](const LinGemm& e) { return e.C == c; });
+    sg.rd = sc ? int(m / (e0.nodes ? e0.nodes : sc->N)) : 1;
+    sg.rs = sc ? sc->rs + e0.n0 : nullptr;  // (the entries of one C: one node range)
     for (const auto& e : g)
       if (e.C == c) {
         lsm::Term& t = a.t[nterm++];
@@ -1612,6 +1613,7 @@ struct CLinear : COp {
     fold = std::move(f);
     return true;
   }
+  NodeDivFold* div_fold() const override { return fold.get(); }
   void bwd_reads(std::vector<int>& v) const override {
     if (!fold) return;
     v.push_back(out);  // (the node_div's backward reads y and rho)
@@ -1688,7 +1690,9 @@ struct CLinear : COp {
     // the folded node_div's backward first: dE/drho, and dE/dy scaled to the dE/dx this linear reads, in place, or
     // (TM_LIN_DIV unset or 2, the 128 x 64 TF32 kernel) as that kernel reads it, saving the pass that writes it
     static const bool rows_bwd = env_int("TM_LIN_DIV", 2) >= 2;
-    const bool sc_rows = fold && rows_bwd && X.needs_grad && N > 0 && use_tc(E, gy, gx, true) && tc2_on(E);
+    // (by_consumer: y's reader did the node_div's backward, dE/dy already scaled; TM_SYMCON_DIV)
+    const bool byc = fold && fold->by_consumer;
+    const bool sc_rows = fold && !byc && rows_bwd && X.needs_grad && N > 0 && use_tc(E, gy, gx, true) && tc2_on(E);
     if (fold) fold->backward(E, E.val(out).data.p, E.val(out).grad.p, X.needs_grad && !sc_rows, ovw(1));
     if (!X.needs_grad) return;
     if (N > 0 && use_tc(E, gy, gx, true)) {
@@ -2565,7 +2569,12 @@ void fuse_node_ops(CudaEngineImpl& E) {
 
 bool linear_fold(COp& op, LinearFoldView& f, std::function<bool(CudaEngineImpl&, bool)> hook) {
   auto* L = dynamic_cast<CLinear*>(&op);
-  if (!L || L->per_elem || !L->bias.empty() || L->ebias.p || L->in.size() != (L->fold ? 2u : 1u)) return false;
+  // (an elem_linear when the conv basis can take its per-element weights, TM_CONV_BASIS_ELEM, #746; 0 off)
+  static const bool elem_on = env_int("TM_CONV_BASIS_ELEM", 1) != 0;
+  if (!L || (L->per_elem && (!elem_on || L->fp32_exact)) || !L->bias.empty() || L->ebias.p ||
+      L->in.size() != (L->fold ? 2u : 1u))
+    return false;
+  f.per_elem = L->per_elem;
   f.taken = [L] { return L->in.size() != (L->fold ? 2u : 1u); };
   f.div_fwd = [L](CudaEngineImpl& E, fp* y) {
     if (L->fold) L->fold->forward_inplace(E, y);
@@ -2574,7 +2583,7 @@ bool linear_fold(COp& op, LinearFoldView& f, std::function<bool(CudaEngineImpl&,
     if (L->fold) L->fold->backward(E, E.val(L->out).data.p, E.val(L->out).grad.p, scale_g, L->ovw(1));
   };
   f.div_scale = [L](CudaEngineImpl& E, LinScale& sc) {
-    if (!L->fold) return false;
+    if (!L->fold || L->fold->by_consumer) return false;  // (TM_SYMCON_DIV: dE/dy already scaled, no second scale)
     sc.rs = E.val(L->fold->rho).data.p;
     sc.a = L->fold->a;
     sc.b = L->fold->b;
@@ -2603,6 +2612,117 @@ bool linear_fold(COp& op, LinearFoldView& f, std::function<bool(CudaEngineImpl&,
 // table), all in float64 and rounded once. MACE-MP-0: the first product linear goes into the second layer's up
 // linear and the readout tail's elem_linear, as symmetrix composes them (its H1).
 static bool elem_bias(const CLinear& L) { return L.ebias.p != nullptr; }
+
+// TM_LIN_COMPOSE_DIV (#746; 0 off): a linear P with a folded node_div (fold_node_divs; no per-element weights, bias or
+// hook) whose output is read by one elem_linear R alone (one input, no bias, nothing folded) and is no output of the
+// call is composed into R: R reads P's input with the weights W_P W_R[e] of every path pair through P's output blocks
+// (float64 products of the program's weights, rounded once) and takes P's node_div, y = x W_P W_R[e] / (a rho + b):
+// a per-node scale commutes with a linear map without bias, so that is P's output / (a rho + b) through R's weights,
+// and dE/drho, summed over R's output instead of P's, is the same value. P goes. MACE-MPA-0: the first layer's message
+// linear and its element-dependent skip linear (symmetrix's A0 weights) as one per-element linear of the conv output,
+// one product per path instead of two, forward and backward. Called by compose_linears (program order, before any plan
+// and before the convs' preparation: the conv basis can fold R, TM_CONV_BASIS_FOLD).
+static void compose_div_linears(CudaEngineImpl& E) {
+  static const bool on = env_int("TM_LIN_COMPOSE_DIV", 1) != 0;
+  if (!on) return;
+  auto& ops = E.ops;
+  const size_t nel = size_t(std::max(E.n_elements, 1));
+  auto listed = [](const std::vector<int>& v, int k) { return std::find(v.begin(), v.end(), k) != v.end(); };
+  auto reader = [&](int v) {  // the one op reading v, or -1
+    int r = -1, n = 0;
+    for (int i = 0; i < int(ops.size()); ++i)
+      for (int u : ops[size_t(i)]->in)
+        if (u == v) r = i, ++n;
+    return n == 1 ? r : -1;
+  };
+  auto pair = [&](int j, CLinear*& P, CLinear*& R) {
+    P = dynamic_cast<CLinear*>(ops[size_t(j)].get());
+    R = nullptr;
+    if (!P || !P->fold || P->fold_hook || P->per_elem || !P->bias.empty() || elem_bias(*P) || P->in.size() != 2 ||
+        P->in[0] == P->out || P->W_h.size() != P->paths.size() || listed(E.out_values, P->out) ||
+        listed(E.grad_out_values, P->out))
+      return false;
+    const int i = reader(P->out);
+    if (i < 0) return false;
+    R = dynamic_cast<CLinear*>(ops[size_t(i)].get());
+    if (!R || !R->per_elem || R->fold || R->fold_hook || !R->bias.empty() || elem_bias(*R) || R->fp32_exact ||
+        R->in.size() != 1 || R->in[0] != P->out || R->W_h.size() != R->paths.size() || !same_ir(P->ir_out, R->ir_out))
+      return false;  // (same output irreps: the node_div's block table is P's output's)
+    for (size_t k = 0; k < P->paths.size(); ++k)
+      if (P->W_h[k].size() != size_t(P->ir_in.b[size_t(P->paths[k].first)].mul) *
+                                  size_t(P->ir_out.b[size_t(P->paths[k].second)].mul))
+        return false;
+    for (size_t k = 0; k < R->paths.size(); ++k)
+      if (R->W_h[k].size() != nel * size_t(R->ir_in.b[size_t(R->paths[k].first)].mul) *
+                                  size_t(R->ir_out.b[size_t(R->paths[k].second)].mul))
+        return false;
+    return true;
+  };
+  bool any = false;
+  for (int j = 0; !any && j < int(ops.size()); ++j) {
+    CLinear *P, *R;
+    any = pair(j, P, R);
+  }
+  if (!any) return;
+  E.reorder_ops(false);  // program order (a tiled plan may have moved ops); the next plan orders them again
+  for (int j = 0; j < int(ops.size()); ++j) {
+    CLinear *P, *R;
+    if (!pair(j, P, R)) continue;
+    const int v = P->out;
+    std::vector<std::pair<int, int>> np;
+    std::vector<std::vector<double>> nw;
+    for (size_t kp = 0; kp < P->paths.size(); ++kp)
+      for (size_t kr = 0; kr < R->paths.size(); ++kr) {
+        const auto [bi, bm] = P->paths[kp];
+        if (R->paths[kr].first != bm) continue;
+        const int bo = R->paths[kr].second;
+        const size_t MI = size_t(P->ir_in.b[size_t(bi)].mul), MM = size_t(P->ir_out.b[size_t(bm)].mul),
+                     MO = size_t(R->ir_out.b[size_t(bo)].mul);
+        size_t q = 0;
+        while (q < np.size() && np[q] != std::make_pair(bi, bo)) ++q;
+        if (q == np.size()) {
+          np.push_back({bi, bo});
+          nw.emplace_back(nel * MI * MO, 0.0);
+        }
+        const double* wp = P->W_h[kp].data();
+        for (size_t e = 0; e < nel; ++e) {
+          const double* wr = R->W_h[kr].data() + e * MM * MO;
+          double* o = nw[q].data() + e * MI * MO;
+          for (size_t a = 0; a < MI; ++a)
+            for (size_t m = 0; m < MM; ++m) {
+              const double f = wp[a * MM + m];
+              for (size_t c = 0; c < MO; ++c) o[a * MO + c] += f * wr[m * MO + c];
+            }
+        }
+      }
+    for (auto& w : nw) fuse_flush(w);
+    R->ir_in = P->ir_in;
+    R->paths = np;
+    R->W_h = nw;
+    R->W.clear();
+    for (const auto& w : nw) {
+      DBuf<fp> d;
+      d.upload(w);
+      R->W.push_back(std::move(d));
+    }
+    R->set_ok();  // (compose_div_linears)
+    R->in = P->in;  // (x, rho)
+    R->fold = std::move(P->fold);
+    DValue& V = E.val(v);  // never computed (as a folded node_div's output)
+    V.folded = true;
+    V.needs_grad = false;
+    V.kind = Kind::NodeFeat;
+    V.ir = Irreps{};
+    V.data = Slot{};
+    V.grad = Slot{};
+    if (env_flag("TM_DEBUG")) fprintf(stderr, "linears: a linear with a folded node_div composed into its elem_linear\n");
+    ops.erase(ops.begin() + j);
+    --j;
+  }
+  for (size_t i = 0; i < ops.size(); ++i) ops[i]->order = int(i);
+  E.plan_key[0] = -1;
+  E.stale_graph();
+}
 
 void compose_linears(CudaEngineImpl& E) {
   static const bool on = env_int("TM_LIN_COMPOSE", 1) != 0;
@@ -2753,6 +2873,7 @@ void compose_linears(CudaEngineImpl& E) {
     E.plan_key[0] = -1;
     E.stale_graph();
   }
+  compose_div_linears(E);
   // the readout tail's elem_linear U with a per-element bias (the first product linear's, through U's weights): its
   // column H, the first readout e0 = L0(h), then holds a per-element energy constant, which an fp32 table would round
   // once for every node of the element (a bias in the energy that grows with N); it moves to CReadout's float64 e0s

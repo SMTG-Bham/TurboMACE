@@ -1239,6 +1239,10 @@ struct NdFold : NodeDivFold {
     if (E.gv.N > 0) nd->run_fwd(E, y, y, nullptr);
   }
   void backward(CudaEngineImpl& E, const fp* y, fp* g, bool scale_g, bool set_grho) override {
+    if (by_consumer) {  // (done by y's reader this call: dE/drho set, dE/dy scaled; rho's edge_sum does its own backward)
+      by_consumer = false;
+      return;
+    }
     if (E.gv.N > 0) nd->run_bwd(E, y, g, scale_g ? g : nullptr, true, set_grho);
   }
 };

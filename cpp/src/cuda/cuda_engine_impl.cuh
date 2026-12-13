@@ -256,6 +256,10 @@ struct NodeDivFold {
   virtual void forward_inplace(CudaEngineImpl& E, fp* y) = 0;
   // set_grho: dE/drho is set instead of added to (the linear's overwrite flag of input 1)
   virtual void backward(CudaEngineImpl& E, const fp* y, fp* g, bool scale_g, bool set_grho) = 0;
+  // this call's backward was done by y's one reader (TM_SYMCON_DIV: the symmetric contraction set dE/drho and wrote
+  // dE/dy already scaled to dE/dx): backward and the linear's row scaling skip it; reset by the linear's backward
+  bool by_consumer = false;
+  int64_t consumer_calls = 0;  // (tests)
 };
 
 struct COp {
@@ -285,6 +289,13 @@ struct COp {
   virtual bool halo_delegate() const { return false; }
   // fold_node_divs: take over the node_div f that reads this op's output (true: taken, the caller rewires)
   virtual bool fold_node_div(std::unique_ptr<NodeDivFold>& /*f*/) { return false; }
+  // the node_div folded into this op (fold_node_divs), if any
+  virtual NodeDivFold* div_fold() const { return nullptr; }
+  // a value (not an input) whose gradient backward() may also write (TM_SYMCON_DIV: the folded node_div's rho), so
+  // the planner keeps it from this op's backward on; extra_ovw: this op is its first writer (no zeroing pass), and
+  // backward must then set it, the whole of it, even when it does not do that work (zero it)
+  virtual int bwd_grad_extra() const { return -1; }
+  bool extra_ovw = false;
   std::vector<char> overwrite;
   bool ovw(int q) const { return q < int(overwrite.size()) && overwrite[size_t(q)]; }
 };
@@ -1284,7 +1295,7 @@ void grad_system_sums(const CudaEngineImpl& E, int id, int64_t S, double* out);
 // k_act (cuda_node_ops.cu), also run by the attention edge MLP's original path (TM_ATT_MLP=0)
 void launch_act(int64_t n, int fn, fp cst, const fp* x, fp* y, cudaStream_t st);
 // a folded node_div's scale in lin_gemms (fp64): mode 1, the outputs times 1 / (a rho + b); 2, the A rows times it as
-// they are read; row r of an entry belongs to node r / (m / N)
+// they are read; row r of an entry belongs to node r / (m / N) (LinGemm::nodes: n0 + r / (m / nodes))
 struct LinScale {
   const fp* rs = nullptr;
   fp a = 0, b = 1;
@@ -1301,6 +1312,9 @@ struct LinGemm {
   const fp* B;
   fp* C;
   int64_t m, n, k;
+  // (LinScale: the entry's rows are those of nodes n0 .. n0 + nodes, nodes 0: all N; the conv basis's per-element
+  // ranges, TM_CONV_BASIS_ELEM)
+  int64_t n0 = 0, nodes = 0;
 };
 // (dry: only whether the call would take the products, nothing launched; sc: LinScale)
 bool lin_gemms(CudaEngineImpl& E, const std::vector<LinGemm>& g, const LinScale* sc = nullptr, bool dry = false);
@@ -1348,7 +1362,8 @@ struct LinearFoldView {
   const Irreps* ir_in = nullptr;
   const Irreps* ir_out = nullptr;
   std::vector<std::pair<int, int>> paths;  // (input block, output block)
-  std::vector<const fp*> W;                // per path: [mul_in][mul_out], row-major
+  std::vector<const fp*> W;                // per path: [mul_in][mul_out], row-major (per_elem: [n_elements] of them)
+  bool per_elem = false;                   // an elem_linear (TM_CONV_BASIS_ELEM)
   std::function<bool()> taken;             // true when the linear's inputs are no longer x (and a folded rho)
   // the folded node_div (none: no-ops): its scale on the linear's output y in place; and its backward, dE/drho and
   // dE/dy scaled in place to the dE/d(unscaled y) the products read

@@ -197,7 +197,11 @@ bool nvrtc_load(const std::string& src, const char* name, int device, cuda_detai
 }
 
 struct CSymcon : COp {
-  void bwd_reads(std::vector<int>& v) const override { v.push_back(in[0]); }
+  void bwd_reads(std::vector<int>& v) const override {
+    v.push_back(in[0]);
+    if (nd_op) v.push_back(nd_op->div_fold()->rho);  // (TM_SYMCON_DIV)
+  }
+  int bwd_grad_extra() const override { return nd_op ? nd_op->div_fold()->rho : -1; }
   SymconOp host;
   SymDev d{};
   DBuf<int64_t> comp_off;
@@ -222,6 +226,35 @@ struct CSymcon : COp {
   symcon_tree::Tree tree;
   std::string tree_why;
   DBuf<fp> tree_w;  // [n_slots][tree.basis.size()][C]
+  // TM_SYMCON_DIV (#746; 0 off): this op's input y = x / (a rho + b) is the output of a linear with a folded node_div
+  // (fold_node_divs) and this op is its only reader. The tree backward then does the node_div's backward too
+  // (symcon_bwd_tree_nd): it writes dE/dy / (a rho + b), the dE/dx the linear reads, and sets or adds dE/drho =
+  // -a sum(dE/dy y) / (a rho + b), the sum over the node's channels in a fixed order (per thread, warp shuffle,
+  // warps in order), from values it holds in registers. That saves the node_div backward's pass over y and dE/dy
+  // (k_node_div_bwd_v; MACE-MPA-0, both layers); rho's edge_sum then runs its own backward kernel. Untiled calls,
+  // C dividing 128 (a node's threads in one block), the input gradient overwritten (this op its first writer).
+  COp* nd_op = nullptr;  // the linear
+  bool nd_gen = false;   // the backward source has the kernel
+  CUfunction jit_bwd_nd = nullptr;
+  void nd_find(CudaEngineImpl& E) {
+    static const bool on = env_int("TM_SYMCON_DIV", 1) != 0;
+    nd_op = nullptr;
+    nd_gen = false;
+    if (!on || host.C <= 0 || host.C % 32 != 0 || 128 % host.C != 0) return;
+    int readers = 0;
+    COp* p = nullptr;
+    for (auto& op : E.ops) {
+      for (int v : op->in) readers += v == in[0];
+      if (op->out == in[0]) p = op.get();
+    }
+    if (readers != 1 || !p || !p->div_fold()) return;
+    int rho_readers = 0;  // (rho read by the linear alone: its gradient's first writer stays the first)
+    for (auto& op : E.ops)
+      for (int v : op->in) rho_readers += v == p->div_fold()->rho;
+    if (rho_readers != 1) return;
+    nd_op = p;
+    nd_gen = true;
+  }
   // depth-first walk split into parts (one module per kernel, launched in order)
   std::vector<std::unique_ptr<cuda_detail::DriverModule>> part_mods;
   std::vector<CUfunction> part_fwd, part_bwd;
@@ -642,7 +675,11 @@ struct CSymcon : COp {
   // NVRTC source of the tree kernels (one thread per (node, channel)). The products are walked depth first, one
   // scope per product holding its values v<depth>_<M> (backward: and its gradients g<depth>_<M>), so the live state is
   // the inputs (and their gradients), the outputs and one product per depth; each weight is read once.
-  std::string gen_tree(bool fwd) const {
+  std::string gen_tree(bool fwd, bool nd = false, bool plain = false) const {
+    if (!fwd && !nd && !plain && nd_gen) {  // both kernels in one program (one typedef)
+      const std::string p = gen_tree(false, false, true);
+      return gen_tree(false, true) + p.substr(p.find('\n') + 1);
+    }
     const auto& T = tree;
     std::ostringstream o;
     o.precision(17);
@@ -680,12 +717,17 @@ struct CSymcon : COp {
     o << "extern \"C\" __global__ void __launch_bounds__(128) "
       << (fwd ? "symcon_fwd_tree(long long N, const int* __restrict__ species, const int* __restrict__ el_slot, "
                 "const fp* __restrict__ in, fp* __restrict__ O, const fp* __restrict__ wt) {\n"
-              : "symcon_bwd_tree(long long N, const int* __restrict__ species, const int* __restrict__ el_slot, "
-                "const fp* __restrict__ in, const fp* __restrict__ GO, fp* __restrict__ GX, const fp* __restrict__ wt, "
-                "int ovw) {\n")
+              : nd ? "symcon_bwd_tree_nd(long long N, const int* __restrict__ species, const int* __restrict__ el_slot, "
+                     "const fp* __restrict__ in, const fp* __restrict__ GO, fp* __restrict__ GX, const fp* __restrict__ wt, "
+                     "int ovw, const fp* __restrict__ rho, fp a, fp b, fp* __restrict__ grho, int set_grho) {\n"
+                   : "symcon_bwd_tree(long long N, const int* __restrict__ species, const int* __restrict__ el_slot, "
+                     "const fp* __restrict__ in, const fp* __restrict__ GO, fp* __restrict__ GX, const fp* __restrict__ wt, "
+                     "int ovw) {\n")
       << "  const int C = " << C << ";\n"
-      << "  const long long gid = (long long)blockIdx.x * blockDim.x + threadIdx.x;\n  if (gid >= N * C) return;\n"
-      << "  const long long n = gid / C;\n  const int u = (int)(gid % C);\n";
+      << "  const long long gid = (long long)blockIdx.x * blockDim.x + threadIdx.x;\n";
+    if (nd)  // (every thread reaches the block's barrier: past the last node, the last node's values, nothing written)
+      o << "  const bool valid = gid < N * C;\n  const long long n = valid ? gid / C : N - 1;\n  const int u = (int)(gid % C);\n";
+    else o << "  if (gid >= N * C) return;\n  const long long n = gid / C;\n  const int u = (int)(gid % C);\n";
     for (int i = 0; i < int(host.n_comp); ++i) {
       const auto& B = host.ir_in.b[size_t(host.comp_block[size_t(i)])];
       o << "  const fp " << xs(i) << " = in[N * " << B.off << "LL + (n * " << 2 * B.l + 1 << "LL + "
@@ -759,12 +801,23 @@ struct CSymcon : COp {
         o << "}\n";
       };
       for (int r : T.roots) walk(r);
+      if (nd) {  // the node_div's backward: dE/dx = dE/dy inv, dE/drho = -a inv sum(dE/dy y) over the node
+        o << "  const fp inv = (fp)1 / (a * rho[n] + b);\n  fp dot = 0;\n";
+        for (int i = 0; i < int(host.n_comp); ++i) o << "  dot += gx" << i << " * " << xs(i) << ";\n";
+      }
       for (int i = 0; i < int(host.n_comp); ++i) {
         const auto& B = host.ir_in.b[size_t(host.comp_block[size_t(i)])];
         const std::string at = "GX[N * " + std::to_string(B.off) + "LL + (n * " + std::to_string(2 * B.l + 1) + "LL + " +
                                std::to_string(host.comp_m[size_t(i)]) + ") * C + u]";
-        o << "  " << at << " = (ovw ? (fp)0 : " << at << ") + gx" << i << ";\n";
+        if (nd) o << "  if (valid) " << at << " = gx" << i << " * inv;\n";
+        else o << "  " << at << " = (ovw ? (fp)0 : " << at << ") + gx" << i << ";\n";
       }
+      if (nd)
+        o << "  for (int s = 16; s > 0; s >>= 1) dot += __shfl_down_sync(0xffffffffu, dot, s);\n"
+          << "  __shared__ fp ws[32];\n  if ((threadIdx.x & 31) == 0) ws[threadIdx.x >> 5] = dot;\n  __syncthreads();\n"
+          << "  if (valid && u == 0) {\n    fp t = 0;\n"
+          << "    for (int wi = 0; wi < C / 32; ++wi) t += ws[(threadIdx.x >> 5) + wi];\n"
+          << "    grho[n] = (set_grho ? (fp)0 : grho[n]) + -a * t * inv;\n  }\n";
     }
     o << "}\n";
     return o.str();
@@ -918,6 +971,7 @@ struct CSymcon : COp {
     const size_t lim = lim_env && *lim_env ? size_t(std::atoll(lim_env)) : size_t(20000);
     if (host.n_comp > 64 || host.n_out > 64 || host.walk.size() + host.wpairs.size() > lim) return;
     host.prepare_structure();  // the sources are built from the (element-independent) pair tables
+    nd_find(E);
     // kept for build_parts (the same sources: generated and hashed once per first call)
     kept_srcs = part_sources(kept_np);
     const std::string arch = nvrtc_architecture(E.device);
@@ -1067,6 +1121,10 @@ struct CSymcon : COp {
       (j < 2 * np ? (j % 2 ? bw : fw) : (j % 2 ? bwr : fwr)).push_back(f);
     }
     part_mods = std::move(mods);
+    jit_bwd_nd = nullptr;  // (the tree backward's module also holds the node_div kernel, when generated)
+    if (tree_state == 1 && nd_gen && part_mods.size() >= 2 &&
+        cuModuleGetFunction(&jit_bwd_nd, *part_mods[1], "symcon_bwd_tree_nd") != CUDA_SUCCESS)
+      jit_bwd_nd = nullptr;
     part_fwd = std::move(fw);
     part_bwd = std::move(bw);
     part_fwd_r = std::move(fwr);
@@ -1080,6 +1138,7 @@ struct CSymcon : COp {
   void build_jit(CudaEngineImpl& E) {
     const char* en = std::getenv("TM_JIT");
     if (en && std::string(en) == "0") return;
+    nd_find(E);
     // keep the generated code small: very large monomial sets fall back to the generic kernels
     const char* symcon_size_notice =
         "the symmetric contraction of this model is too large for the NVRTC-specialised kernels "
@@ -1190,8 +1249,18 @@ struct CSymcon : COp {
                                                               E.val(in[0]).data.p, E.val(out).data.p);
   }
   bool use_walk() const { return dfs && walk_ok && !jit_fwd; }
+  // the folded node_div whose backward this call's tree backward does (TM_SYMCON_DIV), else null
+  NodeDivFold* nd_now(CudaEngineImpl& E) const {
+    if (!jit_bwd || !tree_live || !jit_bwd_nd || !nd_op || !ovw(0) || !E.tsegs.empty()) return nullptr;
+    NodeDivFold* f = nd_op->div_fold();
+    return f && E.val(f->rho).needs_grad && E.val(f->rho).grad.p ? f : nullptr;
+  }
   void backward(CudaEngineImpl& E) override {
     if (E.gv.N == 0 || !E.val(in[0]).needs_grad) return;
+    if (extra_ovw && !nd_now(E)) {  // (the planner left rho's gradient to this op: zero it for the linear to add)
+      DValue& R = E.val(nd_op->div_fold()->rho);
+      if (R.grad.p) CK(cudaMemsetAsync(R.grad.p, 0, sizeof(fp) * size_t(E.gv.N * R.width()), E.stream));
+    }
     if (jit_bwd) {
       long long Nn = E.gv.N;
       int Ci = d.C;
@@ -1199,6 +1268,19 @@ struct CSymcon : COp {
         const void* a_sp = E.gv.species.p; const void* a_el = el_slot.p; const void* a_in = E.val(in[0]).data.p;
         const void* a_GO = E.val(out).grad.p; void* a_GX = E.val(in[0]).grad.p; const void* a_w = tree_w.p;
         int ovw_i = ovw(0) ? 1 : 0;  // every (node, channel) thread writes every input component
+        if (NodeDivFold* f = nd_now(E)) {  // (TM_SYMCON_DIV)
+          const void* a_rho = E.val(f->rho).data.p; void* a_grho = E.val(f->rho).grad.p;
+          fp a_a = f->a, a_b = f->b;
+          int set_i = extra_ovw ? 1 : 0;  // (the planner: this op is rho's gradient's first writer)
+          void* nargs[] = {&Nn, &a_sp, &a_el, &a_in, &a_GO, &a_GX, &a_w, &ovw_i, &a_rho, &a_a, &a_b, &a_grho, &set_i};
+          if (cuLaunchKernel(jit_bwd_nd, unsigned((Nn * Ci + 127) / 128), 1, 1, 128, 1, 1, 0, E.stream, nargs, nullptr) !=
+              CUDA_SUCCESS)
+            throw cuda_detail::RuntimeError("NVRTC symcon backward launch failed");
+          f->by_consumer = true;
+          if (f->consumer_calls++ == 0 && env_flag("TM_DEBUG"))
+            fprintf(stderr, "symcon: the node_div backward in the tree kernel (TM_SYMCON_DIV)\n");
+          return;
+        }
         void* args[] = {&Nn, &a_sp, &a_el, &a_in, &a_GO, &a_GX, &a_w, &ovw_i};
         if (cuLaunchKernel(jit_bwd, unsigned((Nn * Ci + 127) / 128), 1, 1, 128, 1, 1, 0, E.stream, args, nullptr) != CUDA_SUCCESS)
           throw cuda_detail::RuntimeError("NVRTC symcon backward launch failed");
