@@ -47,18 +47,18 @@ VARIANTS = ["corr4", "hidden_l2", "bias_readout_multihead"]
 
 
 @functools.cache
-def _run_cached(precision, env_items, tile_rows):
+def _run_cached(precision, env_items, tile_rows, variants):
     tests = str(Path(__file__).resolve().parents[2])
     with tempfile.TemporaryDirectory() as d:
         out = os.path.join(d, "r.npy")
-        env = python_env(dict(env_items), remove=("TM_PROFILE", "TM_LIN_SMALL_N"))
-        src = _CHILD.format(tests=tests, precision=precision, variants=VARIANTS, out=out, tile_rows=tile_rows)
+        env = python_env(dict(env_items), remove=("TM_PROFILE", "TM_LIN_SMALL_N", "TM_LIN_BIG", "TM_LIN_BIG_BN"))
+        src = _CHILD.format(tests=tests, precision=precision, variants=list(variants), out=out, tile_rows=tile_rows)
         run_python(src, env=env, options=("-W", "ignore"))
         return np.load(out)
 
 
-def _run(precision, env_overrides, tile_rows=0):
-    return _run_cached(precision, tuple(sorted(env_overrides.items())), tile_rows)
+def _run(precision, env_overrides, tile_rows=0, variants=tuple(VARIANTS)):
+    return _run_cached(precision, tuple(sorted(env_overrides.items())), tile_rows, variants)
 
 
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
@@ -115,6 +115,32 @@ def test_lin_tc_matches_cublas_fp32():
     assert (np.abs(other - ref) / np.maximum(1.0, np.abs(ref))).max() <= 1e-4
     tiled = _run("fp32", on, tile_rows=16)
     assert (np.abs(tiled - eager) / np.maximum(1.0, np.abs(eager))).max() <= 1e-5
+
+
+# the large-graph kernels (TM_LIN_BIG) also on a density model: its node_divs fold into the linears before them, whose
+# forward scales the outputs and whose backward scales the rows of dE/dy as it reads them
+BIG_VARIANTS = ("corr4", "hidden_l2", "bias_readout_multihead", "density")
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_lin_big_matches_cublas(precision):
+    """Large-graph linears without TF32 (TM_LIN_BIG, #763: k_lin_dmma in fp64, k_lin_simt in fp32 with TM_LIN_TC=0),
+    forced on a small graph: they agree with the per-path cuBLAS GEMMs they replace (TM_LIN_BIG=0) to rounding, are
+    deterministic, give the same bits under graph replay and with 64 or 128 output columns per CTA (each output is one
+    sum in a fixed order of its own row and column), run on receiver tiles (views of 16 nodes), and must have run."""
+    tc = {} if precision == "fp64" else {"TM_LIN_TC": "0"}  # (deterministic: no atomic conv backward in fp32)
+    on = {**tc, "TM_LIN_SMALL": "0", "TM_LIN_BIG": "1", "TM_GRAPH": "0", "TM_DETERMINISTIC": "1"}
+    ref = _run(precision, {**on, "TM_LIN_BIG": "0"}, variants=BIG_VARIANTS)
+    eager = _run(precision, on, variants=BIG_VARIANTS)
+    assert np.array_equal(eager, _run(precision, {**on, "TM_GRAPH": "1"}, variants=BIG_VARIANTS))
+    tol = 1e-11 if precision == "fp64" else 1e-4
+    rel = np.abs(eager - ref) / np.maximum(1.0, np.abs(ref))
+    assert rel.max() <= tol, (rel.max(), np.abs(ref).max())
+    assert not np.array_equal(eager, ref)
+    tiled = _run(precision, on, tile_rows=16, variants=BIG_VARIANTS)
+    assert (np.abs(tiled - eager) / np.maximum(1.0, np.abs(eager))).max() <= (1e-12 if precision == "fp64" else 1e-5)
+    for bn in ("64", "128"):
+        assert np.array_equal(eager, _run(precision, {**on, "TM_LIN_BIG_BN": bn}, variants=BIG_VARIANTS)), bn
 
 
 def test_sorted_offsets_bit_identical():
