@@ -29,6 +29,8 @@
 - CUDA: geometry and dE/dvec skip the skin-list slots past the cutoff, a one-system graph's virial is summed in the
   dE/dvec kernel, and two small launches are gone (BaTiO3 20,480 atoms: these kernels 0.98 -> 0.73 ms fp64, 0.68 ->
   0.56 ms fp32; 48 -> 46 kernels per call at 64 atoms). Same bits, except the stress (1e-15 relative) (#756).
+- CUDA `compute_graph`: `model.device_graph(graph)` keeps a graph on the GPU for repeated calls (MD loops without
+  ASE), and a versioned host graph keeps its index arrays there; same results, faster than the ASE calculator (#761).
 
 ## 0.1.1 (2026-12-12)
 
