@@ -217,6 +217,7 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | `TM_CONV_GHBUF=0/1` | Disable (0) or request (1) buffering of per-edge input gradients on CUDA. Automatic selection depends on free memory and checkpointing. `TM_CONV_GHBUF_MIN` and `TM_CONV_GHBUF_SUB` tune eligibility and subdivision. |
 | `TM_CONV_GHSKIP=0` | Store and sum the zero gradient rows of skin edges outside the cutoff in CUDA's buffered convolution. |
 | `TM_CONV_LOC=0` | Recompute spline lookup locations in each specialised CUDA convolution. |
+| `TM_CONV_ORDER=0` | Walk each atom's edges in list order in the CUDA convolution forward. The default walks them in spline-table order, so neighbouring edges read neighbouring table rows (rounding-level change). |
 | `TM_CONV_SPLIT=0/1` | Disable (0) or force (1) split CUDA convolution passes. Automatic fp64 sender splitting begins at `TM_CONV_SPLIT_MIN` (4096 atoms). `TM_CONV_SPLIT_REGS` sets the minimum register count. `TM_CONV_SPLIT_PASSES` and `TM_CONV_SPLIT_K` choose passes and groups. `TM_RECV_NARROW_L0` includes scalar inputs in narrow receiver passes. |
 | `TM_ENERGY_FUSE=0` | Use separate CUDA kernels for readout and energy terms. |
 | `TM_FWD_J=1/2/4`, `TM_FWD_JW=n` | Choose 1, 2 or 4 CUDA warps per node and channel slab. `TM_FWD_JW` sets the automatic warp target per SM (40 fp32, 32 fp64). |

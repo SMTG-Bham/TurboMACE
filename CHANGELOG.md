@@ -34,6 +34,11 @@
   path's density scale inside its products and its products on the small-row kernel up to 768 atoms, the fp64
   readout backward staged per CTA, MACE-MPA-0's two densities in one launch each way (`TM_EDGE_SUM2`). Same bits
   except forces above 1,280 atoms and the virial (rounding level) and, with `TM_EDGE_SUM2`, MACE-MPA-0's forces (#746).
+- CUDA: the layer-2 conv forward walks each atom's edges in spline-table order (ranked once per call where the
+  spline rows are located), so neighbouring edges read neighbouring table rows. MACE-MP-0 on an A100, conv forward:
+  BaTiO3 20,480 atoms 5.53 -> 5.22 ms fp32 and mixed, 12.86 -> 11.99 ms fp64; Si 32,768 atoms 6.24 -> 5.76 ms (the
+  ranking adds 0.03-0.07 ms); per call 0.3-0.6 ms less (20 bytes more per edge, 28 in fp64; rounding-level change,
+  `TM_CONV_ORDER=0` restores the list order) (#746).
 - CUDA: faster elementwise kernels (geometry, harmonics gradients, readout, gradient zeroing; fp64 density scale in
   the basis products): 32,768-atom MACE-MP-0 1.01 -> 0.67 ms fp32, 1.88 -> 0.97 ms fp64 of GPU time. Same bits (#746).
 - CUDA, MACE-MPA-0's density blocks: the first message linear is composed into its skip elem_linear (and, with the
