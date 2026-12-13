@@ -1335,7 +1335,7 @@ struct CConv : COp {
       return false;
     static const int64_t budget = env_int("TM_CONV_BASIS_MB", 4096) << 20;
     static const int64_t nmin = env_int("TM_CONV_BASIS_MIN", sizeof(fp) == sizeof(float) ? 1000 : 200);
-    static const int64_t mx_nmin = env_int("TM_MX_BASIS_MIN", 0);  // mixed precision (#746): from this many nodes
+    static const int64_t mx_nmin = env_int("TM_MX_BASIS_MIN", 300);  // mixed precision (#746): from this many nodes
     static const int64_t zmax = env_int("TM_CONV_BASIS_ZMAX", 8);
     if (E.gv.N < (E.mixed ? mx_nmin : nmin) || bs.Z > zmax) return false;
     const size_t nP = size_t(E.gv.N) * size_t(bs.nY) * size_t(bs.Z) * size_t(bs.Kp);

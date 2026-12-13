@@ -1775,6 +1775,12 @@ struct CLinear : COp {
     }();
     const char c = kinds[std::min(size_t(index), kinds.size() - 1)];
     mx_kind = c == 't' ? 2 : c == 's' || tc_mode == 0 ? 3 : 1;  // (TM_LIN_TC=0: no tensor cores)
+    // a linear of the species embedding: its rows are per-element constants, so a tensor-core product would make the
+    // same rounding error on every atom of an element, and it would not average out (MACE-MPA-0 BaTiO3 energy error
+    // 2.3e-7 -> 4.8e-8 eV/atom without). Unless TM_MX_LIN names it: the float32 kernels.
+    if (!std::getenv("TM_MX_LIN"))
+      for (const auto& op : E.ops)
+        if (op->out == in[0] && op->tag == "embed") mx_kind = 3;
     for (const Irreps* ir : {&ir_in, &ir_out})
       for (const auto& B : ir->b)
         if (B.mul % 8) mx_kind = mx_kind == 1 ? 3 : mx_kind;  // (k_lin_mx loads its weights 8 halves at a time)
