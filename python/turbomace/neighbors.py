@@ -726,17 +726,27 @@ def _cuda_nl_args(positions, cell, pbc, system_idx):
     return pos, cell_np, pbc_arr, sysidx
 
 
-def _cuda_nl_numpy(atoms, cutoff: float):
-    """``(i, j, S)`` numpy arrays of one ``ase.Atoms`` from the GPU list (the ``"cuda"`` backend)."""
+def _cuda_nl_device(atoms, cutoff: float):
+    """``(snd, rcv, shift)``: the GPU list of one ``ase.Atoms`` as the search leaves it (int32 CUDA tensors, ``shift``
+    ``(E, 3)`` integer images), with ``vec = pos[rcv] - pos[snd] + shift @ cell``."""
     import torch
 
     pos = torch.as_tensor(np.ascontiguousarray(atoms.positions, dtype=np.float64), device="cuda")
     cell = np.asarray(atoms.cell.array, dtype=np.float64)[None]
     pbc = np.asarray(atoms.pbc, dtype=bool)[None]
     sysidx = torch.zeros(len(atoms), dtype=torch.int64, device="cuda")
-    snd, rcv, shift = _cuda_nl_core(pos, cell, pbc, float(cutoff), sysidx)
+    return _cuda_nl_core(pos, cell, pbc, float(cutoff), sysidx)
+
+
+def _host_lists(snd, rcv, shift):
+    """``(i, j, S)`` numpy arrays (int64, int64, float64) of the device list of :func:`_cuda_nl_device`."""
     return (snd.cpu().numpy().astype(np.int64), rcv.cpu().numpy().astype(np.int64),
             shift.cpu().numpy().astype(np.float64))
+
+
+def _cuda_nl_numpy(atoms, cutoff: float):
+    """``(i, j, S)`` numpy arrays of one ``ase.Atoms`` from the GPU list (the ``"cuda"`` backend)."""
+    return _host_lists(*_cuda_nl_device(atoms, cutoff))
 
 
 # ------------------------------------------------------------------ Metal (Apple GPU) cell-list search
@@ -1412,6 +1422,40 @@ def _same_flags(a, b) -> bool:
     return bool(np.array_equal(a, b))
 
 
+class _SkinRecord(dict):
+    """The record of :class:`SkinGraphBuilder`'s current list. A GPU search (``"cuda"`` backend) keeps its device arrays
+    as ``dev`` (int32 ``snd``, ``rcv``, ``(E, 3)`` images), which the ASE fast path hands to the engine as they are;
+    the host ``i``, ``j`` and ``S`` (int64, int64, float64, as :func:`_single_nl` returns them) are copied from them on
+    the first read only."""
+
+    def __missing__(self, key):
+        if key in ("i", "j", "S") and "dev" in self:
+            self["i"], self["j"], self["S"] = _host_lists(*self["dev"])
+            return self[key]
+        raise KeyError(key)
+
+    def n_edges(self) -> int:
+        return int(self["dev"][0].shape[0]) if "dev" in self else len(self["i"])
+
+    def engine_edges(self, device_index: int):
+        """``(sender, receiver, images)`` for the engine's ``prepare_graph``: the device arrays when they are on CUDA
+        device ``device_index``, else host int32 arrays (made once per list) for a staging copy."""
+        dev = self.get("dev")
+        if dev is not None and dev[0].device.index == device_index:
+            return dev
+        if "S32" not in self:
+            self["i32"], self["j32"] = self["i"].astype(np.int32), self["j"].astype(np.int32)
+            self["S32"] = np.ascontiguousarray(np.rint(self["S"]).astype(np.int32).reshape(-1, 3))
+        return self["i32"], self["j32"], self["S32"]
+
+
+def _device_lists_on() -> bool:
+    """``TM_ASE_DEVICE_LIST``: the skin list of the ``"cuda"`` backend stays on the device for the ASE calculator's CUDA
+    fast path (default on; ``0`` copies it to the host and back at every rebuild, as before #762, for A/B; the same
+    edges in the same order either way)."""
+    return os.environ.get("TM_ASE_DEVICE_LIST", "") != "0"
+
+
 class SkinGraphBuilder:
     """Reuse one neighbour list across calls while no pair can have entered the cutoff (Verlet skin).
 
@@ -1452,6 +1496,9 @@ class SkinGraphBuilder:
     ----------
     n_builds : int
         Number of neighbour-list builds so far.
+    device_lists : int
+        With the ``"cuda"`` backend, structures of up to this many atoms keep the search's device arrays instead of
+        host copies (default 0: none; the ASE calculator sets it where its CUDA fast path hands them to the engine).
     version : int
         Graph version of the current list (changes only on a rebuild; ``-1`` if ``skin <= 0``).
     skin : float
@@ -1468,6 +1515,7 @@ class SkinGraphBuilder:
         self.backend = backend
         self.n_builds = 0
         self.version = -1
+        self.device_lists = 0
         self._ref = None
 
     def _size_skin(self, atoms):
@@ -1494,8 +1542,14 @@ class SkinGraphBuilder:
             disp, eps = pos - ref["pos"], 0.0
         else:
             cell = np.asarray(atoms.cell.array, dtype=np.float64)
-            disp = pos - ref["frac"] @ cell
             same_cell = cell.tobytes() == ref["cell"].tobytes()  # (finite: cinv exists) so dm below is exactly zero
+            if same_cell:  # the reference positions in this cell are those of every call at it: made once (#762)
+                affine = ref.get("affine")
+                if affine is None:
+                    affine = ref["affine"] = ref["frac"] @ cell
+                disp = pos - affine
+            else:
+                disp = pos - ref["frac"] @ cell
             dm = None if same_cell else ref["cinv"] @ (cell - ref["cell"])
             # the Frobenius norm bounds the spectral norm from above: when even it passes, so does the exact rule
             # (same decision, no 3x3 SVD per call); otherwise decide with the spectral norm
@@ -1536,14 +1590,13 @@ class SkinGraphBuilder:
         return g, [cell], [pbc]
 
     def topology(self, atoms):
-        """Like :meth:`__call__` for the CUDA fast path: ``(ref, cell, pbc, pos)`` where ``ref`` holds the host int32 arrays
-        of the current list (``species``, ``system``, ``i`` (sender), ``j`` (receiver), ``S32`` (image shifts)) and
-        ``ref["version"]`` is the graph version; nothing is copied per call while the list is reused."""
+        """Like :meth:`__call__` for the CUDA fast path: ``(ref, cell, pbc, pos)`` where ``ref`` holds the current list
+        (its edges for the engine from ``ref.engine_edges(device)``: the GPU search's device arrays, or host int32
+        arrays) and the host int32 ``species`` and ``system``; ``ref["version"]`` is the graph version. Nothing is copied
+        per call while the list is reused."""
         cell, pbc, pos = self._refresh(atoms)
         ref = self._ref
-        if "S32" not in ref:
-            ref["i32"], ref["j32"] = ref["i"].astype(np.int32), ref["j"].astype(np.int32)
-            ref["S32"] = np.ascontiguousarray(np.rint(ref["S"]).astype(np.int32).reshape(-1, 3))
+        if "system" not in ref:
             ref["system"] = np.zeros(len(atoms), dtype=np.int32)
         ref["version"] = self.version
         return ref, cell, pbc, pos
@@ -1554,18 +1607,22 @@ class SkinGraphBuilder:
         pbc = np.asarray(atoms.pbc, dtype=bool)
         pos = np.asarray(atoms.positions, dtype=np.float64)
         if not self.reusable(atoms):
-            i, j, S = _single_nl(atoms, self.cutoff + self.skin, self.backend)
+            self._ref = None  # (the old list's device arrays go before the search)
+            if self.backend == "cuda" and len(atoms) <= self.device_lists and _device_lists_on():
+                lists = {"dev": _cuda_nl_device(atoms, self.cutoff + self.skin)}
+            else:
+                i, j, S = _single_nl(atoms, self.cutoff + self.skin, self.backend)
+                lists = {"i": i, "j": j, "S": S}
             if not pbc.any():
                 cinv = None
             elif abs(np.linalg.det(cell)) > 1e-12 and np.isfinite(cell).all():
                 cinv = np.linalg.inv(cell)
             else:
                 cinv = False
-            self._ref = {"n": len(atoms), "numbers": np.array(atoms.numbers), "pbc": pbc.copy(),
-                         "pos": pos.copy(), "cell": cell.copy(), "cinv": cinv,
-                         "frac": pos @ cinv if cinv is not None and cinv is not False else None,
-                         "i": i, "j": j, "S": S,
-                         "species": np.asarray(self.species_of(atoms.numbers), dtype=np.int32)}
+            self._ref = _SkinRecord(n=len(atoms), numbers=np.array(atoms.numbers), pbc=pbc.copy(),
+                                    pos=pos.copy(), cell=cell.copy(), cinv=cinv,
+                                    frac=pos @ cinv if cinv is not None and cinv is not False else None,
+                                    species=np.asarray(self.species_of(atoms.numbers), dtype=np.int32), **lists)
             self.n_builds += 1
             self.version = next_graph_version() if self.skin > 0 else -1
         return cell, pbc, pos

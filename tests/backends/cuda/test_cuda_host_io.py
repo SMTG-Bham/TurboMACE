@@ -215,6 +215,32 @@ def test_ase_owned_graph_path_matches_the_cartesian_path(model, monkeypatch):
             np.testing.assert_allclose(fast.results[k], slow.results[k], rtol=1e-12, atol=1e-12, err_msg=k)
 
 
+def test_ase_device_list_gives_the_bits_of_the_host_copy(model, monkeypatch):
+    """The ASE calculator's GPU skin list goes to the engine as the search leaves it (#762); copied to the host and
+    back (TM_ASE_DEVICE_LIST=0) it gives the same rebuilds and the same bits, also with the slow path's host arrays
+    read from the device list (per-atom stresses) between fast calls."""
+    from turbomace.ase import TurboMACECalculator
+
+    monkeypatch.setenv("TM_DETERMINISTIC", "1")  # fp32: the fixed-order backward, so equal inputs give equal bits
+    a, _, _ = _structures()
+    calcs = {}
+    for flag in ("1", "0"):
+        monkeypatch.setenv("TM_ASE_DEVICE_LIST", flag)
+        calc, x = TurboMACECalculator(model), a.copy()
+        rng = np.random.default_rng(7)
+        base, out = a.positions.copy(), []
+        for step in range(12):  # small moves reuse the list, the large ones rebuild it
+            x.positions = base + rng.normal(scale=0.004 if step % 4 else 0.2, size=base.shape)
+            props = ["energy", "forces", "stress"] + (["stresses"] if step == 5 else [])
+            calc.calculate(x, props)
+            out.append({k: np.copy(v) for k, v in calc.results.items()})
+        assert ("dev" in calc.neighbors._ref) == (flag == "1")
+        calcs[flag] = (calc.neighbors.n_builds, out)
+    assert calcs["1"][0] == calcs["0"][0] > 2
+    for got, want in zip(calcs["1"][1], calcs["0"][1]):
+        _same(got, want)
+
+
 @pytest.mark.parametrize("embedding", [False, True])
 def test_ase_fast_path_launch_gives_the_bits_of_compute_torch(model, monkeypatch, embedding):
     """The ASE fast path launches the engine without compute_torch's argument checks (#749). Sent through

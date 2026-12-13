@@ -198,6 +198,11 @@ class TurboMACECalculator(Calculator):
         self.neighbors = SkinGraphBuilder(self.model.r_max, self.model.species_of, skin=skin,
                                           cuda=bool(getattr(self.model, "is_cuda", False)),
                                           backend=neighbor_backend)
+        if (getattr(self.model, "is_cuda", False) and getattr(self.model, "dispersion", None) is None
+                and not getattr(self.model, "takes_system_inputs", False)):
+            from .model import _PACKED_IO_MAX_ATOMS
+
+            self.neighbors.device_lists = _PACKED_IO_MAX_ATOMS  # the CUDA fast path's structures (_compute_skin_cuda)
         self._feature_state = None
         self._dispersion_charge_state = None
         self._polar_state = None
