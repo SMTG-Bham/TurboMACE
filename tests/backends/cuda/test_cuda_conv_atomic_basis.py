@@ -44,7 +44,7 @@ for name, radial in NAMES:  # (replaced by the list a test runs)
     model = make_model(**dict(VARIANTS[name] if name in VARIANTS else EXTRA[name]))
     kw = dict(radial="exact") if radial else {}
     tm = load(export_model(model), device="cuda", precision=precision, **kw)
-    g, _, _ = build_graph(sample_structures(), tm.r_max, tm.species_of)
+    g, _, _ = build_graph(sample_structures(), tm.r_max + SKIN, tm.species_of)  # (SKIN: edges past the cutoff)
     runs = [tm.compute_graph(g, node_energy=True) for _ in range(3)]  # direct, captured, replayed
     for k, v in runs[0].items():
         out[f"{name}{radial}/{k}"] = v
@@ -76,9 +76,9 @@ def _cuda():
     skip_unless_cuda()
 
 
-def _run(tmp_path, precision, env_extra, names=NAMES, seeds=1):
+def _run(tmp_path, precision, env_extra, names=NAMES, seeds=1, skin=0.0):
     tag = "_".join(f"{k}{v}" for k, v in sorted(env_extra.items())) or "default"
-    path = tmp_path / f"{precision}_{tag}.npz"
+    path = tmp_path / f"{precision}_{tag}_{skin}.npz"
     env = python_env()
     for k in list(env):
         if k.startswith(("TM_CONV_", "TM_DEBUG", "TM_GRAPH")):
@@ -86,7 +86,7 @@ def _run(tmp_path, precision, env_extra, names=NAMES, seeds=1):
     env["TM_CONV_BASIS_MIN"] = "0"  # (the sample structures are far below the default minimum)
     env.update(env_extra)
     env["TM_DEBUG"] = "1"
-    source = SCRIPT.replace("NAMES", repr(names)).replace("SEEDS", str(seeds))
+    source = SCRIPT.replace("NAMES", repr(names)).replace("SEEDS", str(seeds)).replace("SKIN", repr(float(skin)))
     result = run_python(source, path, precision, cwd=ROOT, env=env, timeout=1800)
     return dict(np.load(path)), result.stderr
 
@@ -174,6 +174,31 @@ def test_conv_basis_backward_split_same_bits(tmp_path, precision):
         assert USED in err, err
         for k in ref:
             assert np.array_equal(got[k], ref[k]), (j, k)
+
+
+SEG = "conv basis: edges grouped by sender element"
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_conv_basis_seg_same_bits(tmp_path, precision):
+    """TM_CONV_BASIS_SEG (#746; unset: on with more than one element from 2000 atoms, so off on these samples): the
+    edge kernels read each receiver's edges grouped by sender element (k_basis_seg) instead of every warp scanning
+    them for its own (in fp32 the forward only). Each warp stages the same edges in the same order, so the bits are
+    the scan's (TM_CONV_BASIS_SEG=0), direct, captured and replayed, with the backward over 1 or 8 warps per
+    (receiver, element), and with edges past the cutoff in the graph (a Verlet skin: the grouping drops them)."""
+    _cuda()
+    names = [("residual", ""), ("three_layers", ""), ("lmax4", ""), ("wide", "")]
+    for skin in (0.0, 0.7):
+        ref, err0 = _run(tmp_path, precision, {**ON, "TM_CONV_BASIS_SEG": "0"}, names, skin=skin)
+        assert err0.count(USED) == len(names) and SEG not in err0, err0
+        if skin == 0.0:
+            _, err = _run(tmp_path, precision, ON, names, skin=skin)
+            assert err.count(USED) == len(names) and SEG not in err, err  # (default: under the 2000-atom floor)
+        for extra in ({}, {"TM_CONV_BASIS_J": "1"}, {"TM_CONV_BASIS_J": "8"}):
+            got, err = _run(tmp_path, precision, {**ON, "TM_CONV_BASIS_SEG": "1", **extra}, names, skin=skin)
+            assert err.count(SEG) == len(names), err
+            for k in ref:
+                assert np.array_equal(got[k], ref[k]), (skin, extra, k)
 
 
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])

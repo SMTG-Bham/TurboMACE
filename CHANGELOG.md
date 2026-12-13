@@ -92,6 +92,10 @@
   recomputes that call on the per-edge rows and keeps them for later calls, instead of returning NaN forces; calls
   that may take the fixed point wait for the stream at their end. Not with the halo exchange, which keeps the rows
   (#766).
+- CUDA basis path, more than one element from 2,000 atoms: each receiver's edges are grouped by sender element once
+  per call, so the edge kernels no longer scan every edge per element (MACE-MP-0 BaTiO3 20,480 atoms on an A100:
+  basis kernels 0.29 ms less fp64, 0.05 ms fp32; ASE call fp64 48.3 -> 47.9 ms). Same bits; `TM_CONV_BASIS_SEG=0`
+  turns it off, `=1` on at any size (#746).
 
 ### Fixes
 

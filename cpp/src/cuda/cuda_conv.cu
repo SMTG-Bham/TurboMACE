@@ -453,7 +453,8 @@ __global__ void k_basis_table(int64_t rows, int64_t n_out, int K, int Kp, int nb
 }
 // One warp per (receiver n, sender species z), w = n Z + z. The warp scans n's edges 32 at a time: each lane tests
 // one edge (sender species z, inside the cutoff), and the matching edges are packed, in edge order, into the warp's
-// staging slots (table row, t, 1/h, edge id, Y). The warp then walks the staged edges: lane owns columns
+// staging slots (table row, t, 1/h, edge id, Y); with the edges grouped by element (TM_CONV_BASIS_SEG,
+// basis_stage_seg) it reads only its own group's, 32 at a time. The warp then walks the staged edges: lane owns columns
 // lane + 32 j. Each edge has one receiver and one sender species, so exactly one warp handles it.
 template <int nY>
 struct BasisStage {
@@ -498,13 +499,91 @@ __device__ __forceinline__ int basis_stage(BasisStage<nY>& S, int lane, int64_t 
   __syncwarp();
   return __popc(mask);
 }
+// TM_CONV_BASIS_SEG (#746): the same staging from the receiver's edges grouped by sender element (k_basis_seg):
+// positions [p0, p1) of perm are edges of element zs inside the cutoff, in edge order, so every lane's edge is
+// staged (no scan of the other elements' edges, no skin edges) and slot s holds the same edge as basis_stage's.
+template <int nY>
+__device__ __forceinline__ int basis_stage_seg(BasisStage<nY>& S, int lane, int64_t p0, int64_t p1, int zs, int zr,
+                                               int Kp, const DSpline& sp, const int32_t* __restrict__ perm,
+                                               const double* __restrict__ r, const fp* __restrict__ Y) {
+  if (p0 + lane < p1) {
+    const int64_t e = perm[p0 + lane];
+    long long q = 0;
+    fp t = 0, ih = 0;
+    sp.locate_q(zs, zr, r[e], q, t, ih);  // (true: k_basis_seg kept only edges inside the cutoff)
+    S.q[lane] = q * 4 * Kp;
+    S.t[lane] = t;
+    S.ih[lane] = ih;
+    S.e[lane] = e;
+    using V = std::conditional_t<sizeof(fp) == sizeof(float), float4, double2>;
+    constexpr int VW = int(sizeof(V) / sizeof(fp));
+    if constexpr (nY % VW == 0) {
+      const V* src = reinterpret_cast<const V*>(Y + e * nY);
+      V* dst = reinterpret_cast<V*>(&S.Y[lane][0]);
+#pragma unroll
+      for (int v = 0; v < nY / VW; ++v) dst[v] = src[v];
+    } else {
+#pragma unroll
+      for (int l = 0; l < nY; ++l) S.Y[lane][l] = Y[e * nY + l];
+    }
+  }
+  __syncwarp();
+  return p1 - p0 < 32 ? int(p1 - p0) : 32;
+}
+// One warp per receiver n: its edges inside the cutoff grouped by sender element (present index z), in edge order
+// within each, into perm[row_ptr[n] ...]; seg[n (Z + 1) + z] is element z's first position, seg[n (Z + 1) + Z] the
+// end. Two passes over the edges (count, then place); lane z holds element z's count, then its next position.
+__global__ void k_basis_seg(int64_t N, int Z, DSpline sp, const int64_t* __restrict__ row_ptr,
+                            const int32_t* __restrict__ snd, const int32_t* __restrict__ species,
+                            const int32_t* __restrict__ species_r, const double* __restrict__ r,
+                            const int32_t* __restrict__ zmap, int32_t* __restrict__ seg, int32_t* __restrict__ perm) {
+  const int64_t n = (int64_t(blockIdx.x) * blockDim.x + threadIdx.x) >> 5;
+  const int lane = threadIdx.x & 31;
+  if (n >= N) return;  // (whole warps)
+  const int zr = species_r[n];
+  const int64_t e0 = row_ptr[n], e1 = row_ptr[n + 1];
+  auto elem = [&](int64_t e) -> int {  // e's sender element (present index), -1 past the end or outside the cutoff
+    if (e >= e1) return -1;
+    const int32_t zs = species[snd[e]];
+    long long q;
+    fp t, ih;
+    return sp.locate_q(zs, zr, r[e], q, t, ih) ? zmap[zs] : -1;
+  };
+  int cnt = 0;
+  for (int64_t b = e0; b < e1; b += 32) {
+    const int z = elem(b + lane);
+    for (int y = 0; y < Z; ++y) {
+      const unsigned m = __ballot_sync(0xffffffffu, z == y);
+      if (lane == y) cnt += __popc(m);
+    }
+  }
+  int incl = cnt;  // (lanes Z and up: 0, so lane Z's position is the end)
+#pragma unroll
+  for (int o = 1; o < 32; o <<= 1) {
+    const int v = __shfl_up_sync(0xffffffffu, incl, o);
+    if (lane >= o) incl += v;
+  }
+  int pos = int(e0) + incl - cnt;
+  if (lane <= Z) seg[n * (Z + 1) + lane] = pos;
+  for (int64_t b = e0; b < e1; b += 32) {
+    const int z = elem(b + lane);
+    for (int y = 0; y < Z; ++y) {
+      const unsigned m = __ballot_sync(0xffffffffu, z == y);
+      const int at = __shfl_sync(0xffffffffu, pos, y);
+      if (z == y) perm[at + __popc(m & ((1u << lane) - 1u))] = int32_t(b + lane);
+      if (lane == y) pos += __popc(m);
+    }
+  }
+}
 // Lane owns columns lane + 32 j (j < KPL) and sums col_k(r) Y_l over the staged edges, in edge order.
-template <int nY, int KPL>
+template <int nY, int KPL, bool SEG>
 __global__ void __launch_bounds__(128) k_basis_fwd(int64_t N, int Z, DSpline sp, const int64_t* __restrict__ row_ptr,
                                                    const int32_t* __restrict__ snd, const int32_t* __restrict__ species,
                                                    const int32_t* __restrict__ species_r, const double* __restrict__ r,
                                                    const fp* __restrict__ Y, const int32_t* __restrict__ zmap,
-                                                   const fp* __restrict__ bt, int Kp, fp* __restrict__ P) {
+                                                   const fp* __restrict__ bt, int Kp, fp* __restrict__ P,
+                                                   const int32_t* __restrict__ seg, const int32_t* __restrict__ perm,
+                                                   const int32_t* __restrict__ zel) {
   __shared__ __align__(16) BasisStage<nY> stage[4];
   const int64_t w = (int64_t(blockIdx.x) * blockDim.x + threadIdx.x) >> 5;
   const int lane = threadIdx.x & 31;
@@ -518,9 +597,13 @@ __global__ void __launch_bounds__(128) k_basis_fwd(int64_t N, int Z, DSpline sp,
 #pragma unroll
     for (int l = 0; l < nY; ++l) acc[j][l] = fp(0);
   const int zr = species_r[n];
-  const int64_t e1 = row_ptr[n + 1];
-  for (int64_t e0 = row_ptr[n]; e0 < e1; e0 += 32) {
-    const int cnt = basis_stage<nY>(S, lane, e0, e1, z, zr, Kp, sp, snd, species, r, Y, zmap);
+  // (SEG: positions of the grouped edges in perm, TM_CONV_BASIS_SEG; else n's edges, scanned for element z)
+  const int64_t e1 = SEG ? seg[n * (Z + 1) + z + 1] : row_ptr[n + 1];
+  const int zs = SEG ? zel[z] : 0;
+  for (int64_t e0 = SEG ? seg[n * (Z + 1) + z] : row_ptr[n]; e0 < e1; e0 += 32) {
+    int cnt;
+    if constexpr (SEG) cnt = basis_stage_seg<nY>(S, lane, e0, e0 + 32 < e1 ? e0 + 32 : e1, zs, zr, Kp, sp, perm, r, Y);
+    else cnt = basis_stage<nY>(S, lane, e0, e1, z, zr, Kp, sp, snd, species, r, Y, zmap);
 #pragma unroll 2
     for (int i = 0; i < cnt; ++i) {
       const fp* row = bt + S.q[i];
@@ -577,13 +660,15 @@ struct BasisReduce<0, OFF> {
 // columns' share of the nY sums and of dE/dr, and one transposed warp reduction (BasisReduce) gives each lane
 // one harmonic's total (two lanes per harmonic when nY <= 16). One warp writes each edge: no atomics, a fixed order.
 // On small graphs J warps share a (receiver, species), warp jj taking the runs of 32 / J edges jj, jj + J, ... (#767)
-template <int nY, int KPL>
+template <int nY, int KPL, bool SEG>
 __global__ void __launch_bounds__(128) k_basis_bwd(int64_t N, int Z, int J, DSpline sp, const int64_t* __restrict__ row_ptr,
                                                    const int32_t* __restrict__ snd, const int32_t* __restrict__ species,
                                                    const int32_t* __restrict__ species_r, const double* __restrict__ r,
                                                    const fp* __restrict__ Y, const int32_t* __restrict__ zmap,
                                                    const fp* __restrict__ bt, int Kp, const fp* __restrict__ D,
-                                                   fp* __restrict__ gY, fp* __restrict__ gr) {
+                                                   fp* __restrict__ gY, fp* __restrict__ gr,
+                                                   const int32_t* __restrict__ seg, const int32_t* __restrict__ perm,
+                                                   const int32_t* __restrict__ zel) {
   constexpr int V = nY <= 4 ? 4 : nY <= 16 ? 16 : 32;  // sums per lane before the reduction
   __shared__ __align__(16) BasisStage<nY> stage[4];
   const int64_t w = (int64_t(blockIdx.x) * blockDim.x + threadIdx.x) >> 5;
@@ -601,11 +686,15 @@ __global__ void __launch_bounds__(128) k_basis_bwd(int64_t N, int Z, int J, DSpl
 #pragma unroll
     for (int j = 0; j < KPL; ++j) dk[j][l] = D[basis_row(N, n, l) * ZK + int64_t(z) * Kp + lane + 32 * j];
   const int zr = species_r[n];
-  const int64_t e1 = row_ptr[n + 1];
+  const int64_t e1 = SEG ? seg[n * (Z + 1) + z + 1] : row_ptr[n + 1];  // (as in k_basis_fwd)
+  const int zs = SEG ? zel[z] : 0;
   const int idx = BasisReduce<V / 2, 16>::idx(lane);
   const bool writer = idx < nY && (lane & (32 / V - 1)) == 0;
-  for (int64_t e0 = row_ptr[n] + int64_t(jj) * run; e0 < e1; e0 += int64_t(run) * J) {
-    const int cnt = basis_stage<nY>(S, lane, e0, e0 + run < e1 ? e0 + run : e1, z, zr, Kp, sp, snd, species, r, Y, zmap);
+  for (int64_t e0 = (SEG ? seg[n * (Z + 1) + z] : row_ptr[n]) + int64_t(jj) * run; e0 < e1; e0 += int64_t(run) * J) {
+    const int64_t c1 = e0 + run < e1 ? e0 + run : e1;
+    int cnt;
+    if constexpr (SEG) cnt = basis_stage_seg<nY>(S, lane, e0, c1, zs, zr, Kp, sp, perm, r, Y);
+    else cnt = basis_stage<nY>(S, lane, e0, c1, z, zr, Kp, sp, snd, species, r, Y, zmap);
     for (int i = 0; i < cnt; ++i) {
       const fp* row = bt + S.q[i];
       const fp t = S.t[i];
@@ -750,6 +839,10 @@ struct CConv : COp {
     DBuf<int64_t> woff;            // [paths] first column of the path, relative to lo
     DBuf<fp> cg, hz, Qf, Qt, P;    // [paths], [Z][C], [paths][Z Kp][C] and transposed, [N nY][Z Kp]
     DBuf<fp> bt;                   // compact table: [rows][4 Kp]
+    // TM_CONV_BASIS_SEG: this call's edges inside the cutoff grouped per (receiver, sender element) (k_basis_seg)
+    DBuf<int32_t> seg, perm, zel;  // [N (Z + 1)] first positions, [edges] edge ids, [Z] present index -> element
+    bool seg_now = false;          // this call's forward grouped them (its backward reads the same lists)
+    int64_t seg_calls = 0;
     bool out_once = false;         // every output block is written by exactly one path (products overwrite)
     bool y_once = false;           // no harmonic block is read by two paths (dE/dP products overwrite)
     std::vector<int> y_unused;     // harmonic blocks (l) no path reads: their dE/dP rows are zeroed
@@ -775,9 +868,11 @@ struct CConv : COp {
   // 13%), so the fp64 floor is 200. (With its backward split over more warps on small graphs, #767, a floor of 100
   // is 2-10% faster per call at 128-144 atoms and even at 64, but a batch above it and its systems computed one per
   // call would then take different paths, about 1e-13 apart: not changed.) With TM_CONV_BASIS=1 in fp32 it costs
-  // 0.06-0.14 ms at 64 atoms and breaks even near 250 (MP-0) to 400 (MPA-0) atoms; the fp32 floor stays 1000. Every edge kernel warp scans its
-  // receiver's edges for one sender element, so the scan grows with the elements: per call, a 13 500-atom fcc alloy
-  // (fp32, 29 ms) gains 3.1 ms with one element, 2.2 ms with four and 0.7 ms with eight (more: not measured).
+  // 0.06-0.14 ms at 64 atoms and breaks even near 250 (MP-0) to 400 (MPA-0) atoms; the fp32 floor stays 1000. When
+  // every edge kernel warp scanned all of its receiver's edges for one sender element, the scan grew with the
+  // elements (per call, a 13 500-atom fcc alloy, fp32, 29 ms, gained 3.1 ms with one element, 2.2 ms with four and
+  // 0.7 ms with eight); with more than one element the warps now read their receiver's edges grouped by element
+  // (TM_CONV_BASIS_SEG, basis_seg_now), so each reads only its own.
   // TM_CONV_BASIS: 0 off, any other value on; unset or empty: on in fp64, off in fp32 (basis_fp32_default). In fp32
   // Q and the folded G are formed in double from the radial MLP's unrounded last weights and rounded once, and the
   // forward products run on cuBLAS (basis_gemm). With the hidden-layer basis and the linear folded in (what
@@ -1158,6 +1253,13 @@ struct CConv : COp {
     bs.zmap.ensure_exact(zm.size());
     CK(cudaMemcpy(bs.zmap.p, zm.data(), zm.size() * sizeof(int32_t), cudaMemcpyHostToDevice));
     bs.zmap_h = zm;
+    {
+      std::vector<int32_t> ze(size_t(Z), 0);
+      for (size_t e = 0; e < zm.size(); ++e)
+        if (std::find(E.present.begin(), E.present.end(), int32_t(e)) != E.present.end()) ze[size_t(zm[e])] = int32_t(e);
+      bs.zel.ensure_exact(ze.size());
+      CK(cudaMemcpy(bs.zel.p, ze.data(), ze.size() * sizeof(int32_t), cudaMemcpyHostToDevice));
+    }
     bs.zset.assign(size_t(Z), 0);
     bs.Z = Z;
     bs.nY = nY;
@@ -1189,6 +1291,7 @@ struct CConv : COp {
     if (E.gv.N < nmin || bs.Z > zmax) return false;
     const size_t nP = size_t(E.gv.N) * size_t(bs.nY) * size_t(bs.Z) * size_t(bs.Kp);
     if (int64_t(nP * sizeof(fp)) > budget) return false;
+    bs.seg_now = basis_seg_now(E);
     if (nP > bs.P.n) {
       size_t fr = 0, tot = 0;
       if (cudaMemGetInfo(&fr, &tot) != cudaSuccess || nP * sizeof(fp) + (size_t(256) << 20) > fr) {
@@ -1201,6 +1304,38 @@ struct CConv : COp {
         cudaGetLastError();
         return false;
       }
+    }
+    return true;
+  }
+  // TM_CONV_BASIS_SEG (#746; 0 off, 1 on; unset: on with more than one element from 2000 atoms): the edge kernels
+  // (in fp32 the forward only, basis_launch) read each receiver's edges grouped by sender element (k_basis_seg, once
+  // per forward) instead of every warp scanning all of its receiver's edges for its own element, which made the scan
+  // grow with the elements (BaTiO3: three times the staging passes of Si per edge) and staged skin edges too. Same
+  // edges in the same order per warp: the same bits. MACE-MP-0, BaTiO3 20 480 atoms, A100, basis kernels per call:
+  // fp64 0.29 ms less (forward -0.25, backward -0.08, grouping +0.04), fp32 0.05 ms; native calls 0.1-0.5% faster.
+  // About even at 2560 atoms, 1-3% slower at 40-320 (one more launch), hence the floor.
+  static int basis_seg_env() {
+    static const int v = [] {
+      const char* e = std::getenv("TM_CONV_BASIS_SEG");
+      return !e || !*e ? -1 : std::string(e) == "0" ? 0 : 1;
+    }();
+    return v;
+  }
+  bool basis_seg_now(CudaEngineImpl& E) {
+    const int env = basis_seg_env();
+    if (env == 0 || (env < 0 && (bs.Z < 2 || E.gv.N < 2000)) || bs.Z > 31 || E.g.E >= (int64_t(1) << 31)) return false;
+    const size_t ns = size_t(E.gv.N) * size_t(bs.Z + 1);
+    if (bs.perm.n < size_t(E.g.E) || bs.seg.n < ns) {
+      try {
+        bs.perm.ensure(size_t(std::max<int64_t>(E.g.E, 1)));
+        bs.seg.ensure(ns);
+      } catch (const std::exception&) {
+        cudaGetLastError();
+        bs.perm = DBuf<int32_t>();
+        bs.seg = DBuf<int32_t>();
+        return false;
+      }
+      E.stale_graph();  // a captured graph holds the old addresses
     }
     return true;
   }
@@ -1218,15 +1353,25 @@ struct CConv : COp {
     }
     const int64_t warps = E.gv.N * bs.Z * J;
     const unsigned nb = unsigned((warps + 3) / 4);
+    const int32_t* perm = bs.seg_now ? bs.perm.p : nullptr;
+    if (!grad && perm) {
+      k_basis_seg<<<nblocks(E.gv.N * 32, 128), 128, 0, E.stream>>>(E.gv.N, bs.Z, sp, E.gv.row_ptr.p, E.gv.sender.p,
+                                                                  E.gv.species_all.p, E.gv.species.p, E.gv.r.p,
+                                                                  bs.zmap.p, bs.seg.p, bs.perm.p);
+      if (bs.seg_calls++ == 0 && env_flag("TM_DEBUG"))
+        fprintf(stderr, "conv basis: edges grouped by sender element (%d elements)\n", bs.Z);
+    }
+    auto fwd = perm ? k_basis_fwd<NYT, KPL, true> : k_basis_fwd<NYT, KPL, false>;
+    // (the backward reads the groups in fp64 only: in fp32 the grouped k_basis_bwd takes more registers, MACE-MP-0's
+    // 77 -> 88, one block fewer per SM, and is 6-12% slower on Si 32 768 and BaTiO3 20 480 than the scan, A100)
+    auto bwd = perm && std::is_same_v<fp, double> ? k_basis_bwd<NYT, KPL, true> : k_basis_bwd<NYT, KPL, false>;
     if (!grad)
-      k_basis_fwd<NYT, KPL><<<nb, 128, 0, E.stream>>>(E.gv.N, bs.Z, sp, E.gv.row_ptr.p, E.gv.sender.p,
-                                                       E.gv.species_all.p, E.gv.species.p, E.gv.r.p, Yv.data.p,
-                                                       bs.zmap.p, bs.bt.p, bs.Kp, bs.P.p);
+      fwd<<<nb, 128, 0, E.stream>>>(E.gv.N, bs.Z, sp, E.gv.row_ptr.p, E.gv.sender.p, E.gv.species_all.p, E.gv.species.p,
+                                    E.gv.r.p, Yv.data.p, bs.zmap.p, bs.bt.p, bs.Kp, bs.P.p, bs.seg.p, perm, bs.zel.p);
     else
-      k_basis_bwd<NYT, KPL><<<nb, 128, 0, E.stream>>>(E.gv.N, bs.Z, J, sp, E.gv.row_ptr.p, E.gv.sender.p,
-                                                       E.gv.species_all.p, E.gv.species.p, E.gv.r.p, Yv.data.p,
-                                                       bs.zmap.p, bs.bt.p, bs.Kp, bs.P.p, Yv.grad.p,
-                                                       E.val(E.r_id).grad.p);
+      bwd<<<nb, 128, 0, E.stream>>>(E.gv.N, bs.Z, J, sp, E.gv.row_ptr.p, E.gv.sender.p, E.gv.species_all.p,
+                                    E.gv.species.p, E.gv.r.p, Yv.data.p, bs.zmap.p, bs.bt.p, bs.Kp, bs.P.p, Yv.grad.p,
+                                    E.val(E.r_id).grad.p, bs.seg.p, perm, bs.zel.p);
   }
   template <int NYT>
   void basis_launch_k(CudaEngineImpl& E, const DSpline& sp, bool grad) {
