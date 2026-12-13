@@ -226,7 +226,8 @@ def test_lin_big_sum(precision):
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_lin_embed(precision):
     """A linear of the species embedding as an embedding of the composed table (TM_LIN_EMBED, #764): to rounding of
-    the linear, deterministic, the same under graph replay and on receiver tiles (fp32: off unless set)."""
+    the linear, deterministic, the same under graph replay and on receiver tiles; on by default in both precisions
+    (fp32 since #746)."""
     on = {"TM_GRAPH": "0", "TM_DETERMINISTIC": "1", "TM_LIN_EMBED": "1"}
     ref = _run(precision, {**on, "TM_LIN_EMBED": "0"})
     eager = _run(precision, on)
@@ -234,6 +235,7 @@ def test_lin_embed(precision):
     assert rel.max() <= (1e-11 if precision == "fp64" else 1e-4), rel.max()
     assert not np.array_equal(eager, ref)
     assert np.array_equal(eager, _run(precision, {**on, "TM_GRAPH": "1"}))
+    assert np.array_equal(eager, _run(precision, {k: v for k, v in on.items() if k != "TM_LIN_EMBED"}))  # the default
     tiled = _run(precision, on, tile_rows=16)
     assert (np.abs(tiled - eager) / np.maximum(1.0, np.abs(eager))).max() <= (1e-12 if precision == "fp64" else 1e-5)
 

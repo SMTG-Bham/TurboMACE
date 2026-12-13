@@ -2789,12 +2789,14 @@ void compose_linears(CudaEngineImpl& E) {
     U->ebias.upload(U->ebias_h);
     if (env_flag("TM_DEBUG")) fprintf(stderr, "linears: the first readout's per-element constant into the energy shifts\n");
   }
-  // TM_LIN_EMBED (#764; 0 off, 1 on; default on in fp64): a linear of the species embedding (MACE's first up linear,
-  // scalars in and out) is a per-species constant: an embedding of the table T W (+ its biases; float64, rounded
-  // once), a gather per node in place of a GEMM over the nodes. The conv basis takes an embedding input as it takes
-  // embed -> linear. (fp32: ~0.03 ms at 32,768 atoms, and the other rounding of the layer-1 input moves the fp32
-  // errors against fp64 both ways, e.g. MACE-MPA-0 stress 1.6x up with TM_LIN_TC=0, MACE-MP-0's 4x down: off by default)
-  static const bool emb_on = env_int("TM_LIN_EMBED", sizeof(fp) == 8 ? 1 : 0) != 0;
+  // TM_LIN_EMBED (#764; 0 off, 1 on; on by default, in fp32 too since #746): a linear of the species embedding (MACE's
+  // first up linear, scalars in and out) is a per-species constant: an embedding of the table T W (+ its biases;
+  // float64, rounded once), a gather per node in place of a GEMM over the nodes. The conv basis takes an embedding
+  // input as it takes embed -> linear. In fp32 the GEMM's rounding of that constant reached every atom of a species
+  // alike and changed with the kernel (k_lin_small to 768 rows, then the large tiles): MACE-MPA-0 Si energy against
+  // fp64 +1e-8 eV/atom at 512 atoms, +1.9e-7 from 4,096. Rounded once it is +6-7e-8 at every size, MACE-MP-0's
+  // stress error 5-9x lower, MACE-MPA-0 BaTiO3's energy 10x lower, its stress 4x higher (3e-7; symmetrix 7e-7).
+  static const bool emb_on = env_int("TM_LIN_EMBED", 1) != 0;
   bool emb_any = false;
   for (int j = 0; emb_on && j < int(ops.size()); ++j) {
     CLinear* L = lin(j);

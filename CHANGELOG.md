@@ -11,6 +11,9 @@
   From 4,096 atoms their truncating sums raised the error against fp64 (MACE-MP-0 Si: energy 4x, stress 2x;
   MACE-MPA-0 BaTiO3: stress 20x). `TM_LIN_TC=1` and `TM_REX_TC=1` restore them, 4-8% faster per call there (A100,
   ASE, Si 32,768 atoms: MACE-MP-0 27.3 -> 25.7 ms, MACE-MPA-0 32.1 -> 29.8 ms) (#746).
+- CUDA fp32: the first layer's species input is a per-species float64 table rounded once (`TM_LIN_EMBED`, as in
+  fp64), not a GEMM whose rounding changed at 768 atoms: MACE-MPA-0 Si energy error against fp64 1.9e-7 -> 7e-8
+  eV/atom from 4,096 atoms, MACE-MP-0 stress error 5-9x lower; `TM_LIN_EMBED=0` restores the GEMM (#746).
 
 ### Performance
 
@@ -34,7 +37,7 @@
   time off a 32,768-atom MACE-MP-0 call, MACE-MPA-0 about 1% per call (`TM_LIN_BIG_SUM=0` restores it; fp32 keeps
   the GEMMs unless `TM_LIN_BIG_SUM=1`) (#764).
 - CUDA, fp64: the first layer's up linear of the species embedding is a per-species table, gathered per node instead
-  of a GEMM (0.1 ms of GPU time per 32,768-atom call; `TM_LIN_EMBED=0` restores it, `=1` turns it on in fp32) (#764).
+  of a GEMM (0.1 ms of GPU time per 32,768-atom call; `TM_LIN_EMBED=0` restores it; fp32 too since #746) (#764).
 - ASE calculator on CUDA: a neighbour-list rebuild keeps the GPU list on the device instead of copying it to the host
   and back, about 4 ms instead of 42-50 ms per rebuild at 20,000-33,000 atoms (Langevin MD at 1000 K on an A100:
   10-14% faster in fp32, 4-7% in fp64), with the same results (#762).
