@@ -425,6 +425,54 @@ __device__ __forceinline__ void basis_coef(const T* row, int Kp, int k, T& a, T&
     a = v0.x; b = v0.y; c = v1.x; d = v1.y;
   }
 }
+// Mixed precision (#746, TM_MX_H16=1; CConv::mx16_build): the fp32 table's rows ([n_out] float4 (a, b, c, d) about
+// t = 0) into DeviceSpline::mxt's compact rows of `stride` floats, one warp per row: the cubic about the interval's
+// midpoint s = t - 1/2 (in double, one rounding each), (a, b) as floats, (c, d) scaled by the power of two that puts
+// the row's largest |value| in [2^14, 2^15) and rounded to fp16 (low half c, high half d), the unscale at [3 n_out],
+// zeros to the row's end.
+__device__ __forceinline__ unsigned mx_f2h(float f) {  // fp16 bits, round to nearest even (|f| < 65520 here)
+  const unsigned x = __float_as_uint(f), sign = (x >> 16) & 0x8000u, ax = x & 0x7fffffffu;
+  if (ax < 0x33000001u) return sign;  // at most half the smallest fp16 subnormal: zero
+  const int e = int(ax >> 23);
+  const unsigned m = (ax & 0x7fffffu) | 0x800000u;
+  if (e < 113) {  // an fp16 subnormal, in units of 2^-24
+    const int sh = 126 - e;
+    unsigned r = m >> sh;
+    const unsigned rem = m & ((1u << sh) - 1u), hf = 1u << (sh - 1);
+    if (rem > hf || (rem == hf && (r & 1u))) ++r;
+    return sign | r;
+  }
+  unsigned r = (unsigned(e - 112) << 10) | ((m >> 13) & 0x3ffu);
+  const unsigned rem = m & 0x1fffu;
+  if (rem > 0x1000u || (rem == 0x1000u && (r & 1u))) ++r;
+  return sign | r;
+}
+__global__ void k_mx16(int64_t rows, int64_t n_out, int64_t stride, const float4* __restrict__ src,
+                       float* __restrict__ dst) {
+  const int64_t q = (int64_t(blockIdx.x) * blockDim.x + threadIdx.x) >> 5;
+  const int lane = int(threadIdx.x & 31);
+  if (q >= rows) return;
+  const float4* sr = src + q * n_out;
+  float* row = dst + q * stride;
+  float m = 0.f;
+  for (int64_t c = lane; c < n_out; c += 32) {
+    const float4 v = sr[c];
+    m = fmaxf(m, fmaxf(fabsf(float(double(v.z) + 1.5 * double(v.w))), fabsf(v.w)));
+  }
+  for (int o = 16; o > 0; o >>= 1) m = fmaxf(m, __shfl_xor_sync(0xffffffffu, m, o));
+  int ex = 0;
+  if (m > 0.f) frexpf(m, &ex);  // m in [2^(ex - 1), 2^ex)
+  const int sh = m > 0.f ? min(max(15 - ex, -100), 125) : 0;
+  const double sc = ldexp(1.0, sh);
+  for (int64_t c = lane; c < n_out; c += 32) {
+    const float4 v = sr[c];
+    const double a = v.x, b = v.y, cc = v.z, d = v.w;
+    reinterpret_cast<float2*>(row)[c] = make_float2(float(a + 0.5 * b + 0.25 * cc + 0.125 * d), float(b + cc + 0.75 * d));
+    reinterpret_cast<unsigned*>(row + 2 * n_out)[c] =
+        mx_f2h(float((cc + 1.5 * d) * sc)) | (mx_f2h(float(d * sc)) << 16);
+  }
+  for (int64_t k = 3 * n_out + lane; k < stride; k += 32) row[k] = k == 3 * n_out ? float(ldexp(1.0, -sh)) : 0.f;
+}
 // the compact table: rows x Kp basis functions b_k = sum_b Wb[b][k] col_{J_b} over nb columns J (fp64 sums, one
 // rounding), from the radial table's layout (DeviceSpline::coef); zero past K
 __global__ void k_basis_table(int64_t rows, int64_t n_out, int K, int Kp, int nb, int cstride, long long cdoff,
@@ -821,6 +869,46 @@ struct CConv : COp {
   bool alch_tried[2] = {false, false}, alch_k_off[2] = {false, false}, alch_k_nobounds[2] = {false, false};
   // generation and launch context: the alchemical receiver variant (recv_kmode, recv_k_bounds and gen_recv_k read it)
   mutable bool gen_y00 = false;
+  // ------------------------------------------------ mixed precision's compact fp16 tables (#746, TM_MX_H16=1)
+  // The spline-weight module's forward (previous generator) and K-form receivers read DeviceSpline::mxt instead of
+  // the float4 table: 12 bytes per column instead of 16, (c, d) in fp16 about each interval's midpoint (their terms
+  // then weigh at most 1/4 and 1/8), the row's unscale and the midpoint's powers formed once per edge. The other
+  // kernels (staged forward, senders, scalar-input, generic, edge sums, the first layer's basis) keep the float4
+  // table, which stays. h16_jit: the module was generated for it (mx16_want when generated); mxt_buf: the copy this
+  // conv built (R->sp.mxt; a radial preparation resets that, and the next conv preparation builds it again).
+  bool h16_jit = false;
+  int64_t mx16_nout = 0;  // (the table's columns when generated)
+  DBuf<float> mxt_buf;
+  // TM_MX_H16: 1 forward and K-form receivers, 2 the forward only (receivers on the float4 table)
+  static int mx16_env() {
+    static const int v = int(env_int("TM_MX_H16", 0));
+    return v == 1 || v == 2 ? v : 0;
+  }
+  bool mx16_want(CudaEngineImpl& E) const {
+    if (sizeof(fp) != sizeof(float) || !E.mixed || !mx16_env() || !E.opt.spline) return false;
+    const auto* R = static_cast<const CudaRadial*>(E.val(in[2]).provider);
+    return R && R->host.n_out > 0;
+  }
+  // floats per compact row: (a, b), (c, d), the unscale, to a multiple of 32 (128-byte rows)
+  static int64_t mx16_stride(int64_t n_out) { return (3 * n_out + 1 + 31) / 32 * 32; }
+  void mx16_build(CudaEngineImpl& E) {
+    auto* R = static_cast<CudaRadial*>(E.val(in[2]).provider);
+    if (!R || R->sp.mxt) return;  // (built by a conv reading the same table)
+    if (R->exact || R->lazy || !R->table.p || R->sp.cstride != 4 || R->sp.n_out != mx16_nout || R->sp.n_out <= 0 ||
+        R->table.n % size_t(4 * R->sp.n_out) != 0)
+      throw std::logic_error("mixed precision: no fp32 spline table for the fp16 rows the conv kernels expect");
+    if constexpr (sizeof(fp) == sizeof(float)) {
+      const int64_t n_out = R->sp.n_out, rows = int64_t(R->table.n / size_t(4 * n_out)), st = mx16_stride(n_out);
+      mxt_buf.ensure_exact(size_t(rows * st));
+      k_mx16<<<unsigned((rows * 32 + 255) / 256), 256, 0, E.stream>>>(
+          rows, n_out, st, reinterpret_cast<const float4*>(R->table.p), mxt_buf.p);
+      CK(cudaGetLastError());
+      R->sp.mxt = mxt_buf.p;
+      if (env_flag("TM_DEBUG"))
+        fprintf(stderr, "conv: compact fp16 spline rows %.1f MB (fp32 table %.1f MB)\n",
+                double(rows * st) * 4.0 / 1048576.0, double(R->table.n) * 4.0 / 1048576.0);
+    }
+  }
   // ------------------------------------------------ first layer through a radial basis (TM_CONV_BASIS)
   struct BasisState {
     bool ok = false;               // usable for the present elements (basis_prepare)
@@ -2064,7 +2152,12 @@ struct CConv : COp {
   }
   // an edge's spline row, t and 1/h: from k_conv_loc's buffer (TM_CONV_LOC; lq/lt non-null), else located here
   // from the species pair (receiver species expression rsp) and r
-  static std::string gen_locate(const std::string& rsp, const std::string& miss = "continue;") {
+  static std::string gen_locate(const std::string& rsp, const std::string& miss = "continue;", bool hm = false) {
+    if (hm)  // (mixed precision's compact rows, DeviceSpline::mxt)
+      return "    if (lq) {\n      const int q = lq[e];\n      if (q < 0) " + miss + "\n      const fp2 v = lt[e];\n"
+             "      row = sp.mxt + (long long)q * MXS;\n      t = v.x;\n      ih = v.y;\n"
+             "    } else {\n      long long q_ = 0;\n      if (!sp.locate_q(species[s], " + rsp + ", r[e], q_, t, ih)) " + miss +
+             "\n      row = sp.mxt + q_ * MXS;\n    }\n";
     return "    if (lq) {\n      const int q = lq[e];\n      if (q < 0) " + miss + "\n      const fp2 v = lt[e];\n"
            "      row = sp.table + (long long)q * 4 * sp.n_out;\n      t = v.x;\n      ih = v.y;\n"
            "    } else if (!sp.locate(species[s], " + rsp + ", r[e], row, t, ih)) " + miss + "\n";
@@ -2128,6 +2221,7 @@ struct CConv : COp {
     std::ostringstream o;
     o.precision(17);
     const int kmode = recv_kmode(wm);
+    const bool hm = !wm && h16_jit && mx16_env() == 1;  // mixed precision's compact rows (DeviceSpline::mxt)
     const std::string K = std::string(wm ? "_wm" : "") + gname;
     const int64_t Cc = host.C;
     const int nci = int(host.ir_in.dim / Cc);
@@ -2286,7 +2380,9 @@ struct CConv : COp {
     if (sq[i] < 0) {
 )SRC";
       o << zr.str() << "      continue;\n    }\n";
-      if (!wm) o << "    const fp* row = sp.table + sq[i] * 4 * sp.n_out;\n    const fp t = st[2 * i], ih = st[2 * i + 1];\n";
+      if (!wm)
+        o << "    const fp* row = " << (hm ? "sp.mxt + sq[i] * MXS" : "sp.table + sq[i] * 4 * sp.n_out")
+          << ";\n    const fp t = st[2 * i], ih = st[2 * i + 1];\n";
       o << R"SRC(    const long long s = ss[i];
     fp gyl[NYP];
 #pragma unroll
@@ -2302,7 +2398,7 @@ struct CConv : COp {
     fp t = 0, ih = 0;
     const long long s = snd[e];
 )SRC";
-      if (!wm) o << gen_locate("species_r[n]", zr.str().empty() ? "continue;" : "{\n" + zr.str() + "      continue;\n    }");
+      if (!wm) o << gen_locate("species_r[n]", zr.str().empty() ? "continue;" : "{\n" + zr.str() + "      continue;\n    }", hm);
       o << R"SRC(    fp gyl[NYP];
 #pragma unroll
     for (int k = 0; k < NYP; ++k) gyl[k] = 0;
@@ -2313,7 +2409,11 @@ struct CConv : COp {
 )SRC";
     }
     gen_y_loads(o, NY, "      ");
-    if (!wm) o << "      const fp t2 = t * t, t3 = t2 * t, d2 = t + t, d3 = (fp)3 * t2;\n";
+    if (hm)  // (the powers of s = t - 1/2, those of c and d times the row's unscale)
+      o << "      const fp sm_ = t - 0.5f, hu_ = row[3 * MXN], t2 = sm_ * sm_ * hu_, t3 = t2 * sm_, d2 = (sm_ + sm_) * hu_, "
+           "d3 = (fp)3 * sm_ * sm_ * hu_;\n";
+    else if (!wm)
+      o << "      const fp t2 = t * t, t3 = t2 * t, d2 = t + t, d3 = (fp)3 * t2;\n";
     std::set<int> blocks_used;
     for (int ii : sel) blocks_used.insert(host.ins[size_t(ii)].in_block);
     o << "#pragma unroll\n      for (int cc = 0; cc < CPT; ++cc) {\n      const int uc = u + cc * UC;\n";
@@ -2340,6 +2440,10 @@ struct CConv : COp {
       o << "      {\n        const long long col = " << I.w_off << "LL + uc;\n";
       if (wm)
         o << "        const fp w = wm.Wm[e * wm.wstride + col], dw = wm.dWm ? wm.dWm[e * wm.wstride + col] : (fp)0;\n";
+      else if (hm)
+        o << "        const float2 ab_ = reinterpret_cast<const float2*>(row)[col];\n"
+             "        const float2 cd_ = mx_cd(reinterpret_cast<const unsigned*>(row + 2 * MXN)[col]);\n"
+             "        const fp w = ab_.x + sm_ * ab_.y + t2 * cd_.x + t3 * cd_.y, dw = ab_.y + d2 * cd_.x + d3 * cd_.y;\n";
       else
         o << "        fp a_, b_, c_, d_;\n        sp.coef(row, col, a_, b_, c_, d_);\n"
              "        const fp w = a_ + t * b_ + t2 * c_ + t3 * d_, dw = b_ + d2 * c_ + d3 * d_;\n";
@@ -2489,6 +2593,23 @@ using DSpline = turbomace::cuda_detail::DeviceSpline<fp, KSEG>;
 using WSrc = turbomace::cuda_detail::DeviceWeights<fp>;
 using turbomace::cuda_detail::csr_row;
 )SRC";
+    if (!wm && h16_jit) {  // (mixed precision's compact rows, DeviceSpline::mxt)
+      o << "#define MXN " << mx16_nout << "LL\n#define MXS " << mx16_stride(mx16_nout) << "LL\n";
+      o << R"SRC(// a compact row's (c, d) fp16 pair (low half c) as floats
+__device__ __forceinline__ float2 mx_cd(unsigned h) {
+  float c, d;
+  asm("{\n\t.reg .b16 lo, hi;\n\tmov.b32 {lo, hi}, %2;\n\tcvt.f32.f16 %0, lo;\n\tcvt.f32.f16 %1, hi;\n\t}"
+      : "=f"(c), "=f"(d) : "r"(h));
+  return make_float2(c, d);
+}
+// the weight of column c at s = t - 1/2 (su2, su3: s^2 and s^3 times the row's unscale)
+__device__ __forceinline__ float mx_w(const float* row, long long c, float s, float su2, float su3) {
+  const float2 ab = reinterpret_cast<const float2*>(row)[c];
+  const float2 cd = mx_cd(reinterpret_cast<const unsigned*>(row + 2 * MXN)[c]);
+  return ab.x + s * ab.y + su2 * cd.x + su3 * cd.y;
+}
+)SRC";
+    }
     }
     if (!fused && recv_kmode(wm)) {  // K-form receivers (#748)
       o << gen_recv_k(NY, wm, sel, gname, gh, ga);
@@ -3110,7 +3231,21 @@ using turbomace::cuda_detail::csr_row;
       if (lq) { q_nx = lq[e + J]; v_nx = lt[e + J]; }
     }
 )SRC";
-    if (!wm)
+    const bool hm = !wm && h16_jit;  // mixed precision's compact rows (DeviceSpline::mxt): the midpoint's powers here
+    if (hm)
+      o << R"SRC(    if (lq) {
+      if (q_c < 0) continue;
+      row = sp.mxt + (long long)q_c * MXS;
+      t = v_c.x;
+      ih = v_c.y;
+    } else {
+      long long q_ = 0;
+      if (!sp.locate_q(species[s], species_r[n], r[e], q_, t, ih)) continue;
+      row = sp.mxt + q_ * MXS;
+    }
+    const fp sm_ = t - 0.5f, hu_ = row[3 * MXN], su2_ = sm_ * sm_ * hu_, su3_ = su2_ * sm_;
+)SRC";
+    else if (!wm)
       o << "    if (lq) {\n      if (q_c < 0) continue;\n      row = sp.table + (long long)q_c * 4 * sp.n_out;\n"
            "      t = v_c.x;\n      ih = v_c.y;\n    } else if (!sp.locate(species[s], species_r[n], r[e], row, t, ih)) continue;\n";
     o << "    const fp* Ye = Y + e * NY;\n";
@@ -3124,6 +3259,8 @@ using turbomace::cuda_detail::csr_row;
         o << "    const fp pw" << ii << "_" << cc << " = ";
         if (wm)
           o << "wm.Wm[e * wm.wstride + " << I.w_off << "LL + u + " << 32 * cc << "];\n";
+        else if (hm)
+          o << "mx_w(row, " << I.w_off << "LL + u + " << 32 * cc << ", sm_, su2_, su3_);\n";
         else
           o << "sp.val(row, t, " << I.w_off << "LL + u + " << 32 * cc << ");\n";
       }
@@ -3602,6 +3739,10 @@ using turbomace::cuda_detail::csr_row;
   }
   // the NVRTC program of the conv passes for materialised (wm) or spline weights (sets `grp`, the path groups)
   std::string jit_src(CudaEngineImpl& E, bool wm) {
+    if (!wm) {
+      h16_jit = mx16_want(E);
+      mx16_nout = h16_jit ? static_cast<const CudaRadial*>(E.val(in[2]).provider)->host.n_out : 0;
+    }
     const int NY = int(E.values[0].cols);
     const bool want_fused = !wm && conv_fuse_env() == 1;  // opt-in (TM_CONV_FUSE=1): only then compiled
     const bool want_gh = E.gh_mode != 0;                // per-edge dE/dH receiver variant (TM_CONV_GHBUF)
@@ -3991,10 +4132,12 @@ using turbomace::cuda_detail::csr_row;
     if (wm && !jit_wm_tried && jit_materialised()) {
       jit_wm_tried = true;
       build_jit_recv(E, true);
-    } else if (!wm && !jit_tried) {
+    } else if (!wm && (!jit_tried || h16_jit != mx16_want(E))) {  // (mixed precision switched: the other rows)
       jit_tried = true;
+      alch_tried[0] = false;
       build_jit_recv(E, false);
     }
+    if (!wm && h16_jit) mx16_build(E);
     if ((wm ? jit_recv_gh_wm : jit_recv_gh) && E.val(in[0]).needs_grad)  // what the gh buffer holds per edge
       E.gh_cols = std::max<int64_t>(E.gh_cols, c.in_dim);
     {

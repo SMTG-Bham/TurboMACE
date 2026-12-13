@@ -29,6 +29,9 @@
 
 ### Performance
 
+- CUDA `precision="mixed"`, opt-in `TM_MX_H16=1`: the layer convolutions read a compact radial spline table (cubic
+  about each interval's midpoint, quadratic and cubic terms in fp16; 12 instead of 16 bytes per column). A100, ASE,
+  MACE-MP-0 BaTiO3 20,480 atoms 21.9 -> 21.6 ms, MACE-MPA-0 23.9 -> 23.1 ms; errors within symmetrix mixed's (#746).
 - CUDA: faster elementwise kernels (geometry, harmonics gradients, readout, gradient zeroing; fp64 density scale in
   the basis products): 32,768-atom MACE-MP-0 1.01 -> 0.67 ms fp32, 1.88 -> 0.97 ms fp64 of GPU time. Same bits (#746).
 - CUDA, MACE-MPA-0's density blocks: the first message linear is composed into its skip elem_linear (and, with the

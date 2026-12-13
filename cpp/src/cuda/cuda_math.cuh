@@ -24,6 +24,10 @@ struct DeviceSpline {
   // warp's 16-byte loads of 32 columns are each one contiguous 512-byte span. fp32 keeps [n_out][4] (one float4).
   int cstride = 4;
   long long cdoff = 2;
+  // mixed precision (#746, TM_MX_H16=1; CConv::mx16_build): a compact copy of the fp32 table for the NVRTC conv
+  // kernels generated for it, about each interval's midpoint s = t - 1/2. Row q at mxt + q * stride: [n_out] float2
+  // (a, b), [n_out] fp16 pairs (c, d) scaled by a power of two per row, the row's unscale at [3 n_out]. null: none.
+  const float* mxt = nullptr;
 
   // q: the row's index in the table (row = table + q * 4 * n_out)
   __device__ __forceinline__ bool locate_q(int s, int t, double r, long long& q, Real& tt, Real& ih) const {
