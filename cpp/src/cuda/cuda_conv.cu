@@ -2209,6 +2209,8 @@ struct CConv : COp {
   // with the halo overlap, whose ghost rows run in their own launches)
   bool dv_take(CudaEngineImpl& E) const { return E.dv_on && E.gv.n0 == 0 && E.gv.N == E.g.N && !E.geo_tiled; }
   bool dv_self() const override { return true; }  // (backward zeroes dE/dY itself where it writes the rows)
+  // (the basis path's backward, which this call's forward took, or with =2 the receivers too)
+  bool dv_will(CudaEngineImpl& E) const override { return E.gv.N > 0 && (bs.fwd || bwd_fuse_env() >= 2); }
   // this call's receivers are the alchemical variant: K-form receivers (of the default module) and alchemical weights
   bool alch_variant(CudaEngineImpl& E) const {
     if (!E.alch || recv_y00_env()) return false;

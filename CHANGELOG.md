@@ -13,6 +13,7 @@
   into dE/dvec itself (generated `sph_dvec_g`), so its rows are neither zeroed nor read back; `=2` also fuses the
   layer-2 receivers (slower: +0.26 ms fp32, +0.6 ms fp64 there). MACE-MP-0 BaTiO3 20,480 atoms on an A100, kernel
   sum: mixed 19.71 -> 19.49 ms, fp64 43.76 -> 43.58 ms; rounding-level change, deterministic mode reproducible (#746).
+- `TM_CONV_BWD_FUSE`: a call where no conv fuses (below the basis path's size) keeps the rows' path and its bits (#746).
 
 ### Changed
 

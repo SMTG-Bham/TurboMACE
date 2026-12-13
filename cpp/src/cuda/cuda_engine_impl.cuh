@@ -291,6 +291,9 @@ struct COp {
   // none otherwise (else the engine does, before the backward of any op reading the harmonics, and takes an op
   // reading the distances as writing their gradient)
   virtual bool dv_self() const { return false; }
+  // this call's backward adds dE/dvec itself somewhere (TM_CONV_BWD_FUSE; read after the forward): else the call
+  // keeps the rows' path, unchanged
+  virtual bool dv_will(CudaEngineImpl&) const { return false; }
   // fold_node_divs: take over the node_div f that reads this op's output (true: taken, the caller rewires)
   virtual bool fold_node_div(std::unique_ptr<NodeDivFold>& /*f*/) { return false; }
   // the node_div folded into this op (fold_node_divs), if any

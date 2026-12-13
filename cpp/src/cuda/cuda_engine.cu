@@ -2354,6 +2354,11 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
     static const bool dv_env = env_int("TM_CONV_BWD_FUSE", 0) != 0;
     E.dv_on = dv_env && Ne && !E.geo_tiled && !E.y_tiled && E.tsegs.empty() && !E.alch && !E.halo.on && !E.sh_yzx &&
               E.sh_lmax <= 4;
+    if (E.dv_on) {  // (only where a conv fuses this call: else the rows' path, as with the switch off)
+      bool w = false;
+      for (const auto& op : E.ops) w = w || op->dv_will(E);
+      E.dv_on = w;
+    }
     E.dv_pend_y = E.dv_pend_r = false;
     E.dv_y_zeroed = !E.dv_on;
     E.dv_first = E.dv_on;
