@@ -735,7 +735,8 @@ def _cuda_nl_device(atoms, cutoff: float):
     cell = np.asarray(atoms.cell.array, dtype=np.float64)[None]
     pbc = np.asarray(atoms.pbc, dtype=bool)[None]
     sysidx = torch.zeros(len(atoms), dtype=torch.int64, device="cuda")
-    return _cuda_nl_core(pos, cell, pbc, float(cutoff), sysidx)
+    # (system 0 for every atom: in range by construction, so up to 4096 atoms take the fused small search, #762)
+    return _cuda_nl_core(pos, cell, pbc, float(cutoff), sysidx, trusted_system=True)
 
 
 def _host_lists(snd, rcv, shift):
