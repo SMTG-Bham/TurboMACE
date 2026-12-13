@@ -152,6 +152,7 @@ bool conv_atomic_on() { return false; }
 bool conv_fixed_all(CudaEngineImpl&) { return false; }
 int64_t conv_gx_bytes(CudaEngineImpl&, int64_t) { return 0; }
 void conv_gx_prepare(CudaEngineImpl&, int64_t) {}
+bool conv_gx_overflow(CudaEngineImpl&) { return false; }  // (so no call is recomputed)
 // TM_ATT_ALIAS shares an Att conv's dE/dR with R where the NVRTC receiver pass overwrites R in place; the
 // generic receiver pass never does, so no conv input is aliased.
 int conv_alias_input(CudaEngineImpl&, const COp&) { return -1; }
