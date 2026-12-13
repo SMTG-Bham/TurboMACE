@@ -3833,24 +3833,34 @@ using turbomace::cuda_detail::csr_row;
     basis_prepare(E);
     mx_h16(E);
   }
-  // Mixed precision (#746): the (c, d) spline coefficients of this conv's radial table in fp16 (DeviceSpline::h16),
-  // scaled by one power of two that puts the largest in [2^14, 2^15), for a conv that cannot take the basis path (its
-  // input is not one scalar block), alone reading its table, without the staged forward (TM_FWD_STAGE=1: float4
-  // loads of its own). Its NVRTC kernels are generated for that layout (h16_jit, from mx_h16_static when generated)
-  // and the table is converted, in place, at every preparation when they were. TM_MX_H16=0 keeps the float table.
+  // Mixed precision (#746): the (c, d) spline coefficients of the radial table in fp16 (DeviceSpline::h16), scaled
+  // by one power of two that puts the largest in [2^14, 2^15), when its readers are convs without the staged forward
+  // (TM_FWD_STAGE=1: float4 loads of its own) and edge sums (whose kernels test the layout). The convs' NVRTC kernels
+  // are generated for the layout (h16_jit: mx_h16_static when generated); the last conv reading the table converts
+  // it, in place, at every preparation (the first layer's basis path has built its compact table from the floats by
+  // then). TM_MX_H16=0 keeps the float table.
   bool h16_jit = false;
   bool mx_h16_static(CudaEngineImpl& E) const {
     static const bool on = env_int("TM_MX_H16", 1) != 0;
-    if (sizeof(fp) != 4 || !E.mixed || !on || !E.opt.spline || !E.val(in[2]).provider || fwd_staged()) return false;
-    if (host.ir_in.b.size() == 1 && host.ir_in.b[0].l == 0) return false;  // (a basis path candidate)
-    int readers = 0;
-    for (const auto& op : E.ops)
-      for (int k : op->in) readers += k == in[2];
-    return readers == 1;
+    if (sizeof(fp) != 4 || !E.mixed || !on || !E.opt.spline || !E.val(in[2]).provider) return false;
+    for (const auto& op : E.ops) {
+      if (std::find(op->in.begin(), op->in.end(), in[2]) == op->in.end()) continue;
+      if (const auto* c = dynamic_cast<const CConv*>(op.get())) {
+        if (c->fwd_staged()) return false;
+      } else if (op->tag != "edge_sum") {
+        return false;
+      }
+    }
+    return true;
   }
   void mx_h16(CudaEngineImpl& E) {
     auto* R = static_cast<CudaRadial*>(E.val(in[2]).provider);
     if (!h16_jit || !R || R->exact || R->lazy || !R->table.p || !R->sp.n_out || R->sp.h16) return;
+    const COp* last = nullptr;  // the last conv reading the table converts it
+    for (const auto& op : E.ops)
+      if (dynamic_cast<const CConv*>(op.get()) && std::find(op->in.begin(), op->in.end(), in[2]) != op->in.end())
+        last = op.get();
+    if (last != this) return;
     const int64_t n_out = R->sp.n_out, rows = int64_t(R->table.n / size_t(4 * n_out));
     if (rows <= 0) return;
     DBuf<unsigned> mx;
