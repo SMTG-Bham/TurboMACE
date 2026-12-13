@@ -3,7 +3,9 @@
 For convs whose input has l > 0 the NVRTC receiver kernels (plain, per-edge dE/dH rows, atomic) form
 K[m1][m2] = sum_M cg g_M once per receiver (or per edge and path) and contract it with Y and with w h, instead of
 the CG contraction twice per edge. The sums are in a different order from the previous generator (TM_RECV_K=0), so
-results agree with it to rounding, not bit for bit; they are deterministic from run to run and under graph replay.
+results agree with it to rounding, not bit for bit; they are deterministic from run to run and under graph replay
+with TM_DETERMINISTIC=1 (the fp64 legs set it; the suite does too, tests/conftest.py), since the default adds the
+layer-2 dE/dH with atomics in both precisions (fp32 #757, fp64 #746).
 The K form is the default in both precisions (fp64 since #758, under launch bounds of 255 registers);
 TM_RECV_K=0 restores the previous generator.
 
@@ -79,6 +81,10 @@ def _close(a, b, rtol):
         assert np.abs(a[k] - b[k]).max() <= rtol * scale, (k, float(np.abs(a[k] - b[k]).max()))
 
 
+# identical runs: the fp64 legs that compare bits or read the fixed-point path set it (#746: atomics by default)
+DET = {"TM_DETERMINISTIC": "1"}
+
+
 def _modes(err):
     return sorted({line.split(KMODE)[1].split(",")[0].strip() for line in err.splitlines() if KMODE in line})
 
@@ -107,12 +113,12 @@ def test_recv_k_fp64_default(tmp_path, tile):
     _cuda()
     ref, err0 = _run(tmp_path, "fp64", {"TM_RECV_K": "0"}, tile)
     assert _modes(err0) == ["0"], _modes(err0)
-    got, err = _run(tmp_path, "fp64", {}, tile)
+    got, err = _run(tmp_path, "fp64", DET, tile)
     assert any(m != "0" for m in _modes(err)), _modes(err)
     assert "previous generator" not in err, err[-2000:]  # no layer fell back
     _close(got, ref, 1e-11)
     (tmp_path / "again").mkdir()
-    again, _ = _run(tmp_path / "again", "fp64", {}, tile)
+    again, _ = _run(tmp_path / "again", "fp64", DET, tile)
     for k in got:
         assert np.array_equal(got[k], again[k]), k
         if "/run" in k:
@@ -137,9 +143,10 @@ FIXED = "adds dE/dH to the senders in fixed point"
 
 
 def test_recv_k_fp64_fixed_point(tmp_path):
-    """#766: untiled fp64 calls add the K-form receiver's dE/dH to the senders as fixed-point integers (identical
-    runs without the per-edge rows): the rows' results (TM_CONV_FIXED=0) to 1e-11, the same bits from a second
-    process and under graph replay; forced past a spill (TM_RECV_SPILL_OK=1) where the variant would fall back."""
+    """#766: untiled fp64 calls with TM_DETERMINISTIC=1 (the default takes the float atomics, #746) add the K-form
+    receiver's dE/dH to the senders as fixed-point integers (identical runs without the per-edge rows): the rows'
+    results (TM_CONV_FIXED=0) to 1e-11, the same bits from a second process and under graph replay; forced past a
+    spill (TM_RECV_SPILL_OK=1) where the variant would fall back."""
     _cuda()
     got, err = _run(tmp_path, "fp64", {"TM_DETERMINISTIC": "1", "TM_RECV_SPILL_OK": "1"})
     assert FIXED in err, err[-2000:]
@@ -154,7 +161,7 @@ def test_recv_k_fp64_fixed_point(tmp_path):
         assert np.array_equal(got[k], again[k]), k
         if "/run" in k:
             assert np.array_equal(got[k], got[k.rsplit("/run", 1)[0]]), k
-    default, _ = _run(tmp_path, "fp64", {})  # (fixed point, or the rows where the variant spills)
+    default, _ = _run(tmp_path, "fp64", DET)  # (fixed point, or the rows where the variant spills)
     _close(default, rows, 1e-11)
 
 
@@ -292,7 +299,7 @@ def test_recv_k_alchemical_variant(tmp_path):
         e_new = float(np.abs(got[k] - ref64[k]).max())
         e_old = float(np.abs(ref[k] - ref64[k]).max())
         assert e_new <= 2 * e_old + 1e-6 * scale, (k, e_new, e_old)
-    # the atomic dE/dH pass of both variants (the fp32 default without TM_DETERMINISTIC=1, #757): to rounding
+    # the atomic dE/dH pass of both variants (the default without TM_DETERMINISTIC=1, #757): to rounding
     at, err2 = _run_alch(tmp_path, "fp32", {"TM_CONV_ATOMIC": "1"})
     assert "alchemical receiver kernels ready" in err2 and "atomically" in err2, err2[-2000:]
     for k in got:
@@ -303,15 +310,16 @@ def test_recv_k_alchemical_variant(tmp_path):
 
 
 def test_recv_k_alchemical_variant_fp64(tmp_path):
-    """fp64 (#758): the alchemical K-form variant against the previous generator to 1e-11, deterministic, and the
-    ordinary calls around the alchemical ones unchanged; the same with atomic dE/dH (TM_CONV_ATOMIC=1)."""
+    """fp64 (#758): the alchemical K-form variant against the previous generator to 1e-11, deterministic with
+    TM_DETERMINISTIC=1, and the ordinary calls around the alchemical ones unchanged; the same with atomic dE/dH
+    (TM_CONV_ATOMIC=1, the default without TM_DETERMINISTIC=1)."""
     _cuda()
-    got, err = _run_alch(tmp_path, "fp64", {})
+    got, err = _run_alch(tmp_path, "fp64", DET)
     assert "alchemical receiver kernels ready, receiver K mode 1" in err, err[-2000:]
     assert "previous generator" not in err, err[-2000:]
     ref, _ = _run_alch(tmp_path, "fp64", {"TM_RECV_K": "0"})
     (tmp_path / "again").mkdir()
-    again, _ = _run_alch(tmp_path / "again", "fp64", {})
+    again, _ = _run_alch(tmp_path / "again", "fp64", DET)
     at, err2 = _run_alch(tmp_path, "fp64", {"TM_CONV_ATOMIC": "1"})
     assert "atomically" in err2, err2[-2000:]
     for k in got:

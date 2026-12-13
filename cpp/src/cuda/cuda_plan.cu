@@ -1191,7 +1191,7 @@ bool CudaEngineImpl::choose_ghbuf(int64_t N, int64_t Ne, bool grads) {
   gh_chunk = 0;
   gh_rows = rows ? tile_max_edges : user_chunk ? block_edges(user_chunk) : Ne;
   if (gh_mode == 0 || !grads || gh_cols <= 0 || checkpoint || Ne <= 0 || gh_rows <= 0) return false;
-  // untiled calls add dE/dH with atomics (fp32 default): no rows; but not with the halo overlap or its order, which
+  // untiled calls add dE/dH with atomics (default): no rows; but not with the halo overlap or its order, which
   // run the layers in segments (the conv's atomic pass needs the whole graph), so those keep the rows
   if (!rows && conv_atomic_on() && !(halo.on && hx > 0)) return false;
   // nor in fp64 where every conv takes the fixed-point receiver pass (#766: gx_plan, set by compute for this call)

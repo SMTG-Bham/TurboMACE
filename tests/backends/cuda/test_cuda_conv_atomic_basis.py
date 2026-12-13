@@ -1,8 +1,8 @@
-"""Conv paths: atomic dE/dH (TM_CONV_ATOMIC, #748; the fp32 default since #757) and TM_CONV_BASIS (#747).
+"""Conv paths: atomic dE/dH (TM_CONV_ATOMIC, #748; the default since #757, fp64 #746) and TM_CONV_BASIS (#747).
 
 TM_CONV_ATOMIC=1: the receiver pass adds each edge's dE/dH to its sender with atomics, so there is no per-edge gH
 buffer and no sender pass. The order of those additions varies from run to run, so results agree with the
-deterministic path to rounding but are not bit-identical. It is the fp32 default unless TM_DETERMINISTIC=1 (which
+deterministic path to rounding but are not bit-identical. It is the default unless TM_DETERMINISTIC=1 (which
 tests/conftest.py sets for the suite; the reference runs here set it explicitly).
 
 TM_CONV_BASIS (on by default in fp64, off in fp32; 0 off, 1 on): a first conv on species-only input writes its

@@ -1636,10 +1636,11 @@ struct CConv : COp {
   }
   // receiver-pass channels per thread: a thread handles u, u + C/CPT, ... (E22), sharing the per-edge work
   // TM_CONV_FUSE: 1 = fused sender pass (opt-in), 0 or unset = separate sender kernel
-  // atomic dE/dH (fp32 default, #757; conv_atomic_on): the receiver pass adds dE/dH[sender] with atomics instead
-  // of per-edge rows and a sender pass; faster, but the sums' order (so the last bits) varies between runs
+  // atomic dE/dH (default, #757/#746; conv_atomic_on): the receiver pass adds dE/dH[sender] with atomics instead
+  // of per-edge rows and a sender pass; faster, but the sums' order (so the last bits) varies between runs. Without
+  // it (TM_DETERMINISTIC=1 or TM_CONV_ATOMIC=0) fp64 takes the fixed-point variant below, fp32 the rows
   static bool conv_atomic_env() { return conv_atomic_on(); }
-  // fixed-point dE/dH (#766; TM_CONV_FIXED=0/1, default on in fp64 unless TM_CONV_ATOMIC=1): the K-form receiver
+  // fixed-point dE/dH (#766; TM_CONV_FIXED=0/1, default on; fp64 when the atomics are off): the K-form receiver
   // pass (K in registers) adds each contribution x to dE/dH[sender] as two 64-bit integers, x = h 2^-4 + l 2^-56
   // (gx_k), with atomics, and one pass adds those sums to dE/dH. Integer sums do not depend on their order, so runs
   // are identical, without the per-edge rows and their sender sums. h is 0 for |x| < 2^-5 (about 99% of the
@@ -2146,7 +2147,7 @@ struct CConv : COp {
     }
 )SRC";
   }
-  // ga (conv_atomic_on: fp32 default): the gh variant's per-edge dE/dH contribution added straight into
+  // ga (conv_atomic_on: the default): the gh variant's per-edge dE/dH contribution added straight into
   // dE/dH[sender] with atomics (no per-edge rows, no sender pass; the sums' order, so the bits, vary between runs)
   std::string gen_recv_src(int NY, bool wm, bool prelude, bool fused = false, std::vector<int> sel = {},
                            const std::string& gname = "", bool gh = false, bool ga = false) const {
@@ -3797,7 +3798,7 @@ using turbomace::cuda_detail::csr_row;
     if (!gw_full || Wv.provider || !Wv.needs_grad || spline_w(E)) return false;
     const DValue& Hv = E.val(in[0]);
     if (!Hv.needs_grad) return true;  // no sender pass at all (e.g. a first layer on the species embedding)
-    // atomic dE/dH (fp32 default): no sender pass either (compute() aliases only untiled, unhaloed calls, which
+    // atomic dE/dH (the default): no sender pass either (compute() aliases only untiled, unhaloed calls, which
     // backward() runs on that path)
     // (fixed point: not for alchemical calls, whose variant decides at launch; they alias through the rows' test)
     if ((conv_atomic_env() || (!E.alch && ga_take(E))) && k_recv_ga(E) && k_recv(E) && !split_on(E, 'r', E.g.N))
@@ -3984,7 +3985,7 @@ using turbomace::cuda_detail::csr_row;
       int64_t sb = 0;  // added to the ids in se (lazy tile lists: tile-local ids)
     };
     std::vector<GhBlock> ghb;
-    // atomic dE/dH (fp32 default; TM_DETERMINISTIC=1 off): one receiver pass that also adds dE/dH[sender] with
+    // atomic dE/dH (default; TM_DETERMINISTIC=1 off): one receiver pass that also adds dE/dH[sender] with
     // atomics, for the whole untiled graph read from H itself; tiles, the host offload cache, halo overlap and the
     // fused pass keep the deterministic passes (rows where planned, else the sender pass)
     const CUfunction kga = k_recv_ga(E);
@@ -4130,8 +4131,8 @@ using turbomace::cuda_detail::csr_row;
         k_conv_gx_fin<<<nblocks(n, 256), 256, 0, E.stream>>>(n, gxb.p, gxf.p, Hv.grad.p, std::ldexp(1.0, -gx_k()),
                                                              std::ldexp(1.0, -gx_k() - 52));
         if (ga_calls++ == 0 && env_flag("TM_DEBUG"))
-          fprintf(stderr, "conv: receiver pass adds dE/dH to the senders in fixed point (fp64 default; float "
-                          "atomics: TM_CONV_ATOMIC=1; per-edge rows: TM_CONV_FIXED=0)\n");
+          fprintf(stderr, "conv: receiver pass adds dE/dH to the senders in fixed point (fp64, TM_DETERMINISTIC=1; "
+                          "float atomics: TM_CONV_ATOMIC=1; per-edge rows: TM_CONV_FIXED=0)\n");
         E.unmark();
         return;
       }
@@ -4140,8 +4141,8 @@ using turbomace::cuda_detail::csr_row;
                            &a_gr, &a_lq, &a_lt, &a_GH};
         launch(kga, unsigned(E.gv.N * J), args_ga);
         if (ga_calls++ == 0 && env_flag("TM_DEBUG"))
-          fprintf(stderr, "conv: receiver pass adds dE/dH to the senders atomically (fp32 default, fp64 with "
-                          "TM_CONV_ATOMIC=1; identical runs: TM_DETERMINISTIC=1)\n");
+          fprintf(stderr, "conv: receiver pass adds dE/dH to the senders atomically (the default; "
+                          "identical runs: TM_DETERMINISTIC=1)\n");
         E.unmark();
         return;  // dE/dH is complete: no sender pass
       }
@@ -4281,14 +4282,14 @@ bool conv_loc_env() {
   return on;
 }
 
-// fp32 default (#757): the untiled backward adds dE/dH by atomics (its last bits vary between runs);
-// TM_DETERMINISTIC=1 keeps the per-edge rows and their fixed-order sum (identical runs), as fp64 always does.
-// TM_CONV_ATOMIC=0/1 overrides both (A/B runs, tests).
+// the default (fp32 #757, fp64 #746): the untiled backward adds dE/dH by atomics (its last bits vary between runs);
+// TM_DETERMINISTIC=1 gives identical runs: fp32 keeps the per-edge rows and their fixed-order sum, fp64 the
+// fixed-point sums (conv_fixed_env, else the rows). TM_CONV_ATOMIC=0/1 overrides both (A/B runs, tests).
 bool conv_atomic_on() {
   static const bool on = [] {
     const char* v = std::getenv("TM_CONV_ATOMIC");
     if (v && *v) return std::atoi(v) == 1;
-    return std::is_same_v<fp, float> && !env_flag("TM_DETERMINISTIC");
+    return !env_flag("TM_DETERMINISTIC");
   }();
   return on;
 }
