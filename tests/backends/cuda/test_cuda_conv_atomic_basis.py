@@ -162,6 +162,21 @@ def test_conv_basis_limits_keep_default(tmp_path, env):
 
 
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_conv_basis_backward_split_same_bits(tmp_path, precision):
+    """The backward's warps per (receiver, species) (TM_CONV_BASIS_J; on these small graphs 4 by default): one warp
+    still writes each edge, in the same order, so every J gives the same bits (#767)."""
+    _cuda()
+    names = [("residual", ""), ("three_layers", "")]
+    ref, _ = _run(tmp_path, precision, {**ON, "TM_CONV_BASIS_J": "1"}, names)
+    for j in ("", "2", "8"):
+        (tmp_path / f"j{j}").mkdir()
+        got, err = _run(tmp_path / f"j{j}", precision, {**ON, **({"TM_CONV_BASIS_J": j} if j else {})}, names)
+        assert USED in err, err
+        for k in ref:
+            assert np.array_equal(got[k], ref[k]), (j, k)
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_conv_basis_fold_matches_unfolded(tmp_path, precision):
     """The linear after the conv inside the basis products (default) against the conv output and the linear apart:
     the same sums in another order. With density normalisation (MACE-MPA-0) the linear has taken the node_div's

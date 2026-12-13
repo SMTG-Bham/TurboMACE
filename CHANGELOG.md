@@ -52,6 +52,9 @@
   (`TM_CONV_BASIS_MIN`) (#747).
 - CUDA fp32 with `TM_CONV_BASIS=1`: the basis path's largest errors against fp64 are now within 1.1x of the default
   path's on MACE-MP-0 and MPA-0 (MPA-0's energy error was 1.9x), at 2-5% of its speed-up (#747).
+- CUDA: the first interaction layer's convolution has kernels for its scalar input (32 768 Si atoms, MACE-MP-0 fp32:
+  6.8 -> 5.3 ms, 32.8 -> 31.4 ms per call; `TM_CONV_L0=0` turns them off), and the fp64 basis path's backward
+  splits small graphs' edges over more warps (64 atoms: 64 -> 21 us, same bits) (#767).
 - CUDA: geometry and dE/dvec skip the skin-list slots past the cutoff, a one-system graph's virial is summed in the
   dE/dvec kernel, and two small launches are gone (BaTiO3 20,480 atoms: these kernels 0.98 -> 0.73 ms fp64, 0.68 ->
   0.56 ms fp32; 48 -> 46 kernels per call at 64 atoms). Same bits, except the stress (1e-15 relative) (#756).

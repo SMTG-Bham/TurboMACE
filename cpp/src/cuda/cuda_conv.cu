@@ -576,8 +576,9 @@ struct BasisReduce<0, OFF> {
 // sum_l Y_l D[l][k]. Lane owns columns lane + 32 j with their D[.][k] in registers; per staged edge it forms its
 // columns' share of the nY sums and of dE/dr, and one transposed warp reduction (BasisReduce) gives each lane
 // one harmonic's total (two lanes per harmonic when nY <= 16). One warp writes each edge: no atomics, a fixed order.
+// On small graphs J warps share a (receiver, species), warp jj taking the runs of 32 / J edges jj, jj + J, ... (#767)
 template <int nY, int KPL>
-__global__ void __launch_bounds__(128) k_basis_bwd(int64_t N, int Z, DSpline sp, const int64_t* __restrict__ row_ptr,
+__global__ void __launch_bounds__(128) k_basis_bwd(int64_t N, int Z, int J, DSpline sp, const int64_t* __restrict__ row_ptr,
                                                    const int32_t* __restrict__ snd, const int32_t* __restrict__ species,
                                                    const int32_t* __restrict__ species_r, const double* __restrict__ r,
                                                    const fp* __restrict__ Y, const int32_t* __restrict__ zmap,
@@ -587,10 +588,12 @@ __global__ void __launch_bounds__(128) k_basis_bwd(int64_t N, int Z, DSpline sp,
   __shared__ __align__(16) BasisStage<nY> stage[4];
   const int64_t w = (int64_t(blockIdx.x) * blockDim.x + threadIdx.x) >> 5;
   const int lane = threadIdx.x & 31;
-  if (w >= N * Z) return;  // (whole warps)
+  if (w >= N * Z * J) return;  // (whole warps)
   BasisStage<nY>& S = stage[threadIdx.x >> 5];
-  const int64_t n = w / Z;
-  const int z = int(w - n * Z);
+  const int jj = int(w % J);
+  const int64_t n = w / J / Z;
+  const int z = int(w / J - n * Z);
+  const int run = 32 / J;
   const int64_t ZK = int64_t(Z) * Kp;
   fp dk[KPL][nY];
 #pragma unroll
@@ -601,8 +604,8 @@ __global__ void __launch_bounds__(128) k_basis_bwd(int64_t N, int Z, DSpline sp,
   const int64_t e1 = row_ptr[n + 1];
   const int idx = BasisReduce<V / 2, 16>::idx(lane);
   const bool writer = idx < nY && (lane & (32 / V - 1)) == 0;
-  for (int64_t e0 = row_ptr[n]; e0 < e1; e0 += 32) {
-    const int cnt = basis_stage<nY>(S, lane, e0, e1, z, zr, Kp, sp, snd, species, r, Y, zmap);
+  for (int64_t e0 = row_ptr[n] + int64_t(jj) * run; e0 < e1; e0 += int64_t(run) * J) {
+    const int cnt = basis_stage<nY>(S, lane, e0, e0 + run < e1 ? e0 + run : e1, z, zr, Kp, sp, snd, species, r, Y, zmap);
     for (int i = 0; i < cnt; ++i) {
       const fp* row = bt + S.q[i];
       const fp t = S.t[i];
@@ -694,6 +697,9 @@ struct CConv : COp {
   cuda_detail::DriverModule jit_mod;  // NVRTC-specialised receiver backward (paths and CG baked in)
   CUfunction jit_recv = nullptr, jit_fwd = nullptr, jit_send = nullptr;
   CUfunction jit_recv_fused = nullptr;  // receiver pass that also forms dE/dH through reverse edges
+  CUfunction jit_fwd_l0 = nullptr, jit_recv_l0 = nullptr;  // scalar-input forward and receiver (TM_CONV_L0, #767)
+  bool l0_bounds_off = false;    // they spilled under their launch bounds: compiled without
+  int64_t l0_calls[2] = {0, 0};                             // their passes ([forward, receiver]; TM_DEBUG notes the first)
   DBuf<int> symf;                       // device flag: the graph of epoch sym_epoch is symmetric
   int64_t sym_epoch = -1;
   DBuf<fp> ghp;                         // per-chunk dE/dH partials of the fused pass (J > 1)
@@ -766,8 +772,10 @@ struct CConv : COp {
   // TM_CONV_BASIS=0 turns the path off; TM_CONV_BASIS_MIN (nodes) and TM_CONV_BASIS_ZMAX (present elements) bound
   // where it is used. On an A100 (Si, MACE-MP-0 medium and MACE-MPA-0, ASE calls) the path's extra launches cost
   // 0.02-0.06 ms at 64 atoms in fp64 and it breaks even near 150 (128 atoms: even; 216: 3% faster; 300: 7%; 1000:
-  // 13%), so the fp64 floor is 200; with TM_CONV_BASIS=1 in fp32 it costs 0.06-0.14 ms at 64 atoms and breaks even
-  // near 250 (MP-0) to 400 (MPA-0) atoms; the fp32 floor stays 1000. Every edge kernel warp scans its
+  // 13%), so the fp64 floor is 200. (With its backward split over more warps on small graphs, #767, a floor of 100
+  // is 2-10% faster per call at 128-144 atoms and even at 64, but a batch above it and its systems computed one per
+  // call would then take different paths, about 1e-13 apart: not changed.) With TM_CONV_BASIS=1 in fp32 it costs
+  // 0.06-0.14 ms at 64 atoms and breaks even near 250 (MP-0) to 400 (MPA-0) atoms; the fp32 floor stays 1000. Every edge kernel warp scans its
   // receiver's edges for one sender element, so the scan grows with the elements: per call, a 13 500-atom fcc alloy
   // (fp32, 29 ms) gains 3.1 ms with one element, 2.2 ms with four and 0.7 ms with eight (more: not measured).
   // TM_CONV_BASIS: 0 off, any other value on; unset or empty: on in fp64, off in fp32 (basis_fp32_default). In fp32
@@ -1199,14 +1207,23 @@ struct CConv : COp {
   template <int NYT, int KPL>
   void basis_launch(CudaEngineImpl& E, const DSpline& sp, bool grad) {
     const DValue& Yv = E.val(in[1]);
-    const int64_t warps = E.gv.N * bs.Z;
+    // backward warps per (receiver, species) (TM_CONV_BASIS_J; default: up to 8 while under 16 warps per SM; A100,
+    // MACE-MP-0 fp64, 64 Si atoms: 64 -> 21 us)
+    static const int jenv = int(env_int("TM_CONV_BASIS_J", 0));
+    int J = 1;
+    if (grad) {
+      if (jenv == 1 || jenv == 2 || jenv == 4 || jenv == 8) J = jenv;
+      else
+        while (J < 8 && E.gv.N * bs.Z * J < int64_t(E.n_sm) * 16) J *= 2;
+    }
+    const int64_t warps = E.gv.N * bs.Z * J;
     const unsigned nb = unsigned((warps + 3) / 4);
     if (!grad)
       k_basis_fwd<NYT, KPL><<<nb, 128, 0, E.stream>>>(E.gv.N, bs.Z, sp, E.gv.row_ptr.p, E.gv.sender.p,
                                                        E.gv.species_all.p, E.gv.species.p, E.gv.r.p, Yv.data.p,
                                                        bs.zmap.p, bs.bt.p, bs.Kp, bs.P.p);
     else
-      k_basis_bwd<NYT, KPL><<<nb, 128, 0, E.stream>>>(E.gv.N, bs.Z, sp, E.gv.row_ptr.p, E.gv.sender.p,
+      k_basis_bwd<NYT, KPL><<<nb, 128, 0, E.stream>>>(E.gv.N, bs.Z, J, sp, E.gv.row_ptr.p, E.gv.sender.p,
                                                        E.gv.species_all.p, E.gv.species.p, E.gv.r.p, Yv.data.p,
                                                        bs.zmap.p, bs.bt.p, bs.Kp, bs.P.p, Yv.grad.p,
                                                        E.val(E.r_id).grad.p);
@@ -2861,6 +2878,287 @@ using turbomace::cuda_detail::csr_row;
     o << "}\n";
     return o.str();
   }
+  // ---- scalar-input convolutions (#767): every path reads an l = 0 input block (a first layer on the species
+  // embedding), so a path's coupling is k_M = sum_q cg_q Y[m2_q] per output component, with no input index. One
+  // warp covers 32 l0_cpt() channels of a node, the edge's records, harmonics and couplings shared by them: the
+  // forward is acc[M] += (w h) k_M per channel; the receiver forms gk[m2] = sum_q cg_q dE/dout[M_q] once per receiver
+  // and per edge dE/dY[m2] = sum_c (w h)_c gk_c[m2], dE/dr = sum_c h_c sum_paths w'_c (Y . gk_c), its channel sums
+  // reduced within the warp (no barriers; each edge's sums are one warp's, so the results do not depend on J).
+  // TM_CONV_L0=0: the general kernels (A/B). The receiver is used where H needs no gradient (the embedding).
+  static bool l0_env() {
+    static const bool on = [] { const char* v = std::getenv("TM_CONV_L0"); return !(v && *v && std::string(v) == "0"); }();
+    return on;
+  }
+  bool l0_able(int NY) const {
+    if (!l0_env() || host.C % 32 != 0 || host.ins.empty() || NY > 32) return false;
+    for (const auto& I : host.ins) {
+      if (host.ir_in.b[size_t(I.in_block)].l != 0) return false;
+      for (int32_t m : I.m1)
+        if (m != 0) return false;
+    }
+    return true;
+  }
+  // channels per lane (TM_CONV_L0_CPT, default 2; 4 spills in fp32 at C = 128), fewer where C is not a multiple of 32
+  // times that; a warp loops over the node's channel groups
+  int l0_cpt() const {
+    static const int env = int(env_int("TM_CONV_L0_CPT", 0));
+    int k = env > 0 ? env : 2;
+    while (k > 1 && host.C % (32 * k) != 0) --k;
+    return k;
+  }
+  // the couplings k_M of path I: per output component M, its (cg, m2) terms (m1 is 0)
+  template <class Ins>
+  static std::map<int, std::vector<std::pair<double, int>>> l0_terms(const Ins& I, bool by_m2) {
+    std::map<int, std::vector<std::pair<double, int>>> t;
+    for (size_t q = 0; q < I.cg.size(); ++q) t[by_m2 ? I.m2[q] : I.M[q]].push_back({double(I.cg[q]), by_m2 ? I.M[q] : I.m2[q]});
+    return t;
+  }
+  // the edge's registers (set X): ok, t, 1/h, the paths' spline coefficients per channel, the harmonics, and h per
+  // input block and channel
+  void l0_decl(std::ostringstream& o, const std::string& X, int NY, const char* ind) const {
+    const int cpt = l0_cpt();
+    o << ind << "bool ok" << X << " = false;\n" << ind << "fp t" << X << " = 0, ih" << X << " = 0;\n";
+    for (size_t ii = 0; ii < host.ins.size(); ++ii)
+      for (int cc = 0; cc < cpt; ++cc) {
+        const std::string s = X + std::to_string(ii) + "_" + std::to_string(cc);
+        o << ind << "fp pa" << s << " = 0, pb" << s << " = 0, pq" << s << " = 0, pd" << s << " = 0;\n";
+      }
+    for (int k = 0; k < NY; ++k) o << ind << "fp y" << X << k << " = 0;\n";
+    for (int b : l0_in_blocks())
+      for (int cc = 0; cc < cpt; ++cc) o << ind << "fp h" << X << b << "_" << cc << " = 0;\n";
+  }
+  std::set<int> l0_in_blocks() const {
+    std::set<int> s;
+    for (const auto& I : host.ins) s.insert(I.in_block);
+    return s;
+  }
+  // load edge set X of edge ev (record sv, qv, vv)
+  void l0_load(std::ostringstream& o, const std::string& X, int NY, const std::string& sv, const std::string& qv,
+               const std::string& vv, const std::string& ev, const char* ind) const {
+    const int cpt = l0_cpt();
+    const bool f32 = std::is_same_v<fp, float>;
+    const std::string i2 = std::string(ind) + "  ";
+    o << ind << "{\n" << i2 << "const fp* row = nullptr;\n";
+    o << i2 << "if (lq) {\n" << i2 << "  ok" << X << " = " << qv << " >= 0;\n" << i2 << "  row = sp.table + (long long)"
+      << qv << " * 4 * sp.n_out;\n" << i2 << "  t" << X << " = " << vv << ".x;\n" << i2 << "  ih" << X << " = " << vv
+      << ".y;\n" << i2 << "} else ok" << X << " = sp.locate(species[" << sv << "], species_r[n], r[" << ev << "], row, t"
+      << X << ", ih" << X << ");\n";
+    o << i2 << "if (ok" << X << ") {\n";
+    o << i2 << "  const fp* Ye = Y + (" << ev << ") * NY;\n";
+    const int vw = f32 ? 4 : 2;
+    if (NY % vw == 0) {
+      const char* vt = f32 ? "float4" : "double2";
+      const char* comp[] = {"x", "y", "z", "w"};
+      for (int v = 0; v < NY / vw; ++v) {
+        o << i2 << "  { const " << vt << " yv = reinterpret_cast<const " << vt << "*>(Ye)[" << v << "];";
+        for (int c = 0; c < vw; ++c) o << " y" << X << v * vw + c << " = yv." << comp[c] << ";";
+        o << " }\n";
+      }
+    } else {
+      for (int k = 0; k < NY; ++k) o << i2 << "  y" << X << k << " = Ye[" << k << "];\n";
+    }
+    for (size_t ii = 0; ii < host.ins.size(); ++ii)
+      for (int cc = 0; cc < cpt; ++cc) {
+        const std::string s = X + std::to_string(ii) + "_" + std::to_string(cc);
+        o << i2 << "  sp.coef(row, " << host.ins[ii].w_off << "LL + u + " << 32 * cc << ", pa" << s << ", pb" << s
+          << ", pq" << s << ", pd" << s << ");\n";
+      }
+    for (int b : l0_in_blocks())
+      for (int cc = 0; cc < cpt; ++cc)
+        o << i2 << "  h" << X << b << "_" << cc << " = H[NH * " << host.ir_in.b[size_t(b)].off << "LL + " << sv
+          << " * C + u + " << 32 * cc << "];\n";
+    o << i2 << "}\n" << ind << "}\n";
+  }
+  // the edge loop (warp jj of a node: edges e_beg, e_beg + J, ...); body: the computation on edge e (set c). (Loading
+  // the next edge while this one computes, double-buffered, was slower: fp32 160-184 registers, fp64 spills.)
+  void l0_loop(std::ostringstream& o, int NY, const std::string& body, const char* ind) const {
+    const std::string i2 = std::string(ind) + "  ";
+    l0_decl(o, "c", NY, ind);
+    o << ind << "for (long long e = e_beg; e < e_end; e += J) {\n";
+    o << i2 << "const long long s0 = snd[e];\n" << i2 << "int q0 = 0;\n" << i2 << "fp2 v0 = {0, 0};\n" << i2
+      << "if (lq) { q0 = lq[e]; v0 = lt[e]; }\n";
+    l0_load(o, "c", NY, "s0", "q0", "v0", "e", i2.c_str());
+    o << i2 << "if (okc) {\n" << body << i2 << "}\n" << ind << "}\n";
+  }
+  // blocks per SM in their launch bounds: the forward's as the general forward's (fwd_min_blocks; TM_CONV_L0_LB),
+  // the receiver's 5 in fp32 (at most 102 registers; A100, MACE-MP-0 32 768 Si atoms: 24% faster than none; 6 spills)
+  // and none in fp64 (TM_CONV_L0_RLB); none for either once they spilled (l0_bounds_off)
+  int l0_bounds(bool recv) const {
+    static const int f = int(env_int("TM_CONV_L0_LB", fwd_min_blocks()));
+    static const int r = int(env_int("TM_CONV_L0_RLB", std::is_same_v<fp, float> ? 5 : 0));
+    return l0_bounds_off ? 0 : recv ? r : f;
+  }
+  std::string gen_fwd_l0(int NY) const {
+    std::ostringstream o;
+    o.precision(17);
+    const int64_t Cc = host.C;
+    const int cpt = l0_cpt(), nco = int(host.ir_out.dim / Cc);
+    const int lb = l0_bounds(false);
+    o << "#define L0CPT " << cpt << "\n#define L0NCO " << nco << "\n";
+    o << "extern \"C\" __global__ void ";
+    if (lb > 0) o << "__launch_bounds__(128, " << lb << ") ";
+    o << R"SRC(conv_fwd_l0_jit(long long N, long long NH, int C, DSpline sp,
+    WSrc wm, const long long* __restrict__ row_ptr, const int* __restrict__ snd, const int* __restrict__ species,
+    const int* __restrict__ species_r, const double* __restrict__ r,
+    const fp* __restrict__ Y, const fp* __restrict__ H, fp* __restrict__ O, const int* __restrict__ lq,
+    const fp2* __restrict__ lt, int J, long long n_beg) {
+  // J warps share a (node, channel group) on small graphs, each over every J-th edge, then add their sums in warp
+  // order through shared memory (J divides the 4 warps of a block)
+  const long long wid = ((long long)blockIdx.x * blockDim.x + threadIdx.x) >> 5;
+  const int lane = threadIdx.x & 31;
+  const int jj = (int)(wid % J);
+  const int groups = C / (32 * L0CPT);
+  const long long n = n_beg + (wid / J) / groups;
+  if (J == 1 && n >= N) return;
+  const int u = (int)((wid / J) % groups) * 32 * L0CPT + lane;
+  const bool valid = n < N;
+  fp acc[L0CPT][L0NCO];
+#pragma unroll
+  for (int cc = 0; cc < L0CPT; ++cc)
+#pragma unroll
+    for (int k = 0; k < L0NCO; ++k) acc[cc][k] = 0;
+  const long long e_end = valid ? row_ptr[n + 1] : 0;
+  const long long e_beg = valid ? row_ptr[n] + jj : 0;
+)SRC";
+    std::ostringstream b;
+    b.precision(17);
+    for (size_t ii = 0; ii < host.ins.size(); ++ii) {
+      const auto& I = host.ins[ii];
+      for (const auto& [M, ts] : l0_terms(I, false)) {
+        b << "      const fp k" << ii << "_" << M << " = ";
+        for (size_t i = 0; i < ts.size(); ++i)
+          b << (i ? " + " : "") << "(fp)" << ts[i].first << " * yc" << I.sh_off + ts[i].second;
+        b << ";\n";
+      }
+    }
+    for (int cc = 0; cc < cpt; ++cc)
+      for (size_t ii = 0; ii < host.ins.size(); ++ii) {
+        const auto& I = host.ins[ii];
+        const int base = int(host.ir_out.b[size_t(I.out_block)].off / Cc);
+        const std::string s = std::to_string(ii) + "_" + std::to_string(cc);
+        b << "      {\n        const fp a = (pac" << s << " + tc * (pbc" << s << " + tc * (pqc" << s << " + tc * pdc" << s
+          << "))) * hc" << I.in_block << "_" << cc << ";\n";
+        for (const auto& kv : l0_terms(I, false))
+          b << "        acc[" << cc << "][" << base + kv.first << "] += a * k" << ii << "_" << kv.first << ";\n";
+        b << "      }\n";
+      }
+    l0_loop(o, NY, b.str(), "  ");
+    o << R"SRC(  if (J > 1) {
+    extern __shared__ __align__(16) unsigned char tm_fwd_red[];
+    fp* red = (fp*)tm_fwd_red;
+    const int w = threadIdx.x >> 5;
+    if (jj != 0)
+#pragma unroll
+      for (int cc = 0; cc < L0CPT; ++cc)
+#pragma unroll
+        for (int k = 0; k < L0NCO; ++k) red[((w * L0CPT + cc) * L0NCO + k) * 32 + lane] = acc[cc][k];
+    __syncthreads();
+    if (jj != 0) return;
+    for (int q = 1; q < J; ++q)
+#pragma unroll
+      for (int cc = 0; cc < L0CPT; ++cc)
+#pragma unroll
+        for (int k = 0; k < L0NCO; ++k) acc[cc][k] += red[(((w + q) * L0CPT + cc) * L0NCO + k) * 32 + lane];
+  }
+  if (!valid) return;
+)SRC";
+    for (const auto& B : host.ir_out.b) {
+      const int d = 2 * B.l + 1;
+      for (int m = 0; m < d; ++m)
+        for (int cc = 0; cc < cpt; ++cc)
+          o << "  O[N * " << B.off << "LL + (n * " << d << "LL + " << m << ") * C + u + " << 32 * cc << "] = acc[" << cc
+            << "][" << B.off / Cc + m << "];\n";
+    }
+    o << "}\n";
+    return o.str();
+  }
+  std::string gen_recv_l0(int NY) const {
+    std::ostringstream o;
+    o.precision(17);
+    const int nyp = NY <= 16 ? 16 : 32;
+    const int cpt = l0_cpt();
+    const int rlb = l0_bounds(true);
+    o << "#undef L0CPT\n#define L0CPT " << cpt << "\n";
+    o << "extern \"C\" __global__ void __launch_bounds__(128" << (rlb > 0 ? ", " + std::to_string(rlb) : "") << ") ";
+    o << R"SRC(conv_recv_l0_jit(long long N, long long NH, int C, int J,
+    DSpline sp, WSrc wm, const long long* __restrict__ row_ptr, const int* __restrict__ snd,
+    const int* __restrict__ species, const int* __restrict__ species_r, const double* __restrict__ r,
+    const fp* __restrict__ Y, const fp* __restrict__ H, const fp* __restrict__ GO, fp* __restrict__ gY,
+    fp* __restrict__ gr, const int* __restrict__ lq, const fp2* __restrict__ lt) {
+  // warp (n, jj): receiver n's edges jj, jj + J, ...; every channel group of the node in turn
+  const long long wid = ((long long)blockIdx.x * blockDim.x + threadIdx.x) >> 5;
+  const int lane = threadIdx.x & 31;
+  const long long n = wid / J;
+  if (n >= N) return;
+  const long long e_beg = row_ptr[n] + (int)(wid % J), e_end = row_ptr[n + 1];
+  if (e_beg >= e_end) return;
+#pragma unroll 1
+  for (int u0 = 0; u0 < C; u0 += 32 * L0CPT) {
+    const int u = u0 + lane;
+)SRC";
+    // gk[m2] of each path and channel: sum_q cg_q dE/dout[M_q], fixed over the receiver's edges
+    std::set<std::pair<int, int>> gos;
+    for (const auto& I : host.ins)
+      for (size_t q = 0; q < I.cg.size(); ++q) gos.insert({I.out_block, I.M[q]});
+    for (const auto& [b, m] : gos) {
+      const auto& B = host.ir_out.b[size_t(b)];
+      for (int cc = 0; cc < cpt; ++cc)
+        o << "    const fp go" << b << "_" << m << "_" << cc << " = GO[N * " << B.off << "LL + (n * " << 2 * B.l + 1
+          << "LL + " << m << ") * C + u + " << 32 * cc << "];\n";
+    }
+    for (size_t ii = 0; ii < host.ins.size(); ++ii) {
+      const auto& I = host.ins[ii];
+      for (const auto& [m2, ts] : l0_terms(I, true))
+        for (int cc = 0; cc < cpt; ++cc) {
+          o << "    const fp gk" << ii << "_" << m2 << "_" << cc << " = ";
+          for (size_t i = 0; i < ts.size(); ++i)
+            o << (i ? " + " : "") << "(fp)" << ts[i].first << " * go" << I.out_block << "_" << ts[i].second << "_" << cc;
+          o << ";\n";
+        }
+    }
+    std::ostringstream b;
+    b.precision(17);
+    b << "      fp gyl[" << nyp << "];\n#pragma unroll\n      for (int k = 0; k < " << nyp << "; ++k) gyl[k] = 0;\n";
+    b << "      fp grq = 0;\n";
+    for (int cc = 0; cc < cpt; ++cc)
+      for (size_t ii = 0; ii < host.ins.size(); ++ii) {
+        const auto& I = host.ins[ii];
+        const std::string s = std::to_string(ii) + "_" + std::to_string(cc);
+        const std::string h = "hc" + std::to_string(I.in_block) + "_" + std::to_string(cc);
+        b << "      {\n        const fp aw = (pac" << s << " + tc * (pbc" << s << " + tc * (pqc" << s << " + tc * pdc" << s
+          << "))) * " << h << ";\n";
+        b << "        const fp dw = (pbc" << s << " + tc * (2 * pqc" << s << " + 3 * tc * pdc" << s << ")) * " << h << ";\n";
+        bool first = true;
+        for (const auto& kv : l0_terms(I, true)) {
+          const std::string g = "gk" + std::to_string(ii) + "_" + std::to_string(kv.first) + "_" + std::to_string(cc);
+          b << "        " << (first ? "fp gw = " : "gw += ") << "yc" << I.sh_off + kv.first << " * " << g << ";\n";
+          b << "        gyl[" << I.sh_off + kv.first << "] += aw * " << g << ";\n";
+          first = false;
+        }
+        b << "        grq += dw * gw;\n      }\n";
+      }
+    b << "      fp grp = grq * ihc;\n";
+    // butterfly transpose-reduce: lane l ends with the warp's sum of component l
+    for (int ob = nyp / 2; ob >= 1; ob >>= 1) {
+      b << "      {\n        const bool up = (lane & " << ob << ") != 0;\n";
+      for (int i = 0; i < ob; ++i)
+        b << "        { const fp snd_ = up ? gyl[" << i << "] : gyl[" << i + ob << "]; const fp keep = up ? gyl[" << i + ob
+          << "] : gyl[" << i << "]; gyl[" << i << "] = keep + __shfl_xor_sync(0xffffffffu, snd_, " << ob << "); }\n";
+      b << "      }\n";
+    }
+    if (nyp == 16) b << "      gyl[0] += __shfl_xor_sync(0xffffffffu, gyl[0], 16);\n";
+    b << R"SRC(#pragma unroll
+      for (int o_ = 16; o_ > 0; o_ >>= 1) grp += __shfl_down_sync(0xffffffffu, grp, o_);
+      if (lane < NY) gY[e * NY + lane] += gyl[0];
+      if (lane == 0) gr[e] += grp;
+)SRC";
+    l0_loop(o, NY, b.str(), "    ");
+    o << "  }\n}\n";
+    return o.str();
+  }
+  // TM_CONV_L0 kernels of this call: spline weights, the program has them (an l = 0 input; not where they spilled)
+  bool l0_fwd_on(CudaEngineImpl& E) const { return jit_fwd_l0 && spline_w(E); }
+  bool l0_recv_on(CudaEngineImpl& E, const DValue& Hv) const { return jit_recv_l0 && spline_w(E) && !Hv.needs_grad; }
   // ---- TM_CONV_SPLIT: a pass as one NVRTC kernel per group of paths instead of one kernel for all paths, so
   // each kernel holds only its paths' dE/dout, weights and accumulators in registers; the per-edge work (spline
   // location, harmonics, the receiver's reduction and gY/gr update) is repeated per group. 0 off (and the
@@ -2937,7 +3235,8 @@ using turbomace::cuda_detail::csr_row;
     std::string src = gen_recv_src(NY, wm, true) + gen_fwd_kernel(NY, wm) + gen_send_kernel(NY, wm) +
                       (want_fused ? gen_recv_src(NY, false, false, true) : std::string()) +
                       (want_gh ? gen_recv_src(NY, wm, false, false, {}, "", true) : std::string()) +
-                      (ga_on(wm) ? gen_recv_src(NY, wm, false, false, {}, "", false, true) : std::string());
+                      (ga_on(wm) ? gen_recv_src(NY, wm, false, false, {}, "", false, true) : std::string()) +
+                      (!wm && l0_able(NY) ? gen_fwd_l0(NY) + gen_recv_l0(NY) : std::string());
     for (int p = 0; p < 3; ++p) {
       grp[p].clear();
       if (!split_built("frs"[p])) continue;
@@ -3008,6 +3307,11 @@ using turbomace::cuda_detail::csr_row;
                        cuModuleGetFunction(&jit_recv_fused, mod, "conv_recv_fused_jit") == CUDA_SUCCESS) &&
                       (!want_gh || cuModuleGetFunction(&f_gh, mod, ("conv_recv_gh_jit" + sfx).c_str()) == CUDA_SUCCESS) &&
                       (!want_ga || cuModuleGetFunction(&f_ga, mod, ("conv_recv_ga_jit" + sfx).c_str()) == CUDA_SUCCESS));
+      if (!wm) {  // scalar-input kernels: where the program has them (else, or on failure, the general ones)
+        const bool l0 = l0_able(int(E.values[0].cols));
+        if (!l0 || cuModuleGetFunction(&jit_fwd_l0, mod, "conv_fwd_l0_jit") != CUDA_SUCCESS) jit_fwd_l0 = nullptr;
+        if (!l0 || cuModuleGetFunction(&jit_recv_l0, mod, "conv_recv_l0_jit") != CUDA_SUCCESS) jit_recv_l0 = nullptr;
+      }
       for (int p = 0; p < 3; ++p) {
         gkw[p].assign(grp[p].size(), nullptr);
         for (size_t g = 0; !load_failed && g < grp[p].size(); ++g)
@@ -3016,7 +3320,7 @@ using turbomace::cuda_detail::csr_row;
       }
       if (load_failed) {
         f_recv = f_fwd = f_send = f_gh = f_ga = nullptr;
-        if (!wm) jit_recv_fused = nullptr;
+        if (!wm) jit_recv_fused = jit_fwd_l0 = jit_recv_l0 = nullptr;
         for (auto& v : gkw) v.clear();
         mod.reset();
       }
@@ -3109,6 +3413,13 @@ using turbomace::cuda_detail::csr_row;
       src = jit_src(E, wm);
       built = cuda_detail::compile_and_load(src, "conv_recv.cu", arch, "receiver kernel", &header, load);
     }
+    if (built && !wm && (spills(jit_fwd_l0) || spills(jit_recv_l0)) && !l0_bounds_off &&
+        (l0_bounds(false) > 0 || l0_bounds(true) > 0)) {
+      l0_bounds_off = true;
+      if (env_flag("TM_DEBUG")) fprintf(stderr, "conv: scalar-input kernels spill under launch bounds: compiled without\n");
+      src = jit_src(E, wm);
+      built = cuda_detail::compile_and_load(src, "conv_recv.cu", arch, "receiver kernel", &header, load);
+    }
     if (!built) {
       if (load_failed)
         fprintf(stderr, "turbomace: loading the NVRTC receiver kernel failed (using the generic kernel)\n");
@@ -3120,6 +3431,13 @@ using turbomace::cuda_detail::csr_row;
       cuFuncGetAttribute(&r, CU_FUNC_ATTRIBUTE_NUM_REGS, f);
       return r;
     };
+    if (!wm && (spills(jit_fwd_l0) || spills(jit_recv_l0))) {  // a scalar-input kernel spilt: the general kernels
+      if (env_flag("TM_DEBUG"))
+        fprintf(stderr, "conv: scalar-input kernels spill (forward %d, receiver %d registers): general kernels\n",
+                jit_fwd_l0 ? regs_of(jit_fwd_l0) : 0, jit_recv_l0 ? regs_of(jit_recv_l0) : 0);
+      if (spills(jit_fwd_l0)) jit_fwd_l0 = nullptr;
+      if (spills(jit_recv_l0)) jit_recv_l0 = nullptr;
+    }
     static const int min_regs = int(env_int("TM_CONV_SPLIT_REGS", 0));
     const CUfunction one[3] = {f_fwd, f_recv, f_send};
     for (int p = 0; p < 3; ++p) split_auto[wm ? 1 : 0][p] = !gkw[p].empty() && regs_of(one[p]) >= min_regs;
@@ -3144,6 +3462,8 @@ using turbomace::cuda_detail::csr_row;
       }
       if (f_gh) regs("recv_gh_jit", f_gh, nullptr, -1);
       if (f_ga) regs("recv_ga_jit", f_ga, nullptr, -1);
+      if (!wm && jit_fwd_l0) regs("fwd_l0_jit", jit_fwd_l0, nullptr, -1);
+      if (!wm && jit_recv_l0) regs("recv_l0_jit", jit_recv_l0, nullptr, -1);
     }
   }
   // the alchemical receiver variant (gen_y00) of the default module's receivers: plain, per-edge dE/dH rows, atomic and
@@ -3464,7 +3784,7 @@ using turbomace::cuda_detail::csr_row;
   // one warp per (node, slab) walking all its edges leaves most of the GPU idle, so J warps split the edges while the
   // graph's warps stay under TM_FWD_JW warps per SM. Chosen from the whole graph's node count, so tiled and
   // untiled calls and checkpoint replays use the same J; J > 1 sums each node's edges as J partial sums.
-  int fwd_split(const CudaEngineImpl& E) const {
+  int fwd_split(const CudaEngineImpl& E, int cpt) const {
     static const int force = int(env_int("TM_FWD_J", 0));
     // default warps per SM: fp32 40, fp64 32
     static const int per_sm = [] {
@@ -3472,7 +3792,7 @@ using turbomace::cuda_detail::csr_row;
       return v ? std::max(1, std::atoi(v)) : (sizeof(fp) == 4 ? 40 : 32);
     }();
     if (force == 1 || force == 2 || force == 4) return force;
-    const int64_t w = E.g.N * ((c.C + 32 * fwd_cpt() - 1) / (32 * fwd_cpt()));
+    const int64_t w = E.g.N * ((c.C + 32 * cpt - 1) / (32 * cpt));
     int J = 1;
     while (J < 4 && w * J * 2 <= int64_t(E.n_sm) * per_sm) J *= 2;  // w * J stays within per_sm warps per SM
     return J;
@@ -3504,15 +3824,21 @@ using turbomace::cuda_detail::csr_row;
       const void* a_r = E.gv.r.p; const void* a_Y = Yv.data.p; const void* a_H = hi.H;
       void* a_O = E.val(out).data.p;
       auto [a_lq, a_lt] = loc_run(E, hi.snd, hi.sp);  // (senders' species and r only: no ghost features)
-      int Ji = fwd_split(E);
+      const bool l0 = l0_fwd_on(E);  // the scalar-input kernel (TM_CONV_L0): one warp per (node, channel group)
+      if (l0 && l0_calls[0]++ == 0 && env_flag("TM_DEBUG"))
+        fprintf(stderr, "conv: scalar-input forward kernel in use (%d channels per lane)\n", l0_cpt());
+      const int cpt = l0 ? l0_cpt() : fwd_cpt();
+      int Ji = fwd_split(E, cpt);
       void* args[] = {&Nn, &NHn, &Ci, &sp, &ws, &a_row, &a_snd, &a_sp, &a_spr, &a_r, &a_Y, &a_H, &a_O, &a_lq, &a_lt, &Ji,
                       &n_beg};
-      const unsigned shb = unsigned(fwd_shmem(Ji));  // (the staged kernels' coupling rows, the J > 1 sums)
-      const std::vector<CUfunction> kfs = pass_kernels(E, 'f', kf);
+      // (the staged kernels' coupling rows, the J > 1 sums; the scalar-input kernel is not staged: its J > 1 sums only)
+      const unsigned shb = l0 ? (Ji > 1 ? unsigned(4 * cpt * (host.ir_out.dim / c.C) * 32 * int64_t(sizeof(fp))) : 0u)
+                              : unsigned(fwd_shmem(Ji));
+      const std::vector<CUfunction> kfs = l0 ? std::vector<CUfunction>{jit_fwd_l0} : pass_kernels(E, 'f', kf);
       // rows [r0, r1); the last block's spare warps may compute rows past r1 (before N): a later range overwrites them
       auto launch = [&](int64_t r0, int64_t r1) {
         n_beg = r0;
-        const long long warps = (r1 - r0) * ((c.C + 32 * fwd_cpt() - 1) / (32 * fwd_cpt())) * Ji;
+        const long long warps = (r1 - r0) * ((c.C + 32 * cpt - 1) / (32 * cpt)) * Ji;
         if (warps <= 0) return;
         for (CUfunction f : kfs) {
           if (shb > 48 * 1024) cuFuncSetAttribute(f, CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES, int(shb));
@@ -3667,6 +3993,32 @@ using turbomace::cuda_detail::csr_row;
       else TM_GHSUM(1);
 #undef TM_GHSUM
     };
+    if (!fz && !gh && !ga && l0_recv_on(E, Hv)) {  // scalar-input receiver (TM_CONV_L0); H needs no gradient: no sender pass
+      long long Nn = E.gv.N, NHn = hi.NH;
+      int Ci = int(c.C);
+      // warps per receiver: about 48 warps per SM (each edge's sums stay in one warp, so J changes no result)
+      static const int rj = int(env_int("TM_CONV_L0_RJ", 0));  // (A/B: a fixed J)
+      int Jl = 1;
+      if (rj > 0) Jl = rj;
+      else
+        while (Jl < 16 && Nn * Jl < int64_t(E.n_sm) * 48) Jl *= 2;
+      DSpline sp = spl(E);
+      WSrc ws = wsrc(E);
+      const void* a_row = E.gv.row_ptr.p; const void* a_snd = hi.snd; const void* a_sp = hi.sp;
+      const void* a_spr = E.gv.species.p;
+      const void* a_r = E.gv.r.p; const void* a_Y = Yv.data.p; const void* a_H = hi.H;
+      const void* a_GO = E.val(out).grad.p; void* a_gY = Yv.grad.p; void* a_gr = E.val(E.r_id).grad.p;
+      const void* a_lq = loc.first; const void* a_lt = loc.second;
+      void* args[] = {&Nn, &NHn, &Ci, &Jl, &sp, &ws, &a_row, &a_snd, &a_sp, &a_spr, &a_r, &a_Y, &a_H, &a_GO, &a_gY, &a_gr,
+                      &a_lq, &a_lt};
+      if (cuLaunchKernel(jit_recv_l0, unsigned((Nn * Jl + 3) / 4), 1, 1, 128, 1, 1, 0, E.stream, args, nullptr) !=
+          CUDA_SUCCESS)
+        throw cuda_detail::RuntimeError("NVRTC scalar-input receiver kernel launch failed");
+      if (l0_calls[1]++ == 0 && env_flag("TM_DEBUG"))
+        fprintf(stderr, "conv: scalar-input receiver kernel in use (%d channels per lane)\n", l0_cpt());
+      E.unmark();
+      return;
+    }
     if (CUfunction kr = fz ? jit_recv_fused : gh ? kgh : k_recv(E)) {  // NVRTC-specialised kernel
       long long Nn = E.gv.N, NHn = hi.NH;
       int Ci = int(c.C), Ji = J;
