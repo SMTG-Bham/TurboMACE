@@ -1332,6 +1332,7 @@ template <class Impl> std::map<std::string, int64_t> CudaEngineT<Impl>::memory_r
   m["radial_exact_held"] = rex_held(E);
   m["radial_exact_planned"] = E.active_tile_rows > 0 ? rex_view_need(E, g.E, E.tile_max_edges) : rex_need(E, g.E);
   m["conv_gh_edge"] = bytes(E.gh_edge);  // per-edge dE/dH rows of the conv sender pass (TM_CONV_GHBUF)
+  m["conv_gx"] = E.gx_held();  // fixed-point dE/dH sums of the conv receiver passes (fp64, #766)
   m["conv_gh_sub"] = E.gh_sub_held();  // scratch of the per-tile receiver block lists (tiled TM_CONV_GHBUF)
   m["conv_gh_room"] = E.gh_room;  // free + reusable bytes at the last choose_ghbuf evaluation (stable across calls)
   m["tile_arena"] = bytes(E.tile_arena);
@@ -1768,13 +1769,15 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
     // choices, which never count it, so it is used only when there is room beside the plan they chose (untiled
     // calls whose whole rows do not fit run it in receiver blocks of gh_chunk rows); freed before the sender
     // lists and the arena are allocated when this call does not use it (a larger one comes after the arena)
+    // fp64 (#766): untiled calls whose convs all add dE/dH in fixed point in their receiver pass need no rows
+    E.gx_plan = grads && !E.active_tile_rows && conv_fixed_all(E);
     E.gh_active = E.choose_ghbuf(N, Ne, grads);
     const size_t gh_n = size_t(std::max<int64_t>(E.gh_rows, 1)) * size_t(E.gh_cols);
     if (!E.gh_active || !E.gh_chunk || !E.active_tile_rows) E.gh_sub_free();  // (tiled receiver blocks only)
     if (env_flag("TM_DEBUG"))
-      fprintf(stderr, "choices: tile_rows %lld offload %d checkpoint %d lazy %d keep %u geo_off %d hkeep %d gh %d chunk %lld rows %lld\n",
+      fprintf(stderr, "choices: tile_rows %lld offload %d checkpoint %d lazy %d keep %u geo_off %d hkeep %d gh %d chunk %lld rows %lld fixed %d\n",
               (long long)E.active_tile_rows, int(E.h_offload), int(E.checkpoint), int(E.lazy_lists), E.tile_keep,
-              int(E.geo_off), int(E.hk_plan), int(E.gh_active), (long long)E.gh_chunk, (long long)E.gh_rows);
+              int(E.geo_off), int(E.hk_plan), int(E.gh_active), (long long)E.gh_chunk, (long long)E.gh_rows, int(E.gx_plan));
     if (E.gh_edge.p && (!E.gh_active || E.gh_edge.n < gh_n)) {
       E.gh_edge = DBuf<fp>();
       E.stale_graph();  // a captured graph holds the old address
@@ -1792,6 +1795,7 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
     }
     host_mark(2);
     conv_loc_prepare(E, Ne, E.active_tile_rows > 0);  // per-edge spline locations (TM_CONV_LOC), before the arena
+    conv_gx_prepare(E, N);  // the fixed-point dE/dH sums (#766), before the arena
     zbl_dv_prepare(E, N, Ne, E.active_tile_rows > 0);
     E.plan(N, grads, E.active_tile_rows);   // node values: arena offsets by lifetime
     if (E.gh_active && !E.gh_edge.p) {

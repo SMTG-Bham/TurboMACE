@@ -38,6 +38,8 @@ for name, radial in NAMES:
         tm.engine.tile_rows = tile
     g, _, _ = build_graph(sample_structures(), tm.r_max, tm.species_of)
     runs = [tm.compute_graph(g, node_energy=True) for _ in range(3)]  # direct, captured, replayed
+    rep = tm.engine.memory_report()
+    print(f"MEMREP {name}{radial} {int(rep['conv_gh_edge'])} {int(rep.get('conv_gx', -1))}", file=sys.stderr)
     for k, v in runs[0].items():
         out[f"{name}{radial}/{k}"] = v
         for i in (1, 2):
@@ -139,21 +141,45 @@ def test_recv_k_fp64_fixed_point(tmp_path):
     runs without the per-edge rows): the rows' results (TM_CONV_FIXED=0) to 1e-11, the same bits from a second
     process and under graph replay; forced past a spill (TM_RECV_SPILL_OK=1) where the variant would fall back."""
     _cuda()
-    got, err = _run(tmp_path, "fp64", {"TM_RECV_SPILL_OK": "1"})
+    got, err = _run(tmp_path, "fp64", {"TM_DETERMINISTIC": "1", "TM_RECV_SPILL_OK": "1"})
     assert FIXED in err, err[-2000:]
-    rows, err_r = _run(tmp_path, "fp64", {"TM_CONV_FIXED": "0"})
+    rows, err_r = _run(tmp_path, "fp64", {"TM_DETERMINISTIC": "1", "TM_CONV_FIXED": "0"})
     assert FIXED not in err_r
     _close(got, rows, 1e-11)
-    tiled, _ = _run(tmp_path, "fp64", {"TM_RECV_SPILL_OK": "1"}, 7)  # (tiles keep the rows)
+    tiled, _ = _run(tmp_path, "fp64", {"TM_DETERMINISTIC": "1", "TM_RECV_SPILL_OK": "1"}, 7)  # (tiles keep the rows)
     _close(got, tiled, 1e-11)
     (tmp_path / "again").mkdir()
-    again, _ = _run(tmp_path / "again", "fp64", {"TM_RECV_SPILL_OK": "1"})
+    again, _ = _run(tmp_path / "again", "fp64", {"TM_DETERMINISTIC": "1", "TM_RECV_SPILL_OK": "1"})
     for k in got:
         assert np.array_equal(got[k], again[k]), k
         if "/run" in k:
             assert np.array_equal(got[k], got[k.rsplit("/run", 1)[0]]), k
     default, _ = _run(tmp_path, "fp64", {})  # (fixed point, or the rows where the variant spills)
     _close(default, rows, 1e-11)
+
+
+def _mem(err):
+    """memory_report per model of a run: {model: (per-edge dE/dH row bytes, fixed-point sum bytes)}"""
+    return {w[1]: (int(w[2]), int(w[3])) for w in (line.split() for line in err.splitlines()) if w[:1] == ["MEMREP"]}
+
+
+def test_recv_k_fp64_fixed_point_plans_no_rows(tmp_path):
+    """#766b: untiled fp64 calls whose convs all take the fixed-point receiver pass hold its sums and no per-edge
+    dE/dH rows; TM_CONV_FIXED=0 and tiled calls keep the rows (and no sums), and the plan never disagrees with the
+    pass taken. (TM_DETERMINISTIC=1: the fixed point is the deterministic fp64 path.)"""
+    _cuda()
+    _, err = _run(tmp_path, "fp64", {"TM_DETERMINISTIC": "1", "TM_RECV_SPILL_OK": "1"})
+    assert FIXED in err and "planned but not taken" not in err, err[-2000:]
+    mem = _mem(err)
+    assert len(mem) == len(NAMES), mem
+    for k, (gh, gx) in mem.items():
+        assert gh == 0 and gx > 0, (k, gh, gx)
+    _, err_r = _run(tmp_path, "fp64", {"TM_DETERMINISTIC": "1", "TM_CONV_FIXED": "0"})
+    for k, (gh, gx) in _mem(err_r).items():
+        assert gh > 0 and gx == 0, (k, gh, gx)
+    _, err_t = _run(tmp_path, "fp64", {"TM_DETERMINISTIC": "1", "TM_RECV_SPILL_OK": "1"}, 7)
+    for k, (gh, gx) in _mem(err_t).items():
+        assert gh > 0 and gx == 0, (k, gh, gx)
 
 
 # Alchemical calls (#748): the default K-form receivers drop dE/dY_00 at compile time; alchemical calls, whose edge
@@ -251,3 +277,24 @@ def test_recv_k_alchemical_variant_fp64(tmp_path):
         scale = max(1.0, float(np.abs(ref[k]).max()))
         assert np.abs(got[k] - ref[k]).max() <= 1e-11 * scale, (k, float(np.abs(got[k] - ref[k]).max()))
         assert np.abs(at[k] - ref[k]).max() <= 1e-11 * scale, (k, float(np.abs(at[k] - ref[k]).max()))
+
+
+def test_recv_k_alchemical_fp64_fixed_point(tmp_path):
+    """#766b: alchemical fp64 calls take the fixed-point pass of their variant where it does not spill (forced here:
+    TM_RECV_SPILL_OK=1), planned before the call, which builds that variant: the previous generator's results to
+    1e-11, identical between processes, the ordinary calls around them unchanged."""
+    _cuda()
+    env = {"TM_DETERMINISTIC": "1", "TM_RECV_SPILL_OK": "1"}
+    got, err = _run_alch(tmp_path, "fp64", env)
+    assert FIXED in err and "planned but not taken" not in err, err[-2000:]
+    plans = [line.rsplit(" ", 1)[1] for line in err.splitlines() if line.startswith("choices:")]
+    assert plans and set(plans) == {"1"}, plans  # every planned call, alchemical or not, took the fixed point
+    ref, _ = _run_alch(tmp_path, "fp64", {"TM_DETERMINISTIC": "1", "TM_RECV_K": "0"})
+    (tmp_path / "again").mkdir()
+    again, _ = _run_alch(tmp_path / "again", "fp64", env)
+    for k in got:
+        assert np.array_equal(got[k], again[k]), k
+        if "/after/" in k:
+            assert np.array_equal(got[k], got[k.replace("/after/", "/before/")]), k
+        scale = max(1.0, float(np.abs(ref[k]).max()))
+        assert np.abs(got[k] - ref[k]).max() <= 1e-11 * scale, (k, float(np.abs(got[k] - ref[k]).max()))

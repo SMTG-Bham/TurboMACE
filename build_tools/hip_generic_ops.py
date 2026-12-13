@@ -148,6 +148,10 @@ def _conv(source: str) -> str:
 bool conv_loc_env() { return false; }
 // The generic receiver pass has no atomic dE/dH variant (the NVRTC one, #748/#757): the planner keeps its rows.
 bool conv_atomic_on() { return false; }
+// nor a fixed-point one (#766): no conv takes it, so the planner keeps the rows and sizes no fixed-point sums.
+bool conv_fixed_all(CudaEngineImpl&) { return false; }
+int64_t conv_gx_bytes(CudaEngineImpl&, int64_t) { return 0; }
+void conv_gx_prepare(CudaEngineImpl&, int64_t) {}
 // TM_ATT_ALIAS shares an Att conv's dE/dR with R where the NVRTC receiver pass overwrites R in place; the
 // generic receiver pass never does, so no conv input is aliased.
 int conv_alias_input(CudaEngineImpl&, const COp&) { return -1; }

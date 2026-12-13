@@ -36,6 +36,10 @@
   per-edge rows for a summing pass; runs stay identical, results change by about 5e-16 relative (ASE call, MACE-MP-0
   medium on an A100: BaTiO3 20,480 atoms 55.7 -> 53.3 ms, Si 32,768 58.8 -> 56.5 ms; MACE-MPA-0 62.0 -> 60.0 and
   67.3 -> 65.0 ms). `TM_CONV_FIXED=0` restores the rows (#766).
+- CUDA fp64, fixed-point layer-2 receiver: calls that take it no longer plan or hold the per-edge dE/dH rows
+  (MACE-MP-0 medium on an A100: Si 32,768 atoms 11.1 -> 5.2 GB, BaTiO3 20,480 11.8 -> 4.4 GB), and most
+  contributions take one integer atomic instead of two (BaTiO3 ASE call 52.8 -> 52.2 ms, MACE-MPA-0 58.8 -> 58.2
+  ms); runs stay identical, results within about 1e-15 relative of before (#766).
 
 ## 0.1.1 (2026-12-12)
 

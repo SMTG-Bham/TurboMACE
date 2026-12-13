@@ -127,14 +127,14 @@ __global__ void k_conv_gh_sum(int64_t NH, int W, int C, const int32_t* __restric
   for (int v = 0; v < V; ++v) dst[v] += acc[v];
 }
 
-// Fixed-point receiver pass (ga_fixed, #766): dE/dH += h 2^-20 + l 2^-72 from the pass's integer sums (NaN where
-// the pass flagged a contribution out of range or not finite)
+// Fixed-point receiver pass (ga_fixed, #766): dE/dH += h sh + l sl from the pass's integer sums (NaN where the pass
+// flagged a contribution out of range or not finite)
 __global__ void k_conv_gx_fin(int64_t n, const unsigned long long* __restrict__ GX, const int* __restrict__ flag,
-                              fp* __restrict__ GH) {
+                              fp* __restrict__ GH, double sh, double sl) {
   const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (i >= n) return;
   const ulonglong2 v = reinterpret_cast<const ulonglong2*>(GX)[i];
-  const double x = double((long long)v.x) * 0x1p-20 + double((long long)v.y) * 0x1p-72;
+  const double x = double((long long)v.x) * sh + double((long long)v.y) * sl;
   GH[i] += *flag ? fp(NAN) : fp(x);
 }
 
@@ -696,8 +696,6 @@ struct CConv : COp {
   DBuf<int> symf;                       // device flag: the graph of epoch sym_epoch is symmetric
   int64_t sym_epoch = -1;
   DBuf<fp> ghp;                         // per-chunk dE/dH partials of the fused pass (J > 1)
-  DBuf<unsigned long long> gxb;         // fixed-point dE/dH sums of the receiver pass (ga_fixed): [rows * in_dim][2]
-  DBuf<int> gxf;                        // and its flag: a contribution out of range or not finite
   int pair_sym = -1;                    // spline tables do not depend on the edge direction
   bool jit_tried = false;
   // the same kernels for materialised weights (WSrc: Att block, exact radial MLP), built when first needed
@@ -1548,16 +1546,19 @@ struct CConv : COp {
   // of per-edge rows and a sender pass; faster, but the sums' order (so the last bits) varies between runs
   static bool conv_atomic_env() { return conv_atomic_on(); }
   // fixed-point dE/dH (#766; TM_CONV_FIXED=0/1, default on in fp64 unless TM_CONV_ATOMIC=1): the K-form receiver
-  // pass (K in registers) adds each contribution to dE/dH[sender] as two 64-bit integers (units of 2^-20 and
-  // 2^-72) with atomics, and one pass adds those sums to dE/dH. Integer sums do not depend on their order, so runs
-  // are identical, without the per-edge rows and their sender sums. A contribution of 2^31 or more, or not finite,
-  // makes that dE/dH NaN (the sums themselves wrap only past 2^43 in absolute value: never with flagged-free
-  // contributions to fewer than 4096 edges per sender). Absolute resolution 2^-72 per contribution. The ga kernel of a
-  // process is this variant or the float atomics.
+  // pass (K in registers) adds each contribution x to dE/dH[sender] as two 64-bit integers, x = h 2^-4 + l 2^-56
+  // (gx_k), with atomics, and one pass adds those sums to dE/dH. Integer sums do not depend on their order, so runs
+  // are identical, without the per-edge rows and their sender sums. h is 0 for |x| < 2^-5 (about 99% of the
+  // contributions of MACE-MP-0 / MPA-0 medium), and then only l is added. A contribution of 2^47 or more, or not
+  // finite, makes that dE/dH NaN (the sums themselves wrap only past 2^59 and 2^63: never with flagged-free
+  // contributions to fewer than 4096 edges per sender). Absolute resolution 2^-56 per contribution (#766b; 2^-72
+  // before, about 1e-16 relative in the forces). The ga kernel of a process is this variant or the float atomics.
+  // Untiled calls whose convs all take it plan no per-edge rows (fixed_planned, conv_fixed_all).
   static bool conv_fixed_env() {
     static const bool on = std::is_same_v<fp, double> && env_on("TM_CONV_FIXED");
     return on;
   }
+  static constexpr int gx_k() { return 4; }  // the scales: h in units of 2^-4, l of 2^-56
   // (gx_off [alchemical][wm]: the compiled variant spills, so the rows instead)
   bool ga_fixed(bool wm) const {
     return !conv_atomic_env() && conv_fixed_env() && recv_kmode(wm) == 1 && !gx_off[gen_y00 ? 1 : 0][wm ? 1 : 0];
@@ -1567,6 +1568,20 @@ struct CConv : COp {
   // TM_CONV_GHBUF / engine.conv_ghbuf of 0 or 1 keeps the sender kernels or the rows)
   bool ga_take(CudaEngineImpl& E) const {
     return conv_atomic_env() || (E.gh_mode < 0 && ga_fixed(!spline_w(E)));
+  }
+  // this conv's backward takes the fixed-point receiver pass on an untiled call of E (the planner's view of
+  // backward()'s test, before the call): it then needs no per-edge dE/dH rows (conv_fixed_all). Alchemical calls: their
+  // variant, built here at the first such call
+  bool fixed_planned(CudaEngineImpl& E) {
+    if (E.gh_mode >= 0 || conv_atomic_env() || !conv_fixed_env() || !E.val(in[0]).needs_grad) return false;
+    if (conv_fuse_env() == 1 || (E.halo.on && E.hx > 0)) return false;  // (the fused pass, the halo overlap's segments)
+    const bool wm = !spline_w(E), av = alch_variant(E);
+    if (av && !alch_tried[wm ? 1 : 0]) build_alch(E, wm);
+    const bool s = gen_y00;
+    gen_y00 = av;
+    const bool ok = ga_fixed(wm) && k_recv_ga(E) && k_recv(E) && !split_on(E, 'r', E.g.N);
+    gen_y00 = s;
+    return ok;
   }
   // the fixed-point variant spills more than a few registers (A100, fp64 MACE-MP-0 medium: 16 bytes, and still 2.6 ms
   // faster than the rows at 20,480 atoms; TM_RECV_SPILL_OK=1 accepts any spill)
@@ -1957,14 +1972,21 @@ struct CConv : COp {
             o << "      atomicAdd(GH + " << at << ", " << x << ");\n";
             continue;
           }
-          // fixed point (ga_fixed): x = h 2^-20 + l 2^-72 with integer h, l; integer sums do not depend on their order
+          // fixed point (ga_fixed): x = h 2^-K + l 2^-(K+52) with integers h, l (|l| <= 2^51), both rounded by
+          // adding 1.5 2^52; integer sums do not depend on their order. h is 0 for |x| < 2^-(K+1), and is then not
+          // added (one atomic). (A test of h inside that branch, or a branch per path, spill 72 bytes instead of 16.)
+          const int K = gx_k();
+          auto p2 = [](int e) { return "0x1p" + std::to_string(e); };
+          const char* M = "0x1.8p52", *MI = "0x4338000000000000LL";
           o << "      {\n        const fp x_ = " << x << ";\n"
-            << "        if (!(fabs(x_) < 0x1p31)) atomicOr(gxf, 1);\n"
-            << "        const fp h_ = rint(x_ * 0x1p20);\n"
+            << "        if (!(fabs(x_) < " << p2(51 - K) << ")) atomicOr(gxf, 1);\n"
             << "        unsigned long long* q_ = GX + 2 * (" << at << ");\n"
-            << "        atomicAdd(q_, (unsigned long long)__double2ll_rn(h_));\n"
-            << "        atomicAdd(q_ + 1, (unsigned long long)__double2ll_rn((x_ - h_ * 0x1p-20) * 0x1p72));\n"
-            << "      }\n";
+            << "        const double t_ = fma(x_, " << p2(K) << ", " << M << ");\n"
+            << "        const long long h_ = __double_as_longlong(t_) - " << MI << ";\n"
+            << "        const long long l_ = __double_as_longlong(fma(fma(t_ - " << M << ", -" << p2(-K) << ", x_), "
+            << p2(K + 52) << ", " << M << ")) - " << MI << ";\n"
+            << "        if (h_) atomicAdd(q_, (unsigned long long)h_);\n"
+            << "        atomicAdd(q_ + 1, (unsigned long long)l_);\n      }\n";
         }
       }
     o << "      }\n";  // channels
@@ -3231,6 +3253,9 @@ using turbomace::cuda_detail::csr_row;
     const bool ga = ga_take(E) && kga && Hv.needs_grad && !fz && !hx && k_recv(E) && !split_on(E, 'r') &&
                     E.gv.n0 == 0 && E.gv.N == E.g.N && !E.geo_tiled && hi.H == Hv.data.p && Hv.grad.p;
     bool gh = !ga && gh_path(E, Hv, fz, E.gv.N);
+    if (!ga && E.gx_plan && Hv.needs_grad && E.gv.n0 == 0 && E.gv.N == E.g.N && env_flag("TM_DEBUG"))
+      fprintf(stderr, "conv: fixed-point receiver pass planned but not taken: %s\n",
+              gh ? "per-edge rows" : "sender kernels");  // (planner and backward disagree)
     if (gh) {
       const bool whole = E.gv.n0 == 0 && E.gv.N == E.g.N;
       const bool rp = E.row_ptr_h.size() == size_t(E.g.N + 1);
@@ -3323,17 +3348,22 @@ using turbomace::cuda_detail::csr_row;
       };
       if (ga && gx) {  // fixed point: integer sums (zeroed here), then added to dE/dH
         const int64_t n = NHn * c.in_dim;
-        const void* old = gxb.p;
-        gxb.ensure(size_t(2 * n));
-        gxf.ensure(1);
-        if (gxb.p != old) E.stale_graph();  // (a captured graph holds the old address)
+        DBuf<unsigned long long>& gxb = E.gx_sum;
+        DBuf<int>& gxf = E.gx_flag;
+        if (int64_t(gxb.n) < 2 * n || !gxf.p) {  // (conv_gx_prepare sized it for the plan)
+          if (env_flag("TM_DEBUG")) fprintf(stderr, "conv: fixed-point dE/dH sums not planned for this call: allocated\n");
+          gxb.ensure(size_t(2 * n));
+          gxf.ensure(1);
+          E.stale_graph();  // (a captured graph holds the old address)
+        }
         CK(cudaMemsetAsync(gxb.p, 0, sizeof(unsigned long long) * size_t(2 * n), E.stream));
         CK(cudaMemsetAsync(gxf.p, 0, sizeof(int), E.stream));
         void* a_GX = gxb.p; void* a_gxf = gxf.p;
         void* args_gx[] = {&Nn, &NHn, &Ci, &Ji, &sp, &ws, &a_row, &a_snd, &a_sp, &a_spr, &a_r, &a_Y, &a_H, &a_GO, &a_gY,
                            &a_gr, &a_lq, &a_lt, &a_GX, &a_gxf};
         launch(kga, unsigned(E.gv.N * J), args_gx);
-        k_conv_gx_fin<<<nblocks(n, 256), 256, 0, E.stream>>>(n, gxb.p, gxf.p, Hv.grad.p);
+        k_conv_gx_fin<<<nblocks(n, 256), 256, 0, E.stream>>>(n, gxb.p, gxf.p, Hv.grad.p, std::ldexp(1.0, -gx_k()),
+                                                             std::ldexp(1.0, -gx_k() - 52));
         if (ga_calls++ == 0 && env_flag("TM_DEBUG"))
           fprintf(stderr, "conv: receiver pass adds dE/dH to the senders in fixed point (fp64 default; float "
                           "atomics: TM_CONV_ATOMIC=1; per-edge rows: TM_CONV_FIXED=0)\n");
@@ -3500,6 +3530,41 @@ bool conv_atomic_on() {
 bool conv_ghskip_env() {
   static const bool on = env_on("TM_CONV_GHSKIP");
   return on;
+}
+
+bool conv_fixed_all(CudaEngineImpl& E) {
+  bool any = false;
+  for (const auto& op : E.ops)
+    if (auto* cv = dynamic_cast<CConv*>(op.get()); cv && E.val(cv->in[0]).needs_grad) {
+      if (!cv->fixed_planned(E)) return false;
+      any = true;
+    }
+  return any;
+}
+
+int64_t conv_gx_bytes(CudaEngineImpl& E, int64_t N) {
+  if (!conv_fixed_all(E)) return 0;
+  int64_t w = 0;  // the widest conv input that needs dE/dH
+  for (const auto& op : E.ops)
+    if (auto* cv = dynamic_cast<CConv*>(op.get()); cv && E.val(cv->in[0]).needs_grad) w = std::max<int64_t>(w, cv->c.in_dim);
+  return 2 * N * w * int64_t(sizeof(unsigned long long));
+}
+
+// sized for this call when it takes the fixed-point passes (gx_plan), else freed; kept while the need is within
+// [n, 1.5 n] of what it holds, so MD steps keep it (and the captured graph's pointers)
+void conv_gx_prepare(CudaEngineImpl& E, int64_t N) {
+  const int64_t need = E.gx_plan ? conv_gx_bytes(E, N) / int64_t(sizeof(unsigned long long)) : 0;
+  if (need <= 0) {
+    if (E.gx_sum.p) E.stale_graph();
+    E.gx_sum = DBuf<unsigned long long>();
+    E.gx_flag = DBuf<int>();
+    return;
+  }
+  E.gx_flag.ensure(1);
+  if (int64_t(E.gx_sum.n) >= need && int64_t(E.gx_sum.n) <= need + need / 2) return;
+  E.gx_sum = DBuf<unsigned long long>();  // free before growing
+  E.gx_sum.ensure(size_t(need));
+  E.stale_graph();
 }
 
 int64_t conv_loc_bytes(const CudaEngineImpl& E, int64_t edges) {
