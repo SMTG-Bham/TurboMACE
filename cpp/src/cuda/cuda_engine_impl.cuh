@@ -947,6 +947,7 @@ struct CudaEngineImpl {
   // geo_mode -1: graph-sized geometry and harmonics when the plan with them fits (after keep_tiles; not with
   // lazy tile lists), 0: always graph-sized, 1: per tile whenever every layer is tiled (the old behaviour).
   bool tf32 = false;  // cuBLAS TF32 tensor-core math for the dense layers (opt-in)
+  bool mixed = false;  // mixed precision (set_mixed; float32 engine): see cuda_engine.hpp
   int geo_mode = -1;
   bool geo_off = false;  // this call: geometry and harmonics graph-sized although every layer is tiled
   int64_t geo_key[6] = {-1, -1, -1, -1, -1, -1};

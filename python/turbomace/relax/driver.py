@@ -826,7 +826,7 @@ _REFILL_MODEL = {
 
 def _refill_model(kind, precision):
     """``(a, b, refill, rebuild)`` of :data:`_REFILL_MODEL` for the device kind and precision."""
-    a, b, refill, rebuild = _REFILL_MODEL[(kind, "fp32" if precision == "fp32" else "fp64")]
+    a, b, refill, rebuild = _REFILL_MODEL[(kind, "fp32" if precision in ("fp32", "mixed") else "fp64")]
     tune = os.environ.get("TM_REFILL_COST", "").strip()
     if tune:  # "refill_ms,rebuild_ms": the two host costs (tuning)
         refill, rebuild = (1e-3 * float(v) for v in tune.split(","))
