@@ -88,6 +88,7 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | Setting | Effect |
 | --- | --- |
 | `OMP_NUM_THREADS` | Use this many OpenMP threads unless a model sets its own count. |
+| `TM_CONV_BASIS=0` | Turn off the CUDA first-layer basis path, which sums the radial MLP's hidden layer over each atom's edges and finishes with dense products. It is on at every size in fp64 and from 200 atoms in fp32 (`TM_CONV_BASIS_MIN`; 10-20% faster per call from 512 atoms); results differ at the level of rounding. |
 | `TM_CUDA_ALLOCATOR=torch` | Use the PyTorch caching allocator for CUDA engine buffers. Set before loading the first CUDA model. |
 | `TM_DEBUG=1` | Print spline table sizes, kernel choices and memory plans. Unset the variable to disable all debug output. Even `TM_DEBUG=0` enables Python debug messages. |
 | `TM_DETERMINISTIC=1` | Make CUDA model evaluations identical bit for bit between runs. By default the backward adds some gradients with atomic operations, whose order varies, so forces and stress differ in the last bits between runs, in fp32 and fp64 (about 2 ms faster per call in fp32 and 3 ms in fp64 at 20,000 atoms). `TM_CONV_ATOMIC=0` or `1` overrides the choice. |
@@ -224,7 +225,7 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | `TM_LIN_COMPOSE_DIV=0`, `TM_CONV_BASIS_ELEM=0`, `TM_SYMCON_DIV=0` | CUDA, MACE-MPA-0's density blocks: keep the first message linear (with its folded `node_div`) separate from the skip linear after it, keep a per-element linear out of the conv basis, or run the `node_div` backward as its own pass instead of in the symmetric contraction's backward. |
 | `TM_LIN_NARROW=0/1` | Select the CUDA small-row kernel for narrow linear layers. |
 | `TM_LIN_SMALL=0/1`, `TM_LIN_SMALL_N=n`, `TM_LIN_SMALL_CTA=n`, `TM_LIN_SMALL_RM=2/4`, `TM_LIN_SMALL_KCD=1/2` | Select the small-graph CUDA linear kernel. Automatic size limits are 768 fp32 and 512 fp64 atoms. CTA, RM and KCD tune block occupancy, rows per thread and splitting. |
-| `TM_LIN_TC=0/1`, `TM_LIN_TC_CHAIN=1/2/4` | Select compensated TF32 tensor-core linears in CUDA fp32. The default uses them above the small-graph cutoff on eligible layers. CHAIN sets the accumulation-chain count. |
+| `TM_LIN_TC=0/1/2`, `TM_LIN_TC_CHAIN=1/2/4` | Use compensated TF32 (3xTF32) tensor-core linears in CUDA fp32: 1 above the small-graph cutoff on eligible layers, 2 at any size. The default, 0, uses none: from 4,096 atoms the tensor cores' truncating sums raise the fp32 error against fp64 (MACE-MP-0 Si: energy about 2x, stress 8x), for 6-8% of the call time. CHAIN sets the accumulation-chain count. |
 | `TM_LIN_TC2=0/1`, `TM_LIN_TC2_N=n` | Select the larger tile variant of CUDA's compensated tensor-core linear kernel and its size threshold. |
 | `TM_NVRTC_HELPER=0/1/path` | Use in-process compilation (0), the installed background helper (1), or a helper path. Background compilation requires a writable kernel cache. |
 | `TM_NVRTC_LIBRARY=path` | Choose the CUDA runtime compiler library. By default the loader tries the matching major version and then libnvrtc.so. Use 0 or none for generic kernels. |
@@ -232,7 +233,7 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | `TM_PREPARE_AT_LOAD=0` | Defer CUDA preparation from load time to the first call when elements were supplied. |
 | `TM_RECV_K=0/1/2`, `TM_RECV_RB=n`, `TM_RECV_STAGE=n` | Choose the CUDA receiver passes of convolutions on l > 0 input: 0 the CG form (the fp64 default), 1 per-receiver K products in registers, 2 K products per edge. fp32 uses 1 where it fits and 2 otherwise. RB sets edges per barrier (default 8 for the K form, 4 otherwise). STAGE sets how many edge records a block stages in shared memory (default 32; 0 disables staging). |
 | `TM_RECV_Y00=1` | Keep dE/dY_00 in every CUDA K-form receiver pass (fp32, convolutions on l > 0 input). By default it is dropped at compile time and alchemical calls, whose edge weights scale Y_00, take a second receiver variant built at their first call. |
-| `TM_REX_TC=0` | Use cuBLAS fp32 for exact radial products on CUDA. |
+| `TM_REX_TC=1` | Use the compensated TF32 tensor-core kernel for CUDA's exact radial products (instead of cuBLAS fp32) and the first-layer basis path's backward products (instead of the plain-FMA kernel). |
 | `TM_REX_VALUES=0` | Compute exact radial derivatives during the tiled CUDA forward pass. |
 | `TM_REX_VIEW=0` | Keep full-graph exact radial weights in tiled CUDA calls. |
 | `TM_SPLINE_PLANES=0` | Use interleaved fp64 CUDA spline coefficients. |

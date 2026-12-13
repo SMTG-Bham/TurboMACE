@@ -100,12 +100,23 @@ def test_lin_small_tile_variants(precision):
         assert rel.max() <= tol, (name, rel.max())
 
 
+def test_lin_tc_off_by_default_fp32():
+    """fp32 linears take no TF32 by default (#747): above the small-row limit (TM_LIN_SMALL_N=0 here) the default gives
+    the bits of TM_LIN_TC=0, and TM_LIN_TC=1 (the 3xTF32 kernels there, the default before) differs to rounding."""
+    base = {"TM_LIN_SMALL_N": "0", "TM_GRAPH": "0"}
+    dflt = _run("fp32", base)
+    assert np.array_equal(dflt, _run("fp32", {**base, "TM_LIN_TC": "0"}))
+    tc = _run("fp32", {**base, "TM_LIN_TC": "1"})
+    assert not np.array_equal(dflt, tc)
+    assert (np.abs(tc - dflt) / np.maximum(1.0, np.abs(dflt))).max() <= 1e-4
+
+
 def test_lin_tc_matches_cublas_fp32():
-    """Tensor-core linear (TM_LIN_TC, 3xTF32, fp32 only): forced on small graphs it agrees with cuBLAS to rounding,
+    """Tensor-core linear (TM_LIN_TC, 3xTF32, fp32 only, opt-in since #747): forced on small graphs (TM_LIN_TC=2) it agrees with cuBLAS to rounding,
     is deterministic, gives the same bits with and without graph replay, and a tiled run (views of 16 nodes) equals
     the untiled one bit for bit (each output is one sum in a fixed order of its own row). It must also have run."""
     off = {"TM_LIN_SMALL": "0", "TM_LIN_TC": "0", "TM_GRAPH": "0"}
-    on = {"TM_LIN_SMALL": "0", "TM_LIN_TC": "1", "TM_GRAPH": "0"}
+    on = {"TM_LIN_SMALL": "0", "TM_LIN_TC": "2", "TM_GRAPH": "0"}
     ref = _run("fp32", off)
     eager = _run("fp32", on)
     graph = _run("fp32", {**on, "TM_GRAPH": "1"})
@@ -198,10 +209,11 @@ def test_lin_compose_elem_bias(precision):
 def test_lin_big_sum(precision):
     """Above TM_LIN_BIG_N (forced to 0 here, with no small-row range), a direction that sums several paths into a block
     takes the large-tile kernel (TM_LIN_BIG_SUM, #764, default in fp64) and the others cuBLAS: to rounding of all-cuBLAS, which
-    TM_LIN_BIG_SUM=0 gives bit for bit; deterministic and the same under graph replay."""
+    TM_LIN_BIG_SUM=0 gives bit for bit; deterministic and the same under graph replay. The conv basis path is off
+    (TM_CONV_BASIS=0): TM_LIN_BIG=0 would move its products onto cuBLAS too, and in fp64 it runs at every size (#747)."""
     tc = {} if precision == "fp64" else {"TM_LIN_TC": "0"}
     on = {**tc, "TM_LIN_SMALL_N": "0", "TM_LIN_BIG_N": "0", "TM_LIN_BIG_SUM": "1", "TM_GRAPH": "0",
-          "TM_DETERMINISTIC": "1"}  # (fp32: off unless set)
+          "TM_DETERMINISTIC": "1", "TM_CONV_BASIS": "0"}  # (fp32: off unless set)
     ref = _run(precision, {**on, "TM_LIN_BIG": "0"}, variants=BIG_VARIANTS)
     eager = _run(precision, on, variants=BIG_VARIANTS)
     assert np.array_equal(ref, _run(precision, {**on, "TM_LIN_BIG_SUM": "0"}, variants=BIG_VARIANTS))
@@ -214,7 +226,8 @@ def test_lin_big_sum(precision):
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_lin_embed(precision):
     """A linear of the species embedding as an embedding of the composed table (TM_LIN_EMBED, #764): to rounding of
-    the linear, deterministic, the same under graph replay and on receiver tiles (fp32: off unless set)."""
+    the linear, deterministic, the same under graph replay and on receiver tiles; on by default in both precisions
+    (fp32 since #746)."""
     on = {"TM_GRAPH": "0", "TM_DETERMINISTIC": "1", "TM_LIN_EMBED": "1"}
     ref = _run(precision, {**on, "TM_LIN_EMBED": "0"})
     eager = _run(precision, on)
@@ -222,6 +235,7 @@ def test_lin_embed(precision):
     assert rel.max() <= (1e-11 if precision == "fp64" else 1e-4), rel.max()
     assert not np.array_equal(eager, ref)
     assert np.array_equal(eager, _run(precision, {**on, "TM_GRAPH": "1"}))
+    assert np.array_equal(eager, _run(precision, {k: v for k, v in on.items() if k != "TM_LIN_EMBED"}))  # the default
     tiled = _run(precision, on, tile_rows=16)
     assert (np.abs(tiled - eager) / np.maximum(1.0, np.abs(eager))).max() <= (1e-12 if precision == "fp64" else 1e-5)
 
@@ -235,7 +249,7 @@ def test_sorted_offsets_bit_identical():
 
 def test_lin_tc2_bit_identical():
     """The 128 x 64 tensor-core kernel (TM_LIN_TC2) does the same arithmetic as the 64 x 64 one: same bits, also on tiles."""
-    base = {"TM_LIN_SMALL": "0", "TM_LIN_TC": "1", "TM_GRAPH": "0"}  # (TM_LIN_TC2 by default: the 128 x 64 kernel)
+    base = {"TM_LIN_SMALL": "0", "TM_LIN_TC": "2", "TM_GRAPH": "0"}  # (TM_LIN_TC2 by default: the 128 x 64 kernel)
     for tile_rows in (0, 16):
         a = _run("fp32", {**base, "TM_LIN_TC2": "0"}, tile_rows=tile_rows)
         b = _run("fp32", base, tile_rows=tile_rows)

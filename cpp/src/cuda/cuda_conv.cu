@@ -403,8 +403,9 @@ __global__ void k_conv_bwd_send(int64_t N, int64_t NH, int64_t n0, const int32_t
 // A first conv whose input is a per-species constant (embedding -> linear, scalars only) reads K spline columns
 // cols[k] that span all its weight columns (column lo + j = sum_k X[k][j] col_k, see CConv::basis_prepare). Per
 // receiver n and sender species z the edges are summed once into P = sum col_k(r) Y_lm(r); the conv output and its
-// gradient are then dense products with Q[z][k][j] = cg X[k][j] h_z[channel of j] (one per path; in fp32 cuBLAS
-// forward and 3xTF32 tensor cores backward, see basis_gemm). P is stored by harmonic block so that a path's rows are one matrix: row (l^2 N + n (2l + 1) + m), column
+// gradient are then dense products with Q[z][k][j] = cg X[k][j] h_z[channel of j] (one per path, in one launch: in
+// fp32 plain FMAs, the backward on 3xTF32 tensor cores with TM_REX_TC=1, see basis_gemm). P is stored by harmonic
+// block so that a path's rows are one matrix: row (l^2 N + n (2l + 1) + m), column
 // z Kp + k, with K padded to Kp = 32 KPL (zero columns).
 // The K columns are copied once into a compact table bt (row q of the radial table -> Kp columns, fp32 [Kp][4], fp64
 // [2][Kp][2]), so that a warp's coefficient loads of 32 columns are one contiguous 512-byte span.
@@ -770,26 +771,26 @@ struct CConv : COp {
     int64_t fold_calls = 0;
   } bs;
   // TM_CONV_BASIS=0 turns the path off; TM_CONV_BASIS_MIN (nodes) and TM_CONV_BASIS_ZMAX (present elements) bound
-  // where it is used. On an A100 (Si, MACE-MP-0 medium and MACE-MPA-0, ASE calls) the path's extra launches cost
-  // 0.02-0.06 ms at 64 atoms in fp64 and it breaks even near 150 (128 atoms: even; 216: 3% faster; 300: 7%; 1000:
-  // 13%), so the fp64 floor is 200. (With its backward split over more warps on small graphs, #767, a floor of 100
-  // is 2-10% faster per call at 128-144 atoms and even at 64, but a batch above it and its systems computed one per
-  // call would then take different paths, about 1e-13 apart: not changed.) With TM_CONV_BASIS=1 in fp32 it costs
-  // 0.06-0.14 ms at 64 atoms and breaks even near 250 (MP-0) to 400 (MPA-0) atoms; the fp32 floor stays 1000. Every edge kernel warp scans its
+  // where it is used. On an A100 (MACE-MP-0 medium and MACE-MPA-0; Si and BaTiO3, each structure in its own process,
+  // direct and ASE calls; #747, with the products in one launch) in fp64 it is never slower: 40 atoms even, 64-128
+  // 1-9% faster, 1000 14%; so there is no fp64 floor (a batch and its systems computed one per call then take the same
+  // path). In fp32 its extra launches cost 0.01-0.04 ms per call: 3-11% slower at 40-135 atoms, even at 128, 5-7%
+  // faster at 216 and 10-13% at 512-1000 (BaTiO3 320: 3-4%), so the fp32 floor is 200. Every edge kernel warp scans its
   // receiver's edges for one sender element, so the scan grows with the elements: per call, a 13 500-atom fcc alloy
   // (fp32, 29 ms) gains 3.1 ms with one element, 2.2 ms with four and 0.7 ms with eight (more: not measured).
-  // TM_CONV_BASIS: 0 off, any other value on; unset or empty: on in fp64, off in fp32 (basis_fp32_default). In fp32
-  // Q and the folded G are formed in double from the radial MLP's unrounded last weights and rounded once, and the
-  // forward products run on cuBLAS (basis_gemm). With the hidden-layer basis and the linear folded in (what
-  // TM_CONV_BASIS=1 gives there) the largest errors against fp64 over Si 64-4096 and BaTiO3 135 are then within
-  // 1.11x of the default path's (MACE-MP-0 medium and MPA-0: energy 1.01x, forces 1.04-1.11x, stress 0.45-0.67x;
-  // before, with X rounded to fp32 and 3xTF32 products, MPA-0's energy was 1.9x and its stress per structure up to
-  // 4.4x the default's), and on small random models the RMS error over 30 structure sets within 1.3x (the
+  // The present elements are every element the engine's calls have had so far: after a BaTiO3 call a Si call scans
+  // for four, and at 512-1000 atoms then gains nothing.
+  // TM_CONV_BASIS: 0 off, any other value on; unset or empty: on (in fp32 too since #747, basis_fp32_default). In
+  // fp32 Q and the folded G are formed in double from the radial MLP's unrounded last weights and rounded once, and
+  // the forward products run on cuBLAS SGEMM (basis_gemm). With the hidden-layer basis and the linear folded in the
+  // largest errors against fp64 over Si 64-32 768 and BaTiO3 20 480 (MACE-MP-0 medium and MPA-0, A100) are within
+  // 1.2x of the path off's (energy 0.5-1.2x, forces 0.9-1.0x, stress 0.8-0.85x; before, with X rounded to fp32
+  // and 3xTF32 products, MPA-0's energy was 1.9x and its stress per structure up to 4.4x the path off's), and on
+  // small random models the RMS error over 30 structure sets within 2x (test_conv_basis_fp32_accuracy; the
   // Gram-Schmidt basis: forces and stress up to 3.3x). Per structure the ratios move by up to 2.5x with the
   // summation order alone (TM_DETERMINISTIC=0) on cells whose error is far below the largest.
-  // TM_CONV_BASIS unset in fp32: the basis path's default there (the one switch to flip; the tests that expect it
-  // off in fp32 read TM_DEBUG's "not used (fp32: ...)")
-  static constexpr bool basis_fp32_default = false;
+  // basis_fp32_default: the default with TM_CONV_BASIS unset in fp32 (false: off unless TM_CONV_BASIS=1)
+  static constexpr bool basis_fp32_default = true;
   static int conv_basis_env() {
     static const int v = [] {
       const char* e = std::getenv("TM_CONV_BASIS");
@@ -1184,7 +1185,7 @@ struct CConv : COp {
     if (E.geo_tiled || E.y_tiled || !E.tsegs.empty() || E.regen_active || E.g.counts_only || E.h_bound == in[0])
       return false;
     static const int64_t budget = env_int("TM_CONV_BASIS_MB", 4096) << 20;
-    static const int64_t nmin = env_int("TM_CONV_BASIS_MIN", sizeof(fp) == sizeof(float) ? 1000 : 200);
+    static const int64_t nmin = env_int("TM_CONV_BASIS_MIN", sizeof(fp) == sizeof(float) ? 200 : 0);
     static const int64_t zmax = env_int("TM_CONV_BASIS_ZMAX", 8);
     if (E.gv.N < nmin || bs.Z > zmax) return false;
     const size_t nP = size_t(E.gv.N) * size_t(bs.nY) * size_t(bs.Z) * size_t(bs.Kp);
@@ -1244,26 +1245,30 @@ struct CConv : COp {
     }
     CK(cudaGetLastError());
   }
-  // C[m, n] (= or +=) A[m, k] B[k, n], all row-major and dense: fp32 on the 3xTF32 tensor-core kernel (tc_gemm),
-  // or (sgemm) on cuBLAS. The forward products take cuBLAS: their sums over the basis terms cancel, and 3xTF32's
-  // rounding there is biased enough to show in sums over all atoms (fp32 against fp64, with Q and G from unrounded
-  // X: MACE-MPA-0 energy 1.9x the path off's, compressed Si stress 3.2x; cuBLAS: 1.0x and 1.8x), at ~0.1 ms per call
-  // on Si 32 768 and ~0.2 ms on BaTiO3 20 480 (A100). The backward's products (dE/dP) take 3xTF32: cuBLAS there
-  // changes no error above the run-to-run spread and costs ~0.2 ms more on BaTiO3.
+  // C[m, n] (= or +=) A[m, k] B[k, n], all row-major and dense, where lin_gemms does not apply: fp32 on the 3xTF32
+  // tensor-core kernel (tc_gemm, TM_REX_TC=1), or (sgemm) on cuBLAS. In fp32 the products take lin_gemms' plain-FMA
+  // kernel since #747 (one launch each way; TM_LIN_BIG=0: one cuBLAS GEMM per path). Never 3xTF32 in the forward:
+  // its sums over the basis terms cancel, and 3xTF32's rounding there is biased enough to show in sums over all atoms
+  // (fp32 against fp64, with Q and G from unrounded X: MACE-MPA-0 energy 1.9x the path off's, compressed Si stress
+  // 3.2x; cuBLAS: 1.0x and 1.8x). 3xTF32 in the backward (TM_REX_TC=1) changes no error above the run-to-run spread.
   void basis_gemm(CudaEngineImpl& E, int64_t m, int64_t n, int64_t k, const fp* A, const fp* B, fp* C, bool acc,
                   bool sgemm = false) {
     if (!acc && !sgemm && tc_gemm(E, m, n, k, A, B, C, n)) return;
     E.gemm(false, false, m, n, k, fp(1), A, k, B, n, acc ? fp(1) : fp(0), C, n);
   }
-  // the forward products in one launch (lin_gemms, #763): fp64 only; in fp32 it would run them on 3xTF32
-  // (k_lin_tc2), which the forward avoids (basis_gemm), so they stay one cuBLAS GEMM per path there
+  // the forward products in one launch (lin_gemms, #763): fp64, and fp32 on its plain-FMA kernel (#747); with
+  // TM_REX_TC=1 fp32 would run them on 3xTF32 (k_lin_tc2), which the forward avoids (basis_gemm): one cuBLAS GEMM
+  // per path there
   static bool basis_fwd_gemms(CudaEngineImpl& E, const std::vector<LinGemm>& lg, const LinScale* sc = nullptr) {
-    return std::is_same_v<fp, double> && lin_gemms(E, lg, sc);
+    static const bool rex = env_flag("TM_REX_TC");
+    return (std::is_same_v<fp, double> || !rex) && lin_gemms(E, lg, sc);
   }
   // TM_BASIS_DIV (0 off): a node_div folded into the basis path's folded linear scales in the products' kernels (its
   // outputs forward, the dE/dy rows as they are read backward; the node_div's arithmetic, so the same bits) instead of
-  // passes over y and dE/dy in place
+  // passes over y and dE/dy in place. fp64 only: lin_gemms scales only there, and an fp32 scale would move the products
+  // off its one launch (plain FMAs) to one cuBLAS GEMM per path, other bits than with TM_BASIS_DIV=0
   bool basis_div(CudaEngineImpl& E, LinScale& sc, int mode) {
+    if constexpr (!std::is_same_v<fp, double>) return false;
     static const bool on = env_on("TM_BASIS_DIV");
     if (!on || !bs.lf.div_scale || !bs.lf.div_scale(E, sc)) return false;
     sc.mode = mode;

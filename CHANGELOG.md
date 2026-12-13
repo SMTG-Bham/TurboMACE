@@ -10,6 +10,14 @@
 - CUDA fp64: the layer-2 backward adds dE/dH with atomics by default too, about 3 ms faster per call at 20,000 atoms
   (BaTiO3 20,480 on an A100: 53.5 -> 50.6 ms MACE-MP-0, 59.5 -> 56.1 ms MPA-0); results then vary in the last bits
   between runs. `TM_DETERMINISTIC=1` keeps identical runs (the fixed-point sums of #766) (#746).
+- CUDA fp32: linears and the first-layer basis path's backward products no longer use TF32 tensor cores by default.
+  From 4,096 atoms their truncating sums raised the error against fp64 (MACE-MP-0 Si: energy 2x, stress 8x;
+  MACE-MPA-0 BaTiO3: energy 30x, stress 2.5x). `TM_LIN_TC=1` and `TM_REX_TC=1` restore them, 6-8% faster per call there (A100,
+  ASE, Si 32,768 atoms: MACE-MP-0 26.9 -> 25.1 ms, MACE-MPA-0 31.5 -> 29.1 ms) (#746).
+- CUDA fp32: the first layer's species input is a per-species float64 table rounded once (`TM_LIN_EMBED`, as in
+  fp64), not a GEMM. Against fp64 from 4,096 atoms: MACE-MP-0 stress error 6-8x lower (Si) and MACE-MPA-0 BaTiO3
+  energy error 10x lower; MACE-MPA-0 Si energy error 1.7e-8 -> 7e-8 eV/atom and BaTiO3 stress error 8e-8 -> 3e-7,
+  all within symmetrix's fp32 stress and force errors. `TM_LIN_EMBED=0` restores the GEMM (#746).
 
 ### Performance
 
@@ -22,6 +30,9 @@
   33.1 ms fp32, 31.6 -> 28.6 ms fp32 conv basis + TC off, 59.9 -> 55.7 ms fp64, 56.1 -> 51.9 ms fp64 atomic), MACE-MP-0
   unchanged (`TM_LIN_COMPOSE_DIV=0`, `TM_CONV_BASIS_ELEM=0`, `TM_SYMCON_DIV=0`, `TM_ZBL_DV_WARP=0` restore each;
   rounding-level change) (#746).
+- CUDA fp32: the first-layer basis path's products run in one launch each way on the plain-FMA large-tile kernel,
+  as in fp64, instead of one cuBLAS GEMM per path (MACE-MP-0 on an A100, direct call: Si 512 atoms 0.79 -> 0.71 ms,
+  1,000 atoms 1.17 -> 1.14 ms); `TM_LIN_BIG=0` restores cuBLAS (#747).
 - CUDA: fewer kernels per call: the last layer's tail and both readouts in one kernel, the first skip folded into a
   bias, spline rows located once (MACE-MP-0 Si 64 atoms: 45 -> 27 kernels, 0.55 -> 0.48 ms per ASE call fp32, 0.73 ->
   0.66 fp64; 7% at 512 atoms). Same results to rounding; `TM_FUSE=0` restores the separate ops (#760).
@@ -37,7 +48,7 @@
   time off a 32,768-atom MACE-MP-0 call, MACE-MPA-0 about 1% per call (`TM_LIN_BIG_SUM=0` restores it; fp32 keeps
   the GEMMs unless `TM_LIN_BIG_SUM=1`) (#764).
 - CUDA, fp64: the first layer's up linear of the species embedding is a per-species table, gathered per node instead
-  of a GEMM (0.1 ms of GPU time per 32,768-atom call; `TM_LIN_EMBED=0` restores it, `=1` turns it on in fp32) (#764).
+  of a GEMM (0.1 ms of GPU time per 32,768-atom call; `TM_LIN_EMBED=0` restores it; fp32 too since #746) (#764).
 - ASE calculator on CUDA: a neighbour-list rebuild keeps the GPU list on the device instead of copying it to the host
   and back, about 4 ms instead of 42-50 ms per rebuild at 20,000-33,000 atoms (Langevin MD at 1000 K on an A100:
   10-14% faster in fp32, 4-7% in fp64), with the same results (#762).
@@ -59,11 +70,12 @@
   unchanged); fp32 keeps the previous kernel, `TM_FWD_STAGE=0/1` chooses (#759).
 - CUDA fp64: the first interaction layer sums the radial MLP's hidden layer over each atom's edges and finishes
   with dense products that include the following linear, about 13% off a 32 768-atom Si call (MACE-MP-0 medium
-  83.6 to 72.4 ms, MACE-MPA-0 91.5 to 79.8 ms; A100); `TM_CONV_BASIS=0` turns it off, `1` on in fp32 (40.2 and
-  43.7 ms against 46.4 and 50.4), where it is off by default; used from 200 atoms in fp64, 1000 in fp32
-  (`TM_CONV_BASIS_MIN`) (#747).
-- CUDA fp32 with `TM_CONV_BASIS=1`: the basis path's largest errors against fp64 are now within 1.1x of the default
-  path's on MACE-MP-0 and MPA-0 (MPA-0's energy error was 1.9x), at 2-5% of its speed-up (#747).
+  83.6 to 72.4 ms, MACE-MPA-0 91.5 to 79.8 ms; A100); `TM_CONV_BASIS=0` turns it off; used at every size in fp64,
+  from 200 atoms in fp32 (`TM_CONV_BASIS_MIN`; 10-14% faster per call at 512-1,000 atoms) (#747).
+- CUDA fp32: the basis path's largest errors against fp64 on MACE-MP-0 and MPA-0 are within 1.2x of the path off's
+  (MPA-0's energy error was 1.9x), at 2-5% of its speed-up (#747).
+- CUDA fp32: the first-layer basis path is on by default, as in fp64 (Si 32,768 atoms, ASE call on an A100:
+  MACE-MP-0 31.8 -> 25.6 ms, MACE-MPA-0 36.1 -> 29.9 ms) (#747).
 - CUDA: the first interaction layer's convolution has kernels for its scalar input (32 768 Si atoms, MACE-MP-0 fp32:
   6.8 -> 5.3 ms, 32.8 -> 31.4 ms per call; `TM_CONV_L0=0` turns them off), and the fp64 basis path's backward
   splits small graphs' edges over more warps (64 atoms: 64 -> 21 us, same bits) (#767).
