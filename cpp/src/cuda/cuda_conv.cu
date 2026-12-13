@@ -834,7 +834,7 @@ struct CConv : COp {
       bs.why = w;
       if (env_flag("TM_DEBUG")) fprintf(stderr, "conv basis: not used (%s)\n", w.c_str());
     };
-    if (conv_basis_env() < 0 && sizeof(fp) == sizeof(float) && !basis_fp32_default)
+    if (conv_basis_env() < 0 && sizeof(fp) == sizeof(float) && !basis_fp32_default && !E.mixed)
       return no("fp32: off unless TM_CONV_BASIS=1");
     const DValue& Hv = E.val(in[0]);
     auto* R = static_cast<CudaRadial*>(E.val(in[2]).provider);
@@ -1183,8 +1183,9 @@ struct CConv : COp {
       return false;
     static const int64_t budget = env_int("TM_CONV_BASIS_MB", 4096) << 20;
     static const int64_t nmin = env_int("TM_CONV_BASIS_MIN", sizeof(fp) == sizeof(float) ? 1000 : 200);
+    static const int64_t mx_nmin = env_int("TM_MX_BASIS_MIN", 0);  // mixed precision (#746): from this many nodes
     static const int64_t zmax = env_int("TM_CONV_BASIS_ZMAX", 8);
-    if (E.gv.N < nmin || bs.Z > zmax) return false;
+    if (E.gv.N < (E.mixed ? mx_nmin : nmin) || bs.Z > zmax) return false;
     const size_t nP = size_t(E.gv.N) * size_t(bs.nY) * size_t(bs.Z) * size_t(bs.Kp);
     if (int64_t(nP * sizeof(fp)) > budget) return false;
     if (nP > bs.P.n) {

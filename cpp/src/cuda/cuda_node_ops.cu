@@ -4,6 +4,8 @@
 #include "cuda_engine_impl.cuh"
 #include "cuda_kernels_common.cuh"
 
+#include <cmath>
+
 namespace turbomace {
 namespace TM_NS {
 namespace {
@@ -313,6 +315,7 @@ struct Args {
   fp sa, sb;
   Seg s[MAXSEG];
   Term t[MAXTERM];
+  int64_t hoff;  // k_lin_mx: the weights' low halves, this many halves after the high ones (Term::w)
 };
 template <class T> struct Vec;
 template <> struct Vec<float> { using T = float4; };
@@ -1188,6 +1191,210 @@ __global__ void __launch_bounds__(BN * 2) k_lin_simt(const __grid_constant__ lsm
   }
 }
 
+// ---------------------------------------------------------------- mixed-precision linear (#746, precision="mixed")
+// k_lin_mx: the segments and terms of k_lin_tc2 on the fp16 tensor cores (m16n8k16), each fp32 operand split into
+// two fp16 halves, x = hi + lo, a product lo*hi + hi*lo + hi*hi (the lo*lo term, ~2^-22 relative, dropped): about
+// 22 bits of each operand, as 3xTF32, at half its tensor-core work. The weights are split once, at preparation
+// (CLinear::mx_prepare), scaled per block (path, element) by the power of two that puts its largest |w| in [2^14,
+// 2^15) (Term::pad holds that exponent), and stored for each direction as [cols][K] (k contiguous: the MMA's B
+// fragment), the low halves Args::hoff halves after the high ones. The A rows are split in registers, each row
+// scaled per k16 step by the power of two that puts its largest |x| there in [2^14, 2^15) (the quad of lanes
+// sharing the row finds it), so a row's precision follows its own size, not the system's largest value (one close
+// contact cannot coarsen the rest). Each k16 step's three products go into a fresh fragment, which is unscaled into
+// the fp32 sum with one rounded FMA: the tensor cores' truncating adds then see the sum of 16 products only. Tiles
+// of 128 x BN outputs, 8 warps of 32 x BN/2, K chunks of 32 through a two-stage cp.async pipeline. Each output is
+// one sum in a fixed order (terms in order, k ascending) that depends on nothing but its row and column.
+// SC as k_lin_tc2's: 1, the outputs times 1 / (a rho + b) (forward); 2, the A rows times it as they are read.
+namespace lsm {
+constexpr int MXM = 128, MXK = 32, MXAS = MXK + 8, MXBS = MXK + 8;  // rows per CTA, K chunk, smem row strides
+template <int BN> constexpr int mx_stage() { return MXM * MXAS * 4 + 2 * BN * MXBS * 2; }  // bytes per stage
+template <int BN> constexpr int mx_smem() { return 2 * mx_stage<BN>(); }
+}  // namespace lsm
+__device__ __forceinline__ void mx_split(float x0, float x1, unsigned& hi, unsigned& lo) {  // (x0 the low half)
+  asm("cvt.rn.f16x2.f32 %0, %1, %2;" : "=r"(hi) : "f"(x1), "f"(x0));
+  float h0, h1;
+  asm("{\n .reg .f16 l, h;\n mov.b32 {l, h}, %2;\n cvt.f32.f16 %0, l;\n cvt.f32.f16 %1, h;\n}" : "=f"(h0), "=f"(h1) : "r"(hi));
+  asm("cvt.rn.f16x2.f32 %0, %1, %2;" : "=r"(lo) : "f"(x1 - h1), "f"(x0 - h0));
+}
+__device__ __forceinline__ void mx_mma(float* c, const unsigned* a, unsigned b0, unsigned b1) {
+  asm("mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 {%0, %1, %2, %3}, {%4, %5, %6, %7}, {%8, %9}, {%0, %1, %2, %3};"
+      : "+f"(c[0]), "+f"(c[1]), "+f"(c[2]), "+f"(c[3])
+      : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1));
+}
+__device__ __forceinline__ float mx_pow2(int e) { return __uint_as_float(unsigned(e + 127) << 23); }  // e in [-126, 127]
+// the scale exponent of a row part whose largest |value| is m: m 2^s in [2^14, 2^15); clamped so that the scale and
+// the unscale (with the weights' exponent, in [-20, 25]) stay normal floats (m = 0: any)
+__device__ __forceinline__ int mx_shift(float m) {
+  const int e = int((__float_as_uint(m) >> 23) & 0xffu);  // biased: m in [2^(e - 127), 2^(e - 126))
+  return 141 - min(max(e, 40), 230);
+}
+template <int BN, int SC>
+__global__ void __launch_bounds__(256, 2) k_lin_mx(const __grid_constant__ lsm::Args a) {
+  if constexpr (sizeof(fp) == 4) {
+    using namespace lsm;
+    constexpr int MT = 2, NT = BN / 16, ST = 2, WN = BN / 2;
+    constexpr int A_STAGE = MXM * MXAS, B_STAGE = BN * MXBS;  // floats, halves
+    extern __shared__ __align__(16) unsigned char smx[];
+    float* As = reinterpret_cast<float*>(smx);
+    uint16_t* Bs = reinterpret_cast<uint16_t*>(smx + ST * A_STAGE * 4);  // per stage: hi [BN][MXBS], lo [BN][MXBS]
+    const int b = int(blockIdx.x);
+    int si = 0;
+    while (si + 1 < a.nseg && a.s[si + 1].cta0 <= b) ++si;
+    const Seg S = a.s[si];
+    const int tiles_n = (S.cols + BN - 1) / BN;
+    const int r0 = (b - S.cta0) / tiles_n * MXM, c0 = (b - S.cta0) % tiles_n * BN;
+    const int tid = int(threadIdx.x), lane = tid & 31, warp = tid >> 5;
+    const int wm = warp >> 1, wn = warp & 1, g = lane >> 2, t = lane & 3;
+    const int tend = S.t0 + S.nt;
+    int nst = 0;
+    for (int ti = S.t0; ti < tend; ++ti) nst += (a.t[ti].K + MXK - 1) / MXK;
+    float acc[MT][NT][4];
+#pragma unroll
+    for (int i = 0; i < MT; ++i)
+#pragma unroll
+      for (int j = 0; j < NT; ++j)
+#pragma unroll
+        for (int q = 0; q < 4; ++q) acc[i][j][q] = 0.f;
+    float rsc[MT][2];  // (SC == 2) the scales of this thread's A rows
+#pragma unroll
+    for (int mt = 0; mt < MT; ++mt)
+#pragma unroll
+      for (int h = 0; h < 2; ++h) {
+        const int row = r0 + wm * 32 + mt * 16 + g + 8 * h;
+        rsc[mt][h] = SC == 2 && row < S.rows ? float(1) / (a.sa * S.rs[row / S.rd] + a.sb) : 1.f;
+      }
+    int lt = S.t0, lk = 0;  // the next chunk to load
+    int ct = S.t0, ck = 0;  // the chunk being multiplied (its term's weight exponent)
+    auto issue = [&](int buf) {
+      const Term T = a.t[lt];
+      float* Ad = As + buf * A_STAGE;
+      uint16_t* Bh = Bs + buf * 2 * B_STAGE;
+      const uint16_t* wh = reinterpret_cast<const uint16_t*>(T.w);
+#pragma unroll
+      for (int j = 0; j < MXM * 8 / 256; ++j) {  // A: 128 rows x 8 vectors of 4
+        const int idx = tid + 256 * j, row = idx >> 3, kv = (idx & 7) * 4, k = lk + kv;
+        const bool ok = r0 + row < S.rows && k < T.K;
+        tc_cp16(&Ad[row * MXAS + kv], ok ? T.x + int64_t(r0 + row) * T.K + k : T.x, ok);
+      }
+#pragma unroll
+      for (int j = 0; j < 2 * BN * 4 / 256; ++j) {  // B hi, then lo: BN n x 4 vectors of 8 halves each
+        const int idx = tid + 256 * j, half = idx / (BN * 4), q = idx % (BN * 4), n = q >> 2, kv = (q & 3) * 8;
+        const int k = lk + kv, c = c0 + n;
+        const bool ok = k < T.K && c < S.cols;
+        const uint16_t* src = wh + (half ? a.hoff : 0) + int64_t(c) * T.K + k;
+        tc_cp16(&Bh[half * B_STAGE + n * MXBS + kv], ok ? src : wh, ok);
+      }
+      lk += MXK;
+      if (lk >= T.K) { ++lt; lk = 0; }
+    };
+#pragma unroll
+    for (int s = 0; s < ST - 1; ++s) {
+      if (s < nst) issue(s);
+      asm volatile("cp.async.commit_group;");
+    }
+    for (int s = 0; s < nst; ++s) {
+      asm volatile("cp.async.wait_group %0;" ::"n"(ST - 2));
+      __syncthreads();  // stage s landed; every warp is done with the stage the next load overwrites
+      if (s + ST - 1 < nst) issue((s + ST - 1) % ST);
+      asm volatile("cp.async.commit_group;");
+      const float* A = As + (s % ST) * A_STAGE;
+      const uint16_t* Bh = Bs + (s % ST) * 2 * B_STAGE;
+      const uint16_t* Bl = Bh + B_STAGE;
+      const int wsh = a.t[ct].pad, kc = a.t[ct].K - ck;  // (k past the term's K: zeros in both tiles)
+      ck += MXK;
+      if (ck >= a.t[ct].K) { ++ct; ck = 0; }
+#pragma unroll
+      for (int kb = 0; kb < MXK; kb += 16) {
+        if (kb >= kc) break;
+        unsigned ah[MT][4], al[MT][4];
+        float u[MT][2];
+#pragma unroll
+        for (int mt = 0; mt < MT; ++mt) {
+          const float* ar = A + (wm * 32 + mt * 16 + g) * MXAS + kb + 2 * t;
+          float2 v0 = *reinterpret_cast<const float2*>(ar);
+          float2 v1 = *reinterpret_cast<const float2*>(ar + 8 * MXAS);
+          float2 v2 = *reinterpret_cast<const float2*>(ar + 8);
+          float2 v3 = *reinterpret_cast<const float2*>(ar + 8 * MXAS + 8);
+          if constexpr (SC == 2) {  // the node_div's product first (its bits), then the exact power-of-two scale
+            v0.x *= rsc[mt][0]; v0.y *= rsc[mt][0]; v2.x *= rsc[mt][0]; v2.y *= rsc[mt][0];
+            v1.x *= rsc[mt][1]; v1.y *= rsc[mt][1]; v3.x *= rsc[mt][1]; v3.y *= rsc[mt][1];
+          }
+          float m0 = fmaxf(fmaxf(fabsf(v0.x), fabsf(v0.y)), fmaxf(fabsf(v2.x), fabsf(v2.y)));
+          float m1 = fmaxf(fmaxf(fabsf(v1.x), fabsf(v1.y)), fmaxf(fabsf(v3.x), fabsf(v3.y)));
+          m0 = fmaxf(m0, __shfl_xor_sync(0xffffffffu, m0, 1));
+          m1 = fmaxf(m1, __shfl_xor_sync(0xffffffffu, m1, 1));
+          m0 = fmaxf(m0, __shfl_xor_sync(0xffffffffu, m0, 2));
+          m1 = fmaxf(m1, __shfl_xor_sync(0xffffffffu, m1, 2));
+          const int s0 = mx_shift(m0), s1 = mx_shift(m1);
+          const float f0 = mx_pow2(s0), f1 = mx_pow2(s1);
+          u[mt][0] = mx_pow2(-(s0 + wsh));
+          u[mt][1] = mx_pow2(-(s1 + wsh));
+          mx_split(v0.x * f0, v0.y * f0, ah[mt][0], al[mt][0]);
+          mx_split(v1.x * f1, v1.y * f1, ah[mt][1], al[mt][1]);
+          mx_split(v2.x * f0, v2.y * f0, ah[mt][2], al[mt][2]);
+          mx_split(v3.x * f1, v3.y * f1, ah[mt][3], al[mt][3]);
+        }
+#pragma unroll
+        for (int nt = 0; nt < NT; ++nt) {
+          const int n = wn * WN + nt * 8 + g;
+          const unsigned bh0 = *reinterpret_cast<const unsigned*>(Bh + n * MXBS + kb + 2 * t);
+          const unsigned bh1 = *reinterpret_cast<const unsigned*>(Bh + n * MXBS + kb + 2 * t + 8);
+          const unsigned bl0 = *reinterpret_cast<const unsigned*>(Bl + n * MXBS + kb + 2 * t);
+          const unsigned bl1 = *reinterpret_cast<const unsigned*>(Bl + n * MXBS + kb + 2 * t + 8);
+          float tmp[MT][4];
+#pragma unroll
+          for (int mt = 0; mt < MT; ++mt)
+#pragma unroll
+            for (int q = 0; q < 4; ++q) tmp[mt][q] = 0.f;
+#pragma unroll
+          for (int mt = 0; mt < MT; ++mt) mx_mma(tmp[mt], al[mt], bh0, bh1);
+#pragma unroll
+          for (int mt = 0; mt < MT; ++mt) mx_mma(tmp[mt], ah[mt], bl0, bl1);
+#pragma unroll
+          for (int mt = 0; mt < MT; ++mt) mx_mma(tmp[mt], ah[mt], bh0, bh1);
+#pragma unroll
+          for (int mt = 0; mt < MT; ++mt) {
+            acc[mt][nt][0] = fmaf(tmp[mt][0], u[mt][0], acc[mt][nt][0]);
+            acc[mt][nt][1] = fmaf(tmp[mt][1], u[mt][0], acc[mt][nt][1]);
+            acc[mt][nt][2] = fmaf(tmp[mt][2], u[mt][1], acc[mt][nt][2]);
+            acc[mt][nt][3] = fmaf(tmp[mt][3], u[mt][1], acc[mt][nt][3]);
+          }
+        }
+      }
+    }
+    asm volatile("cp.async.wait_group 0;");
+#pragma unroll
+    for (int mt = 0; mt < MT; ++mt)
+#pragma unroll
+      for (int nt = 0; nt < NT; ++nt) {
+        const int col = c0 + wn * WN + nt * 8 + 2 * t;
+        if (col >= S.cols) continue;
+#pragma unroll
+        for (int h = 0; h < 2; ++h) {
+          const int row = r0 + wm * 32 + mt * 16 + g + 8 * h;
+          if (row >= S.rows) continue;
+          float v0 = acc[mt][nt][2 * h], v1 = acc[mt][nt][2 * h + 1];
+          if (S.bias) {
+            v0 += S.bias[col];
+            v1 += S.bias[col + 1];
+          }
+          if constexpr (SC == 1) {  // a folded node_div: its arithmetic
+            const float inv = float(1) / (a.sa * S.rs[row / S.rd] + a.sb);
+            v0 = v0 * inv;
+            v1 = v1 * inv;
+          }
+          float2* yp = reinterpret_cast<float2*>(S.y + int64_t(row) * (S.pad ? S.pad : S.cols) + col);
+          if (a.acc) {
+            const float2 o = *yp;
+            v0 += o.x;
+            v1 += o.y;
+          }
+          *yp = make_float2(v0, v1);
+        }
+      }
+  }
+}
+
 }  // namespace (tc_gemm has external linkage: cuda_radial.cu calls it)
 
 // Plain row-major fp32 GEMM C[m, n] (row stride ldc) = A[m, k] B[k, n] on k_lin_tc2 (3xTF32, for the exact radial
@@ -1398,6 +1605,112 @@ struct CLinear : COp {
     }
     ls_ok = ls_ok && nw_ok;
   }
+  // Mixed precision (E.mixed, #746): the kernel of this linear above the small-row limit, chosen at preparation:
+  // 0 none (not mixed: the fp32 choices below), 1 split-fp16 (k_lin_mx), 2 3xTF32 (k_lin_tc2), 3 no tensor cores
+  // (k_lin_simt). TM_MX_LIN (tuning and error attribution): one letter per linear in op order (TM_DEBUG lists
+  // them), h 1, t 2, s 3; linears past its end take its last letter.
+  int mx_kind = 0;
+  DBuf<uint16_t> mx_w[2];             // fp16 weight halves per direction (forward W^T, backward W): [blocks][cols][K]
+  std::vector<int64_t> mx_off;        // per path: its first block's offset (halves); the low halves mx_hoff later
+  std::vector<std::vector<int>> mx_sh;  // [path][block]: the block's scale exponent
+  int64_t mx_hoff = 0;
+  int mx_bn = 0;  // TM_MX_BN: k_lin_mx's output columns per CTA (64, 128; 0: by the graph's size)
+  static uint16_t mx_half(float f) {  // float -> fp16 bits, round to nearest even (no overflow: |f| < 2^15 here)
+    uint32_t x;
+    std::memcpy(&x, &f, 4);
+    const uint32_t sign = (x >> 16) & 0x8000u, ax = x & 0x7fffffffu;
+    if (ax < 0x33000001u) return uint16_t(sign);  // below half the smallest subnormal (2^-25 ties to 0)
+    const int e = int(ax >> 23);
+    const uint32_t m = (ax & 0x7fffffu) | 0x800000u;
+    if (e < 113) {  // an fp16 subnormal: m 2^(e - 150) in units of 2^-24
+      const int sh = 126 - e;
+      uint32_t r = m >> sh;
+      const uint32_t rem = m & ((1u << sh) - 1), hf = 1u << (sh - 1);
+      if (rem > hf || (rem == hf && (r & 1u))) ++r;
+      return uint16_t(sign | r);
+    }
+    uint32_t r = (uint32_t(e - 112) << 10) | ((m >> 13) & 0x3ffu);
+    const uint32_t rem = m & 0x1fffu;
+    if (rem > 0x1000u || (rem == 0x1000u && (r & 1u))) ++r;  // (a carry moves into the exponent)
+    return uint16_t(sign | r);
+  }
+  static float mx_float(uint16_t h) {
+    const int e = (h >> 10) & 0x1f, m = h & 0x3ff;
+    const float v = e ? std::ldexp(float(m | 0x400), e - 25) : std::ldexp(float(m), -24);
+    return (h & 0x8000u) ? -v : v;
+  }
+  void prepare(CudaEngineImpl& E) override {
+    mx_kind = 0;
+    if (!E.mixed || sizeof(fp) != 4 || !ls_ok) return;
+    int index = 0;  // this linear's position among the linears
+    for (const auto& op : E.ops) {
+      if (op.get() == this) break;
+      if (dynamic_cast<const CLinear*>(op.get())) ++index;
+    }
+    static const std::string kinds = [] {
+      const char* v = std::getenv("TM_MX_LIN");
+      return std::string(v && *v ? v : "h");
+    }();
+    const char c = kinds[std::min(size_t(index), kinds.size() - 1)];
+    mx_kind = c == 't' ? 2 : c == 's' ? 3 : 1;
+    for (const Irreps* ir : {&ir_in, &ir_out})
+      for (const auto& B : ir->b)
+        if (B.mul % 8) mx_kind = mx_kind == 1 ? 3 : mx_kind;  // (k_lin_mx loads its weights 8 halves at a time)
+    mx_bn = int(env_int("TM_MX_BN", 0));
+    int optin = 0;  // (the 128-column tile takes 80 KB of shared memory: devices with less take the 64-column one)
+    CK(cudaDeviceGetAttribute(&optin, cudaDevAttrMaxSharedMemoryPerBlockOptin, E.device));
+    if (optin < lsm::mx_smem<128>()) mx_bn = 64;
+    if (mx_kind == 1) {
+      const int64_t nb = per_elem ? E.n_elements : 1;
+      std::vector<std::vector<float>> wv(paths.size());
+      int64_t total = 0;
+      mx_off.assign(paths.size(), 0);
+      for (size_t k = 0; k < paths.size(); ++k) {
+        const int64_t blk = int64_t(ir_in.b[size_t(paths[k].first)].mul) * ir_out.b[size_t(paths[k].second)].mul;
+        wv[k].resize(size_t(nb * blk));
+        CK(cudaMemcpy(wv[k].data(), W[k].p, wv[k].size() * sizeof(float), cudaMemcpyDeviceToHost));
+        mx_off[k] = total;
+        total += nb * blk;
+      }
+      mx_hoff = total;
+      std::vector<uint16_t> hf(size_t(2 * total)), hb(size_t(2 * total));
+      mx_sh.assign(paths.size(), {});
+      for (size_t k = 0; k < paths.size(); ++k) {
+        const int ki = ir_in.b[size_t(paths[k].first)].mul, ko = ir_out.b[size_t(paths[k].second)].mul;
+        const int64_t blk = int64_t(ki) * ko;
+        for (int64_t e = 0; e < nb; ++e) {
+          const float* w = wv[k].data() + e * blk;
+          double m = 0;
+          for (int64_t i = 0; i < blk; ++i) m = std::max(m, std::abs(double(w[i])));
+          int ex = 0;
+          if (m > 0) std::frexp(m, &ex);  // m in [2^(ex-1), 2^ex)
+          const int sh = m > 0 ? std::clamp(15 - ex, -20, 25) : 0;
+          mx_sh[k].push_back(sh);
+          for (int i = 0; i < ki; ++i)
+            for (int o = 0; o < ko; ++o) {
+              const float v = std::ldexp(w[int64_t(i) * ko + o], sh);  // exact (a power of two, no overflow)
+              const uint16_t h = mx_half(v), l = mx_half(v - mx_float(h));
+              const int64_t base = mx_off[k] + e * blk;
+              hf[size_t(base + int64_t(o) * ki + i)] = h;  // forward: [ko][ki] (k = input channel contiguous)
+              hf[size_t(total + base + int64_t(o) * ki + i)] = l;
+              hb[size_t(base + int64_t(i) * ko + o)] = h;  // backward: [ki][ko] (k = output channel contiguous)
+              hb[size_t(total + base + int64_t(i) * ko + o)] = l;
+            }
+        }
+      }
+      mx_w[0].upload(hf.data(), hf.size());
+      mx_w[1].upload(hb.data(), hb.size());
+    }
+    if (env_flag("TM_DEBUG")) {
+      std::string io;
+      for (const auto& B : ir_in.b) io += std::to_string(B.mul) + "x" + std::to_string(B.l) + " ";
+      io += "->";
+      for (const auto& B : ir_out.b) io += " " + std::to_string(B.mul) + "x" + std::to_string(B.l);
+      fprintf(stderr, "mixed linear %d (%s%s, %zu paths, %s): %s\n", index, tag.c_str(), per_elem ? ", per element" : "",
+              paths.size(), io.c_str(),
+              fp32_exact ? "fp32 exact" : mx_kind == 1 ? "split-fp16" : mx_kind == 2 ? "3xTF32" : "no tensor cores");
+    }
+  }
   // Small-row path (TM_LIN_SMALL, k_lin_small). TM_LIN_SMALL=0 off, 1 forced; default: while the whole graph has
   // at most TM_LIN_SMALL_N nodes (E.g.N, so tiles and checkpoint replays take the same path as an untiled call)
   bool ls_ok = false;
@@ -1427,6 +1740,7 @@ struct CLinear : COp {
   bool big() const { return sizeof(fp) == 8 || tc_mode == 0; }  // the "tc" path runs the kernels without TF32
   bool use_tc(const CudaEngineImpl& E, const void* x, const void* y, bool bwd = false) const {
     if (!ls_ok || ((uintptr_t(x) | uintptr_t(y)) & 15)) return false;
+    if (mx_kind) return !fp32_exact && (tc_mode == 1 || E.g.N > ls_max_n);  // mixed: its kernel (fp32_exact: cuBLAS)
     if (big())
       return big_mode != 0 && (big_mode == 1 || (E.g.N > ls_max_n && (E.g.N <= big_max_n ||
                                                                        (big_sum && (bwd ? sum_bwd : sum_fwd)))));
@@ -1434,7 +1748,7 @@ struct CLinear : COp {
     return tc_mode == 1 || E.g.N > ls_max_n;
   }
   bool tc2_on(const CudaEngineImpl& E) const {  // the TF32 path takes the 128 x 64 kernel (the large-tile ones: like it,
-    if (big()) return true;                     // they scale the rows of a folded node_div's dE/dy as they read them)
+    if (big() || mx_kind) return true;          // they scale the rows of a folded node_div's dE/dy as they read them)
     return tc_chain == 1 && tc2_mode != 0 && (tc2_mode == 1 || E.g.N >= tc2_min_n);
   }
   bool use_small(const CudaEngineImpl& E, const void* x, const void* y) const {
@@ -1470,11 +1784,20 @@ struct CLinear : COp {
     lsm::Args A{};
     A.trans = bwd ? 1 : 0;
     A.acc = accumulate ? 1 : 0;
-    const bool bg = tc && big();             // k_lin_dmma / k_lin_simt
-    const bool tc2 = tc && !bg && tc2_on(E);  // the 128 x 64 kernel
+    const int mk = tc ? mx_kind : 0;          // mixed precision: this linear's kernel
+    const bool mx = mk == 1;                  // k_lin_mx
+    const bool bg = tc && !mx && (mk ? mk == 3 : big());  // k_lin_dmma / k_lin_simt
+    const bool tc2 = tc && !mx && !bg && tc2_on(E);       // the 128 x 64 kernel
     const int bbn = big_bn == 128 ? 128 : 64;
     const int bbm = sizeof(fp) == 8 ? lsm::DM : lsm::SM_;
-    if (rs && (bwd ? tc2 || bg : !narrow && !accumulate)) {
+    int mbn = mx_bn == 64 || mx_bn == 128 ? mx_bn : 128;  // k_lin_mx's columns per CTA
+    if (mx && mx_bn != 64 && mx_bn != 128) {  // default: 128 while that fills two CTAs per SM (from E.g.N, like the rows)
+      int64_t c128 = 0;
+      for (const auto& B : (bwd ? ir_in : ir_out).b) c128 += (E.g.N * (2 * B.l + 1) + 127) / 128 * ((B.mul + 127) / 128);
+      mbn = c128 >= 2 * int64_t(E.n_sm) ? 128 : 64;
+    }
+    if (mx) A.hoff = mx_hoff;
+    if (rs && (bwd ? tc2 || bg || mx : !narrow && !accumulate)) {
       A.scale = 1;
       A.sa = fold->a;
       A.sb = fold->b;
@@ -1513,7 +1836,14 @@ struct CLinear : COp {
         return;
       }
       const bool scf = A.scale && !A.trans, scb = A.scale && A.trans;  // (a folded node_div; scb: tc2 and big only)
-      if (A.nseg && ncta && bg) {
+      if (A.nseg && ncta && mx) {
+        const int sc = scb ? 2 : scf ? 1 : 0;
+        auto kf = mbn == 128 ? (sc == 2 ? k_lin_mx<128, 2> : sc ? k_lin_mx<128, 1> : k_lin_mx<128, 0>)
+                             : (sc == 2 ? k_lin_mx<64, 2> : sc ? k_lin_mx<64, 1> : k_lin_mx<64, 0>);
+        const int smem = mbn == 128 ? lsm::mx_smem<128>() : lsm::mx_smem<64>();
+        CK(cudaFuncSetAttribute(kf, cudaFuncAttributeMaxDynamicSharedMemorySize, smem));  // (above 48 KB)
+        kf<<<unsigned(ncta), 256, size_t(smem), E.stream>>>(A);
+      } else if (A.nseg && ncta && bg) {
         const int sc = scb ? 2 : scf ? 1 : 0;
         if constexpr (sizeof(fp) == 8) {
           auto kf = bbn == 128 ? (sc == 2 ? k_lin_dmma<128, 2> : sc ? k_lin_dmma<128, 1> : k_lin_dmma<128, 0>)
@@ -1583,7 +1913,8 @@ struct CLinear : COp {
         s.t0 = nterm;
         s.nt = np;
         nout += rows * By.mul;
-        ncta += bg ? int((rows + bbm - 1) / bbm) * ((By.mul + bbn - 1) / bbn)
+        ncta += mx ? int((rows + lsm::MXM - 1) / lsm::MXM) * ((By.mul + mbn - 1) / mbn)
+              : bg ? int((rows + bbm - 1) / bbm) * ((By.mul + bbn - 1) / bbn)
               : tc2 ? int((rows + lsm::T2M - 1) / lsm::T2M) * ((By.mul + lsm::T2N - 1) / lsm::T2N)
               : tc ? int((rows + lsm::TCM - 1) / lsm::TCM) * ((By.mul + lsm::TCN - 1) / lsm::TCN)
                    : int((rows + tm - 1) / tm) * ((By.mul + lsm::TN - 1) / lsm::TN);
@@ -1595,6 +1926,11 @@ struct CLinear : COp {
           t.x = x + N * Bx.off + a0 * d * Bx.mul;
           t.w = W[k].p + (per_elem ? int64_t(rel[r]) * ir_in.b[size_t(bi)].mul * ir_out.b[size_t(bo)].mul : 0);
           t.K = Bx.mul;
+          if (mx) {  // the fp16 weight halves of this direction and block, and the block's exponent
+            const int64_t blk = int64_t(ir_in.b[size_t(bi)].mul) * ir_out.b[size_t(bo)].mul;
+            t.w = reinterpret_cast<const fp*>(mx_w[bwd ? 1 : 0].p + mx_off[k] + (per_elem ? int64_t(rel[r]) * blk : 0));
+            t.pad = mx_sh[k][per_elem ? size_t(rel[r]) : 0];
+          }
           kmax = std::max(kmax, t.K);
         }
       }
@@ -2003,8 +2339,10 @@ __device__ __forceinline__ void ro_get(const fp* Ag, const fp* sA, int K, int k,
     ro_row<HB>(Ag + int64_t(k) * HB, r);
   }
 }
-// one node of k_readout (lane l of its 32-lane group); sA: A transposed in shared memory, or null
-template <int HB, bool BWD>
+// one node of k_readout (lane l of its 32-lane group); sA: A transposed in shared memory, or null.
+// E64 (mixed precision, #746): the forward's e1 and the energy's sum of its scaled inputs in double, not fp32 (a
+// crystal's atoms share one rounding there, which does not average out over them)
+template <int HB, bool BWD, bool E64 = false>
 __device__ __forceinline__ void ro_node(int64_t n, int l, const ReadoutDev& a, const fp* sA, const int32_t* species,
                                         const fp* P, const fp* U, fp* o, double* final, const fp* gE, fp* gP, fp* gU,
                                         int owP, int owU) {
@@ -2041,17 +2379,18 @@ __device__ __forceinline__ void ro_node(int64_t n, int l, const ReadoutDev& a, c
     if (a.b1) z += a.b1[h];
   }
   if (!BWD) {
-    fp t = mine ? a.cst * d_act(a.fn, z) * a.w2[h] : fp(0);
+    using T = std::conditional_t<E64, double, fp>;
+    T t = mine ? T(a.cst) * T(d_act(a.fn, z)) * T(a.w2[h]) : T(0);
 #pragma unroll
     for (int o = 16; o > 0; o >>= 1) t += __shfl_xor_sync(0xffffffffu, t, o);
     if (l == 0) {
-      const fp e1 = t + a.b2;
-      const fp el = U[n * a.UW + a.H];
-      auto val = [&](int k) { return a.kind[k] == 0 ? el : a.kind[k] == 1 ? e1 : a.ex[k][n]; };
-      fp acc = 0;  // (as k_energy_fwd; constant indices keep the arguments out of local memory)
+      const T e1 = t + T(a.b2);
+      const T el = U[n * a.UW + a.H];
+      auto val = [&](int k) { return a.kind[k] == 0 ? el : a.kind[k] == 1 ? e1 : T(a.ex[k][n]); };
+      T acc = 0;  // (as k_energy_fwd; constant indices keep the arguments out of local memory)
 #pragma unroll
       for (int k = 0; k < kRoMaxIn; ++k)
-        if (k < a.n_scaled) acc += fp(1) * val(k);
+        if (k < a.n_scaled) acc += T(1) * val(k);
       double f = a.e0[species[n]] + a.scale * double(acc) + a.shift;
       fp ov = fp(f);
 #pragma unroll
@@ -2103,7 +2442,7 @@ __device__ __forceinline__ void ro_node(int64_t n, int l, const ReadoutDev& a, c
 }
 // SM (TM_RO_SMEM, #746): A transposed into shared memory once per CTA and the CTA's groups loop over nodes (one wave
 // of CTAs); the same arithmetic per node, so the same bits. Else one node per group, A from global memory.
-template <int HB, bool BWD, bool SM>
+template <int HB, bool BWD, bool SM, bool E64 = false>
 __global__ void __launch_bounds__(kRoThreads) k_readout(int64_t N, ReadoutDev a, const int32_t* species,
                                                         const fp* P, const fp* U, fp* o, double* final,
                                                         const fp* gE, fp* gP, fp* gU, int owP, int owU) {
@@ -2117,11 +2456,11 @@ __global__ void __launch_bounds__(kRoThreads) k_readout(int64_t N, ReadoutDev a,
     __syncthreads();
     // (whole 32-lane groups per node: no block-wide barrier follows)
     for (int64_t n = int64_t(blockIdx.x) * kRoNodes + j; n < N; n += int64_t(gridDim.x) * kRoNodes)
-      ro_node<HB, BWD>(n, l, a, sA, species, P, U, o, final, gE, gP, gU, owP, owU);
+      ro_node<HB, BWD, E64>(n, l, a, sA, species, P, U, o, final, gE, gP, gU, owP, owU);
   } else {
     const int64_t n = int64_t(blockIdx.x) * kRoNodes + j;
     if (n >= N) return;  // (whole 32-lane groups: no block-wide barrier follows)
-    ro_node<HB, BWD>(n, l, a, nullptr, species, P, U, o, final, gE, gP, gU, owP, owU);
+    ro_node<HB, BWD, E64>(n, l, a, nullptr, species, P, U, o, final, gE, gP, gU, owP, owU);
   }
 }
 
@@ -2154,10 +2493,10 @@ struct CReadout : COp {
     return a;
   }
   int hb() const { return d.H <= 16 ? 16 : 32; }
-  mutable int ro_occ[2] = {0, 0};
+  mutable int ro_occ[3] = {0, 0, 0};  // forward, backward, forward E64
   // the kernel for this op and pass, its grid and its shared memory: with A in shared memory (TM_RO_SMEM, when it fits
   // in 48 KB) one wave of CTAs, each looping over node groups
-  template <bool BWD>
+  template <bool BWD, bool E64 = false>
   void launch(CudaEngineImpl& E, int64_t N, const ReadoutDev& ra, const fp* o_or_gE, fp* o, double* final, fp* gP,
               fp* gU, int owP, int owU) const {
     static const bool sm_on = env_on("TM_RO_SMEM");
@@ -2165,15 +2504,15 @@ struct CReadout : COp {
     const int64_t groups = (N + kRoNodes - 1) / kRoNodes;
     using K = void (*)(int64_t, ReadoutDev, const int32_t*, const fp*, const fp*, fp*, double*, const fp*, fp*, fp*,
                        int, int);
-    const K ks = hb() == 16 ? k_readout<16, BWD, true> : k_readout<32, BWD, true>;
-    int& per_sm = ro_occ[BWD ? 1 : 0];  // resident CTAs per SM of the shared-memory kernel
+    const K ks = hb() == 16 ? k_readout<16, BWD, true, E64> : k_readout<32, BWD, true, E64>;
+    int& per_sm = ro_occ[BWD ? 1 : E64 ? 2 : 0];  // resident CTAs per SM of the shared-memory kernel
     if (sm_on && smem <= 48 * 1024 && per_sm == 0) {
       CK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&per_sm, ks, kRoThreads, smem));
       per_sm = std::max(per_sm, 1);
     }
     // more groups than one wave of CTAs (smaller graphs: one node per group, without the staging)
     const bool sm = sm_on && smem <= 48 * 1024 && groups > int64_t(E.n_sm) * per_sm;
-    const K kf = sm ? ks : (hb() == 16 ? k_readout<16, BWD, false> : k_readout<32, BWD, false>);
+    const K kf = sm ? ks : (hb() == 16 ? k_readout<16, BWD, false, E64> : k_readout<32, BWD, false, E64>);
     const int64_t grid = sm ? int64_t(E.n_sm) * per_sm : groups;
     kf<<<unsigned(grid), kRoThreads, sm ? smem : 0, E.stream>>>(N, ra, E.gv.species.p, E.val(in[0]).data.p,
                                                                E.val(in[1]).data.p, o, final, BWD ? o_or_gE : nullptr,
@@ -2182,8 +2521,13 @@ struct CReadout : COp {
   void forward(CudaEngineImpl& E) override {
     const int64_t N = E.gv.N;
     if (!N) return;
-    launch<false>(E, N, args(E, false), nullptr, E.val(out).data.p, E.final_node_energy.p + E.gv.n0, nullptr, nullptr,
-                  0, 0);
+    static const bool e64 = env_int("TM_MX_E64", 1) != 0;
+    if (E.mixed && e64)
+      launch<false, true>(E, N, args(E, false), nullptr, E.val(out).data.p, E.final_node_energy.p + E.gv.n0, nullptr,
+                          nullptr, 0, 0);
+    else
+      launch<false>(E, N, args(E, false), nullptr, E.val(out).data.p, E.final_node_energy.p + E.gv.n0, nullptr,
+                    nullptr, 0, 0);
   }
   void backward(CudaEngineImpl& E) override {
     const int64_t N = E.gv.N;
