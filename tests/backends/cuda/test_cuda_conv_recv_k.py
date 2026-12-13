@@ -158,6 +158,50 @@ def test_recv_k_fp64_fixed_point(tmp_path):
     _close(default, rows, 1e-11)
 
 
+CHEB_SCRIPT = r'''
+import sys
+import numpy as np
+from support.helpers import make_model, sample_structures
+from support.model_cases import VARIANTS
+from turbomace import load
+from turbomace.export.mace_export import export_model
+from turbomace.neighbors import build_graph
+
+tm = load(export_model(make_model(**VARIANTS["chebyshev_basis"])), device="cuda", precision="fp64", radial="spline")
+out = {}
+for copies in (1, 60):
+    for skin in (0.0, 1.0):
+        g, gc, gp = build_graph(sample_structures() * copies, tm.r_max + skin, tm.species_of)
+        for k, v in tm.compute_graph(g, node_energy=True, cells=gc, pbc=gp).items():
+            out[f"c{copies}/s{skin}/{k}"] = np.asarray(v)
+np.savez(sys.argv[1], **out)
+'''
+
+
+def test_recv_k_fp64_fixed_point_large_contributions(tmp_path):
+    """#766: the unscaled Chebyshev radial basis (r_max 3) gives dE/dH contributions of 2^47 and more, past the
+    fixed-point pass's two-word range; they add their rounded part to the high word directly, so the forces are
+    finite and equal the rows' (TM_CONV_FIXED=0) to rounding, with the same bits from a second process. (They were
+    all NaN before.)"""
+    _cuda()
+    res = {}
+    for tag, extra in (("fixed", {"TM_RECV_SPILL_OK": "1"}), ("again", {"TM_RECV_SPILL_OK": "1"}),
+                       ("rows", {"TM_CONV_FIXED": "0"})):
+        env = python_env()
+        for k in list(env):
+            if k.startswith(("TM_CONV_", "TM_RECV_", "TM_DEBUG", "TM_GRAPH", "TM_DETERMINISTIC")):
+                env.pop(k)
+        env.update(extra, TM_DETERMINISTIC="1", TM_DEBUG="1")
+        path = tmp_path / f"cheb_{tag}.npz"
+        r = run_python(CHEB_SCRIPT, path, cwd=ROOT, env=env, timeout=1800)
+        assert (FIXED in r.stderr) == (tag != "rows"), r.stderr[-2000:]
+        res[tag] = dict(np.load(path))
+    for k, v in res["fixed"].items():
+        assert np.isfinite(v).all(), k
+        assert np.array_equal(v, res["again"][k]), k
+    _close(res["fixed"], res["rows"], 1e-13)
+
+
 def _mem(err):
     """memory_report per model of a run: {model: (per-edge dE/dH row bytes, fixed-point sum bytes)}"""
     return {w[1]: (int(w[2]), int(w[3])) for w in (line.split() for line in err.splitlines()) if w[:1] == ["MEMREP"]}

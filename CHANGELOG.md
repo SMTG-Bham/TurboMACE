@@ -77,7 +77,8 @@
 - CUDA fp64, fixed-point layer-2 receiver: calls that take it no longer plan or hold the per-edge dE/dH rows
   (MACE-MP-0 medium on an A100: Si 32,768 atoms 11.1 -> 5.2 GB, BaTiO3 20,480 11.8 -> 4.4 GB), and most
   contributions take one integer atomic instead of two (BaTiO3 ASE call 52.8 -> 52.2 ms, MACE-MPA-0 58.8 -> 58.2
-  ms); runs stay identical, results within about 1e-15 relative of before (#766).
+  ms); runs stay identical, results within about 1e-15 relative of before. Contributions of 2^47 or more (the
+  unscaled Chebyshev radial basis) stay exact instead of making the forces NaN (#766).
 
 ### Fixes
 

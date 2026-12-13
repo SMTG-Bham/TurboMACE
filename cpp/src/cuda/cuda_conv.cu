@@ -1643,9 +1643,10 @@ struct CConv : COp {
   // pass (K in registers) adds each contribution x to dE/dH[sender] as two 64-bit integers, x = h 2^-4 + l 2^-56
   // (gx_k), with atomics, and one pass adds those sums to dE/dH. Integer sums do not depend on their order, so runs
   // are identical, without the per-edge rows and their sender sums. h is 0 for |x| < 2^-5 (about 99% of the
-  // contributions of MACE-MP-0 / MPA-0 medium), and then only l is added. A contribution of 2^47 or more, or not
-  // finite, makes that dE/dH NaN (the sums themselves wrap only past 2^59 and 2^63: never with flagged-free
-  // contributions to fewer than 4096 edges per sender). Absolute resolution 2^-56 per contribution (#766b; 2^-72
+  // contributions of MACE-MP-0 / MPA-0 medium), and then only l is added. A contribution of 2^47 or more (unscaled
+  // radial bases: Chebyshev) adds its rounded part to h directly and its remainder as usual, so it stays exact; one
+  // of 2^54 or more, or not finite, makes dE/dH NaN (the integer sums wrap, and stay exact, as long as each dE/dH
+  // is below 2^59 and each sender has fewer than 4096 edges). Absolute resolution 2^-56 per contribution (#766b; 2^-72
   // before, about 1e-16 relative in the forces). The ga kernel of a process is this variant or the float atomics.
   // Untiled calls whose convs all take it plan no per-edge rows (fixed_planned, conv_fixed_all).
   static bool conv_fixed_env() {
@@ -2072,9 +2073,17 @@ struct CConv : COp {
           const int K = gx_k();
           auto p2 = [](int e) { return "0x1p" + std::to_string(e); };
           const char* M = "0x1.8p52", *MI = "0x4338000000000000LL";
-          o << "      {\n        const fp x_ = " << x << ";\n"
-            << "        if (!(fabs(x_) < " << p2(51 - K) << ")) atomicOr(gxf, 1);\n"
+          // A contribution of 2^(51-K) or more (rare: unscaled radial bases such as Chebyshev) first adds its
+          // rounded multiple of 2^-K to h directly (exact up to the 63-bit sums), then its remainder (at most
+          // 2^-(K+1)) as usual; only one not finite or of 2^(58-K) or more flags the pass.
+          o << "      {\n        fp x_ = " << x << ";\n"
             << "        unsigned long long* q_ = GX + 2 * (" << at << ");\n"
+            << "        if (!(fabs(x_) < " << p2(51 - K) << ")) {\n"
+            << "          if (fabs(x_) < " << p2(58 - K) << ") {\n"
+            << "            const long long b_ = __double2ll_rn(x_ * " << p2(K) << ");\n"
+            << "            atomicAdd(q_, (unsigned long long)b_);\n"
+            << "            x_ = fma((double)b_, -" << p2(-K) << ", x_);\n"
+            << "          } else {\n            atomicOr(gxf, 1);\n            x_ = 0;\n          }\n        }\n"
             << "        const double t_ = fma(x_, " << p2(K) << ", " << M << ");\n"
             << "        const long long h_ = __double_as_longlong(t_) - " << MI << ";\n"
             << "        const long long l_ = __double_as_longlong(fma(fma(t_ - " << M << ", -" << p2(-K) << ", x_), "
