@@ -1281,6 +1281,15 @@ void launch_act(int64_t n, int fn, fp cst, const fp* x, fp* y, cudaStream_t st);
 // cuda_node_ops.cu: C = A B (row-major, A [m, k], B [k, n], C row stride ldc) on the 3xTF32 kernel; false: not
 // applicable (fp64, TM_REX_TC=0, shapes/alignment), use E.gemm
 bool tc_gemm(CudaEngineImpl& E, int64_t m, int64_t n, int64_t k, const fp* A, const fp* B, fp* C, int64_t ldc);
+// cuda_node_ops.cu: GEMMs in one launch, each distinct C = the sum of its entries' A B (row-major, dense); false: not
+// applicable (nothing launched), make them with tc_gemm / E.gemm
+struct LinGemm {
+  const fp* A;
+  const fp* B;
+  fp* C;
+  int64_t m, n, k;
+};
+bool lin_gemms(CudaEngineImpl& E, const std::vector<LinGemm>& g);
 // exact radial MLP (cuda_radial.cu): is op an exact-mode radial; planned and held bytes (see rex_scratch)
 bool radial_exact(const COp& op);
 int64_t rex_need(const CudaEngineImpl& E, int64_t Ne);
@@ -1313,6 +1322,9 @@ void fold_node_divs(CudaEngineImpl& E);
 // cuda_node_ops.cu (TM_FUSE, #760): fold chains of node ops into fewer launches (the readout tail into an elem_linear and
 // one readout op, an embedding's linear into the next linear's per-element bias), after fold_node_divs (idempotent)
 void fuse_node_ops(CudaEngineImpl& E);
+// cuda_node_ops.cu: a plain linear read only by linears composed into them (TM_LIN_COMPOSE, #763); in program order,
+// before any plan, after fold_node_divs
+void compose_linears(CudaEngineImpl& E);
 // cuda_node_ops.cu: a plain linear (shared weights, no bias) whose work a first conv's basis path takes over
 // (TM_CONV_BASIS_FOLD, cuda_conv.cu): fills f with its blocks, paths and weights and sets its hook (an empty hook
 // clears it). The linear's forward and backward call the hook first; true means the conv did that work this call.

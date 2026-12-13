@@ -909,6 +909,285 @@ __global__ void __launch_bounds__(lsm::T2THREADS, 2) k_lin_tc2(const __grid_cons
   }
 }
 
+// ---------------------------------------------------------------- large-graph linears without TF32 (TM_LIN_BIG, #763)
+// The segments and terms of k_lin_small (one launch per linear and pass, the paths into an output summed in registers,
+// written once) in large tiles for graphs above the small-row limit, where these linears ran one cuBLAS GEMM per path
+// and element range, the paths after the first accumulated through C (beta 1): fp64 always, fp32 with TM_LIN_TC=0.
+// Each output is one sum in a fixed order (terms in order, k ascending) that depends on nothing but its row and
+// column, so tiles, graph replays and runs agree bit for bit.
+// fp64, k_lin_dmma: the DMMA m8n8k4 tensor-core instruction (IEEE fp64 FMAs, as cuBLAS's sm80 dgemm kernels): a CTA
+// owns 64 x BN outputs, warps of 32 x 32 (16 m8n8k4 accumulator tiles), K chunks of 16 through a DS-stage cp.async
+// pipeline. fp32, k_lin_simt: plain FMAs (cuBLAS sgemm's arithmetic, no tensor cores): a CTA owns 128 x BN outputs,
+// a thread 8 x 8 (rows 4 ty + i and 64 + 4 ty + i, columns 4 tx + j and BN/2 + 4 tx + j), K chunks of 8 staged
+// through registers into double-buffered shared memory (A transposed, so the 8 row values are two 16-byte reads).
+// SC as k_lin_tc2's: 1, the outputs times 1 / (a rho + b) (forward); 2, the A rows times it as they are read (backward).
+namespace lsm {
+constexpr int DM = 64, DK = 16, DS = 3, DAS = DK + 4;  // fp64 tile rows, K chunk, stages, A row stride (doubles)
+template <int BN> constexpr int d_bs() { return BN + 4; }   // forward B row stride
+template <int BN> constexpr int d_stage() { return DM * DAS + (DK * (BN + 4) > BN * DAS ? DK * (BN + 4) : BN * DAS); }
+template <int BN> constexpr int d_smem() { return DS * d_stage<BN>() * 8; }
+constexpr int SM_ = 128, SK = 8;  // fp32 SIMT tile rows, K chunk
+}
+template <int BN, int SC>
+__global__ void __launch_bounds__(BN * 2) k_lin_dmma(const __grid_constant__ lsm::Args a) {
+  if constexpr (sizeof(fp) == 8) {
+    using namespace lsm;
+    constexpr int NTH = BN * 2, WN = BN / 32;  // warps: 2 x WN, 32 x 32 each
+    constexpr int BS = d_bs<BN>(), STG = d_stage<BN>();
+    extern __shared__ __align__(16) double smd[];
+    const int b = int(blockIdx.x);
+    int si = 0;
+    while (si + 1 < a.nseg && a.s[si + 1].cta0 <= b) ++si;
+    const Seg S = a.s[si];
+    const int tiles_n = (S.cols + BN - 1) / BN;
+    const int r0 = (b - S.cta0) / tiles_n * DM, c0 = (b - S.cta0) % tiles_n * BN;
+    const int tid = int(threadIdx.x), lane = tid & 31, warp = tid >> 5;
+    const int wm = warp / WN, wn = warp % WN, g = lane >> 2, t = lane & 3;
+    const bool tr = a.trans != 0;
+    const int tend = S.t0 + S.nt;
+    int nst = 0;
+    for (int ti = S.t0; ti < tend; ++ti) nst += (a.t[ti].K + DK - 1) / DK;
+    double acc[4][4][2];
+#pragma unroll
+    for (int i = 0; i < 4; ++i)
+#pragma unroll
+      for (int j = 0; j < 4; ++j) acc[i][j][0] = acc[i][j][1] = 0.0;
+    double rsc[4];  // (SC == 2) the scales of this thread's A rows
+    if constexpr (SC == 2)
+#pragma unroll
+      for (int mi = 0; mi < 4; ++mi) {
+        const int row = r0 + wm * 32 + mi * 8 + g;
+        rsc[mi] = row < S.rows ? double(1) / (a.sa * S.rs[row / S.rd] + a.sb) : 0.0;
+      }
+    int lt = S.t0, lk = 0;
+    auto issue = [&](int buf) {
+      const Term T = a.t[lt];
+      double* Ad = smd + buf * STG;
+      double* Bd = Ad + DM * DAS;
+#pragma unroll
+      for (int j = 0; j < DM * DK / 2 / NTH; ++j) {  // A: 64 rows x 8 vectors of 2
+        const int idx = tid + NTH * j, row = idx >> 3, kv = (idx & 7) * 2, k = lk + kv;
+        const bool ok = r0 + row < S.rows && k < T.K;
+        tc_cp16(&Ad[row * DAS + kv], ok ? T.x + int64_t(r0 + row) * T.K + k : T.x, ok);
+      }
+      if (!tr) {
+#pragma unroll
+        for (int j = 0; j < DK * BN / 2 / NTH; ++j) {  // B [k][n]: 16 k x BN/2 vectors
+          const int idx = tid + NTH * j, kk = idx / (BN / 2), cv = idx % (BN / 2) * 2, k = lk + kk, c = c0 + cv;
+          const bool ok = k < T.K && c < S.cols;
+          tc_cp16(&Bd[kk * BS + cv], ok ? T.w + int64_t(k) * S.cols + c : T.w, ok);
+        }
+      } else {
+#pragma unroll
+        for (int j = 0; j < BN * DK / 2 / NTH; ++j) {  // B^T [n][k]: BN n x 8 vectors (W is [cols, K])
+          const int idx = tid + NTH * j, n = idx >> 3, kv = (idx & 7) * 2, k = lk + kv, c = c0 + n;
+          const bool ok = k < T.K && c < S.cols;
+          tc_cp16(&Bd[n * DAS + kv], ok ? T.w + int64_t(c) * T.K + k : T.w, ok);
+        }
+      }
+      lk += DK;
+      if (lk >= T.K) { ++lt; lk = 0; }
+    };
+#pragma unroll
+    for (int s = 0; s < DS - 1; ++s) {
+      if (s < nst) issue(s);
+      asm volatile("cp.async.commit_group;");
+    }
+    for (int s = 0; s < nst; ++s) {
+      asm volatile("cp.async.wait_group %0;" ::"n"(DS - 2));
+      __syncthreads();  // stage s landed; every warp is done with the stage the next load overwrites
+      if (s + DS - 1 < nst) issue((s + DS - 1) % DS);
+      asm volatile("cp.async.commit_group;");
+      const double* A = smd + (s % DS) * STG;
+      const double* B = A + DM * DAS;
+#pragma unroll
+      for (int kb = 0; kb < DK; kb += 4) {
+        double af[4], bf[4];
+#pragma unroll
+        for (int mi = 0; mi < 4; ++mi) {
+          af[mi] = A[(wm * 32 + mi * 8 + g) * DAS + kb + t];
+          if constexpr (SC == 2) af[mi] *= rsc[mi];
+        }
+#pragma unroll
+        for (int nj = 0; nj < 4; ++nj) {
+          const int n = wn * 32 + nj * 8 + g;
+          bf[nj] = tr ? B[n * DAS + kb + t] : B[(kb + t) * BS + n];
+        }
+#pragma unroll
+        for (int mi = 0; mi < 4; ++mi)
+#pragma unroll
+          for (int nj = 0; nj < 4; ++nj) lsm_dmma(acc[mi][nj][0], acc[mi][nj][1], af[mi], bf[nj]);
+      }
+    }
+    asm volatile("cp.async.wait_group 0;");
+#pragma unroll
+    for (int mi = 0; mi < 4; ++mi) {
+      const int row = r0 + wm * 32 + mi * 8 + g;
+      if (row >= S.rows) continue;
+      double inv = 1.0;
+      if constexpr (SC == 1) inv = double(1) / (a.sa * S.rs[row / S.rd] + a.sb);  // a folded node_div: its arithmetic
+#pragma unroll
+      for (int nj = 0; nj < 4; ++nj) {
+        const int col = c0 + wn * 32 + nj * 8 + 2 * t;
+        if (col >= S.cols) continue;
+        double v0 = acc[mi][nj][0], v1 = acc[mi][nj][1];
+        if (S.bias) {
+          v0 += S.bias[col];
+          v1 += S.bias[col + 1];
+        }
+        if constexpr (SC == 1) {
+          v0 = v0 * inv;
+          v1 = v1 * inv;
+        }
+        double2* yp = reinterpret_cast<double2*>(S.y + int64_t(row) * S.cols + col);
+        if (a.acc) {
+          const double2 o = *yp;
+          v0 += o.x;
+          v1 += o.y;
+        }
+        *yp = make_double2(v0, v1);
+      }
+    }
+  }
+}
+template <int BN, int SC>
+__global__ void __launch_bounds__(BN * 2) k_lin_simt(const __grid_constant__ lsm::Args a) {
+  if constexpr (sizeof(fp) == 4) {
+    using namespace lsm;
+    constexpr int NTH = BN * 2, TX = BN / 8;           // 128 / 8 = 16 thread rows, BN / 8 thread columns
+    constexpr int AL = SM_ * SK / 4 / NTH, BL = SK * BN / 4 / NTH;  // float4 loads per thread and chunk
+    constexpr int AP = SM_ + 4;                         // As row stride (k major)
+    __shared__ __align__(16) float As[2][SK][AP];
+    __shared__ __align__(16) float Bs[2][SK][BN + 4];  // (+4: the transposed stores of two k halves miss each other's banks)
+    const int b = int(blockIdx.x);
+    int si = 0;
+    while (si + 1 < a.nseg && a.s[si + 1].cta0 <= b) ++si;
+    const Seg S = a.s[si];
+    const int tiles_n = (S.cols + BN - 1) / BN;
+    const int r0 = (b - S.cta0) / tiles_n * SM_, c0 = (b - S.cta0) % tiles_n * BN;
+    const int tid = int(threadIdx.x), tx = tid % TX, ty = tid / TX;
+    const bool tr = a.trans != 0;
+    const int tend = S.t0 + S.nt;
+    float acc[8][8];
+#pragma unroll
+    for (int i = 0; i < 8; ++i)
+#pragma unroll
+      for (int j = 0; j < 8; ++j) acc[i][j] = 0.f;
+    float4 ra[AL], rb[BL];
+    const float4 z4 = make_float4(0.f, 0.f, 0.f, 0.f);
+    int lt = S.t0, lk = 0;
+    auto load = [&]() {
+      const Term T = a.t[lt];
+#pragma unroll
+      for (int j = 0; j < AL; ++j) {  // A: 128 rows x 2 vectors
+        const int idx = tid + NTH * j, row = idx >> 1, k = lk + (idx & 1) * 4;
+        ra[j] = r0 + row < S.rows && k < T.K ? *reinterpret_cast<const float4*>(T.x + int64_t(r0 + row) * T.K + k) : z4;
+      }
+      if (!tr) {
+#pragma unroll
+        for (int j = 0; j < BL; ++j) {  // B [k][n]: 8 k x BN/4 vectors
+          const int idx = tid + NTH * j, kk = idx / (BN / 4), c = c0 + idx % (BN / 4) * 4, k = lk + kk;
+          rb[j] = k < T.K && c < S.cols ? *reinterpret_cast<const float4*>(T.w + int64_t(k) * S.cols + c) : z4;
+        }
+      } else {
+#pragma unroll
+        for (int j = 0; j < BL; ++j) {  // B^T [n][k]: BN n x 2 vectors (W is [cols, K])
+          const int idx = tid + NTH * j, n = idx >> 1, k = lk + (idx & 1) * 4, c = c0 + n;
+          rb[j] = k < T.K && c < S.cols ? *reinterpret_cast<const float4*>(T.w + int64_t(c) * T.K + k) : z4;
+        }
+      }
+      lk += SK;
+      if (lk >= T.K) { ++lt; lk = 0; }
+    };
+    auto store = [&](int buf) {
+#pragma unroll
+      for (int j = 0; j < AL; ++j) {
+        const int idx = tid + NTH * j, row = idx >> 1, k = (idx & 1) * 4;
+        As[buf][k][row] = ra[j].x;
+        As[buf][k + 1][row] = ra[j].y;
+        As[buf][k + 2][row] = ra[j].z;
+        As[buf][k + 3][row] = ra[j].w;
+      }
+      if (!tr) {
+#pragma unroll
+        for (int j = 0; j < BL; ++j) {
+          const int idx = tid + NTH * j;
+          *reinterpret_cast<float4*>(&Bs[buf][idx / (BN / 4)][idx % (BN / 4) * 4]) = rb[j];
+        }
+      } else {
+#pragma unroll
+        for (int j = 0; j < BL; ++j) {
+          const int idx = tid + NTH * j, n = idx >> 1, k = (idx & 1) * 4;
+          Bs[buf][k][n] = rb[j].x;
+          Bs[buf][k + 1][n] = rb[j].y;
+          Bs[buf][k + 2][n] = rb[j].z;
+          Bs[buf][k + 3][n] = rb[j].w;
+        }
+      }
+    };
+    float rsc[8];  // (SC == 2) the scales of this thread's rows
+    if constexpr (SC == 2)
+#pragma unroll
+      for (int i = 0; i < 8; ++i) {
+        const int row = r0 + (i < 4 ? 4 * ty + i : SM_ / 2 + 4 * ty + i - 4);
+        rsc[i] = row < S.rows ? float(1) / (a.sa * S.rs[row / S.rd] + a.sb) : 0.f;
+      }
+    int nst = 0;
+    for (int ti = S.t0; ti < tend; ++ti) nst += (a.t[ti].K + SK - 1) / SK;
+    if (nst) load();
+    for (int s = 0; s < nst; ++s) {
+      const int buf = s & 1;
+      store(buf);
+      __syncthreads();  // (two buffers: the stores of chunk s + 1 go to the other one, read by nobody now)
+      if (s + 1 < nst) load();  // in flight during the multiply-adds below
+#pragma unroll
+      for (int k = 0; k < SK; ++k) {
+        const float4 a0 = *reinterpret_cast<const float4*>(&As[buf][k][4 * ty]);
+        const float4 a1 = *reinterpret_cast<const float4*>(&As[buf][k][SM_ / 2 + 4 * ty]);
+        const float4 b0 = *reinterpret_cast<const float4*>(&Bs[buf][k][4 * tx]);
+        const float4 b1 = *reinterpret_cast<const float4*>(&Bs[buf][k][BN / 2 + 4 * tx]);
+        float av[8] = {a0.x, a0.y, a0.z, a0.w, a1.x, a1.y, a1.z, a1.w};
+        const float bv[8] = {b0.x, b0.y, b0.z, b0.w, b1.x, b1.y, b1.z, b1.w};
+        if constexpr (SC == 2)
+#pragma unroll
+          for (int i = 0; i < 8; ++i) av[i] *= rsc[i];
+#pragma unroll
+        for (int i = 0; i < 8; ++i)
+#pragma unroll
+          for (int j = 0; j < 8; ++j) acc[i][j] = fmaf(av[i], bv[j], acc[i][j]);
+      }
+    }
+#pragma unroll
+    for (int i = 0; i < 8; ++i) {
+      const int row = r0 + (i < 4 ? 4 * ty + i : SM_ / 2 + 4 * ty + i - 4);
+      if (row >= S.rows) continue;
+      float inv = 1.f;
+      if constexpr (SC == 1) inv = float(1) / (a.sa * S.rs[row / S.rd] + a.sb);  // a folded node_div: its arithmetic
+#pragma unroll
+      for (int h = 0; h < 2; ++h) {
+        const int col = c0 + h * (BN / 2) + 4 * tx;
+        if (col >= S.cols) continue;
+        float v[4];
+#pragma unroll
+        for (int j = 0; j < 4; ++j) {
+          v[j] = acc[i][4 * h + j];
+          if (S.bias) v[j] += S.bias[col + j];
+          if constexpr (SC == 1) v[j] = v[j] * inv;
+        }
+        float4* yp = reinterpret_cast<float4*>(S.y + int64_t(row) * S.cols + col);
+        if (a.acc) {
+          const float4 o = *yp;
+          v[0] += o.x;
+          v[1] += o.y;
+          v[2] += o.z;
+          v[3] += o.w;
+        }
+        *yp = make_float4(v[0], v[1], v[2], v[3]);
+      }
+    }
+  }
+}
+
 }  // namespace (tc_gemm has external linkage: cuda_radial.cu calls it)
 
 // Plain row-major fp32 GEMM C[m, n] (row stride ldc) = A[m, k] B[k, n] on k_lin_tc2 (3xTF32, for the exact radial
@@ -934,6 +1213,80 @@ bool tc_gemm(CudaEngineImpl& E, int64_t m, int64_t n, int64_t k, const fp* A, co
   a.t[0].K = int(k);
   CK(cudaFuncSetAttribute(k_lin_tc2<sizeof(fp) == 4>, cudaFuncAttributeMaxDynamicSharedMemorySize, lsm::T2_SMEM));
   k_lin_tc2<sizeof(fp) == 4><<<unsigned(ncta), lsm::T2THREADS, lsm::T2_SMEM, E.stream>>>(a);
+  return true;
+}
+
+// Row-major GEMMs in one launch (the conv basis products, #763): each distinct C[m, n] (row stride n) is overwritten by
+// the sum over the entries naming it of A[m, k] B[k, n], those entries' products summed in registers in entry order.
+// fp32 on k_lin_tc2 where tc_gemm applies (an entry alone in its C: tc_gemm's bits), fp64 on k_lin_dmma (unless
+// TM_LIN_BIG=0). False when it does not apply (nothing launched); the caller then makes its own GEMMs.
+bool lin_gemms(CudaEngineImpl& E, const std::vector<LinGemm>& g) {
+  static const bool rex = env_on("TM_REX_TC");
+  static const int big = int(env_int("TM_LIN_BIG", -1));
+  constexpr bool F64 = sizeof(fp) == 8;
+  constexpr int Q = F64 ? 2 : 4;  // k and n in whole 16-byte vectors
+  if (F64 ? big == 0 : !rex || E.tf32) return false;
+  std::vector<const fp*> cs;
+  for (const auto& e : g) {
+    if (e.m <= 0 || e.n <= 0 || e.k <= 0 || e.k % Q || e.n % Q || e.m > INT32_MAX || e.n > INT32_MAX ||
+        e.k > INT32_MAX || ((uintptr_t(e.A) | uintptr_t(e.B) | uintptr_t(e.C)) & 15))
+      return false;
+    if (std::find(cs.begin(), cs.end(), e.C) == cs.end()) cs.push_back(e.C);
+  }
+  for (const fp* c : cs)  // the entries of one C agree on its shape
+    for (const auto& e : g)
+      for (const auto& f : g)
+        if (e.C == c && f.C == c && (e.m != f.m || e.n != f.n)) return false;
+  constexpr int TMr = F64 ? lsm::DM : lsm::T2M, TNc = F64 ? 64 : lsm::T2N;
+  lsm::Args a{};
+  int64_t ncta = 0;
+  auto flush = [&]() {
+    if (!a.nseg) return;
+    if constexpr (F64) {
+      CK(cudaFuncSetAttribute(k_lin_dmma<64, 0>, cudaFuncAttributeMaxDynamicSharedMemorySize, lsm::d_smem<64>()));
+      k_lin_dmma<64, 0><<<unsigned(ncta), 128, size_t(lsm::d_smem<64>()), E.stream>>>(a);
+    } else {
+      CK(cudaFuncSetAttribute(k_lin_tc2<true>, cudaFuncAttributeMaxDynamicSharedMemorySize, lsm::T2_SMEM));
+      k_lin_tc2<true><<<unsigned(ncta), lsm::T2THREADS, lsm::T2_SMEM, E.stream>>>(a);
+    }
+    a = lsm::Args{};
+    ncta = 0;
+  };
+  for (const fp* c : cs) {
+    int nt = 0;
+    for (const auto& e : g) nt += e.C == c;
+    if (nt > lsm::MAXTERM) return false;  // (only before the first launch: checked for every C first)
+  }
+  for (const fp* c : cs) {
+    int nt = 0;
+    for (const auto& e : g) nt += e.C == c;
+    const int64_t m = std::find_if(g.begin(), g.end(), [&](const LinGemm& e) { return e.C == c; })->m;
+    const int64_t n = std::find_if(g.begin(), g.end(), [&](const LinGemm& e) { return e.C == c; })->n;
+    const int64_t nc = (m + TMr - 1) / TMr * ((n + TNc - 1) / TNc);
+    int nterm = 0;
+    for (int i = 0; i < a.nseg; ++i) nterm += a.s[i].nt;
+    if (a.nseg == lsm::MAXSEG || nterm + nt > lsm::MAXTERM || ncta + nc > INT32_MAX) flush();
+    if (nc > INT32_MAX) return false;  // (nothing of this C launched)
+    nterm = 0;
+    for (int i = 0; i < a.nseg; ++i) nterm += a.s[i].nt;
+    lsm::Seg& sg = a.s[a.nseg++];
+    sg.y = const_cast<fp*>(c);
+    sg.rows = int(m);
+    sg.cols = int(n);
+    sg.cta0 = int(ncta);
+    sg.t0 = nterm;
+    sg.nt = nt;
+    sg.rd = 1;
+    for (const auto& e : g)
+      if (e.C == c) {
+        lsm::Term& t = a.t[nterm++];
+        t.x = e.A;
+        t.w = e.B;
+        t.K = int(e.k);
+      }
+    ncta += nc;
+  }
+  flush();
   return true;
 }
 
@@ -972,6 +1325,7 @@ struct CLinear : COp {
   // in full fp32): cuBLAS above the small-row limit
   bool fp32_exact = false;
   std::function<bool(CudaEngineImpl&, bool)> fold_hook;  // (linear_fold) true: a conv did this call's work
+  std::vector<std::vector<double>> W_h;  // the program's float64 weights (compose_linears; then freed)
   CLinear(const Params& p, bool elem) : per_elem(elem) {
     ir_in = Irreps::from(p.ints("irreps_in"));
     ir_out = Irreps::from(p.ints("irreps_out"));
@@ -981,6 +1335,7 @@ struct CLinear : COp {
       DBuf<fp> w;
       w.upload(p.reals("w" + std::to_string(k)));
       W.push_back(std::move(w));
+      W_h.push_back(p.reals("w" + std::to_string(k)));
     }
     if (p.has("bias_blocks"))
       for (auto bo : p.ints("bias_blocks")) {
@@ -989,15 +1344,7 @@ struct CLinear : COp {
         bias.push_back({int(bo), std::move(b)});
       }
     // the small-row kernel needs every multiplicity a multiple of its 16-byte vector width (the narrow kernel not)
-    ls_ok = nw_ok = true;
-    for (const Irreps* ir : {&ir_in, &ir_out})
-      for (const auto& B : ir->b) ls_ok = ls_ok && B.mul % lsm::VW == 0;
-    for (size_t b = 0; b < std::max(ir_in.b.size(), ir_out.b.size()); ++b) {  // paths per block within one launch
-      int ni = 0, no = 0;
-      for (const auto& pq : paths) ni += pq.first == int(b), no += pq.second == int(b);
-      nw_ok = nw_ok && ni <= lsm::MAXTERM && no <= lsm::MAXTERM;
-    }
-    ls_ok = ls_ok && nw_ok;
+    set_ok();
     nw_mode = int(env_int("TM_LIN_NARROW", -1));
     const char* v = std::getenv("TM_LIN_SMALL");
     ls_mode = v ? std::atoi(v) : -1;
@@ -1018,6 +1365,20 @@ struct CLinear : COp {
     tc2_mode = v2 ? std::atoi(v2) : -1;
     const char* v2n = std::getenv("TM_LIN_TC2_N");
     tc2_min_n = v2n ? int64_t(std::atoll(v2n)) : int64_t(0);
+    big_mode = int(env_int("TM_LIN_BIG", -1));
+    big_bn = int(env_int("TM_LIN_BIG_BN", 0));
+    big_max_n = env_int("TM_LIN_BIG_N", 16384);
+  }
+  void set_ok() {  // (also after compose_linears changed the irreps and paths)
+    ls_ok = nw_ok = true;
+    for (const Irreps* ir : {&ir_in, &ir_out})
+      for (const auto& B : ir->b) ls_ok = ls_ok && B.mul % lsm::VW == 0;
+    for (size_t b = 0; b < std::max(ir_in.b.size(), ir_out.b.size()); ++b) {  // paths per block within one launch
+      int ni = 0, no = 0;
+      for (const auto& pq : paths) ni += pq.first == int(b), no += pq.second == int(b);
+      nw_ok = nw_ok && ni <= lsm::MAXTERM && no <= lsm::MAXTERM;
+    }
+    ls_ok = ls_ok && nw_ok;
   }
   // Small-row path (TM_LIN_SMALL, k_lin_small). TM_LIN_SMALL=0 off, 1 forced; default: while the whole graph has
   // at most TM_LIN_SMALL_N nodes (E.g.N, so tiles and checkpoint replays take the same path as an untiled call)
@@ -1031,11 +1392,22 @@ struct CLinear : COp {
   int tc_mode = -1;  // TM_LIN_TC: 0 off, 1 forced (fp32), default: fp32 graphs above the small-row limit
   int tc2_mode = -1;      // TM_LIN_TC2: 0 the 64 x 64 tile kernel, 1 forced 128 x 64; default from tc2_min_n nodes
   int64_t tc2_min_n = 0;  // TM_LIN_TC2_N
+  // TM_LIN_BIG (#763): the large-tile kernels without TF32 (k_lin_dmma in fp64, k_lin_simt in fp32 with TM_LIN_TC=0)
+  // take the graphs above the small-row limit, which ran one cuBLAS GEMM per path and element range: 0 off (cuBLAS),
+  // 1 forced at any size, default from TM_LIN_SMALL_N to TM_LIN_BIG_N nodes (16384: on A100 they are ~10% faster
+  // than the GEMMs at 4096 atoms, as fast at 20480 and up to 4% slower at 32768, where cuBLAS keeps them).
+  // TM_LIN_BIG_BN: their output columns per CTA (64, the default, faster in both precisions on A100; or 128)
+  int big_mode = -1, big_bn = 0;
+  int64_t big_max_n = 16384;
+  bool big() const { return sizeof(fp) == 8 || tc_mode == 0; }  // the "tc" path runs the kernels without TF32
   bool use_tc(const CudaEngineImpl& E, const void* x, const void* y) const {
-    if (sizeof(fp) != 4 || !ls_ok || fp32_exact || tc_mode == 0 || ((uintptr_t(x) | uintptr_t(y)) & 15)) return false;
+    if (!ls_ok || ((uintptr_t(x) | uintptr_t(y)) & 15)) return false;
+    if (big()) return big_mode != 0 && (big_mode == 1 || (E.g.N > ls_max_n && E.g.N <= big_max_n));
+    if (fp32_exact) return false;  // (TF32 below: the big kernels above run without it)
     return tc_mode == 1 || E.g.N > ls_max_n;
   }
-  bool tc2_on(const CudaEngineImpl& E) const {  // the TF32 path takes the 128 x 64 kernel
+  bool tc2_on(const CudaEngineImpl& E) const {  // the TF32 path takes the 128 x 64 kernel (the large-tile ones: like it,
+    if (big()) return true;                     // they scale the rows of a folded node_div's dE/dy as they read them)
     return tc_chain == 1 && tc2_mode != 0 && (tc2_mode == 1 || E.g.N >= tc2_min_n);
   }
   bool use_small(const CudaEngineImpl& E, const void* x, const void* y) const {
@@ -1071,8 +1443,11 @@ struct CLinear : COp {
     lsm::Args A{};
     A.trans = bwd ? 1 : 0;
     A.acc = accumulate ? 1 : 0;
-    const bool tc2 = tc && tc2_on(E);  // the 128 x 64 kernel
-    if (rs && (bwd ? tc2 : !narrow && !accumulate)) {
+    const bool bg = tc && big();             // k_lin_dmma / k_lin_simt
+    const bool tc2 = tc && !bg && tc2_on(E);  // the 128 x 64 kernel
+    const int bbn = big_bn == 128 ? 128 : 64;
+    const int bbm = sizeof(fp) == 8 ? lsm::DM : lsm::SM_;
+    if (rs && (bwd ? tc2 || bg : !narrow && !accumulate)) {
       A.scale = 1;
       A.sa = fold->a;
       A.sb = fold->b;
@@ -1110,8 +1485,21 @@ struct CLinear : COp {
         kmax = 0;
         return;
       }
-      const bool scf = A.scale && !A.trans, scb = A.scale && A.trans;  // (a folded node_div; scb: tc2 only)
-      if (A.nseg && ncta && tc && tc2) {
+      const bool scf = A.scale && !A.trans, scb = A.scale && A.trans;  // (a folded node_div; scb: tc2 and big only)
+      if (A.nseg && ncta && bg) {
+        const int sc = scb ? 2 : scf ? 1 : 0;
+        if constexpr (sizeof(fp) == 8) {
+          auto kf = bbn == 128 ? (sc == 2 ? k_lin_dmma<128, 2> : sc ? k_lin_dmma<128, 1> : k_lin_dmma<128, 0>)
+                               : (sc == 2 ? k_lin_dmma<64, 2> : sc ? k_lin_dmma<64, 1> : k_lin_dmma<64, 0>);
+          const int smem = bbn == 128 ? lsm::d_smem<128>() : lsm::d_smem<64>();
+          CK(cudaFuncSetAttribute(kf, cudaFuncAttributeMaxDynamicSharedMemorySize, smem));  // (above 48 KB)
+          kf<<<unsigned(ncta), unsigned(2 * bbn), size_t(smem), E.stream>>>(A);
+        } else {
+          auto kf = bbn == 128 ? (sc == 2 ? k_lin_simt<128, 2> : sc ? k_lin_simt<128, 1> : k_lin_simt<128, 0>)
+                               : (sc == 2 ? k_lin_simt<64, 2> : sc ? k_lin_simt<64, 1> : k_lin_simt<64, 0>);
+          kf<<<unsigned(ncta), unsigned(2 * bbn), 0, E.stream>>>(A);
+        }
+      } else if (A.nseg && ncta && tc && tc2) {
         constexpr bool F32 = sizeof(fp) == 4;
         auto kf = scb ? k_lin_tc2<F32, 2> : scf ? k_lin_tc2<F32, 1> : k_lin_tc2<F32, 0>;
         CK(cudaFuncSetAttribute(kf, cudaFuncAttributeMaxDynamicSharedMemorySize, lsm::T2_SMEM));  // (above 48 KB; per device)
@@ -1168,7 +1556,8 @@ struct CLinear : COp {
         s.t0 = nterm;
         s.nt = np;
         nout += rows * By.mul;
-        ncta += tc2 ? int((rows + lsm::T2M - 1) / lsm::T2M) * ((By.mul + lsm::T2N - 1) / lsm::T2N)
+        ncta += bg ? int((rows + bbm - 1) / bbm) * ((By.mul + bbn - 1) / bbn)
+              : tc2 ? int((rows + lsm::T2M - 1) / lsm::T2M) * ((By.mul + lsm::T2N - 1) / lsm::T2N)
               : tc ? int((rows + lsm::TCM - 1) / lsm::TCM) * ((By.mul + lsm::TCN - 1) / lsm::TCN)
                    : int((rows + tm - 1) / tm) * ((By.mul + lsm::TN - 1) / lsm::TN);
         for (size_t k = 0; k < paths.size(); ++k) {
@@ -2109,6 +2498,118 @@ bool linear_fold(COp& op, LinearFoldView& f, std::function<bool(CudaEngineImpl&,
   for (const auto& w : L->W) f.W.push_back(w.p);
   L->fold_hook = std::move(hook);
   return true;
+}
+
+// TM_LIN_COMPOSE (#763; 0 off): a plain linear P (no per-element weights, bias, folded node_div or hook) whose
+// output is read only by linears and elem_linears (as their one input) and is no output of the call is composed
+// into them: each reader R reads P's input instead, with the weights W_P W_R of every path pair through P's output
+// blocks (float64 products of the program's weights, rounded once; per element for an elem_linear), and P goes.
+// P's products and its pass over the features are saved, forward and backward (MACE-MPA-0: the first layer's
+// product linear into the second layer's up and skip linears and the first readout). In program order, before any
+// plan and before the convs' preparation (which may fold a composed linear into the conv basis).
+// a per-element bias on the linear's output (#760's CLinear::ebias): never composed, as P or R
+static bool elem_bias(const CLinear& L) { return L.ebias.p != nullptr; }
+
+void compose_linears(CudaEngineImpl& E) {
+  static const bool on = env_int("TM_LIN_COMPOSE", 1) != 0;
+  auto& ops = E.ops;
+  auto listed = [](const std::vector<int>& v, int k) { return std::find(v.begin(), v.end(), k) != v.end(); };
+  auto readers = [&](int v) {
+    std::vector<int> r;
+    for (int i = 0; i < int(ops.size()); ++i)
+      if (listed(ops[size_t(i)]->in, v)) r.push_back(i);
+    return r;
+  };
+  auto lin = [&](int i) {  // a linear with nothing folded into it, reading one value, its float64 weights kept
+    auto* L = dynamic_cast<CLinear*>(ops[size_t(i)].get());
+    return L && !L->fold && !L->fold_hook && !elem_bias(*L) && L->in.size() == 1 && L->W_h.size() == L->paths.size()
+               ? L
+               : nullptr;
+  };
+  auto candidate = [&](int j) {  // P = ops[j] composes into its readers
+    CLinear* P = lin(j);
+    if (!P || P->per_elem || !P->bias.empty() || P->in[0] == P->out || listed(E.out_values, P->out) ||
+        listed(E.grad_out_values, P->out))
+      return false;
+    const auto rs = readers(P->out);
+    if (rs.empty()) return false;
+    for (int i : rs) {
+      CLinear* R = lin(i);
+      if (!R) return false;
+      for (size_t k = 0; k < R->paths.size(); ++k) {  // (an elem_linear: [elements][mul_in][mul_out] per path)
+        const size_t mm = size_t(R->ir_in.b[size_t(R->paths[k].first)].mul) *
+                          size_t(R->ir_out.b[size_t(R->paths[k].second)].mul);
+        if (!mm || R->W_h[k].size() % mm || (!R->per_elem && R->W_h[k].size() != mm)) return false;
+      }
+    }
+    return true;
+  };
+  bool any = false;
+  for (int j = 0; on && !any && j < int(ops.size()); ++j) any = candidate(j);
+  if (any) {
+    E.reorder_ops(false);  // program order (a tiled plan may have moved ops); the next plan orders them again
+    for (int j = 0; j < int(ops.size()); ++j) {
+      if (!candidate(j)) continue;
+      CLinear* P = lin(j);
+      const int v = P->out, x = P->in[0];
+      for (int i : readers(v)) {
+        CLinear* R = lin(i);
+        std::vector<std::pair<int, int>> np;
+        std::vector<std::vector<double>> nw;
+        for (size_t kp = 0; kp < P->paths.size(); ++kp)
+          for (size_t kr = 0; kr < R->paths.size(); ++kr) {
+            const auto [bi, bm] = P->paths[kp];
+            if (R->paths[kr].first != bm) continue;
+            const int bo = R->paths[kr].second;
+            const size_t MI = size_t(P->ir_in.b[size_t(bi)].mul), MM = size_t(P->ir_out.b[size_t(bm)].mul),
+                         MO = size_t(R->ir_out.b[size_t(bo)].mul);
+            const size_t ne = R->W_h[kr].size() / (MM * MO);
+            size_t q = 0;
+            while (q < np.size() && np[q] != std::make_pair(bi, bo)) ++q;
+            if (q == np.size()) {
+              np.push_back({bi, bo});
+              nw.emplace_back(ne * MI * MO, 0.0);
+            }
+            const double* wp = P->W_h[kp].data();
+            for (size_t e = 0; e < ne; ++e) {
+              const double* wr = R->W_h[kr].data() + e * MM * MO;
+              double* o = nw[q].data() + e * MI * MO;
+              for (size_t a = 0; a < MI; ++a)
+                for (size_t m = 0; m < MM; ++m) {
+                  const double f = wp[a * MM + m];
+                  for (size_t c = 0; c < MO; ++c) o[a * MO + c] += f * wr[m * MO + c];
+                }
+            }
+          }
+        R->ir_in = P->ir_in;
+        R->paths = np;
+        R->W_h = nw;
+        R->W.clear();
+        for (const auto& w : nw) {
+          DBuf<fp> d;
+          d.upload(w);
+          R->W.push_back(std::move(d));
+        }
+        R->set_ok();
+        R->in[0] = x;
+      }
+      DValue& V = E.val(v);  // never computed (as a folded node_div's output)
+      V.folded = true;
+      V.needs_grad = false;
+      V.kind = Kind::NodeFeat;
+      V.ir = Irreps{};
+      V.data = Slot{};
+      V.grad = Slot{};
+      ops.erase(ops.begin() + j);
+      --j;
+      if (env_flag("TM_DEBUG")) fprintf(stderr, "linears: a linear composed into its readers\n");
+    }
+    for (size_t i = 0; i < ops.size(); ++i) ops[i]->order = int(i);
+    E.plan_key[0] = -1;
+    E.stale_graph();
+  }
+  for (auto& op : ops)  // (the float64 weights serve only this pass)
+    if (auto* L = dynamic_cast<CLinear*>(op.get())) std::vector<std::vector<double>>().swap(L->W_h);
 }
 
 void field_prepare(CudaEngineImpl& E, int64_t S) {

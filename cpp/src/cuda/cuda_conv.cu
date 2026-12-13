@@ -1295,7 +1295,14 @@ struct CConv : COp {
     for (const auto& pk : bs.fpairs) first[size_t(bs.lf.paths[size_t(pk[1])].second)] = 2;
     for (size_t b = 0; b < io.b.size(); ++b)
       if (first[b] == 1) CK(cudaMemsetAsync(Yo + N * io.b[b].off, 0, sizeof(fp) * size_t(N * io.block_dim(int(b))), E.stream));
+    std::vector<LinGemm> lg;  // all products in one launch (#763), the pairs into one block summed in registers
     for (size_t q = 0; q < bs.fpairs.size(); ++q) {
+      const auto& I = host.ins[size_t(bs.fpairs[q][0])];
+      const auto& B = io.b[size_t(bs.lf.paths[size_t(bs.fpairs[q][1])].second)];
+      lg.push_back({bs.P.p + int64_t(I.sh_off) * N * ZK, bs.G.p + bs.goff[q], Yo + N * B.off, N * (2 * B.l + 1), B.mul, ZK});
+    }
+    const bool one = lin_gemms(E, lg);
+    for (size_t q = 0; q < bs.fpairs.size() && !one; ++q) {
       const auto& I = host.ins[size_t(bs.fpairs[q][0])];
       const int ob = bs.lf.paths[size_t(bs.fpairs[q][1])].second;
       const auto& B = io.b[size_t(ob)];
@@ -1316,13 +1323,20 @@ struct CConv : COp {
     const fp* GY = E.val(bs.lin->out).grad.p;
     std::vector<int> hits(size_t(bs.nY), 0);  // pairs per harmonic block (index l^2)
     for (const auto& pk : bs.fpairs) ++hits[size_t(host.ins[size_t(pk[0])].sh_off)];
-    const bool once = std::none_of(hits.begin(), hits.end(), [](int h) { return h > 1; });
+    std::vector<LinGemm> lg;  // all products in one launch (#763), the pairs into one harmonic block summed in registers
+    for (size_t q = 0; q < bs.fpairs.size(); ++q) {
+      const auto& I = host.ins[size_t(bs.fpairs[q][0])];
+      const auto& B = io.b[size_t(bs.lf.paths[size_t(bs.fpairs[q][1])].second)];
+      lg.push_back({GY + N * B.off, bs.Gt.p + bs.goff[q], bs.P.p + int64_t(I.sh_off) * N * ZK, N * (2 * B.l + 1), ZK, B.mul});
+    }
+    const bool one = lin_gemms(E, lg);
+    const bool once = one || std::none_of(hits.begin(), hits.end(), [](int h) { return h > 1; });
     if (!once) CK(cudaMemsetAsync(bs.P.p, 0, size_t(N * bs.nY * ZK) * sizeof(fp), E.stream));
     else
       for (int l = 0; l * l < bs.nY; ++l)
         if (hits[size_t(l * l)] == 0)
           CK(cudaMemsetAsync(bs.P.p + int64_t(l * l) * N * ZK, 0, size_t(N * (2 * l + 1) * ZK) * sizeof(fp), E.stream));
-    for (size_t q = 0; q < bs.fpairs.size(); ++q) {
+    for (size_t q = 0; q < bs.fpairs.size() && !one; ++q) {
       const auto& I = host.ins[size_t(bs.fpairs[q][0])];
       const auto& B = io.b[size_t(bs.lf.paths[size_t(bs.fpairs[q][1])].second)];
       basis_gemm(E, N * (2 * B.l + 1), ZK, B.mul, GY + N * B.off, bs.Gt.p + bs.goff[q],
@@ -1336,7 +1350,7 @@ struct CConv : COp {
     bs.fwd = false;
     if (!basis_now(E, hx)) return false;
     const int64_t N = E.gv.N, C = host.C, ZK = int64_t(bs.Z) * bs.Kp;
-    const int np = int(host.ins.size());
+    int np = int(host.ins.size());
     bs.folded = bs.lin && !bs.lf.taken() &&
                 std::find(E.out_values.begin(), E.out_values.end(), out) == E.out_values.end() &&
                 std::find(E.grad_out_values.begin(), E.grad_out_values.end(), out) == E.grad_out_values.end();
@@ -1350,7 +1364,21 @@ struct CConv : COp {
       return true;
     }
     fp* O = E.val(out).data.p;
-    if (!bs.out_once) CK(cudaMemsetAsync(O, 0, size_t(N * host.ir_out.dim) * sizeof(fp), E.stream));
+    std::vector<LinGemm> lg;  // all products in one launch (#763), the paths into one block summed in registers
+    std::vector<char> hit(host.ir_out.b.size(), 0);
+    for (int i = 0; i < np; ++i) {
+      const auto& I = host.ins[size_t(i)];
+      const auto& B = host.ir_out.b[size_t(I.out_block)];
+      hit[size_t(I.out_block)] = 1;
+      lg.push_back({bs.P.p + int64_t(I.sh_off) * N * ZK, bs.Qf.p + int64_t(i) * ZK * C, O + N * B.off, N * (2 * B.l + 1), C, ZK});
+    }
+    if (lin_gemms(E, lg)) {
+      for (size_t b = 0; b < hit.size(); ++b)
+        if (!hit[b])
+          CK(cudaMemsetAsync(O + N * host.ir_out.b[b].off, 0, sizeof(fp) * size_t(N * host.ir_out.block_dim(int(b))), E.stream));
+      np = 0;
+    }
+    if (np && !bs.out_once) CK(cudaMemsetAsync(O, 0, size_t(N * host.ir_out.dim) * sizeof(fp), E.stream));
     for (int i = 0; i < np; ++i) {  // rows (n, m) of the path's block: one product
       const auto& I = host.ins[size_t(i)];
       const auto& B = host.ir_out.b[size_t(I.out_block)];
@@ -1374,11 +1402,18 @@ struct CConv : COp {
     }
     const int64_t N = E.gv.N, C = host.C, ZK = int64_t(bs.Z) * bs.Kp, nY = bs.nY;
     const fp* GO = E.val(out).grad.p;
-    if (!bs.y_once) CK(cudaMemsetAsync(bs.P.p, 0, size_t(N * nY * ZK) * sizeof(fp), E.stream));
+    std::vector<LinGemm> lg;  // all products in one launch (#763), the paths into one harmonic block summed in registers
+    for (size_t i = 0; i < host.ins.size(); ++i) {
+      const auto& I = host.ins[i];
+      const auto& B = host.ir_out.b[size_t(I.out_block)];
+      lg.push_back({GO + N * B.off, bs.Qt.p + int64_t(i) * ZK * C, bs.P.p + int64_t(I.sh_off) * N * ZK, N * (2 * B.l + 1), ZK, C});
+    }
+    const bool one = lin_gemms(E, lg);
+    if (!bs.y_once && !one) CK(cudaMemsetAsync(bs.P.p, 0, size_t(N * nY * ZK) * sizeof(fp), E.stream));
     else
       for (int l : bs.y_unused)
         CK(cudaMemsetAsync(bs.P.p + int64_t(l * l) * N * ZK, 0, size_t(N * (2 * l + 1) * ZK) * sizeof(fp), E.stream));
-    for (size_t i = 0; i < host.ins.size(); ++i) {
+    for (size_t i = 0; i < host.ins.size() && !one; ++i) {
       const auto& I = host.ins[i];
       const auto& B = host.ir_out.b[size_t(I.out_block)];
       const int64_t d = 2 * B.l + 1;

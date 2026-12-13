@@ -115,6 +115,8 @@ def adapt(name: str, source: str) -> str:
         source = once(source,
                       "    const bool sc_rows = fold && rows_bwd && X.needs_grad && N > 0 && use_tc(E, gy, gx) && tc2_on(E);\n",
                       "    const bool sc_rows = false;\n    (void)rows_bwd;\n")
+        # (compose_linears: the small-row eligibility it refreshes is CUDA-only)
+        source = once(source, "        R->set_ok();\n", "")
     if name == "cuda_engine.cu":
         source = once(source,
                       '               "%.2f GiB for %lld edges, with %.2f GiB available, and receiver tiling (which computes them per tile) is "\n'
@@ -207,7 +209,16 @@ def adapt(name: str, source: str) -> str:
         source = once(source,
                       "// cuda_node_ops.cu: C = A B (row-major, A [m, k], B [k, n], C row stride ldc) on the 3xTF32 kernel; false: not\n"
                       "// applicable (fp64, TM_REX_TC=0, shapes/alignment), use E.gemm\n"
-                      "bool tc_gemm(CudaEngineImpl& E, int64_t m, int64_t n, int64_t k, const fp* A, const fp* B, fp* C, int64_t ldc);\n",
+                      "bool tc_gemm(CudaEngineImpl& E, int64_t m, int64_t n, int64_t k, const fp* A, const fp* B, fp* C, int64_t ldc);\n"
+                      "// cuda_node_ops.cu: GEMMs in one launch, each distinct C = the sum of its entries' A B (row-major, dense); false: not\n"
+                      "// applicable (nothing launched), make them with tc_gemm / E.gemm\n"
+                      "struct LinGemm {\n"
+                      "  const fp* A;\n"
+                      "  const fp* B;\n"
+                      "  fp* C;\n"
+                      "  int64_t m, n, k;\n"
+                      "};\n"
+                      "bool lin_gemms(CudaEngineImpl& E, const std::vector<LinGemm>& g);\n",
                       "")
         # Polar ops and the long-range entry points are defined only in cuda_polar.cu, which HIP does not compile.
         source = once(source,
