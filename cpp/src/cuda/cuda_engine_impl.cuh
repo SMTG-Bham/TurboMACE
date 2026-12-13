@@ -1283,6 +1283,14 @@ void field_prepare(CudaEngineImpl& E, int64_t S);
 void grad_system_sums(const CudaEngineImpl& E, int id, int64_t S, double* out);
 // k_act (cuda_node_ops.cu), also run by the attention edge MLP's original path (TM_ATT_MLP=0)
 void launch_act(int64_t n, int fn, fp cst, const fp* x, fp* y, cudaStream_t st);
+// a folded node_div's scale in lin_gemms (fp64): mode 1, the outputs times 1 / (a rho + b); 2, the A rows times it as
+// they are read; row r of an entry belongs to node r / (m / N)
+struct LinScale {
+  const fp* rs = nullptr;
+  fp a = 0, b = 1;
+  int mode = 0;
+  int64_t N = 0;
+};
 // cuda_node_ops.cu: C = A B (row-major, A [m, k], B [k, n], C row stride ldc) on the 3xTF32 kernel; false: not
 // applicable (fp64, TM_REX_TC=0, shapes/alignment), use E.gemm
 bool tc_gemm(CudaEngineImpl& E, int64_t m, int64_t n, int64_t k, const fp* A, const fp* B, fp* C, int64_t ldc);
@@ -1294,7 +1302,8 @@ struct LinGemm {
   fp* C;
   int64_t m, n, k;
 };
-bool lin_gemms(CudaEngineImpl& E, const std::vector<LinGemm>& g);
+// (dry: only whether the call would take the products, nothing launched; sc: LinScale)
+bool lin_gemms(CudaEngineImpl& E, const std::vector<LinGemm>& g, const LinScale* sc = nullptr, bool dry = false);
 // exact radial MLP (cuda_radial.cu): is op an exact-mode radial; planned and held bytes (see rex_scratch)
 bool radial_exact(const COp& op);
 int64_t rex_need(const CudaEngineImpl& E, int64_t Ne);
@@ -1343,8 +1352,11 @@ struct LinearFoldView {
   std::function<bool()> taken;             // true when the linear's inputs are no longer x (and a folded rho)
   // the folded node_div (none: no-ops): its scale on the linear's output y in place; and its backward, dE/drho and
   // dE/dy scaled in place to the dE/d(unscaled y) the products read
+  // (div_bwd's flag false: dE/drho only, the products scaling dE/dy as they read it); div_scale: the folded node_div's
+  // rho, a and b (false: none)
   std::function<void(CudaEngineImpl&, fp*)> div_fwd;
-  std::function<void(CudaEngineImpl&)> div_bwd;
+  std::function<void(CudaEngineImpl&, bool)> div_bwd;
+  std::function<bool(CudaEngineImpl&, LinScale&)> div_scale;
 };
 bool linear_fold(COp& op, LinearFoldView& f, std::function<bool(CudaEngineImpl&, bool)> hook);
 

@@ -10,6 +10,8 @@
 
 ### Performance
 
+- CUDA: faster elementwise kernels (geometry, harmonics gradients, readout, gradient zeroing; fp64 density scale in
+  the basis products): 32,768-atom MACE-MP-0 1.01 -> 0.67 ms fp32, 1.88 -> 0.97 ms fp64 of GPU time. Same bits (#746).
 - CUDA: fewer kernels per call: the last layer's tail and both readouts in one kernel, the first skip folded into a
   bias, spline rows located once (MACE-MP-0 Si 64 atoms: 45 -> 27 kernels, 0.55 -> 0.48 ms per ASE call fp32, 0.73 ->
   0.66 fp64; 7% at 512 atoms). Same results to rounding; `TM_FUSE=0` restores the separate ops (#760).

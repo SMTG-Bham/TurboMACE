@@ -20,18 +20,16 @@ namespace {
 
 // ============================================================================ kernels
 
-__global__ void k_geom(int64_t N, int64_t E, const double* __restrict__ pos, const double* __restrict__ shifts,
-                       const int32_t* __restrict__ ishifts, const double* __restrict__ cells,
-                       const int32_t* __restrict__ gsys, const uint8_t* __restrict__ isp,
-                       const int8_t* __restrict__ is8, const int32_t* __restrict__ is32,
-                       const int64_t* __restrict__ node_perm, const int32_t* __restrict__ edge_perm,
-                       const int32_t* __restrict__ snd, const int32_t* __restrict__ rcv,
-                       double* vec, double* r, fp* Y, int L, int nY, int* error, int yzx, double r_dead,
-                       fp* rf) {
-  const int64_t e = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
-  if (e < N && (!isfinite(pos[3 * e]) || !isfinite(pos[3 * e + 1]) || !isfinite(pos[3 * e + 2])))
-    atomicOr(error, 1);
-  if (e >= E) return;
+// k_geom's per-edge part: vec, r (and rf), and the unit vector (of (y, z, x) for yzx) when the edge is live (not a
+// dead skin slot) and Y is computed here
+__device__ __forceinline__ bool geom_edge(int64_t e, const double* __restrict__ pos, const double* __restrict__ shifts,
+                                          const int32_t* __restrict__ ishifts, const double* __restrict__ cells,
+                                          const int32_t* __restrict__ gsys, const uint8_t* __restrict__ isp,
+                                          const int8_t* __restrict__ is8, const int32_t* __restrict__ is32,
+                                          const int64_t* __restrict__ node_perm, const int32_t* __restrict__ edge_perm,
+                                          const int32_t* __restrict__ snd, const int32_t* __restrict__ rcv,
+                                          double* vec, double* r, fp* Y, int* error, int yzx, double r_dead, fp* rf,
+                                          double uw[3]) {
   const int64_t ue = edge_perm ? edge_perm[e] : e;
   const int64_t s = node_perm[snd[e]], t = node_perm[rcv[e]];
   double v[3];
@@ -55,36 +53,67 @@ __global__ void k_geom(int64_t N, int64_t E, const double* __restrict__ pos, con
   const double len = sqrt(r2);
   r[e] = len;
   if (rf) rf[e] = fp(len);  // the distance value in the feature precision (k_cvt before, #756)
-  if (len >= r_dead) return;  // a dead skin slot (edge_dead_radius): no op reads its vec or Y row
+  if (len >= r_dead) return false;  // a dead skin slot (edge_dead_radius): no op reads its vec or Y row
   for (int k = 0; k < 3; ++k) vec[3 * e + k] = v[k];
-  if (!Y) return;  // harmonics computed per tile instead
+  if (!Y) return true;  // harmonics computed per tile instead
   const double inv = 1.0 / len;
   const double uv[3] = {v[0] * inv, v[1] * inv, v[2] * inv};
   if (yzx) {  // PolarMACE: harmonics of (y, z, x)
-    const double uyzx[3] = {uv[1], uv[2], uv[0]};
-    sph_store(L, nY, uyzx, Y + e * nY);
+    uw[0] = uv[1], uw[1] = uv[2], uw[2] = uv[0];
   } else {
-    sph_store(L, nY, uv, Y + e * nY);
+    uw[0] = uv[0], uw[1] = uv[1], uw[2] = uv[2];
   }
+  return true;
+}
+
+// LF: the harmonics' degree when >= 0 (sph_launch_L), else L at run time; ST (TM_GEOM_STAGE, a fixed degree): the warp
+// stores its harmonics rows together through shared memory (a template flag: the other instantiations hold none)
+template <int LF, bool ST>
+__global__ void k_geom(int64_t N, int64_t E, const double* __restrict__ pos, const double* __restrict__ shifts,
+                       const int32_t* __restrict__ ishifts, const double* __restrict__ cells,
+                       const int32_t* __restrict__ gsys, const uint8_t* __restrict__ isp,
+                       const int8_t* __restrict__ is8, const int32_t* __restrict__ is32,
+                       const int64_t* __restrict__ node_perm, const int32_t* __restrict__ edge_perm,
+                       const int32_t* __restrict__ snd, const int32_t* __restrict__ rcv,
+                       double* vec, double* r, fp* Y, int L, int nY, int* error, int yzx, double r_dead,
+                       fp* rf) {
+  const int64_t e = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (e < N && (!isfinite(pos[3 * e]) || !isfinite(pos[3 * e + 1]) || !isfinite(pos[3 * e + 2])))
+    atomicOr(error, 1);
+  // (ST: no thread returns before the block barrier of sph_store_warp)
+  constexpr int NYF = LF >= 0 ? (LF + 1) * (LF + 1) : 0;
+  double uw[3] = {0, 0, 1};
+  const bool live = e < E && geom_edge(e, pos, shifts, ishifts, cells, gsys, isp, is8, is32, node_perm, edge_perm,
+                                       snd, rcv, vec, r, Y, error, yzx, r_dead, rf, uw);
+  if constexpr (LF >= 0 && ST) {
+    if (Y && nY == NYF) {  // (uniform)
+      sph_store_warp<LF>(live, uw, Y, e);
+      return;
+    }
+  }
+  if (!live || !Y) return;
+  sph_store<LF>(L, nY, uw, Y + e * nY);
 }
 
 // Shared angular contraction; callers retain their radial term and add/set policy. yzx: the harmonics are of
 // (y, z, x) (PolarMACE), their gradient mapped back to (x, y, z)
+template <int LF>
 __device__ __forceinline__ void add_angular_dvec(int L, int nY, const double u[3], double inv_r,
                                                 const fp* gY, double out[3], int yzx) {
   if (yzx) {
     const double up[3] = {u[1], u[2], u[0]};
     double o[3] = {0, 0, 0};
-    sph_dvec(L, nY, up, inv_r, gY, o);
+    sph_dvec<LF>(L, nY, up, inv_r, gY, o);
     out[1] += o[0];
     out[2] += o[1];
     out[0] += o[2];
   } else {
-    sph_dvec(L, nY, u, inv_r, gY, out);
+    sph_dvec<LF>(L, nY, u, inv_r, gY, out);
   }
 }
 
 // dE/dvec of the tile's edges (row e - e0) from its dE/dY and dE/dr: the per-edge arithmetic of k_dvec
+template <int LF>
 __global__ void k_tile_dvec(int64_t n, const double* __restrict__ vec, const double* __restrict__ r,
                             const fp* __restrict__ gY, const fp* __restrict__ gr, double* dvec, int L, int nY,
                             int yzx) {
@@ -94,7 +123,7 @@ __global__ void k_tile_dvec(int64_t n, const double* __restrict__ vec, const dou
   if (r[i] > 0) {
     double u[3];
     edge_unit(vec, r, i, u);
-    add_angular_dvec(L, nY, u, 1.0 / r[i], gY + i * nY, out, yzx);
+    add_angular_dvec<LF>(L, nY, u, 1.0 / r[i], gY + i * nY, out, yzx);
     for (int k = 0; k < 3; ++k) out[k] += gr[i] * u[k];
   }
   for (int k = 0; k < 3; ++k) dvec[3 * i + k] = out[k];
@@ -225,6 +254,7 @@ __global__ void k_own_shifts(int64_t n, const int32_t* __restrict__ edge_perm, c
 }
 
 // add dE/dY of edges [e0, e0 + n) (tile buffer, row e - e0) to dE/dvec
+template <int LF>
 __global__ void k_dvec_add(int64_t e0, int64_t n, const double* __restrict__ vec, const double* __restrict__ r,
                            const fp* __restrict__ gY, double* gvec, int L, int nY, int yzx) {
   const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
@@ -234,7 +264,7 @@ __global__ void k_dvec_add(int64_t e0, int64_t n, const double* __restrict__ vec
   double u[3];
   double out[3] = {0, 0, 0};
   edge_unit(vec, r, e, u);
-  add_angular_dvec(L, nY, u, 1.0 / r[e], gY + i * nY, out, yzx);
+  add_angular_dvec<LF>(L, nY, u, 1.0 / r[e], gY + i * nY, out, yzx);
   for (int k = 0; k < 3; ++k) gvec[3 * e + k] += out[k];
 }
 
@@ -242,6 +272,7 @@ __global__ void k_dvec_add(int64_t e0, int64_t n, const double* __restrict__ vec
 // (y, z, x) (PolarMACE), their gradient mapped back to (x, y, z). Dead skin slots (r >= r_dead, set gY only): their
 // dE/dY and dE/dr are zero, so is dE/dvec, written without reading the rows (their vec is stale)
 // one edge of k_dvec; returns false for a dead slot (its dE/dvec written as zero)
+template <int LF>
 __device__ __forceinline__ bool dvec_edge(int64_t e, const double* __restrict__ vec, const double* __restrict__ r,
                                           const fp* __restrict__ gY, const fp* __restrict__ gr, double* gvec, int L,
                                           int nY, int yzx, double r_dead, double out[3]) {
@@ -253,19 +284,20 @@ __device__ __forceinline__ bool dvec_edge(int64_t e, const double* __restrict__ 
   if (r[e] > 0) {
     double u[3];
     edge_unit(vec, r, e, u);
-    if (gY) add_angular_dvec(L, nY, u, 1.0 / r[e], gY + e * nY, out, yzx);
+    if (gY) add_angular_dvec<LF>(L, nY, u, 1.0 / r[e], gY + e * nY, out, yzx);
     for (int k = 0; k < 3; ++k) out[k] += gr[e] * u[k];
   }
   for (int k = 0; k < 3; ++k) gvec[3 * e + k] = gY ? out[k] : gvec[3 * e + k] + out[k];
   return true;
 }
+template <int LF>
 __global__ void k_dvec(int64_t E, const double* __restrict__ vec, const double* __restrict__ r,
                        const fp* __restrict__ gY, const fp* __restrict__ gr, double* gvec,
                        int L, int nY, int yzx, double r_dead) {
   const int64_t e = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (e >= E) return;
   double out[3];
-  dvec_edge(e, vec, r, gY, gr, gvec, L, nY, yzx, r_dead, out);
+  dvec_edge<LF>(e, vec, r, gY, gr, gvec, L, nY, yzx, r_dead, out);
 }
 
 __global__ void k_forces(int64_t N, const int64_t* __restrict__ row_ptr,
@@ -328,6 +360,7 @@ __device__ void block_reduce(double (&v)[NV], double* sh) {
 // k_sys_virial_fin read vec and dE/dvec back in another order: the virial changes at rounding level, run to run it
 // is the same; dE/dvec (and so the forces) has the same bits.
 constexpr int kDvecVirBlocks = 2048;
+template <int LF>
 __global__ void __launch_bounds__(128) k_dvec_vir(int64_t E, const double* __restrict__ vec,
                                                   const double* __restrict__ r, const fp* __restrict__ gY,
                                                   const fp* __restrict__ gr, double* gvec, int L, int nY, int yzx,
@@ -336,7 +369,7 @@ __global__ void __launch_bounds__(128) k_dvec_vir(int64_t E, const double* __res
   double W[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
   for (int64_t e = int64_t(blockIdx.x) * blockDim.x + threadIdx.x; e < E; e += int64_t(gridDim.x) * blockDim.x) {
     double out[3];
-    if (!dvec_edge(e, vec, r, gY, gr, gvec, L, nY, yzx, r_dead, out)) continue;
+    if (!dvec_edge<LF>(e, vec, r, gY, gr, gvec, L, nY, yzx, r_dead, out)) continue;
     for (int a = 0; a < 3; ++a) {
       const double x = vec[3 * e + a];
       for (int b = 0; b < 3; ++b) W[3 * a + b] += x * out[b];
@@ -649,17 +682,54 @@ struct ZeroArgs {
   ZeroRegion r[48];
   int nr;
   SysEnergyArgs se;
+  int flat;  // (TM_ZERO_FLAT) every region by grid row 0, 16-byte stores; the energies (if any) by row 1, loads batched
 };
+using ZeroVec = std::conditional_t<sizeof(fp) == 4, float4, double2>;
+constexpr int kZeroW = int(sizeof(ZeroVec) / sizeof(fp));
 __global__ void k_zero_multi(ZeroArgs a) {
   const int ri = blockIdx.y;
-  if (ri == a.nr && a.se.S) {
+  if (a.flat ? ri == 1 : (ri == a.nr && a.se.S)) {
     extern __shared__ double sh[];
     for (int64_t s = blockIdx.x; s < a.se.S; s += gridDim.x) {
       double v[1] = {0};
-      for (int64_t q = a.se.ptr[s] + threadIdx.x; q < a.se.ptr[s + 1]; q += blockDim.x) v[0] += a.se.node_e[a.se.nodes[q]];
+      int64_t q = a.se.ptr[s] + threadIdx.x;
+      const int64_t q1 = a.se.ptr[s + 1], st = blockDim.x;
+      if (a.flat) {  // (one CTA per system: the loads of 8 of the thread's nodes before their adds, in the same order)
+        constexpr int B = 8;
+        for (; q + (B - 1) * st < q1; q += B * st) {
+          int32_t ix[B];
+          double t[B];
+#pragma unroll
+          for (int b = 0; b < B; ++b) ix[b] = a.se.nodes[q + b * st];
+#pragma unroll
+          for (int b = 0; b < B; ++b) t[b] = a.se.node_e[ix[b]];
+#pragma unroll
+          for (int b = 0; b < B; ++b) v[0] += t[b];
+        }
+      }
+      for (; q < q1; q += st) v[0] += a.se.node_e[a.se.nodes[q]];
       block_reduce<1>(v, sh);
       if (threadIdx.x == 0) a.se.energy[s] = v[0];
       __syncthreads();  // (sh is reused by the next system)
+    }
+    return;
+  }
+  if (a.flat) {  // one wave of CTAs over the regions in turn: a 16-byte aligned body, its head and tail one by one
+    const int64_t t = int64_t(blockIdx.x) * blockDim.x + threadIdx.x, step = int64_t(gridDim.x) * blockDim.x;
+    for (int k = 0; k < a.nr; ++k) {
+      fp* p = a.r[k].p;
+      const int64_t n = a.r[k].n;
+      const fp v = a.r[k].v;
+      const int64_t head = std::min<int64_t>(n, int64_t((16 - (reinterpret_cast<uintptr_t>(p) & 15)) & 15) / int64_t(sizeof(fp)));
+      const int64_t nv = (n - head) / kZeroW;
+      ZeroVec w;
+      fp* wp = reinterpret_cast<fp*>(&w);
+#pragma unroll
+      for (int q = 0; q < kZeroW; ++q) wp[q] = v;
+      ZeroVec* pv = reinterpret_cast<ZeroVec*>(p + head);
+      for (int64_t i = t; i < nv; i += step) pv[i] = w;
+      for (int64_t i = t; i < head; i += step) p[i] = v;
+      for (int64_t i = head + nv * kZeroW + t; i < n; i += step) p[i] = v;
     }
     return;
   }
@@ -704,9 +774,10 @@ __global__ void k_alch_seed(int64_t N, const double* __restrict__ wn, fp* g) {
 }
 // k_dvec with the edge weights: gY is dE/d(w Y), so the angular part of dE/dvec is w gY . dY/dvec, and
 // dE/dw_e += gY . Y (the unweighted harmonics, float64)
+template <int LF>
 __device__ __forceinline__ void sph_dvec_alch(int L, int nY, const double u[3], double inv_r, const fp* __restrict__ gY,
                                               double w, double out[3], double& ga) {
-  sph_fixed_L(L, [&](auto lc) {
+  sph_at_L<LF>(L, [&](auto lc) {
     constexpr int LL = decltype(lc)::value, NY = (LL + 1) * (LL + 1);
     double Yb[NY], G[3 * NY];
     sph::eval_grad<double>(LL, u[0], u[1], u[2], inv_r, Yb, G);
@@ -721,6 +792,7 @@ __device__ __forceinline__ void sph_dvec_alch(int L, int nY, const double u[3], 
       }
   });
 }
+template <int LF>
 __global__ void k_dvec_alch(int64_t E, const double* __restrict__ vec, const double* __restrict__ r,
                             const fp* __restrict__ gY, const fp* __restrict__ gr, double* gvec, int L, int nY, int yzx,
                             const double* __restrict__ we, double* ge) {
@@ -734,12 +806,12 @@ __global__ void k_dvec_alch(int64_t E, const double* __restrict__ vec, const dou
     if (yzx) {  // harmonics of (y, z, x) (PolarMACE), their gradient mapped back to (x, y, z)
       const double up[3] = {u[1], u[2], u[0]};
       double o[3] = {0, 0, 0};
-      sph_dvec_alch(L, nY, up, 1.0 / r[e], gY + e * nY, we[e], o, ga);
+      sph_dvec_alch<LF>(L, nY, up, 1.0 / r[e], gY + e * nY, we[e], o, ga);
       out[1] += o[0];
       out[2] += o[1];
       out[0] += o[2];
     } else {
-      sph_dvec_alch(L, nY, u, 1.0 / r[e], gY + e * nY, we[e], out, ga);
+      sph_dvec_alch<LF>(L, nY, u, 1.0 / r[e], gY + e * nY, we[e], out, ga);
     }
     ge[e] += ga;
     for (int k = 0; k < 3; ++k) out[k] += gr[e] * u[k];
@@ -2044,14 +2116,19 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
   E.cur_ishifts = ishift ? (const int32_t*)shifts_p : nullptr;
   E.cur_cells = ishift ? (const double*)cells_p : nullptr;
   const int64_t Ng = E.geo_tiled ? 0 : Ne;  // per-tile geometry: only the positions are checked here
+  static const bool geom_stage = env_on("TM_GEOM_STAGE");
   if (N || Ng)
-    k_geom<<<nblocks(std::max(N, Ng), 128), 128, 0, E.stream>>>(
+    sph_launch_L(E.sh_lmax, [&](auto lf) {
+    constexpr int LF = decltype(lf)::value;
+    auto kf = geom_stage ? k_geom<LF, LF >= 0> : k_geom<LF, false>;
+    kf<<<nblocks(std::max(N, Ng), kGeomThreads), kGeomThreads, 0, E.stream>>>(
         N, Ng, (const double*)pos_p, (const double*)shifts_p, E.cur_ishifts, E.cur_cells, g.system.p,
         g.internal_shifts ? g.ishp.p : nullptr, g.internal_shifts ? g.ish8.p : nullptr,
         g.internal_shifts ? g.ish32.p : nullptr, g.node_perm.p,
         g.edge_perm.p,
         g.sender.p, g.receiver.p, g.vec.p, g.r.p, E.y_tiled ? nullptr : E.values[0].data.p, E.sh_lmax, nY,
         E.geometry_error.p, int(E.sh_yzx), E.r_dead, Ng ? E.values[1].data.p : nullptr);
+    });
   if (E.alch) {  // alchemical weights in internal order; the edge weights scale the harmonics
     if (N || Ne)
       k_alch_gather<<<nblocks(std::max(N, Ne), 256), 256, 0, E.stream>>>(N, Ne, g.node_perm.p, g.edge_perm.p,
@@ -2184,23 +2261,34 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
   // fill: regions set to 1 (the energy gradient's seed), se: the per-system energies (TM_TAIL_FOLD), first launch only
   auto zero = [&](const std::vector<std::pair<fp*, int64_t>>& regions, const std::vector<std::pair<fp*, int64_t>>* fill = nullptr,
                   SysEnergyArgs se = {}) {
+    // TM_ZERO_FLAT (#746): the regions by one wave of CTAs with 16-byte stores (a grid row per region of up to 1024
+    // CTAs with 4- or 8-byte stores before, past one wave for a large edge gradient); same values written
+    static const bool flat_on = env_on("TM_ZERO_FLAT");
     ZeroArgs za{};
     za.se = se;
-    int64_t max_n = se.S;
+    za.flat = flat_on ? 1 : 0;
+    int64_t max_n = se.S, sum_n = 0;
     auto flush = [&] {
       if (!za.nr && !za.se.S) return;
-      const unsigned gx = unsigned(std::min<int64_t>((max_n + 255) / 256, 1024));
-      const unsigned gy = unsigned(za.nr + (za.se.S ? 1 : 0));
+      unsigned gx, gy;
+      if (za.flat) {
+        gx = unsigned(std::min<int64_t>(std::max((sum_n / kZeroW + 255) / 256, za.se.S), int64_t(E.n_sm) * 8));
+        gy = za.se.S ? 2u : 1u;
+      } else {
+        gx = unsigned(std::min<int64_t>((max_n + 255) / 256, 1024));
+        gy = unsigned(za.nr + (za.se.S ? 1 : 0));
+      }
       k_zero_multi<<<dim3(std::max(gx, 1u), gy), 256, za.se.S ? 256 * sizeof(double) : 0, E.stream>>>(za);
       za.nr = 0;
       za.se = {};
-      max_n = 0;
+      max_n = sum_n = 0;
     };
     auto add = [&](fp* p, int64_t n, fp v) {
       if (!n) return;
       if (za.nr == 48) flush();
       za.r[za.nr++] = {p, n, v};
       max_n = std::max(max_n, n);
+      sum_n += n;
     };
     for (const auto& [p, n] : regions) {
       bool filled = false;  // (a region the seed covers is set once, to 1)
@@ -2382,9 +2470,10 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
         const int64_t e0 = E.row_ptr_h[size_t(t.n0)], ne = E.row_ptr_h[size_t(t.n1)] - e0;
         if (E.geo_tiled) {  // this tile's dE/dvec straight into forces and the per-atom virial
           if (ne)
-            k_tile_dvec<<<nblocks(ne, 128), 128, 0, E.stream>>>(ne, E.tile_vec.p, E.tile_r.p, E.tile_gy.p,
-                                                                E.tile_gr.p, E.tile_dvec.p, E.sh_lmax, nY,
-                                                                int(E.sh_yzx));
+            sph_launch_L(E.sh_lmax, [&](auto lf) {
+              k_tile_dvec<decltype(lf)::value><<<nblocks(ne, 128), 128, 0, E.stream>>>(
+                  ne, E.tile_vec.p, E.tile_r.p, E.tile_gy.p, E.tile_gr.p, E.tile_dvec.p, E.sh_lmax, nY, int(E.sh_yzx));
+            });
           if (t.n1 > t.n0)
             k_tile_recv_forces<<<nblocks(t.n1 - t.n0, 128), 128, 0, E.stream>>>(
                 t.n1 - t.n0, t.n0, g.row_ptr.p, e0, E.tile_vec.p, E.tile_dvec.p, f_acc,
@@ -2406,8 +2495,10 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
                   E.tile_dvec.p, E.atom_w.p);
           }
         } else if (E.y_tiled && ne) {  // fold this tile's dE/dY into dE/dvec
-          k_dvec_add<<<nblocks(ne, 128), 128, 0, E.stream>>>(e0, ne, g.vec.p, g.r.p, E.tile_gy.p, E.g_vec.p,
-                                                             E.sh_lmax, nY, int(E.sh_yzx));
+          sph_launch_L(E.sh_lmax, [&](auto lf) {
+            k_dvec_add<decltype(lf)::value><<<nblocks(ne, 128), 128, 0, E.stream>>>(
+                e0, ne, g.vec.p, g.r.p, E.tile_gy.p, E.g_vec.p, E.sh_lmax, nY, int(E.sh_yzx));
+          });
         }
         prof.end();
         if (hkk) CK(cudaEventRecord(E.hk_ev[4 + (me & 1)], E.stream));  // its ring slot may be refilled
@@ -2514,9 +2605,11 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
   const bool dvec_vir = dvec_vir_on && !tail_small && need_virial && vi_p && S == 1 && Ne && !E.alch && !E.lr &&
                         !E.y_tiled;
   if (Ne && E.alch)  // alchemical weights: dE/dvec through w Y, and dE/dw_e += gY. Y
-    k_dvec_alch<<<nblocks(Ne, 128), 128, 0, E.stream>>>(Ne, g.vec.p, g.r.p, E.values[0].grad.p, E.values[1].grad.p,
-                                                        E.g_vec.p, E.sh_lmax, nY, int(E.sh_yzx), E.alch_we.p,
-                                                        E.alch_ge.p);
+    sph_launch_L(E.sh_lmax, [&](auto lf) {
+      k_dvec_alch<decltype(lf)::value><<<nblocks(Ne, 128), 128, 0, E.stream>>>(
+          Ne, g.vec.p, g.r.p, E.values[0].grad.p, E.values[1].grad.p, E.g_vec.p, E.sh_lmax, nY, int(E.sh_yzx),
+          E.alch_we.p, E.alch_ge.p);
+    });
   else if (dvec_vir) {
     const unsigned nb = unsigned(std::min<int64_t>((Ne + 127) / 128, kDvecVirBlocks));
     E.vir_part.ensure(size_t(nb) * 9);
@@ -2524,14 +2617,17 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
       E.dvec_fin.ensure(1);
       CK(cudaMemsetAsync(E.dvec_fin.p, 0, sizeof(unsigned), E.stream));
     }
-    k_dvec_vir<<<nb, 128, 9 * 128 * sizeof(double), E.stream>>>(Ne, g.vec.p, g.r.p, E.values[0].grad.p,
-                                                                E.values[1].grad.p, E.g_vec.p, E.sh_lmax, nY,
-                                                                int(E.sh_yzx), E.r_dead, E.vir_part.p, E.dvec_fin.p,
-                                                                (double*)vi_p);
+    sph_launch_L(E.sh_lmax, [&](auto lf) {
+      k_dvec_vir<decltype(lf)::value><<<nb, 128, 9 * 128 * sizeof(double), E.stream>>>(
+          Ne, g.vec.p, g.r.p, E.values[0].grad.p, E.values[1].grad.p, E.g_vec.p, E.sh_lmax, nY, int(E.sh_yzx),
+          E.r_dead, E.vir_part.p, E.dvec_fin.p, (double*)vi_p);
+    });
   } else if (Ne)
-    k_dvec<<<nblocks(Ne, 128), 128, 0, E.stream>>>(Ne, g.vec.p, g.r.p, E.y_tiled ? nullptr : E.values[0].grad.p,
-                                                   E.values[1].grad.p, E.g_vec.p, E.sh_lmax, nY, int(E.sh_yzx),
-                                                   E.r_dead);
+    sph_launch_L(E.sh_lmax, [&](auto lf) {
+      k_dvec<decltype(lf)::value><<<nblocks(Ne, 128), 128, 0, E.stream>>>(
+          Ne, g.vec.p, g.r.p, E.y_tiled ? nullptr : E.values[0].grad.p, E.values[1].grad.p, E.g_vec.p, E.sh_lmax, nY,
+          int(E.sh_yzx), E.r_dead);
+    });
   E.alch_grad_ready = E.alch;
   if (E.atom_vir_out && N)  // per-atom virials
     k_atom_virial<<<nblocks(N, 128), 128, 0, E.stream>>>(N, g.row_ptr.p, g.send_ptr.p, g.send_edges32.p,
