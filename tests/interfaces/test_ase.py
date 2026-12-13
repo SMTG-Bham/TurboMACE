@@ -217,6 +217,27 @@ def test_ase_snapshot_refreshed_in_place_equals_a_copy(monkeypatch):
     assert fast.atoms is not theirs and theirs.positions[0, 0] != atoms.positions[0, 0]
 
 
+def test_ase_launch_first_order_is_invisible(monkeypatch):
+    """TM_ASE_LAUNCH_FIRST (default on; the CUDA fast path copies the atoms while the device runs) and its A/B
+    order (the copy first) leave the same copy, results and list builds."""
+    tm = load(export_model(make_model()), radial="exact")
+    atoms = sample_structures()[0].copy()
+    on, off = TurboMACECalculator(tm), TurboMACECalculator(tm)
+    rng = np.random.default_rng(1)
+    base = atoms.positions.copy()
+    for step in range(4):
+        atoms.positions = base + rng.normal(scale=0.01, size=base.shape)
+        monkeypatch.setenv("TM_ASE_LAUNCH_FIRST", "1")
+        on.calculate(atoms, ["energy", "forces", "stress"])
+        monkeypatch.setenv("TM_ASE_LAUNCH_FIRST", "0")
+        off.calculate(atoms, ["energy", "forces", "stress"])
+        assert on.atoms is not atoms and off.atoms is not atoms
+        assert on.check_state(atoms) == [] and off.check_state(atoms) == []
+        assert on.neighbors.n_builds == off.neighbors.n_builds
+        for k in ("energy", "forces", "stress"):
+            np.testing.assert_array_equal(on.results[k], off.results[k], err_msg=k)
+
+
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_ase_partial_pbc_singular_cell(precision):
     """The ASE calculator takes a slab or wire whose cell is singular along its open directions (ASE's

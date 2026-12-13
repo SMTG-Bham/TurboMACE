@@ -162,3 +162,41 @@ class CudaIO:
         dst.copy_(src, non_blocking=True)
         (torch.cuda.current_stream(self.device) if stream is None else stream).synchronize()
         return {k: self._out_np[o:o + c].reshape(shape).copy() for k, (o, c, shape) in self._layout.items()}
+
+
+class GraphIndexCache:
+    """The index arrays (species, system, sender, receiver) of the last ``compute_graph`` graph with a non-negative
+    version, kept on the device so that later calls of that version copy only the positions and shifts.
+
+    A non-negative ``Graph.version`` promises unchanged topology, species and systems (the engine reuses its graph
+    metadata on the same promise), so the key is the version with the atom, edge and system counts; positions and
+    Cartesian shifts are read every call and never cached. One entry: any other key, a negative version or a failed
+    call drops it (its device memory with it).
+    """
+
+    def __init__(self):
+        self.key = self.arrays = None
+
+    @staticmethod
+    def make_key(version, n_atoms: int, n_edges: int, n_systems: int):
+        """The cache key of a graph, or ``None`` for a negative version (rebuilt every call: nothing to keep)."""
+        version = int(version)
+        return None if version < 0 else (version, int(n_atoms), int(n_edges), int(n_systems))
+
+    def get(self, key):
+        """The arrays stored under ``key``, or ``None`` (and the entry is dropped) when they are not."""
+        if key is not None and key == self.key:
+            return self.arrays
+        self.clear()
+        return None
+
+    def put(self, key, arrays) -> None:
+        """Keep ``arrays`` (own allocations, not views of a staging buffer) for ``key``; a ``None`` key keeps
+        nothing."""
+        if key is None:
+            self.clear()
+        else:
+            self.key, self.arrays = key, tuple(arrays)
+
+    def clear(self) -> None:
+        self.key = self.arrays = None

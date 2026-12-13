@@ -28,6 +28,8 @@
   of a GEMM (0.1 ms of GPU time per 32,768-atom call; `TM_LIN_EMBED=0` restores it, `=1` turns it on in fp32) (#764).
 - ASE calculator on CUDA: about 0.1 ms less host time per call on small structures (15% at 64 atoms, 7% at 512 on an
   A100), with the same results (#749).
+- ASE calculator on CUDA: the Atoms copy is taken while the device runs, about 15 us less per call at 64 atoms
+  (`TM_ASE_LAUNCH_FIRST=0` restores the old order); same results.
 - CUDA: density normalisation is folded into the linear layer before it, and several small kernels are merged or
   faster (add backward, virial sums, dE/dY loads), with the same bits. fp32 linears switch to the TF32 kernel from
   768 atoms instead of 1280 (about 6% faster at 1000 atoms); fp32 energies in that range then carry the TF32
@@ -53,6 +55,8 @@
 - CUDA fp64: the layer-2 backward receiver pass takes the K form too (BaTiO3 20,480 atoms: 25.6 -> 21.1 ms, ASE call
   60.3 -> 55.9 ms; Si 32,768: 64.1 -> 59.4 ms; A100); results change by about 1e-15 relative, still deterministic.
   `TM_CONV_ATOMIC=1` gives another 5 ms there (#758).
+- CUDA `compute_graph`: `model.device_graph(graph)` keeps a graph on the GPU for repeated calls (MD loops without
+  ASE), and a versioned host graph keeps its index arrays there; same results, faster than the ASE calculator (#761).
 
 ## 0.1.1 (2026-12-12)
 
