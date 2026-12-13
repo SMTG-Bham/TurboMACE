@@ -73,7 +73,9 @@ def _close(new, old, tol):
 def test_bwd_fuse_matches_rows(precision, extra, fuse):
     old, _ = _run(precision, {"TM_CONV_BWD_FUSE": "0", **extra})
     new, err = _run(precision, {"TM_CONV_BWD_FUSE": fuse, "TM_DEBUG": "1", **extra})
-    assert "conv bwd fuse: dE/dvec from the convs' kernels" in err, err[-4000:]
+    # =1 fuses only where the first layer takes the basis path (fp64: any size; fp32: from 200 atoms, not these)
+    want = fuse == "2" or extra.get("TM_CONV_BASIS") == "1" or (not extra and precision == "fp64")
+    assert ("conv bwd fuse: dE/dvec from the convs' kernels" in err) == want, err[-4000:]
     _close(new, old, 1e-12 if precision == "fp64" else 1e-4)
 
 
