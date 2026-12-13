@@ -100,12 +100,23 @@ def test_lin_small_tile_variants(precision):
         assert rel.max() <= tol, (name, rel.max())
 
 
+def test_lin_tc_off_by_default_fp32():
+    """fp32 linears take no TF32 by default (#747): above the small-row limit (TM_LIN_SMALL_N=0 here) the default gives
+    the bits of TM_LIN_TC=0, and TM_LIN_TC=1 (the 3xTF32 kernels there, the default before) differs to rounding."""
+    base = {"TM_LIN_SMALL_N": "0", "TM_GRAPH": "0"}
+    dflt = _run("fp32", base)
+    assert np.array_equal(dflt, _run("fp32", {**base, "TM_LIN_TC": "0"}))
+    tc = _run("fp32", {**base, "TM_LIN_TC": "1"})
+    assert not np.array_equal(dflt, tc)
+    assert (np.abs(tc - dflt) / np.maximum(1.0, np.abs(dflt))).max() <= 1e-4
+
+
 def test_lin_tc_matches_cublas_fp32():
-    """Tensor-core linear (TM_LIN_TC, 3xTF32, fp32 only): forced on small graphs it agrees with cuBLAS to rounding,
+    """Tensor-core linear (TM_LIN_TC, 3xTF32, fp32 only, opt-in since #747): forced on small graphs (TM_LIN_TC=2) it agrees with cuBLAS to rounding,
     is deterministic, gives the same bits with and without graph replay, and a tiled run (views of 16 nodes) equals
     the untiled one bit for bit (each output is one sum in a fixed order of its own row). It must also have run."""
     off = {"TM_LIN_SMALL": "0", "TM_LIN_TC": "0", "TM_GRAPH": "0"}
-    on = {"TM_LIN_SMALL": "0", "TM_LIN_TC": "1", "TM_GRAPH": "0"}
+    on = {"TM_LIN_SMALL": "0", "TM_LIN_TC": "2", "TM_GRAPH": "0"}
     ref = _run("fp32", off)
     eager = _run("fp32", on)
     graph = _run("fp32", {**on, "TM_GRAPH": "1"})
@@ -235,7 +246,7 @@ def test_sorted_offsets_bit_identical():
 
 def test_lin_tc2_bit_identical():
     """The 128 x 64 tensor-core kernel (TM_LIN_TC2) does the same arithmetic as the 64 x 64 one: same bits, also on tiles."""
-    base = {"TM_LIN_SMALL": "0", "TM_LIN_TC": "1", "TM_GRAPH": "0"}  # (TM_LIN_TC2 by default: the 128 x 64 kernel)
+    base = {"TM_LIN_SMALL": "0", "TM_LIN_TC": "2", "TM_GRAPH": "0"}  # (TM_LIN_TC2 by default: the 128 x 64 kernel)
     for tile_rows in (0, 16):
         a = _run("fp32", {**base, "TM_LIN_TC2": "0"}, tile_rows=tile_rows)
         b = _run("fp32", base, tile_rows=tile_rows)

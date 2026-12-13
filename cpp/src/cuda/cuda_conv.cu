@@ -403,8 +403,8 @@ __global__ void k_conv_bwd_send(int64_t N, int64_t NH, int64_t n0, const int32_t
 // A first conv whose input is a per-species constant (embedding -> linear, scalars only) reads K spline columns
 // cols[k] that span all its weight columns (column lo + j = sum_k X[k][j] col_k, see CConv::basis_prepare). Per
 // receiver n and sender species z the edges are summed once into P = sum col_k(r) Y_lm(r); the conv output and its
-// gradient are then dense products with Q[z][k][j] = cg X[k][j] h_z[channel of j] (one per path; in fp32 cuBLAS
-// forward and 3xTF32 tensor cores backward, see basis_gemm). P is stored by harmonic block so that a path's rows are one matrix: row (l^2 N + n (2l + 1) + m), column
+// gradient are then dense products with Q[z][k][j] = cg X[k][j] h_z[channel of j] (one per path; in fp32 cuBLAS,
+// the backward on 3xTF32 tensor cores with TM_REX_TC=1, see basis_gemm). P is stored by harmonic block so that a path's rows are one matrix: row (l^2 N + n (2l + 1) + m), column
 // z Kp + k, with K padded to Kp = 32 KPL (zero columns).
 // The K columns are copied once into a compact table bt (row q of the radial table -> Kp columns, fp32 [Kp][4], fp64
 // [2][Kp][2]), so that a warp's coefficient loads of 32 columns are one contiguous 512-byte span.
@@ -1245,8 +1245,9 @@ struct CConv : COp {
   // or (sgemm) on cuBLAS. The forward products take cuBLAS: their sums over the basis terms cancel, and 3xTF32's
   // rounding there is biased enough to show in sums over all atoms (fp32 against fp64, with Q and G from unrounded
   // X: MACE-MPA-0 energy 1.9x the path off's, compressed Si stress 3.2x; cuBLAS: 1.0x and 1.8x), at ~0.1 ms per call
-  // on Si 32 768 and ~0.2 ms on BaTiO3 20 480 (A100). The backward's products (dE/dP) take 3xTF32: cuBLAS there
-  // changes no error above the run-to-run spread and costs ~0.2 ms more on BaTiO3.
+  // on Si 32 768 and ~0.2 ms on BaTiO3 20 480 (A100). The backward's products (dE/dP) take cuBLAS too since #747
+  // (TF32 is opt-in in fp32): 3xTF32 there (TM_REX_TC=1) changes no error above the run-to-run spread and saves
+  // ~0.2 ms on BaTiO3.
   void basis_gemm(CudaEngineImpl& E, int64_t m, int64_t n, int64_t k, const fp* A, const fp* B, fp* C, bool acc,
                   bool sgemm = false) {
     if (!acc && !sgemm && tc_gemm(E, m, n, k, A, B, C, n)) return;

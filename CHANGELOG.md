@@ -7,6 +7,10 @@
 - CUDA fp32: the layer-2 backward adds dE/dH with atomics by default, about 2 ms faster per call at 20,000 atoms;
   results then vary in the last bits between runs. `TM_DETERMINISTIC=1` restores identical runs; fp64 unchanged
   (#757).
+- CUDA fp32: linears and the first-layer basis path's backward products no longer use TF32 tensor cores by default.
+  From 4,096 atoms their truncating sums raised the error against fp64 (MACE-MP-0 Si: energy 4x, stress 2x;
+  MACE-MPA-0 BaTiO3: stress 20x). `TM_LIN_TC=1` and `TM_REX_TC=1` restore them, 4-8% faster per call there (A100,
+  ASE, Si 32,768 atoms: MACE-MP-0 27.3 -> 25.7 ms, MACE-MPA-0 32.1 -> 29.8 ms) (#746).
 
 ### Performance
 

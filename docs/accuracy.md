@@ -44,6 +44,8 @@ For repeated calls, use numerical tolerances where reductions can change summati
 
 CUDA fp32 results vary in the last bits between runs by default: the backward pass adds some gradients with atomic operations, whose order varies. Repeating a calculation, or an MD step, can then give forces that differ at the level of fp32 rounding, and long trajectories diverge from each other as any chaotic system does. Set `TM_DETERMINISTIC=1` before launching Python for runs that are identical bit for bit, at about 2 ms per call at 20,000 atoms. Model evaluations in CUDA fp64, on CPU and on Metal are identical between runs by default.
 
+CUDA fp32 does not use tensor cores by default. The compensated TF32 linears (`TM_LIN_TC=1`) are 4-8% faster per call from 4,096 atoms on an A100, but their sums truncate. There, the energy error against fp64 rises about 4x and the stress error 2x on MACE-MP-0, and the stress error on MACE-MPA-0's BaTiO3 rises about 20x.
+
 From 1,000 atoms in fp32 (200 in fp64), CUDA evaluates the first interaction layer through the radial MLP's hidden layer, which sums in a different order. On MACE-MP-0 and MACE-MPA-0 its largest fp32 errors against fp64 are within 1.2 times those with `TM_CONV_BASIS=0`, which turns the path off.
 
 For trajectories and free energies, convergence also depends on the timestep, system

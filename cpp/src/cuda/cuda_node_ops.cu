@@ -1191,10 +1191,10 @@ __global__ void __launch_bounds__(BN * 2) k_lin_simt(const __grid_constant__ lsm
 }  // namespace (tc_gemm has external linkage: cuda_radial.cu calls it)
 
 // Plain row-major fp32 GEMM C[m, n] (row stride ldc) = A[m, k] B[k, n] on k_lin_tc2 (3xTF32, for the exact radial
-// MLP). False when it does not apply (fp64, TM_REX_TC=0, engine.tf32, k or n not a multiple of 4, unaligned
+// MLP; fp32 with TM_REX_TC=1 only, since #747). False when it does not apply (fp64, TM_REX_TC unset or 0, engine.tf32, k or n not a multiple of 4, unaligned
 // pointers, more rows than one segment holds); the caller then uses cuBLAS.
 bool tc_gemm(CudaEngineImpl& E, int64_t m, int64_t n, int64_t k, const fp* A, const fp* B, fp* C, int64_t ldc) {
-  static const bool on = env_on("TM_REX_TC");
+  static const bool on = env_flag("TM_REX_TC");  // (off by default since #747: the MMA's sums truncate)
   if constexpr (sizeof(fp) != 4) return false;
   if (!on || E.tf32 || m <= 0 || n <= 0 || k % 4 || n % 4 || ldc % 2 || ldc > INT32_MAX || m > INT32_MAX ||
       ((uintptr_t(A) | uintptr_t(B)) & 15) || (uintptr_t(C) & 7))
@@ -1221,7 +1221,7 @@ bool tc_gemm(CudaEngineImpl& E, int64_t m, int64_t n, int64_t k, const fp* A, co
 // fp32 on k_lin_tc2 where tc_gemm applies (an entry alone in its C: tc_gemm's bits), fp64 on k_lin_dmma (unless
 // TM_LIN_BIG=0). False when it does not apply (nothing launched); the caller then makes its own GEMMs.
 bool lin_gemms(CudaEngineImpl& E, const std::vector<LinGemm>& g, const LinScale* sc, bool dry) {
-  static const bool rex = env_on("TM_REX_TC");
+  static const bool rex = env_flag("TM_REX_TC");
   static const int big = int(env_int("TM_LIN_BIG", -1));
   constexpr bool F64 = sizeof(fp) == 8;
   constexpr int Q = F64 ? 2 : 4;  // k and n in whole 16-byte vectors
@@ -1372,7 +1372,7 @@ struct CLinear : COp {
     const char* vr = std::getenv("TM_LIN_SMALL_RM");
     ls_rm = vr && std::atoi(vr) == 2 ? 2 : 4;
     const char* vt = std::getenv("TM_LIN_TC");
-    tc_mode = vt ? std::atoi(vt) : -1;
+    tc_mode = vt ? std::atoi(vt) : 0;
     const char* vh = std::getenv("TM_LIN_TC_CHAIN");
     tc_chain = vh ? std::atoi(vh) : 1;
     const char* v2 = std::getenv("TM_LIN_TC2");
@@ -1407,7 +1407,11 @@ struct CLinear : COp {
   int ls_kcd = 2;  // K chunk divisor (TM_LIN_SMALL_KCD)
   int ls_rm = 4;   // rows per thread, fp32 (TM_LIN_SMALL_RM)
   int tc_chain = 1;  // TM_LIN_TC_CHAIN: k8 steps per rounded fp32 add (1, 2, 4)
-  int tc_mode = -1;  // TM_LIN_TC: 0 off, 1 forced (fp32), default: fp32 graphs above the small-row limit
+  // TM_LIN_TC (fp32): 0 (the default since #747), the linears without TF32 (k_lin_small, k_lin_simt, cuBLAS SGEMM);
+  // 1, the 3xTF32 tensor-core kernels above the small-row limit (the default before; 4-8% faster per call from 4096
+  // atoms, but their truncating MMA sums give MACE-MP-0 ~4x the energy and ~2x the stress error against fp64 there);
+  // 2, forced at any size
+  int tc_mode = 0;
   int tc2_mode = -1;      // TM_LIN_TC2: 0 the 64 x 64 tile kernel, 1 forced 128 x 64; default from tc2_min_n nodes
   int64_t tc2_min_n = 0;  // TM_LIN_TC2_N
   // TM_LIN_BIG (#763): the large-tile kernels without TF32 (k_lin_dmma in fp64, k_lin_simt in fp32 with TM_LIN_TC=0)
@@ -1431,7 +1435,7 @@ struct CLinear : COp {
       return big_mode != 0 && (big_mode == 1 || (E.g.N > ls_max_n && (E.g.N <= big_max_n ||
                                                                        (big_sum && (bwd ? sum_bwd : sum_fwd)))));
     if (fp32_exact) return false;  // (TF32 below: the big kernels above run without it)
-    return tc_mode == 1 || E.g.N > ls_max_n;
+    return tc_mode == 2 || E.g.N > ls_max_n;
   }
   bool tc2_on(const CudaEngineImpl& E) const {  // the TF32 path takes the 128 x 64 kernel (the large-tile ones: like it,
     if (big()) return true;                     // they scale the rows of a folded node_div's dE/dy as they read them)
