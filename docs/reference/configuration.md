@@ -221,6 +221,7 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | `TM_FWD_STAGE=0/1`, `TM_FWD_SB=n`, `TM_FWD_PF=0/1` | Use the previous (0) or the staged (1) CUDA forward convolution generator. The default stages fp64 only. SB sets the edges staged per chunk (4 to 32, default 16, halved while a block's coupling rows exceed 48 KB). PF=1 loads the next edge's coefficients during the current one. |
 | `TM_GRAPH_MAX=n` | Set the upper atom-count threshold for automatic CUDA graph replay (default 1280, exclusive). |
 | `TM_LIN_DIV=0/1` | Keep CUDA density normalisation (`node_div`) as its own pass (0) instead of folding it into the linear layer before it, or fold only its forward pass (1). |
+| `TM_LIN_COMPOSE_DIV=0`, `TM_CONV_BASIS_ELEM=0`, `TM_SYMCON_DIV=0` | CUDA, MACE-MPA-0's density blocks: keep the first message linear (with its folded `node_div`) separate from the skip linear after it, keep a per-element linear out of the conv basis, or run the `node_div` backward as its own pass instead of in the symmetric contraction's backward. |
 | `TM_LIN_NARROW=0/1` | Select the CUDA small-row kernel for narrow linear layers. |
 | `TM_LIN_SMALL=0/1`, `TM_LIN_SMALL_N=n`, `TM_LIN_SMALL_CTA=n`, `TM_LIN_SMALL_RM=2/4`, `TM_LIN_SMALL_KCD=1/2` | Select the small-graph CUDA linear kernel. Automatic size limits are 768 fp32 and 512 fp64 atoms. CTA, RM and KCD tune block occupancy, rows per thread and splitting. |
 | `TM_LIN_TC=0/1`, `TM_LIN_TC_CHAIN=1/2/4` | Select compensated TF32 tensor-core linears in CUDA fp32. The default uses them above the small-graph cutoff on eligible layers. CHAIN sets the accumulation-chain count. |
@@ -243,7 +244,7 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | `TM_TAIL_FOLD=0` | Run CUDA final per-system reductions separately. |
 | `TM_TAIL_SMALL=0/1` | Select the small CUDA force/virial reduction (automatic through 1280 atoms). |
 | `TM_ZBL_BLOCK=0/1` | Choose warp (0) or block (1) execution for CUDA ZBL repulsion. The default uses a block up to 4096 atoms. |
-| `TM_ZBL_TABLE=0`, `TM_ZBL_DV=0` | Independently disable the CUDA ZBL species-pair table or cached radial derivatives. |
+| `TM_ZBL_TABLE=0`, `TM_ZBL_DV=0`, `TM_ZBL_DV_WARP=0` | Independently disable the CUDA ZBL species-pair table, cached radial derivatives, or caching them above the block kernel's sizes. |
 | `TM_ZERO_FOLD=0` | Zero CUDA gradients in separate launches. |
 
 </details>

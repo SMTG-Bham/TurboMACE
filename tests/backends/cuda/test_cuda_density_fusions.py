@@ -3,7 +3,8 @@
 - TM_LIN_COMPOSE_DIV: the first layer's message linear (with its folded node_div) composed into the elem_linear that
   reads it, one per-element linear of the conv output;
 - TM_CONV_BASIS_ELEM: the conv basis folds that per-element linear in (G per receiver element);
-- TM_SYMCON_DIV: the symmetric contraction's tree backward does the folded node_div's backward (dE/drho, dE/dx).
+- TM_SYMCON_DIV: the symmetric contraction's tree backward does the folded node_div's backward (dE/drho, dE/dx);
+- TM_ZBL_DV_WARP: the large-graph ZBL kernel's backward reads the dV/dr its forward stored.
 
 The model has MACE-MPA-0's structure (density first and residual blocks, Agnesi transform, ZBL) with 32 channels, so a
 node's channels fit in one CUDA block. Each setting runs in its own process (the switches are read once): fp64 within
@@ -87,3 +88,15 @@ def test_cuda_density_fusions_match_unfused(tmp_path, basis):
             _close(new[key], ref[key], (tag, key), 1e-11 if key.startswith("fp64") else 3e-5)
             if "/0/" in key:  # run to run
                 assert np.array_equal(new[key], new[key.replace("/0/", "/1/")]), (tag, key)
+
+
+def test_cuda_zbl_dv_warp_is_bit_identical(tmp_path):
+    """TM_ZBL_DV_WARP (#746): the warp-per-node ZBL kernel (forced: TM_ZBL_BLOCK=0) stores dV/dr in its forward and its
+    backward reads it, the same values, so the same bits as evaluating the potential again."""
+    skip_unless_cuda()
+    res = {}
+    for flag in ("1", "0"):
+        res[flag], _ = _run(tmp_path, f"zbl{flag}", {"TM_ZBL_BLOCK": "0", "TM_ZBL_DV_WARP": flag})
+    assert res["1"].keys() == res["0"].keys() and res["1"]
+    for key in res["1"]:
+        assert np.array_equal(res["1"][key], res["0"][key]), key

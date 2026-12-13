@@ -1343,6 +1343,7 @@ bool conv_ghskip_env();  // TM_CONV_GHSKIP: no per-edge dE/dH rows past the cuto
 int64_t conv_loc_bytes(const CudaEngineImpl& E, int64_t edges);
 void conv_loc_prepare(CudaEngineImpl& E, int64_t Ne, bool tiled);
 void zbl_dv_prepare(CudaEngineImpl& E, int64_t N, int64_t Ne, bool tiled);  // (TM_ZBL_DV, cuda_radial.cu)
+int64_t zbl_dv_bytes(const CudaEngineImpl& E, int64_t N, int64_t Ne);       // its bytes for an untiled graph
 double edge_dead_radius(const CudaEngineImpl& E);  // cuda_radial.cu: skin slots from it are dead (#756)
 // cuda_radial.cu (TM_LIN_DIV, default on): fold every node_div whose input is a linear's output read by nothing
 // else into that linear, before the first plan (idempotent; the node_div's output value is left unused)

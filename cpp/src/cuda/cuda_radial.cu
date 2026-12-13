@@ -308,16 +308,25 @@ __device__ void d_zbl(const ZblParams& z, int si, int ri, double r, double& V, d
   V = pre * phi / r * env;
   dV = pre * ((dphi / r - phi / (r * r)) * env + phi / r * denv);
 }
+// dv (TM_ZBL_DV_WARP, #746): as k_zbl_blk's, the forward stores every edge's dV/dr and the backward reads it (the
+// same values, so the same bits): MACE-MPA-0's backward pass then reads 8 bytes per edge instead of evaluating the
+// potential again (the exponentials of every pair inside its covalent radii: most of BaTiO3's edges)
 __global__ void k_zbl(int64_t N, ZblParams z, const int64_t* row_ptr, const int32_t* snd,
                       const int32_t* species, const int32_t* species_r, const double* r, const fp* go,
-                      fp* o, fp* gr) {
+                      fp* o, fp* gr, double* dv = nullptr) {
   const int64_t n = (int64_t(blockIdx.x) * blockDim.x + threadIdx.x) >> 5;
   const int lane = threadIdx.x & 31;
   if (n >= N) return;
   fp s = 0;
   for (int64_t e = row_ptr[n] + lane; e < row_ptr[n + 1]; e += 32) {
     double V, dV;
-    d_zbl(z, species[snd[e]], species_r[n], r[e], V, dV);
+    if (go && dv) {
+      V = 0;
+      dV = dv[e];
+    } else {
+      d_zbl(z, species[snd[e]], species_r[n], r[e], V, dV);
+      if (!go && dv) dv[e] = dV;
+    }
     if (go && (!z.skip || dV != 0)) gr[e] += go[n] * dV;
     s += V;
   }
@@ -1398,7 +1407,7 @@ struct CZbl : COp {
     }
     k_zbl<<<nblocks(E.gv.N * 32, 128), 128, 0, E.stream>>>(E.gv.N, z, E.gv.row_ptr.p, E.gv.sender.p,
                                                      E.gv.species_all.p, E.gv.species.p, E.gv.r.p, nullptr,
-                                                     E.val(out).data.p, nullptr);
+                                                     E.val(out).data.p, nullptr, dv_buf(E));
   }
   void backward(CudaEngineImpl& E) override {
     if (E.alch) {
@@ -1417,7 +1426,7 @@ struct CZbl : COp {
     }
     k_zbl<<<nblocks(E.gv.N * 32, 128), 128, 0, E.stream>>>(E.gv.N, z, E.gv.row_ptr.p, E.gv.sender.p,
                                                      E.gv.species_all.p, E.gv.species.p, E.gv.r.p,
-                                                     E.val(out).grad.p, nullptr, E.val(E.r_id).grad.p);
+                                                     E.val(out).grad.p, nullptr, E.val(E.r_id).grad.p, dv_buf(E));
   }
 };
 
@@ -1664,11 +1673,20 @@ double edge_dead_radius(const CudaEngineImpl& E) {
 
 // TM_ZBL_DV: ZBL's per-edge dV/dr buffer for untiled graphs on the block kernel's sizes (before the arena,
 // outside capture; a new address makes the captured graph stale)
-void zbl_dv_prepare(CudaEngineImpl& E, int64_t N, int64_t Ne, bool tiled) {
+// TM_ZBL_DV_WARP (#746; 0 off): the warp-per-node kernel's sizes too (8 bytes per edge, in the untiled memory need)
+static bool zbl_dv_on(const CudaEngineImpl& E, int64_t N) {
   static const bool on = env_on("TM_ZBL_DV");
-  bool has = false;
-  for (auto& op : E.ops) has = has || dynamic_cast<CZbl*>(op.get()) != nullptr;
-  if (!on || !has || tiled || Ne <= 0 || !CZbl::use_block(N)) {
+  static const bool warp_on = env_int("TM_ZBL_DV_WARP", 1) != 0;
+  if (!on || (!warp_on && !CZbl::use_block(N))) return false;
+  for (auto& op : E.ops)
+    if (dynamic_cast<CZbl*>(op.get())) return true;
+  return false;
+}
+int64_t zbl_dv_bytes(const CudaEngineImpl& E, int64_t N, int64_t Ne) {
+  return Ne > 0 && zbl_dv_on(E, N) ? Ne * int64_t(sizeof(double)) : 0;
+}
+void zbl_dv_prepare(CudaEngineImpl& E, int64_t N, int64_t Ne, bool tiled) {
+  if (!zbl_dv_on(E, N) || tiled || Ne <= 0) {
     if (E.zbl_dv.p) {
       E.zbl_dv = DBuf<double>();
       E.stale_graph();
