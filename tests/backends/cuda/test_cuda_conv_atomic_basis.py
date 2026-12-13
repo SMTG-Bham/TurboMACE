@@ -11,9 +11,9 @@ finishes with dense products. The basis b_k is the radial MLP's last hidden laye
 that does not apply (or TM_CONV_BASIS_KIND=gs) a Gram-Schmidt fit to the columns. It is exact up to the basis
 (checked per column at load) and rounding, and deterministic. The linear that alone reads the conv's output is
 folded into the path's products (TM_CONV_BASIS_FOLD=0 keeps it apart; with the Gram-Schmidt basis in fp32 it is
-apart unless FOLD=1). In fp32 the path's sums over the basis terms round more than the default path, which is
-why it is off there unless asked for. Models where it does not apply (attention block: materialised weights; the
-exact radial MLP) keep the default path, as do calls outside its limits (TM_CONV_BASIS_MIN nodes,
+apart unless FOLD=1). In fp32 it is off unless asked for; its error there against fp64 is checked against the
+default path's (test_conv_basis_fp32_accuracy). Models where it does not apply (attention block: materialised
+weights; the exact radial MLP) keep the default path, as do calls outside its limits (TM_CONV_BASIS_MIN nodes,
 TM_CONV_BASIS_ZMAX elements). The runs here set TM_CONV_BASIS_MIN=0: the sample structures are smaller than the
 default minimum.
 
@@ -50,6 +50,10 @@ for name, radial in NAMES:  # (replaced by the list a test runs)
         out[f"{name}{radial}/{k}"] = v
         for i in (1, 2):
             out[f"{name}{radial}/{k}/run{i}"] = runs[i][k]
+    for seed in range(1, SEEDS):  # (replaced: more structures, the direct call only)
+        g, _, _ = build_graph(sample_structures(seed=seed), tm.r_max, tm.species_of)
+        for k, v in tm.compute_graph(g, node_energy=True).items():
+            out[f"{name}{radial}/s{seed}/{k}"] = v
 np.savez(sys.argv[1], **out)
 '''
 
@@ -72,7 +76,7 @@ def _cuda():
     skip_unless_cuda()
 
 
-def _run(tmp_path, precision, env_extra, names=NAMES):
+def _run(tmp_path, precision, env_extra, names=NAMES, seeds=1):
     tag = "_".join(f"{k}{v}" for k, v in sorted(env_extra.items())) or "default"
     path = tmp_path / f"{precision}_{tag}.npz"
     env = python_env()
@@ -82,7 +86,8 @@ def _run(tmp_path, precision, env_extra, names=NAMES):
     env["TM_CONV_BASIS_MIN"] = "0"  # (the sample structures are far below the default minimum)
     env.update(env_extra)
     env["TM_DEBUG"] = "1"
-    result = run_python(SCRIPT.replace("NAMES", repr(names)), path, precision, cwd=ROOT, env=env, timeout=1800)
+    source = SCRIPT.replace("NAMES", repr(names)).replace("SEEDS", str(seeds))
+    result = run_python(source, path, precision, cwd=ROOT, env=env, timeout=1800)
     return dict(np.load(path)), result.stderr
 
 
@@ -171,8 +176,10 @@ def test_conv_basis_fold_matches_unfolded(tmp_path, precision):
     _close(got, ref, 1e-12 if precision == "fp64" else 2e-5, err)
 
 
-# MACE-MPA-0-like blocks (density normalisation; Agnesi transform and ZBL) and a plain residual model
-ACC_NAMES = [("density", ""), ("agnesi_zbl", ""), ("residual", "")]
+# MACE-MPA-0-like blocks (density normalisation; Agnesi transform and ZBL), then the other models the path takes
+ACC_NAMES = [("density", ""), ("agnesi_zbl", ""), ("residual", ""), ("corr2_lmax2", ""), ("lmax4", ""),
+             ("three_layers", ""), ("plain_first", ""), ("wide", "")]
+ACC_SEEDS = 30  # structure sets (sample_structures' seeds) the pooled statistic runs over
 
 
 def _errors(got, ref):
@@ -181,29 +188,47 @@ def _errors(got, ref):
             for k in ref if "/run" not in k and np.abs(ref[k]).max() > 0}
 
 
+def _pooled(got, ref):
+    """Per model and quantity, the RMS of the fp32 deviations from the fp64 results over every structure set, each set
+    scaled by its largest entry: errors the path adds in the same direction everywhere grow in it, and rounding
+    noise averages out, which on three small structures (_errors) it does not (run to run, with the same path, up
+    to ~1.3x there)."""
+    dev = {}
+    for k in ref:
+        if "/run" not in k and np.abs(ref[k]).max() > 0:
+            key = (k.split("/")[0], k.rsplit("/", 1)[-1])
+            dev.setdefault(key, []).append(((got[k] - ref[k]) / np.abs(ref[k]).max()).ravel())
+    return {key: float(np.sqrt(np.mean(np.concatenate(v) ** 2))) for key, v in dev.items()}
+
+
 def test_conv_basis_fp32_accuracy(tmp_path):
-    """fp32 against fp64, the default against TM_CONV_BASIS=0: no worse than 1.5x. With the path on in fp32
-    (TM_CONV_BASIS=1: the hidden-layer basis, the linear folded in) these models' forces and stress errors are up
-    to ~2.6x the default's (the Gram-Schmidt basis: ~2.9x), the reason it is off there by default; those runs are
-    checked to take the path, and their ratios printed."""
+    """fp32 against fp64, over ACC_SEEDS structure sets: the path on (TM_CONV_BASIS=1: the hidden-layer basis, the
+    linear folded in) no worse than 1.5x the path off (_pooled; up to ~1.3x on an A100), and the fp32 default (off)
+    no worse than 1.5x either (_errors). The ratios of the linear kept apart and of the Gram-Schmidt basis (forces
+    and stress up to ~3.3x) are printed."""
     _cuda()
-    ref, _ = _run(tmp_path, "fp64", OFF, ACC_NAMES)
-    off, _ = _run(tmp_path, "fp32", OFF, ACC_NAMES)
-    dflt, err = _run(tmp_path, "fp32", {}, ACC_NAMES)
-    on, err_on = _run(tmp_path, "fp32", ON, ACC_NAMES)
+    acc = dict(names=ACC_NAMES, seeds=ACC_SEEDS)
+    ref, _ = _run(tmp_path, "fp64", OFF, **acc)
+    off, _ = _run(tmp_path, "fp32", OFF, **acc)
+    dflt, err = _run(tmp_path, "fp32", {}, **acc)
+    on, err_on = _run(tmp_path, "fp32", ON, **acc)
     assert err_on.count(USED) == len(ACC_NAMES) and err_on.count(FOLDED) == len(ACC_NAMES), err_on
     assert err_on.count(HIDDEN) == len(ACC_NAMES), err_on
-    unf, _ = _run(tmp_path, "fp32", {**ON, "TM_CONV_BASIS_FOLD": "0"}, ACC_NAMES)
-    gs, err_gs = _run(tmp_path, "fp32", {**ON, "TM_CONV_BASIS_KIND": "gs"}, ACC_NAMES)
+    unf, _ = _run(tmp_path, "fp32", {**ON, "TM_CONV_BASIS_FOLD": "0"}, **acc)
+    gs, err_gs = _run(tmp_path, "fp32", {**ON, "TM_CONV_BASIS_KIND": "gs"}, **acc)
     assert err_gs.count(USED) == len(ACC_NAMES) and HIDDEN not in err_gs, err_gs
-    e_off, e_dflt = _errors(off, ref), _errors(dflt, ref)
-    note = {}
+    p_off = _pooled(off, ref)
+    ratio = {}
     for name, got in (("on", on), ("hidden, linear apart", unf), ("Gram-Schmidt", gs)):
-        e = _errors(got, ref)
-        note[name] = {k: round(e[k] / max(e_off[k], 1e-9), 2) for k in e_off}
-        print(f"fp32 error / the path off's, {name}: worst {max(note[name].values()):.2f}", note[name])
+        p = _pooled(got, ref)
+        ratio[name] = {"/".join(k): round(p[k] / max(p_off[k], 1e-12), 2) for k in p_off}
+        print(f"fp32 error / the path off's (RMS), {name}: worst {max(ratio[name].values()):.2f}", ratio[name])
+    p_on = _pooled(on, ref)
+    for k in p_off:
+        assert p_on[k] <= 1.5 * p_off[k] + 1e-12, (k, p_on[k], p_off[k], ratio["on"])
+    e_off, e_dflt = _errors(off, ref), _errors(dflt, ref)
     for k in e_off:
-        assert e_dflt[k] <= 1.5 * e_off[k] + 1e-9, (k, e_dflt[k], e_off[k], note)
+        assert e_dflt[k] <= 1.5 * e_off[k] + 1e-9, (k, e_dflt[k], e_off[k])
     assert USED not in err and "fp32: off unless TM_CONV_BASIS=1" in err, err
 
 
