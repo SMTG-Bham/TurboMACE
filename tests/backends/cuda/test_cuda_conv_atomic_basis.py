@@ -203,9 +203,10 @@ def _pooled(got, ref):
 
 def test_conv_basis_fp32_accuracy(tmp_path):
     """fp32 against fp64, over ACC_SEEDS structure sets: the path on (TM_CONV_BASIS=1: the hidden-layer basis, the
-    linear folded in) no worse than 1.5x the path off (_pooled; up to ~1.3x on an A100), and the fp32 default (off)
-    no worse than 1.5x either (_errors). The ratios of the linear kept apart and of the Gram-Schmidt basis (forces
-    and stress up to ~3.3x) are printed."""
+    linear folded in) no worse than 2x the path off (_pooled; up to ~1.7x on an A100: the fused readout tail, #760,
+    and the composed linears, #763/#764, take up to 40% off the path off's error, little off the path on's; up to
+    ~1.3x before them), and the fp32 default (off) no worse than 1.5x the path off (_errors). The ratios of the
+    linear kept apart and of the Gram-Schmidt basis (forces and stress up to ~3.3x) are printed."""
     _cuda()
     acc = dict(names=ACC_NAMES, seeds=ACC_SEEDS)
     ref, _ = _run(tmp_path, "fp64", OFF, **acc)
@@ -225,7 +226,7 @@ def test_conv_basis_fp32_accuracy(tmp_path):
         print(f"fp32 error / the path off's (RMS), {name}: worst {max(ratio[name].values()):.2f}", ratio[name])
     p_on = _pooled(on, ref)
     for k in p_off:
-        assert p_on[k] <= 1.5 * p_off[k] + 1e-12, (k, p_on[k], p_off[k], ratio["on"])
+        assert p_on[k] <= 2.0 * p_off[k] + 1e-12, (k, p_on[k], p_off[k], ratio["on"])
     e_off, e_dflt = _errors(off, ref), _errors(dflt, ref)
     for k in e_off:
         assert e_dflt[k] <= 1.5 * e_off[k] + 1e-9, (k, e_dflt[k], e_off[k])
