@@ -3888,10 +3888,11 @@ using turbomace::cuda_detail::csr_row;
   // (TM_FWD_STAGE=1: float4 loads of its own) and edge sums (whose kernels test the layout). The convs' NVRTC kernels
   // are generated for the layout (h16_jit: mx_h16_static when generated); the last conv reading the table converts
   // it, in place, at every preparation (the first layer's basis path has built its compact table from the floats by
-  // then). TM_MX_H16=0 keeps the float table.
+  // then). Opt-in (TM_MX_H16=1): on an A100 the NVRTC receivers ran ~4% slower per MACE-MP-0 call with it (the
+  // decode costs more than the bytes it saves) and the stress error against fp64 grew ~4x.
   bool h16_jit = false;
   bool mx_h16_static(CudaEngineImpl& E) const {
-    static const bool on = env_int("TM_MX_H16", 1) != 0;
+    static const bool on = env_int("TM_MX_H16", 0) != 0;
     if (sizeof(fp) != 4 || !E.mixed || !on || !E.opt.spline || !E.val(in[2]).provider) return false;
     if (static_cast<const CudaRadial*>(E.val(in[2]).provider)->exact) return false;  // (known once the radial prepared)
     for (const auto& op : E.ops) {

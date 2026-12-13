@@ -38,7 +38,7 @@ for name in {variants!r}:
     g = dataclasses.replace(g, version=next_graph_version())
     for _ in range(3):  # direct call, then (TM_GRAPH=1) capture and replay
         r = tm.compute_graph(g, cells=cells, pbc=pbcs)
-        out.append(np.concatenate([np.ravel(r[k]) for k in ("energy", "forces", "stress")]))
+        out.append(np.concatenate([np.ravel(r[k]) for k in ("energy", "forces", "dE_dstrain")]))
 np.save({out!r}, np.stack(out))
 """
 
@@ -72,7 +72,7 @@ def _rel(a, ref):  # per run and quantity: |a - ref| relative to the largest |re
     return np.abs(a - ref).max() / max(np.abs(ref).max(), 1e-30)
 
 
-@pytest.mark.parametrize("env", [{}, _FORCED], ids=["default", "forced"])
+@pytest.mark.parametrize("env", [{}, _FORCED, {"TM_MX_H16": "1"}], ids=["default", "forced", "fp16_tables"])
 def test_mixed_error_bound(env):
     ref = _run("fp64", {"TM_GRAPH": "0"})
     mixed = _run("mixed", {**env, "TM_GRAPH": "0"})
