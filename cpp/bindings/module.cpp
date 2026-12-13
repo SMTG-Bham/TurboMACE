@@ -286,6 +286,9 @@ void bind_cuda_engine(nb::module_& m, const char* name) {
       .def("set_input_ptr", &Engine::set_input_ptr, nb::arg("value_id"), nb::arg("ptr"), nb::arg("n"),
            nb::arg("per_system") = false)
       .def("check_geometry", &Engine::check_geometry, nb::call_guard<nb::gil_scoped_release>())
+      .def("check_geometry_synced", &Engine::check_geometry_synced)
+      .def("finish_io", &Engine::finish_io, nb::call_guard<nb::gil_scoped_release>())
+      .def("compute_io", &Engine::compute_io, nb::call_guard<nb::gil_scoped_release>())
       .def(
           "compute_ptr",
           [](Engine& e, int64_t N, int64_t E, int64_t S, uintptr_t pos, uintptr_t species,

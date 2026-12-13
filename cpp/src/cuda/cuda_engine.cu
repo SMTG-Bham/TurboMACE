@@ -1364,6 +1364,16 @@ template <class Impl> std::map<std::string, int64_t> CudaEngineT<Impl>::memory_r
 template <class Impl> void CudaEngineT<Impl>::set_input_ptr(int id, uintptr_t ptr, int64_t n, bool per_system) {
   impl->inputs[id] = {reinterpret_cast<const double*>(ptr), n, per_system};
 }
+namespace {
+void throw_geometry_error(int error) {
+  if (error & 1) throw std::runtime_error("geometry: nonfinite position, shift, displacement or squared distance");
+  if (error & 2) throw std::runtime_error("geometry: coincident atoms on an edge");
+  if (error & 4) throw std::runtime_error("geometry: edge distance is too small to evaluate safely");
+  if (error & 32)
+    throw std::runtime_error("regenerated edges do not match the graph's row degrees (regen_edges needs the cell list of the "
+                             "search that built the graph, and a symmetric list)");
+}
+}  // namespace
 template <class Impl> void CudaEngineT<Impl>::check_geometry() const {
   auto& E = *impl;
   E.require_usable();
@@ -1378,14 +1388,68 @@ template <class Impl> void CudaEngineT<Impl>::check_geometry() const {
   } catch (const cuda_detail::RuntimeError&) {
     E.fail(E.stream);
   }
-  if (error & 1) throw std::runtime_error("geometry: nonfinite position, shift, displacement or squared distance");
-  if (error & 2) throw std::runtime_error("geometry: coincident atoms on an edge");
-  if (error & 4) throw std::runtime_error("geometry: edge distance is too small to evaluate safely");
-  if (error & 32)
-    throw std::runtime_error("regenerated edges do not match the graph's row degrees (regen_edges needs the cell list of the "
-                             "search that built the graph, and a symmetric list)");
+  throw_geometry_error(error);
 }
-
+template <class Impl> void CudaEngineT<Impl>::check_geometry_synced() const {
+  auto& E = *impl;
+  E.require_usable();
+  if (!E.geometry_error_h) return check_geometry();
+  throw_geometry_error(*E.geometry_error_h);
+}
+template <class Impl>
+void CudaEngineT<Impl>::compute_io(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, uintptr_t species,
+                                   uintptr_t system, uintptr_t sender, uintptr_t receiver, uintptr_t shifts,
+                                   int64_t nl_version, bool need_forces, bool need_virial, uintptr_t energy,
+                                   uintptr_t forces, uintptr_t virial, uintptr_t stream, uintptr_t in_host,
+                                   uintptr_t in_dev, int64_t in_bytes, uintptr_t out_host, uintptr_t out_dev,
+                                   int64_t out_bytes, bool static_io, uintptr_t image_cells, bool sync) {
+  auto& E = *impl;
+  E.require_usable(!E.graph_only);
+  const cudaStream_t st = reinterpret_cast<cudaStream_t>(stream);
+  if (in_bytes > 0) {
+    try {
+      CK(cudaSetDevice(E.device));
+      CK(cudaMemcpyAsync((void*)in_dev, (const void*)in_host, size_t(in_bytes), cudaMemcpyHostToDevice, st));
+    } catch (const cuda_detail::ContextLost&) {
+      E.fail(st, true);
+    } catch (const cuda_detail::RuntimeError&) {
+      E.fail(st);
+    }
+  }
+  struct Reset {  // (as the Python caller's set_image_cells / set_static_io around compute_ptr)
+    Impl& e;
+    ~Reset() {
+      e.image_cells = nullptr;
+      e.static_io = false;
+    }
+  } reset{E};
+  E.image_cells = reinterpret_cast<const double*>(image_cells);
+  E.static_io = static_io;
+  compute(N, Ne, S, positions, species, system, sender, receiver, shifts, nl_version, need_forces, need_virial, energy,
+          forces, virial, 0, stream);
+  if (out_bytes > 0) {
+    try {
+      CK(cudaMemcpyAsync((void*)out_host, (const void*)out_dev, size_t(out_bytes), cudaMemcpyDeviceToHost, st));
+    } catch (const cuda_detail::ContextLost&) {
+      E.fail(st, true);
+    } catch (const cuda_detail::RuntimeError&) {
+      E.fail(st);
+    }
+  }
+  if (sync) finish_io(stream);
+}
+template <class Impl> void CudaEngineT<Impl>::finish_io(uintptr_t stream) const {
+  auto& E = *impl;
+  const cudaStream_t st = reinterpret_cast<cudaStream_t>(stream);
+  try {
+    CK(cudaStreamSynchronize(st));
+  } catch (const cuda_detail::ContextLost&) {
+    E.fail(st, true);
+  } catch (const cuda_detail::RuntimeError&) {
+    E.fail(st);
+  }
+  check_geometry_synced();
+}
 template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, uintptr_t species,
                          uintptr_t system, uintptr_t sender, uintptr_t receiver, uintptr_t shifts,
                          int64_t nl_version, bool need_forces, bool need_virial, uintptr_t energy,
@@ -1953,11 +2017,15 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
   }
   E.final_node_energy.ensure(size_t(N));
   E.geometry_error.ensure(1);
+  if (!E.geometry_error_h) {  // (before any capture: the graph copies the flag into it)
+    CK(cudaHostAlloc((void**)&E.geometry_error_h, sizeof(int), 0));  // (0: cudaHostAllocDefault)
+    *E.geometry_error_h = 0;
+  }
   prof.host_graph_ms =
       std::chrono::duration<fp, std::milli>(std::chrono::steady_clock::now() - t_graph0).count();
 
   const bool ishift = E.image_cells != nullptr;  // integer image shifts this call
-  auto pipeline = [&](uintptr_t pos_p, uintptr_t shifts_p, uintptr_t cells_p, uintptr_t en_p, uintptr_t fo_p, uintptr_t vi_p,
+  auto evaluate = [&](uintptr_t pos_p, uintptr_t shifts_p, uintptr_t cells_p, uintptr_t en_p, uintptr_t fo_p, uintptr_t vi_p,
                       uintptr_t ne_p) {
   // ------------------------------------------------ forward
   E.stage_mark(0);  // compute turbomace/timing: the graph is ready
@@ -2512,6 +2580,13 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
   }
   prof.end();
   };
+  auto pipeline = [&](uintptr_t pos_p, uintptr_t shifts_p, uintptr_t cells_p, uintptr_t en_p, uintptr_t fo_p, uintptr_t vi_p,
+                      uintptr_t ne_p) {
+    evaluate(pos_p, shifts_p, cells_p, en_p, fo_p, vi_p, ne_p);
+    // the flag's host mirror (check_geometry_synced): the last node of every evaluation (each of its exits), captured
+    // graphs included
+    CK(cudaMemcpyAsync(E.geometry_error_h, E.geometry_error.p, sizeof(int), cudaMemcpyDeviceToHost, E.stream));
+  };
   // Graph replay removes per-kernel launch cost; it pays off while the CPU cannot launch the ~150-200 kernels
   // faster than the GPU runs them. TM_GRAPH=1 forces it on, TM_GRAPH=0 off; default: N < TM_GRAPH_MAX (1280: the
   // host is the limit up to about a thousand atoms). A call with a new graph version runs directly and only the
@@ -2585,30 +2660,49 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
   // Static IO (set_static_io, the MD step graphs): the caller keeps its position, output and cell buffers at the same
   // addresses from call to call, so the captured graph reads and writes them directly (no staging copy of the positions
   // and cells, no copies of the outputs) and replays only while the addresses are those it captured. Not with node
-  // inputs, node energies or a graph without its own image shifts (those are staged anyway).
-  const bool sio = E.static_io && E.inputs.empty() && g.internal_shifts && node_energy == 0 && positions && energy;
-  const int64_t io[5] = {sio ? int64_t(positions) : 0, sio ? int64_t(energy) : 0, sio ? int64_t(forces) : 0,
-                         sio ? int64_t(virial) : 0, sio ? int64_t(uintptr_t(E.image_cells)) : 0};
-  const bool replay = E.gexec && same(E.gkey) && inputs_same && std::equal(io, io + 5, E.gio);
+  // inputs or node energies. A graph read from the caller's edge arrays (Cartesian or integer shifts: compute_graph's
+  // packed path, #765) reads its shifts in place too, once two calls in a row came with the same addresses (a caller
+  // that passes new buffers every call keeps the staged graph instead of recapturing every call); TM_SIO_EDGES=0
+  // stages those as before (A/B).
+  static const bool sio_edges = env_on("TM_SIO_EDGES");
+  const int64_t io_now[6] = {int64_t(positions), int64_t(energy), int64_t(forces), int64_t(virial),
+                             int64_t(uintptr_t(E.image_cells)), g.internal_shifts ? 0 : int64_t(shifts)};
+  const bool io_repeat = std::equal(io_now, io_now + 6, E.io_last);
+  std::copy(io_now, io_now + 6, E.io_last);
+  // (a staged graph of this key already captured keeps replaying: switching to static IO would capture again, and
+  // a graph of the other kind cannot be updated in place)
+  const bool staged_graph = E.gexec && same(E.gkey) && inputs_same &&
+                            std::all_of(E.gio, E.gio + 6, [](int64_t a) { return a == 0; });
+  const bool sio = E.static_io && E.inputs.empty() && node_energy == 0 && positions && energy &&
+                   (g.internal_shifts || (sio_edges && io_repeat && (shifts || !Ne) && !staged_graph));
+  int64_t io[6] = {0, 0, 0, 0, 0, 0};
+  if (sio) std::copy(io_now, io_now + 6, io);
+  const bool replay = E.gexec && same(E.gkey) && inputs_same && std::equal(io, io + 6, E.gio);
   if (!replay && !same(E.gwarm)) {  // first call for this key: run directly (warms cuBLAS etc.)
     pipeline(positions, shifts, uintptr_t(E.image_cells), energy, forces, virial, node_energy);
     CK(cudaGetLastError());
     std::copy(key, key + 9, E.gwarm);
     return;
   }
-  // run on the engine's own stream (the caller's stream may be the legacy default, which cannot be captured)
-  if (!E.gstream) {
-    CK(cudaStreamCreateWithFlags(&E.gstream, cudaStreamNonBlocking));
-    CK(cudaEventCreateWithFlags(&E.ev_in, cudaEventDisableTiming));
-    CK(cudaEventCreateWithFlags(&E.ev_out, cudaEventDisableTiming));
+  // A capture runs on the engine's own stream (the caller's stream may be the legacy default, which cannot be
+  // captured); a replay is launched on the caller's stream itself, which any stream can take (no events: two API
+  // calls and a cross-stream dependency less per call; TM_GRAPH_USER_STREAM=0 replays on the engine's stream, A/B)
+  static const bool user_launch = env_on("TM_GRAPH_USER_STREAM");
+  const bool own_stream = !replay || !user_launch;
+  if (own_stream) {
+    if (!E.gstream) {
+      CK(cudaStreamCreateWithFlags(&E.gstream, cudaStreamNonBlocking));
+      CK(cudaEventCreateWithFlags(&E.ev_in, cudaEventDisableTiming));
+      CK(cudaEventCreateWithFlags(&E.ev_out, cudaEventDisableTiming));
+    }
+    CK(cudaEventRecord(E.ev_in, user));
+    CK(cudaStreamWaitEvent(E.gstream, E.ev_in, 0));
+    E.stream = E.gstream;
+    CB(cublasSetStream(E.blas, E.stream));
   }
-  CK(cudaEventRecord(E.ev_in, user));
-  CK(cudaStreamWaitEvent(E.gstream, E.ev_in, 0));
-  E.stream = E.gstream;
-  CB(cublasSetStream(E.blas, E.stream));
   if (!sio) CK(cudaMemcpyAsync(E.st_pos.p, (const void*)positions, 3 * N * 8, cudaMemcpyDeviceToDevice, E.stream));
   // integer image indices are 4 bytes each and come with the cells, which are staged too
-  if (Ne && !g.internal_shifts)
+  if (Ne && !g.internal_shifts && !sio)
     CK(cudaMemcpyAsync(E.st_shift.p, (const void*)shifts, 3 * Ne * (ishift ? 4 : 8), cudaMemcpyDeviceToDevice,
                        E.stream));
   if (ishift && S && !sio) {
@@ -2633,7 +2727,8 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
     } gr;
     CK(cudaStreamBeginCapture(E.stream, cudaStreamCaptureModeRelaxed));
     if (sio)
-      pipeline(positions, uintptr_t(E.st_shift.p), uintptr_t(E.image_cells), energy, forces, virial, 0);
+      pipeline(positions, g.internal_shifts ? uintptr_t(E.st_shift.p) : shifts, uintptr_t(E.image_cells), energy,
+               forces, virial, 0);
     else
       pipeline(uintptr_t(E.st_pos.p), uintptr_t(E.st_shift.p), uintptr_t(E.st_cells.p), uintptr_t(E.st_en.p),
                uintptr_t(E.st_fo.p), uintptr_t(E.st_vi.p), uintptr_t(E.st_ne.p));
@@ -2650,9 +2745,11 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
       }
     }
     if (!updated) CK(cudaGraphInstantiate(&E.gexec, gr.handle, 0));
-    if (env_flag("TM_DEBUG")) fprintf(stderr, "cuda graph: %s (update result %d)\n", updated ? "updated in place" : "instantiated", why);
+    if (env_flag("TM_DEBUG"))
+      fprintf(stderr, "cuda graph: %s (update result %d, static io %d)\n", updated ? "updated in place" : "instantiated",
+              why, int(sio));
     std::copy(key, key + 9, E.gkey);
-    std::copy(io, io + 5, E.gio);
+    std::copy(io, io + 6, E.gio);
     std::copy(key, key + 9, E.gwarm);
     // what the executable graph now reads (set after it is instantiated or updated in place, whichever path
     // made it; a stale st_in_cap would recapture every call)
@@ -2664,10 +2761,12 @@ template <class Impl> void CudaEngineT<Impl>::compute(int64_t N, int64_t Ne, int
   if (node_energy && N) CK(cudaMemcpyAsync((void*)node_energy, E.st_ne.p, N * 8, cudaMemcpyDeviceToDevice, E.stream));
   if (need_forces && forces && N && !sio) CK(cudaMemcpyAsync((void*)forces, E.st_fo.p, 3 * N * 8, cudaMemcpyDeviceToDevice, E.stream));
   if (need_virial && virial && S && !sio) CK(cudaMemcpyAsync((void*)virial, E.st_vi.p, 9 * S * 8, cudaMemcpyDeviceToDevice, E.stream));
-  CK(cudaEventRecord(E.ev_out, E.gstream));
-  CK(cudaStreamWaitEvent(user, E.ev_out, 0));
-  E.stream = user;
-  CB(cublasSetStream(E.blas, user));
+  if (own_stream) {
+    CK(cudaEventRecord(E.ev_out, E.gstream));
+    CK(cudaStreamWaitEvent(user, E.ev_out, 0));
+    E.stream = user;
+    CB(cublasSetStream(E.blas, user));
+  }
   CK(cudaGetLastError());
   } catch (const cuda_detail::OutOfMemory&) {
     // abort_compute drops the graph, the cached graph version, the prepared tables and every memory-based

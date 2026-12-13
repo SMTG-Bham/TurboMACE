@@ -343,6 +343,7 @@ struct CudaEngineImpl {
   DBuf<unsigned> tail_fin;  // the last-block counter of k_forces_virial_small (TM_TAIL_FOLD)
   DBuf<unsigned> dvec_fin;  // and of k_dvec_vir (TM_DVEC_VIR, #756)
   DBuf<int> geometry_error;  // reset and written on the compute stream; checked only on request
+  int* geometry_error_h = nullptr;  // pinned host copy of the flag, written by the last node of every evaluation
   DBuf<fp> scratch;
   int Y_id = 0, r_id = 1, E_id = 2;
   size_t max_shared = 48 * 1024;
@@ -354,7 +355,10 @@ struct CudaEngineImpl {
   int64_t gkey[9] = {-1, -1, -1, -1, -1, -1, -1, -1, -1};
   int64_t gwarm[9] = {-1, -1, -1, -1, -1, -1, -1, -1, -1};
   bool static_io = false;  // CudaEngine::set_static_io
-  int64_t gio[5] = {0, 0, 0, 0, 0};  // the position, energy, force, virial and cell addresses the captured graph uses (static IO)
+  // the position, energy, force, virial, cell and (edge-array graphs) shift addresses the captured graph uses (static
+  // IO), and those of the last graph-eligible call (static IO of edge-array graphs needs two equal calls in a row)
+  int64_t gio[6] = {0, 0, 0, 0, 0, 0};
+  int64_t io_last[6] = {0, 0, 0, 0, 0, 0};
   DBuf<double> st_pos, st_shift, st_en, st_fo, st_vi, st_ne;
   void drop_graph() {
     if (gexec) cudaGraphExecDestroy(gexec);
@@ -1216,6 +1220,7 @@ struct CudaEngineImpl {
       cudaEventDestroy(p.b);
     }
     if (gstream) cudaStreamDestroy(gstream);
+    if (geometry_error_h) cudaFreeHost(geometry_error_h);
     // Buffer members are destroyed next, while this device is still current.
   }
 
