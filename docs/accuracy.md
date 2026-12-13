@@ -36,10 +36,10 @@ and two close-contact cells, A100): relative force and stress errors and energy 
 
 | Model | Precision | Force | Stress | Energy (eV/atom) |
 | --- | --- | ---: | ---: | ---: |
-| MACE-MP-0 | fp32 | 1.6 × 10⁻⁶ | 3.6 × 10⁻⁶ | 3.1 × 10⁻⁷ |
-| MACE-MP-0 | mixed | 1.1 × 10⁻⁶ | 1.2 × 10⁻⁶ | 1.4 × 10⁻⁷ |
-| MACE-MPA-0 | fp32 | 1.5 × 10⁻⁶ | 2.0 × 10⁻⁶ | 2.7 × 10⁻⁷ |
-| MACE-MPA-0 | mixed | 9.6 × 10⁻⁷ | 4.4 × 10⁻⁷ | 8.5 × 10⁻⁸ |
+| MACE-MP-0 | fp32 | 1.3 × 10⁻⁶ | 2.9 × 10⁻⁷ | 1.1 × 10⁻⁷ |
+| MACE-MP-0 | mixed | 8.9 × 10⁻⁷ | 3.3 × 10⁻⁷ | 1.0 × 10⁻⁷ |
+| MACE-MPA-0 | fp32 | 1.5 × 10⁻⁶ | 4.1 × 10⁻⁷ | 1.3 × 10⁻⁷ |
+| MACE-MPA-0 | mixed | 1.1 × 10⁻⁶ | 6.2 × 10⁻⁷ | 1.1 × 10⁻⁷ |
 
 The plain float32 rows are for comparison. Plain fp32 and fp64 results are unchanged by the mode. `TM_LIN_TC=0`
 keeps the linears and the basis products off tensor cores. Results are identical between
