@@ -17,6 +17,15 @@ set(TURBOMACE_CUDA_MODULE_NAME "_core_cuda" CACHE STRING
 set(TURBOMACE_CUDA_MODULE_DESTINATION "turbomace" CACHE STRING
     "Package directory the CUDA module and its NVRTC helper install to (install component cuda_module)")
 option(TURBOMACE_LAMMPS_CUDA_LIB "With TURBOMACE_CUDA_MODULE: also build libturbomace_lammps_cuda" ON)
+set(TURBOMACE_SIMD_BYTES "" CACHE STRING
+    "Explicit-SIMD vector width of the CPU kernels in bytes (16 or 32; empty: 32 on x86-64, 16 elsewhere)")
+if(TURBOMACE_SIMD_BYTES)
+  if(NOT TURBOMACE_SIMD_BYTES MATCHES "^(16|32)$")
+    message(FATAL_ERROR "TURBOMACE_SIMD_BYTES must be 16 or 32")
+  endif()
+  # every language (C++, CUDA host, Objective-C++): all files of a module must use one width (cpp/src/cpu/simd.hpp)
+  add_compile_definitions(TM_SIMD_BYTES=${TURBOMACE_SIMD_BYTES})
+endif()
 option(TURBOMACE_PROFILE_CONV "Diagnostic build: split the CPU conv's time in the engine profile (slows the conv)" OFF)
 if(TURBOMACE_PROFILE_CONV)
   add_compile_definitions(TM_PROFILE_CONV)
