@@ -67,8 +67,9 @@ def test_fwd_stage_matches_previous_generator(precision):
     old, _ = _run(precision, {"TM_FWD_STAGE": "0"})
     _, err = _run(precision, {"TM_DEBUG": "1"})  # the default: staged in fp64 only
     assert ("conv: forward staged (SB 16" in err) == (precision == "fp64"), err[-4000:]
-    _, err = _run(precision, {"TM_FWD_STAGE": "1", "TM_DEBUG": "1"})  # the staged kernels did run, in every layer
-    assert "conv: forward staged (SB 16" in err and "previous generator" not in err, err[-4000:]
+    # the staged kernels did run, in every layer ("previous generator" also names the fp64 K-form receiver's fallback)
+    _, err = _run(precision, {"TM_FWD_STAGE": "1", "TM_DEBUG": "1"})
+    assert "conv: forward staged (SB 16" in err and "conv: forward previous generator" not in err, err[-4000:]
     assert "using the generic kernel" not in err
     tol = 1e-12 if precision == "fp64" else 1e-4  # relative to max(1, |x|): the products' rounding order differs
     for env in ({}, {"TM_CONV_LOC": "0"}):
