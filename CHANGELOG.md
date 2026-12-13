@@ -29,6 +29,11 @@
 
 ### Performance
 
+- CUDA, small and mid-size graphs: the linears' backward reads a transposed copy of the weights (`TM_LIN_WT`), one graph's
+  forces by a warp per node with the virial in the dE/dvec kernel at every size (`TM_FORCES_WARP`), the fp32 basis
+  path's density scale inside its products and its products on the small-row kernel up to 768 atoms, the fp64
+  readout backward staged per CTA, MACE-MPA-0's two densities in one launch each way (`TM_EDGE_SUM2`). Same bits
+  except forces above 1,280 atoms and the virial (rounding level) and, with `TM_EDGE_SUM2`, MACE-MPA-0's forces (#746).
 - CUDA: faster elementwise kernels (geometry, harmonics gradients, readout, gradient zeroing; fp64 density scale in
   the basis products): 32,768-atom MACE-MP-0 1.01 -> 0.67 ms fp32, 1.88 -> 0.97 ms fp64 of GPU time. Same bits (#746).
 - CUDA, MACE-MPA-0's density blocks: the first message linear is composed into its skip elem_linear (and, with the

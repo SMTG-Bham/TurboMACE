@@ -1382,6 +1382,9 @@ void fuse_node_ops(CudaEngineImpl& E);
 // cuda_node_ops.cu: a plain linear read only by linears composed into them (TM_LIN_COMPOSE, #763); in program order,
 // before any plan, after fold_node_divs
 void compose_linears(CudaEngineImpl& E);
+// cuda_radial.cu (TM_EDGE_SUM2, #746): two edge_sum ops of one radial computed in one launch each way (after
+// compose_linears, before any plan)
+void fuse_edge_sums(CudaEngineImpl& E);
 // cuda_node_ops.cu: a plain linear (shared weights, no bias) whose work a first conv's basis path takes over
 // (TM_CONV_BASIS_FOLD, cuda_conv.cu): fills f with its blocks, paths and weights and sets its hook (an empty hook
 // clears it). The linear's forward and backward call the hook first; true means the conv did that work this call.

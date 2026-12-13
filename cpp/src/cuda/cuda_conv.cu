@@ -1535,10 +1535,11 @@ struct CConv : COp {
   }
   // TM_BASIS_DIV (0 off): a node_div folded into the basis path's folded linear scales in the products' kernels (its
   // outputs forward, the dE/dy rows as they are read backward; the node_div's arithmetic, so the same bits) instead of
-  // passes over y and dE/dy in place. fp64 only: lin_gemms scales only there, and an fp32 scale would move the products
-  // off its one launch (plain FMAs) to one cuBLAS GEMM per path, other bits than with TM_BASIS_DIV=0
+  // passes over y and dE/dy in place. fp32 too since #746 (k_lin_simt scales as k_lin_dmma does; not with TM_REX_TC=1,
+  // whose 3xTF32 kernel does not scale and keeps the passes)
   bool basis_div(CudaEngineImpl& E, LinScale& sc, int mode) {
-    if constexpr (!std::is_same_v<fp, double>) return false;
+    if constexpr (!std::is_same_v<fp, double>)
+      if (env_flag("TM_REX_TC")) return false;
     static const bool on = env_on("TM_BASIS_DIV");
     if (!on || !bs.lf.div_scale || !bs.lf.div_scale(E, sc)) return false;
     sc.mode = mode;

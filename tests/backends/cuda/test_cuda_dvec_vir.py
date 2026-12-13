@@ -43,7 +43,8 @@ np.savez(sys.argv[1], **out)
 def test_cuda_virial_in_dvec_kernel(tmp_path):
     skip_unless_cuda()
     res = {}
-    for tag, env in (("new", {}), ("old", {"TM_DVEC_VIR": "0"})):
+    # (TM_FORCES_WARP=0: the forces by k_forces either way; test_cuda_smalln_746 covers the warp kernel)
+    for tag, env in (("new", {"TM_FORCES_WARP": "0"}), ("old", {"TM_DVEC_VIR": "0", "TM_FORCES_WARP": "0"})):
         path = tmp_path / f"{tag}.npz"
         run_python(SCRIPT, path, cwd=ROOT, env=python_env(env, remove=("TM_DVEC_VIR",)), timeout=1800)
         res[tag] = dict(np.load(path))

@@ -219,6 +219,49 @@ __global__ void k_edge_sum(int64_t N, DSpline sp, const fp* Wm, const fp* dWm, i
     if (lane == 0) rho[n] = s;
   }
 }
+// TM_EDGE_SUM2 (#746): two edge_sum columns c1, c2 of one radial in one launch (fuse_edge_sums): each column's lanes,
+// order and shuffle tree as k_edge_sum's, so the same rho bits; backward, dE/dr[e] += go2 R2' then += go1 R1' (the
+// order the separate backwards added them in, the second layer's first)
+__global__ void k_edge_sum2(int64_t N, DSpline sp, const fp* Wm, const fp* dWm, int64_t c1, int64_t c2,
+                            const int64_t* row_ptr, const int32_t* snd, const int32_t* species,
+                            const int32_t* species_r, const double* r, const fp* go1, const fp* go2, fp* rho1,
+                            fp* rho2, fp* gr) {
+  const int64_t n = (int64_t(blockIdx.x) * blockDim.x + threadIdx.x) >> 5;
+  const int lane = threadIdx.x & 31;
+  if (n >= N) return;
+  fp s1 = 0, s2 = 0;
+  for (int64_t e = row_ptr[n] + lane; e < row_ptr[n + 1]; e += 32) {
+    if (Wm) {
+      if (r[e] >= sp.r_cut) continue;
+      if (go1) {
+        gr[e] += go2[n] * dWm[e * sp.n_out + c2];
+        gr[e] += go1[n] * dWm[e * sp.n_out + c1];
+      } else {
+        s1 += Wm[e * sp.n_out + c1];
+        s2 += Wm[e * sp.n_out + c2];
+      }
+      continue;
+    }
+    const fp* row;
+    fp t, ih;
+    if (!sp.locate(species[snd[e]], species_r[n], r[e], row, t, ih)) continue;
+    if (go1) {
+      gr[e] += go2[n] * sp.der(row, t, ih, c2);
+      gr[e] += go1[n] * sp.der(row, t, ih, c1);
+    } else {
+      s1 += sp.val(row, t, c1);
+      s2 += sp.val(row, t, c2);
+    }
+  }
+  if (!go1) {
+    s1 = warp_sum(s1);
+    s2 = warp_sum(s2);
+    if (lane == 0) {
+      rho1[n] = s1;
+      rho2[n] = s2;
+    }
+  }
+}
 // Alchemical edge weights w: rho_n = sum_e w_e R_e (forward, go null; the lanes' order of k_edge_sum); the
 // backward adds go w_e dR_e/dr to dE/dr and go R_e to dE/dw_e (ga, float64; each edge has one receiver: no race)
 __global__ void k_edge_sum_alch(int64_t N, DSpline sp, const fp* Wm, const fp* dWm, int64_t col,
@@ -1103,9 +1146,31 @@ struct CEdgeSum : COp {
   }
   void forward(CudaEngineImpl& E) override;  // after CNodeDiv (its consumer may do this forward)
   bool bwd_done = false;  // set by the consuming node_div when it did this backward (fused, this call only)
+  // TM_EDGE_SUM2 (fuse_edge_sums): pair, the edge_sum of the same radial placed right after this one; this one's
+  // forward computes both (pair->fwd_done), the pair's backward both (bwd_done here)
+  CEdgeSum* pair = nullptr;
+  CEdgeSum* lead = nullptr;  // (on the pair: the first one)
+  bool fwd_done = false, fused_now = false;
+  bool pair_ok(CudaEngineImpl& E) const {  // untiled, no checkpoint replays, plain edge weights, adjacent ops
+    if (!pair || E.alch || E.active_tile_rows > 0 || E.checkpoint || E.halo.on) return false;
+    auto& R = *static_cast<CudaRadial*>(E.val(in[0]).provider);
+    if (R.exact && R.lazy) return false;
+    return order >= 0 && pair->order == order + 1 && pair->in[0] == in[0];
+  }
   void backward(CudaEngineImpl& E) override {
     if (bwd_done) {
       bwd_done = false;
+      return;
+    }
+    // both backwards (the first's runs next: done), unless a folded node_div did the first's (bwd_done there)
+    if (lead && lead->fused_now && !lead->bwd_done) {
+      lead->fused_now = false;
+      const auto ew = weights(E);
+      k_edge_sum2<<<nblocks(E.gv.N * 32, 128), 128, 0, E.stream>>>(
+          E.gv.N, ew.first, ew.second.Wm, ew.second.dWm, lead->col, col, E.gv.row_ptr.p, E.gv.sender.p,
+          E.gv.species_all.p, E.gv.species.p, E.gv.r.p, E.val(lead->out).grad.p, E.val(out).grad.p, nullptr, nullptr,
+          E.val(E.r_id).grad.p);
+      lead->bwd_done = true;
       return;
     }
     const auto ew = weights(E);
@@ -1330,13 +1395,65 @@ void fold_node_divs(CudaEngineImpl& E) {
     for (size_t i = 0; i < ops.size(); ++i) ops[i]->order = int(i);
 }
 
+// TM_EDGE_SUM2 (#746; 0 off): two edge_sum ops of one radial (MACE-MPA-0's densities of both layers) in one launch
+// each way: the later one is moved right after the first (it reads only the radial, made before both), whose
+// forward computes both, and the later one's backward (now just before the first's) does both. Before any plan.
+void fuse_edge_sums(CudaEngineImpl& E) {
+  static const bool on = env_on("TM_EDGE_SUM2");
+  if (!on) return;
+  E.reorder_ops(false);
+  auto& ops = E.ops;
+  for (int i = 0; i < int(ops.size()); ++i) {
+    auto* a = dynamic_cast<CEdgeSum*>(ops[size_t(i)].get());
+    if (!a || a->pair || a->lead) continue;
+    int pi = -1;  // the radial's producer
+    for (int k = 0; k < int(ops.size()); ++k)
+      if (ops[size_t(k)]->out == a->in[0]) pi = k;
+    if (pi > i) continue;
+    for (int j = i + 1; j < int(ops.size()); ++j) {
+      auto* b = dynamic_cast<CEdgeSum*>(ops[size_t(j)].get());
+      if (!b || b->pair || b->lead || b->in.size() != 1 || b->in[0] != a->in[0]) continue;
+      if (j != i + 1) {
+        auto p = std::move(ops[size_t(j)]);
+        ops.erase(ops.begin() + j);
+        ops.insert(ops.begin() + i + 1, std::move(p));
+        E.plan_key[0] = -1;
+        E.stale_graph();
+      }
+      a->pair = b;
+      b->lead = a;
+      break;
+    }
+  }
+  for (size_t k = 0; k < ops.size(); ++k) ops[k]->order = int(k);
+}
+
 namespace {
 
 void CEdgeSum::forward(CudaEngineImpl& E) {
   bwd_done = false;
+  fused_now = false;
+  if (fwd_done) {  // (the first of the pair computed this one too)
+    fwd_done = false;
+    return;
+  }
   for (auto& op : E.ops)  // the consuming node_div computes rho itself (TM_NODE_DIV=2)
     if (auto* nd = dynamic_cast<CNodeDiv*>(op.get()); nd && nd->in[1] == out && nd->fuse_fwd(E) == this) return;
   const auto ew = weights(E);
+  if (pair_ok(E)) {
+    bool nd_pair = false;  // (neither may be the node_div's)
+    for (auto& op : E.ops)
+      if (auto* nd = dynamic_cast<CNodeDiv*>(op.get()); nd && nd->in[1] == pair->out) nd_pair = true;
+    if (!nd_pair) {
+      k_edge_sum2<<<nblocks(E.gv.N * 32, 128), 128, 0, E.stream>>>(
+          E.gv.N, ew.first, ew.second.Wm, ew.second.dWm, col, pair->col, E.gv.row_ptr.p, E.gv.sender.p,
+          E.gv.species_all.p, E.gv.species.p, E.gv.r.p, nullptr, nullptr, E.val(out).data.p, E.val(pair->out).data.p,
+          nullptr);
+      pair->fwd_done = true;
+      fused_now = true;
+      return;
+    }
+  }
   if (E.alch) {  // alchemical edge weights
     k_edge_sum_alch<<<nblocks(E.gv.N * 32, 128), 128, 0, E.stream>>>(
         E.gv.N, ew.first, ew.second.Wm, ew.second.dWm, col, E.gv.row_ptr.p, E.gv.sender.p, E.gv.species_all.p,
