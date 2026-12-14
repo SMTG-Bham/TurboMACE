@@ -955,7 +955,19 @@ template <int BN> constexpr int d_stage() { return DM * DAS + (DK * (BN + 4) > B
 template <int BN> constexpr int d_smem() { return DS * d_stage<BN>() * 8; }
 constexpr int SM_ = 128, SK = 8;  // fp32 SIMT tile rows, K chunk
 }
-template <int BN, int SC>
+// SM100: the complete 64-column tiles can skip the cp.async padding predicates
+// and store bounds. Check each species segment independently of graph size.
+static bool dmma_full(const lsm::Args& a) {
+  if (a.trans && !a.wt) return false;
+  for (int i = 0; i < a.nseg; ++i) {
+    const auto& s = a.s[i];
+    if (s.rows % lsm::DM || s.cols % 64) return false;
+    for (int j = 0; j < s.nt; ++j)
+      if (a.t[s.t0 + j].K % lsm::DK) return false;
+  }
+  return true;
+}
+template <int BN, int SC, bool Full = false>
 __global__ void __launch_bounds__(BN * 2) k_lin_dmma(const __grid_constant__ lsm::Args a) {
   if constexpr (sizeof(fp) == 8) {
     using namespace lsm;
@@ -970,7 +982,7 @@ __global__ void __launch_bounds__(BN * 2) k_lin_dmma(const __grid_constant__ lsm
     const int r0 = (b - S.cta0) / tiles_n * DM, c0 = (b - S.cta0) % tiles_n * BN;
     const int tid = int(threadIdx.x), lane = tid & 31, warp = tid >> 5;
     const int wm = warp / WN, wn = warp % WN, g = lane >> 2, t = lane & 3;
-    const bool tr = a.trans != 0 && !a.wt;
+    const bool tr = !Full && a.trans != 0 && !a.wt;
     const int tend = S.t0 + S.nt;
     int nst = 0;
     for (int ti = S.t0; ti < tend; ++ti) nst += (a.t[ti].K + DK - 1) / DK;
@@ -984,7 +996,7 @@ __global__ void __launch_bounds__(BN * 2) k_lin_dmma(const __grid_constant__ lsm
 #pragma unroll
       for (int mi = 0; mi < 4; ++mi) {
         const int row = r0 + wm * 32 + mi * 8 + g;
-        rsc[mi] = row < S.rows ? double(1) / (a.sa * S.rs[row / S.rd] + a.sb) : 0.0;
+        rsc[mi] = Full || row < S.rows ? double(1) / (a.sa * S.rs[row / S.rd] + a.sb) : 0.0;
       }
     int lt = S.t0, lk = 0;
     auto issue = [&](int buf) {
@@ -994,21 +1006,21 @@ __global__ void __launch_bounds__(BN * 2) k_lin_dmma(const __grid_constant__ lsm
 #pragma unroll
       for (int j = 0; j < DM * DK / 2 / NTH; ++j) {  // A: 64 rows x 8 vectors of 2
         const int idx = tid + NTH * j, row = idx >> 3, kv = (idx & 7) * 2, k = lk + kv;
-        const bool ok = r0 + row < S.rows && k < T.K;
+        const bool ok = Full || (r0 + row < S.rows && k < T.K);
         tc_cp16(&Ad[row * DAS + kv], ok ? T.x + int64_t(r0 + row) * T.K + k : T.x, ok);
       }
       if (!tr) {
 #pragma unroll
         for (int j = 0; j < DK * BN / 2 / NTH; ++j) {  // B [k][n]: 16 k x BN/2 vectors
           const int idx = tid + NTH * j, kk = idx / (BN / 2), cv = idx % (BN / 2) * 2, k = lk + kk, c = c0 + cv;
-          const bool ok = k < T.K && c < S.cols;
+          const bool ok = Full || (k < T.K && c < S.cols);
           tc_cp16(&Bd[kk * BS + cv], ok ? T.w + int64_t(k) * S.cols + c : T.w, ok);
         }
       } else {
 #pragma unroll
         for (int j = 0; j < BN * DK / 2 / NTH; ++j) {  // B^T [n][k]: BN n x 8 vectors (W is [cols, K])
           const int idx = tid + NTH * j, n = idx >> 3, kv = (idx & 7) * 2, k = lk + kv, c = c0 + n;
-          const bool ok = k < T.K && c < S.cols;
+          const bool ok = Full || (k < T.K && c < S.cols);
           tc_cp16(&Bd[n * DAS + kv], ok ? T.w + int64_t(c) * T.K + k : T.w, ok);
         }
       }
@@ -1050,13 +1062,13 @@ __global__ void __launch_bounds__(BN * 2) k_lin_dmma(const __grid_constant__ lsm
 #pragma unroll
     for (int mi = 0; mi < 4; ++mi) {
       const int row = r0 + wm * 32 + mi * 8 + g;
-      if (row >= S.rows) continue;
+      if (!Full && row >= S.rows) continue;
       double inv = 1.0;
       if constexpr (SC == 1) inv = double(1) / (a.sa * S.rs[row / S.rd] + a.sb);  // a folded node_div: its arithmetic
 #pragma unroll
       for (int nj = 0; nj < 4; ++nj) {
         const int col = c0 + wn * 32 + nj * 8 + 2 * t;
-        if (col >= S.cols) continue;
+        if (!Full && col >= S.cols) continue;
         double v0 = acc[mi][nj][0], v1 = acc[mi][nj][1];
         if (S.bias) {
           v0 += S.bias[col];
@@ -1574,7 +1586,9 @@ bool lin_gemms(CudaEngineImpl& E, const std::vector<LinGemm>& g, const LinScale*
                    : (ks == 4 ? k_lin_small<4, 2, 4, false> : ks == 2 ? k_lin_small<2, 2, 4, false> : k_lin_small<1, 2, 4, false>);
       kf<<<unsigned(ncta), lsm::NT, 0, E.stream>>>(a);
     } else if constexpr (F64) {
-      auto kf = !sc ? k_lin_dmma<64, 0> : sc->mode == 1 ? k_lin_dmma<64, 1> : k_lin_dmma<64, 2>;
+      const bool full = dmma_full(a) && nvrtc_architecture(E.device) == "--gpu-architecture=sm_100";
+      auto kf = full ? (!sc ? k_lin_dmma<64, 0, true> : sc->mode == 1 ? k_lin_dmma<64, 1, true> : k_lin_dmma<64, 2, true>)
+                     : (!sc ? k_lin_dmma<64, 0> : sc->mode == 1 ? k_lin_dmma<64, 1> : k_lin_dmma<64, 2>);
       if (sc) {
         a.scale = 1;
         a.sa = sc->a;
@@ -1861,6 +1875,10 @@ struct CLinear : COp {
     return (h & 0x8000u) ? -v : v;
   }
   void prepare(CudaEngineImpl& E) override {
+    if constexpr (sizeof(fp) == 8) {
+      dmma_sm100 = nvrtc_architecture(E.device) == "--gpu-architecture=sm_100";
+      if (dmma_sm100 && !std::getenv("TM_LIN_BIG_N")) big_max_n = 32768;
+    }
     prepare_wt(E);  // TM_LIN_WT
     mx_kind = 0;  // mixed precision: this linear's kernel and weights
     if (!E.mixed || sizeof(fp) != 4 || !ls_ok) return;
@@ -1962,7 +1980,8 @@ struct CLinear : COp {
   int64_t tc2_min_n = 0;  // TM_LIN_TC2_N
   // TM_LIN_BIG (#763): the large-tile kernels without TF32 (k_lin_dmma in fp64, k_lin_simt in fp32 with TM_LIN_TC=0)
   // take the graphs above the small-row limit, which ran one cuBLAS GEMM per path and element range: 0 off (cuBLAS),
-  // 1 forced at any size, default from TM_LIN_SMALL_N to TM_LIN_BIG_N nodes (16384: on A100 they are ~10% faster
+  // 1 forced at any size, default from TM_LIN_SMALL_N to TM_LIN_BIG_N nodes (32768 in fp64 on SM100,
+  // otherwise 16384: on A100 they are ~10% faster
   // than the GEMMs at 4096 atoms, as fast at 20480 and up to 4% slower at 32768, where cuBLAS keeps them).
   // TM_LIN_BIG_BN: their output columns per CTA (64, the default, faster in both precisions on A100; or 128)
   // TM_LIN_BIG_SUM (#764; 0 off, 1 on; default on in fp64): above TM_LIN_BIG_N too, a direction in which some block
@@ -1972,7 +1991,8 @@ struct CLinear : COp {
   // keeps cuBLAS there. (fp32 with TM_LIN_TC=0: as fast as the GEMMs at 32,768 atoms on an A100 and a ~10% larger
   // force error against fp64, its longer fp32 sums: off by default)
   int big_mode = -1, big_bn = 0, big_sum = 1;
-  int64_t big_max_n = 16384;
+  bool dmma_sm100 = false;
+  int64_t big_max_n = 16384;  // 32768 on SM100 in fp64
   bool sum_fwd = false, sum_bwd = false;  // (set_ok) some output (input) block is written by more than one path
   bool big() const { return sizeof(fp) == 8 || tc_mode == 0; }  // the "tc" path runs the kernels without TF32
   bool use_tc(const CudaEngineImpl& E, const void* x, const void* y, bool bwd = false) const {
@@ -2095,6 +2115,8 @@ struct CLinear : COp {
         if constexpr (sizeof(fp) == 8) {
           auto kf = bbn == 128 ? (sc == 2 ? k_lin_dmma<128, 2> : sc ? k_lin_dmma<128, 1> : k_lin_dmma<128, 0>)
                                : (sc == 2 ? k_lin_dmma<64, 2> : sc ? k_lin_dmma<64, 1> : k_lin_dmma<64, 0>);
+          if (bbn == 64 && dmma_sm100 && dmma_full(A))
+            kf = sc == 2 ? k_lin_dmma<64, 2, true> : sc ? k_lin_dmma<64, 1, true> : k_lin_dmma<64, 0, true>;
           const int smem = bbn == 128 ? lsm::d_smem<128>() : lsm::d_smem<64>();
           CK(cudaFuncSetAttribute(kf, cudaFuncAttributeMaxDynamicSharedMemorySize, smem));  // (above 48 KB)
           kf<<<unsigned(ncta), unsigned(2 * bbn), size_t(smem), E.stream>>>(A);
