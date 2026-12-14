@@ -20,6 +20,8 @@ TurboMACE divides the virial by the volume of the supplied cell. For an open axi
 
 ## The first calculation is slow
 
+A later call can also pay a one-time capture cost. Eligible medium-sized mixed CUDA graphs on B200 wait for four calls with a matching key before capture. For a timing comparison, warm up past the capture step and compare with `TM_GRAPH=0` in a fresh process.
+
 The first call can build spline tables and compile model-specific GPU kernels. Warm up with the same model and elements before measuring throughput. To include neighbour-list construction in a benchmark, time the whole call to `compute`. See [timing and profiling](performance.md).
 
 ## Why does the fastest CUDA setting depend on system size?

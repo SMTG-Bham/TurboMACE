@@ -49,6 +49,8 @@ Synthetic exact-radial CPU qualification uses absolute limits of 10⁻¹⁰ eV/a
 
 ## Mixed precision (CUDA)
 
+On SM100 the automatic linear kernel can start using compensated products at 512 atoms. Comparing runs across that boundary or against a different kernel can show roundoff differences even in deterministic mode. Test near contacts as well as equilibrium geometries. The mixed forward convolution pairs independent channel operations while retaining the per-channel accumulation order. Padding a device spline table changes its storage stride and leaves the grid and error target unchanged.
+
 `precision="mixed"` (CUDA only; `pair_style turbomace ... precision mixed` in LAMMPS) is the float32 engine with
 faster arithmetic in two places, each compensated so the error stays at float32 level:
 

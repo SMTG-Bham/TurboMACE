@@ -2,7 +2,7 @@
 
 - Validate ordinary and grouped wall times on exclusive hardware before treating small differences as release results. Check A100 separately before enabling SM100 dispatch elsewhere.
 - Measure compression on decimal lattice constants with unequal floating-point edge vectors. Check how often real workflows satisfy the unchanged-geometry rule.
-- Profile the moving Si case against the public Symmetrix evaluator. Convolution still dominates the MPA-0 gap. Ordinary MD remains faster than the tested two-list pruning method.
+- Retest the SM100 spline, linear, convolution and mixed replay schedules on an idle B200. Track the moving Si 4,096 fp32 gap separately from fixed-geometry grouping. Test A100 with its own defaults before changing its dispatch.
 - Repeat the grouped fp64 comparison on A100. The four-stage kernel targets SM100 only.
 
 - Measure local relaxation with cached frozen features and pruned reverse work at the same convergence threshold. Qualify additional models separately.

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- On SM100, align eligible MPA-0 spline rows, fuse more density and ZBL evaluations, and specialise mixed and fp64 linears near 512 atoms. The automatic CUDA path can pair fp64 and mixed convolution channels, pack receiver records and capture eligible mixed graphs after four warm calls (#807, #808, #809, #810).
+
 - Added opt-in grouping of independent phonon and vibration displacements and automatic local CUDA fp64 evaluation for eligible constrained relaxations.
 - The CUDA ASE calculator can enter the counts-only path before building a full list. Tiled host offload can stream eligible forward values with `TM_H_STREAM_FWD=1`.
 - Eligible serial CUDA sender reductions now preserve the unchunked summation order across receiver chunks.

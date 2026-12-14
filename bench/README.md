@@ -186,6 +186,8 @@ only on the same node type and build settings; otherwise rerun the base in the s
 
 ## Comparisons with other MACE implementations
 
+For a B200 comparison, anchor both neighbour lists at the same positions, keep the skin and the order of chemical compositions fixed, and report the warmup count. Include changing positions within the skin. Time fixed translations separately with repeated grouping off, on and automatic. Run explicit graph and kernel settings in fresh processes. See [native CUDA measurements](baselines/b200-native-2026-12-14.md).
+
 These scripts answer "how much faster than mace-torch?": they time each implementation the way a user calls it, on
 the same weights and structures, over a range of sizes, and print multiples of the baseline and atom-steps/s
 (`--metric speedup|atom-steps|both`, `--plot file.png`, `--output file.json`). Models default to a seeded synthetic

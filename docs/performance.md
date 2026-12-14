@@ -43,6 +43,8 @@ timings because profiling disables CUDA graph replay.
 
 ## Single-call timing on B200
 
+For current builds, measure graph creation, the first five calls and sustained reuse separately. In the extended mixed replay range on SM100, a sequence of four calls can finish before capture. Include host outputs and use changing coordinates when assessing dynamics. See the [combined native results](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-native-2026-12-14.md) for current dispatch measurements.
+
 These measurements use one NVIDIA B200 on a shared Baskerville node with CUDA 13.3.
 Each mixed-precision `compute_graph` call reads new host positions for a resident neighbour
 graph and returns energy, forces and the strain derivative to the host. The timer excludes

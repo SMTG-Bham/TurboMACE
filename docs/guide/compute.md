@@ -79,6 +79,8 @@ Supply both directions of each bond and its Cartesian periodic shift. For polar 
 
 To evaluate one topology repeatedly, as in an MD loop without ASE, make a device copy once. On CUDA its arrays stay on the GPU and get a graph version, so each call copies only what you assign. For the original arithmetic order, pass `repeated=False`.
 
+CUDA execution replay is separate from grouping equivalent environments. On SM100, eligible mixed graphs with at least 1,280 atoms and at most 36 atoms per streaming multiprocessor run four times before capture. Positions can change on every call. Rebuild the topology when required by the skin. Setting `TM_GRAPH=0` disables execution replay. See the [configuration reference](../reference/configuration.md).
+
 ```python
 dg = model.device_graph(graph)
 for step in range(n_steps):
