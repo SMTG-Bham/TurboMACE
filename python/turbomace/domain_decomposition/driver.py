@@ -160,8 +160,10 @@ class DomainSystem:
         # engine rebuilds every tile's edges (or, for a plan that is not fully tiled, all of them once). TM_DD_COUNTS:
         # 0 = stored edges (A/B), 1 = always (with the cell list).
         cmode = os.environ.get("TM_DD_COUNTS", "")
-        use_counts = (getattr(tm, "is_cuda", False) and not getattr(tm, "is_hip", False)
-                      and (cmode == "1" or (cmode != "0" and cells is not None)))
+        cuda = getattr(tm, "is_cuda", False) and not getattr(tm, "is_hip", False)
+        use_counts = cuda and (cmode == "1" or (cmode != "0" and cells is not None))
+        if cuda and cmode not in ("0", "1") and mode < 0:  # automatic: stored edges where every rank has room
+            use_counts = self._counts_only(use_counts, N, n_own, dev)  # (a collective; regen_edges is every rank's)
         if use_counts and cells is None:
             cells = {}
         snd, rcv, esys, sh = batched_neighbor_list(pos, cell_t, pbc_t, tm.r_max + self.skin, system, 1, compact=True,
@@ -198,6 +200,42 @@ class DomainSystem:
         P = self.comm.size
         for k, name in enumerate(("owned", "ghosts", "edges")):
             self.stats[f"{name}_imbalance"] = float(mx[k] * P / tot[k]) if float(tot[k]) > 0 else 1.0
+
+    def _counts_only(self, wanted: bool, n_rows: int, n_own: int, dev) -> bool:
+        """The automatic choice of a counts-only graph (``TM_DD_COUNTS`` unset, ``regen_edges`` automatic), made the
+        same on every rank.
+
+        A rank whose rows would have the engine regenerate edges (``wanted``: from 2^20 rows)
+        keeps a counts-only graph from 2^21 rows, as single-device MD does. Below that, every rank stores its edges
+        when each wanting rank has room for the stored list and graph build (36 bytes per edge, plus 2 GiB). Under a
+        domain decomposition the stored edges are faster (2-3% per step at 1M atoms per GPU on 2-8 B200 GPUs). The
+        edge count is the last build's, scaled to the rows, or on the first build an estimate from the owned-atom
+        density within the cutoff plus skin. One all-reduce per build. If a wanting rank lacks room, the wanting
+        ranks keep the counts-only graph, as before."""
+        import torch
+
+        from .._driver_graph import _MD_COUNTS_ATOMS
+        from ..model import _STORED_GRAPH_BYTES_PER_EDGE, _free_bytes
+
+        no_room = 0.0
+        if wanted:
+            if n_rows >= _MD_COUNTS_ATOMS:
+                no_room = 1.0
+            else:
+                last_edges = self.stats.get("edges")
+                last_rows = self.stats.get("owned", 0) + self.stats.get("ghosts", 0)
+                if last_edges and last_rows:
+                    edges = 1.1 * last_edges * n_rows / last_rows
+                else:  # first build: owned atoms per domain volume, times the sphere of the list cutoff, with a margin
+                    volume = abs(float(np.linalg.det(self.grid.cell))) / max(self.comm.size, 1)
+                    r = float(self.tm.r_max) + self.skin
+                    edges = 1.5 * n_rows * (n_own / volume) * 4.0 / 3.0 * np.pi * r ** 3 if volume > 0 else np.inf
+                no_room = float(edges > np.iinfo(np.int32).max  # (stored graphs use int32 edge ids)
+                                or _free_bytes(dev) < _STORED_GRAPH_BYTES_PER_EDGE * edges + (2 << 30))
+        flag = torch.tensor([no_room], dtype=torch.float64, device=dev)
+        if self.comm.size > 1:
+            self.comm.allreduce(flag, "max")
+        return wanted and bool(flag.item())
 
     def _release_needed(self, dev) -> bool:
         """Whether the engine's workspace must be freed for the neighbour search and graph build: always on the

@@ -4,6 +4,9 @@
 
 ### Performance
 
+- CUDA domain decomposition stores each rank's edges instead of a counts-only graph when every rank has room
+  (between 2^20 and 2^21 rows per rank), which is 2–3% faster per step at 1M atoms per GPU on 2–8 B200 GPUs (#120).
+  `TM_DD_COUNTS=0/1` still forces either graph.
 - ASE calculator on CUDA: about 0.1 ms less host time per call on small structures (15% at 64 atoms, 7% at 512 on an
   A100), with the same results (#749).
 - CUDA: density normalisation is folded into the linear layer before it, and several small kernels are merged or
