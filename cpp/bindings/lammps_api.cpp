@@ -960,6 +960,25 @@ extern "C" __attribute__((visibility("default"))) int turbomace_lammps_set_timin
   return 0;
 }
 
+// one spline-table copy for several ranks, outside the table (see lammps_api.h)
+extern "C" __attribute__((visibility("default"))) int turbomace_lammps_table_buffers(void* state, const void** p,
+                                                                                      size_t* n, int cap) {
+  if (!state || (cap > 0 && (!p || !n))) return -1;
+  const State& s = *static_cast<State*>(state);
+  if (s.kind == kCpu64) return tm_cpu().tables_64(s.engine, p, n, cap);
+  if (s.kind == kCpu32) return tm_cpu().tables_32(s.engine, p, n, cap);
+  return -1;
+}
+
+extern "C" __attribute__((visibility("default"))) int turbomace_lammps_adopt_tables(void* state, const void* const* p,
+                                                                                     const size_t* n, int count) {
+  if (!state || count < 0 || (count > 0 && (!p || !n))) return -1;
+  const State& s = *static_cast<State*>(state);
+  if (s.kind == kCpu64) return tm_cpu().adopt_64(s.engine, p, n, count);
+  if (s.kind == kCpu32) return tm_cpu().adopt_32(s.engine, p, n, count);
+  return -1;
+}
+
 extern "C" __attribute__((visibility("default"))) int turbomace_lammps_read_timing(void* state, double* out, int n) {
   if (!state || !out || n < 0) return -1;
   TmStageTiming& t = static_cast<State*>(state)->cpu.timing;
