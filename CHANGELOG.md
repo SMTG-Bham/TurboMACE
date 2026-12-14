@@ -4,6 +4,11 @@
 
 ### Added
 
+- Domain decomposition on the CPU: `DomainSystem`, `md(domains=)` and `relax(domains=)` run one gloo process per
+  domain, typically one per socket (`init_from_slurm("gloo", device="cpu")` and a CPU model), including polar and
+  MACELES models. On one node the halo moves through shared memory (`TM_DD_SHM=0` keeps gloo). On two 48-core
+  sockets this is 2-6% faster than one process from 32,000 atoms to 1 million; below about 10,000 atoms per rank
+  it is slower, and `md`/`relax` warn (#577).
 - `turbomace.committee.mean_model(models, weights=None)` and `Committee.mean_model()`: a committee whose members share
   their trunk (the heads of one multi-head model, or fine-tunes of one readout) compiles into one program that returns
   the weighted mean energy, forces and virial in a single call. The members' readouts are joined into one wider

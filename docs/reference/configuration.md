@@ -320,6 +320,7 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | Setting | Effect |
 | --- | --- |
 | `TM_DD_CONNECT_TIMEOUT=s` | Set the distributed startup timeout in seconds (default 1800). |
+| `TM_DD_SHM=0` | Exchange CPU halo data through gloo. By default, ranks on one x86-64 node use shared memory when all have access to a writable `/dev/shm`. |
 | `TM_DD_CONS_SPARSE=1` | Enable sparse domain-decomposition constraint exchange. FixCom and FixSymmetry require dense exchange. |
 | `TM_HALO_OVERLAP=0/1/2` | On CUDA, 0 uses the original halo order, 1 overlaps exchange with interior work, and 2 uses the same tile order without overlap. DomainSystem requests 1. Host offload and polar all-reduces constrain overlap. |
 | `TM_HALO_OVW=0` | Zero all gradients under a CPU halo. |

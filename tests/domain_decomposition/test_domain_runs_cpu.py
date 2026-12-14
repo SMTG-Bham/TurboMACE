@@ -123,7 +123,7 @@ def one_rank(_gloo, monkeypatch):
         at.extra = {k: v.flip(0).clone() for k, v in at.extra.items()}
         return {k: v.flip(0).clone() for k, v in moved.items()}
 
-    monkeypatch.setattr(execution, "_device", lambda: torch.device("cpu"))
+    monkeypatch.setattr(execution, "_device", lambda model=None: torch.device("cpu"))
     monkeypatch.setattr(execution, "_model", lambda model, dev, precision="fp64", **kw: model)
     monkeypatch.setattr(driver, "DomainSystem", domain)
     monkeypatch.setattr(driver, "_migrate", reversing)
@@ -739,6 +739,21 @@ def test_require_dist_and_device(monkeypatch):
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "current_device", lambda: 3)
     assert execution._device() == torch.device("cuda", 3)
+    # CPU ranks (#577): a CPU model, a configuration loading one on the CPU, or ranks started on the CPU
+    cpu_model = SimpleNamespace(compute_torch=None, device="cpu")
+    assert execution._device(cpu_model) == torch.device("cpu")
+    assert execution._device(SimpleNamespace(_options={"device": "cpu"})) == torch.device("cpu")
+    assert execution._device(SimpleNamespace(compute_torch=None, device="cuda:0")) == torch.device("cuda", 3)
+    from turbomace.domain_decomposition import comm
+
+    monkeypatch.setattr(comm, "_CPU_RANKS", True)
+    assert execution._device() == torch.device("cpu")
+    monkeypatch.setattr(comm, "_CPU_RANKS", False)
+    monkeypatch.setattr(dist, "is_initialized", lambda: True)
+    monkeypatch.setattr(dist, "get_backend", lambda group=None: "gloo")
+    assert execution._device() == torch.device("cuda", 3)  # gloo with a visible GPU: still this process's GPU
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    assert execution._device() == torch.device("cpu")  # gloo without one: CPU ranks
 
 
 def test_model_resolution(monkeypatch):
@@ -746,6 +761,12 @@ def test_model_resolution(monkeypatch):
 
     with pytest.raises(ValueError, match="needs the model on this rank's GPU"):
         _model(LJModel(), "cuda:0")
+    cpu = SimpleNamespace(compute_torch=None, device="cpu", is_cuda=False)
+    assert _model(cpu, "cpu") is cpu  # CPU ranks (#577)
+    with pytest.raises(ValueError, match="CPU ranks need a CPU model"):
+        _model(SimpleNamespace(compute_torch=None, device="cuda:0", is_cuda=True), torch.device("cpu"))
+    with pytest.raises(ValueError, match="does not run Metal models"):
+        _model(SimpleNamespace(compute_torch=None, device="mps", is_metal=True), "cpu")
     gpu = LJModel()
     gpu.is_cuda = True
     assert _model(gpu, "cuda:0") is gpu

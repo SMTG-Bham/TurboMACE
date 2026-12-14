@@ -344,14 +344,15 @@ class Engine {
   // ghost rows' gradients (recv_off order, the ghost rows are then zeroed), calls callback(1, cols, send, recv)
   // and adds the receive buffer (send_off order) to the owned rows, peer by peer. Layers wider than max_cols
   // (0: no limit) go in column chunks. Ghost rows get no energy gradient (callers sum the owned node energies).
-  // Takes effect from the next compute(); clear_halo() ends it.
+  // Takes effect from the next compute(); clear_halo() ends it. Neither drops a graph whose node order does not
+  // depend on the change: one built without the ghosts split off (TM_SKIP_GHOSTS=0, or no receive rows) under a
+  // halo that does not split them either, or one split off with the same receive rows. So a caller can install its
+  // halo for each call and clear it after (the Python domain driver, as on CUDA) and keep its prepare_graph graph;
+  // compute() refuses that graph when the halo it needs is not installed.
   using HaloFn = std::function<void(int reverse, int64_t cols, const real* send, real* recv)>;
   void set_halo(const std::vector<int64_t>& send_off, const int32_t* send_rows, const std::vector<int64_t>& recv_off,
                 const int32_t* recv_rows, int64_t max_cols, HaloFn callback);
-  void clear_halo() {
-    halo = Halo{};
-    graph_version = -1;
-  }
+  void clear_halo() { halo = Halo{}; }
   // OpenMP threads of this engine's calls: 0 (default) uses the calling thread's count (OMP_NUM_THREADS), n > 0
   // runs every compute / prepare_graph call with n threads. Set on the calling thread for the call and restored after
   // it, so other engines, NumPy and torch keep their own counts. Results do not depend on it beyond what the thread
@@ -547,6 +548,12 @@ class Engine {
   std::vector<uint8_t> sys_pbc;
   int64_t owned_rows = -1;  // with ghosts sorted after the owned rows: their count (-1: not sorted)
   bool split_built = false; // the graph was built while skip_ghosts() held
+  std::vector<int32_t> split_rows;  // the halo's receive rows when it was (they set its node order)
+  void note_split() {               // after a graph build: whether and how it split the ghosts off
+    split_built = skip_ghosts();
+    if (split_built) split_rows = halo.recv_user;
+    else std::vector<int32_t>().swap(split_rows);
+  }
   bool skip_ghosts() const;
   void halo_exchange(int v, bool reverse);
 };

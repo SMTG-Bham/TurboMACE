@@ -62,6 +62,8 @@ BENCHMARKS: Dict[str, Benchmark] = {
                         (("--capacity", "bench.domain.cap_dd", "largest system per memory mode"),
                          ("--check", "bench.domain.check_energies", "energies of one structure agree on every GPU count")),
                         needs="several CUDA GPUs, NCCL"),
+    "domain-cpu": Benchmark("bench.domain.cpu_sockets", SPEED,
+                            "one CPU process per socket (gloo) against one over the node; launch every rank with srun"),
     # ---- physics studies (accuracy, not speed)
     "qtb-anharmonic": Benchmark("bench.qtb_anharmonic", STUDY, "QTB leakage in a resonant anharmonic two-atom trap"),
     "qt-gle-water": Benchmark("bench.qt_gle_water", STUDY, "single-bead GLE quantum thermostat against path-integral water"),
