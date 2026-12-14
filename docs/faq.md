@@ -26,6 +26,8 @@ The first call can build spline tables and compile model-specific GPU kernels. W
 
 ## Why does the fastest CUDA setting depend on system size?
 
+Species counts matter as well as the total number of atoms. Some B200 fp32 matrix products need every segment to fill 128-row tiles. A partial segment selects the general kernel for the whole launch, even when the total is a multiple of 128.
+
 The number of receiver rows determines how much work the GPU can run in parallel.
 On a B200, processing two channels per thread helped large fp32 silicon systems but
 slowed a 512-atom MPA-0 calculation. Compare [warmed calls](performance.md#single-call-timing-on-b200)

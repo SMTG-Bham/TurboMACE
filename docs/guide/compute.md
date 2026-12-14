@@ -62,6 +62,7 @@ using the same outputs. Check [accuracy](../accuracy.md) and measure the
 
 On B200 the CUDA engine chooses the channel width for eligible fp32 and mixed layers on each graph.
 For mixed precision, the staged path keeps the compact spline representation.
+Large fp32 calls can reuse ordered spline records directly. Smaller calls with a single system can return geometry errors with the energy reduction. Invalid positions and shifts still raise on the call that supplied them, including during graph replay.
 You can reuse a model as the batch size changes. Leave the [convolution overrides](../reference/configuration.md)
 unset to retain automatic selection.
 

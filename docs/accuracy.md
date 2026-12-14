@@ -65,6 +65,8 @@ per-row scales and rounding correction as the general mixed kernel. The floating
 receiver can accumulate in a different order on SM100. Use `TM_DETERMINISTIC=1` when checking
 repeatability with fixed inputs and a fixed execution plan.
 
+On B200, paired fp32 instructions update two independent sums. Each grouped linear output retains its term order. The single-system virial reduction distributes the nine components across four warps with the same binary addition tree. These changes preserve the spline tolerance. The default atomic receiver still allows run-to-run variation.
+
 The large-graph fp32 schedule on SM100 changes which channels a warp processes.
 It keeps the order of edges within each channel. The grouped basis backward pass
 reduces the radial derivative in the slot for the constant spherical harmonic.

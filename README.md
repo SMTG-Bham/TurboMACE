@@ -105,6 +105,7 @@ which we could not reproduce: our run of that test also stopped at 8.86 million.
 
 On NVIDIA B200, eligible 128-channel convolutions select a forward schedule by graph size and precision.
 Mid-sized mixed graphs can stage coupling values in shared memory.
+CUDA 13 can pair independent fp32 operations in the receiver and in grouped matrix products with complete tiles.
 See the [single-call timings](docs/performance.md#single-call-timing-on-b200) for silicon and BaTiO₃.
 
 For CUDA performance measurements see [grouped fp64 products](docs/performance.md#timing-grouped-fp64-products).

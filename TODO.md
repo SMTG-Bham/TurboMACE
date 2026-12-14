@@ -1,5 +1,7 @@
 ## Follow-up after the B200 experiments
 
+- Recheck the paired fp32 kernels on partial species ranges across model widths. Compare ordered spline reads on held-out liquids and measure cache hits where hardware counters are available.
+
 - Validate ordinary and grouped wall times on exclusive hardware before treating small differences as release results. Check A100 separately before enabling SM100 dispatch elsewhere.
 - Measure compression on decimal lattice constants with unequal floating-point edge vectors. Check how often real workflows satisfy the unchanged-geometry rule.
 - Retest the SM100 spline, linear, convolution and mixed replay schedules on an idle B200. Track the moving Si 4,096 fp32 gap separately from fixed-geometry grouping. Test A100 with its own defaults before changing its dispatch.

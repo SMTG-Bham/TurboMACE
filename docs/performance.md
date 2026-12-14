@@ -43,6 +43,8 @@ timings because profiling disables CUDA graph replay.
 
 ## Single-call timing on B200
 
+To isolate the grouped fp32 products on CUDA 13, compare the default with `TM_LIN_BIG_BN=64` in a fresh process. Include graphs just above and below a multiple of 128 rows per species. Keep the same precision, spline tolerance and set of requested outputs. The receiver uses paired arithmetic only in eligible atomic calls. Report deterministic checks separately from default timings.
+
 For current builds, measure graph creation, the first five calls and sustained reuse separately. In the extended mixed replay range on SM100, a sequence of four calls can finish before capture. Include host outputs and use changing coordinates when assessing dynamics. See the [combined native results](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-native-2026-12-14.md) for current dispatch measurements.
 
 These measurements use one NVIDIA B200 on a shared Baskerville node with CUDA 13.3.
