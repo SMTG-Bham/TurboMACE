@@ -115,7 +115,8 @@ def test_batio3_macefield_against_phonopy(tmp_path):
 
     script = Path(__file__).resolve().parents[1] / "support" / "macefield_oracle.py"
     env = dict(os.environ, PYTHONPATH=os.pathsep.join(filter(None, [_OVERLAY, os.environ.get("PYTHONPATH", "")])))
-    subprocess.run([sys.executable, "-W", "ignore", str(script), str(Path(_DIR) / "batio3/MACE-Field-BaTiO3.model"),
+    subprocess.run([sys.executable, "-W", "ignore", str(script), "checkpoint",
+                    str(Path(_DIR) / "batio3/MACE-Field-BaTiO3.model"),
                     str(Path(_DIR) / "batio3/batio3_qe_train_sample.extxyz"), str(tmp_path)],
                    env=env, check=True, capture_output=True, text=True)
     tm = load(str(tmp_path / "program.tmace"), radial="exact")

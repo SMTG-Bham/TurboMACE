@@ -31,10 +31,10 @@ namespace turbomace {
 TM_PREC_BEGIN
 namespace lin {
 
-// Own vector type: 64 bytes in the v4 build (AVX-512), simd.hpp's 32 bytes elsewhere. With 32-byte vectors the
-// kernel reaches the 256-bit FMA peak but OpenBLAS's AVX-512 kernels stay faster from 64 rows on; with 64-byte
-// vectors it is the faster at every row count measured. The rest of the v4 module keeps 256-bit vectors (512-bit
-// ones are slower there); OpenBLAS already runs 512-bit FMAs in these layers.
+// Own vector type: 64 bytes in the v4 build (AVX-512), simd.hpp's width elsewhere (32 bytes on x86, 16 on arm64).
+// With 32-byte vectors the kernel reaches the 256-bit FMA peak but OpenBLAS's AVX-512 kernels stay faster from 64
+// rows on; with 64-byte vectors it is the faster at every row count measured. The rest of the v4 module keeps
+// 256-bit vectors (512-bit ones are slower there); OpenBLAS already runs 512-bit FMAs in these layers.
 #if defined(__AVX512F__)
 #define TM_LIN_VBYTES 64
 constexpr int kMR = 6, kNV = 4;  // 24 accumulators of the 32 vector registers
@@ -43,7 +43,9 @@ constexpr int kMR = 6, kNV = 4;  // 24 accumulators of the 32 vector registers
 constexpr int kMR = 6, kNV = 2;  // 12 accumulators of 16
 #else
 #define TM_LIN_VBYTES TM_SIMD_BYTES
-constexpr int kMR = 6, kNV = 1;  // 32-byte vectors as pairs of SSE registers: 12 accumulators of 16
+// 12 accumulator registers either way: 32-byte vectors as pairs of SSE registers (x86 baseline), or two 16-byte
+// vectors per row (arm64, 12 of its 32 registers). The results do not depend on the tile shape (see above).
+constexpr int kMR = 6, kNV = TM_SIMD_BYTES == 16 ? 2 : 1;
 #endif
 typedef real V __attribute__((vector_size(TM_LIN_VBYTES)));
 typedef real VU __attribute__((vector_size(TM_LIN_VBYTES), aligned(sizeof(real)), may_alias));
