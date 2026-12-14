@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Features
+
+- MACEField models run over domains (`md`/`relax` with `domains=`) and in LAMMPS (`pair_style turbomace`) on CUDA,
+  with the structure's field applied on every rank; polar models still refuse a nonzero field under `domains=` (#641).
+
 ### Performance
 
 - CUDA domain decomposition stores each rank's edges instead of a counts-only graph when every rank has room
