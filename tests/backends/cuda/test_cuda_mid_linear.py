@@ -21,10 +21,13 @@ from turbomace.neighbors import build_graph
 torch.set_default_dtype(torch.float64)
 program = export_model(make_model(seed=12, hidden="128x0e+128x1o", zs=(6, 14), r_max=6.0, radial_MLP=(64, 64, 64)))
 outputs = {}
-for prec in ("fp32", "fp64", "mixed"):
+crossover = len(sys.argv) > 2
+for prec in (("fp32", "fp64") if crossover else ("fp32", "fp64", "mixed")):
     model = load(program, device="cuda", precision=prec, elements=[6, 14])
     counts = (511, 512, 513, 768, 769, 648)
-    if prec == "fp32":
+    if crossover:
+        counts = (768, 769, 1000, 1023, 1024, 1025)
+    elif prec == "fp32":
         # Full SIMT tiles with one and two species, then a partial final range.
         # Small full tiles with different K splits, plus a partial species range.
         counts += (896, 1024, 1025, 64, 128, 256, 640, 641)
@@ -74,3 +77,30 @@ def test_mid_linear_dispatch(tmp_path):
                 else:
                     error = np.linalg.norm(got[key] - fp64) / max(1e-12, np.linalg.norm(fp64))
                     assert error < 2e-5, (key, error)
+
+
+def test_fp32_small_linear_crossover(tmp_path):
+    """Check the automatic fp32 schedule against double precision on both sides of its size limits."""
+    import torch
+
+    if torch.cuda.get_device_capability() != (10, 0):
+        pytest.skip("requires SM100")
+    env = python_env(
+        {"TM_GRAPH": "1", "TM_DETERMINISTIC": "0"},
+        remove=("TM_LIN_SMALL", "TM_LIN_SMALL_N", "TM_LIN_SMALL_CTA", "TM_LIN_SMALL_KCD",
+                "TM_LIN_SMALL_SK", "TM_LIN_SMALL_RM", "TM_LIN_SMALL_DB", "TM_MX_LIN", "TM_LIN_TC",
+                "TM_LIN_BIG_BN", "TM_LIN_BIG", "TM_LIN_BIG_N", "TM_LIN_BIG_SUM", "TM_CONV_ATOMIC"),
+    )
+    path = tmp_path / "crossover.npz"
+    run_python(_RUN, path, "crossover", cwd=ROOT, env=env)
+    with np.load(path) as results:
+        for key in results.files:
+            prec, count, _, output = key.split("/")
+            if prec != "fp32":
+                continue
+            x, ref = results[key], results[key.replace("fp32/", "fp64/")]
+            if output == "energy":
+                assert abs(x[0] - ref[0]) / int(count) < 1e-6, key
+            else:
+                error = np.linalg.norm(x - ref) / max(1e-12, np.linalg.norm(ref))
+                assert error < 2e-5, (key, error)

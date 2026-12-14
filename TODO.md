@@ -2,7 +2,7 @@
 
 - Measure mapped output latency with different CPU and GPU affinities on B200. Check other interconnects before broadening the dispatch.
 
-- Recheck small disordered cells on an idle B200. Include the four, five and six rows per SM boundaries, peak GPU use and changing species counts. Confirm the A100 fallback independently.
+- Recheck the fp32 matrix crossover at 1,024 atoms and small disordered cells on an idle B200. Include the four, five and six rows per SM boundaries, peak GPU use and changing species counts. Confirm the A100 fallback independently.
 
 - Measure grouping setup for new crystal sizes on other GPUs and confirm the SM100 receiver and projection results on an idle node. Check irregular species ranges near 8,192 rows.
 

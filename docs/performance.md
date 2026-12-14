@@ -43,6 +43,8 @@ timings because profiling disables CUDA graph replay.
 
 ## Single-call timing on B200
 
+For fp32 linears, include 768, 769, 1,024 and 1,025 atoms to measure the transition from small to large tiles. Compare single and multiple species at the same atom count.
+
 The [small-material comparison](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-small-materials.md) covers changing coordinates on a resident topology. Test sizes close to four, five and six rows per streaming multiprocessor. Above four rows, a partial wave can leave much of the device waiting for its last receivers. The forward and backward kernels use different thresholds. Include host reads in latency measurements. A mapped replay may show no separate device-to-host copy in a CUDA trace.
 
 For the first interaction, time a pristine cell and a vacancy at the same

@@ -2133,6 +2133,16 @@ struct CLinear : COp {
                  !std::getenv("TM_MX_LIN") && !std::getenv("TM_LIN_SMALL_SK") && ls_db < 0 &&
                  !std::getenv("TM_LIN_SMALL_RM") && !std::getenv("TM_LIN_SMALL_CTA") &&
                  !std::getenv("TM_LIN_SMALL_KCD") && E.sm100;
+    // On B200 these products still have too few rows for the large tiles
+    // at 1,024 atoms. Preserve the deterministic reduction and overrides.
+    if (mid_linear && linear_sm100 && sizeof(fp) == 4 && big_mode < 0 &&
+        !std::getenv("TM_LIN_BIG_BN") && !std::getenv("TM_LIN_BIG_N") &&
+        !std::getenv("TM_LIN_BIG_SUM") && conv_atomic_on()) {
+      bool fixed = true;
+      for (const Irreps* ir : {&ir_in, &ir_out})
+        for (const auto& b : ir->b) fixed &= b.mul == 128;
+      ls_max_n = fixed ? 1024 : 768;
+    }
     if (!E.mixed || sizeof(fp) != 4 || !ls_ok) return;
     int index = 0;  // this linear's position among the linears
     for (const auto& op : E.ops) {

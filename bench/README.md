@@ -188,7 +188,7 @@ only on the same node type and build settings; otherwise rerun the base in the s
 
 For B200 mixed precision, check register use and spills as well as wall time. The ordered forward kernel targets three 128-thread blocks per SM. Include fp64 oxide cases to measure the atomic receiver. See the [B200 receiver and mixed results](baselines/b200-receiver-mixed.md).
 
-For the [small B200 native calls](baselines/b200-small-materials.md), compare the same moving positions, skin and output set on one GPU. Include a disordered cell and identical FCC coordinates with one and five species. Test both sides of four to six receiver rows per SM and check the five-row backward boundary. For packed output, inspect CUDA traces after warm-up and measure the complete synchronous call.
+Check the 768- and 1,024-atom matrix thresholds with fp32 and a deterministic control. For the [small B200 native calls](baselines/b200-small-materials.md), compare the same moving positions, skin and output set on one GPU. Include a disordered cell and identical FCC coordinates with one and five species. Test both sides of four to six receiver rows per SM and check the five-row backward boundary. For packed output, inspect CUDA traces after warm-up and measure the complete synchronous call.
 
 The [B200 projection, receiver and crystal results](baselines/b200-receiver-crystals.md) include direct comparisons with Symmetrix. Test partial species rows, automatic grouping on both sides of the size thresholds and failure of a single axis to fit its dictionary.
 

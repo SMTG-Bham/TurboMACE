@@ -6,7 +6,7 @@
 
 - On B200, split eligible fp32 and mixed forward convolutions over four warps
   above four and through six rows per SM (#807). Specialise small 128-channel
-  products with partial rows (#776) and adjust backward work for dense and
+  products with partial rows, extend eligible small fp32 linears to 1,024 atoms (#776) and adjust backward work for dense and
   irregular neighbour lists (#810).
 
 - CUDA exact grouping now handles 512–1,048,576 atoms and 511 distinct nonzero
