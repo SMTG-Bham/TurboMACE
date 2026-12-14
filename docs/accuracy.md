@@ -34,6 +34,12 @@ per-row scales and rounding correction as the general mixed kernel. The floating
 receiver can accumulate in a different order on SM100. Use `TM_DETERMINISTIC=1` when checking
 repeatability with fixed inputs and a fixed execution plan.
 
+The large-graph fp32 schedule on SM100 changes which channels a warp processes.
+It keeps the order of edges within each channel. The grouped basis backward pass
+reduces the radial derivative in the slot for the constant spherical harmonic.
+The CUDA replay test compares deterministic results with one channel per thread
+and ungrouped basis edges, and checks floating-point atomics separately.
+
 Measured against fp64 of the same model, worst over the structures below (Si 64-32,768 atoms, BaTiO₃ 20,480 atoms
 and two close-contact cells, A100): relative force and stress errors and energy per atom.
 

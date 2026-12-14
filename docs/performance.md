@@ -61,6 +61,33 @@ For large fp32 systems `TM_FWD_CPT=2` can also help. In a separate B200 sweep on
 it saved 2.5–4.4% on these models at 4,096 and 32,768 silicon atoms but cost 2.5% on MPA-0
 at 512 atoms. These figures apply to the tested hardware and workloads.
 
+### Large fp32 graphs
+
+The following B200 results compare the earlier receiver and mixed-kernel build
+(`e0f3314`) with automatic channel scheduling, packed receiver loads and grouped
+basis kernels. The graph is resident and each call uses new host positions.
+The two builds ran in A, B, B, A order on the same GPU. Each entry averages two
+medians after 1.5 seconds of burn-in and 30 warm-ups. The median covers 200 calls
+at 512 atoms and 40 calls for larger systems. Compilation and neighbour
+construction are excluded.
+
+| Model | Atoms | Earlier build (µs) | Combined (µs) | Time saved | Atom-steps/s |
+|---|---:|---:|---:|---:|---:|
+| MP-0 | Si 512 | 289.13 | 288.48 | 0.23% | 1,774,820 |
+| MP-0 | Si 4,096 | 1,577.42 | 1,492.34 | 5.39% | 2,744,692 |
+| MP-0 | Si 32,768 | 10,749.72 | 9,991.03 | 7.06% | 3,279,740 |
+| MP-0 | BaTiO3 20,480 | 10,515.70 | 9,622.54 | 8.49% | 2,128,336 |
+| MPA-0 | Si 512 | 312.66 | 312.52 | 0.04% | 1,638,295 |
+| MPA-0 | Si 4,096 | 1,635.41 | 1,562.01 | 4.49% | 2,622,271 |
+| MPA-0 | Si 32,768 | 10,989.33 | 10,323.82 | 6.06% | 3,174,019 |
+| MPA-0 | BaTiO3 20,480 | 10,773.96 | 9,905.81 | 8.06% | 2,067,474 |
+
+At 512 atoms the differences are within timing noise. On the BaTiO₃
+case the MPA-0 device memory snapshot was 3,589 MiB for both builds.
+Peak process RSS across the sweep increased from 1,693 to 1,786 MiB.
+These are shared-node measurements. The automatic channel schedule is specific
+to SM100. It leaves the forward staging defaults unchanged.
+
 ## Initial MI210 measurements
 
 On 11 November 2026, a 512-atom synthetic model on one shared ARCHER2 MI210

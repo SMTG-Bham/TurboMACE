@@ -246,6 +246,12 @@ The [B200 measurements](../docs/performance.md#single-call-timing-on-b200) use a
 After a 1.5-second burn and 30 warm-ups, take the median of 200 calls for 512 atoms
 or 40 for 4,096 atoms. The suite's resident tensor graph scope excludes host transfers.
 
+For the large fp32 sweep, use the same fixed topology for both builds and run the
+builds in A, B, B, A order. Include silicon at 512, 4,096 and 32,768 atoms plus
+BaTiO₃ at 20,480 atoms. Use 40 timed calls for each large case. Measure the
+first call separately because a new NVRTC kernel may need compilation.
+Run with `TM_PROFILE=1` separately from wall timing.
+
 ## Specialised benchmarks
 
 **Path-integral MD.** `bench.pimd` times `turbomace.pimd` on water boxes with P beads against classical MD on P
@@ -341,3 +347,12 @@ module of each (`modules`), the main-table run (`table_run`), the exact-radial r
 `reference` set. They become `docs/_generated/cpu.md`. `--codes-set` gives
 `docs/_generated/cpu_codes.md`, `--dispersion-set` gives `docs/_generated/cpu_dispersion.md`, and `--cpu-relax`
 replaces the CPU rows of the relax/MD set.
+
+## Fixed-cell CUDA graph reuse
+
+Run `python -m bench.resident_graph_777 --model mpa0.tmace` to check directed pairs
+on moving atoms with fixed lattice vectors and time 64 frames of SrTiO₃.
+The benchmark compares a resident 0.5 Å skin, GPU pruning to 0.14 Å and rebuilding
+the 0.14 Å list directly. It includes displacement checks, transfers and rebuilds.
+Use `TM_PROFILE=1` with `--profile` in a separate run. This experiment keeps the
+public graph API and its neighbour-list policy unchanged.

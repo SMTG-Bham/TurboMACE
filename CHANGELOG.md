@@ -24,6 +24,9 @@
 
 ### Changed
 
+- CUDA on SM100 schedules large fp32 forward convolutions by channel slab (#787),
+  packs harmonic loads for eligible atomic receivers (#807), and groups first-layer
+  basis work by sender species in the forward and backward passes (#809).
 - CUDA schedules fewer convolution blocks for eligible 128-channel graphs on SM100 (#808).
   Mixed-precision linears with complete K tiles and the default rounding correction skip tail handling (#810).
   See [B200 measurements](docs/performance.md#single-call-timing-on-b200) for timings with and without forward staging.

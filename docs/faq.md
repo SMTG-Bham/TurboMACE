@@ -29,6 +29,10 @@ On a B200, processing two channels per thread helped large fp32 silicon systems 
 slowed a 512-atom MPA-0 calculation. Compare [warmed calls](performance.md#single-call-timing-on-b200)
 at your target size before overriding the schedule.
 
+The B200 default selects two channels per thread only for eligible large fp32 layers.
+For a comparison with one channel, start a new process with `TM_FWD_CPT=1`.
+This override leaves the receiver and first-layer basis schedules in place.
+
 ## My calculation runs out of GPU memory
 
 For a batch using CUDA’s device neighbour list or HIP host inputs, lower `max_atoms` to limit atoms per engine call. A single structure must still fit by itself. For a large structure, check [tiling and domain decomposition](guide/large-systems.md). Use the [capability matrix](reference/capabilities.md) to check device support.
