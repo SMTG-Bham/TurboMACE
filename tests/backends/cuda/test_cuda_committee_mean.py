@@ -55,11 +55,9 @@ def test_compiled_mean_on_cuda(committees, name, precision):
         if step == 2:
             g = dataclasses.replace(g, positions=g.positions + 1e-3 * rng.standard_normal(g.positions.shape))
         g = dataclasses.replace(g, version=next_graph_version())
-        r = merged.compute_graph(g, cells=cells, pbc=pbcs, node_energy=True)
-        rs = [m.compute_graph(g, cells=cells, pbc=pbcs, node_energy=True) for m in models]
-        for k in ("energy", "forces", "virial", "node_energy"):
-            if k not in r:
-                continue
+        r = merged.compute_graph(g, forces=True, virial=True, cells=cells, pbc=pbcs, node_energy=True)
+        rs = [m.compute_graph(g, forces=True, virial=True, cells=cells, pbc=pbcs, node_energy=True) for m in models]
+        for k in ("energy", "forces", "dE_dstrain", "node_energy"):
             ref = np.mean([np.asarray(x[k], dtype=np.float64) for x in rs], axis=0)
             scale = max(1.0, float(np.abs(ref).max()))
             assert float(np.abs(np.asarray(r[k], dtype=np.float64) - ref).max()) <= rtol * scale, (k, step)
