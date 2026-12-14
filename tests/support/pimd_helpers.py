@@ -283,3 +283,22 @@ class PairDoubleWell(HarmonicTrap):
         if virial:
             out["dE_dstrain"] = d[:, :, None] * (-f1)[:, None, :]
         return out
+
+
+# O, H and N (atoms 0, 1, 2) each in its own trap: the collective-variable cases of test_pimd_cv.py and test_pimd_kie.py
+K3 = {8: 8.0, 1: 0.3, 7: 8.0}  # O and N stiff, 1.2 A apart; H soft and off their axis
+C3 = {8: (-0.6, 0.0, 0.0), 1: (0.0, 0.4, 0.0), 7: (0.6, 0.0, 0.0)}
+
+
+def xi3():
+    """``r_OH - r_HN``: with the H trap off the O-N axis, ``Z = 1/m_O + 1/m_N + |u_OH + u_NH|^2 / m_H`` varies."""
+    from turbomace.pimd import DistanceCV
+
+    return DistanceCV([(0, 1), (1, 2)], [1, -1])
+
+
+def ohn():
+    """O, H and N at their trap centres ``C3``."""
+    from ase import Atoms
+
+    return Atoms("OHN", positions=[C3[8], C3[1], C3[7]])

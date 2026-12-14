@@ -62,7 +62,8 @@ configured trusted-main runner. Shared runners check execution and accuracy. Use
 hardware for the 3% timing gate. [CI workflow](.github/workflows/ci.yml) ·
 [HIP qualification workflow](.github/workflows/hip.yml)
 
-Put each behaviour check with its owning feature. Architecture parity belongs in the
+Put each behaviour check with its owning feature. A new test joins the feature's existing
+test file unless it needs fixtures of its own. Architecture parity belongs in the
 qualification suite. Use the session-scoped `variant_cases` fixture for shared exports and
 reference predictions, and a fresh engine per test so cached graphs and options are isolated.
 Use `make_model` when a test changes weights or exercises an export failure. Put reusable
@@ -70,9 +71,17 @@ helpers in [tests/support](tests/support). [Shared fixtures](tests/conftest.py)
 
 Cover the inputs that select different code paths. Check each fallback notice once and use
 one minimal A/B case per environment switch. For switches read at process startup, run one
-subprocess per setting and exercise the relevant models and precisions inside it. Reuse
+subprocess per setting and exercise the relevant models and precisions inside it. Toggle
+switches read per load or per call inside that process instead of starting another one.
+Parametrise over the CPU ISA modules only with `isa_params()` from
+[tests/support/isa_helpers.py](tests/support/isa_helpers.py). It uses the loader's own CPU
+checks, skips a module this machine does not load before any subprocess starts, and never
+adds an `auto` case, which would repeat the newest module's case. Tests that compile native
+code for each module use `isa_params(compiled=True)` and `build_native`. Reuse
 reference calculations while preserving scan points, trajectory lengths and accuracy
-criteria. Give statistical tests a clear margin across several seeds.
+criteria. Give statistical tests a clear margin across several seeds, and state the sample
+size and the margin in the docstring. Mark a test `slow` if it takes more than about 30 s on
+a workstation.
 
 Keep same-environment determinism checks exact. Historical trajectory comparisons need
 fixed atom identities and a measured allowance for platform roundoff. When a scientific

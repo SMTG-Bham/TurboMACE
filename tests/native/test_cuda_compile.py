@@ -1,4 +1,5 @@
-"""NVRTC source compilation and failure cleanup, and how the engine finds libnvrtc, without a CUDA toolkit."""
+"""CUDA host code without a CUDA toolkit or GPU: NVRTC source compilation and failure cleanup, how the engine finds
+libnvrtc, device-buffer failure invariants, and the shared CUDA/JIT arithmetic and by-value argument layout."""
 
 import os
 import shutil
@@ -37,3 +38,13 @@ def test_engine_finds_the_preloaded_pip_libnvrtc_by_soname(tmp_path):
                     str(TESTS / "native" / "nvrtc_stub_library.c")], check=True, capture_output=True, timeout=60)
     run_native_test(tmp_path, "cuda_nvrtc_load_test.cpp", flags=("-Wall", "-Wextra", "-Werror"), includes=_INCLUDES,
                     libs=DL_LIBS, args=(lib,))
+
+
+def test_cuda_buffer_allocation_failure_and_overflow(tmp_path):
+    run_native_test(tmp_path, "cuda_buffer_test.cpp", flags=("-Wall", "-Wextra", "-Werror"),
+                    includes=("tests/native", "cpp/src/cuda"))
+
+
+def test_shared_cuda_layout_and_arithmetic(tmp_path):
+    run_native_test(tmp_path, "cuda_math_test.cpp", flags=("-O2", "-Wall", "-Wextra", "-Werror"),
+                    includes=("cpp/src/cuda",))

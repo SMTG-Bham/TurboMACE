@@ -2,6 +2,7 @@
 // Keep OpenMP out of HIP translation units when the host compiler uses a different runtime.
 #include "radial_host.hpp"
 
+#include <atomic>
 #include <map>
 #include <string>
 
@@ -256,29 +257,35 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
     std::vector<double> rr, Y, D;
     std::vector<int> ks;
   };
-  auto seg_err = [&](int sgi, int32_t n, const std::pair<int, int>& pr, SearchScratch& sc) {
+  // Grid probe (#790; TM_GRID_PROBE=0 disables): one sampled point over the tolerance fails a trial grid, so a trial of
+  // 8 to 2048 intervals first measures only its first and last sampled intervals (the same points and checks), and
+  // returns that error when it exceeds 1.02 x the tolerance; otherwise it measures the whole sample as before, those
+  // two included. The margin covers the rounding of the MLP rows evaluated in a different batch, so a probe rejects
+  // only trials the whole sample would reject too: the grids, errors and tables are the same. The probe's error is a
+  // lower bound on the trial's, so the failed-level bound kept for incremental rebuilds (fail_min) can only get
+  // smaller, which rebuilds a segment where it might otherwise have been kept.
+  static const bool probe = env_on("TM_GRID_PROBE");
+  std::atomic<int64_t> rows_searched{0};
+  auto sampled_err = [&](int sgi, int32_t n, const std::pair<int, int>& pr, SearchScratch& sc, const int* ks,
+                         int64_t m) {
     const double a = sgi * SL;
     const double hh = SL / n;
     double err = 0;
-    const int stride = std::max(1, n / 64);
-    auto& ks = sc.ks;
-    ks.clear();
-    for (int k = 0; k < n; k = k == n - 1 ? n : std::min(k + stride, n - 1))
-      if (a + k * hh + hh >= rmin) ks.push_back(k);
     // rows per sampled interval: its two knots (clamped), then the three test points
-    const int64_t m = int64_t(ks.size()), rows = 5 * m;
+    const int64_t rows = 5 * m;
+    if (prof) rows_searched += rows;
     sc.rr.resize(size_t(rows));
     sc.Y.resize(size_t(rows * n_out));
     sc.D.resize(size_t(rows * n_out));
     for (int64_t q = 0; q < m; ++q) {
-      const double r0 = a + ks[size_t(q)] * hh;
+      const double r0 = a + ks[q] * hh;
       sc.rr[size_t(5 * q)] = knot_r(r0);
       sc.rr[size_t(5 * q + 1)] = knot_r(r0 + hh);
       for (int j = 0; j < 3; ++j) sc.rr[size_t(5 * q + 2 + j)] = r0 + kTs[j] * hh;
     }
     eval_rows(rows, sc.rr.data(), pr.first, pr.second, sc.Y.data(), sc.D.data(), sc.buf);
     for (int64_t q = 0; q < m; ++q) {
-      const double r0 = a + ks[size_t(q)] * hh;
+      const double r0 = a + ks[q] * hh;
       const double* y0 = &sc.Y[size_t(5 * q * n_out)];
       const double* d0 = &sc.D[size_t(5 * q * n_out)];
       const double* y1 = y0 + n_out;
@@ -305,6 +312,22 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
       }
     }
     return err;
+  };
+  auto seg_err = [&](int sgi, int32_t n, const std::pair<int, int>& pr, SearchScratch& sc) {
+    const double a = sgi * SL;
+    const double hh = SL / n;
+    const int stride = std::max(1, n / 64);
+    auto& ks = sc.ks;
+    ks.clear();
+    for (int k = 0; k < n; k = k == n - 1 ? n : std::min(k + stride, n - 1))
+      if (a + k * hh + hh >= rmin) ks.push_back(k);
+    const int64_t m = int64_t(ks.size());
+    if (probe && n >= 8 && n < 4096 && m > 2) {
+      const int ends[2] = {ks.front(), ks.back()};
+      const double e = sampled_err(sgi, n, pr, sc, ends, 2);
+      if (e > 1.02 * eng.opt.spline_tol) return e;
+    }
+    return sampled_err(sgi, n, pr, sc, ks.data(), m);
   };
   // grid gi covers the pairs [pairs_lo(gi), pairs_hi(gi)): its own pair (per-pair grids) or all of them (shared)
   auto pairs_lo = [&](int64_t gi) { return per_pair ? gi : int64_t(0); };
@@ -736,9 +759,9 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
       if (old_of[size_t(pi)] >= 0)
         for (int sgi = 0; sgi < NS; ++sgi) redone += build[size_t(pi * NS + sgi)];
     fprintf(stderr, "spline tables: %lld pair(s) (%lld reused, %lld segments redone), %lld intervals, %lld columns: "
-            "colmax %.1f ms, search %.1f ms, fill %.1f ms (MLP %.1f thread-ms)\n", (long long)P,
+            "colmax %.1f ms, search %.1f ms (%lld MLP rows%s), fill %.1f ms (MLP %.1f thread-ms)\n", (long long)P,
             (long long)n_reused, (long long)redone, (long long)n_int, (long long)n_out, t_colmax, t_search,
-            ms_since(t_fill0), t_mlp);
+            (long long)rows_searched.load(), probe ? ", probed" : "", ms_since(t_fill0), t_mlp);
   }
   if (!std::isfinite(stored_err))
     throw std::runtime_error("radial spline storage produced nonfinite values or derivatives");
