@@ -1004,7 +1004,7 @@ struct CRadial : COp {
           prefix = int(112 / sizeof(fp));
         }
         dev = build_tables_device<fp>(E, R.host, E.spline_err, R.table, planes, prefix, pitch);
-        if (dev && pitch != R.host.n_out && env_flag("TM_DEBUG"))
+        if (dev && R.host.use_spline && pitch != R.host.n_out && env_flag("TM_DEBUG"))
           fprintf(stderr, "spline (device): padded MPA-0 row to %lld columns\n", (long long)pitch);
       } catch (const cuda_detail::OutOfMemory&) {  // its scratch did not fit: the host build
         R.table = DBuf<fp>();
