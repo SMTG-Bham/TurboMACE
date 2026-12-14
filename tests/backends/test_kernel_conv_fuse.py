@@ -346,7 +346,8 @@ XPART_NAMES = [c[0] for c in XPART_CASES]
 XPART_SWITCHES = ("TM_REX_BLOCK", "TM_REX_KERNEL", "TM_REX_ROWS", "TM_CONV_INPLACE", "TM_CONV_CC", "TM_CONV_SENDN")
 TILE_SWITCHES = ("TM_CONV_TILE", "TM_CONV_TILE_EDGES", "TM_CONV_FWD", "TM_CONV_SIMD", "TM_SPLINE_PACK", "TM_REX_BLOCK",
                  "TM_CONV_SKIP", "TM_DEBUG", "TM_CONV_TILE_ZMM")
-PART_SWITCHES = ("TM_CONV_REVT", "TM_CONV_FUSE", "TM_CONV_FUSE_PART", "TM_SKIP_GHOSTS", "TM_OVERWRITE") + \
+PART_SWITCHES = ("TM_CONV_REVT", "TM_CONV_FUSE", "TM_CONV_FUSE_PART", "TM_CONV_ONEPASS", "TM_SKIP_GHOSTS",
+                 "TM_OVERWRITE") + \
     XPART_SWITCHES + TILE_SWITCHES  # unset in every PART_SCRIPT run, then the run's own settings
 
 
@@ -442,6 +443,29 @@ def test_cpu_conv_partial_fusion(tmp_path, part_programs, isa):
     for k in part:  # att and nonlinear are never fused: the two passes, bit for bit
         if k.split("/")[1] in ("att", "nonlinear"):
             assert same(part[k], two_pass[k]), k
+
+
+def test_cpu_conv_onepass(tmp_path, part_programs):
+    """TM_CONV_ONEPASS (default on): each paired edge's reverse edge is done whole in its sender's task, from one
+    sum per hub against its receiver's adjoint, in place of the receiver kernel and the sender term per edge.
+    - Against TM_CONV_ONEPASS=0 the sums are factorised differently, so results agree to rounding; they differ on
+      every fused list (symmetric, domain halo, thinned), which shows that the one pass ran.
+    - Unfused models (materialised weights, direction-dependent radials) are byte-identical to TM_CONV_ONEPASS=0.
+    - The bytes do not depend on the thread count (test_cpu_conv_partial_fusion runs the default at 1, 4 and 16).
+    The ISA module of the process, four threads, one engine over the calls of PART_SCRIPT, both precisions."""
+    env = {"OMP_NUM_THREADS": "4"}
+    two, _ = _run_part(tmp_path, part_programs, dict(env, TM_CONV_ONEPASS="0"))
+    one, _ = _run_part(tmp_path, part_programs, env)
+    _close(one, two)
+    same = lambda a, b: a.dtype == b.dtype and a.tobytes() == b.tobytes()  # noqa: E731
+    for p in BOTH:
+        for name in PART_FUSED:
+            for graph in ("sym", "halo", "thin"):
+                key = f"{p}/{name}/{graph}/forces"
+                assert not np.array_equal(one[key], two[key]), (p, name, graph)
+    for k in one:
+        if k.split("/")[1] in ("att", "nonlinear"):
+            assert same(one[k], two[k]), k
 
 
 @pytest.mark.parametrize("isa", isa_params())
