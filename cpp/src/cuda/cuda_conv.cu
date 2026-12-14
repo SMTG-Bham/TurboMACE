@@ -548,9 +548,11 @@ __global__ void k_basis_table(int64_t rows, int64_t n_out, int K, int Kp, int nb
 // staging slots (table row, t, 1/h, edge id, Y); with the edges grouped by element (TM_CONV_BASIS_SEG,
 // basis_stage_seg) it reads only its own group's, 32 at a time. The warp then walks the staged edges: lane owns columns
 // lane + 32 j. Each edge has one receiver and one sender species, so exactly one warp handles it.
-template <int nY>
+template <int nY, bool Stripe = false>
 struct BasisStage {
-  static constexpr int nYp = (nY + 3) & ~3;  // Y rows padded for vector reads
+  // The striped reverse pass reads one row per lane in sph_dvec_g. Four extra floats
+  // keep 16-byte alignment while spreading the 16-harmonic rows over more shared banks.
+  static constexpr int nYp = ((nY + 3) & ~3) + (Stripe ? 4 : 0);  // Y rows padded for vector reads
   fp Y[32][nYp];
   long long q[32];  // offset of the edge's compact-table row
   fp t[32], ih[32];
@@ -594,8 +596,8 @@ __device__ __forceinline__ int basis_stage(BasisStage<nY>& S, int lane, int64_t 
 // TM_CONV_BASIS_SEG (#746): the same staging from the receiver's edges grouped by sender element (k_basis_seg):
 // positions [p0, p1) of perm are edges of element zs inside the cutoff, in edge order, so every lane's edge is
 // staged (no scan of the other elements' edges, no skin edges) and slot s holds the same edge as basis_stage's.
-template <int nY>
-__device__ __forceinline__ int basis_stage_seg(BasisStage<nY>& S, int lane, int64_t p0, int64_t p1, int zs, int zr,
+template <int nY, bool Stripe>
+__device__ __forceinline__ int basis_stage_seg(BasisStage<nY, Stripe>& S, int lane, int64_t p0, int64_t p1, int zs, int zr,
                                                int Kp, const DSpline& sp, const int32_t* __restrict__ perm,
                                                const double* __restrict__ r, const fp* __restrict__ Y) {
   if (p0 + lane < p1) {
@@ -754,7 +756,7 @@ struct BasisReduce<0, OFF> {
 // On small graphs J warps share a (receiver, species), warp jj taking the runs of 32 / J edges jj, jj + J, ... (#767)
 // DV (TM_CONV_BWD_FUSE, #746): an edge's sums go to its staged harmonics row instead (dE/dr in slot 0: Y_00 is
 // constant), and at the end of each run lane i adds edge i's dE/dvec to gvec (sph_dvec_g): no dE/dY, dE/dr rows
-template <int nY, int KPL, bool SEG, bool DV = false, class R = double>
+template <int nY, int KPL, bool SEG, bool DV = false, class R = double, bool Stripe = false>
 __global__ void __launch_bounds__(128) k_basis_bwd(int64_t N, int Z, int J, DSpline sp, const int64_t* __restrict__ row_ptr,
                                                    const int32_t* __restrict__ snd, const int32_t* __restrict__ species,
                                                    const int32_t* __restrict__ species_r, const double* __restrict__ r,
@@ -765,15 +767,18 @@ __global__ void __launch_bounds__(128) k_basis_bwd(int64_t N, int Z, int J, DSpl
                                                    const int32_t* __restrict__ zel, const double* __restrict__ vec,
                                                    double* __restrict__ gvec) {
   constexpr int V = nY <= 4 ? 4 : nY <= 16 ? 16 : 32;  // sums per lane before the reduction
-  __shared__ __align__(16) BasisStage<nY> stage[4];
+  // With one warp per group, grid.y can fix the sender element for the entire block.
+  // Neighbouring receivers then have similar edge counts even for unequal stoichiometries.
+  static_assert(!Stripe || (SEG && DV && nY == 16 && KPL == 2));
+  __shared__ __align__(16) BasisStage<nY, Stripe> stage[4];
   const int64_t w = (int64_t(blockIdx.x) * blockDim.x + threadIdx.x) >> 5;
   const int lane = threadIdx.x & 31;
-  if (w >= N * Z * J) return;  // (whole warps)
-  BasisStage<nY>& S = stage[threadIdx.x >> 5];
-  const int jj = int(w % J);
-  const int64_t n = w / J / Z;
-  const int z = int(w / J - n * Z);
-  const int run = 32 / J;
+  if (w >= (Stripe ? N : N * Z * J)) return;  // (whole warps)
+  auto& S = stage[threadIdx.x >> 5];
+  const int jj = Stripe ? 0 : int(w % J);
+  const int64_t n = Stripe ? w : w / J / Z;
+  const int z = Stripe ? int(blockIdx.y) : int(w / J - n * Z);
+  const int run = Stripe ? 32 : 32 / J;
   const int64_t ZK = int64_t(Z) * Kp;
   fp dk[KPL][nY];
 #pragma unroll
@@ -785,7 +790,7 @@ __global__ void __launch_bounds__(128) k_basis_bwd(int64_t N, int Z, int J, DSpl
   const int zs = SEG ? zel[z] : 0;
   const int idx = BasisReduce<V / 2, 16>::idx(lane);
   const bool writer = idx < nY && (lane & (32 / V - 1)) == 0;
-  for (int64_t e0 = (SEG ? seg[n * (Z + 1) + z] : row_ptr[n]) + int64_t(jj) * run; e0 < e1; e0 += int64_t(run) * J) {
+  for (int64_t e0 = (SEG ? seg[n * (Z + 1) + z] : row_ptr[n]) + int64_t(jj) * run; e0 < e1; e0 += (Stripe ? 32 : int64_t(run) * J)) {
     const int64_t c1 = e0 + run < e1 ? e0 + run : e1;
     int cnt;
     if constexpr (SEG) cnt = basis_stage_seg<nY>(S, lane, e0, c1, zs, zr, Kp, sp, perm, r, Y);
@@ -811,10 +816,18 @@ __global__ void __launch_bounds__(128) k_basis_bwd(int64_t N, int Z, int J, DSpl
         }
         s += dv * u;
       }
+      // Y00 is constant. Its unused gradient slot reduces dE/dr in the same XOR
+      // order (16, 8, 4, 2, 1) as the separate butterfly, with no extra shuffles.
+      if constexpr (Stripe) g[0] = s;
       BasisReduce<V / 2, 16>::run(g, lane);
+      if constexpr (!Stripe) {
 #pragma unroll
-      for (int o = 16; o > 0; o >>= 1) s += __shfl_xor_sync(0xffffffffu, s, o);
-      if constexpr (DV) {
+        for (int o = 16; o > 0; o >>= 1) s += __shfl_xor_sync(0xffffffffu, s, o);
+      }
+      if constexpr (Stripe) {
+        __syncwarp();
+        if (writer) S.Y[i][idx] = idx == 0 ? g[0] * S.ih[i] : g[0];
+      } else if constexpr (DV) {
         __syncwarp();  // (every lane has read the row)
         if (lane == 0) S.Y[i][0] = s * S.ih[i];
         else if (writer) S.Y[i][idx] = g[0];
@@ -1589,7 +1602,7 @@ struct CConv : COp {
     return true;
   }
   // TM_CONV_BASIS_SEG (#746; 0 off, 1 on; unset: on with more than one element from 2000 atoms): the edge kernels
-  // (in fp32 the forward only, basis_launch) read each receiver's edges grouped by sender element (k_basis_seg, once
+  // (in fp32 the forward and SM100 striped reverse, basis_launch) read each receiver's edges grouped by sender element (k_basis_seg, once
   // per forward) instead of every warp scanning all of its receiver's edges for its own element, which made the scan
   // grow with the elements (BaTiO3: three times the staging passes of Si per edge) and staged skin edges too. Same
   // edges in the same order per warp: the same bits. MACE-MP-0, BaTiO3 20 480 atoms, A100, basis kernels per call:
@@ -1643,7 +1656,8 @@ struct CConv : COp {
         fprintf(stderr, "conv basis: edges grouped by sender element (%d elements)\n", bs.Z);
     }
     auto fwd = perm ? k_basis_fwd<NYT, KPL, true> : k_basis_fwd<NYT, KPL, false>;
-    // (the backward reads the groups in fp64 only: in fp32 the grouped k_basis_bwd takes more registers, MACE-MP-0's
+    // (the general backward reads the groups only in fp64. The SM100 specialization below also uses them in fp32.
+    // On A100, the original grouped fp32 k_basis_bwd takes more registers, MACE-MP-0's
     // 77 -> 88, one block fewer per SM, and is 6-12% slower on Si 32 768 and BaTiO3 20 480 than the scan, A100)
     const bool dv = grad && E.dv_on && NYT == bs.nY;  // (TM_CONV_BWD_FUSE: dE/dvec straight into the engine's)
     using RD = std::conditional_t<std::is_same_v<fp, double>, double, float>;  // (dv_f64: double)
@@ -1651,11 +1665,18 @@ struct CConv : COp {
                    ? (dv ? k_basis_bwd<NYT, KPL, true, true> : k_basis_bwd<NYT, KPL, true>)
                    : (dv ? (dv_f64() ? k_basis_bwd<NYT, KPL, false, true> : k_basis_bwd<NYT, KPL, false, true, RD>)
                          : k_basis_bwd<NYT, KPL, false>);
+    dim3 grid(nb);
+    if constexpr (std::is_same_v<fp, float> && NYT == 16 && KPL == 2) {
+      if (sm100 && perm && dv && !dv_f64() && J == 1 && bs.Z > 1 && E.gv.N >= 2000) {
+        grid = dim3(unsigned((E.gv.N + 3) / 4), unsigned(bs.Z));
+        bwd = k_basis_bwd<NYT, KPL, true, true, float, true>;
+      }
+    }
     if (!grad)
       fwd<<<nb, 128, 0, E.stream>>>(E.gv.N, bs.Z, sp, E.gv.row_ptr.p, E.gv.sender.p, E.gv.species_all.p, E.gv.species.p,
                                     E.gv.r.p, Yv.data.p, bs.zmap.p, bs.bt.p, bs.Kp, bs.P.p, bs.seg.p, perm, bs.zel.p);
     else
-      bwd<<<nb, 128, 0, E.stream>>>(E.gv.N, bs.Z, J, sp, E.gv.row_ptr.p, E.gv.sender.p, E.gv.species_all.p,
+      bwd<<<grid, 128, 0, E.stream>>>(E.gv.N, bs.Z, J, sp, E.gv.row_ptr.p, E.gv.sender.p, E.gv.species_all.p,
                                     E.gv.species.p, E.gv.r.p, Yv.data.p, bs.zmap.p, bs.bt.p, bs.Kp, bs.P.p, Yv.grad.p,
                                     E.val(E.r_id).grad.p, bs.seg.p, perm, bs.zel.p, E.g.vec.p, dv ? E.g_vec.p : nullptr);
     if (grad && !dv) E.dv_zero_y();
