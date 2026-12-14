@@ -4986,11 +4986,17 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     const bool ga = ga_take(E) && kga && Hv.needs_grad && !fz && !hx && k_recv(E) && !split_on(E, 'r') &&
                     E.gv.n0 == 0 && E.gv.N == E.g.N && !E.geo_tiled && hi.H == Hv.data.p && Hv.grad.p;
     if (ga && !gx && mid_size(E) && spline_w(E) && recv_stage(false)) J = 2;
-    // The packed mixed receiver fits a typical shell in one window. With
-    // enough rows to occupy SM100, avoid splitting its work across CTAs.
-    if (ga && !gx && sm100 && E.mixed && h16_jit && spline_w(E) && c.C == 128 && nY == 16 &&
-        recv_stage(false) == 32 && recv_rb(false) == 8 && recv_threads(false) == 128 &&
-        E.gv.N >= 12LL * E.n_sm && E.g.E <= 64 * E.g.N) J = 1;
+    // One block covers a typical shell in the packed mixed and fp64 receivers.
+    // With enough rows to occupy SM100, splitting repeats gradient loads.
+    if (ga && !gx && sm100 && spline_w(E) && c.C == 128 && nY == 16 &&
+        E.gv.N >= 12LL * E.n_sm && E.g.E <= 64 * E.g.N &&
+        recv_rb(false) == 8 && recv_threads(false) == 128) {
+      if (E.mixed && h16_jit && recv_stage(false) == 32) J = 1;
+      if constexpr (sizeof(fp) == 8) {
+        if (E.g.E >= 32 * E.g.N && recv_stage(false) == 128 && recv_kmode(false) == 1 &&
+            !E.halo.on && !E.alch) J = 1;
+      }
+    }
     bool gh = !ga && gh_path(E, Hv, fz, E.gv.N);
     if (!ga && E.gx_plan && Hv.needs_grad && E.gv.n0 == 0 && E.gv.N == E.g.N && env_flag("TM_DEBUG"))
       fprintf(stderr, "conv: fixed-point receiver pass planned but not taken: %s\n",
