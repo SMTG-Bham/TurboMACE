@@ -9,6 +9,8 @@
   MACELES models. On one node the halo moves through shared memory (`TM_DD_SHM=0` keeps gloo). On two 48-core
   sockets this is 2-6% faster than one process from 32,000 atoms to 1 million; below about 10,000 atoms per rank
   it is slower, and `md`/`relax` warn (#577).
+- MACEField models run over domains (`md`/`relax` with `domains=`) and in LAMMPS (`pair_style turbomace`) on CUDA,
+  with the structure's field applied on every rank; polar models still refuse a nonzero field under `domains=` (#641).
 
 ### Performance
 
@@ -23,6 +25,11 @@
   kernel's error, about 4e-7 eV per atom against fp64 (`TM_LIN_SMALL_N=1280` restores the old choice) (#751).
 - CUDA: the symmetric contraction evaluates coupling trees, 1.9x faster (BaTiO3 20,480 atoms: 1.44 -> 0.75 ms fp32);
   `TM_SYMCON_TREE=0` keeps the monomial walk (#752).
+
+### Documentation
+
+- Quantum thermal bath guide: a liquid-water check against path integrals, with when QTB and adQTB drift and how to
+  set the adaptation's segment length for liquids (#532).
 
 ## 0.1.1 (2026-12-12)
 
