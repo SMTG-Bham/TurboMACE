@@ -199,11 +199,13 @@ from turbomace import load
 from turbomace.export.mace_export import export_model
 from turbomace.neighbors import build_graph
 torch.set_default_dtype(torch.float64)
+channels = int(sys.argv[2])
 prog = export_model(make_model(block="RealAgnosticDensityResidualInteractionBlock",
-                               first_block="RealAgnosticDensityInteractionBlock", hidden="32x0e+32x1o",
+                               first_block="RealAgnosticDensityInteractionBlock", hidden=f"{channels}x0e+{channels}x1o",
+                               radial_MLP=(16, 16) if channels == 32 else (64, 64, 64),
                                distance_transform="Agnesi", pair_repulsion=True))
 out = {}
-for precision in ("fp64", "mixed"):
+for precision in ("fp64", "mixed", "fp32"):
     tm = load(prog, device="cuda", precision=precision)
     g, _, _ = build_graph(sample_structures() * 40, tm.r_max, tm.species_of)  # 880 nodes of H, C and O
     for k, v in tm.compute_graph(g, forces=True, virial=True).items():
@@ -212,20 +214,23 @@ np.savez(sys.argv[1], **out)
 """
 
 
-def test_mixed_density_blocks_multi_element(tmp_path):
+@pytest.mark.parametrize("channels", [32, 128])
+def test_mixed_density_blocks_multi_element(tmp_path, channels):
     """MACE-MPA-0's density blocks (the first message linear composed into its per-element skip linear, which the
     conv basis folds in, G per receiver element: TM_CONV_BASIS_ELEM) in mixed precision on a graph of three elements:
     each element's nodes take the split-fp16 basis products with their own element's G. (They took the first
     element's for every node: MACE-MPA-0 forces off by up to 1.8x their size, #746.)"""
     path = tmp_path / "density.npz"
     env = python_env({"TM_DEBUG": "1", "TM_MX_BASIS_MIN": "1", "TM_CONV_BASIS_FOLD": "1"}, remove=_REMOVE)
-    r = run_python(_DENSITY, path, cwd=ROOT, env=env, timeout=1800, options=("-W", "ignore"))
-    assert r.stderr.count(", per element)") >= 2  # (the per-element fold was taken, fp64 and mixed)
+    r = run_python(_DENSITY, path, str(channels), cwd=ROOT, env=env, timeout=1800, options=("-W", "ignore"))
+    assert r.stderr.count(", per element)") >= 3  # Includes partial fp32 and mixed projection tiles.
     res = dict(np.load(path))
     keys = [k[len("fp64/"):] for k in res if k.startswith("fp64/")]
     assert "forces" in keys and "energy" in keys
     for k in keys:
-        assert _rel(res[f"mixed/{k}"], res[f"fp64/{k}"]) <= 2e-5, (k, _rel(res[f"mixed/{k}"], res[f"fp64/{k}"]))
+        for precision in ("mixed", "fp32"):
+            err = _rel(res[f"{precision}/{k}"], res[f"fp64/{k}"])
+            assert err <= 2e-5, (precision, k, err)
 
 
 _MIXED_LARGE = """
