@@ -20,11 +20,13 @@ from turbomace.export.mace_export import export_model
 from turbomace.neighbors import build_graph
 
 torch.set_default_dtype(torch.float64)
-program = export_model(make_model(seed=9, hidden="128x0e+128x1o", zs=(6, 14), r_max=6.0, radial_MLP=(64, 64, 64)))
+channels = int(sys.argv[3])
+program = export_model(make_model(seed=9, hidden=f"{channels}x0e+{channels}x1o", zs=(6, 14),
+                                  r_max=6.0, radial_MLP=(64, 64, 64)))
 
 isolated = Atoms("Si", cell=[24, 24, 24])
 outputs = {}
-model = load(program, device="cuda", precision="fp32")
+model = load(program, device="cuda", precision=sys.argv[2])
 # Reuse one engine across the dispatch threshold. The last block is partial.
 for index, repeat in enumerate((4, 8, 4)):
     atoms = bulk("Si", "diamond", a=5.43, cubic=True) * repeat
@@ -45,8 +47,9 @@ np.savez(sys.argv[1], **outputs)
 """
 
 
-def test_large_graph_dispatch_and_replay(tmp_path):
-    """Compare automatic scheduling with one channel per lane and ungrouped edges."""
+@pytest.mark.parametrize("precision,channels", [("fp32", 128), ("fp64", 128), ("fp64", 64)])
+def test_large_graph_dispatch_and_replay(tmp_path, precision, channels):
+    """Compare automatic and fallback widths with one channel per lane and ungrouped edges."""
     cases = {
         "ref": {"TM_FWD_CPT": "1", "TM_CONV_BASIS_SEG": "0"},
         "auto": {},
@@ -58,7 +61,7 @@ def test_large_graph_dispatch_and_replay(tmp_path):
             remove=("TM_FWD_CPT", "TM_CONV_BASIS_SEG", "TM_FWD_J", "TM_FWD_JW", "TM_FWD_STAGE",
                     "TM_CONV_FWD_BOUNDS", "TM_CONV_ATOMIC", "TM_JIT"),
         )
-        run_python(_RUN, tmp_path / f"{name}.npz", cwd=ROOT, env=env)
+        run_python(_RUN, tmp_path / f"{name}.npz", precision, channels, cwd=ROOT, env=env)
 
     with np.load(tmp_path / "ref.npz") as ref, np.load(tmp_path / "auto.npz") as got:
         assert got.files == ref.files
@@ -68,4 +71,5 @@ def test_large_graph_dispatch_and_replay(tmp_path):
         assert got.files == ref.files
         for key in ref.files:
             scale = max(1.0, np.abs(ref[key]).max())
-            assert np.abs(got[key] - ref[key]).max() <= 2e-5 * scale, key
+            tolerance = 2e-5 if precision == "fp32" else 1e-11
+            assert np.abs(got[key] - ref[key]).max() <= tolerance * scale, key
