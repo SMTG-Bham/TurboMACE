@@ -1630,6 +1630,10 @@ void CudaEngineT<Impl>::compute_io(int64_t N, int64_t Ne, int64_t S, uintptr_t p
   } reset{E};
   E.image_cells = reinterpret_cast<const double*>(image_cells);
   E.static_io = static_io;
+  // compute_graph only consumes the packed host results. The device
+  // staging allocation begins at energy and is scratch on these calls.
+  const bool host_only = !out_dev && out_bytes > 0;
+  if (host_only) out_dev = energy;
   auto copy_out = [&] {
     if (out_bytes <= 0) return;
     try {
@@ -1644,8 +1648,13 @@ void CudaEngineT<Impl>::compute_io(int64_t N, int64_t Ne, int64_t S, uintptr_t p
   // instead of compute's extra one (conv_gx_overflow); a flagged call is computed again as compute would, same bits
   static const bool gx_defer = env_on("TM_GX_DEFER");
   if (sync && gx_defer) {
+    const bool packed = host_only && out_host && sizeof(fp) == 4 && E.sm100 && static_io &&
+                        S == 1 && N > 0 && N <= 768 && need_forces && need_virial && forces >= energy &&
+                        virial >= energy && out_bytes >= 24 * N + 80 &&
+                        forces - energy <= uintptr_t(out_bytes - 24 * N) && virial - energy <= uintptr_t(out_bytes - 72);
     compute_once(N, Ne, S, positions, species, system, sender, receiver, shifts, nl_version, need_forces, need_virial,
-                 energy, forces, virial, 0, stream);
+                 energy, forces, virial, 0, stream, packed ? &out_host : nullptr);
+    if (packed && !out_host) out_bytes = 0;  // replay already wrote the host slots
     int nf = 0;
     if (!E.graph_only && E.outputs_ready) {
       try {
@@ -1739,7 +1748,7 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
                          uintptr_t system, uintptr_t sender, uintptr_t receiver, uintptr_t shifts,
                          int64_t nl_version, bool need_forces, bool need_virial, uintptr_t energy,
                          uintptr_t forces, uintptr_t virial, uintptr_t node_energy,
-                         uintptr_t stream) {
+                         uintptr_t stream, uintptr_t* packed_output) {
   auto& E = *impl;
   struct OrderPos {  // the spatial order's positions serve this call's graph build only
     CudaEngineImpl& e;
@@ -3121,6 +3130,23 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
                    (g.internal_shifts || (sio_edges && io_repeat && (shifts || !Ne) && !staged_graph));
   int64_t io[6] = {0, 0, 0, 0, 0, 0};
   if (sio) std::copy(io_now, io_now + 6, io);
+  // The final kernels write each result exactly once on an untiled
+  // single system. Include the actual mapped addresses in the replay key.
+  if (sio && packed_output && !E.active_tile_rows && !E.lr && !g.internal_shifts &&
+      E.geometry_error_mapped && !E.gx_plan && same(E.gwarm)) {
+    cudaPointerAttributes attr{};
+    CK(cudaPointerGetAttributes(&attr, reinterpret_cast<void*>(*packed_output)));
+    if (attr.type == cudaMemoryTypeHost && attr.devicePointer) {
+      const uintptr_t dst = uintptr_t(attr.devicePointer);
+      forces = dst + (forces - energy);
+      virial = dst + (virial - energy);
+      energy = dst;
+      io[1] = int64_t(energy);
+      io[2] = int64_t(forces);
+      io[3] = int64_t(virial);
+      *packed_output = 0;
+    }
+  }
   const bool replay = E.gexec && same(E.gkey) && inputs_same && std::equal(io, io + 6, E.gio);
   if (mixed_window && !same(E.gwarm)) E.mixed_warm_calls = 0;
   if (!replay && (!same(E.gwarm) || (mixed_window && E.mixed_warm_calls < 4))) {

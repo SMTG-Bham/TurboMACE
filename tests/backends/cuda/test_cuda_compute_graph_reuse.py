@@ -168,3 +168,45 @@ def test_device_graph_geometry_flag_after_replay(model):
         model.compute_graph(dg)
     dg.shifts[0, 0] = shift
     assert np.isfinite(model.compute_graph(dg)["dE_dstrain"]).all()
+
+
+def test_graph_replay_follows_pinned_output(model, monkeypatch):
+    """Changing only the packed host address must redirect every output on a static replay."""
+    monkeypatch.setenv("TM_PACKED_IO", "1")
+    monkeypatch.setenv("TM_CG_LEAN", "1")
+    monkeypatch.setenv("TM_STATIC_IO", "1")
+    g = _graph(model, _atoms())
+    dg = model.device_graph(g, repeated=False)
+    frames = g.positions + np.random.default_rng(5).uniform(-0.002, 0.002, (6, len(g.positions), 3))
+    expected = [_fresh(model, dataclasses.replace(g, positions=x)) for x in frames]
+    for x, want in zip(frames[:3], expected):
+        dg.positions = x
+        _same(model.compute_graph(dg), want)
+    rec = model._dg_rec
+    old = rec["out_host"]
+    old.fill_(float("nan"))
+    # Keep the same device allocation and replace the host buffer only.
+    io = model._cuda_io
+    io._out_host = torch.empty_like(old, pin_memory=True)
+    io._out_np = io._out_host.numpy()
+    io._fetch_n = io._fetch_slices = None
+    for x, want in zip(frames[3:], expected[3:]):
+        dg.positions = x
+        _same(model.compute_graph(dg), want)
+        assert model._dg_rec["outs"] == rec["outs"]
+        assert np.isnan(old.numpy()).all()
+
+    # A caller requiring device results must still get them. An asynchronous
+    # call always stages, even if the host-only convention is requested.
+    rec = model._dg_rec
+    stream = torch.cuda.current_stream().cuda_stream
+    for sync, out_dev in ((False, rec["outs"][0]), (False, 0), (True, rec["outs"][0])):
+        np.copyto(rec["h_pos"], frames[0])
+        io._out_dev.fill_(float("nan"))
+        model.engine.compute_io(*rec["head"], stream, rec["in_ptr"], rec["d_pos"], rec["in_bytes"],
+                                rec["out_ptr"], out_dev, rec["out_bytes"], True, 0, sync)
+        if not sync:
+            model.engine.finish_io(stream)
+        for key, slot in (("energy", "e"), ("forces", "f"), ("dE_dstrain", "w")):
+            np.testing.assert_array_equal(rec["h_out"][slot], expected[0][key])
+            np.testing.assert_array_equal(io._out_views[slot].cpu().numpy(), expected[0][key])

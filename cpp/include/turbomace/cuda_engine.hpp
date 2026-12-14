@@ -254,6 +254,8 @@ class CudaEngineT {
   // pinned host buffer in_host to in_dev before it (the inputs staged there), out_bytes from out_dev to the pinned
   // out_host after it (none for 0 bytes); static_io as set_static_io for this call, no image cells. With sync, the
   // stream is then synchronized and the geometry checked (check_geometry_synced), else finish_io does both.
+  // For packed outputs, out_dev == 0 means energy starts the device staging
+  // buffer. Its contents are scratch. A synchronous static graph may write mapped host slots directly.
   void compute_io(int64_t N, int64_t E, int64_t S, uintptr_t positions, uintptr_t species, uintptr_t system,
                   uintptr_t sender, uintptr_t receiver, uintptr_t shifts, int64_t nl_version, bool need_forces,
                   bool need_virial, uintptr_t energy, uintptr_t forces, uintptr_t virial, uintptr_t stream,
@@ -264,10 +266,12 @@ class CudaEngineT {
 
  private:
   // one evaluation; compute() repeats it when a conv's fixed-point dE/dH pass went out of range (#766)
+  // When given, packed_output points at the packed host destination. Clear it if the graph
+  // wrote the host slots directly so compute_io skips its device-to-host copy.
   void compute_once(int64_t N, int64_t E, int64_t S, uintptr_t positions, uintptr_t species, uintptr_t system,
                     uintptr_t sender, uintptr_t receiver, uintptr_t shifts, int64_t nl_version, bool need_forces,
                     bool need_virial, uintptr_t energy, uintptr_t forces, uintptr_t virial, uintptr_t node_energy,
-                    uintptr_t stream);
+                    uintptr_t stream, uintptr_t* packed_output = nullptr);
   std::unique_ptr<Impl> impl;
 };
 

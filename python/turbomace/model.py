@@ -1827,6 +1827,9 @@ class TurboMACE:
         io = self._io()
         views = io.outputs(N, S, forces, virial)
         h_out, out_ptr, d_out, out_bytes = io.out_slots()
+        # Only the host slots are consumed here. New engines can write them directly on a static graph.
+        if getattr(_core, "_packed_host_output", False) and views["e"].data_ptr() == d_out:
+            d_out = 0
         (h_pos,), (d_pos,), in_ptr, _, in_bytes = io.slots([((N, 3), np.float64)])
         # (weak references: the record must not keep a dropped graph's device memory alive)
         rec = dict(key=(S, version, bool(forces), bool(virial)), arrays=[weakref.ref(a) for a in arrays],
