@@ -872,7 +872,8 @@ int64_t bytes_total(int count, const size_t *n)
 // bound to (ranks bound to no single node form one group per machine), allocate an MPI shared-memory window; the
 // group's first rank copies its rows in (first touch: on its NUMA node) and every rank of the group hands the window
 // to its engine, which takes it only where it holds the same bytes (else it keeps its own rows: results never change)
-// and frees its own copy. A group whose ranks report different layouts shares nothing. TM_SHARE_TABLES=0: off.
+// and frees its own copy. A group whose ranks report different layouts shares nothing; ranks with no atoms take no
+// part. TM_SHARE_TABLES=0: off.
 void PairTurboMACE::share_tables()
 {
   tables_tried = true;
@@ -887,11 +888,16 @@ void PairTurboMACE::share_tables()
 
   MPI_Comm node;
   MPI_Comm_split_type(world, MPI_COMM_TYPE_SHARED, comm->me, MPI_INFO_NULL, &node);
-  MPI_Comm_split(node, rank_numa_node() + 1, comm->me, &table_comm);
+  // a rank with no atoms, local or ghost (in a slab's vacuum), holds no tables for the elements of the others: it
+  // joins no group, so the other ranks of its group still share (with it in the group, nobody shared; job 6001305)
+  const bool joins = count > 0 && atom->nlocal + atom->nghost > 0;
+  MPI_Comm_split(node, joins ? rank_numa_node() + 1 : MPI_UNDEFINED, comm->me, &table_comm);
   MPI_Comm_free(&node);
-  int gsize = 1, grank = 0;
-  MPI_Comm_size(table_comm, &gsize);
-  MPI_Comm_rank(table_comm, &grank);
+  int gsize = 0, grank = 0;
+  if (table_comm != MPI_COMM_NULL) {
+    MPI_Comm_size(table_comm, &gsize);
+    MPI_Comm_rank(table_comm, &grank);
+  }
 
   // the group's layout (its first rank's): every rank must hold tables with the same count and sizes
   std::vector<uint64_t> lay(size_t(kCap) + 1, 0);
@@ -899,11 +905,13 @@ void PairTurboMACE::share_tables()
     lay[0] = count > 0 ? uint64_t(count) : 0;
     for (int k = 0; k < count; ++k) lay[size_t(k) + 1] = n[k];
   }
-  MPI_Bcast(lay.data(), kCap + 1, MPI_UINT64_T, 0, table_comm);
-  int same = count > 0 && uint64_t(count) == lay[0] ? 1 : 0;
-  for (int k = 0; same && k < count; ++k) same = lay[size_t(k) + 1] == n[k];
   int all = 0;
-  MPI_Allreduce(&same, &all, 1, MPI_INT, MPI_MIN, table_comm);
+  if (table_comm != MPI_COMM_NULL) {
+    MPI_Bcast(lay.data(), kCap + 1, MPI_UINT64_T, 0, table_comm);
+    int same = count > 0 && uint64_t(count) == lay[0] ? 1 : 0;
+    for (int k = 0; same && k < count; ++k) same = lay[size_t(k) + 1] == n[k];
+    MPI_Allreduce(&same, &all, 1, MPI_INT, MPI_MIN, table_comm);
+  }
   int64_t taken = 0, bytes = 0;
   if (all && gsize > 1) {
     // segments 4096-byte aligned (the engine's rows need 64)
