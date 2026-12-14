@@ -190,6 +190,13 @@
 - Quantum thermal bath guide: a liquid-water check against path integrals, with when QTB and adQTB drift and how to
   set the adaptation's segment length for liquids (#532).
 
+### Tests
+
+- Shorter statistical runs, each re-checked on five to ten seeds (#741): the PIMD centroid restraint runs 2000 steps
+  instead of 6000 (variance tolerance 15%), and the Langevin deconvolution test works below 4000 cm^-1 instead of on a
+  grid to 67,000 cm^-1 (35 s to 19 s). The Monte-Carlo barostat's LJ check keeps its length; its docstring now states
+  the measured margin.
+
 ## 0.1.1 (2026-12-12)
 
 ### Fixes
