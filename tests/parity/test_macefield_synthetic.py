@@ -6,7 +6,7 @@
   ``atoms.info["head"]``) and a program exported for one named head give each head's energy, forces, stress and dipole
   ``-dE/dE`` at zero and at a general field.
 
-The oracle runs in a subprocess (``tests/support/macefield_synthetic_oracle.py``) with mace-field's package first on
+The oracle runs in a subprocess (``tests/support/macefield_oracle.py synthetic``) with mace-field's package first on
 the path, as in ``test_macefield.py``; set ``TM_MACEFIELD_OVERLAY`` (``TM_MACEFIELD_DIR`` is not needed here).
 """
 
@@ -30,9 +30,9 @@ def oracle(tmp_path_factory):
     from ase import Atoms
 
     out = tmp_path_factory.mktemp("macefield_synthetic")
-    script = Path(__file__).resolve().parents[1] / "support" / "macefield_synthetic_oracle.py"
+    script = Path(__file__).resolve().parents[1] / "support" / "macefield_oracle.py"
     env = dict(os.environ, PYTHONPATH=os.pathsep.join(filter(None, [_OVERLAY, os.environ.get("PYTHONPATH", "")])))
-    r = subprocess.run([sys.executable, "-W", "ignore", str(script), str(out)], env=env, capture_output=True, text=True)
+    r = subprocess.run([sys.executable, "-W", "ignore", str(script), "synthetic", str(out)], env=env, capture_output=True, text=True)
     assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-3000:]
     ref = np.load(out / "oracle.npz")
     at = Atoms(numbers=ref["numbers"], positions=ref["positions"], cell=ref["cell"], pbc=True)
