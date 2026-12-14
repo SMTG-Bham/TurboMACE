@@ -1887,7 +1887,8 @@ class TurboMACE:
         Deterministic mode skips automatic grouping. Use ``repeated=False`` to
         keep the full graph, or ``repeated=True`` to try grouping immediately on one
         crystal. The MP-0 and MPA-0 two-interaction paths support fp64, fp32 and mixed.
-        Eligible symmetric graphs have 1,024–65,535 atoms and exact 1/64 Å edge components.
+        Eligible symmetric graphs have 1,024–65,535 atoms and at most 511 distinct
+        nonzero absolute edge components. Vectors are compared exactly in float64.
         The copy caches the classification while the graph and geometry are unchanged.
         All outputs are recomputed. Floating-point reductions can differ from full evaluation.
         Ineligible calls use the full graph. Use False to avoid checks on moving systems.

@@ -2,6 +2,7 @@
 #include "turbomace/cuda_repeated.hpp"
 #include "cuda_buffer.hpp"
 
+#include <cuda/atomic>
 #include <stdexcept>
 
 namespace turbomace {
@@ -10,17 +11,80 @@ namespace {
 constexpr unsigned kMask = 0xffffffffu;
 constexpr int kSmall = 128;
 
-__device__ int encode(int i, int j, int e, const double* pos, const double* shift, int* status) {
-  int code = 0;
-#pragma unroll
+__device__ unsigned mix(unsigned v) {
+  v ^= v >> 16;
+  v *= 0x7feb352du;
+  v ^= v >> 15;
+  v *= 0x846ca68bu;
+  return v ^ (v >> 16);
+}
+
+// The ordinary engine constructs v in double even for fp32 features. Use
+// exact magnitudes from those same operations. A signed index into this
+// dictionary keeps each component in ten bits, with zero at index 512.
+constexpr int kWords = 512;
+using Word = unsigned long long;
+__global__ void collect(int n, int e, const int* sender, const int* receiver, const double* pos,
+                        const double* shifts, Word* keys, int* status) {
+  const int q = blockIdx.x * blockDim.x + threadIdx.x;
+  if (q >= e) return;
+  cuda::atomic_ref<int, cuda::thread_scope_device> count(status[7]);
+  if (count.load(cuda::memory_order_relaxed) >= kWords) return;
+  const int i = receiver[q], j = sender[q];
+  if (unsigned(i) >= unsigned(n) || unsigned(j) >= unsigned(n)) return;
   for (int d = 0; d < 3; ++d) {
-    const double v = (pos[3LL*i + d] - pos[3LL*j + d] + shift[3LL*e + d]) * 64.;
-    // Check range before conversion. Equality is exact, including at the two endpoints.
-    if (!(v >= -511. && v <= 511.) || double(int(v)) != v) {
-      atomicOr(status, 2);
-      return 0;
+    const double v = fabs(pos[3*i+d] - pos[3*j+d] + shifts[3LL*q+d]);
+    if (!isfinite(v)) { atomicOr(status, 2); return; }
+    if (!v) continue;
+    const Word val = __double_as_longlong(v);
+    unsigned ix = mix(unsigned(val) ^ unsigned(val >> 32));
+    for (int step = 0; step < kWords; ++step) {
+      cuda::atomic_ref<Word, cuda::thread_scope_device> slot(keys[(ix+step) & (kWords-1)]);
+      // Common values are already present. A read avoids serialising
+      // millions of successful probes on a few global addresses.
+      Word old = slot.load(cuda::memory_order_relaxed);
+      if (!old && slot.compare_exchange_strong(old, val, cuda::memory_order_relaxed)) {
+        count.fetch_add(1, cuda::memory_order_relaxed);
+        break;
+      }
+      if (old == val) break;
+      if ((step & 7) == 7 && count.load(cuda::memory_order_relaxed) >= kWords) return;
     }
-    code = (code << 10) | (int(v) + 512);
+  }
+}
+
+// Sorting the small dictionary by magnitude keeps the same canonical row
+// order regardless of insertion races or the input edge permutation.
+__global__ void ranks(const Word* keys, double* dict, int* status) {
+  const int t = threadIdx.x;
+  if (status[7] >= kWords) {
+    if (!t) atomicOr(status, 2);
+    return;
+  }
+  __shared__ double vals[kWords];
+  const double x = vals[t] = __longlong_as_double(keys[t]);
+  __syncthreads();
+  if (!t) dict[0] = 0;
+  if (!x) return;
+  int rank = 1;
+  for (int j = 0; j < kWords; ++j) rank += vals[j] > 0 && vals[j] < x;
+  dict[rank] = x;
+}
+
+__device__ int encode(int i, int j, int e, const double* pos, const double* shift,
+                      const double* dict, int* status) {
+  int code = 0;
+  for (int d = 0; d < 3; ++d) {
+    const double v = pos[3*i+d] - pos[3*j+d] + shift[3LL*e+d];
+    const double x = fabs(v);
+    int a = 0, b = status[7];
+    while (a < b) {
+      const int m = (a+b)/2;
+      if (dict[m] < x) a = m+1;
+      else b = m;
+    }
+    if (dict[a] != x) { atomicOr(status, 2); return 0; }
+    code = (code << 10) | (v < 0 ? 512-a : 512+a);
   }
   return code;
 }
@@ -98,7 +162,8 @@ __global__ void index_rows(int n, int e, const int* sender, const int* receiver,
 }
 
 __global__ void order_rows(const int* off, const int* order, const int* sender, const double* pos, const double* shift,
-                           int* direction, int* nbr, int* status) {
+                           const double* dict, int* direction, int* nbr, int* status) {
+  if (status[7] >= kWords) return;
   const int i = blockIdx.x, lane = threadIdx.x;
   const int lo = off[i], hi = off[i + 1];
   if (lo < 0 || hi < lo || (!i && lo)) {
@@ -109,7 +174,7 @@ __global__ void order_rows(const int* off, const int* order, const int* sender, 
   if (degree > kSmall) {
     for (unsigned k = lane; k < unsigned(degree); k += 32) {
       const int e = lo + k;
-      direction[e] = encode(i, sender[order[e]], order[e], pos, shift, status);
+      direction[e] = encode(i, sender[order[e]], order[e], pos, shift, dict, status);
       nbr[e] = sender[order[e]];
     }
     __syncwarp();
@@ -121,7 +186,7 @@ __global__ void order_rows(const int* off, const int* order, const int* sender, 
   // ties so even a rejected row never writes the same output slot twice.
   __shared__ int codes[kSmall];
   for (int k = lane; k < degree; k += 32)
-    codes[k] = encode(i, sender[order[lo+k]], order[lo+k], pos, shift, status);
+    codes[k] = encode(i, sender[order[lo+k]], order[lo+k], pos, shift, dict, status);
   __syncwarp();
   for (int k = lane; k < degree; k += 32) {
     const int code = codes[k];
@@ -139,6 +204,7 @@ __global__ void order_rows(const int* off, const int* order, const int* sender, 
 // Each row has unique directions after order_rows. An opposite vector with
 // the opposite endpoints must exist, including for repeated periodic images.
 __global__ void verify_reverse(const int* off, const int* dir, const int* nbr, int* status) {
+  if (status[7] >= kWords) return;
   const int i = blockIdx.x;
   for (int k = off[i] + threadIdx.x; k < off[i+1]; k += 32) {
     const int j = nbr[k], end = off[j+1];
@@ -173,18 +239,19 @@ __global__ void compare_fields(Fields x, Fields ref, int n, int e, int* changed)
   }
 }
 
-__device__ unsigned mix(unsigned v) {
-  v ^= v >> 16;
-  v *= 0x7feb352du;
-  v ^= v >> 15;
-  v *= 0x846ca68bu;
-  return v ^ (v >> 16);
-}
-
 __global__ void refine(const int* off, const int* dir, const int* nbr, const int* prev,
                        int* slots, unsigned mask, int* next, int* status, int round) {
   if (status[0] || (round > 1 && 10LL * status[1] >= 9LL * gridDim.x)) return;
   const int i = blockIdx.x, lane = threadIdx.x, a = off[i];
+  // The signature includes the old label. Equality of class counts
+  // therefore proves the partition is already stable.
+  if (round > 2 && status[round-1] == status[round-2]) {
+    if (!lane) {
+      next[i] = prev[i];
+      if (!i) status[round] = status[round-1];
+    }
+    return;
+  }
   const unsigned degree = off[i+1] - a;
   unsigned h = lane ? 0 : mix(prev[i]);
   for (unsigned k = lane; k < degree; k += 32)
@@ -220,14 +287,16 @@ __global__ void refine(const int* off, const int* dir, const int* nbr, const int
 
 // Gather only representative rows and rebuild their exact shifts.
 __global__ void compact_rows(const int* off, const int* roots, const int* inverse, const int* dest,
-                             const int* dir, const int* nbr, int* src, int* dst, double* shifts) {
+                             const int* dir, const int* nbr, const double* dict, int* src, int* dst, double* shifts) {
   int i = blockIdx.x, r = roots[i];
   for (int k = off[r] + threadIdx.x; k < off[r+1]; k += 32) {
     int a = dest[i] + k - off[r];
     src[a] = inverse[nbr[k]];
     dst[a] = i;
-    for (int d = 0; d < 3; ++d)
-      shifts[3LL*a+d] = (((dir[k] >> (20-10*d)) & 1023) - 512) / 64.;
+    for (int d = 0; d < 3; ++d) {
+      const int index = ((dir[k] >> (20-10*d)) & 1023) - 512;
+      shifts[3LL*a+d] = index < 0 ? -dict[-index] : dict[index];
+    }
   }
 }
 
@@ -279,14 +348,14 @@ void cuda_repeated_lift(int n, int groups, uintptr_t group, uintptr_t owner, uin
 }
 
 void cuda_repeated_compact(int count, uintptr_t off, uintptr_t roots, uintptr_t inverse, uintptr_t dest,
-                           uintptr_t dir, uintptr_t nbr, uintptr_t src, uintptr_t dst, uintptr_t shifts,
+                           uintptr_t dir, uintptr_t nbr, uintptr_t dict, uintptr_t src, uintptr_t dst, uintptr_t shifts,
                            uintptr_t stream) {
-  if (count <= 0 || !off || !roots || !inverse || !dest || !dir || !nbr || !src || !dst || !shifts)
+  if (count <= 0 || !off || !roots || !inverse || !dest || !dir || !nbr || !dict || !src || !dst || !shifts)
     throw std::invalid_argument("repeated rows: missing inputs");
   compact_rows<<<count, 32, 0, reinterpret_cast<cudaStream_t>(stream)>>>(
       reinterpret_cast<const int*>(off), reinterpret_cast<const int*>(roots), reinterpret_cast<const int*>(inverse),
       reinterpret_cast<const int*>(dest), reinterpret_cast<const int*>(dir), reinterpret_cast<const int*>(nbr),
-      reinterpret_cast<int*>(src), reinterpret_cast<int*>(dst), reinterpret_cast<double*>(shifts));
+      reinterpret_cast<const double*>(dict), reinterpret_cast<int*>(src), reinterpret_cast<int*>(dst), reinterpret_cast<double*>(shifts));
   cuda_detail::check_buffer_cuda(cudaGetLastError(), "repeated rows compact");
 }
 
@@ -315,12 +384,12 @@ void cuda_repeated_changed(int n, int e, uintptr_t pos, uintptr_t sp, uintptr_t 
 void cuda_repeated_classes(int n, int e, int ns, int cap, uintptr_t system, uintptr_t receiver, uintptr_t order,
                            uintptr_t off, uintptr_t sender, uintptr_t pos, uintptr_t shift,
                            uintptr_t species, uintptr_t direction, uintptr_t nbr, uintptr_t slots, uintptr_t temp,
-                           uintptr_t label, uintptr_t fourth, uintptr_t status, uintptr_t stream) {
+                           uintptr_t label, uintptr_t fourth, uintptr_t dict, uintptr_t status, uintptr_t stream) {
   using cuda_detail::check_buffer_cuda;
-  if (n <= 0 || n >= 65536 || e <= 0 || e >= (1<<29) || ns <= 0 || cap <= n || (cap & (cap - 1)))
+  if (n <= 0 || n >= 65536 || e <= 0 || e >= (1<<29) || ns <= 0 || cap < 2*kWords || cap <= n || (cap & (cap - 1)))
     throw std::invalid_argument("repeated classes: require positive n and power-of-two capacity greater than n");
   if (!receiver || !order || !system || !off || !sender || !pos || !shift || !species || !direction || !nbr || !slots || !temp ||
-      !label || !fourth || !status)
+      !label || !fourth || !dict || !status)
     throw std::invalid_argument("repeated classes: null device array");
   auto s = reinterpret_cast<cudaStream_t>(stream);
   auto offsets = reinterpret_cast<int*>(off);
@@ -330,7 +399,7 @@ void cuda_repeated_classes(int n, int e, int ns, int cap, uintptr_t system, uint
   auto table = reinterpret_cast<int*>(slots);
   auto result = reinterpret_cast<int*>(label);
   auto scratch = reinterpret_cast<int*>(temp);
-  check_buffer_cuda(cudaMemsetAsync(flags, 0, 7*sizeof(int), s), "repeated classes status");
+  check_buffer_cuda(cudaMemsetAsync(flags, 0, 8*sizeof(int), s), "repeated classes status");
   auto snd = reinterpret_cast<const int*>(sender);
   auto rec = reinterpret_cast<const int*>(receiver);
   auto perm = reinterpret_cast<int*>(order);
@@ -341,8 +410,21 @@ void cuda_repeated_classes(int n, int e, int ns, int cap, uintptr_t system, uint
   offsets_of<<<1, 256, 0, s>>>(n, scratch, offsets);
   index_rows<<<(e+255)/256, 256, 0, s>>>(n, e, snd, rec, scratch, perm);
   check_buffer_cuda(cudaGetLastError(), "repeated classes row indices");
+  check_buffer_cuda(cudaMemsetAsync(table, 0, kWords*sizeof(Word), s), "repeated dictionary clear");
+  auto keys = reinterpret_cast<Word*>(table);
+  auto values = reinterpret_cast<double*>(dict);
+  // Disordered inputs usually exhaust this table within the first few
+  // hundred edges. Seed it before launching all the remaining probes to
+  // avoid many concurrent linear scans on a saturated table.
+  const int seed = e < 512 ? e : 512;
+  auto shifts = reinterpret_cast<const double*>(shift);
+  collect<<<(seed+255)/256, 256, 0, s>>>(n, seed, snd, rec, xyz, shifts, keys, flags);
+  if (e > seed)
+    collect<<<(e-seed+255)/256, 256, 0, s>>>(n, e-seed, snd+seed, rec+seed, xyz,
+                                           shifts+3*seed, keys, flags);
+  ranks<<<1, kWords, 0, s>>>(keys, values, flags);
   order_rows<<<n, 32, 0, s>>>(offsets, perm, snd, xyz,
-                               reinterpret_cast<const double*>(shift), codes, nodes, flags);
+                               reinterpret_cast<const double*>(shift), values, codes, nodes, flags);
   check_buffer_cuda(cudaGetLastError(), "repeated classes order rows");
   verify_reverse<<<n, 32, 0, s>>>(offsets, codes, nodes, flags);
   check_buffer_cuda(cudaGetLastError(), "repeated classes verify reverse");

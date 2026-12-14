@@ -62,7 +62,7 @@ def test_repeated_reuses_plan(model, crystal):
     assert _check(model, dg) is plan
 
 
-def test_repeated_positions_and_off_grid_fallback(model):
+def test_repeated_positions_and_insufficient_repetition(model):
     dg = _graph(model)
     original = _check(model, dg)
     assert original is not None
@@ -70,6 +70,7 @@ def test_repeated_positions_and_off_grid_fallback(model):
     dg.positions[::8, 0] += 1 / 64
     moved = _check(model, dg)
     assert moved is not None and moved is not original
+    # This tiny displacement splits too many rows in this small cell.
     dg.positions[0, 0] += 1e-6
     assert _check(model, dg) is None
 
@@ -210,3 +211,27 @@ def test_repeated_nonuniform_weighted_seed(model):
         after = model.compute_graph(full, forces=forces, virial=virial, node_energy=True)
         for k, value in after.items():
             np.testing.assert_allclose(value, want[k], rtol=1e-10, atol=1e-9)
+
+
+@pytest.mark.parametrize("case", ["low_symmetry", "multiple_images", "overflow"])
+def test_dictionary_repeated(model, case):
+    """No grid rounding, even for a skew periodic cell or repeated sender IDs."""
+    if case == "multiple_images":
+        # +x and -x both land on the same atom with distinct image shifts.
+        a = Atoms("Si", cell=[3.498046875, 3.498046875, 4.125], pbc=True,
+                  positions=[[0., 0., 0.]]) * (1, 32, 32)
+    else:
+        a = Atoms("SiCO", cell=[[4.5, .125, .0625], [.25, 4.75, .375], [.015625, .5, 4.25]],
+                  pbc=True, positions=[[0, 0, 0], [2.12109375, .75, .875], [1, 2.55859375, 2.375]]) * 8
+    if case == "overflow":
+        a.rattle(.01, seed=41)
+    g, *_ = build_graph([a], model.r_max, model.species_of)
+    if case == "multiple_images":
+        assert np.count_nonzero(g.sender == g.receiver) >= 2 * len(a)
+    dg = model.device_graph(g, repeated=True)
+    plan = _check(model, dg)
+    if case == "overflow":
+        assert plan is None
+    else:
+        assert len(plan.inputs[0]) == (1 if case == "multiple_images" else 3)
+        assert _check(model, dg) is plan

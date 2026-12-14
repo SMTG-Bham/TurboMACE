@@ -19,7 +19,8 @@ from turbomace.neighbors import build_graph
 
 
 def structure(n, mode):
-    atoms = bulk("Si", "diamond", a=5.4375, cubic=True) * n
+    lattice = {"fine": 5.43359375, "decimal": 5.43}.get(mode, 5.4375)
+    atoms = bulk("Si", "diamond", a=lattice, cubic=True) * n
     center = np.argmin(np.linalg.norm(atoms.positions - atoms.cell.array.sum(0) / 2, axis=1))
     if mode == "surface":
         atoms.pbc[2] = False
@@ -29,6 +30,8 @@ def structure(n, mode):
         atoms.positions[center] += np.array([8, -4, 2]) / 64
     if mode == "rattle":
         atoms.positions += np.random.default_rng(123).integers(-2, 3, size=atoms.positions.shape) / 64
+    if mode == "phonon":
+        atoms.positions[center, 0] += .01
     if mode == "offgrid":
         atoms.positions[center, 0] += 1e-6
     return atoms
@@ -78,8 +81,10 @@ def run(model, n, case, profile):
     if profile:
         return
     ms = {k: float(np.mean(v)) for k, v in samples.items()}
+    auto = getattr(graphs["automatic"], "_repeated", None)
     print(json.dumps(dict(case=case, atoms=len(atoms), edges=len(g.sender),
                           classes=len(atoms) if plan is None else len(plan.inputs[0]),
+                          auto_grouped=auto is not None and auto.plan is not None,
                           graph_ms=graph_ms, upload_and_first_ms=setup, auto_start_ms=startup, ms=ms, errors=errors,
                           atom_steps_s={k: round(1000 * len(atoms) / v) for k, v in ms.items()},
                           peak_rss_kib=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
@@ -94,7 +99,8 @@ def main():
     parser.add_argument("--profile", action="store_true")
     args = parser.parse_args()
     model = tm.load(args.model, device="cuda", precision=args.precision)
-    for n, case in [(16, "perfect"), (16, "vacancy"), (16, "moved"), (16, "surface"),
+    for n, case in [(16, "perfect"), (16, "fine"), (16, "phonon"), (16, "decimal"),
+                    (16, "vacancy"), (16, "moved"), (16, "surface"),
                     (16, "rattle"), (8, "offgrid"), (4, "perfect")]:
         run(model, n, case, args.profile)
 

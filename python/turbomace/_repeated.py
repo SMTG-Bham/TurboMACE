@@ -69,12 +69,13 @@ def _classify(pos, species, system, sender, receiver, shifts, n_species, precisi
     cap = 1 << (2 * n).bit_length()
     off = torch.empty(n + 1, dtype=torch.int32, device=dev)
     slots = torch.empty(cap, dtype=torch.int32, device=dev)
-    status = torch.empty(7, dtype=torch.int32, device=dev)
+    magnitudes = torch.empty(512, dtype=torch.float64, device=dev)
+    status = torch.empty(8, dtype=torch.int32, device=dev)
     perm, direction, nbr = (torch.empty_like(sender) for _ in range(3))
     temp, label, fourth = (torch.empty_like(species) for _ in range(3))
     stream = torch.cuda.current_stream().cuda_stream
     pack = (system, receiver, perm, off, sender, pos, shifts, species, direction, nbr, slots,
-            temp, label, fourth, status)
+            temp, label, fourth, magnitudes, status)
     _core._repeated_classes(n, e, n_species, cap, *(x.data_ptr() for x in pack), stream)
     info = status.tolist()
     if info[0] & 1:
@@ -111,7 +112,7 @@ def _classify(pos, species, system, sender, receiver, shifts, n_species, precisi
     src = torch.empty(edges, device=dev, dtype=torch.int32)
     dst = torch.empty_like(src)
     vec = torch.empty((edges, 3), device=dev, dtype=torch.float64)
-    pack = (off, upload(roots), upload(inv), upload(dest), direction, nbr, src, dst, vec)
+    pack = (off, upload(roots), upload(inv), upload(dest), direction, nbr, magnitudes, src, dst, vec)
     _core._repeated_compact(len(roots), *(x.data_ptr() for x in pack), stream)
     inputs = (upload(np.zeros((len(roots), 3))), upload(species.cpu().numpy()[roots]),
               upload(np.zeros(len(roots), dtype=np.int32)), src, dst, vec)
@@ -135,13 +136,6 @@ def _classify(pos, species, system, sender, receiver, shifts, n_species, precisi
     return _Plan(inputs, next_graph_version(), weights, scale, inverse, order, starts, force_index, mass)
 
 
-def _on_grid(x):
-    # A cheap necessary condition for common-origin host coordinates. The
-    # CUDA kernel still verifies every edge and every reverse endpoint.
-    delta = (x[1:5] - x[:1]) * 64
-    return np.array_equal(delta, np.trunc(delta))
-
-
 class Repeated:
     """One graph-local classification, reused only after exact content checks."""
 
@@ -163,7 +157,7 @@ class Repeated:
 
     def _stable(self, x, n):
         if isinstance(x, np.ndarray):
-            if x.dtype != np.float64 or x.shape != (n, 3) or not _on_grid(x):
+            if x.dtype != np.float64 or x.shape != (n, 3):
                 return False
             if self.previous is None:
                 self.previous = x.copy()
@@ -196,11 +190,6 @@ class Repeated:
                 return None
             self.previous = None
             self.ready = True
-        elif isinstance(x, np.ndarray) and x.dtype == np.float64 and x.shape == (n, 3) and not _on_grid(x):
-            self.plan = self.snapshot = None
-            if self.automatic:
-                self._disable(graph)
-            return None
         with torch.cuda.device(model._cuda_index()), torch.no_grad():
             try:
                 out = self._evaluate(model, graph, n, e, forces, virial, node_energy)

@@ -119,9 +119,11 @@ comparison. Keep following the graph version rules above.
 
 The option targets two-interaction MP-0 and MPA-0 programs with a 6 Å cutoff in
 fp64, fp32 or mixed precision. It requires 1,024–65,535 atoms, one system, fewer
-than 2²⁹ edges and a reverse edge for each forward edge. Each Cartesian edge
-component must be an exact multiple of 1/64 Å from −511/64 to +511/64 Å. A quick
-host check can also skip positions that do not share a common lattice origin.
+than 2²⁹ edges and a reverse edge for each forward edge. The classifier can
+represent up to 511 distinct nonzero absolute Cartesian edge components across
+the whole graph. It compares the double-precision vectors used by the engine
+exactly. A periodic structure built from a decimal lattice constant can have
+slightly different displacements in different cells and fail to compress.
 Coordinates are never rounded to fit. Rows can have more than 64 neighbours.
 
 The full graph runs when grouping is unsuitable, including duplicate vectors

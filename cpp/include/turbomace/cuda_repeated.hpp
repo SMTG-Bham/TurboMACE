@@ -16,15 +16,16 @@ void cuda_repeated_lift(int n, int groups, uintptr_t group, uintptr_t owner, uin
 
 // One row per root. dest contains the exclusive prefix sums of root degrees.
 void cuda_repeated_compact(int count, uintptr_t off, uintptr_t roots, uintptr_t inverse, uintptr_t dest,
-                           uintptr_t dir, uintptr_t nbr, uintptr_t src, uintptr_t dst, uintptr_t shifts,
+                           uintptr_t dir, uintptr_t nbr, uintptr_t dict, uintptr_t src, uintptr_t dst, uintptr_t shifts,
                            uintptr_t stream);
 
 // Six exact refinements. Validate atom indices before constructing the CSR.
-// order, direction and nbr each hold E ints, off holds N+1 and status holds 7.
-// temp, label and fourth each hold N ints and slots holds cap ints.
+// order, direction and nbr each hold E ints, off holds N+1 and status holds 8.
+// temp, label and fourth each hold N ints and slots holds cap >= 1024 ints.
+// dict holds 512 doubles ordered by absolute component magnitude.
 void cuda_repeated_classes(int n, int e, int ns, int cap, uintptr_t system, uintptr_t receiver, uintptr_t order,
                            uintptr_t off, uintptr_t sender, uintptr_t pos, uintptr_t shift,
                            uintptr_t species, uintptr_t direction, uintptr_t nbr, uintptr_t slots, uintptr_t temp,
-                           uintptr_t label, uintptr_t fourth, uintptr_t status, uintptr_t stream);
+                           uintptr_t label, uintptr_t fourth, uintptr_t dict, uintptr_t status, uintptr_t stream);
 
 }  // namespace turbomace
