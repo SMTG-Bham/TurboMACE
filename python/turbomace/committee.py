@@ -67,7 +67,7 @@ class Committee:
                 raise ValueError("max_force_dev must be positive and finite, or None")
         self.max_force_dev = max_force_dev
         self.r_max = max(m.r_max for m in self.models)
-        self.precision = "fp32" if all(m.precision == "fp32" for m in self.models) else "fp64"
+        self.precision = "fp32" if all(m.precision in ("fp32", "mixed") for m in self.models) else "fp64"
 
     def __len__(self):
         return len(self.models)

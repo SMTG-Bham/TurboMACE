@@ -558,8 +558,10 @@ def test_cuda_fused_sender_matches(tmp_path, precision):
     skip_unless_cuda()
     # TM_CONV_GHBUF=0 in both runs: the fused kernel is chosen before the device-side symmetry check, so on the
     # asymmetric list it falls back to the sender kernels, whereas TM_CONV_FUSE=0 by default sums per-edge dE/dH
-    # rows (TM_CONV_GHBUF, another sum order); the bit-identical fallback is against the sender kernels
-    env = {"TM_CONV_GHBUF": "0"}
+    # rows (TM_CONV_GHBUF, another sum order); the bit-identical fallback is against the sender kernels.
+    # TM_RECV_K=0 in fp64 too: the fused receiver keeps the previous generator, while the plain fp64 receiver takes
+    # the K form where it fits (#758), another sum order
+    env = {"TM_CONV_GHBUF": "0", **({"TM_RECV_K": "0"} if precision == "fp64" else {})}
     one = (precision,)
     ref_all = _run(tmp_path, NAMES, "cuda", dict(env, TM_CONV_FUSE="0"), drop=["residual"], precisions=one)
     # opt-in on CUDA (TM_CONV_FUSE=1)
