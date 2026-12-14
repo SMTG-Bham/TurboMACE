@@ -463,6 +463,38 @@ void materialize(Lowered& lowered) {
   for (auto& op : lowered.ops) materialize(op);
 }
 
+namespace {
+// Drop the ops marked dead and renumber the values without the removed intermediates (reserved ids 0-2 kept,
+// value names whose id is gone dropped). Shared by the rewrites below.
+void drop_ops(Lowered& L, const std::vector<char>& dead) {
+  auto& ops = L.ops;
+  if (std::find(dead.begin(), dead.end(), char(1)) == dead.end()) return;
+  std::vector<OpCall> kept;
+  for (size_t j = 0; j < ops.size(); ++j)
+    if (!dead[j]) kept.push_back(std::move(ops[j]));
+  std::set<int> used = {0, 1, 2};  // turbomace.lowering.RESERVED; public fusion also accepts sparse ids
+  for (const auto& c : kept) {
+    used.insert(c.in.begin(), c.in.end());
+    used.insert(c.out);
+  }
+  std::map<int, int> nid;
+  int n = 0;
+  for (int v : used) nid[v] = n++;
+  for (auto& c : kept) {
+    for (int& v : c.in) v = nid.at(v);
+    c.out = nid.at(c.out);
+  }
+  std::vector<std::pair<std::string, int>> ids;
+  for (const auto& [name, old] : L.value_ids) {
+    const auto id = nid.find(old);
+    if (id != nid.end()) ids.emplace_back(name, id->second);
+  }
+  L.value_ids = std::move(ids);
+  L.n_values = n;
+  ops = std::move(kept);
+}
+}  // namespace
+
 // gate(node_div(m1, rho) + res) -> nl_gate(m1, rho, res), narrowing the residual linear and renumbering
 // values without the removed intermediates (reserved ids 0-2 kept). Policy belongs to the caller.
 void fuse_nl_gate(Lowered& L) {
@@ -541,30 +573,339 @@ void fuse_nl_gate(Lowered& L) {
     c.params = std::move(np);
     dead[size_t(ja)] = dead[size_t(jd)] = 1;
   }
-  if (std::find(dead.begin(), dead.end(), char(1)) == dead.end()) return;
-  std::vector<OpCall> kept;
-  for (size_t j = 0; j < ops.size(); ++j)
-    if (!dead[j]) kept.push_back(std::move(ops[j]));
-  std::set<int> used = {0, 1, 2};  // turbomace.lowering.RESERVED; public fusion also accepts sparse ids
-  for (const auto& c : kept) {
-    used.insert(c.in.begin(), c.in.end());
-    used.insert(c.out);
+  drop_ops(L, dead);
+}
+
+// ---------------------------------------------------------------- linear folding (#771)
+namespace {
+bool lin_kind(const OpCall& c) { return c.kind == "linear" || c.kind == "elem_linear"; }
+bool has_bias(const OpCall& c) {
+  const auto it = c.params.I.find("bias_blocks");
+  return it != c.params.I.end() && !it->second.empty();
+}
+// a linear the rewrites read as plain matrices: one input, no polar accumulation hint
+bool foldable(const OpCall& c) { return lin_kind(c) && c.in.size() == 1 && !c.params.I.count("accumulate_f64"); }
+
+std::vector<double> real_param(const OpCall& c, const std::string& k) {
+  if (const auto it = c.params.F.find(k); it != c.params.F.end()) return it->second;
+  const auto jt = c.weights.find(k);
+  if (jt == c.weights.end() || jt->second.integer) throw std::runtime_error("tmace: fold: missing weight " + k);
+  return to_f(jt->second.view);
+}
+void set_real(OpCall& c, const std::string& k, std::vector<double> v, std::vector<int64_t> shape) {
+  c.weights.erase(k);
+  c.params.F[k] = std::move(v);
+  c.params.shape[k] = std::move(shape);
+}
+void set_int(OpCall& c, const std::string& k, std::vector<int64_t> v) {
+  c.params.shape[k] = {int64_t(v.size())};
+  c.params.I[k] = std::move(v);
+}
+// mul and dimension of block b of flat irreps (mul, l, p triples)
+int64_t blk_mul(const std::vector<int64_t>& ir, int64_t b) {
+  if (b < 0 || size_t(3 * b + 2) >= ir.size()) throw std::runtime_error("tmace: fold: block index out of range");
+  return ir[size_t(3 * b)];
+}
+int64_t ir_dim(const std::vector<int64_t>& ir) {
+  int64_t d = 0;
+  for (size_t k = 0; k + 2 < ir.size(); k += 3) d += ir[k] * (2 * ir[k + 1] + 1);
+  return d;
+}
+bool all_scalar(const std::vector<int64_t>& ir) {
+  for (size_t k = 0; k + 2 < ir.size(); k += 3)
+    if (ir[k + 1] != 0) return false;
+  return true;
+}
+// The weights of every path of a linear checked against its irreps: [mul_in][mul_out], [n_el][...] per element.
+bool weights_ok(const OpCall& c, int64_t n_el) {
+  const auto& pi = c.params.I.at("irreps_in");
+  const auto& po = c.params.I.at("irreps_out");
+  const auto& paths = c.params.I.at("paths");
+  if (paths.size() % 2) return false;
+  const bool el = c.kind == "elem_linear";
+  if (el && (!c.params.I.count("n_el") || c.params.I.at("n_el").at(0) != n_el)) return false;
+  for (size_t k = 0; k < paths.size() / 2; ++k) {
+    const std::string w = "w" + std::to_string(k);
+    size_t n = 0;
+    if (const auto it = c.params.F.find(w); it != c.params.F.end()) n = it->second.size();
+    else if (const auto jt = c.weights.find(w); jt != c.weights.end() && !jt->second.integer) n = jt->second.view.size;
+    else return false;
+    if (n != size_t((el ? n_el : 1) * blk_mul(pi, paths[2 * k]) * blk_mul(po, paths[2 * k + 1]))) return false;
   }
-  std::map<int, int> nid;
-  int n = 0;
-  for (int v : used) nid[v] = n++;
-  for (auto& c : kept) {
-    for (int& v : c.in) v = nid.at(v);
-    c.out = nid.at(c.out);
+  return true;
+}
+
+// R after P as one linear reading P's input and writing `out`: the weights W_P W_R of every path pair through P's
+// output blocks, summed per (input block, output block) in float64 (per element when either is an elem_linear).
+// R's bias stays (it is added after both maps); P has none (the callers check).
+OpCall compose(const OpCall& P, const OpCall& R, int out, int64_t n_el) {
+  const auto& pin = P.params.I.at("irreps_in");
+  const auto& pout = P.params.I.at("irreps_out");
+  const auto& rout = R.params.I.at("irreps_out");
+  const auto& pp = P.params.I.at("paths");
+  const auto& rp = R.params.I.at("paths");
+  const bool pe = P.kind == "elem_linear", re = R.kind == "elem_linear", oe = pe || re;
+  const size_t ne = oe ? size_t(n_el) : 1;
+  std::vector<std::pair<int64_t, int64_t>> np;
+  std::vector<std::vector<double>> nw;
+  std::vector<std::vector<int64_t>> ns;
+  for (size_t kp = 0; kp < pp.size() / 2; ++kp) {
+    const int64_t bi = pp[2 * kp], bm = pp[2 * kp + 1];
+    const std::vector<double> wp = real_param(P, "w" + std::to_string(kp));
+    for (size_t kr = 0; kr < rp.size() / 2; ++kr) {
+      if (rp[2 * kr] != bm) continue;
+      const int64_t bo = rp[2 * kr + 1];
+      const std::vector<double> wr = real_param(R, "w" + std::to_string(kr));
+      const size_t MI = size_t(blk_mul(pin, bi)), MM = size_t(blk_mul(pout, bm)), MO = size_t(blk_mul(rout, bo));
+      size_t q = 0;
+      while (q < np.size() && np[q] != std::make_pair(bi, bo)) ++q;
+      if (q == np.size()) {
+        np.emplace_back(bi, bo);
+        nw.emplace_back(ne * MI * MO, 0.0);
+        ns.push_back(oe ? std::vector<int64_t>{int64_t(ne), int64_t(MI), int64_t(MO)}
+                        : std::vector<int64_t>{int64_t(MI), int64_t(MO)});
+      }
+      for (size_t e = 0; e < ne; ++e) {
+        const double* a = wp.data() + (pe ? e * MI * MM : 0);
+        const double* b = wr.data() + (re ? e * MM * MO : 0);
+        double* o = nw[q].data() + e * MI * MO;
+        for (size_t i = 0; i < MI; ++i)
+          for (size_t m = 0; m < MM; ++m) {
+            const double f = a[i * MM + m];
+            if (f == 0.0) continue;
+            for (size_t c = 0; c < MO; ++c) o[i * MO + c] += f * b[m * MO + c];
+          }
+      }
+    }
   }
-  std::vector<std::pair<std::string, int>> ids;
-  for (const auto& [name, old] : L.value_ids) {
-    const auto id = nid.find(old);
-    if (id != nid.end()) ids.emplace_back(name, id->second);
+  OpCall c;
+  c.kind = oe ? "elem_linear" : "linear";
+  c.in = P.in;
+  c.out = out;
+  set_int(c, "irreps_in", pin);
+  set_int(c, "irreps_out", rout);
+  std::vector<int64_t> flat;
+  for (const auto& [bi, bo] : np) flat.insert(flat.end(), {bi, bo});
+  set_int(c, "paths", flat);
+  if (oe) set_int(c, "n_el", {n_el});
+  for (size_t k = 0; k < nw.size(); ++k) set_real(c, "w" + std::to_string(k), std::move(nw[k]), ns[k]);
+  if (has_bias(R)) {
+    set_int(c, "bias_blocks", R.params.I.at("bias_blocks"));
+    for (int64_t bo : R.params.I.at("bias_blocks")) {
+      const std::string b = "b" + std::to_string(bo);
+      if (const auto it = R.weights.find(b); it != R.weights.end()) {
+        c.weights[b] = it->second;
+        c.params.shape[b] = R.params.shape.at(b);
+      } else {
+        set_real(c, b, R.params.F.at(b), R.params.shape.at(b));
+      }
+    }
   }
-  L.value_ids = std::move(ids);
-  L.n_values = n;
-  ops = std::move(kept);
+  return c;
+}
+
+struct Uses {
+  std::map<int, size_t> producer;
+  std::map<int, std::vector<size_t>> readers;
+  explicit Uses(const std::vector<OpCall>& ops) {
+    for (size_t j = 0; j < ops.size(); ++j) {
+      producer[ops[j].out] = j;
+      for (int v : ops[j].in) readers[v].push_back(j);
+    }
+  }
+  long prod(int v) const { const auto it = producer.find(v); return it == producer.end() ? -1 : long(it->second); }
+  std::vector<size_t> of(int v) const { const auto it = readers.find(v); return it == readers.end() ? std::vector<size_t>{} : it->second; }
+  long sole(int v) const { const auto r = of(v); return r.size() == 1 ? long(r[0]) : -1; }
+};
+
+// 1. embed -> linear (scalars in and out, the embed's only reader): a per-species constant, so the embedding of
+// the table T W (+ the linear's bias) in float64, and the linear goes (MACE's first up linear).
+bool fold_embed(Lowered& L) {
+  auto& ops = L.ops;
+  const Uses U(ops);
+  std::vector<char> dead(ops.size(), 0);
+  bool any = false;
+  for (size_t j = 0; j < ops.size(); ++j) {
+    OpCall& E = ops[j];
+    if (E.kind != "embed" || dead[j]) continue;
+    const long jl = U.sole(E.out);
+    if (jl < 0 || dead[size_t(jl)]) continue;
+    const OpCall& Lin = ops[size_t(jl)];
+    const int64_t nel = L.n_elements;
+    if (!foldable(Lin) || Lin.in[0] != E.out || !weights_ok(Lin, nel)) continue;
+    const auto& eir = E.params.I.at("irreps_out");
+    const auto& lin = Lin.params.I.at("irreps_in");
+    const auto& lout = Lin.params.I.at("irreps_out");
+    if (eir != lin || !all_scalar(eir) || !all_scalar(lout)) continue;
+    const std::vector<double> T = real_param(E, "table");
+    const size_t D = size_t(ir_dim(eir)), DO = size_t(ir_dim(lout));
+    if (T.size() != size_t(nel) * D) continue;
+    std::vector<int64_t> ioff(eir.size() / 3, 0), ooff(lout.size() / 3, 0);
+    for (size_t b = 1; b < ioff.size(); ++b) ioff[b] = ioff[b - 1] + eir[3 * (b - 1)];
+    for (size_t b = 1; b < ooff.size(); ++b) ooff[b] = ooff[b - 1] + lout[3 * (b - 1)];
+    std::vector<double> tab(size_t(nel) * DO, 0.0);
+    const auto& paths = Lin.params.I.at("paths");
+    const bool el = Lin.kind == "elem_linear";
+    for (size_t k = 0; k < paths.size() / 2; ++k) {
+      const int64_t bi = paths[2 * k], bo = paths[2 * k + 1];
+      const size_t MI = size_t(eir[size_t(3 * bi)]), MO = size_t(lout[size_t(3 * bo)]);
+      const std::vector<double> w = real_param(Lin, "w" + std::to_string(k));
+      for (size_t e = 0; e < size_t(nel); ++e) {
+        const double* we = w.data() + (el ? e * MI * MO : 0);
+        for (size_t i = 0; i < MI; ++i) {
+          const double x = T[e * D + size_t(ioff[size_t(bi)]) + i];
+          for (size_t c = 0; c < MO; ++c) tab[e * DO + size_t(ooff[size_t(bo)]) + c] += x * we[i * MO + c];
+        }
+      }
+    }
+    if (has_bias(Lin))
+      for (int64_t bo : Lin.params.I.at("bias_blocks")) {
+        const std::vector<double> b = real_param(Lin, "b" + std::to_string(bo));
+        const size_t MO = size_t(lout[size_t(3 * bo)]);
+        if (b.size() != MO) throw std::runtime_error("tmace: fold: bias size");
+        for (size_t e = 0; e < size_t(nel); ++e)
+          for (size_t c = 0; c < MO; ++c) tab[e * DO + size_t(ooff[size_t(bo)]) + c] += b[c];
+      }
+    set_real(E, "table", std::move(tab), {nel, int64_t(DO)});
+    set_int(E, "irreps_out", lout);
+    E.out = Lin.out;
+    dead[size_t(jl)] = 1;
+    any = true;
+  }
+  drop_ops(L, dead);
+  return any;
+}
+
+// 2. P -> node_div(., rho) -> R (each the only reader of the last, no biases): a per-node scale commutes with a
+// linear map without bias, so R's composition with P reads P's input and the division follows it,
+// R(P(x) / d) = (x W_P W_R) / d. One product per path instead of two (MACE's density-normalised message linear and
+// its element-dependent skip linear).
+bool fold_div(Lowered& L) {
+  auto& ops = L.ops;
+  const Uses U(ops);
+  std::vector<char> dead(ops.size(), 0);
+  bool any = false;
+  for (size_t jp = 0; jp < ops.size(); ++jp) {
+    if (dead[jp] || !foldable(ops[jp]) || has_bias(ops[jp])) continue;
+    const long jd = U.sole(ops[jp].out);
+    if (jd < 0 || dead[size_t(jd)] || ops[size_t(jd)].kind != "node_div" || ops[size_t(jd)].in.size() != 2 ||
+        ops[size_t(jd)].in[0] != ops[jp].out || ops[size_t(jd)].in[1] == ops[jp].out)
+      continue;
+    const long jr = U.sole(ops[size_t(jd)].out);
+    if (jr < 0 || dead[size_t(jr)] || !foldable(ops[size_t(jr)]) || has_bias(ops[size_t(jr)]) ||
+        ops[size_t(jr)].in[0] != ops[size_t(jd)].out || !(long(jp) < jd && jd < jr))
+      continue;
+    const OpCall& P = ops[jp];
+    const OpCall& R = ops[size_t(jr)];
+    if (P.params.I.at("irreps_out") != R.params.I.at("irreps_in") || !weights_ok(P, L.n_elements) ||
+        !weights_ok(R, L.n_elements))
+      continue;
+    OpCall div = ops[size_t(jd)];
+    OpCall c = compose(P, R, P.out, L.n_elements);  // (P's value now holds the undivided composition)
+    div.in = {P.out, div.in[1]};
+    div.out = R.out;
+    ops[size_t(jd)] = std::move(c);
+    ops[size_t(jr)] = std::move(div);
+    dead[jp] = 1;
+    any = true;
+  }
+  drop_ops(L, dead);
+  return any;
+}
+
+// 3. A plain linear P (no per-element weights, no bias) read only by linears is composed into each of them; P goes
+// (MACE's product linear into the next layer's up and skip linears and the first readout). Only where P does not
+// widen its input, so no reader gets more work than it had.
+bool fold_into_readers(Lowered& L) {
+  auto& ops = L.ops;
+  const Uses U(ops);
+  std::vector<char> dead(ops.size(), 0);
+  bool any = false;
+  for (size_t jp = 0; jp < ops.size(); ++jp) {
+    const OpCall& P = ops[jp];
+    if (dead[jp] || P.kind != "linear" || !foldable(P) || has_bias(P) || !weights_ok(P, L.n_elements)) continue;
+    const auto rs = U.of(P.out);
+    if (rs.empty()) continue;
+    bool ok = true;
+    const auto& pp = P.params.I.at("paths");
+    for (size_t k = 0; ok && k < pp.size() / 2; ++k)
+      ok = blk_mul(P.params.I.at("irreps_in"), pp[2 * k]) <= blk_mul(P.params.I.at("irreps_out"), pp[2 * k + 1]);
+    for (size_t i : rs) {
+      const OpCall& R = ops[i];
+      ok = ok && !dead[i] && foldable(R) && R.in[0] == P.out && i > jp &&
+           R.params.I.at("irreps_in") == P.params.I.at("irreps_out") && weights_ok(R, L.n_elements);
+    }
+    if (!ok) continue;
+    for (size_t i : rs) ops[i] = compose(P, ops[i], ops[i].out, L.n_elements);
+    dead[jp] = 1;
+    any = true;
+  }
+  drop_ops(L, dead);
+  return any;
+}
+
+// 4. L1(a + b), where L1 narrows (a plain linear without bias, the add's only reader) and a and b are linears read
+// only by the add (no biases): L1 distributes over the add, L1(a) + L1(b), and composes into both arms, which then
+// write L1's narrower width; L1 goes (MACE's readout MLP's first linear across the last layer's residual add).
+bool fold_through_add(Lowered& L) {
+  auto& ops = L.ops;
+  const Uses U(ops);
+  std::vector<char> dead(ops.size(), 0);
+  bool any = false;
+  for (size_t ja = 0; ja < ops.size(); ++ja) {
+    OpCall& A = ops[ja];
+    if (dead[ja] || A.kind != "add" || A.in.size() != 2 || A.in[0] == A.in[1]) continue;
+    const long jl = U.sole(A.out);
+    if (jl < 0 || dead[size_t(jl)]) continue;
+    const OpCall& L1 = ops[size_t(jl)];
+    if (L1.kind != "linear" || !foldable(L1) || has_bias(L1) || L1.in[0] != A.out || !weights_ok(L1, L.n_elements) ||
+        ir_dim(L1.params.I.at("irreps_out")) >= ir_dim(L1.params.I.at("irreps_in")))
+      continue;
+    long arm[2];
+    bool ok = true;
+    for (int t = 0; t < 2; ++t) {
+      arm[t] = U.prod(A.in[size_t(t)]);
+      ok = ok && arm[t] >= 0 && !dead[size_t(arm[t])] && U.sole(A.in[size_t(t)]) == long(ja);
+      if (!ok) break;
+      const OpCall& P = ops[size_t(arm[t])];
+      ok = foldable(P) && !has_bias(P) && P.params.I.at("irreps_out") == L1.params.I.at("irreps_in") &&
+           weights_ok(P, L.n_elements);
+    }
+    if (!ok) continue;
+    for (int t = 0; t < 2; ++t) {
+      OpCall& P = ops[size_t(arm[t])];
+      P = compose(P, L1, P.out, L.n_elements);
+    }
+    A.out = L1.out;
+    dead[size_t(jl)] = 1;
+    any = true;
+  }
+  drop_ops(L, dead);
+  return any;
+}
+}  // namespace
+
+bool default_lin_fold() {
+  if (const char* e = std::getenv("TM_LIN_FOLD")) {
+    std::string v(e);
+    while (!v.empty() && std::isspace((unsigned char)v.back())) v.pop_back();
+    while (!v.empty() && std::isspace((unsigned char)v.front())) v.erase(v.begin());
+    if (v == "0") return false;
+  }
+  return true;
+}
+
+void fold_linears(Lowered& L) {
+  // Programs whose intermediate values a host reads back by name (polar multipoles, the field's dipole, MACELES
+  // charges, joint-embedding features) keep their ops as exported.
+  if (L.long_range || L.field_model || L.les || L.node_inputs) return;
+  fold_embed(L);
+  fold_div(L);
+  for (int round = 0; round < 8; ++round) {
+    const bool a = fold_into_readers(L);
+    const bool b = fold_through_add(L);
+    if (!a && !b) break;
+  }
 }
 
 Lowered read(const std::string& path) { return read(path, nullptr); }

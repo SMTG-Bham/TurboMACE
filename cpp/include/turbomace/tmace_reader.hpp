@@ -69,6 +69,15 @@ void materialize(Lowered& lowered);
 // override TM_NL_FUSE, while read() uses the environment default.
 void fuse_nl_gate(Lowered& lowered);
 
+// Compose chains of linear maps (#771): a species embedding's linear into the table, a linear through a following
+// node_div into the next linear, a plain linear into the linears that read it, and a narrowing linear through a
+// residual add into both arms. Results change at rounding level only. The CPU hosts call it; the CUDA engine
+// makes the same compositions itself (TM_LIN_EMBED, TM_LIN_COMPOSE[_DIV], TM_FUSE) and is given the ops as
+// exported. Programs with polar, field, MACELES or node-input ops are left as they are.
+void fold_linears(Lowered& lowered);
+// TM_LIN_FOLD=0 disables it; on otherwise.
+bool default_lin_fold();
+
 // Read and lower a .tmace file. Throws std::runtime_error on a malformed file, a newer format version or an
 // op kind this reader does not know. A non-null head selects one set of readouts before lowering;
 // an empty string selects the file's default. With nullptr the complete program is preserved.
