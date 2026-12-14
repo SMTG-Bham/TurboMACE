@@ -39,6 +39,7 @@
 
 ### Performance
 
+- CUDA (#746): the small-row linear kernel stages shorter K chunks for wide linears of ~512-atom graphs (`TM_LIN_SMALL_SK`, `TM_LIN_SMALL_DB`; same bits), and one launch computes dE/dvec, the virial and the forces of a single system (`TM_TAIL_FUSE`; same bits).
 - CUDA fp32 and mixed, MACE-MPA-0: the symmetric contraction's tree kernels divide the density block's linear output
   by a rho + b as they read it, forward and backward (`TM_SYMCON_DIVF`), so the separate node_div pass after the
   cuBLAS product goes: about 0.35 ms less per call at Si 32,768 atoms and 0.2 ms at BaTiO3 20,480 (A100, nsys).

@@ -362,15 +362,15 @@ __device__ void block_reduce(double (&v)[NV], double* sh) {
 // k_sys_virial_fin read vec and dE/dvec back in another order: the virial changes at rounding level, run to run it
 // is the same; dE/dvec (and so the forces) has the same bits.
 constexpr int kDvecVirBlocks = 2048;
+// k_dvec_vir's work as block b of nb (k_dvec_vir_forces hands the blocks out by ticket)
 template <int LF>
-__global__ void __launch_bounds__(128) k_dvec_vir(int64_t E, const double* __restrict__ vec,
-                                                  const double* __restrict__ r, const fp* __restrict__ gY,
-                                                  const fp* __restrict__ gr, double* gvec, int L, int nY, int yzx,
-                                                  double r_dead, double* part, unsigned* fin, double* virial,
-                                                  int acc) {
-  extern __shared__ double sh[];
+__device__ __forceinline__ void dvec_vir_block(unsigned b, unsigned nb, int64_t E, const double* __restrict__ vec,
+                                               const double* __restrict__ r, const fp* __restrict__ gY,
+                                               const fp* __restrict__ gr, double* gvec, int L, int nY, int yzx,
+                                               double r_dead, double* part, unsigned* fin, double* virial, int acc,
+                                               double* sh, unsigned* done) {
   double W[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
-  for (int64_t e = int64_t(blockIdx.x) * blockDim.x + threadIdx.x; e < E; e += int64_t(gridDim.x) * blockDim.x) {
+  for (int64_t e = int64_t(b) * blockDim.x + threadIdx.x; e < E; e += int64_t(nb) * blockDim.x) {
     double out[3];
     if (acc && r[e] >= r_dead) continue;  // (a dead slot: its dE/dvec stays zero)
     if (!dvec_edge<LF>(e, vec, r, gY, gr, gvec, L, nY, yzx, r_dead, out, acc != 0)) continue;
@@ -378,27 +378,94 @@ __global__ void __launch_bounds__(128) k_dvec_vir(int64_t E, const double* __res
       for (int k = 0; k < 3; ++k) out[k] = gvec[3 * e + k];
     for (int a = 0; a < 3; ++a) {
       const double x = vec[3 * e + a];
-      for (int b = 0; b < 3; ++b) W[3 * a + b] += x * out[b];
+      for (int c = 0; c < 3; ++c) W[3 * a + c] += x * out[c];
     }
   }
   block_reduce<9>(W, sh);
   if (threadIdx.x == 0)
-    for (int k = 0; k < 9; ++k) part[9 * int64_t(blockIdx.x) + k] = W[k];
+    for (int k = 0; k < 9; ++k) part[9 * int64_t(b) + k] = W[k];
   __shared__ bool last;
-  __threadfence();  // this block's partials before its count
-  if (threadIdx.x == 0) last = atomicAdd(fin, 1u) == gridDim.x - 1;
+  __threadfence();  // this block's partials (and dE/dvec) before its count
+  if (done) {       // (k_dvec_vir_forces: every thread's dE/dvec before the count the force blocks wait for)
+    __syncthreads();
+    if (threadIdx.x == 0) atomicAdd(done, 1u);
+  }
+  if (threadIdx.x == 0) last = atomicAdd(fin, 1u) == nb - 1;
   __syncthreads();
   if (!last) return;
   __threadfence();
   const volatile double* q = part;  // (other blocks' partials: volatile, past every cache)
   double V[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
-  for (int b = threadIdx.x; b < int(gridDim.x); b += blockDim.x)
-    for (int k = 0; k < 9; ++k) V[k] += q[9 * b + k];
+  for (int c = threadIdx.x; c < int(nb); c += blockDim.x)
+    for (int k = 0; k < 9; ++k) V[k] += q[9 * c + k];
   block_reduce<9>(V, sh);
   if (threadIdx.x == 0) {
     for (int a = 0; a < 3; ++a)
-      for (int b = 0; b < 3; ++b) virial[3 * a + b] = 0.5 * (V[3 * a + b] + V[3 * b + a]);
+      for (int c = 0; c < 3; ++c) virial[3 * a + c] = 0.5 * (V[3 * a + c] + V[3 * c + a]);
     *fin = 0;
+  }
+}
+template <int LF>
+__global__ void __launch_bounds__(128) k_dvec_vir(int64_t E, const double* __restrict__ vec,
+                                                  const double* __restrict__ r, const fp* __restrict__ gY,
+                                                  const fp* __restrict__ gr, double* gvec, int L, int nY, int yzx,
+                                                  double r_dead, double* part, unsigned* fin, double* virial,
+                                                  int acc) {
+  extern __shared__ double sh[];
+  dvec_vir_block<LF>(blockIdx.x, gridDim.x, E, vec, r, gY, gr, gvec, L, nY, yzx, r_dead, part, fin, virial, acc, sh,
+                     nullptr);
+}
+// TM_TAIL_FUSE (#746): k_dvec_vir and the forces (k_forces_virial_small's warp per node) in one launch. Blocks take
+// tickets in the order they start: the first nb do k_dvec_vir's blocks (which never wait), the others the forces,
+// four nodes each, once every dE/dvec block has counted itself done (cnt[1]); so a waiting block only waits on blocks
+// already running. The same arithmetic in the same order as the two kernels: the same bits. cnt: [0] the tickets,
+// [1] the dE/dvec blocks done, [2] the force blocks done (the last one resets the three for the next call).
+template <int LF>
+__global__ void __launch_bounds__(128) k_dvec_vir_forces(
+    int64_t E, const double* __restrict__ vec, const double* __restrict__ r, const fp* __restrict__ gY,
+    const fp* __restrict__ gr, double* gvec, int L, int nY, int yzx, double r_dead, double* part, unsigned* fin,
+    double* virial, int acc, unsigned nb, unsigned* cnt, int64_t N, const int64_t* __restrict__ row_ptr,
+    const int64_t* __restrict__ send_ptr, const int32_t* __restrict__ send_edges,
+    const int64_t* __restrict__ node_perm, double* forces) {
+  extern __shared__ double sh[];
+  __shared__ unsigned tk;
+  if (threadIdx.x == 0) tk = atomicAdd(&cnt[0], 1u);
+  __syncthreads();
+  const unsigned b = tk;
+  if (b < nb) {
+    dvec_vir_block<LF>(b, nb, E, vec, r, gY, gr, gvec, L, nY, yzx, r_dead, part, fin, virial, acc, sh, &cnt[1]);
+    return;
+  }
+  if (threadIdx.x == 0)
+    while (*reinterpret_cast<volatile unsigned*>(&cnt[1]) < nb) {
+    }
+  __syncthreads();
+  __threadfence();
+  const volatile double* gv = gvec;  // (written by other blocks in this launch: past the L1)
+  const int lane = threadIdx.x & 31;
+  const int64_t j = int64_t(b - nb) * (blockDim.x >> 5) + (threadIdx.x >> 5);
+  if (j < N) {
+    double fr[3] = {0, 0, 0}, fs[3] = {0, 0, 0};
+    for (int64_t e = row_ptr[j] + lane, e1 = row_ptr[j + 1]; e < e1; e += 32)
+      for (int k = 0; k < 3; ++k) fr[k] += gv[3 * e + k];
+    for (int64_t q = send_ptr[j] + lane, q1 = send_ptr[j + 1]; q < q1; q += 32) {
+      const int64_t e = send_edges[q];
+      for (int k = 0; k < 3; ++k) fs[k] += gv[3 * e + k];
+    }
+#pragma unroll
+    for (int o = 16; o > 0; o >>= 1)
+      for (int k = 0; k < 3; ++k) {
+        fr[k] += __shfl_xor_sync(0xffffffffu, fr[k], o);
+        fs[k] += __shfl_xor_sync(0xffffffffu, fs[k], o);
+      }
+    if (lane < 3)
+      forces[3 * node_perm[j] + lane] = (lane == 0 ? fs[0] - fr[0] : lane == 1 ? fs[1] - fr[1] : fs[2] - fr[2]);
+  }
+  __syncthreads();
+  if (threadIdx.x == 0 && atomicAdd(&cnt[2], 1u) == unsigned(gridDim.x) - nb - 1) {
+    cnt[0] = 0;
+    cnt[1] = 0;
+    cnt[2] = 0;
   }
 }
 
@@ -2746,6 +2813,12 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
   // (TM_CONV_BWD_FUSE: adding the rows other ops wrote, if any; else k_sys_virial_part)
   const bool dv_rows = E.dv_on && (E.dv_pend_y || E.dv_pend_r);
   const bool dvec_vir = !tail_small && vir_by_dvec && (!E.dv_on || dv_rows);
+  // TM_TAIL_FUSE (#746): that dE/dvec kernel and the forces' warp per node in one launch (k_dvec_vir_forces); 0 off,
+  // 1 any size, default up to 1280 atoms (Si 512: -2.5 us; at 4096 atoms the waiting force blocks hold SM slots the
+  // dE/dvec blocks need: +8 us)
+  static const int tail_fuse_mode = int(env_int("TM_TAIL_FUSE", -1));
+  const bool tail_fuse = tail_fuse_mode != 0 && (tail_fuse_mode == 1 || N <= 1280) && fwarp && need_forces && fo_p &&
+                         N && !E.alch;
   if (E.dv_on && env_flag("TM_DEBUG") && E.dv_calls++ == 0)
     fprintf(stderr, "conv bwd fuse: dE/dvec from the convs' kernels; rows added after: dE/dY %d, dE/dr %d\n",
             int(E.dv_pend_y), int(E.dv_pend_r));
@@ -2755,7 +2828,25 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
           Ne, g.vec.p, g.r.p, E.values[0].grad.p, E.values[1].grad.p, E.g_vec.p, E.sh_lmax, nY, int(E.sh_yzx),
           E.alch_we.p, E.alch_ge.p);
     });
-  else if (dvec_vir) {
+  else if (dvec_vir && tail_fuse) {
+    const unsigned nb = unsigned(std::min<int64_t>((Ne + 127) / 128, kDvecVirBlocks));
+    E.vir_part.ensure(size_t(nb) * 9);
+    if (!E.dvec_fin.p) {
+      E.dvec_fin.ensure(1);
+      CK(cudaMemsetAsync(E.dvec_fin.p, 0, sizeof(unsigned), E.stream));
+    }
+    if (!E.tail_cnt.p) {
+      E.tail_cnt.ensure(3);
+      CK(cudaMemsetAsync(E.tail_cnt.p, 0, 3 * sizeof(unsigned), E.stream));
+    }
+    const unsigned nfb = unsigned((N + 3) / 4);
+    sph_launch_L(E.sh_lmax, [&](auto lf) {
+      k_dvec_vir_forces<decltype(lf)::value><<<nb + nfb, 128, 9 * 128 * sizeof(double), E.stream>>>(
+          Ne, g.vec.p, g.r.p, E.dv_on && !E.dv_pend_y ? nullptr : E.values[0].grad.p, E.values[1].grad.p, E.g_vec.p,
+          E.sh_lmax, nY, int(E.sh_yzx), E.r_dead, E.vir_part.p, E.dvec_fin.p, (double*)vi_p, int(E.dv_on), nb,
+          E.tail_cnt.p, N, g.row_ptr.p, g.send_ptr.p, g.send_edges32.p, g.node_perm.p, (double*)fo_p);
+    });
+  } else if (dvec_vir) {
     const unsigned nb = unsigned(std::min<int64_t>((Ne + 127) / 128, kDvecVirBlocks));
     E.vir_part.ensure(size_t(nb) * 9);
     if (!E.dvec_fin.p) {
@@ -2803,7 +2894,9 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
         g.sys_edge_ptr.p, g.sys_edges.p, g.vec.p, chunks, E.vir_part.p, S, fin, (double*)vi_p);
     if (vir && !fin) k_sys_virial_fin<<<unsigned(S), 32, 0, E.stream>>>(chunks, E.vir_part.p, (double*)vi_p, nullptr);
   } else {
-  if (need_forces && fo_p && N && fwarp)
+  if (need_forces && fo_p && N && fwarp && dvec_vir && tail_fuse) {
+    // (forces done by k_dvec_vir_forces above)
+  } else if (need_forces && fo_p && N && fwarp)
     k_forces_virial_small<<<unsigned((N + 3) / 4), 128, 0, E.stream>>>(
         N, int((N + 3) / 4), g.row_ptr.p, g.send_ptr.p, g.send_edges32.p, g.node_perm.p, E.g_vec.p, (double*)fo_p,
         nullptr, nullptr, nullptr, 1, nullptr);
