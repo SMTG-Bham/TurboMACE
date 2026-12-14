@@ -1,4 +1,4 @@
-"""Early rejection in the CPU spline grid search (TM_GRID_PROBE, #790).
+"""Early rejection in the CPU spline grid search (on by default, TM_GRID_PROBE=0 disables it; #790).
 
 A trial grid is first measured on its first and last sampled intervals and rejected when they already miss the
 tolerance by 2%; otherwise the whole sample is measured as before. Only rejected trials change, so the tables, the
@@ -64,7 +64,7 @@ def _run(paths, env):
 @pytest.mark.parametrize("search", list(SEARCHES))
 def test_probe_gives_the_same_tables_with_fewer_rows(programs, search):
     base, rows0 = _run(programs, {**SEARCHES[search], "TM_GRID_PROBE": "0"})
-    probed, rows1 = _run(programs, {**SEARCHES[search], "TM_GRID_PROBE": "1"})
+    probed, rows1 = _run(programs, SEARCHES[search])  # the default
     assert rows0 and len(rows0) == len(rows1), (rows0, rows1)
     assert not any(p for _, p in rows0) and all(p for _, p in rows1)
     for key in base:

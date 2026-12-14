@@ -257,14 +257,14 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
     std::vector<double> rr, Y, D;
     std::vector<int> ks;
   };
-  // TM_GRID_PROBE=1 (#790): one sampled point over the tolerance fails a trial grid, so a trial of 8 to 2048 intervals
-  // first measures only its first and last sampled intervals (the same points and checks), and returns that error
-  // when it exceeds 1.02 x the tolerance; otherwise it measures the whole sample as before, those two included. The
-  // margin covers the rounding of the MLP rows evaluated in a different batch, so a probe rejects only trials the
-  // whole sample would reject too: the grids, errors and tables are the same. The probe's error is a lower bound on
-  // the trial's, so the failed-level bound kept for incremental rebuilds (fail_min) can only get smaller, which
-  // rebuilds a segment where it might otherwise have been kept.
-  static const bool probe = env_flag("TM_GRID_PROBE");
+  // Grid probe (#790; TM_GRID_PROBE=0 disables): one sampled point over the tolerance fails a trial grid, so a trial of
+  // 8 to 2048 intervals first measures only its first and last sampled intervals (the same points and checks), and
+  // returns that error when it exceeds 1.02 x the tolerance; otherwise it measures the whole sample as before, those
+  // two included. The margin covers the rounding of the MLP rows evaluated in a different batch, so a probe rejects
+  // only trials the whole sample would reject too: the grids, errors and tables are the same. The probe's error is a
+  // lower bound on the trial's, so the failed-level bound kept for incremental rebuilds (fail_min) can only get
+  // smaller, which rebuilds a segment where it might otherwise have been kept.
+  static const bool probe = env_on("TM_GRID_PROBE");
   std::atomic<int64_t> rows_searched{0};
   auto sampled_err = [&](int sgi, int32_t n, const std::pair<int, int>& pr, SearchScratch& sc, const int* ks,
                          int64_t m) {
