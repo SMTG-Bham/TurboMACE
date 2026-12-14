@@ -82,6 +82,19 @@
     -4.6% at 1 x 144, MACE-MPA-0 medium -12.4% and -2.3%, with 16-byte vectors (job 5994848). With the spline
     tables also shared between ranks: MP-0 -8.6% and -4.7%, MPA-0 -5.3% and -4.4% (job 6001080).
   - Apple M-series, 8 threads: MPA-0 2-4% faster, MP-0 within the spread. fp64 is unaffected.
+- **The fused CPU conv backward does each paired edge in one pass.** Edge e = (n <- s) and its reverse edge e' =
+  (s <- n) share their weights, and every output of e' (dE/dY, dE/dr and the sender term dE/dH[n]) comes from the
+  adjoint of its receiver s. Node n's task now does e' whole, from one sum per hub (`op_block`), in place of the
+  receiver kernel for e and the sender term for e', which contracted against two different adjoints. Each output
+  keeps one writer in a fixed order, so results do not depend on the thread count; against the previous path they
+  change at rounding level (fp32 forces by at most 1.7e-7 eV/A, fp64 by at most 9e-16; energies identical). Edges without a
+  paired reverse edge (senders that are another rank's ghosts) keep the receiver kernel and the residual sender
+  pass. `TM_CONV_ONEPASS=0` restores the previous path.
+  - Grace, c-LLZO, fp32 (jobs 6001482 and 6001783): Python, 1536 atoms, 36 threads, the layer-2 conv backward -27%
+    (MACE-MP-0 medium) and -25% (MACE-MPA-0 medium), the whole call -14.6% and -11.9%; MPA-0 at 41,472 atoms
+    -11.4% per call. LAMMPS, MPA-0 at 41,472 atoms: -8.2% per step at 4 x 36 ranks x threads and -8.3% at 18 x 8;
+    MP-0 at 1536 atoms: -5.8% at 1 x 144, -5.4% at 4 x 36, -3.1% at 18 x 8, where 40% of the layer-2 edges are
+    paired.
 - **LAMMPS on the CPU sends each layer input's halo in one message** instead of messages of at most 256 columns,
   so a 512-column layer input (MACE-MP-0 and MACE-MPA-0 medium) takes one exchange round instead of two. `chunk N`
   still limits the message width; GPU runs keep 256.

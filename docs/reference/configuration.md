@@ -274,6 +274,7 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | `TM_CONV_CHUNK=n` | Set nodes per dynamically scheduled CPU convolution chunk. Automatic sizes range from 1 to 4. |
 | `TM_CONV_FUSE_PART=0` | Disable partial reverse-edge fusion on asymmetric neighbour lists. |
 | `TM_CONV_FUSE=0` | Use a separate CPU convolution sender pass. |
+| `TM_CONV_ONEPASS=0` | Run the fused CPU convolution backward per edge as a receiver kernel and a reverse-edge sender term instead of one pass over each paired edge. |
 | `TM_CONV_FWD=0` | Use the per-edge CPU convolution forward loops. |
 | `TM_CONV_INPLACE=0` | Copy materialised CPU radial weights into scratch before convolution. |
 | `TM_CONV_NUMA=0` | Disable NUMA-local work sharing in CPU convolutions. Value 2 forces two thread groups for testing. |
