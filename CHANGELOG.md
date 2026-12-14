@@ -238,6 +238,7 @@
   in it, instead of one per (model, precision, setting): models are exported once in the test process, and runs that
   several tests use are shared within a worker (`tests/support/ab_runner.py`). The 11 ported files start 312 Python
   children instead of 811 (measured, `-n 5`); each port gives the old children's bytes (#740).
+- The CUDA kernel-switch tests are one file, `tests/backends/cuda/test_cuda_kernel_switches.py`, instead of eight. A table holds the simple switches, and named tests cover the linear kernels, the conv kernels' launch bounds and split, and the wide-receiver fallbacks. Each distinct environment is one child process with both precisions and every model in it. Models are exported once in the test process, and the children import torch first, as the old ones did (its cuBLAS). On a B200 the eight files' 48 tests started 161 Python children in 1061 s; the new file's 39 start 102 in 232 s (warm kernel cache; cold, 1136 s and 322 s). Each port gives the old children's bytes. With `TM_DEBUG` the engine reports the registers and local bytes of the conv forward kernels it compiled under launch bounds, so the spill test now skips, with that report, on a GPU where they do not spill, instead of failing (#743).
 
 ## 0.1.1 (2026-12-12)
 
