@@ -182,6 +182,11 @@ struct Op {
   // it (O7; as CUDA's COp::may_overwrite). The planner sets overwrite[q] when this op is that gradient's
   // first writer and then does not zero it; with the flag clear, backward must accumulate as usual.
   virtual bool may_overwrite(int /*q*/) const { return false; }
+  // Read-only table rows that processes may share (Engine::table_buffers): the op's rows and their size in bytes
+  // (0: none). adopt_table_rows points the op's reads at an identical copy the caller keeps alive (compared byte for
+  // byte; a copy that differs is refused) and frees the op's own; the op copies them back before it prepares again.
+  virtual size_t table_rows(const void** /*p*/) const { return 0; }
+  virtual bool adopt_table_rows(const void* /*p*/, size_t /*n*/) { return false; }
   std::vector<char> overwrite;
   bool ovw(int q) const { return q < int(overwrite.size()) && overwrite[size_t(q)]; }
   // Operand fusion: the engine offers this op the producer of its input 0 when nothing else reads that value
@@ -290,6 +295,14 @@ class Engine {
   // bytes by category (node_values, edge_values, graph, graph_shifts, edge_geometry, op_workspaces, halo, ...)
   // plus one "value <id> <producer>" entry per allocated value and the n_nodes / n_edges counts
   std::map<std::string, int64_t> memory_report() const;
+  // One copy of the spline tables for several processes (the LAMMPS plugin: the ranks of a NUMA node). After the
+  // first call has built the tables, table_buffers lists the ops' read-only rows (pointers and byte sizes, up to cap;
+  // returns how many there are). adopt_tables hands the ops copies of them, in the same order, that the caller keeps
+  // alive until the engine is destroyed: an op takes its copy only if it holds the same bytes as its own rows, then
+  // frees its own, so results are unchanged. Returns the number taken. An op that prepares again (a new element)
+  // copies the rows back and builds privately.
+  int table_buffers(const void** p, size_t* n, int cap) const;
+  int adopt_tables(const void* const* p, const size_t* n, int count);
 
   Value& val(int id) { return values.at(id); }
   const std::vector<int64_t>& internal_to_user_nodes() const { return node_perm; }

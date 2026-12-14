@@ -90,7 +90,7 @@ class PairTurboMACE : public Pair {
   double total_charge = 0.0, total_spin = 1.0;  // the structure's, for polar models (charge, spin keywords)
   double efield[3] = {0.0, 0.0, 0.0};           // the external field, V/Angstrom (efield keyword)
   bool charge_given = false, field_given = false;
-  int64_t chunk = 256;     // columns per message, at most (exchange buffers hold rows x chunk)
+  int64_t chunk = 0;       // columns per message, at most (exchange buffers hold rows x chunk); 0: chunk_width()
   double r_max = 0.0;
   int64_t halo_cols = 1;   // widest exchanged layer input
   const tm_lammps_api *api = nullptr;
@@ -113,6 +113,13 @@ class PairTurboMACE : public Pair {
   std::vector<int64_t> send_off, recv_off;
   int64_t n_self = 0;
   MPI_Comm halo_comm = MPI_COMM_NULL;
+  // one copy of the CPU engine's spline tables per NUMA node (share_tables, after the first compute): an MPI
+  // shared-memory window of the ranks of the node, which the engine reads in place of its own copy
+  MPI_Win table_win = MPI_WIN_NULL;
+  MPI_Comm table_comm = MPI_COMM_NULL;
+  bool tables_tried = false;
+  void share_tables();
+  void free_shared_tables();
   int discovering = 0;  // 2: carry (owner rank, owner row) to the ghosts
   void build_halo();
 

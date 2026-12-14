@@ -72,6 +72,15 @@
   Mixed-precision linears with complete K tiles and the default rounding correction skip tail handling (#810).
   See [B200 measurements](docs/performance.md#single-call-timing-on-b200) for timings with and without forward staging.
 
+- Relaxation: `RFO` and `TrustRegionQuasiNewton` solve each step in the subspace of the BFGS updates (k + 1 rows for
+  k accepted directions) instead of diagonalising the dense 3N-row Hessian; the steps are the same up to rounding,
+  and the dense step remains for small systems, a full basis and `TM_RELAX_SUBSPACE=0`. MACE-OMAT-0 medium, CPU
+  fp64, 4 threads: Si 512 atoms relaxes to fmax 0.01 in 2.7 s instead of 8.5 s (same 33 steps), SrTiO3 135 atoms
+  0.89 -> 0.74 s (#781).
+- CPU spline tables: the grid search rejects a trial grid when the first and last of its sampled intervals already
+  fail the tolerance, before evaluating the rest (`TM_GRID_PROBE=0` restores the full check). Accepted grids, tables
+  and results are bit-identical; the search evaluates 19% fewer MLP rows (fp64 161,665 -> 130,430). Ice Lake,
+  first call: 11-17% faster at 1 and 4 threads (NaCl 216 atoms fp64, 4 threads, 944 -> 782 ms) (#790).
 - CPU (Python and LAMMPS): the lowering composes linear chains in float64 before the engine is built, as CUDA does
   since #746: the embedding's linear into its table, the message linear through the density division, a plain
   linear into its linear readers, and the narrowing readout linear across the add (MACE-OMAT-0 medium: 25 -> 21
@@ -103,6 +112,48 @@
 
 ### Performance
 
+- **LAMMPS on the CPU keeps one copy of the spline tables per NUMA node** instead of one per rank. After the first
+  step the ranks of each NUMA node open an MPI-3 shared-memory window, one rank copies its table rows in, and each
+  rank adopts the shared rows only if they are byte-identical to its own, then frees its copy. Ranks bound to more
+  than one NUMA node share among themselves; ranks with no atoms, local or ghost (in a slab's vacuum), take no part
+  (job 6001435). Results are bit-identical; `TM_SHARE_TABLES=0` keeps a copy per rank.
+  The LAMMPS C API gains `turbomace_lammps_table_buffers` and `turbomace_lammps_adopt_tables` (CPU table version 2).
+  - Grace, c-LLZO 1536 atoms, 18 x 8 ranks x threads, ms per step (job 5995875): MACE-MPA-0 medium fp32 -22.8% and
+    fp64 -20.8%, MACE-MP-0 medium fp32 -6.5% and fp64 -8.2%, MPA-0 fp32 at 41,472 atoms -19.9%; 3.4-7.8 GB less
+    memory per node. Table checksums were identical on all 18 ranks (job 5995499).
+- **fp32 CPU spline table rows are interleaved**: each row stores its columns in chunks of 16 as `[A, B, C, D][16]`,
+  so a column's four coefficients share one 64-byte line instead of sitting in four arrays a row apart. Values and
+  arithmetic are unchanged: results are bit-identical. `TM_SPLINE_ILV=0` keeps the old layout.
+  - Grace, LAMMPS, c-LLZO 1536 atoms, fp32, ms per step: MACE-MP-0 medium -13.6% at 18 x 8 ranks x threads and
+    -4.6% at 1 x 144, MACE-MPA-0 medium -12.4% and -2.3%, with 16-byte vectors (job 5994848). With the spline
+    tables also shared between ranks: MP-0 -8.6% and -4.7%, MPA-0 -5.3% and -4.4% (job 6001080).
+  - Apple M-series, 8 threads: MPA-0 2-4% faster, MP-0 within the spread. fp64 is unaffected.
+- **The fused CPU conv backward does each paired edge in one pass.** Edge e = (n <- s) and its reverse edge e' =
+  (s <- n) share their weights, and every output of e' (dE/dY, dE/dr and the sender term dE/dH[n]) comes from the
+  adjoint of its receiver s. Node n's task now does e' whole, from one sum per hub (`op_block`), in place of the
+  receiver kernel for e and the sender term for e', which contracted against two different adjoints. Each output
+  keeps one writer in a fixed order, so results do not depend on the thread count; against the previous path they
+  change at rounding level (fp32 forces by at most 1.7e-7 eV/A, fp64 by at most 9e-16; energies identical). Edges without a
+  paired reverse edge (senders that are another rank's ghosts) keep the receiver kernel and the residual sender
+  pass. `TM_CONV_ONEPASS=0` restores the previous path.
+  - Grace, c-LLZO, fp32 (jobs 6001482 and 6001783): Python, 1536 atoms, 36 threads, the layer-2 conv backward -27%
+    (MACE-MP-0 medium) and -25% (MACE-MPA-0 medium), the whole call -14.6% and -11.9%; MPA-0 at 41,472 atoms
+    -11.4% per call. LAMMPS, MPA-0 at 41,472 atoms: -8.2% per step at 4 x 36 ranks x threads and -8.3% at 18 x 8;
+    MP-0 at 1536 atoms: -5.8% at 1 x 144, -5.4% at 4 x 36, -3.1% at 18 x 8, where 40% of the layer-2 edges are
+    paired.
+- **LAMMPS on the CPU sends each layer input's halo in one message** instead of messages of at most 256 columns,
+  so a 512-column layer input (MACE-MP-0 and MACE-MPA-0 medium) takes one exchange round instead of two. `chunk N`
+  still limits the message width; GPU runs keep 256.
+  - Grace (GCC 13), c-LLZO 1536 atoms, MP-0 and MPA-0, fp32 and fp64, 18 x 8 and 4 x 36 ranks x threads: 0.6-1.6%
+    faster per step (halo time -0.07 to -0.21 ms), results bit-identical (job 5999862). The new default times as
+    `chunk 512` (job 5999869).
+- **The packed CPU linear kernel writes blocks that no path feeds with one fill** (zeros, plus the bias if any)
+  instead of tile by tile, with the same values. Such blocks are a skip connection's higher-l outputs: 384 of the
+  512 output columns of MACE-MP-0 medium's layer-1 skip, which took 3x as long as with OpenBLAS on Grace (job
+  6000438). Results are bit-identical.
+  - Grace, LAMMPS, c-LLZO 1536 atoms, `TM_LIN_KERNEL=1`, ms per step (job 6000986): MP-0 fp32 -2.0% at 18 x 8
+    ranks x threads, -1.4% at 4 x 36 and -1.5% at 1 x 144; fp64 -1.9%, -1.4% and -1.4%. MACE-MPA-0 medium has no
+    such block and is unchanged. OpenBLAS runs (the default on arm64) are unchanged.
 - **CPU kernels on arm64 use 16-byte vectors** (4 floats or 2 doubles) instead of 32-byte ones; x86-64 builds keep
   32 bytes and are unchanged.
   - GCC has no arm64 register for a 32-byte generic vector and kept the kernels' accumulators in stack slots,
@@ -275,6 +326,10 @@
 
 ### Documentation
 
+- The LAMMPS guide notes that LAMMPS builds neighbour lists on one thread per rank, and that the OPENMP package's
+  `package omp N` builds them on N threads with pair turbomace unchanged. On Grace, 41k-atom c-LLZO, MACE-MPA-0
+  fp32, 4 ranks x 36 threads, the list builds fell from 7.3 to 0.3 ms per step and the step from 290.2 to 281.3 ms,
+  with identical thermo (job 6001470).
 - Quantum thermal bath guide: a liquid-water check against path integrals, with when QTB and adQTB drift and how to
   set the adaptation's segment length for liquids (#532).
 - `MaskedMTK`: with two or three active axes, nothing restores the cell's shape in an ideal gas (and only weakly in a

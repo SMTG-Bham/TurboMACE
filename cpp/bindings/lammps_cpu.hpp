@@ -265,6 +265,8 @@ inline void tm_fold_shifts(const std::vector<int32_t>& fold_sender, int64_t E, c
   void* tm_cpu_build_##sfx(const turbomace::tmace::Lowered& L, double tol, int64_t budget);                      \
   void tm_cpu_destroy_##sfx(void* engine);                                                                       \
   int64_t tm_cpu_halo_width_##sfx(void* engine);                                                                 \
+  int tm_cpu_tables_##sfx(void* engine, const void** p, size_t* n, int cap);                                     \
+  int tm_cpu_adopt_##sfx(void* engine, const void* const* p, const size_t* n, int count);                        \
   void tm_cpu_report_##sfx(void* engine, const TmLammpsCpu& s);                                                  \
   void tm_cpu_run_##sfx(void* engine, TmLammpsCpu& s, int64_t nlocal, int64_t nghost, int64_t E, const double* x, \
                         const int32_t* species, const int32_t* sender, const int32_t* receiver,                   \
@@ -285,14 +287,16 @@ TM_LAMMPS_CPU_DECL(32)
 // CPU runs at the first load (TM_ISA=base|v3|v4 forces one, as for the Python package's _core modules) and the C
 // table's CPU paths go through it. Separate libraries with hidden symbols, not namespaces: inline functions compiled
 // with different -march flags must never be merged. version and state_size guard against a stale variant library.
-#define TM_CPU_TABLE_VERSION 1
+#define TM_CPU_TABLE_VERSION 2
 #define TM_CPU_TABLE_FIELDS(sfx)                                                                                 \
   decltype(&tm_cpu_build_##sfx) build_##sfx;                                                                     \
   decltype(&tm_cpu_destroy_##sfx) destroy_##sfx;                                                                 \
   decltype(&tm_cpu_halo_width_##sfx) halo_width_##sfx;                                                           \
   decltype(&tm_cpu_report_##sfx) report_##sfx;                                                                   \
   decltype(&tm_cpu_run_##sfx) run_##sfx;                                                                         \
-  decltype(&tm_cpu_run_polar_##sfx) run_polar_##sfx;
+  decltype(&tm_cpu_run_polar_##sfx) run_polar_##sfx;                                                             \
+  decltype(&tm_cpu_tables_##sfx) tables_##sfx;                                                                   \
+  decltype(&tm_cpu_adopt_##sfx) adopt_##sfx;
 struct TmCpuTable {
   int version;
   size_t state_size;  // sizeof(TmLammpsCpu)
@@ -302,8 +306,9 @@ struct TmCpuTable {
 #undef TM_CPU_TABLE_FIELDS
 #define TM_CPU_TABLE_INIT                                                                                        \
   {TM_CPU_TABLE_VERSION, sizeof(TmLammpsCpu), &tm_cpu_build_64, &tm_cpu_destroy_64, &tm_cpu_halo_width_64,       \
-   &tm_cpu_report_64,    &tm_cpu_run_64,      &tm_cpu_run_polar_64, &tm_cpu_build_32, &tm_cpu_destroy_32,        \
-   &tm_cpu_halo_width_32, &tm_cpu_report_32,  &tm_cpu_run_32,       &tm_cpu_run_polar_32}
+   &tm_cpu_report_64,    &tm_cpu_run_64,      &tm_cpu_run_polar_64, &tm_cpu_tables_64, &tm_cpu_adopt_64,         \
+   &tm_cpu_build_32,     &tm_cpu_destroy_32,  &tm_cpu_halo_width_32, &tm_cpu_report_32, &tm_cpu_run_32,           \
+   &tm_cpu_run_polar_32, &tm_cpu_tables_32,   &tm_cpu_adopt_32}
 
 // The table in use, chosen once (lammps_cpu_isa.cpp), and the name of its build ("x86-64-v4", "x86-64-v3",
 // "x86-64 portable", "-march=<flag>" for a TURBOMACE_LAMMPS_MARCH build, or the target's name off x86-64).

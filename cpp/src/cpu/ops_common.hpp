@@ -213,7 +213,8 @@ struct RadialFn {
   }
   // Spline-table rows for a consumer that evaluates the cubic itself (the conv's edge-tiled forward kernel).
   // spline_layout: 0 when eval does not read a spline table (exact MLP); 1 packed fp64 rows (double A, B, then float
-  // C, D: 24 bytes per column, RadialOp::build_packed); 2 rows of four real arrays A, B, C, D. *n_out: columns per row.
+  // C, D: 24 bytes per column, RadialOp::build_packed); 2 rows of four real arrays A, B, C, D; 3 interleaved fp32 rows
+  // (chunks of 16 columns, each [A, B, C, D][16], RadialOp::build_ilv). *n_out: columns per row.
   virtual int spline_layout(int64_t* n_out) const {
     (void)n_out;
     return 0;

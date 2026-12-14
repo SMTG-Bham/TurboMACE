@@ -40,9 +40,11 @@ mpirun -np 1 lmp -in lammps/examples/in.water \
 
 ## MPI, Metal and KOKKOS
 
-Run one MPI rank per CUDA GPU. Halo exchange stages through host memory by default. Use `gpu_aware yes` only with a verified CUDA-aware MPI transport. BlueBEAR's Open MPI needs UCX (`--mca pml ucx`) for device buffers. With conda-forge Open MPI, check that UCX has CUDA support and Open MPI's CUDA collectives are enabled. `ghbuf no` reduces CUDA backward-pass memory when needed.
+Run one MPI rank per CUDA GPU. Halo exchange stages through host memory by default. Use `gpu_aware yes` only with a verified CUDA-aware MPI transport. BlueBEAR's Open MPI needs UCX (`--mca pml ucx`) for device buffers. With conda-forge Open MPI, check that UCX has CUDA support and Open MPI's CUDA collectives are enabled. `ghbuf no` reduces CUDA backward-pass memory when needed. `chunk N` limits a halo message to N feature columns: by default the CPU sends each layer input in one message and a GPU at most 256 columns.
 
 Metal supports fp32 and exchanges halo features through host memory. Ranks on a single Mac share its GPU. Use the same MPI compiler as LAMMPS for the plugin (`-DMPI_CXX_COMPILER=...`). Multi-Mac runs are unqualified.
+
+LAMMPS builds neighbour lists on one thread per rank. With the OPENMP package (`-D PKG_OPENMP=ON`), `package omp N` builds them on N threads; pair turbomace needs no suffix and gives the same results.
 
 For CUDA KOKKOS, use a double-precision KOKKOS LAMMPS build. The plugin has been tested with `stable_30Sep2026_update1`. Configure its build with `-DTURBOMACE_KOKKOS=ON`, `-DLAMMPS_BUILD_DIR` pointing to that build, its `nvcc_wrapper` as C++ compiler and the matching `Kokkos_ARCH`. Launch with `-k on g 4 -sf kk -pk kokkos newton on neigh half` for four GPUs. The KOKKOS variant supports ordinary short-range models and global virials. Use the plain style for per-atom virials.
 

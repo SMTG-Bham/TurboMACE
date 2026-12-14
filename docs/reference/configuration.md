@@ -102,6 +102,7 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | `TM_DEBUG=1` | Print spline table sizes, kernel choices and memory plans. Unset the variable to disable all debug output. Even `TM_DEBUG=0` enables Python debug messages. |
 | `TM_DETERMINISTIC=1` | Make CUDA model evaluations identical bit for bit between runs. By default the backward adds some gradients with atomic operations, whose order varies, so forces and stress differ in the last bits between runs, in fp32 and fp64 (about 2 ms faster per call in fp32 and 3 ms in fp64 at 20,000 atoms). `TM_CONV_ATOMIC=0` or `1` overrides the choice. |
 | `TM_GRAPH=0` / `TM_GRAPH=1` | Disable (0) or request (1) CUDA graph replay for eligible schedules. The default depends on atom count. |
+| `TM_GRID_PROBE=0` | Turn off early rejection in the CPU spline grid search. By default a trial grid is first checked on two of its sampled intervals and dropped when they already miss the tolerance, so fewer radial MLP rows are evaluated; the tables are the same bits (MACE-OMAT-0 medium first call 11-17% faster). |
 | `TM_ISA=base/v3/v4` | Force the baseline, AVX2 (v3) or AVX-512 (v4) CPU module. By default the best supported module loads. |
 | `TM_JIT=0` | Disable model-specialised CUDA or Metal kernels. |
 | `TM_KERNEL_CACHE=dir` | Set the CUDA kernel cache directory. The default is $XDG_CACHE_HOME/turbomace/kernels or ~/.cache/turbomace/kernels. Use 0 to disable disk caching. |
@@ -168,6 +169,7 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | `TM_REFILL_RULE=timed` | Base automatic relaxation refills on observed wall times. The default uses deterministic modelled costs. |
 | `TM_RELAX_RESTRAINT_VIRIAL=0` | Exclude atom-pair restraint virials from variable-cell relaxation. The default includes them in the enthalpy gradient. |
 | `TM_RELAX_LOCAL=0` | Disable automatic local evaluation for supported CUDA fp64 fixed-cell relaxations with a small mobile subset. |
+| `TM_RELAX_SUBSPACE=0` | Diagonalise the dense model Hessian at every `RFO` and `TrustRegionQuasiNewton` step. The default solves each step in the subspace of the BFGS updates (the same step up to rounding). |
 | `TM_TORCHSIM_QUAL_MODEL=path`, `TM_TORCHSIM_QUAL_STEPS=n` | Choose the trained test model and step count for torch-sim autobatching qualification. |
 | `TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1` | Allow older trusted mace-torch checkpoint formats with PyTorch 2.6 or later. The exporter sets this flag. |
 
@@ -287,6 +289,7 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | `TM_CONV_CHUNK=n` | Set nodes per dynamically scheduled CPU convolution chunk. Automatic sizes range from 1 to 4. |
 | `TM_CONV_FUSE_PART=0` | Disable partial reverse-edge fusion on asymmetric neighbour lists. |
 | `TM_CONV_FUSE=0` | Use a separate CPU convolution sender pass. |
+| `TM_CONV_ONEPASS=0` | Run the fused CPU convolution backward per edge as a receiver kernel and a reverse-edge sender term instead of one pass over each paired edge. |
 | `TM_CONV_FWD=0` | Use the per-edge CPU convolution forward loops. |
 | `TM_CONV_INPLACE=0` | Copy materialised CPU radial weights into scratch before convolution. |
 | `TM_CONV_NUMA=0` | Disable NUMA-local work sharing in CPU convolutions. Value 2 forces two thread groups for testing. |
@@ -311,6 +314,7 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | `TM_REX_MB=n` | Set the budget in MB for materialised CPU exact radial weights with `TM_REX_BLOCK=0` (default one quarter of physical memory). |
 | `TM_REX_ROWS=n` | Set maximum rows per CPU exact radial output product (default 48 with packed kernels, 128 with BLAS). |
 | `TM_REX=0` | Evaluate exact radial functions one CPU edge at a time in float64. |
+| `TM_SPLINE_ILV=0` | Store CPU fp32 spline table rows as four coefficient arrays instead of interleaved chunks of 16 columns. |
 | `TM_SPLINE_PACK=0` | Use a double coefficient table for CPU fp64. The default stores a packed table when its measured error meets the tolerance. |
 | `TM_SYMCON_ALIGN=0` | Use standard alignment for CPU symmetric-contraction scratch and coefficients. |
 | `TM_SYMCON_CHUNK=n` | Set CPU symmetric-contraction channel chunks (4, 8, 16, 32 or 64, or 0 for whole rows). Defaults start at 32 fp32 and 16 fp64 and shrink to divide the channel count. With `TM_SYMCON_DFS=0`, positive widths select per-block chunking. |
@@ -340,6 +344,7 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | `TM_LAMMPS_FOLD=0` | Keep local periodic images as separate CPU LAMMPS ghost rows. |
 | `TM_LAMMPS_METAL_HALO=1` | Use the Metal engine halo on a single LAMMPS rank. |
 | `TM_LAMMPS_PROFILE=1` | Print CPU LAMMPS per-rank engine timings on teardown. |
+| `TM_SHARE_TABLES=0` | Keep one copy of the CPU spline tables per LAMMPS rank instead of one per NUMA node. |
 | `TM_SKIP_GHOSTS=0` | Process ghost rows in every layer of CPU or Metal halo runs. |
 
 </details>
