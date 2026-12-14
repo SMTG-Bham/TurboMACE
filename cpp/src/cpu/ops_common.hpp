@@ -219,6 +219,8 @@ struct RadialFn {
     (void)n_out;
     return 0;
   }
+  // The position of weight column col in a spline row (layout 3 may place groups apart; else col)
+  virtual int64_t spline_slot(int64_t col) const { return col; }
   // Edge e's table row and the t of its interval, such that eval gives A + t (B + t (C + t D)) column by column with
   // t in real precision. Null for an edge past the cutoff (zero weights) or without a table.
   virtual const void* spline_row(const Graph& g, int64_t e, real* t) const {
