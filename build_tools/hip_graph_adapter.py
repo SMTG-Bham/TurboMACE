@@ -16,11 +16,15 @@ def graph_pipeline(source):
     key = _section(source, "  const int64_t key[9] = {N, Ne, S, nl_version,", "  auto same =")
     key = key.replace("key[9]", "raw_key[9]")
     copies = _section(source, "  if (!sio) CK(cudaMemcpyAsync(E.st_pos.p", "  struct RestoreInputs")
+    # (static IO, sio, is CUDA-only: HIP always stages)
     copies = copies.replace("if (!sio) CK", "CK").replace("ishift && S && !sio", "ishift && S")
+    copies = copies.replace("Ne && !g.internal_shifts && !sio", "Ne && !g.internal_shifts")
     call = _section(source, "      pipeline(uintptr_t(E.st_pos.p)", "    CK(cudaStreamEndCapture")
     # This section ends after the staged pipeline call; no CUDA graph API survives.
     call = call.rstrip() + "\n"
-    output = _section(source, "  if (S && !sio) CK(cudaMemcpyAsync((void*)energy", "  CK(cudaEventRecord(E.ev_out")
+    # (ends before the CUDA path's return to the caller's stream, own_stream: GraphReplay does that)
+    output = _section(source, "  if (S && !sio) CK(cudaMemcpyAsync((void*)energy",
+                      "  if (own_stream) {\n    CK(cudaEventRecord(E.ev_out")
     output = output.replace("S && !sio", "S").replace(" && !sio", "")
     return r'''  // Explicit HIP experiment only. TM_GRAPH=0 remains a veto; no CUDA size threshold.
   const bool hip_graphs = hip_detail::experimental_graph_enabled();
