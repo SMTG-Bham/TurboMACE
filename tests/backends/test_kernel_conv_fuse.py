@@ -344,7 +344,7 @@ def _run_part(tmp_path, cases, precision, env_extra):
     tag = "_".join(f"{k}{v}" for k, v in sorted(env_extra.items())) or "default"
     path = tmp_path / f"part_{precision}_{tag}.npz"
     env = python_env()
-    for k in ("TM_CONV_REVT", "TM_CONV_FUSE", "TM_CONV_FUSE_PART", "TM_SKIP_GHOSTS", "TM_OVERWRITE"):
+    for k in ("TM_CONV_REVT", "TM_CONV_FUSE", "TM_CONV_FUSE_PART", "TM_CONV_ONEPASS", "TM_SKIP_GHOSTS", "TM_OVERWRITE"):
         env.pop(k, None)
     env.update(env_extra)
     run_python(PART_SCRIPT.replace("CASES", repr(cases)), path, precision, cwd=ROOT, env=env, timeout=1800)
@@ -398,6 +398,29 @@ def test_cpu_conv_partial_fusion(tmp_path, part_programs, precision, isa):
             for q in ("energy", "forces", "virial", "node_energy"):
                 assert same(part[f"{name}/{graph}/{q}"], part[f"{name}/fresh_{graph}/{q}"]), (name, graph, q)
 
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_cpu_conv_onepass(tmp_path, part_programs, precision):
+    """TM_CONV_ONEPASS (default on): each paired edge's reverse edge is done whole in its sender's task, from one
+    sum per hub against its receiver's adjoint, in place of the receiver kernel and the sender term per edge.
+    - Against TM_CONV_ONEPASS=0 the sums are factorised differently, so results agree to rounding; they differ on
+      every fused list (symmetric, domain halo, thinned), which shows that the one pass ran.
+    - Unfused models (materialised weights, direction-dependent radials) are byte-identical to TM_CONV_ONEPASS=0.
+    - The bytes do not depend on the thread count (test_cpu_conv_partial_fusion runs the default at 1, 4 and 16).
+    The ISA module of the process, four threads, one engine over the six calls of PART_SCRIPT."""
+    env = {"OMP_NUM_THREADS": "4"}
+    two = _run_part(tmp_path, part_programs, precision, dict(env, TM_CONV_ONEPASS="0"))
+    one = _run_part(tmp_path, part_programs, precision, env)
+    _close(one, two, precision)
+    same = lambda a, b: a.dtype == b.dtype and a.tobytes() == b.tobytes()  # noqa: E731
+    for name in PART_FUSED:
+        for graph in ("sym", "halo", "thin"):
+            assert not np.array_equal(one[f"{name}/{graph}/forces"], two[f"{name}/{graph}/forces"]), (name, graph)
+    for name in ("att", "nonlinear"):
+        for k in one:
+            if k.startswith(name + "/"):
+                assert same(one[k], two[k]), k
 
 # The exact radial network (last layer per block of edges) on the lists of PART_SCRIPT, with channel counts
 # that are a compile-time constant (16) or not (12), l = 2, and max_ell = 4 (sender groups of more than 8 pairs).

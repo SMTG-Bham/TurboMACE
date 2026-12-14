@@ -507,6 +507,130 @@ inline RecvFn recv_block_fn(int nh, int np) {
   }
 }
 
+// One-pass backward (TM_CONV_ONEPASS, default on): the whole backward of the reverse edge e' = (s <- n) of an edge
+// of node n, done in n's task. The hubs are input components m1 (rows of H[n]); the partners are output components
+// M (rows of GO[s], the adjoint of e''s receiver). Per hub and vector the sum s = sum_i t[i] go[M_i] serves three
+// uses:
+//   gw    += h[m1] * s                       dE/dweights of e'
+//   gh[m1] += w * s                          dE/dH[n] through e' (n's own row: written in its task)
+//   r[k]   = sum_u w h[m1] go[M_k]           dE/dT of pair k of e'
+// recv_block computes the first and third; the second is today's sender term (send_instr), which forms the same
+// s again. Hubs of one row may repeat in a block (pieces of a hub), so gh is not restrict.
+#if defined(__GNUC__) && !defined(__clang__) && !defined(__CUDACC__)
+#define TM_OP_UNROLL _Pragma("GCC unroll 16")
+#else
+#define TM_OP_UNROLL
+#endif
+template <int NH, int NP, bool ST>
+void op_block(const real* xb, const real* yb, const int32_t* hub, const int32_t* part, const int32_t* pid,
+              const real* T, const real* __restrict wb, real* __restrict gwb, real* gt, real* ghb, int64_t Cn) {
+  using V = simd::Vec<real>;
+  typedef typename V::v vec;
+  constexpr int W = V::W, NK = NH * NP, NC = NK <= 3 ? 2 : 1;
+  const real* x[NH];
+  real* gh[NH];
+  const real* y[NK];
+  real ts[NK];
+  vec tv[NK], d[NK][NC];
+  TM_OP_UNROLL
+  for (int h = 0; h < NH; ++h) {
+    x[h] = xb + hub[h];
+    gh[h] = ghb + hub[h];
+  }
+  TM_OP_UNROLL
+  for (int k = 0; k < NK; ++k) {
+    y[k] = yb + part[k];
+    ts[k] = T[pid[k]];
+    tv[k] = simd::bcast<real>(ts[k]);
+    TM_OP_UNROLL
+    for (int c = 0; c < NC; ++c) d[k][c] = simd::zero<real>();
+  }
+  const int64_t nv = Cn & ~int64_t(W - 1);
+  for (int64_t u = 0; u < nv; u += NC * W) {
+    TM_OP_UNROLL
+    for (int c = 0; c < NC; ++c) {
+      const int64_t o = u + c * W;
+      if (o >= nv) break;
+      const vec wv = simd::load(wb + o);
+      vec gw = ST ? simd::zero<real>() : simd::load(gwb + o);
+      TM_OP_UNROLL
+      for (int h = 0; h < NH; ++h) {
+        const vec xv = simd::in_reg(simd::load(x[h] + o));
+        const vec wx = wv * xv;
+        vec yv = simd::in_reg(simd::load(y[h * NP] + o));
+        vec s = tv[h * NP] * yv;
+        d[h * NP][c] += wx * yv;
+        TM_OP_UNROLL
+        for (int i = 1; i < NP; ++i) {
+          const int k = h * NP + i;
+          yv = simd::in_reg(simd::load(y[k] + o));
+          s += tv[k] * yv;
+          d[k][c] += wx * yv;
+        }
+        gw += xv * s;
+        simd::store(gh[h] + o, simd::load(gh[h] + o) + wv * s);
+      }
+      simd::store(gwb + o, gw);
+    }
+  }
+  real r[NK];
+  TM_OP_UNROLL
+  for (int k = 0; k < NK; ++k) {
+    vec dk = d[k][0];
+    TM_OP_UNROLL
+    for (int c = 1; c < NC; ++c) dk += d[k][c];
+    r[k] = simd::hsum_inl<real>(dk);
+  }
+  const int tail = int(Cn & (W - 1));
+  for (int q = 0; q < tail; ++q) {
+    const int64_t u = nv + q;
+    const real wv = wb[u];
+    real gw = ST ? real(0) : gwb[u];
+    TM_OP_UNROLL
+    for (int h = 0; h < NH; ++h) {
+      const real xv = x[h][u], wx = wv * xv;
+      real s = ts[h * NP] * y[h * NP][u];
+      r[h * NP] += wx * y[h * NP][u];
+      TM_OP_UNROLL
+      for (int i = 1; i < NP; ++i) {
+        const int k = h * NP + i;
+        s += ts[k] * y[k][u];
+        r[k] += wx * y[k][u];
+      }
+      gw += xv * s;
+      gh[h][u] += wv * s;
+    }
+    gwb[u] = gw;
+  }
+  TM_OP_UNROLL
+  for (int k = 0; k < NK; ++k) gt[pid[k]] = r[k];
+}
+#undef TM_OP_UNROLL
+using OpFn = void (*)(const real*, const real*, const int32_t*, const int32_t*, const int32_t*, const real*,
+                      const real*, real*, real*, real*, int64_t);
+template <bool ST>
+inline OpFn op_block_fn(int nh, int np) {
+  switch (nh * 16 + np) {
+#define TM_OP_SHAPE(H, P) \
+  case H * 16 + P: return &op_block<H, P, ST>;
+    TM_OP_SHAPE(1, 1) TM_OP_SHAPE(2, 1) TM_OP_SHAPE(3, 1) TM_OP_SHAPE(4, 1) TM_OP_SHAPE(5, 1)
+    TM_OP_SHAPE(6, 1) TM_OP_SHAPE(7, 1) TM_OP_SHAPE(8, 1) TM_OP_SHAPE(9, 1) TM_OP_SHAPE(10, 1)
+    TM_OP_SHAPE(1, 2) TM_OP_SHAPE(2, 2) TM_OP_SHAPE(3, 2) TM_OP_SHAPE(4, 2) TM_OP_SHAPE(5, 2)
+    TM_OP_SHAPE(1, 3) TM_OP_SHAPE(2, 3) TM_OP_SHAPE(3, 3)
+    TM_OP_SHAPE(1, 4) TM_OP_SHAPE(2, 4)
+    TM_OP_SHAPE(1, 5) TM_OP_SHAPE(2, 5)
+    TM_OP_SHAPE(1, 6) TM_OP_SHAPE(1, 7) TM_OP_SHAPE(1, 8)
+#undef TM_OP_SHAPE
+    default: return nullptr;
+  }
+}
+// One-pass backward of the fused conv (TM_CONV_ONEPASS=0: the receiver kernel and the sender term per edge, as
+// before; the results differ in rounding only).
+inline bool conv_onepass() {
+  static const bool v = env_on_prefix("TM_CONV_ONEPASS");
+  return v;
+}
+
 // Instruction-level forward kernel. TM_CONV_FWD=0: the previous loops (weighted inputs h * w written to a
 // scratch row per input component, then one auto-vectorised pass over the channels per output component; A/B,
 // bit-identical).
@@ -1303,6 +1427,7 @@ struct ConvOp : Op {
       }
     for (char h : hit) w_cover = w_cover && h;
     plan_recv();
+    plan_onepass();
     plan_fwd();
     plan_tile();
     plan_parity();
@@ -1402,6 +1527,73 @@ struct ConvOp : Op {
         a = b;
       }
       rb_ptr.push_back(int32_t(rblk.size()));
+    }
+  }
+
+  // Blocks of the one-pass kernel (op_block): as plan_recv with the hubs always the input components m1
+  struct OpBlock {
+    OpFn fn;
+    int32_t hub_off, pair_off;
+  };
+  std::vector<OpBlock> oblk;
+  std::vector<int32_t> ob_ptr, ob_hub, ob_part, ob_pid;
+  bool op_ok = false;
+  void plan_onepass() {
+    op_ok = true;
+    oblk.clear();
+    ob_hub.clear();
+    ob_part.clear();
+    ob_pid.clear();
+    ob_ptr.assign(1, 0);
+    struct Hub {
+      int32_t row;
+      std::vector<int32_t> part, pid;
+    };
+    for (const auto& I : ins) {
+      op_ok = op_ok && int64_t(std::max(I.d1, I.d2)) * C <= INT32_MAX;
+      std::vector<Hub> hubs;
+      for (int m = 0; m < I.d1; ++m) {
+        std::vector<int32_t> part, pid;
+        for (int q = I.mm_ptr[m]; q < I.mm_ptr[m + 1]; ++q) {
+          pid.push_back(I.mm_pairs[q]);
+          part.push_back(I.pM[I.mm_pairs[q]]);
+        }
+        const int n = int(part.size());
+        if (n == 0) continue;
+        const int pieces = (n + kRecvMaxPartners - 1) / kRecvMaxPartners;
+        for (int q = 0; q < pieces; ++q) {
+          const int a = n * q / pieces, b = n * (q + 1) / pieces;
+          Hub piece;
+          piece.row = m;
+          piece.part.assign(part.begin() + a, part.begin() + b);
+          piece.pid.assign(pid.begin() + a, pid.begin() + b);
+          hubs.push_back(std::move(piece));
+        }
+      }
+      bool first = true;
+      for (size_t a = 0; a < hubs.size();) {
+        const int np = int(hubs[a].part.size());
+        size_t b = a;
+        while (b < hubs.size() && int(hubs[b].part.size()) == np) ++b;
+        const int run = int(b - a), per = std::max(1, kRecvMaxPairs / np), nb = (run + per - 1) / per;
+        for (int q = 0; q < nb; ++q) {
+          const size_t h0 = a + size_t(run * q / nb), h1 = a + size_t(run * (q + 1) / nb);
+          OpBlock B;
+          B.fn = recv_store && first ? op_block_fn<true>(int(h1 - h0), np) : op_block_fn<false>(int(h1 - h0), np);
+          first = false;
+          B.hub_off = int32_t(ob_hub.size());
+          B.pair_off = int32_t(ob_part.size());
+          for (size_t h = h0; h < h1; ++h) {
+            ob_hub.push_back(int32_t(hubs[h].row * C));
+            for (int32_t row : hubs[h].part) ob_part.push_back(int32_t(row * C));
+            ob_pid.insert(ob_pid.end(), hubs[h].pid.begin(), hubs[h].pid.end());
+          }
+          op_ok = op_ok && B.fn != nullptr;
+          oblk.push_back(B);
+        }
+        a = b;
+      }
+      ob_ptr.push_back(int32_t(oblk.size()));
     }
   }
 
@@ -2015,6 +2207,18 @@ struct ConvOp : Op {
     const int32_t* const rbq = rb_part.data();
     const int32_t* const rbi = rb_pid.data();
     const int64_t idim = ir_in.dim;
+    // One pass: each paired edge e = (n <- s) hands n's task its reverse edge e' = (s <- n). Every output of e' comes
+    // from the adjoint GO[s] of its receiver, and one sum per hub serves all three: dE/dY and dE/dr of e' (rows of
+    // e', which only this task writes) and its sender term dE/dH[n] (n's own row, summed in row order). Edge e
+    // itself is done in s's task, so the receiver kernel and the separate sender term (a second contraction against
+    // another adjoint) go. Unpaired edges (senders that are another rank's ghosts) keep the receiver kernel here
+    // and the residual sender pass below.
+    const bool onepass = conv_onepass() && fuse && recv_ins && op_ok;
+    const OpBlock* const obk = oblk.data();
+    const int32_t* const obp = ob_ptr.data();
+    const int32_t* const obh = ob_hub.data();
+    const int32_t* const obq = ob_part.data();
+    const int32_t* const obi = ob_pid.data();
 
     // receiver pass: dE/dY and dE/dr per edge (and, fused, dE/dH of node n through the reverse edges)
     [[maybe_unused]] const int chunk = conv_chunk(N);
@@ -2041,6 +2245,38 @@ struct ConvOp : Op {
         if (gw_zero) gw.zero(size_t(wncol));
         const bool fuse_e = fuse && (!resid || rv[size_t(e)] >= 0);  // this edge has a reverse edge
         TM_PC(Spline);
+        if (onepass && fuse_e) {  // e' = (s <- n): its dE/dY, dE/dr and its sender term dE/dH[n], from GO[s]
+          const int64_t e2 = rv[size_t(e)];
+          const int64_t s = g.sender[e];
+          const real* Y2 = Yv.data.data() + e2 * nY;
+          real* gY2 = Yv.grad.data() + e2 * nY;
+          for (size_t ii = 0; ii < ins.size(); ++ii) {
+            const Instr& I = ins[ii];
+            const auto& Bi = ir_in.b[I.in_block];
+            const auto& Bo = ir_out.b[I.out_block];
+            const real* hb = H + N * Bi.off + n * I.d1 * Cn;
+            const real* gos = GO + N * Bo.off + s * I.d2 * Cn;
+            const real* __restrict wb = wp + (I.w_off - wcol0);
+            real* __restrict gwb = gw.p + (I.w_off - wcol0);
+            real* T = Tr.p + t_off[ii];
+            real* gt = gT.p + t_off[ii];
+            pair_T(I, Y2, T);
+            for (int32_t bi = obp[ii]; bi < obp[ii + 1]; ++bi) {
+              const OpBlock& B = obk[bi];
+              B.fn(hb, gos, obh + B.hub_off, obq + B.pair_off, obi + B.pair_off, T, wb, gwb, gt, gacc.p + Bi.off, Cn);
+            }
+            const int npair = int(I.pM.size());
+            for (int pi = 0; pi < npair; ++pi) {
+              const real gp = gt[pi];
+              for (int k = I.pair_k[pi]; k < I.pair_k[pi + 1]; ++k)
+                gY2[I.sh_off + I.tm2[k]] += I.tcg[k] * gp;
+            }
+          }
+          TM_PC(Recv);
+          R.add_grad(e2, gw.p, dwp, gr, gw_set);
+          TM_PC(Spline);
+          continue;
+        }
         const real* Y = Yv.data.data() + e * nY;
         real* gY = Yv.grad.data() + e * nY;
         const int64_t s = g.sender[e];
