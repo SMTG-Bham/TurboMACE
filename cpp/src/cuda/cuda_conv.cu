@@ -915,6 +915,7 @@ struct CConv : COp {
   cuda_detail::DriverModule jit_mod;  // NVRTC-specialised receiver backward (paths and CG baked in)
   CUfunction jit_recv = nullptr, jit_fwd = nullptr, jit_send = nullptr;
   CUfunction jit_recv_fused = nullptr;  // receiver pass that also forms dE/dH through reverse edges
+  CUfunction jit_fwd_pair = nullptr;  // Two channels per lane for large SM100 graphs.
   CUfunction jit_fwd_l0 = nullptr, jit_recv_l0 = nullptr;  // scalar-input forward and receiver (TM_CONV_L0, #767)
   bool l0_bounds_off = false;    // they spilled under their launch bounds: compiled without
   int64_t l0_calls[2] = {0, 0};                             // their passes ([forward, receiver]; TM_DEBUG notes the first)
@@ -3413,8 +3414,13 @@ __device__ __forceinline__ float mx_w(const float* row, long long c, float s, fl
     o << "}\n";
     return o.str();
   }
+  bool pair_eligible() const {
+    static const bool automatic = !std::getenv("TM_FWD_CPT") && !std::getenv("TM_CONV_FWD_BOUNDS");
+    return sm100 && automatic && std::is_same_v<fp, float> && host.C == 128 && input_has_l() &&
+           !h16_jit && !fwd_staged() && host.ir_out.dim / host.C == 40;
+  }
   std::string gen_fwd_kernel(int NY, bool wm, std::vector<int> sel = {}, const std::string& gname = "",
-                             bool own = true) const {
+                             bool own = true, bool paired = false) const {
     if (fwd_staged()) return gen_fwd_staged(NY, wm, std::move(sel), gname, own);
     const bool full = sel.empty();
     if (full) sel = all_paths();
@@ -3430,14 +3436,15 @@ __device__ __forceinline__ float mx_w(const float* row, long long c, float s, fl
       nco = full ? int(host.ir_out.dim / Cc) : base + 2 * host.ir_out.b[size_t(b)].l + 1;
     }
     if (blocks.empty()) nco = full ? int(host.ir_out.dim / Cc) : 1;
-    const int cpt = fwd_cpt();
-    if (!full) o << "#undef NCO\n#undef FCPT\n";  // the unsplit kernel, if present, came first
+    const int cpt = paired ? 2 : fwd_cpt();
+    if (!full || paired) o << "#undef NCO\n#undef FCPT\n";  // the unsplit kernel, if present, came first
     o << "#define NCO " << nco << "\n#define FCPT " << cpt << "\n";
     o << R"SRC(
 )SRC";
     // launch bounds: the same occupancy as before, but ptxas may then use the registers that occupancy leaves
     // free (it kept them unused and interleaved the edge's loads with the arithmetic)
-    const int lb = fwd_bounds_off[wm ? 1 : 0] ? 0 : fwd_min_blocks();
+    // The paired kernel has twice the accumulators. Leave its register count unconstrained.
+    const int lb = (paired || fwd_bounds_off[wm ? 1 : 0]) ? 0 : fwd_min_blocks();
     o << "extern \"C\" __global__ void ";
     if (lb > 0) o << "__launch_bounds__(128, " << lb << ") ";
     o << "conv_fwd_jit" << (wm ? "_wm" : "") << gname << R"SRC((long long N, long long NH, int C, DSpline sp,
@@ -3445,10 +3452,19 @@ __device__ __forceinline__ float mx_w(const float* row, long long c, float s, fl
     const int* __restrict__ species_r, const double* __restrict__ r,
     const fp* __restrict__ Y, const fp* __restrict__ H, fp* __restrict__ O, const int* __restrict__ lq,
     const fp2* __restrict__ lt, int J, long long n_beg, const int* __restrict__ lp) {
-  // J warps share a (node, slab) on small graphs, each over every J-th edge, then add their sums in warp order
-  // through shared memory (J = 1: one warp, no barrier; J divides the 4 warps of a block)
-  const long long wid = ((long long)blockIdx.x * blockDim.x + threadIdx.x) >> 5;
-  const int lane = threadIdx.x & 31;
+)SRC";
+    if (paired) o << "  C = 128; J = 1;\n";
+    o << R"SRC(  // J warps share a (node, slab) on small graphs. For J = 1 no reduction is required.
+  long long wid = ((long long)blockIdx.x * blockDim.x + threadIdx.x) >> 5;
+)SRC";
+    if (paired) o << R"SRC(  // Visit the same 64 channels across a tile before switching slabs.
+  // Keep the partial tile in row order.
+  constexpr int T = 2048;
+  const long long base = wid & ~(2LL * T - 1);
+  const int slot = int(wid - base);
+  if (base + 2 * T <= 2 * N) wid = base + 2 * (slot % T) + slot / T;
+)SRC";
+    o << R"SRC(  const int lane = threadIdx.x & 31;
   const int jj = (int)(wid % J);
   const int slabs = (C + 32 * FCPT - 1) / (32 * FCPT);
   const long long n = n_beg + (wid / J) / slabs;  // (rows n_beg .. N: TM_HALO_OVERLAP runs a range)
@@ -4006,6 +4022,7 @@ __device__ __forceinline__ float mx_w(const float* row, long long c, float s, fl
                       (want_gh ? gen_recv_src(NY, wm, false, false, {}, "", true) : std::string()) +
                       (ga_on(wm) ? gen_recv_src(NY, wm, false, false, {}, "", false, true) : std::string()) +
                       (!wm && l0_able(NY) ? gen_fwd_l0(NY) + gen_recv_l0(NY) : std::string());
+    if (!wm && pair_eligible()) src += gen_fwd_kernel(NY, false, {}, "_pair", true, true);
     for (int p = 0; p < 3; ++p) {
       grp[p].clear();
       if (!split_built("frs"[p])) continue;
@@ -4028,8 +4045,9 @@ __device__ __forceinline__ float mx_w(const float* row, long long c, float s, fl
     const bool wm = !(E.val(in[2]).provider && E.opt.spline);
     if (wm ? (jit_wm_tried || !jit_materialised()) : jit_tried) return;
     // kept for build_jit_recv (the same program: generated and hashed once per first call)
-    kept_src[wm] = jit_src(E, wm);
     kept_arch[wm] = nvrtc_architecture(E.device);
+    sm100 = kept_arch[wm] == "--gpu-architecture=sm_100";
+    kept_src[wm] = jit_src(E, wm);
     const cuda_detail::NvrtcHeader header{"cuda_math.cuh", cuda_detail::cuda_math_source};
     kept_key[wm] = cuda_detail::nvrtc_cache_key(kept_src[wm], "conv_recv.cu", kept_arch[wm], &header);
     cuda_detail::NvrtcPrefetch::get().submit(&E, kept_src[wm], "conv_recv.cu", kept_arch[wm], &header,
@@ -4078,6 +4096,9 @@ __device__ __forceinline__ float mx_w(const float* row, long long c, float s, fl
                       (!want_gh || cuModuleGetFunction(&f_gh, mod, ("conv_recv_gh_jit" + sfx).c_str()) == CUDA_SUCCESS) &&
                       (!want_ga || cuModuleGetFunction(&f_ga, mod, ("conv_recv_ga_jit" + sfx).c_str()) == CUDA_SUCCESS));
       if (!wm) {  // scalar-input kernels: where the program has them (else, or on failure, the general ones)
+        if (load_failed || !pair_eligible() ||
+            cuModuleGetFunction(&jit_fwd_pair, mod, "conv_fwd_jit_pair") != CUDA_SUCCESS)
+          jit_fwd_pair = nullptr;
         const bool l0 = l0_able(int(E.values[0].cols));
         if (!l0 || cuModuleGetFunction(&jit_fwd_l0, mod, "conv_fwd_l0_jit") != CUDA_SUCCESS) jit_fwd_l0 = nullptr;
         if (!l0 || cuModuleGetFunction(&jit_recv_l0, mod, "conv_recv_l0_jit") != CUDA_SUCCESS) jit_recv_l0 = nullptr;
@@ -4090,7 +4111,7 @@ __device__ __forceinline__ float mx_w(const float* row, long long c, float s, fl
       }
       if (load_failed) {
         f_recv = f_fwd = f_send = f_gh = f_ga = nullptr;
-        if (!wm) jit_recv_fused = jit_fwd_l0 = jit_recv_l0 = nullptr;
+        if (!wm) jit_recv_fused = jit_fwd_pair = jit_fwd_l0 = jit_recv_l0 = nullptr;
         for (auto& v : gkw) v.clear();
         mod.reset();
       }
@@ -4208,6 +4229,10 @@ __device__ __forceinline__ float mx_w(const float* row, long long c, float s, fl
       cuFuncGetAttribute(&r, CU_FUNC_ATTRIBUTE_NUM_REGS, f);
       return r;
     };
+    if (!wm && spills(jit_fwd_pair)) {
+      if (env_flag("TM_DEBUG")) fprintf(stderr, "conv: paired forward spills, using the general kernel\n");
+      jit_fwd_pair = nullptr;
+    }
     if (!wm && (spills(jit_fwd_l0) || spills(jit_recv_l0))) {  // a scalar-input kernel spilt: the general kernels
       if (env_flag("TM_DEBUG"))
         fprintf(stderr, "conv: scalar-input kernels spill (forward %d, receiver %d registers): general kernels\n",
@@ -4239,6 +4264,7 @@ __device__ __forceinline__ float mx_w(const float* row, long long c, float s, fl
       }
       if (f_gh) regs("recv_gh_jit", f_gh, nullptr, -1);
       if (f_ga) regs("recv_ga_jit", f_ga, nullptr, -1);
+      if (!wm && jit_fwd_pair) regs("fwd_pair_jit", jit_fwd_pair, nullptr, -1);
       if (!wm && jit_fwd_l0) regs("fwd_l0_jit", jit_fwd_l0, nullptr, -1);
       if (!wm && jit_recv_l0) regs("recv_l0_jit", jit_recv_l0, nullptr, -1);
     }
@@ -4637,7 +4663,12 @@ __device__ __forceinline__ float mx_w(const float* row, long long c, float s, fl
       }
       if (l0 && l0_calls[0]++ == 0 && env_flag("TM_DEBUG"))
         fprintf(stderr, "conv: scalar-input forward kernel in use (%d channels per lane)\n", l0_cpt());
-      const int cpt = l0 ? l0_cpt() : fwd_cpt();
+      // Use whole-graph size across tile replays. Require a single warp per slab so
+      // changing the slab width never changes an edge reduction or its shared memory.
+      const bool paired = !l0 && jit_fwd_pair && spline_w(E) && !E.mixed && !E.halo.on && !E.alch &&
+                          E.g.N >= 24LL * E.n_sm && !split_on(E, 'f') && fwd_split(E, 2) == 1;
+      if (paired) kf = jit_fwd_pair;
+      const int cpt = l0 ? l0_cpt() : paired ? 2 : fwd_cpt();
       int Ji = fwd_split(E, cpt);
       static const bool auto_split = !std::getenv("TM_FWD_J") && !std::getenv("TM_FWD_JW");
       if (auto_split && mid_size(E) && !l0 && spline_w(E) && input_has_l() && conv_atomic_env())
