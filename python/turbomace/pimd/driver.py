@@ -127,6 +127,12 @@ class PIMDResult:
     exchanges : tuple of int or None
         With replica exchange, ``(attempts, accepted)`` of the swaps between this walker and the next one up its
         group (by temperature or window centre; ``(0, 0)`` for the last), across restarts.
+    exchange_balance : dict or None
+        With replica exchange, the exchange balance of the same pair (:mod:`turbomace.md.exchange`): ``downhill``
+        (attempts with ``D > 0``), ``uphill_acceptance`` (the summed ``exp(D)`` of the attempts with ``D < 0``, equal to
+        ``downhill`` within error when both walkers are at equilibrium) and ``balance_z`` (their difference over its
+        standard error from block sums; ``nan`` before two whole blocks), across restarts from checkpoints that hold
+        it. A :class:`~turbomace.TurboMACEWarning` names a pair beyond ``|z| > 6``. ``None`` for the last walker.
     steps : int
         Steps completed.
     failed : bool
@@ -158,6 +164,7 @@ class PIMDResult:
     exchanges: Optional[tuple] = None
     centroid_dipole: Optional[np.ndarray] = None
     hma: Optional[HarmonicEstimates] = None
+    exchange_balance: Optional[dict] = None
 
     def mean(self, name: str, discard: float = 0.0, reweight: Optional[str] = None,
              temperature: Optional[float] = None):
@@ -1000,6 +1007,9 @@ class _Run:
         if exchange is not None:
             self.ex_row = {int(w): i for i, w in enumerate(state.walker_ids)}
             self.ex_counts = torch.zeros((state.W, 2), dtype=torch.int64, device=state.device)
+            from ..md.exchange import balance_rows
+
+            self.ex_balance = balance_rows(state.W, state.device)  # turbomace.md.exchange's balance, per pair
         self.constraint = constraint  # (cv, walker id -> value), or None
         self.contraction = contraction  # (full model, P2) of a contracted run, or None
         self.callback = callback
@@ -1536,6 +1546,12 @@ class _Run:
             for wid in failed:
                 if f"failed_ex_counts_{wid}" in arrays:
                     self.ex_counts[self.ex_row[wid]] = torch.as_tensor(arrays[f"failed_ex_counts_{wid}"], device=dev)
+        if self.exchange is not None and "ex_balance" in arrays:  # checkpoints from before #736 have none
+            rows = [self.ex_row[int(w)] for w in st.walker_ids]
+            self.ex_balance[rows] = torch.as_tensor(arrays["ex_balance"], device=dev)
+            for wid in failed:
+                if f"failed_ex_balance_{wid}" in arrays:
+                    self.ex_balance[self.ex_row[wid]] = torch.as_tensor(arrays[f"failed_ex_balance_{wid}"], device=dev)
         self.B = torch.zeros(st.W, dtype=torch.float64, device=dev)
         ckpt.truncate_outputs({str(self.dir / k): v for k, v in meta.get("outputs", {}).items()})
         for p in self._traj_files():  # frames written after the checkpoint, in files it did not know
@@ -1720,6 +1736,10 @@ class _Run:
             arrays["ex_counts"] = counts[[self.ex_row[int(w)] for w in st.walker_ids]]
             for wid in self.failed:
                 arrays[f"failed_ex_counts_{wid}"] = counts[self.ex_row[wid]]
+            balance = self.ex_balance.cpu().numpy()
+            arrays["ex_balance"] = balance[[self.ex_row[int(w)] for w in st.walker_ids]]
+            for wid in self.failed:
+                arrays[f"failed_ex_balance_{wid}"] = balance[self.ex_row[wid]]
         arrays.update(numbers=st.numbers, pbc=st.pbc, walker_ids=st.walker_ids, offsets=st.offsets)
         for wid, (_, qf, pf) in self.failed.items():  # a failed walker's last paths survive a restart
             if qf is not None:
@@ -1798,6 +1818,19 @@ class _Run:
         self._end_of_step(n, self._record(n))
 
     # ------------------------------------------------------------------ replica exchange
+    def _exchange_balance(self):
+        """``{walker id: dict}``: the exchange balance of each walker's pair with the next one up its group (none for
+        the last), warning for a pair beyond ``|z| > 6`` (:func:`turbomace.md.exchange.balance_summary`)."""
+        from ..md.exchange import balance_summary
+
+        rows = self.ex_balance.cpu().numpy()
+        out = {}
+        for ids in self.exchange[2]:
+            for m, wid in enumerate(ids[:-1]):
+                down, up, z = balance_summary(rows[self.ex_row[wid]], f"walker {wid} and walker {ids[m + 1]}")
+                out[wid] = {"downhill": down, "uphill_acceptance": up, "balance_z": z}
+        return out
+
     def _hamiltonian(self):
         """``H_P`` (plus ``P B``) of every walker ``[W]``, in normal modes with the walkers' own springs."""
         st = self.state
@@ -1811,6 +1844,7 @@ class _Run:
         """Swap paths between neighbours of every group (:mod:`turbomace.pimd.exchange`) at step ``n``."""
         import torch
 
+        from ..md.exchange import balance_add, metropolis
         from .exchange import uniforms
 
         st = self.state
@@ -1872,10 +1906,11 @@ class _Run:
             self.F.copy_(F0[:, aperm])
             if W0 is not None:
                 self.Wv.copy_(W0[:, wperm])
-        accept = torch.isfinite(delta) & (u < torch.exp(torch.clamp(delta, max=0.0)))
+        accept = metropolis(delta, u)
         rows = torch.as_tensor([self.ex_row[wid] for _, _, _, wid in pairs], device=dev)
         self.ex_counts[rows, 0] += 1
         self.ex_counts[rows, 1] += accept
+        self.ex_balance = balance_add(self.ex_balance, rows, delta)  # D of each pair, as decided
         kw = torch.zeros(st.W, dtype=torch.bool, device=dev)
         kw[wa] = accept
         kw[wb] = accept
@@ -2034,6 +2069,7 @@ class _Run:
         e = potential.detach().cpu().numpy()
         cells_now = st.cells.detach().cpu().numpy()
         counts = self.ex_counts.tolist() if self.exchange is not None else None
+        balance = self._exchange_balance() if self.exchange is not None else {}
         out = []
         for i, at in enumerate(self.items):
             wid = self.all_ids[i]
@@ -2078,7 +2114,7 @@ class _Run:
                 kinetic_cv_atoms=fr["kinetic_cv_atoms"], centroid_momenta=fr["centroid_momenta"],
                 centroid_forces=fr["centroid_forces"], kinetic_cv_tensors=fr.get("kinetic_cv_tensors"),
                 trajectory_cells=fr.get("cells"), centroid_dipole=fr.get("centroid_dipole"),
-                exchanges=None if counts is None else tuple(counts[i]),
+                exchanges=None if counts is None else tuple(counts[i]), exchange_balance=balance.get(wid),
                 steps=int(step), failed=failed, config=self.config.to_dict(), structure_id=wid))
         return out
 

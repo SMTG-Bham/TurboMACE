@@ -9,14 +9,9 @@ same values with receiver tiles, per-tile geometry or not (the tiles add both ha
 import numpy as np
 import pytest
 
-from turbomace import _core
-from support.devices import cuda_available
+from support.devices import requires_cuda
 
-DEVICES = ["cpu"] + (["cuda"] if _core.has_cuda else [])
-
-
-def _cuda_ok():
-    return cuda_available()
+DEVICES = ["cpu", pytest.param("cuda", marks=[pytest.mark.cuda, requires_cuda])]
 
 
 @pytest.fixture(scope="module")
@@ -79,8 +74,6 @@ def _atom_virials(tm, atoms, device):
 @pytest.mark.parametrize("kind", ["residual", "att"])
 @pytest.mark.parametrize("device", DEVICES)
 def test_atom_virials_match_mace(models, device, kind):
-    if device == "cuda" and not _cuda_ok():
-        pytest.skip("needs a CUDA device")
     from turbomace import load
 
     model, program = models[kind]
@@ -97,10 +90,10 @@ def test_atom_virials_match_mace(models, device, kind):
     tm.compute(atoms, forces=True, stress=True)  # unset: nothing is written any more
 
 
+@pytest.mark.cuda
+@requires_cuda
 @pytest.mark.parametrize("geometry", [1, 0])
 def test_cuda_atom_virials_with_tiles(models, geometry):
-    if not _cuda_ok():
-        pytest.skip("needs a CUDA device")
     from turbomace import load
 
     _, program = models["residual"]
@@ -120,8 +113,6 @@ def test_cuda_atom_virials_with_tiles(models, geometry):
 
 @pytest.mark.parametrize("device", DEVICES)
 def test_polar_models_refuse_atom_virials(device):
-    if device == "cuda" and not _cuda_ok():
-        pytest.skip("needs a CUDA device")
     import torch
 
     try:

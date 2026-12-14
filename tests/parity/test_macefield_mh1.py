@@ -38,9 +38,9 @@ def mh1(tmp_path_factory):
     from ase import Atoms
 
     out = tmp_path_factory.mktemp("mh1")
-    script = Path(__file__).resolve().parents[1] / "support" / "macefield_mh1_oracle.py"
+    script = Path(__file__).resolve().parents[1] / "support" / "macefield_oracle.py"
     env = dict(os.environ, PYTHONPATH=os.pathsep.join(filter(None, [_OVERLAY, os.environ.get("PYTHONPATH", "")])))
-    run = subprocess.run([sys.executable, "-W", "ignore", str(script), _CKPT,
+    run = subprocess.run([sys.executable, "-W", "ignore", str(script), "heads", _CKPT,
                           str(Path(_DIR) / "batio3" / "batio3_qe_train_sample.extxyz"), str(out), *map(str, FIELD)],
                          env=env, capture_output=True, text=True)
     assert run.returncode == 0, run.stderr[-3000:]

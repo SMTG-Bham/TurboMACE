@@ -478,9 +478,14 @@ void PairTurboMACE::load_model()
   }
 }
 
+// Columns per halo message (the chunk keyword, else the default): on the CPU every layer input in one message (one
+// round of the exchange per layer input: chunk 512 against 256 is 0.6-1.6% faster on Grace for MACE-MP-0 and
+// MACE-MPA-0, whose layer inputs are 512 columns wide, bit-identical, jobs 5999862), on a GPU at most 256 columns
+// (the staging buffers hold rows x chunk)
 int64_t PairTurboMACE::chunk_width() const
 {
-  return std::min<int64_t>(chunk, halo_cols);
+  const int64_t c = chunk > 0 ? chunk : on_cpu ? halo_cols : 256;
+  return std::min<int64_t>(c, halo_cols);
 }
 
 void PairTurboMACE::coeff(int narg, char **arg)

@@ -35,19 +35,13 @@ namespace turbomace::simd {
 // Helpers of the instruction-level receiver kernel (recv_block).
 // Broadcast from a vector initialiser: one broadcast instruction (splat's element loop compiles to a chain of
 // inserts, five shuffles per value).
+template <class T, size_t... I>
+__attribute__((always_inline)) inline typename Vec<T>::v bcast_(T x, std::index_sequence<I...>) {
+  return typename Vec<T>::v{((void)I, x)...};
+}
 template <class T>
 __attribute__((always_inline)) inline typename Vec<T>::v bcast(T x) {
-#if TM_SIMD_BYTES == 32
-  if constexpr (sizeof(T) == 4) {
-    typename Vec<T>::v r = {x, x, x, x, x, x, x, x};
-    return r;
-  } else {
-    typename Vec<T>::v r = {x, x, x, x};
-    return r;
-  }
-#else
-  return splat<T>(x);
-#endif
+  return bcast_<T>(x, std::make_index_sequence<Vec<T>::W>{});
 }
 // hsum (same pairwise tree over the lanes), always inlined: the kernels call it once per pair
 template <class T>
@@ -743,7 +737,7 @@ __attribute__((always_inline)) inline typename simd::Vec<D>::v tile_f2d(const fl
   return r;
 #endif
 }
-// Vector types of the tiled kernel. TileY: the build's vectors (simd::Vec, 32 bytes). TileZ (builds with
+// Vector types of the tiled kernel. TileY: the build's vectors (simd::Vec, TM_SIMD_BYTES). TileZ (builds with
 // AVX-512, i.e. the v4 module): 64-byte vectors. The kernel has no operation across lanes, so every lane does the
 // same operations with either type and the results are the same bits.
 template <class T>

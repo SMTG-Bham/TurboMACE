@@ -1,8 +1,8 @@
-// Whole-vector helpers of the host ATM kernel, on the 32-byte vectors of the CPU engine
-// (cpp/src/cpu/simd.hpp: GCC/Clang vector extensions, 4 doubles; targets without 256-bit registers lower
-// them to narrower instructions). The host dispersion library is float64 only and is built once per CPU
-// module (baseline, x86-64-v3, x86-64-v4 with 256-bit vectors preferred), so everything here is compiled
-// for the three instruction sets from one source.
+// Whole-vector helpers of the host ATM kernel, on the vectors of the CPU engine (cpp/src/cpu/simd.hpp:
+// GCC/Clang vector extensions; 32 bytes, 4 doubles, on x86, where the baseline module lowers them to narrower
+// instructions; 16 bytes, 2 doubles, on other architectures). The host dispersion library is float64 only and is
+// built once per CPU module (baseline, x86-64-v3, x86-64-v4 with 256-bit vectors preferred), so everything here is
+// compiled for the three instruction sets from one source.
 //
 // simd.hpp has no square root, fused multiply-add or cube root. The first two are correctly rounded IEEE
 // operations, so the vector forms return the bits of std::sqrt and std::fma lane by lane; the cube root is

@@ -518,7 +518,7 @@ void* tm_load_program(const char* path, const char* head, int fp32, int device, 
     if (!path) throw std::invalid_argument("no model path");
     if (tol <= 0) tol = 1e-7;
     const int64_t MiB = int64_t(1) << 20;
-    const turbomace::tmace::Lowered L = turbomace::tmace::read(path, head);
+    turbomace::tmace::Lowered L = turbomace::tmace::read(path, head);
     // polar models: the CUDA engine all-reduces the long-range sums over the ranks; the CPU and Metal engines
     // run them on one rank with the ghosts folded onto their owners
     auto s = std::make_unique<State>();
@@ -551,6 +551,7 @@ void* tm_load_program(const char* path, const char* head, int fp32, int device, 
     }
     if (device < 0) {  // CPU (turbomace.model.default_spline_budget: 4 GiB; over it the exact radial MLP)
       if (budget <= 0) budget = 4096 * MiB;
+      if (turbomace::tmace::default_lin_fold()) turbomace::tmace::fold_linears(L);  // (#771; the CUDA engine composes its own)
       s->kind = fp32 ? kCpu32 : kCpu64;
       s->engine = fp32 ? tm_cpu().build_32(L, tol, budget) : tm_cpu().build_64(L, tol, budget);
       return s.release();
