@@ -195,6 +195,8 @@
 - The incremental spline-table checks for the CPU and CUDA are one file, `tests/backends/test_table_incremental.py`,
   with a device parameter. The two files it replaces ran the same child script, which differed only in `device=`.
   The CUDA cases keep the `cuda` marker and the host build (`TM_TABLE_DEVICE=0`).
+- The CUDA cases of `tests/interfaces/test_atom_virials.py` carry the `cuda` marker. They were chosen by
+  `_core.has_cuda` without it, so `-m "not cuda"` ran them on a CUDA machine and `-m cuda` never selected them.
 
 ## 0.1.1 (2026-12-12)
 
