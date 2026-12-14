@@ -949,7 +949,7 @@ __global__ void __launch_bounds__(lsm::T2THREADS, 2) k_lin_tc2(const __grid_cons
 // through registers into double-buffered shared memory (A transposed, so the 8 row values are two 16-byte reads).
 // SC as k_lin_tc2's: 1, the outputs times 1 / (a rho + b) (forward); 2, the A rows times it as they are read (backward).
 namespace lsm {
-constexpr int DM = 64, DK = 16, DS = 3, DAS = DK + 4;  // fp64 tile rows, K chunk, stages, A row stride (doubles)
+constexpr int DM = 64, DK = 16, DAS = DK + 4;  // fp64 tile rows, K chunk, A row stride (doubles)
 template <int BN> constexpr int d_bs() { return BN + 4; }   // forward B row stride
 // A full tile has B in forward orientation. At BN=64, omitting the unused transposed
 // layout reduces three stages from 61440 to 56832 bytes, allowing four CTAs on SM100.
@@ -957,7 +957,12 @@ template <int BN, bool Full = false> constexpr int d_stage() {
   constexpr int b = DK * d_bs<BN>();
   return DM * DAS + (Full || b > BN * DAS ? b : BN * DAS);
 }
-template <int BN, bool Full = false> constexpr int d_smem() { return DS * d_stage<BN, Full>() * 8; }
+// SM100 fixed K=128 processes eight chunks. A four-stage pipeline lets the
+// compiler unroll those into two rounds with constant shared memory offsets.
+constexpr int d_stages(bool fixed) { return fixed ? 4 : 3; }
+template <int BN, bool Full = false> constexpr int d_smem(bool fixed = false) {
+  return d_stages(fixed) * d_stage<BN, Full>() * 8;
+}
 constexpr int SM_ = 128, SK = 8;  // fp32 SIMT tile rows, K chunk
 }
 // SM100: the complete 64-column tiles can skip the cp.async padding predicates
@@ -986,7 +991,7 @@ __global__ void __launch_bounds__(BN * 2) k_lin_dmma(const __grid_constant__ lsm
   if constexpr (sizeof(fp) == 8) {
     using namespace lsm;
     constexpr int NTH = BN * 2, WN = BN / 32;  // warps: 2 x WN, 32 x 32 each
-    constexpr int BS = d_bs<BN>(), STG = d_stage<BN, Full>();
+    constexpr int BS = d_bs<BN>(), STG = d_stage<BN, Full>(), DS = d_stages(Fixed);
     extern __shared__ __align__(16) double smd[];
     const int b = int(blockIdx.x);
     int si = 0;
@@ -1049,6 +1054,7 @@ __global__ void __launch_bounds__(BN * 2) k_lin_dmma(const __grid_constant__ lsm
       if (s < nst) issue(s);
       asm volatile("cp.async.commit_group;");
     }
+#pragma unroll (Fixed ? 128 / DK : 1)
     for (int s = 0; s < nst; ++s) {
       asm volatile("cp.async.wait_group %0;" ::"n"(DS - 2));
       __syncthreads();  // stage s landed; every warp is done with the stage the next load overwrites
@@ -1632,10 +1638,11 @@ bool lin_gemms(CudaEngineImpl& E, const std::vector<LinGemm>& g, const LinScale*
         a.sa = sc->a;
         a.sb = sc->b;
       }
-      if (full && dmma_fixed(a))
+      const bool fixed = full && dmma_fixed(a);
+      if (fixed)
         kf = !sc ? k_lin_dmma<64, 0, true, true> : sc->mode == 1 ? k_lin_dmma<64, 1, true, true>
                                                                   : k_lin_dmma<64, 2, true, true>;
-      const int smem = full ? lsm::d_smem<64, true>() : lsm::d_smem<64>();
+      const int smem = full ? lsm::d_smem<64, true>(fixed) : lsm::d_smem<64>();
       CK(cudaFuncSetAttribute(kf, cudaFuncAttributeMaxDynamicSharedMemorySize, smem));
       kf<<<unsigned(ncta), 128, size_t(smem), E.stream>>>(a);
     } else if (rex) {
@@ -2158,11 +2165,12 @@ struct CLinear : COp {
           auto kf = bbn == 128 ? (sc == 2 ? k_lin_dmma<128, 2> : sc ? k_lin_dmma<128, 1> : k_lin_dmma<128, 0>)
                                : (sc == 2 ? k_lin_dmma<64, 2> : sc ? k_lin_dmma<64, 1> : k_lin_dmma<64, 0>);
           const bool full = bbn == 64 && dmma_sm100 && dmma_full(A);
-          if (full && dmma_fixed(A))
+          const bool fixed = full && dmma_fixed(A);
+          if (fixed)
             kf = sc == 2 ? k_lin_dmma<64, 2, true, true> : sc ? k_lin_dmma<64, 1, true, true> : k_lin_dmma<64, 0, true, true>;
           else if (full)
             kf = sc == 2 ? k_lin_dmma<64, 2, true> : sc ? k_lin_dmma<64, 1, true> : k_lin_dmma<64, 0, true>;
-          const int smem = full ? lsm::d_smem<64, true>() : bbn == 128 ? lsm::d_smem<128>() : lsm::d_smem<64>();
+          const int smem = full ? lsm::d_smem<64, true>(fixed) : bbn == 128 ? lsm::d_smem<128>() : lsm::d_smem<64>();
           CK(cudaFuncSetAttribute(kf, cudaFuncAttributeMaxDynamicSharedMemorySize, smem));  // (above 48 KB)
           kf<<<unsigned(ncta), unsigned(2 * bbn), size_t(smem), E.stream>>>(A);
         } else {
