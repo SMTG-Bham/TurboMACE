@@ -69,6 +69,24 @@ relaxed = Relaxation(model, optimizer=FIRE(), domains="auto").run(atoms, fmax=0.
 
 The default cell filter also relaxes the cell; pass `cell=NoCell()`, also from `turbomace.relax`, to keep it fixed. The supported optimisers are `FIRE`, `FIRE2`, `LBFGS`, `LBFGSLineSearch`, `MDMin`, `BFGS`, `BFGSLineSearch` and `CellAwareBFGS`. The BFGS family collects a dense matrix over all atoms on every rank, so use `FIRE` or `LBFGS` for large structures. `balance=True` moves the domain boundaries to even out the work before relaxing. See [Structure relaxation](relax.md) for the optimisers and cell filters.
 
+## Run domains on the CPU sockets
+
+On a CPU node with several sockets, the same scripts can run one domain per socket, each socket driven by its own process. Every process keeps its threads and memory on its socket. With all ranks on one node, ghost data moves through shared memory; across nodes it moves through gloo. Start the ranks on the CPU and load the model there:
+
+```python
+rank, size, device = init_from_slurm("gloo", device="cpu")
+model = tm.load("model.tmace", device="cpu", precision="fp32")
+```
+
+The rest of `run_md.py`, and `Relaxation` with `domains`, are unchanged. On a two-socket node with 48 cores per socket, bind one task per socket:
+
+```bash
+export OMP_NUM_THREADS=48 OMP_PLACES=cores OMP_PROC_BIND=close
+srun -n 2 -c 48 --cpu-bind=cores -m block:block python run_md.py
+```
+
+Do not set `MKL_NUM_THREADS=1`: PyTorch then limits the engine to one thread. Two sockets beat one process over the whole node only for large structures. On two 48-core Xeon 8568Y+ sockets, one process per socket was 4-5% faster at 100,000 atoms and 5-6% slower at 11,000. Below that size, run one process with `OMP_NUM_THREADS` set to all cores. `TM_DD_SHM=0` moves the ghost data through gloo even on one node.
+
 ## Keep inputs and outputs distributed
 
 The examples above build the whole structure on every rank. For larger systems, each rank can build only its own atoms from a unit cell and keep its results local. `Grid` takes the cell, the number of ranks and the halo width (cutoff plus skin).
@@ -119,9 +137,9 @@ For MD, set `balance` on `MD` to an imbalance threshold such as 1.1. The domain 
 
 ## Check model and memory limits
 
-- Domain decomposition needs one NVIDIA GPU per rank and a single loaded model. `MultiGPU`, `SumModel`, `Committee` and `Electrostatics` are not supported.
+- Domain decomposition needs one NVIDIA GPU per rank, or one CPU process per domain in a gloo group (see above), and a single loaded model. `MultiGPU`, `SumModel`, `Committee` and `Electrostatics` are not supported.
 - Distributed MD excludes replica exchange, HMA, the Monte Carlo barostat and molecular barostat scaling. Use `checkpoint_dir` instead of `first_step` to continue a run.
 - Constraints gather the positions of the whole structure on every rank at every step. Check [Constraints and restraints](constraints.md) before using them at large scale.
 - A replicated ASE input supplies charge and spin from `atoms.info`. A `DistributedAtoms` input uses the defaults: charge 0, spin multiplicity 1.
-- Polar and MACELES models are supported, with their long-range sums combined over the ranks, but not with an external field. MACEField models and per-atom embedding inputs are not supported.
+- Polar and MACELES models are supported, with their long-range sums combined over the ranks, but not with an external field. On the CPU they are not supported yet. MACEField models and per-atom embedding inputs are not supported.
 - Memory depends on the local atoms, ghosts, two exchange buffers (`halo_buffer_mb`, 256 MB each by default) and available host memory. Use [Performance](../performance.md) for measured capacity and scaling.

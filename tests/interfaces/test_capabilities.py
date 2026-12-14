@@ -138,16 +138,12 @@ def probe_create_graph_rejected(models, backend, program, atoms):
         torch.autograd.grad(e.sum(), pos, create_graph=True)
 
 
-def probe_domains_need_cuda(models, backend, program, atoms):
-    import torch
-
+def probe_domains_reject_metal(models, backend, program, atoms):
     from turbomace.domain_decomposition import execution
 
-    _model(models, backend)
-    if torch.cuda.is_available():
-        pytest.skip("a CUDA device is visible: the check passes there")
-    with pytest.raises(ValueError, match="needs CUDA"):
-        execution._device()
+    tm = _model(models, backend)
+    with pytest.raises(ValueError, match="does not run Metal models"):
+        execution._model(tm, "cpu")
 
 
 def probe_multigpu_rejects_model(models, backend, program, atoms):

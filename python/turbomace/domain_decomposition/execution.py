@@ -22,9 +22,21 @@ def _require_dist():
         )
 
 
-def _device():
+def _device(model=None):
+    """This rank's device for ``domains=``: the CPU for a CPU model (or a configuration that loads one with
+    ``device="cpu"``) and when the ranks run on the CPU (``init_from_slurm("gloo", device="cpu")``, or a gloo group
+    without a visible GPU: one process per domain, typically one per socket, #577); otherwise this process's GPU."""
+    from .comm import cpu_ranks
+
+    if hasattr(model, "compute_torch"):
+        asked = getattr(model, "device", None)
+    else:
+        asked = (getattr(model, "_options", None) or {}).get("device")
+    if (asked is not None and str(asked).split(":")[0] == "cpu") or cpu_ranks():
+        return torch.device("cpu")
     if not torch.cuda.is_available():
-        raise ValueError("domains= needs CUDA (one GPU per rank)")
+        raise ValueError("domains= needs CUDA (one GPU per rank), or CPU ranks in a gloo group "
+                         "(init_from_slurm('gloo', device='cpu'))")
     return torch.device("cuda", torch.cuda.current_device())
 
 
@@ -34,7 +46,12 @@ def _model(model, dev, precision="fp64", **load_options):
             from ..model import as_model
 
             model = as_model(model, **load_options)
-        if not getattr(model, "is_cuda", False):
+        if getattr(model, "is_metal", False):
+            raise ValueError("domains= does not run Metal models: CUDA, or the CPU (one gloo process per domain)")
+        if torch.device(dev).type == "cpu":
+            if str(getattr(model, "device", "")).split(":")[0] != "cpu":
+                raise ValueError("CPU ranks need a CPU model (load(..., device='cpu'))")
+        elif not getattr(model, "is_cuda", False):
             raise ValueError(
                 "domains= needs the model on this rank's GPU (load(..., device='cuda:<local rank>'))"
             )
@@ -144,7 +161,7 @@ def setup(
     resume_dir=None,
     constraints=None,
 ):
-    """Common set-up of the multi-GPU md and relax: (tm, dev, comm, DomainSystem, input ase.Atoms or None,
+    """Common set-up of the ``domains=`` md and relax (GPU ranks, or CPU ranks in a gloo group): (tm, dev, comm, DomainSystem, input ase.Atoms or None,
     total atoms, single input, first step). With ``resume_dir`` holding a checkpoint, the atoms come from it.
     """
     from .comm import Comm
@@ -153,7 +170,7 @@ def setup(
     from .._batching import _structure_list
 
     _require_dist()
-    dev = _device()
+    dev = _device(model)
     comm = Comm()
     from .._simulation import _SimulationConfig
 

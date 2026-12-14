@@ -35,6 +35,21 @@ def connect_timeout(value=None) -> float:
     return t
 
 
+_CPU_RANKS = False  # init_from_slurm(device="cpu") started this process's ranks on the CPU
+
+
+def cpu_ranks() -> bool:
+    """Whether this process's ranks run on the CPU: started with ``init_from_slurm("gloo", device="cpu")``, or a
+    gloo group without a visible GPU."""
+    import torch
+    import torch.distributed as dist
+
+    if _CPU_RANKS:
+        return True
+    return (dist.is_available() and dist.is_initialized() and dist.get_backend() == "gloo"
+            and not torch.cuda.is_available())
+
+
 def init_from_slurm(backend: str = "nccl", connect_timeout_s: Optional[float] = None, device: Optional[str] = None):
     """Initialise ``torch.distributed`` and select this process's GPU. ``RANK``/``WORLD_SIZE``/``LOCAL_RANK``
     (torchrun, or set by hand) take precedence; otherwise Slurm's (``srun -n P``, one task per GPU on a node).
@@ -67,6 +82,8 @@ def init_from_slurm(backend: str = "nccl", connect_timeout_s: Optional[float] = 
     if device == "cpu":
         if backend != "gloo":
             raise ValueError("CPU ranks need backend='gloo'")
+        global _CPU_RANKS
+        _CPU_RANKS = True
     else:
         device = f"cuda:{local % max(torch.cuda.device_count(), 1)}"
         torch.cuda.set_device(device)
