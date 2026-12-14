@@ -4,6 +4,11 @@
 
 ### Added
 
+- `turbomace.committee.mean_model(models, weights=None)` and `Committee.mean_model()`: a committee whose members share
+  their trunk (the heads of one multi-head model, or fine-tunes of one readout) compiles into one program that returns
+  the weighted mean energy, forces and virial in a single call. The members' readouts are joined into one wider
+  readout. A100, MACE-OMAT-0 medium, 8 heads: 7.5-7.9x faster than eight calls and averaging (SrTiO3 20,480 atoms,
+  fp32 239 -> 30 ms), equal to rounding in fp64. Members whose trunks differ are refused (#791).
 - CUDA `precision="mixed"` (LAMMPS `precision mixed`): the fp32 engine with its linears and first-layer basis
   products on fp16 tensor cores, each operand split into two fp16 halves, with the rounding bias corrected. Errors
   against fp64 stay at fp32 level (MACE-MP-0: forces 8.9e-7 relative, energy 1.0e-7 eV/atom; see
