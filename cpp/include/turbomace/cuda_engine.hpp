@@ -292,7 +292,8 @@ void cuda_nvrtc_drain();
 // allocate, free(pointer) gives a block back (called after the device has finished with it). Both null: cudaMalloc and
 // cudaFree (the default). Blocks already held go back to the allocator they came from.
 void cuda_set_device_allocator(void* (*alloc)(size_t), void (*free)(void*));
-// The name of the libnvrtc the JIT kernels use, or "" when none could be loaded (TM_NVRTC_LIBRARY).
+// The file of the libnvrtc the JIT kernels use (its path where the platform gives one, else the name it was loaded
+// by), or "" when none could be loaded (TM_NVRTC_LIBRARY).
 std::string cuda_nvrtc_library();
 
 }  // namespace turbomace

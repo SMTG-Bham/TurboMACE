@@ -73,6 +73,32 @@
 
 ### Performance
 
+- **CPU kernels on arm64 use 16-byte vectors** (4 floats or 2 doubles) instead of 32-byte ones; x86-64 builds keep
+  32 bytes and are unchanged.
+  - GCC has no arm64 register for a 32-byte generic vector and kept the kernels' accumulators in stack slots,
+    copying each one through the stack every iteration: the receiver kernel `recv_block<1, 7>` ran 193
+    instructions per 8 channels at 32 bytes and 60 at 16, for the same 32 floating-point operations.
+  - Grace (GCC 13), LAMMPS, c-LLZO 1536 atoms, ms per step, 18 ranks x 8 threads and 1 x 144 (best of two
+    interleaved runs against the same source built with `TURBOMACE_SIMD_BYTES=32`; job 5993893):
+    - MACE-MP-0 medium: fp32 -26.3% and -16.3% (17.76 -> 13.09 ms at 18 x 8), fp64 -23.5% and -16.0%;
+    - MACE-MPA-0 medium: fp32 -16.0% and -12.2%, fp64 -17.5% and -14.7%;
+    - MPA-0 fp32 on 41,472 atoms, 18 x 8: -15.6%;
+    - LAMMPS potential energies identical between the two builds.
+  - Apple M-series (Apple Clang, which kept the 32-byte accumulators in registers), 8 threads, 1536 and 6144
+    atoms: level in fp64 and level to 6% faster in fp32 (MPA-0 fp32 -6.1% and -4.9%; differences under about 2%
+    are within the spread).
+  - Results on arm64 change at rounding level (the lane count sets the order of the reductions): forces by at
+    most 6e-8 eV/A against the 32-byte build, the same error against fp64 with exact radials, still the same
+    bytes at any thread count.
+  - The width depends only on the architecture, so every file of a module (C++, CUDA host, Objective-C++)
+    agrees. The kernels have the same names at every width, and a module built with two widths gave wrong
+    results (a Mac build with `-DTM_SIMD_BYTES=16` in the C++ flags only: the Objective-C++ Metal file kept
+    32-byte copies of the CPU kernels, and fp64 energies came out NaN for channel counts that are a multiple of
+    4 but not of 8). The new CMake option `TURBOMACE_SIMD_BYTES` sets the width for every language.
+  - The packed-weight linear kernel (`TM_LIN_KERNEL=1`) keeps 12 accumulator registers at 16 bytes (two vectors
+    per row).
+  - `test_cpu_conv_tile_bit_identical` checks the per-edge fallback on a 5-channel model, which is not two whole
+    vectors at either width; the 12-channel model is now tiled in fp64 on arm64.
 - CUDA mixed (#746; default since, see Changed): `TM_MX_K32=1` gives the split-fp16 linears one row scale and fragment per 32-wide K
   chunk (bias correction +2 ulp, `TM_MX_FIX`), and the compact fp16 spline rows (`TM_MX_H16`) run their forward
   two channels per thread. With `TM_MX_K32=1 TM_MX_H16=2`, A100 native calls, MACE-MP-0 BaTiO3 20,480 atoms
@@ -207,11 +233,24 @@
 
 - ASE calculator on CUDA: asking for per-atom stresses or energies between ordinary calls on the same neighbour
   list no longer crashes the process with an illegal memory access (#762).
+- CUDA: the background NVRTC helper (`turbomace-nvrtc-helper`) compiles with a pip wheel's NVRTC again. That
+  libnvrtc has no RUNPATH, so the helper, a separate process, could not find `libnvrtc-builtins.so.<version>` unless
+  its directory was on the library path; every program failed and the next process compiled them itself. The helper
+  now loads the builtins beside the libnvrtc it was given. `_nvrtc_library()` (and `turbomace doctor`) names the
+  loaded file's path, not the soname, which another process can resolve to another copy (#821).
 
 ### Documentation
 
 - Quantum thermal bath guide: a liquid-water check against path integrals, with when QTB and adQTB drift and how to
   set the adaptation's segment length for liquids (#532).
+
+### Tests
+
+- Tests that compare the CPU ISA modules run one case per module this machine loads (base, v3, v4), chosen by the
+  loader's own CPU checks (`tests/support/isa_helpers.py`). They no longer run an `auto` case that repeated the newest
+  module's case (with AVX-512 the v4 module ran under the name `auto`), and a module that does not load is skipped
+  before its subprocess starts. CONTRIBUTING.md now states the rules for subprocess A/B tests, ISA modules, slow
+  statistical tests and where new tests go (#739).
 
 ## 0.1.1 (2026-12-12)
 
