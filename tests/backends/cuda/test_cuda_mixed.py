@@ -226,3 +226,112 @@ def test_mixed_density_blocks_multi_element(tmp_path):
     assert "forces" in keys and "energy" in keys
     for k in keys:
         assert _rel(res[f"mixed/{k}"], res[f"fp64/{k}"]) <= 2e-5, (k, _rel(res[f"mixed/{k}"], res[f"fp64/{k}"]))
+
+
+_MIXED_LARGE = """
+import sys
+import numpy as np
+import torch
+from ase import Atoms
+from ase.build import bulk
+from support.helpers import make_model
+from turbomace import load
+from turbomace.export.mace_export import export_model
+from turbomace.neighbors import build_graph
+
+torch.set_default_dtype(torch.float64)
+prog = export_model(make_model(seed=9, hidden="128x0e+128x1o", zs=(6, 14),
+                               r_max=6.0, radial_MLP=(64, 64, 64)))
+tm = load(prog, device="cuda", precision="mixed")
+result = {}
+for index, repeat in enumerate((4, 8, 4)):
+    # The dense cell exceeds one 74-edge receiver window. An isolated
+    # atom gives an empty row and leaves a partial final block.
+    atoms = bulk("Si", "diamond", a=4.5, cubic=True) * repeat
+    atoms.numbers[::3] = 6
+    atoms.rattle(0.05, seed=9)
+    isolated = Atoms("Si", cell=[20, 20, 20])
+    graph, _, _ = build_graph([atoms, isolated], tm.r_max + 0.2, tm.species_of)
+    assert np.max(np.bincount(graph.receiver)) > 74
+    dg = tm.device_graph(graph)
+    for step in range(3):
+        x = graph.positions.copy()
+        x[0, 0] += step * 0.0001
+        dg.positions = x
+        out = tm.compute_graph(dg, forces=True, virial=True)
+        np.testing.assert_array_equal(out["forces"][-1], np.zeros(3))
+        for key, value in out.items():
+            assert np.isfinite(value).all()
+            result[f"{index}/{step}/{key}"] = value
+np.savez(sys.argv[1], **result)
+"""
+
+
+def test_mixed_large_graph_dispatch(tmp_path):
+    """Exercise mixed receiver windows and large forward dispatch across graph recapture."""
+    for name, overrides in (
+        ("ref", {"TM_RECV_STAGE": "64", "TM_FWD_CPT": "2"}),
+        ("auto", {}),
+        ("atomic", {"TM_DETERMINISTIC": "0", "TM_CONV_ATOMIC": "1"}),
+    ):
+        env = python_env({"TM_GRAPH": "1", "TM_DETERMINISTIC": "1", **overrides},
+                         remove=(*_REMOVE, "TM_RECV_STAGE", "TM_FWD_J", "TM_FWD_JW", "TM_FWD_STAGE",
+                                 "TM_CONV_FWD_BOUNDS", "TM_CONV_ATOMIC", "TM_JIT"))
+        run_python(_MIXED_LARGE, tmp_path / f"{name}.npz", cwd=ROOT, env=env)
+    with np.load(tmp_path / "ref.npz") as ref, np.load(tmp_path / "auto.npz") as got:
+        for key in ref.files:
+            np.testing.assert_array_equal(got[key], ref[key], err_msg=key)
+    with np.load(tmp_path / "ref.npz") as ref, np.load(tmp_path / "atomic.npz") as got:
+        for key in ref.files:
+            scale = max(1.0, np.abs(ref[key]).max())
+            assert np.abs(got[key] - ref[key]).max() <= 2e-5 * scale, key
+
+
+_MIXED_REUSE = """
+import sys
+import numpy as np
+import torch
+from ase.build import bulk
+from support.helpers import make_model
+from turbomace import load
+from turbomace.export.mace_export import export_model
+from turbomace.neighbors import build_graph
+
+torch.set_default_dtype(torch.float64)
+model = make_model(seed=9, zs=(14,), r_max=6.0)
+tm = load(export_model(model), device="cuda", precision="mixed")
+a = bulk("Si", "diamond", a=5.43, cubic=True) * 7
+a.rattle(0.02, seed=5)
+out = {}
+for g in range(2):
+    graph, _, _ = build_graph([a], tm.r_max + 0.2, tm.species_of)
+    dg = tm.device_graph(graph)
+    for i in range(6):
+        print(f"step {g} {i}", file=sys.stderr, flush=True)
+        dg.positions = graph.positions.copy()
+        dg.positions[1, 0] += 0.001 * i
+        result = tm.compute_graph(dg, forces=True, virial=True)
+        for key, value in result.items():
+            out[f"{g}/{i}/{key}"] = value
+    a.positions[[2, 3]] = a.positions[[3, 2]]
+np.savez(sys.argv[1], **out)
+"""
+
+
+def test_mixed_replay_after_reuse(tmp_path):
+    """Wait for a stable resident graph, then capture it and reset on a rebuild."""
+    import torch
+
+    if torch.cuda.get_device_capability() != (10, 0) or torch.cuda.get_device_properties(0).multi_processor_count < 77:
+        pytest.skip("SM100 mixed replay window")
+    for name, overrides in (("default", {}), ("limit", {"TM_GRAPH_MAX": "1280"})):
+        env = python_env({"TM_DETERMINISTIC": "1", "TM_DEBUG": "1", **overrides},
+                         remove=(*_REMOVE, "TM_GRAPH_MAX", "TM_STATIC_IO", "TM_SIO_EDGES"))
+        log = run_python(_MIXED_REUSE, tmp_path / f"{name}.npz", cwd=ROOT, env=env).stderr
+        for g in range(2):
+            for i in range(5):
+                segment = log.split(f"step {g} {i}\n", 1)[1].split(f"step {g} {i + 1}\n", 1)[0]
+                assert ("static io 1)" in segment) == (name == "default" and i == 4), segment
+    with np.load(tmp_path / "default.npz") as got, np.load(tmp_path / "limit.npz") as ref:
+        for key in ref:
+            np.testing.assert_array_equal(got[key], ref[key], err_msg=key)

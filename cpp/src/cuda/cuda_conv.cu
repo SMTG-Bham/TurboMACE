@@ -922,6 +922,7 @@ struct CConv : COp {
   CUfunction jit_recv = nullptr, jit_fwd = nullptr, jit_send = nullptr;
   CUfunction jit_recv_fused = nullptr;  // receiver pass that also forms dE/dH through reverse edges
   CUfunction jit_fwd_pair = nullptr;  // Two channels per lane on SM100.
+  CUfunction jit_fwd_mixed = nullptr;  // Unstaged large mixed views on SM100.
   CUfunction jit_fwd_l0 = nullptr, jit_recv_l0 = nullptr;  // scalar-input forward and receiver (TM_CONV_L0, #767)
   bool l0_bounds_off = false;    // they spilled under their launch bounds: compiled without
   int64_t l0_calls[2] = {0, 0};                             // their passes ([forward, receiver]; TM_DEBUG notes the first)
@@ -2531,11 +2532,11 @@ struct CConv : COp {
       zr << "      if (u < UC && (ghz || !lq))\n#pragma unroll\n        for (int cc = 0; cc < CPT; ++cc)\n#pragma unroll\n"
             "          for (int k = 0; k < " << nci << "; ++k) GE[e * (" << nci << "LL * C) + k * C + u + cc * UC] = (fp)0;\n";
     const int sb = recv_stage(wm);
-    if (packed64 || (packed && wa && sm100 && !h16_jit && recv_threads(wm) == 128)) {
-      // Reuse the unused partial-sum ring. The atomic pass takes 64 fp32 or 128 fp64 edges
+    if (packed64 || (packed && wa && sm100 && recv_threads(wm) == 128)) {
+      // Reuse the unused partial-sum ring. The atomic pass takes 64 fp32, 74 mixed or 128 fp64 edges
       // (fp32 6144 of 7168 bytes, fp64 22528 of 28800 at RB=8, four warps).
       // One thread resolves the row address before all channels use it.
-      o << "#define SB " << (packed64 ? 128 : 64) << "\n";
+      o << "#define SB " << (packed64 ? 128 : h16_jit ? 74 : 64) << "\n";
       o << R"SRC(  struct __align__(16) Edge { const fp* row; long long e; int sender; fp t, ih; int pad; };
   static_assert(sizeof(Edge) == (sizeof(fp) == 4 ? 32 : 48), "record alignment");
   fp* sy = reinterpret_cast<fp*>(smraw);
@@ -3159,7 +3160,7 @@ __device__ __forceinline__ float mx_w(const float* row, long long c, float s, fl
   // acc[out] += w * sum_q cg y_m2 x_in through the warp-uniform c(m1,M) = sum_m2 cg y_m2: one FMA per CG entry,
   // then one per (m1, M) pair. Forward: x = h (in m1), out M. Sender pass (send): x = g (in M), out m1.
   template <class Ins>
-  static void gen_contract(std::ostringstream& o, const Ins& I, bool send, int base, int cpt = 0) {
+  static void gen_contract(std::ostringstream& o, const Ins& I, bool send, int base, int cpt = 0, bool pair_fma = false) {
     std::map<std::pair<int, int>, std::vector<size_t>> by_pair;
     for (size_t q = 0; q < I.cg.size(); ++q) by_pair[{I.m1[q], I.M[q]}].push_back(q);
     std::map<int, std::vector<std::pair<int, int>>> by_out;
@@ -3178,7 +3179,9 @@ __device__ __forceinline__ float mx_w(const float* row, long long c, float s, fl
           o << " z" << sfx(cc) << " += c * " << (send ? "g" : "h") << (send ? pr.second : pr.first) << sfx(cc) << ";";
         o << " }\n";
       }
-      for (int cc = 0; cc < nc; ++cc)
+      if (pair_fma)
+        o << "        mx_acc(acc[0][" << base + out << "], acc[1][" << base + out << "], w_0, w_1, z_0, z_1);\n";
+      else for (int cc = 0; cc < nc; ++cc)
         o << "        acc" << (cpt ? "[" + std::to_string(cc) + "]" : std::string()) << "[" << base + out << "] += w" << sfx(cc)
           << " * z" << sfx(cc) << ";\n";
       o << "      }\n";
@@ -3563,6 +3566,13 @@ __device__ __forceinline__ float mx_w(const float* row, long long c, float s, fl
     o << "}\n";
     return o.str();
   }
+  bool pair_mixed() const {
+#if defined(__CUDACC_VER_MAJOR__) && __CUDACC_VER_MAJOR__ >= 13
+    return h16_jit && pair_eligible();
+#else
+    return false;
+#endif
+  }
   bool pair_eligible() const {
     static const bool automatic = !std::getenv("TM_FWD_CPT") && !std::getenv("TM_CONV_FWD_BOUNDS");
     static const bool auto_mixed = !std::getenv("TM_FWD_STAGE") && !std::getenv("TM_FWD_PF") &&
@@ -3707,7 +3717,7 @@ __device__ __forceinline__ float mx_w(const float* row, long long c, float s, fl
         o << "      const fp w_" << cc << " = pw" << ii << "_" << cc << ";\n";
         for (int m : m1s) o << "      const fp h" << m << "_" << cc << " = hv" << I.in_block << "_" << m << "_" << cc << ";\n";
       }
-      gen_contract(o, I, false, cbase, cpt);
+      gen_contract(o, I, false, cbase, cpt, paired && hm);
       o << "    }\n";
     }
     o << "  }\n";
@@ -4180,6 +4190,18 @@ __device__ __forceinline__ float mx_w(const float* row, long long c, float s, fl
     if (!wm && pair_eligible())
       src += (h16_jit || sizeof(fp) == 8) ? gen_fwd_staged(NY, false, {}, "_pair", true)
                      : gen_fwd_kernel(NY, false, {}, "_pair", true, true);
+    if (!wm && pair_mixed()) {
+      // Pair the output FMAs only. The two channel sums keep their original order.
+      src += R"SRC(
+__device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, float c, float d) {
+  asm("{ .reg .b64 p, q, r;\n"
+      "mov.b64 p, {%2,%3}; mov.b64 q, {%4,%5}; mov.b64 r, {%0,%1};\n"
+      "fma.rn.f32x2 r, p, q, r; mov.b64 {%0,%1}, r; }"
+      : "+f"(x), "+f"(y) : "f"(a), "f"(b), "f"(c), "f"(d));
+}
+)SRC";
+      src += gen_fwd_kernel(NY, false, {}, "_mixed", true, true);
+    }
     for (int p = 0; p < 3; ++p) {
       grp[p].clear();
       if (!split_built("frs"[p])) continue;
@@ -4256,6 +4278,9 @@ __device__ __forceinline__ float mx_w(const float* row, long long c, float s, fl
         if (load_failed || !pair_eligible() ||
             cuModuleGetFunction(&jit_fwd_pair, mod, "conv_fwd_jit_pair") != CUDA_SUCCESS)
           jit_fwd_pair = nullptr;
+        if (load_failed || !pair_mixed() ||
+            cuModuleGetFunction(&jit_fwd_mixed, mod, "conv_fwd_jit_mixed") != CUDA_SUCCESS)
+          jit_fwd_mixed = nullptr;
         const bool l0 = l0_able(int(E.values[0].cols));
         if (!l0 || cuModuleGetFunction(&jit_fwd_l0, mod, "conv_fwd_l0_jit") != CUDA_SUCCESS) jit_fwd_l0 = nullptr;
         if (!l0 || cuModuleGetFunction(&jit_recv_l0, mod, "conv_recv_l0_jit") != CUDA_SUCCESS) jit_recv_l0 = nullptr;
@@ -4268,7 +4293,7 @@ __device__ __forceinline__ float mx_w(const float* row, long long c, float s, fl
       }
       if (load_failed) {
         f_recv = f_fwd = f_send = f_gh = f_ga = nullptr;
-        if (!wm) jit_recv_fused = jit_fwd_pair = jit_fwd_l0 = jit_recv_l0 = nullptr;
+        if (!wm) jit_recv_fused = jit_fwd_pair = jit_fwd_mixed = jit_fwd_l0 = jit_recv_l0 = nullptr;
         for (auto& v : gkw) v.clear();
         mod.reset();
       }
@@ -4401,6 +4426,7 @@ __device__ __forceinline__ float mx_w(const float* row, long long c, float s, fl
       cuFuncGetAttribute(&r, CU_FUNC_ATTRIBUTE_NUM_REGS, f);
       return r;
     };
+    if (!wm && spills(jit_fwd_mixed)) jit_fwd_mixed = nullptr;
     // On SM100 a two-channel fp64 lane still beats the one-channel
     // kernel with two doubles in local storage. Keep the fp32 limit.
     if (!wm && spills(jit_fwd_pair, sizeof(fp) == 8 ? 16 : 0)) {
@@ -4438,6 +4464,7 @@ __device__ __forceinline__ float mx_w(const float* row, long long c, float s, fl
       }
       if (f_gh) regs("recv_gh_jit", f_gh, nullptr, -1);
       if (f_ga) regs("recv_ga_jit", f_ga, nullptr, -1);
+      if (!wm && jit_fwd_mixed) regs("fwd_mixed_jit", jit_fwd_mixed, nullptr, -1);
       if (!wm && jit_fwd_pair) regs("fwd_pair_jit", jit_fwd_pair, nullptr, -1);
       if (!wm && jit_fwd_l0) regs("fwd_l0_jit", jit_fwd_l0, nullptr, -1);
       if (!wm && jit_recv_l0) regs("recv_l0_jit", jit_recv_l0, nullptr, -1);
@@ -4842,11 +4869,12 @@ __device__ __forceinline__ float mx_w(const float* row, long long c, float s, fl
       static const bool auto_split = !std::getenv("TM_FWD_J") && !std::getenv("TM_FWD_JW");
       const bool mid = auto_split && mid_size(E) && !l0 && spline_w(E) && input_has_l() && conv_atomic_env();
       const bool staged_pair = mid && E.mixed && h16_jit;
-      const bool paired = !l0 && jit_fwd_pair && spline_w(E) && !E.halo.on && !E.alch &&
+      CUfunction wide = E.mixed && !staged_pair ? jit_fwd_mixed : jit_fwd_pair;
+      const bool paired = !l0 && wide && spline_w(E) && !E.halo.on && !E.alch &&
                           (staged_pair || (mid && sizeof(fp) == 8) ||
-                           (!E.mixed && E.g.N >= 24LL * E.n_sm && fwd_split(E, 2) == 1)) &&
+                           (E.g.N >= 24LL * E.n_sm && fwd_split(E, 2) == 1)) &&
                           !split_on(E, 'f');
-      if (paired) kf = jit_fwd_pair;
+      if (paired) kf = wide;
       const int cpt = l0 ? l0_cpt() : paired ? 2 : fwd_cpt();
       int Ji = mid ? 1 : fwd_split(E, cpt);
       void* args[] = {&Nn, &NHn, &Ci, &sp, &ws, &a_row, &a_snd, &a_sp, &a_spr, &a_r, &a_Y, &a_H, &a_O, &a_lq, &a_lt, &Ji,
@@ -4958,6 +4986,11 @@ __device__ __forceinline__ float mx_w(const float* row, long long c, float s, fl
     const bool ga = ga_take(E) && kga && Hv.needs_grad && !fz && !hx && k_recv(E) && !split_on(E, 'r') &&
                     E.gv.n0 == 0 && E.gv.N == E.g.N && !E.geo_tiled && hi.H == Hv.data.p && Hv.grad.p;
     if (ga && !gx && mid_size(E) && spline_w(E) && recv_stage(false)) J = 2;
+    // The packed mixed receiver fits a typical shell in one window. With
+    // enough rows to occupy SM100, avoid splitting its work across CTAs.
+    if (ga && !gx && sm100 && E.mixed && h16_jit && spline_w(E) && c.C == 128 && nY == 16 &&
+        recv_stage(false) == 32 && recv_rb(false) == 8 && recv_threads(false) == 128 &&
+        E.gv.N >= 12LL * E.n_sm && E.g.E <= 64 * E.g.N) J = 1;
     bool gh = !ga && gh_path(E, Hv, fz, E.gv.N);
     if (!ga && E.gx_plan && Hv.needs_grad && E.gv.n0 == 0 && E.gv.N == E.g.N && env_flag("TM_DEBUG"))
       fprintf(stderr, "conv: fixed-point receiver pass planned but not taken: %s\n",

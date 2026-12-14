@@ -412,6 +412,8 @@ struct CudaEngineImpl {
   int Y_id = 0, r_id = 1, E_id = 2;
   size_t max_shared = 48 * 1024;
   int n_sm = 108;
+  bool sm100_replay = false;
+  int mixed_warm_calls = 0;  // consecutive uses of gwarm for the extended mixed replay window
   // CUDA graph replay of the whole pipeline (stable staged inputs/outputs); see CudaEngine::compute
   cudaGraphExec_t gexec = nullptr;
   cudaStream_t gstream = nullptr;  // capture needs a non-default stream
