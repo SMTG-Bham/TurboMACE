@@ -16,6 +16,12 @@
 - CUDA: the symmetric contraction evaluates coupling trees, 1.9x faster (BaTiO3 20,480 atoms: 1.44 -> 0.75 ms fp32);
   `TM_SYMCON_TREE=0` keeps the monomial walk (#752).
 
+### Tests
+
+- Smaller consolidations from the 12 December audit (#744): one mace-field oracle script with a mode argument (was
+  four), one home for the PIMD O-H-N trap constants, six one-test native files folded into their neighbours, and
+  the training tests build each model variant once per process (`test_training.py` 80 s -> 39 s).
+
 ## 0.1.1 (2026-12-12)
 
 ### Fixes
