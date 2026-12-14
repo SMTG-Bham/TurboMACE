@@ -283,7 +283,7 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | `TM_CONV_TILE=0/1/2` | Select per-edge (0), order-preserving tiled (1) or reordered tiled (2) CPU convolution. Default 2 on v3/v4, 1 on base/arm64 for eligible layers. `TM_CONV_TILE_EDGES` sets edges per tile (1–64). |
 | `TM_FLUSH_SUBNORMAL=0` | Preserve subnormal operation parameters during export and load. The default flushes them to zero in engine precision. |
 | `TM_LIN_FIXED=0` | Use thread-count-dependent tasks for CPU BLAS linears. |
-| `TM_LIN_KERNEL=0/1` | Use BLAS (0) or the packed CPU linear kernel (1). The default uses the kernel in v3/v4 and BLAS elsewhere. |
+| `TM_LIN_KERNEL=0/1` | Use BLAS (0) or the packed CPU linear kernel (1). The default uses the kernel in v3/v4 and Linux arm64 builds and BLAS elsewhere. |
 | `TM_LIN_PREFETCH=0` | Disable weight prefetch in large packed CPU linear blocks. |
 | `TM_LIN_TASKS=0` | Use per-path CPU linear scheduling with the baseline BLAS path. |
 | `TM_LR_MB=n` | Set the CPU polar phase-table budget in MB (default one quarter of physical memory). Over budget the engine recomputes phases. |

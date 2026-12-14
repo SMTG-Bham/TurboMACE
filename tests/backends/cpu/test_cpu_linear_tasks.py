@@ -16,8 +16,10 @@ for every row-tile and panel shape, compiled with the flags of each ISA build (t
 
 import json
 import os
+import platform
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -132,8 +134,10 @@ def test_cpu_linear_kernel_same_bits_at_any_thread_count(name, mode):
 
 # Default of TM_LIN_KERNEL per ISA build (ops_basic.cpp, kKernelDefault): the kernel where it was measured to be faster
 # and as accurate as OpenBLAS, OpenBLAS in the base build (no FMA: fp32 agnesi_zbl stress against mace-torch 3.9e-7 ->
-# 1.05e-6 with the kernel, the parity limit 1e-6). Change it only with new measurements.
-KERNEL_DEFAULT = {"base": False, "v3": True, "v4": True}
+# 1.05e-6 with the kernel, the parity limit 1e-6). Linux arm64 builds (one "base" module) default to the kernel; Apple
+# arm64 keeps Accelerate. Change it only with new measurements.
+_LINUX_ARM64 = sys.platform.startswith("linux") and platform.machine() in ("aarch64", "arm64")
+KERNEL_DEFAULT = {"base": _LINUX_ARM64, "v3": True, "v4": True}
 
 
 @pytest.mark.parametrize("isa", ["base", "v3", "v4"])

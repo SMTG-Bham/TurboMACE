@@ -24,6 +24,16 @@
 
 ### Changed
 
+- **Linux arm64 builds use the packed CPU linear kernel by default** (`TM_LIN_KERNEL`), as the x86 builds with FMA
+  already do; Apple arm64 keeps Accelerate. The OpenBLAS path cuts each linear layer into tasks for 8 threads
+  whatever the thread count (so that its rounding does not depend on it), which leaves threads idle at higher
+  counts; the kernel's tasks follow the thread count. fp32 results change at rounding level (about 4e-8 eV per atom
+  over 20 MD steps); `TM_LIN_KERNEL=0` restores OpenBLAS.
+  - Grace, LAMMPS, c-LLZO 1536 atoms, ms per step, kernel against OpenBLAS (job 6000986): MACE-MP-0 medium fp32
+    -0.4% at 18 x 8 ranks x threads, -1.3% at 4 x 36, -24.3% at 1 x 144; fp64 -0.5%, -1.7%, -29.2%; MACE-MPA-0
+    medium fp32 -0.5%, -1.6%, -26.0%; fp64 -1.1%, -3.4%, -31.8%.
+  - Apple M-series, 8 threads, 1536 atoms: the kernel was 8-12% slower than Accelerate per call, so the default
+    there is unchanged.
 - CUDA (#746): `TM_CONV_BWD_FUSE=1` is now the default: the first layer's basis-path conv backward adds each edge's
   dE/dvec itself instead of writing dE/dY and dE/dr rows for the dE/dvec pass (A100 bench, BaTiO3 20,480 atoms 1.0-2.5%
   faster per call, Si 32,768 0.1-0.6%). Forces, virial and deterministic-mode results change at rounding level;
