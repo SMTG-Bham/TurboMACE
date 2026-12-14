@@ -169,7 +169,7 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | `TM_COUNTS_GRAPH=0/1` | Use stored (0) or counts-only (1) graphs in eligible large CUDA compute calls. |
 | `TM_COUNTS_OFFLOAD=0` | Ignore prior host offload when choosing a counts-only graph. |
 | `TM_COUNTS_REGEN=0` | Limit edge regeneration after offload materialisation to lazy tile lists. |
-| `TM_DD_COUNTS=0/1` | Use stored (0) or counts-only (1) graphs for CUDA domain decomposition. The default follows cell-list retention. |
+| `TM_DD_COUNTS=0/1` | Use stored (0) or counts-only (1) graphs for CUDA domain decomposition. By default, ranks that keep a cell list for edge regeneration (from 2^20 rows) store their edges when every such rank has room for them (36 bytes per edge plus 2 GiB), and use counts-only graphs from 2^21 rows or when any rank lacks room. |
 | `TM_ENGINE_RESERVE=0` | Disable reservations for memory needed by MD and relaxation alongside the CUDA engine. |
 | `TM_H_ALLOC=1` | Use cudaHostAlloc for pinned offload buffers. |
 | `TM_H_CHUNKED=0`, `TM_H_CHUNK_KB=n` | Disable chunked host-offload registration or choose its chunk size in KiB (default 128 MiB). |
