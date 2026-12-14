@@ -291,3 +291,24 @@ def test_exchanged_plumed_records_accepted_geometry(tmp_path):
     altered = UmbrellaWindows(windows[0].template + "# custom input\n", centres, stiffness, tmp_path / "custom")
     with pytest.raises(ValueError, match="generated"):
         umbrella(mol, HarmonicTrap(1), altered, steps=1, **opts)
+
+
+@pytest.mark.parametrize("old,new", [
+    ("KAPPA={KAPPA}", "KAPPA={KAPPA} SLOPE=0.1"),
+    ("ENERGY=eV", "ENERGY=kj/mol"), ("LENGTH=A", "LENGTH=nm"),
+    (" NOPBC", ""), ("ARG=d AT", "ARG=x AT"),
+    ("AT={AT}", "AT=1"), ("KAPPA={KAPPA}", "KAPPA=4"),
+    ("PRINT", "RESTRAINT ARG=d AT=0 KAPPA=1\nPRINT"),
+])
+def test_custom_umbrella_requires_the_declared_bias(tmp_path, old, new):
+    template = """UNITS LENGTH=A ENERGY=eV TIME=fs
+d: DISTANCE ATOMS=1,2 NOPBC
+r: RESTRAINT ARG=d AT={AT} KAPPA={KAPPA}
+PRINT ARG=d,r.bias STRIDE={STRIDE} FILE={DIR}/COLVAR
+"""
+    with pytest.raises(ValueError):
+        UmbrellaWindows(template.replace(old, new), [1.], 2., tmp_path, cv="d").write()
+    path, = UmbrellaWindows(template, [1.], 2., tmp_path, cv="d").write()
+    path.write_text(path.read_text().replace("KAPPA=2.0", "KAPPA=1.5"))
+    with pytest.raises(ValueError, match="cannot verify"):
+        umbrella_pmf(tmp_path, temperature=300)

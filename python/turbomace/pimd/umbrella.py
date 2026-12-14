@@ -155,8 +155,50 @@ class UmbrellaWindows:
     def colvar(self, k: int) -> Path:
         return self.directory(k) / "COLVAR"
 
+    def _check_harmonic(self, *, isotope=False):
+        """Require a common, nonperiodic CV and the harmonic family used by MBAR and WHAM."""
+        if not self.template:
+            raise ValueError("cannot verify the harmonic bias without the window template")
+        actions = parse_input(self.template)
+        restraints = [keys for name, _, keys, _, _ in actions if name == "RESTRAINT"]
+        if (len(restraints) != 1 or restraints[0].get("ARG") != self.cv
+                or restraints[0].get("AT") != "AT" or restraints[0].get("KAPPA") != "KAPPA"
+                or float(restraints[0].get("SLOPE", 0)) != 0):
+            raise ValueError(f"expected exactly one harmonic restraint on the printed cv={self.cv!r} "
+                             "with AT={AT} KAPPA={KAPPA} and zero slope")
+        units = [keys for name, _, keys, _, _ in actions if name == "UNITS"]
+        if len(units) != 1 or units[0].get("LENGTH", "").lower() != "a" or units[0].get("ENERGY", "").lower() != "ev":
+            raise ValueError("umbrella PMFs require PLUMED units LENGTH=A ENERGY=eV")
+        if isotope and units[0].get("TIME", "").lower() != "fs":
+            raise ValueError("isotope MBAR requires PLUMED units LENGTH=A ENERGY=eV TIME=fs")
+        if any(name == "DISTANCE" and "NOPBC" not in flags for name, _, _, flags, _ in actions):
+            raise ValueError("the umbrella distance convention requires DISTANCE ... NOPBC")
+        if sum(label == self.cv and name in ("DISTANCE", "COMBINE") for name, label, *_ in actions) != 1:
+            raise ValueError(f"expected one definition of cv={self.cv!r} in the umbrella template")
+
+    def _render(self, k):
+        text = (self.template.replace("{AT}", repr(float(self.centres[k])))
+                .replace("{KAPPA}", repr(float(self.kappa[k]))).replace("{DIR}", str(self.directory(k)))
+                .replace("{STRIDE}", str(self.stride)))
+        validate_input(text)
+        actions = parse_input(text)
+        output = [keys for name, _, keys, _, _ in actions if name == "PRINT" and keys["FILE"] == str(self.colvar(k))]
+        if len(output) != 1 or self.cv not in output[0]["ARG"].split(","):
+            raise ValueError(f"the template must PRINT cv={self.cv!r} to {{DIR}}/COLVAR exactly once")
+        actual = next(keys for name, _, keys, _, _ in actions if name == "RESTRAINT")
+        if float(actual["AT"]) != self.centres[k] or float(actual["KAPPA"]) != self.kappa[k]:
+            raise ValueError("the rendered restraint differs from the declared centre or stiffness")
+        return text
+
+    def _verify_inputs(self):
+        self._check_harmonic()
+        for k, path in enumerate(self.inputs):
+            if not path.is_file() or path.read_text() != self._render(k):
+                raise ValueError(f"cannot verify the harmonic bias in {path} against the saved windows")
+
     def write(self):
         """Write (or check, if present) every window's input and ``windows.json``; returns the input paths."""
+        self._check_harmonic()
         self.run_dir.mkdir(parents=True, exist_ok=True)
         meta = {"centres": self.centres.tolist(), "kappa": self.kappa.tolist(), "cv": self.cv, "stride": self.stride,
                 "template_sha256": hashlib.sha256(self.template.encode()).hexdigest(), "template": self.template}
@@ -169,17 +211,7 @@ class UmbrellaWindows:
         for k in range(len(self)):
             d = self.directory(k)
             d.mkdir(exist_ok=True)
-            text = (self.template.replace("{AT}", repr(float(self.centres[k])))
-                    .replace("{KAPPA}", repr(float(self.kappa[k]))).replace("{DIR}", str(d))
-                    .replace("{STRIDE}", str(self.stride)))
-            info = validate_input(text)
-            if str(self.colvar(k)) not in info["prints"]:
-                raise ValueError("the template must PRINT the CV to {DIR}/COLVAR")
-            args = [a for name, _, keys, _, _ in parse_input(text)
-                    if name == "PRINT" and keys.get("FILE") == str(self.colvar(k)) for a in keys["ARG"].split(",")]
-            if self.cv not in args:
-                raise ValueError(f"cv={self.cv!r} is not among the ARG of the template's PRINT to {{DIR}}/COLVAR "
-                                 f"({', '.join(args)})")
+            text = self._render(k)
             p = d / "plumed.dat"
             if p.exists() and p.read_text() != text:
                 raise ValueError(f"{p} differs from the template's window; use a new run_dir")
@@ -193,12 +225,10 @@ class UmbrellaWindows:
         resume them and :func:`umbrella_pmf` analyse them from the run directory alone."""
         run_dir = Path(run_dir).absolute()
         meta = json.loads((run_dir / _WINDOWS_FILE).read_text())
-        obj = cls.__new__(cls)
-        obj.template, obj.run_dir = meta.get("template"), run_dir
-        obj.centres = np.asarray(meta["centres"], dtype=np.float64)
-        obj.kappa = np.asarray(meta["kappa"], dtype=np.float64)
-        obj.cv, obj.stride = meta["cv"], meta["stride"]
-        return obj
+        template = meta.get("template")
+        if not template or hashlib.sha256(template.encode()).hexdigest() != meta.get("template_sha256"):
+            raise ValueError("missing or altered umbrella template in windows.json")
+        return cls(template, meta["centres"], meta["kappa"], run_dir, meta["cv"], meta["stride"])
 
     @property
     def run(self):
@@ -291,6 +321,7 @@ def umbrella_pmf(windows, temperature=None, method: str = "mbar", bins=50, disca
         temperature = run["temperature"]
     elif run is not None and abs(float(temperature) - run["temperature"]) > 1e-9:
         raise ValueError(f"temperature {temperature} K differs from the run's {run['temperature']} K")
+    windows._verify_inputs()
     x_k = []
     for k in range(len(windows)):
         col = read_colvar(windows.colvar(k))
