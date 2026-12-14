@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Features
+
+- MACEField models run over domains (`md`/`relax` with `domains=`) and in LAMMPS (`pair_style turbomace`) on CUDA,
+  with the structure's field applied on every rank; polar models still refuse a nonzero field under `domains=` (#641).
+
 ### Performance
 
 - CUDA domain decomposition stores each rank's edges instead of a counts-only graph when every rank has room
@@ -15,6 +20,11 @@
   kernel's error, about 4e-7 eV per atom against fp64 (`TM_LIN_SMALL_N=1280` restores the old choice) (#751).
 - CUDA: the symmetric contraction evaluates coupling trees, 1.9x faster (BaTiO3 20,480 atoms: 1.44 -> 0.75 ms fp32);
   `TM_SYMCON_TREE=0` keeps the monomial walk (#752).
+
+### Documentation
+
+- Quantum thermal bath guide: a liquid-water check against path integrals, with when QTB and adQTB drift and how to
+  set the adaptation's segment length for liquids (#532).
 
 ### Tests
 
