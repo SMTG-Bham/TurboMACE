@@ -2176,7 +2176,7 @@ class TurboMACE:
             structures with a non-periodic axis counting half). HIP accepts an empty list and returns correctly shaped empty outputs.
         skin : float, optional
             Verlet skin in Angstrom (default ``0``: a fresh list within ``r_max`` on every call, as before). With
-            ``skin > 0`` (one structure on a CPU model) the model keeps the list of the last call, built out to
+            ``skin > 0`` (one structure on CPU or CUDA) the model keeps the list of the last call, built out to
             ``r_max + skin``, and reuses it while no pair can have entered the cutoff
             (:class:`~turbomace.neighbors.SkinGraphBuilder`, the rule of the ASE calculator): the same atomic numbers
             and periodic flags, and ``2u + eps (r_max + skin) < skin`` for the displacement ``u`` and strain
@@ -2268,6 +2268,10 @@ class TurboMACE:
         if atom_virial:
             self._check_atom_virial()  # before any neighbour list is built
         if skin:
+            if self.is_cuda:
+                from ._batching import _validate_batch_limits
+
+                _validate_batch_limits(max_atoms=max_atoms)
             return self._compute_skin(atoms_list, single, skin, forces, stress, node_energy, atom_virial)
         if self.is_hip:
             return self._compute_hip(atoms_list, forces, stress, node_energy, single, max_atoms)
@@ -2282,21 +2286,46 @@ class TurboMACE:
                                    atom_virial=atom_virial)
 
     def _compute_skin(self, atoms_list, single, skin, forces, stress, node_energy, atom_virial=False):
-        """:meth:`compute` with ``skin > 0``: one structure on a CPU model, on a Verlet-skin list kept by the model."""
+        """:meth:`compute` with ``skin > 0``: one structure on CPU or CUDA, on a Verlet-skin list kept by the model."""
         from .neighbors import SkinGraphBuilder, check_skin
 
         if isinstance(skin, str) or isinstance(skin, bool):
             raise ValueError("compute(skin=...) takes a finite non-negative number of Angstrom")
         skin = float(check_skin(float(skin)))
-        if self.is_cuda or self.is_metal or self.is_hip:
-            raise NotImplementedError("compute(skin=...) runs on CPU models; on a GPU use the ASE calculator or "
-                                      "TorchSimModel, which keep skin lists")
+        if self.is_metal or self.is_hip:
+            raise NotImplementedError("compute(skin=...) runs on CPU and CUDA models")
         if len(atoms_list) != 1:
             raise ValueError("compute(skin=...) takes one structure (a list of one is fine); batches build a fresh "
                              "list per call")
+        atoms = atoms_list[0]
+        if self.is_cuda and (not 0 < len(atoms) <= _PACKED_IO_MAX_ATOMS or self.dispersion is not None
+                             or self.takes_system_inputs or not _cuda_io.enabled()):
+            # In particular, never force a full outer list on a counts-only workload.
+            return self.compute(atoms if single else atoms_list, forces=forces, stress=stress,
+                                node_energy=node_energy, atom_virial=atom_virial)
         nl = getattr(self, "_skin_nl", None)
         if nl is None or nl.skin != skin:
-            nl = self._skin_nl = SkinGraphBuilder(self.r_max, self.species_of, skin=skin)
+            nl = self._skin_nl = SkinGraphBuilder(self.r_max, self.species_of, skin=skin,
+                                                  backend="cuda" if self.is_cuda else "native")
+            if self.is_cuda:
+                nl.device_lists = _PACKED_IO_MAX_ATOMS
+        if self.is_cuda:
+            import torch
+
+            # Use the ASE fast path's ownership and integer images. Recompute
+            # shifts from the current cell even when the version stays fixed.
+            with torch.cuda.device(self._cuda_index()):
+                if forces and not node_energy and not atom_virial:
+                    out = self._compute_skin_cuda(atoms, *nl.topology(atoms), stress, False)
+                    if out is not None:
+                        if not single:
+                            out["energy"] = np.asarray([out["energy"]])
+                            if stress:
+                                out["stress"] = out["stress"][None]
+                        return out
+                g, cells, pbcs = nl(atoms)
+                return self._compute_built(atoms_list, g, cells, pbcs, forces, stress, node_energy, single,
+                                           atom_virial=atom_virial)
         with omp_threads(self):  # the model's num_threads
             g, cells, pbcs = nl(atoms_list[0])
         return self._compute_built(atoms_list, g, cells, pbcs, forces, stress, node_energy, single,
