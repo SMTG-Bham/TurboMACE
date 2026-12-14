@@ -921,6 +921,7 @@ struct CConv : COp {
   cuda_detail::DriverModule jit_mod;  // NVRTC-specialised receiver backward (paths and CG baked in)
   CUfunction jit_recv = nullptr, jit_fwd = nullptr, jit_send = nullptr;
   CUfunction jit_recv_fused = nullptr;  // receiver pass that also forms dE/dH through reverse edges
+  CUfunction jit_fwd_four = nullptr;  // Four warps reduce one 64-channel slab on small SM100 graphs.
   CUfunction jit_fwd_pair = nullptr;  // Two channels per lane on SM100.
   CUfunction jit_fwd_mixed = nullptr;  // Unstaged large mixed views on SM100.
   CUfunction jit_fwd_l0 = nullptr, jit_recv_l0 = nullptr;  // scalar-input forward and receiver (TM_CONV_L0, #767)
@@ -3727,11 +3728,13 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     const fp* __restrict__ Y, const fp* __restrict__ H, fp* __restrict__ O, const int* __restrict__ lq,
     const fp2* __restrict__ lt, int J, long long n_beg, const int* __restrict__ lp) {
 )SRC";
-    if (paired) o << "  C = 128; J = 1;\n";
+    const bool four = gname == "_four";
+    if (four) o << "  C = 128; J = 4; n_beg = 0;\n";
+    else if (paired) o << "  C = 128; J = 1;\n";
     o << R"SRC(  // J warps share a (node, slab) on small graphs. For J = 1 no reduction is required.
   long long wid = ((long long)blockIdx.x * blockDim.x + threadIdx.x) >> 5;
 )SRC";
-    if (paired) o << R"SRC(  // Visit the same 64 channels across a tile before switching slabs.
+    if (paired && !four) o << R"SRC(  // Visit the same 64 channels across a tile before switching slabs.
   // Keep the partial tile in row order.
   constexpr int T = 2048;
   const long long base = wid & ~(2LL * T - 1);
@@ -3756,21 +3759,22 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     const bool ordered = paired && ordered_pair();
     if (ordered) {
       // loc_run emits ordered records only for views whose absolute edge ids fit
-      // in int. J = 1, so each warp walks one complete row, prefetching the next
-      // record without a pointer test or a spline search. Keep Y offsets wide.
-      o << R"SRC(  const int e_end = int(row_ptr[n + 1]);
-  const int e_beg = int(row_ptr[n]);
+      // in int. Four-way splits use one whole block per slab. Keep the
+      // strided lookahead wide even at the upper limit of ordered records.
+      o << "  using Edge = " << (four ? "long long" : "int") << ";\n";
+      o << R"SRC(  const Edge e_end = Edge(row_ptr[n + 1]);
+  const Edge e_beg = Edge(row_ptr[n]) + jj;
   int s_nx = 0, x_nx = 0, q_nx = 0;
   fp2 v_nx = {0, 0};
   if (e_beg < e_end) {
     s_nx = snd[e_beg]; x_nx = lp[e_beg]; q_nx = lq[e_beg]; v_nx = lt[e_beg];
   }
-  for (int p = e_beg; p < e_end; ++p) {
+  for (Edge p = e_beg; p < e_end; p += J) {
     const int s = s_nx, q_c = q_nx;
     const long long e = x_nx;
     const fp2 v_c = v_nx;
-    if (p + 1 < e_end) {
-      s_nx = snd[p + 1]; x_nx = lp[p + 1]; q_nx = lq[p + 1]; v_nx = lt[p + 1];
+    if (p + J < e_end) {
+      s_nx = snd[p + J]; x_nx = lp[p + J]; q_nx = lq[p + J]; v_nx = lt[p + J];
     }
     if (q_c < 0) continue;
     const fp t = v_c.x;
@@ -4330,6 +4334,8 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     if (!wm && pair_eligible())
       src += (h16_jit || sizeof(fp) == 8) ? gen_fwd_staged(NY, false, {}, "_pair", true)
                      : gen_fwd_kernel(NY, false, {}, "_pair", true, true);
+    if (!wm && sizeof(fp) == 4 && !h16_jit && pair_eligible() && ordered_pair())
+      src += gen_fwd_kernel(NY, false, {}, "_four", true, true);
     if (!wm && pair_mixed()) {
       src += gen_fwd_kernel(NY, false, {}, "_mixed", true, true);
     }
@@ -4409,6 +4415,9 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
         if (load_failed || !pair_eligible() ||
             cuModuleGetFunction(&jit_fwd_pair, mod, "conv_fwd_jit_pair") != CUDA_SUCCESS)
           jit_fwd_pair = nullptr;
+        if (load_failed || sizeof(fp) != 4 || h16_jit || !pair_eligible() || !ordered_pair() ||
+            cuModuleGetFunction(&jit_fwd_four, mod, "conv_fwd_jit_four") != CUDA_SUCCESS)
+          jit_fwd_four = nullptr;
         if (load_failed || !pair_mixed() ||
             cuModuleGetFunction(&jit_fwd_mixed, mod, "conv_fwd_jit_mixed") != CUDA_SUCCESS)
           jit_fwd_mixed = nullptr;
@@ -4424,7 +4433,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       }
       if (load_failed) {
         f_recv = f_fwd = f_send = f_gh = f_ga = nullptr;
-        if (!wm) jit_recv_fused = jit_fwd_pair = jit_fwd_mixed = jit_fwd_l0 = jit_recv_l0 = nullptr;
+        if (!wm) jit_recv_fused = jit_fwd_four = jit_fwd_pair = jit_fwd_mixed = jit_fwd_l0 = jit_recv_l0 = nullptr;
         for (auto& v : gkw) v.clear();
         mod.reset();
       }
@@ -4551,7 +4560,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
                "than a block of " + std::to_string(recv_threads(wm)) +
                " threads has): using the generic CUDA kernels, which are several times slower");
       f_recv = f_fwd = f_send = f_gh = f_ga = nullptr;
-      if (!wm) jit_recv_fused = jit_fwd_pair = jit_fwd_mixed = jit_fwd_l0 = jit_recv_l0 = nullptr;
+      if (!wm) jit_recv_fused = jit_fwd_four = jit_fwd_pair = jit_fwd_mixed = jit_fwd_l0 = jit_recv_l0 = nullptr;
       for (auto& v : gkw) v.clear();
       mod.reset();
       return;
@@ -4574,6 +4583,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       cuFuncGetAttribute(&r, CU_FUNC_ATTRIBUTE_NUM_REGS, f);
       return r;
     };
+    if (!wm && spills(jit_fwd_four)) jit_fwd_four = nullptr;
     if (!wm && spills(jit_fwd_mixed)) jit_fwd_mixed = nullptr;
     // On SM100 a two-channel fp64 lane still beats the one-channel
     // kernel with two doubles in local storage. Keep the fp32 limit.
@@ -4613,6 +4623,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       if (f_gh) regs("recv_gh_jit", f_gh, nullptr, -1);
       if (f_ga) regs("recv_ga_jit", f_ga, nullptr, -1);
       if (!wm && jit_fwd_mixed) regs("fwd_mixed_jit", jit_fwd_mixed, nullptr, -1);
+      if (!wm && jit_fwd_four) regs("fwd_four_jit", jit_fwd_four, nullptr, -1);
       if (!wm && jit_fwd_pair) regs("fwd_pair_jit", jit_fwd_pair, nullptr, -1);
       if (!wm && jit_fwd_l0) regs("fwd_l0_jit", jit_fwd_l0, nullptr, -1);
       if (!wm && jit_recv_l0) regs("recv_l0_jit", jit_recv_l0, nullptr, -1);
@@ -5012,11 +5023,17 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       }
       if (l0 && l0_calls[0]++ == 0 && env_flag("TM_DEBUG"))
         fprintf(stderr, "conv: scalar-input forward kernel in use (%d channels per lane)\n", l0_cpt());
-      // Use whole-graph size across tile replays. Require a single warp per slab so
-      // changing the slab width never changes an edge reduction or its shared memory.
+      // Use whole-graph size across tile replays. For the four-warp
+      // schedule, size the reduction for both channels in each lane.
       static const bool auto_split = !std::getenv("TM_FWD_J") && !std::getenv("TM_FWD_JW");
       const bool mid = auto_split && mid_size(E) && !l0 && spline_w(E) && input_has_l() && conv_atomic_env();
-      const bool staged_pair = mid && E.mixed && h16_jit;
+      // With just over four rows per SM the last wave of unsplit
+      // receivers leaves most SMs idle. Split each slab across a block.
+      const bool four = mid && sizeof(fp) == 4 && E.g.N > 4LL * E.n_sm &&
+                        E.g.N <= 6LL * E.n_sm && host.ir_out.dim / host.C == 40 &&
+                        pair_eligible() && ordered_pair() && a_lp && !split_on(E, 'f') &&
+                        (E.mixed ? h16_jit : jit_fwd_four != nullptr);
+      const bool staged_pair = !four && mid && E.mixed && h16_jit;
       CUfunction wide = E.mixed && !staged_pair ? jit_fwd_mixed : jit_fwd_pair;
       // At three to four rows per SM, pair fp32 columns only if the
       // ordered kernel can skip the indirect spline lookup. Keep J = 1.
@@ -5027,14 +5044,17 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
                           (staged_pair || mid_pair ||
                            (E.g.N >= 24LL * E.n_sm && fwd_split(E, 2) == 1)) &&
                           !split_on(E, 'f');
-      if (paired) kf = wide;
-      const int cpt = l0 ? l0_cpt() : paired ? 2 : fwd_cpt();
-      int Ji = mid ? 1 : fwd_split(E, cpt);
+      // The ordinary mixed kernel already handles two channels per lane.
+      if (four && !E.mixed) kf = jit_fwd_four;
+      else if (paired) kf = wide;
+      const int cpt = l0 ? l0_cpt() : (four || paired) ? 2 : fwd_cpt();
+      int Ji = four ? 4 : mid ? 1 : fwd_split(E, cpt);
       void* args[] = {&Nn, &NHn, &Ci, &sp, &ws, &a_row, &a_snd, &a_sp, &a_spr, &a_r, &a_Y, &a_H, &a_O, &a_lq, &a_lt, &Ji,
                       &n_beg, &a_lp};
       // (the staged kernels' coupling rows, the J > 1 sums; the scalar-input kernel is not staged: its J > 1 sums only)
-      const unsigned shb = l0 ? (Ji > 1 ? unsigned(4 * cpt * (host.ir_out.dim / c.C) * 32 * int64_t(sizeof(fp))) : 0u)
-                              : unsigned(fwd_shmem(Ji, paired && staged_pair, paired && sizeof(fp) == 8));
+      const unsigned shb = (l0 || four)
+          ? (Ji > 1 ? unsigned(4 * cpt * (host.ir_out.dim / c.C) * 32 * int64_t(sizeof(fp))) : 0u)
+          : unsigned(fwd_shmem(Ji, paired && staged_pair, paired && sizeof(fp) == 8));
       const std::vector<CUfunction> kfs = l0 ? std::vector<CUfunction>{jit_fwd_l0} : pass_kernels(E, 'f', kf);
       // rows [r0, r1); the last block's spare warps may compute rows past r1 (before N): a later range overwrites them
       auto launch = [&](int64_t r0, int64_t r1) {
