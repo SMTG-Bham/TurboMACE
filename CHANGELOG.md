@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Speed up the first CUDA evaluation by reading adjacent spline columns together and transposing the coefficients used to check the first-layer basis (#776).
+- Reduce B200 fp64 receiver instructions and reuse ordered compact spline records in large mixed forward convolutions (#809, #810).
+
 - Speed up B200 inference with paired fp32 operations in grouped matrix products and convolution receivers, reuse ordered spline records in the forward pass, and reduce the cost of virial sums and geometry checks (#763, #787, #807, #808).
 
 - On SM100, align eligible MPA-0 spline rows, fuse more density and ZBL evaluations, and specialise mixed and fp64 linears near 512 atoms. The automatic CUDA path can pair fp64 and mixed convolution channels, pack receiver records and capture eligible mixed graphs after four warm calls (#807, #808, #809, #810).

@@ -67,6 +67,10 @@ repeatability with fixed inputs and a fixed execution plan.
 
 On B200, paired fp32 instructions update two independent sums. Each grouped linear output retains its term order. The single-system virial reduction distributes the nine components across four warps with the same binary addition tree. These changes preserve the spline tolerance. The default atomic receiver still allows run-to-run variation.
 
+The host checks the first-layer basis using coefficients rounded to the feature precision. Storing each column contiguously preserves the order of its dot product and leaves the acceptance thresholds unchanged.
+
+The B200 mixed forward kernel uses the existing midpoint polynomial when reading ordered spline records. In eligible fp64 receivers, lane zero writes the radial derivative and the other active lanes write angular derivatives. This changes scheduling in the atomic path. Use deterministic mode when checking whether the same inputs give identical outputs.
+
 The large-graph fp32 schedule on SM100 changes which channels a warp processes.
 It keeps the order of edges within each channel. The grouped basis backward pass
 reduces the radial derivative in the slot for the constant spherical harmonic.

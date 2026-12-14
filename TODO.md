@@ -1,5 +1,8 @@
 ## Follow-up after the B200 experiments
 
+- Profile peak temporary storage during the first-layer fit, including species changes and Gram-Schmidt fallback (#776).
+- Rerun the large mixed and oxide matrices on A100. Check whether partial spline construction can avoid a host synchronisation on every new frame before enabling it (#789).
+
 - Recheck the paired fp32 kernels on partial species ranges across model widths. Compare ordered spline reads on held-out liquids and measure cache hits where hardware counters are available.
 
 - Validate ordinary and grouped wall times on exclusive hardware before treating small differences as release results. Check A100 separately before enabling SM100 dispatch elsewhere.

@@ -43,6 +43,8 @@ timings because profiling disables CUDA graph replay.
 
 ## Single-call timing on B200
 
+Report the first evaluation separately from subsequent calls. The first evaluation can include fitting and checking a basis for the first convolution. For startup measurements, use a fresh model on an uploaded topology and check that the same basis was selected in both runs. For large mixed calls, compare the forward convolution with and without ordered spline records. For fp64, time the receiver with the default atomics as well as checking accuracy in deterministic mode.
+
 To isolate the grouped fp32 products on CUDA 13, compare the default with `TM_LIN_BIG_BN=64` in a fresh process. Include graphs just above and below a multiple of 128 rows per species. Keep the same precision, spline tolerance and set of requested outputs. The receiver uses paired arithmetic only in eligible atomic calls. Report deterministic checks separately from default timings.
 
 For current builds, measure graph creation, the first five calls and sustained reuse separately. In the extended mixed replay range on SM100, a sequence of four calls can finish before capture. Include host outputs and use changing coordinates when assessing dynamics. See the [combined native results](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-native-2026-12-14.md) for current dispatch measurements.

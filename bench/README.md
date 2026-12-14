@@ -186,6 +186,8 @@ only on the same node type and build settings; otherwise rerun the base in the s
 
 ## Comparisons with other MACE implementations
 
+For B200 mixed precision, check register use and spills as well as wall time. The ordered forward kernel targets three 128-thread blocks per SM. Include fp64 oxide cases to measure the atomic receiver. See the [B200 receiver and mixed results](baselines/b200-receiver-mixed.md).
+
 For SM100 fp32 timings, include the row counts per species, since one incomplete tile can change the kernel for a whole launch. Compare the default and `TM_LIN_BIG_BN=64` in fresh processes. Check replay with changed coordinates, an invalid frame and a valid frame after the error.
 
 For a B200 comparison, anchor both neighbour lists at the same positions, keep the skin and the order of chemical compositions fixed, and report the warmup count. Include changing positions within the skin. Time fixed translations separately with repeated grouping off, on and automatic. Run explicit graph and kernel settings in fresh processes. See the [paired B200 comparison](baselines/b200-paired-2026-12-14.md) and [earlier measurements](baselines/b200-native-2026-12-14.md).
