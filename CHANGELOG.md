@@ -26,6 +26,12 @@
   MACE-MP-0, A100, 18.15 -> 17.76 ms; same bits (#746).
 - MACEField models run over domains (`md`/`relax` with `domains=`) and in LAMMPS (`pair_style turbomace`) on CUDA,
   with the structure's field applied on every rank; polar models still refuse a nonzero field under `domains=` (#641).
+- Replica exchange in `turbomace.md` reports the exchange balance per neighbouring pair of the ladder. At equilibrium
+  the uphill attempts' acceptances sum to the number of downhill attempts. `result.exchange` gains `downhill`,
+  `uphill_acceptance` and `balance_z` (block errors), and a `TurboMACEWarning` flags a pair beyond `|z| > 6`. The sums
+  are device state with no host sync: about 0.3 ms of host time per attempt on CUDA, and under 1% at the default
+  interval of 100 steps. Path-integral replica exchange reports the same per walker pair in
+  `PIMDResult.exchange_balance`, kept across checkpoint restarts (#736).
 
 ### Changed
 
@@ -215,11 +221,28 @@
 
 - ASE calculator on CUDA: asking for per-atom stresses or energies between ordinary calls on the same neighbour
   list no longer crashes the process with an illegal memory access (#762).
+- CUDA: the background NVRTC helper (`turbomace-nvrtc-helper`) compiles with a pip wheel's NVRTC again. That
+  libnvrtc has no RUNPATH, so the helper, a separate process, could not find `libnvrtc-builtins.so.<version>` unless
+  its directory was on the library path; every program failed and the next process compiled them itself. The helper
+  now loads the builtins beside the libnvrtc it was given. `_nvrtc_library()` (and `turbomace doctor`) names the
+  loaded file's path, not the soname, which another process can resolve to another copy (#821).
 
 ### Documentation
 
 - Quantum thermal bath guide: a liquid-water check against path integrals, with when QTB and adQTB drift and how to
   set the adaptation's segment length for liquids (#532).
+
+### Tests
+
+- Tests that compare the CPU ISA modules run one case per module this machine loads (base, v3, v4), chosen by the
+  loader's own CPU checks (`tests/support/isa_helpers.py`). They no longer run an `auto` case that repeated the newest
+  module's case (with AVX-512 the v4 module ran under the name `auto`), and a module that does not load is skipped
+  before its subprocess starts. CONTRIBUTING.md now states the rules for subprocess A/B tests, ISA modules, slow
+  statistical tests and where new tests go (#739).
+- The CPU A/B bit-identity tests run one child process per environment setting, with every model and both precisions
+  in it, instead of one per (model, precision, setting): models are exported once in the test process, and runs that
+  several tests use are shared within a worker (`tests/support/ab_runner.py`). The 11 ported files start 312 Python
+  children instead of 811 (measured, `-n 5`); each port gives the old children's bytes (#740).
 
 ## 0.1.1 (2026-12-12)
 
