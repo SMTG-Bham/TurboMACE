@@ -17,11 +17,14 @@ import os
 
 import numpy as np
 
+from ._env import env_get
+
 _ALIGN = 16
 
 
 def enabled() -> bool:
-    return os.environ.get("TM_PACKED_IO", "1").strip() not in ("0",)
+    v = env_get("TM_PACKED_IO")  # (per call: the fast reader, #746)
+    return v is None or v.strip() != "0"
 
 
 def _views_cached() -> bool:

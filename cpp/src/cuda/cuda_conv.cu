@@ -5070,6 +5070,44 @@ bool conv_gx_overflow(CudaEngineImpl& E) {
   return any;
 }
 
+// TM_GX_DEFER (#746): conv_gx_overflow for compute_io, without a synchronisation of its own: the flags of the convs
+// still on the fixed point are copied to pinned memory behind the call (their count; -1: more than the buffer holds,
+// the caller takes conv_gx_overflow), and read once the caller's synchronisation has passed
+int conv_gx_flags_enqueue(CudaEngineImpl& E) {
+  constexpr int kMax = 64;
+  E.gx_pending.clear();
+  for (const auto& op : E.ops)
+    if (auto* cv = dynamic_cast<CConv*>(op.get()); cv && cv->gx_bad.p && !cv->gx_over) E.gx_pending.push_back(cv);
+  if (E.gx_pending.empty()) return 0;
+  if (int(E.gx_pending.size()) > kMax) {
+    E.gx_pending.clear();
+    return -1;
+  }
+  if (!E.gx_flags_h) CK(cudaHostAlloc((void**)&E.gx_flags_h, kMax * sizeof(int), 0));
+  for (size_t i = 0; i < E.gx_pending.size(); ++i)
+    CK(cudaMemcpyAsync(E.gx_flags_h + i, static_cast<CConv*>(E.gx_pending[i])->gx_bad.p, sizeof(int),
+                       cudaMemcpyDeviceToHost, E.stream));
+  return int(E.gx_pending.size());
+}
+bool conv_gx_flags_read(CudaEngineImpl& E) {
+  bool any = false;
+  for (size_t i = 0; i < E.gx_pending.size(); ++i)
+    if (E.gx_flags_h[i]) {
+      auto* cv = static_cast<CConv*>(E.gx_pending[i]);
+      cv->gx_over = any = true;
+      cv->gx_bad = DBuf<int>();
+      if (env_flag("TM_DEBUG"))
+        fprintf(stderr, "conv: fixed-point dE/dH out of range (a contribution of 2^47 or more, or not finite): this conv "
+                        "takes the per-edge rows from now on, and the call is recomputed\n");
+    }
+  E.gx_pending.clear();
+  if (any) {
+    E.drop_graph();
+    E.plan_key[0] = -1;
+  }
+  return any;
+}
+
 int64_t conv_loc_bytes(const CudaEngineImpl& E, int64_t edges) {
   if (!conv_loc_env()) return 0;
   auto& Em = const_cast<CudaEngineImpl&>(E);

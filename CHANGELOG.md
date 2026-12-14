@@ -54,6 +54,12 @@
 - CUDA, graphs of up to 256 atoms: the last contraction's kernels also run the fused readout (`TM_SYMLIN`; 0 off,
   2 every size), two launches fewer per call: MACE-MP-0 Si 64 atoms 325 -> 320 us fp32, 423 -> 408 us fp64.
   Same bits (#746).
+- CUDA: when the readout is the graph's last op and its buffers allow it, its forward also runs its backward in the
+  same launch (`TM_RO_FB`, same bits; the planner keeps the readout's inputs alive to the backward, #746).
+- CUDA native calls: the conv gather-overflow flags come back with the outputs, one sync instead of two per call;
+  a flagged call is computed again (`TM_GX_DEFER`, same bits, #746).
+- CUDA native calls (`compute_graph` on a device graph): the per-call host path reads its switches through a
+  cached `os.environ` lookup and builds the engine's arguments once per record, about 4 µs less per call (#746).
 - CUDA, small and mid-size graphs: the linears' backward reads a transposed copy of the weights (`TM_LIN_WT`), one graph's
   forces by a warp per node with the virial in the dE/dvec kernel at every size (`TM_FORCES_WARP`), the fp32 basis
   path's density scale inside its products and its products on the small-row kernel up to 768 atoms, the fp64

@@ -93,3 +93,55 @@ def test_cuda_symlin_is_bit_identical(tmp_path):
         assert np.array_equal(new[key], old[key]), (key, np.abs(new[key] - old[key]).max())
         if "/0/" in key and "/ase/" not in key:  # run to run
             assert np.array_equal(new[key], new[key.replace("/0/", "/1/")]), key
+
+
+SCRIPT_FB = r'''
+import sys
+import numpy as np
+from support.helpers import make_model, sample_structures
+from support.model_cases import VARIANTS
+from turbomace import load
+from turbomace.export.mace_export import export_model
+from turbomace.neighbors import build_graph
+
+VARIANTS = dict(VARIANTS, density_zbl=dict(block="RealAgnosticDensityResidualInteractionBlock",
+                                           first_block="RealAgnosticDensityInteractionBlock",
+                                           distance_transform="Agnesi", pair_repulsion=True))
+name, precision, copies = sys.argv[2], sys.argv[3], int(sys.argv[4])
+tm = load(export_model(make_model(**dict(VARIANTS[name], hidden="32x0e+32x1o"))), device="cuda", precision=precision)
+g, _, _ = build_graph(sample_structures() * copies, tm.r_max, tm.species_of)
+out = {}
+for rep in range(2):
+    for k, v in tm.compute_graph(g, forces=True, virial=True, node_energy=True).items():
+        out[f"{rep}/{k}"] = np.asarray(v)
+np.savez(sys.argv[1], **out)
+'''
+
+FB_NOTE = "readout: the forward runs the backward (TM_RO_FB)"
+
+
+@pytest.mark.parametrize("name, precision", [("residual", "fp64"), ("density_zbl", "fp32")])
+def test_cuda_symlin_takes_precedence_over_ro_fb(tmp_path, name, precision):
+    """TM_SYMLIN and TM_RO_FB both take over the readout's passes: where the contraction's kernels do them (graphs of
+    up to 256 nodes) TM_RO_FB stays off, past that or with TM_SYMLIN=0 it runs. Same bits as neither (det)."""
+    skip_unless_cuda()
+
+    def run(tag, copies, env):
+        path = tmp_path / f"{tag}.npz"
+        e = python_env({"TM_DEBUG": "1", "TM_DETERMINISTIC": "1", **env}, remove=("TM_SYMLIN", "TM_RO_FB"))
+        r = run_python(SCRIPT_FB, path, name, precision, copies, cwd=ROOT, env=e, timeout=900)
+        return dict(np.load(path)), FB_NOTE in r.stderr
+
+    small, fb = run("small", 1, {})  # 22 nodes: TM_SYMLIN
+    assert not fb
+    small_fb, fb = run("small_fb", 1, {"TM_SYMLIN": "0"})
+    assert fb
+    small_none, fb = run("small_none", 1, {"TM_SYMLIN": "0", "TM_RO_FB": "0"})
+    assert not fb
+    large, fb = run("large", 40, {})  # 880 nodes: past TM_SYMLIN's default size, TM_RO_FB
+    assert fb
+    large_none, _ = run("large_none", 40, {"TM_SYMLIN": "0", "TM_RO_FB": "0"})
+    for a, b in ((small, small_none), (small_fb, small_none), (large, large_none)):
+        assert a.keys() == b.keys() and a
+        for k in a:
+            assert np.array_equal(a[k], b[k]), (k, np.abs(a[k] - b[k]).max())

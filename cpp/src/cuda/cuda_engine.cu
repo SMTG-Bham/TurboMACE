@@ -1516,9 +1516,8 @@ void CudaEngineT<Impl>::compute_io(int64_t N, int64_t Ne, int64_t S, uintptr_t p
   } reset{E};
   E.image_cells = reinterpret_cast<const double*>(image_cells);
   E.static_io = static_io;
-  compute(N, Ne, S, positions, species, system, sender, receiver, shifts, nl_version, need_forces, need_virial, energy,
-          forces, virial, 0, stream);
-  if (out_bytes > 0) {
+  auto copy_out = [&] {
+    if (out_bytes <= 0) return;
     try {
       CK(cudaMemcpyAsync((void*)out_host, (const void*)out_dev, size_t(out_bytes), cudaMemcpyDeviceToHost, st));
     } catch (const cuda_detail::ContextLost&) {
@@ -1526,7 +1525,61 @@ void CudaEngineT<Impl>::compute_io(int64_t N, int64_t Ne, int64_t S, uintptr_t p
     } catch (const cuda_detail::RuntimeError&) {
       E.fail(st);
     }
+  };
+  // TM_GX_DEFER (#746; 0 off): a synchronised call reads the fixed-point flags (#766) after its own synchronisation
+  // instead of compute's extra one (conv_gx_overflow); a flagged call is computed again as compute would, same bits
+  static const bool gx_defer = env_on("TM_GX_DEFER");
+  if (sync && gx_defer) {
+    compute_once(N, Ne, S, positions, species, system, sender, receiver, shifts, nl_version, need_forces, need_virial,
+                 energy, forces, virial, 0, stream);
+    int nf = 0;
+    if (!E.graph_only && E.outputs_ready) {
+      try {
+        E.stream = st;
+        nf = conv_gx_flags_enqueue(E);
+      } catch (const cuda_detail::ContextLost&) {
+        E.fail(st, true);
+      } catch (const cuda_detail::RuntimeError&) {
+        E.fail(st);
+      }
+    }
+    if (nf < 0) {  // (more convs than the pinned flags hold: compute's check)
+      bool again = false;
+      try {
+        again = conv_gx_overflow(E);
+      } catch (const cuda_detail::ContextLost&) {
+        E.fail(st, true);
+      } catch (const cuda_detail::RuntimeError&) {
+        E.fail(st);
+      }
+      if (again)
+        compute(N, Ne, S, positions, species, system, sender, receiver, shifts, nl_version, need_forces, need_virial,
+                energy, forces, virial, 0, stream);
+      nf = 0;
+    }
+    copy_out();
+    if (nf > 0) {
+      bool again = false;
+      try {
+        CK(cudaStreamSynchronize(st));
+        again = conv_gx_flags_read(E);
+      } catch (const cuda_detail::ContextLost&) {
+        E.fail(st, true);
+      } catch (const cuda_detail::RuntimeError&) {
+        E.fail(st);
+      }
+      if (again) {  // (compute's loop from here: it checks the recomputed call itself)
+        compute(N, Ne, S, positions, species, system, sender, receiver, shifts, nl_version, need_forces, need_virial,
+                energy, forces, virial, 0, stream);
+        copy_out();
+      }
+    }
+    finish_io(stream);
+    return;
   }
+  compute(N, Ne, S, positions, species, system, sender, receiver, shifts, nl_version, need_forces, need_virial, energy,
+          forces, virial, 0, stream);
+  copy_out();
   if (sync) finish_io(stream);
 }
 template <class Impl> void CudaEngineT<Impl>::finish_io(uintptr_t stream) const {
