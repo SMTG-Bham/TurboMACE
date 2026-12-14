@@ -1,10 +1,15 @@
-"""CUDA kernel switches on small graphs, each against a reference setting, from one table (#743).
+"""CUDA kernel switches, each against a reference setting (#743).
 
-Each row names a switch setting, the setting it is compared with, the models and the structures. Every run is a
+Most switches are read once per process, so each distinct environment is one child process, which runs both
+precisions and every model that asks for that environment (exported once here, not in the child); children are
+cached for the module, so tests and rows that ask for the same environment share one. The simple switches are rows
+of one table (below); the linear kernels (TM_LIN_*), the conv kernels' launch bounds and split (TM_CONV_FWD_BOUNDS,
+TM_CONV_SPLIT) and the wide-receiver fallbacks are named tests further down, each section with its notes.
+
+Table: each row names a switch setting, the setting it is compared with, the models and the structures. Every run is a
 direct call, then (``TM_GRAPH=1``) the CUDA-graph capture and its replay, on graphs of a new version. A row either
 gives the reference's bits, or agrees with it to rounding and gives the same bits with and without graph replay
-(deterministic, and graphs change nothing). The switches are read once per process, so each distinct environment is
-one child process; it runs both precisions and every model of the rows that use it (exported once here).
+(deterministic, and graphs change nothing).
 
 - ``TM_TAIL_SMALL`` (round 6): ``k_forces_virial_small`` sums each node's edges with a warp (fixed shuffle tree) and
   takes more virial chunks than the two-kernel path: forces, virial and stress to rounding.
@@ -26,13 +31,14 @@ import functools
 import json
 import os
 import pickle
+import re
 
 import numpy as np
 import pytest
 
 from support.ab_runner import _workdir, model_file
 from support.devices import requires_cuda
-from support.process_helpers import python_env, run_python
+from support.process_helpers import ROOT, python_env, run_python
 
 pytestmark = [pytest.mark.cuda, requires_cuda]
 
@@ -71,6 +77,12 @@ np.savez(spec["result"], **out)
 """
 
 
+def sample_structures():
+    from support.helpers import sample_structures
+
+    return sample_structures()
+
+
 def _carbon(a, rep, rng, rattle):
     from ase.build import bulk
 
@@ -92,6 +104,7 @@ def _structures():
         "pair": [[small, small]],  # two systems: a block per system and chunk
         "zbl": [[ordinary], [compressed]],
         "small_n": [[ordinary], [compressed], [two], [two, ordinary]],  # and a batch: per-system energies, virials
+        "sample": [sample_structures()],  # one graph of the sample structures (the conv tests)
     }
     path = os.path.join(_workdir(), "kernel_switch_structures.pkl")
     with open(path, "wb") as f:
@@ -428,3 +441,245 @@ def test_symcon_atoms_bit_identical(precision):
     env = {"TM_GRAPH": "0", "TM_SYMCON_ATOMS": "3", "TM_SYMCON_ATOMS_BWD": "3", "TM_SYMCON_ATOMS_N": "0",
            "TM_SYMCON_TREE": "0"}
     assert np.array_equal(ref, _run(precision, env))
+
+# NVRTC conv kernels. Launch bounds of the forward kernels (TM_CONV_FWD_BOUNDS) change register allocation and
+# instruction order only, so results must be bit-identical with and without them, in both precisions, for spline and
+# materialised weights (attention block, exact radial MLP) and for the split forward kernels. Bounds so tight that
+# the forward kernels spill make the layer compile again without them, with the same bits.
+# Split kernels (TM_CONV_SPLIT, W3): each conv pass as one kernel per group of paths. The forward pass writes
+# disjoint output blocks per group and the sender pass (paths grouped by input block when there are several)
+# disjoint dE/dH blocks, so those keep their summation order; the receiver pass adds each group's dE/dY and dE/dr in
+# turn, which changes the summation order. Results must agree with the one-kernel path to rounding, in both
+# precisions, with CUDA-graph replay and with three groups. The automatic default (fp64: receiver with one channel
+# per thread where C is a multiple of 64, sender split from TM_CONV_SPLIT_MIN rows) must agree with TM_CONV_SPLIT=0
+# (the previous kernels) to rounding too. One child per distinct environment, both precisions in it.
+CONV_MODELS = [("hidden_l2", ""), ("att", ""), ("residual", "exact")]
+CONV_SWITCHES = ("TM_CONV_FWD_BOUNDS", "TM_CONV_SPLIT", "TM_DEBUG")
+
+CONV_CHILD = r"""
+import json, pickle, sys, warnings
+import numpy as np
+warnings.simplefilter("ignore")
+from turbomace import load
+from turbomace.neighbors import build_graph
+spec = json.loads(sys.argv[1])
+with open(spec["structures"], "rb") as f:
+    sample = pickle.load(f)["sample"][0]
+out = {}
+for precision in spec["precisions"]:
+    print("PRECISION " + precision, file=sys.stderr, flush=True)  # (the engine's TM_DEBUG lines follow)
+    for name, path, radial in spec["models"]:
+        kw = dict(radial="exact") if radial else {}
+        tm = load(path, device="cuda", precision=precision, **kw)
+        g, _, _ = build_graph(sample, tm.r_max, tm.species_of)
+        for k, v in tm.compute_graph(g, node_energy=True).items():
+            out["%s|%s%s/%s" % (precision, name, radial, k)] = v
+np.savez(spec["result"], **out)
+"""
+
+
+@functools.cache
+def _conv_child(env_items):
+    result = os.path.join(_workdir(), f"conv_{abs(hash(env_items))}.npz")
+    models = [(name, model_file(name), radial) for name, radial in CONV_MODELS]
+    spec = dict(structures=_structures(), precisions=list(PRECISIONS), models=models, result=result)
+    env = python_env()
+    for k in list(env):
+        if k.startswith(CONV_SWITCHES):
+            env.pop(k)
+    env.update(dict(env_items))
+    err = run_python(CONV_CHILD, json.dumps(spec), env=env, cwd=ROOT, timeout=1800).stderr
+    with np.load(result) as f:
+        got = {k: f[k] for k in f.files}
+    parts = re.split(r"^PRECISION (\w+)\n", err, flags=re.M)
+    return got, {parts[i]: parts[i + 1] for i in range(1, len(parts) - 1, 2)}
+
+
+def _conv(precision, env_extra):
+    """{output name: array} of the conv models at ``precision`` under ``env_extra``, and the child's stderr there."""
+    got, errs = _conv_child(tuple(sorted(env_extra.items())))
+    prefix = precision + "|"
+    return {k[len(prefix):]: v for k, v in got.items() if k.startswith(prefix)}, errs[precision]
+
+
+def _same(a, b):
+    assert a.keys() == b.keys()
+    for k in a:
+        assert np.array_equal(a[k], b[k]), (k, float(np.abs(a[k] - b[k]).max()))
+
+
+def _close(a, b, precision):
+    assert a.keys() == b.keys()
+    rtol = 1e-11 if precision == "fp64" else 2e-5
+    for k in a:
+        scale = max(1.0, float(np.abs(b[k]).max()))
+        assert np.abs(a[k] - b[k]).max() <= rtol * scale, (k, float(np.abs(a[k] - b[k]).max()))
+
+
+@pytest.mark.parametrize("precision", PRECISIONS)
+def test_fwd_bounds_bit_identical(precision):
+    ref, _ = _conv(precision, {"TM_CONV_FWD_BOUNDS": "0"})
+    _same(_conv(precision, {})[0], ref)
+    # split forward kernels (one per group of paths) carry the bounds too
+    _same(_conv(precision, {"TM_CONV_SPLIT": "1"})[0], _conv(precision, {"TM_CONV_SPLIT": "1",
+                                                                       "TM_CONV_FWD_BOUNDS": "0"})[0])
+
+
+@pytest.mark.parametrize("precision", PRECISIONS)
+def test_fwd_bounds_spill_falls_back(precision):
+    """Bounds of 16 blocks of 128 threads (at most 32 registers where an SM holds 2048 threads) make the forward
+    kernels spill: each layer whose kernels spill is compiled again without bounds, with the bits of no bounds. With
+    TM_DEBUG the engine reports the registers and local bytes of the forward kernels it compiled under bounds, so on a
+    GPU where NVRTC fits them in registers (the RTX 4080 SUPER, sm_89, NVRTC 13.3) the test is skipped with that
+    report instead of failing; the bits are compared there too."""
+    ref, _ = _conv(precision, {"TM_CONV_FWD_BOUNDS": "0"})
+    got, err = _conv(precision, {"TM_CONV_FWD_BOUNDS": "16", "TM_DEBUG": "1"})
+    _same(got, ref)
+    reports = re.findall(r"conv: forward kernels \(bounds 16 blocks\): (\d+) registers, (\d+) local bytes", err)
+    assert reports, err[-3000:]  # the engine reports every forward compile under bounds
+    spilled = sum(int(local) > 0 for _, local in reports)
+    assert err.count("forward kernels spill under launch bounds: compiled without") == spilled, err[-3000:]
+    if not spilled:
+        regs = max(int(r) for r, _ in reports)
+        pytest.skip(f"the forward kernels do not spill under 16-block bounds on this GPU ({len(reports)} compiles, "
+                    f"at most {regs} registers, no local memory)")
+
+
+def test_conv_split_matches_one_kernel():
+    ref, _ = _conv("fp64", {"TM_CONV_SPLIT": "0"})
+    _close(_conv("fp64", {"TM_CONV_SPLIT": "1"})[0], ref, "fp64")
+    _close(_conv("fp64", {"TM_CONV_SPLIT": "1", "TM_CONV_SPLIT_K": "3", "TM_GRAPH": "1"})[0], ref, "fp64")
+    # auto (the default): fp64 receivers with one channel per thread; the test systems are under TM_CONV_SPLIT_MIN
+    _close(_conv("fp64", {})[0], ref, "fp64")
+    # auto with a row threshold every system meets: the fp64 sender pass split too
+    _close(_conv("fp64", {"TM_CONV_SPLIT_REGS": "0", "TM_CONV_SPLIT_MIN": "0"})[0], ref, "fp64")
+    # forward groups write disjoint output blocks with the same per-component sums
+    got, _ = _conv("fp64", {"TM_CONV_SPLIT": "1", "TM_CONV_SPLIT_PASSES": "f"})
+    for k in ref:
+        assert np.array_equal(got[k], ref[k]), k
+
+
+def test_conv_split_fp32_matches_one_kernel():
+    """fp32 builds no split kernels by default; forced, they agree with the one-kernel path to rounding."""
+    ref, _ = _conv("fp32", {"TM_CONV_SPLIT": "0"})
+    _close(_conv("fp32", {"TM_CONV_SPLIT": "1"})[0], ref, "fp32")
+
+
+WIDE_SCRIPT = r'''
+import sys
+import numpy as np
+from support.helpers import make_model, sample_structures
+from turbomace import load
+from turbomace.export.mace_export import export_model
+from turbomace.neighbors import build_graph
+
+out = {}
+for name, hidden in (("scalar64", "64x0e"), ("vector64", "64x0e+64x1o")):
+    tm = load(export_model(make_model(hidden=hidden, seed=3)), device="cuda", precision="fp64")
+    g, _, _ = build_graph(sample_structures(), tm.r_max, tm.species_of)
+    for k, v in tm.compute_graph(g, node_energy=True).items():
+        out[f"{name}/{k}"] = v
+np.savez(sys.argv[1], **out)
+'''
+
+
+def _run_wide(tmp_path, env_extra):
+    tag = "_".join(f"{k}{v}" for k, v in sorted(env_extra.items())) or "default"
+    path = tmp_path / f"wide_{tag}.npz"
+    env = python_env()
+    for k in list(env):
+        if k.startswith(("TM_CONV_SPLIT", "TM_RECV_CPT", "TM_RECV_NARROW")):
+            env.pop(k)
+    env.update(env_extra)
+    run_python(WIDE_SCRIPT, path, "fp64", cwd=ROOT, env=env, timeout=1800)
+    return dict(np.load(path))
+
+
+def test_receiver_channels_per_conv_input(tmp_path):
+    """The fp64 receiver takes one channel per thread only for convs whose input has l >= 1 components (
+    follow-up): a 64-channel scalar model keeps two per thread in every layer, an l = 1 model one in its second layer.
+    The default, the earlier rule (TM_RECV_NARROW_L0=1: one channel per thread for every conv) and the previous kernels
+    (TM_CONV_SPLIT=0) agree to rounding."""
+    ref = _run_wide(tmp_path, {"TM_CONV_SPLIT": "0"})
+    _close(_run_wide(tmp_path, {}), ref, "fp64")
+    _close(_run_wide(tmp_path, {"TM_RECV_NARROW_L0": "1"}), ref, "fp64")
+    _close(_run_wide(tmp_path, {"TM_RECV_CPT": "1"}), ref, "fp64")
+
+
+# fp64 receiver kernels that do not fit one channel per thread (recv_cpt, recv_wide). The fp64 auto rule gives the
+# NVRTC receiver pass one channel per thread, so a block has C threads (rounded up to a power of two). With 257-512
+# channels and more than 128 registers per thread that exceeds the 64K registers of a block and the launch failed
+# (MACE-POLAR-1: 512 threads x 134 registers, CUDA_ERROR_LAUNCH_OUT_OF_RESOURCES). Such a layer is now compiled again
+# with two channels per thread, giving results that agree with TM_RECV_CPT=2 and with the CPU engine. Where two
+# channels per thread still do not fit (MACE-OMOL-0 extra large, 1024 channels: 512 threads x 164-226 registers), a
+# layer whose C is a multiple of 128 is compiled once more with four (recv_wider), and the generic receiver
+# (TM_JIT=0) runs in narrower blocks whose threads loop over channels. Spline and materialised (exact radial) weights.
+RECV_SCRIPT = r'''
+import sys
+import numpy as np
+from support.helpers import make_model, sample_structures
+from turbomace import load
+from turbomace.export.mace_export import export_model
+from turbomace.neighbors import build_graph
+
+device = sys.argv[2]
+model = make_model(hidden=sys.argv[3], max_ell=3, correlation=2, num_interactions=2, seed=4)
+prog = export_model(model)
+out = {}
+for radial in ("", "exact"):
+    kw = dict(radial="exact") if radial else {}
+    tm = load(prog, device=device, precision="fp64", **kw)
+    g, _, _ = build_graph(sample_structures(), tm.r_max, tm.species_of)
+    for k, v in tm.compute_graph(g).items():
+        out[f"{radial or 'spline'}/{k}"] = v
+np.savez(sys.argv[1], **out)
+'''
+
+
+def _run_recv(tmp_path, device, env_extra, hidden="512x0e+512x1o"):
+    tag = "_".join(f"{k}{v}" for k, v in sorted(env_extra.items())) or "default"
+    path = tmp_path / f"{device}_{tag}_{hidden.split('x')[0]}.npz"
+    env = python_env()
+    for k in list(env):
+        if k.startswith(("TM_RECV_CPT", "TM_CONV_SPLIT", "TM_DEBUG", "TM_JIT", "TM_GRAPH")):
+            env.pop(k)
+    env.update(env_extra)
+    result = run_python(RECV_SCRIPT, path, device, hidden, cwd=ROOT, env=env, timeout=1800)
+    return dict(np.load(path)), result.stderr
+
+
+def test_fp64_receiver_falls_back_to_two_channels(tmp_path):
+    got, err = _run_recv(tmp_path, "cuda", {"TM_DEBUG": "1"})
+    assert "receiver kernels do not fit" in err
+    # TM_RECV_CPT=2 widens every layer; the fallback only the ones that do not fit (here the exact-radial layer 1
+    # receiver fits one channel per thread), so the summation order, and the last bit, can differ
+    ref, _ = _run_recv(tmp_path, "cuda", {"TM_RECV_CPT": "2"})
+    assert got.keys() == ref.keys()
+    for k in got:
+        scale = max(1.0, float(np.abs(ref[k]).max()))
+        assert np.abs(got[k] - ref[k]).max() <= 1e-12 * scale, k
+    cpu, _ = _run_recv(tmp_path, "cpu", {})
+    for radial in ("spline", "exact"):
+        for k in ("energy", "forces", "dE_dstrain"):
+            a, b = got[f"{radial}/{k}"], cpu[f"{radial}/{k}"]
+            scale = max(1.0, float(np.abs(b).max()))
+            assert np.abs(a - b).max() <= 1e-9 * scale, (radial, k)
+
+
+@pytest.mark.slow  # the 1024-channel CPU reference takes several minutes
+def test_fp64_receiver_falls_back_to_four_channels(tmp_path):
+    """The NVRTC receiver with four channels per thread, and the generic receiver (TM_JIT=0) in blocks narrower than
+    the channel count (each thread loops over channels; a 1024-thread block does not fit an SM), against the CPU."""
+    hidden = "1024x0e+1024x1o"
+    got, err = _run_recv(tmp_path, "cuda", {"TM_DEBUG": "1"}, hidden)
+    assert "four channels per thread" in err
+    generic, err = _run_recv(tmp_path, "cuda", {"TM_DEBUG": "1", "TM_JIT": "0", "TM_GRAPH": "0"}, hidden)
+    assert "generic receiver blocks of 1024 threads do not fit an SM" in err
+    cpu, _ = _run_recv(tmp_path, "cpu", {}, hidden)
+    for res in (got, generic):
+        assert res.keys() == cpu.keys()
+        for radial in ("spline", "exact"):
+            for k in ("energy", "forces", "dE_dstrain"):
+                a, b = res[f"{radial}/{k}"], cpu[f"{radial}/{k}"]
+                scale = max(1.0, float(np.abs(b).max()))
+                assert np.abs(a - b).max() <= 1e-9 * scale, (radial, k)
