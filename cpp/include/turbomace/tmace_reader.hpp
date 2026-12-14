@@ -44,6 +44,7 @@ struct Lowered {
   double r_max = 0.0;
   std::vector<int> atomic_numbers;  // per model species
   bool node_inputs = false;         // the model reads per-atom input features (node_input ops)
+  bool multi_head = false;          // the model has several heads (meta program_heads or heads: fold_linears skips it)
   bool long_range = false;          // polar model: long-range ops that need cells, pbc, charge, spin, field
   bool field_model = false;         // MACEField model: a field_input op reads the external field
   bool les = false;                 // MACELES: an lr_les op reads the cells and pbc (not long_range: no charge)

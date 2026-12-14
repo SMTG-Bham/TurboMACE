@@ -897,8 +897,10 @@ bool default_lin_fold() {
 
 void fold_linears(Lowered& L) {
   // Programs whose intermediate values a host reads back by name (polar multipoles, the field's dipole, MACELES
-  // charges, joint-embedding features) keep their ops as exported.
-  if (L.long_range || L.field_model || L.les || L.node_inputs) return;
+  // charges, joint-embedding features) keep their ops as exported. So do the programs of a model with several heads:
+  // a mixed-head batch of the multi-head program (which reads the head index as a node input) must give each structure
+  // the bits of its head's single-head program, so neither is folded.
+  if (L.long_range || L.field_model || L.les || L.node_inputs || L.multi_head) return;
   fold_embed(L);
   fold_div(L);
   for (int round = 0; round < 8; ++round) {
@@ -1001,6 +1003,9 @@ Lowered lower_parsed(const J& prog, const TensorLookup& lookup, bool fuse) {
   L.n_elements = int(L.atomic_numbers.size());
   L.sh_lmax = int(meta.at("sh_lmax").i());
   L.r_max = meta.at("r_max").d();
+  // a model with several heads (a multi-head program, or one head's program of such a model: meta heads)
+  for (const char* k : {"program_heads", "heads"})
+    if (const J* h = meta.find(k)) L.multi_head = L.multi_head || h->arr.size() > 1;
   if (meta.has("sh_frame")) {  // edge harmonics frame (turbomace.lowering: "xyz" or PolarMACE's "yzx")
     const std::string f = meta.at("sh_frame").s();
     if (f != "xyz" && f != "yzx") throw std::runtime_error("tmace: edge harmonics frame " + f + " is not supported");
