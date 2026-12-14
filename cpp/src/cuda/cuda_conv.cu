@@ -1306,8 +1306,9 @@ struct CConv : COp {
       // all columns, each relative to its largest entry; floored) makes the basis fit the shape everywhere, so a
       // weight is rebuilt from terms of its own local size.
       std::vector<double> cm(static_cast<size_t>(ncol), 0.0), sq(static_cast<size_t>(rows), 0.0);
-      for (int64_t j = 0; j < ncol; ++j)
-        for (int64_t q = 0; q < rows; ++q)
+      // Stream adjacent columns of a spline row. Each column still sees rows in order.
+      for (int64_t q = 0; q < rows; ++q)
+        for (int64_t j = 0; j < ncol; ++j)
           cm[size_t(j)] = std::max({cm[size_t(j)], std::abs(coef(q, lo + j, 0)), std::abs(coef(q, lo + j, 1))});
       for (int64_t q = 0; q < rows; ++q)
         for (int64_t j = 0; j < ncol; ++j)
@@ -1483,16 +1484,24 @@ struct CConv : COp {
       std::vector<double> emax(static_cast<size_t>(ncol), 0.0), cmax(static_cast<size_t>(ncol), 0.0);
       const size_t nb = chk.size() * 4;
       std::vector<double> bk(nb * size_t(K));  // [check row, coefficient][k]: the basis as the device holds it
+      // Accumulate independent columns together to read contiguous spans of Wb.
+      // Keep the original order within each dot product and round bk before reconstruction.
+      constexpr int block = 16;
 #ifdef TURBOMACE_OPENMP
 #pragma omp parallel for schedule(static)
 #endif
       for (size_t qi = 0; qi < nb; ++qi) {
         const int64_t q = chk[qi / 4];
         const int i = int(qi % 4);
-        for (int k = 0; k < K; ++k) {
-          double v = 0;
-          for (int c = 0; c < nbc; ++c) v += Wb[size_t(c) * size_t(K) + size_t(k)] * coef(q, lo + J[size_t(c)], i);
-          bk[qi * size_t(K) + size_t(k)] = double(fp(v));
+        for (int k = 0; k < K; k += block) {
+          const int width = std::min(block, K - k);
+          double v[block] = {};
+          for (int c = 0; c < nbc; ++c) {
+            const double x = coef(q, lo + J[size_t(c)], i);
+            const double* w = Wb.data() + size_t(c) * size_t(K) + k;
+            for (int d = 0; d < width; ++d) v[d] += w[d] * x;
+          }
+          for (int d = 0; d < width; ++d) bk[qi * size_t(K) + k + d] = double(fp(v[d]));
         }
       }
       std::vector<double> eloc_j(static_cast<size_t>(ncol), 0.0);  // error relative to the row's own size (sq)
