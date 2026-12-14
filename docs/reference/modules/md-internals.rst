@@ -174,6 +174,29 @@ turbomace.md.exchange
 
 .. autofunction:: hash_uniform
 
+.. autofunction:: metropolis
+
+.. py:data:: BALANCE_BLOCKS
+
+   The number of block sums kept per ladder pair for the exchange balance; when every block is full, the block
+   length doubles.
+
+.. py:data:: BALANCE_MIN_ATTEMPTS
+
+   The attempts a pair needs, with 16 whole blocks, before the balance summary may warn.
+
+.. py:data:: BALANCE_WARN_Z
+
+   The ``|z|`` above which the balance summary warns.
+
+.. autofunction:: balance_rows
+
+.. autofunction:: balance_add
+
+.. autofunction:: balance_z
+
+.. autofunction:: balance_summary
+
 .. autofunction:: with_exchange
 
 .. autofunction:: summary
