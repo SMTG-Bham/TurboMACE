@@ -2,6 +2,7 @@
 results to a cold compile, corrupt or unloadable entries are recompiled and overwritten, ``TM_KERNEL_CACHE=0``
 disables it, and different sources, architectures or options never share an entry."""
 
+import glob
 import hashlib
 import json
 import os
@@ -350,12 +351,43 @@ def _job_file(directory, nvrtc, programs, threads=2):
     return out
 
 
+def test_nvrtc_library_is_the_loaded_file():
+    """_nvrtc_library() names the file this process loaded (a path), not the name it was opened by: a soname resolves
+    through the library path of whichever process opens it, which may find another libnvrtc (#821)."""
+    nvrtc = core._nvrtc_library()
+    assert nvrtc and os.path.isabs(nvrtc) and os.path.exists(nvrtc), nvrtc
+    maps = open("/proc/self/maps").read() if os.path.exists("/proc/self/maps") else ""
+    if maps:
+        assert os.path.realpath(nvrtc) in {os.path.realpath(ln.split()[-1]) for ln in maps.splitlines() if "/" in ln}
+
+
+def test_helper_finds_the_builtins_beside_its_libnvrtc(tmp_path):
+    """libnvrtc opens libnvrtc-builtins.so.<major>.<minor> by name when it compiles; a pip wheel's libnvrtc has no
+    RUNPATH, so the helper loads the copy beside the job's libnvrtc first. With no builtins on the library path the job
+    still compiles (before, every program failed: "failed to open libnvrtc-builtins.so.13.0") (#821)."""
+    exe = os.path.join(os.path.dirname(core.__file__), "turbomace-nvrtc-helper")
+    nvrtc = core._nvrtc_library()
+    cache = tmp_path / "kc"
+    src = 'extern "C" __global__ void k(float* x) { x[threadIdx.x] += 1.0f; }'
+    arch = "--gpu-architecture=sm_80"
+    key = core._kernel_cache_key(src, "k.cu", arch, "", "")
+    job = tmp_path / "job"
+    job.write_bytes(_job_file(str(cache), nvrtc, [("k.cu", src, arch, key)]))
+    # the library path without any libnvrtc-builtins (a toolkit's would be another version's in this test's setting)
+    path = [d for d in os.environ.get("LD_LIBRARY_PATH", "").split(os.pathsep)
+            if d and not glob.glob(os.path.join(d, "libnvrtc-builtins*"))]
+    env = dict(os.environ, LD_LIBRARY_PATH=os.pathsep.join(path), TM_DEBUG="1")
+    p = subprocess.run([exe, str(job)], capture_output=True, text=True, env=env, timeout=300)
+    assert p.returncode == 0, p.stderr
+    assert _entries(cache) == [key + ".cubin"]
+
+
 def test_helper_executable(tmp_path):
     """turbomace-nvrtc-helper (installed beside _core) on its own: a job compiles into a valid cache entry, a program
     whose key does not match its inputs is refused, the job file is deleted, a bad job fails cleanly."""
     exe = os.path.join(os.path.dirname(core.__file__), "turbomace-nvrtc-helper")
     assert os.access(exe, os.X_OK)
-    # The NVRTC version is part of the cache key. Torch can map additional versions.
+    # The NVRTC version is part of the cache key: the job names the file this process loaded (#821).
     nvrtc = core._nvrtc_library()
     assert nvrtc
     cache = tmp_path / "kc"
