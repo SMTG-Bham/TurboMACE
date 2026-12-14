@@ -104,15 +104,15 @@ def halo_programs(tmp_path_factory, variant_cases):
     return out
 
 
-def _digests(programs, env, threads, model_threads=None):
-    """support/halo_digest.py on every model at both precisions in one fresh process: OMP_NUM_THREADS=threads and
+def _digests(programs, env, threads, model_threads=None, precisions=("fp64", "fp32")):
+    """support/halo_digest.py on ``programs`` at ``precisions`` in one fresh process: OMP_NUM_THREADS=threads and
     ``env`` over the inherited environment without the halo switches; ``model_threads``: the models' own thread count.
     {"<name>/<precision>[/ghost_edge]": digest}; made once per worker process."""
     import json
     import subprocess
     import sys
 
-    key = (tuple(sorted(env.items())), threads, model_threads)
+    key = (tuple(sorted(env.items())), threads, model_threads, tuple(n for n, _ in programs), tuple(precisions))
     if key not in _DIGESTS:
         script = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "support",
                               "halo_digest.py")
@@ -123,7 +123,7 @@ def _digests(programs, env, threads, model_threads=None):
         if model_threads:
             e["TM_DIGEST_THREADS"] = str(model_threads)
         ghost = GHOST_MODELS if (env, threads) in GHOST_RUNS and not model_threads else []
-        spec = dict(models=programs, precisions=["fp64", "fp32"], ghost_edge=ghost)
+        spec = dict(models=programs, precisions=list(precisions), ghost_edge=ghost)
         r = subprocess.run([sys.executable, script, json.dumps(spec)], capture_output=True, text=True, env=e,
                            timeout=1800)
         assert r.returncode == 0, r.stderr[-3000:]
@@ -166,12 +166,14 @@ def test_cpu_halo_model_num_threads(halo_programs):
     """A model given its own thread count (TurboMACE.num_threads) in a process started with
     OMP_NUM_THREADS=1 runs the halo call, including the parallel halo exchange, with that many threads and gives
     the bytes of a process started with OMP_NUM_THREADS equal to it. The OMP_NUM_THREADS=1 and =4 runs are the
-    switch test's default ones; fp64 and fp32."""
+    switch test's default ones; fp64 and fp32. The num_threads run is three_layers alone, one process per precision:
+    the threads are counted per process, and a team an earlier call grew would hide a call that ignored num_threads."""
     if not os.path.isdir("/proc/self/task"):
         pytest.skip("counts threads through /proc/self/task (Linux)")
-    one, four, model4 = _digests(halo_programs, {}, 1), _digests(halo_programs, {}, 4), \
-        _digests(halo_programs, {}, 1, model_threads=4)
+    one, four = _digests(halo_programs, {}, 1), _digests(halo_programs, {}, 4)
+    alone = [(n, path) for n, path in halo_programs if n == "three_layers"]
     for precision in ("fp64", "fp32"):
+        model4 = _digests(alone, {}, 1, model_threads=4, precisions=(precision,))
         key = f"three_layers/{precision}"
         assert model4[key]["sha"] == four[key]["sha"], (model4[key], four[key])
         # the team grew to 4 threads
