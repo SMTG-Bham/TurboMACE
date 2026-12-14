@@ -670,7 +670,7 @@ __global__ void k_basis_seg(int64_t N, int Z, DSpline sp, const int64_t* __restr
   }
 }
 // Lane owns columns lane + 32 j (j < KPL) and sums col_k(r) Y_l over the staged edges, in edge order.
-template <int nY, int KPL, bool SEG>
+template <int nY, int KPL, bool SEG, bool Stripe = false>
 __global__ void __launch_bounds__(128) k_basis_fwd(int64_t N, int Z, DSpline sp, const int64_t* __restrict__ row_ptr,
                                                    const int32_t* __restrict__ snd, const int32_t* __restrict__ species,
                                                    const int32_t* __restrict__ species_r, const double* __restrict__ r,
@@ -678,13 +678,13 @@ __global__ void __launch_bounds__(128) k_basis_fwd(int64_t N, int Z, DSpline sp,
                                                    const fp* __restrict__ bt, int Kp, fp* __restrict__ P,
                                                    const int32_t* __restrict__ seg, const int32_t* __restrict__ perm,
                                                    const int32_t* __restrict__ zel) {
-  __shared__ __align__(16) BasisStage<nY> stage[4];
+  __shared__ __align__(16) BasisStage<nY, Stripe> stage[4];
   const int64_t w = (int64_t(blockIdx.x) * blockDim.x + threadIdx.x) >> 5;
   const int lane = threadIdx.x & 31;
-  if (w >= N * Z) return;  // (whole warps)
-  BasisStage<nY>& S = stage[threadIdx.x >> 5];
-  const int64_t n = w / Z;
-  const int z = int(w - n * Z);
+  if (w >= (Stripe ? N : N * Z)) return;  // (whole warps)
+  auto& S = stage[threadIdx.x >> 5];
+  const int64_t n = Stripe ? w : w / Z;
+  const int z = Stripe ? int(blockIdx.y) : int(w - n * Z);
   fp acc[KPL][nY];
 #pragma unroll
   for (int j = 0; j < KPL; ++j)
@@ -1668,13 +1668,14 @@ struct CConv : COp {
                          : k_basis_bwd<NYT, KPL, false>);
     dim3 grid(nb);
     if constexpr (std::is_same_v<fp, float> && NYT == 16 && KPL == 2) {
-      if (sm100 && perm && dv && !dv_f64() && J == 1 && bs.Z > 1 && E.gv.N >= 2000) {
+      if (sm100 && perm && (!grad || (dv && !dv_f64())) && J == 1 && bs.Z > 1 && E.gv.N >= 2000) {
         grid = dim3(unsigned((E.gv.N + 3) / 4), unsigned(bs.Z));
-        bwd = k_basis_bwd<NYT, KPL, true, true, float, true>;
+        if (grad) bwd = k_basis_bwd<NYT, KPL, true, true, float, true>;
+        else fwd = k_basis_fwd<NYT, KPL, true, true>;
       }
     }
     if (!grad)
-      fwd<<<nb, 128, 0, E.stream>>>(E.gv.N, bs.Z, sp, E.gv.row_ptr.p, E.gv.sender.p, E.gv.species_all.p, E.gv.species.p,
+      fwd<<<grid, 128, 0, E.stream>>>(E.gv.N, bs.Z, sp, E.gv.row_ptr.p, E.gv.sender.p, E.gv.species_all.p, E.gv.species.p,
                                     E.gv.r.p, Yv.data.p, bs.zmap.p, bs.bt.p, bs.Kp, bs.P.p, bs.seg.p, perm, bs.zel.p);
     else
       bwd<<<grid, 128, 0, E.stream>>>(E.gv.N, bs.Z, J, sp, E.gv.row_ptr.p, E.gv.sender.p, E.gv.species_all.p,
