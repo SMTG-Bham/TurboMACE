@@ -1722,9 +1722,11 @@ struct CConv : COp {
                          : k_basis_bwd<NYT, KPL, false>);
     dim3 grid(nb);
     if constexpr (std::is_same_v<fp, float> && NYT == 16 && KPL == 2) {
-      // Single-element views can use the packed radial reduction without
-      // grouping edges. Specialise the existing split and keep its grid.
-      if (mid_size(E) && !perm && dv && !dv_f64() && bs.Z == 1 && E.gv.N == E.g.N) {
+      // Specialise the existing split for each (receiver, species) warp group.
+      // The packed radial reduction also covers dense shells without a permutation.
+      if (small_reverse(E) && !perm && dv && !dv_f64() && E.gv.N == E.g.N) {
+        if (J == 1) bwd = k_basis_bwd<NYT, KPL, false, true, float, false, 1>;
+        if (J == 2) bwd = k_basis_bwd<NYT, KPL, false, true, float, false, 2>;
         if (J == 8) bwd = k_basis_bwd<NYT, KPL, false, true, float, false, 8>;
         if (J == 4) bwd = k_basis_bwd<NYT, KPL, false, true, float, false, 4>;
       }
@@ -4767,12 +4769,15 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
   // #808: on SM100 a few hundred 128-channel rows already supply
   // enough parallelism. Extra splits repeat the per-row gradient loads.
   bool sm100 = false;
+  bool small_reverse(const CudaEngineImpl& E) const {
+    return sm100 && c.C == 128 && !E.halo.on && !E.alch &&
+           E.g.N >= 3LL * E.n_sm && E.g.N <= 8LL * E.n_sm &&
+           E.g.E >= 32 * E.g.N && E.g.E <= 96 * E.g.N;
+  }
   bool mid_size(const CudaEngineImpl& E) const {
     // Use the whole graph for the forward split, including tile replays.
     // The atomic backward already requires the untiled view.
-    return sm100 && c.C == 128 && !E.halo.on && !E.alch &&
-           E.g.N >= 3LL * E.n_sm && E.g.N <= 8LL * E.n_sm &&
-           E.g.E >= 32 * E.g.N && E.g.E <= 64 * E.g.N;
+    return small_reverse(E) && E.g.E <= 64 * E.g.N;
   }
   void prepare(CudaEngineImpl& E) override {
     if (auto* R = static_cast<CudaRadial*>(E.val(in[2]).provider)) {  // (per-view weights: the planner sizes them)
@@ -5166,6 +5171,12 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     const bool ga = ga_take(E) && kga && Hv.needs_grad && !fz && !hx && k_recv(E) && !split_on(E, 'r') &&
                     E.gv.n0 == 0 && E.gv.N == E.g.N && !E.geo_tiled && hi.H == Hv.data.p && Hv.grad.p;
     if (ga && !gx && mid_size(E) && spline_w(E) && recv_stage(false)) J = 2;
+    // On SM100 the 128-register paired receiver fits four blocks per SM.
+    // Split the short final wave more finely just above four rows per SM.
+    // For up to four rows, contiguous halves also cover dense shells.
+    if (ga && !gx && recv_pair_shape(nY) && small_reverse(E) && E.gv.N <= 5LL * E.n_sm &&
+        spline_w(E) && recv_stage(false) == 32 && recv_rb(false) == 8 && recv_threads(false) == 128)
+      J = E.gv.N > 4LL * E.n_sm ? 4 : 2;
     // One block covers a typical shell in the packed mixed and fp64 receivers.
     // With enough rows to occupy SM100, splitting repeats gradient loads.
     if (ga && !gx && sm100 && spline_w(E) && c.C == 128 && nY == 16 &&

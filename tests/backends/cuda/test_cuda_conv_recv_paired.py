@@ -19,15 +19,19 @@ from turbomace import load
 from turbomace.neighbors import build_graph
 
 model = load(os.environ["TM_REPEATED_MPA0"], device="cuda", precision=sys.argv[2])
-atoms = bulk("Si", "diamond", a=5.43, cubic=True) * 9
+small = sys.argv[3] == "small"
+atoms = bulk("Si", "diamond", a=5.43, cubic=True) * ((4, 4, 5) if small else 9)
 del atoms[71]
 # Include multiple element pairs at similar distances on the mixed path.
-if sys.argv[2] == "mixed":
+if small or sys.argv[2] == "mixed":
     atoms.numbers[::5] = 6
 atoms.rattle(.03, seed=42)
 graph, *_ = build_graph([atoms], model.r_max + 1.2, model.species_of)
-# Enough rows for one block per receiver on B200 and two staging windows with dead skin edges.
+# The large case needs two staging windows. The 639-row case also exercises
+# the four-way atomic receiver split on B200 with inactive skin edges.
 assert np.bincount(graph.receiver).max() > 74
+if small:
+    assert len(graph.receiver) <= 96 * len(atoms)
 dg = model.device_graph(graph, repeated=False)
 out = {}
 for step in range(3):
@@ -42,17 +46,22 @@ np.savez(sys.argv[1], **out)
 
 
 @pytest.mark.parametrize("precision", ["fp32", "mixed"])
-def test_paired_receiver_replay(tmp_path, precision):
+@pytest.mark.parametrize("size", ["small", "large"])
+def test_paired_receiver_replay(tmp_path, precision, size):
     """Check the paired and ordinary warp-atomic kernels on the same changing graph."""
     import torch
 
     if torch.cuda.get_device_capability() != (10, 0) or not os.getenv("TM_REPEATED_MPA0"):
         pytest.skip("requires SM100 and TM_REPEATED_MPA0 pointing to the exported MPA-0 model")
-    for tag, extra in (("auto", {}), ("scalar", {"TM_RECV_STAGE": "0"})):
+    scalar = {"TM_RECV_STAGE": "0"}
+    if size == "small":
+        # The grouped lists bypass the specialised ungrouped first-layer reduction.
+        scalar["TM_CONV_BASIS_SEG"] = "1"
+    for tag, extra in (("auto", {}), ("scalar", scalar)):
         env = python_env({"TM_GRAPH": "1", "TM_DEBUG": "1", "TM_DETERMINISTIC": "0", **extra},
                          remove=("TM_RECV_STAGE", "TM_RECV_K", "TM_RECV_RB", "TM_RECV_CPT",
-                                 "TM_RECV_Y00", "TM_RECV_WARP_ATOMIC", "TM_CONV_BWD_FUSE", "TM_MX_H16"))
-        child = run_python(_CHILD, tmp_path / f"{tag}.npz", precision, cwd=ROOT, env=env,
+                                 "TM_RECV_Y00", "TM_RECV_WARP_ATOMIC", "TM_CONV_BWD_FUSE", "TM_MX_H16", "TM_CONV_BASIS_SEG"))
+        child = run_python(_CHILD, tmp_path / f"{tag}.npz", precision, size, cwd=ROOT, env=env,
                            options=("-S",) if sys.flags.no_site else ())
         assert "using the generic CUDA kernels" not in child.stderr, child.stderr[-2000:]
         paired = "generating paired fp32 receiver FMAs" in child.stderr
