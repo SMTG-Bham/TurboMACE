@@ -47,6 +47,9 @@ def test_receiver_partition_and_replay(tmp_path):
     for atomic in ("0", "1"):
         env = python_env({"TM_CONV_ATOMIC": atomic, "TM_GRAPH": "1", "TM_DETERMINISTIC": "1"},
                          remove=("TM_FWD_J", "TM_FWD_JW", "TM_FWD_STAGE", "TM_JIT"))
+        if atomic == "0":
+            # Keep the reference on the unstaged mixed path across graph replays.
+            env["TM_FWD_STAGE"] = "0"
         run_python(_RUN, tmp_path / f"{atomic}.npz", cwd=ROOT, env=env)
 
     with np.load(tmp_path / "0.npz") as ref, np.load(tmp_path / "1.npz") as got:

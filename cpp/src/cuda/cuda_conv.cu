@@ -918,7 +918,7 @@ struct CConv : COp {
   cuda_detail::DriverModule jit_mod;  // NVRTC-specialised receiver backward (paths and CG baked in)
   CUfunction jit_recv = nullptr, jit_fwd = nullptr, jit_send = nullptr;
   CUfunction jit_recv_fused = nullptr;  // receiver pass that also forms dE/dH through reverse edges
-  CUfunction jit_fwd_pair = nullptr;  // Two channels per lane for large SM100 graphs.
+  CUfunction jit_fwd_pair = nullptr;  // Two channels per lane on SM100 (mixed staged or large fp32).
   CUfunction jit_fwd_l0 = nullptr, jit_recv_l0 = nullptr;  // scalar-input forward and receiver (TM_CONV_L0, #767)
   bool l0_bounds_off = false;    // they spilled under their launch bounds: compiled without
   int64_t l0_calls[2] = {0, 0};                             // their passes ([forward, receiver]; TM_DEBUG notes the first)
@@ -3219,9 +3219,9 @@ __device__ __forceinline__ float mx_w(const float* row, long long c, float s, fl
   bool fwd_staged() const { return fwd_stage_on() && fwd_sb_eff() > 0; }
   // the forward kernels' dynamic shared memory per 128-thread block: the staged kernels' 4 warps' coupling rows, the
   // J > 1 sums
-  size_t fwd_shmem(int J) const {
+  size_t fwd_shmem(int J, bool staged_pair = false) const {
     const size_t red = J > 1 ? size_t(4 * fwd_cpt()) * size_t(host.ir_out.dim / host.C) * 32 * sizeof(fp) : 0;
-    if (!fwd_staged()) return red;
+    if (!staged_pair && !fwd_staged()) return red;
     const size_t t = size_t(4) * size_t(fwd_sb_eff()) * size_t(fwd_ntp(fwd_nt(all_paths()))) * sizeof(fp);
     return std::max(t, red);
   }
@@ -3242,6 +3242,9 @@ __device__ __forceinline__ float mx_w(const float* row, long long c, float s, fl
     if (blocks.empty()) nco = full ? int(host.ir_out.dim / Cc) : 1;
     const int cpt = fwd_cpt(), sb = fwd_sb_eff(), vw = f32 ? 4 : 2;
     const bool pf = fwd_pf();
+    // The automatic two-channel variant keeps the compact mixed spline and
+    // the same order of the midpoint polynomial. Prefetch stays on its own path.
+    const bool compact = !wm && h16_jit && gname == "_pair";
     const bool cguard = Cc % (32 * cpt) != 0;  // lanes past C (load nothing, store nothing)
     // coupling values in order (path, M, m1): each one's CG entries (cg, harmonic index)
     struct TV {
@@ -3270,9 +3273,9 @@ __device__ __forceinline__ float mx_w(const float* row, long long c, float s, fl
       const auto& I = host.ins[size_t(ii)];
       for (size_t q = 0; q < I.cg.size(); ++q) hs.insert({int(I.in_block), I.m1[q]});
     }
-    if (!full) o << "#undef NCO\n#undef FCPT\n#undef FSB\n#undef FNTP\n";
+    if (!full || compact) o << "#undef NCO\n#undef FCPT\n#undef FSB\n#undef FNTP\n";
     o << "#define NCO " << nco << "\n#define FCPT " << cpt << "\n#define FSB " << sb << "\n#define FNTP " << ntp << "\n";
-    const int lb = fwd_bounds_off[wm ? 1 : 0] ? 0 : fwd_min_blocks();
+    const int lb = (compact || fwd_bounds_off[wm ? 1 : 0]) ? 0 : fwd_min_blocks();
     o << "extern \"C\" __global__ void ";
     if (lb > 0) o << "__launch_bounds__(128, " << lb << ") ";
     const char* fv = f32 ? "float4" : "double2";
@@ -3348,7 +3351,11 @@ __device__ __forceinline__ float mx_w(const float* row, long long c, float s, fl
                      const std::string& ind, bool cst) {
       vars.clear();
       const std::string q = cst ? "const " : "";
-      if (!wm) o << ind << "const fp* row" << sfx << " = sp.table + (long long)" << qv << " * 4 * sp.n_out;\n";
+      if (compact)
+        o << ind << "const fp* row" << sfx << " = sp.mxt + (long long)" << qv << " * MXS;\n"
+          << ind << "const fp sm_ = t_c - 0.5f, hu_ = row" << sfx
+          << "[3 * MXN], su2_ = sm_ * sm_ * hu_, su3_ = su2_ * sm_;\n";
+      else if (!wm) o << ind << "const fp* row" << sfx << " = sp.table + (long long)" << qv << " * 4 * sp.n_out;\n";
       for (int ii : sel) {
         const auto& I = host.ins[size_t(ii)];
         for (int cc = 0; cc < cpt; ++cc) {
@@ -3359,6 +3366,8 @@ __device__ __forceinline__ float mx_w(const float* row, long long c, float s, fl
             o << ind << q << "fp wv" << nm << sfx << " = " << g << "wm.Wm[" << ev << " * wm.wstride + " << col << "]"
               << (cguard ? " : (fp)0" : "") << ";\n";
             vars.push_back("wv" + nm);
+          } else if (compact) {
+            o << ind << "const fp wv" << nm << sfx << " = mx_w(row" << sfx << ", " << col << ", sm_, su2_, su3_);\n";
           } else if (f32) {
             o << ind << q << "float4 cf" << nm << sfx << " = " << g << "reinterpret_cast<const float4*>(row" << sfx << ")[" << col
               << "]" << (cguard ? " : make_float4(0.f, 0.f, 0.f, 0.f)" : "") << ";\n";
@@ -3394,7 +3403,7 @@ __device__ __forceinline__ float mx_w(const float* row, long long c, float s, fl
         for (int cc = 0; cc < cpt; ++cc) {
           const std::string nm = std::to_string(ii) + "_" + std::to_string(cc);
           const std::string c = "_" + std::to_string(cc);
-          if (wm)
+          if (wm || compact)
             o << ind << "const fp w" << nm << " = wv" << nm << sfx << ";\n";
           else if (f32)
             o << ind << "const fp w" << nm << " = cf" << nm << sfx << ".x + " << tvar << " * (cf" << nm << sfx << ".y + " << tvar
@@ -3479,8 +3488,11 @@ __device__ __forceinline__ float mx_w(const float* row, long long c, float s, fl
   }
   bool pair_eligible() const {
     static const bool automatic = !std::getenv("TM_FWD_CPT") && !std::getenv("TM_CONV_FWD_BOUNDS");
+    static const bool auto_mixed = !std::getenv("TM_FWD_STAGE") && !std::getenv("TM_FWD_PF") &&
+                                   !std::getenv("TM_FWD_SB") && !std::getenv("TM_MX_H16");
     return sm100 && automatic && std::is_same_v<fp, float> && host.C == 128 && input_has_l() &&
-           !h16_jit && !fwd_staged() && host.ir_out.dim / host.C == 40;
+           !fwd_staged() && host.ir_out.dim / host.C == 40 &&
+           (!h16_jit || (auto_mixed && !fwd_pf() && fwd_sb_eff() > 0));
   }
   std::string gen_fwd_kernel(int NY, bool wm, std::vector<int> sel = {}, const std::string& gname = "",
                              bool own = true, bool paired = false) const {
@@ -4085,7 +4097,9 @@ __device__ __forceinline__ float mx_w(const float* row, long long c, float s, fl
                       (want_gh ? gen_recv_src(NY, wm, false, false, {}, "", true) : std::string()) +
                       (ga_on(wm) ? gen_recv_src(NY, wm, false, false, {}, "", false, true) : std::string()) +
                       (!wm && l0_able(NY) ? gen_fwd_l0(NY) + gen_recv_l0(NY) : std::string());
-    if (!wm && pair_eligible()) src += gen_fwd_kernel(NY, false, {}, "_pair", true, true);
+    if (!wm && pair_eligible())
+      src += h16_jit ? gen_fwd_staged(NY, false, {}, "_pair", true)
+                     : gen_fwd_kernel(NY, false, {}, "_pair", true, true);
     for (int p = 0; p < 3; ++p) {
       grp[p].clear();
       if (!split_built("frs"[p])) continue;
@@ -4728,19 +4742,20 @@ __device__ __forceinline__ float mx_w(const float* row, long long c, float s, fl
         fprintf(stderr, "conv: scalar-input forward kernel in use (%d channels per lane)\n", l0_cpt());
       // Use whole-graph size across tile replays. Require a single warp per slab so
       // changing the slab width never changes an edge reduction or its shared memory.
-      const bool paired = !l0 && jit_fwd_pair && spline_w(E) && !E.mixed && !E.halo.on && !E.alch &&
-                          E.g.N >= 24LL * E.n_sm && !split_on(E, 'f') && fwd_split(E, 2) == 1;
+      static const bool auto_split = !std::getenv("TM_FWD_J") && !std::getenv("TM_FWD_JW");
+      const bool mid = auto_split && mid_size(E) && !l0 && spline_w(E) && input_has_l() && conv_atomic_env();
+      const bool staged_pair = mid && E.mixed && h16_jit;
+      const bool paired = !l0 && jit_fwd_pair && spline_w(E) && !E.halo.on && !E.alch &&
+                          (staged_pair || (!E.mixed && E.g.N >= 24LL * E.n_sm && fwd_split(E, 2) == 1)) &&
+                          !split_on(E, 'f');
       if (paired) kf = jit_fwd_pair;
       const int cpt = l0 ? l0_cpt() : paired ? 2 : fwd_cpt();
-      int Ji = fwd_split(E, cpt);
-      static const bool auto_split = !std::getenv("TM_FWD_J") && !std::getenv("TM_FWD_JW");
-      if (auto_split && mid_size(E) && !l0 && spline_w(E) && input_has_l() && conv_atomic_env())
-        Ji = 1;
+      int Ji = mid ? 1 : fwd_split(E, cpt);
       void* args[] = {&Nn, &NHn, &Ci, &sp, &ws, &a_row, &a_snd, &a_sp, &a_spr, &a_r, &a_Y, &a_H, &a_O, &a_lq, &a_lt, &Ji,
                       &n_beg, &a_lp};
       // (the staged kernels' coupling rows, the J > 1 sums; the scalar-input kernel is not staged: its J > 1 sums only)
       const unsigned shb = l0 ? (Ji > 1 ? unsigned(4 * cpt * (host.ir_out.dim / c.C) * 32 * int64_t(sizeof(fp))) : 0u)
-                              : unsigned(fwd_shmem(Ji));
+                              : unsigned(fwd_shmem(Ji, paired && staged_pair));
       const std::vector<CUfunction> kfs = l0 ? std::vector<CUfunction>{jit_fwd_l0} : pass_kernels(E, 'f', kf);
       // rows [r0, r1); the last block's spare warps may compute rows past r1 (before N): a later range overwrites them
       auto launch = [&](int64_t r0, int64_t r1) {
