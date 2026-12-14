@@ -85,7 +85,7 @@ export OMP_NUM_THREADS=48 OMP_PLACES=cores OMP_PROC_BIND=close
 srun -n 2 -c 48 --cpu-bind=cores -m block:block python run_md.py
 ```
 
-Do not set `MKL_NUM_THREADS=1`: PyTorch then limits the engine to one thread. Two sockets beat one process over the whole node only for large structures. On two 48-core Xeon 8568Y+ sockets, one process per socket was 4-5% faster at 100,000 atoms and 5-6% slower at 11,000. Below that size, run one process with `OMP_NUM_THREADS` set to all cores. `TM_DD_SHM=0` moves the ghost data through gloo even on one node.
+Do not set `MKL_NUM_THREADS=1`: PyTorch then limits the engine to one thread. Two sockets beat one process over the whole node only from about 10,000 atoms per socket. On two 48-core Xeon 8568Y+ sockets, one process per socket was 2-6% faster from 32,000 to 1 million atoms and 5-6% slower at 11,000. For smaller structures, run one process without `domains=` and with `OMP_NUM_THREADS` set to all cores; `md` and `relax` warn when a CPU run has fewer than 10,000 atoms per rank. `TM_DD_SHM=0` moves the ghost data through gloo even on one node.
 
 ## Keep inputs and outputs distributed
 

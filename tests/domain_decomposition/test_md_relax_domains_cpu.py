@@ -5,6 +5,7 @@ Two gloo processes, one domain each (as one per socket on a node), started with
 noise (``noise="hash"``) MD over the domains follows the single-process trajectory to rounding for NVE, Langevin
 (fresh velocities), NpT with stochastic cell rescaling and NVE with load balancing; FIRE and L-BFGS at variable cell
 take the same steps to the same positions. The model is given as a path, so the configuration loads it on the CPU.
+The structure is small for two CPU ranks, so rank 0 warns that one process is usually faster.
 """
 
 import os
@@ -61,9 +62,15 @@ def _worker(rank, size, port, model_path, out_dir):
 
     _, _, dev = init_from_slurm("gloo", device="cpu")
     save = {}
+    import warnings
+
     for case in _md_cases():
         at, kw = _md_args(case)
-        r = MD._run_with_options(at, model_path, domains="auto", precision="fp64", **kw, **MD_KW)
+        with warnings.catch_warnings(record=True) as seen:
+            warnings.simplefilter("always")
+            r = MD._run_with_options(at, model_path, domains="auto", precision="fp64", **kw, **MD_KW)
+        if case == "nve":  # 4,096 atoms on two CPU ranks: the small-system warning, on rank 0 only
+            save["small_warned"] = any("atoms per rank" in str(w.message) for w in seen)
         assert not r.failed and r.domain.cpu and r.domain.grid.P == size
         assert r.domain.tm.device == "cpu"
         save[f"md_{case}_x"] = r.atoms.positions
@@ -97,6 +104,7 @@ def test_md_and_relax_over_cpu_domains_match_one_process(tmp_path):
     mp.start_processes(_worker, args=(2, 29700 + (os.getpid() % 90), path, str(tmp_path)), nprocs=2,
                        start_method="spawn")
     got = np.load(tmp_path / "domains_cpu.npz")
+    assert bool(got["small_warned"])
     tm = load(path, device="cpu", precision="fp64")
     for case in _md_cases():
         at, kw = _md_args(case)

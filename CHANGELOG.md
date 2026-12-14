@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Features
+
+- Domain decomposition on the CPU: `DomainSystem`, `md(domains=)` and `relax(domains=)` run one gloo process per
+  domain, typically one per socket (`init_from_slurm("gloo", device="cpu")` and a CPU model), including polar and
+  MACELES models. On one node the halo moves through shared memory (`TM_DD_SHM=0` keeps gloo). On two 48-core
+  sockets this is 2-6% faster than one process from 32,000 atoms to 1 million; below about 10,000 atoms per rank
+  it is slower, and `md`/`relax` warn (#577).
+
 ### Performance
 
 - ASE calculator on CUDA: about 0.1 ms less host time per call on small structures (15% at 64 atoms, 7% at 512 on an

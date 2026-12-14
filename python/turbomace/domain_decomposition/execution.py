@@ -9,6 +9,9 @@ import torch
 from ..md import integrators as integ
 
 GATHER_AUTO_ATOMS = 20_000_000
+# Below this many atoms per rank, CPU domains (one process per socket) ran slower than one process over all cores:
+# on 2 x 48-core Xeon 8568Y+ sockets, 0.94x at 5.5k atoms per rank and 1.02x at 16k (#577, bench/domain).
+CPU_MIN_ATOMS_PER_RANK = 10_000
 ENSEMBLE_FILE = "ensemble.json"
 
 
@@ -161,8 +164,10 @@ def setup(
     resume_dir=None,
     constraints=None,
 ):
-    """Common set-up of the ``domains=`` md and relax (GPU ranks, or CPU ranks in a gloo group): (tm, dev, comm, DomainSystem, input ase.Atoms or None,
-    total atoms, single input, first step). With ``resume_dir`` holding a checkpoint, the atoms come from it.
+    """Common set-up of the ``domains=`` md and relax (GPU ranks, or CPU ranks in a gloo group): (tm, dev, comm,
+    DomainSystem, input ase.Atoms or None, total atoms, single input, first step). With ``resume_dir`` holding a
+    checkpoint, the atoms come from it. On CPU ranks, rank 0 warns below :data:`CPU_MIN_ATOMS_PER_RANK` atoms per
+    rank.
     """
     from .comm import Comm
     from .driver import DomainSystem
@@ -228,6 +233,14 @@ def setup(
     n = torch.tensor([float(len(da))], dtype=torch.float64, device=dev)
     comm.allreduce(n)
     n_total = int(n.item())
+    if dev.type == "cpu" and comm.size > 1 and n_total < CPU_MIN_ATOMS_PER_RANK * comm.size and comm.rank == 0:
+        import warnings
+
+        from .._warn import TurboMACEWarning
+
+        warnings.warn(f"domains= on {comm.size} CPU ranks with {n_total} atoms ({n_total // comm.size} per rank): "
+                      f"below about {CPU_MIN_ATOMS_PER_RANK} atoms per rank, one process over all cores (without "
+                      "domains=) is usually faster", TurboMACEWarning, stacklevel=3)
     if need_velocities and da.velocities is None:  # distributed input without velocities: counter-based draw
         from .system import _hash_normal
 

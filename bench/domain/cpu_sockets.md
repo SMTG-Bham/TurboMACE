@@ -58,12 +58,10 @@ increment of the Python side: `DomainSystem` (`turbomace.domain_decomposition`) 
 - **`init_from_slurm(device="cpu")`** is opt-in. The default still selects this process's GPU, even with `gloo`.
 
 ## Remaining steps
-1. Expose `md(domains=)` and `relax(domains=)` on the CPU (`execution._device` / `_model`), update the
-   capability table and the `domains_need_cuda` probe, and add a guide section. About 1 day.
-2. Polar and MACELES models: bind `Engine::set_halo_allreduce` for the CPU engine and pass the all-reduce, as on
-   CUDA. About 1 day with tests.
-3. Measure at 1M atoms and on the issue's Ice Lake node. Decide the default below about 100k atoms. About
-   0.5 day.
+1. ~~Expose `md(domains=)` and `relax(domains=)` on the CPU.~~ Done: `execution._device` / `_model`, the capability
+   table, and a guide section ("Run domains on the CPU sockets").
+2. ~~Polar and MACELES models.~~ Done: `Engine.set_halo_allreduce` is bound for the CPU engine.
+3. ~~Measure at 1M atoms and decide the small-system default.~~ Done (below). Ice Lake is still unmeasured.
 4. ~~Cut the exchange.~~ Done with the shared-memory halo (below). What is left at small sizes is on the compute
    side: the ghost rows (2,746 per 5,488 owned at 11k atoms) cost more than the second socket gains. Overlap of the
    exchange with interior work would now save at most the remaining 1-2% (the "spin" column is mostly imbalance).
@@ -112,3 +110,25 @@ is the wait for the other rank to publish (mostly imbalance) and **copy** the co
 - **11k atoms:** still 5-6% slower than one process. The halo is no longer the cause: two minus its halo is about
   148 ms against one's 141 ms, so the ghost work outweighs the second socket here. A small-system default of one
   process (step 3) stands.
+
+### Sizes and the small-system default (job 1008918)
+One against two (shared memory), same node type and method (`logs/bench577c.sh` in the worktree); 1M atoms is
+63 x 63 x 63 cells, one warm-up and three timed calls.
+
+| atoms | precision | one (ms) | two (ms) | one/two | halo (ms) | ghosts/rank |
+|---|---|---|---|---|---|---|
+| 32,000 | fp64 | 401.9 | 392.5 | 1.02 | 1.3 | 5,591 |
+| 32,000 | fp32 | 192.9 | 189.4 | 1.02 | 0.8 | 5,591 |
+| 55,296 | fp64 | 703.2 | 683.4 | 1.03 | 1.8 | 8,046 |
+| 55,296 | fp32 | 339.5 | 328.7 | 1.03 | 1.0 | 8,046 |
+| 1,000,188 | fp64 | 12,710 | 12,302 | 1.03 | 13.2 | 55,569 |
+| 1,000,188 | fp32 | 6,329 | 5,993 | 1.06 | 7.0 | 55,569 |
+
+- With the 11k and 100k points above, two sockets win from about 20k atoms (10k per rank) and gain 2-6% above it.
+  LAMMPS's step 1 gained 4-8% (fp64) and 11-13% (fp32) at the same sizes; the halo is no longer the difference
+  (0.1-0.4% of a call here), so the rest is in the per-call Python work and the compute side. Not pursued further.
+- Peak memory at 1M atoms in fp64: 121 GB for one process, 65 GB per rank for two (`sacct` MaxRSS).
+- **Small-system default:** a process cannot hand its work to another one, so the default is a warning:
+  `md`/`relax(domains=)` on CPU ranks warn on rank 0 below `CPU_MIN_ATOMS_PER_RANK` (10,000) atoms per rank
+  (`domain_decomposition/execution.py`); the guide says to run one process over all cores below that.
+- Not measured: Ice Lake (the issue's node). NCR has only 8568Y+ CPU nodes.
