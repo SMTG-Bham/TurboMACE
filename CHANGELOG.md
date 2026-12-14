@@ -22,7 +22,8 @@
   the uphill attempts' acceptances sum to the number of downhill attempts. `result.exchange` gains `downhill`,
   `uphill_acceptance` and `balance_z` (block errors), and a `TurboMACEWarning` flags a pair beyond `|z| > 6`. The sums
   are device state with no host sync: about 0.3 ms of host time per attempt on CUDA, and under 1% at the default
-  interval of 100 steps (#736).
+  interval of 100 steps. Path-integral replica exchange reports the same per walker pair in
+  `PIMDResult.exchange_balance`, kept across checkpoint restarts (#736).
 
 ## 0.1.1 (2026-12-12)
 

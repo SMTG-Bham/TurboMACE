@@ -123,6 +123,8 @@ def test_swaps_are_booked_and_runs_repeat(tmp_path, monkeypatch):
             np.testing.assert_array_equal(x.beads, a.beads)
             np.testing.assert_array_equal(x.log, a.log)
             assert x.exchanges == a.exchanges
+            assert (x.exchange_balance is None) == (a.exchange_balance is None)
+            assert a.exchange_balance is None or _same_balance(x.exchange_balance, a.exchange_balance)
     single = None
     for sync in (1, 16):
         monkeypatch.setenv("TM_PIMD_SYNC", str(sync))
@@ -396,3 +398,52 @@ def test_failed_ladder_keeps_exchange_counts_after_restart(tmp_path):
     assert first[2].exchanges[0] > 0
     resumed = pimd(atoms, NaNLater(after=10), checkpoint_dir=tmp_path, **opts)
     assert [r.exchanges for r in resumed] == [r.exchanges for r in first]
+    for a, b in zip(first, resumed):
+        assert (a.exchange_balance is None) == (b.exchange_balance is None)
+        assert a.exchange_balance is None or _same_balance(a.exchange_balance, b.exchange_balance)
+    assert first[2].exchange_balance["downhill"] + first[2].exchange_balance["uphill_acceptance"] > 0
+
+
+def _same_balance(a, b):
+    """Two exchange-balance dicts with the same values (a ``nan`` z-score equals ``nan``)."""
+    return a.keys() == b.keys() and all(np.array_equal(a[k], b[k], equal_nan=True) for k in a)
+
+
+def _ladder_balance(G=8, steps=4000, seed=1):
+    """``G`` groups of the four-temperature harmonic ladder at P = 8 with an attempt every 4 steps (500 per pair):
+    per ladder pair, the mean over groups of (downhill - uphill acceptance) per attempt over its standard error, and
+    every walker's own z-score."""
+    groups = [list(range(4 * g, 4 * g + 4)) for g in range(G)]
+    res = pimd(hydrogens(4 * G), HarmonicTrap(K), beads=8, temperature=list(LADDER) * G, timestep=0.25, steps=steps,
+               seed=seed, init="free", thermostat=PILE(tau=20.0), log_interval=10,
+               exchange=ReplicaExchange(interval=4, groups=groups))
+    bal = [[res[w].exchange_balance for w in g[:-1]] for g in groups]
+    assert all(res[g[-1]].exchange_balance is None for g in groups)
+    x = np.array([[(b["downhill"] - b["uphill_acceptance"]) / res[w].exchanges[0] for b, w in zip(row, g)]
+                  for row, g in zip(bal, groups)])
+    return x.mean(0) / (x.std(0, ddof=1) / np.sqrt(G)), np.array([[b["balance_z"] for b in row] for row in bal])
+
+
+def test_ladder_exchange_balance(recwarn):
+    """The exchange balance of turbomace.md.exchange holds for the path swaps with mode rescaling (a deterministic
+    involution with acceptance min(1, exp(D))): on eight groups of the harmonic ladder, P = 8, 500 attempts per pair,
+    the pooled balance per ladder pair is zero within 5 standard errors (largest |z| over three seed sets 3.4; 3.1
+    over six seed sets with two groups of 400 attempts at P = 8 and 32), the walkers' own z-scores have a mean
+    square near one (1.06 and 1.11 there), and no balance warning is raised."""
+    pooled, own = _ladder_balance()
+    print("pooled", pooled, "mean square of the walkers' z", float((own ** 2).mean()))
+    assert np.all(np.abs(pooled) < 5.0), pooled
+    assert np.isfinite(own).all() and 0.4 < float((own ** 2).mean()) < 2.5
+    assert not [w for w in recwarn if "replica exchange walker" in str(w.message)]
+
+
+def test_ladder_with_a_wrong_rule_fails_the_balance(monkeypatch):
+    """The same ladder with swaps accepted at min(1, exp(2 D)): some ladder pair's pooled balance is off by more than
+    7 standard errors (smallest largest-|z| over three seed sets 11.0)."""
+    import turbomace.md.exchange as rex
+
+    right = rex.metropolis
+    monkeypatch.setattr(rex, "metropolis", lambda delta, u: right(2.0 * delta, u))
+    pooled, _ = _ladder_balance()
+    print("pooled", pooled)
+    assert np.abs(pooled).max() > 7.0, pooled

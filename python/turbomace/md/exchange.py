@@ -70,6 +70,73 @@ def hash_uniform(keys, step: int, stream: int):
     return unit(rounds(x), torch.float64)
 
 
+def metropolis(delta, u):
+    """The exchange decisions ``u < min(1, exp(D))`` (``False`` for a non-finite ``D``), also of
+    :mod:`turbomace.pimd`'s exchange."""
+    return torch.isfinite(delta) & (u < torch.exp(torch.clamp(delta, max=0.0)))
+
+
+def balance_rows(n: int, device=None):
+    """``n`` empty exchange-balance rows ``[n, 4 + BALANCE_BLOCKS]`` (float64): the attempts with ``D > 0``
+    (downhill), the sum of ``exp(D)`` over ``D < 0`` (uphill), the attempts with a finite ``D``, the block length, and
+    the block sums of ``1(D > 0) - exp(D) 1(D < 0)`` over consecutive runs of block-length counted attempts (when all
+    are full, neighbouring blocks merge and the length doubles). One tensor, so a driver that handles its state
+    tensors every step handles one."""
+    rows = torch.zeros((n, 4 + BALANCE_BLOCKS), dtype=torch.float64, device=device)
+    rows[:, 3] = 1.0
+    return rows
+
+
+def balance_add(rows, home, delta):
+    """``rows`` (:func:`balance_rows`) with the attempts' ``D`` added to the rows ``home`` of their pairs: device
+    work, no host sync. A non-finite ``D`` (rejected by the decision) is not counted."""
+    S, width = rows.shape
+    ok = torch.isfinite(delta)
+    d = torch.where(ok, delta, torch.zeros_like(delta))
+    down = (d > 0).to(rows.dtype)
+    up = torch.where(d < 0, torch.exp(torch.clamp(d, max=0.0)), torch.zeros_like(d)).to(rows.dtype)
+    sel = rows[home]
+    slot = torch.div(sel[:, 2], sel[:, 3], rounding_mode="floor").long()  # < BALANCE_BLOCKS: merged when full
+    base = home * width
+    index = torch.cat([base, base + 1, base + 2, base + 4 + slot])
+    b = rows.reshape(-1).index_add(0, index, torch.cat([down, up, ok.to(rows.dtype), down - up])).view(S, width)
+    length, blocks = b[:, 3:4], b[:, 4:]
+    full = b[:, 2:3] >= BALANCE_BLOCKS * length
+    half = blocks.view(S, BALANCE_BLOCKS // 2, 2).sum(-1)
+    merged = torch.cat([half, torch.zeros_like(half)], 1)
+    return torch.cat([b[:, :3], torch.where(full, 2.0 * length, length), torch.where(full, merged, blocks)], 1)
+
+
+def balance_z(blocks, block_len, counted, total):
+    """z-score of the exchange balance ``total`` (the sum of ``1(D > 0) - exp(D) 1(D < 0)`` over ``counted``
+    attempts) from the spread of its whole blocks of ``block_len`` attempts; ``nan`` with fewer than two whole
+    blocks. ``(z, number of whole blocks)``."""
+    whole = int(counted // block_len)
+    if whole < 2:
+        return math.nan, whole
+    var = float(np.var(np.asarray(blocks[:whole], dtype=np.float64), ddof=1)) * counted / block_len
+    if var > 0:
+        return total / math.sqrt(var), whole
+    return (0.0 if total == 0 else math.copysign(math.inf, total)), whole
+
+
+def balance_summary(row, where: str = "", warn: bool = True):
+    """``(downhill, uphill acceptance, z)`` of one exchange-balance row (host array); warns as
+    :class:`~turbomace.TurboMACEWarning` (naming ``where``) when ``|z| > BALANCE_WARN_Z`` after
+    ``BALANCE_MIN_ATTEMPTS`` attempts and half the blocks whole."""
+    b = np.asarray(row, dtype=np.float64)
+    down, up, counted, length = int(round(b[0])), float(b[1]), b[2], b[3]
+    z, whole = balance_z(b[4:], length, counted, down - up)
+    if warn and counted >= BALANCE_MIN_ATTEMPTS and whole >= BALANCE_BLOCKS // 2 and abs(z) > BALANCE_WARN_Z:
+        import warnings
+
+        warnings.warn(f"replica exchange {where}: {down} downhill attempts but the uphill attempts' acceptances sum "
+                      f"to {up:.6g} (z = {z:.3g} over {int(counted)} attempts); the replicas are not at equilibrium "
+                      "at their temperatures, or the exchange rule is not the ensemble's", TurboMACEWarning,
+                      stacklevel=3)
+    return down, up, z
+
+
 class ReplicaExchange:
     """Temperature replica exchange between structures of one :meth:`turbomace.md.MD.run` call.
 
@@ -195,10 +262,7 @@ class _Exchanger(Component):
     ``members``: ``{structure id: (group number, group key, position in the group)}``; ``pressure`` in eV/A^3 for the
     ``P dV`` term under NpT, else ``None``. State per system: ``kt`` (the temperature it holds, eV), and for ladder
     pair ``m`` of its group, kept on the group's ``m``-th member in the batch: ``attempts`` and ``accepted``, and
-    ``balance``, one row of ``4 + BALANCE_BLOCKS`` values (one state tensor: the driver handles every state tensor at
-    every step): the attempts with ``D > 0`` (downhill), the sum of ``exp(D)`` over ``D < 0`` (uphill), the attempts
-    with a finite ``D``, the block length, and the block sums of ``1(D > 0) - exp(D) 1(D < 0)`` over consecutive
-    runs of block-length counted attempts (when all are full, neighbouring blocks merge and the length doubles)."""
+    ``balance``, the pair's exchange-balance row (:func:`balance_rows`)."""
 
     kind = "exchange"
     stages = (Stage.POST_STEP,)
@@ -213,40 +277,18 @@ class _Exchanger(Component):
 
     def init_state(self, st):
         z = torch.zeros_like(st.kt)
-        balance = z.new_zeros((len(z), 4 + BALANCE_BLOCKS))
-        balance[:, 3] = 1.0  # the block length
-        return {"kt": st.kt.clone(), "attempts": z.clone(), "accepted": z.clone(), "balance": balance}
+        return {"kt": st.kt.clone(), "attempts": z.clone(), "accepted": z.clone(),
+                "balance": balance_rows(len(z), z.device)}
 
     @staticmethod
     def _accept(delta, u):
-        """The Metropolis decision ``u < min(1, exp(D))`` of each pair (``False`` for a non-finite ``D``)."""
-        return torch.isfinite(delta) & (u < torch.exp(torch.clamp(delta, max=0.0)))
+        """The Metropolis decision of each pair (:func:`metropolis`)."""
+        return metropolis(delta, u)
 
     @staticmethod
     def _rescale(st, kt_new, kt):
         """Momenta at the new temperature: velocities scaled by ``sqrt(T_new / T_old)``."""
         st.vel.mul_(torch.sqrt(kt_new / kt)[st.system][:, None])
-
-    @staticmethod
-    def _balance(cs, home, delta):
-        """Add the attempts' ``D`` to the exchange-balance row of their pairs (``home``: the pairs' state rows)."""
-        b = cs["balance"]
-        S, width = b.shape
-        ok = torch.isfinite(delta)  # as in _accept, which rejects a non-finite D
-        d = torch.where(ok, delta, torch.zeros_like(delta))
-        down = (d > 0).to(d.dtype)
-        up = torch.where(d < 0, torch.exp(torch.clamp(d, max=0.0)), torch.zeros_like(d))
-        rows = b[home]
-        slot = torch.div(rows[:, 2], rows[:, 3], rounding_mode="floor").long()  # < BALANCE_BLOCKS: merged when full
-        base = home * width
-        index = torch.cat([base, base + 1, base + 2, base + 4 + slot])
-        b = b.reshape(-1).index_add(0, index, torch.cat([down, up, ok.to(d.dtype), down - up])).view(S, width)
-        length, blocks = b[:, 3:4], b[:, 4:]
-        full = b[:, 2:3] >= BALANCE_BLOCKS * length
-        half = blocks.view(S, BALANCE_BLOCKS // 2, 2).sum(-1)
-        merged = torch.cat([half, torch.zeros_like(half)], 1)
-        cs["balance"] = torch.cat([b[:, :3], torch.where(full, 2.0 * length, length), torch.where(full, merged, blocks)],
-                                  1)
 
     def table(self, st):
         """The batch's groups (built on the host from the batch's structure ids, once per batch)."""
@@ -313,7 +355,7 @@ class _Exchanger(Component):
         home = rows[gq, mq]
         cs["attempts"] = cs["attempts"].index_add(0, home, torch.ones_like(delta))
         cs["accepted"] = cs["accepted"].index_add(0, home, acc.to(f64))
-        self._balance(cs, home, delta)
+        cs["balance"] = balance_add(cs["balance"], home, delta)
         cs["kt"] = kt_new
         st.kt.copy_(kt_new)
 
@@ -355,24 +397,9 @@ def with_exchange(ensemble, exchanger):
     return out, out.components.index(exchanger)
 
 
-def balance_z(blocks, block_len, counted, total):
-    """z-score of the exchange balance ``total`` (the sum of ``1(D > 0) - exp(D) 1(D < 0)`` over ``counted``
-    attempts) from the spread of its whole blocks of ``block_len`` attempts; ``nan`` with fewer than two whole
-    blocks. ``(z, number of whole blocks)``."""
-    whole = int(counted // block_len)
-    if whole < 2:
-        return math.nan, whole
-    var = float(np.var(np.asarray(blocks[:whole], dtype=np.float64), ddof=1)) * counted / block_len
-    if var > 0:
-        return total / math.sqrt(var), whole
-    return (0.0 if total == 0 else math.copysign(math.inf, total)), whole
-
-
 def summary(items, members, comp_index, groups, temps):
     """``MDResult.exchange`` of every grouped structure: ``{index: dict}``. Warns for a ladder pair whose exchange
     balance is off by more than ``BALANCE_WARN_Z`` standard errors."""
-    import warnings
-
     by_group = {}
     for it in items:
         m = members.get(it.index)
@@ -390,15 +417,7 @@ def summary(items, members, comp_index, groups, temps):
                 st = it.comp_state[comp_index]
                 att[pos] = int(round(float(np.asarray(st["attempts"]))))
                 acc[pos] = int(round(float(np.asarray(st["accepted"]))))
-                b = np.asarray(st["balance"], dtype=np.float64)
-                down[pos], up[pos], counted, length = int(round(b[0])), b[1], b[2], b[3]
-                z[pos], whole = balance_z(b[4:], length, counted, down[pos] - up[pos])
-                if counted >= BALANCE_MIN_ATTEMPTS and whole >= BALANCE_BLOCKS // 2 and abs(z[pos]) > BALANCE_WARN_Z:
-                    warnings.warn(
-                        f"replica exchange group {gnum}, ladder pair {pos}: {down[pos]} downhill attempts but the "
-                        f"uphill attempts' acceptances sum to {up[pos]:.6g} (z = {z[pos]:.3g} over {int(counted)} "
-                        "attempts); the replicas are not at equilibrium at their temperatures, or the exchange "
-                        "rule is not the ensemble's", TurboMACEWarning, stacklevel=3)
+                down[pos], up[pos], z[pos] = balance_summary(st["balance"], f"group {gnum}, ladder pair {pos}")
         ladder = np.sort(np.asarray([temps[k] for k in g], dtype=np.float64))
         with np.errstate(invalid="ignore", divide="ignore"):
             rate = np.where(att > 0, acc / np.maximum(att, 1), np.nan)
