@@ -4,6 +4,10 @@ The members run back to back on one neighbour graph per structure set: the graph
 cutoff, and each member drops the edges beyond its own (the engines skip an edge past ``r_max``). In the MD and
 relaxation drivers the committee is a potential like :class:`~turbomace.SumModel` (the drivers run on the mean), and
 MD logs the largest force deviation of every structure in the column ``force_dev``.
+
+When the members share everything but their readouts (the heads of one multi-head model, or models exported with the
+same backbone weights), :func:`mean_model` (or :meth:`Committee.mean_model`) compiles their mean into one model that
+evaluates the shared layers once: the mean energy, forces and stress in one pass, without member values or variances.
 """
 
 import numpy as np
@@ -11,6 +15,9 @@ import numpy as np
 from ._batching import _structure_list
 from .composition import _SumEvaluator, _sum_outputs
 from ._evaluation import make_evaluator
+from ._committee_mean import CommitteeMergeError, mean_program
+
+__all__ = ["Committee", "CommitteeCalculator", "CommitteeMergeError", "mean_model", "mean_program"]
 
 #: The additive outputs a committee averages (``compute``'s keys).
 _KEYS = ("energy", "forces", "stress", "node_energy")
@@ -115,6 +122,19 @@ class Committee:
                     out[k] = float(out[k])
         return out
 
+    def mean_model(self, weights=None):
+        """The members' mean as one model that evaluates their shared layers once (see :func:`mean_model`).
+
+        The model gives the mean only: no member values, variances or force deviation, and ``max_force_dev`` does not
+        apply to it. Use the committee itself when any of those is needed.
+
+        Raises
+        ------
+        CommitteeMergeError
+            If the members do not share everything but their readouts.
+        """
+        return mean_model(self.models, weights=weights)
+
     def _batched_evaluator(self, structures, r_list, stats, *, fixed_cell=False):
         skin = r_list - self.r_max
         terms = [(m, 1.0 / len(self.models), make_evaluator(m, structures, m.r_max + skin, stats,
@@ -157,6 +177,51 @@ class _CommitteeEvaluator(_SumEvaluator):
                 if key in result and dest is not None:
                     result[key] = dest.copy_(result[key])
         return result
+
+
+_MODEL_OPTIONS = ("device", "precision", "radial", "spline_tol", "spline_mem_budget", "dispersion")
+
+
+def mean_model(models, weights=None, **load_options):
+    """The mean of a shared-trunk committee as one :class:`~turbomace.TurboMACE` model.
+
+    The members' shared layers run once, and one readout per energy term computes the mean of their readouts exactly
+    (:func:`mean_program`). The model is an ordinary model: MD, relaxations, the ASE calculator and
+    :meth:`~turbomace.program.Program.save` (for LAMMPS) take it. It gives the mean energy and its derivatives only:
+    no member values, variances or force deviation. A committee that is not eligible raises instead of falling back,
+    so the members' own evaluation (:class:`Committee`) stays the path for independently trained models.
+
+    Parameters
+    ----------
+    models : sequence of TurboMACE or Program or path-like
+        Two or more members, or one multi-head model or program (its heads are the members).
+    weights : sequence of float, optional
+        The members' weights, summing to one (default: the mean).
+    **load_options
+        Options of :func:`turbomace.load`. Without them the model is loaded as the members were (device, precision,
+        radial functions; the members must agree), or with :func:`turbomace.load`'s defaults for programs and paths.
+
+    Returns
+    -------
+    TurboMACE
+
+    Raises
+    ------
+    CommitteeMergeError
+        If the members do not share everything but their readouts (the message names the first difference).
+    """
+    from .model import TurboMACE, load
+
+    models = list(models) if not isinstance(models, (str, bytes)) and hasattr(models, "__iter__") else [models]
+    loaded = [m for m in models if isinstance(m, TurboMACE)]
+    if loaded and not load_options:
+        options = [{k: getattr(m, k) for k in _MODEL_OPTIONS} for m in loaded]
+        if any(o != options[0] for o in options):
+            raise CommitteeMergeError("the members were loaded with different options (device, precision, radial, "
+                                      "spline_tol, spline_mem_budget, dispersion): pass the mean model's options")
+        load_options = options[0]
+    programs = [m.program if isinstance(m, TurboMACE) else m for m in models]
+    return load(mean_program(programs, weights=weights), **load_options)
 
 
 def _results_from(res):

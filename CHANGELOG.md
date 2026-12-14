@@ -9,6 +9,11 @@
   MACELES models. On one node the halo moves through shared memory (`TM_DD_SHM=0` keeps gloo). On two 48-core
   sockets this is 2-6% faster than one process from 32,000 atoms to 1 million; below about 10,000 atoms per rank
   it is slower, and `md`/`relax` warn (#577).
+- `turbomace.committee.mean_model(models, weights=None)` and `Committee.mean_model()`: a committee whose members share
+  their trunk (the heads of one multi-head model, or fine-tunes of one readout) compiles into one program that returns
+  the weighted mean energy, forces and virial in a single call. The members' readouts are joined into one wider
+  readout. A100, MACE-OMAT-0 medium, 8 heads: 7.5-7.9x faster than eight calls and averaging (SrTiO3 20,480 atoms,
+  fp32 239 -> 30 ms), equal to rounding in fp64. Members whose trunks differ are refused (#791).
 - CUDA `precision="mixed"` (LAMMPS `precision mixed`): the fp32 engine with its linears and first-layer basis
   products on fp16 tensor cores, each operand split into two fp16 halves, with the rounding bias corrected. Errors
   against fp64 stay at fp32 level (MACE-MP-0: forces 8.9e-7 relative, energy 1.0e-7 eV/atom; see
@@ -35,6 +40,11 @@
 
 ### Changed
 
+- CPU (Python and LAMMPS): the lowering composes linear chains in float64 before the engine is built, as CUDA does
+  since #746: the embedding's linear into its table, the message linear through the density division, a plain
+  linear into its linear readers, and the narrowing readout linear across the add (MACE-OMAT-0 medium: 25 -> 21
+  ops). Ice Lake, 4 threads: fp64 3.9-4.8% faster per call (Si 8,000 atoms 1,226 -> 1,168 ms), fp32 2.6-3.8%.
+  Results change at rounding level; `TM_LIN_FOLD=0` restores the previous program (#771).
 - CUDA (#746): `TM_CONV_BWD_FUSE=1` is now the default: the first layer's basis-path conv backward adds each edge's
   dE/dvec itself instead of writing dE/dY and dE/dr rows for the dE/dvec pass (A100 bench, BaTiO3 20,480 atoms 1.0-2.5%
   faster per call, Si 32,768 0.1-0.6%). Forces, virial and deterministic-mode results change at rounding level;
@@ -221,6 +231,10 @@
 
 - ASE calculator on CUDA: asking for per-atom stresses or energies between ordinary calls on the same neighbour
   list no longer crashes the process with an illegal memory access (#762).
+- CUDA fp64: a convolution layer with 257-512 channels that are not a multiple of 64 (for example 300) no longer
+  fails its first evaluation with `CUDA_ERROR_LAUNCH_OUT_OF_RESOURCES` when its receiver kernels need more registers
+  than a block of 512 threads has. Such a layer has neither the two- nor the four-channel receiver form; it now runs
+  on the generic CUDA kernels, with a warning (#840).
 - CUDA: the background NVRTC helper (`turbomace-nvrtc-helper`) compiles with a pip wheel's NVRTC again. That
   libnvrtc has no RUNPATH, so the helper, a separate process, could not find `libnvrtc-builtins.so.<version>` unless
   its directory was on the library path; every program failed and the next process compiled them itself. The helper
@@ -231,6 +245,9 @@
 
 - Quantum thermal bath guide: a liquid-water check against path integrals, with when QTB and adQTB drift and how to
   set the adaptation's segment length for liquids (#532).
+- `MaskedMTK`: with two or three active axes, nothing restores the cell's shape in an ideal gas (and only weakly in a
+  liquid), so one axis can collapse and the neighbour list's periodic images grow without bound; the docstring says
+  so and suggests one active axis or `IsotropicMTK` (#742).
 
 ### Tests
 
@@ -239,10 +256,31 @@
   module's case (with AVX-512 the v4 module ran under the name `auto`), and a module that does not load is skipped
   before its subprocess starts. CONTRIBUTING.md now states the rules for subprocess A/B tests, ISA modules, slow
   statistical tests and where new tests go (#739).
+- Smaller consolidations from the 12 December audit (#744): one mace-field oracle script with a mode argument (was
+  four), one home for the PIMD O-H-N trap constants, six one-test native files folded into their neighbours, and
+  the training tests build each model variant once per process (`test_training.py` 80 s -> 39 s).
+- The rigid-dimer ideal-gas barostat test runs `MaskedMTK` with one free axis. With three, one cell axis shrank to
+  2e-5 Å, the 12-atom cells reached 1.5M neighbour pairs and the case took about 270 s; now about 30 s (#742).
+- Three statistical runs move to the slow tier (the Berendsen rigid-dimer gas, mass TI with Eco springs, the
+  48-replica harmonic exchange ladder), and the interacting rigid-dimer barostat test runs 3000 steps instead of 6000
+  (#741).
 - The CPU A/B bit-identity tests run one child process per environment setting, with every model and both precisions
   in it, instead of one per (model, precision, setting): models are exported once in the test process, and runs that
   several tests use are shared within a worker (`tests/support/ab_runner.py`). The 11 ported files start 312 Python
-  children instead of 811 (measured, `-n 5`); each port gives the old children's bytes (#740).
+  children instead of 811 (measured, `-n 5`). Each port gave the old children's bytes on a Xeon Platinum 8568Y+ (#740).
+- The synthetic nonlinear model's fp32 force comparison between the fixed and legacy OpenBLAS row splits allows
+  2e-6 relative error (1.63e-6 measured at four threads). The fixed split must still give identical bits at 1, 4
+  and 16 threads (#740).
+- Shorter statistical runs, each re-checked on five to ten seeds (#741): the PIMD centroid restraint runs 2000 steps
+  instead of 6000 (variance tolerance 15%), and the Langevin deconvolution test works below 4000 cm^-1 instead of on a
+  grid to 67,000 cm^-1 (35 s to 19 s). The Monte-Carlo barostat's LJ check keeps its length; its docstring now states
+  the measured margin.
+- The CUDA kernel-switch tests are one file, `tests/backends/cuda/test_cuda_kernel_switches.py`, instead of eight. A table holds the simple switches, and named tests cover the linear kernels, the conv kernels' launch bounds and split, and the wide-receiver fallbacks. Each distinct environment is one child process with both precisions and every model in it. Models are exported once in the test process, and the children import torch first, as the old ones did (its cuBLAS). On a B200 the eight files' 48 tests started 161 Python children in 1061 s; the new file's 39 start 102 in 232 s (warm kernel cache; cold, 1136 s and 322 s). Each port gives the old children's bytes. With `TM_DEBUG` the engine reports the registers and local bytes of the conv forward kernels it compiled under launch bounds, so the spill test now skips, with that report, on a GPU where they do not spill, instead of failing (#743).
+- The incremental spline-table checks for the CPU and CUDA are one file, `tests/backends/test_table_incremental.py`,
+  with a device parameter. The two files it replaces ran the same child script, which differed only in `device=`.
+  The CUDA cases keep the `cuda` marker and the host build (`TM_TABLE_DEVICE=0`).
+- The CUDA cases of `tests/interfaces/test_atom_virials.py` carry the `cuda` marker. They were chosen by
+  `_core.has_cuda` without it, so `-m "not cuda"` ran them on a CUDA machine and `-m cuda` never selected them.
 
 ## 0.1.1 (2026-12-12)
 

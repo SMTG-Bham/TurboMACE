@@ -400,6 +400,7 @@ def _eco_delta_f(P, T, m0, m1):
     return 0.5 * units.kB * T * np.sum(np.log((K_TRAP / m1 + wk2) / (K_TRAP / m0 + wk2)))
 
 
+@pytest.mark.slow  # the only check of mass TI with Eco springs: kept in the slow tier
 def test_isotope_free_energy_and_fep_with_eco():
     """The Eco springs do not depend on the mass, so ``dF/dm = -<K>/m`` and the FEP scaling hold: mass TI and FEP
     with Eco springs give the exact Eco H -> D substitution free energy of trapped atoms within four standard

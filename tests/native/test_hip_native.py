@@ -1,4 +1,4 @@
-"""HIP ownership and subgroup arithmetic with host stand-ins, not GPU execution."""
+"""HIP ownership, subgroup arithmetic and runtime-discovery error paths with host stand-ins, not GPU execution."""
 
 import pytest
 
@@ -10,3 +10,8 @@ from support.process_helpers import run_native_test
 def test_hip_native_contracts(tmp_path, source):
     run_native_test(tmp_path, source, flags=("-Wall", "-Wextra", "-Werror", "-pthread"),
                     includes=("tests/native/hip_stub", "cpp/src/hip"))
+
+
+def test_hip_runtime_discovery(tmp_path):
+    run_native_test(tmp_path, "hip_runtime_test.cpp", flags=("-Wall", "-Wextra", "-Werror"),
+                    includes=("tests/native/hip_stub", "cpp/src/hip", "cpp/include"))

@@ -12,7 +12,7 @@ import pytest
 import torch
 
 from support.helpers import FEATURES, mace_batch, make_model, sample_structures
-from support.model_cases import VARIANTS
+from support.model_cases import VARIANTS, variant_export, variant_model
 from turbomace import load
 from turbomace.export.mace_export import export_model
 from turbomace.neighbors import build_graph
@@ -40,11 +40,12 @@ def _close(ref_e, ref_f, e, f, n_atoms):
 
 # the module's own plumbing: plain graph, weights kept as op attributes (node_div), joint-embedding rows, heads per
 # structure
+# (variant, export keywords, features)
 PARITY = {
-    "residual": (dict(), {}, None),
-    "nonlinear_mixed": (VARIANTS["nonlinear_mixed"], {}, None),
-    "embedding": (VARIANTS["embedding"], {}, {k: np.asarray(v) for k, v in FEATURES.items()}),
-    "mixed_heads": (VARIANTS["bias_readout_multihead"], dict(heads="all"), {"head": ["b", "a", "c"]}),
+    "residual": ("residual", {}, None),
+    "nonlinear_mixed": ("nonlinear_mixed", {}, None),
+    "embedding": ("embedding", {}, {k: np.asarray(v) for k, v in FEATURES.items()}),
+    "mixed_heads": ("bias_readout_multihead", dict(heads="all"), {"head": ["b", "a", "c"]}),
 }
 
 
@@ -52,8 +53,8 @@ PARITY = {
 def test_matches_exact_engine_and_trained_weights_round_trip(name):
     """Energies and forces equal the exact-radial engine's; after an optimiser step on an energy + force loss, the
     weights written back by to_program give the engine the module's new energies and forces."""
-    kw, export_kw, features = PARITY[name]
-    program = export_model(make_model(**kw), **export_kw)
+    variant, export_kw, features = PARITY[name]
+    program = variant_export(variant, **export_kw)
     before = {k: v.copy() for k, v in program.tensors.items()}
     tm, g, args = _graph(program, sample_structures())
     n_atoms = np.bincount(g.system)
@@ -118,20 +119,22 @@ def test_training_after_first_forward_in_inference_mode():
 def test_every_exported_weight_a_mace_parameter_moves_is_a_parameter():
     """For every architecture variant (and a program with several heads), moving all mace-torch parameters moves only
     program tensors and op attributes that are parameters of the module, apart from the joint embedding's weights
-    (fixed by design: evaluated in NumPy). Guards the "trained" list against exporter changes."""
+    (fixed by design: evaluated in NumPy). Guards the "trained" list against exporter changes. The unmoved program
+    and the model that is moved come from the per-process caches (``variant_export``, ``variant_model``) that the
+    test below and the parity cases share."""
     problems = []
-    cases = [(name, kw, {}) for name, kw in VARIANTS.items()]
-    cases.append(("mixed_heads", VARIANTS["bias_readout_multihead"], dict(heads="all")))
-    for name, kw, export_kw in cases:
-        moved = []
-        for sign in (1.0, -1.0):
-            m = make_model(**kw)
-            gen = torch.Generator().manual_seed(11)
-            with torch.no_grad():
-                for p in m.parameters():
-                    if p.requires_grad:
-                        p.add_(sign * 1e-3 * torch.randn(p.shape, generator=gen, dtype=p.dtype))
-            moved.append(export_model(m, **export_kw))
+    cases = [(name, name, {}) for name in VARIANTS]
+    cases.append(("mixed_heads", "bias_readout_multihead", dict(heads="all")))
+    for name, variant, export_kw in cases:
+        kw = VARIANTS[variant]
+        m = variant_model(variant)  # a copy of the cached model
+        assert any(p.requires_grad for p in m.parameters()), name
+        gen = torch.Generator().manual_seed(11)
+        with torch.no_grad():
+            for p in m.parameters():
+                if p.requires_grad:
+                    p.add_(1e-3 * torch.randn(p.shape, generator=gen, dtype=p.dtype))
+        moved = [variant_export(variant, **export_kw), export_model(m, **export_kw)]
         tp = TrainableProgram(moved[0])
         attrs = set(tp.attr_names.values())
         for i, (a, b) in enumerate(zip(moved[0].ops, moved[1].ops)):
@@ -139,6 +142,7 @@ def test_every_exported_weight_a_mace_parameter_moves_is_a_parameter():
                 if (i, k) not in attrs and a.attrs[k] != b.attrs[k]:
                     problems.append(f"{name}: attribute {k} of {a.op} op {i}")
         names = set(tp.tensor_names.values())
+        assert any(not np.array_equal(moved[0].tensors[k], moved[1].tensors[k]) for k in names), name  # it moved
         for k, v in moved[0].tensors.items():
             if k not in names and not k.startswith("emb_") and not np.array_equal(v, moved[1].tensors[k]):
                 problems.append(f"{name}: tensor {k}")
@@ -146,15 +150,23 @@ def test_every_exported_weight_a_mace_parameter_moves_is_a_parameter():
     assert not problems, problems
 
 
+def _has_node_div(kw):
+    """Density and non-linear interaction blocks are the ones that export ``node_div`` ops."""
+    return any(s in kw.get(k, "") for k in ("block", "first_block") for s in ("Density", "NonLinear"))
+
+
 def test_density_blocks_norm_frozen_unless_train_density_norm():
-    """Over all variants: by default only the non-linear blocks' node_div a, b (mace-torch's beta, alpha, which the
-    screen above shows move with the mace parameters) are parameters; the density blocks' constants a = b = 1 are
-    not, and are written back unchanged. train_density_norm=True adds them, and they are written back when
-    changed."""
+    """Over the variants with density or non-linear blocks (the others have no node_div): by default only the
+    non-linear blocks' node_div a, b (mace-torch's beta, alpha, which the screen above shows move with the mace
+    parameters) are parameters; the density blocks' constants a = b = 1 are not, and are written back unchanged.
+    train_density_norm=True adds them, and they are written back when changed."""
     n_density = n_nonlinear = 0
-    for name, kw in VARIANTS.items():
-        program = export_model(make_model(**kw))
+    names = [name for name, kw in VARIANTS.items() if _has_node_div(kw)]
+    assert len(names) == 5, names
+    for name in names:
+        program = variant_export(name)
         divs = [i for i, op in enumerate(program.ops) if op.op == "node_div"]
+        assert divs, name
         density = [i for i in divs if program.ops[i].attrs == {"a": 1.0, "b": 1.0}]
         frozen = TrainableProgram(program)
         on = TrainableProgram(program, train_density_norm=True)
@@ -194,10 +206,10 @@ def test_weight_and_position_second_derivatives_match_mace_torch(name):
     a random direction V of the mace parameters: mace-torch gives <dL/dtheta, V>, the training path
     <dL/dT, dT/dtheta V> with dT/dtheta V from central differences of the exporter (exact for the exporter's
     linear and bilinear maps up to rounding)."""
-    kw = VARIANTS[name]
     structures = sample_structures()
-    model = make_model(**kw)
+    model = variant_model(name)
     params = [p for p in model.parameters() if p.requires_grad]
+    assert params
     rng = np.random.default_rng(5)
     V = [torch.as_tensor(rng.normal(size=tuple(p.shape))) for p in params]
     we = torch.as_tensor(rng.normal(size=len(structures)))
@@ -215,7 +227,7 @@ def test_weight_and_position_second_derivatives_match_mace_torch(name):
     h = 1e-5
     moved = []
     for sign in (1.0, -1.0):
-        m = make_model(**kw)
+        m = variant_model(name)
         with torch.no_grad():
             for p, vv in zip([p for p in m.parameters() if p.requires_grad], V):
                 p.add_(sign * h * vv)
