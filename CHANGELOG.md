@@ -25,6 +25,12 @@
   MACE-MP-0, A100, 18.15 -> 17.76 ms; same bits (#746).
 - MACEField models run over domains (`md`/`relax` with `domains=`) and in LAMMPS (`pair_style turbomace`) on CUDA,
   with the structure's field applied on every rank; polar models still refuse a nonzero field under `domains=` (#641).
+- Replica exchange in `turbomace.md` reports the exchange balance per neighbouring pair of the ladder. At equilibrium
+  the uphill attempts' acceptances sum to the number of downhill attempts. `result.exchange` gains `downhill`,
+  `uphill_acceptance` and `balance_z` (block errors), and a `TurboMACEWarning` flags a pair beyond `|z| > 6`. The sums
+  are device state with no host sync: about 0.3 ms of host time per attempt on CUDA, and under 1% at the default
+  interval of 100 steps. Path-integral replica exchange reports the same per walker pair in
+  `PIMDResult.exchange_balance`, kept across checkpoint restarts (#736).
 
 ### Changed
 
@@ -248,6 +254,9 @@
 
 - Quantum thermal bath guide: a liquid-water check against path integrals, with when QTB and adQTB drift and how to
   set the adaptation's segment length for liquids (#532).
+- `MaskedMTK`: with two or three active axes, nothing restores the cell's shape in an ideal gas (and only weakly in a
+  liquid), so one axis can collapse and the neighbour list's periodic images grow without bound; the docstring says
+  so and suggests one active axis or `IsotropicMTK` (#742).
 
 ### Tests
 
@@ -256,6 +265,28 @@
   module's case (with AVX-512 the v4 module ran under the name `auto`), and a module that does not load is skipped
   before its subprocess starts. CONTRIBUTING.md now states the rules for subprocess A/B tests, ISA modules, slow
   statistical tests and where new tests go (#739).
+- Smaller consolidations from the 12 December audit (#744): one mace-field oracle script with a mode argument (was
+  four), one home for the PIMD O-H-N trap constants, six one-test native files folded into their neighbours, and
+  the training tests build each model variant once per process (`test_training.py` 80 s -> 39 s).
+- The rigid-dimer ideal-gas barostat test runs `MaskedMTK` with one free axis. With three, one cell axis shrank to
+  2e-5 Å, the 12-atom cells reached 1.5M neighbour pairs and the case took about 270 s; now about 30 s (#742).
+- Three statistical runs move to the slow tier (the Berendsen rigid-dimer gas, mass TI with Eco springs, the
+  48-replica harmonic exchange ladder), and the interacting rigid-dimer barostat test runs 3000 steps instead of 6000
+  (#741).
+- The CPU A/B bit-identity tests run one child process per environment setting, with every model and both precisions
+  in it, instead of one per (model, precision, setting): models are exported once in the test process, and runs that
+  several tests use are shared within a worker (`tests/support/ab_runner.py`). The 11 ported files start 312 Python
+  children instead of 811 (measured, `-n 5`); each port gives the old children's bytes (#740).
+- Shorter statistical runs, each re-checked on five to ten seeds (#741): the PIMD centroid restraint runs 2000 steps
+  instead of 6000 (variance tolerance 15%), and the Langevin deconvolution test works below 4000 cm^-1 instead of on a
+  grid to 67,000 cm^-1 (35 s to 19 s). The Monte-Carlo barostat's LJ check keeps its length; its docstring now states
+  the measured margin.
+- The CUDA kernel-switch tests are one file, `tests/backends/cuda/test_cuda_kernel_switches.py`, instead of eight. A table holds the simple switches, and named tests cover the linear kernels, the conv kernels' launch bounds and split, and the wide-receiver fallbacks. Each distinct environment is one child process with both precisions and every model in it. Models are exported once in the test process, and the children import torch first, as the old ones did (its cuBLAS). On a B200 the eight files' 48 tests started 161 Python children in 1061 s; the new file's 39 start 102 in 232 s (warm kernel cache; cold, 1136 s and 322 s). Each port gives the old children's bytes. With `TM_DEBUG` the engine reports the registers and local bytes of the conv forward kernels it compiled under launch bounds, so the spill test now skips, with that report, on a GPU where they do not spill, instead of failing (#743).
+- The incremental spline-table checks for the CPU and CUDA are one file, `tests/backends/test_table_incremental.py`,
+  with a device parameter. The two files it replaces ran the same child script, which differed only in `device=`.
+  The CUDA cases keep the `cuda` marker and the host build (`TM_TABLE_DEVICE=0`).
+- The CUDA cases of `tests/interfaces/test_atom_virials.py` carry the `cuda` marker. They were chosen by
+  `_core.has_cuda` without it, so `-m "not cuda"` ran them on a CUDA machine and `-m cuda` never selected them.
 
 ## 0.1.1 (2026-12-12)
 

@@ -45,7 +45,7 @@ def case(request, tmp_path_factory):
     out = tmp_path_factory.mktemp(request.param)
     script = Path(__file__).resolve().parents[1] / "support" / "macefield_oracle.py"
     env = dict(os.environ, PYTHONPATH=os.pathsep.join(filter(None, [_OVERLAY, os.environ.get("PYTHONPATH", "")])))
-    subprocess.run([sys.executable, "-W", "ignore", str(script), str(Path(_DIR) / ckpt), str(Path(_DIR) / struct),
+    subprocess.run([sys.executable, "-W", "ignore", str(script), "checkpoint", str(Path(_DIR) / ckpt), str(Path(_DIR) / struct),
                     str(out), *map(str, FIELD)], env=env, check=True, capture_output=True, text=True)
     ref = np.load(out / "oracle.npz")
     at = Atoms(numbers=ref["numbers"], positions=ref["positions"], cell=ref["cell"], pbc=True)
