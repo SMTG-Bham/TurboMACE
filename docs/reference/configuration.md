@@ -164,6 +164,7 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | `TM_REFILL_FAST=0` | Harvest completed relaxation structures immediately during refill. |
 | `TM_REFILL_RULE=timed` | Base automatic relaxation refills on observed wall times. The default uses deterministic modelled costs. |
 | `TM_RELAX_RESTRAINT_VIRIAL=0` | Exclude atom-pair restraint virials from variable-cell relaxation. The default includes them in the enthalpy gradient. |
+| `TM_RELAX_LOCAL=0` | Disable automatic local evaluation for supported CUDA fp64 fixed-cell relaxations with a small mobile subset. |
 | `TM_TORCHSIM_QUAL_MODEL=path`, `TM_TORCHSIM_QUAL_STEPS=n` | Choose the trained test model and step count for torch-sim autobatching qualification. |
 | `TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1` | Allow older trusted mace-torch checkpoint formats with PyTorch 2.6 or later. The exporter sets this flag. |
 
@@ -185,6 +186,7 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | `TM_H_COPY_BLOCKS=n` | Set CUDA row-copy thread blocks during host offload (default 16). |
 | `TM_H_OFFLOAD=0/1` | Disable (0) or force (1) CUDA host offload of tiled layer inputs. Automatic mode checks device and host memory. |
 | `TM_H_PREFETCH=0` | Fetch CUDA offload data immediately before each tile executes. |
+| `TM_H_STREAM_FWD=1` | Opt into streaming eligible tiled CUDA forward outputs to pinned host memory with host offload. The next convolution fetches sender rows from there. Default off. Extra transfers can slow the calculation. |
 | `TM_HK_PROGRESSIVE=0`, `TM_HK_CHUNK_MB=n` | Disable progressive registration of host-keep buffers or choose the registration chunk size in MiB. |
 | `TM_HK_SYNC=0` | Prepare large pinned host-keep buffers in the background. |
 | `TM_HOST_RANKS=n` | Set the number of local ranks sharing host memory for CUDA halo offload. The default comes from the launcher. |

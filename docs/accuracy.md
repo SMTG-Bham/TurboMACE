@@ -121,3 +121,9 @@ From 200 atoms in fp32 (at every size in fp64), CUDA evaluates the first interac
 For trajectories and free energies, convergence also depends on the timestep, system
 size, sampling and, for path integrals, the bead count. See [Molecular dynamics](guide/md.md),
 [Path-integral molecular dynamics](guide/pimd.md) and the [qualification tests](https://github.com/SMTG-Bham/TurboMACE/tree/main/tests/qualification).
+
+## CUDA reduction order and local calculations
+
+With a fixed edge order, the serial buffered sender pass carries the running sum across receiver chunks when the destination starts at zero and no other gradient has contributed. The tested fp32 and fp64 calls reproduced the full-buffer bytes. Tiles, checkpoints, halos, recomputation, alternate kernels and other devices may use different reduction orders.
+
+Check grouped displacements against individual displacements before and after the acoustic sum rule. Check local relaxation energies and mobile forces at rebuilds against full evaluations. Differences at rounding level are possible even when support is exact. No accuracy threshold is relaxed.

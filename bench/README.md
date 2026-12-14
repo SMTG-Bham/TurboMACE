@@ -375,3 +375,9 @@ The benchmark compares a resident 0.5 Å skin, GPU pruning to 0.14 Å and rebuil
 the 0.14 Å list directly. It includes displacement checks, transfers and rebuilds.
 Use `TM_PROFILE=1` with `--profile` in a separate run. This experiment keeps the
 public graph API and its neighbour-list policy unchanged.
+
+## CUDA projection and capacity experiments
+
+Run `python -m scripts.experiments.projection_776.run MODEL.tmace 4 8 4 oxide 4 8 4` with a medium MP-0 or MPA-0 model to time silicon before and after BaTiO₃. Repeat in another process with `TM_CONV_BASIS=0`. The group-of-eight sender prototype under `scripts/experiments/group8_772` requires a separate build.
+
+For receiver chunks compare full buffering, several chunk lengths and recomputation. Include preparation and check byte equality only for compatible serial buffered plans. For CUDA ASE and streamed offload compare the same outputs, tile sizes and edge policies. Report host and device peaks separately from post-call snapshots. Measure displacement grouping and local relaxation over the full workflow.

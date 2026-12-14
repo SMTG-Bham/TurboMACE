@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Added opt-in grouping of independent phonon and vibration displacements and automatic local CUDA fp64 evaluation for eligible constrained relaxations.
+- The CUDA ASE calculator can enter the counts-only path before building a full list. Tiled host offload can stream eligible forward values with `TM_H_STREAM_FWD=1`.
+- Eligible serial CUDA sender reductions now preserve the unchunked summation order across receiver chunks.
+
 ### Added
 
 - CUDA `precision="mixed"` (LAMMPS `precision mixed`): the fp32 engine with its linears and first-layer basis

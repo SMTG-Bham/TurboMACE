@@ -56,3 +56,7 @@ Use `radial="exact"` or, if host memory permits, raise the budget above the 4 Gi
 ## I need a Hessian or gradients of the weights
 
 For second derivatives through the PyTorch op, use a CPU or CUDA float64 model with `radial="exact"`. For weight gradients and force matching, use the differentiable training implementation. See [training and higher derivatives](guide/training.md).
+
+## Why did a large CUDA calculation slow down after offloading?
+
+The calculator can rebuild neighbours to avoid holding a large explicit edge list. An explicit positive ASE skin retains the list if it fits. With `TM_H_STREAM_FWD=1`, sender rows also move back from host memory during the forward pass. Leave this option off when ordinary tiling fits. See [large systems](guide/large-systems.md).
