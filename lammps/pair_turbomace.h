@@ -90,7 +90,7 @@ class PairTurboMACE : public Pair {
   double total_charge = 0.0, total_spin = 1.0;  // the structure's, for polar models (charge, spin keywords)
   double efield[3] = {0.0, 0.0, 0.0};           // the external field, V/Angstrom (efield keyword)
   bool charge_given = false, field_given = false;
-  int64_t chunk = 256;     // columns per message, at most (exchange buffers hold rows x chunk)
+  int64_t chunk = 0;       // columns per message, at most (exchange buffers hold rows x chunk); 0: chunk_width()
   double r_max = 0.0;
   int64_t halo_cols = 1;   // widest exchanged layer input
   const tm_lammps_api *api = nullptr;

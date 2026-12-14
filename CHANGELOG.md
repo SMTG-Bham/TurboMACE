@@ -50,6 +50,12 @@
 
 ### Performance
 
+- **LAMMPS on the CPU sends each layer input's halo in one message** instead of messages of at most 256 columns,
+  so a 512-column layer input (MACE-MP-0 and MACE-MPA-0 medium) takes one exchange round instead of two. `chunk N`
+  still limits the message width; GPU runs keep 256.
+  - Grace (GCC 13), c-LLZO 1536 atoms, MP-0 and MPA-0, fp32 and fp64, 18 x 8 and 4 x 36 ranks x threads: 0.6-1.6%
+    faster per step (halo time -0.07 to -0.21 ms), results bit-identical (job 5999862). The new default times as
+    `chunk 512` (job 5999869).
 - CUDA mixed (#746; default since, see Changed): `TM_MX_K32=1` gives the split-fp16 linears one row scale and fragment per 32-wide K
   chunk (bias correction +2 ulp, `TM_MX_FIX`), and the compact fp16 spline rows (`TM_MX_H16`) run their forward
   two channels per thread. With `TM_MX_K32=1 TM_MX_H16=2`, A100 native calls, MACE-MP-0 BaTiO3 20,480 atoms

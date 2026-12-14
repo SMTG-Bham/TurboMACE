@@ -40,7 +40,7 @@ mpirun -np 1 lmp -in lammps/examples/in.water \
 
 ## MPI, Metal and KOKKOS
 
-Run one MPI rank per CUDA GPU. Halo exchange stages through host memory by default. Use `gpu_aware yes` only with a verified CUDA-aware MPI transport. BlueBEAR's Open MPI needs UCX (`--mca pml ucx`) for device buffers. With conda-forge Open MPI, check that UCX has CUDA support and Open MPI's CUDA collectives are enabled. `ghbuf no` reduces CUDA backward-pass memory when needed.
+Run one MPI rank per CUDA GPU. Halo exchange stages through host memory by default. Use `gpu_aware yes` only with a verified CUDA-aware MPI transport. BlueBEAR's Open MPI needs UCX (`--mca pml ucx`) for device buffers. With conda-forge Open MPI, check that UCX has CUDA support and Open MPI's CUDA collectives are enabled. `ghbuf no` reduces CUDA backward-pass memory when needed. `chunk N` limits a halo message to N feature columns: by default the CPU sends each layer input in one message and a GPU at most 256 columns.
 
 Metal supports fp32 and exchanges halo features through host memory. Ranks on a single Mac share its GPU. Use the same MPI compiler as LAMMPS for the plugin (`-DMPI_CXX_COMPILER=...`). Multi-Mac runs are unqualified.
 
