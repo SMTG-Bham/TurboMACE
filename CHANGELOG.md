@@ -226,6 +226,9 @@
 
 - Quantum thermal bath guide: a liquid-water check against path integrals, with when QTB and adQTB drift and how to
   set the adaptation's segment length for liquids (#532).
+- `MaskedMTK`: with two or three active axes, nothing restores the cell's shape in an ideal gas (and only weakly in a
+  liquid), so one axis can collapse and the neighbour list's periodic images grow without bound; the docstring says
+  so and suggests one active axis or `IsotropicMTK` (#742).
 
 ### Tests
 
@@ -234,6 +237,8 @@
   module's case (with AVX-512 the v4 module ran under the name `auto`), and a module that does not load is skipped
   before its subprocess starts. CONTRIBUTING.md now states the rules for subprocess A/B tests, ISA modules, slow
   statistical tests and where new tests go (#739).
+- The rigid-dimer ideal-gas barostat test runs `MaskedMTK` with one free axis. With three, one cell axis shrank to
+  2e-5 Å, the 12-atom cells reached 1.5M neighbour pairs and the case took about 270 s; now about 30 s (#742).
 - The CPU A/B bit-identity tests run one child process per environment setting, with every model and both precisions
   in it, instead of one per (model, precision, setting): models are exported once in the test process, and runs that
   several tests use are shared within a worker (`tests/support/ab_runner.py`). The 11 ported files start 312 Python
