@@ -439,3 +439,39 @@ def test_force_retry_completes_before_plumed(tmp_path):
         col = read_colvar(run_dir / f"window_{w:03d}" / "COLVAR")
         np.testing.assert_allclose(col["time"], 0.5 * np.arange(31), atol=1e-6)  # one update per step
         np.testing.assert_array_equal(col, read_colvar(ref_dir / f"window_{w:03d}" / "COLVAR"))
+
+
+@needs_plumed
+@pytest.mark.parametrize("stop", [5, 6])
+def test_print_only_off_stride_checkpoints_and_fresh_start(tmp_path, stop):
+    path = tmp_path / "in.dat"
+    path.write_text("UNITS LENGTH=A ENERGY=eV TIME=fs\nd: DISTANCE ATOMS=1,2 NOPBC\n"
+                    + "".join(f"PRINT ARG=d STRIDE={s} FILE={tmp_path}/COL{s}\n" for s in (2, 3)))
+
+    def run(n, ck=None):
+        pimd(pair(), HarmonicTrap(.2), beads=2, steps=n, timestep=.5, bias=PlumedBias(path),
+             checkpoint_dir=ck, checkpoint_interval=5 if ck else 0, keep=8 if ck else 1)
+        return [read_colvar(tmp_path / f"COL{s}") for s in (2, 3)]
+
+    ck = tmp_path / "ck"
+    expected = run(16)
+    run(stop, ck)
+    run(12, ck)
+    for rows, ref in zip(run(16, ck), expected):
+        np.testing.assert_array_equal(rows, ref)
+    # Roll back to an off-stride intermediate checkpoint and discard later metadata.
+    older = next(p for p in ck.iterdir() if p.is_dir() and p.name.endswith("10"))
+    (ck / "latest").write_text(older.name)
+    for rows, ref in zip(run(16, ck), expected):
+        np.testing.assert_array_equal(rows, ref)
+    for rows, ref in zip(run(16), expected):
+        np.testing.assert_array_equal(rows, ref)
+
+
+def test_managed_file_aliases_are_rejected(tmp_path):
+    path = tmp_path / "in.dat"
+    (tmp_path / "d").mkdir()
+    for target in (path, path.with_suffix(".log"), tmp_path / "d/../COL", tmp_path / "COL.continuation.json"):
+        path.write_text(f"d: DISTANCE ATOMS=1,2\nPRINT ARG=d FILE={tmp_path}/COL\nPRINT ARG=d FILE={target}\n")
+        with pytest.raises(ValueError, match="alias"):
+            PlumedBias(path)._validate()

@@ -320,11 +320,28 @@ class PlumedBias(CentroidBias):
         texts = [p.read_text() for p in self.inputs]
         info = [validate_input(t, allow_metad=True, temperature=temp.get(w)) for w, t in enumerate(texts)]
         seen = {}
+        def reserve(path, owner):
+            p = Path(path).resolve()
+            keys = [p]
+            if p.exists():
+                stat = p.stat()
+                keys.append((stat.st_dev, stat.st_ino))
+            for key in keys:
+                if key in seen:
+                    raise ValueError(f"{seen[key]} and {owner} would both write or alias {p}")
+                seen[key] = owner
+
+        for p in set(self.inputs):
+            reserve(p, f"input {p}")
         for w, d in enumerate(info):
-            for f in d["files"] + [str(self.logs[w])]:
-                if f in seen and seen[f] != w:
-                    raise ValueError(f"walkers {seen[f]} and {w} would both write {f}")
-                seen[f] = w
+            for f in [self.logs[w], *d["files"], *(p + ".continuation.json" for p in d["prints"])]:
+                reserve(f, f"walker {w}")
+            # PLUMED skips update (and its checkpoint flush) if no pilot is
+            # active. Flush sparse analysis-only files on each active step.
+            actions = parse_input(texts[w])
+            d["flush"] = bool(d["prints"]) and not any(
+                name in ("RESTRAINT", "METAD") or (name == "PRINT" and int(keys.get("STRIDE", 1)) == 1)
+                for name, _, keys, _, _ in actions)
         self._validated = info
         return texts, info
 
@@ -391,6 +408,9 @@ class PlumedBias(CentroidBias):
                 a0, a1 = state.offsets[w], state.offsets[w + 1]
                 self.contexts.append(_Context(a1 - a0, masses[a0:a1], cells[w] if state.pbc[w] else None, kts[w],
                                               timestep_fs, self._inputs[w], self._logs[w], restart, self.kernel_path))
+                if not restart:
+                    for path in self.files[w]["prints"]:
+                        Path(path + ".continuation.json").unlink(missing_ok=True)
         except Exception:
             self.close()
             raise
@@ -411,7 +431,7 @@ class PlumedBias(CentroidBias):
         strain = np.zeros((state.W, 3, 3))
         for w, ctx in enumerate(self.contexts):
             a0, a1 = state.offsets[w], state.offsets[w + 1]
-            energy[w] = ctx.calc(step, cent[a0:a1], checkpoint)
+            energy[w] = ctx.calc(step, cent[a0:a1], checkpoint or self.files[w]["flush"])
             forces[a0:a1] = ctx.forces
             strain[w] = ctx.virial  # PLUMED's virial is +dB/dstrain, the engine's convention
         self.pending = int(step)
@@ -494,6 +514,9 @@ def _add_continuation(path, step, start, end):
     """Record that bytes ``[start, end)`` of ``path`` are the restart bootstrap's records at ``step``."""
     meta = Path(str(path) + ".continuation.json")
     data = json.loads(meta.read_text()) if meta.exists() else {"bootstrap": []}
-    data["bootstrap"] = [b for b in data["bootstrap"] if b["start"] < start]  # records past the restart point
-    data["bootstrap"].append({"step": int(step), "start": int(start), "end": int(end)})
-    meta.write_text(json.dumps(data, indent=1))
+    data["bootstrap"] = [b for b in data["bootstrap"] if b["end"] <= start]
+    if end > start:
+        data["bootstrap"].append({"step": int(step), "start": int(start), "end": int(end)})
+    with tempfile.NamedTemporaryFile(mode="w", dir=meta.parent, delete=False) as tmp:
+        json.dump(data, tmp, indent=1)
+    os.replace(tmp.name, meta)
