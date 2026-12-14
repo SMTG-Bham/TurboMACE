@@ -16,6 +16,17 @@
 - CUDA: the symmetric contraction evaluates coupling trees, 1.9x faster (BaTiO3 20,480 atoms: 1.44 -> 0.75 ms fp32);
   `TM_SYMCON_TREE=0` keeps the monomial walk (#752).
 
+### Documentation
+
+- `MaskedMTK`: with two or three active axes, nothing restores the cell's shape in an ideal gas (and only weakly in a
+  liquid), so one axis can collapse and the neighbour list's periodic images grow without bound; the docstring says
+  so and suggests one active axis or `IsotropicMTK` (#742).
+
+### Tests
+
+- The rigid-dimer ideal-gas barostat test runs `MaskedMTK` with one free axis. With three, one cell axis shrank to
+  2e-5 Å, the 12-atom cells reached 1.5M neighbour pairs and the case took about 270 s; now about 30 s (#742).
+
 ## 0.1.1 (2026-12-12)
 
 ### Fixes
