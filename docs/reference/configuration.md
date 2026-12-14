@@ -11,7 +11,7 @@ model = load("model.tmace", device="cpu", precision="fp64")
 | Option | Default | What to set |
 | --- | --- | --- |
 | `device` | `"cpu"` | Choose `"cpu"`, `"cuda"`, `"hip"` or `"metal"`. CUDA and HIP accept an index such as `"cuda:1"`, defaulting to 0. |
-| `precision` | `"fp64"` | `"fp32"` or `"fp64"` network values. Metal requires fp32. |
+| `precision` | `"fp64"` | `"fp32"` or `"fp64"` network values. Metal requires fp32. `"mixed"` (CUDA only) is fp32 with faster, compensated half-precision linears and a float64 energy sum; see [Accuracy and validation](../accuracy.md#mixed-precision-cuda). |
 | `radial` | `"spline"` | Use `"exact"` to evaluate the radial network directly. |
 | `spline_tol` | `1e-7` | Relative interpolation target for each spline column. |
 | `spline_mem_budget` | Device dependent | Table budget in bytes. CPU uses 4 GiB and Metal 512 MiB. CUDA and HIP use 1/16 of device memory, bounded to 512 MiB–4 GiB. |
@@ -46,6 +46,7 @@ Change settings on `model.engine`. Inspect [Capability matrix](capabilities.md) 
 | Setting | Default | Effect |
 | --- | --- | --- |
 | `tf32` | `False` | Enable TF32 dense products on CUDA fp32 models. See [Accuracy and validation](../accuracy.md). |
+| `mixed` | `False` | Mixed precision on a CUDA fp32 model: what `precision="mixed"` sets. Setting it rebuilds the engine's preparation. |
 | `checkpointing` | `False` | Recompute interaction-layer values during backward on CUDA or HIP. |
 | `auto_checkpoint` | CUDA `-1`, HIP `0` | Choose automatically (−1), never (0), or whenever eligible (1). `checkpoint_active` reports the last decision. |
 | `auto_tile`, `tile_rows` | CUDA `True`, `0` | Tile CUDA interactions when needed, or set a positive row count. On HIP, `auto_tile` is off and tiling requires an explicit size. |
@@ -88,8 +89,10 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | Setting | Effect |
 | --- | --- |
 | `OMP_NUM_THREADS` | Use this many OpenMP threads unless a model sets its own count. |
+| `TM_CONV_BASIS=0` | Turn off the CUDA first-layer basis path, which sums the radial MLP's hidden layer over each atom's edges and finishes with dense products. It is on at every size in fp64 and from 200 atoms in fp32 (`TM_CONV_BASIS_MIN`; 10-20% faster per call from 512 atoms); results differ at the level of rounding. |
 | `TM_CUDA_ALLOCATOR=torch` | Use the PyTorch caching allocator for CUDA engine buffers. Set before loading the first CUDA model. |
 | `TM_DEBUG=1` | Print spline table sizes, kernel choices and memory plans. Unset the variable to disable all debug output. Even `TM_DEBUG=0` enables Python debug messages. |
+| `TM_DETERMINISTIC=1` | Make CUDA model evaluations identical bit for bit between runs. By default the backward adds some gradients with atomic operations, whose order varies, so forces and stress differ in the last bits between runs, in fp32 and fp64 (about 2 ms faster per call in fp32 and 3 ms in fp64 at 20,000 atoms). `TM_CONV_ATOMIC=0` or `1` overrides the choice. |
 | `TM_GRAPH=0` / `TM_GRAPH=1` | Disable (0) or request (1) CUDA graph replay for eligible schedules. The default depends on atom count. |
 | `TM_ISA=base/v3/v4` | Force the baseline, AVX2 (v3) or AVX-512 (v4) CPU module. By default the best supported module loads. |
 | `TM_JIT=0` | Disable model-specialised CUDA or Metal kernels. |
@@ -103,6 +106,7 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | Setting | Effect |
 | --- | --- |
 | `TM_ASE_CHECK=0` | Use ASE's check_state implementation for calculator change detection. |
+| `TM_ASE_LAUNCH_FIRST=0` | CUDA ASE fast path: copy the Atoms snapshot before the launch, not while the device runs. |
 | `TM_ASE_SNAPSHOT=0` | Copy the ASE Atoms snapshot afresh on each calculation. |
 | `TM_DEVICE_GRAPH_EDGES=n` | Build the CUDA engine graph on device from n edges (default 1). Smaller graphs use the host. |
 | `TM_GRAPH_CHECK=0` | Read CUDA graph validation flags in a separate synchronisation. |
@@ -209,24 +213,35 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | --- | --- |
 | `TM_ADD_BWD2=0` | Write the two input gradients of a CUDA add in separate launches. |
 | `TM_ATT_ALIAS=1` | Reuse attention edge weights as their gradient buffer on CUDA, subject to compatible passes and `TM_ATT_OVW`. |
+| `TM_CONV_BWD_FUSE=0` | Default 1. In the CUDA convolution backward, the basis path's kernel (the first layer's convolution where it takes that path, `TM_CONV_BASIS`) turns each edge's harmonics and distance gradients into its dE/dvec itself, instead of writing them for the dE/dvec pass; `=2` does the same in the layer-2 receiver kernels too (slower on an A100: the per-edge gradient work in their inner loop costs more than the rows it saves; with the per-warp atomics each warp adds its 3 dE/dvec values from staged harmonic gradients). `=0` keeps the rows' path (the previous bits; the change is at rounding level), `=2` is opt-in and not recommended. `TM_DETERMINISTIC=1` stays reproducible. |
 | `TM_CONV_FWD_BOUNDS=n` | Set the occupancy launch bound for specialised CUDA forward convolutions (default 4 fp32, 2 fp64). Use 0 to omit the bound. |
 | `TM_CONV_GHBUF=0/1` | Disable (0) or request (1) buffering of per-edge input gradients on CUDA. Automatic selection depends on free memory and checkpointing. `TM_CONV_GHBUF_MIN` and `TM_CONV_GHBUF_SUB` tune eligibility and subdivision. |
 | `TM_CONV_GHSKIP=0` | Store and sum the zero gradient rows of skin edges outside the cutoff in CUDA's buffered convolution. |
 | `TM_CONV_LOC=0` | Recompute spline lookup locations in each specialised CUDA convolution. |
+| `TM_CONV_ORDER=0` | Walk each atom's edges in list order in the CUDA convolution forward. The default walks them in spline-table order, so neighbouring edges read neighbouring table rows (rounding-level change). |
 | `TM_CONV_SPLIT=0/1` | Disable (0) or force (1) split CUDA convolution passes. Automatic fp64 sender splitting begins at `TM_CONV_SPLIT_MIN` (4096 atoms). `TM_CONV_SPLIT_REGS` sets the minimum register count. `TM_CONV_SPLIT_PASSES` and `TM_CONV_SPLIT_K` choose passes and groups. `TM_RECV_NARROW_L0` includes scalar inputs in narrow receiver passes. |
 | `TM_ENERGY_FUSE=0` | Use separate CUDA kernels for readout and energy terms. |
 | `TM_FWD_J=1/2/4`, `TM_FWD_JW=n` | Choose 1, 2 or 4 CUDA warps per node and channel slab. `TM_FWD_JW` sets the automatic warp target per SM (40 fp32, 32 fp64). |
+| `TM_FWD_STAGE=0/1`, `TM_FWD_SB=n`, `TM_FWD_PF=0/1` | Use the previous (0) or the staged (1) CUDA forward convolution generator. The default stages fp64 only. SB sets the edges staged per chunk (4 to 32, default 16, halved while a block's coupling rows exceed 48 KB). PF=1 loads the next edge's coefficients during the current one. |
 | `TM_GRAPH_MAX=n` | Set the upper atom-count threshold for automatic CUDA graph replay (default 1280, exclusive). |
 | `TM_LIN_DIV=0/1` | Keep CUDA density normalisation (`node_div`) as its own pass (0) instead of folding it into the linear layer before it, or fold only its forward pass (1). |
+| `TM_LIN_COMPOSE_DIV=0`, `TM_CONV_BASIS_ELEM=0`, `TM_SYMCON_DIV=0` | CUDA, MACE-MPA-0's density blocks: keep the first message linear (with its folded `node_div`) separate from the skip linear after it, keep a per-element linear out of the conv basis, or run the `node_div` backward as its own pass instead of in the symmetric contraction's backward. |
 | `TM_LIN_NARROW=0/1` | Select the CUDA small-row kernel for narrow linear layers. |
 | `TM_LIN_SMALL=0/1`, `TM_LIN_SMALL_N=n`, `TM_LIN_SMALL_CTA=n`, `TM_LIN_SMALL_RM=2/4`, `TM_LIN_SMALL_KCD=1/2` | Select the small-graph CUDA linear kernel. Automatic size limits are 768 fp32 and 512 fp64 atoms. CTA, RM and KCD tune block occupancy, rows per thread and splitting. |
-| `TM_LIN_TC=0/1`, `TM_LIN_TC_CHAIN=1/2/4` | Select compensated TF32 tensor-core linears in CUDA fp32. The default uses them above the small-graph cutoff on eligible layers. CHAIN sets the accumulation-chain count. |
+| `TM_LIN_TC=0/1/2`, `TM_LIN_TC_CHAIN=1/2/4` | Use compensated TF32 (3xTF32) tensor-core linears in CUDA fp32: 1 above the small-graph cutoff on eligible layers, 2 at any size. The default, 0, uses none: from 4,096 atoms the tensor cores' truncating sums raise the fp32 error against fp64 (MACE-MP-0 Si: energy about 2x, stress 8x), for 6-8% of the call time. CHAIN sets the accumulation-chain count. |
+| `TM_MX_LIN=h/t/s...`, `TM_MX_BN=64/128`, `TM_MX_E64=0`, `TM_MX_BASIS_MIN=n` | Mixed precision only: the kernel of each linear above the small-graph cutoff, one letter per linear in op order (`h` split-fp16, `t` compensated TF32, `s` no tensor cores; the last letter covers the rest, `TM_DEBUG=1` lists them), the split-fp16 tile width, the float32 energy sum (0) and the atom count from which the first layer's convolution takes the basis path (default 300). |
+| `TM_MX_H16=2` (default), `1`, `0` | Mixed precision only: the layer convolutions' forward alone (2, the default), or their forward and K-form receivers (1), read a compact copy of the radial spline table: each column's cubic about its interval's midpoint, value and slope in float32, the quadratic and cubic coefficients in fp16 scaled per row (12 bytes per column instead of 16; the float32 table stays for the other kernels). Their forward runs two channels per thread (`TM_FWD_CPT=1`: one). On an A100 `=2` is 3-4% faster per call from 4,096 atoms than `=0` (`=1` slows the receivers); force error against fp64 at most 1.2x that of `=0`, which reads the float32 table everywhere. |
+| `TM_MX_BFWD=0`, `TM_MX_BBWD=0`, `TM_MX_FIX=0` | Mixed precision only, for comparisons: run the first layer's basis-path forward or backward products on the float32 kernels instead of split-fp16 tensor cores, and keep the tensor-core products' round-toward-zero bias (default: corrected). |
+| `TM_MX_K32=0`, `TM_MX_FIX=1..5` | Mixed precision only: by default the split-fp16 linears scale each row and sum one fragment per 32-wide K chunk (half the scale searches, bias corrections and unscaling steps of one per 16; about 6% faster linears on an A100 from 20,000 atoms); `TM_MX_K32=0` goes back to one per 16. `TM_MX_FIX` sets the fragments' bias correction in ulps: 1 +1/2 on average (the default per 16), 2 +3/2, 3 +1, 4 +2 (the default per 32), 5 +5/2. |
 | `TM_LIN_TC2=0/1`, `TM_LIN_TC2_N=n` | Select the larger tile variant of CUDA's compensated tensor-core linear kernel and its size threshold. |
 | `TM_NVRTC_HELPER=0/1/path` | Use in-process compilation (0), the installed background helper (1), or a helper path. Background compilation requires a writable kernel cache. |
 | `TM_NVRTC_LIBRARY=path` | Choose the CUDA runtime compiler library. By default the loader tries the matching major version and then libnvrtc.so. Use 0 or none for generic kernels. |
 | `TM_NVRTC_THREADS=n` | Set parallel CUDA compilation threads (default the smaller of 8 and available cores). Values 0 or 1 compile serially. |
 | `TM_PREPARE_AT_LOAD=0` | Defer CUDA preparation from load time to the first call when elements were supplied. |
-| `TM_REX_TC=0` | Use cuBLAS fp32 for exact radial products on CUDA. |
+| `TM_RECV_K=0/1/2`, `TM_RECV_RB=n`, `TM_RECV_STAGE=n` | Choose the CUDA receiver passes of convolutions on l > 0 input: 0 the CG form (the fp64 default), 1 per-receiver K products in registers, 2 K products per edge. fp32 uses 1 where it fits and 2 otherwise. RB sets edges per barrier (default 8 for the K form, 4 otherwise). STAGE sets how many edge records a block stages in shared memory (default 32, 128 in fp64; 0 disables staging). |
+| `TM_RECV_WARP_ATOMIC=0` | Restore the CUDA K-form receivers' per-edge partial-sum ring: by default (atomics variant, not `TM_DETERMINISTIC=1`) each warp adds its sums of an edge's harmonics and distance gradients to their rows with atomics, without the ring's block barriers (MACE-MP-0 BaTiO3 20,480 atoms on an A100: receiver 19.35 -> 18.10 ms fp64, 8.18 -> 7.67 ms mixed; rounding-level change). |
+| `TM_RECV_Y00=1` | Keep dE/dY_00 in every CUDA K-form receiver pass (fp32, convolutions on l > 0 input). By default it is dropped at compile time and alchemical calls, whose edge weights scale Y_00, take a second receiver variant built at their first call. |
+| `TM_REX_TC=1` | Use the compensated TF32 tensor-core kernel for CUDA's exact radial products (instead of cuBLAS fp32) and the first-layer basis path's backward products (instead of the plain-FMA kernel). |
 | `TM_REX_VALUES=0` | Compute exact radial derivatives during the tiled CUDA forward pass. |
 | `TM_REX_VIEW=0` | Keep full-graph exact radial weights in tiled CUDA calls. |
 | `TM_SPLINE_PLANES=0` | Use interleaved fp64 CUDA spline coefficients. |
@@ -238,7 +253,7 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | `TM_TAIL_FOLD=0` | Run CUDA final per-system reductions separately. |
 | `TM_TAIL_SMALL=0/1` | Select the small CUDA force/virial reduction (automatic through 1280 atoms). |
 | `TM_ZBL_BLOCK=0/1` | Choose warp (0) or block (1) execution for CUDA ZBL repulsion. The default uses a block up to 4096 atoms. |
-| `TM_ZBL_TABLE=0`, `TM_ZBL_DV=0` | Independently disable the CUDA ZBL species-pair table or cached radial derivatives. |
+| `TM_ZBL_TABLE=0`, `TM_ZBL_DV=0`, `TM_ZBL_DV_WARP=0` | Independently disable the CUDA ZBL species-pair table, cached radial derivatives, or caching them above the block kernel's sizes. |
 | `TM_ZERO_FOLD=0` | Zero CUDA gradients in separate launches. |
 
 </details>

@@ -3,7 +3,8 @@ kernels multiply by 1 / (a rho + b) (the small-row and TF32 kernels), or the nod
 and the backward scales dE/dy in place or (the default, TF32 kernel) as the linear's backward reads it. The arithmetic
 is the node_div's, so every output is bit-identical to TM_LIN_DIV=0, untiled, tiled and checkpointed, on the
 small-row, TF32 (fp32 above 768 nodes) and cuBLAS (fp64 above 512 nodes) paths. The switch is read once per process,
-hence one subprocess per setting."""
+hence one subprocess per setting. The rewrites that need the fold (#746: TM_LIN_COMPOSE_DIV, TM_SYMCON_DIV; tested in
+test_cuda_density_fusions.py) are off here: they change the arithmetic to rounding."""
 
 import numpy as np
 import pytest
@@ -50,7 +51,7 @@ def test_cuda_lin_div_fold_is_bit_identical(tmp_path):
     res = {}
     for flag in ("2", "1", "0"):  # default (fold, backward rows scaled in the TF32 kernel), fold only, off
         path = tmp_path / f"ld{flag}.npz"
-        run_python(SCRIPT, path, cwd=ROOT, env=python_env({"TM_LIN_DIV": flag}), timeout=1800)
+        run_python(SCRIPT, path, cwd=ROOT, env=python_env({"TM_LIN_DIV": flag, "TM_LIN_COMPOSE_DIV": "0", "TM_SYMCON_DIV": "0"}), timeout=1800)
         res[flag] = dict(np.load(path))
     old = res["0"]
     for flag in ("2", "1"):
