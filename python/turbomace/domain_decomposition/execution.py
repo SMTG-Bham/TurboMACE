@@ -9,6 +9,9 @@ import torch
 from ..md import integrators as integ
 
 GATHER_AUTO_ATOMS = 20_000_000
+# Below this many atoms per rank, CPU domains (one process per socket) ran slower than one process over all cores:
+# on 2 x 48-core Xeon 8568Y+ sockets, 0.94x at 5.5k atoms per rank and 1.02x at 16k (#577, bench/domain).
+CPU_MIN_ATOMS_PER_RANK = 10_000
 ENSEMBLE_FILE = "ensemble.json"
 
 
@@ -22,9 +25,21 @@ def _require_dist():
         )
 
 
-def _device():
+def _device(model=None):
+    """This rank's device for ``domains=``: the CPU for a CPU model (or a configuration that loads one with
+    ``device="cpu"``) and when the ranks run on the CPU (``init_from_slurm("gloo", device="cpu")``, or a gloo group
+    without a visible GPU: one process per domain, typically one per socket, #577); otherwise this process's GPU."""
+    from .comm import cpu_ranks
+
+    if hasattr(model, "compute_torch"):
+        asked = getattr(model, "device", None)
+    else:
+        asked = (getattr(model, "_options", None) or {}).get("device")
+    if (asked is not None and str(asked).split(":")[0] == "cpu") or cpu_ranks():
+        return torch.device("cpu")
     if not torch.cuda.is_available():
-        raise ValueError("domains= needs CUDA (one GPU per rank)")
+        raise ValueError("domains= needs CUDA (one GPU per rank), or CPU ranks in a gloo group "
+                         "(init_from_slurm('gloo', device='cpu'))")
     return torch.device("cuda", torch.cuda.current_device())
 
 
@@ -34,7 +49,12 @@ def _model(model, dev, precision="fp64", **load_options):
             from ..model import as_model
 
             model = as_model(model, **load_options)
-        if not getattr(model, "is_cuda", False):
+        if getattr(model, "is_metal", False):
+            raise ValueError("domains= does not run Metal models: CUDA, or the CPU (one gloo process per domain)")
+        if torch.device(dev).type == "cpu":
+            if str(getattr(model, "device", "")).split(":")[0] != "cpu":
+                raise ValueError("CPU ranks need a CPU model (load(..., device='cpu'))")
+        elif not getattr(model, "is_cuda", False):
             raise ValueError(
                 "domains= needs the model on this rank's GPU (load(..., device='cuda:<local rank>'))"
             )
@@ -153,8 +173,10 @@ def setup(
     resume_dir=None,
     constraints=None,
 ):
-    """Common set-up of the multi-GPU md and relax: (tm, dev, comm, DomainSystem, input ase.Atoms or None,
-    total atoms, single input, first step). With ``resume_dir`` holding a checkpoint, the atoms come from it.
+    """Common set-up of the ``domains=`` md and relax (GPU ranks, or CPU ranks in a gloo group): (tm, dev, comm,
+    DomainSystem, input ase.Atoms or None, total atoms, single input, first step). With ``resume_dir`` holding a
+    checkpoint, the atoms come from it. On CPU ranks, rank 0 warns below :data:`CPU_MIN_ATOMS_PER_RANK` atoms per
+    rank.
     """
     from .comm import Comm
     from .driver import DomainSystem
@@ -162,7 +184,7 @@ def setup(
     from .._batching import _structure_list
 
     _require_dist()
-    dev = _device()
+    dev = _device(model)
     comm = Comm()
     from .._simulation import _SimulationConfig
 
@@ -220,6 +242,14 @@ def setup(
     n = torch.tensor([float(len(da))], dtype=torch.float64, device=dev)
     comm.allreduce(n)
     n_total = int(n.item())
+    if dev.type == "cpu" and comm.size > 1 and n_total < CPU_MIN_ATOMS_PER_RANK * comm.size and comm.rank == 0:
+        import warnings
+
+        from .._warn import TurboMACEWarning
+
+        warnings.warn(f"domains= on {comm.size} CPU ranks with {n_total} atoms ({n_total // comm.size} per rank): "
+                      f"below about {CPU_MIN_ATOMS_PER_RANK} atoms per rank, one process over all cores (without "
+                      "domains=) is usually faster", TurboMACEWarning, stacklevel=3)
     if need_velocities and da.velocities is None:  # distributed input without velocities: counter-based draw
         from .system import _hash_normal
 

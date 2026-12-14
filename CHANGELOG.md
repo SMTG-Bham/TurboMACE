@@ -25,6 +25,11 @@
 
 ### Added
 
+- Domain decomposition on the CPU: `DomainSystem`, `md(domains=)` and `relax(domains=)` run one gloo process per
+  domain, typically one per socket (`init_from_slurm("gloo", device="cpu")` and a CPU model), including polar and
+  MACELES models. On one node the halo moves through shared memory (`TM_DD_SHM=0` keeps gloo). On two 48-core
+  sockets this is 2-6% faster than one process from 32,000 atoms to 1 million; below about 10,000 atoms per rank
+  it is slower, and `md`/`relax` warn (#577).
 - `turbomace.committee.mean_model(models, weights=None)` and `Committee.mean_model()`: a committee whose members share
   their trunk (the heads of one multi-head model, or fine-tunes of one readout) compiles into one program that returns
   the weighted mean energy, forces and virial in a single call. The members' readouts are joined into one wider
@@ -80,6 +85,16 @@
   Mixed-precision linears with complete K tiles and the default rounding correction skip tail handling (#810).
   See [B200 measurements](docs/performance.md#single-call-timing-on-b200) for timings with and without forward staging.
 
+- **Linux arm64 builds use the packed CPU linear kernel by default** (`TM_LIN_KERNEL`), as the x86 builds with FMA
+  already do; Apple arm64 keeps Accelerate. The OpenBLAS path cuts each linear layer into tasks for 8 threads
+  whatever the thread count (so that its rounding does not depend on it), which leaves threads idle at higher
+  counts; the kernel's tasks follow the thread count. fp32 results change at rounding level (about 4e-8 eV per atom
+  over 20 MD steps); `TM_LIN_KERNEL=0` restores OpenBLAS.
+  - Grace, LAMMPS, c-LLZO 1536 atoms, ms per step, kernel against OpenBLAS (job 6000986): MACE-MP-0 medium fp32
+    -0.4% at 18 x 8 ranks x threads, -1.3% at 4 x 36, -24.3% at 1 x 144; fp64 -0.5%, -1.7%, -29.2%; MACE-MPA-0
+    medium fp32 -0.5%, -1.6%, -26.0%; fp64 -1.1%, -3.4%, -31.8%.
+  - Apple M-series, 8 threads, 1536 atoms: the kernel was 8-12% slower than Accelerate per call, so the default
+    there is unchanged.
 - Relaxation: `RFO` and `TrustRegionQuasiNewton` solve each step in the subspace of the BFGS updates (k + 1 rows for
   k accepted directions) instead of diagonalising the dense 3N-row Hessian; the steps are the same up to rounding,
   and the dense step remains for small systems, a full basis and `TM_RELAX_SUBSPACE=0`. MACE-OMAT-0 medium, CPU
@@ -346,6 +361,12 @@
 
 ### Tests
 
+- Real-model parity against mace-torch also runs CPU fp32 and exact radials in fp64 (CPU and CUDA). The exact rows
+  have limits near rounding (2e-11 eV/atom), so they check the engine apart from the spline interpolation.
+- MACE-OMAT-0's fp64 energy limit is now 4e-9 eV/atom (measured 1.14e-9). The old limit predates per-pair spline
+  grids, which hold every element pair's table at `spline_tol` (#769).
+- The CPU fp32 stress limit is now 3e-7 eV/Å³ on the real models: OMAT's float32 parameters and arithmetic move its
+  stress by about 1e-7 (#770).
 - Tests that compare the CPU ISA modules run one case per module this machine loads (base, v3, v4), chosen by the
   loader's own CPU checks (`tests/support/isa_helpers.py`). They no longer run an `auto` case that repeated the newest
   module's case (with AVX-512 the v4 module ran under the name `auto`), and a module that does not load is skipped

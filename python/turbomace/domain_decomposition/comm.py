@@ -1,6 +1,7 @@
 """Process set-up and neighbour-only communication for the distributed driver.
 
-:func:`init_from_slurm` starts ``torch.distributed`` with one process per GPU (under ``srun`` or ``torchrun``).
+:func:`init_from_slurm` starts ``torch.distributed`` with one process per GPU (under ``srun`` or ``torchrun``), or on
+the CPU with one gloo process per domain (``device="cpu"``: typically one per socket, #577).
 
 ``Comm.exchange`` moves one variable-size segment per direction: segment ``d`` goes to ``send_rank[d]`` and
 segment ``d`` arrives from ``recv_rank[d]``. Between any two ranks the segments are posted in direction order
@@ -34,10 +35,30 @@ def connect_timeout(value=None) -> float:
     return t
 
 
-def init_from_slurm(backend: str = "nccl", connect_timeout_s: Optional[float] = None):
+_CPU_RANKS = False  # init_from_slurm(device="cpu") started this process's ranks on the CPU
+
+
+def cpu_ranks() -> bool:
+    """Whether this process's ranks run on the CPU: started with ``init_from_slurm("gloo", device="cpu")``, or a
+    gloo group without a visible GPU."""
+    import torch
+    import torch.distributed as dist
+
+    if _CPU_RANKS:
+        return True
+    return (dist.is_available() and dist.is_initialized() and dist.get_backend() == "gloo"
+            and not torch.cuda.is_available())
+
+
+def init_from_slurm(backend: str = "nccl", connect_timeout_s: Optional[float] = None, device: Optional[str] = None):
     """Initialise ``torch.distributed`` and select this process's GPU. ``RANK``/``WORLD_SIZE``/``LOCAL_RANK``
     (torchrun, or set by hand) take precedence; otherwise Slurm's (``srun -n P``, one task per GPU on a node).
     Returns ``(rank, world_size, device)``.
+
+    ``device="cpu"`` (with ``backend="gloo"``) runs the ranks on the CPU: no GPU is selected, and each process
+    evaluates its domain with a CPU model, typically one process per socket with its threads bound to it (for
+    example ``srun -n 2 -c 48 --cpu-bind=cores`` on a two-socket node, ``OMP_NUM_THREADS=48``,
+    ``OMP_PLACES=cores``, ``OMP_PROC_BIND=close``). ``None`` (default): this process's GPU.
 
     The ranks first meet at ``MASTER_ADDR:MASTER_PORT`` (rank 0 hosts the store). On newly allocated nodes the first
     ``import torch``/``turbomace`` from a slow shared file system can take minutes, so they wait up to
@@ -56,16 +77,27 @@ def init_from_slurm(backend: str = "nccl", connect_timeout_s: Optional[float] = 
     local = int(env.get("LOCAL_RANK", rank) if explicit else env.get("SLURM_LOCALID", rank))
     os.environ.setdefault("MASTER_ADDR", "127.0.0.1")
     os.environ.setdefault("MASTER_PORT", "29517")
-    device = f"cuda:{local % max(torch.cuda.device_count(), 1)}"
-    torch.cuda.set_device(device)
+    if device is not None and device != "cpu":
+        raise ValueError(f"device must be None (this process's GPU) or 'cpu', not {device!r}")
+    if device == "cpu":
+        if backend != "gloo":
+            raise ValueError("CPU ranks need backend='gloo'")
+    else:
+        device = f"cuda:{local % max(torch.cuda.device_count(), 1)}"
+        torch.cuda.set_device(device)
     if not dist.is_initialized():
-        kw = dict(rank=rank, world_size=size, device_id=torch.device(device))
+        kw = dict(rank=rank, world_size=size)
+        if device != "cpu":
+            kw["device_id"] = torch.device(device)
         if "TORCHELASTIC_RUN_ID" in env:  # torchrun's agent already serves the store at MASTER_PORT
             dist.init_process_group(backend, **kw)
         else:
             wait = datetime.timedelta(seconds=connect_timeout(connect_timeout_s))
             store = dist.TCPStore(env["MASTER_ADDR"], int(env["MASTER_PORT"]), size, rank == 0, timeout=wait)
             dist.init_process_group(backend, store=store, **kw)
+    # A failed rendezvous must not change the device, and a new GPU job replaces an earlier CPU job.
+    global _CPU_RANKS
+    _CPU_RANKS = device == "cpu"
     return rank, size, device
 
 

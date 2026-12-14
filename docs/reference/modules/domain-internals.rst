@@ -10,6 +10,8 @@ turbomace.domain_decomposition.comm
 
 .. autofunction:: connect_timeout
 
+.. autofunction:: cpu_ranks
+
 turbomace.domain_decomposition.constraints
 ------------------------------------------
 
@@ -30,6 +32,10 @@ turbomace.domain_decomposition.execution
 .. py:data:: GATHER_AUTO_ATOMS
 
    Atom-count threshold for gathering distributed structures automatically.
+
+.. py:data:: CPU_MIN_ATOMS_PER_RANK
+
+   Below this average number of atoms per CPU rank, rank zero warns that a single process may run faster.
 
 .. py:data:: ENSEMBLE_FILE
 
@@ -92,6 +98,16 @@ turbomace.domain_decomposition.driver
 .. currentmodule:: turbomace.domain_decomposition.driver
 
 .. autofunction:: check_ids
+
+turbomace.domain_decomposition.shm
+----------------------------------
+
+.. currentmodule:: turbomace.domain_decomposition.shm
+
+.. autofunction:: shm_wanted
+
+.. autoclass:: ShmHalo
+   :members:
 
 turbomace.domain_decomposition.system
 -------------------------------------

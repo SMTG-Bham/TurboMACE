@@ -61,7 +61,7 @@ Find the feature in the left column and read across to your backend. **Yes** mea
 
 | Feature | CPU | CUDA | HIP (experimental) | Metal |
 | --- | --- | --- | --- | --- |
-| Domain decomposition (`domains=`) | **no**: `ValueError`: needs CUDA | **yes**: fully periodic structures; polar and MACELES models with their long-range sums all-reduced over the ranks; MACEField models at the structure's field | **no**: `NotImplementedError` | **no**: `ValueError`: needs CUDA |
+| Domain decomposition (`domains=`) | **yes**: one gloo process per domain, typically one per socket (`init_from_slurm('gloo', device='cpu')`), the halo through shared memory on one node; fully periodic structures; polar and MACELES models with their long-range sums all-reduced over the ranks | **yes**: fully periodic structures; polar and MACELES models with their long-range sums all-reduced over the ranks; MACEField models at the structure's field | **no**: `NotImplementedError` | **no**: `ValueError` |
 | `MultiGPU` (batches over devices) | **no**: `MultiGPU` raises `ValueError` at construction | **yes** | **partial**: inference only: its MD and relaxation raise | **no**: `MultiGPU` raises `ValueError` at construction |
 <!-- capability-matrix:end -->
 
