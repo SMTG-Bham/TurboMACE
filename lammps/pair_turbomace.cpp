@@ -112,7 +112,7 @@ void PairTurboMACE::allocate()
 void PairTurboMACE::settings(int narg, char **arg)
 {
   if (narg < 1)
-    error->all(FLERR, "Illegal pair_style turbomace command: pair_style turbomace model.tmace [head NAME] [precision fp32|fp64] "
+    error->all(FLERR, "Illegal pair_style turbomace command: pair_style turbomace model.tmace [head NAME] [precision fp32|fp64|mixed] "
                       "[chunk N] [device cuda|metal|cpu|auto] [gpu_aware yes|no|auto] [ghbuf yes|no|auto] "
                       "[charge Q] [spin S] [efield EX EY EZ]");
   model_path = arg[0];
@@ -138,7 +138,8 @@ void PairTurboMACE::settings(int narg, char **arg)
       model_head = arg[i + 1];
     } else if (std::strcmp(arg[i], "precision") == 0) {
       precision = arg[i + 1];
-      if (precision != "fp32" && precision != "fp64") error->all(FLERR, "pair_style turbomace: precision must be fp32 or fp64");
+      if (precision != "fp32" && precision != "fp64" && precision != "mixed")
+        error->all(FLERR, "pair_style turbomace: precision must be fp32, fp64 or mixed");
     } else if (std::strcmp(arg[i], "device") == 0) {
       device_kind = arg[i + 1];
       if (device_kind != "cuda" && device_kind != "metal" && device_kind != "cpu" && device_kind != "auto")
@@ -379,6 +380,10 @@ void PairTurboMACE::load_model()
   }
   on_metal = nmetal > 0 && (device_kind == "metal" || precision == "fp32");
   on_cpu = ngpu == 0 && !on_metal;
+  // mixed: the CUDA float32 engine with its mixed-precision kernels (set_option "mixed" below)
+  if (precision == "mixed" && (on_cpu || on_metal))
+    error->all(FLERR, "pair_style turbomace: precision mixed runs on CUDA only; use precision fp32 on the {}",
+               on_metal ? "Metal GPU" : "CPU");
   device = on_metal ? TM_LOAD_METAL : on_cpu ? -1 : local_rank % ngpu;
   if (const char *d = std::getenv("TM_LAMMPS_DEVICE"); d && !on_cpu && !on_metal) device = std::atoi(d);
   // The exchange with other ranks straight from device buffers needs a CUDA-aware MPI *transport*: OpenMPI built
@@ -392,8 +397,11 @@ void PairTurboMACE::load_model()
 #endif
   if (api && state) api->destroy(state);
   char err[1024] = {0};
-  state = api->load_head(model_path.c_str(), model_head.c_str(), precision == "fp32", device, 0.0, 0, err, sizeof(err));
+  state = api->load_head(model_path.c_str(), model_head.c_str(), precision != "fp64", device, 0.0, 0, err, sizeof(err));
   agree(!state, fmt::format("pair_style turbomace: loading {} failed: {}", model_path, err));
+  if (precision == "mixed")
+    agree(api->set_option(state, "mixed", 1, err, sizeof(err)) != 0,
+          fmt::format("pair_style turbomace: precision mixed: {}", err));
   // per-edge dE/dH rows for the conv sender pass (CUDA): auto uses them when they fit (TM_CONV_GHBUF sets the
   // engine's initial value), no saves their memory (2 KiB per edge in fp32 on MACE-OMAT-0 medium) at about 15%
   // of the speed, yes forces them

@@ -131,8 +131,11 @@ class MDResult:
     exchange : dict or None
         Only for a member of a replica-exchange group (``run(..., exchange=ReplicaExchange(...))``): ``group`` (its
         index in the groups), ``members`` (structure indices), ``temperatures`` (the ladder in K, ascending) and,
-        per neighbouring pair of the ladder, ``attempts``, ``accepted`` and ``acceptance``; the same dict for every
-        member of the group.
+        per neighbouring pair of the ladder, ``attempts``, ``accepted`` and ``acceptance``, and the exchange balance
+        (:mod:`turbomace.md.exchange`): ``downhill`` (attempts with ``D > 0``), ``uphill_acceptance`` (the summed
+        ``exp(D)`` of the attempts with ``D < 0``, equal to ``downhill`` within error at equilibrium) and
+        ``balance_z`` (their difference over its standard error from block sums; ``nan`` before two whole blocks).
+        The same dict for every member of the group.
     """
 
     atoms: object

@@ -64,7 +64,7 @@ continued = simulation.run(
 )
 ```
 
-Reuse the same `MD` object, or one with the same seed, timestep, ensemble and `structure_ids`. With `noise="hash"`, the stateless thermostats (`Langevin`, `Bussi`, `Berendsen`, `Andersen` and `GJF`) reproduce one unbroken run to rounding. With `noise="torch"`, the random stream restarts on each call and repeats the first call's noise. Nosé–Hoover chains, barostat momenta and Monte Carlo step sizes restart with each call. `first_step` is unavailable with replica exchange and with `domains`; a `domains` run continues from its checkpoints instead (see [Simulate very large systems](large-systems.md)).
+Reuse the same `MD` object, or one with the same seed, timestep, ensemble and `structure_ids`. With `noise="hash"`, the stateless thermostats (`Langevin`, `Bussi`, `Berendsen`, `Andersen` and `GJF`) reproduce one unbroken run to rounding (bit for bit on CUDA only with `TM_DETERMINISTIC=1`; see [Accuracy](../accuracy.md)). With `noise="torch"`, the random stream restarts on each call and repeats the first call's noise. Nosé–Hoover chains, barostat momenta and Monte Carlo step sizes restart with each call. `first_step` is unavailable with replica exchange and with `domains`; a `domains` run continues from its checkpoints instead (see [Simulate very large systems](large-systems.md)).
 
 ## Exchange temperatures between replicas
 
@@ -83,6 +83,17 @@ print(results[0].exchange["acceptance"])  # one rate per neighbouring pair
 ```
 
 Each structure's `target_temperature` log records the temperature it holds. Replicas need the same atoms in the same order, constant positive temperatures and a thermostat. GLE and QTB thermostats are unsupported. Under NPT only `CRescale` and `BerendsenBarostat` are supported. Use `groups` in `ReplicaExchange` to run several independent ladders in one call.
+
+### Check the exchange balance
+
+An attempt between neighbouring temperatures is accepted with probability `min(1, exp(D))`. When both replicas are at equilibrium at their own temperatures, the acceptances of the uphill attempts (`D < 0`) sum to the number of downhill attempts (`D > 0`), within statistical error. A wrong exchange rule, or replicas that are not yet equilibrated, break this. `result.exchange` reports both sides per neighbouring pair, with a z-score from block averages:
+
+```python
+info = results[0].exchange
+print(info["downhill"], info["uphill_acceptance"], info["balance_z"])
+```
+
+At the end of a run, a `TurboMACEWarning` names any pair with `|z| > 6` after at least 100 attempts. Start the replicas from equilibrated structures, because the sums include every attempt from the first. The check uses the run's own `D`. To check a run independently, recompute `D` from the logged `energy`, `volume` and `target_temperature`.
 
 ## Fixed-composition swap Monte Carlo
 

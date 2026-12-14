@@ -1,0 +1,149 @@
+"""CUDA ``compute_graph`` on one topology called repeatedly (#761): the device index cache of a non-negative version
+and :meth:`TurboMACE.device_graph` (device-resident arrays read in place) give the bits of a fresh call (version -1,
+every array copied, graph rebuilt) at moved positions, after a cell change under the same version, and when the cache
+must be dropped (another version, size, topology, cell or periodicity, other engine users in between)."""
+
+import dataclasses
+
+import numpy as np
+import pytest
+import torch
+from ase.build import bulk, molecule
+
+from support.devices import requires_cuda
+from turbomace import next_graph_version
+from turbomace.neighbors import build_graph
+
+pytestmark = [pytest.mark.cuda, requires_cuda]
+
+
+@pytest.fixture(scope="module", params=["fp32", "fp64"])
+def model(request):
+    from support.helpers import make_model
+    from turbomace import load
+    from turbomace.export.mace_export import export_model
+
+    return load(export_model(make_model(seed=3)), device="cuda", precision=request.param)
+
+
+def _atoms(rep=(2, 2, 2), seed=1):
+    rng = np.random.default_rng(seed)
+    a = bulk("C", "diamond", a=3.57, cubic=True) * rep
+    a.set_atomic_numbers(rng.choice([1, 6, 8], size=len(a)))
+    a.rattle(0.1, seed=seed)
+    return a
+
+
+def _same(x, y):
+    assert x.keys() == y.keys()
+    for k in x:
+        np.testing.assert_array_equal(np.asarray(x[k]), np.asarray(y[k]), err_msg=k)
+
+
+def _fresh(model, g, **kw):
+    """The reference: every array copied again and the engine's graph rebuilt (version -1)."""
+    return model.compute_graph(dataclasses.replace(g, version=-1), **kw)
+
+
+def _graph(model, atoms):
+    g, _, _ = build_graph(atoms if isinstance(atoms, list) else [atoms], model.r_max, model.species_of)
+    return g
+
+
+@pytest.mark.parametrize("structures", ["one", "batch"])
+def test_repeated_calls_at_moved_positions(model, structures):
+    atoms = _atoms() if structures == "one" else [_atoms(), _atoms((3, 2, 2), 2), molecule("CH3CH2OH")]
+    g = _graph(model, atoms)
+    gv = dataclasses.replace(g, version=next_graph_version())  # host arrays, a version: index cache
+    dg = model.device_graph(g)  # device arrays, host positions assigned each step
+    dt = model.device_graph(g)  # device arrays, positions overwritten in place
+    assert isinstance(dg.sender, torch.Tensor) and dg.sender.is_cuda and dg.version >= 0
+    key = (gv.version, len(g.positions), len(g.sender), g.n_systems)
+    rng = np.random.default_rng(4)
+    base = g.positions.copy()
+    for step in range(5):
+        pos = base + rng.uniform(-0.02, 0.02, size=base.shape)
+        g.positions = gv.positions = dg.positions = pos
+        dt.positions.copy_(torch.from_numpy(pos))
+        want = _fresh(model, g)
+        assert model._graph_cache.key is None  # a negative version keeps nothing
+        _same(model.compute_graph(gv), want)
+        held = model._graph_cache.arrays
+        assert model._graph_cache.key == key and held is not None
+        _same(model.compute_graph(gv), want)  # from the cache
+        assert model._graph_cache.arrays is held
+        _same(model.compute_graph(dg), want)
+        assert model._graph_cache.key is None  # device index arrays: the cache is dropped
+        _same(model.compute_graph(dt), want)
+        _same(model.compute_graph(dt, forces=False, virial=False), _fresh(model, g, forces=False, virial=False))
+
+
+def test_shifts_are_read_every_call(model):
+    """A cell change under the same version (positions and Cartesian shifts scaled) is not served from the cache."""
+    a = _atoms()
+    g = _graph(model, a)
+    gv = dataclasses.replace(g, version=next_graph_version())
+    dg = model.device_graph(g)
+    _same(model.compute_graph(gv), _fresh(model, g))
+    for s in (1.001, 0.998):
+        g.positions = gv.positions = dg.positions = g.positions * s
+        g.shifts = gv.shifts = g.shifts * s
+        dg.shifts = torch.as_tensor(g.shifts, device=dg.shifts.device)
+        want = _fresh(model, g)
+        _same(model.compute_graph(gv), want)
+        _same(model.compute_graph(dg), want)
+    gv.shifts = gv.shifts.copy()
+    gv.shifts *= 1.002  # in place, same array object
+    g.shifts = gv.shifts.copy()
+    _same(model.compute_graph(gv), _fresh(model, g))
+
+
+def test_cache_follows_the_graph(model):
+    """Graphs of another version, size, topology (permuted atoms: same counts), cell or periodicity, called in turn:
+    each call gives its fresh bits and the cache holds the last graph's key."""
+    a = _atoms()
+    perm = np.random.default_rng(6).permutation(len(a))
+    slab = a.copy()
+    slab.pbc = (True, True, False)
+    strained = a.copy()
+    strained.set_cell(a.cell * 1.01, scale_atoms=True)
+    cases = [a, _atoms((3, 2, 2), 2), a[perm], slab, strained, [a, a[perm]]]
+    graphs = [dataclasses.replace(_graph(model, x), version=next_graph_version()) for x in cases]
+    assert len(graphs[0].sender) == len(graphs[2].sender)  # same counts, other arrays
+    wants = [_fresh(model, g) for g in graphs]
+    for i in [0, 1, 0, 2, 0, 3, 4, 3, 5, 0, 5]:
+        g = graphs[i]
+        _same(model.compute_graph(g), wants[i])
+        assert model._graph_cache.key == (g.version, len(g.positions), len(g.sender), g.n_systems)
+
+
+def test_other_engine_users_in_between(model):
+    """The ASE calculator (engine-owned graph) and compute() replace the engine's graph between cached calls."""
+    from turbomace.ase import TurboMACECalculator
+
+    a, b = _atoms(), _atoms((3, 2, 2), 2)
+    g = _graph(model, a)
+    gv = dataclasses.replace(g, version=next_graph_version())
+    dg = model.device_graph(g)
+    want = _fresh(model, g)
+    b.calc = TurboMACECalculator(model)
+    for step in range(3):
+        _same(model.compute_graph(gv), want)
+        _same(model.compute_graph(dg), want)
+        b.positions = b.positions + 0.001
+        b.get_forces()
+        _same(model.compute_graph(gv), want)
+        model.compute(a)
+        _same(model.compute_graph(dg), want)
+        model.compute([a, b])
+
+
+def test_device_graph_on_the_per_array_paths(model, monkeypatch):
+    """node_energy and TM_PACKED_IO=0 take compute_graph's per-array path: device arrays there too."""
+    g = _graph(model, [_atoms(), molecule("CH3CH2OH")])
+    dg = model.device_graph(g)
+    _same(model.compute_graph(dg, node_energy=True), _fresh(model, g, node_energy=True))
+    monkeypatch.setenv("TM_PACKED_IO", "0")
+    _same(model.compute_graph(dg), _fresh(model, g))
+    gv = dataclasses.replace(g, version=next_graph_version())
+    _same(model.compute_graph(gv), _fresh(model, g))
