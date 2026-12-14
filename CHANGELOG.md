@@ -199,8 +199,8 @@
   statistical tests and where new tests go (#739).
 - The CPU A/B bit-identity tests run one child process per environment setting, with every model and both precisions
   in it, instead of one per (model, precision, setting): models are exported once in the test process, and runs that
-  several tests use are shared within a worker (`tests/support/ab_runner.py`). Children in the 11 ported files go from
-  about 600 to about 200; each port gives the old children's bytes (#740).
+  several tests use are shared within a worker (`tests/support/ab_runner.py`). The 11 ported files start 312 Python
+  children instead of 811 (measured, `-n 5`); each port gives the old children's bytes (#740).
 
 ## 0.1.1 (2026-12-12)
 
