@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- On B200, eligible small synchronous fp32 and mixed graph replays can write energy, forces and virial directly into pinned host memory (#808).
+
+- On B200, split eligible fp32 and mixed forward convolutions over four warps
+  above four and through six rows per SM (#807). Specialise small 128-channel
+  products with partial rows (#776) and adjust backward work for dense and
+  irregular neighbour lists (#810).
+
 - CUDA exact grouping now handles 512–1,048,576 atoms and 511 distinct nonzero
   magnitudes per axis. On SM100 the automatic trial starts after eight unchanged
   calls for systems below 4,096 atoms. Grouped forces can share one output

@@ -67,7 +67,7 @@ per-row scales and rounding correction as the general mixed kernel. The floating
 receiver can accumulate in a different order on SM100. Use `TM_DETERMINISTIC=1` when checking
 repeatability with fixed inputs and a fixed execution plan.
 
-On B200, paired fp32 instructions update two independent sums. Each grouped linear output retains its term order. The single-system virial reduction distributes the nine components across four warps with the same binary addition tree. These changes preserve the spline tolerance. The default atomic receiver still allows run-to-run variation.
+On B200, paired fp32 instructions update two independent sums. The automatic four-warp forward schedule changes how neighbour contributions are grouped. Compare forces, energy per atom and stress to fp64 when crossing a scheduling boundary. Deterministic mode keeps its existing forward split. Direct writes to mapped host buffers change where the final results are stored and retain the same arithmetic. Each grouped linear output retains its term order. The single-system virial reduction distributes the nine components across four warps with the same binary addition tree. These changes preserve the spline tolerance. The default atomic receiver still allows run-to-run variation.
 
 The host checks the first-layer basis using coefficients rounded to the feature precision. Storing each column contiguously preserves the order of its dot product and leaves the acceptance thresholds unchanged.
 

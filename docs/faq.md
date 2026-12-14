@@ -33,18 +33,17 @@ in total. Each axis has its own limit of 511 nonzero values. The coordinates
 still need to produce exactly matching vectors. Small differences from decimal
 lattice constants can prevent grouping.
 
-On B200, removing a single atom can change which matrix kernels run. Small fp32 products need complete row tiles for every segment. Specialised grouped fp64 products can also handle a partially filled final row tile.
-
-Species counts matter as well as the total number of atoms. Some B200 fp32 matrix products need every segment to fill 128-row tiles. A partial segment selects the general kernel for the whole launch, even when the total is a multiple of 128.
+On B200, removing a single atom can change which matrix kernels run. At up to 768 atoms, a synchronous replay can also avoid a separate transfer of packed outputs. Eligible small 128-channel fp32 products keep their specialised arithmetic on a partially filled final tile by checking the row bounds. Other products can switch to the general kernel when a species segment ends partway through a tile. The dimensions of every term and the species counts matter.
 
 The number of receiver rows determines how much work the GPU can run in parallel.
 On a B200, processing two channels per thread helped large fp32 silicon systems but
 slowed a 512-atom MPA-0 calculation. Compare [warmed calls](performance.md#single-call-timing-on-b200)
 at your target size before overriding the schedule.
 
-The B200 default also stages eligible mixed layers at 3–8 atoms per streaming
-multiprocessor and 32–64 edges per atom on average. To isolate the effect of
-staging, compare the default with `TM_FWD_STAGE=0` in a fresh process.
+At 3–8 atoms per streaming multiprocessor and 32–64 edges per atom on average,
+B200 can stage mixed forward layers in shared memory. Above four and through
+six atoms per SM, eligible calls instead split each slab over four warps.
+Use `TM_FWD_J=1` in a fresh process to compare with one warp.
 For a comparison with one channel, start a new process with `TM_FWD_CPT=1`.
 This override leaves the receiver and first-layer basis schedules in place.
 

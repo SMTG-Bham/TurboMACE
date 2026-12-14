@@ -104,9 +104,9 @@ which we could not reproduce: our run of that test also stopped at 8.86 million.
 [Performance](https://turbomace.readthedocs.io/en/latest/performance.html) describes the benchmark workloads, capacity by precision, CPU comparisons and how to time your own run.
 
 On NVIDIA B200, eligible 128-channel convolutions select a forward schedule by graph size and precision.
-Mid-sized mixed graphs can stage coupling values in shared memory.
+Mid-sized mixed graphs can stage coupling values in shared memory. Small synchronous calls can write their results directly to pinned host memory during graph replay.
 CUDA 13 can pair independent fp32 operations in the receiver and in grouped matrix products with complete tiles.
-On B200, this also applies to small fp32 matrix products with complete 128-channel tiles.
+Small 128-channel fp32 products can also handle partial row tiles. For eligible fp32 and mixed calls with more than four and at most six atoms per streaming multiprocessor, four warps share the forward sum over neighbours.
 The first interaction can also specialise partially filled fp32 tiles and mixed products with fixed channel dimensions. The fp64 receiver reuses intermediate values when evaluating spline derivatives. The fp64 path supports specialised grouped products with partial rows and reads paired spline coefficients directly in eligible forward convolutions.
 Large mixed calls can read compact spline rows in the order the kernel visits the edges. Eligible fp64 calls also combine radial and angular derivative writes into a single warp instruction.
 See the [single-call timings](docs/performance.md#single-call-timing-on-b200) for silicon and BaTiO₃.
