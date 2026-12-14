@@ -355,6 +355,29 @@ __device__ void block_reduce(double (&v)[NV], double* sh) {
   }
   for (int k = 0; k < NV; ++k) v[k] = sh[k * B];
 }
+// Both virial grids launch 128 threads and only thread zero uses the result.
+// Assign components to warps and keep the original stride-64 to stride-1 tree.
+__device__ __forceinline__ void reduce_virial(double (&v)[9], double* sh) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ == 1000
+  const int t = threadIdx.x, lane = t & 31;
+#pragma unroll
+  for (int k = 0; k < 9; ++k) sh[k * 128 + t] = v[k];
+  __syncthreads();
+  for (int k = t >> 5; k < 9; k += 4) {
+    double* row = sh + k * 128;
+    double x = (row[lane] + row[lane + 64]) + (row[lane + 32] + row[lane + 96]);
+#pragma unroll
+    for (int delta = 16; delta; delta >>= 1)
+      x += __shfl_down_sync(0xffffffffu, x, delta);
+    if (lane == 0) row[0] = x;
+  }
+  __syncthreads();
+  if (!t)
+    for (int k = 0; k < 9; ++k) v[k] = sh[k * 128];
+#else
+  block_reduce<9>(v, sh);
+#endif
+}
 // k_dvec and the virial of a graph of one system (TM_DVEC_VIR, #756): each thread also sums vec (x) dE/dvec over its
 // edges (a grid-stride partition fixed by the edge count: at most kDvecVirBlocks blocks), the block's threads in
 // block_reduce's order into part[block], and the block that finishes last sums the blocks' partials (a fixed
@@ -381,7 +404,7 @@ __device__ __forceinline__ void dvec_vir_block(unsigned b, unsigned nb, int64_t 
       for (int c = 0; c < 3; ++c) W[3 * a + c] += x * out[c];
     }
   }
-  block_reduce<9>(W, sh);
+  reduce_virial(W, sh);
   if (threadIdx.x == 0)
     for (int k = 0; k < 9; ++k) part[9 * int64_t(b) + k] = W[k];
   __shared__ bool last;
@@ -398,7 +421,7 @@ __device__ __forceinline__ void dvec_vir_block(unsigned b, unsigned nb, int64_t 
   double V[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
   for (int c = threadIdx.x; c < int(nb); c += blockDim.x)
     for (int k = 0; k < 9; ++k) V[k] += q[9 * c + k];
-  block_reduce<9>(V, sh);
+  reduce_virial(V, sh);
   if (threadIdx.x == 0) {
     for (int a = 0; a < 3; ++a)
       for (int c = 0; c < 3; ++c) virial[3 * a + c] = 0.5 * (V[3 * a + c] + V[3 * c + a]);
@@ -750,6 +773,8 @@ struct SysEnergyArgs {
   const double* node_e;
   double* energy;
   int64_t S;
+  const int* error = nullptr;
+  int* mirror = nullptr;
 };
 struct ZeroArgs {
   ZeroRegion r[48];
@@ -761,7 +786,10 @@ using ZeroVec = std::conditional_t<sizeof(fp) == 4, float4, double2>;
 constexpr int kZeroW = int(sizeof(ZeroVec) / sizeof(fp));
 __global__ void k_zero_multi(ZeroArgs a) {
   const int ri = blockIdx.y;
-  if (a.flat ? ri == 1 : (ri == a.nr && a.se.S)) {
+  // A single grid holds the independent energy and gradient blocks on SM100.
+  // Issue the energy blocks first so their reduction can overlap the stores.
+  const unsigned nsys = a.se.mirror ? 1u : 0u;
+  if (nsys ? blockIdx.x == 0 : (a.flat ? ri == 1 : (ri == a.nr && a.se.S))) {
     extern __shared__ double sh[];
     for (int64_t s = blockIdx.x; s < a.se.S; s += gridDim.x) {
       double v[1] = {0};
@@ -782,13 +810,17 @@ __global__ void k_zero_multi(ZeroArgs a) {
       }
       for (; q < q1; q += st) v[0] += a.se.node_e[a.se.nodes[q]];
       block_reduce<1>(v, sh);
-      if (threadIdx.x == 0) a.se.energy[s] = v[0];
+      if (threadIdx.x == 0) {
+        a.se.energy[s] = v[0];
+        if (a.se.mirror) *a.se.mirror = *a.se.error;
+      }
       __syncthreads();  // (sh is reused by the next system)
     }
     return;
   }
   if (a.flat) {  // one wave of CTAs over the regions in turn: a 16-byte aligned body, its head and tail one by one
-    const int64_t t = int64_t(blockIdx.x) * blockDim.x + threadIdx.x, step = int64_t(gridDim.x) * blockDim.x;
+    const int64_t t = int64_t(blockIdx.x - nsys) * blockDim.x + threadIdx.x;
+    const int64_t step = int64_t(gridDim.x - nsys) * blockDim.x;
     for (int k = 0; k < a.nr; ++k) {
       fp* p = a.r[k].p;
       const int64_t n = a.r[k].n;
@@ -984,7 +1016,7 @@ template <class Impl> CudaEngineT<Impl>::CudaEngineT(int n_values, int n_element
   E.max_shared = size_t(std::max(optin, 48 * 1024));
   CK(cudaDeviceGetAttribute(&E.n_sm, cudaDevAttrMultiProcessorCount, device));
   if (sh_lmax > sph::kMaxL) throw std::runtime_error("sh_lmax above generated maximum");
-  E.sm100_replay = nvrtc_architecture(device) == "--gpu-architecture=sm_100";
+  E.sm100 = nvrtc_architecture(device) == "--gpu-architecture=sm_100";
   E.sh_lmax = sh_lmax;
   E.n_elements = n_elements;
   E.r_max = r_max;
@@ -2282,8 +2314,11 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
   }
   E.final_node_energy.ensure(size_t(N));
   E.geometry_error.ensure(1);
-  if (!E.geometry_error_h) {  // (before any capture: the graph copies the flag into it)
-    CK(cudaHostAlloc((void**)&E.geometry_error_h, sizeof(int), 0));  // (0: cudaHostAllocDefault)
+  if (!E.geometry_error_h) {  // allocate before capture
+    int mapped = 0;
+    if (E.sm100) CK(cudaDeviceGetAttribute(&mapped, cudaDevAttrCanMapHostMemory, E.device));
+    CK(cudaHostAlloc((void**)&E.geometry_error_h, sizeof(int), mapped ? cudaHostAllocMapped : 0));
+    if (mapped) CK(cudaHostGetDevicePointer((void**)&E.geometry_error_mapped, E.geometry_error_h, 0));
     *E.geometry_error_h = 0;
   }
   prof.host_graph_ms =
@@ -2291,7 +2326,7 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
 
   const bool ishift = E.image_cells != nullptr;  // integer image shifts this call
   auto evaluate = [&](uintptr_t pos_p, uintptr_t shifts_p, uintptr_t cells_p, uintptr_t en_p, uintptr_t fo_p, uintptr_t vi_p,
-                      uintptr_t ne_p) {
+                      uintptr_t ne_p, bool& mirrored) {
   // ------------------------------------------------ forward
   E.stage_mark(0);  // compute turbomace/timing: the graph is ready
   E.full_view();
@@ -2488,6 +2523,15 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
       if (za.flat) {
         gx = unsigned(std::min<int64_t>(std::max((sum_n / kZeroW + 255) / 256, za.se.S), int64_t(E.n_sm) * 8));
         gy = za.se.S ? 2u : 1u;
+        if (E.geometry_error_mapped && za.se.S == 1 && N <= 8192 && !E.active_tile_rows && !E.geo_tiled) {
+          // Geometry is final before backward on untiled graphs. The energy block
+          // writes its flag to pinned memory before the existing stream sync.
+          gy = 1;
+          ++gx;
+          za.se.error = E.geometry_error.p;
+          za.se.mirror = E.geometry_error_mapped;
+          mirrored = true;
+        }
       } else {
         gx = unsigned(std::min<int64_t>((max_n + 255) / 256, 1024));
         gy = unsigned(za.nr + (za.se.S ? 1 : 0));
@@ -2973,10 +3017,10 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
   };
   auto pipeline = [&](uintptr_t pos_p, uintptr_t shifts_p, uintptr_t cells_p, uintptr_t en_p, uintptr_t fo_p, uintptr_t vi_p,
                       uintptr_t ne_p) {
-    evaluate(pos_p, shifts_p, cells_p, en_p, fo_p, vi_p, ne_p);
-    // the flag's host mirror (check_geometry_synced): the last node of every evaluation (each of its exits), captured
-    // graphs included
-    CK(cudaMemcpyAsync(E.geometry_error_h, E.geometry_error.p, sizeof(int), cudaMemcpyDeviceToHost, E.stream));
+    bool mirrored = false;
+    evaluate(pos_p, shifts_p, cells_p, en_p, fo_p, vi_p, ne_p, mirrored);
+    // All other paths, including early returns, still copy the final flag for check_geometry_synced.
+    if (!mirrored) CK(cudaMemcpyAsync(E.geometry_error_h, E.geometry_error.p, sizeof(int), cudaMemcpyDeviceToHost, E.stream));
   };
   // Graph replay removes per-kernel launch cost; it pays off while the CPU cannot launch the ~150-200 kernels
   // faster than the GPU runs them. TM_GRAPH=1 forces it on, TM_GRAPH=0 off; default: N < TM_GRAPH_MAX (1280: the
@@ -2997,7 +3041,7 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
   // A resident mixed graph saves about 20 us per step on B200 at 1728 and
   // 4096 atoms. Avoid paying capture on a short sequence or staging large
   // index lists for callers without static device buffers.
-  const bool mixed_window = graph_mode < 0 && default_limit && E.mixed && E.sm100_replay &&
+  const bool mixed_window = graph_mode < 0 && default_limit && E.mixed && E.sm100 &&
                             N >= graph_max && N <= 36LL * E.n_sm && Ne <= 96 * N && S == 1 &&
                             E.static_io && !g.internal_shifts && !node_energy && E.inputs.empty() &&
                             !E.lr && !E.active_tile_rows && nl_version >= 0;

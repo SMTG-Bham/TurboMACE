@@ -147,3 +147,24 @@ def test_device_graph_on_the_per_array_paths(model, monkeypatch):
     _same(model.compute_graph(dg), _fresh(model, g))
     gv = dataclasses.replace(g, version=next_graph_version())
     _same(model.compute_graph(gv), _fresh(model, g))
+
+
+def test_device_graph_geometry_flag_after_replay(model):
+    """The folded energy block must publish errors on every replay and clear them on recovery."""
+    g = _graph(model, _atoms((4, 4, 4)))
+    dg = model.device_graph(g)
+    dg.positions = g.positions.copy()
+    for _ in range(4):
+        model.compute_graph(dg)
+    dg.positions[0, 0] = np.nan
+    with pytest.raises(RuntimeError, match="nonfinite"):
+        model.compute_graph(dg)
+    dg.positions[:] = g.positions
+    for _ in range(4):
+        assert np.isfinite(model.compute_graph(dg)["forces"]).all()
+    shift = dg.shifts[0, 0].clone()
+    dg.shifts[0, 0] = torch.nan
+    with pytest.raises(RuntimeError, match="nonfinite"):
+        model.compute_graph(dg)
+    dg.shifts[0, 0] = shift
+    assert np.isfinite(model.compute_graph(dg)["dE_dstrain"]).all()
