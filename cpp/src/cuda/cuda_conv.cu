@@ -1262,13 +1262,14 @@ struct CConv : COp {
       if (y_hits[size_t(l)] == 0) bs.y_unused.push_back(l);
     const auto [lo, hi] = w_cols();
     const int64_t ncol = hi - lo, n_out = R->sp.n_out;
+    // Device tables can have a sub-row alignment prefix. sp.table points to the first coefficient.
     const int64_t rows = int64_t(R->table.n / size_t(4 * n_out));
     if (ncol <= 0 || rows <= 0) return no("empty table");
-    if (bs.table == R->table.p && bs.table_n == R->table.n && bs.K > 0) {
+    if (bs.table == R->sp.table && bs.table_n == R->table.n && bs.K > 0) {
       // (same table: the elements may have changed, the basis has not)
     } else {
-      std::vector<fp> tab(R->table.n);
-      CK(cudaMemcpy(tab.data(), R->table.p, R->table.n * sizeof(fp), cudaMemcpyDeviceToHost));
+      std::vector<fp> tab(size_t(rows * 4 * n_out));
+      CK(cudaMemcpy(tab.data(), R->sp.table, tab.size() * sizeof(fp), cudaMemcpyDeviceToHost));
       const int64_t cs = R->sp.cstride, cd = R->sp.cdoff;
       auto coef = [&](int64_t q, int64_t c, int i) -> double {  // the layout DeviceSpline::coef reads
         const fp* row = tab.data() + q * 4 * n_out;
@@ -1514,7 +1515,7 @@ struct CConv : COp {
       CK(cudaMemcpy(bs.cols.p, cols_h.data(), cols_h.size() * sizeof(int32_t), cudaMemcpyHostToDevice));
       CK(cudaMemcpy(bs.Wb.p, Wb.data(), Wb.size() * sizeof(double), cudaMemcpyHostToDevice));
       CK(cudaMemcpy(bs.X.p, Xd.data(), Xd.size() * sizeof(double), cudaMemcpyHostToDevice));
-      bs.table = R->table.p;
+      bs.table = R->sp.table;
       bs.table_n = R->table.n;
       bs.K = K;
       bs.nb = nbc;
@@ -1527,7 +1528,7 @@ struct CConv : COp {
     // the compact table, from the table as it is now (rebuilt on every prepare: the tables may have been refilled)
     bs.bt.ensure_exact(size_t(rows) * 4 * size_t(bs.Kp));
     k_basis_table<<<nblocks(rows * bs.Kp, 256), 256, 0, E.stream>>>(rows, n_out, bs.K, bs.Kp, bs.nb, int(R->sp.cstride),
-                                                                    R->sp.cdoff, R->table.p, bs.cols.p, bs.Wb.p,
+                                                                    R->sp.cdoff, R->sp.table, bs.cols.p, bs.Wb.p,
                                                                     bs.bt.p);
     CK(cudaGetLastError());
     // per path: first column relative to lo, coefficient

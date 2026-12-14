@@ -986,6 +986,7 @@ struct CRadial : COp {
     // fp64 planes (TM_SPLINE_PLANES, default on; W3): row q holds [n_out] (a, b) pairs, then [n_out] (c, d) pairs
     static const bool planes_env = env_on("TM_SPLINE_PLANES");
     const bool planes = std::is_same_v<fp, double> && planes_env;
+    int prefix = 0;
     // The tables are built on the GPU by default, straight into the device layout (cuda_table_device.cuh; not
     // bit-identical to the host build). TM_TABLE_DEVICE=0: the host build (A/B and fallback). Read at every
     // preparation, so a test can build both in one process.
@@ -993,7 +994,13 @@ struct CRadial : COp {
     if (env_on("TM_TABLE_DEVICE") && E.opt.spline) {
       R.table = DBuf<fp>();  // the old table first
       try {
-        dev = build_tables_device<fp>(E, R.host, E.spline_err, R.table, planes);
+        // MPA-0: column 513 starts one 16-byte vector into a 32-byte sector.
+        // Shift the whole table by a vector. The row stride and, in fp64,
+        // the distance between planes are already multiples of 32 bytes.
+        if (!E.mixed && R.host.n_out == 1794 && (planes || sizeof(fp) == 4) &&
+            nvrtc_architecture(E.device) == "--gpu-architecture=sm_100")
+          prefix = int(16 / sizeof(fp));
+        dev = build_tables_device<fp>(E, R.host, E.spline_err, R.table, planes, prefix);
       } catch (const cuda_detail::OutOfMemory&) {  // its scratch did not fit: the host build
         R.table = DBuf<fp>();
         if (env_flag("TM_DEBUG")) fprintf(stderr, "radial: device table build out of memory, building on the host\n");
@@ -1075,7 +1082,9 @@ struct CRadial : COp {
                 double(R.host.table.size()) * sizeof(fp) / 1048576.0);
     }
     R.pair_table.upload(R.host.pair_table);
-    s.table = R.table.p;
+    s.table = dev && prefix ? R.table.p + prefix : R.table.p;
+    if (dev && prefix && env_flag("TM_DEBUG"))
+      fprintf(stderr, "spline (device): %d leading scalars for aligned channel loads\n", prefix);
     s.pair_table = R.pair_table.p;
     s.n_int = R.host.n_int;
     s.seg_len = R.host.seg_len;
@@ -1704,11 +1713,20 @@ struct CZbl : COp {
     return full && E.g.E > 0 && int64_t(E.zbl_dv.n) >= E.g.E ? E.zbl_dv.p : nullptr;
   }
   // TM_ZBL_ES: the TM_EDGE_SUM2 pair (its first op) that runs after this op and before every reader of its output,
-  // when the warp kernel would run (not the block kernel of small graphs)
+  // on warp-kernel sizes or on moderate-degree SM100 graphs as below.
+  bool fuse_medium = false;
+  void prepare(CudaEngineImpl& E) override {
+    fuse_medium = !E.mixed && !std::getenv("TM_ZBL_BLOCK") && !env_flag("TM_DETERMINISTIC") &&
+                  nvrtc_architecture(E.device) == "--gpu-architecture=sm_100";
+  }
   CEdgeSum* es_now = nullptr;
   CEdgeSum* es_target(CudaEngineImpl& E) {
     static const bool on = env_on("TM_ZBL_ES");
-    if (!on || E.alch || E.gv.N == 0 || use_block(E.gv.N)) return nullptr;
+    // SM100: let the paired density kernel also do ZBL on medium, moderate-degree
+    // graphs. Keep the block kernel for standalone ZBL and all explicit settings.
+    const bool medium = fuse_medium && E.gv.N >= 3LL * E.n_sm &&
+                        E.gv.E >= 32 * E.gv.N && E.gv.E <= 64 * E.gv.N;
+    if (!on || E.alch || E.gv.N == 0 || (use_block(E.gv.N) && !medium)) return nullptr;
     int me = -1, first_reader = int(E.ops.size());
     for (int i = 0; i < int(E.ops.size()); ++i) {
       if (E.ops[size_t(i)].get() == this) me = i;
@@ -1716,7 +1734,9 @@ struct CZbl : COp {
         if (v == out) first_reader = std::min(first_reader, i);
     }
     for (int i = me + 1; me >= 0 && i < first_reader; ++i)
-      if (auto* es = dynamic_cast<CEdgeSum*>(E.ops[size_t(i)].get()); es && es->pair && es->pair_fwd_now(E)) return es;
+      if (auto* es = dynamic_cast<CEdgeSum*>(E.ops[size_t(i)].get()); es && es->pair && es->pair_fwd_now(E)) {
+        if (!use_block(E.gv.N) || (!es->rad(E).exact && es->rad(E).sp.n_out == 1794)) return es;
+      }
     return nullptr;
   }
   void forward(CudaEngineImpl& E) override {

@@ -492,7 +492,7 @@ struct TbMlp {
 // notices; `h.table` stays empty) and writes the coefficients into `table` in the device layout (planes: the fp64
 // [a, b | c, d] planes of TM_SPLINE_PLANES). Returns false, with nothing changed, when it does not apply (splines off).
 template <class T>
-bool build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, DBuf<T>& table, bool planes) {
+bool build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, DBuf<T>& table, bool planes, int& prefix) {
   const Options& opt = E.opt;
   if (!opt.spline) return false;
   const bool store_float = std::is_same_v<T, float>;
@@ -803,7 +803,8 @@ bool build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, DBuf<
   // both ends of every interval, then the sampled test points (up to 65 intervals per segment) against the table
   const auto t_fill0 = clk::now();
   table = DBuf<T>();
-  table.ensure_exact(size_t(std::max<int64_t>(rows_all * 4 * no, 1)));
+  if (opt.spline_mem_budget - bytes < int64_t(prefix * sizeof(T))) prefix = 0;
+  table.ensure_exact(size_t(std::max<int64_t>(rows_all * 4 * no, 1)) + prefix);
   DBuf<double> colerr;
   colerr.ensure_exact(size_t(no));
   CK(cudaMemsetAsync(colerr.p, 0, size_t(no) * sizeof(double), E.stream));
@@ -820,7 +821,7 @@ bool build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, DBuf<
       mlp.eval(E, int64_t(rr.size()), rr.data(), ss.data(), tt.data());
       CK(cudaMemcpyAsync(dfl.p, fl.data(), fl.size() * sizeof(TbFill), cudaMemcpyHostToDevice, E.stream));
       k_tb_fill<T><<<nblocks(int64_t(fl.size()), kTbPer), 256, 0, E.stream>>>(int64_t(fl.size()), no, dfl.p, mlp.Y.p,
-                                                                              mlp.D.p, table.p, planes ? 1 : 0,
+                                                                              mlp.D.p, table.p + prefix, planes ? 1 : 0,
                                                                               colerr.p);
       CK(cudaGetLastError());
       CK(cudaStreamSynchronize(E.stream));
@@ -858,7 +859,7 @@ bool build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, DBuf<
       mlp.eval(E, int64_t(rr.size()), rr.data(), ss.data(), tt.data());
       CK(cudaMemcpyAsync(dpt.p, pts.data(), pts.size() * sizeof(TbTest), cudaMemcpyHostToDevice, E.stream));
       k_tb_test<T><<<nblocks(int64_t(pts.size()), kTbPer), 256, 0, E.stream>>>(int64_t(pts.size()), no, dpt.p, mlp.Y.p,
-                                                                               mlp.D.p, table.p, planes ? 1 : 0,
+                                                                               mlp.D.p, table.p + prefix, planes ? 1 : 0,
                                                                                colerr.p);
       CK(cudaGetLastError());
       CK(cudaStreamSynchronize(E.stream));
