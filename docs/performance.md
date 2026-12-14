@@ -49,14 +49,14 @@ graph and returns energy, forces and the strain derivative to the host. The time
 position generation and neighbour construction. Each entry averages two medians in reverse
 run order, after warm-up. Times are in microseconds.
 
-| Model | Silicon atoms | Before (53bed10e) | Current default | Current with `TM_FWD_STAGE=1` |
+| Model | Silicon atoms | Before (53bed10e) | Earlier default (e0f3314) | Earlier build with `TM_FWD_STAGE=1` |
 |---|---:|---:|---:|---:|
 | MP-0 medium | 512 | 300.60 | 288.84 | 278.15 |
 | MPA-0 medium | 512 | 324.77 | 312.26 | 300.02 |
 | MP-0 medium | 4,096 | 1321.56 | 1286.88 | 1267.10 |
 | MPA-0 medium | 4,096 | 1378.97 | 1342.18 | 1326.04 |
 
-Staging is optional. Test it in a separate process with the same model and precision.
+These measurements predate automatic mixed staging. Compare overrides in separate processes.
 For large fp32 systems `TM_FWD_CPT=2` can also help. In a separate B200 sweep on 53bed10e
 it saved 2.5–4.4% on these models at 4,096 and 32,768 silicon atoms but cost 2.5% on MPA-0
 at 512 atoms. These figures apply to the tested hardware and workloads.
@@ -86,7 +86,28 @@ At 512 atoms the differences are within timing noise. On the BaTiO₃
 case the MPA-0 device memory snapshot was 3,589 MiB for both builds.
 Peak process RSS across the sweep increased from 1,693 to 1,786 MiB.
 These are shared-node measurements. The automatic channel schedule is specific
-to SM100. It leaves the forward staging defaults unchanged.
+to SM100.
+
+### Mid-sized mixed graphs
+
+This paired B200 comparison uses the previous large-graph
+schedule (`b7e9dee`) and the combined changes for mixed staging, receiver
+loads, basis reductions and fp64 linears. Both models use mixed precision.
+The timing order matches the large fp32 comparison above. Each median covers
+200 calls for 512 and 1,000 atoms and 40 calls for 4,096 atoms.
+
+| Model | Si atoms | Earlier (µs) | Combined (µs) | Atom-steps/s |
+|---|---:|---:|---:|---:|
+| MP-0 | 512 | 288.33 | 276.64 | 1,850,781 |
+| MPA-0 | 512 | 312.44 | 300.38 | 1,704,508 |
+| MP-0 | 1,000 | 437.90 | 405.31 | 2,467,278 |
+| MPA-0 | 1,000 | 474.01 | 442.06 | 2,262,162 |
+| MP-0 | 4,096 | 1,259.86 | 1,260.24 | 3,250,187 |
+| MPA-0 | 4,096 | 1,317.09 | 1,318.43 | 3,106,737 |
+
+At 4,096 atoms the default mixed path stays unstaged and both differences are
+under 0.2%. A100 retains staging for fp64 only. These are warmed single calls
+on a shared node. They exclude the first compilation and neighbour search.
 
 ## Initial MI210 measurements
 

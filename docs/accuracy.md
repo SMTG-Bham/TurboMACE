@@ -40,6 +40,11 @@ reduces the radial derivative in the slot for the constant spherical harmonic.
 The CUDA replay test compares deterministic results with one channel per thread
 and ungrouped basis edges, and checks floating-point atomics separately.
 
+The automatic mixed schedule on SM100 keeps the midpoint polynomial and compact
+coefficients. The fp64 linear schedule may switch from cuBLAS to a grouped kernel
+for 16,385–32,768 atoms. Its reduction order can change the last bits. To compare
+with the earlier size limit, set `TM_LIN_BIG_N=16384` before loading the model.
+
 Measured against fp64 of the same model, worst over the structures below (Si 64-32,768 atoms, BaTiO₃ 20,480 atoms
 and two close-contact cells, A100): relative force and stress errors and energy per atom.
 

@@ -238,11 +238,29 @@ Reading the numbers:
 - The calculators' own neighbour handling is included. Timings on a busy laptop vary by up to 2x: use more `--steps`
   and compare minima.
 
+## Exact repeated environments on CUDA
+
+The experimental `bench.repeated_788` benchmark runs on Linux with an fp64
+MACE-MP-0 medium export and one CUDA device. For a B200 build, run
+
+```bash
+mkdir -p build
+nvcc -O3 -std=c++17 -arch=sm_100 -Xcompiler=-fPIC --shared bench/graph_lift_788.cu -o build/lift788six.so
+python -m bench.repeated_788 --model /path/to/mp0_medium.tmace
+```
+
+The benchmark rebuilds the graph, groups exact environments and restores all
+site energies and forces. It checks the results against full inference and a
+finite difference. It requires exact edge vectors on a 1/64 Å grid, at most
+65,535 atoms and at most 64 neighbours per row. Ineligible or insufficiently
+repeated graphs use the full calculation after a check that can cost time.
+The experiment has no effect on regular inference.
+
 ## Timing CUDA receiver schedules
 
 The [B200 measurements](../docs/performance.md#single-call-timing-on-b200) use a resident
 `device_graph` with precomputed positions and host outputs. Run the default and
-`TM_FWD_STAGE=1` in fresh processes and reverse their order for the second round.
+`TM_FWD_STAGE=0` in fresh processes and reverse their order for the second round.
 After a 1.5-second burn and 30 warm-ups, take the median of 200 calls for 512 atoms
 or 40 for 4,096 atoms. The suite's resident tensor graph scope excludes host transfers.
 

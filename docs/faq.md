@@ -29,7 +29,9 @@ On a B200, processing two channels per thread helped large fp32 silicon systems 
 slowed a 512-atom MPA-0 calculation. Compare [warmed calls](performance.md#single-call-timing-on-b200)
 at your target size before overriding the schedule.
 
-The B200 default selects two channels per thread only for eligible large fp32 layers.
+The B200 default also stages eligible mixed layers at 3–8 atoms per streaming
+multiprocessor and 32–64 edges per atom on average. To isolate the effect of
+staging, compare the default with `TM_FWD_STAGE=0` in a fresh process.
 For a comparison with one channel, start a new process with `TM_FWD_CPT=1`.
 This override leaves the receiver and first-layer basis schedules in place.
 

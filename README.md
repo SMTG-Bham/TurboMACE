@@ -99,7 +99,8 @@ which we could not reproduce: our run of that test also stopped at 8.86 million.
 
 [Performance](https://turbomace.readthedocs.io/en/latest/performance.html) describes the benchmark workloads, capacity by precision, CPU comparisons and how to time your own run.
 
-On NVIDIA B200, eligible 128-channel convolutions select a forward schedule by graph size.
+On NVIDIA B200, eligible 128-channel convolutions select a forward schedule by graph size and precision.
+Mid-sized mixed graphs can stage coupling values in shared memory.
 See the [single-call timings](docs/performance.md#single-call-timing-on-b200) for silicon and BaTiO₃.
 
 ## Documentation
