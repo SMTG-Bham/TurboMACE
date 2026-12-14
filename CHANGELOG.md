@@ -35,6 +35,10 @@
 
 ### Changed
 
+- CPU spline tables: the grid search rejects a trial grid when the first and last of its sampled intervals already
+  fail the tolerance, before evaluating the rest (`TM_GRID_PROBE=0` restores the full check). Accepted grids, tables
+  and results are bit-identical; the search evaluates 19% fewer MLP rows (fp64 161,665 -> 130,430). Ice Lake,
+  first call: 11-17% faster at 1 and 4 threads (NaCl 216 atoms fp64, 4 threads, 944 -> 782 ms) (#790).
 - CPU (Python and LAMMPS): the lowering composes linear chains in float64 before the engine is built, as CUDA does
   since #746: the embedding's linear into its table, the message linear through the density division, a plain
   linear into its linear readers, and the narrowing readout linear across the add (MACE-OMAT-0 medium: 25 -> 21
