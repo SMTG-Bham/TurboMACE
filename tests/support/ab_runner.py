@@ -67,11 +67,11 @@ def _digest(obj):
     return hashlib.sha256(json.dumps(obj, sort_keys=True, default=repr).encode()).hexdigest()[:16]
 
 
-def model_file(model):
-    """The saved program of ``model``: a name in ``support.model_cases.VARIANTS``, or ``(name, make_model kwargs)``.
-    Exported once per process."""
+def model_file(model, **export_kw):
+    """The saved program of ``model``: a name in ``support.model_cases.VARIANTS``, or ``(name, make_model kwargs)``;
+    ``export_kw``: ``export_model`` arguments (``head=``). Exported once per process."""
     name, kw = _model_spec(model)
-    key = (name, _digest(kw))
+    key = (name, _digest([kw, export_kw]))
     if key not in _models:
         import torch
 
@@ -84,7 +84,7 @@ def model_file(model):
         default = torch.get_default_dtype()
         torch.set_default_dtype(torch.float64)
         try:
-            export_model(make_model(**kw)).save(path)
+            export_model(make_model(**kw), **export_kw).save(path)
         finally:
             torch.set_default_dtype(default)
         _models[key] = path
