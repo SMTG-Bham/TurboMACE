@@ -81,7 +81,7 @@ The bias acts on the centroid. Inputs may use `UNITS`, `DISTANCE`, `COMBINE`, `R
 
 ## Replica exchange
 
-Pass `exchange=ReplicaExchange(interval=100)` to `pimd` for a temperature ladder, with one temperature per walker. For window exchange, pass it to `pimd` with a `DistanceRestraint` that has one centre per walker, or to `umbrella` with `UmbrellaWindows.proton_transfer` windows. Import both classes from `turbomace.pimd`. Each exchange group needs the same atoms, masses and cell. Each walker keeps its temperature or window and logs the configurations it receives. `result.exchanges` gives the attempted and accepted swaps between each walker and the next one up its group. Check acceptance and the uncertainty of the target observable.
+Pass `exchange=ReplicaExchange(interval=100)` to `pimd` for a temperature ladder, with one temperature per walker. For window exchange, pass it to `pimd` with a `DistanceRestraint` that has one centre per walker, or to `umbrella` with `UmbrellaWindows.proton_transfer` windows. Import both classes from `turbomace.pimd`. Each exchange group needs the same atoms, masses and cell. Each walker keeps its temperature or window and logs the configurations it receives. `result.exchanges` gives the attempted and accepted swaps between each walker and the next one up its group. `result.exchange_balance` gives the exchange balance of the same pair, as for molecular dynamics (see [Check the exchange balance](md.md#check-the-exchange-balance)): `downhill`, `uphill_acceptance` and `balance_z`. At equilibrium the first two agree within error, and a `TurboMACEWarning` names a pair with `|z| > 6`. Check acceptance and the uncertainty of the target observable.
 
 ## Driving i-PI with TurboMACE forces
 

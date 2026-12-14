@@ -64,6 +64,32 @@ __device__ __forceinline__ void sph_fixed_L(int L, F&& f) {
     default: f(std::integral_constant<int, 6>()); break;
   }
 }
+// sph_fixed_L with the degree fixed at compile time when LF >= 0 (#746): an edge kernel instantiated for a degree
+// (sph_launch_L) is compiled, and its registers sized, for that degree only; with the runtime dispatch every such kernel
+// is sized for degree kMaxL (the dE/dvec kernels at 255 registers with spills for degree 3). Same expressions, so the
+// same values. LF < 0: the runtime dispatch.
+template <int LF, class F>
+__device__ __forceinline__ void sph_at_L(int L, F&& f) {
+  if constexpr (LF >= 0) {
+    (void)L;
+    f(std::integral_constant<int, LF>());
+  } else {
+    sph_fixed_L(L, f);
+  }
+}
+// host side: f(std::integral_constant<int, 3>()) for degree 3 (the foundation models), else (other degrees, or
+// TM_SPH_FIXL=0) f(std::integral_constant<int, -1>()), the runtime dispatch. The same source in another kernel may be
+// compiled to other FMA contractions: degree 3 gives the runtime dispatch's bits in every kernel (tested); degree 2's
+// k_dvec_vir did not, so the other degrees keep the runtime dispatch.
+template <class F>
+inline void sph_launch_L(int L, F&& f) {
+  static const bool on = env_on("TM_SPH_FIXL");
+  if (on && L == 3) {
+    f(std::integral_constant<int, 3>());
+    return;
+  }
+  f(std::integral_constant<int, -1>());
+}
 template <class T> struct SphVec;
 template <> struct SphVec<float> {
   using V = float4;
@@ -86,12 +112,13 @@ template <> struct SphVec<double> {
   }
 };
 // Y[k] = fp(harmonic k of the unit vector u) for k < nY (nY == (L + 1)^2)
+template <int LF = -1>
 __device__ __forceinline__ void sph_store(int L, int nY, const double u[3], fp* __restrict__ Y) {
-  sph_fixed_L(L, [&](auto lc) {
+  sph_at_L<LF>(L, [&](auto lc) {
     constexpr int LL = decltype(lc)::value, NY = (LL + 1) * (LL + 1);
     double Yl[NY];
     sph::eval<double>(LL, u[0], u[1], u[2], Yl);
-using SV = SphVec<fp>;
+    using SV = SphVec<fp>;
     if constexpr (NY % SV::W == 0) {
       if (nY == NY && (reinterpret_cast<uintptr_t>(Y) & 15) == 0) {  // whole 16-byte stores (one row per thread)
         typename SV::V* Yv = reinterpret_cast<typename SV::V*>(Y);
@@ -105,10 +132,37 @@ using SV = SphVec<fp>;
       if (k < nY) Y[k] = fp(Yl[k]);
   });
 }
+// sph_store for a whole warp, degree LF (>= 0) fixed and nY == (LF + 1)^2 (TM_GEOM_STAGE): each live lane puts its
+// row in shared memory, then the warp writes its rows' span of Y (rows e - lane ...) with consecutive lanes on
+// consecutive values, instead of one 16-byte row slice per lane per store. The same values; rows of lanes that are not
+// live are not written. Every thread of the block calls it (no thread returned before: a block barrier).
+constexpr int kGeomThreads = 128;
+template <int LF>
+__device__ __forceinline__ void sph_store_warp(bool live, const double u[3], fp* __restrict__ Y, int64_t e) {
+  constexpr int NY = (LF + 1) * (LF + 1), S = NY + 1;  // (an odd row stride: fewer bank conflicts)
+  __shared__ fp sY[kGeomThreads / 32][32 * S];
+  const int lane = int(threadIdx.x & 31);
+  fp* w = sY[threadIdx.x >> 5];
+  if (live) {
+    double Yl[NY];
+    sph::eval<double>(LF, u[0], u[1], u[2], Yl);
+#pragma unroll
+    for (int k = 0; k < NY; ++k) w[lane * S + k] = fp(Yl[k]);
+  }
+  const unsigned m = __ballot_sync(0xffffffffu, live);
+  __syncthreads();
+  fp* dst = Y + (e - lane) * NY;
+#pragma unroll
+  for (int j = lane; j < 32 * NY; j += 32) {
+    const int row = j / NY;
+    if ((m >> row) & 1u) dst[j] = w[row * S + (j - row * NY)];
+  }
+}
 // out += sum_k gY[k] * dY_k/dvec (the angular part of dE/dvec) for the unit vector u of an edge of length 1 / inv_r
+template <int LF = -1>
 __device__ __forceinline__ void sph_dvec(int L, int nY, const double u[3], double inv_r, const fp* __restrict__ gY,
                                          double out[3]) {
-  sph_fixed_L(L, [&](auto lc) {
+  sph_at_L<LF>(L, [&](auto lc) {
     constexpr int LL = decltype(lc)::value, NY = (LL + 1) * (LL + 1);
     double Yb[NY], G[3 * NY];
     sph::eval_grad<double>(LL, u[0], u[1], u[2], inv_r, Yb, G);

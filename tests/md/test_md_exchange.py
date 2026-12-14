@@ -771,3 +771,240 @@ def test_a_group_shares_a_batch_beyond_max_systems():
         exchange=ReplicaExchange(1, [[0, 1, 2, 3]]))
     assert st.batch_atoms == [4, 1]
     assert res[4].exchange is None and res[0].exchange["attempts"].sum() == 5
+
+
+# ---------------------------------------------------------------- exchange balance and bookkeeping (#736)
+#
+# At equilibrium p(-D) = exp(D) p(D) over a pair's attempts, so the uphill attempts' acceptances sum to the number of
+# downhill ones (turbomace.md.exchange). The runs start from equilibrium (harmonic wells: positions and velocities
+# drawn at each replica's temperature; an ideal gas: Gamma volumes), so no burn-in biases the sums. Groups are
+# independent, and their spread gives the error of the pooled balance per ladder pair.
+
+BALANCE_LADDER = np.array([150.0, 225.0, 340.0, 500.0])
+
+
+def _harmonic_ladder(G, seed, k=1.0, mass=39.948):
+    """``G`` groups of four replicas of two argon atoms in harmonic wells (6 degrees of freedom), each drawn from
+    the canonical distribution of its temperature."""
+    rng = np.random.default_rng(seed)
+    structures, temps, groups = [], [], []
+    for g in range(G):
+        groups.append(list(range(4 * g, 4 * g + 4)))
+        for T in BALANCE_LADDER:
+            kt = units.kB * T
+            structures.append(sites(2, "Ar", rng.normal(0, math.sqrt(kt / k), (2, 3)),
+                                    velocities=rng.normal(0, math.sqrt(kt / mass), (2, 3))))
+            temps.append(T)
+    return structures, temps, groups
+
+
+def _pooled_balance_z(results, groups):
+    """Per ladder pair: the mean over groups of (downhill - uphill acceptance) per attempt, over its standard
+    error."""
+    info = [results[g[0]].exchange for g in groups]
+    x = np.array([(e["downhill"] - e["uphill_acceptance"]) / e["attempts"] for e in info])
+    return x.mean(0) / (x.std(0, ddof=1) / math.sqrt(len(groups)))
+
+
+def _log_balance_z(results, groups, pressure=0.0):
+    """The same balance from the logs alone, as an outside checker would compute it: at every logged frame the
+    replicas holding neighbouring temperatures, with ``D`` recomputed from the logged energies and volumes
+    (``pressure`` in eV/A^3). Independent of the exchanger's own ``D``."""
+    beta = 1.0 / (units.kB * BALANCE_LADDER)
+    x = []
+    for g in groups:
+        T = np.stack([results[k].log["target_temperature"] for k in g], 1)[1:]
+        order = np.argsort(np.abs(T[:, :, None] - BALANCE_LADDER).argmin(-1), 1)
+        U = np.take_along_axis(np.stack([results[k].log["energy"] for k in g], 1)[1:], order, 1)
+        d = U[:, :-1] - U[:, 1:]
+        if pressure:
+            V = np.take_along_axis(np.stack([results[k].log["volume"] for k in g], 1)[1:], order, 1)
+            d = d + pressure * (V[:, :-1] - V[:, 1:])
+        d = (beta[:-1] - beta[1:]) * d
+        x.append(((d > 0) - np.where(d < 0, np.exp(np.minimum(d, 0.0)), 0.0)).mean(0))
+    x = np.array(x)
+    return x.mean(0) / (x.std(0, ddof=1) / math.sqrt(len(groups)))
+
+
+def _exact_acceptance(shape, scale, weight):
+    """``E[min(1, exp(D))]`` per ladder pair with ``D = (b_i - b_j) * weight * (X_i - X_j)`` and ``X`` Gamma(``shape``,
+    ``scale(T)``) at each temperature: a two-dimensional integral on a quantile grid."""
+    from scipy import stats
+
+    q = (np.arange(4000) + 0.5) / 4000
+    beta = 1.0 / (units.kB * BALANCE_LADDER)
+    x = [stats.gamma(shape, scale=scale(T)).ppf(q) for T in BALANCE_LADDER]
+    return np.array([np.exp(np.minimum((beta[m] - beta[m + 1]) * weight * (x[m][:, None] - x[m + 1][None, :]), 0.0))
+                     .mean() for m in range(3)])
+
+
+class _Exp2D(_Exchanger):
+    """A wrong rule: accepts with min(1, exp(2 D))."""
+
+    @staticmethod
+    def _accept(delta, u):
+        return _Exchanger._accept(2.0 * delta, u)
+
+
+class _NoRescale(_Exchanger):
+    """A wrong rule: the velocities keep their old temperature's scale."""
+
+    @staticmethod
+    def _rescale(st, kt_new, kt):
+        pass
+
+
+class _NoPdV(_Exchanger):
+    """A wrong rule under NpT: D without the P dV term."""
+
+    def __init__(self, interval, members, pressure=None, thermostat=None):
+        super().__init__(interval, members, None, thermostat)
+
+
+def _harmonic_run(G=16, steps=8000, seed=0):
+    structures, temps, groups = _harmonic_ladder(G, seed)
+    res = MD(Harmonic(1.0), ensemble=NVT(Langevin(friction=0.01)), timestep=5.0, noise="hash", fix_com=False,
+             log_interval=4, seed=seed).run(structures, temperature=temps, steps=steps,
+                                            exchange=ReplicaExchange(interval=4, groups=groups))
+    return res, groups
+
+
+def test_exchange_balance_and_acceptance_of_harmonic_replicas(recwarn):
+    """16 groups of four harmonic replicas (two argon atoms, 6 degrees of freedom: U is Gamma(3, kT)), an attempt
+    every 4 steps, 8000 steps (1000 attempts per pair and group). Per ladder pair:
+    - the exchange balance pooled over the groups, from the exchanger's sums and from the logs, is zero within 5
+      standard errors (a t statistic with 15 degrees of freedom; largest |z| over twelve seed sets 1.6 and 4.2);
+    - the expected acceptance (downhill + uphill acceptance) / attempts agrees with the exact two-dimensional
+      integral within 4.5 standard errors (largest |z| 2.9);
+    - the exchanger's own z-scores (block errors) are calibrated: their mean square over groups and pairs is about
+      one (0.85-1.26 over the seed sets; the bound is 0.5-2.0), and no balance warning is raised."""
+    res, groups = _harmonic_run()
+    z = _pooled_balance_z(res, groups)
+    z_log = _log_balance_z(res, groups)
+    info = [res[g[0]].exchange for g in groups]
+    rb = np.array([(e["downhill"] + e["uphill_acceptance"]) / e["attempts"] for e in info])
+    exact = _exact_acceptance(3.0, lambda T: units.kB * T, 1.0)
+    z_acc = (rb.mean(0) - exact) / (rb.std(0, ddof=1) / math.sqrt(len(groups)))
+    reported = np.array([e["balance_z"] for e in info])
+    print("balance z", z, "from the logs", z_log, "acceptance", rb.mean(0), "exact", exact,
+          "mean square of the reported z", float((reported ** 2).mean()))
+    assert np.all(np.abs(z) < 5.0) and np.all(np.abs(z_log) < 5.0)
+    assert np.all(np.abs(z_acc) < 4.5), (rb.mean(0), exact)
+    assert np.isfinite(reported).all() and 0.5 < float((reported ** 2).mean()) < 2.0
+    assert all(e["attempts"].tolist() == [1000, 1000, 1000] for e in info)
+    assert not [w for w in recwarn if "replica exchange group" in str(w.message)]
+
+
+@pytest.mark.parametrize("rule", [_Exp2D, _NoRescale], ids=["exp-2D", "no-rescale"])
+def test_wrong_exchange_rules_fail_the_balance(monkeypatch, rule):
+    """The run of the test above with a wrong exchanger: the pooled balance of some ladder pair is off by more than 8
+    standard errors (smallest largest-|z| over twelve seed sets: 12.9 for exp(2D), 26.5 without the velocity
+    rescaling). Without the rescaling the exchanger's own warning fires as well (23-28 of the 48 pairs)."""
+    import turbomace.md.exchange as rex
+
+    monkeypatch.setattr(rex, "_Exchanger", rule)
+    with warnings_recorded() as rec:
+        res, groups = _harmonic_run()
+    z = _pooled_balance_z(res, groups)
+    print(rule.__name__, "balance z", z)
+    assert np.abs(z).max() > 8.0, z
+    if rule is _NoRescale:
+        assert any("replica exchange group" in str(w.message) for w in rec)
+
+
+@contextlib.contextmanager
+def warnings_recorded():
+    import warnings
+
+    with warnings.catch_warnings(record=True) as rec:
+        warnings.simplefilter("always")
+        yield rec
+
+
+def _gas_run(G, steps, seed, n_atoms=4, pressure=0.02):
+    """``G`` groups of four ideal-gas replicas (``n_atoms`` argon atoms, isotropic CRescale at ``pressure`` GPa),
+    volumes drawn from Gamma(N + 1, kT / P)."""
+    from support.md_helpers import IdealGasModel
+
+    rng = np.random.default_rng(seed)
+    p = pressure * units.GPa
+    structures, temps, groups = [], [], []
+    for g in range(G):
+        groups.append(list(range(4 * g, 4 * g + 4)))
+        for T in BALANCE_LADDER:
+            kt = units.kB * T
+            side = rng.gamma(n_atoms + 1, kt / p) ** (1 / 3)
+            at = Atoms("Ar" * n_atoms, scaled_positions=rng.random((n_atoms, 3)), cell=[side] * 3, pbc=True)
+            at.set_velocities(rng.normal(0, math.sqrt(kt / 39.948), (n_atoms, 3)))
+            structures.append(at)
+            temps.append(T)
+    res = MD(IdealGasModel(), ensemble=NPT(Langevin(0.02), CRescale(pressure, compressibility=60.0, tau=100.0)),
+             timestep=5.0, noise="hash", fix_com=False, skin=0.0, log_interval=4, seed=seed).run(
+        structures, temperature=temps, steps=steps, exchange=ReplicaExchange(interval=4, groups=groups))
+    return res, groups, p
+
+
+def test_npt_exchange_balance_of_an_ideal_gas(monkeypatch):
+    """Okabe et al.'s P dV term: 16 groups of four ideal-gas replicas (U = 0, so D = (b_i - b_j) P (V_i - V_j)) at
+    0.02 GPa, an attempt every 4 steps, 8000 steps. The pooled balance from the exchanger and from the logs is zero
+    within 5 standard errors (largest |z| over twelve seed sets 2.7 and 3.4). Without the P dV term every swap is
+    accepted (D = 0), so the exchanger's own sums are empty and cannot show it: the logs' balance, with the right D,
+    is off by more than 20 standard errors (64-110 over six seed sets at this run's 4000 steps)."""
+    import turbomace.md.exchange as rex
+
+    res, groups, p = _gas_run(16, 8000, 0)
+    z, z_log = _pooled_balance_z(res, groups), _log_balance_z(res, groups, p)
+    print("balance z", z, "from the logs", z_log)
+    assert np.all(np.abs(z) < 5.0) and np.all(np.abs(z_log) < 5.0)
+    assert all((res[g[0]].exchange["downhill"] > 100).all() for g in groups)
+    monkeypatch.setattr(rex, "_Exchanger", _NoPdV)
+    res, groups, p = _gas_run(16, 4000, 1)
+    z_log = _log_balance_z(res, groups, p)
+    print("without P dV, from the logs", z_log)
+    assert all(res[g[0]].exchange["downhill"].sum() == 0 for g in groups)
+    assert z_log.min() > 20.0, z_log
+
+
+def test_exchange_bookkeeping_matches_the_logged_energies():
+    """Every attempt of a logged run, replayed from the log alone: the pairs of neighbouring temperatures held
+    before the step (alternating parity), D from the logged energies of the step, the counter-based uniform, and
+    the decision u < min(1, exp(D)). The temperatures held after the step are those before with exactly the accepted
+    swaps applied, and the exchanger's counters (attempts, accepted, downhill, uphill acceptance) are the replay's."""
+    G, steps, interval, seed = 3, 400, 4, 7
+    structures, temps, groups = _harmonic_ladder(G, seed)
+    res = MD(Harmonic(1.0), ensemble=NVT(Langevin(friction=0.01)), timestep=5.0, noise="hash", fix_com=False,
+             log_interval=1, seed=seed).run(structures, temperature=temps, steps=steps,
+                                            exchange=ReplicaExchange(interval=interval, groups=groups))
+    beta = 1.0 / (units.kB * BALANCE_LADDER)
+    swaps = 0
+    for g in groups:
+        T = np.stack([res[k].log["target_temperature"] for k in g], 1)
+        U = np.stack([res[k].log["energy"] for k in g], 1)
+        rung = np.abs(T[:, :, None] - BALANCE_LADDER).argmin(-1)  # (steps + 1, replica)
+        att, acc, down, up = np.zeros(3, int), np.zeros(3, int), np.zeros(3, int), np.zeros(3)
+        for n in range(1, steps + 1):
+            before, after = rung[n - 1], rung[n]
+            if n % interval:
+                assert np.array_equal(after, before)
+                continue
+            expect = before.copy()
+            holder = {int(r): q for q, r in enumerate(before)}
+            for m in range(0 if (n // interval) % 2 == 1 else 1, 3, 2):
+                i, j = holder[m], holder[m + 1]
+                d = (beta[m] - beta[m + 1]) * (U[n, i] - U[n, j])
+                key = torch.tensor([(g[0] << 32) + m])
+                u = float(hash_uniform(key, n, exchange_stream(seed))[0])
+                ok = u < math.exp(min(d, 0.0))
+                if ok:
+                    expect[i], expect[j] = m + 1, m
+                att[m] += 1
+                acc[m] += ok
+                down[m] += d > 0
+                up[m] += math.exp(d) if d < 0 else 0.0
+            assert np.array_equal(after, expect), (g, n, before, after, expect)
+        info = res[g[0]].exchange
+        assert info["attempts"].tolist() == att.tolist() and info["accepted"].tolist() == acc.tolist()
+        assert info["downhill"].tolist() == down.tolist()
+        assert np.allclose(info["uphill_acceptance"], up, rtol=1e-12, atol=1e-12)
+        swaps += acc.sum()
+    assert swaps > 50

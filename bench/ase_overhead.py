@@ -4,7 +4,8 @@ Many short calls on a small structure (geometry optimisation of a molecule, phon
 limited by everything around the engine, not the engine. For rattled SrTiO3 supercells of a few sizes this times,
 per call, with the positions moved before every call (so every path recomputes):
 
-* ``engine``: ``compute_graph`` on a graph built once (the floor: no neighbour list, no Python wrapping);
+* ``engine``: ``compute_graph`` on a graph built once and kept by ``device_graph`` (the floor: no neighbour list,
+  no Python wrapping);
 * ``compute``: ``TurboMACE.compute([atoms])`` (neighbour list, batching, result arrays);
 * ``ase``: ``atoms.get_forces()`` + ``get_stress()`` through ``TurboMACECalculator`` (default skin, so the list is
   reused while it can be).
@@ -69,8 +70,13 @@ def main(argv=None):
     for cells in (int(s) for s in args.sizes.split(",")):
         atoms = srtio3(cells)
         graph, gcells, gpbc = build_graph([atoms], tm.r_max, tm.species_of)
-        engine = per_call_ms(lambda: tm.compute_graph(graph, forces=True, virial=True, cells=gcells, pbc=gpbc), atoms,
-                             args.calls)
+        dg = tm.device_graph(graph)  # kept on the device with a graph version: each call copies only the positions
+
+        def engine_call():
+            dg.positions = atoms.positions
+            tm.compute_graph(dg, forces=True, virial=True, cells=gcells, pbc=gpbc)
+
+        engine = per_call_ms(engine_call, atoms, args.calls)
         compute = per_call_ms(lambda: tm.compute([atoms]), atoms, args.calls)
         calc_atoms = atoms.copy()
         calc_atoms.calc = TurboMACECalculator(tm)

@@ -63,7 +63,9 @@ def _barostat(name, p, molecular):
         "berendsen": lambda: BerendsenBarostat(p, compressibility=1 / p, tau=200.0, **kw),
         "mtk": lambda: MTK(p, tau=300.0, **kw),
         "mtk_iso": lambda: IsotropicMTK(p, tau=300.0, **kw),
-        "mtk_masked": lambda: MaskedMTK((True, True, True), p, tau=300.0, **kw),
+        # one free axis: with two or three, an ideal gas's cell shape has no restoring force, one axis collapses and
+        # the run's periodic images grow without bound (#742)
+        "mtk_masked": lambda: MaskedMTK((False, False, True), p, tau=300.0, **kw),
         "piston": lambda: LangevinPiston(p, compressibility=1 / p, tau=300.0, friction=0.01, **kw),
         "piston_aniso": lambda: LangevinPiston(p, compressibility=1 / p, tau=300.0, friction=0.01, anisotropic=True,
                                                **kw),

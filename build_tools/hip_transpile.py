@@ -101,7 +101,8 @@ def adapt(name: str, source: str) -> str:
         for backward in (False, True):
             x, y, acc = ("gy", "gx", "!ovw(0)") if backward else ("x", "y", "false")
             for path in ("tc", "small", "narrow"):
-                call = f"use_{path}(E)" if path == "narrow" else f"use_{path}(E, {x}, {y})"
+                call = (f"use_{path}(E)" if path == "narrow" else
+                        f"use_{path}(E, {x}, {y}{', true' if backward and path == 'tc' else ''})")
                 # the call's trailing arguments (path flags, the folded density scale) are free
                 pattern = (re.escape(f"    if (N > 0 && {call}) {{\n"
                                      f"      run_small(E, {'true' if backward else 'false'}, {x}, {y}, {acc}")
@@ -111,10 +112,13 @@ def adapt(name: str, source: str) -> str:
                     raise ValueError(f"HIP adaptation expected one {path} linear path (backward={backward}), found {len(hits)}")
                 source = re.sub(pattern, "", source)
         # the folded density scale rides on the small-row kernels only: HIP's generic linear scales separately
-        source = once(source, "    const fp* rs = fold ? E.val(fold->rho).data.p : nullptr;\n", "")
+        source = once(source, "    const fp* rs = fold && !fold->fwd_by_consumer ? E.val(fold->rho).data.p : nullptr;\n", "")
         source = once(source,
-                      "    const bool sc_rows = fold && rows_bwd && X.needs_grad && N > 0 && use_tc(E, gy, gx) && tc2_on(E);\n",
+                      "    const bool sc_rows = fold && !byc && rows_bwd && X.needs_grad && N > 0 && use_tc(E, gy, gx, true) && tc2_on(E);\n",
                       "    const bool sc_rows = false;\n    (void)rows_bwd;\n")
+        # (compose_linears: the small-row eligibility it refreshes is CUDA-only)
+        source = once(source, "        R->set_ok();\n", "")
+        source = once(source, "    R->set_ok();  // (compose_div_linears)\n", "")
     if name == "cuda_engine.cu":
         source = once(source,
                       '               "%.2f GiB for %lld edges, with %.2f GiB available, and receiver tiling (which computes them per tile) is "\n'
@@ -207,7 +211,20 @@ def adapt(name: str, source: str) -> str:
         source = once(source,
                       "// cuda_node_ops.cu: C = A B (row-major, A [m, k], B [k, n], C row stride ldc) on the 3xTF32 kernel; false: not\n"
                       "// applicable (fp64, TM_REX_TC=0, shapes/alignment), use E.gemm\n"
-                      "bool tc_gemm(CudaEngineImpl& E, int64_t m, int64_t n, int64_t k, const fp* A, const fp* B, fp* C, int64_t ldc);\n",
+                      "bool tc_gemm(CudaEngineImpl& E, int64_t m, int64_t n, int64_t k, const fp* A, const fp* B, fp* C, int64_t ldc);\n"
+                      "// cuda_node_ops.cu: GEMMs in one launch, each distinct C = the sum of its entries' A B (row-major, dense); false: not\n"
+                      "// applicable (nothing launched), make them with tc_gemm / E.gemm\n"
+                      "struct LinGemm {\n"
+                      "  const fp* A;\n"
+                      "  const fp* B;\n"
+                      "  fp* C;\n"
+                      "  int64_t m, n, k;\n"
+                      "  // (LinScale: the entry's rows are those of nodes n0 .. n0 + nodes, nodes 0: all N; the conv basis's per-element\n"
+                      "  // ranges, TM_CONV_BASIS_ELEM)\n"
+                      "  int64_t n0 = 0, nodes = 0;\n"
+                      "};\n"
+                      "// (dry: only whether the call would take the products, nothing launched; sc: LinScale)\n"
+                      "bool lin_gemms(CudaEngineImpl& E, const std::vector<LinGemm>& g, const LinScale* sc = nullptr, bool dry = false);\n",
                       "")
         # Polar ops and the long-range entry points are defined only in cuda_polar.cu, which HIP does not compile.
         source = once(source,

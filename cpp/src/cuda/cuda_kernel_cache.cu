@@ -1,5 +1,7 @@
 // On-disk NVRTC cubin cache: the test hooks declared in turbomace/cuda_engine.hpp (compiled once, no f32 twin); the
 // process-wide device allocator and libnvrtc.
+#include <cstring>
+
 #include "cuda_buffer.hpp"
 #include "cuda_compile.hpp"
 #include "turbomace/cuda_engine.hpp"
@@ -30,7 +32,15 @@ void cuda_set_device_allocator(void* (*alloc)(size_t), void (*free)(void*)) {
 
 std::string cuda_nvrtc_library() {
   const cuda_detail::NvrtcApi* api = cuda_detail::nvrtc_api();
-  return api ? api->provider : std::string();
+  if (!api) return std::string();
+#if defined(TM_KERNEL_CACHE_POSIX)
+  // the file that provides the entry points, as the helper's job names it (cuda_nvrtc_helper.hpp): the name it was
+  // opened by (a soname) can resolve to another copy in another process, through that process's library path
+  Dl_info info;
+  if (dladdr(reinterpret_cast<const void*>(api->version), &info) && info.dli_fname && std::strchr(info.dli_fname, '/'))
+    return info.dli_fname;
+#endif
+  return api->provider;
 }
 
 std::map<std::string, long> cuda_kernel_cache_stats() {

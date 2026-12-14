@@ -101,6 +101,8 @@ typedef struct tm_lammps_api {
   /* Set an engine option before the first compute (v5). "conv_ghbuf": -1 automatic (default; TM_CONV_GHBUF sets
      the initial value), 0 off, 1 on: the conv sender pass from per-edge dE/dH rows (CUDA; 2 KiB per edge
      in fp32 on MACE-OMAT-0 medium, 15% faster per call at 40,000 atoms); the CPU engines accept it and ignore it.
+     "mixed": 0 or 1, mixed precision (turbomace.load's precision="mixed") on a CUDA engine loaded with fp32; any
+     other engine refuses 1. (A library without it reports an unknown option.)
      Returns 0, or nonzero with a message in err (unknown name or value). */
   int (*set_option)(void* state, const char* name, int64_t value, char* err, int errlen);
   /* Metal devices visible to this process (v6; 0 without the Metal backend, which is built on macOS only) */
