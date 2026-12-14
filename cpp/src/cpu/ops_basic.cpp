@@ -115,14 +115,20 @@ struct LinearOp : Op {
   // kernel's row tile and the results are the same at every thread count (rounding-level against OpenBLAS).
   // The weights of a (path, element) are packed on first use, forward and transposed, so models with many
   // elements pack only the elements their graphs hold.
-  // Default per ISA build, never per size or thread count: on in the x86 builds with FMA where it was measured to be
-  // faster and as accurate as OpenBLAS; off (OpenBLAS) in the baseline x86-64 build, where without FMA every product
-  // is rounded on its own (fp32 stress against mace-torch 3.9e-7 -> 1.05e-6 on agnesi_zbl, the 1e-6 limit), and in
-  // builds that were not measured (other architectures). TM_LIN_KERNEL=1 / 0 forces it on / off.
+  // Default per ISA build, never per size or thread count: on in the x86 builds with FMA and in Linux arm64 builds,
+  // where it was measured to be faster and as accurate as OpenBLAS; off (OpenBLAS) in the baseline x86-64 build, where
+  // without FMA every product is rounded on its own (fp32 stress against mace-torch 3.9e-7 -> 1.05e-6 on agnesi_zbl,
+  // the 1e-6 limit); off on Apple arm64, whose Accelerate GEMMs were 8-12% faster per call than the kernel (M-series,
+  // 8 threads, MP-0 and MPA-0, 1536 atoms); and off in builds that were not measured (other architectures).
+  // Linux arm64 (Grace, OpenBLAS, LAMMPS c-LLZO 1536 atoms, jobs 6000122 and 6000986): never slower at 18 x 8,
+  // 4 x 36 and 1 x 144 ranks x threads, 23-32% faster at 1 x 144, where the OpenBLAS path's fixed 8-thread task
+  // split (TM_LIN_FIXED) leaves threads idle. TM_LIN_KERNEL=1 / 0 forces it on / off.
 #if defined(__x86_64__) && defined(__AVX512F__) && defined(__FMA__)
   static constexpr bool kKernelDefault = true;   // v4 build
 #elif defined(__x86_64__) && defined(__AVX2__) && defined(__FMA__)
   static constexpr bool kKernelDefault = true;   // v3 build
+#elif defined(__aarch64__) && defined(__linux__)
+  static constexpr bool kKernelDefault = true;   // Linux arm64 (OpenBLAS)
 #else
   static constexpr bool kKernelDefault = false;  // base build, other architectures
 #endif

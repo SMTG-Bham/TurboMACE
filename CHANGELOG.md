@@ -40,6 +40,16 @@
 
 ### Changed
 
+- **Linux arm64 builds use the packed CPU linear kernel by default** (`TM_LIN_KERNEL`), as the x86 builds with FMA
+  already do; Apple arm64 keeps Accelerate. The OpenBLAS path cuts each linear layer into tasks for 8 threads
+  whatever the thread count (so that its rounding does not depend on it), which leaves threads idle at higher
+  counts; the kernel's tasks follow the thread count. fp32 results change at rounding level (about 4e-8 eV per atom
+  over 20 MD steps); `TM_LIN_KERNEL=0` restores OpenBLAS.
+  - Grace, LAMMPS, c-LLZO 1536 atoms, ms per step, kernel against OpenBLAS (job 6000986): MACE-MP-0 medium fp32
+    -0.4% at 18 x 8 ranks x threads, -1.3% at 4 x 36, -24.3% at 1 x 144; fp64 -0.5%, -1.7%, -29.2%; MACE-MPA-0
+    medium fp32 -0.5%, -1.6%, -26.0%; fp64 -1.1%, -3.4%, -31.8%.
+  - Apple M-series, 8 threads, 1536 atoms: the kernel was 8-12% slower than Accelerate per call, so the default
+    there is unchanged.
 - Relaxation: `RFO` and `TrustRegionQuasiNewton` solve each step in the subspace of the BFGS updates (k + 1 rows for
   k accepted directions) instead of diagonalising the dense 3N-row Hessian; the steps are the same up to rounding,
   and the dense step remains for small systems, a full basis and `TM_RELAX_SUBSPACE=0`. MACE-OMAT-0 medium, CPU
