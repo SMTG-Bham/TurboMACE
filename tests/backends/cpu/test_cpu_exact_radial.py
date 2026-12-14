@@ -116,15 +116,15 @@ from turbomace import load
 from turbomace.neighbors import build_graph
 
 warnings.simplefilter("ignore")
-precision = sys.argv[2]
 out = {}
-for name, path, zs in CASES:
-    tm = load(path, radial="exact", precision=precision)
-    for skin in (0.0, 0.6):
-        g, _, _ = build_graph(sample_structures(zs), tm.r_max + skin, tm.species_of)
-        for k, v in tm.compute_graph(g, node_energy=True).items():
-            out[f"{name}/skin{skin}/{k}"] = v
-    assert not tm.notices, tm.notices
+for precision in ("fp64", "fp32"):
+    for name, path, zs in CASES:
+        tm = load(path, radial="exact", precision=precision)
+        for skin in (0.0, 0.6):
+            g, _, _ = build_graph(sample_structures(zs), tm.r_max + skin, tm.species_of)
+            for k, v in tm.compute_graph(g, node_energy=True).items():
+                out[f"{precision}/{name}/skin{skin}/{k}"] = v
+        assert not tm.notices, tm.notices
 np.savez(sys.argv[1], **out)
 '''
 
@@ -145,12 +145,17 @@ def block_programs(tmp_path_factory):
     return cases
 
 
-def run_block(tmp_path, cases, precision, env):
-    tag = "_".join(f"{k}{v}" for k, v in sorted(env.items())) or "default"
-    path = tmp_path / f"rex_{precision}_{tag}.npz"
-    run_python(BLOCK_SCRIPT.replace("CASES", repr(cases)), path, precision, cwd=ROOT, env=python_env(env),
-               timeout=1800)
-    return dict(np.load(path))
+_BLOCK_RUNS = {}
+
+
+def run_block(tmp_path, cases, env):
+    """Every case at both precisions in one fresh process with ``env``; made once per worker process."""
+    key = tuple(sorted(env.items()))
+    if key not in _BLOCK_RUNS:
+        path = tmp_path / f"rex_{len(_BLOCK_RUNS)}.npz"
+        run_python(BLOCK_SCRIPT.replace("CASES", repr(cases)), path, cwd=ROOT, env=python_env(env), timeout=1800)
+        _BLOCK_RUNS[key] = dict(np.load(path))
+    return _BLOCK_RUNS[key]
 
 
 def same_bits(a, b, what):
@@ -160,33 +165,32 @@ def same_bits(a, b, what):
 
 
 def close_block(a, b, rtol):
+    """``rtol``: {precision: relative tolerance}."""
     assert a.keys() == b.keys()
     for k in a:
         scale = max(1.0, float(np.abs(b[k]).max()))
-        assert np.abs(a[k] - b[k]).max() <= rtol * scale, (k, float(np.abs(a[k] - b[k]).max()) / scale)
+        assert np.abs(a[k] - b[k]).max() <= rtol[k.split("/")[0]] * scale, (k, float(np.abs(a[k] - b[k]).max()) / scale)
 
 
 @pytest.mark.parametrize("isa", isa_params())
-@pytest.mark.parametrize("precision", ["fp64", "fp32"])
-def test_blocked_exact_kernel_same_bits_for_any_blocks_and_threads(tmp_path, block_programs, precision, isa):
+def test_blocked_exact_kernel_same_bits_for_any_blocks_and_threads(tmp_path, block_programs, isa):
     """The last layer on the packed-weight kernel (TM_REX_KERNEL=1, the default in the v3 and v4 builds): every
     weight is one fixed sum whatever rows share its matrix product, so neither the block size (TM_REX_ROWS) nor the
     thread count changes a bit, with the fused receiver pass and with the sender pass (TM_CONV_FUSE=0, blocks by
-    sender), in each ISA build."""
+    sender), in each ISA build, fp64 and fp32 (in one process)."""
     env = {"TM_ISA": isa, "TM_REX_KERNEL": "1", "OMP_NUM_THREADS": "4"}
-    ref = run_block(tmp_path, block_programs, precision, env)
+    ref = run_block(tmp_path, block_programs, env)
     for extra in ({"TM_REX_ROWS": "1"}, {"TM_REX_ROWS": "5"}, {"TM_REX_ROWS": "0"}, {"OMP_NUM_THREADS": "1"},
                   {"OMP_NUM_THREADS": "16"}):
-        same_bits(run_block(tmp_path, block_programs, precision, {**env, **extra}), ref, extra)
+        same_bits(run_block(tmp_path, block_programs, {**env, **extra}), ref, extra)
     env["TM_CONV_FUSE"] = "0"
-    ref = run_block(tmp_path, block_programs, precision, env)
+    ref = run_block(tmp_path, block_programs, env)
     for extra in ({"TM_REX_ROWS": "5"}, {"OMP_NUM_THREADS": "1"}):
-        same_bits(run_block(tmp_path, block_programs, precision, {**env, **extra}), ref, ("unfused", extra))
+        same_bits(run_block(tmp_path, block_programs, {**env, **extra}), ref, ("unfused", extra))
 
 
 @pytest.mark.parametrize("isa", isa_params())
-@pytest.mark.parametrize("precision", ["fp64", "fp32"])
-def test_blocked_exact_against_materialised(tmp_path, block_programs, precision, isa):
+def test_blocked_exact_against_materialised(tmp_path, block_programs, isa):
     """The blocked path against the materialised weights (TM_REX_BLOCK=0), to rounding: the default (vector
     activations in the hidden layers; last layer on the kernel in the v3 and v4 builds, through the BLAS in the
     baseline build), and the BLAS last layer with scalar activations, which repeats the materialised path's sums
@@ -195,16 +199,16 @@ def test_blocked_exact_against_materialised(tmp_path, block_programs, precision,
     alone. No per-edge fallback: a model over the old budget (TM_REX_BLOCK=0 with TM_REX_MB=0) takes the blocked
     path, bit for bit."""
     env = {"TM_ISA": isa, "OMP_NUM_THREADS": "4"}
-    got = run_block(tmp_path, block_programs, precision, env)
-    close_block(got, run_block(tmp_path, block_programs, precision, {**env, "TM_REX_BLOCK": "0"}),
-                1e-12 if precision == "fp64" else 2e-5)
+    got = run_block(tmp_path, block_programs, env)
+    close_block(got, run_block(tmp_path, block_programs, {**env, "TM_REX_BLOCK": "0"}),
+                {"fp64": 1e-12, "fp32": 2e-5})
     blas = {**env, "TM_REX_KERNEL": "0", "TM_ACT_SIMD": "0"}
-    got_blas = run_block(tmp_path, block_programs, precision, blas)
-    close_block(got_blas, run_block(tmp_path, block_programs, precision, {**blas, "TM_REX_BLOCK": "0"}),
-                1e-13 if precision == "fp64" else 2e-5)
-    same_bits(run_block(tmp_path, block_programs, precision, {**blas, "OMP_NUM_THREADS": "1"}), got_blas, "threads")
+    got_blas = run_block(tmp_path, block_programs, blas)
+    close_block(got_blas, run_block(tmp_path, block_programs, {**blas, "TM_REX_BLOCK": "0"}),
+                {"fp64": 1e-13, "fp32": 2e-5})
+    same_bits(run_block(tmp_path, block_programs, {**blas, "OMP_NUM_THREADS": "1"}), got_blas, "threads")
     over = {**env, "TM_REX_BLOCK": "0", "TM_REX_MB": "0"}
-    same_bits(run_block(tmp_path, block_programs, precision, over), got, "over the budget")
+    same_bits(run_block(tmp_path, block_programs, over), got, "over the budget")
 
 
 @pytest.mark.parametrize("variant", INPLACE)
