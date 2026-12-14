@@ -342,7 +342,11 @@ __device__ __forceinline__ void lsm_dmma(double& c0, double& c1, double a, doubl
 __device__ __forceinline__ void lsm_dmma(float&, float&, float, float) {}
 
 // SC: a folded node_div's scale in the output (forward); a template flag, so other launches keep their code
-template <int KS, int KCD, int RM, bool SC = false>
+// DB (TM_LIN_SMALL_DB, #746; KS 1 only): two shared-memory stages, one barrier per chunk (the next chunk is stored
+// into the other stage while this one is multiplied), for the short chunks (KCD 4, 8) that give the large linears of
+// mid-size graphs more resident CTAs per SM. Each output's sum keeps its order (k ascending, terms in order), so the
+// bits do not depend on KCD or DB while KS is 1.
+template <int KS, int KCD, int RM, bool SC = false, bool DB = false>
 __global__ void __launch_bounds__(lsm::NT) k_lin_small(const __grid_constant__ lsm::Args a) {
   using namespace lsm;
   constexpr bool F64 = sizeof(fp) == 8;  // fp64: DMMA m8n8k4 tensor-core multiply-adds (exact fp64 FMAs)
@@ -354,10 +358,14 @@ __global__ void __launch_bounds__(lsm::NT) k_lin_small(const __grid_constant__ l
   constexpr int KG = KC / KS;             // k per group and chunk
   constexpr int AS = KC + (F64 ? 4 : VW);  // row strides chosen against bank conflicts of the fragment reads
   constexpr int BS = TN + (F64 ? 4 : 0);
-  static_assert(KS * TM * TN <= KC * BS, "partials fit in the B tile");
-  static_assert(TM * (KC + (F64 ? 4 : VW)) * sizeof(fp) + KC * BS * sizeof(fp) <= 48 * 1024, "static shared memory");
-  __shared__ __align__(16) fp As[TM][AS];
-  __shared__ __align__(16) fp Bs[KC][BS];
+  constexpr int NS = DB ? 2 : 1;          // shared-memory stages
+  static_assert(!DB || KS == 1, "two stages: no k groups");
+  static_assert(KS == 1 || KS * TM * TN <= KC * BS, "partials fit in the B tile");
+  static_assert(KG >= 8, "k per group and chunk");
+  static_assert(NS * (TM * (KC + (F64 ? 4 : VW)) * sizeof(fp) + KC * BS * sizeof(fp)) <= 48 * 1024, "static shared memory");
+  __shared__ __align__(16) fp As_[NS][TM][AS];
+  __shared__ __align__(16) fp Bs_[NS][KC][BS];
+  int st = 0;  // the stage store() writes and compute() reads
   const int b = int(blockIdx.x);
   int si = 0;
   while (si + 1 < a.nseg && a.s[si + 1].cta0 <= b) ++si;
@@ -403,13 +411,13 @@ __global__ void __launch_bounds__(lsm::NT) k_lin_small(const __grid_constant__ l
 #pragma unroll
     for (int j = 0; j < AV; ++j) {
       const int idx = tid + NT * j;
-      *reinterpret_cast<V*>(&As[idx / (KC / VW)][idx % (KC / VW) * VW]) = ra[j];
+      *reinterpret_cast<V*>(&As_[st][idx / (KC / VW)][idx % (KC / VW) * VW]) = ra[j];
     }
     if (!a.trans || a.wt) {
 #pragma unroll
       for (int j = 0; j < BV; ++j) {
         const int idx = tid + NT * j;
-        *reinterpret_cast<V*>(&Bs[idx / (TN / VW)][idx % (TN / VW) * VW]) = rb[j];
+        *reinterpret_cast<V*>(&Bs_[st][idx / (TN / VW)][idx % (TN / VW) * VW]) = rb[j];
       }
     } else {
 #pragma unroll
@@ -417,7 +425,7 @@ __global__ void __launch_bounds__(lsm::NT) k_lin_small(const __grid_constant__ l
         const int idx = tid + NT * j, c = idx % TN, k = idx / TN * VW;
         const fp* v = reinterpret_cast<const fp*>(&rb[j]);
 #pragma unroll
-        for (int q = 0; q < VW; ++q) Bs[k + q][c] = v[q];
+        for (int q = 0; q < VW; ++q) Bs_[st][k + q][c] = v[q];
       }
     }
   };
@@ -428,9 +436,9 @@ __global__ void __launch_bounds__(lsm::NT) k_lin_small(const __grid_constant__ l
 #pragma unroll
         for (int kk = 0; kk < 8; kk += 4) {
           const int k = k8 + kk + lane % 4;
-          const fp av = As[rw * 8 + lane / 4][k];
+          const fp av = As_[st][rw * 8 + lane / 4][k];
 #pragma unroll
-          for (int j = 0; j < 4; ++j) lsm_dmma(acc[0][j], acc[1][j], av, Bs[k][8 * j + lane / 4]);
+          for (int j = 0; j < 4; ++j) lsm_dmma(acc[0][j], acc[1][j], av, Bs_[st][k][8 * j + lane / 4]);
         }
       } else {
 #pragma unroll
@@ -439,12 +447,12 @@ __global__ void __launch_bounds__(lsm::NT) k_lin_small(const __grid_constant__ l
           float av[RMA][4];
 #pragma unroll
           for (int i = 0; i < RMA; ++i) {
-            const float4 t = *reinterpret_cast<const float4*>(&As[RMA * tr + i][k]);
+            const float4 t = *reinterpret_cast<const float4*>(&As_[st][RMA * tr + i][k]);
             av[i][0] = t.x; av[i][1] = t.y; av[i][2] = t.z; av[i][3] = t.w;
           }
 #pragma unroll
           for (int q = 0; q < 4; ++q) {
-            const float4 bv = *reinterpret_cast<const float4*>(&Bs[k + q][4 * tc]);
+            const float4 bv = *reinterpret_cast<const float4*>(&Bs_[st][k + q][4 * tc]);
 #pragma unroll
             for (int i = 0; i < RMA; ++i) {
               acc[i][0] = fma(av[i][q], bv.x, acc[i][0]);
@@ -468,15 +476,16 @@ __global__ void __launch_bounds__(lsm::NT) k_lin_small(const __grid_constant__ l
   if (t0 < tend) load(t0, k00);
   while (t0 < tend) {
     const int kc = min(KC, a.t[t0].K - k00);
-    __syncthreads();  // the previous chunk's multiply-adds are done
+    if (!DB) __syncthreads();  // the previous chunk's multiply-adds are done (DB: they read the other stage)
     store();
     __syncthreads();
     adv(t0, k00);
     if (t0 < tend) load(t0, k00);  // in flight during the multiply-adds below
     compute(kc);
+    if (DB) st ^= 1;
   }
   if (KS > 1) {  // partial sums of the k groups, added in group order
-    fp* red = &Bs[0][0];  // [KS][TM][TN]
+    fp* red = &Bs_[0][0][0];  // [KS][TM][TN]
     __syncthreads();
 #pragma unroll
     for (int i = 0; i < RMA; ++i)
@@ -1745,6 +1754,8 @@ struct CLinear : COp {
     ls_cta = vc ? std::max(1, std::atoi(vc)) : 2;
     const char* vk = std::getenv("TM_LIN_SMALL_KCD");
     ls_kcd = vk && std::atoi(vk) == 1 ? 1 : 2;
+    ls_sk = int(env_int("TM_LIN_SMALL_SK", -1));
+    ls_db = int(env_int("TM_LIN_SMALL_DB", -1));
     const char* vr = std::getenv("TM_LIN_SMALL_RM");
     ls_rm = vr && std::atoi(vr) == 2 ? 2 : 4;
     const char* vt = std::getenv("TM_LIN_TC");
@@ -1896,6 +1907,8 @@ struct CLinear : COp {
   int ls_cta = 2;  // CTAs per SM the k split aims for (TM_LIN_SMALL_CTA)
   int ls_kcd = 2;  // K chunk divisor (TM_LIN_SMALL_KCD)
   int ls_rm = 4;   // rows per thread, fp32 (TM_LIN_SMALL_RM)
+  int ls_sk = -1;  // K chunk divisor with one k group (TM_LIN_SMALL_SK; -1 default)
+  int ls_db = -1;  // two shared-memory stages with it (TM_LIN_SMALL_DB; -1 default)
   int tc_chain = 1;  // TM_LIN_TC_CHAIN: k8 steps per rounded fp32 add (1, 2, 4)
   // TM_LIN_TC (fp32): 0 (the default since #747), the linears without TF32 (k_lin_small, k_lin_simt, cuBLAS SGEMM);
   // 1, the 3xTF32 tensor-core kernels above the small-row limit (the default before; 4-8% faster per call from 4096
@@ -2058,6 +2071,15 @@ struct CLinear : COp {
       } else if (A.nseg && ncta) {
         auto pick = [&](auto sc) {
           constexpr bool SC = decltype(sc)::value;
+          constexpr int R = sizeof(fp) == 4 ? 4 : 2;
+          // TM_LIN_SMALL_SK (#746): with one k group and at least 4 CTAs per SM (the large linears of ~512-atom
+          // graphs), K chunks of KC0 / SK (default 4: 32 fp32 / 16 fp64, more resident CTAs per SM; 2 off) and
+          // TM_LIN_SMALL_DB (default fp64 only) two shared-memory stages; the same bits as the default chunks
+          const int sk = ls_sk >= 0 ? ls_sk : (ncta >= 4 * E.n_sm ? 4 : 2);
+          const bool db = ls_db >= 0 ? ls_db != 0 : sizeof(fp) == 8;
+          if (ks == 1 && sk > 2 && (rm == 4 || sizeof(fp) == 8))
+            return db ? (sk == 8 ? k_lin_small<1, 8, R, SC, true> : k_lin_small<1, 4, R, SC, true>)
+                      : (sk == 8 ? k_lin_small<1, 8, R, SC, false> : k_lin_small<1, 4, R, SC, false>);
           return rm == 4 ? (ks == 4 ? k_lin_small<4, 2, 4, SC> : ks == 2 ? k_lin_small<2, 2, 4, SC> : k_lin_small<1, 2, 4, SC>)
                : kcd == 2 ? (ks == 4 ? k_lin_small<4, 2, 2, SC> : ks == 2 ? k_lin_small<2, 2, 2, SC> : k_lin_small<1, 2, 2, SC>)
                           : (ks == 4 ? k_lin_small<4, 1, 2, SC> : ks == 2 ? k_lin_small<2, 1, 2, SC> : k_lin_small<1, 1, 2, SC>);

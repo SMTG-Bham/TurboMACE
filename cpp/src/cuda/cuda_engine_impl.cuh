@@ -401,6 +401,7 @@ struct CudaEngineImpl {
   DBuf<double> g_vec, vir_part, final_node_energy;
   DBuf<unsigned> tail_fin;  // the last-block counter of k_forces_virial_small (TM_TAIL_FOLD)
   DBuf<unsigned> dvec_fin;  // and of k_dvec_vir (TM_DVEC_VIR, #756)
+  DBuf<unsigned> tail_cnt;  // k_dvec_vir_forces' tickets and counts (TM_TAIL_FUSE, #746)
   DBuf<int> geometry_error;  // reset and written on the compute stream; checked only on request
   int* geometry_error_h = nullptr;  // pinned host copy of the flag, written by the last node of every evaluation
   DBuf<fp> scratch;
