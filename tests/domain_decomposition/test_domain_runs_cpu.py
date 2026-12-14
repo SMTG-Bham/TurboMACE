@@ -812,6 +812,13 @@ def test_polar_and_embedding_inputs():
     at.info["external_field"] = [0.0, 0.0, 0.1]
     with pytest.raises(NotImplementedError, match="without an external field"):
         _polar_inputs(polar, at)
+    # A MACEField model takes the structure's field on every rank; a DistributedAtoms input has no field. A model that
+    # is both polar and field-bearing is treated as polar, so it still refuses a field.
+    field = SimpleNamespace(is_field=True)
+    assert _polar_inputs(field, None) == {**defaults, "external_field": [0.0, 0.0, 0.0]}
+    assert _polar_inputs(field, at) == {"total_charge": 1.0, "total_spin": 3.0, "external_field": [0.0, 0.0, 0.1]}
+    with pytest.raises(NotImplementedError, match="without an external field"):
+        _polar_inputs(SimpleNamespace(is_polar=True, is_field=True), at)
 
     per_atom = SimpleNamespace(program=SimpleNamespace(meta={"embedding": {"features": [
         {"name": "magmom", "per": "atom"}, {"name": "total_charge", "per": "graph"}]}}))
