@@ -7,6 +7,7 @@ import pytest
 
 from support.lowering_cases import Recorder as _Recorder
 from support.devices import skip_unless_cuda, skip_unless_metal
+from support.isa_helpers import isa_params
 from turbomace import _core
 
 NL = ["nonlinear", "nonlinear_mixed"]
@@ -160,7 +161,7 @@ def _gate_run(name, mode, env_add, threads):
     return _GATE_RUNS[key]
 
 
-@pytest.mark.parametrize("isa", ["base", "v3", "v4"])
+@pytest.mark.parametrize("isa", isa_params())
 @pytest.mark.parametrize("name,mode", [("nonlinear", "periodic"), ("nonlinear_mixed", "periodic"),
                                        ("nonlinear", "halo")])
 def test_cpu_gate_in_linear_load_same_bits(isa, name, mode):
@@ -176,8 +177,7 @@ def test_cpu_gate_in_linear_load_same_bits(isa, name, mode):
     # 1 and 16 threads on one case (a fresh process takes 20-30 s); 4 threads cut the tasks differently everywhere
     threads = ("1", "4", "16") if (isa, name, mode) == ("v4", "nonlinear", "periodic") else ("4",)
     runs = {(on, t): _gate_run(name, mode, dict(extra, TM_NL_GATE_LOAD=on), t) for on in ("0", "1") for t in threads}
-    if runs[("1", "4")]["isa"] != isa:
-        pytest.skip(f"the {isa} module does not run on this CPU or was not built")
+    assert runs[("1", "4")]["isa"] == isa, (runs[("1", "4")]["isa"], isa)
     for t in threads:
         on, off = runs[("1", t)], runs[("0", t)]
         for p in ("fp64", "fp32"):

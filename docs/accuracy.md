@@ -16,7 +16,42 @@ Synthetic exact-radial CPU qualification uses absolute limits of 10⁻¹⁰ eV/a
 
 - **Reference calculation.** Use `precision="fp64", radial="exact"` on CPU or CUDA to evaluate the radial network directly. Short-range models typically agree with mace-torch to floating-point rounding.
 - **Default calculation.** `radial="spline"` approximates the radial network. The default `spline_tol=1e-7` targets interpolation error relative to each column's maximum. A warning reports the achieved error if a table misses its target.
-- **Lower precision.** `precision="fp32"` changes network arithmetic and spline storage. Host geometry and outputs use float64. Resident Metal tensors use float32. On CUDA, `model.engine.tf32 = True` also lowers the precision of dense matrix products.
+- **Lower precision.** `precision="fp32"` changes network arithmetic and spline storage. Host geometry and outputs use float64. Resident Metal tensors use float32. On CUDA, `model.engine.tf32 = True` also lowers the precision of dense matrix products; `precision="mixed"` is the faster compensated variant described below.
+
+## Mixed precision (CUDA)
+
+`precision="mixed"` (CUDA only; `pair_style turbomace ... precision mixed` in LAMMPS) is the float32 engine with
+faster arithmetic in two places, each compensated so the error stays at float32 level:
+
+- **Linears** on tensor cores: each float32 operand is split into two fp16 halves (scaled per row and per weight
+  block), three half-precision products per tile are summed in float32, and the products' round-toward-zero bias is
+  corrected. The linear of the species embedding stays in float32: its rows are the same for every atom of an
+  element, so its rounding would not average out.
+- **First-layer convolution**: the basis path from 300 atoms, its products on the same split-fp16 kernel.
+
+Energies are summed in float64.
+
+Measured against fp64 of the same model, worst over the structures below (Si 64-32,768 atoms, BaTiO₃ 20,480 atoms
+and two close-contact cells, A100): relative force and stress errors and energy per atom.
+
+| Model | Precision | Force | Stress | Energy (eV/atom) |
+| --- | --- | ---: | ---: | ---: |
+| MACE-MP-0 | fp32 | 1.3 × 10⁻⁶ | 2.9 × 10⁻⁷ | 1.1 × 10⁻⁷ |
+| MACE-MP-0 | mixed, `TM_MX_K32=0 TM_MX_H16=0` | 8.9 × 10⁻⁷ | 3.3 × 10⁻⁷ | 1.0 × 10⁻⁷ |
+| MACE-MPA-0 | fp32 | 1.5 × 10⁻⁶ | 4.1 × 10⁻⁷ | 1.3 × 10⁻⁷ |
+| MACE-MPA-0 | mixed, `TM_MX_K32=0 TM_MX_H16=0` | 1.1 × 10⁻⁶ | 6.2 × 10⁻⁷ | 1.1 × 10⁻⁷ |
+| MACE-MP-0 | mixed, `TM_MX_K32=0 TM_MX_H16=1` | 1.0 × 10⁻⁶ | 6.2 × 10⁻⁷ | 1.0 × 10⁻⁷ |
+| MACE-MPA-0 | mixed, `TM_MX_K32=0 TM_MX_H16=1` | 1.3 × 10⁻⁶ | 6.2 × 10⁻⁷ | 1.1 × 10⁻⁷ |
+
+The plain float32 rows are for comparison; the mixed rows were measured with `TM_MX_K32=0 TM_MX_H16=0` (the
+linears' rows scaled per 16-wide K chunk, the float32 spline table everywhere). Mixed precision's defaults are
+`TM_MX_K32=1` (the linears' rows scaled per 32-wide K chunk) and `TM_MX_H16=2` (the layer convolutions'
+forward reads a compact radial spline table with the quadratic and cubic terms in fp16; `=1` also its K-form receivers;
+see the configuration reference). With these defaults the largest force error on Si 64-32,768 atoms and BaTiO₃ (no
+close contacts) is 3.6 × 10⁻⁶ eV/Å (MACE-MP-0; 3.0 × 10⁻⁶ with `TM_MX_K32=0 TM_MX_H16=0`) and 3.1 × 10⁻⁶ eV/Å
+(MACE-MPA-0), stress 1.7 × 10⁻⁶ and 9.9 × 10⁻⁷ relative, energy 1.1 × 10⁻⁷ eV/atom. For comparison, symmetrix `float32-mixed` against its own fp64 on those structures: MACE-MP-0 forces 5.0 × 10⁻⁶ eV/Å at most, stress 1.9 × 10⁻⁶, energy 1.2 × 10⁻⁷ eV/atom; MACE-MPA-0 5.7 × 10⁻⁶ eV/Å, 3.8 × 10⁻⁶, 4.2 × 10⁻⁸ eV/atom. Plain fp32 and fp64 results are unchanged by the mode. `TM_LIN_TC=0`
+keeps the linears and the basis products off tensor cores. Results are identical between
+runs with `TM_DETERMINISTIC=1`, as for fp32. Use fp64 for Hessians, phonons and other finite-difference work.
 
 ## Check your own model
 
@@ -41,6 +76,12 @@ and batch composition. [Qualification tests](https://github.com/SMTG-Bham/TurboM
 - **AMD GPUs.** The synthetic suite passed on the MI210. Of 60 trained-model cases, MACE-OFF23 small passed all 20. MP-0 and OMAT-0 medium each passed 13 of 20. See issue #202 for the investigation and the cases that also failed on CPU. Radeon coverage remains unqualified. [MI210 qualification investigation](https://github.com/SMTG-Bham/TurboMACE/issues/202)
 
 For repeated calls, use numerical tolerances where reductions can change summation order. For example, the CUDA D3 three-body force is reproducible to rounding, with reported differences up to 3 × 10⁻¹⁷ eV/Å.
+
+CUDA fp32 and fp64 results vary in the last bits between runs by default: the backward pass adds some gradients with atomic operations, whose order varies. Repeating a calculation, or an MD step, can then give forces that differ at the level of rounding, and long trajectories diverge from each other as any chaotic system does. Set `TM_DETERMINISTIC=1` before launching Python for runs that are identical bit for bit, at about 2 ms (fp32) or 3 ms (fp64) per call at 20,000 atoms. Model evaluations on CPU and on Metal are identical between runs by default.
+
+CUDA fp32 does not use tensor cores by default. The compensated TF32 linears (`TM_LIN_TC=1`) are 6-8% faster per call from 4,096 atoms on an A100, but their sums truncate. There, on MACE-MP-0 Si the energy error against fp64 rises about 2x and the stress error 8x; on MACE-MPA-0 BaTiO3 the energy error rises about 30x and the stress error 2.5x.
+
+From 200 atoms in fp32 (at every size in fp64), CUDA evaluates the first interaction layer through the radial MLP's hidden layer, which sums in a different order. On MACE-MP-0 and MACE-MPA-0 its largest fp32 errors against fp64 are within 1.2 times those with `TM_CONV_BASIS=0`, which turns the path off.
 
 For trajectories and free energies, convergence also depends on the timestep, system
 size, sampling and, for path integrals, the bead count. See [Molecular dynamics](guide/md.md),

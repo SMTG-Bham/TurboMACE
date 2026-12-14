@@ -58,6 +58,11 @@ FEATURES = (
         metal=_c("no", "Apple GPUs have no fp64; `load` raises `ValueError`", ("probe", "fp64_rejected")))),
     dict(id="precision_fp32", group="model", label="fp32 network values", cells=dict(
         cpu=_c("yes"), cuda=_c("yes", "optional TF32"), hip=_c("yes"), metal=_c("yes", "the only precision"))),
+    dict(id="precision_mixed", group="model", label="Mixed precision (`precision=\"mixed\"`)", cells=dict(
+        cpu=_c("no", "`ValueError`", _src(_M, "runs on CUDA only")),
+        cuda=_c("yes", "fp32 values, split-fp16 tensor-core linears, fp64 energy sum"),
+        hip=_c("no", "`ValueError`", _src(_M, "runs on CUDA only")),
+        metal=_c("no", "`ValueError`", _src(_M, "runs on CUDA only")))),
     dict(id="radial_spline", group="model", label="Splined radial functions", cells=dict(
         cpu=_c("yes"), cuda=_c("yes"), hip=_c("yes"), metal=_c("yes"))),
     dict(id="radial_exact", group="model", label="Exact radial MLP", cells=dict(

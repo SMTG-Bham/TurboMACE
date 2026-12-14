@@ -47,18 +47,20 @@ VARIANTS = ["corr4", "hidden_l2", "bias_readout_multihead"]
 
 
 @functools.cache
-def _run_cached(precision, env_items, tile_rows):
+def _run_cached(precision, env_items, tile_rows, variants):
     tests = str(Path(__file__).resolve().parents[2])
     with tempfile.TemporaryDirectory() as d:
         out = os.path.join(d, "r.npy")
-        env = python_env(dict(env_items), remove=("TM_PROFILE", "TM_LIN_SMALL_N"))
-        src = _CHILD.format(tests=tests, precision=precision, variants=VARIANTS, out=out, tile_rows=tile_rows)
+        env = python_env(dict(env_items), remove=("TM_PROFILE", "TM_LIN_SMALL_N", "TM_LIN_BIG", "TM_LIN_BIG_BN",
+                                                    "TM_LIN_BIG_N", "TM_LIN_BIG_SUM", "TM_LIN_COMPOSE",
+                                                    "TM_LIN_EMBED", "TM_FUSE"))
+        src = _CHILD.format(tests=tests, precision=precision, variants=list(variants), out=out, tile_rows=tile_rows)
         run_python(src, env=env, options=("-W", "ignore"))
         return np.load(out)
 
 
-def _run(precision, env_overrides, tile_rows=0):
-    return _run_cached(precision, tuple(sorted(env_overrides.items())), tile_rows)
+def _run(precision, env_overrides, tile_rows=0, variants=tuple(VARIANTS)):
+    return _run_cached(precision, tuple(sorted(env_overrides.items())), tile_rows, variants)
 
 
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
@@ -98,12 +100,23 @@ def test_lin_small_tile_variants(precision):
         assert rel.max() <= tol, (name, rel.max())
 
 
+def test_lin_tc_off_by_default_fp32():
+    """fp32 linears take no TF32 by default (#747): above the small-row limit (TM_LIN_SMALL_N=0 here) the default gives
+    the bits of TM_LIN_TC=0, and TM_LIN_TC=1 (the 3xTF32 kernels there, the default before) differs to rounding."""
+    base = {"TM_LIN_SMALL_N": "0", "TM_GRAPH": "0"}
+    dflt = _run("fp32", base)
+    assert np.array_equal(dflt, _run("fp32", {**base, "TM_LIN_TC": "0"}))
+    tc = _run("fp32", {**base, "TM_LIN_TC": "1"})
+    assert not np.array_equal(dflt, tc)
+    assert (np.abs(tc - dflt) / np.maximum(1.0, np.abs(dflt))).max() <= 1e-4
+
+
 def test_lin_tc_matches_cublas_fp32():
-    """Tensor-core linear (TM_LIN_TC, 3xTF32, fp32 only): forced on small graphs it agrees with cuBLAS to rounding,
+    """Tensor-core linear (TM_LIN_TC, 3xTF32, fp32 only, opt-in since #747): forced on small graphs (TM_LIN_TC=2) it agrees with cuBLAS to rounding,
     is deterministic, gives the same bits with and without graph replay, and a tiled run (views of 16 nodes) equals
     the untiled one bit for bit (each output is one sum in a fixed order of its own row). It must also have run."""
     off = {"TM_LIN_SMALL": "0", "TM_LIN_TC": "0", "TM_GRAPH": "0"}
-    on = {"TM_LIN_SMALL": "0", "TM_LIN_TC": "1", "TM_GRAPH": "0"}
+    on = {"TM_LIN_SMALL": "0", "TM_LIN_TC": "2", "TM_GRAPH": "0"}
     ref = _run("fp32", off)
     eager = _run("fp32", on)
     graph = _run("fp32", {**on, "TM_GRAPH": "1"})
@@ -117,6 +130,116 @@ def test_lin_tc_matches_cublas_fp32():
     assert (np.abs(tiled - eager) / np.maximum(1.0, np.abs(eager))).max() <= 1e-5
 
 
+# the large-graph kernels (TM_LIN_BIG) also on a density model: its node_divs fold into the linears before them, whose
+# forward scales the outputs and whose backward scales the rows of dE/dy as it reads them
+BIG_VARIANTS = ("corr4", "hidden_l2", "bias_readout_multihead", "density")
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_lin_big_matches_cublas(precision):
+    """Large-graph linears without TF32 (TM_LIN_BIG, #763: k_lin_dmma in fp64, k_lin_simt in fp32 with TM_LIN_TC=0),
+    forced on a small graph: they agree with the per-path cuBLAS GEMMs they replace (TM_LIN_BIG=0) to rounding, are
+    deterministic, give the same bits under graph replay and with 64 or 128 output columns per CTA (each output is one
+    sum in a fixed order of its own row and column), run on receiver tiles (views of 16 nodes), and must have run."""
+    tc = {} if precision == "fp64" else {"TM_LIN_TC": "0"}  # (deterministic: no atomic conv backward in fp32)
+    on = {**tc, "TM_LIN_SMALL": "0", "TM_LIN_BIG": "1", "TM_GRAPH": "0", "TM_DETERMINISTIC": "1"}
+    ref = _run(precision, {**on, "TM_LIN_BIG": "0"}, variants=BIG_VARIANTS)
+    eager = _run(precision, on, variants=BIG_VARIANTS)
+    assert np.array_equal(eager, _run(precision, {**on, "TM_GRAPH": "1"}, variants=BIG_VARIANTS))
+    tol = 1e-11 if precision == "fp64" else 1e-4
+    rel = np.abs(eager - ref) / np.maximum(1.0, np.abs(ref))
+    assert rel.max() <= tol, (rel.max(), np.abs(ref).max())
+    assert not np.array_equal(eager, ref)
+    tiled = _run(precision, on, tile_rows=16, variants=BIG_VARIANTS)
+    assert (np.abs(tiled - eager) / np.maximum(1.0, np.abs(eager))).max() <= (1e-12 if precision == "fp64" else 1e-5)
+    for bn in ("64", "128"):
+        assert np.array_equal(eager, _run(precision, {**on, "TM_LIN_BIG_BN": bn}, variants=BIG_VARIANTS)), bn
+
+
+# first layers without a residual (MACE-MPA-0's): the product linear's output is read by linears alone
+COMPOSE_VARIANTS = ("density", "plain_first")
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_lin_compose(precision):
+    """A plain linear read only by linears (TM_LIN_COMPOSE, #763) composes into them (float64 weight products, one
+    rounding): the result agrees with the two linears to rounding, is deterministic, the same under graph replay and on
+    receiver tiles, and models where nothing composes (a residual after every product) keep their bits."""
+    on = {"TM_GRAPH": "0", "TM_DETERMINISTIC": "1"}
+    off = {**on, "TM_LIN_COMPOSE": "0"}
+    ref = _run(precision, off, variants=COMPOSE_VARIANTS)
+    eager = _run(precision, on, variants=COMPOSE_VARIANTS)
+    assert np.array_equal(eager, _run(precision, {**on, "TM_GRAPH": "1"}, variants=COMPOSE_VARIANTS))
+    tol = 1e-11 if precision == "fp64" else 1e-4
+    rel = np.abs(eager - ref) / np.maximum(1.0, np.abs(ref))
+    assert rel.max() <= tol, (rel.max(), np.abs(ref).max())
+    assert not np.array_equal(eager, ref)  # (composed)
+    tiled = _run(precision, on, tile_rows=16, variants=COMPOSE_VARIANTS)
+    assert (np.abs(tiled - eager) / np.maximum(1.0, np.abs(eager))).max() <= (1e-12 if precision == "fp64" else 1e-5)
+    # a residual first layer without TM_FUSE's per-element bias: its product linear feeds an add, nothing composes
+    unfused = {"TM_FUSE": "0"}
+    assert np.array_equal(_run(precision, {**on, **unfused}, variants=("hidden_l2",)),
+                          _run(precision, {**off, **unfused}, variants=("hidden_l2",)))
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_lin_compose_elem_bias(precision):
+    """A residual first layer (MACE-MP-0's): TM_FUSE folds its skip into the product linear as a per-element bias, and
+    that linear composes into the linears reading it with the bias pushed through their weights (#764, float64, one
+    rounding): it agrees with the uncomposed linears to rounding, is deterministic, the same under graph replay and on
+    receiver tiles, on the small-row and large-graph kernels and cuBLAS."""
+    variants = ("hidden_l2", "corr4")
+    on = {"TM_GRAPH": "0", "TM_DETERMINISTIC": "1"}
+    off = {**on, "TM_LIN_COMPOSE": "0"}
+    tol = 1e-11 if precision == "fp64" else 1e-4
+    for path in ({}, {"TM_LIN_SMALL": "0", "TM_LIN_BIG": "1", **({"TM_LIN_TC": "0"} if precision == "fp32" else {})},
+                 {"TM_LIN_SMALL": "0", "TM_LIN_BIG": "0"}):
+        ref = _run(precision, {**off, **path}, variants=variants)
+        eager = _run(precision, {**on, **path}, variants=variants)
+        rel = np.abs(eager - ref) / np.maximum(1.0, np.abs(ref))
+        assert rel.max() <= tol, (path, rel.max())
+        assert not np.array_equal(eager, ref), path  # (composed)
+        assert np.array_equal(eager, _run(precision, {**on, **path, "TM_GRAPH": "1"}, variants=variants)), path
+    tiled = _run(precision, on, tile_rows=16, variants=variants)
+    eager = _run(precision, on, variants=variants)
+    assert (np.abs(tiled - eager) / np.maximum(1.0, np.abs(eager))).max() <= (1e-12 if precision == "fp64" else 1e-5)
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_lin_big_sum(precision):
+    """Above TM_LIN_BIG_N (forced to 0 here, with no small-row range), a direction that sums several paths into a block
+    takes the large-tile kernel (TM_LIN_BIG_SUM, #764, default in fp64) and the others cuBLAS: to rounding of all-cuBLAS, which
+    TM_LIN_BIG_SUM=0 gives bit for bit; deterministic and the same under graph replay. The conv basis path is off
+    (TM_CONV_BASIS=0): TM_LIN_BIG=0 would move its products onto cuBLAS too, and in fp64 it runs at every size (#747)."""
+    tc = {} if precision == "fp64" else {"TM_LIN_TC": "0"}
+    on = {**tc, "TM_LIN_SMALL_N": "0", "TM_LIN_BIG_N": "0", "TM_LIN_BIG_SUM": "1", "TM_GRAPH": "0",
+          "TM_DETERMINISTIC": "1", "TM_CONV_BASIS": "0"}  # (fp32: off unless set)
+    ref = _run(precision, {**on, "TM_LIN_BIG": "0"}, variants=BIG_VARIANTS)
+    eager = _run(precision, on, variants=BIG_VARIANTS)
+    assert np.array_equal(ref, _run(precision, {**on, "TM_LIN_BIG_SUM": "0"}, variants=BIG_VARIANTS))
+    assert np.array_equal(eager, _run(precision, {**on, "TM_GRAPH": "1"}, variants=BIG_VARIANTS))
+    rel = np.abs(eager - ref) / np.maximum(1.0, np.abs(ref))
+    assert rel.max() <= (1e-11 if precision == "fp64" else 1e-4), rel.max()
+    assert not np.array_equal(eager, ref)  # (some message linear sums several paths)
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_lin_embed(precision):
+    """A linear of the species embedding as an embedding of the composed table (TM_LIN_EMBED, #764): to rounding of
+    the linear, deterministic, the same under graph replay and on receiver tiles; on by default in both precisions
+    (fp32 since #746)."""
+    on = {"TM_GRAPH": "0", "TM_DETERMINISTIC": "1", "TM_LIN_EMBED": "1"}
+    ref = _run(precision, {**on, "TM_LIN_EMBED": "0"})
+    eager = _run(precision, on)
+    rel = np.abs(eager - ref) / np.maximum(1.0, np.abs(ref))
+    assert rel.max() <= (1e-11 if precision == "fp64" else 1e-4), rel.max()
+    assert not np.array_equal(eager, ref)
+    assert np.array_equal(eager, _run(precision, {**on, "TM_GRAPH": "1"}))
+    assert np.array_equal(eager, _run(precision, {k: v for k, v in on.items() if k != "TM_LIN_EMBED"}))  # the default
+    tiled = _run(precision, on, tile_rows=16)
+    assert (np.abs(tiled - eager) / np.maximum(1.0, np.abs(eager))).max() <= (1e-12 if precision == "fp64" else 1e-5)
+
+
 def test_sorted_offsets_bit_identical():
     """The CSR offsets of the device graph from the sorted keys (TM_SORTED_OFFSETS) equal the counted ones: same bits."""
     on = {"TM_GRAPH": "0", "TM_SORTED_OFFSETS": "1", "TM_DEVICE_GRAPH_EDGES": "1"}
@@ -126,7 +249,7 @@ def test_sorted_offsets_bit_identical():
 
 def test_lin_tc2_bit_identical():
     """The 128 x 64 tensor-core kernel (TM_LIN_TC2) does the same arithmetic as the 64 x 64 one: same bits, also on tiles."""
-    base = {"TM_LIN_SMALL": "0", "TM_LIN_TC": "1", "TM_GRAPH": "0"}  # (TM_LIN_TC2 by default: the 128 x 64 kernel)
+    base = {"TM_LIN_SMALL": "0", "TM_LIN_TC": "2", "TM_GRAPH": "0"}  # (TM_LIN_TC2 by default: the 128 x 64 kernel)
     for tile_rows in (0, 16):
         a = _run("fp32", {**base, "TM_LIN_TC2": "0"}, tile_rows=tile_rows)
         b = _run("fp32", base, tile_rows=tile_rows)

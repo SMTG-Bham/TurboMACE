@@ -19,6 +19,7 @@ import numpy as np
 import pytest
 
 from support.process_helpers import python_env, run_python
+from support.isa_helpers import isa_params
 
 pytestmark = pytest.mark.skipif(not sys.platform.startswith("linux"), reason="/proc/self/task is Linux only")
 
@@ -163,7 +164,7 @@ np.savez(out, **res)
 
 
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
-@pytest.mark.parametrize("isa", ["auto", "base"])
+@pytest.mark.parametrize("isa", isa_params(("base", "default")))
 def test_polar_results_do_not_depend_on_thread_count(tmp_path, precision, isa):
     """Polar models: energies, forces, stress, charges and dipoles of a 216-atom cell and of the five small
     polar structures are the same bits at 1, 2, 4 and 16 threads (the k-space products and the multipole mixing

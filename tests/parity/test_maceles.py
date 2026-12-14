@@ -448,7 +448,7 @@ def test_native_matches_reference(device, precision):
         _close(res["les_node_energy"], ref["les_node_energy"], e_tol, "les_node_energy")
         _close(res["node_energy"], ref["node_energy"], e_tol, "node_energy")
         assert np.all(np.abs(ref["les_energy"]) > 1e-3), "the long-range energy must matter in this test"
-    if precision == "fp64":  # deterministic run to run
+    if precision == "fp64":  # deterministic run to run (CUDA: TM_DETERMINISTIC=1, tests/conftest.py)
         again = tm.compute(structures)
         first = tm.compute(structures)
         for key in ("energy", "forces", "stress", "latent_charges", "les_energy"):

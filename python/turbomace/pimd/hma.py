@@ -106,7 +106,7 @@ class HMA:
         from .instanton import _evaluate
 
         energy, _ = _evaluate(tm, result.atoms, result.beads, result.atoms.get_masses(), max_atoms)
-        atol = 1e-5 if getattr(tm, "precision", "fp64") == "fp32" else 1e-9
+        atol = 1e-5 if getattr(tm, "precision", "fp64") in ("fp32", "mixed") else 1e-9
         if not np.isclose(energy.mean(), result.energy, rtol=0, atol=atol):
             raise ValueError("the model for HMA differs from the legacy walker's sampled endpoint energy")
 

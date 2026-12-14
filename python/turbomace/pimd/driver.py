@@ -976,9 +976,10 @@ class _Run:
     speculative chunks of up to ``TM_PIMD_SYNC`` steps instead: every step's skin bound and a non-finite probe stay
     on the device and are read once at the end of the chunk. A chunk keeps one copy of the state from its start;
     if step j needed a rebuild or met a non-finite value, the state goes back to the start, steps 1 .. j-1 are taken
-    again (the same numbers: counter-based noise, the same neighbour list, a deterministic engine) and step j runs
-    as a single checked step. Trajectories are those of single steps bit for bit; the chunk length is planned from
-    the skin margin and the bound's growth."""
+    again (the same numbers: counter-based noise, the same neighbour list, the same engine) and step j runs as a
+    single checked step. Trajectories are those of single steps bit for bit where the engine's runs are identical (on
+    CUDA with ``TM_DETERMINISTIC=1``; by default its atomic sums vary the last bits, and they agree to rounding); the
+    chunk length is planned from the skin margin and the bound's growth."""
 
     def __init__(self, tm, state, config, thermostat, items, masses, skin, max_atoms, checkpoint_dir, keep, stats,
                  bias=None, freeze=None, callback=None, constraint=None, contraction=None, fixed=None,
@@ -1514,7 +1515,7 @@ class _Run:
             if self.virial and "strain" in arrays:
                 old += (arrays["strain"],)
             # Compare absolute differences: an arbitrary energy offset must not hide a changed correction.
-            atol = 1e-5 if getattr(self.tm, "precision", "fp64") == "fp32" else 1e-9
+            atol = 1e-5 if getattr(self.tm, "precision", "fp64") in ("fp32", "mixed") else 1e-9
             if any(not np.allclose(got.detach().cpu().numpy(), expected, atol=atol, rtol=0)
                    for expected, got in zip(old, fresh)):
                 raise ValueError("legacy checkpoint model or walker inputs differ at the saved bead positions; "
