@@ -313,16 +313,42 @@ def real():
 
 
 REAL_PATHS = {
-    # label: (device, precision)
-    "cpu default": ("cpu", "fp64"),
-    "cuda default": ("cuda", "fp64"),
-    "cuda fp32 default": ("cuda", "fp32"),
+    # label: (device, precision, radial)
+    "cpu default": ("cpu", "fp64", "spline"),
+    "cuda default": ("cuda", "fp64", "spline"),
+    "cuda fp32 default": ("cuda", "fp32", "spline"),
+    "cpu fp32 default": ("cpu", "fp32", "spline"),
+    # exact radials: the engine apart from the spline interpolation, so its own limits can be tight
+    "cpu exact": ("cpu", "fp64", "exact"),
+    "cuda exact": ("cuda", "fp64", "exact"),
 }
 
 REAL_TOL = {  # absolute (eV/atom, eV/A, eV/A^3, eV); 3-5x the largest error measured over the three models
     "fp64": dict(E=5e-10, F=1e-6, S=1e-8, NE=5e-9),
     "fp32": dict(E=5e-7, F=1e-5, S=5e-8, NE=1e-5),
+    # exact radials: rounding only (largest measured 1.5e-12 eV/atom on MACE-OFF23's large energies, 7e-14 eV/A,
+    # 6e-16 eV/A^3, 5e-13 eV), so about 10x that; a spline limit cannot hide an engine change here
+    "fp64 exact": dict(E=2e-11, F=1e-12, S=1e-14, NE=5e-12),
 }
+# Spline paths, per precision and model or per device and precision (#769, #770):
+# - MACE-OMAT-0 fp64 energy: per-pair grids (#23) bring every element pair's table to spline_tol, not only the
+#   hardest pair's, and the interpolation errors of a coordination shell's edges add up with one sign: 1.14e-9
+#   eV/atom (rutile) at the default spline_tol, about 0.01 x spline_tol. The E limit above dates from one shared grid.
+# - CPU fp32 stress: float32 parameters alone move OMAT's strain derivative by up to 1e-7 eV/A^3, and the float32
+#   arithmetic by as much again (largest measured 9.4e-8; 1.3e-7 with exact radials). CUDA fp32 meets 5e-8 here.
+REAL_TOL_OVERRIDE = {
+    ("fp64", "MACE-OMAT-0-medium"): dict(E=4e-9),
+    ("cpu fp32", ""): dict(S=3e-7),
+}
+
+
+def _real_tol(label, name):
+    device, precision, radial = REAL_PATHS[label]
+    tol = dict(REAL_TOL[precision + (" exact" if radial == "exact" else "")])
+    for key in ((precision, name), (f"{device} {precision}", ""), (f"{device} {precision}", name)):
+        if radial == "spline":
+            tol.update(REAL_TOL_OVERRIDE.get(key, {}))
+    return tol
 
 
 @pytest.mark.slow
@@ -332,12 +358,16 @@ REAL_TOL = {  # absolute (eV/atom, eV/A, eV/A^3, eV); 3-5x the largest error mea
 @pytest.mark.parametrize("name", REAL or ["none"])
 def test_real_models(real, name, label):
     """MACE-OFF23 (water box, periodic organics, a molecular cluster: H C N O S F P Cl) and MACE-OMAT-0 medium
-    (SrTiO3, rutile TiO2, a SrTiO3 cluster), batched, on the default paths."""
-    device, precision = REAL_PATHS[label]
+    (SrTiO3, rutile TiO2, a SrTiO3 cluster), batched, on the default paths (fp64 and fp32, CPU and CUDA) and with
+    exact radials in fp64."""
+    from turbomace import load
+
+    device, precision, radial = REAL_PATHS[label]
     if device == "cuda":
         _need_cuda()
     prog, atoms, ref = real(name)
-    tm = _tm(prog, device, precision)
+    tm = load(prog, device=device, precision=precision, radial=radial)
     got = _run(tm, atoms)
-    assert_spline_tables_used(tm)  # no silent exact-MLP fallback on the CPU
-    check_mace(label, precision, name, ref, got, REAL_TOL[precision], absolute=True)
+    if radial == "spline":
+        assert_spline_tables_used(tm)  # no silent exact-MLP fallback on the CPU
+    check_mace(label, precision, name, ref, got, _real_tol(label, name), absolute=True)

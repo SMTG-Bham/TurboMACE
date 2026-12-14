@@ -316,6 +316,12 @@
 
 ### Tests
 
+- Real-model parity against mace-torch also runs CPU fp32 and exact radials in fp64 (CPU and CUDA). The exact rows
+  have limits near rounding (2e-11 eV/atom), so they check the engine apart from the spline interpolation.
+- MACE-OMAT-0's fp64 energy limit is now 4e-9 eV/atom (measured 1.14e-9). The old limit predates per-pair spline
+  grids, which hold every element pair's table at `spline_tol` (#769).
+- The CPU fp32 stress limit is now 3e-7 eV/Å³ on the real models: OMAT's float32 parameters and arithmetic move its
+  stress by about 1e-7 (#770).
 - Tests that compare the CPU ISA modules run one case per module this machine loads (base, v3, v4), chosen by the
   loader's own CPU checks (`tests/support/isa_helpers.py`). They no longer run an `auto` case that repeated the newest
   module's case (with AVX-512 the v4 module ran under the name `auto`), and a module that does not load is skipped
