@@ -1337,9 +1337,7 @@ struct CConv : COp {
       const int kmax = int(std::min<int64_t>(96, ncol / 2));
       std::vector<int> J;      // table columns (relative to lo) the basis is made of
       std::vector<double> Wb;  // [b][k]: b_k = sum_b Wb[b][k] col_{J_b}
-      std::vector<double> X;   // [k][ncol]: col_j = sum_k X[k][j] b_k, rounded to the feature precision (the check)
-      std::vector<double> Xd;  // the same unrounded (the device's)
-      double xmax = 0;
+      std::vector<double> Xd;  // [k][j]: unrounded device coefficients, col_j = sum_k Xd[k][j] b_k
       int K = 0;
       // the hidden-layer basis (TM_CONV_BASIS_KIND unset or hidden); "" when it applies, else why not
       const int kind = basis_kind();
@@ -1389,15 +1387,13 @@ struct CConv : COp {
             const double r = Ri[size_t(k) * size_t(K) + size_t(c)];
             for (int64_t j = 0; j < ncol; ++j) Wb[size_t(j) * size_t(K) + size_t(k)] += r * Qm[size_t(c) * size_t(ncol) + size_t(j)];
           }
-        X.resize(U.size());
         Xd = U;
-        for (size_t i = 0; i < U.size(); ++i) X[i] = double(fp(U[i])), xmax = std::max(xmax, std::abs(X[i]));
         return "";
       }();
       const bool hidden = hwhy.empty();
       if (!hidden) {
         if (kind == 2) return no("hidden basis: " + hwhy);
-        J.clear(), Wb.clear(), X.clear(), xmax = 0, K = 0;
+        J.clear(), Wb.clear(), K = 0;
         std::vector<double> A(static_cast<size_t>(m * ncol));  // column-major: column j at A[j * m]
         for (int64_t j = 0; j < ncol; ++j)
           for (size_t i = 0; i < fit.size(); ++i) {
@@ -1467,17 +1463,21 @@ struct CConv : COp {
         Wb.assign(T.size(), 0.0);
         for (int b = 0; b < K; ++b)
           for (int k = 0; k < K; ++k) Wb[size_t(b) * size_t(K) + size_t(k)] = T[size_t(b) * size_t(K) + size_t(k)] / sc[size_t(J[size_t(b)])];
-        X.resize(static_cast<size_t>(K) * static_cast<size_t>(ncol));
-        Xd.resize(X.size());
+        Xd.resize(static_cast<size_t>(K) * static_cast<size_t>(ncol));
         for (int k = 0; k < K; ++k)
-          for (int64_t j = 0; j < ncol; ++j) {
-            // X rounded to the feature precision for the check below (conservative: Q and G use it unrounded)
+          for (int64_t j = 0; j < ncol; ++j)
             Xd[size_t(k) * size_t(ncol) + size_t(j)] = sc[size_t(j)] * Rm[size_t(k) * size_t(ncol) + size_t(j)];
-            const double x = double(fp(Xd[size_t(k) * size_t(ncol) + size_t(j)]));
-            X[size_t(k) * size_t(ncol) + size_t(j)] = x;
-            xmax = std::max(xmax, std::abs(x));
-          }
       }
+      // Store the rounded check matrix transposed so each reconstruction reads consecutive k.
+      // Q and G use the original unrounded Xd on the device.
+      std::vector<double> Xt(Xd.size());
+      double xmax = 0;
+      for (int k = 0; k < K; ++k)
+        for (int64_t j = 0; j < ncol; ++j) {
+          const double x = double(fp(Xd[size_t(k) * size_t(ncol) + size_t(j)]));
+          Xt[size_t(j) * size_t(K) + size_t(k)] = x;
+          xmax = std::max(xmax, std::abs(x));
+        }
       const int nbc = int(J.size());
       // held-out rows, all four coefficients, with the basis rounded as the device table holds it; error relative to
       // each column's own size
@@ -1512,7 +1512,7 @@ struct CConv : COp {
         for (size_t qi = 0; qi < nb; ++qi) {
           const int64_t q = chk[qi / 4];
           double v = 0;
-          for (int k = 0; k < K; ++k) v += X[size_t(k) * size_t(ncol) + size_t(j)] * bk[qi * size_t(K) + size_t(k)];
+          for (int k = 0; k < K; ++k) v += Xt[size_t(j) * size_t(K) + size_t(k)] * bk[qi * size_t(K) + size_t(k)];
           const double t = coef(q, lo + j, int(qi % 4));
           emax[size_t(j)] = std::max(emax[size_t(j)], std::abs(v - t));
           cmax[size_t(j)] = std::max(cmax[size_t(j)], std::abs(t));
