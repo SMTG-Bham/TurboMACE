@@ -2388,6 +2388,14 @@ struct CConv : COp {
     gen_y00 = s;
     return k != 0;
   }
+  bool recv_pair_shape(int NY) const {
+#if defined(__CUDACC_VER_MAJOR__) && __CUDACC_VER_MAJOR__ >= 13
+    return sm100 && std::is_same_v<fp, float> && host.C == 128 && NY == 16 &&
+           host.ir_out.dim == 40 * host.C && host.ins.size() == 10;
+#else
+    return false;
+#endif
+  }
   std::string gen_recv_k(int NY, bool wm, std::vector<int> sel, const std::string& gname, bool gh, bool ga) const {
     std::ostringstream o;
     o.precision(17);
@@ -2435,6 +2443,8 @@ struct CConv : COp {
     // as it spills with the constant stride.
     const bool packed = ga && !gx && !wm && !hm && !dv && !y00 && kmode == 1 && host.C == 128 &&
                         std::is_same_v<fp, float> && NY == 16 && recv_stage(wm) == 32 && recv_rb(wm) == 8;
+    const bool paired = packed && wa && recv_threads(wm) == 128 && recv_pair_shape(NY);
+    if (paired && env_flag("TM_DEBUG")) fprintf(stderr, "conv: generating paired fp32 receiver FMAs\n");
     const bool packed64 = sm100 && ga && wa && !wm && !dv && kmode == 1 && host.C == 128 &&
                           std::is_same_v<fp, double> && NY == 16 && recv_stage(wm) == 128 && recv_rb(wm) == 8 &&
                           recv_threads(wm) == 128;
@@ -2533,10 +2543,10 @@ struct CConv : COp {
             "          for (int k = 0; k < " << nci << "; ++k) GE[e * (" << nci << "LL * C) + k * C + u + cc * UC] = (fp)0;\n";
     const int sb = recv_stage(wm);
     if (packed64 || (packed && wa && sm100 && recv_threads(wm) == 128)) {
-      // Reuse the unused partial-sum ring. The atomic pass takes 64 fp32, 74 mixed or 128 fp64 edges
-      // (fp32 6144 of 7168 bytes, fp64 22528 of 28800 at RB=8, four warps).
+      // Reuse the unused partial-sum ring. The atomic pass takes 64 fp32, 74 paired fp32 or mixed, or 128 fp64 edges
+      // (fp32 at most 7104 of 7168 bytes, fp64 22528 of 28800 at RB=8, four warps).
       // One thread resolves the row address before all channels use it.
-      o << "#define SB " << (packed64 ? 128 : h16_jit ? 74 : 64) << "\n";
+      o << "#define SB " << (packed64 ? 128 : (h16_jit || paired) ? 74 : 64) << "\n";
       o << R"SRC(  struct __align__(16) Edge { const fp* row; long long e; int sender; fp t, ih; int pad; };
   static_assert(sizeof(Edge) == (sizeof(fp) == 4 ? 32 : 48), "record alignment");
   fp* sy = reinterpret_cast<fp*>(smraw);
@@ -2742,6 +2752,11 @@ struct CConv : COp {
         o << "        const float2 ab_ = reinterpret_cast<const float2*>(row)[col];\n"
              "        const float2 cd_ = mx_cd(reinterpret_cast<const unsigned*>(row + 2 * MXN)[col]);\n"
              "        const fp w = ab_.x + sm_ * ab_.y + t2 * cd_.x + t3 * cd_.y, dw = ab_.y + d2 * cd_.x + d3 * cd_.y;\n";
+      else if (paired)  // Evaluate the spline and derivative together, from the same four fp32 coefficients.
+        o << "        fp a_, b_, c_, d_;\n        sp.coef(row, col, a_, b_, c_, d_);\n"
+             "        fp w = a_ + t * b_, dw = b_;\n"
+             "        mx_acc(w, dw, t2, d2, c_, c_);\n"
+             "        mx_acc(w, dw, t3, d3, d_, d_);\n";
       else
         o << "        fp a_, b_, c_, d_;\n        sp.coef(row, col, a_, b_, c_, d_);\n"
              "        const fp w = a_ + t * b_ + t2 * c_ + t3 * d_, dw = b_ + d2 * c_ + d3 * d_;\n";
@@ -2777,11 +2792,36 @@ struct CConv : COp {
       if (gh || ga)
         for (int m1 : m1s) o << "        acc[" << ibase + m1 << "] += w * v" << m1 << ";\n";
       for (int m1 : m1s) o << "        const fp wh" << m1 << " = w * h" << ib << "_" << m1 << ";\n";
-      for (const auto& [m2, is] : by_m2)
-        for (size_t i : is)
-          if (m2 != 0 || y00)  // (dE/dY_00: only with y00)
-            o << "        " << (m2 == 0 && gz ? std::string("gz") : "gyl[" + std::to_string(m2) + "]") << " += wh"
-              << pp[i].m1 << " * K" << pp[i].m1 << "_" << m2 << ";\n";
+      if (paired) {
+        // One term per harmonic per round. Two distinct sums can share a packed FMA
+        // without changing the order of the terms in either sum. Slot 0 is dE/dr.
+        for (size_t term = 0;; ++term) {
+          const PP* prev = nullptr;
+          bool any = false;
+          for (const auto& [m2, is] : by_m2) {
+            if (!m2 || term >= is.size()) continue;
+            any = true;
+            const auto& y = pp[is[term]];
+            if (!prev) {
+              prev = &y;
+              continue;
+            }
+            const auto& x = *prev;
+            o << "        mx_acc(gyl[" << x.m2 << "], gyl[" << y.m2 << "], wh" << x.m1 << ", wh" << y.m1
+              << ", K" << x.m1 << "_" << x.m2 << ", K" << y.m1 << "_" << y.m2 << ");\n";
+            prev = nullptr;
+          }
+          if (!any) break;
+          if (prev)
+            o << "        gyl[" << prev->m2 << "] += wh" << prev->m1 << " * K" << prev->m1 << "_" << prev->m2 << ";\n";
+        }
+      } else {
+        for (const auto& [m2, is] : by_m2)
+          for (size_t i : is)
+            if (m2 != 0 || y00)  // (dE/dY_00: only with y00)
+              o << "        " << (m2 == 0 && gz ? std::string("gz") : "gyl[" + std::to_string(m2) + "]") << " += wh"
+                << pp[i].m1 << " * K" << pp[i].m1 << "_" << m2 << ";\n";
+      }
       o << "      }\n";
     }
     if (gh)
@@ -2828,6 +2868,8 @@ struct CConv : COp {
       if (at == std::string::npos) throw std::runtime_error("conv: receiver reduce text changed (warp atomics)");
       std::string put =
           "    if (lane == 0) atomicAdd(gr + e, gyl[0]);\n    else if (lane < NY) atomicAdd(gY + e * NY + lane, gyl[0]);\n";
+      if (paired)  // Select the destination in each lane, then issue just one warp atomic instruction.
+        put = "    if (lane < NY) atomicAdd(lane ? gY + e * NY + lane : gr + e, gyl[0]);\n";
       if (dv)  // (lane k < NY: this warp's dE/dY_k, lane 0 dE/dr; sD row 0 is the unit vector)
         put = R"SRC(    if (gvec) {
       const fp* d_ = sD + i * (NY * 3) + 3 * (lane < NY ? lane : 0);
@@ -2961,6 +3003,16 @@ __device__ __forceinline__ float mx_w(const float* row, long long c, float s, fl
 )SRC";
     }
     }
+    // Shared by the SM100 receiver and mixed forward kernels. Each lane keeps its own accumulation order.
+    if (prelude && !wm && (pair_mixed() || (ga_on(wm) && !ga_fixed(wm) && recv_pair_shape(NY))))
+      o << R"SRC(
+__device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, float c, float d) {
+  asm("{ .reg .b64 p, q, r;\n"
+      "mov.b64 p, {%2,%3}; mov.b64 q, {%4,%5}; mov.b64 r, {%0,%1};\n"
+      "fma.rn.f32x2 r, p, q, r; mov.b64 {%0,%1}, r; }"
+      : "+f"(x), "+f"(y) : "f"(a), "f"(b), "f"(c), "f"(d));
+}
+)SRC";
     if (!fused && recv_kmode(wm)) {  // K-form receivers (#748)
       o << gen_recv_k(NY, wm, sel, gname, gh, ga);
       return o.str();
@@ -4226,15 +4278,6 @@ __device__ __forceinline__ float mx_w(const float* row, long long c, float s, fl
       src += (h16_jit || sizeof(fp) == 8) ? gen_fwd_staged(NY, false, {}, "_pair", true)
                      : gen_fwd_kernel(NY, false, {}, "_pair", true, true);
     if (!wm && pair_mixed()) {
-      // Pair the output FMAs only. The two channel sums keep their original order.
-      src += R"SRC(
-__device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, float c, float d) {
-  asm("{ .reg .b64 p, q, r;\n"
-      "mov.b64 p, {%2,%3}; mov.b64 q, {%4,%5}; mov.b64 r, {%0,%1};\n"
-      "fma.rn.f32x2 r, p, q, r; mov.b64 {%0,%1}, r; }"
-      : "+f"(x), "+f"(y) : "f"(a), "f"(b), "f"(c), "f"(d));
-}
-)SRC";
       src += gen_fwd_kernel(NY, false, {}, "_mixed", true, true);
     }
     for (int p = 0; p < 3; ++p) {
