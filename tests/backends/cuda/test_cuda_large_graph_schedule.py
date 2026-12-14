@@ -47,10 +47,16 @@ np.savez(sys.argv[1], **outputs)
 
 def test_large_graph_dispatch_and_replay(tmp_path):
     """Compare automatic scheduling with one channel per lane and ungrouped edges."""
-    for name, overrides in (("auto", {}), ("ref", {"TM_FWD_CPT": "1", "TM_CONV_BASIS_SEG": "0"})):
+    cases = {
+        "ref": {"TM_FWD_CPT": "1", "TM_CONV_BASIS_SEG": "0"},
+        "auto": {},
+        "atomic": {"TM_DETERMINISTIC": "0", "TM_CONV_ATOMIC": "1"},
+    }
+    for name, overrides in cases.items():
         env = python_env(
             {"TM_GRAPH": "1", "TM_DETERMINISTIC": "1", **overrides},
-            remove=("TM_FWD_CPT", "TM_CONV_BASIS_SEG", "TM_FWD_J", "TM_FWD_JW", "TM_FWD_STAGE", "TM_JIT"),
+            remove=("TM_FWD_CPT", "TM_CONV_BASIS_SEG", "TM_FWD_J", "TM_FWD_JW", "TM_FWD_STAGE",
+                    "TM_CONV_FWD_BOUNDS", "TM_CONV_ATOMIC", "TM_JIT"),
         )
         run_python(_RUN, tmp_path / f"{name}.npz", cwd=ROOT, env=env)
 
@@ -58,3 +64,8 @@ def test_large_graph_dispatch_and_replay(tmp_path):
         assert got.files == ref.files
         for key in ref.files:
             np.testing.assert_array_equal(got[key], ref[key], err_msg=key)
+    with np.load(tmp_path / "ref.npz") as ref, np.load(tmp_path / "atomic.npz") as got:
+        assert got.files == ref.files
+        for key in ref.files:
+            scale = max(1.0, np.abs(ref[key]).max())
+            assert np.abs(got[key] - ref[key]).max() <= 2e-5 * scale, key

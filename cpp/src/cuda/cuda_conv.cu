@@ -2395,7 +2395,7 @@ struct CConv : COp {
                         std::is_same_v<fp, float> && NY == 16 && recv_stage(wm) == 32 && recv_rb(wm) == 8;
     o << ") {\n";
     if (packed) o << "#if __CUDA_ARCH__ == 1000\n  C = 128;\n#endif\n";
-    o << R"SRC(  extern __shared__ char smraw[];
+    o << R"SRC(  extern __shared__ __align__(16) char smraw[];
   long long* eids = reinterpret_cast<long long*>(smraw);  // [2][RB] edge of each slot
   fp* part = reinterpret_cast<fp*>(smraw + sizeof(long long) * 2 * RB);  // [2][RB][(NY+1) * nw]
   const long long n = GN0 + blockIdx.x / J;
@@ -2879,7 +2879,7 @@ __device__ __forceinline__ float mx_w(const float* row, long long c, float s, fl
     o << R"SRC() {
   // Warp partials of RB edges go to one half of a ring; one barrier then sums and writes all of them, while
   // the next RB edges fill the other half (one barrier per RB edges instead of per edge).
-  extern __shared__ char smraw[];
+  extern __shared__ __align__(16) char smraw[];
   long long* eids = reinterpret_cast<long long*>(smraw);  // [2][RB] edge of each slot
   fp* part = reinterpret_cast<fp*>(smraw + sizeof(long long) * 2 * RB);  // [2][RB][(NY+1) * nw]
   const long long n = GN0 + blockIdx.x / J;  // (the gh variant runs a block of receivers from gn0)
