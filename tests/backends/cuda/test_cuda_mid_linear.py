@@ -23,10 +23,16 @@ program = export_model(make_model(seed=12, hidden="128x0e+128x1o", zs=(6, 14), r
 outputs = {}
 for prec in ("fp32", "fp64", "mixed"):
     model = load(program, device="cuda", precision=prec, elements=[6, 14])
-    for index, count in enumerate((511, 512, 513, 768, 769)):
+    counts = (511, 512, 513, 768, 769)
+    if prec == "fp32":
+        # Full SIMT tiles with one and two species, then a partial final range.
+        counts += (896, 1024, 1025)
+    for index, count in enumerate(counts):
         a = bulk("Si", "diamond", a=5.43, cubic=True) * (4, 4, (count + 127) // 128)
         del a[count:]
-        if count % 2:
+        if count == 1024:
+            a.numbers[::2] = 6
+        elif count % 2:
             a.numbers[::3] = 6
         a.rattle(0.03, seed=8)
         graph, _, _ = build_graph([a], model.r_max + 0.1, model.species_of)
@@ -44,11 +50,12 @@ np.savez(sys.argv[1], **outputs)
 
 def test_mid_linear_dispatch(tmp_path):
     """Keep reduction order in full precision and the mixed output within its tolerance."""
-    for name, switches in (("auto", {}), ("original", {"TM_LIN_SMALL_CTA": "2"})):
+    for name, switches in (("auto", {}), ("original", {"TM_LIN_SMALL_CTA": "2", "TM_LIN_BIG_BN": "64"})):
         env = python_env(
             {"TM_GRAPH": "1", "TM_DETERMINISTIC": "1", **switches},
             remove=("TM_LIN_SMALL", "TM_LIN_SMALL_N", "TM_LIN_SMALL_CTA", "TM_LIN_SMALL_KCD",
-                    "TM_LIN_SMALL_SK", "TM_LIN_SMALL_RM", "TM_LIN_SMALL_DB", "TM_MX_LIN", "TM_LIN_TC"),
+                    "TM_LIN_SMALL_SK", "TM_LIN_SMALL_RM", "TM_LIN_SMALL_DB", "TM_MX_LIN", "TM_LIN_TC",
+                    "TM_LIN_BIG_BN", "TM_LIN_BIG", "TM_LIN_BIG_N"),
         )
         run_python(_RUN, tmp_path / f"{name}.npz", cwd=ROOT, env=env)
     with np.load(tmp_path / "original.npz") as ref, np.load(tmp_path / "auto.npz") as got:
