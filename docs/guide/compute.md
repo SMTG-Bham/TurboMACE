@@ -27,7 +27,13 @@ Here N counts all atoms in the call. Stress follows ASE's sign convention and eq
 
 Polar and MACEField models can return `becs`, `polarizability`, `polarization` and `susceptibility` with `response=True`. Depending on the model and requested outputs, predictions can also include `dipole`, `charges`, `spins`, `spin_charge_density` or MACELES latent charges and long-range energies. See the model-specific guides for conditions and units.
 
-Use `forces=False, stress=False` for energy alone. For repeated small moves of one structure on CPU, `compute(atoms, skin=0.5)` retains a neighbour list between calls.
+Use `forces=False, stress=False` for energy alone. For repeated small moves of one structure on CPU or CUDA, `compute(atoms, skin=0.5)` retains a neighbour list between calls.
+On CUDA the usual force and stress call transfers the new positions and cell.
+The engine applies the current cell to the stored integer images. A change of
+species or periodic flags, a large displacement, or sufficient strain rebuilds
+the list. A list containing one structure preserves the batch axis. For larger
+than 262,144 atoms, dispersion, system inputs or disabled packed transfers,
+CUDA falls back to ordinary computation without a retained skin list.
 
 ## Evaluate a batch
 
@@ -71,7 +77,7 @@ stress = out["dE_dstrain"][0] / atoms.get_volume()
 
 Supply both directions of each bond and its Cartesian periodic shift. For polar or dispersion calculations, also pass the required cell, periodic flags and charge metadata. A nonnegative `graph.version` promises that the topology, species and system assignments are unchanged. Set it to `tm.next_graph_version()` when these change. Positions and Cartesian shifts are read each call. The default negative version rebuilds every time.
 
-To evaluate one topology repeatedly, as in an MD loop without ASE, make a device copy once. On CUDA its arrays stay on the GPU and get a graph version, so each call copies only what you assign. The results are the same as `compute_graph(graph)`:
+To evaluate one topology repeatedly, as in an MD loop without ASE, make a device copy once. On CUDA its arrays stay on the GPU and get a graph version, so each call copies only what you assign. For the original arithmetic order, pass `repeated=False`.
 
 ```python
 dg = model.device_graph(graph)
@@ -86,15 +92,24 @@ For tensor inputs, prepared graphs, image shifts or output buffers, see the [mod
 
 ### Repeated crystals
 
-For a large, static crystal or a small number of defects, try the experimental
-CUDA option on a symmetric neighbour graph for one structure.
+On SM100, `model.device_graph(graph)` starts with the full graph. With
+4,096–65,535 atoms and 16–128 directed edges per atom on average, it tries
+grouping on the third unchanged call from 16,384 atoms, or the fifth call
+below that size. It keeps the plan only if both rows and edges shrink by a
+factor of at least four. These thresholds estimate when setup may pay off.
+They cannot predict how many more calls will use the same geometry.
+
+A failed trial or detected movement stops automatic grouping for that graph.
+Prepare a new device graph to try again. Deterministic mode and other GPUs
+keep the full graph by default. Use `repeated=False` to skip the trial or
+`repeated=True` to try immediately and retry after changes.
 
 ```python
 dg = model.device_graph(graph, repeated=True)
 out = model.compute_graph(dg, forces=True, virial=True, node_energy=True)
 ```
 
-The first eligible call groups rows by species and exact directed neighbour
+The classifier groups rows by species and exact directed neighbour
 vectors. Six rounds of comparing complete rows preserve the force neighbourhood
 of the two-interaction network. Every call recomputes the model outputs and
 returns all site energies and forces in the original order. Reusing a graph
@@ -113,7 +128,7 @@ The full graph runs when grouping is unsuitable, including duplicate vectors
 in a row, insufficient repetition, external weights, explicit tiling, domain
 halos, per-atom virials, nonlocal terms and other backends. For moving atoms
 or disordered inputs the checks can cost more than they save. Compare with the
-default using the [timing guidance](../performance.md#timing-repeated-crystals).
+full path using the [timing guidance](../performance.md#timing-repeated-crystals).
 See [accuracy](../accuracy.md#repeated-environments) for rounding differences.
 
 ## Compare or combine potentials

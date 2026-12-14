@@ -142,3 +142,71 @@ def test_repeated_individual_force(model):
         energies.append(model.compute_graph(dg, forces=False, virial=False)["energy"][0])
         assert dg._repeated.plan is None
     assert force == pytest.approx((energies[0] - energies[1]) / (2 * step), abs=2.e-5)
+
+
+@pytest.mark.parametrize("host", [False, True])
+def test_auto_waits_then_invalidates(model, host, monkeypatch):
+    # Exercise dispatch on non-SM100 CUDA test hardware as well.
+    monkeypatch.setattr(type(model), "_sm100_repeated", lambda self: True)
+    monkeypatch.delenv("TM_DETERMINISTIC", raising=False)
+    a = bulk("Si", "diamond", cubic=True, a=5.4375) * 8
+    g, *_ = build_graph([a], model.r_max, model.species_of)
+    dg = model.device_graph(g)
+    if host:
+        dg.positions = a.positions
+    assert getattr(model.device_graph(g, repeated=False), "_repeated", None) is None
+    for _ in range(4):
+        model.compute_graph(dg)
+        assert dg._repeated.plan is None
+    assert _check(model, dg) is not None
+    assert _check(model, dg) is not None
+    dg.positions[-1, 2] += 1 / 64
+    out = model.compute_graph(dg)
+    assert dg._repeated is None
+    full = model.compute_graph(model.device_graph(dg, repeated=False))
+    for key in out:
+        np.testing.assert_allclose(out[key], full[key], atol=1e-9, rtol=1e-10)
+
+    other = model.device_graph(g)
+    model.compute_graph(other)
+    other.positions[-2, 0] += .001
+    model.compute_graph(other)
+    assert other._repeated is None
+    monkeypatch.setenv("TM_DETERMINISTIC", "1")
+    assert getattr(model.device_graph(g), "_repeated", None) is None
+
+
+def test_repeated_invalid_endpoint(model):
+    dg = _graph(model)
+    assert _check(model, dg) is not None
+    # Editing the last endpoint must invalidate the cache even if the
+    # graph version has not yet changed.
+    old = dg._repeated.plan
+    dg.sender = dg.sender.clone()
+    dg.sender[-1] = -1
+    with pytest.raises(ValueError, match="invalid atom"):
+        model.compute_graph(dg)
+    assert dg._repeated.plan is not old
+
+
+def test_repeated_nonuniform_weighted_seed(model):
+    # A vacancy splits the four-hop force groups into several six-hop rows.
+    # This particular size also exposed a fixed-point overflow in the MP-0
+    # virial. Checking the forces alone missed it by symmetry.
+    a = bulk("Si", "diamond", cubic=True, a=5.4375) * 13
+    del a[len(a) // 2]
+    g, *_ = build_graph([a], model.r_max, model.species_of)
+    full = model.device_graph(g, repeated=False)
+    grouped = model.device_graph(g, repeated=True)
+    for forces, virial in ((True, True), (False, True), (True, False), (False, False)):
+        want = model.compute_graph(full, forces=forces, virial=virial, node_energy=True)
+        got = model.compute_graph(grouped, forces=forces, virial=virial, node_energy=True)
+        assert grouped._repeated.plan.weights is not None
+        assert not model.engine.alchemical
+        assert got.keys() == want.keys()
+        for k, value in got.items():
+            scale = len(a) if k in ("energy", "dE_dstrain") else 1
+            np.testing.assert_allclose(value, want[k], rtol=1e-10, atol=2e-11 * scale)
+        after = model.compute_graph(full, forces=forces, virial=virial, node_energy=True)
+        for k, value in after.items():
+            np.testing.assert_allclose(value, want[k], rtol=1e-10, atol=1e-9)

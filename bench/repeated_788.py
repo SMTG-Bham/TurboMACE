@@ -40,18 +40,24 @@ def run(model, n, case, profile):
     g, _, _ = build_graph([atoms], model.r_max, model.species_of)
     graph_ms = (time.perf_counter_ns() - t0) / 1e6
     graphs, setup, first = {}, {}, {}
-    for mode in ("full", "repeated"):
+    for mode in ("full", "repeated", "automatic"):
         t0 = time.perf_counter_ns()
-        dg = model.device_graph(g, repeated=mode == "repeated")
+        dg = model.device_graph(g) if mode == "automatic" else model.device_graph(g, repeated=mode == "repeated")
         graphs[mode] = dg
         first[mode] = model.compute_graph(dg, node_energy=True)
         setup[mode] = (time.perf_counter_ns() - t0) / 1e6
 
+    startup = [setup["automatic"]]
+    for _ in range(7):
+        t = time.perf_counter_ns()
+        automatic = model.compute_graph(graphs["automatic"], node_energy=True)
+        startup.append((time.perf_counter_ns() - t) / 1e6)
     plan = graphs["repeated"]._repeated.plan
     errors = {k: float(np.max(np.abs(v - first["repeated"][k]))) for k, v in first["full"].items()}
     tolerance = 1e-10 if model.precision == "fp64" else 2e-5
     for key, value in errors.items():
         scale = len(atoms) if key == "energy" else atoms.get_volume() if key == "dE_dstrain" else 1
+        value = max(value, np.max(np.abs(automatic[key] - first["full"][key])))
         if not value <= tolerance * scale:
             raise AssertionError((case, key, value))
     samples = {k: [] for k in graphs}
@@ -74,7 +80,7 @@ def run(model, n, case, profile):
     ms = {k: float(np.mean(v)) for k, v in samples.items()}
     print(json.dumps(dict(case=case, atoms=len(atoms), edges=len(g.sender),
                           classes=len(atoms) if plan is None else len(plan.inputs[0]),
-                          graph_ms=graph_ms, upload_and_first_ms=setup, ms=ms, errors=errors,
+                          graph_ms=graph_ms, upload_and_first_ms=setup, auto_start_ms=startup, ms=ms, errors=errors,
                           atom_steps_s={k: round(1000 * len(atoms) / v) for k, v in ms.items()},
                           peak_rss_kib=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
                           peak_torch_bytes=torch.cuda.max_memory_allocated(),

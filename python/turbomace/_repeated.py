@@ -19,18 +19,17 @@ _MP = "embed radial elem_linear linear conv linear symcon linear add elem_linear
       "linear conv linear symcon linear add linear linear act linear energy"
 _MPA = "embed radial zbl linear conv linear edge_sum node_div elem_linear symcon linear " \
        "elem_linear linear conv linear edge_sum node_div symcon linear add linear linear act linear energy"
-_EMPTY = np.empty(0, np.float64)
 
 
 @dataclass
 class _Plan:
     inputs: tuple
     version: int
-    weights: tuple | None
+    weights: torch.Tensor | None
     scale: int
     inverse: torch.Tensor
     order: torch.Tensor | None
-    lengths: torch.Tensor | None
+    starts: torch.Tensor | None
     force_index: torch.Tensor
     mass: torch.Tensor | None
 
@@ -38,118 +37,146 @@ class _Plan:
         # Uniform populations need no weighted engine or temporary weight buffers.
         try:
             if self.weights is not None:
-                model.engine.set_alchemical_weights(*self.weights)
+                model.engine._set_repeated_weights(self.weights.data_ptr(), len(self.weights))
             out = model.compute_torch(*self.inputs, 1, version=self.version, forces=forces, virial=virial,
                                       node_energy=node_energy, check_geometry=True)
+            if forces or node_energy:
+                n = len(self.inverse)
+                groups = len(self.starts) - 1 if forces and self.starts is not None else 0
+                sums = self.mass.new_empty((groups, 3)) if groups else None
+                f, site = out.get("forces"), out.get("node_energy")
+                if forces:
+                    out["forces"] = f.new_empty((n, 3))
+                if node_energy:
+                    out["node_energy"] = site.new_empty(n)
+                fields = (self.force_index, self.inverse, self.mass, self.starts, self.order,
+                          sums, f, site, out.get("forces"), out.get("node_energy"))
+                _core._repeated_lift(n, groups, *(a.data_ptr() if a is not None else 0 for a in fields),
+                                     torch.cuda.current_stream().cuda_stream)
+            result = {k: v.cpu().numpy() for k, v in out.items()}
             if self.scale != 1:
-                out["energy"].mul_(self.scale)
+                result["energy"] *= self.scale
                 if virial:
-                    out["dE_dstrain"].mul_(self.scale)
-            if forces:
-                f = out["forces"]
-                if self.order is not None:
-                    # Reduce in canonical root order, including in deterministic mode.
-                    f = torch.segment_reduce(f.index_select(0, self.order), "sum", lengths=self.lengths, unsafe=True)
-                if self.mass is not None:
-                    f = f / self.mass[:, None]
-                out["forces"] = f.index_select(0, self.force_index)
-            if node_energy:
-                out["node_energy"] = out["node_energy"].index_select(0, self.inverse)
-            return {k: v.cpu().numpy() for k, v in out.items()}
+                    result["dE_dstrain"] *= self.scale
+            return result
         finally:
             if self.weights is not None:
-                model.engine.set_alchemical_weights(_EMPTY, _EMPTY)
-
-
-def _symmetric(receiver, sender, code):
-    # Collision-free keys: two 16-bit atom indices and three 10-bit components.
-    # Because each biased component is in [1,1023], subtraction cannot borrow.
-    src, dst = sender.long(), receiver.long()
-    opposite = ((1024 << 20) + (1024 << 10) + 1024) - code
-    forward = ((dst << 46) | (src << 30)) + code
-    reverse = ((src << 46) | (dst << 30)) + opposite
-    return torch.equal(forward.sort().values, reverse.sort().values)
+                model.engine._set_repeated_weights(0, 0)
 
 
 def _classify(pos, species, system, sender, receiver, shifts, n_species, precision):
-    n, dev = len(pos), pos.device
-    # Validate every index before passing raw device pointers to the row kernels.
-    valid = ((sender >= 0) & (sender < n) & (receiver >= 0) & (receiver < n)).all()
-    valid &= ((species >= 0) & (species < n_species) & (system == 0)).all()
-    if not valid.item():
-        raise ValueError("invalid atom, species or system index in repeated graph")
-    if not pos.isfinite().all().item():
-        return None
-    receiver, order = torch.sort(receiver)
-    sender = sender.index_select(0, order)
-    shifts = shifts.index_select(0, order)
-    ids = torch.arange(n + 1, dtype=torch.int32, device=dev)
-    off = torch.searchsorted(receiver, ids, out_int32=True)
+    n, e, dev = len(pos), len(sender), pos.device
     cap = 1 << (2 * n).bit_length()
+    off = torch.empty(n + 1, dtype=torch.int32, device=dev)
     slots = torch.empty(cap, dtype=torch.int32, device=dev)
     status = torch.empty(7, dtype=torch.int32, device=dev)
-    direction, nbr = torch.empty_like(sender), torch.empty_like(sender)
+    perm, direction, nbr = (torch.empty_like(sender) for _ in range(3))
     temp, label, fourth = (torch.empty_like(species) for _ in range(3))
-    pack = (off, sender, pos, shifts, species, direction, nbr, slots, temp, label, fourth, status)
-    _core._repeated_classes(n, cap, *(x.data_ptr() for x in pack), torch.cuda.current_stream().cuda_stream)
+    stream = torch.cuda.current_stream().cuda_stream
+    pack = (system, receiver, perm, off, sender, pos, shifts, species, direction, nbr, slots,
+            temp, label, fourth, status)
+    _core._repeated_classes(n, e, n_species, cap, *(x.data_ptr() for x in pack), stream)
     info = status.tolist()
+    if info[0] & 1:
+        raise ValueError("invalid atom, species or system index in repeated graph")
     if info[0] or 10 * info[1] >= 9 * n or 2 * info[6] >= n:
         return None
-    if not _symmetric(receiver, nbr, direction):
-        return None
 
-    # Canonical representatives remove the hash table's insertion order.
-    owners = torch.full_like(label, n)
-    owners.scatter_reduce_(0, label.long(), ids[:-1], "amin")
-    owner = owners.index_select(0, label)
-    roots, inv, size = torch.unique(owner, sorted=True, return_inverse=True, return_counts=True)
+    # Only O(N) integers cross to the host at setup. Keeping the complete
+    # edge table on the GPU avoids starting a general-purpose GPU sort.
+    labels = label.cpu().numpy()
+    ids = np.arange(n, dtype=np.int32)
+    first = np.full(n, n, dtype=np.int32)
+    np.minimum.at(first, labels, ids)
+    owners = first[labels]
     split = info[6] > info[4]
     if split and precision != "fp64":
-        # A defect can send thousands of weighted gradients to a single
-        # fp32 row. Keep one real representative per 128 members instead.
-        # The fourth-round force groups and all directed edge vectors stay exact.
-        perm = torch.argsort(inv, stable=True)
-        starts = size.cumsum(0) - size
-        rows = inv[perm]
-        bucket = (torch.arange(n, device=dev) - starts[rows]) // 128
-        key = torch.empty_like(inv)
-        key[perm] = rows * n + bucket
-        _, inv, size = torch.unique(key, sorted=True, return_inverse=True, return_counts=True)
-        roots = torch.full_like(size, n)
-        roots.scatter_reduce_(0, inv, ids[:-1].long(), "amin")
-        owner = roots[inv]
-    select = (owner == ids[:-1]).index_select(0, receiver).nonzero().flatten()
-    src = inv.index_select(0, nbr.index_select(0, select)).int()
-    dst = inv.index_select(0, receiver.index_select(0, select)).int()
-    codes = direction.index_select(0, select)
-    vec = torch.stack([((codes >> b) & 1023) - 512 for b in (20, 10, 0)], 1).double() / 64
-    inputs = (pos.new_zeros((len(roots), 3)), species.index_select(0, roots),
-              torch.zeros_like(roots, dtype=torch.int32), src, dst, vec)
-    sizes = size.cpu().numpy()
+        # Bound the number of weighted gradients landing on one fp32 row.
+        order = np.argsort(owners, kind="stable")
+        rows = owners[order]
+        start = np.maximum.accumulate(np.where(np.r_[True, rows[1:] != rows[:-1]], ids, 0))
+        owners[order] = order[ids - (ids - start) % 128]
+    roots = ids[owners == ids]
+    inv = (owners == ids).cumsum(dtype=np.int32)[owners] - 1
+    sizes = np.bincount(inv)
+    degrees = np.diff(off.cpu().numpy())[roots]
+    dest = np.r_[np.int32(0), degrees.cumsum(dtype=np.int32)]
+    edges = int(dest[-1])
+    if not edges:
+        return None
+
+    def upload(a):
+        return torch.as_tensor(a, device=dev)
+
+    src = torch.empty(edges, device=dev, dtype=torch.int32)
+    dst = torch.empty_like(src)
+    vec = torch.empty((edges, 3), device=dev, dtype=torch.float64)
+    pack = (off, upload(roots), upload(inv), upload(dest), direction, nbr, src, dst, vec)
+    _core._repeated_compact(len(roots), *(x.data_ptr() for x in pack), stream)
+    inputs = (upload(np.zeros((len(roots), 3))), upload(species.cpu().numpy()[roots]),
+              upload(np.zeros(len(roots), dtype=np.int32)), src, dst, vec)
     uniform = bool((sizes == sizes[0]).all())
     scale = int(sizes[0]) if uniform else 1
-    weights = None if uniform else (sizes.astype(np.float64), np.ones(len(src), np.float64))
+    weights = None if uniform else upload(sizes.astype(np.float64))
+    inverse = pack[2]
     if split:
-        # One fourth-round class can span several sixth-round representatives.
-        _, force_index, population = torch.unique(fourth, sorted=True, return_inverse=True, return_counts=True)
-        groups = force_index.index_select(0, roots)
-        order = torch.argsort(groups, stable=True)
-        lengths = torch.bincount(groups, minlength=len(population))
-        mass = population.double() / scale
+        # Force support is four hops. Several sixth-round representatives
+        # can contribute to one force, in canonical root order.
+        _, force_index, population = np.unique(fourth.cpu().numpy(), return_inverse=True, return_counts=True)
+        groups = force_index[roots]
+        order = upload(np.argsort(groups, kind="stable").astype(np.int32))
+        starts = upload(np.r_[np.int32(0), np.bincount(groups).cumsum(dtype=np.int32)])
+        mass = upload(population / scale)
+        force_index = upload(force_index.astype(np.int32))
     else:
-        order = lengths = None
-        force_index = inv
-        mass = None if uniform else size.double()
-    return _Plan(inputs, next_graph_version(), weights, scale, inv, order, lengths, force_index, mass)
+        order = starts = None
+        force_index = inverse
+        mass = None if uniform else upload(sizes.astype(np.float64))
+    return _Plan(inputs, next_graph_version(), weights, scale, inverse, order, starts, force_index, mass)
+
+
+def _on_grid(x):
+    # A cheap necessary condition for common-origin host coordinates. The
+    # CUDA kernel still verifies every edge and every reverse endpoint.
+    delta = (x[1:5] - x[:1]) * 64
+    return np.array_equal(delta, np.trunc(delta))
 
 
 class Repeated:
     """One graph-local classification, reused only after exact content checks."""
 
-    def __init__(self):
+    def __init__(self, automatic=False):
+        self.automatic = automatic
+        self.ready = False
+        self.previous = None
+        self.seen = 0
+        self.changed = None
         self.plan = None
         self.snapshot = None
         self.version = None
+
+    def _disable(self, graph):
+        # An automatic miss stays on the ordinary path until the caller
+        # prepares a new graph. Moving inputs pay no per-step device checks.
+        self.plan = self.snapshot = self.previous = self.changed = None
+        graph._repeated = None
+
+    def _stable(self, x, n):
+        if isinstance(x, np.ndarray):
+            if x.dtype != np.float64 or x.shape != (n, 3) or not _on_grid(x):
+                return False
+            if self.previous is None:
+                self.previous = x.copy()
+            elif not isinstance(self.previous, np.ndarray) or not np.array_equal(self.previous, x):
+                return False
+        elif isinstance(x, torch.Tensor) and x.is_cuda and x.shape == (n, 3) and x.dtype == torch.float64:
+            # Admission only. Avoid lazy loading a device comparison kernel.
+            # Subsequent hits compare every field on device in a single launch.
+            return self._stable(x.detach().cpu().numpy(), n)
+        else:
+            return False
+        self.seen += 1
+        return True
 
     def evaluate(self, model, graph, forces, virial, node_energy):
         n, e = len(graph.positions), len(graph.sender)
@@ -158,17 +185,32 @@ class Repeated:
                 and not model.takes_system_inputs and model._hx_id is None and model._head_id is None
                 and model.r_max == 6.0 and " ".join(op.op for op in model.program.ops) in (_MP, _MPA)):
             return None
-        # Host updates are common in MD. A few coordinates can rule out a
-        # common lattice before a device transfer. Acceptance still requires
-        # every directed edge vector to pass the exact CUDA check.
         x = graph.positions
-        if isinstance(x, np.ndarray) and x.dtype == np.float64 and x.shape == (n, 3):
-            delta = (x[1:5] - x[:1]) * 64
-            if not np.array_equal(delta, np.trunc(delta)):
-                self.plan = self.snapshot = None
+        if self.automatic and not self.ready:
+            if not self._stable(x, n):
+                self._disable(graph)
                 return None
+            # Wait for demonstrated reuse. A smaller full evaluation saves
+            # less per call, so demand a longer run before classifying.
+            if self.seen < (3 if n >= 16384 else 5):
+                return None
+            self.previous = None
+            self.ready = True
+        elif isinstance(x, np.ndarray) and x.dtype == np.float64 and x.shape == (n, 3) and not _on_grid(x):
+            self.plan = self.snapshot = None
+            if self.automatic:
+                self._disable(graph)
+            return None
         with torch.cuda.device(model._cuda_index()), torch.no_grad():
-            return self._evaluate(model, graph, n, e, forces, virial, node_energy)
+            try:
+                out = self._evaluate(model, graph, n, e, forces, virial, node_energy)
+            except torch.cuda.OutOfMemoryError:
+                if not self.automatic:
+                    raise
+                out = None
+            if self.automatic and out is None:
+                self._disable(graph)
+            return out
 
     def _evaluate(self, model, g, n, e, forces, virial, node_energy):
         dev = torch.device("cuda", model._cuda_index())
@@ -187,23 +229,27 @@ class Repeated:
 
         # A version alone says nothing about coordinates, cell shifts or in-place
         # edits through another view. Compare actual values, including topology.
-        key = (g.version, model._cuda_index(), len(model.atomic_numbers), model.precision)
-        if self.snapshot is None or key != self.version or not all(
-                torch.equal(x, old) for x, old in zip(arrays, self.snapshot)):
-            self.plan = self.snapshot = None
-            # A necessary condition for the lattice encoding. Reject moving
-            # off-grid frames before sorting or allocating edge-sized scratch.
-            pos, _, _, sender, receiver, shifts = arrays
-            s, r = sender[:32], receiver[:32]
-            if not ((s >= 0) & (s < n) & (r >= 0) & (r < n)).all().item():
-                raise ValueError("invalid atom index in repeated graph")
-            v = (pos.index_select(0, r) - pos.index_select(0, s) + shifts[:32]) * 64
-            if not torch.equal(v, v.trunc()):
-                return None
-            plan = _classify(*arrays, len(model.atomic_numbers), model.precision)
-            self.snapshot = tuple(x.clone() for x in arrays)
-            self.plan = plan
-            self.version = key
-        if self.plan is None:
+        key = (g.version, model._cuda_index(), len(model.atomic_numbers), model.precision, n, e)
+        if self.snapshot is not None and key == self.version:
+            _core._repeated_changed(n, e, *(x.data_ptr() for x in (*arrays, *self.snapshot)),
+                                    self.changed.data_ptr(), torch.cuda.current_stream().cuda_stream)
+            if not self.changed.item():
+                if self.plan is None:
+                    return None
+                return self.plan.compute(model, forces, virial, node_energy)
+        if self.automatic and self.snapshot is not None:
             return None
-        return self.plan.compute(model, forces, virial, node_energy)
+        self.plan = self.snapshot = None
+        # Reserve space for classification scratch and the saved inputs.
+        if self.automatic and torch.cuda.mem_get_info(dev)[0] < 160 * e + 512 * n + (256 << 20):
+            return None
+        plan = _classify(*arrays, len(model.atomic_numbers), model.precision)
+        if self.automatic and (plan is None or len(plan.inputs[0]) * 4 > n or len(plan.inputs[3]) * 4 > e):
+            return None
+        self.changed = torch.empty((), device=dev, dtype=torch.int32)
+        self.snapshot = tuple(x.clone() for x in arrays)
+        self.plan = plan
+        self.version = key
+        if plan is None:
+            return None
+        return plan.compute(model, forces, virial, node_energy)

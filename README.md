@@ -105,7 +105,9 @@ See the [single-call timings](docs/performance.md#single-call-timing-on-b200) fo
 
 For a large crystal with exactly repeated local environments, CUDA can reuse a
 [compressed graph](docs/guide/compute.md#repeated-crystals) across calls with
-`model.device_graph(graph, repeated=True)`. The option is experimental and off by default.
+`model.device_graph(graph)`. SM100 tries grouping after several unchanged calls.
+Use `repeated=False` to keep the full graph. For moving structures on CPU or CUDA,
+`model.compute(atoms, skin=0.5)` reuses a neighbour list while its displacement and strain bound holds.
 
 ## Documentation
 

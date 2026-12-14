@@ -5,7 +5,7 @@ your own structures, see [Export a model](guide/export.md).
 
 ## Repeated environments
 
-With `device_graph(..., repeated=True)`, equality of labels requires equal
+Automatic and explicit grouping require equal
 species and edge vectors, including periodic images. A hash match alone
 cannot merge rows. Four rounds cover the forward and reverse dependencies
 of a two-interaction force on a symmetric graph. Two more preserve the
@@ -15,9 +15,14 @@ The engine sums each class's forces and divides by its population.
 The grouped and original paths can use different kernels, reduction orders
 and weights. Their floating-point outputs can differ even with
 `TM_DETERMINISTIC=1`. That switch concerns repeatability within one path.
+A weighted representative can receive thousands of edges after grouping.
+For deterministic fp64 gradients the engine sums these contributions by
+sender to avoid overflowing a fixed-point accumulator.
 In fp32 and mixed precision the defect path splits large groups into chunks
 of at most 128 members to reduce rounding in weighted gradients. Use the
-ordinary graph when comparing against an existing bitwise reference.
+ordinary graph (`repeated=False`) when comparing against an existing bitwise reference.
+The default skips automatic grouping in deterministic mode. A positive CUDA
+skin can also change the reduction order relative to a freshly built list.
 
 ## How close to mace-torch
 

@@ -111,6 +111,12 @@ on a shared node. They exclude the first compilation and neighbour search.
 
 ## Timing repeated crystals
 
+Measure the first several calls together when benchmarking the automatic path.
+It waits for reuse before paying the cost of classification. For an isolated
+call or a changing trajectory, use `repeated=False` as the control. For moving
+cells compare `compute(atoms, skin=0.5)` with fresh evaluations including all
+uploads, neighbour rebuilds and returned forces and stress.
+
 Time the [repeated graph option](guide/compute.md#repeated-crystals) on the
 actual structure and precision. Measure neighbour construction, upload and
 the first call separately from warm calls. A changed geometry can require

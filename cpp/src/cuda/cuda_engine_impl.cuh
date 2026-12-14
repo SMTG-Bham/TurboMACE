@@ -541,6 +541,10 @@ struct CudaEngineImpl {
   // alch_uwe [E]); alch is this call's flag, read by the ops (weighted edge_sum and ZBL kernels, no node_div fusion,
   // no fused conv sender pass). Per call, internal order: alch_wn, alch_we, dE/dedge_w alch_ge (the weighted kernels
   // add to it in the backward pass), and the weighted node energies alch_en.
+  // Nonuniform repeated classes weight the energy and its seed only. No
+  // edge weights, edge gradients, or alchemical receiver kernels are needed.
+  const double* repeated_weights = nullptr;
+  int64_t repeated_n = 0;
   bool alch_on = false, alch = false, alch_grad_ready = false;
   int64_t alch_N = 0, alch_E = 0;
   DBuf<double> alch_uwn, alch_uwe, alch_wn, alch_we, alch_ge, alch_en;

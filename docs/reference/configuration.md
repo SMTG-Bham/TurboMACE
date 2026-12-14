@@ -33,16 +33,16 @@ full signatures.
 | `node_energy=True` | Return per-atom energies in input order. |
 | `atom_virial=True` | Return per-atom strain derivatives in eV, shape `(N, 3, 3)`, on CPU, CUDA or Metal. Unavailable on polar or MACELES models, with dispersion, or with reusable `out=` buffers. |
 | `max_atoms` | Target atom count for CUDA GPU-neighbour batches and HIP host-input batches. Smaller CUDA host-neighbour calls do not use it. The automatic target depends on memory. A single larger structure runs alone. |
-| `skin` | Single-structure CPU `compute` accepts a positive neighbour-list skin in Å. The default of zero rebuilds the list each call. |
+| `skin` | Single-structure CPU and CUDA `compute` accepts a positive neighbour-list skin in Å. The default of zero rebuilds the list each call. |
 | `response=True` | Request field-response properties for polar and MACEField models. This requires six additional field evaluations. |
 | `features` | Pass model-specific graph features explicitly. `compute` reads features from the structures. |
 | `check_geometry=True` | Synchronise the CUDA or resident HIP tensor call to check geometry. The default trusts the supplied geometry. |
 | `host_cells` | Supply a matching float64 host copy of tensor cells to avoid a readback for polar or dispersion calculations. |
 
-`device_graph(graph, repeated=False)` controls experimental exact
-[environment grouping](../guide/compute.md#repeated-crystals) for that graph
-only. The default keeps the original graph. CUDA tries grouping on eligible
-calls with `repeated=True`. There is no global switch.
+`device_graph(graph, repeated=None)` selects automatic exact
+[environment grouping](../guide/compute.md#repeated-crystals) on SM100.
+`False` always uses the full graph. `True` tries eligible CUDA calls immediately.
+Automatic grouping is disabled with `TM_DETERMINISTIC=1`.
 
 ## Engine settings
 
@@ -260,7 +260,7 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | `TM_TABLE_DEVICE=0` | Build CUDA spline tables on the host. The default uses the GPU and falls back to the host if GPU scratch allocation fails. |
 | `TM_TAIL_FOLD=0` | Run CUDA final per-system reductions separately. |
 | `TM_TAIL_SMALL=0/1` | Select the small CUDA force/virial reduction (automatic through 1280 atoms). |
-| `TM_ZBL_BLOCK=0/1` | Choose warp (0) or block (1) execution for CUDA ZBL repulsion. The default uses a block up to 4096 atoms. |
+| `TM_ZBL_BLOCK=0/1` | Choose warp (0) or block (1) execution for CUDA ZBL repulsion. The default uses a block up to 4096 atoms. On SM100, eligible paired density and ZBL operations can fuse from three atoms per SM with 32–64 edges per atom, a 1794-column spline and regular fp32 or fp64. Deterministic mode and explicit block settings suppress this extension. |
 | `TM_ZBL_TABLE=0`, `TM_ZBL_DV=0`, `TM_ZBL_DV_WARP=0` | Independently disable the CUDA ZBL species-pair table, cached radial derivatives, or caching them above the block kernel's sizes. |
 | `TM_ZERO_FOLD=0` | Zero CUDA gradients in separate launches. |
 

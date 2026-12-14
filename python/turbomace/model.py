@@ -1870,22 +1870,27 @@ class TurboMACE:
         self._flush_notices()
         return True
 
-    def device_graph(self, g: Graph, *, repeated: bool = False) -> Graph:
+    def device_graph(self, g: Graph, *, repeated: bool | None = None) -> Graph:
         """A copy of ``g`` for repeated :meth:`compute_graph` calls on one topology (an MD loop without ASE).
 
         On a CUDA model the copy's arrays are torch tensors on the model's device (float64 positions and Cartesian
         shifts, int32 indices), which :meth:`compute_graph` reads in place: a call copies only the host arrays
-        assigned to the copy since (typically the positions), and gives the bits of ``compute_graph(g)``. On the other
+        assigned to the copy since (typically the positions), using the full or grouped path described below. On the other
         engines the arrays are contiguous host copies in the engine's dtypes. A negative ``g.version`` (as from
         :func:`~turbomace.neighbors.build_graph`) is replaced by :func:`~turbomace.next_graph_version`, so the
         engine keeps its graph metadata between calls instead of rebuilding it every call.
 
-        Set ``repeated=True`` to try exact environment grouping on CUDA for one repeated
+        By default (``repeated=None``) SM100 tries exact grouping on an unchanged
+        graph after several calls. The trial requires 4,096–65,535 atoms, 16–128
+        edges per atom on average and at least a fourfold reduction of both rows
+        and edges. A failed trial or movement disables it for this device graph.
+        Deterministic mode skips automatic grouping. Use ``repeated=False`` to
+        keep the full graph, or ``repeated=True`` to try grouping immediately on one
         crystal. The MP-0 and MPA-0 two-interaction paths support fp64, fp32 and mixed.
         Eligible symmetric graphs have 1,024–65,535 atoms and exact 1/64 Å edge components.
         The copy caches the classification while the graph and geometry are unchanged.
         All outputs are recomputed. Floating-point reductions can differ from full evaluation.
-        Ineligible calls use the full graph. Leave this off for disordered or moving systems.
+        Ineligible calls use the full graph. Use False to avoid checks on moving systems.
 
         Typical loop::
 
@@ -1913,11 +1918,21 @@ class TurboMACE:
             arrays.append(np.array(sh, dtype=np.int32 if sh.dtype.kind in "iu" else np.float64, order="C",
                                    copy=True).reshape(-1, 3))
         graph = Graph(arrays[0], arrays[1], arrays[2], arrays[3], arrays[4], arrays[5], int(g.n_systems), version)
-        if repeated and self.is_cuda:
+        auto = (repeated is None and self.is_cuda and graph.n_systems == 1
+                and 4096 <= len(graph.positions) <= 65535
+                and 16 * len(graph.positions) <= len(graph.sender) <= 128 * len(graph.positions)
+                and env_get("TM_DETERMINISTIC") in (None, "", "0")
+                and self.engine._repeated_allowed and self._sm100_repeated())
+        if (auto or repeated) and self.is_cuda:
             from ._repeated import Repeated
 
-            graph._repeated = Repeated()
+            graph._repeated = Repeated(automatic=auto)
         return graph
+
+    def _sm100_repeated(self):
+        import torch
+
+        return torch.cuda.get_device_capability(self._cuda_index()) == (10, 0)
 
     def _device_graph_cuda(self, fields, dtypes):
         """:meth:`device_graph`'s arrays on a CUDA model: new contiguous allocations on the model's device (never views

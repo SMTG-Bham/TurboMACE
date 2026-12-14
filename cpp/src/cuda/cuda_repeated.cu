@@ -51,7 +51,53 @@ __device__ void sort_long(int* codes, int* nbr, unsigned degree, int* status) {
     if (codes[k] == codes[k - 1]) atomicOr(status, 4);
 }
 
-__global__ void order_rows(const int* off, const int* sender, const double* pos, const double* shift,
+// Group unsorted edges into rows without loading a general GPU sort library.
+// Rejected edges are omitted from both passes, so no invalid index reaches
+// any row kernel. The direction sort below makes scatter order immaterial.
+__global__ void count_rows(int n, int e, int ns, const int* species, const int* system, const double* x,
+                           const int* sender, const int* receiver, int* counts, int* flags) {
+  const int k = blockIdx.x * blockDim.x + threadIdx.x;
+  if (k < n) {
+    if (system[k] || unsigned(species[k]) >= unsigned(ns)) atomicOr(flags, 1);
+    for (int d = 0; d < 3; ++d)
+      if (!isfinite(x[3*k+d])) atomicOr(flags, 2);
+  }
+  if (k < e) {
+    if (unsigned(sender[k]) >= unsigned(n) || unsigned(receiver[k]) >= unsigned(n)) atomicOr(flags, 1);
+    else atomicAdd(counts + receiver[k], 1);
+  }
+}
+
+// At most 65535 rows, one block. Each thread scans a contiguous strip.
+__global__ void offsets_of(int n, int* counts, int* off) {
+  __shared__ int totals[256];
+  const int t = threadIdx.x, begin = (t*n)/256, end = ((t+1)*n)/256;
+  int sum = 0;
+  for (int i = begin; i < end; ++i) sum += counts[i];
+  totals[t] = sum;
+  __syncthreads();
+  for (int d = 1; d < 256; d *= 2) {
+    int prev = t < d ? 0 : totals[t-d];
+    __syncthreads();
+    totals[t] += prev;
+    __syncthreads();
+  }
+  if (t == 255) off[n] = totals[t];
+  int base = totals[t] - sum;
+  for (int i = begin; i < end; ++i) {
+    const int size = counts[i];
+    off[i] = counts[i] = base;
+    base += size;
+  }
+}
+
+__global__ void index_rows(int n, int e, const int* sender, const int* receiver, int* cursors, int* order) {
+  const int k = blockIdx.x * blockDim.x + threadIdx.x;
+  if (k < e && unsigned(sender[k]) < unsigned(n) && unsigned(receiver[k]) < unsigned(n))
+    order[atomicAdd(cursors + receiver[k], 1)] = k;
+}
+
+__global__ void order_rows(const int* off, const int* order, const int* sender, const double* pos, const double* shift,
                            int* direction, int* nbr, int* status) {
   const int i = blockIdx.x, lane = threadIdx.x;
   const int lo = off[i], hi = off[i + 1];
@@ -63,8 +109,8 @@ __global__ void order_rows(const int* off, const int* sender, const double* pos,
   if (degree > kSmall) {
     for (unsigned k = lane; k < unsigned(degree); k += 32) {
       const int e = lo + k;
-      direction[e] = encode(i, sender[e], e, pos, shift, status);
-      nbr[e] = sender[e];
+      direction[e] = encode(i, sender[order[e]], order[e], pos, shift, status);
+      nbr[e] = sender[order[e]];
     }
     __syncwarp();
     sort_long(direction + lo, nbr + lo, degree, status);
@@ -75,7 +121,7 @@ __global__ void order_rows(const int* off, const int* sender, const double* pos,
   // ties so even a rejected row never writes the same output slot twice.
   __shared__ int codes[kSmall];
   for (int k = lane; k < degree; k += 32)
-    codes[k] = encode(i, sender[lo+k], lo+k, pos, shift, status);
+    codes[k] = encode(i, sender[order[lo+k]], order[lo+k], pos, shift, status);
   __syncwarp();
   for (int k = lane; k < degree; k += 32) {
     const int code = codes[k];
@@ -86,7 +132,44 @@ __global__ void order_rows(const int* off, const int* sender, const double* pos,
       if (a == code && t != k) atomicOr(status, 4);
     }
     direction[lo+rank] = code;
-    nbr[lo+rank] = sender[lo+k];
+    nbr[lo+rank] = sender[order[lo+k]];
+  }
+}
+
+// Each row has unique directions after order_rows. An opposite vector with
+// the opposite endpoints must exist, including for repeated periodic images.
+__global__ void verify_reverse(const int* off, const int* dir, const int* nbr, int* status) {
+  const int i = blockIdx.x;
+  for (int k = off[i] + threadIdx.x; k < off[i+1]; k += 32) {
+    const int j = nbr[k], end = off[j+1];
+    const int want = (1024 << 20) + (1024 << 10) + 1024 - dir[k];
+    int lo = off[j], hi = end;
+    while (lo < hi) {
+      const int mid = (lo + hi) / 2;
+      if (dir[mid] < want) lo = mid + 1;
+      else hi = mid;
+    }
+    if (lo == end || dir[lo] != want || nbr[lo] != i) atomicOr(status, 8);
+  }
+}
+
+// Check all six arrays in one pass and one host synchronization. A bit
+// difference (even the sign of zero) is a conservative cache miss.
+struct Fields {
+  const unsigned* p[6];
+};
+__global__ void compare_fields(Fields x, Fields ref, int n, int e, int* changed) {
+  const unsigned sizes[6] = {6u*n, unsigned(n), unsigned(n), unsigned(e), unsigned(e), 6u*e};
+  unsigned long long b = blockIdx.x;
+  for (int f = 0; f < 6; ++f) {
+    const unsigned blocks = (unsigned(sizes[f]) + blockDim.x - 1) / blockDim.x;
+    if (b < blocks) {
+      const unsigned k = b * blockDim.x + threadIdx.x;
+      const bool diff = k < unsigned(sizes[f]) && x.p[f][k] != ref.p[f][k];
+      if (__syncthreads_or(diff) && !threadIdx.x) atomicOr(changed, 1);
+      return;
+    }
+    b -= blocks;
   }
 }
 
@@ -135,19 +218,112 @@ __global__ void refine(const int* off, const int* dir, const int* nbr, const int
   }
 }
 
+// Gather only representative rows and rebuild their exact shifts.
+__global__ void compact_rows(const int* off, const int* roots, const int* inverse, const int* dest,
+                             const int* dir, const int* nbr, int* src, int* dst, double* shifts) {
+  int i = blockIdx.x, r = roots[i];
+  for (int k = off[r] + threadIdx.x; k < off[r+1]; k += 32) {
+    int a = dest[i] + k - off[r];
+    src[a] = inverse[nbr[k]];
+    dst[a] = i;
+    for (int d = 0; d < 3; ++d)
+      shifts[3LL*a+d] = (((dir[k] >> (20-10*d)) & 1023) - 512) / 64.;
+  }
+}
+
+// Include each representative in a fixed order, once per force class.
+// Accumulate in double, then expand to the original atom order on device.
+__global__ void reduce_forces(int groups, const int* starts, const int* order, const double* f, double* out) {
+  const int t = blockIdx.x * blockDim.x + threadIdx.x;
+  if (t >= 3*groups) return;
+  const int i = t/3, d = t%3;
+  double sum = 0;
+  for (int j = starts[i]; j < starts[i+1]; ++j) sum += f[3*order[j]+d];
+  out[t] = sum;
+}
+
+__global__ void lift(int n, const int* group, const int* owner, const double* mass, const double* f,
+                     const double* energy, double* forces, double* site) {
+  const int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i >= n) return;
+  if (forces) {
+    const int j = group[i];
+    for (int d = 0; d < 3; ++d)
+      forces[3*i+d] = mass ? f[3*j+d] / mass[j] : f[3*j+d];
+  }
+  if (site) site[i] = energy[owner[i]];
+}
+
 }  // namespace
 
-void cuda_repeated_classes(int n, int cap, uintptr_t off, uintptr_t sender, uintptr_t pos, uintptr_t shift,
+void cuda_repeated_lift(int n, int groups, uintptr_t group, uintptr_t owner, uintptr_t mass,
+                        uintptr_t starts, uintptr_t order, uintptr_t scratch, uintptr_t f, uintptr_t energy,
+                        uintptr_t forces, uintptr_t site, uintptr_t stream) {
+  using cuda_detail::check_buffer_cuda;
+  if (n <= 0 || n >= 65536 || groups < 0 || groups > n || (forces && (!group || !f)) ||
+      (site && (!owner || !energy)) || (groups && (!starts || !order || !scratch || !f)))
+    throw std::invalid_argument("repeated lift: invalid arrays");
+  auto s = reinterpret_cast<cudaStream_t>(stream);
+  auto values = reinterpret_cast<const double*>(f);
+  if (groups) {
+    auto sums = reinterpret_cast<double*>(scratch);
+    reduce_forces<<<(3*groups+255)/256, 256, 0, s>>>(groups, reinterpret_cast<const int*>(starts),
+        reinterpret_cast<const int*>(order), values, sums);
+    check_buffer_cuda(cudaGetLastError(), "repeated force reduction");
+    values = sums;
+  }
+  lift<<<(n+255)/256, 256, 0, s>>>(n, reinterpret_cast<const int*>(group), reinterpret_cast<const int*>(owner),
+      reinterpret_cast<const double*>(mass), values, reinterpret_cast<const double*>(energy),
+      reinterpret_cast<double*>(forces), reinterpret_cast<double*>(site));
+  check_buffer_cuda(cudaGetLastError(), "repeated lift");
+}
+
+void cuda_repeated_compact(int count, uintptr_t off, uintptr_t roots, uintptr_t inverse, uintptr_t dest,
+                           uintptr_t dir, uintptr_t nbr, uintptr_t src, uintptr_t dst, uintptr_t shifts,
+                           uintptr_t stream) {
+  if (count <= 0 || !off || !roots || !inverse || !dest || !dir || !nbr || !src || !dst || !shifts)
+    throw std::invalid_argument("repeated rows: missing inputs");
+  compact_rows<<<count, 32, 0, reinterpret_cast<cudaStream_t>(stream)>>>(
+      reinterpret_cast<const int*>(off), reinterpret_cast<const int*>(roots), reinterpret_cast<const int*>(inverse),
+      reinterpret_cast<const int*>(dest), reinterpret_cast<const int*>(dir), reinterpret_cast<const int*>(nbr),
+      reinterpret_cast<int*>(src), reinterpret_cast<int*>(dst), reinterpret_cast<double*>(shifts));
+  cuda_detail::check_buffer_cuda(cudaGetLastError(), "repeated rows compact");
+}
+
+void cuda_repeated_changed(int n, int e, uintptr_t pos, uintptr_t sp, uintptr_t sys, uintptr_t src,
+                           uintptr_t dst, uintptr_t shift, uintptr_t x0, uintptr_t s0, uintptr_t y0,
+                           uintptr_t a0, uintptr_t b0, uintptr_t h0, uintptr_t changed, uintptr_t stream) {
+  using cuda_detail::check_buffer_cuda;
+  if (n <= 0 || n >= 65536 || e <= 0 || e >= (1<<29) || !changed)
+    throw std::invalid_argument("repeated inputs: invalid sizes or status");
+  const uintptr_t inputs[] = {pos, sp, sys, src, dst, shift, x0, s0, y0, a0, b0, h0};
+  Fields x, ref;
+  for (int i = 0; i < 6; ++i) {
+    if (!inputs[i] || !inputs[i+6])
+      throw std::invalid_argument("repeated inputs: null pointer");
+    x.p[i] = reinterpret_cast<const unsigned*>(inputs[i]);
+    ref.p[i] = reinterpret_cast<const unsigned*>(inputs[i+6]);
+  }
+  auto s = reinterpret_cast<cudaStream_t>(stream);
+  auto flag = reinterpret_cast<int*>(changed);
+  check_buffer_cuda(cudaMemsetAsync(flag, 0, sizeof(int), s), "repeated inputs clear");
+  const unsigned blocks = (6u*n+255)/256 + 2*((n+255)/256) + 2*((e+255)/256) + (6u*e+255)/256;
+  compare_fields<<<blocks, 256, 0, s>>>(x, ref, n, e, flag);
+  check_buffer_cuda(cudaGetLastError(), "repeated inputs compare");
+}
+
+void cuda_repeated_classes(int n, int e, int ns, int cap, uintptr_t system, uintptr_t receiver, uintptr_t order,
+                           uintptr_t off, uintptr_t sender, uintptr_t pos, uintptr_t shift,
                            uintptr_t species, uintptr_t direction, uintptr_t nbr, uintptr_t slots, uintptr_t temp,
                            uintptr_t label, uintptr_t fourth, uintptr_t status, uintptr_t stream) {
   using cuda_detail::check_buffer_cuda;
-  if (n <= 0 || cap <= n || (cap & (cap - 1)))
+  if (n <= 0 || n >= 65536 || e <= 0 || e >= (1<<29) || ns <= 0 || cap <= n || (cap & (cap - 1)))
     throw std::invalid_argument("repeated classes: require positive n and power-of-two capacity greater than n");
-  if (!off || !sender || !pos || !shift || !species || !direction || !nbr || !slots || !temp ||
+  if (!receiver || !order || !system || !off || !sender || !pos || !shift || !species || !direction || !nbr || !slots || !temp ||
       !label || !fourth || !status)
     throw std::invalid_argument("repeated classes: null device array");
   auto s = reinterpret_cast<cudaStream_t>(stream);
-  auto offsets = reinterpret_cast<const int*>(off);
+  auto offsets = reinterpret_cast<int*>(off);
   auto codes = reinterpret_cast<int*>(direction);
   auto nodes = reinterpret_cast<int*>(nbr);
   auto flags = reinterpret_cast<int*>(status);
@@ -155,9 +331,21 @@ void cuda_repeated_classes(int n, int cap, uintptr_t off, uintptr_t sender, uint
   auto result = reinterpret_cast<int*>(label);
   auto scratch = reinterpret_cast<int*>(temp);
   check_buffer_cuda(cudaMemsetAsync(flags, 0, 7*sizeof(int), s), "repeated classes status");
-  order_rows<<<n, 32, 0, s>>>(offsets, reinterpret_cast<const int*>(sender), reinterpret_cast<const double*>(pos),
+  auto snd = reinterpret_cast<const int*>(sender);
+  auto rec = reinterpret_cast<const int*>(receiver);
+  auto perm = reinterpret_cast<int*>(order);
+  auto xyz = reinterpret_cast<const double*>(pos);
+  check_buffer_cuda(cudaMemsetAsync(scratch, 0, n*sizeof(int), s), "repeated row counts");
+  count_rows<<<((e > n ? e : n)+255)/256, 256, 0, s>>>(n, e, ns, reinterpret_cast<const int*>(species),
+      reinterpret_cast<const int*>(system), xyz, snd, rec, scratch, flags);
+  offsets_of<<<1, 256, 0, s>>>(n, scratch, offsets);
+  index_rows<<<(e+255)/256, 256, 0, s>>>(n, e, snd, rec, scratch, perm);
+  check_buffer_cuda(cudaGetLastError(), "repeated classes row indices");
+  order_rows<<<n, 32, 0, s>>>(offsets, perm, snd, xyz,
                                reinterpret_cast<const double*>(shift), codes, nodes, flags);
   check_buffer_cuda(cudaGetLastError(), "repeated classes order rows");
+  verify_reverse<<<n, 32, 0, s>>>(offsets, codes, nodes, flags);
+  check_buffer_cuda(cudaGetLastError(), "repeated classes verify reverse");
   const int* prev = reinterpret_cast<const int*>(species);
   for (int round = 1; round <= 6; ++round) {
     int* next = (round & 1) ? scratch : result;

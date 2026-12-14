@@ -2932,7 +2932,8 @@ struct CReadout : COp {
   // clears before it (own gradient buffers, zero_init, zero_before). One launch less, z computed once, the same bits.
   bool fb_ok(CudaEngineImpl& E) const {
     static const bool on = env_on("TM_RO_FB");
-    if (!on || !E.last_grads || out != E.E_id || E.halo.on || E.lr || E.alch || E.active_tile_rows > 0 ||
+    if (!on || !E.last_grads || out != E.E_id || E.halo.on || E.lr || E.alch || E.repeated_weights ||
+        E.active_tile_rows > 0 ||
         E.checkpoint || E.energy_tiled || E.ops.empty() || E.ops.back().get() != this)
       return false;
     // (TM_SYMLIN takes precedence: when the contraction's kernels do this op's forward or backward, they save two

@@ -247,7 +247,10 @@ or MPA-0 medium export, run
 python -m bench.repeated_788 --model /path/to/mp0_medium.tmace --precision fp64
 ```
 
-The benchmark compares identical outputs with and without grouping. It reports
+The benchmark checks numerical agreement and times the full graph, immediate
+grouping and the automatic policy. For moving systems run
+`python -m bench.moving_graph_777 --model /path/to/mpa0.tmace`. It compares
+deforming-cell calls and full NVE runs, including a molten aluminium fixture. It reports
 graph construction, upload plus first call, two warm timing blocks in opposite
 order, peak process RSS, peak Torch allocation during warm calls and a device
 memory snapshot. For operation profiles run with `TM_PROFILE=1` and `--profile`.

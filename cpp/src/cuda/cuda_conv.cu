@@ -2192,14 +2192,17 @@ struct CConv : COp {
   // and taken by this call where its pass allows: fixed point only on the automatic dE/dH choice (an explicit
   // TM_CONV_GHBUF / engine.conv_ghbuf of 0 or 1 keeps the sender kernels or the rows)
   bool ga_take(CudaEngineImpl& E) const {
-    return conv_atomic_env() || (E.gh_mode < 0 && !E.halo.on && ga_fixed(!spline_w(E)));
+    // Compressing a defective crystal can direct thousands of edges to one sender.
+    // The two fixed-point limbs only guarantee no wrap below 4096 contributions.
+    // Keep floating atomics or the deterministic sender reduction for weighted graphs.
+    return conv_atomic_env() || (!E.repeated_weights && E.gh_mode < 0 && !E.halo.on && ga_fixed(!spline_w(E)));
   }
   // this conv's backward takes the fixed-point receiver pass on an untiled call of E (the planner's view of
   // backward()'s test, before the call): it then needs no per-edge dE/dH rows (conv_fixed_all). Alchemical calls: their
   // variant, built here at the first such call
   bool fixed_planned(CudaEngineImpl& E) {
     if (E.gh_mode >= 0 || conv_atomic_env() || !conv_fixed_env() || !E.val(in[0]).needs_grad) return false;
-    if (conv_fuse_env() == 1 || E.halo.on) return false;  // (the fused pass; the halo exchange: ga_take)
+    if (conv_fuse_env() == 1 || E.halo.on || E.repeated_weights) return false;  // match ga_take
     const bool wm = !spline_w(E), av = alch_variant(E);
     if (av && !alch_tried[wm ? 1 : 0]) build_alch(E, wm);
     const bool s = gen_y00;

@@ -1231,6 +1231,12 @@ template <class Impl> void CudaEngineT<Impl>::set_alchemical_weights(const doubl
   E.alch_on = true;
 }
 template <class Impl> bool CudaEngineT<Impl>::alchemical() const { return impl->alch_on; }
+template <class Impl> void CudaEngineT<Impl>::set_repeated_weights(uintptr_t weights, int64_t n) {
+  if (n < 0 || bool(n) != bool(weights) || (weights && !repeated_allowed()))
+    throw std::invalid_argument("invalid repeated graph weights");
+  impl->repeated_weights = reinterpret_cast<const double*>(weights);
+  impl->repeated_n = n;
+}
 template <class Impl> bool CudaEngineT<Impl>::repeated_allowed() const {
   const auto& e = *impl;
   return !e.alch_on && !e.halo.on && e.owned_rows < 0 && !e.lr && !e.atom_vir_out && e.tile_rows == 0 &&
@@ -1958,6 +1964,8 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
   }
   if (g.internal_shifts && Ne && !E.image_cells)
     throw std::invalid_argument("a graph prepared with image shifts needs the cells of every call");
+  if (E.repeated_weights && (N != E.repeated_n || !repeated_allowed()))
+    throw std::invalid_argument("repeated weights require one entry per node on an eligible graph");
   if (E.alch_on) {  // alchemical weights: the untiled plan of a graph from the caller's edge arrays
     if (E.alch_N != N || E.alch_E != Ne)
       throw std::invalid_argument("alchemical weights: one node weight per atom and one edge weight per edge needed");
@@ -2009,8 +2017,8 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
     E.est_S = S;
     E.hk_plan = false;  // the choices below estimate plans without the host keep (choose_hkeep decides it last)
     int64_t rows = E.tile_rows;  // fixed by the user, or chosen when the untiled plan does not fit
-    const bool chooser_rows = rows == 0 && E.auto_tile && !E.alch;  // (alchemical weights: untiled)
-    if (E.alch) rows = 0;
+    const bool chooser_rows = rows == 0 && E.auto_tile && !E.alch && !E.repeated_weights;  // weighted calls run untiled
+    if (E.alch || E.repeated_weights) rows = 0;
     if (chooser_rows) rows = E.choose_tile_rows(N, Ne, grads);  // (also decides the host offload)
     // checkpointing replays only pure ops (the polar geometry is cached per call), receiver tiles leave the layers that
     // hold a polar op whole (they are not row-local), and over domains the polar sums are all-reduced over the ranks
@@ -2039,7 +2047,7 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
     // untiled and the plan does not fit (tiling off, or the user's tile rows 0): checkpoint this call (polar
     // models too)
     // (when the tile chooser picked untiled, the same estimate already found that it fits)
-    const bool chooser_ran = E.tile_rows == 0 && E.auto_tile && !skip_ghosts && !E.alch;
+    const bool chooser_ran = E.tile_rows == 0 && E.auto_tile && !skip_ghosts && !E.alch && !E.repeated_weights;
     if (!E.checkpoint && !E.active_tile_rows && (E.ckpt_mode == 1 || !chooser_ran) &&
         E.choose_checkpoint(N, Ne, grads))
       E.checkpoint = true;
@@ -2150,11 +2158,13 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
       throw std::runtime_error("the graph's edges were dropped for regeneration (regen_edges) but this call's plan is "
                                "not fully tiled: prepare the graph again");
   }
-  if (E.alch && (E.active_tile_rows || E.y_tiled || E.geo_tiled || E.energy_tiled))
+  if ((E.alch || E.repeated_weights) && (E.active_tile_rows || E.y_tiled || E.geo_tiled || E.energy_tiled))
     throw std::runtime_error("alchemical weights: the plan is tiled (internal error)");
-  if (E.alch) {
+  if (E.alch || E.repeated_weights) {
     E.alch_wn.ensure(size_t(std::max<int64_t>(N, 1)));
     E.alch_en.ensure(size_t(std::max<int64_t>(N, 1)));
+  }
+  if (E.alch) {
     E.alch_we.ensure(size_t(std::max<int64_t>(Ne, 1)));
     E.alch_ge.ensure(size_t(std::max<int64_t>(Ne, 1)));
   }
@@ -2306,6 +2316,9 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
         g.sender.p, g.receiver.p, g.vec.p, g.r.p, E.y_tiled ? nullptr : E.values[0].data.p, E.sh_lmax, nY,
         E.geometry_error.p, int(E.sh_yzx), E.r_dead, Ng ? E.values[1].data.p : nullptr);
     });
+  if (E.repeated_weights && N)
+    k_alch_gather<<<nblocks(N, 256), 256, 0, E.stream>>>(N, 0, g.node_perm.p, nullptr,
+                                                         E.repeated_weights, nullptr, E.alch_wn.p, nullptr, nullptr);
   if (E.alch) {  // alchemical weights in internal order; the edge weights scale the harmonics
     if (N || Ne)
       k_alch_gather<<<nblocks(std::max(N, Ne), 256), 256, 0, E.stream>>>(N, Ne, g.node_perm.p, g.edge_perm.p,
@@ -2416,8 +2429,8 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
     CK(cudaMemsetAsync(E.final_node_energy.p + na, 0, sizeof(double) * size_t(N - na), E.stream));
   // TM_TAIL_FOLD: with a backward pass the energies are summed by its first zeroing launch (below)
   static const bool tail_fold = env_on("TM_TAIL_FOLD");
-  const bool fold_e = tail_fold && S && (need_forces || need_virial) && !E.alch;
-  if (E.alch && S) {  // alchemical weights: the energy is sum_j w_j E_j
+  const bool fold_e = tail_fold && S && (need_forces || need_virial) && !E.alch && !E.repeated_weights;
+  if ((E.alch || E.repeated_weights) && S) {  // node weights: the energy is sum_j w_j E_j
     if (N) k_alch_energy<<<nblocks(N, 256), 256, 0, E.stream>>>(N, E.alch_wn.p, node_e, E.alch_en.p);
     k_sys_energy<<<unsigned(S), 256, 256 * sizeof(double), E.stream>>>(g.sys_node_ptr.p, g.sys_nodes.p,
                                                                        E.alch_en.p, (double*)en_p);
@@ -2523,7 +2536,7 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
     return;
   }
   if (E.lr) lr_backward_begin(E);
-  if (N && E.alch)  // alchemical weights: dE/dE_j is the node's weight
+  if (N && (E.alch || E.repeated_weights))  // node weights: dE/dE_j is the node's weight
     k_alch_seed<<<nblocks(N, 256), 256, 0, E.stream>>>(N, E.alch_wn.p, E.values[E.E_id].grad.p);
   else if (N && !E.energy_tiled && !seed_folded) {
     if (E.halo.on)  // ghosts carry no energy
@@ -2977,7 +2990,7 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
   // (alchemical weights: run directly; a captured graph of the unweighted pipeline stays valid for later calls)
   // (phase marks: they synchronise the stream, which a capture forbids)
   const bool graph_eligible = graphs_on && (E.inputs.empty() || input_graphs) && !prof.on && N > 0 &&
-                              !E.atom_vir_out && !(E.lr && lr_boxed(E)) && !E.alch && !E.stage_hook;
+                              !E.atom_vir_out && !(E.lr && lr_boxed(E)) && !E.alch && !E.repeated_weights && !E.stage_hook;
   // Lazy sender lists and per-tile receiver blocks read list sizes back to the host during backward.
   // Host-offload debug statistics do the same. Stream capture forbids those synchronizations, even when
   // TM_GRAPH=1; preserve the memory plan and execute these schedules directly. Stored lists, untiled
