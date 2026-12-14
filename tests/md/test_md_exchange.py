@@ -286,6 +286,7 @@ def _check(est, exact, what, slack=0.0):
     assert np.all(np.abs(mean - exact) <= 4.5 * se + slack * np.abs(exact)), (what, mean, se, exact)
 
 
+@pytest.mark.slow  # 48 replicas x 12000 steps; detailed balance and the double well cover the exchange
 def test_harmonic_oscillators_sample_each_temperature_exactly():
     """Two argon atoms in harmonic wells per replica (6 degrees of freedom, fix_com off), 4 temperatures, 12 groups:
     at every temperature the potential energy has the Gamma(3, kT) moments, <U> = 3 kT and <U^2> = 12 (kT)^2

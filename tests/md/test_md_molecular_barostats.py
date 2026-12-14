@@ -83,7 +83,9 @@ def _gas_volumes(name, structures, constraints, molecular, steps=3000, dt=4.0):
     return np.stack([r.log["volume"][len(r.log) // 5:] for r in res]), res
 
 
-@pytest.mark.parametrize("name", ["crescale", "berendsen", "mtk_iso", "mtk_masked", "piston"])
+# slow: berendsen's molecular branch is CRescale's _move without the velocity scaling
+@pytest.mark.parametrize("name", ["crescale", pytest.param("berendsen", marks=pytest.mark.slow), "mtk_iso",
+                                  "mtk_masked", "piston"])
 def test_ideal_gas_of_rigid_dimers_has_the_volume_statistics_of_free_centres(name):
     """Six rigid dimers with ``molecular=True`` against six free atoms, same barostat: the centres are the particles
     (both have 15 degrees of freedom), so the mean volume agrees within the statistical error; the bonds keep their
@@ -139,7 +141,7 @@ def test_interacting_rigid_dimers_have_the_same_mean_volume_with_atomic_and_mole
         kw = dict(molecular=True) if molecular else {}
         res = MD(LJModel(), ensemble=NPT(Langevin(0.02), CRescale(0.05, compressibility=0.3, tau=400.0, **kw)),
                  timestep=4.0, seed=1, skin=0.5, log_interval=10, noise="hash", constraints=cons).run(
-            [a.copy() for a in systems], steps=6000, temperature=60.0)
+            [a.copy() for a in systems], steps=3000, temperature=60.0)  # 6000 before #741: same margin, 6 seeds
         assert not any(r.failed for r in res)
         out[molecular] = np.array([r.log["volume"][100:].mean() for r in res])
         for r in res:

@@ -16,6 +16,12 @@
 - CUDA: the symmetric contraction evaluates coupling trees, 1.9x faster (BaTiO3 20,480 atoms: 1.44 -> 0.75 ms fp32);
   `TM_SYMCON_TREE=0` keeps the monomial walk (#752).
 
+### Tests
+
+- Three statistical runs move to the slow tier (the Berendsen rigid-dimer gas, mass TI with Eco springs, the
+  48-replica harmonic exchange ladder), and the interacting rigid-dimer barostat test runs 3000 steps instead of 6000
+  (#741).
+
 ## 0.1.1 (2026-12-12)
 
 ### Fixes
