@@ -622,6 +622,7 @@ def test_receiver_channels_per_conv_input(tmp_path):
 # channels per thread still do not fit (MACE-OMOL-0 extra large, 1024 channels: 512 threads x 164-226 registers), a
 # layer whose C is a multiple of 128 is compiled once more with four (recv_wider), and the generic receiver
 # (TM_JIT=0) runs in narrower blocks whose threads loop over channels. Spline and materialised (exact radial) weights.
+# With neither wider form available, a receiver that cannot launch falls back to the generic kernels (#840).
 RECV_SCRIPT = r'''
 import sys
 import numpy as np
@@ -672,6 +673,24 @@ def test_fp64_receiver_falls_back_to_two_channels(tmp_path):
             a, b = got[f"{radial}/{k}"], cpu[f"{radial}/{k}"]
             scale = max(1.0, float(np.abs(b).max()))
             assert np.abs(a - b).max() <= 1e-9 * scale, (radial, k)
+
+
+def test_fp64_receiver_without_a_wider_form_runs_the_generic_kernels(tmp_path):
+    """257-512 channels that are not a multiple of 64 have neither the two- nor the four-channel form. Where such a
+    layer's receiver kernels do not fit a block (300 channels on a B200: 512 threads x 252 registers), the layer runs
+    on the generic kernels instead of failing its launch (#840), and agrees with the CPU engine."""
+    hidden = "300x0e+300x1o"
+    got, err = _run_recv(tmp_path, "cuda", {"TM_DEBUG": "1"}, hidden)
+    cpu, _ = _run_recv(tmp_path, "cpu", {}, hidden)
+    assert got.keys() == cpu.keys()
+    for radial in ("spline", "exact"):
+        for k in ("energy", "forces", "dE_dstrain"):
+            a, b = got[f"{radial}/{k}"], cpu[f"{radial}/{k}"]
+            scale = max(1.0, float(np.abs(b).max()))
+            assert np.abs(a - b).max() <= 1e-9 * scale, (radial, k)
+    if "receiver kernels do not fit 512 threads per block: generic kernels" not in err:
+        pytest.skip("the 300-channel receiver kernels fit one block on this GPU, so the fallback did not run "
+                    "(the results were checked against the CPU engine)")
 
 
 @pytest.mark.slow  # the 1024-channel CPU reference takes several minutes
