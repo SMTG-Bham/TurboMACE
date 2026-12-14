@@ -2496,7 +2496,60 @@ struct CConv : COp {
       zr << "      if (u < UC && (ghz || !lq))\n#pragma unroll\n        for (int cc = 0; cc < CPT; ++cc)\n#pragma unroll\n"
             "          for (int k = 0; k < " << nci << "; ++k) GE[e * (" << nci << "LL * C) + k * C + u + cc * UC] = (fp)0;\n";
     const int sb = recv_stage(wm);
-    if (sb) {  // edge records of SB edges at a time in shared memory, read by every thread from there
+    if (packed && wa && sm100 && !h16_jit && recv_threads(wm) == 128) {
+      // The atomic pass needs no partial-sum ring. Reuse that storage for 64 edges
+      // (6144 of the 7168 bytes reserved by recv_shmem with RB=8, four warps).
+      // One thread resolves the row address before all channels use it.
+      o << "#define SB 64\n";
+      o << R"SRC(  struct __align__(16) Edge { const fp* row; long long e; int sender; fp t, ih; int pad; };
+  static_assert(sizeof(Edge) == 32, "record alignment");
+  fp* sy = reinterpret_cast<fp*>(smraw);
+  Edge* edge = reinterpret_cast<Edge*>(sy + SB * NY);
+  long long eb = row_ptr[n] + chunk, ee = row_ptr[n + 1];
+  if (J == 2 && N <= 1280) {
+    const long long first = eb - chunk, mid = first + (ee - first + 1) / 2;
+    if (chunk) eb = mid;
+    else ee = mid;
+    J = 1;
+  }
+  const int ne = eb < ee ? (int)((ee - eb + J - 1) / J) : 0;
+  for (int i0 = 0; i0 < ne; i0 += SB) {
+    const int nb = min(SB, ne - i0);
+    if (i0) __syncthreads();
+    if (u < nb) {
+      const long long e = eb + (long long)(i0 + u) * J;
+      int s_ = snd[e];
+      long long q = -1;
+      fp t_ = 0, ih_ = 0;
+      if (lq) {
+        q = lq[e];
+        const fp2 v = lt[e];
+        t_ = v.x;
+        ih_ = v.y;
+      } else if (!sp.locate_q(species[s_], species_r[n], r[e], q, t_, ih_)) q = -1;
+      edge[u] = {q < 0 ? nullptr : sp.table + q * 4 * sp.n_out, e, s_, t_, ih_, 0};
+    }
+    for (int k = u; k < nb * (NY / 4); k += blockDim.x) {
+      const int i = k / (NY / 4);
+      const long long e = eb + (long long)(i0 + i) * J;
+      reinterpret_cast<float4*>(sy)[k] = reinterpret_cast<const float4*>(Y)[e * (NY / 4) + k % (NY / 4)];
+    }
+    __syncthreads();
+  for (int i = 0; i < nb; ++i) {
+    const fp* row = edge[i].row;
+    if (!row) continue;
+    const long long e = edge[i].e;
+    const long long s = edge[i].sender;
+    const fp t = edge[i].t, ih = edge[i].ih;
+    fp gyl[NYP];
+#pragma unroll
+    for (int k = 0; k < NYP; ++k) gyl[k] = 0;
+    fp grp = 0;
+    GZ_DECL
+    if (u < UC) {
+      const fp* Ye = sy + i * NY;
+)SRC";
+    } else if (sb) {  // edge records of SB edges at a time in shared memory, read by every thread from there
       o << "#define SB " << sb << "\n";
       // (dv: su [SB][4], each edge's unit vector and 1 / r for its dE/dvec, ahead of the records)
       if (dv)
