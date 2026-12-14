@@ -1257,7 +1257,7 @@ __global__ void __launch_bounds__(BN * 2) k_lin_simt(const __grid_constant__ lsm
 // the fp32 sum with one rounded FMA: the tensor cores' truncating adds then see the sum of 16 products only, and the
 // fragment is first rounded up in magnitude when its last bit is odd (TM_MX_FIX), which takes the truncation's bias
 // (about -0.7 ulp per fragment, toward zero: it adds up over atoms in the energy and over edges in the stress). Tiles
-// of 128 x BN outputs, 8 warps of 32 x BN/2, K chunks of 32 through a two-stage cp.async pipeline. Each output is
+// of 128 x BN outputs, 8 warps of 32 x BN/2 or 16 x BN, K chunks of 32 through a two-stage cp.async pipeline. Each output is
 // one sum in a fixed order (terms in order, k ascending) that depends on nothing but its row and column.
 // SC as k_lin_tc2's: 1, the outputs times 1 / (a rho + b) (forward); 2, the A rows times it as they are read.
 namespace lsm {
@@ -1300,7 +1300,14 @@ template <int BN, int SC, int KS = 1, bool Full = false>
 __global__ void __launch_bounds__(256, 2) k_lin_mx(const __grid_constant__ lsm::Args a) {
   if constexpr (sizeof(fp) == 4) {
     using namespace lsm;
-    constexpr int MT = 2, NT = BN / 16, ST = 2, WN = BN / 2;
+    // B200: a full-width warp scales and splits each A fragment once per CTA. Pair the two
+    // adjacent FP32 unscale FMAs below to offset the extra weight reads, preserving the sum order.
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ == 1000 && __CUDACC_VER_MAJOR__ >= 13
+    constexpr bool wide = Full;
+#else
+    constexpr bool wide = false;
+#endif
+    constexpr int MT = wide ? 1 : 2, WN = wide ? BN : BN / 2, NT = WN / 8, ST = 2;
     constexpr int A_STAGE = MXM * MXAS, B_STAGE = BN * MXBS;  // floats, halves
     extern __shared__ __align__(16) unsigned char smx[];
     float* As = reinterpret_cast<float*>(smx);
@@ -1312,7 +1319,7 @@ __global__ void __launch_bounds__(256, 2) k_lin_mx(const __grid_constant__ lsm::
     const int tiles_n = (S.cols + BN - 1) / BN;
     const int r0 = (b - S.cta0) / tiles_n * MXM, c0 = (b - S.cta0) % tiles_n * BN;
     const int tid = int(threadIdx.x), lane = tid & 31, warp = tid >> 5;
-    const int wm = warp >> 1, wn = warp & 1, g = lane >> 2, t = lane & 3;
+    const int wm = wide ? warp : warp >> 1, wn = wide ? 0 : warp & 1, g = lane >> 2, t = lane & 3;
     const int tend = S.t0 + S.nt;
     int nst = 0;
     for (int ti = S.t0; ti < tend; ++ti) nst += (a.t[ti].K + MXK - 1) / MXK;
@@ -1331,7 +1338,7 @@ __global__ void __launch_bounds__(256, 2) k_lin_mx(const __grid_constant__ lsm::
     for (int mt = 0; mt < MT; ++mt)
 #pragma unroll
       for (int h = 0; h < 2; ++h) {
-        const int row = r0 + wm * 32 + mt * 16 + g + 8 * h;
+        const int row = r0 + (wm * MT + mt) * 16 + g + 8 * h;
         rsc[mt][h] = SC == 2 && row < S.rows ? float(1) / (a.sa * S.rs[row / S.rd] + a.sb) : 1.f;
       }
     int lt = S.t0, lk = 0;  // the next chunk to load
@@ -1387,7 +1394,7 @@ __global__ void __launch_bounds__(256, 2) k_lin_mx(const __grid_constant__ lsm::
           float m0, m1;
 #pragma unroll
           for (int ks = 0; ks < KS; ++ks) {
-            const float* ar = A + (wm * 32 + mt * 16 + g) * MXAS + kb + 16 * ks + 2 * t;
+            const float* ar = A + ((wm * MT + mt) * 16 + g) * MXAS + kb + 16 * ks + 2 * t;
             v[ks][0] = *reinterpret_cast<const float2*>(ar);
             v[ks][1] = *reinterpret_cast<const float2*>(ar + 8 * MXAS);
             v[ks][2] = *reinterpret_cast<const float2*>(ar + 8);
@@ -1451,6 +1458,20 @@ __global__ void __launch_bounds__(256, 2) k_lin_mx(const __grid_constant__ lsm::
           }
 #pragma unroll
           for (int mt = 0; mt < MT; ++mt) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ == 1000 && __CUDACC_VER_MAJOR__ >= 13
+            if constexpr (wide) {
+#pragma unroll
+              for (int h = 0; h < 2; ++h) {
+                const int q = 2 * h;
+                asm("{ .reg .b64 x, f, c;\n"
+                    "mov.b64 x, {%2,%3}; mov.b64 f, {%4,%4}; mov.b64 c, {%0,%1};\n"
+                    "fma.rn.f32x2 c, x, f, c; mov.b64 {%0,%1}, c; }"
+                    : "+f"(acc[mt][nt][q]), "+f"(acc[mt][nt][q + 1])
+                    : "f"(tmp[mt][q]), "f"(tmp[mt][q + 1]), "f"(u[mt][h]));
+              }
+              continue;
+            }
+#endif
             acc[mt][nt][0] = fmaf(tmp[mt][0], u[mt][0], acc[mt][nt][0]);
             acc[mt][nt][1] = fmaf(tmp[mt][1], u[mt][0], acc[mt][nt][1]);
             acc[mt][nt][2] = fmaf(tmp[mt][2], u[mt][1], acc[mt][nt][2]);
@@ -1468,7 +1489,7 @@ __global__ void __launch_bounds__(256, 2) k_lin_mx(const __grid_constant__ lsm::
         if (col >= S.cols) continue;
 #pragma unroll
         for (int h = 0; h < 2; ++h) {
-          const int row = r0 + wm * 32 + mt * 16 + g + 8 * h;
+          const int row = r0 + (wm * MT + mt) * 16 + g + 8 * h;
           if (row >= S.rows) continue;
           float v0 = acc[mt][nt][2 * h], v1 = acc[mt][nt][2 * h + 1];
           if (S.bias) {
