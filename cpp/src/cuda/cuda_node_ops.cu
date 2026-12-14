@@ -1265,7 +1265,9 @@ __device__ __forceinline__ int mx_shift(float m) {
   const int e = int((__float_as_uint(m) >> 23) & 0xffu);  // biased: m in [2^(e - 127), 2^(e - 126))
   return 141 - min(max(e, 40), 230);
 }
-template <int BN, int SC, int KS = 1>
+// Full K32 chunks with the default rounding correction have neither a
+// partial second MMA nor a variable low-bit mask. Keep the row scales.
+template <int BN, int SC, int KS = 1, bool Full = false>
 __global__ void __launch_bounds__(256, 2) k_lin_mx(const __grid_constant__ lsm::Args a) {
   if constexpr (sizeof(fp) == 4) {
     using namespace lsm;
@@ -1293,7 +1295,7 @@ __global__ void __launch_bounds__(256, 2) k_lin_mx(const __grid_constant__ lsm::
 #pragma unroll
         for (int q = 0; q < 4; ++q) acc[i][j][q] = 0.f;
     // the fragments' bias correction (Args::fix; -1: by KS): + (last bit & fodd) + fone ulp
-    const int fx = a.fix < 0 ? (KS == 2 ? 4 : 1) : a.fix;
+    const int fx = Full ? 4 : a.fix < 0 ? (KS == 2 ? 4 : 1) : a.fix;
     const unsigned fodd = fx == 1 || fx == 2 || fx == 5 ? 1u : 0u, fone = fx >= 4 ? 2u : fx >= 2 ? 1u : 0u;
     float rsc[MT][2];  // (SC == 2) the scales of this thread's A rows
 #pragma unroll
@@ -1344,10 +1346,10 @@ __global__ void __launch_bounds__(256, 2) k_lin_mx(const __grid_constant__ lsm::
       if (ck >= a.t[ct].K) { ++ct; ck = 0; }
 #pragma unroll
       for (int kb = 0; kb < MXK; kb += 16 * KS) {
-        if (kb >= kc) break;
+        if (!Full && kb >= kc) break;
         // KS k16 steps share each row's scale and one fragment per output (KS = 2, TM_MX_K32: half the scale
         // searches, bias corrections and unscaling FMAs; a step past the term's K is skipped)
-        const bool two = KS == 2 && kb + 16 < kc;
+        const bool two = Full || (KS == 2 && kb + 16 < kc);
         unsigned ah[KS][MT][4], al[KS][MT][4];
         float u[MT][2];
 #pragma unroll
@@ -1650,6 +1652,13 @@ void mx_split_b(CudaEngineImpl& E, const fp* B, int64_t k, int64_t n, uint16_t* 
   }
 }
 
+static bool mx_full(const lsm::Args& a, int nterm) {
+  if (!mx_k32() || (a.fix >= 0 && a.fix != 4)) return false;
+  for (int i = 0; i < nterm; ++i)
+    if (a.t[i].K % lsm::MXK) return false;
+  return true;
+}
+
 bool mx_gemms(CudaEngineImpl& E, const std::vector<MxGemm>& g, int64_t hoff, const int* dsh) {
   if constexpr (sizeof(fp) != 4) {
     return false;
@@ -1677,7 +1686,10 @@ bool mx_gemms(CudaEngineImpl& E, const std::vector<MxGemm>& g, int64_t hoff, con
     int64_t ncta = 0;
     auto flush = [&]() {
       if (!a.nseg) return;
-      auto kf = mx_k32() ? k_lin_mx<64, 0, 2> : k_lin_mx<64, 0, 1>;
+      int terms = 0;
+      for (int i = 0; i < a.nseg; ++i) terms += a.s[i].nt;
+      const bool full = mx_full(a, terms);
+      auto kf = full ? k_lin_mx<64, 0, 2, true> : mx_k32() ? k_lin_mx<64, 0, 2> : k_lin_mx<64, 0, 1>;
       CK(cudaFuncSetAttribute(kf, cudaFuncAttributeMaxDynamicSharedMemorySize, lsm::mx_smem<64>()));
       kf<<<unsigned(ncta), 256, size_t(lsm::mx_smem<64>()), E.stream>>>(a);
       a.nseg = 0;
@@ -2066,11 +2078,15 @@ struct CLinear : COp {
       const bool scf = A.scale && !A.trans, scb = A.scale && A.trans;  // (a folded node_div; scb: tc2 and big only)
       if (A.nseg && ncta && mx) {
         const int sc = scb ? 2 : scf ? 1 : 0;
-        auto kf = mx_k32()
-                      ? (mbn == 128 ? (sc == 2 ? k_lin_mx<128, 2, 2> : sc ? k_lin_mx<128, 1, 2> : k_lin_mx<128, 0, 2>)
-                                    : (sc == 2 ? k_lin_mx<64, 2, 2> : sc ? k_lin_mx<64, 1, 2> : k_lin_mx<64, 0, 2>))
-                      : (mbn == 128 ? (sc == 2 ? k_lin_mx<128, 2> : sc ? k_lin_mx<128, 1> : k_lin_mx<128, 0>)
-                                    : (sc == 2 ? k_lin_mx<64, 2> : sc ? k_lin_mx<64, 1> : k_lin_mx<64, 0>));
+        auto select = [&](auto steps, auto full) {
+          constexpr int K = decltype(steps)::value;
+          constexpr bool F = decltype(full)::value;
+          return mbn == 128 ? (sc == 2 ? k_lin_mx<128, 2, K, F> : sc ? k_lin_mx<128, 1, K, F> : k_lin_mx<128, 0, K, F>)
+                            : (sc == 2 ? k_lin_mx<64, 2, K, F> : sc ? k_lin_mx<64, 1, K, F> : k_lin_mx<64, 0, K, F>);
+        };
+        auto kf = mx_full(A, nterm) ? select(std::integral_constant<int, 2>{}, std::true_type{})
+                  : mx_k32() ? select(std::integral_constant<int, 2>{}, std::false_type{})
+                             : select(std::integral_constant<int, 1>{}, std::false_type{});
         const int smem = mbn == 128 ? lsm::mx_smem<128>() : lsm::mx_smem<64>();
         CK(cudaFuncSetAttribute(kf, cudaFuncAttributeMaxDynamicSharedMemorySize, smem));  // (above 48 KB)
         kf<<<unsigned(ncta), 256, size_t(smem), E.stream>>>(A);
