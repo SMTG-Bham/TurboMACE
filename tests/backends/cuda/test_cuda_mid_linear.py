@@ -1,0 +1,66 @@
+"""Mid-sized CUDA linears on complete and partial species ranges."""
+
+import numpy as np
+import pytest
+
+from support.devices import requires_cuda
+from support.process_helpers import ROOT, python_env, run_python
+
+pytestmark = [pytest.mark.cuda, requires_cuda]
+
+_RUN = """
+import sys
+import numpy as np
+import torch
+from ase.build import bulk
+from support.helpers import make_model
+from turbomace import load
+from turbomace.export.mace_export import export_model
+from turbomace.neighbors import build_graph
+
+torch.set_default_dtype(torch.float64)
+program = export_model(make_model(seed=12, hidden="128x0e+128x1o", zs=(6, 14), r_max=6.0, radial_MLP=(64, 64, 64)))
+outputs = {}
+for prec in ("fp32", "fp64", "mixed"):
+    model = load(program, device="cuda", precision=prec, elements=[6, 14])
+    for index, count in enumerate((511, 512, 513, 768, 769)):
+        a = bulk("Si", "diamond", a=5.43, cubic=True) * (4, 4, (count + 127) // 128)
+        del a[count:]
+        if count % 2:
+            a.numbers[::3] = 6
+        a.rattle(0.03, seed=8)
+        graph, _, _ = build_graph([a], model.r_max + 0.1, model.species_of)
+        dg = model.device_graph(graph)
+        for step in range(3):
+            dg.positions = graph.positions.copy()
+            dg.positions[0, 0] += step * 0.002
+            result = model.compute_graph(dg, forces=True, virial=True)
+            for key, value in result.items():
+                assert np.isfinite(value).all()
+                outputs[f"{prec}/{index}/{step}/{key}"] = value
+np.savez(sys.argv[1], **outputs)
+"""
+
+
+def test_mid_linear_dispatch(tmp_path):
+    """Keep reduction order in full precision and the mixed output within its tolerance."""
+    for name, switches in (("auto", {}), ("original", {"TM_LIN_SMALL_CTA": "2"})):
+        env = python_env(
+            {"TM_GRAPH": "1", "TM_DETERMINISTIC": "1", **switches},
+            remove=("TM_LIN_SMALL", "TM_LIN_SMALL_N", "TM_LIN_SMALL_CTA", "TM_LIN_SMALL_KCD",
+                    "TM_LIN_SMALL_SK", "TM_LIN_SMALL_RM", "TM_LIN_SMALL_DB", "TM_MX_LIN", "TM_LIN_TC"),
+        )
+        run_python(_RUN, tmp_path / f"{name}.npz", cwd=ROOT, env=env)
+    with np.load(tmp_path / "original.npz") as ref, np.load(tmp_path / "auto.npz") as got:
+        assert ref.files == got.files
+        for key in ref.files:
+            prec, index, _, output = key.split("/")
+            if prec != "mixed" or int(index) not in (1, 2, 3):
+                np.testing.assert_array_equal(got[key], ref[key], err_msg=key)
+            else:
+                fp64 = ref[key.replace("mixed/", "fp64/")]
+                if output == "energy":
+                    assert abs(got[key][0] - fp64[0]) / (512, 513, 768)[int(index) - 1] < 1e-6
+                else:
+                    error = np.linalg.norm(got[key] - fp64) / max(1e-12, np.linalg.norm(fp64))
+                    assert error < 2e-5, (key, error)
