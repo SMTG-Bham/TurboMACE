@@ -259,6 +259,7 @@ def test_host_offload_is_bit_identical(stream, monkeypatch):
             outs = [tm.compute_graph(g, node_energy=True) for _ in range(3)]
             assert e.host_offload_active
             assert e.memory_report()["host_offload_pinned"] > 0
+            assert (e.memory_report()["host_offload_streamed"] > 0) == stream
             for out in outs:
                 for k in ref:
                     assert np.array_equal(out[k], ref[k]), (rows, keep, k)
