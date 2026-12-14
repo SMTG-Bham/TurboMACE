@@ -1581,7 +1581,7 @@ class _Run:
         """Log row and trajectory frame of step ``n`` as device tensors (no host sync), if due."""
         cfg = self.config
         out = []
-        if n % cfg.log_interval == 0 or n == cfg.steps:
+        if n % cfg.log_interval == 0 or n == cfg.steps or getattr(self.bias, "stop_requested", False):
             est = estimators(self.state, self.E, self.F, self.heat, None if self.bias is None else self.B,
                              springs=self.spring_terms, free=self.free, com=self.com_w,
                              stress=self._pressure_tensor() if self.virial else None,
@@ -1745,7 +1745,7 @@ class _Run:
     def _end_of_step(self, n, records):
         t0 = self._tick()
         self._emit(records)
-        if self._checkpoint_due(n):
+        if self._checkpoint_due(n) or (self.dir is not None and getattr(self.bias, "stop_requested", False)):
             self._checkpoint()
         self._tock("io", t0)
 
@@ -2004,6 +2004,8 @@ class _Run:
         cfg = self.config
         t_start = time.perf_counter()
         path = None if self.dir is None else ckpt.latest(self.dir)
+        if hasattr(self.bias, "check_restart"):
+            self.bias.check_restart(None if path is None else ckpt.read_meta(path)["step"])
         if path is not None:
             self._restore(path)
         else:
@@ -2012,7 +2014,7 @@ class _Run:
                     p.unlink(missing_ok=True)
             self._fresh_start()
             self._emit(self._record(0))
-        while self.state.step < cfg.steps and self.state.W:
+        while self.state.step < cfg.steps and self.state.W and not getattr(self.bias, "stop_requested", False):
             k = self._plan_k() if self.chunks_ok else 1
             before = self.state.step
             if k > 1:

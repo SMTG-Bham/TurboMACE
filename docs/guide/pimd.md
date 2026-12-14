@@ -79,6 +79,22 @@ result = pimd(
 
 The bias acts on the centroid. Inputs may use `UNITS`, `DISTANCE`, `COMBINE`, `RESTRAINT`, `PRINT`, well-tempered `METAD` and `ENDPLUMED`; every `FILE` inside must be an absolute path. With a centroid barostat, its pressure includes the bias virial as well as the model virial. See the [umbrella and restart example](https://github.com/SMTG-Bham/TurboMACE/blob/main/examples/pimd/umbrella_restart.py) and the [PLUMED installer](https://github.com/SMTG-Bham/TurboMACE/blob/main/build_tools/install_plumed.sh).
 
+### Use a trusted input file
+
+Choose `PlumedBias("plumed.dat", mode="passthrough")` to let the installed kernel parse the whole file.
+Use this only with trusted inputs. Actions such as `LOAD` can execute code. Relative paths resolve from
+the process working directory. Give every independent walker distinct logs and output paths, including
+any files created from an `INCLUDE`. TurboMACE can only check obvious top-level collisions.
+
+For a fresh run omit `restart_step`. For example, to extend a PIMD run saved at step 500, first restore
+the external files to the matching step using the action's own restart procedure. Pass the original
+`checkpoint_dir` and `PlumedBias("plumed.dat", mode="passthrough", restart_step=500)`. TurboMACE
+reuses the saved forces and sets PLUMED's restart flag. It neither truncates external files nor repeats
+the saved step. The top-level file is checked by digest. Keep included files and other dependencies
+consistent too. Consult each action's restart rules before relying on a continued trajectory. For automatic
+recovery of the tested METAD histories, use the default managed mode.
+
+
 ## Replica exchange
 
 Pass `exchange=ReplicaExchange(interval=100)` to `pimd` for a temperature ladder, with one temperature per walker. For window exchange, pass it to `pimd` with a `DistanceRestraint` that has one centre per walker, or to `umbrella` with `UmbrellaWindows.proton_transfer` windows. Import both classes from `turbomace.pimd`. Each exchange group needs the same atoms, masses and cell. Each walker keeps its temperature or window and logs the configurations it receives. `result.exchanges` gives the attempted and accepted swaps between each walker and the next one up its group. Check acceptance and the uncertainty of the target observable.

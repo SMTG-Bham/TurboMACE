@@ -13,7 +13,7 @@ in the input is exactly that many eV of ours; ASE's eV (:data:`turbomace.units.e
 2.6e-7 larger, which only matters for inputs written in kJ/mol. The bias is the physical one, at the physical
 temperature: a window's reduced bias is ``beta B``.
 
-Input subset. Only these actions and keywords are accepted, everything else raises before PLUMED starts:
+Managed input subset. Only these actions and keywords are accepted, everything else raises before PLUMED starts:
 
 * ``UNITS`` (LENGTH, ENERGY, TIME);
 * ``DISTANCE`` (two ATOMS, NOPBC);
@@ -24,7 +24,7 @@ Input subset. Only these actions and keywords are accepted, everything else rais
   metadynamics; adaptive hills, grids, multiple walkers, acceleration and work accumulators are rejected;
 * ``ENDPLUMED``.
 
-Every ``FILE`` must be an absolute path and no file may be shared by two walkers (a relative path would resolve
+In managed mode every ``FILE`` must be an absolute path and no file may be shared by two walkers (a relative path would resolve
 against the process directory, which is the same for every walker). Energy-dependent actions are also caught at run
 time (``isEnergyNeeded``).
 
@@ -46,20 +46,17 @@ from __future__ import annotations
 import json
 import os
 import re
-import sys
 import tempfile
 import warnings
 from pathlib import Path
 
 import numpy as np
 
+from .._plumed import PLUMED_EV_KJMOL, PLUMED_TESTED, PythonBatch, _binding_version, _kernel_version, plumed_kernel
 from .._warn import TurboMACEWarning
 from .bias import CentroidBias, original_walkers
 
 __all__ = ["PLUMED_EV_KJMOL", "PLUMED_TESTED", "PlumedBias", "parse_input", "plumed_kernel", "validate_input"]
-
-PLUMED_TESTED = "2.10.2"
-PLUMED_EV_KJMOL = 96.48530749925792  # kJ/mol per eV in PLUMED's UNITS ENERGY=eV
 
 _ALLOWED = {
     "UNITS": {"LENGTH", "ENERGY", "TIME"},
@@ -178,102 +175,6 @@ def validate_input(text: str, allow_metad: bool = False, temperature=None):
     return {"files": files, "metad": metad, "prints": prints}
 
 
-def plumed_kernel():
-    """Path of the PLUMED kernel library: ``PLUMED_KERNEL``, else ``<sys.prefix>/lib/libplumedKernel.*``."""
-    env = os.environ.get("PLUMED_KERNEL")
-    if env:
-        return env
-    for ext in ("so", "dylib"):
-        p = Path(sys.prefix) / "lib" / f"libplumedKernel.{ext}"
-        if p.exists():
-            return str(p)
-    return None
-
-
-def _kernel_version(log_path):
-    text = Path(log_path).read_text(errors="replace") if Path(log_path).exists() else ""
-    m = re.search(r"Version:\s*([0-9][0-9A-Za-z.\-]*)", text)
-    return m.group(1) if m else None
-
-
-def _binding_version():
-    try:
-        from importlib.metadata import version
-
-        return version("plumed")
-    except Exception:  # noqa: BLE001 - only recorded
-        return None
-
-
-class _Context:
-    """One walker's PLUMED kernel and its persistent host buffers (C-contiguous float64)."""
-
-    def __init__(self, natoms, masses, cell, kt, timestep_fs, input_path, log_path, restart, kernel_path):
-        from plumed import Plumed
-
-        self.natoms = int(natoms)
-        self.positions = np.zeros((self.natoms, 3))
-        self.masses = np.ascontiguousarray(masses, dtype=np.float64)
-        self.cell = None if cell is None else np.ascontiguousarray(cell, dtype=np.float64)
-        self.forces = np.zeros((self.natoms, 3))
-        self.virial = np.zeros((3, 3))
-        self.bias = np.zeros(1)
-        self.need = np.zeros(1, dtype=np.intc)
-        self.kernel = Plumed(kernel=kernel_path) if kernel_path else Plumed()
-        try:
-            api = np.zeros(1, dtype=np.intc)
-            self.kernel.cmd("getApiVersion", api)
-            if api[0] < 4:
-                raise RuntimeError(f"PLUMED API {api[0]} is too old (4 or later is needed)")
-            self.kernel.cmd("setMDEngine", "turbomace")
-            self.kernel.cmd("setMDLengthUnits", 0.1)
-            self.kernel.cmd("setMDEnergyUnits", PLUMED_EV_KJMOL)
-            self.kernel.cmd("setMDTimeUnits", 0.001)
-            self.kernel.cmd("setMDMassUnits", 1.0)
-            self.kernel.cmd("setNatoms", self.natoms)
-            self.kernel.cmd("setTimestep", float(timestep_fs))
-            self.kernel.cmd("setKbT", float(kt))
-            self.kernel.cmd("setRestart", int(bool(restart)))
-            self.kernel.cmd("setLogFile", str(log_path))
-            self.kernel.cmd("setPlumedDat", str(input_path))
-            self.kernel.cmd("init")
-        except Exception:
-            self.kernel.finalize()
-            raise
-        self.closed = False
-
-    def calc(self, step, positions, checkpoint):
-        self.positions[...] = positions
-        self.forces.fill(0.0)
-        self.virial.fill(0.0)
-        k = self.kernel
-        k.cmd("setStep", int(step))
-        k.cmd("setPositions", self.positions)
-        k.cmd("setMasses", self.masses)
-        if self.cell is not None:
-            k.cmd("setBox", self.cell)
-        k.cmd("setForces", self.forces)
-        k.cmd("setVirial", self.virial)
-        if checkpoint:
-            k.cmd("doCheckPoint", 1)
-        k.cmd("prepareCalc")
-        k.cmd("isEnergyNeeded", self.need)
-        if self.need[0]:
-            raise NotImplementedError("the PLUMED input needs the potential energy, which turbomace.pimd does not "
-                                      "pass to PLUMED")
-        k.cmd("performCalcNoUpdate")
-        k.cmd("getBias", self.bias)
-        return float(self.bias[0])
-
-    def update(self):
-        self.kernel.cmd("update")
-
-    def close(self):
-        if not self.closed:
-            self.kernel.finalize()
-            self.closed = True
-
-
 def _default_log(path: Path) -> Path:
     """The default PLUMED log of input ``path``: the same name with the suffix ``.log``."""
     return path.with_name(path.name + ".log") if path.suffix == ".log" else path.with_suffix(".log")
@@ -293,24 +194,45 @@ class PlumedBias(CentroidBias):
         share a directory get distinct logs.
     kernel : str or os.PathLike, optional
         The PLUMED kernel library (default :func:`plumed_kernel`).
+    mode : {"managed", "passthrough"}
+        Managed inputs use the tested restart protocol. Passthrough gives a trusted
+        file directly to PLUMED. Its actions own their output and restart files.
+    restart_step : int, optional
+        In passthrough mode, confirm that external files match this PIMD checkpoint.
+        Omit on a fresh run. PLUMED resumes without replaying the saved step.
     """
 
-    def __init__(self, inputs, logs=None, kernel=None):
+    def __init__(self, inputs, logs=None, kernel=None, *, mode="managed", restart_step=None):
+        if mode not in ("managed", "passthrough"):
+            raise ValueError("mode must be managed or passthrough")
+        if restart_step is not None and (mode != "passthrough" or int(restart_step) != restart_step or restart_step < 0):
+            raise ValueError("restart_step requires passthrough mode and a nonnegative integer")
+        self.mode, self.restart_step = mode, restart_step
+        self.backend = "python"
+        self.stop_requested = False
         if isinstance(inputs, (str, os.PathLike)):
             inputs = [inputs]
         self.inputs = [Path(p).absolute() for p in inputs]
         self.logs = [_default_log(p) for p in self.inputs] if logs is None else [Path(p).absolute() for p in logs]
         if len(self.logs) != len(self.inputs):
             raise ValueError("logs must have one entry per input")
-        self.kernel_path = kernel or plumed_kernel()
-        self.contexts = []
+        self.kernel_path = os.fsdecode(kernel) if kernel is not None else plumed_kernel()
+        self._batch = None
         self.files = []
-        self._inputs, self._logs = [], []  # this run's walkers; drop() leaves inputs and logs as given
         self.pending = None
         self.bad = []
         self.last_update = None
         self.versions = None
         self._validated = None
+
+    def subset(self, indices):
+        """Independent contexts for the selected walkers, in the requested order."""
+        return PlumedBias([self.inputs[i] for i in indices], [self.logs[i] for i in indices], self.kernel_path,
+                          mode=self.mode, restart_step=self.restart_step)
+
+    def check_restart(self, step):
+        if self.mode == "passthrough" and step != self.restart_step:
+            raise ValueError(f"passthrough requires restart_step={step} and matching external PLUMED state")
 
     # ------------------------------------------------------------------ description and checks
     def _validate(self, temperatures=None, walkers=None):
@@ -318,8 +240,13 @@ class PlumedBias(CentroidBias):
         walkers = range(len(self.inputs)) if walkers is None else walkers
         temp = {} if temperatures is None else {int(w): float(t) for w, t in zip(walkers, temperatures)}
         texts = [p.read_text() for p in self.inputs]
-        info = [validate_input(t, allow_metad=True, temperature=temp.get(w)) for w, t in enumerate(texts)]
+        if self.mode == "managed":
+            info = [validate_input(t, allow_metad=True, temperature=temp.get(w)) for w, t in enumerate(texts)]
+        else:
+            # The kernel owns the grammar and any output inventory, including INCLUDE and LOAD.
+            info = [dict(files=[], metad=[], prints=[], flush=False) for _ in texts]
         seen = {}
+
         def reserve(path, owner):
             p = Path(path).resolve()
             keys = [p]
@@ -336,6 +263,14 @@ class PlumedBias(CentroidBias):
         for w, d in enumerate(info):
             for f in [self.logs[w], *d["files"], *(p + ".continuation.json" for p in d["prints"])]:
                 reserve(f, f"walker {w}")
+            if self.mode == "passthrough":
+                # Best effort for simple literal targets. Never use these hints to truncate or restore files.
+                for line in texts[w].splitlines():
+                    line = line.split("#", 1)[0]
+                    if re.match(r"^\s*(?:\S+:\s*)?(?:PRINT|METAD|OPES_METAD)\s", line, re.I):
+                        for target in re.findall(r"\sFILE=([^\s{}]+)", line, re.I):
+                            reserve(target, f"walker {w}")
+                continue
             # PLUMED skips update (and its checkpoint flush) if no pilot is
             # active. Flush sparse analysis-only files on each active step.
             actions = parse_input(texts[w])
@@ -345,36 +280,28 @@ class PlumedBias(CentroidBias):
         self._validated = info
         return texts, info
 
-    def _probe_version(self):
-        """Kernel release from the log of a throwaway context (the API query gives the command set only)."""
-        from plumed import Plumed
+    def _new_batch(self):
+        return PythonBatch(self.kernel_path)
 
+    def _probe_version(self):
+        """Probe the actual backend without opening a user input or output."""
         with tempfile.TemporaryDirectory() as tmp:
             dat, log = Path(tmp) / "plumed.dat", Path(tmp) / "plumed.log"
             dat.write_text("")
-            k = Plumed(kernel=self.kernel_path) if self.kernel_path else Plumed()
+            batch = self._new_batch()
             try:
-                k.cmd("setMDEngine", "turbomace")
-                k.cmd("setNatoms", 1)
-                k.cmd("setLogFile", str(log))
-                k.cmd("setPlumedDat", str(dat))
-                k.cmd("init")
+                api = batch.add(0, str(dat), str(log), np.ones(1), False, 0.025, 1., False, False)
             finally:
-                k.finalize()
-            return _kernel_version(log)
+                batch.close()
+            return dict(kernel=_kernel_version(log), api=api, backend=self.backend, kernel_path=self.kernel_path,
+                        binding=_binding_version() if self.backend == "python" else None)
 
     def describe(self) -> dict:
         import hashlib
 
-        try:
-            import plumed  # noqa: F401
-        except ImportError as exc:
-            raise ImportError("PlumedBias needs PLUMED's Python binding (pip install plumed) and a kernel "
-                              "(PLUMED_KERNEL); see build_tools/install_plumed.sh") from exc
         texts, info = self._validate()
         if self.versions is None:
-            self.versions = {"kernel": self._probe_version(), "binding": _binding_version(),
-                             "kernel_path": self.kernel_path}
+            self.versions = self._probe_version()
             if self.versions["kernel"] != PLUMED_TESTED:
                 warnings.warn(f"PLUMED kernel {self.versions['kernel']} is not the tested release {PLUMED_TESTED}; "
                               "the lifecycle and restart tests should be repeated for it", TurboMACEWarning,
@@ -382,7 +309,8 @@ class PlumedBias(CentroidBias):
         return {"type": "PlumedBias", "inputs": [str(p) for p in self.inputs],
                 "input_sha256": [hashlib.sha256(t.encode()).hexdigest() for t in texts],
                 "metad": any(d["metad"] for d in info), "kernel_version": self.versions["kernel"],
-                "binding_version": self.versions["binding"]}
+                "binding_version": self.versions["binding"], "backend": self.backend,
+                "api": self.versions["api"], "mode": self.mode}
 
     # ------------------------------------------------------------------ lifecycle
     def _walkers(self, state, alive):
@@ -394,58 +322,55 @@ class PlumedBias(CentroidBias):
     def setup(self, state, timestep_fs, restart=False, alive=None):
         walkers = self._walkers(state, alive)
         _, info = self._validate(state.temperature.cpu().numpy(), walkers)
+        self._open(walkers, state.walker_ids, state.offsets, state.masses.cpu().numpy(), state.pbc,
+                   state.kt().cpu().numpy(), timestep_fs, restart, info)
+
+    def _open(self, walkers, ids, offsets, masses, pbc, kts, dt, restart, info):
+        self.close()
         self.files = [info[w] for w in walkers]
-        self._inputs = [self.inputs[w] for w in walkers]
-        self._logs = [self.logs[w] for w in walkers]
-        self.pending, self.bad = None, []
-        masses = state.masses.cpu().numpy()
-        cells = state.cells.cpu().numpy()
-        kts = state.kt().cpu().numpy()
-        self.offsets = state.offsets.copy()
-        self.contexts = []
+        self.pending, self.bad, self.last_update, self.stop_requested = None, [], None, False
+        self._periodic = any(pbc)
+        self._batch = self._new_batch()
         try:
-            for w in range(state.W):
-                a0, a1 = state.offsets[w], state.offsets[w + 1]
-                self.contexts.append(_Context(a1 - a0, masses[a0:a1], cells[w] if state.pbc[w] else None, kts[w],
-                                              timestep_fs, self._inputs[w], self._logs[w], restart, self.kernel_path))
+            for i, w in enumerate(walkers):
+                a, b = offsets[i:i+2]
+                self._batch.add(int(ids[i]), str(self.inputs[w]), str(self.logs[w]),
+                                np.ascontiguousarray(masses[a:b], dtype=np.float64), bool(pbc[i]),
+                                float(kts[i]), float(dt), restart, self.files[i]["flush"])
                 if not restart:
-                    for path in self.files[w]["prints"]:
+                    for path in self.files[i]["prints"]:
                         Path(path + ".continuation.json").unlink(missing_ok=True)
         except Exception:
             self.close()
             raise
 
     def evaluate(self, step, state, checkpoint=False, centroids=None):
+        return self._evaluate(step, state.centroid() if centroids is None else centroids,
+                              state.cells, state.offsets, state.device, checkpoint)
+
+    def _evaluate(self, step, positions, cells, offsets, device, checkpoint=False):
         import torch
 
         if self.pending is not None:
             raise RuntimeError(f"PLUMED step {self.pending} was evaluated but not committed")
-        cent = state.centroid().detach().cpu().numpy() if centroids is None else centroids
-        if any(ctx.cell is not None for ctx in self.contexts):  # a barostat moves the cells
-            cells = state.cells.detach().cpu().numpy()
-            for w, ctx in enumerate(self.contexts):
-                if ctx.cell is not None:
-                    ctx.cell[...] = cells[w]
-        energy = np.zeros(state.W)
-        forces = np.zeros((state.A, 3))
-        strain = np.zeros((state.W, 3, 3))
-        for w, ctx in enumerate(self.contexts):
-            a0, a1 = state.offsets[w], state.offsets[w + 1]
-            energy[w] = ctx.calc(step, cent[a0:a1], checkpoint or self.files[w]["flush"])
-            forces[a0:a1] = ctx.forces
-            strain[w] = ctx.virial  # PLUMED's virial is +dB/dstrain, the engine's convention
+        if isinstance(positions, torch.Tensor):
+            positions = positions.detach().cpu().numpy()
+        box = cells.detach().cpu().numpy() if self._periodic else np.empty((0, 3, 3))
+        pos = np.ascontiguousarray(positions, dtype=np.float64)
+        box = np.ascontiguousarray(box, dtype=np.float64)
+        n = len(self.files)
+        energy, forces, strain = np.empty(n), np.empty_like(pos), np.empty((n, 3, 3))
+        self._batch.calculate(int(step), pos, box, bool(checkpoint), energy, forces, strain)
         self.pending = int(step)
-        self.bad = [w for w in range(state.W) if not (np.isfinite(energy[w]) and np.isfinite(
-            forces[state.offsets[w]:state.offsets[w + 1]]).all() and np.isfinite(strain[w]).all())]
-        dev = state.device
-        return (torch.as_tensor(energy, device=dev), torch.as_tensor(forces, device=dev),
-                torch.as_tensor(strain, device=dev))
+        ok = np.isfinite(energy) & np.isfinite(strain).all(axis=(1, 2))
+        ok &= np.logical_and.reduceat(np.isfinite(forces).all(axis=1), offsets[:-1])
+        self.bad = np.flatnonzero(~ok).tolist()
+        return tuple(torch.as_tensor(x, device=device) for x in (energy, forces, strain))
 
     def commit(self, step):
         if self.pending != int(step):
             raise RuntimeError(f"PLUMED commit for step {step}, but step {self.pending} is pending")
-        for ctx in self.contexts:
-            ctx.update()
+        self.stop_requested = self._batch.commit()
         self.pending = None
         self.last_update = int(step)
 
@@ -470,6 +395,11 @@ class PlumedBias(CentroidBias):
 
         from .checkpoint import truncate_outputs
 
+        if self.mode == "passthrough":
+            self.check_restart(step)
+            self.setup(state, timestep_fs, restart=True, alive=alive)
+            self.last_update = int(step)
+            return
         walkers = self._walkers(state, alive)
         _, info = self._validate(state.temperature.cpu().numpy(), walkers)
         info = [info[w] for w in walkers]  # positions as in the checkpoint's snapshot names
@@ -498,16 +428,13 @@ class PlumedBias(CentroidBias):
 
     def drop(self, walkers):
         drop = set(int(w) for w in walkers)
-        for w in sorted(drop):
-            self.contexts[w].close()
-        self.contexts = [c for w, c in enumerate(self.contexts) if w not in drop]
-        self._inputs = [p for w, p in enumerate(self._inputs) if w not in drop]
-        self._logs = [p for w, p in enumerate(self._logs) if w not in drop]
+        self._batch.drop(sorted(drop))
         self.files = [d for w, d in enumerate(self.files) if w not in drop]
 
     def close(self):
-        for ctx in self.contexts:
-            ctx.close()
+        if self._batch is not None:
+            self._batch.close()
+            self._batch = None
 
 
 def _add_continuation(path, step, start, end):

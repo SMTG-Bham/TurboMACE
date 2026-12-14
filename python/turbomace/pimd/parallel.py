@@ -115,11 +115,8 @@ def run(pool, structures, beads, options):
         if type(bias) is DistanceRestraint:
             kappa = bias.kappa if stiffness is None else stiffness[idx]
             kw["bias"] = DistanceRestraint(bias.i, bias.j, centres[idx], kappa, bias.pbc)
-        elif type(bias) is _PlumedWindowBias:
+        elif type(bias) in (_PlumedWindowBias, PlumedBias):
             kw["bias"] = bias.subset(idx)
-        elif type(bias) is PlumedBias:
-            kw["bias"] = PlumedBias([bias.inputs[i] for i in idx], logs=[bias.logs[i] for i in idx],
-                                    kernel=bias.kernel_path)
         if constraint is not None:
             kw["constrain_centroid"] = (deepcopy(cv), targets[idx])
         callback = options.get("callback")

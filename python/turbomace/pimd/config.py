@@ -156,4 +156,7 @@ class PIMDConfig:
     def mismatches(self, other: "PIMDConfig") -> list:
         """Names of the fields that differ and that a restart must keep."""
         a, b = self.to_dict(), other.to_dict()
+        # Checkpoints written before the backend split used the managed Python path.
+        if (a.get("bias") or {}).get("type") == "PlumedBias" and "backend" not in a["bias"] and b.get("bias"):
+            a["bias"].update(mode="managed", backend="python", api=b["bias"].get("api"))
         return [k for k in _FIXED if json.dumps(a[k], sort_keys=True) != json.dumps(b[k], sort_keys=True)]
