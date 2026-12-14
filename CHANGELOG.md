@@ -9,6 +9,16 @@
   against fp64 stay at fp32 level (MACE-MP-0: forces 8.9e-7 relative, energy 1.0e-7 eV/atom; see
   docs/accuracy.md). ASE calls on an A100 are 11-12% faster than fp32 from 4,096 atoms: MACE-MP-0 Si 32,768 atoms
   26.9 -> 23.7 ms, BaTiO3 20,480 atoms 24.8 -> 22.0 ms. `TM_LIN_TC=0` keeps it off tensor cores (#746).
+- CUDA `TM_CONV_BWD_FUSE=1` (opt-in): the first layer's basis-path conv backward turns each edge's dE/dY and dE/dr
+  into dE/dvec itself (generated `sph_dvec_g`), so its rows are neither zeroed nor read back; `=2` also fuses the
+  layer-2 receivers (slower: +0.26 ms fp32, +0.6 ms fp64 there). MACE-MP-0 BaTiO3 20,480 atoms on an A100, kernel
+  sum: mixed 19.71 -> 19.49 ms, fp64 43.76 -> 43.58 ms; rounding-level change, deterministic mode reproducible (#746).
+- `TM_CONV_BWD_FUSE`: a call where no conv fuses (below the basis path's size) keeps the rows' path (#746); its test expects that.
+- CUDA: the K-form conv receivers add each warp's dE/dY and dE/dr sums with atomics instead of a block-wide
+  partial-sum ring (`TM_RECV_WARP_ATOMIC=0` restores it; not in deterministic mode). MACE-MP-0 BaTiO3 20,480 atoms,
+  A100: receiver 19.35 -> 18.10 ms fp64, 8.18 -> 7.67 ms mixed; rounding-level change (#746).
+- CUDA fp64 K-form receivers stage 128 edge records per barrier pair (was 32; `TM_RECV_STAGE`): BaTiO3 20,480 atoms
+  MACE-MP-0, A100, 18.15 -> 17.76 ms; same bits (#746).
 
 ### Changed
 
@@ -49,6 +59,11 @@
 - CUDA `precision="mixed"`, opt-in `TM_MX_H16=1`: the layer convolutions read a compact radial spline table (cubic
   about each interval's midpoint, quadratic and cubic terms in fp16; 12 instead of 16 bytes per column). A100, ASE,
   MACE-MP-0 BaTiO3 20,480 atoms 21.9 -> 21.6 ms, MACE-MPA-0 23.9 -> 23.1 ms; errors within symmetrix mixed's (#746).
+- CUDA: the layer-2 conv forward walks each atom's edges in spline-table order (ranked once per call where the
+  spline rows are located), so neighbouring edges read neighbouring table rows. MACE-MP-0 on an A100, conv forward:
+  BaTiO3 20,480 atoms 5.53 -> 5.22 ms fp32 and mixed, 12.86 -> 11.99 ms fp64; Si 32,768 atoms 6.24 -> 5.76 ms (the
+  ranking adds 0.03-0.07 ms); per call 0.3-0.6 ms less (20 bytes more per edge, 28 in fp64; rounding-level change,
+  `TM_CONV_ORDER=0` restores the list order) (#746).
 - CUDA: faster elementwise kernels (geometry, harmonics gradients, readout, gradient zeroing; fp64 density scale in
   the basis products): 32,768-atom MACE-MP-0 1.01 -> 0.67 ms fp32, 1.88 -> 0.97 ms fp64 of GPU time. Same bits (#746).
 - CUDA, MACE-MPA-0's density blocks: the first message linear is composed into its skip elem_linear (and, with the

@@ -56,7 +56,7 @@ def _run(precision, env_overrides):
         out = os.path.join(d, "r.npy")
         env = python_env(env_overrides, remove=("TM_PROFILE", "TM_FWD_STAGE", "TM_FWD_PF", "TM_FWD_SB", "TM_CONV_LOC",
                                                 "TM_CONV_SPLIT", "TM_FWD_J", "TM_FWD_JW", "TM_FWD_CPT",
-                                                "TM_DETERMINISTIC", "TM_CONV_ATOMIC", "TM_DEBUG"))
+                                                "TM_DETERMINISTIC", "TM_CONV_ATOMIC", "TM_DEBUG", "TM_CONV_ORDER"))
         src = _CHILD.format(tests=tests, precision=precision, variants=VARIANTS, out=out)
         result = run_python(src, env=env, options=("-W", "ignore"))
         return np.load(out), result.stderr
@@ -90,3 +90,23 @@ def test_fwd_stage_schedule_switches_bit_identical(precision):
     got, err = _run(precision, {**det, "TM_FWD_SB": "32", "TM_DEBUG": "1"})
     assert "conv: forward staged (SB 16" in err and "conv: forward staged (SB 32" in err, err[-4000:]
     assert np.array_equal(got, ref), float(np.abs(got - ref).max())
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_conv_order_matches_list_order(precision):
+    """TM_CONV_ORDER (default on): the forward of either generator walks each receiver's edges in spline-row order
+    (edges past the cutoff last). It agrees with the list order (TM_CONV_ORDER=0) to rounding and gives the same bits
+    from a second process (TM_DETERMINISTIC=1 for the fp32 backward); with the default atomic backward too."""
+    tol = 1e-12 if precision == "fp64" else 1e-4
+    old, _ = _run(precision, {"TM_CONV_ORDER": "0"})
+    new, _ = _run(precision, {})
+    rel = np.abs(new - old) / np.maximum(1.0, np.abs(old))
+    assert rel.max() <= tol, ("atomic", rel.max())
+    for stage in ("0", "1"):
+        det = {"TM_DETERMINISTIC": "1", "TM_FWD_STAGE": stage}
+        old, _ = _run(precision, {**det, "TM_CONV_ORDER": "0"})
+        new, _ = _run(precision, det)
+        again, _ = _run(precision, det)
+        assert np.array_equal(new, again), stage
+        rel = np.abs(new - old) / np.maximum(1.0, np.abs(old))
+        assert rel.max() <= tol, (stage, rel.max())

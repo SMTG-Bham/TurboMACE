@@ -294,6 +294,13 @@ struct COp {
   // Halo overlap (TM_HALO_OVERLAP): the op can run the halo exchange of its input 0 itself, overlapping it with
   // the work that does not need the ghost rows (CConv). The engine then leaves that exchange to it (hx_now).
   virtual bool halo_delegate() const { return false; }
+  // TM_CONV_BWD_FUSE (dv_on): backward calls dv_zero_y itself before it writes dE/dY and dE/dr rows, and writes
+  // none otherwise (else the engine does, before the backward of any op reading the harmonics, and takes an op
+  // reading the distances as writing their gradient)
+  virtual bool dv_self() const { return false; }
+  // this call's backward adds dE/dvec itself somewhere (TM_CONV_BWD_FUSE; read after the forward): else the call
+  // keeps the rows' path, unchanged
+  virtual bool dv_will(CudaEngineImpl&) const { return false; }
   // fold_node_divs: take over the node_div f that reads this op's output (true: taken, the caller rewires)
   virtual bool fold_node_div(std::unique_ptr<NodeDivFold>& /*f*/) { return false; }
   // the node_div folded into this op (fold_node_divs), if any
@@ -568,6 +575,20 @@ struct CudaEngineImpl {
   int hx = 0;
   int hx_user = -1;  // set_halo_overlap: the mode when TM_HALO_OVERLAP is not set (-1: off)
   bool hx_now = false;   // the op being run does this layer's exchange itself (set by the main loops, cleared by it)
+  // TM_CONV_BWD_FUSE (#746), per call: dv_on, the convs' backward kernels add each edge's dE/dvec to g_vec themselves
+  // (zeroed at the backward's start) instead of writing dE/dY and dE/dr; dv_pend_y / dv_pend_r, some op wrote dE/dY
+  // or dE/dr rows, which the dE/dvec pass then adds (dvec_edge's acc mode)
+  bool dv_on = false, dv_pend_y = false, dv_pend_r = false;
+  bool dv_first = false;  // no fused writer has run yet this call (the first may set dE/dvec, zeroed, instead of adding)
+  int64_t dv_calls = 0;
+  bool dv_y_zeroed = false;
+  int64_t dv_y_n = 0;  // dv_on: dE/dY is zeroed at its first writer's backward (dv_zero_y), not at the start
+  void dv_zero_y() {  // (once per call, before the first backward that writes the rows)
+    dv_pend_y = dv_pend_r = true;
+    if (dv_y_zeroed) return;
+    dv_y_zeroed = true;
+    if (fp* p = values[size_t(Y_id)].grad.p; p && dv_y_n) CK(cudaMemsetAsync(p, 0, sizeof(fp) * size_t(dv_y_n), stream));
+  }
   bool hx_done = false;  // backward: the op did the reverse exchange
   cudaEvent_t hx_ev = nullptr;
   DBuf<int32_t> hx_iota;
@@ -734,6 +755,10 @@ struct CudaEngineImpl {
   DBuf<double> zbl_dv;  // ZBL dV/dr per edge from the forward, read by its backward (TM_ZBL_DV)
   DBuf<int32_t> loc_q;
   DBuf<fp> loc_t;
+  // (TM_CONV_ORDER) the forward's per-position records: each receiver's edges in spline-row order, [3][loc_q.n]
+  // (edge, sender, row) and their (t, 1/h) pairs
+  DBuf<int32_t> loc_o;
+  DBuf<fp> loc_ot;
   // (#760, TM_FUSE bit 2) the full view's locations in loc_q/loc_t: pipeline run loc_seq (counted per pipeline), for
   // spline provider R and sender arrays snd/sp; a conv pass that finds them current skips k_conv_loc
   int64_t loc_seq = 0;
@@ -741,7 +766,9 @@ struct CudaEngineImpl {
     int64_t seq = -1;
     const void *R = nullptr, *snd = nullptr, *sp = nullptr, *q = nullptr;
   } loc_key;
-  int64_t loc_held() const { return int64_t(loc_q.n * sizeof(int32_t) + loc_t.n * sizeof(fp)); }
+  int64_t loc_held() const {
+    return int64_t((loc_q.n + loc_o.n) * sizeof(int32_t) + (loc_t.n + loc_ot.n) * sizeof(fp));
+  }
   // fixed-point dE/dH sums of the conv receiver passes (#766, cuda_conv.cu): one buffer for every conv,
   // [H rows * in_dim][2] (each conv keeps its out-of-range flag, CConv::gx_bad); sized by conv_gx_prepare for untiled
   // calls whose convs all take that pass (gx_plan), which then need no per-edge dE/dH rows (choose_ghbuf)
@@ -783,6 +810,8 @@ struct CudaEngineImpl {
     tile_gr = DBuf<fp>();
     loc_q = DBuf<int32_t>();
     loc_t = DBuf<fp>();
+    loc_o = DBuf<int32_t>();
+    loc_ot = DBuf<fp>();
     for (auto& b : g.scr) b = DBuf<char>();
     g.scr_elem = DBuf<int64_t>();
     g.mscr = DBuf<char>();
@@ -1368,6 +1397,7 @@ int conv_alias_input(CudaEngineImpl& E, const COp& op);
 // cuda_conv.cu, per-edge spline locations (TM_CONV_LOC): on (env); bytes of the buffer for edges (0: not used by
 // this model); size it for this call before the plan (graph-sized untiled, tile-sized with tile rows)
 bool conv_loc_env();
+bool conv_order_env();  // the conv forward walks each receiver's edges in spline-row order (TM_CONV_ORDER)
 bool conv_atomic_on();   // conv dE/dH by atomics in the receiver pass (untiled; unless TM_DETERMINISTIC=1)
 bool conv_ghskip_env();  // TM_CONV_GHSKIP: no per-edge dE/dH rows past the cutoff (default on)
 int64_t conv_loc_bytes(const CudaEngineImpl& E, int64_t edges);
