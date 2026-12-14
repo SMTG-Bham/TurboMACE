@@ -1,8 +1,10 @@
 """Interleaved fp32 spline rows (TM_SPLINE_ILV) against the four-array rows (TM_SPLINE_ILV=0), and the group padding
 of the interleaved rows (TM_SPLINE_ILV_PAD) against none: the same floats and the same expression, so results must
-be bit-identical. Density blocks put one-column radial groups in front of the conv's (MACE-MPA-0: layer 2 at column
-513); the padding starts each group on a 16-column chunk, so the tiled conv keeps its kernel there instead of the
-per-edge path.
+be bit-identical to the four-array rows on the same conv path. Density blocks put one-column radial groups in front
+of the conv's (MACE-MPA-0: layer 2 at column 513); the padding starts each group on a 16-column chunk, so the tiled
+conv keeps its kernel there instead of the per-edge path. Unpadded, that case takes the per-edge path, which on x86
+rounds differently from the tiled kernel whatever the row layout, so it is compared with the four-array rows'
+per-edge path (TM_CONV_TILE=0).
 """
 import json
 
@@ -29,8 +31,11 @@ print("RESULT" + json.dumps({"e": float(np.sum(r["energy"])).hex(), "f": [float(
 """
 
 
-def run(variant, ilv, pad):
-    env = python_env({"TM_SPLINE_ILV": ilv, "TM_SPLINE_ILV_PAD": pad, "TM_DEBUG": "1"})
+def run(variant, ilv, pad, tile=None):
+    extra = {"TM_SPLINE_ILV": ilv, "TM_SPLINE_ILV_PAD": pad, "TM_DEBUG": "1"}
+    if tile is not None:
+        extra["TM_CONV_TILE"] = tile
+    env = python_env(extra)
     p = run_python(CHILD % {"variant": variant}, env=env)
     line = [ln for ln in p.stdout.splitlines() if ln.startswith("RESULT")][0]
     return json.loads(line[6:]), p.stderr
@@ -43,7 +48,12 @@ def test_interleaved_rows_bit_identical_and_tiled(variant):
     padded, err1 = run(variant, "1", "1")
     assert "interleaved fp32 rows" in err1
     assert "not a multiple of the vector width" not in err1
-    if variant == "density":  # the case the padding is for: without it, the conv takes the per-edge path
-        assert "not a multiple of the vector width" in err0
-    assert unpadded == ref
     assert padded == ref
+    if variant == "density":  # the case the padding is for: without it, the conv takes the per-edge path, which on
+        # x86 rounds differently from the tiled kernel (also with the four-array rows): compare it with the per-edge
+        # path of those rows
+        assert "not a multiple of the vector width" in err0
+        ref_edge, _ = run(variant, "0", "1", tile="0")
+        assert unpadded == ref_edge
+    else:
+        assert unpadded == ref
