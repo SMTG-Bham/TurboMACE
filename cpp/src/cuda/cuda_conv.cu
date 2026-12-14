@@ -2386,8 +2386,14 @@ struct CConv : COp {
     // (dv: gvec null keeps the dE/dY / dE/dr rows; else each slot's sums go to its edge's staged harmonics row, and
     // every chunk of SB edges ends with their dE/dvec added to gvec)
     if (dv) o << ", const double* __restrict__ vec, double* __restrict__ gvec, int dvset";
-    o << R"SRC() {
-  extern __shared__ char smraw[];
+    // B200, 128-channel atomic spline receiver. Fold the channel stride
+    // and stage each Y row as four aligned float4s. Keep the deterministic
+    // receiver unchanged as it spills with the constant stride.
+    const bool packed = ga && !gx && !wm && !hm && !dv && !y00 && kmode == 1 && host.C == 128 &&
+                        std::is_same_v<fp, float> && NY == 16 && recv_stage(wm) == 32 && recv_rb(wm) == 8;
+    o << ") {\n";
+    if (packed) o << "#if __CUDA_ARCH__ == 1000\n  C = 128;\n#endif\n";
+    o << R"SRC(  extern __shared__ char smraw[];
   long long* eids = reinterpret_cast<long long*>(smraw);  // [2][RB] edge of each slot
   fp* part = reinterpret_cast<fp*>(smraw + sizeof(long long) * 2 * RB);  // [2][RB][(NY+1) * nw]
   const long long n = GN0 + blockIdx.x / J;
@@ -2550,11 +2556,22 @@ struct CConv : COp {
         su[4 * k + 3] = ir;
       }
 )SRC";
+      if (packed)
+        o << R"SRC(#if __CUDA_ARCH__ == 1000
+    for (int k = u; k < nb * (NY / 4); k += blockDim.x) {
+      const int i = k / (NY / 4);
+      const long long e = eb + (long long)(i0 + i) * J;
+      reinterpret_cast<float4*>(sy)[k] = reinterpret_cast<const float4*>(Y)[e * (NY / 4) + k % (NY / 4)];
+    }
+#else
+)SRC";
       o << R"SRC(    for (int k = u; k < nb * NY; k += blockDim.x) {
       const int i = k / NY;
       sy[k] = Y[(eb + (long long)(i0 + i) * J) * NY + (k - i * NY)];
     }
-    __syncthreads();
+)SRC";
+      if (packed) o << "#endif\n";
+      o << R"SRC(    __syncthreads();
   for (int i = 0; i < nb; ++i) {
     const long long e = eb + (long long)(i0 + i) * J;
     if (sq[i] < 0) {
