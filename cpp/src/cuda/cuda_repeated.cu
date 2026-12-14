@@ -25,6 +25,10 @@ __device__ unsigned mix(unsigned v) {
 // 512. Each component has its own ten-bit field, so an unrelated axis
 // need not compete for the same 511 magnitudes.
 constexpr int kWords = 512;
+// Stop after 512 distinct magnitudes, well before the hash table fills.
+// Keep a dense insertion list for the small rank kernel below.
+constexpr int kSlots = 2048;
+constexpr int kScratch = 3 * (kSlots + kWords);
 using Word = unsigned long long;
 __global__ void collect(int n, int e, const int* sender, const int* receiver, const double* pos,
                         const double* shifts, Word* keys, int* status) {
@@ -41,13 +45,14 @@ __global__ void collect(int n, int e, const int* sender, const int* receiver, co
     if (!v) continue;
     const Word val = __double_as_longlong(v);
     unsigned ix = mix(unsigned(val) ^ unsigned(val >> 32));
-    for (int step = 0; step < kWords; ++step) {
-      cuda::atomic_ref<Word, cuda::thread_scope_device> slot(keys[d*kWords + ((ix+step) & (kWords-1))]);
+    for (int step = 0; step < kSlots; ++step) {
+      cuda::atomic_ref<Word, cuda::thread_scope_device> slot(keys[d*kSlots + ((ix+step) & (kSlots-1))]);
       // Common values are already present. A read avoids serialising
       // millions of successful probes on a few global addresses.
       Word old = slot.load(cuda::memory_order_relaxed);
       if (!old && slot.compare_exchange_strong(old, val, cuda::memory_order_relaxed)) {
-        count.fetch_add(1, cuda::memory_order_relaxed);
+        const int index = count.fetch_add(1, cuda::memory_order_relaxed);
+        if (index < kWords) keys[3*kSlots + d*kWords + index] = val;
         break;
       }
       if (old == val) break;
@@ -394,8 +399,8 @@ void cuda_repeated_classes(int n, int e, int ns, int cap, uintptr_t system, uint
                            uintptr_t species, uintptr_t direction, uintptr_t nbr, uintptr_t slots, uintptr_t temp,
                            uintptr_t label, uintptr_t fourth, uintptr_t dict, uintptr_t status, uintptr_t stream) {
   using cuda_detail::check_buffer_cuda;
-  if (n <= 0 || n > (1 << 20) || e <= 0 || e >= (1<<29) || ns <= 0 || cap < 6*kWords || cap <= n || (cap & (cap - 1)))
-    throw std::invalid_argument("repeated classes: require positive n and power-of-two capacity at least 4096 and greater than n");
+  if (n <= 0 || n > (1 << 20) || e <= 0 || e >= (1<<29) || ns <= 0 || cap < 2*kScratch || cap <= n || (cap & (cap - 1)))
+    throw std::invalid_argument("repeated classes: require positive n and power-of-two capacity at least 16384 and greater than n");
   if (!receiver || !order || !system || !off || !sender || !pos || !shift || !species || !direction || !nbr || !slots || !temp ||
       !label || !fourth || !dict || !status)
     throw std::invalid_argument("repeated classes: null device array");
@@ -418,19 +423,19 @@ void cuda_repeated_classes(int n, int e, int ns, int cap, uintptr_t system, uint
   offsets_of<<<1, 256, 0, s>>>(n, scratch, offsets);
   index_rows<<<(e+255)/256, 256, 0, s>>>(n, e, snd, rec, scratch, perm);
   check_buffer_cuda(cudaGetLastError(), "repeated classes row indices");
-  check_buffer_cuda(cudaMemsetAsync(table, 0, 3*kWords*sizeof(Word), s), "repeated dictionary clear");
+  check_buffer_cuda(cudaMemsetAsync(table, 0, kScratch*sizeof(Word), s), "repeated dictionary clear");
   auto keys = reinterpret_cast<Word*>(table);
   auto values = reinterpret_cast<double*>(dict);
   // Disordered inputs usually exhaust this table within the first few
   // hundred edges. Seed it before launching all the remaining probes to
   // avoid many concurrent linear scans on a saturated table.
-  const int seed = e < 512 ? e : 512;
+  const int seed = e < 2048 ? e : 2048;
   auto shifts = reinterpret_cast<const double*>(shift);
   collect<<<(seed+255)/256, 256, 0, s>>>(n, seed, snd, rec, xyz, shifts, keys, flags);
   if (e > seed)
     collect<<<(e-seed+255)/256, 256, 0, s>>>(n, e-seed, snd+seed, rec+seed, xyz,
                                            shifts+3*seed, keys, flags);
-  ranks<<<3, kWords, 0, s>>>(keys, values, flags);
+  ranks<<<3, kWords, 0, s>>>(keys + 3*kSlots, values, flags);
   order_rows<<<n, 32, 0, s>>>(offsets, perm, snd, xyz,
                                reinterpret_cast<const double*>(shift), values, codes, nodes, flags);
   check_buffer_cuda(cudaGetLastError(), "repeated classes order rows");

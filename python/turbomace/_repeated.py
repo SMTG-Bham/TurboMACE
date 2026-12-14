@@ -84,7 +84,7 @@ class _Plan:
 
 def _classify(pos, species, system, sender, receiver, shifts, n_species, precision):
     n, e, dev = len(pos), len(sender), pos.device
-    cap = max(4096, 1 << (2 * n).bit_length())
+    cap = max(16384, 1 << (2 * n).bit_length())
     off = torch.empty(n + 1, dtype=torch.int32, device=dev)
     slots = torch.empty(cap, dtype=torch.int32, device=dev)
     magnitudes = torch.empty((3, 512), dtype=torch.float64, device=dev)
