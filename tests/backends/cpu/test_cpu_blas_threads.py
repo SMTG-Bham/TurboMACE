@@ -34,39 +34,44 @@ from support.helpers import make_model
 from turbomace import _core, _isa, load
 from turbomace.export.mace_export import export_model
 
-mode, precision, engine_threads = sys.argv[1], sys.argv[2], int(sys.argv[3])
+# one process, every precision and engine thread count asked for, one model after the other
+mode, counts = sys.argv[1], json.loads(sys.argv[2])
 prog = export_model(make_model())
 at = bulk("C", "diamond", a=3.57, cubic=True) * (3, 3, 3)  # 216 atoms: GEMMs of 128 rows and more
 rng = np.random.default_rng(3)
 at.set_atomic_numbers(rng.choice((1, 6, 8), size=len(at)))
 at.rattle(0.05, seed=3)
-tm = load(prog, radial="exact", precision=precision)
-if engine_threads >= 0:
-    tm.num_threads = engine_threads
 ntask = lambda: len(os.listdir("/proc/self/task"))
-out = {"isa": _isa.name, "omp_before": _isa.cpu.num_threads(), "blas_before": _isa.cpu.blas_info()}
-if mode == "count":
-    peak, stop = [0], threading.Event()
-    def sample():
-        while not stop.is_set():
-            peak[0] = max(peak[0], ntask())
-            time.sleep(0.0002)
-    th = threading.Thread(target=sample, daemon=True)
-    th.start()
-    time.sleep(0.05)
-    out["base"] = ntask()
-    for _ in range(12):
-        tm.compute([at])
-    stop.set()
-    th.join()
-    out["peak"] = peak[0]
-else:
-    res = tm.compute([at])
-    out["result"] = {k: np.asarray(res[k]).tolist() for k in ("energy", "forces", "stress")}
-out["omp_after"] = _isa.cpu.num_threads()
-out["blas_after"] = _isa.cpu.blas_info()
-out["notices"] = tm.notices
-print("@@" + json.dumps(out))
+result = {}
+for precision in ("fp64", "fp32"):
+    for engine_threads in counts:
+        tm = load(prog, radial="exact", precision=precision)
+        if engine_threads >= 0:
+            tm.num_threads = engine_threads
+        out = {"isa": _isa.name, "omp_before": _isa.cpu.num_threads(), "blas_before": _isa.cpu.blas_info()}
+        if mode == "count":
+            peak, stop = [0], threading.Event()
+            def sample():
+                while not stop.is_set():
+                    peak[0] = max(peak[0], ntask())
+                    time.sleep(0.0002)
+            th = threading.Thread(target=sample, daemon=True)
+            th.start()
+            time.sleep(0.05)
+            out["base"] = ntask()
+            for _ in range(12):
+                tm.compute([at])
+            stop.set()
+            th.join()
+            out["peak"] = peak[0]
+        else:
+            res = tm.compute([at])
+            out["result"] = {k: np.asarray(res[k]).tolist() for k in ("energy", "forces", "stress")}
+        out["omp_after"] = _isa.cpu.num_threads()
+        out["blas_after"] = _isa.cpu.blas_info()
+        out["notices"] = tm.notices
+        result["%s/%d" % (precision, engine_threads)] = out
+print("@@" + json.dumps(result))
 """
 
 
@@ -78,15 +83,18 @@ def _threads():
     return min(16, n)
 
 
-def _run(mode, precision, omp, engine_threads=-1, extra=None, remove=()):
+def _run(mode, omp, counts=(-1,), extra=None, remove=()):
+    """One fresh process with OMP_NUM_THREADS=omp: a model per precision and per engine thread count in ``counts``
+    (-1: not set), one after the other. {(precision, count): run}."""
     # BLAS thread variables unset: inherited MKL_NUM_THREADS=1 (conftest) left the OpenMP count at 1 before any engine
     # call (presumably torch, which the export imports, applies it)
     # MKL_DYNAMIC=FALSE: pip torch shares its libgomp with _core and at import sets the OpenMP count to MKL's, which
     # by default counts physical cores (1 on a 2-vCPU hyperthreaded CI runner), not OMP_NUM_THREADS
     env = python_env(dict(extra or {}, OMP_NUM_THREADS=str(omp), TM_LIN_KERNEL="0", MKL_DYNAMIC="FALSE"),
                      remove=("TM_PROFILE", "TM_BLAS_SCOPE", "TM_LIN_KERNEL") + BLAS_VARS + tuple(remove))
-    r = run_python(SCRIPT, mode, precision, engine_threads, env=env)
-    return json.loads(r.stdout.split("@@", 1)[1])
+    r = run_python(SCRIPT, mode, json.dumps(list(counts)), env=env)
+    out = json.loads(r.stdout.split("@@", 1)[1])
+    return {(k.split("/")[0], int(k.split("/")[1])): v for k, v in out.items()}
 
 
 def test_blas_is_detected():
@@ -97,31 +105,37 @@ def test_blas_is_detected():
     assert info["control"] in ("thread-local", "global", "none", "legacy")
 
 
-@pytest.mark.parametrize("precision", ["fp64", "fp32"])
-def test_no_oversubscription(precision):
+def test_no_oversubscription():
     T = _threads()
     if T < 2:
         pytest.skip("needs two or more CPUs")
-    out = _run("count", precision, T)
-    extra = out["peak"] - out["base"]
-    # the engine's team adds T - 1 threads (none if it already exists); allow two for the runtime's helpers
-    assert extra <= T + 1, (T, out)
-    assert out["omp_after"] == out["omp_before"] == T
-    assert out["blas_after"]["threads"] == out["blas_before"]["threads"], out  # restored on the calling thread
+    runs = _run("count", T)
+    for precision in ("fp64", "fp32"):  # fp32 second: its team exists already, the BLAS's threads would not
+        out = runs[precision, -1]
+        extra = out["peak"] - out["base"]
+        # the engine's team adds T - 1 threads (none if it already exists); allow two for the runtime's helpers
+        assert extra <= T + 1, (precision, T, out)
+        assert out["omp_after"] == out["omp_before"] == T
+        assert out["blas_after"]["threads"] == out["blas_before"]["threads"], out  # restored on the calling thread
 
 
-@pytest.mark.parametrize("precision", ["fp64", "fp32"])
-def test_model_thread_count_matches_omp_num_threads(precision):
+def test_model_thread_count_matches_omp_num_threads():
+    """A model set to 4 threads in a process started with OMP_NUM_THREADS=1 gives the bits of the default model with
+    OMP_NUM_THREADS=4; set to 0 it gives those of the default at 1 thread. The three models of the OMP_NUM_THREADS=1
+    process run one after the other (4, then 0, then unset), so each also checks that the one before it put the
+    calling thread's count back."""
     n = 4
-    ref = _run("values", precision, n)  # OMP_NUM_THREADS=4, default engine count
-    got = _run("values", precision, 1, engine_threads=n)  # OMP_NUM_THREADS=1, model set to 4
-    zero = _run("values", precision, 1, engine_threads=0)  # 0: OMP_NUM_THREADS
-    one = _run("values", precision, 1)
-    for key in ("energy", "forces", "stress"):
-        assert np.array_equal(np.asarray(got["result"][key]), np.asarray(ref["result"][key])), key
-        assert np.array_equal(np.asarray(zero["result"][key]), np.asarray(one["result"][key])), key
-    assert got["omp_before"] == got["omp_after"] == 1, got  # the calling thread's setting is put back
-    assert ref["omp_before"] == ref["omp_after"] == n, ref
+    ref = _run("values", n)  # OMP_NUM_THREADS=4, default engine count
+    ones = _run("values", 1, counts=(n, 0, -1))  # OMP_NUM_THREADS=1: model set to 4, to 0 (OMP_NUM_THREADS), unset
+    for precision in ("fp64", "fp32"):
+        got, zero, one = (ones[precision, c] for c in (n, 0, -1))
+        for key in ("energy", "forces", "stress"):
+            assert np.array_equal(np.asarray(got["result"][key]), np.asarray(ref[precision, -1]["result"][key])), \
+                (precision, key)
+            assert np.array_equal(np.asarray(zero["result"][key]), np.asarray(one["result"][key])), (precision, key)
+        assert got["omp_before"] == got["omp_after"] == 1, got  # the calling thread's setting is put back
+        assert zero["omp_before"] == one["omp_before"] == 1, (zero, one)
+        assert ref[precision, -1]["omp_before"] == ref[precision, -1]["omp_after"] == n, ref
 
 
 def test_num_threads_argument():
@@ -148,27 +162,27 @@ from ase.build import bulk
 from support.polar_cases import structures, with_inputs
 from turbomace import load
 
-path, out, precision = sys.argv[1:4]
+path, out = sys.argv[1:3]
 cell = bulk("C", "diamond", a=3.57, cubic=True) * (3, 3, 3)  # 216 atoms: row chunks of the GEMMs differ with threads
 cell.set_atomic_numbers(np.random.default_rng(5).choice((1, 6, 8), size=len(cell)))
 cell.rattle(0.08, seed=5)
 cell.info.update(total_charge=0.0, total_spin=1.0, external_field=[0.02, 0.0, -0.1])
 res = {}
-for radial in ("exact", "spline"):
-    tm = load(path, radial=radial, precision=precision)
-    for group, ats in (("cell216", [cell]), ("small", with_inputs(structures()))):
-        for k, v in tm.compute(ats, forces=True, stress=True, node_energy=True).items():
-            res[f"{radial}/{group}/{k}"] = np.asarray(v)
+for precision in ("fp64", "fp32"):
+    for radial in ("exact", "spline"):
+        tm = load(path, radial=radial, precision=precision)
+        for group, ats in (("cell216", [cell]), ("small", with_inputs(structures()))):
+            for k, v in tm.compute(ats, forces=True, stress=True, node_energy=True).items():
+                res[f"{precision}/{radial}/{group}/{k}"] = np.asarray(v)
 np.savez(out, **res)
 """
 
 
-@pytest.mark.parametrize("precision", ["fp64", "fp32"])
 @pytest.mark.parametrize("isa", isa_params(("base", "default")))
-def test_polar_results_do_not_depend_on_thread_count(tmp_path, precision, isa):
+def test_polar_results_do_not_depend_on_thread_count(tmp_path, isa):
     """Polar models: energies, forces, stress, charges and dipoles of a 216-atom cell and of the five small
     polar structures are the same bits at 1, 2, 4 and 16 threads (the k-space products and the multipole mixing
-    GEMMs, exact and spline radial)."""
+    GEMMs, exact and spline radial), fp64 and fp32 (in one process)."""
     from support.polar_cases import oracle_skip
 
     reason = oracle_skip()
@@ -184,11 +198,11 @@ def test_polar_results_do_not_depend_on_thread_count(tmp_path, precision, isa):
     export_model(make_polar_model()).save(path)
     runs = {}
     for t in (1, 2, 4, 16):
-        out = tmp_path / f"polar_{precision}_{isa}_{t}.npz"
+        out = tmp_path / f"polar_{isa}_{t}.npz"
         env = python_env({"TM_ISA": isa, "OMP_NUM_THREADS": str(t)}, remove=("TM_POLAR_PACK",))
-        run_python(POLAR_THREADS, path, out, precision, env=env, timeout=1800)
+        run_python(POLAR_THREADS, path, out, env=env, timeout=1800)
         runs[t] = dict(np.load(out))
-    assert "exact/cell216/charges" in runs[1] and "spline/small/dipoles" in runs[1]
+    assert "fp64/exact/cell216/charges" in runs[1] and "fp32/spline/small/dipoles" in runs[1]
     for t in (2, 4, 16):
         assert runs[t].keys() == runs[1].keys()
         for k in runs[1]:
@@ -325,18 +339,21 @@ from turbomace import _core, load
 from turbomace.dispersion import Dispersion
 from turbomace.export.mace_export import export_model
 
-kind, engine_threads = sys.argv[1], int(sys.argv[2])
+kind, counts = sys.argv[1], json.loads(sys.argv[2])
 prog = export_model(make_model())
 at = bulk("C", "diamond", a=3.57, cubic=True) * (3, 3, 3)
 at.set_atomic_numbers(np.random.default_rng(3).choice((1, 6, 8), size=len(at)))
 at.rattle(0.05, seed=3)
-tm = load(prog, radial="exact", dispersion=Dispersion(model=kind, method="pbe", atm=True))
-if engine_threads >= 0:
-    tm.num_threads = engine_threads
-r = tm.compute([at])
-d = np.asarray
-print("@@" + json.dumps({"omp_after": _core.num_threads(),
-                         "e": r["energy"].tolist(), "f": d(r["forces"]).tolist(), "s": d(r["stress"]).tolist()}))
+out = {}
+for engine_threads in counts:  # one model after the other
+    tm = load(prog, radial="exact", dispersion=Dispersion(model=kind, method="pbe", atm=True))
+    if engine_threads >= 0:
+        tm.num_threads = engine_threads
+    r = tm.compute([at])
+    d = np.asarray
+    out[str(engine_threads)] = {"omp_after": _core.num_threads(), "e": r["energy"].tolist(),
+                                "f": d(r["forces"]).tolist(), "s": d(r["stress"]).tolist()}
+print("@@" + json.dumps(out))
 """
 
 
@@ -353,14 +370,16 @@ def test_model_threads_give_the_dispersion_bits_of_that_omp_count(kind):
         pytest.skip("no host dispersion in this build")
     n = 4
 
-    def run(omp, engine_threads=-1):
+    def run(omp, counts=(-1,)):
         env = python_env({"OMP_NUM_THREADS": str(omp), "MKL_DYNAMIC": "FALSE"},  # MKL_DYNAMIC: as in _run
                          remove=("TM_PROFILE", "TM_NL_PAR") + BLAS_VARS)
-        out = run_python(DISPERSION_THREADS, kind, engine_threads, env=env, timeout=900)
-        return json.loads(out.stdout.split("@@", 1)[1])
+        out = run_python(DISPERSION_THREADS, kind, json.dumps(list(counts)), env=env, timeout=900)
+        return {int(k): v for k, v in json.loads(out.stdout.split("@@", 1)[1]).items()}
 
-    ref, got, one = run(n), run(1, n), run(1)
-    assert got["omp_after"] == 1 and ref["omp_after"] == n
+    ref = run(n)[-1]
+    ones = run(1, (n, -1))  # OMP_NUM_THREADS=1: the model set to n, then the default one (after n is put back)
+    got, one = ones[n], ones[-1]
+    assert got["omp_after"] == one["omp_after"] == 1 and ref["omp_after"] == n
     for key in ("e", "f", "s"):
         assert np.array_equal(np.asarray(got[key]), np.asarray(ref[key])), key
         np.testing.assert_allclose(np.asarray(one[key]), np.asarray(ref[key]), rtol=1e-9, atol=1e-10, err_msg=key)

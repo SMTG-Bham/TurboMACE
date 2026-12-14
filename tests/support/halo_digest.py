@@ -1,14 +1,16 @@
-"""Child process of tests/backends/cpu/test_cpu_halo.py: one model with a domain halo, run after a larger
-periodic call has left stale data in the engine's arena (nothing may rely on zeroed memory), then a second time
-on the same graph. Prints a JSON line with the SHA-256 of the outputs' bytes (energy, forces, virial, per-atom
-energies, both calls) and their deviation from the same engine on the periodic graph.
+"""Child process of tests/backends/cpu/test_cpu_halo.py: each model at each precision with a domain halo, run after a
+larger periodic call has left stale data in a new engine's arena (nothing may rely on zeroed memory), then a second
+time on the same graph. Prints a JSON line with, per "<name>/<precision>", the SHA-256 of the outputs' bytes
+(energy, forces, virial, per-atom energies, both calls) and their deviation from the same engine on the periodic
+graph.
 
-    python halo_digest.py model.tmace fp64|fp32 [ghost_edge]
+    python halo_digest.py '{"models": [[name, path], ...], "precisions": [...], "ghost_edge": [name, ...]}'
 
-With `ghost_edge` one extra edge gives a ghost row an incoming edge (the reverse of the first edge with a ghost
-sender), which the halo contract does not allow; the outputs then differ from the periodic graph, and only the
-bytes and the engine's notices matter. The engine's switches (TM_HALO_PAR, TM_HALO_OVW, TM_SKIP_GHOSTS, OMP_NUM_THREADS, TM_ISA) come from the
-environment, which is why this runs in its own process."""
+The models in "ghost_edge" also run, as "<name>/<precision>/ghost_edge", with one extra edge that gives a ghost row
+an incoming edge (the reverse of the first edge with a ghost sender), which the halo contract does not allow; the
+outputs then differ from the periodic graph, and only the bytes and the engine's notices matter. The engine's
+switches (TM_HALO_PAR, TM_HALO_OVW, TM_SKIP_GHOSTS, OMP_NUM_THREADS, TM_ISA) come from the environment and are read
+once per process, which is why this runs in its own process."""
 
 import hashlib
 import json
@@ -19,6 +21,12 @@ import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+try:  # as support.ab_runner.IMPORT_TURBOMACE: torch only where turbomace needs its cuBLAS
+    import turbomace  # noqa: F401
+except ImportError as exc:
+    if ".so" not in str(exc):
+        raise
+    import torch  # noqa: F401
 from support.halo_helpers import _cell, _graphs  # noqa: E402
 
 
@@ -30,11 +38,10 @@ def run(eng, g, version):
     return out
 
 
-def main():
+def digest(path, precision, ghost_edge):
     import turbomace
     from ase.build import bulk
 
-    path, precision = sys.argv[1], sys.argv[2]
     tm = turbomace.load(path, device="cpu", precision=precision)
     if os.environ.get("TM_DIGEST_THREADS"):  # the model's own thread count instead of OMP_NUM_THREADS
         tm.num_threads = int(os.environ["TM_DIGEST_THREADS"])
@@ -48,7 +55,7 @@ def main():
     atoms = _cell()
     periodic, dom = _graphs(atoms, tm.r_max, tm.species_of)
     ref = run(eng, periodic, 2)
-    if len(sys.argv) > 3 and sys.argv[3] == "ghost_edge":
+    if ghost_edge:
         e = int(np.flatnonzero(dom["sender"] >= dom["n_own"])[0])
         dom = dict(dom, sender=np.append(dom["sender"], dom["receiver"][e]).astype(np.int32),
                    receiver=np.append(dom["receiver"], dom["sender"][e]).astype(np.int32),
@@ -74,9 +81,19 @@ def main():
     np.add.at(f, dom["owner"], outs[1][n:])
     dev = {"energy": abs(float(outs[3][:n].sum()) - float(ref[0][0])), "forces": float(np.abs(f - ref[1]).max()),
            "virial": float(np.abs(outs[2] - ref[2]).max())}
-    print("DIGEST " + json.dumps({"sha": h.hexdigest(), "owned_rows": owned, "dev": dev,
-                                  "fmax": float(np.abs(ref[1]).max()),
-                                  "notices": list(getattr(eng, "notices", ()) or ()), "tasks": tasks[0]}), flush=True)
+    return {"sha": h.hexdigest(), "owned_rows": owned, "dev": dev, "fmax": float(np.abs(ref[1]).max()),
+            "notices": list(getattr(eng, "notices", ()) or ()), "tasks": tasks[0]}
+
+
+def main():
+    spec = json.loads(sys.argv[1])
+    out = {}
+    for precision in spec["precisions"]:
+        for name, path in spec["models"]:
+            out[f"{name}/{precision}"] = digest(path, precision, False)
+            if name in spec.get("ghost_edge", ()):
+                out[f"{name}/{precision}/ghost_edge"] = digest(path, precision, True)
+    print("DIGEST " + json.dumps(out), flush=True)
 
 
 if __name__ == "__main__":
