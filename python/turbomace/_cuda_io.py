@@ -17,11 +17,14 @@ import os
 
 import numpy as np
 
+from ._env import env_get
+
 _ALIGN = 16
 
 
 def enabled() -> bool:
-    return os.environ.get("TM_PACKED_IO", "1").strip() not in ("0",)
+    v = env_get("TM_PACKED_IO")  # (per call: the fast reader, #746)
+    return v is None or v.strip() != "0"
 
 
 def _views_cached() -> bool:
@@ -113,6 +116,32 @@ class CudaIO:
         self._stage_key, self._stage_views = key, (host_views, src, dst, out)
         return list(out)
 
+    def slots(self, arrays):
+        """Pinned host views of the staging buffer for the given ``(shape, dtype)`` entries, for an engine call that
+        copies them itself (``compute_io``): ``(host views, device tensors, host address, device address, bytes)``.
+        The views share the buffer that :meth:`stage` fills, so they are valid until the next :meth:`stage` or
+        :meth:`slots` (which may grow it); nothing is copied here."""
+        torch = self.torch
+        offs, pos = [], 0
+        for shape, dt in arrays:
+            offs.append(pos)
+            pos += _round(int(np.prod(shape)) * np.dtype(dt).itemsize)
+        if self._ev is not None:
+            self._ev.synchronize()  # (a stage() copy still reading the buffer)
+        self._grow_in(max(pos, 1))
+        host, dev = [], []
+        for (shape, dt), o in zip(arrays, offs):
+            n = int(np.prod(shape)) * np.dtype(dt).itemsize
+            host.append(self._in_np[o:o + n].view(dt).reshape(shape))
+            dev.append(self._in_dev[o:o + n].view(self._tdtype(dt)).view(shape))
+        return host, dev, self._in_host.data_ptr(), self._in_dev.data_ptr(), pos
+
+    def out_slots(self):
+        """The layout of the last :meth:`outputs` as pinned host views ``{name: ndarray}`` (read them after the engine's
+        copy back, see :meth:`slots`), with the host and device addresses and the bytes to copy."""
+        hv = {k: self._out_np[o:o + c].reshape(shape) for k, (o, c, shape) in self._layout.items()}
+        return hv, self._out_host.data_ptr(), self._out_dev.data_ptr(), 8 * self._total
+
     def _tdtype(self, dt):
         torch = self.torch
         return {np.dtype(np.float64): torch.float64, np.dtype(np.float32): torch.float32,
@@ -162,3 +191,41 @@ class CudaIO:
         dst.copy_(src, non_blocking=True)
         (torch.cuda.current_stream(self.device) if stream is None else stream).synchronize()
         return {k: self._out_np[o:o + c].reshape(shape).copy() for k, (o, c, shape) in self._layout.items()}
+
+
+class GraphIndexCache:
+    """The index arrays (species, system, sender, receiver) of the last ``compute_graph`` graph with a non-negative
+    version, kept on the device so that later calls of that version copy only the positions and shifts.
+
+    A non-negative ``Graph.version`` promises unchanged topology, species and systems (the engine reuses its graph
+    metadata on the same promise), so the key is the version with the atom, edge and system counts; positions and
+    Cartesian shifts are read every call and never cached. One entry: any other key, a negative version or a failed
+    call drops it (its device memory with it).
+    """
+
+    def __init__(self):
+        self.key = self.arrays = None
+
+    @staticmethod
+    def make_key(version, n_atoms: int, n_edges: int, n_systems: int):
+        """The cache key of a graph, or ``None`` for a negative version (rebuilt every call: nothing to keep)."""
+        version = int(version)
+        return None if version < 0 else (version, int(n_atoms), int(n_edges), int(n_systems))
+
+    def get(self, key):
+        """The arrays stored under ``key``, or ``None`` (and the entry is dropped) when they are not."""
+        if key is not None and key == self.key:
+            return self.arrays
+        self.clear()
+        return None
+
+    def put(self, key, arrays) -> None:
+        """Keep ``arrays`` (own allocations, not views of a staging buffer) for ``key``; a ``None`` key keeps
+        nothing."""
+        if key is None:
+            self.clear()
+        else:
+            self.key, self.arrays = key, tuple(arrays)
+
+    def clear(self) -> None:
+        self.key = self.arrays = None

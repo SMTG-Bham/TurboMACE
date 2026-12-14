@@ -170,6 +170,8 @@ def _referenced(name, code):
 # Definitions the HIP build omits that the generated code used to reference: tc_gemm (the removed NVIDIA
 # linear region) and the polar factory and long-range entry points (cuda_polar.cu, not compiled for HIP).
 OMITTED_HIP_DEFINITIONS = ("tc_gemm", "make_cuda_polar_op", "lr_begin", "lr_backward_begin", "lr_geom_bytes")
+# also in the removed linear region, called only by CUDA code HIP does not port (the conv basis products, #763)
+OMITTED_HIP_LINEAR = ("lin_gemms",)
 
 
 def _generated(tmp_path, translator):
@@ -211,7 +213,7 @@ def test_generated_sources_reference_no_missing_definition(tmp_path, translator)
 def test_generated_sources_do_not_name_omitted_definitions(tmp_path, translator):
     """Not even a declaration: a call reintroduced by a canonical change must fail to compile, not to link."""
     generated = _generated(tmp_path, translator)
-    for name in OMITTED_HIP_DEFINITIONS:
+    for name in OMITTED_HIP_DEFINITIONS + OMITTED_HIP_LINEAR:
         users = sorted(file for file, text in generated.items() if re.search(rf"\b{name}\b", _code(text)))
         assert not users, (name, users)
     hip = "\n".join(path.read_text() for path in sorted((ROOT / "cpp/src/hip").iterdir()))

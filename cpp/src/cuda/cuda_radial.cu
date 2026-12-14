@@ -4,6 +4,8 @@
 #include "cuda_engine_impl.cuh"
 #include "cuda_kernels_common.cuh"
 
+#include <limits>
+
 namespace turbomace {
 namespace TM_NS {
 namespace {
@@ -217,6 +219,49 @@ __global__ void k_edge_sum(int64_t N, DSpline sp, const fp* Wm, const fp* dWm, i
     if (lane == 0) rho[n] = s;
   }
 }
+// TM_EDGE_SUM2 (#746): two edge_sum columns c1, c2 of one radial in one launch (fuse_edge_sums): each column's lanes,
+// order and shuffle tree as k_edge_sum's, so the same rho bits; backward, dE/dr[e] += go2 R2' then += go1 R1' (the
+// order the separate backwards added them in, the second layer's first)
+__global__ void k_edge_sum2(int64_t N, DSpline sp, const fp* Wm, const fp* dWm, int64_t c1, int64_t c2,
+                            const int64_t* row_ptr, const int32_t* snd, const int32_t* species,
+                            const int32_t* species_r, const double* r, const fp* go1, const fp* go2, fp* rho1,
+                            fp* rho2, fp* gr) {
+  const int64_t n = (int64_t(blockIdx.x) * blockDim.x + threadIdx.x) >> 5;
+  const int lane = threadIdx.x & 31;
+  if (n >= N) return;
+  fp s1 = 0, s2 = 0;
+  for (int64_t e = row_ptr[n] + lane; e < row_ptr[n + 1]; e += 32) {
+    if (Wm) {
+      if (r[e] >= sp.r_cut) continue;
+      if (go1) {
+        gr[e] += go2[n] * dWm[e * sp.n_out + c2];
+        gr[e] += go1[n] * dWm[e * sp.n_out + c1];
+      } else {
+        s1 += Wm[e * sp.n_out + c1];
+        s2 += Wm[e * sp.n_out + c2];
+      }
+      continue;
+    }
+    const fp* row;
+    fp t, ih;
+    if (!sp.locate(species[snd[e]], species_r[n], r[e], row, t, ih)) continue;
+    if (go1) {
+      gr[e] += go2[n] * sp.der(row, t, ih, c2);
+      gr[e] += go1[n] * sp.der(row, t, ih, c1);
+    } else {
+      s1 += sp.val(row, t, c1);
+      s2 += sp.val(row, t, c2);
+    }
+  }
+  if (!go1) {
+    s1 = warp_sum(s1);
+    s2 = warp_sum(s2);
+    if (lane == 0) {
+      rho1[n] = s1;
+      rho2[n] = s2;
+    }
+  }
+}
 // Alchemical edge weights w: rho_n = sum_e w_e R_e (forward, go null; the lanes' order of k_edge_sum); the
 // backward adds go w_e dR_e/dr to dE/dr and go R_e to dE/dw_e (ga, float64; each edge has one receiver: no race)
 __global__ void k_edge_sum_alch(int64_t N, DSpline sp, const fp* Wm, const fp* dWm, int64_t col,
@@ -264,6 +309,8 @@ struct ZblParams {
   int p;
   int skip;  // TM_ZBL_SKIP (default 1): return before the exponentials beyond the covalent radii (exact zeros)
   int nel;   // elements (rows of the pair table)
+  int f32;   // TM_ZBL_F32 (#746; fp32 engines): the potential in float arithmetic (d_zbl_f32), not double
+  int fast;  // TM_ZBL_FAST (#746; double arithmetic): u^p by multiplications, r / a once (rounding level)
   const double* radii;
   const double* Z;
   const ZblPair* pairs;  // nel x nel, or null: per-edge evaluation
@@ -286,6 +333,33 @@ __global__ void k_zbl_pairs(ZblParams z, ZblPair* out) {
   const int i = int(blockIdx.x) * blockDim.x + threadIdx.x;
   if (i < z.nel * z.nel) out[i] = d_zbl_pair(z, i / z.nel, i % z.nel);
 }
+// TM_ZBL_F32: the pair's potential and its derivative in float arithmetic (fp32 engines: as precise as the rest of
+// the model; the double exponentials and pow were most of MACE-MPA-0's ZBL time on BaTiO3): the same expressions,
+// u^p by multiplications; results change at fp32 rounding level. The cut-offs are tested in double as d_zbl's.
+__device__ void d_zbl_f32(const ZblParams& z, const ZblPair& Q, double rd, double& V, double& dV) {
+  const float B[4] = {3.2f, 0.9423f, 0.4028f, 0.2016f};
+  const float r = float(rd), a = float(Q.a);
+  float phi = 0, dphi = 0;
+#pragma unroll
+  for (int k = 0; k < 4; ++k) {
+    const float t = float(z.c[k]) * expf(-B[k] * r / a);
+    phi += t;
+    dphi += -B[k] / a * t;
+  }
+  float env = 0, denv = 0;
+  if (rd < Q.rs) {
+    const int p = z.p;
+    const float rm = float(Q.rs), u = r / rm;
+    float up = 1;
+    for (int i = 0; i < p; ++i) up *= u;
+    const float c1 = (p + 1.0f) * (p + 2.0f) / 2.0f, c2 = p * (p + 2.0f), c3 = p * (p + 1.0f) / 2.0f;
+    env = 1.0f - c1 * up + c2 * up * u - c3 * up * u * u;
+    denv = u == 0 ? 0.0f : (-c1 * p * up / u + c2 * (p + 1) * up - c3 * (p + 2) * up * u) / rm;
+  }
+  const float pre = float(Q.pre);
+  V = double(pre * phi / r * env);
+  dV = double(pre * ((dphi / r - phi / (r * r)) * env + phi / r * denv));
+}
 __device__ void d_zbl(const ZblParams& z, int si, int ri, double r, double& V, double& dV) {
   V = dV = 0;
   if (r >= z.r_cut) return;
@@ -293,6 +367,34 @@ __device__ void d_zbl(const ZblParams& z, int si, int ri, double r, double& V, d
   if (z.skip && r >= P.rs) return;
   const double B[4] = {3.2, 0.9423, 0.4028, 0.2016};
   const ZblPair Q = z.pairs ? P : d_zbl_pair(z, si, ri);
+  if (z.f32) {
+    d_zbl_f32(z, Q, r, V, dV);
+    return;
+  }
+  if (z.fast) {  // (TM_ZBL_FAST: pow and four divisions were most of the double evaluation)
+    const double ia = 1.0 / Q.a, x = r * ia;
+    double phi = 0, dphi = 0;
+#pragma unroll
+    for (int k = 0; k < 4; ++k) {
+      const double t = z.c[k] * exp(-B[k] * x);
+      phi += t;
+      dphi += -B[k] * ia * t;
+    }
+    double env = 0, denv = 0;
+    if (r < Q.rs) {
+      const int p = z.p;
+      const double irs = 1.0 / Q.rs, u = r * irs;
+      double up = 1;
+      for (int i = 0; i < p; ++i) up *= u;
+      const double c1 = (p + 1.0) * (p + 2.0) / 2.0, c2 = p * (p + 2.0), c3 = p * (p + 1.0) / 2.0;
+      env = 1.0 - c1 * up + c2 * up * u - c3 * up * u * u;
+      denv = u == 0 ? 0.0 : (-c1 * p * up / u + c2 * (p + 1) * up - c3 * (p + 2) * up * u) * irs;
+    }
+    const double ir = 1.0 / r, pre = Q.pre;
+    V = pre * phi * ir * env;
+    dV = pre * ((dphi * ir - phi * ir * ir) * env + phi * ir * denv);
+    return;
+  }
   const double a = Q.a;
   double phi = 0, dphi = 0;
   for (int k = 0; k < 4; ++k) {
@@ -306,16 +408,25 @@ __device__ void d_zbl(const ZblParams& z, int si, int ri, double r, double& V, d
   V = pre * phi / r * env;
   dV = pre * ((dphi / r - phi / (r * r)) * env + phi / r * denv);
 }
+// dv (TM_ZBL_DV_WARP, #746): as k_zbl_blk's, the forward stores every edge's dV/dr and the backward reads it (the
+// same values, so the same bits): MACE-MPA-0's backward pass then reads 8 bytes per edge instead of evaluating the
+// potential again (the exponentials of every pair inside its covalent radii: most of BaTiO3's edges)
 __global__ void k_zbl(int64_t N, ZblParams z, const int64_t* row_ptr, const int32_t* snd,
                       const int32_t* species, const int32_t* species_r, const double* r, const fp* go,
-                      fp* o, fp* gr) {
+                      fp* o, fp* gr, double* dv = nullptr) {
   const int64_t n = (int64_t(blockIdx.x) * blockDim.x + threadIdx.x) >> 5;
   const int lane = threadIdx.x & 31;
   if (n >= N) return;
   fp s = 0;
   for (int64_t e = row_ptr[n] + lane; e < row_ptr[n + 1]; e += 32) {
     double V, dV;
-    d_zbl(z, species[snd[e]], species_r[n], r[e], V, dV);
+    if (go && dv) {
+      V = 0;
+      dV = dv[e];
+    } else {
+      d_zbl(z, species[snd[e]], species_r[n], r[e], V, dV);
+      if (!go && dv) dv[e] = dV;
+    }
     if (go && (!z.skip || dV != 0)) gr[e] += go[n] * dV;
     s += V;
   }
@@ -392,6 +503,93 @@ __global__ void __launch_bounds__(ZB) k_zbl_blk(int64_t N, ZblParams z, const in
   if (t < 32) {
     s = warp_sum(s);
     if (t == 0) o[n] = s;
+  }
+}
+
+// TM_ZBL_ES (#746; 0 off): the ZBL op's forward in the TM_EDGE_SUM2 forward of MACE-MPA-0's two densities (k_edge_sum2
+// with the pair energy: one walk over the edges, row pointers, senders, species and distances read once, not twice).
+// Each sum keeps its lanes, order and shuffle tree (k_edge_sum2's, k_zbl's), so rho and the pair energies have the
+// same bits; dv (TM_ZBL_DV) is stored for every edge as k_zbl stores it. Backward (TM_ZBL_BWD_ES, #746; 0 off), zgo
+// set: dE/dr[e] += go2 R2' then += go1 R1' (k_edge_sum2's order), then += zgo dV (k_zbl's term, dV read from the
+// forward's dv) in the same launch, before the conv basis's backward adds its terms instead of after: dE/dr changes at
+// rounding level. BWD is a template argument: the backward has no potential code (fewer registers).
+
+// zbl_active: whether d_zbl evaluates the potential at all (else V = dV = 0 exactly): within the cutoff and, with
+// TM_ZBL_SKIP, within the pair's covalent radii (d_zbl's tests)
+__device__ __forceinline__ bool zbl_active(const ZblParams& z, int si, int ri, double r) {
+  if (r >= z.r_cut) return false;
+  return !z.skip || r < (z.pairs ? z.pairs[si * z.nel + ri].rs : z.radii[si] + z.radii[ri]);
+}
+// dv_act (with the backward fused too, TM_ZBL_BWD_ES): dv is stored and read only for the edges where the potential is
+// evaluated (zbl_active; the others' dV is an exact zero, skipped by k_zbl's backward too): MACE-MPA-0 on silicon
+// stores and reads no dv at all.
+template <bool BWD>
+__global__ void k_edge_sum2_zbl(int64_t N, DSpline sp, const fp* Wm, const fp* dWm, int64_t c1, int64_t c2,
+                                const int64_t* row_ptr, const int32_t* snd, const int32_t* species,
+                                const int32_t* species_r, const double* r, const fp* go1, const fp* go2, fp* rho1,
+                                fp* rho2, fp* gr, ZblParams z, fp* zo, const fp* zgo, double* dv, int dv_act) {
+  // (BWD: go1 set and dv stored, no evaluation of the potential: separate code, fewer registers)
+  const int64_t n = (int64_t(blockIdx.x) * blockDim.x + threadIdx.x) >> 5;
+  const int lane = threadIdx.x & 31;
+  if (n >= N) return;
+  fp s1 = 0, s2 = 0, sz = 0;
+  for (int64_t e = row_ptr[n] + lane; e < row_ptr[n + 1]; e += 32) {
+    const int si = species[snd[e]], ri = species_r[n];
+    const double re = r[e];
+    fp g = 0;  // (BWD: dE/dr[e] in a register, its additions in k_edge_sum2's and k_zbl's order)
+    bool gw = false;
+    if (!BWD) {  // the pair energy first: every edge, as k_zbl (the densities' loop may skip edges past the cutoff)
+      double V, dV;
+      d_zbl(z, si, ri, re, V, dV);
+      if (dv && (!dv_act || zbl_active(z, si, ri, re))) dv[e] = dV;
+      sz += V;
+    }
+    if (Wm) {
+      if (re < sp.r_cut) {
+        if (BWD) {
+          g = gr[e];
+          g += go2[n] * dWm[e * sp.n_out + c2];
+          g += go1[n] * dWm[e * sp.n_out + c1];
+          gw = true;
+        } else {
+          s1 += Wm[e * sp.n_out + c1];
+          s2 += Wm[e * sp.n_out + c2];
+        }
+      }
+    } else {
+      const fp* row;
+      fp t, ih;
+      if (sp.locate(si, ri, re, row, t, ih)) {
+        if (BWD) {
+          g = gr[e];
+          g += go2[n] * sp.der(row, t, ih, c2);
+          g += go1[n] * sp.der(row, t, ih, c1);
+          gw = true;
+        } else {
+          s1 += sp.val(row, t, c1);
+          s2 += sp.val(row, t, c2);
+        }
+      }
+    }
+    if (BWD && (!dv_act || zbl_active(z, si, ri, re))) {  // k_zbl's backward term (from the stored dv)
+      const double dV = dv[e];
+      if (!z.skip || dV != 0) {
+        if (!gw) g = gr[e];
+        g += zgo[n] * dV;
+        gw = true;
+      }
+    }
+    if (BWD && gw) gr[e] = g;
+  }
+  if (!BWD) {
+    s1 = warp_sum(s1);
+    s2 = warp_sum(s2);
+    sz = warp_sum(sz);
+    if (lane == 0) {
+      rho1[n] = s1;
+      rho2[n] = s2;
+      zo[n] = sz;
+    }
   }
 }
 
@@ -716,6 +914,7 @@ __global__ void k_rex_out(int64_t Ne, int w, int ncol, int64_t col, int64_t n_ou
 // ============================================================================ ops
 
 struct CRadial : COp {
+  bool dv_self() const override { return true; }  // (no backward: the convs take the distances' gradient)
   CudaRadial R;
   // exact mode: device copies of the MLP and the basis. The forward-mode activations [2 chunk, max_width] (twice:
   // input and output of a layer) live in the engine's shared E.rex_scratch, evaluated chunk by chunk of edges
@@ -1092,9 +1291,53 @@ struct CEdgeSum : COp {
   }
   void forward(CudaEngineImpl& E) override;  // after CNodeDiv (its consumer may do this forward)
   bool bwd_done = false;  // set by the consuming node_div when it did this backward (fused, this call only)
+  // TM_EDGE_SUM2 (fuse_edge_sums): pair, the edge_sum of the same radial placed right after this one; this one's
+  // forward computes both (pair->fwd_done), the pair's backward both (bwd_done here)
+  CEdgeSum* pair = nullptr;
+  CEdgeSum* lead = nullptr;  // (on the pair: the first one)
+  bool fwd_done = false, fused_now = false;
+  // TM_ZBL_ES: the ZBL op whose forward this (first) op's k_edge_sum2 does this call (set by CZbl::forward, which
+  // runs before; zo its output, zdv the stored dV/dr); zgo (TM_ZBL_BWD_ES): its dE/do, the pair's backward adding
+  // its term (zbl_bwd_done then tells CZbl::backward)
+  // zreq: asked by the ZBL op this call (consumed by this op's forward); zfwd: this call's launch did it
+  bool zreq = false, zfwd = false, zbl_bwd = false, zbl_bwd_done = false;
+  int zout = -1;  // the ZBL op's output (its gradient read at the backward)
+  ZblParams zp{};
+  fp* zo = nullptr;
+  double* zdv = nullptr;
+  bool zdv_act = false;  // (dv of the active edges only: the backward fused too)
+  // this op's forward will launch k_edge_sum2 for both columns (CEdgeSum::forward's choice)
+  bool pair_fwd_now(CudaEngineImpl& E);
+  bool pair_ok(CudaEngineImpl& E) const {  // untiled, no checkpoint replays, plain edge weights, adjacent ops
+    if (!pair || E.alch || E.active_tile_rows > 0 || E.checkpoint || E.halo.on) return false;
+    auto& R = *static_cast<CudaRadial*>(E.val(in[0]).provider);
+    if (R.exact && R.lazy) return false;
+    return order >= 0 && pair->order == order + 1 && pair->in[0] == in[0];
+  }
   void backward(CudaEngineImpl& E) override {
     if (bwd_done) {
       bwd_done = false;
+      return;
+    }
+    // both backwards (the first's runs next: done), unless a folded node_div did the first's (bwd_done there)
+    if (lead && lead->fused_now && !lead->bwd_done) {
+      lead->fused_now = false;
+      const auto ew = weights(E);
+      const fp* zgo = lead->zfwd && lead->zbl_bwd && lead->zout >= 0 ? E.val(lead->zout).grad.p : nullptr;
+      if (zgo && lead->zdv) {  // (TM_ZBL_BWD_ES: and the ZBL op's backward, from its stored dv)
+        k_edge_sum2_zbl<true><<<nblocks(E.gv.N * 32, 128), 128, 0, E.stream>>>(
+            E.gv.N, ew.first, ew.second.Wm, ew.second.dWm, lead->col, col, E.gv.row_ptr.p, E.gv.sender.p,
+            E.gv.species_all.p, E.gv.species.p, E.gv.r.p, E.val(lead->out).grad.p, E.val(out).grad.p, nullptr, nullptr,
+            E.val(E.r_id).grad.p, lead->zp, nullptr, zgo, lead->zdv, lead->zdv_act ? 1 : 0);
+        lead->zbl_bwd_done = true;
+        lead->bwd_done = true;
+        return;
+      }
+      k_edge_sum2<<<nblocks(E.gv.N * 32, 128), 128, 0, E.stream>>>(
+          E.gv.N, ew.first, ew.second.Wm, ew.second.dWm, lead->col, col, E.gv.row_ptr.p, E.gv.sender.p,
+          E.gv.species_all.p, E.gv.species.p, E.gv.r.p, E.val(lead->out).grad.p, E.val(out).grad.p, nullptr, nullptr,
+          E.val(E.r_id).grad.p);
+      lead->bwd_done = true;
       return;
     }
     const auto ew = weights(E);
@@ -1234,9 +1477,14 @@ CEdgeSum* CNodeDiv::fused_edge_sum(CudaEngineImpl& E) {
 struct NdFold : NodeDivFold {
   std::unique_ptr<CNodeDiv> nd;
   void forward_inplace(CudaEngineImpl& E, fp* y) override {
+    if (fwd_by_consumer) return;  // (TM_SYMCON_DIVF: y's reader scales x as it reads it)
     if (E.gv.N > 0) nd->run_fwd(E, y, y, nullptr);
   }
   void backward(CudaEngineImpl& E, const fp* y, fp* g, bool scale_g, bool set_grho) override {
+    if (by_consumer) {  // (done by y's reader this call: dE/drho set, dE/dy scaled; rho's edge_sum does its own backward)
+      by_consumer = false;
+      return;
+    }
     if (E.gv.N > 0) nd->run_bwd(E, y, g, scale_g ? g : nullptr, true, set_grho);
   }
 };
@@ -1315,13 +1563,91 @@ void fold_node_divs(CudaEngineImpl& E) {
     for (size_t i = 0; i < ops.size(); ++i) ops[i]->order = int(i);
 }
 
+// TM_EDGE_SUM2 (#746; 0 off): two edge_sum ops of one radial (MACE-MPA-0's densities of both layers) in one launch
+// each way: the later one is moved right after the first (it reads only the radial, made before both), whose
+// forward computes both, and the later one's backward (now just before the first's) does both. Before any plan.
+void fuse_edge_sums(CudaEngineImpl& E) {
+  static const bool on = env_on("TM_EDGE_SUM2");
+  if (!on) return;
+  E.reorder_ops(false);
+  auto& ops = E.ops;
+  for (int i = 0; i < int(ops.size()); ++i) {
+    auto* a = dynamic_cast<CEdgeSum*>(ops[size_t(i)].get());
+    if (!a || a->pair || a->lead) continue;
+    int pi = -1;  // the radial's producer
+    for (int k = 0; k < int(ops.size()); ++k)
+      if (ops[size_t(k)]->out == a->in[0]) pi = k;
+    if (pi > i) continue;
+    for (int j = i + 1; j < int(ops.size()); ++j) {
+      auto* b = dynamic_cast<CEdgeSum*>(ops[size_t(j)].get());
+      if (!b || b->pair || b->lead || b->in.size() != 1 || b->in[0] != a->in[0]) continue;
+      if (j != i + 1) {
+        auto p = std::move(ops[size_t(j)]);
+        ops.erase(ops.begin() + j);
+        ops.insert(ops.begin() + i + 1, std::move(p));
+        E.plan_key[0] = -1;
+        E.stale_graph();
+      }
+      a->pair = b;
+      b->lead = a;
+      break;
+    }
+  }
+  for (size_t k = 0; k < ops.size(); ++k) ops[k]->order = int(k);
+}
+
 namespace {
+
+bool CEdgeSum::pair_fwd_now(CudaEngineImpl& E) {
+  if (fwd_done || lead) return false;
+  for (auto& op : E.ops)  // the consuming node_div computes rho itself (TM_NODE_DIV=2)
+    if (auto* nd = dynamic_cast<CNodeDiv*>(op.get()); nd && nd->in[1] == out && nd->fuse_fwd(E) == this) return false;
+  if (!pair_ok(E)) return false;
+  for (auto& op : E.ops)  // (neither may be the node_div's)
+    if (auto* nd = dynamic_cast<CNodeDiv*>(op.get()); nd && nd->in[1] == pair->out) return false;
+  return true;
+}
 
 void CEdgeSum::forward(CudaEngineImpl& E) {
   bwd_done = false;
+  fused_now = false;
+  zbl_bwd_done = false;
+  const bool zf = zreq;  // (set by the ZBL op for this call only)
+  zreq = false;
+  zfwd = false;
+  if (fwd_done) {  // (the first of the pair computed this one too)
+    fwd_done = false;
+    return;
+  }
+  const bool pf = pair_fwd_now(E);
+  if (zf && !pf) throw std::runtime_error("edge_sum: the ZBL op left its forward (TM_ZBL_ES) to a launch that does not run");
   for (auto& op : E.ops)  // the consuming node_div computes rho itself (TM_NODE_DIV=2)
     if (auto* nd = dynamic_cast<CNodeDiv*>(op.get()); nd && nd->in[1] == out && nd->fuse_fwd(E) == this) return;
   const auto ew = weights(E);
+  if (pair_ok(E)) {
+    bool nd_pair = false;  // (neither may be the node_div's)
+    for (auto& op : E.ops)
+      if (auto* nd = dynamic_cast<CNodeDiv*>(op.get()); nd && nd->in[1] == pair->out) nd_pair = true;
+    if (!nd_pair && zf) {  // (TM_ZBL_ES: and the ZBL op's forward)
+      k_edge_sum2_zbl<false><<<nblocks(E.gv.N * 32, 128), 128, 0, E.stream>>>(
+          E.gv.N, ew.first, ew.second.Wm, ew.second.dWm, col, pair->col, E.gv.row_ptr.p, E.gv.sender.p,
+          E.gv.species_all.p, E.gv.species.p, E.gv.r.p, nullptr, nullptr, E.val(out).data.p, E.val(pair->out).data.p,
+          nullptr, zp, zo, nullptr, zdv, zdv_act ? 1 : 0);
+      pair->fwd_done = true;
+      fused_now = true;
+      zfwd = true;  // (kept for the backward)
+      return;
+    }
+    if (!nd_pair) {
+      k_edge_sum2<<<nblocks(E.gv.N * 32, 128), 128, 0, E.stream>>>(
+          E.gv.N, ew.first, ew.second.Wm, ew.second.dWm, col, pair->col, E.gv.row_ptr.p, E.gv.sender.p,
+          E.gv.species_all.p, E.gv.species.p, E.gv.r.p, nullptr, nullptr, E.val(out).data.p, E.val(pair->out).data.p,
+          nullptr);
+      pair->fwd_done = true;
+      fused_now = true;
+      return;
+    }
+  }
   if (E.alch) {  // alchemical edge weights
     k_edge_sum_alch<<<nblocks(E.gv.N * 32, 128), 128, 0, E.stream>>>(
         E.gv.N, ew.first, ew.second.Wm, ew.second.dWm, col, E.gv.row_ptr.p, E.gv.sender.p, E.gv.species_all.p,
@@ -1344,6 +1670,8 @@ struct CZbl : COp {
     z.a_exp = p.f("a_exp");
     z.a_pref = p.f("a_prefactor");
     z.skip = env_on("TM_ZBL_SKIP");
+    z.f32 = std::is_same_v<fp, float> && env_on("TM_ZBL_F32") ? 1 : 0;
+    z.fast = env_on("TM_ZBL_FAST") ? 1 : 0;
     radii.upload(p.reals("radii"));
     Z.upload(p.reals("Z"));
     z.radii = radii.p;
@@ -1375,13 +1703,45 @@ struct CZbl : COp {
     const bool full = E.gv.n0 == 0 && E.gv.N == E.g.N;
     return full && E.g.E > 0 && int64_t(E.zbl_dv.n) >= E.g.E ? E.zbl_dv.p : nullptr;
   }
+  // TM_ZBL_ES: the TM_EDGE_SUM2 pair (its first op) that runs after this op and before every reader of its output,
+  // when the warp kernel would run (not the block kernel of small graphs)
+  CEdgeSum* es_now = nullptr;
+  CEdgeSum* es_target(CudaEngineImpl& E) {
+    static const bool on = env_on("TM_ZBL_ES");
+    if (!on || E.alch || E.gv.N == 0 || use_block(E.gv.N)) return nullptr;
+    int me = -1, first_reader = int(E.ops.size());
+    for (int i = 0; i < int(E.ops.size()); ++i) {
+      if (E.ops[size_t(i)].get() == this) me = i;
+      for (int v : E.ops[size_t(i)]->in)
+        if (v == out) first_reader = std::min(first_reader, i);
+    }
+    for (int i = me + 1; me >= 0 && i < first_reader; ++i)
+      if (auto* es = dynamic_cast<CEdgeSum*>(E.ops[size_t(i)].get()); es && es->pair && es->pair_fwd_now(E)) return es;
+    return nullptr;
+  }
   void forward(CudaEngineImpl& E) override {
+    es_now = nullptr;
     if (E.alch) {  // alchemical edge weights
       if (E.gv.N > 0)
         k_zbl_alch<<<nblocks(E.gv.N * 32, 128), 128, 0, E.stream>>>(E.gv.N, z, E.gv.row_ptr.p, E.gv.sender.p,
                                                                     E.gv.species_all.p, E.gv.species.p, E.gv.r.p,
                                                                     E.alch_we.p, nullptr, E.val(out).data.p, nullptr,
                                                                     nullptr);
+      return;
+    }
+    if (CEdgeSum* es = es_target(E)) {  // (TM_ZBL_ES: that op's launch computes this op's output)
+      static const bool bwd_on = env_on("TM_ZBL_BWD_ES");
+      es->zreq = true;
+      es->zout = out;
+      es->zp = z;
+      es->zo = E.val(out).data.p;
+      es->zdv = dv_buf(E);
+      es->zbl_bwd = bwd_on && E.grads_now && E.val(out).grad.p && es->zdv;
+      es->zdv_act = es->zbl_bwd;
+      es_now = es;
+      static bool said = false;
+      if (!said && env_flag("TM_DEBUG")) fprintf(stderr, "zbl: the forward in the edge_sum pair's launch (TM_ZBL_ES)\n");
+      said = true;
       return;
     }
     if (E.gv.N > 0 && use_block(E.gv.N)) {
@@ -1392,9 +1752,16 @@ struct CZbl : COp {
     }
     k_zbl<<<nblocks(E.gv.N * 32, 128), 128, 0, E.stream>>>(E.gv.N, z, E.gv.row_ptr.p, E.gv.sender.p,
                                                      E.gv.species_all.p, E.gv.species.p, E.gv.r.p, nullptr,
-                                                     E.val(out).data.p, nullptr);
+                                                     E.val(out).data.p, nullptr, dv_buf(E));
   }
   void backward(CudaEngineImpl& E) override {
+    if (es_now && es_now->zbl_bwd_done) {  // (TM_ZBL_BWD_ES: the edge_sum pair's backward added this op's term)
+      es_now->zbl_bwd_done = false;
+      return;
+    }
+    // (the forward stored dv of the active edges only, for a fused backward that did not run: evaluate again, the same
+    // values)
+    double* dv = es_now && es_now->zdv_act ? nullptr : dv_buf(E);
     if (E.alch) {
       if (E.gv.N > 0)
         k_zbl_alch<<<nblocks(E.gv.N * 32, 128), 128, 0, E.stream>>>(E.gv.N, z, E.gv.row_ptr.p, E.gv.sender.p,
@@ -1406,12 +1773,12 @@ struct CZbl : COp {
     if (E.gv.N > 0 && use_block(E.gv.N)) {
       k_zbl_blk<<<unsigned(E.gv.N), ZB, 0, E.stream>>>(E.gv.N, z, E.gv.row_ptr.p, E.gv.sender.p, E.gv.species_all.p,
                                                        E.gv.species.p, E.gv.r.p, E.val(out).grad.p, nullptr,
-                                                       E.val(E.r_id).grad.p, dv_buf(E));
+                                                       E.val(E.r_id).grad.p, dv);
       return;
     }
     k_zbl<<<nblocks(E.gv.N * 32, 128), 128, 0, E.stream>>>(E.gv.N, z, E.gv.row_ptr.p, E.gv.sender.p,
                                                      E.gv.species_all.p, E.gv.species.p, E.gv.r.p,
-                                                     E.val(out).grad.p, nullptr, E.val(E.r_id).grad.p);
+                                                     E.val(out).grad.p, nullptr, E.val(E.r_id).grad.p, dv);
   }
 };
 
@@ -1634,13 +2001,44 @@ void rex_register(CudaRadial& R, int64_t c0, int64_t c1) {
   R.span = std::max(R.span, hi - lo);
 }
 
+// The distance from which every edge op of the model gives exactly zero, values and derivatives (#756): the radial
+// functions' cutoffs (spline tables and the exact MLP), the edge MLPs' and ZBL's, and the model's. Skin-list slots at
+// or past it are dead: k_geom leaves their vec and Y rows (finite, from an earlier call or the zeroed allocation) and
+// k_dvec writes zero dE/dvec. Convs read Y only through weights from one of these ops; +inf when another op reads
+// r or Y (nothing is skipped).
+double edge_dead_radius(const CudaEngineImpl& E) {
+  double r = std::max(E.r_max_d, double(E.r_max));
+  for (const auto& op : E.ops) {
+    if (const auto* p = dynamic_cast<const CRadial*>(op.get())) {
+      r = std::max({r, p->R.host.cut_rmax, p->R.sp.r_cut});
+    } else if (const auto* m = dynamic_cast<const CEdgeMlp*>(op.get())) {
+      r = std::max({r, double(m->r_max), m->host.cut_rmax});
+    } else if (const auto* z = dynamic_cast<const CZbl*>(op.get())) {
+      r = std::max(r, z->z.r_cut);
+    } else if (!dynamic_cast<const CEdgeSum*>(op.get()) && op->tag != "conv") {
+      for (int v : op->in)
+        if (v == E.r_id || v == E.Y_id) return std::numeric_limits<double>::infinity();
+    }
+  }
+  return r;
+}
+
 // TM_ZBL_DV: ZBL's per-edge dV/dr buffer for untiled graphs on the block kernel's sizes (before the arena,
 // outside capture; a new address makes the captured graph stale)
-void zbl_dv_prepare(CudaEngineImpl& E, int64_t N, int64_t Ne, bool tiled) {
+// TM_ZBL_DV_WARP (#746; 0 off): the warp-per-node kernel's sizes too (8 bytes per edge, in the untiled memory need)
+static bool zbl_dv_on(const CudaEngineImpl& E, int64_t N) {
   static const bool on = env_on("TM_ZBL_DV");
-  bool has = false;
-  for (auto& op : E.ops) has = has || dynamic_cast<CZbl*>(op.get()) != nullptr;
-  if (!on || !has || tiled || Ne <= 0 || !CZbl::use_block(N)) {
+  static const bool warp_on = env_int("TM_ZBL_DV_WARP", 1) != 0;
+  if (!on || (!warp_on && !CZbl::use_block(N))) return false;
+  for (auto& op : E.ops)
+    if (dynamic_cast<CZbl*>(op.get())) return true;
+  return false;
+}
+int64_t zbl_dv_bytes(const CudaEngineImpl& E, int64_t N, int64_t Ne) {
+  return Ne > 0 && zbl_dv_on(E, N) ? Ne * int64_t(sizeof(double)) : 0;
+}
+void zbl_dv_prepare(CudaEngineImpl& E, int64_t N, int64_t Ne, bool tiled) {
+  if (!zbl_dv_on(E, N) || tiled || Ne <= 0) {
     if (E.zbl_dv.p) {
       E.zbl_dv = DBuf<double>();
       E.stale_graph();

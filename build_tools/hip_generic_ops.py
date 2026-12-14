@@ -114,7 +114,10 @@ def _conv(source: str) -> str:
     forward = _replace(forward, _span(forward, "    CUfunction kf = k_fwd(E);", "    if (hx && !ov) E.halo_exchange"), "")
     forward = _replace(forward, "    if (hx && !ov) E.halo_exchange", "    if (hx) E.halo_exchange")
     forward = _remove_scope(forward, "    if (kf) {")
+    # (the first-layer radial basis path, TM_CONV_BASIS, uses the CUDA tensor-core GEMM and is not ported)
+    forward = _replace(forward, "    if (basis_forward(E, hx)) return;  // TM_CONV_BASIS\n", "")
     backward = _function(source, "  void backward(")
+    backward = _remove_scope(backward, "    if (bs.fwd && !hx) {")
     # (the reverse exchange of dE/dH stays with the engine: hx_done is never set)
     backward = _replace(backward, "    const bool hx = E.hx_now;  // TM_HALO_OVERLAP: this op may return the ghost rows' dE/dH itself\n"
                         "    E.hx_now = false;\n", "    E.hx_now = false;  // (TM_HALO_OVERLAP)\n")
@@ -143,6 +146,15 @@ def _conv(source: str) -> str:
 // The generic kernels locate splines directly. These planner hooks reserve no
 // location cache, which is consumed only by runtime-specialised CUDA kernels.
 bool conv_loc_env() { return false; }
+// The generic receiver pass has no atomic dE/dH variant (the NVRTC one, #748/#757): the planner keeps its rows.
+bool conv_atomic_on() { return false; }
+// nor a fixed-point one (#766): no conv takes it, so the planner keeps the rows and sizes no fixed-point sums.
+bool conv_fixed_all(CudaEngineImpl&) { return false; }
+int64_t conv_gx_bytes(CudaEngineImpl&, int64_t) { return 0; }
+void conv_gx_prepare(CudaEngineImpl&, int64_t) {}
+bool conv_gx_overflow(CudaEngineImpl&) { return false; }  // (so no call is recomputed)
+int conv_gx_flags_enqueue(CudaEngineImpl&) { return 0; }
+bool conv_gx_flags_read(CudaEngineImpl&) { return false; }
 // TM_ATT_ALIAS shares an Att conv's dE/dR with R where the NVRTC receiver pass overwrites R in place; the
 // generic receiver pass never does, so no conv input is aliased.
 int conv_alias_input(CudaEngineImpl&, const COp&) { return -1; }
@@ -163,12 +175,20 @@ def _symcon(source: str) -> str:
     fields = _replace(fields, _span(fields, "  cuda_detail::DriverModule jit_mod;", "  // depth-first walk of the union"), "")
     fields = _replace(fields, _span(fields, "  // nodes per thread of the NVRTC", "  SymWalkDev wd{};"), "")
     fields = _replace(fields, "NVRTC code generation and the generic walk kernels.", "generic walk kernels.")
+    # (TM_SYMCON_DIV: the node_div's backward rides on the NVRTC tree kernel only, never found here)
+    fields = _replace(fields, "  int bwd_grad_extra() const override {",
+                      "  COp* nd_op = nullptr;\n  int bwd_grad_extra() const override {")
     prepare = _function(source, "  void prepare(")
     prepare = _remove_scope(prepare, "    if (!jit_tried)")
     prepare = _remove_scope(prepare, "    if (tree_live) {")
     prepare = _replace(prepare, "if (dfs && walk_ok && !jit_fwd)", "if (dfs && walk_ok)")
     forward = _remove_scope(_function(source, "  void forward("), "    if (jit_fwd)")
     backward = _remove_scope(_function(source, "  void backward("), "    if (jit_bwd)")
+    # (TM_SYMCON_DIVF: the node_div's forward rides on the NVRTC tree kernels only, never asked for here)
+    forward = _replace(forward, "    fwd_div_now = false;\n", "")
+    forward = _remove_scope(forward, "    if (nd_op && nd_op->div_fold() && nd_op->div_fold()->fwd_by_consumer) {")
+    backward = _remove_scope(backward, "    if (fwd_div_now) {")
+    backward = _remove_scope(backward, "    if (extra_ovw && !nd_now(E))")
     members = "".join(_function(source, sig) for sig in (
         "  explicit CSymcon(", "  void declare(", "  void build_walk()", "  void upload_walk()",
     ))

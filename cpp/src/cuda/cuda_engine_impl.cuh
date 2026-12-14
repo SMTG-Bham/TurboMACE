@@ -256,6 +256,42 @@ struct NodeDivFold {
   virtual void forward_inplace(CudaEngineImpl& E, fp* y) = 0;
   // set_grho: dE/drho is set instead of added to (the linear's overwrite flag of input 1)
   virtual void backward(CudaEngineImpl& E, const fp* y, fp* g, bool scale_g, bool set_grho) = 0;
+  // this call's backward was done by y's one reader (TM_SYMCON_DIV: the symmetric contraction set dE/drho and wrote
+  // dE/dy already scaled to dE/dx): backward and the linear's row scaling skip it; reset by the linear's backward
+  bool by_consumer = false;
+  int64_t consumer_calls = 0;  // (tests)
+  // TM_SYMCON_DIVF: y's one reader scales x as it reads it, forward and backward (consumer_fwd_ok, set by that reader,
+  // says whether it will this call); the linear asks consumer_fwd at the start of its forward and, when true
+  // (fwd_by_consumer), writes x unscaled: no forward_inplace, no scale in its products
+  std::function<bool(CudaEngineImpl&)> consumer_fwd_ok;
+  bool fwd_by_consumer = false;
+  int64_t consumer_fwd_calls = 0;  // (tests)
+  bool consumer_fwd(CudaEngineImpl& E) { return fwd_by_consumer = consumer_fwd_ok && consumer_fwd_ok(E); }
+};
+
+// TM_SYMLIN (#746): a fused readout (CReadout, TM_FUSE bit 0) whose passes the symmetric contraction producing its
+// input x does in its NVRTC tree kernels: the readout's fixed shape, and its arguments for one call and pass. The
+// kernels' generated source repeats SymRoArgs field for field (CSymcon::ro_text).
+constexpr int kSymRoMaxIn = 4;
+struct SymRoShape {
+  int K = 0, H = 0, UW = 0, HB = 0, fn = 0, n_in = 0, n_scaled = 0;
+  int kind[kSymRoMaxIn] = {0, 0, 0, 0};
+  bool e64 = false;  // (mixed precision) the forward's e1 and energy sum in double
+};
+struct SymRoArgs {
+  const fp *A, *b1, *w2, *U;
+  fp* o;
+  double* fin;
+  const double* e0;
+  const fp* gE;
+  fp* gU;
+  const fp* ex[kSymRoMaxIn];
+  fp* gx[kSymRoMaxIn];
+  fp a[kSymRoMaxIn];
+  fp b2, cst;
+  double scale, shift;
+  int ow[kSymRoMaxIn];
+  int owU, pad;
 };
 
 struct COp {
@@ -283,8 +319,31 @@ struct COp {
   // Halo overlap (TM_HALO_OVERLAP): the op can run the halo exchange of its input 0 itself, overlapping it with
   // the work that does not need the ghost rows (CConv). The engine then leaves that exchange to it (hx_now).
   virtual bool halo_delegate() const { return false; }
+  // TM_CONV_BWD_FUSE (dv_on): backward calls dv_zero_y itself before it writes dE/dY and dE/dr rows, and writes
+  // none otherwise (else the engine does, before the backward of any op reading the harmonics, and takes an op
+  // reading the distances as writing their gradient)
+  virtual bool dv_self() const { return false; }
+  // this call's backward adds dE/dvec itself somewhere (TM_CONV_BWD_FUSE; read after the forward): else the call
+  // keeps the rows' path, unchanged
+  virtual bool dv_will(CudaEngineImpl&) const { return false; }
   // fold_node_divs: take over the node_div f that reads this op's output (true: taken, the caller rewires)
   virtual bool fold_node_div(std::unique_ptr<NodeDivFold>& /*f*/) { return false; }
+  // the node_div folded into this op (fold_node_divs), if any
+  virtual NodeDivFold* div_fold() const { return nullptr; }
+  // a value (not an input) whose gradient backward() may also write (TM_SYMCON_DIV: the folded node_div's rho), so
+  // the planner keeps it from this op's backward on; extra_ovw: this op is its first writer (no zeroing pass), and
+  // backward must then set it, the whole of it, even when it does not do that work (zero it)
+  virtual int bwd_grad_extra() const { return -1; }
+  // values other than its output whose *gradient* backward() reads (TM_SYMLIN: the node energy's), kept until then
+  virtual void bwd_grad_reads(std::vector<int>&) const {}
+  // TM_SYMLIN: a fused readout's shape (false: not one) and its arguments for this call and pass; ro_by: the symmetric
+  // contraction whose kernels may do its passes, which then skip when ro_by->ro_fused(E, pass) (a pure function of
+  // the plan: the readout's backward runs before the contraction's)
+  virtual bool ro_shape(CudaEngineImpl&, SymRoShape&) const { return false; }
+  virtual void ro_args(CudaEngineImpl&, bool /*bwd*/, SymRoArgs&) const {}
+  virtual bool ro_fused(CudaEngineImpl&, bool /*bwd*/) const { return false; }
+  COp* ro_by = nullptr;
+  bool extra_ovw = false;
   std::vector<char> overwrite;
   bool ovw(int q) const { return q < int(overwrite.size()) && overwrite[size_t(q)]; }
 };
@@ -341,7 +400,14 @@ struct CudaEngineImpl {
   cublasHandle_t blas = nullptr;
   DBuf<double> g_vec, vir_part, final_node_energy;
   DBuf<unsigned> tail_fin;  // the last-block counter of k_forces_virial_small (TM_TAIL_FOLD)
+  DBuf<unsigned> dvec_fin;  // and of k_dvec_vir (TM_DVEC_VIR, #756)
+  DBuf<unsigned> tail_cnt;  // k_dvec_vir_forces' tickets and counts (TM_TAIL_FUSE, #746)
   DBuf<int> geometry_error;  // reset and written on the compute stream; checked only on request
+  int* geometry_error_h = nullptr;  // pinned host copy of the flag, written by the last node of every evaluation
+  // TM_GX_DEFER (#746): compute_io's fixed-point flags (#766), copied to pinned memory behind the call and read after
+  // its own synchronisation (conv_gx_flags_enqueue / conv_gx_flags_read); the convs they belong to
+  int* gx_flags_h = nullptr;
+  std::vector<void*> gx_pending;
   DBuf<fp> scratch;
   int Y_id = 0, r_id = 1, E_id = 2;
   size_t max_shared = 48 * 1024;
@@ -353,7 +419,10 @@ struct CudaEngineImpl {
   int64_t gkey[9] = {-1, -1, -1, -1, -1, -1, -1, -1, -1};
   int64_t gwarm[9] = {-1, -1, -1, -1, -1, -1, -1, -1, -1};
   bool static_io = false;  // CudaEngine::set_static_io
-  int64_t gio[5] = {0, 0, 0, 0, 0};  // the position, energy, force, virial and cell addresses the captured graph uses (static IO)
+  // the position, energy, force, virial, cell and (edge-array graphs) shift addresses the captured graph uses (static
+  // IO), and those of the last graph-eligible call (static IO of edge-array graphs needs two equal calls in a row)
+  int64_t gio[6] = {0, 0, 0, 0, 0, 0};
+  int64_t io_last[6] = {0, 0, 0, 0, 0, 0};
   DBuf<double> st_pos, st_shift, st_en, st_fo, st_vi, st_ne;
   void drop_graph() {
     if (gexec) cudaGraphExecDestroy(gexec);
@@ -545,6 +614,20 @@ struct CudaEngineImpl {
   int hx = 0;
   int hx_user = -1;  // set_halo_overlap: the mode when TM_HALO_OVERLAP is not set (-1: off)
   bool hx_now = false;   // the op being run does this layer's exchange itself (set by the main loops, cleared by it)
+  // TM_CONV_BWD_FUSE (#746), per call: dv_on, the convs' backward kernels add each edge's dE/dvec to g_vec themselves
+  // (zeroed at the backward's start) instead of writing dE/dY and dE/dr; dv_pend_y / dv_pend_r, some op wrote dE/dY
+  // or dE/dr rows, which the dE/dvec pass then adds (dvec_edge's acc mode)
+  bool dv_on = false, dv_pend_y = false, dv_pend_r = false;
+  bool dv_first = false;  // no fused writer has run yet this call (the first may set dE/dvec, zeroed, instead of adding)
+  int64_t dv_calls = 0;
+  bool dv_y_zeroed = false;
+  int64_t dv_y_n = 0;  // dv_on: dE/dY is zeroed at its first writer's backward (dv_zero_y), not at the start
+  void dv_zero_y() {  // (once per call, before the first backward that writes the rows)
+    dv_pend_y = dv_pend_r = true;
+    if (dv_y_zeroed) return;
+    dv_y_zeroed = true;
+    if (fp* p = values[size_t(Y_id)].grad.p; p && dv_y_n) CK(cudaMemsetAsync(p, 0, sizeof(fp) * size_t(dv_y_n), stream));
+  }
   bool hx_done = false;  // backward: the op did the reverse exchange
   cudaEvent_t hx_ev = nullptr;
   DBuf<int32_t> hx_iota;
@@ -711,7 +794,31 @@ struct CudaEngineImpl {
   DBuf<double> zbl_dv;  // ZBL dV/dr per edge from the forward, read by its backward (TM_ZBL_DV)
   DBuf<int32_t> loc_q;
   DBuf<fp> loc_t;
-  int64_t loc_held() const { return int64_t(loc_q.n * sizeof(int32_t) + loc_t.n * sizeof(fp)); }
+  // (TM_CONV_ORDER) the forward's per-position records: each receiver's edges in spline-row order, [3][loc_q.n]
+  // (edge, sender, row) and their (t, 1/h) pairs
+  DBuf<int32_t> loc_o;
+  DBuf<fp> loc_ot;
+  // (#760, TM_FUSE bit 2) the full view's locations in loc_q/loc_t: pipeline run loc_seq (counted per pipeline), for
+  // spline provider R and sender arrays snd/sp; a conv pass that finds them current skips k_conv_loc
+  int64_t loc_seq = 0;
+  struct {
+    int64_t seq = -1;
+    const void *R = nullptr, *snd = nullptr, *sp = nullptr, *q = nullptr;
+  } loc_key;
+  int64_t loc_held() const {
+    return int64_t((loc_q.n + loc_o.n) * sizeof(int32_t) + (loc_t.n + loc_ot.n) * sizeof(fp));
+  }
+  // fixed-point dE/dH sums of the conv receiver passes (#766, cuda_conv.cu): one buffer for every conv,
+  // [H rows * in_dim][2] (each conv keeps its out-of-range flag, CConv::gx_bad); sized by conv_gx_prepare for untiled
+  // calls whose convs all take that pass (gx_plan), which then need no per-edge dE/dH rows (choose_ghbuf)
+  DBuf<unsigned long long> gx_sum;
+  bool gx_plan = false;
+  int64_t gx_held() const { return int64_t(gx_sum.n * sizeof(unsigned long long)); }
+  // dead skin slots (#756, edge_dead_radius): k_geom writes no vec or Y row for them, so those buffers are zeroed once
+  // per allocation (block address and size; [0] g.vec, [1] Y's data), and forgotten where they are freed
+  const void* dead_zeroed[2] = {nullptr, nullptr};
+  size_t dead_zeroed_n[2] = {0, 0};
+  double r_dead = 0;  // this call's: +inf when no slot is skipped
   const double* cur_pos = nullptr;
   const double* cur_shifts = nullptr;
   // integer image shifts: set per call; shifts are then int32 indices and the vectors are
@@ -729,6 +836,7 @@ struct CudaEngineImpl {
     outputs_ready = false;
     arena = DBuf<fp>();
     gh_edge = DBuf<fp>();
+    gx_sum = DBuf<unsigned long long>();
     gh_sub_free();
     gh_key[0] = -1;
     tile_arena = DBuf<fp>();
@@ -741,6 +849,8 @@ struct CudaEngineImpl {
     tile_gr = DBuf<fp>();
     loc_q = DBuf<int32_t>();
     loc_t = DBuf<fp>();
+    loc_o = DBuf<int32_t>();
+    loc_ot = DBuf<fp>();
     for (auto& b : g.scr) b = DBuf<char>();
     g.scr_elem = DBuf<int64_t>();
     g.mscr = DBuf<char>();
@@ -922,6 +1032,8 @@ struct CudaEngineImpl {
   // geo_mode -1: graph-sized geometry and harmonics when the plan with them fits (after keep_tiles; not with
   // lazy tile lists), 0: always graph-sized, 1: per tile whenever every layer is tiled (the old behaviour).
   bool tf32 = false;  // cuBLAS TF32 tensor-core math for the dense layers (opt-in)
+  bool mixed = false;  // mixed precision (set_mixed; float32 engine): see cuda_engine.hpp
+  bool replaying = false;  // the backward pass recomputes forward ops (checkpoint and tile replays; TM_SYMLIN)
   int geo_mode = -1;
   bool geo_off = false;  // this call: geometry and harmonics graph-sized although every layer is tiled
   int64_t geo_key[6] = {-1, -1, -1, -1, -1, -1};
@@ -1046,6 +1158,7 @@ struct CudaEngineImpl {
   std::vector<double> field_host;
   std::vector<int> grad_out_values;
   bool last_grads = false;
+  bool grads_now = false;  // this call has a backward pass (set before its forward; TM_SYMCON_DIVF)
   // Per-edge dE/dH rows of the conv sender pass (TM_CONV_GHBUF, W3): the receiver pass writes each edge's
   // contribution to dE/dH[sender] ([E][nci * C]) and the sender pass only sums them per sender. gh_mode -1 auto
   // (calls with gradients whose plan plus the buffer fits under the chooser's margin, untiled or, away from the capacity
@@ -1203,6 +1316,8 @@ struct CudaEngineImpl {
       cudaEventDestroy(p.b);
     }
     if (gstream) cudaStreamDestroy(gstream);
+    if (geometry_error_h) cudaFreeHost(geometry_error_h);
+    if (gx_flags_h) cudaFreeHost(gx_flags_h);
     // Buffer members are destroyed next, while this device is still current.
   }
 
@@ -1265,9 +1380,44 @@ void field_prepare(CudaEngineImpl& E, int64_t S);
 void grad_system_sums(const CudaEngineImpl& E, int id, int64_t S, double* out);
 // k_act (cuda_node_ops.cu), also run by the attention edge MLP's original path (TM_ATT_MLP=0)
 void launch_act(int64_t n, int fn, fp cst, const fp* x, fp* y, cudaStream_t st);
+// a folded node_div's scale in lin_gemms (fp64): mode 1, the outputs times 1 / (a rho + b); 2, the A rows times it as
+// they are read; row r of an entry belongs to node r / (m / N) (LinGemm::nodes: n0 + r / (m / nodes))
+struct LinScale {
+  const fp* rs = nullptr;
+  fp a = 0, b = 1;
+  int mode = 0;
+  int64_t N = 0;
+};
 // cuda_node_ops.cu: C = A B (row-major, A [m, k], B [k, n], C row stride ldc) on the 3xTF32 kernel; false: not
 // applicable (fp64, TM_REX_TC=0, shapes/alignment), use E.gemm
 bool tc_gemm(CudaEngineImpl& E, int64_t m, int64_t n, int64_t k, const fp* A, const fp* B, fp* C, int64_t ldc);
+// cuda_node_ops.cu: GEMMs in one launch, each distinct C = the sum of its entries' A B (row-major, dense); false: not
+// applicable (nothing launched), make them with tc_gemm / E.gemm
+struct LinGemm {
+  const fp* A;
+  const fp* B;
+  fp* C;
+  int64_t m, n, k;
+  // (LinScale: the entry's rows are those of nodes n0 .. n0 + nodes, nodes 0: all N; the conv basis's per-element
+  // ranges, TM_CONV_BASIS_ELEM)
+  int64_t n0 = 0, nodes = 0;
+};
+// (dry: only whether the call would take the products, nothing launched; sc: LinScale)
+bool lin_gemms(CudaEngineImpl& E, const std::vector<LinGemm>& g, const LinScale* sc = nullptr, bool dry = false);
+// cuda_node_ops.cu, mixed precision (#746, fp32): mx_split_b writes B [k, n] (row-major) as split-fp16 weights for
+// k_lin_mx ([n][k] high halves at w, the low ones at w + hoff) and their exponent to *sh (amax: scratch), all on the
+// stream; mx_gemms: each distinct C (row stride n) = the sum of its entries' A B on k_lin_mx (B: such weights, their
+// exponent dsh[slot]); false: not applicable (nothing launched)
+struct MxGemm {
+  const fp* A;
+  const uint16_t* B;
+  fp* C;
+  int64_t m, n, k;
+  int slot;
+};
+void mx_split_b(CudaEngineImpl& E, const fp* B, int64_t k, int64_t n, uint16_t* w, int64_t hoff, unsigned* amax,
+                int* sh);
+bool mx_gemms(CudaEngineImpl& E, const std::vector<MxGemm>& g, int64_t hoff, const int* dsh);
 // exact radial MLP (cuda_radial.cu): is op an exact-mode radial; planned and held bytes (see rex_scratch)
 bool radial_exact(const COp& op);
 int64_t rex_need(const CudaEngineImpl& E, int64_t Ne);
@@ -1288,13 +1438,55 @@ int conv_alias_input(CudaEngineImpl& E, const COp& op);
 // cuda_conv.cu, per-edge spline locations (TM_CONV_LOC): on (env); bytes of the buffer for edges (0: not used by
 // this model); size it for this call before the plan (graph-sized untiled, tile-sized with tile rows)
 bool conv_loc_env();
+bool conv_order_env();  // the conv forward walks each receiver's edges in spline-row order (TM_CONV_ORDER)
+bool conv_atomic_on();   // conv dE/dH by atomics in the receiver pass (untiled; unless TM_DETERMINISTIC=1)
 bool conv_ghskip_env();  // TM_CONV_GHSKIP: no per-edge dE/dH rows past the cutoff (default on)
 int64_t conv_loc_bytes(const CudaEngineImpl& E, int64_t edges);
+// cuda_conv.cu, fixed-point dE/dH (#766): every conv that needs dE/dH takes the fixed-point receiver pass on an
+// untiled call (so no per-edge rows); the bytes of its sums for N rows (0 where not); size them for this call
+bool conv_fixed_all(CudaEngineImpl& E);
+int64_t conv_gx_bytes(CudaEngineImpl& E, int64_t N);
+void conv_gx_prepare(CudaEngineImpl& E, int64_t N);
+bool conv_gx_overflow(CudaEngineImpl& E);  // after a call: a conv's fixed-point pass out of range (then the rows)
+int conv_gx_flags_enqueue(CudaEngineImpl& E);  // TM_GX_DEFER: the same flags to pinned memory, no synchronisation
+bool conv_gx_flags_read(CudaEngineImpl& E);    // after the caller's synchronisation: as conv_gx_overflow's result
 void conv_loc_prepare(CudaEngineImpl& E, int64_t Ne, bool tiled);
 void zbl_dv_prepare(CudaEngineImpl& E, int64_t N, int64_t Ne, bool tiled);  // (TM_ZBL_DV, cuda_radial.cu)
+int64_t zbl_dv_bytes(const CudaEngineImpl& E, int64_t N, int64_t Ne);       // its bytes for an untiled graph
+double edge_dead_radius(const CudaEngineImpl& E);  // cuda_radial.cu: skin slots from it are dead (#756)
 // cuda_radial.cu (TM_LIN_DIV, default on): fold every node_div whose input is a linear's output read by nothing
 // else into that linear, before the first plan (idempotent; the node_div's output value is left unused)
 void fold_node_divs(CudaEngineImpl& E);
+// cuda_node_ops.cu (TM_FUSE, #760): fold chains of node ops into fewer launches (the readout tail into an elem_linear and
+// one readout op, an embedding's linear into the next linear's per-element bias), after fold_node_divs (idempotent)
+void fuse_node_ops(CudaEngineImpl& E);
+// cuda_node_ops.cu: a plain linear read only by linears composed into them (TM_LIN_COMPOSE, #763); in program order,
+// before any plan, after fold_node_divs
+void compose_linears(CudaEngineImpl& E);
+// cuda_radial.cu (TM_EDGE_SUM2, #746): two edge_sum ops of one radial computed in one launch each way (after
+// compose_linears, before any plan)
+void fuse_edge_sums(CudaEngineImpl& E);
+// cuda_node_ops.cu: a plain linear (shared weights, no bias) whose work a first conv's basis path takes over
+// (TM_CONV_BASIS_FOLD, cuda_conv.cu): fills f with its blocks, paths and weights and sets its hook (an empty hook
+// clears it). The linear's forward and backward call the hook first; true means the conv did that work this call.
+// False, with nothing set, when op is not such a linear. A node_div folded into the linear (fold_node_divs, #751)
+// stays the linear's: the hook applies its scale through div_fwd after the products and div_bwd before them.
+struct LinearFoldView {
+  const Irreps* ir_in = nullptr;
+  const Irreps* ir_out = nullptr;
+  std::vector<std::pair<int, int>> paths;  // (input block, output block)
+  std::vector<const fp*> W;                // per path: [mul_in][mul_out], row-major (per_elem: [n_elements] of them)
+  bool per_elem = false;                   // an elem_linear (TM_CONV_BASIS_ELEM)
+  std::function<bool()> taken;             // true when the linear's inputs are no longer x (and a folded rho)
+  // the folded node_div (none: no-ops): its scale on the linear's output y in place; and its backward, dE/drho and
+  // dE/dy scaled in place to the dE/d(unscaled y) the products read
+  // (div_bwd's flag false: dE/drho only, the products scaling dE/dy as they read it); div_scale: the folded node_div's
+  // rho, a and b (false: none)
+  std::function<void(CudaEngineImpl&, fp*)> div_fwd;
+  std::function<void(CudaEngineImpl&, bool)> div_bwd;
+  std::function<bool(CudaEngineImpl&, LinScale&)> div_scale;
+};
+bool linear_fold(COp& op, LinearFoldView& f, std::function<bool(CudaEngineImpl&, bool)> hook);
 
 }  // namespace TM_NS
 
