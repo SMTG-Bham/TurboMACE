@@ -36,7 +36,7 @@ import re
 import numpy as np
 import pytest
 
-from support.ab_runner import _workdir, model_file
+from support.ab_runner import _digest, _workdir, model_file
 from support.devices import requires_cuda
 from support.process_helpers import ROOT, python_env, run_python
 
@@ -45,7 +45,12 @@ pytestmark = [pytest.mark.cuda, requires_cuda]
 PRECISIONS = ("fp64", "fp32")
 TOL = {"fp64": 1e-11, "fp32": 1e-4}  # to rounding: relative to max(1, |x|)
 
-CHILD = r"""
+# The children import torch before turbomace, as the children that built their own models did: the CUDA module then
+# finds cuBLAS through torch's wheel where no CUDA toolkit is on the library path, and it is the same cuBLAS, so fp32
+# runs on cuBLAS keep their bits (with a toolkit's newer cuBLAS loaded instead they differ in the last bits).
+TORCH_FIRST = "import torch  # noqa: F401 (first: its cuBLAS)\n"
+
+CHILD = TORCH_FIRST + r"""
 import dataclasses, json, pickle, sys, warnings
 import numpy as np
 warnings.simplefilter("ignore")
@@ -142,8 +147,8 @@ ROWS = {
                              ref={**_ALL_OFF, "TM_LIN_NARROW": "1"}, run={}, exact=True),
 }
 SWITCHES = sorted({k for row in ROWS.values() for k in (*row["ref"], *row["run"])}
-                  | {"TM_GRAPH", "TM_FWD_JW", "TM_PROFILE", "TM_LIN_SMALL_N", "TM_LIN_BIG", "TM_LIN_BIG_BN", "TM_LIN_BIG_N",
-                     "TM_LIN_BIG_SUM", "TM_LIN_COMPOSE", "TM_LIN_EMBED", "TM_FUSE"})
+                  | {"TM_GRAPH", "TM_FWD_JW", "TM_PROFILE", "TM_LIN_SMALL_N", "TM_LIN_BIG", "TM_LIN_BIG_BN",
+                     "TM_LIN_BIG_N", "TM_LIN_BIG_SUM", "TM_LIN_COMPOSE", "TM_LIN_EMBED", "TM_FUSE"})
 
 
 def _models(row):
@@ -155,7 +160,7 @@ def _child(env_items, jobs, precisions=PRECISIONS):
     """One child process: ``jobs`` ((name, model file, structure set, energy-only, receiver tile rows or None), ...)
     at ``precisions`` under the inherited environment without any of the file's switches, plus ``env_items``.
     {key: array}."""
-    result = os.path.join(os.path.dirname(_structures()), f"kernel_switch_{abs(hash((env_items, jobs, precisions)))}.npz")
+    result = os.path.join(_workdir(), f"kernel_switch_{_digest([env_items, jobs, precisions])}.npz")
     spec = dict(structures=_structures(), precisions=list(precisions), jobs=[list(j) for j in jobs], result=result)
     run_python(CHILD, json.dumps(spec), env=python_env(dict(env_items), remove=tuple(SWITCHES)),
                options=("-W", "ignore"), timeout=1800)
@@ -456,7 +461,7 @@ def test_symcon_atoms_bit_identical(precision):
 CONV_MODELS = [("hidden_l2", ""), ("att", ""), ("residual", "exact")]
 CONV_SWITCHES = ("TM_CONV_FWD_BOUNDS", "TM_CONV_SPLIT", "TM_DEBUG")
 
-CONV_CHILD = r"""
+CONV_CHILD = TORCH_FIRST + r"""
 import json, pickle, sys, warnings
 import numpy as np
 warnings.simplefilter("ignore")
@@ -480,7 +485,7 @@ np.savez(spec["result"], **out)
 
 @functools.cache
 def _conv_child(env_items):
-    result = os.path.join(_workdir(), f"conv_{abs(hash(env_items))}.npz")
+    result = os.path.join(_workdir(), f"conv_{_digest(env_items)}.npz")
     models = [(name, model_file(name), radial) for name, radial in CONV_MODELS]
     spec = dict(structures=_structures(), precisions=list(PRECISIONS), models=models, result=result)
     env = python_env()
@@ -566,21 +571,23 @@ def test_conv_split_fp32_matches_one_kernel():
 
 
 WIDE_SCRIPT = r'''
-import sys
+import json, sys
 import numpy as np
-from support.helpers import make_model, sample_structures
+from support.helpers import sample_structures
 from turbomace import load
-from turbomace.export.mace_export import export_model
 from turbomace.neighbors import build_graph
 
 out = {}
-for name, hidden in (("scalar64", "64x0e"), ("vector64", "64x0e+64x1o")):
-    tm = load(export_model(make_model(hidden=hidden, seed=3)), device="cuda", precision="fp64")
+for name, path in json.loads(sys.argv[3]):
+    tm = load(path, device="cuda", precision="fp64")
     g, _, _ = build_graph(sample_structures(), tm.r_max, tm.species_of)
     for k, v in tm.compute_graph(g, node_energy=True).items():
         out[f"{name}/{k}"] = v
 np.savez(sys.argv[1], **out)
 '''
+
+
+WIDE_MODELS = (("scalar64", "64x0e"), ("vector64", "64x0e+64x1o"))
 
 
 def _run_wide(tmp_path, env_extra):
@@ -591,7 +598,8 @@ def _run_wide(tmp_path, env_extra):
         if k.startswith(("TM_CONV_SPLIT", "TM_RECV_CPT", "TM_RECV_NARROW")):
             env.pop(k)
     env.update(env_extra)
-    run_python(WIDE_SCRIPT, path, "fp64", cwd=ROOT, env=env, timeout=1800)
+    models = [(name, model_file((name, dict(hidden=hidden, seed=3)))) for name, hidden in WIDE_MODELS]
+    run_python(WIDE_SCRIPT, path, "fp64", json.dumps(models), cwd=ROOT, env=env, timeout=1800)
     return dict(np.load(path))
 
 
@@ -617,14 +625,12 @@ def test_receiver_channels_per_conv_input(tmp_path):
 RECV_SCRIPT = r'''
 import sys
 import numpy as np
-from support.helpers import make_model, sample_structures
+from support.helpers import sample_structures
 from turbomace import load
-from turbomace.export.mace_export import export_model
 from turbomace.neighbors import build_graph
 
 device = sys.argv[2]
-model = make_model(hidden=sys.argv[3], max_ell=3, correlation=2, num_interactions=2, seed=4)
-prog = export_model(model)
+prog = sys.argv[3]  # the saved program (exported once, in the test process: about 15 s at 512 channels)
 out = {}
 for radial in ("", "exact"):
     kw = dict(radial="exact") if radial else {}
@@ -644,7 +650,9 @@ def _run_recv(tmp_path, device, env_extra, hidden="512x0e+512x1o"):
         if k.startswith(("TM_RECV_CPT", "TM_CONV_SPLIT", "TM_DEBUG", "TM_JIT", "TM_GRAPH")):
             env.pop(k)
     env.update(env_extra)
-    result = run_python(RECV_SCRIPT, path, device, hidden, cwd=ROOT, env=env, timeout=1800)
+    prog = model_file((f"wide{hidden.split('x')[0]}",
+                       dict(hidden=hidden, max_ell=3, correlation=2, num_interactions=2, seed=4)))
+    result = run_python(RECV_SCRIPT, path, device, prog, cwd=ROOT, env=env, timeout=1800)
     return dict(np.load(path)), result.stderr
 
 
