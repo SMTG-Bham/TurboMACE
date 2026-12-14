@@ -4420,7 +4420,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
                "than a block of " + std::to_string(recv_threads(wm)) +
                " threads has): using the generic CUDA kernels, which are several times slower");
       f_recv = f_fwd = f_send = f_gh = f_ga = nullptr;
-      if (!wm) jit_recv_fused = jit_fwd_l0 = jit_recv_l0 = nullptr;
+      if (!wm) jit_recv_fused = jit_fwd_pair = jit_fwd_mixed = jit_fwd_l0 = jit_recv_l0 = nullptr;
       for (auto& v : gkw) v.clear();
       mod.reset();
       return;
