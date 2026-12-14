@@ -3638,10 +3638,10 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
            !fwd_staged() && host.ir_out.dim / host.C == 40 &&
            (!h16_jit || (auto_mixed && !fwd_pf() && fwd_sb_eff() > 0));
   }
-  // The SM100 fp32 paired kernel can use the ordered records directly. Keep the
+  // The SM100 paired fp32 and mixed kernels can consume ordered records directly. Keep the
   // generic pair when location precomputation or ordering is disabled for A/B.
   bool ordered_pair() const {
-    return sizeof(fp) == 4 && !h16_jit && conv_loc_env() && conv_order_env();
+    return sizeof(fp) == 4 && conv_loc_env() && conv_order_env();
   }
   std::string gen_fwd_kernel(int NY, bool wm, std::vector<int> sel = {}, const std::string& gname = "",
                              bool own = true, bool paired = false) const {
@@ -3667,8 +3667,10 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
 )SRC";
     // launch bounds: the same occupancy as before, but ptxas may then use the registers that occupancy leaves
     // free (it kept them unused and interleaved the edge's loads with the arithmetic)
-    // The paired kernel has twice the accumulators. Leave its register count unconstrained.
-    const int lb = (paired || fwd_bounds_off[wm ? 1 : 0]) ? 0 : fwd_min_blocks();
+    // Direct compact spline reads can just cross the three-block register limit
+    // on SM100. Keep three blocks resident. The spill check guards other shapes.
+    const int lb = paired ? (h16_jit && ordered_pair() ? 3 : 0)
+                          : (fwd_bounds_off[wm ? 1 : 0] ? 0 : fwd_min_blocks());
     o << "extern \"C\" __global__ void ";
     if (lb > 0) o << "__launch_bounds__(128, " << lb << ") ";
     o << "conv_fwd_jit" << (wm ? "_wm" : "") << gname << R"SRC((long long N, long long NH, int C, DSpline sp,
@@ -3702,6 +3704,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
 #pragma unroll
     for (int k = 0; k < NCO; ++k) acc[cc][k] = 0;
 )SRC";
+    const bool hm = !wm && h16_jit;
     const bool ordered = paired && ordered_pair();
     if (ordered) {
       // loc_run emits ordered records only for views whose absolute edge ids fit
@@ -3722,9 +3725,10 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       s_nx = snd[p + 1]; x_nx = lp[p + 1]; q_nx = lq[p + 1]; v_nx = lt[p + 1];
     }
     if (q_c < 0) continue;
-    const fp* row = sp.table + (long long)q_c * 4 * sp.n_out;
     const fp t = v_c.x;
 )SRC";
+      o << (hm ? "    const fp* row = sp.mxt + (long long)q_c * MXS;\n"
+               : "    const fp* row = sp.table + (long long)q_c * 4 * sp.n_out;\n");
     } else o << R"SRC(  const long long e_end = valid ? row_ptr[n + 1] : 0;
   // the next edge's sender and spline location are loaded while this edge computes. p: the position in the
   // receiver's list; with lp (TM_CONV_ORDER) senders and locations are the positions' records and lp[p] the edge
@@ -3750,9 +3754,8 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       x_nx = lp ? (long long)lp[p + J] : p + J;
     }
 )SRC";
-    const bool hm = !wm && h16_jit;  // mixed precision's compact rows (DeviceSpline::mxt): the midpoint's powers here
-    if (hm)
-      o << R"SRC(    if (lq) {
+    if (hm) {  // Mixed precision uses the midpoint polynomial on compact rows.
+      if (!ordered) o << R"SRC(    if (lq) {
       if (q_c < 0) continue;
       row = sp.mxt + (long long)q_c * MXS;
       t = v_c.x;
@@ -3762,9 +3765,9 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       if (!sp.locate_q(species[s], species_r[n], r[e], q_, t, ih)) continue;
       row = sp.mxt + q_ * MXS;
     }
-    const fp sm_ = t - 0.5f, hu_ = row[3 * MXN], su2_ = sm_ * sm_ * hu_, su3_ = su2_ * sm_;
 )SRC";
-    else if (!wm && !ordered)
+      o << "    const fp sm_ = t - 0.5f, hu_ = row[3 * MXN], su2_ = sm_ * sm_ * hu_, su3_ = su2_ * sm_;\n";
+    } else if (!wm && !ordered)
       o << "    if (lq) {\n      if (q_c < 0) continue;\n      row = sp.table + (long long)q_c * 4 * sp.n_out;\n"
            "      t = v_c.x;\n      ih = v_c.y;\n    } else if (!sp.locate(species[s], species_r[n], r[e], row, t, ih)) continue;\n";
     if (ordered && NY == 16) {
@@ -4968,7 +4971,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       const bool staged_pair = mid && E.mixed && h16_jit;
       CUfunction wide = E.mixed && !staged_pair ? jit_fwd_mixed : jit_fwd_pair;
       // A missing order buffer (workspace, indexing limit) needs the generic kernel.
-      const bool paired = !l0 && wide && spline_w(E) && !E.halo.on && !E.alch && (!ordered_pair() || a_lp) &&
+      const bool paired = !l0 && wide && spline_w(E) && !E.halo.on && !E.alch && (staged_pair || !ordered_pair() || a_lp) &&
                           (staged_pair || (mid && sizeof(fp) == 8) ||
                            (E.g.N >= 24LL * E.n_sm && fwd_split(E, 2) == 1)) &&
                           !split_on(E, 'f');

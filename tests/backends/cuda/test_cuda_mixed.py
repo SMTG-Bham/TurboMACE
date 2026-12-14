@@ -267,20 +267,28 @@ np.savez(sys.argv[1], **result)
 """
 
 
-def test_mixed_large_graph_dispatch(tmp_path):
+@pytest.mark.parametrize("options", [
+    pytest.param({}, id="ordered"),
+    pytest.param({"TM_CONV_ORDER": "0"}, id="unordered"),
+    pytest.param({"TM_CONV_LOC": "0"}, id="no-locations"),
+    pytest.param({"TM_FWD_STAGE": "1"}, id="forced-staging"),
+])
+def test_mixed_large_graph_dispatch(tmp_path, options):
     """Exercise mixed receiver windows and large forward dispatch across graph recapture."""
-    for name, overrides in (
-        ("ref", {"TM_RECV_STAGE": "64", "TM_FWD_CPT": "2"}),
-        ("auto", {}),
-        ("atomic", {"TM_DETERMINISTIC": "0", "TM_CONV_ATOMIC": "1"}),
-    ):
-        env = python_env({"TM_GRAPH": "1", "TM_DETERMINISTIC": "1", **overrides},
+    cases = {"ref": {"TM_RECV_STAGE": "64", "TM_FWD_CPT": "2"}, "auto": {}}
+    if not options:
+        cases["atomic"] = {"TM_DETERMINISTIC": "0", "TM_CONV_ATOMIC": "1"}
+    for name, overrides in cases.items():
+        # Keep the same edge order on both sides of the deterministic comparison.
+        env = python_env({"TM_GRAPH": "1", "TM_DETERMINISTIC": "1", **options, **overrides},
                          remove=(*_REMOVE, "TM_RECV_STAGE", "TM_FWD_J", "TM_FWD_JW", "TM_FWD_STAGE",
-                                 "TM_CONV_FWD_BOUNDS", "TM_CONV_ATOMIC", "TM_JIT"))
+                                 "TM_CONV_FWD_BOUNDS", "TM_CONV_ATOMIC", "TM_JIT", "TM_CONV_LOC", "TM_CONV_ORDER"))
         run_python(_MIXED_LARGE, tmp_path / f"{name}.npz", cwd=ROOT, env=env)
     with np.load(tmp_path / "ref.npz") as ref, np.load(tmp_path / "auto.npz") as got:
         for key in ref.files:
             np.testing.assert_array_equal(got[key], ref[key], err_msg=key)
+    if options:
+        return
     with np.load(tmp_path / "ref.npz") as ref, np.load(tmp_path / "atomic.npz") as got:
         for key in ref.files:
             scale = max(1.0, np.abs(ref[key]).max())
