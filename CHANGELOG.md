@@ -16,6 +16,11 @@
 - CUDA: the symmetric contraction evaluates coupling trees, 1.9x faster (BaTiO3 20,480 atoms: 1.44 -> 0.75 ms fp32);
   `TM_SYMCON_TREE=0` keeps the monomial walk (#752).
 
+### Documentation
+
+- Quantum thermal bath guide: a liquid-water check against path integrals, with when QTB and adQTB drift and how to
+  set the adaptation's segment length for liquids (#532).
+
 ## 0.1.1 (2026-12-12)
 
 ### Fixes
