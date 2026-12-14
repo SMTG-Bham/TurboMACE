@@ -294,6 +294,11 @@ class MaskedMTK(_MTKBase):
     the other two cell vectors (eq. 9; ``ValueError`` otherwise), e.g. ``mask=(False, False, True)`` for a slab or
     interface normal to ``c`` in an orthorhombic or monoclinic-in-plane cell.
 
+    With two or three active axes the cell's shape can change at constant volume. Nothing restores it in an ideal gas
+    (and only weakly in a liquid): the ratio of the axis lengths drifts without bound, one axis can shrink far below
+    the cutoff, and the number of periodic images in the neighbour list, with the cost per step, then grows over the
+    run. Use one active axis, or :class:`IsotropicMTK`, for such systems.
+
     Parameters
     ----------
     mask : tuple of three bool
