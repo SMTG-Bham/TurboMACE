@@ -47,8 +47,7 @@ class DomainSystem:
     ----------
     model : TurboMACE
         Loaded on this rank's GPU, or a CPU model (``load(..., device="cpu")``) in a gloo group: one process per
-        domain, typically one per socket with its threads bound to it. On the CPU, polar and MACELES models are not
-        supported yet.
+        domain, typically one per socket with its threads bound to it.
     atoms : DistributedAtoms
         This rank's atoms (same grid on every rank).
     comm : Comm
@@ -82,9 +81,6 @@ class DomainSystem:
         if getattr(model, "is_metal", False):
             raise NotImplementedError("Metal domain decomposition from Python is not implemented")
         if self.cpu:
-            if polar is not None:
-                raise NotImplementedError("CPU domains do not run polar or MACELES models yet: the CPU engine's "
-                                          "long-range all-reduce over the ranks is not exposed to Python")
             if getattr(comm, "nccl", False):
                 raise ValueError("CPU domains need a gloo group (init_from_slurm('gloo', device='cpu'))")
         self.tm, self.atoms, self.comm = model, atoms, comm
@@ -472,16 +468,34 @@ class DomainSystem:
         self._busy += time.perf_counter() - t0 - self._wait  # this rank's own work, not the waits for others
         return res
 
+    def _allreduce_host(self, ptr, n):
+        """CPU: sum ``n`` float64 values at host address ``ptr`` over the ranks in place (a polar or MACELES model's
+        long-range sums, from the engine's call)."""
+        import ctypes
+
+        import torch
+
+        t = torch.frombuffer((ctypes.c_double * int(n)).from_address(int(ptr)), dtype=torch.float64)
+        w0 = time.perf_counter()
+        self.comm.allreduce(t)
+        self._wait += time.perf_counter() - w0  # (waiting for the other ranks, as in the halo exchange)
+
     def _compute_cpu(self, forces: bool, stress: bool):
         """The CPU engine call: the halo installed for this call only (the engine keeps the graph prepared under
-        it), so the model can be used elsewhere in between, as on CUDA."""
+        it), so the model can be used elsewhere in between, as on CUDA. A polar or MACELES model sums its
+        long-range terms over the ranks through the engine's all-reduce callback."""
         tm = self.tm
         self._install_halo()
+        polar = {}
+        if self.polar is not None:  # the long-range sums over the ranks
+            tm.engine.set_halo_allreduce(self._allreduce_host, self.comm.rank == 0)
+            polar = dict(pbc=[True, True, True], total_charges=[self.polar["total_charge"]],
+                         total_spins=[self.polar["total_spin"]], external_fields=[[0.0, 0.0, 0.0]])
         self._wait, t0 = 0.0, time.perf_counter()
         try:
             res = tm.compute_torch(self.pos, self.species, self.system32, None, None, None, 1, self.version,
                                    forces=forces, virial=stress, features=self.features, node_energy=True,
-                                   cells=self.cell_t)
+                                   cells=self.cell_t, **polar)
         finally:
             tm.engine.clear_halo()
         self._busy += time.perf_counter() - t0 - self._wait  # this rank's own work, not the waits for others

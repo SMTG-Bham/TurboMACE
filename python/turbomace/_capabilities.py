@@ -281,10 +281,9 @@ FEATURES = (
                                  "tested on a Mac"))),
     # ---- several devices
     dict(id="domains", group="scale", label="Domain decomposition (`domains=`)", cells=dict(
-        cpu=_c("partial", "one gloo process per domain, typically one per socket (`init_from_slurm('gloo', "
-                          "device='cpu')`), the halo through shared memory on one node; polar and MACELES models raise "
-                          "`NotImplementedError`",
-               _src("python/turbomace/domain_decomposition/driver.py", "CPU domains do not run polar or MACELES")),
+        cpu=_c("yes", "one gloo process per domain, typically one per socket (`init_from_slurm('gloo', "
+                      "device='cpu')`), the halo through shared memory on one node; fully periodic structures; polar "
+                      "and MACELES models with their long-range sums all-reduced over the ranks"),
         cuda=_c("yes", "fully periodic structures; polar and MACELES models with their long-range sums "
                        "all-reduced over the ranks"),
         hip=_c("no", "`NotImplementedError`", _src("python/turbomace/domain_decomposition/driver.py",

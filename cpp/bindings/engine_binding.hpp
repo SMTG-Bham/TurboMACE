@@ -336,6 +336,20 @@ inline void bind_engine(nb::module_& m, const char* name) {
           },
           nb::arg("send_off"), nb::arg("send_rows"), nb::arg("recv_off"), nb::arg("recv_rows"),
           nb::arg("max_cols"), nb::arg("callback"))
+      .def(
+          "set_halo_allreduce",
+          [](Engine& e, nb::callable callback, bool first) {
+            // long-range ops over the domain halo (Engine::set_halo_allreduce): callback(ptr, n) sums n float64
+            // values at host address ptr over the ranks in place; the per-k-vector terms count where first is set
+            nb::object cb = callback;
+            e.set_halo_allreduce(
+                [cb](double* p, int64_t n) {
+                  nb::gil_scoped_acquire gil;
+                  cb(uintptr_t(p), n);
+                },
+                first);
+          },
+          nb::arg("callback"), nb::arg("first"))
       .def("clear_halo", &Engine::clear_halo)
       .def_prop_ro("halo_width", &Engine::halo_width)
       .def_prop_ro("owned_rows", &Engine::skipped_ghosts_after)

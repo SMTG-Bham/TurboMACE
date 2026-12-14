@@ -108,15 +108,13 @@ def test_two_cpu_domains_match_one_process(tmp_path, precision, transport):
         assert np.abs(got["v"] - traj.atoms.get_velocities()).max() < 1e-8
 
 
-def test_cpu_domains_refuse_polar_and_nccl():
+def test_cpu_domains_refuse_nccl_and_metal():
     from types import SimpleNamespace
 
     from turbomace.domain_decomposition import DomainSystem
 
     model = SimpleNamespace(device="cpu", is_cuda=False, is_metal=False)
     atoms = SimpleNamespace(grid=None)
-    with pytest.raises(NotImplementedError, match="polar"):
-        DomainSystem(model, atoms, SimpleNamespace(nccl=False), polar={"total_charge": 0.0, "total_spin": 1.0})
     with pytest.raises(ValueError, match="gloo"):
         DomainSystem(model, atoms, SimpleNamespace(nccl=True))
     with pytest.raises(NotImplementedError, match="Metal"):
