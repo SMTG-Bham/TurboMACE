@@ -47,19 +47,28 @@ np.savez(sys.argv[1], **outputs)
 """
 
 
-@pytest.mark.parametrize("precision,channels", [("fp32", 128), ("fp64", 128), ("fp64", 64)])
-def test_large_graph_dispatch_and_replay(tmp_path, precision, channels):
+@pytest.mark.parametrize("precision,channels,options", [
+    ("fp32", 128, {}),
+    ("fp64", 128, {}),
+    ("fp64", 64, {}),
+    pytest.param("fp32", 128, {"TM_CONV_ORDER": "0"}, id="unordered"),
+    pytest.param("fp32", 128, {"TM_CONV_LOC": "0"}, id="no-locations"),
+])
+def test_large_graph_dispatch_and_replay(tmp_path, precision, channels, options):
     """Compare automatic and fallback widths with one channel per lane and ungrouped edges."""
     cases = {
         "ref": {"TM_FWD_CPT": "1", "TM_CONV_BASIS_SEG": "0"},
         "auto": {},
-        "atomic": {"TM_DETERMINISTIC": "0", "TM_CONV_ATOMIC": "1"},
     }
+    # Compare each ordered-record fallback to its own one-channel reference.
+    # Changing the order of an edge sum can legitimately change its last bits.
+    if not options:
+        cases["atomic"] = {"TM_DETERMINISTIC": "0", "TM_CONV_ATOMIC": "1"}
     for name, overrides in cases.items():
         env = python_env(
-            {"TM_GRAPH": "1", "TM_DETERMINISTIC": "1", **overrides},
+            {"TM_GRAPH": "1", "TM_DETERMINISTIC": "1", **options, **overrides},
             remove=("TM_FWD_CPT", "TM_CONV_BASIS_SEG", "TM_FWD_J", "TM_FWD_JW", "TM_FWD_STAGE",
-                    "TM_CONV_FWD_BOUNDS", "TM_CONV_ATOMIC", "TM_JIT"),
+                    "TM_CONV_FWD_BOUNDS", "TM_CONV_ATOMIC", "TM_JIT", "TM_CONV_ORDER", "TM_CONV_LOC"),
         )
         run_python(_RUN, tmp_path / f"{name}.npz", precision, channels, cwd=ROOT, env=env)
 
@@ -67,6 +76,8 @@ def test_large_graph_dispatch_and_replay(tmp_path, precision, channels):
         assert got.files == ref.files
         for key in ref.files:
             np.testing.assert_array_equal(got[key], ref[key], err_msg=key)
+    if "atomic" not in cases:
+        return
     with np.load(tmp_path / "ref.npz") as ref, np.load(tmp_path / "atomic.npz") as got:
         assert got.files == ref.files
         for key in ref.files:

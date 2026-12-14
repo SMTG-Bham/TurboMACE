@@ -3584,6 +3584,11 @@ __device__ __forceinline__ float mx_w(const float* row, long long c, float s, fl
            !fwd_staged() && host.ir_out.dim / host.C == 40 &&
            (!h16_jit || (auto_mixed && !fwd_pf() && fwd_sb_eff() > 0));
   }
+  // The SM100 fp32 paired kernel can use the ordered records directly. Keep the
+  // generic pair when location precomputation or ordering is disabled for A/B.
+  bool ordered_pair() const {
+    return sizeof(fp) == 4 && !h16_jit && conv_loc_env() && conv_order_env();
+  }
   std::string gen_fwd_kernel(int NY, bool wm, std::vector<int> sel = {}, const std::string& gname = "",
                              bool own = true, bool paired = false) const {
     if (fwd_staged()) return gen_fwd_staged(NY, wm, std::move(sel), gname, own);
@@ -3642,7 +3647,31 @@ __device__ __forceinline__ float mx_w(const float* row, long long c, float s, fl
   for (int cc = 0; cc < FCPT; ++cc)
 #pragma unroll
     for (int k = 0; k < NCO; ++k) acc[cc][k] = 0;
-  const long long e_end = valid ? row_ptr[n + 1] : 0;
+)SRC";
+    const bool ordered = paired && ordered_pair();
+    if (ordered) {
+      // loc_run emits ordered records only for views whose absolute edge ids fit
+      // in int. J = 1, so each warp walks one complete row, prefetching the next
+      // record without a pointer test or a spline search. Keep Y offsets wide.
+      o << R"SRC(  const int e_end = int(row_ptr[n + 1]);
+  const int e_beg = int(row_ptr[n]);
+  int s_nx = 0, x_nx = 0, q_nx = 0;
+  fp2 v_nx = {0, 0};
+  if (e_beg < e_end) {
+    s_nx = snd[e_beg]; x_nx = lp[e_beg]; q_nx = lq[e_beg]; v_nx = lt[e_beg];
+  }
+  for (int p = e_beg; p < e_end; ++p) {
+    const int s = s_nx, q_c = q_nx;
+    const long long e = x_nx;
+    const fp2 v_c = v_nx;
+    if (p + 1 < e_end) {
+      s_nx = snd[p + 1]; x_nx = lp[p + 1]; q_nx = lq[p + 1]; v_nx = lt[p + 1];
+    }
+    if (q_c < 0) continue;
+    const fp* row = sp.table + (long long)q_c * 4 * sp.n_out;
+    const fp t = v_c.x;
+)SRC";
+    } else o << R"SRC(  const long long e_end = valid ? row_ptr[n + 1] : 0;
   // the next edge's sender and spline location are loaded while this edge computes. p: the position in the
   // receiver's list; with lp (TM_CONV_ORDER) senders and locations are the positions' records and lp[p] the edge
   const long long e_beg = valid ? row_ptr[n] + jj : 0;
@@ -3681,11 +3710,17 @@ __device__ __forceinline__ float mx_w(const float* row, long long c, float s, fl
     }
     const fp sm_ = t - 0.5f, hu_ = row[3 * MXN], su2_ = sm_ * sm_ * hu_, su3_ = su2_ * sm_;
 )SRC";
-    else if (!wm)
+    else if (!wm && !ordered)
       o << "    if (lq) {\n      if (q_c < 0) continue;\n      row = sp.table + (long long)q_c * 4 * sp.n_out;\n"
            "      t = v_c.x;\n      ih = v_c.y;\n    } else if (!sp.locate(species[s], species_r[n], r[e], row, t, ih)) continue;\n";
-    o << "    const fp* Ye = Y + e * NY;\n";
-    for (int k = 0; k < NY; ++k) o << "    const fp y" << k << " = Ye[" << k << "];\n";
+    if (ordered && NY == 16) {
+      o << "    const float4* Ys = reinterpret_cast<const float4*>(Y + e * NY);\n";
+      for (int k = 0; k < NY; ++k)
+        o << "    const fp y" << k << " = Ys[" << k / 4 << "]." << "xyzw"[k % 4] << ";\n";
+    } else {
+      o << "    const fp* Ye = Y + e * NY;\n";
+      for (int k = 0; k < NY; ++k) o << "    const fp y" << k << " = Ye[" << k << "];\n";
+    }
     // every load of the edge first: the weights of each path, then each (input block, component) once
     std::set<std::pair<int, int>> hs;
     for (int ii : sel) {
@@ -4887,7 +4922,8 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       const bool mid = auto_split && mid_size(E) && !l0 && spline_w(E) && input_has_l() && conv_atomic_env();
       const bool staged_pair = mid && E.mixed && h16_jit;
       CUfunction wide = E.mixed && !staged_pair ? jit_fwd_mixed : jit_fwd_pair;
-      const bool paired = !l0 && wide && spline_w(E) && !E.halo.on && !E.alch &&
+      // A missing order buffer (workspace, indexing limit) needs the generic kernel.
+      const bool paired = !l0 && wide && spline_w(E) && !E.halo.on && !E.alch && (!ordered_pair() || a_lp) &&
                           (staged_pair || (mid && sizeof(fp) == 8) ||
                            (E.g.N >= 24LL * E.n_sm && fwd_split(E, 2) == 1)) &&
                           !split_on(E, 'f');
