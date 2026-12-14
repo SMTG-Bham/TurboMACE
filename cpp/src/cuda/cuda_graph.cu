@@ -165,6 +165,7 @@ __global__ void k_gather64(int64_t n, const int64_t* __restrict__ idx, const int
 
 // harmonics of edges [e0, e0 + n) into Y[(e - e0) * nY], for one receiver tile; yzx: of (y, z, x), as k_geom
 // (PolarMACE)
+template <int LF>
 __global__ void k_sph_edges(int64_t e0, int64_t n, const double* __restrict__ vec, const double* __restrict__ r,
                             fp* Y, int L, int nY, int yzx) {
   const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
@@ -174,9 +175,9 @@ __global__ void k_sph_edges(int64_t e0, int64_t n, const double* __restrict__ ve
   edge_unit(vec, r, e, u);
   if (yzx) {
     const double uyzx[3] = {u[1], u[2], u[0]};
-    sph_store(L, nY, uyzx, Y + i * nY);
+    sph_store<LF>(L, nY, uyzx, Y + i * nY);
   } else {
-    sph_store(L, nY, u, Y + i * nY);
+    sph_store<LF>(L, nY, u, Y + i * nY);
   }
 }
 
@@ -1656,7 +1657,11 @@ void CudaEngineImpl::tile_sph(const Tile& t, bool bwd) {
   const int nY = int(values[size_t(Y_id)].cols);
   const double* vec = geo_tiled ? tile_vec.p - 3 * e0 : g.vec.p;
   const double* rr = geo_tiled ? tile_r.p - e0 : g.r.p;
-  if (ne) k_sph_edges<<<nblocks(ne, 128), 128, 0, stream>>>(e0, ne, vec, rr, tile_y.p, sh_lmax, nY, int(sh_yzx));
+  if (ne)
+    sph_launch_L(sh_lmax, [&](auto lf) {
+      k_sph_edges<decltype(lf)::value><<<nblocks(ne, 128), 128, 0, stream>>>(e0, ne, vec, rr, tile_y.p, sh_lmax, nY,
+                                                                             int(sh_yzx));
+    });
   // kernels index Y and dE/dY by the global edge id: shift the base so edge e0 is row 0
   values[size_t(Y_id)].data.p = tile_y.p - e0 * nY;
   if (bwd) {

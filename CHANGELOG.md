@@ -2,24 +2,219 @@
 
 ## Unreleased
 
-### Features
+### Added
 
+- CUDA `precision="mixed"` (LAMMPS `precision mixed`): the fp32 engine with its linears and first-layer basis
+  products on fp16 tensor cores, each operand split into two fp16 halves, with the rounding bias corrected. Errors
+  against fp64 stay at fp32 level (MACE-MP-0: forces 8.9e-7 relative, energy 1.0e-7 eV/atom; see
+  docs/accuracy.md). ASE calls on an A100 are 11-12% faster than fp32 from 4,096 atoms: MACE-MP-0 Si 32,768 atoms
+  26.9 -> 23.7 ms, BaTiO3 20,480 atoms 24.8 -> 22.0 ms. `TM_LIN_TC=0` keeps it off tensor cores (#746).
+- CUDA `TM_CONV_BWD_FUSE=1` (the default since, see Changed): the first layer's basis-path conv backward turns each edge's dE/dY and dE/dr
+  into dE/dvec itself (generated `sph_dvec_g`), so its rows are neither zeroed nor read back; `=2` also fuses the
+  layer-2 receivers (slower: +0.26 ms fp32, +0.6 ms fp64 there). MACE-MP-0 BaTiO3 20,480 atoms on an A100, kernel
+  sum: mixed 19.71 -> 19.49 ms, fp64 43.76 -> 43.58 ms; rounding-level change, deterministic mode reproducible (#746).
+- `TM_CONV_BWD_FUSE`: a call where no conv fuses (below the basis path's size) keeps the rows' path (#746); its test expects that.
+- CUDA: the K-form conv receivers add each warp's dE/dY and dE/dr sums with atomics instead of a block-wide
+  partial-sum ring (`TM_RECV_WARP_ATOMIC=0` restores it; not in deterministic mode). MACE-MP-0 BaTiO3 20,480 atoms,
+  A100: receiver 19.35 -> 18.10 ms fp64, 8.18 -> 7.67 ms mixed; rounding-level change (#746).
+- CUDA fp64 K-form receivers stage 128 edge records per barrier pair (was 32; `TM_RECV_STAGE`): BaTiO3 20,480 atoms
+  MACE-MP-0, A100, 18.15 -> 17.76 ms; same bits (#746).
 - MACEField models run over domains (`md`/`relax` with `domains=`) and in LAMMPS (`pair_style turbomace`) on CUDA,
   with the structure's field applied on every rank; polar models still refuse a nonzero field under `domains=` (#641).
 
+### Changed
+
+- CUDA (#746): `TM_CONV_BWD_FUSE=1` is now the default: the first layer's basis-path conv backward adds each edge's
+  dE/dvec itself instead of writing dE/dY and dE/dr rows for the dE/dvec pass (A100 bench, BaTiO3 20,480 atoms 1.0-2.5%
+  faster per call, Si 32,768 0.1-0.6%). Forces, virial and deterministic-mode results change at rounding level;
+  `TM_CONV_BWD_FUSE=0` restores the previous bits. `=2` (the layer-2 receivers too) stays opt-in and is slower.
+- CUDA `precision="mixed"` (#746): `TM_MX_K32=1` (the split-fp16 linears' rows scaled per 32-wide K chunk) and
+  `TM_MX_H16=2` (the layer convolutions' forward on the compact fp16 spline table) are now the defaults: A100 native
+  calls, MACE-MP-0 BaTiO3 20,480 atoms 20.12 -> 19.20 ms, MACE-MPA-0 21.40 -> 20.50 ms; largest force error against
+  fp64 3.6e-6 eV/A (was 3.0e-6), below symmetrix float32-mixed's 5.0e-6. Mixed results change at rounding level;
+  `TM_MX_K32=0 TM_MX_H16=0` restores the previous bits. fp32 and fp64 are unchanged.
+- CUDA fp32: the layer-2 backward adds dE/dH with atomics by default, about 2 ms faster per call at 20,000 atoms;
+  results then vary in the last bits between runs. `TM_DETERMINISTIC=1` restores identical runs; fp64 unchanged
+  (#757).
+- CUDA fp64: the layer-2 backward adds dE/dH with atomics by default too, about 3 ms faster per call at 20,000 atoms
+  (BaTiO3 20,480 on an A100: 53.5 -> 50.6 ms MACE-MP-0, 59.5 -> 56.1 ms MPA-0); results then vary in the last bits
+  between runs. `TM_DETERMINISTIC=1` keeps identical runs (the fixed-point sums of #766) (#746).
+- CUDA fp32: linears and the first-layer basis path's backward products no longer use TF32 tensor cores by default.
+  From 4,096 atoms their truncating sums raised the error against fp64 (MACE-MP-0 Si: energy 2x, stress 8x;
+  MACE-MPA-0 BaTiO3: energy 30x, stress 2.5x). `TM_LIN_TC=1` and `TM_REX_TC=1` restore them, 6-8% faster per call there (A100,
+  ASE, Si 32,768 atoms: MACE-MP-0 26.9 -> 25.1 ms, MACE-MPA-0 31.5 -> 29.1 ms) (#746).
+- CUDA fp32: the first layer's species input is a per-species float64 table rounded once (`TM_LIN_EMBED`, as in
+  fp64), not a GEMM. Against fp64 from 4,096 atoms: MACE-MP-0 stress error 6-8x lower (Si) and MACE-MPA-0 BaTiO3
+  energy error 10x lower; MACE-MPA-0 Si energy error 1.7e-8 -> 7e-8 eV/atom and BaTiO3 stress error 8e-8 -> 3e-7,
+  all within symmetrix's fp32 stress and force errors. `TM_LIN_EMBED=0` restores the GEMM (#746).
+
 ### Performance
 
+- **CPU kernels on arm64 use 16-byte vectors** (4 floats or 2 doubles) instead of 32-byte ones; x86-64 builds keep
+  32 bytes and are unchanged.
+  - GCC has no arm64 register for a 32-byte generic vector and kept the kernels' accumulators in stack slots,
+    copying each one through the stack every iteration: the receiver kernel `recv_block<1, 7>` ran 193
+    instructions per 8 channels at 32 bytes and 60 at 16, for the same 32 floating-point operations.
+  - Grace (GCC 13), LAMMPS, c-LLZO 1536 atoms, ms per step, 18 ranks x 8 threads and 1 x 144 (best of two
+    interleaved runs against the same source built with `TURBOMACE_SIMD_BYTES=32`; job 5993893):
+    - MACE-MP-0 medium: fp32 -26.3% and -16.3% (17.76 -> 13.09 ms at 18 x 8), fp64 -23.5% and -16.0%;
+    - MACE-MPA-0 medium: fp32 -16.0% and -12.2%, fp64 -17.5% and -14.7%;
+    - MPA-0 fp32 on 41,472 atoms, 18 x 8: -15.6%;
+    - LAMMPS potential energies identical between the two builds.
+  - Apple M-series (Apple Clang, which kept the 32-byte accumulators in registers), 8 threads, 1536 and 6144
+    atoms: level in fp64 and level to 6% faster in fp32 (MPA-0 fp32 -6.1% and -4.9%; differences under about 2%
+    are within the spread).
+  - Results on arm64 change at rounding level (the lane count sets the order of the reductions): forces by at
+    most 6e-8 eV/A against the 32-byte build, the same error against fp64 with exact radials, still the same
+    bytes at any thread count.
+  - The width depends only on the architecture, so every file of a module (C++, CUDA host, Objective-C++)
+    agrees. The kernels have the same names at every width, and a module built with two widths gave wrong
+    results (a Mac build with `-DTM_SIMD_BYTES=16` in the C++ flags only: the Objective-C++ Metal file kept
+    32-byte copies of the CPU kernels, and fp64 energies came out NaN for channel counts that are a multiple of
+    4 but not of 8). The new CMake option `TURBOMACE_SIMD_BYTES` sets the width for every language.
+  - The packed-weight linear kernel (`TM_LIN_KERNEL=1`) keeps 12 accumulator registers at 16 bytes (two vectors
+    per row).
+  - `test_cpu_conv_tile_bit_identical` checks the per-edge fallback on a 5-channel model, which is not two whole
+    vectors at either width; the 12-channel model is now tiled in fp64 on arm64.
+- CUDA mixed (#746; default since, see Changed): `TM_MX_K32=1` gives the split-fp16 linears one row scale and fragment per 32-wide K
+  chunk (bias correction +2 ulp, `TM_MX_FIX`), and the compact fp16 spline rows (`TM_MX_H16`) run their forward
+  two channels per thread. With `TM_MX_K32=1 TM_MX_H16=2`, A100 native calls, MACE-MP-0 BaTiO3 20,480 atoms
+  20.12 -> 19.20 ms, MACE-MPA-0 21.40 -> 20.50 ms; errors against fp64 stay below symmetrix float32-mixed's.
+- CUDA (#746): the small-row linear kernel stages shorter K chunks for wide linears of ~512-atom graphs (`TM_LIN_SMALL_SK`, `TM_LIN_SMALL_DB`; same bits), and one launch computes dE/dvec, the virial and the forces of a single system (`TM_TAIL_FUSE`; same bits).
+- CUDA fp32 and mixed, MACE-MPA-0: the symmetric contraction's tree kernels divide the density block's linear output
+  by a rho + b as they read it, forward and backward (`TM_SYMCON_DIVF`), so the separate node_div pass after the
+  cuBLAS product goes: about 0.35 ms less per call at Si 32,768 atoms and 0.2 ms at BaTiO3 20,480 (A100, nsys).
+  Same bits. Off by default in fp64, where the linear already scales in its own kernel; `TM_SYMCON_DIVF=1` turns it
+  on there (#746).
+- CUDA, MACE-MPA-0 (ZBL pair repulsion) above 4,096 atoms: the ZBL energy and dV/dr are evaluated in the density pair's
+  `k_edge_sum2` forward launch (`TM_ZBL_ES`, same bits) and its backward term added in the pair's backward launch
+  from the stored dV/dr (`TM_ZBL_BWD_ES`); fp32 engines evaluate the potential in float arithmetic (`TM_ZBL_F32`) and
+  the double one forms u^p by multiplications with r / a once (`TM_ZBL_FAST`). ZBL plus density kernels per call (A100, nsys):
+  fp32 Si 32,768 atoms 175 -> 132 us, BaTiO3 20,480 269 -> 170 us; fp64 219 -> 170 us and 312 -> 206 us. The last
+  three change forces at rounding level (MPA-0 BaTiO3 fp32 2.4e-7 relative, against 1.5e-6 from fp64; fp64 7.5e-16);
+  each is on by default and `=0` restores the earlier bits (#746).
+- CUDA, graphs of up to 256 atoms: the last contraction's kernels also run the fused readout (`TM_SYMLIN`; 0 off,
+  2 every size), two launches fewer per call: MACE-MP-0 Si 64 atoms 325 -> 320 us fp32, 423 -> 408 us fp64.
+  Same bits (#746).
+- CUDA: when the readout is the graph's last op and its buffers allow it, its forward also runs its backward in the
+  same launch (`TM_RO_FB`, same bits; the planner keeps the readout's inputs alive to the backward, #746).
+- CUDA native calls: the conv gather-overflow flags come back with the outputs, one sync instead of two per call;
+  a flagged call is computed again (`TM_GX_DEFER`, same bits, #746).
+- CUDA native calls (`compute_graph` on a device graph): the per-call host path reads its switches through a
+  cached `os.environ` lookup and builds the engine's arguments once per record, about 4 µs less per call (#746).
+- CUDA, small and mid-size graphs: the linears' backward reads a transposed copy of the weights (`TM_LIN_WT`), one graph's
+  forces by a warp per node with the virial in the dE/dvec kernel at every size (`TM_FORCES_WARP`), the fp32 basis
+  path's density scale inside its products and its products on the small-row kernel up to 768 atoms, the fp64
+  readout backward staged per CTA, MACE-MPA-0's two densities in one launch each way (`TM_EDGE_SUM2`). Same bits
+  except forces above 1,280 atoms and the virial (rounding level) and, with `TM_EDGE_SUM2`, MACE-MPA-0's forces (#746).
+- CUDA `precision="mixed"`, opt-in `TM_MX_H16=1`: the layer convolutions read a compact radial spline table (cubic
+  about each interval's midpoint, quadratic and cubic terms in fp16; 12 instead of 16 bytes per column). A100, ASE,
+  MACE-MP-0 BaTiO3 20,480 atoms 21.9 -> 21.6 ms, MACE-MPA-0 23.9 -> 23.1 ms; errors within symmetrix mixed's (#746).
+- CUDA: the layer-2 conv forward walks each atom's edges in spline-table order (ranked once per call where the
+  spline rows are located), so neighbouring edges read neighbouring table rows. MACE-MP-0 on an A100, conv forward:
+  BaTiO3 20,480 atoms 5.53 -> 5.22 ms fp32 and mixed, 12.86 -> 11.99 ms fp64; Si 32,768 atoms 6.24 -> 5.76 ms (the
+  ranking adds 0.03-0.07 ms); per call 0.3-0.6 ms less (20 bytes more per edge, 28 in fp64; rounding-level change,
+  `TM_CONV_ORDER=0` restores the list order) (#746).
+- CUDA: faster elementwise kernels (geometry, harmonics gradients, readout, gradient zeroing; fp64 density scale in
+  the basis products): 32,768-atom MACE-MP-0 1.01 -> 0.67 ms fp32, 1.88 -> 0.97 ms fp64 of GPU time. Same bits (#746).
+- CUDA, MACE-MPA-0's density blocks: the first message linear is composed into its skip elem_linear (and, with the
+  conv basis, folded into it per element), and the node_div backward runs inside the symmetric contraction's backward
+  kernel; ZBL's backward reads the dV/dr its forward stored on large graphs too (BaTiO3 20,480 atoms: 0.28 -> 0.18 ms;
+  8 bytes per edge; same bits): 5-10% off MACE-MPA-0 calls of 4,096+ atoms on an A100 (Si 32,768 atoms, ASE: 35.4 ->
+  33.1 ms fp32, 31.6 -> 28.6 ms fp32 conv basis + TC off, 59.9 -> 55.7 ms fp64, 56.1 -> 51.9 ms fp64 atomic), MACE-MP-0
+  unchanged (`TM_LIN_COMPOSE_DIV=0`, `TM_CONV_BASIS_ELEM=0`, `TM_SYMCON_DIV=0`, `TM_ZBL_DV_WARP=0` restore each;
+  rounding-level change) (#746).
+- CUDA fp32: the first-layer basis path's products run in one launch each way on the plain-FMA large-tile kernel,
+  as in fp64, instead of one cuBLAS GEMM per path (MACE-MP-0 on an A100, direct call: Si 512 atoms 0.79 -> 0.71 ms,
+  1,000 atoms 1.17 -> 1.14 ms); `TM_LIN_BIG=0` restores cuBLAS (#747).
+- CUDA: fewer kernels per call: the last layer's tail and both readouts in one kernel, the first skip folded into a
+  bias, spline rows located once (MACE-MP-0 Si 64 atoms: 45 -> 27 kernels, 0.55 -> 0.48 ms per ASE call fp32, 0.73 ->
+  0.66 fp64; 7% at 512 atoms). Same results to rounding; `TM_FUSE=0` restores the separate ops (#760).
+- CUDA linears (fp64, and fp32 with `TM_LIN_TC=0`): one launch per linear between 512/768 and 16,384 atoms, and the
+  conv-basis products in one launch: 1-4% off 512-4,096-atom fp64 calls on an A100, the same above. MACE-MPA-0's
+  first product linear is composed into the linears that read it, ~1% per call, rounding-level change
+  (`TM_LIN_COMPOSE=0` restores it) (#763).
+- CUDA: MACE-MP-0's first product linear, with its skip connection as a per-element bias, is composed into the
+  linears that read it, and the first readout's per-element constant joins the float64 energy shifts (about 0.6 ms of
+  GPU time per 32,768-atom fp64 call; rounding-level change, `TM_LIN_COMPOSE=0` restores it) (#764).
+- CUDA linears, fp64: above 16,384 atoms too, a linear direction that sums several paths into a block (the second
+  layer's message linear forward) runs as one large-tile launch instead of one cuBLAS GEMM per path: 0.45 ms of GPU
+  time off a 32,768-atom MACE-MP-0 call, MACE-MPA-0 about 1% per call (`TM_LIN_BIG_SUM=0` restores it; fp32 keeps
+  the GEMMs unless `TM_LIN_BIG_SUM=1`) (#764).
+- CUDA, fp64: the first layer's up linear of the species embedding is a per-species table, gathered per node instead
+  of a GEMM (0.1 ms of GPU time per 32,768-atom call; `TM_LIN_EMBED=0` restores it; fp32 too since #746) (#764).
+- ASE calculator on CUDA: a neighbour-list rebuild keeps the GPU list on the device instead of copying it to the host
+  and back, about 4 ms instead of 42-50 ms per rebuild at 20,000-33,000 atoms (Langevin MD at 1000 K on an A100:
+  10-14% faster in fp32, 4-7% in fp64), with the same results (#762).
 - CUDA domain decomposition stores each rank's edges instead of a counts-only graph when every rank has room
   (between 2^20 and 2^21 rows per rank), which is 2–3% faster per step at 1M atoms per GPU on 2–8 B200 GPUs (#120).
   `TM_DD_COUNTS=0/1` still forces either graph.
 - ASE calculator on CUDA: about 0.1 ms less host time per call on small structures (15% at 64 atoms, 7% at 512 on an
   A100), with the same results (#749).
+- ASE calculator on CUDA: the Atoms copy is taken while the device runs, about 15 us less per call at 64 atoms
+  (`TM_ASE_LAUNCH_FIRST=0` restores the old order); same results.
 - CUDA: density normalisation is folded into the linear layer before it, and several small kernels are merged or
   faster (add backward, virial sums, dE/dY loads), with the same bits. fp32 linears switch to the TF32 kernel from
   768 atoms instead of 1280 (about 6% faster at 1000 atoms); fp32 energies in that range then carry the TF32
   kernel's error, about 4e-7 eV per atom against fp64 (`TM_LIN_SMALL_N=1280` restores the old choice) (#751).
 - CUDA: the symmetric contraction evaluates coupling trees, 1.9x faster (BaTiO3 20,480 atoms: 1.44 -> 0.75 ms fp32);
   `TM_SYMCON_TREE=0` keeps the monomial walk (#752).
+- CUDA fp32: the layer-2 backward receiver pass is about 25% faster (K-form contraction, staged edge records, 128
+  registers, dE/dr reduced in the dE/dY_00 slot, whose terms only alchemical calls keep, in a variant compiled on
+  first use); fp64 unchanged and bit-identical (#748).
+- CUDA fp64: the layer-2 conv forward stages each atom's edges and forms their coupling values once per edge instead
+  of per channel, up to 10% faster (BaTiO3 20,480 atoms: 13.6 -> 12.8 ms MACE-MP-0; Si with MACE-MP-0 about
+  unchanged); fp32 keeps the previous kernel, `TM_FWD_STAGE=0/1` chooses (#759).
+- CUDA fp64: the first interaction layer sums the radial MLP's hidden layer over each atom's edges and finishes
+  with dense products that include the following linear, about 13% off a 32 768-atom Si call (MACE-MP-0 medium
+  83.6 to 72.4 ms, MACE-MPA-0 91.5 to 79.8 ms; A100); `TM_CONV_BASIS=0` turns it off; used at every size in fp64,
+  from 200 atoms in fp32 (`TM_CONV_BASIS_MIN`; 10-14% faster per call at 512-1,000 atoms) (#747).
+- CUDA fp32: the basis path's largest errors against fp64 on MACE-MP-0 and MPA-0 are within 1.2x of the path off's
+  (MPA-0's energy error was 1.9x), at 2-5% of its speed-up (#747).
+- CUDA fp32: the first-layer basis path is on by default, as in fp64 (Si 32,768 atoms, ASE call on an A100:
+  MACE-MP-0 31.8 -> 25.6 ms, MACE-MPA-0 36.1 -> 29.9 ms) (#747).
+- CUDA: the first interaction layer's convolution has kernels for its scalar input (32 768 Si atoms, MACE-MP-0 fp32:
+  6.8 -> 5.3 ms, 32.8 -> 31.4 ms per call; `TM_CONV_L0=0` turns them off), and the fp64 basis path's backward
+  splits small graphs' edges over more warps (64 atoms: 64 -> 21 us, same bits) (#767).
+- CUDA: geometry and dE/dvec skip the skin-list slots past the cutoff, a one-system graph's virial is summed in the
+  dE/dvec kernel, and two small launches are gone (BaTiO3 20,480 atoms: these kernels 0.98 -> 0.73 ms fp64, 0.68 ->
+  0.56 ms fp32; 48 -> 46 kernels per call at 64 atoms). Same bits, except the stress (1e-15 relative) (#756).
+- CUDA fp64: the layer-2 backward receiver pass takes the K form too (BaTiO3 20,480 atoms: 25.6 -> 21.1 ms, ASE call
+  60.3 -> 55.9 ms; Si 32,768: 64.1 -> 59.4 ms; A100); results change by about 1e-15 relative, still deterministic.
+  `TM_CONV_ATOMIC=1` gives another 5 ms there (#758).
+- CUDA `compute_graph`: `model.device_graph(graph)` keeps a graph on the GPU for repeated calls (MD loops without
+  ASE), and a versioned host graph keeps its index arrays there; same results, faster than the ASE calculator (#761).
+- CUDA `compute_graph` on a `device_graph`, and the ASE calculator: one engine call copies the inputs in, runs, copies
+  the outputs to pinned memory and checks the geometry from a pinned copy of its flag; replays launch on the caller's
+  stream and read repeated edge-array buffers in place (MACE-MP-0 Si 64 atoms fp32: 0.46 -> 0.31 ms per device-graph
+  call, 0.47 -> 0.43 ms per ASE call; same bits). `TM_CG_LEAN=0`, `TM_SIO_EDGES=0` and `TM_GRAPH_USER_STREAM=0`
+  restore the old steps (#765).
+- CUDA fp64: the layer-2 backward receiver pass adds dE/dH to the senders as fixed-point integers instead of writing
+  per-edge rows for a summing pass; runs stay identical, results change by about 5e-16 relative (ASE call, MACE-MP-0
+  medium on an A100: BaTiO3 20,480 atoms 55.7 -> 53.3 ms, Si 32,768 58.8 -> 56.5 ms; MACE-MPA-0 62.0 -> 60.0 and
+  67.3 -> 65.0 ms). `TM_CONV_FIXED=0` restores the rows (#766).
+- CUDA fp64, fixed-point layer-2 receiver: calls that take it no longer plan or hold the per-edge dE/dH rows
+  (MACE-MP-0 medium on an A100: Si 32,768 atoms 11.1 -> 5.2 GB, BaTiO3 20,480 11.8 -> 4.4 GB), and most
+  contributions take one integer atomic instead of two (BaTiO3 ASE call 52.8 -> 52.2 ms, MACE-MPA-0 58.8 -> 58.2
+  ms); runs stay identical, results within about 1e-15 relative of before. A conv whose contributions leave the
+  fixed-point range (2^47 or more, or not finite: the unscaled Chebyshev radial basis reaches forces of 1e29)
+  recomputes that call on the per-edge rows and keeps them for later calls, instead of returning NaN forces; calls
+  that may take the fixed point wait for the stream at their end. Not with the halo exchange, which keeps the rows
+  (#766).
+- CUDA basis path, more than one element from 2,000 atoms: each receiver's edges are grouped by sender element once
+  per call, so the edge kernels no longer scan every edge per element (MACE-MP-0 BaTiO3 20,480 atoms on an A100:
+  basis kernels 0.29 ms less fp64, 0.05 ms fp32; ASE call fp64 48.3 -> 47.9 ms). Same bits; `TM_CONV_BASIS_SEG=0`
+  turns it off, `=1` on at any size (#746).
+
+### Fixes
+
+- ASE calculator on CUDA: asking for per-atom stresses or energies between ordinary calls on the same neighbour
+  list no longer crashes the process with an illegal memory access (#762).
+- CUDA: the background NVRTC helper (`turbomace-nvrtc-helper`) compiles with a pip wheel's NVRTC again. That
+  libnvrtc has no RUNPATH, so the helper, a separate process, could not find `libnvrtc-builtins.so.<version>` unless
+  its directory was on the library path; every program failed and the next process compiled them itself. The helper
+  now loads the builtins beside the libnvrtc it was given. `_nvrtc_library()` (and `turbomace doctor`) names the
+  loaded file's path, not the soname, which another process can resolve to another copy (#821).
 
 ### Documentation
 
@@ -31,8 +226,17 @@
 
 ### Tests
 
+- Tests that compare the CPU ISA modules run one case per module this machine loads (base, v3, v4), chosen by the
+  loader's own CPU checks (`tests/support/isa_helpers.py`). They no longer run an `auto` case that repeated the newest
+  module's case (with AVX-512 the v4 module ran under the name `auto`), and a module that does not load is skipped
+  before its subprocess starts. CONTRIBUTING.md now states the rules for subprocess A/B tests, ISA modules, slow
+  statistical tests and where new tests go (#739).
 - The rigid-dimer ideal-gas barostat test runs `MaskedMTK` with one free axis. With three, one cell axis shrank to
   2e-5 Å, the 12-atom cells reached 1.5M neighbour pairs and the case took about 270 s; now about 30 s (#742).
+- The CPU A/B bit-identity tests run one child process per environment setting, with every model and both precisions
+  in it, instead of one per (model, precision, setting): models are exported once in the test process, and runs that
+  several tests use are shared within a worker (`tests/support/ab_runner.py`). The 11 ported files start 312 Python
+  children instead of 811 (measured, `-n 5`); each port gives the old children's bytes (#740).
 
 ## 0.1.1 (2026-12-12)
 

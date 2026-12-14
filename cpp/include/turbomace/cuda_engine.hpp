@@ -100,6 +100,11 @@ class CudaEngineT {
   // effect on the float64 engine)
   void set_tf32(bool on);
   bool tf32() const;
+  // Mixed precision (load(..., precision="mixed"); float32 engine only, opt-in): float32 values with the large
+  // dense products on tensor cores (split-fp16 or 3xTF32 linears), the first layer through its radial basis at
+  // every size, and the per-atom energy summed in float64. Takes effect at the next preparation.
+  void set_mixed(bool on);
+  bool mixed() const;
   // Memory/speed trade-offs for large systems, each on its own switch:
   // lazy_tile_lists: build each tile's sender lists in the backward pass instead of keeping them for every
   //   tile (-1 when the plan with kept lists would not fit, the default; 0 keep them; 1 always build);
@@ -232,6 +237,9 @@ class CudaEngineT {
   void grad_system_sums(int value_id, int64_t S, double* out) const;
   // Synchronize the last compute stream and reject invalid geometry. compute() stays asynchronous.
   void check_geometry() const;
+  // The same check after the caller has synchronized the stream of the last compute(): reads the flag's pinned host
+  // copy, which every evaluation writes as its last operation (no copy, no synchronization of its own).
+  void check_geometry_synced() const;
 
   // positions [N,3] f64, species/system [N] i32, sender/receiver [E] i32,
   // shifts [E,3] f64; outputs energy [S], forces [N,3], virial [S,3,3]
@@ -240,8 +248,24 @@ class CudaEngineT {
                uintptr_t system, uintptr_t sender, uintptr_t receiver, uintptr_t shifts,
                int64_t nl_version, bool need_forces, bool need_virial, uintptr_t energy,
                uintptr_t forces, uintptr_t virial, uintptr_t node_energy, uintptr_t stream);
+  // compute() between two packed copies on the same stream (the Python packed-IO calls, #765): in_bytes from the
+  // pinned host buffer in_host to in_dev before it (the inputs staged there), out_bytes from out_dev to the pinned
+  // out_host after it (none for 0 bytes); static_io as set_static_io for this call, no image cells. With sync, the
+  // stream is then synchronized and the geometry checked (check_geometry_synced), else finish_io does both.
+  void compute_io(int64_t N, int64_t E, int64_t S, uintptr_t positions, uintptr_t species, uintptr_t system,
+                  uintptr_t sender, uintptr_t receiver, uintptr_t shifts, int64_t nl_version, bool need_forces,
+                  bool need_virial, uintptr_t energy, uintptr_t forces, uintptr_t virial, uintptr_t stream,
+                  uintptr_t in_host, uintptr_t in_dev, int64_t in_bytes, uintptr_t out_host, uintptr_t out_dev,
+                  int64_t out_bytes, bool static_io, uintptr_t image_cells, bool sync);
+  // Synchronize stream (a compute_io without sync) and check the geometry of that call.
+  void finish_io(uintptr_t stream) const;
 
  private:
+  // one evaluation; compute() repeats it when a conv's fixed-point dE/dH pass went out of range (#766)
+  void compute_once(int64_t N, int64_t E, int64_t S, uintptr_t positions, uintptr_t species, uintptr_t system,
+                    uintptr_t sender, uintptr_t receiver, uintptr_t shifts, int64_t nl_version, bool need_forces,
+                    bool need_virial, uintptr_t energy, uintptr_t forces, uintptr_t virial, uintptr_t node_energy,
+                    uintptr_t stream);
   std::unique_ptr<Impl> impl;
 };
 
@@ -266,7 +290,8 @@ void cuda_nvrtc_drain();
 // allocate, free(pointer) gives a block back (called after the device has finished with it). Both null: cudaMalloc and
 // cudaFree (the default). Blocks already held go back to the allocator they came from.
 void cuda_set_device_allocator(void* (*alloc)(size_t), void (*free)(void*));
-// The name of the libnvrtc the JIT kernels use, or "" when none could be loaded (TM_NVRTC_LIBRARY).
+// The file of the libnvrtc the JIT kernels use (its path where the platform gives one, else the name it was loaded
+// by), or "" when none could be loaded (TM_NVRTC_LIBRARY).
 std::string cuda_nvrtc_library();
 
 }  // namespace turbomace
