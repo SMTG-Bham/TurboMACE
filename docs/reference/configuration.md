@@ -300,6 +300,7 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | `TM_REX_ROWS=n` | Set maximum rows per CPU exact radial output product (default 48 with packed kernels, 128 with BLAS). |
 | `TM_REX=0` | Evaluate exact radial functions one CPU edge at a time in float64. |
 | `TM_SPLINE_ILV=0` | Store CPU fp32 spline table rows as four coefficient arrays instead of interleaved chunks of 16 columns. |
+| `TM_SPLINE_ILV_PAD=0` | Place the radial groups' columns in interleaved fp32 spline rows in column order instead of starting each group on a 16-column chunk. |
 | `TM_SPLINE_PACK=0` | Use a double coefficient table for CPU fp64. The default stores a packed table when its measured error meets the tolerance. |
 | `TM_SYMCON_ALIGN=0` | Use standard alignment for CPU symmetric-contraction scratch and coefficients. |
 | `TM_SYMCON_CHUNK=n` | Set CPU symmetric-contraction channel chunks (4, 8, 16, 32 or 64, or 0 for whole rows). Defaults start at 32 fp32 and 16 fp64 and shrink to divide the channel count. With `TM_SYMCON_DFS=0`, positive widths select per-block chunking. |

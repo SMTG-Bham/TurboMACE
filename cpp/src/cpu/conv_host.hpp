@@ -1945,11 +1945,14 @@ struct ConvOp : Op {
   }
 
   // The interleaved spline rows (layout 3) hold whole vectors (up to the 16 floats of TM_CONV_TILE_ZMM) only from a
-  // column that is a multiple of their chunk of 16: true when every instruction starts there (channels are a multiple
-  // of two vectors, see tile_plan_why)
-  bool ilv_aligned() const {
-    for (const Instr& I : ins)
-      if (I.w_off % 16 != 0) return false;
+  // slot that is a multiple of their chunk of 16: true when every instruction's weights start there and lie in
+  // consecutive slots (RadialOp starts each group on a chunk; channels are a multiple of two vectors, see
+  // tile_plan_why)
+  bool ilv_aligned(const RadialFn& R) const {
+    for (const Instr& I : ins) {
+      const int64_t s = R.spline_slot(I.w_off);
+      if (s % 16 != 0 || R.spline_slot(I.w_off + C - 1) != s + C - 1) return false;
+    }
     return true;
   }
 
@@ -1968,7 +1971,7 @@ struct ConvOp : Op {
     const char* why = mode == 0 ? (std::getenv("TM_CONV_TILE") ? "TM_CONV_TILE=0" : "off by default in this build")
                       : tile_plan_why                ? tile_plan_why
                       : !(conv_simd() && conv_fwd()) ? "TM_CONV_FWD=0 or TM_CONV_SIMD=0"
-                      : spline && layout == 3 && !ilv_aligned()
+                      : spline && layout == 3 && !ilv_aligned(*R.R)
                           ? "an instruction's first weight column is not a multiple of the vector width (interleaved "
                             "spline rows)"
                           : nullptr;
@@ -2060,7 +2063,7 @@ struct ConvOp : Op {
           const Instr& I = ins[ii];
           const TileIns& t = tl[ii];
           a.hb = hp.data() + size_t(I.in_block) * size_t(TE);
-          a.woff = spline ? I.w_off : I.w_off - wcol0;
+          a.woff = spline ? R.R->spline_slot(I.w_off) : I.w_off - wcol0;
           a.T = Tt.p + t.doff * TEP;
           a.rows = tl_rows.data() + t.rows_off;
           a.ab = acc.p + ir_out.b[I.out_block].off;

@@ -176,17 +176,52 @@ struct RadialOp : Op, RadialFn {
   // so the coefficients of a column sit 64 bytes apart. The values are the same floats and spline_eval and the tiled
   // kernel evaluate the same expression, so results are bit-identical to `table`. Built at the end of prepare(),
   // undone at its start (the table build and its cache read `table`).
+  // Each group's columns start a new chunk: column c sits in slot ilv_slot[c] of the row, so that the tiled conv,
+  // which reads whole vectors from an instruction's first column, keeps its kernel when a group starts off a multiple
+  // of 16 (MACE-MPA-0: one-column density groups at 512 and 1793 put the layer-2 group at 513). Where every group
+  // starts on a multiple of 16 the slots are the columns.
   static constexpr int64_t kIlvQ = 16;
   std::vector<real, AlignedAlloc<real, true>> ilv;
   int64_t ilv_stride = 0;  // reals per interleaved row (0: none, spline_eval reads `table`)
   int64_t ilv_rows = 0;
+  std::vector<int64_t> ilv_slot;  // [n_out] column -> slot in the interleaved row
+  std::vector<int32_t> ilv_run;   // [n_out] columns from c on in consecutive slots of one chunk
   static bool spline_ilv_enabled() { return env_on_prefix("TM_SPLINE_ILV"); }
-  static inline int64_t ilv_at(int64_t c, int k) { return (c / kIlvQ * 4 + k) * kIlvQ + c % kIlvQ; }
+  int64_t ilv_at(int64_t c, int k) const {
+    const int64_t s = ilv_slot[size_t(c)];
+    return (s / kIlvQ * 4 + k) * kIlvQ + s % kIlvQ;
+  }
+  // the slots: the groups in column order, each from a multiple of kIlvQ; columns outside every group after them.
+  // TM_SPLINE_ILV_PAD=0: the slots are the columns, as before.
+  int64_t build_ilv_slots() {
+    ilv_slot.assign(size_t(n_out), -1);
+    int64_t s = 0;
+    if (env_on_prefix("TM_SPLINE_ILV_PAD")) {
+      std::vector<std::pair<int64_t, int64_t>> spans;
+      for (const Group& G : groups)
+        if (G.ncol > 0 && G.col >= 0 && G.col + G.ncol <= n_out) spans.push_back({G.col, G.ncol});
+      std::sort(spans.begin(), spans.end());
+      for (const auto& [c0, nc] : spans) {
+        s = (s + kIlvQ - 1) / kIlvQ * kIlvQ;
+        for (int64_t c = c0; c < c0 + nc; ++c)
+          if (ilv_slot[size_t(c)] < 0) ilv_slot[size_t(c)] = s++;
+      }
+    }
+    for (int64_t c = 0; c < n_out; ++c)
+      if (ilv_slot[size_t(c)] < 0) ilv_slot[size_t(c)] = s++;
+    ilv_run.assign(size_t(n_out), 1);
+    for (int64_t c = n_out - 2; c >= 0; --c) {
+      const int64_t sc = ilv_slot[size_t(c)];
+      if (ilv_slot[size_t(c + 1)] == sc + 1 && (sc + 1) % kIlvQ != 0) ilv_run[size_t(c)] = ilv_run[size_t(c + 1)] + 1;
+    }
+    return s;
+  }
   void build_ilv() {
     unpack_ilv();
     if (!std::is_same_v<real, float> || !use_spline || xtab || table.empty() || n_out <= 0) return;
     ilv_rows = int64_t(table.size()) / (4 * n_out);
-    ilv_stride = (n_out + kIlvQ - 1) / kIlvQ * 4 * kIlvQ;
+    const int64_t slots = build_ilv_slots();
+    ilv_stride = (slots + kIlvQ - 1) / kIlvQ * 4 * kIlvQ;
     ilv.assign(size_t(ilv_rows * ilv_stride), real(0));
 #ifdef TURBOMACE_OPENMP
 #pragma omp parallel for schedule(static)
@@ -199,8 +234,9 @@ struct RadialOp : Op, RadialFn {
     }
     std::decay_t<decltype(table)>().swap(table);
     if (env_flag("TM_DEBUG"))
-      fprintf(stderr, "radial: interleaved fp32 rows, %lld rows x %lld reals (base mod 64 = %d)\n", (long long)ilv_rows,
-              (long long)ilv_stride, int(reinterpret_cast<uintptr_t>(ilv.data()) % 64));
+      fprintf(stderr, "radial: interleaved fp32 rows, %lld rows x %lld reals, %lld slots for %lld columns (base mod 64 = %d)\n",
+              (long long)ilv_rows, (long long)ilv_stride, (long long)slots, (long long)n_out,
+              int(reinterpret_cast<uintptr_t>(ilv.data()) % 64));
   }
   // Shared rows (Engine::adopt_tables): spline_eval and spline_row read the active rows (`packed` when packed_stride,
   // else `ilv` when ilv_stride, else `table`) at ext_rows when set, an identical copy the caller keeps alive, and the
@@ -945,8 +981,8 @@ struct RadialOp : Op, RadialFn {
       const real* R = ilv_rd() + size_t(base + i) * size_t(ilv_stride);
       using CT = std::common_type_t<real, O>;
       for (int64_t c0 = col0; c0 < col0 + ncol;) {
-        const int64_t q = c0 % kIlvQ, n = std::min(kIlvQ - q, col0 + ncol - c0);
-        const real* A = R + (c0 / kIlvQ) * 4 * kIlvQ + q;
+        const int64_t s = ilv_slot[size_t(c0)], n = std::min<int64_t>(ilv_run[size_t(c0)], col0 + ncol - c0);
+        const real* A = R + (s / kIlvQ) * 4 * kIlvQ + s % kIlvQ;
         const real* B = A + kIlvQ;
         const real* C = A + 2 * kIlvQ;
         const real* D = A + 3 * kIlvQ;
@@ -996,6 +1032,7 @@ struct RadialOp : Op, RadialFn {
     if (ilv_stride) return 3;
     return 2;
   }
+  int64_t spline_slot(int64_t col) const override { return ilv_stride ? ilv_slot[size_t(col)] : col; }
   const void* spline_row(const Graph& g, int64_t e, real* t) const override {
     const double r = g.r[e];
     if (!use_spline || xtab || r >= cut_rmax) return nullptr;
