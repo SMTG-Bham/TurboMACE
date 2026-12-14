@@ -43,6 +43,11 @@ timings because profiling disables CUDA graph replay.
 
 ## Single-call timing on B200
 
+For the first interaction, time a pristine cell and a vacancy at the same
+composition. The vacancy can introduce a partial fp32 species tile. Test mixed
+projections on both sides of 8,192 atoms. Measure the full backward pass as
+well as the fp64 spline derivative and the fp32 or mixed receiver.
+
 For small fp32 calls, compare 512 and 1,000 atoms to check both sides of the forward scheduling threshold. Measure complete and partial 128-channel tiles separately. For grouped fp64 products, compare a complete crystal with a vacancy and report the linear kernels separately from the full call. To measure the effect of fp64 forward staging, also profile the convolution with interleaved spline rows.
 
 Report the first evaluation separately from subsequent calls. The first evaluation can include fitting and checking a basis for the first convolution. For startup measurements, use a fresh model on an uploaded topology and check that the same basis was selected in both runs. For large mixed calls, compare the forward convolution with and without ordered spline records. For fp64, time the receiver with the default atomics as well as checking accuracy in deterministic mode.
@@ -127,6 +132,11 @@ benchmark](https://github.com/SMTG-Bham/TurboMACE/tree/main/scripts/experiments/
 for the comparison protocol and per-case results.
 
 ## Timing repeated crystals
+
+For 512 to 4,095 atoms, record at least eight calls to include the automatic
+grouping trial. Report the setup cost and the number of calls needed to recover
+it. For arrays with a repeating motif, count distinct absolute displacement
+values separately on each axis. A large total can still fit all three tables.
 
 Measure the first several calls together when benchmarking the automatic path.
 It waits for reuse before paying the cost of classification. For an isolated

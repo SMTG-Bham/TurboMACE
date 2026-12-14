@@ -43,7 +43,7 @@ full signatures.
 [environment grouping](../guide/compute.md#repeated-crystals) on SM100.
 `False` always uses the full graph. `True` tries eligible CUDA calls immediately.
 Automatic grouping is disabled with `TM_DETERMINISTIC=1`. If the graph has
-more than 511 distinct nonzero absolute Cartesian edge components, the
+more than 511 distinct nonzero absolute edge components on any one axis, the
 engine uses the full graph.
 
 ## Engine settings
@@ -133,7 +133,7 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | `TM_NL_PREP=0` | Prepare each CUDA neighbour and skin cell separately. |
 | `TM_NL_TABLE=0` | Build CUDA neighbour-search bin tables using NumPy. |
 | `TM_NL_TRUSTED=0` | Revalidate CUDA system indices on driver-generated neighbour lists. |
-| `TM_PACKED_IO=0` | Transfer CUDA host-array inputs and outputs one array at a time. |
+| `TM_PACKED_IO=0` | Transfer CUDA host-array inputs and outputs one array at a time. This also disables the combined output transfer after lifting repeated forces. |
 | `TM_PARALLEL_GRAPH=0` / `=n` | Set the threshold for parallel host graph builds in atoms or edges (default 32,768). Use 0 for serial construction. |
 | `TM_SKIN_HOST=0` | Compute skin-reference determinants and inverses on the GPU. |
 | `TM_SKIN_TABLE=0` | Copy skin-reference arrays separately during CUDA rebuilds. |
@@ -253,14 +253,14 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | `TM_NVRTC_THREADS=n` | Set parallel CUDA compilation threads (default the smaller of 8 and available cores). Values 0 or 1 compile serially. |
 | `TM_PREPARE_AT_LOAD=0` | Defer CUDA preparation from load time to the first call when elements were supplied. |
 | `TM_RECV_K=0/1/2`, `TM_RECV_RB=n`, `TM_RECV_STAGE=n` | Choose the CUDA receiver passes of convolutions on l > 0 input: 0 the CG form, 1 per-receiver K products in registers, 2 K products per edge. fp32 uses 1 where it fits and 2 otherwise. fp64 uses 1 for up to 96 pairs and 256 channels when the automatic schedule selects one or two channels per thread, and 0 otherwise. Register pressure can trigger a fallback. RB sets edges per barrier (default 8 for the K form, 4 otherwise). STAGE sets how many edge records a block stages in shared memory (default 32, 128 in fp64; 0 disables staging). On SM100, the 128-thread fp32 atomic spline kernel with 128 channels and 16 harmonics can reuse reduction storage for 64 records when STAGE is 32 and RB is 8. The corresponding mixed schedule holds 74 records. It can use one block per receiver from 12 rows per SM at up to 64 edges per atom on average. The eligible fp64 atomic K schedule packs 128 records with STAGE 128 and RB 8. It can also use one block per receiver from 12 rows per SM for 32–64 edges per atom on average. |
-| `TM_LIN_BIG_BN=64/128` | Override the grouped linear output tile width where supported. Leave unset for SM100 fp32 specialisation on full 128-row segments with common 64, 128 or 192 channel dimensions. Set 64 to measure the generic kernel at the same width. On SM100 the 64-column fp64 path also specialises common shapes with partial rows and 128-by-128 products with multiple terms. Use 128 to compare with the wider fp64 kernel. |
+| `TM_LIN_BIG_BN=64/128` | Override the grouped linear output tile width where supported. Leave unset for SM100 fp32 specialisation on full 128-row segments with common 64, 128 or 192 channel dimensions. Set 64 to measure the generic kernel at the same width. On SM100 the 64-column fp64 path also specialises common shapes with partial rows and 128-by-128 products with multiple terms. Use 128 to compare with the wider fp64 kernel. Explicit width selection also bypasses the automatic SM100 partial-row fp32 basis specialisation. |
 | `TM_LIN_BIG_N=n` | Upper node threshold for automatic large grouped CUDA linears. The default is 32,768 for fp64 on SM100 and 16,384 otherwise. Complete 64-column fp64 tiles on SM100 skip bounds checks when all segments have complete rows and reduction tiles. Eligible single-term 128 by 128 products use four stages and 75,776 bytes of shared memory per block. |
 | `TM_RECV_WARP_ATOMIC=0` | Restore the CUDA K-form receivers' per-edge partial-sum ring: by default (atomics variant, not `TM_DETERMINISTIC=1`) each warp adds its sums of an edge's harmonics and distance gradients to their rows with atomics, without the ring's block barriers (MACE-MP-0 BaTiO3 20,480 atoms on an A100: receiver 19.35 -> 18.10 ms fp64, 8.18 -> 7.67 ms mixed; rounding-level change). |
 | `TM_RECV_Y00=1` | Keep dE/dY_00 in every CUDA K-form receiver pass (fp32, convolutions on l > 0 input). By default it is dropped at compile time and alchemical calls, whose edge weights scale Y_00, take a second receiver variant built at their first call. |
 | `TM_REX_TC=1` | Use the compensated TF32 tensor-core kernel for CUDA's exact radial products (instead of cuBLAS fp32) and the first-layer basis path's backward products (instead of the plain-FMA kernel). |
 | `TM_REX_VALUES=0` | Compute exact radial derivatives during the tiled CUDA forward pass. |
 | `TM_REX_VIEW=0` | Keep full-graph exact radial weights in tiled CUDA calls. |
-| `TM_SPLINE_PLANES=0` | Use interleaved fp64 CUDA spline coefficients. This also disables the direct paired reads and automatic 24-edge staging of the SM100 fp64 forward kernel. |
+| `TM_SPLINE_PLANES=0` | Use interleaved fp64 CUDA spline coefficients. The fp64 atomic receiver then uses the general coefficient lookup and derivative evaluation. This also disables the direct paired reads and automatic 24-edge staging of the SM100 fp64 forward kernel. |
 | `TM_SYMCON_ATOMS=n`, `TM_SYMCON_ATOMS_BWD=n`, `TM_SYMCON_ATOMS_N=n` | Tune nodes per thread (1–8) and minimum graph size (default 8192 nodes) of CUDA's depth-first symmetric-contraction kernels. Defaults are 4 forward, 4 fp32 backward and 2 fp64 backward. The coupling-tree kernels run one node per thread. |
 | `TM_SYMCON_JIT_MAX=n` | Set the largest specialised CUDA symmetric contraction (default 20,000 terms). |
 | `TM_SYMCON_TREE=0` | Use the depth-first monomial walk for CUDA symmetric contractions instead of coupling trees. |

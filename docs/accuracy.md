@@ -19,6 +19,8 @@ components and never snaps coordinates to a grid. Four rounds cover the forward 
 of a two-interaction force on a symmetric graph. Two more preserve the
 endpoints needed to differentiate translations of a whole force class.
 The engine sums each class's forces and divides by its population.
+The classifier compares the three components independently in float64.
+If any one axis exceeds the dictionary capacity the full evaluation runs.
 
 The grouped and original paths can use different kernels, reduction orders
 and weights. Their floating-point outputs can differ even with
@@ -70,6 +72,12 @@ On B200, paired fp32 instructions update two independent sums. Each grouped line
 The host checks the first-layer basis using coefficients rounded to the feature precision. Storing each column contiguously preserves the order of its dot product and leaves the acceptance thresholds unchanged.
 
 The B200 mixed forward kernel uses the existing midpoint polynomial when reading ordered spline records. In eligible fp64 receivers, lane zero writes the radial derivative and the other active lanes write angular derivatives. This changes scheduling in the atomic path. Use deterministic mode when checking whether the same inputs give identical outputs.
+
+For eligible B200 fp64 atomic receivers, the derivative of the cubic uses
+intermediate values from Horner evaluation. A different grouping of products
+and sums can change the last bits. The deterministic receiver retains its
+previous evaluation order. The fp32 and mixed receiver layout changes the
+placement of the inputs in shared memory and preserves their precision.
 
 The B200 small fp32 matrix kernel pairs independent output columns and keeps each column's accumulation order. The fp64 grouped kernel checks the channel dimensions of every term before specialising, and masks incomplete row tiles. Direct fp64 spline reads preserve the order of the polynomial evaluation. For bitwise comparisons, enable deterministic mode on both builds.
 

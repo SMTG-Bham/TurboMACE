@@ -1,5 +1,7 @@
 ## Follow-up after the B200 experiments
 
+- Measure grouping setup for new crystal sizes on other GPUs and confirm the SM100 receiver and projection results on an idle node. Check irregular species ranges near 8,192 rows.
+
 - Recheck small fp32 matrix products, grouped fp64 products and fp64 forward staging on an idle B200. Verify fallback performance on A100. Keep the existing MPA-0 density path until a receiver change improves the complete call (#807).
 
 - Profile peak temporary storage during the first-layer fit, including species changes and Gram-Schmidt fallback (#776).

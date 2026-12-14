@@ -101,9 +101,9 @@ For tensor inputs, prepared graphs, image shifts or output buffers, see the [mod
 ### Repeated crystals
 
 On SM100, `model.device_graph(graph)` starts with the full graph. With
-4,096–65,535 atoms and 16–128 directed edges per atom on average, it tries
-grouping on the third unchanged call from 16,384 atoms, or the fifth call
-below that size. It keeps the plan only if both rows and edges shrink by a
+512–1,048,576 atoms and 16–128 directed edges per atom on average, it tries
+grouping on the eighth unchanged call below 4,096 atoms, the fifth call from
+4,096 through 16,383 atoms, and the third call from 16,384 atoms. It keeps the plan only if both rows and edges shrink by a
 factor of at least four. These thresholds estimate when setup may pay off.
 They cannot predict how many more calls will use the same geometry.
 
@@ -124,12 +124,15 @@ returns all site energies and forces in the original order. Reusing a graph
 saves grouping work when the positions, shifts, topology, species, systems and
 graph version still match. It also retains a device copy of those inputs for
 comparison. Keep following the graph version rules above.
+For calls without site energies the packed CUDA path expands forces on the GPU
+and copies the requested energy, forces and virial to the host together.
+Requesting site energies keeps the separate transfers.
 
 The option targets two-interaction MP-0 and MPA-0 programs with a 6 Å cutoff in
-fp64, fp32 or mixed precision. It requires 1,024–65,535 atoms, one system, fewer
+fp64, fp32 or mixed precision. It requires 512–1,048,576 atoms, one system, fewer
 than 2²⁹ edges and a reverse edge for each forward edge. The classifier can
-represent up to 511 distinct nonzero absolute Cartesian edge components across
-the whole graph. It compares the double-precision vectors used by the engine
+represent up to 511 distinct nonzero displacement magnitudes on each Cartesian
+axis independently. It compares the double-precision vectors used by the engine
 exactly. A periodic structure built from a decimal lattice constant can have
 slightly different displacements in different cells and fail to compress.
 Coordinates are never rounded to fit. Rows can have more than 64 neighbours.

@@ -106,7 +106,8 @@ which we could not reproduce: our run of that test also stopped at 8.86 million.
 On NVIDIA B200, eligible 128-channel convolutions select a forward schedule by graph size and precision.
 Mid-sized mixed graphs can stage coupling values in shared memory.
 CUDA 13 can pair independent fp32 operations in the receiver and in grouped matrix products with complete tiles.
-On B200, this also applies to small fp32 matrix products with complete 128-channel tiles. The fp64 path supports specialised grouped products with partial rows and reads paired spline coefficients directly in eligible forward convolutions.
+On B200, this also applies to small fp32 matrix products with complete 128-channel tiles.
+The first interaction can also specialise partially filled fp32 tiles and mixed products with fixed channel dimensions. The fp64 receiver reuses intermediate values when evaluating spline derivatives. The fp64 path supports specialised grouped products with partial rows and reads paired spline coefficients directly in eligible forward convolutions.
 Large mixed calls can read compact spline rows in the order the kernel visits the edges. Eligible fp64 calls also combine radial and angular derivative writes into a single warp instruction.
 See the [single-call timings](docs/performance.md#single-call-timing-on-b200) for silicon and BaTiO₃.
 
@@ -115,9 +116,10 @@ For CUDA performance measurements see [grouped fp64 products](docs/performance.m
 On CUDA the first-layer basis uses only species in the current graph, even
 when you prepare several compositions with `elements=`.
 
-For a large crystal with exactly repeated local environments, CUDA can reuse a
+For a crystal with exactly repeated local environments, CUDA can reuse a
 [compressed graph](docs/guide/compute.md#repeated-crystals) across calls with
 `model.device_graph(graph)`. SM100 tries grouping after several unchanged calls.
+It considers 512 to 1,048,576 atoms and stores up to 511 nonzero displacement magnitudes per axis.
 Edge vectors must match exactly. The classifier never rounds positions.
 Use `repeated=False` to keep the full graph. For moving structures on CPU or CUDA,
 `model.compute(atoms, skin=0.5)` reuses a neighbour list while its displacement and strain bound holds.

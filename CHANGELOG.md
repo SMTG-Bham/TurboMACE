@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- CUDA exact grouping now handles 512–1,048,576 atoms and 511 distinct nonzero
+  magnitudes per axis. On SM100 the automatic trial starts after eight unchanged
+  calls for systems below 4,096 atoms. Grouped forces can share one output
+  transfer with energy and virial (#788).
+- On B200, specialise partial fp32 and fixed-width mixed first-layer products
+  (#776), reuse fp64 spline intermediates in the atomic receiver (#809) and
+  stage each paired fp32 or mixed receiver record with its harmonics (#810).
+
 - Pair columns in small B200 fp32 products and eligible forward convolutions, specialise grouped fp64 products with partial rows and reuse paired fp64 spline coefficients during forward convolution (#808, #763, #787).
 
 - Speed up the first CUDA evaluation by reading adjacent spline columns together and transposing the coefficients used to check the first-layer basis (#776).

@@ -28,6 +28,11 @@ The first call can build spline tables and compile model-specific GPU kernels. W
 
 For mixed precision on B200, large calls can read precomputed spline locations directly. If the graph needs wider indices or the workspace cannot hold the records, the engine can select a different kernel.
 
+A repeated unit can contain more than 511 distinct displacement magnitudes
+in total. Each axis has its own limit of 511 nonzero values. The coordinates
+still need to produce exactly matching vectors. Small differences from decimal
+lattice constants can prevent grouping.
+
 On B200, removing a single atom can change which matrix kernels run. Small fp32 products need complete row tiles for every segment. Specialised grouped fp64 products can also handle a partially filled final row tile.
 
 Species counts matter as well as the total number of atoms. Some B200 fp32 matrix products need every segment to fill 128-row tiles. A partial segment selects the general kernel for the whole launch, even when the total is a multiple of 128.
