@@ -29,7 +29,10 @@ faster arithmetic in two places, each compensated so the error stays at float32 
   element, so its rounding would not average out.
 - **First-layer convolution**: the basis path from 300 atoms, its products on the same split-fp16 kernel.
 
-Energies are summed in float64.
+Energies are summed in float64. For full K tiles the specialised CUDA kernel uses the same
+per-row scales and rounding correction as the general mixed kernel. The floating-point atomic
+receiver can accumulate in a different order on SM100. Use `TM_DETERMINISTIC=1` when checking
+repeatability with fixed inputs and a fixed execution plan.
 
 Measured against fp64 of the same model, worst over the structures below (Si 64-32,768 atoms, BaTiO₃ 20,480 atoms
 and two close-contact cells, A100): relative force and stress errors and energy per atom.

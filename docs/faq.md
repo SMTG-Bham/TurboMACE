@@ -22,6 +22,13 @@ TurboMACE divides the virial by the volume of the supplied cell. For an open axi
 
 The first call can build spline tables and compile model-specific GPU kernels. Warm up with the same model and elements before measuring throughput. To include neighbour-list construction in a benchmark, time the whole call to `compute`. See [timing and profiling](performance.md).
 
+## Why does the fastest CUDA setting depend on system size?
+
+The number of receiver rows determines how much work the GPU can run in parallel.
+On a B200, processing two channels per thread helped large fp32 silicon systems but
+slowed a 512-atom MPA-0 calculation. Compare [warmed calls](performance.md#single-call-timing-on-b200)
+at your target size before overriding the schedule.
+
 ## My calculation runs out of GPU memory
 
 For a batch using CUDA’s device neighbour list or HIP host inputs, lower `max_atoms` to limit atoms per engine call. A single structure must still fit by itself. For a large structure, check [tiling and domain decomposition](guide/large-systems.md). Use the [capability matrix](reference/capabilities.md) to check device support.

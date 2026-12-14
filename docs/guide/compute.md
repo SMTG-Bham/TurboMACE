@@ -50,6 +50,10 @@ Set `num_threads` for CPU allocations, `head` for multihead checkpoints and `pol
 
 Charge- and spin-conditioned models take the values declared by their embedding, such as `atoms.info["charge"]` and `atoms.info["spin"]`. Per-atom features belong in `atoms.arrays`. [Run a MACE-POLAR model](polar.md), [Apply a uniform electric field with MACEField](macefield.md) and [Evaluate latent charges with MACELES](maceles.md) describe electrostatic inputs and outputs.
 
+For repeated CUDA calls on a fixed topology, compare `precision="mixed"` with fp32 and fp64
+using the same outputs. Check [accuracy](../accuracy.md) and measure the
+[call time](../performance.md#single-call-timing-on-b200) at your own batch size.
+
 ## Supply a graph
 
 ```python

@@ -41,6 +41,26 @@ timings because profiling disables CUDA graph replay.
 - **Large systems.** CUDA selects tiles when a full call exceeds device memory. Check `model.engine.memory_report()` for engine allocations. PyTorch's memory counters cover only allocations through its allocator. See [large systems](guide/large-systems.md).
 - **AMD GPUs.** Use the MI210 reports for the measured model, hardware and software configuration. See [the HIP guide](guide/hip.md).
 
+## Single-call timing on B200
+
+These measurements use one NVIDIA B200 on a shared Baskerville node with CUDA 13.3.
+Each mixed-precision `compute_graph` call reads new host positions for a resident neighbour
+graph and returns energy, forces and the strain derivative to the host. The timer excludes
+position generation and neighbour construction. Each entry averages two medians in reverse
+run order, after warm-up. Times are in microseconds.
+
+| Model | Silicon atoms | Before (53bed10e) | Current default | Current with `TM_FWD_STAGE=1` |
+|---|---:|---:|---:|---:|
+| MP-0 medium | 512 | 300.60 | 288.84 | 278.15 |
+| MPA-0 medium | 512 | 324.77 | 312.26 | 300.02 |
+| MP-0 medium | 4,096 | 1321.56 | 1286.88 | 1267.10 |
+| MPA-0 medium | 4,096 | 1378.97 | 1342.18 | 1326.04 |
+
+Staging is optional. Test it in a separate process with the same model and precision.
+For large fp32 systems `TM_FWD_CPT=2` can also help. In a separate B200 sweep on 53bed10e
+it saved 2.5–4.4% on these models at 4,096 and 32,768 silicon atoms but cost 2.5% on MPA-0
+at 512 atoms. These figures apply to the tested hardware and workloads.
+
 ## Initial MI210 measurements
 
 On 11 November 2026, a 512-atom synthetic model on one shared ARCHER2 MI210

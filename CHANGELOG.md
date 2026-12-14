@@ -24,6 +24,10 @@
 
 ### Changed
 
+- CUDA schedules fewer convolution blocks for eligible 128-channel graphs on SM100 (#808).
+  Mixed-precision linears with complete K tiles and the default rounding correction skip tail handling (#810).
+  See [B200 measurements](docs/performance.md#single-call-timing-on-b200) for timings with and without forward staging.
+
 - CUDA (#746): `TM_CONV_BWD_FUSE=1` is now the default: the first layer's basis-path conv backward adds each edge's
   dE/dvec itself instead of writing dE/dY and dE/dr rows for the dE/dvec pass (A100 bench, BaTiO3 20,480 atoms 1.0-2.5%
   faster per call, Si 32,768 0.1-0.6%). Forces, virial and deterministic-mode results change at rounding level;

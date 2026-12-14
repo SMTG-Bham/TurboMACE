@@ -238,6 +238,14 @@ Reading the numbers:
 - The calculators' own neighbour handling is included. Timings on a busy laptop vary by up to 2x: use more `--steps`
   and compare minima.
 
+## Timing CUDA receiver schedules
+
+The [B200 measurements](../docs/performance.md#single-call-timing-on-b200) use a resident
+`device_graph` with precomputed positions and host outputs. Run the default and
+`TM_FWD_STAGE=1` in fresh processes and reverse their order for the second round.
+After a 1.5-second burn and 30 warm-ups, take the median of 200 calls for 512 atoms
+or 40 for 4,096 atoms. The suite's resident tensor graph scope excludes host transfers.
+
 ## Specialised benchmarks
 
 **Path-integral MD.** `bench.pimd` times `turbomace.pimd` on water boxes with P beads against classical MD on P
