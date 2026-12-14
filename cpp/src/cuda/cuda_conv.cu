@@ -4104,6 +4104,21 @@ __device__ __forceinline__ float mx_w(const float* row, long long c, float s, fl
     }
     bool fwd_spill = spills(f_fwd);
     for (CUfunction f : gkw[0]) fwd_spill = fwd_spill || spills(f);
+    if (built && env_flag("TM_DEBUG") && !fwd_bounds_off[wm ? 1 : 0] && fwd_min_blocks() > 0) {
+      // the most registers and local bytes of the forward kernels under their bounds (a GPU may fit them: no spill)
+      int r = 0, l = 0;
+      std::vector<CUfunction> fs(gkw[0].begin(), gkw[0].end());
+      fs.push_back(f_fwd);
+      for (CUfunction f : fs) {
+        int fr = 0, fl = 0;
+        if (f && cuFuncGetAttribute(&fr, CU_FUNC_ATTRIBUTE_NUM_REGS, f) == CUDA_SUCCESS &&
+            cuFuncGetAttribute(&fl, CU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES, f) == CUDA_SUCCESS) {
+          r = std::max(r, fr);
+          l = std::max(l, fl);
+        }
+      }
+      fprintf(stderr, "conv: forward kernels (bounds %d blocks): %d registers, %d local bytes\n", fwd_min_blocks(), r, l);
+    }
     if (built && fwd_spill && !fwd_bounds_off[wm ? 1 : 0] && fwd_min_blocks() > 0) {
       fwd_bounds_off[wm ? 1 : 0] = true;
       if (env_flag("TM_DEBUG")) fprintf(stderr, "conv: forward kernels spill under launch bounds: compiled without\n");
