@@ -62,20 +62,29 @@ dom = DomainSystem(tm, da, comm)
 t0 = time.perf_counter()
 dom.build()
 t_build = time.perf_counter() - t0
-times, waits = [], []
+times, waits, spins, copies = [], [], [], []
+shm = dom._shm if dom._shm is not None and dom._shm.on else None
 for k in range(a.warm + a.timed):
     dist.barrier()
     t0 = time.perf_counter()
+    s0 = (shm.wait_s, shm.copy_s) if shm else (0.0, 0.0)
     out = dom.compute(forces=True, stress=True)
     t = torch.tensor([time.perf_counter() - t0], dtype=torch.float64)
     comm.allreduce(t, "max")  # the slowest rank
     if k >= a.warm:
         times.append(float(t[0]))
         waits.append(dom._wait)
+        if shm:  # the shared-memory halo: waiting for the neighbours, and copying
+            spins.append(shm.wait_s - s0[0])
+            copies.append(shm.copy_s - s0[1])
 rec = dict(atoms=len(at), precision=a.precision, ranks=size, threads=int(os.environ.get("OMP_NUM_THREADS", "0")),
            dims=list(grid.dims), median_s=statistics.median(times), min_s=min(times), times=times,
            build_s=t_build, energy=out["energy"], owned=dom.stats["owned"], ghosts=dom.stats["ghosts"],
-           halo_wait_s_rank0=statistics.median(waits), numa=nodes, job=os.environ.get("SLURM_JOB_ID"))
+           halo_wait_s_rank0=statistics.median(waits),
+           transport="shm" if shm else ("gloo" if size > 1 else "none"),
+           halo_spin_s_rank0=statistics.median(spins) if spins else None,
+           halo_copy_s_rank0=statistics.median(copies) if copies else None, numa=nodes,
+           job=os.environ.get("SLURM_JOB_ID"))
 if rank == 0:
     print(json.dumps(rec), flush=True)
     with open(a.out, "a") as f:

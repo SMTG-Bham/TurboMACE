@@ -26,9 +26,23 @@ increment of the Python side: `DomainSystem` (`turbomace.domain_decomposition`) 
   two engines run concurrently from one process, a second OpenMP pool, and a shared-memory halo. That is more
   work, and it is only worth it if the gloo exchange turns out to cost too much.
 - **The halo is the one LAMMPS drives (`Engine::set_halo`)**, through its existing Python binding: the engine
-  packs each layer's owned rows into its own buffer and calls back with NumPy views. The driver splits them per
-  direction and moves them with `Comm.exchange`, which stages gloo through host memory, as the GPU tests do.
-  Column chunks use the same `halo_buffer_mb` rule as CUDA, so every rank runs the same message rounds.
+  packs each layer's owned rows into its own buffer and calls back with NumPy views. Column chunks use the same
+  `halo_buffer_mb` rule as CUDA, so every rank runs the same message rounds.
+- **Transport: shared memory when every rank is on one node** (`domain_decomposition/shm.py`, the default), else
+  `Comm.exchange` through gloo. Through gloo each message is a TCP round trip over loopback, and the exchange cost
+  5-10% of a call (first measurements below).
+  - Each rank maps one outbox file in `/dev/shm` and every peer's. A rank copies the segments its peers need into
+    its outbox (at the engine buffer's offsets), publishes the exchange's sequence number in the file's header,
+    waits for its neighbours' numbers, and copies its segments straight out of their outboxes. One `torch` copy on
+    each side, on the rank's own threads.
+  - Two buffers alternate, so no acknowledgement is needed: a rank rewrites a buffer only after every neighbour has
+    published the next exchange, which each does only after reading the previous one.
+  - Segments pair as in `Comm.exchange` (the k-th non-empty segment one rank sends to another is the k-th that one
+    receives), checked with sizes at each build.
+  - The ordering argument (data copies, then the header store; the reader loads the header, then the data) relies on
+    x86-64 TSO, so the transport is off elsewhere. Each file is unlinked as soon as every rank has mapped it, so
+    nothing is left in `/dev/shm`, even after a crash.
+  - `TM_DD_SHM=0` keeps gloo. Ranks on several nodes always use gloo (no mixed transport yet).
 - **Engine change: `set_halo` and `clear_halo` keep a graph they do not invalidate.**
   - On CUDA the driver installs its halo for each call and clears it after, so the model can be used elsewhere in
     between. On the CPU both calls dropped the engine-owned graph (`prepare_graph`), which would mean rebuilding
@@ -50,8 +64,9 @@ increment of the Python side: `DomainSystem` (`turbomace.domain_decomposition`) 
    CUDA. About 1 day with tests.
 3. Measure at 1M atoms and on the issue's Ice Lake node. Decide the default below about 100k atoms. About
    0.5 day.
-4. **Needed (see the measurements):** cut the exchange. A shared-memory halo between the two processes of a
-   node, or overlap of the exchange with the interior work. About 1–2 days.
+4. ~~Cut the exchange.~~ Done with the shared-memory halo (below). What is left at small sizes is on the compute
+   side: the ghost rows (2,746 per 5,488 owned at 11k atoms) cost more than the second socket gains. Overlap of the
+   exchange with interior work would now save at most the remaining 1-2% (the "spin" column is mostly imbalance).
 
 ## Measurements
 Job 1007566, `ncr-cpu` (2 × 48-core Xeon Platinum 8568Y+, 2 NUMA nodes), FCC Cu, `~/models/mp-0-medium.tmace`,
@@ -78,3 +93,22 @@ Job 1007566, `ncr-cpu` (2 × 48-core Xeon Platinum 8568Y+, 2 NUMA nodes), FCC Cu
 - **Trap:** with `MKL_NUM_THREADS=1` in the environment, torch sets the main thread's OpenMP count to 1, so the
   CPU engine ran single-threaded: 10.2 s for the 11k fp64 call instead of 0.14 s. The benchmark now stops if the
   engine's thread count differs from `OMP_NUM_THREADS`.
+
+### Shared-memory halo (job 1008875)
+Same node type, script and method (`logs/bench577b.sh` in the worktree: one, two through gloo and two through
+shared memory interleaved, twice). **halo:** rank 0's time in the exchange callbacks; for shared memory, **spin**
+is the wait for the other rank to publish (mostly imbalance) and **copy** the copies in and out.
+
+| atoms | precision | one (ms) | two, gloo (ms) | one/two | halo (ms) | two, shm (ms) | one/two | halo (ms) | spin / copy (ms) |
+|---|---|---|---|---|---|---|---|---|---|
+| 10,976 | fp64 | 140.6 | 163.2 | 0.86 | 17.1 | 149.1 | **0.94** | 1.4 | 0.4 / 1.0 |
+| 10,976 | fp32 | 71.7 | 81.0 | 0.89 | 9.1 | 75.6 | **0.95** | 1.6 | 1.1 / 0.5 |
+| 100,800 | fp64 | 1281.1 | 1272.0 | 1.01 | 72.5 | 1234.1 | **1.04** | 16.3 | 13.2 / 3.0 |
+| 100,800 | fp32 | 623.0 | 614.3 | 1.01 | 35.4 | 593.1 | **1.05** | 4.6 | 3.1 / 1.4 |
+
+- The exchange itself (copies) is now 0.5-3 ms a call, against 9-72 ms through gloo: 0.1-0.7% of a call.
+- Energies equal the gloo run's exactly (fp64, and fp32 to the same 1.1e-5 eV as one process).
+- **100k atoms:** two sockets now beat one by 4% (fp64) and 5% (fp32), close to the 1.07 the compute side allowed.
+- **11k atoms:** still 5-6% slower than one process. The halo is no longer the cause: two minus its halo is about
+  148 ms against one's 141 ms, so the ghost work outweighs the second socket here. A small-system default of one
+  process (step 3) stands.

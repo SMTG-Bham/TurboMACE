@@ -5,8 +5,9 @@ owned atoms of the neighbouring domains within one halo (cutoff plus skin) of th
 directions and placed in this rank's frame. The local neighbour list (owned and ghosts, no periodicity: ghosts
 carry the images) keeps only edges into owned atoms. The engine exchanges the per-layer features of ghost rows
 with their owners through the same 26 segments (``CudaEngine.set_halo``; on the CPU ``Engine.set_halo``, the halo
-the LAMMPS pair style drives, with the rows moved through host memory by gloo); forces on ghosts go back the same
-way. On the CPU each rank is one process, typically one per socket (#577): its threads and memory stay there.
+the LAMMPS pair style drives, with the rows moved through shared memory when all ranks share a node, else by
+gloo through host memory); forces on ghosts go back the same way. On the CPU each rank is one process, typically
+one per socket (#577): its threads and memory stay there.
 
 Also here: atom migration between neighbouring domains (``_migrate``), redistribution after the cut planes move
 (``_redistribute``) and per-rank :func:`checkpoint` / :func:`restart`, shared by the MD and relaxation drivers
@@ -99,6 +100,7 @@ class DomainSystem:
         self._image = image.astype(np.float64)
         self.shift = self._image @ self.grid.cell  # subtracted from atoms sent per direction
         self._bufs = None
+        self._shm = None  # CPU ranks on one node: the shared-memory halo (shm.py), set up at the first build
         self.version = None
         self.stats = {}
         self._busy = 0.0  # seconds this rank computed (excluding waits in the exchange) since reset_timing
@@ -319,6 +321,23 @@ class DomainSystem:
         self._max_cols = int(max_cols)
         so, ro, comm = self.send_off, self.recv_off, self.comm
         nd = len(self.grid.directions)
+        if comm.size > 1 and self._shm is None:  # (collective: every rank builds)
+            from .shm import ShmHalo
+
+            self._shm = ShmHalo(comm)
+        if self._shm is not None:
+            item = 4 if type(self.tm.engine).__name__.endswith("F32") else 8
+            cols_max = self._max_cols if self._max_cols > 0 else int(self.tm.engine.halo_width)
+            if self._shm.setup(so, self.send_rank, ro, self.recv_rank, max(cols_max, 1) * item):
+                shm = self._shm
+
+                def exchange_shm(kind: int, cols: int, send, recv):
+                    t0 = time.perf_counter()
+                    shm.exchange(kind, cols, send, recv)
+                    self._wait += time.perf_counter() - t0
+
+                self._exchange = exchange_shm  # all ranks on this node: rows through shared memory (shm.py)
+                return
 
         def exchange(kind: int, cols: int, send, recv):
             t0 = time.perf_counter()
