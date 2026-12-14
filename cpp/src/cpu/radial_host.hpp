@@ -169,6 +169,54 @@ struct RadialOp : Op, RadialFn {
       unpack_row(packed.data() + size_t(q) * size_t(packed_stride), n_out, table.data() + size_t(q) * 4 * size_t(n_out));
     drop_packed();
   }
+  // Interleaved fp32 CPU table (TM_SPLINE_ILV=0: `table` as before). `table` keeps the four coefficient arrays of
+  // a row n_out apart ([4][n_out]), so a column slice is read from four streams 4 n_out bytes apart, and the conv's
+  // forward slows with the table's total width (jobs 5988584: 1792 against 1344 columns, same columns read). The
+  // interleaved row holds the columns in chunks of kIlvQ, each chunk [4][kIlvQ] (one 64-byte line per coefficient),
+  // so the coefficients of a column sit 64 bytes apart. The values are the same floats and spline_eval and the tiled
+  // kernel evaluate the same expression, so results are bit-identical to `table`. Built at the end of prepare(),
+  // undone at its start (the table build and its cache read `table`).
+  static constexpr int64_t kIlvQ = 16;
+  std::vector<real, AlignedAlloc<real, true>> ilv;
+  int64_t ilv_stride = 0;  // reals per interleaved row (0: none, spline_eval reads `table`)
+  int64_t ilv_rows = 0;
+  static bool spline_ilv_enabled() { return env_on_prefix("TM_SPLINE_ILV"); }
+  static inline int64_t ilv_at(int64_t c, int k) { return (c / kIlvQ * 4 + k) * kIlvQ + c % kIlvQ; }
+  void build_ilv() {
+    unpack_ilv();
+    if (!std::is_same_v<real, float> || !use_spline || xtab || table.empty() || n_out <= 0) return;
+    ilv_rows = int64_t(table.size()) / (4 * n_out);
+    ilv_stride = (n_out + kIlvQ - 1) / kIlvQ * 4 * kIlvQ;
+    ilv.assign(size_t(ilv_rows * ilv_stride), real(0));
+#ifdef TURBOMACE_OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+    for (int64_t q = 0; q < ilv_rows; ++q) {
+      const real* src = table.data() + size_t(q) * 4 * size_t(n_out);
+      real* dst = ilv.data() + size_t(q) * size_t(ilv_stride);
+      for (int k = 0; k < 4; ++k)
+        for (int64_t c = 0; c < n_out; ++c) dst[ilv_at(c, k)] = src[k * n_out + c];
+    }
+    std::decay_t<decltype(table)>().swap(table);
+    if (env_flag("TM_DEBUG"))
+      fprintf(stderr, "radial: interleaved fp32 rows, %lld rows x %lld reals (base mod 64 = %d)\n", (long long)ilv_rows,
+              (long long)ilv_stride, int(reinterpret_cast<uintptr_t>(ilv.data()) % 64));
+  }
+  void unpack_ilv() {
+    if (!ilv_stride) return;
+    table.resize(size_t(ilv_rows * 4 * n_out));
+#ifdef TURBOMACE_OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+    for (int64_t q = 0; q < ilv_rows; ++q) {
+      const real* src = ilv.data() + size_t(q) * size_t(ilv_stride);
+      real* dst = table.data() + size_t(q) * 4 * size_t(n_out);
+      for (int k = 0; k < 4; ++k)
+        for (int64_t c = 0; c < n_out; ++c) dst[k * n_out + c] = src[ilv_at(c, k)];
+    }
+    std::decay_t<decltype(ilv)>().swap(ilv);
+    ilv_stride = ilv_rows = 0;
+  }
   // TM_TABLE_PACK_FILL=0 (A/B): the fp64 CPU build fills the double table, then packs it (both are held for a
   // moment) and unpacks it again before a rebuild for a larger element set, as before. Read at every table build.
   static bool pack_fill_enabled() { return env_on("TM_TABLE_PACK_FILL"); }
@@ -667,6 +715,7 @@ struct RadialOp : Op, RadialFn {
     // (TM_TABLE_PACK_FILL=0, TM_SPLINE_PACK=0) a rebuild reuses the rows of the double table
     const bool pack_rows = pack && pack_fill_enabled();
     if (!pack_rows) unpack_table();
+    unpack_ilv();
     pack_notice.clear();
     xtab = false;
     xtab_notice.clear();
@@ -693,6 +742,7 @@ struct RadialOp : Op, RadialFn {
       }
     }
     if (pack && hi_float_used && !packed_stride) build_packed();  // not packed during the fill
+    if (spline_ilv_enabled()) build_ilv();
     if (!fallback_notice.empty()) eng.notify(fallback_notice);
     if (!xtab_notice.empty()) eng.notify(xtab_notice);
     if (!pack_notice.empty()) eng.notify(pack_notice);
@@ -842,6 +892,28 @@ struct RadialOp : Op, RadialFn {
         return;
       }
     }
+    if (ilv_stride) {  // interleaved fp32 rows: the same values and expression as below, chunk by chunk (contiguous
+                       // inner loops, which GCC vectorises; a per-column index does not)
+      const real* R = ilv.data() + size_t(base + i) * size_t(ilv_stride);
+      using CT = std::common_type_t<real, O>;
+      for (int64_t c0 = col0; c0 < col0 + ncol;) {
+        const int64_t q = c0 % kIlvQ, n = std::min(kIlvQ - q, col0 + ncol - c0);
+        const real* A = R + (c0 / kIlvQ) * 4 * kIlvQ + q;
+        const real* B = A + kIlvQ;
+        const real* C = A + 2 * kIlvQ;
+        const real* D = A + 3 * kIlvQ;
+        O* o = out + (c0 - col0);
+        for (int64_t j = 0; j < n; ++j)
+          o[j] = O(simd::madd<CT>(CT(t), simd::madd<CT>(CT(t), simd::madd<CT>(CT(t), CT(D[j]), CT(C[j])), CT(B[j])),
+                                  CT(A[j])));
+        if (dout) {
+          O* od = dout + (c0 - col0);
+          for (int64_t j = 0; j < n; ++j) od[j] = (B[j] + t * (2 * C[j] + 3 * t * D[j])) * ih;
+        }
+        c0 += n;
+      }
+      return;
+    }
     const real* T = table.data() + size_t(base + i) * 4 * n_out + col0;
     const real* A = T;
     const real* B = T + n_out;
@@ -873,6 +945,7 @@ struct RadialOp : Op, RadialFn {
     *n = n_out;
     if constexpr (std::is_same_v<real, double>)
       if (packed_stride) return 1;
+    if (ilv_stride) return 3;
     return 2;
   }
   const void* spline_row(const Graph& g, int64_t e, real* t) const override {
@@ -885,6 +958,7 @@ struct RadialOp : Op, RadialFn {
     *t = real(ts);
     if constexpr (std::is_same_v<real, double>)
       if (packed_stride) return packed.data() + size_t(row) * size_t(packed_stride);
+    if (ilv_stride) return ilv.data() + size_t(row) * size_t(ilv_stride);
     return table.data() + size_t(row) * 4 * size_t(n_out);
   }
   // exact mode, out of line so that eval's spline path stays as small as before
