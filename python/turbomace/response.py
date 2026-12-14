@@ -64,7 +64,7 @@ def compute_with_response(model, atoms_list, single, *, step: Optional[float] = 
         kw = dict(kw, forces=True)
         drop_forces = True
     if step is None:
-        step = DEFAULT_STEP["fp32" if getattr(model, "precision", "fp64") == "fp32" else "fp64"]
+        step = DEFAULT_STEP["fp32" if getattr(model, "precision", "fp64") in ("fp32", "mixed") else "fp64"]
     step = float(step)
     if not (step > 0 and np.isfinite(step)):
         raise ValueError("the field step must be a positive finite number")

@@ -254,6 +254,29 @@ def test_auto_skin_follows_size_and_device():
             check_skin(bad)
 
 
+def test_skin_record_copies_a_device_list_to_the_host_on_first_read():
+    """A GPU search's list stays in the record as device arrays; the host i, j, S (int64, int64, float64, as
+    _single_nl returns them) are made from them when first read (#762)."""
+    import torch
+
+    from turbomace.neighbors import _SkinRecord
+
+    snd = torch.tensor([0, 1, 1], dtype=torch.int32)
+    rcv = torch.tensor([1, 0, 2], dtype=torch.int32)
+    img = torch.tensor([[0, 0, 0], [0, -1, 0], [1, 0, 0]], dtype=torch.int32)
+    ref = _SkinRecord(n=3, dev=(snd, rcv, img))
+    assert "i" not in ref and ref.get("S") is None
+    assert ref["S"].dtype == np.float64 and ref["S"].shape == (3, 3)
+    assert ref["i"].dtype == ref["j"].dtype == np.int64
+    np.testing.assert_array_equal(ref["i"], [0, 1, 1])
+    np.testing.assert_array_equal(ref["j"], [1, 0, 2])
+    np.testing.assert_array_equal(ref["S"], img.numpy())
+    with pytest.raises(KeyError):
+        ref["version"]
+    with pytest.raises(KeyError):
+        _SkinRecord(n=3)["i"]
+
+
 def test_auto_skin_in_the_builder_and_the_drivers():
     from support.relax_helpers import LJModel, thermal_argon
     from turbomace.md import MD

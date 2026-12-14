@@ -41,12 +41,12 @@ np.savez(sys.argv[1], **out)
 '''
 
 
-def _run(tmp_path, device):
+def _run(tmp_path, device, extra=None):
     results, logs = {}, {}
     precisions = "fp32" if device == "metal" else "fp64,fp32"
     for flag in ("2", "0") if device == "cpu" else ("2", "1", "0"):  # the CPU reads only TM_NODE_DIV=0
         path = tmp_path / f"nd{flag}.npz"
-        env = python_env({"TM_NODE_DIV": flag, **({"TM_TIMING": "1"} if device == "metal" else {})})
+        env = python_env({"TM_NODE_DIV": flag, **({"TM_TIMING": "1"} if device == "metal" else {}), **(extra or {})})
         logs[flag] = run_python(SCRIPT, path, device, precisions, cwd=ROOT, env=env, timeout=1800).stderr
         results[flag] = dict(np.load(path))
     if device == "metal":  # the first call (the density model, with forces) lists its dispatches
@@ -84,4 +84,23 @@ def test_metal_node_div_matches_previous_kernels(tmp_path):
 @pytest.mark.cuda
 def test_cuda_node_div_matches_previous_kernels(tmp_path):
     skip_unless_cuda()
-    _run(tmp_path, "cuda")
+    # TM_EDGE_SUM2 (default on) adds two edge_sums' dE/dr terms in one backward, in another order when a fused node_div
+    # does one of them itself, so it reorders the dE/dr sum; this test checks that node_div fusion alone is bit-identical
+    _run(tmp_path, "cuda", {"TM_EDGE_SUM2": "0"})
+
+
+@pytest.mark.cuda
+def test_cuda_node_div_fused_with_edge_sum2(tmp_path):
+    """TM_EDGE_SUM2 on: TM_NODE_DIV=2 (fused) against 1, to rounding (the dE/dr terms in another order)."""
+    skip_unless_cuda()
+    res = {}
+    for flag in ("2", "1"):
+        path = tmp_path / f"es2_nd{flag}.npz"
+        env = python_env({"TM_NODE_DIV": flag, "TM_EDGE_SUM2": "1"})
+        run_python(SCRIPT, path, "cuda", "fp64,fp32", cwd=ROOT, env=env, timeout=1800)
+        res[flag] = dict(np.load(path))
+    assert res["2"].keys() == res["1"].keys() and res["2"]
+    for key, a in res["2"].items():
+        b = res["1"][key]
+        tol = 1e-13 if "/fp64/" in key else 2e-6
+        assert np.abs(a - b).max() <= tol * max(1e-300, float(np.abs(b).max())), key

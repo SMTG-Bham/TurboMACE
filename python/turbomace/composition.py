@@ -44,7 +44,7 @@ class SumModel:
         if self.device != "cpu" and not self.is_cuda:
             raise NotImplementedError("SumModel supports CPU and CUDA")
         self.r_max = max(model.r_max for model in self.models)
-        self.precision = "fp32" if all(getattr(m, "precision", None) == "fp32" for m in self.models) else "fp64"
+        self.precision = "fp32" if all(getattr(m, "precision", None) in ("fp32", "mixed") for m in self.models) else "fp64"
 
     @staticmethod
     def species_of(numbers):

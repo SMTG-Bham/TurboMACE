@@ -62,6 +62,17 @@ stress = out["dE_dstrain"][0] / atoms.get_volume()
 
 Supply both directions of each bond and its Cartesian periodic shift. For polar or dispersion calculations, also pass the required cell, periodic flags and charge metadata. A nonnegative `graph.version` promises that the topology, species and system assignments are unchanged. Set it to `tm.next_graph_version()` when these change. Positions and Cartesian shifts are read each call. The default negative version rebuilds every time.
 
+To evaluate one topology repeatedly, as in an MD loop without ASE, make a device copy once. On CUDA its arrays stay on the GPU and get a graph version, so each call copies only what you assign. The results are the same as `compute_graph(graph)`:
+
+```python
+dg = model.device_graph(graph)
+for step in range(n_steps):
+    dg.positions = positions  # (N, 3) array; after a cell change also dg.shifts
+    out = model.compute_graph(dg, forces=True, virial=True)
+```
+
+Build a new graph and call `device_graph` again when the neighbour list changes.
+
 For tensor inputs, prepared graphs, image shifts or output buffers, see the [model API](../reference/modules/turbomace.rst). For differentiable energies, see [ASE, torch-sim and PyTorch](interfaces.md).
 
 ## Compare or combine potentials
