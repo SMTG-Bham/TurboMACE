@@ -62,12 +62,15 @@ def test_ase_counts_before_topology(monkeypatch, skin):
     from support.helpers import make_model
     from turbomace.export.mace_export import export_model
 
+    monkeypatch.setenv("TM_REGEN_ONCE", "0")
+    monkeypatch.setenv("TM_COUNTS_GRAPH", "1")
     m = load(export_model(make_model(seed=4, zs=(6, 14), r_max=5.0)), device="cuda", precision="fp64")
     m.engine.regen_edges = 1
     m.engine.tile_rows = 32
     m.engine.tile_geometry = 1
     m.engine.lazy_tile_lists = 1
-    monkeypatch.setenv("TM_COUNTS_GRAPH", "1")
+    m.engine.regrow_tiles = False
+    m.engine.keep_tiles = 0
     monkeypatch.setattr(interface, "_PACKED_IO_MAX_ATOMS", 128)
     a = bulk("Si", "diamond", cubic=True) * 3
     a.calc = interface.TurboMACECalculator(m, skin=skin)
