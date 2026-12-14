@@ -133,7 +133,7 @@ static __global__ void k_hx_iota(int64_t n, int32_t* p) {
 // (each 4 consecutive values of one component when the row allows it). With lq (the per-edge spline rows,
 // TM_CONV_LOC), edges past the cutoff (-1) are skipped: the receiver wrote no row for them (TM_CONV_GHSKIP; the
 // test is uniform per block).
-template <int V>
+template <int V, bool Resume>
 __global__ void k_conv_gh_sum(int64_t NH, int W, int C, const int32_t* __restrict__ snodes,
                               const int64_t* __restrict__ send_ptr, const int32_t* __restrict__ send_edges,
                               const int32_t* __restrict__ lq,
@@ -144,9 +144,11 @@ __global__ void k_conv_gh_sum(int64_t NH, int W, int C, const int32_t* __restric
   if (k >= W) return;
   const int64_t b_ = blockIdx.x;
   const int64_t s = snodes ? int64_t(snodes[b_]) : b_;
+  const int ic = k / C, u = k - ic * C;
+  fp* dst = GH + NH * ic_off[ic] + (s * ic_d[ic] + ic_m[ic]) * int64_t(C) + u;
   fp acc[V];
 #pragma unroll
-  for (int v = 0; v < V; ++v) acc[v] = 0;
+  for (int v = 0; v < V; ++v) acc[v] = Resume ? dst[v] : fp(0);
   const int64_t q1 = send_ptr[b_ + 1];
 #pragma unroll 4
   for (int64_t q = send_ptr[b_]; q < q1; ++q) {
@@ -164,10 +166,11 @@ __global__ void k_conv_gh_sum(int64_t NH, int W, int C, const int32_t* __restric
       for (int v = 0; v < V; ++v) acc[v] += src[v];
     }
   }
-  const int ic = k / C, u = k - ic * C;
-  fp* dst = GH + NH * ic_off[ic] + (s * ic_d[ic] + ic_m[ic]) * int64_t(C) + u;
 #pragma unroll
-  for (int v = 0; v < V; ++v) dst[v] += acc[v];
+  for (int v = 0; v < V; ++v) {
+    if constexpr (Resume) dst[v] = acc[v];
+    else dst[v] += acc[v];
+  }
 }
 
 // Fixed-point receiver pass (ga_fixed, #766): dE/dH += h sh + l sl from the pass's integer sums (NaN where the pass
@@ -4908,6 +4911,35 @@ __device__ __forceinline__ float mx_w(const float* row, long long c, float s, fl
     const bool ghskip = gh && loc.first && conv_ghskip_env();
     const int32_t* const gh_lq = ghskip ? static_cast<const int32_t*>(loc.first) : nullptr;
     const int ghW = int(c.in_dim);
+    // Receiver chunks have stable, ascending per-sender edges. Carry the sum
+    // through the destination only when this backward starts it at zero.
+    // A shared gradient, a tile or a halo may already hold a contribution.
+    bool resume = false;
+    if (gh && ghb.size() > 1 && !E.active_tile_rows && !E.halo.on && !E.checkpoint &&
+        E.gv.N == E.g.N && E.gv.n0 == 0 && !E.chunks.empty()) {
+      for (size_t i = 0; i < E.ops.size(); ++i)
+        if (E.ops[i].get() == this && i < E.zero_before.size()) {
+          for (const auto& [ptr, len] : E.zero_before[i])
+            if (ptr == Hv.grad.p && len == E.g.N * ghW) resume = true;
+          break;
+        }
+      // Small graphs move some zeros to the start of backward. Accept
+      // those only if this op is the sole reader of H and no extra writer
+      // or seed can have contributed to the gradient in the meantime.
+      if (!resume && !E.lr && !E.alch && in[0] != E.E_id) {
+        for (const auto& [ptr, len] : E.zero_init)
+          if (ptr == Hv.grad.p && len == E.g.N * ghW) {
+            int uses = 0;
+            for (const auto& op : E.ops) {
+              uses += int(std::count(op->in.begin(), op->in.end(), in[0]));
+              if (op->bwd_grad_extra() == in[0]) ++uses;
+            }
+            resume = uses == 1;
+            break;
+          }
+      }
+      if (env_flag("TM_DEBUG")) fprintf(stderr, "conv: chunked sender running sum %d\n", int(resume));
+    }
     auto gh_sum = [&](const GhBlock& b) {  // dE/dH[s] += the rows of s's edges, in sender-list order
       const int Ci = int(c.C), tpb = 128;
       const int V = sizeof(fp) == 4 ? (Ci % 4 == 0 ? 4 : 1) : (Ci % 2 == 0 ? 2 : 1);
@@ -4915,12 +4947,18 @@ __device__ __forceinline__ float mx_w(const float* row, long long c, float s, fl
       const dim3 grid(unsigned(b.ns), unsigned((ghW / V + tpb - 1) / tpb));
       fp* const base = E.gh_edge.p - (b.e0 - b.sb) * ghW;  // (row of id q: q + sb - e0)
       const int32_t* const lq = gh_lq ? gh_lq + b.sb : nullptr;  // (location of id q: global edge q + sb)
-#define TM_GHSUM(VV)                                                                                          \
-  k_conv_gh_sum<VV><<<grid, tpb, 0, E.stream>>>(E.gv.NH, ghW, Ci, b.sn, b.sptr, b.se, lq, base, c.ic_off, c.ic_d, \
+#define TM_GHSUM(VV, RESUME)                                                                                          \
+  k_conv_gh_sum<VV, RESUME><<<grid, tpb, 0, E.stream>>>(E.gv.NH, ghW, Ci, b.sn, b.sptr, b.se, lq, base, c.ic_off, c.ic_d, \
                                                 c.ic_m, Hv.grad.p)
-      if (V == 4) TM_GHSUM(4);
-      else if (V == 2) TM_GHSUM(2);
-      else TM_GHSUM(1);
+      if (resume) {
+        if (V == 4) TM_GHSUM(4, true);
+        else if (V == 2) TM_GHSUM(2, true);
+        else TM_GHSUM(1, true);
+      } else {
+        if (V == 4) TM_GHSUM(4, false);
+        else if (V == 2) TM_GHSUM(2, false);
+        else TM_GHSUM(1, false);
+      }
 #undef TM_GHSUM
     };
     if (!fz && !gh && !ga && l0_recv_on(E, Hv)) {  // scalar-input receiver (TM_CONV_L0); H needs no gradient: no sender pass
