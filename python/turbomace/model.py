@@ -30,7 +30,7 @@ from ._memory import _is_oom
 from ._threads import omp_threads
 from ._stress import stress_volume
 from ._hip_backend import serialized as _hip_serialized
-from .lowering import _f64, lower
+from .lowering import _f64, _lin_fold_enabled, lower
 from .program import Program
 
 # compute() on CUDA builds the neighbour list on the GPU from this many atoms per call; below it the host list is
@@ -518,9 +518,11 @@ class TurboMACE:
                                       "Ewald op has no HIP kernels yet")
         if len(les_ops) > 1:
             raise NotImplementedError("a program with more than one lr_les op is not supported")
+        # CPU engines take the linear compositions from the lowering (#771); CUDA composes its own
+        fold = not (self.is_cuda or self.is_hip or self.is_metal) and _lin_fold_enabled()
         self.engine, self.value_ids = lower(program, engine_cls=engine_cls,
                                             spline=(radial == "spline"), spline_tol=spline_tol,
-                                            spline_mem_budget=self.spline_mem_budget)
+                                            spline_mem_budget=self.spline_mem_budget, fold=fold)
         if precision == "mixed":  # before the first preparation, which chooses its kernels and tables
             self.engine.mixed = True
         self._hx_id = self.value_ids.get("hx")

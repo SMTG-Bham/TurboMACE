@@ -12,7 +12,7 @@ import pytest
 import torch
 from ase import Atoms
 
-from support.pimd_helpers import HarmonicTrap
+from support.pimd_helpers import C3, K3, HarmonicTrap, ohn, xi3
 from turbomace import units
 from turbomace.pimd import CartesianCV, DistanceCV, pimd, rpmd_rate
 
@@ -188,9 +188,7 @@ def test_distance_profile_has_the_jacobian_term():
     assert r.k_qtst_error < 0.1 * r.k_qtst
 
 
-K3 = {8: 8.0, 1: 0.3, 7: 8.0}  # O and N stiff, 1.2 A apart; H soft and off their axis
-C3 = {8: (-0.6, 0, 0), 1: (0, 0.4, 0), 7: (0.6, 0, 0)}
-XI3 = DistanceCV([(0, 1), (1, 2)], [1, -1])  # r_OH - r_HN
+XI3 = xi3()  # r_OH - r_HN
 
 
 def _gaussian_centroids(n, seed=0, kt=units.kB * 300.0):
@@ -200,10 +198,6 @@ def _gaussian_centroids(n, seed=0, kt=units.kB * 300.0):
     return c + np.random.default_rng(seed).normal(size=(n, 3, 3)) * sd[None, :, None]
 
 
-def _ohn():
-    return Atoms("OHN", positions=[C3[8], C3[1], C3[7]])
-
-
 def test_constraint_samples_the_blue_moon_weight():
     """RATTLE samples the surface with the weight ``Z^(1/2)``, the premise of the reweighting: in the constrained runs
     ``<Z^(-1/2)>_c = 1 / <Z^(1/2)>`` on the surface, with the right side from the exact Gaussian centroid density.
@@ -211,10 +205,10 @@ def test_constraint_samples_the_blue_moon_weight():
     expectation rises by 36% from ``s = 0`` to ``s = 1.1``, and the runs follow it to 2%."""
     values = [0.0, 0.6, 1.1]
     n = 32
-    res = pimd([_ohn()] * (n * len(values)), SpeciesTraps(K3, C3), beads=2, temperature=300.0, timestep=0.5,
+    res = pimd([ohn()] * (n * len(values)), SpeciesTraps(K3, C3), beads=2, temperature=300.0, timestep=0.5,
                steps=3000, seed=3, trajectory_interval=10,
                constrain_centroid=(XI3, [v for v in values for _ in range(n)]))
-    m = _ohn().get_masses()
+    m = ohn().get_masses()
     x = _gaussian_centroids(4_000_000)
     s = XI3.value(x)
     for j, v in enumerate(values):
@@ -232,7 +226,7 @@ def test_bond_difference_profile_and_rate():
     around N and the ``1/r_HN`` term of ``div b`` makes the mean force heavy-tailed)."""
     T = 300.0
     kt = units.kB * T
-    r = rpmd_rate(_ohn(), SpeciesTraps(K3, C3), cv=XI3, x_reactant=0.0, x_barrier=0.9, beads=2, temperature=T,
+    r = rpmd_rate(ohn(), SpeciesTraps(K3, C3), cv=XI3, x_reactant=0.0, x_barrier=0.9, beads=2, temperature=T,
                   points=10, replicas=64, sampling_steps=3000, discard=100.0, shooting=256, shooting_steps=4,
                   timestep=0.5, seed=11, reactant="bound")
     x = _gaussian_centroids(4_000_000)
@@ -243,7 +237,7 @@ def test_bond_difference_profile_and_rate():
     sigma = np.sqrt(r.delta_f_error ** 2 + (kt * 0.02) ** 2)
     assert sigma < 0.05 * kt
     np.testing.assert_allclose(r.profile, f - f.min(), atol=4 * sigma)
-    sqrt_z = np.sqrt(XI3.metric(x[np.abs(s - 0.9) < half], _ohn().get_masses())).mean()
+    sqrt_z = np.sqrt(XI3.metric(x[np.abs(s - 0.9) < half], ohn().get_masses())).mean()
     w = np.full(len(r.nodes), r.nodes[1] - r.nodes[0])
     w[0] = w[-1] = 0.5 * w[0]
     k_ref = np.sqrt(kt / (2 * np.pi)) * sqrt_z * units.fs / (w @ (p / p[-1]))

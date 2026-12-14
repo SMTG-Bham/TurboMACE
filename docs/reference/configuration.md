@@ -94,6 +94,7 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | `TM_DEBUG=1` | Print spline table sizes, kernel choices and memory plans. Unset the variable to disable all debug output. Even `TM_DEBUG=0` enables Python debug messages. |
 | `TM_DETERMINISTIC=1` | Make CUDA model evaluations identical bit for bit between runs. By default the backward adds some gradients with atomic operations, whose order varies, so forces and stress differ in the last bits between runs, in fp32 and fp64 (about 2 ms faster per call in fp32 and 3 ms in fp64 at 20,000 atoms). `TM_CONV_ATOMIC=0` or `1` overrides the choice. |
 | `TM_GRAPH=0` / `TM_GRAPH=1` | Disable (0) or request (1) CUDA graph replay for eligible schedules. The default depends on atom count. |
+| `TM_GRID_PROBE=0` | Turn off early rejection in the CPU spline grid search. By default a trial grid is first checked on two of its sampled intervals and dropped when they already miss the tolerance, so fewer radial MLP rows are evaluated; the tables are the same bits (MACE-OMAT-0 medium first call 11-17% faster). |
 | `TM_ISA=base/v3/v4` | Force the baseline, AVX2 (v3) or AVX-512 (v4) CPU module. By default the best supported module loads. |
 | `TM_JIT=0` | Disable model-specialised CUDA or Metal kernels. |
 | `TM_KERNEL_CACHE=dir` | Set the CUDA kernel cache directory. The default is $XDG_CACHE_HOME/turbomace/kernels or ~/.cache/turbomace/kernels. Use 0 to disable disk caching. |
@@ -391,6 +392,7 @@ See [Installation](../getting-started/installation.md) for prerequisites.
 | `TURBOMACE_DISPERSION` | `ON` | Include D3/D4 dispersion. |
 | `TURBOMACE_OPENMP` | `ON` | Use OpenMP for CPU work and HIP host table preparation. |
 | `TURBOMACE_NATIVE` | `OFF` | Optimise for the build machine's CPU. |
+| `TURBOMACE_SIMD_BYTES` | Unset | Vector width of the CPU kernels in bytes, `16` or `32`. Unset: 32 on x86-64, 16 on other architectures. Applies to every file of the build; do not set `TM_SIMD_BYTES` through one language's compiler flags. |
 | `TURBOMACE_ISA_VARIANTS` | `AUTO` | Build additional AVX2 and AVX-512 modules for portable x86-64 builds outside macOS. |
 | `TURBOMACE_LAMMPS_LIB` | `ON` | Build the engine library for the LAMMPS plugin. |
 | `TURBOMACE_LAMMPS_MARCH` | Toolchain dependent | Set the LAMMPS CPU library's target architecture. |

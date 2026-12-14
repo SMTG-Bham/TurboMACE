@@ -84,6 +84,17 @@ print(results[0].exchange["acceptance"])  # one rate per neighbouring pair
 
 Each structure's `target_temperature` log records the temperature it holds. Replicas need the same atoms in the same order, constant positive temperatures and a thermostat. GLE and QTB thermostats are unsupported. Under NPT only `CRescale` and `BerendsenBarostat` are supported. Use `groups` in `ReplicaExchange` to run several independent ladders in one call.
 
+### Check the exchange balance
+
+An attempt between neighbouring temperatures is accepted with probability `min(1, exp(D))`. When both replicas are at equilibrium at their own temperatures, the acceptances of the uphill attempts (`D < 0`) sum to the number of downhill attempts (`D > 0`), within statistical error. A wrong exchange rule, or replicas that are not yet equilibrated, break this. `result.exchange` reports both sides per neighbouring pair, with a z-score from block averages:
+
+```python
+info = results[0].exchange
+print(info["downhill"], info["uphill_acceptance"], info["balance_z"])
+```
+
+At the end of a run, a `TurboMACEWarning` names any pair with `|z| > 6` after at least 100 attempts. Start the replicas from equilibrated structures, because the sums include every attempt from the first. The check uses the run's own `D`. To check a run independently, recompute `D` from the logged `energy`, `volume` and `target_temperature`.
+
 ## Fixed-composition swap Monte Carlo
 
 For an unconstrained structure with at least two elements, `SwapMonteCarlo` proposes swaps of unlike atoms at fixed composition and accepts them by the Metropolis rule. Set `md_steps` to alternate each cycle of swaps with fixed-cell Langevin dynamics.

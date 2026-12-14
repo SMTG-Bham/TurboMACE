@@ -29,6 +29,7 @@ struct SplineLayoutReference {
   int nsp;
   int cstride;      // fp64 plane layout (TM_SPLINE_PLANES), f94f9e6
   long long cdoff;
+  const float* mxt;  // mixed-precision compact fp16 conv table (TM_MX_H16), #746
 };
 template <class Real>
 struct PreviousWeightsLayout {
@@ -47,7 +48,7 @@ void check() {
   SAME_FIELD(table); SAME_FIELD(pair_table); SAME_FIELD(n_int); SAME_FIELD(n_out); SAME_FIELD(n_el);
   SAME_FIELD(r_cut); SAME_FIELD(seg_len); SAME_FIELD(inv_seg_len); SAME_FIELD(seg_start); SAME_FIELD(seg_n);
   SAME_FIELD(seg_inv_h); SAME_FIELD(pseg); SAME_FIELD(pseg_len); SAME_FIELD(inv_pseg_len); SAME_FIELD(nsp);
-  SAME_FIELD(cstride); SAME_FIELD(cdoff);
+  SAME_FIELD(cstride); SAME_FIELD(cdoff); SAME_FIELD(mxt);
 #undef SAME_FIELD
   using Weights = turbomace::cuda_detail::DeviceWeights<Real>;
   using OldWeights = PreviousWeightsLayout<Real>;

@@ -186,15 +186,17 @@ def test_restart_preserves_the_minimum_image_convention(tmp_path, skew, periodic
 
 
 def test_centroid_restraint_samples_exp_minus_beta_b_with_beads():
-    """At P = 4 the restraint keeps the classical width (a bead force divided by P would widen it four-fold)."""
+    """At P = 4 the restraint keeps the classical width (a bead force divided by P would widen it four-fold).
+    2000 steps: over ten seeds the mean distance was within 0.0009 A of the exact one and the variance within 7% of it
+    (standard deviation 3.4% between seeds), against tolerances of 0.004 A and 15%."""
     T, kappa, at, P = 300.0, 5.0, 2.0, 4
-    res = pimd([pair()] * 48, HarmonicTrap(0.0), beads=P, temperature=T, timestep=0.5, steps=6000,
+    res = pimd([pair()] * 48, HarmonicTrap(0.0), beads=P, temperature=T, timestep=0.5, steps=2000,
                thermostat=PILE(tau=20.0), seed=P, bias=DistanceRestraint(0, 1, at, kappa),
                trajectory_interval=10)
     r = centroid_distance(res)[48 * 20:]
     mean, var = exact_distance_moments(kappa, at, T)
     assert np.mean(r) == pytest.approx(mean, abs=0.004)
-    assert np.var(r) == pytest.approx(var, rel=0.08)
+    assert np.var(r) == pytest.approx(var, rel=0.15)
 
 
 def test_bias_appears_in_log_and_conserved_quantity():

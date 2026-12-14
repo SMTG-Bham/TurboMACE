@@ -4104,6 +4104,21 @@ __device__ __forceinline__ float mx_w(const float* row, long long c, float s, fl
     }
     bool fwd_spill = spills(f_fwd);
     for (CUfunction f : gkw[0]) fwd_spill = fwd_spill || spills(f);
+    if (built && env_flag("TM_DEBUG") && !fwd_bounds_off[wm ? 1 : 0] && fwd_min_blocks() > 0) {
+      // the most registers and local bytes of the forward kernels under their bounds (a GPU may fit them: no spill)
+      int r = 0, l = 0;
+      std::vector<CUfunction> fs(gkw[0].begin(), gkw[0].end());
+      fs.push_back(f_fwd);
+      for (CUfunction f : fs) {
+        int fr = 0, fl = 0;
+        if (f && cuFuncGetAttribute(&fr, CU_FUNC_ATTRIBUTE_NUM_REGS, f) == CUDA_SUCCESS &&
+            cuFuncGetAttribute(&fl, CU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES, f) == CUDA_SUCCESS) {
+          r = std::max(r, fr);
+          l = std::max(l, fl);
+        }
+      }
+      fprintf(stderr, "conv: forward kernels (bounds %d blocks): %d registers, %d local bytes\n", fwd_min_blocks(), r, l);
+    }
     if (built && fwd_spill && !fwd_bounds_off[wm ? 1 : 0] && fwd_min_blocks() > 0) {
       fwd_bounds_off[wm ? 1 : 0] = true;
       if (env_flag("TM_DEBUG")) fprintf(stderr, "conv: forward kernels spill under launch bounds: compiled without\n");
@@ -4136,6 +4151,23 @@ __device__ __forceinline__ float mx_w(const float* row, long long c, float s, fl
       recv_wider[wm ? 1 : 0] = true;
       src = jit_src(E, wm);
       built = cuda_detail::compile_and_load(src, "conv_recv.cu", arch, "receiver kernel", &header, load);
+    }
+    // receiver kernels that still cannot launch recv_threads() threads: a channel count with neither the two- nor the
+    // four-channel form (257-512 channels not a multiple of 64 in fp64, e.g. 300: 512 threads x 252 registers). The
+    // generic kernels for this module, which loop over channels in narrower blocks (#840).
+    if (built && !recv_fits()) {
+      if (env_flag("TM_DEBUG"))
+        fprintf(stderr, "conv: receiver kernels do not fit %d threads per block: generic kernels\n",
+                recv_threads(wm));
+      E.notify("a convolution layer with " + std::to_string(host.C) +
+               " channels could not use the NVRTC-specialised kernels (its receiver kernels need more registers "
+               "than a block of " + std::to_string(recv_threads(wm)) +
+               " threads has): using the generic CUDA kernels, which are several times slower");
+      f_recv = f_fwd = f_send = f_gh = f_ga = nullptr;
+      if (!wm) jit_recv_fused = jit_fwd_l0 = jit_recv_l0 = nullptr;
+      for (auto& v : gkw) v.clear();
+      mod.reset();
+      return;
     }
     if (built && !wm && (spills(jit_fwd_l0) || spills(jit_recv_l0)) && !l0_bounds_off &&
         (l0_bounds(false) > 0 || l0_bounds(true) > 0)) {
