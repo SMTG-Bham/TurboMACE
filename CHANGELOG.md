@@ -252,7 +252,10 @@
 - The CPU A/B bit-identity tests run one child process per environment setting, with every model and both precisions
   in it, instead of one per (model, precision, setting): models are exported once in the test process, and runs that
   several tests use are shared within a worker (`tests/support/ab_runner.py`). The 11 ported files start 312 Python
-  children instead of 811 (measured, `-n 5`); each port gives the old children's bytes (#740).
+  children instead of 811 (measured, `-n 5`). Each port gave the old children's bytes on a Xeon Platinum 8568Y+ (#740).
+- The synthetic nonlinear model's fp32 force comparison between the fixed and legacy OpenBLAS row splits allows
+  2e-6 relative error (1.63e-6 measured at four threads). The fixed split must still give identical bits at 1, 4
+  and 16 threads (#740).
 - Shorter statistical runs, each re-checked on five to ten seeds (#741): the PIMD centroid restraint runs 2000 steps
   instead of 6000 (variance tolerance 15%), and the Langevin deconvolution test works below 4000 cm^-1 instead of on a
   grid to 67,000 cm^-1 (35 s to 19 s). The Monte-Carlo barostat's LJ check keeps its length; its docstring now states
