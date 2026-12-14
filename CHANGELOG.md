@@ -19,6 +19,8 @@
   A100: receiver 19.35 -> 18.10 ms fp64, 8.18 -> 7.67 ms mixed; rounding-level change (#746).
 - CUDA fp64 K-form receivers stage 128 edge records per barrier pair (was 32; `TM_RECV_STAGE`): BaTiO3 20,480 atoms
   MACE-MP-0, A100, 18.15 -> 17.76 ms; same bits (#746).
+- MACEField models run over domains (`md`/`relax` with `domains=`) and in LAMMPS (`pair_style turbomace`) on CUDA,
+  with the structure's field applied on every rank; polar models still refuse a nonzero field under `domains=` (#641).
 
 ### Changed
 
@@ -118,6 +120,9 @@
 - ASE calculator on CUDA: a neighbour-list rebuild keeps the GPU list on the device instead of copying it to the host
   and back, about 4 ms instead of 42-50 ms per rebuild at 20,000-33,000 atoms (Langevin MD at 1000 K on an A100:
   10-14% faster in fp32, 4-7% in fp64), with the same results (#762).
+- CUDA domain decomposition stores each rank's edges instead of a counts-only graph when every rank has room
+  (between 2^20 and 2^21 rows per rank), which is 2–3% faster per step at 1M atoms per GPU on 2–8 B200 GPUs (#120).
+  `TM_DD_COUNTS=0/1` still forces either graph.
 - ASE calculator on CUDA: about 0.1 ms less host time per call on small structures (15% at 64 atoms, 7% at 512 on an
   A100), with the same results (#749).
 - ASE calculator on CUDA: the Atoms copy is taken while the device runs, about 15 us less per call at 64 atoms
@@ -179,6 +184,11 @@
 
 - ASE calculator on CUDA: asking for per-atom stresses or energies between ordinary calls on the same neighbour
   list no longer crashes the process with an illegal memory access (#762).
+
+### Documentation
+
+- Quantum thermal bath guide: a liquid-water check against path integrals, with when QTB and adQTB drift and how to
+  set the adaptation's segment length for liquids (#532).
 
 ## 0.1.1 (2026-12-12)
 
