@@ -495,6 +495,7 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
     d["control"] = i.control;
     d["openblas_threading"] = i.openblas_threading;
     d["threads"] = i.threads;
+    d["concurrent"] = i.concurrent;
     return d;
   });
   m.def("neighbor_list", [](F64 pos, F64 cell, std::vector<bool> pbc, double cutoff) {

@@ -61,12 +61,13 @@ class ThreadScope {
 // The notice for a BLAS library whose threads are not controlled (nullptr when it is recognised).
 const char* thread_notice();
 // The linked BLAS as detected at run time: name (openblas, mkl, blis, aocl, flexiblas, accelerate, reference,
-// unknown), the file that provides cblas_dgemm, its version or configuration string, the control used (thread-local,
+// libsci, unknown), the file that provides cblas_dgemm, its version or configuration string, the control used (thread-local,
 // global, none, legacy), the threading model of OpenBLAS or of FlexiBLAS's OpenBLAS backend (0 serial, 1 pthreads,
 // 2 OpenMP, else -1) and the library's
-// current thread count on the calling thread (-1 if it has no query).
+// current thread count on the calling thread (-1 if it has no query); concurrent: "parallel" when the engine's
+// threads call the GEMMs at once, "serialised" when they take turns (libsci, unrecognised libraries, TM_BLAS_SERIAL).
 struct Info {
-  std::string name, path, version, control;
+  std::string name, path, version, control, concurrent;
   int openblas_threading = -1, threads = -1;
 };
 Info info();
