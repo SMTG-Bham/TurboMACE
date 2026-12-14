@@ -37,14 +37,19 @@ and two close-contact cells, A100): relative force and stress errors and energy 
 | Model | Precision | Force | Stress | Energy (eV/atom) |
 | --- | --- | ---: | ---: | ---: |
 | MACE-MP-0 | fp32 | 1.3 × 10⁻⁶ | 2.9 × 10⁻⁷ | 1.1 × 10⁻⁷ |
-| MACE-MP-0 | mixed | 8.9 × 10⁻⁷ | 3.3 × 10⁻⁷ | 1.0 × 10⁻⁷ |
+| MACE-MP-0 | mixed, `TM_MX_K32=0 TM_MX_H16=0` | 8.9 × 10⁻⁷ | 3.3 × 10⁻⁷ | 1.0 × 10⁻⁷ |
 | MACE-MPA-0 | fp32 | 1.5 × 10⁻⁶ | 4.1 × 10⁻⁷ | 1.3 × 10⁻⁷ |
-| MACE-MPA-0 | mixed | 1.1 × 10⁻⁶ | 6.2 × 10⁻⁷ | 1.1 × 10⁻⁷ |
-| MACE-MP-0 | mixed, `TM_MX_H16=1` | 1.0 × 10⁻⁶ | 6.2 × 10⁻⁷ | 1.0 × 10⁻⁷ |
-| MACE-MPA-0 | mixed, `TM_MX_H16=1` | 1.3 × 10⁻⁶ | 6.2 × 10⁻⁷ | 1.1 × 10⁻⁷ |
+| MACE-MPA-0 | mixed, `TM_MX_K32=0 TM_MX_H16=0` | 1.1 × 10⁻⁶ | 6.2 × 10⁻⁷ | 1.1 × 10⁻⁷ |
+| MACE-MP-0 | mixed, `TM_MX_K32=0 TM_MX_H16=1` | 1.0 × 10⁻⁶ | 6.2 × 10⁻⁷ | 1.0 × 10⁻⁷ |
+| MACE-MPA-0 | mixed, `TM_MX_K32=0 TM_MX_H16=1` | 1.3 × 10⁻⁶ | 6.2 × 10⁻⁷ | 1.1 × 10⁻⁷ |
 
-The plain float32 rows are for comparison. `TM_MX_H16=1` (opt-in) reads the layer convolutions' radial spline
-coefficients from a compact table with the quadratic and cubic terms in fp16 (see the configuration reference); `TM_MX_K32=1` (opt-in) scales the linears' rows per 32-wide K chunk: with `TM_MX_K32=1 TM_MX_H16=2`, the largest force error on Si 64-32,768 atoms and BaTiO₃ (no close contacts) is 3.6 × 10⁻⁶ eV/Å (MACE-MP-0; default mixed 3.0 × 10⁻⁶), stress 1.7 × 10⁻⁶ relative, energy 1.1 × 10⁻⁷ eV/atom. For comparison, symmetrix `float32-mixed` against its own fp64 on those structures: MACE-MP-0 forces 5.0 × 10⁻⁶ eV/Å at most, stress 1.9 × 10⁻⁶, energy 1.2 × 10⁻⁷ eV/atom; MACE-MPA-0 5.7 × 10⁻⁶ eV/Å, 3.8 × 10⁻⁶, 4.2 × 10⁻⁸ eV/atom. Plain fp32 and fp64 results are unchanged by the mode. `TM_LIN_TC=0`
+The plain float32 rows are for comparison; the mixed rows were measured with `TM_MX_K32=0 TM_MX_H16=0` (the
+linears' rows scaled per 16-wide K chunk, the float32 spline table everywhere). Mixed precision's defaults are
+`TM_MX_K32=1` (the linears' rows scaled per 32-wide K chunk) and `TM_MX_H16=2` (the layer convolutions'
+forward reads a compact radial spline table with the quadratic and cubic terms in fp16; `=1` also its K-form receivers;
+see the configuration reference). With these defaults the largest force error on Si 64-32,768 atoms and BaTiO₃ (no
+close contacts) is 3.6 × 10⁻⁶ eV/Å (MACE-MP-0; 3.0 × 10⁻⁶ with `TM_MX_K32=0 TM_MX_H16=0`) and 3.1 × 10⁻⁶ eV/Å
+(MACE-MPA-0), stress 1.7 × 10⁻⁶ and 9.9 × 10⁻⁷ relative, energy 1.1 × 10⁻⁷ eV/atom. For comparison, symmetrix `float32-mixed` against its own fp64 on those structures: MACE-MP-0 forces 5.0 × 10⁻⁶ eV/Å at most, stress 1.9 × 10⁻⁶, energy 1.2 × 10⁻⁷ eV/atom; MACE-MPA-0 5.7 × 10⁻⁶ eV/Å, 3.8 × 10⁻⁶, 4.2 × 10⁻⁸ eV/atom. Plain fp32 and fp64 results are unchanged by the mode. `TM_LIN_TC=0`
 keeps the linears and the basis products off tensor cores. Results are identical between
 runs with `TM_DETERMINISTIC=1`, as for fp32. Use fp64 for Hessians, phonons and other finite-difference work.
 

@@ -66,18 +66,21 @@ def _run(precision, env=None, variants=VARIANTS):
 
 # the small graph (216 nodes) takes the small-row kernel by default: TM_LIN_TC=1 puts every linear on the mixed one
 _FORCED = {"TM_LIN_SMALL": "0", "TM_LIN_TC": "1"}
-# the compact fp16 spline rows of the layer convs' forward and K-form receivers (opt-in; 2: the forward only)
+# the compact fp16 spline rows of the layer convs' forward and K-form receivers (the default, 2: the forward only)
 _H16 = {"TM_MX_H16": "1"}
-# the split-fp16 linears' row scales and fragments per 32-wide K chunk (opt-in), with the tables and forced linears
+# the split-fp16 linears' row scales and fragments per 32-wide K chunk (the default), with the tables and forced linears
 _K32 = {"TM_MX_K32": "1", "TM_MX_H16": "1", "TM_LIN_SMALL": "0", "TM_LIN_TC": "1"}
+# the opt-outs: per-16 K chunks and the float32 spline table everywhere (the bits before the defaults changed)
+_OLD = {"TM_MX_K32": "0", "TM_MX_H16": "0"}
 
 
 def _rel(a, ref):  # per run and quantity: |a - ref| relative to the largest |ref| of that quantity
     return np.abs(a - ref).max() / max(np.abs(ref).max(), 1e-30)
 
 
-@pytest.mark.parametrize("env", [{}, _FORCED, _H16, {"TM_MX_H16": "2"}, _K32],
-                         ids=["default", "forced", "fp16_tables", "fp16_tables_forward", "k32"])
+@pytest.mark.parametrize("env", [{}, _FORCED, _H16, {"TM_MX_H16": "2"}, _K32, _OLD, {**_OLD, **_FORCED}],
+                         ids=["default", "forced", "fp16_tables", "fp16_tables_forward", "k32", "k16_f32_tables",
+                              "k16_f32_tables_forced"])
 def test_mixed_error_bound(env):
     ref = _run("fp64", {"TM_GRAPH": "0"})
     mixed = _run("mixed", {**env, "TM_GRAPH": "0"})
@@ -97,12 +100,16 @@ def test_mixed_kernels_ran():
 
 
 def test_mixed_fp16_tables_ran():
-    plain = _run("mixed", {"TM_DETERMINISTIC": "1", "TM_GRAPH": "0"})
-    h16 = _run("mixed", {**_H16, "TM_DETERMINISTIC": "1", "TM_GRAPH": "0"})
-    assert not np.array_equal(plain, h16)
+    plain = _run("mixed", {"TM_MX_H16": "0", "TM_DETERMINISTIC": "1", "TM_GRAPH": "0"})
+    for h in ("1", "2"):  # (2, the default: the forward; 1: and the K-form receivers)
+        h16 = _run("mixed", {"TM_MX_H16": h, "TM_DETERMINISTIC": "1", "TM_GRAPH": "0"})
+        assert not np.array_equal(plain, h16), h
+    assert np.array_equal(_run("mixed", {"TM_DETERMINISTIC": "1", "TM_GRAPH": "0"}),
+                          _run("mixed", {"TM_MX_H16": "2", "TM_DETERMINISTIC": "1", "TM_GRAPH": "0"}))
 
 
-@pytest.mark.parametrize("env", [{}, _FORCED, _H16, _K32], ids=["default", "forced", "fp16_tables", "k32"])
+@pytest.mark.parametrize("env", [{}, _FORCED, _H16, _K32, _OLD], ids=["default", "forced", "fp16_tables", "k32",
+                                                                      "k16_f32_tables"])
 def test_mixed_deterministic_and_graph_replay(env):
     eager = _run("mixed", {**env, "TM_DETERMINISTIC": "1", "TM_GRAPH": "0"})
     again = _run("mixed", {**env, "TM_DETERMINISTIC": "1", "TM_GRAPH": "0", "TM_MX_BN": "0"})  # another process
@@ -112,11 +119,13 @@ def test_mixed_deterministic_and_graph_replay(env):
 
 
 def test_mixed_k32_ran():
-    """TM_MX_K32=1 takes the 32-wide K steps (other bits than the k16 ones); TM_FWD_CPT=1 against the compact rows'
-    default of two channels per thread: the same sums up to the edge split of small graphs (J warps per node)."""
-    k16 = _run("mixed", {**_FORCED, "TM_GRAPH": "0", "TM_DETERMINISTIC": "1"})
+    """TM_MX_K32=1 (the default) takes the 32-wide K steps (other bits than the k16 ones, TM_MX_K32=0); TM_FWD_CPT=1
+    against the compact rows' default of two channels per thread: the same sums up to the edge split of small graphs
+    (J warps per node)."""
+    k16 = _run("mixed", {**_FORCED, "TM_GRAPH": "0", "TM_DETERMINISTIC": "1", "TM_MX_K32": "0"})
     k32 = _run("mixed", {**_FORCED, "TM_GRAPH": "0", "TM_DETERMINISTIC": "1", "TM_MX_K32": "1"})
     assert not np.array_equal(k16, k32)
+    assert np.array_equal(k32, _run("mixed", {**_FORCED, "TM_GRAPH": "0", "TM_DETERMINISTIC": "1"}))
     c2 = _run("mixed", {**_H16, "TM_GRAPH": "0", "TM_DETERMINISTIC": "1"})
     c1 = _run("mixed", {**_H16, "TM_GRAPH": "0", "TM_DETERMINISTIC": "1", "TM_FWD_CPT": "1"})
     for run in range(len(c1)):

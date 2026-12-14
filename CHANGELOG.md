@@ -22,6 +22,11 @@
 
 ### Changed
 
+- CUDA `precision="mixed"` (#746): `TM_MX_K32=1` (the split-fp16 linears' rows scaled per 32-wide K chunk) and
+  `TM_MX_H16=2` (the layer convolutions' forward on the compact fp16 spline table) are now the defaults: A100 native
+  calls, MACE-MP-0 BaTiO3 20,480 atoms 20.12 -> 19.20 ms, MACE-MPA-0 21.40 -> 20.50 ms; largest force error against
+  fp64 3.6e-6 eV/A (was 3.0e-6), below symmetrix float32-mixed's 5.0e-6. Mixed results change at rounding level;
+  `TM_MX_K32=0 TM_MX_H16=0` restores the previous bits. fp32 and fp64 are unchanged.
 - CUDA fp32: the layer-2 backward adds dE/dH with atomics by default, about 2 ms faster per call at 20,000 atoms;
   results then vary in the last bits between runs. `TM_DETERMINISTIC=1` restores identical runs; fp64 unchanged
   (#757).
@@ -39,7 +44,7 @@
 
 ### Performance
 
-- CUDA mixed (#746, opt-in): `TM_MX_K32=1` gives the split-fp16 linears one row scale and fragment per 32-wide K
+- CUDA mixed (#746; default since, see Changed): `TM_MX_K32=1` gives the split-fp16 linears one row scale and fragment per 32-wide K
   chunk (bias correction +2 ulp, `TM_MX_FIX`), and the compact fp16 spline rows (`TM_MX_H16`) run their forward
   two channels per thread. With `TM_MX_K32=1 TM_MX_H16=2`, A100 native calls, MACE-MP-0 BaTiO3 20,480 atoms
   20.12 -> 19.20 ms, MACE-MPA-0 21.40 -> 20.50 ms; errors against fp64 stay below symmetrix float32-mixed's.

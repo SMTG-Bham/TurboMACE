@@ -936,7 +936,7 @@ struct CConv : COp {
   bool alch_tried[2] = {false, false}, alch_k_off[2] = {false, false}, alch_k_nobounds[2] = {false, false};
   // generation and launch context: the alchemical receiver variant (recv_kmode, recv_k_bounds and gen_recv_k read it)
   mutable bool gen_y00 = false;
-  // ------------------------------------------------ mixed precision's compact fp16 tables (#746, TM_MX_H16=1)
+  // ------------------------------------------------ mixed precision's compact fp16 tables (#746, TM_MX_H16, default 2)
   // The spline-weight module's forward (previous generator) and K-form receivers read DeviceSpline::mxt instead of
   // the float4 table: 12 bytes per column instead of 16, (c, d) in fp16 about each interval's midpoint (their terms
   // then weigh at most 1/4 and 1/8), the row's unscale and the midpoint's powers formed once per edge. The other
@@ -946,9 +946,9 @@ struct CConv : COp {
   bool h16_jit = false;
   int64_t mx16_nout = 0;  // (the table's columns when generated)
   DBuf<float> mxt_buf;
-  // TM_MX_H16: 1 forward and K-form receivers, 2 the forward only (receivers on the float4 table)
+  // TM_MX_H16: 2 (the default) the forward only (receivers on the float4 table), 1 forward and K-form receivers, 0 off
   static int mx16_env() {
-    static const int v = int(env_int("TM_MX_H16", 0));
+    static const int v = int(env_int("TM_MX_H16", 2));
     return v == 1 || v == 2 ? v : 0;
   }
   bool mx16_want(CudaEngineImpl& E) const {

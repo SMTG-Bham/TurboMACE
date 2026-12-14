@@ -1243,8 +1243,8 @@ inline int mx_fix() {
   static const int v = int(env_int("TM_MX_FIX", -1));
   return v < 0 ? -1 : v > 5 ? 1 : v;
 }
-inline bool mx_k32() {  // TM_MX_K32=1: k_lin_mx's row scales and fragments per 32-wide K chunk (KS = 2), not per k16
-  static const bool on = env_int("TM_MX_K32", 0) != 0;
+inline bool mx_k32() {  // TM_MX_K32 (default 1): k_lin_mx's row scales and fragments per 32-wide K chunk (KS = 2); 0: per k16
+  static const bool on = env_int("TM_MX_K32", 1) != 0;
   return on;
 }
 __device__ __forceinline__ void mx_split(float x0, float x1, unsigned& hi, unsigned& lo) {  // (x0 the low half)
