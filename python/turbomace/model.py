@@ -1883,14 +1883,14 @@ class TurboMACE:
         engine keeps its graph metadata between calls instead of rebuilding it every call.
 
         By default (``repeated=None``) SM100 tries exact grouping on an unchanged
-        graph after several calls. The trial requires 4,096–65,535 atoms, 16–128
+        graph after several calls. The trial requires 512–1,048,576 atoms, 16–128
         edges per atom on average and at least a fourfold reduction of both rows
         and edges. A failed trial or movement disables it for this device graph.
         Deterministic mode skips automatic grouping. Use ``repeated=False`` to
         keep the full graph, or ``repeated=True`` to try grouping immediately on one
         crystal. The MP-0 and MPA-0 two-interaction paths support fp64, fp32 and mixed.
-        Eligible symmetric graphs have 1,024–65,535 atoms and at most 511 distinct
-        nonzero absolute edge components. Vectors are compared exactly in float64.
+        Eligible symmetric graphs have 512–1,048,576 atoms and at most 511 distinct
+        nonzero magnitudes per axis. Vectors are compared exactly in float64.
         The copy caches the classification while the graph and geometry are unchanged.
         All outputs are recomputed. Floating-point reductions can differ from full evaluation.
         Ineligible calls use the full graph. Use False to avoid checks on moving systems.
@@ -1922,7 +1922,7 @@ class TurboMACE:
                                    copy=True).reshape(-1, 3))
         graph = Graph(arrays[0], arrays[1], arrays[2], arrays[3], arrays[4], arrays[5], int(g.n_systems), version)
         auto = (repeated is None and self.is_cuda and graph.n_systems == 1
-                and 4096 <= len(graph.positions) <= 65535
+                and 512 <= len(graph.positions) <= 2**20
                 and 16 * len(graph.positions) <= len(graph.sender) <= 128 * len(graph.positions)
                 and env_get("TM_DETERMINISTIC") in (None, "", "0")
                 and self.engine._repeated_allowed and self._sm100_repeated())

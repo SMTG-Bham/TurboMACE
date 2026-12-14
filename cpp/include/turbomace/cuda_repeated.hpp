@@ -20,9 +20,9 @@ void cuda_repeated_compact(int count, uintptr_t off, uintptr_t roots, uintptr_t 
                            uintptr_t stream);
 
 // Six exact refinements. Validate atom indices before constructing the CSR.
-// order, direction and nbr each hold E ints, off holds N+1 and status holds 8.
-// temp, label and fourth each hold N ints and slots holds cap >= 1024 ints.
-// dict holds 512 doubles ordered by absolute component magnitude.
+// order, direction and nbr each hold E ints, off holds N+1 and status holds 10.
+// temp, label and fourth each hold N ints and slots holds cap >= 4096 ints.
+// dict holds three sets of 512 doubles ordered by absolute component magnitude.
 void cuda_repeated_classes(int n, int e, int ns, int cap, uintptr_t system, uintptr_t receiver, uintptr_t order,
                            uintptr_t off, uintptr_t sender, uintptr_t pos, uintptr_t shift,
                            uintptr_t species, uintptr_t direction, uintptr_t nbr, uintptr_t slots, uintptr_t temp,

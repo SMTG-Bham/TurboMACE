@@ -561,8 +561,8 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
 #ifdef TURBOMACE_CUDA
   m.def("_repeated_changed", &cuda_repeated_changed, nb::call_guard<nb::gil_scoped_release>());
   m.def("_repeated_lift", &cuda_repeated_lift, nb::call_guard<nb::gil_scoped_release>());
-  m.def("_repeated_compact", &cuda_repeated_compact, nb::call_guard<nb::gil_scoped_release>());
-  m.def("_repeated_classes", &cuda_repeated_classes, nb::call_guard<nb::gil_scoped_release>());
+  m.def("_repeated_axis_compact", &cuda_repeated_compact, nb::call_guard<nb::gil_scoped_release>());
+  m.def("_repeated_axis_classes", &cuda_repeated_classes, nb::call_guard<nb::gil_scoped_release>());
   // batched CUDA cell list; driven by turbomace.neighbors.cuda_neighbor_list (device pointers)
   m.def("nl_assign",
         [](int64_t n, uintptr_t pos, uintptr_t system, uintptr_t tab, uintptr_t bin_id, uintptr_t wrap,

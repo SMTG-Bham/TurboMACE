@@ -12,7 +12,7 @@ from dataclasses import dataclass
 import numpy as np
 import torch
 
-from . import _core
+from . import _core, _cuda_io
 from ._graph_version import next_graph_version
 
 _MP = "embed radial elem_linear linear conv linear symcon linear add elem_linear " \
@@ -38,22 +38,40 @@ class _Plan:
         try:
             if self.weights is not None:
                 model.engine._set_repeated_weights(self.weights.data_ptr(), len(self.weights))
-            out = model.compute_torch(*self.inputs, 1, version=self.version, forces=forces, virial=virial,
-                                      node_energy=node_energy, check_geometry=True)
+            # The compact graph already has validated device inputs. Lift
+            # directly into the packed full-size buffer and transfer once.
+            n = len(self.inverse)
+            packed = False
+            if not node_energy and _cuda_io.enabled():
+                views = model._io().outputs(n, 1, forces, virial)
+                full_f = views.get("f")
+                f = full_f.new_empty((len(self.inputs[0]), 3)) if forces else None
+                if forces:
+                    views["f"] = f
+                packed = model._lean_graph_launch(*self.inputs, 1, self.version, forces, virial, None, views)
+            if packed:
+                full_site = site = None
+            else:
+                out = model.compute_torch(*self.inputs, 1, version=self.version, forces=forces, virial=virial,
+                                          node_energy=node_energy, check_geometry=True)
+                f, site = out.get("forces"), out.get("node_energy")
+                full_f = f.new_empty((n, 3)) if forces else None
+                full_site = site.new_empty(n) if node_energy else None
             if forces or node_energy:
-                n = len(self.inverse)
                 groups = len(self.starts) - 1 if forces and self.starts is not None else 0
                 sums = self.mass.new_empty((groups, 3)) if groups else None
-                f, site = out.get("forces"), out.get("node_energy")
-                if forces:
-                    out["forces"] = f.new_empty((n, 3))
-                if node_energy:
-                    out["node_energy"] = site.new_empty(n)
                 fields = (self.force_index, self.inverse, self.mass, self.starts, self.order,
-                          sums, f, site, out.get("forces"), out.get("node_energy"))
+                          sums, f, site, full_f, full_site)
                 _core._repeated_lift(n, groups, *(a.data_ptr() if a is not None else 0 for a in fields),
                                      torch.cuda.current_stream().cuda_stream)
-            result = {k: v.cpu().numpy() for k, v in out.items()}
+            if packed:
+                result = model._fetch_io()
+            else:
+                if forces:
+                    out["forces"] = full_f
+                if node_energy:
+                    out["node_energy"] = full_site
+                result = {k: v.cpu().numpy() for k, v in out.items()}
             if self.scale != 1:
                 result["energy"] *= self.scale
                 if virial:
@@ -66,17 +84,17 @@ class _Plan:
 
 def _classify(pos, species, system, sender, receiver, shifts, n_species, precision):
     n, e, dev = len(pos), len(sender), pos.device
-    cap = 1 << (2 * n).bit_length()
+    cap = max(4096, 1 << (2 * n).bit_length())
     off = torch.empty(n + 1, dtype=torch.int32, device=dev)
     slots = torch.empty(cap, dtype=torch.int32, device=dev)
-    magnitudes = torch.empty(512, dtype=torch.float64, device=dev)
-    status = torch.empty(8, dtype=torch.int32, device=dev)
+    magnitudes = torch.empty((3, 512), dtype=torch.float64, device=dev)
+    status = torch.empty(10, dtype=torch.int32, device=dev)
     perm, direction, nbr = (torch.empty_like(sender) for _ in range(3))
     temp, label, fourth = (torch.empty_like(species) for _ in range(3))
     stream = torch.cuda.current_stream().cuda_stream
     pack = (system, receiver, perm, off, sender, pos, shifts, species, direction, nbr, slots,
             temp, label, fourth, magnitudes, status)
-    _core._repeated_classes(n, e, n_species, cap, *(x.data_ptr() for x in pack), stream)
+    _core._repeated_axis_classes(n, e, n_species, cap, *(x.data_ptr() for x in pack), stream)
     info = status.tolist()
     if info[0] & 1:
         raise ValueError("invalid atom, species or system index in repeated graph")
@@ -113,7 +131,7 @@ def _classify(pos, species, system, sender, receiver, shifts, n_species, precisi
     dst = torch.empty_like(src)
     vec = torch.empty((edges, 3), device=dev, dtype=torch.float64)
     pack = (off, upload(roots), upload(inv), upload(dest), direction, nbr, magnitudes, src, dst, vec)
-    _core._repeated_compact(len(roots), *(x.data_ptr() for x in pack), stream)
+    _core._repeated_axis_compact(len(roots), *(x.data_ptr() for x in pack), stream)
     inputs = (upload(np.zeros((len(roots), 3))), upload(species.cpu().numpy()[roots]),
               upload(np.zeros(len(roots), dtype=np.int32)), src, dst, vec)
     uniform = bool((sizes == sizes[0]).all())
@@ -174,7 +192,7 @@ class Repeated:
 
     def evaluate(self, model, graph, forces, virial, node_energy):
         n, e = len(graph.positions), len(graph.sender)
-        if not (graph.n_systems == 1 and 1024 <= n <= 65535 and 0 < e < 2**29
+        if not (graph.n_systems == 1 and 512 <= n <= 2**20 and 0 < e < 2**29
                 and model.engine._repeated_allowed and model.dispersion is None
                 and not model.takes_system_inputs and model._hx_id is None and model._head_id is None
                 and model.r_max == 6.0 and " ".join(op.op for op in model.program.ops) in (_MP, _MPA)):
@@ -186,7 +204,7 @@ class Repeated:
                 return None
             # Wait for demonstrated reuse. A smaller full evaluation saves
             # less per call, so demand a longer run before classifying.
-            if self.seen < (3 if n >= 16384 else 5):
+            if self.seen < (3 if n >= 16384 else 5 if n >= 4096 else 8):
                 return None
             self.previous = None
             self.ready = True
