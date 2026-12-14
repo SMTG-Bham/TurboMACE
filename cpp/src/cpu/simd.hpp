@@ -1,14 +1,30 @@
 #pragma once
 // Portable explicit SIMD (GCC/Clang vector extensions) for the CPU kernels whose inner loops the
-// auto-vectoriser cannot handle (fused reductions). 32-byte vectors: 8 floats or 4 doubles. Targets
-// without 256-bit registers lower them to narrower instructions.
+// auto-vectoriser cannot handle (fused reductions). TM_SIMD_BYTES-byte vectors:
+//   x86-64: 32 bytes (8 floats or 4 doubles), the AVX width; the baseline module (SSE2) lowers them to pairs of
+//     16-byte registers.
+//   every other architecture: 16 bytes (4 floats or 2 doubles), the width of the vector registers of arm64
+//     (NEON; SVE machines such as Grace also have 128-bit vectors). GCC keeps wider generic vectors that a target
+//     has no register for in stack slots: on arm64 its 32-byte kernels copied every accumulator through the
+//     stack (recv_block<1, 7>: 193 instructions per 8 channels at 32 bytes, 60 at 16, the same arithmetic).
+// The default depends on the architecture only, never on ISA flags such as -mavx, so every file of a module
+// (C++, CUDA host, Objective-C++) gets the same width. The kernels below and in the *_host.hpp headers have the
+// same names at every width, so two widths in one module would be merged by the linker and give wrong results:
+// set another width only for the whole build (CMake -DTURBOMACE_SIMD_BYTES=N, which defines it for every
+// language), never through one language's flags.
 #include <cmath>
 #include <cstdint>
 #include <type_traits>
+#include <utility>
 
 #ifndef TM_SIMD_BYTES
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
 #define TM_SIMD_BYTES 32
+#else
+#define TM_SIMD_BYTES 16
 #endif
+#endif
+static_assert(TM_SIMD_BYTES == 16 || TM_SIMD_BYTES == 32, "TM_SIMD_BYTES: 16 or 32");
 #if defined(__FMA__) && defined(__AVX__)
 #include <immintrin.h>
 #endif
