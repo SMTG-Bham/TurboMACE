@@ -218,6 +218,10 @@ class Phonons(_SimulationConfig):
         Atom target per native batch; a larger single geometry runs alone.
     max_batch : int or None
         Maximum displaced structures per native compute submission.
+    coloring : bool
+        If True, group two-point displacements with disjoint force supports on
+        eligible local fp64 models. Otherwise use ordinary batching (default).
+        Ineligible structures always use ordinary batching.
 
     Requires ASE and PyTorch. Cells must be fully periodic and unconstrained.
     The N-cell supercell carries the total charge N q and the spin multiplicity
@@ -230,8 +234,8 @@ class Phonons(_SimulationConfig):
     _result_type = PhononResult
 
     def __init__(self, model, *, supercell, delta=0.01, method="Frederiksen", symmetrize=3,
-                 acoustic=True, use_mean_minimum_images=False, max_atoms=None, max_batch=None):
-        validate_settings(delta, max_atoms, max_batch, method)
+                 acoustic=True, use_mean_minimum_images=False, max_atoms=None, max_batch=None, coloring=False):
+        validate_settings(delta, max_atoms, max_batch, method, coloring)
         try:
             repeats = tuple(supercell)
         except TypeError as exc:
@@ -247,7 +251,7 @@ class Phonons(_SimulationConfig):
         self._configure(model, dict(supercell=tuple(int(v) for v in repeats), delta=float(delta),
                                     method=method, symmetrize=int(symmetrize), acoustic=bool(acoustic),
                                     use_mean_minimum_images=bool(use_mean_minimum_images),
-                                    max_atoms=max_atoms, max_batch=max_batch, domains=None))
+                                    max_atoms=max_atoms, max_batch=max_batch, coloring=bool(coloring), domains=None))
 
     def run(self, structures, *, return_stats=False, checkpoint_dir=None):
         """Calculate independent phonon results in input order.

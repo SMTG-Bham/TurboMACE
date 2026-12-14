@@ -39,6 +39,9 @@ class DisplacementStats:
     ``max_atoms`` is the initial atom target; a larger single geometry is admitted
     alone. ``cached`` counts jobs supplied by the caller's persistent force store;
     ``failed`` counts jobs with nonfinite results or an unrecoverable device OOM.
+    With coloring, ``colored_columns`` counts uncached Cartesian columns in
+    accepted plans and ``color_groups`` counts their groups before separating
+    signs. Both are zero on ordinary batches.
     """
 
     evaluations: int = 0
@@ -49,6 +52,8 @@ class DisplacementStats:
     batch_sizes: list[int] = field(default_factory=list)
     cached: int = 0
     failed: int = 0
+    colored_columns: int = 0
+    color_groups: int = 0
 
 
 def _submit(model, jobs, budget, kind, stats):

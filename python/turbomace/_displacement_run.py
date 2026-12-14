@@ -1,12 +1,14 @@
 """Per-run ASE orchestration shared by vibrations and periodic phonons."""
 
 from copy import deepcopy
+from itertools import chain
 import inspect
 import math
 
 import numpy as np
 
 from ._batching import _structure_list, _validate_batch_limits
+from ._displacement_coloring import Group, grouped_jobs, plan
 from ._displacement_evaluation import DisplacementJob, evaluate_displacements
 from .embedding import features_from_atoms
 from ._displacement_store import (
@@ -14,7 +16,9 @@ from ._displacement_store import (
 )
 
 
-def validate_settings(delta, max_atoms, max_batch, method):
+def validate_settings(delta, max_atoms, max_batch, method, coloring=False):
+    if not isinstance(coloring, (bool, np.bool_)):
+        raise ValueError("coloring must be a boolean")
     if isinstance(delta, (bool, np.bool_)) or not isinstance(delta, (int, float, np.integer, np.floating)):
         raise ValueError("delta must be positive and finite")
     if not math.isfinite(delta) or delta <= 0:
@@ -171,7 +175,7 @@ def run_displacements(config, structures, *, kind, indices=None, return_stats=Fa
         features_from_atoms(program, atoms_list)
 
     physical_options = {k: v for k, v in config._options.items()
-                        if k not in ("max_atoms", "max_batch", "domains")}
+                        if k not in ("max_atoms", "max_batch", "domains") and (k != "coloring" or v)}
     manifest = dict(kind=kind, ase=ase.__version__, settings=physical_options,
                     structures=[atoms_identity(atoms) for atoms in atoms_list], indices=selections)
     if checkpoint_dir is not None:
@@ -208,14 +212,30 @@ def run_displacements(config, structures, *, kind, indices=None, return_stats=Fa
 
         def jobs():
             for parent, (atoms, analysis) in enumerate(zip(atoms_list, analyses)):
+                grouped = None
+                eligible = config.coloring and comm is None and not atoms.constraints
                 if hasattr(analysis, "geometries"):  # ConstrainedPlan
                     geometries = analysis.geometries()
-                elif kind == "vibrations":
-                    geometries = ((disp.name, image) for disp, image in analysis.iterdisplace(inplace=False))
                 else:
-                    from itertools import chain
-                    geometries = chain([("reference", atoms)],
-                                       _phonon_geometries(atoms, config.supercell, config.delta))
+                    if kind == "vibrations":
+                        active = selections[parent]
+                        eligible = eligible and config.nfree == 2
+                        geometries = ((disp.name, image) for disp, image in analysis.iterdisplace(inplace=False))
+                        header = []
+                    else:
+                        # Only the first reference cell contributes active phonon columns.
+                        active = range(len(atoms))
+                        geometries = _phonon_geometries(atoms, config.supercell, config.delta)
+                        header = [("reference", atoms)]
+                    if eligible:
+                        label, eq = next(geometries)
+                        header.append((label, eq))
+                        support = plan(model, eq, active, config.delta)
+                        if support is not None:
+                            grouped = grouped_jobs(parent, eq, active, config.delta, support,
+                                                   records[parent], seen, store, stats)
+                            geometries = ()
+                    geometries = chain(header, geometries)
                 for label, image in geometries:
                     if parent in failed:
                         break
@@ -230,18 +250,39 @@ def run_displacements(config, structures, *, kind, indices=None, return_stats=Fa
                         stats.cached += 1
                         continue
                     yield DisplacementJob(parent, label, image)
+                if grouped is not None and parent not in failed:
+                    yield from grouped
 
-        def finish(parent, label, natoms, energy, forces):
+        def finish(parent, label, natoms, energy, forces, *, force_only=False):
             if not np.isfinite(energy) or not np.isfinite(forces).all():
                 failed[parent] = ("nonfinite energy/forces or insufficient device memory for "
                                   f"displacement {label}")
                 return
-            store.put_by_key(records[parent][label][0], natoms, energy, forces)
+            key = records[parent][label][0]
+            store.put_by_key(key, natoms, None if force_only else energy, forces)
 
         limits = dict(max_atoms=config.max_atoms, max_batch=config.max_batch, stats=stats)
         if comm is None:
             for job, energy, forces in evaluate_displacements(model, jobs(), **limits):
-                finish(job.parent, job.key, len(job.atoms), energy, forces)
+                if not isinstance(job, Group):
+                    finish(job.parent, job.key, len(job.atoms), energy, forces)
+                    continue
+                if not np.isfinite(energy):
+                    if len(job.members) == 1:
+                        finish(job.parent, job.key, len(job.atoms), energy, forces, force_only=True)
+                        continue
+                    # The batch evaluator marks a failed group with NaNs. Retry
+                    # its members as ordinary jobs and report only actual failures.
+                    stats.failed -= 1
+                    for item, value, raw in evaluate_displacements(model, job.individual(), **limits):
+                        finish(item.parent, item.key, len(item.atoms), value, raw, force_only=True)
+                    continue
+                ref = store.get_by_key(*records[job.parent]["eq"])
+                if ref is None:
+                    failed.setdefault(job.parent, "incomplete equilibrium force evaluation")
+                    continue
+                for label, raw in job.decode(forces, ref[1]):
+                    store.put_by_key(records[job.parent][label][0], len(job.atoms), None, raw)
         else:  # several ranks: this rank's share, then every result on every rank
             order, local, index_of = [], {}, {}
 
