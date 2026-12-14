@@ -346,7 +346,9 @@ __device__ __forceinline__ void lsm_dmma(float&, float&, float, float) {}
 // into the other stage while this one is multiplied), for the short chunks (KCD 4, 8) that give the large linears of
 // mid-size graphs more resident CTAs per SM. Each output's sum keeps its order (k ascending, terms in order), so the
 // bits do not depend on KCD or DB while KS is 1.
-template <int KS, int KCD, int RM, bool SC = false, bool DB = false, bool Full = false>
+// Full fixes K and the output width at 128. Tail keeps the row checks
+// for partial fp32 tiles while retaining the same packed column arithmetic.
+template <int KS, int KCD, int RM, bool SC = false, bool DB = false, bool Full = false, bool Tail = false>
 __global__ void __launch_bounds__(lsm::NT) k_lin_small(const __grid_constant__ lsm::Args a) {
   using namespace lsm;
   constexpr bool F64 = sizeof(fp) == 8;  // fp64: DMMA m8n8k4 tensor-core multiply-adds (exact fp64 FMAs)
@@ -359,6 +361,7 @@ __global__ void __launch_bounds__(lsm::NT) k_lin_small(const __grid_constant__ l
   constexpr int AS = KC + (F64 ? 4 : VW);  // row strides chosen against bank conflicts of the fragment reads
   constexpr int BS = TN + (F64 ? 4 : 0);
   constexpr int NS = DB ? 2 : 1;          // shared-memory stages
+  static_assert(!Tail || (Full && !F64));
   static_assert(!DB || KS == 1, "two stages: no k groups");
   static_assert(KS == 1 || KS * TM * TN <= KC * BS, "partials fit in the B tile");
   static_assert(KG >= 8, "k per group and chunk");
@@ -393,7 +396,8 @@ __global__ void __launch_bounds__(lsm::NT) k_lin_small(const __grid_constant__ l
 #pragma unroll
     for (int j = 0; j < AV; ++j) {  // A: row = idx / (KC/VW), vector kv = idx % (KC/VW)
       const int idx = tid + NT * j, row = idx / (KC / VW), k = k0 + idx % (KC / VW) * VW;
-      ra[j] = (Full || (r0 + row < S.rows && k < T.K)) ? *reinterpret_cast<const V*>(T.x + int64_t(r0 + row) * T.K + k) : vz;
+      const bool valid = (Full && !Tail) || (r0 + row < S.rows && (Full || k < T.K));
+      ra[j] = valid ? *reinterpret_cast<const V*>(T.x + int64_t(r0 + row) * T.K + k) : vz;
     }
     if (Full || !a.trans || a.wt) {
 #pragma unroll
@@ -548,6 +552,7 @@ __global__ void __launch_bounds__(lsm::NT) k_lin_small(const __grid_constant__ l
       if (r0 + orow(i, 0) < S.rows) inv = fp(1) / (a.sa * S.rs[(r0 + orow(i, 0)) / S.rd] + a.sb);
     if constexpr (Full && !F64) {
       const int r = r0 + orow(i, 0), c = c0 + ocol(i, 0);
+      if (Tail && r >= S.rows) continue;
       auto* yp = reinterpret_cast<float4*>(S.y + int64_t(r) * S.cols + c);
 #pragma unroll
       for (int j = 0; j < 4; ++j) {
@@ -1461,9 +1466,10 @@ __device__ __forceinline__ int mx_shift(float m) {
 }
 // Full K32 chunks with the default rounding correction have neither a
 // partial second MMA nor a variable low-bit mask. Keep the row scales.
-// Fixed K,N are for one basis projection term per segment, with complete
-// channel tiles. A partial tile of rows still needs masked loads and stores.
-template <int BN, int SC, int KS = 1, bool Full = false, int K = 0, int N = 0>
+// Fixed K,N require complete channel tiles and masked accesses on partial
+// row tiles. Multi advances both the load and compute indices at each
+// term boundary so that each term reads its own weights and scale.
+template <int BN, int SC, int KS = 1, bool Full = false, int K = 0, int N = 0, bool Multi = false>
 __global__ void __launch_bounds__(256, 2) k_lin_mx(const __grid_constant__ lsm::Args a) {
   if constexpr (sizeof(fp) == 4) {
     using namespace lsm;
@@ -1490,7 +1496,7 @@ __global__ void __launch_bounds__(256, 2) k_lin_mx(const __grid_constant__ lsm::
     const int wm = wide ? warp : warp >> 1, wn = wide ? 0 : warp & 1, g = lane >> 2, t = lane & 3;
     const int tend = S.t0 + S.nt;
     static_assert(!K || (Full && K % MXK == 0 && N % BN == 0));
-    int nst = K / MXK;
+    int nst = (K / MXK) * (Multi ? S.nt : 1);
     if constexpr (!K)
       for (int ti = S.t0; ti < tend; ++ti) nst += (a.t[ti].K + MXK - 1) / MXK;
     float acc[MT][NT][4];
@@ -1534,7 +1540,7 @@ __global__ void __launch_bounds__(256, 2) k_lin_mx(const __grid_constant__ lsm::
         tc_cp16(&Bh[half * B_STAGE + n * MXBS + kv], ok ? src : wh, ok);
       }
       lk += MXK;
-      if (!K && lk >= T.K) { ++lt; lk = 0; }
+      if ((!K || Multi) && lk >= T.K) { ++lt; lk = 0; }
     };
 #pragma unroll
     for (int s = 0; s < ST - 1; ++s) {
@@ -1551,7 +1557,7 @@ __global__ void __launch_bounds__(256, 2) k_lin_mx(const __grid_constant__ lsm::
       const uint16_t* Bh = Bs + (s % ST) * 2 * B_STAGE;
       const int wsh = a.dsh ? a.dsh[a.t[ct].pad] : a.t[ct].pad, kc = a.t[ct].K - ck;  // (k past the term's K: zeros in both tiles)
       ck += MXK;
-      if (!K && ck >= a.t[ct].K) { ++ct; ck = 0; }
+      if ((!K || Multi) && ck >= (K ? K : a.t[ct].K)) { ++ct; ck = 0; }
 #pragma unroll
       for (int kb = 0; kb < MXK; kb += 16 * KS) {
         if (!Full && kb >= kc) break;
@@ -1794,6 +1800,20 @@ bool lin_gemms(CudaEngineImpl& E, const std::vector<LinGemm>& g, const LinScale*
       }
       auto kf = sc ? (ks == 4 ? k_lin_small<4, 2, 4, true> : ks == 2 ? k_lin_small<2, 2, 4, true> : k_lin_small<1, 2, 4, true>)
                    : (ks == 4 ? k_lin_small<4, 2, 4, false> : ks == 2 ? k_lin_small<2, 2, 4, false> : k_lin_small<1, 2, 4, false>);
+#if defined(__CUDACC_VER_MAJOR__) && __CUDACC_VER_MAJOR__ >= 13
+      if constexpr (!F64) {
+        // Two 64-channel sender bases give 128 inputs. Use the same
+        // row-guarded product for the reverse map when it also fits.
+        if (!sc && ks == 1 && E.sm100 && !E.mixed) {
+          bool fixed = true;
+          for (int i = 0; i < a.nseg; ++i) {
+            fixed &= a.s[i].cols == 128;
+            for (int j = 0; j < a.s[i].nt; ++j) fixed &= a.t[a.s[i].t0 + j].K == 128;
+          }
+          if (fixed) kf = k_lin_small<1, 4, 4, false, false, true, true>;
+        }
+      }
+#endif
       kf<<<unsigned(ncta), lsm::NT, 0, E.stream>>>(a);
     } else if constexpr (F64) {
       if (sc) {
@@ -1926,6 +1946,7 @@ bool mx_gemms(CudaEngineImpl& E, const std::vector<MxGemm>& g, int64_t hoff, con
         kf = wide ? k_lin_mx<128, 0, 2, true, 64, 128> : k_lin_mx<64, 0, 2, true, 64, 128>;
       if (fixed && n0 == 128 && k0 == 192)
         kf = wide ? k_lin_mx<128, 0, 2, true, 192, 128> : k_lin_mx<64, 0, 2, true, 192, 128>;
+      if (fixed && E.g.N <= 768 && n0 == 128 && k0 == 128) kf = k_lin_mx<64, 0, 2, true, 128, 128>;
       if (fixed && n0 == 64 && k0 == 128) kf = k_lin_mx<64, 0, 2, true, 128, 64>;
       if (fixed && n0 == 192 && k0 == 128) kf = k_lin_mx<64, 0, 2, true, 128, 192>;
       const int sm = wide ? lsm::mx_smem<128>() : lsm::mx_smem<64>();
@@ -2339,6 +2360,15 @@ struct CLinear : COp {
         auto kf = mx_full(A, nterm) ? select(std::integral_constant<int, 2>{}, std::true_type{})
                   : mx_k32() ? select(std::integral_constant<int, 2>{}, std::false_type{})
                              : select(std::integral_constant<int, 1>{}, std::false_type{});
+        if (mid_linear && sc == 0 && mbn == 64 && E.g.N <= 1024 && mx_full(A, nterm)) {
+          bool fixed = true, single = true;
+          for (int i = 0; i < A.nseg; ++i) {
+            fixed &= A.s[i].cols == 128;
+            single &= A.s[i].nt == 1;
+          }
+          for (int i = 0; i < nterm; ++i) fixed &= A.t[i].K == 128;
+          if (fixed) kf = single ? k_lin_mx<64, 0, 2, true, 128, 128> : k_lin_mx<64, 0, 2, true, 128, 128, true>;
+        }
         const int smem = mbn == 128 ? lsm::mx_smem<128>() : lsm::mx_smem<64>();
         CK(cudaFuncSetAttribute(kf, cudaFuncAttributeMaxDynamicSharedMemorySize, smem));  // (above 48 KB)
         kf<<<unsigned(ncta), 256, size_t(smem), E.stream>>>(A);
@@ -2376,17 +2406,25 @@ struct CLinear : COp {
           // TM_LIN_SMALL_DB (default fp64 only) two shared-memory stages; the same bits as the default chunks
           const int sk = ls_sk >= 0 ? ls_sk : (ncta >= 4 * E.n_sm ? 4 : 2);
           const bool db = ls_db >= 0 ? ls_db != 0 : sizeof(fp) == 8;
-          // Full fixes both leading dimensions to 128. Check every species
-          // segment against the selected row tile, including split-K launches.
+          // Check the channel dimensions and final row tile separately
+          // across every species segment, including split-K launches.
           const bool fp64_tile = sizeof(fp) == 8 && E.g.N >= 3LL * E.n_sm && ks == 1 && sk == 4;
           const bool fp32_tile = sizeof(fp) == 4 && linear_sm100 && rm == 4;
           if (mid_linear && (fp64_tile || fp32_tile) && (!A.trans || A.wt)) {
-            bool full = true;
-            for (int u = 0; u < A.nseg; ++u)
-              if (A.s[u].cols != 128 || A.s[u].rows % tm) full = false;
+            bool fixed = true, full = true;
+            for (int u = 0; u < A.nseg; ++u) {
+              fixed &= A.s[u].cols == 128;
+              full &= A.s[u].rows % tm == 0;
+            }
             for (int u = 0; u < nterm; ++u)
-              if (A.t[u].K != 128) full = false;
-            if (full) {
+              if (A.t[u].K != 128) fixed = false;
+#if defined(__CUDACC_VER_MAJOR__) && __CUDACC_VER_MAJOR__ >= 13
+            if constexpr (sizeof(fp) == 4 && !SC) {
+              if (fixed && !full && ks == 1) return k_lin_small<1, 4, 4, false, false, true, true>;
+              if (fixed && !full && ks == 2) return k_lin_small<2, 2, 4, false, false, true, true>;
+            }
+#endif
+            if (fixed && full) {
               if constexpr (sizeof(fp) == 8) {
                 return k_lin_small<1, 4, 2, SC, true, true>;
               } else {

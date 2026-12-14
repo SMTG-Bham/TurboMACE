@@ -23,17 +23,17 @@ program = export_model(make_model(seed=12, hidden="128x0e+128x1o", zs=(6, 14), r
 outputs = {}
 for prec in ("fp32", "fp64", "mixed"):
     model = load(program, device="cuda", precision=prec, elements=[6, 14])
-    counts = (511, 512, 513, 768, 769)
+    counts = (511, 512, 513, 768, 769, 648)
     if prec == "fp32":
         # Full SIMT tiles with one and two species, then a partial final range.
         # Small full tiles with different K splits, plus a partial species range.
         counts += (896, 1024, 1025, 64, 128, 256, 640, 641)
-    for index, count in enumerate(counts):
+    for count in counts:
         a = bulk("Si", "diamond", a=5.43, cubic=True) * (4, 4, (count + 127) // 128)
         del a[count:]
         if count in (640, 1024):
             a.numbers[::2] = 6
-        elif count % 2:
+        elif count == 648 or count % 2:
             a.numbers[::3] = 6
         a.rattle(0.03, seed=8)
         graph, _, _ = build_graph([a], model.r_max + 0.1, model.species_of)
@@ -44,7 +44,7 @@ for prec in ("fp32", "fp64", "mixed"):
             result = model.compute_graph(dg, forces=True, virial=True)
             for key, value in result.items():
                 assert np.isfinite(value).all()
-                outputs[f"{prec}/{index}/{step}/{key}"] = value
+                outputs[f"{prec}/{count}/{step}/{key}"] = value
 np.savez(sys.argv[1], **outputs)
 """
 
@@ -63,12 +63,14 @@ def test_mid_linear_dispatch(tmp_path):
         assert ref.files == got.files
         for key in ref.files:
             prec, index, _, output = key.split("/")
-            if prec != "mixed" or int(index) not in (1, 2, 3):
+            # 648 nodes split into two partial species ranges of 216 and 432.
+            count = int(index)
+            if prec != "mixed" or not 512 <= count <= 768:
                 np.testing.assert_array_equal(got[key], ref[key], err_msg=key)
             else:
                 fp64 = ref[key.replace("mixed/", "fp64/")]
                 if output == "energy":
-                    assert abs(got[key][0] - fp64[0]) / (512, 513, 768)[int(index) - 1] < 1e-6
+                    assert abs(got[key][0] - fp64[0]) / count < 1e-6
                 else:
                     error = np.linalg.norm(got[key] - fp64) / max(1e-12, np.linalg.norm(fp64))
                     assert error < 2e-5, (key, error)
