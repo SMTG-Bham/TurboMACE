@@ -128,6 +128,8 @@ class RelaxStats:
     step_time_per_atom: float = 0.0  # b of the fitted step time a + b n (s per batch atom)
     step_overhead: float = 0.0       # a of the fitted step time (s)
     refill_costs: List[float] = field(default_factory=list)  # measured extra time of each refill (s)
+    local_steps: int = 0  # evaluations restricted to mobile force support
+    local_rebuilds: int = 0  # full reference evaluations that also built a local graph
 
 
 @dataclass
@@ -936,6 +938,11 @@ class _BatchedRelaxRun:
                 batch = _merge(batch, keep, new, opt, self.dev, idx)
                 if batch is None:
                     break
+                batch_evaluator = evaluator
+                if self.kind == "cuda" and not self.relax_cell and batch.cons is not None:
+                    from ._local import for_batch
+
+                    batch_evaluator = for_batch(evaluator, batch, self.max_steps, self.skin, opt)
                 queued_atoms = sum(it.n for it in self.queue)
                 if not first_fill:  # the first fill also prepares the engine: not a refill cost
                     self.stats.refills += 1
@@ -1013,7 +1020,7 @@ class _BatchedRelaxRun:
                         continue
             try:
                 rows = b.n_atoms + (3 * len(b.counts) if self.relax_cell else 0)
-                res = evaluator.evaluate(
+                res = batch_evaluator.evaluate(
                     b, pos, cell, rebuild=rebuild, virial=self.relax_cell, reserve=reserve,
                     reserve_bytes=optimizer_work_bytes(opt, rows, len(b.counts), max(b.counts) + 3),
                     node_energy=b.node_e is not None,
