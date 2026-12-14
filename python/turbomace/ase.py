@@ -45,6 +45,16 @@ def _refresh_atoms(target, atoms) -> bool:
     return True
 
 
+def _voigt(s):
+    """ASE's ``full_3x3_to_voigt_6_stress`` (``[xx, yy, zz, yz, xz, xy]``, off-diagonal pairs averaged), with the same
+    bits: for one float64 3x3 matrix the same IEEE additions and halvings on its elements as Python floats, in a
+    quarter of the time (ASE's builds six indexed views and transposes a list of them)."""
+    if type(s) is np.ndarray and s.shape == (3, 3) and s.dtype == np.float64:
+        (xx, xy, xz), (yx, yy, yz), (zx, zy, zz) = s.tolist()
+        return np.array([xx, yy, zz, (yz + zy) / 2, (xz + zx) / 2, (xy + yx) / 2])
+    return full_3x3_to_voigt_6_stress(s)
+
+
 _ARRAY_CHANGES = tuple(c for c in all_changes if c not in ("cell", "pbc"))
 _INF = float("inf")
 
@@ -55,10 +65,18 @@ def _differs(a, b, tol) -> bool:
     ``equal`` is ``np.allclose(a, b, rtol=0, atol=tol)``: 4 to 5 array temporaries and a ``float(any)`` per call, 30-40 us
     each. Identical arrays are equal; float64 arrays with one finite largest difference are equal exactly when that
     difference is within ``tol`` (``|a - b| <= tol``, the test ``isclose`` makes for finite values); anything else
-    (other dtypes, NaN or infinity involved: ``isclose`` treats equal infinities as close) is left to ``equal``."""
+    (other dtypes, NaN or infinity involved: ``isclose`` treats equal infinities as close) is left to ``equal``.
+    Integer and boolean arrays of one dtype are equal exactly when their bytes are; float64 arrays are compared with
+    ``==`` (``np.array_equal`` without its argument handling: this runs 8 times per ASE force-and-stress call)."""
     if a.shape != b.shape:
         return True
-    if a.size == 0 or np.array_equal(a, b):
+    if a.dtype == b.dtype and a.dtype.kind in "biu":
+        if a.tobytes() == b.tobytes():
+            return False
+    elif a.dtype == np.float64 and b.dtype == np.float64:
+        if (a == b).all():  # also an empty array
+            return False
+    elif a.size == 0 or np.array_equal(a, b):
         return False
     if a.dtype == np.float64 and b.dtype == np.float64:
         m = np.abs(a - b).max()
@@ -293,7 +311,16 @@ class TurboMACECalculator(Calculator):
         if getattr(self, "_directory_seen", None) != self._directory:
             os.makedirs(self._directory, exist_ok=True)
             self._directory_seen = self._directory
-        want_stress = stress_volume(self.atoms.cell.array, self.atoms.pbc, self.model.is_polar) > 0  #
+        # the stress volume (a 3x3 determinant) changes only with the cell, the periodic flags or the model: kept
+        cell_array, pbc = self.atoms.cell.array, self.atoms.pbc
+        key = (cell_array.tobytes(), pbc.tobytes(), cell_array.dtype, pbc.dtype, self.model.is_polar)
+        held = getattr(self, "_volume_held", None)
+        if held is not None and held[0] == key:
+            volume = held[1]
+        else:
+            volume = stress_volume(cell_array, pbc, self.model.is_polar)
+            self._volume_held = (key, volume)
+        want_stress = volume > 0
         want_energies = "energies" in properties
         want_stresses = want_stress and "stresses" in properties  # per-atom stresses
         # the features are read from atoms.info once per calculation: for the engine and as the state compared by
@@ -303,7 +330,7 @@ class TurboMACECalculator(Calculator):
         if self.model.is_cuda and self.neighbors.skin > 0 and not want_stresses:
             ref, cell, pbc, pos = self.neighbors.topology(self.atoms)
             res = self.model._compute_skin_cuda(self.atoms, ref, cell, pbc, pos, want_stress, want_energies,
-                                                features=features)
+                                                features=features, volume=volume)
         if res is None:
             with omp_threads(self.model):  # the model's num_threads
                 g, cells, pbcs = self.neighbors(self.atoms)
@@ -314,7 +341,7 @@ class TurboMACECalculator(Calculator):
         if want_energies:
             self.results["energies"] = res["node_energy"]
         if want_stress:
-            self.results["stress"] = full_3x3_to_voigt_6_stress(res["stress"])
+            self.results["stress"] = _voigt(res["stress"])
         if want_stresses:  # ASE's per-atom stress: the atom's virial share over the cell volume, summing to "stress"
             vol = abs(np.linalg.det(self.atoms.cell.array))
             w = res["atom_virial"] / vol if vol > 1e-10 else np.zeros_like(res["atom_virial"])  # as compute's stress

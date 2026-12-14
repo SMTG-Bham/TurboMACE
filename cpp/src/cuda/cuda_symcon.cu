@@ -2,6 +2,7 @@
 // ones (gen_src; see cuda_engine_impl.cuh).
 
 #include "cuda_nvrtc_helper.hpp"  // (before cuda_engine_impl.cuh: the HIP generic transform drops it)
+#include "cuda_symcon_tree.hpp"    // (likewise: host-side coupling trees of the NVRTC kernels)
 #include "cuda_engine_impl.cuh"
 
 namespace turbomace {
@@ -210,6 +211,17 @@ struct CSymcon : COp {
   int threads = 32;
   cuda_detail::DriverModule jit_mod;  // NVRTC-specialised kernels (monomials, entries and indices baked in)
   CUfunction jit_fwd = nullptr, jit_bwd = nullptr;  // the (first) forward and backward kernels
+  // Coupling trees (TM_SYMCON_TREE=0: the depth-first monomial walk below, A/B; cuda_symcon_tree.hpp): the NVRTC
+  // kernels evaluate equivariant products with their Clebsch-Gordan coefficients in the code and weight them with
+  // tree_w = R W_z, a few weights per (element, channel) instead of one folded coefficient per (output component,
+  // monomial). One forward and one backward kernel (one node per thread); the depth-first walk kernels are kept for
+  // models the trees do not cover. tree_state: 0 not built yet, 1 built, 2 not used.
+  const bool tree_env = env_on("TM_SYMCON_TREE");
+  int tree_state = 0;
+  bool tree_live = false;  // the NVRTC kernels are the tree kernels
+  symcon_tree::Tree tree;
+  std::string tree_why;
+  DBuf<fp> tree_w;  // [n_slots][tree.basis.size()][C]
   // depth-first walk split into parts (one module per kernel, launched in order)
   std::vector<std::unique_ptr<cuda_detail::DriverModule>> part_mods;
   std::vector<CUfunction> part_fwd, part_bwd;
@@ -313,6 +325,9 @@ struct CSymcon : COp {
       jit_tried = true;
       build_jit(E);
       drop_kept();  // (build_jit may stop before build_parts)
+    }
+    if (tree_live) {
+      upload_tree_w();
     }
     if (dfs && walk_ok && !jit_fwd) upload_walk();
   }
@@ -558,6 +573,203 @@ struct CSymcon : COp {
     return o.str();
   }
 
+
+  // ---- coupling trees (TM_SYMCON_TREE)
+  // build the trees once (element-independent); false: the depth-first walk kernels run
+  bool tree_ok() {
+    if (tree_state) return tree_state == 1;
+    tree_state = 2;
+    if (!tree_env || !dfs) return false;
+    const auto t0 = std::chrono::steady_clock::now();
+    symcon_tree::Input in;
+    for (const auto& b : host.ir_in.b) in.in_lp.push_back({b.l, b.p});
+    for (const auto& b : host.ir_out.b) in.out_lp.push_back({b.l, b.p});
+    for (const auto& B : host.blocks) {
+      symcon_tree::Input::Blk k;
+      k.mono.resize(size_t(B.n_mono));
+      for (int64_t i = 0; i < B.n_mono; ++i) {
+        for (int32_t c = int32_t(i); c >= 0; c = B.parent[size_t(c)]) k.mono[size_t(i)].push_back(B.last[size_t(c)]);
+        std::sort(k.mono[size_t(i)].begin(), k.mono[size_t(i)].end());
+      }
+      k.uM = B.uM;
+      k.umono = B.umono;
+      k.uk = B.uk;
+      k.uval = B.uval;
+      k.K = B.K;
+      in.blk.push_back(std::move(k));
+    }
+    // (TM_SYMCON_TREE_MAX: the largest tree kernel, in product terms; larger trees keep the depth-first walk, which
+    // is compiled in parts)
+    const long long lim = env_int("TM_SYMCON_TREE_MAX", 4000);
+    if (symcon_tree::build(in, tree, &tree_why) && tree.n_terms <= lim) tree_state = 1;
+    else if (tree_why.empty()) tree_why = "more than TM_SYMCON_TREE_MAX product terms";
+    if (env_flag("TM_DEBUG")) {
+      int nv = 0;
+      for (const auto& nd : tree.nodes) nv += 2 * nd.l + 1;
+      fprintf(stderr, "symcon: coupling trees %s (%zu products, %d values, %d terms, %zu weights per element and channel, "
+              "max residual %.1e, max |R| %.2g, %.1f ms)%s%s\n", tree_state == 1 ? "in use" : "not used", tree.nodes.size(), nv,
+              tree.n_terms, tree.basis.size(), tree.max_res, tree.max_r,
+              std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(),
+              tree_state == 1 ? "" : ": ", tree_state == 1 ? "" : tree_why.c_str());
+    }
+    return tree_state == 1;
+  }
+  // the weights of the present elements: tree_w[slot][e][u] = sum_k r_e[k] W_el[k][u] (float64, stored as fp)
+  void upload_tree_w() {
+    const size_t nw = tree.basis.size(), C = size_t(host.C);
+    std::vector<int32_t> el_of(size_t(host.n_slots), 0);
+    for (size_t el = 0; el < host.el_slot.size(); ++el)
+      if (host.el_slot[el] >= 0 && host.el_slot[el] < host.n_slots) el_of[size_t(host.el_slot[el])] = int32_t(el);
+    std::vector<fp> w(size_t(host.n_slots) * nw * C);
+    std::vector<double> acc(C);
+    for (int s = 0; s < host.n_slots; ++s) {
+      const size_t el = size_t(host.agnostic ? 0 : el_of[size_t(s)]);
+      for (size_t e = 0; e < nw; ++e) {
+        const auto& be = tree.basis[e];
+        const auto& B = host.blocks[size_t(be.blk)];
+        std::fill(acc.begin(), acc.end(), 0.0);
+        for (int64_t k = 0; k < B.K; ++k) {
+          const double r = be.r[size_t(k)];
+          if (r == 0.0) continue;
+          const double* Wk = B.W.data() + (int64_t(el) * B.K + k) * int64_t(C);
+          for (size_t u = 0; u < C; ++u) acc[u] += r * Wk[u];
+        }
+        for (size_t u = 0; u < C; ++u) w[(size_t(s) * nw + e) * C + u] = fp(acc[u]);
+      }
+    }
+    tree_w.upload(w);
+  }
+  // NVRTC source of the tree kernels (one thread per (node, channel)). The products are walked depth first, one
+  // scope per product holding its values v<depth>_<M> (backward: and its gradients g<depth>_<M>), so the live state is
+  // the inputs (and their gradients), the outputs and one product per depth; each weight is read once.
+  std::string gen_tree(bool fwd) const {
+    const auto& T = tree;
+    std::ostringstream o;
+    o.precision(17);
+    o << "typedef " << (std::is_same_v<fp, float> ? "float" : "double") << " fp;\n";
+    const int64_t C = host.C;
+    const size_t nw = T.basis.size();
+    std::vector<int> offs(host.ir_in.b.size() + 1, 0);  // first component of each input block
+    for (size_t j = 0; j < host.ir_in.b.size(); ++j) offs[j + 1] = offs[j] + 2 * host.ir_in.b[j].l + 1;
+    // the weights of each product (-1 - j: input block j)
+    std::map<int, std::vector<int>> wts;
+    for (size_t e = 0; e < nw; ++e) wts[T.basis[e].node].push_back(int(e));
+    auto lit = [](double c) {
+      std::ostringstream s;
+      s.precision(17);
+      s << "(fp)" << c;
+      return s.str();
+    };
+    auto xs = [](int i) { return "x" + std::to_string(i); };
+    auto vs = [](int d, int m) { return "v" + std::to_string(d) + "_" + std::to_string(m); };
+    auto gs = [](int d, int m) { return "g" + std::to_string(d) + "_" + std::to_string(m); };
+    auto out_slot = [&](int e, int M) { return host.slot_base[size_t(T.basis[size_t(e)].blk)] + M; };
+    auto values = [&](const symcon_tree::Node& nd) {  // const fp v<d>_<M> = sum of terms;
+      for (int M = 0; M < 2 * nd.l + 1; ++M) {
+        o << "const fp " << vs(nd.depth, M) << " = ";
+        bool any = false;
+        for (const auto& t : nd.terms) {
+          if (t.M != M) continue;
+          const std::string a = nd.parent < 0 ? xs(t.a) : vs(nd.depth - 1, t.a);
+          o << (any ? " + " : "") << lit(t.c) << " * (" << a << " * " << xs(t.b) << ")";
+          any = true;
+        }
+        o << (any ? "" : "(fp)0") << ";\n";
+      }
+    };
+    o << "extern \"C\" __global__ void __launch_bounds__(128) "
+      << (fwd ? "symcon_fwd_tree(long long N, const int* __restrict__ species, const int* __restrict__ el_slot, "
+                "const fp* __restrict__ in, fp* __restrict__ O, const fp* __restrict__ wt) {\n"
+              : "symcon_bwd_tree(long long N, const int* __restrict__ species, const int* __restrict__ el_slot, "
+                "const fp* __restrict__ in, const fp* __restrict__ GO, fp* __restrict__ GX, const fp* __restrict__ wt, "
+                "int ovw) {\n")
+      << "  const int C = " << C << ";\n"
+      << "  const long long gid = (long long)blockIdx.x * blockDim.x + threadIdx.x;\n  if (gid >= N * C) return;\n"
+      << "  const long long n = gid / C;\n  const int u = (int)(gid % C);\n";
+    for (int i = 0; i < int(host.n_comp); ++i) {
+      const auto& B = host.ir_in.b[size_t(host.comp_block[size_t(i)])];
+      o << "  const fp " << xs(i) << " = in[N * " << B.off << "LL + (n * " << 2 * B.l + 1 << "LL + "
+        << host.comp_m[size_t(i)] << ") * C + u];\n";
+    }
+    o << "  const fp* w = wt + (long long)el_slot[" << (host.agnostic ? "0" : "species[n]") << "] * " << nw * size_t(C)
+      << "LL + u;\n";
+    auto out_at = [&](int s, const char* arr) {
+      int b = 0;
+      while (b + 1 < int(host.slot_base.size()) && host.slot_base[size_t(b + 1)] <= s) ++b;
+      const int dd = 2 * host.blocks[size_t(b)].L + 1;
+      return std::string(arr) + "[N * " + std::to_string(host.ir_out.b[size_t(b)].off) + "LL + (n * " +
+             std::to_string(dd) + "LL + " + std::to_string(s - host.slot_base[size_t(b)]) + ") * C + u]";
+    };
+    auto input_weights = [&](bool f) {  // degree-1 weights: the input blocks themselves
+      for (const auto& [node, es] : wts) {
+        if (node >= 0) continue;
+        const int j = -1 - node, l = host.ir_in.b[size_t(j)].l;
+        for (int e : es) {
+          o << "  { const fp we = w[" << e << "LL * C];";
+          for (int M = 0; M < 2 * l + 1; ++M)
+            if (f) o << " a" << out_slot(e, M) << " += we * " << xs(offs[size_t(j)] + M) << ";";
+            else o << " gx" << offs[size_t(j)] + M << " += we * go" << out_slot(e, M) << ";";
+          o << " }\n";
+        }
+      }
+    };
+    if (fwd) {
+      for (int s = 0; s < host.n_out; ++s) o << "  fp a" << s << " = 0;\n";
+      input_weights(true);
+      std::function<void(int)> walk = [&](int i) {
+        const auto& nd = T.nodes[size_t(i)];
+        o << "{\n";
+        values(nd);
+        auto it = wts.find(i);
+        if (it != wts.end())
+          for (int e : it->second) {
+            o << "{ const fp we = w[" << e << "LL * C];";
+            for (int M = 0; M < 2 * nd.l + 1; ++M) o << " a" << out_slot(e, M) << " += we * " << vs(nd.depth, M) << ";";
+            o << " }\n";
+          }
+        for (int k : nd.kids) walk(k);
+        o << "}\n";
+      };
+      for (int r : T.roots) walk(r);
+      for (int s = 0; s < host.n_out; ++s) o << "  " << out_at(s, "O") << " = a" << s << ";\n";
+    } else {
+      for (int s = 0; s < host.n_out; ++s) o << "  const fp go" << s << " = " << out_at(s, "GO") << ";\n";
+      for (int i = 0; i < int(host.n_comp); ++i) o << "  fp gx" << i << " = 0;\n";
+      input_weights(false);
+      std::function<void(int)> walk = [&](int i) {
+        const auto& nd = T.nodes[size_t(i)];
+        const int d = nd.depth;
+        o << "{\n";
+        if (!nd.kids.empty()) values(nd);
+        for (int M = 0; M < 2 * nd.l + 1; ++M) o << "fp " << gs(d, M) << " = 0;\n";
+        auto it = wts.find(i);
+        if (it != wts.end())
+          for (int e : it->second) {
+            o << "{ const fp we = w[" << e << "LL * C];";
+            for (int M = 0; M < 2 * nd.l + 1; ++M) o << " " << gs(d, M) << " += we * go" << out_slot(e, M) << ";";
+            o << " }\n";
+          }
+        for (int k : nd.kids) walk(k);
+        for (const auto& t : nd.terms) {  // into the parent's gradient (or dE/dx) and dE/dx
+          o << "{ const fp s = " << lit(t.c) << " * " << gs(d, t.M) << "; ";
+          if (nd.parent < 0) o << "gx" << t.a << " += s * " << xs(t.b) << "; gx" << t.b << " += s * " << xs(t.a) << "; }\n";
+          else
+            o << gs(d - 1, t.a) << " += s * " << xs(t.b) << "; gx" << t.b << " += s * " << vs(d - 1, t.a) << "; }\n";
+        }
+        o << "}\n";
+      };
+      for (int r : T.roots) walk(r);
+      for (int i = 0; i < int(host.n_comp); ++i) {
+        const auto& B = host.ir_in.b[size_t(host.comp_block[size_t(i)])];
+        const std::string at = "GX[N * " + std::to_string(B.off) + "LL + (n * " + std::to_string(2 * B.l + 1) + "LL + " +
+                               std::to_string(host.comp_m[size_t(i)]) + ") * C + u]";
+        o << "  " << at << " = (ovw ? (fp)0 : " << at << ") + gx" << i << ";\n";
+      }
+    }
+    o << "}\n";
+    return o.str();
+  }
+
   // preorder ranges of at most `budget` lines (walk nodes plus pairs) each
   std::vector<std::pair<int, int>> dfs_parts(size_t budget) const {
     std::vector<std::pair<int, int>> parts;
@@ -677,7 +889,11 @@ struct CSymcon : COp {
   // compile every part's forward and backward kernel (NVRTC programs in parallel threads), then load them
   // the sources of every part's forward and backward kernel, then (several nodes per thread: for graphs of at
   // least sym_min_n nodes) the same for the multi-node kernels; `np` = number of parts
-  std::vector<std::string> part_sources(size_t& np) const {
+  std::vector<std::string> part_sources(size_t& np) {
+    if (tree_ok()) {  // the tree kernels: one forward and one backward program, no multi-node set
+      np = 1;
+      return {gen_tree(true), gen_tree(false)};
+    }
     const char* pe = std::getenv("TM_SYMCON_JIT_PART");
     const size_t budget = pe && *pe ? std::max<size_t>(1, size_t(std::atoll(pe))) : size_t(2000);
     const auto parts = dfs_parts(budget);
@@ -772,7 +988,7 @@ struct CSymcon : COp {
       mods.push_back(std::make_unique<cuda_detail::DriverModule>());
       CUfunction f = nullptr;
       if (mods.back()->load(cubins[j].data()) != CUDA_SUCCESS ||
-          cuModuleGetFunction(&f, *mods.back(), j % 2 ? "symcon_bwd_jit" : "symcon_fwd_jit") != CUDA_SUCCESS) {
+          cuModuleGetFunction(&f, *mods.back(), kernel_name(j % 2 == 0)) != CUDA_SUCCESS) {
         multi_state = 3;  // keep the one-node kernels
         return;
       }
@@ -784,6 +1000,9 @@ struct CSymcon : COp {
     multi_state = 2;
     prof_mark("symcon: multi-node kernels adopted");
     E.stale_graph();  // a captured graph holds the one-node kernels
+  }
+  const char* kernel_name(bool fwd) const {
+    return tree_state == 1 ? (fwd ? "symcon_fwd_tree" : "symcon_bwd_tree") : (fwd ? "symcon_fwd_jit" : "symcon_bwd_jit");
   }
   bool build_parts(CudaEngineImpl& E) {
     const std::string arch = nvrtc_architecture(E.device);
@@ -835,7 +1054,7 @@ struct CSymcon : COp {
       CUfunction f = nullptr;
       auto load = [&] {
         return mods.back()->load(cubins[j].data()) == CUDA_SUCCESS &&
-               cuModuleGetFunction(&f, *mods.back(), j % 2 ? "symcon_bwd_jit" : "symcon_fwd_jit") == CUDA_SUCCESS;
+               cuModuleGetFunction(&f, *mods.back(), kernel_name(j % 2 == 0)) == CUDA_SUCCESS;
       };
       if (!load()) {
         // a cached cubin that does not load: compile this part again (overwriting the entry) and retry once
@@ -854,6 +1073,7 @@ struct CSymcon : COp {
     part_bwd_r = std::move(bwr);
     jit_fwd = part_fwd[0];
     jit_bwd = part_bwd[0];
+    tree_live = tree_state == 1;
     return true;
   }
 
@@ -900,7 +1120,13 @@ struct CSymcon : COp {
       }
     }
     if (dfs) {
-      if (!build_parts(E)) E.notify(symcon_fail_notice);
+      bool ok = build_parts(E);
+      if (!ok && tree_state == 1) {  // the tree kernels did not build: the depth-first walk kernels
+        tree_state = 2;
+        drop_kept();
+        ok = build_parts(E);
+      }
+      if (!ok) E.notify(symcon_fail_notice);
     } else {
       static const char* const fns[] = {"symcon_fwd_jit", "symcon_bwd_jit", nullptr};
       if (!nvrtc_load(gen_src(), "symcon.cu", E.device, jit_mod, fns)) {
@@ -923,7 +1149,7 @@ struct CSymcon : COp {
       cuFuncGetAttribute(&rb, CU_FUNC_ATTRIBUTE_NUM_REGS, jit_bwd);
       cuFuncGetAttribute(&lb, CU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES, jit_bwd);
       fprintf(stderr, "symcon: NVRTC kernels ready (%s; %zu walk nodes, %zu pairs, %zu part(s); registers/local "
-              "bytes of the first fwd %d/%d, bwd %d/%d)\n", dfs ? "depth-first" : "stored monomials", host.walk.size(),
+              "bytes of the first fwd %d/%d, bwd %d/%d)\n", tree_live ? "coupling trees" : dfs ? "depth-first" : "stored monomials", host.walk.size(),
               host.wpairs.size(), part_fwd.size(), rf, lf, rb, lb);
     }
   }
@@ -932,6 +1158,14 @@ struct CSymcon : COp {
     if (jit_fwd) {
       long long Nn = E.gv.N;
       int Ci = d.C;
+      if (tree_live) {
+        const void* a_sp = E.gv.species.p; const void* a_el = el_slot.p; const void* a_in = E.val(in[0]).data.p;
+        void* a_O = E.val(out).data.p; const void* a_w = tree_w.p;
+        void* args[] = {&Nn, &a_sp, &a_el, &a_in, &a_O, &a_w};
+        if (cuLaunchKernel(jit_fwd, unsigned((Nn * Ci + 127) / 128), 1, 1, 128, 1, 1, 0, E.stream, args, nullptr) != CUDA_SUCCESS)
+          throw cuda_detail::RuntimeError("NVRTC symcon forward launch failed");
+        return;
+      }
       const void* a_sp = E.gv.species.p; const void* a_el = el_slot.p;
       const void* a_in = E.val(in[0]).data.p; void* a_O = E.val(out).data.p;
       std::vector<const void*> cfs;
@@ -961,6 +1195,15 @@ struct CSymcon : COp {
     if (jit_bwd) {
       long long Nn = E.gv.N;
       int Ci = d.C;
+      if (tree_live) {
+        const void* a_sp = E.gv.species.p; const void* a_el = el_slot.p; const void* a_in = E.val(in[0]).data.p;
+        const void* a_GO = E.val(out).grad.p; void* a_GX = E.val(in[0]).grad.p; const void* a_w = tree_w.p;
+        int ovw_i = ovw(0) ? 1 : 0;  // every (node, channel) thread writes every input component
+        void* args[] = {&Nn, &a_sp, &a_el, &a_in, &a_GO, &a_GX, &a_w, &ovw_i};
+        if (cuLaunchKernel(jit_bwd, unsigned((Nn * Ci + 127) / 128), 1, 1, 128, 1, 1, 0, E.stream, args, nullptr) != CUDA_SUCCESS)
+          throw cuda_detail::RuntimeError("NVRTC symcon backward launch failed");
+        return;
+      }
       const void* a_sp = E.gv.species.p; const void* a_el = el_slot.p;
       const void* a_in = E.val(in[0]).data.p; const void* a_GO = E.val(out).grad.p; void* a_GX = E.val(in[0]).grad.p;
       std::vector<const void*> cfs;

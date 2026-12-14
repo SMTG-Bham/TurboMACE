@@ -406,3 +406,44 @@ def test_models_without_domain_support_are_refused():
         DomainSystem(SimpleNamespace(supports_domains=False), at, comm)
     with pytest.raises(NotImplementedError, match="HIP"):
         DomainSystem(SimpleNamespace(is_hip=True), at, comm)
+
+
+def test_automatic_counts_only_choice_stores_edges_where_every_rank_has_room(monkeypatch):
+    """TM_DD_COUNTS unset: a rank that would regenerate its edges stores them instead when the stored list and graph
+    build fit (36 bytes per edge plus 2 GiB), from the last build's edges or a density estimate on the first; from
+    2^21 rows, or when any rank lacks room (the all-reduced flag), the counts-only graph stays."""
+    from turbomace import model as model_mod
+
+    GiB = 1 << 30
+    reduced = []
+
+    def allreduce(t, op="sum"):
+        reduced.append(op)
+        t.fill_(float(peer_no_room))
+        return t
+
+    def system(size=1, stats=None):
+        grid = SimpleNamespace(cell=np.eye(3) * 230.0)  # 1.2167e7 A^3
+        return SimpleNamespace(stats=stats or {}, grid=grid, comm=SimpleNamespace(size=size, allreduce=allreduce),
+                               tm=SimpleNamespace(r_max=5.5), skin=0.5)
+
+    def choose(sys_, wanted, rows, free, n_own=1_000_000):
+        monkeypatch.setattr(model_mod, "_free_bytes", lambda dev: free)
+        return DomainSystem._counts_only(sys_, wanted, rows, n_own, "cpu")
+
+    peer_no_room = 0
+    rows = 1_200_000  # first build: 1e6 owned in 230^3 A^3, 1.2e6 rows within 6 A: 1.34e8 edges (1.5 margin), 6.5 GiB
+    assert not choose(system(), False, rows, 0)  # a rank that would not regenerate stays stored
+    assert choose(system(), True, 1 << 21, 1 << 50)  # always counts-only from 2^21 rows
+    assert not choose(system(), True, rows, 7 * GiB)  # room for the estimate: stored edges
+    assert choose(system(), True, rows, 6 * GiB)  # no room: counts-only, as before
+    last = dict(edges=100_000_000, owned=1_000_000, ghosts=200_000)  # 1.1e8 edges at the same rows: 5.7 GiB
+    assert not choose(system(stats=last), True, rows, 6 * GiB)
+    assert choose(system(stats=last), True, rows, 5 * GiB)
+    assert reduced == []  # one rank: no collective
+    peer_no_room = 1  # another rank lacks room: every wanting rank keeps the counts-only graph
+    assert choose(system(size=8, stats=last), True, rows, 6 * GiB)
+    assert not choose(system(size=8, stats=last), False, rows, 6 * GiB)
+    peer_no_room = 0
+    assert not choose(system(size=8, stats=last), True, rows, 6 * GiB)
+    assert reduced == ["max"] * 3
