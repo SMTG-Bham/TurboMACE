@@ -510,6 +510,8 @@ inline RecvFn recv_block_fn(int nh, int np) {
 //   r[k]   = sum_u w h[m1] go[M_k]           dE/dT of pair k of e'
 // recv_block computes the first and third; the second is today's sender term (send_instr), which forms the same
 // s again. Hubs of one row may repeat in a block (pieces of a hub), so gh is not restrict.
+// Every multiply-add is simd::vmadd / simd::madd (one rounding with FMA whatever GCC contracts), as in recv_block,
+// so the bits do not depend on the code around a call (the channel count a template constant or not).
 #if defined(__GNUC__) && !defined(__clang__) && !defined(__CUDACC__)
 #define TM_OP_UNROLL _Pragma("GCC unroll 16")
 #else
@@ -553,16 +555,16 @@ void op_block(const real* xb, const real* yb, const int32_t* hub, const int32_t*
         const vec wx = wv * xv;
         vec yv = simd::in_reg(simd::load(y[h * NP] + o));
         vec s = tv[h * NP] * yv;
-        d[h * NP][c] += wx * yv;
+        d[h * NP][c] = simd::vmadd(wx, yv, d[h * NP][c]);
         TM_OP_UNROLL
         for (int i = 1; i < NP; ++i) {
           const int k = h * NP + i;
           yv = simd::in_reg(simd::load(y[k] + o));
-          s += tv[k] * yv;
-          d[k][c] += wx * yv;
+          s = simd::vmadd(tv[k], yv, s);
+          d[k][c] = simd::vmadd(wx, yv, d[k][c]);
         }
-        gw += xv * s;
-        simd::store(gh[h] + o, simd::load(gh[h] + o) + wv * s);
+        gw = simd::vmadd(xv, s, gw);
+        simd::store(gh[h] + o, simd::vmadd(wv, s, simd::load(gh[h] + o)));
       }
       simd::store(gwb + o, gw);
     }
@@ -584,15 +586,15 @@ void op_block(const real* xb, const real* yb, const int32_t* hub, const int32_t*
     for (int h = 0; h < NH; ++h) {
       const real xv = x[h][u], wx = wv * xv;
       real s = ts[h * NP] * y[h * NP][u];
-      r[h * NP] += wx * y[h * NP][u];
+      r[h * NP] = simd::madd(wx, y[h * NP][u], r[h * NP]);
       TM_OP_UNROLL
       for (int i = 1; i < NP; ++i) {
         const int k = h * NP + i;
-        s += ts[k] * y[k][u];
-        r[k] += wx * y[k][u];
+        s = simd::madd(ts[k], y[k][u], s);
+        r[k] = simd::madd(wx, y[k][u], r[k]);
       }
-      gw += xv * s;
-      gh[h][u] += wv * s;
+      gw = simd::madd(xv, s, gw);
+      gh[h][u] = simd::madd(wv, s, gh[h][u]);
     }
     gwb[u] = gw;
   }
@@ -2263,7 +2265,7 @@ struct ConvOp : Op {
             for (int pi = 0; pi < npair; ++pi) {
               const real gp = gt[pi];
               for (int k = I.pair_k[pi]; k < I.pair_k[pi + 1]; ++k)
-                gY2[I.sh_off + I.tm2[k]] += I.tcg[k] * gp;
+                gY2[I.sh_off + I.tm2[k]] = simd::madd(I.tcg[k], gp, gY2[I.sh_off + I.tm2[k]]);
             }
           }
           TM_PC(Recv);
