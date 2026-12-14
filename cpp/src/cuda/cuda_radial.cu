@@ -23,7 +23,7 @@ __global__ void k_node_div(int64_t N, int nb, const int64_t* boff, const int64_t
 }
 __global__ void k_node_div_bwd(int64_t N, int nb, const int64_t* boff, const int64_t* bw, fp a,
                                fp b, const fp* rho, const fp* y, const fp* gy,
-                               fp* gx, fp* grho, bool set_gx) {
+                               fp* gx, fp* grho, bool set_gx, bool set_grho = false) {
   __shared__ fp wsum[32];
   const int64_t n = blockIdx.x;
   const fp inv = 1.0 / (a * rho[n] + b);
@@ -31,8 +31,9 @@ __global__ void k_node_div_bwd(int64_t N, int nb, const int64_t* boff, const int
   for (int k = 0; k < nb; ++k) {
     const int64_t base = N * boff[k] + n * bw[k];
     for (int64_t q = threadIdx.x; q < bw[k]; q += blockDim.x) {
-      if (gx) gx[base + q] = (set_gx ? fp(0) : gx[base + q]) + gy[base + q] * inv;
-      acc += gy[base + q] * y[base + q];
+      const fp g = gy[base + q];  // (read once: gx may be gy, scaled in place by a folded node_div)
+      if (gx) gx[base + q] = (set_gx ? fp(0) : gx[base + q]) + g * inv;
+      acc += g * y[base + q];
     }
   }
   if (!grho) return;  // uniform
@@ -43,7 +44,7 @@ __global__ void k_node_div_bwd(int64_t N, int nb, const int64_t* boff, const int
   if (threadIdx.x == 0) {
     fp t = 0;
     for (int w = 0; w < int(blockDim.x >> 5); ++w) t += wsum[w];  // fixed order: deterministic
-    grho[n] += -a * t * inv;
+    grho[n] = (set_grho ? fp(0) : grho[n]) + -a * t * inv;  // (set: from a zero in a register, the same bits)
   }
 }
 
@@ -71,8 +72,8 @@ __device__ __forceinline__ float4 nd_fma(float4 g, float s, float4 c) {
 __device__ __forceinline__ double2 nd_fma(double2 g, double s, double2 c) { return make_double2(c.x + g.x * s, c.y + g.y * s); }
 
 template <int V>
-__global__ void k_node_div_v(int64_t N, NdBlocks B, fp a, fp b, const fp* __restrict__ rho, const fp* __restrict__ x,
-                             fp* __restrict__ y) {
+__global__ void k_node_div_v(int64_t N, NdBlocks B, fp a, fp b, const fp* __restrict__ rho, const fp* x,
+                             fp* y) {  // (x may be y: a folded node_div in place)
   using T = typename NdVec<V>::T;
   const int64_t n = blockIdx.x;
   const fp inv = fp(1) / (a * rho[n] + b);
@@ -97,8 +98,8 @@ struct NdEdgeSum {
 };
 template <int V, bool ES = false>
 __global__ void k_node_div_bwd_v(int64_t N, NdBlocks B, fp a, fp b, const fp* __restrict__ rho, const fp* __restrict__ y,
-                                 const fp* __restrict__ gy, fp* gx, fp* grho, bool set_gx, DSpline sp,
-                                 NdEdgeSum es) {
+                                 const fp* gy, fp* gx, fp* grho, bool set_gx, DSpline sp,  // (gx may be gy)
+                                 NdEdgeSum es, bool set_grho = false) {
   using T = typename NdVec<V>::T;
   __shared__ fp wsum[32];
   __shared__ fp go_s;
@@ -125,7 +126,7 @@ __global__ void k_node_div_bwd_v(int64_t N, NdBlocks B, fp a, fp b, const fp* __
     fp t = 0;
     for (int w = 0; w < int(blockDim.x >> 5); ++w) t += wsum[w];  // fixed order: deterministic
     if constexpr (ES) go_s = fp(0) + -a * t * inv;  // as the zeroed rho gradient plus this op's term
-    else grho[n] += -a * t * inv;
+    else grho[n] = (set_grho ? fp(0) : grho[n]) + -a * t * inv;
   }
   if constexpr (ES) {
     __syncthreads();
@@ -1167,12 +1168,10 @@ struct CNodeDiv : COp {
   }
   NdBlocks vb{};
   static bool al(const void* p) { return (reinterpret_cast<uintptr_t>(p) & 15u) == 0; }
-  void forward(CudaEngineImpl& E) override {
-    if (E.gv.N == 0) return;
-    const fp* x = E.val(in[0]).data.p;
-    fp* y = E.val(out).data.p;
+  // y = x / (a rho + b) (x may be y: a folded node_div in place); es: rho's edge_sum forward done here too
+  void run_fwd(CudaEngineImpl& E, const fp* x, fp* y, CEdgeSum* es) {
     if (vb.nb && al(x) && al(y)) {
-      if (CEdgeSum* es = fuse_fwd(E)) {
+      if (es) {
         k_node_div_es_v<kV><<<unsigned(E.gv.N), 128, 0, E.stream>>>(E.gv.N, vb, a, b, E.val(in[1]).data.p, x, y,
                                                                      spline_of(E, es->in[0]), es_args(E, *es));
         return;
@@ -1183,28 +1182,37 @@ struct CNodeDiv : COp {
     k_node_div<<<unsigned(E.gv.N), 128, 0, E.stream>>>(E.gv.N, nb, boff.p, bw.p, a, b,
                                                           E.val(in[1]).data.p, x, y);
   }
-  void backward(CudaEngineImpl& E) override {
-    DValue& X = E.val(in[0]);
+  // dE/drho (or rho's edge_sum backward, fused) from y and gy; gx (when not null) set to or increased by gy / (a rho
+  // + b); gx may be gy (in place)
+  // set_grho: dE/drho is set, not added to (its first writer, TM_ZERO_FOLD; a folded node_div only)
+  void run_bwd(CudaEngineImpl& E, const fp* y, const fp* gy, fp* gx, bool set_gx, bool set_grho = false) {
     DValue& Rho = E.val(in[1]);
-    if (E.gv.N == 0) return;
-    fp* gx = X.needs_grad ? X.grad.p : nullptr;
-    if (vb.nb && al(E.val(out).data.p) && al(E.val(out).grad.p) && (!gx || al(gx))) {
+    if (vb.nb && al(y) && al(gy) && (!gx || al(gx))) {
       CEdgeSum* es = fused_edge_sum(E);
       if (es && Rho.needs_grad) {
         k_node_div_bwd_v<kV, true><<<unsigned(E.gv.N), 128, 0, E.stream>>>(
-            E.gv.N, vb, a, b, Rho.data.p, E.val(out).data.p, E.val(out).grad.p, gx, Rho.grad.p, ovw(0),
-            spline_of(E, es->in[0]), es_args(E, *es));
+            E.gv.N, vb, a, b, Rho.data.p, y, gy, gx, Rho.grad.p, set_gx, spline_of(E, es->in[0]), es_args(E, *es));
         es->bwd_done = true;
         return;
       }
       k_node_div_bwd_v<kV><<<unsigned(E.gv.N), 128, 0, E.stream>>>(
-          E.gv.N, vb, a, b, Rho.data.p, E.val(out).data.p, E.val(out).grad.p, gx,
-          Rho.needs_grad ? Rho.grad.p : nullptr, ovw(0), DSpline{}, NdEdgeSum{});
+          E.gv.N, vb, a, b, Rho.data.p, y, gy, gx, Rho.needs_grad ? Rho.grad.p : nullptr, set_gx, DSpline{},
+          NdEdgeSum{}, set_grho);
       return;
     }
-    k_node_div_bwd<<<unsigned(E.gv.N), 128, 0, E.stream>>>(
-        E.gv.N, nb, boff.p, bw.p, a, b, Rho.data.p, E.val(out).data.p, E.val(out).grad.p,
-        X.needs_grad ? X.grad.p : nullptr, Rho.needs_grad ? Rho.grad.p : nullptr, ovw(0));
+    k_node_div_bwd<<<unsigned(E.gv.N), 128, 0, E.stream>>>(E.gv.N, nb, boff.p, bw.p, a, b, Rho.data.p, y, gy, gx,
+                                                              Rho.needs_grad ? Rho.grad.p : nullptr, set_gx, set_grho);
+  }
+  void forward(CudaEngineImpl& E) override {
+    if (E.gv.N == 0) return;
+    const fp* x = E.val(in[0]).data.p;
+    fp* y = E.val(out).data.p;
+    run_fwd(E, x, y, vb.nb && al(x) && al(y) ? fuse_fwd(E) : nullptr);
+  }
+  void backward(CudaEngineImpl& E) override {
+    DValue& X = E.val(in[0]);
+    if (E.gv.N == 0) return;
+    run_bwd(E, E.val(out).data.p, E.val(out).grad.p, X.needs_grad ? X.grad.p : nullptr, ovw(0));
   }
   bool may_overwrite(int q) const override { return q == 0 && in[0] != in[1]; }
 };
@@ -1221,6 +1229,93 @@ CEdgeSum* CNodeDiv::fused_edge_sum(CudaEngineImpl& E) {
   }
   return uses == 1 ? es : nullptr;
 }
+
+// A node_div folded into the linear that makes its input (TM_LIN_DIV): its kernels, run in place
+struct NdFold : NodeDivFold {
+  std::unique_ptr<CNodeDiv> nd;
+  void forward_inplace(CudaEngineImpl& E, fp* y) override {
+    if (E.gv.N > 0) nd->run_fwd(E, y, y, nullptr);
+  }
+  void backward(CudaEngineImpl& E, const fp* y, fp* g, bool scale_g, bool set_grho) override {
+    if (E.gv.N > 0) nd->run_bwd(E, y, g, scale_g ? g : nullptr, true, set_grho);
+  }
+};
+
+}  // namespace
+
+// node_div(x, rho) with x = linear(...) read by nothing else becomes the linear itself: it reads rho as a second
+// input and writes y = x / (a rho + b) in x's place, its output kernels multiplying by 1 / (a rho + b) (the
+// node_div's arithmetic, so the same bits; others: the node_div kernel in place), which saves the node_div's pass
+// over x and y (two of the forward's three passes over the density-normalised messages; MACE-MPA-0, MP-0b3). The
+// backward adds dE/drho and scales dE/dy to dE/dx in place before the linear's own backward, as the node_div did.
+// The node_div's readers read x instead; its output is left unused (DValue::folded). rho's producer (the
+// edge_sum) moves before the linear when it reads only values made before it. In program order, before any plan.
+void fold_node_divs(CudaEngineImpl& E) {
+  static const bool on = env_on("TM_LIN_DIV");
+  if (!on) return;
+  auto& ops = E.ops;
+  bool any = false;
+  for (auto& op : ops) any = any || dynamic_cast<CNodeDiv*>(op.get()) != nullptr;
+  if (!any) return;
+  // program order (a tiled plan may have moved ops): the next plan orders them again
+  E.reorder_ops(false);
+  E.plan_key[0] = -1;
+  E.stale_graph();
+  auto listed = [](const std::vector<int>& v, int k) { return std::find(v.begin(), v.end(), k) != v.end(); };
+  bool changed = false;
+  for (int j = 0; j < int(ops.size()); ++j) {
+    auto* nd = dynamic_cast<CNodeDiv*>(ops[size_t(j)].get());
+    if (!nd || nd->in.size() != 2 || nd->out < 0) continue;
+    const int m = nd->in[0], rho = nd->in[1], o = nd->out;
+    if (m == rho || listed(E.out_values, o) || listed(E.grad_out_values, o) || listed(E.out_values, m) ||
+        listed(E.grad_out_values, m))
+      continue;
+    int li = -1, ri = -1, uses = 0;
+    for (int i = 0; i < int(ops.size()); ++i) {
+      if (ops[size_t(i)]->out == m) li = i;
+      if (ops[size_t(i)]->out == rho) ri = i;
+      for (int v : ops[size_t(i)]->in) uses += v == m;
+    }
+    if (li < 0 || li > j || ri < 0 || ri > j || uses != 1) continue;
+    if (ops[size_t(li)]->tag != "linear" && ops[size_t(li)]->tag != "elem_linear") continue;
+    bool early = true;  // rho's producer can run before the linear
+    if (ri > li)
+      for (int v : ops[size_t(ri)]->in)
+        for (int i = li; i < int(ops.size()); ++i) early = early && ops[size_t(i)]->out != v;
+    if (!early) continue;
+    auto f = std::make_unique<NdFold>();
+    NdFold* fr = f.get();
+    f->a = nd->a;
+    f->b = nd->b;
+    f->rho = rho;
+    std::unique_ptr<NodeDivFold> fb = std::move(f);
+    if (!ops[size_t(li)]->fold_node_div(fb)) continue;
+    fr->nd.reset(static_cast<CNodeDiv*>(ops[size_t(j)].release()));
+    ops.erase(ops.begin() + j);
+    ops[size_t(li)]->in.push_back(rho);
+    if (ri > li) {
+      auto p = std::move(ops[size_t(ri)]);
+      ops.erase(ops.begin() + ri);
+      ops.insert(ops.begin() + li, std::move(p));
+    }
+    for (auto& op : ops)
+      for (int& v : op->in)
+        if (v == o) v = m;
+    DValue& V = E.val(o);
+    V.folded = true;
+    V.needs_grad = false;
+    V.kind = Kind::NodeFeat;
+    V.ir = Irreps{};
+    V.data = Slot{};
+    V.grad = Slot{};
+    changed = true;
+    --j;  // (the op after the node_div is at j now)
+  }
+  if (changed)
+    for (size_t i = 0; i < ops.size(); ++i) ops[i]->order = int(i);
+}
+
+namespace {
 
 void CEdgeSum::forward(CudaEngineImpl& E) {
   bwd_done = false;

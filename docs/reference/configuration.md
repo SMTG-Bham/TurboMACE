@@ -169,7 +169,7 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | `TM_COUNTS_GRAPH=0/1` | Use stored (0) or counts-only (1) graphs in eligible large CUDA compute calls. |
 | `TM_COUNTS_OFFLOAD=0` | Ignore prior host offload when choosing a counts-only graph. |
 | `TM_COUNTS_REGEN=0` | Limit edge regeneration after offload materialisation to lazy tile lists. |
-| `TM_DD_COUNTS=0/1` | Use stored (0) or counts-only (1) graphs for CUDA domain decomposition. The default follows cell-list retention. |
+| `TM_DD_COUNTS=0/1` | Use stored (0) or counts-only (1) graphs for CUDA domain decomposition. By default, ranks that keep a cell list for edge regeneration (from 2^20 rows) store their edges when every such rank has room for them (36 bytes per edge plus 2 GiB), and use counts-only graphs from 2^21 rows or when any rank lacks room. |
 | `TM_ENGINE_RESERVE=0` | Disable reservations for memory needed by MD and relaxation alongside the CUDA engine. |
 | `TM_H_ALLOC=1` | Use cudaHostAlloc for pinned offload buffers. |
 | `TM_H_CHUNKED=0`, `TM_H_CHUNK_KB=n` | Disable chunked host-offload registration or choose its chunk size in KiB (default 128 MiB). |
@@ -207,6 +207,7 @@ Set these before launching Python. The timing of reads varies by switch. This li
 
 | Setting | Effect |
 | --- | --- |
+| `TM_ADD_BWD2=0` | Write the two input gradients of a CUDA add in separate launches. |
 | `TM_ATT_ALIAS=1` | Reuse attention edge weights as their gradient buffer on CUDA, subject to compatible passes and `TM_ATT_OVW`. |
 | `TM_CONV_FWD_BOUNDS=n` | Set the occupancy launch bound for specialised CUDA forward convolutions (default 4 fp32, 2 fp64). Use 0 to omit the bound. |
 | `TM_CONV_GHBUF=0/1` | Disable (0) or request (1) buffering of per-edge input gradients on CUDA. Automatic selection depends on free memory and checkpointing. `TM_CONV_GHBUF_MIN` and `TM_CONV_GHBUF_SUB` tune eligibility and subdivision. |
@@ -216,8 +217,9 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | `TM_ENERGY_FUSE=0` | Use separate CUDA kernels for readout and energy terms. |
 | `TM_FWD_J=1/2/4`, `TM_FWD_JW=n` | Choose 1, 2 or 4 CUDA warps per node and channel slab. `TM_FWD_JW` sets the automatic warp target per SM (40 fp32, 32 fp64). |
 | `TM_GRAPH_MAX=n` | Set the upper atom-count threshold for automatic CUDA graph replay (default 1280, exclusive). |
+| `TM_LIN_DIV=0/1` | Keep CUDA density normalisation (`node_div`) as its own pass (0) instead of folding it into the linear layer before it, or fold only its forward pass (1). |
 | `TM_LIN_NARROW=0/1` | Select the CUDA small-row kernel for narrow linear layers. |
-| `TM_LIN_SMALL=0/1`, `TM_LIN_SMALL_N=n`, `TM_LIN_SMALL_CTA=n`, `TM_LIN_SMALL_RM=2/4`, `TM_LIN_SMALL_KCD=1/2` | Select the small-graph CUDA linear kernel. Automatic size limits are 1280 fp32 and 512 fp64 atoms. CTA, RM and KCD tune block occupancy, rows per thread and splitting. |
+| `TM_LIN_SMALL=0/1`, `TM_LIN_SMALL_N=n`, `TM_LIN_SMALL_CTA=n`, `TM_LIN_SMALL_RM=2/4`, `TM_LIN_SMALL_KCD=1/2` | Select the small-graph CUDA linear kernel. Automatic size limits are 768 fp32 and 512 fp64 atoms. CTA, RM and KCD tune block occupancy, rows per thread and splitting. |
 | `TM_LIN_TC=0/1`, `TM_LIN_TC_CHAIN=1/2/4` | Select compensated TF32 tensor-core linears in CUDA fp32. The default uses them above the small-graph cutoff on eligible layers. CHAIN sets the accumulation-chain count. |
 | `TM_LIN_TC2=0/1`, `TM_LIN_TC2_N=n` | Select the larger tile variant of CUDA's compensated tensor-core linear kernel and its size threshold. |
 | `TM_NVRTC_HELPER=0/1/path` | Use in-process compilation (0), the installed background helper (1), or a helper path. Background compilation requires a writable kernel cache. |
@@ -228,8 +230,10 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | `TM_REX_VALUES=0` | Compute exact radial derivatives during the tiled CUDA forward pass. |
 | `TM_REX_VIEW=0` | Keep full-graph exact radial weights in tiled CUDA calls. |
 | `TM_SPLINE_PLANES=0` | Use interleaved fp64 CUDA spline coefficients. |
-| `TM_SYMCON_ATOMS=n`, `TM_SYMCON_ATOMS_BWD=n`, `TM_SYMCON_ATOMS_N=n` | Tune nodes per CUDA symmetric-contraction thread (1–8) and minimum graph size (default 8192 nodes). Defaults are 4 forward, 4 fp32 backward and 2 fp64 backward. |
+| `TM_SYMCON_ATOMS=n`, `TM_SYMCON_ATOMS_BWD=n`, `TM_SYMCON_ATOMS_N=n` | Tune nodes per thread (1–8) and minimum graph size (default 8192 nodes) of CUDA's depth-first symmetric-contraction kernels. Defaults are 4 forward, 4 fp32 backward and 2 fp64 backward. The coupling-tree kernels run one node per thread. |
 | `TM_SYMCON_JIT_MAX=n` | Set the largest specialised CUDA symmetric contraction (default 20,000 terms). |
+| `TM_SYMCON_TREE=0` | Use the depth-first monomial walk for CUDA symmetric contractions instead of coupling trees. |
+| `TM_SYMCON_TREE_MAX=n` | Set the largest coupling tree in product terms (default 4000). Larger trees use the depth-first walk. |
 | `TM_TABLE_DEVICE=0` | Build CUDA spline tables on the host. The default uses the GPU and falls back to the host if GPU scratch allocation fails. |
 | `TM_TAIL_FOLD=0` | Run CUDA final per-system reductions separately. |
 | `TM_TAIL_SMALL=0/1` | Select the small CUDA force/virial reduction (automatic through 1280 atoms). |

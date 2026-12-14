@@ -8,7 +8,7 @@ build-backend = "scikit_build_core.build"
 
 [project]
 name = "turbomace-cuda12"
-version = "0.1.0"
+version = "0.1.1"
 description = "CUDA 12 GPU engine for TurboMACE (install with turbomace[cuda12])"
 readme = "README.md"
 license = "MIT AND LGPL-3.0-or-later AND Apache-2.0"
@@ -25,7 +25,7 @@ classifiers = [
 ]
 requires-python = ">=3.10"
 # Exactly this turbomace: the module replaces turbomace's own extension module, so the two must be one build
-dependencies = ["turbomace==0.1.0"]
+dependencies = ["turbomace==0.1.1"]
 
 [project.urls]
 Repository = "https://github.com/SMTG-Bham/TurboMACE"
@@ -51,7 +51,7 @@ TURBOMACE_LAMMPS_LIB = "OFF"
 build = "cp310-* cp311-* cp312-* cp313-* cp314-*"
 skip = "*-musllinux_* *-win32 *_i686"
 archs = ["x86_64"]
-# No test here: the wheel requires turbomace==0.1.0 from PyPI (tested on a GPU machine with the turbomace wheel)
+# No test here: the wheel requires turbomace==0.1.1 from PyPI (tested on a GPU machine with the turbomace wheel)
 
 [tool.cibuildwheel.linux]
 manylinux-x86_64-image = "manylinux_2_28"
