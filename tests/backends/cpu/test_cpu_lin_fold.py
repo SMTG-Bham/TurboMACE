@@ -72,9 +72,18 @@ def test_switch_off_and_default_lowering_keep_the_exported_ops(variant_cases, mo
     assert len(plain) == len(_calls(prog, False)[0])
 
 
-@pytest.mark.parametrize("name", ["embedding", "embedding_density"])
-def test_node_input_programs_are_left_alone(name, variant_cases):
-    for prog, _ in variant_cases(name):
+@pytest.mark.parametrize("name", ["embedding", "embedding_density", "bias_readout_multihead"])
+def test_node_input_and_multi_head_programs_are_left_alone(name, variant_cases):
+    """Node-input programs, and every program of a model with several heads: each head's single-head program, as the
+    multi-head program (which reads the head index as a node input) must give each structure its head's bits."""
+    from turbomace.export.mace_export import export_model
+    from support.helpers import make_model
+    from support.model_cases import VARIANTS
+
+    progs = [p for p, _ in variant_cases(name)]
+    if VARIANTS[name].get("heads"):
+        progs.append(export_model(make_model(**VARIANTS[name]), heads="all"))
+    for prog in progs:
         plain, ids = _calls(prog, False)
         folded, fids = _calls(prog, True)
         assert [c[0] for c in plain] == [c[0] for c in folded]
