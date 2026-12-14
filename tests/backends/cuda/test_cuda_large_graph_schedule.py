@@ -63,7 +63,8 @@ def test_large_graph_dispatch_and_replay(tmp_path, precision, channels, options)
     }
     # Compare each ordered-record fallback to its own one-channel reference.
     # Changing the order of an edge sum can legitimately change its last bits.
-    if not options:
+    # The fp64 atomic receiver also supports the interleaved spline fallback.
+    if not options or precision == "fp64":
         cases["atomic"] = {"TM_DETERMINISTIC": "0", "TM_CONV_ATOMIC": "1"}
     for name, overrides in cases.items():
         env = python_env(

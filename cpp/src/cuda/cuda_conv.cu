@@ -2761,6 +2761,14 @@ struct CConv : COp {
         o << "        const float2 ab_ = reinterpret_cast<const float2*>(row)[col];\n"
              "        const float2 cd_ = mx_cd(reinterpret_cast<const unsigned*>(row + 2 * MXN)[col]);\n"
              "        const fp w = ab_.x + sm_ * ab_.y + t2 * cd_.x + t3 * cd_.y, dw = ab_.y + d2 * cd_.x + d3 * cd_.y;\n";
+      else if (packed64 && paired_planes())
+        // The launch verifies the two coefficient planes. Reuse the forward
+        // Horner steps y = c + t*d and z = b + t*y in the derivative
+        // z + t*(y + t*d), keeping the deterministic kernels unchanged.
+        o << "        const double2 ab_ = reinterpret_cast<const double2*>(row)[col];\n"
+             "        const double2 cd_ = reinterpret_cast<const double2*>(row)[sp.n_out+col];\n"
+             "        const fp y_ = cd_.x + t * cd_.y, z_ = ab_.y + t * y_;\n"
+             "        const fp w = ab_.x + t * z_, dw = z_ + t * (y_ + t * cd_.y);\n";
       else if (paired)  // Evaluate the spline and derivative together, from the same four fp32 coefficients.
         o << "        fp a_, b_, c_, d_;\n        sp.coef(row, col, a_, b_, c_, d_);\n"
              "        fp w = a_ + t * b_, dw = b_;\n"
@@ -5112,7 +5120,14 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     // atomic dE/dH (default; TM_DETERMINISTIC=1 off): one receiver pass that also adds dE/dH[sender] with
     // atomics, for the whole untiled graph read from H itself; tiles, the host offload cache, halo overlap and the
     // fused pass keep the deterministic passes (rows where planned, else the sender pass)
-    const CUfunction kga = k_recv_ga(E);
+    CUfunction kga = k_recv_ga(E);
+    if constexpr (sizeof(fp) == 8) {
+      // A different physical pitch needs the general receiver and sender.
+      if (kga && sm100 && spline_w(E) && paired_planes()) {
+        const DSpline table = spl(E);
+        if (table.cstride != 2 || table.cdoff != 2 * table.n_out) kga = nullptr;
+      }
+    }
     const bool gx = ga_fixed(!spline_w(E));  // (fixed point; else float atomics)
     const bool ga = ga_take(E) && kga && Hv.needs_grad && !fz && !hx && k_recv(E) && !split_on(E, 'r') &&
                     E.gv.n0 == 0 && E.gv.N == E.g.N && !E.geo_tiled && hi.H == Hv.data.p && Hv.grad.p;
