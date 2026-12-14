@@ -16,6 +16,14 @@
 - CUDA: the symmetric contraction evaluates coupling trees, 1.9x faster (BaTiO3 20,480 atoms: 1.44 -> 0.75 ms fp32);
   `TM_SYMCON_TREE=0` keeps the monomial walk (#752).
 
+### Added
+
+- Replica exchange in `turbomace.md` reports the exchange balance per neighbouring pair of the ladder. At equilibrium
+  the uphill attempts' acceptances sum to the number of downhill attempts. `result.exchange` gains `downhill`,
+  `uphill_acceptance` and `balance_z` (block errors), and a `TurboMACEWarning` flags a pair beyond `|z| > 6`. The sums
+  are device state with no host sync: about 0.3 ms of host time per attempt on CUDA, and under 1% at the default
+  interval of 100 steps (#736).
+
 ## 0.1.1 (2026-12-12)
 
 ### Fixes

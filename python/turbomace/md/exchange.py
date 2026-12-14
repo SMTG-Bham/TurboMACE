@@ -19,6 +19,15 @@ T. Okabe, M. Kawata, Y. Okamoto and M. Mikami, Chem. Phys. Lett. 335, 435 (2001)
   chain, for example) moves with the temperature.
 * Attempts alternate between the pairs ``(0, 1), (2, 3), ...`` and ``(1, 2), (3, 4), ...`` of the ladder (ranks by
   temperature), so every attempt's pairs are disjoint and run at once.
+* **Exchange balance.** If the two replicas are at equilibrium at their own temperatures, swapping them maps ``D`` to
+  ``-D`` and multiplies their joint weight by ``exp(D)``, so ``p(-D) = exp(D) p(D)`` over the attempts of a pair and
+
+      E[exp(D) 1(D < 0)] = P(D > 0):
+
+  the acceptance probabilities of the uphill attempts sum to the number of downhill ones, with no reference value.
+  A wrong rule breaks it (a wrong ``beta``, a missing ``P dV`` term, velocities not rescaled). The exchanger keeps
+  both sums per ladder pair, and block sums of their difference for its error; ``MDResult.exchange`` reports them
+  with a z-score and a :class:`~turbomace.TurboMACEWarning` flags a pair beyond ``|z| > 6``.
 
 In the driver the exchange is a component of the step (:class:`_Exchanger`) acting at ``POST_STEP`` after the
 thermostat and before a barostat, where the positions and volume are those at which the step's energy was evaluated.
@@ -39,12 +48,16 @@ import torch
 
 from .._hashrng import KEY_MUL, OFFSET, STEP_MUL, STREAM_MUL, rounds, unit
 from .._validation import count
+from .._warn import TurboMACEWarning
 from .component import Component, Stage
 
 __all__ = ["ReplicaExchange"]
 
 _STEP_MUL = STEP_MUL
 _STREAM_BASE = 1 << 23  # the exchange draws (far from the thermostats', barostats' and Monte-Carlo streams)
+BALANCE_BLOCKS = 32  # block sums of the exchange balance per ladder pair (lengths double when they are all full)
+BALANCE_WARN_Z = 6.0  # |z| above which the summary warns, once a pair has BALANCE_MIN_ATTEMPTS and 16 whole blocks
+BALANCE_MIN_ATTEMPTS = 100
 
 
 def exchange_stream(seed: int) -> int:
@@ -63,7 +76,8 @@ class ReplicaExchange:
     Pass it as ``run(..., exchange=ReplicaExchange(...))``. Each group's ladder is its members' ``temperature``
     values; members start at their own temperature and move along the ladder as swaps are accepted. The log's
     ``target_temperature`` of each structure records the temperature it holds (the replica-to-temperature map), and
-    ``MDResult.exchange`` the attempts and acceptances per ladder pair.
+    ``MDResult.exchange`` the attempts and acceptances per ladder pair, with the exchange balance (module docstring):
+    the number of downhill attempts against the summed acceptance of the uphill ones, and its z-score.
 
     Parameters
     ----------
@@ -179,13 +193,17 @@ class _Exchanger(Component):
     """The exchange as a step component (internal; built by :meth:`turbomace.md.MD.run`).
 
     ``members``: ``{structure id: (group number, group key, position in the group)}``; ``pressure`` in eV/A^3 for the
-    ``P dV`` term under NpT, else ``None``. State per system: ``kt`` (the temperature it holds, eV), ``attempts`` and
-    ``accepted`` (counters of ladder pair ``m`` of its group, kept on the group's ``m``-th member in the batch)."""
+    ``P dV`` term under NpT, else ``None``. State per system: ``kt`` (the temperature it holds, eV), and for ladder
+    pair ``m`` of its group, kept on the group's ``m``-th member in the batch: ``attempts`` and ``accepted``, and
+    ``balance``, one row of ``4 + BALANCE_BLOCKS`` values (one state tensor: the driver handles every state tensor at
+    every step): the attempts with ``D > 0`` (downhill), the sum of ``exp(D)`` over ``D < 0`` (uphill), the attempts
+    with a finite ``D``, the block length, and the block sums of ``1(D > 0) - exp(D) 1(D < 0)`` over consecutive
+    runs of block-length counted attempts (when all are full, neighbouring blocks merge and the length doubles)."""
 
     kind = "exchange"
     stages = (Stage.POST_STEP,)
     params = ("interval",)
-    state_tags = {"kt": "sys", "attempts": "sys", "accepted": "sys"}
+    state_tags = {"kt": "sys", "attempts": "sys", "accepted": "sys", "balance": "sys"}
 
     def __init__(self, interval, members, pressure=None, thermostat=None):
         self.interval = int(interval)
@@ -195,7 +213,40 @@ class _Exchanger(Component):
 
     def init_state(self, st):
         z = torch.zeros_like(st.kt)
-        return {"kt": st.kt.clone(), "attempts": z.clone(), "accepted": z.clone()}
+        balance = z.new_zeros((len(z), 4 + BALANCE_BLOCKS))
+        balance[:, 3] = 1.0  # the block length
+        return {"kt": st.kt.clone(), "attempts": z.clone(), "accepted": z.clone(), "balance": balance}
+
+    @staticmethod
+    def _accept(delta, u):
+        """The Metropolis decision ``u < min(1, exp(D))`` of each pair (``False`` for a non-finite ``D``)."""
+        return torch.isfinite(delta) & (u < torch.exp(torch.clamp(delta, max=0.0)))
+
+    @staticmethod
+    def _rescale(st, kt_new, kt):
+        """Momenta at the new temperature: velocities scaled by ``sqrt(T_new / T_old)``."""
+        st.vel.mul_(torch.sqrt(kt_new / kt)[st.system][:, None])
+
+    @staticmethod
+    def _balance(cs, home, delta):
+        """Add the attempts' ``D`` to the exchange-balance row of their pairs (``home``: the pairs' state rows)."""
+        b = cs["balance"]
+        S, width = b.shape
+        ok = torch.isfinite(delta)  # as in _accept, which rejects a non-finite D
+        d = torch.where(ok, delta, torch.zeros_like(delta))
+        down = (d > 0).to(d.dtype)
+        up = torch.where(d < 0, torch.exp(torch.clamp(d, max=0.0)), torch.zeros_like(d))
+        rows = b[home]
+        slot = torch.div(rows[:, 2], rows[:, 3], rounding_mode="floor").long()  # < BALANCE_BLOCKS: merged when full
+        base = home * width
+        index = torch.cat([base, base + 1, base + 2, base + 4 + slot])
+        b = b.reshape(-1).index_add(0, index, torch.cat([down, up, ok.to(d.dtype), down - up])).view(S, width)
+        length, blocks = b[:, 3:4], b[:, 4:]
+        full = b[:, 2:3] >= BALANCE_BLOCKS * length
+        half = blocks.view(S, BALANCE_BLOCKS // 2, 2).sum(-1)
+        merged = torch.cat([half, torch.zeros_like(half)], 1)
+        cs["balance"] = torch.cat([b[:, :3], torch.where(full, 2.0 * length, length), torch.where(full, merged, blocks)],
+                                  1)
 
     def table(self, st):
         """The batch's groups (built on the host from the batch's structure ids, once per batch)."""
@@ -249,11 +300,11 @@ class _Exchanger(Component):
             du = du + self.pressure * (st.volume[i] - st.volume[j])
         delta = (1.0 / kt[i] - 1.0 / kt[j]) * du
         u = hash_uniform(keys, n, exchange_stream(st.seed))
-        acc = torch.isfinite(delta) & (u < torch.exp(torch.clamp(delta, max=0.0)))
+        acc = self._accept(delta, u)
         perm = torch.arange(st.S, device=kt.device)
         perm = perm.index_put((i,), torch.where(acc, j, i)).index_put((j,), torch.where(acc, i, j))
         kt_new = kt[perm]
-        st.vel.mul_(torch.sqrt(kt_new / kt)[st.system][:, None])
+        self._rescale(st, kt_new, kt)
         if self.thermostat is not None:  # the thermostat's per-system state moves with the temperature
             ts = st.comp_state[0]  # the thermostat is the ensemble's first component (with_exchange)
             for name, tag in self.thermostat.state_tags.items():
@@ -262,6 +313,7 @@ class _Exchanger(Component):
         home = rows[gq, mq]
         cs["attempts"] = cs["attempts"].index_add(0, home, torch.ones_like(delta))
         cs["accepted"] = cs["accepted"].index_add(0, home, acc.to(f64))
+        self._balance(cs, home, delta)
         cs["kt"] = kt_new
         st.kt.copy_(kt_new)
 
@@ -303,8 +355,24 @@ def with_exchange(ensemble, exchanger):
     return out, out.components.index(exchanger)
 
 
+def balance_z(blocks, block_len, counted, total):
+    """z-score of the exchange balance ``total`` (the sum of ``1(D > 0) - exp(D) 1(D < 0)`` over ``counted``
+    attempts) from the spread of its whole blocks of ``block_len`` attempts; ``nan`` with fewer than two whole
+    blocks. ``(z, number of whole blocks)``."""
+    whole = int(counted // block_len)
+    if whole < 2:
+        return math.nan, whole
+    var = float(np.var(np.asarray(blocks[:whole], dtype=np.float64), ddof=1)) * counted / block_len
+    if var > 0:
+        return total / math.sqrt(var), whole
+    return (0.0 if total == 0 else math.copysign(math.inf, total)), whole
+
+
 def summary(items, members, comp_index, groups, temps):
-    """``MDResult.exchange`` of every grouped structure: ``{index: dict}``."""
+    """``MDResult.exchange`` of every grouped structure: ``{index: dict}``. Warns for a ladder pair whose exchange
+    balance is off by more than ``BALANCE_WARN_Z`` standard errors."""
+    import warnings
+
     by_group = {}
     for it in items:
         m = members.get(it.index)
@@ -316,16 +384,26 @@ def summary(items, members, comp_index, groups, temps):
         g = groups[gnum]
         R = len(g)
         att, acc = np.zeros(R - 1, dtype=np.int64), np.zeros(R - 1, dtype=np.int64)
+        down, up, z = np.zeros(R - 1, dtype=np.int64), np.zeros(R - 1), np.full(R - 1, np.nan)
         for pos, it in lst:
             if it.comp_state is not None and pos < R - 1:
                 st = it.comp_state[comp_index]
                 att[pos] = int(round(float(np.asarray(st["attempts"]))))
                 acc[pos] = int(round(float(np.asarray(st["accepted"]))))
+                b = np.asarray(st["balance"], dtype=np.float64)
+                down[pos], up[pos], counted, length = int(round(b[0])), b[1], b[2], b[3]
+                z[pos], whole = balance_z(b[4:], length, counted, down[pos] - up[pos])
+                if counted >= BALANCE_MIN_ATTEMPTS and whole >= BALANCE_BLOCKS // 2 and abs(z[pos]) > BALANCE_WARN_Z:
+                    warnings.warn(
+                        f"replica exchange group {gnum}, ladder pair {pos}: {down[pos]} downhill attempts but the "
+                        f"uphill attempts' acceptances sum to {up[pos]:.6g} (z = {z[pos]:.3g} over {int(counted)} "
+                        "attempts); the replicas are not at equilibrium at their temperatures, or the exchange "
+                        "rule is not the ensemble's", TurboMACEWarning, stacklevel=3)
         ladder = np.sort(np.asarray([temps[k] for k in g], dtype=np.float64))
         with np.errstate(invalid="ignore", divide="ignore"):
             rate = np.where(att > 0, acc / np.maximum(att, 1), np.nan)
         info = {"group": gnum, "members": list(g), "temperatures": ladder, "attempts": att, "accepted": acc,
-                "acceptance": rate}
+                "acceptance": rate, "downhill": down, "uphill_acceptance": up, "balance_z": z}
         for _, it in lst:
             out[it.index] = info
     return out
