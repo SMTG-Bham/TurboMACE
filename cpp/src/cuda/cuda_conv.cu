@@ -2470,7 +2470,21 @@ struct CConv : COp {
       o << R"SRC(  fp* st = sy + SB * NY;  // [SB][2] t, 1/h
   long long* sq = reinterpret_cast<long long*>(st + 2 * SB);  // [SB] spline row (-1: past the cutoff)
   int* ss = reinterpret_cast<int*>(sq + SB);  // [SB] sender
-  const long long eb = row_ptr[n] + chunk, ee = row_ptr[n + 1];
+  long long eb = row_ptr[n] + chunk, ee = row_ptr[n + 1];
+)SRC";
+      // Contiguous halves coalesce the staged records. Only the atomic
+      // receiver can change edge order without changing a fixed reduction.
+      if (ga && !gx && !wm && host.C == 128)
+        o << R"SRC(#if __CUDA_ARCH__ == 1000
+  if (J == 2 && N <= 1280) {
+    const long long first = eb - chunk, mid = first + (ee - first + 1) / 2;
+    if (chunk) eb = mid;
+    else ee = mid;
+    J = 1;
+  }
+#endif
+)SRC";
+      o << R"SRC(
   const int ne = eb < ee ? (int)((ee - eb + J - 1) / J) : 0;
   for (int i0 = 0; i0 < ne; i0 += SB) {
     const int nb = min(SB, ne - i0);
@@ -3992,6 +4006,7 @@ __device__ __forceinline__ float mx_w(const float* row, long long c, float s, fl
     const bool want_fused = !wm && conv_fuse_env() == 1;
     const bool want_gh = E.gh_mode != 0;
     const std::string arch = nvrtc_architecture(E.device);
+    sm100 = arch == "--gpu-architecture=sm_100";
     // prefetch_jit's program of this call (it also set `grp`), else generated here
     const bool kept = !kept_src[wm].empty() && kept_arch[wm] == arch;
     std::string src = kept ? std::move(kept_src[wm]) : jit_src(E, wm);
@@ -4325,6 +4340,16 @@ __device__ __forceinline__ float mx_w(const float* row, long long c, float s, fl
                                                               E.gv.species.p, E.gv.r.p, q, t, o, os, ot);
     return {q, t, o, ot};
   }
+  // #808: on SM100 a few hundred 128-channel rows already supply
+  // enough parallelism. Extra splits repeat the per-row gradient loads.
+  bool sm100 = false;
+  bool mid_size(const CudaEngineImpl& E) const {
+    // Use the whole graph for the forward split, including tile replays.
+    // The atomic backward already requires the untiled view.
+    return sm100 && c.C == 128 && !E.halo.on && !E.alch &&
+           E.g.N >= 3LL * E.n_sm && E.g.N <= 8LL * E.n_sm &&
+           E.g.E >= 32 * E.g.N && E.g.E <= 64 * E.g.N;
+  }
   void prepare(CudaEngineImpl& E) override {
     if (auto* R = static_cast<CudaRadial*>(E.val(in[2]).provider)) {  // (per-view weights: the planner sizes them)
       const auto [lo, hi] = w_cols();
@@ -4576,6 +4601,9 @@ __device__ __forceinline__ float mx_w(const float* row, long long c, float s, fl
         fprintf(stderr, "conv: scalar-input forward kernel in use (%d channels per lane)\n", l0_cpt());
       const int cpt = l0 ? l0_cpt() : fwd_cpt();
       int Ji = fwd_split(E, cpt);
+      static const bool auto_split = !std::getenv("TM_FWD_J") && !std::getenv("TM_FWD_JW");
+      if (auto_split && mid_size(E) && !l0 && spline_w(E) && input_has_l() && conv_atomic_env())
+        Ji = 1;
       void* args[] = {&Nn, &NHn, &Ci, &sp, &ws, &a_row, &a_snd, &a_sp, &a_spr, &a_r, &a_Y, &a_H, &a_O, &a_lq, &a_lt, &Ji,
                       &n_beg, &a_lp};
       // (the staged kernels' coupling rows, the J > 1 sums; the scalar-input kernel is not staged: its J > 1 sums only)
@@ -4684,6 +4712,7 @@ __device__ __forceinline__ float mx_w(const float* row, long long c, float s, fl
     const bool gx = ga_fixed(!spline_w(E));  // (fixed point; else float atomics)
     const bool ga = ga_take(E) && kga && Hv.needs_grad && !fz && !hx && k_recv(E) && !split_on(E, 'r') &&
                     E.gv.n0 == 0 && E.gv.N == E.g.N && !E.geo_tiled && hi.H == Hv.data.p && Hv.grad.p;
+    if (ga && !gx && mid_size(E) && spline_w(E) && recv_stage(false)) J = 2;
     bool gh = !ga && gh_path(E, Hv, fz, E.gv.N);
     if (!ga && E.gx_plan && Hv.needs_grad && E.gv.n0 == 0 && E.gv.N == E.g.N && env_flag("TM_DEBUG"))
       fprintf(stderr, "conv: fixed-point receiver pass planned but not taken: %s\n",
