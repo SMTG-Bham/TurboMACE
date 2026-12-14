@@ -79,13 +79,13 @@ _RUNS = {}
 def _run(env_add, threads="4"):
     """One fresh process per setting, running every case: {(name, mode): result, "isa": module}. A setting several
     tests use is run once per worker process."""
-    from support.ab_runner import model_file
+    from support.ab_runner import IMPORT_TURBOMACE, model_file
 
     key = (tuple(sorted(env_add.items())), threads)
     if key not in _RUNS:
         env = python_env(dict(env_add, OMP_NUM_THREADS=threads),
                          remove=("TM_LIN_TASKS", "TM_LIN_KERNEL", "TM_LIN_FIXED", "TM_PROFILE", "TM_SKIP_GHOSTS"))
-        r = run_python(SCRIPT, json.dumps([(n, m, model_file(n)) for n, m in ALL]), env=env)
+        r = run_python(IMPORT_TURBOMACE + SCRIPT, json.dumps([(n, m, model_file(n)) for n, m in ALL]), env=env)
         out = json.loads(r.stdout.split("@@", 1)[1])
         _RUNS[key] = {tuple(k.split("|")) if k != "isa" else k: v for k, v in out.items()}
     return _RUNS[key]

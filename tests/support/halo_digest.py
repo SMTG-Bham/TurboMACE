@@ -21,6 +21,12 @@ import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+try:  # as support.ab_runner.IMPORT_TURBOMACE: torch only where turbomace needs its cuBLAS
+    import turbomace  # noqa: F401
+except ImportError as exc:
+    if ".so" not in str(exc):
+        raise
+    import torch  # noqa: F401
 from support.halo_helpers import _cell, _graphs  # noqa: E402
 
 
