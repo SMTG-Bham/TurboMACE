@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Pair columns in small B200 fp32 products and eligible forward convolutions, specialise grouped fp64 products with partial rows and reuse paired fp64 spline coefficients during forward convolution (#808, #763, #787).
+
 - Speed up the first CUDA evaluation by reading adjacent spline columns together and transposing the coefficients used to check the first-layer basis (#776).
 - Reduce B200 fp64 receiver instructions and reuse ordered compact spline records in large mixed forward convolutions (#809, #810).
 

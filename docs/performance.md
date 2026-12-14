@@ -43,6 +43,8 @@ timings because profiling disables CUDA graph replay.
 
 ## Single-call timing on B200
 
+For small fp32 calls, compare 512 and 1,000 atoms to check both sides of the forward scheduling threshold. Measure complete and partial 128-channel tiles separately. For grouped fp64 products, compare a complete crystal with a vacancy and report the linear kernels separately from the full call. To measure the effect of fp64 forward staging, also profile the convolution with interleaved spline rows.
+
 Report the first evaluation separately from subsequent calls. The first evaluation can include fitting and checking a basis for the first convolution. For startup measurements, use a fresh model on an uploaded topology and check that the same basis was selected in both runs. For large mixed calls, compare the forward convolution with and without ordered spline records. For fp64, time the receiver with the default atomics as well as checking accuracy in deterministic mode.
 
 To isolate the grouped fp32 products on CUDA 13, compare the default with `TM_LIN_BIG_BN=64` in a fresh process. Include graphs just above and below a multiple of 128 rows per species. Keep the same precision, spline tolerance and set of requested outputs. The receiver uses paired arithmetic only in eligible atomic calls. Report deterministic checks separately from default timings.

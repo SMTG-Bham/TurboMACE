@@ -71,6 +71,8 @@ The host checks the first-layer basis using coefficients rounded to the feature 
 
 The B200 mixed forward kernel uses the existing midpoint polynomial when reading ordered spline records. In eligible fp64 receivers, lane zero writes the radial derivative and the other active lanes write angular derivatives. This changes scheduling in the atomic path. Use deterministic mode when checking whether the same inputs give identical outputs.
 
+The B200 small fp32 matrix kernel pairs independent output columns and keeps each column's accumulation order. The fp64 grouped kernel checks the channel dimensions of every term before specialising, and masks incomplete row tiles. Direct fp64 spline reads preserve the order of the polynomial evaluation. For bitwise comparisons, enable deterministic mode on both builds.
+
 The large-graph fp32 schedule on SM100 changes which channels a warp processes.
 It keeps the order of edges within each channel. The grouped basis backward pass
 reduces the radial derivative in the slot for the constant spherical harmonic.

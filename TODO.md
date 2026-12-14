@@ -1,5 +1,7 @@
 ## Follow-up after the B200 experiments
 
+- Recheck small fp32 matrix products, grouped fp64 products and fp64 forward staging on an idle B200. Verify fallback performance on A100. Keep the existing MPA-0 density path until a receiver change improves the complete call (#807).
+
 - Profile peak temporary storage during the first-layer fit, including species changes and Gram-Schmidt fallback (#776).
 - Rerun the large mixed and oxide matrices on A100. Check whether partial spline construction can avoid a host synchronisation on every new frame before enabling it (#789).
 

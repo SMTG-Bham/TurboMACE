@@ -62,6 +62,8 @@ using the same outputs. Check [accuracy](../accuracy.md) and measure the
 
 On B200 the CUDA engine chooses the channel width for eligible fp32 and mixed layers on each graph.
 For mixed precision, the staged path keeps the compact spline representation.
+With 128 channels, three to four atoms per SM and 32 to 64 edges per atom on average, the B200 fp32 forward pass can pair channels when ordered spline records and the atomic backward path are available. Explicit split settings retain the general path.
+For fp64 on B200, eligible 128-channel convolutions stage 24 edges per warp when the spline rows use the expected two-plane layout and the block fits in 64 KiB of shared memory. Other layouts retain the general lookup.
 Large mixed and fp32 calls can read ordered spline records directly. The engine falls back to a general kernel when the records are unavailable.
 Smaller calls with a single system can return geometry errors with the energy reduction. Invalid positions and shifts still raise on the call that supplied them, including during graph replay.
 
