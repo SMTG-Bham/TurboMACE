@@ -997,46 +997,16 @@ struct CConv : COp {
     }
   }
   // ------------------------------------------------ first layer through a radial basis (TM_CONV_BASIS)
-  struct BasisState {
-    bool ok = false;               // usable for the present elements (basis_prepare)
-    const void* table = nullptr;   // the spline table the basis was found for
-    size_t table_n = 0;
-    int K = 0, Kp = 0, Z = 0, nY = 0;  // basis columns (padded to Kp = 32 KPL), present elements, harmonics
-    int nb = 0;                    // table columns the basis is made of (Gram-Schmidt: K; hidden: all)
-    bool hidden = false;           // the radial MLP's last hidden layer is the basis (else Gram-Schmidt's)
-    int64_t lo = 0, ncol = 0;      // the conv's weight columns [lo, lo + ncol)
-    double err = 0;                // reconstruction error on held-out table rows, relative per column
-    double xmax = 0;               // largest |X| (TM_DEBUG)
-    double eloc = 0;               // the same error relative to each row's own size (TM_DEBUG)
-    double fit_ms = 0;             // host time of the fit and its check (TM_DEBUG)
-    DBuf<int32_t> cols, zmap;      // [K] table columns J_b, [n_elements] element -> present index
-    DBuf<double> Wb;               // [K][K]: basis function k = sum_b Wb[b][k] column J_b
-    DBuf<double> X;                // [K][ncol], unrounded: Q and the folded G are formed in double, rounded once
-    DBuf<int64_t> woff;            // [paths] first column of the path, relative to lo
-    DBuf<fp> cg, hz, Qf, Qt, P;    // [paths], [Z][C], [paths][Z Kp][C] and transposed, [N nY][Z Kp]
-    DBuf<fp> bt;                   // compact table: [rows][4 Kp]
-    // TM_CONV_BASIS_SEG: this call's edges inside the cutoff grouped per (receiver, sender element) (k_basis_seg)
-    DBuf<int32_t> seg, perm, zel;  // [N (Z + 1)] first positions, [edges] edge ids, [Z] present index -> element
-    bool seg_now = false;          // this call's forward grouped them (its backward reads the same lists)
-    int64_t seg_calls = 0;
-    bool out_once = false;         // every output block is written by exactly one path (products overwrite)
-    bool y_once = false;           // no harmonic block is read by two paths (dE/dP products overwrite)
-    std::vector<int> y_unused;     // harmonic blocks (l) no path reads: their dE/dP rows are zeroed
-    bool fwd = false;              // this call's forward took the path (its backward follows)
-    int64_t calls = 0;
-    std::vector<double> cgh;       // per path: its one coupling coefficient
-    std::string why;               // why not (TM_DEBUG)
-    std::vector<int32_t> zmap_h;   // [n_elements] element -> present index (host)
-    std::vector<char> zset;        // present elements whose h_z, Q (and G) are set
-    // TM_CONV_BASIS_FOLD: the linear that alone reads this conv's output, done by the products P G (its hook)
-    COp* lin = nullptr;
-    LinearFoldView lf;
-    std::vector<std::array<int, 2>> fpairs;  // (conv path, linear path) through one block
-    std::vector<int64_t> goff;     // per pair: offset into G and Gt
-    DBuf<fp> G, Gt;                // per pair: [Z Kp][mul_out] and transposed
-    bool folded = false;           // this call's forward left the linear's output to the hook
-    bool dp_ready = false;         // this call's backward: the hook set dE/dP
-    int64_t fold_calls = 0;
+  // A composition owns the dense element map and the products indexed by it.
+  // P and the edge scratch stay shared across calls, as does the fitted basis.
+  struct BasisProducts {
+    std::vector<int32_t> elements, zmap_h;  // dense index -> element and inverse
+    DBuf<int32_t> zel, zmap;
+    int Z = 0;
+    bool ready = false;
+    DBuf<fp> hz, Qf, Qt;  // [Z][C], [paths][Z Kp][C] and transposed
+    std::vector<int64_t> goff;  // per pair: offset into G and Gt
+    DBuf<fp> G, Gt;  // per pair and receiver element: [Z Kp][mul_out] and transposed
     // mixed precision (#746): the forward products on k_lin_mx (mx_basis_split, mx_basis_fwd): Qf per path (slot
     // i), then G per pair and receiver element as G holds them (at paths Z Kp C + goff, slot mx_gslot), as split-fp16
     // weights, the low halves mxoff later; their exponents mxs
@@ -1049,6 +1019,49 @@ struct CConv : COp {
     DBuf<int> mxbs;
     int64_t mxboff = 0;
     bool mxb = false;
+  };
+  struct BasisState : BasisProducts {
+    // Reuse up to three prior compositions. On a miss, put larger maps in slot zero
+    // preferentially because the folded per-element G matrices grow quadratically with Z.
+    std::array<BasisProducts, 3> previous;
+    size_t next = 0;
+    int64_t epoch = -1;
+
+    bool ok = false;               // usable for the present elements (basis_prepare)
+    const void* table = nullptr;   // the spline table the basis was found for
+    size_t table_n = 0;
+    int K = 0, Kp = 0, nY = 0;  // basis columns (padded to Kp = 32 KPL), harmonics
+    int nb = 0;                    // table columns the basis is made of (Gram-Schmidt: K; hidden: all)
+    bool hidden = false;           // the radial MLP's last hidden layer is the basis (else Gram-Schmidt's)
+    int64_t lo = 0, ncol = 0;      // the conv's weight columns [lo, lo + ncol)
+    double err = 0;                // reconstruction error on held-out table rows, relative per column
+    double xmax = 0;               // largest |X| (TM_DEBUG)
+    double eloc = 0;               // the same error relative to each row's own size (TM_DEBUG)
+    double fit_ms = 0;             // host time of the fit and its check (TM_DEBUG)
+    DBuf<int32_t> cols;            // [K] table columns J_b
+    DBuf<double> Wb;               // [K][K]: basis function k = sum_b Wb[b][k] column J_b
+    DBuf<double> X;                // [K][ncol], unrounded: Q and the folded G are formed in double, rounded once
+    DBuf<int64_t> woff;            // [paths] first column of the path, relative to lo
+    DBuf<fp> cg, P;                // [paths], [N nY][Z Kp]
+    DBuf<fp> bt;                   // compact table: [rows][4 Kp]
+    // TM_CONV_BASIS_SEG: this call's edges inside the cutoff grouped per (receiver, sender element) (k_basis_seg)
+    DBuf<int32_t> seg, perm;       // [N (Z + 1)] first positions, [edges] edge ids
+    bool seg_now = false;          // this call's forward grouped them (its backward reads the same lists)
+    int64_t seg_calls = 0;
+    bool out_once = false;         // every output block is written by exactly one path (products overwrite)
+    bool y_once = false;           // no harmonic block is read by two paths (dE/dP products overwrite)
+    std::vector<int> y_unused;     // harmonic blocks (l) no path reads: their dE/dP rows are zeroed
+    bool fwd = false;              // this call's forward took the path (its backward follows)
+    int64_t calls = 0;
+    std::vector<double> cgh;       // per path: its one coupling coefficient
+    std::string why;               // why not (TM_DEBUG)
+    // TM_CONV_BASIS_FOLD: the linear that alone reads this conv's output, done by the products P G (its hook)
+    COp* lin = nullptr;
+    LinearFoldView lf;
+    std::vector<std::array<int, 2>> fpairs;  // (conv path, linear path) through one block
+    bool folded = false;           // this call's forward left the linear's output to the hook
+    bool dp_ready = false;         // this call's backward: the hook set dE/dP
+    int64_t fold_calls = 0;
   } bs;
   // TM_MX_BFWD=0: the forward products stay on cuBLAS in mixed precision too
   static bool mx_bfwd_on() {  // (TM_LIN_TC=0: no tensor cores in mixed precision either)
@@ -1061,12 +1074,8 @@ struct CConv : COp {
     const int64_t C = host.C, ZK = int64_t(bs.Z) * bs.Kp;
     const int np = int(host.ins.size());
     const int64_t zr_n = bs.lf.per_elem ? bs.Z : 1;  // (an elem_linear folded in: G per receiver element)
-    std::vector<int64_t> gm, zrs;
+    std::vector<int64_t> gm;
     for (const auto& pk : bs.fpairs) gm.push_back(bs.lf.ir_out->b[size_t(bs.lf.paths[size_t(pk[1])].second)].mul);
-    if (!bs.lf.per_elem) zrs.push_back(0);
-    else  // (the receiver elements basis_hzq formed G for)
-      for (int32_t el : E.present)
-        if (el >= 0 && el < int32_t(bs.zmap_h.size())) zrs.push_back(bs.zmap_h[size_t(el)]);
     int64_t total = int64_t(np) * ZK * C;
     for (int64_t m : gm) total += zr_n * ZK * m;
     bs.mxoff = total;
@@ -1077,7 +1086,7 @@ struct CConv : COp {
       mx_split_b(E, bs.Qf.p + int64_t(i) * ZK * C, ZK, C, bs.mxw.p + int64_t(i) * ZK * C, total, bs.mxa.p, bs.mxs.p + i);
     const int64_t g0 = int64_t(np) * ZK * C;
     for (size_t q = 0; q < gm.size(); ++q)
-      for (int64_t zr : zrs) {
+      for (int64_t zr = 0; zr < zr_n; ++zr) {
         const int64_t go = bs.goff[q] + zr * ZK * gm[q];
         mx_split_b(E, bs.G.p + go, ZK, gm[q], bs.mxw.p + g0 + go, total, bs.mxa.p, bs.mxs.p + mx_gslot(q, zr));
       }
@@ -1092,7 +1101,7 @@ struct CConv : COp {
       mx_split_b(E, bs.Qt.p + int64_t(i) * ZK * C, C, ZK, bs.mxbw.p + int64_t(i) * ZK * C, total, bs.mxa.p,
                  bs.mxbs.p + i);
     for (size_t q = 0; q < gm.size(); ++q)
-      for (int64_t zr : zrs) {
+      for (int64_t zr = 0; zr < zr_n; ++zr) {
         const int64_t go = bs.goff[q] + zr * ZK * gm[q];
         mx_split_b(E, bs.Gt.p + go, gm[q], ZK, bs.mxbw.p + g0 + go, total, bs.mxa.p, bs.mxbs.p + mx_gslot(q, zr));
       }
@@ -1172,8 +1181,8 @@ struct CConv : COp {
   // 500-atom fcc alloy, fp32, 29 ms, gained 3.1 ms with one element, 2.2 ms with four and 0.7 ms with eight); with
   // more than one element and 2000 or more atoms the warps now read their receiver's edges grouped by element
   // (TM_CONV_BASIS_SEG, basis_seg_now), so each reads only its own.
-  // The present elements are every element the engine's calls have had so far: after a BaTiO3 call a Si call scans
-  // for four, and at 512-1000 atoms then gains nothing.
+  // Only the current graph's elements contribute columns to the products. The spline tables and the fit
+  // continue to use the union of the elements seen so far.
   // TM_CONV_BASIS: 0 off, any other value on; unset or empty: on (in fp32 too since #747, basis_fp32_default). In
   // fp32 Q and the folded G are formed in double from the radial MLP's unrounded last weights and rounded once, and
   // the forward products run on cuBLAS SGEMM (basis_gemm). With the hidden-layer basis and the linear folded in the
@@ -1545,32 +1554,10 @@ struct CConv : COp {
     bs.cg.ensure_exact(cg_h.size());
     CK(cudaMemcpy(bs.woff.p, woff_h.data(), woff_h.size() * sizeof(int64_t), cudaMemcpyHostToDevice));
     CK(cudaMemcpy(bs.cg.p, cg_h.data(), cg_h.size() * sizeof(fp), cudaMemcpyHostToDevice));
-    // present elements -> dense index
-    std::vector<int32_t> zm(static_cast<size_t>(std::max(E.n_elements, 1)), 0);
-    int Z = 0;
-    for (int32_t z : E.present)
-      if (z >= 0 && z < int32_t(zm.size())) zm[size_t(z)] = Z++;
-    if (Z == 0) Z = 1;
-    bs.zmap.ensure_exact(zm.size());
-    CK(cudaMemcpy(bs.zmap.p, zm.data(), zm.size() * sizeof(int32_t), cudaMemcpyHostToDevice));
-    bs.zmap_h = zm;
-    {
-      std::vector<int32_t> ze(size_t(Z), 0);
-      for (size_t e = 0; e < zm.size(); ++e)
-        if (std::find(E.present.begin(), E.present.end(), int32_t(e)) != E.present.end()) ze[size_t(zm[e])] = int32_t(e);
-      bs.zel.ensure_exact(ze.size());
-      CK(cudaMemcpy(bs.zel.p, ze.data(), ze.size() * sizeof(int32_t), cudaMemcpyHostToDevice));
-    }
-    bs.zset.assign(size_t(Z), 0);
-    bs.Z = Z;
+    bs.epoch = -1;
+    bs.elements.clear();
+    for (auto& entry : bs.previous) entry.elements.clear();
     bs.nY = nY;
-    // h_z rows of elements without a node in a call keep their last value (zero at first): their P columns are zero,
-    // so Q must hold no NaN there
-    bs.hz.ensure(size_t(Z) * size_t(host.C));
-    CK(cudaMemsetAsync(bs.hz.p, 0, bs.hz.n * sizeof(fp), E.stream));
-    const size_t nq = host.ins.size() * size_t(Z) * size_t(bs.Kp) * size_t(host.C);
-    bs.Qf.ensure(nq);
-    bs.Qt.ensure(nq);
     basis_fold_prepare(E);
     bs.ok = true;
     bs.why.clear();
@@ -1578,7 +1565,56 @@ struct CConv : COp {
       fprintf(stderr,
               "conv basis: %d of %lld columns span the first layer's weights (rel. error %.2e, local %.2e, max |X| %.2e), "
               "%d elements, fit %.0f ms%s\n",
-              bs.K, (long long)bs.ncol, bs.err, bs.eloc, bs.xmax, Z, bs.fit_ms, bs.hidden ? " (hidden layer)" : "");
+              bs.K, (long long)bs.ncol, bs.err, bs.eloc, bs.xmax, int(E.present.size()), bs.fit_ms, bs.hidden ? " (hidden layer)" : "");
+  }
+  // A new graph invalidates replay before its first (uncaptured) call. Read the already mirrored
+  // element ranges once then. No device sync, host scan or allocation on subsequent calls.
+  bool basis_select(CudaEngineImpl& E, int64_t zmax) {
+    if (bs.epoch == E.graph_epoch) return bs.Z > 0 && bs.Z <= zmax;
+    const auto& ep = E.gv.elem_ptr_h;
+    if (ep.size() != size_t(E.n_elements) + 1 || ep.back() != E.g.N) return false;
+    std::vector<int32_t> active;
+    for (int e = 0; e < E.n_elements; ++e)
+      if (ep[e + 1] > ep[e]) active.push_back(e);
+    if (active.empty() || int64_t(active.size()) > zmax) return false;
+    if (active != bs.elements) {
+      if (!bs.elements.empty()) {
+        auto& cache = bs.previous;
+        auto hit = std::find_if(cache.begin(), cache.end(), [&](const auto& x) { return x.elements == active; });
+        const size_t slot = hit != cache.end() ? size_t(hit - cache.begin()) : bs.Z > 3 ? 0 : bs.next++ % cache.size();
+        std::swap(static_cast<BasisProducts&>(bs), cache[slot]);
+      }
+      if (active != bs.elements) {
+        bs.elements = std::move(active);
+        bs.Z = int(bs.elements.size());
+        bs.ready = bs.mx = bs.mxb = false;
+        bs.zmap_h.assign(size_t(E.n_elements), 0);
+        for (int z = 0; z < bs.Z; ++z) bs.zmap_h[bs.elements[z]] = z;
+        bs.zmap.ensure_exact(bs.zmap_h.size());
+        bs.zel.ensure_exact(bs.elements.size());
+        CK(cudaMemcpyAsync(bs.zmap.p, bs.zmap_h.data(), bs.zmap_h.size() * sizeof(int32_t), cudaMemcpyHostToDevice, E.stream));
+        CK(cudaMemcpyAsync(bs.zel.p, bs.elements.data(), bs.elements.size() * sizeof(int32_t), cudaMemcpyHostToDevice, E.stream));
+        const int64_t ZK = int64_t(bs.Z) * bs.Kp;
+        const size_t nq = host.ins.size() * size_t(ZK) * size_t(host.C);
+        bs.hz.ensure_exact(size_t(bs.Z) * size_t(host.C));
+        bs.Qf.ensure_exact(nq);
+        bs.Qt.ensure_exact(nq);
+        const int64_t zr_n = bs.lf.per_elem ? bs.Z : 1;
+        int64_t n = 0;
+        bs.goff.clear();
+        for (const auto& pk : bs.fpairs) {
+          bs.goff.push_back(n);
+          n += zr_n * ZK * bs.lf.ir_out->b[size_t(bs.lf.paths[size_t(pk[1])].second)].mul;
+        }
+        bs.G.ensure_exact(size_t(n));
+        bs.Gt.ensure_exact(size_t(n));
+      }
+      if (env_flag("TM_DEBUG"))
+        fprintf(stderr, "conv basis: %d active of %zu prepared elements%s\n",
+                bs.Z, E.present.size(), bs.ready ? " (cached)" : "");
+    }
+    bs.epoch = E.graph_epoch;
+    return true;
   }
   // this call: the whole untiled graph, H in place, no halo, no alchemical edge weights, enough nodes, not too many
   // elements, and room for P (an allocation that fails leaves the default path)
@@ -1590,7 +1626,7 @@ struct CConv : COp {
     static const int64_t nmin = env_int("TM_CONV_BASIS_MIN", sizeof(fp) == sizeof(float) ? 200 : 0);
     static const int64_t mx_nmin = env_int("TM_MX_BASIS_MIN", 300);  // mixed precision (#746): from this many nodes
     static const int64_t zmax = env_int("TM_CONV_BASIS_ZMAX", 8);
-    if (E.gv.N < (E.mixed ? mx_nmin : nmin) || bs.Z > zmax) return false;
+    if (E.gv.N < (E.mixed ? mx_nmin : nmin) || !basis_select(E, zmax)) return false;
     const size_t nP = size_t(E.gv.N) * size_t(bs.nY) * size_t(bs.Z) * size_t(bs.Kp);
     if (int64_t(nP * sizeof(fp)) > budget) return false;
     bs.seg_now = basis_seg_now(E);
@@ -1754,14 +1790,7 @@ struct CConv : COp {
   // per-element constant: the input is embed -> linear of the species)
   void basis_hzq(CudaEngineImpl& E) {
     const int64_t N = E.gv.N, C = host.C, ZK = int64_t(bs.Z) * bs.Kp;
-    const auto& ep = E.gv.elem_ptr_h;  // range e holds element e % n_elements
-    bool fresh = ep.size() < 2;
-    for (size_t e = 0; e + 1 < ep.size(); ++e)
-      if (ep[e + 1] > ep[e]) {
-        const size_t z = size_t(bs.zmap_h[e % bs.zmap_h.size()]);
-        if (!bs.zset[z]) fresh = true, bs.zset[z] = 1;
-      }
-    if (!fresh) return;
+    if (bs.ready) return;
     const int np = int(host.ins.size());
     k_basis_hz<<<unsigned((N + 7) / 8), 256, 0, E.stream>>>(N, int(C), E.val(in[0]).data.p, E.gv.species.p, bs.zmap.p,
                                                            bs.hz.p);
@@ -1772,9 +1801,8 @@ struct CConv : COp {
       const auto [p, k] = bs.fpairs[q];
       const int M = bs.lf.ir_out->b[size_t(bs.lf.paths[size_t(k)].second)].mul;
       // per receiver element (an elem_linear, TM_CONV_BASIS_ELEM): G_zr from that element's weights, zr = zmap[el]
-      for (int32_t el : bs.lf.per_elem ? E.present : std::vector<int32_t>{-1}) {
-        if (bs.lf.per_elem && (el < 0 || el >= int32_t(bs.zmap_h.size()))) continue;
-        const int64_t zr = bs.lf.per_elem ? bs.zmap_h[size_t(el)] : 0;
+      for (int zr = 0; zr < (bs.lf.per_elem ? bs.Z : 1); ++zr) {
+        const int32_t el = bs.elements[zr];
         const int64_t Mi = bs.lf.ir_in->b[size_t(bs.lf.paths[size_t(k)].first)].mul;
         const fp* W = bs.lf.W[size_t(k)] + (bs.lf.per_elem ? int64_t(el) * Mi * M : 0);
         const int64_t go = bs.goff[q] + zr * ZK * M;
@@ -1785,6 +1813,7 @@ struct CConv : COp {
     }
     CK(cudaGetLastError());
     mx_basis_split(E);
+    bs.ready = true;
   }
   // TM_CONV_BASIS_FOLD (default on in fp64 and with the hidden-layer basis; 0 off, 1 on): when this conv's output is read by one plain linear alone (and is no
   // output of the call), out[block] W of that linear is P[rows of l] G with G = Qf W (k_basis_g), so the conv
@@ -1814,24 +1843,17 @@ struct CConv : COp {
       return;  // (in[1]: a folded rho)
     LinearFoldView f;
     if (!linear_fold(*L, f, {})) return;
-    const int64_t zr_n = f.per_elem ? bs.Z : 1;  // (G per receiver element of an elem_linear)
     const auto& bo = host.ir_out.b;
     if (f.ir_in->b.size() != bo.size()) return;
     for (size_t b = 0; b < bo.size(); ++b)
       if (f.ir_in->b[b].l != bo[b].l || f.ir_in->b[b].mul != bo[b].mul) return;
-    const int64_t ZK = int64_t(bs.Z) * bs.Kp;
-    int64_t n = 0;
     for (size_t p = 0; p < host.ins.size(); ++p)
       for (size_t k = 0; k < f.paths.size(); ++k)
         if (f.paths[k].first == host.ins[p].out_block) {
           if (f.ir_out->b[size_t(f.paths[k].second)].l != bo[size_t(host.ins[p].out_block)].l) return;
           bs.fpairs.push_back({int(p), int(k)});
-          bs.goff.push_back(n);
-          n += zr_n * ZK * f.ir_out->b[size_t(f.paths[k].second)].mul;
         }
     if (bs.fpairs.empty()) return;
-    bs.G.ensure(size_t(n));
-    bs.Gt.ensure(size_t(n));
     bs.lf = f;
     bs.lin = L;
     linear_fold(*L, f, [this](CudaEngineImpl& Ex, bool bwd) { return bwd ? basis_fold_bwd(Ex) : basis_fold_fwd(Ex); });
@@ -5338,9 +5360,9 @@ int64_t conv_loc_bytes(const CudaEngineImpl& E, int64_t edges) {
   return 0;
 }
 
-// One buffer for every conv: each pass locates its view's edges just before it runs. Resized (with the usual 25%
-// headroom) only when too small or more than 1.5x the need, so MD steps and jittered calls keep it (and the
-// captured graph's pointers).
+// One buffer for every conv: each pass locates its view's edges just before it runs. Alternating compositions
+// can change the edge count by more than 1.5x every call. Retain small untiled buffers across switches (under
+// 8 MiB including allocation slack, ordered locations and fp64). Larger and tiled buffers keep the 1.5x rule.
 void conv_loc_prepare(CudaEngineImpl& E, int64_t Ne, bool tiled) {
   const int64_t need = tiled ? E.tile_max_edges : Ne;
   if (need <= 0 || conv_loc_bytes(E, 1) == 0) {
@@ -5351,7 +5373,9 @@ void conv_loc_prepare(CudaEngineImpl& E, int64_t Ne, bool tiled) {
     E.loc_ot = DBuf<fp>();
     return;
   }
-  if (int64_t(E.loc_q.n) >= need && int64_t(E.loc_q.n) <= need + need / 2) return;
+  if (int64_t(E.loc_q.n) >= need &&
+      ((!tiled && E.loc_q.n <= (size_t(1) << 17)) || int64_t(E.loc_q.n) <= need + need / 2))
+    return;
   E.loc_q = DBuf<int32_t>();  // free before growing
   E.loc_t = DBuf<fp>();
   E.loc_o = DBuf<int32_t>();
