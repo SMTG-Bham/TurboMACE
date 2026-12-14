@@ -2109,8 +2109,11 @@ struct CConv : COp {
   }
   int fwd_cpt() const {  // 2 measured no faster for the forward pass on 64k-channel models (more accumulators), so 1
     // there; 3 for 96k channels (slightly faster per call)
+    // mixed precision's compact rows (h16_jit, TM_MX_H16): 2, the fp16 decode's registers shared by two channels
+    // (MACE-MP-0 BaTiO3 20,480 atoms, A100: 5.03 -> 4.52 ms; 1 per thread is faster on the float4 table)
     static const int env = int(env_int("TM_FWD_CPT", 0));
     if (env > 0) return pick_cpt(env);
+    if (h16_jit && host.C % 64 == 0) return 2;
     return host.C % 64 != 0 && host.C % 96 == 0 ? 3 : 1;
   }
   // forward kernels' __launch_bounds__(128, blocks per SM): 4 in fp32, 2 in fp64 (OMAT-0 medium layer 2 had

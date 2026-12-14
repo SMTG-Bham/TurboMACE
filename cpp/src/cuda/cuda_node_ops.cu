@@ -318,7 +318,7 @@ struct Args {
   Term t[MAXTERM];
   int64_t hoff;  // k_lin_mx: the weights' low halves, this many halves after the high ones (Term::w)
   const int* dsh;  // k_lin_mx: non-null, the weights' exponents on the device (Term::pad indexes it; mx_gemms)
-  int fix;         // k_lin_mx: each k16 fragment rounded up in magnitude when its last bit is odd (TM_MX_FIX)
+  int fix;         // k_lin_mx: each fragment's bias correction (TM_MX_FIX, mx_fix; -1 by the kernel's KS)
 };
 template <class T> struct Vec;
 template <> struct Vec<float> { using T = float4; };
@@ -1236,8 +1236,15 @@ constexpr int MXM = 128, MXK = 32, MXAS = MXK + 8, MXBS = MXK + 8;  // rows per 
 template <int BN> constexpr int mx_stage() { return MXM * MXAS * 4 + 2 * BN * MXBS * 2; }  // bytes per stage
 template <int BN> constexpr int mx_smem() { return 2 * mx_stage<BN>(); }
 }  // namespace lsm
-inline int mx_fix() {  // TM_MX_FIX=0: no rounding correction of the fragments (k_lin_mx)
-  static const int on = env_int("TM_MX_FIX", 1) != 0;
+// TM_MX_FIX=0: no rounding correction of the fragments (k_lin_mx); 1 (default) +1 ulp where the last bit is odd
+// (+1/2 on average), 2 +1 ulp and +1 more where odd (+3/2), 3 +1, 4 +2, 5 +5/2 (fragments of more products,
+// TM_MX_K32; unset: by KS, 4 there: the energy and stress errors against fp64 closest to the k16 steps')
+inline int mx_fix() {
+  static const int v = int(env_int("TM_MX_FIX", -1));
+  return v < 0 ? -1 : v > 5 ? 1 : v;
+}
+inline bool mx_k32() {  // TM_MX_K32=1: k_lin_mx's row scales and fragments per 32-wide K chunk (KS = 2), not per k16
+  static const bool on = env_int("TM_MX_K32", 0) != 0;
   return on;
 }
 __device__ __forceinline__ void mx_split(float x0, float x1, unsigned& hi, unsigned& lo) {  // (x0 the low half)
@@ -1258,7 +1265,7 @@ __device__ __forceinline__ int mx_shift(float m) {
   const int e = int((__float_as_uint(m) >> 23) & 0xffu);  // biased: m in [2^(e - 127), 2^(e - 126))
   return 141 - min(max(e, 40), 230);
 }
-template <int BN, int SC>
+template <int BN, int SC, int KS = 1>
 __global__ void __launch_bounds__(256, 2) k_lin_mx(const __grid_constant__ lsm::Args a) {
   if constexpr (sizeof(fp) == 4) {
     using namespace lsm;
@@ -1285,6 +1292,9 @@ __global__ void __launch_bounds__(256, 2) k_lin_mx(const __grid_constant__ lsm::
       for (int j = 0; j < NT; ++j)
 #pragma unroll
         for (int q = 0; q < 4; ++q) acc[i][j][q] = 0.f;
+    // the fragments' bias correction (Args::fix; -1: by KS): + (last bit & fodd) + fone ulp
+    const int fx = a.fix < 0 ? (KS == 2 ? 4 : 1) : a.fix;
+    const unsigned fodd = fx == 1 || fx == 2 || fx == 5 ? 1u : 0u, fone = fx >= 4 ? 2u : fx >= 2 ? 1u : 0u;
     float rsc[MT][2];  // (SC == 2) the scales of this thread's A rows
 #pragma unroll
     for (int mt = 0; mt < MT; ++mt)
@@ -1329,28 +1339,37 @@ __global__ void __launch_bounds__(256, 2) k_lin_mx(const __grid_constant__ lsm::
       asm volatile("cp.async.commit_group;");
       const float* A = As + (s % ST) * A_STAGE;
       const uint16_t* Bh = Bs + (s % ST) * 2 * B_STAGE;
-      const uint16_t* Bl = Bh + B_STAGE;
       const int wsh = a.dsh ? a.dsh[a.t[ct].pad] : a.t[ct].pad, kc = a.t[ct].K - ck;  // (k past the term's K: zeros in both tiles)
       ck += MXK;
       if (ck >= a.t[ct].K) { ++ct; ck = 0; }
 #pragma unroll
-      for (int kb = 0; kb < MXK; kb += 16) {
+      for (int kb = 0; kb < MXK; kb += 16 * KS) {
         if (kb >= kc) break;
-        unsigned ah[MT][4], al[MT][4];
+        // KS k16 steps share each row's scale and one fragment per output (KS = 2, TM_MX_K32: half the scale
+        // searches, bias corrections and unscaling FMAs; a step past the term's K is skipped)
+        const bool two = KS == 2 && kb + 16 < kc;
+        unsigned ah[KS][MT][4], al[KS][MT][4];
         float u[MT][2];
 #pragma unroll
         for (int mt = 0; mt < MT; ++mt) {
-          const float* ar = A + (wm * 32 + mt * 16 + g) * MXAS + kb + 2 * t;
-          float2 v0 = *reinterpret_cast<const float2*>(ar);
-          float2 v1 = *reinterpret_cast<const float2*>(ar + 8 * MXAS);
-          float2 v2 = *reinterpret_cast<const float2*>(ar + 8);
-          float2 v3 = *reinterpret_cast<const float2*>(ar + 8 * MXAS + 8);
-          if constexpr (SC == 2) {  // the node_div's product first (its bits), then the exact power-of-two scale
-            v0.x *= rsc[mt][0]; v0.y *= rsc[mt][0]; v2.x *= rsc[mt][0]; v2.y *= rsc[mt][0];
-            v1.x *= rsc[mt][1]; v1.y *= rsc[mt][1]; v3.x *= rsc[mt][1]; v3.y *= rsc[mt][1];
+          float2 v[KS][4];
+          float m0, m1;
+#pragma unroll
+          for (int ks = 0; ks < KS; ++ks) {
+            const float* ar = A + (wm * 32 + mt * 16 + g) * MXAS + kb + 16 * ks + 2 * t;
+            v[ks][0] = *reinterpret_cast<const float2*>(ar);
+            v[ks][1] = *reinterpret_cast<const float2*>(ar + 8 * MXAS);
+            v[ks][2] = *reinterpret_cast<const float2*>(ar + 8);
+            v[ks][3] = *reinterpret_cast<const float2*>(ar + 8 * MXAS + 8);
+            if constexpr (SC == 2) {  // the node_div's product first (its bits), then the exact power-of-two scale
+              v[ks][0].x *= rsc[mt][0]; v[ks][0].y *= rsc[mt][0]; v[ks][2].x *= rsc[mt][0]; v[ks][2].y *= rsc[mt][0];
+              v[ks][1].x *= rsc[mt][1]; v[ks][1].y *= rsc[mt][1]; v[ks][3].x *= rsc[mt][1]; v[ks][3].y *= rsc[mt][1];
+            }
+            const float a0 = fmaxf(fmaxf(fabsf(v[ks][0].x), fabsf(v[ks][0].y)), fmaxf(fabsf(v[ks][2].x), fabsf(v[ks][2].y)));
+            const float a1 = fmaxf(fmaxf(fabsf(v[ks][1].x), fabsf(v[ks][1].y)), fmaxf(fabsf(v[ks][3].x), fabsf(v[ks][3].y)));
+            m0 = ks ? fmaxf(m0, a0) : a0;
+            m1 = ks ? fmaxf(m1, a1) : a1;
           }
-          float m0 = fmaxf(fmaxf(fabsf(v0.x), fabsf(v0.y)), fmaxf(fabsf(v2.x), fabsf(v2.y)));
-          float m1 = fmaxf(fmaxf(fabsf(v1.x), fabsf(v1.y)), fmaxf(fabsf(v3.x), fabsf(v3.y)));
           m0 = fmaxf(m0, __shfl_xor_sync(0xffffffffu, m0, 1));
           m1 = fmaxf(m1, __shfl_xor_sync(0xffffffffu, m1, 1));
           m0 = fmaxf(m0, __shfl_xor_sync(0xffffffffu, m0, 2));
@@ -1359,36 +1378,44 @@ __global__ void __launch_bounds__(256, 2) k_lin_mx(const __grid_constant__ lsm::
           const float f0 = mx_pow2(s0), f1 = mx_pow2(s1);
           u[mt][0] = mx_pow2(-(s0 + wsh));
           u[mt][1] = mx_pow2(-(s1 + wsh));
-          mx_split(v0.x * f0, v0.y * f0, ah[mt][0], al[mt][0]);
-          mx_split(v1.x * f1, v1.y * f1, ah[mt][1], al[mt][1]);
-          mx_split(v2.x * f0, v2.y * f0, ah[mt][2], al[mt][2]);
-          mx_split(v3.x * f1, v3.y * f1, ah[mt][3], al[mt][3]);
+#pragma unroll
+          for (int ks = 0; ks < KS; ++ks) {
+            mx_split(v[ks][0].x * f0, v[ks][0].y * f0, ah[ks][mt][0], al[ks][mt][0]);
+            mx_split(v[ks][1].x * f1, v[ks][1].y * f1, ah[ks][mt][1], al[ks][mt][1]);
+            mx_split(v[ks][2].x * f0, v[ks][2].y * f0, ah[ks][mt][2], al[ks][mt][2]);
+            mx_split(v[ks][3].x * f1, v[ks][3].y * f1, ah[ks][mt][3], al[ks][mt][3]);
+          }
         }
 #pragma unroll
         for (int nt = 0; nt < NT; ++nt) {
           const int n = wn * WN + nt * 8 + g;
-          const unsigned bh0 = *reinterpret_cast<const unsigned*>(Bh + n * MXBS + kb + 2 * t);
-          const unsigned bh1 = *reinterpret_cast<const unsigned*>(Bh + n * MXBS + kb + 2 * t + 8);
-          const unsigned bl0 = *reinterpret_cast<const unsigned*>(Bl + n * MXBS + kb + 2 * t);
-          const unsigned bl1 = *reinterpret_cast<const unsigned*>(Bl + n * MXBS + kb + 2 * t + 8);
           float tmp[MT][4];
 #pragma unroll
           for (int mt = 0; mt < MT; ++mt)
 #pragma unroll
             for (int q = 0; q < 4; ++q) tmp[mt][q] = 0.f;
 #pragma unroll
-          for (int mt = 0; mt < MT; ++mt) mx_mma(tmp[mt], al[mt], bh0, bh1);
+          for (int ks = 0; ks < KS; ++ks) {
+            if (ks && !two) break;
+            const uint16_t* bp = Bh + n * MXBS + kb + 16 * ks + 2 * t;
+            const unsigned bh0 = *reinterpret_cast<const unsigned*>(bp);
+            const unsigned bh1 = *reinterpret_cast<const unsigned*>(bp + 8);
+            const unsigned bl0 = *reinterpret_cast<const unsigned*>(bp + B_STAGE);
+            const unsigned bl1 = *reinterpret_cast<const unsigned*>(bp + B_STAGE + 8);
 #pragma unroll
-          for (int mt = 0; mt < MT; ++mt) mx_mma(tmp[mt], ah[mt], bl0, bl1);
+            for (int mt = 0; mt < MT; ++mt) mx_mma(tmp[mt], al[ks][mt], bh0, bh1);
 #pragma unroll
-          for (int mt = 0; mt < MT; ++mt) mx_mma(tmp[mt], ah[mt], bh0, bh1);
-          if (a.fix) {  // the MMAs truncate (toward zero): +1/2 ulp on average takes that bias out of the sums
+            for (int mt = 0; mt < MT; ++mt) mx_mma(tmp[mt], ah[ks][mt], bl0, bl1);
+#pragma unroll
+            for (int mt = 0; mt < MT; ++mt) mx_mma(tmp[mt], ah[ks][mt], bh0, bh1);
+          }
+          if (fx) {  // the MMAs truncate (toward zero): +1/2 ulp on average takes that bias out of the sums
 #pragma unroll
             for (int mt = 0; mt < MT; ++mt)
 #pragma unroll
               for (int q = 0; q < 4; ++q) {
                 const unsigned b = __float_as_uint(tmp[mt][q]);
-                tmp[mt][q] = __uint_as_float(b + (b & 1u));
+                tmp[mt][q] = __uint_as_float(b + (b & fodd) + fone);
               }
           }
 #pragma unroll
@@ -1650,8 +1677,9 @@ bool mx_gemms(CudaEngineImpl& E, const std::vector<MxGemm>& g, int64_t hoff, con
     int64_t ncta = 0;
     auto flush = [&]() {
       if (!a.nseg) return;
-      CK(cudaFuncSetAttribute(k_lin_mx<64, 0>, cudaFuncAttributeMaxDynamicSharedMemorySize, lsm::mx_smem<64>()));
-      k_lin_mx<64, 0><<<unsigned(ncta), 256, size_t(lsm::mx_smem<64>()), E.stream>>>(a);
+      auto kf = mx_k32() ? k_lin_mx<64, 0, 2> : k_lin_mx<64, 0, 1>;
+      CK(cudaFuncSetAttribute(kf, cudaFuncAttributeMaxDynamicSharedMemorySize, lsm::mx_smem<64>()));
+      kf<<<unsigned(ncta), 256, size_t(lsm::mx_smem<64>()), E.stream>>>(a);
       a.nseg = 0;
       ncta = 0;
     };
@@ -2038,8 +2066,11 @@ struct CLinear : COp {
       const bool scf = A.scale && !A.trans, scb = A.scale && A.trans;  // (a folded node_div; scb: tc2 and big only)
       if (A.nseg && ncta && mx) {
         const int sc = scb ? 2 : scf ? 1 : 0;
-        auto kf = mbn == 128 ? (sc == 2 ? k_lin_mx<128, 2> : sc ? k_lin_mx<128, 1> : k_lin_mx<128, 0>)
-                             : (sc == 2 ? k_lin_mx<64, 2> : sc ? k_lin_mx<64, 1> : k_lin_mx<64, 0>);
+        auto kf = mx_k32()
+                      ? (mbn == 128 ? (sc == 2 ? k_lin_mx<128, 2, 2> : sc ? k_lin_mx<128, 1, 2> : k_lin_mx<128, 0, 2>)
+                                    : (sc == 2 ? k_lin_mx<64, 2, 2> : sc ? k_lin_mx<64, 1, 2> : k_lin_mx<64, 0, 2>))
+                      : (mbn == 128 ? (sc == 2 ? k_lin_mx<128, 2> : sc ? k_lin_mx<128, 1> : k_lin_mx<128, 0>)
+                                    : (sc == 2 ? k_lin_mx<64, 2> : sc ? k_lin_mx<64, 1> : k_lin_mx<64, 0>));
         const int smem = mbn == 128 ? lsm::mx_smem<128>() : lsm::mx_smem<64>();
         CK(cudaFuncSetAttribute(kf, cudaFuncAttributeMaxDynamicSharedMemorySize, smem));  // (above 48 KB)
         kf<<<unsigned(ncta), 256, size_t(smem), E.stream>>>(A);
