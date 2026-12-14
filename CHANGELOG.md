@@ -237,6 +237,9 @@
   module's case (with AVX-512 the v4 module ran under the name `auto`), and a module that does not load is skipped
   before its subprocess starts. CONTRIBUTING.md now states the rules for subprocess A/B tests, ISA modules, slow
   statistical tests and where new tests go (#739).
+- Smaller consolidations from the 12 December audit (#744): one mace-field oracle script with a mode argument (was
+  four), one home for the PIMD O-H-N trap constants, six one-test native files folded into their neighbours, and
+  the training tests build each model variant once per process (`test_training.py` 80 s -> 39 s).
 - The rigid-dimer ideal-gas barostat test runs `MaskedMTK` with one free axis. With three, one cell axis shrank to
   2e-5 Å, the 12-atom cells reached 1.5M neighbour pairs and the case took about 270 s; now about 30 s (#742).
 - Three statistical runs move to the slow tier (the Berendsen rigid-dimer gas, mass TI with Eco springs, the

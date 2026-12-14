@@ -216,8 +216,7 @@ Before `_core` is built, the resource and discovery stand-ins and loader-only ca
 C++20 compiler:
 
 ```bash
-python -m pytest -q tests/native/test_hip_native.py tests/native/test_hip_runtime.py \
-  tests/native/test_hip_build.py
+python -m pytest -q tests/native/test_hip_native.py tests/native/test_hip_build.py
 python -m pytest -q tests/backends/hip/test_hip_availability.py -k loader
 ```
 
