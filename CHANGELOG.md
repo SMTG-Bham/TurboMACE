@@ -39,6 +39,10 @@
 
 ### Performance
 
+- CUDA mixed (#746, opt-in): `TM_MX_K32=1` gives the split-fp16 linears one row scale and fragment per 32-wide K
+  chunk (bias correction +2 ulp, `TM_MX_FIX`), and the compact fp16 spline rows (`TM_MX_H16`) run their forward
+  two channels per thread. With `TM_MX_K32=1 TM_MX_H16=2`, A100 native calls, MACE-MP-0 BaTiO3 20,480 atoms
+  20.12 -> 19.20 ms, MACE-MPA-0 21.40 -> 20.50 ms; errors against fp64 stay below symmetrix float32-mixed's.
 - CUDA (#746): the small-row linear kernel stages shorter K chunks for wide linears of ~512-atom graphs (`TM_LIN_SMALL_SK`, `TM_LIN_SMALL_DB`; same bits), and one launch computes dE/dvec, the virial and the forces of a single system (`TM_TAIL_FUSE`; same bits).
 - CUDA fp32 and mixed, MACE-MPA-0: the symmetric contraction's tree kernels divide the density block's linear output
   by a rho + b as they read it, forward and backward (`TM_SYMCON_DIVF`), so the separate node_div pass after the

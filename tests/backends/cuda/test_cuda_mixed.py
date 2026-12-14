@@ -46,7 +46,7 @@ VARIANTS = ("corr4", "hidden_l2", "bias_readout_multihead")
 _REMOVE = ("TM_PROFILE", "TM_LIN_SMALL_N", "TM_LIN_BIG", "TM_LIN_BIG_BN", "TM_LIN_BIG_N", "TM_LIN_BIG_SUM",
            "TM_LIN_COMPOSE", "TM_LIN_EMBED", "TM_FUSE", "TM_MX_LIN", "TM_MX_BN", "TM_MX_E64", "TM_MX_BASIS_MIN",
            "TM_CONV_BASIS", "TM_CONV_BASIS_MIN", "TM_LIN_TC", "TM_DETERMINISTIC", "TM_GRAPH", "TM_MX_H16",
-           "TM_MX_BFWD", "TM_MX_FIX", "TM_MX_BBWD", "TM_CONV_BASIS_FOLD", "TM_CONV_BASIS_ELEM", "TM_LIN_COMPOSE_DIV")
+           "TM_MX_BFWD", "TM_MX_FIX", "TM_MX_BBWD", "TM_MX_K32", "TM_FWD_CPT", "TM_CONV_BASIS_FOLD", "TM_CONV_BASIS_ELEM", "TM_LIN_COMPOSE_DIV")
 
 
 @functools.cache
@@ -68,14 +68,16 @@ def _run(precision, env=None, variants=VARIANTS):
 _FORCED = {"TM_LIN_SMALL": "0", "TM_LIN_TC": "1"}
 # the compact fp16 spline rows of the layer convs' forward and K-form receivers (opt-in; 2: the forward only)
 _H16 = {"TM_MX_H16": "1"}
+# the split-fp16 linears' row scales and fragments per 32-wide K chunk (opt-in), with the tables and forced linears
+_K32 = {"TM_MX_K32": "1", "TM_MX_H16": "1", "TM_LIN_SMALL": "0", "TM_LIN_TC": "1"}
 
 
 def _rel(a, ref):  # per run and quantity: |a - ref| relative to the largest |ref| of that quantity
     return np.abs(a - ref).max() / max(np.abs(ref).max(), 1e-30)
 
 
-@pytest.mark.parametrize("env", [{}, _FORCED, _H16, {"TM_MX_H16": "2"}],
-                         ids=["default", "forced", "fp16_tables", "fp16_tables_forward"])
+@pytest.mark.parametrize("env", [{}, _FORCED, _H16, {"TM_MX_H16": "2"}, _K32],
+                         ids=["default", "forced", "fp16_tables", "fp16_tables_forward", "k32"])
 def test_mixed_error_bound(env):
     ref = _run("fp64", {"TM_GRAPH": "0"})
     mixed = _run("mixed", {**env, "TM_GRAPH": "0"})
@@ -100,13 +102,25 @@ def test_mixed_fp16_tables_ran():
     assert not np.array_equal(plain, h16)
 
 
-@pytest.mark.parametrize("env", [{}, _FORCED, _H16], ids=["default", "forced", "fp16_tables"])
+@pytest.mark.parametrize("env", [{}, _FORCED, _H16, _K32], ids=["default", "forced", "fp16_tables", "k32"])
 def test_mixed_deterministic_and_graph_replay(env):
     eager = _run("mixed", {**env, "TM_DETERMINISTIC": "1", "TM_GRAPH": "0"})
     again = _run("mixed", {**env, "TM_DETERMINISTIC": "1", "TM_GRAPH": "0", "TM_MX_BN": "0"})  # another process
     graph = _run("mixed", {**env, "TM_DETERMINISTIC": "1", "TM_GRAPH": "1"})
     assert np.array_equal(eager, again)
     assert np.array_equal(eager, graph)
+
+
+def test_mixed_k32_ran():
+    """TM_MX_K32=1 takes the 32-wide K steps (other bits than the k16 ones); TM_FWD_CPT=1 against the compact rows'
+    default of two channels per thread: the same sums up to the edge split of small graphs (J warps per node)."""
+    k16 = _run("mixed", {**_FORCED, "TM_GRAPH": "0", "TM_DETERMINISTIC": "1"})
+    k32 = _run("mixed", {**_FORCED, "TM_GRAPH": "0", "TM_DETERMINISTIC": "1", "TM_MX_K32": "1"})
+    assert not np.array_equal(k16, k32)
+    c2 = _run("mixed", {**_H16, "TM_GRAPH": "0", "TM_DETERMINISTIC": "1"})
+    c1 = _run("mixed", {**_H16, "TM_GRAPH": "0", "TM_DETERMINISTIC": "1", "TM_FWD_CPT": "1"})
+    for run in range(len(c1)):
+        assert _rel(c2[run], c1[run]) <= 1e-6, (run, _rel(c2[run], c1[run]))
 
 
 def test_mixed_tile_width_same_bits():
