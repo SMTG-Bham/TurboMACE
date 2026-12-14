@@ -153,6 +153,10 @@ def test_trial_energy_includes_the_pair_restraint():
 
 
 def test_lennard_jones_volume_matches_crescale():
+    """The only check of the energy change in the acceptance rule: the Monte-Carlo barostat's mean volume of an LJ
+    liquid is CRescale's within 1%. Margin, measured over eight system and noise seed sets: at 6000 steps the
+    difference was +0.07% to +0.51%, with the energy change halved in the rule -1.3% to -2.0% (at 3000 steps). Shorter
+    runs do not keep the 1% bound: at 3000 steps (burn-in 1000) the difference reached +0.88% and at 2000 steps +1.44%."""
     temp, p_gpa, steps, burn = 60.0, 0.05, 6000, 1000
     systems = [thermal_argon(seed=s, temperature=temp) for s in range(6)]
     mc = md([a.copy() for a in systems], LJModel(), ensemble=NPT(Langevin(0.02), MonteCarloBarostat(p_gpa, interval=5)),

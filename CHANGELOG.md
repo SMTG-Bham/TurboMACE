@@ -4,6 +4,11 @@
 
 ### Added
 
+- `turbomace.committee.mean_model(models, weights=None)` and `Committee.mean_model()`: a committee whose members share
+  their trunk (the heads of one multi-head model, or fine-tunes of one readout) compiles into one program that returns
+  the weighted mean energy, forces and virial in a single call. The members' readouts are joined into one wider
+  readout. A100, MACE-OMAT-0 medium, 8 heads: 7.5-7.9x faster than eight calls and averaging (SrTiO3 20,480 atoms,
+  fp32 239 -> 30 ms), equal to rounding in fp64. Members whose trunks differ are refused (#791).
 - CUDA `precision="mixed"` (LAMMPS `precision mixed`): the fp32 engine with its linears and first-layer basis
   products on fp16 tensor cores, each operand split into two fp16 halves, with the rounding bias corrected. Errors
   against fp64 stay at fp32 level (MACE-MP-0: forces 8.9e-7 relative, energy 1.0e-7 eV/atom; see
@@ -21,9 +26,29 @@
   MACE-MP-0, A100, 18.15 -> 17.76 ms; same bits (#746).
 - MACEField models run over domains (`md`/`relax` with `domains=`) and in LAMMPS (`pair_style turbomace`) on CUDA,
   with the structure's field applied on every rank; polar models still refuse a nonzero field under `domains=` (#641).
+- Replica exchange in `turbomace.md` reports the exchange balance per neighbouring pair of the ladder. At equilibrium
+  the uphill attempts' acceptances sum to the number of downhill attempts. `result.exchange` gains `downhill`,
+  `uphill_acceptance` and `balance_z` (block errors), and a `TurboMACEWarning` flags a pair beyond `|z| > 6`. The sums
+  are device state with no host sync: about 0.3 ms of host time per attempt on CUDA, and under 1% at the default
+  interval of 100 steps. Path-integral replica exchange reports the same per walker pair in
+  `PIMDResult.exchange_balance`, kept across checkpoint restarts (#736).
 
 ### Changed
 
+- Relaxation: `RFO` and `TrustRegionQuasiNewton` solve each step in the subspace of the BFGS updates (k + 1 rows for
+  k accepted directions) instead of diagonalising the dense 3N-row Hessian; the steps are the same up to rounding,
+  and the dense step remains for small systems, a full basis and `TM_RELAX_SUBSPACE=0`. MACE-OMAT-0 medium, CPU
+  fp64, 4 threads: Si 512 atoms relaxes to fmax 0.01 in 2.7 s instead of 8.5 s (same 33 steps), SrTiO3 135 atoms
+  0.89 -> 0.74 s (#781).
+- CPU spline tables: the grid search rejects a trial grid when the first and last of its sampled intervals already
+  fail the tolerance, before evaluating the rest (`TM_GRID_PROBE=0` restores the full check). Accepted grids, tables
+  and results are bit-identical; the search evaluates 19% fewer MLP rows (fp64 161,665 -> 130,430). Ice Lake,
+  first call: 11-17% faster at 1 and 4 threads (NaCl 216 atoms fp64, 4 threads, 944 -> 782 ms) (#790).
+- CPU (Python and LAMMPS): the lowering composes linear chains in float64 before the engine is built, as CUDA does
+  since #746: the embedding's linear into its table, the message linear through the density division, a plain
+  linear into its linear readers, and the narrowing readout linear across the add (MACE-OMAT-0 medium: 25 -> 21
+  ops). Ice Lake, 4 threads: fp64 3.9-4.8% faster per call (Si 8,000 atoms 1,226 -> 1,168 ms), fp32 2.6-3.8%.
+  Results change at rounding level; `TM_LIN_FOLD=0` restores the previous program (#771).
 - CUDA (#746): `TM_CONV_BWD_FUSE=1` is now the default: the first layer's basis-path conv backward adds each edge's
   dE/dvec itself instead of writing dE/dY and dE/dr rows for the dE/dvec pass (A100 bench, BaTiO3 20,480 atoms 1.0-2.5%
   faster per call, Si 32,768 0.1-0.6%). Forces, virial and deterministic-mode results change at rounding level;
@@ -63,6 +88,45 @@
     -11.4% per call. LAMMPS, MPA-0 at 41,472 atoms: -8.2% per step at 4 x 36 ranks x threads and -8.3% at 18 x 8;
     MP-0 at 1536 atoms: -5.8% at 1 x 144, -5.4% at 4 x 36, -3.1% at 18 x 8, where 40% of the layer-2 edges are
     paired.
+- **LAMMPS on the CPU sends each layer input's halo in one message** instead of messages of at most 256 columns,
+  so a 512-column layer input (MACE-MP-0 and MACE-MPA-0 medium) takes one exchange round instead of two. `chunk N`
+  still limits the message width; GPU runs keep 256.
+  - Grace (GCC 13), c-LLZO 1536 atoms, MP-0 and MPA-0, fp32 and fp64, 18 x 8 and 4 x 36 ranks x threads: 0.6-1.6%
+    faster per step (halo time -0.07 to -0.21 ms), results bit-identical (job 5999862). The new default times as
+    `chunk 512` (job 5999869).
+- **The packed CPU linear kernel writes blocks that no path feeds with one fill** (zeros, plus the bias if any)
+  instead of tile by tile, with the same values. Such blocks are a skip connection's higher-l outputs: 384 of the
+  512 output columns of MACE-MP-0 medium's layer-1 skip, which took 3x as long as with OpenBLAS on Grace (job
+  6000438). Results are bit-identical.
+  - Grace, LAMMPS, c-LLZO 1536 atoms, `TM_LIN_KERNEL=1`, ms per step (job 6000986): MP-0 fp32 -2.0% at 18 x 8
+    ranks x threads, -1.4% at 4 x 36 and -1.5% at 1 x 144; fp64 -1.9%, -1.4% and -1.4%. MACE-MPA-0 medium has no
+    such block and is unchanged. OpenBLAS runs (the default on arm64) are unchanged.
+- **CPU kernels on arm64 use 16-byte vectors** (4 floats or 2 doubles) instead of 32-byte ones; x86-64 builds keep
+  32 bytes and are unchanged.
+  - GCC has no arm64 register for a 32-byte generic vector and kept the kernels' accumulators in stack slots,
+    copying each one through the stack every iteration: the receiver kernel `recv_block<1, 7>` ran 193
+    instructions per 8 channels at 32 bytes and 60 at 16, for the same 32 floating-point operations.
+  - Grace (GCC 13), LAMMPS, c-LLZO 1536 atoms, ms per step, 18 ranks x 8 threads and 1 x 144 (best of two
+    interleaved runs against the same source built with `TURBOMACE_SIMD_BYTES=32`; job 5993893):
+    - MACE-MP-0 medium: fp32 -26.3% and -16.3% (17.76 -> 13.09 ms at 18 x 8), fp64 -23.5% and -16.0%;
+    - MACE-MPA-0 medium: fp32 -16.0% and -12.2%, fp64 -17.5% and -14.7%;
+    - MPA-0 fp32 on 41,472 atoms, 18 x 8: -15.6%;
+    - LAMMPS potential energies identical between the two builds.
+  - Apple M-series (Apple Clang, which kept the 32-byte accumulators in registers), 8 threads, 1536 and 6144
+    atoms: level in fp64 and level to 6% faster in fp32 (MPA-0 fp32 -6.1% and -4.9%; differences under about 2%
+    are within the spread).
+  - Results on arm64 change at rounding level (the lane count sets the order of the reductions): forces by at
+    most 6e-8 eV/A against the 32-byte build, the same error against fp64 with exact radials, still the same
+    bytes at any thread count.
+  - The width depends only on the architecture, so every file of a module (C++, CUDA host, Objective-C++)
+    agrees. The kernels have the same names at every width, and a module built with two widths gave wrong
+    results (a Mac build with `-DTM_SIMD_BYTES=16` in the C++ flags only: the Objective-C++ Metal file kept
+    32-byte copies of the CPU kernels, and fp64 energies came out NaN for channel counts that are a multiple of
+    4 but not of 8). The new CMake option `TURBOMACE_SIMD_BYTES` sets the width for every language.
+  - The packed-weight linear kernel (`TM_LIN_KERNEL=1`) keeps 12 accumulator registers at 16 bytes (two vectors
+    per row).
+  - `test_cpu_conv_tile_bit_identical` checks the per-edge fallback on a 5-channel model, which is not two whole
+    vectors at either width; the 12-channel model is now tiled in fp64 on arm64.
 - CUDA mixed (#746; default since, see Changed): `TM_MX_K32=1` gives the split-fp16 linears one row scale and fragment per 32-wide K
   chunk (bias correction +2 ulp, `TM_MX_FIX`), and the compact fp16 spline rows (`TM_MX_H16`) run their forward
   two channels per thread. With `TM_MX_K32=1 TM_MX_H16=2`, A100 native calls, MACE-MP-0 BaTiO3 20,480 atoms
@@ -197,11 +261,60 @@
 
 - ASE calculator on CUDA: asking for per-atom stresses or energies between ordinary calls on the same neighbour
   list no longer crashes the process with an illegal memory access (#762).
+- CUDA fp64: a convolution layer with 257-512 channels that are not a multiple of 64 (for example 300) no longer
+  fails its first evaluation with `CUDA_ERROR_LAUNCH_OUT_OF_RESOURCES` when its receiver kernels need more registers
+  than a block of 512 threads has. Such a layer has neither the two- nor the four-channel receiver form; it now runs
+  on the generic CUDA kernels, with a warning (#840).
+- CUDA: the background NVRTC helper (`turbomace-nvrtc-helper`) compiles with a pip wheel's NVRTC again. That
+  libnvrtc has no RUNPATH, so the helper, a separate process, could not find `libnvrtc-builtins.so.<version>` unless
+  its directory was on the library path; every program failed and the next process compiled them itself. The helper
+  now loads the builtins beside the libnvrtc it was given. `_nvrtc_library()` (and `turbomace doctor`) names the
+  loaded file's path, not the soname, which another process can resolve to another copy (#821).
 
 ### Documentation
 
+- The LAMMPS guide notes that LAMMPS builds neighbour lists on one thread per rank, and that the OPENMP package's
+  `package omp N` builds them on N threads with pair turbomace unchanged. On Grace, 41k-atom c-LLZO, MACE-MPA-0
+  fp32, 4 ranks x 36 threads, the list builds fell from 7.3 to 0.3 ms per step and the step from 290.2 to 281.3 ms,
+  with identical thermo (job 6001470).
 - Quantum thermal bath guide: a liquid-water check against path integrals, with when QTB and adQTB drift and how to
   set the adaptation's segment length for liquids (#532).
+- `MaskedMTK`: with two or three active axes, nothing restores the cell's shape in an ideal gas (and only weakly in a
+  liquid), so one axis can collapse and the neighbour list's periodic images grow without bound; the docstring says
+  so and suggests one active axis or `IsotropicMTK` (#742).
+
+### Tests
+
+- Tests that compare the CPU ISA modules run one case per module this machine loads (base, v3, v4), chosen by the
+  loader's own CPU checks (`tests/support/isa_helpers.py`). They no longer run an `auto` case that repeated the newest
+  module's case (with AVX-512 the v4 module ran under the name `auto`), and a module that does not load is skipped
+  before its subprocess starts. CONTRIBUTING.md now states the rules for subprocess A/B tests, ISA modules, slow
+  statistical tests and where new tests go (#739).
+- Smaller consolidations from the 12 December audit (#744): one mace-field oracle script with a mode argument (was
+  four), one home for the PIMD O-H-N trap constants, six one-test native files folded into their neighbours, and
+  the training tests build each model variant once per process (`test_training.py` 80 s -> 39 s).
+- The rigid-dimer ideal-gas barostat test runs `MaskedMTK` with one free axis. With three, one cell axis shrank to
+  2e-5 Å, the 12-atom cells reached 1.5M neighbour pairs and the case took about 270 s; now about 30 s (#742).
+- Three statistical runs move to the slow tier (the Berendsen rigid-dimer gas, mass TI with Eco springs, the
+  48-replica harmonic exchange ladder), and the interacting rigid-dimer barostat test runs 3000 steps instead of 6000
+  (#741).
+- The CPU A/B bit-identity tests run one child process per environment setting, with every model and both precisions
+  in it, instead of one per (model, precision, setting): models are exported once in the test process, and runs that
+  several tests use are shared within a worker (`tests/support/ab_runner.py`). The 11 ported files start 312 Python
+  children instead of 811 (measured, `-n 5`). Each port gave the old children's bytes on a Xeon Platinum 8568Y+ (#740).
+- The synthetic nonlinear model's fp32 force comparison between the fixed and legacy OpenBLAS row splits allows
+  2e-6 relative error (1.63e-6 measured at four threads). The fixed split must still give identical bits at 1, 4
+  and 16 threads (#740).
+- Shorter statistical runs, each re-checked on five to ten seeds (#741): the PIMD centroid restraint runs 2000 steps
+  instead of 6000 (variance tolerance 15%), and the Langevin deconvolution test works below 4000 cm^-1 instead of on a
+  grid to 67,000 cm^-1 (35 s to 19 s). The Monte-Carlo barostat's LJ check keeps its length; its docstring now states
+  the measured margin.
+- The CUDA kernel-switch tests are one file, `tests/backends/cuda/test_cuda_kernel_switches.py`, instead of eight. A table holds the simple switches, and named tests cover the linear kernels, the conv kernels' launch bounds and split, and the wide-receiver fallbacks. Each distinct environment is one child process with both precisions and every model in it. Models are exported once in the test process, and the children import torch first, as the old ones did (its cuBLAS). On a B200 the eight files' 48 tests started 161 Python children in 1061 s; the new file's 39 start 102 in 232 s (warm kernel cache; cold, 1136 s and 322 s). Each port gives the old children's bytes. With `TM_DEBUG` the engine reports the registers and local bytes of the conv forward kernels it compiled under launch bounds, so the spill test now skips, with that report, on a GPU where they do not spill, instead of failing (#743).
+- The incremental spline-table checks for the CPU and CUDA are one file, `tests/backends/test_table_incremental.py`,
+  with a device parameter. The two files it replaces ran the same child script, which differed only in `device=`.
+  The CUDA cases keep the `cuda` marker and the host build (`TM_TABLE_DEVICE=0`).
+- The CUDA cases of `tests/interfaces/test_atom_virials.py` carry the `cuda` marker. They were chosen by
+  `_core.has_cuda` without it, so `-m "not cuda"` ran them on a CUDA machine and `-m cuda` never selected them.
 
 ## 0.1.1 (2026-12-12)
 

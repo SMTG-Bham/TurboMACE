@@ -313,7 +313,7 @@ void bind_cuda_engine(nb::module_& m, const char* name) {
 #define TM_NB_MODULE(name, var) NB_MODULE(name, var)
 TM_NB_MODULE(TM_MODULE_NAME, m) {
   m.doc() = "TurboMACE engine (CPU backend)";
-  m.def("_lower_program", [](const std::string& json, nb::dict sources, bool fuse) {
+  m.def("_lower_program", [](const std::string& json, nb::dict sources, bool fuse, bool fold) {
     const auto np = nb::module_::import_("numpy");
     const auto contiguous = np.attr("ascontiguousarray");
     const auto f64 = np.attr("float64"), i64 = np.attr("int64");
@@ -342,11 +342,12 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
       return tmace::TensorView{array.data(), nullptr, array.size(), shape(array), false};
     };
     auto lowered = tmace::lower_borrowed(json, lookup, fuse);
+    if (fold) tmace::fold_linears(lowered);  // composed weights are owned; the rest stay borrowed
     auto owner = lowering_binding::own(std::move(lowered), std::move(tensors));
     const auto& p = lowering_binding::get(owner);
     return nb::make_tuple(owner, nb::make_tuple(p.n_values, p.n_elements, p.sh_lmax, p.r_max),
                           lowering_binding::ids(p));
-  });
+  }, nb::arg("json"), nb::arg("sources"), nb::arg("fuse"), nb::arg("fold") = false);
   m.def("_lowered_calls", &lowering_binding::calls);
   m.def("_fuse_nl_gate", [](nb::list calls, nb::dict ids) {
     tmace::Lowered program;

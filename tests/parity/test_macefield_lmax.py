@@ -10,7 +10,7 @@ mace-field's model does not run with different multiplicities across its hidden 
 random couplings between blocks of different input and output multiplicities checks the engines against the
 reference executor and finite differences instead.
 
-The oracle runs in a subprocess (``tests/support/macefield_lmax_oracle.py``) with mace-field's package first on the
+The oracle runs in a subprocess (``tests/support/macefield_oracle.py lmax``) with mace-field's package first on the
 path; set ``TM_MACEFIELD_OVERLAY``.
 """
 
@@ -37,9 +37,9 @@ def case(request, tmp_path_factory):
     from turbomace import load
 
     out = tmp_path_factory.mktemp("lmax")
-    script = Path(__file__).resolve().parents[1] / "support" / "macefield_lmax_oracle.py"
+    script = Path(__file__).resolve().parents[1] / "support" / "macefield_oracle.py"
     env = dict(os.environ, PYTHONPATH=os.pathsep.join(filter(None, [_OVERLAY, os.environ.get("PYTHONPATH", "")])))
-    r = subprocess.run([sys.executable, "-W", "ignore", str(script), str(out), request.param], env=env,
+    r = subprocess.run([sys.executable, "-W", "ignore", str(script), "lmax", str(out), request.param], env=env,
                        capture_output=True, text=True)
     assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-3000:]
     ref = np.load(out / "oracle.npz")
