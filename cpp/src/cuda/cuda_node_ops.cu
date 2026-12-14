@@ -1682,7 +1682,7 @@ bool lin_gemms(CudaEngineImpl& E, const std::vector<LinGemm>& g, const LinScale*
                    : (ks == 4 ? k_lin_small<4, 2, 4, false> : ks == 2 ? k_lin_small<2, 2, 4, false> : k_lin_small<1, 2, 4, false>);
       kf<<<unsigned(ncta), lsm::NT, 0, E.stream>>>(a);
     } else if constexpr (F64) {
-      const bool full = dmma_full(a) && nvrtc_architecture(E.device) == "--gpu-architecture=sm_100";
+      const bool full = dmma_full(a) && E.sm100;
       auto kf = full ? (!sc ? k_lin_dmma<64, 0, true> : sc->mode == 1 ? k_lin_dmma<64, 1, true> : k_lin_dmma<64, 2, true>)
                      : (!sc ? k_lin_dmma<64, 0> : sc->mode == 1 ? k_lin_dmma<64, 1> : k_lin_dmma<64, 2>);
       if (sc) {
@@ -1701,7 +1701,7 @@ bool lin_gemms(CudaEngineImpl& E, const std::vector<LinGemm>& g, const LinScale*
       CK(cudaFuncSetAttribute(k_lin_tc2<true>, cudaFuncAttributeMaxDynamicSharedMemorySize, lsm::T2_SMEM));
       k_lin_tc2<true><<<unsigned(ncta), lsm::T2THREADS, lsm::T2_SMEM, E.stream>>>(a);
     } else {
-      auto kf = simt_kernel(a, sc ? sc->mode : 0, !E.mixed && nvrtc_architecture(E.device) == "--gpu-architecture=sm_100");
+      auto kf = simt_kernel(a, sc ? sc->mode : 0, !E.mixed && E.sm100);
       if (sc) {
         a.scale = 1;
         a.sa = sc->a;
@@ -1977,7 +1977,7 @@ struct CLinear : COp {
     return (h & 0x8000u) ? -v : v;
   }
   void prepare(CudaEngineImpl& E) override {
-    linear_sm100 = !E.mixed && nvrtc_architecture(E.device) == "--gpu-architecture=sm_100";
+    linear_sm100 = !E.mixed && E.sm100;
     if (sizeof(fp) == 8 && linear_sm100 && !std::getenv("TM_LIN_BIG_N")) big_max_n = 32768;
     prepare_wt(E);  // TM_LIN_WT
     mx_kind = 0;  // mixed precision: this linear's kernel and weights
@@ -1987,7 +1987,7 @@ struct CLinear : COp {
                  !std::getenv("TM_LIN_SMALL_N") &&
                  !std::getenv("TM_MX_LIN") && !std::getenv("TM_LIN_SMALL_SK") && ls_db < 0 &&
                  !std::getenv("TM_LIN_SMALL_RM") && !std::getenv("TM_LIN_SMALL_CTA") &&
-                 !std::getenv("TM_LIN_SMALL_KCD") && nvrtc_architecture(E.device) == "--gpu-architecture=sm_100";
+                 !std::getenv("TM_LIN_SMALL_KCD") && E.sm100;
     if (!E.mixed || sizeof(fp) != 4 || !ls_ok) return;
     int index = 0;  // this linear's position among the linears
     for (const auto& op : E.ops) {
