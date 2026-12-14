@@ -216,6 +216,14 @@
 - Quantum thermal bath guide: a liquid-water check against path integrals, with when QTB and adQTB drift and how to
   set the adaptation's segment length for liquids (#532).
 
+### Tests
+
+- Tests that compare the CPU ISA modules run one case per module this machine loads (base, v3, v4), chosen by the
+  loader's own CPU checks (`tests/support/isa_helpers.py`). They no longer run an `auto` case that repeated the newest
+  module's case (with AVX-512 the v4 module ran under the name `auto`), and a module that does not load is skipped
+  before its subprocess starts. CONTRIBUTING.md now states the rules for subprocess A/B tests, ISA modules, slow
+  statistical tests and where new tests go (#739).
+
 ## 0.1.1 (2026-12-12)
 
 ### Fixes

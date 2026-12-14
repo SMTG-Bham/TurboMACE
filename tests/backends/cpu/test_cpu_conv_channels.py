@@ -15,6 +15,7 @@ import pytest
 
 from support.model_cases import VARIANTS
 from support.process_helpers import ROOT, python_env, run_python
+from support.isa_helpers import isa_params
 
 SCRIPT = r'''
 import sys
@@ -117,11 +118,11 @@ def _pairs_per_input_component(program):
     return largest
 
 
-@pytest.mark.parametrize("isa", ["auto", "base", "v3"])
+@pytest.mark.parametrize("isa", isa_params())
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_cpu_conv_channel_dispatch_bit_identical(tmp_path, cc_programs, precision, isa):
     """The default dispatch (the channel count a template constant for 16, 32, 64, 96, 128 and 192 channels)
-    gives the bytes of TM_CONV_CC=0 (the count at run time for every model): each ISA build (an unsupported one falls back to base), both precisions, one and four threads,
+    gives the bytes of TM_CONV_CC=0 (the count at run time for every model): each ISA module this machine loads, both precisions, one and four threads,
     the fused and the separate sender pass."""
     for threads in ("1", "4"):
         env = {"TM_ISA": isa, "OMP_NUM_THREADS": threads}
@@ -130,7 +131,7 @@ def test_cpu_conv_channel_dispatch_bit_identical(tmp_path, cc_programs, precisio
         _same_bytes(got, ref)
 
 
-@pytest.mark.parametrize("isa", ["auto", "base", "v3"])
+@pytest.mark.parametrize("isa", isa_params())
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_cpu_conv_sender_many_pairs_bit_identical(tmp_path, sendn_programs, precision, isa):
     """Sender groups of 9 pairs (max_ell = 4) in one pass (send_group_n) against the previous scratch-row path
