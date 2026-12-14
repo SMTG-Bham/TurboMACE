@@ -53,3 +53,42 @@ def test_skin_empty_edges(model):
     a.pbc = False
     for key, ref in model.compute(a).items():
         np.testing.assert_allclose(model.compute(a, skin=.5)[key], ref, atol=1e-10)
+
+
+@pytest.mark.parametrize("skin", ["auto", 0.0])
+def test_ase_counts_before_topology(monkeypatch, skin):
+    import turbomace.ase as interface
+    from ase.stress import full_3x3_to_voigt_6_stress
+    from support.helpers import make_model
+    from turbomace.export.mace_export import export_model
+
+    m = load(export_model(make_model(seed=4, zs=(6, 14), r_max=5.0)), device="cuda", precision="fp64")
+    m.engine.regen_edges = 1
+    m.engine.tile_rows = 32
+    m.engine.tile_geometry = 1
+    m.engine.lazy_tile_lists = 1
+    monkeypatch.setenv("TM_COUNTS_GRAPH", "1")
+    monkeypatch.setattr(interface, "_PACKED_IO_MAX_ATOMS", 128)
+    a = bulk("Si", "diamond", cubic=True) * 3
+    a.calc = interface.TurboMACECalculator(m, skin=skin)
+    assert a.calc._large_cuda_search(len(a))
+    assert not interface.TurboMACECalculator(m, skin=.5)._large_cuda_search(len(a))
+    assert not interface.TurboMACECalculator(m, neighbor_backend="native")._large_cuda_search(len(a))
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("ASE built the full topology before counting edges")
+
+    monkeypatch.setattr(a.calc.neighbors, "topology", unexpected)
+    for i in range(3):
+        a.positions[1] += .001
+        a.cell[1, 0] += .002
+        if i == 2:
+            a.numbers[0] = 6
+        f = a.get_forces()
+        assert m.engine.memory_report()["graph_counts_only"]
+        assert not a.calc.calculation_required(a, ["energy", "forces", "stress"])
+        ref = m.compute(a, forces=True, stress=True, node_energy=True, atom_virial=True)
+        np.testing.assert_allclose(f, ref["forces"], atol=1e-9)
+        np.testing.assert_allclose(a.get_stress(), full_3x3_to_voigt_6_stress(ref["stress"]), atol=1e-9)
+        np.testing.assert_allclose(a.get_potential_energies(), ref["node_energy"], atol=1e-9)
+        np.testing.assert_allclose(a.get_stresses().sum(axis=0), a.get_stress(), atol=1e-9)
