@@ -2294,11 +2294,11 @@ struct CConv : COp {
     static const bool on = env_flag("TM_RECV_Y00");
     return on;
   }
-  // TM_CONV_BWD_FUSE (#746): the basis path's k_basis_bwd (1) and also the K-form receivers (2) turn each edge's
-  // dE/dY and dE/dr into dE/dvec themselves (sph_dvec_g, in the kernel's precision, added to the engine's dE/dvec),
-  // so those rows are not written and read back
+  // TM_CONV_BWD_FUSE (#746; default 1, 0 off): the basis path's k_basis_bwd (1) and also the K-form receivers (2)
+  // turn each edge's dE/dY and dE/dr into dE/dvec themselves (sph_dvec_g, in the kernel's precision, added to the
+  // engine's dE/dvec), so those rows are not written and read back
   static int bwd_fuse_env() {
-    static const int v = int(env_int("TM_CONV_BWD_FUSE", 0));
+    static const int v = int(env_int("TM_CONV_BWD_FUSE", 1));
     return v;
   }
   static bool dv_f64() { return std::is_same_v<fp, double>; }

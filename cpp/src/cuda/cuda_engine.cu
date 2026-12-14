@@ -2472,7 +2472,7 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
   };
   {  // TM_CONV_BWD_FUSE (#746): the convs add dE/dvec themselves (untiled calls of one process, degree <= 4); dE/dvec
     // is zeroed with the other gradients, dE/dY only before its first writer's backward (dv_zero_y)
-    static const bool dv_env = env_int("TM_CONV_BWD_FUSE", 0) != 0;
+    static const bool dv_env = env_int("TM_CONV_BWD_FUSE", 1) != 0;
     E.dv_on = dv_env && Ne && !E.geo_tiled && !E.y_tiled && E.tsegs.empty() && !E.alch && !E.halo.on && !E.sh_yzx &&
               E.sh_lmax <= 4;
     if (E.dv_on) {  // (only where a conv fuses this call: else the rows' path, as with the switch off)

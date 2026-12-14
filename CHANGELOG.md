@@ -9,7 +9,7 @@
   against fp64 stay at fp32 level (MACE-MP-0: forces 8.9e-7 relative, energy 1.0e-7 eV/atom; see
   docs/accuracy.md). ASE calls on an A100 are 11-12% faster than fp32 from 4,096 atoms: MACE-MP-0 Si 32,768 atoms
   26.9 -> 23.7 ms, BaTiO3 20,480 atoms 24.8 -> 22.0 ms. `TM_LIN_TC=0` keeps it off tensor cores (#746).
-- CUDA `TM_CONV_BWD_FUSE=1` (opt-in): the first layer's basis-path conv backward turns each edge's dE/dY and dE/dr
+- CUDA `TM_CONV_BWD_FUSE=1` (the default since, see Changed): the first layer's basis-path conv backward turns each edge's dE/dY and dE/dr
   into dE/dvec itself (generated `sph_dvec_g`), so its rows are neither zeroed nor read back; `=2` also fuses the
   layer-2 receivers (slower: +0.26 ms fp32, +0.6 ms fp64 there). MACE-MP-0 BaTiO3 20,480 atoms on an A100, kernel
   sum: mixed 19.71 -> 19.49 ms, fp64 43.76 -> 43.58 ms; rounding-level change, deterministic mode reproducible (#746).
@@ -22,6 +22,10 @@
 
 ### Changed
 
+- CUDA (#746): `TM_CONV_BWD_FUSE=1` is now the default: the first layer's basis-path conv backward adds each edge's
+  dE/dvec itself instead of writing dE/dY and dE/dr rows for the dE/dvec pass (A100 bench, BaTiO3 20,480 atoms 1.0-2.5%
+  faster per call, Si 32,768 0.1-0.6%). Forces, virial and deterministic-mode results change at rounding level;
+  `TM_CONV_BWD_FUSE=0` restores the previous bits. `=2` (the layer-2 receivers too) stays opt-in and is slower.
 - CUDA `precision="mixed"` (#746): `TM_MX_K32=1` (the split-fp16 linears' rows scaled per 32-wide K chunk) and
   `TM_MX_H16=2` (the layer convolutions' forward on the compact fp16 spline table) are now the defaults: A100 native
   calls, MACE-MP-0 BaTiO3 20,480 atoms 20.12 -> 19.20 ms, MACE-MPA-0 21.40 -> 20.50 ms; largest force error against
