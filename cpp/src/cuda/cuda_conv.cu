@@ -2868,7 +2868,9 @@ struct CConv : COp {
       if (at == std::string::npos) throw std::runtime_error("conv: receiver reduce text changed (warp atomics)");
       std::string put =
           "    if (lane == 0) atomicAdd(gr + e, gyl[0]);\n    else if (lane < NY) atomicAdd(gY + e * NY + lane, gyl[0]);\n";
-      if (paired)  // Select the destination in each lane, then issue just one warp atomic instruction.
+      // Both schedules use lane zero for dE/dr. Select the destination in
+      // each lane so a single warp atomic handles all sixteen derivatives.
+      if (paired || packed64)
         put = "    if (lane < NY) atomicAdd(lane ? gY + e * NY + lane : gr + e, gyl[0]);\n";
       if (dv)  // (lane k < NY: this warp's dE/dY_k, lane 0 dE/dr; sD row 0 is the unit vector)
         put = R"SRC(    if (gvec) {
