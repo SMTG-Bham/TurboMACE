@@ -604,8 +604,10 @@ def test_cuda_fused_sender_matches(tmp_path, precision):
     skip_unless_cuda()
     # TM_CONV_GHBUF=0 in both runs: the fused kernel is chosen before the device-side symmetry check, so on the
     # asymmetric list it falls back to the sender kernels, whereas TM_CONV_FUSE=0 by default sums per-edge dE/dH
-    # rows (TM_CONV_GHBUF, another sum order); the bit-identical fallback is against the sender kernels
-    env = {"TM_CONV_GHBUF": "0"}
+    # rows (TM_CONV_GHBUF, another sum order); the bit-identical fallback is against the sender kernels.
+    # TM_RECV_K=0 in fp64 too: the fused receiver keeps the previous generator, while the plain fp64 receiver takes
+    # the K form where it fits (#758), another sum order
+    env = {"TM_CONV_GHBUF": "0", **({"TM_RECV_K": "0"} if precision == "fp64" else {})}
     ref_all = _run(tmp_path, NAMES, "cuda", precision, dict(env, TM_CONV_FUSE="0"), drop=["residual"])
     # opt-in on CUDA (TM_CONV_FUSE=1)
     got = _run(tmp_path, NAMES, "cuda", precision, dict(env, TM_CONV_FUSE="1"), drop=["residual"])
@@ -678,7 +680,9 @@ def test_cpu_fused_sender_skin_pair_dependent(tmp_path, precision):
 # exact: blocked exact rows copied into the tile's scratch; hidden_l2 (8 channels: tiled in fp64, not a multiple of two
 # fp32 vectors), c12 (never two whole vectors) and lmax4 (an l = 4 output block): the per-edge path. c32: whole chunks of
 # two 64-byte vectors in fp32 too (in fp64 also hidden_l2_c16, while hidden_l2 keeps 32-byte vectors there).
-TILE_CASES = [c for c in RECV_CASES if c[0] in ("residual", "hidden_l2", "att", "c12", "lmax4", "exact")] + [
+# c5_l2: channels that are not two whole vectors at either vector width (16 or 32 bytes) in either precision, so the
+# per-edge path is always reported; c12 is tiled in fp64 with 16-byte vectors and keeps the per-edge path otherwise.
+TILE_CASES = [c for c in RECV_CASES if c[0] in ("residual", "hidden_l2", "att", "c12", "c5_l2", "lmax4", "exact")] + [
     ("hidden_l2_c16", dict(hidden="16x0e+16x1o+16x2e", max_ell=2), {}),
     ("c32", dict(hidden="32x0e+32x1o"), {})] + [
     (name, dict(VARIANTS[name]), {}) for name in ("three_layers", "agnesi_zbl")]
