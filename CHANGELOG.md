@@ -70,6 +70,12 @@
 
 ### Performance
 
+- **LAMMPS on the CPU sends each layer input's halo in one message** instead of messages of at most 256 columns,
+  so a 512-column layer input (MACE-MP-0 and MACE-MPA-0 medium) takes one exchange round instead of two. `chunk N`
+  still limits the message width; GPU runs keep 256.
+  - Grace (GCC 13), c-LLZO 1536 atoms, MP-0 and MPA-0, fp32 and fp64, 18 x 8 and 4 x 36 ranks x threads: 0.6-1.6%
+    faster per step (halo time -0.07 to -0.21 ms), results bit-identical (job 5999862). The new default times as
+    `chunk 512` (job 5999869).
 - **The packed CPU linear kernel writes blocks that no path feeds with one fill** (zeros, plus the bias if any)
   instead of tile by tile, with the same values. Such blocks are a skip connection's higher-l outputs: 384 of the
   512 output columns of MACE-MP-0 medium's layer-1 skip, which took 3x as long as with OpenBLAS on Grace (job
