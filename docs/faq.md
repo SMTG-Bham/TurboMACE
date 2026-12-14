@@ -38,7 +38,8 @@ This override leaves the receiver and first-layer basis schedules in place.
 ## Why does a periodic cell still run the full graph?
 
 Periodicity alone does not guarantee repeated local environments. Independent
-displacements, off-grid lattice constants and asymmetric neighbour lists can
+displacements, floating-point differences between translated cells and
+asymmetric neighbour lists can
 prevent [exact grouping](guide/compute.md#repeated-crystals). If at least 90%
 of first-round labels or 50% of final labels are distinct, the full graph runs.
 The automatic SM100 path also requires stable positions and at least

@@ -36,7 +36,8 @@
 - CUDA automatically groups eligible unchanged MP-0 and MPA-0 crystal graphs on
   SM100. `device_graph(graph, repeated=False)` disables grouping and `True` tries
   grouping immediately. Native CUDA kernels check inputs, construct the rows
-  and reconstruct the full force and site-energy arrays (#788).
+  and reconstruct the full force and site-energy arrays. Exact displacements
+  can now have arbitrary scales within the component dictionary limit (#788).
 - On SM100, reduce shared storage on full fp64 linear tiles (#763), align
   MPA-0 spline rows and fuse eligible density and ZBL sums (#807), and reuse
   mixed-precision operands across each warp with CUDA 13+ (#810).

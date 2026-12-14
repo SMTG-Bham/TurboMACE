@@ -7,7 +7,8 @@ your own structures, see [Export a model](guide/export.md).
 
 Automatic and explicit grouping require equal
 species and edge vectors, including periodic images. A hash match alone
-cannot merge rows. Four rounds cover the forward and reverse dependencies
+cannot merge rows. The dictionary stores the actual double-precision
+components and never snaps coordinates to a grid. Four rounds cover the forward and reverse dependencies
 of a two-interaction force on a symmetric graph. Two more preserve the
 endpoints needed to differentiate translations of a whole force class.
 The engine sums each class's forces and divides by its population.

@@ -255,7 +255,7 @@ graph construction, upload plus first call, two warm timing blocks in opposite
 order, peak process RSS, peak Torch allocation during warm calls and a device
 memory snapshot. For operation profiles run with `TM_PROFILE=1` and `--profile`.
 The [eligibility conditions](../docs/guide/compute.md#repeated-crystals) include
-the exact displacement grid. Rows with more than 64 neighbours are supported.
+exact edge-vector equality. Rows with more than 64 neighbours are supported.
 
 ## Timing CUDA receiver schedules
 

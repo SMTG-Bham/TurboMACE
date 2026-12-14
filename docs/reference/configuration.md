@@ -42,7 +42,9 @@ full signatures.
 `device_graph(graph, repeated=None)` selects automatic exact
 [environment grouping](../guide/compute.md#repeated-crystals) on SM100.
 `False` always uses the full graph. `True` tries eligible CUDA calls immediately.
-Automatic grouping is disabled with `TM_DETERMINISTIC=1`.
+Automatic grouping is disabled with `TM_DETERMINISTIC=1`. If the graph has
+more than 511 distinct nonzero absolute Cartesian edge components, the
+engine uses the full graph.
 
 ## Engine settings
 

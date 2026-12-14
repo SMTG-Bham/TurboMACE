@@ -120,7 +120,8 @@ uploads, neighbour rebuilds and returned forces and stress.
 Time the [repeated graph option](guide/compute.md#repeated-crystals) on the
 actual structure and precision. Measure neighbour construction, upload and
 the first call separately from warm calls. A changed geometry can require
-a fresh classification. Compare energy, all site energies, forces and strain
+a fresh classification. Include both exactly translated cells and the
+original unmodified structures in a benchmark. Report how often grouping succeeds. Compare energy, all site energies, forces and strain
 derivatives against the same graph with grouping disabled. Use a separate
 run for `TM_PROFILE=1`. The [benchmark](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/repeated_788.py)
 reports construction and first-call costs and compares warm calls in both
