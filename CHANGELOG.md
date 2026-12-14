@@ -27,7 +27,9 @@
 - CUDA on SM100 stages compact mixed convolutions on eligible mid-sized graphs (#810),
   reuses receiver memory for 64 fp32 edge records (#807), packs single-species basis
   reductions (#808) and uses complete fp64 tiles with grouped linears up to 32,768 atoms (#763).
-- Added an isolated CUDA benchmark for exact repeated environments in MP-0 crystals (#788).
+- Added experimental `device_graph(graph, repeated=True)` on CUDA for local MP-0
+  and MPA-0 crystals. It caches exact environment classes, supports arbitrary
+  neighbour counts per row and restores per-atom outputs (#788).
 - CUDA on SM100 schedules large fp32 forward convolutions by channel slab (#787),
   packs harmonic loads for eligible atomic receivers (#807), and groups first-layer
   basis work by sender species in the forward and backward passes (#809).

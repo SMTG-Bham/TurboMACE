@@ -109,6 +109,17 @@ At 4,096 atoms the default mixed path stays unstaged and both differences are
 under 0.2%. A100 retains staging for fp64 only. These are warmed single calls
 on a shared node. They exclude the first compilation and neighbour search.
 
+## Timing repeated crystals
+
+Time the [repeated graph option](guide/compute.md#repeated-crystals) on the
+actual structure and precision. Measure neighbour construction, upload and
+the first call separately from warm calls. A changed geometry can require
+a fresh classification. Compare energy, all site energies, forces and strain
+derivatives against the same graph with grouping disabled. Use a separate
+run for `TM_PROFILE=1`. The [benchmark](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/repeated_788.py)
+reports construction and first-call costs and compares warm calls in both
+orders on perfect, defective and disordered silicon.
+
 ## Initial MI210 measurements
 
 On 11 November 2026, a 512-atom synthetic model on one shared ARCHER2 MI210

@@ -215,6 +215,7 @@ class CudaEngineT {
   // without them every path is unchanged.
   void set_alchemical_weights(const double* node_w, int64_t n_nodes, const double* edge_w, int64_t n_edges);
   bool alchemical() const;
+  bool repeated_allowed() const;  // no external weights, partition or auxiliary outputs
   // dE/dedge_w of the last call with a backward pass into the host array out [n_edges] (caller's edge order;
   // synchronizes that call's stream)
   void alchemical_edge_grad(double* out, int64_t n_edges) const;

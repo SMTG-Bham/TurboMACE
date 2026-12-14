@@ -84,6 +84,38 @@ Build a new graph and call `device_graph` again when the neighbour list changes.
 
 For tensor inputs, prepared graphs, image shifts or output buffers, see the [model API](../reference/modules/turbomace.rst). For differentiable energies, see [ASE, torch-sim and PyTorch](interfaces.md).
 
+### Repeated crystals
+
+For a large, static crystal or a small number of defects, try the experimental
+CUDA option on a symmetric neighbour graph for one structure.
+
+```python
+dg = model.device_graph(graph, repeated=True)
+out = model.compute_graph(dg, forces=True, virial=True, node_energy=True)
+```
+
+The first eligible call groups rows by species and exact directed neighbour
+vectors. Six rounds of comparing complete rows preserve the force neighbourhood
+of the two-interaction network. Every call recomputes the model outputs and
+returns all site energies and forces in the original order. Reusing a graph
+saves grouping work when the positions, shifts, topology, species, systems and
+graph version still match. It also retains a device copy of those inputs for
+comparison. Keep following the graph version rules above.
+
+The option targets two-interaction MP-0 and MPA-0 programs with a 6 Å cutoff in
+fp64, fp32 or mixed precision. It requires 1,024–65,535 atoms, one system, fewer
+than 2²⁹ edges and a reverse edge for each forward edge. Each Cartesian edge
+component must be an exact multiple of 1/64 Å from −511/64 to +511/64 Å. A quick
+host check can also skip positions that do not share a common lattice origin.
+Coordinates are never rounded to fit. Rows can have more than 64 neighbours.
+
+The full graph runs when grouping is unsuitable, including duplicate vectors
+in a row, insufficient repetition, external weights, explicit tiling, domain
+halos, per-atom virials, nonlocal terms and other backends. For moving atoms
+or disordered inputs the checks can cost more than they save. Compare with the
+default using the [timing guidance](../performance.md#timing-repeated-crystals).
+See [accuracy](../accuracy.md#repeated-environments) for rounding differences.
+
 ## Compare or combine potentials
 
 `Committee(["m0.tmace", "m1.tmace"])` from `turbomace.committee` evaluates several models on the same structures. `compute` returns the mean, individual predictions (`*_comm`), population variances (`*_var`), and the per-atom force deviation (`force_dev`) when forces are requested.

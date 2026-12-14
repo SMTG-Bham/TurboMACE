@@ -1629,6 +1629,11 @@ class TurboMACE:
                                            atom_virial=_ATOM_VIRIAL_SET),
                 len(g.positions), virial, numpy=True)
         if self.is_cuda:
+            repeated = getattr(g, "_repeated", None)
+            if repeated is not None and not atom_virial and features is None:
+                result = repeated.evaluate(self, g, forces, virial, node_energy)
+                if result is not None:
+                    return result
             return self._compute_graph_cuda(g, forces, virial, node_energy, features, cells, pbc, atomic_numbers,
                                             total_charges, total_spins, external_fields, atom_virial)
         if self.is_hip:
@@ -1865,7 +1870,7 @@ class TurboMACE:
         self._flush_notices()
         return True
 
-    def device_graph(self, g: Graph) -> Graph:
+    def device_graph(self, g: Graph, *, repeated: bool = False) -> Graph:
         """A copy of ``g`` for repeated :meth:`compute_graph` calls on one topology (an MD loop without ASE).
 
         On a CUDA model the copy's arrays are torch tensors on the model's device (float64 positions and Cartesian
@@ -1874,6 +1879,13 @@ class TurboMACE:
         engines the arrays are contiguous host copies in the engine's dtypes. A negative ``g.version`` (as from
         :func:`~turbomace.neighbors.build_graph`) is replaced by :func:`~turbomace.next_graph_version`, so the
         engine keeps its graph metadata between calls instead of rebuilding it every call.
+
+        Set ``repeated=True`` to try exact environment grouping on CUDA for one repeated
+        crystal. The MP-0 and MPA-0 two-interaction paths support fp64, fp32 and mixed.
+        Eligible symmetric graphs have 1,024–65,535 atoms and exact 1/64 Å edge components.
+        The copy caches the classification while the graph and geometry are unchanged.
+        All outputs are recomputed. Floating-point reductions can differ from full evaluation.
+        Ineligible calls use the full graph. Leave this off for disordered or moving systems.
 
         Typical loop::
 
@@ -1900,7 +1912,12 @@ class TurboMACE:
             # integer image indices stay integers (the CPU engine forms n . cell with cells=)
             arrays.append(np.array(sh, dtype=np.int32 if sh.dtype.kind in "iu" else np.float64, order="C",
                                    copy=True).reshape(-1, 3))
-        return Graph(arrays[0], arrays[1], arrays[2], arrays[3], arrays[4], arrays[5], int(g.n_systems), version)
+        graph = Graph(arrays[0], arrays[1], arrays[2], arrays[3], arrays[4], arrays[5], int(g.n_systems), version)
+        if repeated and self.is_cuda:
+            from ._repeated import Repeated
+
+            graph._repeated = Repeated()
+        return graph
 
     def _device_graph_cuda(self, fields, dtypes):
         """:meth:`device_graph`'s arrays on a CUDA model: new contiguous allocations on the model's device (never views

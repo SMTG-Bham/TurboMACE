@@ -11,6 +11,7 @@
 #include "turbomace/cuda_engine.hpp"
 #include "turbomace/cuda_md.hpp"
 #include "turbomace/cuda_neighbors.hpp"
+#include "turbomace/cuda_repeated.hpp"
 #endif
 #include "turbomace/tmace_reader.hpp"
 #ifdef TURBOMACE_HOST_DISPERSION
@@ -247,6 +248,7 @@ void bind_cuda_engine(nb::module_& m, const char* name) {
           },
           nb::arg("node_w"), nb::arg("edge_w"))
       .def_prop_ro("alchemical", &Engine::alchemical)
+      .def_prop_ro("_repeated_allowed", &Engine::repeated_allowed)
       .def(
           "alchemical_edge_grad",
           [](Engine& e, nb::ndarray<double, nb::c_contig, nb::device::cpu> out) {
@@ -555,6 +557,10 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
 #endif
 
 #ifdef TURBOMACE_CUDA
+  m.def("_repeated_classes", &cuda_repeated_classes, nb::arg("n"), nb::arg("cap"), nb::arg("off"),
+        nb::arg("sender"), nb::arg("pos"), nb::arg("shift"), nb::arg("species"), nb::arg("direction"),
+        nb::arg("nbr"), nb::arg("slots"), nb::arg("temp"), nb::arg("label"), nb::arg("fourth"),
+        nb::arg("status"), nb::arg("stream"), nb::call_guard<nb::gil_scoped_release>());
   // batched CUDA cell list; driven by turbomace.neighbors.cuda_neighbor_list (device pointers)
   m.def("nl_assign",
         [](int64_t n, uintptr_t pos, uintptr_t system, uintptr_t tab, uintptr_t bin_id, uintptr_t wrap,

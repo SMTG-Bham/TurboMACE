@@ -1231,6 +1231,11 @@ template <class Impl> void CudaEngineT<Impl>::set_alchemical_weights(const doubl
   E.alch_on = true;
 }
 template <class Impl> bool CudaEngineT<Impl>::alchemical() const { return impl->alch_on; }
+template <class Impl> bool CudaEngineT<Impl>::repeated_allowed() const {
+  const auto& e = *impl;
+  return !e.alch_on && !e.halo.on && e.owned_rows < 0 && !e.lr && !e.atom_vir_out && e.tile_rows == 0 &&
+         e.out_values.empty() && e.grad_out_values.empty();
+}
 template <class Impl> void CudaEngineT<Impl>::alchemical_edge_grad(double* out, int64_t n_edges) const {
   const auto& E = *impl;
   if (!E.alch_on || !E.alch_grad_ready)

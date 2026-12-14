@@ -35,6 +35,14 @@ staging, compare the default with `TM_FWD_STAGE=0` in a fresh process.
 For a comparison with one channel, start a new process with `TM_FWD_CPT=1`.
 This override leaves the receiver and first-layer basis schedules in place.
 
+## Why does a periodic cell still run the full graph?
+
+Periodicity alone does not guarantee repeated local environments. Independent
+displacements, off-grid lattice constants and asymmetric neighbour lists can
+prevent [exact grouping](guide/compute.md#repeated-crystals). If at least 90%
+of first-round labels or 50% of final labels are distinct, the full graph runs.
+Keep the default for ordinary MD trajectories.
+
 ## My calculation runs out of GPU memory
 
 For a batch using CUDA’s device neighbour list or HIP host inputs, lower `max_atoms` to limit atoms per engine call. A single structure must still fit by itself. For a large structure, check [tiling and domain decomposition](guide/large-systems.md). Use the [capability matrix](reference/capabilities.md) to check device support.

@@ -103,6 +103,10 @@ On NVIDIA B200, eligible 128-channel convolutions select a forward schedule by g
 Mid-sized mixed graphs can stage coupling values in shared memory.
 See the [single-call timings](docs/performance.md#single-call-timing-on-b200) for silicon and BaTiO₃.
 
+For a large crystal with exactly repeated local environments, CUDA can reuse a
+[compressed graph](docs/guide/compute.md#repeated-crystals) across calls with
+`model.device_graph(graph, repeated=True)`. The option is experimental and off by default.
+
 ## Documentation
 
 Browse the [documentation](https://turbomace.readthedocs.io/en/latest/) in the repository. To build the searchable HTML manual and full API reference, run these commands with Python 3.12 and open `docs/_build/html/index.html`.

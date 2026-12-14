@@ -240,21 +240,19 @@ Reading the numbers:
 
 ## Exact repeated environments on CUDA
 
-The experimental `bench.repeated_788` benchmark runs on Linux with an fp64
-MACE-MP-0 medium export and one CUDA device. For a B200 build, run
+Build the CUDA extension normally. To time the resident graph option on an MP-0
+or MPA-0 medium export, run
 
 ```bash
-mkdir -p build
-nvcc -O3 -std=c++17 -arch=sm_100 -Xcompiler=-fPIC --shared bench/graph_lift_788.cu -o build/lift788six.so
-python -m bench.repeated_788 --model /path/to/mp0_medium.tmace
+python -m bench.repeated_788 --model /path/to/mp0_medium.tmace --precision fp64
 ```
 
-The benchmark rebuilds the graph, groups exact environments and restores all
-site energies and forces. It checks the results against full inference and a
-finite difference. It requires exact edge vectors on a 1/64 Å grid, at most
-65,535 atoms and at most 64 neighbours per row. Ineligible or insufficiently
-repeated graphs use the full calculation after a check that can cost time.
-The experiment has no effect on regular inference.
+The benchmark compares identical outputs with and without grouping. It reports
+graph construction, upload plus first call, two warm timing blocks in opposite
+order, peak process RSS, peak Torch allocation during warm calls and a device
+memory snapshot. For operation profiles run with `TM_PROFILE=1` and `--profile`.
+The [eligibility conditions](../docs/guide/compute.md#repeated-crystals) include
+the exact displacement grid. Rows with more than 64 neighbours are supported.
 
 ## Timing CUDA receiver schedules
 

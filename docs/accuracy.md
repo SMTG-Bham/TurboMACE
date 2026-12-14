@@ -3,6 +3,22 @@
 Use the original mace-torch checkpoint in float64 as the reference. Compare the same structures, head, charge, spin, dispersion and boundary conditions. For a worked comparison on
 your own structures, see [Export a model](guide/export.md).
 
+## Repeated environments
+
+With `device_graph(..., repeated=True)`, equality of labels requires equal
+species and edge vectors, including periodic images. A hash match alone
+cannot merge rows. Four rounds cover the forward and reverse dependencies
+of a two-interaction force on a symmetric graph. Two more preserve the
+endpoints needed to differentiate translations of a whole force class.
+The engine sums each class's forces and divides by its population.
+
+The grouped and original paths can use different kernels, reduction orders
+and weights. Their floating-point outputs can differ even with
+`TM_DETERMINISTIC=1`. That switch concerns repeatability within one path.
+In fp32 and mixed precision the defect path splits large groups into chunks
+of at most 128 members to reduce rounding in weighted gradients. Use the
+ordinary graph when comparing against an existing bitwise reference.
+
 ## How close to mace-torch
 
 The table gives the absolute limits of the trained short-range model parity test. Energy differences are divided by atom count, and the other columns use the largest difference over components or atoms. Other tests use different limits. [Trained-model parity test](https://github.com/SMTG-Bham/TurboMACE/blob/452e07e1/tests/parity/test_parity_mace_torch.py)

@@ -39,6 +39,11 @@ full signatures.
 | `check_geometry=True` | Synchronise the CUDA or resident HIP tensor call to check geometry. The default trusts the supplied geometry. |
 | `host_cells` | Supply a matching float64 host copy of tensor cells to avoid a readback for polar or dispersion calculations. |
 
+`device_graph(graph, repeated=False)` controls experimental exact
+[environment grouping](../guide/compute.md#repeated-crystals) for that graph
+only. The default keeps the original graph. CUDA tries grouping on eligible
+calls with `repeated=True`. There is no global switch.
+
 ## Engine settings
 
 Change settings on `model.engine`. Inspect [Capability matrix](capabilities.md) for backend support.
