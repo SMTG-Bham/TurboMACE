@@ -987,6 +987,7 @@ struct CRadial : COp {
     static const bool planes_env = env_on("TM_SPLINE_PLANES");
     const bool planes = std::is_same_v<fp, double> && planes_env;
     int prefix = 0;
+    int64_t pitch = R.host.n_out;
     // The tables are built on the GPU by default, straight into the device layout (cuda_table_device.cuh; not
     // bit-identical to the host build). TM_TABLE_DEVICE=0: the host build (A/B and fallback). Read at every
     // preparation, so a test can build both in one process.
@@ -994,13 +995,17 @@ struct CRadial : COp {
     if (env_on("TM_TABLE_DEVICE") && E.opt.spline) {
       R.table = DBuf<fp>();  // the old table first
       try {
-        // MPA-0: column 513 starts one 16-byte vector into a 32-byte sector.
-        // Shift the whole table by a vector. The row stride and, in fp64,
-        // the distance between planes are already multiples of 32 bytes.
+        // MPA-0 convolution starts at column 513. Align its first 16-byte vector
+        // to 128 bytes in every row (and in both fp64 planes). Only the stored
+        // stride changes. The builder still fits and tests 1794 logical columns.
         if (!E.mixed && R.host.n_out == 1794 && (planes || sizeof(fp) == 4) &&
-            nvrtc_architecture(E.device) == "--gpu-architecture=sm_100")
-          prefix = int(16 / sizeof(fp));
-        dev = build_tables_device<fp>(E, R.host, E.spline_err, R.table, planes, prefix);
+            nvrtc_architecture(E.device) == "--gpu-architecture=sm_100") {
+          pitch = 1800;
+          prefix = int(112 / sizeof(fp));
+        }
+        dev = build_tables_device<fp>(E, R.host, E.spline_err, R.table, planes, prefix, pitch);
+        if (dev && pitch != R.host.n_out && env_flag("TM_DEBUG"))
+          fprintf(stderr, "spline (device): padded MPA-0 row to %lld columns\n", (long long)pitch);
       } catch (const cuda_detail::OutOfMemory&) {  // its scratch did not fit: the host build
         R.table = DBuf<fp>();
         if (env_flag("TM_DEBUG")) fprintf(stderr, "radial: device table build out of memory, building on the host\n");
@@ -1031,7 +1036,7 @@ struct CRadial : COp {
     R.exact = exact;
     DSpline& s = R.sp;
     s = DSpline{};
-    s.n_out = R.host.n_out;
+    s.n_out = dev && !exact ? pitch : R.host.n_out;
     s.n_el = R.host.n_el;
     s.r_cut = R.host.cut_rmax;
     if (exact) {
@@ -1046,7 +1051,7 @@ struct CRadial : COp {
     R.lazy = false;
     R.v_stamp = -1;
     s.cstride = planes ? 2 : 4;
-    s.cdoff = planes ? 2 * R.host.n_out : 2;
+    s.cdoff = planes ? 2 * s.n_out : 2;
     if (!dev) {  // host rows are [4][n_out]; the device keeps [n_out][4] (one vector load per column; fp64: planes)
       const auto t_il0 = std::chrono::steady_clock::now();
       const int64_t no = R.host.n_out, rows = no ? int64_t(R.host.table.size()) / (4 * no) : 0;
@@ -1716,15 +1721,17 @@ struct CZbl : COp {
   // on warp-kernel sizes or on moderate-degree SM100 graphs as below.
   bool fuse_medium = false;
   void prepare(CudaEngineImpl& E) override {
-    fuse_medium = !E.mixed && !std::getenv("TM_ZBL_BLOCK") && !env_flag("TM_DETERMINISTIC") &&
+    fuse_medium = !std::getenv("TM_ZBL_BLOCK") && !env_flag("TM_DETERMINISTIC") &&
                   nvrtc_architecture(E.device) == "--gpu-architecture=sm_100";
   }
   CEdgeSum* es_now = nullptr;
   CEdgeSum* es_target(CudaEngineImpl& E) {
     static const bool on = env_on("TM_ZBL_ES");
-    // SM100: let the paired density kernel also do ZBL on medium, moderate-degree
-    // graphs. Keep the block kernel for standalone ZBL and all explicit settings.
-    const bool medium = fuse_medium && E.gv.N >= 3LL * E.n_sm &&
+    // SM100: the paired density kernel also handles mixed models, whose density
+    // columns are fp32. Fusing saves two ZBL launches even on small fp32 graphs.
+    // Keep the block kernel for standalone ZBL and all explicit settings.
+    const int64_t min_nodes = std::is_same_v<fp, float> ? 64 : 3LL * E.n_sm;
+    const bool medium = fuse_medium && E.gv.N >= min_nodes &&
                         E.gv.E >= 32 * E.gv.N && E.gv.E <= 64 * E.gv.N;
     if (!on || E.alch || E.gv.N == 0 || (use_block(E.gv.N) && !medium)) return nullptr;
     int me = -1, first_reader = int(E.ops.size());
@@ -1735,7 +1742,7 @@ struct CZbl : COp {
     }
     for (int i = me + 1; me >= 0 && i < first_reader; ++i)
       if (auto* es = dynamic_cast<CEdgeSum*>(E.ops[size_t(i)].get()); es && es->pair && es->pair_fwd_now(E)) {
-        if (!use_block(E.gv.N) || (!es->rad(E).exact && es->rad(E).sp.n_out == 1794)) return es;
+        if (!use_block(E.gv.N) || (!es->rad(E).exact && es->rad(E).host.n_out == 1794)) return es;
       }
     return nullptr;
   }

@@ -155,3 +155,80 @@ def test_cuda_zbl_in_edge_sum_pair(tmp_path):
         if "/0/" in key:
             assert np.array_equal(both[key], both[key.replace("/0/", "/1/")]), key
             assert np.array_equal(f32[key], f32[key.replace("/0/", "/1/")]), key
+
+
+_MPA_DENSITY = r"""
+import os
+import sys
+import numpy as np
+from ase.build import bulk
+from turbomace import load
+from turbomace.neighbors import build_graph
+
+budget = int(sys.argv[3]) if len(sys.argv) > 3 else None
+model = load(os.environ["TM_REPEATED_MPA0"], device="cuda", precision=sys.argv[2], spline_mem_budget=budget)
+out = {}
+for repeat in (2, 4, 2):
+    atoms = bulk("Si", "diamond", a=5.43, cubic=True) * repeat
+    atoms.rattle(.025, seed=24)
+    # Include an active repulsive pair and move it through the covalent cutoff.
+    atoms.positions[1] = atoms.positions[0] + [1.1, 1.1, 1.1]
+    g, *_ = build_graph([atoms], model.r_max + .45, model.species_of)
+    dg = model.device_graph(g, repeated=False)
+    for step in (0, 1, 0):
+        xyz = g.positions.copy()
+        xyz[1] += .20 * step
+        dg.positions = xyz
+        res = model.compute_graph(dg, forces=True, virial=True, node_energy=True)
+        out.update({f"{len(out)}/{k}": np.copy(v) for k, v in res.items()})
+np.savez(sys.argv[1], **out)
+"""
+
+
+def test_cuda_mixed_density_zbl_selection(tmp_path):
+    """Compare automatic SM100 fusion with separate ZBL as the engine changes graph sizes."""
+    import os
+    import torch
+
+    skip_unless_cuda()
+    if torch.cuda.get_device_capability() != (10, 0) or not os.getenv("TM_REPEATED_MPA0"):
+        pytest.skip("requires SM100 and TM_REPEATED_MPA0 pointing to the exported MPA-0 model")
+    marker = "zbl: the forward in the edge_sum pair"
+    for name, overrides in (("full", {"TM_ZBL_BLOCK": "1"}), ("auto", {})):
+        env = python_env({"TM_DEBUG": "1", "TM_GRAPH": "1", "TM_DETERMINISTIC": "0", **overrides},
+                         remove=("TM_ZBL_BLOCK", "TM_ZBL_ES", "TM_EDGE_SUM2", "TM_ZBL_BWD_ES"))
+        child = run_python(_MPA_DENSITY, tmp_path / f"{name}.npz", "mixed", cwd=ROOT, env=env)
+        assert (marker in child.stderr) == (name == "auto")
+    with np.load(tmp_path / "full.npz") as full, np.load(tmp_path / "auto.npz") as auto:
+        assert full.files == auto.files
+        for key in full.files:
+            if key.endswith("/energy") or key.endswith("/node_energy"):
+                np.testing.assert_array_equal(auto[key], full[key], err_msg=key)
+            else:
+                scale = max(1., np.abs(full[key]).max())
+                assert np.abs(auto[key] - full[key]).max() <= 2e-5 * scale, key
+
+
+@pytest.mark.parametrize("precision", ["fp32", "fp64"])
+def test_cuda_mpa_table_pitch(tmp_path, precision):
+    """With room for only the logical columns, omit alignment without changing a single output bit."""
+    import os
+    import re
+    import torch
+
+    skip_unless_cuda()
+    if torch.cuda.get_device_capability() != (10, 0) or not os.getenv("TM_REPEATED_MPA0"):
+        pytest.skip("requires SM100 and TM_REPEATED_MPA0 pointing to the exported MPA-0 model")
+    env = python_env({"TM_DEBUG": "1", "TM_GRAPH": "1", "TM_SPLINE_PLANES": "1", "TM_TABLE_DEVICE": "1"})
+    padded = run_python(_MPA_DENSITY, tmp_path / "padded.npz", precision, cwd=ROOT, env=env)
+    marker = "padded MPA-0 row to 1800 columns"
+    assert marker in padded.stderr
+    match = re.search(r"1 pair tables x (\d+) intervals x 1794 cols", padded.stderr)
+    assert match
+    budget = int(match[1]) * 1794 * 4 * (8 if precision == "fp64" else 4)
+    tight = run_python(_MPA_DENSITY, tmp_path / "tight.npz", precision, str(budget), cwd=ROOT, env=env)
+    assert marker not in tight.stderr and match[0] in tight.stderr
+    with np.load(tmp_path / "padded.npz") as full, np.load(tmp_path / "tight.npz") as limited:
+        assert full.files == limited.files
+        for key in full.files:
+            np.testing.assert_array_equal(full[key], limited[key], err_msg=key)

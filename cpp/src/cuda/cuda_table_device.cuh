@@ -305,7 +305,7 @@ struct TbFill {
 // stored error at both ends: per-column maxima into colerr (block per kTbPer intervals)
 constexpr int kTbPer = 16;
 template <class T>
-__global__ void k_tb_fill(int64_t n_iv, int64_t n_out, const TbFill* __restrict__ fl, const double* __restrict__ Y,
+__global__ void k_tb_fill(int64_t n_iv, int64_t n_out, int64_t pitch, const TbFill* __restrict__ fl, const double* __restrict__ Y,
                           const double* __restrict__ D, T* __restrict__ table, int planes, double* __restrict__ colerr) {
   const int64_t q0 = int64_t(blockIdx.x) * kTbPer, q1 = min(q0 + kTbPer, n_iv);
   for (int64_t c = threadIdx.x; c < n_out; c += blockDim.x) {
@@ -318,7 +318,7 @@ __global__ void k_tb_fill(int64_t n_iv, int64_t n_out, const TbFill* __restrict_
       double cf[4] = {A, m0, 3 * (B - A) - 2 * m0 - m1, 2 * (A - B) + m0 + m1};
       for (int k = 0; k < 4; ++k) {
         const T s = T(cf[k]);
-        table[tb_dix(f.q, c, k, n_out, planes)] = s;
+        table[tb_dix(f.q, c, k, pitch, planes)] = s;
         cf[k] = double(s);  // the stored coefficient (prepare_tables: real(float(cf)) when store_float)
       }
       if (f.emask & 1) m = fmax(m, tb_meas(cf, 0.0, f.hh, A, d0));
@@ -333,7 +333,7 @@ struct TbTest {
   double tq, hh;
 };
 template <class T>
-__global__ void k_tb_test(int64_t n_pt, int64_t n_out, const TbTest* __restrict__ pt, const double* __restrict__ Y,
+__global__ void k_tb_test(int64_t n_pt, int64_t n_out, int64_t pitch, const TbTest* __restrict__ pt, const double* __restrict__ Y,
                           const double* __restrict__ D, const T* __restrict__ table, int planes,
                           double* __restrict__ colerr) {
   const int64_t p0 = int64_t(blockIdx.x) * kTbPer, p1 = min(p0 + kTbPer, n_pt);
@@ -342,7 +342,7 @@ __global__ void k_tb_test(int64_t n_pt, int64_t n_out, const TbTest* __restrict_
     for (int64_t p = p0; p < p1; ++p) {
       const TbTest t = pt[p];
       double cf[4];
-      for (int k = 0; k < 4; ++k) cf[k] = double(table[tb_dix(t.q, c, k, n_out, planes)]);
+      for (int k = 0; k < 4; ++k) cf[k] = double(table[tb_dix(t.q, c, k, pitch, planes)]);
       m = fmax(m, tb_meas(cf, t.tq, t.hh, Y[p * n_out + c], D[p * n_out + c]));
     }
     tb_atomic_max(colerr + c, m);
@@ -492,7 +492,7 @@ struct TbMlp {
 // notices; `h.table` stays empty) and writes the coefficients into `table` in the device layout (planes: the fp64
 // [a, b | c, d] planes of TM_SPLINE_PLANES). Returns false, with nothing changed, when it does not apply (splines off).
 template <class T>
-bool build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, DBuf<T>& table, bool planes, int& prefix) {
+bool build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, DBuf<T>& table, bool planes, int& prefix, int64_t& pitch) {
   const Options& opt = E.opt;
   if (!opt.spline) return false;
   const bool store_float = std::is_same_v<T, float>;
@@ -803,8 +803,12 @@ bool build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, DBuf<
   // both ends of every interval, then the sampled test points (up to 65 intervals per segment) against the table
   const auto t_fill0 = clk::now();
   table = DBuf<T>();
-  if (opt.spline_mem_budget - bytes < int64_t(prefix * sizeof(T))) prefix = 0;
-  table.ensure_exact(size_t(std::max<int64_t>(rows_all * 4 * no, 1)) + prefix);
+  // Prefer the original sector alignment (or no prefix) over exceeding the budget.
+  if (prefix && opt.spline_mem_budget - bytes < int64_t((rows_all * 4 * (pitch - no) + prefix) * sizeof(T))) {
+    pitch = no;
+    prefix = opt.spline_mem_budget - bytes >= 16 ? int(16 / sizeof(T)) : 0;
+  }
+  table.ensure_exact(size_t(std::max<int64_t>(rows_all * 4 * pitch, 1)) + prefix);
   DBuf<double> colerr;
   colerr.ensure_exact(size_t(no));
   CK(cudaMemsetAsync(colerr.p, 0, size_t(no) * sizeof(double), E.stream));
@@ -820,7 +824,7 @@ bool build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, DBuf<
       if (fl.empty()) return;
       mlp.eval(E, int64_t(rr.size()), rr.data(), ss.data(), tt.data());
       CK(cudaMemcpyAsync(dfl.p, fl.data(), fl.size() * sizeof(TbFill), cudaMemcpyHostToDevice, E.stream));
-      k_tb_fill<T><<<nblocks(int64_t(fl.size()), kTbPer), 256, 0, E.stream>>>(int64_t(fl.size()), no, dfl.p, mlp.Y.p,
+      k_tb_fill<T><<<nblocks(int64_t(fl.size()), kTbPer), 256, 0, E.stream>>>(int64_t(fl.size()), no, pitch, dfl.p, mlp.Y.p,
                                                                               mlp.D.p, table.p + prefix, planes ? 1 : 0,
                                                                               colerr.p);
       CK(cudaGetLastError());
@@ -858,7 +862,7 @@ bool build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, DBuf<
       if (pts.empty()) return;
       mlp.eval(E, int64_t(rr.size()), rr.data(), ss.data(), tt.data());
       CK(cudaMemcpyAsync(dpt.p, pts.data(), pts.size() * sizeof(TbTest), cudaMemcpyHostToDevice, E.stream));
-      k_tb_test<T><<<nblocks(int64_t(pts.size()), kTbPer), 256, 0, E.stream>>>(int64_t(pts.size()), no, dpt.p, mlp.Y.p,
+      k_tb_test<T><<<nblocks(int64_t(pts.size()), kTbPer), 256, 0, E.stream>>>(int64_t(pts.size()), no, pitch, dpt.p, mlp.Y.p,
                                                                                mlp.D.p, table.p + prefix, planes ? 1 : 0,
                                                                                colerr.p);
       CK(cudaGetLastError());
