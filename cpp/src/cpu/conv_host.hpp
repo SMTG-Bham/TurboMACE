@@ -2164,6 +2164,42 @@ struct ConvOp : Op {
     TM_PC_REGION_END(true);
   }
 
+  // The one-pass backward of the reverse edge e2 = (s <- n) of an edge of node n (see op_block), in n's task: dE/dY
+  // and dE/dr of e2 and its sender term dE/dH[n] into n's accumulator row. One function for every channel dispatch
+  // (not inlined into backward_impl<CC>), so the template constant cannot change how its sums are compiled.
+  __attribute__((noinline)) void onepass_edge(const WeightSource& R, const Graph& g, int64_t n, int64_t s, int64_t e2,
+                                              const real* H, const real* GO, const real* Yd, real* Yg, int64_t nY,
+                                              const real* wp, const real* dwp, real* gw, real* Tr, real* gT,
+                                              real* gacc, real* gr, bool gw_set, int64_t Cn) const {
+    const int64_t N = g.N;
+    const real* Y2 = Yd + e2 * nY;
+    real* gY2 = Yg + e2 * nY;
+    for (size_t ii = 0; ii < ins.size(); ++ii) {
+      const Instr& I = ins[ii];
+      const auto& Bi = ir_in.b[I.in_block];
+      const auto& Bo = ir_out.b[I.out_block];
+      const real* hb = H + N * Bi.off + n * I.d1 * Cn;
+      const real* gos = GO + N * Bo.off + s * I.d2 * Cn;
+      const real* __restrict wb = wp + (I.w_off - wcol0);
+      real* __restrict gwb = gw + (I.w_off - wcol0);
+      real* T = Tr + t_off[ii];
+      real* gt = gT + t_off[ii];
+      pair_T(I, Y2, T);
+      for (int32_t bi = ob_ptr[ii]; bi < ob_ptr[ii + 1]; ++bi) {
+        const OpBlock& B = oblk[size_t(bi)];
+        B.fn(hb, gos, ob_hub.data() + B.hub_off, ob_part.data() + B.pair_off, ob_pid.data() + B.pair_off, T, wb, gwb,
+             gt, gacc + Bi.off, Cn);
+      }
+      const int npair = int(I.pM.size());
+      for (int pi = 0; pi < npair; ++pi) {
+        const real gp = gt[pi];
+        for (int k = I.pair_k[pi]; k < I.pair_k[pi + 1]; ++k)
+          gY2[I.sh_off + I.tm2[k]] = simd::madd(I.tcg[k], gp, gY2[I.sh_off + I.tm2[k]]);
+      }
+    }
+    R.add_grad(e2, gw, dwp, gr, gw_set);
+  }
+
   template <int CC>
   void backward_impl(Engine& eng, const Graph& g) {
     const int64_t N = g.N;
@@ -2210,11 +2246,6 @@ struct ConvOp : Op {
     // another adjoint) go. Unpaired edges (senders that are another rank's ghosts) keep the receiver kernel here
     // and the residual sender pass below.
     const bool onepass = conv_onepass() && fuse && recv_ins && op_ok;
-    const OpBlock* const obk = oblk.data();
-    const int32_t* const obp = ob_ptr.data();
-    const int32_t* const obh = ob_hub.data();
-    const int32_t* const obq = ob_part.data();
-    const int32_t* const obi = ob_pid.data();
 
     // receiver pass: dE/dY and dE/dr per edge (and, fused, dE/dH of node n through the reverse edges)
     [[maybe_unused]] const int chunk = conv_chunk(N);
@@ -2242,35 +2273,9 @@ struct ConvOp : Op {
         const bool fuse_e = fuse && (!resid || rv[size_t(e)] >= 0);  // this edge has a reverse edge
         TM_PC(Spline);
         if (onepass && fuse_e) {  // e' = (s <- n): its dE/dY, dE/dr and its sender term dE/dH[n], from GO[s]
-          const int64_t e2 = rv[size_t(e)];
-          const int64_t s = g.sender[e];
-          const real* Y2 = Yv.data.data() + e2 * nY;
-          real* gY2 = Yv.grad.data() + e2 * nY;
-          for (size_t ii = 0; ii < ins.size(); ++ii) {
-            const Instr& I = ins[ii];
-            const auto& Bi = ir_in.b[I.in_block];
-            const auto& Bo = ir_out.b[I.out_block];
-            const real* hb = H + N * Bi.off + n * I.d1 * Cn;
-            const real* gos = GO + N * Bo.off + s * I.d2 * Cn;
-            const real* __restrict wb = wp + (I.w_off - wcol0);
-            real* __restrict gwb = gw.p + (I.w_off - wcol0);
-            real* T = Tr.p + t_off[ii];
-            real* gt = gT.p + t_off[ii];
-            pair_T(I, Y2, T);
-            for (int32_t bi = obp[ii]; bi < obp[ii + 1]; ++bi) {
-              const OpBlock& B = obk[bi];
-              B.fn(hb, gos, obh + B.hub_off, obq + B.pair_off, obi + B.pair_off, T, wb, gwb, gt, gacc.p + Bi.off, Cn);
-            }
-            const int npair = int(I.pM.size());
-            for (int pi = 0; pi < npair; ++pi) {
-              const real gp = gt[pi];
-              for (int k = I.pair_k[pi]; k < I.pair_k[pi + 1]; ++k)
-                gY2[I.sh_off + I.tm2[k]] = simd::madd(I.tcg[k], gp, gY2[I.sh_off + I.tm2[k]]);
-            }
-          }
-          TM_PC(Recv);
-          R.add_grad(e2, gw.p, dwp, gr, gw_set);
-          TM_PC(Spline);
+          onepass_edge(R, g, n, g.sender[e], rv[size_t(e)], H, GO, Yv.data.data(), Yv.grad.data(), nY, wp, dwp, gw.p,
+                       Tr.p, gT.p, gacc.p, gr, gw_set, Cn);
+          TM_PC(Recv);  // (dE/dr of e2 included)
           continue;
         }
         const real* Y = Yv.data.data() + e * nY;
