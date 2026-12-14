@@ -35,6 +35,11 @@
 
 ### Changed
 
+- Relaxation: `RFO` and `TrustRegionQuasiNewton` solve each step in the subspace of the BFGS updates (k + 1 rows for
+  k accepted directions) instead of diagonalising the dense 3N-row Hessian; the steps are the same up to rounding,
+  and the dense step remains for small systems, a full basis and `TM_RELAX_SUBSPACE=0`. MACE-OMAT-0 medium, CPU
+  fp64, 4 threads: Si 512 atoms relaxes to fmax 0.01 in 2.7 s instead of 8.5 s (same 33 steps), SrTiO3 135 atoms
+  0.89 -> 0.74 s (#781).
 - CPU spline tables: the grid search rejects a trial grid when the first and last of its sampled intervals already
   fail the tolerance, before evaluating the rest (`TM_GRID_PROBE=0` restores the full check). Accepted grids, tables
   and results are bit-identical; the search evaluates 19% fewer MLP rows (fp64 161,665 -> 130,430). Ice Lake,
