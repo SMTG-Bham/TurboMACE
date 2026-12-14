@@ -147,6 +147,9 @@ def fake_init(monkeypatch):
     import torch
     import torch.distributed as dist
 
+    from turbomace.domain_decomposition import comm
+
+    monkeypatch.setattr(comm, "_CPU_RANKS", False)  # restore the process's choice after the simulated job
     rec = types.SimpleNamespace(device=None, store=None, init=None, initialized=False, gpus=4)
     monkeypatch.setattr(torch.cuda, "device_count", lambda: rec.gpus)
     monkeypatch.setattr(torch.cuda, "set_device", lambda d: setattr(rec, "device", d))
@@ -199,6 +202,18 @@ def test_init_from_slurm_cpu_ranks(fake_init, monkeypatch):
         init_from_slurm("gloo", device="cuda:0")
 
 
+def test_cpu_ranks_follow_the_last_successful_init(fake_init):
+    from turbomace.domain_decomposition.comm import cpu_ranks, init_from_slurm
+
+    with pytest.raises(ValueError, match="must be positive"):
+        init_from_slurm("gloo", device="cpu", connect_timeout_s=0)
+    assert not cpu_ranks()
+    init_from_slurm("gloo", device="cpu")
+    assert cpu_ranks()
+    init_from_slurm()
+    assert not cpu_ranks()
+
+
 def test_init_from_slurm_prefers_explicit_ranks(fake_init, monkeypatch):
     from turbomace.domain_decomposition import init_from_slurm
 
@@ -232,3 +247,35 @@ def test_init_from_slurm_under_torchrun_and_when_already_initialised(fake_init, 
     fake_init.init, fake_init.initialized = None, True
     assert init_from_slurm("gloo") == (1, 2, "cuda:0")
     assert fake_init.init is None and fake_init.device == "cuda:0"
+
+
+def test_shm_halo_rejects_mismatched_segments_and_cleans_up_on_peer_failure(tmp_path, monkeypatch):
+    """A peer with a different row count fails before mapping. A lost peer at the barrier leaves no outbox."""
+    import torch.distributed as dist
+
+    from turbomace.domain_decomposition import shm
+
+    monkeypatch.setattr(shm, "_SHM_DIR", str(tmp_path))
+    monkeypatch.setattr(shm, "shm_wanted", lambda: True)
+    peer_rows = 2
+
+    def gather(out, mine, group):
+        out[0] = mine
+        if len(mine) == 3:  # host, availability and group key
+            out[1] = mine
+        else:
+            out[1] = ([0, peer_rows], [0], [0, 1], [0], 16)
+
+    def lost_peer(group):
+        assert len(list(tmp_path.glob("turbomace-dd-*"))) == 1
+        raise RuntimeError("lost peer")
+
+    monkeypatch.setattr(dist, "all_gather_object", gather)
+    monkeypatch.setattr(dist, "barrier", lost_peer)
+    halo = shm.ShmHalo(types.SimpleNamespace(rank=0, size=2, group=None))
+    with pytest.raises(RuntimeError, match="disagree on their segments"):
+        halo.setup([0, 1], [1], [0, 1], [1], 8)
+    peer_rows = 1
+    with pytest.raises(RuntimeError, match="lost peer"):
+        halo.setup([0, 1], [1], [0, 1], [1], 8)
+    assert not list(tmp_path.iterdir())

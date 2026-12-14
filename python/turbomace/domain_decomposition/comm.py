@@ -82,8 +82,6 @@ def init_from_slurm(backend: str = "nccl", connect_timeout_s: Optional[float] = 
     if device == "cpu":
         if backend != "gloo":
             raise ValueError("CPU ranks need backend='gloo'")
-        global _CPU_RANKS
-        _CPU_RANKS = True
     else:
         device = f"cuda:{local % max(torch.cuda.device_count(), 1)}"
         torch.cuda.set_device(device)
@@ -97,6 +95,9 @@ def init_from_slurm(backend: str = "nccl", connect_timeout_s: Optional[float] = 
             wait = datetime.timedelta(seconds=connect_timeout(connect_timeout_s))
             store = dist.TCPStore(env["MASTER_ADDR"], int(env["MASTER_PORT"]), size, rank == 0, timeout=wait)
             dist.init_process_group(backend, store=store, **kw)
+    # A failed rendezvous must not change the device, and a new GPU job replaces an earlier CPU job.
+    global _CPU_RANKS
+    _CPU_RANKS = device == "cpu"
     return rank, size, device
 
 

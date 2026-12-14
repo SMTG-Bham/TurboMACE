@@ -174,8 +174,8 @@ class ShmHalo:
         maps: List[Optional[_Map]] = [None] * self.size
         maps[self.rank] = _Map(path(self.rank), size, create=True)
         maps[self.rank].seq[0] = self.n  # sequence numbers carry over: every rank has done the same exchanges
-        dist.barrier(group=self.comm.group)
         try:
+            dist.barrier(group=self.comm.group)
             for r in range(self.size):
                 if r != self.rank:
                     maps[r] = _Map(path(r), size, create=False)
