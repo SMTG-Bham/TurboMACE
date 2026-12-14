@@ -951,8 +951,13 @@ __global__ void __launch_bounds__(lsm::T2THREADS, 2) k_lin_tc2(const __grid_cons
 namespace lsm {
 constexpr int DM = 64, DK = 16, DS = 3, DAS = DK + 4;  // fp64 tile rows, K chunk, stages, A row stride (doubles)
 template <int BN> constexpr int d_bs() { return BN + 4; }   // forward B row stride
-template <int BN> constexpr int d_stage() { return DM * DAS + (DK * (BN + 4) > BN * DAS ? DK * (BN + 4) : BN * DAS); }
-template <int BN> constexpr int d_smem() { return DS * d_stage<BN>() * 8; }
+// A full tile has B in forward orientation. At BN=64, omitting the unused transposed
+// layout reduces three stages from 61440 to 56832 bytes, allowing four CTAs on SM100.
+template <int BN, bool Full = false> constexpr int d_stage() {
+  constexpr int b = DK * d_bs<BN>();
+  return DM * DAS + (Full || b > BN * DAS ? b : BN * DAS);
+}
+template <int BN, bool Full = false> constexpr int d_smem() { return DS * d_stage<BN, Full>() * 8; }
 constexpr int SM_ = 128, SK = 8;  // fp32 SIMT tile rows, K chunk
 }
 // SM100: the complete 64-column tiles can skip the cp.async padding predicates
@@ -967,25 +972,36 @@ static bool dmma_full(const lsm::Args& a) {
   }
   return true;
 }
-template <int BN, int SC, bool Full = false>
+// A single 128-channel term needs no loop over per-segment terms and
+// both leading dimensions are known at compile time. Requires dmma_full.
+static bool dmma_fixed(const lsm::Args& a) {
+  for (int i = 0; i < a.nseg; ++i) {
+    const auto& s = a.s[i];
+    if (s.nt != 1 || s.cols != 128 || a.t[s.t0].K != 128) return false;
+  }
+  return true;
+}
+template <int BN, int SC, bool Full = false, bool Fixed = false>
 __global__ void __launch_bounds__(BN * 2) k_lin_dmma(const __grid_constant__ lsm::Args a) {
   if constexpr (sizeof(fp) == 8) {
     using namespace lsm;
     constexpr int NTH = BN * 2, WN = BN / 32;  // warps: 2 x WN, 32 x 32 each
-    constexpr int BS = d_bs<BN>(), STG = d_stage<BN>();
+    constexpr int BS = d_bs<BN>(), STG = d_stage<BN, Full>();
     extern __shared__ __align__(16) double smd[];
     const int b = int(blockIdx.x);
     int si = 0;
     while (si + 1 < a.nseg && a.s[si + 1].cta0 <= b) ++si;
-    const Seg S = a.s[si];
+    Seg S = a.s[si];
+    if constexpr (Fixed) S.cols = 128;
     const int tiles_n = (S.cols + BN - 1) / BN;
     const int r0 = (b - S.cta0) / tiles_n * DM, c0 = (b - S.cta0) % tiles_n * BN;
     const int tid = int(threadIdx.x), lane = tid & 31, warp = tid >> 5;
     const int wm = warp / WN, wn = warp % WN, g = lane >> 2, t = lane & 3;
     const bool tr = !Full && a.trans != 0 && !a.wt;
     const int tend = S.t0 + S.nt;
-    int nst = 0;
-    for (int ti = S.t0; ti < tend; ++ti) nst += (a.t[ti].K + DK - 1) / DK;
+    int nst = Fixed ? 128 / DK : 0;
+    if constexpr (!Fixed)
+      for (int ti = S.t0; ti < tend; ++ti) nst += (a.t[ti].K + DK - 1) / DK;
     double acc[4][4][2];
 #pragma unroll
     for (int i = 0; i < 4; ++i)
@@ -1000,7 +1016,8 @@ __global__ void __launch_bounds__(BN * 2) k_lin_dmma(const __grid_constant__ lsm
       }
     int lt = S.t0, lk = 0;
     auto issue = [&](int buf) {
-      const Term T = a.t[lt];
+      Term T = a.t[lt];
+      if constexpr (Fixed) T.K = 128;
       double* Ad = smd + buf * STG;
       double* Bd = Ad + DM * DAS;
 #pragma unroll
@@ -1025,7 +1042,7 @@ __global__ void __launch_bounds__(BN * 2) k_lin_dmma(const __grid_constant__ lsm
         }
       }
       lk += DK;
-      if (lk >= T.K) { ++lt; lk = 0; }
+      if (!Fixed && lk >= T.K) { ++lt; lk = 0; }
     };
 #pragma unroll
     for (int s = 0; s < DS - 1; ++s) {
@@ -1594,8 +1611,12 @@ bool lin_gemms(CudaEngineImpl& E, const std::vector<LinGemm>& g, const LinScale*
         a.sa = sc->a;
         a.sb = sc->b;
       }
-      CK(cudaFuncSetAttribute(kf, cudaFuncAttributeMaxDynamicSharedMemorySize, lsm::d_smem<64>()));
-      kf<<<unsigned(ncta), 128, size_t(lsm::d_smem<64>()), E.stream>>>(a);
+      if (full && dmma_fixed(a))
+        kf = !sc ? k_lin_dmma<64, 0, true, true> : sc->mode == 1 ? k_lin_dmma<64, 1, true, true>
+                                                                  : k_lin_dmma<64, 2, true, true>;
+      const int smem = full ? lsm::d_smem<64, true>() : lsm::d_smem<64>();
+      CK(cudaFuncSetAttribute(kf, cudaFuncAttributeMaxDynamicSharedMemorySize, smem));
+      kf<<<unsigned(ncta), 128, size_t(smem), E.stream>>>(a);
     } else if (rex) {
       CK(cudaFuncSetAttribute(k_lin_tc2<true>, cudaFuncAttributeMaxDynamicSharedMemorySize, lsm::T2_SMEM));
       k_lin_tc2<true><<<unsigned(ncta), lsm::T2THREADS, lsm::T2_SMEM, E.stream>>>(a);
@@ -2115,9 +2136,12 @@ struct CLinear : COp {
         if constexpr (sizeof(fp) == 8) {
           auto kf = bbn == 128 ? (sc == 2 ? k_lin_dmma<128, 2> : sc ? k_lin_dmma<128, 1> : k_lin_dmma<128, 0>)
                                : (sc == 2 ? k_lin_dmma<64, 2> : sc ? k_lin_dmma<64, 1> : k_lin_dmma<64, 0>);
-          if (bbn == 64 && dmma_sm100 && dmma_full(A))
+          const bool full = bbn == 64 && dmma_sm100 && dmma_full(A);
+          if (full && dmma_fixed(A))
+            kf = sc == 2 ? k_lin_dmma<64, 2, true, true> : sc ? k_lin_dmma<64, 1, true, true> : k_lin_dmma<64, 0, true, true>;
+          else if (full)
             kf = sc == 2 ? k_lin_dmma<64, 2, true> : sc ? k_lin_dmma<64, 1, true> : k_lin_dmma<64, 0, true>;
-          const int smem = bbn == 128 ? lsm::d_smem<128>() : lsm::d_smem<64>();
+          const int smem = full ? lsm::d_smem<64, true>() : bbn == 128 ? lsm::d_smem<128>() : lsm::d_smem<64>();
           CK(cudaFuncSetAttribute(kf, cudaFuncAttributeMaxDynamicSharedMemorySize, smem));  // (above 48 KB)
           kf<<<unsigned(ncta), unsigned(2 * bbn), size_t(smem), E.stream>>>(A);
         } else {
