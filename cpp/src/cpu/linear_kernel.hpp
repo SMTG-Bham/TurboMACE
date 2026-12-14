@@ -177,6 +177,19 @@ constexpr int64_t kWideBytes = int64_t(1) << 20;
 // are kMCWide rows (fewer passes over the weights; kMC-row blocks stay faster for weights up to 512 KB). Only the
 // order in which tiles are visited changes: every output element takes the same operations, so the bits are the same.
 inline void gemm(const Src* s, int ns, int64_t m, int64_t n, const real* bias, real* C, int64_t ldc, bool acc) {
+  if (ns == 0) {  // a block no path writes (a skip connection's higher-l outputs): zeros (+ bias), no products
+    // The values the tiles would store: each accumulator starts at +0, takes the bias, then is added to C or stored.
+    // Through the tiles this cost a call, an accumulator spill and a write-back per 6 x kPW tile (MACE-MP-0's
+    // layer-1 skip, 384 of its 512 output columns: the op took 3x as long as with OpenBLAS on Grace).
+    for (int64_t r = 0; r < m; ++r) {
+      real* c = C + r * ldc;
+      for (int64_t j = 0; j < n; ++j) {
+        const real t = bias ? real(0) + bias[j] : real(0);
+        c[j] = acc ? c[j] + t : t;
+      }
+    }
+    return;
+  }
   const int64_t np = n_panels(n);
   int64_t wbytes = 0;
   for (int q = 0; q < ns; ++q) wbytes += s[q].K * np * kPW * int64_t(sizeof(real));

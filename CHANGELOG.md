@@ -50,6 +50,13 @@
 
 ### Performance
 
+- **The packed CPU linear kernel writes blocks that no path feeds with one fill** (zeros, plus the bias if any)
+  instead of tile by tile, with the same values. Such blocks are a skip connection's higher-l outputs: 384 of the
+  512 output columns of MACE-MP-0 medium's layer-1 skip, which took 3x as long as with OpenBLAS on Grace (job
+  6000438). Results are bit-identical.
+  - Grace, LAMMPS, c-LLZO 1536 atoms, `TM_LIN_KERNEL=1`, ms per step (job 6000986): MP-0 fp32 -2.0% at 18 x 8
+    ranks x threads, -1.4% at 4 x 36 and -1.5% at 1 x 144; fp64 -1.9%, -1.4% and -1.4%. MACE-MPA-0 medium has no
+    such block and is unchanged. OpenBLAS runs (the default on arm64) are unchanged.
 - CUDA mixed (#746; default since, see Changed): `TM_MX_K32=1` gives the split-fp16 linears one row scale and fragment per 32-wide K
   chunk (bias correction +2 ulp, `TM_MX_FIX`), and the compact fp16 spline rows (`TM_MX_H16`) run their forward
   two channels per thread. With `TM_MX_K32=1 TM_MX_H16=2`, A100 native calls, MACE-MP-0 BaTiO3 20,480 atoms
