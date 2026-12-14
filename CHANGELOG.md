@@ -190,6 +190,12 @@
 - Quantum thermal bath guide: a liquid-water check against path integrals, with when QTB and adQTB drift and how to
   set the adaptation's segment length for liquids (#532).
 
+### Tests
+
+- The incremental spline-table checks for the CPU and CUDA are one file, `tests/backends/test_table_incremental.py`,
+  with a device parameter. The two files it replaces ran the same child script, which differed only in `device=`.
+  The CUDA cases keep the `cuda` marker and the host build (`TM_TABLE_DEVICE=0`).
+
 ## 0.1.1 (2026-12-12)
 
 ### Fixes
