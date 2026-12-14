@@ -26,11 +26,12 @@ for prec in ("fp32", "fp64", "mixed"):
     counts = (511, 512, 513, 768, 769)
     if prec == "fp32":
         # Full SIMT tiles with one and two species, then a partial final range.
-        counts += (896, 1024, 1025)
+        # Small full tiles with different K splits, plus a partial species range.
+        counts += (896, 1024, 1025, 64, 128, 256, 640, 641)
     for index, count in enumerate(counts):
         a = bulk("Si", "diamond", a=5.43, cubic=True) * (4, 4, (count + 127) // 128)
         del a[count:]
-        if count == 1024:
+        if count in (640, 1024):
             a.numbers[::2] = 6
         elif count % 2:
             a.numbers[::3] = 6

@@ -457,10 +457,22 @@ __global__ void __launch_bounds__(lsm::NT) k_lin_small(const __grid_constant__ l
             const float4 bv = *reinterpret_cast<const float4*>(&Bs_[st][k + q][4 * tc]);
 #pragma unroll
             for (int i = 0; i < RMA; ++i) {
-              acc[i][0] = fma(av[i][q], bv.x, acc[i][0]);
-              acc[i][1] = fma(av[i][q], bv.y, acc[i][1]);
-              acc[i][2] = fma(av[i][q], bv.z, acc[i][2]);
-              acc[i][3] = fma(av[i][q], bv.w, acc[i][3]);
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ == 1000 && __CUDACC_VER_MAJOR__ >= 13
+              // Each packed FMA updates two independent columns in the original k order.
+              if constexpr (Full) {
+                asm("{ .reg .b64 p, q, r, s, t; mov.b64 p, {%4,%4}; mov.b64 q, {%5,%6}; mov.b64 r, {%0,%1}; "
+                    "fma.rn.f32x2 r, p, q, r; mov.b64 s, {%7,%8}; mov.b64 t, {%2,%3}; "
+                    "fma.rn.f32x2 t, p, s, t; mov.b64 {%0,%1}, r; mov.b64 {%2,%3}, t; }"
+                    : "+f"(acc[i][0]), "+f"(acc[i][1]), "+f"(acc[i][2]), "+f"(acc[i][3])
+                    : "f"(av[i][q]), "f"(bv.x), "f"(bv.y), "f"(bv.z), "f"(bv.w));
+              } else
+#endif
+              {
+                acc[i][0] = fma(av[i][q], bv.x, acc[i][0]);
+                acc[i][1] = fma(av[i][q], bv.y, acc[i][1]);
+                acc[i][2] = fma(av[i][q], bv.z, acc[i][2]);
+                acc[i][3] = fma(av[i][q], bv.w, acc[i][3]);
+              }
             }
           }
         }
@@ -486,7 +498,29 @@ __global__ void __launch_bounds__(lsm::NT) k_lin_small(const __grid_constant__ l
     compute(Full ? KC : kc);
     if (DB) st ^= 1;
   }
-  if (KS > 1) {  // partial sums of the k groups, added in group order
+  if constexpr (Full && !F64 && KS > 1) {
+    // Each lane owns four adjacent columns. Move each partial as one vector,
+    // retaining the scalar path's k-group order for each accumulator.
+    auto* red = reinterpret_cast<float4*>(&Bs_[0][0][0]);
+    constexpr int stride = TM * TN / 4;
+    __syncthreads();
+#pragma unroll
+    for (int i = 0; i < RMA; ++i)
+      red[g * stride + orow(i, 0) * (TN / 4) + tc] =
+          make_float4(acc[i][0], acc[i][1], acc[i][2], acc[i][3]);
+    __syncthreads();
+    if (g == 0)
+#pragma unroll
+      for (int i = 0; i < RMA; ++i)
+#pragma unroll
+        for (int q = 1; q < KS; ++q) {
+          const float4 v = red[q * stride + orow(i, 0) * (TN / 4) + tc];
+          acc[i][0] += v.x;
+          acc[i][1] += v.y;
+          acc[i][2] += v.z;
+          acc[i][3] += v.w;
+        }
+  } else if (KS > 1) {  // partial sums of the k groups, added in group order
     fp* red = &Bs_[0][0][0];  // [KS][TM][TN]
     __syncthreads();
 #pragma unroll
@@ -512,6 +546,24 @@ __global__ void __launch_bounds__(lsm::NT) k_lin_small(const __grid_constant__ l
     fp inv = fp(1);  // (SC: once per row, orow does not depend on j; the node_div's arithmetic)
     if constexpr (SC)
       if (r0 + orow(i, 0) < S.rows) inv = fp(1) / (a.sa * S.rs[(r0 + orow(i, 0)) / S.rd] + a.sb);
+    if constexpr (Full && !F64) {
+      const int r = r0 + orow(i, 0), c = c0 + ocol(i, 0);
+      auto* yp = reinterpret_cast<float4*>(S.y + int64_t(r) * S.cols + c);
+#pragma unroll
+      for (int j = 0; j < 4; ++j) {
+        if (S.bias) acc[i][j] += S.bias[c + j];
+        if constexpr (SC) acc[i][j] *= inv;
+      }
+      if (a.acc) {
+        const float4 v = *yp;
+        acc[i][0] = v.x + acc[i][0];
+        acc[i][1] = v.y + acc[i][1];
+        acc[i][2] = v.z + acc[i][2];
+        acc[i][3] = v.w + acc[i][3];
+      }
+      *yp = make_float4(acc[i][0], acc[i][1], acc[i][2], acc[i][3]);
+      continue;
+    }
 #pragma unroll
     for (int j = 0; j < 4; ++j) {
       const int r = r0 + orow(i, j), c = c0 + ocol(i, j);
@@ -1981,9 +2033,9 @@ struct CLinear : COp {
     if (sizeof(fp) == 8 && linear_sm100 && !std::getenv("TM_LIN_BIG_N")) big_max_n = 32768;
     prepare_wt(E);  // TM_LIN_WT
     mx_kind = 0;  // mixed precision: this linear's kernel and weights
-    // At 512 rows on SM100 the mixed linears have enough work for the
-    // compensated kernels. Preserve the normal small-row tuning overrides.
-    mid_linear = (E.mixed || sizeof(fp) == 8) && ls_ok && mx_tc < 0 && ls_mode < 0 &&
+    // Automatic small-row specialisations on SM100. Keep explicit tuning
+    // overrides on the general path, including for the mixed crossover.
+    mid_linear = ls_ok && mx_tc < 0 && ls_mode < 0 &&
                  !std::getenv("TM_LIN_SMALL_N") &&
                  !std::getenv("TM_MX_LIN") && !std::getenv("TM_LIN_SMALL_SK") && ls_db < 0 &&
                  !std::getenv("TM_LIN_SMALL_RM") && !std::getenv("TM_LIN_SMALL_CTA") &&
@@ -2258,16 +2310,26 @@ struct CLinear : COp {
           // TM_LIN_SMALL_DB (default fp64 only) two shared-memory stages; the same bits as the default chunks
           const int sk = ls_sk >= 0 ? ls_sk : (ncta >= 4 * E.n_sm ? 4 : 2);
           const bool db = ls_db >= 0 ? ls_db != 0 : sizeof(fp) == 8;
-          // Only complete rows of already oriented 128-channel terms.
-          // The ordinary path covers split K groups, transposed weights and tails.
-          if constexpr (sizeof(fp) == 8) {
-            if (mid_linear && E.g.N >= 3LL * E.n_sm && ks == 1 && sk == 4 && (!A.trans || A.wt)) {
-              bool full = true;
-              for (int u = 0; u < A.nseg; ++u)
-                if (A.s[u].cols != 128 || A.s[u].rows % tm) full = false;
-              for (int u = 0; u < nterm; ++u)
-                if (A.t[u].K != 128) full = false;
-              if (full) return k_lin_small<1, 4, 2, SC, true, true>;
+          // Full fixes both leading dimensions to 128. Check every species
+          // segment against the selected row tile, including split-K launches.
+          const bool fp64_tile = sizeof(fp) == 8 && E.g.N >= 3LL * E.n_sm && ks == 1 && sk == 4;
+          const bool fp32_tile = sizeof(fp) == 4 && linear_sm100 && rm == 4;
+          if (mid_linear && (fp64_tile || fp32_tile) && (!A.trans || A.wt)) {
+            bool full = true;
+            for (int u = 0; u < A.nseg; ++u)
+              if (A.s[u].cols != 128 || A.s[u].rows % tm) full = false;
+            for (int u = 0; u < nterm; ++u)
+              if (A.t[u].K != 128) full = false;
+            if (full) {
+              if constexpr (sizeof(fp) == 8) {
+                return k_lin_small<1, 4, 2, SC, true, true>;
+              } else {
+#if defined(__CUDACC_VER_MAJOR__) && __CUDACC_VER_MAJOR__ >= 13
+                if (ks == 4) return k_lin_small<4, 2, 4, SC, false, true>;
+                if (ks == 2) return k_lin_small<2, 2, 4, SC, false, true>;
+                return k_lin_small<1, 4, 4, SC, false, true>;
+#endif
+              }
             }
           }
           if (ks == 1 && sk > 2 && (rm == 4 || sizeof(fp) == 8))
