@@ -200,15 +200,25 @@ class PlumedBias(CentroidBias):
     restart_step : int, optional
         In passthrough mode, confirm that external files match this PIMD checkpoint.
         Omit on a fresh run. PLUMED resumes without replaying the saved step.
+    backend : {"python", "native", "auto"}
+        Use the reference binding, the optional C++ wrapper, or prefer the wrapper if installed.
+    threads : int
+        Maximum native batch threads. Use more than one only with independent,
+        thread-safe contexts and a compatible OpenMP runtime.
     """
 
-    def __init__(self, inputs, logs=None, kernel=None, *, mode="managed", restart_step=None):
+    def __init__(self, inputs, logs=None, kernel=None, *, mode="managed", restart_step=None,
+                 backend="python", threads=1):
         if mode not in ("managed", "passthrough"):
             raise ValueError("mode must be managed or passthrough")
         if restart_step is not None and (mode != "passthrough" or int(restart_step) != restart_step or restart_step < 0):
             raise ValueError("restart_step requires passthrough mode and a nonnegative integer")
         self.mode, self.restart_step = mode, restart_step
-        self.backend = "python"
+        if backend not in ("python", "native", "auto"):
+            raise ValueError("backend must be python, native or auto")
+        if int(threads) != threads or threads < 1:
+            raise ValueError("threads must be a positive integer")
+        self.backend, self.threads = backend, int(threads)
         self.stop_requested = False
         if isinstance(inputs, (str, os.PathLike)):
             inputs = [inputs]
@@ -228,7 +238,7 @@ class PlumedBias(CentroidBias):
     def subset(self, indices):
         """Independent contexts for the selected walkers, in the requested order."""
         return PlumedBias([self.inputs[i] for i in indices], [self.logs[i] for i in indices], self.kernel_path,
-                          mode=self.mode, restart_step=self.restart_step)
+                          mode=self.mode, restart_step=self.restart_step, backend=self.backend, threads=self.threads)
 
     def check_restart(self, step):
         if self.mode == "passthrough" and step != self.restart_step:
@@ -281,6 +291,20 @@ class PlumedBias(CentroidBias):
         return texts, info
 
     def _new_batch(self):
+        if self.backend != "python":
+            try:
+                from .._plumed_native import Batch
+            except ImportError as exc:
+                if self.backend == "native":
+                    raise ImportError("build with TURBOMACE_PLUMED_ROOT to use backend='native'") from exc
+                self.backend = "python"
+            else:
+                if not self.kernel_path:
+                    raise ValueError("the native backend needs kernel= or PLUMED_KERNEL")
+                self.backend = "native"
+                return Batch(self.kernel_path, self.threads)
+        if self.threads != 1:
+            raise ValueError("threads > 1 needs the native PLUMED backend")
         return PythonBatch(self.kernel_path)
 
     def _probe_version(self):

@@ -309,3 +309,27 @@ To enable hardware checks, register an x64 Linux runner labelled `mi210` with an
 `/dev/kfd` and `/dev/dri`, then set the repository Actions variable `TURBOMACE_MI210_CI=true`. A push or manual run
 on `main` then installs the checked wheel in the pinned ROCm container, verifies a gfx90a device and runs the
 numerical matrix, uploading `hip-mi210-results`. Pull requests use the hosted compile job only.
+
+
+### Optional PLUMED batch extension
+
+Build the normal editable installation first. Supply the installation prefix of PLUMED 2.10.2
+containing `include/plumed/wrapper/Plumed.h` and `lib/libplumedWrapper.a`. For example, from the
+checkout with the development environment active, run
+
+```bash
+bash build_tools/install_plumed.sh "$PWD/.conda/plumed"
+export PLUMED_KERNEL="$PWD/.conda/plumed/lib/libplumedKernel.so"
+cmake -S . -B build/plumed-runtime -DPython_EXECUTABLE="$(which python)" \
+    -DTURBOMACE_PLUMED_ROOT="$PWD/.conda/plumed" -DTURBOMACE_CUDA=OFF
+cmake --build build/plumed-runtime --target _plumed_native -j 4
+cmake --install build/plumed-runtime --prefix "$PWD/python" --component plumed
+python -m pytest -q tests/pimd/test_plumed_runtime.py
+```
+
+The host extension works alongside CPU and CUDA engines. For a complete install, pass
+`-Ccmake.define.TURBOMACE_PLUMED_ROOT=/path/to/plumed` to the usual pip build instead.
+`PlumedBias(..., backend="native")` uses the supplied library without importing the PLUMED Python
+package. `backend="auto"` uses Python when the extension is absent. Kernel and input errors propagate.
+Keep `threads=1` for unknown actions. For independent thread-safe actions, test `threads=2` or higher
+with one PLUMED thread per context, accounting for all devices and other OpenMP users.

@@ -25,7 +25,14 @@ def input_file(root, actions):
     return dat
 
 
-def test_passthrough_include_and_continuation(tmp_path):
+@pytest.fixture(params=["python", "native"])
+def backend(request):
+    if request.param == "native":
+        pytest.importorskip("turbomace._plumed_native")
+    return request.param
+
+
+def test_passthrough_include_and_continuation(tmp_path, backend):
     inc = tmp_path / "torsion.inc"
     inc.write_text("t: TORSION ATOMS=1,2,3,4 NOPBC\nu: UPPER_WALLS ARG=t AT=0 KAPPA=0.01\n")
     col = tmp_path / "values"
@@ -34,7 +41,7 @@ def test_passthrough_include_and_continuation(tmp_path):
         PlumedBias(dat).describe()
 
     def run(n, start=None):
-        b = PlumedBias(dat, kernel=Path(plumed_kernel()), mode="passthrough", restart_step=start)
+        b = PlumedBias(dat, kernel=Path(plumed_kernel()), mode="passthrough", backend=backend, restart_step=start)
         result = pimd(molecule(), HarmonicTrap(.1), beads=2, steps=n, bias=b, timestep=.25,
                       checkpoint_dir=tmp_path / "ck", log_interval=1)
         assert b.last_update == n and b.versions["api"] >= 4
@@ -54,24 +61,59 @@ def test_passthrough_include_and_continuation(tmp_path):
         run(7, 6)
 
 
-def test_passthrough_grid_and_stop_flag(tmp_path):
+def test_passthrough_grid_and_stop_flag(tmp_path, backend):
     hills = tmp_path / "HILLS"
     dat = input_file(tmp_path, f"""m: METAD ARG=d SIGMA=0.05 HEIGHT=0.005 PACE=2 BIASFACTOR=8 FILE={hills} GRID_MIN=0 GRID_MAX=2 GRID_BIN=200""")
-    b = PlumedBias(dat, mode="passthrough")
+    b = PlumedBias(dat, mode="passthrough", backend=backend)
     result = pimd(molecule(), HarmonicTrap(.1), beads=2, steps=5, bias=b, log_interval=1)
     assert len(read_colvar(hills)) == 2 and result.log["bias"][-1] > 0
     dat = input_file(tmp_path, f"COMMITTOR ARG=d BASIN_LL1=0 BASIN_UL1=2 FILE={tmp_path}/stop")
-    b = PlumedBias(dat, mode="passthrough")
+    b = PlumedBias(dat, mode="passthrough", backend=backend)
     result = pimd(molecule(), HarmonicTrap(.1), beads=2, steps=10, bias=b)
     assert result.steps == b.last_update < 10 and b.stop_requested
 
 
-def test_partial_setup_cleanup_and_duplicate_output(tmp_path):
+def test_partial_setup_cleanup_and_duplicate_output(tmp_path, backend):
     a, b = [input_file(tmp_path / str(i), f"PRINT ARG=d FILE={tmp_path}/same") for i in range(2)]
-    bias = PlumedBias([a, b], mode="passthrough")
+    bias = PlumedBias([a, b], mode="passthrough", backend=backend)
     with pytest.raises(ValueError, match="alias"):
         bias.describe()
     b.write_text("MISSING_ACTION\n")
     with pytest.raises(RuntimeError, match="walker 1"):
         bias.setup(state_from([molecule()] * 2, 1), .1)
     assert bias._batch is None
+
+
+@pytest.mark.parametrize("threads", [1, 2])
+def test_compiled_batch_matches_reference(tmp_path, threads, monkeypatch):
+    import sys
+    import torch
+
+    pytest.importorskip("turbomace._plumed_native")
+    atoms = [molecule(), molecule()[:2], molecule()[:3]]
+    atoms[0].set_cell([[6., 0, 0], [.2, 6., 0], [.5, .3, 6.]])
+    atoms[0].pbc = True
+    state = state_from(atoms, 3)
+    files = [input_file(tmp_path / str(i), "r: RESTRAINT ARG=d AT=.8 KAPPA=2") for i in range(3)]
+    ref, native = PlumedBias(files), PlumedBias(files, logs=[p.with_suffix(".native") for p in files],
+                                               backend="native", threads=threads)
+    ref.setup(state, .2)
+    monkeypatch.setitem(sys.modules, "plumed", None)
+    try:
+        native.describe()
+        native.setup(state, .2)
+        for step in range(3):
+            if step == 1:
+                ref.drop([1])
+                native.drop([1])
+                state = state.select([0, 2])
+            state.q[:, 1, 0] += .01
+            for x, y in zip(ref.evaluate(step, state), native.evaluate(step, state)):
+                torch.testing.assert_close(x, y, rtol=1e-13, atol=1e-13)
+            ref.commit(step)
+            native.commit(step)
+    finally:
+        native.close()
+        ref.close()
+    with pytest.raises(RuntimeError, match="kernel"):
+        PlumedBias(files, kernel=tmp_path / "missing.so", backend="native").describe()

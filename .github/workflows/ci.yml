@@ -51,6 +51,9 @@ jobs:
         run: |
           pip install --no-deps plumed==2.10.0
           echo "PLUMED_KERNEL=$HOME/plumed/lib/libplumedKernel.so" >> "$GITHUB_ENV"
+          cmake -S . -B build/plumed-ci -DPython_EXECUTABLE="$(which python)" -DTURBOMACE_PLUMED_ROOT="$HOME/plumed" -DTURBOMACE_CUDA=OFF
+          cmake --build build/plumed-ci --target _plumed_native -j 2
+          cmake --install build/plumed-ci --component plumed --prefix "$PWD/python"
       # CUDA tests need a GPU, slow tests download foundation models, Metal tests run in their own job below.
       # One worker per runner core: OMP_NUM_THREADS=1 above leaves the other cores idle in a serial run.
       - name: CPU test suite
