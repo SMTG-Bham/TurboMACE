@@ -2739,9 +2739,50 @@ struct CReadout : COp {
                                                                E.val(in[1]).data.p, o, final, BWD ? o_or_gE : nullptr,
                                                                gP, gU, owP, owU);
   }
+  // TM_SYMLIN: this op's shape and arguments for the symmetric contraction's fused kernels (CSymcon::ro_find)
+  bool ro_shape(CudaEngineImpl& E, SymRoShape& r) const override {
+    static const bool e64 = env_int("TM_MX_E64", 1) != 0;
+    r.K = d.K;
+    r.H = d.H;
+    r.UW = d.UW;
+    r.HB = hb();
+    r.fn = d.fn;
+    r.n_in = d.n_in;
+    r.n_scaled = d.n_scaled;
+    for (int k = 0; k < kSymRoMaxIn; ++k) r.kind[k] = k < d.n_in ? d.kind[k] : 0;
+    r.e64 = E.mixed && e64;
+    return d.n_in <= kSymRoMaxIn && d.H <= r.HB && d.UW <= 32 && d.H < d.UW && in.size() >= 2 && in[0] != in[1];
+  }
+  void ro_args(CudaEngineImpl& E, bool bwd, SymRoArgs& r) const override {
+    if (bwd && (!E.val(in[0]).needs_grad || !E.val(in[1]).needs_grad))
+      throw std::runtime_error("fused readout: both inputs need gradients");
+    const ReadoutDev a = args(E, bwd);
+    r = SymRoArgs{};
+    r.A = a.A;
+    r.b1 = a.b1;
+    r.w2 = a.w2;
+    r.U = E.val(in[1]).data.p;
+    r.o = bwd ? nullptr : E.val(out).data.p;
+    r.fin = bwd ? nullptr : E.final_node_energy.p + E.gv.n0;
+    r.e0 = a.e0;
+    r.gE = bwd ? E.val(out).grad.p : nullptr;
+    r.gU = bwd ? E.val(in[1]).grad.p : nullptr;
+    for (int k = 0; k < kSymRoMaxIn; ++k) {
+      r.ex[k] = k < d.n_in ? a.ex[k] : nullptr;
+      r.gx[k] = k < d.n_in ? a.gx[k] : nullptr;
+      r.a[k] = a.a[k];
+      r.ow[k] = a.ow[k];
+    }
+    r.b2 = a.b2;
+    r.cst = a.cst;
+    r.scale = a.scale;
+    r.shift = a.shift;
+    r.owU = bwd && ovw(1) ? 1 : 0;
+  }
   void forward(CudaEngineImpl& E) override {
     const int64_t N = E.gv.N;
     if (!N) return;
+    if (ro_by && ro_by->ro_fused(E, false)) return;  // (TM_SYMLIN: the contraction's kernel did it)
     static const bool e64 = env_int("TM_MX_E64", 1) != 0;
     if (E.mixed && e64)
       launch<false, true>(E, N, args(E, false), nullptr, E.val(out).data.p, E.final_node_energy.p + E.gv.n0, nullptr,
@@ -2755,6 +2796,7 @@ struct CReadout : COp {
     if (!N) return;
     if (!E.val(in[0]).needs_grad || !E.val(in[1]).needs_grad)
       throw std::runtime_error("fused readout: both inputs need gradients");
+    if (ro_by && ro_by->ro_fused(E, true)) return;  // (TM_SYMLIN: the contraction's backward kernel does it)
     launch<true>(E, N, args(E, true), E.val(out).grad.p, nullptr, nullptr, E.val(in[0]).grad.p, E.val(in[1]).grad.p,
                  ovw(0) ? 1 : 0, ovw(1) ? 1 : 0);
   }

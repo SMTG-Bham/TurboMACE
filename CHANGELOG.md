@@ -51,6 +51,9 @@
   fp32 Si 32,768 atoms 175 -> 132 us, BaTiO3 20,480 269 -> 170 us; fp64 219 -> 170 us and 312 -> 206 us. The last
   three change forces at rounding level (MPA-0 BaTiO3 fp32 2.4e-7 relative, against 1.5e-6 from fp64; fp64 7.5e-16);
   each is on by default and `=0` restores the earlier bits (#746).
+- CUDA, graphs of up to 256 atoms: the last contraction's kernels also run the fused readout (`TM_SYMLIN`; 0 off,
+  2 every size), two launches fewer per call: MACE-MP-0 Si 64 atoms 325 -> 320 us fp32, 423 -> 408 us fp64.
+  Same bits (#746).
 - CUDA, small and mid-size graphs: the linears' backward reads a transposed copy of the weights (`TM_LIN_WT`), one graph's
   forces by a warp per node with the virial in the dE/dvec kernel at every size (`TM_FORCES_WARP`), the fp32 basis
   path's density scale inside its products and its products on the small-row kernel up to 768 atoms, the fp64
