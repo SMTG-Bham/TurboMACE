@@ -83,7 +83,8 @@ def _run(mode, precision, omp, engine_threads=-1, extra=None, remove=()):
     # MKL_DYNAMIC=FALSE: pip torch shares its libgomp with _core and at import sets the OpenMP count to MKL's, which
     # by default counts physical cores (1 on a 2-vCPU hyperthreaded CI runner), not OMP_NUM_THREADS
     env = python_env(dict(extra or {}, OMP_NUM_THREADS=str(omp), TM_LIN_KERNEL="0", MKL_DYNAMIC="FALSE"),
-                     remove=("TM_PROFILE", "TM_BLAS_SCOPE", "TM_LIN_KERNEL") + BLAS_VARS + tuple(remove))
+                     remove=("TM_PROFILE", "TM_BLAS_SCOPE", "TM_BLAS_SERIAL", "TM_LIN_KERNEL") + BLAS_VARS +
+                     tuple(remove))
     r = run_python(SCRIPT, mode, precision, engine_threads, env=env)
     return json.loads(r.stdout.split("@@", 1)[1])
 
@@ -94,6 +95,51 @@ def test_blas_is_detected():
     info = _core.blas_info()
     assert info["name"] in ("openblas", "mkl", "blis", "aocl", "flexiblas", "accelerate", "reference"), info
     assert info["control"] in ("thread-local", "global", "none", "legacy")
+    # a recognised library is called from the engine's threads at once (#822: libsci and unknown ones take turns)
+    assert info["concurrent"] == ("serialised" if os.environ.get("TM_BLAS_SERIAL", "0") != "0" else "parallel"), info
+
+
+SERIAL_SCRIPT = r"""
+import json, sys
+import numpy as np
+from ase.build import bulk
+from support.helpers import make_model
+from support.model_cases import VARIANTS
+from turbomace import _isa, load
+from turbomace.export.mace_export import export_model
+
+precision = sys.argv[1]
+at = bulk("C", "diamond", a=3.57, cubic=True) * (3, 3, 3)
+rng = np.random.default_rng(5)
+at.set_atomic_numbers(rng.choice((1, 6, 8), size=len(at)))
+at.rattle(0.05, seed=5)
+out = {"blas": _isa.cpu.blas_info()}
+# the spline tables of an attention model (#822's crash: concurrent GEMMs in the table build) and an exact radial MLP
+# (row-chunked GEMMs on every call)
+for name, radial in (("att", "spline"), ("residual", "exact")):
+    tm = load(export_model(make_model(**VARIANTS[name])), radial=radial, precision=precision)
+    res = tm.compute([at])
+    out[name] = {k: np.asarray(res[k]).tolist() for k in ("energy", "forces", "stress")}
+print("@@" + json.dumps(out))
+"""
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_serialised_gemms_give_the_same_bits(precision):
+    """TM_BLAS_SERIAL=1 (the rule for libsci and unrecognised libraries, #822) runs the engine's GEMMs one at a
+    time: the same results as concurrent calls, and blas_info says which."""
+    if _threads() < 2:
+        pytest.skip("needs two or more CPUs")
+    got = {}
+    for v in ("0", "1"):
+        env = python_env({"OMP_NUM_THREADS": "4", "TM_BLAS_SERIAL": v, "MKL_DYNAMIC": "FALSE"},
+                         remove=("TM_PROFILE", "TM_BLAS_SCOPE") + BLAS_VARS)
+        r = run_python(SERIAL_SCRIPT, precision, env=env)
+        got[v] = json.loads(r.stdout.split("@@", 1)[1])
+    assert got["0"]["blas"]["concurrent"] == "parallel" and got["1"]["blas"]["concurrent"] == "serialised"
+    for name in ("att", "residual"):
+        for key in ("energy", "forces", "stress"):
+            assert np.array_equal(np.asarray(got["0"][name][key]), np.asarray(got["1"][name][key])), (name, key)
 
 
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
