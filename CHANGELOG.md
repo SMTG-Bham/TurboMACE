@@ -31,6 +31,8 @@
 - CUDA on SM100 stages compact mixed convolutions on eligible mid-sized graphs (#810),
   reuses receiver memory for 64 fp32 edge records (#807), packs single-species basis
   reductions (#808) and uses complete fp64 tiles with grouped linears up to 32,768 atoms (#763).
+- CUDA limits first-layer basis products to the current species and caches
+  them across changes of composition (#764).
 - CUDA accepts a positive `compute(atoms, skin=...)` for one structure, including
   cell changes. The fast path retains integer periodic images on device (#777).
 - CUDA automatically groups eligible unchanged MP-0 and MPA-0 crystal graphs on

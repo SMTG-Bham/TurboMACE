@@ -3,6 +3,13 @@
 Use the original mace-torch checkpoint in float64 as the reference. Compare the same structures, head, charge, spin, dispersion and boundary conditions. For a worked comparison on
 your own structures, see [Export a model](guide/export.md).
 
+## Changing composition on CUDA
+
+For deterministic comparisons across different call orders, predeclare all
+species with `elements=` and set `TM_DETERMINISTIC=1`. A new species can
+change the spline grid for earlier species in MPA-0. Selecting only active
+first-layer basis columns does not change how those grids are prepared.
+
 ## Repeated environments
 
 Automatic and explicit grouping require equal

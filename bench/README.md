@@ -238,6 +238,12 @@ Reading the numbers:
 - The calculators' own neighbour handling is included. Timings on a busy laptop vary by up to 2x: use more `--steps`
   and compare minima.
 
+## Alternating CUDA compositions
+
+Compare Si, BaTiO₃ and Si again on one model instance. Record the species
+prepared at load and the species in each graph. Include graph upload when
+measuring one call per composition and report warm graph replay separately.
+
 ## Exact repeated environments on CUDA
 
 Build the CUDA extension normally. To time the resident graph option on an MP-0

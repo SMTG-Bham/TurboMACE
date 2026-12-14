@@ -46,6 +46,12 @@ The automatic SM100 path also requires stable positions and at least
 fourfold compression of both rows and edges. For a moving structure use
 `compute(atoms, skin=0.5)` on CPU or CUDA to reuse the neighbour list.
 
+## Why can the result change after evaluating another material?
+
+Adding a new element can change the radial spline grid. For reproducible
+comparisons, [prepare the full set of elements](accuracy.md#changing-composition-on-cuda)
+before the first call. CUDA still uses only active elements for the first-layer basis.
+
 ## My calculation runs out of GPU memory
 
 For a batch using CUDA’s device neighbour list or HIP host inputs, lower `max_atoms` to limit atoms per engine call. A single structure must still fit by itself. For a large structure, check [tiling and domain decomposition](guide/large-systems.md). Use the [capability matrix](reference/capabilities.md) to check device support.

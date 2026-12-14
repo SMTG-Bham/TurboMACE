@@ -105,6 +105,9 @@ On NVIDIA B200, eligible 128-channel convolutions select a forward schedule by g
 Mid-sized mixed graphs can stage coupling values in shared memory.
 See the [single-call timings](docs/performance.md#single-call-timing-on-b200) for silicon and BaTiO₃.
 
+On CUDA the first-layer basis uses only species in the current graph, even
+when you prepare several compositions with `elements=`.
+
 For a large crystal with exactly repeated local environments, CUDA can reuse a
 [compressed graph](docs/guide/compute.md#repeated-crystals) across calls with
 `model.device_graph(graph)`. SM100 tries grouping after several unchanged calls.

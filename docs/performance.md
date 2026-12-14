@@ -184,6 +184,6 @@ lists and show the exact workloads, structure sizes and software versions.
 
 ## Match the work in each comparison
 
-Measure a force call on a fresh composition and again after another composition has used the same model. The first-layer basis can retain additional species. Keep graph construction, requested outputs, model precision and repeated-environment settings identical. Separate setup from steady-state calls.
+Measure a force call on a fresh composition and again after another composition has used the same model. CUDA selects the first-layer basis from the active species. The prepared spline tables can still grow. Include alternating compositions to measure cache reuse. Keep graph construction, requested outputs, model precision and repeated-environment settings identical. Separate setup from steady-state calls.
 
 For displacements include graph searches and unpacking. For constrained relaxation time the full run to the same force threshold and record rebuilds. For large CUDA systems report device memory, host pinned memory and elapsed time separately. Streamed offload trades additional transfers for a smaller node arena.
