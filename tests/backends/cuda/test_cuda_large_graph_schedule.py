@@ -51,6 +51,7 @@ np.savez(sys.argv[1], **outputs)
     ("fp32", 128, {}),
     ("fp64", 128, {}),
     ("fp64", 64, {}),
+    pytest.param("fp64", 128, {"TM_SPLINE_PLANES": "0"}, id="interleaved-fp64"),
     pytest.param("fp32", 128, {"TM_CONV_ORDER": "0"}, id="unordered"),
     pytest.param("fp32", 128, {"TM_CONV_LOC": "0"}, id="no-locations"),
 ])
@@ -68,7 +69,8 @@ def test_large_graph_dispatch_and_replay(tmp_path, precision, channels, options)
         env = python_env(
             {"TM_GRAPH": "1", "TM_DETERMINISTIC": "1", **options, **overrides},
             remove=("TM_FWD_CPT", "TM_CONV_BASIS_SEG", "TM_FWD_J", "TM_FWD_JW", "TM_FWD_STAGE",
-                    "TM_CONV_FWD_BOUNDS", "TM_CONV_ATOMIC", "TM_JIT", "TM_CONV_ORDER", "TM_CONV_LOC"),
+                    "TM_CONV_FWD_BOUNDS", "TM_CONV_ATOMIC", "TM_JIT", "TM_CONV_ORDER", "TM_CONV_LOC",
+                    "TM_SPLINE_PLANES"),
         )
         run_python(_RUN, tmp_path / f"{name}.npz", precision, channels, cwd=ROOT, env=env)
 

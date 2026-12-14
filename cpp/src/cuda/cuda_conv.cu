@@ -3281,6 +3281,10 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     static const int v = int(env_int("TM_FWD_STAGE", -1));
     return v < 0 ? std::is_same_v<fp, double> : v != 0;
   }
+  static bool paired_planes() {
+    static const bool enabled = env_on("TM_SPLINE_PLANES");
+    return enabled;
+  }
   static int fwd_sb() {
     static const int v = [] {
       const int k = int(env_int("TM_FWD_SB", 16));
@@ -3312,8 +3316,11 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
   }
   // edges per chunk: TM_FWD_SB, halved while a block's coupling rows (4 warps) would pass 48 KB; 0 when even 4 edges
   // would (wide hidden irreps: those layers keep the previous generator)
-  int fwd_sb_eff() const {
+  int fwd_sb_eff(bool wide = false) const {
     const size_t row = size_t(fwd_ntp(fwd_nt(all_paths()))) * sizeof(fp) * 4;
+    // The paired SM100 fp64 kernel can stage 24 edges at up to 64 KiB
+    // per block. Two blocks still fit on an SM at this register count.
+    if (wide && paired_planes() && 24 * row <= 64 * 1024) return 24;
     int sb = fwd_sb();
     while (sb > 4 && size_t(sb) * row > 48 * 1024) sb /= 2;
     return size_t(sb) * row > 48 * 1024 ? 0 : sb;
@@ -3321,10 +3328,10 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
   bool fwd_staged() const { return fwd_stage_on() && fwd_sb_eff() > 0; }
   // the forward kernels' dynamic shared memory per 128-thread block: the staged kernels' 4 warps' coupling rows, the
   // J > 1 sums
-  size_t fwd_shmem(int J, bool staged_pair = false) const {
+  size_t fwd_shmem(int J, bool staged_pair = false, bool wide = false) const {
     const size_t red = J > 1 ? size_t(4 * fwd_cpt()) * size_t(host.ir_out.dim / host.C) * 32 * sizeof(fp) : 0;
     if (!staged_pair && !fwd_staged()) return red;
-    const size_t t = size_t(4) * size_t(fwd_sb_eff()) * size_t(fwd_ntp(fwd_nt(all_paths()))) * sizeof(fp);
+    const size_t t = size_t(4) * size_t(fwd_sb_eff(wide)) * size_t(fwd_ntp(fwd_nt(all_paths()))) * sizeof(fp);
     return std::max(t, red);
   }
   std::string gen_fwd_staged(int NY, bool wm, std::vector<int> sel, const std::string& gname, bool own) const {
@@ -3343,7 +3350,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     }
     if (blocks.empty()) nco = full ? int(host.ir_out.dim / Cc) : 1;
     const bool wide = !f32 && gname == "_pair";
-    const int cpt = wide ? 2 : fwd_cpt(), sb = fwd_sb_eff(), vw = f32 ? 4 : 2;
+    const int cpt = wide ? 2 : fwd_cpt(), sb = fwd_sb_eff(wide), vw = f32 ? 4 : 2;
     const bool pf = fwd_pf();
     // The automatic two-channel variant keeps the compact mixed spline and
     // the same order of the midpoint polynomial. Prefetch stays on its own path.
@@ -3390,6 +3397,8 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
   extern __shared__ __align__(16) unsigned char tm_fwd_sm[];
   long long wid = ((long long)blockIdx.x * blockDim.x + threadIdx.x) >> 5;
 )SRC";
+    // The paired fp64 dispatch already checks one warp per slab and excludes halo splits.
+    if (wide && paired_planes()) o << "  J = 1; n_beg = 0;\n";
     if (wide) o << R"SRC(  // Launches span the full view. Visit one 64-channel slab of 512 receivers at a time.
   C = 128;
   const int T = 512;
@@ -3577,8 +3586,16 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
           const auto& I = host.ins[size_t(ii)];
           std::set<int> m1s(I.m1.begin(), I.m1.end());
           for (int cc = 0; cc < cpt; ++cc) {
-            o << "      { fp a, b, c, d; sp.coef(row_c, " << I.w_off << "LL + u + " << 32 * cc << ", a, b, c, d);\n"
-              << "        const fp w = a + t_c * (b + t_c * (c + t_c * d));\n";
+            // The launch checks the actual spline pitch. Each plane supplies
+            // a contiguous pair of coefficients for every lane.
+            if (paired_planes())
+              o << "      { const long long col = " << I.w_off << "LL + u + " << 32 * cc << ";\n"
+                 "        const double2 a = reinterpret_cast<const double2*>(row_c)[col];\n"
+                 "        const double2 b = reinterpret_cast<const double2*>(row_c)[sp.n_out + col];\n"
+                 "        const fp w = a.x + t_c * (a.y + t_c * (b.x + t_c * b.y));\n";
+            else
+              o << "      { fp a, b, c, d; sp.coef(row_c, " << I.w_off << "LL + u + " << 32 * cc << ", a, b, c, d);\n"
+                << "        const fp w = a + t_c * (b + t_c * (c + t_c * d));\n";
             for (int m : m1s) o << "        const fp wh" << m << " = w * hv" << I.in_block << "_" << m << "_" << cc << "_c;\n";
             for (int t = first; t < nt && tv[size_t(t)].ii == ii; ++t)
               o << "        acc[" << cc << "][" << lbase.at(I.out_block) + tv[size_t(t)].M << "] += tg" << t / 2
@@ -4980,7 +4997,8 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       const bool staged_pair = mid && E.mixed && h16_jit;
       CUfunction wide = E.mixed && !staged_pair ? jit_fwd_mixed : jit_fwd_pair;
       // A missing order buffer (workspace, indexing limit) needs the generic kernel.
-      const bool paired = !l0 && wide && spline_w(E) && !E.halo.on && !E.alch && (staged_pair || !ordered_pair() || a_lp) &&
+      const bool plane_layout = sizeof(fp) != 8 || !paired_planes() || (sp.cstride == 2 && sp.cdoff == 2 * sp.n_out);
+      const bool paired = !l0 && wide && plane_layout && spline_w(E) && !E.halo.on && !E.alch && (staged_pair || !ordered_pair() || a_lp) &&
                           (staged_pair || (mid && sizeof(fp) == 8) ||
                            (E.g.N >= 24LL * E.n_sm && fwd_split(E, 2) == 1)) &&
                           !split_on(E, 'f');
@@ -4991,7 +5009,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
                       &n_beg, &a_lp};
       // (the staged kernels' coupling rows, the J > 1 sums; the scalar-input kernel is not staged: its J > 1 sums only)
       const unsigned shb = l0 ? (Ji > 1 ? unsigned(4 * cpt * (host.ir_out.dim / c.C) * 32 * int64_t(sizeof(fp))) : 0u)
-                              : unsigned(fwd_shmem(Ji, paired && staged_pair));
+                              : unsigned(fwd_shmem(Ji, paired && staged_pair, paired && sizeof(fp) == 8));
       const std::vector<CUfunction> kfs = l0 ? std::vector<CUfunction>{jit_fwd_l0} : pass_kernels(E, 'f', kf);
       // rows [r0, r1); the last block's spare warps may compute rows past r1 (before N): a later range overwrites them
       auto launch = [&](int64_t r0, int64_t r1) {
