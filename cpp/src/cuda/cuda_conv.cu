@@ -558,8 +558,8 @@ struct BasisStage {
   fp t[32], ih[32];
   int64_t e[32];
 };
-template <int nY>
-__device__ __forceinline__ int basis_stage(BasisStage<nY>& S, int lane, int64_t e0, int64_t e1, int z, int zr,
+template <int nY, bool Pad>
+__device__ __forceinline__ int basis_stage(BasisStage<nY, Pad>& S, int lane, int64_t e0, int64_t e1, int z, int zr,
                                            int Kp, const DSpline& sp, const int32_t* __restrict__ snd,
                                            const int32_t* __restrict__ species, const double* __restrict__ r,
                                            const fp* __restrict__ Y, const int32_t* __restrict__ zmap) {
@@ -756,7 +756,7 @@ struct BasisReduce<0, OFF> {
 // On small graphs J warps share a (receiver, species), warp jj taking the runs of 32 / J edges jj, jj + J, ... (#767)
 // DV (TM_CONV_BWD_FUSE, #746): an edge's sums go to its staged harmonics row instead (dE/dr in slot 0: Y_00 is
 // constant), and at the end of each run lane i adds edge i's dE/dvec to gvec (sph_dvec_g): no dE/dY, dE/dr rows
-template <int nY, int KPL, bool SEG, bool DV = false, class R = double, bool Stripe = false>
+template <int nY, int KPL, bool SEG, bool DV = false, class R = double, bool Stripe = false, int Split = 0>
 __global__ void __launch_bounds__(128) k_basis_bwd(int64_t N, int Z, int J, DSpline sp, const int64_t* __restrict__ row_ptr,
                                                    const int32_t* __restrict__ snd, const int32_t* __restrict__ species,
                                                    const int32_t* __restrict__ species_r, const double* __restrict__ r,
@@ -770,7 +770,10 @@ __global__ void __launch_bounds__(128) k_basis_bwd(int64_t N, int Z, int J, DSpl
   // With one warp per group, grid.y can fix the sender element for the entire block.
   // Neighbouring receivers then have similar edge counts even for unequal stoichiometries.
   static_assert(!Stripe || (SEG && DV && nY == 16 && KPL == 2));
-  __shared__ __align__(16) BasisStage<nY, Stripe> stage[4];
+  static_assert(!Split || (!SEG && DV && nY == 16 && KPL == 2));
+  constexpr bool packed = Stripe || Split != 0;
+  if constexpr (Split) J = Split;
+  __shared__ __align__(16) BasisStage<nY, packed> stage[4];
   const int64_t w = (int64_t(blockIdx.x) * blockDim.x + threadIdx.x) >> 5;
   const int lane = threadIdx.x & 31;
   if (w >= (Stripe ? N : N * Z * J)) return;  // (whole warps)
@@ -818,13 +821,13 @@ __global__ void __launch_bounds__(128) k_basis_bwd(int64_t N, int Z, int J, DSpl
       }
       // Y00 is constant. Its unused gradient slot reduces dE/dr in the same XOR
       // order (16, 8, 4, 2, 1) as the separate butterfly, with no extra shuffles.
-      if constexpr (Stripe) g[0] = s;
+      if constexpr (packed) g[0] = s;
       BasisReduce<V / 2, 16>::run(g, lane);
-      if constexpr (!Stripe) {
+      if constexpr (!packed) {
 #pragma unroll
         for (int o = 16; o > 0; o >>= 1) s += __shfl_xor_sync(0xffffffffu, s, o);
       }
-      if constexpr (Stripe) {
+      if constexpr (packed) {
         __syncwarp();
         if (writer) S.Y[i][idx] = idx == 0 ? g[0] * S.ih[i] : g[0];
       } else if constexpr (DV) {
@@ -1668,6 +1671,12 @@ struct CConv : COp {
                          : k_basis_bwd<NYT, KPL, false>);
     dim3 grid(nb);
     if constexpr (std::is_same_v<fp, float> && NYT == 16 && KPL == 2) {
+      // Single-element views can use the packed radial reduction without
+      // grouping edges. Specialise the existing split and keep its grid.
+      if (mid_size(E) && !perm && dv && !dv_f64() && bs.Z == 1 && E.gv.N == E.g.N) {
+        if (J == 8) bwd = k_basis_bwd<NYT, KPL, false, true, float, false, 8>;
+        if (J == 4) bwd = k_basis_bwd<NYT, KPL, false, true, float, false, 4>;
+      }
       if (sm100 && perm && (!grad || (dv && !dv_f64())) && J == 1 && bs.Z > 1 && E.gv.N >= 2000) {
         grid = dim3(unsigned((E.gv.N + 3) / 4), unsigned(bs.Z));
         if (grad) bwd = k_basis_bwd<NYT, KPL, true, true, float, true>;
