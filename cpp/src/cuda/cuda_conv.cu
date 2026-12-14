@@ -4137,6 +4137,23 @@ __device__ __forceinline__ float mx_w(const float* row, long long c, float s, fl
       src = jit_src(E, wm);
       built = cuda_detail::compile_and_load(src, "conv_recv.cu", arch, "receiver kernel", &header, load);
     }
+    // receiver kernels that still cannot launch recv_threads() threads: a channel count with neither the two- nor the
+    // four-channel form (257-512 channels not a multiple of 64 in fp64, e.g. 300: 512 threads x 252 registers). The
+    // generic kernels for this module, which loop over channels in narrower blocks (#840).
+    if (built && !recv_fits()) {
+      if (env_flag("TM_DEBUG"))
+        fprintf(stderr, "conv: receiver kernels do not fit %d threads per block: generic kernels\n",
+                recv_threads(wm));
+      E.notify("a convolution layer with " + std::to_string(host.C) +
+               " channels could not use the NVRTC-specialised kernels (its receiver kernels need more registers "
+               "than a block of " + std::to_string(recv_threads(wm)) +
+               " threads has): using the generic CUDA kernels, which are several times slower");
+      f_recv = f_fwd = f_send = f_gh = f_ga = nullptr;
+      if (!wm) jit_recv_fused = jit_fwd_l0 = jit_recv_l0 = nullptr;
+      for (auto& v : gkw) v.clear();
+      mod.reset();
+      return;
+    }
     if (built && !wm && (spills(jit_fwd_l0) || spills(jit_recv_l0)) && !l0_bounds_off &&
         (l0_bounds(false) > 0 || l0_bounds(true) > 0)) {
       l0_bounds_off = true;

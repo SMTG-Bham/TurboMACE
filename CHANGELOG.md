@@ -184,6 +184,10 @@
 
 - ASE calculator on CUDA: asking for per-atom stresses or energies between ordinary calls on the same neighbour
   list no longer crashes the process with an illegal memory access (#762).
+- CUDA fp64: a convolution layer with 257-512 channels that are not a multiple of 64 (for example 300) no longer
+  fails its first evaluation with `CUDA_ERROR_LAUNCH_OUT_OF_RESOURCES` when its receiver kernels need more registers
+  than a block of 512 threads has. Such a layer has neither the two- nor the four-channel receiver form; it now runs
+  on the generic CUDA kernels, with a warning (#840).
 
 ### Documentation
 
