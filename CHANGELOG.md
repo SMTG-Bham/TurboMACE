@@ -16,6 +16,15 @@
 - CUDA: the symmetric contraction evaluates coupling trees, 1.9x faster (BaTiO3 20,480 atoms: 1.44 -> 0.75 ms fp32);
   `TM_SYMCON_TREE=0` keeps the monomial walk (#752).
 
+### Tests
+
+- Real-model parity against mace-torch also runs CPU fp32 and exact radials in fp64 (CPU and CUDA). The exact rows
+  have limits near rounding (2e-11 eV/atom), so they check the engine apart from the spline interpolation.
+- MACE-OMAT-0's fp64 energy limit is now 4e-9 eV/atom (measured 1.14e-9). The old limit predates per-pair spline
+  grids, which hold every element pair's table at `spline_tol` (#769).
+- The CPU fp32 stress limit is now 3e-7 eV/Å³ on the real models: OMAT's float32 parameters and arithmetic move its
+  stress by about 1e-7 (#770).
+
 ## 0.1.1 (2026-12-12)
 
 ### Fixes
