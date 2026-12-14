@@ -239,6 +239,9 @@
   statistical tests and where new tests go (#739).
 - The rigid-dimer ideal-gas barostat test runs `MaskedMTK` with one free axis. With three, one cell axis shrank to
   2e-5 Å, the 12-atom cells reached 1.5M neighbour pairs and the case took about 270 s; now about 30 s (#742).
+- Three statistical runs move to the slow tier (the Berendsen rigid-dimer gas, mass TI with Eco springs, the
+  48-replica harmonic exchange ladder), and the interacting rigid-dimer barostat test runs 3000 steps instead of 6000
+  (#741).
 - The CPU A/B bit-identity tests run one child process per environment setting, with every model and both precisions
   in it, instead of one per (model, precision, setting): models are exported once in the test process, and runs that
   several tests use are shared within a worker (`tests/support/ab_runner.py`). The 11 ported files start 312 Python
