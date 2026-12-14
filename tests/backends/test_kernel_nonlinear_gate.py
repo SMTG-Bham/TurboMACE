@@ -158,7 +158,7 @@ def _gate_runs(env_add, threads, cases=GATE_CASES):
     """Every case with TM_NL_GATE_LOAD=0 and 1, in one child: {(name, mode, on): result}, and the ISA module's name."""
     import json
 
-    from support.ab_runner import model_file
+    from support.ab_runner import IMPORT_TURBOMACE, model_file
     from support.process_helpers import python_env, run_python
 
     key = (cases, tuple(sorted(env_add.items())), threads)
@@ -166,7 +166,7 @@ def _gate_runs(env_add, threads, cases=GATE_CASES):
         env = python_env(dict(env_add, OMP_NUM_THREADS=threads),
                          remove=("TM_NL_GATE_LOAD", "TM_LIN_KERNEL", "TM_LIN_TASKS", "TM_LIN_FIXED", "TM_NL_FUSE",
                                  "TM_PLAN", "TM_PROFILE", "TM_ISA"))
-        r = run_python(_GATE_SCRIPT, json.dumps([(n, m, model_file(n)) for n, m in cases]), env=env)
+        r = run_python(IMPORT_TURBOMACE + _GATE_SCRIPT, json.dumps([(n, m, model_file(n)) for n, m in cases]), env=env)
         out = json.loads(r.stdout.split("@@", 1)[1])
         _GATE_RUNS[key] = {tuple(k.split("|")): v for k, v in out.items() if k != "isa"}, out["isa"]
     return _GATE_RUNS[key]

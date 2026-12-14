@@ -34,7 +34,19 @@ _dir = None
 _models = {}
 _results = {}
 
-CHILD = r"""
+# A child that needs no torch imports turbomace alone, unless that fails on a shared library: a CUDA build finds
+# cuBLAS through torch's wheel when no CUDA toolkit is on the library path, and the children that built their own
+# models imported torch first, so they ran there.
+IMPORT_TURBOMACE = r"""
+try:
+    import turbomace  # noqa: F401
+except ImportError as exc:
+    if ".so" not in str(exc):
+        raise
+    import torch  # noqa: F401 (its wheel's cuBLAS), then turbomace
+"""
+
+CHILD = IMPORT_TURBOMACE + r"""
 import json, os, pickle, sys, warnings
 import numpy as np
 warnings.simplefilter("ignore")
