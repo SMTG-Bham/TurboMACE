@@ -109,6 +109,15 @@ At 4,096 atoms the default mixed path stays unstaged and both differences are
 under 0.2%. A100 retains staging for fp64 only. These are warmed single calls
 on a shared node. They exclude the first compilation and neighbour search.
 
+## Timing grouped fp64 products
+
+On a shared B200, the four-stage kernel reduced the time for three fixed
+128 by 128 products on Si 32,768 from 1.573 to 1.529 ms. Full calls improved
+by about 0.2%. The larger difference between grouped products and separate
+cuBLAS launches includes earlier optimisations. See the [grouped linear
+benchmark](https://github.com/SMTG-Bham/TurboMACE/tree/main/scripts/experiments/grouped_763)
+for the comparison protocol and per-case results.
+
 ## Timing repeated crystals
 
 Measure the first several calls together when benchmarking the automatic path.

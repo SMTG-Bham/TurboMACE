@@ -238,6 +238,12 @@ Reading the numbers:
 - The calculators' own neighbour handling is included. Timings on a busy laptop vary by up to 2x: use more `--steps`
   and compare minima.
 
+## Grouped fp64 CUDA linears
+
+The [grouped matrix benchmark](../scripts/experiments/grouped_763/README.md)
+reports kernel sums and whole calls separately. Use the same B200 for the
+paired measurements and record the launch counts.
+
 ## Alternating CUDA compositions
 
 Compare Si, BaTiO₃ and Si again on one model instance. Record the species

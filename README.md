@@ -105,6 +105,8 @@ On NVIDIA B200, eligible 128-channel convolutions select a forward schedule by g
 Mid-sized mixed graphs can stage coupling values in shared memory.
 See the [single-call timings](docs/performance.md#single-call-timing-on-b200) for silicon and BaTiO₃.
 
+For CUDA performance measurements see [grouped fp64 products](docs/performance.md#timing-grouped-fp64-products).
+
 On CUDA the first-layer basis uses only species in the current graph, even
 when you prepare several compositions with `elements=`.
 

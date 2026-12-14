@@ -3,7 +3,7 @@
 - Validate ordinary and grouped wall times on exclusive hardware before treating small differences as release results. Check A100 separately before enabling SM100 dispatch elsewhere.
 - Measure compression on decimal lattice constants with unequal floating-point edge vectors. Check how often real workflows satisfy the unchanged-geometry rule.
 - Profile the moving Si case against the public Symmetrix evaluator. Convolution still dominates the MPA-0 gap. Ordinary MD remains faster than the tested two-list pruning method.
-- Compare grouped fp64 linear throughput to cuBLAS directly on the target GPUs. The measured end-to-end improvement alone does not establish cuBLAS parity.
+- Repeat the grouped fp64 comparison on A100. The four-stage kernel targets SM100 only.
 
 - Measure local relaxation with cached frozen features and pruned reverse work at the same convergence threshold. Qualify additional models separately.
 - Track transient peaks when preparing projection matrices. Measure basis cache turnover on workflows with more than four element sets.
