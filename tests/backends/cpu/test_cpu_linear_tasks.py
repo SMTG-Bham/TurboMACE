@@ -96,7 +96,12 @@ def _close(out, ref, where):
         for key in ref[p]:
             x, y = np.asarray(out[p][key]), np.asarray(ref[p][key])
             assert x.shape == y.shape, (where, p, key)
-            assert np.abs(x - y).max() <= rel * max(1.0, np.abs(y).max()), (where, p, key, np.abs(x - y).max())
+            # OpenBLAS rounds different row splits differently. At four threads the nonlinear model's fp32
+            # forces differ by 1.63e-6 relative on an i7-14700KF and EPYC 7763. The fixed split is bitwise
+            # identical at 1, 4 and 16 threads, checked separately below (#740).
+            rtol = 2e-6 if where == ("nonlinear", "split") and (p, key) == ("fp32", "forces") else rel
+            err = np.abs(x - y).max()
+            assert err <= rtol * max(1.0, np.abs(y).max()), (where, p, key, err)
 
 
 def test_cpu_linear_tasks_match_earlier_loop():
