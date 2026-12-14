@@ -9,14 +9,13 @@ with TM_CONV_FUSE_PART=0 such a graph falls back to the separate sender pass as 
 """
 
 
-import os
-import shutil
 import subprocess
 
 import numpy as np
 import pytest
 
 from support.devices import skip_unless_cuda
+from support.isa_helpers import build_native, default_module, isa_params
 from support.process_helpers import ROOT, python_env, run_python
 
 from support.model_cases import VARIANTS
@@ -351,7 +350,7 @@ def _run_part(tmp_path, cases, precision, env_extra):
     return dict(np.load(path))
 
 
-@pytest.mark.parametrize("isa", ["auto", "base", "v3"])
+@pytest.mark.parametrize("isa", isa_params())
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_cpu_conv_partial_fusion(tmp_path, part_programs, precision, isa):
     """Partial fusion (TM_CONV_FUSE_PART, default on): on a list with edges that have no reverse edge (a
@@ -365,7 +364,7 @@ def test_cpu_conv_partial_fusion(tmp_path, part_programs, precision, isa):
       keep the two passes: byte-identical to TM_CONV_FUSE=0.
     - Results do not depend on the thread count (1, 4 and 16), nor on the calls an engine has seen before: a
       reverse-edge map kept from the previous call gives the bytes of a new engine's scan.
-    Each ISA module (an unsupported one falls back to base), both precisions, one engine over six calls."""
+    Each ISA module this machine loads, both precisions, one engine over six calls."""
     env = {"TM_ISA": isa}
     two_pass = _run_part(tmp_path, part_programs, precision, dict(env, OMP_NUM_THREADS="4", TM_CONV_FUSE="0"))
     whole = _run_part(tmp_path, part_programs, precision, dict(env, OMP_NUM_THREADS="4", TM_CONV_FUSE_PART="0"))
@@ -435,7 +434,7 @@ def _run_xpart(tmp_path, cases, precision, env_extra):
     return dict(np.load(path))
 
 
-@pytest.mark.parametrize("isa", ["auto", "base", "v3"])
+@pytest.mark.parametrize("isa", isa_params())
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_cpu_exact_radial_partial_fusion(tmp_path, xpart_programs, precision, isa):
     """The blocked exact radial weights with the partial fusion on a domain halo, a thinned list with a
@@ -485,38 +484,15 @@ def test_cpu_exact_radial_partial_fusion(tmp_path, xpart_programs, precision, is
         assert same(copied[k], got[k]), k
 
 
-ISA_FLAGS = {"base": [], "v3": ["-march=x86-64-v3", "-mprefer-vector-width=256"],
-             "v4": ["-march=x86-64-v4", "-mprefer-vector-width=256"]}
-ISA_CPU = {"base": set(), "v3": {"avx2", "fma", "bmi2"}, "v4": {"avx512f", "avx512bw", "avx512dq", "avx512vl"}}
-
-
-@pytest.mark.parametrize("isa", ["base", "v3", "v4"])
+@pytest.mark.parametrize("isa", isa_params(compiled=True))
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_cpu_conv_recv_block_kernels_native(tmp_path, precision, isa):
     """Every recv_block shape (1-10 hubs, 1-8 partners, at most 10 pairs; with and without the first-writer
     store) against a long-double reference, for channel counts with whole vectors, an odd vector and a scalar
     tail: the model tests above reach only the shapes of their own instructions. Compiled with the flags of each
     ISA build; a build this CPU or compiler does not support is skipped."""
-    compiler = shutil.which(os.environ.get("CXX", "c++"))
-    if compiler is None:
-        pytest.skip("a C++ compiler is required")
-    if isa != "base":
-        try:
-            with open("/proc/cpuinfo") as f:
-                cpu = set(next(line for line in f if line.startswith("flags")).split())
-        except (OSError, StopIteration):
-            pytest.skip("no x86 CPU flags to check")
-        if not ISA_CPU[isa] <= cpu:
-            pytest.skip(f"this CPU does not run x86-64-{isa} code")
-    exe = tmp_path / "conv_recv_block_test"
-    command = [compiler, "-std=c++20", "-O3", "-Wall", *ISA_FLAGS[isa],
-               *(["-DTM_CPU_F32"] if precision == "fp32" else []),
-               f"-I{ROOT / 'cpp/include'}", f"-I{ROOT / 'cpp/src/cpu'}",
-               str(ROOT / "tests/native/conv_recv_block_test.cpp"), "-o", str(exe)]
-    build = subprocess.run(command, capture_output=True, text=True, timeout=600)
-    if build.returncode != 0 and isa != "base" and "-march" in build.stderr:
-        pytest.skip(f"the compiler does not know -march=x86-64-{isa}")
-    assert build.returncode == 0, build.stdout + build.stderr
+    exe = build_native(tmp_path, "conv_recv_block_test.cpp", isa,
+                       [*(["-DTM_CPU_F32"] if precision == "fp32" else []), f"-I{ROOT / 'cpp/src/cpu'}"])
     result = subprocess.run([str(exe)], capture_output=True, text=True, timeout=120)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "25 shapes, 0 failures" in result.stdout, result.stdout
@@ -537,61 +513,26 @@ def test_cpu_conv_fwd_blocks_bit_identical(tmp_path, recv_programs, precision):
         assert np.array_equal(got[k], ref[k]), (k, float(np.abs(got[k] - ref[k]).max()))
 
 
-@pytest.mark.parametrize("isa", ["base", "v3", "v4"])
+@pytest.mark.parametrize("isa", isa_params(compiled=True))
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_cpu_conv_fwd_block_kernels_native(tmp_path, precision, isa):
     """Every fwd_block shape (1-10 hubs, 1-8 partners, at most 10 pairs; the three modes, and two hubs on one
     accumulator row) bit for bit against the previous forward loops and to rounding against a long-double
     reference, for channel counts with whole vectors, an odd vector and a scalar tail. Compiled with the flags of
     each ISA build; a build this CPU or compiler does not support is skipped."""
-    compiler = shutil.which(os.environ.get("CXX", "c++"))
-    if compiler is None:
-        pytest.skip("a C++ compiler is required")
-    if isa != "base":
-        try:
-            with open("/proc/cpuinfo") as f:
-                cpu = set(next(line for line in f if line.startswith("flags")).split())
-        except (OSError, StopIteration):
-            pytest.skip("no x86 CPU flags to check")
-        if not ISA_CPU[isa] <= cpu:
-            pytest.skip(f"this CPU does not run x86-64-{isa} code")
-    exe = tmp_path / "conv_fwd_block_test"
-    command = [compiler, "-std=c++20", "-O3", "-Wall", *ISA_FLAGS[isa],
-               *(["-DTM_CPU_F32"] if precision == "fp32" else []),
-               f"-I{ROOT / 'cpp/include'}", f"-I{ROOT / 'cpp/src/cpu'}",
-               str(ROOT / "tests/native/conv_fwd_block_test.cpp"), "-o", str(exe)]
-    build = subprocess.run(command, capture_output=True, text=True, timeout=600)
-    if build.returncode != 0 and isa != "base" and "-march" in build.stderr:
-        pytest.skip(f"the compiler does not know -march=x86-64-{isa}")
-    assert build.returncode == 0, build.stdout + build.stderr
+    exe = build_native(tmp_path, "conv_fwd_block_test.cpp", isa,
+                       [*(["-DTM_CPU_F32"] if precision == "fp32" else []), f"-I{ROOT / 'cpp/src/cpu'}"])
     result = subprocess.run([str(exe)], capture_output=True, text=True, timeout=120)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "25 shapes, 0 failures" in result.stdout, result.stdout
 
 
-@pytest.mark.parametrize("isa", ["base", "v3", "v4"])
+@pytest.mark.parametrize("isa", isa_params(compiled=True))
 def test_cpu_sph_parity_native(tmp_path, isa):
     """The engine's harmonics of the exactly negated unit vector are (-1)^l times the edge's, bit for bit, and
     a CG-weighted sum of them (pair_T) is 0 - T, in float64 and float32, compiled with the flags of each ISA build
     (v3/v4: FMA contraction). Random directions, axis-aligned ones (zero components) and tiny components."""
-    compiler = shutil.which(os.environ.get("CXX", "c++"))
-    if compiler is None:
-        pytest.skip("a C++ compiler is required")
-    if isa != "base":
-        try:
-            with open("/proc/cpuinfo") as f:
-                cpu = set(next(line for line in f if line.startswith("flags")).split())
-        except (OSError, StopIteration):
-            pytest.skip("no x86 CPU flags to check")
-        if not ISA_CPU[isa] <= cpu:
-            pytest.skip(f"this CPU does not run x86-64-{isa} code")
-    exe = tmp_path / "sph_parity_test"
-    command = [compiler, "-std=c++20", "-O3", "-Wall", *ISA_FLAGS[isa], f"-I{ROOT / 'cpp/include'}",
-               str(ROOT / "tests/native/sph_parity_test.cpp"), "-o", str(exe)]
-    build = subprocess.run(command, capture_output=True, text=True, timeout=600)
-    if build.returncode != 0 and isa != "base" and "-march" in build.stderr:
-        pytest.skip(f"the compiler does not know -march=x86-64-{isa}")
-    assert build.returncode == 0, build.stdout + build.stderr
+    exe = build_native(tmp_path, "sph_parity_test.cpp", isa)
     result = subprocess.run([str(exe)], capture_output=True, text=True, timeout=120)
     assert result.returncode == 0, result.stdout + result.stderr
     assert ", 0 failures" in result.stdout, result.stdout
@@ -684,29 +625,6 @@ TILE_CASES = [c for c in RECV_CASES if c[0] in ("residual", "hidden_l2", "att", 
     (name, dict(VARIANTS[name]), {}) for name in ("three_layers", "agnesi_zbl")]
 
 
-def _module_of(isa):
-    """The CPU module ``TM_ISA=isa`` runs on this CPU (an unsupported one falls back to base)."""
-    try:
-        with open("/proc/cpuinfo") as f:
-            flags = set(next(line for line in f if line.startswith("flags")).split())
-    except (OSError, StopIteration):
-        return "base"
-    supported = [m for m in ("v4", "v3") if ISA_CPU[m] <= flags and (m != "v4" or ISA_CPU["v3"] <= flags)]
-    if isa == "auto":
-        return supported[0] if supported else "base"
-    return isa if isa == "base" or isa in supported else "base"
-
-
-def _avx512():
-    """The CPU runs the v4 module (the default "auto" module is then v4)."""
-    try:
-        with open("/proc/cpuinfo") as f:
-            flags = set(next(line for line in f if line.startswith("flags")).split())
-    except (OSError, StopIteration):
-        return False
-    return {"avx512f", "avx512bw", "avx512dq", "avx512vl"} <= flags
-
-
 TILE_SWITCHES = ("TM_CONV_TILE", "TM_CONV_TILE_EDGES", "TM_CONV_FWD", "TM_CONV_SIMD", "TM_SPLINE_PACK", "TM_REX_BLOCK",
                  "TM_CONV_SKIP", "TM_DEBUG", "TM_CONV_TILE_ZMM")
 
@@ -737,13 +655,13 @@ def _run_tile(tmp_path, cases, precision, env_extra):
     return dict(np.load(path)), log
 
 
-@pytest.mark.parametrize("isa", ["auto", "base", "v3"])
+@pytest.mark.parametrize("isa", isa_params())
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_cpu_conv_tile_bit_identical(tmp_path, tile_programs, precision, isa):
     """TM_CONV_TILE: the edge-tiled forward kernel with the per-edge path's sums (TM_CONV_TILE=1) gives energy,
     forces, virial and per-atom energies byte for byte equal to the per-edge path (TM_CONV_TILE=0). The build's default
     is that kernel in the base module and TM_CONV_TILE=2 in the v3 and v4 modules, byte for byte.
-    - Each ISA module (an unsupported one falls back to base; =1 forces the kernel in base, whose fp64 default is off),
+    - Each ISA module this machine loads (=1 forces the kernel in base, whose fp64 default is off),
       both precisions, 1, 4 and 16 threads, on a domain halo, a periodic list, a thinned list and moved atoms.
     - Spline rows read by the kernel (fp64 packed table, fp32 table), materialised attention weights in place, blocked
       exact radial rows copied into scratch, l = 2 features (run-time pattern kernels), three layers, per-pair grids.
@@ -772,7 +690,7 @@ def test_cpu_conv_tile_bit_identical(tmp_path, tile_programs, precision, isa):
                      "per-edge path: channels not a multiple of two vectors"):
             assert path in log, (path, log)
         default, _ = run(OMP_NUM_THREADS=threads)
-        if _module_of(isa) == "base":
+        if isa == "base":
             check(default, ref, f"default t{threads}")
         else:  # one term at a time by default
             check(default, run(OMP_NUM_THREADS=threads, TM_CONV_TILE="2")[0], f"default t{threads}")
@@ -786,13 +704,13 @@ def test_cpu_conv_tile_bit_identical(tmp_path, tile_programs, precision, isa):
         if "TM_CONV_TILE_EDGES" not in extra:  # every weight source through scratch or in place
             assert "tiled" in log, (extra, log)
     ref, _ = run(OMP_NUM_THREADS="4", TM_CONV_TILE="0")
-    if isa == "auto":  # 64-byte vectors in the v4 module (elsewhere the switch is ignored): the same bytes
+    if isa == default_module():  # 64-byte vectors in the v4 module (elsewhere the switch is ignored): the same bytes
         for zmm in ("0", "1"):
             got, log = run(OMP_NUM_THREADS="4", TM_CONV_TILE="1", TM_CONV_TILE_ZMM=zmm)
             check(got, ref, f"TM_CONV_TILE_ZMM={zmm}")
             assert "tiled, spline rows in the kernel" in log, (zmm, log)
             # c32 (and in fp64 hidden_l2_c16) fill whole 64-byte chunks; a CPU without AVX-512 runs another module
-            assert ("(64-byte vectors)" in log) == (zmm == "1" and _avx512()), (zmm, log)
+            assert ("(64-byte vectors)" in log) == (zmm == "1" and isa == "v4"), (zmm, log)
     fused, log = run(OMP_NUM_THREADS="4", TM_CONV_TILE="2")
     assert "tiled, spline rows in the kernel" in log, log
     _close(fused, ref, precision)

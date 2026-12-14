@@ -12,6 +12,7 @@ import numpy as np
 import pytest
 
 from support.process_helpers import python_env, run_python
+from support.isa_helpers import isa_params
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -165,7 +166,7 @@ def close_block(a, b, rtol):
         assert np.abs(a[k] - b[k]).max() <= rtol * scale, (k, float(np.abs(a[k] - b[k]).max()) / scale)
 
 
-@pytest.mark.parametrize("isa", ["auto", "base", "v3"])
+@pytest.mark.parametrize("isa", isa_params())
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_blocked_exact_kernel_same_bits_for_any_blocks_and_threads(tmp_path, block_programs, precision, isa):
     """The last layer on the packed-weight kernel (TM_REX_KERNEL=1, the default in the v3 and v4 builds): every
@@ -183,7 +184,7 @@ def test_blocked_exact_kernel_same_bits_for_any_blocks_and_threads(tmp_path, blo
         same_bits(run_block(tmp_path, block_programs, precision, {**env, **extra}), ref, ("unfused", extra))
 
 
-@pytest.mark.parametrize("isa", ["auto", "base", "v3"])
+@pytest.mark.parametrize("isa", isa_params())
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_blocked_exact_against_materialised(tmp_path, block_programs, precision, isa):
     """The blocked path against the materialised weights (TM_REX_BLOCK=0), to rounding: the default (vector

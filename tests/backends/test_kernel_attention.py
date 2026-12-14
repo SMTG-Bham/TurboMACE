@@ -12,6 +12,7 @@ from support.process_helpers import python_env, run_python
 from support.helpers import make_model, sample_structures
 from support.model_cases import VARIANTS
 from support.devices import skip_unless_cuda
+from support.isa_helpers import default_module, isa_params
 from turbomace import load
 from turbomace.export.mace_export import export_model
 from turbomace.neighbors import build_graph
@@ -243,13 +244,13 @@ def _same_runs(runs, ref, keys):
             assert runs[key][k].tobytes() == runs[ref][k].tobytes(), (key, k)
 
 
-@pytest.mark.parametrize("isa", ["auto", "base", "v3"])
+@pytest.mark.parametrize("isa", isa_params())
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_att_results_do_not_depend_on_thread_count(tmp_path, att_programs, precision, isa):
     """The edge MLP's GEMMs (TM_ATT_GEMM) give every row the same arithmetic at any thread count: the packed linear
     kernel (default in v3/v4) or OpenBLAS in calls whose rows depend on the row count only (default in base).
     Energy, forces, virial and node energies of a 216-atom cell at 1, 4 and 16 threads are the same bits (fresh
-    processes; each ISA module, an unsupported one falls back to base; the lean and the original MLP path; both
+    processes; each ISA module this machine loads; the lean and the original MLP path; both
     modes; the linear layers on their default path). Before, the rows were cut into one OpenBLAS chunk per thread and
     the fp64 forces and virial differed in the last bits. TM_ATT_GEMM=0 (that split) agrees to rounding."""
     runs = {}
@@ -259,7 +260,7 @@ def test_att_results_do_not_depend_on_thread_count(tmp_path, att_programs, preci
             runs[lean, t] = _run_threads(tmp_path, att_programs, precision,
                                          dict(base_env, TM_ATT_MLP=lean, OMP_NUM_THREADS=t))
         _same_runs(runs, (lean, "1"), [(lean, "4"), (lean, "16")])
-    other = "blas" if isa in ("auto", "v3") else "kernel"
+    other = "kernel" if isa == "base" else "blas"
     for t in ("1", "16"):
         runs[other, t] = _run_threads(tmp_path, att_programs, precision,
                                       dict(base_env, TM_ATT_GEMM=other, OMP_NUM_THREADS=t))
@@ -278,7 +279,7 @@ def test_att_results_do_not_depend_on_thread_count(tmp_path, att_programs, preci
             assert np.abs(old[k] - new[k]).max() <= rel * scale, (k, float(np.abs(old[k] - new[k]).max()))
 
 
-@pytest.mark.parametrize("isa", ["auto", "base", "v3"])
+@pytest.mark.parametrize("isa", isa_params())
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_att_fused_mlp_same_bits_cpu(tmp_path, att_programs, precision, isa):
     """TM_ATT_FUSE: the lean edge MLP runs its elementwise passes as epilogues of the GEMM row blocks and
@@ -294,7 +295,7 @@ def test_att_fused_mlp_same_bits_cpu(tmp_path, att_programs, precision, isa):
             runs[fuse, t] = _run_threads(tmp_path, att_programs, precision,
                                          dict(TM_ISA=isa, TM_ATT_FUSE=fuse, OMP_NUM_THREADS=t))
     _same_runs(runs, ("0", "1"), [("1", "1"), ("1", "16"), ("0", "16")])
-    if isa == "auto":
+    if isa == default_module():
         for fuse in ("1", "0"):
             runs["scalar", fuse] = _run_threads(tmp_path, att_programs, precision,
                                                 dict(TM_ISA=isa, TM_ACT_SIMD="0", TM_ATT_FUSE=fuse,
