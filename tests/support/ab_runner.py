@@ -73,11 +73,20 @@ def model_file(model):
     name, kw = _model_spec(model)
     key = (name, _digest(kw))
     if key not in _models:
-        from turbomace._testing import make_model
+        import torch
+
+        from support.helpers import make_model  # (its import makes float64 torch's default dtype)
         from turbomace.export.mace_export import export_model
 
         path = os.path.join(_workdir(), f"{name}-{key[1]}.tmace")
-        export_model(make_model(**kw)).save(path)
+        # float64, as every test child that built its own model had: the weights are drawn in the default dtype, so
+        # the same seed gives another model under float32
+        default = torch.get_default_dtype()
+        torch.set_default_dtype(torch.float64)
+        try:
+            export_model(make_model(**kw)).save(path)
+        finally:
+            torch.set_default_dtype(default)
         _models[key] = path
     return _models[key]
 

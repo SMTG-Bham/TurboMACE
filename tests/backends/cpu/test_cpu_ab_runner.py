@@ -33,6 +33,31 @@ def test_one_child_per_environment_and_the_bits_of_an_in_process_run():
                     assert x.dtype == ref[m, precision, o][i].dtype and x.tobytes() == ref[m, precision, o][i].tobytes()
 
 
+def test_models_are_built_in_float64_whatever_the_default_dtype():
+    """make_model draws its weights in torch's default dtype, so a model exported under float32 is another model:
+    model_file builds every model under float64, as the children that exported their own models did (their
+    support.helpers import made it the default)."""
+    import torch
+
+    from support.helpers import make_model
+    from support.model_cases import VARIANTS
+    from turbomace.export.mace_export import export_model
+    from turbomace.program import Program
+
+    default = torch.get_default_dtype()
+    try:
+        torch.set_default_dtype(torch.float32)
+        got = Program.load(ab_runner.model_file(("residual_f32_default", dict(VARIANTS["residual"]))))
+        assert torch.get_default_dtype() == torch.float32  # put back
+        torch.set_default_dtype(torch.float64)
+        ref = export_model(make_model(**VARIANTS["residual"]))
+    finally:
+        torch.set_default_dtype(default)
+    assert got.tensors.keys() == ref.tensors.keys()
+    for k in ref.tensors:
+        assert np.asarray(got.tensors[k]).tobytes() == np.asarray(ref.tensors[k]).tobytes(), k
+
+
 def test_mismatches_sees_one_ulp_and_a_dtype():
     a = {("m", "fp64", "forces"): [np.linspace(0.0, 1.0, 6).reshape(2, 3)]}
     b = {k: [v[0].copy()] for k, v in a.items()}
