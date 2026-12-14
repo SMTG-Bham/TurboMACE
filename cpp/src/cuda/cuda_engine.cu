@@ -1464,6 +1464,9 @@ template <class Impl> std::map<std::string, int64_t> CudaEngineT<Impl>::memory_r
   m["halo_cb_us"] = int64_t(1e3 * E.hxt_cb_ms);
   m["halo_rounds"] = E.hxt_rounds;
   m["node_arena_used"] = E.arena_used * int64_t(sizeof(fp));
+  m["host_offload_streamed"] = 0;
+  for (const auto& h : E.h_list)
+    if (h.direct) m["host_offload_streamed"] += E.g.N * E.values[size_t(h.v)].width() * int64_t(sizeof(fp));
   for (size_t i = 0; i < E.values.size(); ++i) {
     const DValue& v = E.values[i];
     // dE/dR in R's buffer (TM_ATT_ALIAS); node values may share arena ranges by lifetime, which is not this
@@ -2365,12 +2368,25 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
     }
     const auto& ts = E.tsegs[size_t(ti)];  // a tiled layer: all its ops, tile by tile
     const bool hk = E.hk_run && !ts.hkeep.empty();
+    const int input = E.h_seg.empty() ? -1 : E.h_seg[size_t(ti)];
+    const bool fetch = input >= 0 && E.h_list[size_t(input)].direct;
+    const bool prefetch = fetch && E.h_prefetch;
+    if (fetch) E.h_begin(input);
+    if (prefetch && !E.tiles.empty()) E.h_prepare(E.tiles.front(), 0, input);
     auto tile_fwd = [&](const auto& t) {
       const size_t tid = size_t(&t - E.tiles.data());
       E.cur_tile = int(tid);
+      if (prefetch && tid + 1 < E.tiles.size()) E.h_prepare(E.tiles[tid + 1], int(tid + 1), input);
       E.tile_view(t);
       tile_receiver(E, t);
-      E.tile_edges(t);
+      if (prefetch) E.h_bind(t, int(tid), input);
+      else {
+        E.tile_edges(t);
+        if (fetch) {
+          E.tile_lists(t);
+          E.h_tile(t, int(tid), input);
+        }
+      }
       // host keep: the ring slot is free once the copy of the tile two before has left it
       if (hk) CK(cudaStreamWaitEvent(E.stream, E.hk_ev[tid & 1], 0));
       E.tile_bind(ts, true);
@@ -2390,8 +2406,13 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
       }
       E.rex_values = false;
       prof.begin("tile fwd copy in/out");
-      for (int v : ts.fwd_scatter)
-        E.tile_rows_copy(v, t, E.data_cur[size_t(v)], E.tile_arena.p + ts.d_off[size_t(v)], false);
+      for (int v : ts.fwd_scatter) {
+        fp* src = E.tile_arena.p + ts.d_off[size_t(v)];
+        const auto h = std::find_if(E.h_list.begin(), E.h_list.end(),
+                                    [v](const auto& item) { return item.direct && item.v == v; });
+        if (h != E.h_list.end()) E.h_store_tile(*h, t, src);
+        else E.tile_rows_copy(v, t, E.data_cur[size_t(v)], src, false);
+      }
       prof.end();
       if (hk && E.hk_tile(size_t(ti), tid)) {  // this tile's host-kept rows to pinned memory, beside the next tiles
         ++E.hk_copied;
@@ -2418,6 +2439,7 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
     } else {
       for (const auto& t : E.tiles) tile_fwd(t);
     }
+    if (fetch) E.h_end(input);
     E.tile_bind(ts, false);
     E.full_view();
     if (!E.h_list.empty()) E.h_store(ts.last);

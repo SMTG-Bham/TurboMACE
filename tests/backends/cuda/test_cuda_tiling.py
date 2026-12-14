@@ -231,10 +231,12 @@ def test_many_system_tiled_virials(n_sys, precision):
                 assert np.array_equal(outs[rows, nv]["dE_dstrain"], outs[rows, 1]["dE_dstrain"]), (rows, nv)
 
 
-def test_host_offload_is_bit_identical():
+@pytest.mark.parametrize("stream", [False, True])
+def test_host_offload_is_bit_identical(stream, monkeypatch):
     """engine.host_offload: tiled layers' conv inputs go to pinned host memory for their backward pass and each tile
     fetches its senders' rows into a device cache. At a fixed tile size the outputs are the same bits as without
     it, with layers replaying or keeping, and repeated calls (CUDA graph replay on small systems) agree."""
+    monkeypatch.setenv("TM_H_STREAM_FWD", str(int(stream)))
     skip_unless_cuda()
     from support.helpers import make_model, sample_structures
     from support.model_cases import VARIANTS

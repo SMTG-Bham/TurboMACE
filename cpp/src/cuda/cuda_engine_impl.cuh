@@ -1063,6 +1063,7 @@ struct CudaEngineImpl {
   struct HOff {
     int v = -1, seg = -1, from = -1, after = -1;  // value, tiled segment, op after which to copy / to join
     int64_t host_off = 0;                         // elements into h_host
+    bool direct = false;  // stream the producing tiles directly to pinned storage (#817)
     bool late = false;  // domain halo: copied after its layer's forward exchange (h_store_value), not after `from`
   };
   std::vector<HOff> h_list;          // what the current plan offloads (host_offload_active: non-empty)
@@ -1114,6 +1115,7 @@ struct CudaEngineImpl {
   void h_release_pinned();  // frees h_host (no throw)
   void h_make_stream();             // h_stream at the highest priority
   void h_store(int op);              // after op's forward (or its tiled block): start / join copies
+  void h_store_tile(const HOff& h, const Tile& t, const fp* src);
   void h_store_value(int v);         // after v's forward halo exchange: start the copies of `late` entries of v
   void h_copy(size_t k);             // start the copy of h_list[k] on h_stream (after the compute stream's work)
   void h_begin(int k);               // before the tiled backward block of h_list[k]: empty cache

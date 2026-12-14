@@ -403,6 +403,20 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
         const auto hv = halo_values(ts.first);
         h.late = std::find(hv.begin(), hv.end(), v) != hv.end();
       }
+      // The previous layer already produces this input in receiver tiles.
+      // When only this convolution consumes it, the same sender cache can serve
+      // the forward and backward. Exclude any other reads, including output taps.
+      const int prev = tseg_of[size_t(p)];
+      if (env_flag("TM_H_STREAM_FWD") && !halo.on && !lr && prev >= 0 && prev < int(ti) &&
+          !checkpoint && out_values.empty() && grad_out_values.empty() &&
+          values[size_t(v)].kind == Kind::NodeFeat) {
+        const auto& src = tsegs[size_t(prev)];
+        int users = 0;
+        for (const auto& op : ops) users += int(std::count(op->in.begin(), op->in.end(), v));
+        h.direct = users == 1 &&
+            std::find(src.fwd_scatter.begin(), src.fwd_scatter.end(), v) != src.fwd_scatter.end() &&
+            std::find(src.bwd_gather.begin(), src.bwd_gather.end(), v) == src.bwd_gather.end();
+      }
       h.host_off = h_host_need / int64_t(sizeof(fp));
       h_host_need += (N * values[size_t(v)].width() + 63) / 64 * 64 * int64_t(sizeof(fp));
       h_seg[ti] = int(h_list.size());
@@ -561,10 +575,12 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
   data_rep.assign(size_t(n_val), nullptr);
   grad_glob.assign(size_t(n_val), nullptr);
   h_cache_glob.assign(size_t(n_val), nullptr);
-  for (const HOff& h : h_list) {  // the row cache of an offloaded input: during its layer's backward block
+  std::vector<char> direct(size_t(n_val), 0);
+  for (const HOff& h : h_list) {  // cached rows can also serve the forward pass
+    direct[size_t(h.v)] = h.direct;
     const int f = tsegs[size_t(h.seg)].first;
     bufs.push_back({&h_cache_glob[size_t(h.v)], (h_cap * values[size_t(h.v)].width() + 63) / 64 * 64, 0,
-                    b_lo[size_t(f)], b_hi[size_t(f)]});
+                    h.direct ? f_lo[size_t(f)] : b_lo[size_t(f)], b_hi[size_t(f)]});
   }
   auto align = [](int64_t n) { return (n + 63) / 64 * 64; };  // 256 B in fp32
   for (int k = 0; k < n_val; ++k) {
@@ -578,7 +594,8 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
       continue;
     }
     if (local_any[size_t(k)]) continue;  // tile buffers only
-    bufs.push_back({&data_fwd[size_t(k)], align(n), 0, d_fwd[size_t(k)].lo, d_fwd[size_t(k)].hi});
+    if (!direct[size_t(k)])
+      bufs.push_back({&data_fwd[size_t(k)], align(n), 0, d_fwd[size_t(k)].lo, d_fwd[size_t(k)].hi});
     if (d_rep[size_t(k)].hi >= 0)
       bufs.push_back({&data_rep[size_t(k)], align(n), 0, d_rep[size_t(k)].lo, d_rep[size_t(k)].hi});
     if (grads && v.needs_grad && g[size_t(k)].hi >= 0)
@@ -788,6 +805,8 @@ int64_t CudaEngineImpl::plan(int64_t N, bool grads, int64_t tr, bool dry) {
   if (arena.p != old) stale_graph();  // a captured graph holds the old addresses
   arena_used = total;
   for (const Buf& b : bufs) *b.dst = arena.p + b.off;
+  for (const auto& h : h_list)
+    if (h.direct) data_fwd[size_t(h.v)] = h_host_dev + h.host_off;
   if (tile_total) {
     fp* const told = tile_arena.p;
     tile_arena.ensure_exact(size_t(tile_total));
