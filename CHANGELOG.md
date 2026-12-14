@@ -65,6 +65,11 @@
   Mixed-precision linears with complete K tiles and the default rounding correction skip tail handling (#810).
   See [B200 measurements](docs/performance.md#single-call-timing-on-b200) for timings with and without forward staging.
 
+- CPU (Python and LAMMPS): the lowering composes linear chains in float64 before the engine is built, as CUDA does
+  since #746: the embedding's linear into its table, the message linear through the density division, a plain
+  linear into its linear readers, and the narrowing readout linear across the add (MACE-OMAT-0 medium: 25 -> 21
+  ops). Ice Lake, 4 threads: fp64 3.9-4.8% faster per call (Si 8,000 atoms 1,226 -> 1,168 ms), fp32 2.6-3.8%.
+  Results change at rounding level; `TM_LIN_FOLD=0` restores the previous program (#771).
 - CUDA (#746): `TM_CONV_BWD_FUSE=1` is now the default: the first layer's basis-path conv backward adds each edge's
   dE/dvec itself instead of writing dE/dY and dE/dr rows for the dE/dvec pass (A100 bench, BaTiO3 20,480 atoms 1.0-2.5%
   faster per call, Si 32,768 0.1-0.6%). Forces, virial and deterministic-mode results change at rounding level;
